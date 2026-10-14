@@ -26,6 +26,8 @@ pub(in crate::composition::manage) fn drain_tick(
         package: None,
         instrument: None,
         add_window: None,
+        price: None,
+        calendar: None,
         now,
     };
     for acted in ladder_on(judgment, lot, scope, EVENT, sources)? {

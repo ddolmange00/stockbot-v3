@@ -8,6 +8,7 @@ pub mod kis_venue;
 // The per-account live approval (ON) a live venue's preflight reads
 // (STAGE-BOUNDARIES 9-2): `human.sqlite` `live_account_approvals`, read only.
 pub mod live_approval;
+pub mod live_caps;
 pub mod market_feed;
 // The one-name paper test (`src/bin/kis-paper-one-name.rs`): only the build
 // with the order sender has it.
@@ -891,23 +892,25 @@ pub(crate) fn load(conn: &Connection, id: &str) -> Result<(IntentHandoff, OrderR
     }
     Ok((handoff, record))
 }
-/// The open quantity execd's book holds of `account` and `instrument` from
-/// live orders — every live order's fills, buys less sells (safety audit MED:
-/// what is held now, not a buy ever made), never below zero — the ground on
-/// which preflight check 5 lets an order adding no risk, of at most this, go
-/// while the account's ON is off or does not read
-/// (`stock_execution::ApprovalEvidence::with_live_open_qty`, `AGENTS.md` §2).
-/// `None` when no live order of the pair filled. Read from execd's own
-/// `orders`, never from the approval ledger. Share actions are not applied: a
-/// live pair is the rare split, and the broker's own sellable check stands.
-pub(crate) fn live_open_qty(
+/// The fills execd's book holds of `account` and `instrument` from live
+/// orders — `(scale, [(submitted instant, signed filled quantity)])`, buys
+/// positive, sells negative, each at the finest scale among them (an order
+/// with no submission instant counts after every share action, as
+/// `book_holding`'s) — the ground on which preflight check 5 lets an order
+/// adding no risk, of at most what they hold, go while the account's ON is
+/// off or does not read (`stock_execution::ApprovalEvidence::with_live_open_qty`,
+/// `AGENTS.md` §2): what is held now, not a buy ever made (safety audit MED),
+/// across the pair's share actions (LIVE-12,
+/// `DurableExecution::preflight_answer`). `None` when no live order of the
+/// pair filled. Read from execd's own `orders`, never from the approval ledger.
+pub(crate) fn live_fills(
     conn: &Connection,
     account: &str,
     instrument: &str,
-) -> Result<Option<stock_domain::numeric::Qty>> {
+) -> Result<Option<(u8, Vec<(i64, i64)>)>> {
     let mut stmt = conn.prepare(
-        "SELECT side, filled_qty_raw, qty_scale FROM orders WHERE account_id=?1 \
-         AND instrument_id=?2 AND filled_qty_raw > 0 \
+        "SELECT side, filled_qty_raw, qty_scale, submitted_at_ns FROM orders \
+         WHERE account_id=?1 AND instrument_id=?2 AND filled_qty_raw > 0 \
          AND execution_mode IN ('LIMITED_LIVE','PRODUCTION_LIVE')",
     )?;
     let rows = stmt
@@ -916,24 +919,27 @@ pub(crate) fn live_open_qty(
                 r.get::<_, String>(0)?,
                 r.get::<_, i64>(1)?,
                 r.get::<_, i64>(2)?,
+                r.get::<_, Option<i64>>(3)?,
             ))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    let Some(scale) = rows.iter().map(|(_, _, scale)| *scale).max() else {
+    let Some(scale) = rows.iter().map(|(_, _, scale, _)| *scale).max() else {
         return Ok(None);
     };
     let scale = u8::try_from(scale).map_err(|_| invalid("an order's qty scale is out of range"))?;
-    let mut open: i128 = 0;
-    for (side, filled, own) in rows {
+    let mut fills = Vec::with_capacity(rows.len());
+    for (side, filled, own, submitted) in rows {
         let own = u8::try_from(own).map_err(|_| invalid("an order's qty scale is out of range"))?;
-        let factor = 10_i128
+        let factor = 10_i64
             .checked_pow(u32::from(scale - own))
             .ok_or_else(|| invalid("an order's qty scale is out of range"))?;
-        let filled = i128::from(filled) * factor;
-        open += if side == "BUY" { filled } else { -filled };
+        let filled = filled
+            .checked_mul(factor)
+            .ok_or_else(|| invalid("the open quantity overflows"))?;
+        let signed = if side == "BUY" { filled } else { -filled };
+        fills.push((submitted.unwrap_or(i64::MAX), signed));
     }
-    let open = i64::try_from(open.max(0)).map_err(|_| invalid("the open quantity overflows"))?;
-    Ok(Some(stock_domain::numeric::Qty::new(open, scale)?))
+    Ok(Some((scale, fills)))
 }
 pub(crate) fn fresh(conn: &Connection, account: &str, instrument: &str, now: i64) -> Result<bool> {
     Ok(conn.query_row("SELECT state='MATCHED' AND observed_at_ns <= ?3 AND valid_until_ns >= ?3 FROM execution_truth WHERE account_id=?1 AND instrument_id=?2",

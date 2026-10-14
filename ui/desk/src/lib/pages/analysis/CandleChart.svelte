@@ -23,11 +23,21 @@
     tone: 'wait' | 'stop' | 'runner';
   }
 
+  /** 주문 창의 선(§9-6 D8 가) — 값은 창의 칸, 차트는 그리고 끌기만 넘긴다. limit = 지정가 · stop = 손절 · tp = 익절. */
+  export interface OrderLine {
+    key: string;
+    price: number;
+    title: string;
+    tone: 'limit' | 'stop' | 'tp';
+  }
+
   /** 봉 위 핀(공시 등) — 날짜(거래일)로 붙는다. */
   export interface Mark {
     id: string;
     date: string;
     label: string;
+    /** 러너 공시 규칙이 이 공시로 신규 매수 차단 · 보유 청산 · 불타기 동결을 건다(G12) — 핀이 경고색. */
+    hard?: boolean;
   }
 
   /** 겹침 토글 — 켠 것만 그린다(값은 서버 `overlays`). */
@@ -87,10 +97,13 @@
     TickMarkType,
     createChart,
     createSeriesMarkers,
+    type AutoscaleInfo,
     type CandlestickData,
+    type ChartOptions,
     type HistogramData,
     type IChartApi,
     type IPriceLine,
+    type IRange,
     type ISeriesApi,
     type ISeriesMarkersPluginApi,
     type LineData,
@@ -108,6 +121,7 @@
   import { dimmed, focused, setupDraws } from './setups';
   import { structureAt, structureBoxes, structureLines, structureMarks, zoneEvidenceLines, type StructureBox } from './structure';
   import { priceText } from './view';
+  import { reducedMotion } from '../../shell/motion';
   import { nearestZoneDraws, zoneAt, zoneDraws, zoneLines, type ZoneDraw } from './zones';
   import { edgeZoneLines } from './edge';
 
@@ -139,6 +153,8 @@
     onmark,
     onbreak,
     onolder,
+    orderLines = [],
+    onorderline,
   }: {
     bars: readonly Bar[];
     levels?: readonly Level[];
@@ -188,7 +204,52 @@
     onbreak?: (mark: BreakMark) => void;
     /** 보는 범위가 왼쪽 끝(첫 봉 근처)에 닿으면 — 지난 봉을 더 받을 수 있는 쪽(분봉)이 준다. 받아 붙인 봉 앞으로 보던 자리는 그대로. */
     onolder?: () => void;
+    /**
+     * 주문 창의 선(지정가 · 손절 · 익절 — STAGE-BOUNDARIES §9-6 D8 가). 값은 부모(창의 칸) 것: 차트는 그리고, 끌면 손 아래 가격을
+     * `onorderline(key, price)` 로 넘긴다(부모가 시장 자릿수로 맞춰 칸과 선을 함께 바꾼다). 끄는 동안 차트 이동 · 확대는 멈춘다.
+     */
+    orderLines?: readonly OrderLine[];
+    onorderline?: (key: string, price: number) => void;
   } = $props();
+
+  /**
+   * 시간틀을 바꿀 때(보기가 바뀜) 봉은 즉시 바꾸고 세로 범위만 240ms 동안 옛 범위 → 새 자동 범위로 옮긴다(명세 모션 "시간틀을 바꾼다"
+   * ← TradingView 시간틀 전환, 옆으로 미끄러지지 않음). 시리즈의 autoscaleInfoProvider 가 자동 범위를 보간해 돌려주고, 매 프레임 다시
+   * 걸어 차트가 범위를 다시 묻게 한다 — 끝나면 기본 범위 그대로. 모션 줄이기면 즉시.
+   */
+  const RANGE_EASE_MS = 240;
+  let rangeEase: { from: IRange<number>; start: number } | null = null;
+  let easeRaf = 0;
+
+  function eased(original: () => AutoscaleInfo | null): AutoscaleInfo | null {
+    const target = original();
+    if (!rangeEase || !target?.priceRange) return target;
+    const k = Math.min(1, (performance.now() - rangeEase.start) / RANGE_EASE_MS);
+    const e = 1 - Math.pow(1 - k, 4);
+    const { minValue, maxValue } = target.priceRange;
+    const from = rangeEase.from;
+    return { ...target, priceRange: { minValue: from.from + (minValue - from.from) * e, maxValue: from.to + (maxValue - from.to) * e } };
+  }
+
+  function easeRange(from: IRange<number>): void {
+    if (reducedMotion() || !candles) return;
+    cancelAnimationFrame(easeRaf);
+    rangeEase = { from, start: performance.now() };
+    const step = () => {
+      if (!candles || !rangeEase) return;
+      const done = performance.now() - rangeEase.start >= RANGE_EASE_MS;
+      if (done) rangeEase = null;
+      // A new function each frame: the chart asks the provider again.
+      candles.applyOptions({ autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => eased(original) });
+      if (!done) easeRaf = requestAnimationFrame(step);
+    };
+    easeRaf = requestAnimationFrame(step);
+  }
+
+  /** 주문 선을 잡는 거리(px) — 선 위아래. */
+  const ORDER_GRAB = 6;
+  let orderPriceLines: IPriceLine[] = [];
+  let dragKey: string | null = null;
 
   /** 왼쪽 끝에서 이만큼 봉 안쪽에 들어오면 지난 쪽을 청한다. */
   const OLDER_EDGE = 10;
@@ -408,6 +469,13 @@
     }
     const next = bars.map((b, i) => candlePoint(b, t[i], forming(i), c));
     const keep = sameView ? chart.timeScale().getVisibleLogicalRange() : null;
+    // Another view of the same instrument over a drawn one (a timeframe switch — `resetKey` is
+    // market/symbol/tf/…): ease the vertical range from where it was. Another instrument starts anew.
+    const instrumentOf = (key: string | null) => key?.split('/').slice(0, 2).join('/') ?? null;
+    const fromRange =
+      !sameView && n0 > 0 && instrumentOf(held.key) !== null && instrumentOf(held.key) === instrumentOf(resetKey)
+        ? candles.priceScale().getVisibleRange()
+        : null;
     // 지난 봉을 앞에 붙였으면(같은 보기, 옛 첫 봉이 k 번째로 밀림) 보던 범위도 k 봉 뒤로 — 화면이 튀지 않게.
     const shift = sameView && n0 > 0 ? Math.max(0, t.indexOf(held.times[0])) : 0;
     candles.setData(next);
@@ -418,6 +486,7 @@
     applyOverlays();
     applyMarkers();
     applyBands();
+    if (fromRange) easeRange(fromRange);
   }
 
   function lineData(values: readonly (number | null)[], t: Time[]): (LineData<Time> | WhitespaceData<Time>)[] {
@@ -672,15 +741,17 @@
       if (!firstOfDate.has(b.date)) firstOfDate.set(b.date, i);
     });
     // 같은 날 공시가 여럿이면 핀 하나 + 건수(핀이 봉 위로 기둥처럼 쌓여 차트를 가리지 않게) — 누르면 그날 첫 공시.
-    const byDate = new Map<string, { id: string; n: number }>();
+    const byDate = new Map<string, { id: string; n: number; hard: boolean }>();
     for (const m of marks) {
       const seen = byDate.get(m.date);
-      if (seen) seen.n += 1;
-      else byDate.set(m.date, { id: m.id, n: 1 });
+      if (seen) {
+        seen.n += 1;
+        seen.hard ||= m.hard === true;
+      } else byDate.set(m.date, { id: m.id, n: 1, hard: m.hard === true });
     }
     for (const [date, g] of byDate) {
       const i = firstOfDate.get(date);
-      if (i !== undefined) out.push({ time: t[i], position: 'aboveBar', shape: 'arrowDown', color: c.accent, size: 1, id: `mark:${g.id}`, ...(g.n > 1 ? { text: String(g.n) } : {}) });
+      if (i !== undefined) out.push({ time: t[i], position: 'aboveBar', shape: 'arrowDown', color: g.hard ? c.warn : c.accent, size: 1, id: `mark:${g.id}`, ...(g.n > 1 ? { text: String(g.n) } : {}) });
     }
     // 확정 스윙 고저 — 서버 봉 이름표(일봉 "YYYY-MM-DD" · 분봉 "YYYY-MM-DD HH:MM")로 붙인다.
     const sw = show.swings ? overlays?.swings : null;
@@ -897,9 +968,66 @@
     // 두 번 누르기 = 처음 범위(마지막 initialSpan 봉).
     const reset = () => interactive && showLast(initialSpan);
     box.addEventListener('dblclick', reset);
+    // 주문 선 끌기(§9-6 D8 가) — 손 가까이(ORDER_GRAB) 선이 있으면 차트의 끌기보다 먼저 잡는다(캡처 단계).
+    const localY = (e: PointerEvent) => e.clientY - box.getBoundingClientRect().top;
+    const nearLine = (y: number): string | null => {
+      if (!candles || !onorderline) return null;
+      let best: string | null = null;
+      let gap = ORDER_GRAB + 1;
+      for (const l of orderLines) {
+        const ly = candles.priceToCoordinate(l.price);
+        if (ly !== null && Math.abs(ly - y) < gap) {
+          gap = Math.abs(ly - y);
+          best = l.key;
+        }
+      }
+      return best;
+    };
+    let held: Pick<ChartOptions, 'handleScroll' | 'handleScale'> | null = null;
+    const down = (e: PointerEvent) => {
+      const key = nearLine(localY(e));
+      if (!key || !chart) return;
+      dragKey = key;
+      e.stopPropagation();
+      e.preventDefault();
+      box.setPointerCapture(e.pointerId);
+      const o = chart.options();
+      held = { handleScroll: o.handleScroll, handleScale: o.handleScale };
+      chart.applyOptions({ handleScroll: false, handleScale: false });
+    };
+    const move = (e: PointerEvent) => {
+      const y = localY(e);
+      if (dragKey) {
+        e.stopPropagation();
+        const p = candles?.coordinateToPrice(y);
+        if (p !== null && p !== undefined && Number.isFinite(p)) onorderline?.(dragKey, p);
+        return;
+      }
+      const cursor = orderLines.length && nearLine(y) ? 'ns-resize' : '';
+      if (box.style.cursor !== cursor) box.style.cursor = cursor;
+    };
+    const up = (e: PointerEvent) => {
+      if (!dragKey) return;
+      dragKey = null;
+      if (box.hasPointerCapture(e.pointerId)) box.releasePointerCapture(e.pointerId);
+      if (held && chart) chart.applyOptions(held);
+      held = null;
+    };
+    box.addEventListener('pointerdown', down, true);
+    box.addEventListener('pointermove', move, true);
+    box.addEventListener('pointerup', up, true);
+    box.addEventListener('pointercancel', up, true);
     applyData();
+    applyOrderLines();
     return () => {
       box.removeEventListener('dblclick', reset);
+      box.removeEventListener('pointerdown', down, true);
+      box.removeEventListener('pointermove', move, true);
+      box.removeEventListener('pointerup', up, true);
+      box.removeEventListener('pointercancel', up, true);
+      orderPriceLines = [];
+      cancelAnimationFrame(easeRaf);
+      rangeEase = null;
       ro.disconnect();
       chart?.remove();
       chart = null;
@@ -913,6 +1041,28 @@
       rsiSeries = null;
       macdSeries = [];
     };
+  });
+
+  /** 주문 선 — 지정가 = 글자색 실선, 손절 = 경고색 점선, 익절 = 흐린 점선(축 표지에 이름 · 값). */
+  function applyOrderLines(): void {
+    if (!candles || !palette) return;
+    for (const l of orderPriceLines) candles.removePriceLine(l);
+    const c = palette;
+    orderPriceLines = orderLines.map((l) =>
+      candles!.createPriceLine({
+        price: l.price,
+        color: l.tone === 'stop' ? c.crit : l.tone === 'tp' ? c.ink2 : c.ink,
+        lineWidth: 2,
+        lineStyle: l.tone === 'limit' ? LineStyle.Solid : LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: l.title,
+      }),
+    );
+  }
+
+  $effect(() => {
+    void orderLines;
+    applyOrderLines();
   });
 
   $effect(() => {

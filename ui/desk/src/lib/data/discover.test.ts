@@ -1,14 +1,33 @@
 /**
- * §17 시장 후보 가드 · 화면 계산(가상 스크롤 창 · 면 필터 드롭다운 · 변화율 칸 · 비교 바구니).
- * 입력은 Rust 생산자 골든(rust/stock-host/tests/fixtures/discover/golden — stage-1 export + 단계 4 생산자 열 + 실제 쓰기 경로로 채운
- * 러너 상태 폴더)이다. 생산자 출력이 계약에서 벗어나면 여기서 먼저 깨진다.
+ * §17 시장 후보 가드 · 화면 계산(가상 스크롤 창 · 러너 후보 거르기 · 등급 칸 · 검색식 · 발견 태그 · 비교 바구니).
+ * 입력은 Rust 생산자 골든(rust/stock-host/tests/fixtures/discover/golden — stage-1 export + 실제 쓰기 경로로 채운 러너 상태 폴더)이다.
+ * ③(2026-10-14): 후보 목록은 러너의 열린 후보다 — 구 Python 표시 스캔의 스캔 머리·깔때기·스캔 행·면·러너 조인·검색식 영수증은
+ * 계약에 없다. 골든은 최종 빌드에서 다시 쓰이므로 새 계약을 **있는 것**으로 확인하고, 없앤 키가 없어도 읽히는지는 손으로 지운 사본으로 본다.
  */
 import { describe, expect, it } from 'vitest';
 import { fixtureTopic } from '../fixtures/index';
-import { COMPARE_MAX, filterRows, gradeScoreText, pctText, rowKey, setFacet, toggleCompare, toggleFacet, virtualWindow } from '../pages/discover/view';
+import {
+  COMPARE_MAX,
+  NO_GRADING_RULE,
+  filterOptions,
+  filterRows,
+  gradeCell,
+  gradeKey,
+  keyMarket,
+  pruneSelection,
+  rowKey,
+  screenerText,
+  setFilter,
+  tagGroups,
+  tagText,
+  toggleCompare,
+  virtualWindow,
+} from '../pages/discover/view';
+import type { CandidateGrade, ScreenerReading } from './candidateGrade';
 import { ContractError } from './contracts';
-import { parseDiscover, parseScreener, parseWatchlist, type ScanRow } from './discover';
+import { parseDiscover, parseScreener, parseWatchlist } from './discover';
 import { DISCOVER_TOPICS, topicForWs } from './protocol';
+import type { CandidateTags, RunnerCandidateRow } from './runtime';
 
 type Loose = Record<string, any>;
 
@@ -24,34 +43,52 @@ function contractPath(fn: () => unknown): string {
   throw new Error('ContractError 가 나지 않음');
 }
 
+/** ③ 서버 모양 그대로 — 계약에 있는 키만 골라 담은 사본(`{market, counts{KR|US:{runner}}, runner, core, gaps}`). */
+function contractOnly(r: Loose): Loose {
+  const d = r.data;
+  const runner = d.runner;
+  r.data = {
+    market: d.market,
+    counts: { KR: { runner: d.counts.KR.runner }, US: { runner: d.counts.US.runner } },
+    runner: { runtime_source: runner.runtime_source, lanes: runner.lanes, rows: runner.rows, blank_reason: runner.blank_reason },
+    core: d.core,
+    gaps: d.gaps,
+  };
+  return r;
+}
+
 describe('생산자 골든은 §17 가드를 통과한다(두 시장 같은 깊이)', () => {
-  it('후보 국장·미장 — 표시 스캔 퇴역 · 러너 발굴 · 토글 수 · 서버 공백', () => {
+  it('후보 국장·미장 = 러너 발굴 · 토글 수 = 러너 열린 후보 수 · core · 서버 공백', () => {
     const kr = parseDiscover(raw('discoverKr')).data;
     const us = parseDiscover(raw('discoverUs')).data;
     expect(kr.market).toBe('KR');
     expect(us.market).toBe('US');
     expect(kr.counts).toEqual(us.counts);
-    // 표시 스캔은 두 시장 모두 퇴역(국장 = 구 Python 스캔 동결본) — 스캔 행·깔때기·면 없이 사유, 후보는 러너 발굴 블록.
-    for (const d of [kr, us]) {
-      expect(d.scan).toBeNull();
-      expect(d.rows).toBeNull();
-      expect(d.facets).toBeNull();
-      expect(d.rows_blank_reason).toContain('러너 발굴');
-      expect(d.gaps.map((g) => g.field)).toEqual(expect.arrayContaining(['scan']));
-    }
-    expect(kr.counts.KR).toEqual({ scan: null, runner: 3 });
+    expect(kr.counts).toEqual({ KR: { runner: 3 }, US: { runner: 1 } });
     expect(kr.runner.runtime_source.status).toBe('READY');
+    // 서버 순서 = 최근 발굴 먼저(러너 결정 시각) — 화면은 순서를 바꾸지 않는다.
+    expect(kr.runner.rows?.map((c) => c.symbol)).toEqual(['111111', '000660', '005930']);
     expect(kr.runner.rows?.find((c) => c.symbol === '005930')?.state).toBe('SCENARIO_READY');
     expect(us.runner.rows?.map((c) => c.symbol)).toEqual(['AAPL']);
+    // 행마다 러너가 다시 적은 등급·화면 문서(세 모양 중 하나) — 서버 판본 전 응답이면 null.
+    for (const row of [...(kr.runner.rows ?? []), ...(us.runner.rows ?? [])]) {
+      expect(row.candidate_grade === null || ['graded', 'screen', 'absent'].includes(row.candidate_grade.kind)).toBe(true);
+    }
     expect(us.core.status).toBe('PRESENT');
     expect(kr.core.status).toBe('MISSING');
     expect(kr.core.rows).toBeNull();
-    // P-09 의 60일 일봉·밸류에이션·최근 이벤트는 칸마다 ui.symbol_quick.v1 이 채운다 — 후보 모델은 더 공백으로 선언하지 않는다.
-    for (const d of [kr, us]) expect(d.gaps.map((g) => g.field).filter((f) => f.startsWith('compare_'))).toEqual([]);
+    for (const d of [kr, us]) expect(d.gaps.map((g) => g.field)).toEqual(expect.arrayContaining(['core_second_layer']));
     expect(kr.row_defects).toEqual([]);
   });
 
-  it('관심종목 · 검색식 — 퇴역 생산자는 null + 사유, 미장 영수증은 사유', () => {
+  it('계약 키만 있는 ③ 서버 응답이 그대로 읽힌다(없앤 칸을 요구하는 가드는 모든 봉투를 거부한다)', () => {
+    const kr = parseDiscover(contractOnly(raw('discoverKr'))).data;
+    expect(kr.counts.KR).toEqual({ runner: 3 });
+    expect(kr.runner.rows?.length).toBe(3);
+    expect(Object.keys(kr)).toEqual(['market', 'counts', 'runner', 'core', 'gaps', 'row_defects', 'cuts']);
+  });
+
+  it('관심종목 · 검색식 — 퇴역 생산자는 null + 사유, 검색식 탭은 영수증 없이 태그 edge · 팩터 스크린', () => {
     // 관심종목 목록은 퇴역 생산자(구 Python) — 행·건수 null + 사유(러너 후보가 어디 있는지), 구획 상태도 퇴역.
     const w = parseWatchlist(raw('watchlist')).data;
     expect(w.rows).toBeNull();
@@ -59,11 +96,8 @@ describe('생산자 골든은 §17 가드를 통과한다(두 시장 같은 깊�
     expect(w.rows_blank_reason).toContain('러너 블록');
     expect(w.state.health).toBe('RETIRED_PRODUCER');
     const s = parseScreener(raw('screener')).data;
-    // 국장 검색식 영수증도 퇴역 스캔의 산출물 — null + 사유.
-    expect(s.markets.KR.receipts).toBeNull();
-    expect(s.markets.KR.receipts_blank_reason).toContain('구 Python 국장 표시 스캔');
-    expect(s.markets.US.receipts).toBeNull();
-    expect(s.markets.US.receipts_blank_reason).toBeTruthy();
+    expect(Object.keys(s.markets.KR)).toEqual(['tag_edge', 'tag_edge_blank_reason', 'factor_screen', 'factor_screen_blank_reason', 'hidden_gem', 'hidden_gem_blank_reason']);
+    expect(s.markets.KR.tag_edge?.significant.length).toBe(1);
     expect(s.markets.US.factor_screen?.rows.length).toBe(2);
   });
 
@@ -90,88 +124,140 @@ describe('생산자 골든은 §17 가드를 통과한다(두 시장 같은 깊�
 });
 
 describe('가드는 계약 밖 값을 거부하고, 행 결함은 그 행만 뺀다', () => {
-  // (스캔 행의 러너 조인 결함 가드 — 스캔 행을 내는 생산자가 퇴역해 골든에 행이 없다. 가드 코드는 그대로.)
-
   it('시장이 KR·US 밖이면 모델 오류', () => {
     const r = raw('discoverUs');
     r.data.market = 'JP';
     expect(contractPath(() => parseDiscover(r))).toBe('$.data.market');
   });
 
-  it('스캔 원천이 없으면 rows null 그대로(빈 목록으로 바꾸지 않음)', () => {
+  it('러너 원천을 못 읽으면 rows·lanes null 그대로(빈 목록으로 바꾸지 않음), 토글 수도 null', () => {
     const r = raw('discoverKr');
-    r.data.rows = null;
-    r.data.facets = null;
-    expect(parseDiscover(r).data.rows).toBeNull();
+    r.data.runner.rows = null;
+    r.data.runner.lanes = null;
+    r.data.runner.blank_reason = 'runtime.sqlite 를 열 수 없음';
+    r.data.counts.KR.runner = null;
+    const d = parseDiscover(r).data;
+    expect(d.runner.rows).toBeNull();
+    expect(d.runner.lanes).toBeNull();
+    expect(d.runner.blank_reason).toBe('runtime.sqlite 를 열 수 없음');
+    expect(d.counts.KR.runner).toBeNull();
+  });
+
+  it('등급 문서가 계약 밖이면 그 행만 형식 결함으로 뺀다', () => {
+    const r = raw('discoverKr');
+    r.data.runner.rows[0].candidate_grade = { grade: 'Z', rule: 'x', rule_version: 'y' };
+    const d = parseDiscover(r).data;
+    expect(d.runner.rows?.length).toBe(2);
+    expect(d.row_defects.map((x) => x.list)).toEqual(['$.data.runner.rows']);
   });
 });
 
 describe('화면 계산 — 값을 만들지 않는다', () => {
-  // 순수 화면 함수의 단위 시험 — 스캔 행을 내던 생산자가 퇴역해 골든에 행이 없어, 형식이 맞는 행을 여기서 만든다.
-  const scanRow = (over: Partial<ScanRow>): ScanRow => ({
-    display_rank: null, rank: null, symbol: null, name: null, market: 'KR', sector: null, board: null, grade: null,
-    scores: { context: null, swing: null, intraday: null }, scan_strategy: null, scan_strategies: [], entry_strategy: null,
-    playbook: null, candidate_types: [], candidate_origin: null, style: null, sector_rs_flag: null, key_levels: null,
-    do_not_chase_above: null, current_price: null, current_price_asof: null, current_price_stale: null, current_price_basis: null,
-    current_price_date: null, industry: null, reference_price: { value: null, basis: 'SCAN_PRICE', as_of: null }, change: null,
-    level_distance_atr: null, thesis: null, invalidation: [], match: null, missing_capabilities: [], risk_flags: [],
-    candidate_id: null, scan_run_id: null, watchlisted: null, runner: null, blank_reason: null,
+  // 러너 행의 화면 함수 단위 시험 — 형식이 맞는 최소 행을 여기서 만든다(골든은 등급 문서가 한 모양뿐).
+  const graded = (g: 'A' | 'B' | 'C'): CandidateGrade => ({
+    kind: 'graded', rule: 's04_candidate_grade.v4', rule_version: 'axes5:a3:b2:pb50', grade: g, axes_hit: ['SCREENER_HIT', 'LEADERSHIP'],
+    axes_missing: [], a_reachable: g !== 'A', playbook: null, candidate_types: [], screen: null, screeners: [], hidden_gem_grade: null,
+    source_tags: [], source_eligible: null, starter_grade: null, blank_reason: null,
+  });
+  const pass: ScreenerReading = { screener: 'SCREENER_SEPA_STAGE2', verdict: 'MATCH', gate: null, after_undecided: null, undecided: [], receipt: null };
+  const screenOnly: CandidateGrade = {
+    kind: 'screen', rule: 's04_candidate_grade.v4', rule_version: 'axes5:a3:b2:pb50', candidate_types: null, screen: null,
+    screeners: [
+      pass,
+      { screener: 'SCREENER_THEME_LEADER', verdict: 'DIED_AT', gate: 'THEME_CLUSTER_MEMBER', after_undecided: false, undecided: [], receipt: 'SCREENER_THEME_LEADER_DIED_AT_THEME_CLUSTER_MEMBER' },
+    ],
+    blank_reason: null,
+  };
+  const absent: CandidateGrade = { kind: 'absent', cause: { owner: 'desk', code: 'DESK_SCENARIO_NOT_PUBLISHED', args: {} }, blank_reason: null };
+  const row = (id: string, over: Partial<RunnerCandidateRow>): RunnerCandidateRow => ({
+    candidate_id: id, instrument_id: `KR:${id}`, market: 'KR', symbol: id, name: null, strategy_id: 'S04_SWING_BREAKOUT', strategy_version: '1.0.0',
+    structural_scope: 'base-1', horizon: 'DAYS', discovery_axis: 'STRUCTURAL', state: 'DISCOVERED', entry_state: null, revision: 1,
+    created_at: null, observing_at: null, ready_at: null, last_step_at: null, decision: null, last_why_not: null, order: null, family: null,
+    scenario: null, terminal_reason: null, ended_at: null, blank_reason: null, current: null, distance: null, playbook: null, candidate_grade: null,
     ...over,
   });
-  const grade = (g: string) => ({ grade: g, axes_hit: [], axes_missing: [], basis: null });
-  const rows = (): ScanRow[] => [
-    scanRow({ display_rank: 1, symbol: '005930', grade: grade('B'), scan_strategy: 'PULLBACK_TREND', match: { status: 'VALID', outcomes: [] }, scores: { context: 88.2, swing: null, intraday: null } }),
-    scanRow({ display_rank: 2, symbol: '000660', grade: grade('B'), scan_strategy: 'PULLBACK_TREND', match: { status: 'UNSUPPORTED', outcomes: [] } }),
-    scanRow({ display_rank: 3, symbol: '035720', grade: grade('C'), scan_strategy: 'BREAKOUT', match: { status: 'VALID', outcomes: [] } }),
-    scanRow({ display_rank: 4, symbol: '123456', scan_strategy: 'BREAKOUT', scores: { context: 70, swing: null, intraday: null } }),
+  const rows = (): RunnerCandidateRow[] => [
+    row('005930', { state: 'SCENARIO_READY', entry_state: 'WATCH', candidate_grade: graded('B') }),
+    row('000660', { state: 'OBSERVING', candidate_grade: absent }),
+    row('035720', { strategy_id: 'S11_SETUP', candidate_grade: screenOnly }),
+    row('123456', { candidate_grade: graded('B') }),
   ];
 
-  it('가상 스크롤: 보이는 행 + 위아래 여유만 그린다(218행 → 30행 안쪽)', () => {
-    const w = virtualWindow(0, 600, 60, 218, 8);
-    expect(w).toEqual({ start: 0, end: 19, offset: 0, total: 218 * 60 });
-    const mid = virtualWindow(6000, 600, 60, 218, 8);
+  it('가상 스크롤: 보이는 행 + 위아래 여유만 그린다(200행 → 30행 안쪽)', () => {
+    const w = virtualWindow(0, 600, 60, 200, 8);
+    expect(w).toEqual({ start: 0, end: 19, offset: 0, total: 200 * 60 });
+    const mid = virtualWindow(6000, 600, 60, 200, 8);
     expect(mid.start).toBe(92);
     expect(mid.end - mid.start).toBeLessThanOrEqual(30);
     expect(mid.offset).toBe(92 * 60);
     // 범위를 넘은 스크롤·빈 목록에도 창은 목록 안.
-    const past = virtualWindow(1e9, 600, 60, 25, 8);
-    expect(past.end).toBe(25);
+    expect(virtualWindow(1e9, 600, 60, 25, 8).end).toBe(25);
     expect(virtualWindow(0, 600, 60, 0, 8)).toEqual({ start: 0, end: 0, offset: 0, total: 0 });
   });
 
-  it('면 필터: 순서를 지키며 빼기만 하고, 같은 칩을 다시 누르면 풀린다', () => {
+  it('거르기: 칸의 값 목록은 행을 세기만 하고(많은 순 · 값 없음은 뒤), 거르기는 순서를 지키며 빼기만 한다', () => {
     const all = rows();
-    const sel = toggleFacet({}, 'grade', 'B');
-    const kept = filterRows(all, sel, 'KR');
-    expect(kept.every((r) => r.grade?.grade === 'B')).toBe(true);
-    expect(kept.map((r) => r.display_rank)).toEqual(all.filter((r) => r.grade?.grade === 'B').map((r) => r.display_rank));
-    expect(filterRows(all, toggleFacet(sel, 'grade', 'B'), 'KR')).toEqual(all);
+    const opts = filterOptions(all);
+    expect(opts.grade).toEqual([
+      { code: 'B', count: 2 },
+      { code: 'DESK_SCENARIO_NOT_PUBLISHED', count: 1 },
+      { code: NO_GRADING_RULE, count: 1 },
+    ]);
+    expect(opts.entry_state).toEqual([{ code: 'WATCH', count: 1 }, { code: null, count: 3 }]);
+    const sel = setFilter({}, 'grade', 'B');
+    expect(filterRows(all, sel).map((r) => r.symbol)).toEqual(['005930', '123456']);
+    expect(filterRows(all, setFilter(sel, 'grade', undefined))).toEqual(all);
     // 값 없음(null)도 고를 수 있다.
-    expect(filterRows(all, toggleFacet({}, 'grade', null), 'KR').every((r) => r.grade?.grade == null)).toBe(true);
+    expect(filterRows(all, setFilter({}, 'entry_state', null)).every((r) => r.entry_state === null)).toBe(true);
+    // 목록에서 사라진 값의 선택은 걷어 낸다.
+    expect(pruneSelection({ grade: ['A'], strategy: ['S11_SETUP'] }, opts)).toEqual({ strategy: ['S11_SETUP'] });
   });
 
-  it('드롭다운: 한 칸에 코드 하나(값 없음 포함), 전체로 되돌리면 그 칸은 거르지 않는다', () => {
-    const all = rows();
-    const sel = setFacet({}, 'scan_strategy', all[0].scan_strategy);
-    const kept = filterRows(all, sel, 'KR');
-    expect(kept.length).toBeGreaterThan(0);
-    expect(kept.every((r) => r.scan_strategy === all[0].scan_strategy)).toBe(true);
-    expect(filterRows(all, setFacet(sel, 'scan_strategy', undefined), 'KR')).toEqual(all);
-    const status = all[0].match?.status ?? null;
-    expect(filterRows(all, setFacet({}, 'match_status', status), 'KR').every((r) => (r.match?.status ?? null) === status)).toBe(true);
+  it('등급 칸: S04 = 러너 등급 글자 · 등급 규칙 없는 패키지 = "규칙 없음"(빈칸 아님) · 문서 없음 = 빈 원 + 레지스트리 원인', () => {
+    expect(gradeKey(graded('A'))).toBe('A');
+    expect(gradeCell(graded('B'))).toMatchObject({ text: 'B', mark: false });
+    expect(gradeCell(graded('B')).tip).toContain('적중 축 스크리너 적중 · 주도주');
+    expect(gradeCell(screenOnly)).toMatchObject({ text: '규칙 없음', mark: false });
+    expect(gradeCell(screenOnly).tip).toContain('검색식 통과 1/2');
+    const a = gradeCell(absent);
+    expect(a.mark).toBe(true);
+    expect(a.tip).toContain('러너가 이 후보의 시나리오 평가 문서를 게시하지 않음');
+    expect(a.tip).not.toContain('DESK_');
+    // 옛 서버(원인 키 없음) = 서버 문장.
+    expect(gradeCell({ kind: 'absent', cause: null, blank_reason: '러너가 평가를 게시한 적 없음' }).tip).toBe('러너가 평가를 게시한 적 없음');
   });
 
-  it('목록 칸: 등급+점수 한 칸 · 변화율은 서버 % 그대로(없으면 사유와 "—")', () => {
-    for (const r of rows()) {
-      expect(gradeScoreText(r)).toBe(`${r.grade?.grade ?? '—'} ${r.scores.context === null ? '—' : r.scores.context.toFixed(1)}`);
-    }
-    expect(pctText(null)).toBe('—');
-    expect(pctText(7.9231)).toBe('+7.92%');
-    expect(pctText(-0.5)).toBe('−0.50%');
+  it('검색식: 통과 · 탈락 지점 관문 · 판정 못 함(처음 관문) · 검색식 층 없음 — 사전 말', () => {
+    expect(screenerText(pass)).toEqual({ verdict: '통과', gate: null, note: null });
+    const died = screenerText({ screener: 'SCREENER_THEME_LEADER', verdict: 'DIED_AT', gate: 'TURNOVER_FLOOR', after_undecided: true, undecided: [], receipt: null });
+    expect(died).toEqual({ verdict: '탈락', gate: 'TURNOVER_FLOOR', note: '앞 관문 중 판정 못 한 것이 있었음' });
+    const und: ScreenerReading = { screener: 'SCREENER_SUPPLY_LEADER', verdict: 'UNDECIDED', gate: 'SUPPLY_STREAK', after_undecided: null, undecided: ['SUPPLY_STREAK', 'RS_LEADER_OR_SUPPLY_ACCEL'], receipt: null };
+    expect(screenerText(und)).toEqual({ verdict: '판정 못 함', gate: 'SUPPLY_STREAK', note: '판정 못 한 관문 2개' });
+    expect(screenerText({ ...und, verdict: null, gate: null, undecided: [] }).verdict).toBe('이 시장에 검색식 층 없음');
   });
 
-  it('비교 바구니: 최대 3, 같은 행은 빼기', () => {
-    const keys = rows().slice(0, 4).map(rowKey);
+  it('발견 태그: 가족별로 묶고(레지스트리 가족 순서) · 판정 못 한 태그는 따로 · 지지 합류는 수 그대로', () => {
+    const tags: CandidateTags = {
+      status: 'TAGGED', rule: 'candidate-tags.2026-10-13.1', screened_at: null, as_of_bar: null, why: null, cause: null,
+      present: [
+        { tag: 'SCREENER_SEPA_STAGE2', family: 'screener' },
+        { tag: 'TREND_TEMPLATE_PASS', family: 'trend_template' },
+        { tag: 'LEVEL_CONFLUENCE_5', family: 'level_confluence' },
+      ],
+      undecided: [{ tag: 'SELECT_QUALITY_JUDGED', family: 'select_quality' }, { tag: 'NEW_TAG', family: 'brand_new' }],
+    };
+    expect(tagGroups(tags).map((g) => g.family)).toEqual(['trend_template', 'level_confluence', 'screener', 'select_quality', 'brand_new']);
+    expect(tagGroups(tags).find((g) => g.family === 'select_quality')).toEqual({ family: 'select_quality', present: [], undecided: ['SELECT_QUALITY_JUDGED'] });
+    expect(tagText('LEVEL_CONFLUENCE_5')).toBe('지지 레벨 5중 합류');
+    expect(tagText('SCREENER_SEPA_STAGE2')).toBe('SEPA 2단계');
+    // 행이 없거나 못 읽으면 칸이 null — 묶음은 비고, 까닭은 호출자가 cause 로 말한다.
+    expect(tagGroups({ ...tags, present: null, undecided: null })).toEqual([]);
+  });
+
+  it('비교 바구니: 키 = 시장:러너 후보 id · 최대 3, 같은 키는 빼기', () => {
+    const keys = rows().map((r) => rowKey('KR', r));
+    expect(keyMarket(keys[0])).toBe('KR');
+    expect(keyMarket('JP:x')).toBeNull();
     let basket: string[] = [];
     for (const k of keys) basket = toggleCompare(basket, k);
     expect(basket).toEqual(keys.slice(0, COMPARE_MAX));

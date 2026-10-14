@@ -967,10 +967,8 @@ def test_kr_producer_includes_recent_quarterly_periods_alongside_annual(tmp_path
     assert quarters[0].income_basis == "QUARTER_3M"
     assert quarters[0].cash_flow_basis == "YTD_CUMULATIVE"
     assert quarters[0].operating_cash_flow == 30_000_000
-    # 밸류에이션은 분기(11014)가 아니라 연간(11011) 재무에 앵커된다(EPS 오염 방지).
-    assert analysis.valuation is not None
-    assert "11011" in analysis.valuation.fundamentals_revision
-    assert "11014" not in analysis.valuation.fundamentals_revision
+    # 밸류에이션 수치는 내지 않는다 — 생산자는 1단 하나(G4 · 리드 6e 2026-10-14).
+    assert analysis.valuation is None
     # 모든 분기 period 도 fundamentals evidence 로 pin 된다.
     pinned = {
         analysis.evidence.section("fundamentals").revision,
@@ -2302,8 +2300,10 @@ def _benchmark_closes(start: str = "2023-01-02", end: str = "2026-07-30") -> dic
     return closes
 
 
-def test_pbr_and_bps_are_computed_from_the_price_response_shares(tmp_path) -> None:
-    """P1 — 상장주식수는 이미 부르는 inquire-price 응답에 있다(추가 콜 0)."""
+def test_the_price_response_keeps_the_shares_and_the_kis_reference_pbr(tmp_path) -> None:
+    """P1 — 상장주식수·KIS 통상 PBR 은 이미 부르는 inquire-price 응답에 있다(추가 콜 0). 밸류에이션 수치는
+    1단이 내고(G4 · 리드 6e 2026-10-14), 이 문서의 KIS 참고 PBR 은 1단 위에 겹칠 때 참고 행과 괴리로
+    따라간다(Rust ``read::merge_deep``)."""
     quote = _FakeQuoteClient()
 
     analysis = _produce(tmp_path, quote)
@@ -2314,62 +2314,11 @@ def test_pbr_and_bps_are_computed_from_the_price_response_shares(tmp_path) -> No
     # cpfn 은 단위 미확정 원값이라 금액으로 쓰지 않는다(계약 주석) — 원값 보존만 검증한다.
     assert snapshot.paid_in_capital_raw == 897_514.0
     assert snapshot.face_value == 100.0
-
-    valuation = analysis.valuation
-    # G4: 가격 = 완료 일봉의 마지막 종가(10:00 KST 기준 07-29 = 70,099 — 장중 70,100 이 아님),
-    # BPS = 자본 ÷ 상장주식수 = 70,000, PBR = 그 둘의 비. KIS 통상 pbr(fixture 1.00)은 참고.
+    # 완료 일봉의 마지막 종가(10:00 KST 기준 07-29 = 70,099 — 장중 70,100 이 아님).
     assert snapshot.completed_close == pytest.approx(70_099.0)
-    own_pbr = 70_099 / (350_000_000_000_000 / 5_000_000_000)
-    assert valuation.price == pytest.approx(70_099.0)
-    assert valuation.per == pytest.approx(70_099 / 5_900)
-    assert valuation.bps == pytest.approx(70_000.0)
-    assert valuation.pbr == pytest.approx(own_pbr)
-    assert valuation.shares_outstanding == 5_000_000_000.0
-    assert valuation.shares_basis == "COMMON_LISTED"
-    assert valuation.bps_source == "self" and valuation.pbr_source == "self"
-    # 참고 = KIS 통상 1.00, 괴리 = 이 PBR(≈1.0014) 대비. ±10% 안 → mismatch False.
-    assert valuation.kis_reference_pbr == pytest.approx(1.0)
-    assert valuation.pbr_reference_deviation_pct == pytest.approx((own_pbr - 1.0) * 100)
-    assert valuation.pbr_reference_mismatch is False
-    assert "valuation_shares_outstanding" not in analysis.missing_capabilities
-    assert CompanyAnalysisStore(tmp_path).load("KR", "005930").valuation == valuation
-
-
-def test_pbr_cross_check_flags_when_self_disagrees_with_kis(tmp_path) -> None:
-    quote = _FakeQuoteClient()
-    quote.reference_pbr = "1.15"   # 참고 KIS 1.15 · 기준 ≈1.0014 → 약 -12.9%
-
-    analysis = _produce(tmp_path, quote)
-
-    valuation = analysis.valuation
-    assert valuation.pbr == pytest.approx(70_099 / 70_000)      # 기준(G4), KIS 아님
-    assert valuation.pbr_source == "self"
-    assert valuation.kis_reference_pbr == pytest.approx(1.15)   # 참고
-    assert valuation.pbr_reference_mismatch is True
-    assert valuation.pbr_reference_deviation_pct < -10.0
-
-
-def test_without_a_completed_close_no_valuation_is_made_and_the_reason_stays(tmp_path) -> None:
-    """후보 pin 재분석처럼 일봉 시계열을 받지 않는 경로는 배수의 가격(완료 종가)이 없다 — 장중 표시
-    가격으로 나누지 않고(G4) 밸류에이션을 만들지 않으며, 그 사유를 남긴다."""
-    def market_loader(inner: CompanyAnalysisRequest):
-        return SectionLoad(
-            evidence=SourceEvidence(
-                source="candidate_pinned_chart_and_mark", section="price_bars",
-                revision="candidate_market_rev", member_revisions=("candidate_bar_rev",),
-                as_of=inner.pit_cutoff, health=EvidenceHealth.LIVE, coverage=1.0,
-            ),
-            payload=MarketSnapshot(
-                price=70_100.0, price_as_of=inner.pit_cutoff,
-                bar_revision="candidate_bar_rev",
-            ),
-        )
-
-    analysis = _produce(tmp_path, None, market_loader=market_loader)
-
+    assert snapshot.reference_pbr == pytest.approx(1.0)
     assert analysis.valuation is None
-    assert "valuation_completed_close" in analysis.missing_capabilities
-    assert "valuation_shares_outstanding" not in analysis.missing_capabilities
+    assert not [code for code in analysis.missing_capabilities if code.startswith("valuation")]
 
 
 def test_piotroski_is_projected_from_the_same_scanner_gate(tmp_path) -> None:
@@ -2488,8 +2437,8 @@ def test_net_debt_uses_the_account_name_fallback_for_unmapped_lines(tmp_path) ->
     assert latest.interest_paid == 1_000_000_000_000.0
     # 순차입금 = (10+5+15)조 차입 - (40+20)조 현금성 = -30조(순현금)
     assert latest.net_debt == pytest.approx(-30_000_000_000_000.0)
-    assert analysis.valuation.net_debt == pytest.approx(-30_000_000_000_000.0)
-    assert analysis.valuation.interest_coverage == pytest.approx(45.0)  # 영업이익 45조 / 이자 1조
+    # 밸류에이션의 레버리지(순차입금·이자보상배율)는 1단이 이 기간에서 낸다(pipeline.rs
+    # stage1_valuation_states_the_latest_annual_leverage).
     # coverage 분모는 핵심 17지표 그대로다 — 차입/현금 계정을 6개 더 읽어도 분모가 늘지 않는다
     # (무차입 회사가 '재무 결손'으로 보이면 안 된다). fixture 는 capex 2행이 없어 16/17.
     assert latest.coverage == pytest.approx(16 / 17)

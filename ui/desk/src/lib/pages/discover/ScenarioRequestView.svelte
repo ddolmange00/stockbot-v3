@@ -1,9 +1,9 @@
 <script lang="ts">
   /**
    * `ui.scenario_request.v1` 한 건(러너 S04 규칙을 lake 완료 일봉으로 지금 계산한 분석용 시나리오 — 봇 후보·주문 없음)을 그린다.
-   * 시장 후보 정보 카드(§17.1)와 종목분석 [시나리오 보기]가 같이 쓴다. 성립·불성립·미달 조건은 서버 값만 쓴다(표현만).
+   * 종목분석 [시나리오 보기]와 종합 전망의 S04 칸이 쓴다. 성립·불성립·미달 조건은 서버 값만 쓴다(표현만).
    */
-  import type { ScenarioRequest } from '../../data/candidateDetail';
+  import type { ScenarioRequest } from '../../data/scenarioRequest';
   import { NO_REASON } from '../../blank';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';

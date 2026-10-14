@@ -19,8 +19,18 @@
 //! 9. The deadline passed: the exit machine alone (its fallback), as `bar_step` did.
 //! 10. Observe: the session count and the high water (in the manage window, an actionable bar),
 //!     the exit forecast, the focus watch and the anticipatory streak, PB-MOM's first-session
-//!     low, the V4 structure, the zone and the core invalidation (their own steps until their
-//!     slice), the PB-BRK breakout bar.
+//!     low, the V4 structure.
+//! 11. Stage 1, the zone machine (`zone.rs`) on a playbook ladder lot's judgeable bar: its
+//!     moves, revisions, records and withdrawn legs before anything else reads the lot (lead
+//!     10-14) — then the core invalidation's freeze event (`invalid.rs`) and the PB-BRK
+//!     breakout bar.
+//!
+//! # Stage 2
+//!
+//! The exit, pm and invalid machines on the moved lot; a weak zone rejection's record once the
+//! variant's raises are priced; compose over them and the zone's four sub-machines (the zone's
+//! own effects are stage 1's); the core invalidation's records and withdrawals, unless the bar's
+//! sell is the zone's take-profit (lead 10-14 Q4).
 //!
 //! # After compose
 //!
@@ -37,7 +47,7 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::{Price, RoundMode};
 use stock_domain::quality::Quality;
 use stock_features::{DecisionPrice, Sources};
-use stock_judge::machines::{Exit, Pm, PmState};
+use stock_judge::machines::{Exit, Invalid, Pm, PmState, ZoneAdd};
 use stock_judge::{
     Action, Decisions, Machine, MachineDecisions, Outcome, PlannedSell, RaiseContext, RowRef,
     Subject, Verb, compose_add, decide_batch, settle,
@@ -46,20 +56,19 @@ use stock_position::policies::align_stop;
 use stock_position::policies::focus::{self as focus_kernel, Observation};
 use stock_position::policies::ladder::{LadderFacts, propose_playbook_add, propose_structural_add};
 use stock_position::policies::pyramid::PyramidVerdict;
-use stock_position::{ExitReason, HoldPolicy, PositionPhase};
+use stock_position::{ExitReason, HoldPolicy, PositionPhase, Rule};
 use stock_runtime::event::EventId;
 use stock_runtime::tape::NumericObservation;
 use stock_strategy::playbook::pm::{self as playbook_pm, PmParams, RaiseReason, TrailTf};
 use stock_strategy::registry::capability::CapabilityId;
 
 use super::super::{
-    AddContext, BarView, Cause, EarlyExit, Forecast, Grid, HoldReason, InstrumentGates,
-    InvalidStep, Judge, ManageError, ManagedLot, PyramidBar, SWING_LOW, SWINGS, TICK_RVOL, Work,
-    ZoneInputs, ZoneOutcome, actionable, arms, bar_timeframe, before_rebase, deadline_passed,
-    early_exit, exit_forecast, fact_event_id, feed_price, freeze_breakout, gates_of, hold,
-    in_invalidation_zone, invalid_step, ladder_facts, lot_playbook, mom_day_low, note_session,
-    note_unjudged, observation, observe_focus, pyramid_step, readable_bars, session_activity,
-    suspect_unrebased, tape_error, to_f64, worse_of, zone_fact, zone_step,
+    AddContext, BarView, Cause, Forecast, Grid, HoldReason, InstrumentGates, Judge, ManageError,
+    ManagedLot, PyramidBar, SWING_LOW, SWINGS, TICK_RVOL, Work, actionable, arms, bar_timeframe,
+    before_rebase, deadline_passed, exit_forecast, fact_event_id, feed_price, freeze_breakout,
+    gates_of, hold, in_invalidation_zone, ladder_facts, lot_playbook, mom_day_low, note_session,
+    note_unjudged, note_unjudged_cause, observation, observe_focus, readable_bars,
+    session_activity, suspect_unrebased, tape_error, to_f64, worse_of, zone_fact,
 };
 use super::close::{CloseFacts, judged_close, record_judged_close};
 use super::effect::{self, Feed, Issuer, Raise, Sell, Under};
@@ -67,6 +76,7 @@ use super::levels::level;
 use super::lot::LotCtx;
 use super::memory::{exit_state, set_exit_state};
 use super::request::{SellClass, SellOrigin, SellRequest};
+use super::zone::{ZoneLanes, ZoneRead, finish_weak, lay_revised, zone_lanes, zone_stage};
 use super::{LotLanes, lot_sources, matrix};
 
 /// The V4 structure when none is known (`walk_ladder`'s default).
@@ -79,12 +89,17 @@ pub(super) const EMPTY_LADDER_FACTS: LadderFacts = LadderFacts {
 };
 
 /// The level functions a bar's raise may name.
-const BAR_LEVELS: [&str; 5] = [
+const BAR_LEVELS: [&str; 10] = [
     "breakeven",
     "hl_less_cushion",
     "d1_ema_switch",
     "trail_swing_low",
     "mom_day_low",
+    "h_prime",
+    "m15_swing_low_since_fill",
+    "brk_b2_raise",
+    "rev_r2_raise",
+    "entry_bar_low",
 ];
 
 /// A playbook lot's variant on a bar (`playbook_stop`).
@@ -112,6 +127,8 @@ pub(in crate::composition::manage) struct BarFacts {
     pub(super) pyramid_on: bool,
     /// The lot's playbook variant, for a playbook lot.
     pub(super) playbook: Option<PlaybookFacts>,
+    /// What the zone machine reads of the bar's lanes (default where it does not run).
+    pub(super) zone: ZoneLanes,
 }
 
 /// The one subject's decisions of a batch.
@@ -185,7 +202,12 @@ fn bar_sell(
         },
         reason,
         feed: if deadline { Feed::None } else { Feed::Always },
-        early: matches!(cause, Cause::FailedBreakout | Cause::AnticipatoryStop),
+        // The early exits (map C.1 `early_exit`): the failed breakout, the anticipatory stop,
+        // a strong zone rejection's take-profit.
+        early: matches!(
+            cause,
+            Cause::FailedBreakout | Cause::AnticipatoryStop | Cause::ZoneRejectTakeProfit
+        ),
         price: Some(price),
         structure_low: swing_low,
         facts: if deadline {
@@ -200,7 +222,7 @@ fn bar_sell(
 }
 
 /// The lanes the feature layer reads for `lot` on a bar.
-fn lanes<'a>(
+pub(super) fn lanes<'a>(
     lot: &'a ManagedLot,
     input: &'a BarView<'_>,
     tf: Timeframe,
@@ -551,7 +573,7 @@ pub(in crate::composition::manage) fn bar_tick(
             note_unjudged(lot, "MOM_M3_TRAIL", !since, now);
         }
     }
-    let mut ladder = match &package.ladder {
+    let ladder = match &package.ladder {
         Some(spec) if actionable(quality) => Some(ladder_facts(
             lot,
             input.bars,
@@ -562,95 +584,6 @@ pub(in crate::composition::manage) fn bar_tick(
         )?),
         _ => None,
     };
-    // The zone machine and the core invalidation: their own steps until their slice.
-    if judge.session_ok
-        && actionable(quality)
-        && let Some(spec) = package.ladder
-        && let Some((facts, _)) = ladder.as_mut()
-        && let Some(atr) = facts.daily_atr
-        && let Some(playbook) = facts.playbook.as_mut()
-        && let (Some(first), Some(buffer_bps)) = (lot.memory.first_fill_ns, add_context.buffer_bps)
-    {
-        if let Some(fact) = zone_fact(view, first, now) {
-            let id = fact_event_id(fact).map_err(tape_error)?;
-            if !read.contains(&id) {
-                read.push(id);
-            }
-        }
-        let inputs = ZoneInputs {
-            pivot_bars: spec.pivot_bars,
-            close,
-            now,
-            first,
-            atr,
-            buffer_bps,
-            rvol_ok: add_context
-                .rvol
-                .is_some_and(|rvol| rvol >= add_context.rvol_min),
-            read: &read,
-            source_seq: view.delivery_seq,
-        };
-        let outcome = zone_step(
-            work,
-            lot,
-            view,
-            input.bars,
-            (&judge, account),
-            &inputs,
-            playbook,
-        )?;
-        if outcome == ZoneOutcome::TakeProfit {
-            return early_exit(
-                work,
-                lot,
-                &judge,
-                account,
-                &EarlyExit {
-                    cause: Cause::ZoneRejectTakeProfit,
-                    reason: ExitReason::TakeProfit,
-                    price: close,
-                    swing_low,
-                    quality,
-                    facts: &read,
-                    source_seq: view.delivery_seq,
-                },
-            );
-        }
-    }
-    if judge.session_ok
-        && actionable(quality)
-        && let Some(spec) = package.ladder
-        && let Some(rule) = spec.playbooks
-        && let Some((facts, _)) = ladder.as_mut()
-        && let Some(first) = lot.memory.first_fill_ns
-    {
-        let daily_atr = facts.daily_atr;
-        if let Some(playbook) = facts.playbook.as_mut() {
-            let step = InvalidStep {
-                rule: &rule,
-                first,
-                now,
-                close,
-                daily_atr,
-                add_context,
-                read: &read,
-                source_seq: view.delivery_seq,
-            };
-            invalid_step(
-                work,
-                lot,
-                (view, input.bars, input.calendar),
-                (&judge, account),
-                &step,
-                playbook,
-            )?;
-        }
-    }
-    let higher_low_end = ladder.and_then(|(_, end)| end);
-    // The PB-BRK breakout bar is frozen at the first decision after the fill.
-    if actionable(quality) {
-        freeze_breakout(lot, input.bars, close.scale(), now);
-    }
     let playbook = package.ladder.and_then(|spec| {
         let rule = spec.playbooks?;
         let params = playbook_pm::params(playbook_pm::variant_of(lot_playbook(lot, &rule)?));
@@ -669,15 +602,86 @@ pub(in crate::composition::manage) fn bar_tick(
         })
     });
     let is_playbook = playbook.is_some();
+    // The zone machine's guard (the tag's zone step's): a playbook ladder lot's judgeable bar,
+    // with its D1 structure, its fill and the package's X buffer.
+    let first_fill = lot.memory.first_fill_ns;
+    let zone_on = judge.session_ok
+        && actionable(quality)
+        && ladder
+            .as_ref()
+            .is_some_and(|(facts, _)| facts.daily_atr.is_some() && facts.playbook.is_some())
+        && add_context.buffer_bps.is_some();
+    let zone_lanes = match (zone_on, package.ladder, first_fill) {
+        (true, Some(spec), Some(first)) => ZoneLanes {
+            sell_working: work.sell_working(lot),
+            buffer_bps: add_context.buffer_bps,
+            ..zone_lanes(input, lot, spec.pivot_bars, first, scale, now)
+        },
+        _ => ZoneLanes::default(),
+    };
     let facts = BarFacts {
         judgeable: judge.session_ok && actionable(quality),
         x_focus,
         forecast,
-        ladder: ladder.map(|(facts, _)| facts),
+        ladder: ladder.as_ref().map(|(facts, _)| *facts),
         pyramid_on: market == MarketId::Kr
             || package.ladder.is_some_and(|spec| spec.playbooks.is_some()),
         playbook,
+        zone: zone_lanes,
     };
+
+    // ── stage 1: the zone machine ──
+    let mut zone = None;
+    if zone_on && let Some(first) = first_fill {
+        if let Some(fact) = zone_fact(view, first, now) {
+            let id = fact_event_id(fact).map_err(tape_error)?;
+            if !read.contains(&id) {
+                read.push(id);
+            }
+        }
+        zone = zone_stage(
+            work,
+            lot,
+            package,
+            input,
+            &facts,
+            price,
+            (&instrument, account, &judge),
+            ZoneRead {
+                read: &read,
+                now,
+                source_seq: view.delivery_seq,
+            },
+        )?;
+    }
+    // The core invalidation (invalid.rs): a playbook package's lot whose playbook resolves to
+    // none is said so (W2-8, 84 10-14 — never a silent skip); a playbook lot's freeze event.
+    if judge.session_ok
+        && actionable(quality)
+        && let Some(rule) = package.ladder.and_then(|spec| spec.playbooks)
+    {
+        let unresolved = lot_playbook(lot, &rule).is_none();
+        note_unjudged_cause(lot, "INVALIDATION", "PLAYBOOK_UNRESOLVED", unresolved, now);
+    }
+    let invalid = if is_playbook {
+        Some(super::invalid::decide(
+            work,
+            lot,
+            package,
+            input,
+            &facts,
+            price,
+            (&instrument, account),
+            now,
+        )?)
+    } else {
+        None
+    };
+    let higher_low_end = ladder.and_then(|(_, end)| end);
+    // The PB-BRK breakout bar is frozen at the first decision after the fill.
+    if actionable(quality) {
+        freeze_breakout(lot, input.bars, close.scale(), now);
+    }
 
     // ── the machines ──
     let exit_before = exit_state(lot);
@@ -757,7 +761,7 @@ pub(in crate::composition::manage) fn bar_tick(
             Outcome::Unjudged { .. } => None,
         };
         (
-            [
+            vec![
                 MachineDecisions::of(&exit, exit_before),
                 MachineDecisions::of(&pm, PmState::Live),
             ],
@@ -774,6 +778,43 @@ pub(in crate::composition::manage) fn bar_tick(
             .find(|(held, _)| *held == name)
             .map(|(_, price)| *price)
     };
+    let mut machines = machines;
+    // The core invalidation, decided where invalid_step ran (invalid.rs).
+    let readings = match invalid {
+        Some((decided, readings)) => {
+            machines.push(decided);
+            readings
+        }
+        None => Default::default(),
+    };
+    if let Some(mut stage) = zone {
+        // A weak rejection's revision and record, against the PM variant's own raise this bar
+        // (lead 10-14: subsumed / under the stop measured).
+        if let Some(weak) = stage.weak.take() {
+            let variant = machines
+                .iter()
+                .filter(|machine| machine.machine == Pm::ID)
+                .flat_map(|machine| machine.decided.iter())
+                .flat_map(|decided| decided.actions.iter())
+                .filter(|action| action.verb == Verb::RaiseStop)
+                .filter_map(|action| action.args.first())
+                .filter_map(|name| priced(name.as_str()))
+                .max_by_key(|level| level.raw());
+            finish_weak(
+                work,
+                lot,
+                weak,
+                (facts.zone.trail, variant),
+                (&judge, account),
+                ZoneRead {
+                    read: &read,
+                    now,
+                    source_seq: view.delivery_seq,
+                },
+            )?;
+        }
+        machines.extend(stage.machines);
+    }
     let settled = settle(
         &judgment.set().compose,
         &machines,
@@ -785,9 +826,11 @@ pub(in crate::composition::manage) fn bar_tick(
             filter_each: !is_playbook,
         },
     )?;
+    // The zone's effects were stage 1's; the core invalidation's are applied below.
     if let Some((row, action)) = settled
         .effects
         .iter()
+        .filter(|(row, _)| !row.machine.starts_with("zone.") && row.machine != Invalid::ID)
         .find(|(_, action)| action.verb != Verb::Emit)
     {
         return Err(ManageError::Judgment(format!(
@@ -795,11 +838,50 @@ pub(in crate::composition::manage) fn bar_tick(
             action.verb.spelling()
         )));
     }
+    // The core invalidation's records and withdrawals, before the bar's sell as invalid_step's
+    // were — none on a bar whose sell is the zone's take-profit (lead 10-14 Q4).
+    let zone_sell = settled
+        .sell
+        .as_ref()
+        .is_some_and(|planned| planned.row.machine.starts_with("zone."));
+    if !zone_sell
+        && let Some(invalid) = machines
+            .iter()
+            .find(|machine| machine.machine == Invalid::ID)
+    {
+        super::invalid::apply(
+            work,
+            lot,
+            invalid,
+            &readings,
+            &priced,
+            (&judge, account),
+            ZoneRead {
+                read: &read,
+                now,
+                source_seq: view.delivery_seq,
+            },
+        )?;
+    }
 
     // ── the sell ──
     if let Some(planned) = &settled.sell {
         let sell = bar_sell(lot, planned, price, swing_low, &read, view.delivery_seq)?;
         return effect::sell(work, lot, judgment, &sell, &under).map(|_| ());
+    }
+
+    // ── D3: a holding revision's legs, on a bar that sells nothing (zone.rs) ──
+    if zone_on {
+        lay_revised(
+            work,
+            lot,
+            (&instrument, account, &judge),
+            ZoneRead {
+                read: &read,
+                now,
+                source_seq: view.delivery_seq,
+            },
+        )?;
     }
 
     // ── the raise ──
@@ -812,27 +894,35 @@ pub(in crate::composition::manage) fn bar_tick(
             .as_deref()
             .ok_or(ManageError::Internal("a raise row without its code"))?;
         // STR-32 WP6: a playbook raise says why the stop went there — `pm_reason_<code>` = 1
-        // and the variant's level before alignment (`pm_level`).
+        // and the variant's level before alignment (`pm_level`). The zone's and the core
+        // invalidation's raise as the variant's proposal did (`StructureBreakeven`, its row's
+        // code the reason); the zone's names its revision, the band and the new X (TRADING-
+        // PIPELINE §12-1: "어느 존·근거·사유 코드").
+        let proposed = matches!(planned.row.machine.as_str(), "zone.resist" | "invalid");
         let mut notes = Vec::new();
         if let Some(playbook) = &facts.playbook {
-            let reason = match raise_level(&machines, &planned.row) {
-                Some("breakeven") => Some(playbook_pm::record_code(
-                    RaiseReason::Breakeven,
-                    &playbook.params,
-                    playbook.trail_tf,
-                )),
-                Some("d1_ema_switch") => Some(playbook_pm::record_code(
-                    RaiseReason::MovingAverage,
-                    &playbook.params,
-                    playbook.trail_tf,
-                )),
-                Some("trail_swing_low") => Some(playbook_pm::record_code(
-                    RaiseReason::SwingLow,
-                    &playbook.params,
-                    playbook.trail_tf,
-                )),
-                Some("mom_day_low") => Some(playbook_pm::MOM_DAY_LOW_CODE),
-                _ => None,
+            let reason = if proposed {
+                Some(code)
+            } else {
+                match raise_level(&machines, &planned.row) {
+                    Some("breakeven") => Some(playbook_pm::record_code(
+                        RaiseReason::Breakeven,
+                        &playbook.params,
+                        playbook.trail_tf,
+                    )),
+                    Some("d1_ema_switch") => Some(playbook_pm::record_code(
+                        RaiseReason::MovingAverage,
+                        &playbook.params,
+                        playbook.trail_tf,
+                    )),
+                    Some("trail_swing_low") => Some(playbook_pm::record_code(
+                        RaiseReason::SwingLow,
+                        &playbook.params,
+                        playbook.trail_tf,
+                    )),
+                    Some("mom_day_low") => Some(playbook_pm::MOM_DAY_LOW_CODE),
+                    _ => None,
+                }
             };
             if let Some(reason) = reason {
                 notes.push(
@@ -844,10 +934,35 @@ pub(in crate::composition::manage) fn bar_tick(
                     .map_err(tape_error)?,
                 );
                 notes.push(observation("pm_level", planned.level)?);
+                if reason.starts_with("PM_ZONE")
+                    && let Some(zone) = &lot.memory.zone
+                {
+                    notes.push(
+                        NumericObservation::new("zone_rev", i128::from(zone.rev), 0)
+                            .map_err(tape_error)?,
+                    );
+                    if let Some(band) = &zone.last {
+                        notes.push(observation("zone_lo", band.lo)?);
+                        notes.push(observation("zone_hi", band.hi)?);
+                    }
+                    if let Some(x) = lot.memory.entry_structure_lo {
+                        notes.push(observation("zone_x", x)?);
+                    }
+                    if let Some(over) = zone.m5_close_over_hi {
+                        notes.push(
+                            NumericObservation::new("zone_m5_close_over_hi", i128::from(over), 0)
+                                .map_err(tape_error)?,
+                        );
+                    }
+                }
             }
         }
         let raise = Raise {
-            cause: Cause::from_code(code)?,
+            cause: if proposed {
+                Cause::Rule(Rule::StructureBreakeven)
+            } else {
+                Cause::from_code(code)?
+            },
             to,
             price,
             structure_low: swing_low,
@@ -903,6 +1018,7 @@ pub(in crate::composition::manage) fn bar_tick(
             }],
             &judged.atoms,
         )?)?;
+        // The zone's asks stand: they read no stop.
         MachineDecisions::of(&pm, PmState::Live)
             .decided
             .into_iter()
@@ -914,6 +1030,13 @@ pub(in crate::composition::manage) fn bar_tick(
                     .map(|action| (decided.row.clone(), action.clone(), decided.code.clone()))
                     .collect::<Vec<(RowRef, Action, Option<String>)>>()
             })
+            .chain(
+                settled
+                    .asks
+                    .iter()
+                    .filter(|(row, _, _)| row.machine == ZoneAdd::ID)
+                    .cloned(),
+            )
             .collect()
     } else {
         settled.asks.clone()
@@ -987,11 +1110,12 @@ pub(in crate::composition::manage) fn bar_tick(
         return Ok(());
     };
     let adds_before = lot.state.pyramid_book().map(|book| book.adds_taken);
-    pyramid_step(
+    super::pyramid::pyramid_add(
         work,
         lot,
         &judge,
-        account,
+        &under,
+        price,
         &PyramidBar {
             close,
             swing_low,
@@ -1003,10 +1127,13 @@ pub(in crate::composition::manage) fn bar_tick(
             qty,
             limit,
             structural: package.ladder.is_some(),
-            trigger: facts
-                .playbook
-                .as_ref()
-                .map(|playbook| playbook.params.add.code()),
+            // The ask's trigger (a playbook variant's, the zone's); a §7-1b add has none.
+            trigger: add
+                .action
+                .args
+                .first()
+                .filter(|arg| arg.as_str() != "STRUCTURAL")
+                .cloned(),
         },
     )?;
     // §7-1b: one daily higher low brings at most one structural add.

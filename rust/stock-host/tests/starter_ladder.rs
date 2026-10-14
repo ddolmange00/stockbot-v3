@@ -24,6 +24,8 @@
 //! | requested | 1,110,000 + 277 = 1,110,277 |
 //! | conditional claim | 83 × 10,500 + 111 × 9,850 + 111 × 9,750 = 3,047,100 |
 
+#[path = "support/entry_gate.rs"]
+mod entry_gate;
 #[path = "support/world.rs"]
 mod world;
 
@@ -61,9 +63,9 @@ use stock_host::composition::manage::{
 };
 use stock_host::composition::manage::{CorporateFacts, CorporateWatch, LotActionRequest};
 use stock_host::composition::plan::{
-    DesignationGate, InstrumentFacts, MacroDial, PlanAccount, PlanMarket, PlanPolicy,
-    SUPPORTS_NONE_BELOW, SetupCapital, SizingContext, StarterBatch, StarterDraft, StarterInput,
-    plan_starters, starter_draft, starter_intent_id, starter_lot_id,
+    DesignationGate, GateInput, InstrumentFacts, LiveCaps, MacroDial, PlanAccount, PlanMarket,
+    PlanPolicy, SUPPORTS_NONE_BELOW, SetupCapital, SizingContext, StarterBatch, StarterDraft,
+    StarterInput, plan_starters, starter_draft, starter_intent_id, starter_lot_id,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::execution::{
@@ -389,6 +391,8 @@ impl Starter {
         let starters = [StarterDraft {
             draft,
             price: price(self.price),
+            price_quality: Quality::Healthy,
+            price_at_ns: self.at - NS,
             supports_below: self.supports.clone(),
             supports_absent: self.supports_absent,
             atr: Some(400),
@@ -399,6 +403,14 @@ impl Starter {
             CandidateRegistry::restore(vec![record(self.at, self.entry)]).expect("registry");
         let active = active();
         let policy = policy();
+        // The gate's inputs: the case's facts in the feature layer's shape, its verdicts' answers.
+        let sources = entry_gate::sources(
+            &self.account,
+            &self.market,
+            policy.quote_max_age_ns,
+            self.at,
+            &entry_gate::raw_of(&self.market, self.at),
+        );
         let batch = plan_starters(
             &StarterInput {
                 starters: &starters,
@@ -412,6 +424,11 @@ impl Starter {
                 frame_budget: 64,
                 started: &self.started,
                 setup: SetupCapital::none(),
+            },
+            &GateInput {
+                judgment: entry_gate::judgment(),
+                sources: &sources,
+                holds: None,
             },
             &mut seq,
         )
@@ -788,6 +805,8 @@ impl Lot {
                     unquoted_adds: false,
                     order_capable: true,
                     extended_orders: true,
+                    frames_held: None,
+                    live_caps: None,
                 },
             )]),
         };
@@ -2120,6 +2139,8 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
                 unquoted_adds: false,
                 order_capable: true,
                 extended_orders: true,
+                frames_held: None,
+                live_caps: None,
             },
         )]),
     };
@@ -2874,4 +2895,91 @@ fn a_main_entry_the_books_refuse_is_held_and_released_never_frozen() {
     let sell = buy_or_sell(&exit);
     assert_eq!(sell.intents[0].side(), Side::Sell, "{:?}", exit.outputs);
     assert_eq!(sell.intents[0].qty(), lot.state().qty());
+}
+
+// ── a live account's legs (STAGE-BOUNDARIES §9-1, lead 6e 10-14) ──────────────
+
+/// The PM link of `batch`'s add, its numbers.
+fn add_read(batch: &ManageBatch) -> BTreeMap<String, i128> {
+    numbers(
+        batch
+            .links
+            .iter()
+            .find(|link| link.item.kind() == StepKind::EntryPmIntent)
+            .expect("the add's PM link"),
+    )
+}
+
+/// §9-1 (lead 6e 10-14): a live account's legs are held to its declared caps
+/// (`live_add_room`). The per-order cap 500,000 clips leg2 at 9,850 to 50 of its 111 shares,
+/// recorded on its PM link; leg3 is then held to leg2's 50 though the cap alone would take 51
+/// at 9,750 — a deeper leg never buys more than the one a cap clipped (`live_cap_ladder`).
+#[test]
+fn a_live_accounts_legs_are_held_to_its_declared_caps() {
+    let mut lot = Lot::starter_filled();
+    lot.gates
+        .accounts
+        .get_mut(ACCOUNT)
+        .expect("account")
+        .live_caps = Some(LiveCaps {
+        per_order: money(500_000),
+        daily_left: money(NAV),
+    });
+    let near = lot.mark(9_948, kst(10, 6, 0));
+    let leg2 = buy(&near);
+    assert_eq!(leg2.intents[0].qty(), shares(50));
+    assert_eq!(leg2.intents[0].limit(), Some(price(9_850)));
+    let read = add_read(&near);
+    assert_eq!(read["live_cap_clipped_from_qty"], 111);
+    assert_eq!(read["live_cap_order"], 1);
+    let leg2 = leg2.intents[0].intent_id().as_str().to_owned();
+    lot.ack(&leg2, kst(10, 6, 1));
+    lot.fill(&leg2, "f-leg2", 50, 9_850, kst(10, 20, 0));
+    lot.gates
+        .accounts
+        .get_mut(ACCOUNT)
+        .expect("account")
+        .ledger_qty
+        .insert(lot.lot_id.clone(), shares(161));
+    let deeper = lot.mark(9_800, kst(10, 30, 0));
+    let leg3 = buy(&deeper);
+    assert_eq!(leg3.intents[0].qty(), shares(50));
+    assert_eq!(leg3.intents[0].limit(), Some(price(9_750)));
+    assert_eq!(add_read(&deeper)["live_cap_ladder"], 1);
+}
+
+/// §9-1 (lead 6e 10-14): a leg the day's room cannot buy one share of is held `ADD_REFUSED` with
+/// the cap's code, and the lot is not touched — the leg stays planned, nothing is sent.
+#[test]
+fn a_live_leg_the_days_room_cannot_buy_is_held_and_the_lot_untouched() {
+    let mut lot = Lot::starter_filled();
+    lot.gates
+        .accounts
+        .get_mut(ACCOUNT)
+        .expect("account")
+        .live_caps = Some(LiveCaps {
+        per_order: money(NAV),
+        daily_left: money(5_000),
+    });
+    let near = lot.mark(9_948, kst(10, 6, 0));
+    assert!(!plans_any(&near), "{:?}", near.outputs);
+    let held: Vec<&str> = near
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Held {
+                reason: HoldReason::AddRefused,
+                detail: Some(detail),
+                ..
+            } => Some(detail.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        held.iter()
+            .any(|detail| detail.starts_with("LIVE_DAILY_NEW_RISK_CAP")),
+        "{:?}",
+        near.outputs
+    );
+    assert_eq!(lot.rung("leg2"), RungStatus::Planned);
 }

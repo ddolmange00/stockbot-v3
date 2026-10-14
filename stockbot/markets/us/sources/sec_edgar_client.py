@@ -1110,8 +1110,11 @@ class SecBookValueInputs:
     """BPS 분자·분모 = 최신 재무상태표 자기자본 + 최신 주식수(SU-4).
 
     ``equity`` = ``StockholdersEquity`` 의 **가장 최근 기간 잔액**(연간에 갇히지 않고 최신 분기 BS 를
-    쓴다). ``shares``/``shares_basis`` = us-gaap 가중평균 희석주식수(``SEC_DILUTED_WAVG``) 우선,
-    없으면 dei 발행보통주(``SEC_COMMON_OUTSTANDING``). 두 as-of 를 함께 실어 시점 정직성을 보존한다.
+    쓴다). ``shares``/``shares_basis`` = dei 유통 보통주(``EntityCommonStockSharesOutstanding``,
+    자기주식 제외 — ``SEC_COMMON_OUTSTANDING``) 우선, 없으면 us-gaap 가중평균 희석주식수
+    (``SEC_DILUTED_WAVG``). BPS·시가총액·공매도 비율의 분모는 그 시점의 유통주식수다(리드 6e 2026-10-14
+    G4: 희석 가중평균은 기간 평균에 희석 증권까지 더한 수라 잔액을 나누는 분모가 아니다). 두 as-of 를
+    함께 실어 시점 정직성을 보존한다.
     """
 
     equity: float
@@ -1130,18 +1133,18 @@ def _latest_instant(facts: tuple[SecFact, ...]) -> SecFact | None:
 
 
 def _latest_shares(facts: SecCompanyFacts) -> tuple[float, str, date] | None:
-    """최신 주식수 = us-gaap 희석 가중평균(기간 최신) 우선 · dei 발행보통주(시점 최신) 폴백."""
+    """최신 주식수 = dei 유통 보통주(시점 최신, 자기주식 제외) 우선 · us-gaap 희석 가중평균(기간 최신) 폴백."""
+    dei_rows = facts.dei.get(_DEI_COMMON_SHARES_TAG, {}).get(_UNIT_SHARES, ())
+    if dei_rows:
+        best = max(dei_rows, key=lambda f: f.end)
+        if math.isfinite(best.val) and best.val > 0:
+            return best.val, _SHARES_BASIS_OUTSTANDING, best.end
     for tag in _DILUTED_SHARES_TAGS:
         rows = facts.us_gaap.get(tag, {}).get(_UNIT_SHARES, ())
         if rows:
             best = max(rows, key=lambda f: (f.end, f.duration_days or 0))
             if math.isfinite(best.val) and best.val > 0:
                 return best.val, _SHARES_BASIS_DILUTED, best.end
-    dei_rows = facts.dei.get(_DEI_COMMON_SHARES_TAG, {}).get(_UNIT_SHARES, ())
-    if dei_rows:
-        best = max(dei_rows, key=lambda f: f.end)
-        if math.isfinite(best.val) and best.val > 0:
-            return best.val, _SHARES_BASIS_OUTSTANDING, best.end
     return None
 
 

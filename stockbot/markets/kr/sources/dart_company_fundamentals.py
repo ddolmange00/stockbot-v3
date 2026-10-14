@@ -602,12 +602,29 @@ def _normalize_dart_period(
     current_liabilities_id = "ifrs-full_CurrentLiabilities"
     gross_profit_id = "ifrs-full_GrossProfit"
     cfo_id = "ifrs-full_CashFlowsFromUsedInOperatingActivities"
-    ppe_capex_id = "ifrs-full_PurchaseOfPropertyPlantAndEquipment"
-    intangible_capex_id = "ifrs-full_PurchaseOfIntangibleAssets"
+    # 설비투자 계정은 DART 가 투자활동 꼬리를 붙여 싣는다(2026-10-14 실측, 2025 사업보고서 336건:
+    # ``…ClassifiedAsInvestingActivities`` 유형 294·무형 273, ``dart_…OtherThanGoodwill`` 무형 13,
+    # 꼬리 없는 id 0). 꼬리 없는 id 만 읽어 KR FCF 가 전 행 비어 있었다 — 앞에서부터 처음 값이 있는 것.
+    ppe_capex_ids = (
+        "ifrs-full_PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities",
+        "ifrs-full_PurchaseOfPropertyPlantAndEquipment",
+    )
+    intangible_capex_ids = (
+        "ifrs-full_PurchaseOfIntangibleAssetsClassifiedAsInvestingActivities",
+        "dart_PurchaseOfIntangibleAssetsOtherThanGoodwill",
+        "ifrs-full_PurchaseOfIntangibleAssets",
+    )
     eps_id = "ifrs-full_BasicEarningsLossPerShare"
 
     def value(account_id: str) -> float | None:
         return account_value(report, account_id, amount_attribute)
+
+    def first_value(account_ids: tuple[str, ...]) -> float | None:
+        for account_id in account_ids:
+            found = value(account_id)
+            if found is not None:
+                return found
+        return None
 
     def preceding(account_id: str) -> float | None:
         return account_value(report, account_id, preceding_attribute)
@@ -638,8 +655,8 @@ def _normalize_dart_period(
     current_liabilities = value(current_liabilities_id)
     gross_profit = value(gross_profit_id)
     operating_cash_flow = value(cfo_id)
-    ppe_capex = value(ppe_capex_id)
-    intangible_capex = value(intangible_capex_id)
+    ppe_capex = first_value(ppe_capex_ids)
+    intangible_capex = first_value(intangible_capex_ids)
     free_cash_flow = None
     if operating_cash_flow is not None and ppe_capex is not None and intangible_capex is not None:
         free_cash_flow = operating_cash_flow - abs(ppe_capex) - abs(intangible_capex)

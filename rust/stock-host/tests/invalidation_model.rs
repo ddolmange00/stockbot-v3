@@ -30,6 +30,8 @@
 //! | fee budget | ceil(710,000 × 0.015 %) + (71 − 1) = 107 + 70 = 177 |
 //! | conditional claim | 47 × (10,500 + 9,950 + 9,850) = 1,424,100 |
 
+#[path = "support/entry_gate.rs"]
+mod entry_gate;
 #[path = "support/world.rs"]
 mod world;
 
@@ -62,8 +64,8 @@ use stock_host::composition::manage::{
     QuoteState, StarterPlan, ViState, x_broken,
 };
 use stock_host::composition::plan::{
-    DesignationGate, InstrumentFacts, MacroDial, PlanAccount, PlanBatch, PlanInput, PlanMarket,
-    PlanPolicy, SUPPORTS_NO_KEY_LEVELS, SUPPORTS_UNSTATED, SetupCapital, SizingContext,
+    DesignationGate, GateInput, InstrumentFacts, MacroDial, PlanAccount, PlanBatch, PlanInput,
+    PlanMarket, PlanPolicy, SUPPORTS_NO_KEY_LEVELS, SUPPORTS_UNSTATED, SetupCapital, SizingContext,
     StarterBatch, StarterDraft, StarterInput, plan, plan_starters, starter_draft, starter_lot_id,
 };
 use stock_host::composition::scan::EntryIntentDraft;
@@ -373,6 +375,8 @@ impl Starter {
         let starters = [StarterDraft {
             draft,
             price: price(10_000),
+            price_quality: Quality::Healthy,
+            price_at_ns: self.at - NS,
             supports_below: self.supports.clone(),
             supports_absent: self.supports_absent,
             atr: Some(400),
@@ -388,19 +392,32 @@ impl Starter {
                 facts(self.at, Some(book(self.at))),
             )]),
         };
+        let (account, policy) = (account(), policy());
+        let sources = entry_gate::sources(
+            &account,
+            &market,
+            policy.quote_max_age_ns,
+            self.at,
+            &entry_gate::raw_of(&market, self.at),
+        );
         plan_starters(
             &StarterInput {
                 starters: &starters,
                 candidates: &registry,
                 active: &active,
-                account: &account(),
+                account: &account,
                 market: &market,
-                policy: &policy(),
+                policy: &policy,
                 mode: ExecutionMode::Shadow,
                 at: pit(self.at),
                 frame_budget: 64,
                 started: &BTreeSet::new(),
                 setup: SetupCapital::none(),
+            },
+            &GateInput {
+                judgment: entry_gate::judgment(),
+                sources: &sources,
+                holds: None,
             },
             &mut seq,
         )
@@ -595,18 +612,31 @@ fn trigger_plan(stop: i64, target: Option<i64>) -> PlanBatch {
         instruments: BTreeMap::from([(INSTRUMENT.to_owned(), facts(at, Some(book(at))))]),
     };
     let mut seq = 1_000;
+    let (account, policy) = (account(), policy());
+    let sources = entry_gate::sources(
+        &account,
+        &market,
+        policy.quote_max_age_ns,
+        at,
+        &entry_gate::Raw::default(),
+    );
     plan(
         &PlanInput {
             drafts: &drafts,
             candidates: &registry,
             active: &active(),
-            account: &account(),
+            account: &account,
             market: &market,
-            policy: &policy(),
+            policy: &policy,
             mode: ExecutionMode::Shadow,
             at: pit(at),
             frame_budget: 64,
             setup: SetupCapital::none(),
+        },
+        &GateInput {
+            judgment: entry_gate::judgment(),
+            sources: &sources,
+            holds: None,
         },
         &mut seq,
     )
@@ -729,6 +759,8 @@ impl Lot {
                     unquoted_adds: false,
                     order_capable: true,
                     extended_orders: true,
+                    frames_held: None,
+                    live_caps: None,
                 },
             )]),
         };

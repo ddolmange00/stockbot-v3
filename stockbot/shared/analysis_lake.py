@@ -112,13 +112,46 @@ def deep_texts(
     *,
     all_revisions: bool = False,
     written_since: datetime | None = None,
+    bucket: int | None = None,
+    symbols: Iterable[str] | None = None,
 ) -> list[tuple[str, str]]:
     """``(symbol, stored text)`` of every instrument's current analysis (or every revision), by
-    symbol; ``written_since`` keeps documents written at or after it."""
+    symbol; ``written_since`` keeps documents written at or after it. ``bucket`` (``range(deep_buckets())``)
+    reads only the instruments stored in that bucket — a reader that walks a market a bucket at a time
+    holds one bucket's documents at once (memory inventory #8); ``symbols`` reads only those instruments'
+    current analyses (their buckets alone). Not both."""
     since_ns = None if written_since is None else int(written_since.timestamp() * 1_000_000_000)
+    extra: dict[str, Any] = {}
+    if bucket is not None:
+        extra["bucket"] = bucket
+    if symbols is not None:
+        extra["symbols"] = list(symbols)
     return list(core("analysis_deep_latest").analysis_deep_latest(
-        str(lake), _market(market), all_revisions=all_revisions, written_since_ns=since_ns
+        str(lake), _market(market), all_revisions=all_revisions, written_since_ns=since_ns, **extra
     ))
+
+
+def deep_buckets() -> int:
+    """How many symbol buckets the analysis lake has (``analysis_deep`` and ``analysis_scores`` alike)."""
+    return int(core("analysis_deep_buckets").analysis_deep_buckets())
+
+
+def stage1_key(lake: Path, market: str) -> str | None:
+    """The newest stage-1 snapshot's key, ``<date>:<universe>:<evaluations>:<periods>`` generations
+    (read without decoding it); ``None`` before stage 1 ever committed one."""
+    return core("analysis_stage1_key").analysis_stage1_key(str(lake), _market(market))
+
+
+def merged_texts(
+    lake: Path, market: str, texts: Iterable[tuple[str, str]]
+) -> tuple[str | None, list[tuple[str, str | None, str | None]]]:
+    """``(symbol, stored text)`` laid over stage 1 as the desk shows them (Rust
+    ``read::merge_deep``; an instrument stage 1 does not hold keeps its document without valuation,
+    ``read::deep_alone`` — the valuation numbers have one producer, stage 1). Returns the stage-1
+    key the merge used and ``(symbol, merged text, None)`` — or ``(symbol, None, reason)`` where
+    its stage-1 row cannot be read; a text that is not a JSON object comes back as it is."""
+    key, rows = core("analysis_merged").analysis_merged(str(lake), _market(market), list(texts))
+    return key, [(symbol, text, why) for symbol, text, why in rows]
 
 
 def deep_index(lake: Path, market: str) -> list[dict[str, Any]]:
@@ -249,9 +282,18 @@ def filing_documents(
     ))
 
 
-def score_documents(lake: Path, market: str) -> dict[str, str]:
-    """Stored ``company_analysis_scores.v1`` documents of ``market`` by symbol (``analysis_scores``)."""
-    return dict(core("analysis_scores_all").analysis_scores_all(str(lake), _market(market)))
+def score_documents(
+    lake: Path, market: str, *, bucket: int | None = None, symbols: Iterable[str] | None = None
+) -> dict[str, str]:
+    """Stored ``company_analysis_scores.v1`` documents of ``market`` by symbol (``analysis_scores``);
+    ``bucket`` = only that bucket's (the instrument's ``analysis_deep`` bucket), ``symbols`` = only those
+    instruments' (their buckets alone). Not both."""
+    extra: dict[str, Any] = {}
+    if bucket is not None:
+        extra["bucket"] = bucket
+    if symbols is not None:
+        extra["symbols"] = list(symbols)
+    return dict(core("analysis_scores_all").analysis_scores_all(str(lake), _market(market), **extra))
 
 
 def store_score_documents(

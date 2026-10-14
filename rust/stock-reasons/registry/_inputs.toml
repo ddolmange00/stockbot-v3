@@ -14,7 +14,7 @@ source = ["opendart_document"]
 [[input]]
 id = "financials"
 ko = "재무제표"
-source = ["opendart_full_financial", "opendart_multi_account", "sec_edgar_companyfacts", "sec_companyfacts_book", "sec_facts_compact"]
+source = ["opendart_full_financial", "opendart_multi_account", "sec_edgar_companyfacts", "sec_companyfacts_book", "sec_facts_compact", "statements.v1"]
 
 [[input]]
 id = "disclosures"
@@ -80,6 +80,19 @@ source = ["kis_FHPST04760000"]
 id = "kr_consensus"
 ko = "국장 컨센서스"
 source = ["FHKST663300C0", "FHKST663400C0"]
+
+# 연도별 애널리스트 전망 표(stock_analysis::consensus, 8f) — 국장 KIS 추정실적 · 미장 Alpha Vantage 추정치를 한 표로. 리포트 실적 절의 전망 수정 칸이 읽는다.
+[[input]]
+id = "consensus"
+ko = "애널리스트 컨센서스"
+source = ["consensus.v1"]
+
+# 지분 · 내부자 거래 원장(stock_analysis::ownership, 8f RPT-N5) — 국장 대량보유 · 임원 소유 공시와 정기보고서 최대주주 표,
+# 미장 Form 4 를 한 원장으로. 러너 관심 종목과 분석 · 리포트 요청 종목만 받는다. 리포트 주주 절의 최대주주 · 내부자 거래 표가 읽는다.
+[[input]]
+id = "ownership"
+ko = "지분 · 내부자 거래 원장"
+source = ["ownership.v1"]
 
 [[input]]
 id = "valuation"
@@ -213,6 +226,12 @@ id = "kr_designation"
 ko = "거래소 종목 지정"
 source = ["kr_status"]
 
+# 외국인 보유율 · 한도 소진율 — 종목 상태 수집(kr_status 특징)의 외국인 칸. 리포트 표지 · 시장 절(8f 316f65ca5)이 읽는다.
+[[input]]
+id = "kr_foreign"
+ko = "외국인 보유 · 한도 소진"
+source = ["kr_status"]
+
 [[input]]
 id = "lending"
 ko = "대차 잔고"
@@ -320,6 +339,19 @@ ko = "SEC 자본 · 주식 수"
 [[source]]
 id = "sec_facts_compact"
 ko = "SEC 요약 재무"
+
+# 전 계정 재무(RPT-N1, 8f) — 국장 DART 전 계정 · 미장 SEC 를 한 계정 어휘로 정규화한 표. 리포트 실적 표의 4분기 열(연간 − 3분기 누적)이 이 원천을 쓴다(cc5f971c5).
+[[source]]
+id = "statements.v1"
+ko = "전 계정 재무제표 표"
+
+[[source]]
+id = "consensus.v1"
+ko = "연도별 애널리스트 전망 표"
+
+[[source]]
+id = "ownership.v1"
+ko = "지분 · 내부자 거래 공시 원장"
 
 [[source]]
 id = "opendart_disclosure_list"

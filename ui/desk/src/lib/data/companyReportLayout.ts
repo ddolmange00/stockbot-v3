@@ -14,12 +14,13 @@ import { arr, fail, has, intOrNull, obj, oneOf, str, strOrNull } from './guard';
 
 export const LAYOUT_SCHEMA = 'report_layout.v1' as const;
 /** 데스크가 옮겨 둔 배치의 판(`layout::LAYOUT_REVISION`). */
-export const LAYOUT_REVISION = 'report-layout.2026-10-14.3' as const;
+export const LAYOUT_REVISION = 'report-layout.2026-10-14.4' as const;
 
 export const RENDERS = ['PERIOD_GRID', 'SCENARIO', 'STATS', 'MATRIX', 'LIST'] as const;
 export type Render = (typeof RENDERS)[number];
 
-export const CELL_KINDS = ['money', 'per_share', 'pct', 'pp', 'bp', 'multiple', 'shares', 'count', 'days', 'text', 'date'] as const;
+/** `disclosure_category` = 공시 커널 범주 코드(글 근거) — 데스크 공용 사전 `disclosureCategory` 말로 그린다(그 말의 표는 하나). */
+export const CELL_KINDS = ['money', 'per_share', 'pct', 'pp', 'bp', 'multiple', 'shares', 'count', 'days', 'text', 'date', 'disclosure_category'] as const;
 export type CellKind = (typeof CELL_KINDS)[number];
 
 const MARKETS = ['BOTH', 'KR', 'US'] as const;
@@ -175,7 +176,7 @@ export function cellKindOf(tableId: string, rowId: string, columnId: string): Ce
 
 /** 숫자 칸인가(오른쪽 정렬 · 고정폭 숫자). 종류를 모르면 근거 단위로 본다. */
 export function numericKind(kind: CellKind | null, unit: string | null): boolean {
-  if (kind !== null) return kind !== 'text' && kind !== 'date';
+  if (kind !== null) return kind !== 'text' && kind !== 'date' && kind !== 'disclosure_category';
   return unit !== null && unit !== 'text' && unit !== 'date';
 }
 
@@ -186,6 +187,8 @@ export function unitFits(kind: CellKind, unit: string, market: 'KR' | 'US'): boo
     case 'money':
     case 'per_share':
       return unit === currency;
+    case 'disclosure_category':
+      return unit === 'text';
     default:
       return unit === kind;
   }

@@ -1,0 +1,299 @@
+//! The runtime's `LIVE_ENABLE` prerequisites (`plan/impl/STAGE-BOUNDARIES.md` §9-2, lead 6e
+//! decision 1, 2026-10-14): what the live execd states of an account in its status file
+//! (`<state_dir>/live-execd/live_venue_status.json`, [`LIVE_STATUS_FILE`] written by
+//! `live_config::LiveStatusFile`), read **deny-only**.
+//!
+//! The file can refuse an ON, never grant one. Its directory is writable by every local account
+//! on today's host (re-audit 2026-10-14; the ACL fix is deploy step p), so nothing written in it
+//! may make an ON pass that the command's own checks — the five `IMP-60` §4 axes, an unmoved
+//! revision, a declared live account with the live link open — did not pass. A file that is
+//! missing, unparseable, of another schema, or not restated within the account's declared cash
+//! validity (the desk's staleness rule, `surface_http::runtime::live`) refuses — `LIVE_STATUS_*`,
+//! the stale class: an ON cannot be turned on while the live execd is not running. A venue the
+//! file states not opened, or with an ON prerequisite blocked, refuses with the file's own code
+//! (`reason_code`, `on_blockers`), passed through — never a fixed list, so a code the live execd
+//! learns is refused with as it is written. Execd's own gate (check 5 under the approval reader)
+//! stays: this read only spares an ON row execd would not honour.
+//!
+//! A `LIVE_DISABLE` never reads the file: a brake.
+//!
+//! A `LIVE_ENABLE` for an account already ON for its current declaration is refused
+//! `LIVE_ALREADY_ON` ([`already_on`]): no second row restarts the ON's "since". An ON for a
+//! changed declaration — which execd reads as not approved — is a re-approval and is taken.
+
+use std::path::Path;
+
+use crate::live_config::{LIVE_STATUS_FILE, LIVE_STATUS_SCHEMA};
+
+/// The status file is not there: the live execd has not written it (not running, or not yet).
+pub const LIVE_STATUS_ABSENT: &str = "LIVE_STATUS_ABSENT";
+/// The status file could not be read or parsed, is of another schema, or lacks a field the
+/// refusal is read from.
+pub const LIVE_STATUS_UNREADABLE: &str = "LIVE_STATUS_UNREADABLE";
+/// The status file was not restated within the account's cash validity, or claims a later
+/// instant than the runtime's.
+pub const LIVE_STATUS_STALE: &str = "LIVE_STATUS_STALE";
+/// The status file states no venue of the account: the live execd does not run it.
+pub const LIVE_VENUE_UNDECLARED: &str = "LIVE_VENUE_UNDECLARED";
+/// The account's venue is not opened and the file names no code for it.
+pub const LIVE_VENUE_DISABLED: &str = "LIVE_VENUE_DISABLED";
+/// The account's ON is in force for this very declaration already: a second `LIVE_ENABLE` would
+/// append a row and restart its "since" — the desk's ON time and the first hour's check (lead 6e
+/// 10-14).
+pub const LIVE_ALREADY_ON: &str = "LIVE_ALREADY_ON";
+
+/// `LIVE_ALREADY_ON: …` when `account`'s latest approval row in `state_dir`'s `human.sqlite` is an
+/// ON given for `declared`'s declaration — read by execd's own reader
+/// (`execution::live_approval::HumanApprovalReader`), so the runtime and execd never disagree on
+/// what is ON. `None` otherwise: OFF, no row, an ON given for another declaration (a
+/// re-approval — how the owner accepts a changed declaration or credential), or a ledger that
+/// does not read (never a refusal on a guess).
+pub fn already_on(state_dir: &Path, account: &str, declared: &LiveDeclared) -> Option<String> {
+    use crate::execution::live_approval::{
+        HumanApprovalReader, LiveApprovalRead, LiveApprovalSource,
+    };
+    let read = HumanApprovalReader::in_state_dir(state_dir)
+        .with_declarations([(account.to_owned(), declared.declaration_sha256.clone())])
+        .approval(account, stock_execution::BrokerVenue::Toss);
+    match read {
+        LiveApprovalRead::On {
+            command_id,
+            approved_at_ns,
+            ..
+        } => Some(format!(
+            "{LIVE_ALREADY_ON}: {account} is ON for this declaration since {approved_at_ns} \
+             ({command_id}); a second ON would restart it"
+        )),
+        LiveApprovalRead::Off { .. } | LiveApprovalRead::Unreadable { .. } => None,
+    }
+}
+
+/// What the runtime knows of one declared live account (`[[live]]`) when it evaluates its ON.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveDeclared {
+    /// The venue it is declared on.
+    pub venue: String,
+    /// Its declaration's sha256 (`LiveVenueDecl::declaration_sha256`).
+    pub declaration_sha256: String,
+    /// How long its broker's cash may be used, ns (`cash_validity_ms`): past it an opened
+    /// venue's status is stale, as the desk reads it.
+    pub cash_validity_ns: i64,
+}
+
+/// The status file of the live execd beside the runtime whose state directory is `state_dir`.
+pub fn status_file(state_dir: &Path) -> std::path::PathBuf {
+    state_dir
+        .join(crate::deploy::LIVE_EXECD_STATE_DIR)
+        .join(LIVE_STATUS_FILE)
+}
+
+/// `CODE: detail` of the first reason `account`'s ON may not be turned on at `now_ns` that the
+/// status file at `path` states (module doc); `None` = the file states none. Deny-only: `None`
+/// never turns anything on by itself.
+pub fn refusal(path: &Path, account: &str, declared: &LiveDeclared, now_ns: i64) -> Option<String> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Some(format!(
+                "{LIVE_STATUS_ABSENT}: {} is not there — the live execd is not running or has not \
+                 written it",
+                path.display()
+            ));
+        }
+        Err(error) => {
+            return Some(format!(
+                "{LIVE_STATUS_UNREADABLE}: {} could not be read: {}",
+                path.display(),
+                error.kind()
+            ));
+        }
+    };
+    let unreadable = |why: &str| Some(format!("{LIVE_STATUS_UNREADABLE}: {why}"));
+    let Ok(document) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return unreadable("the status file is not JSON");
+    };
+    if document.get("schema").and_then(serde_json::Value::as_str) != Some(LIVE_STATUS_SCHEMA) {
+        return unreadable("the status file is not of the live_venue_status.v1 schema");
+    }
+    let Some(produced_at_ns) = document
+        .get("produced_at_ns")
+        .and_then(serde_json::Value::as_i64)
+    else {
+        return unreadable("the status file states no produced_at_ns");
+    };
+    let Some(venues) = document.get("venues").and_then(serde_json::Value::as_array) else {
+        return unreadable("the status file states no venues");
+    };
+    let Some(entry) = venues
+        .iter()
+        .find(|entry| entry.get("account_id").and_then(serde_json::Value::as_str) == Some(account))
+    else {
+        return Some(format!(
+            "{LIVE_VENUE_UNDECLARED}: the live execd's status file states no venue of {account}"
+        ));
+    };
+    if entry.get("state").and_then(serde_json::Value::as_str) != Some("ENABLED") {
+        let code = entry
+            .get("reason_code")
+            .and_then(serde_json::Value::as_str)
+            .filter(|code| !code.trim().is_empty())
+            .unwrap_or(LIVE_VENUE_DISABLED);
+        return Some(format!(
+            "{code}: the live execd has not opened the venue of {account}"
+        ));
+    }
+    if produced_at_ns > now_ns {
+        return Some(format!(
+            "{LIVE_STATUS_STALE}: the status file claims {produced_at_ns}, after the runtime's \
+             {now_ns}"
+        ));
+    }
+    if now_ns.saturating_sub(produced_at_ns) > declared.cash_validity_ns {
+        return Some(format!(
+            "{LIVE_STATUS_STALE}: the live execd has not restated its status since \
+             {produced_at_ns}, longer than the account's cash validity ({} ns)",
+            declared.cash_validity_ns
+        ));
+    }
+    let Some(blockers) = entry
+        .get("on_blockers")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return unreadable("the account's entry states no on_blockers");
+    };
+    let codes: Vec<&str> = blockers
+        .iter()
+        .map(|blocker| blocker.as_str().unwrap_or(LIVE_STATUS_UNREADABLE))
+        .collect();
+    let first = codes.first()?;
+    Some(format!(
+        "{first}: the live execd blocks the ON of {account} ({})",
+        codes.join(", ")
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: i64 = 1_760_000_000_000_000_000;
+    const VALIDITY: i64 = 60_000_000_000;
+
+    fn declared() -> LiveDeclared {
+        LiveDeclared {
+            venue: "TOSS".to_owned(),
+            declaration_sha256: "a".repeat(64),
+            cash_validity_ns: VALIDITY,
+        }
+    }
+
+    fn file(dir: &Path, document: &serde_json::Value) -> std::path::PathBuf {
+        let path = dir.join(LIVE_STATUS_FILE);
+        std::fs::write(&path, serde_json::to_vec(document).unwrap()).unwrap();
+        path
+    }
+
+    fn status(produced_at_ns: i64, entry: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "schema": LIVE_STATUS_SCHEMA, "produced_at_ns": produced_at_ns,
+            "producer": "stock-execd-live:1", "venues": [entry],
+        })
+    }
+
+    fn code(refused: Option<String>) -> String {
+        refused
+            .expect("refused")
+            .split(':')
+            .next()
+            .unwrap()
+            .to_owned()
+    }
+
+    /// Every way the file can fail to show an opened, current, unblocked venue refuses — the
+    /// file's own code passed through — and only a current, opened, unblocked entry leaves the
+    /// ON to the command's own checks.
+    #[test]
+    fn the_status_file_only_ever_refuses() {
+        let dir = std::env::temp_dir().join(format!("live-on-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let open = |blockers: serde_json::Value| {
+            serde_json::json!({
+                "account_id": "KR-LIVE-1", "venue": "TOSS", "state": "ENABLED",
+                "reason_code": null, "on_blockers": blockers,
+            })
+        };
+        let path = dir.join(LIVE_STATUS_FILE);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            code(refusal(&path, "KR-LIVE-1", &declared(), NOW)),
+            LIVE_STATUS_ABSENT
+        );
+        std::fs::write(&path, b"{not json").unwrap();
+        assert_eq!(
+            code(refusal(&path, "KR-LIVE-1", &declared(), NOW)),
+            LIVE_STATUS_UNREADABLE
+        );
+        let path = file(
+            &dir,
+            &serde_json::json!({"schema": "other", "produced_at_ns": NOW, "venues": []}),
+        );
+        assert_eq!(
+            code(refusal(&path, "KR-LIVE-1", &declared(), NOW)),
+            LIVE_STATUS_UNREADABLE
+        );
+        let path = file(&dir, &status(NOW, open(serde_json::json!([]))));
+        assert_eq!(
+            code(refusal(&path, "KR-LIVE-2", &declared(), NOW)),
+            LIVE_VENUE_UNDECLARED
+        );
+        let disabled = serde_json::json!({
+            "account_id": "KR-LIVE-1", "venue": "TOSS", "state": "DISABLED",
+            "reason_code": "LIVE_ISOLATION_REQUIRED", "on_blockers": [],
+        });
+        let path = file(&dir, &status(NOW, disabled));
+        assert_eq!(
+            code(refusal(&path, "KR-LIVE-1", &declared(), NOW)),
+            "LIVE_ISOLATION_REQUIRED"
+        );
+        let path = file(
+            &dir,
+            &status(NOW - VALIDITY - 1, open(serde_json::json!([]))),
+        );
+        assert_eq!(
+            code(refusal(&path, "KR-LIVE-1", &declared(), NOW)),
+            LIVE_STATUS_STALE
+        );
+        let path = file(&dir, &status(NOW + 1, open(serde_json::json!([]))));
+        assert_eq!(
+            code(refusal(&path, "KR-LIVE-1", &declared(), NOW)),
+            LIVE_STATUS_STALE
+        );
+        // A code the live execd learns later is refused with as written: no fixed list.
+        let path = file(
+            &dir,
+            &status(
+                NOW,
+                open(serde_json::json!([
+                    "LIVE_SOME_NEW_BLOCKER",
+                    "LIVE_RECONCILE_OPEN"
+                ])),
+            ),
+        );
+        let refused = refusal(&path, "KR-LIVE-1", &declared(), NOW).expect("refused");
+        assert!(
+            refused.starts_with("LIVE_SOME_NEW_BLOCKER: ")
+                && refused.contains("LIVE_RECONCILE_OPEN"),
+            "{refused}"
+        );
+        let mut no_list = open(serde_json::json!([]));
+        no_list.as_object_mut().unwrap().remove("on_blockers");
+        let path = file(&dir, &status(NOW, no_list));
+        assert_eq!(
+            code(refusal(&path, "KR-LIVE-1", &declared(), NOW)),
+            LIVE_STATUS_UNREADABLE
+        );
+        let path = file(&dir, &status(NOW - VALIDITY, open(serde_json::json!([]))));
+        assert_eq!(refusal(&path, "KR-LIVE-1", &declared(), NOW), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

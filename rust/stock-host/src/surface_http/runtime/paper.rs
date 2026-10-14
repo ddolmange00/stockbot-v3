@@ -529,9 +529,10 @@ fn contest_universe(root: &Path) -> Result<Arc<ContestUniverse>, String> {
 // ── execd's status file ─────────────────────────────────────────────────────
 
 /// A status file written whole (`{schema, produced_at_ns, producer, <list>}`:
-/// execd's `paper_venue_status.json`, the runner's `paper_account_status.json`)
-/// as one read found it.
-enum StatusFile {
+/// execd's `paper_venue_status.json`, the runner's `paper_account_status.json`,
+/// the live execd's `live_venue_status.json` — [`super::live`]) as one read
+/// found it.
+pub(crate) enum StatusFile {
     Missing,
     Unreadable(String),
     Loaded {
@@ -541,7 +542,7 @@ enum StatusFile {
     },
 }
 
-fn read_status_file(path: &Path, schema: &str, list: &str) -> StatusFile {
+pub(crate) fn read_status_file(path: &Path, schema: &str, list: &str) -> StatusFile {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return StatusFile::Missing,
@@ -569,14 +570,14 @@ fn read_status_file(path: &Path, schema: &str, list: &str) -> StatusFile {
 
 /// How current the status entry is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Freshness {
+pub(super) enum Freshness {
     Fresh,
     Stale,
     NotJudged,
 }
 
 impl Freshness {
-    const fn code(self) -> &'static str {
+    pub(super) const fn code(self) -> &'static str {
         match self {
             Freshness::Fresh => "FRESH",
             Freshness::Stale => "STALE",
@@ -849,16 +850,35 @@ fn venue_field_blank(entry: &Value, key: &str) -> Value {
 
 /// `broker_cash` of the paper model, or why there is none.
 fn broker_cash_json(venue: &VenueRead, currency: &str, now_ns: i64) -> (Value, Option<String>) {
-    let Some(entry) = &venue.entry else {
-        return (
-            Value::Null,
-            Some(
-                venue.json["blank_reason"]
-                    .as_str()
-                    .unwrap_or("execd 모의 venue 상태 없음")
-                    .to_string(),
-            ),
-        );
+    broker_cash_of(
+        venue.entry.as_ref(),
+        venue.json["blank_reason"]
+            .as_str()
+            .unwrap_or("execd 모의 venue 상태 없음"),
+        venue.freshness == Freshness::Stale,
+        "모의 venue 가",
+        "paper_venue_status.json",
+        currency,
+        now_ns,
+    )
+}
+
+/// `broker_cash` of an execd status entry (`entry`: the cash observation execd
+/// last published to the runner, as its file restates it), or why there is
+/// none. `missing` = why there is no entry, `subject` = the venue as a
+/// sentence's subject ("모의 venue 가", "실거래 거래처가"), `file` = the status
+/// file named in the reasons.
+pub(crate) fn broker_cash_of(
+    entry: Option<&Value>,
+    missing: &str,
+    stale: bool,
+    subject: &str,
+    file: &str,
+    currency: &str,
+    now_ns: i64,
+) -> (Value, Option<String>) {
+    let Some(entry) = entry else {
+        return (Value::Null, Some(missing.to_string()));
     };
     let cash = match entry.get("broker_cash") {
         Some(cash @ Value::Object(_)) => cash,
@@ -869,7 +889,7 @@ fn broker_cash_json(venue: &VenueRead, currency: &str, now_ns: i64) -> (Value, O
                     if entry.get("state").and_then(Value::as_str) == Some("ENABLED") {
                         "execd 가 아직 브로커 현금을 러너에 게시하지 않음 — 첫 잔고·주문가능 조회 전".to_string()
                     } else {
-                        "모의 venue 가 열리지 않아(DISABLED) 브로커 조회 없음".to_string()
+                        format!("{subject} 열리지 않아(DISABLED) 브로커 조회 없음")
                     },
                 ),
             );
@@ -898,7 +918,7 @@ fn broker_cash_json(venue: &VenueRead, currency: &str, now_ns: i64) -> (Value, O
     if valid_until.is_some_and(|until| now_ns > until) {
         reasons.push("execd 가 정한 사용 기한이 지남".to_string());
     }
-    if venue.freshness == Freshness::Stale {
+    if stale {
         reasons.push("execd 상태 파일이 낡음".to_string());
     }
     let mut out = json!({
@@ -920,7 +940,7 @@ fn broker_cash_json(venue: &VenueRead, currency: &str, now_ns: i64) -> (Value, O
         }
         _ => unjudgeable(
             format!("execd 가 브로커 현금의 {key} 를 싣지 않음"),
-            "paper_venue_status.json broker_cash",
+            &format!("{file} broker_cash"),
             "값 없음",
         ),
     });

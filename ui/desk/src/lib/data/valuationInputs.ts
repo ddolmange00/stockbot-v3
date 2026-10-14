@@ -5,7 +5,10 @@ export type ValuationInputs = { instrument_id: string; market: 'KR' | 'US'; sha2
 const obj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const number = (v: unknown): v is number | null => v === null || typeof v === 'number' && Number.isFinite(v);
 const text = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
-const methods = new Set(['NO_USABLE_INPUT', 'ANNUAL_EPS', 'MARKET_CAP_OVER_ANNUAL_NET_INCOME', 'MARKET_CAP_OVER_BALANCE_EQUITY', 'BALANCE_EQUITY_OVER_LISTED_SHARES', 'INVERSE_REFERENCE_EARNINGS_YIELD', 'INVERSE_REFERENCE_BOOK_TO_PRICE', 'PRICE_OVER_ANNUAL_EPS', 'MARKET_CAP_OVER_COMPACT_TTM_NET_INCOME', 'BOOK_EQUITY_OVER_REFERENCE_SHARES', 'PRICE_OVER_BOOK_PER_SHARE', 'MARKET_CAP_OVER_BOOK_EQUITY']);
+const methods = new Set(['NO_USABLE_INPUT', 'ANNUAL_EPS', 'MARKET_CAP_OVER_ANNUAL_NET_INCOME', 'MARKET_CAP_OVER_BALANCE_EQUITY', 'BALANCE_EQUITY_OVER_LISTED_SHARES', 'INVERSE_REFERENCE_EARNINGS_YIELD', 'INVERSE_REFERENCE_BOOK_TO_PRICE', 'PRICE_OVER_ANNUAL_EPS', 'MARKET_CAP_OVER_COMPACT_TTM_NET_INCOME', 'BOOK_EQUITY_OVER_REFERENCE_SHARES', 'PRICE_OVER_BOOK_PER_SHARE', 'MARKET_CAP_OVER_BOOK_EQUITY', 'TTM_EPS', 'PRICE_OVER_TTM_EPS', 'CONTROLLING_EQUITY_OVER_SHARES']);
+/** G4 (8f 63dba594c): figures read from the full statements — kind → the one field it carries. */
+const STATEMENT_FIELD: Readonly<Record<string, string>> = { STATEMENTS_TTM_EPS: 'eps', STATEMENTS_EQUITY_CONTROLLING: 'equity_controlling', STATEMENTS_TREASURY_SHARES: 'treasury_shares_common' };
+const day = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
 
 export function parseValuationInputs(valuation: unknown): ValuationInputs | null {
   if (!obj(valuation) || valuation.input_receipt == null) return null;
@@ -32,6 +35,11 @@ export function parseValuationInputs(valuation: unknown): ValuationInputs | null
       if (node.method !== 'CLOSE_TIMES_LISTED_SHARES' || !Array.isArray(node.inputs)) fail();
       return { ...node, kind: node.kind, value: node.value, inputs: node.inputs.map((v) => input(v, depth + 1)) };
     }
+    if (Object.hasOwn(STATEMENT_FIELD, node.kind)) {
+      if (node.field !== STATEMENT_FIELD[node.kind] || node.value === null) fail();
+      if (node.kind === 'STATEMENTS_TTM_EPS' ? !text(node.label) || !day(node.through) : !day(node.as_of) || !text(node.source)) fail();
+      return node as ValuationInput;
+    }
     if (!['REFERENCE_COLUMN', 'FINANCIAL_COLUMN'].includes(node.kind) || !text(node.field) || !text(node.source_revision)
       || node.instrument_id !== raw.instrument_id || node.market !== raw.market) fail();
     if (node.kind === 'REFERENCE_COLUMN') {
@@ -52,9 +60,12 @@ export function parseValuationInputs(valuation: unknown): ValuationInputs | null
       inputs: row.inputs.filter((v) => v !== null).map((v) => input(v)) };
   }
   if (metrics.bps.value !== null) {
-    const shares = metrics.bps.inputs[1];
-    if (!shares || shares.field !== 'listed_shares' || shares.value !== valuation.shares_outstanding
-      || (shares.shares_basis ?? shares.source_id) !== valuation.shares_basis) fail();
+    // The per-share count read.rs binds to the receipt: the listed shares, less the treasury count retained beside them (G4, KR).
+    const [, shares, treasury] = metrics.bps.inputs;
+    const less = treasury?.kind === 'STATEMENTS_TREASURY_SHARES';
+    const count = less && shares?.value != null && treasury.value != null ? shares.value - treasury.value : shares?.value;
+    if (!shares || shares.field !== 'listed_shares' || count !== valuation.shares_outstanding
+      || (less ? 'COMMON_LISTED_LESS_TREASURY' : shares.shares_basis ?? shares.source_id) !== valuation.shares_basis) fail();
   } else if (valuation.shares_outstanding != null || valuation.shares_basis != null) fail();
   return { instrument_id: raw.instrument_id, market: raw.market as 'KR' | 'US', sha256: wrapper.sha256, quote: raw.quote, metrics };
 }

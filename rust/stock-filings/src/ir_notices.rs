@@ -7,17 +7,20 @@
 //!   an IR notice ([`is_ir_notice`]), corrections included, one per filing at its first sight.
 //! * **Held** — a filing with a `dart_ir` row is not fetched again; a correction is its own filing
 //!   and its own row (the calendar reads the latest notice of an instrument's IR).
-//! * **Document** — OpenDART `document.xml`: a zip of the filing's XML files, read as UTF-8 (one
-//!   that is not is recorded unread with why — never decoded by a guess). One call per filing under
-//!   the run's budget; the key `DART_API_KEY` alone, from the env file the binary names. A
-//!   transport failure or a status answer (not a zip) writes nothing: the next run asks again.
+//! * **Document** — OpenDART `document.xml`: a zip of the filing's XML files, each read as UTF-8,
+//!   else as EUC-KR (the Python readers' CP949 fallback; WHATWG euc-kr is its superset) — a
+//!   replacement character recorded (`decoded` `EUC-KR_LOSSY`, `decode_cause`
+//!   `DISCLOSURE_DOCUMENT_DECODED_LOSSY`), never hidden; the payload keeps the response's `document_sha256`.
+//!   One call per filing under the run's budget; the key `DART_API_KEY` alone, from the env file
+//!   the binary names. A transport failure or a status answer (not a zip) writes nothing: the next
+//!   run asks again.
 //! * **Row** — `available_at_ns` = `ingested_at_ns` = the document's receipt (`EXACT`);
 //!   `occurred_at_ns` none (DART states no filing instant; the IR's own day and time are later
 //!   than the receipt and live in the payload). Payload (sorted keys): read → `ir_day`, `ir_time`
 //!   (KST `HH:MM`, null when not stated), `purpose`, `earnings`, `decided`, `corrected`,
 //!   `corrects` (the corrected filing's day), `rcept_no`, `rcept_dt`, `report_nm`, `stock_code`
-//!   (the poll's — what a reader keyed by ticker matches), `parser`; unread → the same filing keys
-//!   and `unread` (why), quality `DEGRADED`.
+//!   (the poll's — what a reader keyed by ticker matches), `parser`, `decoded`, `document_sha256`;
+//!   unread → the same filing keys and `unread` (why), quality `DEGRADED`.
 //! * **Partition** — the receipt's KST year. Committed rows are never rewritten.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -206,72 +209,155 @@ pub async fn fetch_document(
         ))
         .send()
         .await
-        .map_err(|_| "DART_DOCUMENT_TRANSPORT".to_owned())?;
+        .map_err(|_| "DISCLOSURE_DART_DOCUMENT_TRANSPORT".to_owned())?;
     let status = response.status();
     if !status.is_success() {
-        return Err(format!("DART_DOCUMENT_HTTP:{}", status.as_u16()));
+        return Err(format!(
+            "DISCLOSURE_DART_DOCUMENT_HTTP{{status={}}}",
+            status.as_u16()
+        ));
     }
     response
         .bytes()
         .await
         .map(|bytes| bytes.to_vec())
-        .map_err(|_| "DART_DOCUMENT_TRANSPORT".to_owned())
+        .map_err(|_| "DISCLOSURE_DART_DOCUMENT_TRANSPORT".to_owned())
 }
 
-/// The document's files, oldest name first, each read as UTF-8 — `Err` when the answer is no
-/// zip (OpenDART answers a status as XML: `DART_DOCUMENT_STATUS:<code>`, a fetch failure), else
-/// the files with a file that is not UTF-8 as `Err(DOCUMENT_NOT_UTF8:<name>)`.
-#[allow(clippy::type_complexity)]
-pub fn read_archive(bytes: &[u8]) -> Result<Vec<(String, Result<String, String>)>, String> {
+/// How a document file's bytes were read as text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decoded {
+    /// UTF-8.
+    Utf8,
+    /// EUC-KR, every byte mapped.
+    EucKr,
+    /// EUC-KR with a replacement character: some text is lost (`DISCLOSURE_DOCUMENT_DECODED_LOSSY`).
+    EucKrLossy,
+}
+
+impl Decoded {
+    /// The payload's `decoded` code.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Decoded::Utf8 => "UTF-8",
+            Decoded::EucKr => "EUC-KR",
+            Decoded::EucKrLossy => "EUC-KR_LOSSY",
+        }
+    }
+}
+
+/// One file of a document's archive, as text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArchiveFile {
+    /// Its name in the archive.
+    pub name: String,
+    /// Its text.
+    pub text: String,
+    /// How its bytes were read.
+    pub decoded: Decoded,
+}
+
+/// `bytes` as text: UTF-8, else EUC-KR (module doc).
+pub fn decode(bytes: &[u8]) -> (String, Decoded) {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => (text.to_owned(), Decoded::Utf8),
+        Err(_) => {
+            let (text, lossy) = encoding_rs::EUC_KR.decode_without_bom_handling(bytes);
+            let decoded = if lossy {
+                Decoded::EucKrLossy
+            } else {
+                Decoded::EucKr
+            };
+            (text.into_owned(), decoded)
+        }
+    }
+}
+
+/// The response's digest (`document_sha256`): SHA-256 of the bytes as received, hex.
+pub fn document_sha256(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+/// The document's files, oldest name first, each as text ([`decode`]) — `Err` when the answer is
+/// no zip (OpenDART answers a status as XML: `DISCLOSURE_DART_DOCUMENT_STATUS{status=<code>}`, a fetch failure).
+pub fn read_archive(bytes: &[u8]) -> Result<Vec<ArchiveFile>, String> {
     let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(bytes)) else {
         let text = String::from_utf8_lossy(bytes);
         let status = text
             .split_once("<status>")
             .and_then(|(_, rest)| rest.split_once("</status>"))
             .map_or("?", |(code, _)| code.trim());
-        return Err(format!("DART_DOCUMENT_STATUS:{status}"));
+        return Err(format!(
+            "DISCLOSURE_DART_DOCUMENT_STATUS{{status={status}}}"
+        ));
     };
     let mut files = Vec::new();
     for index in 0..archive.len() {
         let mut file = archive
             .by_index(index)
-            .map_err(|e| format!("DART_DOCUMENT_ZIP:{e}"))?;
+            .map_err(|_| "DISCLOSURE_DART_DOCUMENT_ZIP".to_owned())?;
         let name = file.name().to_owned();
         let mut data = Vec::new();
         file.read_to_end(&mut data)
-            .map_err(|e| format!("DART_DOCUMENT_ZIP:{e}"))?;
-        let text = String::from_utf8(data).map_err(|_| format!("DOCUMENT_NOT_UTF8:{name}"));
-        files.push((name, text));
+            .map_err(|_| "DISCLOSURE_DART_DOCUMENT_ZIP".to_owned())?;
+        let (text, decoded) = decode(&data);
+        files.push(ArchiveFile {
+            name,
+            text,
+            decoded,
+        });
     }
-    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(files)
 }
 
-/// The notice of a document's files: the first file the form reads in, else why none did.
-pub fn notice_of(files: &[(String, Result<String, String>)]) -> Result<IrNotice, String> {
-    let mut why = "DOCUMENT_EMPTY".to_owned();
-    for (_, text) in files {
-        match text {
-            Ok(text) => match parse(text) {
-                Ok(notice) => return Ok(notice),
-                Err(error) => why = error.to_string(),
-            },
-            Err(cause) => why.clone_from(cause),
-        }
-    }
-    Err(why)
+/// A document read: the notice of the first file the form reads in, with how that file was
+/// decoded — else why none did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Read {
+    /// The notice, or why none.
+    pub notice: Result<IrNotice, String>,
+    /// How the file read was decoded (none when no file read).
+    pub decoded: Option<Decoded>,
 }
 
-/// The row of one filing, read or unread (module doc).
-pub fn event(polled: &Polled, read: &Result<IrNotice, String>, received_ns: i64) -> IrEvent {
+/// The notice of a document's files ([`Read`]).
+pub fn notice_of(files: &[ArchiveFile]) -> Read {
+    let mut why = "DISCLOSURE_DOCUMENT_EMPTY".to_owned();
+    for file in files {
+        match parse(&file.text) {
+            Ok(notice) => {
+                return Read {
+                    notice: Ok(notice),
+                    decoded: Some(file.decoded),
+                };
+            }
+            Err(error) => why = error.to_string(),
+        }
+    }
+    Read {
+        notice: Err(why),
+        decoded: None,
+    }
+}
+
+/// The row of one filing, read or unread (module doc), from its response's digest.
+pub fn event(polled: &Polled, read: &Read, document_sha256: &str, received_ns: i64) -> IrEvent {
     let mut payload = json!({
         "rcept_no": polled.rcept_no,
         "rcept_dt": polled.rcept_dt,
         "report_nm": polled.report_nm,
         "stock_code": polled.stock_code,
         "parser": IR_PARSER_VERSION,
+        "document_sha256": document_sha256,
     });
-    let quality = match read {
+    if let Some(decoded) = read.decoded {
+        payload["decoded"] = json!(decoded.code());
+        if decoded == Decoded::EucKrLossy {
+            payload["decode_cause"] = json!("DISCLOSURE_DOCUMENT_DECODED_LOSSY");
+        }
+    }
+    let quality = match &read.notice {
         Ok(notice) => {
             payload["ir_day"] = json!(notice.day.to_string());
             payload["ir_time"] = json!(notice.time.map(|time| time.format("%H:%M").to_string()));
@@ -399,8 +485,9 @@ pub fn commit(root: &Path, events: &[IrEvent], dry_run: bool) -> Result<Vec<IrWr
 
 #[cfg(test)]
 mod tests {
-    use super::{Polled, event, notice_of, read_archive};
-    use crate::dart_ir::parse;
+    use super::{
+        ArchiveFile, Decoded, Polled, Read, decode, document_sha256, event, notice_of, read_archive,
+    };
 
     fn polled() -> Polled {
         Polled {
@@ -413,54 +500,87 @@ mod tests {
         }
     }
 
-    fn fixture(name: &str) -> String {
+    /// A fixture filing's OpenDART answer, as received.
+    fn answer(rcept_no: &str) -> Vec<u8> {
         let path = format!(
-            "{}/tests/fixtures/dart_ir/{name}",
+            "{}/tests/fixtures/dart_ir/{rcept_no}.zip",
             env!("CARGO_MANIFEST_DIR")
         );
-        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+        std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
     }
 
-    /// A read notice's row: its id, the IR's day and time in the payload with sorted keys,
-    /// healthy.
+    /// The whole path on a real answer: the zip read, its file decoded (UTF-8), the form read, one
+    /// healthy row — its id, the IR's day and time, the decoding and the answer's digest in the
+    /// payload with sorted keys.
     #[test]
     fn a_read_notice_is_one_healthy_row() {
-        let read = parse(&fixture("20261013800231.html")).map_err(|e| e.to_string());
-        let row = event(&polled(), &read, 7);
+        let bytes = answer("20261013800231");
+        let read = notice_of(&read_archive(&bytes).expect("a zip"));
+        assert_eq!(read.decoded, Some(Decoded::Utf8));
+        let digest = document_sha256(&bytes);
+        assert_eq!(
+            digest, "ea632681b8288819a2c244a8fd2c8e7f27dc481cf325782955ff5a70e9079e0c",
+            "the lead's manifest of the fetch (2026-10-14)"
+        );
+        let row = event(&polled(), &read, "ab", 7);
         assert_eq!(row.event_id, "dart_ir:20261013800231:IR_SCHEDULED:1");
         assert_eq!(row.quality, "HEALTHY");
         assert_eq!(
             row.payload_json,
             "{\"corrected\":false,\"corrects\":null,\"decided\":\"2026-10-13\",\
-             \"earnings\":true,\"ir_day\":\"2026-10-30\",\"ir_time\":\"10:10\",\
+             \"decoded\":\"UTF-8\",\"document_sha256\":\"ab\",\"earnings\":true,\
+             \"ir_day\":\"2026-10-30\",\"ir_time\":\"10:10\",\
              \"parser\":\"dart-ir.2026-10-14.2\",\"purpose\":\"2026년 3분기 경영실적 발표\",\
              \"rcept_dt\":\"20261013\",\"rcept_no\":\"20261013800231\",\
              \"report_nm\":\"기업설명회(IR)개최(안내공시)\",\"stock_code\":\"012330\"}"
         );
     }
 
-    /// The first file that reads gives the notice; none reading is an unread row saying why; a
-    /// status answer is no archive.
+    /// No file reading is an unread row saying why; a status answer is no archive.
     #[test]
     fn an_unread_document_says_why() {
-        let files = vec![
-            (
-                "a.xml".to_owned(),
-                Err("DOCUMENT_NOT_UTF8:a.xml".to_owned()),
-            ),
-            ("b.xml".to_owned(), Ok("<TABLE></TABLE>".to_owned())),
-        ];
+        let files = vec![ArchiveFile {
+            name: "a.xml".to_owned(),
+            text: "<TABLE></TABLE>".to_owned(),
+            decoded: Decoded::Utf8,
+        }];
         let read = notice_of(&files);
         assert_eq!(
             read,
-            Err("IR_DAY_ROW_MISSING: no 일시 및 장소 · 일시 row".to_owned())
+            Read {
+                notice: Err("DISCLOSURE_IR_DAY_ROW_MISSING".to_owned()),
+                decoded: None,
+            }
         );
-        let row = event(&polled(), &read, 7);
+        let row = event(&polled(), &read, "ab", 7);
         assert_eq!(row.quality, "DEGRADED");
-        assert!(row.payload_json.contains("\"unread\":\"IR_DAY_ROW_MISSING"));
+        assert!(
+            row.payload_json
+                .contains("\"unread\":\"DISCLOSURE_IR_DAY_ROW_MISSING\"")
+        );
         assert_eq!(
             read_archive(b"<result><status>013</status><message>no data</message></result>"),
-            Err("DART_DOCUMENT_STATUS:013".to_owned())
+            Err("DISCLOSURE_DART_DOCUMENT_STATUS{status=013}".to_owned())
+        );
+    }
+
+    /// UTF-8 as it is; EUC-KR when not UTF-8; a byte EUC-KR cannot map is lossy, and the row
+    /// says so.
+    #[test]
+    fn a_document_not_in_utf8_reads_as_euc_kr_and_a_loss_is_recorded() {
+        let label = "1. 일시 및 장소";
+        assert_eq!(decode(label.as_bytes()), (label.to_owned(), Decoded::Utf8));
+        let (euc_kr, _, _) = encoding_rs::EUC_KR.encode(label);
+        assert_eq!(decode(&euc_kr), (label.to_owned(), Decoded::EucKr));
+        assert_eq!(decode(&[0xFF, 0xFF]).1, Decoded::EucKrLossy);
+        let lossy = Read {
+            notice: Err("DISCLOSURE_IR_DAY_ROW_MISSING".to_owned()),
+            decoded: Some(Decoded::EucKrLossy),
+        };
+        let row = event(&polled(), &lossy, "ab", 7);
+        assert!(
+            row.payload_json
+                .contains("\"decode_cause\":\"DISCLOSURE_DOCUMENT_DECODED_LOSSY\"")
         );
     }
 }

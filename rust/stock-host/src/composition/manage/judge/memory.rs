@@ -3,7 +3,11 @@
 //! the sidecar is still the `ManageMemory` document; when the last slice lands these accessors
 //! read and write `JudgeMemory` (`stock_judge::migrate`) instead, and nothing else changes.
 
-use stock_judge::machines::{ExitState, ExtendedState, LadderRearmState};
+use stock_judge::machines::{
+    ExitState, ExtendedState, LadderRearmState, ScenarioState, ZoneAddState, ZoneResistState,
+    ZoneSupportState, ZoneTpState,
+};
+use stock_strategy::playbook::pm::ZONE_ADD_RETEST_CODE;
 
 use super::super::{Cause, ManagedLot, RearmOff};
 
@@ -61,6 +65,78 @@ pub(super) fn rearm_state(lot: &ManagedLot) -> Option<LadderRearmState> {
             Some(RearmOff::Kill) => LadderRearmState::OffKill,
             Some(RearmOff::ScenarioClosed) => LadderRearmState::OffScenarioClosed,
         })
+}
+
+/// The zone machine's resistance side (map §L: `zone.watch`, `zone.touched`): Idle while no band
+/// is watched.
+pub(super) fn zone_resist_state(lot: &ManagedLot) -> ZoneResistState {
+    match lot
+        .memory
+        .zone
+        .as_ref()
+        .and_then(|zone| zone.watch.as_ref().map(|_| zone.touched))
+    {
+        None => ZoneResistState::Idle,
+        Some(false) => ZoneResistState::Watching,
+        Some(true) => ZoneResistState::Touched,
+    }
+}
+
+/// The zone machine's support side (`zone.broken`, `zone.retested`).
+pub(super) fn zone_support_state(lot: &ManagedLot) -> ZoneSupportState {
+    match lot.memory.zone.as_ref() {
+        Some(zone) if zone.broken.is_some() => {
+            if zone.retested {
+                ZoneSupportState::Retested
+            } else {
+                ZoneSupportState::Broken
+            }
+        }
+        _ => ZoneSupportState::None,
+    }
+}
+
+/// The add a zone event asks for (`zone.pending_add`).
+pub(super) fn zone_add_state(lot: &ManagedLot) -> ZoneAddState {
+    match lot
+        .memory
+        .zone
+        .as_ref()
+        .and_then(|zone| zone.pending_add.as_deref())
+    {
+        None => ZoneAddState::None,
+        Some(ZONE_ADD_RETEST_CODE) => ZoneAddState::PendingRetest,
+        Some(_) => ZoneAddState::PendingBreakout,
+    }
+}
+
+/// A strong rejection's take-profit waiting (`zone.take_profit`).
+pub(super) fn zone_tp_state(lot: &ManagedLot) -> ZoneTpState {
+    if lot
+        .memory
+        .zone
+        .as_ref()
+        .is_some_and(|zone| zone.take_profit)
+    {
+        ZoneTpState::Pending
+    } else {
+        ZoneTpState::None
+    }
+}
+
+/// A held lot's scenario (design appendix E): revised to the band a zone breakout broke
+/// (`zone.broken`), else as composed — a held lot's scenario is never closed under it.
+pub(super) fn scenario_state(lot: &ManagedLot) -> ScenarioState {
+    if lot
+        .memory
+        .zone
+        .as_ref()
+        .is_some_and(|zone| zone.broken.is_some())
+    {
+        ScenarioState::Support
+    } else {
+        ScenarioState::Own
+    }
 }
 
 /// Moves the re-arm latch to `state` (a lot without a ladder plan has none to move).

@@ -2612,9 +2612,12 @@ fn a_calendar_bounded_trigger_is_the_bar_stores_to_answer() {
 }
 
 /// Guards that refuse to evaluate — a zone price at scale 18 overflows the
-/// comparison with a scale-0 close — make the package not ready for that
-/// view, never a verdict; the candidate is marked, so the first row after the
-/// recovery is written again.
+/// comparison with a scale-0 close — are the candidate's data wait on that
+/// view, never a verdict, and never its package's (§7 F-7, lead 6e 10-14: one
+/// candidate's error never blinds the others — the package-wide refusal the tag
+/// answered is gone): `DATA_NOT_READY`, the refusal its condition, `UNSUPPORTED`
+/// its quality; the marker moves, so the first row after the recovery is
+/// written again.
 #[test]
 fn a_refused_evaluation_is_never_a_verdict_and_the_first_row_after_it_is_written() {
     let (mut world, id, ready_at) = ready_world(&s04_only(RuntimeState::Active), WARMUP, far);
@@ -2638,18 +2641,24 @@ fn a_refused_evaluation_is_never_a_verdict_and_the_first_row_after_it_is_written
         BTreeMap::from([("zone_hi".to_string(), tiny), ("zone_lo".to_string(), tiny)]),
     );
     let outputs = world.deliver(overflow);
-    let [ScanOutput::PackageNotReady { strategy_id, error }] = outputs.as_slice() else {
-        panic!("the package is not ready, got {outputs:?}");
+    let [ScanOutput::NoTrade(row)] = outputs.as_slice() else {
+        panic!("the candidate's data wait, got {outputs:?}");
     };
-    assert_eq!(strategy_id, S04);
-    assert!(error.starts_with("EVAL_REFUSED: "), "{error}");
+    assert_eq!(row.reasons(), [NoTradeReason::DataNotReady]);
+    assert_eq!(row.data_quality(), Quality::Unsupported);
+    let condition = row.missing_condition().expect("the refusal");
+    assert!(condition.starts_with("EVAL_REFUSED: "), "{condition}");
     assert!(
-        error.contains("cannot raise its operands to scale 18"),
-        "{error}"
+        condition.contains("cannot raise its operands to scale 18"),
+        "{condition}"
     );
-    assert_eq!(world.why_not(&id).as_deref(), Some("PACKAGE_NOT_READY"));
+    assert_eq!(world.why_not(&id).as_deref(), Some("DATA_NOT_READY"));
     let record = world.scan.candidates().get(&id).expect("record");
-    assert_eq!(record.decision().cloned(), decided, "nothing was decided");
+    assert_ne!(
+        record.decision().cloned(),
+        decided,
+        "the view was decided: a wait"
+    );
     assert_eq!(record.entry(), Some(EntryState::Watch));
 
     let again = world.deliver(zones(ready_at + 3 * MINUTE));
@@ -2658,6 +2667,30 @@ fn a_refused_evaluation_is_never_a_verdict_and_the_first_row_after_it_is_written
         no_trade(&again[0]).reasons(),
         [NoTradeReason::EntryNotTriggered]
     );
+}
+
+/// W2-8 (84 10-14, lead 6e 10-14 ⑤): a setup input on a candidate whose scope is no pair of
+/// its package's discovery rule refuses the package for the view (`SETUP_PAIR_UNKNOWN`) — a
+/// package set up wrong does not trade, and no other pair's kernel, nor the primary playbook's,
+/// stands in for the missing one. The candidate stays at `WATCH`, marked, nothing decided.
+#[test]
+fn a_setup_input_on_a_scope_no_pair_names_refuses_the_package() {
+    let mut grafted = member(&S04_PACKAGE, RuntimeState::Active);
+    grafted.verified.compiled.frozen.ir.entry.can_arm = "setup_arm".to_string();
+    let (mut world, id, ready_at) = ready_world(&active(vec![(S04, grafted)]), WARMUP, far);
+    let outputs = world.deliver(zones(ready_at + MINUTE));
+    let [ScanOutput::PackageNotReady { strategy_id, error }] = outputs.as_slice() else {
+        panic!("the package is not ready, got {outputs:?}");
+    };
+    assert_eq!(strategy_id, S04);
+    assert!(
+        error.starts_with("SETUP_PAIR_UNKNOWN: setup_arm on "),
+        "{error}"
+    );
+    assert_eq!(world.why_not(&id).as_deref(), Some("PACKAGE_NOT_READY"));
+    let record = world.scan.candidates().get(&id).expect("record");
+    assert!(record.decision().is_none(), "nothing was decided");
+    assert_eq!(record.entry(), Some(EntryState::Watch));
 }
 
 /// The producer never emits a key that does not sort after the one before.

@@ -374,6 +374,7 @@ fn sector_rated(pctile: f64, is_leading: bool) -> SectorReading {
 fn screen(tt: TrendTemplateGrade, rs: RsReading, present: &[&str]) -> ScreenFacts {
     ScreenFacts {
         as_of_bar_ns: 0,
+        blank_reasons: std::collections::BTreeMap::new(),
         close: 10_000.0,
         scan: Some(ScanBar {
             open: 9_900.0,

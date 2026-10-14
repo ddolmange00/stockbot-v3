@@ -998,12 +998,55 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                 coverage: config.quotes_lake(),
                 tape_markets: config.tape_lane_markets(),
             });
+            // The declared live accounts (`[[live]]`, STAGE-BOUNDARIES §9-1, §9-5): planned and
+            // declared live only with the live link open — without it a live account's plans
+            // would go to the execd that holds no live venue. Each is admitted alone: one
+            // refused is said on the boot line, never the boot's nor another's.
+            let mut live_admitted: Vec<String> = Vec::new();
+            let mut live_refused: Vec<serde_json::Value> = Vec::new();
+            if host.live_link_enabled() {
+                let at = clock.sample()?;
+                for (account_id, prepared) in config.runner_live(&mut host, at) {
+                    match prepared.and_then(|account| runner.admit_live(&host, account, at)) {
+                        Ok(()) => live_admitted.push(account_id),
+                        Err(error) => live_refused.push(serde_json::json!({
+                            "account_id": account_id, "reason": error.to_string(),
+                        })),
+                    }
+                }
+                host.declare_live_accounts(live_admitted.iter().cloned());
+                // Their ON terms (§9-2): a `LIVE_ENABLE` of an account not admitted here is
+                // refused `LIVE_ACCOUNT_UNDECLARED`.
+                host.declare_live_on(
+                    config
+                        .live_venues()
+                        .iter()
+                        .filter(|live| live_admitted.contains(&live.account_id))
+                        .filter_map(|live| {
+                            let declared = crate::live_on::LiveDeclared {
+                                venue: live.venue.clone(),
+                                declaration_sha256: live.declaration_sha256()?,
+                                cash_validity_ns: i64::try_from(live.cash_validity_ms)
+                                    .ok()?
+                                    .checked_mul(1_000_000)?,
+                            };
+                            Some((live.account_id.clone(), declared))
+                        }),
+                );
+            }
             let mut booted = serde_json::json!({
                 "event": "SHADOW_RUNNER_BOOTED", "config_sha256": config.sha256(),
                 "release_identity": release, "tick_seq": runner.tick_seq(),
                 "issued_seq": runner.issued_seq(),
                 "daily_restated": runner.restated_daily(),
             });
+            if !config.live_venues().is_empty() {
+                // `linked: false` = LIVE_ACCOUNTS_UNLINKED: declared, neither planned nor declared.
+                booted["live"] = serde_json::json!({
+                    "linked": host.live_link_enabled(),
+                    "admitted": live_admitted, "refused": live_refused,
+                });
+            }
             if let Some(paper) = paper.as_ref().filter(|paper| paper.declared()) {
                 let statuses = paper.statuses();
                 booted["paper"] = serde_json::json!(
@@ -1169,6 +1212,16 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                 .iter()
                 .map(|live| live.account_id.clone())
                 .collect();
+            // Broker holdings are reconciled across the capital actions of the same
+            // committed ledger the runtime applies to its lots (LIVE-12), as the paper
+            // execd's are: a live account at each action's ex-date (the Shadow book's
+            // boundary, no settlement entry) — when the Toss holding moves is not
+            // observed yet, and a skew is named (`CA_NOT_YET_REBASED`) and fail-closed
+            // for adds. An unreadable lake is `CA_LEDGER_UNREADABLE`, never a pass.
+            host.enable_share_actions(
+                config.lake_root().to_path_buf(),
+                std::collections::BTreeMap::new(),
+            );
             let at = clock.sample()?;
             let execd = shadow_boot(
                 "venue",

@@ -18,6 +18,7 @@ import {
   obj,
   oneOf,
   oneOfOrNull,
+  opt,
   parseEnvelope,
   str,
   strOrNull,
@@ -40,6 +41,16 @@ export const CONTROL_STATES = ['ABSENT', 'CLEAR', 'ENGAGED', 'UNREADABLE'] as co
 export type ReceiptPhase = (typeof PHASES)[number];
 export const INTAKES = ['ACCEPTED', 'ACCEPTED_STALE', 'REJECTED'] as const;
 export const SCOPES = ['MARKET', 'PLATFORM'] as const;
+/** §9-6 주문 계좌의 갈래 — 시장의 Shadow 계좌 · KIS 모의 계좌 · 토스 실거래 계좌(켜기 전까지 꺼짐). */
+export const LANES = ['SHADOW', 'PAPER', 'LIVE'] as const;
+export const ORDER_VENUES = ['SHADOW', 'KIS_PAPER', 'TOSS'] as const;
+/**
+ * §9-6 주문 명령(서버 `order_fields` 가 칸을 받는 종류와 켜기 · 끄기 · 취소). 실거래 켜기 · 끄기(`LIVE_ENABLE` · `LIVE_DISABLE`, §9-2)는
+ * 서버 `OFFERED` 에 있어 실거래(LIVE) 계좌 줄의 `commands` 에 서버 판정과 함께 온다. 나머지는 `OFFERED` 에 들어가기 전까지 보낼 수 없다 —
+ * 계좌 줄의 `commands` 에 없고 그 까닭이 `commands_blank_reason` 이다.
+ */
+export const ORDER_KINDS = ['NEW_ENTRY', 'ADD', 'REDUCE', 'EXIT', 'ORDER_MODIFY', 'ORDER_CANCEL', 'LIVE_ENABLE', 'LIVE_DISABLE'] as const;
+export type OrderKind = (typeof ORDER_KINDS)[number];
 export const REASON_LOG_STATUSES = ['OK', 'MISSING', 'DEFECTS', 'UNREADABLE'] as const;
 
 export interface CommandRow {
@@ -65,15 +76,35 @@ export interface CommandScope {
   revision: number | null;
   revision_blank_reason: string | null;
   /** 판독 불가(UNREADABLE)면 세 값이 null — "열림"으로 보이지 않는다. */
-  control: {
-    state: (typeof CONTROL_STATES)[number];
-    kill_engaged: boolean | null;
-    paused: boolean | null;
-    reconcile_requested: boolean | null;
-    blank_reason: string | null;
-  } | null;
+  control: CommandControl | null;
   commands: CommandRow[];
   gaps: { field: string; reason: string }[];
+}
+
+/** 계좌 제어 판독(킬 · 일시정지 · 대사 요청) — 판독 불가면 세 값이 null. */
+export interface CommandControl {
+  state: (typeof CONTROL_STATES)[number];
+  kill_engaged: boolean | null;
+  paused: boolean | null;
+  reconcile_requested: boolean | null;
+  blank_reason: string | null;
+}
+
+/** 주문 계좌 한 줄(서버 `order_accounts`) — 배포 설정이 선언하고 러너 명령 통로가 받는 계좌. */
+export interface OrderAccount {
+  lane: (typeof LANES)[number];
+  venue: (typeof ORDER_VENUES)[number];
+  market: 'KR' | 'US';
+  account_id: string;
+  target: CommandTarget;
+  /** 이 계좌 대상 명령이 비교받는 revision(러너 판독) — 없으면 그 사유. */
+  revision: number | null;
+  revision_blank_reason: string | null;
+  control: CommandControl | null;
+  control_blank_reason: string | null;
+  /** 지금 이 계좌로 보낼 수 있는 주문 명령(서버 판정 그대로). */
+  commands: { kind: string; allowed: boolean; block: string | null; blank_reason: string | null }[];
+  commands_blank_reason: string | null;
 }
 
 export interface StaleObserved {
@@ -121,6 +152,9 @@ export interface CommandsData {
     runtime_blank_reason: string | null;
   } | null;
   scopes: CommandScope[];
+  /** §9-6 주문 팝업의 계좌 목록. */
+  order_accounts: OrderAccount[];
+  order_accounts_blank_reason: string | null;
   recent: Receipt[];
   recent_blank_reason: string | null;
   /** 사유 기록 파일(desk_command_reasons.jsonl) 상태 — 못 읽은 줄은 여기 보고된다. 통로 미설정이면 null. */
@@ -154,6 +188,45 @@ function commandRow(value: unknown, path: string): CommandRow {
   };
 }
 
+function controlOf(value: unknown, path: string): CommandControl | null {
+  if (value === null) return null;
+  const c = obj(value, path);
+  return {
+    state: oneOf(has(c, 'state', path), `${path}.state`, CONTROL_STATES),
+    kill_engaged: boolOrNull(has(c, 'kill_engaged', path), `${path}.kill_engaged`),
+    paused: boolOrNull(has(c, 'paused', path), `${path}.paused`),
+    reconcile_requested: boolOrNull(has(c, 'reconcile_requested', path), `${path}.reconcile_requested`),
+    blank_reason: blankReasonRequired(c, path),
+  };
+}
+
+function orderAccount(value: unknown, path: string): OrderAccount {
+  const o = obj(value, path);
+  const t = target(has(o, 'target', path), `${path}.target`);
+  if (t === null) fail(`${path}.target`, '대상 객체', null);
+  return {
+    lane: oneOf(has(o, 'lane', path), `${path}.lane`, LANES),
+    venue: oneOf(has(o, 'venue', path), `${path}.venue`, ORDER_VENUES),
+    market: oneOf(has(o, 'market', path), `${path}.market`, ['KR', 'US'] as const),
+    account_id: str(has(o, 'account_id', path), `${path}.account_id`),
+    target: t,
+    revision: numOrNull(has(o, 'revision', path), `${path}.revision`),
+    revision_blank_reason: strOrNull(has(o, 'revision_blank_reason', path), `${path}.revision_blank_reason`),
+    control: controlOf(has(o, 'control', path), `${path}.control`),
+    control_blank_reason: strOrNull(opt(o, 'control_blank_reason'), `${path}.control_blank_reason`),
+    commands: list(has(o, 'commands', path), `${path}.commands`, (c, p) => {
+      const co = obj(c, p);
+      return {
+        kind: str(has(co, 'kind', p), `${p}.kind`),
+        allowed: bool(has(co, 'allowed', p), `${p}.allowed`),
+        block: strOrNull(has(co, 'block', p), `${p}.block`),
+        blank_reason: strOrNull(has(co, 'blank_reason', p), `${p}.blank_reason`),
+      };
+    }),
+    commands_blank_reason: strOrNull(has(o, 'commands_blank_reason', path), `${path}.commands_blank_reason`),
+  };
+}
+
 function scope(value: unknown, path: string): CommandScope {
   const o = obj(value, path);
   const control = has(o, 'control', path);
@@ -164,20 +237,7 @@ function scope(value: unknown, path: string): CommandScope {
     target: target(has(o, 'target', path), `${path}.target`),
     revision: numOrNull(has(o, 'revision', path), `${path}.revision`),
     revision_blank_reason: strOrNull(has(o, 'revision_blank_reason', path), `${path}.revision_blank_reason`),
-    control:
-      control === null
-        ? null
-        : (() => {
-            const cp = `${path}.control`;
-            const c = obj(control, cp);
-            return {
-              state: oneOf(has(c, 'state', cp), `${cp}.state`, CONTROL_STATES),
-              kill_engaged: boolOrNull(has(c, 'kill_engaged', cp), `${cp}.kill_engaged`),
-              paused: boolOrNull(has(c, 'paused', cp), `${cp}.paused`),
-              reconcile_requested: boolOrNull(has(c, 'reconcile_requested', cp), `${cp}.reconcile_requested`),
-              blank_reason: blankReasonRequired(c, cp),
-            };
-          })(),
+    control: controlOf(control, `${path}.control`),
     commands: list(has(o, 'commands', path), `${path}.commands`, commandRow),
     gaps: list(has(o, 'gaps', path), `${path}.gaps`, (g, p) => {
       const go = obj(g, p);
@@ -286,6 +346,8 @@ export function parseCommandsData(value: unknown, path: string): CommandsData {
             };
           })(),
     scopes: list(has(o, 'scopes', path), `${path}.scopes`, scope),
+    order_accounts: list(has(o, 'order_accounts', path), `${path}.order_accounts`, orderAccount),
+    order_accounts_blank_reason: strOrNull(has(o, 'order_accounts_blank_reason', path), `${path}.order_accounts_blank_reason`),
     recent: list(has(o, 'recent', path), `${path}.recent`, parseReceiptData),
     recent_blank_reason: strOrNull(has(o, 'recent_blank_reason', path), `${path}.recent_blank_reason`),
     reason_log: (() => {
@@ -354,7 +416,37 @@ export interface CommandBody {
   reason: string;
 }
 
-export function postCommand(token: string, body: CommandBody): Promise<Result<ReceiptEnvelope>> {
+/**
+ * 주문 명령의 칸(서버 `OrderAsk`) — 10진 문자열과 낱말만. 단위(scale)는 서버가 시장에 맞춰 정한다(화면은 고르지 않는다).
+ * 칸 규칙(신규 진입의 손절선 필수 · 지정가에만 가격 · OPG 국장만 · CLS 미장 지정가만)은 서버 입구가 다시 거른다.
+ */
+export interface OrderFields {
+  instrument_id?: string;
+  side?: 'BUY';
+  order_type?: 'MARKET' | 'LIMIT';
+  qty?: string;
+  limit_price?: string;
+  tif?: 'DAY' | 'OPG' | 'CLS';
+  stop_line?: string;
+  tp_line?: string;
+  /** 팝업의 두 번째 금액 확인에서만 true — 토스 거래처만 읽는다. */
+  confirm_high_value?: true;
+  /** 신규 매수의 관리 플레이북(§9-3) — 없으면 칸 없음(존 기계 없는 관리). */
+  playbook?: 'PB_PULL' | 'PB_BRK';
+}
+
+export interface OrderBody {
+  command_id: string;
+  kind: OrderKind;
+  target: CommandTarget;
+  expected_revision: number;
+  reason: string;
+  /** 보유 로트 · 주문 대상의 계좌(로트 · 주문 id 는 계좌를 담지 않는다) — 계좌 대상(SYSTEM)이면 싣지 않는다. */
+  account?: string;
+  payload?: OrderFields;
+}
+
+export function postCommand(token: string, body: CommandBody | OrderBody): Promise<Result<ReceiptEnvelope>> {
   return request(
     '/api/v1/commands',
     { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Desk-Token': token }, body: JSON.stringify(body) },

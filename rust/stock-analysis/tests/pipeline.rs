@@ -340,6 +340,7 @@ fn original_account_durations_exclusions_and_both_pins_survive_native_pipeline()
         benchmark: BTreeMap::new(),
         benchmark_kosdaq: BTreeMap::new(),
         computed_at_ns: (i64::from(date32(*days.last().expect("last"))) + 1) * DAY_NS,
+        statements: Default::default(),
     };
     let output = compute::compute(&inputs).expect("compute");
     assert_eq!(
@@ -540,6 +541,7 @@ fn selected_provider_receipts_survive_native_staging_parquet_and_stage1_document
             benchmark: BTreeMap::new(),
             benchmark_kosdaq: BTreeMap::new(),
             computed_at_ns: (i64::from(date32(*days.last().expect("last"))) + 1) * DAY_NS,
+            statements: Default::default(),
         };
         let out = compute::compute(&inputs).expect("compute");
         commit_outputs(&lake, market, out, &[]).expect("universe commit");
@@ -707,6 +709,7 @@ fn valuation_pins_annual_income_quarter_equity_and_actual_share_reference_separa
         benchmark: BTreeMap::new(),
         benchmark_kosdaq: BTreeMap::new(),
         computed_at_ns: (i64::from(date32(last)) + 1) * DAY_NS,
+        statements: Default::default(),
     };
     let output = compute::compute(&inputs).expect("compute");
     let legacy_schema = stock_lake::analysis_schema::analysis_universe_schema_v1();
@@ -971,6 +974,7 @@ fn original_sec_share_metadata_survives_staging_schema_upgrade_and_native_valuat
         benchmark: BTreeMap::new(),
         benchmark_kosdaq: BTreeMap::new(),
         computed_at_ns: (i64::from(date32(last)) + 1) * DAY_NS,
+        statements: Default::default(),
     };
     commit_outputs(
         &lake,
@@ -1116,6 +1120,7 @@ fn us_valuation_uses_book_row_shares_only_and_keeps_currency_unknowns() {
         benchmark: BTreeMap::new(),
         benchmark_kosdaq: BTreeMap::new(),
         computed_at_ns: (i64::from(date32(last)) + 1) * DAY_NS,
+        statements: Default::default(),
     };
     commit_outputs(
         &lake,
@@ -1224,6 +1229,7 @@ fn native_currency_conflict_and_scaled_denominator_overflow_are_not_normal_value
         benchmark: BTreeMap::new(),
         benchmark_kosdaq: BTreeMap::new(),
         computed_at_ns: (i64::from(date32(last)) + 1) * DAY_NS,
+        statements: Default::default(),
     };
     commit_outputs(
         &lake,
@@ -1451,6 +1457,7 @@ fn stage1_pipeline_end_to_end() {
         benchmark: lake_closes(&bars, tz, "KOSPI"),
         benchmark_kosdaq: BTreeMap::new(),
         computed_at_ns: computed_at,
+        statements: Default::default(),
     };
     let out = compute::compute(&inputs).expect("compute");
     assert_eq!(out.as_of_date, date32(last));
@@ -1647,6 +1654,7 @@ fn stage1_reads_each_lane_on_its_price_basis() {
         benchmark: lake_closes(&bars, tz, "KOSPI"),
         benchmark_kosdaq: BTreeMap::new(),
         computed_at_ns: computed_at,
+        statements: Default::default(),
     };
     let plain = compute::compute(&inputs).expect("compute");
 
@@ -1772,6 +1780,7 @@ fn stage1_reads_a_provider_history_through_the_day_it_was_received() {
             benchmark: lake_closes(bars, tz, "KOSPI"),
             benchmark_kosdaq: BTreeMap::new(),
             computed_at_ns,
+            statements: Default::default(),
         }
     }
 
@@ -1852,4 +1861,83 @@ fn stage1_reads_a_provider_history_through_the_day_it_was_received() {
         figures(&unledgered.universe).2,
         "adjusted only through its last bar, the factor applies again"
     );
+}
+
+/// The stage-1 valuation states the latest fiscal year's leverage (lead 6e ②: the valuation has one
+/// producer, the deep analysis no longer writes it): net debt in the currency (the period's unit
+/// applied) and interest coverage — the period's own, else operating profit over the cash interest
+/// paid; an older year's figures are not taken.
+#[test]
+fn stage1_valuation_states_the_latest_annual_leverage() {
+    let tmp = TempDir::new("stage1-leverage");
+    let canonical = tmp.0.join("canonical");
+    let lake = tmp.0.join("analysis");
+    let days = sessions(500);
+    write_bars(
+        &canonical,
+        &[
+            ("LEVER", vec![10_000; days.len()]),
+            ("OWNCOV", vec![10_000; days.len()]),
+        ],
+        &days,
+    );
+    let last = *days.last().expect("last");
+    let column = |name: &str| {
+        PERIOD_NUMBER_COLUMNS
+            .iter()
+            .position(|n| *n == name)
+            .expect("column")
+    };
+    // Operating profit 30 (`annual`: 1.5 × net income), in millions.
+    let mut lever = annual("LEVER", 2025, 20.0, 100.0);
+    lever.unit = 1_000_000;
+    lever.numbers[column("net_debt")] = Some(-5.0);
+    lever.numbers[column("interest_paid")] = Some(-2.0);
+    let mut older = annual("LEVER", 2024, 10.0, 90.0);
+    older.numbers[column("net_debt")] = Some(99.0);
+    older.numbers[column("interest_coverage")] = Some(1.0);
+    let mut own = annual("OWNCOV", 2025, 20.0, 100.0);
+    own.numbers[column("interest_paid")] = Some(3.0);
+    own.numbers[column("interest_coverage")] = Some(7.5);
+    ingest_periods(&lake, "KR", &[lever, older, own]).expect("periods");
+    let shares = |symbol: &str| {
+        reference(
+            symbol,
+            "krx_openapi_daily",
+            last,
+            &[],
+            &[("listed_shares", 1000.0)],
+        )
+    };
+    ingest_reference(&lake, "KR", &[shares("LEVER"), shares("OWNCOV")]).expect("reference");
+    let bars = load_d1(&canonical, "KR", 26).expect("bars");
+    let inputs = Inputs {
+        market: "KR",
+        bars: &bars,
+        references: read_references(
+            &lake,
+            "KR",
+            &compute::reference_months(date32(last), date32(last) + 1),
+        )
+        .expect("refs"),
+        periods: read_periods(&lake, "KR").expect("periods"),
+        benchmark: BTreeMap::new(),
+        benchmark_kosdaq: BTreeMap::new(),
+        computed_at_ns: (i64::from(date32(last)) + 1) * DAY_NS,
+        statements: Default::default(),
+    };
+    let output = compute::compute(&inputs).expect("compute");
+    commit_outputs(&lake, "KR", output, &[]).expect("commit");
+    let snapshot = Snapshot::load(&lake, "KR")
+        .expect("snapshot")
+        .expect("some");
+    let valuation = |symbol: &str| {
+        snapshot.document(symbol).expect("valid").expect("document")["valuation"].clone()
+    };
+    let lever = valuation("LEVER");
+    assert_eq!(lever["net_debt"].as_f64(), Some(-5_000_000.0));
+    assert_eq!(lever["interest_coverage"].as_f64(), Some(15.0));
+    let own = valuation("OWNCOV");
+    assert_eq!(own["interest_coverage"].as_f64(), Some(7.5));
+    assert!(own["net_debt"].is_null());
 }

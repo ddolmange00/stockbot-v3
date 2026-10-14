@@ -55,6 +55,7 @@ pub mod envelope;
 pub mod filecache;
 pub mod hidden_gem;
 pub mod hub;
+pub mod interest;
 pub mod live;
 pub mod market_context;
 pub mod market_session;

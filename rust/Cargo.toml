@@ -70,6 +70,9 @@ flate2 = { version = "=1.1.10", default-features = false, features = ["zlib-rs"]
 # features (aes, bzip2, zstd, lzma …): deflate on the same zlib-rs backend as flate2 above. Exact
 # pin; it adds zip, arbitrary, derive_arbitrary and crc32fast (resolved offline by the lead).
 zip = { version = "=6.0.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# stock-filings G7 L2 (lead 6e 2026-10-14): a DART document not in UTF-8 is EUC-KR (the Python
+# readers' CP949 fallback; WHATWG euc-kr is its superset). Exact pin; it adds cfg-if.
+encoding_rs = "=0.8.35"
 # stock-broker-kis (U2, 대표님 승인 2026-10-04): the KIS paper execution-notice channel
 # (H0STCNI9) is AES-256-CBC + base64 (official kis_auth.py:592-597): RustCrypto
 # `aes`/`cbc`; `base64` 0.22 is already in the

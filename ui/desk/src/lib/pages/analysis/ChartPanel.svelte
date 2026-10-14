@@ -41,6 +41,7 @@
   import type { BreakMark, StructureZone } from '../../data/instrument';
   import { kstShort, priceText } from './view';
   import { mergeNearLevels } from './chartBudget';
+  import { orderDraft } from './orderDraft.svelte';
 
   let {
     env,
@@ -460,6 +461,8 @@
         {onlevel}
         {onmark}
         onolder={data.has_older === true ? loadOlder : undefined}
+        orderLines={orderDraft.linesFor(data.market, data.symbol)}
+        onorderline={(key, price) => orderDraft.drag(key, price)}
       >
         {#snippet legend(index)}
           {#each legendRows(ov, enabled, index, MA_UNIT[data.tf] ?? '봉', focusKey) as row (row.key)}
@@ -496,6 +499,7 @@
         {#if show.zones && ov?.zones?.runner}<span class="lg nm" use:tip={ov.zones.runner}>{lean ? '가장 가까운 지지·저항 띠' : '지지·저항 존'} — 러너가 판정에 쓰지 않는 관측</span>{/if}
         {#if drawnZones.some((z) => z.tone !== 'runner') && ov?.zones?.runner}<span class="lg"><i class="box"></i>계획 자리 상자(같은 존 계산)</span>{/if}
         {#if marks.length}<span class="lg">▼ 공시 접수일(같은 날 여럿이면 숫자)</span>{/if}
+        {#if marks.some((m) => m.hard)}<span class="lg warn">▼ 경고색 = 러너 공시 규칙이 신규 매수 차단 · 보유 청산 · 불타기 동결을 거는 공시</span>{/if}
         {#if runnerZone && runnerZone.status !== 'READY'}<span class="lg"><StateMark tone="muted" label="러너 지지 존" reason={reasonText(runnerZone.blank_reason, runnerZone.status)} text="러너 지지 존 없음" /></span>{/if}
         {#if pendingBreaks}<span class="lg">● 검증 대기 {pendingBreaks}곳(원장이 설명하지 못하는 큰 하루 변동 — 자르지 않고 이어 그림)</span>{/if}
         {#if checkedBreaks}<span class="lg">● 검증됨 {checkedBreaks}곳(표식을 누르면 근거)</span>{/if}

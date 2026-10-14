@@ -50,6 +50,8 @@
   import ChartReadLine from './chart/ChartReadLine.svelte';
   import ChartWorkspace from './chart/ChartWorkspace.svelte';
   import ChartPanel from './ChartPanel.svelte';
+  import { orderDraft } from './orderDraft.svelte';
+  import OrderTicket from './OrderTicket.svelte';
   import { chartPrefs, setReading } from './chartPrefs.svelte';
   import FinancialComparison from './FinancialComparison.svelte';
   import FlowDays from './FlowDays.svelte';
@@ -305,6 +307,15 @@
   // ── 차트 레벨: 봇 레벨(러너 시나리오·보유)은 늘, 계획 자리·패턴 시나리오·참고 레벨은 [차트 읽기]일 때(D3 가) ──
   const planData = $derived(plan.data);
   const botLevels = $derived(botData ? levelsOf(botData.scenario_cards, botData.positions) : []);
+  /** 위 머리(이름 · 가격 줄) — 목차가 화면 밖으로 나간 것을 보고 한 줄로 접는다. */
+  let symEl = $state<HTMLElement | null>(null);
+  /** 접힌 머리의 값 — 위 머리와 같은 값(실시간 현재가, 없으면 마지막 일봉 종가). */
+  const foldedHead = $derived.by(() => {
+    if (!symbol) return null;
+    const pct = liveQuote?.price ? (closedChange ? closedChange.pct : liveQuote.change_pct) : lastChange;
+    const price = liveQuote?.price ?? lastBar?.close ?? null;
+    return { name: displayName ?? symbol, price: price ? priceText(price) : null, change: pct, changeText: pct !== null && pct !== undefined ? signedPct(pct) : null };
+  });
   const tech = $derived(overviewBody?.technicals.value ?? null);
   const refLevels = $derived.by(() => {
     const out: { key: string; price: string; label: string; tone: 'ref' }[] = [];
@@ -325,7 +336,17 @@
   const runnerZone = $derived(botData?.structure_zone ?? null);
   const planZones = $derived([...runnerZoneBox(runnerZone, panel.env?.data.bars ?? []), ...planBoxes(planData, panel.env?.data.bars ?? [])]);
   const marks = $derived(
-    tf === 'D1' ? (overviewBody?.disclosure_marks.filter((m) => m.date !== null).map((m) => ({ id: m.id, date: m.date as string, label: m.title ?? m.id })) ?? []) : [],
+    tf === 'D1'
+      ? (overviewBody?.disclosure_marks
+          .filter((m) => m.date !== null)
+          .map((m) => ({
+            id: m.id,
+            date: m.date as string,
+            label: m.title ?? m.id,
+            // 러너 공시 규칙의 강한 효과(G12 — 목록 칩과 같은 값).
+            hard: (m.kernel?.effects ?? []).some((e) => e === 'BLOCKS_ENTRY' || e === 'EXITS' || e === 'FREEZES'),
+          })) ?? [])
+      : [],
   );
   let activeSlot = $state<string | null>(null);
 
@@ -411,7 +432,7 @@
   {#snippet nav()}{/snippet}
   {#snippet lead()}
     {#if market && symbol}
-      <div class="sym" aria-label="선택한 종목">
+      <div class="sym" aria-label="선택한 종목" bind:this={symEl}>
         <p class="name-line">
           {#if displayName}
             <span class="name">{displayName}</span>
@@ -431,7 +452,7 @@
         </p>
         <p class="px-line">
           {#if liveQuote?.price}
-            <span class="px tnum" use:tip={'수집기가 KIS 에서 받은 현재가(실시간 보기) — 등락은 전일 종가 대비'}><RollText text={priceText(liveQuote.price)} dir={Math.sign(liveQuote.change_pct ?? 0)} /></span>
+            <span class="px tnum" use:tip={'수집기가 KIS 에서 받은 현재가(실시간 보기) — 등락은 전일 종가 대비'}><RollText text={priceText(liveQuote.price)} dir={Math.sign(liveQuote.change_pct ?? 0)} flash /></span>
             {#if closedChange}
               {#if closedChange.pct !== null}<span class="chg tnum" class:up={closedChange.pct > 0} class:down={closedChange.pct < 0} use:tip={closedChange.why}>{signedPct(closedChange.pct)}</span>{/if}
             {:else if liveQuote.change_pct !== null}
@@ -491,6 +512,12 @@
 
         <div class="chart">
           <div class="chart-top">
+            <!-- 주문 창(§9-6) — 손절선은 러너 시나리오 · 보유의 손절 자리(서버 레벨)로, 지정가는 실시간 현재가로 미리 채운다. -->
+            <button
+              type="button"
+              class="order"
+              onclick={() => orderDraft.openFor(mkt, symbol, { stop: botLevels.find((l) => l.tone === 'stop')?.price ?? null, price: liveQuote?.price ?? lastBar?.close ?? null })}
+            >주문</button>
             <a class="big" href={router.href(analysisPath(mkt, symbol, 'chart'))}>차트 크게 ↗</a>
           </div>
           <ChartPanel
@@ -516,7 +543,7 @@
           {/if}
         </div>
 
-        <SectionIndex market={mkt} {symbol} onjump={jump} />
+        <SectionIndex market={mkt} {symbol} onjump={jump} head={foldedHead} watch={symEl} />
 
         <div class="sections">
           <!-- 절은 종목마다 새로(절이 한 번만 묻는다 — 같은 페이지에서 종목을 바꾸면 화면에 있던 절도 새 종목 본문을 다시 묻게). -->
@@ -742,6 +769,9 @@
       {/if}
     </div>
   {/if}
+  {#if mkt && symbol}
+    <OrderTicket market={mkt} {symbol} name={displayName} instrumentIds={botData?.instrument_ids ?? []} quote={liveQuote ? { price: liveQuote.price, bid: liveQuote.bid, ask: liveQuote.ask } : null} />
+  {/if}
 </PageFrame>
 
 <style>
@@ -890,6 +920,19 @@
   .chart-top {
     display: flex;
     justify-content: flex-end;
+    align-items: baseline;
+    gap: var(--sp-16);
+  }
+
+  .order {
+    font: inherit;
+    font-size: var(--fs-12);
+    border: 1px solid var(--line2);
+    background: var(--s1);
+    color: var(--ink);
+    border-radius: 999px;
+    padding: 2px 12px;
+    cursor: pointer;
   }
 
   .big,

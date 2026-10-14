@@ -1650,3 +1650,129 @@ kind = "fault"
 severity = "warn"
 measure = ["ops_alert"]
 legacy = true
+
+# 실거래 집행(wk/6e-livex) — 보유 보호 읽기.
+
+[[reason]]
+code = "LIVE_PROTECTION_UNREAD"
+ko = "실거래 보유의 보호 기준을 읽지 못함"
+detail = "실거래 집행이 런타임 장부에서 보유의 예비 손절 기준을 읽지 못함 — 예비 손절을 새로 걸거나 고치지 못한다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "EXECUTION_PEER_REFUSED"
+ko = "집행 파이프의 상대 프로세스가 예상한 계정이 아니어서 응답하지 않음"
+detail = "맞는 상대가 다시 붙을 때까지 한 번만 기록한다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "집행 파이프 사건 철자(실거래 안전 수정 1987fa490) — 형제 EXECUTION_PIPE_CLOSED · EXECUTION_FRAME_REJECTED"
+
+[[reason]]
+code = "PEER_REFUSED"
+same_as = "desk:PEER_REFUSED"
+ko = "파이프 상대 프로세스가 허용된 계정이 아니어서 연결을 끊음"
+detail = "집행 파이프 종료 원인 — 데스크 명령 입구의 같은 철자와 같은 뜻(상대가 허용 목록 밖)"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "파이프 종료 원인 철자(실거래 안전 수정 1987fa490) — 형제 CLOSED_BY_HOST · READ_FAILED · FRAME_REJECTED"
+
+[[reason]]
+code = "HOST_GONE"
+ko = "호스트 쪽 명령 통로가 닫혀 파이프를 닫음"
+detail = "집행 파이프 종료 원인 — 호스트가 내려가는 중"
+kind = "record"
+severity = "info"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "파이프 종료 원인 철자 — 형제 CLOSED_BY_HOST · READ_FAILED · FRAME_REJECTED"
+
+[[reason]]
+code = "LIVE_EXECD_TASK_RUN_FAILED"
+ko = "실거래 집행 예약 작업을 실행하지 못함"
+detail = "작업이 없거나 권한이 없거나 작업 스케줄러가 멈춤 — 세부는 작업 스케줄러의 답. Shadow · 모의는 그것 없이 돈다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 실행 경로 철자(병합 b3ebd4b07, supervisor::adopt · local) — 형제 EXECUTION_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_EXECD_NOT_ADOPTED"
+ko = "실거래 집행 작업을 실행했으나 제어 통로가 시한 안에 열리지 않음"
+detail = "감독기가 시작 시한 동안 제어 통로를 기다렸다 — 실거래 계좌는 그동안 쓸 수 없다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 실행 경로 철자(병합 b3ebd4b07, supervisor::adopt · local) — 형제 EXECUTION_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_EXECD_PIPE_REFUSED"
+ko = "실거래 집행의 제어 통로 주인이 선언된 격리 계정이 아니어서 쓰지 않음"
+detail = "다른 계정의 프로세스가 그 이름의 통로를 열었다 — 연결하지 않고 잠시 뒤 다시 본다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 실행 경로 철자(병합 b3ebd4b07, supervisor::adopt · local) — 형제 EXECUTION_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_EXECD_PIPE_CLOSED"
+ko = "실거래 집행이 멈춘다는 말 없이 제어 통로가 닫힘"
+detail = "프로세스가 끝났거나 통로가 끊긴 것으로 보고 재시작 예산 안에서 작업을 다시 실행한다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 실행 경로 철자(병합 b3ebd4b07, supervisor::adopt · local) — 형제 EXECUTION_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_EXECD_TASK_REFUSED"
+ko = "실거래 집행이 예약 작업의 실행 인자를 받지 않음"
+detail = "맡겨진 실행의 인자가 계약과 다르다 — 실거래 집행이 뜨지 않는다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 실행 경로 철자(병합 b3ebd4b07, supervisor::adopt · local) — 형제 EXECUTION_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "CONTROL_PEER_REFUSED"
+ko = "제어 통로의 상대가 런타임 계정이 아니어서 응답하지 않음"
+detail = "맞는 상대가 다시 붙을 때까지 한 번만 기록한다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 실행 경로 철자(병합 b3ebd4b07, supervisor::adopt · local) — 형제 EXECUTION_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "CONTROL_REQUEST_REFUSED"
+ko = "제어 통로로 온 요청을 읽지 못해 거절"
+detail = "요청 형식이 계약과 다르다 — 그 요청은 실행되지 않는다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 실행 경로 철자(병합 b3ebd4b07, supervisor::adopt · local) — 형제 EXECUTION_* · LIVE_* 와 같은 이름 규칙"
+
+# 보호 핸드오프 만료 정리(de 4d1b1addd) — 회차마다 자기 TTL 이 지난 사람 보호 매도 핸드오프를 EXPIRY 로 닫는다. 쓰지 못하면 회차
+# 보고의 protect_handoffs 칸에 이 코드가 남고 회차는 계속된다.
+
+[[reason]]
+code = "PROTECT_EXPIRY_NOT_WRITTEN"
+ko = "기한이 지난 보호 매도 위임을 닫지 못함"
+detail = "회차마다 기한이 지난 사람 보호 매도 위임을 만료로 닫는데 그 기록을 쓰지 못했다 — 회차는 계속되지만, 닫히지 않은 위임은 그 종목의 기업행위(분할 등) 처리를 막는다. 다음 회차가 다시 시도한다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "러너 회차 거부 철자(composition/runner.rs · de 4d1b1addd) — 형제 회차 거부 코드(ACC_INPUTS_NOT_READ · REFERENCE_NOT_READ)와 같은 이름 규칙"

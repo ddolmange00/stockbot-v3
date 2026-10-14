@@ -166,6 +166,39 @@ pub fn latest_date(root: &Path, dataset: &str, market: &str) -> Result<Option<(S
     Ok(None)
 }
 
+/// The identity of `market`'s newest stage-1 snapshot, read without decoding it: its date and the
+/// committed generations of (universe, evaluations, periods) — what [`Snapshot::generations`]
+/// holds once loaded (no evaluations = 0). `None` when stage 1 never committed one.
+pub fn stage1_key(root: &Path, market: &str) -> Result<Option<(String, (u64, u64, Option<u64>))>> {
+    let Some((date, generation)) = latest_date(root, ANALYSIS_UNIVERSE_DATASET, market)? else {
+        return Ok(None);
+    };
+    let eval_generation = {
+        let partition = format!("market={market}/date={date}");
+        let dir = layout::partition_dir(root, ANALYSIS_EVALUATIONS_DATASET, &partition)?;
+        layout::read_current(&dir)?.unwrap_or(0)
+    };
+    let periods_generation = {
+        let dir = layout::partition_dir(
+            root,
+            crate::compute::PERIODS_DATASET,
+            &periods_partition(market),
+        )?;
+        layout::read_current(&dir)?
+    };
+    Ok(Some((
+        date,
+        (generation, eval_generation, periods_generation),
+    )))
+}
+
+/// [`stage1_key`] as one text, `<date>:<universe>:<evaluations>:<periods>` (`-` = no periods).
+pub fn stage1_key_text(date: &str, generations: (u64, u64, Option<u64>)) -> String {
+    let (universe, evaluations, periods) = generations;
+    let periods = periods.map_or_else(|| "-".to_owned(), |g| g.to_string());
+    format!("{date}:{universe}:{evaluations}:{periods}")
+}
+
 /// The filed periods of `instruments` (`None` = every instrument) in `market`'s committed
 /// `fundamental_periods` (every revision) and the generation they were read at — a caller of a
 /// few instruments decodes and checks only theirs, not [`Snapshot::load`]'s every instrument. `None`
@@ -464,6 +497,11 @@ impl Snapshot {
         rows.into_iter().map(|(_, v)| v).collect()
     }
 
+    /// This snapshot's [`stage1_key_text`].
+    pub fn key_text(&self) -> String {
+        stage1_key_text(&self.date, self.generations)
+    }
+
     /// The instrument's stage-1 analysis as a `company_analysis.v1`-shaped document.
     pub fn document(&self, symbol: &str) -> Result<Option<Map<String, Value>>> {
         let Some((batch, i)) = self.row(symbol) else {
@@ -688,10 +726,29 @@ fn document(
         (Ok(tz), Some(at)) => crate::compute::known_day(tz, as_of_day, at),
         _ => as_of_day,
     };
-    let periods: Vec<Value> = select_periods_for(&refs, known)
-        .into_iter()
-        .map(period_json)
-        .collect();
+    let selected = select_periods_for(&refs, known);
+    // The filed-period leverage the valuation block states beside the multiples (lead 6e
+    // 2026-10-14: the valuation numbers have one producer): the latest fiscal year's net debt (in
+    // the currency, the period's unit applied) and interest coverage — the period's own, else
+    // operating profit over the cash interest paid. A SEC period (its flow receipt) keeps its own
+    // only: the producer's exact-duration guard refused a ratio it left out, and it is not rebuilt.
+    let latest_annual = selected
+        .iter()
+        .copied()
+        .filter(|p| p.period_type == "ANNUAL")
+        .max_by_key(|p| p.fiscal_year);
+    let net_debt = latest_annual.and_then(|p| p.number("net_debt").map(|v| v * p.unit as f64));
+    let interest_coverage = latest_annual.and_then(|p| {
+        if p.flow_receipt.is_some() {
+            return p.number("interest_coverage");
+        }
+        p.number("interest_coverage").or_else(|| {
+            let profit = p.number("operating_profit")?;
+            let paid = p.number("interest_paid")?;
+            (paid != 0.0).then(|| profit / paid.abs())
+        })
+    });
+    let periods: Vec<Value> = selected.into_iter().map(period_json).collect();
 
     let currency = s("price_currency");
     let close = f("close");
@@ -710,6 +767,9 @@ fn document(
                     ("eps", f("eps")),
                 ],
             )?;
+            // The receipt is the valuation's provenance (it binds the price, its bar revision and
+            // every input; the stage-1 document pins both revisions in its own evidence below):
+            // the row's fundamentals revision names the receipt.
             if retained["quote"]["price"].as_f64() != close
                 || retained["quote"]["bar_revision"].as_str() != bar_revision.as_deref()
                 || retained["quote"]["currency"].as_str() != currency.as_deref()
@@ -718,14 +778,17 @@ fn document(
                     "valuation receipt quote differs from native row",
                 ));
             }
+            if s("valuation_fundamentals_revision").as_deref()
+                != Some(format!("valuation_inputs:{sha}").as_str())
+            {
+                return Err(crate::error::invalid(
+                    "valuation fundamentals revision does not name its receipt",
+                ));
+            }
             if f("bps").is_some() {
-                let shares = &retained["metrics"]["bps"]["inputs"][1];
-                let basis = shares["shares_basis"]
-                    .as_str()
-                    .or_else(|| shares["source_id"].as_str());
-                if shares["field"] != "listed_shares"
-                    || shares["value"].as_f64() != f("valuation_bps_shares")
-                    || basis != s("valuation_bps_shares_basis").as_deref()
+                let (count, basis) = crate::valuation_inputs::bps_denominator(&retained)?;
+                if Some(count) != f("valuation_bps_shares")
+                    || Some(basis.as_str()) != s("valuation_bps_shares_basis").as_deref()
                 {
                     return Err(crate::error::invalid(
                         "valuation share denominator differs from retained receipt",
@@ -810,7 +873,8 @@ fn document(
             "shares_basis": if valuation_inputs.is_some() { s("valuation_bps_shares_basis") } else { s("shares_basis") },
             "input_receipt": valuation_inputs,
             "kis_reference_pbr": null, "pbr_reference_deviation_pct": null,
-            "pbr_reference_mismatch": null, "net_debt": null, "interest_coverage": null,
+            "pbr_reference_mismatch": null, "net_debt": net_debt,
+            "interest_coverage": interest_coverage,
             "pbr_source": f("pbr").map(|_| "self"),
             "bps_source": f("bps").map(|_| "self"),
             "blank_reason": reason("valuation"),
@@ -1109,6 +1173,27 @@ fn document(
     Ok(doc)
 }
 
+/// The missing capability [`deep_alone`] states: no stage-1 row, so no valuation numbers.
+pub const VALUATION_STAGE1_MISSING: &str = "valuation_stage1_missing";
+
+/// The deep document of an instrument stage 1 has no row for: its own valuation numbers are not
+/// shown (lead 6e 2026-10-14: one producer, stage 1) — `valuation` null and
+/// [`VALUATION_STAGE1_MISSING`] among the missing capabilities.
+pub fn deep_alone(deep: &Map<String, Value>) -> Map<String, Value> {
+    let mut out = deep.clone();
+    out.insert("valuation".into(), Value::Null);
+    let mut missing = out
+        .get("missing_capabilities")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if !missing.iter().any(|v| v == VALUATION_STAGE1_MISSING) {
+        missing.push(json!(VALUATION_STAGE1_MISSING));
+    }
+    out.insert("missing_capabilities".into(), Value::Array(missing));
+    out
+}
+
 /// UTC ns of the regular close of `day` (KR 15:30 Seoul · US 16:00 New York).
 pub fn session_close_ns(market: &str, day: i32) -> Option<i64> {
     use chrono::TimeZone;
@@ -1263,10 +1348,12 @@ pub fn merge_deep(
             }
         }
     }
-    // The valuation is stage 1's whenever it states one (G4, `valuation::basis`: one definition
-    // — the deep analysis's, the same function as of its own cut, never stands over stage 1's);
-    // the deep analysis's vendor reference (KIS PBR) and its filed-period leverage ride along,
-    // the reference's deviation taken against the PBR shown.
+    // The valuation is stage 1's, always (G4, `valuation::basis`; lead 6e 2026-10-14: the
+    // valuation numbers have one producer — a deep document's own, written before that rule,
+    // never stands, not even where stage 1 states none); the deep analysis's vendor reference (the
+    // KIS PBR of its quote, `market_snapshot.reference_pbr`, or an older document's valuation) and
+    // an older document's filed-period leverage ride along where stage 1's are null, the
+    // reference's deviation taken against the PBR shown.
     if let Some(Value::Object(stage_valuation)) = stage1.get("valuation") {
         let mut valuation = stage_valuation.clone();
         if let Some(Value::Object(deep_valuation)) = deep.get("valuation") {
@@ -1278,6 +1365,16 @@ pub fn merge_deep(
                 }
             }
         }
+        if valuation
+            .get("kis_reference_pbr")
+            .is_none_or(Value::is_null)
+            && let Some(reference) = deep
+                .get("market_snapshot")
+                .and_then(|m| m.get("reference_pbr"))
+                .filter(|v| v.as_f64().is_some_and(|x| x.is_finite() && x > 0.0))
+        {
+            valuation.insert("kis_reference_pbr".into(), reference.clone());
+        }
         if let (Some(pbr), Some(reference)) = (
             valuation.get("pbr").and_then(Value::as_f64),
             valuation.get("kis_reference_pbr").and_then(Value::as_f64),
@@ -1288,6 +1385,8 @@ pub fn merge_deep(
             valuation.insert("pbr_reference_mismatch".into(), json!(mismatch));
         }
         merged.insert("valuation".into(), Value::Object(valuation));
+    } else {
+        merged.insert("valuation".into(), Value::Null);
     }
     if financial_newer {
         for key in ["financial_periods", "piotroski"] {
@@ -1367,28 +1466,15 @@ impl UniverseCache {
     /// The newest snapshot of `market` under the analysis lake `root` (`None` when stage 1
     /// never committed one). A failed read is an error for this request only.
     pub fn snapshot(&self, root: &Path, market: &str) -> Result<Option<Arc<Snapshot>>> {
-        let Some((date, generation)) = latest_date(root, ANALYSIS_UNIVERSE_DATASET, market)? else {
+        let Some((date, generations)) = stage1_key(root, market)? else {
             return Ok(None);
-        };
-        let eval_generation = {
-            let partition = format!("market={market}/date={date}");
-            let dir = layout::partition_dir(root, ANALYSIS_EVALUATIONS_DATASET, &partition)?;
-            layout::read_current(&dir)?.unwrap_or(0)
-        };
-        let periods_generation = {
-            let dir = layout::partition_dir(
-                root,
-                crate::compute::PERIODS_DATASET,
-                &periods_partition(market),
-            )?;
-            layout::read_current(&dir)?
         };
         let key = (root.to_path_buf(), market.to_string());
         {
             let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(snapshot) = held.get(&key)
                 && snapshot.date == date
-                && snapshot.generations == (generation, eval_generation, periods_generation)
+                && snapshot.generations == generations
             {
                 return Ok(Some(snapshot.clone()));
             }

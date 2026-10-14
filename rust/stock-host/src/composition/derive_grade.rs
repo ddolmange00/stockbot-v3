@@ -5,7 +5,7 @@
 //!
 //! Not a published capability: no package requires it and no route carries
 //! it. The runner reads it in two places — the §5-2 starter's grade and source
-//! (`runner.rs` `plan_account_starters`) and the display valuation's
+//! (`runner.rs` `starter_drafts`) and the display valuation's
 //! `SCENARIO` document (`candidate_grade`, read by the desk's 발굴 후보 card).
 //! Both ask the same function at their own instant.
 //!
@@ -121,8 +121,8 @@ use stock_data::screen::rs_rating::{RsMapMiss, RsRating, TOP_N, liquid_pool, rs_
 use stock_data::screen::screeners::{
     KR_LIMIT_UP_MCAP_CAP, KR_THEME_TURNOVER_FLOOR, ScreenContext, TagState,
 };
-use stock_data::screen::trend_state::{TrendState, trend_state};
-use stock_data::screen::trend_template::trend_template;
+use stock_data::screen::trend_state::{self, TrendState, trend_state};
+use stock_data::screen::trend_template::{self, trend_template};
 use stock_data::sector_rs::SectorRsSignal;
 use stock_data::sector_rs::{SectorMemberReturn, SectorRsLookup, SectorRsParams};
 use stock_domain::arrow_schema::Timeframe;
@@ -431,6 +431,40 @@ pub fn market_cap_of(
     now_ns: i64,
 ) -> Option<f64> {
     reference_reading(refs, market, instrument, now_ns).market_cap
+}
+
+/// Why the screen's blank facts are blank ([`ScreenFacts::blank_reasons`]): each history fact
+/// `(key, blank, need)` the screen's `have` sessions could not fill — short of what it needs, or
+/// its kernel refused the window — and the market cap the reference read did not state (no
+/// snapshot knowable at the instant, or one that does not list the instrument).
+fn blank_reasons(
+    have: usize,
+    history: [(&'static str, bool, usize); 3],
+    reference: &ReferenceReading,
+) -> BTreeMap<&'static str, String> {
+    let mut reasons = BTreeMap::new();
+    for (key, blank, need) in history {
+        if blank {
+            reasons.insert(
+                key,
+                if have < need {
+                    format!("SCAN_SCREEN_HISTORY_SHORT{{have={have},need={need}}}")
+                } else {
+                    "SCAN_SCREEN_WINDOW_UNREADABLE".to_owned()
+                },
+            );
+        }
+    }
+    if reference.market_cap.is_none() {
+        reasons.insert(
+            "market_cap_blank_reason",
+            match reference.market_cap_as_of {
+                None => "SCAN_MARKET_CAP_SNAPSHOT_MISSING".to_owned(),
+                Some(as_of) => format!("SCAN_MARKET_CAP_NOT_LISTED{{as_of={as_of}}}"),
+            },
+        );
+    }
+    reasons
 }
 
 /// `instrument`'s membership and cap readings at `now_ns`.
@@ -855,12 +889,31 @@ impl GradeBook {
                 .any(|t| t == "MOMENTUM_52W_BREAKOUT_DETECTED")
         });
         let reference = reference_reading(&self.references, market, instrument, now_ns);
+        let template = trend_template(history).ok().flatten();
+        let state = trend_state(history).ok().flatten();
+        let blank_reasons = blank_reasons(
+            history.len(),
+            [
+                ("scan_blank_reason", scan.is_none(), SCAN_WINDOW),
+                (
+                    "trend_template_blank_reason",
+                    template.is_none(),
+                    trend_template::MIN_BARS,
+                ),
+                (
+                    "trend_state_blank_reason",
+                    state.is_none(),
+                    trend_state::MIN_BARS,
+                ),
+            ],
+            &reference,
+        );
         let facts = ScreenFacts {
             as_of_bar_ns: as_of,
             close: to_f64(last.close()),
             scan,
-            trend_template: trend_template(history).ok().flatten(),
-            trend_state: trend_state(history).ok().flatten(),
+            trend_template: template,
+            trend_state: state,
             momentum_52w,
             rs,
             residual,
@@ -875,6 +928,7 @@ impl GradeBook {
             engines,
             screener_layer: has_screener_layer(market),
             inputs: Default::default(),
+            blank_reasons,
         };
         self.screens
             .insert(instrument.to_owned(), (key, facts.clone()));

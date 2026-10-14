@@ -271,3 +271,117 @@ severity = "info"
 measure = ["pm_events"]
 family = "ladder"
 legacy = true
+
+# 보유 시나리오 개정의 새 다리(D3, de zone 단위 2026-10-14 — 리드 승인): 존 돌파로 시나리오가 강해지면
+# PositionEvent::LadderRevised 로 새 다리 세대를 깐다. 옛 다리 주문이 살아 있으면 끝날 때까지 기다린다.
+# 기록만 — 보류가 아니다. revision_link = 그 SCENARIO_REVISION 연결 id.
+
+[[reason]]
+code = "LADDER_REVISED"
+same_as = "position:LADDER_REVISED"
+ko = "보유 시나리오 개정으로 새 사다리 다리 {legs}개를 깜"
+detail = "존 돌파로 강해진 시나리오 개정의 다리를 새로 깐다 — 옛 다리 주문이 끝난 뒤"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+family = "ladder"
+args = { revision_link = "text", legs = "u64" }
+
+[[reason]]
+code = "LADDER_REVISE_WAIT_LEGS_LIVE"
+ko = "다리 개정 대기 — 옛 다리 주문이 아직 살아 있거나 취소 중"
+kind = "wait"
+severity = "info"
+measure = ["pm_events"]
+family = "ladder"
+args = { revision_link = "text" }
+
+[[reason]]
+code = "LADDER_REVISE_WAIT_ADD_PENDING"
+ko = "다리 개정 대기 — 존 돌파 · 재시험 불타기를 아직 요청 중"
+kind = "wait"
+severity = "info"
+measure = ["pm_events"]
+family = "ladder"
+args = { revision_link = "text" }
+
+[[reason]]
+code = "LADDER_REVISE_WAIT_ADD_LIVE"
+ko = "다리 개정 대기 — 불타기 주문 진행 중"
+kind = "wait"
+severity = "info"
+measure = ["pm_events"]
+family = "ladder"
+args = { revision_link = "text" }
+
+[[reason]]
+code = "LADDER_REVISE_WAIT_UNKNOWN_BUY"
+ko = "다리 개정 대기 — 이 로트의 매수 하나가 체결 여부 확인 중"
+kind = "wait"
+severity = "info"
+measure = ["pm_events"]
+family = "ladder"
+args = { revision_link = "text" }
+
+[[reason]]
+code = "LADDER_REVISE_WAIT_CAP_UNKNOWN"
+ko = "다리 개정 대기 — 자본 기준이나 종목 상한을 몰라 다리 수량을 정하지 못함"
+kind = "wait"
+severity = "info"
+measure = ["pm_events"]
+family = "ladder"
+args = { revision_link = "text" }
+
+[[reason]]
+code = "LADDER_REVISE_DROPPED_EXIT"
+ko = "기다리던 다리 개정을 버림 — 옛 다리 주문이 끝나기 전에 로트가 나감"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+family = "ladder"
+args = { revision_link = "text" }
+
+[[reason]]
+code = "LADDER_REVISE_DROPPED_INVALIDATED"
+ko = "기다리던 다리 개정을 버림 — 옛 다리 주문이 끝나기 전에 시나리오가 무효가 됨"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+family = "ladder"
+args = { revision_link = "text" }
+
+[[reason]]
+code = "LADDER_REVISE_DROPPED_KILL"
+ko = "기다리던 다리 개정을 버림 — 킬 스위치"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+family = "ladder"
+args = { revision_link = "text" }
+
+[[reason]]
+code = "LADDER_REVISE_DROPPED_SUPERSEDED"
+ko = "기다리던 다리 개정을 버림 — 뒤의 돌파가 낸 개정이 대신함"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+family = "ladder"
+args = { revision_link = "text" }
+
+[[reason]]
+code = "LADDER_REVISE_REFUSED"
+ko = "리듀서가 다리 개정을 거부함 — {reason}"
+kind = "record"
+severity = "notice"
+measure = ["pm_events"]
+family = "ladder"
+args = { revision_link = "text", reason = "reason" }
+
+[[reason]]
+code = "LADDER_REVISE_NO_ROOM"
+ko = "개정 다리를 깔 자리가 없음 — 남은 1R · 30 % 상한 · 하루 거래대금 1 % 안에 맞는 다리가 없음"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+family = "ladder"
+args = { revision_link = "text" }

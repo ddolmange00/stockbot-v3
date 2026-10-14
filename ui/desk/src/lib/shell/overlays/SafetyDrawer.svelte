@@ -9,6 +9,8 @@
   import { NO_REASON, reasonText } from '../../blank';
   import { demandTopics, desk, retryTopic } from '../../data/client.svelte';
   import Term from '../../widgets/Term.svelte';
+  import { adoptedDown, adoptedDownText } from '../serviceState';
+  import { tip } from '../tooltip.svelte';
   import { ago, kstStamp, seconds } from '../../format';
   import { now } from '../../now.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
@@ -186,6 +188,10 @@
         <div>
           <dt><Term domain="service" code={sv.service ?? sv.file} /></dt>
           <dd>
+            {#if adoptedDown(sv)}
+              {@const down = adoptedDownText(sv)}
+              <span class="r" use:tip={down.tip}>{down.text}</span>
+            {:else}
             <Term domain="lifecycle" code={sv.lifecycle_state} empty="수명 상태 없음" />
             · {sv.supervisor?.running === true ? '실행 중' : sv.supervisor?.running === false ? `멈춤${sv.supervisor.exit_code !== null ? `(코드 ${sv.supervisor.exit_code})` : ''}` : sv.supervisor === null ? `감독기 기록 없음${sv.blank_reason || sv.fault ? '' : ` — ${NO_REASON}`}` : `실행 여부 값 없음${sv.supervisor.fault ? ` — 감독기 결함 ${sv.supervisor.fault}` : sv.blank_reason || sv.fault ? '' : ` — ${NO_REASON}`}`}
             {#if sv.clock}· 시계 <Term domain="clock" code={sv.clock.status} />{/if}
@@ -193,6 +199,7 @@
             {#if sv.broker_write_capable === false}· 브로커 쓰기 없음{/if}
             {#if sv.fault}<span class="r">{' — 결함 '}{sv.fault}</span>{/if}
             {#if sv.blank_reason}<span class="r">{' — '}{sv.blank_reason}</span>{/if}
+            {/if}
           </dd>
         </div>
       {/each}

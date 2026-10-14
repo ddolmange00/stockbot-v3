@@ -2535,3 +2535,29 @@ site = "stockbot · python"
 code = "HS_TOP"
 why = "차트 패턴 이름"
 site = "stockbot · python"
+
+# 실거래 집행(wk/6e-livex) — 사유가 아닌 문자열.
+[[item]]
+code = "LIVE_EXECD_OPENED"
+why = "로그 사건 이름(실거래 집행이 연 거래처 목록)"
+site = "stock-host local.rs"
+
+[[item]]
+code = "LIVE_VENUE_STATUS"
+why = "로그 사건 이름(계좌별 실거래 거래처 상태 줄)"
+site = "stock-host live_config.rs"
+
+[[item]]
+code = "STOCK_EXECD_LIVE"
+why = "프로세스 계약 문자열(실거래 집행 건강 파일)"
+site = "stock-host supervisor/health.rs"
+
+[[item]]
+code = "EXECUTION_LIVE"
+why = "IPC 채널 이름(런타임의 두 번째 집행 연결, 사유 아닌 enum 값)"
+site = "stock-domain sqlite/ipc.rs"
+
+[[item]]
+code = "new-risk-tally"
+why = "실거래 거래처 장애 종류 이름표(note_fault 의 종류 — 사유 아님, 그 장애의 문장이 원인을 말한다)"
+site = "stock-host execution::toss_venue"

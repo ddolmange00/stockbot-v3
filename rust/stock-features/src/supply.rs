@@ -51,6 +51,10 @@ pub struct SubjectExplanation {
     /// What `designation_state` blocked on or why it could not decide; `None` = clear or not
     /// asked.
     pub designation: Option<DesignationExplanation>,
+    /// The reading of each invalidation condition column that holds (`invalid_*_condition` →
+    /// the host's `InvalidMark.detail` text, the same words and numbers); empty = none held or
+    /// none asked.
+    pub invalid: BTreeMap<&'static str, String>,
 }
 
 /// What a subject's KR designation verdict rests on (A16): the gate's hold details
@@ -274,14 +278,14 @@ mod tests {
         let input = ColumnInput::new(subjects.len(), columns).expect("the judgment layer's shape");
         assert_eq!(input.subjects(), 70);
         assert_eq!(causes.len(), 3 * 70);
-        // A built column says what its input lacks (no event price), one not built says so.
+        // Each column says what its input lacks: no event price, no confluence fact.
         assert_eq!(
             causes[&("mark".to_owned(), 69)],
             "INPUT_MISSING{input=quote}"
         );
         assert_eq!(
             causes[&("res1_ready".to_owned(), 0)],
-            "FEATURE_NOT_BUILT{feature=res1_ready}"
+            "INPUT_MISSING{input=structure_confluence}"
         );
     }
 

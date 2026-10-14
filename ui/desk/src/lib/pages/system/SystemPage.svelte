@@ -13,6 +13,7 @@
   import { tabPath } from '../../nav';
   import { now } from '../../now.svelte';
   import CommandBar from '../../shell/CommandBar.svelte';
+  import { adoptedDown, adoptedDownText } from '../../shell/serviceState';
   import { tip } from '../../shell/tooltip.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import ContractGap from '../../widgets/state/ContractGap.svelte';
@@ -47,7 +48,10 @@
   /** 램프 행렬 한 줄 — 칸 = 서버 참·거짓 값(good = 그 값이 참일 때 정상인가: 신규 위험 차단·결함은 거꾸로). */
   function lamps(s: ServiceRow): Lamp[] {
     return [
-      { label: '실행', value: s.supervisor?.running ?? null, good: true, tip: s.supervisor?.exit_code !== null && s.supervisor?.exit_code !== undefined ? `종료 코드 ${s.supervisor.exit_code}` : null },
+      // 맡은 실거래 집행의 미가동은 장애가 아니라 회색(꺼 둔 것이 정상일 수 있음) — 까닭은 툴팁.
+      adoptedDown(s)
+        ? { label: '실행', value: null, good: true, tip: adoptedDownText(s).text }
+        : { label: '실행', value: s.supervisor?.running ?? null, good: true, tip: s.supervisor?.exit_code !== null && s.supervisor?.exit_code !== undefined ? `종료 코드 ${s.supervisor.exit_code}` : null },
       { label: '스냅샷 신선', value: s.supervisor ? !s.supervisor.health_stale : null, good: true, tip: s.supervisor?.last_snapshot_at ? `마지막 스냅샷 ${kstStamp(s.supervisor.last_snapshot_at, now.ms)}` : null },
       { label: '주문 실행기 연결', value: s.execution_connected, good: true, tip: null },
       { label: '브로커 진실', value: s.broker_truth_healthy, good: true, tip: null },

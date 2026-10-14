@@ -867,6 +867,35 @@ severity = "notice"
 measure = ["ops_alert"]
 legacy = true
 
+# 주문 명령 입구(STAGE-BOUNDARIES §9-6, command.rs order_payload) — 어느 거래처도 읽을 수 없는 주문 칸을 원장 전에 거른다. 호가 단위 · 가격 제한 · 매수 가능 금액 · 매도 가능 수량은 런타임 · 사전 검사의 것.
+[[reason]]
+code = "DESK_PAYLOAD_NOT_ACCEPTED"
+ko = "이 명령은 주문 칸을 받지 않음"
+detail = "브레이크 · 해제 · 실거래 켜기와 끄기 · 취소는 주문 칸 없이 보낸다"
+kind = "refuse"
+severity = "info"
+
+[[reason]]
+code = "DESK_ORDER_FIELD_MISSING"
+ko = "주문에 필요한 칸이 비었음"
+detail = "신규 진입은 종목 · 매수 · 주문 방식 · 수량 · 체결 조건 · 손절선, 지정가 주문은 가격까지"
+kind = "refuse"
+severity = "info"
+
+[[reason]]
+code = "DESK_ORDER_FIELD_INVALID"
+ko = "주문 칸 값이 맞지 않음"
+detail = "수량은 정수 주, 가격은 그 시장의 단위(국장 원 · 미장 소수 넷째 자리)까지 — 반올림하지 않고 거부한다"
+kind = "refuse"
+severity = "info"
+
+[[reason]]
+code = "DESK_ORDER_TIF_REFUSED"
+ko = "이 시장 · 주문 방식에 쓸 수 없는 체결 조건"
+detail = "장 시작 동시호가(OPG)는 국장만, 장 마감 주문(CLS)은 미장 지정가만"
+kind = "refuse"
+severity = "info"
+
 [[reason]]
 code = "REASON_REQUIRED"
 ko = "명령 사유가 필요함"
@@ -3128,7 +3157,7 @@ measure = ["data_health"]
 [[reason]]
 code = "DESK_CANDIDATE_SCREEN_ABSENT"
 ko = "러너 평가 문서에 이 후보의 화면 · 스크리너 기록 없음"
-detail = "de R1(74515b40d) 이전 빌드가 쓴 문서이거나, 완료 일봉이 없어 화면을 만들지 못한 후보"
+detail = "러너가 이 칸을 쓰기 전 판이 게시한 문서이거나, 완료 일봉이 없어 화면을 만들지 못한 후보"
 kind = "data_gap"
 severity = "info"
 measure = ["data_health"]

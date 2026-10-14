@@ -178,6 +178,8 @@ fn runner_plan(source: &str, version: &str, data: &Value, nav: i64) -> StarterBa
     let starters = [StarterDraft {
         draft,
         price: price(limit),
+        price_quality: Quality::Healthy,
+        price_at_ns: AT - NS,
         supports_below: supports,
         supports_absent: None,
         atr,
@@ -268,6 +270,58 @@ fn runner_plan(source: &str, version: &str, data: &Value, nav: i64) -> StarterBa
         60 * NS,
     )
     .expect("policy");
+    // The gate table's inputs: the same quote, market event, broker truth and a clear A11 window
+    // in the feature layer's shape (`plan::GateInput`).
+    let judgment = crate::composition::plan::Judgment::boot().expect("the shipped tables boot");
+    let mut sources = stock_features::Sources::default();
+    sources.set_quote_max_age_ns(policy.quote_max_age_ns);
+    sources.set_broker_truth([(
+        MarketId::Kr,
+        INSTRUMENT.to_owned(),
+        stock_features::TruthStamp {
+            state: "MATCHED".to_owned(),
+            observed_ns: AT - NS,
+            valid_until_ns: AT + 60 * NS,
+        },
+    )]);
+    sources.set_quote(
+        MarketId::Kr,
+        INSTRUMENT,
+        stock_features::QuoteObservation {
+            quality: quote.quality(),
+            as_of_ns: quote.as_of_ns(),
+        },
+    );
+    sources.set_market_event(MarketId::Kr, INSTRUMENT, AT - NS);
+    sources.set_sessions(
+        MarketId::Kr,
+        vec![(AT - 3 * DAY, AT - 3 * DAY + NS), (AT - NS, AT + NS)],
+    );
+    let date = stock_data::calendar::session::local_datetime(
+        AT,
+        stock_data::calendar::session::market_tz(MarketId::Kr),
+    )
+    .date_naive();
+    sources.set_disclosures(
+        MarketId::Kr,
+        INSTRUMENT,
+        stock_features::DisclosureSource {
+            feed: stock_features::DisclosureFeed::Snapshot {
+                id: "KR/fixture".to_owned(),
+                feed: stock_strategy::accumulate::Input::Present(
+                    stock_strategy::accumulate::Feed {
+                        complete_from: date
+                            .checked_sub_days(chrono::Days::new(400))
+                            .expect("a date"),
+                        complete_through: date,
+                        records: Vec::new(),
+                        quality: Quality::Healthy,
+                    },
+                ),
+            },
+            polled: Vec::new(),
+        },
+    );
     plan_starters(
         &StarterInput {
             starters: &starters,
@@ -281,6 +335,11 @@ fn runner_plan(source: &str, version: &str, data: &Value, nav: i64) -> StarterBa
             frame_budget: 64,
             started: &BTreeSet::new(),
             setup: SetupCapital::none(),
+        },
+        &crate::composition::plan::GateInput {
+            judgment: &judgment,
+            sources: &sources,
+            holds: None,
         },
         &mut seq,
     )

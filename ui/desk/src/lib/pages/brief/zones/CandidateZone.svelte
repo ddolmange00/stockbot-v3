@@ -1,11 +1,12 @@
 <script lang="ts">
   /**
    * H 후보 요약 — ui.candidate_row.v1(view=top5) 시장별 `runner`: 러너가 지금 연 후보(runtime.sqlite, 서버 순서 = 최근 발굴 먼저)와
-   * 러너가 정한 등급(§3-3 원문). 구 Python 표시 스캔은 퇴역(두 시장 scan = null, 사유는 시장의 blank_reason) — 그 순위·점수는 그리지 않는다.
+   * 러너가 시나리오 평가 문서에 다시 적은 등급(§3-3 — S04 는 등급 글자, 등급 규칙이 없는 패키지는 "규칙 없음", 문서가 없으면 빈 원 +
+   * 레지스트리 원인). 구 Python 표시 스캔은 원천이 아니다(③ 2026-10-14 — 시장 칸은 러너 블록뿐).
    * 행 → 러너 후보 서랍, "전체 →" = 시장 후보 페이지. 화면은 순위를 매기지 않고 서버가 준 앞 5행만 그린다.
    */
   import { desk } from '../../../data/client.svelte';
-  import type { CandidateMarket, CandidateRunner, Market } from '../../../data/briefing';
+  import type { CandidateRunner, Market } from '../../../data/briefing';
   import { ago, kstStamp } from '../../../format';
   import { now } from '../../../now.svelte';
   import type { BriefMarket } from '../../../router.svelte';
@@ -14,12 +15,14 @@
   import SkTable from '../../../widgets/skeleton/SkTable.svelte';
   import Absent from '../../../widgets/state/Absent.svelte';
   import Blank from '../../../widgets/state/Blank.svelte';
+  import Mark from '../../../widgets/state/Mark.svelte';
   import Skeleton from '../../../widgets/state/Skeleton.svelte';
   import Term from '../../../widgets/Term.svelte';
   import { ZONES, zoneMeta, type ZoneId } from '../board';
   import RowDefects from '../RowDefects.svelte';
   import TopicBody from '../TopicBody.svelte';
-  import { entriesText, textField, type ZoneLine } from '../view';
+  import type { ZoneLine } from '../view';
+  import { gradeCell } from '../../discover/view';
   import Zone from '../Zone.svelte';
 
   let { market, folded, ontoggle }: { market: BriefMarket; folded?: boolean; ontoggle?: () => void } = $props();
@@ -28,7 +31,7 @@
   const MARKET_LABEL: Record<Market, string> = { KR: '국장', US: '미장' };
   /** 칸 폭 3/12 에서도 말줄임 없이 — 행 = 두 줄(종목명 위 · 러너 상태 아래). 골격 행 높이도 같은 두 줄 높이. */
   const ROW_H = '46px';
-  const COLUMNS = [{ label: '종목 · 러너 상태' }, { label: '등급', width: '40px' }];
+  const COLUMNS = [{ label: '종목 · 러너 상태' }, { label: '등급', width: '48px' }];
   const topic = $derived(desk.candidates);
   const markets = $derived<Market[]>([market]);
 
@@ -49,18 +52,6 @@
     return r.lanes === null ? null : r.lanes.reduce((n, l) => n + l.count, 0);
   }
 
-  /** 등급 칸 — 러너가 게시한 등급 블록의 `grade` 원문(없으면 —, 사유는 툴팁의 원문 키·값). */
-  function gradeText(g: Readonly<Record<string, unknown>> | null): string {
-    return (g === null ? null : textField(g, 'grade')) ?? '—';
-  }
-
-  function gradeTip(g: Readonly<Record<string, unknown>> | null): string | null {
-    return g === null ? null : entriesText(g, 200);
-  }
-
-  function retiredNote(c: CandidateMarket): string | null {
-    return c.scan === null ? c.blank_reason : null;
-  }
 </script>
 
 <Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle} action={{ href: '/discover/candidates', label: '전체 →' }}>
@@ -78,7 +69,7 @@
             {@const r = c?.runner ?? null}
             {#if c === null || r === null}
               <div>
-                <Blank reason={c?.blank_reason ?? env.data.blank_reason ?? `${MARKET_LABEL[m]} 러너 후보 구획 없음`} compact />
+                <Blank reason={env.data.blank_reason ?? `${MARKET_LABEL[m]} 러너 후보 구획 없음`} compact />
               </div>
             {:else}
               {@const open = openCount(r)}
@@ -99,6 +90,7 @@
                     </thead>
                     <tbody>
                       {#each r.rows as row (row.candidate_id)}
+                        {@const g = gradeCell(row.candidate_grade)}
                         <tr>
                           <td class="name" style:height={ROW_H}>
                             <button
@@ -110,7 +102,7 @@
                             >
                             <span class="strat"><Term domain="candidateState" code={row.state} />{#if row.entry_state} · <Term domain="entryState" code={row.entry_state} />{/if}</span>
                           </td>
-                          <td class="grade" use:tip={gradeTip(row.candidate_grade)}>{gradeText(row.candidate_grade)}</td>
+                          <td class="grade" use:tip={g.mark ? null : g.tip}>{#if g.mark}<Mark reason={g.tip} tone="muted" label="등급" />{:else}{g.text}{/if}</td>
                         </tr>
                       {/each}
                     </tbody>
@@ -119,9 +111,8 @@
               </div>
               <p class="foot">
                 최근 발굴 먼저{r.rows_total_count !== null && r.rows !== null ? ` · ${r.rows.length}/${r.rows_total_count}` : ''}
-                {#if retiredNote(c)}<span class="dim" use:tip={retiredNote(c)}> · 구 스캔 퇴역</span>{/if}
               </p>
-              <RowDefects defects={c.row_defects} cuts={c.list_cuts} />
+              <RowDefects defects={c.row_defects} />
             {/if}
           {/snippet}
         </TopicBody>
@@ -232,9 +223,5 @@
     font-size: var(--fs-12);
     line-height: 16px;
     color: var(--ink2);
-  }
-
-  .dim {
-    color: var(--ink3);
   }
 </style>

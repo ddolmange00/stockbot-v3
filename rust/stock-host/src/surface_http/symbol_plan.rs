@@ -447,10 +447,11 @@ impl RunnerView {
                 "NO_SCENARIO",
                 RUNNER_CLOSED,
                 format!(
-                    "러너 열린 후보 없음 — 최근 후보 {} 종결({}{})",
-                    str_of(row, "strategy_id").unwrap_or("—"),
-                    str_of(row, "terminal_reason")
-                        .unwrap_or("REASON_NOT_RECORDED: 후보 행에 terminal_reason 없음"),
+                    "러너 열린 후보 없음 — 최근 후보 종결({}{})",
+                    str_of(row, "terminal_reason").map_or_else(
+                        || "후보 행에 종결 사유 칸 없음".to_string(),
+                        |code| registry_words(code, &["candidate", "scenario"])
+                    ),
                     str_of(row, "ended_at").map_or(String::new(), |at| format!(", {at}"))
                 ),
             );
@@ -1558,14 +1559,32 @@ fn unlisted_zone_item(id: &str, label: &str, reason: &str) -> Value {
 /// ([`RunnerView::absent`]), else the request evaluation's verdict.
 fn no_scenario_reason(s04: &Value, absent: Option<&(&str, &str, String)>) -> String {
     match absent {
-        Some((_, code, reason)) => format!("{code}: {reason}"),
-        None => format!(
-            "{}: {}",
-            str_of(&s04["verdict"], "code").unwrap_or("REASON_NOT_RECORDED"),
-            str_of(&s04["verdict"], "reason")
-                .unwrap_or("REASON_NOT_RECORDED: S04 판정에 reason 없음")
+        Some((_, _, reason)) => reason.clone(),
+        None => str_of(&s04["verdict"], "reason").map_or_else(
+            || {
+                str_of(&s04["verdict"], "code").map_or_else(
+                    || "시나리오 판정에 사유 없음".to_string(),
+                    |code| registry_words(code, &["scenario", "desk"]),
+                )
+            },
+            str::to_string,
         ),
     }
+}
+
+/// The registry's words for `code` (the first of `owners` that holds it) — a sentence never
+/// shows the code itself (G1, the desk's screen rule); the code stays in its own field.
+fn registry_words(code: &str, owners: &[&str]) -> String {
+    owners
+        .iter()
+        .find_map(|owner| {
+            stock_reasons::Owner::from_id(owner)
+                .and_then(|owner| stock_reasons::Reason::parse(owner, code))
+        })
+        .map_or_else(
+            || "사유 사전에 아직 없는 사유".to_string(),
+            |reason| reason.ko().to_string(),
+        )
 }
 
 /// The zone's edge key (`ZONE_RETEST`, side, the condition its next retest
@@ -3205,8 +3224,7 @@ fn no_plan_wait_text(
         }
         _ => format!(
             "기다리는 자리: 시나리오가 성립하지 않음 — {}",
-            str_of(&s04["verdict"], "reason")
-                .unwrap_or("REASON_NOT_RECORDED: S04 판정에 reason 없음")
+            str_of(&s04["verdict"], "reason").unwrap_or("시나리오 판정에 사유 문장 없음")
         ),
     };
     match resistance {
@@ -5139,7 +5157,7 @@ fn no_plan_reason<'a>(status_reason: &'a Value, s04: &'a Value) -> &'a str {
         Some("NO_INVALIDATION_STRUCTURE") => "트리거 아래 무효화선으로 쓸 베이스 존 없음",
         _ => str_of(status_reason, "reason")
             .or_else(|| str_of(&s04["verdict"], "reason"))
-            .unwrap_or("REASON_NOT_RECORDED: status_reason·S04 판정 모두 reason 없음"),
+            .unwrap_or("계획 판정과 시나리오 판정 모두 사유 문장 없음"),
     }
 }
 
@@ -5159,12 +5177,14 @@ fn summary_lines(
     let grade = &out["now"]["grade"];
     let runner_words = match (str_of(runner, "state"), runner["tracked"].as_bool()) {
         (Some(state), _) => format!(
-            "러너 후보 {}{}",
+            "러너 후보{}{}",
             match state {
-                "DISCOVERED" => "발견",
-                "OBSERVING" => "관찰",
-                "SCENARIO_READY" => "시나리오 준비",
-                other => other,
+                "DISCOVERED" => " 발견",
+                "OBSERVING" => " 관찰",
+                "SCENARIO_READY" => " 시나리오 준비",
+                "CLOSED" => " 종결",
+                // A state the domain's closed set does not hold — never its code on screen.
+                _ => "",
             },
             match str_of(runner, "entry_state") {
                 Some("WATCH") => "·진입 감시",
@@ -5186,8 +5206,8 @@ fn summary_lines(
     match status {
         "PLAN" if !recompute => {
             // A setup package (module doc, "Setup packages"): the runner's
-            // scenario, its entry line E — no chase band is stated.
-            let package = &out["package"];
+            // scenario, its entry line E — no chase band is stated. The package's
+            // id and version stay in `package` (no raw id in a sentence, G1).
             let entry = str_of(&out["wait"], "trigger").and_then(|t| parse_price(t, close.scale()));
             let position = match entry {
                 Some(e) if close.raw() < e.raw() => format!(
@@ -5203,9 +5223,7 @@ fn summary_lines(
                 None => "진입선 —".to_string(),
             };
             lines.push(json!({"id": "now", "text": format!(
-                "지금: 러너 셋업 시나리오 대기({} {}) — 마지막 종가 {}({date}), {position} · {runner_words}{grade_words}",
-                str_of(package, "strategy_id").unwrap_or("—"),
-                str_of(package, "version").unwrap_or("—"),
+                "지금: 러너 셋업 시나리오 대기 — 마지막 종가 {}({date}), {position} · {runner_words}{grade_words}",
                 money(market, close)
             )}));
             if let Some(t) = str_of(&out["wait"], "text") {
@@ -5229,7 +5247,7 @@ fn summary_lines(
             lines.push(json!({"id": "now", "text": format!(
                 "지금: 러너 셋업 시나리오 없음 — {} · 마지막 종가 {}({date}) · {runner_words}{grade_words}",
                 str_of(&out["status_reason"], "reason")
-                    .unwrap_or("REASON_NOT_RECORDED: status_reason 에 reason 없음"),
+                    .unwrap_or("계획 판정에 사유 문장 없음"),
                 money(market, close)
             )}));
             if let Some(t) = str_of(&out["evidence"], "headline") {
@@ -5315,7 +5333,7 @@ fn summary_lines(
             lines.push(json!({"id": "now", "text": format!(
                 "지금: 계획을 세울 수 없음 — {}",
                 str_of(&out["status_reason"], "reason")
-                    .unwrap_or("REASON_NOT_RECORDED: status_reason 에 reason 없음")
+                    .unwrap_or("계획 판정에 사유 문장 없음")
             )}));
         }
     }

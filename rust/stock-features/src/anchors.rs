@@ -62,9 +62,6 @@ pub mod params {
     pub const ZONE_PPM: &str = "zone_ppm";
     /// The run of lower closes a T4 pressure bar ends (`anticipatory_confirm_bars`).
     pub const FALLING_CLOSES: &str = "falling_closes";
-    /// The governing ladder profile holds the entry (`entry_hold = ON` for the pair in the
-    /// market): 1, else 0; a package without the ladder grammar states none.
-    pub const ENTRY_HOLD: &str = "entry_hold";
     /// The rule's chase cap in bp (its entry archetype's `cap_bp`, 0 without one). The layer
     /// takes 0 for a resting limit's table, as the scan does.
     pub const CHASE_BP: &str = "chase_bp";
@@ -112,6 +109,10 @@ pub struct SetupContext {
     pub setup_v2: bool,
     /// PB-MOM: the momentum anchor's observation (`anchor_observed_at_ns`), UTC ns.
     pub anchor_observed_ns: Option<i64>,
+    /// The package discovers from the intraday momentum rank lists (its discovery rule is
+    /// `DiscoveryKind::IntradayMomentum`): a candidate without a pair is PB-MOM's, its momentum
+    /// anchor observed or not (the planner's `draft_playbook`).
+    pub intraday_momentum: bool,
     /// The timeframe the package binds its setup inputs at (`entry.price_tf`, else the trigger
     /// timeframe): the price lane.
     pub price_tf: Timeframe,
@@ -126,12 +127,13 @@ impl SetupContext {
             .or(self.pair.map(|(_, timing)| timing))
     }
 
-    /// The pair's playbook (`playbook::of_pair` on the pair's own timing); PB-MOM for a momentum
-    /// anchor without a pair (the planner's `draft_playbook`).
+    /// The pair's playbook (`playbook::of_pair` on the pair's own timing); PB-MOM for an intraday
+    /// momentum package's candidate, which has no pair, anchored or not (the planner's
+    /// `draft_playbook`).
     pub fn pair_playbook(&self) -> Option<Playbook> {
         match self.pair {
             Some((setup, timing)) => stock_strategy::playbook::of_pair(setup, timing),
-            None => self.anchor_observed_ns.map(|_| Playbook::Mom),
+            None => self.intraday_momentum.then_some(Playbook::Mom),
         }
     }
 }

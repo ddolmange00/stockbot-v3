@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * 요청 시나리오 — 봇 후보가 아닌 종목도 [시나리오 보기]를 누르면 분석용 시나리오를 받아 보인다(봇 후보 아님 · 주문 권한 없음).
-   * 계약 = `GET /api/v1/scenario?market=&instrument=` → `ui.scenario_request.v1`(§17.1). 그리기는 시장 후보 정보 카드와 같은
+   * 계약 = `GET /api/v1/scenario?market=&instrument=` → `ui.scenario_request.v1`(§17.1). 그리기는 종합 전망과 같은
    * ScenarioRequestView — 성립·불성립·미달 조건은 서버 값만 쓴다.
    */
   import { tip } from '../../shell/tooltip.svelte';

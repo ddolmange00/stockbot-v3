@@ -102,7 +102,9 @@ fn run() -> stock_host::service::Result<()> {
     let mut clock = now;
     let mut store = HumanStore::open(std::path::Path::new(&args[0]), now()?, LeasePolicy::DEFAULT)?;
     // Blocking stdin runs outside the async runtime. No runtime/execd writer,
-    // credentials, broker client or live-enable capability exists in this bin.
+    // credentials or broker client exists in this bin; a LIVE_ENABLE /
+    // LIVE_DISABLE is only ever the approval row the runtime's receipt names
+    // (`HumanStore::finish`), never a decision of this bin.
     match human::recover_pending(&mut store, &principal, &mut pipe, &mut clock) {
         Ok(outcomes) => {
             for (id, settled) in &outcomes {

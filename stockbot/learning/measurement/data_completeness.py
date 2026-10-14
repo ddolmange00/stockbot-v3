@@ -60,6 +60,8 @@ from __future__ import annotations
 
 import math
 import sqlite3
+import sys
+import time
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -301,10 +303,6 @@ class LakeProbe(Protocol):
     ) -> Mapping[str, Any] | None: ...
 
 
-def _utc_day(ts_ns: int) -> str:
-    return datetime.fromtimestamp(ts_ns / _NS, UTC).date().isoformat()
-
-
 def _months(start: str, end: str) -> list[datetime]:
     first = date.fromisoformat(start).replace(day=1)
     last = date.fromisoformat(end)
@@ -375,16 +373,9 @@ class StockcoreProbe:
         partition = self._bars_partition(market, timeframe, day)
         return stockcore.lake_current_generation(str(self.lake_root), "bars", partition) is not None
 
-    def _feature_rows(self, partition: str) -> list[dict[str, Any]]:
-        import stockcore
-
-        current = stockcore.lake_current_generation(str(self.features_root), "features", partition)
-        if current is None:
-            return []
-        read = stockcore.lake_read_features(str(self.features_root), partition)
-        if read["quarantined"] or read["generation"] != current:
-            raise RuntimeError(f"{partition}: 격리된 파일이 있거나 읽는 사이 generation 이 바뀌었다")
-        return read["rows"]
+    # features 월 파티션은 행을 dict 로 올리지 않는다(메모리 인벤토리 #18, 리드 2026-10-14 — kr_est 월 ~166k 행 ·
+    # kr_status ~115k 행을 고유 날짜 몇 개를 얻으려 통째로 list[dict] 로 만들었다). stockcore 의 날짜 집계가 Rust 에서
+    # 지금 generation 을 sha256 검증해 읽고(격리 파일 = RuntimeError, 커밋 없음 = None) 날짜·id 만 돌려준다.
 
     def market_feature_days(self, market: str, start: str, end: str) -> dict[str, set[str]]:
         import stockcore
@@ -392,10 +383,9 @@ class StockcoreProbe:
         out: dict[str, set[str]] = defaultdict(set)
         for month in _months(start, end):
             partition = stockcore.market_features_partition(market, int(month.timestamp()) * _NS)
-            for row in self._feature_rows(partition):
-                day = _utc_day(int(row["ts_ns"]))
-                if start <= day <= end and row.get("quality") != "MISSING":
-                    out[str(row["feature_id"])].add(day)
+            days = stockcore.features_feature_days(str(self.features_root), partition, start, end)
+            for feature_id, seen in (days or {}).items():
+                out[str(feature_id)].update(seen)
         return out
 
     def instrument_set_days(self, market: str, set_name: str, start: str, end: str) -> set[str]:
@@ -404,10 +394,7 @@ class StockcoreProbe:
         out: set[str] = set()
         for month in _months(start, end):
             partition = stockcore.instrument_features_partition(market, set_name, int(month.timestamp()) * _NS)
-            for row in self._feature_rows(partition):
-                day = _utc_day(int(row["ts_ns"]))
-                if start <= day <= end:
-                    out.add(day)
+            out.update(stockcore.features_set_days(str(self.features_root), partition, start, end) or ())
         return out
 
     def events_committed_ns(self, market: str, source: str, years: Sequence[int]) -> int | None:
@@ -590,15 +577,19 @@ class StockcoreProbe:
             return None
         by_day: dict[str, set[str]] = defaultdict(set)
         seen: set[str] = set()
+        # 날짜 = 한국 시각(KST, 서머타임 없음) — 수집 아침의 현지 날짜.
+        offset = int(datetime(2026, 1, 1, tzinfo=_TZ[market]).utcoffset().total_seconds())
         for month in _months(start, end):
             partition = stockcore.instrument_features_partition(market, KR_STATUS_SET, int(month.timestamp()) * _NS)
-            for row in self._feature_rows(partition):
-                day = datetime.fromtimestamp(int(row["ts_ns"]) / _NS, _TZ[market]).date().isoformat()
-                if not start <= day <= end or row.get("feature_id") != KR_STATUS_FEATURE:
-                    continue
-                seen.add(day)
-                if row.get("quality") != "MISSING" and row.get("value") == KR_STATUS_HALTED_CODE:
-                    by_day[day].add(str(row["instrument_id"]))
+            read = stockcore.features_value_days(
+                str(self.features_root), partition, KR_STATUS_FEATURE, KR_STATUS_HALTED_CODE, start, end,
+                utc_offset_s=offset,
+            )
+            if read is None:
+                continue
+            seen.update(read["seen"])
+            for day, ids in read["matched"].items():
+                by_day[day].update(str(i) for i in ids)
         out: dict[str, set[str]] = {}
         for day in sorted(seen):
             ids = by_day.get(day, set())
@@ -1381,6 +1372,7 @@ def build_data_completeness(
     if sessions <= 0:
         raise ValueError("sessions must be >= 1")
     moment = (now or datetime.now(UTC)).astimezone(UTC)
+    started = time.perf_counter()
     errors: list[str] = []
     calendar = calendar_sessions(market, moment, sessions + 1)
     baseline = calendar[-1] if calendar else None
@@ -1390,12 +1382,15 @@ def build_data_completeness(
     axis_rows: list[dict[str, Any]] = []
     by_reason: dict[str, int] = defaultdict(int)
     observed: set[str] = set()
+    axis_ms: dict[str, int] = {}
     for axis in axes_for(market=market):
         window = _axis_window(axis, calendar, sessions)
+        axis_started = time.perf_counter()
         try:
             tally = _measure(axis, window, probe, moment, market)
         except Exception as exc:  # 한 축의 판독 실패가 리포트 전체를 지우지 않는다 — 측정 불가로 남긴다
             tally = _Tally(unreadable=f"{type(exc).__name__}: {exc}"[:300])
+        axis_ms[axis.id] = _elapsed_ms(axis_started)
         if tally.unreadable is not None:
             errors.append(f"{axis.id}: {tally.unreadable}")
         observed.update(tally.per_date)
@@ -1432,8 +1427,11 @@ def build_data_completeness(
         })
 
     package_block: dict[str, Any] | None = None
+    package_ms: int | None = None
     if packages:
+        package_started = time.perf_counter()
         section, package_block, section_errors = _package_section(market, sessions, calendar, probe, packages)
+        package_ms = _elapsed_ms(package_started)
         errors.extend(section_errors)
         for row in section:
             observed.update(day for day, counts in row["per_date"].items() if counts.get("attempted"))
@@ -1489,7 +1487,40 @@ def build_data_completeness(
         "package": package_block,
         "drift": {},
         "errors": errors,
+        # 어디에 시간이 갔나(리드 2026-10-14 — KR 실행이 10-06 1초 → 10-14 529초로 늘었다): 축마다 · 패키지 절 · 전체(ms),
+        # 그리고 이 프로세스의 정점 메모리. 판정에는 쓰지 않는다(관측).
+        "timings": {
+            "total_ms": _elapsed_ms(started),
+            "axes_ms": axis_ms,
+            "package_ms": package_ms,
+            **_peak_memory(),
+        },
     }
+
+
+def _elapsed_ms(since: float) -> int:
+    return round((time.perf_counter() - since) * 1000)
+
+
+def _peak_memory() -> dict[str, Any]:
+    """이 프로세스의 정점 메모리(바이트) — Windows = 정점 작업 집합(psutil ``peak_wset``), 그 밖 = ``ru_maxrss``.
+    재지 못하면 None 과 그 까닭(관측 칸이라 리포트를 막지 않는다)."""
+    try:
+        import psutil
+
+        peak = getattr(psutil.Process().memory_info(), "peak_wset", None)
+        if peak is not None:
+            return {"peak_rss_bytes": int(peak), "peak_rss_basis": "peak_working_set"}
+    except Exception as exc:  # 관측 칸: 까닭을 남기고 리포트는 계속
+        return {"peak_rss_bytes": None, "peak_rss_basis": f"psutil 판독 실패 — {type(exc).__name__}"}
+    try:
+        import resource
+
+        usage = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    except Exception as exc:
+        return {"peak_rss_bytes": None, "peak_rss_basis": f"ru_maxrss 판독 실패 — {type(exc).__name__}"}
+    # ru_maxrss 단위 = Linux 킬로바이트 · macOS 바이트.
+    return {"peak_rss_bytes": usage if sys.platform == "darwin" else usage * 1024, "peak_rss_basis": "ru_maxrss"}
 
 
 def format_completeness_summary(report: Mapping[str, Any]) -> str:

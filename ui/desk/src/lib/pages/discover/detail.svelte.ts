@@ -1,16 +1,17 @@
 /**
- * 정보 카드 조회 한 건의 화면 상태(§17.1 — 요청 때 읽는 모델). 값은 만들지 않는다: Worker 가 검증한 봉투를 그대로 들고,
- * 다시 받는 동안에도 직전 봉투와 직전 실패를 지우지 않는다(§4.6). 주소별 마지막 봉투를 조금 남겨(최근 24) 행을 오가도 곧바로 그린다.
+ * 요청형 조회 한 건의 화면 상태(요청 때 읽는 모델 — 시장 후보 셋업 검색 · 종목분석 요청형 시나리오). 값은 만들지 않는다: Worker 가
+ * 검증한 봉투를 그대로 들고, 다시 받는 동안에도 직전 봉투와 직전 실패를 지우지 않는다(§4.6). 주소별 마지막 봉투를 조금 남겨(최근 24)
+ * 행을 오가도 곧바로 그린다.
  */
 import { requestDetail } from '../../data/client.svelte';
-import type { CandidateDetailEnvelope, DetailEnvelope, DetailRequest, ScenarioRequestEnvelope } from '../../data/candidateDetail';
+import type { DetailEnvelope, DetailRequest, ScenarioRequestEnvelope } from '../../data/scenarioRequest';
 import type { SetupScreenEnvelope } from '../../data/setups';
-import { detailPath } from '../../data/candidateDetail';
+import { detailPath } from '../../data/scenarioRequest';
 import type { FetchError } from '../../data/protocol';
 
 const KEEP = 24;
 const kept = new Map<string, DetailEnvelope>();
-/** 주소 → 마지막으로 받은 시각. 이보다 최근이면 같은 행을 다시 골라도 서버에 다시 묻지 않는다(후보 근거·요청형 시나리오는 스캔·일봉 세대가 바뀔 때만 바뀐다 — [다시]·reload 는 늘 묻는다). */
+/** 주소 → 마지막으로 받은 시각. 이보다 최근이면 같은 주소를 다시 열어도 서버에 다시 묻지 않는다(요청형 시나리오·셋업 검색은 일봉 세대가 바뀔 때만 바뀐다 — [다시]·reload 는 늘 묻는다). */
 const keptAt = new Map<string, number>();
 const FRESH_MS = 60_000;
 
@@ -31,11 +32,7 @@ export interface Loaded<E> {
   error: FetchError | null;
 }
 
-type EnvOf<R extends DetailRequest> = R['kind'] extends 'candidate'
-  ? CandidateDetailEnvelope
-  : R['kind'] extends 'scenario'
-    ? ScenarioRequestEnvelope
-    : SetupScreenEnvelope;
+type EnvOf<R extends DetailRequest> = R['kind'] extends 'scenario' ? ScenarioRequestEnvelope : SetupScreenEnvelope;
 
 export class DetailQuery<R extends DetailRequest> {
   state = $state.raw<Loaded<EnvOf<R>>>({ env: null, pending: false, error: null });

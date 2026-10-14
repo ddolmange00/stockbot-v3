@@ -155,6 +155,28 @@ impl DeskStore {
         Ok(out)
     }
 
+    /// The stored observation `name`'s payload, parsed; `None` when absent or not JSON — one row,
+    /// for a reader that needs one (`owner_requests` reads `kr_calendar`).
+    ///
+    /// # Errors
+    ///
+    /// The store cannot be read.
+    pub fn read_observation(&self, name: &str) -> Result<Option<Value>, DeskError> {
+        if !self.path.exists() {
+            return Ok(None);
+        }
+        let conn = self.connect()?;
+        let payload: Option<String> = conn
+            .query_row(
+                "SELECT payload FROM observation WHERE name = ?1",
+                params![name],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)?;
+        Ok(payload.and_then(|text| serde_json::from_str(&text).ok()))
+    }
+
     /// The stored frozen section `name`, parsed; `None` when absent or not JSON.
     ///
     /// # Errors

@@ -264,6 +264,8 @@ fn runtime_capability(id: &CapabilityId, quality: Quality, at: i64) -> RuntimeCa
 
 /// One order as execd's record keeps it.
 struct Order {
+    /// The account it is of.
+    account: String,
     instrument: String,
     side: Side,
     qty: i64,
@@ -276,6 +278,7 @@ struct Order {
 impl Order {
     fn new(instrument: &str, side: Side, qty: i64) -> Order {
         Order {
+            account: ACCOUNT.to_owned(),
             instrument: instrument.to_owned(),
             side,
             qty,
@@ -430,6 +433,8 @@ struct Harness {
     ledger_pins: BTreeMap<String, i64>,
     /// The market regime and sector strength every bar decision reads.
     context: ForecastContext,
+    /// The account the next lot opens in ([`Harness::open_in`]; [`ACCOUNT`] otherwise).
+    opening: &'static str,
 }
 
 impl Harness {
@@ -475,6 +480,8 @@ impl Harness {
                         unquoted_adds: false,
                         order_capable: true,
                         extended_orders: true,
+                        frames_held: None,
+                        live_caps: None,
                     },
                 )]),
             },
@@ -482,6 +489,7 @@ impl Harness {
             mark_quality: Quality::Healthy,
             ledger_pins: BTreeMap::new(),
             context: ForecastContext::default(),
+            opening: ACCOUNT,
         }
     }
 
@@ -523,6 +531,28 @@ impl Harness {
 
     fn account(&mut self) -> &mut AccountGates {
         self.gates.accounts.get_mut(ACCOUNT).expect("account gates")
+    }
+
+    /// The gates of the account the next lot opens in.
+    fn opening_gates(&mut self) -> &mut AccountGates {
+        let account = self.opening;
+        self.gates
+            .accounts
+            .get_mut(account)
+            .expect("opening account gates")
+    }
+
+    /// [`Harness::open`] in `account`, its gates [`ACCOUNT`]'s as they stand when it has none
+    /// yet: a second account managed beside the first in the same calls.
+    fn open_in(&mut self, account: &'static str, package: &VerifiedPackage, open: Open<'_>) -> Lot {
+        if !self.gates.accounts.contains_key(account) {
+            let gates = self.account().clone();
+            self.gates.accounts.insert(account.to_owned(), gates);
+        }
+        self.opening = account;
+        let lot = self.open(package, open);
+        self.opening = ACCOUNT;
+        lot
     }
 
     fn instrument(&mut self, instrument: &str) -> &mut InstrumentGates {
@@ -659,7 +689,7 @@ impl Harness {
             StrategyId::new(S04).expect("strategy"),
             pin,
             Some(LotId::new(lot_id.clone()).expect("lot id")),
-            AccountKey::new(ACCOUNT, self.venue.market).expect("account"),
+            AccountKey::new(self.opening, self.venue.market).expect("account"),
             InstrumentId::new(open.instrument).expect("instrument"),
             Side::Buy,
             shares(open.qty),
@@ -693,12 +723,15 @@ impl Harness {
         ]);
         self.orders.insert(
             intent_id.clone(),
-            Order::new(open.instrument, Side::Buy, open.qty),
+            Order {
+                account: self.opening.to_owned(),
+                ..Order::new(open.instrument, Side::Buy, open.qty)
+            },
         );
-        self.account()
+        self.opening_gates()
             .position_revisions
             .insert(lot_id.clone(), POSITION_REVISION);
-        self.account().instruments.insert(
+        self.opening_gates().instruments.insert(
             open.instrument.to_owned(),
             InstrumentGates {
                 truth_fresh: true,
@@ -727,7 +760,7 @@ impl Harness {
         )?;
         self.absorb(&batch);
         Ok(Lot {
-            position_id: format!("{ACCOUNT}:{lot_id}"),
+            position_id: format!("{}:{lot_id}", self.opening),
             lot_id,
             entry: intent_id,
             limit: open.entry,
@@ -743,11 +776,14 @@ impl Harness {
                 let intent = &plan.intents[0];
                 self.orders.insert(
                     intent.intent_id().as_str().to_owned(),
-                    Order::new(
-                        intent.instrument_id().as_str(),
-                        intent.side(),
-                        intent.qty().raw(),
-                    ),
+                    Order {
+                        account: intent.account().account_id().to_owned(),
+                        ..Order::new(
+                            intent.instrument_id().as_str(),
+                            intent.side(),
+                            intent.qty().raw(),
+                        )
+                    },
                 );
             }
         }
@@ -825,7 +861,7 @@ impl Harness {
             causal_seq: self.causal,
             event_id: format!("ev-{}", self.causal),
             intent_id: intent.to_owned(),
-            account_id: ACCOUNT.to_owned(),
+            account_id: order.account.clone(),
             instrument_id: InstrumentId::new(order.instrument.clone()).expect("instrument"),
             side: order.side,
             event,
@@ -947,10 +983,12 @@ impl Harness {
     /// lot's durable `open_positions` row.
     fn refresh(&mut self, now: i64) {
         let age = self.market_age;
-        for gates in self.account().instruments.values_mut() {
-            gates.market_event_ns = Some(now - age);
+        for account in self.gates.accounts.values_mut() {
+            for gates in account.instruments.values_mut() {
+                gates.market_event_ns = Some(now - age);
+            }
         }
-        let rows: Vec<(String, i64)> = self
+        let rows: Vec<(String, String, i64)> = self
             .manage
             .lots()
             .map(|lot| {
@@ -960,11 +998,13 @@ impl Harness {
                     .get(&lot_id)
                     .copied()
                     .unwrap_or(lot.state().qty().raw());
-                (lot_id, qty)
+                (lot.account().account_id().to_owned(), lot_id, qty)
             })
             .collect();
-        for (lot_id, qty) in rows {
-            self.account().ledger_qty.insert(lot_id, shares(qty));
+        for (account, lot_id, qty) in rows {
+            if let Some(gates) = self.gates.accounts.get_mut(&account) {
+                gates.ledger_qty.insert(lot_id, shares(qty));
+            }
         }
     }
 
@@ -3790,6 +3830,106 @@ fn a_protective_sell_refused_under_a_lock_is_recorded_and_issued_again_when_it_c
         "off the limit: issued again at once"
     );
     assert_eq!(h.lot(&lot).memory().reissue_after_ns(), None);
+}
+
+/// What execd records for Toss's 409 on a sell while a buy of the account works on
+/// the symbol (`broker_rejection`, `service/durable/chain.rs`; STAGE-BOUNDARIES §9-4).
+const TOSS_OPPOSITE_PENDING: &str = r#"{"venue":"TOSS","class":"MARKET_STATE","refusal":"OPPOSITE_ORDER_PENDING","code":"opposite-pending-order-exists","msg":""}"#;
+/// What execd records for a KIS paper venue's permanent reject of a sell.
+const KIS_PAPER_PERMANENT: &str = r#"{"venue":"KIS_PAPER","class":"PERMANENT_REJECT","refusal":"PERMANENT_REJECT","code":"APBK0000","msg":"fixture"}"#;
+/// What execd records for a sell it never got out — every send withdrawn behind the
+/// buy cancels it waits for, until the resend window closed (`BROKER_RESEND_WINDOW_NS`).
+const NOT_SENT_IN_WINDOW: &str = r#"{"venue":"TOSS","class":"NOT_SENT","refusal":"NOT_SENT","code":"NOT_SENT","msg":"every send was withdrawn before it left, until the resend window closed"}"#;
+
+/// A sell rejected by the broker as execd records it (`rejection`).
+fn reject_as(h: &mut Harness, intent: &str, rejection: &str, at: i64) -> ManageBatch {
+    let rejected = h.fact(
+        intent,
+        OrderEvent::Rejected {
+            reason: rejection.to_owned(),
+        },
+        at,
+    );
+    h.exec(&[rejected])
+}
+
+/// §9 X1 (lead 6e 10-14): a protective sell the broker rejected — Toss's 409
+/// `OPPOSITE_ORDER_PENDING` (execd cancels the buy it placed and tells an operator), a
+/// KIS paper venue's reject, or a send execd never got out in its resend window
+/// (`NOT_SENT`) — is handed back to the lot and issued again as a new intent after the
+/// backoff; a repeat is escalated under the refusal's code, read from the record execd
+/// keeps (`{"venue", "class", "refusal", "code", "msg"}`), never as the whole record.
+#[test]
+fn a_protective_sell_the_broker_rejected_is_issued_again_under_its_code() {
+    for (rejection, code) in [
+        (TOSS_OPPOSITE_PENDING, "OPPOSITE_ORDER_PENDING"),
+        (KIS_PAPER_PERMANENT, "PERMANENT_REJECT"),
+        (NOT_SENT_IN_WINDOW, "NOT_SENT"),
+    ] {
+        let (mut h, lot) = parity();
+        let at = h.at(0, "10:00:00");
+        let first = intent_of(&only_plan(&h.mark(INSTRUMENT, at, 1_390)).1);
+        reject_as(&mut h, &first, rejection, at + 1);
+        assert_eq!(
+            h.state(&lot).phase(),
+            PositionPhase::Open,
+            "{code}: the shares are back on the lot"
+        );
+        assert_eq!(
+            h.lot(&lot).memory().reissue_after_ns(),
+            Some(at + 1 + NS),
+            "{code}"
+        );
+        let second = intent_of(&only_plan(&h.mark(INSTRUMENT, at + 2 * NS, 1_388)).1);
+        assert_ne!(second, first, "{code}: the exit goes again as a new intent");
+        let repeated = reject_as(&mut h, &second, rejection, at + 2 * NS + 1);
+        assert_escalated(&repeated, code, 2);
+        let third = h.mark(INSTRUMENT, at + 5 * NS, 1_386);
+        assert_eq!(
+            sell(&only_plan(&third).1),
+            (Purpose::ProtectiveExit, 100, None),
+            "{code}"
+        );
+    }
+}
+
+/// §9 X1 (lead 6e 10-14): a buy the system did not place (the owner's, in the Toss app)
+/// makes Toss refuse the protective sell on every attempt, and execd cancels only the
+/// orders it placed. The sell is planned again on a bounded cadence, never in a tight
+/// loop: each wait doubles from `REISSUE_BACKOFF_BASE_MS` to `REISSUE_BACKOFF_CAP_MS` and
+/// holds every price inside it, and each repeat is escalated once (`REISSUE_BACKOFF`,
+/// the desk's escalation row) under `OPPOSITE_ORDER_PENDING`.
+#[test]
+fn a_sell_the_broker_refuses_on_every_attempt_is_planned_again_at_a_bounded_cadence() {
+    let cap = i64::from(stock_host::composition::manage::REISSUE_BACKOFF_CAP_MS) * 1_000_000;
+    let (mut h, lot) = parity();
+    let mut now = h.at(0, "10:00:00");
+    let mut mark = 1_390;
+    let mut intent = intent_of(&only_plan(&h.mark(INSTRUMENT, now, mark)).1);
+    let mut waits = Vec::new();
+    for attempt in 1..=9_u32 {
+        let refused = reject_as(&mut h, &intent, TOSS_OPPOSITE_PENDING, now + 1);
+        if attempt > 1 {
+            assert_escalated(&refused, "OPPOSITE_ORDER_PENDING", attempt);
+        }
+        let wait = (NS << (attempt - 1).min(6)).min(cap);
+        waits.push(wait / NS);
+        let until = now + 1 + wait;
+        assert_eq!(
+            h.lot(&lot).memory().reissue_after_ns(),
+            Some(until),
+            "attempt {attempt}: 1 s doubling to the cap"
+        );
+        mark -= 1;
+        assert!(
+            plans(&h.mark(INSTRUMENT, until - 1, mark)).is_empty(),
+            "attempt {attempt}: no sell inside its wait"
+        );
+        now = until;
+        mark -= 1;
+        intent = intent_of(&only_plan(&h.mark(INSTRUMENT, now, mark)).1);
+    }
+    assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60, 60], "seconds");
 }
 
 #[test]
@@ -8319,4 +8459,186 @@ fn a_zone_breakout_is_a_scenario_revision_on_the_tape_and_replays_to_the_same_li
             "restart {restart}"
         );
     }
+}
+
+// ── a live account's frames while the live outbox is full (§9-5, gate g4l) ──────
+
+/// The live account the §9-5 cases hold the frames of, beside [`ACCOUNT`].
+const LIVE: &str = "KR-LIVE-1";
+
+/// What the runner states of a live account while the live execd's outbox takes no frame.
+fn live_full() -> Option<String> {
+    Some("LIVE_OUTBOX_FULL: the live execd's outbox takes no frame now".to_owned())
+}
+
+/// §9-5 (lead 6e 10-14, gate g4l): a lot of an account whose frames are held — a live account
+/// while the live execd's outbox takes none. Its protective sell on a breach is held
+/// `LIVE_OUTBOX_FULL` and sends no frame; the breach's price still arms the protection deadline;
+/// the sell goes on the first mark with room.
+#[test]
+fn a_full_live_outbox_holds_the_protective_sell_until_it_has_room() {
+    let (mut h, lot) = parity();
+    h.account().frames_held = live_full();
+    let at = h.at(0, "10:00:00");
+    let breach = h.mark(INSTRUMENT, at, 1_390);
+    assert!(plans(&breach).is_empty(), "no frame on a full link");
+    assert_eq!(
+        held(&breach),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::ProtectiveStop),
+            HoldReason::LiveOutboxFull
+        )]
+    );
+    assert_eq!(
+        h.state(&lot).protection_due_ns(),
+        Some(at + NS),
+        "the held breach arms the deadline"
+    );
+    h.account().frames_held = None;
+    let room = h.mark(INSTRUMENT, at + NS / 2, 1_389);
+    assert_eq!(
+        sell(&only_plan(&room).1),
+        (Purpose::ProtectiveExit, 100, None),
+        "the first mark with room"
+    );
+}
+
+/// §9-5 (lead 6e 10-14): the live outbox still full at the protection deadline — the deadline's
+/// own sell is held too and escalated, once (a hold with its evidence: the desk's ESCALATION
+/// row), never waiting silently; the sell goes on the first clock with room.
+#[test]
+fn a_protective_sell_the_live_outbox_holds_past_its_deadline_is_escalated() {
+    let (mut h, lot) = parity();
+    h.account().frames_held = live_full();
+    let at = h.at(0, "10:00:00");
+    h.mark(INSTRUMENT, at, 1_390);
+    assert_eq!(h.state(&lot).protection_due_ns(), Some(at + NS));
+    let deadline = h.clock(at + NS + 1);
+    assert!(plans(&deadline).is_empty());
+    let escalated: Vec<String> = deadline
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Held {
+                cause: Cause::ProtectionDeadline,
+                reason: HoldReason::LiveOutboxFull,
+                detail: Some(detail),
+                ..
+            } => Some(detail.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(escalated.len(), 1, "{:?}", deadline.outputs);
+    assert!(
+        escalated[0].contains("protection deadline passed")
+            && escalated[0].contains("LIVE_OUTBOX_FULL"),
+        "{}",
+        escalated[0]
+    );
+    let again = h.clock(at + 2 * NS);
+    assert!(plans(&again).is_empty(), "still held");
+    assert!(
+        !again.outputs.iter().any(|output| matches!(
+            output,
+            ManageOutput::Held {
+                reason: HoldReason::LiveOutboxFull,
+                ..
+            }
+        )),
+        "escalated once: {:?}",
+        again.outputs
+    );
+    h.account().frames_held = None;
+    let room = h.clock(at + 3 * NS);
+    let (cause, plan) = only_plan(&room);
+    assert_eq!(cause, Cause::ProtectionDeadline);
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+}
+
+/// §9-5 (lead 6e 10-14): a full live outbox holds the live account's frames alone. On one mark
+/// the Shadow account's lot sells and the live account's lot of the same instrument is held, so
+/// the tick the runner commits carries the Shadow sell and no live frame to refuse it with.
+#[test]
+fn a_full_live_outbox_never_holds_another_accounts_sell() {
+    let (mut h, shadow) = parity();
+    let live = h.open_in(LIVE, &CANONICAL, Open::parity("LIVE"));
+    h.fill_entry(&live);
+    h.gates
+        .accounts
+        .get_mut(LIVE)
+        .expect("the live account's gates")
+        .frames_held = live_full();
+    let at = h.at(0, "10:00:00");
+    let breach = h.mark(INSTRUMENT, at, 1_390);
+    let sold: Vec<(String, Purpose)> = plans(&breach)
+        .into_iter()
+        .map(|(position, _, plan)| (position, sell(&plan).0))
+        .collect();
+    assert_eq!(
+        sold,
+        [(shadow.position_id.clone(), Purpose::ProtectiveExit)],
+        "the Shadow lot sells on the same mark"
+    );
+    assert_eq!(
+        held(&breach),
+        vec![(
+            live.position_id.clone(),
+            Cause::Rule(Rule::ProtectiveStop),
+            HoldReason::LiveOutboxFull
+        )]
+    );
+}
+
+/// §9-1 (lead 6e 10-14): a live account's pyramid is held to its declared caps before it is
+/// sized (`pyramid_add`): the per-order cap 46,260 (30 shares at 1,542) takes the structural add
+/// of 50 down to 30, recorded on its PM link (`live_cap_shares`, `live_cap_order`); a cap under
+/// one share refuses its sizing (g19r, `ADD_REFUSED`) and nothing is sent or withdrawn.
+#[test]
+fn a_live_accounts_pyramid_is_held_to_its_declared_caps() {
+    let caps = |per_order: i64| {
+        Some(stock_host::composition::plan::LiveCaps {
+            per_order: Money::new(per_order, 0).expect("cap"),
+            daily_left: Money::new(10_000_000, 0).expect("room"),
+        })
+    };
+    let (mut h, _) = ladder_lot("LADDER_LIVE_ADD");
+    open_gates(&mut h, INSTRUMENT);
+    add_geometry(&mut h);
+    h.account().live_caps = caps(46_260);
+    h.bar(7, 1, [1_538, 1_542, 1_536, 1_540]);
+    let add = h.bar(7, 2, [1_540, 1_544, 1_539, 1_542]);
+    let (cause, plan) = only_plan(&add);
+    assert_eq!(cause, Cause::Rule(Rule::Pyramid));
+    assert_eq!(order_of(&plan), (Side::Buy, 30, Some(1_542), Purpose::Add));
+    let pm = add
+        .links
+        .iter()
+        .find(|link| link.item.kind() == StepKind::EntryPmIntent)
+        .expect("the add's PM link");
+    assert_eq!(link_number(pm, "live_cap_shares"), Some(30));
+    assert_eq!(link_number(pm, "live_cap_order"), Some(1));
+
+    let (mut h, lot) = ladder_lot("LADDER_LIVE_NOADD");
+    open_gates(&mut h, INSTRUMENT);
+    add_geometry(&mut h);
+    h.account().live_caps = caps(1_000);
+    h.bar(7, 1, [1_538, 1_542, 1_536, 1_540]);
+    let refused = h.bar(7, 2, [1_540, 1_544, 1_539, 1_542]);
+    assert!(plans(&refused).is_empty(), "{:?}", refused.outputs);
+    assert_eq!(
+        held(&refused),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::Pyramid),
+            HoldReason::AddRefused
+        )]
+    );
+    assert!(
+        details(&refused)
+            .iter()
+            .any(|(_, detail)| detail.contains("LIVE_ORDER_NOTIONAL_CAP")),
+        "{:?}",
+        details(&refused)
+    );
 }

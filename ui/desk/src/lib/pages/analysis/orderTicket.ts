@@ -1,0 +1,152 @@
+/**
+ * 주문 창(STAGE-BOUNDARIES §9-6 · P-15) — 칸을 서버 주문 칸으로 옮기는 규칙. 화면은 계산하지 않는다: 호가 단위 · 가격 범위 · 수수료 ·
+ * 매수가능 · 매도가능은 서버 미리보기의 것이고(아직 없음 — 칸에 그 사유), 여기서는 칸의 형식과 서버 입구가 다시 거를 규칙
+ * (신규 매수의 손절선 · 지정가에만 가격 · 거래처가 받는 체결 조건)을 보내기 전에 미리 알려 줄 뿐이다.
+ */
+import type { OrderAccount, OrderFields, OrderKind } from '../../data/commands';
+import type { OrderLine } from './CandleChart.svelte';
+
+export type Side = 'BUY' | 'SELL';
+export type OrderType = 'MARKET' | 'LIMIT';
+export type Tif = 'DAY' | 'OPG' | 'CLS';
+export type Market = 'KR' | 'US';
+/**
+ * 신규 매수 lot 의 관리 방식(STAGE-BOUNDARIES §9-3 · 정민님 2026-10-14) — 없음(기본) 또는 정민님이 고른 플레이북 하나. 철자는 러너의
+ * 플레이북 코드(`stock_strategy::playbook::Playbook::code()`). 화면은 고르지 않는다(추천 없음).
+ */
+export type HumanPlaybook = 'none' | 'PB_PULL' | 'PB_BRK';
+
+/** 관리 방식 고르기 — 각 선택이 관리에 무엇을 뜻하는지 한 줄(러너 동작을 옮긴 설명, 판정 아님). 순서는 선언 순. */
+export const PLAYBOOK_CHOICES: readonly { value: HumanPlaybook; line: string }[] = [
+  { value: 'none', line: '손절은 올리기만 · 본전 손절 · 추적 손절 · 보호 매도로 관리한다. 스캔의 존은 쓰지 않는다' },
+  { value: 'PB_PULL', line: '위 관리에 더해 스캔이 이 종목에 그린 존으로 눌림 플레이북 규칙을 따른다. 존을 읽지 못하면 러너가 주문을 받지 않는다' },
+  { value: 'PB_BRK', line: '위 관리에 더해 스캔이 이 종목에 그린 존으로 돌파 플레이북 규칙을 따른다. 존을 읽지 못하면 러너가 주문을 받지 않는다' },
+];
+
+export interface Draft {
+  market: Market;
+  side: Side;
+  type: OrderType;
+  qty: string;
+  limit: string;
+  stop: string;
+  tp: string;
+  tif: Tif;
+  /** 매도: 고른 로트 전량(청산) — 아니면 수량만큼 줄이기. */
+  sellAll: boolean;
+  /** 매수: 관리 방식(없음 = 칸을 보내지 않음). */
+  playbook: HumanPlaybook;
+}
+
+const DECIMAL = /^\d+(\.\d+)?$/;
+
+/**
+ * 끈 가격을 칸에 적는 자릿수 — 서버 입구가 받는 시장 자릿수(국장 원 단위 · 미장 소수 넷째까지) 안에서, 미장 1달러 이상은 센트.
+ * 호가 단위에 맞추는 일은 서버 미리보기 · 사전 검사의 것(여기서 단위를 만들지 않는다).
+ */
+export function priceDigits(market: Market, price: number): number {
+  if (market === 'KR') return 0;
+  return price >= 1 ? 2 : 4;
+}
+
+export function priceString(market: Market, price: number): string {
+  return Math.max(0, price).toFixed(priceDigits(market, price));
+}
+
+/** 거래처가 받는 체결 조건(서버 execution.rs: KIS 모의 · Shadow = 당일만, 토스 = 당일 · 시가(국장) · 종가(미장 지정가)). */
+export function tifChoices(venue: OrderAccount['venue'], market: Market, type: OrderType): Tif[] {
+  if (venue !== 'TOSS') return ['DAY'];
+  const out: Tif[] = ['DAY'];
+  if (market === 'KR') out.push('OPG');
+  if (market === 'US' && type === 'LIMIT') out.push('CLS');
+  return out;
+}
+
+export const TIF_WORD: Record<Tif, string> = { DAY: '당일', OPG: '시가 단일가', CLS: '종가(장 마감)' };
+
+function positive(text: string): number | null {
+  const t = text.trim();
+  if (!DECIMAL.test(t)) return null;
+  const n = Number(t);
+  return n > 0 ? n : null;
+}
+
+/** 차트에 그릴 선 — 지정가(지정가 주문), 손절 · 익절(매수). 형식이 맞지 않는 칸은 선을 긋지 않는다. */
+export function linesOf(d: Draft): OrderLine[] {
+  const out: OrderLine[] = [];
+  const limit = positive(d.limit);
+  if (d.type === 'LIMIT' && limit !== null) out.push({ key: 'limit', price: limit, title: `지정가 ${d.limit.trim()}`, tone: 'limit' });
+  if (d.side === 'BUY') {
+    const stop = positive(d.stop);
+    if (stop !== null) out.push({ key: 'stop', price: stop, title: `손절 ${d.stop.trim()}`, tone: 'stop' });
+    const tp = positive(d.tp);
+    if (tp !== null) out.push({ key: 'tp', price: tp, title: `익절 ${d.tp.trim()}`, tone: 'tp' });
+  }
+  return out;
+}
+
+/** 매도 쪽 명령 — 전량이면 청산, 아니면 수량만큼 줄이기(둘 다 보유 로트 대상). */
+export function sellKind(d: Draft): OrderKind {
+  return d.sellAll ? 'EXIT' : 'REDUCE';
+}
+
+export type Fields = { ok: true; kind: OrderKind; fields: OrderFields } | { ok: false; why: string };
+
+/**
+ * 칸 → 서버 주문 칸. 빈 칸 · 형식 · 손절선 필수 · 지정가 가격 · 체결 조건을 보내기 전에 한 줄로 알린다(서버 입구가 같은 규칙을 다시
+ * 거르고, 호가 단위 · 가격 범위 · 금액은 사전 검사가 거른다). `instrumentId` = 러너 종목 id(신규 매수만).
+ */
+export function fieldsOf(d: Draft, venue: OrderAccount['venue'], instrumentId: string | null, confirmHighValue: boolean): Fields {
+  const order_type = d.type;
+  const tif = d.tif;
+  if (!tifChoices(venue, d.market, d.type).includes(tif)) return { ok: false, why: `${TIF_WORD[tif]} 조건은 이 거래처 · 주문 방식에서 받지 않음` };
+  const limit = d.type === 'LIMIT' ? positive(d.limit) : null;
+  if (d.type === 'LIMIT' && limit === null) return { ok: false, why: '지정가 — 0보다 큰 수를 적는다' };
+  const base: OrderFields = { order_type, tif, ...(d.type === 'LIMIT' ? { limit_price: d.limit.trim() } : {}), ...(confirmHighValue ? { confirm_high_value: true } : {}) };
+  if (d.side === 'BUY') {
+    if (instrumentId === null) return { ok: false, why: '러너 종목 표에 이 종목이 없어 신규 매수 대상이 아님' };
+    if (positive(d.qty) === null || !/^\d+$/.test(d.qty.trim())) return { ok: false, why: '수량 — 1주 이상 정수' };
+    if (positive(d.stop) === null) return { ok: false, why: '손절선 — 신규 매수에는 손절선이 반드시 있어야 한다' };
+    const tp = d.tp.trim();
+    if (tp !== '' && positive(tp) === null) return { ok: false, why: '익절선 — 0보다 큰 수(비우면 없음)' };
+    return {
+      ok: true,
+      kind: 'NEW_ENTRY',
+      fields: {
+        instrument_id: instrumentId,
+        side: 'BUY',
+        qty: d.qty.trim(),
+        stop_line: d.stop.trim(),
+        ...(tp !== '' ? { tp_line: tp } : {}),
+        ...(d.playbook !== 'none' ? { playbook: d.playbook } : {}),
+        ...base,
+      },
+    };
+  }
+  if (d.sellAll) return { ok: true, kind: 'EXIT', fields: base };
+  if (positive(d.qty) === null || !/^\d+$/.test(d.qty.trim())) return { ok: false, why: '수량 — 1주 이상 정수(전량이면 청산)' };
+  return { ok: true, kind: 'REDUCE', fields: { qty: d.qty.trim(), ...base } };
+}
+
+/** 고액 재확인 기준(정민님 D7 가 — 1억 원). */
+export const HIGH_VALUE_KRW = 100_000_000;
+
+/**
+ * 실거래 주문의 금액 재확인이 필요한가(D7 가). 국장 지정가 = 수량 × 지정가가 1억 원 이상일 때(화면 표시용 곱 — 사이징이 아니다).
+ * 시장가 · 미장(달러 — 원화 환산은 서버 미리보기 몫)은 금액을 화면이 정하지 못하므로 늘 재확인한다.
+ */
+export function needsAmountConfirm(lane: OrderAccount['lane'], d: Draft): boolean {
+  if (lane !== 'LIVE') return false;
+  if (d.market !== 'KR' || d.type !== 'LIMIT') return true;
+  const qty = positive(d.qty);
+  const limit = positive(d.limit);
+  return qty === null || limit === null || qty * limit >= HIGH_VALUE_KRW;
+}
+
+export const LANE_NOTE: Record<OrderAccount['lane'], string> = {
+  SHADOW: 'Shadow(반사실) 체결 규칙 · 실전송 없음',
+  PAPER: '모의(KIS) 서버로 전송 · 실거래 아님',
+  LIVE: '실거래(토스) — 실제 계좌로 전송',
+};
+
+export const VENUE_WORD: Record<OrderAccount['venue'], string> = { SHADOW: 'Shadow', KIS_PAPER: '모의 KIS', TOSS: '실거래 토스' };

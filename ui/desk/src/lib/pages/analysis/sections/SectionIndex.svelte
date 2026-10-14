@@ -12,12 +12,31 @@
     market,
     symbol,
     onjump,
+    head = null,
+    watch = null,
   }: {
     market: string;
     symbol: string;
     /** 같은 주소를 다시 눌렀을 때 — 페이지가 그 절로 다시 스크롤한다. */
     onjump: (id: SectionId) => void;
+    /** 고정 머리의 한 줄 — 위 머리가 화면 밖으로 나가면 목차 왼쪽에(명세 위젯 "고정 머리 — 스크롤하면 한 줄로"). 값은 머리와 같은 것. */
+    head?: { name: string; price: string | null; change: number | null; changeText: string | null } | null;
+    /** 지켜볼 위 머리(종목 이름 · 가격 줄). */
+    watch?: HTMLElement | null;
   } = $props();
+
+  /** 위 머리가 상단 바 밑으로 사라졌나. */
+  let folded = $state(false);
+  $effect(() => {
+    const el = watch;
+    if (!el) return;
+    const masthead = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--masthead-h')) || 0;
+    const io = new IntersectionObserver((entries) => (folded = entries.every((e) => !e.isIntersecting && e.boundingClientRect.top < masthead)), {
+      rootMargin: `-${masthead}px 0px 0px 0px`,
+    });
+    io.observe(el);
+    return () => io.disconnect();
+  });
 
   let current = $state<SectionId | null>(null);
   let list = $state<HTMLElement | null>(null);
@@ -75,6 +94,13 @@
 </script>
 
 <nav class="idx" aria-label="종목분석 절 목차">
+  {#if folded && head}
+    <p class="mini" aria-label="선택한 종목">
+      <span class="mn">{head.name}</span>
+      {#if head.price}<span class="mp tnum">{head.price}</span>{/if}
+      {#if head.changeText}<span class="mc tnum" class:up={(head.change ?? 0) > 0} class:down={(head.change ?? 0) < 0}>{head.changeText}</span>{/if}
+    </p>
+  {/if}
   <ul bind:this={list}>
     {#each SECTION_DEFS as d (d.id)}
       <li>
@@ -93,6 +119,52 @@
     background: var(--bg);
     border-bottom: 1px solid var(--line);
     min-width: 0;
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-16);
+  }
+
+  .idx > ul {
+    flex: 1;
+    min-width: 0;
+  }
+
+  /* 접힌 머리 — 이름 · 가격 · 등락 한 줄, 상자 없이(목차와 같은 줄). */
+  .mini {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-8);
+    margin: 0;
+    flex: none;
+    font-size: var(--fs-14);
+    white-space: nowrap;
+  }
+
+  .mn {
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .mp {
+    color: var(--ink);
+  }
+
+  .mc {
+    color: var(--ink2);
+  }
+
+  .mc.up {
+    color: var(--up);
+  }
+
+  .mc.down {
+    color: var(--down);
+  }
+
+  @media (max-width: 640px) {
+    .mini {
+      display: none;
+    }
   }
 
   ul {

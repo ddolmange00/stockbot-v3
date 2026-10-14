@@ -43,7 +43,7 @@ import type { MarketContextEnvelope } from './market_context';
 import type { MarketSessionEnvelope } from './marketSession';
 import type { RuntimeAccountEnvelope, RuntimeAutoEnvelope, RuntimeDetailEnvelope, RuntimeHealthEnvelope, RuntimeRequest } from './runtime';
 import type { InstrumentEnvelope, InstrumentRequest } from './instrument';
-import type { DetailEnvelope, DetailRequest } from './candidateDetail';
+import type { DetailEnvelope, DetailRequest } from './scenarioRequest';
 import type { AccountEnvelope, DataHealthEnvelope, LogTailEnvelope } from './stage6';
 import type { LiveError, LiveMessage } from './live';
 
@@ -320,7 +320,7 @@ export type RuntimeOutcome = { kind: 'ready'; env: RuntimeDetailEnvelope } | { k
 /** §19 종목분석 조회 모델(요청 때 읽음) 한 번. */
 export type InstrumentOutcome = { kind: 'ready'; env: InstrumentEnvelope } | { kind: 'error'; error: FetchError };
 export type FactsOutcome = { kind: 'ready'; env: ReportFactsEnvelope } | { kind: 'error'; error: FetchError };
-/** §17.1 시장 후보 정보 카드(후보 근거 · 요청형 시나리오) 한 번. */
+/** 요청형 조회(시나리오 · 셋업 검색) 한 번. */
 export type DetailOutcome = { kind: 'ready'; env: DetailEnvelope } | { kind: 'error'; error: FetchError };
 /** §21 관계망 한 번(요청 때 만든다). */
 export type RelationsOutcome = { kind: 'ready'; env: RelationshipGraphEnvelope } | { kind: 'error'; error: FetchError };

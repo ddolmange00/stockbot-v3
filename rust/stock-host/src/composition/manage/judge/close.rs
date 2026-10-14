@@ -20,6 +20,7 @@
 
 use chrono::NaiveDate;
 use stock_data::calendar::{MarketCalendar, SessionState};
+use stock_data::resample::session_interval;
 use stock_domain::human::ActionActor;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
@@ -38,8 +39,8 @@ use super::super::{
     BP, CandidateMove, Cause, Decision, Grid, HoldEvidence, HoldMark, HoldReason, InstrumentGates,
     Judge, ManageError, ManageGates, ManageOutput, ManagedLot, Mark, TruthView, Work, XConfirm,
     actionable, bar_timeframe, closing_judgement, discard_rungs, fact_event_id, gates_of, hold,
-    moves_candidate, observation, planned, pm_link, session_interval, tape_error, trading_date,
-    us_judgement_minute, x_broken, x_judged_on,
+    moves_candidate, observation, planned, pm_link, tape_error, trading_date, us_judgement_minute,
+    x_broken, x_judged_on,
 };
 use super::effect::{self, Feed, Issuer, Sell, Under};
 use super::lot::LotCtx;

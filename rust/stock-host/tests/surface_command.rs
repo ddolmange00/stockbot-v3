@@ -32,12 +32,15 @@ use stock_domain::numeric::Money;
 use stock_domain::sqlite::LeasePolicy;
 use stock_execution::AccountKey;
 use stock_host::human::{HumanStore, HumanSubmission};
+use stock_host::live_on::LiveDeclared;
 use stock_host::service::{HostService, Time};
 use stock_host::supervisor::health::{self, ChildHealth, ChildMeta, Phase, SupervisorHealth};
 use stock_host::supervisor::legacy::LegacyScan;
 use stock_host::supervisor::lock::Lock;
 use stock_host::surface_http::briefing::NameIndex;
-use stock_host::surface_http::command::{CommandConfig, Gate, HumanDoor, PeerIdentity};
+use stock_host::surface_http::command::{
+    CommandConfig, Gate, HumanDoor, OrderAccount, PeerIdentity,
+};
 use stock_host::surface_http::runtime::{self, RuntimeConfig, RuntimeRead};
 use stock_host::surface_http::{ServeConfig, parse_bind, start_with_commands};
 use stock_runtime::human::HumanRequest;
@@ -50,6 +53,8 @@ const PRINCIPAL: &str = "S-1-5-21-TEST-OPERATOR";
 const PIPE_ACCOUNT: &str = "KR-SHADOW-1";
 const US_ACCOUNT: &str = "US-SHADOW-1";
 const RETIRED_ACCOUNT: &str = "KR-RETIRED-0";
+/// A declared live (`[[live]]`, TOSS) KR account the pipe serves.
+const LIVE_ACCOUNT: &str = "KR-LIVE-1";
 const FIXED_AT: &str = "2026-09-26T00:00:00.000000Z";
 
 fn now_ns() -> i64 {
@@ -240,6 +245,7 @@ impl Fixture {
                 ("US".into(), US_ACCOUNT.into()),
             ],
             markets_blank_reason: None,
+            order_accounts: Vec::new(),
             human_exe: PathBuf::from("stock-human.exe"),
         }
     }
@@ -369,8 +375,17 @@ async fn serve_as(
     fx: &Fixture,
     peer: Result<&'static str, &'static str>,
 ) -> stock_host::surface_http::Running {
+    serve_with(fx, fx.config(), peer).await
+}
+
+/// The server over `config`.
+async fn serve_with(
+    fx: &Fixture,
+    config: CommandConfig,
+    peer: Result<&'static str, &'static str>,
+) -> stock_host::surface_http::Running {
     let gate = Gate::new(
-        fx.config(),
+        config,
         Arc::new(Shared(Arc::clone(&fx.door))),
         Arc::new(FakePeer(peer)),
     );
@@ -743,9 +758,13 @@ async fn a_foreign_or_malformed_post_never_reaches_the_ledger() {
         (reply.status, reply.code().as_str()),
         (413, "BODY_TOO_LARGE")
     );
+    // A brake takes no order fields (§9-6: only the order kinds carry them).
     let mut extra = good.clone();
-    extra["payload"] = json!({"qty": 1});
-    assert_eq!(post(addr, &token, &extra).await.code(), "INVALID_BODY");
+    extra["payload"] = json!({"qty": "1"});
+    assert_eq!(
+        post(addr, &token, &extra).await.code(),
+        "DESK_PAYLOAD_NOT_ACCEPTED"
+    );
     let reply = post(
         addr,
         &token,
@@ -753,9 +772,9 @@ async fn a_foreign_or_malformed_post_never_reaches_the_ledger() {
     )
     .await;
     assert_eq!(reply.code(), "INVALID_COMMAND_ID");
-    // Orders, position commands and the other risk increases stay out: the
-    // only increases offered are the two manual releases.
-    for kind in ["LIVE_ENABLE", "NEW_ENTRY", "ADD", "REDUCE", "EXIT"] {
+    // Orders and position commands stay out: the only increases offered are
+    // the two manual releases and a live account's ON.
+    for kind in ["NEW_ENTRY", "ADD", "REDUCE", "EXIT"] {
         let reply = post(addr, &token, &command("desk-refused-0002", kind, 0, "점검")).await;
         assert_eq!(
             (reply.status, reply.code().as_str()),
@@ -763,6 +782,15 @@ async fn a_foreign_or_malformed_post_never_reaches_the_ledger() {
             "{kind}"
         );
     }
+    // A live account's ON is offered (§9-2), but only to a live account: a
+    // market's Shadow account is not one.
+    let reply = post(
+        addr,
+        &token,
+        &command("desk-refused-0004", "LIVE_ENABLE", 0, "점검"),
+    )
+    .await;
+    assert_eq!((reply.status, reply.code().as_str()), (409, "NOT_ALLOWED"));
     let mut elsewhere = good.clone();
     elsewhere["target"]["id"] = json!("SOMEONE-ELSES-ACCOUNT");
     assert_eq!(
@@ -1693,4 +1721,217 @@ async fn after_a_restart_an_unanswered_command_is_unknown_not_unsent() {
             .contains("결과 기록 없음")
     );
     second.stop().await.unwrap();
+}
+
+// ── a live account's ON / OFF (§9-2) ────────────────────────────────────────
+
+/// The fixture's configuration with [`LIVE_ACCOUNT`] served by the pipe and
+/// declared live, its ON terms as the runtime derives them.
+fn live_config(fx: &Fixture, terms: &LiveDeclared) -> CommandConfig {
+    let mut config = fx.config();
+    config.accounts.push(LIVE_ACCOUNT.into());
+    config.accounts.sort();
+    config.order_accounts = vec![OrderAccount {
+        lane: "LIVE",
+        venue: "TOSS",
+        market: "KR".into(),
+        account_id: LIVE_ACCOUNT.into(),
+        live_terms: Some(Ok(terms.clone())),
+    }];
+    config
+}
+
+/// The live execd's status file: [`LIVE_ACCOUNT`]'s venue opened, written
+/// now, with `blockers`.
+fn live_status(fx: &Fixture, blockers: &[&str]) {
+    let path = stock_host::live_on::status_file(fx.state());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let document = json!({
+        "schema": "live_venue_status.v1",
+        "produced_at_ns": now_ns(),
+        "producer": "stock-execd-live:1",
+        "venues": [{
+            "account_id": LIVE_ACCOUNT, "venue": "TOSS", "state": "ENABLED",
+            "reason_code": null, "on_blockers": blockers,
+        }],
+    });
+    std::fs::write(path, serde_json::to_vec(&document).unwrap()).unwrap();
+}
+
+/// The `kind` row of [`LIVE_ACCOUNT`]'s order account.
+fn live_row(envelope: &Value, kind: &str) -> Value {
+    let account = envelope["data"]["order_accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["account_id"] == LIVE_ACCOUNT)
+        .unwrap();
+    account["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["kind"] == kind)
+        .unwrap()
+        .clone()
+}
+
+fn live_command(id: &str, kind: &str, revision: u64, reason: &str) -> Value {
+    json!({
+        "command_id": id,
+        "kind": kind,
+        "target": {"kind": "SYSTEM", "id": LIVE_ACCOUNT},
+        "expected_revision": revision,
+        "reason": reason,
+    })
+}
+
+fn approval_rows(state: &Path) -> i64 {
+    Connection::open(state.join("human.sqlite"))
+        .unwrap()
+        .query_row("SELECT count(*) FROM live_account_approvals", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+}
+
+/// §9-2 (de f2f55d9ab · 9d8aec6d6): a declared live account's row offers its
+/// ON and OFF. The ON is held back — nothing sent — while the live execd's
+/// status file refuses it (absent; a prerequisite blocked: the file's own
+/// code), each time with the runtime's own refusal sentence, and on a moved
+/// revision. Once the file states the venue opened, current and unblocked it
+/// goes with all five axes and the runtime applies it (the approval row execd
+/// reads); a second ON is then held back (LIVE_ALREADY_ON). The OFF is a
+/// brake: sent on a moved revision, applied with the waiver on the receipt,
+/// and the ON is offered again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_account_is_turned_on_only_while_its_execd_allows_it_and_off_always() {
+    let fx = fixture("live-on", true);
+    let terms = LiveDeclared {
+        venue: "TOSS".into(),
+        declaration_sha256: "b".repeat(64),
+        cash_validity_ns: 60_000_000_000,
+    };
+    fx.door
+        .runtime
+        .lock()
+        .unwrap()
+        .declare_live_on([(LIVE_ACCOUNT.to_owned(), terms.clone())]);
+    let running = serve_with(&fx, live_config(&fx, &terms), Ok(PRINCIPAL)).await;
+    let addr = running.addr;
+
+    // No status file: the ON is held back with the runtime's refusal, the OFF
+    // is offered.
+    let envelope = availability(addr).await;
+    let token = token(&envelope);
+    let on = live_row(&envelope, "LIVE_ENABLE");
+    assert_eq!(on["allowed"], false, "{on}");
+    assert_eq!(on["risk_class"], "RISK_INCREASING");
+    assert!(
+        on["blank_reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("LIVE_STATUS_ABSENT"),
+        "{on}"
+    );
+    let off = live_row(&envelope, "LIVE_DISABLE");
+    assert_eq!(off["allowed"], true, "{off}");
+    assert_eq!(off["risk_class"], "RISK_REDUCING");
+    let held = post(
+        addr,
+        &token,
+        &live_command("desk-live-0000001", "LIVE_ENABLE", 0, "켜기"),
+    )
+    .await;
+    assert_eq!((held.status, held.code().as_str()), (409, "NOT_ALLOWED"));
+    assert_eq!(fx.door.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(ledger_rows(fx.state()), 0);
+
+    // A prerequisite blocked: the live execd's own code.
+    live_status(&fx, &["LIVE_RECONCILE_OPEN"]);
+    let on = live_row(&availability(addr).await, "LIVE_ENABLE");
+    assert!(
+        on["blank_reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("LIVE_RECONCILE_OPEN"),
+        "{on}"
+    );
+
+    // Opened, current, unblocked: offered — and still refused here on a moved
+    // revision.
+    live_status(&fx, &[]);
+    let envelope = availability(addr).await;
+    assert_eq!(
+        live_row(&envelope, "LIVE_ENABLE")["allowed"],
+        true,
+        "{envelope}"
+    );
+    let revision = envelope["data"]["order_accounts"][0]["revision"]
+        .as_u64()
+        .unwrap();
+    let stale = post(
+        addr,
+        &token,
+        &live_command("desk-live-0000002", "LIVE_ENABLE", revision + 7, "켜기"),
+    )
+    .await;
+    assert_eq!(
+        (stale.status, stale.code().as_str()),
+        (409, "STALE_REVISION")
+    );
+    assert_eq!(fx.door.calls.load(Ordering::SeqCst), 0);
+
+    let sent = post(
+        addr,
+        &token,
+        &live_command("desk-live-0000003", "LIVE_ENABLE", revision, "실거래 켜기"),
+    )
+    .await;
+    assert_eq!(sent.status, 202, "{}", String::from_utf8_lossy(&sent.body));
+    let receipt = settled(addr, "desk-live-0000003").await;
+    assert_eq!(receipt["phase"], "APPLIED", "{receipt}");
+    assert_eq!(receipt["ledger"]["intake"], "ACCEPTED");
+    assert_eq!(approval_rows(fx.state()), 1);
+    // ON for this declaration: a second ON is held back (it would restart the
+    // ON's "since"), with the runtime's own refusal.
+    let again = live_row(&availability(addr).await, "LIVE_ENABLE");
+    assert_eq!(again["allowed"], false, "{again}");
+    assert!(
+        again["blank_reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("LIVE_ALREADY_ON"),
+        "{again}"
+    );
+
+    // The OFF: a brake, on a moved revision, with the waiver on the receipt.
+    let off = post(
+        addr,
+        &token,
+        &live_command("desk-live-0000004", "LIVE_DISABLE", revision + 7, "끄기"),
+    )
+    .await;
+    assert_eq!(off.status, 202, "{}", String::from_utf8_lossy(&off.body));
+    let receipt = settled(addr, "desk-live-0000004").await;
+    assert_eq!(receipt["phase"], "APPLIED", "{receipt}");
+    assert_eq!(receipt["ledger"]["intake"], "ACCEPTED_STALE");
+    assert_eq!(approval_rows(fx.state()), 2);
+    // OFF again: the ON is offered again.
+    assert_eq!(
+        live_row(&availability(addr).await, "LIVE_ENABLE")["allowed"],
+        true
+    );
+
+    // A market's Shadow account is no live account.
+    let shadow = post(
+        addr,
+        &token,
+        &command("desk-live-0000005", "LIVE_DISABLE", 0, "끄기"),
+    )
+    .await;
+    assert_eq!(
+        (shadow.status, shadow.code().as_str()),
+        (409, "NOT_ALLOWED")
+    );
+    running.stop().await.unwrap();
 }

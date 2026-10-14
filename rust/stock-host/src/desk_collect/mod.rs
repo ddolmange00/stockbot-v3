@@ -54,6 +54,7 @@ pub mod kr_index;
 pub mod kr_market_news;
 pub mod market_data;
 pub mod night;
+pub mod owner_requests;
 pub mod producer;
 pub mod public_figures;
 pub mod pytext;

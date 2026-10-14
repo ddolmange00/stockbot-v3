@@ -511,14 +511,80 @@ legacy = true
 [[reason]]
 code = "CONSENSUS_HISTORY_NOT_PRODUCED"
 ko = "전망치 수정 이력 생산 전"
+detail = "국장 = KIS 컨센서스 수집 전 · 미장 = 목표가 이력 원천 없음(저장된 분석의 현재 목표가만) — 세부에 어느 쪽인지"
 kind = "data_gap"
 severity = "info"
 measure = ["data_health"]
 family = "input_state"
 input_state = "NOT_PRODUCED"
-input = "kr_consensus"
+input = "consensus"
 args = { detail = "text?" }
 legacy = true
+
+[[reason]]
+code = "CONSENSUS_ESTIMATES_NOT_PRODUCED"
+ko = "이 종목의 컨센서스 생산 전"
+detail = "미장은 추정치 수집 순환(보유 · 후보 · 관심 순 7일)에 아직 없거나 생산 전, 국장은 KIS 추정실적이 덮는 약 200종목 밖이거나 추정 연도 표기를 남기는 수집 전 — 세부에 어느 쪽인지"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "consensus"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(CONSENSUS_MISSING · CONSENSUS_HISTORY_NOT_PRODUCED)와 같은 철자(8f 47d6ba38f)"
+
+[[reason]]
+code = "CONSENSUS_UNREADABLE"
+ko = "컨센서스 표를 읽지 못함"
+detail = "연도별 전망 표 판독 실패 — 세부에 오류"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "consensus"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(CONSENSUS_MISSING · CONSENSUS_HISTORY_NOT_PRODUCED)와 같은 철자(8f 47d6ba38f)"
+
+[[reason]]
+code = "CONSENSUS_METRIC_NOT_STATED"
+ko = "컨센서스 원천이 내지 않는 항목"
+detail = "미장 원천(Alpha Vantage)은 주당순이익 · 매출 전망만 낸다 — 영업이익 전망 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNSUPPORTED"
+input = "consensus"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(CONSENSUS_MISSING · CONSENSUS_HISTORY_NOT_PRODUCED)와 같은 철자(8f 47d6ba38f)"
+
+[[reason]]
+code = "CONSENSUS_PERIOD_NOT_STATED"
+ko = "그 회계연도의 전망치 없음"
+detail = "원천의 연도별 전망에 이 연도(올해 · 내년)가 없다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "consensus"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(CONSENSUS_MISSING · CONSENSUS_HISTORY_NOT_PRODUCED)와 같은 철자(8f 47d6ba38f)"
+
+[[reason]]
+code = "CONSENSUS_NOT_OBSERVED"
+ko = "그 시점의 컨센서스 관찰 없음"
+detail = "1주 · 1개월 · 3개월 전 날짜 앞 10일 안에 관찰이 없다(전망치 · 목표가 · 증권사 수 · 의견 수 이력과 1개월 변화) — 이력이 아직 짧다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "consensus"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(CONSENSUS_MISSING · CONSENSUS_HISTORY_NOT_PRODUCED)와 같은 철자(8f 47d6ba38f)"
 
 [[reason]]
 code = "SURPRISE_NOT_PRODUCED"
@@ -554,7 +620,45 @@ family = "input_state"
 input_state = "NOT_PRODUCED"
 input = "financials"
 args = { detail = "text?" }
+retired = { since = "2026-10-14", why = "전 계정 재무(RPT-N1, 8f fca049404) 전의 자리표시 — 이제 칸은 전 계정에서 채우고 빈 칸은 공시에 없다는 원인을 쓴다, 옛 리포트 읽기용", by = "report:STATEMENT_LINE_NOT_FILED" }
 legacy = true
+
+[[reason]]
+code = "STATEMENT_LINE_NOT_FILED"
+ko = "공시에 없는 재무 항목"
+detail = "그 회계연도 · 범위의 전 계정 재무에 이 항목이 없음 — 세부에 찾아본 계정 목록"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "financials"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(STATEMENTS_NOT_PRODUCED · EPS_NOT_FILED · SHARES_MISSING 등)와 같은 철자(8f fca049404)"
+
+[[reason]]
+code = "STATEMENTS_NOT_FETCHED"
+ko = "미장 전 계정 재무를 아직 받지 않음"
+detail = "SEC 회사 재무 자료(companyfacts)를 받기 전 — 받은 뒤 리포트를 다시 쓰면 채워진다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "financials"
+markets = ["US"]
+market_note = "국장 전 계정은 DART 에서 생산한다(생산 전이면 전 계정 재무제표 생산 전 원인)"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(STATEMENTS_NOT_PRODUCED · EPS_NOT_FILED · SHARES_MISSING 등)와 같은 철자(8f fca049404)"
+
+[[reason]]
+code = "STATEMENTS_UNREADABLE"
+ko = "전 계정 재무를 읽지 못함"
+kind = "fault"
+severity = "warn"
+measure = ["data_health", "ops_alert"]
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(STATEMENTS_NOT_PRODUCED · EPS_NOT_FILED · SHARES_MISSING 등)와 같은 철자(8f fca049404)"
 
 [[reason]]
 code = "PROFILE_FIELD_MISSING"
@@ -642,7 +746,31 @@ family = "input_state"
 input_state = "NOT_PRODUCED"
 input = "financials"
 args = { detail = "text?" }
+retired = { since = "2026-10-14", why = "G4(8f 63dba594c)부터 EV/EBITDA 를 전 계정에서 낸다 — 빈 칸은 두 계정이 함께 없다는 원인을 쓴다, 옛 리포트 읽기용", by = "report:EBITDA_NOT_FILED" }
 legacy = true
+
+[[reason]]
+code = "EBITDA_NOT_FILED"
+ko = "영업이익과 감가상각비가 함께 있는 기간 없음"
+detail = "EBITDA = 영업이익 + 감가상각비 — 최근 4분기에도 최근 회계연도에도 두 계정이 함께 공시되지 않아 EV/EBITDA 를 내지 않는다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "financials"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(STATEMENTS_NOT_PRODUCED · EPS_NOT_FILED · SHARES_MISSING 등)와 같은 철자(8f 63dba594c)"
+
+[[reason]]
+code = "Q4_EPS_NOT_FILED"
+ko = "4분기 EPS 미공시 — 연간에서 3분기 누적을 빼 만들지 않음"
+detail = "4분기 EPS 는 따로 공시되지 않고, 연간과 3분기 누적의 주식 수가 달라 빼면 틀린 값이 된다(4분기 열의 매출 · 이익은 전 계정에서 뺀 값)"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(STATEMENTS_NOT_PRODUCED · EPS_NOT_FILED · SHARES_MISSING 등)와 같은 철자(8f cc5f971c5)"
 
 [[reason]]
 code = "BAND_SHORT_HISTORY"
@@ -888,7 +1016,98 @@ measure = ["data_health"]
 args = { detail = "text?" }
 markets = ["KR"]
 market_note = "외국인 한도는 국장 제도"
+retired = { since = "2026-10-14", why = "외국인 칸을 종목 상태 수집에서 읽게 되어(8f 316f65ca5) 빈 칸은 관측 없음 · 칸 비어 있음 · 판독 실패로 나뉜다, 옛 리포트 읽기용", by = "report:FOREIGN_NOT_OBSERVED" }
 legacy = true
+
+[[reason]]
+code = "FOREIGN_NOT_OBSERVED"
+ko = "외국인 보유 · 한도 관측 없음"
+detail = "이번 달 · 지난달 종목 상태 수집에 이 종목의 외국인 칸 관측이 없다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "kr_foreign"
+args = { detail = "text?" }
+markets = ["KR"]
+market_note = "외국인 한도와 이 종목 상태 수집은 국장 것"
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(CONSENSUS_MISSING · STATEMENT_LINE_NOT_FILED)와 같은 철자(8f 316f65ca5)"
+
+[[reason]]
+code = "FOREIGN_FIELD_MISSING"
+ko = "외국인 칸이 비어 있음"
+detail = "가장 최근 종목 상태 관측에 그 칸(보유율 또는 한도 소진율)이 비어 있다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "kr_foreign"
+args = { detail = "text?" }
+markets = ["KR"]
+market_note = "외국인 한도와 이 종목 상태 수집은 국장 것"
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(CONSENSUS_MISSING · STATEMENT_LINE_NOT_FILED)와 같은 철자(8f 316f65ca5)"
+
+[[reason]]
+code = "FOREIGN_UNREADABLE"
+ko = "종목 상태 특징 파티션을 읽지 못함"
+detail = "외국인 칸을 담은 달의 파티션 판독 실패 — 세부에 오류"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "kr_foreign"
+args = { detail = "text?" }
+markets = ["KR"]
+market_note = "외국인 한도와 이 종목 상태 수집은 국장 것"
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(CONSENSUS_MISSING · STATEMENT_LINE_NOT_FILED)와 같은 철자(8f 316f65ca5)"
+
+[[reason]]
+code = "FOREIGN_QUARANTINED"
+ko = "종목 상태 특징 파티션에 격리된 파일이 있어 쓰지 않음"
+detail = "그 판본의 파일 일부가 검증을 통과하지 못했다 — 일부만 읽은 값은 쓰지 않는다"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "kr_foreign"
+args = { detail = "text?" }
+markets = ["KR"]
+market_note = "외국인 한도와 이 종목 상태 수집은 국장 것"
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(CONSENSUS_MISSING · STATEMENT_LINE_NOT_FILED)와 같은 철자(8f 316f65ca5)"
+
+[[reason]]
+code = "SYMBOL_MASTER_UNREADABLE"
+ko = "종목 마스터를 읽지 못함"
+detail = "종목 기호를 영구 종목 번호로 바꿀 마스터 판독 실패 — 세부에 오류"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "instrument_master"
+args = { detail = "text?" }
+markets = ["KR"]
+market_note = "국장 종목 마스터(영구 종목 번호)로 특징 행을 찾는다"
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(CONSENSUS_MISSING · STATEMENT_LINE_NOT_FILED)와 같은 철자(8f 316f65ca5)"
+
+[[reason]]
+code = "SYMBOL_UNRESOLVED"
+ko = "그 시점 종목 마스터에 없는 종목"
+detail = "이 기호를 그때의 영구 종목 번호로 바꾸지 못해 종목 특징 행을 찾을 수 없다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "instrument_master"
+args = { detail = "text?" }
+markets = ["KR"]
+market_note = "국장 종목 마스터(영구 종목 번호)로 특징 행을 찾는다"
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(CONSENSUS_MISSING · STATEMENT_LINE_NOT_FILED)와 같은 철자(8f 316f65ca5)"
 
 [[reason]]
 code = "NO_SCENARIO"
@@ -1450,6 +1669,18 @@ legacy = true
 
 # 심층 분석(build_company_analysis.py)의 빠진 능력(missing_capabilities) 중 근거 구획 이름이 아닌 밸류에이션 코드(소문자 — 생산자 철자 그대로).
 [[reason]]
+code = "valuation_stage1_missing"
+ko = "1단 분석 없음 — 밸류에이션 수치 없음"
+detail = "밸류에이션은 1단(전 종목 분석)만 내고 심층 문서의 값은 쓰지 않는다 — 1단이 이 종목을 담지 않았거나 그 시장의 1단을 읽지 못함"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "valuation"
+name_exempt = "생산자 철자 그대로(stock_analysis::read::VALUATION_STAGE1_MISSING, 8f wk/5a-report) — 형제 valuation_completed_close 와 같은 소문자 빠진 능력 코드"
+
+[[reason]]
 code = "valuation_completed_close"
 ko = "완료 일봉 종가 없음 — 밸류에이션 안 만듦"
 detail = "PER · PBR 이 나누는 가격은 마지막 완료 일봉 종가다(G4). 일봉 시계열을 받지 않는 경로(후보 pin 재분석)는 그 종가가 없어 밸류에이션 블록을 만들지 않는다"
@@ -1503,7 +1734,7 @@ legacy = true
 [[reason]]
 code = "SCOPE_UNKNOWN"
 ko = "재무의 연결 · 별도 범위 표기 없음"
-detail = "범위를 모르는 재무로는 배수를 내지 않는다"
+detail = "범위를 모르는 재무로는 배수를 내지 않고, 같은 재무제표의 전 계정 항목도 고르지 않는다"
 kind = "data_gap"
 severity = "notice"
 measure = ["data_health"]
@@ -1605,6 +1836,36 @@ args = { detail = "text?" }
 legacy = true
 
 [[reason]]
+code = "TREASURY_SHARES_UNKNOWN"
+ko = "자기주식 수 공시 없음 — 상장주식수(자기주식 포함)로 나눔"
+detail = "주당 값(BPS · 주당 매출)의 분모는 상장주식수에서 자기주식을 뺀 수인데, 그날까지 자기주식 수를 밝힌 보고서가 없어 빼지 않았다"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "financials"
+markets = ["KR"]
+market_note = "미장 분모는 SEC 유통주식수(자기주식이 이미 빠진 수)다"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(STATEMENTS_NOT_PRODUCED · EPS_NOT_FILED · SHARES_MISSING 등)와 같은 철자(8f 63dba594c)"
+
+[[reason]]
+code = "TREASURY_SHARES_INCONSISTENT"
+ko = "자기주식이 상장주식수 이상 — 상장주식수(자기주식 포함)로 나눔"
+detail = "공시된 자기주식 수가 상장주식수보다 작지 않아 빼지 않았다 — 두 원천의 기준일 · 주식 종류가 어긋났을 수 있다"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "CONFLICT"
+input = "financials"
+markets = ["KR"]
+market_note = "미장 분모는 SEC 유통주식수(자기주식이 이미 빠진 수)다"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(STATEMENTS_NOT_PRODUCED · EPS_NOT_FILED · SHARES_MISSING 등)와 같은 철자(8f 63dba594c)"
+
+[[reason]]
 code = "PRICE_MISSING"
 ko = "완료 일봉 종가 없음"
 detail = "배수의 가격은 마지막 완료 일봉 종가다(장중 체결가가 아님)"
@@ -1671,6 +1932,20 @@ market_note = "예탁원은 국장 기업 일정 원천이다(미장 일정은 �
 legacy = true
 
 [[reason]]
+code = "REPORT_KR_EARNINGS_FILINGS_UNREADABLE"
+ko = "국장 실적 공시(IR 공시 · 잠정실적)를 읽지 못함"
+detail = "공시 lake 의 IR 공시 · 잠정실적 공시 파티션을 열거나 해석하지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "disclosures"
+args = { detail = "text?" }
+markets = ["KR"]
+market_note = "국장 실적 공시 일정만 읽는다(미장 실적일은 Finnhub 일정)"
+
+[[reason]]
 code = "KSD_DATE_UNREADABLE"
 ko = "예탁원 일정의 날짜를 읽지 못해 그 행은 뺌"
 detail = "날짜 모양을 읽지 못한 일정은 행을 만들지 않고 표 설명에만 남긴다"
@@ -1684,3 +1959,83 @@ args = { detail = "text?" }
 markets = ["KR"]
 market_note = "예탁원은 국장 기업 일정 원천이다(미장 일정은 다른 원천)"
 legacy = true
+
+# 주주 절(RPT-N5, 8f) — 지분 · 내부자 거래 원장(ownership.v1)과 연도 칸(배당 · 자기주식) · 기관 보유(13F)의 빈 원인.
+
+[[reason]]
+code = "OWNERSHIP_NOT_FETCHED"
+ko = "이 종목의 지분 공시 원장 수집 전"
+detail = "지분 · 내부자 거래 원장은 러너 관심 종목(보유 · 열린 후보)과 분석 · 리포트 요청 종목만 받는다 — 요청한 종목은 다음 수집에서 채워진다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "ownership"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(OWNERSHIP_LEDGER_NOT_PRODUCED · CONSENSUS_UNREADABLE)와 같은 철자(8f RPT-N5 b10f839df)"
+
+[[reason]]
+code = "OWNERSHIP_UNREADABLE"
+ko = "지분 공시 원장을 읽지 못함"
+detail = "지분 · 내부자 거래 원장 판독 실패 — 세부에 오류"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "ownership"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(OWNERSHIP_LEDGER_NOT_PRODUCED · CONSENSUS_UNREADABLE)와 같은 철자(8f RPT-N5 b10f839df)"
+
+[[reason]]
+code = "TREASURY_CANCELLATION_NOT_READ"
+ko = "미장 자기주식 소각액은 아직 읽지 않음"
+detail = "SEC 재무 사실의 소각 항목을 아직 연결하지 않았다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "financials"
+markets = ["US"]
+market_note = "국장 소각액은 사업보고서 자기주식 표의 보통주 소각 수량 × 그해 마지막 종가로 채운다(8f 4a9f14131)"
+args = { detail = "text?" }
+name_exempt = "리포트 주주 절 칸 원인 어휘(8f stock-host report bundle shareholder.rs) — 형제 코드(SHARES_HISTORY_MISSING · TREASURY_SHARES_UNKNOWN)와 같은 철자"
+
+[[reason]]
+code = "YEAR_END_CLOSE_MISSING"
+ko = "그해 마지막 종가 없음"
+detail = "연도 칸(배당수익률 · 자기주식 소각액)은 그해 마지막 완료 일봉 종가(원주가)로 나누거나 곱한다 — 그 봉이 없어 계산하지 않았다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_d1"
+args = { detail = "text?" }
+name_exempt = "리포트 주주 절 칸 원인 어휘(8f stock-host report bundle shareholder.rs) — 형제 코드(SHARES_HISTORY_MISSING · TREASURY_SHARES_UNKNOWN)와 같은 철자"
+
+[[reason]]
+code = "THIRTEEN_F_MISSING"
+ko = "기관 보유(13F) 집계 없음"
+detail = "저장된 분석에 기관 보유 보고(13F) 집계가 없다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+markets = ["US"]
+market_note = "13F 는 미국 기관 투자자의 분기 보유 보고다"
+args = { detail = "text?" }
+name_exempt = "리포트 주주 절 칸 원인 어휘(8f stock-host report bundle shareholder.rs) — 형제 코드(SHARES_HISTORY_MISSING · TREASURY_SHARES_UNKNOWN)와 같은 철자"
+
+[[reason]]
+code = "THIRTEEN_F_PRIOR_NOT_READ"
+ko = "운용사별 직전 분기 보유를 아직 싣지 않음"
+detail = "기관 보유(13F)는 집계 비교만 있고 운용사마다 직전 분기 보유는 저장된 분석에 없다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+markets = ["US"]
+market_note = "13F 는 미국 기관 투자자의 분기 보유 보고다"
+args = { detail = "text?" }
+name_exempt = "리포트 주주 절 칸 원인 어휘(8f stock-host report bundle shareholder.rs) — 형제 코드(SHARES_HISTORY_MISSING · TREASURY_SHARES_UNKNOWN)와 같은 철자"

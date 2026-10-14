@@ -237,6 +237,12 @@ pub struct InstrumentMap {
     /// The paper venues the files declare (`shadow_config.v1` `paper[]`),
     /// in file then list order — what the desk's paper model needs of them.
     pub paper: Vec<PaperDecl>,
+    /// The live accounts the files declare (`shadow_config.v1` `live[]`,
+    /// `crate::live_config::LiveVenueDecl` parsed whole — its env file and
+    /// token cache are never read or shown), in file then list order.
+    pub live: Vec<crate::live_config::LiveVenueDecl>,
+    /// Each `live[]` entry that did not parse: `(file, why)` as one sentence.
+    pub live_defects: Vec<String>,
 }
 
 /// What the desk reads of one declared paper venue (`shadow_config.v1`
@@ -316,6 +322,21 @@ impl InstrumentMap {
                     .flatten()
                     .filter_map(PaperDecl::of),
             );
+            for (i, item) in document
+                .get("live")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                match serde_json::from_value::<crate::live_config::LiveVenueDecl>(item.clone()) {
+                    Ok(decl) => out.live.push(decl),
+                    Err(error) => out.live_defects.push(format!(
+                        "{} live[{i}] 형식이 실거래 선언과 다름 — {error}",
+                        path.display()
+                    )),
+                }
+            }
             let Some(instruments) = document.get("instruments").and_then(Value::as_array) else {
                 out.files.push((
                     path.clone(),

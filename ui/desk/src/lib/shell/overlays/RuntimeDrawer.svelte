@@ -4,8 +4,12 @@
    * 요청 때 읽는 모델(`ui.runtime_candidate.v1` · `ui.runtime_position.v1` · `ui.runtime_lane.v1` · `ui.runtime_no_trade.v1`)을
    * 한 번 받아 그린다. 값·판정을 만들지 않는다: 코드는 사전의 화면 말, 없는 값은 "—" + 서버 사유, 러너 문서 원문(관리 메모 ·
    * 사다리 · 할당기)은 구조 렌더러로. 목록(레인 · 미진입)은 50건씩 [더 보기].
+   * P-02 후보 = 러너 자신의 기록(③ 2026-10-14): 시나리오 · 게이트 지금 · 등급·화면·검색식 13 · 발견 태그 · 자본 순위(CandidateRecord) ·
+   * 종목 투자자 수급(종목분석과 같은 읽기, CandidateFlow) · 상태 기록 · 미진입 · 결정 근거. 시장 후보 목록의 후보면 [비교에 담기](P-09).
    */
   import { desk, requestRuntime } from '../../data/client.svelte';
+  import { discoverState } from '../../pages/discover/state.svelte';
+  import { COMPARE_MAX, rowKey } from '../../pages/discover/view';
   import { describeError, type FetchError, type RuntimeOutcome } from '../../data/protocol';
   import {
     RUNTIME_PAGE,
@@ -27,9 +31,12 @@
   import { bpText, rText } from '../../data/valuation';
   import { bandText, decimalText, distanceCell, markCell, raiseCell, scenarioCell, untilText } from '../../pages/auto/view';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
+  import Condition from '../../widgets/Condition.svelte';
   import Term from '../../widgets/Term.svelte';
   import Drawer from '../Drawer.svelte';
   import DecisionEvidence from './DecisionEvidence.svelte';
+  import CandidateFlow from './CandidateFlow.svelte';
+  import CandidateRecord from './CandidateRecord.svelte';
   import ThesisView from '../../pages/auto/ThesisView.svelte';
   import GateNow from '../../pages/auto/GateNow.svelte';
   import DecisionPath from '../../pages/auto/DecisionPath.svelte';
@@ -138,6 +145,15 @@
   function marketOf(m: string | null): RuntimeMarket | null {
     return m === 'KR' || m === 'US' ? m : null;
   }
+
+  /** P-09 바구니 키 — 이 후보가 지금 받은 시장 후보 목록(러너 열린 후보)에 있을 때만(비교 행을 지어내지 않는다). */
+  function compareKeyOf(cand: RuntimeCandidateData): string | null {
+    const m = marketOf(cand.market);
+    if (!m) return null;
+    const env = m === 'KR' ? desk.discoverKr.env : desk.discoverUs.env;
+    const row = env?.data.runner.rows?.find((r) => r.candidate_id === cand.candidate.candidate_id) ?? null;
+    return row ? rowKey(m, row) : null;
+  }
 </script>
 
 <Drawer {entry} {title} width={560}>
@@ -153,6 +169,7 @@
   {#if content.type === 'runtimeCandidate' && candidate}
     {@const c = candidate.candidate}
     {@const market = marketOf(candidate.market)}
+    {@const compareKey = compareKeyOf(candidate)}
     <header class="head">
       <p class="nm">{nameOf(c)} {#if c.symbol}<span class="mono dim">{c.symbol}</span>{/if}</p>
       <p class="sub"><Term domain="candidateState" code={c.state} />{#if c.entry_state} · <Term domain="entryState" code={c.entry_state} />{/if}{#if c.terminal_reason} · <Term domain="terminal" code={c.terminal_reason} />{/if} · {c.strategy_id}@{c.strategy_version} · <Term domain="horizon" code={c.horizon} /> · 발견 축 <Term domain="discoveryAxis" code={c.discovery_axis} /></p>
@@ -181,6 +198,8 @@
       <p class="dim">시나리오 없음 — 아직 {say('candidateState', c.state, c.state)} 단계</p>
     {/if}
     {#if market}<GateNow {market} candidateId={c.candidate_id} />{/if}
+    <CandidateRecord grade={candidate.candidate_grade} tags={candidate.tags} rank={candidate.capital_rank} {market} />
+    <CandidateFlow {market} symbol={c.symbol} />
     <h3>상태 기록</h3>
     <dl class="kv">
       <div><dt>발견</dt><dd class="tnum">{stamp(c.created_at)}</dd></div>
@@ -196,7 +215,7 @@
     {#if candidate.no_trades.length === 0}<p class="dim">없음</p>{/if}
     <ul class="rows">
       {#each candidate.no_trades as r, i (i)}
-        <li>{stamp(r.decided_at)} · {#each r.reasons as reason, j (reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={reason} />{/each} · <Term domain="counterfactual" code={r.counterfactual} /> · 데이터 <Term domain="dataQuality" code={r.data_quality} />{#if r.missing_condition} · 빠진 조건 <span class="mono">{r.missing_condition}</span>{/if}</li>
+        <li>{stamp(r.decided_at)} · {#each r.reasons as reason, j (reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={reason} />{/each} · <Term domain="counterfactual" code={r.counterfactual} /> · 데이터 <Term domain="dataQuality" code={r.data_quality} />{#if r.missing_condition} · 빠진 조건 <Condition text={r.missing_condition} />{/if}</li>
       {/each}
     </ul>
     <h3>결정 근거 {candidate.decision_evidence.link_count}</h3>
@@ -209,8 +228,23 @@
         {/each}
       </ul>
     {/if}
-    {#if market && c.symbol}
-      <p class="acts"><a class="link" href={router.href(analysisPath(market, c.symbol))}>종목분석 열기 →</a></p>
+    {#if (market && c.symbol) || compareKey}
+      <p class="acts">
+        {#if market && c.symbol}<a class="link" href={router.href(analysisPath(market, c.symbol))}>종목분석 열기 →</a>{/if}
+        {#if compareKey}
+          {@const inBasket = discoverState.compare.includes(compareKey)}
+          {@const full = !inBasket && discoverState.compare.length >= COMPARE_MAX}
+          {#if market && c.symbol}<span class="dim"> · </span>{/if}
+          <button
+            type="button"
+            class="link"
+            aria-pressed={inBasket}
+            aria-disabled={full}
+            use:tip={full ? `비교 바구니는 최대 ${COMPARE_MAX}종목` : null}
+            onclick={() => !full && discoverState.toggleCompare(compareKey)}>{inBasket ? '비교에서 빼기' : '비교에 담기'}{discoverState.compare.length ? ` (${discoverState.compare.length}/${COMPARE_MAX})` : ''}</button
+          >
+        {/if}
+      </p>
     {/if}
   {/if}
 
@@ -323,7 +357,7 @@
       {#each noTradeRows as r, i (i)}
         <li>
           <button type="button" class="link" onclick={(e) => openCandidate(r.candidate_id, e)}>{nameOf(r)}</button>
-          <span class="dim">{stamp(r.decided_at)} · {#each r.reasons as reason, j (reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={reason} />{/each} · 데이터 <Term domain="dataQuality" code={r.data_quality} />{#if r.missing_condition} · 빠진 조건 <span class="mono">{r.missing_condition}</span>{/if}{#if r.outcome} · 사후 {rText(r.outcome.r_multiple_bp) ?? '—'} (수수료 전){/if}</span>
+          <span class="dim">{stamp(r.decided_at)} · {#each r.reasons as reason, j (reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={reason} />{/each} · 데이터 <Term domain="dataQuality" code={r.data_quality} />{#if r.missing_condition} · 빠진 조건 <Condition text={r.missing_condition} />{/if}{#if r.outcome} · 사후 {rText(r.outcome.r_multiple_bp) ?? '—'} (수수료 전){/if}</span>
         </li>
       {/each}
     </ul>

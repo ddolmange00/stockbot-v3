@@ -41,6 +41,7 @@ import {
   type RowDefect,
 } from './guard';
 import { parseScoreCard, type ScoreCard } from './scoreCard';
+import { parseCandidateGradeOpt, parseCause, type CandidateGrade, type ReasonCause } from './candidateGrade';
 import {
   parseAccountValuation,
   parseCombined,
@@ -1406,6 +1407,13 @@ export interface ServiceRow {
   clock: ServiceClock | null;
   /** execd 주행(driver)이 연속 실패 중일 때만 — 자식 스냅샷 값 그대로(2026-10-13). 없으면 null. */
   driver_stall: DriverStall | null;
+  /**
+   * 감독기가 띄우지 않고 맡은 자식(실거래 집행, 2026-10-14) — 작업 이름 · 제어 통로 연결 · 상태 파일 나이. 다른 자식은 null.
+   * 실거래 집행은 꺼 둔 것이 정상일 수 있어 미가동을 '멈춤'이 아니라 주의로 그린다.
+   */
+  adopted: { task: string; control_connected: boolean; status_file_age_ms: number | null } | null;
+  /** 맡은 자식이 떠 있지 않은 원인 코드(사유 레지스트리 ops) — 떠 있거나 맡은 자식이 아니면 null. */
+  unavailable_code: string | null;
   blank_reason: string | null;
 }
 
@@ -1512,6 +1520,12 @@ function parseHealthData(value: unknown, path: string): RuntimeHealthData {
           skew_budget_ns: numOrNull(has(c, 'skew_budget_ns', cp), `${cp}.skew_budget_ns`),
           sync_fault: strOrNull(has(c, 'sync_fault', cp), `${cp}.sync_fault`),
         })),
+        adopted: nullableObj(opt(s, 'adopted'), `${p}.adopted`, (a, ap) => ({
+          task: str(has(a, 'task', ap), `${ap}.task`),
+          control_connected: has(a, 'control_connected', ap) === true,
+          status_file_age_ms: numOrNull(opt(a, 'status_file_age_ms'), `${ap}.status_file_age_ms`),
+        })),
+        unavailable_code: strOrNull(opt(s, 'unavailable_code'), `${p}.unavailable_code`),
         driver_stall: nullableObj(opt(s, 'driver_stall'), `${p}.driver_stall`, (d, dp) => ({
           code: str(has(d, 'code', dp), `${dp}.code`),
           detail: str(has(d, 'detail', dp), `${dp}.detail`),
@@ -1730,6 +1744,108 @@ export function parseDecisionEvidence(value: unknown, path: string): DecisionEvi
   };
 }
 
+/**
+ * ③(2026-10-14) 러너 후보의 발견 태그 — `candidate_tag` 의 `candidate_tags.v1` 행(발견 뒤 러너 표시 회차에 한 번 기록, 결정은 읽지
+ * 않는다). `status` = TAGGED(발견 세션의 화면) · SESSION_PASSED · NO_SCREEN(둘은 `why` 가 까닭). 행이 없거나 못 읽으면 칸은 null 이고
+ * `cause` = 레지스트리 원인(`DESK_TAGS_NOT_RECORDED` · `DESK_TAGS_UNREADABLE{error}`).
+ */
+export const TAG_STATUSES = ['TAGGED', 'SESSION_PASSED', 'NO_SCREEN'] as const;
+export type TagStatus = (typeof TAG_STATUSES)[number];
+
+export interface TagEntry {
+  tag: string;
+  /** 측정 가족(`stock_strategy::candidate_tags::family_of` — 사전 `tagFamily`). */
+  family: string;
+}
+
+export interface CandidateTags {
+  status: TagStatus | null;
+  /** 태그 규칙 판(`candidate-tags.<날짜>.<n>`). */
+  rule: string | null;
+  /** 화면을 계산한 시각(그때 알 수 있던 입력만 읽음). */
+  screened_at: string | null;
+  /** 화면의 기준 완료 일봉(세션 이름표). */
+  as_of_bar: string | null;
+  present: TagEntry[] | null;
+  /** 입력이 없어 판정 못 한 태그(없음이 아니다). */
+  undecided: TagEntry[] | null;
+  why: string | null;
+  cause: ReasonCause | null;
+}
+
+function parseTagEntries(value: unknown, path: string): TagEntry[] | null {
+  if (value === null) return null;
+  return list(value, path, (v, p) => {
+    const e = obj(v, p);
+    return { tag: str(has(e, 'tag', p), `${p}.tag`), family: str(has(e, 'family', p), `${p}.family`) };
+  });
+}
+
+export function parseCandidateTags(value: unknown, path: string): CandidateTags | null {
+  if (value === null) return null;
+  const o = obj(value, path);
+  return {
+    status: oneOfOrNull(has(o, 'status', path), `${path}.status`, TAG_STATUSES),
+    rule: strOrNull(has(o, 'rule', path), `${path}.rule`),
+    screened_at: timeOrNull(has(o, 'screened_at', path), `${path}.screened_at`),
+    as_of_bar: timeOrNull(has(o, 'as_of_bar', path), `${path}.as_of_bar`),
+    present: parseTagEntries(has(o, 'present', path), `${path}.present`),
+    undecided: parseTagEntries(has(o, 'undecided', path), `${path}.undecided`),
+    why: strOrNull(has(o, 'why', path), `${path}.why`),
+    cause: parseCause(has(o, 'cause', path), `${path}.cause`),
+  };
+}
+
+/**
+ * ③ 셋업 후보 쌍의 자본 순위 — 배포가 고정한 우선순위 표에서 계획기와 같은 `plan::rank_of` 로 읽은 순위와 그 쌍을 거래하는 패키지.
+ * 순위가 없으면 `rank: null` + 서버 사유(셋업 후보 아님 · 배포를 못 읽음 · 쌍을 거래하는 패키지 없음 · 표에 행 없음).
+ */
+export interface CapitalRank {
+  rank: number | null;
+  /** `<전략 id>@<판>` — 쌍을 거래하는 배포 패키지를 못 찾으면 null. */
+  package: string | null;
+  rank_blank_reason: string | null;
+}
+
+export function parseCapitalRank(value: unknown, path: string): CapitalRank | null {
+  if (value === null) return null;
+  const o = obj(value, path);
+  return {
+    rank: intOrNull(has(o, 'rank', path), `${path}.rank`),
+    package: strOrNull(has(o, 'package', path), `${path}.package`),
+    rank_blank_reason: strOrNull(has(o, 'rank_blank_reason', path), `${path}.rank_blank_reason`),
+  };
+}
+
+/** 러너의 그 시장 열린 역 건수(§16 `lanes.open` 과 같은 것 — §17 discover · §15 candidate_row 의 runner 블록). */
+export interface RunnerLane {
+  state: string;
+  entry_state: string | null;
+  count: number;
+}
+
+export function parseRunnerLanes(value: unknown, path: string): RunnerLane[] | null {
+  if (value === null) return null;
+  return list(value, path, (l, lp) => {
+    const lo = obj(l, lp);
+    return {
+      state: str(has(lo, 'state', lp), `${lp}.state`),
+      entry_state: strOrNull(has(lo, 'entry_state', lp), `${lp}.entry_state`),
+      count: intOrNull(has(lo, 'count', lp), `${lp}.count`) ?? 0,
+    };
+  });
+}
+
+/** 목록의 러너 후보 행(§17 `ui.discover.v1` runner · §15 `ui.candidate_row.v1` runner) — Z4 행 + 러너가 다시 적은 등급·화면 문서. */
+export type RunnerCandidateRow = CandidateRow & {
+  /** 키가 없는 옛 생산자 응답은 null(화면은 계약 공백). */
+  candidate_grade: CandidateGrade | null;
+};
+
+export function parseRunnerCandidateRow(value: unknown, path: string): RunnerCandidateRow {
+  return { ...parseCandidateRow(value, path), candidate_grade: parseCandidateGradeOpt(obj(value, path), path) };
+}
+
 export interface RuntimeCandidateData {
   market: string | null;
   candidate: CandidateRow;
@@ -1742,6 +1858,12 @@ export interface RuntimeCandidateData {
   /** §15 후보의 가장 최근 자본 결정에 러너가 각인한 플레이북 점수카드 — 없으면 null + 서버 사유. 옛 서버 = null(사유 없음). */
   score_card: ScoreCard | null;
   score_card_blank_reason: string | null;
+  /** ③ 러너가 시나리오 평가 문서에 다시 적은 등급·화면(`candidateGrade.ts`) — 키가 없는 옛 서버 = null(계약 공백). */
+  candidate_grade: CandidateGrade | null;
+  /** ③ 발견 태그 행 — 키가 없는 옛 서버 = null. */
+  tags: CandidateTags | null;
+  /** ③ 셋업 쌍의 자본 순위 — 키가 없는 옛 서버 = null. */
+  capital_rank: CapitalRank | null;
 }
 export type RuntimeCandidateEnvelope = Envelope<typeof RUNTIME_SCHEMA.candidate, RuntimeCandidateData>;
 
@@ -1752,6 +1874,9 @@ export function parseRuntimeCandidate(raw: unknown): RuntimeCandidateEnvelope {
     return {
       market: strOrNull(has(o, 'market', path), `${path}.market`),
       candidate: parseCandidateRow(has(o, 'candidate', path), `${path}.candidate`),
+      candidate_grade: parseCandidateGradeOpt(o, path),
+      tags: parseCandidateTags(opt(o, 'tags'), `${path}.tags`),
+      capital_rank: parseCapitalRank(opt(o, 'capital_rank'), `${path}.capital_rank`),
       no_trades: lenientList(has(o, 'no_trades', path), `${path}.no_trades`, parseNoTradeRow, defects, looseId('candidate_id')),
       tape_links: list(has(o, 'tape_links', path), `${path}.tape_links`, (v, p) => {
         const l = obj(v, p);

@@ -7,7 +7,8 @@
 //! replaces its row. Keys are grouped by kind (the stem's leading word — `financial`,
 //! `governance`, …) and hashed into [`buckets_of`] partitions per kind — sized from the old cache
 //! (2026-09-28: financial 7,706 files / 863 MB, governance 22,585 / 94 MB, disclosures 9,628 /
-//! 87 MB, structured 13,217 / 7 MB) so a partition holds well under 1 MB of JSON: a read of one key
+//! 87 MB, structured 13,217 / 7 MB; treasury — RPT-N1's 자기주식 현황, ~2.6k filers × 8 reports of a
+//! few KB, sized as governance) so a partition holds well under 1 MB of JSON: a read of one key
 //! decodes that much (≈1–2 ms), a write rewrites only that. Bulk readers group their keys by
 //! partition ([`cache_partition`]) and read each partition once.
 
@@ -27,7 +28,7 @@ use crate::table::{Cell, Table, column, opt_i64};
 pub fn buckets_of(kind: &str) -> u32 {
     match kind {
         "financial" => 1024,
-        "governance" | "disclosures" => 256,
+        "governance" | "disclosures" | "treasury" => 256,
         "structured" => 64,
         "corp_codes" => 1,
         _ => 16,

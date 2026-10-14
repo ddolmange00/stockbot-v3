@@ -12320,7 +12320,7 @@
       "owner": "desk",
       "code": "DESK_CANDIDATE_SCREEN_ABSENT",
       "ko": "러너 평가 문서에 이 후보의 화면 · 스크리너 기록 없음",
-      "detail": "de R1(74515b40d) 이전 빌드가 쓴 문서이거나, 완료 일봉이 없어 화면을 만들지 못한 후보",
+      "detail": "러너가 이 칸을 쓰기 전 판이 게시한 문서이거나, 완료 일봉이 없어 화면을 만들지 못한 후보",
       "kind": "data_gap",
       "severity": "info",
       "family": null,

@@ -8,6 +8,8 @@
 //! what the tick contract promises about it: every plan is admitted, and the
 //! writer is not fenced (`WAVE2_CONTRACT` §3).
 
+#[path = "support/entry_gate.rs"]
+mod entry_gate;
 #[path = "support/world.rs"]
 mod world;
 
@@ -38,10 +40,11 @@ use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::manage::LadderOrigin;
 use stock_host::composition::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CAPITAL_BASE_AT_COST, CandidateDirective,
-    DesignationGate, InstrumentFacts, MAX_STOP_WIDTH_BP, MacroDial, MarkedHolding, PlanAccount,
-    PlanBatch, PlanError, PlanInput, PlanMarket, PlanPolicy, ScoreReading, SetupCapital,
-    SizingContext, SkippedDraft, Statistic, UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id,
-    plan, rank_of, takes_starter,
+    DesignationGate, GateInput, InstrumentFacts, LiveCaps, MAX_STOP_WIDTH_BP, MacroDial,
+    MarkedHolding, PlanAccount, PlanBatch, PlanError, PlanInput, PlanMarket, PlanPolicy,
+    ScoreReading, SetupCapital, SizingContext, SkippedDraft, StarterBatch, StarterDraft,
+    StarterInput, Statistic, UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id, plan,
+    plan_together, rank_of, starter_draft, starter_intent_id, takes_starter,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::setup_priority::{PriorityRow, PriorityStatus, SetupPriorityTable};
@@ -60,6 +63,7 @@ use stock_strategy::accumulate::Grade;
 use stock_strategy::ir::{CompileContext, RuntimeState};
 use stock_strategy::lifecycle::{CandidateRecordWire, CandidateRegistry, DecisionMark, OrderMark};
 use stock_strategy::registry::store::{ActiveMember, ActiveSet};
+use stock_strategy::swing_ladder::StarterGrade;
 use stock_strategy::{VerifiedPackage, compile_and_lower, load_spkg};
 
 // ── the packages ────────────────────────────────────────────────────────────
@@ -505,6 +509,9 @@ struct Case {
     /// by pair scope (none by default).
     setup_table: Option<SetupPriorityTable>,
     setup_open: BTreeMap<String, u32>,
+    /// The VI, A16 and A11 answers a case states beside its facts' verdicts
+    /// (`support/entry_gate.rs`).
+    raw: entry_gate::Raw,
 }
 
 impl Case {
@@ -527,7 +534,36 @@ impl Case {
             records: Vec::new(),
             setup_table: None,
             setup_open: BTreeMap::new(),
+            raw: entry_gate::Raw::default(),
         }
+    }
+
+    /// `instrument`'s VI verdict, and the answers it is read from.
+    fn set_vi(&mut self, instrument: &str, vi: ViState) {
+        self.facts(instrument).vi = vi;
+        match entry_gate::vi_source(vi, self.at) {
+            Some(source) => self.raw.vi.insert(instrument.to_owned(), source),
+            None => self.raw.vi.remove(instrument),
+        };
+    }
+
+    /// `instrument`'s A16 verdict, and the fields it is read from.
+    fn set_designation(&mut self, instrument: &str, gate: DesignationGate) {
+        match entry_gate::designation_source(&gate) {
+            Some(source) => self.raw.designation.insert(instrument.to_owned(), source),
+            None => self.raw.designation.remove(instrument),
+        };
+        self.facts(instrument).designation = gate;
+    }
+
+    /// `instrument`'s A11 verdict, and the input it is read from.
+    fn set_disclosure(&mut self, instrument: &str, gate: DisclosureGate) {
+        let market = self.facts(instrument).market;
+        self.raw.disclosures.insert(
+            instrument.to_owned(),
+            entry_gate::disclosure_source(&gate, market, self.at),
+        );
+        self.facts(instrument).disclosure = gate;
     }
 
     /// Adds an S04 trigger of `instrument`/`scope` ([`Case::add_id`]).
@@ -633,12 +669,119 @@ impl Case {
         candidates: &CandidateRegistry,
     ) -> Result<(PlanBatch, u64), PlanError> {
         let mut seq = self.seq;
-        let batch = plan(&self.input(drafts, candidates), &mut seq)?;
+        let batch = self.plan(drafts, candidates, &mut seq)?;
         Ok((batch, seq))
+    }
+
+    /// The planner over `drafts` and `candidates` from `seq`, through the
+    /// gate table on the case's facts (`support/entry_gate.rs`); no hold — a
+    /// held trigger is the runner's.
+    fn plan(
+        &self,
+        drafts: &[EntryIntentDraft],
+        candidates: &CandidateRegistry,
+        seq: &mut u64,
+    ) -> Result<PlanBatch, PlanError> {
+        let sources = entry_gate::sources(
+            &self.account,
+            &self.market,
+            self.policy.quote_max_age_ns,
+            self.at,
+            &self.raw,
+        );
+        let gates = GateInput {
+            judgment: entry_gate::judgment(),
+            sources: &sources,
+            holds: None,
+        };
+        plan(&self.input(drafts, candidates), &gates, seq)
     }
 
     fn ok(&self) -> PlanBatch {
         self.run().expect("the batch plans").0
+    }
+
+    /// Adds a starter of `id` waiting under [`STARTER_GEOMETRY`] (`WATCH`),
+    /// its facts and its reconciled truth, read at the book's ask on one
+    /// print fact; its links take the next three sequence values. S04
+    /// plans a starter only under [`starter_case`]'s policy.
+    fn add_starter(&mut self, id: CandidateId) -> StarterDraft {
+        let (_, mut record) = trigger(&id, STARTER_GEOMETRY, self.at, self.seq);
+        record.entry = Some(EntryState::Watch);
+        record.decision = None;
+        record.last_step_at_ns = Some(self.at - MINUTE);
+        let scenario = record.scenario.clone().expect("the record's scenario");
+        let instrument = id.instrument_id().to_string();
+        let fact =
+            EventId::new(format!("fact:kr-s1:{instrument}:{}:0:ab", self.at)).expect("fact id");
+        let draft = starter_draft(
+            &id,
+            &scenario,
+            &self.active,
+            vec![fact],
+            7,
+            pit(self.at),
+            &mut self.seq,
+        )
+        .expect("the starter's prefix");
+        self.records.push(record);
+        self.market
+            .instruments
+            .entry(instrument.clone())
+            .or_insert_with(|| facts(self.at));
+        self.account.fresh_instruments.insert(instrument);
+        StarterDraft {
+            draft,
+            price: price(10_010),
+            price_quality: Quality::Healthy,
+            price_at_ns: self.at - NS,
+            supports_below: vec![9_850, 9_750],
+            supports_absent: None,
+            atr: Some(400),
+            grade: Some(StarterGrade::A),
+            source_eligible: Some(true),
+        }
+    }
+
+    /// [`plan_together`] over the case's triggers and `starters`, none
+    /// started, through the gate table on the case's facts: the two batches
+    /// of the account's tick.
+    fn together(&self, starters: &[StarterDraft]) -> (PlanBatch, StarterBatch) {
+        let registry = self.registry();
+        let sources = entry_gate::sources(
+            &self.account,
+            &self.market,
+            self.policy.quote_max_age_ns,
+            self.at,
+            &self.raw,
+        );
+        let gates = GateInput {
+            judgment: entry_gate::judgment(),
+            sources: &sources,
+            holds: None,
+        };
+        let triggers = self.input(&self.drafts, &registry);
+        let started = BTreeSet::new();
+        let mut seq = self.seq;
+        plan_together(
+            &triggers,
+            &StarterInput {
+                starters,
+                candidates: &registry,
+                active: &self.active,
+                account: &self.account,
+                market: &self.market,
+                policy: &self.policy,
+                mode: self.mode,
+                at: pit(self.at),
+                frame_budget: self.frame_budget,
+                started: &started,
+                setup: triggers.setup,
+            },
+            &gates,
+            &mut seq,
+        )
+        .expect("the tick plans")
     }
 }
 
@@ -686,6 +829,7 @@ fn release(id: &CandidateId, reason: NoTradeReason) -> CandidateDirective {
     CandidateDirective::ReleaseTrigger {
         candidate: id.clone(),
         reason,
+        marker: None,
     }
 }
 
@@ -707,12 +851,40 @@ fn intents(batch: &PlanBatch) -> Vec<String> {
 /// A refusal before arbitration: one policy row with `reason`, a release,
 /// no plan, no link, the cursor untouched.
 fn assert_refused(case: &Case, id: &CandidateId, reason: NoTradeReason) -> NoTradeRecord {
+    assert_refused_by(case, id, release(id, reason))
+}
+
+/// A score refusal (the gate table's `g19c*`): [`assert_refused`]'s
+/// `CAPITAL_DENY` row, its trigger released `WATCH_BELOW_THRESHOLD` — the
+/// card stays on the watch list (정민님 §19 ④).
+fn assert_refused_watching(case: &Case, id: &CandidateId) -> NoTradeRecord {
+    assert_refused_by(
+        case,
+        id,
+        CandidateDirective::ReleaseTrigger {
+            candidate: id.clone(),
+            reason: NoTradeReason::CapitalDeny,
+            marker: Some("WATCH_BELOW_THRESHOLD".to_owned()),
+        },
+    )
+}
+
+/// [`assert_refused`] released by `directive`.
+fn assert_refused_by(
+    case: &Case,
+    id: &CandidateId,
+    directive: CandidateDirective,
+) -> NoTradeRecord {
+    let CandidateDirective::ReleaseTrigger { reason, .. } = &directive else {
+        panic!("a refusal releases its trigger");
+    };
+    let reason = *reason;
     let (batch, seq) = case.run().expect("the batch plans");
     assert!(batch.plans.is_empty(), "no plan");
     assert!(batch.links.is_empty(), "no capital link before arbitration");
     assert!(batch.allocation.is_none(), "nothing reached arbitration");
     assert_eq!(seq, case.seq, "no sequence value issued");
-    assert_eq!(batch.directives, vec![release(id, reason)]);
+    assert_eq!(batch.directives, vec![directive]);
     let row = row_of(&batch, id).clone();
     assert_eq!(row.reasons(), [reason]);
     assert_eq!(row.counterfactual(), Counterfactual::Policy);
@@ -1706,7 +1878,7 @@ fn the_disclosure_hard_gate_refuses_new_risk() {
     let run = |gate: DisclosureGate| {
         let mut case = Case::new(at);
         let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
-        case.facts("KRX:005930").disclosure = gate;
+        case.set_disclosure("KRX:005930", gate);
         (case, id)
     };
     let hit = |title: &str| stock_strategy::disclosure::Hit {
@@ -1746,10 +1918,13 @@ fn the_disclosure_hard_gate_refuses_new_risk() {
     case.activate_acc(None);
     let id = case.add_id(acc_candidate("KRX:000660"), STOPLESS);
     case.facts("KRX:000660").hidden_gem_grade = Some(Grade::A);
-    case.facts("KRX:000660").disclosure = DisclosureGate::Blocked {
-        source: "KR/2026-09-17/1/abcd".into(),
-        hit: hit("주권매매거래정지"),
-    };
+    case.set_disclosure(
+        "KRX:000660",
+        DisclosureGate::Blocked {
+            source: "KR/2026-09-17/1/abcd".into(),
+            hit: hit("주권매매거래정지"),
+        },
+    );
     let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
     assert!(
         row.missing_condition()
@@ -1771,7 +1946,7 @@ fn the_designation_hard_gate_refuses_new_risk() {
     let run = |gate: DesignationGate, mode: ExecutionMode| {
         let mut case = Case::new(at);
         let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
-        case.facts("KRX:005930").designation = gate;
+        case.set_designation("KRX:005930", gate);
         case.mode = mode;
         (case, id)
     };
@@ -1849,10 +2024,13 @@ fn the_designation_hard_gate_refuses_new_risk() {
     case.activate_acc(None);
     let id = case.add_id(acc_candidate("KRX:000660"), STOPLESS);
     case.facts("KRX:000660").hidden_gem_grade = Some(Grade::A);
-    case.facts("KRX:000660").designation = DesignationGate::Blocked {
-        blocks: vec!["TRADING_HALT"],
-        observed_ns,
-    };
+    case.set_designation(
+        "KRX:000660",
+        DesignationGate::Blocked {
+            blocks: vec!["TRADING_HALT"],
+            observed_ns,
+        },
+    );
     let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
     assert!(
         row.missing_condition()
@@ -1948,7 +2126,7 @@ fn a_vi_holds_the_trigger_until_sixty_seconds_after_it_ends() {
     let run = |vi: ViState, mode: ExecutionMode| {
         let mut case = Case::new(at);
         let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
-        case.facts("KRX:005930").vi = vi;
+        case.set_vi("KRX:005930", vi);
         case.mode = mode;
         (case, id)
     };
@@ -2510,6 +2688,334 @@ fn every_plan_is_paired_with_its_order_intent_link() {
     }
 }
 
+/// A starter's scenario: `E` 10 100, stop 9 700, no target — the book's ask
+/// 10 010 is 89 bp under `E`, inside the breakout band.
+const STARTER_GEOMETRY: Geometry = Geometry {
+    entry: 10_100,
+    stop: Some(9_700),
+    target: None,
+};
+
+/// [`Case::new`] with S04 planning starters (`SWING_STARTER_LADDER_V1`, as
+/// `S04_SWING_BREAKOUT@1.1.0` ships it); its triggers are sized as
+/// [`Case::new`]'s.
+fn starter_case(at: i64) -> Case {
+    let mut case = Case::new(at);
+    let ladder = CapitalPolicy::risk_based(
+        "NAV_RISK_0P5PCT_V1",
+        "SWING_STARTER_LADDER_V1",
+        "STRUCTURAL_INVALIDATION_V1",
+    )
+    .expect("the starter ladder's capital policy");
+    case.active
+        .members
+        .insert(S04.to_string(), member(S04, Some(ladder)));
+    case
+}
+
+/// The allocation a trigger batch carries: each request's id and whether it
+/// was granted, in the allocation's order.
+fn allocation_order(batch: &PlanBatch) -> Vec<(String, bool)> {
+    batch
+        .allocation
+        .as_ref()
+        .expect("the tick's allocation")
+        .record
+        .grants
+        .iter()
+        .map(|grant| (grant.request_id().as_str().to_string(), grant.is_granted()))
+        .collect()
+}
+
+/// An S04 trigger of KRX:005930 and a starter of KRX:000660 on 1 000 000 of
+/// cash, each instrument's score read on its one RS row (`rs`: the trigger's,
+/// the starter's), the starter added before or after the trigger (its entry
+/// key earlier or later): the trigger, the starter and the tick's batches.
+fn contest(
+    at: i64,
+    rs: (f64, f64),
+    starter_first: bool,
+) -> (CandidateId, CandidateId, PlanBatch, StarterBatch) {
+    let mut case = starter_case(at);
+    case.account = account(1_000_000, 0, &[("KRX:999999", 9_000_000)]);
+    let starter = candidate("KRX:000660", "BASE");
+    let mut starters = Vec::new();
+    if starter_first {
+        starters.push(case.add_starter(starter.clone()));
+    }
+    let trigger = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    if !starter_first {
+        starters.push(case.add_starter(starter.clone()));
+    }
+    for (instrument, reading) in [("KRX:005930", rs.0), ("KRX:000660", rs.1)] {
+        case.facts(instrument).score_inputs = vec![(
+            stock_strategy::playbook::score::RS_3M_VS_MARKET_PP,
+            Ok(Statistic(reading)),
+        )];
+    }
+    let (plans, starts) = case.together(&starters);
+    (trigger, starter, plans, starts)
+}
+
+/// A7 (lead 6e 10-14, `plan::arbitration`): an account's triggers and
+/// starters are planned in one capital order and one arbitration on one
+/// snapshot (`plan_together`). On one instrument a trigger's request
+/// supersedes the tick's starter (`a0`, `STARTER_SUPERSEDED_BY_TRIGGER`, by
+/// the request's presence); a trigger the gates refused requests nothing and
+/// the starter goes on; on two instruments the cash goes by grade, then score,
+/// whichever side and entry key. A replayed day need not hold these
+/// combinations, so the contract is fixed here.
+///
+/// The book is 10 000 / 10 010, the base 10 000 000 (1R 50 000). The trigger
+/// (`E` 10 000, stop 9 500) requests 62 × 10 300 + 157 = 638 757; the starter
+/// ([`STARTER_GEOMETRY`], at the ask 10 010) ceil(floor(50 000 / 310) / 3) =
+/// 54 × 10 010 + 135 = 540 675. 1 000 000 of cash takes either alone, not
+/// both. The RS row alone is the score (11 → 0.55, 13 → 0.65: grade B both,
+/// the base risk).
+#[test]
+fn one_ticks_triggers_and_starters_share_one_capital_order() {
+    let at = at_default();
+    let starter = candidate("KRX:005930", "RETEST");
+
+    // a0: the trigger requested for KRX:005930 supersedes the instrument's starter.
+    let mut case = starter_case(at);
+    let trigger = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    let draft = case.add_starter(starter.clone());
+    let (plans, starts) = case.together(&[draft]);
+    assert_eq!(intents(&plans), [entry_intent_id(&trigger, at)]);
+    assert_eq!(plans.directives, vec![ordered(&trigger, at)]);
+    assert_eq!(
+        starts.skipped,
+        vec![SkippedDraft {
+            candidate: starter.clone(),
+            code: "STARTER_SUPERSEDED_BY_TRIGGER",
+            detail:
+                "a trigger of KRX:005930 is planned this tick: one request an instrument a tick"
+                    .to_string(),
+        }]
+    );
+    assert!(starts.grants.is_empty() && starts.links.is_empty());
+    // The superseded starter never reaches the allocation; the triggers' batch carries it.
+    assert_eq!(
+        allocation_order(&plans),
+        [(entry_intent_id(&trigger, at), true)]
+    );
+    assert!(starts.allocation.is_none());
+    assert!(plans.defects.is_empty() && starts.defects.is_empty());
+
+    // A trigger the gates refused (no price stop) requests nothing: the starter goes on.
+    let mut case = starter_case(at);
+    let trigger = case.add(
+        "KRX:005930",
+        "BASE",
+        Geometry {
+            stop: None,
+            ..BASE_GEOMETRY
+        },
+    );
+    let draft = case.add_starter(starter.clone());
+    let (plans, starts) = case.together(&[draft]);
+    assert!(plans.plans.is_empty());
+    assert_eq!(
+        plans.directives,
+        vec![release(&trigger, NoTradeReason::SafetyDeny)]
+    );
+    assert!(
+        row_of(&plans, &trigger)
+            .missing_condition()
+            .unwrap()
+            .contains("no price stop")
+    );
+    assert_eq!(starts.skipped, Vec::new());
+    let [grant] = starts.grants.as_slice() else {
+        panic!("one starter granted, got {}", starts.grants.len());
+    };
+    assert_eq!(
+        grant.plan.intents[0].intent_id().as_str(),
+        starter_intent_id(&starter, at)
+    );
+    assert!(plans.allocation.is_none());
+    let allocation = starts
+        .allocation
+        .as_ref()
+        .expect("the starters' allocation");
+    assert_eq!(allocation.record.grants.len(), 1);
+    assert!(plans.defects.is_empty() && starts.defects.is_empty());
+
+    // Two instruments, cash for one. The starter's score over the trigger's, the
+    // starter's entry key the later: the starter takes the cash, the trigger lost to it.
+    let (trigger, starter, plans, starts) = contest(at, (11.0, 13.0), false);
+    let [grant] = starts.grants.as_slice() else {
+        panic!("one starter granted, got {:?}", starts.skipped);
+    };
+    assert_eq!(
+        grant.plan.intents[0].intent_id().as_str(),
+        starter_intent_id(&starter, at)
+    );
+    assert!(plans.plans.is_empty());
+    assert_eq!(
+        plans.directives,
+        vec![release(&trigger, NoTradeReason::CompetingOpportunity)]
+    );
+    let row = row_of(&plans, &trigger);
+    assert_eq!(
+        row.reasons(),
+        [
+            NoTradeReason::CapitalDeny,
+            NoTradeReason::CompetingOpportunity
+        ]
+    );
+    assert_eq!(row.competing_opportunity(), Some(&starter));
+    assert_eq!(
+        row.capital_denial().unwrap().reason_code(),
+        "INSUFFICIENT_CASH"
+    );
+    // One allocation of both sides, in the capital order, on the triggers' batch.
+    assert_eq!(
+        allocation_order(&plans),
+        [
+            (starter_intent_id(&starter, at), true),
+            (entry_intent_id(&trigger, at), false)
+        ]
+    );
+    assert!(starts.allocation.is_none());
+    assert!(plans.defects.is_empty() && starts.defects.is_empty());
+
+    // The trigger's score over the starter's, the starter's entry key the earlier:
+    // the trigger takes the cash, the starter is refused for it.
+    let (trigger, starter, plans, starts) = contest(at, (13.0, 11.0), true);
+    assert_eq!(intents(&plans), [entry_intent_id(&trigger, at)]);
+    assert_eq!(plans.directives, vec![ordered(&trigger, at)]);
+    assert!(starts.grants.is_empty() && starts.links.is_empty());
+    assert_eq!(
+        starts.skipped,
+        vec![SkippedDraft {
+            candidate: starter.clone(),
+            code: "STARTER_REFUSED",
+            detail: "CAPITAL_DENY: INSUFFICIENT_CASH".to_string(),
+        }]
+    );
+    assert_eq!(
+        allocation_order(&plans),
+        [
+            (entry_intent_id(&trigger, at), true),
+            (starter_intent_id(&starter, at), false)
+        ]
+    );
+    assert!(starts.allocation.is_none());
+    assert!(plans.defects.is_empty() && starts.defects.is_empty());
+}
+
+/// Lead 6e 10-14 (§9-1): a live account's request is held to the account's declared caps — the
+/// owner's own limits, so a clip is recorded, never a multiplier. The trigger (E 10 000, stop
+/// 9 500) at its chase limit 10 300 is 62 shares unclipped. The per-order cap floors the shares
+/// at the limit (`live_cap_clipped_from_qty`, `live_cap_order`); what the daily cap leaves holds
+/// a batch's later request to what the earlier ones left (`live_cap_daily`); less than one share
+/// refuses it `CAPITAL_DENY` with the cap's code, no intent the venue's admit would refuse.
+#[test]
+fn a_live_request_is_held_to_the_accounts_declared_caps() {
+    let at = at_default();
+    let live = |per_order: i64, daily_left: i64| {
+        let mut case = Case::new(at);
+        case.mode = ExecutionMode::LimitedLive;
+        case.policy.live_caps = Some(LiveCaps {
+            per_order: money(per_order),
+            daily_left: money(daily_left),
+        });
+        case
+    };
+    let qty_of = |batch: &PlanBatch, id: &CandidateId| {
+        let intent = format!("{}#{ACCOUNT}", entry_intent_id(id, at));
+        batch
+            .plans
+            .iter()
+            .find(|plan| plan.intents[0].intent_id().as_str() == intent)
+            .map(|plan| plan.intents[0].qty().raw())
+    };
+
+    // The per-order cap: 300 000 / 10 300 = 29 shares.
+    let mut case = live(300_000, 10_000_000);
+    let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    let batch = case.ok();
+    assert_eq!(qty_of(&batch, &id), Some(29));
+    let capital = numbers(capital_of(&batch, &id, at));
+    assert_eq!(capital["qty"], (29, 0));
+    assert_eq!(capital["live_cap_clipped_from_qty"], (62, 0));
+    assert_eq!(capital["live_cap_order"], (1, 0));
+
+    // The day's room, 700 000: the first request whole (62 x 10 300 = 638 600), the second what
+    // the first left, 61 400 / 10 300 = 5 shares.
+    let mut case = live(1_000_000, 700_000);
+    let first = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    let second = case.add("KRX:000660", "BASE", BASE_GEOMETRY);
+    let batch = case.ok();
+    assert_eq!(qty_of(&batch, &first), Some(62));
+    assert_eq!(qty_of(&batch, &second), Some(5));
+    let capital = numbers(capital_of(&batch, &second, at));
+    assert_eq!(capital["live_cap_clipped_from_qty"], (62, 0));
+    assert_eq!(capital["live_cap_daily"], (1, 0));
+    assert!(!numbers(capital_of(&batch, &first, at)).contains_key("live_cap_clipped_from_qty"));
+
+    // Less than one share: refused, no plan.
+    let mut case = live(1_000_000, 5_000);
+    let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    let batch = case.ok();
+    assert!(batch.plans.is_empty());
+    let row = row_of(&batch, &id);
+    assert_eq!(row.reasons(), [NoTradeReason::CapitalDeny]);
+    let condition = row.missing_condition().unwrap_or_default();
+    assert!(
+        condition.starts_with("LIVE_DAILY_NEW_RISK_CAP"),
+        "{condition}"
+    );
+}
+
+/// Lead 6e 10-14: a live starter the per-order cap clips (300 000 / 10 010 = 29 shares) takes
+/// its plan's ladder legs down to its shares — a `NON_INCREASING` plan's leg is never larger than
+/// its entry, which the lot's opening checks — recorded (`live_cap_legs_clipped`); its main
+/// entry, no ladder leg, is left as planned.
+#[test]
+fn a_clipped_live_starter_clips_its_legs_to_its_shares() {
+    let at = at_default();
+    let run = |caps: Option<LiveCaps>| {
+        let mut case = starter_case(at);
+        case.mode = ExecutionMode::LimitedLive;
+        case.policy.live_caps = caps;
+        let draft = case.add_starter(candidate("KRX:005930", "RETEST"));
+        let (_, starts) = case.together(&[draft]);
+        starts
+    };
+    let whole = run(None);
+    let clipped = run(Some(LiveCaps {
+        per_order: money(300_000),
+        daily_left: money(10_000_000),
+    }));
+    let [whole] = whole.grants.as_slice() else {
+        panic!("the unclipped starter granted: {:?}", whole.skipped);
+    };
+    let [grant] = clipped.grants.as_slice() else {
+        panic!("the clipped starter granted: {:?}", clipped.skipped);
+    };
+    assert_eq!(grant.plan.intents[0].qty().raw(), 29);
+    let mut legs = 0;
+    for (cut, planned) in grant.starter.rungs.iter().zip(&whole.starter.rungs) {
+        if cut.kind == RungKind::Ladder {
+            assert!(planned.qty.raw() > 29, "{planned:?}");
+            assert_eq!(cut.qty.raw(), 29, "{cut:?}");
+            legs += 1;
+        } else {
+            assert_eq!(cut.qty, planned.qty, "the main entry as planned");
+        }
+    }
+    assert!(legs > 0, "the plan has ladder legs");
+    let capital = clipped
+        .links
+        .iter()
+        .find(|link| link.item.kind() == StepKind::CapitalDecision)
+        .expect("the starter's capital link");
+    assert_eq!(numbers(capital)["live_cap_legs_clipped"], (legs, 0));
+}
+
 // ── the outbox budget ───────────────────────────────────────────────────────
 
 /// The execution outbox takes `frame_budget` more intents this tick: at most
@@ -3058,7 +3564,9 @@ fn contract_breaks_refuse_the_whole_batch() {
     let fails = |case: &Case, code: &str| {
         let registry = case.registry();
         let mut seq = case.seq;
-        let error = plan(&case.input(&case.drafts, &registry), &mut seq).expect_err("refused");
+        let error = case
+            .plan(&case.drafts, &registry, &mut seq)
+            .expect_err("refused");
         assert_eq!(error.code(), code, "{error}");
         assert_eq!(seq, case.seq, "the cursor is untouched");
     };
@@ -3085,11 +3593,39 @@ fn contract_breaks_refuse_the_whole_batch() {
     absent.active.members.clear();
     fails(&absent, "PACKAGE_MISMATCH");
 
-    for mode in [ExecutionMode::LimitedLive, ExecutionMode::ProductionLive] {
-        let mut live = base();
-        live.mode = mode;
-        fails(&live, "UNSUPPORTED_MODE");
-    }
+    let mut production = base();
+    production.mode = ExecutionMode::ProductionLive;
+    fails(&production, "UNSUPPORTED_MODE");
+    // A live account's plans (STAGE-BOUNDARIES §9-1): planned as a paper account's, its
+    // intent carrying the account's suffix; whether it is sent stays execd's.
+    let mut live = base();
+    live.mode = ExecutionMode::LimitedLive;
+    let id = candidate("KRX:005930", "BASE");
+    let batch = live.ok();
+    assert_eq!(
+        intents(&batch),
+        [format!("{}#{ACCOUNT}", entry_intent_id(&id, at))]
+    );
+    // Its lot is kept in the AUTO_LIVE book (lead 6e decision 2); a Shadow account's in SHADOW.
+    let book = |batch: &PlanBatch| {
+        batch.plans[0].intents[0]
+            .provenance()
+            .map(|provenance| (provenance.book, provenance.actor))
+    };
+    assert_eq!(
+        book(&batch),
+        Some((
+            stock_domain::human::EconomicBook::AutoLive,
+            stock_domain::human::ActionActor::Auto
+        ))
+    );
+    assert_eq!(
+        book(&base().ok()),
+        Some((
+            stock_domain::human::EconomicBook::Shadow,
+            stock_domain::human::ActionActor::Auto
+        ))
+    );
 
     // A draft decided after the tick it is planned on. One decided before it
     // is no break since lead 46 2026-10-13: a trigger held for its broker
@@ -4202,7 +4738,7 @@ fn a_playbook_grade_steps_the_risk_once() {
             BASE_GEOMETRY,
         );
         case.facts("KRX:005930").score_inputs = inputs.to_vec();
-        let row = assert_refused(&case, &id, NoTradeReason::CapitalDeny);
+        let row = assert_refused_watching(&case, &id);
         row.missing_condition().unwrap_or_default().to_owned()
     };
     let condition = refused_with(&[]);
@@ -4249,7 +4785,7 @@ fn a_playbook_grade_steps_the_risk_once() {
         BASE_GEOMETRY,
     );
     case.facts("KRX:005930").score_inputs = worst.clone();
-    let row = assert_refused(&case, &id, NoTradeReason::CapitalDeny);
+    let row = assert_refused_watching(&case, &id);
     let condition = row.missing_condition().unwrap_or_default().to_owned();
     assert!(
         condition.starts_with(
@@ -4392,7 +4928,7 @@ fn a_watched_card_that_clears_its_rescore_says_so() {
 
     // Refused again (no score known): its policy row, no capital link to say it on.
     let (case, id) = watched(&[]);
-    let row = assert_refused(&case, &id, NoTradeReason::CapitalDeny);
+    let row = assert_refused_watching(&case, &id);
     assert!(
         row.missing_condition()
             .unwrap_or_default()
@@ -4524,7 +5060,7 @@ fn the_entry_threshold_is_a_score_of_point_three_five() {
         BASE_GEOMETRY,
     );
     case.facts("KRX:005930").score_inputs = thirty;
-    let row = assert_refused(&case, &id, NoTradeReason::CapitalDeny);
+    let row = assert_refused_watching(&case, &id);
     let condition = row.missing_condition().unwrap_or_default().to_owned();
     assert!(
         condition.contains("score_ppm 312500 under 350000"),

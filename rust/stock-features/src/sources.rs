@@ -231,7 +231,7 @@ pub struct Sources {
     facts: HashMap<(MarketId, String, String), FactSnapshot>,
     sessions: HashMap<MarketId, Vec<(i64, i64)>>,
     disclosures: HashMap<(MarketId, String), DisclosureSource>,
-    m1_received: HashMap<(MarketId, String), i64>,
+    m1_received: HashMap<(MarketId, String, NaiveDate), i64>,
 }
 
 impl Sources {
@@ -335,16 +335,27 @@ impl Sources {
         self.sessions.insert(market, sessions);
     }
 
-    /// What the instrument's M1 lane was received through, UTC ns (lead 6e V7 2026-10-14): every
-    /// minute ending at or before it was received, so a minute missing there traded nothing; a
-    /// later one may not be collected yet. The collector's tape writes no row for a minute that
-    /// traded nothing, so the lane alone cannot tell that from one not received: the receipt is
-    /// the collector's `bars_rest_coverage` (instrument, `through_end_ns`, committed with the
-    /// bars), read by the runner's tail as of the instant. None stated (a day before that
+    /// What the instrument's M1 lane of one session was received through, UTC ns (lead 6e V7
+    /// 2026-10-14, per session the same day): every minute of that session ending at or before it
+    /// was received, so a minute missing there traded nothing; a later one may not be collected
+    /// yet. The collector's tape writes no row for a minute that traded nothing, so the lane alone
+    /// cannot tell that from one not received: the receipt is the collector's
+    /// `bars_rest_coverage` (instrument, `through_end_ns`, committed with the bars), read by the
+    /// runner's tail as of the instant — per `session_date`, the session's local date in the
+    /// market's zone (`stock_data::calendar::session::local_datetime`), the later of that day's
+    /// newest M1 bar end and its newest coverage (de 5f61b39da). One receipt for the lane would
+    /// read a session the collector left part-way (stopped at 14:00 yesterday) as received, its
+    /// missing minutes as no trade — a false low. A session stated none (a day before that
     /// coverage, a replay of one) = the tag's roll-up rule (`rolled_m1`), never a gap.
-    pub fn set_m1_received_through(&mut self, market: MarketId, instrument: &str, through_ns: i64) {
+    pub fn set_m1_received_through(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        session_date: NaiveDate,
+        through_ns: i64,
+    ) {
         self.m1_received
-            .insert((market, instrument.to_owned()), through_ns);
+            .insert((market, instrument.to_owned(), session_date), through_ns);
     }
 
     /// The instrument's disclosure inputs at the supply's instant.
@@ -396,7 +407,12 @@ impl Sources {
                 .map(|sessions| HashMap::from([(market, sessions.clone())]))
                 .unwrap_or_default(),
             disclosures: one(&self.disclosures, &key),
-            m1_received: one(&self.m1_received, &key),
+            m1_received: self
+                .m1_received
+                .iter()
+                .filter(|((m, i, _), _)| *m == market && i == instrument)
+                .map(|(k, v)| (k.clone(), *v))
+                .collect(),
         }
     }
 
@@ -472,10 +488,15 @@ impl Sources {
             .get(&(market, instrument.to_owned(), capability.to_owned()))
     }
 
-    /// What the instrument's M1 lane was received through.
-    pub(crate) fn m1_received_through(&self, market: MarketId, instrument: &str) -> Option<i64> {
+    /// What the instrument's M1 lane of the session on `session_date` was received through.
+    pub(crate) fn m1_received_through(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        session_date: NaiveDate,
+    ) -> Option<i64> {
         self.m1_received
-            .get(&(market, instrument.to_owned()))
+            .get(&(market, instrument.to_owned(), session_date))
             .copied()
     }
 

@@ -12,18 +12,30 @@
 //!   playbook, else the pair's. A PB-BRK pair whose breakout a D1 close confirmed
 //!   (`after_breakout_now`, no support) trades as PB-BRK-PB. The chase cap is the package's
 //!   (`params::CHASE_BP`), 0 on a resting limit.
-//! * `mom_fire` — PB-MOM (`Rule::Mom`): a completed price-lane bar begun at or after the anchor's
-//!   bar closed at or over `E`. The anchor's bar is its observation less one price bar; the
+//! * `mom_arm` / `mom_fire` — PB-MOM (`Rule::Mom`): a completed price-lane bar begun at or after
+//!   the anchor's bar closed at or over `E` (the arm and the fire of one table run, the fire held
+//!   back past the chase cap). The anchor's bar is its observation less one price bar; the
 //!   detection is ready, since a momentum anchor has no setup detection.
+//! * `mom_x_broken` — `setup_entry::x_broken` on the price lane cut at ready (its bars begun at or
+//!   after ready — the scan's `mom_slot`, lead 6e 2026-10-14: "ready 이후 X 이탈", a bar before
+//!   ready is no ground) and D1. Unlike `setup_x_broken`, no M15 lane is merged in: the lane
+//!   covers ready only with a bar begun at ready.
 //! * `entry_chase_exceeded` — the subject's entry verdict (PB-MOM's for a momentum anchor, else the
 //!   setup kernel's) held the fire back for the chase cap (`chase_exceeded`). The timing kernel
 //!   records none.
-//! * `setup_hold_pressure` — the T4 entry hold (`setup_entry::hold_pressure`) on the trigger lane
-//!   since the session's open or ready. It applies only to a resting limit with the governing
-//!   profile's hold on (`params::ENTRY_HOLD` = 1); a package without the ladder grammar states
-//!   none and is false. The zone is `(X − H)·zone / cushion`; the RVOL floor is the definition's.
+//! * `setup_hold_pressure` — the T4 entry hold's pressure (`setup_entry::hold_pressure`) on the
+//!   trigger lane since the session's open or ready, for a resting limit (another timing is
+//!   false) whether or not the hold acts: the scan's `hold_verdict` computes it either way, and a
+//!   pressure on a fire the hold does not hold back is the `SETUP_PRESS` note (de, 2026-10-14).
+//!   Whether the hold acts (the governing profile's `entry_hold = ON`) and the RVOL floor are the
+//!   definition's. The zone is `(X − H)·zone / cushion` (`params::ZONE_PPM`: the governing
+//!   profile's, 10⁶ outside one); a package without the ladder grammar states none — its input
+//!   missing, as the scan gives no verdict there.
 //! * `setup_x_broken` — `setup_entry::x_broken` on the trigger lane since ready and D1. An M1 lane
 //!   reads as the M15 lane, then the M1 bars after its last.
+//!
+//! An X break the bars cannot decide (no break, and a lane not reaching back to ready) names the
+//! lane that does not: `INPUT_PARTIAL{bars_d1}` or the trigger lane's.
 //!
 //! The ATR the table reads is the scenario's: `(X − H)·10⁶ / cushion_ppm`, truncated. A lane short
 //! of the package's warmup (`params::warmup_key`) is a warmup. The sessions are the host's
@@ -409,9 +421,33 @@ pub(super) fn setup_fire(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
     decided(setup_verdict(ctx, i, subject), "setup_fire", |v| v.fire)
 }
 
+/// `mom_arm` (module doc).
+pub(super) fn mom_arm(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
+    decided(mom_verdict(ctx, i, subject), "mom_arm", |v| v.arm)
+}
+
 /// `mom_fire` (module doc).
 pub(super) fn mom_fire(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
     decided(mom_verdict(ctx, i, subject), "mom_fire", |v| v.fire)
+}
+
+/// `mom_x_broken` (module doc).
+pub(super) fn mom_x_broken(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+    mom_x(ctx, subject).map_err(|gap| gap.cause("mom_x_broken"))
+}
+
+fn mom_x(ctx: &Ctx<'_>, subject: &Subject) -> Result<Value, Gap> {
+    let setup = context(subject)?;
+    let scenario = scenario(subject)?;
+    let price = warm_lane(ctx, subject, setup.price_tf)?;
+    let since = price.partition_point(|bar| bar.ts_ns() < scenario.ready_at_ns);
+    let d1 = warm_lane(ctx, subject, Timeframe::D1)?;
+    let held = Held {
+        trigger: &price[since..],
+        d1: &d1,
+        session: session_position(ctx, subject, scenario.ready_at_ns)?,
+    };
+    x_verdict(&scenario, &held, setup.price_tf)
 }
 
 /// `entry_chase_exceeded` (module doc).
@@ -434,7 +470,7 @@ pub(super) fn setup_hold_pressure(ctx: &Ctx<'_>, _: usize, subject: &Subject) ->
 fn hold_pressure(ctx: &Ctx<'_>, subject: &Subject) -> Result<Value, Gap> {
     let setup = context(subject)?;
     let timing = timing(&setup)?;
-    if timing != Timing::LimitAtLine || subject.params.get(params::ENTRY_HOLD) != Some(&1) {
+    if timing != Timing::LimitAtLine {
         return Ok(Value::Bool(false));
     }
     let scenario = scenario(subject)?;
@@ -479,10 +515,23 @@ fn x_broken(ctx: &Ctx<'_>, subject: &Subject) -> Result<Value, Gap> {
         d1: &d1,
         session: session_position(ctx, subject, scenario.ready_at_ns)?,
     };
-    setup_entry::x_broken(&scenario, &held)
+    x_verdict(&scenario, &held, timeframe)
+}
+
+/// `setup_entry::x_broken`'s answer; undecided, the lane that does not reach back to ready
+/// (`trigger_tf` names the trigger lane).
+fn x_verdict(scenario: &Scenario, held: &Held<'_>, trigger_tf: Timeframe) -> Result<Value, Gap> {
+    let reaches = |bars: &[Bar]| {
+        bars.first()
+            .is_some_and(|oldest| oldest.ts_ns() <= scenario.ready_at_ns)
+    };
+    match setup_entry::x_broken(scenario, held)
         .map_err(|_| Gap::Undefined("setup_entry_refused"))?
-        .map(Value::Bool)
-        .ok_or_else(|| Gap::Cause(partial("bars_d1")))
+    {
+        Some(broken) => Ok(Value::Bool(broken)),
+        None if !reaches(held.d1) => Err(Gap::Cause(partial("bars_d1"))),
+        None => Err(Gap::Cause(partial(&lane_input(trigger_tf)))),
+    }
 }
 
 #[cfg(test)]
@@ -514,6 +563,7 @@ mod tests {
             has_support: false,
             setup_v2: true,
             anchor_observed_ns: None,
+            intraday_momentum: false,
             price_tf: Timeframe::M1,
         }
     }
@@ -783,11 +833,13 @@ mod tests {
         let mom = SetupContext {
             pair: None,
             anchor_observed_ns: Some(10 * DAY + 2 * MIN),
+            intraday_momentum: true,
             ..brk()
         };
         let subjects = [candidate("000001", mom), candidate("000002", mom)];
-        let names = ["mom_fire", "entry_chase_exceeded", "setup_arm"];
+        let names = ["mom_arm", "mom_fire", "entry_chase_exceeded", "setup_arm"];
         let supplied = supply(sources, &names, &subjects);
+        assert_eq!(truths(&supplied, "mom_arm", 2), ok(&[false, true]));
         assert_eq!(truths(&supplied, "mom_fire", 2), ok(&[false, true]));
         assert_eq!(
             truths(&supplied, "entry_chase_exceeded", 2),
@@ -799,10 +851,11 @@ mod tests {
         );
     }
 
-    /// The T4 hold presses on falling trigger closes in the zone over E, only with the profile's
-    /// hold on and only at the line.
+    /// The T4 hold presses on falling trigger closes in the zone over E at the line, whether or not
+    /// the hold acts (the definition's); another timing is false, a package stating no zone its
+    /// input missing.
     #[test]
-    fn the_entry_hold_presses_only_where_the_profile_holds() {
+    fn the_entry_hold_presses_at_the_line_whether_or_not_it_acts() {
         let mut sources = market(&["000001"]);
         sources.set_bars(
             MarketId::Kr,
@@ -810,20 +863,23 @@ mod tests {
             Timeframe::M15,
             today(15 * MIN, &[10_300, 10_200, 10_100]),
         );
-        let held = |hold: i64, setup: SetupContext| {
+        let held = |setup: SetupContext| {
             let mut subject = candidate("000001", setup);
-            subject.params.extend([
-                (params::ENTRY_HOLD, hold),
-                (params::ZONE_PPM, 1_000_000),
-                (params::FALLING_CLOSES, 2),
-            ]);
+            subject
+                .params
+                .extend([(params::ZONE_PPM, 1_000_000), (params::FALLING_CLOSES, 2)]);
             subject
         };
-        let subjects = [held(1, pull_limit()), held(0, pull_limit()), held(1, brk())];
+        let ladderless = candidate("000001", pull_limit());
+        let subjects = [held(pull_limit()), held(brk()), ladderless];
         let supplied = supply(sources, &["setup_hold_pressure"], &subjects);
         assert_eq!(
             truths(&supplied, "setup_hold_pressure", 3),
-            ok(&[true, false, false])
+            [
+                Ok(true),
+                Ok(false),
+                Err("INPUT_MISSING{input=package}".to_owned())
+            ]
         );
     }
 
@@ -847,7 +903,62 @@ mod tests {
         let supplied = supply(sources, &["setup_x_broken"], &subjects);
         assert_eq!(
             truths(&supplied, "setup_x_broken", 2),
-            [Ok(true), Err("INPUT_PARTIAL{input=bars_d1}".to_owned())]
+            [Ok(true), Err("INPUT_PARTIAL{input=bars_m15}".to_owned())],
+            "the M15 trigger lane does not reach back to ready"
+        );
+    }
+
+    /// PB-MOM's X break reads the price lane cut at ready (lead 6e): a low at H since ready breaks;
+    /// a lane holding no bar begun at ready cannot say X held, and bars before ready are no ground
+    /// either way.
+    #[test]
+    fn the_momentum_x_break_reads_the_price_lane_from_ready() {
+        let mut sources = market(&["000001", "000002", "000003"]);
+        let lane = |lows: &[(i64, i64)]| -> Vec<HeldBar> {
+            lows.iter()
+                .map(|&(ts, low)| (bar(ts, low + 50, low + 60, low, low + 50, 100), ts + MIN))
+                .collect()
+        };
+        // From ready: a low at H (9,000) one minute in.
+        sources.set_bars(
+            MarketId::Kr,
+            "000001",
+            Timeframe::M1,
+            lane(&[(READY, 9_600), (READY + MIN, 9_000)]),
+        );
+        // From ready, held over H.
+        sources.set_bars(
+            MarketId::Kr,
+            "000002",
+            Timeframe::M1,
+            lane(&[(READY, 9_600), (READY + MIN, 9_700)]),
+        );
+        // A break before ready and nothing begun at ready: no ground.
+        sources.set_bars(
+            MarketId::Kr,
+            "000003",
+            Timeframe::M1,
+            lane(&[(READY - MIN, 8_900), (READY + MIN, 9_700)]),
+        );
+        let mom = SetupContext {
+            pair: None,
+            anchor_observed_ns: Some(READY + 2 * MIN),
+            intraday_momentum: true,
+            ..brk()
+        };
+        let subjects = [
+            candidate("000001", mom),
+            candidate("000002", mom),
+            candidate("000003", mom),
+        ];
+        let supplied = supply(sources, &["mom_x_broken"], &subjects);
+        assert_eq!(
+            truths(&supplied, "mom_x_broken", 3),
+            [
+                Ok(true),
+                Ok(false),
+                Err("INPUT_PARTIAL{input=bars_m1}".to_owned())
+            ]
         );
     }
 }

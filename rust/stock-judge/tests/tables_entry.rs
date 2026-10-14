@@ -1,7 +1,9 @@
 //! The entry machine (`strategies/judge/entry.toml`, design appendix G, map E): the kernel
-//! table (stock-strategy lifecycle/entry.rs, state × classify's outcome) checked cell by cell
-//! over every guard verdict of WATCH and ARMED, then the markers (the T4 hold, the chase cap),
-//! the family gate before an arm or a trigger, and the blocked capabilities.
+//! table (stock-strategy lifecycle/entry.rs at 96f3731d4, gone with step_entry: state ×
+//! classify's outcome) checked cell by cell over every guard verdict of every state — WATCH and
+//! ARMED as the kernel stepped them, TRIGGERED, ORDER_PENDING and ACTIVE the default row (the
+//! kernel's NOT_STEPPABLE: no move) — then the markers (the T4 hold, the chase cap), the family
+//! gate before an arm or a trigger, and the blocked capabilities.
 
 mod common;
 
@@ -33,6 +35,9 @@ fn outcome(invalidate: Option<bool>, arm: Option<bool>, trigger: Option<bool>) -
 /// The kernel's table (lifecycle/entry.rs): the row the table must decide and the state after.
 fn kernel(state: EntryState, outcome: &str) -> (&'static str, EntryState) {
     match (state, outcome) {
+        (EntryState::Triggered | EntryState::OrderPending | EntryState::Active, _) => {
+            ("default", state)
+        }
         (_, "Invalidated") => ("invalidate", EntryState::Watch),
         (_, "Undecidable") => ("UNJUDGED", state),
         (EntryState::Watch, "Inert") => ("w_wait", EntryState::Watch),
@@ -66,7 +71,13 @@ fn every_cell_of_the_kernel_table_decides_the_same() {
     let entry = Table::<Entry>::load(ENTRY, &catalogue, &Spelled).expect("entry");
     let verdicts = [Some(true), Some(false), None];
     let mut cells: Vec<Cell> = Vec::new();
-    for state in [EntryState::Watch, EntryState::Armed] {
+    for state in [
+        EntryState::Watch,
+        EntryState::Armed,
+        EntryState::Triggered,
+        EntryState::OrderPending,
+        EntryState::Active,
+    ] {
         for invalidate in verdicts {
             for arm in verdicts {
                 for trigger in verdicts {
@@ -102,7 +113,7 @@ fn every_cell_of_the_kernel_table_decides_the_same() {
     };
     let atoms = AtomMatrix::build(&catalogue, &input, &entry.predicates()).expect("atoms");
     let out = decide_batch(&entry, &subjects, &atoms).expect("decided");
-    assert_eq!(out.len(), 54);
+    assert_eq!(out.len(), 135);
     for (cell, decisions) in cells.iter().zip(&out) {
         let (state, invalidate, arm, trigger) = *cell;
         let (row, after) = kernel(state, outcome(invalidate, arm, trigger));
@@ -152,6 +163,7 @@ fn markers_the_family_gate_and_blocked_capabilities_follow_the_traced_entries() 
                 ("entry_can_arm", truths(&[f, f, t, t, t, t])),
                 ("entry_can_trigger", truths(&[None, None, f, f, t, t])),
                 ("setup_fire", truths(&[t, f, t, f, f, f])),
+                ("entry_hold_acts", truths(&[t; 6])),
                 ("setup_hold_pressure", truths(&[t; 6])),
                 ("tick_rvol", Column::Number(vec![num(2); 6])),
                 ("anticipatory_rvol_min", Column::Number(vec![num(1); 6])),

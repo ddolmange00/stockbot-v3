@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use stock_domain::error::DomainError;
 use stock_domain::human::HumanCommandState as State;
 use stock_domain::sqlite::{self, LeasePolicy, WriterConnection, WriterId};
-use stock_runtime::human::{HumanReceipt, HumanRequest, bind_peer};
+use stock_runtime::human::{HumanEffect, HumanReceipt, HumanRequest, bind_peer};
 use stock_surface::{
     AccountId, ActorAuth, ActorId, ApprovalEvent, ApprovalId, CommandId, CommandLedger,
     CommandRecord, ExplicitConfirm, HumanCommand, HumanDecisionEvent, HumanDecisionRow,
@@ -273,6 +273,50 @@ fn append(
     Ok(())
 }
 
+/// The live approval row an accepted `LIVE_ENABLE` or `LIVE_DISABLE` is the effect of
+/// (`live_account_approvals`, human generation 4; `plan/impl/STAGE-BOUNDARIES.md` §9-2), in the
+/// transaction that records its APPLIED receipt: ON for the declaration the runtime evaluated it
+/// against, or OFF, at the receipt's instant. Any other receipt — a refused ON among them —
+/// writes nothing.
+fn approve(
+    tx: &Transaction<'_>,
+    request: &HumanRequest,
+    receipt: &HumanReceipt,
+) -> std::result::Result<(), DomainError> {
+    let at = receipt.evaluated_at_ns;
+    let (event, venue, approved, revoked, digest) = match &receipt.result {
+        Ok(HumanEffect::LiveEnable {
+            venue,
+            declaration_sha256,
+        }) => (
+            "LIVE_ENABLE",
+            venue,
+            Some(at),
+            None,
+            Some(declaration_sha256.as_str()),
+        ),
+        Ok(HumanEffect::LiveDisable { venue }) => ("LIVE_DISABLE", venue, None, Some(at), None),
+        _ => return Ok(()),
+    };
+    tx.execute(
+        "INSERT INTO live_account_approvals(account_id,venue,event,command_id,actor,\
+         approved_at_ns,revoked_at_ns,recorded_at_ns,declaration_sha256) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        params![
+            request.account.as_str(),
+            venue,
+            event,
+            request.command.command_id().as_str(),
+            request.command.actor().as_str(),
+            approved,
+            revoked,
+            at,
+            digest
+        ],
+    )?;
+    Ok(())
+}
+
 /// Only this adapter holds the STOCK_SURFACE lease. Runtime and execution DBs
 /// are never opened for writing here. Reconnects reuse the stored provenance.
 pub struct HumanStore {
@@ -394,7 +438,8 @@ impl HumanStore {
             }
             let operation=Operation::Finish { receipt:Box::new(receipt.clone()) };
             replay(&mut kernel,&request,&operation)?;
-            append(tx,&request,&kernel,&operation)
+            append(tx,&request,&kernel,&operation)?;
+            approve(tx,&request,receipt)
         })?)
     }
     /// Ends a RECEIVED or DISPATCHED command REJECTED (`RUNTIME_REFUSED`,

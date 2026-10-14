@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -35,9 +35,7 @@ from stockbot.shared.contracts.company_analysis import (
     SupplySnapshot,
     TechnicalSnapshot,
     UpcomingEarningsEvent,
-    ValuationSnapshot,
     compute_technicals,
-    compute_valuation,
 )
 from stockbot.shared.contracts.instrument_evidence import EvidenceHealth, InstrumentEvidence
 from stockbot.shared.contracts.us_research import UsResearchSnapshot
@@ -361,21 +359,12 @@ def build_company_analysis(
     benchmark_label: str | None = None,
     benchmark_closes: Mapping[str, float] | None = None,
     missing_capabilities: tuple[str, ...] = (),
-    valuation_builder: (
-        Callable[
-            [MarketSnapshot | None, tuple[FinancialPeriod, ...]], ValuationSnapshot | None
-        ]
-        | None
-    ) = None,
 ) -> CompanyAnalysis:
     """Assemble already-normalized provider facts without fetching or scoring.
 
-    ``valuation_builder`` 는 파생 밸류에이션을 **주입**하는 훅이다(기본 None → 국장은 자체
-    ``compute_valuation`` 그대로). 국장은 원 재무(총자본·주식수)로 BPS/PER 을 자체 계산하지만,
-    미장 무료 티어는 이미 계산된 비율(Finnhub peTTM/pbAnnual)을 주고 절대 재무를 주지 않는다 —
-    그래서 통화 오염·단위 재조정 없이 그 비율을 그대로 스탬프하려면 계산 훅을 갈아끼운다(SU-2).
-    빌더는 pin 이 살아 있는 market_snapshot·financial_periods 를 받아 그 provenance 로 잠긴 값을
-    돌려줘야 한다(revision 정직성은 CompanyAnalysis.__post_init__ 가 강제).
+    밸류에이션 수치는 내지 않는다(``valuation`` = None): 생산자는 1단 하나(G4 · 리드 6e 2026-10-14,
+    Rust ``stock_analysis::valuation::basis``)이고, 데스크·점수·리포트는 이 문서를 1단 위에 겹쳐
+    (``read::merge_deep``) 1단 밸류에이션을 읽는다. 1단에 없는 종목은 밸류에이션 없음 + 그 사유.
     """
     derived_missing = tuple(
         item.section or item.source
@@ -403,28 +392,6 @@ def build_company_analysis(
         ("ownership",)
         if supply_snapshot is None and institutional_ownership is None else ()
     )
-    # 파생 밸류에이션(완료 종가 + 최신 재무 → PER/PBR/BPS, 순차입금). 1단 분석·리포트·데스크와
-    # 같은 기준 하나(G4, Rust valuation::basis). 국장은 KIS 현재가 응답의 상장주식수, 미장은 주입된
-    # 빌더가 SEC 주식수를 분모로 넘긴다.
-    valuation = (
-        valuation_builder(market_snapshot, financial_periods)
-        if valuation_builder is not None
-        else compute_valuation(market_snapshot, financial_periods)
-    )
-    # 상장주식수가 없어서 BPS 를 못 낸 경우만 그 사실을 남긴다 — 총자본이 없어서 못 낸 경우까지
-    # '주식수 부재'로 적으면 거짓 사유가 된다. 완료 일봉 종가가 없으면(후보 pin 재분석처럼 일봉
-    # 시계열을 받지 않는 경로) 배수의 가격이 없어 밸류에이션 자체를 만들지 않는다(G4).
-    valuation_missing = (
-        ("valuation_shares_outstanding",)
-        if valuation is not None
-        and valuation.bps is None
-        and valuation.shares_outstanding is None
-        else ("valuation_completed_close",)
-        if valuation is None
-        and market_snapshot is not None
-        and market_snapshot.completed_close is None
-        else ()
-    )
     # 회계품질 F-Score(파생 · 추가 조회 0). 게이트 미충족이면 사유 코드를 missing 으로 남긴다.
     piotroski, piotroski_blank = compute_piotroski_snapshot(financial_periods)
     piotroski_missing = (piotroski_blank,) if piotroski_blank is not None else ()
@@ -439,7 +406,7 @@ def build_company_analysis(
     )
     missing = tuple(dict.fromkeys((
         *missing_capabilities, *derived_missing, *identity_missing, *ownership_missing,
-        *valuation_missing, *piotroski_missing,
+        *piotroski_missing,
     )))
     content = {
         "revision": revision,
@@ -453,7 +420,7 @@ def build_company_analysis(
         "supply_snapshot": supply_snapshot.to_dict() if supply_snapshot else None,
         "short_interest": short_interest.to_dict() if short_interest else None,
         "news": [item.to_dict() for item in news],
-        "valuation": valuation.to_dict() if valuation else None,
+        "valuation": None,
         "technicals": technicals.to_dict() if technicals else None,
         "consensus": consensus.to_dict() if consensus else None,
         "investor_flow": investor_flow.to_dict() if investor_flow else None,
@@ -483,7 +450,7 @@ def build_company_analysis(
         supply_snapshot=supply_snapshot,
         short_interest=short_interest,
         news=news,
-        valuation=valuation,
+        valuation=None,
         technicals=technicals,
         consensus=consensus,
         investor_flow=investor_flow,

@@ -5,6 +5,9 @@
 # (candidate.close, candidate.release_trigger, candidate.invalidate - entry, scenario, gate,
 # ladder, exit); the order moves (mark_ordered, mark_active, release_order) are the effector's.
 # The scan decides the candidate before its entry: an expired one closes before it is stepped.
+# The universe is no discovery judgment: it is the boundary every producer's signal passes after
+# the planner (the runner's gate_kr_discoveries / gate_us_discoveries, on the detection's
+# session - lead 6e 10-14), so d1 reads the signal and the registry's recording rule alone.
 # States: Absent (no open candidate for the identity yet) - Discovered - Observing -
 # ScenarioReady - Closed (the reason is the close's).
 #
@@ -14,14 +17,14 @@
 
 [table]
 machine = "candidate"
-version = "candidate.2026-10-14.1"
+version = "candidate.2026-10-14.2"
 events = ["discovery", "scan", "clock", "restart"]
 
 [[row]]
 id = "d1"
 state = ["Absent", "Closed"]
 event = "discovery"
-when = "signal_live AND signal_recordable AND in_discovery_universe"
+when = "signal_live AND signal_recordable"
 next = "Discovered"
 
 [[row]]

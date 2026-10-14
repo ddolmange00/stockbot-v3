@@ -50,7 +50,7 @@ use serde_json::{Value, json};
 use super::contract::{Bundle, Cause, Cell, Column, Row, SECTIONS, Table, Unit};
 
 /// The layout's revision: bumped with any change of a table, a row or a column.
-pub const LAYOUT_REVISION: &str = "report-layout.2026-10-14.3";
+pub const LAYOUT_REVISION: &str = "report-layout.2026-10-14.4";
 
 /// The layout document's schema ([`document`]).
 pub const LAYOUT_SCHEMA: &str = "report_layout.v1";
@@ -120,6 +120,10 @@ pub enum CellKind {
     Text,
     /// A date (`YYYY-MM-DD`).
     Date,
+    /// A disclosure category code of the disclosure kernel (`stock_strategy::disclosure`,
+    /// `rights_issue` …), text evidence: a screen draws it in its words through the desk glossary's
+    /// `disclosureCategory` — the one table of those words (lead 6e 2026-10-14).
+    DisclosureCategory,
 }
 
 /// Whether evidence in `unit` fits a cell of `kind` in `market` (module doc, "Render kinds").
@@ -134,7 +138,7 @@ pub fn unit_fits(kind: CellKind, unit: Unit, market: &str) -> bool {
         CellKind::Shares => unit == Unit::Shares,
         CellKind::Count => unit == Unit::Count,
         CellKind::Days => unit == Unit::Days,
-        CellKind::Text => unit == Unit::Text,
+        CellKind::Text | CellKind::DisclosureCategory => unit == Unit::Text,
         CellKind::Date => unit == Unit::Date,
     }
 }
@@ -666,7 +670,7 @@ const RISK_FACTOR_COLS: &[Field] = &[
 const DISCLOSURE_COLS: &[Field] = &[
     f("filed_on", "날짜", CellKind::Date),
     f("title", "제목", CellKind::Text),
-    f("category", "분류", CellKind::Text),
+    f("category", "분류", CellKind::DisclosureCategory),
     f(
         "effect",
         "규칙 효과 (차단 · 청산 · 동결 · 경고 · 촉매 · 제외)",

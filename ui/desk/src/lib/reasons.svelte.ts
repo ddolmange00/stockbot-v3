@@ -176,6 +176,24 @@ export interface ReasonRefLike {
   args?: Readonly<Record<string, unknown>> | null;
 }
 
+/**
+ * 레지스트리 글 형식 한 개(`CODE` · `CODE{name=value,…}` — Rust `ReasonRef::parse_text` 의 짝) → 사유 참조. 정수 값은 수로, 나머지는
+ * 글자 그대로. 이 형식이 아니면(문장 · 중괄호가 어긋남 · 같은 이름 두 번) null — 호출자는 그 글을 사유 문장으로 쓴다.
+ */
+export function parseReasonText(text: string): ReasonRefLike | null {
+  const m = /^([A-Z][A-Z0-9_]*)(?:\{([^{}]*)\})?$/.exec(text.trim());
+  if (!m) return null;
+  const args: Record<string, unknown> = {};
+  for (const pair of (m[2] ?? '').split(',').filter((p) => p !== '')) {
+    const at = pair.indexOf('=');
+    const name = pair.slice(0, at);
+    const value = pair.slice(at + 1);
+    if (at <= 0 || value.includes('=') || Object.hasOwn(args, name)) return null;
+    args[name] = /^-?\d+$/.test(value) ? Number(value) : value;
+  }
+  return { code: m[1], args };
+}
+
 export interface ReasonTerm {
   /** 화면 글자 — 사전에 있으면 한국어(인자 채움), 없으면 원 코드. */
   text: string;
@@ -262,12 +280,43 @@ const ARG_LABEL: Readonly<Record<string, string>> = {
   atoms: '조건',
   name: '이름',
   number: '번호',
+  check: '어긋난 확인',
 };
+
+/**
+ * 닫힌 낱말 인자의 값 → 화면 말(인자 이름별 — 레지스트리 인자 타입에는 값 사전이 없다). 원문 값은 사유의 원 코드와 함께 툴팁에 남는다.
+ */
+const ARG_VALUE: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  // 진입 관문 동등성 결함이 가리키는 계획기 확인 칸(de plan/gate.rs `Column`, PLAN_GATE_PARITY{check=…}).
+  check: { Truth: '브로커 대조', Disclosure: '공시 차단', Designation: '종목 지정', Event: '시장 사건 나이', Quote: '호가', Vi: '변동성 완화 장치', Band: '스타터 밴드' },
+};
+
+function valueWord(name: string, value: unknown): string | null {
+  return typeof value === 'string' && Object.hasOwn(ARG_VALUE, name) && Object.hasOwn(ARG_VALUE[name], value) ? ARG_VALUE[name][value] : null;
+}
 
 /**
  * 사유 한 개 → 화면 말. `{인자}` 는 같은 이름의 인자로 채운다(없는 인자는 그 자리를 비우지 않고 "인자 없음"으로 드러낸다).
  * 글자에 쓰지 않은 인자는 툴팁 문장 뒤에 `이름표 값` 으로 붙는다(`machine` 은 소유 이름으로).
  */
+/** 계획기 조건 문자열(미진입 행의 빠진 조건)을 찾는 소유 — 관문 사슬 · 판단 층 중재 · 미진입 · 진입 · 데스크 순. */
+export const CONDITION_OWNERS = ['gate', 'arbitration', 'no_trade', 'entry', 'desk'] as const;
+
+/**
+ * 조건 문자열 한 개(`CODE` · `CODE{…}` · `CODE: 설명` · `CODE{…}: 설명` — 러너 계획기 · 관문이 쓰는 모양) → 화면 말 + 툴팁. 글자는 사전 말,
+ * 생산자 설명(콜론 뒤 — 진단 문장이라 영어일 수 있다)과 원 코드는 툴팁. 사전에 없거나 형식 밖이면 원문 그대로 `known: false`.
+ */
+export function conditionView(text: string, owners: readonly string[] = CONDITION_OWNERS): { text: string; tip: string; known: boolean } {
+  const m = /^\s*([A-Z][A-Z0-9_]*(?:\{[^{}]*\})?)\s*(?::\s*([\s\S]*))?$/.exec(text);
+  const head = m?.[1] ?? text.trim();
+  const tail = m?.[2]?.trim() || null;
+  const ref = parseReasonText(head);
+  const t = ref === null ? null : reasonTerm(ref, owners);
+  if (t === null || !t.known) return { text, tip: `용어집에 아직 없는 조건 — 생산자 원문 ${text}`, known: false };
+  const tip = [t.detail, tail, `원 코드 ${ref?.code ?? head}`].filter((x): x is string => x !== null && x !== '').join(' · ');
+  return { text: t.text, tip, known: true };
+}
+
 export function reasonTerm(ref: ReasonRefLike, owners: readonly string[] = []): ReasonTerm {
   const entry = ref.owner ? reasonEntry(ref.owner, ref.code) : reasonByCode(ref.code, owners);
   if (!entry) return { text: ref.code, code: ref.code, known: false, complete: false, detail: null, entry: null };
@@ -283,6 +332,8 @@ export function reasonTerm(ref: ReasonRefLike, owners: readonly string[] = []): 
     }
     // The nested reason gets its siblings without this argument itself (no reason renders inside its own cause).
     const siblings = Object.fromEntries(Object.entries(args).filter(([key]) => key !== name));
+    const word = valueWord(name, args[name]);
+    if (word !== null) return word;
     const [t, ok] = argText(types.get(name) ?? 'text', args[name], siblings);
     if (!ok) complete = false;
     return t;
@@ -290,7 +341,8 @@ export function reasonTerm(ref: ReasonRefLike, owners: readonly string[] = []): 
   const rest = Object.entries(args)
     .filter(([name, v]) => !used.has(name) && v !== null && v !== undefined)
     .map(([name, v]) => {
-      const value = name === 'machine' && typeof v === 'string' ? (ownerName(v) ?? v) : argText(types.get(name) ?? 'text', v)[0];
+      const value =
+        name === 'machine' && typeof v === 'string' ? (ownerName(v) ?? v) : (valueWord(name, v) ?? argText(types.get(name) ?? 'text', v)[0]);
       return Object.hasOwn(ARG_LABEL, name) ? `${ARG_LABEL[name]} ${value}` : value;
     });
   const detail = [entry.detail, ...rest].filter((x): x is string => x !== null && x !== '').join(' · ') || null;

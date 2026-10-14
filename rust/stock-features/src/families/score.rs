@@ -1,9 +1,12 @@
 //! A candidate's playbook score (STR-32 §0-2, `stock_strategy::playbook::score::score_in` — the
 //! planner's `playbook_card`), one card per subject:
 //!
-//! * the playbook is the support's, else the pair's; a PB-BRK pair whose breakout a D1 close
-//!   confirmed (`after_breakout_now`, over every completed D1 bar — lead F-8) is scored on
-//!   PB-BRK-PB's table, as its trigger fires by that rule;
+//! * the playbook is the support's, else the pair's (PB-MOM for an intraday momentum package's
+//!   candidate, anchored or not); a PB-BRK pair whose breakout a D1 close confirmed
+//!   (`after_breakout_now`, over every completed D1 bar — lead F-8) is scored on PB-BRK-PB's
+//!   table, as its trigger fires by that rule, and one whose confirmation cannot be read (no `E`
+//!   or detection, no D1 lane) on its own PB-BRK table — the planner's `after_breakout` without
+//!   the candidate's record or facts (lead 6e 2026-10-14, E4: the score is the tag's);
 //! * the table is the regime bucket's, the base table without one;
 //! * the readings are the host's (`ScoreInputs`: the runner's and the draft's own).
 //!
@@ -22,15 +25,16 @@ use crate::anchors::Subject;
 pub(crate) type Carded = Result<Option<ScoreCard>, String>;
 
 /// The playbook subject `i` is scored on; `None` = none (no setup context, no playbook).
-fn playbook(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Result<Option<Playbook>, String> {
-    let Some(setup) = subject.setup else {
-        return Ok(None);
-    };
-    Ok(match (setup.support, setup.pair_playbook()) {
+fn playbook(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Option<Playbook> {
+    let setup = subject.setup?;
+    match (setup.support, setup.pair_playbook()) {
         (Some((support, _)), _) => Some(support),
-        (None, Some(Playbook::Brk)) if ctx.truth("after_breakout_now", i)? => Some(Playbook::BrkPb),
+        // An unreadable confirmation is none (module doc).
+        (None, Some(Playbook::Brk)) if ctx.truth("after_breakout_now", i).unwrap_or(false) => {
+            Some(Playbook::BrkPb)
+        }
         (None, pair) => pair,
-    })
+    }
 }
 
 /// Subject `i`'s card (module doc), once per supply.
@@ -44,7 +48,7 @@ pub(crate) fn card(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Carded {
 }
 
 fn card_now(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Carded {
-    let Some(playbook) = playbook(ctx, i, subject)?.filter(|p| table(*p).is_some()) else {
+    let Some(playbook) = playbook(ctx, i, subject).filter(|p| table(*p).is_some()) else {
         return Ok(None);
     };
     let inputs = subject.score.as_ref().ok_or_else(|| missing("score"))?;
@@ -84,7 +88,7 @@ fn ppm(value: u32, feature: &str) -> Cell {
 
 /// `score_table` (module doc).
 pub(super) fn score_table(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
-    let playbook = playbook(ctx, i, subject)?;
+    let playbook = playbook(ctx, i, subject);
     Ok(Value::Bool(playbook.is_some_and(|p| table(p).is_some())))
 }
 
@@ -156,6 +160,7 @@ mod tests {
             has_support: false,
             setup_v2: true,
             anchor_observed_ns: None,
+            intraday_momentum: false,
             price_tf: Timeframe::M1,
         });
         subject.score = score;
@@ -299,5 +304,78 @@ mod tests {
         };
         assert_eq!(playbook(0), Some(Playbook::BrkPb));
         assert_eq!(playbook(1), Some(Playbook::Brk));
+    }
+
+    /// A PB-BRK pair whose confirmation cannot be read — no detection, no D1 lane — is scored on
+    /// its own PB-BRK card, as the planner's `after_breakout` keeps the pair's playbook without
+    /// the candidate's record or facts (lead 6e E4).
+    #[test]
+    fn an_unreadable_breakout_confirmation_keeps_the_pairs_card() {
+        let (inputs, id) = first_row(Playbook::Brk);
+        let expected =
+            score_in(Playbook::Brk, None, &[], &[(id, "TEST", 1_000_000)]).expect("a card");
+        let mut sources = Sources::default();
+        sources.set_bars(MarketId::Kr, "000001", Timeframe::D1, flat_days(10, 9_800));
+        let mut undetected = candidate("000001", BRK, Some(inputs.clone()));
+        undetected.anchors.detected_ns = None;
+        let subjects = [undetected, candidate("000002", BRK, Some(inputs))];
+        let supplied = supply(sources, &subjects);
+        for i in 0..2 {
+            assert_eq!(
+                supplied.explanation(i).and_then(|e| e.score.clone()),
+                Some(expected.clone()),
+                "subject {i}"
+            );
+        }
+        assert_eq!(
+            truths(&supplied, "score_known", 2),
+            [Ok(expected.scored()), Ok(expected.scored())]
+        );
+    }
+
+    /// An intraday momentum package's candidate is scored on PB-MOM's card whether or not its
+    /// momentum anchor was observed (the planner's `draft_playbook`); a candidate without a pair
+    /// of another package has no playbook.
+    #[test]
+    fn an_intraday_momentum_candidate_is_scored_on_pb_mom_without_an_anchor() {
+        let (inputs, id) = first_row(Playbook::Mom);
+        let expected =
+            score_in(Playbook::Mom, None, &[], &[(id, "TEST", 1_000_000)]).expect("a card");
+        let mut sources = Sources::default();
+        for instrument in ["000001", "000002", "000003"] {
+            sources.set_bars(
+                MarketId::Kr,
+                instrument,
+                Timeframe::D1,
+                flat_days(10, 9_800),
+            );
+        }
+        let momentum = |instrument: &str, anchor: Option<i64>, intraday_momentum: bool| {
+            let mut subject = candidate(instrument, BRK, Some(inputs.clone()));
+            subject.setup = subject.setup.map(|setup| SetupContext {
+                pair: None,
+                anchor_observed_ns: anchor,
+                intraday_momentum,
+                ..setup
+            });
+            subject
+        };
+        let subjects = [
+            momentum("000001", None, true),
+            momentum("000002", Some(9 * DAY), true),
+            momentum("000003", None, false),
+        ];
+        let supplied = supply(sources, &subjects);
+        for i in 0..2 {
+            assert_eq!(
+                supplied.explanation(i).and_then(|e| e.score.clone()),
+                Some(expected.clone()),
+                "subject {i}"
+            );
+        }
+        assert_eq!(
+            truths(&supplied, "score_table", 3),
+            [Ok(true), Ok(true), Ok(false)]
+        );
     }
 }

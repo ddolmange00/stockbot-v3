@@ -34,6 +34,9 @@
 //! | `tag_edge_stats` | `tag_edge_stats.v1` | layer · rank (replaced per run; `HEAD` row = the run) | `market=<M>` |
 //! | `acc_inputs` | `acc_inputs_rows.v1` | row key (scope · instrument · input; one immutable partition per run) | `market=<M>/snapshot=<as_of_date>.<produced_at_ns>` |
 //! | `mover_capture` | `mover_capture.v1` | instrument (the partition replaced whole per run) | `market=<M>/date=<session>` |
+//! | `statements` | `statements.v1` | instrument · period end · quarter · basis · scope · line · source revision (the partition replaced whole per run) | `market=<M>/bucket=<NN>` (symbol hash, `stock_analysis::statements::bucket_of`) |
+//! | `sec_facts` | `sec_facts.v1` | instrument · taxonomy · tag · unit · period · accession (a filer's rows replaced whole per fetch) | `market=US/bucket=<NN>` (the statements' bucket of the instrument) |
+//! | `consensus` | `consensus.v1` | instrument · kind · period · metric · statistic · firm · observed day · source revision (the partition replaced whole per run) | `market=<M>/bucket=<NN>` (the statements' bucket of the instrument) |
 
 use arrow::datatypes::{DataType, Field, Schema};
 use std::sync::Arc;
@@ -85,6 +88,31 @@ pub const COMPANY_REPORT_V1: &str = "company_report.v1";
 pub const MOVER_CAPTURE_DATASET: &str = "mover_capture";
 /// First contract of [`MOVER_CAPTURE_DATASET`].
 pub const MOVER_CAPTURE_V1: &str = "mover_capture.v1";
+/// The full financial statements (`stock_analysis::statements`, RPT-N1): one row per period ×
+/// line × revision.
+pub const STATEMENTS_DATASET: &str = "statements";
+/// First contract of [`STATEMENTS_DATASET`].
+pub const STATEMENTS_V1: &str = "statements.v1";
+/// The SEC XBRL company facts the statements read (`stock_analysis::sec_facts`, RPT-N1): one row
+/// per instrument × fact × filing.
+pub const SEC_FACTS_DATASET: &str = "sec_facts";
+/// First contract of [`SEC_FACTS_DATASET`].
+pub const SEC_FACTS_V1: &str = "sec_facts.v1";
+/// The analysts' consensus the company report reads (`stock_analysis::consensus`, RPT-N3): one
+/// row per instrument × observation.
+pub const CONSENSUS_DATASET: &str = "consensus";
+/// First contract of [`CONSENSUS_DATASET`].
+pub const CONSENSUS_V1: &str = "consensus.v1";
+/// Who holds and trades an instrument's shares (`stock_analysis::ownership`, RPT-N5): one row per
+/// filing line.
+pub const OWNERSHIP_DATASET: &str = "ownership";
+/// First contract of [`OWNERSHIP_DATASET`].
+pub const OWNERSHIP_V1: &str = "ownership.v1";
+/// The KR bonds' dilution ledger (`stock_analysis::dilution`, RPT-N4): one row per filing ×
+/// series.
+pub const DILUTION_DATASET: &str = "dilution";
+/// First contract of [`DILUTION_DATASET`].
+pub const DILUTION_V1: &str = "dilution.v1";
 /// Deep (per-request) analyses, one row per instrument and analysis revision.
 pub const ANALYSIS_DEEP_DATASET: &str = "analysis_deep";
 /// First contract of [`ANALYSIS_DEEP_DATASET`].
@@ -595,6 +623,207 @@ pub fn mover_capture_schema_v1() -> Schema {
         Field::new("runner_seen", DataType::Boolean, false),
         utf8("runtime_status", false),
         utf8("capture_rule", false),
+        Field::new("computed_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `statements.v1` — the full financial statements (RPT-N1, `stock_analysis::statements`): one row
+/// per instrument × period × line × revision, long, partition `market=<M>/bucket=<NN>`.
+///
+/// * `fiscal_year` / `fiscal_quarter` are the market's labels (`fundamental_periods`' — DART's
+///   business year, SEC's `fy`), `fiscal_quarter` NULL for a fiscal year and a year-end balance;
+///   `period_end` the period's last day, `period_start` its first (NULL for a balance).
+/// * `basis`: `FILED_ANNUAL` · `FILED_3M` · `FILED_YTD` · `BALANCE` as filed, `DERIVED_3M` a
+///   three-month flow of two filed year-to-date values (`derivation` names both receipts).
+/// * `scope`: `CFS` · `OFS` (DART consolidated / separate) · `US_GAAP` · `ISSUER` (the issuer's own
+///   share data — a share count).
+/// * `value` in the currency's base unit (won, dollar; a per-share line per share; a count line in
+///   shares, its `currency` `SHARES`), signed as the line's rule states
+///   (`stock_analysis::statements::Line`).
+/// * `source_account` the account (or tag) read, `source_revision` the receipt it was filed in,
+///   `source_period_end` the period end of the report that filed it (the later of two for a
+///   derived value), `restated` a later report's comparative figure, `available_date` that
+///   receipt's date — a point-in-time reader takes, per period and line, of the revisions
+///   available by its date the one of the latest report period, then the latest receipt (a
+///   correction of an older report never replaces a newer report's restatement).
+pub fn statements_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("instrument_id", false),
+        utf8("market", false),
+        utf8("issuer_code", false),
+        Field::new("fiscal_year", DataType::Int32, false),
+        Field::new("fiscal_quarter", DataType::Int32, true),
+        Field::new("period_start", DataType::Date32, true),
+        Field::new("period_end", DataType::Date32, false),
+        utf8("basis", false),
+        utf8("scope", false),
+        utf8("line", false),
+        Field::new("value", DataType::Float64, false),
+        utf8("currency", false),
+        utf8("source_account", false),
+        utf8("source_revision", false),
+        Field::new("source_period_end", DataType::Date32, false),
+        utf8("derivation", true),
+        Field::new("restated", DataType::Boolean, false),
+        Field::new("available_date", DataType::Date32, false),
+        utf8("rule_version", false),
+        Field::new("computed_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `sec_facts.v1` — the SEC XBRL `companyfacts` facts of the tags the statements map
+/// (`stock_analysis::sec_facts`, RPT-N1), one row per instrument × fact × filing, as the API
+/// states them; partition `market=US/bucket=<NN>` (`stock_analysis::statements::bucket_of` of
+/// the instrument — the statements producer reads one bucket of each at a time; a filer of two
+/// share classes is in both instruments' rows).
+///
+/// * `cik` the filer, `taxonomy` (`us-gaap` · `ifrs-full` · `dei`), `tag`, `unit` (`USD`,
+///   `USD/shares`, `shares`, an IFRS filer's currency).
+/// * `period_start` NULL for an instant (a balance), `period_end` the fact's last day, `value` as
+///   filed.
+/// * `fy` / `fp` / `form` / `filed` / `accn` / `frame` the filing's own labels as SEC states them
+///   (`fy` / `fp` are the filing's, not the fact period's — a comparative column carries the later
+///   report's), `filed` the receipt date.
+/// * `fetched_at_ns` when the response was received.
+pub fn sec_facts_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("instrument_id", false),
+        Field::new("cik", DataType::Int64, false),
+        utf8("taxonomy", false),
+        utf8("tag", false),
+        utf8("unit", false),
+        Field::new("period_start", DataType::Date32, true),
+        Field::new("period_end", DataType::Date32, false),
+        Field::new("value", DataType::Float64, false),
+        Field::new("fy", DataType::Int32, true),
+        utf8("fp", true),
+        utf8("form", false),
+        Field::new("filed", DataType::Date32, false),
+        utf8("accn", false),
+        utf8("frame", true),
+        Field::new("fetched_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `consensus.v1` — the analysts' consensus (`stock_analysis::consensus`, RPT-N3): one row per
+/// instrument × observation, partition `market=<M>/bucket=<NN>`
+/// (`stock_analysis::statements::bucket_of` of the instrument).
+///
+/// * `kind`: `ESTIMATE` (a fiscal period's consensus of a metric), `TARGET` (one firm's target
+///   price and opinion), `RECOMMENDATION` (the counts of opinions), `SURPRISE` (a reported
+///   quarter against its consensus).
+/// * `period_kind` (`FY` · `FQ` · `MONTH`) and `period_end` the period the row is of (NULL for a
+///   target); `metric` (`eps`, `revenue`, `target_price`, `buy` …), `stat` (`AVERAGE`, `HIGH`,
+///   `LOW`, `COUNT`, `UP_7D` …, `VALUE`), `firm` the firm of a firm's row.
+/// * `value` the number, `text` an opinion's words as the source states them; one of the two.
+/// * `observed_on` the day the value describes (a source's "30 days ago" value is that day's),
+///   `available_at_ns` when this system received it — a reader takes, per row key, the value
+///   available by its instant with the latest receipt.
+pub fn consensus_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("instrument_id", false),
+        utf8("market", false),
+        utf8("kind", false),
+        utf8("period_kind", true),
+        Field::new("period_end", DataType::Date32, true),
+        utf8("metric", false),
+        utf8("stat", false),
+        utf8("firm", true),
+        Field::new("value", DataType::Float64, true),
+        utf8("text", true),
+        Field::new("observed_on", DataType::Date32, false),
+        Field::new("available_at_ns", DataType::Int64, false),
+        utf8("source_id", false),
+        utf8("source_revision", false),
+        utf8("currency", true),
+        utf8("rule_version", false),
+        Field::new("computed_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `ownership.v1` — who holds and trades an instrument's shares (`stock_analysis::ownership`,
+/// RPT-N5): one row per filing line, partition `market=<M>/bucket=<NN>`
+/// (`stock_analysis::statements::bucket_of` of the instrument).
+///
+/// * `kind`: `INSIDER` (an insider's holding report, KR `elestock`, or trade, US Form 4),
+///   `MAJOR_HOLDER` (a 5 %+ holder's report, KR `majorstock`), `LARGEST` (the largest
+///   shareholder's or a related party's holding in a periodic report, KR `hyslrSttus`).
+/// * `receipt_no` + `line_no` the filing and its line (a Form 4's transaction, a periodic
+///   report's holder); `reporter` who reported, `role` the relation to the issuer, `report_type`
+///   the filing's own type, `security` and `transaction_code` as filed.
+/// * `event_date` the day the line is of (the transaction, 결산기준일), `filed_on` the filing day,
+///   `available_at_ns` when this system could know it (US the acceptance instant, KR the filing
+///   day's next 00:00 UTC).
+/// * `shares_change` (a disposal negative), `shares_after`, `holding_pct`, `holding_pct_change`
+///   (percentage points), `price` (Form 4), `text` the filing's words — NULL when not stated.
+pub fn ownership_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("instrument_id", false),
+        utf8("market", false),
+        utf8("kind", false),
+        utf8("receipt_no", false),
+        Field::new("line_no", DataType::Int32, false),
+        utf8("reporter", false),
+        utf8("role", true),
+        utf8("report_type", true),
+        utf8("security", true),
+        utf8("transaction_code", true),
+        Field::new("event_date", DataType::Date32, true),
+        Field::new("filed_on", DataType::Date32, false),
+        Field::new("shares_change", DataType::Float64, true),
+        Field::new("shares_after", DataType::Float64, true),
+        Field::new("holding_pct", DataType::Float64, true),
+        Field::new("holding_pct_change", DataType::Float64, true),
+        Field::new("price", DataType::Float64, true),
+        utf8("text", true),
+        Field::new("available_at_ns", DataType::Int64, false),
+        utf8("source_id", false),
+        utf8("source_revision", false),
+        utf8("rule_version", false),
+        Field::new("computed_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `dilution.v1` — the KR bonds' dilution ledger (`stock_analysis::dilution`, RPT-N4): one row per
+/// filing × series, partition `market=KR/bucket=<NN>` (`stock_analysis::statements::bucket_of` of
+/// the instrument).
+///
+/// * `bond` (`CB` · `BW` · `EB`) and `series` (회차, as filed) name the series; `event` what the
+///   filing records: `ISSUE` (the DS005 decision's terms), `REFIX` (a price adjustment),
+///   `EXERCISE` (claims and the balance after them).
+/// * `face_amount` (at issue), `outstanding` (not yet converted), `price`, `price_before` (a
+///   refixing), `refix_floor`, `shares` (claimed; an issue's conversion shares),
+///   `convertible_shares` (after the filing), the conversion window, maturity and payment days,
+///   `text` the filing's words — NULL when not stated.
+/// * `event_date` the day the row is of, `filed_on` the receipt's day, `available_at_ns` the next
+///   day's 00:00 UTC.
+pub fn dilution_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("instrument_id", false),
+        utf8("market", false),
+        utf8("bond", false),
+        utf8("series", false),
+        utf8("event", false),
+        utf8("receipt_no", false),
+        Field::new("line_no", DataType::Int32, false),
+        Field::new("event_date", DataType::Date32, true),
+        Field::new("filed_on", DataType::Date32, false),
+        Field::new("face_amount", DataType::Float64, true),
+        Field::new("outstanding", DataType::Float64, true),
+        Field::new("price", DataType::Float64, true),
+        Field::new("price_before", DataType::Float64, true),
+        Field::new("refix_floor", DataType::Float64, true),
+        Field::new("shares", DataType::Float64, true),
+        Field::new("convertible_shares", DataType::Float64, true),
+        Field::new("convertible_from", DataType::Date32, true),
+        Field::new("convertible_to", DataType::Date32, true),
+        Field::new("matures_on", DataType::Date32, true),
+        Field::new("paid_on", DataType::Date32, true),
+        utf8("text", true),
+        Field::new("available_at_ns", DataType::Int64, false),
+        utf8("source_id", false),
+        utf8("source_revision", false),
+        utf8("rule_version", false),
         Field::new("computed_at_ns", DataType::Int64, false),
     ])
 }

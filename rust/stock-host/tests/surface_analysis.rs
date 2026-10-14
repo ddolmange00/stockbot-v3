@@ -1957,7 +1957,10 @@ fn chart_overlays_follow_the_served_bars() {
     assert_eq!(pr["m1"], json!(1.9), "{pr}");
     assert_eq!(pr["m3"], json!(5.91), "{pr}");
     assert_eq!(pr["m6"], json!(12.56), "{pr}");
-    assert!(pr["y1"].is_null() && !pr["y1_blank_reason"].is_null(), "{pr}");
+    assert!(
+        pr["y1"].is_null() && !pr["y1_blank_reason"].is_null(),
+        "{pr}"
+    );
     assert!(
         o["range_52w"]["blank_reason"]
             .as_str()
@@ -2835,6 +2838,7 @@ fn stage1_layer_serves_instruments_without_a_deep_analysis() {
         periods: Vec::new(),
         benchmark: std::collections::BTreeMap::new(),
         benchmark_kosdaq: std::collections::BTreeMap::new(),
+        statements: Default::default(),
         computed_at_ns: (i64::from(day) + 1) * 86_400_000_000_000,
     };
     let output = stock_analysis::compute::compute(&inputs).unwrap();
@@ -2871,6 +2875,62 @@ fn stage1_layer_serves_instruments_without_a_deep_analysis() {
     // The stored deep analysis stays authoritative for its own sections; its newer price stands.
     let (data, _) = overview::read(root, &fx.names, &kr_samsung(), Section::Overview).unwrap();
     assert_eq!(data["analysis"]["stage1"]["price_from_stage1"], false);
+    // P-01 reads the page's layered document (lead 6e 10-14): the drawer's valuation is the
+    // stage-1 one the page shows, never the deep document's own, and the layer is a source.
+    {
+        let mut materializer = Materializer::new(
+            root,
+            Arc::new(Hub::default()),
+            ProcessFacts {
+                bind: "127.0.0.1:0".into(),
+                started_at_us: 0,
+                poll: Duration::from_millis(1000),
+                assets: root.join("dist"),
+                runtime: fx.config.clone(),
+            },
+        );
+        materializer.prime();
+        let store = materializer.store();
+        warm(store.instrument(), root);
+        let (drawer, drawer_files) = quick::read(&store, &kr_samsung(), ANALYSIS_NOW_US).unwrap();
+        let page = &data["body"]["valuation"]["value"];
+        let header = &drawer["header"]["valuation"]["value"];
+        // The page's valuation is stage 1's (`merge_deep`), so agreeing is not the deep one twice.
+        assert!(
+            page["fundamentals_revision"]
+                .as_str()
+                .is_some_and(|r| r.starts_with("valuation_inputs:")),
+            "{page}"
+        );
+        let keys = [
+            "per",
+            "pbr",
+            "eps",
+            "bps",
+            "per_basis",
+            "pbr_basis",
+            "fundamentals_revision",
+        ];
+        for key in keys {
+            assert_eq!(header[key], page[key], "{key}: drawer {header} page {page}");
+        }
+        assert!(
+            drawer_files
+                .iter()
+                .any(|f| f.name == "analysis_universe" && f.status.code() == "OK")
+        );
+    }
+    // A deep analysis with no stage 1 (US has no snapshot here) states no valuation of its own:
+    // stage 1 is the only producer (8f `read::deep_alone`), and the empty block says so.
+    let (us, _) = overview::read(root, &fx.names, &us_nvda(), Section::Overview).unwrap();
+    let valuation = &us["body"]["valuation"];
+    assert_eq!(valuation["value"], Value::Null, "{valuation}");
+    assert!(
+        valuation["blank_reason"]
+            .as_str()
+            .is_some_and(|why| why.contains("밸류에이션은 1단만 내고")),
+        "{valuation}"
+    );
     // Its own id: the stored scores are this analysis' scores.
     assert!(data["body"]["horizon_scores"].is_object());
     assert_eq!(

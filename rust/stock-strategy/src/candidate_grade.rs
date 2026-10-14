@@ -622,6 +622,14 @@ pub struct ScreenFacts {
     /// The DAT-24 screener input tags read at the decision instant
     /// ([`ScreenInputs`]); empty = none read, every one unknown.
     pub inputs: ScreenInputs,
+    /// Why a fact above is blank, keyed `<field>_blank_reason` (`scan`, `trend_template`,
+    /// `trend_state`, `market_cap`) and written beside the facts: the reason registry's text
+    /// form — `SCAN_SCREEN_HISTORY_SHORT{have,need}` (sessions the screen's history holds,
+    /// sessions the fact needs), `SCAN_SCREEN_WINDOW_UNREADABLE`,
+    /// `SCAN_MARKET_CAP_SNAPSHOT_MISSING`, `SCAN_MARKET_CAP_NOT_LISTED{as_of}` — so the desk reads
+    /// the producer's cause and writes none of its own (lead 10-14, 정민님: 원인은 백엔드 코드로). Empty where nothing is blank.
+    #[serde(flatten)]
+    pub blank_reasons: std::collections::BTreeMap<&'static str, String>,
 }
 
 impl ScreenFacts {

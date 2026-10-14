@@ -7,7 +7,8 @@
 # revise_to_support); zone_strengthen / zone_weaken (compose's revision from the zone machine's
 # breakout or acted rejection on a held lot - settled with that tick's compose: a sell drops
 # ladder.revise as compose drops it); entry_wait (the entry machine's step of an X-model
-# candidate ended in a wait).
+# candidate ended in a wait; s7 reads each trigger bar once - the view's own bar, the tag's gate,
+# lead 6e 10-14 ③).
 #
 # S7-7 (decided, the tag leaves a refused BRK -> BRK-PB revision open on the old scenario with a
 # fault): a refused revision tries the support revision once on the same event, else closes the
@@ -16,7 +17,7 @@
 
 [table]
 machine = "scenario"
-version = "scenario.2026-10-14.1"
+version = "scenario.2026-10-14.2"
 events = ["discovery", "zone_strengthen", "zone_weaken", "entry_wait"]
 
 [[row]]
@@ -84,7 +85,7 @@ code = "SCENARIO_WEAKENED"
 id = "s7"
 state = ["Own", "BrkPb", "Support"]
 event = "entry_wait"
-when = "x_model AND trigger_break_first"
+when = "x_model AND trigger_bar_own AND trigger_break_first"
 do = ["record(SCENARIO_WEAKENED)"]
 code = "SCENARIO_WEAKENED"
 

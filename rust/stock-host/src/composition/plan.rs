@@ -72,14 +72,29 @@
 //! | 6 | the batch's arbitration refuses the request | `CAPITAL_DENY` (capital), with `COMPETING_OPPORTUNITY` when the request alone would have been granted |
 //! | 7 | `ExecutionPlan::order` refuses the plan | [`PlanError::Internal`] — a defect |
 //!
+//! **The table decides** (S6 E4a, judgment-layer design map I): gates 1–5
+//! of a trigger are `strategies/judge/gate.toml`'s rows on `request`, class
+//! `E`, decided by the one interpreter ([`gate`]) in this order — this
+//! module's checks are the rows' host predicates and word their records; the
+//! feature layer's state columns decide broker truth, A11, A16, the market
+//! event, the quote and VI ([`GateInput::sources`]). The session's refusal
+//! latch (`t0`, review C X2) is decided before any account plans (the
+//! runner, `gate::refused_this_session`); a Shadow batch's broker-truth and
+//! quote refusals within [`TRUTH_HOLD_NS`] of the first are held
+//! ([`PlanBatch::held`], [`GateInput::holds`]) instead of written. A defect
+//! of the gate on one draft — the planner's check and the table disagree, or
+//! the table decided what the planner cannot apply — refuses that draft
+//! alone (`PLAN_GATE_PARITY`, `PLAN_GATE_DEFECT`, [`PlanBatch::defects`]); the
+//! batch plans on (§7 F-7).
+//!
 //! `WAVE2_CONTRACT` §6's sizing chain names `CAPITAL_DENY` for every size below
 //! one share; a size the ADV clip leaves below one share is refused
 //! `LIQUIDITY_DENY` here instead — the more precise §15 reason, since the cash
 //! was there and the market's depth was not.
 //!
 //! **One path for a preview.** `judge_one` judges one draft through gates
-//! 0–5 with the functions [`plan`] runs — the batch checks, `prepare`,
-//! `judge` — for a reader that previews a decision without planning it (the
+//! 0–5 with the functions [`plan`] runs — the batch checks, `prepare`, the
+//! gate table — for a reader that previews a decision without planning it (the
 //! gate preview, `plan/impl/STR-31-setups.md` 5a): the sized request or the
 //! refusal, nothing written, no sequence value taken. The record's standing
 //! (`–`, 1), arbitration (6) and the order (7) are outside it.
@@ -392,6 +407,7 @@
 //! the scan's registry.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Datelike, NaiveDate};
@@ -419,6 +435,8 @@ use stock_execution::{
     AccountKey, ENTRY_BLOCK_TIER_NS, FeeSchedule, IntentId, LotId, PreflightQuote, PriceBand,
     StrategyId, StrategyIntent, TimeInForce,
 };
+use stock_features::{AsOf, FeatureLayer, ScoreInputs, Sources, Subject, SubjectAnchors};
+use stock_judge::machines::GateState;
 use stock_position::arbitration::{
     AccountId, AccountSnapshot, Allocation, ArbitrationRequest, ConcentrationLimits, DenialReason,
     PPM_DENOMINATOR, PositionExposure, RequestId, SectorId, arbitrate,
@@ -434,7 +452,7 @@ use stock_runtime::trial::PackagePin;
 use stock_strategy::accumulate::Grade;
 use stock_strategy::accumulate::tranche::{TRANCHES, TrancheSizing, size_tranche};
 use stock_strategy::ir::{CompiledPackage, NormalizedStrategyIr};
-use stock_strategy::lifecycle::{CandidateRecord, CandidateRegistry, ScenarioFactory};
+use stock_strategy::lifecycle::{CandidateRegistry, ScenarioFactory};
 use stock_strategy::playbook::Playbook;
 use stock_strategy::playbook::score::{Grade as ScoreGrade, IndicatorStatus, ScoreCard};
 use stock_strategy::policy_params::{LadderProfile, position_policy_params};
@@ -443,10 +461,9 @@ use stock_strategy::registry::policy::{
 };
 use stock_strategy::registry::store::ActiveSet;
 use stock_strategy::swing_ladder::{
-    ApproachSide, InvalidationLadderInput, LadderGeometry, LadderRefusal, ProfileLadderInput,
-    SETUP_LADDER_PAIRS, SetupLadderInput, StarterGrade, StarterLadderInput, decide_starter_band,
-    main_leg_qty, plan_invalidation_ladder, plan_profile_ladder_on, plan_setup_ladder_on,
-    plan_starter_ladder,
+    InvalidationLadderInput, LadderGeometry, LadderRefusal, ProfileLadderInput, SETUP_LADDER_PAIRS,
+    SetupLadderInput, StarterGrade, StarterLadderInput, main_leg_qty, plan_invalidation_ladder,
+    plan_profile_ladder_on, plan_setup_ladder_on, plan_starter_ladder,
 };
 
 use super::disclosure::DisclosureGate;
@@ -455,6 +472,11 @@ use super::scan::{EntryIntentDraft, read_set_refs};
 use super::setup_priority::{PriorityRow, PriorityStatus, SetupPriorityTable, planner_row};
 use super::vi::{ViHold, ViState, ViUnknown, vi_hold};
 use crate::execution::{AllocationCommit, BrokerTruthStamp, CapitalView, ExecutionPlan, KillView};
+
+pub(in crate::composition) mod arbitration;
+pub(in crate::composition) mod gate;
+
+pub use super::manage::judge::Judgment;
 
 // ── policy ───────────────────────────────────────────────────────────────────
 
@@ -486,6 +508,14 @@ const RR_HALF_PPM: i128 = 500_000;
 /// (`SESSION_CLOSING`): the lead a working order is withdrawn with
 /// (`manage.rs` `ADD_CLOSE_LEAD_NS`, 60 s).
 pub const ENTRY_CLOSE_LEAD_NS: i64 = 60 * 1_000_000_000;
+
+/// How long a trigger refused only for stale broker truth or an unusable
+/// quote is held `TRIGGERED` and judged again (lead 46 2026-10-13; the gate
+/// table's `entry_hold_window_open`, `runner.rs` `hold_for_truth`): execd
+/// reads the runner's demand within a second, answers a `PENDING_ENTRY` pair
+/// first and its answer reaches the runtime within the renewal flush; `[U]`
+/// prior: two answer validities.
+pub const TRUTH_HOLD_NS: i64 = 30_000_000_000;
 
 /// `final_mult`'s clamp (`STRATEGY.md` §5-3).
 const MULT_MIN_PPM: i128 = 250_000;
@@ -613,6 +643,28 @@ pub struct PlanPolicy {
     /// (`StaleThresholds::quote_ns`, check 13), so the planner never grants
     /// an order preflight refuses for its quote's age. Positive.
     pub quote_max_age_ns: i64,
+    /// A live account's declared order caps ([`LiveCaps`]); `None` for every other account.
+    pub live_caps: Option<LiveCaps>,
+}
+
+/// A live account's declared order caps (`[[live]]` `order_notional_cap`,
+/// `daily_new_risk_cap`; `plan/impl/STAGE-BOUNDARIES.md` §9-1, lead 6e 10-14): the owner's own
+/// limits, so the planner holds a request to them (`live_clip`) rather than burn an intent the
+/// venue's admit refuses — the venue stays the authority (`execution::live_caps`). A clip is
+/// recorded, never a multiplier.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveCaps {
+    /// The largest new-risk order's notional, at the account's money scale.
+    pub per_order: Money,
+    /// What the daily new-risk cap leaves today, at the money scale: the cap less the day's
+    /// live `BUY`s handed off (`HostService::live_new_risk_today`), never below 0.
+    ///
+    /// One tick takes the day's room in one order: management's adds first, in the order its
+    /// calls issue them (`manage::AccountGates::live_caps`, the tick's spent room carried
+    /// from call to call), then the entries — the planner is given what the adds left
+    /// (`runner::plan_entries`) — the triggers before the starters, each side in its capital
+    /// order ([`live_clip`]).
+    pub daily_left: Money,
 }
 
 impl PlanPolicy {
@@ -633,6 +685,7 @@ impl PlanPolicy {
             limits,
             fees,
             quote_max_age_ns,
+            live_caps: None,
         })
     }
 }
@@ -827,13 +880,22 @@ impl PlanAccount {
         }
         None
     }
+
+    /// Whether the account takes no new risk for its kill, a pause or the
+    /// clock — [`PlanAccount::block`]'s causes before draining (the gate
+    /// table's `new_risk_blocked`; `draining` is the field's).
+    fn new_risk_blocked(&self) -> bool {
+        matches!(self.kill, KillView::Engaged | KillView::Unreadable)
+            || self.paused
+            || self.clock_blocks_new_risk
+    }
 }
 
 /// One score-table row as the runner states it: the indicator id and its reading, or the cause and
 /// its number when it has none ([`InstrumentFacts::score_inputs`]).
 pub type ScoreReading = (&'static str, Result<Statistic, (&'static str, i64)>);
 
-/// A score-table row with its reading as `f64` (`playbook_card`'s inputs).
+/// A score-table row with its reading as `f64` (`score_supply`'s inputs).
 type StatedReading = (&'static str, Result<f64, (&'static str, i64)>);
 
 /// No fixed daily limit in this market (US): [`InstrumentFacts::price_band`].
@@ -1314,6 +1376,33 @@ pub struct PlanInput<'a> {
     pub setup: SetupCapital<'a>,
 }
 
+/// What the gate table reads beside the planner's input (module doc, "The
+/// table decides").
+#[derive(Clone, Copy)]
+pub struct GateInput<'a> {
+    /// The boot's tables (`Judgment::boot`).
+    pub judgment: &'a Judgment,
+    /// The feature layer's inputs of the drafts' instruments: the account's
+    /// broker truth rows, the quote age limit, the market's sessions, and per
+    /// instrument its quote, last market event, KRX VI and designation and
+    /// disclosures — read where its [`InstrumentFacts`] were.
+    pub sources: &'a Sources,
+    /// The triggers the runner holds for their broker truth or quote, by
+    /// candidate; `None` = this batch holds nothing (a paper account, the
+    /// gate preview): a refusal is written as the tag wrote it.
+    pub holds: Option<&'a BTreeMap<String, HeldTrigger>>,
+}
+
+/// A trigger the runner holds for its broker truth or quote
+/// ([`PlanBatch::held`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldTrigger {
+    /// The decision instant of its first hold.
+    pub since_ns: i64,
+    /// The gate state it waits in (`HeldTruth`, `HeldQuote`).
+    pub state: GateState,
+}
+
 /// The setup packages' capital order for one account (module doc, "Capital
 /// priority"; `plan/impl/STR-31-setups.md` §5): the deployment's pinned
 /// table and the account's lots by pair scope.
@@ -1357,13 +1446,17 @@ pub enum CandidateDirective {
         /// The persisted intent.
         intent_id: String,
     },
-    /// `TRIGGERED → WATCH` (`ScanRuntime::release_trigger`), `reason.code()`
-    /// becoming the why_not marker.
+    /// `TRIGGERED → WATCH` (`ScanRuntime::release_trigger`), `marker` — else
+    /// `reason.code()` — becoming the why_not marker.
     ReleaseTrigger {
         /// The candidate.
         candidate: CandidateId,
         /// The refusal's last reason.
         reason: NoTradeReason,
+        /// The marker the refusing row releases it by, when it names one: a
+        /// score refusal's [`WATCH_BELOW_THRESHOLD`] (the gate table's `g19c*`,
+        /// 정민님 §19 ④ — the card stays on the watch list).
+        marker: Option<String>,
     },
 }
 
@@ -1398,6 +1491,19 @@ pub struct PlanBatch {
     /// by the plan's intent id: the runner opens the plan's lot with them
     /// (`EntryOpening::starter`, [`LadderOrigin::Setup`]).
     pub setup_ladders: BTreeMap<String, StarterPlan>,
+    /// Triggers held for their broker truth or quote (the gate table's `g11h`,
+    /// `g15h`), with the state each waits in: no row, no move — the runner
+    /// judges them again ([`GateInput::holds`]), in draft order.
+    pub held: Vec<(CandidateId, GateState)>,
+    /// Held triggers whose draft no longer stands (`g0h`), with the marker the
+    /// row releases them by (`TRUTH_HOLD_ENDED`): no row — the runner
+    /// releases them, in draft order.
+    pub released: Vec<(CandidateId, String)>,
+    /// The drafts a defect of the gate refused (module doc, "The table
+    /// decides"): the defect's code (`PLAN_GATE_PARITY`, `PLAN_GATE_DEFECT`)
+    /// and its row's condition, for the operator — each is also the draft's
+    /// row and release, in draft order.
+    pub defects: Vec<(CandidateId, &'static str, String)>,
 }
 
 /// Why a [`plan`] call refused as a whole: the runner's contract is broken
@@ -1543,14 +1649,15 @@ struct Prepared<'a> {
     quality: Quality,
     /// What sizing reads, or why the draft's package or facts cannot be
     /// sized (gate 3's first two rows).
-    usable: Result<Usable<'a>, Refusal>,
+    usable: Result<Usable<'a>, Unusable>,
     /// The draft's setup pair, when its package is a setup package (module
     /// doc, "Setup entries", "Capital priority").
     setup: Option<SetupDraft>,
-    /// The draft's playbook (STR-32): its setup pair's, or `PB-MOM` for an
-    /// intraday momentum package's draft — which has no pair; `None` for any
-    /// other package. Its score card sizes and gates the entry.
-    playbook: Option<Playbook>,
+    /// The draft's playbook score card (STR-32 §0-2, [`card_of`]): the
+    /// feature layer's over what this host supplies; `None` for a draft whose
+    /// package or facts the planner cannot size, or whose playbook has no table.
+    /// It orders the batch, sizes the entry and gates it (`g19c*`).
+    card: Option<PlaybookCard>,
     /// The entry archetype the package's discovery rule declares, when it is not a setup
     /// rule (the intraday momentum rule: `BREAKOUT`, 300 bp) — the cap its trigger fires
     /// under ([`Prepared::limit_rule`]).
@@ -1558,6 +1665,13 @@ struct Prepared<'a> {
 }
 
 impl Prepared<'_> {
+    /// The playbook the draft's card is scored on — the feature layer's, the trigger's own
+    /// definition (lead 6e F-8); `None` without a card. PB-EVT, which has no table, reads as none:
+    /// no rule here reads it.
+    fn playbook(&self) -> Option<Playbook> {
+        self.card.as_ref().map(|card| card.card.playbook)
+    }
+
     /// How the draft's limit is set from `E` (module doc, "Setup entries"): a setup pair's
     /// by its rule; a draft of a rule that declares its entry archetype (PB-MOM) by that
     /// archetype — its trigger fires up to `E × (1 + cap)` (`scan.rs` `chase_bp`), so the
@@ -1614,9 +1728,6 @@ struct SetupDraft {
     scope: String,
     /// The pair's timing.
     timing: Timing,
-    /// The pair's place in `SETUP_TIMINGS` — the catalog order a pair with no
-    /// row ranks in.
-    catalog: usize,
     /// The rule's entry archetype (its chase cap); `None` = no chase.
     archetype: Option<EntryArchetype>,
     /// The pair enters by the setup ladder (`SETUP_LADDER_PAIRS`: C4 · D2 ·
@@ -1711,10 +1822,15 @@ fn setup_draft(
     let (setup, timing) = rule
         .pair_of_scope(scope)
         .ok_or_else(|| malformed(format!("scope {scope} is no pair of {}", rule.pin())))?;
-    let catalog = SETUP_TIMINGS
+    if !SETUP_TIMINGS
         .iter()
-        .position(|&(code, catalog_timing)| code == setup && catalog_timing == timing)
-        .ok_or_else(|| malformed(format!("{setup} {} is no catalog pair", timing.code())))?;
+        .any(|&(code, catalog_timing)| code == setup && catalog_timing == timing)
+    {
+        return Err(malformed(format!(
+            "{setup} {} is no catalog pair",
+            timing.code()
+        )));
+    }
     let package = format!("{}@{}", ir.identity.strategy_id, ir.identity.version);
     let row = planner_row(
         input.setup.table,
@@ -1728,7 +1844,6 @@ fn setup_draft(
     Ok(Some(SetupDraft {
         scope: scope.to_string(),
         timing,
-        catalog,
         archetype: rule.entry_archetype(),
         ladder: SETUP_LADDER_PAIRS.contains(&(setup, timing)),
         profile: position_policy_params(ir).ok().and_then(|params| {
@@ -1827,18 +1942,14 @@ pub fn takes_starter(ir: &NormalizedStrategyIr, candidate: &CandidateId) -> bool
 /// class and no table rank in the order — the table's row is stated on the capital link, its
 /// value and cap read, but it orders nothing).
 fn grade_order(entry: &Prepared<'_>) -> (u8, std::cmp::Reverse<u32>, bool) {
-    let card = entry
-        .usable
-        .as_ref()
-        .ok()
-        .and_then(|usable| playbook_card(entry, usable.facts));
-    let grade = match card.as_ref().map_or(ScoreGrade::B, |card| card.card.grade) {
+    let card = entry.card.as_ref();
+    let grade = match card.map_or(ScoreGrade::B, |card| card.card.grade) {
         ScoreGrade::A => 0,
         ScoreGrade::B => 1,
         ScoreGrade::C => 2,
         ScoreGrade::D => 3,
     };
-    let score = card.as_ref().and_then(|card| card.card.score_ppm);
+    let score = card.and_then(|card| card.card.score_ppm);
     (
         grade,
         std::cmp::Reverse(score.unwrap_or(0)),
@@ -1854,6 +1965,33 @@ struct Usable<'a> {
     /// The package's §4-1 invalidation model (`SWING_PM_V3`); `None` for
     /// every other package (module doc, "§4-1 invalidation model").
     x_model: Option<XModel>,
+}
+
+/// Why a draft's package or facts cannot be sized (gate 3's first rows, the
+/// gate table's `g10a`–`g10g`): which, and its refusal.
+#[derive(Clone)]
+struct Unusable {
+    kind: UnusableKind,
+    refusal: Refusal,
+}
+
+/// Which of gate 3's first rows refuses a draft.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UnusableKind {
+    /// A capital policy other than `RISK_BASED` or `TARGET_WEIGHT` (`g10a`).
+    CapitalPolicy,
+    /// A risk budget with no rate here (`g10b`).
+    RiskBudget,
+    /// An accumulation plan not planned here (`g10c`).
+    AccumulationPlan,
+    /// No facts for the instrument (`g10d`).
+    FactsMissing,
+    /// Another market's facts (`g10e`).
+    MarketMismatch,
+    /// Scenario prices or ADV off the account's money scale (`g10f`).
+    ScaleMismatch,
+    /// A negative ADV (`g10g`).
+    AdvNegative,
 }
 
 /// What sizing reads of a `SWING_PM_V3` package (`STRATEGY.md` §4-1).
@@ -2012,16 +2150,27 @@ pub(crate) struct LadderSized {
 
 /// What the gates made of one draft.
 enum Outcome {
-    Skip(SkippedDraft),
+    /// The record is no longer the draft's trigger: skipped — and released by
+    /// the marker a held trigger's row names (`g0h`).
+    Skip(SkippedDraft, Option<String>),
+    /// The intent is registered already: the candidate is only marked ordered.
     Registered,
-    Refused(Refusal),
+    /// Held for its broker truth or quote, waiting in this gate state.
+    Held(GateState),
+    /// Refused, and the marker its row releases it by when it names one.
+    Refused(Refusal, Option<String>),
+    /// Refused for a defect of the gate on this draft alone, the defect's code.
+    Defect(Refusal, &'static str),
     Request(Box<Sized>),
 }
 
 /// The modes a plan may be handed off under (`IntentHandoff::validate`): the
-/// three counterfactual ones, and `PAPER` — a paper account's plans, which
-/// reach the broker's simulated venue only through execd's paper authority.
-/// The live modes stay refused.
+/// three counterfactual ones, `PAPER` — a paper account's plans, which reach
+/// the broker's simulated venue only through execd's paper authority — and
+/// `LIMITED_LIVE`, a live account's (`STAGE-BOUNDARIES.md` §9-1): the runner
+/// plans it only for an account the deployment declares live, the durable
+/// layer hands it off for a declared account alone, and execd sends it only
+/// under that account's ON (check 5). `PRODUCTION_LIVE` stays refused.
 const fn hands_off(mode: ExecutionMode) -> bool {
     matches!(
         mode,
@@ -2029,19 +2178,75 @@ const fn hands_off(mode: ExecutionMode) -> bool {
             | ExecutionMode::Shadow
             | ExecutionMode::LiveDryRun
             | ExecutionMode::Paper
+            | ExecutionMode::LimitedLive
     )
 }
 
-/// Plans the tick's drafts (module doc). `seq` advances by the links the batch
-/// carries; on `Err` it is unchanged and nothing is returned.
-pub fn plan(input: &PlanInput<'_>, seq: &mut u64) -> Result<PlanBatch, PlanError> {
+/// Plans the tick's drafts (module doc), each through the gate table
+/// (`gates`), in one arbitration ([`plan_together`] without starters). `seq`
+/// advances by the links the batch carries; on `Err` it is unchanged and
+/// nothing is returned.
+pub fn plan(
+    input: &PlanInput<'_>,
+    gates: &GateInput<'_>,
+    seq: &mut u64,
+) -> Result<PlanBatch, PlanError> {
+    plan_sides(Some(input), None, gates, seq).map(|(batch, _)| batch)
+}
+
+/// Plans one account's tick — its triggers (`triggers`, [`plan`]'s) and its
+/// starters (`starters`, [`plan_starters`]') — in one capital order and one
+/// arbitration (A7, lead 6e 10-14; `arbitration`): a trigger request of an
+/// instrument supersedes the tick's starters of it, and both sides share the
+/// account's snapshot and the outbox's frame budget. The two inputs are the
+/// same account's tick.
+///
+/// # Errors
+///
+/// What refuses either side's batch (gate 0), [`PlanError::Account`] for two
+/// inputs of different accounts or ticks, or an arbitration the planner cannot
+/// read back.
+pub fn plan_together(
+    triggers: &PlanInput<'_>,
+    starters: &StarterInput<'_>,
+    gates: &GateInput<'_>,
+    seq: &mut u64,
+) -> Result<(PlanBatch, StarterBatch), PlanError> {
+    plan_sides(Some(triggers), Some(starters), gates, seq)
+}
+
+/// The triggers' side of an account's tick: its drafts past gate 0 in the
+/// capital order, and what the gate table made of each — a sized request
+/// waits for the arbitration.
+struct TriggerStage<'a> {
+    prepared: Vec<Prepared<'a>>,
+    outcomes: Vec<Outcome>,
+}
+
+impl TriggerStage<'_> {
+    /// Its keys would be minted (module doc, "Capital priority"): a setup
+    /// draft is in it, or the grade put the drafts out of their entry keys'
+    /// order.
+    fn mints(&self) -> bool {
+        self.prepared.iter().any(|entry| entry.setup.is_some())
+            || self
+                .prepared
+                .windows(2)
+                .any(|pair| pair[0].entry_key > pair[1].entry_key)
+    }
+}
+
+/// Gate 0 and gates 1–5 of the tick's triggers (module doc, "Gates").
+fn trigger_stage<'a>(
+    input: &PlanInput<'a>,
+    gates: &GateInput<'_>,
+    seq: u64,
+    daily: &Cell<i128>,
+) -> Result<TriggerStage<'a>, PlanError> {
     let PlanInput {
         drafts,
-        candidates,
         account,
-        policy,
         at,
-        frame_budget,
         ..
     } = *input;
     let base = batch_checks(input)?;
@@ -2056,7 +2261,7 @@ pub fn plan(input: &PlanInput<'_>, seq: &mut u64) -> Result<PlanBatch, PlanError
                 reason: "two drafts for one candidate".to_string(),
             });
         }
-        prepared.push(prepare(draft, input, *seq)?);
+        prepared.push(prepare(draft, input, gates.sources, seq)?);
     }
     // The capital order (module doc, "Capital priority"): grade, score, then the entry key
     // (lead 46 L5).
@@ -2076,84 +2281,237 @@ pub fn plan(input: &PlanInput<'_>, seq: &mut u64) -> Result<PlanBatch, PlanError
     let mut claimed: BTreeMap<String, CandidateId> = BTreeMap::new();
     let mut outcomes = Vec::with_capacity(prepared.len());
     for entry in &prepared {
-        let outcome = match standing(entry, candidates, account, now) {
-            Some(outcome) => outcome,
-            None => match judge(entry, input, base, &claimed)? {
-                Ok(sized) => {
-                    claimed.insert(
-                        entry.instrument.as_str().to_string(),
-                        entry.draft.candidate_id.clone(),
-                    );
-                    Outcome::Request(Box::new(sized))
-                }
-                Err(refusal) => Outcome::Refused(refusal),
-            },
+        // The gate table, then the sizing (module doc, "The table decides").
+        let request = gate::Request {
+            entry,
+            input,
+            claimed: &claimed,
+            kind: gate::Kind::Trigger,
+            standing: standing(entry, input.candidates, account, now),
+        };
+        let outcome = match gate::decide(request, gates, |usable, card| {
+            match trigger_size(entry, usable, input, base, card)? {
+                Ok(sized) => live_clip(entry, sized, input.policy, daily),
+                Err(refusal) => Ok(Err(refusal)),
+            }
+        })? {
+            gate::Decided::Sized(sized) => {
+                claimed.insert(
+                    entry.instrument.as_str().to_string(),
+                    entry.draft.candidate_id.clone(),
+                );
+                Outcome::Request(Box::new(sized))
+            }
+            gate::Decided::Stopped(outcome) => outcome,
         };
         outcomes.push(outcome);
     }
+    Ok(TriggerStage { prepared, outcomes })
+}
 
-    // Gate 6: one arbitration over every sized request, in the capital
-    // order, held to the setup pairs' concurrency caps and to the outbox's
-    // frame budget. `arbitrate` orders by key alone, so a batch with a setup
-    // draft — or one the grade put out of entry-key order (decision h: the grade
-    // orders every draft) — is arbitrated under keys minted in the capital
-    // order; any other keeps its entry keys.
+/// Which side a request of the one arbitration is, and where its stage keeps it.
+#[derive(Clone, Copy)]
+enum Side {
+    /// The trigger at this index of its stage's `prepared` and `outcomes`.
+    Trigger(usize),
+    /// The starter at this position of its stage's `sized`.
+    Starter(usize),
+}
+
+/// [`plan`], [`plan_starters`] and [`plan_together`]: each side staged, one
+/// capital order and one arbitration over both sides' sized requests (gate
+/// 6, `arbitration`), each side finished.
+#[allow(clippy::too_many_lines)]
+fn plan_sides(
+    triggers: Option<&PlanInput<'_>>,
+    starters: Option<&StarterInput<'_>>,
+    gates: &GateInput<'_>,
+    seq: &mut u64,
+) -> Result<(PlanBatch, StarterBatch), PlanError> {
+    if let (Some(triggers), Some(starters)) = (triggers, starters)
+        && (triggers.account.account.account_id() != starters.account.account.account_id()
+            || triggers.account.snapshot.snapshot_revision()
+                != starters.account.snapshot.snapshot_revision()
+            || triggers.at != starters.at
+            || triggers.mode != starters.mode
+            || triggers.frame_budget != starters.frame_budget)
+    {
+        return Err(PlanError::Account(
+            "the triggers and the starters are not one account's tick".to_owned(),
+        ));
+    }
+    // A live account's room of the day (`live_clip`): both sides take from the one, the
+    // triggers first, each in its capital order.
+    let daily = Cell::new(
+        triggers
+            .map(|input| input.policy)
+            .or(starters.map(|input| input.policy))
+            .and_then(|policy| policy.live_caps.as_ref())
+            .map_or(i128::MAX, |caps| i128::from(caps.daily_left.raw())),
+    );
+    let trigger = match triggers {
+        Some(input) => trigger_stage(input, gates, *seq, &daily)?,
+        None => TriggerStage {
+            prepared: Vec::new(),
+            outcomes: Vec::new(),
+        },
+    };
+    let starter = match starters {
+        Some(input) => starter_stage(input, gates, *seq, &daily)?,
+        None => StarterStage::default(),
+    };
+    // The account, its limits, its budget and the instant: both sides' one.
+    let (account, limits, frame_budget, at) = match (triggers, starters) {
+        (Some(input), _) => (
+            input.account,
+            &input.policy.limits,
+            input.frame_budget,
+            input.at,
+        ),
+        (None, Some(input)) => (
+            input.account,
+            &input.policy.limits,
+            input.frame_budget,
+            input.at,
+        ),
+        (None, None) => return Ok((PlanBatch::default(), StarterBatch::default())),
+    };
+    let now = at.decision_at_ns();
+
+    // Gate 6: one arbitration over every sized request of both sides, in the
+    // capital order (grade, score, then the entry key), held to the outbox's
+    // frame budget. `arbitrate` orders by key alone, so a batch either side
+    // would mint for — a setup draft, a grade out of entry-key order — or one
+    // both sides request in is arbitrated under keys minted in the capital
+    // order; any other keeps its entry keys. No per-pair concurrency cap
+    // (정민님 2026-10-13 03:0x): the pair's cap and open count are recorded on
+    // the link (`setup_numbers`); the account limits alone arbitrate.
     let mut cursor = *seq;
-    let minting = prepared.iter().any(|entry| entry.setup.is_some())
-        || prepared
-            .windows(2)
-            .any(|pair| pair[0].entry_key > pair[1].entry_key);
-    let mut sized_at = Vec::new();
-    let mut requests = Vec::new();
-    for (index, (entry, outcome)) in prepared.iter().zip(&outcomes).enumerate() {
-        if let Outcome::Request(sized) = outcome {
-            sized_at.push(index);
+    let (arbitrated, triggered) = {
+        let mut order: Vec<(Side, &Prepared<'_>)> = Vec::new();
+        for (index, (entry, outcome)) in trigger.prepared.iter().zip(&trigger.outcomes).enumerate()
+        {
+            if matches!(outcome, Outcome::Request(_)) {
+                order.push((Side::Trigger(index), entry));
+            }
+        }
+        let triggered = !order.is_empty();
+        for (position, (index, _)) in starter.sized.iter().enumerate() {
+            order.push((Side::Starter(position), &starter.prepared[*index].1));
+        }
+        order.sort_by(|left, right| {
+            grade_order(left.1)
+                .cmp(&grade_order(right.1))
+                .then_with(|| left.1.entry_key.cmp(&right.1.entry_key))
+        });
+        let minting =
+            trigger.mints() || starter.mints() || (triggered && !starter.sized.is_empty());
+        let mut joint = Vec::with_capacity(order.len());
+        for &(side, entry) in &order {
             let key = if minting {
                 minted_key(entry, &mut cursor)?
             } else {
                 entry.entry_key.clone()
             };
-            // A setup ladder declares its tranches; every other request one.
-            let tranches = sized
-                .ladder
-                .as_ref()
-                .map_or(PLANNED_TRANCHES, |ladder| ladder.tranches);
-            requests.push(request(entry, sized, tranches, key)?);
+            let request = match side {
+                Side::Trigger(index) => match &trigger.outcomes[index] {
+                    // A setup ladder declares its tranches; every other request one.
+                    Outcome::Request(sized) => {
+                        let tranches = sized
+                            .ladder
+                            .as_ref()
+                            .map_or(PLANNED_TRANCHES, |ladder| ladder.tranches);
+                        request(entry, sized, tranches, key)?
+                    }
+                    _ => {
+                        return Err(internal(
+                            "a trigger in the capital order without its request",
+                        ));
+                    }
+                },
+                Side::Starter(position) => {
+                    let result = &starter.sized[position].1;
+                    request(entry, &result.sized, result.planned_tranches, key)?
+                }
+            };
+            joint.push(arbitration::Joint {
+                entry,
+                starter: matches!(side, Side::Starter(_)),
+                request,
+            });
         }
-    }
-    let mut allocation = None;
-    // No per-pair concurrency cap (정민님 2026-10-13 03:0x): the pair's cap
-    // and open count are recorded on the link (`setup_numbers`); the account
-    // limits alone arbitrate.
-    let full = if requests.is_empty() {
-        None
-    } else {
-        Some(arbitrate(&account.snapshot, &requests, &policy.limits).map_err(internal)?)
-    };
-    if let Some(full) = full {
-        let keep = within_budget(&full, frame_budget);
-        if keep == requests.len() {
-            allocation = Some(full);
+        let arbitrated = if joint.is_empty() {
+            arbitration::Arbitrated {
+                verdicts: BTreeMap::new(),
+                allocation: None,
+            }
         } else {
-            for &index in &sized_at[keep..] {
-                outcomes[index] = Outcome::Refused(prepared[index].refusal(
-                    Gate::Outbox,
-                    NoTradeReason::SafetyDeny,
-                    format!(
-                        "OUTBOX_BACKPRESSURE: the execution outbox takes {frame_budget} more \
-                         intents this tick and the batch's earlier grants use them"
-                    ),
-                ));
-            }
-            requests.truncate(keep);
-            if keep > 0 {
-                allocation = Some(
-                    arbitrate(&account.snapshot, &requests, &policy.limits).map_err(internal)?,
-                );
-            }
-        }
-    }
+            arbitration::arbitrate_joint(
+                gates.judgment,
+                &joint,
+                (&account.snapshot, limits),
+                frame_budget,
+                now,
+            )?
+        };
+        (arbitrated, triggered)
+    };
 
+    let mut plans = match triggers {
+        Some(input) => finish_triggers(input, trigger, &arbitrated, &mut cursor)?,
+        None => PlanBatch::default(),
+    };
+    let mut starts = match starters {
+        Some(input) => finish_starters(input, starter, &arbitrated, &mut cursor)?,
+        None => StarterBatch::default(),
+    };
+    // One arbitration, one commit: the triggers' batch carries it when a
+    // trigger requested, else the starters'.
+    let commit = arbitrated.allocation.map(|allocation| {
+        let record = allocation.record();
+        AllocationCommit {
+            allocation_id: format!("allocation:{}", record.input_digest),
+            decided_at_ns: now,
+            record,
+        }
+    });
+    if triggered {
+        plans.allocation = commit;
+    } else {
+        starts.allocation = commit;
+    }
+    *seq = cursor;
+    Ok((plans, starts))
+}
+
+/// A trigger past the outbox's frame budget (`a2`): the batch's earlier
+/// grants use what the outbox takes this tick.
+fn outbox_refusal(entry: &Prepared<'_>, frame_budget: usize) -> Refusal {
+    entry.refusal(
+        Gate::Outbox,
+        NoTradeReason::SafetyDeny,
+        format!(
+            "OUTBOX_BACKPRESSURE: the execution outbox takes {frame_budget} more \
+             intents this tick and the batch's earlier grants use them"
+        ),
+    )
+}
+
+/// The triggers' batch: each draft's row, release, plan and links, by what
+/// its gates and the arbitration made of it (module doc, "Gates").
+#[allow(clippy::too_many_lines)]
+fn finish_triggers(
+    input: &PlanInput<'_>,
+    stage: TriggerStage<'_>,
+    arbitrated: &arbitration::Arbitrated,
+    cursor: &mut u64,
+) -> Result<PlanBatch, PlanError> {
+    let PlanInput {
+        account,
+        at,
+        frame_budget,
+        ..
+    } = *input;
     let mut batch = PlanBatch::default();
     let account_ref = format!(
         "account:{}@{}",
@@ -2167,33 +2525,79 @@ pub fn plan(input: &PlanInput<'_>, seq: &mut u64) -> Result<PlanBatch, PlanError
         refs.extend(account.capital_base_evidence.iter().cloned());
         refs
     };
-    let mut arbitrated = 0;
     // Each setup pair's lots as its next request finds them: the account's
     // open ones and the batch's earlier grants (`setup_open`).
     let mut held: BTreeMap<&str, u32> = BTreeMap::new();
-    for (entry, outcome) in prepared.iter().zip(outcomes) {
+    for (entry, outcome) in stage.prepared.iter().zip(stage.outcomes) {
         let candidate = &entry.draft.candidate_id;
         match outcome {
-            Outcome::Skip(skipped) => batch.skipped.push(skipped),
+            Outcome::Skip(skipped, release) => {
+                if let Some(marker) = release {
+                    batch.released.push((candidate.clone(), marker));
+                }
+                batch.skipped.push(skipped);
+            }
+            Outcome::Held(state) => batch.held.push((candidate.clone(), state)),
             Outcome::Registered => batch.directives.push(CandidateDirective::MarkOrdered {
                 candidate: candidate.clone(),
                 intent_id: entry.intent_id.clone(),
             }),
-            Outcome::Refused(refusal) => {
+            Outcome::Refused(refusal, marker) => {
                 let row = policy_row(entry, at, &refusal, evidence(entry))?;
-                release(&mut batch, entry, row, refusal.reason);
+                release(&mut batch, entry, row, (refusal.reason, marker));
+            }
+            Outcome::Defect(refusal, code) => {
+                batch
+                    .defects
+                    .push((candidate.clone(), code, refusal.condition.clone()));
+                let row = policy_row(entry, at, &refusal, evidence(entry))?;
+                release(&mut batch, entry, row, (refusal.reason, None));
             }
             Outcome::Request(sized) => {
-                let index = arbitrated;
-                arbitrated += 1;
-                let Some(allocation) = allocation.as_ref() else {
-                    return Err(internal("a request without an allocation"));
+                let verdict = arbitrated
+                    .verdicts
+                    .get(&entry.intent_id)
+                    .ok_or_else(|| internal("a request without its arbitration"))?;
+                let (grant, competing) = match verdict {
+                    arbitration::Verdict::Arbitrated { grant, competing } => (grant, competing),
+                    arbitration::Verdict::Backpressure => {
+                        let refusal = outbox_refusal(entry, frame_budget);
+                        let row = policy_row(entry, at, &refusal, evidence(entry))?;
+                        release(&mut batch, entry, row, (refusal.reason, None));
+                        continue;
+                    }
+                    // `a1`: only a defect reaches it (module doc of `arbitration`).
+                    arbitration::Verdict::Taken(earlier) => {
+                        let claimed = BTreeMap::from([(
+                            entry.instrument.as_str().to_owned(),
+                            earlier.clone(),
+                        )]);
+                        let refusal = taken_refusal(entry, &claimed)
+                            .ok_or_else(|| internal("a taken instrument without its claim"))?;
+                        let row = policy_row(entry, at, &refusal, evidence(entry))?;
+                        release(&mut batch, entry, row, (refusal.reason, None));
+                        continue;
+                    }
+                    arbitration::Verdict::Superseded => {
+                        return Err(internal("a trigger superseded by a trigger"));
+                    }
+                    arbitration::Verdict::Defect(condition) => {
+                        let refusal = Refusal::new(
+                            Gate::Outbox,
+                            NoTradeReason::SafetyDeny,
+                            Quality::Conflicted,
+                            condition.clone(),
+                        );
+                        batch.defects.push((
+                            candidate.clone(),
+                            gate::PLAN_GATE_DEFECT,
+                            condition.clone(),
+                        ));
+                        let row = policy_row(entry, at, &refusal, evidence(entry))?;
+                        release(&mut batch, entry, row, (refusal.reason, None));
+                        continue;
+                    }
                 };
-                let grant = allocation
-                    .grants()
-                    .get(index)
-                    .filter(|grant| grant.request_id().as_str() == entry.intent_id)
-                    .ok_or_else(|| internal("the allocation does not follow the request order"))?;
                 let open = entry.setup.as_ref().map(|setup| {
                     held.entry(setup.scope.as_str())
                         .or_insert_with(|| input.setup.open.get(&setup.scope).copied().unwrap_or(0))
@@ -2209,12 +2613,12 @@ pub fn plan(input: &PlanInput<'_>, seq: &mut u64) -> Result<PlanBatch, PlanError
                 {
                     *open += 1;
                 }
-                let capital = capital_link(entry, &sized, grant.granted(), numbers, &mut cursor)?;
+                let capital = capital_link(entry, &sized, grant.granted(), numbers, cursor)?;
                 let capital_id = capital.link_id.clone();
                 batch.links.push(capital);
                 let Some(denial) = grant.denial() else {
                     let (plan, order) =
-                        entry_plan(entry, &sized, account, &capital_id, &mut cursor)?;
+                        entry_plan(entry, &sized, account, input.mode, &capital_id, cursor)?;
                     if let Some(ladder) = &sized.ladder {
                         batch
                             .setup_ladders
@@ -2228,30 +2632,17 @@ pub fn plan(input: &PlanInput<'_>, seq: &mut u64) -> Result<PlanBatch, PlanError
                     });
                     continue;
                 };
+                let Some(allocation) = arbitrated.allocation.as_ref() else {
+                    return Err(internal("a denial without an allocation"));
+                };
                 let mut refs = evidence(entry);
                 refs.push(format!("allocation:{}", allocation.allocation_hash()));
-                let alone = Contest {
-                    prepared: &prepared,
-                    requests: &requests,
-                    allocation,
-                    snapshot: &account.snapshot,
-                    limits: &policy.limits,
-                };
-                let competing = alone.competitor(index, denial)?;
-                let (row, reason) = capital_row(entry, at, &sized, denial, competing, refs)?;
-                release(&mut batch, entry, row, reason);
+                let (row, reason) =
+                    capital_row(entry, at, &sized, denial, competing.clone(), refs)?;
+                release(&mut batch, entry, row, (reason, None));
             }
         }
     }
-    batch.allocation = allocation.map(|allocation| {
-        let record = allocation.record();
-        AllocationCommit {
-            allocation_id: format!("allocation:{}", record.input_digest),
-            decided_at_ns: now,
-            record,
-        }
-    });
-    *seq = cursor;
     Ok(batch)
 }
 
@@ -2343,6 +2734,7 @@ fn within_budget(allocation: &Allocation, budget: usize) -> usize {
 fn prepare<'a>(
     draft: &'a EntryIntentDraft,
     input: &PlanInput<'a>,
+    sources: &Sources,
     seq: u64,
 ) -> Result<Prepared<'a>, PlanError> {
     let now = input.at.decision_at_ns();
@@ -2445,11 +2837,17 @@ fn prepare<'a>(
     if let (Some(setup), Some((_, timing))) = (setup.as_mut(), support) {
         setup.timing = timing;
     }
-    let playbook = match support {
-        Some((playbook, _)) => Some(playbook),
-        None => draft_playbook(&compiled.frozen.ir, setup.as_ref()).map(|playbook| {
-            after_breakout(playbook, draft, input.candidates.get(candidate), facts)
-        }),
+    // STR-32 §0-2: the playbook card, for a draft the planner can size.
+    let card = match &usable {
+        Ok(usable) => card_of(
+            draft,
+            &compiled.frozen.ir,
+            input,
+            usable.facts,
+            sources,
+            now,
+        )?,
+        Err(_) => None,
     };
     Ok(Prepared {
         draft,
@@ -2471,7 +2869,7 @@ fn prepare<'a>(
         quality,
         usable,
         setup,
-        playbook,
+        card,
         rule_archetype: compiled
             .frozen
             .ir
@@ -2484,8 +2882,9 @@ fn prepare<'a>(
     })
 }
 
-/// Gate 3's first two rows: the package is one this planner sizes, and the
-/// instrument's facts are the account's to size with.
+/// Gate 3's first rows (the gate table's `g10a`–`g10g`): the package is one
+/// this planner sizes, and the instrument's facts are the account's to size
+/// with — or which of them is not, and its refusal.
 fn usability<'a>(
     candidate: &CandidateId,
     ir: &NormalizedStrategyIr,
@@ -2493,7 +2892,12 @@ fn usability<'a>(
     draft: &EntryIntentDraft,
     account: &PlanAccount,
     quality: Quality,
-) -> Result<Usable<'a>, Refusal> {
+) -> Result<Usable<'a>, Unusable> {
+    let refuse =
+        |kind: UnusableKind, reason: NoTradeReason, quality: Quality, condition: String| Unusable {
+            kind,
+            refusal: Refusal::new(Gate::Instrument, reason, quality, condition),
+        };
     let sizing = match &ir.capital_policy {
         CapitalPolicy::RiskBased {
             risk_budget_policy_ref,
@@ -2504,8 +2908,8 @@ fn usability<'a>(
                 .find(|(reference, _)| *reference == risk_budget_policy_ref.as_str())
                 .map(|(_, bp)| *bp)
                 .ok_or_else(|| {
-                    Refusal::new(
-                        Gate::Instrument,
+                    refuse(
+                        UnusableKind::RiskBudget,
                         NoTradeReason::SafetyDeny,
                         quality,
                         format!(
@@ -2520,8 +2924,8 @@ fn usability<'a>(
             accumulation_plan_ref,
         } => {
             if !ACCUMULATION_PLANS.contains(&accumulation_plan_ref.as_str()) {
-                return Err(Refusal::new(
-                    Gate::Instrument,
+                return Err(refuse(
+                    UnusableKind::AccumulationPlan,
                     NoTradeReason::SafetyDeny,
                     quality,
                     format!(
@@ -2535,8 +2939,8 @@ fn usability<'a>(
             }
         }
         other => {
-            return Err(Refusal::new(
-                Gate::Instrument,
+            return Err(refuse(
+                UnusableKind::CapitalPolicy,
                 NoTradeReason::SafetyDeny,
                 quality,
                 format!(
@@ -2549,9 +2953,9 @@ fn usability<'a>(
         }
     };
     let instrument = candidate.instrument_id();
-    let not_ready = |quality: Quality, condition: String| {
-        Err(Refusal::new(
-            Gate::Instrument,
+    let not_ready = |kind: UnusableKind, quality: Quality, condition: String| {
+        Err(refuse(
+            kind,
             NoTradeReason::DataNotReady,
             quality,
             condition,
@@ -2559,6 +2963,7 @@ fn usability<'a>(
     };
     let Some(facts) = facts else {
         return not_ready(
+            UnusableKind::FactsMissing,
             Quality::Missing,
             format!("no market facts for {instrument}"),
         );
@@ -2566,6 +2971,7 @@ fn usability<'a>(
     let market = account.account.market();
     if facts.market != market {
         return not_ready(
+            UnusableKind::MarketMismatch,
             Quality::Unsupported,
             format!(
                 "MARKET_MISMATCH: facts of a {} instrument for a {} account",
@@ -2588,6 +2994,7 @@ fn usability<'a>(
         .any(|amount| amount.scale() != scale)
     {
         return not_ready(
+            UnusableKind::ScaleMismatch,
             Quality::Unsupported,
             format!(
                 "SCALE_MISMATCH: scenario prices and ADV must be at the account's money scale {scale}"
@@ -2598,6 +3005,7 @@ fn usability<'a>(
         && adv.raw() < 0
     {
         return not_ready(
+            UnusableKind::AdvNegative,
             Quality::Conflicted,
             format!("ADV {} of {instrument} is negative", adv.raw()),
         );
@@ -2609,6 +3017,28 @@ fn usability<'a>(
     })
 }
 
+/// A record that is no longer the draft's trigger, or whose intent is
+/// registered ([`standing`]; the gate table's `g0*`).
+enum Standing {
+    /// Skipped: [`STALE_DRAFT`], [`ALREADY_ORDERED`] or [`EXPIRED_DRAFT`].
+    Skip(SkippedDraft),
+    /// The intent is registered already: the candidate is only marked ordered.
+    Registered,
+}
+
+/// A draft whose record is no longer its trigger (`g0a`).
+const STALE_DRAFT: &str = "STALE_DRAFT";
+/// A draft ordered under its intent already (`g0b`).
+const ALREADY_ORDERED: &str = "ALREADY_ORDERED";
+/// A draft whose scenario expired (`g0c`).
+const EXPIRED_DRAFT: &str = "EXPIRED_DRAFT";
+/// A starter whose record is not a starter's to take (`g0s1`, [`starter_standing`]).
+const STARTER_STALE: &str = "STARTER_STALE";
+/// A starter outside its band (`g0s2`, `decide_starter_band`).
+const STARTER_INELIGIBLE: &str = "STARTER_INELIGIBLE";
+/// A starter refused at a gate: the record's reason and condition follow.
+const STARTER_REFUSED: &str = "STARTER_REFUSED";
+
 /// Whether the candidate's record is still the draft's trigger; `None` = it
 /// is, and the intent is not registered: plan it.
 fn standing(
@@ -2616,10 +3046,10 @@ fn standing(
     candidates: &CandidateRegistry,
     account: &PlanAccount,
     now: i64,
-) -> Option<Outcome> {
+) -> Option<Standing> {
     let candidate = &entry.draft.candidate_id;
     let skip = |code: &'static str, detail: String| {
-        Some(Outcome::Skip(SkippedDraft {
+        Some(Standing::Skip(SkippedDraft {
             candidate: candidate.clone(),
             code,
             detail,
@@ -2627,16 +3057,16 @@ fn standing(
     };
     let Some(record) = candidates.get(candidate) else {
         return skip(
-            "STALE_DRAFT",
+            STALE_DRAFT,
             "the registry holds no such candidate".to_string(),
         );
     };
     if !record.is_open() {
-        return skip("STALE_DRAFT", "the candidate is closed".to_string());
+        return skip(STALE_DRAFT, "the candidate is closed".to_string());
     }
     if record.scenario() != Some(&entry.draft.scenario) {
         return skip(
-            "STALE_DRAFT",
+            STALE_DRAFT,
             "the candidate carries another scenario".to_string(),
         );
     }
@@ -2648,7 +3078,7 @@ fn standing(
                 && record.last_step_at_ns() != Some(entry.decided_at_ns) =>
         {
             return skip(
-                "STALE_DRAFT",
+                STALE_DRAFT,
                 format!(
                     "triggered at {:?}, the draft was decided at {}",
                     record.last_step_at_ns(),
@@ -2660,42 +3090,42 @@ fn standing(
         Some(EntryState::OrderPending) => {
             return match record.order() {
                 Some(order) if order.intent_id == entry.intent_id => skip(
-                    "ALREADY_ORDERED",
+                    ALREADY_ORDERED,
                     format!("ordered under {} at {}", order.intent_id, order.at_ns),
                 ),
                 _ => skip(
-                    "STALE_DRAFT",
+                    STALE_DRAFT,
                     "the candidate is ordered under another intent".to_string(),
                 ),
             };
         }
         other => {
             return skip(
-                "STALE_DRAFT",
+                STALE_DRAFT,
                 format!("the entry is {}", other.map_or("absent", EntryState::code)),
             );
         }
     }
     if now < record.floor_ns() {
         return skip(
-            "STALE_DRAFT",
+            STALE_DRAFT,
             format!("the record's floor {} is after {now}", record.floor_ns()),
         );
     }
     if record.revision() == u32::MAX {
         return skip(
-            "STALE_DRAFT",
+            STALE_DRAFT,
             "the record's revision is exhausted".to_string(),
         );
     }
     if now >= entry.draft.scenario.coordinates().expiry_at_ns() {
         return skip(
-            "EXPIRED_DRAFT",
+            EXPIRED_DRAFT,
             "the scenario expired; the scan's TTL closes it".to_string(),
         );
     }
     if account.registered_intents.contains(&entry.intent_id) {
-        return Some(Outcome::Registered);
+        return Some(Standing::Registered);
     }
     None
 }
@@ -2817,10 +3247,11 @@ fn batch_checks(input: &PlanInput<'_>) -> Result<i64, PlanError> {
 }
 
 /// Gates 0–5 of one draft as [`plan`] judges it — the same batch checks,
-/// `prepare` and `judge` (module doc, "One path for a preview"): the sized
-/// request, or the refusal its row would state. `claimed` holds the
+/// `prepare` and the gate table (module doc, "One path for a preview"): the
+/// sized request, or the refusal its row would state. `claimed` holds the
 /// instruments sized earlier in the reader's own batch (empty for one draft
-/// alone); `seq` is the cursor the draft's links were keyed below. The
+/// alone); `seq` is the cursor the draft's links were keyed below; `gates`
+/// hold nothing ([`GateInput::holds`] `None`): a refusal is the row's. The
 /// record's standing, arbitration and the order are not judged; nothing is
 /// written and no sequence value is taken.
 ///
@@ -2830,47 +3261,55 @@ fn batch_checks(input: &PlanInput<'_>) -> Result<i64, PlanError> {
 pub(crate) fn judge_one(
     draft: &EntryIntentDraft,
     input: &PlanInput<'_>,
+    gates: &GateInput<'_>,
     claimed: &BTreeMap<String, CandidateId>,
     seq: u64,
 ) -> Result<Result<Sized, Refusal>, PlanError> {
     let base = batch_checks(input)?;
-    let entry = prepare(draft, input, seq)?;
-    judge(&entry, input, base, claimed)
+    let entry = prepare(draft, input, gates.sources, seq)?;
+    let request = gate::Request {
+        entry: &entry,
+        input,
+        claimed,
+        kind: gate::Kind::Trigger,
+        standing: None,
+    };
+    match gate::decide(request, gates, |usable, card| {
+        trigger_size(&entry, usable, input, base, card)
+    })? {
+        gate::Decided::Sized(sized) => Ok(Ok(sized)),
+        gate::Decided::Stopped(Outcome::Refused(refusal, _) | Outcome::Defect(refusal, _)) => {
+            Ok(Err(refusal))
+        }
+        gate::Decided::Stopped(
+            Outcome::Skip(..) | Outcome::Registered | Outcome::Held(_) | Outcome::Request(_),
+        ) => Err(internal(
+            "a preview reads no standing and holds nothing, yet its draft was skipped or held",
+        )),
+    }
 }
 
-/// Gates 2–5 for one draft: the sized request, or the refusal.
-fn judge(
+/// Gates 4–5 of a trigger the gate rows passed (module doc, "Sizing"): a
+/// `RISK_BASED` draft by [`size`] with its playbook `card`, a `TARGET_WEIGHT`
+/// one by [`size_tranche_one`].
+fn trigger_size(
     entry: &Prepared<'_>,
+    usable: &Usable<'_>,
     input: &PlanInput<'_>,
     base: i64,
-    claimed: &BTreeMap<String, CandidateId>,
+    card: Option<&PlaybookCard>,
 ) -> Judged {
-    if let Some(condition) = input.account.block().or_else(|| {
-        input.account.scope_block(
-            entry.draft.pin.management_owner_strategy(),
-            entry.instrument.as_str(),
-        )
-    }) {
-        return Ok(Err(entry.refusal(
-            Gate::Account,
-            NoTradeReason::SafetyDeny,
-            condition,
-        )));
-    }
-    let usable = match &entry.usable {
-        Ok(usable) => usable,
-        Err(refusal) => return Ok(Err(refusal.clone())),
-    };
-    match (
-        usable.sizing,
-        instrument_gate(entry, usable, input, claimed),
-    ) {
-        (_, Err(refusal)) => Ok(Err(refusal)),
-        (Sizing::Risk { risk_bp }, Ok(stop)) => match stop {
-            Some(stop) => size(entry, usable, input, base, stop, risk_bp),
-            None => Err(internal("a RISK_BASED draft passed gate 3 without a stop")),
-        },
-        (Sizing::TargetWeight { target_weight_bps }, Ok(_)) => {
+    match usable.sizing {
+        Sizing::Risk { risk_bp } => {
+            let stop = entry
+                .draft
+                .scenario
+                .coordinates()
+                .stop()
+                .ok_or_else(|| internal("a RISK_BASED draft passed gate 3 without a stop"))?;
+            size(entry, usable, input, base, stop, risk_bp, card)
+        }
+        Sizing::TargetWeight { target_weight_bps } => {
             size_tranche_one(entry, usable, input, base, target_weight_bps)
         }
     }
@@ -2909,149 +3348,232 @@ fn truth_condition(
     )
 }
 
-/// Gate 3's instrument rows: the instrument may take new risk now. `Ok` is
-/// the scenario's stop — required of `RISK_BASED`, absent from ACCUMULATE
-/// (§7-2 "stop 이 없으므로").
-fn instrument_gate(
-    entry: &Prepared<'_>,
-    usable: &Usable<'_>,
-    input: &PlanInput<'_>,
-    claimed: &BTreeMap<String, CandidateId>,
-) -> Result<Option<Price>, Refusal> {
-    let safety = |condition: String| {
-        Err(entry.refusal(Gate::Instrument, NoTradeReason::SafetyDeny, condition))
-    };
-    let now = input.at.decision_at_ns();
-    let account = input.account;
-    let facts = usable.facts;
-    let instrument = entry.instrument.as_str();
-    match facts.session {
-        // The session's last minute (KR: before the closing call; US: before
-        // the close): an order sent now would be withdrawn at the next clock
-        // (`manage.rs` ENTRY_WINDOW_CLOSED, ec C2) — the session's own limit,
-        // feasibility under decision h, so it waits, said.
+/// Gate 2 (the gate table's `g8be`, `g8de`): the account takes no new risk —
+/// its kill, a pause, clock health, draining, in [`PlanAccount::block`]'s
+/// order.
+fn account_refusal(entry: &Prepared<'_>, account: &PlanAccount) -> Option<Refusal> {
+    account
+        .block()
+        .map(|condition| entry.refusal(Gate::Account, NoTradeReason::SafetyDeny, condition))
+}
+
+/// Gate 2's kill scope (`g9s`): the draft's strategy or instrument is in an
+/// engaged kill scope.
+fn scope_refusal(entry: &Prepared<'_>, account: &PlanAccount) -> Option<Refusal> {
+    account
+        .scope_block(
+            entry.draft.pin.management_owner_strategy(),
+            entry.instrument.as_str(),
+        )
+        .map(|condition| entry.refusal(Gate::Account, NoTradeReason::SafetyDeny, condition))
+}
+
+/// Gate 3's session (`g5e1`–`g5e3`): new risk only in the regular session,
+/// and not in its last minute (KR: before the closing call; US: before the
+/// close) — an order sent now would be withdrawn at the next clock
+/// (`manage.rs` ENTRY_WINDOW_CLOSED, ec C2): the session's own limit,
+/// feasibility under decision h, so it waits, said.
+fn session_refusal(entry: &Prepared<'_>, facts: &InstrumentFacts, now: i64) -> Option<Refusal> {
+    let condition = match facts.session {
         Some(SessionState::Regular) if facts.session_after_lead != Some(SessionState::Regular) => {
-            return safety(format!(
+            format!(
                 "SESSION_CLOSING: the regular session ends within {} s of {now} — no new entry rests into the close",
                 ENTRY_CLOSE_LEAD_NS / 1_000_000_000
-            ));
+            )
         }
-        Some(SessionState::Regular) => {}
-        Some(session) => {
-            return safety(format!(
-                "session {}: new risk only in REGULAR (KR 09:00-15:20, US 09:30-16:00)",
-                session.code()
-            ));
-        }
-        None => return safety(format!("the calendar has no session verdict at {now}")),
-    }
-    if !account.fresh_instruments.contains(instrument) {
-        return safety(truth_condition(
-            instrument,
-            account.broker_truth.as_ref(),
-            now,
-        ));
-    }
-    if account
+        Some(SessionState::Regular) => return None,
+        Some(session) => format!(
+            "session {}: new risk only in REGULAR (KR 09:00-15:20, US 09:30-16:00)",
+            session.code()
+        ),
+        None => format!("the calendar has no session verdict at {now}"),
+    };
+    Some(entry.refusal(Gate::Instrument, NoTradeReason::SafetyDeny, condition))
+}
+
+/// Gate 3's broker truth (`g11*`): `MATCHED` and valid at `now`
+/// (`fresh_instruments`), else refused in [`truth_condition`]'s words.
+fn truth_refusal(entry: &Prepared<'_>, account: &PlanAccount, now: i64) -> Option<Refusal> {
+    let instrument = entry.instrument.as_str();
+    (!account.fresh_instruments.contains(instrument)).then(|| {
+        entry.refusal(
+            Gate::Instrument,
+            NoTradeReason::SafetyDeny,
+            truth_condition(instrument, account.broker_truth.as_ref(), now),
+        )
+    })
+}
+
+/// Gate 3's held instrument (`g12a`).
+fn held_refusal(entry: &Prepared<'_>, account: &PlanAccount) -> Option<Refusal> {
+    let held = account
         .snapshot
         .positions()
         .iter()
-        .any(|position| position.instrument() == &entry.instrument)
-    {
-        return safety(format!("INSTRUMENT_HELD: {instrument} is already held"));
-    }
-    // One position per instrument, whatever pair or package asks (STR-31
-    // §2-1): a second signal is refused by name, never dropped.
-    if account.occupied_instruments.contains(instrument) {
-        return safety(format!(
-            "INSTRUMENT_WORKING: {instrument} has a working BUY"
-        ));
-    }
-    if let Some(earlier) = claimed.get(instrument) {
-        return safety(format!(
-            "INSTRUMENT_TAKEN: {instrument} is sized earlier in this batch by {earlier}"
-        ));
-    }
+        .any(|position| position.instrument() == &entry.instrument);
+    held.then(|| {
+        entry.refusal(
+            Gate::Instrument,
+            NoTradeReason::SafetyDeny,
+            format!("INSTRUMENT_HELD: {} is already held", entry.instrument),
+        )
+    })
+}
+
+/// Gate 3's working BUY (`g12b`): one position per instrument, whatever pair
+/// or package asks (STR-31 §2-1) — a second signal is refused by name, never
+/// dropped.
+fn working_refusal(entry: &Prepared<'_>, account: &PlanAccount) -> Option<Refusal> {
+    let instrument = entry.instrument.as_str();
+    account.occupied_instruments.contains(instrument).then(|| {
+        entry.refusal(
+            Gate::Instrument,
+            NoTradeReason::SafetyDeny,
+            format!("INSTRUMENT_WORKING: {instrument} has a working BUY"),
+        )
+    })
+}
+
+/// Gate 3's instrument sized earlier in this batch (`g12t` — arbitration may
+/// still refuse the earlier one).
+fn taken_refusal(entry: &Prepared<'_>, claimed: &BTreeMap<String, CandidateId>) -> Option<Refusal> {
+    let instrument = entry.instrument.as_str();
+    claimed.get(instrument).map(|earlier| {
+        entry.refusal(
+            Gate::Instrument,
+            NoTradeReason::SafetyDeny,
+            format!("INSTRUMENT_TAKEN: {instrument} is sized earlier in this batch by {earlier}"),
+        )
+    })
+}
+
+/// Gate 3's price stop (`g12c`): required of `RISK_BASED` (`HARD_GATE`) —
+/// ACCUMULATE has none (§7-2 "stop 이 없으므로").
+fn stop_refusal(entry: &Prepared<'_>, usable: &Usable<'_>) -> Option<Refusal> {
     let scenario = &entry.draft.scenario;
-    let stop = scenario.coordinates().stop();
-    if stop.is_none() && matches!(usable.sizing, Sizing::Risk { .. }) {
-        return safety(format!(
-            "scenario {}@{} has no price stop (HARD_GATE)",
-            scenario.scenario_id(),
-            scenario.revision()
-        ));
-    }
+    let stopless =
+        scenario.coordinates().stop().is_none() && matches!(usable.sizing, Sizing::Risk { .. });
+    stopless.then(|| {
+        entry.refusal(
+            Gate::Instrument,
+            NoTradeReason::SafetyDeny,
+            format!(
+                "scenario {}@{} has no price stop (HARD_GATE)",
+                scenario.scenario_id(),
+                scenario.revision()
+            ),
+        )
+    })
+}
+
+/// A11 공시 하드블록 (`g13ea`, `g13eb`; `disclosure.rs`, every package).
+fn disclosure_refusal(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Refusal> {
     match &facts.disclosure {
-        DisclosureGate::NotApplicable | DisclosureGate::Clear { .. } => {}
-        DisclosureGate::Blocked { source, hit } => {
-            return safety(format!(
+        DisclosureGate::NotApplicable | DisclosureGate::Clear { .. } => None,
+        DisclosureGate::Blocked { source, hit } => Some(entry.refusal(
+            Gate::Instrument,
+            NoTradeReason::SafetyDeny,
+            format!(
                 "DISCLOSURE_BLOCK: {} in {source} (A11 HARD_GATE)",
                 hit.describe()
-            ));
-        }
-        DisclosureGate::Unknown { reason } => {
-            return Err(Refusal::new(
-                Gate::Instrument,
-                NoTradeReason::DataNotReady,
-                Quality::Missing,
-                format!("DISCLOSURE_UNKNOWN: {reason} (A11 HARD_GATE)"),
-            ));
-        }
+            ),
+        )),
+        DisclosureGate::Unknown { reason } => Some(Refusal::new(
+            Gate::Instrument,
+            NoTradeReason::DataNotReady,
+            Quality::Missing,
+            format!("DISCLOSURE_UNKNOWN: {reason} (A11 HARD_GATE)"),
+        )),
     }
+}
+
+/// `STRATEGY.md` §2 종목 상태 · §5-1 A16 (`g13ec`, `g13ed`): a replay with no
+/// observation at all passes (`designation_unobserved`).
+fn designation_refusal(
+    entry: &Prepared<'_>,
+    facts: &InstrumentFacts,
+    mode: ExecutionMode,
+) -> Option<Refusal> {
     match &facts.designation {
-        DesignationGate::NotApplicable | DesignationGate::Clear { .. } => {}
+        DesignationGate::NotApplicable | DesignationGate::Clear { .. } => None,
         DesignationGate::Blocked {
             blocks,
             observed_ns,
-        } => {
-            return safety(format!(
+        } => Some(entry.refusal(
+            Gate::Instrument,
+            NoTradeReason::SafetyDeny,
+            format!(
                 "DESIGNATION_BLOCK: {} (KRX designation observed at {observed_ns}; \
                  §2 · §5-1 A16 HARD_GATE)",
                 blocks.join(",")
-            ));
-        }
+            ),
+        )),
         DesignationGate::Unknown {
             observed: false, ..
-        } if input.mode == ExecutionMode::Replay => {}
-        DesignationGate::Unknown { reason, .. } => {
-            return Err(Refusal::new(
-                Gate::Instrument,
-                NoTradeReason::DataNotReady,
-                Quality::Missing,
-                format!("DESIGNATION_UNKNOWN: {reason} (§5-1 A16 HARD_GATE)"),
-            ));
-        }
+        } if mode == ExecutionMode::Replay => None,
+        DesignationGate::Unknown { reason, .. } => Some(Refusal::new(
+            Gate::Instrument,
+            NoTradeReason::DataNotReady,
+            Quality::Missing,
+            format!("DESIGNATION_UNKNOWN: {reason} (§5-1 A16 HARD_GATE)"),
+        )),
     }
-    for (quality, condition) in [
-        event_age(facts.last_market_event_ns, now),
-        quote_state(facts.quote, input, now),
-    ] {
-        if let Some(condition) = condition {
-            return Err(Refusal::new(
-                Gate::Instrument,
-                NoTradeReason::DataNotReady,
-                quality,
-                condition,
-            ));
-        }
-    }
-    // `STRATEGY.md` §5-1 X-3: the trigger is held, not reshaped — the release
-    // leaves the entry at `WATCH`, and a later trigger is judged again.
+}
+
+/// The market event (`g14e`, [`event_age`]).
+fn event_refusal(facts: &InstrumentFacts, now: i64) -> Option<Refusal> {
+    let (quality, condition) = event_age(facts.last_market_event_ns, now);
+    condition.map(|condition| {
+        Refusal::new(
+            Gate::Instrument,
+            NoTradeReason::DataNotReady,
+            quality,
+            condition,
+        )
+    })
+}
+
+/// The quote (`g15e*`, [`quote_state`]).
+fn quote_refusal(facts: &InstrumentFacts, input: &PlanInput<'_>, now: i64) -> Option<Refusal> {
+    let (quality, condition) = quote_state(facts.quote, input, now);
+    condition.map(|condition| {
+        Refusal::new(
+            Gate::Instrument,
+            NoTradeReason::DataNotReady,
+            quality,
+            condition,
+        )
+    })
+}
+
+/// `STRATEGY.md` §5-1 X-3 (`g16e*`): the trigger is held, not reshaped — the
+/// release leaves the entry at `WATCH`, and a later trigger is judged again; a
+/// replay with no VI recorded at all passes (`vi_unobserved`).
+fn vi_refusal(
+    entry: &Prepared<'_>,
+    facts: &InstrumentFacts,
+    mode: ExecutionMode,
+    now: i64,
+) -> Option<Refusal> {
     match vi_hold(facts.vi, now) {
-        None => {}
+        None => None,
         Some(ViHold::Unknown(ViUnknown::NoSource | ViUnknown::NoObservation))
-            if input.mode == ExecutionMode::Replay => {}
-        Some(hold @ ViHold::Unknown(_)) => {
-            return Err(Refusal::new(
-                Gate::Instrument,
-                NoTradeReason::DataNotReady,
-                Quality::Missing,
-                hold.condition(now),
-            ));
+            if mode == ExecutionMode::Replay =>
+        {
+            None
         }
-        Some(hold) => return safety(hold.condition(now)),
+        Some(hold @ ViHold::Unknown(_)) => Some(Refusal::new(
+            Gate::Instrument,
+            NoTradeReason::DataNotReady,
+            Quality::Missing,
+            hold.condition(now),
+        )),
+        Some(hold) => Some(entry.refusal(
+            Gate::Instrument,
+            NoTradeReason::SafetyDeny,
+            hold.condition(now),
+        )),
     }
-    Ok(stop)
 }
 
 /// A replay passed the A16 gate with no designation recorded (gate 3).
@@ -3073,6 +3595,11 @@ fn vi_unobserved(vi: ViState) -> bool {
 /// Gates 4 and 5: the limit, the stop's width, reward/risk and the size the
 /// 1R budget, ADV and the notional cap leave (module doc, "Sizing"); a setup
 /// ladder pair's are [`size_setup_ladder`]'s.
+///
+/// `card` is the draft's playbook card: STR-32 §0-2 (정민님 2026-10-13
+/// 03:2x), its grade picks one risk step of the base — A ×1.25 · B ×1 · C
+/// ×0.75 · D ×0.5 — and that is the only thing the score does to the size; a
+/// card under the threshold stopped at the gate table's `g19c*` before.
 fn size(
     entry: &Prepared<'_>,
     usable: &Usable<'_>,
@@ -3080,16 +3607,19 @@ fn size(
     base: i64,
     stop: Price,
     risk_bp: u32,
+    card: Option<&PlaybookCard>,
 ) -> Judged {
-    // STR-32 §0-2 (정민님 2026-10-13 03:2x): the playbook's grade picks one
-    // risk step of the base — A ×1.25 · B ×1 · C ×0.75 · D ×0.5 — and that is
-    // the only thing the score does to the size.
-    let card = playbook_card(entry, usable.facts);
-    if let Some(refusal) = below_threshold(entry, card.as_ref()) {
-        return Ok(Err(refusal));
-    }
-    let judged = size_tiered(entry, usable, input, base, stop, risk_bp, card.as_ref());
-    with_card(judged, card.as_ref())
+    let judged = size_tiered(entry, usable, input, base, stop, risk_bp, card);
+    with_card(judged, card)
+}
+
+/// Which of the score's rows a card is refused by (`g19c1`, `g19c2`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScoreRefusal {
+    /// No known row: no score to grade (rule .8).
+    CoverageLow,
+    /// Scored under the entry threshold.
+    BelowThreshold,
 }
 
 /// STR-32 §0-3 5 (정민님 2026-10-13 05:3x): a card scored under the entry
@@ -3101,7 +3631,10 @@ fn size(
 /// the regime, the coverage) — follows the condition as `evidence name=value`
 /// pairs, a scaled value written `raw e-scale` (lead 46 pre-install review 9:
 /// the refused rows measured per indicator like the entered ones).
-fn below_threshold(entry: &Prepared<'_>, card: Option<&PlaybookCard>) -> Option<Refusal> {
+fn below_threshold(
+    entry: &Prepared<'_>,
+    card: Option<&PlaybookCard>,
+) -> Option<(ScoreRefusal, Refusal)> {
     let full = card?;
     let card = &full.card;
     if card.enters() {
@@ -3124,7 +3657,9 @@ fn below_threshold(entry: &Prepared<'_>, card: Option<&PlaybookCard>) -> Option<
     // does not enter, by its coverage (`SCORE_COVERAGE_LOW:<coverage_ppm>`), never a
     // forced B; its rows say why each is unknown.
     if !card.scored() {
-        return Some(entry.refusal(
+        return Some((
+            ScoreRefusal::CoverageLow,
+            entry.refusal(
             Gate::Size,
             NoTradeReason::CapitalDeny,
             format!(
@@ -3133,9 +3668,11 @@ fn below_threshold(entry: &Prepared<'_>, card: Option<&PlaybookCard>) -> Option<
                 card.playbook.code(),
                 card.rule,
             ),
-        ));
+        )));
     }
-    Some(entry.refusal(
+    Some((
+        ScoreRefusal::BelowThreshold,
+        entry.refusal(
         Gate::Size,
         NoTradeReason::CapitalDeny,
         format!(
@@ -3146,7 +3683,7 @@ fn below_threshold(entry: &Prepared<'_>, card: Option<&PlaybookCard>) -> Option<
             card.coverage_ppm,
             card.rule,
         ),
-    ))
+    )))
 }
 
 /// [`size`] once the card's tier is known.
@@ -3750,59 +4287,36 @@ pub(super) fn spread_refusal(quote: Option<PreflightQuote>) -> Option<String> {
         .then(|| format!("spread {bid}/{ask} is wider than {MAX_SPREAD_BP} bp of the mid"))
 }
 
-/// The playbook of a draft of `ir` (STR-32): its setup pair's
-/// (`playbook::of_pair`), `PB-MOM` for an intraday momentum package (no pair:
-/// its candidates come from the rank lists), `None` otherwise.
-fn draft_playbook(ir: &NormalizedStrategyIr, setup: Option<&SetupDraft>) -> Option<Playbook> {
-    if let Some(setup) = setup {
-        let (code, timing) = *SETUP_TIMINGS.get(setup.catalog)?;
-        return stock_strategy::playbook::of_pair(code, timing);
-    }
-    ir.discovery
-        .policy_ref
-        .as_ref()
-        .and_then(DiscoveryRule::of)
-        .filter(|rule| rule.kind() == DiscoveryKind::IntradayMomentum)
-        .map(|_| Playbook::Mom)
+/// What this host supplies a draft's score (STR-32 §0-2; the feature layer's `score_*`, which
+/// picks the playbook and its table): the runner's readings and the draft's own — the ask over
+/// `E`, the room to the next resistance band in R, the zone at `E` and its hold, the breakout's
+/// low hold and volume, the sell depth over its pivot — whichever playbook the layer scores it on,
+/// and the evidence its card's link states beside the card.
+struct ScoreSupply {
+    inputs: ScoreInputs,
+    /// `(indicator id, (cause code, its number))` of every reading stated as missing.
+    causes: Vec<(&'static str, (&'static str, i64))>,
+    /// The regime bucket the table is chosen by, or why there is none.
+    regime: Result<&'static str, (&'static str, i64)>,
+    news_window: Option<(NaiveDate, NaiveDate)>,
+    rs_benchmark: Option<String>,
+    /// Which band `zone_hold_at_e` read — kept by the card for a playbook whose table reads it.
+    hold_basis: Option<&'static str>,
+    sector_stamps: Vec<(String, i128, u8)>,
+    /// Every record row, the runner's reading or the draft's own, or why there is none.
+    records: Vec<(&'static str, u8, StatedRecord)>,
 }
 
-/// The playbook the draft's trigger fired under (lead 46 pre-install review
-/// 2026-10-13): a `PB-BRK` pair whose breakout a D1 close confirmed fires by the
-/// `PB-BRK-PB` rule (`scan.rs` `playbook_verdict`), so it is scored on the
-/// `PB-BRK-PB` table and carded `PB_BRK_PB` — the same test on the same inputs:
-/// `playbook_entry::breakout_confirmed` over the scenario's `E`, the candidate's
-/// detection instant (its creation, `scan::after_breakout`'s) and the runner's last
-/// [`super::score_geometry::BREAKOUT_CONTEXT`] completed D1 bars (a breakout older than
-/// those is not seen here). Every other playbook, and a draft without its record or
-/// facts, keeps the pair's.
-fn after_breakout(
-    playbook: Playbook,
-    draft: &EntryIntentDraft,
-    record: Option<&CandidateRecord>,
-    facts: Option<&InstrumentFacts>,
-) -> Playbook {
-    if playbook != Playbook::Brk {
-        return playbook;
-    }
-    let (Some(record), Some(facts)) = (record, facts) else {
-        return playbook;
-    };
-    let confirmed = stock_data::structure::playbook_entry::breakout_confirmed(
-        draft.scenario.coordinates().entry(),
-        record.created().occurred_at_ns(),
-        &facts.score_context.d1_recent,
-    );
-    if confirmed { Playbook::BrkPb } else { playbook }
-}
+/// The playbook of PB-BRK's sell depth over its pivot (a record row): another playbook's card
+/// states `NOT_PB_BRK` for it.
+const PIVOT_SELL_DEPTH: &str = "book_pivot_sell_depth";
 
-/// The draft's playbook score card (STR-32 §0-2): its setup pair's playbook
-/// scored on the runner's indicator readings; `None` for a draft without a
-/// pair, or a playbook §0-2 has no table for (PB-RET, PB-EVT — the base risk).
-fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<PlaybookCard> {
-    let playbook = entry.playbook?;
+/// The draft's [`ScoreSupply`] from its facts (module doc, "Sizing").
+#[allow(clippy::too_many_lines)]
+fn score_supply(draft: &EntryIntentDraft, facts: &InstrumentFacts) -> ScoreSupply {
     // The draft's own readings (`score_geometry.rs`): the ask over `E`, and
     // the room to the next resistance band in R.
-    let coordinates = entry.draft.scenario.coordinates();
+    let coordinates = draft.scenario.coordinates();
     let e = stock_data::bar::to_f64(coordinates.entry());
     let h = coordinates.stop().map_or(e, stock_data::bar::to_f64);
     let resistance = super::score_geometry::next_resistance_r(
@@ -3823,18 +4337,12 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
         )],
         _ => Vec::new(),
     };
-    // The zone at E (af's bands): its evidence and timeframes, or the known
-    // state that no band lies there (f = 0).
+    // The zone at E (af's bands): its evidence and timeframes and (rule .7, PB-PULL's) its
+    // hold, or the known state that no band lies there (f = 0).
     let evidence_id = stock_strategy::playbook::score::ZONE_EVIDENCE_COUNT;
     let tfs_id = stock_strategy::playbook::score::ZONE_TIMEFRAME_COUNT;
-    // Rule .7: PB-PULL's hold of that band.
     let hold_id = stock_strategy::playbook::score::ZONE_HOLD_AT_E;
-    let reads_hold = stock_strategy::playbook::score::table(playbook)
-        .is_some_and(|rows| rows.iter().any(|row| row.id == hold_id));
-    let zone_ids: Vec<&'static str> = [evidence_id, tfs_id]
-        .into_iter()
-        .chain(reads_hold.then_some(hold_id))
-        .collect();
+    let zone_ids = [evidence_id, tfs_id, hold_id];
     let mut zone_readings: Vec<(&'static str, super::score_inputs::Reading)> = Vec::new();
     let mut hold_basis = None;
     match &facts.zones {
@@ -3868,17 +4376,15 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
                 Some((evidence, tfs, hold, inside)) => {
                     zone_readings.push((evidence_id, Ok(f64::from(evidence))));
                     zone_readings.push((tfs_id, Ok(f64::from(tfs))));
-                    if reads_hold {
-                        hold_basis = Some(if inside { "in_band" } else { "side_band" });
-                        zone_readings.push((
-                            hold_id,
-                            hold.map_err(|code| super::score_inputs::Missing {
-                                code,
-                                value: 1,
-                                detail: "the band at E".to_owned(),
-                            }),
-                        ));
-                    }
+                    hold_basis = Some(if inside { "in_band" } else { "side_band" });
+                    zone_readings.push((
+                        hold_id,
+                        hold.map_err(|code| super::score_inputs::Missing {
+                            code,
+                            value: 1,
+                            detail: "the band at E".to_owned(),
+                        }),
+                    ));
                 }
                 None => {
                     for &id in &zone_ids {
@@ -3901,45 +4407,29 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
         ),
     )];
     // PB-BRK-PB's and PB-RET's breakout-low hold at the draft's E (weight priors §4-3).
-    let holds_id = stock_strategy::playbook::score::PULLBACK_HOLDS_BREAKOUT_LOW;
-    if stock_strategy::playbook::score::table(playbook)
-        .is_some_and(|rows| rows.iter().any(|row| row.id == holds_id))
-    {
-        own.push((
-            holds_id,
-            super::score_geometry::pullback_holds_breakout_low(&facts.score_context.d1_recent, e),
-        ));
-    }
+    own.push((
+        stock_strategy::playbook::score::PULLBACK_HOLDS_BREAKOUT_LOW,
+        super::score_geometry::pullback_holds_breakout_low(&facts.score_context.d1_recent, e),
+    ));
     // Their breakout day's volume against the 50 sessions before it (lead 46 pre-install review 7).
     let volume_id = stock_strategy::playbook::score::BREAKOUT_VOLUME_MULTIPLE;
-    if stock_strategy::playbook::score::table(playbook)
-        .is_some_and(|rows| rows.iter().any(|row| row.id == volume_id))
-        && !runner_states(volume_id)
-    {
+    if !runner_states(volume_id) {
         own.push((
             volume_id,
             super::score_geometry::breakout_volume_multiple(&facts.score_context.d1_recent, e),
         ));
     }
-    // SB-64: PB-BRK's sell depth over its pivot (a record row, weight 0).
+    // SB-64: PB-BRK's sell depth over its pivot (a record row, weight 0; [`PIVOT_SELL_DEPTH`]).
     own.push((
-        "book_pivot_sell_depth",
-        if playbook == stock_strategy::playbook::Playbook::Brk {
-            super::score_inputs::pivot_sell_depth(
-                facts.score_context.book.as_ref(),
-                e,
-                stock_data::indicators::wilder_atr(&facts.score_context.d1_recent, 14)
-                    .ok()
-                    .flatten()
-                    .map(|atr| atr.stat()),
-            )
-        } else {
-            Err(super::score_inputs::Missing {
-                code: "NOT_PB_BRK",
-                value: 1,
-                detail: "the pivot's sell depth is PB-BRK's".to_owned(),
-            })
-        },
+        PIVOT_SELL_DEPTH,
+        super::score_inputs::pivot_sell_depth(
+            facts.score_context.book.as_ref(),
+            e,
+            stock_data::indicators::wilder_atr(&facts.score_context.d1_recent, 14)
+                .ok()
+                .flatten()
+                .map(|atr| atr.stat()),
+        ),
     ));
     let own_room = match resistance {
         Ok(Some(r)) => Some(Ok(r)),
@@ -3967,20 +4457,10 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
                 }),
         )
         .collect();
-    let inputs: Vec<(&str, Option<f64>)> = stated
-        .iter()
-        .map(|(id, value)| (*id, value.as_ref().ok().copied()))
-        .collect();
     let causes = stated
         .iter()
         .filter_map(|(id, value)| value.as_ref().err().map(|cause| (*id, *cause)))
         .collect();
-    // STR-32 §0-3 4: the table of the instrument's regime bucket (02's
-    // `regime_bucket`); no bucket = the base table, said on the link.
-    let regime = facts
-        .regime_bucket
-        .ok()
-        .and_then(stock_strategy::playbook::score::RegimeBucket::parse);
     // SB-64: every record row, the runner's reading or `NO_PRODUCER` (weight 0, never scored).
     let records = stock_strategy::playbook::score::RECORD_ROWS
         .iter()
@@ -3992,18 +4472,88 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
             (id, scale, reading)
         })
         .collect();
-    stock_strategy::playbook::score::score_in(playbook, regime, &inputs, &states).map(|card| {
-        PlaybookCard {
-            card,
-            causes,
-            regime: facts.regime_bucket,
-            news_window: facts.score_context.news_window,
-            rs_benchmark: facts.score_context.rs_benchmark.clone(),
-            hold_basis,
-            sector_stamps: facts.score_context.sector_stamps.clone(),
-            records,
-        }
-    })
+    // STR-32 §0-3 4: the table of the instrument's regime bucket (02's `regime_bucket`); no
+    // bucket = the base table, said on the link.
+    let regime = match facts.regime_bucket {
+        Ok(bucket) => stock_strategy::playbook::score::RegimeBucket::parse(bucket)
+            .ok_or(("REGIME_BUCKET_UNKNOWN", 1)),
+        Err((cause, number)) => Err((cause, u32::try_from(number).unwrap_or(u32::MAX))),
+    };
+    ScoreSupply {
+        inputs: ScoreInputs {
+            regime,
+            readings: stated
+                .iter()
+                .map(|(id, value)| ((*id).to_owned(), value.as_ref().ok().copied()))
+                .collect(),
+            states: states
+                .iter()
+                .map(|(id, code, f_ppm)| ((*id).to_owned(), *code, *f_ppm))
+                .collect(),
+        },
+        causes,
+        regime: facts.regime_bucket,
+        news_window: facts.score_context.news_window,
+        rs_benchmark: facts.score_context.rs_benchmark.clone(),
+        hold_basis,
+        sector_stamps: facts.score_context.sector_stamps.clone(),
+        records,
+    }
+}
+
+/// The draft's playbook score card (STR-32 §0-2): the feature layer's (`score_*`, one card a
+/// subject — the playbook its support's, else its pair's, PB-MOM for an intraday momentum
+/// package, a PB-BRK pair a D1 close confirmed on PB-BRK-PB's table; lead 6e F-8) over this
+/// host's [`ScoreSupply`]; `None` for a draft without a playbook, or one §0-2 has no table for
+/// (PB-RET, PB-EVT — the base risk).
+///
+/// # Errors
+///
+/// [`PlanError::Internal`] when the feature layer refuses the supply (a column it does not know).
+fn card_of(
+    draft: &EntryIntentDraft,
+    ir: &NormalizedStrategyIr,
+    input: &PlanInput<'_>,
+    facts: &InstrumentFacts,
+    sources: &Sources,
+    now: i64,
+) -> Result<Option<PlaybookCard>, PlanError> {
+    let supply = score_supply(draft, facts);
+    let candidate = &draft.candidate_id;
+    let market = input.account.account.market();
+    let coordinates = draft.scenario.coordinates();
+    let subject = Subject {
+        market,
+        instrument: candidate.instrument_id().to_owned(),
+        session: None,
+        anchors: SubjectAnchors {
+            entry_e: Some(coordinates.entry()),
+            // The candidate's detection: its record's creation (`after_breakout_now`); none
+            // without the record, which keeps a PB-BRK pair on its own table.
+            detected_ns: input
+                .candidates
+                .get(candidate)
+                .map(|record| record.created().occurred_at_ns()),
+            ..SubjectAnchors::default()
+        },
+        params: BTreeMap::new(),
+        setup: Some(super::scan::entry::setup_context(
+            ir,
+            candidate.structural_scope(),
+            Some(coordinates),
+        )),
+        score: Some(supply.inputs.clone()),
+    };
+    let supplied = FeatureLayer::new(sources.subset(market, candidate.instrument_id()))
+        .supply(&["score_known"], &[subject], AsOf::at(now))
+        .map_err(internal)?;
+    let Some(card) = supplied
+        .explanation(0)
+        .and_then(|explanation| explanation.score.clone())
+    else {
+        return Ok(None);
+    };
+    Ok(Some(PlaybookCard::of(card, supply)))
 }
 
 /// One `STRUCTURE.CONFLUENCE` band: `(lo, hi, evidence_n, timeframes, hold, inside)` — the hold
@@ -4046,6 +4596,7 @@ fn leg_holds(
 }
 
 /// A draft's score card and why each unknown row is unknown.
+#[derive(Clone)]
 struct PlaybookCard {
     card: ScoreCard,
     /// `(indicator id, (cause code, its number))` of every reading the runner
@@ -4069,6 +4620,40 @@ struct PlaybookCard {
 
 /// A record row's reading: the value, or `(cause, number)`.
 type StatedRecord = Result<f64, (&'static str, i64)>;
+
+impl PlaybookCard {
+    /// The feature layer's `card` with this host's evidence, the playbook-specific parts as the
+    /// card's playbook keeps them: which band `zone_hold_at_e` read for a table that reads it,
+    /// PB-BRK's sell depth for PB-BRK (`NOT_PB_BRK` for another).
+    fn of(card: ScoreCard, supply: ScoreSupply) -> PlaybookCard {
+        let reads_hold =
+            stock_strategy::playbook::score::table(card.playbook).is_some_and(|rows| {
+                rows.iter()
+                    .any(|row| row.id == stock_strategy::playbook::score::ZONE_HOLD_AT_E)
+            });
+        let records = supply
+            .records
+            .into_iter()
+            .map(|(id, scale, reading)| {
+                if id == PIVOT_SELL_DEPTH && card.playbook != Playbook::Brk {
+                    (id, scale, Err(("NOT_PB_BRK", 1)))
+                } else {
+                    (id, scale, reading)
+                }
+            })
+            .collect();
+        PlaybookCard {
+            card,
+            causes: supply.causes,
+            regime: supply.regime,
+            news_window: supply.news_window,
+            rs_benchmark: supply.rs_benchmark,
+            hold_basis: supply.hold_basis.filter(|_| reads_hold),
+            sector_stamps: supply.sector_stamps,
+            records,
+        }
+    }
+}
 
 /// `base` stepped by the card's grade ([`ScoreCard::apply_tier`]); the base
 /// without a card. Rounds down, as the kernel.
@@ -4445,7 +5030,7 @@ fn size_tranche_one(
 fn chase_anchor(entry: &Prepared<'_>, stop: Price) -> Price {
     let coordinates = entry.draft.scenario.coordinates();
     let e = coordinates.entry();
-    if entry.playbook != Some(Playbook::BrkPb) {
+    if entry.playbook() != Some(Playbook::BrkPb) {
         return e;
     }
     let (Some(x), Some(cushion_ppm)) = (
@@ -4541,6 +5126,127 @@ impl InstrumentFacts {
 /// plus the rounding the venue adds when it charges each fill its own fee
 /// rounded up — at most one unit less than one per fill, and `qty` shares fill
 /// in at most `qty` fills (module doc, "Sizing").
+/// A live account's request held to its declared caps ([`LiveCaps`], lead 6e 10-14): its
+/// shares floored to what the per-order cap and what the day's cap still leaves hold at its
+/// limit (`execution::live_caps::notional`, the venue's measure) — the owner's own limits, so
+/// the clip is recorded (`live_cap_clipped_from_qty`, the binding cap's `live_cap_order` or
+/// `live_cap_daily`), never a multiplier, and its notional, fee budget and loss follow the
+/// shares. Less than one share refuses it `CAPITAL_DENY` (`LIVE_ORDER_NOTIONAL_CAP`,
+/// `LIVE_DAILY_NEW_RISK_CAP`): no intent is burned on the venue's refusal. The day's room
+/// `daily` takes the request's notional, so a later request of the batch is held to what the
+/// earlier ones left. Any other account's request passes as it is.
+fn live_clip(
+    entry: &Prepared<'_>,
+    mut sized: Sized,
+    policy: &PlanPolicy,
+    daily: &Cell<i128>,
+) -> Result<Result<Sized, Refusal>, PlanError> {
+    let Some(caps) = &policy.live_caps else {
+        return Ok(Ok(sized));
+    };
+    let scale = sized.requested.scale();
+    let notional = |shares: i64| -> Result<i128, PlanError> {
+        crate::execution::live_caps::notional(
+            sized.limit,
+            Qty::new(shares, 0).map_err(internal)?,
+            scale,
+        )
+        .ok_or_else(|| internal("a live request's notional overflows"))
+    };
+    let per_share = notional(1)?;
+    if per_share <= 0 {
+        return Err(internal("a live request's limit has no notional"));
+    }
+    let per_order = i128::from(caps.per_order.raw());
+    let left = daily.get();
+    let (by_order, by_day) = (per_order.max(0) / per_share, left.max(0) / per_share);
+    if by_order.min(by_day) < 1 {
+        let (code, what, cap) = if by_order < 1 {
+            ("LIVE_ORDER_NOTIONAL_CAP", "per-order cap", per_order)
+        } else {
+            ("LIVE_DAILY_NEW_RISK_CAP", "daily new-risk cap", left)
+        };
+        return Ok(Err(entry.refusal(
+            Gate::Size,
+            NoTradeReason::CapitalDeny,
+            format!(
+                "{code}: the account's {what} leaves {cap} (raw, money scale {scale}), below one \
+                 share at {}",
+                sized.limit.raw()
+            ),
+        )));
+    }
+    let shares = i128::from(sized.qty);
+    let fits = by_order.min(by_day);
+    if fits < shares {
+        let money = |raw: i128| -> Result<Money, PlanError> {
+            Money::new(i64::try_from(raw).map_err(internal)?, scale).map_err(internal)
+        };
+        let clipped = i64::try_from(fits).map_err(internal)?;
+        let at_cap = notional(clipped)?;
+        let fee = fee_budget(at_cap, fits, &policy.fees);
+        let binding = if by_order <= by_day {
+            "live_cap_order"
+        } else {
+            "live_cap_daily"
+        };
+        sized
+            .evidence
+            .push(("live_cap_clipped_from_qty".into(), shares, 0));
+        sized.evidence.push((binding.into(), 1, 0));
+        sized.loss = money(i128::from(sized.loss.raw()) * fits / shares)?;
+        sized.qty = clipped;
+        sized.fee_budget = money(fee)?;
+        sized.exposure = money(at_cap)?;
+        sized.requested = money(at_cap + fee)?;
+        // A setup ladder's legs follow its entry (`clip_plan_legs`).
+        if let Some(ladder) = sized.ladder.as_mut() {
+            let legs = clip_plan_legs(&mut ladder.plan, clipped)?;
+            if legs > 0 {
+                sized
+                    .evidence
+                    .push(("live_cap_legs_clipped".into(), legs, 0));
+            }
+        }
+    }
+    daily.set(left.saturating_sub(notional(sized.qty)?));
+    Ok(Ok(sized))
+}
+
+/// The ladder legs of `plan` held to `entry` shares (lead 6e 10-14): a NonIncreasing plan's
+/// leg is never larger than its entry — the lot's opening checks it (`PositionState`'s
+/// `a ladder leg is no larger than the entry`) — so an entry the live caps clipped clips every
+/// larger leg to it; the legs stay non-increasing among themselves. A ladder profile's plan
+/// (`DECLARED_RISING`) buys more below by design and is left as it is. How many legs it
+/// clipped.
+fn clip_plan_legs(plan: &mut StarterPlan, entry: i64) -> Result<i128, PlanError> {
+    if matches!(plan.origin, LadderOrigin::Profile { .. }) {
+        return Ok(0);
+    }
+    let mut clipped = 0;
+    for rung in plan
+        .rungs
+        .iter_mut()
+        .filter(|rung| rung.kind == RungKind::Ladder && rung.qty.raw() > entry)
+    {
+        rung.qty = Qty::new(entry, rung.qty.scale()).map_err(internal)?;
+        clipped += 1;
+    }
+    Ok(clipped)
+}
+
+/// The economic book an automatic entry's lot is kept in (lead 6e decision 2, 2026-10-14;
+/// `stock_domain::human::EconomicBook`): a live account's `AUTO_LIVE`, every other account's —
+/// Shadow and paper — `SHADOW`. Every later action of the lot inherits it (`manage`'s
+/// `ManageMemory::book`), and the lot ledger holds an `AUTO_LIVE` lot to the `AUTO` actor.
+const fn automatic_book(mode: ExecutionMode) -> EconomicBook {
+    if mode.is_real_money() {
+        EconomicBook::AutoLive
+    } else {
+        EconomicBook::Shadow
+    }
+}
+
 fn fee_budget(notional: i128, qty: i128, fees: &FeeSchedule) -> i128 {
     let rate = match fees {
         FeeSchedule::Kr(model) => model.commission_rate(),
@@ -4624,6 +5330,10 @@ pub struct StarterDraft {
     pub draft: EntryIntentDraft,
     /// The observed price the starter decision read, on the price grid.
     pub price: Price,
+    /// That print's quality, as the view stated it (the feature layer's decision price).
+    pub price_quality: Quality,
+    /// That print's instant (its fact's `occurred_at_ns`), UTC ns.
+    pub price_at_ns: i64,
     /// Support levels below the price (raw, price scale) — today the key
     /// levels' `build_structures_below`; the ladder kernel takes any list.
     pub supports_below: Vec<i128>,
@@ -4807,6 +5517,9 @@ pub struct StarterBatch {
     /// Starters not planned, and why: ineligible (`STARTER_INELIGIBLE`), or
     /// refused at a gate (`STARTER_REFUSED`, the gate's reason and condition).
     pub skipped: Vec<SkippedDraft>,
+    /// The starters a defect of the gate refused (`PlanBatch::defects`): each
+    /// also skipped `STARTER_REFUSED`.
+    pub defects: Vec<(CandidateId, &'static str, String)>,
 }
 
 /// What a sized starter adds to a [`Sized`] request.
@@ -4827,7 +5540,8 @@ struct StarterSized {
 ///
 /// * the candidate is open, `WATCH` or `ARMED` on the starter's scenario,
 ///   before its expiry, and has had no starter ([`StarterInput::started`]);
-/// * [`decide_starter_band`] at [`starter_band_bp`] (정민님 2026-10-13 decision h: the
+/// * `swing_ladder::decide_starter_band` at [`starter_band_bp`] — the gate table's `g0s2`, the
+///   feature layer's `in_starter_band` (정민님 2026-10-13 decision h: the
 ///   starter's definition is the score card — [`below_threshold`] in sizing — and this band;
 ///   its confirmation the socket print the runner's draft read): below the trigger within the
 ///   draft's own chase cap. The §3-3 grade and the source are stamped on the
@@ -4845,8 +5559,47 @@ struct StarterSized {
 /// One arbitration over the granted requests on the account's snapshot, held
 /// to `frame_budget`. A refusal writes no no-trade row and moves no candidate
 /// — the candidate keeps waiting for its trigger; it is reported in
-/// [`StarterBatch::skipped`].
-pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterBatch, PlanError> {
+/// [`StarterBatch::skipped`]. The gates are the gate table's starter rows
+/// (`gates`, `gate`: `g0s1`, `g0s2`, then a trigger's own, the starters'
+/// `claimed` the batch's own).
+pub fn plan_starters(
+    input: &StarterInput<'_>,
+    gates: &GateInput<'_>,
+    seq: &mut u64,
+) -> Result<StarterBatch, PlanError> {
+    plan_sides(None, Some(input), gates, seq).map(|(_, batch)| batch)
+}
+
+/// The starters' side of an account's tick: its starters past gate 0 in the
+/// capital order, what the gates skipped (with the defects), and the sized
+/// ones waiting for the arbitration.
+#[derive(Default)]
+struct StarterStage<'a> {
+    prepared: Vec<(&'a StarterDraft, Prepared<'a>)>,
+    /// `(index into prepared, the sized starter)`, in the capital order.
+    sized: Vec<(usize, StarterSized)>,
+    batch: StarterBatch,
+}
+
+impl StarterStage<'_> {
+    /// [`TriggerStage::mints`], for this side.
+    fn mints(&self) -> bool {
+        self.prepared.iter().any(|(_, entry)| entry.setup.is_some())
+            || self
+                .prepared
+                .windows(2)
+                .any(|pair| pair[0].1.entry_key > pair[1].1.entry_key)
+    }
+}
+
+/// Gate 0 and the starter rows of the gate table for the tick's starters
+/// ([`plan_starters`]).
+fn starter_stage<'a>(
+    input: &StarterInput<'a>,
+    gates: &GateInput<'_>,
+    seq: u64,
+    daily: &Cell<i128>,
+) -> Result<StarterStage<'a>, PlanError> {
     let StarterInput {
         starters,
         candidates,
@@ -4883,8 +5636,7 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
         setup: input.setup,
     };
 
-    let mut batch = StarterBatch::default();
-    let mut prepared = Vec::with_capacity(starters.len());
+    let mut stage = StarterStage::default();
     let mut seen = BTreeSet::new();
     for starter in starters {
         let candidate = &starter.draft.candidate_id;
@@ -4894,37 +5646,27 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
                 reason: "two starters for one candidate".to_owned(),
             });
         }
-        prepared.push((starter, prepare_starter(starter, &plan_input, *seq)?));
+        stage.prepared.push((
+            starter,
+            prepare_starter(starter, &plan_input, gates.sources, seq)?,
+        ));
     }
-    // The capital order, as `plan`'s (module doc, "Capital priority").
-    prepared.sort_by(|left, right| {
+    // The capital order, as the triggers' (module doc, "Capital priority").
+    stage.prepared.sort_by(|left, right| {
         grade_order(&left.1)
             .cmp(&grade_order(&right.1))
             .then_with(|| left.1.entry_key.cmp(&right.1.entry_key))
     });
 
-    let skip =
-        |batch: &mut StarterBatch, entry: &Prepared<'_>, code: &'static str, detail: String| {
-            batch.skipped.push(SkippedDraft {
-                candidate: entry.draft.candidate_id.clone(),
-                code,
-                detail,
-            });
-        };
     let mut claimed: BTreeMap<String, CandidateId> = BTreeMap::new();
-    let mut sized: Vec<(usize, StarterSized)> = Vec::new();
-    for (index, (starter, entry)) in prepared.iter().enumerate() {
-        if let Some(why) = starter_standing(entry, candidates, account, started, now) {
-            skip(&mut batch, entry, "STARTER_STALE", why);
-            continue;
-        }
+    for (index, (starter, entry)) in stage.prepared.iter().enumerate() {
         let candidate = &entry.draft.candidate_id;
         let family = entry
             .usable
             .as_ref()
             .ok()
             .and_then(|usable| usable.facts.family);
-        // The runner's pre-filter reads the same band (`runner.rs` `plan_account_starters`).
+        // The runner's pre-filter reads the same band (`runner.rs` `starter_drafts`).
         let band_bp = input
             .active
             .members
@@ -4932,135 +5674,197 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
             .map_or(0, |member| {
                 starter_band_bp(&member.verified.compiled.frozen.ir, candidate, family)
             });
-        let decision = decide_starter_band(
-            i128::from(starter.price.raw()),
-            i128::from(entry.draft.scenario.coordinates().entry().raw()),
-            ApproachSide::Below,
-            band_bp,
-        );
-        if !decision.eligible {
-            skip(
-                &mut batch,
-                entry,
-                "STARTER_INELIGIBLE",
-                decision.reason.to_owned(),
-            );
-            continue;
-        }
-        if let Some(condition) = account.block().or_else(|| {
-            account.scope_block(
-                entry.draft.pin.management_owner_strategy(),
-                entry.instrument.as_str(),
-            )
-        }) {
-            skip(
-                &mut batch,
-                entry,
-                "STARTER_REFUSED",
-                format!("SAFETY_DENY: {condition}"),
-            );
-            continue;
-        }
-        let usable = match &entry.usable {
-            Ok(usable) => usable,
-            Err(refusal) => {
-                skip(&mut batch, entry, "STARTER_REFUSED", describe(refusal));
-                continue;
+        let request = gate::Request {
+            entry,
+            input: &plan_input,
+            claimed: &claimed,
+            kind: gate::Kind::Starter { starter, band_bp },
+            standing: starter_standing(entry, candidates, account, started, now).map(|why| {
+                Standing::Skip(SkippedDraft {
+                    candidate: candidate.clone(),
+                    code: STARTER_STALE,
+                    detail: why,
+                })
+            }),
+        };
+        let decided = gate::decide(request, gates, |usable, _| match usable.sizing {
+            Sizing::Risk { risk_bp } => {
+                let stop =
+                    entry.draft.scenario.coordinates().stop().ok_or_else(|| {
+                        internal("a RISK_BASED starter passed gate 3 without a stop")
+                    })?;
+                match size_starter(entry, starter, usable, &plan_input, base, stop, risk_bp)? {
+                    Ok(mut result) => {
+                        let planned = result.sized.qty;
+                        match live_clip(entry, result.sized, policy, daily)? {
+                            Ok(sized) => {
+                                // A clipped starter's legs follow it (`clip_plan_legs`), and its
+                                // claim is the plan it now is.
+                                if sized.qty < planned {
+                                    let legs = clip_plan_legs(&mut result.starter, sized.qty)?;
+                                    result.conditional_claim = result
+                                        .starter
+                                        .rungs
+                                        .iter()
+                                        .map(|rung| {
+                                            i128::from(rung.qty.raw())
+                                                * i128::from(rung.price.raw())
+                                        })
+                                        .sum();
+                                    result.sized = sized;
+                                    if legs > 0 {
+                                        result.sized.evidence.push((
+                                            "live_cap_legs_clipped".into(),
+                                            legs,
+                                            0,
+                                        ));
+                                    }
+                                } else {
+                                    result.sized = sized;
+                                }
+                                Ok(Ok(result))
+                            }
+                            Err(refusal) => Ok(Err(refusal)),
+                        }
+                    }
+                    Err(refusal) => Ok(Err(refusal)),
+                }
             }
-        };
-        let Sizing::Risk { risk_bp } = usable.sizing else {
-            skip(
-                &mut batch,
-                entry,
-                "STARTER_REFUSED",
-                "SAFETY_DENY: a starter is RISK_BASED".to_owned(),
-            );
-            continue;
-        };
-        let stop = match instrument_gate(entry, usable, &plan_input, &claimed) {
-            Ok(Some(stop)) => stop,
-            Ok(None) => {
+            // Unreachable from the runner (`plans_starter`): the tag's words, at the sizing.
+            Sizing::TargetWeight { .. } => Ok(Err(entry.refusal(
+                Gate::Size,
+                NoTradeReason::SafetyDeny,
+                "a starter is RISK_BASED".to_owned(),
+            ))),
+        })?;
+        match decided {
+            gate::Decided::Sized(result) => {
+                claimed.insert(entry.instrument.as_str().to_owned(), candidate.clone());
+                stage.sized.push((index, result));
+            }
+            gate::Decided::Stopped(Outcome::Skip(skipped, _)) => {
+                stage.batch.skipped.push(skipped);
+            }
+            gate::Decided::Stopped(Outcome::Refused(refusal, _)) => {
+                skip_starter(&mut stage.batch, entry, STARTER_REFUSED, describe(&refusal));
+            }
+            gate::Decided::Stopped(Outcome::Defect(refusal, code)) => {
+                stage
+                    .batch
+                    .defects
+                    .push((candidate.clone(), code, refusal.condition.clone()));
+                skip_starter(&mut stage.batch, entry, STARTER_REFUSED, describe(&refusal));
+            }
+            gate::Decided::Stopped(
+                Outcome::Registered | Outcome::Held(_) | Outcome::Request(_),
+            ) => {
                 return Err(internal(
-                    "a RISK_BASED starter passed gate 3 without a stop",
+                    "a starter's gate registered, held or requested it",
                 ));
             }
-            Err(refusal) => {
-                skip(&mut batch, entry, "STARTER_REFUSED", describe(&refusal));
+        }
+    }
+    Ok(stage)
+}
+
+/// A starter skipped with `code` and `detail` ([`StarterBatch::skipped`]).
+fn skip_starter(
+    batch: &mut StarterBatch,
+    entry: &Prepared<'_>,
+    code: &'static str,
+    detail: String,
+) {
+    batch.skipped.push(SkippedDraft {
+        candidate: entry.draft.candidate_id.clone(),
+        code,
+        detail,
+    });
+}
+
+/// The starters' batch: each sized starter's grant, or its skip, by what the
+/// arbitration made of it (`arbitration`).
+#[allow(clippy::too_many_lines)]
+fn finish_starters(
+    input: &StarterInput<'_>,
+    stage: StarterStage<'_>,
+    arbitrated: &arbitration::Arbitrated,
+    cursor: &mut u64,
+) -> Result<StarterBatch, PlanError> {
+    let StarterInput {
+        account,
+        frame_budget,
+        ..
+    } = *input;
+    let StarterStage {
+        prepared,
+        sized,
+        mut batch,
+    } = stage;
+    // Each setup pair's lots as its next starter finds them (`setup_open`).
+    let mut held: BTreeMap<&str, u32> = BTreeMap::new();
+    for (index, result) in sized {
+        let (starter, entry) = &prepared[index];
+        let verdict = arbitrated
+            .verdicts
+            .get(&entry.intent_id)
+            .ok_or_else(|| internal("a starter without its arbitration"))?;
+        let grant = match verdict {
+            arbitration::Verdict::Arbitrated { grant, .. } => grant,
+            // Lead 6e A7: one request an instrument a tick — a trigger requested for the
+            // instrument takes it; its starter waits (the starter lot's main entry is its own
+            // trigger path).
+            arbitration::Verdict::Superseded => {
+                skip_starter(
+                    &mut batch,
+                    entry,
+                    arbitration::SUPERSEDED,
+                    format!(
+                        "a trigger of {} is planned this tick: one request an instrument a tick",
+                        entry.instrument.as_str()
+                    ),
+                );
+                continue;
+            }
+            // `a1`: only a defect reaches it (module doc of `arbitration`).
+            arbitration::Verdict::Taken(earlier) => {
+                let claimed =
+                    BTreeMap::from([(entry.instrument.as_str().to_owned(), earlier.clone())]);
+                let refusal = taken_refusal(entry, &claimed)
+                    .ok_or_else(|| internal("a taken instrument without its claim"))?;
+                skip_starter(&mut batch, entry, STARTER_REFUSED, describe(&refusal));
+                continue;
+            }
+            arbitration::Verdict::Backpressure => {
+                skip_starter(
+                    &mut batch,
+                    entry,
+                    STARTER_REFUSED,
+                    format!(
+                        "SAFETY_DENY: OUTBOX_BACKPRESSURE: the outbox takes {frame_budget} more intents this tick"
+                    ),
+                );
+                continue;
+            }
+            arbitration::Verdict::Defect(condition) => {
+                batch.defects.push((
+                    entry.draft.candidate_id.clone(),
+                    gate::PLAN_GATE_DEFECT,
+                    condition.clone(),
+                ));
+                skip_starter(
+                    &mut batch,
+                    entry,
+                    STARTER_REFUSED,
+                    format!("SAFETY_DENY: {condition}"),
+                );
                 continue;
             }
         };
-        match size_starter(entry, starter, usable, &plan_input, base, stop, risk_bp)? {
-            Ok(result) => {
-                claimed.insert(
-                    entry.instrument.as_str().to_owned(),
-                    entry.draft.candidate_id.clone(),
-                );
-                sized.push((index, result));
-            }
-            Err(refusal) => skip(&mut batch, entry, "STARTER_REFUSED", describe(&refusal)),
-        }
-    }
-
-    // Arbitrated in the capital order under minted keys when a setup starter
-    // is in the batch or the grade reordered it, and held to the pairs' concurrency caps, as
-    // `plan`'s.
-    let mut cursor = *seq;
-    let minting = prepared.iter().any(|(_, entry)| entry.setup.is_some())
-        || prepared
-            .windows(2)
-            .any(|pair| pair[0].1.entry_key > pair[1].1.entry_key);
-    let mut requests = Vec::with_capacity(sized.len());
-    for (index, result) in &sized {
-        let entry = &prepared[*index].1;
-        let key = if minting {
-            minted_key(entry, &mut cursor)?
-        } else {
-            entry.entry_key.clone()
-        };
-        requests.push(request(entry, &result.sized, result.planned_tranches, key)?);
-    }
-    if requests.is_empty() {
-        return Ok(batch);
-    }
-    // No per-pair concurrency cap (정민님 2026-10-13 03:0x): recorded only.
-    let full = arbitrate(&account.snapshot, &requests, &policy.limits).map_err(internal)?;
-    let keep = within_budget(&full, frame_budget);
-    let allocation = if keep == requests.len() {
-        full
-    } else {
-        for (index, _) in &sized[keep..] {
-            let entry = &prepared[*index].1;
-            skip(
-                &mut batch,
-                entry,
-                "STARTER_REFUSED",
-                format!(
-                    "SAFETY_DENY: OUTBOX_BACKPRESSURE: the outbox takes {frame_budget} more intents this tick"
-                ),
-            );
-        }
-        sized.truncate(keep);
-        requests.truncate(keep);
-        if keep == 0 {
-            return Ok(batch);
-        }
-        arbitrate(&account.snapshot, &requests, &policy.limits).map_err(internal)?
-    };
-
-    // Each setup pair's lots as its next starter finds them (`setup_open`).
-    let mut held: BTreeMap<&str, u32> = BTreeMap::new();
-    for (position, (index, result)) in sized.into_iter().enumerate() {
-        let (starter, entry) = &prepared[index];
-        let grant = allocation
-            .grants()
-            .get(position)
-            .filter(|grant| grant.request_id().as_str() == entry.intent_id)
-            .ok_or_else(|| internal("the allocation does not follow the request order"))?;
         if let Some(denial) = grant.denial() {
-            skip(
+            skip_starter(
                 &mut batch,
                 entry,
-                "STARTER_REFUSED",
+                STARTER_REFUSED,
                 format!("CAPITAL_DENY: {}", denial.code()),
             );
             continue;
@@ -5073,8 +5877,7 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
         if let Some(open) = open {
             *open += 1;
         }
-        let mut capital =
-            capital_link(entry, &result.sized, grant.granted(), numbers, &mut cursor)?;
+        let mut capital = capital_link(entry, &result.sized, grant.granted(), numbers, cursor)?;
         let claim = number(
             "conditional_claim",
             result.conditional_claim,
@@ -5114,7 +5917,14 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
             capital = with_number(capital, number(why, 1, 0)?)?;
         }
         let capital_id = capital.link_id.clone();
-        let (plan, order) = entry_plan(entry, &result.sized, account, &capital_id, &mut cursor)?;
+        let (plan, order) = entry_plan(
+            entry,
+            &result.sized,
+            account,
+            input.mode,
+            &capital_id,
+            cursor,
+        )?;
         batch.links.extend(starter.draft.links.iter().cloned());
         batch.links.push(capital);
         batch.links.push(order);
@@ -5124,13 +5934,6 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
             starter: result.starter,
         });
     }
-    let record = allocation.record();
-    batch.allocation = Some(AllocationCommit {
-        allocation_id: format!("allocation:{}", record.input_digest),
-        decided_at_ns: now,
-        record,
-    });
-    *seq = cursor;
     Ok(batch)
 }
 
@@ -5162,6 +5965,7 @@ fn describe(refusal: &Refusal) -> String {
 fn prepare_starter<'a>(
     starter: &'a StarterDraft,
     input: &PlanInput<'a>,
+    sources: &Sources,
     seq: u64,
 ) -> Result<Prepared<'a>, PlanError> {
     let draft = &starter.draft;
@@ -5269,11 +6073,17 @@ fn prepare_starter<'a>(
     if let (Some(setup), Some((_, timing))) = (setup.as_mut(), support) {
         setup.timing = timing;
     }
-    let playbook = match support {
-        Some((playbook, _)) => Some(playbook),
-        None => draft_playbook(&compiled.frozen.ir, setup.as_ref()).map(|playbook| {
-            after_breakout(playbook, draft, input.candidates.get(candidate), facts)
-        }),
+    // STR-32 §0-2: the playbook card, for a draft the planner can size.
+    let card = match &usable {
+        Ok(usable) => card_of(
+            draft,
+            &compiled.frozen.ir,
+            input,
+            usable.facts,
+            sources,
+            now,
+        )?,
+        Err(_) => None,
     };
     Ok(Prepared {
         draft,
@@ -5295,7 +6105,7 @@ fn prepare_starter<'a>(
         quality,
         usable,
         setup,
-        playbook,
+        card,
         rule_archetype: compiled
             .frozen
             .ir
@@ -5364,8 +6174,8 @@ fn size_starter(
 ) -> Result<Result<StarterSized, Refusal>, PlanError> {
     // STR-32 §0-2: the playbook grade's risk step, as [`size`]; §0-3: no
     // entry under the threshold.
-    let card = playbook_card(entry, usable.facts);
-    if let Some(refusal) = below_threshold(entry, card.as_ref()) {
+    let card = entry.card.as_ref();
+    if let Some((_, refusal)) = below_threshold(entry, card) {
         return Ok(Err(refusal));
     }
     let sized = size_starter_tiered(
@@ -5375,10 +6185,10 @@ fn size_starter(
         input,
         base,
         stop,
-        tiered(card.as_ref(), risk_bp),
+        tiered(card, risk_bp),
     )?;
     Ok(sized.map(|mut result| {
-        if let Some(card) = &card {
+        if let Some(card) = card {
             card_record(card, &mut result.sized.evidence);
         }
         starter_record(starter, &mut result.sized.evidence);
@@ -5663,7 +6473,7 @@ fn size_starter_tiered(
 /// stop ATR), so the two agree. A V1 scenario was never held to that test, so its draft —
 /// whatever its playbook — and every other draft keep the package's cap.
 fn draft_x_model(entry: &Prepared<'_>, x_model: XModel) -> XModel {
-    match entry.playbook {
+    match entry.playbook() {
         Some(Playbook::Brk | Playbook::BrkPb | Playbook::Mom) if x_model.playbook_factory => {
             XModel {
                 cap_ppm: x_model
@@ -5922,7 +6732,8 @@ fn size_starter_x(
 
 /// One arbitrated batch, as a refused request is judged against it.
 struct Contest<'a> {
-    prepared: &'a [Prepared<'a>],
+    /// The arbitrated requests' drafts, in the allocation's order.
+    entries: &'a [&'a Prepared<'a>],
     requests: &'a [ArbitrationRequest],
     allocation: &'a Allocation,
     snapshot: &'a AccountSnapshot,
@@ -5960,7 +6771,7 @@ impl Contest<'_> {
             .ok_or_else(|| {
                 internal("granted alone and refused in the batch with no earlier grant")
             })?;
-        self.prepared
+        self.entries
             .iter()
             .find(|entry| entry.intent_id == earlier)
             .map(|entry| Some(entry.draft.candidate_id.clone()))
@@ -6024,11 +6835,12 @@ fn capital_link(
 
 /// The plan of one granted request and its `ORDER_INTENT` link under
 /// `capital_link_id`. The plan must form an order (gate 7): a refusal here is
-/// a defect of the gates before it.
+/// a defect of the gates before it. Its book is the account's ([`automatic_book`]).
 fn entry_plan(
     entry: &Prepared<'_>,
     sized: &Sized,
     account: &PlanAccount,
+    mode: ExecutionMode,
     capital_link_id: &str,
     cursor: &mut u64,
 ) -> Result<(ExecutionPlan, TapeLink), PlanError> {
@@ -6064,7 +6876,7 @@ fn entry_plan(
     )
     .map_err(internal)?
     .with_provenance(ActionProvenance {
-        book: EconomicBook::Shadow,
+        book: automatic_book(mode),
         actor: ActionActor::Auto,
     });
     let plan = ExecutionPlan {
@@ -6195,11 +7007,18 @@ fn capital_row(
     Ok((NoTradeRecord::new(draft).map_err(internal)?, reason))
 }
 
-/// A refused draft: its row, and the move back to `WATCH` with `reason`.
-fn release(batch: &mut PlanBatch, entry: &Prepared<'_>, row: NoTradeRecord, reason: NoTradeReason) {
+/// A refused draft: its row, and the move back to `WATCH` with `reason` and
+/// the marker its row names, if one does.
+fn release(
+    batch: &mut PlanBatch,
+    entry: &Prepared<'_>,
+    row: NoTradeRecord,
+    (reason, marker): (NoTradeReason, Option<String>),
+) {
     batch.no_trades.push(row);
     batch.directives.push(CandidateDirective::ReleaseTrigger {
         candidate: entry.draft.candidate_id.clone(),
         reason,
+        marker,
     });
 }

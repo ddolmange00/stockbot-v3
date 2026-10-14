@@ -234,6 +234,48 @@ owner = "8f"
 note = "the kr_status verdict of the decision date (A16; stock_data kr_status::classify_features over the admitted kr_status fields): BLOCKED (a HARD designation), CLEAR (no blocking designation; a market without designations included), UNKNOWN (an admitted answer with a field missing or a code outside the table), NO_SOURCE (no features lake or no master id), NO_OBSERVATION (no answer since the session began); the Replay exemption is the definition's (designation_unobserved := NO_SOURCE or NO_OBSERVATION)"
 
 [[value]]
+name = "rule_breakout"
+kind = "state"
+type = "bool"
+owner = "de"
+note = "the identity's package's discovery rule is a breakout rule (DiscoveryKind::Breakout)"
+
+[[value]]
+name = "rule_setups"
+kind = "state"
+type = "bool"
+owner = "de"
+note = "the identity's package's discovery rule is a setup rule (DiscoveryKind::Setups)"
+
+[[value]]
+name = "rule_momentum"
+kind = "state"
+type = "bool"
+owner = "de"
+note = "the identity's package's discovery rule is the intraday momentum rule (DiscoveryKind::IntradayMomentum)"
+
+[[value]]
+name = "detector_counted"
+kind = "state"
+type = "bool"
+owner = "de"
+note = "the feature layer's breakout_detector is one the rule counts (rule.detectors(); the tag's signals)"
+
+[[value]]
+name = "momentum_ready"
+kind = "state"
+type = "bool"
+owner = "de"
+note = "the instrument is a member of its market's ready rank book (RankBookState::Ready; discovery's momentum)"
+
+[[value]]
+name = "breakout_detector"
+kind = "feature"
+type = "code"
+owner = "8f"
+note = "the live detection's detector (MOMENTUM_52W / RECTANGLE); undefined without a live detection"
+
+[[value]]
 name = "compose_outcome"
 kind = "state"
 type = "code"
@@ -275,7 +317,14 @@ name = "setup_hold_pressure"
 kind = "feature"
 type = "bool"
 owner = "8f"
-note = "SE::hold_pressure (T4): the trigger's hold pressure, before the RVOL floor"
+note = "SE::hold_pressure (T4): the trigger's hold pressure, before the RVOL floor - whether the hold acts or not (8f 968d35ea1)"
+
+[[value]]
+name = "entry_hold_acts"
+kind = "state"
+type = "bool"
+owner = "de"
+note = "the candidate's T4 pair (its support's timing first) in a SWING_LADDER package whose ladder profile governs it in the market with entry_hold = ON (hold_verdict's acts): the pressure holds the fire back; outside it the pressure is only noted (SETUP_PRESS)"
 
 [[value]]
 name = "trail_close"
@@ -798,6 +847,20 @@ note = "the legs all done or a band already broken (D2)"
 name = "sell_working"
 unknown = "skip"
 owner = "de"
+
+[[predicate]]
+name = "zone_watching"
+unknown = "skip"
+under_not = "judgment state the host always has (the zone memory's watched band): never unknown"
+owner = "de"
+note = "the zone machine watches a band (zone.resist Watching or Touched): the resistance side's breakout and rejection rows may fire this bar"
+
+[[predicate]]
+name = "support_awaiting_retest"
+unknown = "skip"
+under_not = "judgment state the host always has (the zone memory's broken band): never unknown"
+owner = "de"
+note = "a broken band waits for its retest (zone.support Broken)"
 
 [[predicate]]
 name = "m5_reclaim_band"
@@ -1373,6 +1436,12 @@ owner = "de"
 note = "the host is draining: only protective exits are admitted"
 
 [[predicate]]
+name = "account_frames_held"
+unknown = "skip"
+owner = "de"
+note = "the account's frames are held: a live account while the live execd's outbox takes no frame (AccountGates::frames_held, STAGE-BOUNDARIES 9-5); false for an entry, which its link's room holds"
+
+[[predicate]]
 name = "new_risk_blocked"
 unknown = "skip"
 owner = "de"
@@ -1574,6 +1643,12 @@ name = "pyramid_size_notional_cap"
 unknown = "skip"
 owner = "de"
 note = "pyramid_size: the instrument's notional cap (the account's, or a ladder profile's own) leaves less than one share, or the capital base is unknown (NotionalCap)"
+
+[[predicate]]
+name = "pyramid_sizing_refused"
+unknown = "skip"
+owner = "de"
+note = "pyramid_size or cash_short refused its arithmetic (an overflow, the tick grid, free cash off the account's money scale): the add alone holds ADD_REFUSED with the refusal (g19r), the call and the lot's other decisions go on"
 
 [[predicate]]
 name = "pyramid_cash_short"
@@ -1820,16 +1895,16 @@ note = "the package's can_trigger guard on the view"
 
 [[predicate]]
 name = "entry_fire_held"
-definition = "setup_fire AND setup_hold_pressure AND tick_rvol >= anticipatory_rvol_min"
+definition = "setup_fire AND entry_hold_acts AND setup_hold_pressure AND tick_rvol >= anticipatory_rvol_min"
 unknown = "skip"
 owner = "de"
-note = "the setup fired and the T4 entry hold keeps it back: hold pressure with the session RVOL at the anticipatory floor (ENTRY_HELD marker)"
+note = "the setup fired and the T4 entry hold keeps it back: a hold that acts, hold pressure with the session RVOL at the anticipatory floor (ENTRY_HELD marker; the scan's setup_hold slot)"
 
 [[predicate]]
 name = "entry_chase_exceeded"
 unknown = "skip"
-owner = "de"
-note = "playbook_entry recorded chase_exceeded = 1: a fire the chase cap kept back (ENTRY_CHASE_EXCEEDED marker, CODEMAP A9)"
+owner = "8f"
+note = "the feature layer's column (stock_features::spec): the entry verdict - PB-MOM's for a momentum anchor, else the setup table's - recorded chase_exceeded = 1, a fire the chase cap kept back (ENTRY_CHASE_EXCEEDED marker, CODEMAP A9)"
 
 [[predicate]]
 name = "entry_family_mismatch"
@@ -1919,6 +1994,12 @@ owner = "de"
 note = "next_support_v2 refuses (any refusal but CalendarUnknown)"
 
 [[predicate]]
+name = "trigger_bar_own"
+unknown = "skip"
+owner = "de"
+note = "the view's own trigger-lane bar is the lane's latest completed one (scan own_bar: the package binds OHLCV.<trigger_tf>, the same interval end and revision, its warmup held): a weakening reads each trigger bar once, never again on the views between two bars (lead 6e 10-14 ③); a lane the store cannot serve is unknown (F-7)"
+
+[[predicate]]
 name = "trigger_break_first"
 unknown = "skip"
 owner = "8f"
@@ -1928,22 +2009,16 @@ note = "the trigger lane's latest completed bar closes under the trigger's break
 
 [[predicate]]
 name = "signal_live"
-definition = "detection_live OR setup_pair_live"
+definition = "(rule_breakout AND detection_live AND detector_counted) OR (rule_setups AND setup_pair_live) OR (rule_momentum AND momentum_ready)"
 unknown = "skip"
 owner = "de"
-note = "a live detection the package's rule counts: the breakout fact, or the setups fact naming the rule's pair (discovery F.2)"
+note = "a live detection the package's rule counts, by the rule's kind (discovery F.2; lead 6e 10-14 - the kind and the detector set restored): a breakout rule's on the breakout fact with a detector the rule counts, a setup rule's on the setups fact naming the scope's pair, the momentum rule's a member of its market's ready rank book"
 
 [[predicate]]
 name = "signal_recordable"
 unknown = "skip"
 owner = "de"
 note = "the identity's newest candidate is not open, was not discovered from this detection or a later one and did not close at or after the decision instant; an M15 pair's daily candidate is not open (discovery F.2)"
-
-[[predicate]]
-name = "in_discovery_universe"
-unknown = "skip"
-owner = "de"
-note = "the instrument is in the market's discovery universe (gate_kr_discoveries / gate_us_discoveries)"
 
 [[predicate]]
 name = "package_stepping"
@@ -2041,7 +2116,7 @@ note = "a trigger request of the same instrument is in this tick's batch (A7: on
 name = "instrument_claimed_earlier"
 unknown = "skip"
 owner = "de"
-note = "a request earlier in the capital order passed the gate on the same instrument (one position per instrument whatever pair or package, STR-31 2-1; plan.rs claimed)"
+note = "a request earlier in the capital order of its own side's batch passed the gate on the same instrument - a trigger's among the triggers, a starter's among the starters (one position per instrument whatever pair or package, STR-31 2-1; plan.rs claimed, plan_starters' own, the tag's gate 3); a starter against a trigger of the tick is the arbitration's a0"
 
 [[predicate]]
 name = "beyond_frame_budget"

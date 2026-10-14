@@ -23,11 +23,19 @@
 # Not here: the reducer's dry run of a leg or main add and the free cash it then needs
 # (emit_add - the effector maps the reducer's refusal to the same codes: NoAddQuantity writes a
 # leg off or releases the main MAIN_NO_BUDGET, another refusal or an off-scale limit holds
-# ADD_REFUSED, short cash CASH_SHORT or a profile leg's smaller re-request); INSTRUMENT_TAKEN
-# (one request per instrument a tick - the arbitration machine, A7); the request's evidence
+# ADD_REFUSED, short cash CASH_SHORT or a profile leg's smaller re-request); a starter against a
+# trigger of the tick (the arbitration machine's a0, A7 - an entry taken earlier in its own side's
+# batch is g12t, the tag's gate 3, a trigger's among the triggers, a starter's among the starters);
+# the request's evidence
 # stamps (spread_unobserved, vi_unobserved, designation_unobserved, rr_below_floor,
 # spread_above_cap - the effector writes them on the request's link). A pyramid that reaches
 # g19w or passes fires the ladder's pyramid_armed (its plan leaves first).
+#
+# An entry's rows keep the tag's order (lead 6e 10-14): the account (kill, paused, clock, then
+# draining: g8be before g8de), its scope, the package and the facts, then the session (g5e after
+# g10g), the truth, the instrument (held, working, taken earlier this tick, no stop), A11, A16,
+# the market event, the quote, VI, the score, the sizing - so two refusals at once leave the
+# tag's code.
 #
 # States (an entry request's, kept by candidate): Requested - HeldTruth - HeldQuote -
 # RefusedToday (the venue refused the lot's own entry this session: the trigger is not planned
@@ -35,7 +43,7 @@
 
 [table]
 machine = "gate"
-version = "gate.2026-10-14.1"
+version = "gate.2026-10-14.4"
 events = ["request", "entry_rejected"]
 params = ["market_stale_ns"]
 classes = ["class_protective", "class_discretionary", "class_reduce", "class_raise", "class_add", "class_pyramid", "class_entry", "class_starter"]
@@ -100,6 +108,7 @@ code = "EXPIRED_DRAFT"
 id = "g0r"
 event = "request"
 when = "class_entry AND NOT class_starter AND intent_registered"
+next = "Requested"
 
 [[row]]
 id = "g0s1"
@@ -154,6 +163,22 @@ when = "class_add AND unknown_buy"
 do = ["hold(UNKNOWN_BUY)"]
 code = "UNKNOWN_BUY"
 
+# ── 4l the live link (§9-5, lead 6e 10-14): a live account's frames while the live execd's
+# outbox takes none - every request that sends one is held, a protective sell too (the frame
+# could not be delivered; one sent would refuse the whole tick, every account's). A breach still
+# arms the deadline (rule 11's feed) and the sell goes on the first tick with room; the deadline's
+# sell still held is escalated once. Known residuals: a working buy's reap cancel is no gate
+# request and still refuses the tick on a full link; a link with room for fewer frames than the
+# tick sends refuses that tick (transient, the bound is 64). An entry is held to its link's room
+# by the planner (OUTBOX_BACKPRESSURE). A raise sends no frame. ─────────────────────────────
+
+[[row]]
+id = "g4l"
+event = "request"
+when = "(class_protective OR class_discretionary OR class_reduce OR class_add) AND account_frames_held"
+do = ["hold(LIVE_OUTBOX_FULL)"]
+code = "LIVE_OUTBOX_FULL"
+
 # ── 5 the session (the window is the class's: S manage, P D R matching, A E regular - 60 s) ─
 
 [[row]]
@@ -183,30 +208,6 @@ event = "request"
 when = "class_add AND NOT add_window_open"
 do = ["hold(SESSION_CLOSED)"]
 code = "SESSION_CLOSED"
-
-[[row]]
-id = "g5e1"
-event = "request"
-when = "class_entry AND session_regular AND NOT add_window_open"
-next = "Requested"
-do = ["record(SESSION_CLOSING)"]
-code = "SESSION_CLOSING"
-
-[[row]]
-id = "g5e2"
-event = "request"
-when = "class_entry AND session_known AND NOT session_regular"
-next = "Requested"
-do = ["record(SESSION_NOT_REGULAR)"]
-code = "SESSION_NOT_REGULAR"
-
-[[row]]
-id = "g5e3"
-event = "request"
-when = "class_entry AND NOT session_known"
-next = "Requested"
-do = ["record(SESSION_UNKNOWN)"]
-code = "SESSION_UNKNOWN"
 
 # ── 6 the data the decision read ────────────────────────────────────────────────
 # A stop breach on a print that cannot be acted on holds after the session (mark_step: the
@@ -253,20 +254,20 @@ do = ["hold(NEW_RISK_BLOCKED)"]
 code = "NEW_RISK_BLOCKED"
 
 [[row]]
-id = "g8de"
-event = "request"
-when = "class_entry AND draining"
-next = "Requested"
-do = ["record(DRAINING)"]
-code = "DRAINING"
-
-[[row]]
 id = "g8be"
 event = "request"
 when = "class_entry AND new_risk_blocked"
 next = "Requested"
 do = ["record(NEW_RISK_BLOCKED)"]
 code = "NEW_RISK_BLOCKED"
+
+[[row]]
+id = "g8de"
+event = "request"
+when = "class_entry AND draining"
+next = "Requested"
+do = ["record(DRAINING)"]
+code = "DRAINING"
 
 [[row]]
 id = "g9l"
@@ -341,6 +342,33 @@ next = "Requested"
 do = ["record(ADV_NEGATIVE)"]
 code = "ADV_NEGATIVE"
 
+# ── 10s the session of an entry (the tag's order: after the account, its scope, the package and
+# the facts) ─────────────────────────────────────────────────────────────────────
+
+[[row]]
+id = "g5e1"
+event = "request"
+when = "class_entry AND session_regular AND NOT add_window_open"
+next = "Requested"
+do = ["record(SESSION_CLOSING)"]
+code = "SESSION_CLOSING"
+
+[[row]]
+id = "g5e2"
+event = "request"
+when = "class_entry AND session_known AND NOT session_regular"
+next = "Requested"
+do = ["record(SESSION_NOT_REGULAR)"]
+code = "SESSION_NOT_REGULAR"
+
+[[row]]
+id = "g5e3"
+event = "request"
+when = "class_entry AND NOT session_known"
+next = "Requested"
+do = ["record(SESSION_UNKNOWN)"]
+code = "SESSION_UNKNOWN"
+
 # ── 11 broker truth (E: held TRUTH_HOLD_NS for a lapsed, missing or recovering answer) ─
 
 [[row]]
@@ -404,7 +432,8 @@ next = "Requested"
 do = ["record(TRUTH_NOT_FRESH)"]
 code = "TRUTH_NOT_FRESH"
 
-# ── 12 the instrument (E; INSTRUMENT_TAKEN is arbitration's) ───────────────────
+# ── 12 the instrument (E; taken earlier in its own side's batch here - the tag's gate 3 - a
+# starter against a trigger the arbitration's a0) ───────────────────────────────
 
 [[row]]
 id = "g12a"
@@ -421,6 +450,14 @@ when = "class_entry AND instrument_working"
 next = "Requested"
 do = ["record(INSTRUMENT_WORKING)"]
 code = "INSTRUMENT_WORKING"
+
+[[row]]
+id = "g12t"
+event = "request"
+when = "class_entry AND instrument_claimed_earlier"
+next = "Requested"
+do = ["record(INSTRUMENT_TAKEN)"]
+code = "INSTRUMENT_TAKEN"
 
 [[row]]
 id = "g12c"
@@ -689,6 +726,15 @@ event = "request"
 when = "class_pyramid AND pyramid_size_notional_cap"
 do = ["hold(NOTIONAL_CAP)"]
 code = "NOTIONAL_CAP"
+
+# A sizing whose arithmetic refused (an overflow, the tick grid, free cash off the money scale)
+# holds this add alone - never the call, never the lot's other decisions (lead 10-14, AGENTS 2).
+[[row]]
+id = "g19r"
+event = "request"
+when = "class_pyramid AND pyramid_sizing_refused"
+do = ["hold(ADD_REFUSED)"]
+code = "ADD_REFUSED"
 
 [[row]]
 id = "g19c"

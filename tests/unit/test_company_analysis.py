@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
-from pathlib import Path
 
 import pytest
 
@@ -39,7 +38,6 @@ from stockbot.shared.contracts.company_analysis import (
     TechnicalSnapshot,
     ValuationSnapshot,
     build_consensus_snapshot,
-    compute_valuation,
     parse_company_analysis,
     summarize_consensus_targets,
 )
@@ -343,73 +341,21 @@ def _pinning(evidence: InstrumentEvidence, market: MarketSnapshot) -> Instrument
     return replace(evidence, sections=sections)
 
 
-def test_compute_valuation_derives_per_and_leaves_pbr_missing() -> None:
-    from stockbot.shared.contracts.company_analysis import compute_valuation
-
-    analysis = _analysis()
-    val = compute_valuation(_completed(analysis.market_snapshot), analysis.financial_periods)
-    assert val is not None
-    assert round(val.per, 4) == round(70100.0 / 5500.0, 4)  # PER = 완료 종가 / 최근 연간 EPS
-    assert val.eps == 5500.0
-    assert val.pbr is None and val.bps is None  # 상장주식수 미배선 — 지어내지 않고 None
-    # 빈 지표마다 기준의 원인이 그대로 실린다(데스크가 다시 추리하지 않음).
-    gaps = {metric: code for metric, code, _detail in val.basis_gaps}
-    assert gaps == {"pbr": "SHARES_MISSING", "bps": "SHARES_MISSING"}
-    assert val.price_revision == "krx:005930:2026-07-29"  # 완료 일봉 시계열 provenance
-    assert val.as_of == "2026-07-29T06:30:00+00:00"       # 그 종가가 확정된 시각
-    assert val.fundamentals_revision == "kis:005930:202512"
-
-
-def test_compute_valuation_none_when_no_price_or_financials() -> None:
-    from stockbot.shared.contracts.company_analysis import compute_valuation
-
-    analysis = _analysis()
-    assert compute_valuation(None, analysis.financial_periods) is None
-    assert compute_valuation(_completed(analysis.market_snapshot), ()) is None
-    # 장중 가격만 있고 완료 일봉 종가가 없으면 배수를 내지 않는다(G4 — 장중 체결가로 나누지 않음).
-    assert compute_valuation(analysis.market_snapshot, analysis.financial_periods) is None
-
-
-def test_compute_valuation_uses_latest_annual_eps_even_when_quarterly_present() -> None:
-    """분기(YTD EPS)가 섞여도 PER 은 최신 연간 EPS 로만 계산한다(순서 의존·왜곡 제거)."""
-    from stockbot.shared.contracts.company_analysis import compute_valuation
-
-    base = _analysis()
-    annual = base.financial_periods[0]  # 2025FY, eps=5500, source_revision pinned
-    quarterly = replace(
-        annual, period="2025 3Q누적", period_type="QUARTERLY", fiscal_quarter=3,
-        eps=1800.0,  # 분기 누적 EPS — 이걸 쓰면 PER 이 왜곡됨
-    )
-    # 분기를 먼저 둬도(순서 무관) 연간 EPS 로 계산.
-    val = compute_valuation(_completed(base.market_snapshot), (quarterly, annual))
-    assert val is not None
-    assert val.eps == 5500.0
-    assert round(val.per, 4) == round(70100.0 / 5500.0, 4)
-
-
-def test_compute_valuation_none_when_only_quarterly_periods() -> None:
-    """연간이 없고 분기만 있으면 PER 을 내지 않는다(YTD EPS 로 지어내지 않음)."""
-    from stockbot.shared.contracts.company_analysis import compute_valuation
-
-    base = _analysis()
-    quarterly = replace(
-        base.financial_periods[0], period="2025 3Q누적",
-        period_type="QUARTERLY", fiscal_quarter=3,
-    )
-    assert compute_valuation(_completed(base.market_snapshot), (quarterly,)) is None
-
-
 def test_valuation_persists_through_round_trip() -> None:
-    from stockbot.shared.contracts.company_analysis import (
-        compute_valuation,
-        parse_company_analysis,
-    )
+    """A stored valuation without a receipt (an older deep document's) survives the round trip,
+    pinned by the analysis's own evidence. Stage 1's, with its receipt, is test_valuation_inputs'."""
+    from stockbot.shared.contracts.company_analysis import parse_company_analysis
 
     base = _analysis()
-    val = compute_valuation(_completed(base.market_snapshot), base.financial_periods)
+    annual = next(p for p in base.financial_periods if p.period_type == "ANNUAL")
+    val = ValuationSnapshot(
+        as_of="2026-07-30T00:00:00+00:00", price=70_100.0,
+        price_revision=base.market_snapshot.bar_revision,
+        fundamentals_revision=annual.source_revision,
+        eps=5500.0, per=70_100.0 / 5500.0,
+    )
     restored = parse_company_analysis(replace(base, valuation=val).to_dict())
-    assert restored.valuation is not None
-    assert restored.valuation.per == val.per and restored.valuation.eps == 5500.0
+    assert restored.valuation == val
 
 
 def test_valuation_rejects_price_revision_not_pinned_by_evidence() -> None:
@@ -425,8 +371,10 @@ def test_valuation_rejects_price_revision_not_pinned_by_evidence() -> None:
         replace(base, valuation=bogus)
 
 
-def test_build_company_analysis_computes_and_stores_valuation() -> None:
-    """producer 조립 지점이 밸류에이션을 계산·영속하고 PBR 부재를 정직 표기한다(§3-O 저장)."""
+def test_build_company_analysis_writes_no_valuation() -> None:
+    """The deep producer states no valuation numbers: the valuation has one producer, stage 1 (G4,
+    lead 6e 2026-10-14), and the desk and the scores read this document laid over stage 1. Nor does
+    it note a valuation gap — none is its own."""
     from stockbot.analysis.build_company_analysis import build_company_analysis
 
     base = _analysis()
@@ -436,9 +384,8 @@ def test_build_company_analysis_computes_and_stores_valuation() -> None:
         business_facts=base.business_facts, financial_periods=base.financial_periods,
         disclosures=base.disclosures, market_snapshot=market, news=base.news,
     )
-    assert built.valuation is not None
-    assert round(built.valuation.per, 4) == round(70100.0 / 5500.0, 4)
-    assert "valuation_shares_outstanding" in built.missing_capabilities
+    assert built.valuation is None and built.to_dict()["valuation"] is None
+    assert not [code for code in built.missing_capabilities if code.startswith("valuation")]
 
 
 def _analysis_with_derived() -> CompanyAnalysis:
@@ -1561,100 +1508,6 @@ def test_market_snapshot_requires_a_basis_with_the_share_count():
         _market_with_shares(shares_basis="TOTAL_ISSUED")   # 미정의 정의는 거부
 
 
-def test_valuation_pbr_is_the_basis_and_kis_pbr_only_a_reference():
-    """G4: PBR = 완료 종가 ÷ (최근 재무상태표 자본 ÷ 상장주식수). KIS 통상 PBR 은 참고 값과 괴리만."""
-    analysis = _analysis()
-    periods = analysis.financial_periods
-    valuation = compute_valuation(_completed(_market_with_shares()), periods)
-
-    annual = next(p for p in periods if p.period_type == "ANNUAL")
-    assert annual.unit == 1_000_000
-    own_pbr = 70_100.0 / (380_000_000 * 1_000_000 / 5_000_000_000)   # ≈0.922
-    assert valuation.bps == pytest.approx(76_000.0)
-    assert valuation.pbr == pytest.approx(own_pbr)
-    assert valuation.pbr_source == "self" and valuation.bps_source == "self"
-    assert valuation.shares_basis == "COMMON_LISTED"
-    # 참고 = KIS 통상(reference_pbr=1.0), 괴리 = 이 PBR 대비. 10% 안 → mismatch False.
-    assert valuation.kis_reference_pbr == pytest.approx(1.0)
-    assert valuation.pbr_reference_deviation_pct == pytest.approx((own_pbr - 1.0) * 100)
-    assert valuation.pbr_reference_mismatch is False
-
-
-def test_valuation_without_kis_pbr_has_no_reference():
-    analysis = _analysis()
-    periods = analysis.financial_periods
-    valuation = compute_valuation(
-        _completed(_market_with_shares(reference_pbr=None)), periods
-    )
-    assert valuation.pbr == pytest.approx(70_100.0 / 76_000.0)
-    assert valuation.bps == pytest.approx(76_000.0)
-    assert valuation.pbr_source == "self" and valuation.bps_source == "self"
-    assert valuation.kis_reference_pbr is None
-    assert valuation.pbr_reference_mismatch is None
-
-
-def test_valuation_refuses_a_foreign_currency_denominator_without_kis_pbr():
-    analysis = _analysis()
-    periods = tuple(
-        replace(period, currency="USD") for period in analysis.financial_periods
-    )
-
-    # 통화 불일치 → EPS·BPS 모두 기준이 거부(환산 근거 없음) → 밸류에이션 없음.
-    assert compute_valuation(
-        _completed(_market_with_shares(reference_pbr=None)), periods
-    ) is None
-
-
-def test_kis_pbr_never_stands_in_for_the_basis():
-    """G4 가 2026-08-07 'KIS 주값'을 뒤집음: 기준이 못 내면 KIS PBR 이 대신 서지 않는다."""
-    analysis = _analysis()
-    periods = tuple(
-        replace(period, currency="USD") for period in analysis.financial_periods
-    )
-    assert compute_valuation(
-        _completed(_market_with_shares(reference_pbr=1.2)), periods
-    ) is None
-
-
-def test_su4_kr_005930_and_005380_economic_metrics_do_not_regress() -> None:
-    """실 durable에서 고정한 경제 입력을 fixture로 재현한다(테스트가 live data를 읽지 않음).
-
-    additive schema key 때문에 JSON byte identity를 요구하지 않는다. PER·순차입금·이자보상배율·
-    KIS 참고 괴리는 SU-4 값 그대로이고, BPS·PBR 은 G4(2026-10-14) 기준 하나 — 재무 자본 ÷ 상장주식수와
-    완료 종가 ÷ 그것(구 값 = KIS 통상 PBR 주값).
-    """
-    cases = json.loads(
-        (Path(__file__).resolve().parents[1] / "fixtures" /
-         "kr_su4_no_regression_cases.json").read_text(encoding="utf-8")
-    )
-    base = _analysis()
-    template = next(p for p in base.financial_periods if p.period_type == "ANNUAL")
-
-    for case in cases:
-        annual = replace(template, **case["annual"])
-        market = _completed(replace(
-            base.market_snapshot,
-            price=case["price"],
-            listed_shares=case["listed_shares"],
-            shares_basis="COMMON_LISTED",
-            reference_pbr=case["reference_pbr"],
-            price_currency="KRW",
-        ))
-        valuation = compute_valuation(market, (annual,))
-        expected = case["expected"]
-        for field in (
-            "per", "bps", "pbr", "net_debt", "interest_coverage",
-            "pbr_reference_deviation_pct",
-        ):
-            assert getattr(valuation, field) == pytest.approx(expected[field]), (
-                case["symbol"], field
-            )
-        assert valuation.pbr_reference_mismatch is expected["pbr_reference_mismatch"]
-        # G4: PBR·BPS = 기준(재무 자본 ÷ 상장주식수), KIS 통상 PBR 은 참고 값.
-        assert valuation.bps_source == "self" and valuation.pbr_source == "self"
-        assert valuation.kis_reference_pbr == pytest.approx(case["reference_pbr"])
-
-
 def test_valuation_cross_check_fields_travel_together():
     base = {
         "as_of": "2026-07-30T00:00:00+00:00", "price": 70_100.0,
@@ -1670,18 +1523,6 @@ def test_valuation_cross_check_fields_travel_together():
                           pbr_reference_mismatch=False)       # 이 PBR 없이 괴리
     with pytest.raises(CompanyAnalysisContractError):
         ValuationSnapshot(**base, per=10.0, basis_gaps=(("per", "X", "값과 원인이 함께"),))
-
-
-def test_kis_reference_pbr_travels_without_this_pbr():
-    analysis = _analysis()
-    valuation = compute_valuation(
-        _completed(_market_with_shares(listed_shares=None, shares_basis=None, reference_pbr=1.3)),
-        analysis.financial_periods,
-    )
-    assert valuation.pbr is None and valuation.kis_reference_pbr == pytest.approx(1.3)
-    assert valuation.pbr_reference_deviation_pct is None
-    assert {m: c for m, c, _ in valuation.basis_gaps}["pbr"] == "SHARES_MISSING"
-    assert parse_company_analysis(replace(analysis, valuation=valuation).to_dict()).valuation == valuation
 
 
 def test_valuation_bps_requires_shares():

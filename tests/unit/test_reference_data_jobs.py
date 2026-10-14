@@ -91,9 +91,9 @@ def test_financial_policy_refresh_keeps_score_formula_and_old_receipt(tmp_path, 
 
 
 def test_the_request_peer_cache_scores_as_a_full_read_and_rereads_only_what_was_written(tmp_path):
-    """요청형 분석 감시 루프의 동료 캐시(``PeerCache``): 정본·순서·요약이 전체를 새로 읽은 것과 같고, 그래서 판정
-    (``metric_evaluations``)도 같다. 세대가 그대로면 다시 읽지 않고, 다른 쓰기(이 프로세스든 배치든)가 오면 바뀐
-    정본만 다시 읽어 같은 값이 된다."""
+    """요청형 분석 감시 루프의 동료 캐시(``PeerCache``): 동료 요약과 그 순서가 전체를 새로 읽은 것과 같고, 그래서 판정
+    (``metric_evaluations``)도 같다 — 정본 문서는 들지 않는다(메모리 인벤토리 #8). 세대가 그대로면 다시 읽지 않고,
+    다른 쓰기(이 프로세스든 배치든)가 오면 바뀐 정본만 다시 읽어 같은 값이 된다."""
     from tests.unit._analysis_lake import store_raw_analysis
 
     base = json.loads((_FIXTURE_ANALYSES / "KR_005930.json").read_bytes())
@@ -118,12 +118,12 @@ def test_the_request_peer_cache_scores_as_a_full_read_and_rereads_only_what_was_
         return items, analysis_scores.market_peers(items)
 
     def same_as_full(cache) -> None:
-        items, peers = cache.snapshot(tmp_path, "KR")
-        want_items, want_peers = full()
-        assert items == want_items
-        assert len(peers) == len(want_peers)
-        for name, raw in items:
-            assert analysis_scores.evaluate_metrics(raw, peers) == analysis_scores.evaluate_metrics(raw, want_peers), name
+        _, peers = cache.peers(tmp_path, "KR")
+        items, want_peers = full()
+        assert peers == want_peers
+        for item in items:
+            assert analysis_scores.evaluate_metrics(item.raw, peers) == analysis_scores.evaluate_metrics(
+                item.raw, want_peers), item.name
 
     cache = analysis_scores.PeerCache()
     same_as_full(cache)
@@ -134,8 +134,69 @@ def test_the_request_peer_cache_scores_as_a_full_read_and_rereads_only_what_was_
     store("068270", 0.5)  # a new instrument
     same_as_full(cache)
     assert (cache.full_reads, cache.partial_reads) == (1, 1), "only what was written is read again"
-    items, _ = cache.snapshot(tmp_path, "KR")
-    assert [name for name, _ in items] == ["KR_000660.json", "KR_005930.json", "KR_035420.json", "KR_051910.json", "KR_068270.json"]
+    _, peers = cache.peers(tmp_path, "KR")
+    assert [peer.symbol for peer in peers] == ["000660", "005930", "035420", "051910", "068270"]
+
+
+def test_scores_read_the_documents_laid_over_stage_1_and_a_new_stage_1_rereads_all(tmp_path, monkeypatch):
+    """채점 입력은 1단 위에 겹친 문서(``analysis_lake.merged_texts`` = ``stockcore.analysis_merged``)다: 점수 문서의
+    ``file_sha256`` 은 저장된 심층 원문의 지문(데스크 ``_source_document_sha256``), ``document_sha256`` 은 채점한 겹친
+    문서의 것. 1단 스냅숏 열쇠가 바뀌면 동료 캐시는 전체를 다시 읽고, 1단 행을 읽지 못한 종목은 사유와 함께 실패한다.
+    (겹치기 자체는 Rust ``read::merge_deep`` 의 시험 — 여기서는 그 결과를 표지로 흉내 낸다.)"""
+    import hashlib
+
+    from stockbot.shared import analysis_lake
+    from stockbot.shared.paths import analysis_lake_dir
+    from tests.unit._analysis_lake import store_raw_analysis
+
+    base = json.loads((_FIXTURE_ANALYSES / "KR_005930.json").read_bytes())
+    store_raw_analysis(tmp_path / "observe", "KR", "005930", base)
+    stage1 = {"key": "2026-10-13:1:1:1", "refuse": False}
+
+    def merged_texts(lake, market, texts):
+        rows = []
+        for symbol, text in texts:
+            if stage1["refuse"]:
+                rows.append((symbol, None, "1단 분석 행을 읽지 못함 — test"))
+                continue
+            doc = json.loads(text)
+            doc["missing_capabilities"] = [*doc.get("missing_capabilities", []), f"stage1:{stage1['key']}"]
+            rows.append((symbol, json.dumps(doc, ensure_ascii=False), None))
+        return stage1["key"], rows
+
+    monkeypatch.setattr(analysis_lake, "merged_texts", merged_texts)
+    monkeypatch.setattr(analysis_lake, "stage1_key", lambda lake, market: stage1["key"])
+    stored_text = analysis_lake.deep_texts(analysis_lake_dir(tmp_path / "observe"), "KR")[0][1]
+
+    [item] = analysis_scores.stored_analyses(tmp_path, "KR")
+    assert item.source_sha256 == hashlib.sha256(stored_text.encode("utf-8")).hexdigest()
+    assert "stage1:2026-10-13:1:1:1" in json.loads(item.raw)["missing_capabilities"]
+    document = analysis_scores.score_document(
+        item.raw, datetime(2026, 10, 14, tzinfo=UTC), "f", source_sha256=item.source_sha256)
+    assert document["analysis"]["file_sha256"] == item.source_sha256
+    assert document["analysis"]["document_sha256"] == hashlib.sha256(item.raw).hexdigest()
+
+    cache = analysis_scores.PeerCache()
+    cache.peers(tmp_path, "KR")
+    cache.peers(tmp_path, "KR")
+    assert (cache.full_reads, cache.partial_reads) == (1, 0)
+    stage1["key"] = "2026-10-14:1:1:1"  # a new stage-1 run: every merged document changed
+    used, [peer] = cache.peers(tmp_path, "KR")
+    assert cache.full_reads == 2
+    assert (used, peer.symbol) == ("2026-10-14:1:1:1", "005930")
+
+    moment = datetime(2026, 10, 14, tzinfo=UTC)
+    lines: list[str] = []
+    assert analysis_scores.score_symbols(tmp_path, "KR", ["005930"], now=moment, log=lines.append) == {"005930": "written"}
+    # The scored document is the one laid over the current stage 1, read for that instrument alone.
+    [current] = analysis_scores.stored_analyses(tmp_path, "KR")
+    assert "stage1:2026-10-14:1:1:1" in json.loads(current.raw)["missing_capabilities"]
+    scored = json.loads(analysis_lake.score_documents(analysis_lake_dir(tmp_path / "observe"), "KR")["005930"])
+    assert scored["analysis"]["document_sha256"] == hashlib.sha256(current.raw).hexdigest()
+    assert analysis_scores.score_symbols(tmp_path, "KR", ["005930"], now=moment, log=lines.append) == {"005930": "skipped"}
+    stage1["key"], stage1["refuse"] = "2026-10-15:1:1:1", True
+    assert analysis_scores.score_symbols(tmp_path, "KR", ["005930"], now=moment, log=lines.append) == {"005930": "failed"}
+    assert any("1단 위에 겹치지 못함 — 1단 분석 행을 읽지 못함" in line for line in lines)
 
 
 def _day(date: str, foreign: int, inst: int) -> dict:
@@ -576,3 +637,67 @@ def test_a_batch_skips_a_market_whose_inputs_did_not_change(tmp_path):
     assert analysis_scores.main([*args, "--force"], now=moment) == 0
     assert log_text().count("KR 입력 변화 없음") == 1, "--force never skips"
     assert last_done() == (1, 0)
+
+
+def test_a_batch_walks_a_bucket_at_a_time_and_scores_as_one_read(tmp_path, monkeypatch):
+    """메모리 인벤토리 #8: 배치는 분석 lake 를 버킷 하나씩 두 번 걷는다(동료 요약 → 채점) — 시장 정본을 한꺼번에
+    들지 않는다. 저장된 판정은 시장을 한 번에 읽은 동료로 계산한 것과 같다(같은 요약 · 같은 지문). 1단이 두 번의
+    걷기 사이에 바뀌면 그 시장은 실패로 세고 입력 열쇠를 남기지 않는다(다음 배치가 다시 계산)."""
+    from stockbot.shared import analysis_lake
+    from stockbot.shared.paths import analysis_lake_dir
+    from tests.unit._analysis_lake import store_raw_analysis
+
+    base = json.loads((_FIXTURE_ANALYSES / "KR_005930.json").read_bytes())
+    observe = tmp_path / "observe"
+    symbols = ["000660", "005930", "035420", "051910", "068270", "105560", "207940", "373220", "000270"]
+    for i, symbol in enumerate(symbols):
+        doc = json.loads(json.dumps(base))
+        doc["identity"] = {**doc["identity"], "symbol": symbol}
+        doc["evidence"] = {**doc["evidence"], "symbol": symbol}  # the contract ties them
+        doc.pop("analysis_id", None)
+        for section in ("valuation", "derived_metrics"):
+            block = doc.get(section)
+            for key, value in list(block.items() if isinstance(block, dict) else []):
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    block[key] = value * (1.0 + i / 10)
+        store_raw_analysis(observe, "KR", symbol, doc)
+
+    reads: list[object] = []
+    deep_texts = analysis_lake.deep_texts
+
+    def counted(lake, market, **kwargs):
+        reads.append(kwargs.get("bucket"))
+        return deep_texts(lake, market, **kwargs)
+
+    monkeypatch.setattr(analysis_lake, "deep_texts", counted)
+    moment = datetime(2026, 10, 14, tzinfo=UTC)
+    args = ["--markets", "KR", "--data-root", str(tmp_path)]
+    assert analysis_scores.main(args, now=moment) == 0
+    buckets = analysis_lake.deep_buckets()
+    assert reads == [*range(buckets), *range(buckets)], "two walks, one bucket at a time, never the whole market"
+
+    items = analysis_scores.stored_analyses(tmp_path, "KR")
+    peers = analysis_scores.market_peers(items)
+    stored = analysis_lake.score_documents(analysis_lake_dir(observe), "KR")
+    assert sorted(stored) == sorted(symbols)
+    for item in items:
+        symbol = item.name.removeprefix("KR_").removesuffix(".json")
+        want = analysis_scores.evaluate_metrics(item.raw, peers)["digest"]
+        assert json.loads(stored[symbol])["metric_evaluations"]["digest"] == want, symbol
+
+    # Stage 1 commits a new snapshot between the two walks.
+    key_path = tmp_path / "state" / "analysis_scores" / "KR.batch_key.json"
+    key_path.unlink()
+    merged = analysis_lake.merged_texts
+    calls = {"n": 0}
+
+    def moving(lake, market, texts):
+        calls["n"] += 1
+        used, rows = merged(lake, market, texts)
+        return (used if calls["n"] <= buckets else f"{used}-moved"), rows
+
+    monkeypatch.setattr(analysis_lake, "merged_texts", moving)
+    assert analysis_scores.main([*args, "--force"], now=moment) == 3
+    assert not key_path.exists(), "the market's key stays unwritten"
+    logs = tmp_path / "state" / "logs" / "analysis_scores"
+    assert "1단 스냅숏이 읽는 동안 바뀜" in "".join(p.read_text(encoding="utf-8") for p in logs.glob("*.log"))

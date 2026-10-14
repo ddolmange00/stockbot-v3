@@ -12,7 +12,7 @@
 //! it, [`get`] with an id). The current analysis of an instrument is its row with the latest
 //! `pit_cutoff`, ties to the later write.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -533,10 +533,92 @@ pub fn get(
     Ok(best)
 }
 
-/// The current analysis of every instrument of a market, by instrument.
+/// The current analysis of every instrument of a market, by instrument — folded one bucket at a
+/// time, so only one bucket's revisions are held at once, never every revision of the market
+/// (memory inventory #8: the current generation keeps each instrument's earlier revisions too).
+/// The same rows in the same order meet the same strict newer-than rule as folding
+/// [`read_rows`], so the result is the same.
 pub fn latest(lake: &Path, market: &str) -> Result<BTreeMap<String, DeepRow>> {
+    check_market(market)?;
     let mut out: BTreeMap<String, DeepRow> = BTreeMap::new();
-    for row in read_rows(lake, market)? {
+    for bucket in 0..DEEP_BUCKETS {
+        fold_latest(&mut out, read_bucket(lake, market, bucket)?.1);
+    }
+    Ok(out)
+}
+
+/// The current analysis of every instrument stored in bucket `bucket` (`0..DEEP_BUCKETS`), by
+/// instrument — [`latest`]'s fold over one bucket, for a reader that walks a market a bucket at a
+/// time and holds one bucket's documents at once.
+pub fn latest_in_bucket(
+    lake: &Path,
+    market: &str,
+    bucket: u32,
+) -> Result<BTreeMap<String, DeepRow>> {
+    check_bucket(bucket)?;
+    let mut out = BTreeMap::new();
+    fold_latest(&mut out, read_bucket(lake, market, bucket)?.1);
+    Ok(out)
+}
+
+/// The current analysis of each of `symbols` (matched as [`get`] matches one), by instrument —
+/// only their buckets are read; a symbol with no analysis is absent. The same rows as
+/// [`latest`] keeps for them.
+pub fn latest_of(
+    lake: &Path,
+    market: &str,
+    symbols: &[String],
+) -> Result<BTreeMap<String, DeepRow>> {
+    check_market(market)?;
+    let buckets: BTreeSet<u32> = symbols.iter().map(|symbol| bucket_of(symbol)).collect();
+    let mut out = BTreeMap::new();
+    for bucket in buckets {
+        let rows = read_bucket(lake, market, bucket)?
+            .1
+            .into_iter()
+            .filter(|row| symbols.iter().any(|symbol| same_symbol(row, symbol)))
+            .collect();
+        fold_latest(&mut out, rows);
+    }
+    Ok(out)
+}
+
+/// The current analyses written at or after `since_ns` ([`DeepRow::written_at_ns`]), by instrument
+/// — [`latest`] filtered, a bucket at a time, so only what passes is held (an instrument is stored
+/// in its own bucket, [`bucket_of`]).
+pub fn latest_written_since(
+    lake: &Path,
+    market: &str,
+    since_ns: i64,
+) -> Result<BTreeMap<String, DeepRow>> {
+    check_market(market)?;
+    let mut out = BTreeMap::new();
+    for bucket in 0..DEEP_BUCKETS {
+        let mut held = BTreeMap::new();
+        fold_latest(&mut held, read_bucket(lake, market, bucket)?.1);
+        out.extend(
+            held.into_iter()
+                .filter(|(_, row)| row.written_at_ns() >= since_ns),
+        );
+    }
+    Ok(out)
+}
+
+/// `bucket` is one of the `0..DEEP_BUCKETS` partitions.
+pub fn check_bucket(bucket: u32) -> Result<()> {
+    if bucket < DEEP_BUCKETS {
+        Ok(())
+    } else {
+        Err(invalid(format!(
+            "bucket {bucket} is not one of the 0..{DEEP_BUCKETS} partitions"
+        )))
+    }
+}
+
+/// Folds `rows` into `out` by instrument: a row replaces the one held only when it is strictly
+/// newer (equal clocks keep the first, as [`current_row`]).
+fn fold_latest(out: &mut BTreeMap<String, DeepRow>, rows: Vec<DeepRow>) {
+    for row in rows {
         match out.get(&row.instrument_id) {
             Some(held) if !row.newer_than(held) => {}
             _ => {
@@ -544,7 +626,6 @@ pub fn latest(lake: &Path, market: &str) -> Result<BTreeMap<String, DeepRow>> {
             }
         }
     }
-    Ok(out)
 }
 
 /// Parsed document of a deep row, or why not.

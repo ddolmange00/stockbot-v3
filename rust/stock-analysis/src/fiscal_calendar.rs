@@ -61,7 +61,7 @@ pub fn month_end(year: i32, month: u32) -> Option<NaiveDate> {
 }
 
 /// The month end `months` after `day`'s month.
-fn months_after(day: NaiveDate, months: i32) -> Option<NaiveDate> {
+pub(crate) fn months_after(day: NaiveDate, months: i32) -> Option<NaiveDate> {
     let index = day.year() * 12 + i32::try_from(day.month0()).ok()? + months;
     month_end(
         index.div_euclid(12),

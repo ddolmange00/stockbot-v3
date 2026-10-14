@@ -65,8 +65,8 @@ use stock_host::composition::manage::HoldReason;
 use stock_host::composition::runner::{
     DailyBackfill, DailyFeed, Derivations, JsonlDecisionInputs, LakeFeed, LaneDeclaration,
     NamedSource, NoDecisionInputs, NoQuotes, PinnedBoot, QuoteSource, Runner, RunnerAccount,
-    RunnerConfig, RunnerPaperAccount, TRUTH_HOLD_NS, TailFeed, TickBudget, TickReport,
-    TrialProvenance,
+    RunnerConfig, RunnerLiveAccount, RunnerPaperAccount, TRUTH_HOLD_NS, TailFeed, TickBudget,
+    TickReport, TrialProvenance,
 };
 use stock_host::composition::valuation::DisplayPublisher;
 use stock_host::composition::vi::{LakeVi, ViState};
@@ -717,6 +717,30 @@ impl QuoteSource for Book {
         ViState::Clear {
             last_active_ns: None,
         }
+    }
+
+    /// The same poll as the feature layer reads it (`vi_source`): an `N` answer every 20 s
+    /// from 80 s before the instant asked — no VI in force, none ended within the resume
+    /// window.
+    fn vi_source(
+        &mut self,
+        _market: MarketId,
+        _instrument: &str,
+        at_ns: i64,
+    ) -> stock_features::ViSource {
+        stock_features::ViSource::Rows(
+            (0..=4_i64)
+                .map(|step| {
+                    let ts_ns = at_ns - 80_000_000_000 + step * 20_000_000_000;
+                    stock_features::ViObservation {
+                        ts_ns,
+                        available_ns: ts_ns,
+                        revision: 0,
+                        observed: stock_features::ViObserved::Clear,
+                    }
+                })
+                .collect(),
+        )
     }
 
     fn quote(
@@ -2643,6 +2667,15 @@ impl QuoteSource for PolledBook {
     fn vi(&mut self, market: MarketId, instrument: &str, at_ns: i64) -> ViState {
         self.vi.vi(market, instrument, at_ns)
     }
+
+    fn vi_source(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        at_ns: i64,
+    ) -> stock_features::ViSource {
+        self.vi.vi_source(market, instrument, at_ns)
+    }
 }
 
 /// The morning up to the 09:15 trigger, with the VI poll's answers for the
@@ -2827,6 +2860,12 @@ fn the_runner_values_its_own_book_at_the_mark_and_publishes_it() {
     let grade = &scenario["candidate_grade"];
     assert_eq!(grade["rule"], "s04_candidate_grade.v4", "{scenario}");
     assert_eq!(grade["screen"]["trend_template"], Value::Null);
+    // Its blank says why, in the registry's words (the desk writes no sentence of its own).
+    assert_eq!(
+        grade["screen"]["trend_template_blank_reason"],
+        "SCAN_SCREEN_HISTORY_SHORT{have=200,need=252}",
+        "{grade}"
+    );
     assert_eq!(grade["screen"]["rs"]["state"], "NO_MAP");
     assert_eq!(grade["screen"]["engines"], Value::Null);
     assert!(
@@ -3095,6 +3134,15 @@ struct StaleBook;
 impl QuoteSource for StaleBook {
     fn vi(&mut self, market: MarketId, instrument: &str, at_ns: i64) -> ViState {
         Book.vi(market, instrument, at_ns)
+    }
+
+    fn vi_source(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        at_ns: i64,
+    ) -> stock_features::ViSource {
+        Book.vi_source(market, instrument, at_ns)
     }
 
     fn quote(
@@ -4637,11 +4685,23 @@ impl Rig {
     /// execd states the paper account's broker cash as of `at`
     /// (`Wire::BrokerCash`), valid for a minute.
     fn broker_cash(&mut self, quality: Quality, orderable: i64, at: i64) {
+        self.broker_cash_of(PAPER, "KIS_PAPER", quality, orderable, at);
+    }
+
+    /// [`Rig::broker_cash`] of `account` at `venue`.
+    fn broker_cash_of(
+        &mut self,
+        account: &str,
+        venue: &str,
+        quality: Quality,
+        orderable: i64,
+        at: i64,
+    ) {
         let cash = Money::new(orderable, 0).unwrap();
         let observation = stock_host::execution::BrokerCashObservation {
-            account_id: PAPER.to_owned(),
+            account_id: account.to_owned(),
             market: MarketId::Kr,
-            venue: "KIS_PAPER".to_owned(),
+            venue: venue.to_owned(),
             orderable_cash: Some(cash),
             deposit: Some(cash),
             as_of_ns: Some(at),
@@ -5716,4 +5776,147 @@ fn a_provisional_split_holds_adds_and_never_the_protective_exit_on_the_runner() 
         [(2 * SHARES).to_string()],
         "the lot's shares on the new basis"
     );
+}
+
+// ── a live account (`plan/impl/STAGE-BOUNDARIES.md` §9-1) ───────────────────
+
+/// The Toss account the runner plans beside the Shadow account.
+const LIVE: &str = "KR-LIVE-1";
+
+fn live_key() -> AccountKey {
+    AccountKey::new(LIVE, MarketId::Kr).expect("the live account")
+}
+
+/// §9-1: a live account the deployment admits after the boot (`Runner::admit_live`, its
+/// ledger opened before) and declares live (`declare_live_accounts`) plans the trigger as a
+/// paper account does — once, on its own ledger, its intent and lot suffixed with its
+/// account, its new risk ready on its broker's cash — and the tick's one commit hands it off
+/// `LIMITED_LIVE`; the candidate stays the Shadow account's. The rig has one execd: without
+/// the live link a declared account's frames go to it (`DurableExecution::link_of`), and
+/// whether one is sent stays execd's (the account's ON, check 5).
+#[test]
+fn a_live_account_plans_the_trigger_and_hands_it_off_limited_live() {
+    let lake = lake();
+    let mut rig = Rig::new(&lake.0);
+    rig.runtime()
+        .initialize_execution_account(
+            &live_key(),
+            Money::new(OPENING, 0).unwrap(),
+            time(day(8, 50, 0)),
+        )
+        .expect("the live ledger opens");
+    rig.boot(day(8, 55, 0));
+    {
+        let runtime = rig.runtime.as_mut().expect("runtime");
+        let runner = rig.runner.as_mut().expect("runner");
+        runner
+            .admit_live(
+                runtime,
+                RunnerLiveAccount {
+                    key: live_key(),
+                    fees: fees(),
+                    order_notional_cap: Money::new(OPENING, 0).unwrap(),
+                    daily_new_risk_cap: Money::new(OPENING, 0).unwrap(),
+                },
+                time(day(8, 55, 0)),
+            )
+            .expect("the live account is admitted");
+        runtime.declare_live_accounts([LIVE.to_owned()]);
+    }
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        rig.tick(at);
+    }
+    let before = day(9, 15, 0) + NS / 2;
+    rig.reconcile(0, Vec::new(), before);
+    rig.reconcile_account(LIVE, 0, Vec::new(), before);
+    rig.broker_cash_of(LIVE, "TOSS", Quality::Healthy, OPENING, before);
+    let report = rig.tick(trigger_at());
+
+    let live_entry = format!("{}#{LIVE}", shadow_entry());
+    let receipt = report.receipt.as_ref().expect("the trigger committed");
+    assert_eq!(
+        receipt.admitted,
+        vec![shadow_entry(), live_entry.clone()],
+        "{report:?}\n{}",
+        explain(&rig)
+    );
+    assert!(report.paper_not_ready.is_empty(), "{report:?}");
+    assert_eq!(rig.entry(), Some(EntryState::OrderPending));
+    rig.pump(trigger_at() + 100 * MS);
+    assert_eq!(
+        rig.execd_strings(
+            "SELECT intent_id || ' ' || execution_mode FROM orders ORDER BY intent_id"
+        ),
+        [
+            format!("{} SHADOW", shadow_entry()),
+            format!("{live_entry} LIMITED_LIVE")
+        ]
+    );
+    assert_eq!(
+        rig.runner()
+            .accounts()
+            .iter()
+            .map(|(key, mode)| (key.account_id().to_owned(), *mode))
+            .collect::<Vec<_>>(),
+        [
+            (ACCOUNT.to_owned(), ExecutionMode::Shadow),
+            (LIVE.to_owned(), ExecutionMode::LimitedLive)
+        ]
+    );
+}
+
+/// §9-1: a live account is admitted as a paper account is — refused for a market no Shadow
+/// account trades, a label taken, another market's fees, or a ledger the runtime never
+/// opened — and an account never admitted plans nothing.
+#[test]
+fn a_live_account_is_refused_as_a_paper_account_is() {
+    let lake = lake();
+    let mut rig = Rig::new(&lake.0);
+    rig.boot(day(8, 55, 0));
+    let at = time(day(8, 55, 0));
+    let runtime = rig.runtime.as_mut().expect("runtime");
+    let runner = rig.runner.as_mut().expect("runner");
+    let admit = |runner: &mut Runner, runtime: &HostService, key: AccountKey, fees: FeeSchedule| {
+        runner
+            .admit_live(
+                runtime,
+                RunnerLiveAccount {
+                    key,
+                    fees,
+                    order_notional_cap: Money::new(OPENING, 0).unwrap(),
+                    daily_new_risk_cap: Money::new(OPENING, 0).unwrap(),
+                },
+                at,
+            )
+            .expect_err("refused")
+            .to_string()
+    };
+    let us = AccountKey::new(LIVE, MarketId::Us).expect("a US label");
+    assert!(
+        admit(runner, runtime, us, fees())
+            .contains("a live account's market has no Shadow account")
+    );
+    assert!(
+        admit(
+            runner,
+            runtime,
+            AccountKey::new(ACCOUNT, MarketId::Kr).unwrap(),
+            fees()
+        )
+        .contains("an account label is taken twice")
+    );
+    assert!(
+        admit(
+            runner,
+            runtime,
+            live_key(),
+            FeeSchedule::Us(stock_data::cost::UsCostModel::default_2026().unwrap())
+        )
+        .contains("another market's")
+    );
+    assert!(
+        admit(runner, runtime, live_key(), fees()).contains("not initialized"),
+        "a ledger the runtime never opened"
+    );
+    assert_eq!(runner.accounts().len(), 1, "nothing admitted");
 }

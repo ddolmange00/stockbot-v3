@@ -250,6 +250,10 @@ code_enum! {
         /// one instrument of the account (payload `scope_kind` = `STRATEGY` or
         /// `INSTRUMENT`, `scope_id`; lead 46 2026-10-13).
         KillScopeActivate => "KILL_SCOPE_ACTIVATE",
+        /// Turn a live account's ON off (`plan/impl/STAGE-BOUNDARIES.md` §9-2):
+        /// its new risk stops at once, the protection of a lot it holds goes on
+        /// (`AGENTS.md` §2). A brake, so a moved revision never refuses it.
+        LiveDisable => "LIVE_DISABLE",
     }
 }
 
@@ -280,7 +284,7 @@ pub enum HumanCommandKind {
 
 impl HumanCommandKind {
     /// Every command, in declaration order.
-    pub const ALL: [HumanCommandKind; 16] = [
+    pub const ALL: [HumanCommandKind; 17] = [
         HumanCommandKind::RiskIncreasing(RiskIncreasing::Add),
         HumanCommandKind::RiskIncreasing(RiskIncreasing::NewEntry),
         HumanCommandKind::RiskIncreasing(RiskIncreasing::KillRelease),
@@ -295,6 +299,7 @@ impl HumanCommandKind {
         HumanCommandKind::RiskReducing(RiskReducing::Drain),
         HumanCommandKind::RiskReducing(RiskReducing::Stop),
         HumanCommandKind::RiskReducing(RiskReducing::KillScopeActivate),
+        HumanCommandKind::RiskReducing(RiskReducing::LiveDisable),
         HumanCommandKind::Neutral(NeutralCommand::Note),
         HumanCommandKind::Neutral(NeutralCommand::Acknowledge),
     ];
@@ -326,7 +331,7 @@ impl HumanCommandKind {
     /// [`RiskClass::Reducing`] — every command in it either removes exposure
     /// ([`RiskReducing::Reduce`], [`RiskReducing::Exit`]) or engages a
     /// monotone brake ([`RiskReducing::KillActivate`], [`RiskReducing::KillScopeActivate`],
-    /// [`RiskReducing::PauseNewRisk`]) or takes the runtime out of service
+    /// [`RiskReducing::PauseNewRisk`], [`RiskReducing::LiveDisable`]) or takes the runtime out of service
     /// ([`RiskReducing::Drain`], [`RiskReducing::Stop`]) or asks for broker
     /// truth ([`RiskReducing::RequestReconcile`]), and none of them can make
     /// the position larger than the operator's stale screen showed, whichever

@@ -7,12 +7,16 @@ use std::path::{Path, PathBuf};
 
 use chrono::{Datelike, Duration, NaiveDate};
 use serde_json::{Map, Value, json};
+use stock_analysis::consensus::ConsensusRow;
 use stock_analysis::daily_view::{ViewSeries, read_daily_panel, view_series};
+use stock_analysis::ownership::OwnershipRow;
 use stock_analysis::report::contract::Cause;
 use stock_analysis::staging::{PeriodRow, ReferenceRow, reference_rows};
+use stock_analysis::statements::StatementRow;
 use stock_domain::market::MarketId;
 use stock_lake::analysis_schema::INSTRUMENT_REFERENCE_DATASET;
 use stock_lake::{LakeError, StringEq, Verify, read_partition_where};
+use stock_symbol::{ResolveQuery, Resolver};
 
 use super::cause;
 use crate::composition::derive_reference::ReferenceBook;
@@ -124,6 +128,36 @@ pub struct Sources {
     /// The instrument's KR earnings filings known at the instant (G7 L1/L2: its IR notices and
     /// its preliminary results; empty for US), or why none.
     pub kr_earnings: Result<KrEarnings, Cause>,
+    /// The instrument's full statements (`statements.v1`, RPT-N1), every revision — a section
+    /// reads them as of the bundle's instant ([`statements_cutoff_day`],
+    /// `stock_analysis::statements::as_of`) — or why none.
+    pub statements: Result<Vec<StatementRow>, Cause>,
+    /// The instrument's analysts' consensus (`consensus.v1`, RPT-N3), every observation — a
+    /// section reads it as of the bundle's instant (`stock_analysis::consensus::as_of`) — or why
+    /// none.
+    pub consensus: Result<Vec<ConsensusRow>, Cause>,
+    /// KR: the foreign fields of KIS's current-price answer as last observed (RPT-N7), or why
+    /// none.
+    pub foreign: Result<Foreign, Cause>,
+    /// Who holds and trades the shares (`ownership.v1`, RPT-N5 — the instruments in the
+    /// fetchers' scope), or why none; the section reads what is available at the bundle's
+    /// instant.
+    pub ownership: Result<Vec<OwnershipRow>, Cause>,
+}
+
+/// The foreign fields of KIS's current-price answer (`FHKST01010100`) the open-data job keeps
+/// (`features.v1` `kr_status`, RPT-N7) — raw, their meaning by name (not yet checked against a
+/// real answer).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Foreign {
+    /// `hts_frgn_ehrt` — by its name the HTS foreign exhaustion rate (%).
+    pub exhaustion_pct: Option<f64>,
+    /// `frgn_hldn_qty` — by its name the shares foreign holders hold.
+    pub held_shares: Option<f64>,
+    /// The observation's KST day.
+    pub day: NaiveDate,
+    /// When it became available.
+    pub available_ns: i64,
 }
 
 /// One KR IR notice as read from its document (`events.v1` `market=KR/source=dart_ir`,
@@ -188,7 +222,7 @@ pub fn is_preliminary_results(report_nm: &str) -> bool {
 /// the text before the JSON is parsed — the poll holds every listed company's filings.
 fn read_kr_earnings(canonical: &Path, symbol: &str, as_of_ns: i64) -> Result<KrEarnings, Cause> {
     use arrow::array::{Array, Int64Array, StringArray};
-    let unreadable = |what: String| cause("KR_EARNINGS_FILINGS_UNREADABLE", what);
+    let unreadable = |what: String| cause("REPORT_KR_EARNINGS_FILINGS_UNREADABLE", what);
     let marker = format!("\"stock_code\":\"{symbol}\"");
     let day = |text: &str, format: &str| NaiveDate::parse_from_str(text.trim(), format).ok();
     let mut out = KrEarnings::default();
@@ -454,6 +488,14 @@ pub struct Needs {
     pub ksd: bool,
     /// The KR earnings filings (`events.v1` `dart_ir` IR notices, the poll's preliminary results).
     pub kr_earnings: bool,
+    /// The full statements (`statements.v1`).
+    pub statements: bool,
+    /// The analysts' consensus (`consensus.v1`).
+    pub consensus: bool,
+    /// KR: the foreign fields of the current-price answer (`features.v1` `kr_status`).
+    pub foreign: bool,
+    /// Who holds and trades the shares (`ownership.v1`).
+    pub ownership: bool,
 }
 
 impl Needs {
@@ -467,6 +509,10 @@ impl Needs {
         pattern: true,
         ksd: true,
         kr_earnings: true,
+        statements: true,
+        consensus: true,
+        foreign: true,
+        ownership: true,
     };
 
     /// What `sections` read — each one's own sources and those of the facts it cites (the cover
@@ -481,6 +527,10 @@ impl Needs {
             pattern: false,
             ksd: false,
             kr_earnings: false,
+            statements: false,
+            consensus: false,
+            foreign: false,
+            ownership: false,
         };
         for section in sections {
             match *section {
@@ -489,21 +539,32 @@ impl Needs {
                     needs.shares = true;
                     needs.risk_free = true;
                     needs.dividends = true;
+                    needs.statements = true;
+                    needs.foreign = true;
                 }
                 "valuation" => {
                     needs.series = true;
                     needs.shares = true;
                     needs.risk_free = true;
                     needs.peers = true;
+                    needs.statements = true;
+                }
+                "statements" => needs.statements = true,
+                "earnings" => {
+                    needs.statements = true;
+                    needs.consensus = true;
                 }
                 "shareholder" => {
                     needs.series = true;
                     needs.shares = true;
                     needs.dividends = true;
+                    needs.ownership = true;
+                    needs.statements = true;
                 }
                 "market" => {
                     needs.series = true;
                     needs.pattern = true;
+                    needs.foreign = true;
                 }
                 "calendar" => {
                     needs.dividends = true;
@@ -605,6 +666,63 @@ fn canonical_lake(root: &Path) -> PathBuf {
 /// The UTC midnight after `days` since the epoch, ns (a filing date's conservative availability).
 pub fn day_after_ns(days: i32) -> i64 {
     (i64::from(days) + 1) * 86_400_000_000_000
+}
+
+/// The latest filing day (Date32) whose values are available at `as_of_ns` ([`day_after_ns`]):
+/// a statements reader's day (`stock_analysis::statements::as_of`).
+pub fn statements_cutoff_day(as_of_ns: i64) -> i32 {
+    i32::try_from(as_of_ns.div_euclid(86_400_000_000_000) - 1).unwrap_or(i32::MIN)
+}
+
+/// The instrument's full statements, every revision, or why none.
+fn read_statements(
+    lake: &Path,
+    market: MarketId,
+    symbol: &str,
+) -> Result<Vec<StatementRow>, Cause> {
+    let not_produced = || match market {
+        MarketId::Us => cause(
+            "STATEMENTS_NOT_FETCHED",
+            "미장 재무 전 계정 없음 — SEC companyfacts 받기(stock-filings sec-facts)·생산(stock-analysis statements --market US) 전",
+        ),
+        MarketId::Kr => cause(
+            "STATEMENTS_NOT_PRODUCED",
+            "이 종목의 재무 전 계정(statements.v1) 행 없음 — 생산(stock-analysis statements) 전, 또는 DART 캐시에 이 회사 보고서가 없거나 결산월 미상",
+        ),
+    };
+    match stock_analysis::statements::read(lake, market.code(), &[symbol]) {
+        Err(e) => Err(cause(
+            "STATEMENTS_UNREADABLE",
+            format!("statements.v1 을 읽지 못함 — {e}"),
+        )),
+        Ok(None) => Err(not_produced()),
+        Ok(Some(mut by)) => match by.remove(symbol) {
+            Some(rows) if !rows.is_empty() => Ok(rows),
+            _ => Err(not_produced()),
+        },
+    }
+}
+
+/// The instrument's analysts' consensus, every observation, or why none.
+fn read_consensus(lake: &Path, market: MarketId, symbol: &str) -> Result<Vec<ConsensusRow>, Cause> {
+    let not_produced = || match market {
+        MarketId::Us => cause(
+            "CONSENSUS_ESTIMATES_NOT_PRODUCED",
+            "이 종목의 컨센서스 행 없음 — Alpha Vantage 추정치 수집(보유·후보·관심 순 7일 순환)에 아직 없거나 생산(stock-analysis consensus --market US) 전",
+        ),
+        MarketId::Kr => cause(
+            "CONSENSUS_ESTIMATES_NOT_PRODUCED",
+            "국장 연도별 전망(KIS 추정실적, consensus.v1) 생산 전",
+        ),
+    };
+    match stock_analysis::consensus::read(lake, market.code(), symbol) {
+        Err(e) => Err(cause(
+            "CONSENSUS_UNREADABLE",
+            format!("consensus.v1 을 읽지 못함 — {e}"),
+        )),
+        Ok(Some(rows)) if !rows.is_empty() => Ok(rows),
+        Ok(_) => Err(not_produced()),
+    }
 }
 
 fn date_of_ns(ns: i64) -> NaiveDate {
@@ -732,6 +850,28 @@ impl Sources {
                 (true, MarketId::Us) => Ok(KrEarnings::default()),
                 (true, MarketId::Kr) => read_kr_earnings(&canonical_lake(root), symbol, as_of_ns),
             },
+            statements: if needs.statements {
+                read_statements(&lake, market_id, symbol)
+            } else {
+                not_requested("재무 전 계정")
+            },
+            consensus: if needs.consensus {
+                read_consensus(&lake, market_id, symbol)
+            } else {
+                not_requested("컨센서스")
+            },
+            foreign: match (needs.foreign, market_id) {
+                (false, _) => not_requested("외국인 보유·소진율"),
+                (true, MarketId::Us) => {
+                    Err(cause("NOT_APPLICABLE", "미장 종목은 외국인 한도가 없음"))
+                }
+                (true, MarketId::Kr) => read_foreign(root, symbol, as_of_ns),
+            },
+            ownership: if needs.ownership {
+                read_ownership(&lake, market_id, symbol)
+            } else {
+                not_requested("지분 공시")
+            },
         })
     }
 }
@@ -761,7 +901,8 @@ fn read_document(lake: &Path, market: &str, symbol: &str) -> DocRead {
             Ok(deep) => {
                 let merged = match &stage1 {
                     Some(stage1) => stock_analysis::read::merge_deep(&deep, stage1).0,
-                    None => deep,
+                    // No stage 1: no valuation numbers of the deep document (one producer).
+                    None => stock_analysis::read::deep_alone(&deep),
                 };
                 (Ok(merged), Some(row.pit_cutoff_ns))
             }
@@ -962,6 +1103,129 @@ fn read_shares(
         .into_iter()
         .map(|(day, (_, shares))| (day, shares))
         .collect())
+}
+
+/// The instrument's `ownership.v1` rows, or why none.
+fn read_ownership(lake: &Path, market: MarketId, symbol: &str) -> Result<Vec<OwnershipRow>, Cause> {
+    match stock_analysis::ownership::read(lake, market.code(), symbol) {
+        Err(e) => Err(cause(
+            "OWNERSHIP_UNREADABLE",
+            format!("ownership.v1 을 읽지 못함 — {e}"),
+        )),
+        Ok(Some(rows)) if !rows.is_empty() => Ok(rows),
+        Ok(_) => Err(cause(
+            "OWNERSHIP_NOT_FETCHED",
+            "지분 공시 원장(ownership.v1)에 이 종목이 없음 — 러너 관심 종목(보유·열린 후보)과 분석·리포트 요청 종목만 받으며, 요청 뒤 다음 수집에서 채워짐",
+        )),
+    }
+}
+
+/// The `kr_status` feature ids of [`Foreign`].
+const FOREIGN_FEATURES: [&str; 2] = ["kr_status__hts_frgn_ehrt", "kr_status__frgn_hldn_qty"];
+
+/// [`Foreign`] of `symbol` (its permanent id in the KR symbol master at `as_of_ns`): of the
+/// `kr_status` observations knowable then (this UTC month's partition, else the last one's), the
+/// latest one stating either field — both fields of that one instant.
+fn read_foreign(root: &Path, symbol: &str, as_of_ns: i64) -> Result<Foreign, Cause> {
+    let master = stock_symbol::arrow_io::load_committed_cached(&canonical_lake(root), MarketId::Kr)
+        .map_err(|e| cause("SYMBOL_MASTER_UNREADABLE", format!("KR 심볼 마스터 — {e}")))?;
+    let Some(id) = master
+        .resolve(&ResolveQuery::any_venue(
+            crate::composition::runner_inputs::SYMBOL_PROVIDER,
+            symbol,
+            as_of_ns,
+        ))
+        .instrument()
+        .map(|id| id.as_str().to_owned())
+    else {
+        return Err(cause(
+            "SYMBOL_UNRESOLVED",
+            format!("KR 심볼 마스터가 이 시각의 {symbol} 을 모름"),
+        ));
+    };
+    let features = root.join("data").join("lake").join("features");
+    let today = date_of_ns(as_of_ns);
+    for back in 0..2 {
+        let month = today
+            .with_day(1)
+            .and_then(|d| d.checked_sub_months(chrono::Months::new(back)))
+            .map(|d| d.format("%Y-%m").to_string())
+            .unwrap_or_default();
+        let partition =
+            stock_domain::lake::instrument_features_segment(MarketId::Kr, "kr_status", &month);
+        let only = StringEq {
+            column: "instrument_id",
+            value: &id,
+        };
+        let outcome = match read_partition_where(
+            &features,
+            stock_domain::lake::FEATURES_DATASET,
+            &partition,
+            Verify::Sha256,
+            only,
+        ) {
+            Ok(outcome) if !outcome.quarantined.is_empty() => {
+                return Err(cause(
+                    "FOREIGN_QUARANTINED",
+                    format!(
+                        "features {partition} 세대 {} 에 격리 파일 {}개 — 최신 관측이 빠졌을 수 있어 쓰지 않음",
+                        outcome.generation,
+                        outcome.quarantined.len()
+                    ),
+                ));
+            }
+            Ok(outcome) => outcome,
+            Err(LakeError::NotCommitted { .. }) => continue,
+            Err(e) => {
+                return Err(cause(
+                    "FOREIGN_UNREADABLE",
+                    format!("features {partition}: {e}"),
+                ));
+            }
+        };
+        let rows = stock_domain::feature_rows::feature_rows(&outcome.batches)
+            .map_err(|e| cause("FOREIGN_UNREADABLE", format!("features {partition}: {e}")))?;
+        let mut latest: Option<(i64, i64)> = None;
+        for row in &rows {
+            if FOREIGN_FEATURES.contains(&row.feature_id)
+                && row.value.is_some()
+                && row.available_at_ns <= as_of_ns
+                && latest.is_none_or(|(ts, _)| row.ts_ns > ts)
+            {
+                latest = Some((row.ts_ns, row.available_at_ns));
+            }
+        }
+        let Some((ts, _)) = latest else {
+            continue;
+        };
+        let at = |feature: &str| {
+            rows.iter().find(|row| {
+                row.feature_id == feature && row.ts_ns == ts && row.available_at_ns <= as_of_ns
+            })
+        };
+        let (exhaustion, held) = (at(FOREIGN_FEATURES[0]), at(FOREIGN_FEATURES[1]));
+        let Some(day) = stock_analysis::time::market_tz("KR")
+            .ok()
+            .and_then(|tz| stock_analysis::time::session_date(tz, ts))
+        else {
+            continue;
+        };
+        return Ok(Foreign {
+            exhaustion_pct: exhaustion.and_then(|row| row.value),
+            held_shares: held.and_then(|row| row.value),
+            day,
+            available_ns: [exhaustion, held]
+                .into_iter()
+                .flatten()
+                .map(|row| row.available_at_ns)
+                .max()
+                .unwrap_or(as_of_ns),
+        });
+    }
+    Err(cause(
+        "FOREIGN_NOT_OBSERVED",
+        "외국인 소진율·보유 주식 수 관측 없음 — kr_status 일과(20:10 KST)가 두 칸을 싣기 시작한 뒤부터 (이번 달·지난달)",
+    ))
 }
 
 /// The risk-free series' last value as of `as_of_ns` (`features.v1` market scope, the

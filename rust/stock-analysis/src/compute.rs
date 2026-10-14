@@ -27,13 +27,16 @@
 //!   reaches is read as before the switch — the stored bars after the last stored KR break,
 //!   bit for bit; a US one whole. The cut date and ratio are columns, so a short window is
 //!   never presented as a whole one.
-//! * **Valuation.** KR: PER = market cap ÷ latest annual net income (`ProfitLoss`, incl.
-//!   non-controlling), PBR = market cap ÷ latest balance-sheet total equity; market cap =
-//!   close × KRX listed shares when both are known. Without statements the KIS master's
-//!   annualized E/P and back-solved B/P are inverted and labelled as such. US: PER = close ÷
-//!   latest annual EPS (`compute_valuation`'s rule), PBR = close ÷ (SEC latest equity ÷ shares);
-//!   without periods the SEC compact TTM net income and equity against the screener market cap.
-//!   Every value carries its `*_basis`; a non-positive denominator gives no value.
+//! * **Valuation** — the one producer of the valuation numbers (G4; lead 6e 2026-10-14: the deep
+//!   analysis writes none, the desk, the scores and the report read stage 1's through
+//!   `read::merge_deep`): [`crate::valuation::basis`] — PER = last completed close ÷ the TTM EPS of
+//!   the full statements, else the latest fiscal year's EPS; PBR = close ÷ BPS, the controlling
+//!   equity over the listed shares less the treasury count (KR) where the statements state them,
+//!   else the latest balance sheet's equity over the listed shares. Without periods the KIS
+//!   master's annualized E/P and back-solved B/P (KR) or the SEC compact TTM net income and book
+//!   against the screener market cap (US) stand, labelled as such. Every value carries its
+//!   `*_basis` and its original inputs ([`crate::valuation_inputs`]); a non-positive denominator
+//!   gives no value.
 //! * **Indicators** are the `stock_data` kernels the chart route and the Python producer use.
 //!   Supply zones and the value area are Python-only producers and are not computed here.
 
@@ -137,6 +140,10 @@ pub struct Inputs<'a> {
     pub benchmark_kosdaq: BTreeMap<i32, f64>,
     /// Wall clock of the run (UTC ns) — stamped, never used as an input.
     pub computed_at_ns: i64,
+    /// What the full statements give the valuation basis at the run's known day, per instrument
+    /// (`valuation::market_figures`, RPT-N1 / G4); empty = none read (the basis then reads the
+    /// filed periods alone).
+    pub statements: HashMap<String, crate::valuation::StatementFigures>,
 }
 
 /// One instrument's resolved identity.
@@ -678,6 +685,7 @@ fn valuation(
     market_cap: Option<f64>,
     id: &Identity,
     periods: &[&PeriodRow],
+    figures: Option<&crate::valuation::StatementFigures>,
 ) -> Valuation {
     let mut v = Valuation {
         per: None,
@@ -720,12 +728,45 @@ fn valuation(
         .max_by_key(|r| period_end_key(r))
         .copied();
     // ── the basis (G4, `valuation::basis`): one definition with the deep analysis, the report
-    // and the desk — the last completed close over the latest fiscal year's EPS (the parent's),
-    // over the latest balance sheet's equity per listed share ──
+    // and the desk — the last completed close over the parent's TTM EPS (else the latest fiscal
+    // year's), over the latest controlling equity (else the latest balance sheet's) per share
+    // (KR: listed less treasury) ──
     let basis_periods: Vec<BasisPeriod> = periods.iter().copied().map(BasisPeriod::of).collect();
     let shares = id.listed_shares.as_ref().map(|(s, _, _)| *s);
-    let basis = crate::valuation::basis(market, close, shares, &basis_periods);
-    if let Some(p) = latest_annual {
+    let basis = crate::valuation::basis(market, close, shares, &basis_periods, figures);
+    // KR: the treasury count the per-share count subtracted (`valuation::basis`'s rule).
+    let treasury = figures
+        .and_then(|f| f.treasury_shares.as_ref())
+        .filter(|t| market == "KR" && shares.is_some_and(|s| s - t.value > 0.0));
+    let treasury_input = treasury.map(|t| {
+        json!({"kind":valuation_inputs::TREASURY_KIND, "field":"treasury_shares_common",
+            "value":t.value, "as_of":t.on, "source":t.source})
+    });
+    let ttm = basis
+        .eps
+        .as_ref()
+        .ok()
+        .filter(|eps| eps.period.is_none())
+        .and(figures.and_then(|f| f.eps_ttm.as_ref()));
+    if let Some(ttm) = ttm {
+        let eps_input = json!({"kind":"STATEMENTS_TTM_EPS", "field":"eps", "value":ttm.value,
+            "label":ttm.label, "through":ttm.through,
+            "rule":"FY(N-1) + YTD(N,q) - YTD(N-1,q), filed parent EPS"});
+        v.traces.insert(
+            "eps",
+            valuation_inputs::method("TTM_EPS", vec![eps_input.clone()]),
+        );
+        v.traces.insert(
+            "per",
+            valuation_inputs::method("PRICE_OVER_TTM_EPS", vec![eps_input]),
+        );
+        v.eps = Some(ttm.value);
+        v.per_basis = Some(format!("종가 ÷ {}", ttm.label));
+        match &basis.per {
+            Ok(per) => v.per = Some(*per),
+            Err(gap) => v.per_reason = Some(gap.detail.clone()),
+        }
+    } else if let Some(p) = latest_annual {
         let eps_input = valuation_inputs::period(p, "eps");
         v.traces.insert(
             "eps",
@@ -751,11 +792,64 @@ fn valuation(
             Err(gap) => v.per_reason = Some(gap.detail.clone()),
         }
     }
-    if let Some(p) = latest_bs {
-        let inputs = vec![
+    // The per-share count the BPS divides: the listed shares, less the treasury count (KR).
+    let shares_used = |id: &Identity| {
+        id.listed_shares
+            .as_ref()
+            .map(|(count, source, _)| match treasury {
+                Some(t) => (
+                    count - t.value,
+                    valuation_inputs::LISTED_LESS_TREASURY.to_owned(),
+                ),
+                None => (
+                    *count,
+                    reference("shares")["shares_basis"]
+                        .as_str()
+                        .unwrap_or(source)
+                        .to_owned(),
+                ),
+            })
+    };
+    let controlling = basis
+        .bps
+        .as_ref()
+        .ok()
+        .filter(|bps| bps.period.is_none())
+        .and(figures.and_then(|f| f.equity_controlling.as_ref()));
+    if let Some(equity) = controlling {
+        let mut inputs = vec![
+            json!({"kind":"STATEMENTS_EQUITY_CONTROLLING", "field":"equity_controlling",
+                "value":equity.value, "as_of":equity.on, "source":equity.source}),
+            reference("shares"),
+        ];
+        inputs.extend(treasury_input.clone());
+        v.traces.insert(
+            "bps",
+            valuation_inputs::method("CONTROLLING_EQUITY_OVER_SHARES", inputs.clone()),
+        );
+        v.traces.insert(
+            "pbr",
+            valuation_inputs::method("PRICE_OVER_BOOK_PER_SHARE", inputs),
+        );
+        match &basis.bps {
+            Ok(bps) if bps.value > 0.0 => {
+                v.bps = Some(bps.value);
+                v.pbr_basis = Some(format!("종가 ÷ ({})", bps.basis));
+                v.shares_used = shares_used(id);
+            }
+            Ok(_) => v.bps_reason = Some(format!("{} 지배주주 자본 0 이하 — BPS 없음", equity.on)),
+            Err(gap) => v.bps_reason = Some(gap.detail.clone()),
+        }
+        match &basis.pbr {
+            Ok(pbr) => v.pbr = Some(*pbr),
+            Err(gap) => v.pbr_reason = Some(gap.detail.clone()),
+        }
+    } else if let Some(p) = latest_bs {
+        let mut inputs = vec![
             valuation_inputs::period(p, "total_equity"),
             reference("shares"),
         ];
+        inputs.extend(treasury_input.clone());
         v.traces.insert(
             "bps",
             valuation_inputs::method("BALANCE_EQUITY_OVER_LISTED_SHARES", inputs.clone()),
@@ -772,15 +866,7 @@ fn valuation(
                     bps.basis,
                     scope_label(&p.statement_scope)
                 ));
-                if let Some((shares, source, _)) = &id.listed_shares {
-                    v.shares_used = Some((
-                        *shares,
-                        reference("shares")["shares_basis"]
-                            .as_str()
-                            .unwrap_or(source)
-                            .into(),
-                    ));
-                }
+                v.shares_used = shares_used(id);
             }
             Ok(_) => v.bps_reason = Some(format!("{} 자본 0 이하 — BPS 없음", p.period)),
             Err(gap) => v.bps_reason = Some(gap.detail.clone()),
@@ -1649,7 +1735,15 @@ pub fn compute_with(inputs: &Inputs<'_>, basis: &MarketBasis) -> Result<Output> 
             Cell::opt_date(periods.iter().filter_map(|r| r.available_date).max()),
         )?;
 
-        let val = valuation(market, known_day, close, market_cap, &id, &periods);
+        let val = valuation(
+            market,
+            known_day,
+            close,
+            market_cap,
+            &id,
+            &periods,
+            inputs.statements.get(symbol.as_str()),
+        );
         set(&table, &mut cells, "per", Cell::opt_f64(val.per))?;
         set(
             &table,

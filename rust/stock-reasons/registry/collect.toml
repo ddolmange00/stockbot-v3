@@ -583,3 +583,27 @@ input_state = "MISSING"
 input = "financials"
 markets = ["KR"]
 market_note = "국장 정기보고서 제출일 계산의 원인(미장 실적일은 Finnhub 일정)"
+
+[[reason]]
+code = "COLLECT_TAPE_BACKFILLING"
+ko = "수집 테이프가 개장까지 거슬러 받는 중({paged_to} 분까지 받음) — 다 받기 전엔 이 종목의 분봉을 쓰지 않음"
+detail = "처음 맡은 종목은 그날 개장부터의 분을 다 받은 뒤에야 분봉을 쓴다. 그 사이 분봉이 없는 것은 거래가 없어서가 아니다"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "m1_lane"
+args = { paged_to = "ts" }
+
+[[reason]]
+code = "COLLECT_TAPE_BACKFILLING_AFTER_GAP"
+ko = "수집이 오래 끊겼다 이어져 빈 구간을 다시 받는 중 — 개장부터 {received_through} 까지만 받음, 다 받기 전엔 새 분봉을 쓰지 않음"
+detail = "한 번에 거슬러 받을 수 있는 분량(미장 720분)보다 오래 응답이 없던 종목은 빈 구간을 개장까지 다시 받은 뒤에야 분봉을 쓴다 — 빈 구간을 거래 없음으로 쓰지 않으려는 것. 그 사이 분봉이 멈춘 것은 조용한 시장이 아니다"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "STALE"
+input = "m1_lane"
+args = { received_through = "ts", paged_to = "ts?" }

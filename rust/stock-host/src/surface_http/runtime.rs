@@ -10,6 +10,7 @@
 //! | `ui.runtime_observations.v1` | `/api/v1/runtime/observations?market=[&days=]` | request time ([`observations`] — the runner's tick-only observations, `runner_observations.v1`) |
 //! | `ui.runtime_gates.v1` | `/api/v1/runtime/gates?market=` | request time ([`gates`] — the runner's gate preview now, `GATE_PREVIEW` rows of `runner_observations.v1`) |
 //! | `ui.runtime_paper.v1` · `ui.runtime_venue_compare.v1` · `ui.runtime_paper_accounts.v1` | `/api/v1/runtime/paper?market=&account=` · `/api/v1/runtime/venue-compare?market=&account=` · `/api/v1/runtime/paper-accounts` | request time ([`paper`]) |
+//! | `ui.runtime_live_accounts.v1` | `/api/v1/runtime/live-accounts` | request time ([`live`] — the declared live accounts and the live execd's status: ON, the six ON prerequisites, the venue) |
 //! | `ui.runtime_lane.v1` · `ui.runtime_candidate.v1` · `ui.runtime_position.v1` · `ui.runtime_no_trade.v1` | request time | [`lane`], [`candidate`], [`position`], [`no_trade`] |
 //!
 //! Nothing here computes a price, a P&L, a score or a verdict: the current
@@ -28,6 +29,7 @@ pub mod evidence;
 pub mod gate;
 pub mod gates;
 pub mod holding_events;
+pub mod live;
 pub mod measure;
 pub mod observations;
 pub mod paper;
@@ -1757,7 +1759,16 @@ pub(super) fn market_candidates<'r>(
 /// `deploy.rs` held rule, oldest first), then its open candidates, each venue symbol once — what a company's dated events on the desk pick (the briefing's
 /// calendar). A stopped runner's last statement is what its database holds.
 pub(super) fn interest_symbols(read: &RuntimeRead, market: &str) -> Vec<String> {
-    let held = read
+    let (mut held, open) = interest_parts(read, market);
+    held.extend(open);
+    held
+}
+
+/// [`interest_symbols`]' two parts: the held venue symbols (oldest first) and the open
+/// candidates' that are not held, each symbol once — the one rule the desk's calendar and the
+/// `interest-symbols` command (`super::interest`) both read.
+pub(super) fn interest_parts(read: &RuntimeRead, market: &str) -> (Vec<String>, Vec<String>) {
+    let held_ids = read
         .deployments
         .iter()
         .filter_map(|d| d.facts.as_ref())
@@ -1769,16 +1780,28 @@ pub(super) fn interest_symbols(read: &RuntimeRead, market: &str) -> Vec<String> 
                 .filter(|lot| lot.qty.bytes().any(|b| (b'1'..=b'9').contains(&b)))
                 .map(|lot| lot.instrument_id.as_str())
         });
-    let open = market_candidates(read, market, true)
+    let open_ids = market_candidates(read, market, true)
         .into_iter()
         .map(|(candidate, _)| candidate.instrument_id.as_str());
+    let held = venue_symbols(read, market, held_ids, &[]);
+    let open = venue_symbols(read, market, open_ids, &held);
+    (held, open)
+}
+
+/// The venue symbols of `ids` in `market`, in order, each once and none of `known`.
+fn venue_symbols<'a>(
+    read: &RuntimeRead,
+    market: &str,
+    ids: impl Iterator<Item = &'a str>,
+    known: &[String],
+) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for id in held.chain(open) {
+    for id in ids {
         if read.market_of(id) != Some(market) {
             continue;
         }
         if let Some(symbol) = read.instruments.symbol(id)
-            && !out.iter().any(|known| known == symbol)
+            && !known.iter().chain(&out).any(|seen| seen == symbol)
         {
             out.push(symbol.to_owned());
         }
@@ -3036,6 +3059,44 @@ fn clock_json(snapshot: Option<&Value>) -> Value {
     })
 }
 
+/// A child the supervisor adopted rather than spawned (the live execd, `supervisor::adopt`, lead
+/// 2026-10-14): `adopted` = the supervisor's record of it as written (`task`, `control_connected`,
+/// `status_file_age_ms`), and while it is not up `unavailable_code` = the code its supervisor fault
+/// leads with (`LIVE_EXECD_NOT_ADOPTED: …`), `null` with the reason when the fault names none. Live
+/// may be off by the owner's choice, so the desk draws this as a caution with the code's words, not
+/// as a stopped service. Every other child's row carries neither key.
+fn adopted_service(row: &mut Value, raw: &Value, running: bool, fault: Option<&str>) {
+    let Some(adopted) = raw.pointer("/supervisor/adopted").filter(|a| a.is_object()) else {
+        return;
+    };
+    row["adopted"] = adopted.clone();
+    if running {
+        row["unavailable_code"] = Value::Null;
+        row["unavailable_code_blank_reason"] =
+            blank::not_applicable("실거래 집행이 떠 있음 — 미가동 사유 없음");
+        return;
+    }
+    let code = fault.and_then(|fault| {
+        let head = fault.split(':').next().unwrap_or("").trim();
+        (!head.is_empty()
+            && head
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'))
+        .then(|| head.to_string())
+    });
+    match code {
+        Some(code) => row["unavailable_code"] = Value::String(code),
+        None => {
+            row["unavailable_code"] = Value::Null;
+            row["unavailable_code_blank_reason"] = blank::unjudgeable(
+                "감독기가 실거래 집행 미가동의 원인 코드를 적지 않음 — 제어 통로가 아직 연결되지 않음",
+                "health/<service>.json supervisor.fault",
+                "코드 없음",
+            );
+        }
+    }
+}
+
 /// Why each blank cell of a `services[]` row of [`system`] is blank: what the supervisor's
 /// record of the child (`supervisor::health::ChildMeta`) and the child's own snapshot
 /// (`service::Snapshot`) leave out. `running` / `started` = the supervisor's word on the
@@ -3178,7 +3239,7 @@ pub fn system(read: &RuntimeRead) -> ModelOutput {
                 collector_seen = true;
             }
             services.push(match doc {
-                Doc::Loaded(child, _) => {
+                Doc::Loaded(child, raw) => {
                     let meta = &child.supervisor;
                     let snapshot = child.snapshot.as_ref();
                     let get = |key: &str| snapshot.and_then(|s| s.get(key)).cloned().unwrap_or(Value::Null);
@@ -3224,6 +3285,7 @@ pub fn system(read: &RuntimeRead) -> ModelOutput {
                         "blank_reason": join(&reasons),
                     });
                     reason_service(&mut row, meta.running, meta.pid.is_some(), snapshot.is_some());
+                    adopted_service(&mut row, raw, meta.running, meta.fault.as_deref());
                     row
                 }
                 other => {

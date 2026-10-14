@@ -50,9 +50,10 @@ use stock_runtime::tape::NumericObservation;
 
 use super::super::{
     AccountGates, AddPrefix, Added, Cause, Decision, HoldEvidence, HoldReason, InstrumentGates,
-    IssueContext, LAST_MINUTE, ManageError, ManageGates, ManageOutput, ManagedLot, Work, absorb,
-    absorb_noting, arms, backoff_holds, cancel_first, emit_add, emit_exit, escalate, feed_price,
-    hold, hold_with, reduce, vi_add_hold, withdrawable,
+    IssueContext, LADDER_LEG_PARTIAL, LAST_MINUTE, ManageError, ManageGates, ManageOutput,
+    ManagedLot, ShortLeg, Work, absorb, absorb_noting, arms, backoff_holds, cancel_first, emit_add,
+    emit_exit, escalate, feed_price, hold, hold_with, observation, pm_link, reduce, vi_add_hold,
+    withdrawable,
 };
 use super::request::{
     AddRequest, RaiseRequest, Request, RequestCtx, SellClass, SellOrigin, SellRequest,
@@ -177,11 +178,24 @@ enum Gated {
     Pass,
     /// Waits for the ledger, or for R (rows g20p, g20d, g20r, g20i): nothing recorded.
     Wait,
-    /// Held, recorded.
+    /// Held at `row`, recorded.
     Held {
+        row: String,
         reason: HoldReason,
         detail: Option<String>,
         cancel_first: bool,
+    },
+}
+
+/// What the gate answered an add.
+pub(super) enum AddGated {
+    /// Passed (the unknowns it went through recorded).
+    Pass,
+    /// Held at `row`: the caller records it.
+    Held {
+        row: String,
+        reason: HoldReason,
+        detail: Option<String>,
     },
 }
 
@@ -265,6 +279,7 @@ pub(super) fn sell(
             reason,
             detail,
             cancel_first: first,
+            ..
         } => {
             if first {
                 cancel_first(work, lot)?;
@@ -363,10 +378,53 @@ pub(super) fn raise(
     Ok(true)
 }
 
-/// Judges `add` through the gate table and, passed, sends it (`emit_add`: the reducer's dry run
-/// against what the frozen 1R has left, the account's free cash) — what became of it. A hold is
-/// the caller's to record (the main entry releases its trigger under it); no row an add reaches
-/// asks a working sell to cancel first (that is a protective request's, g17p).
+/// Judges an add `request` (decided on `price`, when it read one) through the gate table: held
+/// at its row, the hold the caller's to record, or passed — the unknowns it went through
+/// recorded. No row an add reaches asks a working sell to cancel first (that is a protective
+/// request's, g17p).
+pub(super) fn gate_add(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    judgment: &Judgment,
+    request: AddRequest,
+    price: Option<DecisionPrice>,
+    details: &[(&'static str, String)],
+    under: &Under<'_>,
+) -> Result<AddGated, ManageError> {
+    let (gated, unknowns) = gate(
+        work,
+        lot,
+        judgment,
+        Request::Add(request),
+        price,
+        (None, details),
+        under,
+    )?;
+    match gated {
+        Gated::Held {
+            row,
+            reason,
+            detail,
+            ..
+        } => Ok(AddGated::Held {
+            row,
+            reason,
+            detail,
+        }),
+        Gated::Wait => Err(ManageError::Judgment(
+            "the gate waits an add on a sell's row".to_owned(),
+        )),
+        Gated::Pass => {
+            record_unknowns(work, lot, request.cause, &unknowns);
+            Ok(AddGated::Pass)
+        }
+    }
+}
+
+/// Judges a planned rung's `add` through the gate table ([`gate_add`]) and, passed, sends it
+/// (`emit_add`: the reducer's dry run against what the frozen 1R has left, the account's free
+/// cash) — what became of it. A hold is the caller's to record (the main entry releases its
+/// trigger under it).
 pub(super) fn add(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
@@ -374,27 +432,11 @@ pub(super) fn add(
     add: Add<'_>,
     under: &Under<'_>,
 ) -> Result<Added, ManageError> {
-    let (gated, unknowns) = gate(
-        work,
-        lot,
-        judgment,
-        Request::Add(add.request),
-        None,
-        (None, &add.details),
-        under,
-    )?;
-    match gated {
-        Gated::Held { reason, detail, .. } => {
-            return Ok(Added::Held(reason, detail, HoldEvidence::default()));
-        }
-        Gated::Wait => {
-            return Err(ManageError::Judgment(
-                "the gate waits an add on a sell's row".to_owned(),
-            ));
-        }
-        Gated::Pass => {}
+    if let AddGated::Held { reason, detail, .. } =
+        gate_add(work, lot, judgment, add.request, None, &add.details, under)?
+    {
+        return Ok(Added::Held(reason, detail, HoldEvidence::default()));
     }
-    record_unknowns(work, lot, add.request.cause, &unknowns);
     let decision = Decision {
         cause: add.request.cause,
         actor: ActionActor::Auto,
@@ -414,6 +456,82 @@ pub(super) fn add(
         add.intent_id,
         add.evidence,
     )
+}
+
+/// The legs a print's rows planned again (ladder l7, §4-1 재무장): each back to `PLANNED` at its
+/// price and size (`RungRearmed`), under `decision` (`LADDER_REARM`), one PM link naming them
+/// (`rearm_<id>`).
+pub(super) fn rearm(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    decision: &Decision<'_>,
+    indexes: &[usize],
+) -> Result<(), ManageError> {
+    if indexes.is_empty() {
+        return Ok(());
+    }
+    let mut numeric = Vec::with_capacity(indexes.len());
+    for &index in indexes {
+        let rung = lot
+            .state
+            .ladder()
+            .rung(index)
+            .ok_or(ManageError::Internal("a re-armed rung is not in the plan"))?
+            .clone();
+        numeric.push(observation(
+            &format!("rearm_{}", rung.id()),
+            rung.trigger_price(),
+        )?);
+        let ordering = work.key(
+            PriorityClass::Position,
+            decision.source_seq,
+            format!(
+                "rearm:{}:{}:{}",
+                lot.lot_id.as_str(),
+                rung.id(),
+                decision.at_ns
+            ),
+        )?;
+        reduce(
+            lot,
+            &PositionEvent::RungRearmed {
+                ordering,
+                tranche_idx: index,
+            },
+            Quality::Healthy,
+            &HoldPolicy,
+        )?;
+    }
+    let (link, _) = pm_link(work, lot, decision, numeric)?;
+    work.link(&lot.account, link);
+    Ok(())
+}
+
+/// The legs a print's rows found part-filled (ladder l6p, STR-31 v1.15-b rule 5): each noted once
+/// in the lot's short legs (`ladder_leg_partial`) — done, never re-armed.
+pub(super) fn note_partial(lot: &mut ManagedLot, indexes: &[usize]) -> Result<(), ManageError> {
+    for &index in indexes {
+        let rung = lot
+            .state
+            .ladder()
+            .rung(index)
+            .ok_or(ManageError::Internal("a noted rung is not in the plan"))?;
+        let id = rung.id().to_string();
+        let attempt = ShortLeg {
+            cause: LADDER_LEG_PARTIAL.to_owned(),
+            planned: rung.planned_qty().raw(),
+            shares: rung.filled_qty(),
+        };
+        lot.memory
+            .ladder
+            .as_mut()
+            .ok_or(ManageError::Internal("a noted leg of a lot with no plan"))?
+            .short_legs
+            .entry(id)
+            .or_default()
+            .push(attempt);
+    }
+    Ok(())
 }
 
 /// The details the gate's add rows hold with, by row (`add_gate`'s texts): the unknown buys
@@ -612,6 +730,7 @@ fn gate(
                 .collect::<Vec<_>>()
                 .join(",");
             let held = Gated::Held {
+                row: row.clone(),
                 reason: HoldReason::Unjudged,
                 detail: Some(format!("gate.{row}: {detail}")),
                 cancel_first: false,
@@ -642,9 +761,12 @@ fn gate(
     }
     let gated = match held {
         Some(reason) => Gated::Held {
+            row: decision.row.clone(),
             reason,
             detail: if reason == HoldReason::ReissueBackoff {
                 backoff
+            } else if reason == HoldReason::LiveOutboxFull {
+                live_outbox_detail(&request, under.account)
             } else {
                 details
                     .iter()
@@ -656,6 +778,25 @@ fn gate(
         None => Gated::Wait,
     };
     Ok((gated, unknowns))
+}
+
+/// The escalation of a protective sell the live outbox still holds at its deadline (§9-5,
+/// lead 6e 10-14): the deadline's own sell held says why, once (its cause's episode, `hold`), so
+/// the desk is told rather than the sell waiting silently; a breach held before the deadline is
+/// a plain hold — its price arms the deadline.
+fn live_outbox_detail(request: &Request, account: &AccountGates) -> Option<String> {
+    match request {
+        Request::Sell(SellRequest {
+            origin: SellOrigin::Fallback,
+            class: SellClass::Protective,
+            ..
+        }) => Some(format!(
+            "the protection deadline passed with the protective sell held: {} - it goes on the \
+             first tick the live outbox has room; the broker-side backup stop stands",
+            account.frames_held.as_deref().unwrap_or("LIVE_OUTBOX_FULL")
+        )),
+        _ => None,
+    }
 }
 
 /// What a request read: its facts and the source sequence its feed carries.
@@ -788,6 +929,8 @@ fn exit(
         };
         let transition = reduce(lot, &event, Quality::Healthy, &HoldPolicy)?;
         absorb(work, lot, &decision, &transition)?;
+        // The lot leaves: a holding revision's legs waiting to be laid never come (D3).
+        super::zone::drop_revise(work, lot, "EXIT");
     }
     if let Issuer::Human(command) = &sell.issuer {
         let answer = if lot.memory.exits.contains_key(&answered_by) {

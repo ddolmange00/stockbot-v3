@@ -8,13 +8,13 @@
  * - [통합·국장·미장]은 한 응답에 두 시장(모든 행에 `market`) — 거르기는 화면이 한다(요청은 다시 보내지 않는다).
  * - 순서·선별은 서버 규칙 그대로(화면은 순서를 바꾸지 않는다).
  * - §15 가 이름만 적고 하위 필드를 정하지 않은 값은 형식 미정 — 평평한 행(외부·야간 행, 섹터 수급 43행, 실적 부가값 등)은
- *   `Row`(문자열·숫자·불리언·null 값만), 중첩될 수 있는 값(캘린더 해석·반응, 후보 등급, 사건 해석의 칸, 리포트 사실 값)은
- *   JSON 그대로 두고, 화면은 원문 키·값(JSON)으로만 그린다.
+ *   `Row`(문자열·숫자·불리언·null 값만), 중첩될 수 있는 값(캘린더 해석·반응, 사건 해석의 칸, 리포트 사실 값)은
+ *   JSON 그대로 두고, 화면은 원문 키·값(JSON)으로만 그린다. 러너 후보 행의 등급·화면 문서는 `candidateGrade.ts` 의 타입이다.
  */
 import { SCHEMA } from './contracts';
 import { parseMacroEconomicReading } from './macroEconomicReading';
 import { parseSessionBriefs, type SessionBriefs } from './sessionBriefs';
-import { parseCandidateRow, parseRuntimeSource, type CandidateRow as RunnerCandidateRow, type RuntimeSource } from './runtime';
+import { parseRunnerCandidateRow, parseRunnerLanes, parseRuntimeSource, type RunnerCandidateRow, type RunnerLane, type RuntimeSource } from './runtime';
 import {
   ContractError,
   arr,
@@ -33,6 +33,7 @@ import {
   listCut,
   looseId,
   nullableObj,
+  num,
   numOrNull,
   obj,
   oneOf,
@@ -1013,81 +1014,28 @@ export function parseAutomation(raw: unknown): AutomationEnvelope {
 
 // ─────────────────────────────── ui.candidate_row.v1 ───────────────────────────────
 
-export interface CandidateScan {
-  latest_file: string | null;
-  /** 생산자 거래일 원문. */
-  trading_date: string | null;
-  observed_trading_date: string | null;
-  scan_mode: string | null;
-  created_at: string | null;
-  expires_at: string | null;
-  expired: boolean | null;
-  freshness: string | null;
-  /** 서버 판정(D1): 후보 `trading_date` < 브리핑 `session_date`. 판정할 수 없으면 null(미장은 늘 null). */
-  before_session: boolean | null;
-  count: number | null;
-  health: SectionHealth | null;
-  blank_reason: string | null;
-}
-
-export interface CandidateFunnel {
-  universe_count: number | null;
-  filtered_count: number | null;
-  scout_count: number | null;
-  candidate_count: number | null;
-  scenario_attempts: number | null;
-  converted: number | null;
-  skipped_total: number | null;
-  skipped_by_reason: [string, number][] | null;
-  intake_rate: number | null;
-  blank_reason: string | null;
-}
-
-export interface CandidateRow {
-  display_rank: number | null;
-  rank: number | null;
-  symbol: string | null;
-  name: string | null;
-  /** 등급 하위 필드는 형식 미정 — JSON 그대로. */
-  candidate_grade: JsonObject | null;
-  entry_strategy: string | null;
-  scan_strategy: string | null;
-  context_score: number | null;
-  style: string | null;
-  board: string | null;
-  sector_rs_flag: Scalar;
-  scenario_match_status: string | null;
-  current_price: number | null;
-  current_price_asof: string | null;
-  current_price_stale: boolean | null;
-  blank_reason: string | null;
-}
-
 /**
- * 시장 하나의 러너 후보(서버 discover::apply_runner_candidates — 러너 runtime.sqlite 열린 후보, 등급은 러너가 정한 §3-3 값 원문).
- * 순서 = 서버 `order`(DISCOVERED_DESC = 최근 발굴 먼저) 그대로 — 화면이 순위를 매기지 않는다. top5 이면 앞 5행 + `rows_total_count`.
+ * 시장 하나의 러너 후보(서버 discover::apply_runner_candidates — 러너 runtime.sqlite 열린 후보, 행마다 러너가 다시 적은
+ * `candidate_grade` 문서 그대로). 순서 = 서버 `order`(DISCOVERED_DESC = 최근 발굴 먼저) 그대로 — 화면이 순위를 매기지 않는다.
+ * top5 이면 앞 5행 + `rows_total_count`(view=top5 로 자른 것 — 응답 상한 자르기가 아니다).
  */
 export interface CandidateRunner {
   runtime_source: RuntimeSource;
-  lanes: { state: string; entry_state: string | null; count: number }[] | null;
-  rows: (RunnerCandidateRow & { candidate_grade: JsonObject | null })[] | null;
+  lanes: RunnerLane[] | null;
+  rows: RunnerCandidateRow[] | null;
   rows_total_count: number | null;
   order: string | null;
   blank_reason: string | null;
 }
 
+/**
+ * ③(2026-10-14) `markets{KR|US:{runner}}` — 시장 칸은 러너 블록뿐이다(구 Python 표시 스캔의 스캔 머리·깔때기·스캔 행·사유 없음).
+ * 서버 빌더 골든처럼 머티리얼라이저가 러너 블록을 붙이기 전이면 `runner` 키가 없다 → null.
+ */
 export interface CandidateMarket {
-  /** 구획이 없으면 null(사유 = 시장의 blank_reason). 구 Python 스캔 퇴역 뒤로는 두 시장 모두 null. */
-  scan: CandidateScan | null;
-  funnel: CandidateFunnel | null;
-  rows: CandidateRow[];
-  blank_reason: string | null;
+  runner: CandidateRunner | null;
   /** 화면 가드가 뺀 형식 결함 행(생산자 필드 아님). */
   row_defects: RowDefect[];
-  /** 응답 1MB 상한으로 잘린 목록(view=full 에서). */
-  list_cuts: ListCut[];
-  /** 러너 후보 — 키가 없는 옛 생산자(골든)는 null. */
-  runner: CandidateRunner | null;
 }
 
 export interface CandidateData {
@@ -1099,96 +1047,19 @@ export type CandidateEnvelope = Envelope<typeof SCHEMA.candidates, CandidateData
 
 function parseCandidateMarket(a: Obj, ap: string): CandidateMarket {
   const defects: RowDefect[] = [];
-  const cuts: ListCut[] = [];
-  const cut = <T extends unknown[]>(rows: T): T => {
-    listCut(a, 'rows', ap, rows.length, cuts);
-    return rows;
-  };
   return {
-    scan: nullableObj(has(a, 'scan', ap), `${ap}.scan`, (s, sp) => ({
-      latest_file: strOrNull(has(s, 'latest_file', sp), `${sp}.latest_file`),
-      trading_date: strOrNull(has(s, 'trading_date', sp), `${sp}.trading_date`),
-      observed_trading_date: strOrNull(has(s, 'observed_trading_date', sp), `${sp}.observed_trading_date`),
-      scan_mode: strOrNull(has(s, 'scan_mode', sp), `${sp}.scan_mode`),
-      created_at: timeOrNull(has(s, 'created_at', sp), `${sp}.created_at`),
-      expires_at: timeOrNull(has(s, 'expires_at', sp), `${sp}.expires_at`),
-      expired: boolOrNull(has(s, 'expired', sp), `${sp}.expired`),
-      freshness: strOrNull(has(s, 'freshness', sp), `${sp}.freshness`),
-      before_session: boolOrNull(has(s, 'before_session', sp), `${sp}.before_session`),
-      count: intOrNull(has(s, 'count', sp), `${sp}.count`),
-      health: oneOfOrNull(has(s, 'health', sp), `${sp}.health`, SECTION_HEALTH),
-      blank_reason: blankReasonOptional(s, sp),
-    })),
-    funnel: nullableObj(has(a, 'funnel', ap), `${ap}.funnel`, (f, fp) => ({
-      universe_count: intOrNull(has(f, 'universe_count', fp), `${fp}.universe_count`),
-      filtered_count: intOrNull(has(f, 'filtered_count', fp), `${fp}.filtered_count`),
-      scout_count: intOrNull(has(f, 'scout_count', fp), `${fp}.scout_count`),
-      candidate_count: intOrNull(has(f, 'candidate_count', fp), `${fp}.candidate_count`),
-      scenario_attempts: intOrNull(has(f, 'scenario_attempts', fp), `${fp}.scenario_attempts`),
-      converted: intOrNull(has(f, 'converted', fp), `${fp}.converted`),
-      skipped_total: intOrNull(has(f, 'skipped_total', fp), `${fp}.skipped_total`),
-      skipped_by_reason: counts(has(f, 'skipped_by_reason', fp), `${fp}.skipped_by_reason`),
-      intake_rate: numOrNull(has(f, 'intake_rate', fp), `${fp}.intake_rate`),
-      blank_reason: blankReasonOptional(f, fp),
-    })),
-    rows: cut(lenientList(has(a, 'rows', ap), `${ap}.rows`, (v, p) => {
-      const r = obj(v, p);
-      return {
-        display_rank: intOrNull(has(r, 'display_rank', p), `${p}.display_rank`),
-        rank: intOrNull(has(r, 'rank', p), `${p}.rank`),
-        symbol: strOrNull(has(r, 'symbol', p), `${p}.symbol`),
-        name: strOrNull(has(r, 'name', p), `${p}.name`),
-        candidate_grade: jsonObjectOrNull(has(r, 'candidate_grade', p), `${p}.candidate_grade`),
-        entry_strategy: strOrNull(has(r, 'entry_strategy', p), `${p}.entry_strategy`),
-        scan_strategy: strOrNull(has(r, 'scan_strategy', p), `${p}.scan_strategy`),
-        context_score: numOrNull(has(r, 'context_score', p), `${p}.context_score`),
-        style: strOrNull(has(r, 'style', p), `${p}.style`),
-        board: strOrNull(has(r, 'board', p), `${p}.board`),
-        sector_rs_flag: scalar(has(r, 'sector_rs_flag', p), `${p}.sector_rs_flag`),
-        scenario_match_status: strOrNull(has(r, 'scenario_match_status', p), `${p}.scenario_match_status`),
-        current_price: numOrNull(has(r, 'current_price', p), `${p}.current_price`),
-        current_price_asof: timeOrNull(has(r, 'current_price_asof', p), `${p}.current_price_asof`),
-        current_price_stale: boolOrNull(has(r, 'current_price_stale', p), `${p}.current_price_stale`),
-        blank_reason: blankReasonOptional(r, p),
-      };
-    }, defects, looseId('symbol'))),
-    blank_reason: blankReasonRequired(a, ap),
-    row_defects: defects,
-    list_cuts: cuts,
     runner: nullableObj(opt(a, 'runner'), `${ap}.runner`, (r, rp) => {
-      const lanes = has(r, 'lanes', rp);
       const rows = has(r, 'rows', rp);
       return {
         runtime_source: parseRuntimeSource(has(r, 'runtime_source', rp), `${rp}.runtime_source`),
-        lanes:
-          lanes === null
-            ? null
-            : list(lanes, `${rp}.lanes`, (l, lp) => {
-                const lo = obj(l, lp);
-                return {
-                  state: str(has(lo, 'state', lp), `${lp}.state`),
-                  entry_state: strOrNull(has(lo, 'entry_state', lp), `${lp}.entry_state`),
-                  count: intOrNull(has(lo, 'count', lp), `${lp}.count`) ?? 0,
-                };
-              }),
-        rows:
-          rows === null
-            ? null
-            : lenientList(
-                rows,
-                `${rp}.rows`,
-                (v, p) => ({
-                  ...parseCandidateRow(v, p),
-                  candidate_grade: jsonObjectOrNull(opt(obj(v, p), 'candidate_grade'), `${p}.candidate_grade`),
-                }),
-                defects,
-                looseId('candidate_id'),
-              ),
+        lanes: parseRunnerLanes(has(r, 'lanes', rp), `${rp}.lanes`),
+        rows: rows === null ? null : lenientList(rows, `${rp}.rows`, parseRunnerCandidateRow, defects, looseId('candidate_id')),
         rows_total_count: intOrNull(opt(r, 'rows_total_count'), `${rp}.rows_total_count`),
         order: strOrNull(opt(r, 'order'), `${rp}.order`),
         blank_reason: blankReasonOptional(r, rp),
       };
     }),
+    row_defects: defects,
   };
 }
 
@@ -1510,6 +1381,11 @@ export interface EventRow {
   importance: string | null;
   /** 분류 칩 — 해석 아님. */
   classification: { category_label: string | null; form_label: string | null; risk_level: string | null } | null;
+  /**
+   * 러너 공시 규칙이 제목을 읽은 결과(G12 — 종목분석 공시 행만, 서버 `stock_strategy::disclosure`): 분류 · 심각도 · 규칙 효과
+   * (BLOCKS_ENTRY · EXITS · FREEZES · CATALYST · WARNS · NONE · EXCLUDED). 제목이 무엇인지일 뿐 보유 로트에 실제로 한 일이 아니다.
+   */
+  kernel?: { category: string; severity: number; reversed: boolean; effects: string[] } | null;
   symbols: EventSymbol[];
   /** 뉴스는 본문을 받은 기사만 해석이 있다(§24 — 못 받았으면 null, 사유는 행 blank_reason). */
   interpretation: EventInterpretation | null;
@@ -1692,6 +1568,16 @@ export function parseEventRow(value: unknown, path: string, sink: RowDefect[]): 
       form_label: textOrNull(opt(c, 'form_label')),
       risk_level: textOrNull(opt(c, 'risk_level')),
     })),
+    ...(Object.hasOwn(o, 'kernel')
+      ? {
+          kernel: nullableObj(opt(o, 'kernel'), `${path}.kernel`, (k, p) => ({
+            category: str(has(k, 'category', p), `${p}.category`),
+            severity: num(has(k, 'severity', p), `${p}.severity`),
+            reversed: has(k, 'reversed', p) === true,
+            effects: list(has(k, 'effects', p), `${p}.effects`, (v, vp) => str(v, vp)),
+          })),
+        }
+      : {}),
     symbols: lenientList(
       opt(o, 'symbols') ?? [],
       `${path}.symbols`,

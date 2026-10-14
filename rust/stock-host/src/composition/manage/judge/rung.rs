@@ -7,16 +7,24 @@
 
 use std::collections::BTreeMap;
 
-use stock_features::{Sources, Subject, SubjectAnchors};
-use stock_judge::columns::input_missing;
-use stock_judge::machines::{Ladder, RungState};
+use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
+use stock_data::resample::session_interval;
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::execution::OrderState;
+use stock_domain::numeric::{Fixed, Price};
+use stock_features::{DecisionPrice, Sources, Subject, SubjectAnchors};
+use stock_judge::Cell;
+use stock_judge::columns::{input_missing, input_unsupported};
+use stock_judge::machines::{Ladder, LadderRearmState, RungState};
 use stock_judge::{Action, Machine, Outcome, decide_batch};
-use stock_position::{PositionPhase, RungKind, RungStatus};
+use stock_position::{KillState, LadderRung, PositionPhase, RungKind, RungStatus};
 
 use super::super::{
-    CancelReason, ENTRY_UNFILLED_CANCEL_NS, InstrumentGates, ManageError, ManagedLot, PmPackage,
+    BP, CancelReason, ENTRY_UNFILLED_CANCEL_NS, InstrumentGates, LADDER_LEG_PARTIAL,
+    LEG_ARMING_BAND_BP, ManageError, ManagedLot, PmPackage, before_rebase,
 };
-use super::{Family, Judgment, Number, StateArm, Truth, matrix, truth};
+use super::memory::rearm_state;
+use super::{Family, FeatureRow, FeatureSubject, Judgment, Number, StateArm, Truth, matrix, truth};
 
 /// Which rung a subject is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +45,10 @@ pub(super) struct RungScope<'a> {
     pub(super) instrument: Option<&'a InstrumentGates>,
     /// The regular session's add window is open (`add_window_open`), when the event reads it.
     pub(super) add_window: Option<bool>,
+    /// The print the event carries (the feature layer's `mark`), on a print.
+    pub(super) price: Option<DecisionPrice>,
+    /// The market's calendar, when an arm reads a session (a leg's re-arm).
+    pub(super) calendar: Option<&'a dyn MarketCalendar>,
     /// The decision instant.
     pub(super) now: i64,
 }
@@ -62,6 +74,121 @@ impl RungCtx<'_> {
             RungRef::Entry => state.entry()?.order(),
         };
         Some(order.order_id().as_str().to_owned())
+    }
+
+    /// The plan's rung, when the subject is one.
+    fn plan_rung(&self) -> Option<&LadderRung> {
+        match self.rung {
+            RungRef::Plan(index) => self.lot.state.ladder().rung(index),
+            RungRef::Entry => None,
+        }
+    }
+
+    /// The plan's rung, when the subject is a ladder leg.
+    fn leg(&self) -> Option<&LadderRung> {
+        self.plan_rung()
+            .filter(|rung| rung.kind() == RungKind::Ladder)
+    }
+
+    /// The rung's trigger price (a leg's planned price).
+    fn trigger(&self) -> Cell<Price> {
+        self.plan_rung()
+            .map(LadderRung::trigger_price)
+            .ok_or_else(|| input_missing("rung"))
+    }
+
+    /// The instrument's gates.
+    fn instrument(&self) -> Cell<&InstrumentGates> {
+        self.scope
+            .instrument
+            .ok_or_else(|| input_missing("instrument"))
+    }
+
+    /// The lot's stop.
+    fn stop(&self) -> Cell<Price> {
+        self.lot
+            .state
+            .stop()
+            .ok_or_else(|| input_missing("package"))
+    }
+
+    /// The ladder's floor (정민님 X10): the structure line frozen at the entry or the stop, the
+    /// higher.
+    fn floor(&self) -> Cell<Price> {
+        let stop = self.stop()?;
+        let raw = self
+            .lot
+            .memory
+            .entry_structure_lo
+            .map_or(stop.raw(), |x| x.raw().max(stop.raw()));
+        Fixed::new(raw, stop.scale()).map_err(|_| input_unsupported("package"))
+    }
+
+    /// The print on the lot's grid (the feature layer's `mark`).
+    fn mark(&self, row: &FeatureRow<'_>) -> Cell<Price> {
+        let mark = row.number("mark").ok_or_else(|| input_missing("quote"))?;
+        if mark.scale() != self.lot.state.avg_price().scale() {
+            return Err(input_unsupported("quote"));
+        }
+        Ok(mark)
+    }
+
+    /// A ladder profile's lot (STR-31).
+    fn profile(&self) -> bool {
+        self.lot
+            .memory
+            .ladder
+            .as_ref()
+            .is_some_and(|ladder| ladder.profile_leg_ttl_sessions.is_some())
+    }
+
+    /// §4-1 재무장: the leg bought nothing, its trigger is over the stop, it was sent on an
+    /// earlier trading day, and its `DAY` order ended `CANCELLED` at or after that day's session
+    /// completion with no cancel asked here (an end before it is somebody's cancel — execd's kill
+    /// sweep, an operator, a drain) or was withdrawn before the closing call
+    /// (`LEG_WINDOW_CLOSED`, which stands in for the expiry whenever it ended).
+    fn rearmable(&self) -> Cell<bool> {
+        let lot = self.lot;
+        let (Some(rung), Some(ladder)) = (self.leg(), lot.memory.ladder.as_ref()) else {
+            return Ok(false);
+        };
+        if rung.status() != RungStatus::Reaped
+            || rung.filled_qty() != 0
+            || lot
+                .state
+                .stop()
+                .is_some_and(|stop| rung.trigger_price().raw() <= stop.raw())
+        {
+            return Ok(false);
+        }
+        let Some(order) = rung.order() else {
+            return Ok(false);
+        };
+        let intent = order.order_id().as_str();
+        let Some(sent) = ladder.leg_sent_on.get(intent).copied() else {
+            return Ok(false);
+        };
+        let track = lot.memory.buys.get(intent);
+        let cancelled = track.is_some_and(|track| {
+            track.state == Some(OrderState::Cancelled) && track.cancel_wanted.is_none()
+        });
+        let withdrawn = track.is_some_and(|track| {
+            track.state == Some(OrderState::Cancelled)
+                && track.cancel_wanted == Some(CancelReason::LegWindowClosed)
+        });
+        let calendar = self
+            .scope
+            .calendar
+            .ok_or_else(|| input_missing("calendar"))?;
+        let at_session_end = match (
+            ladder.leg_ended_at.get(intent),
+            session_interval(Timeframe::D1, calendar, sent),
+        ) {
+            (Some(ended), Ok(Some(session))) => *ended >= session.end_ns,
+            _ => false,
+        };
+        let today = local_datetime(self.scope.now, market_tz(lot.market())).date_naive();
+        Ok(sent < today && ((cancelled && at_session_end) || withdrawn))
     }
 }
 
@@ -183,8 +310,12 @@ pub(super) fn cancel_reason(code: &str) -> Result<CancelReason, ManageError> {
 }
 
 impl Family for RungCtx<'_> {
-    fn features(_machine: &str, _event: &str) -> &'static [&'static str] {
-        &[]
+    fn features(machine: &str, event: &str) -> &'static [&'static str] {
+        match (machine, event) {
+            // The first leg left reads the print against every leg (`first_planned_leg`).
+            ("ladder", "mark") => &["mark"],
+            _ => &[],
+        }
     }
 
     fn supplied(name: &str) -> Option<Truth<Self>> {
@@ -207,13 +338,53 @@ impl Family for RungCtx<'_> {
                         })
                 }))
             }),
-            // ── the instrument and the session ──
-            "warn_freeze" => truth(|c, _| {
-                Ok(c.scope
-                    .instrument
-                    .ok_or_else(|| input_missing("instrument"))?
-                    .warn_freeze)
+            "leg_partially_filled" => truth(|c, _| {
+                Ok(c.leg().is_some_and(|rung| {
+                    rung.status() == RungStatus::Reaped
+                        && rung.filled_qty() > 0
+                        && rung.filled_qty() < rung.planned_qty().raw()
+                }))
             }),
+            "leg_partial_noted" => truth(|c, _| {
+                Ok(c.leg().is_some_and(|rung| {
+                    c.lot
+                        .memory
+                        .ladder
+                        .as_ref()
+                        .and_then(|ladder| ladder.short_legs.get(&rung.id().to_string()))
+                        .is_some_and(|attempts| {
+                            attempts
+                                .iter()
+                                .any(|attempt| attempt.cause == LADDER_LEG_PARTIAL)
+                        })
+                }))
+            }),
+            "rung_rearmable" => truth(|c, _| c.rearmable()),
+            // ladder_step's leg after the under-stop and gap write-offs: the plan's first planned
+            // leg over the stop that the print did not trade through at or under the floor.
+            "first_planned_leg" => truth(|c, row| {
+                let RungRef::Plan(index) = c.rung else {
+                    return Ok(false);
+                };
+                let mark = c.mark(row)?.raw();
+                let stop = c.stop()?.raw();
+                let floor = c.floor()?.raw();
+                let first = c.lot.state.ladder().rungs().iter().position(|rung| {
+                    let level = rung.trigger_price().raw();
+                    rung.kind() == RungKind::Ladder
+                        && rung.status() == RungStatus::Planned
+                        && level > stop
+                        && (mark > level || mark > floor)
+                });
+                Ok(first == Some(index))
+            }),
+            // ── the print ──
+            "mark_before_rebase" => truth(|c, _| {
+                let price = c.scope.price.ok_or_else(|| input_missing("quote"))?;
+                Ok(before_rebase(c.lot, price.observed_ns))
+            }),
+            // ── the instrument and the session ──
+            "warn_freeze" => truth(|c, _| Ok(c.instrument()?.warn_freeze)),
             "add_window_open" => {
                 truth(|c, _| c.scope.add_window.ok_or_else(|| input_missing("calendar")))
             }
@@ -229,18 +400,69 @@ impl Family for RungCtx<'_> {
             "unknown_recovery" => {
                 truth(|c, _| Ok(c.lot.state.phase() == PositionPhase::UnknownRecovery))
             }
+            "lot_terminal" => truth(|c, _| Ok(c.lot.state.phase().is_terminal())),
+            "lot_open_or_reducing" => truth(|c, _| {
+                Ok(matches!(
+                    c.lot.state.phase(),
+                    PositionPhase::Open | PositionPhase::Reducing
+                ))
+            }),
+            "lot_holds_shares" => truth(|c, _| Ok(c.lot.state.qty().raw() > 0)),
+            "entry_is_live" => truth(|c, _| Ok(c.lot.state.entry_is_live())),
+            "x_exit_decided" => truth(|c, _| Ok(c.lot.memory.x_exit.is_some())),
+            "ca_suspect_active" => truth(|c, _| Ok(c.lot.memory.ca_suspect_since.is_some())),
+            "ladder_lot" => truth(|c, _| Ok(c.lot.memory.ladder.is_some())),
+            "profile_lot" => truth(|c, _| Ok(c.profile())),
+            // STR-31 v1.15-b (lead 46): a profile lot holding no share yet whose entry still
+            // works, while the T4 entry hold presses.
+            "held_entry_withdrawal" => truth(|c, _| {
+                Ok(c.instrument()?.entry_hold
+                    && c.profile()
+                    && c.lot.state.qty().raw() <= 0
+                    && c.lot.state.entry_is_live())
+            }),
+            // §4-1 재무장 only while the scenario is valid: no EXIT_BY_AVG decided, the latest
+            // closing judgement not broken, no kill engaged, no §7-1c warn freeze, no unknown
+            // buy (SB-50: a re-arm is a new buy), the re-arm latch on.
+            "rearm_allowed" => truth(|c, _| {
+                let lot = c.lot;
+                let freeze = c.instrument()?.warn_freeze;
+                Ok(lot.memory.x_exit.is_none()
+                    && lot.state.kill() != KillState::Engaged
+                    && lot.memory.x_confirm.is_none_or(|confirm| !confirm.broken)
+                    && !freeze
+                    && !lot.state.has_unknown_buy()
+                    && rearm_state(lot) == Some(LadderRearmState::On))
+            }),
             _ => None,
         }
     }
 
-    fn state(_name: &str) -> Option<StateArm<Self>> {
-        None
+    fn state(name: &str) -> Option<StateArm<Self>> {
+        match name {
+            "stop" => Some(StateArm::Number(|c, _| c.stop())),
+            "avg_price" => Some(StateArm::Number(|c, _| Ok(c.lot.state.avg_price()))),
+            "leg_trigger" => Some(StateArm::Number(|c, _| c.trigger())),
+            "ladder_floor" => Some(StateArm::Number(|c, _| c.floor())),
+            // The arming band's top, exact: the trigger × (1 + LEG_ARMING_BAND_BP / 10⁴).
+            "leg_arming_ceiling" => Some(StateArm::Number(|c, _| {
+                let trigger = c.trigger()?;
+                let raw = trigger
+                    .raw()
+                    .checked_mul(BP + LEG_ARMING_BAND_BP)
+                    .ok_or_else(|| input_unsupported("rung"))?;
+                Fixed::new(raw, trigger.scale() + 4).map_err(|_| input_unsupported("rung"))
+            })),
+            _ => None,
+        }
     }
 
     fn param(_name: &str) -> Option<Number<Self>> {
         None
     }
+}
 
+impl FeatureSubject for RungCtx<'_> {
     fn subject(&self) -> Subject {
         let lot = self.lot;
         Subject {
@@ -251,9 +473,13 @@ impl Family for RungCtx<'_> {
                 first_fill_ns: lot.memory.first_fill_ns,
                 stop: lot.state.stop(),
                 avg_price: Some(lot.state.avg_price()),
+                decision_price: self.scope.price,
                 ..SubjectAnchors::default()
             },
             params: BTreeMap::new(),
+            // A held lot: no candidate setup, no score read.
+            setup: None,
+            score: None,
         }
     }
 }

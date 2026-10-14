@@ -1,0 +1,698 @@
+//! `stock-filings sec-facts` (RPT-N1 ③ — `docs/research/2026-10-14-report-gaps-design.md`): the
+//! SEC XBRL `companyfacts` of the US filers, kept as `sec_facts.v1` rows
+//! ([`stock_analysis::sec_facts`]) for the US statements producer (`stock-analysis statements
+//! --market US`). Keyless: SEC asks only a User-Agent naming a contact (`SEC_USER_AGENT`, read by
+//! name from the env file, never printed).
+//!
+//! * The filers ([`filers`]): each US instrument's CIK (`stock_analysis::statements::us::ciks` —
+//!   the `sec_company_tickers` reference rows); a filer of two share classes is asked once.
+//! * What is asked ([`plan`]), in order: a filer with a periodic report (10-K, 10-Q, 20-F, 40-F
+//!   and their amendments) received on or after the day of its last read — SEC's daily form index
+//!   of the last [`INDEX_DAYS`] days says so, one request a day ([`parse_index`]); a filer never
+//!   read; one last read [`STALE_DAYS`] ago or more; one SEC had no facts for, after
+//!   [`RETRY_NO_DATA_DAYS`]. Every read leaves an `asked_companyfacts_<cik>` entry in the analysis
+//!   provider cache (`source=sec`, kind `asked`) — the read's day and its answer — so the next run
+//!   knows it. (SB-54's fetch receipts and the 8-K poll's `events.v1` rows are not the trigger: on
+//!   2026-10-14 the lake held neither receipts nor more than three 10-Q events.)
+//! * One read ([`run`]) replaces the filer's rows in its instruments' buckets; the buckets are
+//!   committed in order, each once per run (the other filers' rows of a bucket stay).
+//! * Pace: SEC's fair-access 10 requests a second is one budget with the Python SEC client's —
+//!   every request first takes [`Throttle`], the same lock and last-request file
+//!   (`stockbot.markets.us.sources.sec_edgar_client._SecRequestThrottle`), so the two never
+//!   together exceed it. A 403 or 429 stops the run.
+
+use std::collections::{BTreeMap, HashMap};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use chrono::{Datelike, NaiveDate};
+use serde_json::{Value, json};
+use stock_analysis::docstore;
+use stock_analysis::provider_cache::{CACHE_SPEC, CacheRow, buckets_of, entry, put};
+use stock_analysis::sec_facts::{self, FactRow};
+use stock_analysis::statements::bucket_of;
+
+/// The `companyfacts` endpoint (`CIK##########.json` appended).
+pub const COMPANYFACTS_URL: &str = "https://data.sec.gov/api/xbrl/companyfacts/";
+/// The daily form index (`<year>/QTR<q>/form.<yyyymmdd>.idx` appended).
+pub const INDEX_URL: &str = "https://www.sec.gov/Archives/edgar/daily-index/";
+/// The index days read each run (New York dates, today included — a day not yet published is a
+/// 404, read again next run).
+pub const INDEX_DAYS: i64 = 10;
+/// A filer last read this many days ago is read again.
+pub const STALE_DAYS: i64 = 120;
+/// A filer SEC had no facts for is asked again after this many days.
+pub const RETRY_NO_DATA_DAYS: i64 = 30;
+/// One response's limit (a large filer's facts run to tens of megabytes).
+pub const TIMEOUT: Duration = Duration::from_secs(120);
+/// SEC's fair-access pace: one request start per 100 ms, shared ([`Throttle`]).
+pub const MIN_INTERVAL: Duration = Duration::from_millis(100);
+/// The forms of a periodic report.
+pub const PERIODIC_FORMS: [&str; 12] = [
+    "10-K", "10-K/A", "10-KT", "10-KT/A", "10-Q", "10-Q/A", "10-QT", "10-QT/A", "20-F", "20-F/A",
+    "40-F", "40-F/A",
+];
+/// The provider-cache writer.
+pub const WRITER: &str = "stock_filings_sec_facts";
+
+/// The asked entry's key of a filer.
+pub fn asked_key(cik: i64) -> String {
+    format!("asked_companyfacts_{cik}")
+}
+
+/// Each filer (CIK) with its instruments, of the US instruments' CIKs.
+pub fn filers(ciks: &BTreeMap<String, i64>) -> BTreeMap<i64, Vec<String>> {
+    let mut out: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    for (instrument, cik) in ciks {
+        out.entry(*cik).or_default().push(instrument.clone());
+    }
+    out
+}
+
+/// A filer's last read: its day (UTC) and SEC's answer (`facts` · `no_data` · `ifrs_only`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Read {
+    /// When it was read (the entry's write, UTC date).
+    pub day: NaiveDate,
+    /// The answer.
+    pub answer: String,
+}
+
+/// Every filer's last read (the `source=sec` asked partitions read once).
+///
+/// # Errors
+///
+/// A partition that cannot be read.
+pub fn held(lake: &Path) -> Result<HashMap<i64, Read>, String> {
+    let mut out = HashMap::new();
+    for bucket in 0..buckets_of("asked") {
+        let partition = format!("source=sec/kind=asked/bucket={bucket:04}");
+        let (_, rows) = docstore::read::<CacheRow>(lake, &CACHE_SPEC, &partition)
+            .map_err(|e| format!("provider_cache {partition}: {e}"))?;
+        for row in rows {
+            let Some(cik) = row
+                .cache_key
+                .strip_prefix("asked_companyfacts_")
+                .and_then(|cik| cik.parse::<i64>().ok())
+            else {
+                continue;
+            };
+            let answer = serde_json::from_str::<Value>(&row.record)
+                .ok()
+                .and_then(|record| record["answer"].as_str().map(str::to_owned))
+                .unwrap_or_default();
+            let day = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(row.written_at_ns)
+                .date_naive();
+            out.insert(cik, Read { day, answer });
+        }
+    }
+    Ok(out)
+}
+
+/// The index file of one New York day.
+pub fn index_url(day: NaiveDate) -> String {
+    let quarter = (day.month() - 1) / 3 + 1;
+    format!(
+        "{INDEX_URL}{}/QTR{quarter}/form.{}.idx",
+        day.year(),
+        day.format("%Y%m%d")
+    )
+}
+
+/// The periodic reports of one daily form index: `(cik, form, date filed)`. The index is a
+/// fixed-width table under a dashed rule: form type, company name, CIK, date filed (`YYYYMMDD`),
+/// file name — the form read up to the first run of two spaces, the rest from the right.
+pub fn parse_index(text: &str) -> Vec<(i64, String, NaiveDate)> {
+    let mut out = Vec::new();
+    let mut body = false;
+    for line in text.lines() {
+        if !body {
+            body = line.starts_with("---");
+            continue;
+        }
+        let Some(form) = line.split("  ").next().map(str::trim) else {
+            continue;
+        };
+        if !PERIODIC_FORMS.contains(&form) {
+            continue;
+        }
+        let mut right = line.split_whitespace().rev();
+        let (Some(_file), Some(filed), Some(cik)) = (right.next(), right.next(), right.next())
+        else {
+            continue;
+        };
+        let (Ok(cik), Ok(filed)) = (
+            cik.parse::<i64>(),
+            NaiveDate::parse_from_str(filed, "%Y%m%d"),
+        ) else {
+            continue;
+        };
+        out.push((cik, form.to_owned(), filed));
+    }
+    out
+}
+
+/// Why a filer is asked, in the order they are asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Why {
+    /// A periodic report received on or after the day of its last read.
+    NewReport,
+    /// Never read.
+    Never,
+    /// Last read [`STALE_DAYS`] ago or more.
+    Stale,
+    /// SEC had no facts [`RETRY_NO_DATA_DAYS`] ago or more.
+    Retry,
+}
+
+impl Why {
+    /// Its code in the run's summary.
+    pub fn code(self) -> &'static str {
+        match self {
+            Why::NewReport => "new_report",
+            Why::Never => "never",
+            Why::Stale => "stale",
+            Why::Retry => "retry_no_data",
+        }
+    }
+}
+
+/// One filer to read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ask {
+    /// The filer.
+    pub cik: i64,
+    /// Its instruments.
+    pub instruments: Vec<String>,
+    /// Why.
+    pub why: Why,
+}
+
+/// What to read (module doc): the filers of `filers` by [`Why`], then CIK.
+pub fn plan(
+    filers: &BTreeMap<i64, Vec<String>>,
+    held: &HashMap<i64, Read>,
+    filings: &[(i64, String, NaiveDate)],
+    today: NaiveDate,
+) -> Vec<Ask> {
+    let mut latest_report: HashMap<i64, NaiveDate> = HashMap::new();
+    for (cik, _, filed) in filings {
+        let day = latest_report.entry(*cik).or_insert(*filed);
+        *day = (*day).max(*filed);
+    }
+    let mut out: Vec<Ask> = filers
+        .iter()
+        .filter_map(|(cik, instruments)| {
+            let why = match held.get(cik) {
+                None => Some(Why::Never),
+                Some(read) => {
+                    let age = (today - read.day).num_days();
+                    if latest_report
+                        .get(cik)
+                        .is_some_and(|filed| read.day <= *filed)
+                    {
+                        Some(Why::NewReport)
+                    } else if read.answer == "no_data" {
+                        (age >= RETRY_NO_DATA_DAYS).then_some(Why::Retry)
+                    } else {
+                        (age >= STALE_DAYS).then_some(Why::Stale)
+                    }
+                }
+            }?;
+            Some(Ask {
+                cik: *cik,
+                instruments: instruments.clone(),
+                why,
+            })
+        })
+        .collect();
+    out.sort_by_key(|ask| (ask.why, ask.cik));
+    out
+}
+
+/// The cross-process SEC request pace (module doc): the Python client's lock file and its
+/// last-request record (`sec_request_throttle.v1`), under the temporary directory's
+/// `stockbot-sec-edgar-user` (the scope Python names on Windows, where it has no uid).
+#[derive(Clone, Debug)]
+pub struct Throttle {
+    lock: PathBuf,
+    state: PathBuf,
+    interval: Duration,
+}
+
+/// The last-request record's schema.
+const THROTTLE_SCHEMA: &str = "sec_request_throttle.v1";
+
+impl Throttle {
+    /// The pace every SEC client of this user shares.
+    pub fn shared() -> Throttle {
+        let root = std::env::temp_dir().join("stockbot-sec-edgar-user");
+        Throttle::at(&root, MIN_INTERVAL)
+    }
+
+    /// A pace kept in `root` (tests).
+    pub fn at(root: &Path, interval: Duration) -> Throttle {
+        Throttle {
+            lock: root.join("request-rate.lock"),
+            state: root.join("request-rate.json"),
+            interval,
+        }
+    }
+
+    /// Waits until a request may start, then records its start (blocking): under the lock (the
+    /// whole file — Python locks its first byte, which this overlaps), the time since the last
+    /// recorded start is waited out; an unreadable record waits one whole interval.
+    ///
+    /// # Errors
+    ///
+    /// The lock or the record cannot be written.
+    pub fn wait(&self) -> std::io::Result<()> {
+        if let Some(parent) = self.lock.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&self.lock)?;
+        if file.metadata()?.len() == 0 {
+            // Python's lock region is the first byte: make it exist, as Python does.
+            (&file).write_all(&[0])?;
+        }
+        file.lock()?;
+        let paced = self.pace();
+        let unlocked = file.unlock();
+        paced.and(unlocked)
+    }
+
+    fn pace(&self) -> std::io::Result<()> {
+        let now = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0.0, |d| d.as_secs_f64())
+        };
+        let last = match std::fs::read_to_string(&self.state) {
+            Ok(text) => {
+                let record: Option<Value> = serde_json::from_str(&text).ok();
+                match record {
+                    Some(r) if r["schema"] == THROTTLE_SCHEMA => {
+                        r["last_request_epoch"].as_f64().filter(|v| v.is_finite())
+                    }
+                    _ => None,
+                }
+                .map_or(Err(()), Ok)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(f64::NEG_INFINITY),
+            Err(_) => Err(()),
+        };
+        let wait = match last {
+            Err(()) => self.interval,
+            Ok(last) => {
+                let elapsed = now() - last;
+                if elapsed < 0.0 {
+                    self.interval
+                } else {
+                    self.interval
+                        .saturating_sub(Duration::from_secs_f64(elapsed.min(1e9)))
+                }
+            }
+        };
+        if !wait.is_zero() {
+            std::thread::sleep(wait);
+        }
+        let record = json!({"schema": THROTTLE_SCHEMA, "last_request_epoch": now()});
+        let temporary = self
+            .state
+            .with_extension(format!("json.{}.tmp", std::process::id()));
+        std::fs::write(&temporary, format!("{record}\n"))?;
+        std::fs::rename(&temporary, &self.state)
+    }
+}
+
+/// What one read got.
+#[derive(Debug)]
+pub enum Answer {
+    /// The facts.
+    Facts(Value),
+    /// SEC has no facts for the filer (404).
+    NoData,
+    /// SEC refused the pace (403 · 429): stop.
+    Stop(&'static str),
+    /// Anything else: not read (asked again next run).
+    Failed(&'static str),
+}
+
+/// GETs `url` (after [`Throttle::wait`]).
+pub async fn get(
+    client: &reqwest::Client,
+    url: &str,
+    user_agent: &str,
+    throttle: &Throttle,
+) -> Result<(u16, Vec<u8>), &'static str> {
+    throttle.wait().map_err(|_| "throttle")?;
+    let response = client
+        .get(url)
+        .header("User-Agent", user_agent)
+        .send()
+        .await
+        .map_err(|e| {
+            if e.is_timeout() {
+                "timeout"
+            } else {
+                "transport"
+            }
+        })?;
+    let status = response.status().as_u16();
+    let body = response.bytes().await.map_err(|_| "body")?;
+    Ok((status, body.to_vec()))
+}
+
+/// One filer's `companyfacts`.
+pub async fn ask(
+    client: &reqwest::Client,
+    cik: i64,
+    user_agent: &str,
+    throttle: &Throttle,
+) -> Answer {
+    let url = format!("{COMPANYFACTS_URL}CIK{cik:010}.json");
+    match get(client, &url, user_agent, throttle).await {
+        Ok((200, body)) => match serde_json::from_slice::<Value>(&body) {
+            Ok(value) => Answer::Facts(value),
+            Err(_) => Answer::Failed("json"),
+        },
+        Ok((404, _)) => Answer::NoData,
+        Ok((403 | 429, _)) => Answer::Stop("SEC_RATE_REFUSED"),
+        Ok(_) => Answer::Failed("status"),
+        Err(why) => Answer::Failed(why),
+    }
+}
+
+/// The periodic reports of the last [`INDEX_DAYS`] New York days (module doc) and the requests
+/// made. A day not published is no report.
+pub async fn recent_reports(
+    client: &reqwest::Client,
+    user_agent: &str,
+    throttle: &Throttle,
+    today: NaiveDate,
+) -> (
+    Vec<(i64, String, NaiveDate)>,
+    usize,
+    BTreeMap<&'static str, usize>,
+) {
+    let mut out = Vec::new();
+    let mut calls = 0;
+    let mut failed: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for back in (0..INDEX_DAYS).rev() {
+        let day = today - chrono::Duration::days(back);
+        if matches!(day.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun) {
+            continue;
+        }
+        calls += 1;
+        match get(client, &index_url(day), user_agent, throttle).await {
+            Ok((200, body)) => out.extend(parse_index(&String::from_utf8_lossy(&body))),
+            Ok((403 | 404, _)) => {}
+            Ok(_) => *failed.entry("index_status").or_default() += 1,
+            Err(why) => *failed.entry(why).or_default() += 1,
+        }
+    }
+    (out, calls, failed)
+}
+
+/// What [`run`] did.
+#[derive(Clone, Debug, Default)]
+pub struct Run {
+    /// Filers planned.
+    pub planned: usize,
+    /// Requests made (the index days' too).
+    pub calls: usize,
+    /// Filers read with facts.
+    pub facts: usize,
+    /// Filers SEC had no facts for.
+    pub no_data: usize,
+    /// Filers whose facts are IFRS only (no statements rows).
+    pub ifrs_only: usize,
+    /// Facts kept (per instrument).
+    pub rows: usize,
+    /// Entries SEC stated badly, by field.
+    pub malformed: BTreeMap<&'static str, usize>,
+    /// Entries stated twice with two values.
+    pub conflicts: usize,
+    /// Reads that failed, by why (asked again next run).
+    pub failed: BTreeMap<&'static str, usize>,
+    /// Why the run stopped early.
+    pub stopped: Option<&'static str>,
+    /// Filers left for the next run.
+    pub left: usize,
+    /// Buckets committed (and whether each wrote).
+    pub commits: Vec<(u32, bool)>,
+    /// Asked entries written.
+    pub recorded: usize,
+}
+
+/// Reads `asks` (at most `max_calls` requests), one bucket after another (module doc).
+/// `now_ns` stamps each row and entry.
+///
+/// # Errors
+///
+/// The lake refused a commit or a cache write (what was committed stays).
+pub async fn run(
+    lake: &Path,
+    client: &reqwest::Client,
+    user_agent: &str,
+    throttle: &Throttle,
+    asks: &[Ask],
+    max_calls: usize,
+    now_ns: impl Fn() -> i64,
+) -> Result<Run, String> {
+    let mut run = Run {
+        planned: asks.len(),
+        ..Run::default()
+    };
+    let chosen = &asks[..asks.len().min(max_calls)];
+    // The buckets of each filer's instruments, the filers in the order of their first bucket.
+    let mut order: Vec<(u32, &Ask)> = chosen
+        .iter()
+        .map(|ask| {
+            let first = ask
+                .instruments
+                .iter()
+                .map(|instrument| bucket_of(instrument))
+                .min()
+                .unwrap_or(0);
+            (first, ask)
+        })
+        .collect();
+    order.sort_by_key(|(bucket, ask)| (*bucket, ask.cik));
+    // Rows waiting for their bucket: bucket → filer → rows; the filers whose last bucket a
+    // bucket is (their asked entry is written once it is committed).
+    let mut waiting: BTreeMap<u32, HashMap<i64, Vec<FactRow>>> = BTreeMap::new();
+    let mut settles: BTreeMap<u32, Vec<CacheRow>> = BTreeMap::new();
+    let mut reached = 0;
+    let mut next = 0;
+    let record = |cik: i64, value: Value, at: i64| -> Result<CacheRow, String> {
+        entry("sec", &asked_key(cik), value.to_string(), WRITER, at).map_err(|e| e.to_string())
+    };
+    for bucket in 0..stock_analysis::statements::BUCKETS {
+        while next < order.len() && order[next].0 == bucket && run.stopped.is_none() {
+            let ask_one = order[next].1;
+            next += 1;
+            reached += 1;
+            run.calls += 1;
+            match ask(client, ask_one.cik, user_agent, throttle).await {
+                Answer::Facts(body) => {
+                    match sec_facts::parse(&body, ask_one.cik, &ask_one.instruments, now_ns()) {
+                        Ok((rows, parsed)) => {
+                            run.facts += 1;
+                            run.rows += rows.len();
+                            run.conflicts += parsed.conflicts;
+                            for (why, n) in parsed.malformed {
+                                *run.malformed.entry(why).or_default() += n;
+                            }
+                            run.ifrs_only += usize::from(parsed.ifrs_only);
+                            let answer = if parsed.ifrs_only {
+                                "ifrs_only"
+                            } else {
+                                "facts"
+                            };
+                            // Every bucket of the filer's instruments is replaced, an empty read
+                            // too (its old rows go).
+                            let mut last = bucket;
+                            for instrument in &ask_one.instruments {
+                                let target = bucket_of(instrument);
+                                last = last.max(target);
+                                waiting
+                                    .entry(target)
+                                    .or_default()
+                                    .entry(ask_one.cik)
+                                    .or_default();
+                            }
+                            for row in rows {
+                                waiting
+                                    .entry(bucket_of(&row.instrument_id))
+                                    .or_default()
+                                    .entry(ask_one.cik)
+                                    .or_default()
+                                    .push(row);
+                            }
+                            settles.entry(last).or_default().push(record(
+                                ask_one.cik,
+                                json!({"answer": answer, "facts": parsed.facts,
+                                    "instruments": ask_one.instruments, "why": ask_one.why.code()}),
+                                now_ns(),
+                            )?);
+                        }
+                        Err(why) => *run.failed.entry(why).or_default() += 1,
+                    }
+                }
+                Answer::NoData => {
+                    run.no_data += 1;
+                    settles.entry(bucket).or_default().push(record(
+                        ask_one.cik,
+                        json!({"answer": "no_data", "instruments": ask_one.instruments,
+                            "why": ask_one.why.code()}),
+                        now_ns(),
+                    )?);
+                }
+                Answer::Stop(why) => run.stopped = Some(why),
+                Answer::Failed(why) => *run.failed.entry(why).or_default() += 1,
+            }
+        }
+        if let Some(fetched) = waiting.remove(&bucket) {
+            let held = sec_facts::read(lake, bucket)
+                .map_err(|e| format!("sec_facts bucket {bucket}: {e}"))?
+                .unwrap_or_default();
+            let rows = sec_facts::replace_filers(held, &fetched);
+            let report = sec_facts::commit(lake, bucket, rows)
+                .map_err(|e| format!("sec_facts bucket {bucket}: {e}"))?;
+            run.commits.push((bucket, report.written));
+        }
+        if let Some(rows) = settles.remove(&bucket) {
+            run.recorded += rows.len();
+            put(lake, rows, now_ns()).map_err(|e| format!("provider_cache put: {e}"))?;
+        }
+    }
+    run.left = asks.len() - reached;
+    Ok(run)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, HashMap};
+    use std::time::Duration;
+
+    use chrono::NaiveDate;
+
+    use super::{Ask, Read, Throttle, Why, filers, index_url, parse_index, plan};
+
+    fn day(text: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("a date")
+    }
+
+    /// The daily form index's periodic reports, read from its fixed-width rows; other forms and
+    /// the header are not.
+    #[test]
+    fn the_daily_index_names_the_periodic_reports() {
+        let text = "Description:           Daily Index of EDGAR Dissemination Feed by Form Type\n\
+Last Data Received:    October 13, 2026\n\
+\n\
+Form Type   Company Name                                                  CIK         Date Filed  File Name\n\
+---------------------------------------------------------------------------------------------------------------------------------------------\n\
+10-Q        APPLE INC                                                     320193      20261013    edgar/data/320193/0000320193-26-000101.txt\n\
+10-K/A      SMALL CO  INC                                                 1234567     20261013    edgar/data/1234567/0001234567-26-000002.txt\n\
+8-K         APPLE INC                                                     320193      20261013    edgar/data/320193/0000320193-26-000102.txt\n\
+SC 13G      SOME HOLDER                                                   7654321     20261013    edgar/data/7654321/0007654321-26-000001.txt\n";
+        assert_eq!(
+            parse_index(text),
+            [
+                (320_193, "10-Q".to_owned(), day("2026-10-13")),
+                (1_234_567, "10-K/A".to_owned(), day("2026-10-13")),
+            ]
+        );
+        assert_eq!(
+            index_url(day("2026-10-13")),
+            "https://www.sec.gov/Archives/edgar/daily-index/2026/QTR4/form.20261013.idx"
+        );
+    }
+
+    /// New reports first, then the never read, the stale and the no-data retries; a read on the
+    /// day of a report asks again (the facts may not have held it yet), a read after it does not.
+    #[test]
+    fn the_plan_orders_new_reports_first() {
+        let ciks: BTreeMap<String, i64> = [
+            ("AAPL", 1),
+            ("GOOG", 2),
+            ("GOOGL", 2),
+            ("NEW", 3),
+            ("OLD", 4),
+            ("NONE", 5),
+            ("FRESH", 6),
+            ("SAMEDAY", 7),
+        ]
+        .into_iter()
+        .map(|(t, c)| (t.to_owned(), c))
+        .collect();
+        let filers = filers(&ciks);
+        assert_eq!(filers[&2], ["GOOG", "GOOGL"]);
+        let read = |at: &str, answer: &str| Read {
+            day: day(at),
+            answer: answer.to_owned(),
+        };
+        let held: HashMap<i64, Read> = HashMap::from([
+            (1, read("2026-10-01", "facts")),
+            (2, read("2026-10-12", "facts")),
+            (4, read("2026-05-01", "facts")),
+            (5, read("2026-09-01", "no_data")),
+            (6, read("2026-10-14", "facts")),
+            (7, read("2026-10-13", "facts")),
+        ]);
+        let filings = vec![
+            (1, "10-Q".to_owned(), day("2026-10-13")),
+            (2, "10-Q".to_owned(), day("2026-10-01")),
+            (6, "10-Q".to_owned(), day("2026-10-13")),
+            (7, "10-K".to_owned(), day("2026-10-13")),
+        ];
+        let asks = plan(&filers, &held, &filings, day("2026-10-14"));
+        let order: Vec<(i64, Why)> = asks.iter().map(|ask: &Ask| (ask.cik, ask.why)).collect();
+        assert_eq!(
+            order,
+            [
+                (1, Why::NewReport),
+                (7, Why::NewReport),
+                (3, Why::Never),
+                (4, Why::Stale),
+                (5, Why::Retry),
+            ]
+        );
+    }
+
+    /// The pace waits out the interval since the last recorded start (another process's too),
+    /// and an unreadable record waits a whole interval.
+    #[test]
+    fn the_pace_spaces_requests_through_the_shared_record() {
+        let root = std::env::temp_dir().join(format!(
+            "sf-throttle-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let throttle = Throttle::at(&root, Duration::from_millis(200));
+        let started = std::time::Instant::now();
+        throttle.wait().expect("first");
+        throttle.wait().expect("second");
+        assert!(started.elapsed() >= Duration::from_millis(200));
+        let record: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(root.join("request-rate.json")).expect("record"),
+        )
+        .expect("json");
+        assert_eq!(record["schema"], "sec_request_throttle.v1");
+        assert!(record["last_request_epoch"].as_f64().is_some());
+        std::fs::write(root.join("request-rate.json"), "not json").expect("corrupt");
+        let started = std::time::Instant::now();
+        throttle.wait().expect("after corruption");
+        assert!(started.elapsed() >= Duration::from_millis(200));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

@@ -178,7 +178,8 @@ machine!(
 );
 
 machine!(
-    /// A candidate's entry (design appendix G; lifecycle/entry.rs).
+    /// A candidate's entry (design appendix G; the kernel table of lifecycle/entry.rs at
+    /// 96f3731d4, which `step_entry` was): the scan decides it on a view.
     Entry, EntryState, "entry",
     [
         /// Watched.

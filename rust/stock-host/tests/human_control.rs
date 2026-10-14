@@ -4,8 +4,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use stock_domain::{human::HumanCommandState as State, numeric::Fixed, sqlite::LeasePolicy};
 use stock_host::{
+    execution::live_approval::{HumanApprovalReader, LiveApprovalSource},
     human::{HumanStore, HumanTransport, Settled, recover_pending, settle},
     human_ipc::{HumanMessage, HumanResponse, answer},
+    live_on::LiveDeclared,
     service::{HostError, HostService, Time},
 };
 use stock_runtime::{
@@ -349,6 +351,275 @@ fn stale_neutral_and_risk_increase_refuse_and_approval_never_enables_live() {
     assert_eq!(count(&temp.db("runtime.sqlite"), "kill_switch"), 0);
     assert!(runtime.snapshot().new_risk_blocked);
     assert!(!runtime.snapshot().broker_write_capable);
+}
+
+/// A risk-increasing command `id` of `kind` with all five `IMP-60` §4 axes bound to it at
+/// revision 0.
+fn increasing(id: &str, kind: RiskIncreasing) -> HumanRequest {
+    let mut req = request(id, "KR", HumanCommandKind::RiskIncreasing(kind), 0);
+    req.evidence = req
+        .evidence
+        .with_state_refresh(StateRefresh::new(0, now(1).unix_ns).unwrap())
+        .with_expected_revision(0)
+        .with_confirm(ExplicitConfirm::new(auth().actor().clone(), now(1).unix_ns).unwrap())
+        .with_approval(
+            ApprovalEvent::new(
+                ApprovalId::new(id).unwrap(),
+                auth().actor().clone(),
+                now(1).unix_ns,
+            )
+            .unwrap(),
+        );
+    req
+}
+
+/// §9-2 (lead 6e decision 1, 2026-10-14): ON and OFF of a declared live account, end to end.
+/// A `LIVE_ENABLE` — its five axes bound, its revision unmoved — is refused while the live
+/// execd's status file is absent (`LIVE_STATUS_ABSENT`) or states an ON prerequisite blocked
+/// (the file's own code, passed through), and APPLIED once it states the venue opened, current
+/// and unblocked: stock-human appends the ON row for the declaration in the receipt's
+/// transaction, and execd's approval reader reads it ON for that declaration only. A refused ON
+/// writes no row. A `LIVE_DISABLE` never reads the file and passes on a moved revision (a
+/// brake): the OFF row follows and the reader reads OFF.
+#[test]
+fn live_enable_and_disable_write_the_approval_rows_execd_reads() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    let digest = "a".repeat(64);
+    runtime.declare_live_on([(
+        "KR".to_owned(),
+        LiveDeclared {
+            venue: "TOSS".to_owned(),
+            declaration_sha256: digest.clone(),
+            cash_validity_ns: 60_000_000_000,
+        },
+    )]);
+    let status_dir = temp.0.join("live-execd");
+    let status = |blockers: &[&str]| {
+        std::fs::create_dir_all(&status_dir).unwrap();
+        let document = serde_json::json!({
+            "schema": "live_venue_status.v1", "produced_at_ns": now(3).unix_ns,
+            "producer": "stock-execd-live:1",
+            "venues": [{
+                "account_id": "KR", "venue": "TOSS", "state": "ENABLED", "reason_code": null,
+                "on_blockers": blockers,
+            }],
+        });
+        std::fs::write(
+            status_dir.join("live_venue_status.json"),
+            serde_json::to_vec(&document).unwrap(),
+        )
+        .unwrap();
+    };
+    let apply = |surface: &mut HumanStore, runtime: &mut HostService, req: &HumanRequest, t| {
+        persist(surface, req);
+        dispatch(surface, req, t);
+        let receipt = runtime.apply_human(req, &auth(), now(t + 1)).unwrap();
+        surface.finish(&receipt).unwrap();
+        receipt
+    };
+    let refused = |receipt: &stock_runtime::human::HumanReceipt| {
+        let rejection = receipt.result.as_ref().unwrap_err();
+        assert_eq!(rejection.reason(), RejectReason::RuntimeRefused);
+        rejection.detail().to_owned()
+    };
+    let rows = || count(&temp.db("human.sqlite"), "live_account_approvals");
+    let reader = |declared: &str| {
+        HumanApprovalReader::in_state_dir(&temp.0)
+            .with_declarations([("KR".to_owned(), declared.to_owned())])
+            .approval("KR", stock_execution::BrokerVenue::Toss)
+            .is_on()
+    };
+
+    // No status file: the live execd is not running — refused, no row.
+    let absent = apply(
+        &mut surface,
+        &mut runtime,
+        &increasing("on-absent", RiskIncreasing::LiveEnable),
+        3,
+    );
+    assert!(
+        refused(&absent).starts_with("LIVE_STATUS_ABSENT"),
+        "{absent:?}"
+    );
+    // A prerequisite blocked: refused with the live execd's own code.
+    status(&["LIVE_RECONCILE_OPEN"]);
+    let blocked = apply(
+        &mut surface,
+        &mut runtime,
+        &increasing("on-blocked", RiskIncreasing::LiveEnable),
+        5,
+    );
+    assert!(
+        refused(&blocked).starts_with("LIVE_RECONCILE_OPEN"),
+        "{blocked:?}"
+    );
+    assert_eq!(rows(), 0, "a refused ON writes no row");
+    assert!(!reader(&digest));
+
+    // Opened, current, unblocked: ON for the declaration.
+    status(&[]);
+    let on = apply(
+        &mut surface,
+        &mut runtime,
+        &increasing("on", RiskIncreasing::LiveEnable),
+        7,
+    );
+    assert_eq!(
+        on.result,
+        Ok(HumanEffect::LiveEnable {
+            venue: "TOSS".to_owned(),
+            declaration_sha256: digest.clone(),
+        })
+    );
+    let row: (
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<i64>,
+        Option<i64>,
+    ) = temp
+        .db("human.sqlite")
+        .query_row(
+            "SELECT command_id, venue, event, declaration_sha256, approved_at_ns, revoked_at_ns \
+             FROM live_account_approvals ORDER BY sequence DESC LIMIT 1",
+            [],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        row,
+        (
+            "on".to_owned(),
+            "TOSS".to_owned(),
+            "LIVE_ENABLE".to_owned(),
+            Some(digest.clone()),
+            Some(on.evaluated_at_ns),
+            None
+        )
+    );
+    assert!(reader(&digest), "execd reads the ON for its declaration");
+    assert!(!reader(&"b".repeat(64)), "and for no other");
+
+    // OFF: the file gone and the revision moved — a brake reads neither.
+    std::fs::remove_dir_all(&status_dir).unwrap();
+    let mut off = request(
+        "off",
+        "KR",
+        HumanCommandKind::RiskReducing(RiskReducing::LiveDisable),
+        2,
+    );
+    off.intake_revision = 0;
+    let off = apply(&mut surface, &mut runtime, &off, 9);
+    assert_eq!(
+        off.result,
+        Ok(HumanEffect::LiveDisable {
+            venue: "TOSS".to_owned()
+        })
+    );
+    let event: (String, Option<String>, Option<i64>) = temp
+        .db("human.sqlite")
+        .query_row(
+            "SELECT event, declaration_sha256, revoked_at_ns FROM live_account_approvals \
+             ORDER BY sequence DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        event,
+        ("LIVE_DISABLE".to_owned(), None, Some(off.evaluated_at_ns))
+    );
+    assert_eq!(rows(), 2);
+    assert!(!reader(&digest), "OFF");
+    // Neither moved an account control row.
+    assert_eq!(
+        count(&temp.db("runtime.sqlite"), "human_account_control"),
+        0
+    );
+}
+
+/// §9-2 (lead 6e 10-14): an ON for an account already ON for its current declaration is refused
+/// `LIVE_ALREADY_ON` and writes no row — the ON's "since" (the desk's ON time, the first hour's
+/// check) stands. Once the declaration changes — execd then reads the ON as not approved — an ON
+/// is a re-approval, accepted with its own row for the new declaration.
+#[test]
+fn a_second_on_for_the_same_declaration_is_refused_and_a_changed_one_re_approves() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    let declare = |runtime: &mut HostService, digest: &str| {
+        runtime.declare_live_on([(
+            "KR".to_owned(),
+            LiveDeclared {
+                venue: "TOSS".to_owned(),
+                declaration_sha256: digest.to_owned(),
+                cash_validity_ns: 60_000_000_000,
+            },
+        )]);
+    };
+    let status_dir = temp.0.join("live-execd");
+    std::fs::create_dir_all(&status_dir).unwrap();
+    let document = serde_json::json!({
+        "schema": "live_venue_status.v1", "produced_at_ns": now(3).unix_ns,
+        "producer": "stock-execd-live:1",
+        "venues": [{
+            "account_id": "KR", "venue": "TOSS", "state": "ENABLED", "reason_code": null,
+            "on_blockers": [],
+        }],
+    });
+    std::fs::write(
+        status_dir.join("live_venue_status.json"),
+        serde_json::to_vec(&document).unwrap(),
+    )
+    .unwrap();
+    let apply = |surface: &mut HumanStore, runtime: &mut HostService, id: &str, t| {
+        let req = increasing(id, RiskIncreasing::LiveEnable);
+        persist(surface, &req);
+        dispatch(surface, &req, t);
+        let receipt = runtime.apply_human(&req, &auth(), now(t + 1)).unwrap();
+        surface.finish(&receipt).unwrap();
+        receipt
+    };
+    let rows = || count(&temp.db("human.sqlite"), "live_account_approvals");
+
+    declare(&mut runtime, &"a".repeat(64));
+    let on = apply(&mut surface, &mut runtime, "on", 3);
+    assert!(on.result.is_ok(), "{on:?}");
+    assert_eq!(rows(), 1);
+
+    let again = apply(&mut surface, &mut runtime, "on-again", 5);
+    let rejection = again.result.as_ref().unwrap_err();
+    assert_eq!(rejection.reason(), RejectReason::RuntimeRefused);
+    assert!(
+        rejection.detail().starts_with("LIVE_ALREADY_ON"),
+        "{}",
+        rejection.detail()
+    );
+    assert_eq!(rows(), 1, "the ON's since stands");
+
+    // The declaration changes: the ON is not approved for it any more — a re-approval.
+    declare(&mut runtime, &"c".repeat(64));
+    let re_on = apply(&mut surface, &mut runtime, "re-on", 7);
+    assert_eq!(
+        re_on.result,
+        Ok(HumanEffect::LiveEnable {
+            venue: "TOSS".to_owned(),
+            declaration_sha256: "c".repeat(64),
+        })
+    );
+    assert_eq!(rows(), 2);
 }
 
 /// IN-0093: a controlled shutdown is an authenticated operator command on the
@@ -727,6 +998,52 @@ fn protect_after_prior_protect_terminal_resolution_is_allowed() {
         conn.execute("DELETE FROM human_handoff_resolutions", [])
             .is_err()
     );
+}
+
+/// Lead 6e 10-14: an expired protective handoff is resolved by the runner's sweep
+/// (`HostService::expire_protect_handoffs`, every tick), not only when the account's next
+/// protective command arrives. At its TTL nothing is resolved; past it one `EXPIRY` row names
+/// the command, the handoff is no longer listed, and a later sweep writes nothing.
+#[test]
+fn an_expired_protective_handoff_is_resolved_by_the_sweep_without_a_later_command() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    seed_position(&temp.db("runtime.sqlite"));
+    let first = protective_until("protect-a", RiskReducing::Reduce, 3, 50);
+    persist(&mut surface, &first);
+    let first = dispatch(&mut surface, &first, 2);
+    let accepted = runtime.apply_human(&first, &auth(), now(3)).unwrap();
+    assert!(accepted.result.is_ok(), "{accepted:?}");
+
+    assert_eq!(
+        runtime.expire_protect_handoffs(now(50)).unwrap(),
+        0,
+        "not past its TTL"
+    );
+    assert_eq!(runtime.unresolved_protect_handoffs().unwrap().len(), 1);
+
+    assert_eq!(runtime.expire_protect_handoffs(now(51)).unwrap(), 1);
+    assert!(runtime.unresolved_protect_handoffs().unwrap().is_empty());
+    let conn = temp.db("runtime.sqlite");
+    let resolved: (String, String, String) = conn
+        .query_row(
+            "SELECT command_id,resolution,cause FROM human_handoff_resolutions",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        resolved,
+        (
+            "protect-a".to_owned(),
+            "EXPIRY".to_owned(),
+            "protect-a".to_owned()
+        )
+    );
+
+    assert_eq!(runtime.expire_protect_handoffs(now(60)).unwrap(), 0);
+    assert_eq!(count(&conn, "human_handoff_resolutions"), 1);
 }
 
 /// `GPT-AUTO-CHECK-0056` P0-3: the position revision is a counter, not a clock.

@@ -436,15 +436,17 @@ use super::manage::{
     AccountGates, CandidateMove, Cause, EntryOpening, ExecutionFact, ExtendedMark, FocusNote,
     HoldEvidence, HoldReason, InstrumentGates, LotSnapshot, ManageBatch, ManageError, ManageGates,
     ManageOutput, ManageRuntime, ManageSnapshot, Mark, ProtectRequest, QuoteState, ViState,
-    ViUnknown, entry_atr, in_close_confirm_span,
+    ViUnknown, entry_atr, in_close_confirm_span, readable_bars,
 };
+use super::plan::gate::{PLAN_GATE_DEFECT, entry_rejected, refused_this_session};
 use super::plan::{
-    BasisEvidence, BasisNotReady, BasisSector, CandidateDirective, DesignationGate,
-    InstrumentFacts, MacroDial, MarkedHolding, PlanAccount, PlanBatch, PlanInput, PlanMarket,
-    PlanPolicy, SUPPORTS_NO_KEY_LEVELS, SUPPORTS_NONE_BELOW, SUPPORTS_UNREADABLE, SetupCapital,
-    SizingContext, SkippedDraft, StarterDraft, StarterInput, Statistic, UNCLASSIFIED_SECTOR,
-    account_suffix, draft_decided_at, entry_intent_id, judge_one, plan, plan_starters,
-    plans_starter, starter_draft, takes_starter,
+    BasisEvidence, BasisNotReady, BasisSector, CandidateDirective, DesignationGate, GateInput,
+    HeldTrigger, InstrumentFacts, LiveCaps, MacroDial, MarkedHolding, PlanAccount, PlanBatch,
+    PlanInput, PlanMarket, PlanPolicy, SUPPORTS_NO_KEY_LEVELS, SUPPORTS_NONE_BELOW,
+    SUPPORTS_UNREADABLE, SetupCapital, SizingContext, SkippedDraft, StarterBatch, StarterDraft,
+    StarterInput, Statistic, UNCLASSIFIED_SECTOR, account_suffix, draft_decided_at,
+    entry_intent_id, is_suffixed_lot, judge_one, plan_together, plans_starter, starter_draft,
+    takes_starter,
 };
 use super::regime_basis::{BasisRead, RegimeBasisBook, RegimeBasisTable};
 use super::regular_sessions::{
@@ -475,7 +477,8 @@ use crate::execution::{
 };
 use crate::service::{Clock, HostError, HostService, ReadinessSource, Result, Time};
 use stock_data::screen::setups::Timing;
-use stock_features::{QuoteObservation, Sources, TruthStamp};
+use stock_features::{QuoteObservation, Sources, TruthStamp, ViSource};
+use stock_judge::machines::GateState;
 use stock_strategy::disclosure::PolledFiling;
 use stock_strategy::lifecycle::CandidateRecord;
 use stock_strategy::registry::policy::{DiscoveryKind, DiscoveryRule};
@@ -485,16 +488,6 @@ pub const JOURNAL_RULE: &str = "stock-host.runner_journal.v1";
 
 /// Execution events one tick reads (`HostService::execution_events_after`).
 pub const EXECUTION_PAGE: usize = 256;
-
-/// The why_not marker of a candidate a restarted runner found `TRIGGERED`
-/// with no registered intent (`WAVE2_CONTRACT` §6). Not a §15 code: no row
-/// carries it; the next trigger decides again.
-pub const RESTART_RELEASE: &str = "TRIGGER_UNPLANNED_AT_RESTART";
-
-/// The why_not marker of a trigger released unplanned because the
-/// candidate's entry was refused earlier the same session (review C X2,
-/// STR-31 §4 "fires again next session"). Not a §15 code: no row carries it.
-pub const ENTRY_REFUSED_THIS_SESSION: &str = "ENTRY_REFUSED_THIS_SESSION";
 
 /// Journal entries one boot read pages through at a time.
 const JOURNAL_PAGE: usize = 1_024;
@@ -607,6 +600,27 @@ pub struct RunnerPaperAccount {
     /// deployment's instrument ids — or why the list is not known: then the
     /// account's new risk is `NOT_READY` (its exits never are).
     pub tradable: std::result::Result<BTreeSet<String>, String>,
+}
+
+/// A live account the runner plans beside its market's Shadow account
+/// ([`Runner::admit_live`], `plan/impl/STAGE-BOUNDARIES.md` §9-1): the
+/// operator file's `[[live]]` entry, its plans handed off `LIMITED_LIVE` to
+/// the live execd (§9-5). It plans as a paper account does — its own ledger,
+/// against the candidates as the scan left them, its new risk ready while its
+/// broker's cash is usable (`paper_cash`) — in its market's every instrument.
+/// Whether an order is sent stays execd's: the account's ON (check 5) and its
+/// venue's caps.
+#[derive(Clone, Debug)]
+pub struct RunnerLiveAccount {
+    /// The account: its own label, in a market a Shadow account of this
+    /// runner trades.
+    pub key: AccountKey,
+    /// The fee schedule its venue books fills with (`ShadowConfig::order_fees`).
+    pub fees: FeeSchedule,
+    /// Its declared largest new-risk order (`order_notional_cap`), at its money scale.
+    pub order_notional_cap: Money,
+    /// Its declared most new risk per KST trade date (`daily_new_risk_cap`).
+    pub daily_new_risk_cap: Money,
 }
 
 /// [`RunnerPaperAccount::tradable`] from a contest's list as read
@@ -1476,31 +1490,18 @@ pub struct RankReading {
     pub outside_universe: Vec<super::ranks::OutsideUniverse>,
 }
 
-/// How long a trigger refused only for stale broker truth is held
-/// `TRIGGERED` and judged again (lead 46 2026-10-13, [`Runner::hold_for_truth`]):
-/// execd reads the runner's demand within a second, answers a `PENDING_ENTRY`
-/// pair first and its answer reaches the runtime within the renewal flush;
-/// `[U]` prior: two answer validities.
-pub const TRUTH_HOLD_NS: i64 = 30_000_000_000;
+pub use super::plan::TRUTH_HOLD_NS;
 
-/// The refusal conditions a trigger is held for ([`TRUTH_HOLD_NS`]): truth
-/// that is old, absent or being restated — never `TRUTH_DIVERGED`, a broker
-/// answer that disagrees.
-const TRUTH_HOLD_CODES: [&str; 3] = ["TRUTH_LAPSED:", "TRUTH_MISSING:", "TRUTH_RECOVERING:"];
-
-/// The quote refusals a trigger is held for alike (CODEMAP A8, `plan.rs` `quote_state`): a
-/// book absent, older than the venue's tolerance or not `HEALTHY` — the HOT demand states a
-/// triggered candidate `PENDING_ENTRY`, whose book is asked for first — never `QUOTE_AHEAD`, a
-/// book dated after the decision.
-const QUOTE_HOLD_CODES: [&str; 3] = ["QUOTE_ABSENT:", "QUOTE_STALE:", "QUOTE_UNHEALTHY:"];
-
-/// One trigger held for fresh broker truth ([`Runner::hold_for_truth`]).
+/// One trigger held for fresh broker truth or a usable quote
+/// ([`Runner::hold_for_truth`]).
 #[derive(Clone, Debug)]
 struct TruthHold {
     /// The draft as the scan made it.
     draft: EntryIntentDraft,
     /// The decision instant of the first refusal held.
     since_ns: i64,
+    /// The gate state it waits in (`HeldTruth`, `HeldQuote`).
+    state: GateState,
     /// The newest view of the instrument the draft was judged on: a tick
     /// that brings none judges it on this one (its facts), never on none.
     view: Option<TruthView>,
@@ -2339,17 +2340,48 @@ struct RunState {
     overdue: bool,
 }
 
+/// The outbox room each link leaves a tick's entries after management's
+/// frames (`STAGE-BOUNDARIES.md` §9-5, [`Runner::rooms`]): each link's
+/// outbox is held to its own bound (`commit_tick`), so a live account's
+/// entries take the live link's room and a full live outbox refuses them
+/// (`OUTBOX_BACKPRESSURE`) — never the Shadow and paper accounts' tick.
+struct Rooms {
+    /// The primary link's: every account but a live one while the live link is
+    /// open.
+    primary: usize,
+    /// The live link's; 0 without one.
+    live: usize,
+    /// The accounts whose frames travel the live link: the live accounts
+    /// while it is open (`DurableExecution::link_of`).
+    live_accounts: BTreeSet<String>,
+}
+
+impl Rooms {
+    /// The room `account`'s entries take.
+    fn of(&mut self, account: &str) -> &mut usize {
+        if self.live_accounts.contains(account) {
+            &mut self.live
+        } else {
+            &mut self.primary
+        }
+    }
+}
+
 /// One account and its sizing policy: its fee schedule under the
 /// deployment's quote tolerance ([`RunnerConfig::quote_max_age_ns`]).
 struct Account {
     key: AccountKey,
     policy: PlanPolicy,
-    /// The mode its plans are handed off under: `SHADOW`, or `PAPER` for a
-    /// [`RunnerPaperAccount`].
+    /// The mode its plans are handed off under: `SHADOW`, `PAPER` for a
+    /// [`RunnerPaperAccount`], `LIMITED_LIVE` for a [`RunnerLiveAccount`].
     mode: ExecutionMode,
     /// A paper account's tradable list ([`RunnerPaperAccount::tradable`]);
-    /// `None` for a Shadow account, which trades its market's universe.
+    /// `None` for a Shadow or a live account, which trades its market's
+    /// universe.
     tradable: Option<std::result::Result<BTreeSet<String>, String>>,
+    /// A live account's declared caps, `(order_notional_cap, daily_new_risk_cap)`: its plans
+    /// are held to them (`plan::LiveCaps`); `None` for every other account.
+    live_caps: Option<(Money, Money)>,
 }
 
 impl Account {
@@ -2655,6 +2687,10 @@ pub struct Runner {
     /// The held instruments' extended-session tape (`extended_tape.rs`, SB-67),
     /// refreshed on every tick (a bucket read again when its `CURRENT` moved).
     extended: super::extended_tape::ExtendedTapeBook,
+    /// What the collector's REST minute tape received of the held instruments
+    /// (`rest_coverage.rs`, lead 6e V7): the feature layer's M1 receipt, refreshed
+    /// at every gates read.
+    rest_coverage: super::rest_coverage::RestCoverageBook,
     /// The US regime bases' table and daily bars (`regime_basis.rs`): what a
     /// US instrument's §5-3 `regime_mult` and `vol_mult` read, refreshed at
     /// every daily probe.
@@ -3152,8 +3188,8 @@ fn exposure_by_instrument(view: &CapitalView) -> Option<BTreeMap<String, Money>>
 /// disclosure verdicts' decision day) and to the session holding `oldest_ns` (the M1 lane's oldest
 /// minute — the minute buckets are read inside the sessions only), then that date's when the
 /// market trades it. A day the calendar does not know ends the walk: the layer answers what it
-/// cannot place unknown.
-fn feature_sessions(
+/// cannot place unknown. The scan states its candidates' the same way (`scan::entry`).
+pub(super) fn feature_sessions(
     calendar: &dyn MarketCalendar,
     market: MarketId,
     now_ns: i64,
@@ -3300,13 +3336,54 @@ fn paper_account(
         key: account.key,
         mode: ExecutionMode::Paper,
         tradable: Some(account.tradable),
+        live_caps: None,
     })
 }
 
-/// A paper account's new-risk readiness this tick, and its sizing cash
+/// `account` as one of the runner's live accounts beside `held`
+/// ([`Runner::admit_live`]): refused when no Shadow account of `held` trades
+/// its market, its label is taken, or its fee schedule is another market's —
+/// a paper account's rules ([`paper_account`]), in `LIMITED_LIVE`, with no
+/// tradable list.
+fn live_account(
+    held: &[Account],
+    account: RunnerLiveAccount,
+    quote_max_age_ns: i64,
+) -> Result<Account> {
+    if !held
+        .iter()
+        .any(|shadow| shadow.is_shadow() && shadow.key.market() == account.key.market())
+    {
+        return Err(HostError::Contract(
+            "a live account's market has no Shadow account",
+        ));
+    }
+    if held
+        .iter()
+        .any(|taken| taken.key.account_id() == account.key.account_id())
+    {
+        return Err(HostError::Contract("an account label is taken twice"));
+    }
+    if account.fees.market() != account.key.market() {
+        return Err(HostError::Contract(
+            "an account's fee schedule is another market's",
+        ));
+    }
+    Ok(Account {
+        policy: PlanPolicy::v1(account.fees, quote_max_age_ns).map_err(composition)?,
+        key: account.key,
+        mode: ExecutionMode::LimitedLive,
+        tradable: None,
+        live_caps: Some((account.order_notional_cap, account.daily_new_risk_cap)),
+    })
+}
+
+/// A broker account's new-risk readiness this tick — a paper account's or a
+/// live one's — and its sizing cash
 /// (module doc, "Paper accounts"): the view's free cash becomes the lesser of
 /// the ledger's and the broker's orderable cash — the newest observation
-/// execd sent (`HostService::broker_cash`). No tradable list, no observation,
+/// execd sent (`HostService::broker_cash`; a live account's over the live
+/// link). No tradable list, no observation,
 /// one not usable at `now_ns` (`STALE`, `MISSING`, past its validity), or one
 /// of another market or money scale: `Err(why)`, the account's new risk
 /// `NOT_READY` and its view left as the ledger states it — never cash 0, and
@@ -3523,6 +3600,7 @@ impl Runner {
                 key: account.key,
                 mode: ExecutionMode::Shadow,
                 tradable: None,
+                live_caps: None,
             });
         }
         // The paper accounts after every Shadow account: each tick plans the
@@ -4081,6 +4159,8 @@ impl Runner {
         }
         // Before the literal: `lake_root: config.lake_root` moves it there.
         let extended = super::extended_tape::ExtendedTapeBook::from_lake(config.lake_root.clone());
+        let rest_coverage =
+            super::rest_coverage::RestCoverageBook::from_lake(config.lake_root.clone());
         let kr_flow = super::kr_flow::KrFlowBook::from_lake(config.lake_root.clone());
         let mut runner = Runner {
             accounts,
@@ -4164,6 +4244,7 @@ impl Runner {
             lake_inputs,
             kr_flow,
             extended,
+            rest_coverage,
             regime_basis,
             setup_priority: config.derivations.setup_priority.clone(),
             universe_gate: UniverseGate::default(),
@@ -4428,28 +4509,28 @@ impl Runner {
         Ok(())
     }
 
-    /// Lead 46 2026-10-13: the Shadow batch's triggers refused only because
-    /// their instrument's broker truth was not fresh — one `SAFETY_DENY` whose
-    /// condition is `TRUTH_LAPSED`, `TRUTH_MISSING` or `TRUTH_RECOVERING` — or
-    /// (CODEMAP A8) only because their book was — one `DATA_NOT_READY` whose
-    /// condition is `QUOTE_ABSENT`, `QUOTE_STALE` or `QUOTE_UNHEALTHY` —
-    /// are held `TRIGGERED` instead of going back to `WATCH`: their row and
-    /// their release are taken out of the batch and the draft is judged again
-    /// next tick ([`Runner::reinject_truth_holds`]). The runner's HOT demand
-    /// states a triggered candidate `PENDING_ENTRY`, which execd answers first
-    /// (`ReconcileTier::Entry`), so the truth the next judgement reads was
-    /// made for it. Past [`TRUTH_HOLD_NS`] since the first hold the refusal
-    /// stands as it always did — row and release.
+    /// Lead 46 2026-10-13: the Shadow batch's triggers the gate table held —
+    /// refused only because their instrument's broker truth was not fresh
+    /// (`g11h`: lapsed, missing, recovering) or (CODEMAP A8) only because
+    /// their book was not usable (`g15h`: absent, stale, unhealthy), within
+    /// [`TRUTH_HOLD_NS`] of the first hold ([`PlanBatch::held`], no row and no
+    /// release) — stay `TRIGGERED` and are judged again next tick
+    /// ([`Runner::reinject_truth_holds`]) in the state they wait in. The
+    /// runner's HOT demand states a triggered candidate `PENDING_ENTRY`, which
+    /// execd answers first (`ReconcileTier::Entry`), so the truth the next
+    /// judgement reads was made for it. Past [`TRUTH_HOLD_NS`] the table
+    /// writes the refusal as it always did — row and release.
     ///
     /// Every hold ends in exactly one of: a plan, a row and its release, or a
-    /// release by name — a held draft the planner skipped (its record moved, the
-    /// draft expired) goes back to `WATCH` as [`TRUTH_HOLD_ENDED`], and one no
-    /// Shadow batch judged at a deciding tick as well
-    /// ([`Runner::end_unjudged_holds`]). Returns the candidates of `drafts`
-    /// this batch judged that were or are held.
+    /// release by name — a held draft the planner found no longer that
+    /// trigger (its record moved, the draft expired) is released by the
+    /// table's `g0h` ([`PlanBatch::released`], [`TRUTH_HOLD_ENDED`]), and one no
+    /// Shadow batch judged at a deciding tick by [`Runner::end_unjudged_holds`].
+    /// Returns the candidates of `drafts` this batch judged that were or are
+    /// held.
     fn hold_for_truth(
         &mut self,
-        batch: &mut PlanBatch,
+        batch: &PlanBatch,
         drafts: &[EntryIntentDraft],
         views: &BTreeMap<&str, &TruthView>,
         at: Pit4,
@@ -4462,59 +4543,31 @@ impl Runner {
             .filter(|candidate| self.truth_holds.contains_key(candidate))
             .collect();
         let mut held = BTreeSet::new();
-        let holds = &mut self.truth_holds;
-        batch.no_trades.retain(|row| {
-            let candidate = row.candidate_id().as_str();
-            let codes: &[&str] = match row.reasons() {
-                [stock_runtime::no_trade::NoTradeReason::SafetyDeny] => &TRUTH_HOLD_CODES,
-                [stock_runtime::no_trade::NoTradeReason::DataNotReady] => &QUOTE_HOLD_CODES,
-                _ => &[],
+        for (candidate, state) in &batch.held {
+            let Some(draft) = drafts.iter().find(|draft| &draft.candidate_id == candidate) else {
+                continue;
             };
-            let stale = row
-                .missing_condition()
-                .is_some_and(|condition| codes.iter().any(|code| condition.starts_with(code)));
-            if !stale {
-                return true;
-            }
-            let Some(draft) = drafts
-                .iter()
-                .find(|draft| draft.candidate_id.as_str() == candidate)
-            else {
-                return true;
-            };
-            let since_ns = holds.get(candidate).map_or(now_ns, |hold| hold.since_ns);
-            if now_ns.saturating_sub(since_ns) >= TRUTH_HOLD_NS {
-                return true;
-            }
+            let previous = self.truth_holds.get(candidate.as_str());
+            let since_ns = previous.map_or(now_ns, |hold| hold.since_ns);
             let view = views
-                .get(draft.candidate_id.instrument_id())
+                .get(candidate.instrument_id())
                 .map(|view| (*view).clone())
-                .or_else(|| holds.get(candidate).and_then(|hold| hold.view.clone()));
-            holds.insert(
-                candidate.to_owned(),
+                .or_else(|| previous.and_then(|hold| hold.view.clone()));
+            self.truth_holds.insert(
+                candidate.as_str().to_owned(),
                 TruthHold {
                     draft: draft.clone(),
                     since_ns,
+                    state: *state,
                     view,
                 },
             );
-            held.insert(candidate.to_owned());
-            false
-        });
-        batch.directives.retain(|directive| {
-            !matches!(directive, CandidateDirective::ReleaseTrigger { candidate, .. }
-                if held.contains(candidate.as_str()))
-        });
-        // A held draft the planner left alone is no longer the trigger it was
-        // held as: nothing else would move it out of TRIGGERED.
-        let skipped: Vec<CandidateId> = batch
-            .skipped
-            .iter()
-            .filter(|skipped| before.contains(skipped.candidate.as_str()))
-            .map(|skipped| skipped.candidate.clone())
-            .collect();
-        for candidate in skipped {
-            if let Err(error) = self.scan.release_trigger(&candidate, TRUTH_HOLD_ENDED, at) {
+            held.insert(candidate.as_str().to_owned());
+        }
+        // A held draft the planner found no longer that trigger: nothing else
+        // would move it out of TRIGGERED (`g0h`).
+        for (candidate, marker) in &batch.released {
+            if let Err(error) = self.scan.release_trigger(candidate, marker, at) {
                 report.refuse("scan.release_trigger", error.code(), &error);
             }
         }
@@ -4583,7 +4636,8 @@ impl Runner {
     }
 
     /// `TRIGGERED` without its intent registered goes back to `WATCH`
-    /// (`WAVE2_CONTRACT` §6); the move commits with the first tick.
+    /// (`WAVE2_CONTRACT` §6; the candidate machine's `r1`, `ScanRuntime::release_unplanned`);
+    /// the move commits with the first tick.
     fn release_unplanned(
         &mut self,
         openings: &BTreeMap<String, CapitalView>,
@@ -4593,25 +4647,10 @@ impl Runner {
             .values()
             .flat_map(|view| view.registered_intents.iter().map(String::as_str))
             .collect();
-        let unplanned: Vec<CandidateId> = self
-            .scan
-            .candidates()
-            .iter()
-            .filter(|record| record.is_open() && record.entry() == Some(EntryState::Triggered))
-            .filter(|record| {
-                let decided = record
-                    .last_step_at_ns()
-                    .unwrap_or(record.created().decision_at_ns());
-                !registered.contains(entry_intent_id(record.id(), decided).as_str())
-            })
-            .map(|record| record.id().clone())
-            .collect();
         let at = decision_pit(now.unix_ns)?;
-        for candidate in unplanned {
-            self.scan
-                .release_trigger(&candidate, RESTART_RELEASE, at)
-                .map_err(|error| composition(format!("{}: {error}", error.code())))?;
-        }
+        self.scan
+            .release_unplanned(&registered, at)
+            .map_err(|error| composition(format!("{}: {error}", error.code())))?;
         Ok(())
     }
 
@@ -4692,6 +4731,38 @@ impl Runner {
                 "a paper account's market has no Shadow account",
             ))?;
         let admitted = paper_account(&self.accounts, account, quote_max_age_ns)?;
+        host.capital_view(&admitted.key, now)?;
+        self.accounts.push(admitted);
+        Ok(())
+    }
+
+    /// Plans `account` from the next tick on, beside its market's Shadow
+    /// account, its plans handed off `LIMITED_LIVE` (`STAGE-BOUNDARIES.md`
+    /// §9-1): refused as [`Runner::admit_paper`] refuses a paper account — a
+    /// market no Shadow account trades, a label taken, another market's fees,
+    /// a ledger the runtime never opened. The deployment admits it only with
+    /// the live link open and declares it live with it
+    /// (`HostService::declare_live_accounts`); the durable layer hands off
+    /// `LIMITED_LIVE` for a declared account alone.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runner::admit_paper`].
+    pub fn admit_live(
+        &mut self,
+        host: &HostService,
+        account: RunnerLiveAccount,
+        now: Time,
+    ) -> Result<()> {
+        let quote_max_age_ns = self
+            .accounts
+            .iter()
+            .find(|held| held.is_shadow() && held.key.market() == account.key.market())
+            .map(|held| held.policy.quote_max_age_ns)
+            .ok_or(HostError::Contract(
+                "a live account's market has no Shadow account",
+            ))?;
+        let admitted = live_account(&self.accounts, account, quote_max_age_ns)?;
         host.capital_view(&admitted.key, now)?;
         self.accounts.push(admitted);
         Ok(())
@@ -6107,6 +6178,15 @@ impl Runner {
         let (execution_cursor, filled) = self.execution(host, at, &mut gathered, &mut report)?;
         stage_mark(clock, &mut stage_from, &mut report, "tick.execution")?;
 
+        // ④¼ a human protective handoff whose own TTL has passed stops holding its lot
+        // (`HostService::expire_protect_handoffs`) — after the execution events, so a fill
+        // that carried one out resolves it first, and before the capital actions an
+        // unresolved one refuses. A refusal is reported and the tick goes on: its commit
+        // judges the writer.
+        if let Err(error) = host.expire_protect_handoffs(now) {
+            report.refuse("protect_handoffs", "PROTECT_EXPIRY_NOT_WRITTEN", &error);
+        }
+
         // ④½ the capital actions of the held lots (LIVE-12), before any price of the
         // tick is judged against a stop; a lot book that moved is read again, so the
         // gates see the shares the lots now hold.
@@ -6223,10 +6303,7 @@ impl Runner {
         // ⑦ one planner batch per account, in the room the exits left — the
         // triggers, then the starters of the candidates still waiting.
         if decides || !drafts.is_empty() {
-            let frames = u64::try_from(gathered.exits.len() + gathered.cancels.len())
-                .map_err(|_| HostError::Contract("a tick's frames overflow"))?;
-            let room = usize::try_from(host.outbox_room()?.saturating_sub(frames))
-                .map_err(|_| HostError::Contract("the outbox room overflows"))?;
+            let rooms = self.rooms(host, &gathered)?;
             self.plan_entries(
                 &Entries {
                     drafts: &drafts,
@@ -6235,7 +6312,7 @@ impl Runner {
                 },
                 &views,
                 &reads,
-                room,
+                rooms,
                 at,
                 &mut gathered,
                 &mut report,
@@ -7474,7 +7551,7 @@ impl Runner {
                     .and_then(|lines| lines.get(&pair))
                     .copied()
             }),
-            // `hot_set` `STARTER_ENTRY`: the package test `plan_account_starters` applies, KR
+            // `hot_set` `STARTER_ENTRY`: the package test `starter_drafts` applies, KR
             // and US alike (lead 46 2026-10-13: the starter is confirmed by a socket print in
             // either market), with the band its starter is judged in (lead 6e D9: the slot is an
             // in-band one's; a setup pair's band is its rule's, no Family read).
@@ -7685,6 +7762,59 @@ impl Runner {
         Ok(!self.catch_up.is_empty())
     }
 
+    /// [`Rooms`] at this tick: each link's outbox room less the frames
+    /// management `gathered` for it — a live account's exits and cancels travel
+    /// the live link (their ids carry the account's suffix,
+    /// `plan::account_suffix`), every other frame the primary. Without the live
+    /// link every frame is the primary's (`DurableExecution::link_of`).
+    fn rooms(&self, host: &HostService, gathered: &Gathered) -> Result<Rooms> {
+        let live_accounts: BTreeSet<String> = if host.live_link_enabled() {
+            self.accounts
+                .iter()
+                .filter(|account| account.mode.is_real_money())
+                .map(|account| account.key.account_id().to_owned())
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        let on_live = |intent: &str| {
+            live_accounts
+                .iter()
+                .any(|account| is_suffixed_lot(intent, account))
+        };
+        let live_frames = gathered
+            .exits
+            .iter()
+            .filter(|plan| {
+                plan.intents
+                    .first()
+                    .is_some_and(|intent| on_live(intent.intent_id().as_str()))
+            })
+            .count()
+            + gathered
+                .cancels
+                .iter()
+                .filter(|cancel| on_live(&cancel.intent_id))
+                .count();
+        let frames = gathered.exits.len() + gathered.cancels.len();
+        let left = |free: u64, used: usize| -> Result<usize> {
+            let used =
+                u64::try_from(used).map_err(|_| HostError::Contract("a tick's frames overflow"))?;
+            usize::try_from(free.saturating_sub(used))
+                .map_err(|_| HostError::Contract("the outbox room overflows"))
+        };
+        let primary = left(host.outbox_room()?, frames - live_frames)?;
+        let live = match host.live_outbox_room()? {
+            Some(free) => left(free, live_frames)?,
+            None => 0,
+        };
+        Ok(Rooms {
+            primary,
+            live,
+            live_accounts,
+        })
+    }
+
     /// One capital view and the open lots of every account: the one snapshot
     /// a tick plans, gates and expects its revision from, read at the instant
     /// the tick commits at.
@@ -7697,9 +7827,26 @@ impl Runner {
             } else {
                 paper_cash(account, &mut view, host, now.unix_ns)
             };
+            // A live account's caps (lead 6e 10-14): the per-order cap, and what the day's
+            // cap leaves of its live BUYs handed off today — the venue's measure.
+            let mut policy = account.policy.clone();
+            if let Some((per_order, daily_cap)) = account.live_caps {
+                let today = host.live_new_risk_today(account.key.account_id(), view.scale, now)?;
+                let left = i128::from(daily_cap.raw()).saturating_sub(today).max(0);
+                policy.live_caps = Some(LiveCaps {
+                    per_order,
+                    daily_left: Money::new(
+                        i64::try_from(left).unwrap_or(i64::MAX),
+                        daily_cap.scale(),
+                    )
+                    .map_err(|_| {
+                        HostError::Contract("a live account's daily cap leaves no money value")
+                    })?,
+                });
+            }
             reads.push(AccountRead {
                 key: account.key.clone(),
-                policy: account.policy.clone(),
+                policy,
                 view,
                 lots: host.open_lots(&account.key)?,
                 mode: account.mode,
@@ -8878,6 +9025,94 @@ impl Runner {
         }
     }
 
+    /// The feature layer's inputs of `instrument` at `now_ns` the gate table's state columns
+    /// read (`AccountGates::sources`, an entry's `plan::GateInput::sources`): its quote and VI
+    /// as the caller's quote reader answered them for its other facts, its last market event,
+    /// its KRX designation, and its disclosures (`polled`, with the SEC receipts).
+    fn gate_sources(
+        &self,
+        sources: &mut Sources,
+        market: MarketId,
+        instrument: &str,
+        (quote, vi, polled): (Option<PreflightQuote>, Option<ViSource>, Vec<PolledFiling>),
+        now_ns: i64,
+    ) {
+        if let Some(quote) = quote {
+            sources.set_quote(
+                market,
+                instrument,
+                QuoteObservation {
+                    quality: quote.quality(),
+                    as_of_ns: quote.as_of_ns(),
+                },
+            );
+        }
+        if let Some(at_ns) = self.market_events.get(instrument) {
+            sources.set_market_event(market, instrument, *at_ns);
+        }
+        if market == MarketId::Kr {
+            if let Some(vi) = vi {
+                sources.set_vi(market, instrument, vi);
+            }
+            let today = local_datetime(now_ns, market_tz(market)).date_naive();
+            sources.set_designation(
+                market,
+                instrument,
+                self.lake_inputs
+                    .designation_source(instrument, now_ns, today),
+            );
+        }
+        sources.set_disclosures(
+            market,
+            instrument,
+            disclosure::disclosure_source(
+                self.derivation.as_ref().map(Derivation::acc_inputs),
+                polled,
+                &self.receipts_of(market, instrument, now_ns),
+                market,
+                instrument,
+                now_ns,
+            ),
+        );
+    }
+
+    /// The account's part of the gate table's feature inputs (`AccountGates::sources`, an
+    /// entry's `plan::GateInput::sources`): the quote age limit, the broker truth rows when the
+    /// view was read with them, and the market's sessions back to `oldest_ns` (the management
+    /// gates' oldest minute; `None` = the last session before today and today).
+    fn account_sources(
+        &self,
+        sources: &mut Sources,
+        market: MarketId,
+        view: &CapitalView,
+        (quote_max_age_ns, oldest_ns): (i64, Option<i64>),
+        now_ns: i64,
+    ) {
+        sources.set_quote_max_age_ns(quote_max_age_ns);
+        if let Some(truth) = &view.broker_truth {
+            sources.set_broker_truth(truth.iter().map(|(instrument, stamp)| {
+                (
+                    market,
+                    instrument.clone(),
+                    TruthStamp {
+                        state: stamp.state.clone(),
+                        observed_ns: stamp.observed_at_ns,
+                        valid_until_ns: stamp.valid_until_ns,
+                    },
+                )
+            }));
+        }
+        sources.set_sessions(
+            market,
+            feature_sessions(
+                self.composition.boot.calendar(market),
+                market,
+                now_ns,
+                oldest_ns,
+            ),
+        );
+    }
+
     /// The SEC fetch receipts of `instrument` (US, SB-54) — what the A11 window's "clear" needs
     /// in the US; none in KR.
     fn receipts_of(
@@ -9340,13 +9575,30 @@ impl Runner {
                         Err(error) => report.refuse("scan.close_candidate", error.code(), &error),
                     }
                 }
-                // Review C X2: the candidate waits for the next session.
+                // Review C X2: the candidate waits for the next session — the state
+                // the gate's `t0r` leaves it in (`entry_refusals`, by session).
                 ManageOutput::Candidate(CandidateMove::EntryRefused { candidate }) => {
                     if let Some(&market) = self.markets.get(candidate.instrument_id()) {
-                        let today = local_date(market, at.decision_at_ns());
-                        self.entry_refusals.retain(|_, day| *day >= today);
-                        self.entry_refusals
-                            .insert(candidate.as_str().to_owned(), today);
+                        match entry_rejected(
+                            self.scan.judgment(),
+                            &candidate,
+                            market,
+                            at.decision_at_ns(),
+                        ) {
+                            Ok(GateState::RefusedToday) => {
+                                let today = local_date(market, at.decision_at_ns());
+                                self.entry_refusals.retain(|_, day| *day >= today);
+                                self.entry_refusals
+                                    .insert(candidate.as_str().to_owned(), today);
+                            }
+                            Ok(_) => {}
+                            // That candidate's alone, said (§7 F-7): no latch.
+                            Err(defect) => report.refuse(
+                                "plan.gate",
+                                PLAN_GATE_DEFECT,
+                                format!("{candidate}: {defect}"),
+                            ),
+                        }
                     }
                 }
                 ManageOutput::Closed { position_id } => report.closed.push(position_id),
@@ -9838,8 +10090,10 @@ impl Runner {
     }
 
     /// Step ⑦: one planner batch per account over the tick's triggers, held
-    /// to the outbox `room` management's frames left (`PlanInput::frame_budget`:
-    /// the planner refuses what does not fit `OUTBOX_BACKPRESSURE`); each
+    /// to the room management's frames left on the account's link ([`Rooms`],
+    /// `PlanInput::frame_budget`: the planner refuses what does not fit
+    /// `OUTBOX_BACKPRESSURE`) — a live account's the live link's, so a full
+    /// live outbox refuses its entries and never the tick (§9-5); each
     /// granted plan opens its lot in the same tick.
     ///
     /// Every account of the draft's market plans it — the Shadow account
@@ -9855,29 +10109,44 @@ impl Runner {
         entries: &Entries<'_>,
         views: &[TruthView],
         reads: &[AccountRead],
-        room: usize,
+        rooms: Rooms,
         at: Pit4,
         gathered: &mut Gathered,
         report: &mut TickReport,
     ) -> Result<()> {
         let last = last_views(views);
         let now_ns = at.decision_at_ns();
-        let mut room = room;
+        let mut rooms = rooms;
         // Review C X2: a candidate whose entry was refused this session is not
         // entered again before the next one (STR-31 §4 "fires again next
-        // session"): its trigger goes back to WATCH unplanned, once.
-        let mut refused: BTreeSet<String> = BTreeSet::new();
+        // session"): in its gate state `RefusedToday`, the gate's latch (`t0`)
+        // releases its trigger unplanned, once, before any account plans.
+        let mut latched: Vec<(CandidateId, MarketId)> = Vec::new();
         for draft in entries.drafts {
             let candidate = &draft.candidate_id;
             if !self.refused_today(candidate, now_ns)
-                || !refused.insert(candidate.as_str().to_owned())
+                || latched.iter().any(|(held, _)| held == candidate)
             {
                 continue;
             }
-            if let Err(error) = self
-                .scan
-                .release_trigger(candidate, ENTRY_REFUSED_THIS_SESSION, at)
-            {
+            if let Some(&market) = self.markets.get(candidate.instrument_id()) {
+                latched.push((candidate.clone(), market));
+            }
+        }
+        let mut refused: BTreeSet<String> = BTreeSet::new();
+        for (candidate, decided) in refused_this_session(self.scan.judgment(), &latched, now_ns) {
+            refused.insert(candidate.as_str().to_owned());
+            // A defect of the latch is that candidate's alone (§7 F-7): said, and its
+            // trigger released under the defect — it is not planned this tick either way.
+            let marker = decided.unwrap_or_else(|defect| {
+                report.refuse(
+                    "plan.gate",
+                    PLAN_GATE_DEFECT,
+                    format!("{candidate}: {defect}"),
+                );
+                PLAN_GATE_DEFECT.to_owned()
+            });
+            if let Err(error) = self.scan.release_trigger(&candidate, &marker, at) {
                 report.refuse("scan.release_trigger", error.code(), &error);
             }
         }
@@ -9933,22 +10202,20 @@ impl Runner {
             }
             // Management's planned adds of this tick reserve before any
             // entry: durable admission deducts them first (`commit_tick`
-            // applies the exits' plans before the entries').
-            let mut view = spent(&read.view, &gathered.exits)?;
-            if mine.is_empty() {
-                self.plan_account_starters(
-                    read,
-                    &view,
-                    entries.triggered,
-                    &last,
-                    &mut room,
-                    at,
-                    gathered,
-                    report,
-                )?;
-                continue;
-            }
+            // applies the exits' plans before the entries'). The account's
+            // triggers and starters then share one snapshot (A7).
+            let view = spent(&read.view, &gathered.exits)?;
             let mut facts = PlanMarket::default();
+            // The gate table's inputs (`plan::GateInput::sources`): the account's, then
+            // each instrument's, read where its facts are.
+            let mut sources = Sources::default();
+            self.account_sources(
+                &mut sources,
+                market,
+                &view,
+                (read.policy.quote_max_age_ns, None),
+                now_ns,
+            );
             for draft in &mine {
                 let instrument = draft.candidate_id.instrument_id();
                 // A trigger held for its broker truth (`hold_for_truth`) on a tick
@@ -9970,9 +10237,40 @@ impl Runner {
                 let scale = draft.scenario.coordinates().entry().scale();
                 let instrument_facts =
                     self.instrument_facts(view, instrument, scale, family, now_ns)?;
+                let vi = (market == MarketId::Kr)
+                    .then(|| self.quotes.vi_source(market, instrument, now_ns));
+                let polled = self.polled_of(market, instrument, now_ns);
+                self.gate_sources(
+                    &mut sources,
+                    market,
+                    instrument,
+                    (instrument_facts.quote, vi, polled),
+                    now_ns,
+                );
+                // The score card's playbook (`after_breakout_now`, lead 6e F-8) reads the D1 lane.
+                sources.set_bars(
+                    market,
+                    instrument,
+                    Timeframe::D1,
+                    readable_bars(&self.bars, instrument, Timeframe::D1, scale, now_ns),
+                );
                 facts
                     .instruments
                     .insert(instrument.to_owned(), instrument_facts);
+            }
+            // The account's starters, drafted before its one arbitration (they take sequence
+            // values; lead 6e A7).
+            let (starters, started) = self.starter_drafts(
+                read,
+                entries.triggered,
+                &last,
+                at,
+                report,
+                &mut facts,
+                &mut sources,
+            )?;
+            if mine.is_empty() && starters.is_empty() {
+                continue;
             }
             let candidates = match entries.triggered {
                 Some(triggered) if !shadow => triggered,
@@ -9981,40 +10279,113 @@ impl Runner {
             // The setup pairs' open lots of this account — this tick's earlier
             // grants included (`open_entry` books them at once).
             let open = self.manage.open_lots_by_scope(&account);
+            // The triggers the Shadow account holds for their broker truth or
+            // quote (`hold_for_truth`); a paper account's batch holds none.
+            let holds: BTreeMap<String, HeldTrigger> = self
+                .truth_holds
+                .iter()
+                .map(|(candidate, hold)| {
+                    (
+                        candidate.clone(),
+                        HeldTrigger {
+                            since_ns: hold.since_ns,
+                            state: hold.state,
+                        },
+                    )
+                })
+                .collect();
+            let gates = GateInput {
+                judgment: self.scan.judgment(),
+                sources: &sources,
+                holds: shadow.then_some(&holds),
+            };
             let marks = self.marked_holdings(&view, now_ns);
+            // A live account's day of new risk as this tick's management adds left it: they
+            // take it first (`plan::LiveCaps::daily_left`).
+            let mut policy = read.policy.clone();
+            if let Some(caps) = policy.live_caps.as_mut() {
+                let scale = caps.daily_left.scale();
+                let adds: i128 = gathered
+                    .exits
+                    .iter()
+                    .filter_map(|plan| {
+                        let intent = plan.intents.first()?;
+                        (intent.account().account_id() == account
+                            && intent.side() == stock_position::Side::Buy)
+                            .then(|| {
+                                crate::execution::live_caps::notional(
+                                    intent.limit().unwrap_or(plan.reservation_price),
+                                    intent.qty(),
+                                    scale,
+                                )
+                                .unwrap_or(i128::MAX)
+                            })
+                    })
+                    .fold(0_i128, i128::saturating_add);
+                let left = i128::from(caps.daily_left.raw())
+                    .saturating_sub(adds)
+                    .max(0);
+                caps.daily_left = Money::new(i64::try_from(left).unwrap_or(i64::MAX), scale)
+                    .map_err(|_| {
+                        HostError::Contract("a live account's daily room is no money value")
+                    })?;
+            }
+            // The room the account's link has left (`Rooms`).
+            let room = *rooms.of(&account);
+            // One capital order and one arbitration over the account's triggers and starters
+            // (`plan::plan_together`, lead 6e A7).
             let planned =
                 PlanAccount::from_view_marked(&view, &facts, &marks, now_ns).and_then(|planned| {
                     let mut seq = self.seq;
-                    plan(
+                    let setup = SetupCapital {
+                        table: self.setup_priority.as_ref(),
+                        open: &open,
+                    };
+                    plan_together(
                         &PlanInput {
                             drafts: &mine,
                             candidates,
                             active: &self.active,
                             account: &planned,
                             market: &facts,
-                            policy: &read.policy,
+                            policy: &policy,
                             mode: read.mode,
                             at,
                             frame_budget: room,
-                            setup: SetupCapital {
-                                table: self.setup_priority.as_ref(),
-                                open: &open,
-                            },
+                            setup,
                         },
+                        &StarterInput {
+                            starters: &starters,
+                            candidates,
+                            active: &self.active,
+                            account: &planned,
+                            market: &facts,
+                            policy: &policy,
+                            mode: read.mode,
+                            at,
+                            frame_budget: room,
+                            started: &started,
+                            setup,
+                        },
+                        &gates,
                         &mut seq,
                     )
-                    .map(|batch| (batch, seq))
+                    .map(|batches| (batches, seq))
                 });
-            let batch = match planned {
-                Ok((batch, seq)) => {
+            let (batch, starts) = match planned {
+                Ok((batches, seq)) => {
                     self.seq = seq;
-                    batch
+                    batches
                 }
                 Err(error) if !shadow => {
-                    for draft in &mine {
+                    let candidates = mine
+                        .iter()
+                        .map(|draft| &draft.candidate_id)
+                        .chain(starters.iter().map(|starter| &starter.draft.candidate_id));
+                    for candidate in candidates {
                         report.paper_note(
                             &account,
-                            &draft.candidate_id,
+                            candidate,
                             "PLAN_REFUSED",
                             format!("{}: {error}", error.code()),
                         );
@@ -10034,42 +10405,28 @@ impl Runner {
                     continue;
                 }
             };
-            room = room.saturating_sub(batch.plans.len());
+            let left = rooms.of(&account);
+            *left = left.saturating_sub(batch.plans.len() + starts.grants.len());
+            // One arbitration, one commit (on the triggers' batch when a trigger requested).
             gathered.allocations.extend(batch.allocation.clone());
+            gathered.allocations.extend(starts.allocation.clone());
+            // A defect of the gate refused these drafts and starters alone (`plan::gate`,
+            // "Parity"): said loudly — each is its draft's row and release, its starter's skip,
+            // too.
+            for (candidate, code, condition) in batch.defects.iter().chain(&starts.defects) {
+                report.refuse(
+                    "plan.gate",
+                    code,
+                    format!("{account} {candidate}: {condition}"),
+                );
+            }
             if !shadow {
                 self.paper_entries(&account, market, &mine, batch, &last, at, gathered, report)?;
-                view = spent(&view, &gathered.entries)?;
-                self.plan_account_starters(
-                    read,
-                    &view,
-                    entries.triggered,
-                    &last,
-                    &mut room,
-                    at,
-                    gathered,
-                    report,
-                )?;
+                self.apply_starters(read, starts, &last, at, gathered, report)?;
                 continue;
             }
-            let mut batch = batch;
-            judged_holds.extend(self.hold_for_truth(&mut batch, &mine, &last, at, report));
+            judged_holds.extend(self.hold_for_truth(&batch, &mine, &last, at, report));
             report.skipped.extend(batch.skipped);
-            // 정민님 §19 ④ (2026-10-13): a card refused under the threshold, or with no
-            // score, stays on the watch list for its scenario's life — its trigger
-            // released under WATCH_BELOW_THRESHOLD (the why_not marker), rescored at every
-            // later trigger, promoted when it clears (the planner's
-            // `watch_promoted_on_rescore`), dropped with its scenario (`watch:DROPPED`).
-            let watching: BTreeSet<String> = batch
-                .no_trades
-                .iter()
-                .filter(|row| {
-                    row.missing_condition().is_some_and(|condition| {
-                        condition.starts_with("SCORE_BELOW_THRESHOLD")
-                            || condition.starts_with("SCORE_COVERAGE_LOW")
-                    })
-                })
-                .map(|row| row.candidate_id().as_str().to_owned())
-                .collect();
             gathered.no_trades.extend(batch.no_trades);
             let planned: BTreeSet<String> = batch
                 .plans
@@ -10088,12 +10445,18 @@ impl Runner {
                         }
                     }
                     CandidateDirective::MarkOrdered { .. } => {}
-                    CandidateDirective::ReleaseTrigger { candidate, reason } => {
-                        let code = if watching.contains(candidate.as_str()) {
-                            super::plan::WATCH_BELOW_THRESHOLD
-                        } else {
-                            reason.code()
-                        };
+                    // 정민님 §19 ④ (2026-10-13): a card refused under the threshold, or with
+                    // no score, stays on the watch list for its scenario's life — its row
+                    // releases it under WATCH_BELOW_THRESHOLD (the why_not marker, the gate
+                    // table's g19c*), rescored at every later trigger, promoted when it
+                    // clears (the planner's `watch_promoted_on_rescore`), dropped with its
+                    // scenario (`watch:DROPPED`).
+                    CandidateDirective::ReleaseTrigger {
+                        candidate,
+                        reason,
+                        marker,
+                    } => {
+                        let code = marker.as_deref().unwrap_or(reason.code());
                         if let Err(error) = self.scan.release_trigger(&candidate, code, at) {
                             report.refuse("scan.release_trigger", error.code(), &error);
                         }
@@ -10179,17 +10542,7 @@ impl Runner {
                     })
                     .map(|link| (account.clone(), link)),
             );
-            view = spent(&view, &gathered.entries)?;
-            self.plan_account_starters(
-                read,
-                &view,
-                entries.triggered,
-                &last,
-                &mut room,
-                at,
-                gathered,
-                report,
-            )?;
+            self.apply_starters(read, starts, &last, at, gathered, report)?;
         }
         self.end_unjudged_holds(&judged_holds, at, report);
         Ok(())
@@ -10463,6 +10816,32 @@ impl Runner {
         facts.broker_band = broker_band;
         facts.score_context.book = book;
         facts.score_inputs.extend(flow);
+        // The gate table's inputs of the instrument, read as its facts were.
+        let market = preview_account.market;
+        let mut sources = Sources::default();
+        self.account_sources(
+            &mut sources,
+            market,
+            view,
+            (preview_account.policy.quote_max_age_ns, None),
+            now_ns,
+        );
+        let vi_source =
+            (market == MarketId::Kr).then(|| run.quotes.vi_source(market, instrument, now_ns));
+        self.gate_sources(
+            &mut sources,
+            market,
+            instrument,
+            (quote, vi_source, self.polled_of(market, instrument, now_ns)),
+            now_ns,
+        );
+        // The score card's playbook (`after_breakout_now`, lead 6e F-8) reads the D1 lane.
+        sources.set_bars(
+            market,
+            instrument,
+            Timeframe::D1,
+            readable_bars(&self.bars, instrument, Timeframe::D1, scale, now_ns),
+        );
         let drafted = draft_for(
             record,
             scenario,
@@ -10520,7 +10899,12 @@ impl Runner {
                 open,
             },
         };
-        match judge_one(&draft, &input, &BTreeMap::new(), keyed_to) {
+        let gates = GateInput {
+            judgment: self.scan.judgment(),
+            sources: &sources,
+            holds: None,
+        };
+        match judge_one(&draft, &input, &gates, &BTreeMap::new(), keyed_to) {
             Ok(Ok(sized)) => PreviewOutcome::passes(&sized),
             Ok(Err(refusal)) => PreviewOutcome::refused(&refusal),
             Err(error) => not("PLAN_REFUSED", format!("{}: {error}", error.code())),
@@ -10543,7 +10927,14 @@ impl Runner {
         gathered: &mut Gathered,
         report: &mut TickReport,
     ) -> Result<()> {
-        let suffix = account_suffix(account, ExecutionMode::Paper);
+        // A paper account's `PAPER`, a live one's `LIMITED_LIVE`: the same `#<account_id>`.
+        let mode = self
+            .account(account)
+            .map(|held| held.mode)
+            .ok_or(HostError::Contract(
+                "a broker account's batch without its account",
+            ))?;
+        let suffix = account_suffix(account, mode);
         for skipped in batch.skipped {
             report.paper_note(
                 account,
@@ -10865,7 +11256,7 @@ impl Runner {
     /// The starters of one account (`plan::plan_starters`) over the candidates
     /// that wait for their trigger in a package that plans a starter, each on
     /// its instrument's last view of the tick; every granted starter opens its
-    /// lot with its plan.
+    /// lot with its plan (`Runner::starter_drafts`, `Runner::apply_starters`).
     ///
     /// Only a candidate inside its band becomes a draft
     /// ([`decide_starter_band`] at `plan::starter_band_bp`, pre-judged here so a
@@ -10884,20 +11275,22 @@ impl Runner {
     /// `SWING_QUALITY` matched. A granted starter's read set carries the
     /// daily bar the grade is as of (and the §3-2 grade when it is the
     /// source).
-    #[allow(clippy::too_many_arguments)]
-    fn plan_account_starters(
+    /// The tick's starters of `read`'s account (`StarterDraft`s, module doc above), drafted —
+    /// each takes sequence values — before the account's one arbitration
+    /// (`plan::plan_together`, A7): their facts and the gate table's inputs join the triggers'
+    /// (`facts`, `sources`); the candidates that have had their starter come back with them.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn starter_drafts(
         &mut self,
         read: &AccountRead,
-        view: &CapitalView,
         triggered: Option<&CandidateRegistry>,
         last: &BTreeMap<&str, &TruthView>,
-        room: &mut usize,
         at: Pit4,
-        gathered: &mut Gathered,
         report: &mut TickReport,
-    ) -> Result<()> {
+        facts: &mut PlanMarket,
+        sources: &mut Sources,
+    ) -> Result<(Vec<StarterDraft>, BTreeSet<String>)> {
         let key = &read.key;
-        let policy = &read.policy;
         let shadow = read.is_shadow();
         let account = key.account_id().to_owned();
         let market = key.market();
@@ -10906,7 +11299,6 @@ impl Runner {
         let started = self.manage.started_candidates_of(&account);
         let prints = CapabilityId(PRINTS.to_owned());
         let mut starters = Vec::new();
-        let mut facts = PlanMarket::default();
         // A paper account waits on the candidates as the scan left them, and
         // starts only what its tradable list holds.
         let registry = match triggered {
@@ -11069,12 +11461,31 @@ impl Runner {
             let scale = scenario.coordinates().entry().scale();
             let instrument_facts =
                 self.instrument_facts(view, instrument, scale, family, now_ns)?;
+            let vi =
+                (market == MarketId::Kr).then(|| self.quotes.vi_source(market, instrument, now_ns));
+            let polled = self.polled_of(market, instrument, now_ns);
+            self.gate_sources(
+                sources,
+                market,
+                instrument,
+                (instrument_facts.quote, vi, polled),
+                now_ns,
+            );
+            // The score card's playbook (`after_breakout_now`, lead 6e F-8) reads the D1 lane.
+            sources.set_bars(
+                market,
+                instrument,
+                Timeframe::D1,
+                readable_bars(&self.bars, instrument, Timeframe::D1, scale, now_ns),
+            );
             facts
                 .instruments
                 .insert(instrument.to_owned(), instrument_facts);
             starters.push(StarterDraft {
                 draft,
                 price,
+                price_quality: print.quality,
+                price_at_ns: print.occurred_at_ns,
                 supports_below: supports,
                 supports_absent,
                 atr: atr.map(|atr| i128::from(atr.raw())),
@@ -11082,61 +11493,24 @@ impl Runner {
                 source_eligible,
             });
         }
-        if starters.is_empty() {
-            return Ok(());
-        }
-        let candidates = match triggered {
-            Some(triggered) if !shadow => triggered,
-            _ => self.scan.candidates(),
-        };
-        let open = self.manage.open_lots_by_scope(&account);
-        let marks = self.marked_holdings(view, at.decision_at_ns());
-        let planned = PlanAccount::from_view_marked(view, &facts, &marks, at.decision_at_ns())
-            .and_then(|planned| {
-                let mut seq = self.seq;
-                plan_starters(
-                    &StarterInput {
-                        starters: &starters,
-                        candidates,
-                        active: &self.active,
-                        account: &planned,
-                        market: &facts,
-                        policy,
-                        mode: read.mode,
-                        at,
-                        frame_budget: *room,
-                        started: &started,
-                        setup: SetupCapital {
-                            table: self.setup_priority.as_ref(),
-                            open: &open,
-                        },
-                    },
-                    &mut seq,
-                )
-                .map(|batch| (batch, seq))
-            });
-        let batch = match planned {
-            Ok((batch, seq)) => {
-                self.seq = seq;
-                batch
-            }
-            Err(error) if !shadow => {
-                for starter in &starters {
-                    report.paper_note(
-                        &account,
-                        &starter.draft.candidate_id,
-                        "PLAN_REFUSED",
-                        format!("{}: {error}", error.code()),
-                    );
-                }
-                return Ok(());
-            }
-            Err(error) => {
-                report.refuse("plan.starters", error.code(), &error);
-                return Ok(());
-            }
-        };
-        *room = room.saturating_sub(batch.grants.len());
+        Ok((starters, started))
+    }
+
+    /// The account's starters as its one arbitration left them (`plan::plan_together`): the
+    /// skipped reported, each grant's lot opened with its plan, the granted ones' links on the
+    /// tape.
+    fn apply_starters(
+        &mut self,
+        read: &AccountRead,
+        batch: StarterBatch,
+        last: &BTreeMap<&str, &TruthView>,
+        at: Pit4,
+        gathered: &mut Gathered,
+        report: &mut TickReport,
+    ) -> Result<()> {
+        let shadow = read.is_shadow();
+        let account = read.key.account_id().to_owned();
+        let market = read.key.market();
         if shadow {
             report.skipped.extend(batch.skipped);
         } else {
@@ -11149,7 +11523,6 @@ impl Runner {
                 );
             }
         }
-        gathered.allocations.extend(batch.allocation);
         let mut dropped = BTreeSet::new();
         for grant in batch.grants {
             let Some(intent_id) = grant
@@ -11797,6 +12170,21 @@ impl Runner {
     }
 
     /// The gates of this tick, from its one read of every account.
+    /// The instruments `read`'s account holds: its lots here and the ones its books list.
+    fn held_instruments(&self, read: &AccountRead) -> BTreeSet<String> {
+        let account = read.key.account_id();
+        self.manage
+            .lots()
+            .filter(|lot| lot.account().account_id() == account)
+            .map(|lot| lot.state().instrument_id().as_str().to_owned())
+            .chain(
+                read.lots
+                    .iter()
+                    .map(|lot| lot.instrument_id.as_str().to_owned()),
+            )
+            .collect()
+    }
+
     fn gates(
         &mut self,
         host: &HostService,
@@ -11805,73 +12193,76 @@ impl Runner {
     ) -> Result<ManageGates> {
         let mut accounts = BTreeMap::new();
         let mut draining = false;
+        // §9-5: the live execd's outbox takes no frame now — a live account's frames are held
+        // (gate g4l) rather than one of them refusing the whole tick.
+        let live_full = host.live_link_enabled() && host.live_outbox_room()? == Some(0);
+        // The M1 receipt of every account's held instruments, by session (`rest_coverage.rs`):
+        // each market's date and its previous session. A bucket it could not read leaves its
+        // instruments' receipt to their bars and older statements — a quiet minute reads not
+        // received yet, never no trade.
+        let receipt_days: Vec<(MarketId, NaiveDate)> = [MarketId::Kr, MarketId::Us]
+            .into_iter()
+            .flat_map(|market| {
+                let today = local_datetime(now_ns, market_tz(market)).date_naive();
+                let previous =
+                    super::derive_acc::walk(self.composition.boot.calendar(market), today, false);
+                previous
+                    .into_iter()
+                    .chain([today])
+                    .map(move |day| (market, day))
+            })
+            .collect();
+        let receipt_held: BTreeSet<String> = reads
+            .iter()
+            .flat_map(|read| self.held_instruments(read))
+            .collect();
+        let _unread_left_to_bars = self.rest_coverage.refresh(&receipt_days, &receipt_held);
         for read in reads {
             draining |= read.view.draining;
             let market = read.key.market();
             let account = read.key.account_id();
             // The capital base's market values (lead 46 2026-10-13).
             let marked = self.marked_holdings(&read.view, now_ns);
-            let held: BTreeSet<String> = self
-                .manage
-                .lots()
-                .filter(|lot| lot.account().account_id() == account)
-                .map(|lot| lot.state().instrument_id().as_str().to_owned())
-                .chain(
-                    read.lots
-                        .iter()
-                        .map(|lot| lot.instrument_id.as_str().to_owned()),
-                )
-                .collect();
+            let held = self.held_instruments(read);
             let mut instruments = BTreeMap::new();
             let mut add_blocks = BTreeMap::new();
             let mut untradable = BTreeSet::new();
             let mut capital_actions = BTreeMap::new();
             let mut sources = Sources::default();
             let acc_inputs = self.derivation.as_ref().map(Derivation::acc_inputs);
-            let today = local_datetime(now_ns, market_tz(market)).date_naive();
             let mut oldest_minute: Option<i64> = None;
             for instrument in held {
                 let quote = self.quotes.quote(market, &instrument, now_ns)?;
                 let polled = self.polled_of(market, &instrument, now_ns);
                 // The feature layer's inputs of the instrument (`AccountGates::sources`).
-                if let Some(quote) = quote {
-                    sources.set_quote(
-                        market,
-                        &instrument,
-                        QuoteObservation {
-                            quality: quote.quality(),
-                            as_of_ns: quote.as_of_ns(),
-                        },
-                    );
-                }
-                if let Some(at_ns) = self.market_events.get(&instrument) {
-                    sources.set_market_event(market, &instrument, *at_ns);
-                }
-                if market == MarketId::Kr {
-                    sources.set_vi(
-                        market,
-                        &instrument,
-                        self.quotes.vi_source(market, &instrument, now_ns),
-                    );
-                    sources.set_designation(
-                        market,
-                        &instrument,
-                        self.lake_inputs
-                            .designation_source(&instrument, now_ns, today),
-                    );
-                }
-                sources.set_disclosures(
+                let vi = (market == MarketId::Kr)
+                    .then(|| self.quotes.vi_source(market, &instrument, now_ns));
+                self.gate_sources(
+                    &mut sources,
                     market,
                     &instrument,
-                    disclosure::disclosure_source(
-                        acc_inputs,
-                        polled.clone(),
-                        &self.receipts_of(market, &instrument, now_ns),
-                        market,
-                        &instrument,
-                        now_ns,
-                    ),
+                    (quote, vi, polled.clone()),
+                    now_ns,
                 );
+                for &(_, day) in receipt_days.iter().filter(|(of, _)| *of == market) {
+                    let newest_bar_end = self
+                        .bars
+                        .completed(&instrument, Timeframe::M1)
+                        .filter(|bar| {
+                            local_datetime(bar.bar.ts_ns(), market_tz(market)).date_naive() == day
+                        })
+                        .map(|bar| bar.provenance.occurred_at_ns)
+                        .max();
+                    if let Some(through) = self.rest_coverage.received_through(
+                        market,
+                        day,
+                        &instrument,
+                        newest_bar_end,
+                        now_ns,
+                    ) {
+                        sources.set_m1_received_through(market, &instrument, day, through);
+                    }
+                }
                 if let Some(first) = self.bars.completed(&instrument, Timeframe::M1).next() {
                     let start = first.bar.ts_ns();
                     oldest_minute = Some(oldest_minute.map_or(start, |held| held.min(start)));
@@ -12123,28 +12514,12 @@ impl Runner {
                     )
                 })
             };
-            sources.set_quote_max_age_ns(read.policy.quote_max_age_ns);
-            if let Some(truth) = &read.view.broker_truth {
-                sources.set_broker_truth(truth.iter().map(|(instrument, stamp)| {
-                    (
-                        market,
-                        instrument.clone(),
-                        TruthStamp {
-                            state: stamp.state.clone(),
-                            observed_ns: stamp.observed_at_ns,
-                            valid_until_ns: stamp.valid_until_ns,
-                        },
-                    )
-                }));
-            }
-            sources.set_sessions(
+            self.account_sources(
+                &mut sources,
                 market,
-                feature_sessions(
-                    self.composition.boot.calendar(market),
-                    market,
-                    now_ns,
-                    oldest_minute,
-                ),
+                &read.view,
+                (read.policy.quote_max_age_ns, oldest_minute),
+                now_ns,
             );
             let exposure = exposure_by_instrument(&read.view);
             let buy_commission = match &read.policy.fees {
@@ -12192,6 +12567,10 @@ impl Runner {
                     // ⑦: KIS 모의투자 takes no after-hours order (lead 6e
                     // 2026-10-14); the Shadow venue prices the extended tape.
                     extended_orders: read.is_shadow(),
+                    live_caps: read.policy.live_caps.clone(),
+                    frames_held: (live_full && read.mode.is_real_money()).then(|| {
+                        "LIVE_OUTBOX_FULL: the live execd's outbox takes no frame now".to_owned()
+                    }),
                 },
             );
         }

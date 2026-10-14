@@ -21,9 +21,10 @@ mod states;
 mod trend;
 mod volatility;
 pub mod volume;
+mod zone;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
@@ -71,13 +72,23 @@ pub(crate) struct Memo {
     score: RefCell<HashMap<usize, score::Carded>>,
     disclosure: RefCell<HashMap<usize, DisclosureExplanation>>,
     designation: RefCell<HashMap<usize, DesignationExplanation>>,
+    invalid: RefCell<HashMap<usize, BTreeMap<&'static str, String>>>,
 }
 
 impl Memo {
+    /// Notes the reading of the invalidation condition `column` that holds for subject `i`.
+    pub(crate) fn note_invalid(&self, i: usize, column: &'static str, detail: String) {
+        self.invalid
+            .borrow_mut()
+            .entry(i)
+            .or_default()
+            .insert(column, detail);
+    }
+
     /// What subject `i`'s supply computed beyond its cells: its entry verdict's records (PB-MOM's
     /// for a momentum anchor, else the setup kernel's), its score card, what its disclosure
-    /// verdicts fired on and what its designation verdict rests on; `None` when it computed none
-    /// of them.
+    /// verdicts fired on, what its designation verdict rests on and the readings of the
+    /// invalidation conditions that hold; `None` when it computed none of them.
     pub(crate) fn explanation(&self, i: usize, subject: &Subject) -> Option<SubjectExplanation> {
         let entry = if setup::is_momentum(subject) {
             &self.mom
@@ -94,15 +105,18 @@ impl Memo {
         };
         let disclosure = self.disclosure.borrow().get(&i).cloned();
         let designation = self.designation.borrow().get(&i).cloned();
+        let invalid = self.invalid.borrow().get(&i).cloned().unwrap_or_default();
         (entry_records.is_some()
             || score.is_some()
             || disclosure.is_some()
-            || designation.is_some())
+            || designation.is_some()
+            || !invalid.is_empty())
         .then_some(SubjectExplanation {
             entry_records,
             score,
             disclosure,
             designation,
+            invalid,
         })
     }
 }
@@ -181,7 +195,9 @@ pub(crate) fn make(name: &str, ctx: &Ctx<'_>, subjects: &[Subject]) -> Option<Ve
         "in_starter_band" => starter::in_starter_band,
         "setup_arm" => setup::setup_arm,
         "setup_fire" => setup::setup_fire,
+        "mom_arm" => setup::mom_arm,
         "mom_fire" => setup::mom_fire,
+        "mom_x_broken" => setup::mom_x_broken,
         "entry_chase_exceeded" => setup::entry_chase_exceeded,
         "setup_hold_pressure" => setup::setup_hold_pressure,
         "setup_x_broken" => setup::setup_x_broken,
@@ -198,16 +214,26 @@ pub(crate) fn make(name: &str, ctx: &Ctx<'_>, subjects: &[Subject]) -> Option<Ve
         "brk_pb_reclaim" => held::brk_pb_reclaim,
         "breakout_failed" => held::breakout_failed,
         "m15_close" => held::m15_close,
+        "session_structure_low_m3" => held::session_structure_low_m3,
         "fill_bar_low" => invalid::fill_bar_low,
         "gap_midpoint" => invalid::gap_midpoint,
         "invalid_brk_b2_condition" => invalid::brk_b2,
-        "invalid_brkpb_p2_condition" | "invalid_ret_p2_condition" => invalid::pullback_heavy,
+        "invalid_brkpb_p2_condition" => invalid::brkpb_p2,
+        "invalid_ret_p2_condition" => invalid::ret_p2,
         "invalid_ret_p3_condition" => invalid::ret_p3,
         "invalid_pull_l1_condition" => invalid::pull_l1,
         "invalid_pull_l2_condition" => invalid::pull_l2,
         "invalid_rev_r2_condition" => invalid::rev_r2,
         "invalid_mom_m2_condition" => invalid::mom_m2,
         "invalid_evt_e2_condition" => invalid::evt_e2,
+        "res1_ready" => zone::res1_ready,
+        "res1_occurred_ns" => zone::res1_occurred_ns,
+        "res1_lo" => zone::res1_lo,
+        "res1_hi" => zone::res1_hi,
+        "res1_strength" => zone::res1_strength,
+        "res1_id" => zone::res1_id,
+        "m15_high_since_judged" => zone::m15_high_since_judged,
+        "m5_reclaim_band" => zone::m5_reclaim_band,
         _ => return None,
     };
     Some(
@@ -361,7 +387,7 @@ mod tests {
             super::unreadable("bars_d1"),
             super::warmup("atr_14", 14, 15),
             super::undefined("market_event_age_ns", "event_after_as_of"),
-            super::not_built("res1_ready"),
+            super::not_built("a_column_before_its_kernel"),
         ];
         for quality in [
             Quality::Degraded,
@@ -381,6 +407,28 @@ mod tests {
             super::warmup("atr_14", 14, 15),
             "FEATURE_WARMUP{feature=atr_14,have=14,need=15}"
         );
+    }
+
+    /// Every catalogued column has its family: none answers `FEATURE_NOT_BUILT` (the supply's
+    /// answer for a column catalogued before its kernel).
+    #[test]
+    fn every_catalogued_column_is_built() {
+        let sources = crate::sources::Sources::default();
+        let made = std::collections::HashMap::new();
+        let memo = super::Memo::default();
+        let ctx = super::Ctx {
+            sources: &sources,
+            as_of: 1,
+            made: &made,
+            memo: &memo,
+        };
+        for spec in crate::catalogue::CATALOGUE {
+            assert!(
+                super::make(spec.name, &ctx, &[]).is_some(),
+                "{} has no family",
+                spec.name
+            );
+        }
     }
 }
 

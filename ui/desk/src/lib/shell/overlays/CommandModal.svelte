@@ -7,27 +7,17 @@
    * 허용 여부는 서버 값(`allowed`)만 본다 — 여기서 판정하지 않는다.
    */
   import { commandDesk } from '../../data/commands.svelte';
-  import {
-    fetchReceipt,
-    newCommandId,
-    postCommand,
-    scopeOf,
-    type CommandError,
-    type CommandKind,
-    type Receipt,
-    type ScopeKey,
-  } from '../../data/commands';
+  import { newCommandId, scopeOf, type CommandKind, type ScopeKey } from '../../data/commands';
   import { reasonText } from '../../blank';
   import { COMMAND_EFFECT, say } from '../../glossary';
   import CommandReceipt from '../CommandReceipt.svelte';
   import Modal from '../Modal.svelte';
+  import { CommandSend } from '../commandSend.svelte';
   import { overlays, type OverlayEntry } from '../overlay.svelte';
-  import type { ServerPhase } from '../slide';
   import SlideConfirm from '../SlideConfirm.svelte';
 
   let { entry, kind, scope }: { entry: OverlayEntry; kind: CommandKind; scope: ScopeKey } = $props();
 
-  const POLL_MS = 250;
   const SCOPE_WORD: Record<ScopeKey, string> = { KR: '국장', US: '미장', PLATFORM: '플랫폼(러너 스택 전체)' };
 
   const live = $derived(commandDesk.state.kind === 'ready' ? commandDesk.state.env.data : null);
@@ -45,16 +35,8 @@
 
   let step = $state<1 | 2>(1);
   let reason = $state('');
-  let server = $state<ServerPhase | null>(null);
-  let receipt = $state.raw<Receipt | null>(null);
-  let refused = $state.raw<CommandError | null>(null);
-  let fired = $state(false);
-  /** 보냈는지·결과가 무엇인지 모르는 동안(202 뒤 조회 실패, 응답 전 연결 끊김) — 명령 id 로 영수증을 다시 묻는다. */
-  let unknown = $state<null | 'checking' | 'unavailable' | 'absent'>(null);
-  let lastError = $state.raw<CommandError | null>(null);
-  let polling: ReturnType<typeof setTimeout> | null = null;
-  const CONFIRM_TRIES = 10;
-  const CONFIRM_MS = 1000;
+  /** 보낸 뒤의 상태(서버 영수증 · 보내기 전 거절 · 결과 미확정) — 주문 창 · 실거래 켜기 패널과 같은 것. */
+  const send = new CommandSend(commandId);
 
   const token = $derived(live?.csrf_token ?? null);
   // 보호 명령은 revision 이 바뀌어도(또는 모르더라도) 원장이 통과시키고 차이를 기록한다 — revision 을 모르면 0 을 싣고 그렇게 적는다.
@@ -75,79 +57,17 @@
   const reasonOk = $derived(reason.trim().length > 0 && reason.trim().length <= reasonMax);
 
   $effect(() => commandDesk.demand(`p11-${entry.id}`));
-  $effect(() => () => {
-    if (polling) clearTimeout(polling);
-  });
+  $effect(() => () => send.dispose());
 
-  function follow(next: Receipt): void {
-    unknown = null;
-    receipt = next;
-    server = next.phase;
-    commandDesk.record(next);
-    if (next.settled) {
-      void commandDesk.refresh();
-      return;
-    }
-    polling = setTimeout(async () => {
-      const got = await fetchReceipt(next.command_id);
-      if (got.ok) follow(got.value.data);
-      else {
-        // 영수증을 못 받았다고 명령이 없던 일이 되지 않는다 — 결과를 모름으로 두고 id 로 다시 묻는다.
-        lastError = got.error;
-        confirm(0);
-      }
-    }, POLL_MS);
-  }
-
-  /**
-   * 결과를 모를 때 명령 id 로 영수증을 다시 묻는다. 404 = 서버에 이 id 의 사유·원장 기록이 모두 없음 — 그래도 "보내지 않음"이라
-   * 하지 않는다(표면 재기동 뒤일 수 있다). 끝내 못 받으면 "확인 불가"로 멈춘다 — 보냈다고도 안 보냈다고도 말하지 않는다.
-   */
-  function confirm(attempt: number): void {
-    unknown = 'checking';
-    polling = setTimeout(
-      async () => {
-        const got = await fetchReceipt(commandId);
-        if (got.ok) return follow(got.value.data);
-        lastError = got.error;
-        if (got.error.status === 404) {
-          unknown = 'absent';
-          server = 'UNKNOWN';
-          return;
-        }
-        if (attempt + 1 >= CONFIRM_TRIES) unknown = 'unavailable';
-        else confirm(attempt + 1);
-      },
-      attempt === 0 ? 0 : CONFIRM_MS,
-    );
-  }
-
-  /**
-   * POST 가 서버의 JSON 오류 코드로 거절됐는가(= 보내기 전에 거절 — 원장 행 없음). 연결 끊김·시간 초과·응답 형식 불일치·
-   * 코드 없는 5xx·작업 실패(COMMAND_TASK_FAILED)는 서버가 받았는지 모르므로 거절로 보지 않는다.
-   */
-  function refusedBeforeSending(error: CommandError): boolean {
-    return error.status >= 400 && /^[A-Z][A-Z_]+$/.test(error.code) && error.code !== 'COMMAND_TASK_FAILED';
-  }
-
-  async function fire(): Promise<void> {
-    if (fired || !token || !opened.target || sendRevision === null) return;
-    fired = true;
-    const got = await postCommand(token, {
+  function fire(): void {
+    if (send.fired || !token || !opened.target || sendRevision === null) return;
+    void send.send(token, {
       command_id: commandId,
       kind,
       target: opened.target,
       expected_revision: sendRevision,
       reason: reason.trim(),
     });
-    if (got.ok) follow(got.value.data);
-    else if (refusedBeforeSending(got.error)) {
-      refused = got.error;
-      server = 'FAILED';
-    } else {
-      lastError = got.error;
-      confirm(0);
-    }
   }
 </script>
 
@@ -183,19 +103,19 @@
       {#if liveRow?.risk_class === 'RISK_INCREASING'}<p class="warn">위험을 늘리는 수동 해제 — 1단의 revision({opened.revision ?? '—'})이 지금과 같아야 보낸다(바뀌면 서버·원장이 거부) · 최신 상태 확인 · revision · 이 확인 · 승인 · OS 인증 사용자 다섯 증거가 원장에 남는다</p>{/if}
       <p class="dim">사유 — {reason.trim()}</p>
     </section>
-    <SlideConfirm label={say('humanCommand', kind)} enabled={allowed || fired} {server} onfire={() => void fire()} />
-    {#if !fired && why}<p class="why">{why}</p>{/if}
-    {#if refused}
-      <p class="why">보내지 않음(서버가 보내기 전에 거절) — <span class="mono">{refused.code}</span> {refused.message} (HTTP {refused.status})</p>
+    <SlideConfirm label={say('humanCommand', kind)} enabled={allowed || send.fired} server={send.server} onfire={fire} />
+    {#if !send.fired && why}<p class="why">{why}</p>{/if}
+    {#if send.refused}
+      <p class="why">보내지 않음(서버가 보내기 전에 거절) — <span class="mono">{send.refused.code}</span> {send.refused.message} (HTTP {send.refused.status})</p>
     {/if}
-    {#if unknown === 'checking'}
-      <p class="why">결과 미확정 — 영수증 확인 중(명령 id <span class="mono">{commandId}</span>){#if lastError} · 마지막 오류 <span class="mono">{lastError.code}</span> {lastError.message}{/if}</p>
-    {:else if unknown === 'unavailable'}
-      <p class="why">결과 미확정 — 영수증 확인 불가. 명령이 원장에 들어갔을 수 있다 · P-10 명령 기록에서 id <span class="mono">{commandId}</span> 로 확인{#if lastError} · 마지막 오류 <span class="mono">{lastError.code}</span> {lastError.message}{/if}</p>
-    {:else if unknown === 'absent'}
+    {#if send.unknown === 'checking'}
+      <p class="why">결과 미확정 — 영수증 확인 중(명령 id <span class="mono">{commandId}</span>){#if send.lastError} · 마지막 오류 <span class="mono">{send.lastError.code}</span> {send.lastError.message}{/if}</p>
+    {:else if send.unknown === 'unavailable'}
+      <p class="why">결과 미확정 — 영수증 확인 불가. 명령이 원장에 들어갔을 수 있다 · P-10 명령 기록에서 id <span class="mono">{commandId}</span> 로 확인{#if send.lastError} · 마지막 오류 <span class="mono">{send.lastError.code}</span> {send.lastError.message}{/if}</p>
+    {:else if send.unknown === 'absent'}
       <p class="why">결과 미확정 — 기록 없음(표면 재기동 뒤일 수 있음): 서버의 사유 기록·원장 어디에도 id <span class="mono">{commandId}</span> 가 없다 · P-10 명령 기록에서 다시 확인</p>
     {/if}
-    {#if receipt}<CommandReceipt {receipt} />{/if}
+    {#if send.receipt}<CommandReceipt receipt={send.receipt} />{/if}
   {/if}
 
   {#snippet footer()}
@@ -204,8 +124,8 @@
         <button type="button" class="btn" onclick={() => overlays.close(entry.id)}>취소</button>
         <button type="button" class="btn primary" aria-disabled={!reasonOk || !allowed} onclick={() => { if (reasonOk && allowed) step = 2; }}>다음 — 영향 확인</button>
       {:else}
-        <button type="button" class="btn" aria-disabled={fired} onclick={() => { if (!fired) step = 1; }}>뒤로</button>
-        <button type="button" class="btn" onclick={() => overlays.close(entry.id)}>{fired ? '닫기' : '취소'}</button>
+        <button type="button" class="btn" aria-disabled={send.fired} onclick={() => { if (!send.fired) step = 1; }}>뒤로</button>
+        <button type="button" class="btn" onclick={() => overlays.close(entry.id)}>{send.fired ? '닫기' : '취소'}</button>
       {/if}
     </div>
   {/snippet}

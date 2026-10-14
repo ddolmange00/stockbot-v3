@@ -22,7 +22,7 @@ import type {
 import type { DictionaryEntry, HealthEnvelope, IndexStripEnvelope, SafetyEnvelope } from './contracts';
 import type { RuntimeAccountEnvelope, RuntimeAutoEnvelope, RuntimeHealthEnvelope, RuntimeRequest } from './runtime';
 import type { InstrumentRequest } from './instrument';
-import type { DetailRequest } from './candidateDetail';
+import type { DetailRequest } from './scenarioRequest';
 import type { AccountEnvelope, DataHealthEnvelope, LogTailEnvelope } from './stage6';
 import { mergeLiveBars, type LiveBar, type LiveError, type LiveMessage } from './live';
 import {
@@ -544,7 +544,7 @@ export function requestInstrument(req: InstrumentRequest): Promise<InstrumentOut
   });
 }
 
-/** §17.1 시장 후보 정보 카드 — 후보 근거(`ui.candidate_detail.v1`) · 요청형 시나리오(`ui.scenario_request.v1`) 한 번. */
+/** 요청형 조회 한 번 — 시나리오(`ui.scenario_request.v1`, 종목분석) · 셋업 검색(`ui.setup_screen.v1`, 시장 후보). */
 export function requestDetail(req: DetailRequest): Promise<DetailOutcome> {
   if (!worker) return Promise.resolve({ kind: 'error', error: workerMissing() });
   const id = nextId++;

@@ -48,7 +48,7 @@ import runtimeHoldingEventsUs from '../../../../../rust/stock-host/tests/fixture
 import { RUNTIME_OBSERVATIONS } from './runtimeObservations';
 import { RUNTIME_GATES } from './runtimeGates';
 import { SETUP_SCREEN } from './setups';
-import type { DetailRequest } from '../data/candidateDetail';
+import type { DetailRequest } from '../data/scenarioRequest';
 import safetyRunnerRust from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/safety_runner_rust.json';
 import discoverKr from '../../../../../rust/stock-host/tests/fixtures/discover/golden/discover_kr.json';
 import discoverUs from '../../../../../rust/stock-host/tests/fixtures/discover/golden/discover_us.json';

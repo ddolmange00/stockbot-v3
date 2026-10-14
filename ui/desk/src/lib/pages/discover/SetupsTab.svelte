@@ -7,7 +7,7 @@
    * - 행 → 종목분석 차트(셋업 겹침 켬, 그 셋업 강조 — `setupFocus`), 러너 후보 → 그 후보 서랍(P-02, 후보 탭 러너 발굴과 같은 카드).
    *   박스 없는 무채색 표, 코드는 용어집 문장(말줄임 없음).
    */
-  import type { DetailRequest } from '../../data/candidateDetail';
+  import type { DetailRequest } from '../../data/scenarioRequest';
   import type { DiscoverMarket } from '../../data/discover';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';

@@ -308,7 +308,19 @@ impl<'a> Doc<'a> {
             .and_then(|s| s.get("blank_reason"))
             .and_then(Value::as_str)
             .filter(|r| !r.is_empty());
-        let empty_why = empty.then(|| self.empty_reason(evidence, producer_reason));
+        // The valuation is stage 1's alone (8f, `read::deep_alone`): a deep analysis served
+        // without stage 1 has none, whatever its own fundamentals section says.
+        let stage1_missing = key == "valuation"
+            && self
+                .missing
+                .contains(&stock_analysis::read::VALUATION_STAGE1_MISSING);
+        let empty_why = empty.then(|| {
+            if stage1_missing {
+                VALUATION_STAGE1_MISSING_WHY.to_string()
+            } else {
+                self.empty_reason(evidence, producer_reason)
+            }
+        });
         let mut value = value.map(carried);
         if let Some(value) = value.as_mut() {
             self.reason_value(key, value);
@@ -381,7 +393,7 @@ impl<'a> Doc<'a> {
     }
 
     /// The analysis' latest annual financial period: the valuation basis' EPS year and the
-    /// leverage's (`valuation::basis`, `compute_valuation`).
+    /// leverage's (stage 1's valuation inputs, `stock_analysis::valuation::basis`).
     fn latest_annual(&self) -> Option<&'a Map<String, Value>> {
         self.get("financial_periods")
             .and_then(Value::as_array)
@@ -441,13 +453,14 @@ impl<'a> Doc<'a> {
     }
 
     /// Why a `valuation` cell is blank. One basis since G4 (2026-10-14, Rust
-    /// `stock_analysis::valuation::basis`, called by stage 1 and by the deep analysis through
-    /// `stockcore.valuation_basis`): PER = the last completed D1 close over the latest fiscal
-    /// year's EPS, PBR = that close over the latest balance sheet's equity per listed share. Each
-    /// blank figure carries the basis' own cause ([`basis_cause`]), moved as written — the desk
-    /// derives none; a row stored before the causes says so. The KIS PBR is a reference row (KR,
-    /// the deep analysis' KIS quote), its deviation only beside a PBR. Leverage is the deep
-    /// analysis' (latest annual period).
+    /// `stock_analysis::valuation::basis`) and one producer, stage 1 (8f: the deep analysis
+    /// states no valuation; [`layered`]): PER = the last completed D1 close over the parent's TTM
+    /// EPS (else the latest fiscal year's), PBR = that close over the controlling equity (else the
+    /// latest balance sheet's) per share. Each blank figure carries the basis' own cause
+    /// ([`basis_cause`]), moved as written — the desk derives none; a row stored before the causes
+    /// says so. The KIS PBR is a reference row (KR, the deep analysis' KIS quote), its deviation
+    /// only beside a PBR. Leverage is stage 1's too (the latest annual period's net debt and
+    /// interest coverage); older rows stored before it say so.
     fn valuation_reason(&self, row: &Map<String, Value>, key: &str) -> Value {
         let market = self.market();
         let annual = self.latest_annual();
@@ -487,6 +500,7 @@ impl<'a> Doc<'a> {
             }
             // The pin path calls no KIS quote, so no KIS reference.
             _ if market != "US" && self.pinned() && reference.contains(&key) => pin_reason(),
+            // Rows stored before the Finnhub fallback was withdrawn (8f ③) only.
             "bps" if row.get("pbr_source").and_then(Value::as_str) == Some("finnhub") => {
                 blank::not_applicable("PBR 이 Finnhub 연간 비율 스탬프 — BPS 는 함께 오지 않음")
             }
@@ -563,12 +577,13 @@ impl<'a> Doc<'a> {
                 "KIS 현재가 inquire-price pbr",
                 "값 없음",
             ),
+            // Stage 1 states leverage since 8f's ② (the latest annual period's): a stage-1 row
+            // without it while that period has the figure was stored before.
             "net_debt" | "interest_coverage" if stage1 && of_annual(key).is_some() => {
-                blank::not_ready(
-                    "레버리지(순차입금·이자보상배율)는 심층 분석(요청 시)에서 채움 — 1단 분석은 계산하지 않음",
-                    None,
-                    None,
-                    "",
+                blank::unjudgeable(
+                    "1단 분석 구 저장본 — 레버리지(순차입금·이자보상배율)를 싣기 전에 저장됨",
+                    "1단 분석 밸류에이션",
+                    "값 없음",
                 )
             }
             "net_debt" | "interest_coverage" if annual.is_none() => blank::unjudgeable(
@@ -819,6 +834,46 @@ pub fn disclosure_items_assessed(
     items
 }
 
+/// The runner's disclosure kernel on a filing's title (G12): `stock_strategy::disclosure`'s
+/// classification — the one title table the runner gates new risk, exits and freezes on (8-K item
+/// lists first, as the report's risk section reads them) — and the rule effects it carries:
+/// `BLOCKS_ENTRY` · `EXITS` · `FREEZES`, else `CATALYST` (a positive primary, recorded) · `WARNS`
+/// (recorded) · `NONE`; a reversal term = `EXCLUDED`. What the title *is*, not what the runner did
+/// with a lot: that is the runner's state.
+fn kernel_reading(title: &str) -> Value {
+    let reading = stock_strategy::disclosure::classify_8k(title)
+        .unwrap_or_else(|| stock_strategy::disclosure::classify(title));
+    let mut effects: Vec<&str> = Vec::new();
+    if reading.reversed {
+        effects.push("EXCLUDED");
+    } else {
+        if reading.blocks_entry() {
+            effects.push("BLOCKS_ENTRY");
+        }
+        if reading.exits() {
+            effects.push("EXITS");
+        }
+        if reading.freezes() {
+            effects.push("FREEZES");
+        }
+        if effects.is_empty() {
+            effects.push(if reading.severity > 0 {
+                "CATALYST"
+            } else if reading.warns() {
+                "WARNS"
+            } else {
+                "NONE"
+            });
+        }
+    }
+    json!({
+        "category": reading.category,
+        "severity": reading.severity,
+        "reversed": reading.reversed,
+        "effects": effects,
+    })
+}
+
 fn disclosure_item(
     row: &Map<String, Value>,
     inst: &Instrument,
@@ -899,6 +954,7 @@ fn disclosure_item(
     };
     interpretation_reasons.push("방향·리스크 판단 없음 — 생산자 미제공");
     let title = row.get("title").cloned().unwrap_or(Value::Null);
+    let kernel = title.as_str().map_or(Value::Null, kernel_reading);
     let key = micros.unwrap_or_else(|| date_key(date.as_deref()));
     let mut item = json!({
         "id": id,
@@ -916,6 +972,7 @@ fn disclosure_item(
             "form_label": row.get("form_type"),
             "risk_level": row.get("risk_level"),
         },
+        "kernel": kernel,
         "symbols": [{"code": inst.symbol, "name": name, "market": inst.market}],
         "interpretation": {
             "what": title,
@@ -970,6 +1027,10 @@ fn disclosure_item(
             ("filed_date", day_why),
             ("seen_at", no_column.clone()),
             ("title", unexplained("분석 정본 disclosures", "title")),
+            (
+                "kernel",
+                blank::not_applicable("제목 없는 공시 행 — 러너 공시 규칙이 읽을 제목이 없음"),
+            ),
             ("ai_note", no_column.clone()),
             ("provider_text", no_column.clone()),
             ("reaction", no_column),
@@ -1666,6 +1727,8 @@ fn overview_body(
                 "date": item["date"],
                 "title": item["title"],
                 "risk_level": item["classification"]["risk_level"],
+                // The runner's disclosure kernel on the title (G12) — the chart pin's tone.
+                "kernel": item["kernel"],
             });
             // A mark is its item's cells: the item's own reasons.
             reason_row(&mut mark, |_, key| {
@@ -2293,6 +2356,89 @@ fn stage1_layer(root: &Path, inst: &Instrument) -> (Option<Stage1>, Option<Sourc
     }
 }
 
+/// The analysis the page serves ([`layered`]).
+pub struct Layered {
+    /// The deep analysis over stage 1, stage 1 alone, or the deep analysis alone.
+    pub stored: Stored,
+    /// The stage-1 layer, when the market has one holding the instrument.
+    pub stage1: Option<Stage1>,
+    /// Why `analysis.stage1` is blank ([`stage1_reason`]).
+    pub stage1_why: Value,
+    /// The stage-1 partition read (`None` when the market has no stage-1 snapshot yet).
+    pub file: Option<SourceFile>,
+}
+
+/// Lays the stored deep analysis ([`load`]) over the stage-1 layer — price/financial groups from
+/// the newer layer, the valuation always stage 1's (`read::merge_deep`), deep sections from the
+/// deep document — or serves stage 1 alone, or the deep document alone without a valuation
+/// (`read::deep_alone`: stage 1 is the valuation's only producer, 8f; the empty block says so,
+/// [`Doc::block`]). A stage-1 lake that cannot be read now turns a missing deep analysis into an
+/// unreadable one.
+/// Every reader of the stored analysis goes through here, so the page and the P-01 drawer
+/// ([`super::quick`]) show the same document (lead 6e 2026-10-14).
+pub fn layered(root: &Path, inst: &Instrument, stored: Stored) -> Layered {
+    let (stage1, file) = stage1_layer(root, inst);
+    let stage1_error = file
+        .as_ref()
+        .filter(|f| matches!(f.status, SourceStatus::Unreadable))
+        .and_then(|f| f.blank_reason.clone());
+    let stage1_why = stage1_reason(stage1.is_some(), file.as_ref());
+    let stored = match (stored, stage1_error) {
+        (Stored::Missing, Some(error)) => Stored::Unreadable(error),
+        (stored, _) => stored,
+    };
+    let stored = match (stored, &stage1) {
+        (Stored::Loaded(map), Some(layer)) => {
+            Stored::Loaded(stock_analysis::read::merge_deep(&map, &layer.doc).0)
+        }
+        (Stored::Missing | Stored::Unreadable(_), Some(layer)) => Stored::Loaded(layer.doc.clone()),
+        (Stored::Loaded(map), None) => Stored::Loaded(stock_analysis::read::deep_alone(&map)),
+        (stored, None) => stored,
+    };
+    Layered {
+        stored,
+        stage1,
+        stage1_why,
+        file,
+    }
+}
+
+/// The side files with the scores ([`refdata::instrument_extras`]) on the served document's
+/// analysis. The stage-1 layer renames the analysis `<deep>+universe:…`; the scores producer
+/// computes from the deep analysis alone and never writes that id, so the analysis gate hides
+/// the scores of nearly every layered instrument. The scores are the deep analysis' own: read
+/// them on its id and say so (`analysis_basis`), with their own as-of (`pit_cutoff`).
+pub fn extras_with_scores(
+    root: &Path,
+    inst: &Instrument,
+    map: &Map<String, Value>,
+) -> InstrumentExtras {
+    // `revision` names the producer version; the analysis itself is `analysis_id`.
+    let analysis_id = map.get("analysis_id").and_then(Value::as_str);
+    let mut extras = refdata::instrument_extras(root, inst, analysis_id, true);
+    if extras.horizon.is_null()
+        && let Some(deep) = map
+            .get("stage1")
+            .and_then(|s| s.get("deep_analysis_id"))
+            .and_then(Value::as_str)
+        && Some(deep) != analysis_id
+    {
+        let own = refdata::instrument_extras(root, inst, Some(deep), true);
+        if let Value::Object(mut horizon) = own.horizon {
+            horizon.insert("analysis_basis".into(), json!("DEEP_ANALYSIS"));
+            horizon.insert("analysis_id".into(), json!(deep));
+            extras.horizon = Value::Object(horizon);
+            extras.sleeves = own.sleeves;
+            extras.scores_reason = None;
+            if extras.metric_evaluations.is_null() {
+                extras.metric_evaluations = own.metric_evaluations;
+                extras.metric_reason = own.metric_reason;
+            }
+        }
+    }
+    extras
+}
+
 fn read_with(
     root: &Path,
     names: &NameIndex,
@@ -2311,72 +2457,29 @@ fn read_with(
     } else {
         None
     };
-    let (stage1, stage1_file) = stage1_layer(root, inst);
-    let stage1_error = stage1_file
-        .as_ref()
-        .filter(|f| matches!(f.status, SourceStatus::Unreadable))
-        .and_then(|f| f.blank_reason.clone());
-    let stage1_why = stage1_reason(stage1.is_some(), stage1_file.as_ref());
+    let Layered {
+        stored,
+        stage1,
+        stage1_why,
+        file: stage1_file,
+    } = layered(root, inst, stored);
     files.extend(stage1_file);
-    let stored = match (stored, stage1_error) {
-        (Stored::Missing, Some(error)) => Stored::Unreadable(error),
-        (stored, _) => stored,
-    };
-    // The deep analysis over stage 1 (price/financial groups from the newer layer, deep sections
-    // from the deep document), stage 1 alone, or the deep document alone.
-    let layered: Option<Map<String, Value>> = match (&stored, &stage1) {
-        (Stored::Loaded(map), Some(layer)) => {
-            Some(stock_analysis::read::merge_deep(map, &layer.doc).0)
-        }
-        (Stored::Missing | Stored::Unreadable(_), Some(layer)) => Some(layer.doc.clone()),
-        _ => None,
-    };
-    let stored = match layered {
-        Some(doc) => Stored::Loaded(doc),
-        None => stored,
-    };
     let (analysis, mut identity, mut body_value, missing_why) = match &stored {
         Stored::Loaded(map) => {
             let doc = Doc::new(map);
             let extras = match section {
                 Section::Overview | Section::News | Section::Flow | Section::Financials => {
-                    // `revision` names the producer version; the analysis itself is `analysis_id`.
-                    let analysis_id = map.get("analysis_id").and_then(Value::as_str);
-                    let mut extras = refdata::instrument_extras(
-                        root,
-                        inst,
-                        analysis_id,
-                        matches!(
-                            section,
-                            Section::Overview | Section::News | Section::Financials
-                        ),
-                    );
-                    // The stage-1 layer renames the analysis `<deep>+universe:…`; the scores
-                    // producer computes from the deep analysis alone and never writes that id,
-                    // so the gate above hides the scores of nearly every layered instrument.
-                    // The scores are the deep analysis' own: read them on its id and say so
-                    // (`analysis_basis`), with their own as-of (`pit_cutoff`).
-                    if matches!(section, Section::Overview | Section::News)
-                        && extras.horizon.is_null()
-                        && let Some(deep) = map
-                            .get("stage1")
-                            .and_then(|s| s.get("deep_analysis_id"))
-                            .and_then(Value::as_str)
-                        && Some(deep) != analysis_id
-                    {
-                        let own = refdata::instrument_extras(root, inst, Some(deep), true);
-                        if let Value::Object(mut horizon) = own.horizon {
-                            horizon.insert("analysis_basis".into(), json!("DEEP_ANALYSIS"));
-                            horizon.insert("analysis_id".into(), json!(deep));
-                            extras.horizon = Value::Object(horizon);
-                            extras.sleeves = own.sleeves;
-                            extras.scores_reason = None;
-                            if extras.metric_evaluations.is_null() {
-                                extras.metric_evaluations = own.metric_evaluations;
-                                extras.metric_reason = own.metric_reason;
-                            }
-                        }
-                    }
+                    let mut extras = if matches!(section, Section::Overview | Section::News) {
+                        extras_with_scores(root, inst, map)
+                    } else {
+                        // The analysis is `analysis_id` (`revision` names the producer version).
+                        refdata::instrument_extras(
+                            root,
+                            inst,
+                            map.get("analysis_id").and_then(Value::as_str),
+                            section == Section::Financials,
+                        )
+                    };
                     // Stage 1 judges every instrument against its whole market's sector: its
                     // verdicts replace the stored per-analysis ones (a deep analysis' scores
                     // compared it with the few hundred other deep analyses only).
@@ -3331,6 +3434,9 @@ pub(crate) fn identity_reason(raw: Option<&Map<String, Value>>, market: &str, ke
         _ => unexplained("분석 정본 identity", key),
     }
 }
+
+/// The empty valuation of a deep analysis served without stage 1 ([`layered`], [`Doc::block`]).
+const VALUATION_STAGE1_MISSING_WHY: &str = "1단 전 종목 분석에 이 종목이 없어 밸류에이션 수치 없음 — 밸류에이션은 1단만 내고 심층 문서의 값은 쓰지 않음(1단이 없는 까닭은 analysis.stage1)";
 
 /// Why `analysis.stage1` is blank ([`stage1_layer`]): the market has no stage-1 snapshot yet,
 /// the snapshot does not hold the instrument, or its lake cannot be read now.

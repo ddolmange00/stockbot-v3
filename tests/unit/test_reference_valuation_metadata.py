@@ -122,6 +122,5 @@ def test_positive_native_valuation_with_reported_basis_preserves_original_receip
         assert value.to_dict()["input_receipt"] == document["valuation"]["input_receipt"]
         assert value.shares_basis in {"SEC_DILUTED_WAVG", "SEC_COMMON_OUTSTANDING"}
         assert value.bps == 40 and value.pbr == 2.5
-        for name, other in (("shares_outstanding", 999), ("shares_basis", "COMMON_LISTED")):
-            with pytest.raises(CompanyAnalysisContractError, match="used shares differ"):
-                ValuationSnapshot.from_dict({**document["valuation"], name: other})
+        # The BPS denominator against its receipt is Rust's one check (read::document ->
+        # valuation_inputs::bps_denominator; pipeline.rs substituted valuation_bps_shares refuses).

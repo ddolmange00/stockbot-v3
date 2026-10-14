@@ -167,7 +167,7 @@
 | 봇 상태·파이프라인·대기·보유·미진입 사유 | 자동매매 · 국장/미장 | 상단 바 모드 배지 · 오늘 보드 G(보유 종목 · 평가 손익만 — 2026-09-27) |
 | 가상 장부 NAV·배분·성과 | 자동매매 · 포트폴리오 | 시장 탭 Z2 판독줄 |
 | 검증 지표(태그 lift·등급 적중·LLM 비교군·EOD/주간) | 자동매매 · 복기·검증 | 시장 탭 Z8(한 줄) |
-| 스캔 후보·깔때기 | 시장 후보 · 후보 | 오늘 보드 H(상위 5) |
+| 러너 후보(열린 후보 · 역 건수) | 시장 후보 · 후보 | 오늘 보드 H(앞 5) |
 | 관심종목·관심 뉴스 | 시장 후보 · 관심종목 | 없음 |
 | 종목 차트·시나리오 A/B/C·재무·컨센서스 | 종목분석 | 퀵 드로어(미니 차트·시나리오 한 줄) |
 | 실계좌 보유·현금·체결 | 계좌 | 종목분석 종합 A5(보유 시 한 줄) |
@@ -282,7 +282,7 @@
 | 시장 지도(장중) | 2026-10-12 정민님 — '섹터 강도'(국장 = 퇴역 생산자 STR-25 의 동결 RS)를 대신한다. 섹터 행(등락 높은 순 — 순서만, 값은 서버) = 이름 · 0 기준 양방향 막대 · 등락 % · 장중 꼬리(국장). 섹터를 누르면 그 섹터의 분야 행(등락 · 상승/하락 수)과 분야마다 오른·내린 종목(누르면 P-01). 국장 분야 = KIS 업종지수, 국장 섹터 = 분야의 시총 가중, 미장 섹터 = SPDR 섹터 ETF, 미장 분야 = 스윕 표본(시총 상위 N)의 시총 가중 — 미장은 '시총 상위 N 기준' 문장을 늘 보인다(정민님 ②). 분류표가 검토 전이면 '분류표 검토 전' 표지, 속도 거절(EGW00201)이 있었으면 그 수. 정규장 밖 = 마지막 정규장 값 + '마지막 정규장', 스윕 없음 = 사유(0 으로 그리지 않음) | `ui.atlas_intraday.v1`(보고 있는 시장만) | 섹터 행(펼침) · 종목 · "지도 열기" | P-01 |
 | 일정 달력 | 세션 달(서버 `today_kst` 의 달, ‹ › 로 옮김)의 작은 달력. 일정이 있는 날짜 아래 **종류 색 점**(지표발표 · 실적발표 · 기타 — 서버 `kind`, 색 토큰 §10 `--kind-*`, 범례 한 줄). 국장·미장 같은 깊이 — 국장 실적(`kr_earnings` 행, 추정 날짜 포함)·지표(통계청 보도계획)와 미장 실적·지표가 같은 점. 날짜 누름 → **날짜 팝오버**: 그 날 행을 서버 순서로 "〈시각〉 〈시장〉 〈이름〉 실적발표 · 〈지표〉 지표발표"(행 → P-06) + [자세히 보기] = 캘린더·매크로 탭(그 날짜의 달·날을 골라 둔 채) | `ui.calendar.v1` | 날짜 · "캘린더 →" | 날짜 팝오버 · P-06 |
 | 핵심 이벤트 | 오늘 일정을 사건으로 합친 한 목록(2026-09-27 대표님): ① "다음 발표 〈남은 시간〉 후 · 〈시각〉 〈시장〉 · 〈이름〉" 한 줄 ② 오늘 일정 전부(시각 · 시장 · 종류 점 · 이름 · 예상→발표 원문) ③ 중요도 상위 5건(한 행 = 제목 + 4단 해석 한 줄 + 종목 칩, 원문에서 뽑은 해석만). 오늘 일정 중요도 공백은 캘린더 탭에만 표지 | `ui.event_radar.v1` top5 · `ui.calendar.v1` 오늘 | 행 · 종목 칩 · "전체 이벤트" | P-06 · P-01 |
-| 후보 | 시장별 상위 5(순위 · 이름 · 진입 전략(화면 말) · 등급) + 깔때기 | `ui.candidate_row.v1` top5 | 행 · "전체 →" | P-01 |
+| 후보 | 시장별 러너 열린 후보 앞 5행(서버 순서 = 최근 발굴 먼저 — 순위 아님) · 이름 · 러너 상태(후보 상태 · 진입 단계) · 등급(러너가 시나리오 평가 문서에 다시 적은 `candidate_grade` — S04 = §3-3 등급 글자, 등급 규칙 없는 패키지 = "규칙 없음", 문서가 없으면 빈 원 + 레지스트리 원인) · 열린 후보 수 · 잘렸으면 "5/전체". 구 Python 표시 스캔의 순위·점수·깔때기는 원천이 아니다(③, 리드 6e 2026-10-14) | `ui.candidate_row.v1` top5 `markets{KR\|US:{runner}}` | 행(러너 후보 서랍) · "전체 →" | P-02 |
 | 시가 갭 예보 | 예보값·구간·상승 확률. 승인 모델이 없으면 "예보 없음" + 사유 원문 + "관찰 전용 — 매매 판단에 쓰지 않음" | `ui.briefing.v1` gap_forecast | — | — |
 | 야간·외부(국장 탭만) | 토큰화 주식·GDR·외부 포지션·외부 컨텍스트 신호(국장 종목만 다룬다 — 미장 탭엔 없음). "연구 전용 · 판단 가중 0" | `ui.briefing.v1` external | 국장 정규·장후엔 한 줄로 접힘 | — |
 
@@ -390,16 +390,16 @@
 
 | 칸 | 폭 | 종류 | 이름 | 내용 |
 |---|---|---|---|---|
-| D1 | 12/12 | 요약 | **발굴 깔때기** | 유니버스 2,550 → 품질·유동성 472 → 스카우트 174 → 후보 218 · 탈락 사유 상위 · 스캔 실행 id·시각 |
-| D2 | 9/12 | 표 | **후보 표** | 순위 · 종목(한글명·코드·섹터) · 등급 · 점수 3축 · 스캔 전략 → 유력 진입 전략 · 핵심 레벨 · 현재가·거리 · 봇 상태 · ♥ |
-| D3 | 3/12 | 부가 | **면 필터** | 등급 분포 · 플레이북 칩 · 태그 · 후보 유형 · [표 \| 레이더] |
+| D1 | 12/12 | 요약 | **러너 한 줄** | 열린 후보 수 · 열린 역 건수 · 러너 기록 시각(원천 준비 안 됨 = 점 + 사유) |
+| D2 | 12/12 | 표 | **러너 후보 목록** | 종목(이름 · 코드 · 패키지 · 발견 축 · 기다리는 것) · 상태 · 등급 · 진입가 · 현재가(러너) · 진입까지 |
+| D3 | 12/12 | 부가 | **거르기** | 시장 · 상태 · 진입 단계 · 패키지 · 발견 축 · 등급 드롭다운(D2 위 한 줄) |
 | D4 | 12/12 | 부가 | **장기 편입 후보(core)** | 산출 없으면 사유 한 줄로 접힘 |
 
 | 칸 | 보여줄 것 | 데이터 (현재 → 목표) | 클릭 | 팝업 |
 |---|---|---|---|---|
-| D1 | 단계별 수와 탈락 사유 상위 3(사유 원문). 미장은 유니버스 6,177 → 품질·유동성 2,505 → 스카우트 800 → 후보 25 | `intake_funnel`, `/api/us/scan` scan_run_evidence → `ui.candidate_row.v1`.funnel | 단계 클릭 = 그 단계 탈락 목록 | P-05 형식 재사용 |
-| D2 | 가상 스크롤 표. "스캔 전략 → 유력 진입 전략" 2단 라벨(아키텍처 D3 정합 매트릭스 결과 그대로). 봇 상태 = 시나리오 생성됨/대기/거부 칩 | `candidates`(KR), `/api/us/scan` items(25) → `ui.candidate_row.v1` | 행 = 드로어 · 체크 3개 = 비교 | P-01 · P-09 |
-| D3 | 면 필터(개수 표시), 레이더 보기 = 각도 섹터·반지름 점수 | D2와 같은 데이터(클라이언트 필터, Worker) | 필터 칩 토글 | — |
+| D1 | 러너 한 줄 — 그 시장 러너 열린 후보 수 · 열린 역 건수(발견 · 관찰 · 시나리오 준비 × 진입 단계, 0 인 역은 뺌) · 러너 기록 시각, 원천이 준비되지 않으면 점 표지 + 사유. 러너 발굴에는 유니버스 → 스카우트 깔때기 기록 표가 없다(러너 깔때기 = 역 건수 — 구 스캔 깔때기는 ③ 에서 없앴다) | `ui.discover.v1` `counts{KR\|US:{runner}}` · `runner{runtime_source, lanes, blank_reason}` | — | — |
+| D2 | 가상 스크롤 러너 후보 목록(서버 순서 = 최근 발굴 먼저, 200 상한 + 전체 수) — 종목(이름 · 코드 · 패키지 · 발견 축 · 기다리는 것) · 상태(후보 상태 · 진입 단계) · 등급(`candidate_grade` — S04 등급 글자 · 등급 규칙 없는 패키지 "규칙 없음" · 문서 없음 = 빈 원 + 레지스트리 원인) · 진입가 · 현재가(러너 기준가) · 진입까지. 국장·미장 같은 깊이 | `ui.discover.v1` `runner.rows[]`(§16 Z4 행 + `current` · `distance` · `candidate_grade`) | 행 = 러너 후보 서랍(등급·화면 · 검색식 13 · 발견 태그 · 자본 순위 · 종목 수급) · 서랍·종목 서랍 [비교에 담기] = 최대 3 | P-02 · P-09 |
+| D3 | 거르기 드롭다운 — 러너 행의 서버 값(시장 · 상태 · 진입 단계 · 패키지 · 발견 축 · 등급)만, 개수 = 받은 행을 센 것(새 값 아님), 행을 빼기만 한다. 구 스캔의 면 필터 · 레이더(맥락 점수)는 ③ 에서 없앴다 | D2와 같은 데이터(클라이언트) | 드롭다운 · 거르기 풀기 | — |
 | D4 | core 스크린 행 또는 사유("core 스크린 산출 없음") | `/api/core_screen` → 동일 | 행 = 드로어 | P-01 |
 
 #### 관심종목 — 목록 ↔ 상세 나란히
@@ -408,9 +408,9 @@
 
 데이터: `watchlist`, `watchlist_news`, `watchlist_disclosures`, `/api/watchlist/classifications`, `/api/stock/chart/latest`.
 
-#### 검색식·태그 — 검색식 영수증
+#### 검색식·태그 — 태그 적중 · 팩터 스크린 · 꿀종목
 
-검색식마다 오늘 잡은 수·놓친 수·통과 사유 상위, 태그별 적중 한 줄 → 검증 본문은 복기·검증 R2로 이동. 미장은 팩터 스크린(가치·품질·모멘텀 가중, 빠진 축 명시)을 별도 절로.
+태그별 적중 한 줄 → 검증 본문은 복기·검증 R2로 이동. 팩터 스크린(가치·품질·모멘텀 가중, 빠진 축 명시)과 꿀종목 4조건은 별도 절로. 검색식 영수증(검색식마다 잡은 수·놓친 수·통과 사유)은 구 스캔 산출물이라 없앴다(③ 2026-10-14) — 한 후보의 검색식 13 답은 러너 후보 서랍(P-02).
 
 데이터: `candidates`(screener 축), `/api/us/screen`, `/api/tag_edge`(요약만).
 
@@ -613,7 +613,7 @@ Toss 읽기 전용 실계좌. 자동매매의 가상 장부와 **숫자를 섞�
 
 #### P-05 미진입 사유 드로어
 
-- **트리거**: "왜 못 샀나" 막대, 발굴 깔때기 단계
+- **트리거**: "왜 못 샀나" 막대
 - **내용**: 사유 코드 + 한 줄 정의 · 종목 목록: 시각·단계·would_trigger·통과 수·마지막 결정·당일 저/고/현재가 · 날짜 선택(최근 23일)
 - **동작**: 행 → P-01 · [차트에서 보기]
 - **데이터**: `ui.counterfactual.v1`(reason·date)
@@ -644,9 +644,9 @@ Toss 읽기 전용 실계좌. 자동매매의 가상 장부와 **숫자를 섞�
 
 #### P-09 비교 모달
 
-- **트리거**: 후보 표에서 3개 체크 → [비교], 드로어 [비교에 담기]
-- **내용**: 최대 3종목: 정규화 가격 60일 · 등급·점수 3축 · 밸류에이션 · 시나리오 상태 · 최근 이벤트
-- **데이터**: `ui.symbol_quick.v1` × 3
+- **트리거**: 러너 후보 서랍(P-02) · 종목 서랍(P-01)의 [비교에 담기](그 종목이 시장 후보 목록의 러너 열린 후보일 때만) → 후보 탭의 [비교]
+- **내용**: 러너 후보 최대 3(키 = 시장 + 러너 후보 id): 등급(`candidate_grade`) · 상태 · 패키지·발견 축 · 시나리오 · 현재가(러너) · 진입까지 · 마지막 미진입 사유 · 60일 일봉 · 밸류에이션 · 최근 이벤트
+- **데이터**: `ui.discover.v1` `runner.rows[]` · `ui.symbol_quick.v1` × 3
 
 #### P-10 운용 상태 드로어
 
@@ -682,6 +682,14 @@ Toss 읽기 전용 실계좌. 자동매매의 가상 장부와 **숫자를 섞�
 - **내용**: 입력 + 결과 묶음(종목 · 페이지 · 최근 · 동작), 초성 검색, 시장 배지
 - **동작**: Enter = 종목분석 · Shift+Enter = P-01 · ↑↓ · Esc
 - **데이터**: `ui.symbol_search.v1` (종목명 사전은 Worker 캐시)
+
+#### P-15 주문 창 (2026-10-14 정민님 D6 B — §22.1)
+
+- **트리거**: 종목분석 차트 위 [주문]
+- **형태**: 떠 있는 창 320px — 머리를 잡고 어디든 옮김(자리 기억), 접으면 "주문 · 종목 · 미체결 n" 알약. 열림 180ms(아래 8px → 제자리), 모션 줄이기 = 즉시
+- **내용**: 계좌 · 매수/매도 · 지정가/시장가 · 수량 · 지정가 · 손절선(매수 필수) · 익절선 · 체결 조건 · 서버 미리보기 · 사유 · 확정 · 영수증 · 미체결 수
+- **동작**: 차트의 지정가 · 손절 · 익절 선 끌기 ↔ 칸(D8 가) · 확정 = Shadow · 모의 버튼, 실거래 밀어서 + 고액 재확인(D7 가)
+- **데이터**: §22.1
 
 ### 키보드
 
@@ -735,10 +743,10 @@ Toss 읽기 전용 실계좌. 자동매매의 가상 장부와 **숫자를 섞�
 | 포트폴리오 | 태그 lift 상위 8 | [이동] | 복기·검증 R2 |
 | 포트폴리오 | 채택 적중률 시계열 | [이동] | 복기·검증 R2 |
 | 포트폴리오 | 사이드바 독립 "포트폴리오" 메뉴 | [삭제] | 자동매매 서브탭으로 흡수(#25) |
-| 시장 후보 | 스캔 후보 | [유지] | 후보 D2 |
+| 시장 후보 | 스캔 후보 | [교체] | 후보 D2 = 러너 후보 목록(③ 2026-10-14) |
 | 시장 후보 | 장기 편입 후보(core) | [유지] | 후보 D4 |
 | 시장 후보 | 관심종목 목록+상세 | [유지] | 관심종목 |
-| 시장 후보 | 검색식 부정 영수증 | [유지] | 검색식·태그 |
+| 시장 후보 | 검색식 부정 영수증 | [삭제] | 구 스캔 산출물(③) — 후보 한 종목의 검색식 답은 P-02 |
 | 종목분석 | 똘X 리서치 탭 | [병합] | 종합 A3 + 컨센서스(미장 리서치) |
 | 종목분석 | 요약 탭 | [병합] | 종합 |
 | 종목분석 | 관계 탭 | [유지] | 관계·섹터 |
@@ -788,7 +796,7 @@ Toss 읽기 전용 실계좌. 자동매매의 가상 장부와 **숫자를 섞�
 | 세션 리포트 | 장전·장중·장마감 | 확인 못 함 | [미확인] 생산자 확인 필요 |
 | 자동매매 8블록 | 대기 259·보유 10·타임라인 194 | 대기 2·보유 3·타임라인 10 | [PARITY] |
 | 성과(통화 분리) | `/api/shadow_perf` KRW | `/api/us/shadow_perf` USD · 슬리브/전략 귀속 | [PARITY] |
-| 후보·깔때기 | 218 · 2,550→218 | 25 · 6,177→25 | [PARITY] |
+| 후보 | 러너 열린 후보 | 러너 열린 후보 | [PARITY] — 구 스캔 깔때기 수(2,550→218 · 6,177→25)는 ③ 부터 원천이 아니다 |
 | 팩터 스크린 | core(현재 비어 있음) | 가치·품질·모멘텀 | [US-SPECIFIC] |
 | 종목 기술지표 | 공백 | 33필드 | [UNSUPPORTED(국장)] |
 | 컨센서스·실적 예정 | 공백 | 있음 + 미국 리서치 | [UNSUPPORTED(국장)] |
@@ -1193,7 +1201,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
   - 생산자 행을 그대로 넘기는 칸의 시각도 RFC3339 UTC 로 맞추고, 시간대가 없는 원문은 `null` + 사유.
   - 이벤트 정렬 = 최근 먼저, 키는 UTC 시각(`at`, 없으면 `seen_at`, 둘 다 없으면 `date` 의 KST 0시). 이벤트 `date` = `at` 의 KST 날짜, 생산자 제출일은 `filed_date` 로 따로.
   - 경보 발생 시점: 제어 파일 시각은 그 파일이 `active: true` 일 때만 쓰고, 경보가 이어지는 동안에는 직전 발생 시점을 유지한다. 계속 손상된 export(`DATA_BROKEN`)는 파일 수정 시각이 아니라 처음 본 시각. FIRST_SEEN 기억은 export 가 잠깐 끊겨도 잊지 않는다.
-  - 후보 `top5`·`full` 은 topic 을 나눈다(`candidates_top5` · `candidates_full`). 미장 스캔 `freshness` 는 생산자 규칙이 없어 `null` + 사유. 미장 후보 파일 수준 검사(data_quality·provenance·run_id 일치)를 옮기고, 통과 못 하면 깔때기를 싣지 않는다.
+  - 후보 `top5`·`full` 은 topic 을 나눈다(`candidates_top5` · `candidates_full`) — 시장마다 러너 블록(③, 구 스캔 행·깔때기 없음).
   - 단일 응답 1MB 는 서버가 강제한다 — 넘으면 목록을 자르고 `total_count`·`truncated`.
   - 세션 리포트 본문에 `ai{available, kst_date, blank_reason}` — AI 해설을 그 리포트 옆에 붙일 수 있는지는 서버가 판정한다(해석 `kst_date` == 리포트 `session_date`, 두 생산자 날짜의 비교라 D1). 화면은 날짜를 비교하지 않는다. 해석이 있어도 본문이 비면 `available: null`.
   - 레인 상태는 `lane_status{lane:{status, missing_capability}}`(개수 옆 형제 키). `UNSUPPORTED` 레인은 `items: []` 여도 개수 `null`.
@@ -1367,15 +1375,15 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 
 ## 17 단계 4 계약 — 시장 후보 조회 모델 v1 (정본: 이 절 · 2026-09-26)
 
-> 원천: 후보·관심·검색식은 아직 Python 스캔이 만든다(`LEGACY_IMPORT` — 표면 export `candidates`·`intake_funnel`·`watchlist`·`watchlist_news`·`watchlist_disclosures` 구획, 미장 후보 파일 `data/us/observe/candidates/US_*.json`). Rust 러너의 발굴(S04, `candidate_record`)은 같은 종목에 대한 **러너 자신의 사실**로 옆에 붙는다(`RUNTIME` — §16 어댑터). 두 원천이 섞인 모델의 `source.kind = "LEGACY_IMPORT+RUNTIME"`, 블록마다 원천이 정해져 있다. Rust 러너 발굴이 스캔 목록(깔때기·등급·점수 3축·레벨)을 다 덮으면 스캔 블록을 러너 원천으로 바꾸고 legacy 몫은 H 에서 퇴역한다. §14·§15·§16 규칙(봉투 · 약한 ETag · RFC3339 UTC · `null` + `blank_reason` · 압축 · 127.0.0.1 · GET 전용 · 1MB 상한 · 종목명은 서버 사전 조인)을 그대로 상속한다. `/api/v1/candidates`(§15, 브리핑 H)는 바뀌지 않는다.
+> 원천: 후보 = Rust 러너의 발굴(`candidate_record`, `RUNTIME` — §16 어댑터). 구 Python 표시 스캔(표면 export `candidates`·`intake_funnel`, 미장 후보 파일)은 ③(리드 6e 2026-10-14)부터 원천이 아니다 — 그 순위·점수·등급·깔때기는 러너 판단이 아니었다. 관심종목 행은 퇴역(`WATCHLIST_RETIRED`), 관심 뉴스·공시 머리는 표면 export(`LEGACY_IMPORT`). §14·§15·§16 규칙(봉투 · 약한 ETag · RFC3339 UTC · `null` + `blank_reason` · 압축 · 127.0.0.1 · GET 전용 · 1MB 상한 · 종목명은 서버 사전 조인)을 그대로 상속한다. `/api/v1/candidates`(§15, 브리핑 H)는 바뀌지 않는다.
 
 | 주소 | 조회 모델 | 쓰는 곳 | topic |
 |---|---|---|---|
-| `GET /api/v1/discover?market=KR\|US` | `ui.discover.v1` | 후보 서브탭 D1–D4 · [국장 · 미장] 토글 수 · P-09 | `discover_kr` · `discover_us` |
+| `GET /api/v1/discover?market=KR\|US` | `ui.discover.v1` | 후보 서브탭 D1–D4 · 시장 드롭다운 수 · P-09 | `discover_kr` · `discover_us` |
 | `GET /api/v1/watchlist` | `ui.watchlist.v1` | 관심종목 서브탭(목록 ↔ 상세) | `watchlist` |
 | `GET /api/v1/screener` | `ui.screener.v1` | 검색식·태그 서브탭 | `screener` |
 
-`market` 은 `KR`·`US` 만(그 밖 422). 선별·정렬 규칙은 아래에 적힌 것만 서버가 하고, 화면은 순서를 바꾸지 않는다(면 필터는 거르기만 한다).
+`market` 은 `KR`·`US` 만(그 밖 422). 선별·정렬 규칙은 아래에 적힌 것만 서버가 하고, 화면은 순서를 바꾸지 않는다(거르기는 빼기만 한다).
 
 전용 읽기(임포터가 폴링하지 않는 파일 — 이름의 날짜가 가장 늦은 파일, 길이·mtime 이 바뀔 때만 통째로 읽고 바로 닫아 파싱, 실패는 기억하지 않고 다음 틱 재시도): 국장·미장 core 스크린 = 분석 lake `data/lake/analysis` `core_screen` + `core_screen_rows`(시장별 최신 등재일, 최신 머리 파티션의 `CURRENT` 가 바뀔 때만 다시 읽음 — 2026-10-04 까지 `data/observe/core_screen/KR_<날짜>.json` · `data/us/observe/core_screen/US_<날짜>.json`) · 태그 edge = 분석 lake `tag_edge_stats/market=<M>`(`stock-analysis tag-edge` — 머리 행 + STRATIFIED 층, `CURRENT` 가 바뀔 때만 다시 읽음; 2026-10-04 까지 `data/learning/verdict_reports/<시장>_edge_<날짜>.json` 의 `tag_edges`).
 
@@ -1387,7 +1395,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
   - `core`(D4) = `status(PRESENT|MISSING|UNREADABLE) · file · trading_date · generated_at · ranked_count · top_n · rows[{position, symbol, name, sector, composite_score, family_scores{}, flags[], blank_reasons[]}](파일 순서 상위 20) · blank_reason`. 2층(DART 심화) 병합은 이 서버에 없다 — 1층 순서 그대로(`gaps.core_second_layer`).
   - `gaps[]` = `core_second_layer`.
 - `ui.watchlist.v1` — `state`(watchlist 구획 상태) · `news{state, generated_at, source, failed_symbols, blank_reason}` · `disclosures{state}` · `counts{KR, US, unknown}` · `rows[]` · `runner_join_blank_reason` · `gaps[]`.
-  - 행(생산자 순서, 비활성 행 포함 — `active`) = `symbol · name · market · active · registered_at · last_seen(날짜) · registration_source · registration{kind, codes[], text}`(`registration_reason` 이 `종류:코드,코드` 꼴일 때만 나눔, 그 밖은 `text` 원문) `· classification · action_state · scan_strategy · price{current, change_pct, as_of, stale, basis} · news[≤3]{title, url(https 만), published_at, source} · news_count · disclosures[≤3]{event_id, title, filed_date, accepted_at, category_label, importance, risk_level, document_status, url} · disclosure_count · scan{rank, grade}|null`(오늘 스캔 목록에 있을 때 — 국장 `display_rank`, 미장 `rank`) `· runner[]|null · blank_reason`. 뉴스·공시는 최근 먼저.
+  - 행(생산자 순서, 비활성 행 포함 — `active`) = `symbol · name · market · active · registered_at · last_seen(날짜) · registration_source · registration{kind, codes[], text}`(`registration_reason` 이 `종류:코드,코드` 꼴일 때만 나눔, 그 밖은 `text` 원문) `· classification · action_state · scan_strategy · price{current, change_pct, as_of, stale, basis} · news[≤3]{title, url(https 만), published_at, source} · news_count · disclosures[≤3]{event_id, title, filed_date, accepted_at, category_label, importance, risk_level, document_status, url} · disclosure_count · runner[]|null · blank_reason`. 뉴스·공시는 최근 먼저.
   - `market` = 등록 출처(`registration_provenance.market`), 없으면 종목 사전(국장 먼저) — 코드 모양으로 추정하지 않는다. 둘 다 없으면 `null` + 사유(`counts.unknown`).
   - `gaps` = `classification_change`(분류 변경·삭제 — Rust 쓰기 경로 없음: §22 운영 명령 어휘는 제동·해제뿐이고 관심종목 쓰기 `set_classification`·`remove_registration` 은 legacy Python 에만). 60일 미니 차트는 2026-09-27 배선 — 상세 칸이 고른 행 하나만 §19 `ui.symbol_quick.v1`(일봉 달 색인 최근 60봉 + 러너 레벨)을 지연 요청한다(목록 행마다 받지 않음 · §11 예산), `mini_chart` 공백 항목은 뺐다.
 - `ui.screener.v1` — `markets{KR|US:{tag_edge, tag_edge_blank_reason, factor_screen, factor_screen_blank_reason}}`.
@@ -1398,41 +1406,35 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 
 화면(§5.3 그대로):
 
-- 머리 = [국장 n · 미장 m] 토글(수 = `counts.*.scan`, 러너 수는 옆에 작게) + 스캔 파일·시각·신선도 칩. 토글은 주소 `?m=kr|us`.
-- D1 = 네 단계 수 + 탈락 사유 상위 3 + 스캔 실행 id·시각 + (국장) 시나리오 전환 한 줄. 단계 클릭 자리에는 "단계별 탈락 종목 목록 — 생산자는 건수만 남김"(계약 공백 줄).
-- D2 = 가상 스크롤 표(행 높이 고정 56px, 보이는 행 + 위아래 8행만 그림 — 218행에서 DOM 행 ≈ 30). 열: 순위 · 종목(이름·코드·섹터/선도) · 등급(+근거 축 툴팁) · 점수 3축 · 스캔 전략 → 유력 진입 전략 · 핵심 레벨(지지/저항) · 현재가·STALE · 봇 상태(러너 후보 상태·대기 이유, 없으면 "러너 후보 아님") · ♥ · 비교 체크. 행 = P-01, 체크 최대 3 → [비교] = P-09.
-- D3 = 면 필터 칩(개수 = 서버 `facets`) + [표 | 레이더]. 레이더 = 각도 = 섹터(국장은 섹터 이름이 없어 선도·부진·표시 없음 세 구역), 반지름 = 맥락 점수(서버 값 그대로의 위치일 뿐 새 점수 아님).
-- D4 = core 행 또는 사유 한 줄(접힘).
-- 러너 발굴 절 = 러너의 열린 후보(스캔 목록에 없는 것 포함) — 행 = P-02.
+- 머리 = 시장 드롭다운(수 = `counts.*.runner`, 러너 원천을 못 읽으면 사유). 시장은 주소 `?m=kr|us`.
+- D1 = 러너 한 줄 — 열린 후보 수 · 열린 역 건수 · 러너 기록 시각, 원천이 준비되지 않으면 점 표지 + 사유.
+- D2 = 가상 스크롤 러너 후보 목록(행 높이 고정, 보이는 행 + 위아래 8행만 그림 — 200행에서 DOM 행 ≈ 30). 열: 종목(이름·코드 · 패키지·발견 축·기다리는 것) · 상태(후보 상태·진입 단계) · 등급(`candidate_grade`) · 진입가 · 현재가(러너 기준가) · 진입까지. 행 = 러너 후보 서랍(P-02). 비교 바구니(P-09)는 서랍의 [비교에 담기]로 채우고 목록 위 [비교]로 연다.
+- D3 = 러너 행의 서버 값 거르기 드롭다운(③ — 구 스캔 면 필터 · 레이더는 없앴다).
+- D4 = core 행 또는 사유 한 줄(접힘, 러너 후보가 없으면 펼침).
 - 관심종목 = 왼쪽 목록(가상 스크롤) ↔ 오른쪽 상세(미니 차트 60일+레벨 · 뉴스·공시 3 · 봇 좌표 · [종목분석 열기]). 미니 차트 = 고른 행의 `ui.symbol_quick.v1` 한 번(지연 로드, 색인 데우는 중이면 1.5초 간격 20번 재요청).
-- 검색식·태그 = 검색식 영수증 표 · 태그 edge 한 줄 + 유의 태그 · 미장 팩터 스크린 절.
-- P-09(가운데 모달 720px) = 최대 3종목 나란히: 등급·근거 축 · 점수 3축 · 스캔/진입 전략 · 핵심 레벨 · 시나리오 정합(국장) · 러너 상태 · 60일 일봉(종목별 자기 축 — 정규화 생산자 없음) · 밸류에이션 · 최근 이벤트 3(칸마다 §19 `ui.symbol_quick.v1`, `CompareQuickCell`).
+- 검색식·태그 = 태그 edge 한 줄 + 유의 태그 · 팩터 스크린 · 꿀종목 4조건 절. 검색식 영수증 표는 구 스캔과 함께 없앴다(③) — 후보 한 종목의 검색식 13 답은 러너 후보 서랍.
+- P-09(가운데 모달 720px) = 러너 후보 최대 3 나란히: 등급 · 상태 · 패키지·발견 축 · 시나리오 · 현재가(러너) · 진입까지 · 마지막 미진입 사유 · 60일 일봉(종목별 자기 축 — 정규화 생산자 없음) · 밸류에이션 · 최근 이벤트 3(칸마다 §19 `ui.symbol_quick.v1`, `CompareQuickCell`).
 - (2026-09-27 배선) 브리핑 이벤트의 "관심종목만"(§5.1) = 사건 행 종목(`symbols[].market`, 없으면 행 `market` · `code`)이 이 모델의 활성 행(`시장:기호`)에 있는 것만 거른다 — 켤 때만 `watchlist` 주제를 요구하고 표지를 만들지 않는다. 관심종목을 못 받으면 그 사유를 적는다.
 
 백엔드 공백(lead 로):
 
-- 러너 발굴의 깔때기 기록(유니버스 → 스카우트 수·탈락 사유)과 후보 행의 등급·점수 3축·핵심 레벨 — 지금은 legacy 스캔만.
-- 국장 후보 섹터 이름(생산자는 `sector_rs_flag` 만) · 미장 후보 현재가 · 미장 시나리오 정합.
-- 단계별 탈락 종목 목록(생산자는 건수만).
+- 러너 발굴에는 유니버스 → 스카우트 깔때기 기록이 없다(러너 깔때기 = 역 건수). 구 스캔의 점수 3축 · 핵심 레벨 · 단계별 탈락은 원천이 아니다(③, 리드 6e 2026-10-14) — 후보 행의 등급은 러너의 `candidate_grade`, 섹터는 서랍의 화면 사실.
+- (2026-10-14 해소) 서랍 화면 사실의 빈 칸(스캔 봉 · 추세 템플릿 · 추세 상태 · 시가총액)은 러너가 그 칸 옆에 적은 원인 코드(`<칸>_blank_reason`, de 4ea0fdc8d — 레지스트리 scan `SCAN_SCREEN_HISTORY_SHORT{have,need}` · `SCAN_SCREEN_WINDOW_UNREADABLE` · `SCAN_MARKET_CAP_SNAPSHOT_MISSING` · `SCAN_MARKET_CAP_NOT_LISTED{as_of}`)를 사전 말로 보인다.
 - (2026-09-27 해소) P-09·관심 상세의 60일 일봉·밸류에이션·최근 이벤트 = §19 `ui.symbol_quick.v1` 합류 완료. 60일 **정규화** 가격만 정규화 생산자가 없어 하지 않는다.
 
 컷오버 뒤 원천(2026-09-27 · 생산자 = `scripts/ops/data_jobs/*`, 일정 = `rust/stock-host/README.md` "Data jobs that replace the analysis worker"):
 
-- 국장 스캔 export(`data/observe/candidates/KR_*.json`)는 **퇴역** — legacy 스캔은 컷오버 뒤 import 자체가 거부되고(`scan_orchestration` → `shadow_lifecycle` → 퇴역 모듈) 펜스된 시나리오 큐(legacy 트레이더 입력)에 적재한다. 국장 후보의 원천은 러너 발굴(`runner` 블록, `RUNTIME`)이다. 원천을 잃는 국장 필드 — 이 서버는 값을 만들지 않고 파일 만료·부재 사유를 그대로 낸다: `counts.KR.scan` · `scan`(+`run`·`grade_note`) · `funnel`(stages·rejects_top·conversion) · `rows[]` 스캔 행 전부(등급·점수 3축·핵심 레벨·match·thesis·invalidation·reference_price·level_distance_atr) · `facets` · `ui.screener.v1` `markets.KR.receipts` · `ui.watchlist.v1` 행의 국장 `scan{rank, grade}` · §15 브리핑 `ui.candidate_row.v1`(top5·full)의 국장 행 · 표면 export 의 `market_flows`(후보에서 조립) · ~~국장 실적 캘린더 모집단~~(2026-10-14 해소 — `kr_earnings_calendar.v2` 가 분석 lake 재무 기간이 있는 KR 전 종목을 계산하고, 소비자는 러너 진술(보유·열린 후보)로 고른다 · `holding_events.read_runner_interest`) · 브리핑 보관(`market_briefs`) 의 kind 판정(후보 `scan_mode` 에서 유도 — 브리핑 생산자 몫). 러너 발굴로 스캔 블록을 바꾸는 일은 위 "백엔드 공백" 첫 줄 그대로다.
-- 미장 스캔 export(`data/us/observe/candidates/US_*.json`)도 **퇴역**(STR-25 S4, 2026-10-03 — 대표님 승인 계약 변경): 표시 전용 data job `us_scan` 과 구 Python 미장 스캔 엔진을 삭제했고 `stock-surface` 는 그 파일을 더 읽지 않는다. 미장 후보의 원천은 러너 발굴(`runner` 블록)이며, 시장 후보 페이지는 스캔 목록이 없는 시장에서 러너 발굴을 펼쳐 보인다. 잃는 미장 정보: 전 NASDAQ 유니버스(≈5~6천 종목) 스캔 행(등급·플레이북 점수·컨텍스트 점수·스윙/이벤트/장중 슬리브·장중 분봉 증거·섹터 RS·잔차 모멘텀 태그·8-K 사건 축) · 스캔 깔때기 · `counts.US.scan` · `ui.watchlist.v1` 행의 미장 `scan{rank, grade}` · §15 브리핑 `ui.candidate_row.v1` 미장 행(사유 `US_SCAN_RETIRED`) · 정보 카드(`ui.candidate_detail.v1`)의 미장 스캔 근거 · 장중 관측 원장 `us_intraday_evidence`. 스캔이 부수로 쓰던 시장 데이터(NASDAQ 상장·스크리너 캐시 · 일봉 OHLCV 원장 · 시장 폭 일 원장)는 `data_jobs/us_market_daily.py` 가 완료 세션마다 수집한다(core 스크린·세션 브리핑 입력 유지).
+- 국장 스캔 export(`data/observe/candidates/KR_*.json`)는 **퇴역** — legacy 스캔은 컷오버 뒤 import 자체가 거부되고(`scan_orchestration` → `shadow_lifecycle` → 퇴역 모듈) 펜스된 시나리오 큐(legacy 트레이더 입력)에 적재한다. 국장 후보의 원천은 러너 발굴(`runner` 블록, `RUNTIME`)이다. 잃은 국장 필드는 ③(2026-10-14)에서 모델에서 뺐다: `counts.KR.scan` · `scan`(+`run`·`grade_note`) · `funnel`(stages·rejects_top·conversion) · `rows[]` 스캔 행 전부(등급·점수 3축·핵심 레벨·match·thesis·invalidation·reference_price·level_distance_atr) · `facets` · `ui.screener.v1` `markets.KR.receipts` · `ui.watchlist.v1` 행의 국장 `scan{rank, grade}` · §15 브리핑 `ui.candidate_row.v1`(top5·full)의 국장 스캔 행(시장마다 러너 블록만). 표면 export 의 `market_flows` 는 자기 `computed_at_utc` 로 신선도를 단다 · ~~국장 실적 캘린더 모집단~~(2026-10-14 해소 — `kr_earnings_calendar.v2` 가 분석 lake 재무 기간이 있는 KR 전 종목을 계산하고, 소비자는 러너 진술(보유·열린 후보)로 고른다 · `holding_events.read_runner_interest`) · 브리핑 보관(`market_briefs`) 의 kind 판정(후보 `scan_mode` 에서 유도 — 브리핑 생산자 몫).
+- 미장 스캔 export(`data/us/observe/candidates/US_*.json`)도 **퇴역**(STR-25 S4, 2026-10-03 — 대표님 승인 계약 변경): 표시 전용 data job `us_scan` 과 구 Python 미장 스캔 엔진을 삭제했고 `stock-surface` 는 그 파일을 더 읽지 않는다. 미장 후보의 원천은 러너 발굴(`runner` 블록)이며, 시장 후보 페이지는 두 시장 모두 러너 발굴만 보인다. 잃는 미장 정보: 전 NASDAQ 유니버스(≈5~6천 종목) 스캔 행(등급·플레이북 점수·컨텍스트 점수·스윙/이벤트/장중 슬리브·장중 분봉 증거·섹터 RS·잔차 모멘텀 태그·8-K 사건 축) · 스캔 깔때기 · `counts.US.scan` · `ui.watchlist.v1` 행의 미장 `scan{rank, grade}` · §15 브리핑 `ui.candidate_row.v1` 미장 스캔 행(③ 에서 뺐다 — 러너 블록만) · 정보 카드(`ui.candidate_detail.v1` — ③ 에서 없앴다)의 미장 스캔 근거 · 장중 관측 원장 `us_intraday_evidence`. 스캔이 부수로 쓰던 시장 데이터(NASDAQ 상장·스크리너 캐시 · 일봉 OHLCV 원장 · 시장 폭 일 원장)는 `data_jobs/us_market_daily.py` 가 완료 세션마다 수집한다(core 스크린·세션 브리핑 입력 유지).
 
-### 17.1 후보 목록 재구성 · 정보 카드 · 요청형 시나리오 (정본: 이 절 · 2026-09-27 대표님 평가 반영)
+### 17.1 후보 목록 · 러너 후보 서랍 · 요청형 시나리오 (정본: 이 절 · ③ 2026-10-14, 2026-09-27 대표님 평가 반영)
 
-대표님(2026-09-27): "종목을 누르면 카드 안에 그 종목이 뜬 이유 · 등급·점수는 한 칸 · 리스트는 기준가·현재가·변화율 · 자세한 시나리오 · 돌파 대기인데 왜 지지가 강조되나 · 필터는 드롭다운 · PC 는 옆 공간에 카드 · 모바일 가로 잘림". §17 의 D2·D3 배치를 아래로 바꾼다(D1 깔때기·러너 발굴·core 는 한 줄씩 남음).
+대표님(2026-09-27) 평가 중 지금 화면이 지키는 것: 목록은 기준이 되는 가격과 현재가 · 필터는 드롭다운 · 모바일 가로 잘림 없음 · 종목을 누르면 그 종목이 뜬 이유. ③(리드 6e 2026-10-14): 구 스캔 행의 정보 카드는 없앴다 — 뜬 이유는 러너 자신의 기록이다.
 
 화면:
-- 목록 = 순위 · 종목(이름+코드, 아래 작은 한 줄 = 스캔 전략 → 진입 대기) · 등급+종합 점수 한 칸("A 85.6") · 기준가(`reference_price`) · 현재가 · 변화율(`change.pct`). 폰(≤640px)은 같은 행을 두 줄 카드로(가로 스크롤 없음).
-- 필터 = 목록 위 드롭다운 — 시장 + 서버 `facets` 8칸(스캔 전략 · 진입 대기 · 등급 · 시나리오 정합 · 후보 유형 · 등급 근거 축 · 섹터 · 편입 경로), 칸마다 한 코드. 폰은 [거르기 펼치기].
-- 종목 클릭 = PC(≥1100px) 목록 오른쪽 고정 칸의 정보 카드(처음엔 첫 행), 좁은 화면은 전체 화면 시트. 주소 `?m=kr|us&sel=<코드>` 로 복원.
-- 카드 순서: A 왜 후보에 올랐나(스캔 전략 → 진입 대기 · 후보 유형 · 편입 경로 · 접근 · 수급 · 발화 신호 · 검색식 탈락 · 점수 3축과 뜻 · 플레이북 점수 축 · 등급 근거 축과 규칙) → B 시나리오(스캔 때 플레이북별 정합 + S04 엔진 요청형 시나리오) → C 핵심 레벨(`levels.emphasis` 강조 + 가격 사다리) → D 60일 일봉(`ui.symbol_quick.v1`) → E 최근 이벤트 3 → [종목분석 열기] [비교에 담기].
-- 원시 상태 문구(관측일 없음 · 등급 가중 0 · 실행 id · 만료)는 스캔 한 줄의 점 표지 툴팁으로.
-
-"돌파 대기인데 지지 강조" 원인(2026-09-27 확인): ① 화면 — 옛 표의 핵심 레벨 칸이 진입 대기 라벨과 무관하게 `key_levels.support` 를 첫 줄에 그렸다. ② 투영 — 스캔 파일은 플레이북별 레벨(`playbook_levels`)과 지지·매물·이평·주봉·VP 레벨 20여 개를 들고 있는데, Python export 는 `playbook_levels` 를 버리고 `ui.discover.v1` 은 `key_levels` 중 support·resistance·prior_close 셋만 실었다. 평평한 `support` 는 한 플레이북(스윙 돌파)의 주봉 지지(예: 072950 = 5,750)라 돌파 대기 행에서 뜻이 없다. 고침: 강조 레벨은 서버가 진입 대기 라벨로 정한다(`levels.emphasis` — BREAKOUT_WAIT·RETEST_WAIT = 스캔 전략 자신의 저항, SUPPORT_WAIT·REVERSAL_CONFIRM_WAIT·TRENDLINE_WAIT = 지지, 레벨 없는 라벨 = null + 사유).
+- 목록 = §17 D2(러너 후보, 서버 순서). 폰(≤640px)은 같은 행을 두 줄 카드로(가로 스크롤 없음).
+- 거르기 = 목록 위 드롭다운 — 시장 · 상태 · 진입 단계 · 패키지 · 발견 축 · 등급(러너 행의 서버 값만, 빼기만 한다).
+- 행 클릭 = 러너 후보 서랍(P-02): 시나리오 · 게이트 지금 · 등급·화면(`candidate_grade` — S04 = 등급 · 적중/빠진 축 · 플레이북 점수와 축 · 스타터 원천, 그 밖 패키지 = "등급 규칙 없는 패키지" + 화면 사실(종가 · ATR(14)·RVOL · 시가총액 · 추세 · 상대강도 · 섹터), 문서가 없으면 레지스트리 원인) · 검색식 13(통과 · 탈락 지점 관문 · 판정 못 함) · 발견 태그(가족별, 판정 못 한 태그는 접음) · 자본 순위(배포 고정 셋업 우선순위 표 — 계획기와 같은 읽기) · 종목 투자자 수급(종목분석과 같은 요청 · `FlowDays`) · 상태 기록 · 미진입 · 결정 근거 · [종목분석 열기] [비교에 담기].
 
 | 주소 | 조회 모델 | 원천 | 요청 |
 |---|---|---|---|
@@ -2097,7 +2099,7 @@ SEC 재무 계정별 기간 후속(10-02): 기존 `financialComparison.ts`는 v1
 
 ## 22 단계 8 계약 — 운영 명령 P-11 `ui.human_command.v1` (정본: 이 절 · 2026-09-26 대표님 승인)
 
-> 승인(2026-09-26): "승인할께 그리고 명칭을 좀 명확하게 하면 좋을듯하고 버튼 ui나 그런거 밀어서 실행하던가 꾹 눌러서 실행하던가 해서 잘못 누를일 없게 하면 좋을듯하다 이런 중요 버튼들은". 범위 = Rust 러너의 **운영 제어 명령**(브레이크)과 그 **수동 해제 둘**(킬 해제 · 신규 진입 재개 — 2026-09-26 대표님 "명세대로 맞추기", R-ctl 러너 변경 577ef471). 주문·포지션 명령·그 밖의 위험 증가 명령(ADD·NEW_ENTRY·LIVE_ENABLE)·모드/env/설정 변경은 요청 본문으로 표현할 수 없다. legacy 데스크 쓰기(관심 추가·분석 요청·Toss 새로고침·개선 결정·PDF 업로드)는 문서화된 Rust 쓰기 경로가 없어 "운영 명령 계약 대기" 그대로(아래 후속).
+> 승인(2026-09-26): "승인할께 그리고 명칭을 좀 명확하게 하면 좋을듯하고 버튼 ui나 그런거 밀어서 실행하던가 꾹 눌러서 실행하던가 해서 잘못 누를일 없게 하면 좋을듯하다 이런 중요 버튼들은". 범위 = Rust 러너의 **운영 제어 명령**(브레이크)과 그 **수동 해제 둘**(킬 해제 · 신규 진입 재개 — 2026-09-26 대표님 "명세대로 맞추기", R-ctl 러너 변경 577ef471). 주문·포지션 명령·그 밖의 위험 증가 명령(ADD·NEW_ENTRY)·모드/env/설정 변경은 요청 본문으로 표현할 수 없다. 2026-10-14 부터 실거래 계좌의 켜기·끄기(`LIVE_ENABLE`·`LIVE_DISABLE`, §22.1)가 같은 길로 더해졌다(de f2f55d9ab). legacy 데스크 쓰기(관심 추가·분석 요청·Toss 새로고침·개선 결정·PDF 업로드)는 문서화된 Rust 쓰기 경로가 없어 "운영 명령 계약 대기" 그대로(아래 후속).
 
 권위(새 권위를 만들지 않는다):
 
@@ -2116,8 +2118,8 @@ SEC 재무 계정별 기간 후속(10-02): 기존 `financialComparison.ts`는 v1
 POST 규칙(하나라도 어기면 쓰기·전달 0):
 
 - `Host` = 루프백(§14) · `Origin` = 정확히 `http://<Host>`(이 서버가 준 페이지) · `Sec-Fetch-Site` 가 있으면 `same-origin` · `Content-Type: application/json`(폼 전송은 preflight 없이 못 보냄 — 서버는 CORS 에 답하지 않는다) · `X-Desk-Token` = GET 이 준 프로세스별 토큰(256비트, 재기동마다 새로) · **접속 프로세스 = 운영자**: 토큰은 로컬의 어느 프로세스나 GET 으로 읽을 수 있으므로, 접속의 클라이언트 끝을 가진 프로세스를 OS 에 묻고(`GetExtendedTcpTable` `TCP_TABLE_OWNER_PID_ALL` 의 소유 PID → 그 프로세스 토큰의 사용자 SID, `stock_ipc::windows::process_user_sid`) 배포의 `--human-sid` 와 같을 때만 받는다 — 다르거나 확인하지 못하면 `403 PEER_REFUSED`(Windows 밖에서는 늘 거절) · 본문 4096바이트 이하 · 60초에 10번 · 한 번에 한 명령.
-- 본문 = `{command_id, kind, target{kind, id}, expected_revision, reason}`(모르는 필드 거부). `command_id` = `desk-` 로 시작하는 영숫자·`-`·`_` 13–64자(화면이 만든다). `kind` ∈ 위험 축소 `PAUSE_NEW_RISK`·`KILL_ACTIVATE`·`REQUEST_RECONCILE`·`DRAIN`·`STOP` + 수동 해제 `KILL_RELEASE`·`RESUME_NEW_RISK`(그 밖은 `422 KIND_NOT_OFFERED`). `target` = `SYSTEM:<러너 명령 통로가 받는 계좌>` — 시장 명령은 그 시장 계좌(`KR-SHADOW-1`·`US-SHADOW-1`), DRAIN·STOP 은 플랫폼 전체라 받는 계좌 어느 것이든(화면은 첫 계좌). `reason` = 공백 아닌 500자 이하.
-- **수동 해제(`KILL_RELEASE`·`RESUME_NEW_RISK`)** = 위험 증가 등급: ① `expected_revision` 이 그 계좌의 지금 `human_account_control.revision`(행 없으면 0)과 다르면 표면이 먼저 `409 STALE_REVISION`(원장도 `STALE_COMMAND` — 통과 없음) ② 킬 해제는 킬이 켜져 있을 때만, 재개는 일시정지 중이고 킬이 꺼져 있을 때만(러너 `control.rs` 와 같은 조건 — 킬 해제는 킬이 건 일시정지를 남긴다) ③ 러너 DB 를 지금 읽었고 러너 가동이 확인될 때만 ④ IMP-60 §4 다섯 증거를 싣는다: `state_refresh{read_model_revision = expected_revision, observed_at = 표면이 revision 을 확인한 순간 = 명령 issued_at}` · `expected_revision` · `confirm{actor = 명령 actor(표면 SID), confirmed_at = 같은 순간}`(밀어서 확인) · `approval{approval_id = <command_id>-approval, approver = 같은 운영자, granted_at = 같은 순간}` — **운영자 한 명의 자기 승인이지 이중 통제가 아니다**(id 에 그렇게 적힌다) · `actor_auth` 는 stock-human 이 OS 에서 붙인다.
+- 본문 = `{command_id, kind, target{kind, id}, expected_revision, reason}` + 주문 명령만 `payload`(주문 칸 — §22.1) · 보유 로트 · 주문 대상만 `account`(모르는 필드 거부 · 주문 칸을 받지 않는 종류에 `payload` = `422 DESK_PAYLOAD_NOT_ACCEPTED`). `command_id` = `desk-` 로 시작하는 영숫자·`-`·`_` 13–64자(화면이 만든다). `kind` ∈ 위험 축소 `PAUSE_NEW_RISK`·`KILL_ACTIVATE`·`REQUEST_RECONCILE`·`DRAIN`·`STOP` + 수동 해제 `KILL_RELEASE`·`RESUME_NEW_RISK` + 실거래 계좌의 켜기 `LIVE_ENABLE`(위험 증가)·끄기 `LIVE_DISABLE`(위험 축소, §22.1)(그 밖은 `422 KIND_NOT_OFFERED`). `target` = `SYSTEM:<러너 명령 통로가 받는 계좌>` — 시장 명령은 그 시장 계좌(`KR-SHADOW-1`·`US-SHADOW-1`), DRAIN·STOP 은 플랫폼 전체라 받는 계좌 어느 것이든(화면은 첫 계좌), 켜기·끄기는 배포가 선언한(`live`) 실거래 계좌만(시장 계좌면 `409 NOT_ALLOWED`). `reason` = 공백 아닌 500자 이하.
+- **수동 해제(`KILL_RELEASE`·`RESUME_NEW_RISK`)와 실거래 켜기(`LIVE_ENABLE`)** = 위험 증가 등급: ① `expected_revision` 이 그 계좌의 지금 `human_account_control.revision`(행 없으면 0)과 다르면 표면이 먼저 `409 STALE_REVISION`(원장도 `STALE_COMMAND` — 통과 없음) ② 킬 해제는 킬이 켜져 있을 때만, 재개는 일시정지 중이고 킬이 꺼져 있을 때만(러너 `control.rs` 와 같은 조건 — 킬 해제는 킬이 건 일시정지를 남긴다) · 켜기는 이 선언으로 이미 켜져 있지 않고(`stock_host::live_on::already_on` — 실거래 집행의 승인 판독, `LIVE_ALREADY_ON`: 다시 켜면 켜진 시각이 새로 시작되므로 · 선언이 바뀐 뒤의 켜기는 다시 승인이라 받음) 실거래 집행의 상태 파일(`<state>/live-execd/live_venue_status.json`)이 거부하지 않을 때만 — 러너가 켜기를 거부하는 바로 그 판독(`stock_host::live_on::refusal`, 거부 전용: 파일은 막을 수만 있고 허락하지 못함)을 표면도 써서 막힌 사유 = 러너 거부 문장(`코드: 설명` — `LIVE_STATUS_ABSENT`·`_UNREADABLE`·`_STALE`·`LIVE_VENUE_UNDECLARED`·`LIVE_VENUE_DISABLED` 또는 파일이 적은 거래처 · 켜기 막힘 코드 그대로), 러너는 적용할 때 다시 읽는다 ③ 러너 DB 를 지금 읽었고 러너 가동이 확인될 때만 ④ IMP-60 §4 다섯 증거를 싣는다: `state_refresh{read_model_revision = expected_revision, observed_at = 표면이 revision 을 확인한 순간 = 명령 issued_at}` · `expected_revision` · `confirm{actor = 명령 actor(표면 SID), confirmed_at = 같은 순간}`(밀어서 확인) · `approval{approval_id = <command_id>-approval, approver = 같은 운영자, granted_at = 같은 순간}` — **운영자 한 명의 자기 승인이지 이중 통제가 아니다**(id 에 그렇게 적힌다) · `actor_auth` 는 stock-human 이 OS 에서 붙인다.
 - 같은 id + 같은 본문 = 첫 판정(다시 보내지 않음) · 같은 id + 다른 본문 = `409 COMMAND_ID_CONFLICT`(사유는 앞뒤 공백을 걷어 낸 값으로 저장·비교) · 러너 상태가 지금 허용하지 않음 = `409 NOT_ALLOWED` + 사유 · 해제의 revision 이 낡음 = `409 STALE_REVISION` · DRAIN·STOP 에 감독기 없음 · 가동 확인 안 된 러너에 해제 = `503 NOT_RUNNING`.
 - 사유는 러너 명령 계약에 칸이 없다(계좌 제어 명령은 빈 payload 만 받는다). 표면이 **보내기 전에** `<state-dir>/desk_command_reasons.jsonl` 에 `{command_id, kind, target, expected_revision, reason, asked_at}` 한 줄을 한 번의 쓰기(줄 + 줄바꿈)로 붙이고 fsync 한다(못 쓰면 보내지 않음). 파일을 읽지 못하면(없음 제외) `503 REASONS_UNREADABLE` — 읽지 못한 기록을 "사유 없음"으로 보지 않는다. 해석되지 않는 줄은 버리지 않고 `reason_log.defects` 로 보고한다. 원장을 주석할 뿐 판정하지 않는다.
 - 명령의 `expected_revision` = 1단에서 본 revision(러너 DB 를 못 읽어 모르면 보호 명령에 한해 0 을 싣고 — 해제는 보내지 않는다 — 화면에 그렇게 적는다 — 원장이 실제 값과의 차이를 `StaleObserved` 로 기록), TTL = 60초(stockctl 과 같다), `actor` = 표면 프로세스 SID.
@@ -2132,6 +2134,7 @@ POST 규칙(하나라도 어기면 쓰기·전달 0):
 - `configured · blank_reason`(명령 전체가 꺼진 이유) · `csrf_token`(꺼져 있으면 `null`) · `pipe{accounts[], state_dir}` · `platform{supervisor_live, supervisor_blank_reason, runtime_alive, lifecycle_state, runtime_blank_reason}`(감독기 소유 기록 `stockctl.owner.json` + §16 `runner` 와 같은 `health/*.json` 판정) · `scopes[]` · `recent[]`(human.sqlite 최신 20, 원장 재생 검증을 거친 읽기 전용) · `recent_blank_reason` · `reason_log{status(OK|MISSING|DEFECTS|UNREADABLE), blank_reason, defects[{line, reason}]}|null` · `limits{ttl_ms, rate_max, rate_window_ms, body_max_bytes, reason_max_chars, id_prefix}`.
 - `scopes[]` = 국장 · 미장(`scope:"MARKET"`) · 플랫폼(`scope:"PLATFORM"`): `market · account_id(배포 선언) · target{kind, id} · revision(러너 판독의 revision — 행 없으면 0(러너 human_revision 과 같은 값), 판독 불가·DB 못 읽음이면 null + 사유) · control{state(ABSENT|CLEAR|ENGAGED|UNREADABLE), kill_engaged, paused, reconcile_requested, blank_reason}(판독 불가면 세 값 null) · commands[] · gaps[](지금은 빈 목록)`.
 - `commands[]` = `kind · risk_class · allowed · block(NOT_RUNNING|NOT_ALLOWED) · blank_reason · notice`. 시장 = `PAUSE_NEW_RISK · RESUME_NEW_RISK · KILL_ACTIVATE · KILL_RELEASE · REQUEST_RECONCILE`(대표님 짝이 나란히), 플랫폼 = `DRAIN · STOP`. 꺼지는 조건(서버 판정 순서): 통로 미설정/운영자 SID 아님 → 시장 계좌 없음(러너 DB 를 한 번도 못 읽었으면 "계좌를 모름") · 그 계좌가 `--human-account` 에 없음 → 해제만: 러너 DB 지금 못 읽음 · 러너 가동 확인 안 됨(`NOT_RUNNING`) · 수명 상태 DRAINING·STOPPING·STOPPED · 킬 해제 = 킬 꺼짐 / 재개 = 킬 켜짐 또는 일시정지 아님 → DRAIN·STOP 만: 감독기 멈춤(`NOT_RUNNING`) · 수명 상태 DRAINING·STOPPING·STOPPED(러너가 두 번째 종료를 거부해 DISPATCHED 행이 남으므로) → 브레이크만: 러너 자신의 행이 이미 켜짐이라고 말함(킬 · 일시정지 · 대사 요청 대기 — DB 를 읽었을 때만). 러너 가동 판정·수명 상태·DB 읽기 실패는 브레이크를 막지 않는다(`notice`).
+- 주문 계좌 줄(`order_accounts[]`, §22.1)의 `commands[]` = 실거래(LIVE) 계좌만 `LIVE_ENABLE · LIVE_DISABLE` 두 줄(같은 칸). 끄기는 브레이크라 계좌가 실거래 계좌인지만 본다(러너 가동 판정은 `notice`). 주문 종류는 아직 없고 그 까닭이 `commands_blank_reason`.
 - `notice` = 켜진 명령에 붙는 서버 주의 문장: 브레이크·종료 = 표면 판정(러너 가동 확인 안 됨 · 수명 상태 · DB 못 읽음 · 계좌는 마지막 값) + "그래도 보내면 파이프·원장이 답한다" · 킬 해제 = 일시정지 중이면 "킬이 함께 건 일시정지는 남는다 — 신규 진입은 '신규 진입 재개'까지".
 
 `ui.human_command_receipt.v1` = `command_id · kind · target · expected_revision · reason · reason_blank_reason · asked_at · phase(SENDING|RECEIVED|DISPATCHED|APPLIED|REJECTED|FAILED|UNKNOWN) · in_flight · settled · ledger{state, intake(ACCEPTED|ACCEPTED_STALE|REJECTED), received_at, applied_at, expires_at, rejection{reason, detail}, stale_observed[{stage, expected_revision, current_revision, at}]}|null · ledger_blank_reason · door_error`. `phase` = 원장 행의 상태(행이 없으면 전달 중 `SENDING`, 이 표면이 전달 실패를 받았으면 `FAILED`, 아무 답도 모르면 — 표면 재기동 뒤 · stock-human 이 표면보다 오래 살아 행을 뒤늦게 쓸 수 있음 — `UNKNOWN` "결과 모름"). `settled` = stock-human 이 답했음 — 그 뒤에도 RECEIVED/DISPATCHED 면 "다음 stock-human 실행 때 복구".
@@ -2147,6 +2150,8 @@ POST 규칙(하나라도 어기면 쓰기·전달 0):
 | `REQUEST_RECONCILE` | 장부 대사 요청 | 실행기(execd)에 장부 대사를 요청 · 주문 없음 · 매매 상태는 그대로 |
 | `DRAIN` | 봇 정상 종료(DRAIN) | 신규 위험을 멈추고 정리 절차로 · 감독기가 따라 스택을 내린다 · 다시 켜기는 커맨더 센터 |
 | `STOP` | 봇 종료(STOP) | DRAIN 과 같은 정리 절차 뒤 프로세스를 내리고 상태 폴더를 놓는다(즉시 끊기 아님) |
+| `LIVE_ENABLE` | 실거래 켜기 | 이 계좌로 자동매매 실주문이 나간다 · 끌 때까지, 재시작에도 켜진 채 남는다 · 실거래 계좌 선언(시드 · 상한)이 바뀌면 다시 켜야 한다 |
+| `LIVE_DISABLE` | 실거래 끄기 | 이 계좌의 신규 위험을 멈춘다 · 보유의 보호 매도는 계속 · 화면의 revision 이 바뀌어도 통과(위험 축소) |
 
 "보호 청산은 계속"의 근거(러너 코드에서 확인, 2026-09-26): 킬·일시정지가 막는 곳은 신규 진입 두 곳뿐이다 —
 - 실행 입장: `rust/stock-host/src/execution/runtime.rs:139-157` — 킬(`kill_view`)·일시정지 판정은 `if order.side() == Side::Buy` 안에서만 거절한다. 매도(보호·청산)는 이 분기를 타지 않는다.
@@ -2166,6 +2171,24 @@ POST 규칙(하나라도 어기면 쓰기·전달 0):
 - 해제의 승인은 운영자 자기 승인 한 겹이다(이중 통제가 필요하면 별도 승인자 경로를 명세해야 한다).
 - 사유의 원장 칸(HumanCommand/human.sql) — 지금은 표면의 사유 기록 파일.
 - legacy 쓰기(관심 추가·분류 변경·분석/시나리오 평가 요청·Toss 새로고침·개선 채택/보류·리포트 업로드)와 포지션 보호 명령(REDUCE/EXIT — 수동 청산은 live 전까지 표시하지 않음, §6 P-02)은 Rust 쓰기 경로·명령 어휘가 정해진 뒤.
+
+### 22.1 주문 창 P-15 · 실거래 켜기 패널 (§9-6 · 2026-10-14 정민님 D6 B · D7 가 · D8 가)
+
+> 주문은 새 길을 만들지 않는다: 위 운영 명령과 같은 POST(보안 · 영수증 · 사유 기록) → `stock-human` 원장 → 러너 → 집행 사전 검사 13단계. **주문 종류(`NEW_ENTRY` · `ADD` · `REDUCE` · `EXIT` · `ORDER_CANCEL` · `ORDER_MODIFY`)는 러너의 사람 주문 처리(de)가 들어온 뒤 `OFFERED` 에 들어간다** — 그 전에는 화면이 다 그려지되 확정은 서버 사유("주문 명령은 아직 받지 않음")로 잠긴다. 실거래 켜기 · 끄기(`LIVE_ENABLE` · `LIVE_DISABLE`)는 2026-10-14 `OFFERED` 에 들어갔다(de f2f55d9ab — 러너가 켜기를 적용하면 `human.sqlite` 가 실거래 집행이 읽는 승인 행을 같은 거래로 남긴다). 실거래 계좌는 그 계좌를 켠 뒤에만 나간다(켜는 사람 = 정민님).
+
+| 칸 | P-15 주문 창(종목분석) | 실거래 켜기 패널(자동매매 맨 위) |
+|---|---|---|
+| 질문 | 이 종목을 어느 계좌로, 얼마에, 손절을 어디에 두고 사고팔까 | 실거래 계좌가 켜져 있나, 켜려면 무엇이 막고 있나 |
+| 기능 | 떠 있는 창(머리로 옮김 · 자리 기억 · 접으면 "주문 · 종목 · 미체결 n") · 계좌(Shadow · 모의 KIS · 실거래 토스, 이 시장) · 매수 = 신규 진입(손절선 필수 — 러너 시나리오 · 보유 손절 자리로 미리 채움) · 매도 = 보유 로트 줄이기 · 청산 · 지정가 · 시장가 · 체결 조건(Shadow · 모의 = 당일, 토스 = 당일 · 시가(국장) · 종가(미장 지정가)) · 차트의 지정가 · 손절 · 익절 선을 끌면 칸이, 칸을 고치면 선이(D8 가) · 확정 = Shadow · 모의 버튼, 실거래 밀어서 + 1억 원 이상(또는 금액을 화면이 모르는 시장가 · 미장)은 금액 한 번 더(D7 가 — `confirm_high_value`) · 영수증 | 선언된 실거래 계좌마다 한 줄: 켜짐 · 꺼짐(실거래 집행이 읽은 승인 — 명령 · 시각) · 전제 조건 n/6 · [켜기](밀어서 · 사유 · 상한 표시) 또는 [끄기](버튼 한 번 — 신규 위험만 멈춤, 보유 보호 매도는 계속). 펼치면 전제 조건 여섯(레지스트리 말 · 충족/막힘/판정 안 됨) · 거래처 · 신규 위험 · 주문가능현금 · 주문 연결 · 예비 손절 · 운영자에게 넘김 |
+| 안 들어가는 것 | 자동 주문의 정정 · 취소(시스템 관리) · 계좌 켜기(→ 패널) · 브레이크(→ P-11) · 수량 · 위험 금액 계산(서버 값만) | 주문(→ P-15) · 킬 · 일시정지(→ P-11) · 계좌 장부(→ 자동매매 계좌 모델 `account=`) |
+| 원천 | `ui.human_command.v1` `order_accounts[]`(갈래 · 거래처 · 시장 · 대상 · revision · 제어 · 보낼 수 있는 명령) · `ui.runtime_account.v1`(보유 로트 · `state_revision` · 미체결 · 장부 현금 · 예약) · `ui.order_preview.v1` · `ui.runtime_live_accounts.v1` · 실시간 시세(시장가 미리보기 가격) · `ui.runtime_instrument.v1` `instrument_ids` | `ui.runtime_live_accounts.v1` · `ui.human_command.v1` `order_accounts[]` |
+| 빈 상태 | 계좌 없음 = 그 사유(창은 열리되 확정 잠김) · 실거래 꺼짐 = "실거래 꺼짐 — 자동매매에서 켜기 →" · 미리보기 칸 없음 = 그 칸의 서버 사유(0 금지) · 거부 = 영수증에 사전 검사 사유(사전 말) | 미선언 = 한 줄("실거래 계좌 미선언 — 원인") · 집행 미보고 · 낡은 상태 파일 = 그 문장 |
+| 완료 조건 | ① Shadow · 모의로 매수 · 매도 · 지정가 · 시장가가 영수증까지(실거래 없음) ② 손절선 없는 매수는 서버 거부 + 사유 ③ 선 ↔ 칸 양방향 ④ 실거래 꺼진 계좌는 확정 잠김 ⑤ 화면에 코드 · 해시 · 계좌번호 0 ⑥ 정민님 확인 | ① 전제 조건 여섯이 집행 판정 그대로 ② 막힘이 있으면 켜기 잠김(서버 `allowed`) ③ 끄기는 revision 이 바뀌어도 통과 |
+
+- **주문 칸**(`payload`, 서버 `OrderAsk` — 10진 문자열 · 낱말만, 단위는 서버가 시장에 맞춰 `Fixed` 로): `NEW_ENTRY{instrument_id(러너 종목 id KR:005930), side BUY, order_type, qty, limit_price(지정가만), tif, stop_line(필수), tp_line?, confirm_high_value?}` · `ADD{order_type, qty, limit_price?, tif}` · `REDUCE{qty, order_type?, limit_price?, tif?}` · `EXIT{order_type?, limit_price?, tif?}` · `ORDER_MODIFY{qty?, limit_price?}`(하나는 필요) · 나머지 종류는 칸 없음. 입구 규칙 = 종류가 받지 않는 칸 거부 · 지정가에만 가격 · OPG 국장만 · CLS 미장 지정가만 · 수량 정수 주 · 가격은 시장 자릿수까지(반올림 없이 거부) — `DESK_ORDER_FIELD_MISSING` · `DESK_ORDER_FIELD_INVALID` · `DESK_ORDER_TIF_REFUSED`. 호가 단위 · 가격 범위 · 매수가능 · 매도가능은 사전 검사가 거른다.
+- **대상**: 계좌(`SYSTEM:<계좌>` — 신규 진입 · 켜기 · 끄기, revision = 그 계좌 제어 revision) · 보유 로트(`POSITION:<로트>` + `account` — 추가 · 줄이기 · 청산, revision = `open_positions.state_revision`) · 주문(`ORDER:<주문>` + `account` — 정정 · 취소, 사람이 낸 주문만). 위험 증가(신규 진입 · 추가 · 켜기 · 정정 · 취소)는 낡은 revision 이면 거부, 위험 축소(줄이기 · 청산 · 끄기)는 통과하고 원장에 기록.
+- **`ui.order_preview.v1`**(`GET /api/v1/instrument/order-preview?market&symbol&account&side[&price&qty]`): 러너 · 사전 검사의 계산 그대로 — 호가 단위(`stock_data::tick`, 단위 밖이면 아래 · 위 가격) · 가격 제한폭(국장: 직전 개장일 원가 종가 × 오늘 기업행동 → `kr_reference_price` → `kr_limit_prices`, 러너 `price_band` 와 같은 순서 · 빈 칸 사유 = 러너 코드) · 한 번 체결의 수수료 · 세금(계좌 자신의 표 `FeeSchedule::fill_fee`) · 증권사 주문가능(모의 · 실거래, 집행 상태 파일) · Shadow 매수 한도는 규칙 문장(사전 검사 11: 매수 금액 ≤ 장부 현금 − 예약)만 — 빼기는 하지 않는다. 매도가능 = 고른 로트의 수량(러너가 로트별로 줄인다). 토스 실거래 계좌는 `broker_limits` — 브로커 뷰(읽기 전용)가 보유 종목마다 읽은 판매가능 수량(매 동기화) · 상하한가(하루 한 번) · 계좌의 수수료율(하루 한 번, 오늘 적용 행)을 `toss_account.sqlite` `order_limits` 행에서 그대로(15분 넘으면 낡음 표시, 보유하지 않은 종목 = 해당 없음 사유, 증권사 거부 = HTTP 상태와 함께 사유).
+- **`ui.runtime_live_accounts.v1`**(`/api/v1/runtime/live-accounts`): 배포의 `live[]` 선언(인증 파일 경로는 읽지도 싣지도 않음) × `<state_dir>/live-execd/live_venue_status.json`(30초마다 다시 씀) — 거래처 상태 · 승인 · 전제 조건 여섯(`LiveOnBlocker::ALL`, 집행 `on_blockers` 로 충족/막힘, 열리지 않은 거래처면 판정 안 됨) · 신규 위험 · 현금 · 상한 · 예비 손절 · 신선도(현금 확인 주기 넘으면 STALE). 모든 자동매매 탭이 30초마다 묻는 모델이라 DB 를 읽지 않는다.
 
 ## 23 참조 데이터 생산자 — 수급 · 섹터 ETF · 종목명 사전 · 지평 점수 · core 스크린 · 태그 edge · 시가 갭 시계열 (2026-09-27)
 

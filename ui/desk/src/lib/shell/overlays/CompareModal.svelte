@@ -1,17 +1,20 @@
 <script lang="ts">
   /**
-   * P-09 비교 모달(§6 — 가운데 720px · 폰 전체 시트). 시장 후보 비교 바구니의 최대 3종목을 나란히: 등급·근거 축 · 점수 3축 ·
-   * 스캔 전략 → 유력 진입 전략 · 핵심 레벨 · 현재가 · 시나리오 정합 · 러너 상태 · 논지 상태. 값은 `ui.discover.v1` 행 그대로(§17) —
-   * 비교 점수·순위·추천을 만들지 않는다. 60일 일봉 · 밸류에이션 · 최근 이벤트는 칸마다 §19 `ui.symbol_quick.v1`(CompareQuickCell).
-   * 바구니는 시장을 섞을 수 있다(행이 제 시장을 들고 있다) — 가격 단위는 시장마다 다르다.
+   * P-09 비교 모달(§6 — 가운데 720px · 폰 전체 시트). 시장 후보 비교 바구니의 최대 3 러너 후보를 나란히: 등급(러너가 다시 적은 §3-3 —
+   * 등급 규칙이 없는 패키지는 검색식 통과 수) · 상태 · 패키지·발견 축 · 시나리오(진입·손절·목표·기다리는 것) · 러너 기준가 · 진입까지 ·
+   * 마지막 미진입. 값은 `ui.discover.v1` runner 행 그대로(§17) — 비교 점수·순위·추천을 만들지 않는다. 60일 일봉 · 밸류에이션 · 최근
+   * 이벤트는 칸마다 §19 `ui.symbol_quick.v1`(CompareQuickCell). 구 스캔 행 비교(점수 3축·스캔 전략·정합)는 ③(2026-10-14)에서 원천과
+   * 함께 없앴다. 바구니는 시장을 섞을 수 있다(키가 제 시장을 들고 있다) — 가격 단위는 시장마다 다르다.
    */
-  import type { DiscoverMarket, ScanRow } from '../../data/discover';
+  import type { DiscoverMarket } from '../../data/discover';
+  import type { RunnerCandidateRow } from '../../data/runtime';
   import { reasonText } from '../../blank';
   import { demandTopics, desk } from '../../data/client.svelte';
-  import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
   import { discoverState } from '../../pages/discover/state.svelte';
-  import { priceText, primaryRunner, rowKey, scoreText } from '../../pages/discover/view';
+  import { gradeAbsentText, keyMarket, rowKey } from '../../pages/discover/view';
+  import { decimalText, distanceCell, markCell } from '../../pages/auto/view';
+  import { tip } from '../tooltip.svelte';
   import CompareQuickCell from './CompareQuickCell.svelte';
   import Term from '../../widgets/Term.svelte';
   import Modal from '../Modal.svelte';
@@ -20,27 +23,24 @@
   let { entry }: { entry: OverlayEntry } = $props();
 
   // 바구니의 시장만 요구한다(페이지 밖에서 열려도 값이 오게).
-  const markets = $derived([...new Set(discoverState.compare.map((k) => k.split(':')[0]))].filter((m): m is DiscoverMarket => m === 'KR' || m === 'US'));
+  const markets = $derived([...new Set(discoverState.compare.map(keyMarket))].filter((m): m is DiscoverMarket => m !== null));
   $effect(() => demandTopics(`p09-${entry.id}`, markets.map((m) => (m === 'KR' ? 'discoverKr' : 'discoverUs'))));
 
   const rowsByKey = $derived.by(() => {
-    const out = new Map<string, ScanRow>();
-    for (const env of [desk.discoverKr.env, desk.discoverUs.env]) {
-      for (const row of env?.data.rows ?? []) out.set(rowKey(row), row);
+    const out = new Map<string, RunnerCandidateRow>();
+    for (const [market, env] of [['KR', desk.discoverKr.env], ['US', desk.discoverUs.env]] as const) {
+      for (const row of env?.data.runner.rows ?? []) out.set(rowKey(market, row), row);
     }
     return out;
   });
 
-  const picked = $derived(discoverState.compare.map((key) => ({ key, row: rowsByKey.get(key) ?? null })));
+  const picked = $derived(discoverState.compare.map((key) => ({ key, market: keyMarket(key), row: rowsByKey.get(key) ?? null })));
 
-  function supported(row: ScanRow): string[] {
-    return (row.match?.outcomes ?? []).filter((o) => o.status === 'SUPPORTED' && o.playbook).map((o) => o.playbook as string);
-  }
-
-  /** 러너 결합이 null 인 행의 사유 — 그 시장 조회 모델의 runner_join_blank_reason(없으면 러너 원천 blank_reason). */
-  function runnerJoinReason(market: DiscoverMarket): string {
+  /** 그 시장 러너 원천의 사유(행이 없을 때). */
+  function runnerReason(market: DiscoverMarket | null): string | null {
+    if (market === null) return null;
     const d = (market === 'KR' ? desk.discoverKr : desk.discoverUs).env?.data ?? null;
-    return reasonText(d?.runner_join_blank_reason ?? d?.runner.blank_reason);
+    return d ? reasonText(d.runner.blank_reason ?? d.runner.runtime_source.blank_reason, d.runner.runtime_source.status) : null;
   }
 
   function remove(key: string) {
@@ -50,55 +50,68 @@
 </script>
 
 <Modal {entry} title="비교 — {picked.length}종목">
-  {#snippet subtitle()}<span>시장 후보에서 담은 종목 · 값은 스캔·러너 사실 그대로(순위·추천 없음)</span>{/snippet}
+  {#snippet subtitle()}<span>시장 후보에서 담은 러너 후보 · 값은 러너 기록 그대로(순위·추천 없음)</span>{/snippet}
   {#if picked.length === 0}
-    <p class="blank">비교 바구니가 비어 있다 — 후보 표에서 최대 3종목을 체크한다</p>
+    <p class="blank">비교 바구니가 비어 있다 — 러너 후보 서랍이나 종목 서랍의 [비교에 담기]로 최대 3종목</p>
   {:else}
     <div class="cols" style:--n={picked.length}>
       {#each picked as p (p.key)}
         <section class="col" aria-label={p.row?.name ?? p.key}>
-          {#if p.row}
+          {#if p.row && p.market}
             {@const r = p.row}
-            {@const run = primaryRunner(r.runner)}
+            {@const m = p.market}
+            {@const g = r.candidate_grade}
+            {@const cur = markCell(r.current, now.ms)}
             <header class="ch">
-              <h3>{r.name ?? r.symbol}</h3>
-              <span class="dim mono">{r.symbol} · {r.market}</span>
+              <h3>{r.name ?? r.symbol ?? r.instrument_id}</h3>
+              <span class="dim mono">{r.symbol ?? r.instrument_id} · {m}</span>
               <button type="button" class="x" onclick={() => remove(p.key)} aria-label="{r.name ?? r.symbol} 비교에서 빼기">빼기</button>
             </header>
             <dl class="kv">
-              <div><dt>등급</dt><dd>{r.grade?.grade ?? '—'}{#if r.grade?.axes_hit.length} · {#each r.grade.axes_hit as a, i (a)}{i > 0 ? ', ' : ''}<Term domain="axis" code={a} />{/each}{/if}</dd></div>
-              <div><dt>점수 3축</dt><dd class="tnum">맥락 {scoreText(r.scores.context)} · 스윙 {scoreText(r.scores.swing)} · 장중 {scoreText(r.scores.intraday)}</dd></div>
               <div>
-                <dt>전략</dt>
+                <dt>등급</dt>
                 <dd>
-                  <Term domain="strategy" code={r.scan_strategy ?? r.scan_strategies[0] ?? null} empty="—" /> →
-                  {#if supported(r).length}{#each supported(r) as s, i (s)}{i > 0 ? ' · ' : ''}<Term domain="strategy" code={s} />{/each}{:else}<Term domain="strategy" code={r.entry_strategy ?? r.playbook} empty="—" />{/if}
+                  {#if g === null}
+                    <span class="dim">이 응답에 등급 문서 칸이 없음 — 서버 갱신 전 응답</span>
+                  {:else if g.kind === 'graded'}
+                    {g.grade}{#if g.axes_hit.length} · {#each g.axes_hit as a, i (a)}{i > 0 ? ', ' : ''}<Term domain="axis" code={a} />{/each}{/if}{#if g.a_reachable}<span class="dim"> · A 가능(판정 못 한 축)</span>{/if}
+                  {:else if g.kind === 'screen'}
+                    등급 규칙 없는 패키지 <span class="dim">· 검색식 통과 {g.screeners.filter((s) => s.verdict === 'MATCH').length}/{g.screeners.length}</span>
+                  {:else}
+                    {@const a = gradeAbsentText(g)}
+                    <span class="dim" use:tip={a.tip}>{a.text}</span>
+                  {/if}
                 </dd>
               </div>
-              <div><dt>핵심 레벨</dt><dd class="tnum">지지 {priceText(r.key_levels?.support ?? null, r.market)} · 저항 {priceText(r.key_levels?.resistance ?? null, r.market)}</dd></div>
+              <div><dt>상태</dt><dd><Term domain="candidateState" code={r.state} />{#if r.entry_state} · <Term domain="entryState" code={r.entry_state} />{/if}</dd></div>
+              <div><dt>패키지 · 발견 축</dt><dd><span use:tip={`${r.strategy_id}@${r.strategy_version}`}><Term domain="strategy" code={r.strategy_id} /></span> · <Term domain="discoveryAxis" code={r.discovery_axis} /></dd></div>
               <div>
-                <dt>현재가</dt>
+                <dt>시나리오</dt>
                 <dd class="tnum">
-                  {priceText(r.current_price, r.market)}{r.current_price_stale ? ' · STALE' : ''}{r.current_price_asof ? ` · ${kstStamp(r.current_price_asof, now.minute)}` : ''}
-                  {#if r.current_price === null}<span class="dim"> — 스캔 때 {priceText(r.reference_price.value, r.market)}</span>{/if}
+                  {#if r.scenario}
+                    진입 {decimalText(r.scenario.entry)} · 손절 {r.scenario.stop ? decimalText(r.scenario.stop) : '—'} · 목표 {r.scenario.target ? decimalText(r.scenario.target) : '—'}
+                    <span class="dim"> · {r.scenario.wait_label}</span>
+                  {:else}
+                    <span class="dim">시나리오 없음 — 아직 <Term domain="candidateState" code={r.state} /> 단계</span>
+                  {/if}
                 </dd>
               </div>
-              <div><dt>시나리오 정합</dt><dd>{#if r.match}<Term domain="matchStatus" code={r.match.status} />{#each r.match.outcomes as o, i (i)} · <Term domain="strategy" code={o.playbook} /> <Term domain="matchStatus" code={o.status} />{#if o.rejection_reason} (<Term domain="rejection" code={o.rejection_reason} />){/if}{/each}{:else}<span class="dim">정합 결과 없음</span>{/if}</dd></div>
-              <div><dt>논지</dt><dd>{#if r.thesis}<Term domain="thesisState" code={r.thesis.state} />{r.thesis.days_tracked !== null ? ` · ${r.thesis.days_tracked}일째` : ''}{:else}<span class="dim">—</span>{/if}</dd></div>
+              <div><dt>현재가(러너)</dt><dd class="tnum" use:tip={cur.tip}>{cur.text}{cur.stale ? ' · 낡음' : ''}</dd></div>
               <div>
-                <dt>러너</dt>
-                <dd>
-                  {#if r.runner === null}<span class="dim">{runnerJoinReason(r.market)}</span>{:else if run === null}<span class="dim">러너 후보 아님</span>{:else}<Term domain="candidateState" code={run.state} />{#if run.entry_state} · <Term domain="entryState" code={run.entry_state} />{/if}{#if run.wait_label} · {run.wait_label}{/if}{/if}
+                <dt>진입까지</dt>
+                <dd class="tnum">
+                  {#if r.distance}{@const dist = distanceCell(r.distance.entry, r.distance)}<span use:tip={dist.tip}>{dist.text}</span>{:else}<span class="dim">{r.scenario ? '이 조회 모델에는 러너 거리가 없음(세대 10 이전 러너)' : '시나리오가 없어 진입가 없음'}</span>{/if}
                 </dd>
               </div>
+              <div><dt>마지막 미진입</dt><dd><Term domain="noTrade" code={r.last_why_not} /></dd></div>
             </dl>
-            {#if (r.market === 'KR' || r.market === 'US') && r.symbol}<CompareQuickCell market={r.market} symbol={r.symbol} />{/if}
+            {#if r.symbol}<CompareQuickCell market={m} symbol={r.symbol} />{/if}
           {:else}
             <header class="ch">
               <h3 class="mono">{p.key}</h3>
               <button type="button" class="x" onclick={() => remove(p.key)}>빼기</button>
             </header>
-            <p class="blank">지금 받은 후보 목록에 이 행이 없다(목록이 바뀌었거나 아직 받는 중)</p>
+            <p class="blank">지금 받은 러너 후보 목록에 이 후보가 없다(닫혔거나 아직 받는 중){runnerReason(p.market) ? ` — ${runnerReason(p.market)}` : ''}</p>
           {/if}
         </section>
       {/each}

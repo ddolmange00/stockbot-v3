@@ -6,7 +6,8 @@
 
 use stock_domain::numeric::Price;
 use stock_position::policies::ladder::{breakeven_level, structure_level};
-use stock_strategy::playbook::pm::MovingAverage;
+use stock_strategy::lifecycle::BRK_PB_BAND_ATR_PPM;
+use stock_strategy::playbook::pm::{Invalidation, MovingAverage};
 
 use super::FeatureRow;
 use super::bar::EMPTY_LADDER_FACTS;
@@ -47,6 +48,83 @@ pub(super) fn level(name: &str, c: &LotCtx<'_>, row: &FeatureRow<'_>) -> Option<
         "trail_swing_low" => row.number("trail_swing_low"),
         // PB-MOM after its first session: that session's structure low, as frozen.
         "mom_day_low" => c.lot.memory.mom_day_low.filter(|low| low.scale() == scale),
+        // A zone breakout's H': X' as the breakout left it less the entry's cushion; none at or
+        // under zero.
+        "h_prime" => {
+            let x = c.lot.memory.entry_structure_lo?;
+            let h = x.raw().saturating_sub(c.lot.memory.zone.as_ref()?.cushion);
+            (h > 0).then(|| Price::new(h, x.scale()).ok()).flatten()
+        }
+        // A weak rejection's trail: the latest confirmed M15 swing low since the fill.
+        "m15_swing_low_since_fill" => c.bar?.zone.trail,
+        // PB-BRK B2: the breakout band's floor `pivot − ⌈0.5 D1 ATR⌉ − (X − H)` (`invalid::brk_b2`),
+        // frozen when B2 first holds; none at or under zero.
+        "brk_b2_raise" => match c.invalid_raise_or_taken(Invalidation::BrkB2) {
+            (Some(frozen), _) => Some(frozen),
+            (None, true) => None,
+            (None, false) => {
+                let pivot = c.lot.memory.breakout?.pivot;
+                brk_b2_floor(pivot, c.bar?.ladder?.daily_atr?, c.cushion()?)
+            }
+        },
+        // PB-REV R2: the spring's low `X` as it stands, frozen when R2 first holds.
+        "rev_r2_raise" => match c.invalid_raise_or_taken(Invalidation::RevR2) {
+            (Some(frozen), _) => Some(frozen),
+            (None, true) => None,
+            (None, false) => c.lot.memory.entry_structure_lo,
+        },
+        // PB-MOM: the low of the M1 bar the entry filled in, as frozen — on the freeze event the
+        // feature layer's reading of it.
+        "entry_bar_low" => c
+            .lot
+            .memory
+            .invalid
+            .as_ref()
+            .and_then(|memory| memory.entry_bar_low)
+            .or_else(|| row.number("fill_bar_low")),
+        // PB-EVT: the gap's midpoint, as frozen — on the freeze event the feature layer's.
+        "gap_mid" => c
+            .lot
+            .memory
+            .invalid
+            .as_ref()
+            .and_then(|memory| memory.gap_mid)
+            .or_else(|| row.number("gap_midpoint")),
         _ => None,
+    }
+}
+
+/// PB-BRK B2's raise (`invalid::brk_b2`): the breakout band's floor `pivot − ⌈ATR ×
+/// BRK_PB_BAND_ATR_PPM / 10⁶⌉ − cushion`; none at or under zero.
+fn brk_b2_floor(pivot: Price, atr: Price, cushion: i64) -> Option<Price> {
+    let band =
+        (i128::from(atr.raw()) * i128::from(BRK_PB_BAND_ATR_PPM) + 999_999).div_euclid(1_000_000);
+    let floor = i128::from(pivot.raw()) - band - i128::from(cushion);
+    i64::try_from(floor)
+        .ok()
+        .filter(|floor| *floor > 0)
+        .and_then(|floor| Price::new(floor, pivot.scale()).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(raw: i64) -> Price {
+        Price::new(raw, 0).expect("price")
+    }
+
+    /// The host's `invalid.rs` `brk_b2_raises_to_the_band_floor_without_follow_through` level:
+    /// pivot 10,000, ATR 100, cushion 120 — 10,000 − ⌈50⌉ − 120 = 9,830; a floor at or under
+    /// zero raises nothing. (The condition itself is 8f's `brk_b2_fires_without_follow_through`.)
+    #[test]
+    fn brk_b2_raises_to_the_band_floor_less_the_cushion() {
+        assert_eq!(brk_b2_floor(p(10_000), p(100), 120), Some(p(9_830)));
+        assert_eq!(
+            brk_b2_floor(p(10_000), p(101), 120),
+            Some(p(9_829)),
+            "ceil(50.5)"
+        );
+        assert_eq!(brk_b2_floor(p(100), p(100), 50), None);
     }
 }

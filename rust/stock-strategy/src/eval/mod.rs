@@ -636,6 +636,24 @@ impl EntryDecision {
     pub fn outcome(&self) -> EntryOutcome {
         self.outcome
     }
+
+    /// Every reason of every undecidable verdict, sorted by input and
+    /// deduplicated (one input read by two guards is one slot, so its reason is
+    /// identical): the inputs a data wait names.
+    pub fn undecidable_reasons(&self) -> Vec<UndecidableReason> {
+        let mut reasons: Vec<UndecidableReason> =
+            [&self.invalidate, &self.can_arm, &self.can_trigger]
+                .into_iter()
+                .filter_map(|verdict| match verdict {
+                    Verdict::Undecidable(reasons) => Some(reasons.iter().cloned()),
+                    Verdict::True | Verdict::False => None,
+                })
+                .flatten()
+                .collect();
+        reasons.sort_by(|left, right| left.input.cmp(&right.input));
+        reasons.dedup();
+        reasons
+    }
 }
 
 /// Evaluates the three guards of `entry` on `input` and classifies them.

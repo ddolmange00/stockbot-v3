@@ -12,7 +12,7 @@ use stock_data::calendar::{local_datetime, market_tz};
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Price, Qty};
 use stock_execution::OrderSession;
-use stock_features::{DecisionPrice, Subject, SubjectAnchors, params};
+use stock_features::{BrokenBand, DecisionPrice, Subject, SubjectAnchors, params};
 use stock_judge::Cell;
 use stock_judge::columns::{input_missing, input_unsupported};
 use stock_position::policies::LotGeometry;
@@ -21,17 +21,20 @@ use stock_position::policies::ladder::{
     LadderParams, RaiseInputs, breakeven_stage, sized_add, structure_stage,
 };
 use stock_position::policies::pyramid::{PyramidInputs, PyramidRefusal, PyramidVerdict};
-use stock_position::{PositionError, PositionPhase, Sleeve, StrategyParams};
-use stock_strategy::playbook::pm::{AddTrigger, MovingAverage};
+use stock_position::{PositionError, PositionPhase, RungKind, RungStatus, Sleeve, StrategyParams};
+use stock_strategy::playbook::Playbook;
+use stock_strategy::playbook::pm::{AddTrigger, Invalidation, MovingAverage};
 
 use super::super::{
-    EXT_BREACH_ATR_PPM, Grid, InstrumentGates, ManagedLot, PmPackage, ProtectRequest,
+    BreakoutBar, BreakoutMark, EXT_BREACH_ATR_PPM, Grid, InstrumentGates, ManagedLot, PmPackage,
+    ProtectRequest, ZONE_APPROACH_ATR_PPM, ZONE_TP_MIN_STRENGTH_MILLI, ZoneBand, ZoneMemory,
     before_rebase, deadline_passed, fixed_statistic, ladder_legs_done, lot_playbook, playbook_risk,
     x_judged_on,
 };
 use super::bar::{BarFacts, EMPTY_LADDER_FACTS};
 use super::close::CloseFacts;
-use super::{Family, Number, StateArm, Truth, number, truth};
+use super::zone::{judged_band, same_band};
+use super::{Family, FeatureRow, FeatureSubject, Number, StateArm, Truth, number, truth};
 
 /// One held lot judged on one event.
 pub(in crate::composition::manage) struct LotCtx<'a> {
@@ -230,6 +233,71 @@ impl LotCtx<'_> {
     fn adds_taken(&self) -> Option<u32> {
         self.lot.state.pyramid_book().map(|book| book.adds_taken)
     }
+
+    /// The lot's zone memory.
+    fn zone(&self) -> Cell<&ZoneMemory> {
+        self.lot
+            .memory
+            .zone
+            .as_ref()
+            .ok_or_else(|| input_missing("zone"))
+    }
+
+    /// The playbook the core invalidation reads the lot by (`invalid_step`'s): PB-BRK entered
+    /// after its D1 confirmation is PB-BRK-PB.
+    fn invalid_kind(&self) -> Option<Playbook> {
+        let rule = self.package.ladder?.playbooks?;
+        let kind = lot_playbook(self.lot, &rule)?;
+        let confirmed = matches!(
+            self.lot.memory.breakout,
+            Some(BreakoutMark {
+                bar: Some(BreakoutBar::AfterConfirmed),
+                ..
+            })
+        );
+        Some(if kind == Playbook::Brk && confirmed {
+            Playbook::BrkPb
+        } else {
+            kind
+        })
+    }
+
+    /// `it` is one of the lot's playbook's core invalidations.
+    fn invalid_applies(&self, it: Invalidation) -> bool {
+        self.invalid_kind()
+            .is_some_and(|kind| Invalidation::of(kind).contains(&it))
+    }
+
+    /// The level `it` froze when it first held, and whether it held (the memory's held marks).
+    pub(super) fn invalid_raise_or_taken(&self, it: Invalidation) -> (Option<Price>, bool) {
+        let mark = self
+            .lot
+            .memory
+            .invalid
+            .as_ref()
+            .and_then(|memory| memory.held.iter().find(|mark| mark.code == it.code()));
+        (mark.and_then(|mark| mark.raise_to), mark.is_some())
+    }
+
+    /// The entry's cushion `X − H`: the zone's, else the entry structure low less the initial
+    /// stop (`invalid_step`'s).
+    pub(super) fn cushion(&self) -> Option<i64> {
+        let lot = self.lot;
+        match (
+            lot.memory.zone.as_ref(),
+            lot.memory.entry_structure_lo,
+            lot.state.initial_stop(),
+        ) {
+            (Some(zone), _, _) => Some(zone.cushion),
+            (None, Some(x), Some(h)) => Some(x.raw().saturating_sub(h.raw()).max(0)),
+            _ => None,
+        }
+    }
+
+    /// The band the zone's resistance rows judge (`zone::judged_band`).
+    fn band(&self, row: &FeatureRow<'_>) -> Cell<ZoneBand> {
+        judged_band(self.lot, row).ok_or_else(|| input_missing("structure_confluence"))
+    }
 }
 
 impl Family for LotCtx<'_> {
@@ -245,6 +313,12 @@ impl Family for LotCtx<'_> {
             ],
             // The session low's minute (`ext_low_before_rebase`; the fact a sale names).
             ("exit" | "extended", "ext") => &["ext_low_ns"],
+            // The band a watch takes and its approach (`zone::judged_band`, `band_lo_less_approach`).
+            // The values the freeze event freezes (`entry_bar_low`, `gap_mid`).
+            ("invalid", "freeze") => &["fill_bar_low", "gap_midpoint"],
+            ("zone.resist" | "zone.support", "bar") => {
+                &["res1_lo", "res1_hi", "res1_strength", "res1_id", "atr_14"]
+            }
             _ => &[],
         }
     }
@@ -477,6 +551,114 @@ impl Family for LotCtx<'_> {
                     playbook.params.add == AddTrigger::BreakoutPullbackReclaim
                 }))
             }),
+            // ── the core invalidation (invalid: preservation map B.3) ──
+            // bar_step's gate (the manage window, an actionable bar, the lot filled) and
+            // invalid_step's: the memory of the entry's level on the lot's scale.
+            "invalid_ready" => truth(|c, _| {
+                let scale = c.lot.state.avg_price().scale();
+                Ok(c.bar()?.judgeable
+                    && c.lot.memory.first_fill_ns.is_some()
+                    && c.lot
+                        .memory
+                        .invalid
+                        .as_ref()
+                        .is_some_and(|memory| memory.level.scale() == scale))
+            }),
+            "legs_open" => truth(|c, _| {
+                Ok(c.lot.state.ladder().rungs().iter().any(|rung| {
+                    rung.kind() == RungKind::Ladder
+                        && matches!(
+                            rung.status(),
+                            RungStatus::Planned | RungStatus::Working | RungStatus::CancelPending
+                        )
+                }))
+            }),
+            "entry_bar_low_to_freeze" => truth(|c, row| {
+                Ok(c.invalid_kind() == Some(Playbook::Mom)
+                    && c.lot
+                        .memory
+                        .invalid
+                        .as_ref()
+                        .is_some_and(|memory| memory.entry_bar_low.is_none())
+                    && row.number("fill_bar_low").is_some())
+            }),
+            "gap_mid_to_freeze" => truth(|c, row| {
+                Ok(c.invalid_kind() == Some(Playbook::Evt)
+                    && c.lot
+                        .memory
+                        .invalid
+                        .as_ref()
+                        .is_some_and(|memory| memory.gap_mid.is_none())
+                    && row.number("gap_midpoint").is_some())
+            }),
+            "invalid_brk_b2_applies" => truth(|c, _| Ok(c.invalid_applies(Invalidation::BrkB2))),
+            "invalid_brk_b2_taken" => {
+                truth(|c, _| Ok(c.invalid_raise_or_taken(Invalidation::BrkB2).1))
+            }
+            "invalid_brkpb_p2_applies" => {
+                truth(|c, _| Ok(c.invalid_applies(Invalidation::BrkPbP2)))
+            }
+            "invalid_brkpb_p2_taken" => {
+                truth(|c, _| Ok(c.invalid_raise_or_taken(Invalidation::BrkPbP2).1))
+            }
+            "invalid_ret_p2_applies" => truth(|c, _| Ok(c.invalid_applies(Invalidation::RetP2))),
+            "invalid_ret_p2_taken" => {
+                truth(|c, _| Ok(c.invalid_raise_or_taken(Invalidation::RetP2).1))
+            }
+            "invalid_ret_p3_applies" => truth(|c, _| Ok(c.invalid_applies(Invalidation::RetP3))),
+            "invalid_ret_p3_taken" => {
+                truth(|c, _| Ok(c.invalid_raise_or_taken(Invalidation::RetP3).1))
+            }
+            "invalid_pull_l1_applies" => truth(|c, _| Ok(c.invalid_applies(Invalidation::PullL1))),
+            "invalid_pull_l1_taken" => {
+                truth(|c, _| Ok(c.invalid_raise_or_taken(Invalidation::PullL1).1))
+            }
+            "invalid_pull_l2_applies" => truth(|c, _| Ok(c.invalid_applies(Invalidation::PullL2))),
+            "invalid_pull_l2_taken" => {
+                truth(|c, _| Ok(c.invalid_raise_or_taken(Invalidation::PullL2).1))
+            }
+            "invalid_rev_r2_applies" => truth(|c, _| Ok(c.invalid_applies(Invalidation::RevR2))),
+            "invalid_rev_r2_taken" => {
+                truth(|c, _| Ok(c.invalid_raise_or_taken(Invalidation::RevR2).1))
+            }
+            "invalid_mom_m2_applies" => truth(|c, _| Ok(c.invalid_applies(Invalidation::MomM2))),
+            "invalid_mom_m2_taken" => {
+                truth(|c, _| Ok(c.invalid_raise_or_taken(Invalidation::MomM2).1))
+            }
+            "invalid_evt_e2_applies" => truth(|c, _| Ok(c.invalid_applies(Invalidation::EvtE2))),
+            "invalid_evt_e2_taken" => {
+                truth(|c, _| Ok(c.invalid_raise_or_taken(Invalidation::EvtE2).1))
+            }
+            // ── the zone machine (zone.*: preservation map B.2) ──
+            "zone_init_ready" => truth(|c, _| Ok(c.lot.memory.zone.is_some())),
+            // An M15 bar the zone machine has not judged yet.
+            "m15_fresh" => truth(|c, _| {
+                let zone = c.zone()?;
+                Ok(c.bar()?
+                    .zone
+                    .m15_end
+                    .is_some_and(|end| zone.last_m15_end_ns.is_none_or(|last| end > last)))
+            }),
+            // Lead 6e D2: every ladder leg filled, or a band broken.
+            "machine_started" => {
+                truth(|c, _| Ok(ladder_legs_done(&c.lot.state) || c.zone()?.broken.is_some()))
+            }
+            "band_is_support" => truth(|c, row| {
+                let band = c.band(row)?;
+                Ok(c.zone()?
+                    .broken
+                    .as_ref()
+                    .is_some_and(|broken| same_band(broken, &band)))
+            }),
+            "zone_watching" => truth(|c, _| Ok(c.zone()?.watch.is_some())),
+            "support_awaiting_retest" => truth(|c, _| {
+                let zone = c.zone()?;
+                Ok(zone.broken.is_some() && !zone.retested)
+            }),
+            "adds_taken_since_pending" => {
+                truth(|c, _| Ok(c.adds_taken().unwrap_or(0) != c.zone()?.adds_at_pending))
+            }
+            "sell_working" => truth(|c, _| Ok(c.bar()?.zone.sell_working)),
             "adds_lt_pb_max" => truth(|c, _| {
                 let Some(playbook) = c.bar()?.playbook.as_ref() else {
                     return Ok(false);
@@ -511,6 +693,65 @@ impl Family for LotCtx<'_> {
                     .map_err(|_| input_unsupported("atr_at_entry"))?;
                 Fixed::new(line, stop.scale()).map_err(|_| input_unsupported("atr_at_entry"))
             })),
+            // ── the zone machine's band (the watched one, else the first resistance) ──
+            "band_lo" => Some(StateArm::Number(|c, row| Ok(c.band(row)?.lo))),
+            "band_hi" => Some(StateArm::Number(|c, row| Ok(c.band(row)?.hi))),
+            "band_strength" => Some(StateArm::Number(|c, row| {
+                let milli = c
+                    .band(row)?
+                    .strength_milli
+                    .ok_or_else(|| input_missing("structure_confluence"))?;
+                Fixed::new(milli, 3).map_err(|_| input_unsupported("structure_confluence"))
+            })),
+            // The rejection line: `⌈lo × (10⁴ − b) / 10⁴⌉` — a close under it is under
+            // `lo × (1 − b)` exactly.
+            "band_lo_less_buffer" => Some(StateArm::Number(|c, row| {
+                let lo = c.band(row)?.lo;
+                let buffer =
+                    i128::from(c.package.invalidation.map_or(0, |policy| policy.buffer_bps));
+                let raw = (i128::from(lo.raw()) * (10_000 - buffer) + 9_999).div_euclid(10_000);
+                let raw =
+                    i64::try_from(raw).map_err(|_| input_unsupported("structure_confluence"))?;
+                Fixed::new(raw, lo.scale()).map_err(|_| input_unsupported("structure_confluence"))
+            })),
+            // The watch's reach: `lo − ⌊ATR × 0.3⌋` (ZONE_APPROACH_ATR_PPM), the ATR on the
+            // band's scale (a finer ATR floored to it).
+            "band_lo_less_approach" => Some(StateArm::Number(|c, row| {
+                let lo = c.band(row)?.lo;
+                let atr = row
+                    .number("atr_14")
+                    .ok_or_else(|| input_missing("bars_d1"))?;
+                let mut approach = i128::from(atr.raw()) * ZONE_APPROACH_ATR_PPM;
+                let mut divisor: i128 = 1_000_000;
+                match atr.scale().cmp(&lo.scale()) {
+                    core::cmp::Ordering::Less => {
+                        approach *= 10_i128.pow(u32::from(lo.scale() - atr.scale()));
+                    }
+                    core::cmp::Ordering::Greater => {
+                        divisor *= 10_i128.pow(u32::from(atr.scale() - lo.scale()));
+                    }
+                    core::cmp::Ordering::Equal => {}
+                }
+                let raw = i64::try_from(i128::from(lo.raw()) - approach.div_euclid(divisor))
+                    .map_err(|_| input_unsupported("bars_d1"))?;
+                Fixed::new(raw, lo.scale()).map_err(|_| input_unsupported("bars_d1"))
+            })),
+            "first_fill_ns" => Some(StateArm::Number(|c, _| {
+                let first = c
+                    .lot
+                    .memory
+                    .first_fill_ns
+                    .ok_or_else(|| input_missing("position"))?;
+                Fixed::new(first, 0).map_err(|_| input_unsupported("position"))
+            })),
+            "support_band_lo" => Some(StateArm::Number(|c, _| {
+                c.zone()?
+                    .broken
+                    .as_ref()
+                    .map(|band| band.lo)
+                    .ok_or_else(|| input_missing("zone"))
+            })),
+            "touched_memory" => Some(StateArm::Truth(|c, _| Ok(c.zone()?.touched))),
             // §7-1b: EMA20 plus `overheat_atr` D1 ATR, floored (propose_structural_add).
             "overheat_line" => Some(StateArm::Number(|c, row| {
                 let params = c.v4().ok_or_else(|| input_missing("package"))?;
@@ -539,10 +780,16 @@ impl Family for LotCtx<'_> {
                 fixed_statistic(c.package.anticipatory.rvol_min)
                     .map_err(|_| input_unsupported("package"))
             }),
+            // §19 ①: the band strength a rejection takes the profit from (6 ln 2).
+            "tp_min_strength" => number(|_, _| {
+                Fixed::new(ZONE_TP_MIN_STRENGTH_MILLI, 3).map_err(|_| input_unsupported("package"))
+            }),
             _ => None,
         }
     }
+}
 
+impl FeatureSubject for LotCtx<'_> {
     fn subject(&self) -> Subject {
         let lot = self.lot;
         let mut subject_params = BTreeMap::new();
@@ -564,11 +811,50 @@ impl Family for LotCtx<'_> {
                 x: lot.memory.entry_structure_lo,
                 h: lot.state.initial_stop(),
                 pivot: lot.memory.breakout.map(|mark| mark.pivot),
+                broken_band: lot
+                    .memory
+                    .zone
+                    .as_ref()
+                    .and_then(|zone| zone.broken.as_ref())
+                    .map(|band| BrokenBand {
+                        lo: band.lo,
+                        hi: band.hi,
+                        at_ns: band.at_ns,
+                    }),
+                last_judged_m15_end_ns: lot
+                    .memory
+                    .zone
+                    .as_ref()
+                    .and_then(|zone| zone.last_m15_end_ns),
+                cushion: self.cushion(),
+                // The core invalidation's: the entry's level, the frozen entry bar low and gap
+                // midpoint, PB-BRK's breakout bar.
+                entry_e: lot.memory.invalid.as_ref().map(|memory| memory.level),
+                entry_bar_low: lot
+                    .memory
+                    .invalid
+                    .as_ref()
+                    .and_then(|memory| memory.entry_bar_low),
+                gap_mid: lot
+                    .memory
+                    .invalid
+                    .as_ref()
+                    .and_then(|memory| memory.gap_mid),
+                breakout_bar: match lot.memory.breakout {
+                    Some(BreakoutMark {
+                        bar: Some(BreakoutBar::Found { low, end_ns }),
+                        ..
+                    }) => Some(stock_features::BreakoutBar { low, end_ns }),
+                    _ => None,
+                },
                 decision_price: self.price,
                 trigger_tf: Some(self.package.trigger_tf),
                 ..SubjectAnchors::default()
             },
             params: subject_params,
+            // A held lot: no candidate setup, no score read.
+            setup: None,
+            score: None,
         }
     }
 }

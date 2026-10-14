@@ -13,6 +13,12 @@
 //! band floor, R2's spring low, M2's entry bar low) are the judgment layer's (`invalid.toml` rows,
 //! level functions). Where the host's judge gave no verdict for a missing input, a cell says why;
 //! a window not yet long enough is a warmup.
+//!
+//! A condition that holds notes its reading for the decision record ([`super::Memo::note_invalid`],
+//! `SubjectExplanation::invalid`): the host's `Verdict.detail`, the same words and format
+//! arguments. A number the host's text carried from a judgment-layer input (B2's floor from the
+//! cushion, R2's spring low `X`, M2's entry bar low) is written when the subject's anchor states
+//! it, and left out of the text when not.
 
 use stock_data::bar::{Bar, to_f64};
 use stock_data::indicators::sma;
@@ -21,6 +27,7 @@ use stock_data::structure::swings::{
 };
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::numeric::{Fixed, Price};
+use stock_strategy::lifecycle::BRK_PB_BAND_ATR_PPM;
 use stock_strategy::playbook::pm::{
     B2_FOLLOW_THROUGH_ATR_PPM, B2_WINDOW_SESSIONS, E2_GAP_LOOKBACK, E2_GAP_OPEN_PPM, L1_TREND_SMA,
     L2_DEPTH_ATR_PPM, M2_RVOL_MIN_PPM, P2_PULLBACK_VOLUME_RATIO_PPM, P3_CLOSES, R2_WINDOW_SESSIONS,
@@ -65,27 +72,53 @@ pub(super) fn brk_b2(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
     let atr = ctx.number("atr_14", i)?;
     let d1 = ctx.bars(subject, Timeframe::D1, "bars_d1")?;
     let scale = pivot.scale();
-    let follow =
-        i128::from(pivot.raw()) + atr_part(raw_at(atr, scale, F)?, B2_FOLLOW_THROUGH_ATR_PPM);
-    for (bar, _) in d1
+    let atr = raw_at(atr, scale, F)?;
+    let follow = i128::from(pivot.raw()) + atr_part(atr, B2_FOLLOW_THROUGH_ATR_PPM);
+    for (k, (bar, _)) in d1
         .iter()
         .filter(|(_, end)| *end > breakout.end_ns)
         .take(B2_WINDOW_SESSIONS)
+        .enumerate()
     {
         let close = i128::from(raw_at(bar.close(), scale, F)?);
         if close > follow {
             return Ok(Value::Bool(false));
         }
         if close < i128::from(pivot.raw()) {
+            let floor = subject.anchors.cushion.map_or_else(String::new, |cushion| {
+                let floor = i128::from(pivot.raw())
+                    - atr_part(atr, i64::from(BRK_PB_BAND_ATR_PPM))
+                    - i128::from(cushion);
+                format!("; floor {floor}")
+            });
+            ctx.memo.note_invalid(
+                i,
+                F,
+                format!(
+                    "session {} after the breakout closed {close} under the pivot {} with no close over {follow} (pivot + 1 ATR){floor}",
+                    k + 1,
+                    pivot.raw(),
+                ),
+            );
             return Ok(Value::Bool(true));
         }
     }
     Ok(Value::Bool(false))
 }
 
+/// PB-BRK-PB P2 ([`pullback_heavy`]).
+pub(super) fn brkpb_p2(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
+    pullback_heavy(ctx, i, subject, "invalid_brkpb_p2_condition")
+}
+
+/// PB-RET P2 ([`pullback_heavy`]).
+pub(super) fn ret_p2(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
+    pullback_heavy(ctx, i, subject, "invalid_ret_p2_condition")
+}
+
 /// PB-BRK-PB / PB-RET P2: the score's `pullback_volume_ratio` over the D1 bars a decision may
-/// read, over [`P2_PULLBACK_VOLUME_RATIO_PPM`].
-pub(super) fn pullback_heavy(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+/// read, over [`P2_PULLBACK_VOLUME_RATIO_PPM`]; `column` notes the reading.
+fn pullback_heavy(ctx: &Ctx<'_>, i: usize, subject: &Subject, column: &'static str) -> Cell {
     const F: &str = "pullback_volume_ratio";
     let d1 = bars_of(ctx.bars(subject, Timeframe::D1, "bars_d1")?);
     let ratio = volume::pullback_volume_ratio(&d1).map_err(|why| volume::cause(F, &why))?;
@@ -93,12 +126,20 @@ pub(super) fn pullback_heavy(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell
         return Err(undefined(F, "not_finite"));
     }
     let limit = P2_PULLBACK_VOLUME_RATIO_PPM as f64 / PPM as f64;
-    Ok(Value::Bool(ratio > limit))
+    let heavy = ratio > limit;
+    if heavy {
+        ctx.memo.note_invalid(
+            i,
+            column,
+            format!("pullback_volume_ratio {ratio:.4} over {limit}"),
+        );
+    }
+    Ok(Value::Bool(heavy))
 }
 
 /// PB-RET P3: the last [`P3_CLOSES`] completed M15 closes since the fill all under
 /// `level × (1 − b)` (`b` = the package's [`params::INVALIDATION_BUFFER_BPS`]), the last over `X`.
-pub(super) fn ret_p3(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+pub(super) fn ret_p3(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
     const F: &str = "invalid_ret_p3_condition";
     let first = first_fill(subject, F)?;
     let (Some(level), Some(x)) = (subject.anchors.entry_e, subject.anchors.x) else {
@@ -127,12 +168,23 @@ pub(super) fn ret_p3(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
         Some(bar) => raw_at(bar.close(), scale, F)? > raw_at(x, scale, F)?,
         None => false,
     };
+    if all_under && over_x {
+        ctx.memo.note_invalid(
+            i,
+            F,
+            format!(
+                "{P3_CLOSES} M15 closes under {under} (level {} less {buffer} bp), X {} unbroken",
+                level.raw(),
+                x.raw()
+            ),
+        );
+    }
     Ok(Value::Bool(all_under && over_x))
 }
 
 /// PB-PULL L1: the latest two confirmed D1 swing lows, the later one lower and confirmed after
 /// the fill; confirmed by the latest D1 close under the D1 SMA [`L1_TREND_SMA`].
-pub(super) fn pull_l1(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+pub(super) fn pull_l1(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
     const F: &str = "invalid_pull_l1_condition";
     let first = first_fill(subject, F)?;
     let lane = ctx.bars(subject, Timeframe::D1, "bars_d1")?;
@@ -165,7 +217,20 @@ pub(super) fn pull_l1(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
     let Some(close) = d1.last().map(Bar::close) else {
         return Err(warmup(F, 0, L1_TREND_SMA));
     };
-    Ok(Value::Bool(to_f64(close) < average))
+    let under = to_f64(close) < average;
+    if under {
+        ctx.memo.note_invalid(
+            i,
+            F,
+            format!(
+                "D1 lower low {} under {} confirmed after the fill; close {} under SMA{L1_TREND_SMA} {average:.4}",
+                last.swing.price.raw(),
+                previous.swing.price.raw(),
+                close.raw()
+            ),
+        );
+    }
+    Ok(Value::Bool(under))
 }
 
 /// PB-PULL L2 (recorded only, while a leg is open — the definition's): the highest D1 high of the
@@ -191,14 +256,23 @@ pub(super) fn pull_l2(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
         high = high.max(raw_at(bar.high(), scale, F)?);
     }
     let depth = i128::from(high) - i128::from(last.close().raw());
-    Ok(Value::Bool(
-        depth * PPM > i128::from(atr) * i128::from(L2_DEPTH_ATR_PPM),
-    ))
+    let deep = depth * PPM > i128::from(atr) * i128::from(L2_DEPTH_ATR_PPM);
+    if deep {
+        ctx.memo.note_invalid(
+            i,
+            F,
+            format!(
+                "pullback {depth} under the high {high} over {} ATR ({atr})",
+                L2_DEPTH_ATR_PPM as f64 / PPM as f64
+            ),
+        );
+    }
+    Ok(Value::Bool(deep))
 }
 
 /// PB-REV R2: [`R2_WINDOW_SESSIONS`] D1 bars ended after the fill and none closed over the range's
 /// low (`E`).
-pub(super) fn rev_r2(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+pub(super) fn rev_r2(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
     const F: &str = "invalid_rev_r2_condition";
     let first = first_fill(subject, F)?;
     let Some(level) = subject.anchors.entry_e else {
@@ -217,6 +291,20 @@ pub(super) fn rev_r2(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
     for bar in &window[..R2_WINDOW_SESSIONS] {
         held |= raw_at(bar.close(), level.scale(), F)? > level.raw();
     }
+    if !held {
+        let spring = subject
+            .anchors
+            .x
+            .map_or_else(String::new, |x| format!("; spring low {}", x.raw()));
+        ctx.memo.note_invalid(
+            i,
+            F,
+            format!(
+                "no close over the range low {} in {R2_WINDOW_SESSIONS} sessions after the fill{spring}",
+                level.raw()
+            ),
+        );
+    }
     Ok(Value::Bool(!held))
 }
 
@@ -232,10 +320,27 @@ pub(super) fn mom_m2(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
         return Err(warmup(F, 0, 1));
     };
     let rvol_min = Fixed::new(M2_RVOL_MIN_PPM, 6).map_err(|_| undefined(F, "rvol_min"))?;
-    match (less(bar.close(), vwap), less(rvol, rvol_min)) {
-        (Some(under_vwap), Some(quiet)) => Ok(Value::Bool(under_vwap && quiet)),
-        _ => Err(undefined(F, "price_scale")),
+    let (Some(under_vwap), Some(quiet)) = (less(bar.close(), vwap), less(rvol, rvol_min)) else {
+        return Err(undefined(F, "price_scale"));
+    };
+    if under_vwap && quiet {
+        let entry_low = subject
+            .anchors
+            .entry_bar_low
+            .map_or_else(String::new, |low| format!("; entry bar low {}", low.raw()));
+        ctx.memo.note_invalid(
+            i,
+            F,
+            format!(
+                "M15 close {} under the session VWAP {:.4}, RVOL {:.4} under {}{entry_low}",
+                bar.close().raw(),
+                to_f64(vwap),
+                to_f64(rvol),
+                M2_RVOL_MIN_PPM as f64 / PPM as f64
+            ),
+        );
     }
+    Ok(Value::Bool(under_vwap && quiet))
 }
 
 /// PB-EVT E2: the latest D1 bar ended after the fill closed under the gap's midpoint — the frozen
@@ -251,9 +356,15 @@ pub(super) fn evt_e2(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
     let Some((bar, _)) = d1.iter().rfind(|(_, end)| *end > first) else {
         return Err(warmup(F, 0, 1));
     };
-    Ok(Value::Bool(
-        raw_at(bar.close(), mid.scale(), F)? < mid.raw(),
-    ))
+    let close = raw_at(bar.close(), mid.scale(), F)?;
+    if close < mid.raw() {
+        ctx.memo.note_invalid(
+            i,
+            F,
+            format!("D1 close {close} under the gap midpoint {}", mid.raw()),
+        );
+    }
+    Ok(Value::Bool(close < mid.raw()))
 }
 
 /// PB-MOM's entry bar: the low of the completed M1 bar the first fill fell in (`ts ≤ first <
@@ -486,6 +597,40 @@ mod tests {
             truth(lanes(&d1, &[]), frozen, "invalid_evt_e2_condition", NOW),
             Ok(false)
         );
+    }
+
+    /// A condition that holds notes the host's `Verdict.detail` for the decision record; one that
+    /// does not notes nothing. R2's spring low is the anchor's `X`, left out without it.
+    #[test]
+    fn a_condition_that_holds_notes_the_hosts_detail() {
+        let mut d1 = flat_days(5, 10_000);
+        d1.push((bar(5 * DAY, 11_000, 11_500, 10_900, 11_400, 10), 6 * DAY));
+        d1.push((bar(6 * DAY, 11_000, 11_000, 10_300, 10_400, 10), 7 * DAY));
+        let names = ["invalid_evt_e2_condition", "invalid_rev_r2_condition"];
+        let mut rev = lot(0);
+        rev.anchors.entry_e = Some(p(12_000));
+        let supply = FeatureLayer::new(lanes(&d1, &[]))
+            .supply(&names, &[lot(6 * DAY), rev.clone()], AsOf::at(NOW))
+            .expect("supply");
+        let e2 = &supply.explanation(0).expect("E2 held").invalid;
+        assert_eq!(
+            e2.get("invalid_evt_e2_condition").map(String::as_str),
+            Some("D1 close 10400 under the gap midpoint 10500")
+        );
+        let r2 = &supply.explanation(1).expect("R2 held").invalid;
+        assert_eq!(
+            r2.get("invalid_rev_r2_condition"),
+            Some(&format!(
+                "no close over the range low 12000 in {} sessions after the fill",
+                super::R2_WINDOW_SESSIONS
+            ))
+        );
+        rev.anchors.x = Some(p(9_500));
+        rev.anchors.entry_e = Some(p(9_000));
+        let held = FeatureLayer::new(lanes(&d1, &[]))
+            .supply(&names[1..], &[rev], AsOf::at(NOW))
+            .expect("supply");
+        assert!(held.explanation(0).is_none(), "R2 does not hold: no note");
     }
 
     /// PB-PULL L2: 10,010 − 9,650 = 360 over 3 ATR (ATR 47); flat days are no pullback. The open

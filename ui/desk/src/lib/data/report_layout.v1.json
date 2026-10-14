@@ -22,7 +22,7 @@
     "rows": "r-2 … r0 … r+2"
   },
   "keyed_row_id": "the item's own identity (ticker, receipt number, holder), else its ordinal in the order the bundle states",
-  "layout_revision": "report-layout.2026-10-14.3",
+  "layout_revision": "report-layout.2026-10-14.4",
   "period_columns": {
     "ANNUAL": "<YYYY>A reported, then <YYYY>E consensus; oldest first",
     "QUARTERS": "<YYYY>Q<n> reported, then <YYYY>Q<n>E consensus; oldest first"
@@ -2393,7 +2393,7 @@
               },
               {
                 "id": "category",
-                "kind": "text",
+                "kind": "disclosure_category",
                 "label": "분류",
                 "markets": "BOTH"
               },

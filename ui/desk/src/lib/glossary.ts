@@ -20,9 +20,11 @@ export type Domain =
   | 'strategy'
   | 'style'
   | 'sectorFlag'
-  | 'scanMode'
   | 'importance'
   | 'risk'
+  | 'disclosureCategory'
+  | 'disclosureEffect'
+  | 'filingFindingCategory'
   | 'calendarKind'
   | 'confirmation'
   | 'reaction'
@@ -110,14 +112,16 @@ export type Domain =
   | 'invalidation'
   | 'attribution'
   | 'execMode'
-  // §17 시장 후보(단계 4) — 실데이터 export(2026-09-26)·미장 후보·core 스크린·검색식 영수증에 나온 코드.
-  | 'origin'
-  | 'matchStatus'
-  | 'rejection'
+  // §17 시장 후보(단계 4) — 러너 후보 서랍의 검색식 관문·core 스크린·관심종목에 나온 코드.
   | 'gate'
-  | 'funnelStage'
+  // ③(2026-10-14) 러너 후보 서랍 — 검색식 답 · 발견 태그 상태 · 태그 가족 · 등급 축 결과 · 화면 판독 상태 · 상대강도 횡단면 없음 까닭
+  | 'screenerVerdict'
+  | 'tagStatus'
+  | 'tagFamily'
+  | 'axisOutcome'
+  | 'screenReading'
+  | 'rsMiss'
   | 'runnerFunnel'
-  | 'thesisState'
   | 'invalidationCode'
   | 'watchAction'
   | 'registration'
@@ -212,14 +216,11 @@ export type Domain =
   | 'piotroskiItem'
   | 'recommendation'
   | 'researchHealth'
-  // §17.1 시장 후보 정보 카드(ui.candidate_detail.v1 · ui.scenario_request.v1, 2026-09-27) — 실파일·실응답에 나온 코드
+  // 러너 후보 등급·화면(candidate_grade — S04 §3-3 플레이북 점수 축·상태) · 요청형 시나리오(ui.scenario_request.v1)에 나온 코드
   | 'scoreAxis'
   | 'scoreState'
-  | 'scoreMeaning'
   | 'gradeAxisRule'
   | 'signal'
-  | 'usEngine'
-  | 'engineFamily'
   // 자동매매 · 모의투자(DESK2, ui.runtime_paper.v1 · ui.runtime_venue_compare.v1) — 실행 장소 · execd 모의 venue 상태 · 대회 조건
   | 'venue'
   | 'venueState'
@@ -235,21 +236,16 @@ export type Domain =
   | 'runnerPaperReason'
   | 'runnerReport'
   | 'paperDeclaration'
-  | 'thesisType'
-  | 'expectedPath'
   | 'predicate'
-  | 'matchBasis'
   | 'floorSource'
   | 'scenarioVerdict'
   | 'scenarioState'
   | 'detector'
   | 'detectorReason'
   | 'rectState'
-  | 'levelSource'
   | 'keyLevel'
   | 'guardExpr'
   | 'invalidationKind'
-  | 'approachRoute'
   | 'scenarioGate'
   // §18.1 복기 귀인(ui.runtime_review_attribution.v1, 2026-09-28) — 서버 코드만
   | 'exitClass'
@@ -388,18 +384,14 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     REJECTED: '거부',
   },
   strategy: {
-    BREAKOUT_WAIT: '돌파 대기',
     SWING_BREAKOUT: '스윙 돌파',
     SWING_PULLBACK: '스윙 눌림',
-    PULLBACK_TREND: '추세 눌림',
     SCREENER_THEME_LEADER: '테마 주도주',
     SCREENER_SEPA_STAGE2: 'SEPA 2단계',
     SCREENER_SECTOR_ROTATION_LEADER: '섹터 순환 주도주',
     SCREENER_EARNINGS_SURPRISE_DRIFT: '실적 서프라이즈 추세',
     SWING_PULLBACK_BUY: '스윙 눌림 매수',
     EVENT_CONTINUATION: '이벤트 지속',
-    SUPPORT_WAIT: '지지 대기',
-    REVERSAL_CONFIRM_WAIT: '반전 확인 대기',
     SWING_TREND: '스윙 추세',
     SWING_TREND_FOLLOW: '스윙 추세 추종',
     WYCKOFF_SPRING: '와이코프 스프링',
@@ -414,9 +406,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     SCREENER_SHORT_SQUEEZE_SETUP: '숏 스퀴즈 셋업',
     SCREENER_52W_HIGH_LEADER: '52주 신고가 주도주',
     SCREENER_LIMIT_UP_IMMINENT: '상한가 임박',
-    RETEST_WAIT: '돌파 뒤 리테스트 대기',
-    VWAP_RECLAIM_WAIT: 'VWAP 회복 대기',
-    TRENDLINE_WAIT: '추세선 터치 대기',
     IMMEDIATE: '즉시 진입',
     EVENT_GAP_FILL: '이벤트 갭 메우기',
     VALUE_PULLBACK_BUY: '가치 눌림 매수',
@@ -432,11 +421,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     LEADING: '선도',
     LAGGING: '부진',
   },
-  scanMode: {
-    INTRADAY: '장중 스캔',
-    CLOSE: '마감 스캔',
-    PREMARKET: '장전 스캔',
-  },
   importance: {
     CRITICAL: '매우 중요',
     HIGH: '중요',
@@ -447,6 +431,73 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     RISK: '위험',
     CAUTION: '주의',
     INFO: '정보',
+  },
+  // 러너 공시 규칙의 제목 분류(G12 — stock_strategy::disclosure CATEGORIES · 8-K 항목 · 합병 원인).
+  disclosureCategory: {
+    audit_rejection: '감사의견 거절 · 부적정 · 한정',
+    embezzlement: '횡령 · 배임',
+    delisting: '상장폐지 · 관리종목',
+    bankruptcy: '부도 · 회생 · 파산',
+    trading_halt: '거래정지',
+    capital_reduction: '감자 · 주식병합',
+    unfaithful_disclosure: '불성실공시',
+    rights_issue: '유상증자',
+    dilutive_bond: '전환사채 · 신주인수권',
+    ownership_change: '대량보유 · 최대주주 변경',
+    inquiry: '조회공시',
+    litigation: '소송 · 가처분',
+    major_contract: '단일판매 · 공급계약',
+    treasury_acquire: '자기주식 취득',
+    free_share: '무상증자',
+    merger_halt: '합병 심사 중 거래정지',
+    delisting_merger: '현금 합병 · 공개매수 상장폐지',
+    corporate_action_unfollowed: '러너가 따를 수 없는 주식 전환',
+    listing_notice_unjudged: '상장 통지(상폐 · 이전 미판별)',
+    neutral: '해당 분류 없음',
+    reversed: '정정 · 철회 · 해제',
+  },
+  // 그 분류에 걸린 러너 규칙(STRATEGY §5-1 A11 · §7-1 ⑤ · §7-1c).
+  disclosureEffect: {
+    BLOCKS_ENTRY: '신규 매수 차단',
+    EXITS: '보유 청산',
+    FREEZES: '불타기 동결',
+    CATALYST: '촉매(기록)',
+    WARNS: '경고(기록)',
+    NONE: '규칙 효과 없음',
+    EXCLUDED: '규칙 제외',
+  },
+  // 공시 문장 발견의 분류(8f 5435fed67 리포트 근거 `finding_category` — stockbot.analysis.filing_intelligence 의 규칙 범주 ·
+  // 회사 문서 개정 · SEC 8-K 항목). `<범주>_resolved` 는 findingCategoryTerm 이 "— 해소 · 부정 문장"을 붙인다. 이 말의 표는 여기 하나.
+  filingFindingCategory: {
+    going_concern: '계속기업 불확실성',
+    financial_restatement: '재무제표 재작성',
+    internal_control: '내부통제 취약',
+    auditor: '감사인',
+    listing: '상장 유지',
+    trading_status: '거래 정지 · 재개',
+    dilution: '지분 희석',
+    microcap_financing: '소형주 자금 조달',
+    liquidity: '유동성',
+    debt: '부채 · 약정',
+    litigation: '소송',
+    regulatory: '규제 · 인허가',
+    clinical: '임상',
+    contract: '계약',
+    customer_concentration: '고객 집중',
+    related_party: '특수관계자 거래',
+    stock_compensation: '주식 보상',
+    export_control: '수출 통제',
+    patent: '특허',
+    capacity: '생산 능력',
+    backlog: '수주 잔고',
+    inventory: '재고',
+    operating_metrics: '영업 지표',
+    credit_quality: '여신 건전성',
+    capital_adequacy: '자본 적정성',
+    reserves: '매장량 · 생산',
+    corporate_document_restatement: '정관 · 회사 문서 개정',
+    sec_8k_item: '8-K 공시 항목',
+    sec_8k_unknown_item: '분류 표에 없는 8-K 항목',
   },
   calendarKind: {
     MACRO: '경제지표',
@@ -1539,26 +1590,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     PLAYBOOK_SCORE: '플레이북 점수',
     LEADERSHIP: '주도주',
   },
-  origin: {
-    universe: '유니버스 스캔',
-    watchlist_seed: '관심종목에서',
-    US_EOD_SCAN: '미장 마감 스캔',
-    UNIVERSE_SCAN: '유니버스 스캔',
-    WATCHLIST_SEED: '관심종목에서',
-    REALTIME_SEED: '실시간 편입',
-  },
-  matchStatus: {
-    SUPPORTED: '정합',
-    REJECTED: '거부',
-    VALID: '정합 판정 있음',
-  },
-  rejection: {
-    stale_breakout: '돌파가 오래됨',
-    rr_below_floor: '손익비 하한 미달',
-    risk_budget_infeasible: '리스크 예산으로 불가',
-    NO_TEMPLATE: '맞는 템플릿 없음',
-    EXPIRED: '만료',
-  },
   gate: {
     TREND_UPTREND: '상승 추세',
     VOLUME_DRYUP_PULLBACK: '눌림 거래량 감소',
@@ -1580,6 +1611,78 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     VOLUME_MONEY_SURGE: '거래대금 급증',
     CLOSE_STRONG: '강한 종가',
     FUND_QUALITY_STRONG: '재무 품질 강함',
+    REVERSAL_CONFIRMED: '반전 캔들 확정',
+    OVERHEAD_NOT_HEAVY: '위 매물 무겁지 않음',
+    UPSIDE_ROOM: '상한가까지 여유',
+    UPSIDE_ROOM_NEAR_OK: '상한가까지 여유(근접 포함)',
+    RS_LEADER_OR_SUPPLY_ACCEL: '상대강도 주도·수급 가속',
+    PRICE_IGNITION: '가격 점화(강한 종가·거래대금 급증)',
+    THEME_LEADER_CANDIDATE: '테마 주도 후보',
+    TURNOVER_FLOOR: '거래대금 하한',
+    NOT_LIMIT_UP_NEAR: '상한가 근접 아님',
+    LIMIT_UP_PROXIMITY: '상한가 근접·중간',
+    MCAP_CAP: '시가총액 상한 이하',
+  },
+  /** 검색식 하나의 답(stock_data::screen::screeners::ScreenerVerdict) — 탈락이면 관문은 사전 `gate`. */
+  screenerVerdict: {
+    MATCH: '통과',
+    DIED_AT: '탈락',
+    UNDECIDED: '판정 못 함',
+  },
+  /** 발견 태그 행의 상태(stock_strategy::candidate_tags::TagStatus) — 태그가 없는 두 상태는 서버 `why` 가 까닭. */
+  tagStatus: {
+    TAGGED: '발견 세션 화면으로 기록',
+    SESSION_PASSED: '다음 세션이 먼저 와 기록 안 함',
+    NO_SCREEN: '화면 없음',
+  },
+  /** 발견 태그의 측정 가족(stock_strategy::candidate_tags::family_of — 레지스트리 가족). */
+  tagFamily: {
+    trend_template: '추세 템플릿',
+    trend_state: '추세 상태',
+    momentum: '모멘텀·주도',
+    chart_pattern: '차트 패턴',
+    breakout_volume: '돌파·거래량',
+    reversal_candle: '반전 캔들',
+    overhead_supply: '위 매물',
+    limit_up: '상한가 거리',
+    momentum_pullback: '급등 뒤 눌림',
+    close_strength: '종가 강도',
+    level_confluence: '지지 합류',
+    short_flow: '공매도 흐름',
+    screener: '검색식',
+    candidate_type: '후보 유형',
+    grade_axis: '등급 축',
+    family: '가격 행동 유형',
+    scan_setup: '검색식 셋업',
+    scan_setup_shaped: '셋업 진입권',
+    select_quality: '선정 품질',
+    supply_flow: '수급',
+    fundamentals: '재무',
+    d3_filter: '하락추세 지지선 셋업 거름',
+    unregistered: '등록 안 된 태그',
+  },
+  /** §3-3 등급 축 하나가 적중도 빗나감도 아닌 까닭(stock_strategy::candidate_grade::AxisOutcome). */
+  axisOutcome: {
+    HIT: '적중',
+    MISS: '빗나감',
+    LEGACY_MISSING: '측정할 값 없음',
+    UNDECIDED: '판정 못 함',
+  },
+  /** 러너 화면의 횡단면 판독 상태(RsReading · FactorReading · SectorReading · ZoneReading 의 state). */
+  screenReading: {
+    RATED: '순위 매김',
+    UNRATED: '순위 밖',
+    UNRANKED: '순위 밖',
+    NO_MAP: '횡단면 없음',
+    UNDECIDED: '판정 못 함',
+    NOT_PRODUCED: '이 시장에 층 없음',
+    DECIDED: '판정됨',
+  },
+  /** 상대강도 횡단면이 순위를 못 매긴 까닭(stock_data::screen::rs_rating::RsMapMiss). */
+  rsMiss: {
+    TOO_FEW_SYMBOLS: '채점된 종목이 너무 적음',
+    ZERO_DISPERSION: '점수가 모두 같음',
+    POOL_INPUT_MISSING: '시가총액 하한 입력 없음 — 종목 풀을 만들 수 없음',
   },
   // §16 러너 후보 깔때기(ui.runtime_auto.v1 funnel.stages[].stage) — 2026-09-29.
   runnerFunnel: {
@@ -1590,22 +1693,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     ORDERS_WAITING: '주문 대기',
     ORDERS_TODAY: '오늘 주문',
     FILLS_TODAY: '오늘 체결',
-  },
-  funnelStage: {
-    UNIVERSE: '유니버스',
-    FILTERED: '품질·유동성',
-    SCOUT: '스카우트',
-    CANDIDATE: '후보',
-    UNIVERSE_FILTER: '유니버스 거름',
-    SCOUT_SCORE: '스카우트 점수',
-    NOT_PASSED: '기준 미통과',
-    ILLIQUID: '유동성 부족',
-    STALE_BARS: '봉 낡음',
-  },
-  thesisState: {
-    READY: '준비',
-    WATCHING: '관찰',
-    RETIRED: '폐기',
   },
   invalidationCode: {
     trigger_level_break_intraday: '장중 트리거 레벨 이탈',
@@ -1776,6 +1863,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     SETUP_C3_SMA50_FIRST_TOUCH_T4: '셋업 발화 · 50일선 첫 터치(진입선 지정가)',
     SETUP_C3_SMA50_FIRST_TOUCH_T4_SHAPED: '셋업 진입권 · 50일선 첫 터치(진입선 지정가)',
     SETUP_C5_H2_PULLBACK_T5: '셋업 발화 · 일봉 H2 눌림(신호봉 고가 매수 스톱)',
+    SETUP_C5_H2_PULLBACK_T5_SHAPED: '셋업 진입권 · 일봉 H2 눌림(신호봉 고가 매수 스톱)',
+    SETUP_D3_DOWNTREND_SUPPORT_LADDER_T4: '셋업 발화 · 하락추세 지지선 분할 매수(진입선 지정가)',
+    SETUP_D3_DOWNTREND_SUPPORT_LADDER_T4_SHAPED: '셋업 진입권 · 하락추세 지지선 분할 매수(진입선 지정가)',
     SETUP_C6_SURGE_PULLBACK_T4: '셋업 발화 · 급등 뒤 눌림(진입선 지정가)',
     SETUP_C6_SURGE_PULLBACK_T4_SHAPED: '셋업 진입권 · 급등 뒤 눌림(진입선 지정가)',
     SETUP_E1_SPRING_T3: '셋업 발화 · 와이코프 스프링(종가 확인)',
@@ -1803,6 +1893,14 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     SUPPLY_FLOW_JUDGED: '수급 태그 판정됨',
     // 재무 검색 태그의 판정 표지(가중 0 관측 — 대표님 2026-10-08): 재무 우량·실적 서프라이즈 중 하나라도 판정되면 있음.
     FUNDAMENTALS_JUDGED: '재무 태그 판정됨',
+    // D3 거름(PREREGISTRATION — 3년 낙폭 −54.3% 이하 또는 연간 영업손실, 관측 전용 가중 0 · SB-16).
+    D3_FILTER_JUDGED: '하락추세 지지선 거름 판정됨',
+    D3_FILTER_HIT: '하락추세 지지선 거름 해당',
+    D3_FILTER_DD756_DEEP: '3년 낙폭 −54.3% 이하',
+    D3_FILTER_OPERATING_LOSS: '연간 영업손실',
+    // §5-2 스타터 원천 표지(candidate_grade source_tags) · 지지 합류를 판정 못 했을 때의 표지.
+    HIDDEN_GEM: '꿀종목(등급 A)',
+    LEVEL_CONFLUENCE_: '지지 레벨 합류',
   },
   /** §22 운영 명령 이름표(대표님 2026-09-26 "명칭을 명확하게") — 뜻은 러너 실제 동작 그대로(아래 COMMAND_EFFECT). */
   humanCommand: {
@@ -1813,6 +1911,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     REQUEST_RECONCILE: '장부 대사 요청',
     DRAIN: '봇 정상 종료(DRAIN)',
     STOP: '봇 종료(STOP)',
+    // §9-2 실거래 계좌의 켜기 · 끄기(자동매매 실거래 패널).
+    LIVE_ENABLE: '실거래 켜기',
+    LIVE_DISABLE: '실거래 끄기',
   },
   /** 영수증 `phase` — 컨트롤 손잡이가 따라가는 서버 상태. */
   commandPhase: {
@@ -2236,7 +2337,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     MISSING: '없음',
     PARTIAL: '일부',
   },
-  // ── §17.1 시장 후보 정보 카드 ──
+  // ── 러너 후보 등급·화면(candidate_grade) · 요청형 시나리오 ──
   scoreAxis: {
     base_structure: '베이스 구조',
     level_strength: '레벨 강도',
@@ -2259,12 +2360,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   scoreState: {
     scored: '채점',
     absent_data: '데이터 없음',
-  },
-  /** 점수 3축의 뜻 — 생산자 candidate_ranker `_apply_profile_scores` 의 정의를 옮긴 설명(값이 아니라 말). */
-  scoreMeaning: {
-    context: '종합 — 스카우트 타이밍 순위와 장중·스윙 품질 순위의 평균(횡단면 백분위 0–100, 정렬 보조축)',
-    swing: '스윙 맥락 — 추세·레벨·수급 등 스윙 요인 묶음의 합성(0–100), 요인이 모자라면 스카우트 점수로 대체',
-    intraday: '장중 잠재력 — 당일형 요인의 횡단면 정규화 결합(0–100), 요인이 모자라면 스카우트 점수로 대체',
+    absent_producer: '생산자 없음',
+    undecided: '판정 못 함',
   },
   /** 등급 근거 축의 적중 규칙 — 생산자 candidate_grade.py 의 상수를 옮긴 설명(A ≥ 3축 · B ≥ 2축, 가중 0). */
   gradeAxisRule: {
@@ -2399,39 +2496,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     WEEKLY_LEVEL_PRESENT: '주봉 레벨 있음',
     WYCKOFF_SPRING_DETECTED: '와이코프 스프링',
   },
-  usEngine: {
-    US_52W_HIGH_PROX: '52주 고가 근접도',
-    US_COMPLETED_RETURN: '완료봉 수익률',
-    US_COMPLETED_RVOL_20: '완료봉 상대 거래량(20일)',
-    US_LOW_VOL_126: '저변동성(126일)',
-    US_MOMENTUM_12_1: '12-1 모멘텀',
-    US_RESIDUAL_MOMENTUM: '잔차 모멘텀',
-    US_SECTOR_RS: '섹터 상대강도',
-  },
-  engineFamily: {
-    eod_continuation: '마감 뒤 지속',
-    event: '이벤트',
-    level: '레벨',
-    liquidity: '유동성',
-    playbook: '플레이북',
-    regime: '시장 국면',
-    residual_momentum: '잔차 모멘텀',
-    risk: '위험',
-    sector_rs: '섹터 상대강도',
-    trend: '추세',
-    volume: '거래량',
-  },
-  thesisType: {
-    breakout_momentum_long: '돌파 모멘텀 매수',
-    oversold_reversion_long: '과매도 되돌림 매수',
-    pullback_to_support_long: '지지 눌림 매수',
-    sector_strength_long: '섹터 강세 매수',
-  },
-  expectedPath: {
-    breakout_extension: '돌파 뒤 연장',
-    oversold_snapback: '과매도 반등',
-    pullback_to_support_rebound: '지지 눌림 뒤 반등',
-  },
   predicate: {
     level_respect: '레벨 지킴',
     rvol_confirm: '상대 거래량 확인',
@@ -2444,10 +2508,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     scenario_not_expired: '시나리오 유효기간 안',
     evidence_keys_present: '선언한 근거 입력 존재',
     pit_cutoff_not_future: '가설 기준시점이 미래가 아님',
-  },
-  matchBasis: {
-    breakout_level: '돌파 레벨',
-    pullback_zone: '눌림 지지 구간',
   },
   floorSource: {
     base_low: '베이스 저점(지지 구간 하단)',
@@ -2487,38 +2547,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     in_box: '박스 안',
     below_box: '박스 아래',
   },
-  levelSource: {
-    weekly_support: '주봉 지지',
-    weekly_resistance: '주봉 저항',
-    support: '셋업 지지',
-    resistance: '셋업 저항(돌파 레벨)',
-    support_zone_lo: '지지 구간 하단',
-    support_zone_hi: '지지 구간 상단',
-    resistance_zone_lo: '저항 구간 하단',
-    resistance_zone_hi: '저항 구간 상단',
-    vp_poc: '매물대 중심',
-    vp_vah: '매물대 상단',
-    vp_val: '매물대 하단',
-    supply_zone_lo: '매물 구간 하단',
-    supply_zone_hi: '매물 구간 상단',
-    prior_high: '전일 고가',
-    prior_low: '전일 저가',
-    prior_close: '전일 종가',
-    ma_support: '이평 지지',
-    ma_resistance: '이평 저항',
-    fib_support: '피보나치 지지',
-    fib_resistance: '피보나치 저항',
-    trendline_support: '추세선 지지',
-    trendline_resistance: '추세선 저항',
-    pattern_target: '패턴 목표',
-    limit_up_price: '상한가',
-    intraday_swing_low: '장중 스윙 저점',
-    vwap: 'VWAP',
-    orb_high: '시초 범위 상단',
-    orb_low: '시초 범위 하단',
-    premarket_high: '프리마켓 고가',
-    premarket_low: '프리마켓 저가',
-  },
   keyLevel: {
     price: '기준 종가',
     resistance: '돌파 레벨(검출)',
@@ -2544,9 +2572,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     THESIS: '논지 무효',
     CAPITAL_PLAN: '자금 계획',
     DATA_VALIDITY: '데이터 유효성',
-  },
-  approachRoute: {
-    NEUTRAL: '중립 접근',
   },
   /** S04 시나리오 생산자의 두 관문(factory.rs 거부 순서) — 이름은 관문, 통과·미달은 서버 `passed`. */
   scenarioGate: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
@@ -2954,6 +2979,8 @@ export const COMMAND_EFFECT: Readonly<Record<string, string>> = {
   REQUEST_RECONCILE: '실행기(execd)에 장부 대사를 요청 · 주문 없음 · 매매 상태는 그대로',
   DRAIN: '신규 위험을 멈추고 정리 절차로 들어간다 · 감독기가 따라 스택을 내린다 · 다시 켜기는 커맨더 센터',
   STOP: 'DRAIN 과 같은 정리 절차 뒤 프로세스를 내리고 상태 폴더를 놓는다(즉시 끊기 아님) · 다시 켜기는 커맨더 센터',
+  LIVE_ENABLE: '이 계좌로 자동매매 실주문이 나간다 · 끌 때까지, 재시작에도 켜진 채 남는다 · 실거래 계좌 선언(시드 · 상한)이 바뀌면 다시 켜야 한다',
+  LIVE_DISABLE: '이 계좌의 신규 위험을 멈춘다 · 보유의 보호 매도는 계속 · 화면의 revision 이 바뀌어도 통과(위험 축소)',
 };
 
 export interface Term {
@@ -3018,6 +3045,17 @@ const REGISTRY_OWNER: Partial<Record<Domain, readonly string[]>> = {
   runnerObsCode: ['gate', 'universe', 'pm'],
   setupEligibility: ['desk', 'feature'],
 };
+
+/**
+ * 공시 문장 발견의 분류 코드 → 말(`filingFindingCategory`). 해소 · 부정된 문장은 생산자가 `<범주>_resolved` 로 적으므로 범주의 말 뒤에
+ * "해소 · 부정 문장"을 붙인다. 모르는 코드는 원문 그대로 `known: false`.
+ */
+export function findingCategoryTerm(code: string): Term {
+  const resolved = code.endsWith('_resolved');
+  const base = term('filingFindingCategory', resolved ? code.slice(0, -'_resolved'.length) : code);
+  if (base === null || !base.known) return { text: code, code, known: false };
+  return { text: resolved ? `${base.text} — 해소 · 부정 문장` : base.text, code, known: true };
+}
 
 export function term(domain: Domain, code: string | null | undefined): Term | null {
   if (code === null || code === undefined || code === '') return null;

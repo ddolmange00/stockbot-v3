@@ -20,7 +20,7 @@ pub const PRODUCER_KEYS: [&str; 4] = [
 /// The producer keys of one run (a blank value is no key, as `settings.get(...) or None`).
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct ProducerKeys {
-    values: [Option<String>; 4],
+    values: [Option<String>; PRODUCER_KEYS.len()],
     /// Why there are none at all (`--producer-env-file` not given, unreadable).
     pub missing: Option<String>,
 }
@@ -61,7 +61,7 @@ impl ProducerKeys {
     }
 
     fn from_env(env: &EnvFile) -> ProducerKeys {
-        let mut values: [Option<String>; 5] = Default::default();
+        let mut values: [Option<String>; PRODUCER_KEYS.len()] = Default::default();
         for (slot, name) in values.iter_mut().zip(PRODUCER_KEYS) {
             *slot = env
                 .get(name)

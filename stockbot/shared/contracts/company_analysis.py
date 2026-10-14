@@ -62,11 +62,10 @@ _PRICE_CURRENCIES = frozenset({"KRW", "USD"})
 _PRICE_STATUSES = frozenset({"LIVE", "CLOSE", "REFERENCE"})
 _INTRADAY_PIN_INTERVALS = ("1m", "5m", "15m")
 # 밸류 파생값의 소스 신원(SU-4 provenance). 화면이 "PBR 을 무엇으로 냈나"를 그대로 말한다.
-#   ``self`` = KR KIS 현재가 주식수 + DART 총자본으로 자체 계산(compute_valuation SSOT) ·
-#   ``sec`` = 미장 SEC companyfacts 정본(최신 재무상태표 자기자본 ÷ 주식수 = BPS → 현재가/BPS) ·
-#   ``finnhub`` = Finnhub 사전계산 연간 비율 스탬프(BPS 없이 PBR 만 · 미장 SEC 미덮음 폴백).
-# kis = KIS inquire-price ``pbr``(종목검색·HTS 통상값). self = 총자본/상장주 자체 산출.
-# sec/finnhub = 미장 정본·폴백.
+#   ``self`` = 원 재무로 자체 계산(1단 ``stock_analysis::valuation::basis`` — 지금 쓰이는 유일한 값) ·
+#   ``sec`` = 미장 SEC companyfacts 정본(구 저장본) ·
+#   ``finnhub`` = Finnhub 사전계산 연간 비율 스탬프(구 저장본 — 심층 생산자가 밸류에이션을 내던 때).
+# kis = KIS inquire-price ``pbr``(구 저장본의 주값, G4 전).
 _VALUATION_SOURCES = frozenset({"self", "sec", "finnhub", "kis"})
 
 # 기간 basis(SC-4) — **한 period 안에서도 계정군마다 기간이 다르다**는 실측 사실을 값과 함께 싣는다.
@@ -1226,9 +1225,9 @@ class MarketSnapshot:
     ``face_value``(``stck_fcam``)는 액면가로 원 단위다(실측 100).
     ``reference_pbr``(KIS ``pbr``)은 종목검색·HTS 에 나오는 시장 통상 PBR 이다 — G4(2026-10-14)
     부터 **참고 행**(``ValuationSnapshot.kis_reference_pbr`` 와 괴리)만 되고 주값이 아니다(2026-08-07
-    'KIS 주값' 결정을 뒤집음 — PBR 은 1단 분석과 같은 정의 하나, :func:`compute_valuation`).
+    'KIS 주값' 결정을 뒤집음 — PBR 은 1단 분석이 내는 정의 하나, Rust ``stock_analysis::valuation::basis``).
     ``completed_close`` = 완료 일봉 시계열(``daily_basis.completed_bar_revision``)의 마지막 봉 종가 —
-    밸류에이션 배수가 나누는 가격(장중 ``price`` 가 아님). 완료 봉이 없으면 None.
+    1단 밸류에이션 배수가 나누는 것과 같은 가격 기준(장중 ``price`` 가 아님). 완료 봉이 없으면 None.
     """
 
     price: float
@@ -1246,9 +1245,7 @@ class MarketSnapshot:
     paid_in_capital_raw: float | None = None
     face_value: float | None = None
     reference_pbr: float | None = None
-    # 가격 통화(SU-4 · additive). BPS/PBR 은 이 통화가 재무 통화와 같을 때만 산출한다
-    # (:func:`compute_valuation`). 구 저장본에는 키가 없어 ``None`` 이며, 그때는 통화 일치를
-    # 확인할 수 없으므로 BPS 를 산출하지 않는다(원칙 D — 지어내지 않는다). 값 = KRW | USD.
+    # 가격 통화(SU-4 · additive) = KRW | USD. 구 저장본에는 키가 없어 ``None``.
     price_currency: str | None = None
     # US session-aware quote provenance. Legacy/KR records omit these additive fields.
     price_session: str | None = None
@@ -2548,14 +2545,14 @@ class ValuationSnapshot:
     pin 됐는지 검사해 보장한다(파생값의 provenance 정직성). 산출 불가한 지표는 지어내지 않고
     None 으로 남긴다.
 
-    **기준 하나(G4, 2026-10-14)**: 가격 = 마지막 완료 일봉 종가, EPS = 최근 회계연도 EPS(지배),
-    BPS = 최근 재무상태표 자본 ÷ 상장주식수, PER·PBR = 가격 ÷ 각 값 — Rust
-    ``stock_analysis::valuation::basis`` 를 ``stockcore.valuation_basis`` 로 부른다(1단 분석·리포트·
-    데스크와 같은 정의, Python 계산 없음). ``kis_reference_pbr`` = KIS 통상 PBR(참고)이고 괴리·
-    mismatch 는 그것과 이 PBR 의 차이다(2026-08-07 'KIS 주값' 결정은 G4 가 뒤집음 — 구 저장본의
-    ``pbr_source="kis"`` 행은 그때의 정의 그대로 읽힌다).
+    **생산자는 1단 하나(G4 · 리드 6e 2026-10-14)**: 가격 = 마지막 완료 일봉 종가, EPS = 최근 4분기
+    TTM(지배) 또는 최근 회계연도 EPS, BPS = 지배주주 자본 ÷ (상장주식수 - 자기주식수), PER·PBR = 가격 ÷
+    각 값 — Rust ``stock_analysis::valuation::basis`` 를 1단 분석(``analysis_universe``)이 부르고,
+    데스크·점수·리포트는 심층 문서를 1단 위에 겹친 문서(``read::merge_deep``)에서 읽는다. 심층 생산자는
+    밸류에이션을 내지 않는다(이 클래스는 1단 밸류에이션과 구 저장본을 읽는다). ``kis_reference_pbr`` =
+    KIS 통상 PBR(참고)이고 괴리·mismatch 는 그것과 이 PBR 의 차이다(2026-08-07 'KIS 주값' 결정은 G4 가
+    뒤집음 — 구 저장본의 ``pbr_source="kis"``·``"finnhub"`` 행은 그때의 정의 그대로 읽힌다).
     ⚠️ ``shares_basis="COMMON_LISTED"`` = 분모가 **보통주** 상장주식수.
-    ⚠️ KR ``total_equity`` 는 비지배 포함 총자본 — 지배주주 BPS 는 재무 전 계정(N1) 뒤.
 
     ``net_debt``/``interest_coverage`` 는 같은 최신 연간 재무에서 온 레버리지 축이다(가격 무관).
     ``interest_coverage`` = 영업이익 / 현금이자지급액 — 이자비용(손익)이 아니라 현금흐름표의
@@ -2564,7 +2561,18 @@ class ValuationSnapshot:
     Native 1단 계산은 지표별 원 입력을 ``input_receipt``에 보존한다. 그 경로의 연간
     PER와 최신 보고 자본 PBR는 각각 다른 기간/판본을 쓸 수 있고 receipt SHA가 묶음을
     가리킨다. Reference v1의 미보존 주식 종류를 이 계약의 검증된 shares_basis로
-    추정해 채우지 않는다. 원 입력 보존은 provider 진위/당시 가용성 증명이 아니다.
+    추정해 채우지 않는다(그때 shares_basis 는 원천 id). 원 입력 보존은 provider 진위/당시
+    가용성 증명이 아니다.
+
+    **영수증 있는 밸류에이션 = 1단 것, 검사는 Rust 한 곳(리드 6e 2026-10-14)**: 밸류에이션 수치의
+    생산자는 1단 하나이고 Python 은 그것을 읽기만 한다(``stockcore.analysis_merged`` 의 겹친 문서).
+    영수증의 해시·식별·네 지표·지표값, 시세(가격·bar 판본·통화), ``fundamentals_revision`` =
+    ``valuation_inputs:<sha>``, BPS 분모(입력 [자본, 상장주식수(, 자기주식수)] 모양·주식 종류 열거·
+    ``COMMON_LISTED_LESS_TREASURY``)는 Rust ``stock_analysis::read::document`` 가 문서를 낼 때
+    (``valuation_inputs::decode`` · ``bps_denominator``) 검사하고, 1단 문서는 두 판본을 자기 근거
+    구획에 pin 한다. 여기서는 영수증과 표시 값의 묶음(해시·시세·판본 이름·지표값)만 다시 보고,
+    주식 종류 열거·분모 입력 모양·근거 구획 pin 은 영수증 없는 구 저장본에만 적용한다 — 심층 문서에
+    겹친 1단 밸류에이션의 출처는 영수증이지 심층 문서의 근거 구획이 아니다.
     """
 
     as_of: str
@@ -2606,10 +2614,15 @@ class ValuationSnapshot:
         _finite(self.pbr_reference_deviation_pct, "valuation pbr_reference_deviation_pct")
         _finite(self.net_debt, "valuation net_debt")
         _finite(self.interest_coverage, "valuation interest_coverage")
-        if self.shares_basis is not None and self.shares_basis not in _SHARES_BASES:
+        # 영수증 있는 1단 밸류에이션의 분모 종류는 Rust 가 영수증으로 검사한다(클래스 설명).
+        if (self.input_receipt is None and self.shares_basis is not None
+                and self.shares_basis not in _SHARES_BASES):
             raise CompanyAnalysisContractError(
                 f"valuation shares_basis must be one of {sorted(_SHARES_BASES)}"
             )
+        if self.shares_basis is not None and (not isinstance(self.shares_basis, str)
+                                              or not self.shares_basis.strip()):
+            raise CompanyAnalysisContractError("valuation shares_basis must be non-empty text")
         if (self.shares_outstanding is None) != (self.shares_basis is None):
             raise CompanyAnalysisContractError(
                 "valuation shares_outstanding and shares_basis must be all present or absent"
@@ -2667,15 +2680,9 @@ class ValuationSnapshot:
                     or any(raw["metrics"][name]["value"] != getattr(self, name)
                            for name in ("per", "pbr", "bps", "eps"))):
                 raise CompanyAnalysisContractError("valuation outcome differs from original receipt")
-            if self.bps is not None:
-                nodes = raw["metrics"]["bps"]["inputs"]
-                if (len(nodes) != 2 or not isinstance(nodes[1], dict)
-                        or nodes[1].get("field") != "listed_shares"
-                        or nodes[1].get("value") != self.shares_outstanding
-                        or nodes[1].get("shares_basis") != self.shares_basis):
-                    raise CompanyAnalysisContractError("valuation used shares differ from original receipt")
-                _finite(nodes[1].get("value"), "valuation receipt shares")
-            elif self.shares_outstanding is not None or self.shares_basis is not None:
+            # BPS 분모(입력 모양·자기주식 차감·종류)는 Rust ``valuation_inputs::bps_denominator``.
+            if self.bps is None and (self.shares_outstanding is not None
+                                     or self.shares_basis is not None):
                 raise CompanyAnalysisContractError("valuation receipt has no BPS share denominator")
         # 소스 라벨은 그 지표가 있을 때만 의미를 가진다 — 값 없이 라벨만 남기면 거짓 provenance 다.
         if self.bps_source is not None and self.bps is None:
@@ -2736,127 +2743,6 @@ class ValuationSnapshot:
                 if isinstance(gap, dict)
             ),
         )
-
-
-def _basis_period(period: FinancialPeriod) -> dict[str, Any]:
-    """``period`` as ``stock_analysis::valuation::BasisPeriod`` (the Rust basis's input)."""
-    receipt = period.flow_receipt
-
-    def whole_year(name: str) -> bool:
-        # A SEC receipt proves the flow's annual span; a period without one counts as its type says.
-        if period.period_type != "ANNUAL":
-            return False
-        if receipt is None:
-            return True
-        selected = receipt.field(name)
-        return selected["basis"] == PERIOD_BASIS_ANNUAL and selected["value"] is not None
-
-    return {
-        "period": period.period,
-        "period_type": period.period_type,
-        "fiscal_year": period.fiscal_year,
-        "fiscal_quarter": period.fiscal_quarter,
-        "statement_scope": period.statement_scope.value,
-        "currency": period.currency,
-        "unit": period.unit,
-        "eps": period.eps,
-        "eps_annual": whole_year("eps"),
-        "total_equity": period.total_equity,
-        "revenue": period.revenue,
-        "revenue_annual": whole_year("revenue"),
-    }
-
-
-def compute_valuation(
-    market_snapshot: MarketSnapshot | None,
-    financial_periods: tuple[FinancialPeriod, ...],
-    *,
-    shares: tuple[float, str] | None = None,
-) -> ValuationSnapshot | None:
-    """밸류에이션 = Rust ``stock_analysis::valuation::basis`` 하나(G4 2026-10-14, ``stockcore.valuation_basis``).
-
-    가격 = 마지막 **완료** 일봉 종가(``market_snapshot.completed_close`` — 장중 체결가 아님), EPS = 최근
-    회계연도 EPS(지배), BPS = 최근 재무상태표 자본 ÷ ``shares``(없으면 스냅샷의 상장주식수), PER·PBR =
-    가격 ÷ 각 값 — 1단 분석·리포트·데스크와 같은 정의. KIS 통상 PBR(``reference_pbr``)은 참고 값과
-    괴리만(``kis_reference_pbr`` 3필드). 완료 종가나 재무가 없으면 None.
-
-    ``net_debt``/``interest_coverage`` 는 같은 최신 연간 period 에서 가져온다. 이자지급액이 0 이면
-    나눗셈을 하지 않는다(무한대 대신 None — 원칙 D).
-    """
-    if (
-        market_snapshot is None
-        or market_snapshot.completed_close is None
-        or market_snapshot.daily_basis is None
-        or not financial_periods
-    ):
-        return None
-    import stockcore  # the Rust basis — no Python twin of it
-
-    price = market_snapshot.completed_close
-    count, count_basis = (
-        shares if shares is not None
-        else (market_snapshot.listed_shares, market_snapshot.shares_basis)
-    )
-    out = json.loads(stockcore.valuation_basis(
-        market_snapshot.daily_basis.market,
-        price,
-        count,
-        json.dumps([_basis_period(p) for p in financial_periods]),
-    ))
-    eps, per, pbr, bps = (out[key].get("value") for key in ("eps", "per", "pbr", "bps"))
-    if eps is None and bps is None:
-        return None  # no figure the basis could state — an all-blank snapshot says nothing
-    # The figures' own period pins the fundamentals revision (the EPS's, else the balance sheet's).
-    figure = next((out[key] for key in ("eps", "bps") if "period" in out[key]), None)
-    annual_periods = [p for p in financial_periods if p.period_type == "ANNUAL"]
-    latest = max(annual_periods, key=lambda p: p.fiscal_year) if annual_periods else None
-    pinned = (
-        financial_periods[figure["period"]] if figure is not None
-        else latest if latest is not None else financial_periods[0]
-    )
-    # KIS 참고 PBR 은 이 PBR 과 무관하게 싣는다(1단 PBR 과의 괴리를 병합이 낸다); 괴리는 둘이 있을 때만.
-    reference = market_snapshot.reference_pbr
-    reference = reference if reference is not None and reference > 0 else None
-    check = (
-        stockcore.valuation_reference_deviation(pbr, reference)
-        if pbr is not None and reference is not None else None
-    )
-    net_debt = latest.net_debt if latest is not None else None
-    interest_coverage = _interest_coverage(latest) if latest is not None else None
-    return ValuationSnapshot(
-        as_of=cast("str", market_snapshot.daily_basis.completed_at),
-        price=price,
-        price_revision=market_snapshot.bar_revision,
-        fundamentals_revision=pinned.source_revision,
-        eps=eps,
-        per=per,
-        pbr=pbr,
-        bps=bps,
-        shares_outstanding=count if bps is not None else None,
-        shares_basis=count_basis if bps is not None else None,
-        kis_reference_pbr=reference,
-        pbr_reference_deviation_pct=check[0] if check is not None else None,
-        pbr_reference_mismatch=check[1] if check is not None else None,
-        net_debt=net_debt,
-        interest_coverage=interest_coverage,
-        pbr_source="self" if pbr is not None else None,
-        bps_source="self" if bps is not None else None,
-        basis_gaps=tuple(
-            (key, out[key]["gap"]["code"], out[key]["gap"]["detail"])
-            for key in ("eps", "per", "pbr", "bps") if "gap" in out[key]
-        ),
-    )
-
-
-def _interest_coverage(latest: FinancialPeriod) -> float | None:
-    """영업이익 / |현금 이자지급액| of the latest fiscal year (a SEC receipt's own exact-duration value)."""
-    if latest.flow_receipt is not None:
-        # Preserve the producer's exact duration guard; do not re-create a rejected ratio.
-        return latest.interest_coverage
-    interest_paid = latest.interest_paid
-    if latest.operating_profit is None or interest_paid is None or interest_paid == 0:
-        return None
-    return latest.operating_profit / abs(interest_paid)
 
 
 _MA_WINDOWS = (5, 20, 60, 120, 240)  # KR chart convention (5/20/60/120/240-day)
@@ -4871,13 +4757,16 @@ class CompanyAnalysis:
                 if (valuation_input["market"] != self.identity.market
                         or valuation_input["instrument_id"] != self.identity.symbol):
                     raise CompanyAnalysisContractError("valuation input receipt belongs to another instrument")
-            # 파생값도 입력 provenance 로 잠근다 — pin 안 된 가격/재무에서 나온 PER 은 거부.
-            _require_revision(
-                self.valuation.price_revision, ("price_supply", "price_bars"), "valuation price"
-            )
-            _require_revision(
-                self.valuation.fundamentals_revision, ("fundamentals",), "valuation fundamentals"
-            )
+            else:
+                # 파생값도 입력 provenance 로 잠근다 — pin 안 된 가격/재무에서 나온 PER 은 거부.
+                # 영수증 있는 1단 밸류에이션의 provenance 는 영수증이다(ValuationSnapshot 설명).
+                _require_revision(
+                    self.valuation.price_revision, ("price_supply", "price_bars"), "valuation price"
+                )
+                _require_revision(
+                    self.valuation.fundamentals_revision, ("fundamentals",),
+                    "valuation fundamentals",
+                )
         if self.technicals is not None:
             # 파생 지표도 입력 provenance 로 잠근다 — pin 안 된 가격 bar 에서 나온 ATR/RSI 는 거부.
             _require_revision(

@@ -28,6 +28,7 @@
 - EPS = **지배주주** 순이익 기준. 기간 = 최근 4개 분기(3개월 기준)가 모두 있으면 TTM(`eps_period = "TTM 2026Q2"`), 없으면 최근 회계연도(`"FY2025"`). BPS = 최근 재무상태표 지배주주 자본 ÷ 그 날의 상장주식수(`bps_on`). 주당 매출 = 같은 기간 매출 ÷ 주식수.
 - PER = 가격 ÷ EPS(EPS ≤ 0 이면 빈칸 `FEATURE_UNDEFINED{per, eps<=0}`), PBR·PSR 같은 방식. 리포트 `multiples` 의 현재값·밴드·피어가 모두 이 정의(밴드는 매 거래일 원주가 ÷ 그날까지 공시된 같은 기간 값).
 - **구현(2026-10-14, 081150986·dcd565a2e·c6985d612·8dddc4fd9)**: `stock_analysis::valuation::basis` 하나. 1단 compute.rs 가 읽고(가드 전부 보존 — KIS 마스터·SEC compact/book 근사는 재무 없을 때만, 주식수 시계는 BPS 만 막음), 리포트 valuation_basis·현재 배수·PBR 밴드(그날까지 공시된 최근 재무상태표 자본), 심층 분석은 `stockcore.valuation_basis` 로(Python 계산 없음). 가격 = 생산자가 이미 pin 한 완료 일봉 시계열의 마지막 종가(`MarketSnapshot.completed_close` — 별도 bars 바인딩 불필요), 없으면 밸류에이션 없음 + `valuation_completed_close`. `merge_deep` 은 valuation 을 늘 1단 것으로(KIS 참고 PBR·레버리지는 심층에서 따라옴, 괴리는 보이는 PBR 대비 — `reference_deviation`). **실측 차이**: TTM 불가(Q4 행 KR 0·US 0, 지배 순이익 열 없음 — RPT-N1). US 자본은 SEC StockholdersEquity(지배), KR 은 ifrs-full_Equity(비지배 포함) — 시장마다 라벨로 밝힘. BPS 는 최근 재무상태표(분기 포함).
+- **생산자 하나(2026-10-14, 리드 6e ②③)**: 밸류에이션 수치는 1단만 낸다. 심층 생산자의 `compute_valuation`·US `_valuation_builder`(Finnhub PBR 폴백 포함)·`stockcore.valuation_basis` 바인딩을 지웠고 심층 문서의 `valuation` = null. `merge_deep` 은 1단 valuation 만(1단이 안 내면 null), 1단에 없는 종목은 `deep_alone`(null + `valuation_stage1_missing`). 레버리지(순차입금·이자보상배율)도 1단 document 가 최신 연간 기간에서 낸다(SEC 기간은 자기 값만). 점수(analysis_scores)는 겹친 문서로 채점. 영수증 있는 valuation 의 검사는 Rust `read::document`(`valuation_inputs::decode`·`bps_denominator`) 한 곳.
 - 1단(compute.rs)의 '시가총액 ÷ 순이익(비지배 포함)'은 같은 함수로 바뀐다 — 값이 달라지는 종목은 비지배지분이 큰 지주·자회사 많은 종목. 1단 점수·판정이 이 값을 읽으므로 **의도된 변경**(재생 비교 목록에 넣음).
 
 ## G7 KR 달력 — 구현
@@ -42,7 +43,7 @@
   - 키: `--env-file` 의 `DART_API_KEY` 하나만.
 - **L1 잠정실적**: 원문이 필요 없습니다. 리포트가 `dart_list_poll` 의 영업(잠정)실적(공정공시) 접수일을 '직전 실적 발표'로 읽습니다.
 - **리포트 calendar(5c76325b4)**: 실적 IR 은 '실적 발표 (IR)' 확정(A)이고, 그 밖의 IR 은 '기업설명회 (IR)'입니다. 정정은 원 공시를 대체합니다. 직전 잠정실적은 메모로 둡니다. 종목은 payload `stock_code` 로 맞춥니다.
-- **남은 것**: 리드 설치 때 예약입니다(제안: 매일 08:00·19:00 KST, `--days 7 --max-calls 200`). 첫 실가동의 unread 원인 분포(UTF-8 만 읽음 — 파이썬 클라이언트는 CP949 대체)를 확인해야 합니다.
+- **남은 것**: 리드 설치 때 예약입니다(제안: 매일 08:00·19:00 KST, `--days 7 --max-calls 200`). 첫 실가동의 unread 원인 분포를 확인해야 합니다. 디코드는 UTF-8 → EUC-KR 순서이고, 대체 문자는 DISCLOSURE_DOCUMENT_DECODED_LOSSY 로 기록합니다(encoding_rs =0.8.35, 리드 승인). fixture 는 리드가 받은 OpenDART 실응답 zip 4건(zip 안은 거래소 서식 HTML, UTF-8)입니다. 정정 XML 에는 원 rcept_no 가 없어서, 정정 짝은 '정정관련 공시서류제출일'로 맞춥니다(알려진 한계: 같은 날 IR 공시가 둘인 종목).
 
 ## RPT-FYE 결산월 — 구현 (7d1d32dce · 935129bef)
 
@@ -53,7 +54,259 @@
 - `read::fiscal_months_for`(84 데스크 kr_earnings) = 1단과 같은 입장 규칙(시장 날짜까지의 참조 행, select_periods_for).
 - 설치 순서: KIS 마스터 갱신(두 시장 모두 성공해야 채택) → 유니버스 작업 → 1단 재계산. 1단 출력은 열 하나·버전 문자열만 달라짐(기존 값 불변).
 
+## RPT-N1 재무 전 계정 `statements.v1` — 설계 (10-14)
+
+**실측 (live lake 읽기 전용)**
+
+KR 원천:
+- analysis lake `provider_cache.v1`, `source=dart/kind=financial`. fnlttSinglAcntAll 응답이 그대로 들어 있고, 키는 `financial_<corp>_<year>_<reprt>_<CFS|OFS>` 입니다.
+- 범위:
+  - 연간(11011): 2,624 사, 2019–2025.
+  - 분기(11013 1Q · 11012 반기 · 11014 3Q): 823 사, 2024–2026 뿐입니다.
+- 행에는 기간 날짜가 없습니다. 있는 것은 `bsns_year`, `reprt_code`, 그리고 기수 라벨(`thstrm_nm` = `제 50 기 3분기말`, 연간은 `제 50 기`)입니다.
+
+KR 기간 basis:
+- 손익: `thstrm_amount` = 3개월, `thstrm_add_amount` = 누적.
+- 현금흐름: `thstrm_amount` = 누적(1Q = 3개월).
+- 재무상태: 기말.
+- 연간 보고서에는 직전·전전 기(`frmtrm_*`·`bfefrmtrm_*`)도 함께 실립니다. 재작성된 비교 수치입니다.
+
+US:
+- companyfacts 원본을 보관하지 않습니다. 정규화한 뒤 버립니다.
+- FSDS lake 는 132 종목, 핵심 태그만 있고 9개월 누적 사실을 버려 Q4 현금흐름을 만들 수 없습니다.
+- US GAAP `NetIncomeLoss`·`StockholdersEquity` 는 지배주주 값입니다.
+
+그래서 지금은:
+- `fundamental_periods` 에 Q4 행이 KR 0 · US 0 입니다(US 는 sec_edgar_client.py:1309 가 Q4 를 명시적으로 뺍니다).
+- 지배주주 순이익·자본 열이 없습니다.
+- 리포트 statements 절의 27 줄이 `STATEMENT_LINE_NOT_PRODUCED` 입니다.
+- G4 TTM 이 불가능합니다.
+
+조사 중 결함 하나를 고쳤습니다(8896f8e36). KR 설비투자 계정 id 를 투자활동 꼬리 없이 읽어서 KR FCF 74,591 행이 전부 비어 있었습니다.
+
+**데이터셋** — analysis lake `statements.v1`
+- 파티션: `market=<M>/fiscal_year=<YYYY>`.
+- 긴 형식입니다. 한 행 = 한 기간 × 한 계정 × 한 개정.
+- 키와 기간:
+  - `instrument_id`, `market`, `fiscal_year`, `fiscal_quarter`(1–4, 연간 null).
+  - `period_start`·`period_end`(Date32). 기간 값이 아닌 잔액 행은 start 가 null 입니다.
+  - `fiscal_year` 는 `fundamental_periods`(PeriodRow) 와 같은 라벨입니다. DART `bsns_year` 그대로이고, SEC 는 `fy` 입니다.
+  - KR `period_end` = `stock_analysis::fiscal_calendar::period_end(market, fiscal_year, quarter, fiscal_month)`. 결산월은 RPT-FYE 입니다. 리포트·밸류에이션이 PeriodRow 와 맞추는 키가 이것입니다. 새로 계산하지 않고 같은 함수를 씁니다.
+  - US 는 사실의 start·end 그대로입니다.
+- `basis`:
+  - `FILED_ANNUAL` · `FILED_3M` · `FILED_YTD` · `BALANCE`
+  - `DERIVED_3M`: 손익 Q4, 현금흐름 Q2·Q3·Q4.
+- `scope`: `CFS` · `OFS` · `US_GAAP`.
+- 값: `line`(닫힌 코드 집합, 아래), `value`(Float64, 원·달러 원 단위), `currency`.
+- 출처:
+  - `source_account`: 쓴 계정 id. 코드 없는 행은 `name:<계정명>`, US 는 태그입니다.
+  - `source_revision`: rcept_no · accession.
+  - `derivation`: `DERIVED_3M` 일 때 `annual:<rcept>−ytd9m:<rcept>` 처럼 두 개정을 모두 적습니다.
+  - `restated`: 뒤 보고서의 비교 수치이면 true.
+  - `available_at_ns`: 그 보고서의 접수 시각.
+  - `computed_at_ns`.
+- 개정:
+  - 원 공시 값(thstrm, `restated=false`)과 다음 해 보고서의 재작성 비교 수치(`frmtrm`·`bfefrmtrm`, `restated=true`, 그 보고서의 접수 시각)를 둘 다 둡니다.
+  - 읽는 쪽은 자기 시각까지 공시된 것 가운데 최신 개정을 씁니다.
+  - 리포트(지금 시각)는 재작성 값을 쓰고 칸에 '재작성' 표지를 붙입니다. 밸류에이션 밴드·재생은 그날 시각 기준이라 원 공시 값입니다.
+- 규모: KR 약 2.6k 사 × 7년 × 5기간 × 30 계정 × 개정 ≈ 300만 행입니다. 사전 인코딩 열이라 작습니다.
+
+**파생 규칙**
+- 3개월(`DERIVED_3M`) = 누적(n) − 누적(n−1). 손익 Q4 = 연간 − 9개월 누적(`thstrm_add`). 현금흐름 Q2 = 반기 − 1Q, Q3 = 9M − 반기, Q4 = 연간 − 9M.
+- 짝을 맞추는 조건(모두 만족해야 합니다):
+  - 같은 회사, 같은 `scope`(CFS − OFS 는 Q4 가 아닙니다).
+  - 같은 계정 id.
+  - 같은 회계연도. KR 은 기수 라벨의 `제 N 기` 가 같아야 합니다. 비12월 결산은 연간과 3Q 의 `bsns_year` 가 다를 수 있어서(3월 결산 3Q = 12월) 연도로는 맞추지 않습니다. US 는 누적 사실의 start 가 연간 사실의 start 와 같아야 합니다(52/53주도 정확합니다).
+  - 그리고 앞 기간 끝 + 3개월 = 이 기간 끝(±7일)이어야 합니다.
+- 하나라도 없으면 행을 쓰지 않습니다. 읽는 쪽 사유가 어느 보고서가 빠졌는지 말합니다.
+- 부호: 유출 계정(설비투자·배당·자사주·상환)은 절대값입니다. 법인세·활동별 현금흐름은 공시 부호 그대로입니다(법인세 환급 100건 실측).
+
+**계정(line) 집합** — 리포트 빈 줄 27개와 valuation TTM·지배 기준.
+- 흐름:
+  - `revenue` · `cost_of_sales` · `sga` · `operating_profit`
+  - `interest_expense`: `InterestExpense`·이름 '이자비용'만 씁니다.
+  - `finance_costs`: 금융원가는 외환손실 등을 포함하므로 이자비용과 따로 둡니다. 리포트는 이자비용이 없으면 금융원가를 그 라벨로 냅니다.
+  - `pretax_income` · `income_tax`
+  - `net_income` · `net_income_controlling`: KR `ProfitLossAttributableToOwnersOfParent`, US `NetIncomeLoss`.
+  - `eps_basic`
+  - `depreciation` · `amortisation`: KR 은 현금흐름 조정 항목이고 약 20 % 회사만 공시합니다.
+  - `operating_cash_flow` · `investing_cash_flow` · `financing_cash_flow`
+  - `capex_ppe` · `capex_intangible` · `dividends_paid` · `buybacks`
+  - `borrowing_proceeds` · `borrowing_repayments`(조달·상환 17+ id). 순증감은 읽는 쪽이 계산합니다.
+- 잔액:
+  - `cash` · `receivables` · `inventory` · `current_assets` · `ppe`
+  - `intangibles`: 영업권 포함 여부를 `source_account` 로 남깁니다.
+  - `total_assets` · `payables` · `current_liabilities`
+  - `equity_total` · `equity_controlling`: KR `EquityAttributableToOwnersOfParent`, US `StockholdersEquity`.
+- 매핑 표는 하나(Rust 상수)입니다. 계정마다 순서 있는 id 목록을 두고, 코드 없는 행은 이름 완전일치로 찾되 재무제표 구분(`sj_div`)을 한정합니다. Python `account_value` 규칙과 같습니다.
+- 업종으로 '해당 없음'을 추정하지 않습니다(지주회사는 매출이 있기도 합니다). 없는 계정은 행을 쓰지 않고, 리포트가 `STATEMENT_LINE_NOT_FILED{line, 찾은 id 목록}` 을 씁니다. 0 으로 채우지 않습니다.
+
+**생산자** (Rust, 최종 빌드 전에 코드 전부 — US 포함)
+1. `stock-analysis statements --market KR|US`. 네트워크 없이 lake 만 읽습니다.
+   - KR: provider_cache 의 financial 버킷 1024 개를 한 번씩 읽습니다. CFS 를 쓰고, 없으면 OFS(scope 표기). 매핑 → 공시 행 → 파생 → 재작성 개정 순으로 만들고, 시장·연도 파티션마다 원자 커밋합니다.
+   - US: 아래 ③의 `sec_facts.v1` 을 읽습니다.
+2. `stock-filings dart-statements --env-file --max-calls N`
+   - 분기 보고서가 없는 (회사, 연도, 보고서)를 받아 provider_cache 에 같은 키로 `put` 합니다.
+   - 순서: 최근 8분기(TTM·YoY) → 2019 까지.
+   - 규모: 최근 8분기 ≈ 1,800 사 × 3 ≈ 5–14k 호출, 2019 까지 ≈ 38k 호출. 일 한도(20k) 안에서 커서로 며칠에 걸쳐 받습니다.
+   - 응답 013(자료 없음)도 기록해서 다시 묻지 않습니다.
+3. `stock-filings sec-facts --max-calls N`. 키 없이 SEC User-Agent 만 씁니다.
+   - companyfacts 에서 대상 태그의 사실만 열 지향 `sec_facts.v1` 에 둡니다. 열: cik · instrument_id · tag · unit · start · end · value · fy · fp · form · filed · accn. 파티션은 cik 버킷 64 개이고, filer 하나를 다시 받으면 그 파티션만 다시 씁니다.
+   - JSON 덩어리로는 두지 않습니다(provider_cache 기본 버킷 16 개로는 파티션 크기 계약도 깨집니다).
+   - 새 10-K/10-Q 접수가 있는 filer 만 다시 받습니다(SB-54 영수증). 전체 재구축은 ≈5.4k 요청, 초당 10 이하로 약 10 분입니다.
+
+**소비자**
+- 리포트 statements 절:
+  - 27 줄을 `statements.v1` 연간에서 채웁니다.
+  - 파생은 같은 행으로 계산합니다: 회전일수(DSO·DIO·DPO·운전자본), EBITDA = 영업이익 + D&A(D&A 공시 회사만), 순차입금/EBITDA, ROIC = 영업이익 × (1 − 실효세율) ÷ (자본 + 이자부 차입금 − 현금), 설비투자/감가상각, 차입 순증감.
+  - 칸 사유를 나눕니다:
+    - `STATEMENT_LINE_NOT_FILED{line, ids}`
+    - `STATEMENTS_QUARTER_NOT_FETCHED{periods}`: ② 실행 전 KR 분기
+    - `STATEMENTS_NOT_FETCHED{market=US}`: ③ 실행 전
+    - `STATEMENT_DERIVATION_UNPAIRED{line, missing=<보고서>}`
+  - 새 코드는 84 레지스트리에 등록합니다.
+- `stock_analysis::valuation::basis` 하나(G4):
+  - EPS = 최근 4분기 3개월 지배 순이익 합 ÷ 그날 주식수(TTM).
+  - 4분기가 다 없으면 최근 연간 지배 순이익이고, 기간 라벨로 밝힙니다.
+  - BPS = 최근 재무상태표 `equity_controlling` ÷ 주식수.
+  - EV/EBITDA 는 D&A 공시 회사만입니다.
+  - 1단(compute.rs)·심층·리포트·데스크가 같은 함수를 부르므로, 1단 작업도 `statements.v1` 을 한 번 읽습니다. 1단 PER·PBR 이 지배 기준으로 바뀌는 것은 G4 에 적은 의도된 변경입니다(재생 비교 목록).
+- 1단 `fundamental_periods` 는 그대로 둡니다. 스크리닝 스냅샷이고, FCF 고침만 들어갑니다.
+
+**fixture** — 실응답 표본, provider_cache 에서 추출합니다.
+- 12월 결산 CFS 제조업(1Q·반기·3Q·연간 다 있음 → Q2·Q3·Q4 파생)
+- OFS 만 있는 회사
+- 은행
+- 비12월 결산(기수 짝)
+- US 는 52/53주 filer(NVDA)와 6월 결산(MSFT)
+
+**순서**
+① KR 생산자·매핑 → ② 리포트·valuation 연결 → ③ DART 분기 받기 코드 → ④ SEC facts 받기 코드 + US 생산자.
+
+**④ 구현(10-14, 미빌드)과 설계에서 바꾼 점**
+- `sec_facts.v1`: 파티션은 cik 버킷이 아니라 `statements::bucket_of(instrument)` 64개입니다. US 생산자가 sec_facts 버킷 NN → statements 버킷 NN 으로 한 번에 1/64 만 읽게 하려는 것입니다. 클래스 둘인 filer(GOOG·GOOGL)는 두 종목 행에 사실이 중복됩니다(수십 filer).
+- 다시 받을 filer: SB-54 영수증·`events.v1` 이 아니라 SEC 일별 form index(`daily-index/.../form.YYYYMMDD.idx`, 최근 10일, 하루 1요청)입니다. 실측(10-14) 결과 lake 에 영수증 데이터셋이 없고 2026 10-Q 이벤트는 3건뿐이었습니다(핫 수요 종목만). 순서: 새 정기보고서(10-K·10-Q·20-F·40-F와 정정, 마지막 읽기 날 이후 접수) → 한 번도 안 읽음 → 120일 지남 → 사실 없음(404) 30일 뒤 재시도. 읽을 때마다 provider_cache `source=sec` `asked_companyfacts_<cik>` 에 날짜·답을 남깁니다.
+- 속도: Python SEC 클라이언트와 같은 잠금 파일·마지막 요청 기록(`%TEMP%/stockbot-sec-edgar-user/request-rate.{lock,json}`)을 써서 두 프로세스 합계가 초당 10 요청을 넘지 않습니다. 403·429 를 받으면 멈춥니다. User-Agent 는 env 파일의 `SEC_USER_AGENT` 에서 이름으로 읽고 출력하지 않습니다.
+- 기간 라벨: filing 의 `fy`/`fp` 를 쓰지 않습니다. 기간 끝과 회계연말 월(연간 순이익·매출·영업현금흐름 기간의 최빈 종료월)로 Python `_fye_month`/`_fiscal_year`/`_fiscal_quarter` 와 똑같이 붙입니다. `fundamental_periods` 와 (fiscal_year, quarter) 로 맞추기 위해서입니다. 알려진 한계는 둘 다 같습니다: 52/53주 연도가 연말월 다음 달 첫 며칠에 끝나면 다음 해로 붙습니다.
+- 계정: 태그 우선순위 병합(기간마다 앞 태그)을 씁니다. US 에 매핑하지 않은 줄은 `finance_costs`·`borrowing_net`·자기주식 수이고, 리포트는 이 줄을 미공시로 냅니다. IFRS 만 있는 filer 는 행을 만들지 않고 `ifrs_only` 로 셉니다.
+- fixture: 실응답을 받지 않았고(네트워크 금지) 합성 사실로 시험합니다(12월 · 52/53주 1월 · 6월 결산 · 재작성 · YTD 차분 · 태그 우선). NVDA·MSFT 실응답 fixture 는 설치 때 한 번 받아야 생깁니다.
+- 설치 때 실행: `stock-filings sec-facts --data-root <data> --env-file <SEC_USER_AGENT 가 든 env> --dry-run` → 실행(전체 처음 ≈5.4k 요청 · 초당 10 이하로 ≈10–15분) → `stock-analysis statements --market US --mode commit` → 1단.
+
+전부 최종 빌드 전입니다. 설치 때 실행할 것은 받기 두 개(키·네트워크)와 생산자 실행뿐입니다.
+
+**손대는 crate**:
+- stock-lake: `analysis_schema` 에 `statements.v1`·`sec_facts.v1`.
+- stock-analysis: 생산자·매핑·bin 하위 명령·valuation.
+- stock-filings: 받기 두 개.
+- stock-host: `Sources`·`Needs`·statements 절·valuation 절.
+
+## RPT-N3–N8 리포트 생산자 — 설계 (10-14)
+
+**실측 (읽기 전용, 10-14)**
+- 리포트는 이미 칸을 잡아 두고 원인만 냅니다: `CONSENSUS_ESTIMATES/HISTORY_NOT_PRODUCED`·`SURPRISE_NOT_PRODUCED`(earnings.rs), `DILUTION_LEDGER_NOT_PRODUCED`(dilution.rs), `RISK_FACTORS_NOT_PRODUCED`(risks.rs), `FOREIGN_LIMIT/OWNERSHIP_NOT_PRODUCED`(market.rs·cover.rs), `SEGMENTS/RELATIONS_NOT_PRODUCED`(business.rs).
+- 원 응답 보관:
+  - KIS 의견(FHKST663300C0·663400C0)·추정실적(HHKST668300C0)은 원 응답이 어디에도 없습니다. 추정실적은 `features.v1 set=kr_est` 숫자 칸만 남고, 2026-10 부터라 약 2주치입니다. `dataN` 열이 어느 회계연도·계정인지는 아직 확인되지 않았습니다.
+  - DART 지배구조 응답(`cvbdIsDecsn`·`bdwtIsDecsn`·`piicDecsn`·`elestock`·`majorstock`)은 provider_cache `kind=governance` 에 원문 그대로 있습니다. 다만 분석했던 종목만 있습니다(005930 elestock 3,371행 전체).
+  - `filing_documents.v1`(KR 만) 1/8 표본 1,063건 중 전환가액 17·전환청구 4·최대주주 135·잠정 33·사업보고서 10건입니다. 공개 공시 원문이 파서 fixture 로 쓸 만큼 있습니다.
+- 받는 곳이 없는 것:
+  - 최대주주 현황(`hyslrSttus`)을 받는 코드는 없습니다.
+  - 전환가액조정·전환청구권행사(거래소공시 I)는 API 가 없습니다. 제목만 `events.v1 source=dart_list_poll` 에 있습니다(전 종목은 10-14 부터).
+  - US 10-K Item 1A 추출기가 없습니다(Item 1 의 끝 표지로만 씀).
+  - inquire-price 의 외국인 소진율 필드(`hts_frgn_ehrt`·`frgn_hldn_qty`)는 어느 코드도 읽지 않습니다. fixture 는 잘려 있어 실응답 1회로 확인해야 합니다.
+- 이미 있는 원천:
+  - US Alpha Vantage `EARNINGS_ESTIMATES` 스냅숏이 `events.v1 source=alpha_vantage EARNINGS_ESTIMATE_SNAPSHOT` 에 원문 그대로 쌓입니다(7일 순환, 하루 약 20 호출). 응답 안에 `eps_estimate_average_*_days_ago` 가 있어(fixture 에서 30일 전 확인, 7·60·90일 전은 AV 문서 기준) 수정 추이를 그 자체로 압니다.
+  - KSD 보호예수는 `events.v1 source=kis_ksd` 로 이미 리포트가 읽습니다.
+  - relations.v1 은 5개 원천으로 live 입니다. kr-relations 브랜치(C:\t\krrel)는 Python 56c888ef(DART 매출처/매입처 표 → CUSTOMER/SUPPLIER)와 Rust bbb04af6(segments.v1 초안, 미컴파일)이 HEAD 에 병합되지 않았습니다.
+
+**공통 규칙** (N1 과 같음)
+- 생산자는 Rust 입니다(`stock-filings` 받기, `stock-analysis` 정규화·bin).
+- 받은 원 응답은 provider_cache 에 키로 남기고, 정규화 행은 analysis lake 열 지향 데이터셋에 둡니다.
+- 시각: `available_at`(그 공시·응답이 알려진 때)과 as-of 를 지킵니다. 이력은 받은 날마다 쌓이는 관찰입니다.
+- 없는 값은 행을 쓰지 않습니다(0 금지). 리포트의 원인 코드가 무엇이 빠졌는지 말합니다.
+- 받기마다 호출 상한·속도·다시 묻기(`asked_*`)를 둡니다. 비밀은 env 파일에서 이름으로만 읽습니다.
+- fixture 는 provider_cache·filing_documents·events 의 실응답 표본(공개 자료)입니다. 원 응답이 없는 KIS 두 TR 은 설치 때 1회 받아서 넣습니다(예약 작업, 값 미출력).
+
+**N3 `consensus.v1`** — 한 행 = 종목 × 관찰일 × 항목.
+- 항목: `ESTIMATE`(회계기간 · 계정 · 평균/최고/최저/증권사 수), `TARGET`(증권사 · 목표가 · 의견 · 직전 의견), `RECOMMENDATION`(US 월별 매수/중립/매도 수), `SURPRISE`(분기 · 실적 · 발표 직전 컨센서스 · 차이율).
+- KR:
+  - (구현 — 리드 승인 ①②③) `stock-filings kis-consensus` 가 FHKST663300C0 종목투자의견을 종목마다 하루 1회, 1년 창으로 받습니다. 예약은 장 마감 뒤입니다. 키는 데이터용(`KIS_QUOTE_2_*` 가 있으면 그쪽, 없으면 `KIS_QUOTE_*`), 토큰은 수집기 공유 캐시, 페이싱은 `KisRest` 규칙입니다. 회원사별 TR(663400C0)은 뺐습니다(③).
+  - 원문은 provider_cache `source=kis kind=opinions` 의 `opinions_<code>` 한 건입니다. 그 종목에서 본 의견 행의 합집합이고, 행마다 `first_seen_at_ns`(이 시스템이 처음 본 시각 = available_at)를 붙입니다. 읽을 때마다 새 행만 더하므로 크기가 의견 수를 따릅니다(날마다 1년치 원문을 복사하면 하루 수십 MB 씩 늘어 버렸습니다).
+  - `stock-analysis consensus --market KR` 이 TARGET 행(증권사 · 목표가 · 의견, 관찰일 = 의견의 `stck_bsop_date`)을 씁니다.
+  - 리포트의 목표가 평균·최고·최저 · 증권사 수 · 매수/중립/매도 수는 현재·1주·1개월·3개월 전 칸을 그날까지 180일 안 증권사별 최근 의견으로 채웁니다. 저장 분석의 `CONSENSUS_TARGET_RECENCY_WINDOW_DAYS` 규칙 그대로이며, 최근 의견에 목표가가 없는 증권사는 목표가 통계에서 빠집니다.
+  - 추정실적(HHKST668300C0)은 새로 받지 않고 open-data 의 features `kr_est` 를 다시 씁니다(①). 열 의미는 설치 때 받을 필요 없이 lake 의 2026-10-03~13 스냅샷으로 확정했습니다.
+    - `data<k>` = `o4` 의 `dt` 행 k 의 회계연도. DART 연간 실적(`fundamental_periods`, 196종목의 실적 연도 열)과 대조한 결과: 매출 `o2_r00`(억원, 527개 중 95 % 가 1 % 안), 영업이익 `o2_r02`(억원, 92 %), EPS `o3_r01`(0.1원 단위, 90 %), 부채비율 `o3_r06`(0.1 % 단위, 98 %). 순이익(43 %)·ROE·이자보상은 기준이 맞지 않아 읽지 않습니다.
+    - 추정 연도의 `dt` 는 수가 아닌 표기라 버려지고 있었습니다(실적 연도 `2025.12` 만 남음). `kis_symbol_observe` 가 이제 `o4_r<k>_dt`(연.월)·`o4_r<k>_dt_e`(추정 표지 E = 1)를 남깁니다(646111552). 표지가 있는 스냅샷부터만 ESTIMATE 행을 씁니다. 옛 스냅샷은 추정일이 9일 동안 한 번도 바뀌지 않아 잃는 이력이 없습니다.
+    - 컨센서스 평균이 아니라 한 곳의 추정입니다. 약 200종목이고, 추정일(`o1_estdate`)이 종목마다 자기 실적 발표 뒤(2025-04 ~ 2026-08)에 흩어져 있습니다. 그래서 stat 은 `VALUE`, 관찰일은 추정일, available 은 수신입니다. 리포트는 그날까지 180일 안에 작성된 최신 추정을 "단일 추정 · 작성일"로 보입니다.
+  - KR 서프라이즈 = 잠정실적(공정공시) 접수 시각 직전 관찰일의 컨센서스 대비입니다. 잠정 수치는 dart_document_metrics 의 잠정실적 파서 결과(filing_documents)를 읽습니다.
+- US:
+  - ESTIMATE·수정 추이는 `events.v1` alpha_vantage 원문을 읽기만 합니다(새 호출 없음).
+  - SURPRISE 는 Finnhub `/stock/earnings`(actual·estimate·surprise, 무료)를 종목 순환으로 받고 원문을 provider_cache `source=finnhub` 에 둡니다.
+  - RECOMMENDATION 은 Finnhub `/stock/recommendation`(월별 이력 그 자체)입니다.
+- 리포트:
+  - earnings `revenue_fy1`·`operating_profit_fy1`·`eps_fy1·fy2` 는 최신 ESTIMATE 에서, 1주·1개월·3개월 전 칸은 그 시각 관찰에서 채웁니다.
+  - US 는 AV 의 `*_days_ago` 를 씁니다.
+  - surprise 표는 SURPRISE 행에서 채웁니다.
+
+**N7 외국인 소진율·보유** (가장 작음)
+- 실응답 1건으로 필드를 확인한 뒤 정합니다. 이미 inquire-price 를 매일 부르는 `kis_symbol_observe`(features `set=kr_status`, 20:10 KST)가 그 응답에서 `hts_frgn_ehrt`·`frgn_hldn_qty` 두 칸을 더 남깁니다. 호출이 늘지 않습니다.
+- Rust 로 새로 받으면 같은 TR 을 하루 2.6k 번 더 부르게 됩니다. → **결정 필요 ①**: 기존 Python 일과에 두 칸을 더할지(권장), Rust 새 받기로 할지.
+- 리포트 market·cover 칸은 그 feature 의 최신 값과 날짜로 채웁니다.
+
+**N5 `ownership.v1`** (구현 — 리드 결정 ①②③, 9c9ae9d24 · 75392f8ca · b10f839df · 소각)
+- 범위: 러너 관심 종목(보유 + 열린 후보)과 분석·리포트 요청 종목입니다. KR·US 가 같은 규칙입니다.
+  - 규칙은 한 곳에서 읽습니다. `stock-surface interest-symbols`(84)가 시장별 종목 파일을 쓰고, 받기는 `--symbols-file` 만 받습니다.
+  - `scripts/ops/data_jobs/ownership.py` 가 범위 → 받기 → 생산을 잇습니다. 범위 읽기가 실패하면 낡은 파일로 받지 않습니다. 요청 한 종목은 `--symbol` 로 받습니다.
+- 이력 바닥은 상수 하나입니다: `stock_analysis::ownership::HISTORY_DAYS = 730`. Form 4 와 최대주주 현황이 함께 씁니다. 범위에 새로 든 종목도 그 바닥까지 한 번에 받습니다.
+- KR (`stock-filings dart-ownership`):
+  - `elestock`·`majorstock` 은 회사 전체 이력을 한 번에 받아 통째로 바꿉니다(하루 한 번).
+  - `hyslrSttus`(최대주주·특수관계인)는 범위 종목의 정기보고서마다 받습니다(②a: 전 종목 순회는 첫 회 약 8만 호출이라 뺐습니다). 결산기준일이 보고서 기간 끝과 다르면 그 보고서가 아닌 것으로 봅니다.
+  - 필드 이름은 OpenDART 개발가이드 DS004·DS002 에서 확인했습니다(2026-10-14).
+- US (`stock-filings sec-form4`): 제출 목록 → 바닥 안의 4·4/A 중 없는 것만 XML 을 받습니다(제출은 바뀌지 않습니다). 최근 목록이 바닥에 못 미치면 옛 쪽(`filings.files`)도 읽습니다. XML 은 quick-xml 로 읽습니다(워크스페이스 의존성).
+- `ownership.v1`: 한 행 = 공시 한 줄(INSIDER · MAJOR_HOLDER · LARGEST). KR 은 접수일 다음 00:00 UTC 부터, US 는 접수 시각부터 씁니다.
+- 리포트:
+  - KR 주요 주주 = 최근 정기보고서의 최대주주·특수관계인 + 그 보고서에 없는 5% 보유자의 최근 대량보유 보고입니다.
+  - 임원·주요주주 거래 = 최근 20줄입니다(KR 소유 보고, US Form 4 거래마다).
+  - 원장에 행이 없으면 저장 분석으로 돌아가고, 그것도 비면 원장의 원인(범위·다음 수집)을 먼저 씁니다. US 13D/G 는 이 단위 밖이라 저장 분석에 남습니다.
+- 자기주식 소각: 사업보고서의 자기주식 표에서 보통주 총계의 `change_qy_incnr` 를 `statements.v1` `treasury_retired_common`(연간 수량, ISSUER)으로 씁니다.
+  - 삼성전자 2025 실응답: 29,700,000 + 118,314,495 − 6,040,880 − 50,144,628 = 91,828,987.
+  - 리포트의 소각 칸(금액)은 소각 수량 × 그해 마지막 종가입니다. 같은 표의 배당 총액(DPS × 연말 주식 수)과 같은 규칙이며, 소각 시점 가격이 아님을 칸 설명에 적습니다.
+- `ownership_events.v1`(브리핑의 30일 시장 전체 레이더)은 목록 기반 그대로 둡니다(③). `ownership.v1` 은 범위 종목의 전체 이력이고 레이더는 시장 전체라, 범위가 다른 두 산출물이지 중복이 아닙니다.
+
+**N4 `dilution.v1`** — 사채 회차마다 원장.
+- 발행 결정: 회차, 권면총액, 전환가액, 리픽싱 하한, 전환청구 기간, 만기입니다. DS005 `cvbdIsDecsn`·`bdwtIsDecsn`·`exbdIsDecsn` 를 받기로 채웁니다. 지금 CB/BW 백필이 없어서 2015 부터 회사·연도로 받습니다.
+- 그 위에 거래소공시를 쌓습니다:
+  - 전환가액조정(조정 전·후 가액, 사유, 시행일)
+  - 전환청구권행사(청구 금액, 발행 주식 수, 미전환 잔액)
+  - 원문은 `filing_documents`·`ir_notices` 의 문서 받기 코드(`fetch_document`·`decode`·`read_archive`)로 읽고 표를 해석합니다. 제목 목록은 dart_list_poll 과 list.json 백필입니다.
+- 결과: 회차마다 현 전환가·미전환 잔액·잠재 주식 수·전환 가능일입니다. 유상증자는 `piicDecsn`, 보호예수는 이미 KSD 에서 읽습니다.
+- 잔액을 확정할 수 없는 회차(청구 공시 누락 의심: 발행 주식 합계 > 권면/가액)는 원인을 붙여 잔액을 비웁니다.
+
+**N6 `risk_factors.v1`**
+- US: 최신 10-K(·10-K/A) 주 문서의 Item 1A ~ Item 1B(없으면 Item 2) 구간입니다. 굵은 소제목마다 한 행(제목·발췌 900자·위치)입니다. SEC 받기는 sec-facts 와 같은 속도 잠금을 씁니다. 리포트를 요청한 종목만 받기(권장)입니다.
+- KR: 사업보고서에는 '위험 요인' 절이 따로 없습니다(증권신고서의 투자위험요소가 그 절입니다).
+  - 사업보고서의 'II. 사업의 내용 — 위험관리 및 파생거래'와 '기타 참고사항'의 위험 서술을 씁니다.
+  - 최근 1년 증권신고서가 있으면 그 '투자위험요소'를 우선합니다.
+  - → **결정 필요 ③**: KR 위험 절의 정의(이 안 권장).
+
+**N8 `segments.v1`·`relations.v1`**
+- kr-relations 의 Python 표 해석(매출처·매입처)을 Rust `stock-filings dart-relations` 로 옮깁니다. relations.v1 은 이미 있는 계약에 `source=dart_business` 로 씁니다.
+- segments.v1 은 bbb04af6 초안(29열)을 이 브랜치에 가져와 컴파일 가능한 형태로 마칩니다:
+  - KR: 사업보고서 부문 표
+  - US: inline XBRL 차원 사실 — 지금 심층 분석 `segment_facts` 의 원천과 같은 4개 filing
+- kr-relations 브랜치 소유(그 세션)와 겹치지 않게 리드가 정해 주세요. → **결정 필요 ④**: 8f 가 가져와 마무리할지.
+
+**순서 (제안)**
+N3 → N7 → N5(KR) → N4 → N6 → N8. N3·N4 가 리포트 빈칸이 가장 많고, N7 은 칸 둘입니다.
+
+**설치 때 실행** (전부 받기 = 네트워크·키)
+- KIS 두 TR 실응답 1건 캡처: fixture·열 매핑 확정
+- kis-consensus 첫 실행(전 종목 ≈ 2.6k × 3 호출)
+- dart-ownership(≈ 2.6k × 2 + 보고서)
+- dilution 백필(DS005 회사·연도, list.json I 형 백필)
+- Finnhub earnings 순환
+- 생산자 commit
+
 ## 순서·완료
 
-1. G9(작은 고침, Python 한 곳) → 2. G4 밸류에이션 함수 + 1단·심층·리포트 연결 → 3. 빌더 내용 단계(R1 절을 배치로, `COMPANY-REPORT.md` §8 — 최종 빌드 전 필수)와 함께 G15 진입점·데스크 경로 → 4. G7 L2 생산자·요청 때 L3/L4·KSD 일정 → 5. G11 요지 상태(정지 표지 포함).
+1. G9(작은 고침, Python 한 곳) → 2. G4 밸류에이션 함수 + 1단·심층·리포트 연결 → 3. 빌더 내용 단계(R1 절을 배치로, `COMPANY-REPORT.md` §8 — 최종 빌드 전 필수)와 함께 G15 진입점·데스크 경로 → 4. G7 L2 생산자·요청 때 L3/L4·KSD 일정 → 5. G11 요지 상태(정지 표지 포함) → 6. RPT-N1 재무 전 계정(위 절의 ①–④).
 - 완료 = 005930·NVDA 고정 입력에서: 밸류에이션 값이 1단·심층·리포트·데스크 넷에서 같음 · NVDA·AAPL 연간 YoY 있음 · KR 달력에 확정/추정 표지 달린 실적일·배당 기준일·주총 · 공시 절 머리 요지 상태 한 줄 · `conform` 위반 0.

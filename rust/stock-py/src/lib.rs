@@ -27,8 +27,8 @@ mod merge_commit;
 mod reference_io;
 // 분석 lake 의 core 스크린(core_screen.v1 + core_screen_rows.v1) — 일자별 JSON 파일을 대체(CLEAN-5).
 mod screen_io;
-// 밸류에이션 기준(G4) — 심층 분석 생산자가 1단 분석과 같은 정의 하나를 쓰게.
-mod valuation_io;
+// features 파티션을 행이 아니라 날짜로(메모리 인벤토리 #18 data_completeness, 리드 2026-10-14).
+mod features_days;
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -617,6 +617,6 @@ fn stockcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     merge_commit::register(m)?;
     reference_io::register(m)?;
     screen_io::register(m)?;
-    valuation_io::register(m)?;
+    features_days::register(m)?;
     Ok(())
 }

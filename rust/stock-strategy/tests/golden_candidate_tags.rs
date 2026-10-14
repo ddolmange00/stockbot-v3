@@ -232,6 +232,7 @@ fn zone(count: usize, at: f64) -> ConfluenceZone {
 fn screen() -> ScreenFacts {
     ScreenFacts {
         as_of_bar_ns: 0,
+        blank_reasons: std::collections::BTreeMap::new(),
         close: 10_000.0,
         scan: Some(ScanBar {
             open: 9_900.0,

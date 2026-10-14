@@ -598,3 +598,44 @@ fn convert_carries_the_json_files_and_the_first_layout_then_verifies() {
     );
     assert_eq!(current.key(), "005930\u{1f}s1");
 }
+
+/// Memory inventory #8: a market read one bucket at a time, or a few symbols at a time, is the
+/// map `latest` gives — each instrument's newer revision over its older one, every instrument in
+/// its own bucket once.
+#[test]
+fn bucket_and_symbol_reads_are_latest_in_parts() {
+    let t = Temp::new("parts");
+    let lake = t.lake();
+    let symbols: Vec<String> = (0..60).map(|i| format!("{:06}", i * 53)).collect();
+    let first: Vec<String> = symbols
+        .iter()
+        .map(|s| doc("KR", s, &format!("a-{s}"), "2026-09-01T06:00:00+00:00"))
+        .collect();
+    deep::put(&lake, "KR", first, "test", SECOND).unwrap();
+    // A newer revision of every third instrument.
+    let newer: Vec<String> = symbols
+        .iter()
+        .step_by(3)
+        .map(|s| doc("KR", s, &format!("b-{s}"), "2026-09-02T06:00:00+00:00"))
+        .collect();
+    deep::put(&lake, "KR", newer, "test", 2 * SECOND).unwrap();
+
+    let whole = deep::latest(&lake, "KR").unwrap();
+    assert_eq!(whole.len(), 60);
+    let mut parts = std::collections::BTreeMap::new();
+    for bucket in 0..deep::DEEP_BUCKETS {
+        for (symbol, row) in deep::latest_in_bucket(&lake, "KR", bucket).unwrap() {
+            assert_eq!(bucket_of(&symbol), bucket);
+            assert!(parts.insert(symbol, row).is_none());
+        }
+    }
+    assert_eq!(parts, whole);
+
+    let asked = [symbols[0].clone(), symbols[1].clone(), "999999".to_string()];
+    let some = deep::latest_of(&lake, "KR", &asked).unwrap();
+    assert_eq!(some.len(), 2, "a symbol with no analysis is absent");
+    assert_eq!(some[&symbols[0]], whole[&symbols[0]]);
+    assert_eq!(some[&symbols[0]].analysis_id, format!("b-{}", symbols[0]));
+    assert_eq!(some[&symbols[1]].analysis_id, format!("a-{}", symbols[1]));
+    assert!(deep::latest_in_bucket(&lake, "KR", deep::DEEP_BUCKETS).is_err());
+}

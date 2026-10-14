@@ -261,10 +261,10 @@ fn a_setup_factory_candidate_is_the_runners_scenario() {
         summary[0].starts_with("지금: 러너 셋업 시나리오 대기"),
         "{summary:?}"
     );
-    assert!(
-        summary[0].contains("S04_SWING_BREAKOUT 1.5.1"),
-        "{summary:?}"
-    );
+    // G1: the package's id and version are their own fields, never in the sentence.
+    assert!(!summary[0].contains("S04_SWING_BREAKOUT"), "{summary:?}");
+    assert_eq!(out["package"]["strategy_id"], "S04_SWING_BREAKOUT");
+    assert_eq!(out["package"]["version"], "1.5.1");
     for text in &summary {
         assert!(!text.contains("거부"), "{text}");
         assert!(!text.contains("돌파 대기"), "{text}");

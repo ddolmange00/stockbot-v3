@@ -1082,6 +1082,30 @@ impl QuoteSource for Book {
         }
     }
 
+    /// The same poll as the feature layer reads it (`vi_source`): an `N` answer every 20 s
+    /// from 80 s before the instant asked — no VI in force, none ended within the resume
+    /// window.
+    fn vi_source(
+        &mut self,
+        _market: MarketId,
+        _instrument: &str,
+        at_ns: i64,
+    ) -> stock_features::ViSource {
+        stock_features::ViSource::Rows(
+            (0..=4_i64)
+                .map(|step| {
+                    let ts_ns = at_ns - 80_000_000_000 + step * 20_000_000_000;
+                    stock_features::ViObservation {
+                        ts_ns,
+                        available_ns: ts_ns,
+                        revision: 0,
+                        observed: stock_features::ViObserved::Clear,
+                    }
+                })
+                .collect(),
+        )
+    }
+
     fn quote(
         &mut self,
         _market: MarketId,

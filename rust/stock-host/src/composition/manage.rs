@@ -455,7 +455,7 @@
 //! | EXIT_BY_AVG | the confirmed break decides the whole lot's exit by the print against the lot's average ([`exit_by_avg`]): under it `EXIT_BY_AVG_STOP_LOSS` (reason `THESIS_INVALIDATED`), at or above it `EXIT_BY_AVG_TAKE_PROFIT` (reason `TAKE_PROFIT`); a discretionary `MARKET` sell into the call, never held by kill, A11 or VI. Held by another gate it stays decided (`x_exit` in the sidecar) and every later print tries it again; a lot holding nothing yet withdraws its entry |
 //! | indicators | never invalidate: ③.42 still needs a close under `X`, ① still runs in `X`'s focus zone only, and no leg is refused for them |
 //! | main entry | the legs stay (no `MAIN_WITHDRAWS_LEGS`) — the plan was sized for every tranche at once |
-//! | legs | live to the scenario's Horizon (frozen at the entry, `ladder_horizon_ns`); past it the planned legs are discarded. A leg whose `DAY` order the venue ended unfilled (`REAPED`, nothing bought, `CANCELLED` with no cancel asked here) is re-armed on a later trading day at the same price and size (`RungRearmed`, cause `LADDER_REARM`) while no EXIT_BY_AVG is decided and the kill latch is clear; the gap rule then judges it as any planned leg. A leg a kill, a pyramid arm or an exit withdrew is not re-armed |
+//! | legs | leave by structure only — no time ends them (정민님 10-06; before the first fill the candidate's Horizon bounds the plan). A leg whose `DAY` order the venue ended unfilled (`REAPED`, nothing bought, `CANCELLED` with no cancel asked here) is re-armed on a later trading day at the same price and size (`RungRearmed`, cause `LADDER_REARM`) while no EXIT_BY_AVG is decided and the kill latch is clear; the gap rule then judges it as any planned leg. A leg a kill, a pyramid arm or an exit withdrew is not re-armed |
 //! | time-stop | the sessions after the entry's in which a ladder leg waited are left out of ⑧'s `bars_held` (`ladder_wait_sessions`) |
 //!
 //! The closing-auction window follows a VI-extended close: for
@@ -548,7 +548,7 @@
 //! | a ⑥.5 add | [`ADD_CLOSE_LEAD_NS`] before the regular session ends; the VI state not clear ("Pyramiding") | `ADD_WINDOW_CLOSED`, `ADD_VI_HALT` |
 //! | the lot's own entry (a single entry, a starter, a setup ladder's first tranche), the main entry | [`ADD_CLOSE_LEAD_NS`] before the regular session ends — resting into the KR closing call auction it would fill at the call's single price, an entry in the call (review C2); while a VI single-price call is in force — not its resume minute nor an unknown state, which hold new sends only (review C3); the unfilled end returns the candidate to `WATCH` | `ENTRY_WINDOW_CLOSED`, `ENTRY_VI_HALT` |
 //! | a trigger entry — the lot's own entry whose limit chases above `E`, a starter's main entry | [`ENTRY_UNFILLED_CANCEL_NS`] after it was sent, what is still unfilled (STR-32 WP8: a marketable limit that did not fill at its trigger is not left to fill on a later dip the trigger never confirmed; a partial fill keeps its shares, the lot is what filled) | `ENTRY_UNFILLED_CANCELLED` |
-//! | a ladder leg | [`ADD_CLOSE_LEAD_NS`] before the regular session ends — the closing call's single price can lie below `X` (`STRATEGY.md` §4-1 "X 아래 체결 없음"); an X-model leg is re-armed the next session as a `DAY` expiry is (`rearm_legs`), a starter lot's leg ends as at its expiry | `LEG_WINDOW_CLOSED` |
+//! | a ladder leg | [`ADD_CLOSE_LEAD_NS`] before the regular session ends — the closing call's single price can lie below `X` (`STRATEGY.md` §4-1 "X 아래 체결 없음"); an X-model leg is re-armed the next session as a `DAY` expiry is (ladder l7), a starter lot's leg ends as at its expiry | `LEG_WINDOW_CLOSED` |
 //! | a ladder leg, the main entry, a ⑥.5 add | a 감자·유증 filing since the lot's entry ([`InstrumentGates::warn_freeze`], `STRATEGY.md` §4-1 약화 · §7-1c "불타기 동결"; the runner's add block holds every new send meanwhile, and no leg is re-armed) | `DISCLOSURE_WARN_FREEZE` |
 //!
 //! A leg resting into a VI call is not withdrawn: nothing would re-arm it the
@@ -580,12 +580,9 @@ use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use stock_data::bar::Bar;
 use stock_data::bar::to_f64;
-use stock_data::calendar::{
-    MarketCalendar, SessionState, local_datetime, local_minute, market_tz, trading_days_between,
-};
+use stock_data::calendar::{MarketCalendar, SessionState, local_datetime, local_minute, market_tz};
 use stock_data::indicators::{ema_series, wilder_atr};
 use stock_data::intraday::session_elapsed_fraction;
-use stock_data::resample::session_interval;
 use stock_data::structure::SwingKind;
 use stock_data::structure::market_structure::fractal_pivots;
 use stock_domain::abi::SemanticAbiV1;
@@ -600,8 +597,8 @@ use stock_domain::numeric::{Fixed, Money, Price, Qty, RoundMode};
 use stock_domain::quality::Quality;
 use stock_domain::time::{Deadline, DeadlineClass, MissPolicy, OrderingKey, Pit4};
 use stock_execution::{
-    AccountKey, DenyReason, ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, IntentId, LotId, OrderEvent,
-    OrderSession, PreflightQuote, PriceBand, StrategyId, StrategyIntent, TimeInForce,
+    AccountKey, DenyReason, ESCALATE_TIER_NS, IntentId, LotId, OrderEvent, OrderSession,
+    PreflightQuote, PriceBand, StrategyId, StrategyIntent, TimeInForce,
 };
 
 use crate::execution::extended_hours::ExtendedWindow;
@@ -641,16 +638,14 @@ use super::derive::{
 };
 pub use super::forecast_inputs::ForecastContext;
 use super::forecast_inputs::indicator_rsi;
-use super::plan::{
-    ADV_PARTICIPATION_BP, entry_intent_id, is_suffixed_lot, lot_suffix, spread_refusal,
-};
+use super::plan::{ADV_PARTICIPATION_BP, entry_intent_id, is_suffixed_lot, lot_suffix};
 use super::scan::{EntryIntentDraft, fact_event_id};
 pub use super::vi::{VI_RESUME_HOLD_NS, ViState, ViUnknown};
 use super::vi::{ViHold, vi_hold};
 use super::{BarStore, CompletedBar, TruthView, bar_timeframe};
 use crate::execution::ExecutionPlan;
 
-mod judge;
+pub(in crate::composition) mod judge;
 
 // ── constants ────────────────────────────────────────────────────────────────
 
@@ -916,6 +911,17 @@ pub enum HoldReason {
     /// breach, recorded at each such refusal.
     #[serde(rename = "PROTECTIVE_SELL_GATE_BREACH")]
     ProtectiveSellGateBreach,
+    /// §9-5 (lead 6e 10-14, gate g4l): the account's frames travel the live execd's link and
+    /// its outbox takes none now ([`AccountGates::frames_held`]) — every request that would send
+    /// a frame, a protective sell included, is held: the frame could not be delivered, and one
+    /// sent would refuse the whole tick, every other account's with it. A breach still arms
+    /// the protection deadline and the sell goes on the first tick with room; the deadline's
+    /// sell still held is escalated, once. The broker-side backup stop (§9-4) stands
+    /// meanwhile. Not held here: a working buy's reap cancel (not a gate request) — on a full
+    /// link it still refuses the tick — and a link with room for fewer frames than the tick
+    /// sends (transient: the bound is 64 unacknowledged frames).
+    #[serde(rename = "LIVE_OUTBOX_FULL")]
+    LiveOutboxFull,
     /// The judgment layer could not decide: a row of a machine or of the gate stopped at an
     /// atom whose input is unknown (`hold` U meaning) — nothing sent, the causes named in the
     /// detail (`<machine>.<row>: <atom>=<cause>,…`).
@@ -925,7 +931,7 @@ pub enum HoldReason {
 
 impl HoldReason {
     /// Every reason, in declaration order.
-    pub const ALL: [HoldReason; 33] = [
+    pub const ALL: [HoldReason; 34] = [
         HoldReason::DataNotActionable,
         HoldReason::TruthNotFresh,
         HoldReason::ExitWorking,
@@ -958,6 +964,7 @@ impl HoldReason {
         HoldReason::NxtNotSupported,
         HoldReason::ExtAtrUnknown,
         HoldReason::ProtectiveSellGateBreach,
+        HoldReason::LiveOutboxFull,
         HoldReason::Unjudged,
     ];
 
@@ -996,6 +1003,7 @@ impl HoldReason {
             HoldReason::NxtNotSupported => "NXT_NOT_SUPPORTED",
             HoldReason::ExtAtrUnknown => "EXT_ATR_UNKNOWN",
             HoldReason::ProtectiveSellGateBreach => "PROTECTIVE_SELL_GATE_BREACH",
+            HoldReason::LiveOutboxFull => "LIVE_OUTBOX_FULL",
             HoldReason::Unjudged => "UNJUDGED",
         }
     }
@@ -1070,6 +1078,10 @@ pub enum Cause {
     /// §4-1 재무장: a ladder leg whose `DAY` order expired unfilled is planned
     /// again at the same price (`PositionEvent::RungRearmed`).
     LadderRearm,
+    /// D3 (`STRATEGY.md` §7-3 "새 E·새 다리", lead 10-14): a zone breakout's holding revision
+    /// laid its new legs (`PositionEvent::LadderRevised`), or recorded why they wait or never
+    /// came (`judge::zone`).
+    LadderRevised,
     /// §4-1 the closing judgement of `X` itself, never a sell: a judgement
     /// the print could not support (held `DATA_NOT_ACTIONABLE`), and the
     /// judged print set beside the day's actual close (module doc,
@@ -1082,10 +1094,10 @@ pub enum Cause {
     FailedBreakout,
     /// TRADING-PIPELINE §12-1 (lead 46 2026-10-13): the planned and resting ladder legs a
     /// zone breakout withdraws — the zone machine starts there, legs filled or not
-    /// ([`zone_step`]).
+    /// (`judge::zone`).
     LegsWithdrawnOnZoneBreakout,
     /// §19 ① (정민님 2026-10-13): a strong resistance band rejected the price over the lot's
-    /// average — the whole lot takes its profit ([`zone_step`]).
+    /// average — the whole lot takes its profit (`judge::zone`).
     ZoneRejectTakeProfit,
     /// §19 ⑨ (정민님 2026-10-13, lead 46 17:3x): a held playbook lot's core invalidation that
     /// withdraws the legs not yet filled (`PM_INVALID_<playbook>_<n>`, [`invalid_step`]); its
@@ -1096,7 +1108,7 @@ pub enum Cause {
     /// ATR — the protective sell goes out in that session (`judge::ext`).
     AfterHoursBreach,
     /// TRADING-PIPELINE §12-1 "존이 바뀔 때마다 근거" (CODEMAP A5): the record of one zone event
-    /// ([`ZoneMark`]) — a PM link with no order and no stop under it ([`zone_step`]).
+    /// ([`ZoneMark`]) — a PM link with no order and no stop under it (`judge::zone`).
     Zone(ZoneMark),
 }
 
@@ -1124,6 +1136,7 @@ impl Cause {
             Cause::ExitByAvgStopLoss => "EXIT_BY_AVG_STOP_LOSS",
             Cause::ExitByAvgTakeProfit => "EXIT_BY_AVG_TAKE_PROFIT",
             Cause::LadderRearm => "LADDER_REARM",
+            Cause::LadderRevised => "LADDER_REVISED",
             Cause::InvalidationJudgement => "INVALIDATION_JUDGEMENT",
             Cause::FailedBreakout => "FAILED_BREAKOUT",
             Cause::LegsWithdrawnOnZoneBreakout => "LEGS_WITHDRAWN_ON_ZONE_BREAKOUT",
@@ -1156,6 +1169,7 @@ impl Cause {
             "EXIT_BY_AVG_STOP_LOSS" => Cause::ExitByAvgStopLoss,
             "EXIT_BY_AVG_TAKE_PROFIT" => Cause::ExitByAvgTakeProfit,
             "LADDER_REARM" => Cause::LadderRearm,
+            "LADDER_REVISED" => Cause::LadderRevised,
             "INVALIDATION_JUDGEMENT" => Cause::InvalidationJudgement,
             "FAILED_BREAKOUT" => Cause::FailedBreakout,
             "LEGS_WITHDRAWN_ON_ZONE_BREAKOUT" => Cause::LegsWithdrawnOnZoneBreakout,
@@ -1271,7 +1285,7 @@ pub enum CancelReason {
     /// the KR closing call auction, whose single price can lie below `X`
     /// (`STRATEGY.md` §4-1 "X 아래 체결 없음"; review C2, lead 46 decision 2).
     /// It stands in for the venue's `DAY` expiry: an X-model leg is re-armed
-    /// the next session as an expired one is (`rearm_legs`); a starter lot's
+    /// the next session as an expired one is (ladder l7); a starter lot's
     /// leg ends as at its expiry.
     #[serde(rename = "LEG_WINDOW_CLOSED")]
     LegWindowClosed,
@@ -1419,6 +1433,14 @@ pub struct AccountGates {
     /// stated, and arms the protection deadline the next regular session
     /// answers.
     pub extended_orders: bool,
+    /// Why the account's frames are held now (§9-5, gate g4l): a live account while the live
+    /// execd's outbox takes no frame — every request that would send one is held
+    /// ([`HoldReason::LiveOutboxFull`]); `None` = its frames go.
+    pub frames_held: Option<String>,
+    /// A live account's declared order caps as the tick found them
+    /// ([`super::plan::LiveCaps`]): every add is held to them ([`live_add_room`]); `None` for
+    /// every other account.
+    pub live_caps: Option<super::plan::LiveCaps>,
     /// Instruments whose new risk is refused now, and why — the A11
     /// disclosure gate (`disclosure::entry_gate`) blocked or unknown. Read by
     /// a planned add only.
@@ -1469,7 +1491,7 @@ pub struct InstrumentGates {
     pub vi: ViState,
     /// STR-31 v1.15-b: the T4 entry hold presses on the instrument (the
     /// latest scan of its view, `Scan::entry_hold_pressed`) — a ladder
-    /// profile lot's unfilled leg 1 is withdrawn ([`withdraw_held_entry`]).
+    /// profile lot's unfilled leg 1 is withdrawn (ladder l3).
     pub entry_hold: bool,
     /// `STRATEGY.md` §4-1 약화 · §7-1c: a 감자 or 유증 filing since the entry
     /// of the instrument's lot (`disclosure.rs` `ExitMemo::freeze_trigger`).
@@ -3449,6 +3471,8 @@ pub struct ManageRuntime {
 struct TickCash {
     at_ns: i64,
     spent: BTreeMap<String, i64>,
+    /// [`Work::live_spent`], carried from call to call of one instant.
+    live_spent: BTreeMap<String, i128>,
 }
 
 impl ManageRuntime {
@@ -3765,7 +3789,7 @@ impl ManageRuntime {
                 })
                 .and_then(|()| {
                     contained(work, &mut lot, Cause::LadderLeg, &what, |work, lot| {
-                        ladder_mark_step(work, lot, mark, calendar, gates, at)
+                        judge::ladder_mark_tick(work, lot, mark, calendar, gates, at)
                     })
                 });
                 work.put(lot);
@@ -4493,6 +4517,10 @@ impl ManageRuntime {
                 (Some(at), Some(tick)) if tick.at_ns == at => tick.spent.clone(),
                 _ => BTreeMap::new(),
             },
+            live_spent: match (at_ns, &self.tick_cash) {
+                (Some(at), Some(tick)) if tick.at_ns == at => tick.live_spent.clone(),
+                _ => BTreeMap::new(),
+            },
             held: BTreeSet::new(),
         };
         call(&mut work)?;
@@ -4502,12 +4530,14 @@ impl ManageRuntime {
             cursor,
             mut batch,
             cash_spent,
+            live_spent,
             ..
         } = work;
         if let Some(at_ns) = at_ns {
             self.tick_cash = Some(TickCash {
                 at_ns,
                 spent: cash_spent,
+                live_spent,
             });
         }
         batch.changed = book
@@ -4549,6 +4579,10 @@ struct Work<'p> {
     /// Cash each account's planned adds of this call reserve, notional plus
     /// fee budget: what durable admission deducts before the next buy.
     cash_spent: BTreeMap<String, i64>,
+    /// The new-risk notional each live account's adds of this instant took of the day's room
+    /// ([`AccountGates::live_caps`], `execution::live_caps`'s measure): the next add is held
+    /// to what they left.
+    live_spent: BTreeMap<String, i128>,
     /// Lots that held in the current step, recorded or not: a step that
     /// evaluated a lot and left it out ends its hold episode
     /// ([`contained`]).
@@ -5212,13 +5246,29 @@ fn lot_playbook(
     lot: &ManagedLot,
     rule: &DiscoveryRule,
 ) -> Option<stock_strategy::playbook::Playbook> {
+    playbook_of(
+        lot.memory.support_playbook.as_deref(),
+        rule,
+        lot.memory.candidate_id.structural_scope(),
+    )
+}
+
+/// [`lot_playbook`] of a lot whose support playbook at the entry is `support` (its code) and
+/// whose candidate's structural scope is `scope`: the support's first — never the pair's, so a
+/// breakout lot moved to a support scenario is managed by its support (W2-8); a code no playbook
+/// spells, or a scope no pair of `rule` names, is none (the bar says so, `PLAYBOOK_UNRESOLVED`).
+fn playbook_of(
+    support: Option<&str>,
+    rule: &DiscoveryRule,
+    scope: &str,
+) -> Option<stock_strategy::playbook::Playbook> {
     use stock_strategy::playbook::Playbook;
-    if let Some(code) = lot.memory.support_playbook.as_deref() {
+    if let Some(code) = support {
         return Playbook::ALL
             .into_iter()
             .find(|playbook| playbook.code() == code);
     }
-    match rule.pair_of_scope(lot.memory.candidate_id.structural_scope()) {
+    match rule.pair_of_scope(scope) {
         Some((setup, timing)) => stock_strategy::playbook::of_pair(setup, timing),
         None if rule.kind() == DiscoveryKind::IntradayMomentum => Some(Playbook::Mom),
         None => None,
@@ -5376,10 +5426,28 @@ struct ZoneMemory {
     /// starts — every leg filled or a band broken — a rejection is recorded only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     noted: Option<String>,
-    /// The lot's latest zone revision link (`SCENARIO_REVISION`, [`zone_revision_link`]): the
+    /// The lot's latest zone revision link (`SCENARIO_REVISION`, `judge::zone`): the
     /// `after` of the next — the entry's scenario link until the first (CODEMAP A5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     revision_link: Option<String>,
+    /// D3: a breakout's holding revision whose new legs are not laid yet (`judge::zone`
+    /// `lay_revised`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revise: Option<ZoneRevise>,
+}
+
+/// D3 (`STRATEGY.md` §7-3, lead 10-14): a zone breakout's holding revision whose new legs wait
+/// to be laid — its `SCENARIO_REVISION` link, the zone revision it is, `E′` (the broken band's
+/// high) and `X′`, and what it last waited on (recorded once a reason).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ZoneRevise {
+    link: String,
+    rev: u32,
+    entry: Price,
+    x: Price,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    waiting: Option<String>,
 }
 
 /// The note of a rejection before the zone machine started ([`ZoneMemory::noted`]).
@@ -5388,7 +5456,7 @@ const ZONE_REJECT_BEFORE_START: &str = "ZONE_REJECT_BEFORE_START";
 /// The record of one zone event (TRADING-PIPELINE §12-1 "존이 바뀔 때마다 근거", CODEMAP A5): a
 /// PM link under the event's cause (`pm:<lot>:<code>:<decision_at_ns>`), no order and no stop
 /// under it — every event the machine judged, a raise or an add following it or not
-/// ([`zone_step`]).
+/// (`judge::zone`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ZoneMark {
     /// The price came within the approach of the first resistance band: it is watched.
@@ -5442,145 +5510,6 @@ impl ZoneMark {
     }
 }
 
-/// The numbers a zone event's record and revision carry (CODEMAP A5, the desk's "어느 존·근거"):
-/// the lot's scenario revision after the event, the band's edges and strength (scale 3), and
-/// `X` and `H` (`X` less the entry's cushion) as they stand after it.
-fn zone_notes(
-    zone: &ZoneMemory,
-    band: &ZoneBand,
-    x: Option<Price>,
-) -> Result<Vec<NumericObservation>, ManageError> {
-    let mut notes = vec![
-        NumericObservation::new("zone_rev", i128::from(zone.rev), 0).map_err(tape_error)?,
-        observation("zone_lo", band.lo)?,
-        observation("zone_hi", band.hi)?,
-    ];
-    if let Some(strength) = band.strength_milli {
-        notes.push(
-            NumericObservation::new("zone_strength", i128::from(strength), 3)
-                .map_err(tape_error)?,
-        );
-    }
-    if let Some(x) = x {
-        notes.push(observation("zone_x", x)?);
-        let h = x.raw().saturating_sub(zone.cushion);
-        if h > 0 {
-            notes.push(observation("zone_h", Price::new(h, x.scale())?)?);
-        }
-    }
-    Ok(notes)
-}
-
-/// A zone event's record ([`ZoneMark`]): a PM link under the event's cause with no order and no
-/// stop under it, naming the decision's read set (the band's `STRUCTURE.CONFLUENCE` among it);
-/// `notes` follow its one-hot label. A record its decision already made is not made twice.
-fn zone_record(
-    work: &mut Work<'_>,
-    lot: &ManagedLot,
-    (judge, account): (&Judge, &AccountGates),
-    inputs: &ZoneInputs<'_>,
-    mark: ZoneMark,
-    notes: Vec<NumericObservation>,
-) -> Result<(), ManageError> {
-    let decision = Decision {
-        cause: Cause::Zone(mark),
-        actor: ActionActor::Auto,
-        facts: inputs.read.to_vec(),
-        class: PriorityClass::Position,
-        source_seq: inputs.source_seq,
-        at_ns: inputs.now,
-        account,
-        context: judge.context(),
-    };
-    let link_id = TapeLink::link_id_for(StepKind::EntryPmIntent, &decision.id(lot));
-    if work.batch.links.iter().any(|link| link.link_id == link_id) {
-        return Ok(());
-    }
-    let mut numeric = vec![NumericObservation::new(mark.label(), 1, 0).map_err(tape_error)?];
-    numeric.extend(notes);
-    let (link, _) = pm_link(work, lot, &decision, numeric)?;
-    work.link(&lot.account, link);
-    Ok(())
-}
-
-/// The rule id a held lot's zone revision fingerprint is framed under (CODEMAP A5).
-const ZONE_REVISION_RULE: &str = "manage_zone_revision.v1";
-
-/// A held lot's scenario revision on the tape (TRADING-PIPELINE §12-D 8, CODEMAP A5, lead 6e
-/// 2026-10-14): a `SCENARIO_REVISION` link `zone:<scenario_id>@<rev>@<decision_at_ns>` caused by
-/// the entry's `CANDIDATE_TRANSITION` link — the tape orders a parent's kind strictly before its
-/// child's, so a revision cannot hang under the one before it — and following the lot's previous
-/// revision (`after`): the entry's scenario link first, then the last zone revision
-/// ([`ZoneMemory::revision_link`], read from `zone` before the caller replaces it). Its numbers:
-/// the kind (`revision_scenario_strengthened` / `revision_scenario_weakened` = 1) and
-/// [`zone_notes`]; its facts the decision's read set; its fingerprint frames the position, the
-/// kind, the id, the band, `X`, the cushion and the facts. The lot's PM links keep the entry's
-/// scenario link as their parent (the exit plan's prefix, `ExecutionPlan::order`). Returns its
-/// link id.
-fn zone_revision_link(
-    work: &mut Work<'_>,
-    lot: &ManagedLot,
-    zone: &ZoneMemory,
-    kind: stock_domain::scenario::ScenarioRevisionKind,
-    band: &ZoneBand,
-    inputs: &ZoneInputs<'_>,
-) -> Result<String, ManageError> {
-    let package = work.package(lot)?;
-    let id = format!(
-        "zone:{}@{}@{}",
-        lot.state.pin().scenario_id(),
-        zone.rev,
-        inputs.now
-    );
-    let x = lot.memory.entry_structure_lo;
-    let mut numeric = vec![
-        NumericObservation::new(
-            format!("revision_{}", kind.code().to_ascii_lowercase()),
-            1,
-            0,
-        )
-        .map_err(tape_error)?,
-    ];
-    numeric.extend(zone_notes(zone, band, x)?);
-    let mut lines = vec![
-        lot.position_id.as_str().to_owned(),
-        kind.code().to_owned(),
-        id.clone(),
-        band.lo.raw().to_string(),
-        band.hi.raw().to_string(),
-        band.id.clone().unwrap_or_default(),
-        x.map_or_else(String::new, |x| x.raw().to_string()),
-        zone.cushion.to_string(),
-    ];
-    lines.extend(inputs.read.iter().map(|fact| fact.as_str().to_owned()));
-    let framed: Vec<&str> = lines.iter().map(String::as_str).collect();
-    let fingerprint = stock_domain::fingerprint::compute(
-        &package.abi,
-        &framed_digest(ZONE_REVISION_RULE, &framed),
-    );
-    let ordering = work.key(PriorityClass::Position, inputs.source_seq, id.clone())?;
-    let item = StepItem::new(
-        StepKind::ScenarioRevision,
-        id,
-        fingerprint,
-        ordering,
-        numeric,
-    )
-    .map_err(tape_error)?;
-    let parent = TapeLink::link_id_for(
-        StepKind::CandidateTransition,
-        lot.memory.entry.candidate_item.id(),
-    );
-    let after = zone
-        .revision_link
-        .clone()
-        .unwrap_or_else(|| lot.memory.entry.scenario_link.clone());
-    let link = TapeLink::new(Some(parent), inputs.read.to_vec(), item).with_after(after);
-    let link_id = link.link_id.clone();
-    work.link(&lot.account, link);
-    Ok(link_id)
-}
-
 /// Every planned ladder leg of the lot is filled or gone: none planned, working or being
 /// cancelled (the PM variants' "다리 다 참", and the zone machine's start, D2).
 fn ladder_legs_done(state: &PositionState) -> bool {
@@ -5610,47 +5539,17 @@ struct ZoneBand {
     at_ns: i64,
 }
 
-/// One zone event ([`zone_decide`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum ZoneEvent {
-    /// The price came within the approach of the first resistance band: watch it.
-    Watch(ZoneBand),
-    /// The watched band broke on the M15 close with session RVOL (at the bar's end).
-    Breakout(ZoneBand),
-    /// The watched band rejected the price: an M15 close under its low less the buffer.
-    Reject(ZoneBand),
-    /// The first pullback into the broken band, reclaimed on M5.
-    Retest(ZoneBand),
-}
-
-/// What [`zone_step`] reads beyond the lot and the view.
-struct ZoneInputs<'a> {
-    pivot_bars: usize,
-    close: Price,
-    now: i64,
-    first: i64,
-    atr: Price,
-    buffer_bps: u32,
-    rvol_ok: bool,
-    read: &'a [EventId],
-    source_seq: u64,
-}
-
-/// Whether `a` and `b` are the same band: af's ids when both carry one, else the edges.
-fn same_band(a: &ZoneBand, b: &ZoneBand) -> bool {
-    match (&a.id, &b.id) {
-        (Some(left), Some(right)) => left == right,
-        _ => a.lo == b.lo && a.hi == b.hi,
-    }
-}
+/// The capability of the zone machine's band (af's confluence of structure levels).
+const STRUCTURE_CONFLUENCE: &str = "STRUCTURE.CONFLUENCE";
 
 /// The view's `STRUCTURE.CONFLUENCE` fact the zone machine may read: actionable, published after
-/// the lot's first fill and available by `now` ([`zone_res1`]); its event id joins the decision's
-/// read set (CODEMAP A5: the replay fingerprint binds the band a zone decision read).
+/// the lot's first fill and available by `now`; its event id joins the decision's read set
+/// (CODEMAP A5: the replay fingerprint binds the band a zone decision read — the feature layer's
+/// `res1_*` columns read the same fact).
 fn zone_fact(view: &TruthView, first: i64, now: i64) -> Option<&NormalizedFact> {
     let fact = view
         .facts
-        .get(&CapabilityId("STRUCTURE.CONFLUENCE".to_owned()))?;
+        .get(&CapabilityId(STRUCTURE_CONFLUENCE.to_owned()))?;
     (actionable(fact.quality)
         && fact.occurred_at_ns > first
         && fact.occurred_at_ns <= now
@@ -5658,583 +5557,11 @@ fn zone_fact(view: &TruthView, first: i64, now: i64) -> Option<&NormalizedFact> 
         .then_some(fact)
 }
 
-/// The first resistance band above the price on the view's `STRUCTURE.CONFLUENCE` fact, when
-/// the fact was published after the lot's first fill (lead 46: the zone machine reads no band
-/// judged before the lot existed) and a decision may read it; a band of intraday evidence
-/// only (`res1_intraday_only`, af) is no zone — it never moves `X`. `None` otherwise, or off
-/// the lane's scale.
-fn zone_res1(view: &TruthView, first: i64, now: i64, scale: u8) -> Option<ZoneBand> {
-    let fact = zone_fact(view, first, now)?;
-    let intraday_only = fact
-        .values
-        .get("res1_intraday_only")
-        .is_some_and(|flag| flag.raw() != 0)
-        || fact
-            .flags
-            .get("res1_intraday_only")
-            .copied()
-            .unwrap_or(false);
-    if intraday_only {
-        return None;
-    }
-    let (lo, hi) = (fact.values.get("res1_lo")?, fact.values.get("res1_hi")?);
-    if lo.scale() != scale || hi.scale() != scale {
-        return None;
-    }
-    Some(ZoneBand {
-        lo: Price::new(lo.raw(), scale).ok()?,
-        hi: Price::new(hi.raw(), scale).ok()?,
-        id: fact.codes.get("res1_id").cloned(),
-        strength_milli: fact
-            .values
-            .get("res1_strength")
-            .filter(|strength| strength.scale() == 3)
-            .map(|strength| strength.raw()),
-        at_ns: 0,
-    })
-}
-
-/// The zone event of one decision (TRADING-PIPELINE §12-1), from the lot's zone memory, the
-/// first resistance band, the decision's close, the latest completed M15 bar `(close, end)`,
-/// the completed M5 bars, the D1 ATR, whether the session RVOL clears the package's minimum,
-/// and the `X` buffer:
-/// * watching a band, on a fresh M15 bar: a close over its high with the RVOL is its
-///   breakout (one definition + one confirmation, decision h); once the band was touched
-///   ([`ZoneMemory::touched`]), a close under its low less the buffer its rejection; else
-///   nothing;
-/// * a broken band not yet retested, whatever band is watched and whether a fresh M15 bar came
-///   or not (CODEMAP A6 — a breakout of the same decision goes first): the first M5 bar
-///   reaching its high + 0.3 ATR, then the M5 reclaim over its low (`confirm::reclaim`)
-///   confirmed on the latest bar;
-/// * nothing watched: a first resistance band that is not the broken one, the close within
-///   0.3 ATR under its low: watch it.
-#[allow(clippy::too_many_arguments)]
-fn zone_decide(
-    zone: &ZoneMemory,
-    res1: Option<&ZoneBand>,
-    close: Price,
-    m15: Option<(Price, i64)>,
-    m5: &[Bar],
-    atr: i64,
-    rvol_ok: bool,
-    buffer_bps: u32,
-) -> Option<ZoneEvent> {
-    let approach = i128::from(atr) * ZONE_APPROACH_ATR_PPM / 1_000_000;
-    if let Some(band) = &zone.watch
-        && let Some((close15, end)) =
-            m15.filter(|(_, end)| zone.last_m15_end_ns.is_none_or(|last| *end > last))
-    {
-        if close15.raw() > band.hi.raw() && rvol_ok {
-            return Some(ZoneEvent::Breakout(ZoneBand {
-                at_ns: end,
-                ..band.clone()
-            }));
-        }
-        // Lead 6e D1 (정민님 "저항선 닿고 하락"): a fall that never touched the band is no
-        // rejection — the lot is simply held.
-        if zone.touched
-            && i128::from(close15.raw()) * BP_I128
-                < i128::from(band.lo.raw()) * (BP_I128 - i128::from(buffer_bps))
-        {
-            return Some(ZoneEvent::Reject(band.clone()));
-        }
-    }
-    // CODEMAP A6 (§12-D D-8): the broken band's retest is judged whatever band is watched — on
-    // M5, a fresh M15 bar or not.
-    if let Some(band) = &zone.broken
-        && !zone.retested
-        && band_reclaim(
-            i128::from(band.hi.raw()) + approach,
-            band.lo,
-            buffer_bps,
-            band.at_ns,
-            m5,
-        )
-    {
-        return Some(ZoneEvent::Retest(band.clone()));
-    }
-    if zone.watch.is_some() {
-        return None;
-    }
-    let band = res1?;
-    if zone
-        .broken
-        .as_ref()
-        .is_some_and(|broken| same_band(broken, band))
-    {
-        return None;
-    }
-    (i128::from(close.raw()) >= i128::from(band.lo.raw()) - approach)
-        .then(|| ZoneEvent::Watch(band.clone()))
-}
-
-/// Basis points per unit, as `i128`.
-const BP_I128: i128 = 10_000;
-
 /// The band strength (scale 3) from which a resistance's rejection takes the profit
 /// (정민님 §19 ① 2026-10-13 17:0x: "강도 중·대 위 저항 존"): `6 ln 2 ≈ 4.159`, the strength at
 /// which af's hold score (`level_engine::hold_score`, `1 − e^(−s/6)`) outweighs a neutral
 /// pressure on its own [U].
 const ZONE_TP_MIN_STRENGTH_MILLI: i64 = 4_159;
-
-/// What a zone event asks of the decision beyond the stop and the add.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ZoneOutcome {
-    /// Nothing more.
-    Held,
-    /// A strong resistance rejected the price over the lot's average: take the profit
-    /// (`PM_TP_ZONE_REJECT`, §19 ①).
-    TakeProfit,
-}
-
-/// The zone machine on one decision of a held playbook lot (TRADING-PIPELINE §12-1, SB-74 B):
-/// [`zone_decide`]'s event acted on —
-/// * watch: the band is kept;
-/// * breakout: the lot's next scenario revision — `X' = max(X, ⌊band low × (1 − buffer)⌋)` (the
-///   broken resistance is the new support), `H' = X' − the entry's cushion`, the stop
-///   proposed at `H'` (raise-only stays the reducer's; `PM_ZONE_BREAKOUT`), the planned and
-///   resting ladder legs withdrawn (`LEGS_WITHDRAWN_ON_ZONE_BREAKOUT` — the machine starts
-///   here, legs filled or not; the swing trail is free once they are gone), and an add
-///   asked (`PM_ADD_ZONE_BREAKOUT`); `X'` becomes the lot's `entry_structure_lo`, so the
-///   §4-1 close judgement (EXIT_BY_AVG) reads the new support;
-/// * rejection (§19 ①, 정민님 2026-10-13: no fixed take-profit line — a zone decides), only
-///   after a touch (lead 6e D1) and once the machine started — every ladder leg filled or a
-///   band broken (D2; before, the rejection is noted, [`ZONE_REJECT_BEFORE_START`]): of a
-///   strong band ([`ZONE_TP_MIN_STRENGTH_MILLI`]) with the close over the lot's average, the
-///   whole lot takes its profit ([`ZoneOutcome::TakeProfit`], `PM_TP_ZONE_REJECT`) — asked
-///   again at each decision while a gate holds it and the close stays over the average; of a
-///   strong band under the average, nothing — the stop path has it; of a weak band (or one
-///   whose strength is not stated), the stop proposed at the latest confirmed M15 swing low
-///   since the fill (`PM_ZONE_REJECT`);
-/// * retest: an add asked (`PM_ADD_ZONE_RETEST`).
-///
-/// An asked add stands while no add was taken since and the price is over the broken band's
-/// low; the policy then sizes it under §7-1b (stop ≥ average, the size, the stop it brings)
-/// and the variant's add count. A stop proposal replaces the variant's when it is higher.
-///
-/// Every event is recorded on the tape (CODEMAP A5, [`zone_record`]); a breakout
-/// (`SCENARIO_STRENGTHENED`) and a rejection the machine acted on (`SCENARIO_WEAKENED`) are the
-/// lot's next scenario revision — `rev + 1` and its `SCENARIO_REVISION` link
-/// ([`zone_revision_link`]).
-fn zone_step(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    view: &TruthView,
-    bars: &BarStore,
-    (judge, account): (&Judge, &AccountGates),
-    inputs: &ZoneInputs<'_>,
-    playbook: &mut PlaybookStop,
-) -> Result<ZoneOutcome, ManageError> {
-    use stock_domain::scenario::ScenarioRevisionKind;
-    use stock_strategy::playbook::pm::{
-        ZONE_ADD_BREAKOUT_CODE, ZONE_ADD_RETEST_CODE, ZONE_BREAKOUT_CODE, ZONE_REJECT_CODE,
-    };
-    let scale = inputs.close.scale();
-    let instrument = lot.instrument().to_owned();
-    let m15 = readable_bars(bars, &instrument, Timeframe::M15, scale, inputs.now);
-    let m15_last = m15.last().map(|(bar, end)| (bar.close(), *end));
-    let m1: Vec<Bar> = readable_bars(bars, &instrument, Timeframe::M1, scale, inputs.now)
-        .into_iter()
-        .map(|(bar, _)| bar)
-        .collect();
-    let m5 = roll_minutes(&m1, 5);
-    // CODEMAP A11: a broken band waits for its retest on M5 rolled from the M1 lane — an empty
-    // lane says so rather than never firing unseen.
-    if lot
-        .memory
-        .zone
-        .as_ref()
-        .is_some_and(|zone| zone.broken.is_some() && !zone.retested)
-    {
-        note_unjudged(lot, "ZONE_RETEST", m1.is_empty(), inputs.now);
-    }
-    let res1 = zone_res1(view, inputs.first, inputs.now, scale);
-    let mut zone = match &lot.memory.zone {
-        Some(zone) => zone.clone(),
-        None => {
-            let (Some(x), Some(h)) = (lot.memory.entry_structure_lo, lot.state.initial_stop())
-            else {
-                return Ok(ZoneOutcome::Held);
-            };
-            ZoneMemory {
-                rev: lot.state.pin().originating_scenario_revision(),
-                cushion: x.raw().saturating_sub(h.raw()).max(0),
-                ..ZoneMemory::default()
-            }
-        }
-    };
-    // Lead 6e D1: the watched band touched — this decision's price, or the high of an M15 bar
-    // not judged yet, at or over its low.
-    let touches = |band: &ZoneBand, judged: Option<i64>| {
-        inputs.close.raw() >= band.lo.raw()
-            || m15.iter().any(|(bar, end)| {
-                judged.is_none_or(|last| *end > last) && bar.high().raw() >= band.lo.raw()
-            })
-    };
-    if let Some(band) = &zone.watch
-        && !zone.touched
-    {
-        zone.touched = touches(band, zone.last_m15_end_ns);
-    }
-    // Lead 6e D2 (TRADING-PIPELINE §12-1): the machine acts on a rejection once it started —
-    // every ladder leg filled, or a band broken (the breakout starts it, withdrawing the legs).
-    let started = ladder_legs_done(&lot.state) || zone.broken.is_some();
-    let judged_before = zone.last_m15_end_ns;
-    let event = zone_decide(
-        &zone,
-        res1.as_ref(),
-        inputs.close,
-        m15_last,
-        &m5,
-        inputs.atr.raw(),
-        inputs.rvol_ok,
-        inputs.buffer_bps,
-    );
-    let adds_taken = lot.state.pyramid_book().map_or(0, |book| book.adds_taken);
-    let mut next = zone;
-    if let Some((_, end)) = m15_last {
-        next.last_m15_end_ns = Some(next.last_m15_end_ns.map_or(end, |last| last.max(end)));
-    }
-    let mut raise: Option<(Price, &'static str)> = None;
-    let mut outcome = ZoneOutcome::Held;
-    // CODEMAP A5: every event is recorded (a PM link under its `ZONE_*` cause), a raise or not;
-    // a breakout and a rejection the machine acts on are the lot's next scenario revision.
-    let gates = (judge, account);
-    match event {
-        Some(ZoneEvent::Watch(band)) => {
-            next.touched = touches(&band, judged_before);
-            next.watch = Some(band.clone());
-            let notes = zone_notes(&next, &band, lot.memory.entry_structure_lo)?;
-            zone_record(work, lot, gates, inputs, ZoneMark::Watch, notes)?;
-        }
-        Some(ZoneEvent::Breakout(band)) => {
-            next.touched = false;
-            let x_now = lot.memory.entry_structure_lo.map_or(i64::MIN, |x| x.raw());
-            let x_band = i64::try_from(
-                i128::from(band.lo.raw()) * (BP_I128 - i128::from(inputs.buffer_bps)) / BP_I128,
-            )
-            .map_err(|_| ManageError::Internal("a zone line overflows"))?;
-            let x_new = x_now.max(x_band);
-            let h_new = x_new.saturating_sub(next.cushion);
-            next.rev = next.rev.saturating_add(1);
-            next.watch = None;
-            next.retested = false;
-            next.m5_close_over_hi = m5.last().map(|bar| bar.close().raw() > band.hi.raw());
-            next.pending_add = Some(ZONE_ADD_BREAKOUT_CODE.to_owned());
-            next.adds_at_pending = adds_taken;
-            next.broken = Some(band.clone());
-            next.last = Some(band.clone());
-            lot.memory.entry_structure_lo = Some(Price::new(x_new, scale)?);
-            if h_new > 0 {
-                raise = Some((Price::new(h_new, scale)?, ZONE_BREAKOUT_CODE));
-            }
-            next.revision_link = Some(zone_revision_link(
-                work,
-                lot,
-                &next,
-                ScenarioRevisionKind::Strengthened,
-                &band,
-                inputs,
-            )?);
-            let mut notes = zone_notes(&next, &band, lot.memory.entry_structure_lo)?;
-            if let Some(over) = next.m5_close_over_hi {
-                notes.push(
-                    NumericObservation::new("zone_m5_close_over_hi", i128::from(over), 0)
-                        .map_err(tape_error)?,
-                );
-            }
-            zone_record(work, lot, gates, inputs, ZoneMark::Breakout, notes)?;
-            let decision = Decision {
-                cause: Cause::LegsWithdrawnOnZoneBreakout,
-                actor: ActionActor::Auto,
-                facts: inputs.read.to_vec(),
-                class: PriorityClass::Position,
-                source_seq: inputs.source_seq,
-                at_ns: inputs.now,
-                account,
-                context: judge.context(),
-            };
-            withdraw_zone_legs(work, lot, &decision)?;
-        }
-        Some(ZoneEvent::Reject(band)) if !started => {
-            next.watch = None;
-            next.touched = false;
-            next.last = Some(band.clone());
-            next.noted = Some(ZONE_REJECT_BEFORE_START.to_owned());
-            let notes = zone_notes(&next, &band, lot.memory.entry_structure_lo)?;
-            zone_record(work, lot, gates, inputs, ZoneMark::RejectNoted, notes)?;
-        }
-        Some(ZoneEvent::Reject(band)) => {
-            next.watch = None;
-            next.touched = false;
-            let strong = band
-                .strength_milli
-                .is_some_and(|strength| strength >= ZONE_TP_MIN_STRENGTH_MILLI);
-            next.rev = next.rev.saturating_add(1);
-            next.last = Some(band.clone());
-            if strong {
-                // Kept until its sell goes out (below) — a gate holding it does not drop it.
-                next.take_profit = inputs.close.raw() > lot.state.avg_price().raw();
-            } else {
-                let trail: Vec<Bar> = m15.iter().map(|(bar, _)| *bar).collect();
-                raise = fractal_pivots(&trail, inputs.pivot_bars)
-                    .into_iter()
-                    .rfind(|pivot| {
-                        pivot.kind == SwingKind::Low && trail[pivot.idx].ts_ns() >= inputs.first
-                    })
-                    .map(|pivot| (pivot.price, ZONE_REJECT_CODE));
-            }
-            next.revision_link = Some(zone_revision_link(
-                work,
-                lot,
-                &next,
-                ScenarioRevisionKind::Weakened,
-                &band,
-                inputs,
-            )?);
-            let mut notes = zone_notes(&next, &band, lot.memory.entry_structure_lo)?;
-            for (label, flag) in [
-                ("zone_strong", strong),
-                ("zone_take_profit", next.take_profit),
-            ] {
-                notes
-                    .push(NumericObservation::new(label, i128::from(flag), 0).map_err(tape_error)?);
-            }
-            if let Some((level, _)) = raise {
-                notes.push(observation("zone_trail", level)?);
-            }
-            // Lead 6e 2026-10-14: a weak rejection's raise at or under the PM variant's own
-            // proposal, or under the stop in force, moves nothing — recorded, so Shadow measures
-            // how often before any tighter rule (정민님 §2-1: no cut without a measurement).
-            if let Some((level, _)) = raise {
-                if let Some((_, variant)) = playbook.proposal
-                    && level.raw() <= variant.raw()
-                {
-                    notes.push(
-                        NumericObservation::new("zone_reject_raise_subsumed", 1, 0)
-                            .map_err(tape_error)?,
-                    );
-                    notes.push(observation("zone_variant_stop", variant)?);
-                }
-                if lot
-                    .state
-                    .stop()
-                    .is_some_and(|stop| level.raw() <= stop.raw())
-                {
-                    notes.push(
-                        NumericObservation::new("zone_reject_raise_under_stop", 1, 0)
-                            .map_err(tape_error)?,
-                    );
-                }
-            }
-            zone_record(work, lot, gates, inputs, ZoneMark::Reject, notes)?;
-        }
-        Some(ZoneEvent::Retest(band)) => {
-            next.retested = true;
-            next.pending_add = Some(ZONE_ADD_RETEST_CODE.to_owned());
-            next.adds_at_pending = adds_taken;
-            next.last = Some(band.clone());
-            let notes = zone_notes(&next, &band, lot.memory.entry_structure_lo)?;
-            zone_record(work, lot, gates, inputs, ZoneMark::Retest, notes)?;
-        }
-        None => {}
-    }
-    // A strong rejection's take-profit stands until its sell goes out: asked again at each
-    // decision while the close stays over the lot's average, given up at or under it.
-    if next.take_profit {
-        if work.sell_working(lot) {
-            next.take_profit = false;
-        } else if inputs.close.raw() > lot.state.avg_price().raw() {
-            outcome = ZoneOutcome::TakeProfit;
-        } else {
-            next.take_profit = false;
-        }
-    }
-    if let Some(code) = next.pending_add.clone() {
-        let standing = adds_taken == next.adds_at_pending
-            && next
-                .broken
-                .as_ref()
-                .is_some_and(|band| inputs.close.raw() > band.lo.raw());
-        if standing {
-            playbook.add_trigger = Some(if code == ZONE_ADD_RETEST_CODE {
-                ZONE_ADD_RETEST_CODE
-            } else {
-                ZONE_ADD_BREAKOUT_CODE
-            });
-        } else {
-            next.pending_add = None;
-        }
-    }
-    if let Some((level, code)) = raise
-        && playbook
-            .proposal
-            .is_none_or(|(_, held)| level.raw() > held.raw())
-    {
-        playbook.proposal = Some((Rule::StructureBreakeven, level));
-        playbook.reason = Some(code);
-    }
-    lot.memory.zone = Some(next);
-    Ok(outcome)
-}
-
-/// What [`invalid_step`] reads beyond the lot, the view and the bars.
-struct InvalidStep<'a> {
-    rule: &'a DiscoveryRule,
-    first: i64,
-    now: i64,
-    close: Price,
-    daily_atr: Option<Price>,
-    add_context: AddContext,
-    read: &'a [EventId],
-    source_seq: u64,
-}
-
-/// A held playbook lot's core invalidation (정민님 §19 ⑨, lead 46 17:3x; `invalid.rs`, the table
-/// `stock_strategy::playbook::pm::Invalidation`): its playbook from its candidate's pair (a
-/// PB-BRK pair entered after the D1 confirmation, `BreakoutBar::AfterConfirmed`, is PB-BRK-PB;
-/// an intraday momentum rule's lot PB-MOM), PB-MOM's entry bar and PB-EVT's gap frozen at the
-/// first decision that holds them, then every condition that holds now and has not held before:
-/// a withdrawal discards the planned legs and cancels the resting ones under its
-/// `PM_INVALID_*` cause (the support revision's [`pm::NEXT_SUPPORT_LINK`] on the record); a raise
-/// and a record are kept on the sidecar. Every raise that held is offered as the PM variant's
-/// proposal while it is the highest (raise-only, the reducer's).
-///
-/// [`pm::NEXT_SUPPORT_LINK`]: stock_strategy::playbook::pm::NEXT_SUPPORT_LINK
-fn invalid_step(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    (view, bars, calendar): (&TruthView, &BarStore, &dyn MarketCalendar),
-    (judge, account): (&Judge, &AccountGates),
-    step: &InvalidStep<'_>,
-    playbook: &mut PlaybookStop,
-) -> Result<(), ManageError> {
-    use stock_strategy::playbook::Playbook;
-    use stock_strategy::playbook::pm::{InvalidAction, Invalidation, NEXT_SUPPORT_LINK};
-    let Some(mut memory) = lot.memory.invalid.clone() else {
-        return Ok(());
-    };
-    let scale = step.close.scale();
-    if memory.level.scale() != scale {
-        return Ok(());
-    }
-    let Some(mut kind) = lot_playbook(lot, step.rule) else {
-        return Ok(());
-    };
-    if kind == Playbook::Brk
-        && matches!(
-            lot.memory.breakout,
-            Some(BreakoutMark {
-                bar: Some(BreakoutBar::AfterConfirmed),
-                ..
-            })
-        )
-    {
-        kind = Playbook::BrkPb;
-    }
-    let instrument = lot.instrument().to_owned();
-    let d1 = readable_bars(bars, &instrument, Timeframe::D1, scale, step.now);
-    let m15 = readable_bars(bars, &instrument, Timeframe::M15, scale, step.now);
-    if kind == Playbook::Mom && memory.entry_bar_low.is_none() {
-        memory.entry_bar_low = super::invalid::entry_bar_low(
-            step.first,
-            &readable_bars(bars, &instrument, Timeframe::M1, scale, step.now),
-        );
-    }
-    if kind == Playbook::Evt && memory.gap_mid.is_none() {
-        memory.gap_mid = super::invalid::gap_midpoint(step.first, &d1);
-    }
-    let breakout = match lot.memory.breakout {
-        Some(BreakoutMark {
-            pivot,
-            bar: Some(BreakoutBar::Found { end_ns, .. }),
-        }) => Some((pivot, end_ns)),
-        _ => None,
-    };
-    let cushion = match (
-        lot.memory.zone.as_ref(),
-        lot.memory.entry_structure_lo,
-        lot.state.initial_stop(),
-    ) {
-        (Some(zone), _, _) => Some(zone.cushion),
-        (None, Some(x), Some(h)) => Some(x.raw().saturating_sub(h.raw()).max(0)),
-        _ => None,
-    };
-    let vwap = session_activity(view, calendar, step.now)
-        .filter(|(_, quality)| *quality == Quality::Healthy)
-        .and_then(|(fact, _)| {
-            let turnover = fact.values.get(SESSION_TURNOVER)?;
-            let volume = fact.values.get(SESSION_VOLUME)?;
-            (volume.raw() > 0).then(|| to_f64(*turnover) / to_f64(*volume))
-        });
-    let legs_open = lot.state.ladder().rungs().iter().any(|rung| {
-        rung.kind() == RungKind::Ladder
-            && matches!(
-                rung.status(),
-                RungStatus::Planned | RungStatus::Working | RungStatus::CancelPending
-            )
-    });
-    let read = super::invalid::InvalidRead {
-        playbook: kind,
-        first: step.first,
-        level: Some(memory.level),
-        x: lot.memory.entry_structure_lo,
-        cushion,
-        breakout,
-        d1: &d1,
-        m15: &m15,
-        daily_atr: step.daily_atr,
-        buffer_bps: step.add_context.buffer_bps.unwrap_or(0),
-        vwap,
-        rvol: step.add_context.rvol,
-        legs_open,
-        entry_bar_low: memory.entry_bar_low,
-        gap_mid: memory.gap_mid,
-    };
-    for verdict in super::invalid::judge(&read) {
-        let code = verdict.it.code();
-        if memory.held.iter().any(|mark| mark.code == code) {
-            continue;
-        }
-        let detail = match verdict.it.action() {
-            InvalidAction::Wait => format!("{} | {NEXT_SUPPORT_LINK}", verdict.detail),
-            InvalidAction::Raise | InvalidAction::Record => verdict.detail.clone(),
-        };
-        memory.held.push(InvalidMark {
-            code: code.to_owned(),
-            at_ns: step.now,
-            raise_to: verdict.raise_to,
-            detail,
-        });
-        if verdict.it.action() == InvalidAction::Wait {
-            let decision = Decision {
-                cause: Cause::PlaybookInvalid(verdict.it),
-                actor: ActionActor::Auto,
-                facts: step.read.to_vec(),
-                class: PriorityClass::Position,
-                source_seq: step.source_seq,
-                at_ns: step.now,
-                account,
-                context: judge.context(),
-            };
-            withdraw_zone_legs(work, lot, &decision)?;
-        }
-    }
-    for mark in &memory.held {
-        if let Some(level) = mark.raise_to
-            && level.scale() == scale
-            && let Some(it) = Invalidation::from_code(&mark.code)
-            && playbook
-                .proposal
-                .is_none_or(|(_, held)| level.raw() > held.raw())
-        {
-            playbook.proposal = Some((Rule::StructureBreakeven, level));
-            playbook.reason = Some(it.code());
-        }
-    }
-    lot.memory.invalid = Some(memory);
-    Ok(())
-}
 
 /// The planned ladder legs written off and the resting ones asked to cancel at a zone
 /// breakout (`LEGS_WITHDRAWN_ON_ZONE_BREAKOUT`, lead 46: as §7-1b withdraws them before the
@@ -6312,7 +5639,7 @@ fn breakout_pullback_reclaim(
 
 /// The completed bars `(bar, end)` of `instrument`'s `tf` lane a decision at `now` may read,
 /// on the lane's price `scale`.
-fn readable_bars(
+pub(in crate::composition) fn readable_bars(
     bars: &BarStore,
     instrument: &str,
     tf: Timeframe,
@@ -6337,8 +5664,20 @@ const UNJUDGED_M1_LANE_EMPTY: &str = "M1_LANE_EMPTY";
 /// `judgement` could not be made for want of M1 bars (`empty`) — noted once with the instant —
 /// or could (the note cleared) ([`ManageMemory::unjudged`]).
 fn note_unjudged(lot: &mut ManagedLot, judgement: &str, empty: bool, now: i64) {
-    let key = format!("{judgement}:{UNJUDGED_M1_LANE_EMPTY}");
-    if empty {
+    note_unjudged_cause(lot, judgement, UNJUDGED_M1_LANE_EMPTY, empty, now);
+}
+
+/// `judgement` could not be made for `cause` (`unjudged`) — noted once with the instant,
+/// `<judgement>:<cause>` — or could (the note cleared) ([`ManageMemory::unjudged`]).
+fn note_unjudged_cause(
+    lot: &mut ManagedLot,
+    judgement: &str,
+    cause: &str,
+    unjudged: bool,
+    now: i64,
+) {
+    let key = format!("{judgement}:{cause}");
+    if unjudged {
         lot.memory.unjudged.entry(key).or_insert(now);
     } else {
         lot.memory.unjudged.remove(&key);
@@ -6597,10 +5936,6 @@ struct Judge {
     matching_ok: bool,
     /// The session said `HALTED`.
     halted: bool,
-    /// The session is `REGULAR` — the only one an entry is planned in
-    /// (`plan.rs` gate 3) — and stays so for [`ADD_CLOSE_LEAD_NS`]: the only
-    /// window a pyramid add goes out in.
-    add_window_open: bool,
     draining: bool,
     instrument: InstrumentGates,
     /// KR: the lot's mark is at or under the session's 하한가 (IN-0064).
@@ -6654,8 +5989,6 @@ impl Judge {
             session_ok: manage_window(lot.market(), session),
             matching_ok: matching_window(lot.market(), session, now_ns, calendar),
             halted: session == Some(SessionState::Halted),
-            add_window_open: session == Some(SessionState::Regular)
-                && add_window_open(calendar, now_ns),
             draining: gates.draining,
             instrument,
             lower_limit_locked,
@@ -7238,36 +6571,6 @@ fn emit_exit(
     Ok(())
 }
 
-/// The shares the durable lot ledger lets `lot` sell (module doc, "Durable
-/// ledger"): escalates `LEDGER_BEHIND` once per episode while the lot holds
-/// more, and ends the episode once it does not.
-fn ledger_check(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    account: &AccountGates,
-    cause: Cause,
-) -> i64 {
-    let ledger = account
-        .ledger_qty
-        .get(lot.lot_id.as_str())
-        .map_or(0, |ledger| ledger.raw());
-    let held = lot.state.qty().raw();
-    if held > ledger {
-        let detail = format!("the lot holds {held} shares, the durable lot ledger {ledger}");
-        escalate(
-            work,
-            &lot.position_id,
-            &mut lot.memory.ledger_behind,
-            cause,
-            HoldReason::LedgerBehind,
-            detail,
-        );
-    } else {
-        lot.memory.ledger_behind = false;
-    }
-    ledger
-}
-
 /// The refusal a running re-issue backoff still holds a protective sell back
 /// for (module doc, "Re-issue backoff"). A backoff whose refusal may no longer
 /// hold — another trading day, truth restored, a halt lifted — is dropped;
@@ -7404,11 +6707,18 @@ fn is_stale(refusal: &str) -> bool {
 
 /// The code of a refusal as execd recorded it: preflight's and the venue's
 /// denials are the deny as JSON (`{"reason": "<CODE>", "detail": …}`,
-/// `service/durable/chain.rs`), a broker rejection may be the bare code.
+/// `service/durable/chain.rs`), a broker's rejection its refusal as JSON
+/// (`{"venue", "class", "refusal": "<CODE>", "code", "msg"}`, `broker_rejection`
+/// — Toss's 409 `OPPOSITE_ORDER_PENDING` among them), anything else the bare code.
 fn refusal_code(refusal: &str) -> String {
     serde_json::from_str::<serde_json::Value>(refusal)
         .ok()
-        .and_then(|deny| deny.get("reason")?.as_str().map(str::to_owned))
+        .and_then(|deny| {
+            deny.get("reason")
+                .or_else(|| deny.get("refusal"))?
+                .as_str()
+                .map(str::to_owned)
+        })
         .unwrap_or_else(|| refusal.to_owned())
 }
 
@@ -9602,8 +8912,9 @@ fn managed_risk(lot: &ManagedLot) -> Option<Price> {
 }
 
 /// The `SESSION.ACTIVITY` fact a decision at `now` may read: of the current
-/// session, describing an instant at or before `now` and knowable by then.
-fn session_activity<'v>(
+/// session, describing an instant at or before `now` and knowable by then (a held lot's and a
+/// scanned candidate's alike).
+pub(super) fn session_activity<'v>(
     view: &'v TruthView,
     calendar: &dyn MarketCalendar,
     now: i64,
@@ -9910,6 +9221,93 @@ enum AddPrefix<'d> {
 
 /// Which add [`emit_add`] sends.
 #[derive(Clone, Debug)]
+/// What a live account's declared caps leave an add ([`live_add_room`]).
+enum LiveRoom {
+    /// No caps, or the add fits them.
+    Fits,
+    /// The add goes for these shares, held to the cap named (`live_cap_order`,
+    /// `live_cap_daily`, `live_cap_ladder`).
+    Clip { shares: i64, binding: &'static str },
+    /// Less than one share: `LIVE_ORDER_NOTIONAL_CAP` / `LIVE_DAILY_NEW_RISK_CAP: …`.
+    Short(String),
+}
+
+/// What a live account's declared caps ([`AccountGates::live_caps`], `STAGE-BOUNDARIES.md`
+/// §9-1, lead 6e 10-14) leave an add of `qty` at `limit` — the venue's measure
+/// (`execution::live_caps::notional`), so no add is burned on the venue's refusal: its shares
+/// floored to the per-order cap and to the day's room the instant's earlier adds left
+/// (`spent`). A planned ladder leg of a `NON_INCREASING` plan is held, besides, to the
+/// smallest order an earlier leg of its generation was sent for: a leg a cap clipped clips
+/// the legs after it rather than letting a deeper leg buy more. Any other account's add
+/// fits.
+fn live_add_room(
+    account: &AccountGates,
+    lot: &ManagedLot,
+    planned: Option<usize>,
+    spent: i128,
+    qty: Qty,
+    limit: Price,
+) -> Result<LiveRoom, ManageError> {
+    let Some(caps) = &account.live_caps else {
+        return Ok(LiveRoom::Fits);
+    };
+    let scale = account.money_scale;
+    let per_share = crate::execution::live_caps::notional(limit, Qty::new(1, 0)?, scale)
+        .filter(|per_share| *per_share > 0)
+        .ok_or(ManageError::Internal("a live add's limit has no notional"))?;
+    let per_order = i128::from(caps.per_order.raw());
+    let room = i128::from(caps.daily_left.raw())
+        .saturating_sub(spent)
+        .max(0);
+    let (by_order, by_day) = (per_order.max(0) / per_share, room / per_share);
+    if by_order.min(by_day) < 1 {
+        let (code, what, left) = if by_order < 1 {
+            ("LIVE_ORDER_NOTIONAL_CAP", "per-order cap", per_order)
+        } else {
+            ("LIVE_DAILY_NEW_RISK_CAP", "daily new-risk cap", room)
+        };
+        return Ok(LiveRoom::Short(format!(
+            "{code}: the account's {what} leaves {left} (raw, money scale {scale}), below one share \
+             at {}",
+            limit.raw()
+        )));
+    }
+    let ladder = lot.state.ladder();
+    let by_ladder = planned
+        .and_then(|index| {
+            let rung = ladder.rung(index)?;
+            if rung.kind() != RungKind::Ladder
+                || ladder.quantities() != LadderQuantities::NonIncreasing
+            {
+                return None;
+            }
+            ladder.rungs()[..index]
+                .iter()
+                .filter(|earlier| {
+                    earlier.kind() == RungKind::Ladder && earlier.generation() == rung.generation()
+                })
+                .filter_map(|earlier| earlier.order())
+                .map(|order| i128::from(order.submitted_qty().raw()))
+                .min()
+        })
+        .unwrap_or(i128::MAX);
+    let fits = by_order.min(by_day).min(by_ladder);
+    if fits >= i128::from(qty.raw()) {
+        return Ok(LiveRoom::Fits);
+    }
+    let binding = if by_ladder < by_order.min(by_day) {
+        "live_cap_ladder"
+    } else if by_order <= by_day {
+        "live_cap_order"
+    } else {
+        "live_cap_daily"
+    };
+    Ok(LiveRoom::Clip {
+        shares: i64::try_from(fits).map_err(|_| DomainError::NumericOverflow)?,
+        binding,
+    })
+}
+
 enum AddRequest {
     /// A planned rung, by its index in the frozen plan (`AddRequested`): the
     /// reducer sizes it against what the 1R has left.
@@ -9934,80 +9332,6 @@ enum Added {
     Held(HoldReason, Option<String>, HoldEvidence),
     /// The frozen 1R has no share left for it.
     NoBudget,
-}
-
-/// The first gate a planned add — new risk: a ladder leg, a starter lot's
-/// main entry, a ⑥.5 add — stops at: no matching, a drain, the account's or
-/// the instrument's new-risk refusal (kill, pause, clock, A11), the lot's kill
-/// latch, stale truth or a stale market (15 min, `STRATEGY.md` §8), an
-/// unusable quote, the §5-1 X-3 VI hold (`vi.rs`: in a call, within 60 s of
-/// one, or unknown), the regular session's last [`ADD_CLOSE_LEAD_NS`] and
-/// after it ([`LAST_MINUTE`]) — and, first of all, a decided §4-1
-/// EXIT_BY_AVG: an invalidated scenario takes no new risk until the lot is
-/// closed. A protective exit is never judged here.
-fn add_gate(
-    lot: &ManagedLot,
-    account: &AccountGates,
-    judge: &Judge,
-) -> Option<(HoldReason, Option<String>)> {
-    if lot.memory.x_exit.is_some() {
-        return Some((HoldReason::ScenarioInvalidated, None));
-    }
-    // SB-50: no new risk while one of the lot's buys is unknown — the reducer
-    // would refuse it (`UNKNOWN_BUY_PENDING`); held here, it is a hold, not a
-    // refusal.
-    if lot.state.has_unknown_buy() {
-        let ids: Vec<&str> = lot
-            .state
-            .unknown_buys()
-            .iter()
-            .map(|id| id.as_str())
-            .collect();
-        return Some((
-            HoldReason::UnknownBuy,
-            Some(format!("unknown buy order(s): {}", ids.join(", "))),
-        ));
-    }
-    if !judge.session_ok || !judge.matching_ok {
-        return Some((HoldReason::SessionClosed, None));
-    }
-    if judge.draining {
-        return Some((HoldReason::Draining, None));
-    }
-    if let Some(why) = &account.new_risk_block {
-        return Some((HoldReason::NewRiskBlocked, Some(why.clone())));
-    }
-    if lot.state.kill() == KillState::Engaged {
-        return Some((
-            HoldReason::NewRiskBlocked,
-            Some("the lot's kill latch is engaged".to_owned()),
-        ));
-    }
-    if let Some(why) = account.add_blocks.get(lot.instrument()) {
-        return Some((HoldReason::NewRiskBlocked, Some(why.clone())));
-    }
-    if !judge.instrument.truth_fresh {
-        return Some((HoldReason::TruthNotFresh, None));
-    }
-    let stale = match judge.instrument.market_event_ns {
-        Some(event) if event <= judge.now_ns => judge.now_ns - event >= ENTRY_BLOCK_TIER_NS,
-        _ => true,
-    };
-    if stale {
-        return Some((HoldReason::StaleEscalation, None));
-    }
-    if judge.instrument.quote == QuoteState::Unusable {
-        return Some((HoldReason::QuoteUnusable, None));
-    }
-    // `STRATEGY.md` §5-1 X-3: no new risk in a VI single-price call or the
-    // 60 s after it, nor while the state is unknown (`vi.rs`).
-    if let Some(held) = vi_add_hold(judge.instrument.vi, judge.now_ns) {
-        return Some(held);
-    }
-    if !judge.add_window_open {
-        return Some((HoldReason::SessionClosed, Some(LAST_MINUTE.to_owned())));
-    }
-    None
 }
 
 /// `ceil(notional × rate) + (qty − 1)`: the venue's `BUY` fee of the whole
@@ -10130,6 +9454,82 @@ fn emit_add(
             },
         ));
     }
+    // §9-1 (lead 6e 10-14): a live account's add held to its declared caps ([`live_add_room`]).
+    // A clip goes for fewer shares through the reducer's own ceiling (`max_qty`; a pyramid's
+    // shares were held to them when it was sized, `pyramid_add`), recorded; under one share
+    // the add is held `ADD_REFUSED` with the cap's code and the lot is not touched.
+    let live_spent = work
+        .live_spent
+        .get(lot.account.account_id())
+        .copied()
+        .unwrap_or(0);
+    let (transition, qty, limit, rung, evidence) =
+        match live_add_room(account, lot, planned_index, live_spent, qty, limit)? {
+            LiveRoom::Fits => (transition, qty, limit, rung, evidence),
+            LiveRoom::Short(detail) => {
+                return Ok(Added::Held(
+                    HoldReason::AddRefused,
+                    Some(detail),
+                    HoldEvidence {
+                        leg: Some(rung.to_string()),
+                        intent_id: Some(intent_id),
+                        amounts: Vec::new(),
+                    },
+                ));
+            }
+            LiveRoom::Clip { shares, binding } => {
+                let capped = Qty::new(shares, 0)?;
+                let event = match planned_index {
+                    Some(index) => PositionEvent::AddRequested {
+                        ordering: retry.0.clone(),
+                        tranche_idx: index,
+                        order_id: retry.1.clone(),
+                        max_qty: Some(capped),
+                    },
+                    None => PositionEvent::PyramidRequested {
+                        ordering: retry.0.clone(),
+                        rung_id: rung.clone(),
+                        limit,
+                        qty: capped,
+                        order_id: retry.1.clone(),
+                    },
+                };
+                let next = match reduce_position(&lot.state, &event, &context, &HoldPolicy) {
+                    Ok(next) => next,
+                    Err(error) => {
+                        return Ok(Added::Held(
+                            HoldReason::AddRefused,
+                            Some(error.to_string()),
+                            HoldEvidence {
+                                leg: Some(rung.to_string()),
+                                intent_id: Some(intent_id),
+                                amounts: Vec::new(),
+                            },
+                        ));
+                    }
+                };
+                let Some((sent, sent_limit, sent_rung)) =
+                    next.intents.iter().find_map(|intent| match intent {
+                        PositionIntent::OrderIntent {
+                            side: Side::Buy,
+                            qty,
+                            limit: Some(limit),
+                            purpose: Purpose::Add,
+                            rung: Some(rung),
+                        } => Some((*qty, *limit, rung.clone())),
+                        _ => None,
+                    })
+                else {
+                    return Err(ManageError::Internal(
+                        "a live-capped add emitted no LIMIT BUY",
+                    ));
+                };
+                let mut evidence = evidence;
+                evidence.push(observation("live_cap_clipped_from_qty", qty)?);
+                evidence.push(observation(binding, Fixed::new(1, 0)?)?);
+                (next, sent, sent_limit, sent_rung, evidence)
+            }
+        };
     let notional = i128::from(qty.raw()) * i128::from(limit.raw());
     let fee = buy_fee_budget(notional, i128::from(qty.raw()), rate);
     let amount = notional + fee;
@@ -10154,7 +9554,7 @@ fn emit_add(
         }
         _ => None,
     };
-    let (transition, qty, limit, rung, _notional, fee, amount, evidence) = match capped {
+    let (transition, qty, limit, rung, notional, fee, amount, evidence) = match capped {
         Some((index, shares)) => {
             let event = PositionEvent::AddRequested {
                 ordering: retry.0,
@@ -10361,6 +9761,14 @@ fn emit_add(
         .cash_spent
         .entry(lot.account.account_id().to_owned())
         .or_insert(0) += amount;
+    if account.live_caps.is_some() {
+        let live = crate::execution::live_caps::notional(limit, qty, account.money_scale)
+            .unwrap_or(notional);
+        *work
+            .live_spent
+            .entry(lot.account.account_id().to_owned())
+            .or_insert(0) += live;
+    }
     if let Some(pm) = pm {
         work.link(&lot.account, pm);
     }
@@ -10462,258 +9870,6 @@ fn recaused<'a>(decision: &Decision<'a>, cause: Cause) -> Decision<'a> {
     }
 }
 
-/// A starter lot's ladder on one price (`STRATEGY.md` §5-2), after the
-/// lattice had its say — an invalidation exit still wanted first (exit x6
-/// on a print), then:
-///
-/// * the next `PLANNED` leg whose price the market already traded through is
-///   written off — no fill is invented at a price the order never rested at
-///   ("갭이 계획가를 관통하면 체결을 발명하지 않고 leg 를 폐기"); the leg after
-///   it is judged on the same price;
-/// * the next leg the price has come within [`LEG_ARMING_BAND_BP`] above
-///   rests at its planned price, under [`add_gate`] and the account's cash —
-///   until then it locks no cash.
-///
-/// Nothing happens for a lot that is not a starter lot, holds nothing yet or
-/// still has its starter working, is leaving, closed, frozen or recovering,
-/// on a price no decision may read, or at or below its stop — protection is
-/// the lattice's.
-#[allow(clippy::too_many_arguments)]
-fn ladder_step(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    price: Price,
-    quality: Quality,
-    facts: &[EventId],
-    source_seq: u64,
-    judge: &Judge,
-    account: &AccountGates,
-    calendar: &dyn MarketCalendar,
-) -> Result<(), ManageError> {
-    if lot.memory.ladder.is_none() {
-        return Ok(());
-    }
-    if lot.memory.contradicted
-        || !matches!(
-            lot.state.phase(),
-            PositionPhase::Open | PositionPhase::Reducing
-        )
-        || lot.state.qty().raw() <= 0
-        || lot.state.entry_is_live()
-        || !actionable(quality)
-    {
-        return Ok(());
-    }
-    let Some(stop) = lot.state.stop() else {
-        return Err(lot.contract("a SWING lot without a stop"));
-    };
-    if price.scale() != lot.state.avg_price().scale() {
-        return Err(lot.off_grid("a price is not on its grid".to_owned()));
-    }
-    if price.raw() <= stop.raw() {
-        return Ok(());
-    }
-    // §4-1 (module doc, "Invalidation model"): an X-model lot's legs live to
-    // the scenario's Horizon, and a leg whose `DAY` order expired unfilled is
-    // planned again on a later day while `X` holds.
-    let x_model = work.package(lot)?.invalidation.is_some();
-    if x_model {
-        let horizon = lot
-            .memory
-            .ladder
-            .as_ref()
-            .and_then(|ladder| ladder.horizon_ns);
-        let ttl = lot
-            .memory
-            .ladder
-            .as_ref()
-            .and_then(|ladder| ladder.profile_leg_ttl_sessions);
-        // Lead 46 L1 (정민님 10-06 "보유 시간 개념 자체를 버려"): once the lot holds shares
-        // its unfilled legs never expire by time — only `X`, a kill, a zone breakout
-        // (LEGS_WITHDRAWN_ON_ZONE_BREAKOUT) or PB-BRK's 1 R withdraw them; before the first
-        // fill the scenario's Horizon (and a profile's leg window) still ends them.
-        let holding = lot.state.qty().raw() > 0;
-        let expired = !holding
-            && match ttl {
-                Some(ttl) => profile_legs_expired(lot, calendar, judge.now_ns, ttl)?,
-                None => horizon.is_some_and(|horizon| judge.now_ns >= horizon),
-            };
-        if expired {
-            let legs = planned(lot, &[RungKind::Ladder]);
-            let decision = Decision {
-                cause: Cause::LadderDiscard,
-                actor: ActionActor::Auto,
-                facts: facts.to_vec(),
-                class: PriorityClass::Position,
-                source_seq,
-                at_ns: judge.now_ns,
-                account,
-                context: judge.context(),
-            };
-            return discard_rungs(work, lot, &decision, &legs);
-        }
-        rearm_legs(work, lot, judge, account, facts, source_seq, calendar)?;
-    }
-    let leg = Decision {
-        cause: Cause::LadderLeg,
-        actor: ActionActor::Auto,
-        facts: facts.to_vec(),
-        class: PriorityClass::Position,
-        source_seq,
-        at_ns: judge.now_ns,
-        account,
-        context: judge.context(),
-    };
-    // A leg at or under the stop in force can buy no positive risk: the stop
-    // rose to it (RAISE_ONLY) after it was planned. It is folded
-    // `LADDER_UNDER_STOP`, never sent — the reducer refuses such an add, and
-    // the refusal would freeze the lot, its protective exit included.
-    let under_stop: Vec<usize> = lot
-        .state
-        .ladder()
-        .rungs()
-        .iter()
-        .enumerate()
-        .filter(|(_, rung)| {
-            rung.kind() == RungKind::Ladder
-                && rung.status() == RungStatus::Planned
-                && rung.trigger_price().raw() <= stop.raw()
-        })
-        .map(|(index, _)| index)
-        .collect();
-    // The lot's average beside the stop: a stop at or over it is a break-even
-    // or profit raise (PM-BRK's 1 R, lead 46 2026-10-13), whose own link names
-    // the rule (`pm_reason_<code>`).
-    let average = lot.state.avg_price();
-    discard_rungs_noted(
-        work,
-        lot,
-        &recaused(&leg, Cause::LadderUnderStop),
-        &under_stop,
-        &[("stop", stop), ("average", average)],
-    )?;
-    // 정민님 X10 (2026-10-13): a leg the price traded through before it
-    // rested is kept while the price is still over the lot's floor — `X`, the
-    // structure line frozen at the entry, or the stop without one: it goes out
-    // now at its own price, marketable, and fills at the better one. Through
-    // the floor it is written off, no fill invented.
-    let floor = lot
-        .memory
-        .entry_structure_lo
-        .map_or(stop.raw(), |x| x.raw().max(stop.raw()));
-    let mut discard = Vec::new();
-    let mut arm = None;
-    for (index, rung) in lot.state.ladder().rungs().iter().enumerate() {
-        if rung.kind() != RungKind::Ladder || rung.status() != RungStatus::Planned {
-            continue;
-        }
-        let level = rung.trigger_price().raw();
-        if price.raw() <= level {
-            if price.raw() > floor {
-                arm = Some(index);
-                break;
-            }
-            discard.push(index);
-            continue;
-        }
-        if (price.raw() - level).saturating_mul(BP) <= LEG_ARMING_BAND_BP.saturating_mul(level) {
-            arm = Some(index);
-        }
-        break;
-    }
-    discard_rungs(work, lot, &recaused(&leg, Cause::LadderDiscard), &discard)?;
-    let Some(index) = arm else {
-        return Ok(());
-    };
-    if let Some((reason, detail)) = add_gate(lot, account, judge) {
-        hold_with(work, lot, Cause::LadderLeg, reason, detail);
-        return Ok(());
-    }
-    let intent_id = leg.id(lot);
-    match emit_add(
-        work,
-        lot,
-        &leg,
-        AddRequest::Planned(index),
-        AddPrefix::Lot,
-        intent_id,
-        Vec::new(),
-    )? {
-        Added::Sent(intent) => {
-            lot.memory.last_hold = None;
-            if x_model && let Some(ladder) = lot.memory.ladder.as_mut() {
-                ladder.leg_sent_on.insert(intent, judge.context().date);
-            }
-        }
-        Added::Held(reason, detail, evidence) => {
-            hold_evidenced(work, lot, Cause::LadderLeg, reason, detail, evidence);
-        }
-        Added::NoBudget => {
-            discard_rungs(work, lot, &recaused(&leg, Cause::LadderDiscard), &[index])?;
-        }
-    }
-    Ok(())
-}
-
-/// STR-31 v1.15 rule 5: a ladder profile's legs live `ttl` trading days after
-/// the entry's fill (`trading_days_between(fill day, today) ≥ ttl` ends them);
-/// before the fill, and on a day the calendar does not know, they live.
-fn profile_legs_expired(
-    lot: &ManagedLot,
-    calendar: &dyn MarketCalendar,
-    now_ns: i64,
-    ttl: u32,
-) -> Result<bool, ManageError> {
-    let (Some(filled), Some(today)) = (
-        lot.memory
-            .first_fill_ns
-            .and_then(|first| trading_date(calendar, first)),
-        trading_date(calendar, now_ns),
-    ) else {
-        return Ok(false);
-    };
-    if today < filled {
-        return Ok(false);
-    }
-    let days = trading_days_between(calendar, filled, today)
-        .map_err(|error| ManageError::Calendar(error.to_string()))?;
-    Ok(days.is_some_and(|days| days >= ttl))
-}
-
-/// STR-31 v1.15-b rule 5: a ladder profile's leg whose order ended
-/// part-filled is done — noted once in the lot's `short_legs`
-/// (`ladder_leg_partial`), never re-armed (`rearm_legs` re-arms only a leg
-/// that bought nothing).
-fn note_partial_legs(lot: &mut ManagedLot) {
-    let Some(ladder) = lot.memory.ladder.as_mut() else {
-        return;
-    };
-    if ladder.profile_leg_ttl_sessions.is_none() {
-        return;
-    }
-    for rung in lot.state.ladder().rungs() {
-        let filled = rung.filled_qty();
-        let planned = rung.planned_qty().raw();
-        if rung.kind() == RungKind::Ladder
-            && rung.status() == RungStatus::Reaped
-            && filled > 0
-            && filled < planned
-        {
-            let attempts = ladder.short_legs.entry(rung.id().to_string()).or_default();
-            if !attempts
-                .iter()
-                .any(|attempt| attempt.cause == LADDER_LEG_PARTIAL)
-            {
-                attempts.push(ShortLeg {
-                    cause: LADDER_LEG_PARTIAL.to_owned(),
-                    planned,
-                    shares: filled,
-                });
-            }
-        }
-    }
-}
-
 /// The whole shares `free` pays at `limit` with their `BUY` fee reserve
 /// ([`buy_fee_budget`]), fewer than `wanted` and at least one; `None` = not
 /// even one (STR-31 v1.15-b rule 3).
@@ -10726,219 +9882,6 @@ fn affordable_shares(free: i128, limit: i128, wanted: i128, rate: Fixed) -> Opti
         shares -= 1;
     }
     (shares >= 1).then(|| i64::try_from(shares).ok()).flatten()
-}
-
-/// §4-1 재무장 (module doc, "Invalidation model"): every ladder leg of an
-/// X-model lot whose `DAY` order **expired** unfilled is planned again at its
-/// price and size (`RungRearmed`), with one PM link naming them. Expired is
-/// all of: `REAPED`, nothing bought, its order `CANCELLED` with no cancel
-/// this module asked for, sent on an earlier trading day, and ended at or
-/// after that day's session completion — an end before it is a cancel
-/// somebody made (execd's kill sweep, an operator, a drain), never re-armed.
-/// This module's own withdrawal before the closing call
-/// (`LEG_WINDOW_CLOSED`, module doc "Withdrawals") stands in for the expiry.
-/// Only while the scenario is valid: never while an EXIT_BY_AVG is decided,
-/// while the latest closing judgement saw `X` broken (a break not yet
-/// confirmed over `confirm_bars`), under the lot's kill latch (the reducer
-/// refuses it too), under a §7-1c warn freeze
-/// ([`InstrumentGates::warn_freeze`]: new legs are frozen), once a kill
-/// engaged on the lot at all (no automatic re-arm after a kill is released),
-/// or once the candidate's scenario closed ([`RearmOff`]).
-#[allow(clippy::too_many_arguments)]
-fn rearm_legs(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    judge: &Judge,
-    account: &AccountGates,
-    facts: &[EventId],
-    source_seq: u64,
-    calendar: &dyn MarketCalendar,
-) -> Result<(), ManageError> {
-    note_partial_legs(lot);
-    if lot.memory.x_exit.is_some()
-        || lot.state.kill() == KillState::Engaged
-        || lot.memory.x_confirm.is_some_and(|confirm| confirm.broken)
-        || judge.instrument.warn_freeze
-        // SB-50: a re-arm is a new buy; none while a buy is unknown.
-        || lot.state.has_unknown_buy()
-    {
-        return Ok(());
-    }
-    let today = judge.context().date;
-    let Some(ladder) = lot.memory.ladder.as_ref() else {
-        return Ok(());
-    };
-    if ladder.rearm_off.is_some() {
-        return Ok(());
-    }
-    let stop = lot.state.stop();
-    let mut rearm = Vec::new();
-    for (index, rung) in lot.state.ladder().rungs().iter().enumerate() {
-        // A leg the stop in force rose to stays reaped: re-armed, it would
-        // only be folded `LADDER_UNDER_STOP` ([`ladder_step`]).
-        if rung.kind() != RungKind::Ladder
-            || rung.status() != RungStatus::Reaped
-            || rung.filled_qty() != 0
-            || stop.is_some_and(|stop| rung.trigger_price().raw() <= stop.raw())
-        {
-            continue;
-        }
-        let Some(order) = rung.order() else {
-            continue;
-        };
-        let intent = order.order_id().as_str();
-        let track = lot.memory.buys.get(intent);
-        let cancelled = track.is_some_and(|track| {
-            track.state == Some(OrderState::Cancelled) && track.cancel_wanted.is_none()
-        });
-        // This lot's withdrawal before the closing call stands in for the
-        // venue's expiry, whenever it ended.
-        let withdrawn = track.is_some_and(|track| {
-            track.state == Some(OrderState::Cancelled)
-                && track.cancel_wanted == Some(CancelReason::LegWindowClosed)
-        });
-        let Some(sent) = ladder.leg_sent_on.get(intent).copied() else {
-            continue;
-        };
-        let at_session_end = match (
-            ladder.leg_ended_at.get(intent),
-            session_interval(Timeframe::D1, calendar, sent),
-        ) {
-            (Some(ended), Ok(Some(session))) => *ended >= session.end_ns,
-            _ => false,
-        };
-        if sent < today && ((cancelled && at_session_end) || withdrawn) {
-            rearm.push(index);
-        }
-    }
-    if rearm.is_empty() {
-        return Ok(());
-    }
-    let decision = Decision {
-        cause: Cause::LadderRearm,
-        actor: ActionActor::Auto,
-        facts: facts.to_vec(),
-        class: PriorityClass::Position,
-        source_seq,
-        at_ns: judge.now_ns,
-        account,
-        context: judge.context(),
-    };
-    let mut numeric = Vec::with_capacity(rearm.len());
-    for &index in &rearm {
-        let rung = lot
-            .state
-            .ladder()
-            .rung(index)
-            .ok_or(ManageError::Internal("a re-armed rung is not in the plan"))?
-            .clone();
-        numeric.push(observation(
-            &format!("rearm_{}", rung.id()),
-            rung.trigger_price(),
-        )?);
-        let ordering = work.key(
-            PriorityClass::Position,
-            source_seq,
-            format!(
-                "rearm:{}:{}:{}",
-                lot.lot_id.as_str(),
-                rung.id(),
-                judge.now_ns
-            ),
-        )?;
-        reduce(
-            lot,
-            &PositionEvent::RungRearmed {
-                ordering,
-                tranche_idx: index,
-            },
-            Quality::Healthy,
-            &HoldPolicy,
-        )?;
-    }
-    let (link, _) = pm_link(work, lot, &decision, numeric)?;
-    work.link(&lot.account, link);
-    Ok(())
-}
-
-/// STR-31 v1.15-b (lead 46): a ladder profile lot holding no share yet whose
-/// leg-1 order still works is asked to cancel it while the T4 entry hold
-/// presses (`ENTRY_HOLD_WITHDRAWN`) — a cancel adds no risk. `true` = asked.
-fn withdraw_held_entry(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    pressed: bool,
-) -> Result<bool, ManageError> {
-    let profile = lot
-        .memory
-        .ladder
-        .as_ref()
-        .is_some_and(|ladder| ladder.profile_leg_ttl_sessions.is_some());
-    if !pressed || !profile || lot.state.qty().raw() > 0 {
-        return Ok(false);
-    }
-    let Some(order) = lot
-        .state
-        .entry()
-        .filter(|entry| entry.status().is_open())
-        .map(|entry| entry.order_id().as_str().to_owned())
-    else {
-        return Ok(false);
-    };
-    want_cancel(work, lot, &order, CancelReason::EntryHoldWithdrawn)?;
-    Ok(true)
-}
-
-/// [`ladder_step`] on one mark, under the mark's session.
-fn ladder_mark_step(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    mark: &Mark<'_>,
-    calendar: &dyn MarketCalendar,
-    gates: &ManageGates,
-    at: Pit4,
-) -> Result<(), ManageError> {
-    if lot.state.phase().is_terminal() {
-        return Ok(());
-    }
-    // LIVE-12: a print of the old basis is read for nothing on the new one.
-    if before_rebase(lot, mark.fact.occurred_at_ns) {
-        return Ok(());
-    }
-    // A decided EXIT_BY_AVG owns the lot's way out: the exit machine tries it on the print
-    // (exit x8); no leg and no add.
-    if lot.memory.x_exit.is_some() {
-        return Ok(());
-    }
-    // LIVE-12 3b: while this session's prices are suspected of a capital action the
-    // lot has not taken (the print's exit judgement just judged this one), no leg and no add.
-    if lot.memory.ca_suspect_since.is_some() {
-        return Ok(());
-    }
-    if actionable(mark.fact.quality) && mark.price.scale() == lot.state.avg_price().scale() {
-        withdraw_losing_add(work, lot, mark.price)?;
-    }
-    if lot.memory.ladder.is_none() {
-        return Ok(());
-    }
-    let now = at.decision_at_ns();
-    let account = gates_of(gates, lot)?;
-    let judge = Judge::new(gates, account, lot, mark.session, now, calendar);
-    if withdraw_held_entry(work, lot, judge.instrument.entry_hold)? {
-        return Ok(());
-    }
-    let facts = vec![fact_event_id(mark.fact).map_err(tape_error)?];
-    ladder_step(
-        work,
-        lot,
-        mark.price,
-        mark.fact.quality,
-        &facts,
-        mark.delivery_seq,
-        &judge,
-        account,
-        calendar,
-    )
 }
 
 // ── ⑥.5 pyramiding ───────────────────────────────────────────────────────────
@@ -10961,248 +9904,7 @@ struct PyramidBar<'a> {
     /// A playbook lot's add trigger (STR-32 WP6), stated on the add's link as
     /// `pm_add_<trigger>` = 1 — the code lower-cased, its `PM_ADD_` once (`pm_add_zone_breakout`,
     /// CODEMAP A5); `None` for a §7-1b or ⑥.5 add.
-    trigger: Option<&'static str>,
-}
-
-/// ⑥.5 on one closed bar (module doc, "Pyramiding"): the lattice proposed an
-/// add; it goes out only through the gates an entry passes, after the plan's
-/// unfilled rungs are withdrawn, and as a `LIMIT` `BUY` the reducer records
-/// as a `PYRAMID` rung.
-fn pyramid_step(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    judge: &Judge,
-    account: &AccountGates,
-    add: &PyramidBar<'_>,
-) -> Result<(), ManageError> {
-    let cause = Cause::Rule(Rule::Pyramid);
-    if !judge.session_ok {
-        hold(work, lot, cause, HoldReason::SessionClosed);
-        return Ok(());
-    }
-    if !actionable(add.quality) {
-        hold(work, lot, cause, HoldReason::DataNotActionable);
-        return Ok(());
-    }
-    // The bar's price reaches the reducer first: the clock, and the mark the
-    // add's in-profit check reads.
-    feed_price(
-        work,
-        lot,
-        add.now,
-        add.source_seq,
-        add.close,
-        add.swing_low,
-        add.quality,
-        add.read,
-        &HoldPolicy,
-    )?;
-    if !matches!(
-        lot.state.phase(),
-        PositionPhase::Open | PositionPhase::Reducing
-    ) {
-        return Ok(());
-    }
-    if let Some((reason, detail)) = pyramid_gate(work, lot, judge, account, add)? {
-        hold_with(work, lot, cause, reason, detail);
-        return Ok(());
-    }
-    // 정민님 X6: a ladder profile lot's adds are held to the profile's
-    // instrument cap (C3 30 %), every other lot's to the account's (§6 30 %).
-    let profile_lot = lot
-        .memory
-        .ladder
-        .as_ref()
-        .is_some_and(|ladder| ladder.profile_leg_ttl_sessions.is_some());
-    let cap_ppm = if profile_lot {
-        work.package(lot)?
-            .ladder
-            .and_then(|spec| spec.profile_notional_cap_ppm)
-            .or(account.per_instrument_cap_ppm)
-    } else {
-        account.per_instrument_cap_ppm
-    };
-    let SizedAdd {
-        qty,
-        projected_stop,
-        adv_cap_qty,
-    } = match pyramid_size(lot, judge, account, add, cap_ppm)? {
-        Ok(sized) => sized,
-        Err((reason, detail)) => {
-            hold_with(work, lot, cause, reason, Some(detail));
-            return Ok(());
-        }
-    };
-    if let Some((detail, evidence)) = cash_short(work, lot, account, qty, add.limit)? {
-        hold_evidenced(
-            work,
-            lot,
-            cause,
-            HoldReason::CashShort,
-            Some(detail),
-            evidence,
-        );
-        return Ok(());
-    }
-    let decision = Decision {
-        cause,
-        actor: ActionActor::Auto,
-        facts: add.read.to_vec(),
-        class: PriorityClass::Position,
-        source_seq: add.source_seq,
-        at_ns: add.now,
-        account,
-        context: judge.context(),
-    };
-    // §7-1 "피라미딩 arm 시 미체결 사다리 leg 를 먼저 전량 회수": the plan's
-    // unfilled rungs leave before the add — a planned one written off, a
-    // resting one (and an entry still working) asked to cancel.
-    if withdraw_plan(work, lot, &decision)? {
-        hold(work, lot, cause, HoldReason::PlanWithdrawing);
-        return Ok(());
-    }
-    let rung = RungId::new(format!(
-        "pyramid{}",
-        lot.state
-            .ladder()
-            .rungs()
-            .iter()
-            .filter(|rung| rung.kind() == RungKind::Pyramid)
-            .count()
-            + 1
-    ))?;
-    let mut evidence = vec![
-        observation("forecast_score", fixed_statistic(add.forecast.score)?)?,
-        observation(
-            "forecast_axes",
-            Fixed::new(i64::from(add.forecast.axes), 0)?,
-        )?,
-        // What the stop becomes if the whole add fills at its limit; a part
-        // fill or a cancel leaves it where its fills put it — the `stop_after`
-        // of each fill's `POSITION_MUTATION` link is the stop it did leave.
-        observation("projected_stop_full_fill", projected_stop)?,
-        // The participation clip as an entry states it (`plan.rs`
-        // `CAPITAL_DECISION`): its share cap, or that ADV is unknown and the
-        // add was not clipped (NOT_READY: the runner has no ADV source).
-        match adv_cap_qty {
-            Some(cap) => observation("adv_cap_qty", Fixed::new(cap, 0)?)?,
-            None => observation("adv_absent", Fixed::new(1, 0)?)?,
-        },
-    ];
-    if let Some(code) = add.trigger {
-        evidence.push(
-            NumericObservation::new(
-                format!(
-                    "pm_add_{}",
-                    code.strip_prefix("PM_ADD_")
-                        .unwrap_or(code)
-                        .to_ascii_lowercase()
-                ),
-                1,
-                0,
-            )
-            .map_err(tape_error)?,
-        );
-    }
-    match judge.instrument.book {
-        // A replay plans without a book: the spread passed unobserved.
-        None => evidence.push(observation("spread_unobserved", Fixed::new(1, 0)?)?),
-        // 정민님 결정 h (2026-10-13): the entry spread (50 bp of the mid) is
-        // recorded on the add — its width in bp of the mid, floored, and
-        // whether it is over the cap — never a hold.
-        Some(book) => {
-            let (bid, ask) = (i128::from(book.bid().raw()), i128::from(book.ask().raw()));
-            let spread_bp = (2 * i128::from(BP) * (ask - bid)).div_euclid(ask + bid);
-            evidence.push(NumericObservation::new("spread_bp", spread_bp, 0).map_err(tape_error)?);
-            evidence.push(observation(
-                "spread_above_cap",
-                Fixed::new(i64::from(spread_refusal(Some(book)).is_some()), 0)?,
-            )?);
-        }
-    }
-    let intent_id = decision.id(lot);
-    match emit_add(
-        work,
-        lot,
-        &decision,
-        AddRequest::Pyramid {
-            rung,
-            limit: add.limit,
-            qty,
-        },
-        AddPrefix::Lot,
-        intent_id,
-        evidence,
-    )? {
-        Added::Sent(_) => lot.memory.last_hold = None,
-        Added::Held(reason, detail, evidence) => {
-            hold_evidenced(work, lot, cause, reason, detail, evidence);
-        }
-        Added::NoBudget => {
-            return Err(ManageError::Internal(
-                "a pyramid add is not sized against the 1R headroom",
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// The gates a pyramid add stops at before it is sized: a sell working on the
-/// instrument (no buy beside a sell, as the Python's working-order gate), the
-/// new-risk gates every add passes ([`add_gate`]: kill, pause, clock, drain,
-/// A11, stale truth, a market ≥ 15 min old, an unusable quote, the VI hold),
-/// the entry's
-/// session (`REGULAR`) and quote gates (`plan.rs` gate 3), and one add at a
-/// time. The spread is recorded on the add's link, never a hold (정민님 결정 h,
-/// 2026-10-13: `spread_bp`, `spread_above_cap`).
-fn pyramid_gate(
-    work: &Work<'_>,
-    lot: &ManagedLot,
-    judge: &Judge,
-    account: &AccountGates,
-    add: &PyramidBar<'_>,
-) -> Result<Option<(HoldReason, Option<String>)>, ManageError> {
-    if work.sell_working(lot) {
-        return Ok(Some((HoldReason::ExitWorking, None)));
-    }
-    // The regular session's last minute holds it in `add_gate` ([`LAST_MINUTE`]).
-    if let Some(held) = add_gate(lot, account, judge) {
-        return Ok(Some(held));
-    }
-    match judge.instrument.book {
-        None if !account.unquoted_adds => {
-            return Ok(Some((
-                HoldReason::QuoteUnusable,
-                Some("no top of book to judge the add's quote by".to_owned()),
-            )));
-        }
-        None => {}
-        // 정민님 결정 h (2026-10-13): the spread is recorded, not a hold.
-        Some(_) if judge.instrument.quote != QuoteState::Usable => {
-            return Ok(Some((HoldReason::QuoteUnusable, None)));
-        }
-        Some(_) => {}
-    }
-    let book = lot
-        .state
-        .pyramid_book()
-        .ok_or_else(|| lot.contract("a pyramid proposed for a lot without an entry order"))?;
-    if book.add_live {
-        return Ok(Some((HoldReason::AddLive, None)));
-    }
-    // An add is new risk: its limit off the account's money scale holds it,
-    // and freezes nothing (module doc, "Pyramiding").
-    if add.limit.scale() != account.money_scale {
-        return Ok(Some((
-            HoldReason::AddRefused,
-            Some(format!(
-                "the add's limit is at scale {}, the account's money at {}",
-                add.limit.scale(),
-                account.money_scale
-            )),
-        )));
-    }
-    Ok(None)
+    trigger: Option<String>,
 }
 
 /// A pyramid add's shares and the stop they bring, or the hold that keeps it.
@@ -11230,6 +9932,7 @@ fn pyramid_size(
     account: &AccountGates,
     add: &PyramidBar<'_>,
     cap_ppm: Option<u32>,
+    live_shares: Option<i64>,
 ) -> Result<Sized, ManageError> {
     let limit = i128::from(add.limit.raw());
     let mut qty = i128::from(add.qty.raw());
@@ -11260,6 +9963,10 @@ fn pyramid_size(
         .get(lot.instrument())
         .map_or(0, |money| i128::from(money.raw()));
     qty = qty.min((cap - held).max(0) / limit);
+    // §9-1: a live account's caps (`live_add_room`, at least one share here).
+    if let Some(shares) = live_shares {
+        qty = qty.min(i128::from(shares));
+    }
     if qty < 1 {
         return Ok(Err((
             HoldReason::NotionalCap,
@@ -11367,43 +10074,6 @@ fn money_of(raw: i128, scale: u8) -> Result<Money, ManageError> {
     )?)
 }
 
-/// Withdraws the plan's unfilled rungs before an add: every `PLANNED` main
-/// entry and ladder leg written off, every resting one and a still-working
-/// entry asked to cancel. `true` = something is still live and the add waits
-/// for the venue's answer.
-fn withdraw_plan(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    decision: &Decision<'_>,
-) -> Result<bool, ManageError> {
-    let planned = planned(lot, &[RungKind::Main, RungKind::Ladder]);
-    discard_rungs(
-        work,
-        lot,
-        &recaused(decision, Cause::LadderDiscard),
-        &planned,
-    )?;
-    let mut live: Vec<String> = lot
-        .state
-        .ladder()
-        .rungs()
-        .iter()
-        .filter(|rung| matches!(rung.kind(), RungKind::Main | RungKind::Ladder))
-        .filter(|rung| rung.status().is_open())
-        .filter_map(|rung| {
-            rung.order()
-                .map(|order| order.order_id().as_str().to_owned())
-        })
-        .collect();
-    if lot.state.entry_is_live() {
-        live.push(lot.memory.entry.intent_id.clone());
-    }
-    for intent in &live {
-        want_cancel(work, lot, intent, CancelReason::PyramidWithdrawsPlan)?;
-    }
-    Ok(lot.state.pyramid_book().is_some_and(|book| book.plan_live))
-}
-
 /// Whether a ⑥.5 add may go out at `now`: the calendar's session is
 /// `REGULAR` now and still [`ADD_CLOSE_LEAD_NS`] later.
 fn add_window_open(calendar: &dyn MarketCalendar, now: i64) -> bool {
@@ -11421,42 +10091,6 @@ fn vi_add_hold(vi: ViState, now: i64) -> Option<(HoldReason, Option<String>)> {
         };
         (reason, Some(hold.condition(now)))
     })
-}
-
-/// The working adds of a lot asked to cancel under `reason`.
-fn withdraw_working_adds(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    reason: CancelReason,
-) -> Result<(), ManageError> {
-    let working: Vec<String> = lot
-        .state
-        .ladder()
-        .rungs()
-        .iter()
-        .filter(|rung| rung.kind() == RungKind::Pyramid && rung.status() == RungStatus::Working)
-        .filter_map(|rung| {
-            rung.order()
-                .map(|order| order.order_id().as_str().to_owned())
-        })
-        .collect();
-    for intent in &working {
-        want_cancel(work, lot, intent, reason)?;
-    }
-    Ok(())
-}
-
-/// A working add whose price fell to or below the lot's average is asked to
-/// cancel (`STRATEGY.md` §7-1 "손실 중 추가 구조적 불가" holds while it rests).
-fn withdraw_losing_add(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    price: Price,
-) -> Result<(), ManageError> {
-    if lot.state.phase().is_terminal() || price.raw() > lot.state.avg_price().raw() {
-        return Ok(());
-    }
-    withdraw_working_adds(work, lot, CancelReason::AddOutOfProfit)
 }
 
 /// A statistic as a tape number: six decimals, rounded half away from zero.
@@ -11508,114 +10142,6 @@ fn protect_cause(request: &ProtectRequest, lot: &ManagedLot) -> Cause {
     } else {
         Cause::HumanReduce
     }
-}
-
-// ── early exits (§7-1 조기청산 ① · ③) ───────────────────────────────────────
-
-/// One §7-1 early exit about to be judged: the rule, the price it read and
-/// the facts behind it.
-struct EarlyExit<'a> {
-    cause: Cause,
-    /// The reducer's reason; every one of them sells as a discretionary exit.
-    reason: ExitReason,
-    price: Price,
-    swing_low: Option<Price>,
-    quality: Quality,
-    facts: &'a [EventId],
-    source_seq: u64,
-}
-
-/// A §7-1 early exit (module doc, "Early exits"): the whole lot, a
-/// discretionary `MARKET` sell (`ExitRequested` with the exit's reason), under
-/// the discretionary column of the gates — never the gates of new risk. Held, the
-/// price still reaches the reducer under [`HoldPolicy`] where an order could
-/// have gone, as a held lattice exit's does. A lot that holds nothing yet only
-/// withdraws its working buys: a cancel adds no risk, so no order gate holds
-/// it.
-fn early_exit(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    judge: &Judge,
-    account: &AccountGates,
-    exit: &EarlyExit<'_>,
-) -> Result<(), ManageError> {
-    let now = judge.now_ns;
-    let cause = exit.cause;
-    let holding = lot.state.qty().raw() > 0;
-    // A protective early exit (the failed breakout) takes the protective column of the
-    // gates; every other one the discretionary column.
-    let action = if exit.reason == ExitReason::Protective {
-        Action::Protective
-    } else {
-        Action::Discretionary
-    };
-    if holding {
-        let held = judge
-            .hold(action, actionable(exit.quality))
-            .or_else(|| work.sell_working(lot).then_some(HoldReason::ExitWorking));
-        if let Some(reason) = held {
-            hold(work, lot, cause, reason);
-            if judge.matching_ok && (reason != HoldReason::DataNotActionable || arms(exit.quality))
-            {
-                feed_price(
-                    work,
-                    lot,
-                    now,
-                    exit.source_seq,
-                    exit.price,
-                    exit.swing_low,
-                    exit.quality,
-                    exit.facts,
-                    &HoldPolicy,
-                )?;
-            }
-            return Ok(());
-        }
-        let short = ledger_check(work, lot, account, cause) < lot.state.qty().raw();
-        feed_price(
-            work,
-            lot,
-            now,
-            exit.source_seq,
-            exit.price,
-            exit.swing_low,
-            exit.quality,
-            exit.facts,
-            &HoldPolicy,
-        )?;
-        if short {
-            return Ok(());
-        }
-    } else if !judge.matching_ok {
-        hold(work, lot, cause, HoldReason::SessionClosed);
-        return Ok(());
-    }
-    lot.memory.last_hold = None;
-    let decision = Decision {
-        cause,
-        actor: ActionActor::Auto,
-        facts: exit.facts.to_vec(),
-        class: PriorityClass::Position,
-        source_seq: exit.source_seq,
-        at_ns: now,
-        account,
-        context: judge.context(),
-    };
-    let ordering = work.key(
-        PriorityClass::Position,
-        exit.source_seq,
-        format!("{}:{}:{now}", cause.code(), lot.lot_id.as_str()),
-    )?;
-    let transition = reduce(
-        lot,
-        &PositionEvent::ExitRequested {
-            ordering,
-            reason: exit.reason,
-        },
-        Quality::Healthy,
-        &HoldPolicy,
-    )?;
-    absorb(work, lot, &decision, &transition)
 }
 
 /// Minutes before the US regular session's completion at which a §4-1
@@ -11954,7 +10480,6 @@ mod tests {
             session_ok: true,
             matching_ok: true,
             halted: false,
-            add_window_open: true,
             draining,
             instrument,
             lower_limit_locked: false,
@@ -12126,6 +10651,7 @@ mod tests {
                 Cause::ExitByAvgStopLoss,
                 Cause::ExitByAvgTakeProfit,
                 Cause::LadderRearm,
+                Cause::LadderRevised,
                 Cause::InvalidationJudgement,
                 Cause::FailedBreakout,
                 Cause::LegsWithdrawnOnZoneBreakout,
@@ -12159,199 +10685,46 @@ mod tests {
         }
     }
 
-    /// TRADING-PIPELINE §12-1 (SB-74 B): the zone decision. Resistance 10,500–10,600 (id
-    /// `D1:zone:r1`), D1 ATR 200 (approach 60), buffer 50 bp: a close of 10,450 watches it;
-    /// watched, a fresh M15 close of 10,620 with the RVOL breaks it (without the RVOL it waits),
-    /// a close of 10,400 (< 10,447.5) is its rejection once the band was touched (lead 6e D1 —
-    /// untouched, the lot is held), a bar already judged decides nothing;
-    /// broken, the first M5 bar reaching 10,660, then a higher low closing over its high (the
-    /// reclaim, floor 10,447.5) is its retest; the
-    /// broken band, refolded to other edges under the same id, is not watched again.
+    /// W2-8 (84 10-14, the deleted `test_w2_setup_axis` contracts 3, 6, 8-9): a lot is managed —
+    /// and its core invalidation judged — by its support playbook at the entry, never re-derived
+    /// from its candidate's pair (a breakout lot moved to a support scenario is PB-PULL's, not
+    /// PB-BRK's); without a support, by its pair; a support code no playbook spells, or a scope
+    /// no pair of the rule names, is no playbook at all — never the primary's (the bar notes
+    /// `INVALIDATION:PLAYBOOK_UNRESOLVED`).
     #[test]
-    fn the_zone_machine_decides_watch_breakout_reject_and_retest() {
-        let p = |raw: i64| Price::new(raw, 0).expect("price");
-        let minute = 60_000_000_000_i64;
-        let band = ZoneBand {
-            lo: p(10_500),
-            hi: p(10_600),
-            id: Some("D1:zone:r1".to_owned()),
-            strength_milli: Some(5_000),
-            at_ns: 0,
-        };
-        let idle = ZoneMemory::default();
+    fn a_lots_playbook_is_its_support_first_and_never_a_fallback() {
+        use stock_strategy::playbook::{Playbook, of_pair};
+        use stock_strategy::registry::policy::SETUP_SCOPE_PREFIX;
+        let (rule, scope) = DiscoveryRule::ALL
+            .into_iter()
+            .find_map(|rule| {
+                rule.pairs()
+                    .iter()
+                    .find(|&&(setup, timing)| of_pair(setup, timing) == Some(Playbook::Brk))
+                    .map(|&(setup, timing)| {
+                        (
+                            rule,
+                            format!("{SETUP_SCOPE_PREFIX}{setup}_{}", timing.short()),
+                        )
+                    })
+            })
+            .expect("a rule with a PB-BRK pair");
+        assert_eq!(playbook_of(None, &rule, &scope), Some(Playbook::Brk));
         assert_eq!(
-            zone_decide(&idle, Some(&band), p(10_450), None, &[], 200, true, 50),
-            Some(ZoneEvent::Watch(band.clone()))
+            playbook_of(Some(Playbook::Pull.code()), &rule, &scope),
+            Some(Playbook::Pull),
+            "the support scenario's playbook, not the pair's"
         );
+        assert_eq!(playbook_of(Some("PB-NOT-A-PLAYBOOK"), &rule, &scope), None);
         assert_eq!(
-            zone_decide(&idle, Some(&band), p(10_430), None, &[], 200, true, 50),
+            playbook_of(None, &rule, &format!("{SETUP_SCOPE_PREFIX}NOT_A_SETUP_X")),
             None
         );
-        let watching = ZoneMemory {
-            watch: Some(band.clone()),
-            last_m15_end_ns: Some(10 * minute),
-            ..ZoneMemory::default()
-        };
-        let fresh = Some((p(10_620), 25 * minute));
-        assert_eq!(
-            zone_decide(&watching, None, p(10_620), fresh, &[], 200, true, 50),
-            Some(ZoneEvent::Breakout(ZoneBand {
-                at_ns: 25 * minute,
-                ..band.clone()
-            }))
-        );
-        assert_eq!(
-            zone_decide(&watching, None, p(10_620), fresh, &[], 200, false, 50),
-            None,
-            "the RVOL is the one confirmation"
-        );
-        // Lead 6e D1: a fall that never touched the band is no rejection; after a touch it is.
-        assert_eq!(
-            zone_decide(
-                &watching,
-                None,
-                p(10_400),
-                Some((p(10_400), 25 * minute)),
-                &[],
-                200,
-                true,
-                50
-            ),
-            None,
-            "watched from under the band, never touched: held"
-        );
-        let touched = ZoneMemory {
-            touched: true,
-            ..watching.clone()
-        };
-        assert_eq!(
-            zone_decide(
-                &touched,
-                None,
-                p(10_400),
-                Some((p(10_400), 25 * minute)),
-                &[],
-                200,
-                true,
-                50
-            ),
-            Some(ZoneEvent::Reject(band.clone()))
-        );
-        assert_eq!(
-            zone_decide(
-                &watching,
-                None,
-                p(10_620),
-                Some((p(10_620), 10 * minute)),
-                &[],
-                200,
-                true,
-                50
-            ),
-            None,
-            "an M15 bar already judged"
-        );
+    }
 
-        let broken = ZoneMemory {
-            broken: Some(ZoneBand {
-                at_ns: 25 * minute,
-                ..band.clone()
-            }),
-            ..ZoneMemory::default()
-        };
-        let m5 = |k: i64, open: i64, high: i64, low: i64, close: i64| {
-            Bar::new(
-                30 * minute + 5 * minute * k,
-                p(open),
-                p(high),
-                p(low),
-                p(close),
-                1_000,
-            )
-            .expect("bar")
-        };
-        let pullback = [
-            m5(0, 10_700, 10_710, 10_640, 10_650),
-            m5(1, 10_650, 10_730, 10_645, 10_720),
-        ];
-        assert_eq!(
-            zone_decide(&broken, None, p(10_720), None, &pullback, 200, true, 50),
-            Some(ZoneEvent::Retest(ZoneBand {
-                at_ns: 25 * minute,
-                ..band.clone()
-            }))
-        );
-        let refolded = ZoneBand {
-            lo: p(10_510),
-            hi: p(10_590),
-            ..band.clone()
-        };
-        assert_eq!(
-            zone_decide(
-                &ZoneMemory {
-                    retested: true,
-                    ..broken.clone()
-                },
-                Some(&refolded),
-                p(10_520),
-                None,
-                &[],
-                200,
-                true,
-                50
-            ),
-            None,
-            "the broken band under its id is not watched again"
-        );
-
-        // CODEMAP A6: watching the next band (11,000–11,100), the broken band's retest is still
-        // judged — with no fresh M15 bar; on a fresh bar closing over the watched band with the
-        // RVOL, its breakout goes first.
-        let next_band = ZoneBand {
-            lo: p(11_000),
-            hi: p(11_100),
-            id: Some("D1:zone:r2".to_owned()),
-            strength_milli: None,
-            at_ns: 0,
-        };
-        let watching_next = ZoneMemory {
-            watch: Some(next_band.clone()),
-            last_m15_end_ns: Some(25 * minute),
-            ..broken.clone()
-        };
-        assert_eq!(
-            zone_decide(
-                &watching_next,
-                None,
-                p(10_720),
-                None,
-                &pullback,
-                200,
-                true,
-                50
-            ),
-            Some(ZoneEvent::Retest(ZoneBand {
-                at_ns: 25 * minute,
-                ..band.clone()
-            })),
-            "the retest is not hidden behind the next band's watch"
-        );
-        assert_eq!(
-            zone_decide(
-                &watching_next,
-                None,
-                p(11_120),
-                Some((p(11_120), 40 * minute)),
-                &pullback,
-                200,
-                true,
-                50
-            ),
-            Some(ZoneEvent::Breakout(ZoneBand {
-                at_ns: 40 * minute,
-                ..next_band.clone()
-            }))
-        );
+    /// Every zone mark's code reads back to it, and its record's one-hot label names its event.
+    #[test]
+    fn zone_marks_read_back() {
         for mark in ZoneMark::ALL {
             assert_eq!(ZoneMark::from_code(mark.code()), Some(mark));
             assert_eq!(

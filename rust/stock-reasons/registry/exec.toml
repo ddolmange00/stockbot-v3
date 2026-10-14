@@ -521,7 +521,7 @@ legacy = true
 
 [[reason]]
 code = "VENUE_ACCOUNT_MISMATCH"
-ko = "모의 거래처 — 다른 계좌의 주문"
+ko = "거래처 — 다른 계좌의 주문"
 kind = "refuse"
 severity = "warn"
 measure = ["ops_alert"]
@@ -531,7 +531,7 @@ legacy = true
 
 [[reason]]
 code = "VENUE_SYMBOL_UNKNOWN"
-ko = "모의 거래처 — 모르는 종목 표기"
+ko = "거래처 — 모르는 종목 표기"
 kind = "refuse"
 severity = "notice"
 measure = ["ops_alert"]
@@ -561,7 +561,7 @@ legacy = true
 
 [[reason]]
 code = "VENUE_PAYLOAD_UNBUILDABLE"
-ko = "모의 거래처 주문 본문을 만들지 못함"
+ko = "거래처 주문 본문을 만들지 못함"
 kind = "fault"
 severity = "warn"
 measure = ["ops_alert"]
@@ -724,3 +724,316 @@ kind = "wait"
 severity = "notice"
 measure = ["ops_alert"]
 legacy = true
+
+# 실거래(토스) 거래처 · 실거래 집행(wk/6e-livex, STAGE-BOUNDARIES §9-2 · §9-5) — 주문 거부 · 상한 · 예비 손절 · 실거래 승인 읽기 · 거래처 열기.
+
+[[reason]]
+code = "VENUE_TIF_UNSUPPORTED"
+ko = "거래처가 받지 않는 체결 조건"
+detail = "KIS 모의 · Shadow 는 당일(DAY)만, 토스는 당일 · 시가(OPG, 국장) · 종가(CLS, 미장 지정가) — 보호 청산이 막히면 운영자에게 올린다"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "VENUE_ORDER_UNSUPPORTED"
+ko = "거래처가 이 주문을 표현하지 못함"
+detail = "종목은 선언됐지만 주문 방식 · 수량 · 가격을 거래처 주문 형식으로 만들 수 없음 — 위험을 줄이는 주문이면 운영자에게 올린다"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "VENUE_NEW_RISK_UNPRICED"
+ko = "신규 위험 주문의 금액을 정하지 못해 보내지 않음"
+detail = "1회 · 하루 상한을 대려면 주문 금액이 있어야 함 — 가격 없는 주문은 상한과 비교하지 못해 보내지 않는다"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "VENUE_ORDER_NOTIONAL_CAP"
+ko = "주문 한 건 금액이 계좌의 1회 상한을 넘음"
+detail = "실거래 계좌 설정의 1회 신규 위험 상한 — 위험을 줄이는 주문에는 걸지 않는다"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "VENUE_DAILY_NEW_RISK_CAP"
+ko = "오늘 보낸 신규 위험 금액이 계좌의 하루 상한을 넘음"
+detail = "실거래 계좌 설정의 하루 신규 위험 상한(한국 날짜 기준) — 위험을 줄이는 주문에는 걸지 않는다"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "BACKUP_STOP_SOLD"
+ko = "증권사 쪽 예비 손절이 집행 장부 밖에서 팔았음"
+detail = "증권사에 걸어 둔 조건 주문이 체결됨 — 대사로 보유를 맞춘 뒤 운영자가 판단한다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "BACKUP_STOP_UNKNOWN"
+ko = "예비 손절 주문의 응답을 잃음 — 증권사에 남았는지 확인 필요"
+detail = "조건 주문 생성 · 정정의 응답이 키 유효 시간 안에 오지 않음 — 증권사 조건 주문 목록에서 운영자가 확인한다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "WOULD_SUBMIT_NOT_LIVE"
+ko = "실거래가 아닌 모드의 보낼 주문 — 거부"
+detail = "실거래 거래처의 보낼 주문 기록이 다른 모드로 적혀 있음"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_APPROVAL_RISK_REDUCING_ONLY"
+ko = "실거래 꺼짐 · 확인 불가 계좌 — 보유 보호 주문만 통과"
+detail = "계좌를 끄면 새 위험만 멈추고, 실거래로 산 보유의 보호 매도는 막지 않는다"
+kind = "record"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_APPROVAL_UNREADABLE"
+ko = "실거래 승인 기록을 읽지 못함 — 꺼진 것으로 보고 신규 위험 거부"
+detail = "사람 명령 원장의 실거래 승인 표를 지금 읽을 수 없음 — 보유 보호 주문은 통과한다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_CLIENT_ABSENT"
+ko = "토스 연결 없이 빌드된 집행 — 실거래 거래처를 열지 않음"
+detail = "설정 파일도 읽지 않는다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_ISOLATION_REQUIRED"
+ko = "격리된 서비스 계정이 선언되지 않아 실거래 거래처를 열지 않음"
+detail = "인증 정보를 가진 집행은 격리된 서비스 계정으로만 돈다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_ENV_INVALID"
+ko = "실거래 계좌 설정 파일을 받지 않음"
+detail = "파일이 없거나, 필요한 칸이 빠졌거나, 다른 계좌의 것"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_VENUE_REFUSED"
+ko = "실거래 거래처가 설정을 거부"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+# 실거래 켜기(LIVE_ENABLE) 거부 사유 = 데스크 켜기 패널의 전제 조건 목록(live_approval.rs LiveOnBlocker — 집행이 상태에 적고 런타임 · 데스크가 같은 목록을 읽음).
+
+[[reason]]
+code = "LIVE_VENUE_UNDECLARED"
+ko = "실거래 계좌로 선언되지 않음"
+detail = "운영자 설정의 실거래 목록에 이 계좌가 없음 — 실거래 집행의 상태 파일에 이 계좌가 없을 때 런타임도 같은 말로 켜기를 거부한다"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_ORDER_FEATURE_ABSENT"
+ko = "실주문 송신 기능 없이 빌드된 집행"
+detail = "토스 실주문을 보내는 기능을 넣은 빌드에서만 켤 수 있다"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_CREDENTIALS_UNREADABLE"
+ko = "계좌 인증 정보를 읽지 못함"
+detail = "인증 파일이 읽히지 않거나 증권사에서 계좌가 확인되지 않음"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_BROKER_TRUTH_UNMATCHED"
+ko = "증권사 잔고 · 보유와 아직 맞추지 못함"
+detail = "증권사 현금 · 보유를 장부와 맞춘 뒤 켤 수 있다"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_RECONCILE_OPEN"
+ko = "결과 확인 중인 주문이 남음 — 대사 먼저"
+detail = "보낸 뒤 결과를 모르는 주문이나 열린 송신 시도가 있으면 켜지 않는다"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_CREDENTIAL_OWNERSHIP_UNMET"
+ko = "인증 정보 소유 조건 미충족 — 격리된 서비스 계정이 아님"
+detail = "실거래 집행은 인증 정보를 가진 격리 계정으로 돌아야 켤 수 있다"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_IDENTITY_MISMATCH"
+ko = "실거래 집행이 선언된 격리 계정으로 돌지 않아 실거래 거래처를 열지 않음"
+detail = "자기 계정을 읽지 못해도 같다 — 계좌 설정 파일도 읽지 않는다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(실거래 안전 수정 wk/6e-livex → 1987fa490) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_ENV_EXPOSED"
+ko = "실거래 계좌 설정 파일을 다른 계정도 읽을 수 있어 읽지 않음"
+detail = "실거래 집행 계정 · SYSTEM · Administrators 밖의 계정에 읽기나 권한 다시 주기가 열려 있거나 파일 권한을 읽지 못함 — 실거래 거래처를 열지 않는다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(실거래 안전 수정 wk/6e-livex → 1987fa490) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_APPROVAL_DECLARATION_CHANGED"
+ko = "실거래 계좌 선언이 바뀌어 켜기가 풀림 — 다시 켜야 함"
+detail = "켜기 승인은 그때의 실거래 계좌 선언(시드 · 상한)에 대한 것이라, 선언이 바뀌면 새 켜기 명령 전까지 꺼진 것으로 읽는다"
+kind = "wait"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(실거래 안전 수정 wk/6e-livex → 1987fa490) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+# 런타임이 실거래 켜기(LIVE_ENABLE)를 거부한 사유(f2f55d9ab — stock-host live_on 이 실거래 집행의 상태 파일을 거부 전용으로 읽음:
+# 파일은 켜기를 막을 수만 있고 허락하지 못한다). 파일이 거래처를 열지 않은 까닭 코드나 첫 켜기 막힘 코드를 적었으면 그 코드가
+# 그대로 넘어온다(위의 집행 코드). 실거래 계좌로 선언되지 않음은 위 항목과 같은 철자다. 영수증 거부 설명 = "코드: 설명".
+
+[[reason]]
+code = "LIVE_ACCOUNT_UNDECLARED"
+ko = "러너가 실거래 계좌로 받지 않은 계좌"
+detail = "배포 설정의 실거래 선언에 없거나 러너가 실거래 연결을 열지 않은 계좌 — 켜기를 받지 않는다"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "런타임 실거래 켜기 거부 철자(stock-host live_on · stock-runtime human · f2f55d9ab) — 형제 LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_STATUS_ABSENT"
+ko = "실거래 집행 상태 파일 없음 — 집행이 돌지 않음"
+detail = "실거래 집행이 돌지 않거나 아직 상태를 쓰지 않았다 — 집행이 돌며 상태를 쓸 때만 켤 수 있다"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "런타임 실거래 켜기 거부 철자(stock-host live_on · stock-runtime human · f2f55d9ab) — 형제 LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_STATUS_UNREADABLE"
+ko = "실거래 집행 상태 파일을 읽지 못함"
+detail = "파일을 읽지 못했거나, 형식이 다르거나, 켜기를 판정할 칸이 없다 — 읽지 못한 상태로는 켜지 않는다"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "런타임 실거래 켜기 거부 철자(stock-host live_on · stock-runtime human · f2f55d9ab) — 형제 LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_STATUS_STALE"
+ko = "실거래 집행 상태가 오래됨"
+detail = "집행은 상태를 30초마다 다시 쓴다 — 계좌의 현금 유효 시간 안에 다시 쓰지 않았거나 시각이 지금보다 뒤면 켜지 않는다"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "런타임 실거래 켜기 거부 철자(stock-host live_on · stock-runtime human · f2f55d9ab) — 형제 LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_VENUE_DISABLED"
+ko = "실거래 거래처가 열리지 않음"
+detail = "실거래 집행이 이 계좌의 거래처를 열지 않았고 그 까닭 코드를 적지 않았다"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "런타임 실거래 켜기 거부 철자(stock-host live_on · stock-runtime human · f2f55d9ab) — 형제 LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_ALREADY_ON"
+ko = "이미 켜져 있음 — 이 선언으로 켠 승인이 살아 있음"
+detail = "다시 켜면 켜진 시각이 새로 시작돼 데스크의 켜짐 시각과 첫 한 시간 점검이 흐트러진다 — 승인 행을 남기지 않는다. 선언(시드 · 상한 · 인증)이 바뀐 뒤의 켜기는 다시 승인이라 받는다"
+kind = "refuse"
+severity = "info"
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "런타임 실거래 켜기 거부 철자(stock-host live_on · de 9d8aec6d6) — 형제 LIVE_* 와 같은 이름 규칙"

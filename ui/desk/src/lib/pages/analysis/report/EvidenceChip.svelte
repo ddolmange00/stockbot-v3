@@ -19,7 +19,7 @@
   import type { ReportEvidence } from '../../../data/companyReport';
   import { kstStamp } from '../../../format';
   import { term } from '../../../glossary';
-  import { reportSay } from '../../../glossary-report';
+  import { evidenceLabel, reportSay } from '../../../glossary-report';
   import { now } from '../../../now.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
 
@@ -38,14 +38,15 @@
     return t?.known ? t.text : ev.source;
   });
   const input = $derived(ev ? reportSay('input', ev.input) : null);
+  const label = $derived(ev ? evidenceLabel(ev) : null);
 </script>
 
 {#if ev && grade}
   {#if fixed}
-    <span class="chip static"><span class="lab">{ev.label}</span><span class="dot" aria-hidden="true">·</span><span class="val tnum">{ev.display}</span><span class="dot" aria-hidden="true">·</span><span class="grade" class:unknown={!grade.known} use:tip={gradeTip}>{grade.text}</span></span>
+    <span class="chip static"><span class="lab" class:unknown={label?.category ? !label.category.known : false}>{label?.text ?? ev.label}</span><span class="dot" aria-hidden="true">·</span><span class="val tnum">{ev.display}</span><span class="dot" aria-hidden="true">·</span><span class="grade" class:unknown={!grade.known} use:tip={gradeTip}>{grade.text}</span></span>
   {:else}
     <button type="button" class="chip" aria-expanded={open} aria-controls="{uid}-more" onclick={() => (open = !open)} use:tip={gradeTip}>
-      <span class="lab">{ev.label}</span><span class="dot" aria-hidden="true">·</span><span class="val tnum">{ev.display}</span><span class="dot" aria-hidden="true">·</span><span class="grade" class:unknown={!grade.known}>{grade.text}</span>
+      <span class="lab" class:unknown={label?.category ? !label.category.known : false}>{label?.text ?? ev.label}</span><span class="dot" aria-hidden="true">·</span><span class="val tnum">{ev.display}</span><span class="dot" aria-hidden="true">·</span><span class="grade" class:unknown={!grade.known}>{grade.text}</span>
     </button>
   {/if}
   {#if shown}
@@ -55,6 +56,7 @@
         <span class="k">시각</span><span class="v tnum">{kstStamp(ev.available_at, now.ms)}</span>
         {#if meaning}<span class="k">등급</span><span class="v" class:unknown={!meaning.known}>{meaning.known ? `${meaning.code} · ${meaning.text}` : meaning.code}</span>{/if}
         {#if input}<span class="k">입력</span><span class="v" class:unknown={!input.known}>{input.text}</span>{/if}
+        {#if label?.category}<span class="k">분류</span><span class="v" class:unknown={!label.category.known}>{label.category.known ? label.category.text : `용어집에 아직 없는 분류 — 생산자 원문 ${label.category.code}`}</span>{/if}
         {#if ev.source_url}<a class="link" href={ev.source_url} target="_blank" rel="noopener noreferrer">원문 열기</a>{/if}
       </span>
     </span>

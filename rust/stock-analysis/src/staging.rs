@@ -28,6 +28,14 @@ use crate::table::{
 };
 use crate::time::parse_date;
 
+/// The share kinds a source may declare for its listed shares (`shares_basis`): common listed
+/// shares, SEC dilutive weighted-average and SEC common shares outstanding.
+pub const SHARES_BASES: [&str; 3] = [
+    "COMMON_LISTED",
+    "SEC_DILUTED_WAVG",
+    "SEC_COMMON_OUTSTANDING",
+];
+
 /// One `instrument_reference.v1/v2` row; legacy metadata is unknown.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReferenceRow {
@@ -75,12 +83,11 @@ impl ReferenceRow {
         if self.fiscal_month.is_some_and(|m| !(1..=12).contains(&m)) {
             return Err(invalid("reference fiscal_month outside 1-12"));
         }
-        if self.shares_basis.as_deref().is_some_and(|basis| {
-            !matches!(
-                basis,
-                "COMMON_LISTED" | "SEC_DILUTED_WAVG" | "SEC_COMMON_OUTSTANDING"
-            )
-        }) {
+        if self
+            .shares_basis
+            .as_deref()
+            .is_some_and(|basis| !SHARES_BASES.contains(&basis))
+        {
             return Err(invalid("reference unknown shares_basis"));
         }
         Ok(())

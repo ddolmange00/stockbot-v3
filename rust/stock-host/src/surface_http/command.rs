@@ -19,18 +19,24 @@
 //!   recorded), actor binding and the runtime's own refusal are the
 //!   `stock-surface` kernel's and the runtime's — this module re-implements
 //!   none of them and reports what the ledger wrote.
-//! * **Brakes and their two manual releases only.** [`OFFERED`] is five
-//!   risk-reducing kinds (engage the kill switch, pause new risk, request a
-//!   reconcile, drain, stop) and exactly two risk-increasing ones, the manual
-//!   releases `STRATEGY.md` §8 asks for: `KILL_RELEASE` and `RESUME_NEW_RISK`.
-//!   A release carries all five `IMP-60` §4 axes (the operator's read of the
-//!   revision, that revision, the operator's confirmation, the approval, and —
-//!   attached by `stock-human` from the OS — the authenticated actor) and is
-//!   refused here already when the target's revision is not the one the
+//! * **Brakes, their two manual releases and a live account's ON / OFF only.**
+//!   [`OFFERED`] is five risk-reducing kinds (engage the kill switch, pause new
+//!   risk, request a reconcile, drain, stop), the two risk-increasing manual
+//!   releases `STRATEGY.md` §8 asks for (`KILL_RELEASE`, `RESUME_NEW_RISK`),
+//!   and a declared live account's ON and OFF (`STAGE-BOUNDARIES.md` §9-2):
+//!   `LIVE_ENABLE`, a risk increase, and `LIVE_DISABLE`, a brake — both
+//!   addressed to a `[[live]]` account the pipe serves, never a market's. A
+//!   risk increase carries all five `IMP-60` §4 axes (the operator's read of
+//!   the revision, that revision, the operator's confirmation, the approval,
+//!   and — attached by `stock-human` from the OS — the authenticated actor) and
+//!   is refused here already when the target's revision is not the one the
 //!   operator saw (the ledger refuses it again: no stale pass for a risk
-//!   increase). No order, no position command, no `ADD`/`NEW_ENTRY`/
-//!   `LIVE_ENABLE`, no mode, env or configuration change can be expressed in a
-//!   request body.
+//!   increase). An ON is also held back while the live execd's status file
+//!   refuses it, read deny-only through the runtime's own reader
+//!   ([`crate::live_on::refusal`]) so the button and the runtime's refusal
+//!   never disagree; the runtime reads the file again when it applies the ON.
+//!   No order, no position command, no `ADD`/`NEW_ENTRY`, no mode, env or
+//!   configuration change can be expressed in a request body.
 //! * **Browser safety.** Every request already names a loopback `Host`
 //!   (`server::loopback_host`). A POST must also carry `Origin` equal to
 //!   `http://<Host>` (the page this server served — exact same origin), an
@@ -66,9 +72,12 @@ use axum::response::Response;
 use axum::routing::get;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use stock_domain::market::MarketId;
+use stock_domain::numeric::Fixed;
 use stock_surface::{
     AccountId, ActorId, CommandId, CommandOutcome, CommandRecord, EntityId, EntityKind, EntityRef,
-    HumanCommand, HumanCommandKind, HumanPayload, RiskApproval, RiskIncreasing, RiskReducing,
+    HumanCommand, HumanCommandKind, HumanPayload, PayloadValue, RiskApproval, RiskIncreasing,
+    RiskReducing,
 };
 
 use super::blank;
@@ -103,6 +112,10 @@ pub const REASON_MAX_CHARS: usize = 500;
 pub const REASONS_FILE: &str = "desk_command_reasons.jsonl";
 /// Receipts `GET /api/v1/commands` lists.
 pub const HISTORY: usize = 20;
+/// Why an order account offers no order command yet (§9-6: the order kinds
+/// join [`OFFERED`] with the runtime's arms for them). A live account's ON and
+/// OFF are offered on its row ([`Gate::live_rows`]).
+const ORDERS_NOT_OFFERED: &str = "주문 명령은 아직 받지 않음 — 러너가 사람 주문(신규 진입 · 추가 · 줄이기 · 청산 · 정정 · 취소)을 처리하게 된 뒤 열림";
 /// The id prefix of a desk command (stockctl's are `stockctl-…`).
 pub const ID_PREFIX: &str = "desk-";
 /// How long one `stock-human` run may take before it is stopped.
@@ -121,10 +134,13 @@ const KILL_RELEASE: HumanCommandKind =
     HumanCommandKind::RiskIncreasing(RiskIncreasing::KillRelease);
 const RESUME_NEW_RISK: HumanCommandKind =
     HumanCommandKind::RiskIncreasing(RiskIncreasing::ResumeNewRisk);
+const LIVE_ENABLE: HumanCommandKind = HumanCommandKind::RiskIncreasing(RiskIncreasing::LiveEnable);
+const LIVE_DISABLE: HumanCommandKind = HumanCommandKind::RiskReducing(RiskReducing::LiveDisable);
 
-/// The only kinds a POST may name: five brakes and the two manual releases
-/// (IMP-60 §4 — the releases with every axis, the brakes with an actor).
-pub const OFFERED: [HumanCommandKind; 7] = [
+/// The only kinds a POST may name: five brakes, the two manual releases and a
+/// live account's ON / OFF (IMP-60 §4 — the risk increases with every axis,
+/// the brakes with an actor).
+pub const OFFERED: [HumanCommandKind; 9] = [
     KILL_ACTIVATE,
     PAUSE_NEW_RISK,
     REQUEST_RECONCILE,
@@ -132,10 +148,20 @@ pub const OFFERED: [HumanCommandKind; 7] = [
     STOP,
     KILL_RELEASE,
     RESUME_NEW_RISK,
+    LIVE_ENABLE,
+    LIVE_DISABLE,
 ];
 
-/// The two risk-increasing kinds [`OFFERED`] holds.
+/// The two manual releases [`OFFERED`] holds.
 const RELEASES: [HumanCommandKind; 2] = [KILL_RELEASE, RESUME_NEW_RISK];
+
+/// Every risk-increasing kind [`OFFERED`] holds — sent only against the
+/// revision the operator saw, with all five axes.
+const INCREASES: [HumanCommandKind; 3] = [KILL_RELEASE, RESUME_NEW_RISK, LIVE_ENABLE];
+
+/// A live account's ON and OFF (§9-2): addressed to a `LIVE` order account,
+/// never a market's.
+const LIVE_SWITCHES: [HumanCommandKind; 2] = [LIVE_ENABLE, LIVE_DISABLE];
 
 // ── configuration ────────────────────────────────────────────────────────────
 
@@ -164,6 +190,10 @@ pub struct CommandConfig {
     pub markets: Vec<(String, String)>,
     /// Why `markets` is empty or short, when it is.
     pub markets_blank_reason: Option<String>,
+    /// Every account a desk order may name (`shadow_config.v1` `accounts`,
+    /// `paper`, `live`), kept where the pipe serves it (STAGE-BOUNDARIES §9-6;
+    /// the brakes stay [`Self::markets`]'s).
+    pub order_accounts: Vec<OrderAccount>,
     /// `stock-human.exe`.
     pub human_exe: PathBuf,
 }
@@ -224,7 +254,7 @@ impl CommandConfig {
                 stockctl.display()
             ));
         }
-        let (markets, markets_blank_reason) = match flag("--shadow-config") {
+        let (markets, order_accounts, markets_blank_reason) = match flag("--shadow-config") {
             Ok(path) => {
                 let path = PathBuf::from(path);
                 let path = if path.is_relative() {
@@ -235,6 +265,7 @@ impl CommandConfig {
                 deployment_markets(&path, &accounts)?
             }
             Err(why) => (
+                Vec::new(),
                 Vec::new(),
                 Some(format!(
                     "배포 설정 인자(--shadow-config)가 없어 시장 계좌를 읽지 않음(첫 부팅 설정일 수 있음) — {why}"
@@ -249,6 +280,7 @@ impl CommandConfig {
             accounts,
             markets,
             markets_blank_reason,
+            order_accounts,
             human_exe,
         })
     }
@@ -259,6 +291,14 @@ impl CommandConfig {
             .iter()
             .find(|(m, _)| m == market)
             .map(|(_, a)| a.as_str())
+    }
+
+    /// The `LIVE` order account `account` — declared under `live` and served
+    /// by the pipe — if it is one.
+    fn live_account(&self, account: &str) -> Option<&OrderAccount> {
+        self.order_accounts
+            .iter()
+            .find(|o| o.lane == "LIVE" && o.account_id == account)
     }
 
     /// The market whose declared account is `account`.
@@ -304,8 +344,55 @@ impl CommandConfig {
     }
 }
 
-/// `(market, account_id)` pairs and why a served account has no market.
-type DeploymentMarkets = (Vec<(String, String)>, Option<String>);
+/// One account a desk order may name, as the deployment declares it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrderAccount {
+    /// `SHADOW` (the market's account, `accounts`), `PAPER` (a KIS 모의투자
+    /// account, `paper`) or `LIVE` (a Toss account, `live` — OFF until its
+    /// `LIVE_ENABLE`).
+    pub lane: &'static str,
+    /// `SHADOW` · `KIS_PAPER` · `TOSS`.
+    pub venue: &'static str,
+    /// `KR` · `US`.
+    pub market: String,
+    /// The internal account label.
+    pub account_id: String,
+    /// A `LIVE` account's ON terms, as the runtime derives them from its
+    /// declaration (`local.rs`): what the live execd's status file is read
+    /// against before an ON is offered ([`crate::live_on::refusal`]). `Err` =
+    /// the declaration did not read (no ON is offered); `None` on the other
+    /// lanes.
+    pub live_terms: Option<Result<crate::live_on::LiveDeclared, String>>,
+}
+
+/// A `[[live]]` entry's ON terms, derived as the runtime derives them
+/// (`local.rs` `declare_live_on`): its venue, its declaration's sha256 and its
+/// cash validity — or why they do not read.
+fn live_terms_of(entry: &Value) -> Result<crate::live_on::LiveDeclared, String> {
+    let decl: crate::live_config::LiveVenueDecl = serde_json::from_value(entry.clone())
+        .map_err(|error| format!("배포 설정의 실거래 선언을 읽지 못함 — {error}"))?;
+    let declaration_sha256 = decl.declaration_sha256().ok_or_else(|| {
+        "실거래 선언의 지문을 만들지 못함 — 선언의 경로가 UTF-8 이 아님".to_string()
+    })?;
+    let cash_validity_ns = i64::try_from(decl.cash_validity_ms)
+        .ok()
+        .and_then(|ms| ms.checked_mul(1_000_000))
+        .ok_or_else(|| {
+            format!(
+                "실거래 선언의 현금 유효 시간 {}ms 가 범위 밖",
+                decl.cash_validity_ms
+            )
+        })?;
+    Ok(crate::live_on::LiveDeclared {
+        venue: decl.venue,
+        declaration_sha256,
+        cash_validity_ns,
+    })
+}
+
+/// `(market, account_id)` pairs, every served order account, and why a served
+/// account has no market.
+type DeploymentMarkets = (Vec<(String, String)>, Vec<OrderAccount>, Option<String>);
 
 /// `(market, account_id)` of `shadow_config.v1` `accounts`, kept where the pipe
 /// serves the account, and why any served account has no market. A served
@@ -344,6 +431,45 @@ fn deployment_markets(path: &Path, served: &[String]) -> Result<DeploymentMarket
             markets.push((market.to_string(), account.to_string()));
         }
     }
+    // The order accounts: each market's Shadow account, then the paper and the
+    // live ones the pipe serves (deploy.rs: the pipe serves each live account
+    // after the paper ones), each with its declared market.
+    let mut order_accounts: Vec<OrderAccount> = markets
+        .iter()
+        .map(|(market, account)| OrderAccount {
+            lane: "SHADOW",
+            venue: "SHADOW",
+            market: market.clone(),
+            account_id: account.clone(),
+            live_terms: None,
+        })
+        .collect();
+    for (list, lane, venue) in [("paper", "PAPER", "KIS_PAPER"), ("live", "LIVE", "TOSS")] {
+        for entry in document
+            .get(list)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let (Some(account), Some(market)) = (
+                entry.get("account_id").and_then(Value::as_str),
+                entry.get("market").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            if served.iter().any(|a| a == account)
+                && !order_accounts.iter().any(|o| o.account_id == account)
+            {
+                order_accounts.push(OrderAccount {
+                    lane,
+                    venue,
+                    market: market.to_string(),
+                    account_id: account.to_string(),
+                    live_terms: (lane == "LIVE").then(|| live_terms_of(entry)),
+                });
+            }
+        }
+    }
     let paper: Vec<&str> = document
         .get("paper")
         .and_then(Value::as_array)
@@ -356,7 +482,11 @@ fn deployment_markets(path: &Path, served: &[String]) -> Result<DeploymentMarket
         .unwrap_or_default();
     let unmapped: Vec<&str> = served
         .iter()
-        .filter(|a| !markets.iter().any(|(_, m)| m == *a) && !paper.contains(&a.as_str()))
+        .filter(|a| {
+            !markets.iter().any(|(_, m)| m == *a)
+                && !paper.contains(&a.as_str())
+                && !order_accounts.iter().any(|o| o.account_id == a.as_str())
+        })
         .map(String::as_str)
         .collect();
     let reason = (!unmapped.is_empty()).then(|| {
@@ -365,7 +495,7 @@ fn deployment_markets(path: &Path, served: &[String]) -> Result<DeploymentMarket
             unmapped.join(", ")
         )
     });
-    Ok((markets, reason))
+    Ok((markets, order_accounts, reason))
 }
 
 /// Takes `--stockctl-config <path>` out of the `serve` arguments (the rest
@@ -827,6 +957,8 @@ fn same_bytes(a: &[u8], b: &[u8]) -> bool {
 
 /// One read of the state directory: supervisor, runtime, accounts, control.
 struct Now {
+    /// The instant of the read, UNIX ns.
+    at_ns: i64,
     supervisor_live: Option<bool>,
     supervisor_reason: Option<String>,
     runtime_alive: Option<bool>,
@@ -880,6 +1012,7 @@ fn read_now(config: &CommandConfig, now_ns: i64) -> Now {
         stock_domain::sqlite::RUNTIME_SCHEMA_VERSION,
     );
     let mut now = Now {
+        at_ns: now_ns,
         supervisor_live,
         supervisor_reason,
         runtime_alive: facts.alive,
@@ -1013,14 +1146,20 @@ fn runtime_notice(now: &Now) -> Option<String> {
     })
 }
 
-/// The block of a manual release (`KILL_RELEASE`, `RESUME_NEW_RISK`) on
-/// `account`. A release adds risk, so — unlike a brake — it is offered only on
-/// what this read can confirm: the runtime's rows read now and readable, the
-/// runtime running and not shutting down, and the state the runtime itself
-/// accepts the release in (`service/durable/control.rs`: a release only under
-/// an engaged kill; a resume only under a pause with the kill off — a kill
+/// The block of a risk increase — a manual release (`KILL_RELEASE`,
+/// `RESUME_NEW_RISK`) or a live account's ON (`LIVE_ENABLE`) — on `account`.
+/// It adds risk, so — unlike a brake — it is offered only on what this read
+/// can confirm: the runtime's rows read now and readable, the runtime running
+/// and not shutting down, and, for a release, the state the runtime itself
+/// accepts it in (`service/durable/control.rs`: a release only under an
+/// engaged kill; a resume only under a pause with the kill off — a kill
 /// release keeps the pause the kill carried).
 fn release_block(kind: HumanCommandKind, account: &str, now: &Now) -> Option<Block> {
+    let what = if kind == LIVE_ENABLE {
+        "실거래 켜기"
+    } else {
+        "해제·재개"
+    };
     let view = match (now.control(account), &now.db_reason) {
         (Some(view), None) => view,
         (_, reason) => {
@@ -1034,7 +1173,7 @@ fn release_block(kind: HumanCommandKind, account: &str, now: &Now) -> Option<Blo
     };
     if let ControlView::Unreadable(why) = view {
         return Some(Block::NotAllowed(format!(
-            "{UNREADABLE_SAYS} — 러너가 해제·재개를 거부함: {why}"
+            "{UNREADABLE_SAYS} — 러너가 {what}를 거부함: {why}"
         )));
     }
     let why = now
@@ -1045,12 +1184,12 @@ fn release_block(kind: HumanCommandKind, account: &str, now: &Now) -> Option<Blo
         Some(true) => {}
         Some(false) => {
             return Some(Block::NotRunning(format!(
-                "러너가 가동 중이 아님 — {why} · 해제·재개는 가동이 확인될 때만"
+                "러너가 가동 중이 아님 — {why} · {what}는 가동이 확인될 때만"
             )));
         }
         None => {
             return Some(Block::NotRunning(format!(
-                "러너 가동을 판정하지 못함 — {why} · 해제·재개는 가동이 확인될 때만"
+                "러너 가동을 판정하지 못함 — {why} · {what}는 가동이 확인될 때만"
             )));
         }
     }
@@ -1060,7 +1199,7 @@ fn release_block(kind: HumanCommandKind, account: &str, now: &Now) -> Option<Blo
         .filter(|state| matches!(*state, "DRAINING" | "STOPPING" | "STOPPED"))
     {
         return Some(Block::NotAllowed(format!(
-            "러너가 종료 절차 중(수명 상태 {state}) — 해제·재개 없음"
+            "러너가 종료 절차 중(수명 상태 {state}) — {what} 없음"
         )));
     }
     let (kill_engaged, paused) = match view {
@@ -1106,6 +1245,12 @@ impl Gate {
                 "데스크가 보내지 않는 명령 {}",
                 kind.code()
             )));
+        }
+        if LIVE_SWITCHES.contains(&kind) {
+            // Judged on the live account itself ([`Gate::live_block`]).
+            return Some(Block::NotAllowed(
+                "실거래 켜기 · 끄기는 실거래 계좌 줄에서 — 시장 계좌 명령이 아님".to_string(),
+            ));
         }
         // The market's account is the deployment's (shadow_config accounts
         // ∩ --human-account), never guessed from runtime rows; every check
@@ -1214,30 +1359,82 @@ impl Gate {
                 } else {
                     health.clone().filter(|_| block.is_none())
                 };
-                let mut row = json!({
-                    "kind": kind.code(),
-                    "risk_class": kind.risk_class().code(),
-                    "allowed": block.is_none(),
-                    "block": block.as_ref().map(Block::code),
-                    "blank_reason": block.as_ref().map(|b| b.reason().to_string()),
-                    "notice": notice,
-                });
-                // SB-52: why an allowed command has no block, and why a row has no notice.
-                let blocked = block.is_some();
-                blank::reason_nulls(&mut row, |key| match key {
-                    "block" => blank::not_applicable("막힘 없음 — 이 명령을 보낼 수 있음"),
-                    _ if blocked => {
-                        blank::not_applicable("막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임")
-                    }
-                    _ if *kind == KILL_RELEASE => blank::not_applicable(
-                        "킬이 함께 건 일시정지 없음 — 해제 뒤 남는 정지 없음",
-                    ),
-                    _ if RELEASES.contains(kind) => blank::not_applicable(
-                        "해제 명령에는 러너 상태 주의를 붙이지 않음 — 해제는 러너 가동이 확인될 때만 열림",
-                    ),
-                    _ => blank::not_applicable("러너 상태 주의 없음 — 러너가 정상 가동으로 읽힘"),
-                });
-                row
+                command_row_value(*kind, block.as_ref(), notice)
+            })
+            .collect()
+    }
+
+    /// The block of a live account's ON / OFF (§9-2) on `account` (`None` = it
+    /// may be sent). The account must be a `LIVE` order account the pipe
+    /// serves. The OFF is a brake: nothing the runtime's health or rows say
+    /// holds it back. The ON is a risk increase: offered only on what
+    /// [`release_block`] confirms, then only while it is not already ON for
+    /// this declaration ([`crate::live_on::already_on`] — a second ON would
+    /// restart its "since") and the live execd's status file refuses nothing
+    /// ([`crate::live_on::refusal`], deny-only): the runtime's own readers in
+    /// the runtime's order, so this block's `CODE: detail` is the sentence the
+    /// runtime refuses the ON with.
+    fn live_block(&self, kind: HumanCommandKind, account: &str, now: &Now) -> Option<Block> {
+        if let Some(off) = self.off() {
+            return Some(Block::NotAllowed(off));
+        }
+        let setup = self.setup.as_ref()?;
+        let Some(live) = setup.config.live_account(account) else {
+            return Some(Block::NotAllowed(format!(
+                "계좌 {account} 는 배포가 선언한 실거래 계좌가 아님 — 켜기 · 끄기는 실거래 계좌에만"
+            )));
+        };
+        if kind == LIVE_DISABLE {
+            return None;
+        }
+        if kind != LIVE_ENABLE {
+            return Some(Block::NotAllowed(format!(
+                "실거래 계좌 줄에서 보내지 않는 명령 {}",
+                kind.code()
+            )));
+        }
+        if let Some(block) = release_block(kind, account, now) {
+            return Some(block);
+        }
+        let terms = match &live.live_terms {
+            Some(Ok(terms)) => terms,
+            Some(Err(why)) => return Some(Block::NotAllowed(why.clone())),
+            None => {
+                return Some(Block::NotAllowed(
+                    "실거래 계좌의 켜기 조건(선언)이 이 표면 설정에 없음".to_string(),
+                ));
+            }
+        };
+        // The runtime's order: an ON already in force for this declaration
+        // (execd's own approval reader), then the live execd's status file.
+        let state_dir = &setup.config.state_dir;
+        crate::live_on::already_on(state_dir, account, terms)
+            .or_else(|| {
+                crate::live_on::refusal(
+                    &crate::live_on::status_file(state_dir),
+                    account,
+                    terms,
+                    now.at_ns,
+                )
+            })
+            .map(Block::NotAllowed)
+    }
+
+    /// The ON / OFF rows of the live order account `account` (§9-2).
+    fn live_rows(&self, account: &str, now: &Now) -> Vec<Value> {
+        let health = runtime_notice(now);
+        LIVE_SWITCHES
+            .iter()
+            .map(|kind| {
+                let block = self.live_block(*kind, account, now);
+                // The ON is only offered on a runtime confirmed running, so the
+                // health notice belongs to the OFF.
+                let notice = if *kind == LIVE_DISABLE {
+                    health.clone().filter(|_| block.is_none())
+                } else {
+                    None
+                };
+                command_row_value(*kind, block.as_ref(), notice)
             })
             .collect()
     }
@@ -1253,6 +1450,8 @@ impl Gate {
                     "pipe": null,
                     "platform": null,
                     "scopes": [],
+                    "order_accounts": [],
+                    "order_accounts_blank_reason": NOT_CONFIGURED,
                     "recent": [],
                     "recent_blank_reason": NOT_CONFIGURED,
                     "reason_log": null,
@@ -1335,6 +1534,43 @@ impl Gate {
             "commands": self.command_rows(&[DRAIN, STOP], None, &now),
             "gaps": [],
         }));
+        // The popup's accounts (§9-6): each order account with the revision a
+        // command against it is compared with and its control. Which order
+        // kinds it takes is the runtime's: none is offered before its arms.
+        let order_accounts: Vec<Value> = config
+            .order_accounts
+            .iter()
+            .map(|o| {
+                let (rev, rev_blank) = revision(Some(&o.account_id));
+                let mut row = json!({
+                    "lane": o.lane,
+                    "venue": o.venue,
+                    "market": o.market,
+                    "account_id": o.account_id,
+                    "target": {"kind": EntityKind::System.code(), "id": o.account_id},
+                    "revision": rev,
+                    "revision_blank_reason": rev_blank,
+                    "control": control_value(now.control(&o.account_id)),
+                    // A live account's ON / OFF; no order kind is offered yet.
+                    "commands": if o.lane == "LIVE" { self.live_rows(&o.account_id, &now) } else { Vec::new() },
+                    "commands_blank_reason": ORDERS_NOT_OFFERED,
+                });
+                blank::reason_nulls(&mut row, |_| match &now.db_reason {
+                    Some(why) => blank::error(
+                        "러너 제어 기록을 읽지 못함",
+                        "runtime.sqlite kill_switch · human_account_control",
+                        why,
+                        None,
+                    ),
+                    None => blank::unjudgeable(
+                        "러너 제어 판독에 이 계좌가 없음 — 러너가 이 계좌를 다루지 않음",
+                        "runtime.sqlite human_account_control",
+                        "행 없음",
+                    ),
+                });
+                row
+            })
+            .collect();
         let db = config.human_db();
         let reasons = config.reasons();
         let journal = read_asked(&reasons);
@@ -1391,6 +1627,13 @@ impl Gate {
                 "runtime_blank_reason": now.runtime_reason,
             },
             "scopes": scopes,
+            "order_accounts": order_accounts,
+            "order_accounts_blank_reason": config
+                .order_accounts
+                .is_empty()
+                .then(|| config.markets_blank_reason.clone().unwrap_or_else(|| {
+                    "배포 설정에 주문 계좌가 없음 — 러너 명령 통로가 받는 계좌가 시장 · 모의 · 실거래 선언에 없음".to_string()
+                })),
             "recent": recent,
             "recent_blank_reason": recent_blank,
             "reason_log": reason_log,
@@ -1421,6 +1664,41 @@ impl Gate {
     }
 }
 
+/// One `commands[]` row: the kind, whether it may be sent now, why not, and
+/// the notice (SB-52: every null with its reason).
+fn command_row_value(
+    kind: HumanCommandKind,
+    block: Option<&Block>,
+    notice: Option<String>,
+) -> Value {
+    let mut row = json!({
+        "kind": kind.code(),
+        "risk_class": kind.risk_class().code(),
+        "allowed": block.is_none(),
+        "block": block.map(Block::code),
+        "blank_reason": block.map(|b| b.reason().to_string()),
+        "notice": notice,
+    });
+    let blocked = block.is_some();
+    blank::reason_nulls(&mut row, |key| match key {
+        "block" => blank::not_applicable("막힘 없음 — 이 명령을 보낼 수 있음"),
+        _ if blocked => {
+            blank::not_applicable("막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임")
+        }
+        _ if kind == KILL_RELEASE => {
+            blank::not_applicable("킬이 함께 건 일시정지 없음 — 해제 뒤 남는 정지 없음")
+        }
+        _ if RELEASES.contains(&kind) => blank::not_applicable(
+            "해제 명령에는 러너 상태 주의를 붙이지 않음 — 해제는 러너 가동이 확인될 때만 열림",
+        ),
+        _ if kind == LIVE_ENABLE => blank::not_applicable(
+            "실거래 켜기에는 러너 상태 주의를 붙이지 않음 — 켜기는 러너 가동이 확인될 때만 열림",
+        ),
+        _ => blank::not_applicable("러너 상태 주의 없음 — 러너가 정상 가동으로 읽힘"),
+    });
+    row
+}
+
 fn limits() -> Value {
     json!({
         "ttl_ms": COMMAND_TTL_NS / 1_000_000,
@@ -1443,6 +1721,14 @@ struct Asked {
     target: Target,
     expected_revision: u64,
     reason: String,
+    /// An order command's fields ([`OrderAsk`]); absent for every other kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    payload: Option<OrderAsk>,
+    /// The account a `POSITION` / `ORDER` target belongs to (a lot or an
+    /// order names no account); absent for a `SYSTEM` target, whose id is the
+    /// account ([`target_kind_of`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     asked_at: Option<String>,
 }
@@ -1462,7 +1748,371 @@ impl Asked {
             && self.target == other.target
             && self.expected_revision == other.expected_revision
             && self.reason == other.reason
+            && self.payload == other.payload
+            && self.account == other.account
     }
+
+    /// The account the command is addressed to: the named one for a lot or an
+    /// order, else the `SYSTEM` target's id.
+    fn account(&self) -> &str {
+        self.account.as_deref().unwrap_or(&self.target.id)
+    }
+}
+
+/// What a kind targets: a held lot (`ADD`, `REDUCE`, `EXIT`), an order
+/// (`ORDER_CANCEL`, `ORDER_MODIFY` — human-origin orders only, the runtime's
+/// rule), else the account itself (`SYSTEM`: the brakes, the releases,
+/// `NEW_ENTRY`, `LIVE_ENABLE` / `LIVE_DISABLE`).
+fn target_kind_of(kind: &str) -> EntityKind {
+    match kind {
+        "ADD" | "REDUCE" | "EXIT" => EntityKind::Position,
+        "ORDER_CANCEL" | "ORDER_MODIFY" => EntityKind::Order,
+        _ => EntityKind::System,
+    }
+}
+
+// ── an order's fields (STAGE-BOUNDARIES §9-6) ────────────────────────────────
+
+/// An order command's fields as the desk sends them: decimal strings and plain
+/// words, never `Fixed` raw and scale — the door builds the ledger's
+/// [`HumanPayload`] at the market's scales ([`order_payload`]), so the page
+/// picks no scale and computes nothing. Every field is optional here; which
+/// ones a kind takes and needs is [`order_payload`]'s.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrderAsk {
+    /// NEW_ENTRY: the runner's instrument id (`KR:005930`, `US:AAPL` — the
+    /// deployment's `shadow_config.v1` `instruments[].instrument_id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    instrument_id: Option<String>,
+    /// NEW_ENTRY: `BUY` (a sale is REDUCE or EXIT on a position).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    side: Option<String>,
+    /// `MARKET` or `LIMIT`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    order_type: Option<String>,
+    /// Whole shares, a decimal string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    qty: Option<String>,
+    /// The limit price, a decimal string (LIMIT only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limit_price: Option<String>,
+    /// `DAY`, `OPG` (KR) or `CLS` (US limit orders).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tif: Option<String>,
+    /// NEW_ENTRY: the stop line, a decimal string (required).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stop_line: Option<String>,
+    /// NEW_ENTRY: the take-profit line, a decimal string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tp_line: Option<String>,
+    /// `true` only from the popup's second amount confirmation (the Toss venue
+    /// reads it); `false` is not a value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    confirm_high_value: Option<bool>,
+    /// NEW_ENTRY: the playbook whose zone machine manages the lot, as 정민님
+    /// picks it (STAGE-BOUNDARIES §9-3, owner decision 2026-10-14) — one of
+    /// [`HUMAN_PLAYBOOKS`]; absent = none (the V4 axes only: raise-only stop,
+    /// breakeven, trailing, protective exits, no zone machine). The runtime
+    /// reads the scan's zones for it and refuses the entry when it cannot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    playbook: Option<String>,
+}
+
+/// The playbooks a human entry may name (§9-3): the pullback and the breakout
+/// playbook, spelled as the runtime spells them. The door never picks one.
+const HUMAN_PLAYBOOKS: [stock_strategy::playbook::Playbook; 2] = [
+    stock_strategy::playbook::Playbook::Pull,
+    stock_strategy::playbook::Playbook::Brk,
+];
+
+impl OrderAsk {
+    /// The ledger key of each field that is present, in declaration order.
+    fn present(&self) -> Vec<&'static str> {
+        [
+            ("instrument_id", self.instrument_id.is_some()),
+            ("side", self.side.is_some()),
+            ("order_type", self.order_type.is_some()),
+            ("qty", self.qty.is_some()),
+            ("limit_price", self.limit_price.is_some()),
+            ("tif", self.tif.is_some()),
+            ("stop_line", self.stop_line.is_some()),
+            ("tp_line", self.tp_line.is_some()),
+            ("confirm_high_value", self.confirm_high_value.is_some()),
+            ("playbook", self.playbook.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(key, here)| here.then_some(key))
+        .collect()
+    }
+}
+
+/// Shares are whole on both markets (`Qty::new(_, 0)` system-wide, lead 6e
+/// 2026-10-14) — a fractional quantity is refused, never rounded.
+const QTY_SCALE: u8 = 0;
+
+/// The fields each kind takes ([`order_payload`]); a kind not named takes none.
+fn order_fields(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "NEW_ENTRY" => &[
+            "instrument_id",
+            "side",
+            "order_type",
+            "qty",
+            "limit_price",
+            "tif",
+            "stop_line",
+            "tp_line",
+            "confirm_high_value",
+            "playbook",
+        ],
+        "ADD" => &[
+            "order_type",
+            "qty",
+            "limit_price",
+            "tif",
+            "confirm_high_value",
+        ],
+        "REDUCE" => &[
+            "qty",
+            "order_type",
+            "limit_price",
+            "tif",
+            "confirm_high_value",
+        ],
+        "EXIT" => &["order_type", "limit_price", "tif", "confirm_high_value"],
+        "ORDER_MODIFY" => &["qty", "limit_price"],
+        _ => &[],
+    }
+}
+
+/// A field's name on the operator's screen.
+fn field_label(key: &str) -> &'static str {
+    match key {
+        "instrument_id" => "종목",
+        "side" => "매수·매도",
+        "order_type" => "주문 방식",
+        "qty" => "수량",
+        "limit_price" => "지정가",
+        "tif" => "체결 조건",
+        "stop_line" => "손절선",
+        "tp_line" => "익절선",
+        "confirm_high_value" => "고액 확인",
+        "playbook" => "플레이북",
+        _ => "주문 칸",
+    }
+}
+
+/// A positive decimal string at exactly `scale` places or fewer — never
+/// rounded: a price finer than the market's scale or a fractional share is
+/// refused.
+fn order_amount(key: &str, text: &str, scale: u8) -> Result<Fixed, Refused> {
+    let bad = || {
+        unprocessable(
+            "DESK_ORDER_FIELD_INVALID",
+            format!(
+                "{} {text:?} — 0보다 큰 수, 소수 {scale}자리까지",
+                field_label(key)
+            ),
+        )
+    };
+    let (whole, frac) = text.split_once('.').unwrap_or((text, ""));
+    if whole.is_empty()
+        || !whole.bytes().all(|b| b.is_ascii_digit())
+        || !frac.bytes().all(|b| b.is_ascii_digit())
+        || (text.contains('.') && frac.is_empty())
+        || frac.len() > usize::from(scale)
+    {
+        return Err(bad());
+    }
+    let digits = format!("{whole}{frac:0<width$}", width = usize::from(scale));
+    let raw: i64 = digits.parse().map_err(|_| bad())?;
+    if raw <= 0 {
+        return Err(bad());
+    }
+    Fixed::new(raw, scale).map_err(|_| bad())
+}
+
+/// The ledger payload of `kind` on `market` from the desk's order fields, and
+/// the door's own rules (§9-6): a kind takes only its fields; NEW_ENTRY names
+/// its instrument, `BUY`, type, quantity, time in force and **stop line**; a
+/// limit price exactly when the type is LIMIT; OPG on KR only; CLS on US limit
+/// orders only; amounts positive at the market's scales. What the runtime and
+/// the preflight judge — tick, price band, fee, buying power, sellable
+/// quantity, the venue — stays theirs; this only refuses what no venue could
+/// read.
+fn order_payload(
+    kind: &str,
+    market: &str,
+    ask: Option<&OrderAsk>,
+) -> Result<HumanPayload, Refused> {
+    let fields = order_fields(kind);
+    let ask = ask.cloned().unwrap_or_default();
+    let present = ask.present();
+    if fields.is_empty() {
+        return if present.is_empty() {
+            Ok(HumanPayload::empty())
+        } else {
+            Err(unprocessable(
+                "DESK_PAYLOAD_NOT_ACCEPTED",
+                format!("{kind} 명령은 주문 칸을 받지 않음"),
+            ))
+        };
+    }
+    if let Some(extra) = present.iter().copied().find(|key| !fields.contains(key)) {
+        return Err(unprocessable(
+            "DESK_ORDER_FIELD_INVALID",
+            format!("{kind} 명령은 {} 칸을 받지 않음", field_label(extra)),
+        ));
+    }
+    let missing = |key: &str| {
+        unprocessable(
+            "DESK_ORDER_FIELD_MISSING",
+            format!("{kind} 명령에 {} 칸이 없음", field_label(key)),
+        )
+    };
+    let invalid = |key: &str, why: &str| {
+        unprocessable(
+            "DESK_ORDER_FIELD_INVALID",
+            format!("{} — {why}", field_label(key)),
+        )
+    };
+    let required: &[&str] = match kind {
+        "NEW_ENTRY" => &[
+            "instrument_id",
+            "side",
+            "order_type",
+            "qty",
+            "tif",
+            "stop_line",
+        ],
+        "ADD" => &["order_type", "qty", "tif"],
+        "REDUCE" => &["qty"],
+        _ => &[],
+    };
+    if let Some(key) = required.iter().copied().find(|key| !present.contains(key)) {
+        return Err(missing(key));
+    }
+    if kind == "ORDER_MODIFY" && present.is_empty() {
+        return Err(unprocessable(
+            "DESK_ORDER_FIELD_MISSING",
+            "정정은 수량이나 지정가 중 하나는 바꾼다",
+        ));
+    }
+    let price_scale = MarketId::from_code(market)
+        .map_err(|_| unprocessable("TARGET_REFUSED", format!("시장 {market} 은 KR·US 가 아님")))?
+        .price_scale();
+    let mut entries = BTreeMap::new();
+    if let Some(id) = &ask.instrument_id {
+        let id = id.trim();
+        if id.is_empty()
+            || id.len() > 32
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'/' | b'-'))
+        {
+            return Err(invalid("instrument_id", "러너 종목 id 형식이 아님"));
+        }
+        entries.insert("instrument_id".into(), PayloadValue::Text(id.to_string()));
+    }
+    if let Some(side) = &ask.side {
+        if side != "BUY" {
+            return Err(invalid(
+                "side",
+                "신규 진입은 매수만 — 매도는 보유 종목의 줄이기·청산",
+            ));
+        }
+        entries.insert("side".into(), PayloadValue::Text(side.clone()));
+    }
+    if let Some(order_type) = &ask.order_type {
+        if !matches!(order_type.as_str(), "MARKET" | "LIMIT") {
+            return Err(invalid("order_type", "시장가 또는 지정가"));
+        }
+        entries.insert("order_type".into(), PayloadValue::Text(order_type.clone()));
+    }
+    // A limit price exactly when the type is LIMIT; a correction may move the
+    // price of the limit order it names without restating the type.
+    let limit = ask.order_type.as_deref() == Some("LIMIT");
+    match (&ask.limit_price, ask.order_type.is_some(), limit) {
+        (None, _, true) => return Err(missing("limit_price")),
+        (Some(_), true, false) => {
+            return Err(invalid("limit_price", "시장가 주문에는 가격을 붙이지 않음"));
+        }
+        (Some(_), false, _) if kind != "ORDER_MODIFY" => {
+            return Err(missing("order_type"));
+        }
+        _ => {}
+    }
+    if let Some(tif) = &ask.tif {
+        if ask.order_type.is_none() {
+            return Err(missing("order_type"));
+        }
+        match (tif.as_str(), market) {
+            ("DAY", _) | ("OPG", "KR") => {}
+            ("CLS", "US") if limit => {}
+            ("OPG", _) => {
+                return Err(unprocessable(
+                    "DESK_ORDER_TIF_REFUSED",
+                    "장 시작 동시호가(OPG)는 국장 주문만",
+                ));
+            }
+            ("CLS", "US") => {
+                return Err(unprocessable(
+                    "DESK_ORDER_TIF_REFUSED",
+                    "장 마감 주문(CLS)은 지정가만",
+                ));
+            }
+            ("CLS", _) => {
+                return Err(unprocessable(
+                    "DESK_ORDER_TIF_REFUSED",
+                    "장 마감 주문(CLS)은 미장 지정가 주문만",
+                ));
+            }
+            _ => return Err(invalid("tif", "당일(DAY) · 시가(OPG) · 종가(CLS) 중 하나")),
+        }
+        entries.insert("tif".into(), PayloadValue::Text(tif.clone()));
+    }
+    for (key, text, scale) in [
+        ("qty", &ask.qty, QTY_SCALE),
+        ("limit_price", &ask.limit_price, price_scale),
+        ("stop_line", &ask.stop_line, price_scale),
+        ("tp_line", &ask.tp_line, price_scale),
+    ] {
+        if let Some(text) = text {
+            entries.insert(
+                key.into(),
+                PayloadValue::Amount(order_amount(key, text.trim(), scale)?),
+            );
+        }
+    }
+    if let Some(playbook) = &ask.playbook {
+        let Some(known) = HUMAN_PLAYBOOKS
+            .iter()
+            .find(|p| p.code() == playbook.as_str())
+        else {
+            return Err(invalid(
+                "playbook",
+                "눌림 · 돌파 플레이북 중 하나(없으면 이 칸을 보내지 않음 — 존 기계 없는 관리)",
+            ));
+        };
+        entries.insert(
+            "playbook".into(),
+            PayloadValue::Text(known.code().to_string()),
+        );
+    }
+    match ask.confirm_high_value {
+        Some(true) => {
+            entries.insert("confirm_high_value".into(), PayloadValue::Count(1));
+        }
+        Some(false) => {
+            return Err(invalid(
+                "confirm_high_value",
+                "확인하지 않은 주문은 이 칸을 보내지 않음",
+            ));
+        }
+        None => {}
+    }
+    HumanPayload::new(entries).map_err(|error| unprocessable("INVALID_BODY", error.to_string()))
 }
 
 /// The reason journal as read: every asked command by id, and the lines that
@@ -1816,13 +2466,38 @@ fn check_body(bytes: &[u8], served: &[String]) -> Result<(Asked, HumanCommandKin
                 ),
             )
         })?;
-    if asked.target.kind != EntityKind::System.code() || !served.contains(&asked.target.id) {
+    if asked.payload.is_some() && order_fields(&asked.kind).is_empty() {
+        return Err(unprocessable(
+            "DESK_PAYLOAD_NOT_ACCEPTED",
+            format!("{} 명령은 주문 칸을 받지 않음", asked.kind),
+        ));
+    }
+    let wanted = target_kind_of(&asked.kind);
+    let system = wanted == EntityKind::System;
+    let target_ok = asked.target.kind == wanted.code()
+        && !asked.target.id.trim().is_empty()
+        && if system {
+            asked.account.is_none() && served.contains(&asked.target.id)
+        } else {
+            asked.account.as_ref().is_some_and(|a| served.contains(a))
+        };
+    if !target_ok {
         return Err(unprocessable(
             "TARGET_REFUSED",
-            format!(
-                "대상은 러너 명령 통로 계좌 SYSTEM:{} 뿐",
-                served.join(" · SYSTEM:")
-            ),
+            if system {
+                format!(
+                    "{} 명령의 대상은 러너 명령 통로 계좌 SYSTEM:{} 뿐",
+                    asked.kind,
+                    served.join(" · SYSTEM:")
+                )
+            } else {
+                format!(
+                    "{} 명령의 대상은 {}(보유 로트 · 주문) — 그 계좌(account)가 러너 명령 통로 계좌 {} 중 하나",
+                    asked.kind,
+                    wanted.code(),
+                    served.join(" · ")
+                )
+            },
         ));
     }
     let reason = asked.reason.trim();
@@ -1973,11 +2648,27 @@ impl Gate {
         }
         let now_ns = now_us().saturating_mul(1_000);
         let now = read_now(config, now_ns);
-        let account = asked.target.id.clone();
+        let account = asked.account().to_string();
         // A market command's account must be the one the deployment declares
         // for a market; `block` then judges that same account.
         let market = match kind {
             DRAIN | STOP => None,
+            // A live account's ON / OFF names the live account; its market is
+            // the one it is declared on.
+            LIVE_ENABLE | LIVE_DISABLE => Some(
+                config
+                    .live_account(&account)
+                    .map(|live| live.market.as_str())
+                    .ok_or_else(|| {
+                        Refused(
+                            StatusCode::CONFLICT,
+                            "NOT_ALLOWED",
+                            format!(
+                                "계좌 {account} 는 배포가 선언한 실거래 계좌가 아님 — 켜기 · 끄기는 실거래 계좌에만"
+                            ),
+                        )
+                    })?,
+            ),
             _ => Some(config.market_of(&account).ok_or_else(|| {
                 Refused(
                     StatusCode::CONFLICT,
@@ -1988,7 +2679,18 @@ impl Gate {
                 )
             })?),
         };
-        if let Some(block) = self.block(kind, market, &now) {
+        // The order's fields, judged before the runtime's allowance: a body no
+        // venue could read is refused as such, not reported as not running.
+        let payload = match market {
+            Some(market) => order_payload(&asked.kind, market, asked.payload.as_ref())?,
+            None => HumanPayload::empty(),
+        };
+        let block = if LIVE_SWITCHES.contains(&kind) {
+            self.live_block(kind, &account, &now)
+        } else {
+            self.block(kind, market, &now)
+        };
+        if let Some(block) = block {
             let status = match block {
                 Block::NotRunning(_) => StatusCode::SERVICE_UNAVAILABLE,
                 Block::NotAllowed(_) => StatusCode::CONFLICT,
@@ -1998,8 +2700,8 @@ impl Gate {
         // A risk increase is sent only against the revision the operator saw:
         // the ledger refuses a moved one (`STALE_COMMAND`, no waiver), and so
         // does this surface before anything is written.
-        if RELEASES.contains(&kind) {
-            // `block` let a release through only on readable rows.
+        if INCREASES.contains(&kind) {
+            // `block` let a risk increase through only on readable rows.
             let current = now.control(&account).and_then(ControlView::revision);
             if current != Some(asked.expected_revision) {
                 return Err(Refused(
@@ -2028,17 +2730,17 @@ impl Gate {
             actor.clone(),
             kind,
             EntityRef::new(
-                EntityKind::System,
-                EntityId::new(account.as_str()).map_err(field)?,
+                target_kind_of(&asked.kind),
+                EntityId::new(asked.target.id.as_str()).map_err(field)?,
             )
             .map_err(field)?,
             asked.expected_revision,
             now_ns,
             now_ns.saturating_add(COMMAND_TTL_NS),
-            HumanPayload::empty(),
+            payload,
         )
         .map_err(field)?;
-        let approval = if RELEASES.contains(&kind) {
+        let approval = if INCREASES.contains(&kind) {
             // `state_refresh` is this surface's read of the control revision,
             // which it has just checked equals the one the operator saw; the
             // confirmation is the operator's slide-to-confirm.
@@ -2319,12 +3021,189 @@ mod tests {
         );
     }
 
+    fn ask(fields: Value) -> OrderAsk {
+        serde_json::from_value(fields).unwrap()
+    }
+
+    fn refused(kind: &str, market: &str, fields: Value) -> &'static str {
+        match order_payload(kind, market, Some(&ask(fields))) {
+            Ok(payload) => panic!("{kind} {market}: passed as {payload:?}"),
+            Err(Refused(_, code, _)) => code,
+        }
+    }
+
+    /// The door's §9-6 rules: a NEW_ENTRY carries its stop line, a limit price
+    /// exactly with LIMIT, OPG on KR only, CLS on US limit orders only, amounts
+    /// at the market's scales and never rounded.
     #[test]
-    fn brakes_and_exactly_the_two_manual_releases_are_offered() {
+    fn an_order_payload_is_built_at_the_market_scales_under_the_door_rules() {
+        let entry = json!({"instrument_id": "KR:005930", "side": "BUY", "order_type": "LIMIT",
+            "qty": "10", "limit_price": "71200", "tif": "DAY", "stop_line": "68000",
+            "tp_line": "80000", "confirm_high_value": true});
+        let payload = order_payload("NEW_ENTRY", "KR", Some(&ask(entry.clone()))).unwrap();
+        assert_eq!(
+            payload.get("limit_price"),
+            Some(&PayloadValue::Amount(Fixed::new(71_200, 0).unwrap()))
+        );
+        assert_eq!(
+            payload.get("qty"),
+            Some(&PayloadValue::Amount(Fixed::new(10, 0).unwrap()))
+        );
+        assert_eq!(
+            payload.get("confirm_high_value"),
+            Some(&PayloadValue::Count(1))
+        );
+        // §9-3: the playbook rides on NEW_ENTRY as the runtime spells it; none is
+        // its absence, any other word is refused, and no other kind takes it.
+        assert_eq!(payload.get("playbook"), None);
+        let mut pulled = entry.clone();
+        pulled["playbook"] = json!(stock_strategy::playbook::Playbook::Pull.code());
+        let payload_pb = order_payload("NEW_ENTRY", "KR", Some(&ask(pulled))).unwrap();
+        assert_eq!(
+            payload_pb.get("playbook"),
+            Some(&PayloadValue::Text("PB_PULL".into()))
+        );
+        for word in ["none", "PB_BRK_PB", "pb_pull", ""] {
+            let mut fields = entry.clone();
+            fields["playbook"] = json!(word);
+            assert_eq!(
+                refused("NEW_ENTRY", "KR", fields),
+                "DESK_ORDER_FIELD_INVALID",
+                "{word:?}"
+            );
+        }
+        assert_eq!(
+            refused(
+                "ADD",
+                "KR",
+                json!({"order_type": "MARKET", "qty": "1", "tif": "DAY", "playbook": "PB_BRK"})
+            ),
+            "DESK_ORDER_FIELD_INVALID"
+        );
+        let us = json!({"instrument_id": "US:BRK.B", "side": "BUY", "order_type": "LIMIT",
+            "qty": "3", "limit_price": "412.5", "tif": "CLS", "stop_line": "398.1234"});
+        let payload = order_payload("NEW_ENTRY", "US", Some(&ask(us))).unwrap();
+        assert_eq!(
+            payload.get("limit_price"),
+            Some(&PayloadValue::Amount(Fixed::new(4_125_000, 4).unwrap()))
+        );
+
+        let without = |key: &str| {
+            let mut fields = entry.clone();
+            fields.as_object_mut().unwrap().remove(key);
+            fields
+        };
+        let with = |key: &str, value: Value| {
+            let mut fields = entry.clone();
+            fields[key] = value;
+            fields
+        };
+        assert_eq!(
+            refused("NEW_ENTRY", "KR", without("stop_line")),
+            "DESK_ORDER_FIELD_MISSING"
+        );
+        assert_eq!(
+            refused("NEW_ENTRY", "KR", without("limit_price")),
+            "DESK_ORDER_FIELD_MISSING"
+        );
+        let mut market = with("order_type", json!("MARKET"));
+        assert_eq!(
+            refused("NEW_ENTRY", "KR", market.clone()),
+            "DESK_ORDER_FIELD_INVALID",
+            "a market order carries no price"
+        );
+        market.as_object_mut().unwrap().remove("limit_price");
+        assert!(order_payload("NEW_ENTRY", "KR", Some(&ask(market.clone()))).is_ok());
+        assert!(order_payload("NEW_ENTRY", "KR", Some(&ask(with("tif", json!("OPG"))))).is_ok());
+        assert_eq!(
+            refused("NEW_ENTRY", "US", with("tif", json!("OPG"))),
+            "DESK_ORDER_TIF_REFUSED"
+        );
+        assert_eq!(
+            refused("NEW_ENTRY", "KR", with("tif", json!("CLS"))),
+            "DESK_ORDER_TIF_REFUSED"
+        );
+        market["tif"] = json!("CLS");
+        assert_eq!(refused("NEW_ENTRY", "US", market), "DESK_ORDER_TIF_REFUSED");
+        // Never rounded: a won fraction, a fractional share, a zero, a sign.
+        for (key, value) in [
+            ("limit_price", "71200.5"),
+            ("qty", "1.5"),
+            ("qty", "0"),
+            ("stop_line", "-1"),
+            ("stop_line", "1e3"),
+        ] {
+            assert_eq!(
+                refused("NEW_ENTRY", "KR", with(key, json!(value))),
+                "DESK_ORDER_FIELD_INVALID",
+                "{key} {value}"
+            );
+        }
+        assert_eq!(
+            refused("NEW_ENTRY", "KR", with("side", json!("SELL"))),
+            "DESK_ORDER_FIELD_INVALID"
+        );
+        assert_eq!(
+            refused("NEW_ENTRY", "KR", with("confirm_high_value", json!(false))),
+            "DESK_ORDER_FIELD_INVALID"
+        );
+
+        // A kind takes its own fields only; brakes and releases take none.
+        assert_eq!(
+            refused("ADD", "KR", entry.clone()),
+            "DESK_ORDER_FIELD_INVALID"
+        );
+        assert_eq!(
+            refused("KILL_ACTIVATE", "KR", json!({"qty": "1"})),
+            "DESK_PAYLOAD_NOT_ACCEPTED"
+        );
+        assert!(
+            order_payload("KILL_ACTIVATE", "KR", None)
+                .unwrap()
+                .is_empty()
+        );
+        // Today's REDUCE and EXIT shapes, and their optional order fields.
+        assert_eq!(
+            order_payload("REDUCE", "KR", Some(&ask(json!({"qty": "3"}))))
+                .unwrap()
+                .iter()
+                .count(),
+            1
+        );
+        assert!(order_payload("EXIT", "KR", None).unwrap().is_empty());
+        assert!(
+            order_payload(
+                "EXIT",
+                "KR",
+                Some(&ask(
+                    json!({"order_type": "LIMIT", "limit_price": "70000", "tif": "DAY"})
+                ))
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            refused("EXIT", "KR", json!({"limit_price": "70000"})),
+            "DESK_ORDER_FIELD_MISSING"
+        );
+        assert_eq!(
+            refused("REDUCE", "KR", json!({"qty": "3", "tif": "DAY"})),
+            "DESK_ORDER_FIELD_MISSING"
+        );
+        // A correction moves the quantity or the price, and needs one of them.
+        let price = ask(json!({"limit_price": "70500"}));
+        assert!(order_payload("ORDER_MODIFY", "KR", Some(&price)).is_ok());
+        assert_eq!(
+            refused("ORDER_MODIFY", "KR", json!({})),
+            "DESK_ORDER_FIELD_MISSING"
+        );
+    }
+
+    #[test]
+    fn brakes_the_two_manual_releases_and_the_live_on_off_are_offered() {
         for kind in OFFERED {
             assert_eq!(
                 kind.fail_safe_when_stale(),
-                !RELEASES.contains(&kind),
+                !INCREASES.contains(&kind),
                 "{kind}"
             );
         }
@@ -2332,6 +3211,10 @@ mod tests {
             .into_iter()
             .filter(|kind| !kind.fail_safe_when_stale())
             .collect();
-        assert_eq!(increasing, RELEASES.to_vec());
+        assert_eq!(increasing, INCREASES.to_vec());
+        assert!(RELEASES.iter().all(|kind| INCREASES.contains(kind)));
+        // The OFF is a brake, the ON a risk increase; both are offered.
+        assert!(LIVE_SWITCHES.iter().all(|kind| OFFERED.contains(kind)));
+        assert!(LIVE_DISABLE.fail_safe_when_stale() && !LIVE_ENABLE.fail_safe_when_stale());
     }
 }
