@@ -55,6 +55,7 @@ pub mod selection;
 pub mod setup_events;
 pub mod setup_facts;
 pub mod staging;
+pub mod statements;
 pub mod table;
 pub mod tag_edge;
 pub mod time;

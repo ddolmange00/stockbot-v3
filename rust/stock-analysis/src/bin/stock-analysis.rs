@@ -42,6 +42,10 @@
 //!                        axis scrin_select, STR-30; observe-only, weight 0)
 //! stock-analysis macro-window --market KR|US --data-root <data> [--as-of-ns N] [--mode dry-run|commit]
 //!                        (STRATEGY section 9 macro event window -> MKT:<M> <m>_mkt_macro_event_window)
+//! stock-analysis statements --market KR --data-root <data> [--as-of-ns N] [--mode dry-run|commit]
+//!                        [--json <file>] [--lake-root <analysis>]
+//!                        (RPT-N1: the full statements of the cached DART responses -> statements.v1,
+//!                        one partition per instrument bucket, replaced whole; no network)
 //!
 //! `--lake-root <dir>` writes/reads another analysis lake than `<data>/lake/analysis` (a conversion
 //! rehearsal reads the real old files and writes an isolated lake).
@@ -1592,6 +1596,87 @@ fn macro_window(args: &Args) -> Result<(), (u8, String)> {
     Ok(())
 }
 
+/// RPT-N1: the full statements (`stock_analysis::statements`) of the market as of `--as-of-ns`
+/// (the instruments' corp codes and fiscal months of that day), committed with `--mode commit`.
+fn statements(args: &Args) -> Result<(), (u8, String)> {
+    use stock_analysis::statements::kr;
+    if args.market != "KR" {
+        return Err((
+            1,
+            format!(
+                "statements --market {}: the KR producer reads the DART cache; the US one reads sec_facts.v1",
+                args.market
+            ),
+        ));
+    }
+    let started = Instant::now();
+    let lake = args.lake();
+    let now = args.as_of_ns.unwrap_or_else(now_ns);
+    let commit = args.mode == "commit";
+    let run = kr::produce(&lake, now, commit).map_err(|e| (2, e.to_string()))?;
+    log(&format!(
+        "statements KR as_of_ns={now} mode={} rule={}",
+        args.mode,
+        kr::RULE_VERSION
+    ));
+    log(&format!(
+        "  reports read={} no_data={} unreadable={:?}",
+        run.reports, run.no_data, run.unreadable
+    ));
+    log(&format!(
+        "  filers={} without_instrument={} mixed_currency={} instruments={} without_fiscal_month={}",
+        run.filers,
+        run.filers_without_instrument,
+        run.filers_mixed_currency,
+        run.instruments,
+        run.instruments_without_fiscal_month
+    ));
+    log(&format!(
+        "  rows={} derived={} equal_revisions={} receipt_conflicts={} unpaired={:?} ambiguous={:?}",
+        run.rows,
+        run.series.derived,
+        run.series.equal_revisions,
+        run.series.receipt_conflicts,
+        run.series.unpaired,
+        run.ambiguous
+    ));
+    log(&format!(
+        "  commits={} written={}",
+        run.commits.len(),
+        run.commits.iter().filter(|c| c.written).count()
+    ));
+    if let Some(path) = &args.json_out {
+        let doc = serde_json::json!({
+            "market": "KR",
+            "as_of_ns": now,
+            "mode": args.mode,
+            "rule_version": kr::RULE_VERSION,
+            "reports": run.reports,
+            "no_data": run.no_data,
+            "unreadable": run.unreadable,
+            "filers": run.filers,
+            "filers_without_instrument": run.filers_without_instrument,
+            "filers_mixed_currency": run.filers_mixed_currency,
+            "instruments": run.instruments,
+            "instruments_without_fiscal_month": run.instruments_without_fiscal_month,
+            "rows": run.rows,
+            "rows_by_line": run.rows_by_line,
+            "derived": run.series.derived,
+            "equal_revisions": run.series.equal_revisions,
+            "receipt_conflicts": run.series.receipt_conflicts,
+            "unpaired": run.series.unpaired,
+            "ambiguous": run.ambiguous,
+            "commits": run.commits.iter().map(|c| serde_json::json!({
+                "partition": c.partition, "generation": c.generation, "written": c.written,
+            })).collect::<Vec<_>>(),
+        });
+        let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| (2, e.to_string()))?;
+        std::fs::write(path, bytes).map_err(|e| (2, format!("{}: {e}", path.display())))?;
+    }
+    log(&format!("  done ({:.2}s)", started.elapsed().as_secs_f64()));
+    Ok(())
+}
+
 /// [R] measurement of the expanded discovery screens (`stock_analysis::scan_setups`): read-only,
 /// rows to the `--out` Parquet file, counts to the log.
 fn scan_setups_market(args: &Args) -> Result<(), (u8, String)> {
@@ -2002,6 +2087,7 @@ fn main() -> ExitCode {
         "verify-cache" => verify_cache(&args),
         "screen-inputs" => screen_inputs(&args),
         "macro-window" => macro_window(&args),
+        "statements" => statements(&args),
         _ => return usage(),
     };
     if let Some(peak) = peak_memory_mib() {

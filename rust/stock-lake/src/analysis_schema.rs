@@ -34,6 +34,7 @@
 //! | `tag_edge_stats` | `tag_edge_stats.v1` | layer · rank (replaced per run; `HEAD` row = the run) | `market=<M>` |
 //! | `acc_inputs` | `acc_inputs_rows.v1` | row key (scope · instrument · input; one immutable partition per run) | `market=<M>/snapshot=<as_of_date>.<produced_at_ns>` |
 //! | `mover_capture` | `mover_capture.v1` | instrument (the partition replaced whole per run) | `market=<M>/date=<session>` |
+//! | `statements` | `statements.v1` | instrument · period end · quarter · basis · scope · line · source revision (the partition replaced whole per run) | `market=<M>/bucket=<NN>` (symbol hash, `stock_analysis::statements::bucket_of`) |
 
 use arrow::datatypes::{DataType, Field, Schema};
 use std::sync::Arc;
@@ -85,6 +86,11 @@ pub const COMPANY_REPORT_V1: &str = "company_report.v1";
 pub const MOVER_CAPTURE_DATASET: &str = "mover_capture";
 /// First contract of [`MOVER_CAPTURE_DATASET`].
 pub const MOVER_CAPTURE_V1: &str = "mover_capture.v1";
+/// The full financial statements (`stock_analysis::statements`, RPT-N1): one row per period ×
+/// line × revision.
+pub const STATEMENTS_DATASET: &str = "statements";
+/// First contract of [`STATEMENTS_DATASET`].
+pub const STATEMENTS_V1: &str = "statements.v1";
 /// Deep (per-request) analyses, one row per instrument and analysis revision.
 pub const ANALYSIS_DEEP_DATASET: &str = "analysis_deep";
 /// First contract of [`ANALYSIS_DEEP_DATASET`].
@@ -595,6 +601,48 @@ pub fn mover_capture_schema_v1() -> Schema {
         Field::new("runner_seen", DataType::Boolean, false),
         utf8("runtime_status", false),
         utf8("capture_rule", false),
+        Field::new("computed_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `statements.v1` — the full financial statements (RPT-N1, `stock_analysis::statements`): one row
+/// per instrument × period × line × revision, long, partition `market=<M>/bucket=<NN>`.
+///
+/// * `fiscal_year` / `fiscal_quarter` are the market's labels (`fundamental_periods`' — DART's
+///   business year, SEC's `fy`), `fiscal_quarter` NULL for a fiscal year and a year-end balance;
+///   `period_end` the period's last day, `period_start` its first (NULL for a balance).
+/// * `basis`: `FILED_ANNUAL` · `FILED_3M` · `FILED_YTD` · `BALANCE` as filed, `DERIVED_3M` a
+///   three-month flow of two filed year-to-date values (`derivation` names both receipts).
+/// * `scope`: `CFS` · `OFS` (DART consolidated / separate) · `US_GAAP`.
+/// * `value` in the currency's base unit (won, dollar; a per-share line per share), signed as the
+///   line's rule states (`stock_analysis::statements::Line`).
+/// * `source_account` the account (or tag) read, `source_revision` the receipt it was filed in,
+///   `source_period_end` the period end of the report that filed it (the later of two for a
+///   derived value), `restated` a later report's comparative figure, `available_date` that
+///   receipt's date — a point-in-time reader takes, per period and line, of the revisions
+///   available by its date the one of the latest report period, then the latest receipt (a
+///   correction of an older report never replaces a newer report's restatement).
+pub fn statements_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("instrument_id", false),
+        utf8("market", false),
+        utf8("issuer_code", false),
+        Field::new("fiscal_year", DataType::Int32, false),
+        Field::new("fiscal_quarter", DataType::Int32, true),
+        Field::new("period_start", DataType::Date32, true),
+        Field::new("period_end", DataType::Date32, false),
+        utf8("basis", false),
+        utf8("scope", false),
+        utf8("line", false),
+        Field::new("value", DataType::Float64, false),
+        utf8("currency", false),
+        utf8("source_account", false),
+        utf8("source_revision", false),
+        Field::new("source_period_end", DataType::Date32, false),
+        utf8("derivation", true),
+        Field::new("restated", DataType::Boolean, false),
+        Field::new("available_date", DataType::Date32, false),
+        utf8("rule_version", false),
         Field::new("computed_at_ns", DataType::Int64, false),
     ])
 }
