@@ -1589,3 +1589,56 @@ severity = "notice"
 measure = ["ops_alert"]
 args = { detail = "text?" }
 name_exempt = "실거래 집행 쪽 철자(리드 실거래 수정 986ddd24d · 564e3ade6, 안전 감사 3) — 형제 VENUE_* · BACKUP_STOP_* · LIVE_* 와 같은 이름 규칙"
+
+# 사람 주문 처리 U5d(de 6656e1f0e) — 사람의 추가 매수(ADD)가 HUMAN_ORDER_UNPLACEABLE 인 보유분 쪽 원인.
+# LOT_CONTRADICTION · ADD_LIVE · ADD_REFUSED 는 gate 의 같은 뜻을 읽는다.
+
+[[reason]]
+code = "LOT_UNKNOWN"
+ko = "러너 관리 장부에 없는 보유분 — 추가 매수하지 않음"
+detail = "명령이 가리킨 보유분 id 가 러너 관리 장부에 없다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 추가 매수를 낼 수 없는 원인 철자(composition::manage human_add · de 6656e1f0e) — 원인은 `코드: 설명`, 형제 LOT_CONTRADICTION · ADD_LIVE · ADD_REFUSED"
+
+[[reason]]
+code = "LOT_NOT_OPEN"
+ko = "보유분이 열려 있지 않음 — 추가 매수하지 않음"
+detail = "열림 · 줄이는 중인 보유분에만 더 산다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 추가 매수를 낼 수 없는 원인 철자(composition::manage human_add · de 6656e1f0e) — 원인은 `코드: 설명`, 형제 LOT_CONTRADICTION · ADD_LIVE · ADD_REFUSED"
+
+[[reason]]
+code = "LOT_EXITING"
+ko = "보유분이 나가는 중 — 추가 매수하지 않음"
+detail = "청산이 정해진 보유분에는 더 사지 않는다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 추가 매수를 낼 수 없는 원인 철자(composition::manage human_add · de 6656e1f0e) — 원인은 `코드: 설명`, 형제 LOT_CONTRADICTION · ADD_LIVE · ADD_REFUSED"
+
+[[reason]]
+code = "PLAN_LIVE"
+ko = "이 보유분의 진입 · 본 진입 · 사다리 주문이 아직 걸려 있음 — 먼저 취소해야 함"
+detail = "추가 매수는 그 주문들을 대신 취소하지 않는다 — 사람이 취소한 뒤 다시 낸다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 추가 매수를 낼 수 없는 원인 철자(composition::manage human_add · de 6656e1f0e) — 원인은 `코드: 설명`, 형제 LOT_CONTRADICTION · ADD_LIVE · ADD_REFUSED"
+
+[[reason]]
+code = "SELL_WORKING"
+ko = "이 보유분의 매도가 걸려 있음 — 그 옆에서 추가 매수하지 않음"
+detail = "매도가 끝나거나 취소된 뒤 다시 낸다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 추가 매수를 낼 수 없는 원인 철자(composition::manage human_add · de 6656e1f0e) — 원인은 `코드: 설명`, 형제 LOT_CONTRADICTION · ADD_LIVE · ADD_REFUSED"

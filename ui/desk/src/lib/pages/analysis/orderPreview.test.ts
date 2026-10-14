@@ -29,6 +29,37 @@ const envelope = (d: unknown) => ({
 });
 
 describe('주문 미리보기(ui.order_preview.v1)', () => {
+  it('플레이북 매수의 존 · 무효선 X(§9-3 X3) — 진입가보다 아래인지는 서버 값 그대로, 없으면 null 과 그 사유', () => {
+    const zone = {
+      playbook: 'PB_PULL',
+      x: '66000',
+      zone: { lo: '66040', hi: '67100', holds_price: true },
+      observed_at: '2026-10-14T06:30:00.000000Z',
+      estimate: true,
+      entry: { price: '70000', kind: 'LIMIT' },
+      below_entry: true,
+    };
+    const got = parseOrderPreview(envelope({ ...data, playbook_zone: zone, playbook_zone_blank_reason: null })).data;
+    expect(got.playbook_zone).toEqual({
+      playbook: 'PB_PULL',
+      x: '66000',
+      zone: { lo: '66040', hi: '67100', holds_price: true },
+      observed_at: '2026-10-14T06:30:00.000000Z',
+      entry: { price: '70000', kind: 'LIMIT' },
+      below_entry: true,
+    });
+    const none = parseOrderPreview(
+      envelope({ ...data, playbook_zone: null, playbook_zone_blank_reason: { code: 'UNJUDGEABLE', cause: 'HUMAN_PLAYBOOK_ZONES_UNREAD', text: '이 플레이북으로는 러너가 주문하지 않음' } }),
+    ).data;
+    expect(none.playbook_zone).toBeNull();
+    expect(none.playbook_zone_blank_reason).toContain('러너가 주문하지 않음');
+    expect(parseOrderPreview(envelope(data)).data.playbook_zone).toBeNull();
+    const path = orderPreviewPath({ market: 'KR', symbol: '005930', account: 'A', side: 'BUY', price: '70000', qty: '1', playbook: 'PB_PULL', stop_line: '65000' });
+    expect(path).toContain('playbook=PB_PULL');
+    expect(path).toContain('stop_line=65000');
+    expect(orderPreviewPath({ market: 'KR', symbol: '005930', account: 'A', side: 'BUY', price: null, qty: null, playbook: 'none' })).not.toContain('playbook');
+  });
+
   it('시장가 매수의 최대 체결가 추정(§9-3 H2 ②) — 상한 · 추격 % · 기준 호가, 시장가 매수가 아니면 null 과 그 사유', () => {
     const market = {
       ...data,
