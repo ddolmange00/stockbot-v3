@@ -13,9 +13,7 @@ fn fixture(name: &str) -> String {
     // A Windows checkout may turn the fixtures' line ends into CRLF; the groups are cut on LF.
     std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("{path}: {e}"))
-        .replace("
-", "
-")
+        .replace("\r\n", "\n")
 }
 
 fn line(f: &NoteFact) -> String {
