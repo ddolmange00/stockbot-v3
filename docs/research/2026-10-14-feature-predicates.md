@@ -50,7 +50,7 @@
 | `pullback_high_broken` | `trail_close > pullback_high AND trail_prev_close <= pullback_high` | Fixed | `pullback_high` = 닻(첫 체결) 이전 D1 10 봉 최고가 · trail = M15 | D1 10 · trail 1(1 봉이면 `trail_close > high`) | 완료 봉 | skip(지금 조용히 거짓) | F·닻 | M:5267–5286 · SG:54 |
 | `new_high_close` | `trail_close > trail_high_before_last` | Fixed | trail TF = 체결 당일 M3, 이후 M15 · 닻 = 첫 체결 | trail 2 봉 | 완료 봉 | skip+note · 체결 당일 M3 레인 없음 `MOM_M3_TRAIL:M1_LANE_EMPTY`(A11) | F·닻 | M:5290–5300 |
 | `brk_pb_reclaim` | 열 직접 = BRK-PB 되찾기(관리 쪽: pivot ± ⌊ATR/2⌋, 최신 M5 확정) | Bool | M5 · D1 ATR14 | ATR 15 · 2 봉 | 완료 봉 | skip | F·커널 | M:5147–5167·6154 (진입 쪽 PE:227 은 정의가 다름 — §5 V3) |
-| `ext_low_lt_stop_less_buffer` (열 키 = (술어, 연장 세션) — D7: KRX 시간외·NXT 애프터가 16:00 부터 겹쳐 세션마다 따로 판정) | `ext_low_session < ext_breach_line` · L = `stop − ⌈atr_at_entry·300000/10⁶⌉` | Fixed | 연장 세션(NXT·US 프리/애프터) 거래량>0 분봉의 누적 최저가 | — | 받은 시각 | skip+note(보호 — `protective_skip_basis` 같음, 없으면 이탈 아님) · 원인 `INPUT_MISSING{ext_minute}` / `INPUT_NOT_PRODUCED{nxt_minute}` | F + L | M:10787 · ET:372 |
+| `ext_low_lt_stop_less_buffer` (개체 = (lot, 연장 세션) — D7: KRX 시간외·NXT 애프터가 16:00 부터 겹쳐 세션마다 따로 판정) | `ext_low_session < ext_breach_line` · L = `stop − ⌈atr_at_entry·300000/10⁶⌉` | Fixed | 연장 세션(NXT·US 프리/애프터) 거래량>0 분봉의 누적 최저가 | — | 받은 시각 | skip+note(보호 — `protective_skip_basis` 같음, 없으면 이탈 아님) · 원인 `INPUT_MISSING{ext_minute}` / `INPUT_NOT_PRODUCED{nxt_minute}` | F + L | M:10787 · ET:372 |
 | `ext_low_present` | 열 직접(`ext_low_session` 있음) | Bool | 위와 같음 | — | — | skip | F | ET:372–393 |
 | `rvol_session_ge_min` | `tick_rvol >= rvol_min`(1.5, P) | Fixed(scale 4) | SESSION.ACTIVITY `tick_rvol`(= 누적 거래량 / 20세션 평균 / 경과 비율) — **지금 세션 ∧ 품질 실행 가능 ∧ available ≤ now** 인 사실만 | 기준 20 세션 | 사실 available_at | hold (de 부록 A) · 기준 미완 `FEATURE_WARMUP{rvol_baseline}` | F + P | M:10219·9629 / S:3375 (§5 V4) |
 | `close_gt_avg` | `trigger_close > avg_price` | Fixed | 트리거 TF | 1 | 완료 봉 | hold | F + S | M:5946·5907 |
@@ -121,7 +121,7 @@
 1. **보호 청산 원자의 U**(리드 결정): `breakout_failed`·`adverse_disclosure`·`ext_low_lt_stop_less_buffer` 는 U 면 발화 안 함 + 원인 기록(skip+note). 술어 목록 항목에 `protective_skip_basis` 칸. 보호 행끼리는 독립 하위 기계로 평가해 하나의 U 가 다른 보호 행을 막지 않는다(de 표 성질 9). ③ 손절의 U 는 skip 이 아니다 — `price_le_stop_raw ∧ ¬mark_actionable` → 시한 무장(reducer 가 따로 보장).
 2. `candidate_open_for_identity` = de(S) — 옮김.
 3. 이름: `close_window_print_lt_x_less_buffer`(de 의 `d1_close_…` 대신) · `mark_actionable`(보호 행·다리 행) · `score_known`(+ `coverage_low` 기록만) · `mark_r_ge`(hw 기준 `mfe_r_ge` 와 따로) — de 반영. A10 의 PB-MOM 하루 구조 저점 = `session_structure_low_m3`(F·닻, 위 표), 고정은 판단 층.
-4. 열 키 = (술어, 매개변수 좌표) — 같은 술어의 쓰임별 문턱은 매개변수(`market_fresh` 15분 신규 위험 / 30분 재량 청산).
+4. 원자 열 = 술어 이름 하나(de 정리 2026-10-14): 매개변수는 개체마다 해석된 값의 Number 열로 들어가고(쓰임별 문턱 = 개체마다 다른 값 — `market_fresh` 15분 신규 위험 / 30분 재량 청산), 값을 준 좌표는 개체별 설명(`Explanation.params`)에만. 정의식 평가는 판단 층 `AtomMatrix::build` 한 곳 — 특징 층은 값 열·F·커널 Bool 열·U 원인 맵만 낸다.
 5. 값 합침 V1–V11 중 재생에서 보일 차이(V1·V4·V6·V7·V9·V10·V11)는 리드 STAGE-BOUNDARIES §7 의 '값 합침' 범주로.
 
 ## 7. 특징 층 crate 위치 (STAGE-BOUNDARIES §1)

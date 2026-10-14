@@ -102,7 +102,7 @@ consumers = ["STRUCTURE.CONFLUENCE", "predicate:approach", "score:pullback_depth
 - **as-of 읽기**: 지금 시각의 열은 증분으로 유지, 과거 시각(재생·리포트 `as_of`)은 lake 에서 같은 커널로 다시 계산(결정적).
 - **닻 특징**: `query(feature, subjects: &[SubjectAnchors], as_of)` → 개체 길이 열. 닻이 같은 개체는 묶어 한 번 계산.
 - **U 원인 맵**: `BTreeMap<(FeatureId, subject), Cause>` 희소 — 값이 None/U 인 칸만. 원인 = 84 레지스트리 가족(`INPUT_*{input}`·`FEATURE_WARMUP{feature,have,need}`·`FEATURE_UNDEFINED{feature,why}`).
-- **술어 열 공급**: `predicate_columns(names, subjects, as_of) -> (ColumnInput, Causes)` — 비교 술어는 de 의 `Program::compile_with(정의식, &FeatureBinder)` → `evaluate_columns`, F·커널 술어는 커널 결과를 `Column::Bool` 로. 판단 층은 이 하나만 부른다.
+- **원자 행렬 공급**(de 계약 2026-10-14, `stock_judge::matrix` d59569796): `subject_columns(names, subjects, as_of) -> (Vec<(String, Column)>, BTreeMap<(String, usize), String>)` — (a) 특징 **값 열**(`Column::Number`·`Code`·`Bool`, 이름 = 발행 키) (b) F·커널 술어의 **Bool 열**(m5_reclaim_band·breakout_failed·setup_*·in_starter_band·adverse_disclosure …) + U 원인 맵(개체 번호 = host 가 넘긴 개체 목록의 위치, 값 = 84 가족 코드 문자열). 비교 정의식은 **판단 층 `AtomMatrix::build` 한 곳**에서 평가한다(정의식이 특징과 판단 층 수준값을 섞어 쓰므로 — 특징 층이 같은 식을 또 평가하면 두 벌). host 가 판단 층 상태·매개변수·수준값 열과 합쳐 `ColumnInput::new` 를 한 번 만든다. 특징 층의 de Lane 소비는 **스캔·검색식**(§6, 특징만 쓰는 식) 쪽이다.
 
 ## 6. 스캔·점수·셋업 = 질의
 
@@ -113,7 +113,7 @@ consumers = ["STRUCTURE.CONFLUENCE", "predicate:approach", "score:pullback_depth
 
 ## 7. 술어 공급
 
-술어 이름·정의·값 타입·TF·warmup·지식 시각·U 의미·제공 = `2026-10-14-feature-predicates.md`(de 와 확정: 보호 원자 skip+note + `protective_skip_basis`, 열 키 = (술어, 매개변수 좌표·세션), F·닻 `SubjectAnchors`, 이름 받음). 엔진 쪽 계약 = §5-2 마지막 항목.
+술어 이름·정의·값 타입·TF·warmup·지식 시각·U 의미·제공 = `2026-10-14-feature-predicates.md`(de 와 확정: 보호 원자 skip+note + `protective_skip_basis`, 원자 열 = 술어 이름 하나(매개변수는 개체마다 해석된 값의 Number 열 — de), `ext_low` 는 개체 = (lot, 연장 세션), F·닻 `SubjectAnchors`, 이름 받음). 엔진 쪽 계약 = §5-2 마지막 항목.
 
 ## 8. warmup·모름 — 엔진이 자동으로
 
@@ -159,7 +159,7 @@ consumers = ["STRUCTURE.CONFLUENCE", "predicate:approach", "score:pullback_depth
 
 ## 11. 이행 (중간 빌드 없음 — 마지막 한 번)
 
-1. `stock-features` 뼈대: 레지스트리(`strategies/features/registry.toml` — 읽기·명세 검사는 stock-data, 커널 결합은 stock-features) · 레인·롤업·as-of · DAG · U 원인 맵 · `FeatureBinder` + de Lane 소비.
+1. `stock-features` 뼈대: 레지스트리(`strategies/features/registry.toml` — 읽기·명세 검사는 stock-data, 커널 결합은 stock-features) · 레인·롤업·as-of · DAG · U 원인 맵 · 원자 행렬 공급 API(`subject_columns`, de S6 전에 — 리드 조건) · 스캔용 `FeatureBinder` + de Lane 소비.
    - **런타임 데이터 파일로 싣기**: `registry.toml` 은 패키지처럼 릴리스 트리(`strategies/`)에 실리고, 러너는 런타임 설정의 경로로 읽는다(시험은 `include_bytes!`). 릴리스 매니페스트에 새 축 `schemas.feature_registry_sha256`(release_bundle.rs 의 `SEMANTIC_ABI`·`PACKAGE_SCHEMA` 와 같은 파일 다이제스트 축)을 더해 레지스트리가 바뀌면 다른 릴리스가 되게 하고, 결정 지문(표 해시 + 매개변수 표 해시 + 행렬 해시)에 레지스트리 다이제스트를 넣는다. 데이터 파일이 시험 입력이라는 함정(표 커밋이 시험을 깨뜨린 10-12 사례) — 레지스트리 로드 시험은 파일에서 기대값을 읽는다.
 1-b. **BarStore 이관(따로 된 단위)**: SH:bars.rs 의 규칙 — revision 4갈래(Superseded·Duplicate·RevisionConflict·교체), 거부 세션(`Refusals`, W1 주 표지 보존), 구멍(`Holes`), WeeklyLane ISO 주 닫힘, 정규 거래량 레인, 용량 = warmup 최대 — 을 stock-features 레인으로 옮기고, 그 시험(TH:bars.rs·bar_lanes.rs·lake_intraday.rs 와 runner/manage/counterfactual 의 레인 읽기)을 새 레인에 이식(기대값 그대로). 옮긴 규칙마다 대응표 줄을 닫은 뒤 BarStore 를 지운다.
 2. 가족 순서로 옮김 — 각 가족마다 ① 레지스트리 항목 ② 소비처를 엔진 질의로 ③ **같은 작업에서** 옛 계산 삭제(대응 없는 줄은 남김) ④ 대응표 행 닫음: 이동평균·변동성 → 거래량·활동 → VWAP·밴드 → 구조(스윙·존·CONFLUENCE·VP·돌파) → 셋업·스크린(질의로) → 점수(score_inputs·score_geometry 삭제) → 국면·섹터·시장 폭·팩터 → 수급 → 세션·달력.
