@@ -22,6 +22,8 @@ export type Domain =
   | 'sectorFlag'
   | 'importance'
   | 'risk'
+  | 'disclosureCategory'
+  | 'disclosureEffect'
   | 'calendarKind'
   | 'confirmation'
   | 'reaction'
@@ -428,6 +430,40 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     RISK: '위험',
     CAUTION: '주의',
     INFO: '정보',
+  },
+  // 러너 공시 규칙의 제목 분류(G12 — stock_strategy::disclosure CATEGORIES · 8-K 항목 · 합병 원인).
+  disclosureCategory: {
+    audit_rejection: '감사의견 거절 · 부적정 · 한정',
+    embezzlement: '횡령 · 배임',
+    delisting: '상장폐지 · 관리종목',
+    bankruptcy: '부도 · 회생 · 파산',
+    trading_halt: '거래정지',
+    capital_reduction: '감자 · 주식병합',
+    unfaithful_disclosure: '불성실공시',
+    rights_issue: '유상증자',
+    dilutive_bond: '전환사채 · 신주인수권',
+    ownership_change: '대량보유 · 최대주주 변경',
+    inquiry: '조회공시',
+    litigation: '소송 · 가처분',
+    major_contract: '단일판매 · 공급계약',
+    treasury_acquire: '자기주식 취득',
+    free_share: '무상증자',
+    merger_halt: '합병 심사 중 거래정지',
+    delisting_merger: '현금 합병 · 공개매수 상장폐지',
+    corporate_action_unfollowed: '러너가 따를 수 없는 주식 전환',
+    listing_notice_unjudged: '상장 통지(상폐 · 이전 미판별)',
+    neutral: '해당 분류 없음',
+    reversed: '정정 · 철회 · 해제',
+  },
+  // 그 분류에 걸린 러너 규칙(STRATEGY §5-1 A11 · §7-1 ⑤ · §7-1c).
+  disclosureEffect: {
+    BLOCKS_ENTRY: '신규 매수 차단',
+    EXITS: '보유 청산',
+    FREEZES: '불타기 동결',
+    CATALYST: '촉매(기록)',
+    WARNS: '경고(기록)',
+    NONE: '규칙 효과 없음',
+    EXCLUDED: '규칙 제외',
   },
   calendarKind: {
     MACRO: '경제지표',
