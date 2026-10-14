@@ -2593,6 +2593,13 @@ pub struct Runner {
     /// their view found pressed (`Scan::entry_hold_pressed`) — the next
     /// management step's `InstrumentGates::entry_hold`.
     entry_holds: BTreeSet<String>,
+    /// §9-3 X3: what the views since the last tick stated of each instrument's playbook zone
+    /// ([`super::human::playbook_band`]; `None` withdraws one), handed to the host before a
+    /// person's orders are placed ([`HostService::state_playbook_bands`]). A view whose
+    /// `STRUCTURE.CONFLUENCE` fact is below `HEALTHY` or states no band withdraws the zone; a
+    /// view without the fact keeps the last statement. Not carried: the boot's replay and
+    /// every later view state them again.
+    band_statements: BTreeMap<String, Option<super::human::PlaybookBand>>,
     /// Lead 46 2026-10-13: candidate id → a trigger the Shadow account's
     /// planner refused only because the instrument's broker truth was not
     /// fresh (`TRUTH_LAPSED` / `TRUTH_MISSING` / `TRUTH_RECOVERING`), held
@@ -4228,6 +4235,7 @@ impl Runner {
             setup_lines: BTreeMap::new(),
             setup_watch: BTreeMap::new(),
             entry_holds: BTreeSet::new(),
+            band_statements: BTreeMap::new(),
             truth_holds: BTreeMap::new(),
             entry_refusals: BTreeMap::new(),
             disclosure_exits: disclosure::ExitMemo::default(),
@@ -6323,6 +6331,9 @@ impl Runner {
 
         // ⑥¾ a person's orders (§9-3): placed before the planner's entries, which then plan in
         // the cash, the daily room and the frames they left; every one resolved in this commit.
+        // First the playbook zones the views stated (X3): what a NEW_ENTRY is evaluated against,
+        // and what it is placed on here.
+        host.state_playbook_bands(std::mem::take(&mut self.band_statements));
         self.human_orders(
             host,
             &reads,
@@ -7395,6 +7406,10 @@ impl Runner {
         if let Some(atr) = hints.atr {
             self.view_atr.insert(view.instrument.clone(), atr);
         }
+        // A person's playbook zone (§9-3 X3, [`Runner::band_statements`]).
+        if let Some(band) = super::human::playbook_band(view) {
+            self.band_statements.insert(view.instrument.clone(), band);
+        }
         if let Some(lines) = hints.setup_lines {
             self.setup_lines.insert(view.instrument.clone(), lines);
             // A judged day replaces its WATCH list: one naming none clears it.
@@ -7795,11 +7810,6 @@ impl Runner {
         Ok(!self.catch_up.is_empty())
     }
 
-    /// [`Rooms`] at this tick: each link's outbox room less the frames
-    /// management `gathered` for it — a live account's exits and cancels travel
-    /// the live link (their ids carry the account's suffix,
-    /// `plan::account_suffix`), every other frame the primary. Without the live
-    /// link every frame is the primary's (`DurableExecution::link_of`).
     /// ⑥¾ A person's orders (`plan/impl/STAGE-BOUNDARIES.md` §9-3, lead 6e 2026-10-14): every
     /// unresolved order handoff of the runner's accounts that this tick can answer, resolved in
     /// its commit ([`HumanResolution`]). One past its TTL is `EXPIRY`. On a deciding tick a
@@ -7912,7 +7922,8 @@ impl Runner {
     /// opened in management and its plan, links and frames gathered; `Some(REFUSED)` with the
     /// code and the cause — the account's brakes ([`super::human::account_block`]), no active
     /// `HUMAN_MANUAL`, the order the person asked not formable ([`super::human::entry`]: the
-    /// instrument, the time in force, the quote, the stop line), the cash the account has free
+    /// instrument, the time in force, the quote, the stop line, a playbook's `X` from the zone
+    /// the host holds of the instrument), the cash the account has free
     /// after the tick's earlier buys, a live account's declared caps, or the lot's opening
     /// refused; `None` while the account's link has no frame for it this tick (asked again next
     /// tick, its TTL permitting).
@@ -7929,9 +7940,8 @@ impl Runner {
     ) -> Result<Option<HumanResolution>> {
         use super::human::{
             self, CASH_SHORT, EntryAsk, EntryTerms, HUMAN_MANUAL, HUMAN_ORDER_BLOCKED,
-            HUMAN_ORDER_ISSUED, HUMAN_ORDER_UNPLACEABLE, HUMAN_PACKAGE_NOT_ACTIVE,
-            HUMAN_PLAYBOOK_ZONES_UNREAD, HumanRefusal, NEW_RISK_NOT_READY, QUOTE_ABSENT,
-            QUOTE_UNUSABLE,
+            HUMAN_ORDER_ISSUED, HUMAN_ORDER_UNPLACEABLE, HUMAN_PACKAGE_NOT_ACTIVE, HumanRefusal,
+            NEW_RISK_NOT_READY, QUOTE_ABSENT, QUOTE_UNUSABLE,
         };
         use stock_strategy::ir::RuntimeState;
         let stock_runtime::human::HumanHandoff::Entry {
@@ -7987,15 +7997,6 @@ impl Runner {
         if let Some(block) = human::account_block(&read.view, instrument_id) {
             return Ok(refused(block));
         }
-        if let Some(playbook) = playbook {
-            return Ok(refused(HumanRefusal::new(
-                HUMAN_PLAYBOOK_ZONES_UNREAD,
-                format!(
-                    "{}: no zone statement of {instrument_id} is read for a person's lot yet",
-                    playbook.code()
-                ),
-            )));
-        }
         let Some(package) = package else {
             return Ok(refused(HumanRefusal::new(
                 HUMAN_ORDER_UNPLACEABLE,
@@ -8045,6 +8046,7 @@ impl Runner {
             limit,
             tif: human::time_in_force(order.tif),
             stop_line: stop,
+            playbook: *playbook,
             confirm_high_value: *confirm_high_value,
             expires_at_ns: *expires_at_ns,
         };
@@ -8058,6 +8060,7 @@ impl Runner {
             money_scale: view.scale,
             ask,
             price_band: self.price_band(market, instrument_id, now_ns).ok(),
+            band: host.playbook_band(instrument_id),
             fact_ids: &facts,
             read_digest: command_id.as_str(),
             decided_at_ns: now_ns,
@@ -8133,6 +8136,7 @@ impl Runner {
                 draft: &entry.draft,
                 atr: decided.and_then(entry_atr),
                 starter: None,
+                playbook: entry.playbook,
             },
             self.composition.boot.calendar(market),
             &mut seq,
@@ -8178,6 +8182,12 @@ impl Runner {
         Ok(Some(issued))
     }
 
+    /// [`Rooms`] at this tick: each link's outbox room less the frames
+    /// management and a person's entries `gathered` for it — a live account's
+    /// exits, entries and cancels travel the live link (their ids carry the
+    /// account's suffix, `plan::account_suffix`), every other frame the primary.
+    /// Without the live link every frame is the primary's
+    /// (`DurableExecution::link_of`).
     fn rooms(&self, host: &HostService, gathered: &Gathered) -> Result<Rooms> {
         let live_accounts: BTreeSet<String> = if host.live_link_enabled() {
             self.accounts
@@ -10920,6 +10930,7 @@ impl Runner {
                         atr,
                         // A setup ladder's legs ride on its lot (`plan.rs` "Setup entries").
                         starter: batch.setup_ladders.get(&intent_id),
+                        playbook: None,
                     },
                     self.composition.boot.calendar(market),
                     &mut seq,
@@ -11396,6 +11407,7 @@ impl Runner {
                     atr,
                     // A setup ladder's legs ride on its lot (`plan.rs` "Setup entries").
                     starter: batch.setup_ladders.get(&intent_id),
+                    playbook: None,
                 },
                 self.composition.boot.calendar(market),
                 &mut seq,
@@ -11958,6 +11970,7 @@ impl Runner {
                     draft: &grant.draft,
                     atr,
                     starter: Some(&grant.starter),
+                    playbook: None,
                 },
                 self.composition.boot.calendar(market),
                 &mut seq,

@@ -757,6 +757,7 @@ impl Harness {
                 draft: &draft,
                 atr: open.atr.map(price),
                 starter,
+                playbook: None,
             },
             &self.calendar,
             &mut self.seq,

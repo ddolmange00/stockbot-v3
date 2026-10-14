@@ -712,6 +712,7 @@ impl Lot {
                     draft: &draft,
                     atr: Some(Fixed::new(400, 0).expect("atr")),
                     starter: Some(&starter_plan),
+                    playbook: None,
                 },
                 &calendar,
                 &mut seq,

@@ -482,6 +482,7 @@ fn held_us_lot() -> Held {
                 draft: &draft,
                 atr: Some(price(300)),
                 starter: None,
+                playbook: None,
             },
             &calendar,
             &mut seq,
