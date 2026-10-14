@@ -363,6 +363,32 @@ impl DurableExecution {
         })?)
     }
 
+    /// Resolves `EXPIRY` every unresolved human protective handoff whose own
+    /// `expires_at_ns` is before `now_ns` (`execution::resolve_protect_handoffs`, the
+    /// rule a protective command applies to its account's handoffs), in one write
+    /// transaction; how many it resolved. Nothing expired writes nothing.
+    pub(in crate::service) fn expire_protect_handoffs(&mut self, now_ns: i64) -> Result<usize> {
+        let expired: Vec<ProtectHandoff> = self
+            .unresolved_protect_handoffs()?
+            .into_iter()
+            .filter(|handoff| now_ns > handoff.expires_at_ns)
+            .collect();
+        if expired.is_empty() {
+            return Ok(0);
+        }
+        let accounts: BTreeSet<&str> = expired
+            .iter()
+            .map(|handoff| handoff.account_id.as_str())
+            .collect();
+        self.writer.write_transaction(|tx| {
+            for account in &accounts {
+                chain::resolve_protect_handoffs(tx, account, chain::Resolution::Expiry, now_ns)?;
+            }
+            Ok(())
+        })?;
+        Ok(expired.len())
+    }
+
     /// Everything a restarted runner continues from ([`RunnerState`]): the
     /// engine sequence, every candidate record with its row version, the
     /// latest Family per instrument, every position state with its cursor and
