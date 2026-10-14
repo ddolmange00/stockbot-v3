@@ -658,6 +658,12 @@ pub struct LiveCaps {
     pub per_order: Money,
     /// What the daily new-risk cap leaves today, at the money scale: the cap less the day's
     /// live `BUY`s handed off (`HostService::live_new_risk_today`), never below 0.
+    ///
+    /// One tick takes the day's room in one order: management's adds first, in the order its
+    /// calls issue them (`manage::AccountGates::live_caps`, the tick's spent room carried
+    /// from call to call), then the entries — the planner is given what the adds left
+    /// (`runner::plan_entries`) — the triggers before the starters, each side in its capital
+    /// order ([`live_clip`]).
     pub daily_left: Money,
 }
 
@@ -5192,9 +5198,40 @@ fn live_clip(
         sized.fee_budget = money(fee)?;
         sized.exposure = money(at_cap)?;
         sized.requested = money(at_cap + fee)?;
+        // A setup ladder's legs follow its entry (`clip_plan_legs`).
+        if let Some(ladder) = sized.ladder.as_mut() {
+            let legs = clip_plan_legs(&mut ladder.plan, clipped)?;
+            if legs > 0 {
+                sized
+                    .evidence
+                    .push(("live_cap_legs_clipped".into(), legs, 0));
+            }
+        }
     }
     daily.set(left.saturating_sub(notional(sized.qty)?));
     Ok(Ok(sized))
+}
+
+/// The ladder legs of `plan` held to `entry` shares (lead 6e 10-14): a NonIncreasing plan's
+/// leg is never larger than its entry — the lot's opening checks it (`PositionState`'s
+/// `a ladder leg is no larger than the entry`) — so an entry the live caps clipped clips every
+/// larger leg to it; the legs stay non-increasing among themselves. A ladder profile's plan
+/// (`DECLARED_RISING`) buys more below by design and is left as it is. How many legs it
+/// clipped.
+fn clip_plan_legs(plan: &mut StarterPlan, entry: i64) -> Result<i128, PlanError> {
+    if matches!(plan.origin, LadderOrigin::Profile { .. }) {
+        return Ok(0);
+    }
+    let mut clipped = 0;
+    for rung in plan
+        .rungs
+        .iter_mut()
+        .filter(|rung| rung.kind == RungKind::Ladder && rung.qty.raw() > entry)
+    {
+        rung.qty = Qty::new(entry, rung.qty.scale()).map_err(internal)?;
+        clipped += 1;
+    }
+    Ok(clipped)
 }
 
 fn fee_budget(notional: i128, qty: i128, fees: &FeeSchedule) -> i128 {
@@ -5644,13 +5681,39 @@ fn starter_stage<'a>(
                         internal("a RISK_BASED starter passed gate 3 without a stop")
                     })?;
                 match size_starter(entry, starter, usable, &plan_input, base, stop, risk_bp)? {
-                    Ok(mut result) => match live_clip(entry, result.sized, policy, daily)? {
-                        Ok(sized) => {
-                            result.sized = sized;
-                            Ok(Ok(result))
+                    Ok(mut result) => {
+                        let planned = result.sized.qty;
+                        match live_clip(entry, result.sized, policy, daily)? {
+                            Ok(sized) => {
+                                // A clipped starter's legs follow it (`clip_plan_legs`), and its
+                                // claim is the plan it now is.
+                                if sized.qty < planned {
+                                    let legs = clip_plan_legs(&mut result.starter, sized.qty)?;
+                                    result.conditional_claim = result
+                                        .starter
+                                        .rungs
+                                        .iter()
+                                        .map(|rung| {
+                                            i128::from(rung.qty.raw())
+                                                * i128::from(rung.price.raw())
+                                        })
+                                        .sum();
+                                    result.sized = sized;
+                                    if legs > 0 {
+                                        result.sized.evidence.push((
+                                            "live_cap_legs_clipped".into(),
+                                            legs,
+                                            0,
+                                        ));
+                                    }
+                                } else {
+                                    result.sized = sized;
+                                }
+                                Ok(Ok(result))
+                            }
+                            Err(refusal) => Ok(Err(refusal)),
                         }
-                        Err(refusal) => Ok(Err(refusal)),
-                    },
+                    }
                     Err(refusal) => Ok(Err(refusal)),
                 }
             }

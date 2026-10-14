@@ -10291,6 +10291,36 @@ impl Runner {
                 holds: shadow.then_some(&holds),
             };
             let marks = self.marked_holdings(&view, now_ns);
+            // A live account's day of new risk as this tick's management adds left it: they
+            // take it first (`plan::LiveCaps::daily_left`).
+            let mut policy = read.policy.clone();
+            if let Some(caps) = policy.live_caps.as_mut() {
+                let scale = caps.daily_left.scale();
+                let adds: i128 = gathered
+                    .exits
+                    .iter()
+                    .filter_map(|plan| {
+                        let intent = plan.intents.first()?;
+                        (intent.account().account_id() == account
+                            && intent.side() == stock_position::Side::Buy)
+                            .then(|| {
+                                crate::execution::live_caps::notional(
+                                    intent.limit().unwrap_or(plan.reservation_price),
+                                    intent.qty(),
+                                    scale,
+                                )
+                                .unwrap_or(i128::MAX)
+                            })
+                    })
+                    .fold(0_i128, i128::saturating_add);
+                let left = i128::from(caps.daily_left.raw())
+                    .saturating_sub(adds)
+                    .max(0);
+                caps.daily_left = Money::new(i64::try_from(left).unwrap_or(i64::MAX), scale)
+                    .map_err(|_| {
+                        HostError::Contract("a live account's daily room is no money value")
+                    })?;
+            }
             // The room the account's link has left (`Rooms`).
             let room = *rooms.of(&account);
             // One capital order and one arbitration over the account's triggers and starters
@@ -10309,7 +10339,7 @@ impl Runner {
                             active: &self.active,
                             account: &planned,
                             market: &facts,
-                            policy: &read.policy,
+                            policy: &policy,
                             mode: read.mode,
                             at,
                             frame_budget: room,
@@ -10321,7 +10351,7 @@ impl Runner {
                             active: &self.active,
                             account: &planned,
                             market: &facts,
-                            policy: &read.policy,
+                            policy: &policy,
                             mode: read.mode,
                             at,
                             frame_budget: room,
@@ -12528,6 +12558,7 @@ impl Runner {
                     // ⑦: KIS 모의투자 takes no after-hours order (lead 6e
                     // 2026-10-14); the Shadow venue prices the extended tape.
                     extended_orders: read.is_shadow(),
+                    live_caps: read.policy.live_caps.clone(),
                     frames_held: (live_full && read.mode.is_real_money()).then(|| {
                         "LIVE_OUTBOX_FULL: the live execd's outbox takes no frame now".to_owned()
                     }),

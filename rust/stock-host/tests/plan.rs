@@ -2970,6 +2970,52 @@ fn a_live_request_is_held_to_the_accounts_declared_caps() {
     );
 }
 
+/// Lead 6e 10-14: a live starter the per-order cap clips (300 000 / 10 010 = 29 shares) takes
+/// its plan's ladder legs down to its shares — a `NON_INCREASING` plan's leg is never larger than
+/// its entry, which the lot's opening checks — recorded (`live_cap_legs_clipped`); its main
+/// entry, no ladder leg, is left as planned.
+#[test]
+fn a_clipped_live_starter_clips_its_legs_to_its_shares() {
+    let at = at_default();
+    let run = |caps: Option<LiveCaps>| {
+        let mut case = starter_case(at);
+        case.mode = ExecutionMode::LimitedLive;
+        case.policy.live_caps = caps;
+        let draft = case.add_starter(candidate("KRX:005930", "RETEST"));
+        let (_, starts) = case.together(&[draft]);
+        starts
+    };
+    let whole = run(None);
+    let clipped = run(Some(LiveCaps {
+        per_order: money(300_000),
+        daily_left: money(10_000_000),
+    }));
+    let [whole] = whole.grants.as_slice() else {
+        panic!("the unclipped starter granted: {:?}", whole.skipped);
+    };
+    let [grant] = clipped.grants.as_slice() else {
+        panic!("the clipped starter granted: {:?}", clipped.skipped);
+    };
+    assert_eq!(grant.plan.intents[0].qty().raw(), 29);
+    let mut legs = 0;
+    for (cut, planned) in grant.starter.rungs.iter().zip(&whole.starter.rungs) {
+        if cut.kind == RungKind::Ladder {
+            assert!(planned.qty.raw() > 29, "{planned:?}");
+            assert_eq!(cut.qty.raw(), 29, "{cut:?}");
+            legs += 1;
+        } else {
+            assert_eq!(cut.qty, planned.qty, "the main entry as planned");
+        }
+    }
+    assert!(legs > 0, "the plan has ladder legs");
+    let capital = clipped
+        .links
+        .iter()
+        .find(|link| link.item.kind() == StepKind::CapitalDecision)
+        .expect("the starter's capital link");
+    assert_eq!(numbers(capital)["live_cap_legs_clipped"], (legs, 0));
+}
+
 // ── the outbox budget ───────────────────────────────────────────────────────
 
 /// The execution outbox takes `frame_budget` more intents this tick: at most
