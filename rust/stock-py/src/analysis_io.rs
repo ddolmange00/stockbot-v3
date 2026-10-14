@@ -288,6 +288,44 @@ fn analysis_deep_index(py: Python<'_>, lake_root: &str, market: &str) -> PyResul
     Ok(out.unbind())
 }
 
+/// `market` 모든 종목의 현재 분석에서 갱신 계획이 읽는 것만, 종목 순 — `[{"symbol", "analysis_id",
+/// "pit_cutoff", "pit_cutoff_ns", "written_at_ns", "sections"}]`, `sections` = `[{"section",
+/// "source", "blank_reason"}]`(문서가 그 모양의 객체로 읽히지 않으면 `None`). 문서는 버킷 하나씩
+/// Rust 안에서 구획만 읽고 버린다 — 문서 전문이 Python 으로 넘어오지 않는다(메모리 인벤토리 §2
+/// #1·#2: US 계획이 현재 문서 564 MB 를 통째로 받았다).
+#[pyfunction]
+fn analysis_deep_states(py: Python<'_>, lake_root: &str, market: &str) -> PyResult<Py<PyList>> {
+    let lake = Path::new(lake_root);
+    let states = py
+        .detach(|| deep::states(lake, market))
+        .map_err(analysis_err)?;
+    let out = PyList::empty(py);
+    for state in states {
+        let item = PyDict::new(py);
+        item.set_item("symbol", state.symbol)?;
+        item.set_item("analysis_id", state.analysis_id)?;
+        item.set_item("pit_cutoff", state.pit_cutoff)?;
+        item.set_item("pit_cutoff_ns", state.pit_cutoff_ns)?;
+        item.set_item("written_at_ns", state.written_at_ns)?;
+        match state.sections {
+            Some(sections) => {
+                let list = PyList::empty(py);
+                for section in sections {
+                    let entry = PyDict::new(py);
+                    entry.set_item("section", section.section)?;
+                    entry.set_item("source", section.source)?;
+                    entry.set_item("blank_reason", section.blank_reason)?;
+                    list.append(entry)?;
+                }
+                item.set_item("sections", list)?;
+            }
+            None => item.set_item("sections", py.None())?,
+        }
+        out.append(item)?;
+    }
+    Ok(out.unbind())
+}
+
 // ── filing documents · digests (`stock_analysis::filings`) ─────────────────
 
 fn outcome_list<'py>(
@@ -839,6 +877,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(provider_cache_put, m)?)?;
     m.add_function(wrap_pyfunction!(provider_cache_get, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_index, m)?)?;
+    m.add_function(wrap_pyfunction!(analysis_deep_states, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_stage1_key, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_merged, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_put, m)?)?;

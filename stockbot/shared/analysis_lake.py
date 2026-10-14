@@ -159,6 +159,16 @@ def deep_index(lake: Path, market: str) -> list[dict[str, Any]]:
     return list(core("analysis_deep_index").analysis_deep_index(str(lake), _market(market)))
 
 
+def deep_states(lake: Path, market: str) -> list[dict[str, Any]]:
+    """What a refresh plan reads of every instrument's current analysis, by symbol —
+    ``{"symbol", "analysis_id", "pit_cutoff", "pit_cutoff_ns", "written_at_ns", "sections"}``,
+    ``sections`` = ``[{"section", "source", "blank_reason"}]`` or ``None`` when the document does
+    not read as an object. The documents stay in Rust (decoded a bucket at a time for their
+    sections only): the US plan used to receive every current document, 564 MB of text.
+    """
+    return list(core("analysis_deep_states").analysis_deep_states(str(lake), _market(market)))
+
+
 def stored_analysis_document(
     observe_dir: str | Path, market: str, symbol: str
 ) -> dict[str, Any] | None:

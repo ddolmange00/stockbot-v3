@@ -91,6 +91,15 @@ def _parse_iso(value: object) -> datetime | None:
     return parsed if parsed.tzinfo is not None else None
 
 
+def _state(pit_cutoff: object, sections: Iterable[object]) -> StoredState:
+    retired = tuple(sorted({
+        str(section.get("section"))
+        for section in sections
+        if isinstance(section, dict) and _NOT_CONFIGURED in str(section.get("blank_reason") or "")
+    }))
+    return StoredState(_parse_iso(pit_cutoff), retired)
+
+
 def stored_states(texts: Iterable[tuple[str, str]]) -> dict[str, StoredState]:
     """``(symbol, stored text)`` of the current analyses → their refresh-relevant state. A document
     that does not parse counts as missing (it is refreshed, not trusted)."""
@@ -102,14 +111,19 @@ def stored_states(texts: Iterable[tuple[str, str]]) -> dict[str, StoredState]:
             continue
         if not isinstance(doc, dict):
             continue
-        sections = ((doc.get("evidence") or {}).get("sections")) or []
-        retired = tuple(sorted({
-            str(section.get("section"))
-            for section in sections
-            if isinstance(section, dict) and _NOT_CONFIGURED in str(section.get("blank_reason") or "")
-        }))
-        out[symbol] = StoredState(_parse_iso(doc.get("pit_cutoff")), retired)
+        out[symbol] = _state(doc.get("pit_cutoff"), ((doc.get("evidence") or {}).get("sections")) or [])
     return out
+
+
+def stored_states_of(rows: Iterable[Mapping[str, Any]]) -> dict[str, StoredState]:
+    """The same states from :func:`stockbot.shared.analysis_lake.deep_states` rows (the documents
+    never leave the lake's reader): a row whose document did not read as an object
+    (``sections`` ``None``) counts as missing, as in :func:`stored_states`."""
+    return {
+        str(row["symbol"]): _state(row.get("pit_cutoff"), row["sections"])
+        for row in rows
+        if row.get("sections") is not None
+    }
 
 
 def due_reason(state: StoredState | None, *, now: datetime, max_age: timedelta) -> str | None:
@@ -291,6 +305,7 @@ __all__ = [
     "lake_turnover_rank",
     "refresh_plan",
     "stored_states",
+    "stored_states_of",
     "turnover_rank",
     "us_common_symbols",
 ]
