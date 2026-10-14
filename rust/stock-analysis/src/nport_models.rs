@@ -21,9 +21,10 @@
 //!   all holding funds' shares; `hhi` = 10,000 × Σ (sᵢ / S)².
 //! * Shares outstanding ([`shares_outstanding`]): the analysis lake's `instrument_reference`
 //!   `listed_shares` for the ticker, the newest row knowable by the instant over the instant's
-//!   month and the [`SHARES_REFERENCE_MONTHS`] − 1 before, `SEC_COMMON_OUTSTANDING` (dei
-//!   `EntityCommonStockSharesOutstanding`) preferred over any other basis; the basis and the date
-//!   the count is of are named in the response.
+//!   month and the [`SHARES_REFERENCE_MONTHS`] − 1 before: `SEC_COMMON_OUTSTANDING` (dei
+//!   `EntityCommonStockSharesOutstanding`) first, then a row that declares its basis
+//!   (`SEC_DILUTED_WAVG`, `COMMON_LISTED`), then an undeclared one; the basis and the date the
+//!   count is of are named in the response.
 //! * Overlap: `weighted_overlap_pct` = Σ over the holdings both funds hold of min(weightₐ,
 //!   weight_b) (percent of net assets, `Long` positions, exact); `count_overlap` = the common
 //!   holdings / the smaller fund's holdings.
@@ -472,6 +473,15 @@ fn knowable(row: &ReferenceRow) -> i64 {
     row.available_at_ns.unwrap_or(row.ingested_at_ns)
 }
 
+/// The common count over any other declared basis over an undeclared row.
+fn basis_tier(row: &ReferenceRow) -> u8 {
+    match row.shares_basis.as_deref() {
+        Some("SEC_COMMON_OUTSTANDING") => 2,
+        Some(_) => 1,
+        None => 0,
+    }
+}
+
 /// The shares-outstanding fact of reference `rows` as of `as_of_ns` (module doc).
 pub fn pick_shares(rows: &[ReferenceRow], as_of_ns: i64) -> Option<SharesFact> {
     let usable: Vec<&ReferenceRow> = rows
@@ -482,14 +492,13 @@ pub fn pick_shares(rows: &[ReferenceRow], as_of_ns: i64) -> Option<SharesFact> {
                     .is_some_and(|v| v.is_finite() && v > 0.0)
         })
         .collect();
-    let newest = |basis: Option<&str>| {
-        usable
-            .iter()
-            .copied()
-            .filter(|r| basis.is_none_or(|b| r.shares_basis.as_deref() == Some(b)))
-            .max_by_key(|r| (r.as_of_date, r.revision, knowable(r)))
-    };
-    let row = newest(Some("SEC_COMMON_OUTSTANDING")).or_else(|| newest(None))?;
+    // A declared basis over an undeclared one (`sec_facts_compact` states the count without its
+    // kind; `sec_companyfacts_book` states the same count as `SEC_DILUTED_WAVG` with its date),
+    // the common count over any other; the newest within a tier.
+    let row = usable
+        .iter()
+        .copied()
+        .max_by_key(|r| (basis_tier(r), r.as_of_date, r.revision, knowable(r)))?;
     Some(SharesFact {
         value: scaled(row.number("listed_shares")?),
         basis: row
@@ -2007,6 +2016,7 @@ mod tests {
             reference("2026-09-01", Some("SEC_COMMON_OUTSTANDING"), 110.0, 12, 1),
             reference("2026-09-10", Some("SEC_DILUTED_WAVG"), 120.0, 15, 0),
             reference("2026-09-20", Some("SEC_COMMON_OUTSTANDING"), 130.0, 99, 0),
+            reference("2026-09-25", None, 140.0, 20, 0),
         ];
         let picked = pick_shares(&rows, 50).unwrap();
         assert_eq!(picked.value, Scaled { raw: 110, scale: 0 });
@@ -2024,6 +2034,13 @@ mod tests {
             "SEC_DILUTED_WAVG",
             "another basis only without a common count"
         );
+        let undeclared = pick_shares(&[rows[2].clone(), rows[4].clone()], 50).unwrap();
+        assert_eq!(
+            (undeclared.basis.as_str(), undeclared.value.raw),
+            ("SEC_DILUTED_WAVG", 120),
+            "a declared basis over a newer undeclared row"
+        );
+        assert_eq!(pick_shares(&rows[4..], 50).unwrap().basis, "UNDECLARED");
         assert_eq!(pick_shares(&rows, 5), None);
         assert_eq!(scaled(1.25), Scaled { raw: 125, scale: 2 });
     }

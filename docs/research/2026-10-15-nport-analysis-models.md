@@ -50,7 +50,9 @@
 
 **읽는 것**: `nport_contributions.v1`(이 종목의 ISSUER 행 + 그 보유 펀드들의 FILING 행 전부), 발행주식수 = analysis lake
 `instrument_reference.listed_shares`(티커 키, 시점 달과 앞 두 달 파티션, `available_at_ns ≤ as_of` 인 가장 새 행,
-`SEC_COMMON_OUTSTANDING`(dei `EntityCommonStockSharesOutstanding`) 우선, 없으면 다른 기준 — 기준 이름을 싣는다).
+`SEC_COMMON_OUTSTANDING`(dei `EntityCommonStockSharesOutstanding`) → 기준을 밝힌 행(`SEC_DILUTED_WAVG` 등) → 기준 미기재 행(`UNDECLARED`) 순 —
+실측 10-15: US `listed_shares` 4,339 티커 중 대부분이 `sec_facts_compact` 의 미기재 행이고 같은 수를 `sec_companyfacts_book` 이
+`SEC_DILUTED_WAVG`(기준일 포함)로 밝힌다. 기준 이름과 기준일을 싣는다).
 
 **규칙**
 - 펀드(holder = 시리즈, 없으면 `cik:`)마다 **최신 보고일**(as_of 까지 산 제출이 있는 가장 늦은 보고일)의 위치 = `current`.
