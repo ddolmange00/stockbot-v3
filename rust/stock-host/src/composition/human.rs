@@ -215,9 +215,10 @@ pub const fn person_book(mode: ExecutionMode) -> EconomicBook {
 }
 
 /// What of `view`'s account refuses a person's new risk on `instrument` — its kill switch
-/// (engaged, or unreadable), its pause, its clock, its drain (the planner's gate 2), or an
-/// engaged scoped kill of [`HUMAN_MANUAL`] or of the instrument: [`HUMAN_ORDER_BLOCKED`] with the
-/// brake as its cause.
+/// (engaged, or unreadable), its pause, its drain (the planner's gate 2), an engaged scoped kill
+/// of [`HUMAN_MANUAL`] or of the instrument, and last its clock: [`HUMAN_ORDER_BLOCKED`] with the
+/// brake as its cause. The clock is the one brake that clears by itself, so it is named only
+/// when no brake a person must lift holds too (the runner waits on it, lead 6e 10-15).
 pub fn account_block(view: &CapitalView, instrument: &str) -> Option<HumanRefusal> {
     let cause = match view.kill {
         KillView::Engaged => Some(KILL_ENGAGED.to_owned()),
@@ -225,10 +226,6 @@ pub fn account_block(view: &CapitalView, instrument: &str) -> Option<HumanRefusa
         KillView::Absent | KillView::Clear => None,
     }
     .or_else(|| view.paused.then(|| NEW_RISK_PAUSED.to_owned()))
-    .or_else(|| {
-        view.clock_blocks_new_risk
-            .then(|| CLOCK_BLOCKS_NEW_RISK.to_owned())
-    })
     .or_else(|| view.draining.then(|| DRAINING.to_owned()))
     .or_else(|| {
         [
@@ -238,6 +235,10 @@ pub fn account_block(view: &CapitalView, instrument: &str) -> Option<HumanRefusa
         .into_iter()
         .find(|scope| view.kill_scopes.contains(scope))
         .map(|scope| format!("{KILL_SCOPE_ENGAGED}: {scope}"))
+    })
+    .or_else(|| {
+        view.clock_blocks_new_risk
+            .then(|| CLOCK_BLOCKS_NEW_RISK.to_owned())
     })?;
     Some(HumanRefusal::new(HUMAN_ORDER_BLOCKED, cause))
 }
@@ -248,6 +249,20 @@ pub const fn time_in_force(tif: stock_runtime::human::HumanTif) -> TimeInForce {
         stock_runtime::human::HumanTif::Day => TimeInForce::Day,
         stock_runtime::human::HumanTif::Opg => TimeInForce::Opg,
         stock_runtime::human::HumanTif::Cls => TimeInForce::Cls,
+    }
+}
+
+/// Whether a person's buy may go for `tif` on `market` (§9-3): `DAY` everywhere, `OPG` on KR, `CLS`
+/// on US for a `LIMIT` (`limited`) buy; any other is unplaceable, `TIF_NOT_FOR_MARKET`.
+pub fn order_tif(tif: TimeInForce, market: MarketId, limited: bool) -> Result<(), HumanRefusal> {
+    match (tif, market) {
+        (TimeInForce::Day, _) | (TimeInForce::Opg, MarketId::Kr) => Ok(()),
+        (TimeInForce::Cls, MarketId::Us) if limited => Ok(()),
+        (tif, _) => Err(unplaceable(format!(
+            "TIF_NOT_FOR_MARKET: {} on {}",
+            tif.code(),
+            market.code()
+        ))),
     }
 }
 
@@ -630,17 +645,7 @@ pub fn entry(
             )));
         }
     }
-    match (ask.tif, market) {
-        (TimeInForce::Day, _) | (TimeInForce::Opg, MarketId::Kr) => {}
-        (TimeInForce::Cls, MarketId::Us) if ask.limit.is_some() => {}
-        (tif, _) => {
-            return Err(unplaceable(format!(
-                "TIF_NOT_FOR_MARKET: {} on {}",
-                tif.code(),
-                market.code()
-            )));
-        }
-    }
+    order_tif(ask.tif, market, ask.limit.is_some())?;
     let (limit, reservation, ceiling) = match ask.limit {
         Some(limit) => (limit, limit, None),
         None => {

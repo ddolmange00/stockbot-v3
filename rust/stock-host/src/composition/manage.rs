@@ -1025,6 +1025,9 @@ pub enum Cause {
     HumanProtect,
     /// A human protective command for part of the lot.
     HumanReduce,
+    /// A person's `ADD` to the lot (`plan/impl/STAGE-BOUNDARIES.md` §9-3, U5d): a pyramid rung of
+    /// the shares they asked, under the reducer's pyramid rules ([`ManageRuntime::on_human_add`]).
+    HumanAdd,
     /// `STRATEGY.md` §7-1 ⑤ 악재공시 즉시 전량청산: an adverse DART filing
     /// usable since the lot's entry (`disclosure.rs`).
     AdverseDisclosure,
@@ -1125,6 +1128,7 @@ impl Cause {
             Cause::ProtectionDeadline => "PROTECTION_DEADLINE",
             Cause::HumanProtect => "HUMAN_PROTECT",
             Cause::HumanReduce => "HUMAN_REDUCE",
+            Cause::HumanAdd => "HUMAN_ADD",
             Cause::AdverseDisclosure => "ADVERSE_DISCLOSURE",
             Cause::AnticipatoryStop => "ANTICIPATORY_STOP",
             Cause::CloseConfirmBreak => "CLOSE_CONFIRM_BREAK",
@@ -1158,6 +1162,7 @@ impl Cause {
             "PROTECTION_DEADLINE" => Cause::ProtectionDeadline,
             "HUMAN_PROTECT" => Cause::HumanProtect,
             "HUMAN_REDUCE" => Cause::HumanReduce,
+            "HUMAN_ADD" => Cause::HumanAdd,
             "ADVERSE_DISCLOSURE" => Cause::AdverseDisclosure,
             "ANTICIPATORY_STOP" => Cause::AnticipatoryStop,
             "CLOSE_CONFIRM_BREAK" => Cause::CloseConfirmBreak,
@@ -1704,6 +1709,61 @@ pub struct ProtectRequest {
     /// How the person priced and timed the sell (§9-3 `order_type`, `limit_price`, `tif`);
     /// `None` = the marketable protective sell, for the day.
     pub sell: Option<HumanSell>,
+}
+
+/// A person's `ADD` to a held lot as the runner presents its handoff
+/// (`plan/impl/STAGE-BOUNDARIES.md` §9-3, U5d): the shares they asked, at their limit or a market
+/// buy's ceiling, for their time in force.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HumanAddRequest {
+    /// The command.
+    pub command_id: String,
+    /// `<account>:<lot>`.
+    pub position_id: String,
+    /// Shares to buy, whole.
+    pub quantity: Qty,
+    /// The order's limit: the person's, or a market buy's ceiling
+    /// (`composition::human::market_ceiling`).
+    pub limit: Price,
+    /// Its time in force.
+    pub tif: TimeInForce,
+    /// The popup's second amount confirmation, carried on the intent.
+    pub confirm_high_value: bool,
+    /// Recorded on the order's link beside its own numbers: a market buy's reservation and cap.
+    pub evidence: Vec<NumericObservation>,
+}
+
+/// What became of a person's `ADD` ([`ManageRuntime::on_human_add`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HumanAddOutcome {
+    /// Sent: the add's intent id.
+    Sent(String),
+    /// Not sent, the lot untouched: why, as a code — `LOT_UNKNOWN`, `LOT_NOT_OPEN`,
+    /// `LOT_CONTRADICTION`, `LOT_EXITING`, `PLAN_LIVE`, `ADD_LIVE`, `SELL_WORKING`,
+    /// `PRICE_SCALE`, a live cap's (`LIVE_ORDER_NOTIONAL_CAP`, `LIVE_DAILY_NEW_RISK_CAP`), or a
+    /// hold reason's (`ADD_REFUSED` — the reducer's pyramid rules —, `CASH_SHORT`) — and what
+    /// exactly.
+    Refused {
+        /// The code.
+        code: String,
+        /// What exactly.
+        detail: String,
+    },
+}
+
+/// What an add's order goes out as beyond its price and shares (U5d): a machine's add is `DAY`
+/// and confirms no high value ([`OrderTerms::MACHINE`]); a person's is theirs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OrderTerms {
+    tif: TimeInForce,
+    high_value: bool,
+}
+
+impl OrderTerms {
+    const MACHINE: OrderTerms = OrderTerms {
+        tif: TimeInForce::Day,
+        high_value: false,
+    };
 }
 
 /// A person's sell as they priced and timed it (`plan/impl/STAGE-BOUNDARIES.md` §9-3
@@ -4090,6 +4150,53 @@ impl ManageRuntime {
             work.put(lot);
             result
         })
+    }
+
+    /// A person's `ADD` ([`HumanAddRequest`], `plan/impl/STAGE-BOUNDARIES.md` §9-3, U5d): a
+    /// `PYRAMID` rung of the shares they asked at their limit, under the reducer's pyramid rules
+    /// as any add — in profit (no 물타기, `AGENTS.md` §2), at most three adds, each at most half
+    /// the previous leg, one at a time, the raised stop below the add's price — sent as a `LIMIT`
+    /// `BUY` for their time in force, actor `HUMAN`, the popup's amount confirmation on the
+    /// intent ([`Cause::HumanAdd`]). Its fills raise the stop as any add's (`new_avg − 1R /
+    /// new_qty`). It never sizes the person's shares down and never cancels an order for them: a
+    /// lot whose entry, main entry or ladder legs still work, or whose sell works, refuses it, as
+    /// does a live account's cap it does not fit whole, the account's free cash after the call's
+    /// buys, or a lot not open — [`HumanAddOutcome::Refused`], nothing changed. The account's
+    /// brakes and its link's room are the caller's to judge before it asks.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_human_add(
+        &mut self,
+        request: &HumanAddRequest,
+        session: Option<SessionState>,
+        calendar: &dyn MarketCalendar,
+        gates: &ManageGates,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<(ManageBatch, HumanAddOutcome), ManageError> {
+        if gates.writer_fenced {
+            return Err(ManageError::WriterFenced);
+        }
+        if !self.book.lots.contains_key(&request.position_id) {
+            return Ok((
+                ManageBatch::default(),
+                HumanAddOutcome::Refused {
+                    code: "LOT_UNKNOWN".to_owned(),
+                    detail: format!("{} is no lot management holds", request.position_id),
+                },
+            ));
+        }
+        let now = at.decision_at_ns();
+        let mut outcome = None;
+        let batch = self.run(seq, Some(now), |work| {
+            let mut lot = work.take(&request.position_id)?;
+            let result = same_market(calendar, lot.market())
+                .and_then(|()| human_add(work, &mut lot, request, session, calendar, gates, now));
+            work.put(lot);
+            outcome = Some(result?);
+            Ok(())
+        })?;
+        let outcome = outcome.ok_or(ManageError::Internal("a person's add decided nothing"))?;
+        Ok((batch, outcome))
     }
 
     /// `STRATEGY.md` §7-1 ⑤ 악재공시 즉시 전량청산 (module doc, "Calls"): each lot of
@@ -9609,6 +9716,7 @@ fn buy_fee_budget(notional: i128, qty: i128, rate: Fixed) -> i128 {
 /// call's earlier buys must hold it, and it goes out as a `LIMIT` `BUY` at the
 /// rung's price, `DAY`, with its `ORDER_INTENT` link — the lot's books naming
 /// the order from the moment the plan exists, its claim `HARD_RESERVED`.
+#[allow(clippy::too_many_arguments)]
 fn emit_add(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
@@ -9617,6 +9725,7 @@ fn emit_add(
     prefix: AddPrefix<'_>,
     intent_id: String,
     evidence: Vec<NumericObservation>,
+    terms: OrderTerms,
 ) -> Result<Added, ManageError> {
     if work.book.intents.contains_key(&intent_id) {
         return Err(ManageError::Internal("an add's intent id repeats"));
@@ -9990,6 +10099,12 @@ fn emit_add(
         book: lot.memory.book,
         actor: decision.actor,
     });
+    // A person's add carries the popup's amount confirmation (§9-3 confirmHighValueOrder).
+    let intent = if terms.high_value {
+        intent.with_high_value_confirmed()
+    } else {
+        intent
+    };
     let plan = ExecutionPlan {
         intents: vec![intent],
         intent_revision: 1,
@@ -10000,7 +10115,7 @@ fn emit_add(
             .copied()
             .unwrap_or(0),
         purpose: Purpose::Add,
-        tif: TimeInForce::Day,
+        tif: terms.tif,
         reservation_price: limit,
         fee_budget,
         decision: step,
@@ -10394,6 +10509,174 @@ fn pyramided(state: &PositionState) -> i64 {
 }
 
 // ── kill and human commands ──────────────────────────────────────────────────
+
+/// [`ManageRuntime::on_human_add`] on its lot.
+fn human_add(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    request: &HumanAddRequest,
+    session: Option<SessionState>,
+    calendar: &dyn MarketCalendar,
+    gates: &ManageGates,
+    now: i64,
+) -> Result<HumanAddOutcome, ManageError> {
+    let refused = |code: &str, detail: String| {
+        Ok(HumanAddOutcome::Refused {
+            code: code.to_owned(),
+            detail,
+        })
+    };
+    let lot_id = lot.lot_id.as_str().to_owned();
+    if !matches!(
+        lot.state.phase(),
+        PositionPhase::Open | PositionPhase::Reducing
+    ) {
+        return refused(
+            "LOT_NOT_OPEN",
+            format!("{lot_id} is {}", lot.state.phase().code()),
+        );
+    }
+    if lot.memory.contradicted {
+        return refused(
+            HoldReason::LotContradiction.code(),
+            format!("{lot_id}'s books are frozen on a fact they could not take"),
+        );
+    }
+    if let Some(cause) = lot.memory.x_exit {
+        return refused(
+            "LOT_EXITING",
+            format!("{lot_id} is leaving ({})", cause.code()),
+        );
+    }
+    let Some(book) = lot.state.pyramid_book() else {
+        return refused(
+            HoldReason::AddRefused.code(),
+            format!("{lot_id} was opened by its fill: no order records its base"),
+        );
+    };
+    // The person's own orders and the lot's plan are theirs to cancel (U8), never this add's.
+    if book.plan_live {
+        return refused(
+            "PLAN_LIVE",
+            format!(
+                "{lot_id}'s entry, main entry or ladder legs still work: cancel them first, an \
+                 add never does"
+            ),
+        );
+    }
+    if book.add_live {
+        return refused(
+            "ADD_LIVE",
+            format!("an add of {lot_id} still works: one add at a time"),
+        );
+    }
+    if let Some(intent) = lot
+        .memory
+        .exits
+        .iter()
+        .find(|(_, ticket)| ticket.order.working())
+        .map(|(intent, _)| intent.clone())
+    {
+        return refused(
+            "SELL_WORKING",
+            format!("{lot_id}'s sell {intent} works: no add beside it"),
+        );
+    }
+    let account = gates_of(gates, lot)?;
+    if request.limit.scale() != account.money_scale {
+        return refused(
+            "PRICE_SCALE",
+            format!(
+                "the add's limit is at scale {}, the account's money at {}",
+                request.limit.scale(),
+                account.money_scale
+            ),
+        );
+    }
+    // A live account's caps: the person's shares fit whole or the add is refused — never cut.
+    let spent = work
+        .live_spent
+        .get(lot.account.account_id())
+        .copied()
+        .unwrap_or(0);
+    match live_add_room(account, lot, None, spent, request.quantity, request.limit)? {
+        LiveRoom::Fits => {}
+        LiveRoom::Short(detail) => {
+            let code = detail
+                .split_once(": ")
+                .map_or("LIVE_ORDER_NOTIONAL_CAP", |(code, _)| code)
+                .to_owned();
+            return refused(&code, detail);
+        }
+        LiveRoom::Clip { shares, binding } => {
+            let code = if binding == "live_cap_daily" {
+                "LIVE_DAILY_NEW_RISK_CAP"
+            } else {
+                "LIVE_ORDER_NOTIONAL_CAP"
+            };
+            return refused(
+                code,
+                format!(
+                    "the account's {} leaves {shares} of the {} shares asked",
+                    if binding == "live_cap_daily" {
+                        "daily new-risk cap"
+                    } else {
+                        "per-order cap"
+                    },
+                    request.quantity.raw()
+                ),
+            );
+        }
+    }
+    let judge = Judge::new(gates, account, lot, session, now, calendar);
+    let decision = Decision {
+        cause: Cause::HumanAdd,
+        actor: ActionActor::Human,
+        facts: vec![EventId::new(format!("human:{}", request.command_id)).map_err(tape_error)?],
+        class: PriorityClass::Position,
+        source_seq: 0,
+        at_ns: now,
+        account,
+        context: judge.context(),
+    };
+    let rung = RungId::new(format!(
+        "pyramid{}",
+        lot.state
+            .ladder()
+            .rungs()
+            .iter()
+            .filter(|rung| rung.kind() == RungKind::Pyramid)
+            .count()
+            + 1
+    ))?;
+    let intent_id = decision.id(lot);
+    let mut evidence = request.evidence.clone();
+    evidence.push(observation("human_add_qty", request.quantity)?);
+    match emit_add(
+        work,
+        lot,
+        &decision,
+        AddRequest::Pyramid {
+            rung,
+            limit: request.limit,
+            qty: request.quantity,
+        },
+        AddPrefix::Lot,
+        intent_id,
+        evidence,
+        OrderTerms {
+            tif: request.tif,
+            high_value: request.confirm_high_value,
+        },
+    )? {
+        Added::Sent(intent) => Ok(HumanAddOutcome::Sent(intent)),
+        Added::Held(reason, detail, _) => refused(reason.code(), detail.unwrap_or_default()),
+        Added::NoBudget => refused(
+            HoldReason::AddRefused.code(),
+            "the lot's 1R has no share left for it".to_owned(),
+        ),
+    }
+}
 
 /// A human command for the lot's whole quantity or more protects it; one for
 /// less reduces it.
@@ -10896,6 +11179,7 @@ mod tests {
                 Cause::ProtectionDeadline,
                 Cause::HumanProtect,
                 Cause::HumanReduce,
+                Cause::HumanAdd,
                 Cause::AdverseDisclosure,
                 Cause::AnticipatoryStop,
                 Cause::CloseConfirmBreak,

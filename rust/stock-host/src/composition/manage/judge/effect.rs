@@ -457,6 +457,7 @@ pub(super) fn add(
         add.prefix,
         add.intent_id,
         add.evidence,
+        super::super::OrderTerms::MACHINE,
     )
 }
 
