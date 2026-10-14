@@ -3,7 +3,7 @@
    * §22 명령 영수증 한 건(ui.human_command_receipt.v1) — 명령 id · 무엇 · 대상 · 사유 · 원장 상태 · 판정 · 거부 사유 원문 ·
    * revision(화면이 본 값 → 원장이 본 값) · 시각. P-11 결과와 P-10 기록이 같이 쓴다. 값은 서버 영수증 그대로.
    */
-  import type { Receipt } from '../data/commands';
+  import type { Receipt, ReceiptHandoff } from '../data/commands';
   import { kstStamp } from '../format';
   import { reasonText } from '../blank';
   import { say } from '../glossary';
@@ -19,6 +19,55 @@
    * 거부 설명 — 런타임이 `코드: 설명` 으로 적은 것(실거래 켜기 거부 · 집행이 넘긴 막힘 코드)은 사전 말로 쓰고 원문은 툴팁.
    * 사전에 없는 코드나 그냥 문장은 원문 그대로.
    */
+  /** 사전 말 한 마디(집행 사유 레지스트리) — 없으면 null(원문은 툴팁에만). */
+  function codeWord(code: string | null): string | null {
+    if (!code) return null;
+    const view = conditionView(code, ['exec']);
+    return view.known ? view.text : null;
+  }
+
+  /**
+   * 러너가 이 사람 주문에 한 일 한 줄 — 서버의 reading 을 문장으로(판정은 서버 것). 시장가 매수의 지정가는 최대 체결가로 부른다.
+   */
+  function handoffLine(h: ReceiptHandoff): { text: string; warn: boolean; tip: string } {
+    const o = h.order;
+    const price = o?.limit_price ? (o.ceiling ? `최대 체결가 ${o.limit_price}` : `지정가 ${o.limit_price}`) : '시장가';
+    const why = codeWord(o?.refusal ?? null) ?? codeWord(h.cause);
+    const tip = [h.code ? `코드 ${h.code}` : null, `원인 ${h.cause}`, o?.refusal ? `거부 ${o.refusal}` : null].filter((x) => x !== null).join(' · ');
+    switch (h.reading) {
+      case 'WORKING':
+        return {
+          text: `주문 나감 — ${price} · ${o?.filled ?? '0'}/${o?.qty ?? '?'}주 체결, 남은 ${o?.remaining ?? '?'}주가 ${o?.limit_price ?? '그 가격'}에 걸려 있음(취소 · 정정 가능)`,
+          warn: false,
+          tip,
+        };
+      case 'FILLED':
+        return { text: `체결 완료 — ${o?.filled ?? ''}주 · ${price}`, warn: false, tip };
+      case 'CANCELLED':
+        return { text: `주문 취소됨${o ? ` — ${o.filled}/${o.qty}주 체결 뒤` : ''}`, warn: false, tip };
+      case 'REJECTED':
+        return { text: `주문이 거부됨${why ? ` — ${why}` : ''}`, warn: true, tip };
+      case 'CANCEL_SENT':
+        return { text: '취소 요청이 나감 — 증권사의 답을 기다림', warn: false, tip };
+      case 'ORDER_GONE':
+        return { text: `정정 실패 — 원주문은 취소됐고 새 주문은 ${h.code === 'MODIFY_REPLACE_REFUSED' ? '나가지 못함' : '거부됨'}${why ? `(${why})` : ''}: 지금 이 주문은 없음`, warn: true, tip };
+      case 'ORDER_STANDS':
+        return { text: '정정 안 됨 — 증권사가 취소를 거부해 원주문이 그대로 남아 있음', warn: true, tip };
+      case 'FILLED_NO_REPLACE':
+        return { text: '취소 확인 전에 남은 수량이 체결됨 — 새 주문 없음', warn: false, tip };
+      case 'NOT_ISSUED':
+        return { text: `러너가 주문을 내지 않음 — ${codeWord(h.code) ?? '거부'}${codeWord(h.cause) ? ` · ${codeWord(h.cause)}` : ''}`, warn: true, tip };
+      case 'ISSUED':
+        return { text: '주문 나감 — 주문 기록은 아직 읽지 못함', warn: false, tip };
+      case 'PROTECT_FILLED':
+        return { text: '보호 매도 체결로 위임 종료', warn: false, tip };
+      case 'PROTECT_RECONCILED':
+        return { text: '증권사 대사로 보호 매도 확인 · 위임 종료', warn: false, tip };
+      case 'PROTECT_EXPIRED':
+        return { text: '보호 매도 위임이 기한 만료로 종료', warn: false, tip };
+    }
+  }
+
   const refusal = $derived.by(() => {
     const detail = receipt.ledger?.rejection?.detail ?? null;
     if (detail === null) return null;
@@ -51,6 +100,10 @@
       · {s.stage === 'INTAKE' ? '접수' : '전달'} 때 원장 {s.current_revision}(바뀐 채 보호 명령으로 통과 · 기록)
     {/each}
   </p>
+  {#if receipt.handoff}
+    {@const h = handoffLine(receipt.handoff)}
+    <p class="line" class:refused={h.warn}><span use:tip={h.tip}>러너 — {h.text}</span>{#if receipt.handoff.resolved_at} · {kstStamp(receipt.handoff.resolved_at, now.ms)}{/if}</p>
+  {/if}
   {#if receipt.door_error}<p class="line refused">전달 — {receipt.door_error}</p>{/if}
 </div>
 

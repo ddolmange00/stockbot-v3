@@ -114,6 +114,48 @@ export interface StaleObserved {
   at: string | null;
 }
 
+/** 서버가 정한 러너 처리 결과의 뜻(`command_handoff` reading) — 화면은 이 값을 문장으로 옮길 뿐이다. */
+export const HANDOFF_READINGS = [
+  'WORKING',
+  'FILLED',
+  'CANCELLED',
+  'REJECTED',
+  'CANCEL_SENT',
+  'ORDER_GONE',
+  'ORDER_STANDS',
+  'FILLED_NO_REPLACE',
+  'NOT_ISSUED',
+  'ISSUED',
+  'PROTECT_FILLED',
+  'PROTECT_RECONCILED',
+  'PROTECT_EXPIRED',
+] as const;
+
+/** 사람 주문 명령에 러너가 한 일(runtime gen 26 `human_handoff_resolutions`) — 원인이 주문이면 그 주문. */
+export interface ReceiptHandoff {
+  resolution: string;
+  /** 등록 코드(나감 · 거부 · 정정의 경우) — 보호 위임의 해소는 null. */
+  code: string | null;
+  /** 주문 id · 거부 원인 코드 · 체결 id. */
+  cause: string;
+  resolved_at: string | null;
+  reading: (typeof HANDOFF_READINGS)[number];
+  order: {
+    intent_id: string;
+    side: string;
+    kind: string;
+    limit_price: string | null;
+    /** 시장가 매수의 최대 체결가(이 주문의 지정가). */
+    ceiling: boolean;
+    qty: string;
+    filled: string;
+    remaining: string;
+    state: string;
+    /** 사전 검사 거부 · 증권사 거부 코드. */
+    refusal: string | null;
+  } | null;
+}
+
 export interface Receipt {
   command_id: string;
   kind: string | null;
@@ -136,6 +178,9 @@ export interface Receipt {
   } | null;
   ledger_blank_reason: string | null;
   door_error: string | null;
+  /** 러너가 이 주문 명령에 한 일 — 주문 명령이 아니거나 아직이면 null(까닭은 handoff_blank_reason). 옛 서버면 칸 없음 = null. */
+  handoff: ReceiptHandoff | null;
+  handoff_blank_reason: string | null;
 }
 
 export interface CommandsData {
@@ -297,6 +342,40 @@ export function parseReceiptData(value: unknown, path: string): Receipt {
           })(),
     ledger_blank_reason: strOrNull(has(o, 'ledger_blank_reason', path), `${path}.ledger_blank_reason`),
     door_error: strOrNull(has(o, 'door_error', path), `${path}.door_error`),
+    handoff: parseHandoff(opt(o, 'handoff') ?? null, `${path}.handoff`),
+    handoff_blank_reason: strOrNull(opt(o, 'handoff_blank_reason') ?? null, `${path}.handoff_blank_reason`),
+  };
+}
+
+function parseHandoff(value: unknown, path: string): ReceiptHandoff | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  const order = has(o, 'order', path);
+  return {
+    resolution: str(has(o, 'resolution', path), `${path}.resolution`),
+    code: strOrNull(has(o, 'code', path), `${path}.code`),
+    cause: str(has(o, 'cause', path), `${path}.cause`),
+    resolved_at: timeOrNull(has(o, 'resolved_at', path), `${path}.resolved_at`),
+    reading: oneOf(has(o, 'reading', path), `${path}.reading`, HANDOFF_READINGS),
+    order:
+      order === null
+        ? null
+        : (() => {
+            const p = `${path}.order`;
+            const r = obj(order, p);
+            return {
+              intent_id: str(has(r, 'intent_id', p), `${p}.intent_id`),
+              side: str(has(r, 'side', p), `${p}.side`),
+              kind: str(has(r, 'kind', p), `${p}.kind`),
+              limit_price: strOrNull(has(r, 'limit_price', p), `${p}.limit_price`),
+              ceiling: bool(has(r, 'ceiling', p), `${p}.ceiling`),
+              qty: str(has(r, 'qty', p), `${p}.qty`),
+              filled: str(has(r, 'filled', p), `${p}.filled`),
+              remaining: str(has(r, 'remaining', p), `${p}.remaining`),
+              state: str(has(r, 'state', p), `${p}.state`),
+              refusal: strOrNull(has(r, 'refusal', p), `${p}.refusal`),
+            };
+          })(),
   };
 }
 

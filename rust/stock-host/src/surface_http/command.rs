@@ -81,6 +81,7 @@ use stock_surface::{
 };
 
 use super::blank;
+use super::command_handoff::HandoffReader;
 use super::envelope::{Effort, Published, SourceFile};
 use super::materializer::now_us;
 use super::runtime::read::{self, ControlView, HealthDocs};
@@ -1593,12 +1594,15 @@ impl Gate {
         };
         let (recent, recent_blank) = match read_recent(&db, HISTORY) {
             Ok(records) => {
+                // One read of runtime.sqlite for every receipt's runner answer.
+                let handoffs = HandoffReader::open(&config.state_dir);
                 let rows: Vec<Value> = records
                     .iter()
                     .map(|r| {
                         let id = r.command().command_id().as_str();
                         let (asked, blank) = asked_of(&journal, id);
-                        receipt_value(id, asked, blank, Some(r), None, false, None)
+                        let handoff = handoffs.handoff(id, market_buy(asked));
+                        receipt_value(id, asked, blank, Some(r), None, false, None, handoff)
                     })
                     .collect();
                 let blank = rows
@@ -2201,6 +2205,18 @@ fn asked_of<'j>(
     }
 }
 
+/// Whether the asked command is a market buy (`NEW_ENTRY` / `ADD` with `MARKET`): the runner
+/// sends it as a LIMIT at its ceiling (§9-3 H2 ②), which its order's limit then is.
+fn market_buy(asked: Option<&Asked>) -> bool {
+    asked.is_some_and(|a| {
+        matches!(a.kind.as_str(), "NEW_ENTRY" | "ADD")
+            && a.payload.as_ref().and_then(|p| p.order_type.as_deref()) == Some("MARKET")
+    })
+}
+
+/// A receipt (`ui.human_command_receipt.v1`); `handoff` = the runner's answer to a person's order
+/// and its blank reason ([`HandoffReader::handoff`]).
+#[allow(clippy::too_many_arguments)]
 fn receipt_value(
     id: &str,
     asked: Option<&Asked>,
@@ -2209,6 +2225,7 @@ fn receipt_value(
     ledger_blank: Option<String>,
     in_flight: bool,
     door_error: Option<String>,
+    handoff: (Value, Value),
 ) -> Value {
     // No ledger row and nothing in flight: FAILED only when this process holds
     // the door's failure; otherwise the outcome is unknown — after a surface
@@ -2293,7 +2310,12 @@ fn receipt_value(
             .or(unknown)
             .or_else(|| record.is_none().then(|| "원장(human.sqlite)에 아직 행이 없음".to_string())),
         "door_error": door_error,
+        // §9-3: how the runner acted on a person's order — issued, refused, a correction's case.
+        "handoff": handoff.0,
     });
+    if receipt["handoff"].is_null() {
+        receipt["handoff_blank_reason"] = handoff.1;
+    }
     let asked_here = asked.is_some();
     blank::reason_nulls(&mut receipt, |key| match key {
         "door_error" => {
@@ -2347,6 +2369,7 @@ impl Gate {
         if asked.is_none() && record.is_none() && !in_flight && door_error.is_none() {
             return None;
         }
+        let handoff = HandoffReader::open(&setup.config.state_dir).handoff(id, market_buy(asked));
         Some(receipt_value(
             id,
             asked,
@@ -2355,6 +2378,7 @@ impl Gate {
             ledger_blank,
             in_flight,
             door_error,
+            handoff,
         ))
     }
 }
