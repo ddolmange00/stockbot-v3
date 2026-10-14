@@ -570,6 +570,20 @@ pub enum TossListStatus {
     Closed,
 }
 
+/// Whether an UNKNOWN create may be asked again under its key now (safety
+/// audit 2026-10-14, CRIT-3). An in-window re-ask can be the first send that
+/// reaches the broker (the first was lost before Toss read it), so for an order
+/// that adds risk it must stand on what preflight stood on: the driver re-reads
+/// the account's kill and its ON right before and passes the verdict here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReaskGate {
+    /// A protective order, or new risk on a clear kill and an ON account.
+    Open,
+    /// New risk the kill or the ON blocks now, with why: no re-ask — only the
+    /// order lists may name what the first send became.
+    Blocked(String),
+}
+
 /// The client's `match_order` answer, by order id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TossMatch {
@@ -1812,11 +1826,14 @@ impl TossLiveVenue {
     ///   rows already another intent's removed — a unique match resolves, none
     ///   waits (then an operator's), several are an operator's at once.
     ///
-    /// Never grounds to send a new order.
+    /// Never grounds to send a new order. A re-ask the `reask` gate blocks
+    /// (CRIT-3: new risk under a kill or without ON) is not made: the order
+    /// lists decide, in the window as past it.
     pub fn match_unknown(
         &mut self,
         attempt: &BrokerAttempt,
         order: &BookedOrder,
+        reask: ReaskGate,
         now_ns: i64,
     ) -> UnknownVerdict {
         self.clock_ns = self.clock_ns.max(now_ns);
@@ -1874,6 +1891,7 @@ impl TossLiveVenue {
         };
         if self.io.resend_is_idempotent(attempt.attempt_at_ns, now_ns)
             && self.io.order_capable().is_ok()
+            && reask == ReaskGate::Open
         {
             let due = self
                 .resent
@@ -1931,7 +1949,8 @@ impl TossLiveVenue {
                 ),
             };
         }
-        // Past the window: the broker's records only.
+        // Past the window, or a re-ask the gate blocks: the broker's records
+        // only.
         let asked = self
             .lists_asked_ns
             .is_none_or(|at| now_ns.saturating_sub(at) >= ROW_REFRESH_NS);

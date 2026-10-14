@@ -197,7 +197,7 @@ use super::kis_venue::{
 };
 use super::market_feed::{FeedAdvance, FeedError, ShadowMarketFeed};
 use super::toss_venue::{
-    BackupOutcome, LiveLotProtection, LivePreflight, LiveVenueStatus, TossLiveVenue,
+    BackupOutcome, LiveLotProtection, LivePreflight, LiveVenueStatus, ReaskGate, TossLiveVenue,
 };
 use super::{
     ArmResults, BookReconcile, CrashPoint, ExecutionAdapter, IntentHandoff, KillSource,
@@ -2804,9 +2804,10 @@ impl ExecdDriver {
         let Some(attempt) = host.broker_attempt(intent)? else {
             return Ok(());
         };
+        let gate = self.reask_gate(live, current);
         match self.lives[live]
             .venue
-            .match_unknown(&attempt, current, now.unix_ns)
+            .match_unknown(&attempt, current, gate, now.unix_ns)
         {
             UnknownVerdict::Resolved(resolution) => {
                 match host.resolve_broker_unknown(intent, &resolution, now) {
@@ -2826,6 +2827,42 @@ impl ExecdDriver {
             }
         }
         Ok(())
+    }
+
+    /// Whether an UNKNOWN live create may be asked again under its key now
+    /// (CRIT-3): a protective order always may; one that adds risk only on a
+    /// clear kill (the account's and the order's scoped ones, read now) and an
+    /// account that is ON now — the re-ask may be the first send that reaches
+    /// the broker.
+    fn reask_gate(&self, live: usize, current: &BookedOrder) -> ReaskGate {
+        if !current.handoff.plan.purpose.is_new_risk() {
+            return ReaskGate::Open;
+        }
+        let order = &current.handoff.order;
+        let strategy = current
+            .handoff
+            .plan
+            .intents
+            .first()
+            .map(|intent| intent.strategy_id().as_str());
+        match self
+            .kills
+            .kill_scoped(order.account_id(), strategy, order.instrument_id().as_str())
+        {
+            super::KillRead::Clear => {}
+            super::KillRead::Engaged => {
+                return ReaskGate::Blocked("the kill switch is engaged".to_string());
+            }
+            super::KillRead::Unreadable(why) => {
+                return ReaskGate::Blocked(format!("the kill switch does not read: {why}"));
+            }
+        }
+        let (_, read) = self.lives[live].venue.approval_evidence();
+        if read.is_on() {
+            ReaskGate::Open
+        } else {
+            ReaskGate::Blocked(format!("the account is not ON ({})", read.code()))
+        }
     }
 
     /// One working live order (`TossLiveVenue::check_working`).

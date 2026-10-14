@@ -31,9 +31,9 @@ use stock_execution::{
 use stock_host::execution::kis_venue::{PaperCostSchedule, UnknownVerdict, WorkingVerdict};
 use stock_host::execution::live_approval::{LiveApprovalRead, LiveApprovalSource};
 use stock_host::execution::toss_venue::{
-    BackupOutcome, LiveLotProtection, TossAccountCache, TossBackupStop, TossBrokerIo, TossChannel,
-    TossDec, TossListStatus, TossLiveVenue, TossLiveVenueConfig, TossMatch, TossNewOrder,
-    TossOrderRow, TossOrderStatus, TossOrderType, TossSend, TossTif,
+    BackupOutcome, LiveLotProtection, ReaskGate, TossAccountCache, TossBackupStop, TossBrokerIo,
+    TossChannel, TossDec, TossListStatus, TossLiveVenue, TossLiveVenueConfig, TossMatch,
+    TossNewOrder, TossOrderRow, TossOrderStatus, TossOrderType, TossSend, TossTif,
 };
 use stock_host::execution::{BrokerAdapter, CrashPoint, ExecutionPlan};
 use stock_position::{Purpose, Side};
@@ -543,7 +543,7 @@ fn an_unknown_create_is_named_by_its_own_key_inside_the_window() {
     let at = world.tick().unix_ns;
     let order = current(&mut world, &id);
     assert!(matches!(
-        venue.match_unknown(&attempt, &order, at),
+        venue.match_unknown(&attempt, &order, ReaskGate::Open, at),
         UnknownVerdict::Pending(_)
     ));
     let creates = io.with(|s| s.creates.clone());
@@ -558,7 +558,9 @@ fn an_unknown_create_is_named_by_its_own_key_inside_the_window() {
     });
     venue.poll(&book(&mut world), at);
     let order = current(&mut world, &id);
-    let UnknownVerdict::Resolved(resolution) = venue.match_unknown(&attempt, &order, at) else {
+    let UnknownVerdict::Resolved(resolution) =
+        venue.match_unknown(&attempt, &order, ReaskGate::Open, at)
+    else {
         panic!("expected a resolution");
     };
     let now = world.tick();
@@ -602,7 +604,7 @@ fn a_reask_refused_for_its_own_token_keeps_the_attempt_unknown() {
     let at = world.tick().unix_ns;
     let order = current(&mut world, &id);
     assert!(matches!(
-        venue.match_unknown(&attempt, &order, at),
+        venue.match_unknown(&attempt, &order, ReaskGate::Open, at),
         UnknownVerdict::Pending(_)
     ));
     assert_eq!(world.order_state(&id), "UNKNOWN_RECOVERY");
@@ -627,13 +629,46 @@ fn a_reask_refused_for_its_own_token_keeps_the_attempt_unknown() {
     let attempt = world.execd().broker_attempt(&id).unwrap().unwrap();
     let at = world.tick().unix_ns;
     let order = current(&mut world, &id);
-    let UnknownVerdict::Resolved(resolution) = venue.match_unknown(&attempt, &order, at) else {
+    let UnknownVerdict::Resolved(resolution) =
+        venue.match_unknown(&attempt, &order, ReaskGate::Open, at)
+    else {
         panic!("a business refusal is the first result");
     };
     assert_eq!(
         resolution.observed,
         stock_domain::execution::OrderState::Rejected
     );
+}
+
+/// CRIT-3: a new-risk create whose answer was lost is not asked again under
+/// its key while the kill or the ON blocks it — the order lists decide, and
+/// nothing more is sent.
+#[test]
+fn a_blocked_reask_sends_nothing_and_asks_the_lists() {
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    io.with(|s| {
+        s.create_answers = vec![TossSend::Unknown {
+            stage: "timeout".to_string(),
+        }];
+    });
+    let id = live_buy(&mut world, "t-reask-blocked", 10);
+    drive(&mut world, &id, &mut venue);
+    let attempt = world.execd().broker_attempt(&id).unwrap().unwrap();
+    let at = world.tick().unix_ns;
+    let order = current(&mut world, &id);
+    assert!(matches!(
+        venue.match_unknown(
+            &attempt,
+            &order,
+            ReaskGate::Blocked("the kill switch is engaged".to_string()),
+            at
+        ),
+        UnknownVerdict::Pending(_)
+    ));
+    assert_eq!(io.with(|s| s.creates.len()), 1, "no re-ask under the key");
+    assert!(io.with(|s| s.lists_asked.contains(&TossListStatus::Open)));
 }
 
 #[test]
@@ -653,7 +688,7 @@ fn past_the_window_only_a_unique_list_match_resolves_and_nothing_is_resent() {
     let at = world.tick().unix_ns;
     let order = current(&mut world, &id);
     assert!(matches!(
-        venue.match_unknown(&attempt, &order, at),
+        venue.match_unknown(&attempt, &order, ReaskGate::Open, at),
         UnknownVerdict::Pending(_)
     ));
     assert!(io.with(|s| s.lists_asked.contains(&TossListStatus::Closed)));
@@ -663,13 +698,13 @@ fn past_the_window_only_a_unique_list_match_resolves_and_nothing_is_resent() {
         s.matched = Some(TossMatch::None);
     });
     assert!(matches!(
-        venue.match_unknown(&attempt, &order, at),
+        venue.match_unknown(&attempt, &order, ReaskGate::Open, at),
         UnknownVerdict::Pending(_)
     ));
     // Two could be the attempt's: an operator decides.
     io.with(|s| s.matched = Some(TossMatch::Ambiguous(vec!["a".into(), "b".into()])));
     assert!(matches!(
-        venue.match_unknown(&attempt, &order, at),
+        venue.match_unknown(&attempt, &order, ReaskGate::Open, at),
         UnknownVerdict::ManualIntervention(_)
     ));
     assert_eq!(
