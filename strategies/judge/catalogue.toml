@@ -1637,7 +1637,7 @@ note = "the account lets a pyramid add go out with no top of book (unquoted_adds
 name = "reissue_backoff_holds"
 unknown = "skip"
 owner = "de"
-note = "a protective re-issue backoff still holds: same date, its refusal's axis not released, no lock lifted, now before its end (backoff_holds; an expired one is dropped)"
+note = "a re-issue backoff still holds the sell: the lot's protective one (same date, its refusal's axis not released, no lock lifted, now before its end; backoff_holds, an expired one dropped), a person's command's own refused sell's (human_back_off), a discretionary exit's cause's (exit_back_off)"
 
 [[predicate]]
 name = "add_live"
