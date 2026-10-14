@@ -1260,7 +1260,8 @@ pub struct LiveVenueStatus {
 impl LiveVenueStatus {
     /// The status of the declared live account `account_id` execd did not
     /// open: `DISABLED` for `code`, `detail` (path and key names at most,
-    /// never a value) as its one reason.
+    /// never a value) as its one reason. Its `approval` is `OFF` until
+    /// [`LiveVenueStatus::with_approval`] states the ledger's read.
     pub fn disabled(account_id: &str, code: &'static str, detail: &str) -> LiveVenueStatus {
         LiveVenueStatus {
             account_id: account_id.to_string(),
@@ -1284,6 +1285,30 @@ impl LiveVenueStatus {
             backup_stops: Vec::new(),
             backup_outcomes: Vec::new(),
         }
+    }
+
+    /// The same status with the account's ON as the ledger reads it now —
+    /// a disabled venue's too (safety audit LOW (b)): the ledger may hold an
+    /// ON this execd cannot act on, and the status says so instead of `OFF`.
+    #[must_use]
+    pub fn with_approval(mut self, read: &LiveApprovalRead) -> LiveVenueStatus {
+        let (command_id, since) = match read {
+            LiveApprovalRead::On {
+                command_id,
+                approved_at_ns,
+                ..
+            } => (Some(command_id.clone()), Some(*approved_at_ns)),
+            LiveApprovalRead::Off {
+                command_id,
+                revoked_at_ns,
+                ..
+            } => (command_id.clone(), *revoked_at_ns),
+            LiveApprovalRead::Unreadable { .. } => (None, None),
+        };
+        self.approval = read.code();
+        self.approval_command_id = command_id;
+        self.approval_since_ns = since;
+        self
     }
 }
 

@@ -147,3 +147,25 @@ fn only_a_business_refusal_of_a_reask_is_the_first_result() {
         assert!(!first_result_refusal(status), "{status}");
     }
 }
+
+/// Safety audit LOW (b): a disabled venue's status states the ledger's ON as
+/// read, not always `OFF`.
+#[test]
+fn a_disabled_venue_states_the_ledgers_on() {
+    let disabled = LiveVenueStatus::disabled("KR-LIVE-1", "LIVE_CLIENT_ABSENT", "no client");
+    assert_eq!(disabled.approval, "OFF");
+    let on = disabled.clone().with_approval(&LiveApprovalRead::On {
+        command_id: "CMD-ON".to_string(),
+        actor: "owner".to_string(),
+        approved_at_ns: 7,
+    });
+    assert_eq!(on.approval, "ON");
+    assert_eq!(on.approval_command_id.as_deref(), Some("CMD-ON"));
+    assert_eq!(on.approval_since_ns, Some(7));
+    assert_eq!(on.state, LIVE_VENUE_DISABLED, "still disabled");
+    let unreadable = disabled.with_approval(&LiveApprovalRead::Unreadable {
+        reason: "locked".to_string(),
+    });
+    assert_eq!(unreadable.approval, "UNREADABLE");
+    assert_eq!(unreadable.approval_command_id, None);
+}
