@@ -580,6 +580,19 @@ fn visit_contributions(
 ///
 /// A partition that cannot be read or did not verify.
 pub fn read_filings(lake: &Path) -> Result<Vec<Filing>> {
+    read_filings_where(lake, |_| true)
+}
+
+/// The filings whose `FILING` row `keep` accepts (a holder's or a fund's), the others never
+/// held: a reader of one stock or one fund holds its filings, not the lake's.
+///
+/// # Errors
+///
+/// As [`read_filings`].
+pub fn read_filings_where(
+    lake: &Path,
+    keep: impl Fn(&NportContributionRow<'_>) -> bool,
+) -> Result<Vec<Filing>> {
     let mut out = Vec::new();
     visit_contributions(
         lake,
@@ -588,7 +601,9 @@ pub fn read_filings(lake: &Path) -> Result<Vec<Filing>> {
             value: "FILING",
         },
         |row| {
-            out.push(filing_of(row)?);
+            if keep(row) {
+                out.push(filing_of(row)?);
+            }
             Ok(())
         },
     )?;
@@ -690,14 +705,32 @@ pub fn holdings_as_of(lake: &Path, instrument_id: &str, as_of_ns: i64) -> Result
     let parts = read_parts(lake, instrument_id)?;
     let mut aggregates: Vec<Aggregate> = aggregate(&parts, &live).into_values().collect();
     aggregates.sort_by(|a, b| b.report_date.cmp(&a.report_date));
-    let missing = missing_quarters(lake)?
-        .into_iter()
-        .filter_map(|quarter| quarter_end(&quarter).map(|end| (quarter, end)))
-        .collect();
     Ok(Holdings {
         aggregates,
-        missing,
+        missing: coverage_gaps(lake)?,
     })
+}
+
+/// [`missing_quarters`] with each quarter's end: `(data set, the latest report date it can
+/// touch)` ([`Holdings::missing`]).
+///
+/// # Errors
+///
+/// As [`missing_quarters`].
+pub fn coverage_gaps(lake: &Path) -> Result<Vec<(String, String)>> {
+    Ok(missing_quarters(lake)?
+        .into_iter()
+        .filter_map(|quarter| quarter_end(&quarter).map(|end| (quarter, end)))
+        .collect())
+}
+
+/// The calendar quarter (`YYYYqN`) of an ISO date — the partition a filing of that filing date
+/// sits in (its edges' and its parts').
+pub fn quarter_of_date(iso: &str) -> Option<String> {
+    let year: i32 = iso.get(..4)?.parse().ok()?;
+    let month: u32 = iso.get(5..7)?.parse().ok()?;
+    (iso.len() == 10 && (1..=12).contains(&month))
+        .then(|| format!("{year}q{}", (month - 1) / 3 + 1))
 }
 
 #[cfg(test)]

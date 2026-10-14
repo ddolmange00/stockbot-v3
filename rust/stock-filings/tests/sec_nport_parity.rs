@@ -4,7 +4,8 @@
 //! the same zip and resolver — `gen_expected.py`) column by column; then the filing-quarter
 //! commit: first write, a known release, a re-observation and a revision; then the filings'
 //! parts (`nport_contributions.v1`), summed by the reader's rule, against every Python
-//! `us_nport__*` aggregate row (the per-data-set sums they replace), and their commit.
+//! `us_nport__*` aggregate row (the per-data-set sums they replace), and their commit; then the
+//! desk's read models (`stock_analysis::nport_models`) over both committed datasets.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -12,7 +13,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
-use stock_analysis::nport::{Filing, Part, aggregate, latest_filings};
+use stock_analysis::nport::{DecimalSum, Filing, Part, aggregate, latest_filings, read_parts};
+use stock_analysis::nport_models::{
+    Exact, Lakes, Measured, NportIndex, SharesOutstanding, fund_quarters, fund_view,
+    load_fund_edges, load_fund_view, load_overlap, load_stock_holders, shares_outstanding,
+    stock_holders,
+};
 use stock_analysis::relations_lake::edge_id;
 use stock_domain::canonical::{
     NPORT_CONTRIBUTIONS_DATASET, RELATIONS_DATASET, date32_to_iso, relations_batch,
@@ -515,4 +521,213 @@ fn the_parts_are_written_once_and_ordered_by_instrument() {
         .map(|(kind, id)| (u8::from(kind == "ISSUER"), u8::from(id.is_none()), id))
         .collect();
     assert!(ranks.windows(2).all(|w| w[0] <= w[1]), "not ordered");
+}
+
+/// The read models over the committed fixture (edges and parts in one lake) against the
+/// Python's rows: the fund view of the fixture's largest fund (five reports of one series filed
+/// in one data set: the latest against the one before) and a stock's month-by-month holdings.
+#[test]
+fn the_models_read_the_committed_fixture() {
+    let (staged, ..) = staged();
+    let lake = Scratch::new("nport-models");
+    let revision = release_revision(DATA_SET, "8cf6c45c44fe80feaaaa");
+    commit(&lake.0, &staged, &revision, |_| {});
+    stage_resolution(&staged.db, &staged.holdings).expect("resolution");
+    commit_contributions(&lake.0, DATA_SET, &revision, stamps(), false, |sink| {
+        contributions(&staged.db, DATA_SET, DATA_SET, sink).map(|_| ())
+    })
+    .expect("parts");
+    let at = stamps().available_at_ns;
+    let index = NportIndex::load(&lake.0).expect("index");
+    assert_eq!(index.filings.len(), 37);
+    assert!(index.gaps.is_empty(), "edges and parts both hold 2026q3");
+    let tickers = |id: &str| -> Option<String> {
+        id.strip_prefix("US-FUND-")
+            .or_else(|| id.strip_prefix("US-"))
+            .map(str::to_string)
+    };
+    let expected = json_file("expected.json");
+
+    // The fund, from the Python's edges: each key's weights summed per report date.
+    const FUND: &str = "US-FUND-IPYSX";
+    let quarters = fund_quarters(&index, FUND, at).expect("the index names the fund");
+    assert_eq!(quarters.into_iter().collect::<Vec<_>>(), ["2026q3"]);
+    let edges = load_fund_edges(&lake.0, &index, FUND, at).expect("edges");
+    assert_eq!(edges.len(), 636);
+    let view = fund_view(&index, FUND, &edges, &tickers, at, 25);
+    let relations = table(&expected["relations"]);
+    let weights = |period: &str| -> BTreeMap<String, DecimalSum> {
+        let mut out: BTreeMap<String, DecimalSum> = BTreeMap::new();
+        for row in &relations {
+            if row["src_instrument_id"] != json!(FUND) || row["period"] != json!(period) {
+                continue;
+            }
+            let key = row["dst_instrument_id"]
+                .as_str()
+                .or_else(|| row["dst_node"].as_str())
+                .expect("key");
+            let sum = out.entry(key.to_string()).or_default();
+            if let (Some(raw), Some(scale)) =
+                (row["weight_raw"].as_i64(), row["weight_scale"].as_u64())
+            {
+                sum.add_exact((raw, u8::try_from(scale).expect("scale")), 1);
+            }
+        }
+        out
+    };
+    let (now, before) = (weights("2026-06-30"), weights("2026-03-31"));
+    assert_eq!((now.len(), before.len()), (124, 119));
+    let report_date = |r: &Option<stock_analysis::nport_models::ReportRef>| {
+        r.as_ref().map(|r| r.report_date.clone())
+    };
+    assert_eq!(report_date(&view.report).as_deref(), Some("2026-06-30"));
+    assert_eq!(
+        report_date(&view.previous_report).as_deref(),
+        Some("2026-03-31")
+    );
+    assert_eq!(view.holder_key.as_deref(), Some("nport_series:S000005794"));
+    assert_eq!(view.ticker.as_deref(), Some("IPYSX"));
+    assert!(view.holder_name.is_some());
+    assert!(matches!(
+        view.report.as_ref().expect("report").net_assets_usd,
+        Measured::Known { .. }
+    ));
+    assert_eq!(view.holdings_n, 124);
+    let new = now.keys().filter(|k| !before.contains_key(*k)).count() as i64;
+    let exited = before.keys().filter(|k| !now.contains_key(*k)).count() as i64;
+    assert_eq!((new, exited), (17, 12));
+    let c = view.changes;
+    assert_eq!(
+        (c.new, c.exited, c.added + c.cut + c.unchanged, c.first_seen),
+        (new, exited, 107, 0)
+    );
+    // The 25 largest by exact weight, then key.
+    let lift = |(raw, scale): (i64, u8)| i128::from(raw) * 10_i128.pow(u32::from(18 - scale));
+    let mut ranked: Vec<(&String, (i64, u8))> = now
+        .iter()
+        .map(|(key, sum)| (key, sum.exact().expect("a weight")))
+        .collect();
+    ranked.sort_by(|a, b| lift(b.1).cmp(&lift(a.1)).then_with(|| a.0.cmp(b.0)));
+    let top: Vec<(String, Option<i64>, u8)> = view
+        .top
+        .iter()
+        .map(|h| (h.key.clone(), h.weight_pct.raw, h.weight_pct.scale))
+        .collect();
+    let want: Vec<(String, Option<i64>, u8)> = ranked
+        .iter()
+        .take(25)
+        .map(|(key, (raw, scale))| ((*key).clone(), Some(*raw), *scale))
+        .collect();
+    assert_eq!(top, want);
+    assert_eq!(top[0].0, "US-TFDXX");
+    assert_eq!(view.top[0].ticker.as_deref(), Some("TFDXX"));
+    // Σ of the 25 largest = 33.620148490354 (the Python Decimal sum).
+    assert_eq!(
+        (view.top_weight_sum_pct.raw, view.top_weight_sum_pct.scale),
+        (Some(33_620_148_490_354), 12)
+    );
+
+    // The stock: month by month, every Python `us_nport__*` row of it.
+    const STOCK: &str = "US-AVGO";
+    let parts = read_parts(&lake.0, STOCK).expect("parts");
+    let shares =
+        shares_outstanding(&lake.0.join("no-analysis-lake"), "AVGO", at).expect("no partitions");
+    assert_eq!(shares, None);
+    let holders = stock_holders(
+        &index,
+        STOCK,
+        &parts,
+        SharesOutstanding::of(shares, Some("AVGO")),
+        &tickers,
+        at,
+        100,
+    );
+    let month_of = |ts: i64| {
+        chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(ts)
+            .with_timezone(&chrono_tz::America::New_York)
+            .format("%Y-%m")
+            .to_string()
+    };
+    let mut months: BTreeMap<String, BTreeMap<String, (Option<i64>, u8, i64)>> = BTreeMap::new();
+    for row in table(&expected["features"]) {
+        if row["instrument_id"] != json!(STOCK) {
+            continue;
+        }
+        months
+            .entry(month_of(row["ts_ns"].as_i64().expect("ts")))
+            .or_default()
+            .insert(
+                row["feature_id"].as_str().expect("feature").to_string(),
+                (
+                    row["value_raw"].as_i64(),
+                    row["value_scale"]
+                        .as_u64()
+                        .map_or(0, |s| u8::try_from(s).expect("scale")),
+                    row["sample_n"].as_i64().unwrap_or(0),
+                ),
+            );
+    }
+    let want: Vec<(String, i64, Exact, Exact)> = months
+        .iter()
+        .map(|(month, features)| {
+            let exact = |name: &str| {
+                let (raw, scale, n) = features[name];
+                Exact { raw, scale, n }
+            };
+            (
+                month.clone(),
+                features["us_nport__fund_holders"].0.expect("holders"),
+                exact("us_nport__balance_shares_sum"),
+                exact("us_nport__value_sum"),
+            )
+        })
+        .collect();
+    let got: Vec<(String, i64, Exact, Exact)> = holders
+        .by_report_month
+        .iter()
+        .map(|m| (m.report_month.clone(), m.holders, m.shares, m.value_usd))
+        .collect();
+    assert_eq!(got.len(), 3);
+    assert_eq!(got, want);
+    let current = holders.funds.iter().filter(|f| f.current.is_some()).count() as i64;
+    assert_eq!(holders.summary.holders, current);
+    assert!((1..=6).contains(&current), "{current}");
+    assert!(matches!(
+        holders.shares_outstanding,
+        SharesOutstanding::Missing(_)
+    ));
+    assert!(
+        holders.lag.starts_with("가장 늦은 보고일 "),
+        "{}",
+        holders.lag
+    );
+
+    // The routes' loaders hold only the filings they need and answer the same.
+    let lakes = Lakes {
+        canonical: &lake.0,
+        analysis: &lake.0.join("no-analysis-lake"),
+    };
+    assert_eq!(
+        load_fund_view(&lake.0, FUND, &tickers, at, 25).expect("fund"),
+        view
+    );
+    assert_eq!(
+        load_stock_holders(lakes, STOCK, Some("AVGO"), &tickers, at, 100).expect("stock"),
+        holders
+    );
+    assert_eq!(
+        NportIndex::for_funds(&lake.0, &[FUND])
+            .expect("index")
+            .filings
+            .len(),
+        5,
+        "the fund's five reports"
+    );
+    let overlap = load_overlap(&lake.0, (FUND, "US-FUND-UCAGX"), &tickers, at, 25).expect("pair");
+    assert_eq!(overlap.a.ticker.as_deref(), Some("IPYSX"));
+    assert!(matches!(
+        overlap.count_overlap,
+        Measured::Known { value } if (0.0..=1.0).contains(&value)
+    ));
+    assert_eq!(overlap.common.len() as i64, overlap.common_n.min(25));
 }
