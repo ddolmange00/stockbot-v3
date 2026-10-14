@@ -11888,11 +11888,7 @@ impl Runner {
                             local_datetime(bar.bar.ts_ns(), market_tz(market)).date_naive() == day
                         })
                         .map(|bar| bar.provenance.occurred_at_ns)
-                        .max()
-                        .max(
-                            self.extended
-                                .newest_minute_end(market, day, &instrument, now_ns),
-                        );
+                        .max();
                     if let Some(through) = self.rest_coverage.received_through(
                         market,
                         day,

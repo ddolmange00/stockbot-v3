@@ -16,11 +16,14 @@
 //! # Received through, by session (lead 6e 2026-10-14)
 //!
 //! At decision time `t` an instrument's lane of one session date was received through the later
-//! of its newest M1 bar of that date — the regular tape's (the bar store's `M1` lane) or the
-//! extended session's (`bars_rest_ext`) — and its newest statement of that date, each received by
-//! `t` (`stock_stream::rest_coverage::{rows_as_of, received_through}`; a date's statements are
+//! of its newest regular M1 bar of that date (the bar store's `M1` lane, the REST tape) and its
+//! newest statement of that date, each received by `t`
+//! (`stock_stream::rest_coverage::{rows_as_of, received_through}`; a date's statements are
 //! numbered by their own revisions). The collector states only a zero-volume tail: a bar proves
-//! its minute and every one before it received. One receipt per session: a session received only
+//! its minute and every one before it from the regular open received — a lane commits nothing
+//! until it paged back to the open (84 fb2e1e35a). An extended-session bar proves nothing of the
+//! minutes before it (a pre-market first contact pages back one page only) and is not read: the
+//! statements speak from the regular open. One receipt per session: a session received only
 //! in part (the collector down an hour) never lends a later session's receipt to its missing
 //! minutes — the false low V7 keeps out.
 //!

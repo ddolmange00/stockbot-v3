@@ -47,9 +47,6 @@ pub const NXT_DATASET: &str = "bars_nxt";
 /// bucket is a few thousand minutes).
 const MAX_BUCKET_ROWS: u64 = 2_000_000;
 
-/// One minute, ns: a minute row is stamped with its start.
-const MINUTE_NS: i64 = 60_000_000_000;
-
 /// The extended sessions (b6's names, 46 2026-10-13).
 pub const KRX_AFTER: &str = "KRX_AFTER_MARKET";
 /// NXT's pre-market.
@@ -230,28 +227,6 @@ impl ExtendedTapeBook {
         }
     }
 
-    /// The end of `instrument`'s newest `bars_rest_ext` minute of `market`'s session `date`
-    /// received by `now_ns`: the M1 receipt's extended side (`rest_coverage.rs` — a bar of the
-    /// lane proves every minute before it received; NXT's tape is another venue's, not the lane).
-    pub fn newest_minute_end(
-        &self,
-        market: MarketId,
-        date: NaiveDate,
-        instrument: &str,
-        now_ns: i64,
-    ) -> Option<i64> {
-        self.buckets
-            .iter()
-            .filter(|((dataset, code, day, _), _)| {
-                *dataset == TAPE_EXT_DATASET && *code == market.code() && *day == date
-            })
-            .filter_map(|(_, bucket)| bucket.minutes.get(instrument))
-            .flatten()
-            .filter(|minute| minute.received_ns <= now_ns)
-            .map(|minute| minute.ts_ns + MINUTE_NS)
-            .max()
-    }
-
     /// The extended sessions of `instrument` open at `at_ns` (module doc): KR from 15:40 NXT's
     /// after-market and from 16:00 the KRX after-market beside it, KR before the open NXT's
     /// pre-market, US before the open the pre-market and after the close the after-market;
@@ -340,6 +315,8 @@ impl ExtendedTapeBook {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MINUTE_NS: i64 = 60_000_000_000;
 
     fn kst(hour: u32, minute: u32) -> i64 {
         market_tz(MarketId::Kr)
