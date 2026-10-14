@@ -165,7 +165,7 @@ stock-host     → 위 전부 (스케줄러·입출력·영속만)
 - 팝업은 계좌를 고르고 execd 가 그 계좌의 venue 로 보낸다(계좌별 venue 는 이미 있음). 실거래 계좌 선언 = 운영 파일 `[[live]]`(account_id·market·currency·자격증명 env 파일 경로·opening 자본·주문당 명목 상한·일 신규 위험 상한) — 설치 때 정민님 확인. DB 에 계좌번호 열 없음(모의와 같은 규칙), 토스 `accountSeq` 는 부팅 때 `GET /api/v1/accounts` 로 해석.
 
 ### 9-2. ON / OFF
-- **ON = 기존 `LIVE_ENABLE{account}` 사람 명령**(데스크 버튼, IMP-60 §4 다섯 축 + OS 운영자 SID, 리비전 이동이면 STALE 거부) → runtime 이 `human.sqlite` 에 durable 승인 이벤트 → `ApprovalEvidence` 생산자(지금 `none()` 뿐) → preflight 5 `MODE_APPROVAL` 이 **그 계좌만** 통과. 승인은 OFF 까지 유지(재시작에도), 부팅·첫 1시간 점검·데스크에 ON 상태 표시.
+- **ON = 기존 `LIVE_ENABLE{account}` 사람 명령**(데스크 버튼, IMP-60 §4 다섯 축 + OS 운영자 SID, 리비전 이동이면 STALE 거부) → stock-human(human.sqlite 단독 기록자)이 그 명령이 APPLIED 되는 같은 트랜잭션에서 `human.sqlite` `live_account_approvals`(세대 3→4, 추가 전용) 에 durable 승인 행 → `ApprovalEvidence` 생산자(지금 `none()` 뿐) → preflight 5 `MODE_APPROVAL` 이 **그 계좌만** 통과. 승인은 OFF 까지 유지(재시작에도), 부팅·첫 1시간 점검·데스크에 ON 상태 표시.
 - **OFF = 새 `LIVE_DISABLE{account}`(위험 축소, stale 에도 통과)** → 그 계좌 신규 위험 즉시 정지, 보호 매도는 계속(AGENTS §2). 킬은 별도·우선.
 - ON 거부 사유를 정확히(코드): venue 미선언·feature 미빌드·자격증명 판독 불가·broker truth 미대조·대조 미정리·자격증명 소유 계약 불충족.
 
