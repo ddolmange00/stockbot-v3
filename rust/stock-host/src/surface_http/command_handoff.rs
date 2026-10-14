@@ -21,6 +21,7 @@
 //! | `NOT_ISSUED` | any other `REFUSED`: no order went out |
 //! | `ISSUED` | issued, its order not read (the reason beside it) |
 //! | `PROTECT_FILLED` · `PROTECT_RECONCILED` · `PROTECT_EXPIRED` | a protective handoff's resolutions |
+//! | `APPLIED` | a lot command the runtime applied without an order (§9-3 `STOP_RAISE` → `HUMAN_STOP_RAISED`, cause = `<from>-><to>` in raw prices, de 38b23f63c) |
 //! | `WAITING` | not resolved: the runner holds the order back for a brake that clears by itself (`human_handoff_waits`, de 930777669 — a statement of now, gone in the transaction that resolves the handoff) — `cause` the brake, `code` what it resolves under if its time runs out still waiting, `since` / `updated_at` |
 //!
 //! A file before generation 26 has no `code` column: its rows read with `code` null (only
@@ -300,6 +301,8 @@ fn reading(resolution: &str, code: Option<&str>, order: Option<&OrderRecord>) ->
         ("FILL", _) => "PROTECT_FILLED",
         ("RECONCILE", _) => "PROTECT_RECONCILED",
         ("EXPIRY", _) => "PROTECT_EXPIRED",
+        // §9-3 U8: a person's STOP_RAISE applied to the lot, no order (cause = `<from>-><to>`).
+        ("APPLIED", _) => "APPLIED",
         ("ISSUED", Some("MODIFY_REPLACED")) if state == Some("REJECTED") => "ORDER_GONE",
         ("ISSUED", Some("HUMAN_CANCEL_SENT")) => match state {
             Some("CANCELLED") => "CANCELLED",

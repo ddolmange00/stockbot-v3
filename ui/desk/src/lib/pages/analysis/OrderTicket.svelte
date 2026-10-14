@@ -12,6 +12,9 @@
    *   계산) 값 그대로, 칸을 고칠 때마다(잠깐 멈춘 뒤) 다시 묻는다. 매도가능은 보유 로트마다의 수량(러너가 로트별로 줄인다). 토스 계좌의
    *   증권사 한도는 아직 조회가 없어 그 칸만 "서버 값 대기".
    * - 보낼 수 있나는 명령 표면의 계좌 줄(서버 `allowed`)만 본다. 보낸 뒤 영수증은 서버 phase 만 따른다.
+   * - 손절 올림(§9-3 STOP_RAISE, U8): 차트의 보유 손절선(그 로트에서 러너가 지키는 손절)을 끌면 올림 제안이 생긴다. 지금 손절 이하면
+   *   보내기 전에 그 까닭으로 막고(올리기만), 위험 축소라 낡은 revision 도 통과한다. 원래 선은 러너가 적용을 확인한 뒤 장부를 다시
+   *   읽을 때 옮겨진다(미리 옮기지 않는다). 서버가 이 명령을 내놓기 전에는 그 까닭과 함께 잠긴다.
    */
   import { onDestroy, untrack } from 'svelte';
   import { reasonText } from '../../blank';
@@ -116,6 +119,52 @@
   const lots = $derived<LotRow[]>((book?.data.lots ?? []).filter((l) => ids.has(l.instrument_id)));
   const openOrders = $derived((book?.data.open_orders ?? []).filter((o) => typeof o.instrument_id === 'string' && ids.has(o.instrument_id)));
   const lot = $derived<LotRow | null>(lots.find((l) => l.position_id === orderDraft.sellLot) ?? lots[0] ?? null);
+
+  // ── 손절 올림(STOP_RAISE) — 보유 로트의 러너 손절을 차트에 그리고, 끈 자리를 올림 제안으로 ──
+  $effect(() => {
+    if (!shown) return;
+    orderDraft.held = lots.filter((l) => l.stop !== null).map((l) => ({ position_id: l.position_id, stop: l.stop as string, qty: l.qty }));
+  });
+  const raiseLot = $derived<LotRow | null>(orderDraft.raise ? (lots.find((l) => l.position_id === orderDraft.raise?.position_id) ?? null) : null);
+  let raiseSend = $state.raw<CommandSend | null>(null);
+  onDestroy(() => raiseSend?.dispose());
+  /** 보낼 수 있나 — 올리기만(지금 손절보다 위) · 서버 계좌 줄의 STOP_RAISE 칸 · 사유. 아니면 그 한 줄. */
+  const raiseGate = $derived.by((): { ok: boolean; why: string | null } => {
+    const r = orderDraft.raise;
+    if (!r) return { ok: false, why: null };
+    if (raiseSend && raiseSend.fired && !raiseSend.refused && !raiseSend.receipt?.settled) return { ok: false, why: '앞 손절 올림의 결과를 기다리는 중' };
+    if (!raiseLot) return { ok: false, why: '고른 계좌 장부에 이 로트가 없음 — 계좌를 바꿨거나 로트가 닫힘' };
+    if (raiseLot.stop === null) return { ok: false, why: reasonText(raiseLot.stop_blank_reason) };
+    const at = Number(r.price);
+    const now_ = Number(raiseLot.stop);
+    if (!(Number.isFinite(at) && at > 0)) return { ok: false, why: '새 손절가 — 0보다 큰 수' };
+    if (!(at > now_)) return { ok: false, why: `지금 손절선(${raiseLot.stop}) 이하 — 손절은 올리기만 된다` };
+    if (commandDesk.state.kind === 'off') return { ok: false, why: commandDesk.state.reason };
+    if (!cmd || !acct) return { ok: false, why: '명령 표면을 아직 읽지 못함' };
+    const row = acct.commands.find((c) => c.kind === 'STOP_RAISE');
+    if (!row) return { ok: false, why: acct.commands_blank_reason ?? '손절 올림 명령을 지금 내놓지 않음' };
+    if (!row.allowed) return { ok: false, why: reasonText(row.blank_reason) };
+    if (reason.trim() === '') return { ok: false, why: '사유를 적는다(원장 옆 사유 기록에 남는다)' };
+    if (!cmd.csrf_token) return { ok: false, why: reasonText(cmd.blank_reason) };
+    return { ok: true, why: null };
+  });
+
+  function fireRaise(): void {
+    const r = orderDraft.raise;
+    if (!raiseGate.ok || !r || !raiseLot || !acct || !cmd?.csrf_token) return;
+    raiseSend?.dispose();
+    const send = new CommandSend(newCommandId(cmd.limits.id_prefix, Date.now(), Math.random));
+    raiseSend = send;
+    void send.send(cmd.csrf_token, {
+      command_id: send.commandId,
+      kind: 'STOP_RAISE',
+      target: { kind: 'POSITION', id: raiseLot.position_id },
+      expected_revision: raiseLot.state_revision,
+      reason: reason.trim(),
+      account: acct.account_id,
+      payload: { stop: r.price },
+    });
+  }
 
   // ── 칸 → 서버 칸 ──
   const instrumentId = $derived(instrumentIds.length === 1 ? instrumentIds[0] : null);
@@ -286,6 +335,25 @@
           </p>
         {:else}
           <p class="note">{cmd ? reasonText(cmd.order_accounts_blank_reason) : '명령 표면을 읽는 중'}</p>
+        {/if}
+
+        {#if orderDraft.raise}
+          {@const r = orderDraft.raise}
+          <div class="raise" aria-label="손절 올림">
+            <p class="pr"><span>손절 올림</span><b>{raiseLot ? `${raiseLot.qty}주 · 지금 ${raiseLot.stop ?? '—'} → ${r.price}` : `→ ${r.price}`}</b></p>
+            <p class="sub">위험 축소 명령(올리기만) — 러너가 적용을 확인하면 차트의 보유 손절선이 그 자리로 옮겨진다. 그 전에는 원래 선 그대로</p>
+            <label class="fld">사유<input bind:value={reason} maxlength={cmd?.limits.reason_max_chars ?? 500} placeholder="왜 손절을 올리는가" /></label>
+            <div class="row2">
+              <button type="button" class="submit" aria-disabled={!raiseGate.ok} onclick={fireRaise}>손절 올림 보내기</button>
+              <button type="button" class="tb" onclick={() => (orderDraft.raise = null)}>제안 지우기</button>
+            </div>
+            {#if raiseGate.why}<p class="why">{raiseGate.why}</p>{/if}
+            {#if raiseSend}
+              {#if raiseSend.refused}<p class="why">보내지 않음 — {raiseSend.refused.message}</p>{/if}
+              {#if raiseSend.unknown}<p class="why">결과 미확정 — 영수증 확인 {raiseSend.unknown === 'checking' ? '중' : '불가 — 명령 기록에서 다시 확인'}</p>{/if}
+              {#if raiseSend.receipt}<CommandReceipt receipt={raiseSend.receipt} />{/if}
+            {/if}
+          </div>
         {/if}
 
         <div class="segs">
@@ -674,6 +742,13 @@
   .dim {
     margin: 0;
     color: var(--ink3);
+  }
+
+  .raise {
+    display: grid;
+    gap: 6px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--line);
   }
 
   .rcpt {

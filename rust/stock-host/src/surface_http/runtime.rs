@@ -2679,6 +2679,23 @@ fn account_model(
                 .map(|lot| {
                     let symbol = read.instruments.symbol(&lot.instrument_id);
                     let (name, reason) = named(names, Some(lot.market.as_str()), symbol);
+                    // The stop in force (position_state): the order popup draws it and a person's
+                    // STOP_RAISE must go above it (§9-3, raise-only).
+                    let state = facts
+                        .positions
+                        .iter()
+                        .find(|p| p.position_id == lot.position_id)
+                        .map(|p| &p.state);
+                    let stop = state.and_then(|s| s.stop()).map(fixed);
+                    let stop_why = match (state, &stop) {
+                        (_, Some(_)) => Value::Null,
+                        (None, None) => blank::unjudgeable(
+                            "러너 관리 상태(position_state)에 이 로트가 없음 — 손절가를 읽을 행이 없음",
+                            "runtime.sqlite position_state",
+                            "행 없음",
+                        ),
+                        (Some(_), None) => blank::not_applicable("이 로트에는 손절가가 없음 — 손절 없는 슬리브"),
+                    };
                     json!({
                         "position_id": lot.position_id,
                         "instrument_id": lot.instrument_id,
@@ -2694,6 +2711,8 @@ fn account_model(
                         "updated_at": at_ns(lot.updated_at_ns),
                         "state_revision": lot.state_revision,
                         "valuation": shown.lot(&lot.position_id, &lot.instrument_id),
+                        "stop": stop,
+                        "stop_blank_reason": stop_why,
                         "blank_reason": reason,
                     })
                 })
