@@ -24,7 +24,7 @@ use super::super::{
 };
 use super::effect::{self, Add, Under, add_details};
 use super::request::{AddKind, AddRequest};
-use super::rung::{RungRef, cancel_reason, ladder_on};
+use super::rung::{RungRef, RungScope, cancel_reason, ladder_on};
 use super::{LotLanes, lot_sources};
 
 /// The main trigger `draft` for its starter `lot` (module doc).
@@ -50,6 +50,12 @@ pub(in crate::composition::manage) fn main_tick(
         .unwrap_or(InstrumentGates::UNKNOWN);
     let candidate = draft.candidate_id.clone();
     let moves = moves_candidate(lot);
+    let scope = RungScope {
+        package: Some(package),
+        instrument: None,
+        add_window: None,
+        now,
+    };
 
     // ── the ladder: the main rung asks its add (l12) ──
     let lanes = LotLanes {
@@ -62,7 +68,7 @@ pub(in crate::composition::manage) fn main_tick(
     };
     let sources = lot_sources(judgment, Ladder::ID, "main_trigger", &lanes, calendar, now)?;
     let mut asked = None;
-    for acted in ladder_on(judgment, lot, Some(package), "main_trigger", sources, now)? {
+    for acted in ladder_on(judgment, lot, scope, "main_trigger", sources)? {
         for action in &acted.actions {
             match (action.verb, acted.rung) {
                 (Verb::AskAdd, RungRef::Plan(index)) if asked.is_none() => asked = Some(index),
@@ -186,7 +192,7 @@ pub(in crate::composition::manage) fn main_tick(
     let sources = lot_sources(judgment, Ladder::ID, "main_sent", &lanes, calendar, now)?;
     let mut cancels = Vec::new();
     let mut discards = Vec::new();
-    for acted in ladder_on(judgment, lot, Some(package), "main_sent", sources, now)? {
+    for acted in ladder_on(judgment, lot, scope, "main_sent", sources)? {
         for action in &acted.actions {
             match (action.verb, acted.rung) {
                 (Verb::Cancel, _) => {

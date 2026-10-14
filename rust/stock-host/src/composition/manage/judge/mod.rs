@@ -45,6 +45,7 @@ mod mark;
 mod memory;
 mod request;
 mod rung;
+mod withdraw;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -76,6 +77,7 @@ pub(super) use human::human_tick;
 pub(super) use kill::kill_tick;
 pub(super) use main::main_tick;
 pub(super) use mark::mark_tick;
+pub(super) use withdraw::withdraw_tick;
 
 /// The events of the exit table the host judges on so far (S6 slices: a print, a bar, the
 /// clock, the close window, the judged day's settled close, an extended session's observation,
@@ -225,6 +227,10 @@ impl Judgment {
             let read = resolve::<lot::LotCtx<'static>>(catalogue, Extended::ID, event, predicates)?;
             reads.insert((Extended::ID, event), read);
         }
+        // The clock's withdrawals: each rung.
+        let predicates = set.ladder.predicates_for(Some("clock"));
+        let read = resolve::<rung::RungCtx<'static>>(catalogue, Ladder::ID, "clock", predicates)?;
+        reads.insert((Ladder::ID, "clock"), read);
         // The main trigger and its sent main entry: each rung.
         for event in ["main_trigger", "main_sent"] {
             let predicates = set.ladder.predicates_for(Some(event));
