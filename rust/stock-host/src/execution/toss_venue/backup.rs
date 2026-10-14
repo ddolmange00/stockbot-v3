@@ -26,7 +26,12 @@
 //! `SELL` leaves (`[U]` a `WATCHING` conditional reserves sellable quantity —
 //! taken as yes): the `SELL` waits, never longer than
 //! [`BACKUP_SELL_HOLD_NS`], for the next sync to do it — a protective exit is
-//! never held behind a backup write that does not answer (AGENTS §2).
+//! never held behind a backup write that does not answer (AGENTS §2). A waiting
+//! `SELL` commits its shares only that long (safety audit 3 HIGH-1): one the
+//! chain never sends again stops counting then, and the conditional is sized
+//! back to the whole lot; a symbol whose lots the broker's holdings do not show,
+//! with nothing of ours selling them, is an operator's
+//! ([`BACKUP_STOP_UNCOVERED`]), never a silent zero.
 //!
 //! A conditional lives until its expiry date ([`BACKUP_STOP_LIFETIME_DAYS`],
 //! within the spec's one year), and there is no holding-time limit: a standing
@@ -55,6 +60,14 @@ pub const BACKUP_STOP_ORPHAN: &str = "BACKUP_STOP_ORPHAN";
 /// The prefix of an operator notice for a conditional of our kind this venue
 /// did not place (re-audit 5): never modified or cancelled.
 pub const BACKUP_STOP_FOREIGN: &str = "BACKUP_STOP_FOREIGN";
+/// The prefix of an escalation for a symbol whose lots hold shares while the
+/// broker's holdings show none of them and no `SELL` of ours works or waits
+/// there (safety audit 3 HIGH-1): no backup stop can be sized, whatever stands
+/// is kept as it is, and an operator reconciles. Raised only once the
+/// mismatch has outlasted [`TossLiveVenueConfig::unknown_escalate_after_ns`]
+/// on a holdings answer received after it began — a lot the runtime books a
+/// moment before the broker's holdings refresh is not one.
+pub const BACKUP_STOP_UNCOVERED: &str = "BACKUP_STOP_UNCOVERED";
 
 impl BackupState {
     /// The ledger spelling.
@@ -88,8 +101,25 @@ struct Wanted {
     /// Shares, at the lots' scale; `<= 0` = none.
     qty: Qty,
     trigger: Price,
-    /// A `SELL` of ours waits on this symbol's conditional.
+    /// A `SELL` of ours waits on this symbol's conditional (a live hold,
+    /// [`TossLiveVenue::hold_live`]).
     holds_sell: bool,
+    /// The lots' shares, raw at their scale.
+    lots: i128,
+    /// The broker's shares of the symbol, raw at the lots' scale.
+    broker: i128,
+    /// What our own `SELL`s that may work at Toss commit, raw at the lots'
+    /// scale ([`TossLiveVenue::working_sells`]).
+    working: i128,
+}
+
+impl Wanted {
+    /// Safety audit 3 HIGH-1: the lots hold shares, nothing of ours sells
+    /// them — no `SELL` works or waits on the symbol — and still no
+    /// conditional can be sized: the broker's holdings show none of them.
+    fn uncovered(&self) -> bool {
+        self.qty.raw() <= 0 && self.lots > 0 && self.working <= 0 && !self.holds_sell
+    }
 }
 
 /// A whole TossDec at `scale`, raw; `None` when it does not divide out.
@@ -181,10 +211,42 @@ impl TossLiveVenue {
             .map(|symbol| symbol.symbol().to_string())
     }
 
-    /// What our own `SELL`s commit on `symbol` at `scale`: the remaining shares
-    /// of every working one (its row, or its whole order before a row), and
-    /// every one waiting on the conditional ([`TossLiveVenue::backup_holds_sell`]).
-    fn committed_sells(&self, symbol: &str, scale: u8) -> i128 {
+    /// Whether `hold` still holds its `SELL`'s shares at `now_ns` (safety audit
+    /// 3 HIGH-1): younger than [`BACKUP_SELL_HOLD_NS`]. An older one counts no
+    /// more — its `SELL` goes at its next send unheld, and one that is never
+    /// sent again (the chain settled it without a send: a runner cancel, a
+    /// refusal before the send, the resend window closed) commits nothing at
+    /// the broker. It is kept until it goes or its intent ends
+    /// ([`TossLiveVenue::prune_sell_holds`]): dropped earlier, the next send
+    /// would start a fresh wait.
+    fn hold_live(hold: &SellHold, now_ns: i64) -> bool {
+        now_ns.saturating_sub(hold.since_ns) < BACKUP_SELL_HOLD_NS
+    }
+
+    /// What our own `SELL`s commit on `symbol` at `scale` at `now_ns`: what
+    /// works at Toss ([`TossLiveVenue::working_sells`]) and what waits on the
+    /// conditional ([`TossLiveVenue::held_sells`]).
+    fn committed_sells(&self, symbol: &str, scale: u8, now_ns: i64) -> i128 {
+        self.working_sells(symbol, scale, now_ns) + self.held_sells(symbol, scale, now_ns)
+    }
+
+    /// Every live hold's shares on `symbol` at `scale` — our own `SELL`s
+    /// waiting on the conditional ([`TossLiveVenue::backup_holds_sell`]).
+    fn held_sells(&self, symbol: &str, scale: u8, now_ns: i64) -> i128 {
+        self.sell_holds
+            .values()
+            .filter(|hold| {
+                hold.symbol.eq_ignore_ascii_case(symbol) && Self::hold_live(hold, now_ns)
+            })
+            .map(|hold| units(TossDec::of_fixed(hold.qty), scale).unwrap_or(0))
+            .sum()
+    }
+
+    /// What our own `SELL`s that may work at Toss commit on `symbol` at
+    /// `scale`: the remaining shares of every working one (its row, or its
+    /// whole order before a row; a row whose status this build does not know
+    /// counts). An intent whose hold is live has not been sent.
+    fn working_sells(&self, symbol: &str, scale: u8, now_ns: i64) -> i128 {
         let mut committed = 0_i128;
         for (intent, live) in &self.orders {
             if live.side != Some(Side::Sell)
@@ -194,7 +256,11 @@ impl TossLiveVenue {
             {
                 continue;
             }
-            if self.sell_holds.contains_key(intent) {
+            if self
+                .sell_holds
+                .get(intent)
+                .is_some_and(|hold| Self::hold_live(hold, now_ns))
+            {
                 continue;
             }
             let row = live.order_id.as_ref().and_then(|id| self.rows.get(id));
@@ -212,11 +278,6 @@ impl TossLiveVenue {
                         .unwrap_or(0);
                 }
                 None => {}
-            }
-        }
-        for hold in self.sell_holds.values() {
-            if hold.symbol.eq_ignore_ascii_case(symbol) {
-                committed += units(TossDec::of_fixed(hold.qty), scale).unwrap_or(0);
             }
         }
         committed
@@ -243,6 +304,7 @@ impl TossLiveVenue {
         &self,
         lots: &[LiveLotProtection],
         outcomes: &mut Vec<BackupOutcome>,
+        now_ns: i64,
     ) -> BTreeMap<String, Option<Wanted>> {
         let mut grouped: BTreeMap<String, Vec<&LiveLotProtection>> = BTreeMap::new();
         for lot in lots.iter().filter(|lot| lot.qty.raw() > 0) {
@@ -296,7 +358,8 @@ impl TossLiveVenue {
                 wanted.insert(symbol, None);
                 continue;
             };
-            let qty = total.min(broker) - self.committed_sells(&symbol, scale);
+            let working = self.working_sells(&symbol, scale, now_ns);
+            let qty = total.min(broker) - working - self.held_sells(&symbol, scale, now_ns);
             let Ok(qty) = i64::try_from(qty.max(0))
                 .map_err(|_| ())
                 .and_then(|raw| Qty::new(raw, scale).map_err(|_| ()))
@@ -310,14 +373,49 @@ impl TossLiveVenue {
                     instrument: lots[0].instrument.as_str().to_string(),
                     qty,
                     trigger,
-                    holds_sell: self
-                        .sell_holds
-                        .values()
-                        .any(|hold| hold.symbol.eq_ignore_ascii_case(&symbol)),
+                    holds_sell: self.sell_holds.values().any(|hold| {
+                        hold.symbol.eq_ignore_ascii_case(&symbol) && Self::hold_live(hold, now_ns)
+                    }),
+                    lots: total,
+                    broker,
+                    working,
                 }),
             );
         }
         wanted
+    }
+
+    /// Safety audit 3 HIGH-1: a symbol whose wanted conditional is
+    /// [`Wanted::uncovered`] is never silent. The first sync that finds it
+    /// notes when; once it has outlasted
+    /// [`TossLiveVenueConfig::unknown_escalate_after_ns`] on a holdings answer
+    /// received after that, an operator is told ([`BACKUP_STOP_UNCOVERED`]).
+    /// A symbol that is covered again forgets it.
+    fn note_uncovered(&mut self, symbol: &str, want: Option<&Wanted>, now_ns: i64) {
+        let Some(want) = want.filter(|want| want.uncovered()) else {
+            self.backup_uncovered.remove(symbol);
+            return;
+        };
+        let since = *self
+            .backup_uncovered
+            .entry(symbol.to_string())
+            .or_insert(now_ns);
+        let answered_after = self
+            .io
+            .account()
+            .holdings
+            .is_some_and(|holdings| holdings.at_ns > since);
+        if answered_after && now_ns.saturating_sub(since) > self.config.unknown_escalate_after_ns {
+            self.escalate(
+                &format!("backup-uncovered:{symbol}"),
+                &format!(
+                    "{BACKUP_STOP_UNCOVERED}: the lots hold {} of {symbol} (raw) and the broker's \
+                     holdings show {} with no SELL of ours working or waiting there - no backup \
+                     stop can be sized; whatever stands is kept as it is; an operator reconciles",
+                    want.lots, want.broker
+                ),
+            );
+        }
     }
 
     fn backup_request(
@@ -449,7 +547,17 @@ impl TossLiveVenue {
             self.backup_reconciled = true;
         }
         self.check_watching(ledger, &mut outcomes);
-        let wanted = self.wanted(lots, &mut outcomes);
+        let wanted = self.wanted(lots, &mut outcomes, now_ns);
+        let judged: BTreeSet<String> = self
+            .backup_uncovered
+            .keys()
+            .chain(wanted.keys())
+            .cloned()
+            .collect();
+        for symbol in judged {
+            let want = wanted.get(&symbol).and_then(Option::as_ref);
+            self.note_uncovered(&symbol, want, now_ns);
+        }
         let mut symbols: Vec<String> = self
             .backups
             .keys()
@@ -468,9 +576,16 @@ impl TossLiveVenue {
             if writes >= MAX_BACKUP_WRITES_PER_SYNC {
                 break;
             }
-            // Lots that could not be sized: whatever stands is kept as it is —
-            // renewed as it is when its expiry nears (re-audit 2).
-            if matches!(wanted.get(&symbol), Some(None)) {
+            // Lots that could not be sized — or whose shares the broker's
+            // holdings do not show while nothing of ours sells them (safety
+            // audit 3 HIGH-1, `note_uncovered`): whatever stands is kept as it
+            // is — renewed as it is when its expiry nears (re-audit 2).
+            let keep_as_is = match wanted.get(&symbol) {
+                Some(None) => true,
+                Some(Some(want)) => want.uncovered(),
+                None => false,
+            };
+            if keep_as_is {
                 let held = self.backups.get(&symbol).cloned();
                 let tried_recently = self
                     .backup_tried
@@ -488,6 +603,9 @@ impl TossLiveVenue {
                             qty: row.qty,
                             trigger: row.trigger,
                             holds_sell: false,
+                            lots: i128::from(row.qty.raw()),
+                            broker: i128::from(row.qty.raw()),
+                            working: 0,
                         };
                         let trigger = row.trigger;
                         writes += 1;
@@ -1061,10 +1179,18 @@ impl TossLiveVenue {
     /// Whether our own `SELL` waits for its symbol's conditional to be
     /// reduced first (module doc): `Some(why)` while the standing conditional
     /// holds more than the `SELL` leaves, at most [`BACKUP_SELL_HOLD_NS`];
-    /// `None` when it may go.
+    /// `None` when it may go — and every `None` drops the `SELL`'s hold
+    /// (safety audit 3 HIGH-1: a symbol with no conditional of ours, one
+    /// cancelled while the `SELL` waited included, holds nothing back).
     pub(super) fn backup_holds_sell(&mut self, sell: &OrderIntent, now_ns: i64) -> Option<String> {
-        let symbol = self.symbol_of_instrument(sell.instrument_id().as_str())?;
-        let row = self.backups.get(&symbol)?.clone();
+        let Some(symbol) = self.symbol_of_instrument(sell.instrument_id().as_str()) else {
+            self.sell_holds.remove(sell.intent_id());
+            return None;
+        };
+        let Some(row) = self.backups.get(&symbol).cloned() else {
+            self.sell_holds.remove(sell.intent_id());
+            return None;
+        };
         if row.state != BackupState::Watching {
             self.sell_holds.remove(sell.intent_id());
             return None;
@@ -1092,7 +1218,7 @@ impl TossLiveVenue {
             })
             .filter_map(|lot| units(TossDec::of_fixed(lot.qty), scale))
             .sum();
-        let leaves = (lots - self.committed_sells(&symbol, scale)).max(0);
+        let leaves = (lots - self.committed_sells(&symbol, scale, now_ns)).max(0);
         if i128::from(row.qty.raw()) <= leaves {
             self.sell_holds.remove(sell.intent_id());
             return None;
@@ -1102,5 +1228,34 @@ impl TossLiveVenue {
              it is reduced first (CRIT-4)",
             row.qty.raw()
         ))
+    }
+
+    /// Safety audit 3 HIGH-1: the holds execd's own book has outlived. The
+    /// chain returns without a send on several paths (a runner cancel, a
+    /// refusal at admit, preflight or payload, the resend window closed): a
+    /// hold whose intent `book` holds past `INTENT` / `PREFLIGHT` waits for
+    /// nothing, and one older than the chain's resend window
+    /// (`service::durable::BROKER_RESEND_WINDOW_NS`) can see no send under it
+    /// — both are dropped. A younger hold of an intent still at `PREFLIGHT`
+    /// is kept, counted or not ([`TossLiveVenue::hold_live`]).
+    pub(super) fn prune_sell_holds(&mut self, book: &[BookedOrder], now_ns: i64) {
+        if self.sell_holds.is_empty() {
+            return;
+        }
+        let window = crate::service::durable::BROKER_RESEND_WINDOW_NS;
+        let ended: BTreeSet<String> = book
+            .iter()
+            .filter(|booked| {
+                booked.handoff.order.account_id() == self.config.account_id
+                    && !matches!(
+                        booked.record.state(),
+                        OrderState::Intent | OrderState::Preflight
+                    )
+            })
+            .map(|booked| booked.handoff.order.intent_id().to_string())
+            .collect();
+        self.sell_holds.retain(|intent, hold| {
+            !ended.contains(intent) && now_ns.saturating_sub(hold.since_ns) <= window
+        });
     }
 }

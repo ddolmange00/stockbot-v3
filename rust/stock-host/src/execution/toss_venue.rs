@@ -1629,6 +1629,9 @@ pub struct TossLiveVenue {
     sell_holds: BTreeMap<String, SellHold>,
     /// The lots last handed to [`TossLiveVenue::sync_backup_stops`].
     last_lots: Vec<LiveLotProtection>,
+    /// Symbols whose lots the broker's holdings do not show while nothing of
+    /// ours sells them, and since when (`backup::BACKUP_STOP_UNCOVERED`).
+    backup_uncovered: BTreeMap<String, i64>,
 }
 
 impl std::fmt::Debug for TossLiveVenue {
@@ -1720,6 +1723,7 @@ impl TossLiveVenue {
             conditional_asked_ns: None,
             sell_holds: BTreeMap::new(),
             last_lots: Vec::new(),
+            backup_uncovered: BTreeMap::new(),
         })
     }
 
@@ -2188,6 +2192,7 @@ impl TossLiveVenue {
             }
         }
         self.note_withheld_sells(now_ns);
+        self.prune_sell_holds(book, now_ns);
         if self.draining {
             let withdrawn = self.withdraw_new_risk(now_ns);
             if withdrawn > 0 {

@@ -1729,6 +1729,245 @@ fn a_sell_waits_for_its_symbols_conditional_to_be_reduced() {
     ));
 }
 
+/// A protective `SELL` of `shares` of lot-1, its intent `tag`.
+fn exit_order(tag: &str, shares: i64, seq: u64) -> stock_execution::OrderIntent {
+    order_of(
+        &limit_plan(
+            tag,
+            "lot-1",
+            Side::Sell,
+            shares,
+            Purpose::ProtectiveExit,
+            0,
+            seq,
+        ),
+        TimeInForce::Day,
+    )
+}
+
+/// Toss's row of our own `SELL` `order_id` (`shares` ordered, `filled` of them
+/// filled) in `status`, received at `at`.
+fn sell_row(
+    order_id: &str,
+    status: TossOrderStatus,
+    shares: i64,
+    filled: i64,
+    at: i64,
+) -> TossOrderRow {
+    let mut sold = row(order_id, status, filled, at, true);
+    sold.side = Side::Sell;
+    sold.quantity = TossDec::new(shares.into(), 0);
+    sold
+}
+
+/// Safety audit 3 HIGH-1: a full exit waits while its symbol's conditional is
+/// cancelled for it; at its next send the symbol has no conditional, so the
+/// SELL goes and its hold goes with it. Once it fills and the lot closes, a
+/// re-entry on the symbol a moment later — inside the old hold's 5 s — is
+/// backed in full: no hold of the old exit is left to eat its shares.
+#[test]
+fn a_full_exit_that_fills_leaves_no_hold_and_a_reentry_is_backed_in_full() {
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    let lots = [lot("pos-1", 10, 1_000)];
+    venue.seat_backups(Vec::new(), WALL_NS);
+    broker_state(&io, 10, Vec::new(), WALL_NS + 1);
+    venue.sync_backup_stops(&lots, &mut ledger, WALL_NS + 2);
+    assert_eq!(io.with(|s| s.conditional_creates.len()), 1);
+    let exit = exit_order("t-exit-fill", 10, 50);
+    io.with(|s| s.create_answers = vec![TossSend::Accepted("ord-exit".to_string())]);
+    // Drive 1: the conditional holds all 10 — the SELL waits.
+    assert!(matches!(
+        venue.submit(&exit, WALL_NS + 3),
+        BrokerSubmitOutcome::Withdrawn { .. }
+    ));
+    let outcomes = venue.sync_backup_stops(&lots, &mut ledger, WALL_NS + 4);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Cancelled { .. }]),
+        "{outcomes:?}"
+    );
+    // Drive 2: no conditional on the symbol — the SELL goes, unheld.
+    assert!(matches!(
+        venue.submit(&exit, WALL_NS + 5),
+        BrokerSubmitOutcome::Accepted { .. }
+    ));
+    // It fills; the lot closes and the broker holds none.
+    io.with(|s| {
+        s.rows.push(sell_row(
+            "ord-exit",
+            TossOrderStatus::Filled,
+            10,
+            10,
+            WALL_NS + 6,
+        ))
+    });
+    venue.poll(&[], WALL_NS + 6);
+    broker_state(&io, 0, Vec::new(), WALL_NS + 7);
+    assert!(
+        venue
+            .sync_backup_stops(&[], &mut ledger, WALL_NS + 8)
+            .is_empty()
+    );
+    // A re-entry of 10: backed in full.
+    broker_state(&io, 10, Vec::new(), WALL_NS + 9);
+    let outcomes = venue.sync_backup_stops(&[lot("pos-2", 10, 1_000)], &mut ledger, WALL_NS + 10);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Placed { .. }]),
+        "{outcomes:?}"
+    );
+    assert_eq!(io.with(|s| s.conditional_creates[1].quantity.raw()), 10);
+}
+
+/// Safety audit 3 HIGH-1: a full exit Toss refuses `409` (a BUY the owner
+/// placed in the app works on the symbol) — again and again, each time a new
+/// intent. Each one's conditional is cancelled for it, and each refused SELL
+/// commits nothing, so the next sync places the backup again: the lot is never
+/// left with neither a SELL nor a backup.
+#[test]
+fn a_full_exit_refused_409_every_time_restores_its_backup() {
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    let lots = [lot("pos-1", 10, 1_000)];
+    venue.seat_backups(Vec::new(), WALL_NS);
+    broker_state(&io, 10, Vec::new(), WALL_NS + 1);
+    venue.sync_backup_stops(&lots, &mut ledger, WALL_NS + 2);
+    io.with(|s| {
+        s.create_answers = vec![TossSend::Refused {
+            status: 409,
+            code: "opposite-pending-order-exists".to_string(),
+            message: String::new(),
+        }]
+    });
+    let mut at = WALL_NS + 10;
+    for attempt in 0..3_u64 {
+        let exit = exit_order(&format!("t-exit-409-{attempt}"), 10, 60 + attempt);
+        assert!(matches!(
+            venue.submit(&exit, at),
+            BrokerSubmitOutcome::Withdrawn { .. }
+        ));
+        let outcomes = venue.sync_backup_stops(&lots, &mut ledger, at + 1);
+        assert!(
+            matches!(&outcomes[..], [BackupOutcome::Cancelled { .. }]),
+            "{outcomes:?}"
+        );
+        match venue.submit(&exit, at + 2) {
+            BrokerSubmitOutcome::Refused { refusal, .. } => {
+                assert_eq!(refusal, BrokerRefusal::OppositeOrderPending);
+            }
+            other => panic!("expected the 409's own refusal, got {other:?}"),
+        }
+        // The refused SELL commits nothing: the backup stands again.
+        broker_state(&io, 10, Vec::new(), at + 3);
+        let outcomes = venue.sync_backup_stops(&lots, &mut ledger, at + 4);
+        assert!(
+            matches!(&outcomes[..], [BackupOutcome::Placed { .. }]),
+            "{outcomes:?}"
+        );
+        assert_eq!(
+            io.with(|s| s.conditional_creates.last().map(|stop| stop.quantity.raw())),
+            Some(10)
+        );
+        at += 1_000;
+    }
+    assert_eq!(io.with(|s| s.conditional_creates.len()), 4);
+}
+
+/// Safety audit 3 HIGH-1: a partial exit waits and its symbol's conditional
+/// is reduced for it — and the chain never sends it again (a runner cancel, a
+/// refusal before the send, the resend window closed). Its hold counts only
+/// `BACKUP_SELL_HOLD_NS`; past that the conditional is modified back to the
+/// whole lot.
+#[test]
+fn a_hold_never_sent_again_expires_and_the_backup_returns_to_full() {
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    let lots = [lot("pos-1", 10, 1_000)];
+    venue.seat_backups(Vec::new(), WALL_NS);
+    broker_state(&io, 10, Vec::new(), WALL_NS + 1);
+    venue.sync_backup_stops(&lots, &mut ledger, WALL_NS + 2);
+    let partial = exit_order("t-exit-never", 4, 70);
+    let held_at = WALL_NS + 3;
+    assert!(matches!(
+        venue.submit(&partial, held_at),
+        BrokerSubmitOutcome::Withdrawn { .. }
+    ));
+    let outcomes = venue.sync_backup_stops(&lots, &mut ledger, held_at + 1);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Moved { .. }]),
+        "{outcomes:?}"
+    );
+    assert_eq!(io.with(|s| s.conditional_modifies[0].1.quantity.raw()), 6);
+    // Inside the hold: nothing moves.
+    assert!(
+        venue
+            .sync_backup_stops(&lots, &mut ledger, held_at + 2)
+            .is_empty()
+    );
+    // Never sent again: past the hold it counts no more — back to 10.
+    let expired = held_at + stock_host::execution::toss_venue::backup::BACKUP_SELL_HOLD_NS;
+    let outcomes = venue.sync_backup_stops(&lots, &mut ledger, expired);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Moved { .. }]),
+        "{outcomes:?}"
+    );
+    assert_eq!(io.with(|s| s.conditional_modifies[1].1.quantity.raw()), 10);
+    assert!(
+        venue
+            .sync_backup_stops(&lots, &mut ledger, expired + 1)
+            .is_empty()
+    );
+}
+
+/// Safety audit 3 HIGH-1: lots that hold shares the broker's holdings do not
+/// show, with nothing of ours selling them, are never a silent zero: whatever
+/// stands is kept as it is, and once the mismatch outlasts the venue's
+/// escalation age on a holdings answer received after it began, an operator is
+/// told. A moment's lag of the holdings behind a fill tells nobody.
+#[test]
+fn lots_the_broker_does_not_show_are_kept_and_told_never_silent() {
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    let lots = [lot("pos-1", 10, 1_000)];
+    venue.seat_backups(Vec::new(), WALL_NS);
+    broker_state(&io, 10, Vec::new(), WALL_NS + 1);
+    venue.sync_backup_stops(&lots, &mut ledger, WALL_NS + 2);
+    let standing = vec![conditional_of_ours("cond-1", 10, 970)];
+    // The holdings show none of the lot: nothing written, nobody told yet.
+    broker_state(&io, 0, standing.clone(), WALL_NS + 10);
+    assert!(
+        venue
+            .sync_backup_stops(&lots, &mut ledger, WALL_NS + 11)
+            .is_empty()
+    );
+    assert!(
+        venue
+            .status(&[], WALL_NS + 11)
+            .manual_intervention
+            .is_empty()
+    );
+    // Still so a minute later, on a fresh holdings answer: told, still kept.
+    let later = WALL_NS + 11 + 61_000_000_000;
+    broker_state(&io, 0, standing, later - 1);
+    assert!(
+        venue
+            .sync_backup_stops(&lots, &mut ledger, later)
+            .is_empty()
+    );
+    assert!(
+        venue
+            .status(&[], later)
+            .manual_intervention
+            .iter()
+            .any(|line| line.contains("BACKUP_STOP_UNCOVERED")),
+        "an operator is told"
+    );
+    assert!(io.with(|s| s.conditional_cancels.is_empty() && s.conditional_modifies.is_empty()));
+}
+
 /// A human take-profit as de's H2 books it (`HUMAN_TP`): a resting `LIMIT`
 /// `SELL` of `shares` at `PRICE`, purpose `REDUCE`, actor human, its intent
 /// `tp:<lot>:<session>`.
