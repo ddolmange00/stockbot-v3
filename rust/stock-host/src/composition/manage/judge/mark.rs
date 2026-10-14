@@ -32,13 +32,13 @@ use stock_position::{ExitReason, PositionPhase, Rule};
 use super::super::{
     Cause, Grid, HoldReason, InstrumentGates, Judge, ManageError, ManageGates, ManageOutput,
     ManagedLot, Mark, Work, actionable, before_rebase, deadline_passed, fact_event_id, gates_of,
-    hold, hold_with, note_session, observe_focus, suspect_unrebased, tape_error,
+    hold, note_session, observe_focus, suspect_unrebased, tape_error,
 };
 use super::effect::{self, Feed, Sell, Under};
 use super::lot::LotCtx;
 use super::memory::{exit_state, extended_state, set_exit_state, set_extended_state};
 use super::request::{SellClass, SellOrigin, SellRequest};
-use super::{LotLanes, lot_sources, matrix};
+use super::{LotLanes, hold_unjudged, lot_sources, matrix};
 
 /// The exit machine on `mark` for `lot`, and its sell (module doc).
 pub(in crate::composition::manage) fn mark_tick(
@@ -193,32 +193,9 @@ pub(in crate::composition::manage) fn mark_tick(
         .into_iter()
         .next()
         .ok_or(ManageError::Internal("an exit decision for no lot"))?;
-    let mut unjudged = Vec::new();
-    if let Outcome::Unjudged { row, atoms } = &decided.chain {
-        unjudged.push((Exit::ID, row.clone(), atoms.clone()));
-    }
-    unjudged.extend(
-        decided
-            .independent_unjudged
-            .iter()
-            .map(|(row, atoms)| (Exit::ID, row.clone(), atoms.clone())),
-    );
-    if let Some(Outcome::Unjudged { row, atoms }) = reopened.as_ref().map(|d| &d.chain) {
-        unjudged.push((Extended::ID, row.clone(), atoms.clone()));
-    }
-    for (machine, row, atoms) in &unjudged {
-        let detail = atoms
-            .iter()
-            .map(|atom| format!("{}={}", atom.atom, atom.causes.join("+")))
-            .collect::<Vec<_>>()
-            .join(",");
-        hold_with(
-            work,
-            lot,
-            Cause::Lattice,
-            HoldReason::Unjudged,
-            Some(format!("{machine}.{row}: {detail}")),
-        );
+    hold_unjudged(work, lot, Cause::Lattice, &decided);
+    if let Some(reopened) = &reopened {
+        hold_unjudged(work, lot, Cause::Lattice, reopened);
     }
     if let Outcome::Decided(decision) = &decided.chain
         && decision.next != before

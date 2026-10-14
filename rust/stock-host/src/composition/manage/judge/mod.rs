@@ -47,10 +47,13 @@ use stock_domain::numeric::Fixed;
 use stock_features::{AsOf, ExtendedTape, FeatureLayer, SessionActivity, Sources, Subject};
 use stock_judge::catalogue::{Catalogue, NameKind};
 use stock_judge::machines::{Exit, Extended, Gate, Pm};
-use stock_judge::{AtomMatrix, Cell, Machine, MatrixInputBuilder, TableSet};
+use stock_judge::{AtomMatrix, Cell, Decisions, Machine, MatrixInputBuilder, Outcome, TableSet};
 use stock_strategy::eval::{Column, Kleene};
 
-use super::{BarStore, ManageError, ManagedLot, TruthView, readable_bars, session_activity};
+use super::{
+    BarStore, Cause, HoldReason, ManageError, ManagedLot, TruthView, Work, hold_with,
+    readable_bars, session_activity,
+};
 use crate::composition::derive::{SESSION_TURNOVER, SESSION_VOLUME, TICK_RVOL};
 
 pub(super) use bar::bar_tick;
@@ -404,6 +407,39 @@ pub(super) struct LotLanes<'a> {
     pub(super) market_event_ns: Option<i64>,
     /// The extended session observed and its tape, on an extended observation.
     pub(super) extended: Option<(&'a str, &'a ExtendedTape)>,
+}
+
+/// Holds `lot` UNJUDGED under `cause` for each row of `decided` an unknown left undecided — the
+/// chain's, then the independent ones — named `<machine>.<row>: <atom>=<causes>,…` (once an
+/// episode, as every hold).
+pub(super) fn hold_unjudged<M: Machine>(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    cause: Cause,
+    decided: &Decisions<M>,
+) {
+    let chain = match &decided.chain {
+        Outcome::Unjudged { row, atoms } => Some((row, atoms)),
+        Outcome::Decided(_) => None,
+    };
+    let independent = decided
+        .independent_unjudged
+        .iter()
+        .map(|(row, atoms)| (row, atoms));
+    for (row, atoms) in chain.into_iter().chain(independent) {
+        let detail = atoms
+            .iter()
+            .map(|atom| format!("{}={}", atom.atom, atom.causes.join("+")))
+            .collect::<Vec<_>>()
+            .join(",");
+        hold_with(
+            work,
+            lot,
+            cause,
+            HoldReason::Unjudged,
+            Some(format!("{}.{row}: {detail}", M::ID)),
+        );
+    }
 }
 
 /// The sources the feature layer reads for `lanes` at `now`, for the columns of `reads` (module

@@ -38,7 +38,7 @@ use super::effect::{self, Feed, Sell, Under, hold_reason};
 use super::lot::{ExtFacts, LotCtx};
 use super::memory::{exit_state, extended_state, set_exit_state, set_extended_state};
 use super::request::{SellClass, SellOrigin, SellRequest};
-use super::{LotLanes, lot_sources, matrix};
+use super::{LotLanes, hold_unjudged, lot_sources, matrix};
 
 /// The extended session of `mark` for `lot` (module doc).
 pub(in crate::composition::manage) fn ext_tick(
@@ -173,38 +173,8 @@ pub(in crate::composition::manage) fn ext_tick(
             )));
         }
     }
-    for (machine, chain, independent) in [
-        (
-            Exit::ID,
-            &exit_decided.chain,
-            &exit_decided.independent_unjudged,
-        ),
-        (
-            Extended::ID,
-            &extended_decided.chain,
-            &extended_decided.independent_unjudged,
-        ),
-    ] {
-        let mut unjudged = Vec::new();
-        if let Outcome::Unjudged { row, atoms } = chain {
-            unjudged.push((row.clone(), atoms.clone()));
-        }
-        unjudged.extend(independent.iter().cloned());
-        for (row, atoms) in &unjudged {
-            let detail = atoms
-                .iter()
-                .map(|atom| format!("{}={}", atom.atom, atom.causes.join("+")))
-                .collect::<Vec<_>>()
-                .join(",");
-            hold_with(
-                work,
-                lot,
-                Cause::AfterHoursBreach,
-                HoldReason::Unjudged,
-                Some(format!("{machine}.{row}: {detail}")),
-            );
-        }
-    }
+    hold_unjudged(work, lot, Cause::AfterHoursBreach, &exit_decided);
+    hold_unjudged(work, lot, Cause::AfterHoursBreach, &extended_decided);
     if let Outcome::Decided(decision) = &exit_decided.chain
         && decision.next != exit_before
     {
