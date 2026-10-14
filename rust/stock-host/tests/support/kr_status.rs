@@ -180,6 +180,7 @@ pub fn board_caps(
                 shares_basis: None,
                 shares_as_of: None,
                 equity_as_of: None,
+                fiscal_month: None,
                 available_at_ns: Some(staged_ns),
                 ingested_at_ns: staged_ns,
                 quality: "HEALTHY".to_owned(),

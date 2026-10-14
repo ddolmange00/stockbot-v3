@@ -81,6 +81,8 @@ REFERENCE_NUMBER_FIELDS = (
     "book_to_price", "roe_pct", "book_equity", "ttm_net_income", "ttm_revenue",
 )
 REFERENCE_VALUATION_FIELDS = ("shares_basis", "shares_as_of", "equity_as_of")
+#: 원천이 말하는 결산월(1~12, KIS 마스터) — ``instrument_reference.v3`` 의 정수 열, 1단 identity.fiscal_month.
+REFERENCE_FISCAL_MONTH = "fiscal_month"
 PERIOD_NUMBER_FIELDS = (*FINANCIAL_METRIC_FIELDS, *FINANCIAL_BALANCE_FIELDS)
 
 # OpenDART 다중회사 주요계정(`fnlttMultiAcnt`)의 계정명 → 표준 계정 ID. 2026-09-27 실측 응답(100사 · 2025 사업보고서,
@@ -155,7 +157,10 @@ def reference_row(
     date = _iso_date(as_of_date)
     if date is None:
         raise UniverseInputError(f"{source_id} {symbol}: as_of_date {as_of_date!r} 해석 불가")
-    unknown = set(values) - set(REFERENCE_TEXT_FIELDS) - set(REFERENCE_NUMBER_FIELDS) - set(REFERENCE_VALUATION_FIELDS)
+    unknown = (
+        set(values) - set(REFERENCE_TEXT_FIELDS) - set(REFERENCE_NUMBER_FIELDS)
+        - set(REFERENCE_VALUATION_FIELDS) - {REFERENCE_FISCAL_MONTH}
+    )
     if unknown:
         raise UniverseInputError(f"{source_id}: 모르는 참조 열 {sorted(unknown)}")
     row: dict[str, Any] = {
@@ -183,10 +188,16 @@ def reference_row(
                 datetime.strptime(row[name], "%Y-%m-%d")
             except ValueError as exc:
                 raise UniverseInputError(f"{source_id} {symbol}: invalid {name}") from exc
+    month = values.get(REFERENCE_FISCAL_MONTH)
+    if month is not None and (isinstance(month, bool) or not isinstance(month, int) or not 1 <= month <= 12):
+        raise UniverseInputError(f"{source_id} {symbol}: fiscal_month must be 1..12")
+    row[REFERENCE_FISCAL_MONTH] = month
     digest_values = {k: row[k] for k in (*REFERENCE_TEXT_FIELDS, *REFERENCE_NUMBER_FIELDS)}
     # Legacy rows retain their exact revision; missing metadata is not a new observation.
     if any(row[name] is not None for name in REFERENCE_VALUATION_FIELDS):
         digest_values.update({name: row[name] for name in REFERENCE_VALUATION_FIELDS})
+    if month is not None:
+        digest_values[REFERENCE_FISCAL_MONTH] = month
     row["source_revision"] = f"{source_id}:{date}:" + _digest(digest_values)
     row["available_at_ns"] = available_at_ns
     row["ingested_at_ns"] = int(ingested_at_ns)
@@ -564,7 +575,7 @@ def sec_period_rows(
 _REFERENCE_COLUMNS = (
     "instrument_id", "market", "as_of_date", "source_id", "source_revision",
     *REFERENCE_TEXT_FIELDS, *REFERENCE_NUMBER_FIELDS, "available_at_ns", "ingested_at_ns", "quality",
-    *REFERENCE_VALUATION_FIELDS,
+    *REFERENCE_VALUATION_FIELDS, REFERENCE_FISCAL_MONTH,
 )
 _PERIOD_COLUMNS = (
     "instrument_id", "market", "period", "period_type", "fiscal_year", "fiscal_quarter",
@@ -590,7 +601,7 @@ def _ddl() -> str:
         instrument_id TEXT NOT NULL, market TEXT NOT NULL, as_of_date TEXT NOT NULL,
         source_id TEXT NOT NULL, source_revision TEXT NOT NULL, {text}, {num},
         available_at_ns INTEGER, ingested_at_ns INTEGER NOT NULL, quality TEXT NOT NULL,
-        shares_basis TEXT, shares_as_of TEXT, equity_as_of TEXT,
+        shares_basis TEXT, shares_as_of TEXT, equity_as_of TEXT, fiscal_month INTEGER,
         PRIMARY KEY (market, instrument_id, as_of_date, source_id));
     CREATE TABLE IF NOT EXISTS period_rows (
         instrument_id TEXT NOT NULL, market TEXT NOT NULL, period TEXT NOT NULL,
@@ -638,6 +649,8 @@ def open_staging(path: Path) -> sqlite3.Connection:
         for name in REFERENCE_VALUATION_FIELDS:
             if name not in reference_columns:
                 conn.execute(f"ALTER TABLE reference_rows ADD COLUMN {name} TEXT")
+        if REFERENCE_FISCAL_MONTH not in reference_columns:
+            conn.execute(f"ALTER TABLE reference_rows ADD COLUMN {REFERENCE_FISCAL_MONTH} INTEGER")
         # 연간 깊이(`analysis_universe.ANNUAL_YEARS`)로 받은 SEC 정규화 — 없으면(NULL) 그 전 깊이(3개년)로 받은 행.
         if "annual_depth" not in {row[1] for row in conn.execute("PRAGMA table_info(sec_status)")}:
             conn.execute("ALTER TABLE sec_status ADD COLUMN annual_depth INTEGER")

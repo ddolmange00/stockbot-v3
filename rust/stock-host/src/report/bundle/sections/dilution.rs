@@ -14,7 +14,9 @@ use serde_json::Value;
 use stock_analysis::report::contract::{Cause, Grade, Unit};
 use stock_domain::market::MarketId;
 
-use super::{currency, doc_array, doc_at, governance_none, ksd, num_of, price_decimals, str_of};
+use super::{
+    currency, doc_array, doc_at, governance_none, ksd, local_today, num_of, price_decimals, str_of,
+};
 use crate::report::bundle::sources::{Sources, filed_instant_ns};
 use crate::report::bundle::{Builder, Num, cause, row, table};
 
@@ -32,7 +34,7 @@ pub(super) fn fill(b: &mut Builder, s: &Sources) {
         "희석 원장(dilution.v1, N4)이 아직 생산되지 않음 — 발행 결정·예탁원 의무예치만 읽음",
     );
     if s.market == MarketId::Kr {
-        let today = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(s.as_of_ns).date_naive();
+        let today = local_today(s);
         let schedule = ksd::schedule(b, s, today);
         lockups_kr(b, &schedule);
         overhang_kr(b, &schedule);

@@ -5,12 +5,12 @@
 //! meetings, lockup releases, rights and bonus issues, halts, listings — [`super::ksd`]). The KR
 //! preliminary results (잠정실적) and IR notices are not read; the note says so.
 
-use chrono::{Duration, NaiveDate};
+use chrono::Duration;
 use stock_analysis::fiscal_calendar::{Basis, KrFiling, next_kr_filing};
 use stock_analysis::report::contract::{Cause, Grade, Unit};
 use stock_domain::market::MarketId;
 
-use super::{doc_at, doc_path, fiscal_month, ksd, num_of, str_of};
+use super::{doc_at, doc_path, fiscal_month, ksd, local_today, num_of, str_of};
 use crate::report::bundle::sources::Sources;
 use crate::report::bundle::{Builder, cause, row, table};
 
@@ -58,13 +58,7 @@ fn dated(
 /// KR: the next periodic report's filing day ([`next_kr_filing`]) — ours either way (grade D):
 /// the receipts' pattern, or the deadline the company files by at the latest. An overdue report
 /// is a note, not a row (its day is not ahead).
-fn kr_filing(
-    b: &mut Builder,
-    s: &Sources,
-    today: NaiveDate,
-    ahead: &mut Vec<Ahead>,
-    notes: &mut Vec<String>,
-) {
+fn kr_filing(b: &mut Builder, s: &Sources, ahead: &mut Vec<Ahead>, notes: &mut Vec<String>) {
     let Some(fiscal_month) = fiscal_month(s) else {
         notes.push("결산월이 없어 정기보고서 제출일을 추정하지 않음".into());
         return;
@@ -74,7 +68,7 @@ fn kr_filing(
         2 => "반기보고서".to_owned(),
         q => format!("분기보고서 ({q}분기)"),
     };
-    let next = match next_kr_filing(&s.periods, fiscal_month, s.as_of_ns, today) {
+    let next = match next_kr_filing(&s.periods, fiscal_month, s.as_of_ns) {
         KrFiling::Ahead(next) => next,
         KrFiling::Overdue(next) => {
             notes.push(format!(
@@ -136,7 +130,7 @@ fn kr_filing(
 }
 
 pub(super) fn fill(b: &mut Builder, s: &Sources) {
-    let today = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(s.as_of_ns).date_naive();
+    let today = local_today(s);
     let mut ahead: Vec<Ahead> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     if let Ok(doc) = &s.doc
@@ -218,7 +212,7 @@ pub(super) fn fill(b: &mut Builder, s: &Sources) {
         Err(c) => notes.push(format!("예탁원 일정을 읽지 못함 — {}", c.detail)),
     }
     if s.market == MarketId::Kr {
-        kr_filing(b, s, today, &mut ahead, &mut notes);
+        kr_filing(b, s, &mut ahead, &mut notes);
         notes.insert(
             0,
             "KR 실적 일정 = 정기보고서 제출일(추정) — 잠정실적·IR 공시는 아직 읽지 않음".into(),

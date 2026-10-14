@@ -849,6 +849,7 @@ fn analysis_lake(m: Mkt, dir: &Path) -> PathBuf {
             shares_basis: None,
             shares_as_of: None,
             equity_as_of: None,
+            fiscal_month: None,
             available_at_ns: Some(staged),
             ingested_at_ns: staged,
             quality: "HEALTHY".to_owned(),

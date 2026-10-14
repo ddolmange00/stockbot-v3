@@ -18,7 +18,9 @@ use stock_analysis::valuation::{
     dcf, gap_pct, percentile_rank, quantile, s_rim, scenario_range, wacc,
 };
 
-use super::{Quote, amount, annual, b_id, currency, fiscal_month, period_label, price_decimals};
+use super::{
+    Quote, amount, annual, b_id, currency, fiscal_month, local_today, period_label, price_decimals,
+};
 use crate::report::bundle::sources::{PEERS_MAX, Sources};
 use crate::report::bundle::{Builder, Num, cause, row, table};
 use crate::report::config::ReportConfig;
@@ -121,7 +123,7 @@ pub(super) fn fill(
 
     // ── the basis (G4, `stock_analysis::valuation::basis`: stage 1's, the deep analysis's and
     // the desk's one definition): the price and the per-share figures every multiple divides ──
-    let today = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(s.as_of_ns).date_naive();
+    let today = local_today(s);
     // The listed shares known at the instant (the reference history stage 1 reads), else the
     // stored analysis's count.
     let shares = s
