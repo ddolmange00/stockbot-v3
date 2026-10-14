@@ -130,6 +130,10 @@ pub const MASKED_ACCOUNT: &str = "********";
 pub const ROW_REFRESH_NS: i64 = 5 * 1_000_000_000;
 /// How often an UNKNOWN create is asked again under its key inside the window.
 pub const RESEND_PACE_NS: i64 = 5 * 1_000_000_000;
+/// Most same-key re-asks of one UNKNOWN create (an order, or a backup
+/// conditional) — safety audit LOW (e): past them the broker's lists decide,
+/// as they do past the window. `[U]` prior: 6 (about 30 s at the pace).
+pub const MAX_UNKNOWN_REASKS: u32 = 6;
 /// How far below a lot's stop the broker-side backup trigger sits, in basis
 /// points. `[U]` prior: 300 (3 %) — far enough that our own stop (the primary)
 /// always acts first while the stack is up, close enough to cap a gap-down while
@@ -1354,6 +1358,9 @@ pub struct TossLiveVenue {
     lists_asked_ns: Option<i64>,
     /// When each UNKNOWN create was last asked again under its key, by intent.
     resent: BTreeMap<String, i64>,
+    /// How many times each UNKNOWN create was asked again, by intent (at
+    /// most [`MAX_UNKNOWN_REASKS`]).
+    reasks: BTreeMap<String, u32>,
     /// Last instant an order of the instrument was sent or filled.
     activity: BTreeMap<String, i64>,
     /// The order channel's continuity as last seen.
@@ -1388,6 +1395,9 @@ pub struct TossLiveVenue {
     /// When a backup-stop write of each symbol was last tried and did not
     /// take (or a lost create was last asked again).
     backup_tried: BTreeMap<String, i64>,
+    /// How many times each symbol's lost backup create was asked again (at
+    /// most [`MAX_UNKNOWN_REASKS`]).
+    backup_reasks: BTreeMap<String, u32>,
     /// When the ledger was seated; `None` before — no conditional write.
     backup_seated_ns: Option<i64>,
     /// The seated ledger was reconciled against Toss's list read after it.
@@ -1463,6 +1473,7 @@ impl TossLiveVenue {
             order_asked: BTreeMap::new(),
             lists_asked_ns: None,
             resent: BTreeMap::new(),
+            reasks: BTreeMap::new(),
             activity: BTreeMap::new(),
             continuity_seen: None,
             gap: BTreeSet::new(),
@@ -1477,6 +1488,7 @@ impl TossLiveVenue {
             backups: BTreeMap::new(),
             backup_outcomes: Vec::new(),
             backup_tried: BTreeMap::new(),
+            backup_reasks: BTreeMap::new(),
             backup_seated_ns: None,
             backup_reconciled: false,
             conditional_asked_ns: None,
@@ -2154,6 +2166,7 @@ impl TossLiveVenue {
         if self.io.resend_is_idempotent(attempt.attempt_at_ns, now_ns)
             && self.io.order_capable().is_ok()
             && reask == ReaskGate::Open
+            && self.reasks.get(&intent).copied().unwrap_or(0) < MAX_UNKNOWN_REASKS
         {
             let due = self
                 .resent
@@ -2165,6 +2178,7 @@ impl TossLiveVenue {
                 );
             }
             self.resent.insert(intent.clone(), now_ns);
+            *self.reasks.entry(intent.clone()).or_insert(0) += 1;
             // The window judged when the re-ask leaves, not here (HIGH-2).
             let key_window = self.io.resend_remaining(attempt.attempt_at_ns, now_ns);
             return match self

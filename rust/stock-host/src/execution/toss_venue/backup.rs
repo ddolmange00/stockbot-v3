@@ -546,6 +546,8 @@ impl TossLiveVenue {
             );
             return;
         }
+        // A new key: its re-asks are counted afresh (LOW (e)).
+        self.backup_reasks.remove(symbol);
         let answer = self
             .io
             .create_conditional(&request, self.config.submit_wait, None);
@@ -751,7 +753,10 @@ impl TossLiveVenue {
         let symbol = row.symbol.clone();
         // A create whose answer was lost, inside its key's window: the same
         // request under the same key — Toss answers the first result.
-        if row.conditional_id.is_none() && self.io.resend_is_idempotent(row.sent_at_ns, now_ns) {
+        if row.conditional_id.is_none()
+            && self.io.resend_is_idempotent(row.sent_at_ns, now_ns)
+            && self.backup_reasks.get(&symbol).copied().unwrap_or(0) < MAX_UNKNOWN_REASKS
+        {
             let due = self
                 .backup_tried
                 .get(&symbol)
@@ -760,6 +765,7 @@ impl TossLiveVenue {
                 return false;
             }
             self.backup_tried.insert(symbol.clone(), now_ns);
+            *self.backup_reasks.entry(symbol.clone()).or_insert(0) += 1;
             let request = self.request_of(&row);
             // The window judged when the re-ask leaves (HIGH-2).
             let key_window = self.io.resend_remaining(row.sent_at_ns, now_ns);

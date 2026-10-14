@@ -584,6 +584,41 @@ fn a_channel_gap_never_steps_fills_from_a_row_that_may_have_skipped_some() {
 
 // ── UNKNOWN: the key inside the window, the lists past it, never a resend ──
 
+/// Safety audit LOW (e): an UNKNOWN create is asked again under its key at
+/// most `MAX_UNKNOWN_REASKS` times, however long the window lasts; past them
+/// the broker's lists decide.
+#[test]
+fn unknown_reasks_under_the_key_are_bounded() {
+    use stock_host::execution::toss_venue::{MAX_UNKNOWN_REASKS, RESEND_PACE_NS};
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    io.with(|s| {
+        s.create_answers = vec![TossSend::Unknown {
+            stage: "timeout".to_string(),
+        }]
+    });
+    let id = live_buy(&mut world, "t-bounded", 10);
+    drive(&mut world, &id, &mut venue);
+    assert_eq!(world.order_state(&id), "UNKNOWN_RECOVERY");
+    let attempt = world.execd().broker_attempt(&id).unwrap().unwrap();
+    let order = current(&mut world, &id);
+    for _ in 0..(MAX_UNKNOWN_REASKS + 3) {
+        world.step += RESEND_PACE_NS;
+        let at = world.now().unix_ns;
+        let _ = venue.match_unknown(&attempt, &order, ReaskGate::Open, at);
+    }
+    assert_eq!(
+        io.with(|s| s.creates.len()),
+        1 + MAX_UNKNOWN_REASKS as usize,
+        "the first send and the bounded re-asks"
+    );
+    assert!(
+        io.with(|s| !s.lists_asked.is_empty()),
+        "past the bound the lists decide"
+    );
+}
+
 #[test]
 fn an_unknown_create_is_named_by_its_own_key_inside_the_window() {
     let mut world = World::new();
