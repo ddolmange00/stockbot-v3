@@ -288,6 +288,7 @@ mod tests {
             has_support: false,
             setup_v2: true,
             anchor_observed_ns: None,
+            intraday_momentum: false,
             price_tf: Timeframe::M1,
         });
         subject

@@ -563,6 +563,7 @@ mod tests {
             has_support: false,
             setup_v2: true,
             anchor_observed_ns: None,
+            intraday_momentum: false,
             price_tf: Timeframe::M1,
         }
     }
@@ -832,6 +833,7 @@ mod tests {
         let mom = SetupContext {
             pair: None,
             anchor_observed_ns: Some(10 * DAY + 2 * MIN),
+            intraday_momentum: true,
             ..brk()
         };
         let subjects = [candidate("000001", mom), candidate("000002", mom)];
@@ -941,6 +943,7 @@ mod tests {
         let mom = SetupContext {
             pair: None,
             anchor_observed_ns: Some(READY + 2 * MIN),
+            intraday_momentum: true,
             ..brk()
         };
         let subjects = [
