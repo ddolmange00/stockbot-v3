@@ -119,9 +119,8 @@ pub(in crate::composition::manage) fn ext_tick(
             view: None,
             bars: None,
             trigger_tf: package.trigger_tf,
-            market_event_ns: instrument.market_event_ns,
+            sources: &account.sources,
             extended: Some((mark.session_kind, mark.tape)),
-            disclosures: None,
         };
         let judged = |machine: &'static str| {
             let sources = lot_sources(judgment, machine, "ext", &lanes, calendar, now)?;

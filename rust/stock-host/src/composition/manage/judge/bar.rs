@@ -36,7 +36,7 @@ use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Price, RoundMode};
 use stock_domain::quality::Quality;
-use stock_features::DecisionPrice;
+use stock_features::{DecisionPrice, Sources};
 use stock_judge::machines::{Exit, Pm, PmState};
 use stock_judge::{
     Action, Decisions, Machine, MachineDecisions, Outcome, PlannedSell, RaiseContext, RowRef,
@@ -204,16 +204,15 @@ fn lanes<'a>(
     lot: &'a ManagedLot,
     input: &'a BarView<'_>,
     tf: Timeframe,
-    market_event_ns: Option<i64>,
+    sources: &'a Sources,
 ) -> LotLanes<'a> {
     LotLanes {
         lot,
         view: Some(input.view),
         bars: Some(input.bars),
         trigger_tf: tf,
-        market_event_ns,
+        sources,
         extended: None,
-        disclosures: None,
     }
 }
 
@@ -328,7 +327,7 @@ pub(in crate::composition::manage) fn bar_tick(
                 kill: None,
                 now,
             };
-            let lanes = lanes(lot, input, tf, instrument.market_event_ns);
+            let lanes = lanes(lot, input, tf, &account.sources);
             let sources = lot_sources(
                 judgment,
                 Exit::ID,
@@ -428,7 +427,7 @@ pub(in crate::composition::manage) fn bar_tick(
                 judgment,
                 Exit::ID,
                 "bar",
-                &lanes(lot, input, tf, instrument.market_event_ns),
+                &lanes(lot, input, tf, &account.sources),
                 input.calendar,
                 now,
             )?;
@@ -701,7 +700,7 @@ pub(in crate::composition::manage) fn bar_tick(
             judgment,
             Exit::ID,
             "bar",
-            &lanes(lot, input, tf, instrument.market_event_ns),
+            &lanes(lot, input, tf, &account.sources),
             input.calendar,
             now,
         )?;
@@ -725,7 +724,7 @@ pub(in crate::composition::manage) fn bar_tick(
             judgment,
             Pm::ID,
             "bar",
-            &lanes(lot, input, tf, instrument.market_event_ns),
+            &lanes(lot, input, tf, &account.sources),
             input.calendar,
             now,
         )?;
@@ -884,7 +883,7 @@ pub(in crate::composition::manage) fn bar_tick(
             judgment,
             Pm::ID,
             "bar",
-            &lanes(lot, input, tf, instrument.market_event_ns),
+            &lanes(lot, input, tf, &account.sources),
             input.calendar,
             now,
         )?;

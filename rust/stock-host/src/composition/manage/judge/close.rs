@@ -227,9 +227,8 @@ pub(in crate::composition::manage) fn close_tick(
             view: None,
             bars: None,
             trigger_tf: package.trigger_tf,
-            market_event_ns: instrument.market_event_ns,
+            sources: &account.sources,
             extended: None,
-            disclosures: None,
         };
         let sources = lot_sources(judgment, Exit::ID, "close_window", &lanes, calendar, now)?;
         let judged = matrix(

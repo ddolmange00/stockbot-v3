@@ -605,7 +605,7 @@ use stock_execution::{
 };
 
 use crate::execution::extended_hours::ExtendedWindow;
-use stock_features::{DisclosureSource, ExtendedTape};
+use stock_features::ExtendedTape;
 use stock_position::policies::focus::{
     self as focus_kernel, FocusEvent, FocusLevel, LevelKind, NextTakeProfit, Observation,
 };
@@ -1348,7 +1348,7 @@ pub enum QuoteState {
 // ── inputs ───────────────────────────────────────────────────────────────────
 
 /// The gates one call is judged under (`WAVE2_CONTRACT` §3, §6).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct ManageGates {
     /// The host guard has fenced the runtime writer (the runner passes the
     /// host's own verdict): a call that takes gates refuses as a whole.
@@ -1360,7 +1360,7 @@ pub struct ManageGates {
 }
 
 /// One account's side of the gates, as the runner reads it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct AccountGates {
     /// `ExecutionPlan::expected_account_revision` of every plan of the call.
     pub account_revision: u64,
@@ -1386,6 +1386,14 @@ pub struct AccountGates {
     /// Per instrument id; an instrument not listed is judged as
     /// [`InstrumentGates::UNKNOWN`].
     pub instruments: BTreeMap<String, InstrumentGates>,
+    /// The feature layer's inputs of the account's instruments at the tick, as the runner read
+    /// them (`stock_features::Sources`): the broker's reconciliation rows, each quote and the
+    /// runner's quote age limit, the KR VI answers and designation fields, the last material
+    /// market event, each instrument's disclosure input, the M1 lane's receipt, and the regular
+    /// sessions the layer's calendar reads. A judgment takes its instrument's part
+    /// (`Sources::subset`) and adds what its event carries (bars, the session's activity, an
+    /// extended session's tape).
+    pub sources: stock_features::Sources,
     /// Why the account refuses new risk now — kill engaged or unreadable,
     /// paused, clock health, draining (the capital view's
     /// `blocks_new_risk`); `None` = it admits new risk. Only a planned add
@@ -3989,18 +3997,18 @@ impl ManageRuntime {
         })
     }
 
-    /// `STRATEGY.md` §7-1 ⑤ 악재공시 즉시 전량청산 (module doc, "Calls"): each lot of `filings` —
-    /// its position and its instrument's disclosure input — that holds shares and is not already
-    /// leaving is judged on its filings (`judge::disclosure`, exit x1): an adverse filing since
-    /// its entry takes `ExitRequested{PROTECTIVE}` — a whole-lot `MARKET` sell the kill switch
-    /// does not stop — under the protective gates; a closed lot, one that holds nothing (its `DAY`
-    /// entry was placed before the filing could be read) or one already exiting changes nothing.
-    /// Presented on every tick, so a sell that ends unfilled is issued again (a refused one after
-    /// its backoff). A decision the lot's books refuse freezes the lot.
-    #[allow(clippy::too_many_arguments)]
+    /// `STRATEGY.md` §7-1 ⑤ 악재공시 즉시 전량청산 (module doc, "Calls"): each lot of
+    /// `account_id` that holds shares and is not already leaving is judged on its instrument's
+    /// filings as the account's sources hold them (`AccountGates::sources`; `judge::disclosure`,
+    /// exit x1): an adverse filing since its entry takes `ExitRequested{PROTECTIVE}` — a
+    /// whole-lot `MARKET` sell the kill switch does not stop — under the protective gates; a closed
+    /// lot, one that holds nothing (its `DAY` entry was placed before the filing could be read)
+    /// or one already exiting changes nothing. Presented on every tick, so a sell that ends
+    /// unfilled is issued again (a refused one after its backoff). A decision the lot's books
+    /// refuse freezes the lot.
     pub fn on_disclosure(
         &mut self,
-        filings: &[(String, DisclosureSource)],
+        account_id: &str,
         session: Option<SessionState>,
         calendar: &dyn MarketCalendar,
         gates: &ManageGates,
@@ -4010,27 +4018,24 @@ impl ManageRuntime {
         if gates.writer_fenced {
             return Err(ManageError::WriterFenced);
         }
-        let mut judged = Vec::with_capacity(filings.len());
-        for (position_id, source) in filings {
-            let Some(lot) = self.book.lots.get(position_id) else {
-                return Err(ManageError::UnknownPosition {
-                    position_id: position_id.clone(),
-                });
-            };
-            if lot.state.phase().is_terminal()
-                || lot.state.phase() == PositionPhase::Exiting
-                || lot.state.qty().raw() <= 0
-            {
-                continue;
-            }
-            judged.push((position_id, source));
-        }
+        let judged: Vec<String> = self
+            .book
+            .lots
+            .values()
+            .filter(|lot| {
+                lot.account.account_id() == account_id
+                    && !lot.state.phase().is_terminal()
+                    && lot.state.phase() != PositionPhase::Exiting
+                    && lot.state.qty().raw() > 0
+            })
+            .map(|lot| lot.position_id.clone())
+            .collect();
         if judged.is_empty() {
             return Ok(ManageBatch::default());
         }
         let now = at.decision_at_ns();
         self.run(seq, Some(now), |work| {
-            for (id, source) in &judged {
+            for id in &judged {
                 let what = format!("DISCLOSURE {id} at {now}");
                 let mut lot = work.take(id)?;
                 let result = contained(
@@ -4040,7 +4045,7 @@ impl ManageRuntime {
                     &what,
                     |work, lot| {
                         same_market(calendar, lot.market())?;
-                        judge::disclosure_tick(work, lot, source, session, gates, at, calendar)
+                        judge::disclosure_tick(work, lot, session, gates, at, calendar)
                     },
                 );
                 work.put(lot);

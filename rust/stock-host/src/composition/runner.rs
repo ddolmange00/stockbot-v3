@@ -475,7 +475,7 @@ use crate::execution::{
 };
 use crate::service::{Clock, HostError, HostService, ReadinessSource, Result, Time};
 use stock_data::screen::setups::Timing;
-use stock_features::DisclosureSource;
+use stock_features::{QuoteObservation, Sources, TruthStamp};
 use stock_strategy::disclosure::PolledFiling;
 use stock_strategy::lifecycle::CandidateRecord;
 use stock_strategy::registry::policy::{DiscoveryKind, DiscoveryRule};
@@ -1248,6 +1248,18 @@ pub trait QuoteSource {
             },
             MarketId::Us => ViState::NotApplicable,
         }
+    }
+
+    /// The day's VI answers of a KR `instrument` as of `at_ns` for the feature layer (`vi.rs`
+    /// [`super::vi::LakeVi::vi_source`]); a source that keeps none answers `NoSource`.
+    fn vi_source(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        at_ns: i64,
+    ) -> stock_features::ViSource {
+        let _ = (market, instrument, at_ns);
+        stock_features::ViSource::NoSource
     }
 
     /// The broker's own daily limits of `instrument` as of `at_ns`
@@ -3133,6 +3145,45 @@ fn exposure_by_instrument(view: &CapitalView) -> Option<BTreeMap<String, Money>>
         exposure.insert(instrument.clone(), total);
     }
     Some(exposure)
+}
+
+/// The regular sessions of `market` the feature layer's calendar reads (`Sources::set_sessions`),
+/// ascending: back from the instant's local date at least to the session before it (the
+/// disclosure verdicts' decision day) and to the session holding `oldest_ns` (the M1 lane's oldest
+/// minute — the minute buckets are read inside the sessions only), then that date's when the
+/// market trades it. A day the calendar does not know ends the walk: the layer answers what it
+/// cannot place unknown.
+fn feature_sessions(
+    calendar: &dyn MarketCalendar,
+    market: MarketId,
+    now_ns: i64,
+    oldest_ns: Option<i64>,
+) -> Vec<(i64, i64)> {
+    let local = |at_ns: i64| local_datetime(at_ns, market_tz(market)).date_naive();
+    let today = local(now_ns);
+    let oldest = oldest_ns.map(local);
+    let mut dates = Vec::new();
+    let mut cursor = today;
+    while let Some(previous) = super::derive_acc::walk(calendar, cursor, false) {
+        dates.push(previous);
+        cursor = previous;
+        if oldest.is_none_or(|oldest| previous <= oldest) {
+            break;
+        }
+    }
+    dates.reverse();
+    if calendar.is_open_day(today) == Some(true) {
+        dates.push(today);
+    }
+    dates
+        .into_iter()
+        .filter_map(|date| {
+            session_interval(Timeframe::D1, calendar, date)
+                .ok()
+                .flatten()
+                .map(|session| (session.start_ns, session.end_ns))
+        })
+        .collect()
 }
 
 fn quote_state(quote: Option<PreflightQuote>, now_ns: i64, max_age_ns: i64) -> QuoteState {
@@ -11192,41 +11243,24 @@ impl Runner {
 
         // §7-1 ⑤ first: a lot leaving on an adverse filing does not wait
         // behind a take-profit the lattice would rest in the same tick. Every
-        // open lot is presented with its instrument's disclosure input; the
-        // exit machine judges it (`manage::judge::disclosure`).
-        let book = self.derivation.as_ref().map(Derivation::acc_inputs);
-        let mut filings: BTreeMap<String, (MarketId, Vec<(String, DisclosureSource)>)> =
-            BTreeMap::new();
-        let mut open = BTreeSet::new();
-        for lot in self.manage.lots() {
-            if lot.state().phase().is_terminal() {
-                continue;
-            }
-            open.insert(lot.position_id().to_owned());
-            let market = lot.account().market();
-            let instrument = lot.state().instrument_id().as_str();
-            let source = disclosure::disclosure_source(
-                book,
-                self.polled_of(market, instrument, now_ns),
-                &self.receipts_of(market, instrument, now_ns),
-                market,
-                instrument,
-                now_ns,
-            );
-            filings
-                .entry(lot.account().account_id().to_owned())
-                .or_insert_with(|| (market, Vec::new()))
-                .1
-                .push((lot.position_id().to_owned(), source));
-        }
+        // open lot of each account is judged on its instrument's filings as
+        // the account's sources hold them (`manage::judge::disclosure`).
+        let open: BTreeSet<String> = self
+            .manage
+            .lots()
+            .filter(|lot| !lot.state().phase().is_terminal())
+            .map(|lot| lot.position_id().to_owned())
+            .collect();
         self.disclosure_exits.retain(&open);
-        for (account, (market, lots)) in filings {
+        for read in reads {
+            let account = read.key.account_id().to_owned();
+            let market = read.key.market();
             let calendar = self.composition.boot.calendar(market);
             let session = calendar.session_state(now_ns).ok();
             let mut seq = self.seq;
             let result = self
                 .manage
-                .on_disclosure(&lots, session, calendar, &gates, &mut seq, at);
+                .on_disclosure(&account, session, calendar, &gates, &mut seq, at);
             self.manage_result(
                 "manage.on_disclosure",
                 result,
@@ -11790,10 +11824,56 @@ impl Runner {
                 .collect();
             let mut instruments = BTreeMap::new();
             let mut add_blocks = BTreeMap::new();
+            let mut sources = Sources::default();
             let acc_inputs = self.derivation.as_ref().map(Derivation::acc_inputs);
+            let today = local_datetime(now_ns, market_tz(market)).date_naive();
+            let mut oldest_minute: Option<i64> = None;
             for instrument in held {
                 let quote = self.quotes.quote(market, &instrument, now_ns)?;
                 let polled = self.polled_of(market, &instrument, now_ns);
+                // The feature layer's inputs of the instrument (`AccountGates::sources`).
+                if let Some(quote) = quote {
+                    sources.set_quote(
+                        market,
+                        &instrument,
+                        QuoteObservation {
+                            quality: quote.quality(),
+                            as_of_ns: quote.as_of_ns(),
+                        },
+                    );
+                }
+                if let Some(at_ns) = self.market_events.get(&instrument) {
+                    sources.set_market_event(market, &instrument, *at_ns);
+                }
+                if market == MarketId::Kr {
+                    sources.set_vi(
+                        market,
+                        &instrument,
+                        self.quotes.vi_source(market, &instrument, now_ns),
+                    );
+                    sources.set_designation(
+                        market,
+                        &instrument,
+                        self.lake_inputs
+                            .designation_source(&instrument, now_ns, today),
+                    );
+                }
+                sources.set_disclosures(
+                    market,
+                    &instrument,
+                    disclosure::disclosure_source(
+                        acc_inputs,
+                        polled.clone(),
+                        &self.receipts_of(market, &instrument, now_ns),
+                        market,
+                        &instrument,
+                        now_ns,
+                    ),
+                );
+                if let Some(first) = self.bars.completed(&instrument, Timeframe::M1).next() {
+                    let start = first.bar.ts_ns();
+                    oldest_minute = Some(oldest_minute.map_or(start, |held| held.min(start)));
+                }
                 // A planned add is new risk: the A11 and A16 gates the planner
                 // holds a new entry to hold it too (`plan.rs` gate 3).
                 match disclosure::entry_gate(
@@ -12041,6 +12121,29 @@ impl Runner {
                     )
                 })
             };
+            sources.set_quote_max_age_ns(read.policy.quote_max_age_ns);
+            if let Some(truth) = &read.view.broker_truth {
+                sources.set_broker_truth(truth.iter().map(|(instrument, stamp)| {
+                    (
+                        market,
+                        instrument.clone(),
+                        TruthStamp {
+                            state: stamp.state.clone(),
+                            observed_ns: stamp.observed_at_ns,
+                            valid_until_ns: stamp.valid_until_ns,
+                        },
+                    )
+                }));
+            }
+            sources.set_sessions(
+                market,
+                feature_sessions(
+                    self.composition.boot.calendar(market),
+                    market,
+                    now_ns,
+                    oldest_minute,
+                ),
+            );
             let exposure = exposure_by_instrument(&read.view);
             let buy_commission = match &read.policy.fees {
                 FeeSchedule::Kr(model) => model.commission_rate(),
@@ -12064,6 +12167,7 @@ impl Runner {
                     sell_ceilings,
                     corporate_watch,
                     instruments,
+                    sources,
                     new_risk_block,
                     add_blocks,
                     cash_available: Some(read.view.cash_available),

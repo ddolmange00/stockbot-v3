@@ -48,14 +48,10 @@ mod rung;
 use std::collections::{BTreeMap, BTreeSet};
 
 use stock_data::calendar::MarketCalendar;
-use stock_data::calendar::{local_datetime, market_tz};
-use stock_data::resample::session_interval;
 use stock_domain::arrow_schema::Timeframe;
-use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_features::{
-    AsOf, DisclosureSource, ExtendedTape, FeatureLayer, SessionActivity, Sources, Subject,
-    SubjectExplanation, Supply,
+    AsOf, ExtendedTape, FeatureLayer, SessionActivity, Sources, Subject, SubjectExplanation, Supply,
 };
 use stock_judge::catalogue::{Catalogue, NameKind};
 use stock_judge::machines::{Exit, Extended, Gate, Ladder, LadderRearm, Pm};
@@ -461,12 +457,10 @@ pub(super) struct LotLanes<'a> {
     pub(super) bars: Option<&'a BarStore>,
     /// The package's trigger timeframe.
     pub(super) trigger_tf: Timeframe,
-    /// The instrument's last material market event.
-    pub(super) market_event_ns: Option<i64>,
+    /// The account's feature-layer inputs at the tick (`AccountGates::sources`).
+    pub(super) sources: &'a Sources,
     /// The extended session observed and its tape, on an extended observation.
     pub(super) extended: Option<(&'a str, &'a ExtendedTape)>,
-    /// The instrument's disclosure input, on a filing's event.
-    pub(super) disclosures: Option<&'a DisclosureSource>,
 }
 
 /// Holds `lot` UNJUDGED under `cause` for each row of `decided` an unknown left undecided — the
@@ -521,8 +515,11 @@ pub(super) fn lanes_unread(
     }
 }
 
-/// The sources the feature layer reads for `lanes` at `now`, for the columns of `reads` (module
-/// doc of `stock_features::sources`: until the bar store moves there, the host fills them).
+/// The sources the feature layer reads for `lanes` at `now`, for the columns of `reads`: the
+/// instrument's part of the account's (`Sources::subset` — the broker's row, the quote, VI,
+/// designation, market event, disclosures, the M1 lane's receipt, the market's sessions), then
+/// what the event carries — the bars (until the bar store moves to the layer), the session's
+/// activity of its view, an extended session's tape.
 pub(super) fn lot_sources(
     judgment: &Judgment,
     machine: &'static str,
@@ -537,7 +534,7 @@ pub(super) fn lot_sources(
     let market = lot.market();
     let instrument = lot.instrument();
     let scale = lot.state.avg_price().scale();
-    let mut sources = Sources::default();
+    let mut sources = lanes.sources.subset(market, instrument);
     if let Some(bars) = lanes.bars {
         for (input, tf) in [
             ("bars_d1", Timeframe::D1),
@@ -572,59 +569,12 @@ pub(super) fn lot_sources(
             },
         );
     }
-    if inputs.contains("market_event")
-        && let Some(at_ns) = lanes.market_event_ns
-    {
-        sources.set_market_event(market, instrument, at_ns);
-    }
     if inputs.contains("bars_ext")
         && let Some((session, tape)) = lanes.extended
     {
         sources.set_extended(market, instrument, session, tape.clone());
     }
-    if inputs.contains("disclosures")
-        && let Some(source) = lanes.disclosures
-    {
-        sources.set_disclosures(market, instrument, source.clone());
-        // The verdicts' decision day: the instant's local date and the session before it.
-        sources.set_sessions(market, regular_sessions(calendar, market, now, 1));
-    }
     Ok(sources)
-}
-
-/// The regular sessions of `market` the feature layer's calendar reads (`Sources::set_sessions`),
-/// ascending: the `before` sessions before the instant's local date, then that date's when the
-/// market trades it. A day the calendar does not know ends the walk back: the layer answers what
-/// it cannot place unknown.
-fn regular_sessions(
-    calendar: &dyn MarketCalendar,
-    market: MarketId,
-    now: i64,
-    before: usize,
-) -> Vec<(i64, i64)> {
-    let today = local_datetime(now, market_tz(market)).date_naive();
-    let mut dates = Vec::with_capacity(before + 1);
-    let mut cursor = today;
-    for _ in 0..before {
-        let Some(previous) = crate::composition::derive_acc::walk(calendar, cursor, false) else {
-            break;
-        };
-        dates.push(previous);
-        cursor = previous;
-    }
-    dates.reverse();
-    if calendar.is_open_day(today) == Some(true) {
-        dates.push(today);
-    }
-    dates
-        .into_iter()
-        .filter_map(|date| {
-            session_interval(Timeframe::D1, calendar, date)
-                .ok()
-                .flatten()
-                .map(|session| (session.start_ns, session.end_ns))
-        })
-        .collect()
 }
 
 /// The feature-layer inputs `columns` and the columns they read name (`ColumnSpec::input`).

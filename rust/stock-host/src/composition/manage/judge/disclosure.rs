@@ -11,7 +11,6 @@
 use stock_data::calendar::{MarketCalendar, SessionState};
 use stock_domain::numeric::Price;
 use stock_domain::time::Pit4;
-use stock_features::DisclosureSource;
 use stock_judge::machines::Exit;
 use stock_judge::{
     Machine, MachineDecisions, Outcome, RaiseContext, Subject, Verb, decide_batch, settle,
@@ -30,12 +29,10 @@ use super::{LotLanes, hold_unjudged, lot_sources, matrix};
 
 const EVENT: &str = "disclosure";
 
-/// The filings `source` of `lot`'s instrument (module doc).
-#[allow(clippy::too_many_arguments)]
+/// The filings of `lot`'s instrument, as its account's sources hold them (module doc).
 pub(in crate::composition::manage) fn disclosure_tick(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
-    source: &DisclosureSource,
     session: Option<SessionState>,
     gates: &ManageGates,
     at: Pit4,
@@ -74,9 +71,8 @@ pub(in crate::composition::manage) fn disclosure_tick(
             view: None,
             bars: None,
             trigger_tf: package.trigger_tf,
-            market_event_ns: instrument.market_event_ns,
+            sources: &account.sources,
             extended: None,
-            disclosures: Some(source),
         };
         let sources = lot_sources(judgment, Exit::ID, EVENT, &lanes, calendar, now)?;
         let judged = matrix(
