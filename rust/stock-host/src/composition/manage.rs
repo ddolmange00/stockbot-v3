@@ -10844,6 +10844,15 @@ fn human_add(
             ),
         );
     }
+    // A lot an earlier breach left with its protection due is to be sold, not added to — judged
+    // before the bid is fed, whose clock step must never reach a missed deadline here: it would
+    // emit the protective exit, and the feed keeps no transition (the clock steps act on it).
+    if let Some(due) = lot.state.protection_due_ns() {
+        return refused(
+            "PROTECTION_DUE",
+            format!("{lot_id}'s stop was breached: its protection is due at {due}, no add"),
+        );
+    }
     // Audit #4 MED-1 (10-15): in profit on the market's price now (`AGENTS.md` §2) — the fresh
     // bid the runner read is the lot's mark before the add is judged, as the machine's pyramid
     // feeds its bar first.
@@ -10869,8 +10878,8 @@ fn human_add(
         &[quote],
         &HoldPolicy,
     )?;
-    // A breached stop — the bid at or below it, or an earlier breach — has the lot's protection
-    // due: it is to be sold, not added to, whatever the average.
+    // The bid at or below the stop arms the lot's protection: likewise refused, whatever the
+    // average.
     if lot.state.protection_due_ns().is_some() {
         return refused(
             "PROTECTION_DUE",

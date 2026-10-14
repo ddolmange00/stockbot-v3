@@ -9179,6 +9179,12 @@ fn a_persons_add_is_judged_in_profit_on_the_fresh_bid_not_a_stale_mark() {
     let (batch, breached) = h.human_add(&request, at + 2 * NS);
     assert!(plans(&batch).is_empty(), "nothing sent");
     assert_eq!(refused_add(breached).0, "PROTECTION_DUE");
+    // The protection still due, a bid back above the stop is refused before it is fed.
+    request.mark = price(1_560);
+    let (batch, still) = h.human_add(&request, at + 3 * NS);
+    assert!(plans(&batch).is_empty(), "nothing sent");
+    assert_eq!(refused_add(still).0, "PROTECTION_DUE");
+    assert_eq!(h.state(&lot).mark(), Some(price(1_540)), "not fed");
 }
 
 /// §9-3 U8 (lead 6e 10-15): a person's `STOP_RAISE` moves the lot's stop up to theirs, recorded
