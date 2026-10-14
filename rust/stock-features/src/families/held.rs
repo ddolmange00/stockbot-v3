@@ -21,7 +21,14 @@
 //!   latest bar;
 //! * `breakout_failed` — PB-BRK's failed breakout (`confirm::failed_breakout`) over the completed
 //!   M15 bars begun at or after the frozen breakout bar's end, the `X` buffer;
-//! * `m15_close` — the latest completed M15 bar's close.
+//! * `m15_close` — the latest completed M15 bar's close;
+//! * `session_structure_low_m3` — PB-MOM's structure low of its first session (A10, the host's
+//!   `mom_day_low`; STR-32 §2 "마감 뒤에는 그날 구조 저점을 H 로 하는 스윙 관리"): once that session
+//!   ended, the latest confirmed M3 fractal low (`pivot_bars` each side) of its M1 lane rolled to
+//!   M3 ([`rolled_m1`], buckets begun at or after the fill, that session's), else its lowest M3
+//!   low; a session with no M1 bar since the fill is the tag's `MOM_DAY_LOW` unjudged note
+//!   (`INPUT_MISSING{bars_m1}`). The freeze and the playbook it applies to are the judgment
+//!   layer's.
 //!
 //! The lot's playbook is the host's (`SubjectAnchors::playbook`, the runner's `lot_playbook`).
 
@@ -329,6 +336,43 @@ pub(super) fn m15_close(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
     at_scale(bar.close(), subject, F)
 }
 
+/// `session_structure_low_m3` (module doc).
+pub(super) fn session_structure_low_m3(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+    const F: &str = "session_structure_low_m3";
+    let first = first_fill(subject, F)?;
+    let pivot_bars = subject
+        .params
+        .get(params::PIVOT_BARS)
+        .copied()
+        .ok_or_else(|| missing("package"))?;
+    let pivot_bars = usize::try_from(pivot_bars).map_err(|_| undefined(F, "param_out_of_range"))?;
+    let tz = market_tz(subject.market);
+    let day = |at: i64| local_datetime(at, tz).date_naive();
+    let first_day = day(first);
+    if day(ctx.as_of) <= first_day {
+        return Err(undefined(F, "first_session_not_ended"));
+    }
+    let in_session = |ts: i64| ts >= first && day(ts) == first_day;
+    if !ctx
+        .bars(subject, Timeframe::M1, "bars_m1")?
+        .iter()
+        .any(|(bar, _)| in_session(bar.ts_ns()))
+    {
+        return Err(missing("bars_m1"));
+    }
+    let m3: Vec<Bar> = rolled_m1(ctx, subject, 3, first)?
+        .into_iter()
+        .filter(|bucket| in_session(bucket.ts_ns()))
+        .collect();
+    let low = fractal_pivots(&m3, pivot_bars)
+        .into_iter()
+        .rfind(|pivot| pivot.kind == SwingKind::Low)
+        .map(|pivot| pivot.price)
+        .or_else(|| m3.iter().map(Bar::low).min_by_key(|low| low.raw()))
+        .ok_or_else(|| warmup(F, 0, 1))?;
+    at_scale(low, subject, F)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -518,6 +562,45 @@ mod tests {
             Err(format!("INPUT_STALE{{input=m1_lane,as_of={part_way}}}"))
         );
         assert_eq!(cell(&stale, "trail_close", 1), Ok(11_050));
+    }
+
+    /// PB-MOM's day structure low (A10): once the first session ended, the latest confirmed M3
+    /// fractal low of its M1 lane since the fill (k = 1: 1,003, not the lowest 1,000); none while
+    /// that session is open; a first session with no M1 bar since the fill says so.
+    #[test]
+    fn the_day_structure_low_is_the_first_sessions_latest_m3_swing_low() {
+        let first = 10 * DAY;
+        let mut sources = Sources::default();
+        market(&mut sources, 10..=11, 12 * DAY);
+        let m1: Vec<HeldBar> = [1_010, 1_000, 1_006, 1_003, 1_008]
+            .iter()
+            .enumerate()
+            .flat_map(|(bucket, &low)| {
+                (0..3).map(move |k| {
+                    let ts = first + (i64::try_from(bucket).expect("bucket") * 3 + k) * MIN;
+                    (bar(ts, low + 5, low + 10, low, low + 5, 10), ts + MIN)
+                })
+            })
+            .collect();
+        sources.set_bars(MarketId::Kr, "000001", Timeframe::M1, m1);
+        let name = "session_structure_low_m3";
+        let mom = [held(Playbook::Mom, first)];
+        let open = supply(sources.clone(), &[name], &mom, first + 30 * MIN);
+        assert_eq!(
+            cell(&open, name, 0),
+            Err(
+                "FEATURE_UNDEFINED{feature=session_structure_low_m3,why=first_session_not_ended}"
+                    .to_owned()
+            )
+        );
+        let next_day = supply(sources.clone(), &[name], &mom, 11 * DAY + MIN);
+        assert_eq!(cell(&next_day, name, 0), Ok(1_003));
+        let filled_after = [held(Playbook::Mom, first + 20 * MIN)];
+        let empty = supply(sources, &[name], &filled_after, 11 * DAY + MIN);
+        assert_eq!(
+            cell(&empty, name, 0),
+            Err("INPUT_MISSING{input=bars_m1}".to_owned())
+        );
     }
 
     /// PM-PULL trails M15: the close, the highest high before it and the swing low since the fill;
