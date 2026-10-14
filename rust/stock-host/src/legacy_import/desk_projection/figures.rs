@@ -19,7 +19,7 @@ use super::super::py::{py_str, truthy};
 use super::files::{FileCache, JsonRead};
 use super::pyv::{finite, float_value, get, signed_pct, str_or_empty, utc_instant};
 
-pub const STORE_FILENAME: &str = "public_figure_posts.sqlite3";
+pub const STORE_FILENAME: &str = crate::desk_collect::public_figures::PUBLIC_FIGURE_STORE_FILE;
 pub const CACHE_DIRNAME: &str = "public_figure_digest_cache";
 const DOC_SCHEMA_VERSION: &str = "public_figure_doc.v2";
 const DIGEST_SCHEMA_VERSION: &str = "public_figure_llm_digest.v1";

@@ -52,8 +52,14 @@ pub const MARKET_DATA_AXES: [(&str, i64); 6] = [
 
 /// `open_gap_forecast.json` below the state directory.
 pub const OPEN_GAP_FORECAST_FILE: &str = "open_gap_forecast.json";
+/// Its `schema` (the desk projection checks it, `legacy_import::desk_projection::files`).
+pub const OPEN_GAP_FORECAST_SCHEMA: &str = "open_gap_forecast.v1";
 /// `linked_ideas.json` below the state directory.
 pub const LINKED_IDEAS_FILE: &str = "linked_ideas.json";
+/// The same file from the repository root, as the atlas watches it (`surface_http::atlas`).
+pub const LINKED_IDEAS_REPO_PATH: &str = "data/state/linked_ideas.json";
+/// Its `schema` (the atlas checks it, `surface_http::atlas::sources`).
+pub const LINKED_IDEAS_SCHEMA: &str = "linked_ideas.v1";
 /// The linked-asset registry below the config directory.
 pub const LINKED_ASSET_REGISTRY: &str = "linked_asset_registry.json";
 
@@ -114,26 +120,11 @@ pub struct MarketDataReceipt {
 ///
 /// The directory, the temporary file or the rename failed.
 pub fn write_json(path: &Path, value: &Value) -> Result<(), String> {
-    use std::io::Write;
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     let mut text = serde_json::to_string_pretty(value).map_err(|error| error.to_string())?;
     text.push('\n');
-    let name = path
-        .file_name()
-        .map_or_else(|| "out".into(), |n| n.to_string_lossy().into_owned());
-    let temporary = parent.join(format!(".{name}.{}.tmp", std::process::id()));
-    let written = (|| {
-        let mut file = std::fs::File::create(&temporary)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&temporary, path)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    written.map_err(|error| error.to_string())
+    // The directory made, a temporary file beside the target written and synced, then renamed.
+    stock_broker_view::ledger::write_atomic(path, text.as_bytes())
+        .map_err(|error| error.to_string())
 }
 
 fn read_json(path: &Path) -> Option<Value> {
@@ -151,7 +142,7 @@ fn read_json(path: &Path) -> Option<Value> {
 pub fn open_gap_forecast(state_dir: &Path, now: DateTime<Utc>) -> Result<AxisOutcome, String> {
     let path = state_dir.join(OPEN_GAP_FORECAST_FILE);
     if let Some(existing) = read_json(&path)
-        && existing.get("schema").and_then(Value::as_str) == Some("open_gap_forecast.v1")
+        && existing.get("schema").and_then(Value::as_str) == Some(OPEN_GAP_FORECAST_SCHEMA)
     {
         let status = existing
             .get("status")
@@ -162,7 +153,7 @@ pub fn open_gap_forecast(state_dir: &Path, now: DateTime<Utc>) -> Result<AxisOut
         return Ok(AxisOutcome::new(status, Some(rows)));
     }
     let payload = json!({
-        "schema": "open_gap_forecast.v1",
+        "schema": OPEN_GAP_FORECAST_SCHEMA,
         "status": "UNAVAILABLE_NO_APPROVED_MODEL",
         "as_of": iso_utc(now),
         "authority": "OBSERVE_ONLY",
@@ -238,7 +229,7 @@ pub fn linked_ideas(
         Value::Null
     };
     let payload = json!({
-        "schema": "linked_ideas.v1",
+        "schema": LINKED_IDEAS_SCHEMA,
         "status": status,
         "rows": rows,
         "blank_reason": blank,
@@ -410,5 +401,14 @@ mod tests {
         assert!(linked_ideas(&config, &state, now).is_err());
         let _ = std::fs::remove_dir_all(config);
         let _ = std::fs::remove_dir_all(state);
+    }
+
+    /// The path the atlas watches is the file this axis writes (the two constants cannot drift).
+    #[test]
+    fn the_atlas_path_names_the_written_file() {
+        assert_eq!(
+            LINKED_IDEAS_REPO_PATH,
+            format!("data/state/{LINKED_IDEAS_FILE}")
+        );
     }
 }

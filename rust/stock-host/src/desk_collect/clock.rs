@@ -12,7 +12,7 @@
 //! * US open = an NYSE trading day (the rule calendar; unknown = the weekday rule),
 //!   04:00 ≤ ET < 20:00 (pre-market through after-hours).
 
-use chrono::{DateTime, Datelike, NaiveTime, Timelike, Utc, Weekday};
+use chrono::{DateTime, Datelike, NaiveDateTime, NaiveTime, Timelike, Utc, Weekday};
 use stock_data::calendar::{UsRuleCalendar, local_datetime, market_tz};
 use stock_domain::market::MarketId;
 
@@ -48,12 +48,19 @@ pub struct AxisRule {
     pub gate: Gate,
 }
 
-fn is_weekday(day: Weekday) -> bool {
+/// Monday to Friday (no holiday table, as the Python jobs judge it).
+pub(crate) fn is_weekday(day: Weekday) -> bool {
     !matches!(day, Weekday::Sat | Weekday::Sun)
 }
 
-fn hm(hour: u32, minute: u32) -> NaiveTime {
+/// `hour:minute:00`.
+pub(crate) fn hm(hour: u32, minute: u32) -> NaiveTime {
     NaiveTime::from_hms_opt(hour, minute, 0).unwrap_or(NaiveTime::MIN)
+}
+
+/// The KST wall time of an instant.
+pub(crate) fn kst(now: DateTime<Utc>) -> NaiveDateTime {
+    now.with_timezone(&market_tz(MarketId::Kr)).naive_local()
 }
 
 fn ns(now: DateTime<Utc>) -> i64 {

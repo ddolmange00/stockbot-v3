@@ -372,7 +372,10 @@ impl Projector {
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
-        let (us_meta, us_daily) = self.read(state_dir, "us_market_brief.json");
+        let (us_meta, us_daily) = self.read(
+            state_dir,
+            crate::desk_collect::us_market_brief::US_MARKET_BRIEF_FILE,
+        );
         let realtime = observations
             .get("us_realtime")
             .and_then(Value::as_object)
@@ -457,7 +460,7 @@ impl Projector {
         let caches: [CacheSection; 5] = [
             (
                 "kr_market_news",
-                "kr_market_news.json",
+                crate::desk_collect::kr_market_news::KR_MARKET_NEWS_FILE,
                 |read, _| files::kr_market_news(read),
                 false,
             ),
@@ -469,7 +472,7 @@ impl Projector {
             ),
             (
                 "kr_earnings",
-                "kr_earnings_calendar.json",
+                crate::desk_collect::kr_earnings::KR_EARNINGS_CALENDAR_FILE,
                 |read, _| files::kr_earnings(read),
                 false,
             ),
@@ -482,7 +485,7 @@ impl Projector {
             ),
             (
                 "open_gap_forecast",
-                "open_gap_forecast.json",
+                crate::desk_collect::market_data::OPEN_GAP_FORECAST_FILE,
                 |read, _| files::open_gap_forecast(read),
                 false,
             ),

@@ -108,6 +108,7 @@ use super::{DeskContext, PublicJson};
 use crate::legacy_import::desk_projection::pyv::{
     finite, float_value, from_timestamp, isoformat_utc, py_eq, signed_pct,
 };
+use crate::legacy_import::is_contention;
 use crate::legacy_import::py::{
     py_clip, py_fixed, py_float_repr, py_round, py_str, py_str_opt, py_strip, truthy, truthy_opt,
 };
@@ -357,21 +358,13 @@ fn ohlc_ok([open, high, low, close]: [f64; 4]) -> bool {
         || high < low - tolerance)
 }
 
-/// `atomic_json._is_transient_access`: on Windows a permission denial or a sharing or lock
-/// violation (`winerror` 5, 32, 33) is contention, never on another platform.
-fn transient_access(err: &std::io::Error) -> bool {
-    cfg!(windows)
-        && (err.kind() == std::io::ErrorKind::PermissionDenied
-            || matches!(err.raw_os_error(), Some(5 | 32 | 33)))
-}
-
 /// `atomic_json.read_json`'s read (`retry_transient_access`): a contention is read again after
 /// 10 ms·2ⁿ, six reads in all; any other failure, or the sixth denial, is returned.
 fn read_with_retry(path: &Path) -> std::io::Result<Vec<u8>> {
     let mut attempt = 0;
     loop {
         match std::fs::read(path) {
-            Err(err) if transient_access(&err) && attempt + 1 < ACCESS_RETRY_ATTEMPTS => {
+            Err(err) if is_contention(&err) && attempt + 1 < ACCESS_RETRY_ATTEMPTS => {
                 std::thread::sleep(ACCESS_RETRY_BASE * 2_u32.pow(attempt));
                 attempt += 1;
             }
@@ -382,7 +375,7 @@ fn read_with_retry(path: &Path) -> std::io::Result<Vec<u8>> {
 
 /// The exception class Python's read raised for `err` (an absent file is no error there).
 fn os_error_name(err: &std::io::Error) -> &'static str {
-    if transient_access(err) {
+    if is_contention(err) {
         "TransientAccessError"
     } else {
         match err.kind() {

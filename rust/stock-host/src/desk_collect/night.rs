@@ -39,19 +39,14 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use chrono::{
-    DateTime, Datelike, Days, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, Timelike, Utc,
-    Weekday,
-};
+use chrono::{DateTime, Datelike, Days, NaiveDate, NaiveDateTime, TimeDelta, Timelike, Utc};
 use serde_json::{Map, Value, json};
 use stock_analysis::charts::LatestRow;
-use stock_data::calendar::market_tz;
 use stock_data::screen::pyf::py_sum;
-use stock_domain::market::MarketId;
 use stock_stream::error::StreamError;
 use stock_stream::tape::QuoteApi;
 
-use super::clock::iso_utc;
+use super::clock::{hm, is_weekday, iso_utc, kst};
 use super::yahoo::{USDKRW_YAHOO_SYMBOL, fetch_yahoo_quotes, finite_text};
 use super::{DeskContext, PublicJson};
 use crate::legacy_import::desk_projection::pyv::{
@@ -318,20 +313,7 @@ struct Snapshot {
     as_of: String,
 }
 
-// ── time rules (KST wall clock; no KR holiday table, as in Python) ──────────────────────────
-
-/// The KST wall time of an instant.
-fn kst(now: DateTime<Utc>) -> NaiveDateTime {
-    now.with_timezone(&market_tz(MarketId::Kr)).naive_local()
-}
-
-fn hm(hour: u32, minute: u32) -> NaiveTime {
-    NaiveTime::from_hms_opt(hour, minute, 0).unwrap_or(NaiveTime::MIN)
-}
-
-fn is_weekend(day: Weekday) -> bool {
-    matches!(day, Weekday::Sat | Weekday::Sun)
-}
+// ── time rules (KST wall clock, `clock::kst`; no KR holiday table, as in Python) ─────────────
 
 /// `futures_expiry_kst`: the second Thursday of the month, 15:45 KST.
 fn futures_expiry_kst(year: i32, month: u32) -> Option<NaiveDateTime> {
@@ -380,7 +362,7 @@ fn expected_last_kr_trade_date(now: DateTime<Utc>) -> String {
     if local.hour() < 16 {
         day = day.pred_opt().unwrap_or(day);
     }
-    while is_weekend(day.weekday()) {
+    while !is_weekday(day.weekday()) {
         match day.pred_opt() {
             Some(before) => day = before,
             None => break,
@@ -393,7 +375,7 @@ fn expected_last_kr_trade_date(now: DateTime<Utc>) -> String {
 fn is_kr_manage_session(now: DateTime<Utc>) -> bool {
     let local = kst(now);
     let time = local.time();
-    !is_weekend(local.weekday()) && time >= hm(9, 0) && time < hm(15, 40)
+    is_weekday(local.weekday()) && time >= hm(9, 0) && time < hm(15, 40)
 }
 
 /// `_pct`: change of `now` against `base` in percent; no base, no change.
