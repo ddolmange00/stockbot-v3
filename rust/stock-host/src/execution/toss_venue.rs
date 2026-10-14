@@ -2872,6 +2872,11 @@ impl BrokerAdapter for TossLiveVenue {
                 true,
             ));
         }
+        // What adds risk is judged by side as well as purpose (safety audit
+        // LOW (d)): every BUY of a cash account adds risk — the predicate
+        // preflight's kill check reads (`PreflightIntent::adds_risk`) and the
+        // daily tally counts — so no purpose label takes a BUY past the caps.
+        let adds_risk = order.side() == Side::Buy || purpose.is_new_risk();
         // Reducing risk is refused only when it cannot be expressed at all
         // (AGENTS.md §2: an entry block must not stop a protective exit), and
         // then an operator is asked rather than the reservation held forever.
@@ -2886,7 +2891,7 @@ impl BrokerAdapter for TossLiveVenue {
             return Err(VenueDeny::new(
                 crate::execution::VENUE_TIF_UNSUPPORTED,
                 reason,
-                !purpose.is_new_risk(),
+                !adds_risk,
             ));
         }
         if let Err(reason) = self.new_order(order) {
@@ -2895,9 +2900,9 @@ impl BrokerAdapter for TossLiveVenue {
             } else {
                 "VENUE_SYMBOL_UNKNOWN"
             };
-            return Err(VenueDeny::new(code, reason, !purpose.is_new_risk()));
+            return Err(VenueDeny::new(code, reason, !adds_risk));
         }
-        if !purpose.is_new_risk() {
+        if !adds_risk {
             return Ok(());
         }
         let notional = self

@@ -846,6 +846,25 @@ fn the_caps_hold_new_risk_and_never_a_protective_exit() {
         .unwrap_err();
     assert_eq!(refused.reason, "VENUE_TIF_UNSUPPORTED");
     assert!(!refused.escalate, "new risk refused, nobody asked");
+    // Safety audit LOW (d): a BUY is new risk whatever purpose it carries —
+    // no label takes it past the caps.
+    let relabelled = limit_plan(
+        "t-cap-buy-exit",
+        "lot-1",
+        Side::Buy,
+        10,
+        Purpose::ProtectiveExit,
+        0,
+        3,
+    );
+    let refused = venue
+        .admit(
+            &order_of(&relabelled, TimeInForce::Day),
+            Purpose::ProtectiveExit,
+        )
+        .unwrap_err();
+    assert_eq!(refused.reason, "VENUE_ORDER_NOTIONAL_CAP");
+    assert!(!refused.escalate);
 }
 
 /// Safety audit HIGH-3: the day's new risk is execd's book's, not one
