@@ -2661,8 +2661,8 @@ fn a_breach_under_a_resting_take_profit_cancels_it_first_then_exits() {
         )]
     );
 
-    // The deadline passes before the broker answers: still waiting, the attempt in
-    // flight is not doubled, and the wait escalates (audit #5 HIGH-3, g17d).
+    // The deadline passes before the broker answers: still waiting, and the
+    // attempt in flight is not doubled.
     let waiting = h.clock(breach_at + 2 * NS);
     assert!(plans(&waiting).is_empty() && cancels(&waiting).is_empty());
     assert_eq!(
@@ -2670,7 +2670,7 @@ fn a_breach_under_a_resting_take_profit_cancels_it_first_then_exits() {
         vec![(
             lot.position_id.clone(),
             Cause::ProtectionDeadline,
-            HoldReason::ProtectionOverdue
+            HoldReason::ExitWorking
         )]
     );
 
@@ -2711,8 +2711,9 @@ fn a_breach_under_a_resting_take_profit_cancels_it_first_then_exits() {
 
 /// Audit #5 HIGH-3 (lead 6e 10-15): a cancel whose answer was lost — execd's attempt went
 /// `UNKNOWN`, then the broker's order detail found the take-profit still resting — is asked
-/// again, as after a refusal; the protective sell held behind it past the deadline escalates
-/// `PROTECTION_OVERDUE`, once, naming the take-profit and its cancel.
+/// again, as after a refusal; the protective sell held behind it waits `EXIT_WORKING` past the
+/// deadline, and `PROTECTION_OVERDUE_GRACE_MS` (10 s) past it escalates `PROTECTION_OVERDUE`,
+/// once, naming the take-profit and its cancel.
 #[test]
 fn a_cancel_whose_answer_was_lost_is_asked_again_and_the_overdue_protection_escalates() {
     let (mut h, lot) = parity();
@@ -2766,9 +2767,26 @@ fn a_cancel_whose_answer_was_lost_is_asked_again_and_the_overdue_protection_esca
         "the lost attempt is asked again"
     );
 
-    // The deadline passes with that attempt unanswered: the hold escalates, names the
-    // take-profit and its cancel, and the attempt is not doubled.
-    let overdue = h.clock(breach_at + 2 * NS);
+    // The deadline (1 s) passes with that attempt unanswered: a plain wait, the attempt not
+    // doubled.
+    let waiting = h.clock(breach_at + 2 * NS);
+    assert!(plans(&waiting).is_empty() && cancels(&waiting).is_empty());
+    assert_eq!(
+        held(&waiting),
+        vec![(
+            lot.position_id.clone(),
+            Cause::ProtectionDeadline,
+            HoldReason::ExitWorking
+        )]
+    );
+    assert!(
+        held(&h.clock(breach_at + 11 * NS)).is_empty(),
+        "at the grace's end, still the same wait"
+    );
+
+    // Past the grace (10 s after the deadline): the hold escalates, names the take-profit and
+    // its cancel, and the attempt is not doubled.
+    let overdue = h.clock(breach_at + 11 * NS + 1);
     assert!(plans(&overdue).is_empty() && cancels(&overdue).is_empty());
     let escalated: Vec<(HoldReason, Option<String>)> = overdue
         .outputs
@@ -2794,7 +2812,7 @@ fn a_cancel_whose_answer_was_lost_is_asked_again_and_the_overdue_protection_esca
         "{detail}"
     );
     assert!(
-        held(&h.clock(breach_at + 3 * NS)).is_empty(),
+        held(&h.clock(breach_at + 12 * NS)).is_empty(),
         "escalated once"
     );
 }

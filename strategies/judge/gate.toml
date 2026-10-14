@@ -674,7 +674,7 @@ code = "VI_UNKNOWN"
 # ── 17 a working sell (P asks the working reduce limits to cancel first; a human
 # command on a lot already leaving binds to that sell - the effector) ─────────
 
-# Past the protection deadline the same wait escalates (audit #5 HIGH-3, lead 6e 10-15): the
+# 10 s past the protection deadline the same wait escalates (audit #5 HIGH-3, lead 6e 10-15): the
 # working reduce limits are asked to cancel first as at g17p, and the hold is
 # PROTECTION_OVERDUE - recorded once, the working sells and their cancels as detail - so the
 # desk is told rather than the protective sell waiting silently behind a sell whose cancel

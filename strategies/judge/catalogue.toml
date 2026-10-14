@@ -864,7 +864,7 @@ note = "a sell of the lot's account and instrument other than a person's take-pr
 name = "protection_overdue"
 unknown = "skip"
 owner = "de"
-note = "the request's lot has its PM_PROTECTION deadline armed and past (deadline_passed, read for the gate's request): the reducer's own deadline, never unknown - read as false it escalates nothing and g17p holds as before (audit #5 HIGH-3)"
+note = "the request's lot has its PM_PROTECTION deadline armed and more than PROTECTION_OVERDUE_GRACE_MS (10 s) past it: the reducer's own deadline, never unknown - read as false it escalates nothing and g17p holds as before (audit #5 HIGH-3, lead 6e 10-15)"
 
 [[predicate]]
 name = "zone_watching"
