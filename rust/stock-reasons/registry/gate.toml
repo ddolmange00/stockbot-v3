@@ -923,6 +923,17 @@ family = "cancel"
 legacy = true
 
 [[reason]]
+code = "EXIT_CANCEL_FIRST"
+same_as = "ladder:EXIT_CANCEL_FIRST"
+ko = "청산 매도 전에 걸려 있는 사람의 익절 주문 취소를 먼저 기다림"
+detail = "관문의 보호 아닌 매도(무효화 청산·종가 판정·익절 규칙)가 사람의 익절 주문(HUMAN_TP)에 막힐 때 그 주문 취소를 먼저 낸다 — §9-3 U9 g17t"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+family = "cancel"
+name_exempt = "취소 사유 철자(de U9 · 리드 10-15) — 형제 PROTECT_CANCEL_FIRST 와 같은 이름 규칙"
+
+[[reason]]
 code = "EXT_SESSION_ORDER_UNSUPPORTED"
 same_as = "extended:EXT_SESSION_ORDER_UNSUPPORTED"
 ko = "연장 세션이지만 브로커가 주문을 받는 창 밖 — 보호 시한을 걸고 대기"

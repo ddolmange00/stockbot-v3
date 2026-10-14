@@ -9662,7 +9662,7 @@ fn a_non_protective_sell_cancels_a_persons_take_profit_first_and_goes() {
     );
     assert_eq!(
         cancels(&held),
-        vec![(resting.clone(), CancelReason::ProtectCancelFirst)]
+        vec![(resting.clone(), CancelReason::ExitCancelFirst)]
     );
     let t = h.at(0, "09:30:01");
     let facts = [

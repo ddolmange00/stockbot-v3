@@ -50,11 +50,11 @@ use stock_runtime::queue::PriorityClass;
 use stock_runtime::tape::NumericObservation;
 
 use super::super::{
-    AccountGates, AddPrefix, Added, Cause, Decision, HoldEvidence, HoldReason, HumanSell,
-    InstrumentGates, IssueContext, LADDER_LEG_PARTIAL, LAST_MINUTE, ManageError, ManageGates,
-    ManageOutput, ManagedLot, ShortLeg, Work, absorb, absorb_noting, arms, backoff_holds,
-    cancel_first, claim_for_exit, emit_add, emit_exit, escalate, feed_price, hold, hold_with,
-    observation, pm_link, reduce, vi_add_hold, withdrawable,
+    AccountGates, AddPrefix, Added, CancelReason, Cause, Decision, HoldEvidence, HoldReason,
+    HumanSell, InstrumentGates, IssueContext, LADDER_LEG_PARTIAL, LAST_MINUTE, ManageError,
+    ManageGates, ManageOutput, ManagedLot, ShortLeg, Work, absorb, absorb_noting, arms,
+    backoff_holds, cancel_first, claim_for_exit, emit_add, emit_exit, escalate, feed_price, hold,
+    hold_with, observation, pm_link, reduce, vi_add_hold, withdrawable,
 };
 use super::request::{
     AddRequest, RaiseRequest, Request, RequestCtx, SellClass, SellOrigin, SellRequest,
@@ -180,12 +180,13 @@ enum Gated {
     Pass,
     /// Waits for the ledger, or for R (rows g20p, g20d, g20r, g20i): nothing recorded.
     Wait,
-    /// Held at `row`, recorded.
+    /// Held at `row`, recorded; the working reduce limits asked to cancel first under the row's
+    /// reason, when it names one.
     Held {
         row: String,
         reason: HoldReason,
         detail: Option<String>,
-        cancel_first: bool,
+        cancel_first: Option<CancelReason>,
     },
 }
 
@@ -283,8 +284,8 @@ pub(super) fn sell(
             cancel_first: first,
             ..
         } => {
-            if first {
-                cancel_first(work, lot)?;
+            if let Some(first) = first {
+                cancel_first(work, lot, first)?;
                 // §9-3 U9: a person's take-profit among them stays down until the sell went.
                 claim_for_exit(work, lot, under.now)?;
             }
@@ -741,7 +742,7 @@ fn gate(
                 row: row.clone(),
                 reason: HoldReason::Unjudged,
                 detail: Some(format!("gate.{row}: {detail}")),
-                cancel_first: false,
+                cancel_first: None,
             };
             return Ok((held, unknowns));
         }
@@ -750,14 +751,17 @@ fn gate(
         return Ok((Gated::Pass, unknowns));
     }
     let mut held = None;
-    let mut first = false;
+    let mut first = None;
     for action in &decision.actions {
         match action.verb {
             Verb::Hold => {
                 let code = action.args.first().map_or("", String::as_str);
                 held = Some(hold_reason(code)?);
             }
-            Verb::Cancel => first = true,
+            Verb::Cancel => {
+                let code = action.args.first().map_or("", String::as_str);
+                first = Some(super::rung::cancel_reason(code)?);
+            }
             other => {
                 return Err(ManageError::Judgment(format!(
                     "gate row `{}` asks `{}` of a held lot's request",

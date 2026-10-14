@@ -1350,11 +1350,15 @@ pub enum CancelReason {
     /// line is withdrawn, the new one placed once it is acknowledged.
     #[serde(rename = "HUMAN_TP_MOVED")]
     HumanTpMoved,
+    /// A non-protective exit waits for a resting take-profit of its account and instrument —
+    /// a person's among them — to be cancelled (gate `g17t`, §9-3 U9).
+    #[serde(rename = "EXIT_CANCEL_FIRST")]
+    ExitCancelFirst,
 }
 
 impl CancelReason {
     /// Every reason, for the code a table row names.
-    pub const ALL: [CancelReason; 20] = [
+    pub const ALL: [CancelReason; 21] = [
         CancelReason::KillRestingBuy,
         CancelReason::DrainRestingBuy,
         CancelReason::ExitWithdrawsBuy,
@@ -1375,6 +1379,7 @@ impl CancelReason {
         CancelReason::HumanModify,
         CancelReason::HumanTpYields,
         CancelReason::HumanTpMoved,
+        CancelReason::ExitCancelFirst,
     ];
 
     /// Stable contract string: the `CancelRequest::reason` the runner sends.
@@ -1400,6 +1405,7 @@ impl CancelReason {
             CancelReason::HumanModify => "HUMAN_MODIFY",
             CancelReason::HumanTpYields => "HUMAN_TP_YIELDS",
             CancelReason::HumanTpMoved => "HUMAN_TP_MOVED",
+            CancelReason::ExitCancelFirst => "EXIT_CANCEL_FIRST",
         }
     }
 }
@@ -6949,9 +6955,14 @@ fn reap(
     Ok(())
 }
 
-/// A protective decision found a sell working: every resting `LIMIT`
-/// take-profit of the account and instrument is asked to cancel.
-fn cancel_first(work: &mut Work<'_>, lot: &mut ManagedLot) -> Result<(), ManageError> {
+/// A sell held for a sell working (gate `g17p`, `g17t`): every resting `LIMIT` take-profit of
+/// the account and instrument is asked to cancel, under the row's `reason`
+/// (`PROTECT_CANCEL_FIRST` for a protective sell, `EXIT_CANCEL_FIRST` for another).
+fn cancel_first(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    reason: CancelReason,
+) -> Result<(), ManageError> {
     fn resting(each: &ManagedLot) -> Vec<String> {
         each.memory
             .exits
@@ -6965,7 +6976,7 @@ fn cancel_first(work: &mut Work<'_>, lot: &mut ManagedLot) -> Result<(), ManageE
             .collect()
     }
     for id in resting(lot) {
-        want_cancel(work, lot, &id, CancelReason::ProtectCancelFirst)?;
+        want_cancel(work, lot, &id, reason)?;
     }
     let others: Vec<String> = work
         .book
@@ -6982,7 +6993,7 @@ fn cancel_first(work: &mut Work<'_>, lot: &mut ManagedLot) -> Result<(), ManageE
     for id in others {
         let mut other = work.take(&id)?;
         for intent in resting(&other) {
-            want_cancel(work, &mut other, &intent, CancelReason::ProtectCancelFirst)?;
+            want_cancel(work, &mut other, &intent, reason)?;
         }
         work.put(other);
     }

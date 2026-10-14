@@ -97,6 +97,16 @@ family = "cancel"
 legacy = true
 
 [[reason]]
+code = "EXIT_CANCEL_FIRST"
+same_as = "gate:EXIT_CANCEL_FIRST"
+ko = "청산 매도 전에 걸려 있는 사람의 익절 주문 취소를 먼저 기다림"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+family = "cancel"
+name_exempt = "취소 사유 철자(de U9 · 리드 10-15) — 형제 PROTECT_CANCEL_FIRST 와 같은 이름 규칙"
+
+[[reason]]
 code = "MAIN_WITHDRAWS_LEGS"
 ko = "본진입 체결 — 계획이 돌파 갈래로 풀려 아래 대기 다리를 거둠"
 kind = "decision"
