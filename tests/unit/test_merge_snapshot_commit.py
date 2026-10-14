@@ -30,6 +30,7 @@ if not hasattr(stockcore, "merge_snapshot_commit"):
 
 from stockbot_io import events_layout  # noqa: E402
 from stockbot_io.jobs import ingest_events, ingest_fundamentals  # noqa: E402
+from stockbot_io.jobs import migrate_events_layout as migrate  # noqa: E402
 from stockbot_io.normalize.events import event_row, merge_events, regress_policy  # noqa: E402
 from stockbot_io.providers.base import RawRequest  # noqa: E402
 from stockbot_io.providers.kr import dart_major_reports as dart  # noqa: E402
@@ -205,6 +206,64 @@ def test_sec_events_immutable(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError) as new:
         _binding(tmp_path / "b", "events", partition, conflicting, ["x"], "immutable_events")
     assert str(new.value) == str(old.value)
+    _same_outcome(tmp_path, "events", partition, len(steps))
+
+
+# ── the events layout migration (migrate_events_layout.plan_target) ────────
+
+
+def _relayout_merge(existing, rows):
+    add = migrate.plan_target(existing, rows)
+    return sorted([*existing, *add], key=migrate.snapshot_order), add, None
+
+
+def test_events_relayout(tmp_path: Path) -> None:
+    """Rows move verbatim keyed by ``event_id``: a revision 1 of an event already moved is a new row (the immutable
+    rule would refuse it), a row already there is skipped, another row under a held id is the original's refusal."""
+    first = [_dart_event("20261002000101", None), _dart_event("20261002000202", None)]
+    revised = merge_events(
+        [first[0]], [_dart_event("20261002000101", [{"x": "1"}], at=RUN + 1)]
+    ).added
+    assert [r["revision"] for r in revised] == [1]
+    later = _dart_event("20261002000303", None, at=RUN + 2)
+    partition = events_layout.partition_of(first[0])
+    # The migration's input is a legacy partition's rows as `lake_read_rows` hands them.
+    legacy = tmp_path / "legacy"
+    stockcore.lake_commit_rows(str(legacy), "events", partition, [*first, *revised, later], writer_id="test",
+                               source_revisions=["legacy"], expected_prev=0)  # fmt: skip
+    read = {
+        r["event_id"]: r for r in stockcore.lake_read_rows(str(legacy), "events", partition)["rows"]
+    }
+    first, revised, later = (
+        [read[r["event_id"]] for r in first],
+        [read[revised[0]["event_id"]]],
+        read[later["event_id"]],
+    )
+    steps = [
+        first,
+        [*first, *revised],   # the legacy partition grew by r1
+        [*revised, later],    # r1 there already + a new event
+    ]  # fmt: skip
+    for n, incoming in enumerate(steps):
+        assert all(events_layout.partition_of(r) == partition for r in incoming)
+        revisions = [f"events_layout_migration:v1:step-{n}"]
+        added_py, _, generation_py = _oracle(tmp_path / "a", "events", partition, incoming, revisions,
+                                             _relayout_merge)  # fmt: skip
+        done, generation_rs = _binding(
+            tmp_path / "b", "events", partition, incoming, revisions, "events_relayout"
+        )
+        assert list(done["added"]) == added_py, n
+        assert generation_rs == generation_py, n
+        _same_outcome(tmp_path, "events", partition, n)
+    conflicting = [
+        dict(first[1], ingested_at_ns=RUN + 9)
+    ]  # the same event_id, another receipt instant
+    with pytest.raises(ValueError) as old:
+        _oracle(tmp_path / "a", "events", partition, conflicting, ["x"], _relayout_merge)
+    with pytest.raises(ValueError) as new:
+        _binding(tmp_path / "b", "events", partition, conflicting, ["x"], "events_relayout")
+    assert str(new.value) == str(old.value)
+    assert "다른 내용으로 있다" in str(new.value)
     _same_outcome(tmp_path, "events", partition, len(steps))
 
 

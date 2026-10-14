@@ -6,7 +6,7 @@
    * 구성종목)이 들어오기 전 공백. 이 ETF 를 든 펀드는 주주·지배구조 절(§26.1)이 그린다.
    */
   import type { FundHolding, FundViewEnvelope } from '../../../data/nport';
-  import { exactValue, scaledValue } from '../../../data/nport';
+  import { exactValue } from '../../../data/nport';
   import type { FetchError } from '../../../data/protocol';
   import { say } from '../../../glossary';
   import { analysisPath } from '../../../nav';
