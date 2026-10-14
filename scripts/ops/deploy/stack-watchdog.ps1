@@ -12,6 +12,10 @@
 #   desk:   http://127.0.0.1:9120/api/v1/health unreachable -> desk-serve.cmd started headless (not a child of
 #           any interactive session) - unless C:\stock\state\ops\desk-hold.json says the operator stopped it
 #           (ops button "desk stop", SB-39 2026-10-12)
+#           alive but wedged (lead, 2026-10-15: the 10-12 desk held 517 threads and answered nothing for hours,
+#           and this script only logged "left alone"): the serve process is older than 10 minutes and its
+#           health failed on this check and on the two checks before it (about 6 minutes) -> that serve
+#           process is stopped and desk-serve.cmd started, at most 3 times per 60 minutes, then it only logs
 #   log:    watchdog.log is renamed to watchdog.<yyyyMMdd-HHmmss>.log once it reaches 2 MB (5 kept); the restart
 #           budgets read the current file and the newest rotated one, so a rotation does not reset them
 $ErrorActionPreference = 'Continue'
@@ -110,6 +114,29 @@ if (-not $deskUp -and (Test-Path -LiteralPath $deskHold)) {
         Log 'restart desk - 9120 unreachable and no serve process'
         Start-Process -FilePath 'C:\Windows\System32\conhost.exe' -ArgumentList '--headless', 'cmd.exe', '/c', 'C:\stock\bin\desk-serve.cmd' -WindowStyle Hidden
     } else {
-        Log "desk 9120 unreachable but serve process alive (pid $($running[0].ProcessId)) - left alone"
+        # Wedged, not dead: count this script's own "left alone" lines of the last 7 minutes (2-minute
+        # cadence -> this check plus the two before it), so a desk still warming up after a start
+        # (about 140 s to healthy) is never stopped, and a desk the operator just started is spared by age.
+        $pid0 = $running[0].ProcessId
+        $since7 = (Get-Date).AddMinutes(-7)
+        $recent = @(Get-RecentLog) | Where-Object { $_ -match 'serve process alive' } | Where-Object {
+            try { [datetime]::ParseExact($_.Substring(0, 19), 'yyyy-MM-dd HH:mm:ss', $null) -ge $since7 } catch { $false }
+        }
+        $since60 = (Get-Date).AddMinutes(-60)
+        $restarts = @(Get-RecentLog) | Where-Object { $_ -match 'restart wedged desk' } | Where-Object {
+            try { [datetime]::ParseExact($_.Substring(0, 19), 'yyyy-MM-dd HH:mm:ss', $null) -ge $since60 } catch { $false }
+        }
+        $age = $null
+        try { $age = (Get-Date) - (Get-Process -Id $pid0 -ErrorAction Stop).StartTime } catch { $age = $null }
+        if (@($recent).Count -ge 2 -and $age -and $age.TotalMinutes -ge 10 -and @($restarts).Count -lt 3) {
+            Log ("restart wedged desk - 9120 health failed 3 checks running, serve pid {0} alive for {1:N0} min" -f $pid0, $age.TotalMinutes)
+            foreach ($p in $running) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+            Start-Sleep -Seconds 3
+            Start-Process -FilePath 'C:\Windows\System32\conhost.exe' -ArgumentList '--headless', 'cmd.exe', '/c', 'C:\stock\bin\desk-serve.cmd' -WindowStyle Hidden
+        } elseif (@($restarts).Count -ge 3) {
+            Log "desk 9120 unreachable but serve process alive (pid $pid0) - wedged-restart budget used (3 in 60 min), left alone"
+        } else {
+            Log "desk 9120 unreachable but serve process alive (pid $pid0) - left alone"
+        }
     }
 }
