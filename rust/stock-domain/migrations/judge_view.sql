@@ -50,3 +50,6 @@ CREATE TABLE IF NOT EXISTS judge_view (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS ix_judge_view_account
   ON judge_view (account_id, instrument_id);
+-- The desk reads the rows of the instruments it shows, whatever the account (84, G13).
+CREATE INDEX IF NOT EXISTS ix_judge_view_instrument
+  ON judge_view (instrument_id);

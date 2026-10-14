@@ -34,28 +34,60 @@ pub(crate) fn read(
          ORDER BY entity_kind, entity_id, machine"
     ))?;
     let rows = stmt
-        .query_map([account_id], |r| {
-            Ok(Raw {
-                entity_kind: r.get(0)?,
-                entity_id: r.get(1)?,
-                account_id: r.get(2)?,
-                instrument_id: r.get(3)?,
-                machine: r.get(4)?,
-                state: r.get(5)?,
-                state_args: r.get(6)?,
-                memory: r.get(7)?,
-                last_row: r.get(8)?,
-                last_owner: r.get(9)?,
-                last_code: r.get(10)?,
-                last_truth: r.get(11)?,
-                last_at_ns: r.get(12)?,
-                waiting: r.get(13)?,
-                table_hash: r.get(14)?,
-                decided_at_ns: r.get(15)?,
-            })
-        })?
+        .query_map([account_id], raw)?
         .collect::<rusqlite::Result<Vec<Raw>>>()?;
     rows.into_iter().map(Raw::decode).collect()
+}
+
+/// The `judge_view` rows of `instruments` — only `account_id`'s when it names one — in [`read`]'s
+/// order: what the desk draws of the instruments it shows, read on `ix_judge_view_instrument`
+/// rather than the whole table (84, G13). No instrument, no row.
+///
+/// # Errors
+///
+/// As [`read`]'s.
+pub(crate) fn read_instruments(
+    conn: &Connection,
+    account_id: Option<&str>,
+    instruments: &[&str],
+) -> Result<Vec<JudgeViewRow>, DomainError> {
+    if instruments.is_empty() {
+        return Ok(Vec::new());
+    }
+    let listed = serde_json::to_string(instruments)
+        .map_err(|error| chain::invalid(format!("judge_view instruments: {error}")))?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM judge_view \
+         WHERE instrument_id IN (SELECT value FROM json_each(?2)) \
+           AND (?1 IS NULL OR account_id = ?1) \
+         ORDER BY entity_kind, entity_id, machine"
+    ))?;
+    let rows = stmt
+        .query_map(params![account_id, listed], raw)?
+        .collect::<rusqlite::Result<Vec<Raw>>>()?;
+    rows.into_iter().map(Raw::decode).collect()
+}
+
+/// One stored row's columns, in [`COLUMNS`]' order.
+fn raw(r: &rusqlite::Row<'_>) -> rusqlite::Result<Raw> {
+    Ok(Raw {
+        entity_kind: r.get(0)?,
+        entity_id: r.get(1)?,
+        account_id: r.get(2)?,
+        instrument_id: r.get(3)?,
+        machine: r.get(4)?,
+        state: r.get(5)?,
+        state_args: r.get(6)?,
+        memory: r.get(7)?,
+        last_row: r.get(8)?,
+        last_owner: r.get(9)?,
+        last_code: r.get(10)?,
+        last_truth: r.get(11)?,
+        last_at_ns: r.get(12)?,
+        waiting: r.get(13)?,
+        table_hash: r.get(14)?,
+        decided_at_ns: r.get(15)?,
+    })
 }
 
 /// One stored row, before its columns are parsed.
@@ -245,4 +277,84 @@ pub(super) fn replace(
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::Connection;
+    use serde_json::json;
+
+    use super::{encode, read, read_instruments, replace};
+    use crate::execution::{JudgeEntityKind, JudgeViewRow, JudgeViewSubject};
+
+    fn row(entity: &str, account: &str, instrument: &str) -> JudgeViewRow {
+        JudgeViewRow {
+            entity_kind: JudgeEntityKind::Lot,
+            entity_id: entity.to_owned(),
+            account_id: account.to_owned(),
+            instrument_id: instrument.to_owned(),
+            machine: "pm".to_owned(),
+            state: "Live".to_owned(),
+            state_args: json!({}),
+            memory: json!({ "values": {}, "frozen": {}, "recorded": {} }),
+            last: None,
+            waiting: json!([]),
+            table_hash: "a".repeat(64),
+            decided_at_ns: 1,
+        }
+    }
+
+    /// 84 (G13): the desk reads the rows of the instruments it shows — an account's when it
+    /// names one — in `read`'s order, on the instrument index; no instrument, no row.
+    #[test]
+    fn the_rows_of_named_instruments_are_read_alone() {
+        let mut conn = Connection::open_in_memory().expect("memory");
+        conn.execute_batch(stock_domain::sqlite::JUDGE_VIEW_DDL)
+            .expect("the generation-26 table");
+        let rows = [
+            row("lot-a", "KR-1", "KRX:005930"),
+            row("lot-b", "KR-1", "KRX:000660"),
+            row("lot-c", "KR-2", "KRX:005930"),
+        ];
+        let tx = conn.transaction().expect("transaction");
+        for stated in &rows {
+            let subject = JudgeViewSubject {
+                entity_kind: JudgeEntityKind::Lot,
+                entity_id: stated.entity_id.clone(),
+                rows: vec![stated.clone()],
+            };
+            let encoded = vec![encode(stated).expect("of the contract")];
+            replace(&tx, &subject, &encoded).expect("written");
+        }
+        tx.commit().expect("committed");
+        let ids = |rows: Vec<JudgeViewRow>| -> Vec<String> {
+            rows.into_iter().map(|row| row.entity_id).collect()
+        };
+        assert_eq!(
+            ids(read_instruments(&conn, None, &["KRX:005930"]).expect("read")),
+            ["lot-a", "lot-c"]
+        );
+        assert_eq!(
+            ids(
+                read_instruments(&conn, Some("KR-1"), &["KRX:005930", "KRX:000660"]).expect("read")
+            ),
+            ["lot-a", "lot-b"]
+        );
+        assert!(read_instruments(&conn, None, &[]).expect("read").is_empty());
+        assert_eq!(ids(read(&conn, None).expect("read")).len(), 3);
+        let indexes: Vec<String> = conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'index' \
+                 AND tbl_name = 'judge_view' AND sql IS NOT NULL ORDER BY name",
+            )
+            .expect("master")
+            .query_map([], |r| r.get(0))
+            .expect("indexes")
+            .collect::<rusqlite::Result<_>>()
+            .expect("names");
+        assert_eq!(
+            indexes,
+            ["ix_judge_view_account", "ix_judge_view_instrument"]
+        );
+    }
 }

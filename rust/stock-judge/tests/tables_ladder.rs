@@ -17,8 +17,9 @@ use stock_judge::machines::{
 };
 use stock_judge::{
     Action, AtomMatrix, ComposeOrder, Machine, MatrixInput, Outcome, Subject, Table, decide_batch,
+    waiting,
 };
-use stock_strategy::eval::{Column, ColumnInput};
+use stock_strategy::eval::{Column, ColumnInput, Kleene};
 
 const LADDER: &str = include_str!("../../../strategies/judge/ladder.toml");
 const REARM: &str = include_str!("../../../strategies/judge/ladder_rearm.toml");
@@ -368,4 +369,98 @@ fn the_rearm_latch_keeps_the_first_reason() {
     assert_eq!(next(1), RearmState::OffScenarioClosed);
     assert_eq!(next(2), RearmState::OffKill);
     assert_eq!(next(3), RearmState::On);
+}
+
+/// Design §14-2 G13 (lead 6e 10-15): what a rung's rows wait for, mechanically from the table and
+/// the matrix. Three working pyramid adds on a print: at or under the average the system's add is
+/// withdrawn (l2) and waits for nothing on l2; a person's add (`rung_is_persons_add`) is not, and l2
+/// waits on that atom; over the average l2 waits on `mark_le_avg`. For every row that applies to a
+/// subject, the default row aside, it waits exactly when its lane is not true.
+#[test]
+fn what_a_rungs_rows_wait_for_is_the_matrix_read_by_branch() {
+    let catalogue = catalogue();
+    let ladder = Table::<Ladder>::load(LADDER, &catalogue, &Spelled).expect("ladder");
+    let subjects = vec![rung(RungState::Working, "mark"); 3];
+    let falses = || pattern("FFF");
+    let tick = input(
+        3,
+        vec![
+            ("rung_is_leg", falses()),
+            ("rung_is_pyramid", pattern("TTT")),
+            ("rung_is_persons_add", pattern("FTF")),
+            ("rung_is_entry", falses()),
+            ("rung_is_main", falses()),
+            ("lot_terminal", falses()),
+            ("mark_before_rebase", falses()),
+            ("x_exit_decided", falses()),
+            ("ca_suspect_active", falses()),
+            ("ladder_lot", falses()),
+            ("held_entry_withdrawal", falses()),
+            ("contradicted", falses()),
+            ("lot_open_or_reducing", pattern("TTT")),
+            ("lot_holds_shares", pattern("TTT")),
+            ("entry_is_live", falses()),
+            ("mark_actionable", pattern("TTT")),
+            ("x_model", falses()),
+            ("profile_lot", falses()),
+            ("leg_partially_filled", falses()),
+            ("leg_partial_noted", falses()),
+            ("rearm_allowed", falses()),
+            ("rung_rearmable", falses()),
+            ("first_planned_leg", falses()),
+            ("mark", whole(&[Some(95), Some(95), Some(105)])),
+            ("stop", whole(&[Some(90); 3])),
+            ("avg_price", whole(&[Some(100); 3])),
+            ("leg_trigger", whole(&[None; 3])),
+            ("ladder_floor", whole(&[Some(105); 3])),
+            ("leg_arming_ceiling", whole(&[None; 3])),
+        ],
+    );
+    let atoms = AtomMatrix::build(&catalogue, &tick, &ladder.predicates()).expect("atoms");
+    let out = decide_batch(&ladder, &subjects, &atoms).expect("decided");
+    let rows: Vec<String> = out.iter().map(chain_row).collect();
+    assert_eq!(rows, ["l2", "default", "default"]);
+
+    let on_l2 = |index: usize| -> Vec<Vec<(String, Option<bool>)>> {
+        waiting(&ladder, &subjects[index], index, &atoms)
+            .into_iter()
+            .filter(|waits| waits.row == "l2")
+            .map(|waits| {
+                assert_eq!(waits.code.as_deref(), Some("ADD_OUT_OF_PROFIT"));
+                waits
+                    .blocking
+                    .into_iter()
+                    .map(|atom| (atom.atom, atom.truth))
+                    .collect()
+            })
+            .collect()
+    };
+    assert!(on_l2(0).is_empty(), "the system's losing add: l2 is true");
+    assert_eq!(
+        on_l2(1),
+        [vec![("rung_is_persons_add".to_owned(), Some(true))]],
+        "a person's add: the negated atom holds l2"
+    );
+    assert_eq!(
+        on_l2(2),
+        [vec![("mark_le_avg".to_owned(), Some(false))]],
+        "over the average"
+    );
+
+    for (index, subject) in subjects.iter().enumerate() {
+        let waits = waiting(&ladder, subject, index, &atoms);
+        for row in ladder.rows() {
+            if row.is_default() || !row.applies(subject.state, subject.event.as_deref()) {
+                continue;
+            }
+            let lane = row.condition.evaluate_columns(atoms.atoms()).expect("lane");
+            let true_now = Kleene::lane(&lane, index) == Some(true);
+            let waits_on = waits.iter().any(|waits| waits.row == row.id);
+            assert_eq!(
+                waits_on, !true_now,
+                "subject {index} row {}: waiting exactly when not true",
+                row.id
+            );
+        }
+    }
 }

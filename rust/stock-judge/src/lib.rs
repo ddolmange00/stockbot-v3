@@ -59,7 +59,9 @@ pub use compose::{
     ComposeOrder, Decided, LotPlan, MachineDecisions, PlannedAdd, PlannedRaise, PlannedSell,
     RaiseContext, RevisionKind, RowRef, Settled, check_sets, compose_add, machine_states, settle,
 };
-pub use decide::{AtomTruth, Decision, Decisions, Explanation, Outcome, Subject, decide_batch};
+pub use decide::{
+    AtomTruth, Decision, Decisions, Explanation, Outcome, Subject, Waiting, decide_batch, waiting,
+};
 pub use error::JudgeError;
 pub use matrix::{AtomMatrix, MatrixInput};
 pub use property::{Finding, Severity};

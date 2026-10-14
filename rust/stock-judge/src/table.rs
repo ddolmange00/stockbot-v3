@@ -51,6 +51,11 @@ pub trait Machine: Clone + core::fmt::Debug + PartialEq + Eq {
     fn states() -> &'static [(&'static str, Self::State)];
 }
 
+/// The most branches a row condition's normal form may have (design §14-2 G13): what the
+/// display lists a row waiting for is one entry a branch, so a row past it refuses the table
+/// at load rather than be shown in part. `[U]` prior: the shipped rows have a handful.
+pub const MAX_ROW_BRANCHES: usize = 32;
+
 /// The reason-registry owner of a machine's codes: its family, before the first `.`
 /// (`zone.resist` → `zone`).
 pub fn owner_of(machine: &str) -> &str {
@@ -89,6 +94,10 @@ pub struct Row<M: Machine> {
     /// For a row whose F is itself worth recording (an add that did not happen): the code of
     /// the first false atom, by atom.
     pub refusal_codes: BTreeMap<String, String>,
+    /// The condition's disjunctive normal form ([`Program::branches`]): each branch's
+    /// `(input, positive)` literals, an input by its index in the condition's inputs — what
+    /// the display states the row waits for (design §14-2 G13, [`crate::decide::waiting`]).
+    pub branches: Vec<Vec<(usize, bool)>>,
 }
 
 impl<M: Machine> Row<M> {
@@ -384,6 +393,11 @@ fn compile_row<M: Machine>(
     if !condition.is_pure_boolean() {
         return Err(JudgeError::RowNotBoolean);
     }
+    let branches = condition
+        .branches(MAX_ROW_BRANCHES)
+        .ok_or(JudgeError::RowBranches {
+            cap: MAX_ROW_BRANCHES,
+        })?;
     for name in condition.inputs() {
         let Some(predicate) = catalogue.predicate(name) else {
             return Err(JudgeError::Document(format!(
@@ -424,6 +438,7 @@ fn compile_row<M: Machine>(
         independent: row.independent || row.protective,
         protective: row.protective,
         refusal_codes: row.refusal_codes.clone(),
+        branches,
     })
 }
 
