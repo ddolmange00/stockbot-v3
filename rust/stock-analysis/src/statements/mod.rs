@@ -89,6 +89,8 @@ pub enum Line {
     NetIncomeControlling,
     /// 기본주당이익 (per share; never derived — a share count moves within a year).
     EpsBasic,
+    /// 희석주당이익 (the same).
+    EpsDiluted,
     /// 감가상각비 (the cash flow statement's adjustment).
     Depreciation,
     /// 무형자산상각비 (the same).
@@ -127,6 +129,10 @@ pub enum Line {
     Payables,
     /// 지배주주 자본.
     EquityControlling,
+    /// The common shares the filer holds as treasury stock at the period's end (a count; DART
+    /// 자기주식 취득 및 처분 현황 `tesstkAcqsDspsSttus`, 보통주 총계 기말 수량) — the BPS denominator is the
+    /// listed shares less these (G4).
+    TreasurySharesCommon,
 }
 
 /// What a line's values measure.
@@ -138,11 +144,13 @@ pub enum LineKind {
     PerShare,
     /// At a period's end.
     Balance,
+    /// A count at a period's end (shares).
+    Count,
 }
 
 impl Line {
     /// Every line, in the statements' order.
-    pub const ALL: [Line; 30] = [
+    pub const ALL: [Line; 32] = [
         Line::Revenue,
         Line::CostOfSales,
         Line::Sga,
@@ -154,6 +162,7 @@ impl Line {
         Line::NetIncome,
         Line::NetIncomeControlling,
         Line::EpsBasic,
+        Line::EpsDiluted,
         Line::Depreciation,
         Line::Amortisation,
         Line::DepreciationAmortisation,
@@ -173,6 +182,7 @@ impl Line {
         Line::Goodwill,
         Line::Payables,
         Line::EquityControlling,
+        Line::TreasurySharesCommon,
     ];
 
     /// Its `line` code.
@@ -189,6 +199,7 @@ impl Line {
             Line::NetIncome => "net_income",
             Line::NetIncomeControlling => "net_income_controlling",
             Line::EpsBasic => "eps_basic",
+            Line::EpsDiluted => "eps_diluted",
             Line::Depreciation => "depreciation",
             Line::Amortisation => "amortisation",
             Line::DepreciationAmortisation => "depreciation_amortisation",
@@ -208,6 +219,7 @@ impl Line {
             Line::Goodwill => "goodwill",
             Line::Payables => "payables",
             Line::EquityControlling => "equity_controlling",
+            Line::TreasurySharesCommon => "treasury_shares_common",
         }
     }
 
@@ -219,7 +231,8 @@ impl Line {
     /// What its values measure.
     pub fn kind(self) -> LineKind {
         match self {
-            Line::EpsBasic => LineKind::PerShare,
+            Line::EpsBasic | Line::EpsDiluted => LineKind::PerShare,
+            Line::TreasurySharesCommon => LineKind::Count,
             Line::Receivables
             | Line::Inventory
             | Line::CurrentAssets
@@ -288,6 +301,8 @@ pub enum Scope {
     Ofs,
     /// SEC US GAAP (the registrant's consolidated statements).
     UsGaap,
+    /// The issuer's own share data (a share count — no statements scope).
+    Issuer,
 }
 
 impl Scope {
@@ -297,12 +312,13 @@ impl Scope {
             Scope::Cfs => "CFS",
             Scope::Ofs => "OFS",
             Scope::UsGaap => "US_GAAP",
+            Scope::Issuer => "ISSUER",
         }
     }
 
     /// The scope of a `scope` code.
     pub fn from_code(code: &str) -> Option<Scope> {
-        [Scope::Cfs, Scope::Ofs, Scope::UsGaap]
+        [Scope::Cfs, Scope::Ofs, Scope::UsGaap, Scope::Issuer]
             .into_iter()
             .find(|scope| scope.code() == code)
     }

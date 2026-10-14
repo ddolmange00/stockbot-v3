@@ -31,6 +31,12 @@
 //! * Instruments: the corp code's (`opendart_corp_code` reference rows — a preferred share beside
 //!   its common), each with the filer's rows; one without a fiscal month is not written (counted).
 //!   A filer whose reports state two currencies is not written (counted).
+//! * Treasury stock ([`parse_treasury`]): DART's 자기주식 취득 및 처분 현황 (`tesstkAcqsDspsSttus`, the
+//!   cache's `source=dart/kind=treasury`, key `treasury_<corp>_<year>_<reprt>` — `stock-filings
+//!   dart-statements` writes it), the common shares held at the report's settlement date
+//!   (`stlm_dt`): the `보통주` row whose `acqs_mth1` is `총계`, its `trmend_qy` — one line
+//!   [`Line::TreasurySharesCommon`] (scope `ISSUER`, a count in `SHARES`), available from the
+//!   receipt. No total row, or two different ones, writes none (counted).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -40,7 +46,7 @@ use chrono::{Datelike, NaiveDate};
 use serde::Deserialize;
 
 use super::series::{Filed, SeriesReport, finish};
-use super::{Basis, Line, Scope, StatementRow, bucket_of};
+use super::{Basis, Line, LineKind, Scope, StatementRow, bucket_of};
 use crate::compute::{CommitReport, read_references, reference_months};
 use crate::docstore;
 use crate::error::Result;
@@ -121,7 +127,7 @@ const fn spec(
 /// reports of a 336-filer sample (2026-10-14): e.g. capex is filed under
 /// `…ClassifiedAsInvestingActivities` (294 of 336), never under the bare id; the controlling
 /// interest's net income in 220 of 274 consolidated reports, none of the separate ones.
-pub const SPECS: [Spec; 29] = [
+pub const SPECS: [Spec; 30] = [
     spec(
         Line::Revenue,
         Div::Income,
@@ -203,6 +209,13 @@ pub const SPECS: [Spec; 29] = [
         Div::Income,
         &["ifrs-full_BasicEarningsLossPerShare"],
         &["기본주당이익", "기본주당이익(손실)"],
+        Sign::AsFiled,
+    ),
+    spec(
+        Line::EpsDiluted,
+        Div::Income,
+        &["ifrs-full_DilutedEarningsLossPerShare"],
+        &["희석주당이익", "희석주당이익(손실)"],
         Sign::AsFiled,
     ),
     spec(
@@ -413,6 +426,9 @@ pub const BORROWINGS: Borrowings = Borrowings {
 
 /// What a line's KR value is looked for under (a report's cause names it).
 pub fn accounts_of(line: Line) -> Vec<&'static str> {
+    if line == Line::TreasurySharesCommon {
+        return vec!["tesstkAcqsDspsSttus 보통주 총계 기말 수량"];
+    }
     if line == Line::BorrowingNet {
         let b = &BORROWINGS;
         return [
@@ -734,6 +750,133 @@ pub fn parse_report(key: &str, record: &str) -> std::result::Result<Option<Repor
     }))
 }
 
+/// One cached treasury-stock report (module doc): the common shares held at its settlement date.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Treasury {
+    /// The corp code.
+    pub corp: String,
+    /// The business year label.
+    pub year: i32,
+    /// Its kind.
+    pub kind: ReportKind,
+    /// Its receipt number.
+    pub receipt: String,
+    /// The receipt's day (Date32).
+    pub received: i32,
+    /// The settlement date it states (`stlm_dt`, Date32).
+    pub settled: Option<i32>,
+    /// The common shares held at the period's end.
+    pub common: f64,
+}
+
+/// The cache key of a treasury-stock report.
+pub fn treasury_key(corp: &str, year: i32, kind: ReportKind) -> String {
+    let code = match kind {
+        ReportKind::Q1 => "11013",
+        ReportKind::Half => "11012",
+        ReportKind::Q3 => "11014",
+        ReportKind::Annual => "11011",
+    };
+    format!("treasury_{corp}_{year}_{code}")
+}
+
+#[derive(Deserialize)]
+struct CachedTreasury {
+    payload: TreasuryPayload,
+}
+
+#[derive(Deserialize)]
+struct TreasuryPayload {
+    status: Option<String>,
+    #[serde(default)]
+    list: Vec<TreasuryRow>,
+}
+
+#[derive(Deserialize)]
+struct TreasuryRow {
+    rcept_no: Option<String>,
+    acqs_mth1: Option<String>,
+    stock_knd: Option<String>,
+    trmend_qy: Option<String>,
+    stlm_dt: Option<String>,
+}
+
+/// One cached treasury-stock report (`Ok(None)` = DART answered no data), or why it cannot be read.
+///
+/// # Errors
+///
+/// `key` · `json` · `status` · `receipt` · `treasury_total` (no `보통주` total row with a count, or
+/// two different ones).
+pub fn parse_treasury(
+    key: &str,
+    record: &str,
+) -> std::result::Result<Option<Treasury>, &'static str> {
+    let mut parts = key.split('_');
+    if parts.next() != Some("treasury") {
+        return Err("key");
+    }
+    let corp = parts.next().ok_or("key")?.to_owned();
+    let year: i32 = parts.next().and_then(|y| y.parse().ok()).ok_or("key")?;
+    let kind = parts.next().and_then(ReportKind::of).ok_or("key")?;
+    if parts.next().is_some() {
+        return Err("key");
+    }
+    let cached: CachedTreasury = serde_json::from_str(record).map_err(|_| "json")?;
+    match cached.payload.status.as_deref() {
+        Some("013") => return Ok(None),
+        Some("000") | None => {}
+        Some(_) => return Err("status"),
+    }
+    let rows = cached.payload.list;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let receipt = rows
+        .iter()
+        .find_map(|row| row.rcept_no.clone().filter(|r| !r.is_empty()))
+        .ok_or("receipt")?;
+    let received = receipt_day(&receipt).ok_or("receipt")?;
+    let totals: Vec<&TreasuryRow> = rows
+        .iter()
+        .filter(|row| {
+            row.stock_knd.as_deref().map(str::trim) == Some("보통주")
+                && row.acqs_mth1.as_deref().map(str::trim) == Some("총계")
+        })
+        .collect();
+    let counts: Vec<f64> = totals
+        .iter()
+        .filter_map(|row| amount(row.trmend_qy.as_deref()))
+        .collect();
+    let common = match counts.as_slice() {
+        [first, rest @ ..] if rest.iter().all(|count| count == first) => *first,
+        _ => return Err("treasury_total"),
+    };
+    let settled = rows
+        .iter()
+        .find_map(|row| row.stlm_dt.as_deref())
+        .and_then(|day| NaiveDate::parse_from_str(day.trim(), "%Y-%m-%d").ok())
+        .map(date32);
+    Ok(Some(Treasury {
+        corp,
+        year,
+        kind,
+        receipt,
+        received,
+        settled,
+        common,
+    }))
+}
+
+/// One filer's cached filings: its financial reports and its treasury-stock reports, oldest
+/// receipt first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Filings {
+    /// The full statements.
+    pub reports: Vec<Report>,
+    /// The treasury-stock reports.
+    pub treasury: Vec<Treasury>,
+}
+
 /// The one value of `key`'s rows (id rows or rows without an id) in `div`'s statements in
 /// `column`; `Err` when they state two.
 fn one_value(
@@ -928,6 +1071,12 @@ pub struct KrRun {
     pub no_data: usize,
     /// Reports that could not be read, by why.
     pub unreadable: BTreeMap<&'static str, usize>,
+    /// Treasury-stock reports read.
+    pub treasury_reports: usize,
+    /// Treasury-stock reports DART answered no data for.
+    pub treasury_no_data: usize,
+    /// Treasury-stock reports that could not be read, by why.
+    pub treasury_unreadable: BTreeMap<&'static str, usize>,
     /// Filers with an instrument.
     pub filers: usize,
     /// Filers in the cache without an instrument (no `opendart_corp_code` row names them).
@@ -950,10 +1099,10 @@ pub struct KrRun {
     pub commits: Vec<CommitReport>,
 }
 
-/// The filed values of one filer's reports for an instrument of `fiscal_month` (module doc).
-pub fn filed_values(reports: &[Report], fiscal_month: u32, run: &mut KrRun) -> Vec<Filed> {
-    let mut out = Vec::new();
-    for report in reports {
+/// The filed values of one filer's filings for an instrument of `fiscal_month` (module doc).
+pub fn filed_values(filings: &Filings, fiscal_month: u32, run: &mut KrRun) -> Vec<Filed> {
+    let mut out = treasury_values(&filings.treasury, fiscal_month);
+    for report in &filings.reports {
         let Some(source_end) = period_end("KR", report.year, report.kind.quarter(), fiscal_month)
         else {
             continue;
@@ -1014,20 +1163,54 @@ pub fn filed_values(reports: &[Report], fiscal_month: u32, run: &mut KrRun) -> V
     out
 }
 
-/// One instrument's rows from its filer's reports.
+/// The treasury-stock counts of a filer's reports: each at its settlement date (else the report's
+/// period end by the fiscal month), available from its receipt.
+fn treasury_values(treasury: &[Treasury], fiscal_month: u32) -> Vec<Filed> {
+    treasury
+        .iter()
+        .filter_map(|report| {
+            let quarter = report.kind.quarter();
+            let end = match report.settled {
+                Some(day) => day,
+                None => date32(period_end("KR", report.year, quarter, fiscal_month)?),
+            };
+            Some(Filed {
+                fiscal_year: report.year,
+                quarter,
+                start: None,
+                end,
+                basis: Basis::Balance,
+                scope: Scope::Issuer,
+                line: Line::TreasurySharesCommon,
+                value: report.common,
+                account: "tesstkAcqsDspsSttus:보통주:총계:trmend_qy".to_owned(),
+                receipt: report.receipt.clone(),
+                available: report.received,
+                restated: false,
+                term: None,
+                source_end: end,
+                source_term: None,
+                derivation: None,
+            })
+        })
+        .collect()
+}
+
+/// One instrument's rows from its filer's filings.
 fn instrument_rows(
     instrument: &str,
     corp: &str,
-    reports: &[Report],
+    filings: &Filings,
     fiscal_month: u32,
     computed_at_ns: i64,
     run: &mut KrRun,
 ) -> Vec<StatementRow> {
-    let currency = reports
+    let currency = filings
+        .reports
         .first()
         .map(|report| report.currency.clone())
         .unwrap_or_default();
-    let filed = filed_values(reports, fiscal_month, run);
+    let filed = filed_values(filings, fiscal_month, run);
     let mut series = SeriesReport::default();
     let rows: Vec<StatementRow> = finish(filed, &mut series)
         .into_iter()
@@ -1043,7 +1226,11 @@ fn instrument_rows(
             scope: value.scope,
             line: value.line,
             value: value.value,
-            currency: currency.clone(),
+            currency: if value.line.kind() == LineKind::Count {
+                "SHARES".to_owned()
+            } else {
+                currency.clone()
+            },
             source_account: value.account,
             source_revision: value.receipt,
             source_period_end: value.source_end,
@@ -1062,15 +1249,15 @@ fn instrument_rows(
     rows
 }
 
-/// The rows of every instrument of `instruments` (instrument → corp code) from `reports` (corp
-/// code → its reports), one bucket at a time handed to `each` — the inputs read, the rows not
+/// The rows of every instrument of `instruments` (instrument → corp code) from `filings` (corp
+/// code → its filings), one bucket at a time handed to `each` — the inputs read, the rows not
 /// written ([`produce`] reads and writes).
 ///
 /// # Errors
 ///
 /// What `each` returns.
 pub fn make(
-    reports: &HashMap<String, Vec<Report>>,
+    filings: &HashMap<String, Filings>,
     instruments: &BTreeMap<String, String>,
     fiscal_months: &HashMap<String, u32>,
     computed_at_ns: i64,
@@ -1079,8 +1266,8 @@ pub fn make(
 ) -> Result<()> {
     let mut by_bucket: BTreeMap<u32, Vec<(&str, &str)>> = BTreeMap::new();
     let mut mixed: HashSet<&str> = HashSet::new();
-    for (corp, filed) in reports {
-        let currencies: HashSet<&str> = filed.iter().map(|r| r.currency.as_str()).collect();
+    for (corp, filed) in filings {
+        let currencies: HashSet<&str> = filed.reports.iter().map(|r| r.currency.as_str()).collect();
         if currencies.len() > 1 {
             mixed.insert(corp.as_str());
         }
@@ -1088,7 +1275,7 @@ pub fn make(
     run.filers_mixed_currency = mixed.len();
     let mut filers: HashSet<&str> = HashSet::new();
     for (instrument, corp) in instruments {
-        if !reports.contains_key(corp) || mixed.contains(corp.as_str()) {
+        if !filings.contains_key(corp) || mixed.contains(corp.as_str()) {
             continue;
         }
         if !fiscal_months.contains_key(instrument) {
@@ -1105,7 +1292,7 @@ pub fn make(
     for (bucket, members) in by_bucket {
         let mut rows = Vec::new();
         for (instrument, corp) in members {
-            let Some(filed) = reports.get(corp) else {
+            let Some(filed) = filings.get(corp) else {
                 continue;
             };
             let Some(month) = fiscal_months.get(instrument).copied() else {
@@ -1126,17 +1313,18 @@ pub fn make(
     Ok(())
 }
 
-/// The cached reports of the filers in `wanted` (corp codes), every financial bucket read once.
+/// The cached filings of the filers in `wanted` (corp codes), every financial and treasury bucket
+/// read once.
 ///
 /// # Errors
 ///
 /// A bucket that cannot be read.
-pub fn read_reports(
+pub fn read_filings(
     lake: &Path,
     wanted: &HashSet<String>,
     run: &mut KrRun,
-) -> Result<HashMap<String, Vec<Report>>> {
-    let mut out: HashMap<String, Vec<Report>> = HashMap::new();
+) -> Result<HashMap<String, Filings>> {
+    let mut out: HashMap<String, Filings> = HashMap::new();
     let mut unknown: HashSet<String> = HashSet::new();
     for bucket in 0..buckets_of("financial") {
         let partition = format!("source=dart/kind=financial/bucket={bucket:04}");
@@ -1152,15 +1340,40 @@ pub fn read_reports(
                 continue;
             }
             match parse_report(&row.cache_key, &row.record) {
-                Ok(Some(report)) => out.entry(corp).or_default().push(report),
+                Ok(Some(report)) => out.entry(corp).or_default().reports.push(report),
                 Ok(None) => run.no_data += 1,
                 Err(why) => *run.unreadable.entry(why).or_default() += 1,
             }
         }
     }
     run.filers_without_instrument = unknown.len();
-    for reports in out.values_mut() {
-        reports.sort_by(|a, b| (a.received, &a.receipt).cmp(&(b.received, &b.receipt)));
+    for bucket in 0..buckets_of("treasury") {
+        let partition = format!("source=dart/kind=treasury/bucket={bucket:04}");
+        let (_, rows) = docstore::read::<CacheRow>(lake, &CACHE_SPEC, &partition)?;
+        for row in rows {
+            run.treasury_reports += 1;
+            let corp = row.cache_key.split('_').nth(1).unwrap_or_default();
+            if !wanted.contains(corp) {
+                continue;
+            }
+            match parse_treasury(&row.cache_key, &row.record) {
+                Ok(Some(report)) => out
+                    .entry(report.corp.clone())
+                    .or_default()
+                    .treasury
+                    .push(report),
+                Ok(None) => run.treasury_no_data += 1,
+                Err(why) => *run.treasury_unreadable.entry(why).or_default() += 1,
+            }
+        }
+    }
+    for filings in out.values_mut() {
+        filings
+            .reports
+            .sort_by(|a, b| (a.received, &a.receipt).cmp(&(b.received, &b.receipt)));
+        filings
+            .treasury
+            .sort_by(|a, b| (a.received, &a.receipt).cmp(&(b.received, &b.receipt)));
     }
     Ok(out)
 }
@@ -1212,9 +1425,9 @@ pub fn produce(lake: &Path, now_ns: i64, commit: bool) -> Result<KrRun> {
     let instruments = corp_codes(lake, now_ns)?;
     let fiscal_months = crate::read::fiscal_months_for(lake, "KR", now_ns, None)?;
     let wanted: HashSet<String> = instruments.values().cloned().collect();
-    let reports = read_reports(lake, &wanted, &mut run)?;
+    let filings = read_filings(lake, &wanted, &mut run)?;
     make(
-        &reports,
+        &filings,
         &instruments,
         &fiscal_months,
         now_ns,

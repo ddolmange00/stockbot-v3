@@ -613,9 +613,11 @@ pub fn mover_capture_schema_v1() -> Schema {
 ///   `period_end` the period's last day, `period_start` its first (NULL for a balance).
 /// * `basis`: `FILED_ANNUAL` · `FILED_3M` · `FILED_YTD` · `BALANCE` as filed, `DERIVED_3M` a
 ///   three-month flow of two filed year-to-date values (`derivation` names both receipts).
-/// * `scope`: `CFS` · `OFS` (DART consolidated / separate) · `US_GAAP`.
-/// * `value` in the currency's base unit (won, dollar; a per-share line per share), signed as the
-///   line's rule states (`stock_analysis::statements::Line`).
+/// * `scope`: `CFS` · `OFS` (DART consolidated / separate) · `US_GAAP` · `ISSUER` (the issuer's own
+///   share data — a share count).
+/// * `value` in the currency's base unit (won, dollar; a per-share line per share; a count line in
+///   shares, its `currency` `SHARES`), signed as the line's rule states
+///   (`stock_analysis::statements::Line`).
 /// * `source_account` the account (or tag) read, `source_revision` the receipt it was filed in,
 ///   `source_period_end` the period end of the report that filed it (the later of two for a
 ///   derived value), `restated` a later report's comparative figure, `available_date` that

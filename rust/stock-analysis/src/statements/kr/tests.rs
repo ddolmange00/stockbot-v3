@@ -10,7 +10,10 @@ use std::collections::{BTreeMap, HashMap};
 use chrono::NaiveDate;
 use serde_json::json;
 
-use super::{KrRun, Report, instrument_rows, key_parts, make, parse_report, term_of};
+use super::{
+    Filings, KrRun, Report, instrument_rows, key_parts, make, parse_report, parse_treasury,
+    term_of, treasury_key,
+};
 use crate::statements::{Basis, Line, Scope, StatementRow, as_of, ttm};
 use crate::time::date32;
 
@@ -39,9 +42,16 @@ fn reports(corp: &str) -> Vec<Report> {
     out
 }
 
+fn filings(corp: &str) -> Filings {
+    Filings {
+        reports: reports(corp),
+        treasury: Vec::new(),
+    }
+}
+
 fn made(corp: &str, fiscal_month: u32) -> (Vec<StatementRow>, KrRun) {
     let mut run = KrRun::default();
-    let rows = instrument_rows("X", corp, &reports(corp), fiscal_month, 1, &mut run);
+    let rows = instrument_rows("X", corp, &filings(corp), fiscal_month, 1, &mut run);
     (rows, run)
 }
 
@@ -155,7 +165,11 @@ fn a_response_is_read_by_its_rows() {
         "the unknown id and the detail row are not kept"
     );
     let mut run = KrRun::default();
-    let rows = instrument_rows("X", "00000001", &[report], 12, 1, &mut run);
+    let one = Filings {
+        reports: vec![report],
+        treasury: Vec::new(),
+    };
+    let rows = instrument_rows("X", "00000001", &one, 12, 1, &mut run);
     let fy = day(2025, 12, 31);
     let revenue = one(&rows, Line::Revenue, Basis::FiledAnnual, fy, None);
     assert_eq!(
@@ -381,8 +395,8 @@ fn an_insurers_separate_statements() {
 /// nothing.
 #[test]
 fn instruments_get_their_filers_rows_by_bucket() {
-    let mut by_corp: HashMap<String, Vec<Report>> = HashMap::new();
-    by_corp.insert(ZINC.to_owned(), reports(ZINC));
+    let mut by_corp: HashMap<String, Filings> = HashMap::new();
+    by_corp.insert(ZINC.to_owned(), filings(ZINC));
     let instruments: BTreeMap<String, String> = [
         ("010130", ZINC),
         ("010135", ZINC),
@@ -423,5 +437,82 @@ fn instruments_get_their_filers_rows_by_bucket() {
             run.filers
         ),
         (2, 1, 1)
+    );
+}
+
+/// A treasury-stock report in OpenDART's documented shape (`tesstkAcqsDspsSttus`, synthetic until
+/// a real response is fetched): the common shares' total row's period-end count, at the stated
+/// settlement date, as one `ISSUER` count row; a preferred total and the methods' rows are not
+/// read; no common total, or two different ones, is unreadable; status 013 is no data.
+#[test]
+fn a_treasury_report_is_the_common_total_at_its_settlement_date() {
+    let key = treasury_key(ZINC, 2025, super::ReportKind::Q3);
+    assert_eq!(key, "treasury_00102858_2025_11014");
+    let row = |m1: &str, m2: &str, kind: &str, end: &str| {
+        json!({"rcept_no": "20251114001234", "corp_code": ZINC, "acqs_mth1": m1, "acqs_mth2": m2,
+               "acqs_mth3": m2, "stock_knd": kind, "bsis_qy": "-", "change_qy_acqs": "-",
+               "change_qy_dsps": "-", "change_qy_incnr": "-", "trmend_qy": end,
+               "stlm_dt": "2025-09-30"})
+    };
+    let record = |rows: Vec<serde_json::Value>| {
+        json!({"request": {}, "payload": {"status": "000", "list": rows}}).to_string()
+    };
+    let report = parse_treasury(
+        &key,
+        &record(vec![
+            row(
+                "배당가능이익범위 이내 취득",
+                "직접취득",
+                "보통주",
+                "1,000,000",
+            ),
+            row("기타취득", "기타취득", "보통주", "200,000"),
+            row("총계", "총계", "보통주", "1,200,000"),
+            row("총계", "총계", "우선주", "50,000"),
+        ]),
+    )
+    .expect("readable")
+    .expect("data");
+    assert_eq!(
+        (report.common, report.settled, report.received),
+        (1_200_000.0, Some(day(2025, 9, 30)), day(2025, 11, 14))
+    );
+    let filings = Filings {
+        reports: Vec::new(),
+        treasury: vec![report],
+    };
+    let mut run = KrRun::default();
+    let rows = instrument_rows("010130", ZINC, &filings, 12, 1, &mut run);
+    let held = one(
+        &rows,
+        Line::TreasurySharesCommon,
+        Basis::Balance,
+        day(2025, 9, 30),
+        Some(3),
+    );
+    assert_eq!(
+        (held.value, held.scope, held.currency.as_str()),
+        (1_200_000.0, Scope::Issuer, "SHARES")
+    );
+    assert_eq!(
+        parse_treasury(
+            &key,
+            &record(vec![row("기타취득", "기타취득", "보통주", "5")])
+        ),
+        Err("treasury_total")
+    );
+    assert_eq!(
+        parse_treasury(
+            &key,
+            &record(vec![
+                row("총계", "총계", "보통주", "5"),
+                row("총계", "총계", "보통주", "6"),
+            ])
+        ),
+        Err("treasury_total")
+    );
+    assert_eq!(
+        parse_treasury(&key, &json!({"payload": {"status": "013"}}).to_string()),
+        Ok(None)
     );
 }
