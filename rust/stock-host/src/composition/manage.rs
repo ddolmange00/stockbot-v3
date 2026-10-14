@@ -150,7 +150,7 @@
 //! | market event unknown or ≥ 30 min old | passes | `STALE_ESCALATION` | `STALE_ESCALATION` | passes |
 //! | quote absent | passes (a protective `MARKET` sell) | `QUOTE_UNUSABLE` | passes (a `LIMIT` needs none) | passes |
 //! | quote stale or unhealthy | passes | `QUOTE_UNUSABLE` | `QUOTE_UNUSABLE` | passes |
-//! | another sell of the account and instrument working | `EXIT_WORKING`, resting take-profits asked to cancel first; past the protection deadline `PROTECTION_OVERDUE`, escalated once with the working sells (audit #5 HIGH-3) | `EXIT_WORKING` | `EXIT_WORKING` | passes |
+//! | another sell of the account and instrument working | `EXIT_WORKING`, resting take-profits asked to cancel first; 10 s past the protection deadline `PROTECTION_OVERDUE`, escalated once with the working sells (audit #5 HIGH-3) | `EXIT_WORKING` | `EXIT_WORKING` | passes |
 //! | a protective sell was refused and its backoff runs | `REISSUE_BACKOFF` (the refusal as detail) | passes | passes | passes |
 //! | a protective sell issued under a lock ([`ProtectionLock`]: a halt, a VI single-price call, a KR mark at the 하한가) was refused | `FAILED_TO_EXECUTE_PROTECTION` recorded once (`<lock>: <refusal>`), no fill invented; issued again on the first decision the lock has cleared (IN-0064) | passes | passes | passes |
 //! | the lot holds more than the durable lot ledger | cut to the ledger's quantity; none there: held — `LEDGER_BEHIND` escalated once | `LEDGER_BEHIND` | `LEDGER_BEHIND` when the take-profit exceeds the ledger | passes |
@@ -655,6 +655,13 @@ pub(in crate::composition) mod judge;
 /// (`WAVE2_CONTRACT` §6).
 pub const PM_PROTECTION_MS: u32 = 1_000;
 
+/// How long past its protection deadline a protective sell still held behind a working sell
+/// waits before the hold escalates `PROTECTION_OVERDUE` (gate `g17d`, audit #5 HIGH-3, lead 6e
+/// 10-15): a venue's cancel acknowledgement slower than a second is normal, ten seconds past
+/// the deadline is stuck. The hold is the same before and after — the sell goes the moment the
+/// cancel is acknowledged.
+pub const PROTECTION_OVERDUE_GRACE_MS: u32 = 10_000;
+
 /// First wait before a protective sell refused at preflight or by the broker
 /// is issued again, in milliseconds; each further refusal doubles it up to
 /// [`REISSUE_BACKOFF_CAP_MS`]. `[U]` prior: re-issuing on every price would
@@ -927,10 +934,10 @@ pub enum HoldReason {
     /// bound is 64 unacknowledged frames).
     #[serde(rename = "LIVE_OUTBOX_FULL")]
     LiveOutboxFull,
-    /// Audit #5 HIGH-3 (lead 6e 10-15, gate `g17d`): the protection deadline passed with the
-    /// protective sell still held behind a working sell of its account and instrument — the
-    /// wait `EXIT_WORKING` is before the deadline, escalated: recorded once, the working sells
-    /// and their cancels as detail. The resting take-profits are asked to cancel first as at
+    /// Audit #5 HIGH-3 (lead 6e 10-15, gate `g17d`): the protective sell is still held behind a
+    /// working sell of its account and instrument [`PROTECTION_OVERDUE_GRACE_MS`] past its
+    /// protection deadline — the wait `EXIT_WORKING` is until then, escalated: recorded once,
+    /// the working sells and their cancels as detail. The resting take-profits are asked to cancel first as at
     /// `g17p`, and an attempt whose answer was lost is asked again once the broker's order
     /// detail finds the order open (`OrderTrack::cancel_sent`).
     #[serde(rename = "PROTECTION_OVERDUE")]
@@ -5513,6 +5520,16 @@ fn context_date(now: i64, market: MarketId) -> NaiveDate {
 
 fn deadline_passed(lot: &ManagedLot, now: i64) -> bool {
     lot.state.protection_due_ns().is_some_and(|due| now > due)
+}
+
+/// Whether `lot`'s protection deadline passed more than [`PROTECTION_OVERDUE_GRACE_MS`] before
+/// `now` (gate `g17d`'s `protection_overdue`).
+fn protection_overdue(lot: &ManagedLot, now: i64) -> bool {
+    let grace = i64::from(PROTECTION_OVERDUE_GRACE_MS) * 1_000_000;
+    lot.state
+        .protection_due_ns()
+        .and_then(|due| due.checked_add(grace))
+        .is_some_and(|overdue| now > overdue)
 }
 
 /// Refuses a calendar that is not `market`'s.

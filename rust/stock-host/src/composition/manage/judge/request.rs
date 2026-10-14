@@ -15,7 +15,8 @@ use stock_position::policies::LotGeometry;
 use stock_position::{KillState, PositionPhase, Rule, RungKind};
 
 use super::super::{
-    AccountGates, Cause, InstrumentGates, ManagedLot, actionable, add_window_open, deadline_passed,
+    AccountGates, Cause, InstrumentGates, ManagedLot, actionable, add_window_open,
+    protection_overdue,
 };
 use super::{Family, FeatureSubject, Number, StateArm, Truth, number, truth};
 
@@ -264,7 +265,7 @@ impl Family for RequestCtx<'_> {
             "unknown_buy" => truth(|c, _| Ok(c.lot.state.has_unknown_buy())),
             "lot_kill_engaged" => truth(|c, _| Ok(c.lot.state.kill() == KillState::Engaged)),
             "sell_working" => truth(|c, _| Ok(c.sell_working)),
-            "protection_overdue" => truth(|c, _| Ok(deadline_passed(c.lot, c.now))),
+            "protection_overdue" => truth(|c, _| Ok(protection_overdue(c.lot, c.now))),
             "human_tp_working" => truth(|c, _| Ok(c.human_tp_working)),
             "other_sell_working" => truth(|c, _| Ok(c.other_sell_working)),
             "reissue_backoff_holds" => truth(|c, _| Ok(c.backoff.is_some())),
