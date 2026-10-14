@@ -82,6 +82,8 @@ stock-host     → 위 전부 (스케줄러·입출력·영속만)
 
 ## 7. 의도된 동작 변경 (재생 비교에서 차이를 설명하는 목록)
 
+- 표 첫 열 = id 하나(중복 없음). 재생 비교기(`scripts/research/replay_compare.py --boundaries <이 파일>`, 설계 wk/6e-replay `docs/research/2026-10-14-replay-compare-design.md`)가 이 열을 읽어 라벨 규칙의 id 를 검사한다 — 새 줄은 이 형식으로만.
+
 | id | 바뀜 | 근거 |
 |---|---|---|
 | D1 | 존 거부는 터치 먼저 | 정민님 원문 "저항선 닿고 하락" |
@@ -92,11 +94,14 @@ stock-host     → 위 전부 (스케줄러·입출력·영속만)
 | I3 | 실패 돌파도 일하는 익절을 취소하고 보호 사슬로 | 보호 매도 6곳과 같게 |
 | I4 | 모든 보호 경로 = CA 먼저(Judge::hold 방식) | 틈 제거, 불변식 시험 |
 | K3 | V1–V3 판 퇴역, 그 판 전용 단 제거(옛 ③ CLOSE_CONFIRM_BREAK 포함 — K2 흡수) | 정민님 10-06 TP·시간 청산·giveback 폐지 + 미배포 |
-| D4·D6·S7-7·A7(한 종목 한 요청·한 중재) | 태그에 없음 → 재생에서 차이로 보임 | owner-decisions 10-14 · 6e-lead.md |
-| 관문 합침(M1–M19) | 두 관문이 동시에 막을 때 **남는 보류 코드만** 바뀜(보류/통과는 같음) | de 대응표 §I |
-| V1·V4·V6·V7·V9·V10·V11·V12·V14·V15·V18·V22·V24·V25 | 특징 층 '값 합침'(중복 구현 정본화)으로 값이 달라지는 곳 — 연장 이탈 ext_low·소수 척도 ULP·등급/계획 ATR 창·평탄 RSI 50·점수 52주 1봉·US 저녁 봉 날짜(UTC 버그)·조기 폐장 세션 등 | 8f 술어 표 §5 · 특징 층 설계 `docs/research/2026-10-14-feature-layer-design.md`(8e8420352) |
+| D4 | 불타기 기준선 = 플레이북 축 수준 함수 매개변수(PB-RET 지지 수준 · PB-EVT 갭 상단/ORH · 지지 개정 lot = 개정 X′). 태그에 없음 | owner-decisions 10-14 · 판단 층 설계 부록 B |
+| D6 | 모의 연장 이탈 → 개장 첫 정규 가격으로 재판정(태그 = 연장 주문 불가면 시한 무장 → 개장 회복해도 대체 매도) | owner-decisions 10-14 · 부록 C |
+| S7-7 | BRK→BRK_PB 개정 거절 = 지지 개정 1회 → 그래도 없으면 닫기(SCENARIO_REVISION_REFUSED) | owner-decisions 10-14 · 부록 E s4 |
+| A7 | 트리거·스타터 한 종목 한 요청·한 중재(태그 = 한 틱 한 종목 요청 ≥2, 새 = 1 + INSTRUMENT_TAKEN) | 6e-lead.md §3-2 |
+| GATE-MERGE | 관문 합침 M1–M19: 두 관문이 동시에 막을 때 **남는 보류 코드만** 바뀜(보류/통과는 같음) — 비교기는 '양쪽 다 보류 ∧ 코드만 다름'을 이 id 로 | de 대응표 §I · [기록] |
+| V-MERGE | 특징 층 '값 합침'(중복 구현 정본화)으로 값이 달라지는 곳 V1·V4·V6·V7·V12·V14·V15·V18·V22·V24·V25 — 연장 이탈 ext_low·소수 척도 ULP·등급/계획 ATR 창·평탄 RSI 50·점수 52주 1봉·US 저녁 봉 날짜(UTC 버그)·조기 폐장 세션 등. 자동 증명 불가 → 재생 비교의 수동 라벨(행 키 + V 번호 + 근거)로만 | 8f 술어 표 §5 · 특징 층 설계 `docs/research/2026-10-14-feature-layer-design.md`(8e8420352) |
 | G4 | 밸류에이션 하나(Rust valuation::basis, Python 은 바인딩으로 호출): 기준 가격 = pit_cutoff 기준 마지막 완료 종가+날짜(심층 생산자의 completed_daily_series 마지막 종가 MarketSnapshot.completed_close — 없으면 밸류에이션 안 만듦, missing=valuation_completed_close), EPS = 최근 회계연도 지배 EPS(eps_period 표기 — TTM 은 Q4 행이 0 이라 불가, RPT-N1 뒤), BPS = **최근 재무상태표(분기 포함)** 자본 ÷ 주식수 — KR = ifrs-full_Equity(자본총계, 비지배 포함), US = SEC StockholdersEquity(지배주주 자본), 각각 그렇게 표기. US PBR 출처 sec → self(Finnhub 연간 PBR 은 SEC 미덮음 폴백에서만). KR 1단 PER 정의가 시총÷순이익(비지배 포함) → 종가÷지배 EPS 로 바뀜(지주·슬리브 임계 ≤25·≤12 영향), 08-07 'KIS PBR 주값' 결정 뒤집음(KIS 는 참고 행) | 8f 공백 설계 docs/research/2026-10-14-report-gaps-design.md · 리드 10-14 (a) |
-| 기록만 늘어남 | ZONE_TP_GIVEN_UP · 불타기 거절 11 · Accumulate·ladder 보류 기록 · EXT_BREACH_RECOVERED_AT_OPEN · STARTER_SUPERSEDED_BY_TRIGGER · `<코드>_SUPERSEDED` | 결정 행동은 같음 |
+| REC-ADD | 기록만 늘어남: ZONE_TP_GIVEN_UP · 불타기 거절 11 · Accumulate·ladder 보류 기록 · EXT_BREACH_RECOVERED_AT_OPEN · STARTER_SUPERSEDED_BY_TRIGGER · `<코드>_SUPERSEDED` | 결정 행동은 같음 |
 | J-S6-1 | 체결가 사건의 묶인 lot(contradicted·UNKNOWN_RECOVERY) 기록: 보유·비청산 lot (LATTICE, 사유) 구간당 1회는 같음, EXIT_BY_AVG lot 재시도의 같은 사유 중복 기록(원인 EXIT_BY_AVG)은 없어짐 | 관문 합침 M1(de 대응표 A.3 M2) — 동결 lot 은 판단하지 않는 스케줄러 규칙 하나 |
 | J-S6-2 | 손절 이탈 + LIVE-12 잠정 자본행위(매도 상한 0): 태그 = 격자에 가격이 먼저 들어가 lot EXITING → emit_exit 가 CORPORATE_ACTION_PENDING 보류(EXITING 인데 매도 없음), 새 = reducer 사건 전 gate g7 보류, lot OPEN + 시한 무장. 매도 없음은 같음 | 합침 M3(A1.3), 태그 쪽 '매도 없는 EXITING' 결함 |
 | J-S6-3 | 1R 없는 lot(평단 ≤ 초기 손절)의 봉 위 손절 이탈: 태그 봉 경로 = 기록 없음, 새 = 매도 진행 중·물러남 관문을 먼저 지나 EXIT_WORKING·REISSUE_BACKOFF 기록·cancel_first 가능. 시한 무장은 같음 | 사건마다 다른 순서 → 체결가 경로 순서 하나(g20i 마지막). 해당 lot 사실상 없음 |
@@ -112,6 +117,7 @@ stock-host     → 위 전부 (스케줄러·입출력·영속만)
 | F-4 | mark·close_window_print·ext_low_session 의 거친 척도 값을 시장 척도로 올려 읽음. 태그 = lot 척도와 다르면 off_grid | MarketId::price_scale(올림만) · [결정 이론상] 태그 시세·봉 읽기도 이미 올려 읽어 off_grid 경로 없음 — 재생 off_grid 기록 0 이면 차이 0 |
 | F-5 | truth_state 창 판정 시각 = 공급 as_of. 태그 = capital view 를 읽은 커밋 시각(틱당 1회) | 공급은 as_of 하나 · de S6 이 as_of = 그 커밋 시각으로 넘김 → 차이 없음 |
 | F-6 | ext_low 분봉 = Sources 에 들어온 분봉을 as_of 까지. 태그 = 30초 재읽기 북(EXTENDED_REFRESH_NS)이라 최근 30초 커밋분이 빠질 수 있음 | **리드 결정: 매 틱 확인**(정민님 '판단 지연 0') — 연장 분봉은 수집기 REST → lake bars_rest_ext·bars_nxt 로만 옴(스트림 없음, de 확인: extended_tape.rs·runner extended_observations). 30초 북 삭제, 틱마다 bucket CURRENT stat 1회 → 바뀐 때만 재읽기. 지연 = 수집기 커밋 주기, 연장 이탈 보호 매도가 최대 30초 빨라짐 [결정 — 보호 쪽으로만] |
+| F-7 | 커널 오류·SETUP_*·MOM_*·PLAYBOOK_*·GEOMETRY_REFUSED·BAR_STORE_UNFIT: 태그 = PlanFailure::Package 로 그 패키지 view 후보 **전부**의 결정을 버림(scan.rs:1795–1802), 새 = 그 개체 하나만 U. 패키지 전체가 못 쓰는 조건이면 각 개체 입력이 U + 패키지 단위 기록 한 줄 | 리드 결정 10-14(한 개체 오류가 다른 후보를 눈멀게 하지 않음) · [결정 — 오류가 난 날만] |
 | V9 | vwap_turnover_session = 가격 척도 + 소수 6자리 Fixed(태그 f64 몫) | [결정 이론상] 종가가 VWAP 의 1e-6 틱 안쪽일 때만 M2 가 갈림 |
 | V11 | ema20_d1 늘 계산(태그 = 불타기 분기 안에서만), 값은 같음 | [기록] OverheatUnknown 등 기록 시점만 |
 | V10 | 연장 세션 판정은 아직 host 벽시계 판정 그대로 — 달력이 특징 층으로 올 때 적용 | 지금은 차이 없음 |
