@@ -82,12 +82,15 @@
 //!                        source=dart_business_table, one partition per period year; an unchanged
 //!                        edge is not written again, a changed one is its next revision; no network)
 //!
-//! stock-analysis segments --market KR --data-root <data> [--mode dry-run|commit] [--json <file>]
-//!                        [--lake-root <analysis>] [--ledger-root <canonical>]
-//!                        (RPT-N8: each segment's figures the 사업보고서's XBRL-tagged 영업부문 note
-//!                        states, of the table groups stock-filings dart-business keeps -> canonical
-//!                        segments.v1 source=dart_note_xbrl, one partition per fiscal-end year; an
-//!                        unchanged figure is not written again; no network)
+//! stock-analysis segments --market KR|US --data-root <data> [--as-of-ns N]
+//!                        [--mode dry-run|commit] [--json <file>] [--lake-root <analysis>]
+//!                        [--ledger-root <canonical>]
+//!                        (RPT-N8: each segment's figures as the filing tags them -> canonical
+//!                        segments.v1, one partition per source and fiscal-end year; an unchanged
+//!                        figure is not written again; no network. KR: the 사업보고서's XBRL-tagged
+//!                        영업부문 note, of the table groups stock-filings dart-business keeps
+//!                        (source=dart_note_xbrl). US: the 10-K's inline XBRL segment, product and
+//!                        geography facts stock-filings sec-10k keeps (source=sec_xbrl_segments))
 //!
 //! stock-analysis risk-factors --market KR|US --data-root <data> [--as-of-ns N]
 //!                        [--mode dry-run|commit] [--json <file>] [--lake-root <analysis>]
@@ -1918,11 +1921,70 @@ fn relations(args: &Args) -> Result<(), (u8, String)> {
     Ok(())
 }
 
-/// `segments --market KR` (module doc): the kept tagged segment tables -> canonical `segments.v1`.
+/// `segments --market US` (module doc): the kept 10-K segment facts -> canonical `segments.v1`.
+fn segments_us(args: &Args) -> Result<(), (u8, String)> {
+    use stock_analysis::segments_us;
+    let started = Instant::now();
+    let lake = args.lake();
+    let canonical = args
+        .ledger_root
+        .clone()
+        .unwrap_or_else(|| args.data_root.join(CANONICAL_LAKE));
+    let now = args.as_of_ns.unwrap_or_else(now_ns);
+    let commit = args.mode == "commit";
+    let run =
+        segments_us::produce(&lake, &canonical, now, commit).map_err(|e| (2, e.to_string()))?;
+    log(&format!(
+        "segments US as_of_ns={now} mode={} rule={}",
+        args.mode,
+        segments_us::PARSER_REVISION
+    ));
+    log(&format!(
+        "  documents={} without_facts={} unmapped={} figures={} skipped={:?}",
+        run.documents, run.without_facts, run.unmapped, run.figures, run.skipped
+    ));
+    for write in &run.writes {
+        log(&format!(
+            "  {} offered={} added={} revised={} held={} generation={}",
+            write.partition,
+            write.offered,
+            write.added,
+            write.revised,
+            write.held,
+            write.generation
+        ));
+    }
+    if let Some(path) = &args.json_out {
+        let doc = serde_json::json!({
+            "market": "US",
+            "as_of_ns": now,
+            "mode": args.mode,
+            "parser_revision": segments_us::PARSER_REVISION,
+            "documents": run.documents,
+            "without_facts": run.without_facts,
+            "unmapped": run.unmapped,
+            "figures": run.figures,
+            "skipped": run.skipped,
+            "writes": run.writes.iter().map(|w| serde_json::json!({
+                "partition": w.partition, "offered": w.offered, "added": w.added,
+                "revised": w.revised, "held": w.held, "generation": w.generation,
+            })).collect::<Vec<_>>(),
+        });
+        let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| (2, e.to_string()))?;
+        std::fs::write(path, bytes).map_err(|e| (2, format!("{}: {e}", path.display())))?;
+    }
+    log(&format!("  done ({:.2}s)", started.elapsed().as_secs_f64()));
+    Ok(())
+}
+
+/// `segments` (module doc): the kept tagged segment tables (KR) or 10-K facts (US) -> canonical
+/// `segments.v1`.
 fn segments(args: &Args) -> Result<(), (u8, String)> {
     use stock_analysis::segments_kr;
-    if args.market != "KR" {
-        return Err((1, format!("segments --market {}: KR", args.market)));
+    match args.market.as_str() {
+        "KR" => {}
+        "US" => return segments_us(args),
+        other => return Err((1, format!("segments --market {other}: KR or US"))),
     }
     let started = Instant::now();
     let lake = args.lake();

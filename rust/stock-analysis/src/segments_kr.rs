@@ -21,29 +21,19 @@
 //! * The amount is exact: the printed digits × 10^−ADECIMAL, sign from parentheses or `△`, then
 //!   flipped when `ANEGATED`. A share is never computed. A figure the document states twice (a
 //!   member repeated in two tables keeps its own member id per table) is kept once.
-//! * Committed onto `segments/source=dart_note_xbrl/period=<fiscal_end year>` ([`commit`]): a
-//!   figure the partition holds with the same value and name is not written again; a changed one
-//!   is the next revision. Available: the receipt's Seoul date (`NEXT_SESSION`).
+//! * Committed by [`crate::segments_lake`] onto `segments/source=dart_note_xbrl/period=<fiscal_end
+//!   year>`. Available: the receipt's Seoul date (`NEXT_SESSION`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-use arrow::array::RecordBatch;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use stock_domain::canonical::{
-    SEGMENTS_DATASET, SegmentRow, date32_year, segments_batch, validate_partition,
-    validate_segments_batches, visit_segment_rows,
-};
-use stock_domain::lake::segments_partition_segment;
-use stock_lake::commit::{CommitRequest, commit_partition};
-use stock_lake::schema::SEGMENTS_V1;
 
 use crate::dart_grid::clean;
 use crate::dart_tables::unescape;
 use crate::error::{Result, invalid};
-use crate::ingest::read_committed;
 use crate::relations_kr::DocumentMeta;
+use crate::segments_lake::{FigureWrite, SegmentDraft};
 
 /// The `segments.v1` source.
 pub const SOURCE_ID: &str = "dart_note_xbrl";
@@ -505,6 +495,34 @@ impl FigureDraft {
         )
     }
 
+    /// The `segments.v1` figure ([`crate::segments_lake`]).
+    pub fn into_segment(self) -> SegmentDraft {
+        let attrs_json = self.attrs();
+        SegmentDraft {
+            source_id: SOURCE_ID,
+            metric_id: metric_id(&self.fact.concept),
+            instrument_id: self.instrument_id,
+            filing_id: self.filing_id,
+            source_revision: self.source_revision,
+            form: self.form,
+            fiscal_kind: "FY",
+            fiscal_start: self.fiscal_start,
+            fiscal_end: self.fiscal_end,
+            scope: self.fact.scope,
+            basis: "OPERATING_SEGMENT_NOTE",
+            axis: "ifrs-full:SegmentsAxis".to_owned(),
+            member_raw: self.fact.member,
+            segment_name: self.fact.segment_name,
+            value: self.fact.value,
+            currency: "KRW".to_owned(),
+            available_at_ns: None,
+            available_date: Some(self.available_date),
+            availability_policy: "NEXT_SESSION",
+            ingested_at_ns: self.ingested_at_ns,
+            attrs_json,
+        }
+    }
+
     /// The canonical attrs JSON.
     fn attrs(&self) -> String {
         let (table, row, column) = self.fact.place;
@@ -600,220 +618,6 @@ pub fn drafts(
     (out, skipped)
 }
 
-/// The id of a figure's revision.
-fn segment_row_id(key: &str, revision: u32) -> String {
-    let digest = hex::encode(Sha256::digest(key.as_bytes()));
-    format!("{SOURCE_ID}:{}:{revision}", &digest[..24])
-}
-
-/// One partition's write.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct FigureWrite {
-    /// The partition below `segments/`.
-    pub partition: String,
-    /// Figures offered.
-    pub offered: usize,
-    /// First revisions written.
-    pub added: usize,
-    /// Changed figures written as their next revision.
-    pub revised: usize,
-    /// Figures held unchanged.
-    pub held: usize,
-    /// The committed generation (0 on a dry run or with nothing written).
-    pub generation: u64,
-}
-
-/// Commits `figures` onto their partitions of the canonical lake `root` (module doc); `dry_run`
-/// counts only.
-///
-/// # Errors
-///
-/// A partition that cannot be read, a figure the contract refuses, or a commit the lake refused.
-pub fn commit(root: &Path, figures: &[FigureDraft], dry_run: bool) -> Result<Vec<FigureWrite>> {
-    let mut groups: BTreeMap<String, Vec<&FigureDraft>> = BTreeMap::new();
-    for figure in figures {
-        let year = date32_year(figure.fiscal_end).map_err(|e| invalid(e.to_string()))?;
-        let segment =
-            segments_partition_segment(SOURCE_ID, year).map_err(|e| invalid(e.to_string()))?;
-        groups.entry(segment).or_default().push(figure);
-    }
-    let mut out = Vec::new();
-    for (segment, incoming) in groups {
-        let committed = read_committed(root, SEGMENTS_DATASET, &segment)?;
-        let (prev, batches): (u64, Vec<RecordBatch>) = committed.unwrap_or((0, Vec::new()));
-        // The latest revision of each logical figure: (revision, row id, value, name).
-        let mut latest: HashMap<String, (u32, String, Option<i64>, Option<u8>, String)> =
-            HashMap::new();
-        for batch in &batches {
-            visit_segment_rows(batch, |row| {
-                let key = logical(
-                    row.instrument_id,
-                    row.fiscal_start,
-                    row.fiscal_end,
-                    row.scope,
-                    row.member_raw,
-                    row.metric_id,
-                );
-                if latest.get(&key).is_none_or(|held| row.revision > held.0) {
-                    latest.insert(
-                        key,
-                        (
-                            row.revision,
-                            row.segment_row_id.to_owned(),
-                            row.value_raw,
-                            row.value_scale,
-                            row.segment_name.to_owned(),
-                        ),
-                    );
-                }
-                Ok(())
-            })
-            .map_err(|e| invalid(format!("{segment}: {e}")))?;
-        }
-        let mut write = FigureWrite {
-            partition: segment.clone(),
-            offered: incoming.len(),
-            ..FigureWrite::default()
-        };
-        let mut rows: Vec<(
-            &FigureDraft,
-            u32,
-            String,
-            Option<String>,
-            String,
-            String,
-            [u8; 32],
-        )> = Vec::new();
-        for figure in incoming {
-            let metric = metric_id(&figure.fact.concept);
-            let key = logical(
-                &figure.instrument_id,
-                figure.fiscal_start,
-                figure.fiscal_end,
-                figure.fact.scope,
-                &figure.fact.member,
-                &metric,
-            );
-            let attrs = figure.attrs();
-            let digest: [u8; 32] = Sha256::digest(attrs.as_bytes()).into();
-            let value = (Some(figure.fact.value.0), Some(figure.fact.value.1));
-            match latest.get(&key) {
-                Some((_, _, raw, scale, name))
-                    if (*raw, *scale) == value && *name == figure.fact.segment_name =>
-                {
-                    write.held += 1;
-                }
-                Some((revision, prior, ..)) => {
-                    write.revised += 1;
-                    let next = revision + 1;
-                    rows.push((
-                        figure,
-                        next,
-                        segment_row_id(&key, next),
-                        Some(prior.clone()),
-                        metric,
-                        attrs,
-                        digest,
-                    ));
-                }
-                None => {
-                    write.added += 1;
-                    rows.push((
-                        figure,
-                        0,
-                        segment_row_id(&key, 0),
-                        None,
-                        metric,
-                        attrs,
-                        digest,
-                    ));
-                }
-            }
-        }
-        if rows.is_empty() || dry_run {
-            out.push(write);
-            continue;
-        }
-        let segment_rows: Vec<SegmentRow<'_>> = rows
-            .iter()
-            .map(
-                |(figure, revision, id, supersedes, metric, attrs, digest)| SegmentRow {
-                    segment_row_id: id,
-                    source_id: SOURCE_ID,
-                    source_revision: &figure.source_revision,
-                    instrument_id: &figure.instrument_id,
-                    filing_id: &figure.filing_id,
-                    form: &figure.form,
-                    fiscal_kind: "FY",
-                    fiscal_start: figure.fiscal_start,
-                    fiscal_end: figure.fiscal_end,
-                    scope: figure.fact.scope,
-                    basis: "OPERATING_SEGMENT_NOTE",
-                    axis: "ifrs-full:SegmentsAxis",
-                    member_raw: &figure.fact.member,
-                    segment_name: &figure.fact.segment_name,
-                    metric_id: metric,
-                    value_raw: Some(figure.fact.value.0),
-                    value_scale: Some(figure.fact.value.1),
-                    currency: Some("KRW"),
-                    share_raw: None,
-                    share_scale: None,
-                    available_at_ns: None,
-                    available_date: Some(figure.available_date),
-                    availability_policy: "NEXT_SESSION",
-                    ingested_at_ns: figure.ingested_at_ns,
-                    revision: *revision,
-                    supersedes: supersedes.as_deref(),
-                    attrs_json: attrs,
-                    attrs_sha256: digest,
-                    quality: "HEALTHY",
-                },
-            )
-            .collect();
-        let batch =
-            segments_batch(&segment_rows).map_err(|e| invalid(format!("{segment}: {e}")))?;
-        let mut next = batches;
-        next.push(batch);
-        validate_segments_batches(&next).map_err(|e| invalid(format!("{segment}: {e}")))?;
-        validate_partition(SEGMENTS_DATASET, &segment, &next)
-            .map_err(|e| invalid(format!("{segment}: {e}")))?;
-        let source_revisions = vec![
-            format!("parser:{PARSER_REVISION}"),
-            "source:opendart document.xml".to_owned(),
-        ];
-        let manifest = commit_partition(&CommitRequest {
-            root,
-            dataset: SEGMENTS_DATASET,
-            partition: &segment,
-            batches: &next,
-            schema_version: SEGMENTS_V1,
-            key_columns: &["segment_row_id"],
-            expected_prev: prev,
-            writer_id: WRITER_ID,
-            source_revisions: &source_revisions,
-            heartbeat_rows: None,
-        })
-        .map_err(|e| invalid(format!("{segment}: {e}")))?;
-        write.generation = manifest.generation();
-        out.push(write);
-    }
-    Ok(out)
-}
-
-/// The logical key (`segment_logical_key`'s parts after the source).
-fn logical(
-    instrument: &str,
-    start: i32,
-    end: i32,
-    scope: &str,
-    member: &str,
-    metric: &str,
-) -> String {
-    format!(
-        "{SOURCE_ID}|{instrument}|{start}|{end}|{scope}|ifrs-full:SegmentsAxis|{member}|{metric}"
-    )
-}
-
 /// What [`produce`] did.
 #[derive(Clone, Debug, Default)]
 pub struct SegmentsRun {
@@ -891,7 +695,18 @@ pub fn produce(analysis: &Path, canonical: &Path, commit_rows: bool) -> Result<S
         run.figures += made.len();
         figures.extend(made);
     }
-    run.writes = commit(canonical, &figures, !commit_rows)?;
+    let segments: Vec<SegmentDraft> = figures.into_iter().map(FigureDraft::into_segment).collect();
+    let source_revisions = vec![
+        format!("parser:{PARSER_REVISION}"),
+        "source:opendart document.xml".to_owned(),
+    ];
+    run.writes = crate::segments_lake::commit(
+        canonical,
+        &segments,
+        WRITER_ID,
+        &source_revisions,
+        !commit_rows,
+    )?;
     Ok(run)
 }
 

@@ -60,6 +60,8 @@ pub mod scan_setups;
 pub mod scores;
 pub mod screen_inputs;
 pub mod segments_kr;
+pub mod segments_lake;
+pub mod segments_us;
 pub mod sec_facts;
 pub mod selection;
 pub mod setup_events;
