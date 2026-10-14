@@ -4,13 +4,13 @@
 그 좌표를 crash-only 큐에 적재해 진입 권위를 소유한다.
 
 ```
-Candidate(스캔 산출) ─▶ thesis_classifier(논리 메타) ─▶ trade_plan(진입·손절·목표·R:R)
-   ─▶ scenario_template(12가족 전투 양식) ─▶ scenario_intake ─▶ ScenarioQueue(원장)
-   ─▶ entry/ 활성화·감시 ─▶ invalidation/rescue 로 갱신 또는 폐기
+Candidate(스캔 산출) ─▶ (thesis_classifier — 2026-10-14 삭제) ─▶ trade_plan(진입·손절·목표·R:R)
+   ─▶ scenario_template(12가족 전투 양식) ─▶ ScenarioQueue(원장)
+   ─▶ entry/ 활성화·감시 ─▶ invalidation 으로 갱신 또는 폐기
 ```
 
 - 입력: `CandidateItem`(`stockbot/shared/contracts/candidate_schema.py`), 레벨 좌표(`stockbot/structure`), 플레이북 매트릭스(`stockbot/strategies/matrix.py`)
-- 출력: `ScenarioRecord` 큐, 워치리스트 thesis 원장, intake 요약
+- 출력: `ScenarioRecord` 큐(워치리스트 thesis 원장 `thesis_store` 는 2026-10-14 삭제)
 - 소비자: `stockbot.app`(러너 루프), `stockbot.entry`, `stockbot.portfolio`, `stockbot.execution`, `stockbot.surface`, `stockbot.learning`, `stockbot.analysis`
 
 ## 모듈
@@ -20,15 +20,8 @@ Candidate(스캔 산출) ─▶ thesis_classifier(논리 메타) ─▶ trade_pl
 | `scenario_queue.py` | `ScenarioRecord` · `ScenarioState` · `is_legal_transition` · `ScenarioTransition` | 진입 전 상태의 crash-only 영속 원장. 불법 전이·zone 미도달 발주를 `ScenarioStateError` 로 차단 | `app`, `entry`, `portfolio`, `surface`, `learning`, `analysis` |
 | `trade_plan.py` | `build_trade_plan` · `resolve_scenario_trigger` · `resolve_target_policy` · `resolve_structure_stop_floor` · `resolve_leg_split` | 진입 앵커·구조 스톱·목표·R:R·사다리 분할의 **단일 계산 지점** | `app`, `surface`, `learning`, `scripts` |
 | `scenario_template.py` | `resolve_scenario_template` · `ScenarioTemplate` · `is_stale_breakout` · `chase_cap_pct_for` | 스캔/플레이북 → 12가족 전투 양식 매핑, 추격 상한·묵은 돌파 판정 | `app`, `entry`, `surface` |
-| `thesis_classifier.py` | `classify_thesis` · `derive_scenario` · `derive_playbook_invalidation` | 후보의 패턴·플레이북·votes 에서 매매 논리 메타를 결정론적으로 도출 | `app`, `learning` |
-| `scenario_intake.py` | `scenarios_from_candidates` · `candidate_to_scenario` · `reintake_latest_candidate_file` · `rescue_scenarioless_candidates` | 후보 파일 → 큐 적재(재기동 시 재인테이크 포함) | `app`, `surface`, `learning` |
-| `scenario_matcher.py` | `build_scenario_match_set` · `project_candidate_for_playbook` | 후보 × 플레이북 전수 매치 집합 생성 | `app`, `analysis` |
 | `invalidation.py` | `evaluate_invalidation` · `evaluate_candidate_invalidation` · `InvalidationStatus` | thesis 가 깨졌는지 tri-state 판정(유효/무효/판정불가) | `app` |
-| `scenario_rescue.py` | `rescue_scenarioless_candidate` | 스캔 때 좌표를 못 낸 후보의 장중 stop 재산출 | tests |
 | `preentry_rescenario.py` | `decide_preentry_rescenario` · `PreEntryAction` | 포지션 없는 레코드의 좌표 재작성 / 패턴 붕괴 ABORT | `surface` |
-| `thesis_store.py` | `WatchlistStore` · `ThesisRecord` · `ThesisState` | 멀티데이 워치리스트 thesis 의 durable 원장(스캐너 side) | `app`, `surface`, `learning` |
-| `thesis_tracker.py` | `update_thesis_tracking` · `build_thesis_text` | "어제의 논지"를 오늘 상태로 전이시키는 순수 상태기계 | `app` |
-| `watchlist.py` | `evaluate_auto_registration` · `evaluate_removal` · `WatchlistPolicy` | 감시 대상 큐레이션 SSOT(자동 등재·해제 판정) | `app`, `surface`, `learning`, `analysis`, `scripts` |
 
 ## 계약·불변식
 
@@ -65,18 +58,14 @@ Candidate(스캔 산출) ─▶ thesis_classifier(논리 메타) ─▶ trade_pl
 | 자리 | 리졸버 | 계층 |
 |---|---|---|
 | 시나리오 큐 | `scenario_queue_path()` | `data/state` |
-| 후보 파일 읽기 | `candidates_dir()` | `data/observe` |
-| 인테이크 요약 | `intake_summary_path()` | `data/observe` |
-| thesis 원장 | `watchlist_thesis_dir()` / 측정 코호트 `measurement_watchlist_thesis_dir()` (러너가 `WatchlistStore` 에 주입) | `data/learning` |
 
 ## 테스트
 
-`tests/unit/` — `test_scenario_queue.py`, `test_scenario_intake.py`, `test_scenario_matcher.py`, `test_scenario_template.py`, `test_scenario_rescue.py`, `test_trade_plan.py`, `test_thesis_classifier.py`, `test_thesis_store.py`, `test_thesis_tracker.py`, `test_invalidation.py`, `test_rescenario.py`, `test_watchlist.py`, `test_us_scenario.py`
+`tests/unit/` — `test_scenario_queue.py`, `test_scenario_template.py`, `test_trade_plan.py`, `test_invalidation.py`, `test_rescenario.py`, `test_us_scenario.py`
 
 ## 알려진 한계
 
 - `RETEST_ARMED` 는 flag-gated · shadow-only 로 표기돼 있다(live 미생산). 현재 런타임 플래그 값은 `미확인`.
-- `scenario_rescue.rescue_scenarioless_candidate` 의 직접 소비자는 테스트에서만 확인됐다(러너 경로는 `scenario_intake.rescue_scenarioless_candidates` 를 경유).
 
 ## 관련 문서
 

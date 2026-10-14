@@ -593,6 +593,8 @@ fn the_symbol_master_dataset_is_registered() {
             "bars_rest_ext",
             // Its NXT minutes (KR pre-/after-market, division `NX`), apart from every KRX bar.
             "bars_nxt",
+            // What it received, per instrument: "nobody traded" apart from "not received yet".
+            "bars_rest_coverage",
             "features",
             "candidates",
             "decisions",

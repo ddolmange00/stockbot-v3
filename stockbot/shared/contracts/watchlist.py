@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-# 큐레이션 레코드의 ``classification`` 최대 길이. 스토어(:mod:`stockbot.scenario.watchlist`)와 표면
+# 큐레이션 레코드의 ``classification`` 최대 길이. 스토어(:mod:`stockbot.scenario.watchlist(2026-10-14 삭제)`)와 표면
 # 라우트가 같은 상한을 봐야 한다 — 리터럴을 두 곳에 두면 한쪽만 늘려 저장이 조용히 거부된다.
 WATCHLIST_CLASSIFICATION_MAX_LEN = 64
 WATCHLIST_ACTION_STATE_MAX_LEN = 64

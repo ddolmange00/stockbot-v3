@@ -125,6 +125,18 @@
 //! own has one writer, this one, and the `LakeWriter` snapshot rule:
 //! restart = continuous run.
 //!
+//! # What it received (`bars_rest_coverage`)
+//!
+//! A no-trade minute writes no bar, so `bars_rest` alone cannot tell "nobody
+//! traded" from "not received yet". An answered poll of a live lane (held from
+//! the open, its minutes contiguous: the paging floor above) whose newest
+//! complete minute ends past its newest bar — a zero-volume tail — states how
+//! far it has received (that end, stamped with the page's receipt) in the same
+//! [`TapeBatch`] as the poll's bars ([`TapeBatch::coverage`]); the collector
+//! commits it after them (`crate::rest_coverage`, lead 6e 2026-10-14). A bar
+//! proves its own minute and every one before it, so a poll ending on a traded
+//! minute states nothing, nor does a lane still paging back to the open.
+//!
 //! # The REST book
 //!
 //! An instrument the socket does not carry has no live book, and the runner
@@ -807,6 +819,24 @@ struct Lane {
 }
 
 impl Lane {
+    /// The end of the newest complete minute this lane holds as of its last answered poll, a
+    /// no-trade minute included (`LaneMark::last_seen_end_ns`; the coverage a live lane states).
+    fn seen_end(&self) -> Option<i64> {
+        let received = self.last_ok_ns?;
+        let complete_before = received - MINUTE_SETTLE_NS - MINUTE_NS;
+        self.rows
+            .range(..=complete_before)
+            .next_back()
+            .map(|(start, _)| start + MINUTE_NS)
+    }
+
+    /// The end of the newest bar this lane wrote, regular or extended-session.
+    fn bar_end(&self) -> Option<i64> {
+        self.last_written_ns
+            .max(self.ext_last_written_ns)
+            .map(|start| start + MINUTE_NS)
+    }
+
     /// The bars this lane's rows now make, regular and extended-session apart:
     /// every complete minute after the last one written of its kind, and a
     /// changed recent one as its next revision.
@@ -1104,6 +1134,9 @@ pub struct TapeBatch {
     pub nxt_bars: Vec<CommitUnit>,
     /// REST books, by partition of the `quotes` dataset.
     pub quotes: Vec<QuoteCommitUnit>,
+    /// What the polled live lane has received (module doc, "What it received"), by partition of
+    /// [`crate::rest_coverage::BARS_REST_COVERAGE_DATASET`] — committed after the bars.
+    pub coverage: Vec<crate::rest_coverage::RestCoverageUnit>,
 }
 
 impl TapeBatch {
@@ -1113,6 +1146,7 @@ impl TapeBatch {
             && self.ext_bars.is_empty()
             && self.nxt_bars.is_empty()
             && self.quotes.is_empty()
+            && self.coverage.is_empty()
     }
 }
 
@@ -1547,18 +1581,40 @@ impl Tape {
                 Err(error) => self.fail(&target.instrument_id, &error),
             }
         }
-        let (bars, ext_bars) = match self.minutes(api, target).await {
+        let (bars, ext_bars, answered) = match self.minutes(api, target).await {
             Ok((bars, ext_bars, ext_rows)) => {
                 if phase != TapePhase::Regular && ext_rows == 0 {
                     self.view.ext_empty_answers += 1;
                 }
-                (bars, ext_bars)
+                (bars, ext_bars, true)
             }
             Err(error) => {
                 self.fail(&target.instrument_id, &error);
-                (Vec::new(), Vec::new())
+                (Vec::new(), Vec::new(), false)
             }
         };
+        // What the live lane has received past its newest bar, from the open through its newest
+        // complete minute (module doc, "What it received"): an answered poll's statement, the
+        // page's receipt — only a zero-volume tail; a bar already proves its minute.
+        let coverage = self
+            .lanes
+            .get(&target.instrument_id)
+            .filter(|lane| answered && lane.state == LaneState::Live)
+            .and_then(|lane| {
+                let through_end_ns = lane.seen_end()?;
+                if lane
+                    .bar_end()
+                    .is_some_and(|bar_end| through_end_ns <= bar_end)
+                {
+                    return None;
+                }
+                Some(crate::rest_coverage::RestCoverage {
+                    instrument_id: target.instrument_id.clone(),
+                    market: self.session.market().code().to_string(),
+                    through_end_ns,
+                    received_ns: lane.last_ok_ns?,
+                })
+            });
         self.view.bars += bars.len() as u64;
         self.view.ext_bars += ext_bars.len() as u64;
         self.view.books += quotes.len() as u64;
@@ -1595,7 +1651,7 @@ impl Tape {
                 TurnoverState::OutOfTolerance => self.view.us_turnover_out_of_tolerance += 1,
             }
         }
-        self.batch(bars, ext_bars, quotes)
+        self.batch(bars, ext_bars, quotes, coverage)
     }
 
     fn fail(&mut self, instrument: &str, error: &StreamError) {
@@ -1813,20 +1869,35 @@ impl Tape {
             .collect())
     }
 
-    /// Groups rows into commit units by partition.
+    /// Groups rows into commit units by partition; the coverage statement goes to the
+    /// instrument's `bars_rest` partition path ([`crate::rest_coverage::rest_coverage_partition`]).
     fn batch(
         &self,
         bars: Vec<BarRow>,
         ext_bars: Vec<BarRow>,
         quotes: Vec<QuoteRow>,
+        coverage: Option<crate::rest_coverage::RestCoverage>,
     ) -> Result<TapeBatch, StreamError> {
         let bars = self.bar_units(bars)?;
         let ext_bars = self.bar_units(ext_bars)?;
         let quotes = book_units(&self.session, self.buckets, quotes)?;
+        let coverage = match coverage {
+            Some(statement) => vec![crate::rest_coverage::RestCoverageUnit {
+                partition: crate::rest_coverage::rest_coverage_partition(
+                    self.session.market(),
+                    self.session.date_iso(),
+                    &statement.instrument_id,
+                    self.buckets,
+                )?,
+                statements: vec![statement],
+            }],
+            None => Vec::new(),
+        };
         Ok(TapeBatch {
             bars,
             ext_bars,
             quotes,
+            coverage,
             ..TapeBatch::default()
         })
     }
@@ -1895,14 +1966,7 @@ impl Tape {
                 last_bar_end_ns: lane
                     .and_then(|lane| lane.last_written_ns)
                     .map(|start| start + MINUTE_NS),
-                last_seen_end_ns: lane.and_then(|lane| {
-                    let received = lane.last_ok_ns?;
-                    let complete_before = received - MINUTE_SETTLE_NS - MINUTE_NS;
-                    lane.rows
-                        .range(..=complete_before)
-                        .next_back()
-                        .map(|(start, _)| start + MINUTE_NS)
-                }),
+                last_seen_end_ns: lane.and_then(Lane::seen_end),
                 polled_ns: lane.and_then(|lane| lane.last_polled_ns),
             });
         }

@@ -1,8 +1,7 @@
 """TradePlan (trade.strategy.trade_plan) — L1 진입 기하 단일 소스 검증 (flow/13 R3-S1).
 
-핵심 게이트 = 스캐너 산출 scenario_* byte-identical. build_trade_plan(prefer_stop_source=False)이
-thesis_classifier.derive_scenario(=기존 스캐너 경로)와 **모든** playbook x 레벨 유/무에서 동일해야 한다
-(계산 위치만 이동·값 불변). 트레이더 경로(prefer_stop_source=True)의 D0 구조 스톱 우선도 별도 핀.
+옛 스캐너 경로(thesis_classifier.derive_scenario)와의 byte-parity 시험은 그 모듈과 함께 2026-10-14
+삭제됐다. 트레이더 경로(prefer_stop_source=True)의 D0 구조 스톱 우선 등 이 모듈 자신의 계약을 핀한다.
 """
 from __future__ import annotations
 
@@ -18,7 +17,6 @@ from stockbot.scenario.scenario_template import (
     TARGET_TRAIL,
     resolve_scenario_template,
 )
-from stockbot.scenario.thesis_classifier import derive_scenario
 from stockbot.scenario.trade_plan import (
     TradePlan,
     _finish_plan,
@@ -63,22 +61,6 @@ _KL_PRESENT = KeyLevels(
 _KL_ABSENT = KeyLevels()  # 레벨 전무 → 진입 앵커 부재 → 전 시나리오 None
 
 
-@pytest.mark.parametrize("playbook", _PLAYBOOKS)
-@pytest.mark.parametrize("kl", [_KL_PRESENT, _KL_ABSENT], ids=["levels_present", "levels_absent"])
-@pytest.mark.parametrize("atr", [2000.0, None], ids=["atr", "no_atr"])
-def test_build_trade_plan_scanner_path_equals_derive_scenario(playbook, kl, atr):
-    """스캐너 경로(prefer_stop_source=False)가 기존 derive_scenario 와 byte-identical(값·None 전부)."""
-    plan = build_trade_plan(playbook, kl, None, atr)
-    entry, stop, target, rr, basis, _fs, gap = derive_scenario(playbook, kl, None, atr)
-    assert isinstance(plan, TradePlan)
-    assert plan.entry_anchor == entry
-    assert plan.plan_stop == stop
-    assert plan.target == target
-    assert plan.rr == rr
-    assert plan.basis == basis
-    assert plan.gap_reason == gap
-
-
 # STR-3(2026-09-15): 단타xdaily-scale 후보에 ``intraday_swing_low`` 를 우선하던 S-U2 override
 # (및 그 파리티 테스트 3종)은 단타 셋업과 함께 삭제됐다 — ``resolve_stop_source_level`` 은 이제
 # 선언된 ``stop_source`` 하나만 읽는다.
@@ -90,29 +72,6 @@ def test_scanner_scenario_stop_ignores_intraday_swing_low_for_swing_setups():
         "SWING_PULLBACK_BUY", KeyLevels(**base, intraday_swing_low=30600.0), None, 400.0)
     plan_without = build_trade_plan("SWING_PULLBACK_BUY", KeyLevels(**base), None, 400.0)
     assert plan_with.plan_stop == plan_without.plan_stop
-
-
-def test_build_trade_plan_with_paired_levels_equals_derive_scenario():
-    """paired(playbook_levels) 우선 경로도 동등 — flat 보다 paired 레벨이 진입가를 이긴다."""
-    flat = KeyLevels(resistance=80000.0, prior_high=90000.0)
-    paired = KeyLevels(resistance=81000.0, prior_high=90000.0)
-    plan = build_trade_plan("SWING_BREAKOUT", flat, paired, 2000.0)
-    entry, stop, target, rr, basis, _fs, gap = derive_scenario("SWING_BREAKOUT", flat, paired, 2000.0)
-    assert (plan.entry_anchor, plan.plan_stop, plan.target, plan.rr, plan.basis, plan.gap_reason) == (
-        entry, stop, target, rr, basis, gap,
-    )
-    assert plan.entry_anchor == 81000.0  # paired 우선
-
-
-def test_build_trade_plan_pullback_zone_override_equals_derive_scenario():
-    """PULLBACK zone override 경로(앵커=zone_hi·stop floor=zone_lo)도 동등."""
-    kl = KeyLevels(support=30500.0, support_zone_lo=30000.0, support_zone_hi=31000.0,
-                   resistance=34000.0)
-    plan = build_trade_plan("SWING_PULLBACK_BUY", kl, None, 400.0)
-    entry, stop, target, rr, basis, _fs, gap = derive_scenario("SWING_PULLBACK_BUY", kl, None, 400.0)
-    assert (plan.entry_anchor, plan.plan_stop, plan.target, plan.rr, plan.basis, plan.gap_reason) == (
-        entry, stop, target, rr, basis, gap,
-    )
 
 
 def test_paired_pullback_support_uses_its_paired_zone_authority():

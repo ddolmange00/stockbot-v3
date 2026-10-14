@@ -646,7 +646,7 @@ class Watcher:
              (11:30-13:00 KST) → momentum-fade soft suppression. now None/disabled/non-breakout
              family → SKIPPED (fail-open). Distinct REASON (time, not price) but the SAME
              QUEUE(=retest) demotion outcome — retest resting stays allowed.
-          5. do_not_chase_above (E2·G8, 2026-07-14): 후보별 **절대 추격 상한가**(thesis_classifier
+          5. do_not_chase_above (E2·G8, 2026-07-14): 후보별 **절대 추격 상한가**(thesis_classifier(2026-10-14 삭제)
              파생 = 돌파레벨/저항 위 버퍼). ``price > do_not_chase_above`` 면 이미 그 논지의 추격
              한도를 넘었다 → IMMEDIATE 금지 → QUEUE(리테스트) 강등. % chase 밴드(_breakout)와 별개
              **절대 가격 축**(UP 레짐 과확장 체이스 취약 보완). None/비유한 → SKIPPED(fail-open).

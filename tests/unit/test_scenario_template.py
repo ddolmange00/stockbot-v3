@@ -1,9 +1,8 @@
-"""ScenarioTemplate ST1 매핑 + ST2/ST3 소비 분기 + ST4 stale breakout."""
+"""ScenarioTemplate ST1 매핑 + ST2 소비 분기 + ST4 stale breakout."""
 from __future__ import annotations
 
 import pytest
 
-from stockbot.scenario.scenario_intake import _resolve_entry2, candidate_to_scenario
 from stockbot.scenario.scenario_template import (
     GAP_STALE_BREAKOUT,
     GATE_FIXED,
@@ -116,38 +115,6 @@ def test_build_trade_plan_pullback_keeps_nearest_target():
     if plan.target is not None:
         assert plan.target > plan.entry_anchor
         assert plan.gap_reason is None or plan.gap_reason != "trail_mode"
-
-
-def test_resolve_entry2_respects_frac():
-    # entry1=100 stop=90 span=10 → frac 0.5 → 95, frac 0.3 → 97. W2-S3: (entry2, source) 반환.
-    assert _resolve_entry2(100.0, 90.0, None, range_frac=0.5) == (95.0, "range_frac")
-    shallow = _resolve_entry2(100.0, 90.0, None, range_frac=0.3)
-    assert shallow is not None and shallow[0] > 95.0 and shallow[1] == "range_frac"
-
-
-def test_intake_leg2_on_for_pullback():
-    item = CandidateItem(
-        symbol="005930",
-        rank=1,
-        context_score=80.0,
-        intraday_potential_score=70.0,
-        swing_context_score=60.0,
-        candidate_types=("SWING_PULLBACK",),
-        engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("SWING_PULLBACK_BUY",),
-        key_levels=KeyLevels(support=95.0, support_zone_lo=94.0),
-        activation_required=("level_respect",),
-        risk_flags=(),
-        engine_votes=(),
-        scenario_entry=100.0,
-        scenario_stop=90.0,
-        scan_strategy="SWING_PULLBACK_BUY",
-        style="SWING",
-    )
-    rec = candidate_to_scenario(item)
-    assert rec is not None
-    assert rec.entry2 is not None
-    assert 90.0 < rec.entry2 < 100.0
 
 
 # ── ST4 stale breakout ──────────────────────────────────────────────────────

@@ -65,7 +65,6 @@ __all__ = [
     "IMPROVEMENT_DIRNAME",
     "INBOX_PROCESSED_DIRNAME",
     "INBOX_REPORTS_DIRNAME",
-    "INTAKE_SUMMARY_FILENAME",
     "KIS_SECTOR_MASTER_FILENAME",
     "KIS_SECTOR_NAMES_FILENAME",
     "KR_LIQUIDITY_FLOOR_FILENAME",
@@ -77,7 +76,6 @@ __all__ = [
     "MEASUREMENT_CANDIDATES_DIRNAME",
     "MEASUREMENT_FACTOR_SNAPSHOTS_DIRNAME",
     "MEASUREMENT_REJECT_RECORDS_DIRNAME",
-    "MEASUREMENT_WATCHLIST_THESIS_DIRNAME",
     "PORTFOLIO_ADMISSION_JOBS_DIRNAME",
     "PORTFOLIO_EVENTS_FILENAME",
     "PORTFOLIO_TARGETS_FILENAME",
@@ -114,7 +112,6 @@ __all__ = [
     "WATCHLIST_NEWS_FILENAME",
     "WATCHLIST_REQUESTS_DIRNAME",
     "WATCHLIST_STATE_FILENAME",
-    "WATCHLIST_THESIS_DIRNAME",
     "WATCH_MARKS_FILENAME",
     "WEEKLY_REVIEW_DIRNAME",
     "aaii_sentiment_path",
@@ -174,7 +171,6 @@ __all__ = [
     "inbox_reports_dir",
     "inbox_reports_processed_dir",
     "index_history_cache_path",
-    "intake_summary_path",
     "kis_sector_master_cache_path",
     "kis_sector_names_cache_path",
     "kis_value_master_cache_path",
@@ -197,7 +193,6 @@ __all__ = [
     "measurement_candidates_dir",
     "measurement_factor_snapshots_dir",
     "measurement_reject_records_dir",
-    "measurement_watchlist_thesis_dir",
     "orca_root",
     "owner_requests_path",
     "portfolio_admission_job_path",
@@ -262,7 +257,6 @@ __all__ = [
     "watchlist_news_path",
     "watchlist_path",
     "watchlist_requests_dir",
-    "watchlist_thesis_dir",
     "weekly_review_dir",
 ]
 
@@ -344,10 +338,6 @@ SHADOW_APPROVAL_CLAIMS_FILENAME = "shadow_scenario_claims.json"
 SECTOR_RS_SNAPSHOT_FILENAME_TMPL = "sector_rs_snapshot_{market}.json"
 SECTOR_FLOW_SNAPSHOT_FILENAME_TMPL = "sector_flow_snapshot_{market}.json"
 
-# W6-S4 후보→시나리오 전환 요약(scenario_intake_summary.v1). scenario_intake 가 매 스캔 산출하던 전환
-# 퍼널(후보 수·시나리오 적재 수·skip 사유 분포·entry2 소스 분포)을 로그로만 emit 하던 것을 durable 로도
-# 영속 — surface_export 가 읽어 대시보드 전환 퍼널에 투영(관측 전용·trade-inert). surface_snapshot 동거.
-INTAKE_SUMMARY_FILENAME = "scenario_intake_summary.json"
 WATCH_MARKS_FILENAME = "watch_marks.json"
 
 # W5-L2 armed-but-denied 진입 원장(entry_deny.jsonl). EntryAction.BLOCK/REJECT(진입 게이트가 would_trigger
@@ -490,11 +480,9 @@ INBOX_KRX_MDC_DIRNAME = "krx_mdc"
 INBOX_KRX_SHORT_BALANCE_DIRNAME = "short_balance"
 
 # ── data/learning/ 서브디렉토리 (thesis·측정·forward 학습) ─────────────────────
-WATCHLIST_THESIS_DIRNAME = "watchlist_thesis"                        # durable 워치리스트 thesis 층(스캐너-private)
 MEASUREMENT_CANDIDATES_DIRNAME = "measurement_candidates"           # 측정 코호트 candidate(거래 코호트와 분리)
 MEASUREMENT_REJECT_RECORDS_DIRNAME = "measurement_reject_records"   # 측정 코호트 reject jsonl
 MEASUREMENT_FACTOR_SNAPSHOTS_DIRNAME = "measurement_factor_snapshots"  # 측정 코호트 factor 스냅샷
-MEASUREMENT_WATCHLIST_THESIS_DIRNAME = "measurement_watchlist_thesis"  # 측정 코호트 thesis 층
 VERDICT_REPORTS_DIRNAME = "verdict_reports"                        # EOD forward-measurement 리포트(over-filter/tag-lift)
 IMPROVEMENT_DIRNAME = "improvement"                                # improvement_loop promotion 기록(DSR/PBO 캘리브 증거)
 DATA_COMPLETENESS_DIRNAME = "data_completeness"                    # DAT-0 요구 입력 채움률 리포트(일 1파일 dated)
@@ -1274,11 +1262,6 @@ def us_stock_direction_grade_report_path(learning_dir: str | Path) -> Path:
     return Path(learning_dir) / US_STOCK_DIRECTION_GRADE_REPORT_FILENAME
 
 
-def watchlist_thesis_dir(learning_dir: str | Path | None = None) -> Path:
-    """durable 워치리스트 thesis 디렉토리(``data/learning/watchlist_thesis``). learning_dir 미지정 시 기본."""
-    return _under(learning_dir, DATA_LEARNING_DIR, WATCHLIST_THESIS_DIRNAME)
-
-
 def measurement_candidates_dir(learning_dir: str | Path | None = None) -> Path:
     """측정 코호트 candidate 디렉토리(``data/learning/measurement_candidates``). learning_dir 미지정 시 기본."""
     return _under(learning_dir, DATA_LEARNING_DIR, MEASUREMENT_CANDIDATES_DIRNAME)
@@ -1292,11 +1275,6 @@ def measurement_reject_records_dir(learning_dir: str | Path | None = None) -> Pa
 def measurement_factor_snapshots_dir(learning_dir: str | Path | None = None) -> Path:
     """측정 코호트 factor 스냅샷 디렉토리(``data/learning/measurement_factor_snapshots``). 미지정 시 기본."""
     return _under(learning_dir, DATA_LEARNING_DIR, MEASUREMENT_FACTOR_SNAPSHOTS_DIRNAME)
-
-
-def measurement_watchlist_thesis_dir(learning_dir: str | Path | None = None) -> Path:
-    """측정 코호트 thesis 디렉토리(``data/learning/measurement_watchlist_thesis``). learning_dir 미지정 시 기본."""
-    return _under(learning_dir, DATA_LEARNING_DIR, MEASUREMENT_WATCHLIST_THESIS_DIRNAME)
 
 
 def verdict_reports_dir(learning_dir: str | Path | None = None) -> Path:
@@ -1802,18 +1780,8 @@ def watchlist_disclosures_path(observe_dir: str | Path | None = None) -> Path:
     return root / WATCHLIST_DISCLOSURES_FILENAME
 
 
-def intake_summary_path(observe_dir: str | Path | None = None) -> Path:
-    """후보→시나리오 전환 요약 durable 파일 경로(W6-S4·:func:`surface_snapshot_path` 동형 규약).
-
-    ``observe_dir`` 미지정 시 :data:`DATA_OBSERVE_DIR` 기본. 러너는 env 오버라이드된 observe dir을
-    넘기고, 테스트는 tmp_path 를 넘겨 격리한다(전역 파일 미접촉).
-    """
-    root = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
-    return root / INTAKE_SUMMARY_FILENAME
-
-
 def watch_marks_path(observe_dir: str | Path | None = None) -> Path:
-    """워치리스트 EOD 종가 마크 파일 경로(감시 품질 슬라이스 — :func:`intake_summary_path` 동형 규약).
+    """워치리스트 EOD 종가 마크 파일 경로(감시 품질 슬라이스 — :func:`surface_snapshot_path` 동형 규약).
 
     스캔 큐레이션 훅이 universe bulk 에서 조인해 write(추가 API 콜 0) → surface_export 가
     워치리스트 행 current_price 폴백으로 read. ``observe_dir`` 미지정 시 :data:`DATA_OBSERVE_DIR`.

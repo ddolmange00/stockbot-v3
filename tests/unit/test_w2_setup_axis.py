@@ -20,25 +20,18 @@ from stockbot.entry.band_advance import evaluate_setup_phase_guard
 from stockbot.entry.watch.models import Archetype
 from stockbot.scenario.invalidation import (
     REASON_NO_STRUCTURE_REF,
-    InvalidationStatus,
     evaluate_candidate_invalidation,
     evaluate_invalidation,
-    evaluate_scenario_invalidation,
-    setup_entry_anchor,
-    setup_invalidation_tokens,
     setup_structure_ref,
 )
-from stockbot.scenario.scenario_intake import candidate_to_scenario
 from stockbot.scenario.scenario_queue import (
     ScenarioRecord,
     ScenarioState,
-    project_candidate_from_scenario_records,
     scenario_phase_guard,
 )
 from stockbot.scenario.scenario_template import (
     resolve_scenario_template,
 )
-from stockbot.scenario.thesis_classifier import derive_playbook_invalidation
 from stockbot.scenario.trade_plan import (
     BREAKOUT_BASE_MAX_ATR,
     FLOOR_SOURCE_BASE_LOW,
@@ -74,7 +67,6 @@ from stockbot.strategies.strategy_spec import (
     resolve_sleeve,
     resolve_stop_source_level,
     resolve_strategy,
-    select_primary_playbook,
 )
 
 
@@ -164,13 +156,6 @@ class TestSetupKeyedInvalidation:
             assert tokens, pb
             assert set(tokens) <= INVALIDATION_CONDITIONS, pb
             assert len(set(tokens)) == len(tokens), pb
-
-    def test_candidate_invalidation_comes_from_setup_not_thesis(self) -> None:
-        """9/4 병: thesis 키라 셋업이 달라도 어휘가 같았다 — 이제 셋업이 소유한다."""
-        setup = derive_setup_invalidation()
-        for pb in sorted(PLAYBOOKS):
-            _thesis, tokens = derive_playbook_invalidation(pb)
-            assert tokens == setup[pb], pb
 
     def test_no_setup_carries_the_legacy_flat_support_token(self) -> None:
         """구 어휘(thesis 키)의 ``support_break_intraday`` 는 어느 셋업도 쓰지 않는다."""
@@ -400,67 +385,6 @@ class TestBreakoutBaseLowStop:
         assert breakout_base_max_atr() == BREAKOUT_BASE_MAX_ATR
 
 
-class TestIntakeStampsTheHorizonAxis:
-    """소비자 배선(§3-O): SSOT 를 만든 것으로 끝내지 않고 **레코드에 실제로 실리는지** 잠근다."""
-
-    @staticmethod
-    def _item(playbook: str, style: str | None) -> CandidateItem:
-        return CandidateItem(
-            symbol="000001", rank=1,
-            context_score=1.0, intraday_potential_score=1.0, swing_context_score=1.0,
-            candidate_types=(), engine_family_scores=EngineFamilyScores(),
-            allowed_playbooks=(playbook,),
-            key_levels=KeyLevels(
-                support=90.0, resistance=100.0,
-                support_zone_lo=88.0, support_zone_hi=90.0, support_zone_count=2,
-            ),
-            activation_required=(), risk_flags=(), engine_votes=(),
-            style=style, scenario_entry=100.0, scenario_stop=90.0,
-            scan_strategy="SWING_TREND_FOLLOW",
-        )
-
-    def test_record_style_and_sleeve_follow_the_setup_not_the_candidate(self) -> None:
-        """후보가 어떤 style 을 들고 와도 레코드 지평은 **셋업**이 정한다(STR-3 후 전부 SWING)."""
-        rec = candidate_to_scenario(self._item("SWING_BREAKOUT", None))
-        assert rec is not None
-        assert rec.style == HORIZON_SWING and rec.sleeve == "SWING"
-        swing = candidate_to_scenario(self._item("SWING_BREAKOUT", "SWING"))
-        assert swing is not None
-        assert swing.style == HORIZON_SWING and swing.sleeve == "SWING"
-
-    def test_record_carries_the_scan_playbook_provenance(self) -> None:
-        rec = candidate_to_scenario(self._item("SWING_BREAKOUT", "SWING"))
-        assert rec is not None
-        # scan=SWING_TREND_FOLLOW · setup=SWING_BREAKOUT → 1차 라벨과 부착 셋업의 축이 다르다.
-        assert rec.scan_playbook_match == SCAN_PLAYBOOK_MISMATCH
-
-    def test_record_invalidation_comes_from_the_setup_table(self) -> None:
-        rec = candidate_to_scenario(self._item("SWING_BREAKOUT", "SWING"))
-        assert rec is not None
-        assert rec.invalidation == derive_setup_invalidation()["SWING_BREAKOUT"]
-
-    def test_projection_does_not_push_the_horizon_back_onto_the_candidate(self) -> None:
-        """후보 ``style`` 은 런타임 primary 재유도 키다 — 지평을 덮으면 side_map 조회가 빗나간다."""
-        item = self._item("SWING_BREAKOUT", "SWING")
-        rec = candidate_to_scenario(item)
-        assert rec is not None and rec.style == HORIZON_SWING
-        projected = project_candidate_from_scenario_records(rec, [rec])
-        assert projected.style == "SWING"
-        assert select_primary_playbook(
-            projected.allowed_playbooks, style=projected.style,
-        ) == rec.playbook
-
-    def test_round_trip_is_backward_compatible(self) -> None:
-        rec = candidate_to_scenario(self._item("SWING_BREAKOUT", "SWING"))
-        assert rec is not None
-        d = rec.to_dict()
-        assert d["sleeve"] == "SWING" and "scan_playbook_match" in d
-        assert ScenarioRecord.from_dict(d).sleeve == "SWING"
-        legacy = {k: v for k, v in d.items() if k not in ("sleeve", "scan_playbook_match")}
-        old = ScenarioRecord.from_dict(legacy)
-        assert old.sleeve is None and old.scan_playbook_match is None
-
-
 # ─────────────────────────────────────────────────────────────────────────────
 # W2-8 — 무효화 기준선 1축(경로 분열 제거)
 # ─────────────────────────────────────────────────────────────────────────────
@@ -472,97 +396,6 @@ class TestW28InvalidationBaselineHasOneOwner:
     기준선을 가졌다 — 9/4 실 원장 리플레이에서 사다리 경로 152/427(35.6%) 불일치
     (067290 SWING_TREND_FOLLOW 2,951.6 vs 레코드 1,246). 아래가 그 축을 잠근다.
     """
-
-    @staticmethod
-    def _matched_item(playbooks: tuple[str, ...]) -> CandidateItem:
-        from stockbot.scenario.scenario_matcher import build_scenario_match_set
-        from stockbot.shared.contracts.instrument_evidence import CandidateEvidence
-
-        item = CandidateItem(
-            symbol="000002", rank=1,
-            context_score=80.0, intraday_potential_score=70.0, swing_context_score=80.0,
-            candidate_types=("SWING_SETUP",), engine_family_scores=EngineFamilyScores(),
-            allowed_playbooks=playbooks,
-            key_levels=KeyLevels(
-                support=90.0, support_zone_lo=88.0, support_zone_hi=92.0,
-                support_zone_count=2, resistance=110.0, prior_high=120.0, prior_low=80.0,
-            ),
-            activation_required=(), risk_flags=(), engine_votes=(),
-            style="SWING", scenario_entry=110.0, scenario_stop=88.0, scenario_target=140.0,
-            scan_strategy="SWING_BREAKOUT", atr_at_scan=5.0, capture_price=100.0,
-            candidate_evidence=CandidateEvidence(
-                candidate_id="scan-w28:000002", scan_run_id="scan-w28", symbol="000002",
-                market="KR", selection_rank=1, display_rank=1, origin="UNIVERSE_SCAN",
-                pit_cutoff="2026-09-04T00:00:00+00:00", feature_revision="git:test",
-                bar_revision="krx:000002:2026-09-03",
-            ),
-        )
-        match_set = build_scenario_match_set(
-            item, expires_at="2026-09-06T00:00:00+00:00", strategy_revision="git:test",
-        )
-        assert match_set is not None
-        return replace(item, scenario_match_set=match_set)
-
-    def _coexisting(self):
-        """공존 setup 2개(돌파·눌림)의 레코드 + 런타임 후보 뷰(큐 투영)."""
-        from stockbot.scenario.scenario_intake import scenarios_from_candidates
-
-        item = self._matched_item(("SWING_BREAKOUT", "SWING_PULLBACK_BUY"))
-        records = list(scenarios_from_candidates([item], trading_date="2026-09-04"))
-        assert len(records) == 2
-        runtime = project_candidate_from_scenario_records(records[0], records)
-        return records, runtime
-
-    @staticmethod
-    def _record_ref(rec) -> float | None:
-        return setup_structure_ref(
-            rec.playbook, rec.candidate_view.key_levels,
-            entry_anchor=rec.entry1, daily_atr=rec.candidate_view.atr_at_scan,
-        )
-
-    def test_restoring_the_rederivation_reintroduces_the_split(self) -> None:
-        """뮤테이션 참조: 구 재유도(primary 재선택 + 스칼라 앵커)는 형제 셋업에서 기준선이 갈린다."""
-        records, runtime = self._coexisting()
-        sibling = next(r for r in records if r.playbook == "SWING_PULLBACK_BUY")
-        rederived = setup_structure_ref(
-            select_primary_playbook(runtime.allowed_playbooks, style=runtime.style),
-            runtime.key_levels,
-            entry_anchor=runtime.scenario_entry,
-            daily_atr=runtime.atr_at_scan,
-        )
-        assert rederived != self._record_ref(sibling)
-
-    def test_entry_anchor_follows_the_setups_own_record_coordinate(self) -> None:
-        """앵커도 셋업 축 — 형제 레코드의 durable 재작성을 그대로 따른다(스칼라 primary 앵커 아님)."""
-        records, _runtime = self._coexisting()
-        primary, sibling = records[0], records[1]
-        _new_entry = sibling.entry1 * 0.99
-        rewritten = replace(sibling, entry1=_new_entry, entry1_best=_new_entry)
-        runtime = project_candidate_from_scenario_records(primary, [primary, rewritten])
-        assert setup_entry_anchor(runtime, primary.playbook) == primary.entry1
-        assert setup_entry_anchor(runtime, sibling.playbook) == rewritten.entry1
-        assert setup_entry_anchor(runtime, sibling.playbook) != runtime.scenario_entry
-        assert setup_entry_anchor(runtime, "NOT_A_PLAYBOOK") is None
-
-    def test_scenario_and_candidate_paths_return_the_same_structure_verdict(self) -> None:
-        """두 공개 진입점이 같은 셋업·같은 가격에서 **같은 verdict**(문구까지)를 낸다."""
-        import types
-
-        records, runtime = self._coexisting()
-        for rec in records:  # primary + 형제 — 형제가 구 재유도에서 갈라지던 자리다
-            assert "structure_break_intraday" in rec.invalidation
-            price = self._record_ref(rec) * 0.9
-            from_record = evaluate_scenario_invalidation(rec, price=price)
-            from_candidate = evaluate_candidate_invalidation(
-                runtime, types.SimpleNamespace(price=price, vwap=None),
-                raw_rvol=None, setup_playbook=rec.playbook,
-            )
-            a = next(v for v in from_record.verdicts if v.condition == "structure_break_intraday")
-            b = next(
-                v for v in from_candidate.verdicts if v.condition == "structure_break_intraday"
-            )
-            assert a.status is b.status and a.reason == b.reason
-            assert a.status.value == "invalidated"
 
     def test_setup_is_a_required_keyword_and_no_primary_fallback_remains(self) -> None:
         """계약 락: 셋업은 호출부가 선언한다 — 침묵 재유도 폴백이 되살아나면 red."""
@@ -576,23 +409,6 @@ class TestW28InvalidationBaselineHasOneOwner:
         assert param.default is inspect.Parameter.empty
         src = inspect.getsource(inval_mod.evaluate_candidate_invalidation)
         assert "select_primary_playbook" not in src.split('"""')[2]
-
-    def test_unresolved_setup_is_an_honest_skip_not_a_silent_fallback(self) -> None:
-        """셋업 미해소 = ``no_structure_ref`` SKIPPED(구 primary 폴백으로 조용히 발동하지 않는다)."""
-        import types
-
-        _records, runtime = self._coexisting()
-        report = evaluate_candidate_invalidation(
-            replace(runtime, invalidation=("structure_break_intraday",)),
-            types.SimpleNamespace(price=1.0, vwap=None),
-            raw_rvol=None, setup_playbook=None,
-        )
-        verdict = next(
-            v for v in report.verdicts if v.condition == "structure_break_intraday"
-        )
-        assert verdict.status is InvalidationStatus.SKIPPED
-        assert verdict.reason == REASON_NO_STRUCTURE_REF
-        assert report.invalidated is False
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -609,77 +425,6 @@ class TestW28ResidualTokenAxisHasOneOwner:
     ``trigger_level_break_intraday``[돌파 어휘]로 판정되고 자기 ``vwap_loss_intraday`` 는 미평가).
     아래가 그 축을 잠근다.
     """
-
-    _MAKER = TestW28InvalidationBaselineHasOneOwner
-
-    def _coexisting(self):
-        return self._MAKER()._coexisting()
-
-    def test_restoring_the_scalar_copy_reintroduces_the_split(self) -> None:
-        """뮤테이션 참조: 구 사본(후보 스칼라)을 되살리면 형제 셋업에서 어휘가 갈린다."""
-        records, runtime = self._coexisting()
-        scalar_copy = tuple(runtime.invalidation)  # = primary 레코드 어휘
-        split = [r for r in records if tuple(r.invalidation) != scalar_copy]
-        assert split, "스칼라 사본은 형제 셋업의 어휘와 달라야 한다(사본 재도입 = red)"
-
-    def test_candidate_and_scenario_paths_evaluate_the_same_tokens(self) -> None:
-        """두 공개 진입점이 같은 셋업·같은 가격에서 **verdict 전체**가 동일(토큰 목록까지)."""
-        import types
-
-        records, runtime = self._coexisting()
-
-        def key(report):
-            return tuple(
-                (v.condition, v.status.value, v.reason, v.semantics) for v in report.verdicts
-            )
-
-        for rec in records:
-            for price in (rec.entry1 * 0.5, rec.stop * 0.99, rec.entry1, rec.entry1 * 1.2):
-                from_candidate = evaluate_candidate_invalidation(
-                    runtime, types.SimpleNamespace(price=price, vwap=None),
-                    raw_rvol=None, setup_playbook=rec.playbook, trigger_ref=rec.entry1,
-                )
-                from_record = evaluate_scenario_invalidation(
-                    rec, price=price, trigger_ref=rec.entry1,
-                )
-                assert key(from_candidate) == key(from_record), (rec.playbook, price)
-
-    def test_entry_veto_path_is_byte_identical(self) -> None:
-        """진입 veto 경로는 이미 좁혀진 뷰라 어휘 축 변화 0 — 좁힌 뷰의 스칼라 == 셋업 소유 어휘."""
-        from stockbot.scenario.scenario_matcher import project_candidate_for_playbook
-
-        records, runtime = self._coexisting()
-        for rec in records:
-            narrowed = project_candidate_for_playbook(runtime, rec.playbook)
-            assert narrowed is not None
-            assert tuple(narrowed.invalidation) == tuple(rec.invalidation)
-            assert setup_invalidation_tokens(narrowed, rec.playbook) == tuple(
-                narrowed.invalidation
-            )
-
-    def test_unsupported_setup_yields_no_tokens_not_the_primary_vocabulary(self) -> None:
-        """match-set 이 있는데 그 셋업이 SUPPORTED 아님 = 빈 어휘(조용한 primary 폴백 금지)."""
-        records, runtime = self._coexisting()
-        assert runtime.scenario_match_set is not None
-        assert setup_invalidation_tokens(runtime, "WYCKOFF_SPRING") == ()
-        assert setup_invalidation_tokens(runtime, "NOT_A_PLAYBOOK") == ()
-        # 그 결과 어떤 토큰도 발동하지 않는다(fail-open·honest).
-        import types
-
-        report = evaluate_candidate_invalidation(
-            runtime, types.SimpleNamespace(price=0.01, vwap=None),
-            raw_rvol=None, setup_playbook="NOT_A_PLAYBOOK",
-        )
-        assert report.verdicts == () and report.invalidated is False
-        assert records  # 형제 레코드는 그대로 살아 있다(이 판정은 그 셋업 한정)
-
-    def test_legacy_views_keep_their_declared_vocabulary(self) -> None:
-        """match-set 부재(구 후보)·셋업 미지정 = 후보 선언 어휘가 유일 출처(honest·기존 거동)."""
-        _records, runtime = self._coexisting()
-        legacy = replace(runtime, scenario_match_set=None)
-        assert setup_invalidation_tokens(legacy, "SWING_BREAKOUT") == tuple(legacy.invalidation)
-        assert setup_invalidation_tokens(runtime, None) == tuple(runtime.invalidation)
-        assert setup_invalidation_tokens(runtime, "") == tuple(runtime.invalidation)
 
     def test_evaluator_reads_the_owner_not_the_candidate_scalar(self) -> None:
         """계약 락: 평가기가 후보 스칼라를 다시 읽으면 red(사본 재도입 차단)."""

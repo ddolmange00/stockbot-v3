@@ -87,6 +87,7 @@ pub mod public_http;
 pub mod quotes;
 pub mod ranks;
 pub mod rest;
+pub mod rest_coverage;
 pub mod schedule;
 pub mod sector_index;
 pub mod session;

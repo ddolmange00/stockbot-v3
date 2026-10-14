@@ -161,6 +161,14 @@ pub enum StreamError {
         reason: String,
     },
 
+    /// A `bars_rest_coverage.v1` row breaks its contract, or a committed one
+    /// could not be read back (`crate::rest_coverage`).
+    #[error("REST coverage row: {reason}")]
+    RestCoverageRow {
+        /// Why the row was refused.
+        reason: String,
+    },
+
     /// The partition already holds rows under a different instrument-id
     /// spelling.
     ///
@@ -257,6 +265,7 @@ impl StreamError {
             StreamError::SectorIndexRow { .. } => "SECTOR_INDEX_ROW",
             StreamError::CreditBalanceRow { .. } => "CREDIT_BALANCE_ROW",
             StreamError::CoverageRow { .. } => "COVERAGE_ROW",
+            StreamError::RestCoverageRow { .. } => "REST_COVERAGE_ROW",
             StreamError::IdSchemeMismatch { .. } => "ID_SCHEME_MISMATCH",
             StreamError::Arrow { .. } => "ARROW",
             StreamError::Provider(_) => "PROVIDER",
