@@ -316,6 +316,9 @@ $LiveDeclared = (Test-Path -LiteralPath $OperatorToml) -and
                 [regex]::IsMatch((Get-Content -Raw -LiteralPath $OperatorToml), '(?m)^\s*\[\[live\]\]\s*$')
 if ($LiveDeclared) { $Exes += 'stock-execd-live' }
 $LiveExecdState = Join-Path $State 'live-execd'
+# Re-audit 4: how long Stop-LiveTask waits for a live BUY whose cancel is in flight before it ends the task (stockctl's
+# own wait is live_config::LIVE_BUY_CANCEL_GRACE, the same minute).
+$LiveBuyCancelGraceSeconds = 60
 $DeployFiles = @('boot.json', 'shadow_config.json', 'host_deployment.json', 'stockctl.toml',
                  'stockctl.first-boot.toml', 'us_venues.json')
 # The live execd runs as its own Windows principal (safety audit HIGH-1): its scheduled task starts it, registered once
@@ -600,13 +603,73 @@ function Test-LiveTask($Task, [string]$Sid, [string]$Execute, [string]$Arguments
            ([string]$actions[0].Arguments -eq $Arguments) -and ([string]$Task.Principal.LogonType -eq 'Password')
 }
 
+# Re-audit 4: the BUYs the live execd's status file states may still work at the broker (venues[].working_buys, each
+# with its account). $null when the file does not read, is another schema, states no working_buys (an older execd) or
+# is older than $MaxAgeSeconds (a live execd that no longer writes it): what works is then unknown.
+function Get-LiveWorkingBuys([int]$MaxAgeSeconds = 90) {
+    $path = Join-Path $LiveExecdState 'live_venue_status.json'
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    try { $doc = [System.IO.File]::ReadAllText($path) | ConvertFrom-Json } catch { return $null }
+    if ([string]$doc.schema -ne 'live_venue_status.v1') { return $null }
+    $nowNs = [long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) * 1000000
+    if (($nowNs - [long]$doc.produced_at_ns) -gt ([long]$MaxAgeSeconds * 1000000000)) { return $null }
+    $buys = New-Object System.Collections.ArrayList
+    foreach ($venue in @($doc.venues)) {
+        if ($null -eq $venue.PSObject.Properties['working_buys']) { return $null }
+        foreach ($buy in @($venue.working_buys | Where-Object { $null -ne $_ })) {
+            [void]$buys.Add([pscustomobject]@{ Account = [string]$venue.account_id; Intent = [string]$buy.intent_id
+                                                Order = [string]$buy.order_id; State = [string]$buy.state
+                                                CancelSent = [bool]$buy.cancel_sent })
+        }
+    }
+    return ,$buys.ToArray()
+}
+
+# Re-audit 4: what a forced end of the live execd's task may leave working - stated loudly here and recorded beside its
+# state (live_forced_stop.json, schema live_forced_stop.v1, the record stockctl writes too). The next boot states it and
+# restates every order that worked from its own row before a fill is stepped. $Buys = Get-LiveWorkingBuys's answer.
+function Write-LiveForcedStop($Buys) {
+    $nowNs = [long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) * 1000000
+    $unknown = $null
+    $list = $null
+    if ($null -eq $Buys) {
+        $unknown = 'the live status file does not read, is stale or states no working_buys'
+        Log 'LIVE_EXECD_FORCED_STOP: the BUYs the live execd may leave working are UNKNOWN - check the broker screen now'
+    } else {
+        $list = @($Buys | ForEach-Object { [ordered]@{ account_id = $_.Account; intent_id = $_.Intent; order_id = $_.Order
+                                                       state = $_.State; cancel_sent = $_.CancelSent } })
+        foreach ($b in @($Buys)) {
+            Log ("LIVE_EXECD_FORCED_STOP: BUY {0} of {1} (order {2}, {3}, cancel sent {4}) may still work at the broker and fill while the stack is down - check the broker screen now" -f
+                 $b.Intent, $b.Account, $b.Order, $b.State, $b.CancelSent)
+        }
+    }
+    $record = [ordered]@{ schema = 'live_forced_stop.v1'; forced_by = 'deploy-20261006.ps1 Stop-LiveTask'
+                          forced_at_ns = $nowNs; working_buys = $list; unknown_reason = $unknown }
+    $file = Join-Path $LiveExecdState 'live_forced_stop.json'
+    Invoke-Change "record $file" { Write-Utf8 $file ($record | ConvertTo-Json -Depth 5) }
+}
+
 # Stops the live execd through its task (Stop-ScheduledTask; never Stop-Process) and waits up to $Seconds for its
-# process to leave. $true when no live execd process is left (or there is no task and none runs).
+# process to leave. $true when no live execd process is left (or there is no task and none runs). Re-audit 4: the task is
+# not ended while the live execd's status file states a BUY whose cancel is in flight (a draining live execd cancels its
+# BUYs first), for at most $LiveBuyCancelGraceSeconds; a BUY still working then - or none known - is stated loudly and
+# recorded for the next boot before the task ends.
 function Stop-LiveTask([int]$Seconds) {
     $task = Get-TaskOrNull $TaskLiveExecd.Path $TaskLiveExecd.Name
     $live = { @(Get-CimInstance Win32_Process -Filter "Name='stock-execd-live.exe'") }
     if (@(& $live).Count -eq 0) { return $true }
     if (-not $task) { Log 'a stock-execd-live.exe process runs but no live execd task exists to stop it'; return $false }
+    $graceUntil = (Get-Date).AddSeconds($LiveBuyCancelGraceSeconds)
+    while (-not $WhatIfPreference -and (Get-Date) -lt $graceUntil) {
+        if (@(& $live).Count -eq 0) { Log 'live execd left while its BUY cancels settled'; return $true }
+        $buys = Get-LiveWorkingBuys
+        $inFlight = if ($null -eq $buys) { 0 } else { @($buys | Where-Object { $_.CancelSent }).Count }
+        if ($inFlight -eq 0) { break }
+        Log "live execd: $inFlight BUY cancel(s) in flight - its task is not ended yet"
+        Start-Sleep -Seconds 2
+    }
+    $buys = Get-LiveWorkingBuys
+    if ($null -eq $buys -or @($buys).Count -gt 0) { Write-LiveForcedStop $buys }
     Invoke-Change "Stop-ScheduledTask $($TaskLiveExecd.Path)$($TaskLiveExecd.Name)" {
         Stop-ScheduledTask -TaskPath $TaskLiveExecd.Path -TaskName $TaskLiveExecd.Name
     }

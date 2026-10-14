@@ -1393,6 +1393,129 @@ impl LiveVenueLog {
     }
 }
 
+/// The file a forced stop of the live execd leaves in its state directory
+/// (re-audit 4): the `BUY`s that may still have worked at the broker when its
+/// task was ended — for a person, and for the next boot, which states it
+/// ([`adopt_forced_stop`]) and restates every order that worked from its own
+/// row before a fill is stepped (`TossLiveVenue::seat`).
+pub const LIVE_FORCED_STOP_FILE: &str = "live_forced_stop.json";
+/// [`LIVE_FORCED_STOP_FILE`]'s schema.
+pub const LIVE_FORCED_STOP_SCHEMA: &str = "live_forced_stop.v1";
+/// How long a stop waits, past its own deadline, while the live status file
+/// states a `BUY` whose cancel is in flight, before it ends the live execd's
+/// task (re-audit 4). `[U]` prior: one minute.
+pub const LIVE_BUY_CANCEL_GRACE: Duration = Duration::from_secs(60);
+
+/// The `BUY`s the live status file in `state_dir` states may still work
+/// (`venues[].working_buys`), each with its account (re-audit 4).
+///
+/// # Errors
+///
+/// The file does not read, is not [`LIVE_STATUS_SCHEMA`], or a venue of it
+/// states no `working_buys` (an older execd's): what works is unknown.
+pub fn status_working_buys(
+    state_dir: &Path,
+) -> std::result::Result<Vec<serde_json::Value>, String> {
+    let path = state_dir.join(LIVE_STATUS_FILE);
+    let label = path.display().to_string();
+    let bytes = std::fs::read(&path).map_err(|error| format!("{label} does not read: {error}"))?;
+    let document: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("{label} does not parse: {error}"))?;
+    if document["schema"] != LIVE_STATUS_SCHEMA {
+        return Err(format!("{label} is not {LIVE_STATUS_SCHEMA}"));
+    }
+    let venues = document["venues"]
+        .as_array()
+        .ok_or_else(|| format!("{label} states no venues"))?;
+    let mut buys = Vec::new();
+    for venue in venues {
+        let listed = venue["working_buys"]
+            .as_array()
+            .ok_or_else(|| format!("{label}: a venue states no working_buys"))?;
+        for buy in listed {
+            let mut buy = buy.clone();
+            if let Some(fields) = buy.as_object_mut() {
+                fields.insert("account_id".to_string(), venue["account_id"].clone());
+            }
+            buys.push(buy);
+        }
+    }
+    Ok(buys)
+}
+
+/// Whether the live status file in `state_dir` states a `BUY` whose cancel is
+/// in flight (re-audit 4): a stop waits for it, bounded by
+/// [`LIVE_BUY_CANCEL_GRACE`].
+pub fn live_buy_cancel_in_flight(state_dir: &Path) -> bool {
+    status_working_buys(state_dir)
+        .is_ok_and(|buys| buys.iter().any(|buy| buy["cancel_sent"] == true))
+}
+
+/// Writes `value` to `path` whole: a staging file synced, then renamed over.
+fn write_whole(path: &Path, value: &serde_json::Value) -> std::io::Result<()> {
+    use std::io::Write;
+    let bytes = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
+    let staging = path.with_extension(format!("json.tmp-{}", std::process::id()));
+    {
+        let mut file = std::fs::File::create(&staging)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+    }
+    std::fs::rename(&staging, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&staging);
+    })
+}
+
+/// Records what a forced stop of the live execd may leave working (re-audit
+/// 4): [`LIVE_FORCED_STOP_FILE`] in its `state_dir` — who forced it, when, and
+/// the `BUY`s its status file states, or why they are unknown. Returns the
+/// line to state loudly (`LIVE_EXECD_FORCED_STOP`), which names every one.
+pub fn record_forced_stop(state_dir: &Path, forced_by: &str, now_ns: i64) -> String {
+    let buys = status_working_buys(state_dir);
+    let record = serde_json::json!({
+        "schema": LIVE_FORCED_STOP_SCHEMA,
+        "forced_by": forced_by,
+        "forced_at_ns": now_ns,
+        "working_buys": buys.as_ref().ok(),
+        "unknown_reason": buys.as_ref().err(),
+    });
+    let written = write_whole(&state_dir.join(LIVE_FORCED_STOP_FILE), &record);
+    serde_json::json!({
+        "event": "LIVE_EXECD_FORCED_STOP",
+        "forced_by": forced_by,
+        "working_buys": buys.as_ref().ok(),
+        "unknown_reason": buys.as_ref().err(),
+        "recorded": written.is_ok(),
+        "record_error": written.err().map(|error| error.to_string()),
+        "note": "a BUY left working may fill while the stack is down, with no runtime lot and no \
+                 backup stop until the next boot: check the broker screen now",
+    })
+    .to_string()
+}
+
+/// At a live execd's boot: the record a forced stop left (re-audit 4), stated
+/// as a line (`LIVE_FORCED_STOP_RECORD`) and moved aside
+/// (`live_forced_stop.<now_ns>.adopted.json`) so it is stated once. `None`
+/// when there is none.
+pub fn adopt_forced_stop(state_dir: &Path, now_ns: i64) -> Option<String> {
+    let path = state_dir.join(LIVE_FORCED_STOP_FILE);
+    let bytes = std::fs::read(&path).ok()?;
+    let record: serde_json::Value = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|error| serde_json::json!({ "unparsed": error.to_string() }));
+    let aside = state_dir.join(format!("live_forced_stop.{now_ns}.adopted.json"));
+    let moved = std::fs::rename(&path, &aside);
+    Some(
+        serde_json::json!({
+            "event": "LIVE_FORCED_STOP_RECORD",
+            "record": record,
+            "moved_aside": moved.is_ok(),
+            "note": "every order that worked when the task was ended is restated from its own \
+                     GET row before a fill is stepped",
+        })
+        .to_string(),
+    )
+}
+
 /// How often [`LiveProtectionReader`] reads the runtime's lots.
 pub const LIVE_PROTECTION_READ_NS: i64 = 5_000_000_000;
 
@@ -2196,6 +2319,48 @@ mod tests {
         let beat: serde_json::Value =
             serde_json::from_slice(&std::fs::read(dir.join(LIVE_STATUS_FILE)).unwrap()).unwrap();
         assert_eq!(beat["produced_at_ns"], 10 + LIVE_STATUS_HEARTBEAT_NS);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Re-audit 4: a forced stop records the BUYs the status file states — or
+    /// that they are unknown — and the next boot states the record once.
+    #[test]
+    fn a_forced_stop_is_recorded_and_stated_once_at_the_next_boot() {
+        let dir =
+            std::env::temp_dir().join(format!("live-forced-{}-{}", std::process::id(), line!()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // No status file: unknown, and recorded as such.
+        let line = record_forced_stop(&dir, "stockctl", 7);
+        assert!(
+            line.contains("LIVE_EXECD_FORCED_STOP") && line.contains("does not read"),
+            "{line}"
+        );
+        assert!(!live_buy_cancel_in_flight(&dir));
+        // A status file stating a BUY whose cancel is in flight.
+        let mut status = LiveVenueStatus::disabled("KR-LIVE-1", LIVE_CLIENT_ABSENT, "x");
+        status.working_buys = vec![crate::execution::toss_venue::LiveWorkingBuy {
+            intent_id: "t-1".to_string(),
+            order_id: Some("toss:ord-1".to_string()),
+            state: "PENDING_CANCEL",
+            cancel_sent: true,
+        }];
+        let mut file = LiveStatusFile::new(&dir);
+        assert_eq!(file.step(&[status], true, at(1)), None);
+        assert!(live_buy_cancel_in_flight(&dir));
+        let line = record_forced_stop(&dir, "stockctl", 8);
+        assert!(line.contains("t-1") && line.contains("KR-LIVE-1"), "{line}");
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join(LIVE_FORCED_STOP_FILE)).unwrap())
+                .unwrap();
+        assert_eq!(record["schema"], LIVE_FORCED_STOP_SCHEMA);
+        assert_eq!(record["working_buys"][0]["intent_id"], "t-1");
+        // The next boot states it, once.
+        let stated = adopt_forced_stop(&dir, 9).expect("stated");
+        assert!(
+            stated.contains("LIVE_FORCED_STOP_RECORD") && stated.contains("t-1"),
+            "{stated}"
+        );
+        assert_eq!(adopt_forced_stop(&dir, 10), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

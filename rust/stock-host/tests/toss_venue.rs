@@ -1082,6 +1082,84 @@ fn an_account_turned_off_cancels_its_working_buys_once() {
     assert_eq!(io.with(|s| s.cancels.len()), 1, "once");
 }
 
+/// Re-audit 4: a draining live execd cancels its account's working BUYs at
+/// the next poll, whatever the ON; the status states every BUY that may still
+/// work and whether its cancel is in flight — what a stop waits on.
+#[test]
+fn a_draining_venue_cancels_its_working_buys_first_and_states_them() {
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let id = accepted_buy(&mut world, &io, &mut venue, "t-drain");
+    let at = world.tick().unix_ns;
+    let status = venue.status(&book(&mut world), at);
+    assert!(
+        matches!(&status.working_buys[..], [buy] if buy.intent_id == id && !buy.cancel_sent),
+        "{:?}",
+        status.working_buys
+    );
+    let _ = venue.poll(&book(&mut world), at);
+    assert!(
+        io.with(|s| s.cancels.is_empty()),
+        "ON and not draining: nothing cancelled"
+    );
+    venue.begin_drain();
+    let at = world.tick().unix_ns;
+    let polled = venue.poll(&book(&mut world), at);
+    assert_eq!(io.with(|s| s.cancels.clone()), ["ord-1"]);
+    assert!(
+        polled.anomalies.iter().any(|line| line.contains("drains")),
+        "{:?}",
+        polled.anomalies
+    );
+    let status = venue.status(&book(&mut world), at);
+    assert!(
+        matches!(&status.working_buys[..], [buy] if buy.cancel_sent),
+        "{:?}",
+        status.working_buys
+    );
+    let at = world.tick().unix_ns;
+    let _ = venue.poll(&book(&mut world), at);
+    assert_eq!(io.with(|s| s.cancels.len()), 1, "once");
+}
+
+/// Re-audit 4: an order that worked while the live execd was down (a stop
+/// that ended its task, a crash) may have filled unseen — a filled order is on
+/// no OPEN list — so a restarted venue restates it from its own GET row
+/// before a fill is stepped.
+#[test]
+fn a_restarted_venue_restates_working_orders_from_their_rows() {
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let id = accepted_buy(&mut world, &io, &mut venue, "t-down");
+    let at = world.tick().unix_ns;
+    let seated = book(&mut world);
+    let mut restarted = venue_caps(&io, 10_000_000, 50_000_000);
+    restarted.seat(&seated, &[], at);
+    let order = current(&mut world, &id);
+    assert!(matches!(
+        restarted.check_working(&order, at),
+        WorkingVerdict::Waiting(_)
+    ));
+    assert!(
+        io.with(|s| s.orders_asked.contains(&"ord-1".to_string())),
+        "its row is asked for"
+    );
+    // Its GET row: it filled while nothing watched.
+    let at = world.tick().unix_ns;
+    io.with(|s| {
+        s.rows
+            .push(row("ord-1", TossOrderStatus::Filled, 10, at, false))
+    });
+    let polled = restarted.poll(&seated, at);
+    assert!(polled.fills.is_empty(), "no step from a row across the gap");
+    let WorkingVerdict::Resolve(resolution) = restarted.check_working(&order, at) else {
+        panic!("the row restates the order");
+    };
+    assert_eq!(resolution.cumulative_filled, qty(10));
+}
+
 // ── a SELL while a BUY works on the symbol (safety audit CRIT-4) ─────────────
 
 /// Toss refuses a SELL while a BUY of the account works on the symbol. The

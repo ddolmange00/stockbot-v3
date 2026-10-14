@@ -1267,6 +1267,15 @@ impl ExecdDriver {
         !self.lives.is_empty()
     }
 
+    /// The live execd drains (re-audit 4): every live venue cancels its
+    /// account's working `BUY`s first, from its next poll
+    /// (`TossLiveVenue::begin_drain`); protective `SELL`s keep working.
+    pub fn begin_live_drain(&mut self) {
+        for slot in &mut self.lives {
+            slot.venue.begin_drain();
+        }
+    }
+
     /// Hands `account_id`'s live venue the open lots its backup stops protect
     /// (the seam the runtime's lot state feeds — `toss_venue::live_protection_from_rows`
     /// over its `position_state` rows, or the composition's own producer).

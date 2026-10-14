@@ -1265,6 +1265,24 @@ pub enum BackupOutcome {
     },
 }
 
+/// A `BUY` of the account that may still work at the broker, as execd's
+/// book holds it (re-audit 4): what a stop of the live execd must not leave
+/// behind unknowingly — filled while the stack is down, its lot would have no
+/// runtime lot and so no backup stop until the next boot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LiveWorkingBuy {
+    /// The intent.
+    pub intent_id: String,
+    /// Execd's broker order id (`toss:<orderId>`), once one is named.
+    pub order_id: Option<String>,
+    /// Its state in execd's book (`SUBMITTED`, `ACK`, `PARTIAL`,
+    /// `PENDING_CANCEL`, `UNKNOWN_RECOVERY`).
+    pub state: &'static str,
+    /// A cancel of it is in flight: execd's own (`PENDING_CANCEL`), or one
+    /// this venue sent (a drain, an OFF, a `SELL` on its symbol).
+    pub cancel_sent: bool,
+}
+
 /// The live venue's own readiness, apart from every other venue's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LiveVenueStatus {
@@ -1315,6 +1333,10 @@ pub struct LiveVenueStatus {
     /// protective sell withheld past the chain's resend window. Newest last,
     /// bounded.
     pub operator_notices: Vec<String>,
+    /// The account's `BUY`s that may still work at the broker (re-audit 4):
+    /// what a stop of the live execd waits on before it ends the task, and
+    /// states and records when it cannot.
+    pub working_buys: Vec<LiveWorkingBuy>,
     /// The cash observation last published to the runner.
     pub broker_cash: Option<BrokerCashObservation>,
     /// Whether the `realtime-order` channel is connected.
@@ -1351,6 +1373,7 @@ impl LiveVenueStatus {
             degraded: vec![format!("{code}: {detail}")],
             manual_intervention: Vec::new(),
             operator_notices: Vec::new(),
+            working_buys: Vec::new(),
             broker_cash: None,
             channel_connected: None,
             account_truth: None,
@@ -1431,6 +1454,9 @@ pub struct TossLiveVenue {
     order_asked: BTreeMap<String, i64>,
     /// When the order lists were last asked for.
     lists_asked_ns: Option<i64>,
+    /// The live execd drains: every working `BUY` is cancelled first
+    /// (re-audit 4), whatever the account's ON.
+    draining: bool,
     /// When each UNKNOWN create was last asked again under its key, by intent.
     resent: BTreeMap<String, i64>,
     /// How many times each UNKNOWN create was asked again, by intent (at
@@ -1554,6 +1580,7 @@ impl TossLiveVenue {
             row_needs: BTreeMap::new(),
             order_asked: BTreeMap::new(),
             lists_asked_ns: None,
+            draining: false,
             resent: BTreeMap::new(),
             reasks: BTreeMap::new(),
             activity: BTreeMap::new(),
@@ -1839,6 +1866,14 @@ impl TossLiveVenue {
                 live.side = Some(order.side());
                 live.qty = Some(order.qty());
             }
+            // Re-audit 4: an order that worked while this venue was down — a
+            // stop that ended the live execd's task, a crash — may have filled
+            // unseen (a filled order is on no OPEN list, and the channel
+            // replays nothing): its own GET row restates it before a step is
+            // taken from a row (`check_working`).
+            if working_at_broker(booked.record.state()) {
+                self.gap.insert(order.intent_id().to_string());
+            }
         }
     }
 
@@ -2034,11 +2069,20 @@ impl TossLiveVenue {
             }
         }
         self.note_withheld_sells(now_ns);
-        let withdrawn = self.withdraw_new_risk_when_off(now_ns);
-        if withdrawn > 0 {
-            poll.anomalies.push(format!(
-                "the account reads OFF: {withdrawn} working BUY order(s) are being cancelled"
-            ));
+        if self.draining {
+            let withdrawn = self.withdraw_new_risk(now_ns);
+            if withdrawn > 0 {
+                poll.anomalies.push(format!(
+                    "the live execd drains: {withdrawn} working BUY order(s) are being cancelled"
+                ));
+            }
+        } else {
+            let withdrawn = self.withdraw_new_risk_when_off(now_ns);
+            if withdrawn > 0 {
+                poll.anomalies.push(format!(
+                    "the account reads OFF: {withdrawn} working BUY order(s) are being cancelled"
+                ));
+            }
         }
         if working
             && self
@@ -2796,6 +2840,7 @@ impl TossLiveVenue {
             backup_stops: self.backups.values().cloned().collect(),
             backup_outcomes: self.backup_outcomes.clone(),
             operator_notices: self.notices.clone(),
+            working_buys: self.working_buys_of(book),
         }
     }
 
@@ -3387,9 +3432,54 @@ impl TossLiveVenue {
         if !matches!(read, LiveApprovalRead::Off { .. }) {
             return 0;
         }
+        self.withdraw_new_risk(now_ns)
+    }
+
+    /// Cancels every working `BUY` of the account once each (paced): an OFF
+    /// account's, or every one while the live execd drains (re-audit 4).
+    /// Returns how many are being cancelled.
+    fn withdraw_new_risk(&mut self, now_ns: i64) -> usize {
         let working = self.working_buys();
         self.cancel_buys_once(&working, now_ns);
         working.len()
+    }
+
+    /// The live execd drains (re-audit 4): from the next poll every working
+    /// `BUY` of the account is cancelled first — a stop that ends the task
+    /// before they end would leave them working while nothing watches them.
+    /// Its `SELL`s (protection) are never touched.
+    pub fn begin_drain(&mut self) {
+        self.draining = true;
+    }
+
+    /// Whether [`TossLiveVenue::begin_drain`] was called.
+    pub const fn draining(&self) -> bool {
+        self.draining
+    }
+
+    /// The account's `BUY`s in `book` that may still work at the broker
+    /// ([`LiveWorkingBuy`]).
+    fn working_buys_of(&self, book: &[BookedOrder]) -> Vec<LiveWorkingBuy> {
+        book.iter()
+            .filter(|booked| {
+                let order = &booked.handoff.order;
+                order.account_id() == self.config.account_id
+                    && order.side() == Side::Buy
+                    && (working_at_broker(booked.record.state())
+                        || booked.record.state() == OrderState::UnknownRecovery)
+            })
+            .map(|booked| {
+                let intent = booked.handoff.order.intent_id();
+                LiveWorkingBuy {
+                    intent_id: intent.to_string(),
+                    order_id: booked.record.order_id().map(|id| id.as_str().to_string()),
+                    state: booked.record.state().code(),
+                    cancel_sent: booked.record.state() == OrderState::PendingCancel
+                        || self.preempted.contains_key(intent)
+                        || self.cancels.contains_key(intent),
+                }
+            })
+            .collect()
     }
 
     /// One cancel try: the first sends `cancelOrder` (the answer is the new

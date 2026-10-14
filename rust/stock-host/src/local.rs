@@ -1216,6 +1216,13 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             if let Some(line) = file.step(&statuses, true, at) {
                 eprintln!("{line}");
             }
+            // Re-audit 4: what a forced stop left working is stated once; the
+            // venues restate every working order from its own row (seat).
+            if let Some(line) =
+                crate::live_config::adopt_forced_stop(&options.directory, at.unix_ns)
+            {
+                eprintln!("{line}");
+            }
             live_file = Some(file);
             live_protection = Some(LiveProtectionReader::new(
                 shared.join(crate::packages::RUNTIME_DATABASE),
@@ -1838,6 +1845,11 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         // the old venue working — then the driver's bounded step.
         if let Some(execd) = shadow_execd.as_mut() {
             let venue_started = Instant::now();
+            // Re-audit 4: a draining live execd cancels its working BUYs first
+            // (protective SELLs keep working), before any stop can end its task.
+            if live_role && host.snapshot().lifecycle_state == ServiceState::Draining {
+                execd.begin_live_drain();
+            }
             // The live role's backup stops: the runtime's lots of each live
             // account, read every few seconds (`LiveProtectionReader`).
             if let Some(reader) = live_protection.as_mut() {

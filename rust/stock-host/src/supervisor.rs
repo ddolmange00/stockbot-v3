@@ -307,6 +307,17 @@ impl Managed {
         self.running.is_some() || self.adopted_up
     }
 
+    /// An adopted live execd still up whose status file states a `BUY` whose
+    /// cancel is in flight (re-audit 4): its task is not ended yet.
+    fn live_buy_cancel_in_flight(&self) -> bool {
+        self.up()
+            && self.adoption.is_some()
+            && self
+                .own_state_dir
+                .as_deref()
+                .is_some_and(crate::live_config::live_buy_cancel_in_flight)
+    }
+
     /// Runs the adopted child's task and gives it `start_timeout` to connect
     /// its control pipe (opened once, kept for the supervisor's life). A task
     /// that does not run is recorded, never raised: the platform goes on.
@@ -1529,6 +1540,25 @@ impl Supervisor {
             }
             std::thread::sleep(Duration::from_millis(self.config.tick_ms));
         }
+        // Re-audit 4: a live BUY whose cancel is in flight (the live execd
+        // drains its BUYs first) is waited for, bounded, before the task is
+        // ended — one left working may fill while nothing watches it.
+        let grace = Instant::now() + crate::live_config::LIVE_BUY_CANCEL_GRACE;
+        while Instant::now() < grace
+            && self
+                .services
+                .iter()
+                .any(Managed::live_buy_cancel_in_flight)
+        {
+            let now = now_ns().unwrap_or(self.started_at_ns);
+            for service in &mut self.services {
+                service.pump(now);
+            }
+            if self.services.iter().all(|s| !s.up()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(self.config.tick_ms));
+        }
         let budget = self.config.stop_timeout_ms;
         for service in &mut self.services {
             if !service.up() {
@@ -1536,6 +1566,15 @@ impl Supervisor {
             }
             // An adopted child is never signalled: its task is ended.
             if let Some(adoption) = service.adoption.as_ref() {
+                // Re-audit 4: what it may leave working is stated loudly and
+                // recorded for the next boot before the task ends.
+                if let Some(dir) = service.own_state_dir.as_deref() {
+                    let now = now_ns().unwrap_or(self.started_at_ns);
+                    eprintln!(
+                        "{}",
+                        crate::live_config::record_forced_stop(dir, "stockctl", now)
+                    );
+                }
                 service.fault = Some(match adopt::end_task(adoption.task()) {
                     Ok(()) => format!("did not exit within {budget}ms of STOP; its task was ended"),
                     Err(why) => format!(
