@@ -557,12 +557,20 @@ fn selected_provider_receipts_survive_native_staging_parquet_and_stage1_document
         }
         // A few instruments' read gives the same rows, in the same order, of every instrument.
         let symbols: Vec<&str> = grouped.keys().copied().collect();
-        let (_, picked) = periods_for(&lake, market, &symbols)
+        let (_, picked) = periods_for(&lake, market, Some(symbols.as_slice()))
+            .expect("periods_for")
+            .expect("committed");
+        let (_, every) = periods_for(&lake, market, None)
             .expect("periods_for")
             .expect("committed");
         for (symbol, eager) in &grouped {
             assert_eq!(
                 picked[*symbol].iter().collect::<Vec<_>>(),
+                *eager,
+                "{market} {symbol}"
+            );
+            assert_eq!(
+                every[*symbol].iter().collect::<Vec<_>>(),
                 *eager,
                 "{market} {symbol}"
             );

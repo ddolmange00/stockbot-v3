@@ -166,14 +166,14 @@ pub fn latest_date(root: &Path, dataset: &str, market: &str) -> Result<Option<(S
     Ok(None)
 }
 
-/// The filed periods of `instruments` in `market`'s committed `fundamental_periods` (every
-/// revision) and the generation they were read at — only those instruments' rows decoded and
-/// checked, so a caller of a few instruments (the desk's KR earnings calendar) does not pay for
-/// [`Snapshot::load`]'s every instrument. `None` when nothing is committed.
+/// The filed periods of `instruments` (`None` = every instrument) in `market`'s committed
+/// `fundamental_periods` (every revision) and the generation they were read at — a caller of a
+/// few instruments decodes and checks only theirs, not [`Snapshot::load`]'s every instrument. `None`
+/// when nothing is committed.
 pub fn periods_for(
     root: &Path,
     market: &str,
-    instruments: &[&str],
+    instruments: Option<&[&str]>,
 ) -> Result<Option<(u64, HashMap<String, Vec<PeriodRow>>)>> {
     let Some((generation, batches)) = read_committed(
         root,
@@ -183,8 +183,16 @@ pub fn periods_for(
     else {
         return Ok(None);
     };
-    let wanted: HashSet<&str> = instruments.iter().copied().collect();
     let mut out: HashMap<String, Vec<PeriodRow>> = HashMap::new();
+    let Some(instruments) = instruments else {
+        for batch in &batches {
+            for row in period_rows(batch)? {
+                out.entry(row.instrument_id.clone()).or_default().push(row);
+            }
+        }
+        return Ok(Some((generation, out)));
+    };
+    let wanted: HashSet<&str> = instruments.iter().copied().collect();
     for batch in &batches {
         let ids = column::<StringArray>(batch, "instrument_id")?;
         for r in 0..batch.num_rows() {
