@@ -70,7 +70,9 @@ use stock_host::composition::manage::{
 use stock_host::composition::manage::{
     CORPORATE_ACTION_UNRESOLVED, CorporateFacts, CorporateWatch, LotActionRequest, SUSPECT_WAIT_NS,
 };
-use stock_host::composition::manage::{HumanAddOutcome, HumanAddRequest};
+use stock_host::composition::manage::{
+    HumanAddOutcome, HumanAddRequest, StopRaiseOutcome, StopRaiseRequest,
+};
 use stock_host::composition::plan::LiveCaps;
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::{BarStore, TruthView};
@@ -8886,7 +8888,7 @@ fn a_human_limit_reduce_rests_at_its_price_and_a_breach_cancels_it_first() {
     );
 }
 
-// ── a person's ADD (§9-3, U5d) ──────────────────────────────────────────────────
+// ── a person's ADD and STOP_RAISE (§9-3, U5d / U8) ──────────────────────────────
 
 /// A person's `ADD` of `qty` at `limit` to `lot`, for the day.
 fn person_add(lot: &Lot, qty: i64, limit: i64) -> HumanAddRequest {
@@ -8920,21 +8922,57 @@ impl Harness {
         self.absorb(&batch);
         (batch, outcome)
     }
+
+    /// A person's `STOP_RAISE` of `lot` to `stop` at `at` (`ManageRuntime::on_human_stop_raise`),
+    /// its batch absorbed.
+    fn stop_raise(&mut self, lot: &Lot, stop: i64, at: i64) -> (ManageBatch, StopRaiseOutcome) {
+        self.refresh(at);
+        let session = self.calendar.session_state(at).ok();
+        let request = StopRaiseRequest {
+            command_id: format!("cmd-stop-{stop}"),
+            position_id: lot.position_id.clone(),
+            stop: price(stop),
+        };
+        let (batch, outcome) = self
+            .manage
+            .on_human_stop_raise(
+                &request,
+                session,
+                &self.calendar,
+                &self.gates,
+                &mut self.seq,
+                pit(at),
+            )
+            .expect("on_human_stop_raise");
+        self.absorb(&batch);
+        (batch, outcome)
+    }
 }
 
-/// The code of a refused add.
-fn refused_add(outcome: HumanAddOutcome) -> String {
+/// The code and the detail of a refused add.
+fn refused_add(outcome: HumanAddOutcome) -> (String, String) {
     match outcome {
-        HumanAddOutcome::Refused { code, .. } => code,
+        HumanAddOutcome::Refused { code, detail } => (code, detail),
         HumanAddOutcome::Sent(intent) => panic!("refused, not sent: {intent}"),
     }
 }
 
-/// §9-3 U5d: a person's `ADD` to a lot in profit is a `PYRAMID` rung of the shares they asked at
-/// their limit — a `LIMIT` `BUY` for their time in force, actor `HUMAN`, their amount
-/// confirmation on the intent, under `HUMAN_ADD` — and one add at a time.
+/// The intent a sent add went as.
+fn sent_add(outcome: HumanAddOutcome) -> String {
+    match outcome {
+        HumanAddOutcome::Sent(intent) => intent,
+        HumanAddOutcome::Refused { code, detail } => panic!("sent, not refused: {code}: {detail}"),
+    }
+}
+
+/// §9-3 U5d (lead 6e 10-15): a person's `ADD` to a lot in profit is a `PYRAMID` rung of the shares
+/// they asked at their limit — a `LIMIT` `BUY` for their time in force, actor `HUMAN`, their amount
+/// confirmation on the intent, under `HUMAN_ADD` — held to the 1R they chose at the entry at the
+/// stop in force: 50 more at 1,560 on 100 at 1,500 with 1R 10,000 needs the stop at 1,454 or
+/// above, so it is refused `RISK_BUDGET` until the person raises the stop (`STOP_RAISE`). One add
+/// at a time.
 #[test]
-fn a_persons_add_is_a_pyramid_rung_of_their_shares_for_their_time_in_force() {
+fn a_persons_add_is_a_pyramid_rung_of_their_shares_inside_the_1r_they_chose() {
     let (mut h, lot) = parity();
     open_gates(&mut h, INSTRUMENT);
     let at = h.at(0, "10:00:00");
@@ -8942,10 +8980,27 @@ fn a_persons_add_is_a_pyramid_rung_of_their_shares_for_their_time_in_force() {
     let mut request = person_add(&lot, 50, 1_560);
     request.tif = TimeInForce::Opg;
     request.confirm_high_value = true;
-    let (batch, outcome) = h.human_add(&request, at + NS);
-    let HumanAddOutcome::Sent(intent) = outcome else {
-        panic!("sent: {outcome:?}");
-    };
+
+    let (batch, budget) = h.human_add(&request, at + NS);
+    assert!(plans(&batch).is_empty());
+    let (code, detail) = refused_add(budget);
+    assert_eq!(code, "ADD_REFUSED");
+    assert!(
+        detail.starts_with("RISK_BUDGET: the stop 1400 must rise to 1454 or above first"),
+        "{detail}"
+    );
+
+    let (_, raised) = h.stop_raise(&lot, 1_460, at + 2 * NS);
+    assert_eq!(
+        raised,
+        StopRaiseOutcome::Raised {
+            from: Some(price(1_400))
+        }
+    );
+    assert_eq!(h.state(&lot).stop(), Some(price(1_460)));
+
+    let (batch, outcome) = h.human_add(&request, at + 3 * NS);
+    let intent = sent_add(outcome);
     let (cause, plan) = only_plan(&batch);
     assert_eq!(cause, Cause::HumanAdd);
     assert_eq!(order_of(&plan), (Side::Buy, 50, Some(1_560), Purpose::Add));
@@ -8958,44 +9013,99 @@ fn a_persons_add_is_a_pyramid_rung_of_their_shares_for_their_time_in_force() {
     );
     assert!(order.high_value_confirmed());
 
-    let (batch, again) = h.human_add(&person_add(&lot, 20, 1_560), at + 2 * NS);
+    let (batch, again) = h.human_add(&person_add(&lot, 20, 1_560), at + 4 * NS);
     assert!(plans(&batch).is_empty());
-    assert_eq!(refused_add(again), "ADD_LIVE", "one add at a time");
+    assert_eq!(refused_add(again).0, "ADD_REFUSED", "one add at a time");
 }
 
-/// §9-3 U5d: a person's `ADD` is refused by the lot's own rules, the lot untouched — never cut
-/// down to fit, never cancelling an order for room: not in profit (no 물타기, `AGENTS.md` §2),
-/// more than half the previous leg, a live account's per-order cap the shares do not fit whole,
-/// a sell working beside it, the lot's own entry still working (`PLAN_LIVE` — the person cancels
-/// it, an add never does), a lot management does not hold.
+/// Lead 6e 10-15: a person's adds are not held to the system's own sizing of its adds — the
+/// second, 100 shares after a 50-share add, is more than half the previous leg, and the fourth is
+/// past the system's three — only to the 1R they chose, each after they raised the stop to what
+/// it needs. Their fills move no stop the person's raise does not already hold.
 #[test]
-fn a_persons_add_is_refused_by_the_lots_own_rules_never_cut_or_cancelling() {
+fn a_persons_adds_are_held_to_their_1r_never_to_the_systems_sizing() {
+    let (mut h, lot) = parity();
+    open_gates(&mut h, INSTRUMENT);
+    let mut at = h.at(0, "10:00:00");
+    // (mark, the stop the person raises to, shares, limit): each stop at or over the one the
+    // frozen 1R needs — 1,454, 1,512, 1,552, 1,570.
+    for (step, (mark, stop, qty, limit)) in [
+        (1_560, 1_460, 50, 1_560),
+        (1_600, 1_520, 100, 1_600),
+        (1_650, 1_560, 100, 1_650),
+        (1_700, 1_575, 50, 1_700),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        h.mark(INSTRUMENT, at, mark);
+        let (_, raised) = h.stop_raise(&lot, stop, at + NS);
+        assert!(
+            matches!(raised, StopRaiseOutcome::Raised { .. }),
+            "add {}: {raised:?}",
+            step + 1
+        );
+        let (batch, outcome) = h.human_add(&person_add(&lot, qty, limit), at + 2 * NS);
+        let intent = sent_add(outcome);
+        assert_eq!(
+            order_of(&only_plan(&batch).1),
+            (Side::Buy, qty, Some(limit), Purpose::Add),
+            "add {}",
+            step + 1
+        );
+        h.submit(&intent, at + 3 * NS);
+        h.fill(
+            &intent,
+            &format!("fill-add-{step}"),
+            qty,
+            limit,
+            at + 3 * NS,
+        );
+        assert_eq!(
+            h.state(&lot).stop(),
+            Some(price(stop)),
+            "add {}: its fill moved no stop",
+            step + 1
+        );
+        at += 60 * NS;
+    }
+    assert_eq!(h.state(&lot).qty().raw(), 400);
+}
+
+/// §9-3 U5d: a person's `ADD` is refused by the lot's own lines, the lot untouched — never cut down
+/// to fit, never cancelling an order for room: below the average (no 물타기, `AGENTS.md` §2,
+/// whatever the stop), a live account's per-order cap the shares do not fit whole, a sell working
+/// beside it, the lot's own entry still working (`PLAN_LIVE` — the person cancels it, an add never
+/// does), a lot management does not hold.
+#[test]
+fn a_persons_add_is_refused_by_the_lots_own_lines_never_cut_or_cancelling() {
     let (mut h, lot) = parity();
     open_gates(&mut h, INSTRUMENT);
     let at = h.at(0, "10:00:00");
     h.mark(INSTRUMENT, at, 1_480);
-    let (batch, losing) = h.human_add(&person_add(&lot, 50, 1_480), at + NS);
+    h.stop_raise(&lot, 1_430, at + NS);
+    let (batch, losing) = h.human_add(&person_add(&lot, 50, 1_480), at + 2 * NS);
     assert!(plans(&batch).is_empty());
-    assert_eq!(refused_add(losing), "ADD_REFUSED", "not in profit");
-
-    h.mark(INSTRUMENT, at + 2 * NS, 1_560);
-    let (_, over) = h.human_add(&person_add(&lot, 60, 1_560), at + 3 * NS);
-    assert_eq!(refused_add(over), "ADD_REFUSED", "over half the 100 bought");
+    let (code, detail) = refused_add(losing);
+    assert_eq!(code, "ADD_REFUSED");
+    assert!(detail.contains("PYRAMID_WHILE_LOSING"), "{detail}");
 
     // 46,800 per order leaves 30 of the 50 asked at 1,560.
+    h.mark(INSTRUMENT, at + 3 * NS, 1_560);
+    h.stop_raise(&lot, 1_460, at + 4 * NS);
     h.account().live_caps = Some(LiveCaps {
         per_order: Money::new(46_800, 0).expect("cap"),
         daily_left: Money::new(10_000_000, 0).expect("room"),
     });
-    let (batch, capped) = h.human_add(&person_add(&lot, 50, 1_560), at + 4 * NS);
+    let (batch, capped) = h.human_add(&person_add(&lot, 50, 1_560), at + 5 * NS);
     assert!(plans(&batch).is_empty(), "never cut down to 30");
-    assert_eq!(refused_add(capped), "LIVE_ORDER_NOTIONAL_CAP");
+    assert_eq!(refused_add(capped).0, "LIVE_ORDER_NOTIONAL_CAP");
     h.account().live_caps = None;
 
     let mut stranger = person_add(&lot, 10, 1_560);
     stranger.position_id = format!("{ACCOUNT}:lot:nobody");
     assert_eq!(
-        refused_add(h.human_add(&stranger, at + 5 * NS).1),
+        refused_add(h.human_add(&stranger, at + 6 * NS).1).0,
         "LOT_UNKNOWN"
     );
 
@@ -9009,14 +9119,49 @@ fn a_persons_add_is_refused_by_the_lots_own_rules_never_cut_or_cancelling() {
     h.mark(INSTRUMENT, at + NS, 1_600);
     let (batch, beside) = h.human_add(&person_add(&lot, 20, 1_600), at + 2 * NS);
     assert!(cancels(&batch).is_empty(), "nothing cancelled for it");
-    assert_eq!(refused_add(beside), "SELL_WORKING");
+    assert_eq!(refused_add(beside).0, "SELL_WORKING");
 
-    // An entry not filled yet.
+    // The lot's own entry still working.
     let mut h = Harness::new(&CANONICAL);
     let resting = h.open(&CANONICAL, Open::parity("RESTING"));
     let at = h.at(0, "09:00:02");
     h.submit(&resting.entry, at);
     let (batch, unfilled) = h.human_add(&person_add(&resting, 10, 1_500), at + NS);
     assert!(cancels(&batch).is_empty(), "the person's entry stands");
-    assert_eq!(refused_add(unfilled), "PLAN_LIVE");
+    assert_eq!(refused_add(unfilled).0, "PLAN_LIVE");
+}
+
+/// §9-3 U8 (lead 6e 10-15): a person's `STOP_RAISE` moves the lot's stop up to theirs, recorded
+/// under `HUMAN_STOP_RAISE` — raise-only: one not above the stop in force is refused
+/// `STOP_NOT_ABOVE`, the stop unmoved; a lot management does not hold, `LOT_UNKNOWN`.
+#[test]
+fn a_persons_stop_raise_only_raises() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let (batch, raised) = h.stop_raise(&lot, 1_450, at);
+    assert_eq!(
+        raised,
+        StopRaiseOutcome::Raised {
+            from: Some(price(1_400))
+        }
+    );
+    assert_eq!(h.state(&lot).stop(), Some(price(1_450)));
+    assert!(plans(&batch).is_empty(), "a raise sends no order");
+    for stop in [1_450, 1_420] {
+        let (_, refused) = h.stop_raise(&lot, stop, at + NS);
+        assert!(
+            matches!(&refused, StopRaiseOutcome::Refused { code, .. } if code == "STOP_NOT_ABOVE"),
+            "{stop}: {refused:?}"
+        );
+    }
+    assert_eq!(h.state(&lot).stop(), Some(price(1_450)), "unmoved");
+    let stranger = Lot {
+        position_id: format!("{ACCOUNT}:lot:nobody"),
+        ..lot.clone()
+    };
+    let (_, unknown) = h.stop_raise(&stranger, 1_500, at + 2 * NS);
+    assert!(
+        matches!(&unknown, StopRaiseOutcome::Refused { code, .. } if code == "LOT_UNKNOWN"),
+        "{unknown:?}"
+    );
 }

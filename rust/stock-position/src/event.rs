@@ -297,6 +297,27 @@ pub enum PositionEvent {
         /// Idempotent order id the runtime assigns (`IMP-CODE-RULES` §7).
         order_id: OrderId,
     },
+    /// A person asked to add to the lot (`plan/impl/STAGE-BOUNDARIES.md` §9-3, lead 6e
+    /// 2026-10-15): a `PYRAMID` rung of the shares they asked, its order already sent. The
+    /// quantity is the person's — the system's own sizing of its adds (`STRATEGY.md` §7-1 ×0.5
+    /// of the previous leg, at most three) does not apply — and every safety line does: new
+    /// risk refused under a kill and while a full exit is in force, in profit with its limit
+    /// above the average (no 물타기, `AGENTS.md` §2), every planned main/ladder rung finished
+    /// first, one add at a time, the stop in force below its price, and the frozen 1R: at the
+    /// stop in force the lot, the add filled at its limit, risks no more than the 1R the person
+    /// chose at the entry ([`crate::Invariant::RiskBudgetFixed`] — the stop must rise first).
+    HumanAddRequested {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// The new rung's id; unique in the plan.
+        rung_id: RungId,
+        /// The order's limit (the person's, or a market buy's ceiling).
+        limit: Price,
+        /// Shares the order is sent for.
+        qty: Qty,
+        /// Idempotent order id the runtime assigns (`IMP-CODE-RULES` §7).
+        order_id: OrderId,
+    },
     /// A `PLANNED` rung is written off before any order was sent for it
     /// ([`crate::RungStatus::Discarded`]). Nothing is cancelled or released:
     /// the rung held a conditional claim only.
@@ -429,6 +450,7 @@ impl PositionEvent {
             | PositionEvent::StopUpdateRequested { ordering, .. }
             | PositionEvent::AddRequested { ordering, .. }
             | PositionEvent::PyramidRequested { ordering, .. }
+            | PositionEvent::HumanAddRequested { ordering, .. }
             | PositionEvent::RungDiscarded { ordering, .. }
             | PositionEvent::RungRearmed { ordering, .. }
             | PositionEvent::LadderRevised { ordering, .. }
@@ -456,6 +478,7 @@ impl PositionEvent {
             PositionEvent::StopUpdateRequested { .. } => "STOP_UPDATE_REQUESTED",
             PositionEvent::AddRequested { .. } => "ADD_REQUESTED",
             PositionEvent::PyramidRequested { .. } => "PYRAMID_REQUESTED",
+            PositionEvent::HumanAddRequested { .. } => "HUMAN_ADD_REQUESTED",
             PositionEvent::RungDiscarded { .. } => "RUNG_DISCARDED",
             PositionEvent::RungRearmed { .. } => "RUNG_REARMED",
             PositionEvent::LadderRevised { .. } => "LADDER_REVISED",
