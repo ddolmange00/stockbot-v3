@@ -42,6 +42,28 @@ use crate::composition::plan::spread_refusal;
 
 const EVENT: &str = "pyramid_armed";
 
+/// The notional cap an instrument's adds and revised legs are held to (정민님 X6): a ladder
+/// profile lot's own profile cap (C3 30 %), every other lot's the account's (§6 30 %).
+pub(super) fn instrument_cap_ppm(
+    package: &PmPackage,
+    lot: &ManagedLot,
+    account: &AccountGates,
+) -> Option<u32> {
+    let profile_lot = lot
+        .memory
+        .ladder
+        .as_ref()
+        .is_some_and(|ladder| ladder.profile_leg_ttl_sessions.is_some());
+    if profile_lot {
+        package
+            .ladder
+            .and_then(|spec| spec.profile_notional_cap_ppm)
+            .or(account.per_instrument_cap_ppm)
+    } else {
+        account.per_instrument_cap_ppm
+    }
+}
+
 /// The pm machine's pyramid `add` for `lot` on its bar (`price`), under `under` (module doc).
 #[allow(clippy::too_many_lines)]
 pub(in crate::composition::manage) fn pyramid_add(
@@ -71,19 +93,7 @@ pub(in crate::composition::manage) fn pyramid_add(
 
     // ── sized before the gate ──
     let off_scale = add.limit.scale() != account.money_scale;
-    let profile_lot = lot
-        .memory
-        .ladder
-        .as_ref()
-        .is_some_and(|ladder| ladder.profile_leg_ttl_sessions.is_some());
-    let cap_ppm = if profile_lot {
-        work.package(lot)?
-            .ladder
-            .and_then(|spec| spec.profile_notional_cap_ppm)
-            .or(account.per_instrument_cap_ppm)
-    } else {
-        account.per_instrument_cap_ppm
-    };
+    let cap_ppm = instrument_cap_ppm(work.package(lot)?, lot, account);
     let mut refusal = None;
     let sizing = if off_scale {
         None

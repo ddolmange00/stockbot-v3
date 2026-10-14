@@ -75,7 +75,7 @@ use super::levels::level;
 use super::lot::LotCtx;
 use super::memory::{exit_state, set_exit_state};
 use super::request::{SellClass, SellOrigin, SellRequest};
-use super::zone::{ZoneLanes, ZoneRead, finish_weak, zone_lanes, zone_stage};
+use super::zone::{ZoneLanes, ZoneRead, finish_weak, lay_revised, zone_lanes, zone_stage};
 use super::{LotLanes, lot_sources, matrix};
 
 /// The V4 structure when none is known (`walk_ladder`'s default).
@@ -853,6 +853,20 @@ pub(in crate::composition::manage) fn bar_tick(
     if let Some(planned) = &settled.sell {
         let sell = bar_sell(lot, planned, price, swing_low, &read, view.delivery_seq)?;
         return effect::sell(work, lot, judgment, &sell, &under).map(|_| ());
+    }
+
+    // ── D3: a holding revision's legs, on a bar that sells nothing (zone.rs) ──
+    if zone_on {
+        lay_revised(
+            work,
+            lot,
+            (&instrument, account, &judge),
+            ZoneRead {
+                read: &read,
+                now,
+                source_seq: view.delivery_seq,
+            },
+        )?;
     }
 
     // ── the raise ──

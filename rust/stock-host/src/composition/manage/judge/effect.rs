@@ -908,6 +908,8 @@ fn exit(
         };
         let transition = reduce(lot, &event, Quality::Healthy, &HoldPolicy)?;
         absorb(work, lot, &decision, &transition)?;
+        // The lot leaves: a holding revision's legs waiting to be laid never come (D3).
+        super::zone::drop_revise(work, lot, "EXIT");
     }
     if let Issuer::Human(command) = &sell.issuer {
         let answer = if lot.memory.exits.contains_key(&answered_by) {

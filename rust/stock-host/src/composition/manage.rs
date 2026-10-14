@@ -1065,6 +1065,10 @@ pub enum Cause {
     /// §4-1 재무장: a ladder leg whose `DAY` order expired unfilled is planned
     /// again at the same price (`PositionEvent::RungRearmed`).
     LadderRearm,
+    /// D3 (`STRATEGY.md` §7-3 "새 E·새 다리", lead 10-14): a zone breakout's holding revision
+    /// laid its new legs (`PositionEvent::LadderRevised`), or recorded why they wait or never
+    /// came (`judge::zone`).
+    LadderRevised,
     /// §4-1 the closing judgement of `X` itself, never a sell: a judgement
     /// the print could not support (held `DATA_NOT_ACTIONABLE`), and the
     /// judged print set beside the day's actual close (module doc,
@@ -1119,6 +1123,7 @@ impl Cause {
             Cause::ExitByAvgStopLoss => "EXIT_BY_AVG_STOP_LOSS",
             Cause::ExitByAvgTakeProfit => "EXIT_BY_AVG_TAKE_PROFIT",
             Cause::LadderRearm => "LADDER_REARM",
+            Cause::LadderRevised => "LADDER_REVISED",
             Cause::InvalidationJudgement => "INVALIDATION_JUDGEMENT",
             Cause::FailedBreakout => "FAILED_BREAKOUT",
             Cause::LegsWithdrawnOnZoneBreakout => "LEGS_WITHDRAWN_ON_ZONE_BREAKOUT",
@@ -1151,6 +1156,7 @@ impl Cause {
             "EXIT_BY_AVG_STOP_LOSS" => Cause::ExitByAvgStopLoss,
             "EXIT_BY_AVG_TAKE_PROFIT" => Cause::ExitByAvgTakeProfit,
             "LADDER_REARM" => Cause::LadderRearm,
+            "LADDER_REVISED" => Cause::LadderRevised,
             "INVALIDATION_JUDGEMENT" => Cause::InvalidationJudgement,
             "FAILED_BREAKOUT" => Cause::FailedBreakout,
             "LEGS_WITHDRAWN_ON_ZONE_BREAKOUT" => Cause::LegsWithdrawnOnZoneBreakout,
@@ -5375,6 +5381,24 @@ struct ZoneMemory {
     /// `after` of the next — the entry's scenario link until the first (CODEMAP A5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     revision_link: Option<String>,
+    /// D3: a breakout's holding revision whose new legs are not laid yet (`judge::zone`
+    /// `lay_revised`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revise: Option<ZoneRevise>,
+}
+
+/// D3 (`STRATEGY.md` §7-3, lead 10-14): a zone breakout's holding revision whose new legs wait
+/// to be laid — its `SCENARIO_REVISION` link, the zone revision it is, `E′` (the broken band's
+/// high) and `X′`, and what it last waited on (recorded once a reason).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ZoneRevise {
+    link: String,
+    rev: u32,
+    entry: Price,
+    x: Price,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    waiting: Option<String>,
 }
 
 /// The note of a rejection before the zone machine started ([`ZoneMemory::noted`]).
@@ -10540,6 +10564,7 @@ mod tests {
                 Cause::ExitByAvgStopLoss,
                 Cause::ExitByAvgTakeProfit,
                 Cause::LadderRearm,
+                Cause::LadderRevised,
                 Cause::InvalidationJudgement,
                 Cause::FailedBreakout,
                 Cause::LegsWithdrawnOnZoneBreakout,
