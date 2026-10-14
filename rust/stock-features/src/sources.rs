@@ -27,7 +27,7 @@ use stock_strategy::accumulate::thesis::Disclosure;
 use stock_strategy::accumulate::{Feed, Input};
 use stock_strategy::disclosure::PolledFiling;
 
-use crate::score_inputs::SectorMember;
+use crate::score_inputs::{Missing, SectorMember};
 
 /// A completed bar and its end, UTC ns.
 pub type HeldBar = (Bar, i64);
@@ -437,6 +437,32 @@ pub struct TodBaseline {
     pub past: Result<Vec<i64>, (&'static str, i64, String)>,
 }
 
+/// The sector's peers as the host's books answer them for `rs_3m_vs_sector_pp` (de 2026-10-15):
+/// the window they were read over — the instrument's own RS window, which the layer reads again
+/// and compares — and each peer's cap and window return on its adjusted series.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SectorPeers {
+    /// The window `(start, end)` the peers' returns are over, UTC ns.
+    pub window: (i64, i64),
+    /// Each peer with a cap and a return: `(cap, return %)`; the instrument itself left out.
+    pub peers: Vec<(f64, f64)>,
+}
+
+/// The 3-month RS inputs of an instrument as the host's books answer them (de 2026-10-15):
+/// its continuous adjusted `D1` as of the instant (`price_basis().series(..).last_segment()`),
+/// the index its market RS reads (board benchmarks where the market names them) with that
+/// index's `D1`, and its sector's peers — each with the host's cause where it has none.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RsInputs {
+    /// The instrument's continuous adjusted `D1`, oldest first.
+    pub own_adjusted_d1: Vec<Bar>,
+    /// The index id and its `D1`, or why there is none (`INDEX_UNNAMED`, `BOARD_UNKNOWN`,
+    /// `BOARD_UNBENCHMARKED`).
+    pub index: Result<(String, Vec<Bar>), Missing>,
+    /// The sector's peers, or why there are none (`SECTOR_UNMAPPED`).
+    pub sector_peers: Result<SectorPeers, Missing>,
+}
+
 /// What the host's KR flow books answer of an instrument (shapes agreed with de 2026-10-15).
 #[derive(Clone, Debug, PartialEq)]
 pub struct KrFlows {
@@ -476,6 +502,7 @@ pub struct Sources {
     sector_members: HashMap<MarketId, Arc<Vec<SectorMember>>>,
     kr_flows: HashMap<(MarketId, String), KrFlows>,
     tod_baselines: HashMap<(MarketId, String), TodBaseline>,
+    rs: HashMap<(MarketId, String), RsInputs>,
 }
 
 impl Sources {
@@ -644,6 +671,11 @@ impl Sources {
             .insert((market, instrument.to_owned()), baseline);
     }
 
+    /// The instrument's 3-month RS inputs (its adjusted series is as of the supply's instant).
+    pub fn set_rs(&mut self, market: MarketId, instrument: &str, rs: RsInputs) {
+        self.rs.insert((market, instrument.to_owned()), rs);
+    }
+
     /// The market's universe as sector heat reads it: each member's atlas sector, cap, change
     /// today, sector-return window and whether a fresh list names it (the host's rows,
     /// `score_inputs::SectorMember`).
@@ -709,6 +741,7 @@ impl Sources {
                 .unwrap_or_default(),
             kr_flows: one(&self.kr_flows, &key),
             tod_baselines: one(&self.tod_baselines, &key),
+            rs: one(&self.rs, &key),
         }
     }
 

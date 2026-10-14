@@ -72,18 +72,20 @@ use stock_domain::numeric::Price;
 use stock_domain::quality::Quality;
 use stock_strategy::playbook::score::{
     BASE_VOLUME_DRYUP_RATIO, CAPITULATION_VOLUME_MULTIPLE, INTRADAY_CHANGE_PCT, INTRADAY_RANK,
-    NEXT_RESISTANCE_R, PULLBACK_VOLUME_RATIO, SECTOR_HOT_COUNT, SECTOR_RETURN_TODAY_PCT,
-    SECTOR_RS_STRENGTH, TIERS_ALIGNMENT_RANK, TREND_D1_HH_HL, TREND_W1_HH_HL, VWAP_POSITION_SIGMA,
-    ZONE_EVIDENCE_COUNT, ZONE_HOLD_AT_E, ZONE_TIMEFRAME_COUNT,
+    NEXT_RESISTANCE_R, PULLBACK_VOLUME_RATIO, RS_3M_VS_MARKET_PP, RS_3M_VS_SECTOR_PP,
+    SECTOR_HOT_COUNT, SECTOR_RETURN_TODAY_PCT, SECTOR_RS_STRENGTH, TIERS_ALIGNMENT_RANK,
+    TREND_D1_HH_HL, TREND_W1_HH_HL, VWAP_POSITION_SIGMA, ZONE_EVIDENCE_COUNT, ZONE_HOLD_AT_E,
+    ZONE_TIMEFRAME_COUNT,
 };
 use stock_strategy::policy_params::PPM;
 
 use crate::regular_sessions::BASELINE_SESSIONS;
 use crate::score_geometry::{
-    NO_BAND_ABOVE, NO_BAND_AT_E, ZoneBand, hh_hl, next_resistance_r, tiers_alignment_rank, zone_at,
+    NO_BAND_ABOVE, NO_BAND_AT_E, ZoneBand, hh_hl, next_resistance_r, rs_vs_market, rs_vs_sector,
+    rs_window, tiers_alignment_rank, window_return_pct, zone_at,
 };
 use crate::sources::{
-    BookDepth, FactSnapshot, RankState, RankUnknown, RankView, SessionFlow, TodBaseline,
+    BookDepth, FactSnapshot, RankState, RankUnknown, RankView, RsInputs, SessionFlow, TodBaseline,
 };
 
 /// Rule version of this module (bump on any change of a definition or a window).
@@ -1104,6 +1106,63 @@ pub fn rvol_tod(
     }
 }
 
+// ── the 3-month relative strength (FEAT-SCORE-READINGS ③) ────────────────────────────────────
+
+/// `rs_3m_vs_market_pp` and `rs_3m_vs_sector_pp` (the host's runner `rs_readings`; lead 46: the
+/// producers the weight priors' strongest axis lacked) over the host's answers ([`RsInputs`]): the
+/// instrument's adjusted window return less its index's (`score_geometry::rs_vs_market`), and less
+/// its sector peers' cap-weighted one over the same window (`rs_vs_sector`) — the window its own
+/// (`rs_window`), its own return first (`D1_HISTORY_SHORT`, `D1_NOT_POSITIVE`), then the peers.
+/// Peers read over another window are `RS_PEERS_NOT_AT_WINDOW`, and inputs not handed
+/// `RS_NOT_SUPPLIED` — the layer's causes for its fill.
+pub fn rs_readings(rs: Option<&RsInputs>) -> Vec<(&'static str, Reading)> {
+    let Some(rs) = rs else {
+        let why = Missing {
+            code: "RS_NOT_SUPPLIED",
+            value: 1,
+            detail: "no RS inputs handed".to_owned(),
+        };
+        return vec![
+            (RS_3M_VS_MARKET_PP, Err(why.clone())),
+            (RS_3M_VS_SECTOR_PP, Err(why)),
+        ];
+    };
+    let own = rs.own_adjusted_d1.as_slice();
+    let vs_market = rs
+        .index
+        .clone()
+        .and_then(|(index, lane)| rs_vs_market(own, &lane, &index));
+    let vs_sector = (|| {
+        let (start, end) = rs_window(own, |_| true)?.ok_or_else(|| Missing {
+            code: "D1_HISTORY_SHORT",
+            value: 0,
+            detail: "no window end".to_owned(),
+        })?;
+        let own_pct = window_return_pct(own, start, end).ok_or_else(|| Missing {
+            code: "D1_NOT_POSITIVE",
+            value: 1,
+            detail: "the window's start close is not positive".to_owned(),
+        })?;
+        let peers = rs.sector_peers.clone()?;
+        if peers.window != (start, end) {
+            return Err(Missing {
+                code: "RS_PEERS_NOT_AT_WINDOW",
+                value: 1,
+                detail: format!(
+                    "the peers are over {:?}, the instrument's window is {:?}",
+                    peers.window,
+                    (start, end)
+                ),
+            });
+        }
+        rs_vs_sector(own_pct, &peers.peers)
+    })();
+    vec![
+        (RS_3M_VS_MARKET_PP, vs_market),
+        (RS_3M_VS_SECTOR_PP, vs_sector),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1630,6 +1689,70 @@ mod tests {
                 open
             )),
             "NO_SESSION_ACTIVITY"
+        );
+    }
+
+    /// The RS rows over the host's answers (the kernels' golden is `score_geometry`'s): 64 bars,
+    /// the stock +20 %, its index +10 % → +10 %p; peers at +10/+30/+20 % with caps 1/3/2 → −3.33 %p
+    /// — read only over the instrument's own window; the host's index cause; nothing handed.
+    #[test]
+    fn the_rs_rows_read_the_hosts_answers_over_the_instruments_own_window() {
+        use crate::score_geometry::RS_SESSIONS;
+        use crate::sources::SectorPeers;
+        const DAY: i64 = 86_400_000_000_000;
+        let bars = |closes: &[i64]| -> Vec<Bar> {
+            closes
+                .iter()
+                .enumerate()
+                .map(|(i, close)| {
+                    let p = Price::new(*close, 0).expect("price");
+                    Bar::new(i64::try_from(i).expect("index") * DAY, p, p, p, p, 1).expect("bar")
+                })
+                .collect()
+        };
+        let mut own = vec![100; RS_SESSIONS];
+        own.push(120);
+        let mut index = vec![100; RS_SESSIONS];
+        index.push(110);
+        let own = bars(&own);
+        let window = rs_window(&own, |_| true)
+            .expect("a window")
+            .expect("an end");
+        let inputs = |window: (i64, i64), index_answer| RsInputs {
+            own_adjusted_d1: own.clone(),
+            index: index_answer,
+            sector_peers: Ok(SectorPeers {
+                window,
+                peers: vec![(1.0, 10.0), (3.0, 30.0), (2.0, 20.0)],
+            }),
+        };
+        let kospi = || Ok(("KRX:KOSPI".to_owned(), bars(&index)));
+        let rows = rs_readings(Some(&inputs(window, kospi())));
+        let market = rows[0].1.clone().expect("vs market");
+        let sector = rows[1].1.clone().expect("vs sector");
+        assert!((market - 10.0).abs() < 1e-9, "{market}");
+        assert!((sector + 10.0 / 3.0).abs() < 1e-9, "{sector}");
+        let shifted = rs_readings(Some(&inputs((window.0 + DAY, window.1), kospi())));
+        assert_eq!(
+            shifted[1].1.as_ref().expect_err("another window").code,
+            "RS_PEERS_NOT_AT_WINDOW"
+        );
+        let unboarded = rs_readings(Some(&inputs(
+            window,
+            Err(Missing {
+                code: "BOARD_UNKNOWN",
+                value: 1,
+                detail: String::new(),
+            }),
+        )));
+        assert_eq!(
+            unboarded[0].1.as_ref().expect_err("no index").code,
+            "BOARD_UNKNOWN"
+        );
+        assert!(
+            rs_readings(None)
+                .iter()
+                .all(|(_, reading)| reading.as_ref().expect_err("none").code == "RS_NOT_SUPPLIED")
         );
     }
 }
