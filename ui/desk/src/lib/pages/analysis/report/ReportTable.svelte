@@ -4,8 +4,9 @@
    * PERIOD_GRID(기간 가로 · 추정 열 흐림) · SCENARIO(약세 · 기본 · 강세, 기본 열 강조) · STATS(라벨 → 값, 값 열 하나면 머리 줄 없음) ·
    * MATRIX(민감도 격자, r0 · c0 = 기본 가정 칸 강조, 축 값은 묶음의 행·열 라벨) · LIST(항목 행, 행 이름이 첫 칸).
    *
-   * - 칸 글자는 근거의 `display`(묶음 빌더가 단위까지 적은 값) 그대로 — 칸 종류(열 → 행 → 표)는 정렬만 정한다. 글 칸의 코드 조각은 사전
-   *   말로(공시 분류 칸은 공시 커널 범주 사전). 근거 단위가 칸 종류와 맞지 않으면 "단위 불일치"를 단다(값은 그대로).
+   * - 수 칸은 근거 `value` · `unit` · `decimals` 로 그린다(`cellNumber.ts`): 금액 행은 한 행 한 배율(배율은 행 이름 옆), 그 밖은 칸마다 단위.
+   *   값이 없는 옛 문서 · 글 칸은 근거 `display` 그대로(리포트 문장과 같은 모양은 툴팁에). 칸 종류(열 → 행 → 표)는 정렬과 배율 대상을 정한다.
+   *   글 칸의 코드 조각은 사전 말로(공시 분류 칸은 공시 커널 범주 사전). 근거 단위가 칸 종류와 맞지 않으면 "단위 불일치"를 단다(값은 그대로).
    * - 근거 칸은 올리면 라벨·등급·출처 요약, 누르면 표 아래 한 줄에 근거 칩을 펼친다. 빈칸은 원인(사전 말 · 툴팁에 생산자 설명) — 한 행에서
    *   같은 원인이 이어지면 한 칸으로 합친다. 빌더가 만들지 못한 표(`blank`)는 격자 없이 원인 한 줄.
    * - 등급: 표의 근거가 전부 D 면 표 머리에 "우리 가정" 한 번, 섞여 있으면 D 칸마다 "가정". C 칸은 늘 "이해관계 출처" 표지.
@@ -14,11 +15,13 @@
   import { cellKindOf, numericKind, periodColumn, renderOf, unitFits, type Render } from '../../../data/companyReportLayout';
   import { causeView, reportSay, reportTip, textParts } from '../../../glossary-report';
   import { tip } from '../../../shell/tooltip.svelte';
+  import { cellNumber, moneyScale, scaledMoney, type MoneyScale } from './cellNumber';
   import EvidenceChip from './EvidenceChip.svelte';
 
   let { table, evidence, market }: { table: ReportTableData; evidence: ReadonlyMap<string, ReportEvidence>; market: 'KR' | 'US' } = $props();
 
   const uid = $props.id();
+  const currency = $derived(market === 'US' ? ('USD' as const) : ('KRW' as const));
   let picked = $state<string | null>(null);
 
   const kind = $derived(renderOf(table.id, table.columns, table.rows));
@@ -136,9 +139,21 @@
     return out;
   }
 
-  function evidenceTip(e: ReportEvidence): string {
+  function evidenceTip(e: ReportEvidence, drawn: string | null): string {
     const g = reportSay('gradeMeaning', e.grade);
-    return `${e.label} · 등급 ${e.grade}${g.known ? ` ${g.text}` : ''} · ${e.source} — 누르면 근거`;
+    const shown = drawn !== null && drawn !== e.display ? ` · 리포트 표기 ${e.display}` : '';
+    return `${e.label}${shown} · 등급 ${e.grade}${g.known ? ` ${g.text}` : ''} · ${e.source} — 누르면 근거`;
+  }
+
+  /** 금액 행의 배율 하나(그 행 금액 칸의 가장 큰 절댓값) — 행 이름 칸이 없으면 배율을 보일 곳이 없어 칸마다 `display`. */
+  function rowScale(rowId: string, cells: ReportCell[]): MoneyScale | null {
+    if (!spec.rowLabel) return null;
+    const values = cells.flatMap((c, i) => {
+      const e = c.evidence_id === null ? undefined : evidence.get(c.evidence_id);
+      const col = table.columns[i];
+      return e && col && scaledMoney(e, cellKindOf(table.id, rowId, col.id), currency) ? [e.value] : [];
+    });
+    return moneyScale(values, currency);
   }
 
   /** 열 머리 정렬 — 그 열의 칸 종류(열 → 첫 행 → 표)가 숫자면 오른쪽. 종류를 모르는 기간·격자 열도 숫자다. */
@@ -178,10 +193,11 @@
         {/if}
         <tbody>
           {#each table.rows as row (row.id)}
+            {@const scale = rowScale(row.id, row.cells)}
             <tr class={spec.rowClass(row.id)}>
-              {#if spec.rowLabel}<th scope="row" class="rowh">{@render words(row.label, 'value')}</th>{/if}
+              {#if spec.rowLabel}<th scope="row" class="rowh">{@render words(row.label, 'value')}{#if scale}<span class="unit">{scale.label}</span>{/if}</th>{/if}
               {#each segments(row.cells) as seg (seg.colId)}
-                {@render cellView(seg, row.id)}
+                {@render cellView(seg, row.id, scale)}
               {/each}
             </tr>
           {/each}
@@ -209,7 +225,7 @@
   {/each}
 {/snippet}
 
-{#snippet cellView(seg: Segment, rowId: string)}
+{#snippet cellView(seg: Segment, rowId: string, scale: MoneyScale | null)}
   {@const c = seg.cell}
   {@const k = cellKindOf(table.id, rowId, seg.colId)}
   {#if c.blank}
@@ -224,6 +240,7 @@
       <td class="cell {spec.cellClass(rowId, seg.colId)}"><span class="unknown" use:tip={`근거 목록에 없는 id — ${id}`}>{id}</span></td>
     {:else}
       {@const numeric = numericKind(k, e.unit)}
+      {@const drawn = numeric ? cellNumber(e, k, currency, scale) : null}
       {@const misfit = k !== null && !unitFits(k, e.unit, market)}
       <td class="cell {spec.cellClass(rowId, seg.colId)}" class:num={numeric}>
         <button
@@ -233,9 +250,9 @@
           aria-expanded={picked === id}
           aria-controls="{uid}-pick"
           onclick={() => pick(id)}
-          use:tip={evidenceTip(e)}
+          use:tip={evidenceTip(e, drawn)}
         >
-          {#if numeric}{e.display}{:else}{@render words(e.display, seg.colId === 'category' ? 'category' : 'value')}{/if}
+          {#if numeric}{drawn ?? e.display}{:else}{@render words(e.display, seg.colId === 'category' ? 'category' : 'value')}{/if}
         </button>
         {#if e.grade === 'C'}<span class="mark" use:tip={'C 등급 — 이해관계 출처(분쟁 당사자·옹호 단체·공매도 리서치)'}>이해관계 출처</span>{/if}
         {#if e.grade === 'D' && !allAssumed}<span class="mark" use:tip={'D 등급 — 우리 가정'}>가정</span>{/if}
@@ -246,6 +263,13 @@
 {/snippet}
 
 <style>
+  .rowh .unit {
+    margin-left: 6px;
+    color: var(--ink3);
+    font-size: 0.85em;
+    font-weight: 400;
+  }
+
   .rt {
     display: grid;
     gap: 4px;

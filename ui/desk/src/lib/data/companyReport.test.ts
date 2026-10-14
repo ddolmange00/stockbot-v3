@@ -77,6 +77,8 @@ interface DocEvidence {
   id: string;
   input: string;
   label: string;
+  value: number | string;
+  decimals?: number | null;
   display: string;
   unit: string;
   grade: string;
@@ -177,7 +179,10 @@ function deskReport(doc: Doc): DeskReport {
       doc.bundle.evidence.map((e) => [
         e.id,
         {
+          // surface_http::company_report report_value 그대로(8f 9aeeafdfb — value · decimals 추가).
           label: e.label,
+          value: e.value,
+          decimals: e.decimals ?? null,
           display: e.display,
           unit: e.unit,
           grade: e.grade,

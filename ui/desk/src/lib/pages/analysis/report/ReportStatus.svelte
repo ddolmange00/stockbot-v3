@@ -10,6 +10,7 @@
    *   뒤 [다시 시도] — 워커가 요청 때에만 키를 다시 확인한다), 없으면 [리포트 받기] + 오늘 남은 예산.
    * - 어휘 밖 값·형식 결함이 있으면 개수를 흐리게(툴팁 = 경로·원문).
    */
+  import { NO_REASON } from '../../../blank';
   import { desk } from '../../../data/client.svelte';
   import { activeRequest, failedRequest, reportBlocker } from '../../../data/companyReport';
   import { kstHm } from '../../../format';
@@ -85,7 +86,12 @@
   const progress = $derived.by(() => {
     if (!active || !d) return null;
     const stage = reportSay('state', active.state);
-    const verb = active.state === 'QUEUED' ? `리포트 대기 ${active.queue_position ?? '?'}번째` : `리포트 ${stage.text}`;
+    const verb =
+      active.state === 'QUEUED'
+        ? active.queue_position !== null
+          ? `리포트 대기 ${active.queue_position}번째`
+          : '리포트 대기 중 — 서버가 순번을 보내지 않음'
+        : `리포트 ${stage.text}`;
     return {
       verb,
       since: ms(active.stage_started_at ?? active.started_at ?? active.requested_at),
@@ -100,7 +106,9 @@
       return { text: `리포트 요청 거절 — ${e.message}`, tip: t.known ? `${t.text} · 원 코드 ${e.code}` : `원 코드 ${e.code}` };
     }
     if (!failed) return null;
-    const why = failed.failure ? causeView(failed.failure) : causeView({ code: 'REPORT_EXPIRED', detail: null });
+    const why = failed.failure
+      ? causeView(failed.failure)
+      : { text: NO_REASON, tip: `요청 상태 ${reportSay('state', failed.state).text} — 서버가 실패 원인을 보내지 않음` };
     const at = failed.completed_at ?? failed.requested_at;
     return { text: `리포트 작성 실패 — ${why.text}`, tip: `${kstHm(at, 0)} · ${why.tip}` };
   });
@@ -116,7 +124,7 @@
     const tipText = [b.cap_usd !== null ? `상한 ${usd(b.cap_usd)}` : null, `사용 ${usd(b.spent_usd)}`, `${b.day_kst} KST`, b.price_revision ? `단가표 ${b.price_revision}` : null]
       .filter((p): p is string => p !== null)
       .join(' · ');
-    if (b.remaining_usd === null) return { text: `오늘 예산 상한을 아직 모름 — 작성기가 설정을 알리기 전 · ${b.calls_today}회 사용`, tip: tipText };
+    if (b.remaining_usd === null) return { text: `오늘 예산 상한이 아직 오지 않음 — 작성기가 설정을 알리기 전 · ${b.calls_today}회 사용`, tip: tipText };
     return { text: `오늘 남은 예산 ${usd(b.remaining_usd)} · ${b.calls_today}회 사용`, tip: tipText };
   });
 

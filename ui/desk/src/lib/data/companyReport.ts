@@ -103,6 +103,14 @@ export interface Failure {
 /** 근거 하나(서버가 묶음 근거에서 고른 칸만 — 원값은 없다, 화면은 `display` 를 쓴다). */
 export interface ReportEvidence {
   label: string;
+  /**
+   * 값(8f 9aeeafdfb) — 수 단위면 수, `text` · `date` 면 글. 표 칸은 이 값 + `unit` + `decimals` 를 데스크 규칙으로 그린다(한 행 한 배율).
+   * 그 전 문서(값 없음)는 null — 그때 칸은 `display` 그대로.
+   */
+  value: number | string | null;
+  /** 코드가 `display` 에 쓴 소수 자리(없으면 null). */
+  decimals: number | null;
+  /** 리포트가 문장에 쓴 모양(`1조 2,346억원`) — 문장 근거 칩은 이것. */
   display: string;
   unit: Open<Unit>;
   grade: Open<Grade>;
@@ -390,6 +398,8 @@ function evidence(ctx: Ctx, value: unknown, path: string): ReportEvidence {
   const o = obj(value, path);
   return {
     label: str(has(o, 'label', path), `${path}.label`),
+    value: evidenceValue(opt(o, 'value'), `${path}.value`),
+    decimals: intOrNull(opt(o, 'decimals'), `${path}.decimals`),
     display: str(has(o, 'display', path), `${path}.display`),
     unit: open(ctx, has(o, 'unit', path), `${path}.unit`, UNITS, 'unit'),
     grade: open(ctx, has(o, 'grade', path), `${path}.grade`, GRADES, 'grade'),
@@ -398,6 +408,13 @@ function evidence(ctx: Ctx, value: unknown, path: string): ReportEvidence {
     available_at: time(has(o, 'available_at', path), `${path}.available_at`),
     input: str(has(o, 'input', path), `${path}.input`),
   };
+}
+
+/** 근거 값 — 유한한 수 · 글 · 없음(옛 문서). 유한하지 않은 수는 계약 위반(묶음이 숫자로 내지 않는다). */
+function evidenceValue(value: unknown, path: string): number | string | null {
+  if (value === null || value === undefined || typeof value === 'string') return value ?? null;
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  fail(path, '유한한 수 · 글 · null', value);
 }
 
 function cell(value: unknown, path: string): ReportCell {
@@ -822,11 +839,9 @@ export function reportBlocker(
   if (!d.requestable) return { reason: d.blank_reason ?? '이 종목은 리포트를 요청할 수 없음', action: null };
   if (d.worker.silent) return { reason: d.worker.blank_reason ?? 'REPORT_WORKER_SILENT', action: 'recheck' };
   if (d.engine.status === 'NOT_CONFIGURED' || d.engine.status === 'AUTH_FAILED') {
+    // 원인 = 워커의 `CODE: 세부`(8f 9aeeafdfb — 키 없음 · 거부 둘 다 같은 형식). 원인 칸이 비면 상태의 코드만.
     const code = d.engine.status === 'NOT_CONFIGURED' ? 'REPORT_ENGINE_NOT_CONFIGURED' : 'REPORT_ENGINE_AUTH_FAILED';
-    const c = d.engine.cause;
-    // 원인 칸이 문장뿐이면(코드 없이 설명만) 상태의 코드에 그 문장을 세부로 붙인다.
-    const reason = c && /^[A-Z][A-Z0-9_]*$/.test(c.code) ? c : { code, detail: c?.detail ?? null };
-    return { reason, action: 'ask' };
+    return { reason: d.engine.cause ?? { code, detail: null }, action: 'ask' };
   }
   if (d.budget.status === 'EXHAUSTED') {
     const cap = d.budget.cap_usd;
