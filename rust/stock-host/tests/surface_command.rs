@@ -1794,13 +1794,15 @@ fn approval_rows(state: &Path) -> i64 {
         .unwrap()
 }
 
-/// §9-2 (de f2f55d9ab): a declared live account's row offers its ON and OFF.
-/// The ON is held back — nothing sent — while the live execd's status file
-/// refuses it (absent; a prerequisite blocked: the file's own code), each time
-/// with the runtime's own refusal sentence, and on a moved revision. Once the
-/// file states the venue opened, current and unblocked it goes with all five
-/// axes and the runtime applies it (the approval row execd reads). The OFF is
-/// a brake: sent on a moved revision, applied with the waiver on the receipt.
+/// §9-2 (de f2f55d9ab · 9d8aec6d6): a declared live account's row offers its
+/// ON and OFF. The ON is held back — nothing sent — while the live execd's
+/// status file refuses it (absent; a prerequisite blocked: the file's own
+/// code), each time with the runtime's own refusal sentence, and on a moved
+/// revision. Once the file states the venue opened, current and unblocked it
+/// goes with all five axes and the runtime applies it (the approval row execd
+/// reads); a second ON is then held back (LIVE_ALREADY_ON). The OFF is a
+/// brake: sent on a moved revision, applied with the waiver on the receipt,
+/// and the ON is offered again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_live_account_is_turned_on_only_while_its_execd_allows_it_and_off_always() {
     let fx = fixture("live-on", true);
@@ -1890,6 +1892,17 @@ async fn a_live_account_is_turned_on_only_while_its_execd_allows_it_and_off_alwa
     assert_eq!(receipt["phase"], "APPLIED", "{receipt}");
     assert_eq!(receipt["ledger"]["intake"], "ACCEPTED");
     assert_eq!(approval_rows(fx.state()), 1);
+    // ON for this declaration: a second ON is held back (it would restart the
+    // ON's "since"), with the runtime's own refusal.
+    let again = live_row(&availability(addr).await, "LIVE_ENABLE");
+    assert_eq!(again["allowed"], false, "{again}");
+    assert!(
+        again["blank_reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("LIVE_ALREADY_ON"),
+        "{again}"
+    );
 
     // The OFF: a brake, on a moved revision, with the waiver on the receipt.
     let off = post(
@@ -1903,6 +1916,11 @@ async fn a_live_account_is_turned_on_only_while_its_execd_allows_it_and_off_alwa
     assert_eq!(receipt["phase"], "APPLIED", "{receipt}");
     assert_eq!(receipt["ledger"]["intake"], "ACCEPTED_STALE");
     assert_eq!(approval_rows(fx.state()), 2);
+    // OFF again: the ON is offered again.
+    assert_eq!(
+        live_row(&availability(addr).await, "LIVE_ENABLE")["allowed"],
+        true
+    );
 
     // A market's Shadow account is no live account.
     let shadow = post(

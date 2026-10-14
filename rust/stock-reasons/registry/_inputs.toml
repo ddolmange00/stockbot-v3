@@ -87,6 +87,13 @@ id = "consensus"
 ko = "애널리스트 컨센서스"
 source = ["consensus.v1"]
 
+# 지분 · 내부자 거래 원장(stock_analysis::ownership, 8f RPT-N5) — 국장 대량보유 · 임원 소유 공시와 정기보고서 최대주주 표,
+# 미장 Form 4 를 한 원장으로. 러너 관심 종목과 분석 · 리포트 요청 종목만 받는다. 리포트 주주 절의 최대주주 · 내부자 거래 표가 읽는다.
+[[input]]
+id = "ownership"
+ko = "지분 · 내부자 거래 원장"
+source = ["ownership.v1"]
+
 [[input]]
 id = "valuation"
 ko = "밸류에이션 입력"
@@ -341,6 +348,10 @@ ko = "전 계정 재무제표 표"
 [[source]]
 id = "consensus.v1"
 ko = "연도별 애널리스트 전망 표"
+
+[[source]]
+id = "ownership.v1"
+ko = "지분 · 내부자 거래 공시 원장"
 
 [[source]]
 id = "opendart_disclosure_list"

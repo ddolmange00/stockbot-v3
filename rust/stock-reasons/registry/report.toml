@@ -1959,3 +1959,83 @@ args = { detail = "text?" }
 markets = ["KR"]
 market_note = "예탁원은 국장 기업 일정 원천이다(미장 일정은 다른 원천)"
 legacy = true
+
+# 주주 절(RPT-N5, 8f) — 지분 · 내부자 거래 원장(ownership.v1)과 연도 칸(배당 · 자기주식) · 기관 보유(13F)의 빈 원인.
+
+[[reason]]
+code = "OWNERSHIP_NOT_FETCHED"
+ko = "이 종목의 지분 공시 원장 수집 전"
+detail = "지분 · 내부자 거래 원장은 러너 관심 종목(보유 · 열린 후보)과 분석 · 리포트 요청 종목만 받는다 — 요청한 종목은 다음 수집에서 채워진다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "ownership"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(OWNERSHIP_LEDGER_NOT_PRODUCED · CONSENSUS_UNREADABLE)와 같은 철자(8f RPT-N5 b10f839df)"
+
+[[reason]]
+code = "OWNERSHIP_UNREADABLE"
+ko = "지분 공시 원장을 읽지 못함"
+detail = "지분 · 내부자 거래 원장 판독 실패 — 세부에 오류"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "ownership"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(OWNERSHIP_LEDGER_NOT_PRODUCED · CONSENSUS_UNREADABLE)와 같은 철자(8f RPT-N5 b10f839df)"
+
+[[reason]]
+code = "TREASURY_CANCELLATION_NOT_READ"
+ko = "미장 자기주식 소각액은 아직 읽지 않음"
+detail = "SEC 재무 사실의 소각 항목을 아직 연결하지 않았다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "financials"
+markets = ["US"]
+market_note = "국장 소각액은 사업보고서 자기주식 표의 보통주 소각 수량 × 그해 마지막 종가로 채운다(8f 4a9f14131)"
+args = { detail = "text?" }
+name_exempt = "리포트 주주 절 칸 원인 어휘(8f stock-host report bundle shareholder.rs) — 형제 코드(SHARES_HISTORY_MISSING · TREASURY_SHARES_UNKNOWN)와 같은 철자"
+
+[[reason]]
+code = "YEAR_END_CLOSE_MISSING"
+ko = "그해 마지막 종가 없음"
+detail = "연도 칸(배당수익률 · 자기주식 소각액)은 그해 마지막 완료 일봉 종가(원주가)로 나누거나 곱한다 — 그 봉이 없어 계산하지 않았다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_d1"
+args = { detail = "text?" }
+name_exempt = "리포트 주주 절 칸 원인 어휘(8f stock-host report bundle shareholder.rs) — 형제 코드(SHARES_HISTORY_MISSING · TREASURY_SHARES_UNKNOWN)와 같은 철자"
+
+[[reason]]
+code = "THIRTEEN_F_MISSING"
+ko = "기관 보유(13F) 집계 없음"
+detail = "저장된 분석에 기관 보유 보고(13F) 집계가 없다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+markets = ["US"]
+market_note = "13F 는 미국 기관 투자자의 분기 보유 보고다"
+args = { detail = "text?" }
+name_exempt = "리포트 주주 절 칸 원인 어휘(8f stock-host report bundle shareholder.rs) — 형제 코드(SHARES_HISTORY_MISSING · TREASURY_SHARES_UNKNOWN)와 같은 철자"
+
+[[reason]]
+code = "THIRTEEN_F_PRIOR_NOT_READ"
+ko = "운용사별 직전 분기 보유를 아직 싣지 않음"
+detail = "기관 보유(13F)는 집계 비교만 있고 운용사마다 직전 분기 보유는 저장된 분석에 없다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+markets = ["US"]
+market_note = "13F 는 미국 기관 투자자의 분기 보유 보고다"
+args = { detail = "text?" }
+name_exempt = "리포트 주주 절 칸 원인 어휘(8f stock-host report bundle shareholder.rs) — 형제 코드(SHARES_HISTORY_MISSING · TREASURY_SHARES_UNKNOWN)와 같은 철자"

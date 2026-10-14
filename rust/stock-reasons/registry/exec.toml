@@ -1027,3 +1027,13 @@ measure = ["ops_alert"]
 family = "refusal"
 args = { detail = "text?" }
 name_exempt = "런타임 실거래 켜기 거부 철자(stock-host live_on · stock-runtime human · f2f55d9ab) — 형제 LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_ALREADY_ON"
+ko = "이미 켜져 있음 — 이 선언으로 켠 승인이 살아 있음"
+detail = "다시 켜면 켜진 시각이 새로 시작돼 데스크의 켜짐 시각과 첫 한 시간 점검이 흐트러진다 — 승인 행을 남기지 않는다. 선언(시드 · 상한 · 인증)이 바뀐 뒤의 켜기는 다시 승인이라 받는다"
+kind = "refuse"
+severity = "info"
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "런타임 실거래 켜기 거부 철자(stock-host live_on · de 9d8aec6d6) — 형제 LIVE_* 와 같은 이름 규칙"
