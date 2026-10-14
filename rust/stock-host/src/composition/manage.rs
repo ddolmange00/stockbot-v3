@@ -8484,7 +8484,7 @@ fn reconcile(
             Quality::Healthy,
             &HoldPolicy,
         )?;
-        note_fills(lot, fact)?;
+        note_fills(lot, fact);
     }
     // An answer the books cannot state is escalated whether or not the lot is
     // frozen: an SB-50 lot whose buy is unknown stays open (its sells still
@@ -8583,9 +8583,10 @@ fn restate_reconcile(
 
 /// What the reducer's own order records now say the lot has traded, whether a
 /// fill event or a reconciliation said it: the entry's first bought share
-/// starts the bar high-water window, and a take-profit that sold shares moves
-/// the lot up the ladder — once, whichever way its fills arrived.
-fn note_fills(lot: &mut ManagedLot, fact: &ExecutionFact) -> Result<(), ManageError> {
+/// starts the bar high-water window. (The TP lattice's stage move is retired with
+/// it, K3: no judgment table takes a profit by `TAKE_PROFIT_1` / `_2`, and `stage`
+/// stays `INITIAL_RISK` — what the judgment layer's shape holds.)
+fn note_fills(lot: &mut ManagedLot, fact: &ExecutionFact) {
     let bought = lot
         .state
         .entry()
@@ -8593,27 +8594,6 @@ fn note_fills(lot: &mut ManagedLot, fact: &ExecutionFact) -> Result<(), ManageEr
     if bought && lot.memory.first_fill_ns.is_none() {
         lot.memory.first_fill_ns = Some(fact.occurred_at_ns);
     }
-    let order_id = OrderId::new(fact.intent_id.clone())?;
-    let sold = lot
-        .state
-        .exit_orders()
-        .get(&order_id)
-        .is_some_and(|exit| exit.filled().raw() > 0);
-    if sold {
-        let cause = lot
-            .memory
-            .exits
-            .get(&fact.intent_id)
-            .map(|ticket| ticket.cause);
-        lot.memory.stage = match (cause, lot.memory.stage) {
-            (Some(Cause::Rule(Rule::TakeProfit1)), LadderStage::InitialRisk) => {
-                LadderStage::Tp1Locked
-            }
-            (Some(Cause::Rule(Rule::TakeProfit2)), LadderStage::Tp1Locked) => LadderStage::Runner,
-            (_, stage) => stage,
-        };
-    }
-    Ok(())
 }
 
 /// A sell the broker, or preflight before it, will not work any further: the
@@ -8749,7 +8729,7 @@ fn apply_fill(
     // A fill of this lot: the venue works its orders again, so whatever a
     // re-issue backoff was waiting out is over.
     lot.memory.backoff = None;
-    note_fills(lot, fact)?;
+    note_fills(lot, fact);
     fill_links(work, lot, fact, fill_id, qty, price)
 }
 
