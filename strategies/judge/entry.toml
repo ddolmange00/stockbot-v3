@@ -18,6 +18,7 @@
 machine = "entry"
 version = "entry.2026-10-14.1"
 events = ["scan"]
+params = ["anticipatory_rvol_min"]
 
 [[row]]
 id = "blocked"

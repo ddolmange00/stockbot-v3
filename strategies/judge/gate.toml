@@ -37,6 +37,7 @@
 machine = "gate"
 version = "gate.2026-10-14.1"
 events = ["request", "entry_rejected"]
+params = ["market_stale_ns"]
 
 # ── the session's refusal latch (review C X2) ─────────────────────────────────
 
