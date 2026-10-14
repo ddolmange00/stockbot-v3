@@ -2628,7 +2628,7 @@ fn assemble(
         slots.push((identifier.clone(), slot));
     }
     let input = EvalInput::new(slots).map_err(|error| refused(error.code(), error))?;
-    Ok((input, worst))
+    Ok((input, worst, records))
 }
 
 const fn missing() -> InputSlot {
