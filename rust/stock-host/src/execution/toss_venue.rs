@@ -161,6 +161,13 @@ pub const LIVE_VENUE_DISABLED: &str = "DISABLED";
 /// outside execd's book.
 pub const BACKUP_STOP_SOLD: &str = "BACKUP_STOP_SOLD";
 
+/// Toss's `error.code` of a write refused because an order of the opposite
+/// side works on the symbol (`409`).
+pub const OPPOSITE_PENDING_ORDER_EXISTS: &str = "opposite-pending-order-exists";
+/// The prefix of an escalation for a `SELL` Toss refused while a `BUY` of the
+/// account worked on the symbol (safety audit CRIT-4).
+pub const OPPOSITE_ORDER_PENDING: &str = "OPPOSITE_ORDER_PENDING";
+
 /// The fault a cash observation execd refused raises.
 pub const FAULT_CASH: &str = "cash";
 /// The fault an account answer the venue could not state raises.
@@ -940,6 +947,8 @@ struct LiveOrder {
     instrument: InstrumentId,
     /// Toss's order id, once an answer or a match named it.
     order_id: Option<String>,
+    /// Its side, when the venue saw the order (a send or a seat).
+    side: Option<Side>,
 }
 
 /// A cancel the venue sent and the broker has not answered for good.
@@ -1166,6 +1175,9 @@ pub struct TossLiveVenue {
     evidence: Vec<TossOrderRow>,
     /// Cancels in flight, by intent.
     cancels: BTreeMap<String, CancelEpisode>,
+    /// BUYs this venue asked to cancel so a `SELL` on their symbol may go
+    /// (CRIT-4), by the BUY's intent: the cancel's new order id.
+    preempted: BTreeMap<String, String>,
     /// Intents whose last send this venue withdrew before it left, since when.
     unsent: BTreeMap<String, i64>,
     /// Cancels that did not leave, by intent: how many in a row, and the
@@ -1269,6 +1281,7 @@ impl TossLiveVenue {
             rows: BTreeMap::new(),
             evidence: Vec::new(),
             cancels: BTreeMap::new(),
+            preempted: BTreeMap::new(),
             unsent: BTreeMap::new(),
             cancel_unsent: BTreeMap::new(),
             row_needs: BTreeMap::new(),
@@ -1460,6 +1473,7 @@ impl TossLiveVenue {
             .or_insert_with(|| LiveOrder {
                 instrument: instrument.clone(),
                 order_id: None,
+                side: None,
             })
             .order_id = Some(order_id.to_string());
     }
@@ -1485,7 +1499,11 @@ impl TossLiveVenue {
                     .or_insert_with(|| LiveOrder {
                         instrument: order.instrument_id().clone(),
                         order_id: None,
+                        side: None,
                     });
+            }
+            if let Some(live) = self.orders.get_mut(order.intent_id()) {
+                live.side = Some(order.side());
             }
         }
     }
@@ -2943,6 +2961,19 @@ impl BrokerAdapter for TossLiveVenue {
         if let Err(reason) = self.io.order_capable() {
             return BrokerSubmitOutcome::NotSent { reason };
         }
+        // CRIT-4: Toss refuses a SELL while a BUY of the account works on the
+        // symbol. The account's own working BUYs there are cancelled first and
+        // the SELL waits, proven unsent (`Withdrawn`), until their rows say
+        // they ended — the protective exit is never refused for a BUY that
+        // could have been cancelled.
+        if order.side() == Side::Sell
+            && let Some(reason) = self.clear_working_buys(order, now_ns)
+        {
+            self.unsent
+                .entry(order.intent_id().to_string())
+                .or_insert(now_ns);
+            return BrokerSubmitOutcome::Withdrawn { reason };
+        }
         let answer = self.io.create(&request, self.config.submit_wait);
         if let TossSend::Withdrawn { reason } = &answer {
             self.unsent
@@ -2960,7 +2991,9 @@ impl BrokerAdapter for TossLiveVenue {
             .or_insert_with(|| LiveOrder {
                 instrument: order.instrument_id().clone(),
                 order_id: None,
-            });
+                side: None,
+            })
+            .side = Some(order.side());
         match answer {
             TossSend::Accepted(order_id) => {
                 let Ok(broker_order_id) = OrderId::new(broker_order_id(&order_id)) else {
@@ -2999,6 +3032,33 @@ impl BrokerAdapter for TossLiveVenue {
                 code,
                 msg: message,
             },
+            // CRIT-4: a BUY worked on the symbol after all (one the venue did
+            // not know, or a race): never a silent reject — its own class, an
+            // operator told, the account's BUYs there cancelled for the next
+            // exit, which goes as a new intent.
+            TossSend::Refused {
+                status: 409,
+                code,
+                message,
+            } if code == OPPOSITE_PENDING_ORDER_EXISTS => {
+                if order.side() == Side::Sell {
+                    let _ = self.clear_working_buys(order, now_ns);
+                    self.escalate(
+                        order.intent_id(),
+                        &format!(
+                            "{OPPOSITE_ORDER_PENDING}: Toss refused the SELL of {} while a BUY \
+                             works on it - the account's BUYs there are being cancelled; the \
+                             exit must go again as a new intent",
+                            order.instrument_id().as_str()
+                        ),
+                    );
+                }
+                BrokerSubmitOutcome::Refused {
+                    refusal: BrokerRefusal::OppositeOrderPending,
+                    code,
+                    msg: message,
+                }
+            }
             TossSend::Refused {
                 status,
                 code,
@@ -3064,6 +3124,59 @@ impl BrokerAdapter for TossLiveVenue {
 }
 
 impl TossLiveVenue {
+    /// The account's BUYs working at the broker on `sell`'s instrument (CRIT-4):
+    /// each asked to cancel once — its row then ends it in execd's book
+    /// ([`TossLiveVenue::check_working`], a seal without a cancel episode of
+    /// the runner's). `Some(why)` while any of them still works; `None` once
+    /// none does. A BUY whose create is UNKNOWN (no order id) cannot be
+    /// cancelled and does not hold the SELL: Toss's own refusal answers then.
+    fn clear_working_buys(&mut self, sell: &OrderIntent, now_ns: i64) -> Option<String> {
+        let mut working: Vec<(String, String)> = Vec::new();
+        for (intent, live) in &self.orders {
+            if intent == sell.intent_id()
+                || live.instrument != *sell.instrument_id()
+                || live.side != Some(Side::Buy)
+            {
+                continue;
+            }
+            let Some(order_id) = &live.order_id else {
+                continue;
+            };
+            let works = self
+                .rows
+                .get(order_id)
+                .is_none_or(|row| row.status.is_working() != Some(false));
+            if works {
+                working.push((intent.clone(), order_id.clone()));
+            }
+        }
+        self.preempted
+            .retain(|intent, _| working.iter().any(|(held, _)| held == intent));
+        if working.is_empty() {
+            return None;
+        }
+        for (intent, order_id) in &working {
+            if self.preempted.contains_key(intent) || self.cancels.contains_key(intent) {
+                self.ask_order(order_id, now_ns);
+                continue;
+            }
+            if let TossSend::Accepted(cancel_order_id) =
+                self.io.cancel(order_id, self.config.submit_wait)
+            {
+                self.by_order_id
+                    .insert(cancel_order_id.clone(), intent.clone());
+                self.preempted.insert(intent.clone(), cancel_order_id);
+            }
+            self.ask_order(order_id, now_ns);
+        }
+        Some(format!(
+            "{} BUY order(s) of the account work on {}: cancelled first, the SELL waits for \
+             their rows (CRIT-4)",
+            working.len(),
+            sell.instrument_id().as_str()
+        ))
+    }
+
     /// One cancel try: the first sends `cancelOrder` (the answer is the new
     /// order id, chained to the original); later tries answer from the rows —
     /// the original's (or the cancel's) `CANCELED` row confirms the remainder,

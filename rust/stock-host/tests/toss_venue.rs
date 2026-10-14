@@ -35,7 +35,9 @@ use stock_host::execution::toss_venue::{
     TossChannel, TossDec, TossListStatus, TossLiveVenue, TossLiveVenueConfig, TossMatch,
     TossNewOrder, TossOrderRow, TossOrderStatus, TossOrderType, TossSend, TossTif,
 };
-use stock_host::execution::{BrokerAdapter, CrashPoint, ExecutionPlan};
+use stock_host::execution::{
+    BrokerAdapter, BrokerRefusal, BrokerSubmitOutcome, CrashPoint, ExecutionPlan,
+};
 use stock_position::{Purpose, Side};
 use stock_runtime::lifecycle::ServiceKind as K;
 use world::*;
@@ -777,6 +779,89 @@ fn the_caps_hold_new_risk_and_never_a_protective_exit() {
         .unwrap_err();
     assert_eq!(refused.reason, "VENUE_TIF_UNSUPPORTED");
     assert!(!refused.escalate, "new risk refused, nobody asked");
+}
+
+// ── a SELL while a BUY works on the symbol (safety audit CRIT-4) ─────────────
+
+/// Toss refuses a SELL while a BUY of the account works on the symbol. The
+/// SELL waits, never sent, while the venue cancels the working BUY once; when
+/// the BUY's row says it ended the SELL goes. A `409` that still comes is
+/// refused under its own class and handed to an operator — never a silent
+/// reject.
+#[test]
+fn a_sell_cancels_the_accounts_working_buy_on_its_symbol_first() {
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let _buy = accepted_buy(&mut world, &io, &mut venue, "t-buy-working");
+    let sell = limit_plan(
+        "t-sell-protect",
+        "lot-1",
+        Side::Sell,
+        5,
+        Purpose::ProtectiveExit,
+        0,
+        20,
+    );
+    let order = order_of(&sell, TimeInForce::Day);
+    io.with(|s| s.create_answers = vec![TossSend::Accepted("ord-sell".to_string())]);
+    let sent_before = io.with(|s| s.creates.len());
+    let at = world.tick().unix_ns;
+    assert!(matches!(
+        venue.submit(&order, at),
+        BrokerSubmitOutcome::Withdrawn { .. }
+    ));
+    assert_eq!(io.with(|s| s.cancels.clone()), ["ord-1".to_string()]);
+    assert_eq!(io.with(|s| s.creates.len()), sent_before, "the SELL waits");
+    let at = world.tick().unix_ns;
+    assert!(matches!(
+        venue.submit(&order, at),
+        BrokerSubmitOutcome::Withdrawn { .. }
+    ));
+    assert_eq!(io.with(|s| s.cancels.len()), 1, "the BUY is cancelled once");
+    io.with(|s| {
+        s.rows
+            .push(row("ord-1", TossOrderStatus::Canceled, 0, at, false))
+    });
+    venue.poll(&book(&mut world), at);
+    let at = world.tick().unix_ns;
+    assert!(matches!(
+        venue.submit(&order, at),
+        BrokerSubmitOutcome::Accepted { .. }
+    ));
+
+    // A 409 all the same: its own class, an operator told.
+    io.with(|s| {
+        s.create_answers = vec![TossSend::Refused {
+            status: 409,
+            code: "opposite-pending-order-exists".to_string(),
+            message: String::new(),
+        }]
+    });
+    let late = limit_plan(
+        "t-sell-409",
+        "lot-1",
+        Side::Sell,
+        5,
+        Purpose::ProtectiveExit,
+        0,
+        21,
+    );
+    let at = world.tick().unix_ns;
+    match venue.submit(&order_of(&late, TimeInForce::Day), at) {
+        BrokerSubmitOutcome::Refused { refusal, .. } => {
+            assert_eq!(refusal, BrokerRefusal::OppositeOrderPending);
+        }
+        other => panic!("expected the 409's own refusal, got {other:?}"),
+    }
+    assert!(
+        venue
+            .status(&[], at)
+            .manual_intervention
+            .iter()
+            .any(|line| line.contains("OPPOSITE_ORDER_PENDING")),
+        "an operator is told"
+    );
 }
 
 // ── the broker-side backup stop ─────────────────────────────────────────────

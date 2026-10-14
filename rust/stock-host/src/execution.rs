@@ -497,6 +497,12 @@ pub enum BrokerRefusal {
     Auth,
     /// The paper account can no longer take orders (`40910000`).
     AccountExpired,
+    /// The broker refused a `SELL` while a `BUY` of the account worked on the
+    /// symbol (Toss `409 opposite-pending-order-exists`, safety audit CRIT-4):
+    /// nothing was placed; the venue is cancelling the `BUY`, an operator is
+    /// told, and the exit goes again as a new intent — the same key would be
+    /// answered with the same refusal for ten minutes.
+    OppositeOrderPending,
 }
 
 impl BrokerRefusal {
@@ -507,6 +513,7 @@ impl BrokerRefusal {
             BrokerRefusal::RateLimit => "RATE_LIMIT",
             BrokerRefusal::Auth => "AUTH",
             BrokerRefusal::AccountExpired => "ACCOUNT_EXPIRED",
+            BrokerRefusal::OppositeOrderPending => "OPPOSITE_ORDER_PENDING",
         }
     }
 
@@ -520,6 +527,9 @@ impl BrokerRefusal {
             BrokerRefusal::Auth | BrokerRefusal::AccountExpired => {
                 stock_execution::BrokerErrorClass::Auth
             }
+            // The venue is not taking this order now — a state that ends
+            // when the BUY does, not a refusal of the order itself.
+            BrokerRefusal::OppositeOrderPending => stock_execution::BrokerErrorClass::MarketState,
         }
     }
 }
