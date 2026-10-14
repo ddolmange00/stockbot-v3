@@ -410,6 +410,49 @@ class CashFlowDerivation:
         return result
 
 
+#: A YoY whose prior-year comparative lies exactly one calendar year earlier.
+PRIOR_YEAR_SAME_DURATION = "SAME_FLOW_DURATION_PRIOR_YEAR"
+#: A YoY over a 52/53-week fiscal calendar's prior year (receipt rule v3, G9 2026-10-14).
+PRIOR_YEAR_FISCAL_CALENDAR = "FISCAL_CALENDAR_PRIOR_YEAR"
+#: How far a 52/53-week fiscal calendar moves a year's boundaries and its length, in days.
+FISCAL_CALENDAR_TOLERANCE_DAYS = 7
+
+
+def prior_year_match(current: dict[str, Any], prior: dict[str, Any], rule: str) -> str | None:
+    """How a flow's prior-year comparative lines up under receipt ``rule``, or None.
+
+    ``PRIOR_YEAR_SAME_DURATION`` when each boundary is exactly one calendar year earlier. Under
+    v3 also ``PRIOR_YEAR_FISCAL_CALENDAR`` when a 52/53-week fiscal calendar moves them: each
+    boundary within ``FISCAL_CALENDAR_TOLERANCE_DAYS`` of one year earlier and the two lengths
+    within as many days (NVDA FY2026 2025-01-27..2026-01-25 against FY2025 2024-01-29..2025-01-26;
+    a 53-week year is 371 days against 364). The fiscal slot itself is the selection's (fy - 1,
+    same quarter) — this checks only that the filed periods are that slot.
+    """
+    if any(side.get(key) is None for side in (current, prior) for key in ("start", "end")):
+        return None
+    pairs = []
+    for boundary in ("start", "end"):
+        day = date.fromisoformat(current[boundary])
+        try:
+            expected = day.replace(year=day.year - 1)
+        except ValueError:
+            expected = day.replace(year=day.year - 1, day=28)
+        pairs.append((expected, date.fromisoformat(prior[boundary])))
+    if all(expected == actual for expected, actual in pairs):
+        return PRIOR_YEAR_SAME_DURATION
+    if rule != FinancialFlowReceipt.RULE:
+        return None
+    lengths = [
+        (date.fromisoformat(side["end"]) - date.fromisoformat(side["start"])).days
+        for side in (current, prior)
+    ]
+    within = all(abs((actual - expected).days) <= FISCAL_CALENDAR_TOLERANCE_DAYS
+                 for expected, actual in pairs)
+    if within and abs(lengths[0] - lengths[1]) <= FISCAL_CALENDAR_TOLERANCE_DAYS:
+        return PRIOR_YEAR_FISCAL_CALENDAR
+    return None
+
+
 @dataclass(frozen=True)
 class FinancialFlowReceipt:
     """Immutable selected SEC duration inputs, before derived ratios are calculated.
@@ -422,14 +465,17 @@ class FinancialFlowReceipt:
 
     FIELDS = ("revenue", "operating_profit", "net_income", "gross_profit",
               "operating_cash_flow", "capital_expenditure", "eps", "interest_paid")
-    RULE = "sec-financial-flow.v2.exact_duration"
+    RULE = "sec-financial-flow.v3.fiscal_calendar_yoy"
+    #: The rules a stored receipt may name, each verified by its own YoY matching
+    #: (``prior_year_match``): v2 exact calendar-year boundaries, v3 also a 52/53-week calendar.
+    RULES = ("sec-financial-flow.v2.exact_duration", RULE)
 
     def __post_init__(self) -> None:
         try:
             raw = json.loads(self.canonical_json)
             if (not isinstance(raw, dict) or raw.get("schema") != "financial_flow_receipt.v1"
                     or set(raw) != {"schema", "rule_version", "publication_clock", "cik", "fiscal_year", "fiscal_quarter", "currency", "unit", "fields", "prior_year_fields", "derived_fields"}
-                    or raw.get("rule_version") != self.RULE
+                    or raw.get("rule_version") not in self.RULES
                     or raw.get("publication_clock") != "SEC_FILED_DATE_NOT_SYSTEM_AVAILABILITY"
                     or type(raw.get("cik")) is not int or raw["cik"] <= 0
                     or type(raw.get("fiscal_year")) is not int or raw["fiscal_year"] < 1900
@@ -530,18 +576,10 @@ class FinancialFlowReceipt:
                 if name.endswith("_yoy_pct"):
                     field_name = name.removesuffix("_yoy_pct")
                     top, bottom = fields[field_name], raw["prior_year_fields"][field_name]
-                    method, input_fields = "SAME_FLOW_DURATION_PRIOR_YEAR", [field_name, "prior_year_fields/" + field_name]
-                    compatible = top["basis"] == bottom["basis"]
-                    for boundary in ("start", "end"):
-                        if top[boundary] is None or bottom[boundary] is None:
-                            compatible = False
-                            continue
-                        current = date.fromisoformat(top[boundary])
-                        try:
-                            prior = current.replace(year=current.year - 1)
-                        except ValueError:
-                            prior = current.replace(year=current.year - 1, day=28)
-                        compatible &= prior.isoformat() == bottom[boundary]
+                    matched = prior_year_match(top, bottom, raw["rule_version"])
+                    method = matched or PRIOR_YEAR_SAME_DURATION
+                    input_fields = [field_name, "prior_year_fields/" + field_name]
+                    compatible = top["basis"] == bottom["basis"] and matched is not None
                     valid_denominator = bottom["value"] is not None and bottom["value"] > 0
                 else:
                     numerator, denominator, method = {

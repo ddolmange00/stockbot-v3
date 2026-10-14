@@ -122,7 +122,9 @@ fn receipt_matches(doc: &Doc<'_>, extras: &InstrumentExtras) -> Result<bool, &'s
         if let Some(receipt) = period.get("flow_receipt") {
             if comparison["rule_version"] != FIELD_RULE
                 || receipt["schema"] != "financial_flow_receipt.v1"
-                || receipt["rule_version"] != "sec-financial-flow.v2.exact_duration"
+                || !receipt["rule_version"]
+                    .as_str()
+                    .is_some_and(|rule| stock_analysis::staging::FLOW_RECEIPT_RULES.contains(&rule))
                 || receipt["publication_clock"] != "SEC_FILED_DATE_NOT_SYSTEM_AVAILABILITY"
                 || input["flow_receipt_source"]["path"]
                     != format!("/financial_periods/{index}/flow_receipt")

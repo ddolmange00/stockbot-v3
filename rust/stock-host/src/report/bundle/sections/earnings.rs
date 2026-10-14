@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use chrono::NaiveDate;
 use serde_json::Value;
 use stock_analysis::report::contract::{Cause, Grade, Row, Unit};
 use stock_analysis::staging::PeriodRow;
@@ -131,7 +132,17 @@ fn results(b: &mut Builder, s: &Sources, periods: &[PeriodRow]) {
         ] {
             let cells = list
                 .iter()
-                .map(|p| period_cell(b, p, input, field, label, Unit::Pct, 1))
+                .map(|p| {
+                    period_cell(
+                        b,
+                        p,
+                        input,
+                        field,
+                        &yoy_label(p, field, label),
+                        Unit::Pct,
+                        1,
+                    )
+                })
                 .collect();
             rows.push(row(rid, label, cells));
         }
@@ -198,6 +209,33 @@ fn results(b: &mut Builder, s: &Sources, periods: &[PeriodRow]) {
             rows,
             Some(note),
         ));
+    }
+}
+
+/// A YoY's label: a comparison over a 52/53-week fiscal calendar says so, with both years'
+/// lengths (the SEC receipt's `FISCAL_CALENDAR_PRIOR_YEAR`, rule v3 — G9).
+fn yoy_label(p: &PeriodRow, field: &str, label: &str) -> String {
+    let (Some(receipt), Some(name)) = (&p.flow_receipt, field.strip_suffix("_yoy_pct")) else {
+        return label.to_owned();
+    };
+    let receipt = receipt.value();
+    if receipt["derived_fields"][field]["method"] != "FISCAL_CALENDAR_PRIOR_YEAR" {
+        return label.to_owned();
+    }
+    let days = |side: &Value| -> Option<i64> {
+        let day = |key: &str| -> Option<NaiveDate> {
+            NaiveDate::parse_from_str(side[key].as_str()?, "%Y-%m-%d").ok()
+        };
+        Some((day("end")? - day("start")?).num_days() + 1)
+    };
+    match (
+        days(&receipt["fields"][name]),
+        days(&receipt["prior_year_fields"][name]),
+    ) {
+        (Some(now), Some(then)) => {
+            format!("{label} (52·53주 회계연도 — 올해 {now}일 · 전년 {then}일)")
+        }
+        _ => format!("{label} (52·53주 회계연도)"),
     }
 }
 
