@@ -5222,15 +5222,15 @@ impl Runner {
             published_at_ns: now_ns,
             ..ValuationSnapshot::default()
         };
-        // The §3-3 grade of every open S04 candidate, restated on its
-        // SCENARIO document (`candidate_grade`) — the same function the
-        // starter asks, at this instant.
+        // Every open candidate's screen, restated on its SCENARIO document
+        // (`candidate_grade`) — the same function the starter asks, at this
+        // instant: an S04 candidate's §3-3 grade; another package's screen
+        // facts and screeners alone, no grade (it has no grading rule — R1,
+        // the desk's candidate detail reads it).
         let graded: Vec<(CandidateId, ScenarioEnvelope)> = self
             .committed
             .values()
-            .filter(|record| {
-                !record.state.is_terminal() && record.id.strategy_id() == S04_STRATEGY_ID
-            })
+            .filter(|record| !record.state.is_terminal())
             .filter_map(|record| Some((record.id.clone(), record.scenario.clone()?)))
             .collect();
         let mut grades: BTreeMap<String, serde_json::Value> = BTreeMap::new();
@@ -5245,8 +5245,13 @@ impl Runner {
                 })
                 .as_ref()
                 .and_then(decided_grade);
-            if let Some(report) = self.candidate_grade(candidate, scenario, hidden_gem, now_ns) {
-                grades.insert(candidate.as_str().to_owned(), grade_document(&report));
+            if let Some(report) = self.candidate_report(candidate, scenario, hidden_gem, now_ns) {
+                let doc = if candidate.strategy_id() == S04_STRATEGY_ID {
+                    grade_document(&report)
+                } else {
+                    screen_document(&report)
+                };
+                grades.insert(candidate.as_str().to_owned(), doc);
             }
         }
         let mut reads = Vec::with_capacity(self.accounts.len());
@@ -10750,6 +10755,19 @@ impl Runner {
         if candidate.strategy_id() != S04_STRATEGY_ID {
             return None;
         }
+        self.candidate_report(candidate, scenario, hidden_gem, now_ns)
+    }
+
+    /// [`Runner::candidate_grade`]'s report for a candidate of any package — what the SCENARIO
+    /// document records (R1): `None` for an instrument whose market no view has said, or one
+    /// without a knowable completed daily bar.
+    fn candidate_report(
+        &mut self,
+        candidate: &CandidateId,
+        scenario: &ScenarioEnvelope,
+        hidden_gem: Option<stock_strategy::accumulate::Grade>,
+        now_ns: i64,
+    ) -> Option<CandidateGradeReport> {
         let instrument = candidate.instrument_id();
         let market = *self.markets.get(instrument)?;
         let screen = self.screen_of(instrument, market, now_ns)?;
@@ -13611,6 +13629,27 @@ fn warm_history(
 /// The `candidate_grade` document of a SCENARIO valuation row: the report
 /// (`stock_strategy::candidate_grade`) and the grade the §5-2 starter reads
 /// from it (`starter_grade`, `null` = unknown).
+/// The SCENARIO document's `candidate_grade` of a package with no grading rule (R1): the screen
+/// it read and the screeners over it (`screen`, `screeners`, `candidate_types`, under the
+/// report's `rule` and `rule_version`) — no grade, axis or source field: none is made up.
+fn screen_document(report: &CandidateGradeReport) -> serde_json::Value {
+    const KEPT: [&str; 5] = [
+        "rule",
+        "rule_version",
+        "screen",
+        "screeners",
+        "candidate_types",
+    ];
+    match serde_json::to_value(report) {
+        Ok(serde_json::Value::Object(map)) => serde_json::Value::Object(
+            map.into_iter()
+                .filter(|(key, _)| KEPT.contains(&key.as_str()))
+                .collect(),
+        ),
+        _ => serde_json::Value::Null,
+    }
+}
+
 fn grade_document(report: &CandidateGradeReport) -> serde_json::Value {
     let mut doc = serde_json::to_value(report).unwrap_or(serde_json::Value::Null);
     if let serde_json::Value::Object(map) = &mut doc {
