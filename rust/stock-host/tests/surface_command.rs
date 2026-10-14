@@ -2264,6 +2264,64 @@ async fn a_persons_reduce_and_exit_pass_a_kill_a_moved_revision_and_the_health()
     running.stop().await.unwrap();
 }
 
+/// de ad3a37ca5 (lead 10-15): a lot's take-profit line is a brake on that lot —
+/// on every order account's row, sent on a moved revision; its line alone, or
+/// none to retire it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lots_take_profit_line_is_a_brake_on_its_order_account() {
+    let fx = fixture("tp-line", true);
+    let terms = LiveDeclared {
+        venue: "TOSS".into(),
+        declaration_sha256: "b".repeat(64),
+        cash_validity_ns: 60_000_000_000,
+    };
+    let running = serve_with(&fx, live_config(&fx, &terms), Ok(PRINCIPAL)).await;
+    let addr = running.addr;
+    let envelope = availability(addr).await;
+    let token = token(&envelope);
+    let row = live_row(&envelope, "TP_LINE");
+    assert_eq!(
+        (&row["allowed"], &row["risk_class"]),
+        (&json!(true), &json!("RISK_REDUCING")),
+        "{row}"
+    );
+    let line = |id: &str, payload: Option<Value>| {
+        let mut body = json!({
+            "command_id": id, "kind": "TP_LINE",
+            "target": {"kind": "POSITION", "id": "POS-1"},
+            "expected_revision": 9_999, "reason": "익절선", "account": LIVE_ACCOUNT,
+        });
+        if let Some(payload) = payload {
+            body["payload"] = payload;
+        }
+        body
+    };
+    let extra = post(
+        addr,
+        &token,
+        &line(
+            "desk-tpl-00000001",
+            Some(json!({"tp": "82000", "qty": "1"})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        (extra.status, extra.code().as_str()),
+        (422, "DESK_ORDER_FIELD_INVALID")
+    );
+    assert_eq!(fx.door.calls.load(Ordering::SeqCst), 0);
+    for (id, payload) in [
+        ("desk-tpl-00000002", Some(json!({"tp": "82000"}))),
+        ("desk-tpl-00000003", None),
+    ] {
+        let sent = post(addr, &token, &line(id, payload)).await;
+        assert_eq!(sent.status, 202, "{}", String::from_utf8_lossy(&sent.body));
+        assert_eq!(settled(addr, id).await["kind"], "TP_LINE");
+    }
+    assert_eq!(fx.door.calls.load(Ordering::SeqCst), 2);
+    running.stop().await.unwrap();
+}
+
 fn approval_rows(state: &Path) -> i64 {
     Connection::open(state.join("human.sqlite"))
         .unwrap()

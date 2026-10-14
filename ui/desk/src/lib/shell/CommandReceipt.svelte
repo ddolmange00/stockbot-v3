@@ -50,7 +50,7 @@
     const tip = [h.code ? `코드 ${h.code}` : null, `원인 ${h.cause}`, o?.refusal ? `거부 ${o.refusal}` : null].filter((x) => x !== null).join(' · ');
     // 정정이 낸 새 주문(MODIFY_REPLACED, 원인 = 새 주문 id) — 그 주문의 지금 상태 앞에 정정됐다는 말.
     const replaced = h.code === 'MODIFY_REPLACED' ? '정정됨 · 새 ' : '';
-    // 사람의 익절 주문 취소(U9 — 원인 = 그 주문 id) = 익절선 해제.
+    // 익절선에 닿아 나간 익절 주문의 취소(원인 = 그 주문 id) — 그 주문만 거두고 익절선은 남는다(de ad3a37ca5).
     const takeProfit = receipt.kind === 'ORDER_CANCEL' && isTakeProfitIntent(h.cause);
     switch (h.reading) {
       case 'WORKING':
@@ -62,12 +62,12 @@
       case 'FILLED':
         return { text: `${replaced}${replaced ? '주문 ' : ''}체결 완료 — ${o?.filled ?? ''}주 · ${price}`, warn: false, tip };
       case 'CANCELLED':
-        if (takeProfit) return { text: '익절선 해제됨 — 익절 주문을 거뒀고 다시 걸지 않음(로트 · 손절 관리는 그대로)', warn: false, tip };
+        if (takeProfit) return { text: '익절 주문 거둠 — 익절선은 남아 다음에 닿으면 다시 나감(멈추려면 익절선 해제)', warn: false, tip };
         return { text: `${replaced}주문 취소됨${o ? ` — ${o.filled}/${o.qty}주 체결 뒤` : ''}`, warn: false, tip };
       case 'REJECTED':
         return { text: `주문이 거부됨${why ? ` — ${why}` : ''}`, warn: true, tip };
       case 'CANCEL_SENT':
-        if (takeProfit) return { text: '익절선 해제 — 익절 주문의 취소 요청이 나감, 다시 걸지 않음', warn: false, tip };
+        if (takeProfit) return { text: '익절 주문 취소 요청이 나감 — 익절선은 남아 다음에 닿으면 다시 나감', warn: false, tip };
         return { text: '취소 요청이 나감 — 증권사의 답을 기다림', warn: false, tip };
       case 'ORDER_GONE':
         return { text: `정정 실패 — 원주문은 취소됐고 새 주문은 ${h.code === 'MODIFY_REPLACE_REFUSED' ? '나가지 못함' : '거부됨'}${why ? `(${why})` : ''}: 지금 이 주문은 없음`, warn: true, tip };
@@ -78,6 +78,7 @@
       case 'NOT_ISSUED':
         // 손절 올림(STOP_RAISE)의 거부는 주문이 아니라 로트 적용의 거부 — cause = `코드: 설명`(STOP_NOT_ABOVE 등).
         if (h.code === 'HUMAN_STOP_REFUSED') return { text: `손절 올림이 거부됨 — ${codeWord(h.cause) ?? '거부'}`, warn: true, tip };
+        if (h.code === 'HUMAN_TP_REFUSED') return { text: `익절선을 바꾸지 않음 — ${codeWord(h.cause) ?? '거부'}`, warn: true, tip };
         // 취소 · 정정을 관리가 처리하지 못함(쓰기 펜스 · 순번 소진 등 — de 10-15, 드묾): 주문이 아니라 그 명령이 안 됨.
         if (receipt.kind === 'ORDER_CANCEL' || receipt.kind === 'ORDER_MODIFY') {
           // 사람이 풀어야 하는 브레이크로 매수 정정이 취소 전에 거부된 경우도 같다(de 8c04bdf77 — HUMAN_ORDER_BLOCKED, 원주문 그대로).
@@ -95,9 +96,13 @@
       case 'APPLIED': {
         // §9-3 U8 · U9: 주문 없이 로트에 적용 — 원인 `<전>-><후>` 은 원 가격, 서버가 시장 자릿수로 바꾼 값이 moved.
         const m = h.moved;
-        const span = m ? ` ${m.from} → ${m.to}` : '';
+        const span = m && m.from && m.to ? ` ${m.from} → ${m.to}` : '';
         if (h.code === 'HUMAN_STOP_RAISED') return { text: `적용됨 — 손절${span || ' 올림'}`, warn: false, tip };
-        if (h.code === 'HUMAN_TP_MOVED') return { text: `익절선 옮김${span ? ` —${span}` : ''} · 걸린 익절 주문을 거두고 새 선에 다시 건다`, warn: false, tip };
+        if (h.code === 'HUMAN_TP_MOVED') {
+          if (m && m.from === null && m.to) return { text: `익절선 정함 — ${m.to} · 러너가 이 선을 지켜본다`, warn: false, tip };
+          return { text: `익절선 옮김${span ? ` —${span}` : ''} · 러너가 새 선을 지켜본다`, warn: false, tip };
+        }
+        if (h.code === 'TP_RETIRED') return { text: `익절선 해제됨${m?.from ? ` — 전 ${m.from}` : ''} · 러너가 더는 보지 않음`, warn: false, tip };
         return { text: `적용됨 — ${codeWord(h.code) ?? '러너가 로트에 적용'}`, warn: false, tip };
       }
       case 'ORDER_ENDED': {

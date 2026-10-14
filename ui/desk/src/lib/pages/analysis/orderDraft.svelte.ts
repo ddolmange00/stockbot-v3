@@ -41,10 +41,10 @@ class OrderDraftStore {
   held = $state.raw<readonly { position_id: string; stop: string; qty: string }[]>([]);
   /** 손절 올림 제안(차트에서 보유 손절선을 끈 자리) — 보내 러너가 확인하기 전까지 원래 선은 움직이지 않는다. */
   raise = $state<{ position_id: string; price: string } | null>(null);
-  /** 고른 계좌의 이 종목에 걸린 사람의 익절 주문(U9) — 차트에 그 선을 그린다(주문 창이 장부를 읽을 때 채움). */
-  heldTp = $state.raw<readonly { intent_id: string; price: string; qty: string }[]>([]);
-  /** 익절가 옮김 제안(차트에서 걸린 익절선을 끈 자리) — 정정 칸이 받고, 러너가 옮기기 전까지 원래 선은 그대로. */
-  tpMove = $state<{ intent_id: string; price: string } | null>(null);
+  /** 고른 계좌의 이 종목 보유 로트의 익절선(de ad3a37ca5 — 러너가 지켜보는 선) — 차트에 그 선을 그린다(주문 창이 장부를 읽을 때 채움). */
+  heldTp = $state.raw<readonly { position_id: string; price: string; qty: string }[]>([]);
+  /** 익절선 제안(차트에서 익절선을 끈 자리 · 주문 창에서 정하기) — 보내 러너가 적용하기 전까지 원래 선은 그대로. */
+  tpMove = $state<{ position_id: string; price: string } | null>(null);
   /** 창의 자리(화면 왼쪽 위 기준 px) — 없으면 기본 자리. */
   pos = $state<{ x: number; y: number } | null>(readPos());
 
@@ -77,11 +77,11 @@ class OrderDraftStore {
     if (r && Number.isFinite(at) && at > 0) out.push({ key: `raise:${r.position_id}`, price: at, title: `올릴 손절 ${r.price}`, tone: 'raise' });
     for (const t of this.heldTp) {
       const price = Number(t.price);
-      if (Number.isFinite(price) && price > 0) out.push({ key: `tp-held:${t.intent_id}`, price, title: `걸린 익절 ${t.price} · ${t.qty}주`, tone: 'tp-held' });
+      if (Number.isFinite(price) && price > 0) out.push({ key: `tp-held:${t.position_id}`, price, title: `익절선 ${t.price} · ${t.qty}주`, tone: 'tp-held' });
     }
     const m = this.tpMove;
     const to = m ? Number(m.price) : NaN;
-    if (m && Number.isFinite(to) && to > 0) out.push({ key: `tp-move:${m.intent_id}`, price: to, title: `옮길 익절 ${m.price}`, tone: 'tp-move' });
+    if (m && Number.isFinite(to) && to > 0) out.push({ key: `tp-move:${m.position_id}`, price: to, title: `새 익절선 ${m.price}`, tone: 'tp-move' });
     return out;
   }
 
@@ -126,10 +126,10 @@ class OrderDraftStore {
       this.raise = { position_id: lot, price: text };
       return;
     }
-    // 걸린 익절선(또는 그 옮김 제안)을 끌면 그 익절 주문의 가격 정정 제안 — 미체결 칸이 받는다(U9).
+    // 로트의 익절선(또는 그 제안)을 끌면 그 로트의 익절선 제안 — 주문 창의 익절선 칸이 받는다(TP_LINE).
     const tp = key.startsWith('tp-held:') ? key.slice(8) : key.startsWith('tp-move:') ? key.slice(8) : null;
     if (tp !== null) {
-      this.tpMove = { intent_id: tp, price: text };
+      this.tpMove = { position_id: tp, price: text };
       return;
     }
     if (key === 'limit') this.limit = text;
