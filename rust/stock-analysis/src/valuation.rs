@@ -23,7 +23,7 @@
 //! | figure | definition |
 //! |---|---|
 //! | price | the last **completed** D1 close, dated by the caller (never an intraday trade) |
-//! | EPS | the trailing twelve months of the filed EPS attributable to the parent (KR 기본, US diluted) — `FY(N−1) + YTD(N, q) − YTD(N−1, q)` of the full statements ([`statement_figures`], lead 6e rule C 2026-10-14: filed per-share figures, no share-count approximation), when all three stand in one scope, the year-to-date pair a year apart and the fiscal year the one before the current year's start; else the latest fiscal year's filed EPS. The period says which (`TTM@2026Q2 …` / `FY2025 …`) |
+//! | EPS | the trailing twelve months of the filed EPS attributable to the parent (KR 기본, US diluted) — `FY(N−1) + YTD(N, q) − YTD(N−1, q)` of the full statements ([`statement_figures`], lead 6e rule C 2026-10-14: filed per-share figures, no share-count approximation), when all three stand in one scope, the year-to-date pair a year apart and the fiscal year the one before the current year's start; else the latest fiscal year's filed EPS. The period says which (`최근 4분기(2026년 2분기까지: …)` / `FY2025 …`) |
 //! | BPS | the latest balance sheet's equity attributable to the parent (the full statements' `equity_controlling`; without it the filed periods' equity — KR 자본총계 with non-controlling interests, said so) over the per-share count |
 //! | SPS | the EPS year's revenue over the per-share count |
 //! | per-share count | KR: the listed shares known at the instant less the treasury common shares of the latest report that stated them (자기주식 현황, lead 6e) — without one, the listed shares, said so (`TREASURY_SHARES_UNKNOWN`); US: the reporter's outstanding common count (SEC dei, treasury excluded) |
@@ -367,7 +367,8 @@ pub struct Stated {
 pub struct TtmEps {
     /// `FY(N−1) + YTD(N, q) − YTD(N−1, q)`.
     pub value: f64,
-    /// `TTM@2026Q2 (FY2025 + 2026 H1 − 2025 H1, 지배 기본 EPS)`.
+    /// `최근 4분기(2026년 2분기까지: FY2025 + 2026 H1 − 2025 H1, 지배 기본 EPS)` — the desk's words
+    /// (84: no code-like shorthand on screen).
     pub label: String,
     /// The last quarter's end, `YYYY-MM-DD`.
     pub through: String,
@@ -463,7 +464,7 @@ pub fn statement_figures(market: &str, scope: Scope, seen: &[&StatementRow]) -> 
         Some(TtmEps {
             value: year.value + now.value - before.value,
             label: format!(
-                "TTM@{}Q{quarter} (FY{} + {} {} − {} {}, 지배 {kind} EPS)",
+                "최근 4분기({}년 {quarter}분기까지: FY{} + {} {} − {} {}, 지배 {kind} EPS)",
                 now.fiscal_year,
                 year.fiscal_year,
                 now.fiscal_year,
@@ -527,7 +528,7 @@ pub fn ebitda(seen: &[&StatementRow], scope: Scope) -> Option<(f64, String)> {
             let (year, quarter) = op.through;
             return Some((
                 op.value + da,
-                format!("TTM@{year}Q{quarter} 영업이익 + {how}"),
+                format!("최근 4분기({year}년 {quarter}분기까지) 영업이익 + {how}"),
             ));
         }
     }
@@ -1074,7 +1075,7 @@ mod tests {
         assert!(close(ttm.value, 1_100.0));
         assert_eq!(
             ttm.label,
-            "TTM@2026Q2 (FY2025 + 2026 H1 − 2025 H1, 지배 기본 EPS)"
+            "최근 4분기(2026년 2분기까지: FY2025 + 2026 H1 − 2025 H1, 지배 기본 EPS)"
         );
         assert_eq!(
             (ttm.through.as_str(), ttm.base_fiscal_year),
