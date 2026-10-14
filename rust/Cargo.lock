@@ -2454,6 +2454,7 @@ dependencies = [
  "hex",
  "parquet",
  "quick-xml",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",
