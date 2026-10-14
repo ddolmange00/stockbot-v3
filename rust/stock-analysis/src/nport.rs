@@ -797,6 +797,64 @@ mod tests {
         assert!(holdings.missing_for("2026-06-30").is_empty());
     }
 
+    /// The relations side of the same fixture: an original's edge (filed 2025-06-26, its data set
+    /// knowable at A) and its amendment's edge (filed 2026-06-04, knowable at B) for one series
+    /// and report date — one live edge at any instant, the amendment from B on.
+    #[test]
+    fn one_edge_of_an_amended_report_is_live_and_the_amendment_from_its_availability() {
+        // The filing date is the attrs' (what `edge_filing` reads); the second argument names it.
+        let row =
+            |accession: &'static str, _filed: &str, at: i64, attrs: &'static str| RelationRow {
+                edge_id: "sec_nport:x:0",
+                source_id: SOURCE_ID,
+                source_edge_id: accession,
+                relation_kind: "STAKE",
+                source_relation_kind: Some("N-PORT holding"),
+                src_node: "nport_series:S000045644",
+                src_instrument_id: Some("US-000000099"),
+                dst_node: "cusip:037833100",
+                dst_instrument_id: Some("US-000000015"),
+                period: "2025-04-30",
+                weight_raw: Some(71),
+                weight_scale: Some(1),
+                occurred_at_ns: None,
+                available_at_ns: Some(at),
+                available_date: None,
+                availability_policy: "EXACT",
+                ingested_at_ns: at,
+                revision: 0,
+                supersedes: None,
+                attrs_json: attrs,
+                attrs_sha256: &[0; 32],
+                quality: "HEALTHY",
+            };
+        let (a, b) = (100, 200);
+        let original = row(
+            "0001752724-25-157741:11",
+            "2025-06-26",
+            a,
+            r#"{"accession":"0001752724-25-157741","filing_date":"2025-06-26"}"#,
+        );
+        let amendment = row(
+            "0002071691-26-013074:21",
+            "2026-06-04",
+            b,
+            r#"{"accession":"0002071691-26-013074","filing_date":"2026-06-04"}"#,
+        );
+        let filings: Vec<Filing> = [&original, &amendment]
+            .iter()
+            .filter_map(|r| edge_filing(r))
+            .collect();
+        assert_eq!(filings[1].filing_date.as_deref(), Some("2026-06-04"));
+        let before = latest_filings(&filings, b - 1);
+        assert!(edge_is_live(&original, &before));
+        assert!(!edge_is_live(&amendment, &before));
+        let after = latest_filings(&filings, b);
+        assert!(!edge_is_live(&original, &after));
+        assert!(edge_is_live(&amendment, &after));
+        assert!(!edge_is_live(&original, &latest_filings(&filings, a - 1)));
+    }
+
     /// An amendment that no longer holds the stock removes the fund's part.
     #[test]
     fn an_amendment_without_the_stock_removes_its_part() {
