@@ -303,6 +303,15 @@ measure = ["pm_events"]
 name_exempt = "포지션 불변식 철자(de 감사 #5 MED-2 · 정민님 10-15) — 형제 불변식 코드와 같은 이름 규칙"
 
 [[reason]]
+code = "RISK_BUDGET_SETTLED"
+ko = "사람의 추가 매수가 끝나 위험 예산을 실제 체결분으로 맞춤"
+detail = "추가 매수 요청 때 늘린 1R 에서 사지 못한 수량의 위험만큼 되돌린다. 기록은 바뀌기 전 → 바뀐 뒤 예산이다"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+name_exempt = "포지션 기록 철자(de 감사 #5 MED-2 · 리드 10-15) — 형제 RISK_BUDGET_FIXED 와 같은 이름 규칙"
+
+[[reason]]
 code = "KILL_NEW_RISK_BLOCKED"
 ko = "킬 작동 중 새 매수 · 추가 거부"
 kind = "fault"

@@ -121,17 +121,19 @@ pub fn reduce_position(
         PositionEvent::RungRearmed { tranche_idx, .. } => Some(*tranche_idx),
         _ => None,
     };
-    // A person's add: its rung, and the budget it raises the 1R to (owner-decision 9).
-    let human_add = match event {
-        PositionEvent::HumanAddRequested {
-            rung_id,
-            limit,
-            qty,
-            ..
-        } => Some((rung_id, human_add_budget(state, *qty, *limit)?)),
-        _ => None,
+    // Owner-decision 9: a person's add moves the 1R — up by its request when laid, down by its
+    // unbought remainder when its order ends — and nothing else does.
+    let budget = state.initial_risk_1r();
+    let settled = budget
+        .raw()
+        .checked_add(state.human_budget_delta(&next)?)
+        .ok_or(PositionError::Overflow("position.human_budget"))?;
+    let next = if settled == next.initial_risk_1r().raw() {
+        next
+    } else {
+        next.with_initial_risk_1r(Money::new(settled, budget.scale())?)
     };
-    check_invariants_rearming(state, &next, &intents, rearmed, human_add)?;
+    check_invariants_rearming(state, &next, &intents, rearmed)?;
 
     Ok(Transition {
         next,
@@ -1475,10 +1477,13 @@ fn on_human_add_requested(
     }
     let budget = human_add_budget(state, qty, limit)?;
 
-    let rung = LadderRung::new(rung_id.clone(), RungKind::Pyramid, limit, qty)?.with_order(
-        OrderProgress::submitted(order_id.clone(), qty)?,
-        RungStatus::Working,
-    );
+    // Its per-share raise rides on the rung: the 1R gives back what it does not buy.
+    let rung = LadderRung::new(rung_id.clone(), RungKind::Pyramid, limit, qty)?
+        .with_human_risk(Some(Price::new(limit.raw() - stop.raw(), limit.scale())?))
+        .with_order(
+            OrderProgress::submitted(order_id.clone(), qty)?,
+            RungStatus::Working,
+        );
     let ladder = state.ladder().appended(rung)?;
     let reservation = state
         .reservation()

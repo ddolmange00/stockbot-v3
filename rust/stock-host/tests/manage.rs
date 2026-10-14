@@ -9379,6 +9379,59 @@ fn a_persons_adds_are_held_to_no_sizing_and_each_raises_the_1r_by_its_own_risk()
     assert_eq!(h.state(&lot).initial_risk_1r(), won(78_000));
 }
 
+/// Owner-decision 9 (lead 6e 10-15): the 1R follows what a person's add actually bought — 50 at
+/// 1,560 with the stop at 1,400 raises it 10,000 → 18,000 at the request, its fill of 20 moves
+/// nothing, and its cancel acknowledged gives the 30 unbought shares' risk back: 13,200 = 10,000 +
+/// 20 × 160, recorded once as `RISK_BUDGET_SETTLED` `18000->13200`.
+#[test]
+fn a_persons_add_settles_the_1r_to_what_it_bought() {
+    let (mut h, lot) = parity();
+    open_gates(&mut h, INSTRUMENT);
+    let at = h.at(0, "10:00:00");
+    h.mark(INSTRUMENT, at, 1_560);
+    let (_, outcome) = h.human_add(&person_add(&lot, 50, 1_560), at + NS);
+    let intent = sent_add(outcome);
+    assert_eq!(h.state(&lot).initial_risk_1r(), won(18_000));
+    h.submit(&intent, at + 2 * NS);
+    h.fill(&intent, "fill-add-part", 20, 1_560, at + 3 * NS);
+    assert_eq!(
+        h.state(&lot).initial_risk_1r(),
+        won(18_000),
+        "a fill moves no budget"
+    );
+
+    let (batch, asked) = h.human_cancel("cmd-add-cancel", &intent, false, at + 4 * NS);
+    assert_eq!(asked, HumanCancelOutcome::Asked);
+    assert_eq!(
+        cancels(&batch),
+        vec![(intent.clone(), CancelReason::HumanCancel)]
+    );
+    let t = at + 5 * NS;
+    let facts = [
+        h.fact(&intent, OrderEvent::CancelRequested, t),
+        h.fact(
+            &intent,
+            OrderEvent::CancelAck {
+                cancelled_qty: shares(30),
+            },
+            t,
+        ),
+    ];
+    let settled = h.exec(&facts);
+    assert_eq!(h.state(&lot).initial_risk_1r(), won(13_200));
+    let recorded: Vec<String> = settled
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Recorded { code, detail, .. } if code == "RISK_BUDGET_SETTLED" => {
+                detail.clone()
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(recorded, ["18000->13200"]);
+}
+
 /// `AGENTS.md` §2's line (정민님 10-15, audit #5 MED-2 as the owner corrected it): below the average
 /// is the person's to choose — 50 at 1,450 on 100 at 1,500 goes, the 1R raised by 50 × 50 to
 /// 12,500 — and at or under the stop never: 50 at the stop 1,400, the bid above it, is refused
