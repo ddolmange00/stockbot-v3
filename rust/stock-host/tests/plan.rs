@@ -42,8 +42,9 @@ use stock_host::composition::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CAPITAL_BASE_AT_COST, CandidateDirective,
     DesignationGate, GateInput, InstrumentFacts, MAX_STOP_WIDTH_BP, MacroDial, MarkedHolding,
     PlanAccount, PlanBatch, PlanError, PlanInput, PlanMarket, PlanPolicy, ScoreReading,
-    SetupCapital, SizingContext, SkippedDraft, Statistic, UNCLASSIFIED_SECTOR, entry_intent_id,
-    entry_lot_id, plan, rank_of, takes_starter,
+    SetupCapital, SizingContext, SkippedDraft, StarterBatch, StarterDraft, StarterInput, Statistic,
+    UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id, plan, plan_together, rank_of,
+    starter_draft, starter_intent_id, takes_starter,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::setup_priority::{PriorityRow, PriorityStatus, SetupPriorityTable};
@@ -62,6 +63,7 @@ use stock_strategy::accumulate::Grade;
 use stock_strategy::ir::{CompileContext, RuntimeState};
 use stock_strategy::lifecycle::{CandidateRecordWire, CandidateRegistry, DecisionMark, OrderMark};
 use stock_strategy::registry::store::{ActiveMember, ActiveSet};
+use stock_strategy::swing_ladder::StarterGrade;
 use stock_strategy::{VerifiedPackage, compile_and_lower, load_spkg};
 
 // ── the packages ────────────────────────────────────────────────────────────
@@ -697,6 +699,89 @@ impl Case {
 
     fn ok(&self) -> PlanBatch {
         self.run().expect("the batch plans").0
+    }
+
+    /// Adds a starter of `id` waiting under [`STARTER_GEOMETRY`] (`WATCH`),
+    /// its facts and its reconciled truth, read at the book's ask on one
+    /// print fact; its links take the next three sequence values. S04
+    /// plans a starter only under [`starter_case`]'s policy.
+    fn add_starter(&mut self, id: CandidateId) -> StarterDraft {
+        let (_, mut record) = trigger(&id, STARTER_GEOMETRY, self.at, self.seq);
+        record.entry = Some(EntryState::Watch);
+        record.decision = None;
+        record.last_step_at_ns = Some(self.at - MINUTE);
+        let scenario = record.scenario.clone().expect("the record's scenario");
+        let instrument = id.instrument_id().to_string();
+        let fact =
+            EventId::new(format!("fact:kr-s1:{instrument}:{}:0:ab", self.at)).expect("fact id");
+        let draft = starter_draft(
+            &id,
+            &scenario,
+            &self.active,
+            vec![fact],
+            7,
+            pit(self.at),
+            &mut self.seq,
+        )
+        .expect("the starter's prefix");
+        self.records.push(record);
+        self.market
+            .instruments
+            .entry(instrument.clone())
+            .or_insert_with(|| facts(self.at));
+        self.account.fresh_instruments.insert(instrument);
+        StarterDraft {
+            draft,
+            price: price(10_010),
+            price_quality: Quality::Healthy,
+            price_at_ns: self.at - NS,
+            supports_below: vec![9_850, 9_750],
+            supports_absent: None,
+            atr: Some(400),
+            grade: Some(StarterGrade::A),
+            source_eligible: Some(true),
+        }
+    }
+
+    /// [`plan_together`] over the case's triggers and `starters`, none
+    /// started, through the gate table on the case's facts: the two batches
+    /// of the account's tick.
+    fn together(&self, starters: &[StarterDraft]) -> (PlanBatch, StarterBatch) {
+        let registry = self.registry();
+        let sources = entry_gate::sources(
+            &self.account,
+            &self.market,
+            self.policy.quote_max_age_ns,
+            self.at,
+            &self.raw,
+        );
+        let gates = GateInput {
+            judgment: entry_gate::judgment(),
+            sources: &sources,
+            holds: None,
+        };
+        let triggers = self.input(&self.drafts, &registry);
+        let started = BTreeSet::new();
+        let mut seq = self.seq;
+        plan_together(
+            &triggers,
+            &StarterInput {
+                starters,
+                candidates: &registry,
+                active: &self.active,
+                account: &self.account,
+                market: &self.market,
+                policy: &self.policy,
+                mode: self.mode,
+                at: pit(self.at),
+                frame_budget: self.frame_budget,
+                started: &started,
+                setup: triggers.setup,
+            },
+            &gates,
+            &mut seq,
+        )
+        .expect("the tick plans")
     }
 }
 
@@ -2601,6 +2686,224 @@ fn every_plan_is_paired_with_its_order_intent_link() {
             Some(draft.links[2].link_id.as_str())
         );
     }
+}
+
+/// A starter's scenario: `E` 10 100, stop 9 700, no target — the book's ask
+/// 10 010 is 89 bp under `E`, inside the breakout band.
+const STARTER_GEOMETRY: Geometry = Geometry {
+    entry: 10_100,
+    stop: Some(9_700),
+    target: None,
+};
+
+/// [`Case::new`] with S04 planning starters (`SWING_STARTER_LADDER_V1`, as
+/// `S04_SWING_BREAKOUT@1.1.0` ships it); its triggers are sized as
+/// [`Case::new`]'s.
+fn starter_case(at: i64) -> Case {
+    let mut case = Case::new(at);
+    let ladder = CapitalPolicy::risk_based(
+        "NAV_RISK_0P5PCT_V1",
+        "SWING_STARTER_LADDER_V1",
+        "STRUCTURAL_INVALIDATION_V1",
+    )
+    .expect("the starter ladder's capital policy");
+    case.active
+        .members
+        .insert(S04.to_string(), member(S04, Some(ladder)));
+    case
+}
+
+/// The allocation a trigger batch carries: each request's id and whether it
+/// was granted, in the allocation's order.
+fn allocation_order(batch: &PlanBatch) -> Vec<(String, bool)> {
+    batch
+        .allocation
+        .as_ref()
+        .expect("the tick's allocation")
+        .record
+        .grants
+        .iter()
+        .map(|grant| (grant.request_id().as_str().to_string(), grant.is_granted()))
+        .collect()
+}
+
+/// An S04 trigger of KRX:005930 and a starter of KRX:000660 on 1 000 000 of
+/// cash, each instrument's score read on its one RS row (`rs`: the trigger's,
+/// the starter's), the starter added before or after the trigger (its entry
+/// key earlier or later): the trigger, the starter and the tick's batches.
+fn contest(
+    at: i64,
+    rs: (f64, f64),
+    starter_first: bool,
+) -> (CandidateId, CandidateId, PlanBatch, StarterBatch) {
+    let mut case = starter_case(at);
+    case.account = account(1_000_000, 0, &[("KRX:999999", 9_000_000)]);
+    let starter = candidate("KRX:000660", "BASE");
+    let mut starters = Vec::new();
+    if starter_first {
+        starters.push(case.add_starter(starter.clone()));
+    }
+    let trigger = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    if !starter_first {
+        starters.push(case.add_starter(starter.clone()));
+    }
+    for (instrument, reading) in [("KRX:005930", rs.0), ("KRX:000660", rs.1)] {
+        case.facts(instrument).score_inputs = vec![(
+            stock_strategy::playbook::score::RS_3M_VS_MARKET_PP,
+            Ok(Statistic(reading)),
+        )];
+    }
+    let (plans, starts) = case.together(&starters);
+    (trigger, starter, plans, starts)
+}
+
+/// A7 (lead 6e 10-14, `plan::arbitration`): an account's triggers and
+/// starters are planned in one capital order and one arbitration on one
+/// snapshot (`plan_together`). On one instrument a trigger's request
+/// supersedes the tick's starter (`a0`, `STARTER_SUPERSEDED_BY_TRIGGER`, by
+/// the request's presence); a trigger the gates refused requests nothing and
+/// the starter goes on; on two instruments the cash goes by grade, then score,
+/// whichever side and entry key. A replayed day need not hold these
+/// combinations, so the contract is fixed here.
+///
+/// The book is 10 000 / 10 010, the base 10 000 000 (1R 50 000). The trigger
+/// (`E` 10 000, stop 9 500) requests 62 × 10 300 + 157 = 638 757; the starter
+/// ([`STARTER_GEOMETRY`], at the ask 10 010) ceil(floor(50 000 / 310) / 3) =
+/// 54 × 10 010 + 135 = 540 675. 1 000 000 of cash takes either alone, not
+/// both. The RS row alone is the score (11 → 0.55, 13 → 0.65: grade B both,
+/// the base risk).
+#[test]
+fn one_ticks_triggers_and_starters_share_one_capital_order() {
+    let at = at_default();
+    let starter = candidate("KRX:005930", "RETEST");
+
+    // a0: the trigger requested for KRX:005930 supersedes the instrument's starter.
+    let mut case = starter_case(at);
+    let trigger = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    let draft = case.add_starter(starter.clone());
+    let (plans, starts) = case.together(&[draft]);
+    assert_eq!(intents(&plans), [entry_intent_id(&trigger, at)]);
+    assert_eq!(plans.directives, vec![ordered(&trigger, at)]);
+    assert_eq!(
+        starts.skipped,
+        vec![SkippedDraft {
+            candidate: starter.clone(),
+            code: "STARTER_SUPERSEDED_BY_TRIGGER",
+            detail:
+                "a trigger of KRX:005930 is planned this tick: one request an instrument a tick"
+                    .to_string(),
+        }]
+    );
+    assert!(starts.grants.is_empty() && starts.links.is_empty());
+    // The superseded starter never reaches the allocation; the triggers' batch carries it.
+    assert_eq!(
+        allocation_order(&plans),
+        [(entry_intent_id(&trigger, at), true)]
+    );
+    assert!(starts.allocation.is_none());
+    assert!(plans.defects.is_empty() && starts.defects.is_empty());
+
+    // A trigger the gates refused (no price stop) requests nothing: the starter goes on.
+    let mut case = starter_case(at);
+    let trigger = case.add(
+        "KRX:005930",
+        "BASE",
+        Geometry {
+            stop: None,
+            ..BASE_GEOMETRY
+        },
+    );
+    let draft = case.add_starter(starter.clone());
+    let (plans, starts) = case.together(&[draft]);
+    assert!(plans.plans.is_empty());
+    assert_eq!(
+        plans.directives,
+        vec![release(&trigger, NoTradeReason::SafetyDeny)]
+    );
+    assert!(
+        row_of(&plans, &trigger)
+            .missing_condition()
+            .unwrap()
+            .contains("no price stop")
+    );
+    assert_eq!(starts.skipped, Vec::new());
+    let [grant] = starts.grants.as_slice() else {
+        panic!("one starter granted, got {}", starts.grants.len());
+    };
+    assert_eq!(
+        grant.plan.intents[0].intent_id().as_str(),
+        starter_intent_id(&starter, at)
+    );
+    assert!(plans.allocation.is_none());
+    let allocation = starts
+        .allocation
+        .as_ref()
+        .expect("the starters' allocation");
+    assert_eq!(allocation.record.grants.len(), 1);
+    assert!(plans.defects.is_empty() && starts.defects.is_empty());
+
+    // Two instruments, cash for one. The starter's score over the trigger's, the
+    // starter's entry key the later: the starter takes the cash, the trigger lost to it.
+    let (trigger, starter, plans, starts) = contest(at, (11.0, 13.0), false);
+    let [grant] = starts.grants.as_slice() else {
+        panic!("one starter granted, got {:?}", starts.skipped);
+    };
+    assert_eq!(
+        grant.plan.intents[0].intent_id().as_str(),
+        starter_intent_id(&starter, at)
+    );
+    assert!(plans.plans.is_empty());
+    assert_eq!(
+        plans.directives,
+        vec![release(&trigger, NoTradeReason::CompetingOpportunity)]
+    );
+    let row = row_of(&plans, &trigger);
+    assert_eq!(
+        row.reasons(),
+        [
+            NoTradeReason::CapitalDeny,
+            NoTradeReason::CompetingOpportunity
+        ]
+    );
+    assert_eq!(row.competing_opportunity(), Some(&starter));
+    assert_eq!(
+        row.capital_denial().unwrap().reason_code(),
+        "INSUFFICIENT_CASH"
+    );
+    // One allocation of both sides, in the capital order, on the triggers' batch.
+    assert_eq!(
+        allocation_order(&plans),
+        [
+            (starter_intent_id(&starter, at), true),
+            (entry_intent_id(&trigger, at), false)
+        ]
+    );
+    assert!(starts.allocation.is_none());
+    assert!(plans.defects.is_empty() && starts.defects.is_empty());
+
+    // The trigger's score over the starter's, the starter's entry key the earlier:
+    // the trigger takes the cash, the starter is refused for it.
+    let (trigger, starter, plans, starts) = contest(at, (13.0, 11.0), true);
+    assert_eq!(intents(&plans), [entry_intent_id(&trigger, at)]);
+    assert_eq!(plans.directives, vec![ordered(&trigger, at)]);
+    assert!(starts.grants.is_empty() && starts.links.is_empty());
+    assert_eq!(
+        starts.skipped,
+        vec![SkippedDraft {
+            candidate: starter.clone(),
+            code: "STARTER_REFUSED",
+            detail: "CAPITAL_DENY: INSUFFICIENT_CASH".to_string(),
+        }]
+    );
+    assert_eq!(
+        allocation_order(&plans),
+        [
+            (entry_intent_id(&trigger, at), true),
+            (starter_intent_id(&starter, at), false)
+        ]
+    );
+    assert!(starts.allocation.is_none());
+    assert!(plans.defects.is_empty() && starts.defects.is_empty());
 }
 
 // ── the outbox budget ───────────────────────────────────────────────────────
