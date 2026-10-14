@@ -153,22 +153,43 @@ fn split<T>(cells: impl IntoIterator<Item = Cell<T>>) -> (Vec<Option<T>>, Vec<(u
     (values, blanks)
 }
 
+/// A cause of the input-state family in the registry's one text form (`ReasonRef`'s,
+/// `CODE{name=value,...}`), the form the feature layer writes and the desk reads back.
+fn input_cause(code: &str, args: &[(&str, serde_json::Value)]) -> String {
+    let reason = stock_reasons::Owner::from_id("feature")
+        .and_then(|owner| stock_reasons::Reason::parse(owner, code));
+    match reason {
+        Some(reason) => stock_reasons::ReasonRef {
+            reason,
+            args: args
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), value.clone()))
+                .collect(),
+        }
+        .to_string(),
+        None => code.to_owned(),
+    }
+}
+
 /// `INPUT_MISSING{input=<input>}`: the producer ran and the value is not there.
 pub fn input_missing(input: &str) -> String {
-    format!("INPUT_MISSING{{input={input}}}")
+    input_cause("INPUT_MISSING", &[("input", input.into())])
 }
 
 /// `INPUT_NOT_PRODUCED{input=<input>}`: nothing produced the value yet.
 pub fn input_not_produced(input: &str) -> String {
-    format!("INPUT_NOT_PRODUCED{{input={input}}}")
+    input_cause("INPUT_NOT_PRODUCED", &[("input", input.into())])
 }
 
 /// `INPUT_STALE{input=<input>,as_of=<ns>}`: the value is older than its limit.
 pub fn input_stale(input: &str, as_of_ns: i64) -> String {
-    format!("INPUT_STALE{{input={input},as_of={as_of_ns}}}")
+    input_cause(
+        "INPUT_STALE",
+        &[("input", input.into()), ("as_of", as_of_ns.into())],
+    )
 }
 
 /// `INPUT_UNSUPPORTED{input=<input>}`: the value is of a kind the reader does not take.
 pub fn input_unsupported(input: &str) -> String {
-    format!("INPUT_UNSUPPORTED{{input={input}}}")
+    input_cause("INPUT_UNSUPPORTED", &[("input", input.into())])
 }
