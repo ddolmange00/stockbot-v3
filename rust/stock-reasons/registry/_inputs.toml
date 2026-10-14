@@ -219,6 +219,12 @@ id = "kr_designation"
 ko = "거래소 종목 지정"
 source = ["kr_status"]
 
+# 외국인 보유율 · 한도 소진율 — 종목 상태 수집(kr_status 특징)의 외국인 칸. 리포트 표지 · 시장 절(8f 316f65ca5)이 읽는다.
+[[input]]
+id = "kr_foreign"
+ko = "외국인 보유 · 한도 소진"
+source = ["kr_status"]
+
 [[input]]
 id = "lending"
 ko = "대차 잔고"
