@@ -554,7 +554,45 @@ family = "input_state"
 input_state = "NOT_PRODUCED"
 input = "financials"
 args = { detail = "text?" }
+retired = { since = "2026-10-14", why = "전 계정 재무(RPT-N1, 8f fca049404) 전의 자리표시 — 이제 칸은 전 계정에서 채우고 빈 칸은 공시에 없다는 원인을 쓴다, 옛 리포트 읽기용", by = "report:STATEMENT_LINE_NOT_FILED" }
 legacy = true
+
+[[reason]]
+code = "STATEMENT_LINE_NOT_FILED"
+ko = "공시에 없는 재무 항목"
+detail = "그 회계연도 · 범위의 전 계정 재무에 이 항목이 없음 — 세부에 찾아본 계정 목록"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "financials"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(STATEMENTS_NOT_PRODUCED · EPS_NOT_FILED · SHARES_MISSING 등)와 같은 철자(8f fca049404)"
+
+[[reason]]
+code = "STATEMENTS_NOT_FETCHED"
+ko = "미장 전 계정 재무를 아직 받지 않음"
+detail = "SEC 회사 재무 자료(companyfacts)를 받기 전 — 받은 뒤 리포트를 다시 쓰면 채워진다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "financials"
+markets = ["US"]
+market_note = "국장 전 계정은 DART 에서 생산한다(생산 전이면 전 계정 재무제표 생산 전 원인)"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(STATEMENTS_NOT_PRODUCED · EPS_NOT_FILED · SHARES_MISSING 등)와 같은 철자(8f fca049404)"
+
+[[reason]]
+code = "STATEMENTS_UNREADABLE"
+ko = "전 계정 재무를 읽지 못함"
+kind = "fault"
+severity = "warn"
+measure = ["data_health", "ops_alert"]
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(STATEMENTS_NOT_PRODUCED · EPS_NOT_FILED · SHARES_MISSING 등)와 같은 철자(8f fca049404)"
 
 [[reason]]
 code = "PROFILE_FIELD_MISSING"
@@ -642,7 +680,21 @@ family = "input_state"
 input_state = "NOT_PRODUCED"
 input = "financials"
 args = { detail = "text?" }
+retired = { since = "2026-10-14", why = "G4(8f 63dba594c)부터 EV/EBITDA 를 전 계정에서 낸다 — 빈 칸은 두 계정이 함께 없다는 원인을 쓴다, 옛 리포트 읽기용", by = "report:EBITDA_NOT_FILED" }
 legacy = true
+
+[[reason]]
+code = "EBITDA_NOT_FILED"
+ko = "영업이익과 감가상각비가 함께 있는 기간 없음"
+detail = "EBITDA = 영업이익 + 감가상각비 — 최근 4분기에도 최근 회계연도에도 두 계정이 함께 공시되지 않아 EV/EBITDA 를 내지 않는다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "financials"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(STATEMENTS_NOT_PRODUCED · EPS_NOT_FILED · SHARES_MISSING 등)와 같은 철자(8f 63dba594c)"
 
 [[reason]]
 code = "BAND_SHORT_HISTORY"
@@ -1503,7 +1555,7 @@ legacy = true
 [[reason]]
 code = "SCOPE_UNKNOWN"
 ko = "재무의 연결 · 별도 범위 표기 없음"
-detail = "범위를 모르는 재무로는 배수를 내지 않는다"
+detail = "범위를 모르는 재무로는 배수를 내지 않고, 같은 재무제표의 전 계정 항목도 고르지 않는다"
 kind = "data_gap"
 severity = "notice"
 measure = ["data_health"]
@@ -1603,6 +1655,36 @@ input_state = "MISSING"
 input = "valuation"
 args = { detail = "text?" }
 legacy = true
+
+[[reason]]
+code = "TREASURY_SHARES_UNKNOWN"
+ko = "자기주식 수 공시 없음 — 상장주식수(자기주식 포함)로 나눔"
+detail = "주당 값(BPS · 주당 매출)의 분모는 상장주식수에서 자기주식을 뺀 수인데, 그날까지 자기주식 수를 밝힌 보고서가 없어 빼지 않았다"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "financials"
+markets = ["KR"]
+market_note = "미장 분모는 SEC 유통주식수(자기주식이 이미 빠진 수)다"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(STATEMENTS_NOT_PRODUCED · EPS_NOT_FILED · SHARES_MISSING 등)와 같은 철자(8f 63dba594c)"
+
+[[reason]]
+code = "TREASURY_SHARES_INCONSISTENT"
+ko = "자기주식이 상장주식수 이상 — 상장주식수(자기주식 포함)로 나눔"
+detail = "공시된 자기주식 수가 상장주식수보다 작지 않아 빼지 않았다 — 두 원천의 기준일 · 주식 종류가 어긋났을 수 있다"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "CONFLICT"
+input = "financials"
+markets = ["KR"]
+market_note = "미장 분모는 SEC 유통주식수(자기주식이 이미 빠진 수)다"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(STATEMENTS_NOT_PRODUCED · EPS_NOT_FILED · SHARES_MISSING 등)와 같은 철자(8f 63dba594c)"
 
 [[reason]]
 code = "PRICE_MISSING"

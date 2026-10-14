@@ -128,6 +128,11 @@ export interface ScreenFacts {
   context: { turnover: number | null; turnover_floor: number | null; market_cap: number | null; market_cap_cap: number | null } | null;
   /** 이 시장이 검색식 층을 돌리는가. */
   screener_layer: boolean | null;
+  /**
+   * 빈 사실의 원인 — 러너가 그 칸 옆에 적은 `<칸>_blank_reason`(레지스트리 글 형식, 예 `SCAN_SCREEN_HISTORY_SHORT{have=20,need=25}`).
+   * 칸이 차 있으면 없음(null). 원인을 싣기 전 판의 문서면 넷 다 null.
+   */
+  causes: { scan: string | null; trend_template: string | null; trend_state: string | null; market_cap: string | null };
 }
 
 /** 러너 ns 정수 → RFC3339 UTC(정밀도는 밀리초 — 날짜 이름표용). 숫자가 아니면 null. */
@@ -247,6 +252,12 @@ export function parseScreenFacts(value: unknown, path: string): ScreenFacts | nu
             market_cap_cap: num(c, 'market_cap_cap', p),
           }))(obj(ctx, `${path}.context`), `${path}.context`),
     screener_layer: bool(o, 'screener_layer', path),
+    causes: {
+      scan: text(o, 'scan_blank_reason', path),
+      trend_template: text(o, 'trend_template_blank_reason', path),
+      trend_state: text(o, 'trend_state_blank_reason', path),
+      market_cap: text(o, 'market_cap_blank_reason', path),
+    },
   };
 }
 

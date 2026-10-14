@@ -232,6 +232,7 @@ legacy = true
 
 [[reason]]
 code = "SETUP_PAIR_UNKNOWN"
+same_as = "scenario:SETUP_PAIR_UNKNOWN"
 ko = "셋업 쌍을 찾지 못함"
 kind = "data_gap"
 severity = "notice"
@@ -493,3 +494,50 @@ kind = "record"
 severity = "info"
 measure = ["data_health"]
 legacy = true
+
+# 후보 화면 사실의 빈 칸 원인(de 4ea0fdc8d, 리드 R1 확장 2026-10-14) — 러너 평가 문서 candidate_grade.screen 의
+# `<칸>_blank_reason`(scan · trend_template · trend_state · market_cap). 기록만 — 보류가 아니다.
+
+[[reason]]
+code = "SCAN_SCREEN_HISTORY_SHORT"
+ko = "일봉이 모자람 — {have}세션 있음, 이 값은 {need}세션이 필요"
+detail = "화면을 만든 완료 일봉 이력이 이 사실을 계산할 만큼 길지 않다(ATR·RVOL 25 · 추세 템플릿 252 · 추세 상태 200세션)"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "bars_d1"
+args = { have = "u64", need = "u64" }
+
+[[reason]]
+code = "SCAN_SCREEN_WINDOW_UNREADABLE"
+ko = "일봉은 충분하나 계산 창을 읽지 못함"
+detail = "세션 수는 모자라지 않지만 계산 커널이 그 창을 거부했다(값이 끊긴 구간 등)"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "bars_d1"
+
+[[reason]]
+code = "SCAN_MARKET_CAP_SNAPSHOT_MISSING"
+ko = "그 시점에 알 수 있던 시가총액 스냅숏 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "daily_values"
+
+[[reason]]
+code = "SCAN_MARKET_CAP_NOT_LISTED"
+ko = "{as_of} 시가총액 스냅숏에 이 종목이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "daily_values"
+args = { as_of = "date" }
