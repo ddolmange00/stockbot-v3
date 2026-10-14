@@ -864,11 +864,8 @@ pub struct Settle<'a, N: Notify> {
 
 /// The XKRX table of the desk store's `kr_calendar` row, and how it was found.
 fn stored_calendar(observe_dir: &Path) -> (Option<KrHolidayTable>, String) {
-    match DeskStore::in_observe_dir(observe_dir).read_observations() {
-        Ok(rows) => match rows
-            .get("kr_calendar")
-            .and_then(|(row, _)| KrHolidayTable::from_observation(row))
-        {
+    match DeskStore::in_observe_dir(observe_dir).read_observation("kr_calendar") {
+        Ok(row) => match row.as_ref().and_then(KrHolidayTable::from_observation) {
             Some(table) => (Some(table), "stored".to_owned()),
             None => (None, "absent".to_owned()),
         },
