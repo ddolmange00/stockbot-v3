@@ -129,3 +129,27 @@ kind = "data_gap"
 severity = "notice"
 measure = ["data_health"]
 name_exempt = "N-PORT 섹터 모델의 값 철자(nport_models::MISSING_CODES, 8f 6fbf07a96) — 응답에 실려 오는 코드 그대로"
+
+# 회사 리포트의 펀드 보유 표(fund_holders, 8f eb54f9d90)와 국장 입력의 빈 원인.
+
+[[reason]]
+code = "NPORT_NOT_COLLECTED"
+ko = "N-PORT 펀드별 기여분이 아직 레이크에 없음 — 펀드 보유 표를 만들지 못함"
+detail = "N-PORT 분기 데이터셋의 펀드별 보유 기여분 적재 전이다"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+
+[[reason]]
+code = "NPORT_NO_HOLDERS"
+ko = "공개된 N-PORT 보고에 이 종목을 지금 든 펀드 없음"
+kind = "data_gap"
+severity = "info"
+
+[[reason]]
+code = "NOT_AVAILABLE_KR"
+ko = "국장에는 이 항목의 1차 공시 원천이 없음"
+detail = "공모펀드 종목별 보유처럼 국장에서 공시로 받을 수 없는 칸 — 비워 두지 않고 이 까닭을 적는다"
+kind = "data_gap"
+severity = "info"
+name_exempt = "N-PORT 읽기 모델의 국장 값 철자(계획 §4, 8f) — 응답에 실려 오는 코드 그대로"

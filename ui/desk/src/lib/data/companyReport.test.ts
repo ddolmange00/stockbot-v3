@@ -238,11 +238,11 @@ describe('report_layout.v1 (데스크 사본)', () => {
     const { layout, error } = reportLayout();
     expect(error).toBeNull();
     expect(layout?.revision).toBe(LAYOUT_REVISION);
-    expect(layout?.tables.size).toBe(36);
+    expect(layout?.tables.size).toBe(37); // + fund_holders(US, N-PORT — 8f eb54f9d90, 판 .2)
     expect(layout?.sections.map((s) => s.id)).toEqual(KR.sections.map((s) => s.id));
   });
 
-  it('예시 문서의 표는 그 시장의 배치 표 전부, 배치 순서 그대로(KR 은 flows 만, US 는 institutional_holders 만)', () => {
+  it('예시 문서의 표는 그 시장의 배치 표 전부, 배치 순서 그대로(KR 은 flows 만, US 는 institutional_holders · fund_holders 만)', () => {
     const { layout } = reportLayout();
     for (const doc of [KR, US]) {
       const want = [...(layout?.tables.values() ?? [])].filter((t) => t.markets === 'BOTH' || t.markets === doc.market).map((t) => t.id);
@@ -252,6 +252,8 @@ describe('report_layout.v1 (데스크 사본)', () => {
     expect(KR.bundle.tables.some((t) => t.id === 'institutional_holders')).toBe(false);
     expect(US.bundle.tables.some((t) => t.id === 'institutional_holders')).toBe(true);
     expect(US.bundle.tables.some((t) => t.id === 'flows')).toBe(false);
+    expect(US.bundle.tables.some((t) => t.id === 'fund_holders')).toBe(true);
+    expect(KR.bundle.tables.some((t) => t.id === 'fund_holders')).toBe(false);
   });
 
   it('그리기 종류는 배치의 것, 배치 밖 표는 모양으로 고르고 known=false', () => {
@@ -797,7 +799,7 @@ describe('ui.company_report_data.v1 — 절 값(리포트 없이, 같은 표 모
     const d = parseCompanyReportData(env).data;
     expect(d.sections).toEqual(['shareholder']);
     expect(d.name).toBe(US.bundle.name);
-    expect([...d.tables.keys()]).toEqual(['dividends', 'major_holders', 'insider_trades', 'institutional_holders']);
+    expect([...d.tables.keys()]).toEqual(['dividends', 'major_holders', 'insider_trades', 'institutional_holders', 'fund_holders']);
     expect(d.disclosure_digest).toBeNull();
     env.data.tables = Object.fromEntries((env.data.tables as DocTable[]).map((t) => [t.id, t]));
     expect(() => parseCompanyReportData(env)).toThrow(ContractError);
