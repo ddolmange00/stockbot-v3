@@ -10,6 +10,13 @@
 - 리드: 경계 문서 `plan/impl/STAGE-BOUNDARIES.md`(세 설계에서 모음) · 병합 트리 C:\t\6e-int · 정적 대조.
 - 세션 이름(07:0x 재시작 뒤): 리드 = '이미지 속 진행상황', de = stockbot-v3-0d, 84 = stockbot-v3-c7, 8f = stockbot-v3-80.
 
+## 0-1. 재생 비교(S7) — 리드 트랙 (10-14 오후)
+- 설계 = wk/6e-replay eeaf3fc9b `docs/research/2026-10-14-replay-compare-design.md`(C:\t\6e-replay). 기존 `tests/shadow_replay.rs` 확장 + `scripts/research/replay_compare.py`(fingerprint·prepare·extract·compare·determinism) + intended/manual toml + PS 5.1 래퍼. 구현 = 리드 coder 서브에이전트(빌드 없음, py_compile 만). 태그 쪽은 같은 하네스를 커밋 없이 덮어 빌드(태그 코드 0 줄).
+- 판: **P** = `C:\stock\backup\pre-deploy-20261012b` 사본(gen 10 → migrate_rehearsal 필수) → 10-12·10-13 KR. **L** = live `C:\stock\state` 정지 시점 사본(state_db.py backup, 읽기 전용) → 다음 KR 일, 열린 lot 4 + 사이드카 변환. **L 사본 리드 승인(전권 위임 범위 — 실주문·live·토스·킬·비밀 아님)**: 목적 = 재생 L 판, 만료 = 그 팔 extract 직후 삭제(설계 §7-5). 결과물만 `data/research/replay-compare/<run>/<arm>/` 에 남김.
+- 실행 조건: 최종 게이트 통과 뒤, cargo 0, 여유 ≥ 6 GB, 한 팔씩, 첫 팔 30분 시험 구간. 결정성 = 새×새2 Parquet 바이트 + 표 digest 동일.
+- 비교기 라벨 id = STAGE-BOUNDARIES §7 첫 열(463f12292 에서 줄당 id 하나로 정리), `--boundaries <main 트리 경로>`.
+- de 에 요청(10-14): 하네스가 부르는 표면(Runner::boot·HostService open·ShadowExecd::new·initialize_accounts·place_instruments·틱/pump) S6 동안 고정, Q1 setup_priority 매칭 축·shadow_config 새 키, Q2 사이드카 변환 설치 진입점(없으면 stockctl 하위 명령 하나 — 설치와 재생 L 이 같은 명령). 결정성 정적 검수(HashMap 순회 → 출력) 리드가 돌리는 중.
+
 ## 1. 편성
 - 작업 세션 3개(정민님이 메모리 때문에 3개만 띄움): **de = b6 + c2**(주문·안전·보유관리), **84 = ec + 02**(데스크·발굴·수집), **8f = 5a + af**(기업 리포트·측정·데이터·레벨). 각 세션은 cargo 를 돌리지 않고 리드에게 머리 해시·시험 줄을 보낸다. 세션 안 coder 서브에이전트는 파일이 겹치지 않을 때만.
 - 리드 = 통합(04:4x 부터 병합 작업 트리 = `C:\t\6e-int`, 브랜치 **wk/33-tonight-base** 가 통합 머리; `C:\t\33-int` 는 빌드 전용 트리로 detached — 회차 사이에만 `git checkout --detach <통합 머리>` 로 옮긴다. 회차 중 빌드 트리 파일을 바꾸지 않기 위함. 회차에서 재생성한 골든은 33-int 에서 detached 커밋으로 만든 뒤 6e-int 에서 merge), Windows 슬롯(1회성 예약 작업, `scratchpad\lead\start-slot.ps1 -Name wN`), 맥 레인(`~/orca/mac-slots/mac-run.sh`, 번들 = 맥에 있는 커밋..wk/33-tonight-base, target 은 회차마다 이름만 옮겨 재사용).
