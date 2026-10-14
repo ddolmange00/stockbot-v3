@@ -2435,11 +2435,13 @@ function Protect-SecretFolder($Folder, [string]$Runtime, [string[]]$Keep) {
 # the same root). The lake lies outside C:\stock. Its account gets read+execute on exactly that root, inherited by
 # everything below it, and nothing else: icacls /grant:r replaces that account's own explicit grant there and no other
 # entry; inheritance is left as it is. Every entry for another principal, inherited ones included, as one sorted
-# signature (Get-OtherAces) - the read-back holds the root to the signature it had before the grant.
-function Get-OtherAces([string]$Path, [string]$Sid) {
+# signature (Get-OtherAces) - the read-back holds the root to the signature it had before the grant. $Sids: every
+# account step p grants there (the live account's, an isolated paper account's - item A), so one grant never reads as a
+# change beside the other.
+function Get-OtherAces([string]$Path, [string[]]$Sids) {
     $acl = [System.IO.Directory]::GetAccessControl($Path, [System.Security.AccessControl.AccessControlSections]::Access)
     $sig = foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
-        if ($rule.IdentityReference.Value -eq $Sid) { continue }
+        if ($Sids -contains $rule.IdentityReference.Value) { continue }
         '{0}|{1}|{2}|{3}|{4}|{5}' -f $rule.IdentityReference.Value, $rule.AccessControlType, [int]$rule.FileSystemRights,
             $rule.InheritanceFlags, $rule.PropagationFlags, $rule.IsInherited
     }
@@ -2447,10 +2449,10 @@ function Get-OtherAces([string]$Path, [string]$Sid) {
 }
 
 # Item E: the lake root's read for $Sid ((OI)(CI)RX, /grant:r), the other entries' signature taken first.
-function Grant-LakeRead([string]$Sid, [string]$Root, [string]$Who) {
+function Grant-LakeRead([string]$Sid, [string]$Root, [string]$Who, [string[]]$Granted) {
     Assert ([System.IO.Directory]::Exists($Root)) "the lake root $Root (shadow_config.json lake_root) does not exist"
     if (-not [System.IO.Directory]::Exists($Root)) { return $null }
-    $before = Get-OtherAces $Root $Sid
+    $before = Get-OtherAces $Root (@($Sid) + @($Granted))
     Log "  $Who reads the lake root $Root (read+execute, inherited below; no other entry there changes - propagating to every file below may take minutes)"
     Invoke-Icacls $Root @('/grant:r', "*${Sid}:(OI)(CI)RX")
     return $before
@@ -2459,7 +2461,7 @@ function Grant-LakeRead([string]$Sid, [string]$Root, [string]$Who) {
 # Item E: the read-back of one lake grant - $Sid's own explicit entry is read+execute, inherited by files and folders and
 # applying to the root, and writes nothing; every other entry is what it was before the grant ($Before, when this run
 # granted it); a folder one or two levels below that inherits nothing must grant $Sid read itself.
-function Test-LakeRead([string]$Sid, [string]$Root, [string]$Before, [string]$Who) {
+function Test-LakeRead([string]$Sid, [string]$Root, [string]$Before, [string]$Who, [string[]]$Granted) {
     $out = @()
     if (-not [System.IO.Directory]::Exists($Root)) { return @("${Root}: the lake root $Who reads does not exist") }
     $acl = [System.IO.Directory]::GetAccessControl($Root, [System.Security.AccessControl.AccessControlSections]::Access)
@@ -2472,7 +2474,7 @@ function Test-LakeRead([string]$Sid, [string]$Root, [string]$Before, [string]$Wh
     foreach ($r in $own) {
         if ((([long]([int]$r.FileSystemRights)) -band $AclWriteMask) -ne 0) { $out += "${Root}: $Who may write the lake root ($($r.FileSystemRights)); read only was granted" }
     }
-    if ($Before -and (Get-OtherAces $Root $Sid) -ne $Before) { $out += "${Root}: an entry for another principal changed beside $Who's grant" }
+    if ($Before -and (Get-OtherAces $Root (@($Sid) + @($Granted))) -ne $Before) { $out += "${Root}: an entry for another principal changed beside $Who's grant" }
     $dirs = New-Object System.Collections.ArrayList
     try { $top = @([System.IO.Directory]::GetDirectories($Root)) } catch { return $out + @("security does not read: ${Root}: $($_.Exception.Message)") }
     foreach ($t in $top) {
@@ -2539,11 +2541,11 @@ function Set-StockAcl($Ctx) {
         # does (item E's grant, the same rule).
         $Ctx.PaperLakeBefore = @{}
         foreach ($root in @(@($Ctx.LakeRoot) + @($Ctx.PaperLakes) | Select-Object -Unique)) {
-            $Ctx.PaperLakeBefore[$root] = Grant-LakeRead $PaperSid $root 'the paper account'
+            $Ctx.PaperLakeBefore[$root] = Grant-LakeRead $PaperSid $root 'the paper account' @($LiveSid)
         }
     }
     # Item E: the live account reads the canonical lake the shadow config names.
-    $Ctx.LakeBefore = Grant-LakeRead $LiveSid $Ctx.LakeRoot 'the live account'
+    $Ctx.LakeBefore = Grant-LakeRead $LiveSid $Ctx.LakeRoot 'the live account' @($PaperSid | Where-Object { $_ })
     # Item C: the broad explicit write entries anywhere under C:\stock removed; item B: the secret folders, by what the
     # deployment names and what a name scan of C:\stock finds. One walk of the tree serves both.
     Log "scanning $StockRoot for broad write entries and secret folders (file names only) ..."
@@ -2611,7 +2613,7 @@ function Assert-StockAcl($Ctx) {
         }
     }
     # Item E: the live account's read of the canonical lake.
-    foreach ($p in @(Test-LakeRead $LiveSid $Ctx.LakeRoot $Ctx.LakeBefore 'the live account')) { [void]$problems.Add($p) }
+    foreach ($p in @(Test-LakeRead $LiveSid $Ctx.LakeRoot $Ctx.LakeBefore 'the live account' @($Ctx.PaperSid | Where-Object { $_ }))) { [void]$problems.Add($p) }
     if ($Ctx.PaperSid) {
         # Item A: the isolated paper account - modify on its own state directory, read on the lakes it reads; its env
         # files must be readable by it (outside C:\stock nothing is changed: a WARNING names what the owner must grant).
@@ -2619,7 +2621,7 @@ function Assert-StockAcl($Ctx) {
         if ($own.Count -eq 0) { [void]$problems.Add("${PaperExecdState}: the paper account may not write its own state directory") }
         foreach ($root in @(@($Ctx.LakeRoot) + @($Ctx.PaperLakes) | Select-Object -Unique)) {
             $before = if ($Ctx.PaperLakeBefore) { $Ctx.PaperLakeBefore[$root] } else { $null }
-            foreach ($p in @(Test-LakeRead $Ctx.PaperSid $root $before 'the paper account')) { [void]$problems.Add($p) }
+            foreach ($p in @(Test-LakeRead $Ctx.PaperSid $root $before 'the paper account' @($LiveSid))) { [void]$problems.Add($p) }
         }
         foreach ($env in @($Ctx.PaperEnvs)) {
             $reads = if (Test-Path -LiteralPath $env) { @((Get-AclAllows $env $AclReadMask).Allows | Where-Object { $_.Sid -eq $Ctx.PaperSid }) } else { @() }
