@@ -16,7 +16,10 @@
     ``refresh_weekly_review`` 만 부른다(``build_weekly_review`` 는 순수 조립). 2026-10-03 부터 생산자가
     없는 ``holding_events.v1.json``(레거시 장부 기준 보유)은 읽지 않는다 — 원천을 못 읽으면 그
     시장은 ABSENT/NOT_READY + 사유다.
-  · ``data/observe/candidates/KR_*.json`` → 다음 주 관심종목(등급 A 잔여)
+  · Rust Shadow 러너 ``runtime.sqlite``(``holding_events.read_runner_interest`` KR, 읽기 전용) → 다음 주
+    관심종목 = 러너의 열린 후보 중 미보유 종목 + 그 진술의 as-of. 러너가 멈춰 있으면 DB 의 마지막 진술이고
+    as-of 가 그 시각이다. 2026-09-25 에 멈춘 구 스캔 후보 파일(``KR_*.json``·등급 A)은 읽지 않는다
+    (리드 6e 2026-10-14).
 
 **외부 fetch·LLM 을 부르지 않는다**: §13 이 "원장 사실만, LLM 은 요약·날조 금지"라고 못박았고, 이 산출은
 기계 분류(어떤 손실이 규칙 위반인가)가 본체다. 서술이 필요한 자리는 EOD 브리핑
@@ -33,10 +36,10 @@ import math
 import urllib.parse
 import urllib.request
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from stockbot.learning.measurement.shadow_trade_summary import (
     exit_date,
@@ -48,15 +51,17 @@ from stockbot.learning.measurement.shadow_trade_summary import (
 from stockbot.markets.kr.calendar.market_session import KST as _KST
 from stockbot.shared.contracts.trade_journal import ClosedTrade, TradeStatus
 from stockbot.shared.paths import (
-    candidates_dir,
     entry_deny_log_path,
     review_agenda_log_path,
     weekly_review_dir,
 )
-from stockbot.shared.utils.atomic_json import read_json_or_none, write_json
+from stockbot.shared.utils.atomic_json import write_json
 from stockbot.shared.utils.log_partition import dated_log_partition_paths
 from stockbot.shared.utils.logging import get_logger
 from stockbot.shared.utils.time_utils import utc_now_iso
+
+if TYPE_CHECKING:
+    from stockbot.analysis.holding_events import RunnerInterest
 
 log = get_logger(__name__)
 
@@ -505,40 +510,37 @@ def _holding_market(holding_events: Mapping[str, Any] | None, market: str) -> di
     return _unread_market(market, HOLDING_SOURCE_ABSENT, "보유 이벤트 원천을 읽지 않음(입력 없음)")
 
 
-def _grade_a_watchlist(
-    observe_dir: Path, *, held: Iterable[str] | None, held_blank_reason: str | None = None,
-) -> dict[str, Any]:
-    """다음 주 관심종목 = 최신 후보 파일의 등급 A 중 **아직 보유하지 않은** 종목.
+def _runner_watchlist(interest: RunnerInterest | None) -> dict[str, Any]:
+    """다음 주 관심종목 = 러너의 열린 후보 중 **아직 보유하지 않은** 종목(시나리오 준비 먼저, 그다음 최신
+    발견 먼저) — 러너 자신의 진술(:func:`holding_events.read_runner_interest`, KR)과 그 as-of.
 
-    ``held`` 가 ``None``(보유를 모름)이면 행은 싣되 미보유 여부를 확인하지 못했다고 적는다.
+    미보유 판정은 같은 진술의 보유(수량 있는 ``open_positions``)로 한다. 진술을 못 읽으면(``NOT_CONFIGURED``·
+    ``UNREADABLE``) 행 없음 + 사유이고 보유는 ``None``(모름 — "보유 없음"이 아니다).
     """
-    try:
-        files = sorted(candidates_dir(observe_dir).glob("KR_*.json"))
-    except OSError:
-        files = []
-    if not files:
-        return {"rows": [], "blank_reason": "후보 파일이 없습니다(스캔 미산출)."}
-    doc = read_json_or_none(files[-1])
-    if not isinstance(doc, dict):
-        return {"rows": [], "blank_reason": f"최신 후보 파일을 읽지 못했습니다({files[-1].name})."}
-    held_set = set(held or ())
-    rows = []
-    for row in doc.get("candidates") or []:
-        if not isinstance(row, dict):
-            continue
-        grade = ((row.get("candidate_grade") or {}) or {}).get("grade")
-        symbol = row.get("symbol")
-        if grade == "A" and isinstance(symbol, str) and symbol not in held_set:
-            rows.append({"symbol": symbol, "rank": row.get("rank"), "grade": grade})
+    if interest is None:
+        return {"source": "runner", "status": "NOT_READ", "as_of_utc": None, "held": None, "rows": [],
+                "blank_reason": "러너 관심 종목을 읽지 않음(입력 없음)", "notes": [], "sources": []}
+    read = interest.status in ("OK", "PARTIAL")
+    held = set(interest.held)
+    rows = [
+        {"symbol": symbol, "rank": rank}
+        for rank, symbol in enumerate((c for c in interest.candidates if c not in held), start=1)
+    ]
+    if rows:
+        blank = None
+    elif read:
+        blank = "러너의 열린 후보 중 미보유 종목이 없습니다."
+    else:
+        blank = interest.blank_reason
     return {
-        "source_file": files[-1].name,
+        "source": "runner",
+        "status": interest.status,
+        "as_of_utc": interest.as_of_utc,
+        "held": list(interest.held) if read else None,
         "rows": rows,
-        "blank_reason": None if rows else "최신 후보 파일에 미보유 A 등급이 없습니다.",
-        "held_checked": held is not None,
-        "held_blank_reason": None if held is not None else (
-            "보유를 판독하지 못해 미보유 여부를 확인하지 않음"
-            + (f" — {held_blank_reason}" if held_blank_reason else "")
-        ),
+        "blank_reason": blank,
+        "notes": list(interest.notes),
+        "sources": list(interest.sources),
     }
 
 
@@ -548,14 +550,15 @@ def build_weekly_review(
     ledger_partition_dir: Path,
     learning_dir: Path,
     holding_events: Mapping[str, Any] | None,
-    observe_dir: Path,
     nominal_equity_krw: float | None,
     today: date,
+    runner_interest: RunnerInterest | None = None,
 ) -> dict[str, Any]:
-    """§13 7절 + 강제 의제 = ``weekly_review.v1`` 1건(순수 조립 — 파일 쓰기·표면 판독은 호출자).
+    """§13 7절 + 강제 의제 = ``weekly_review.v1`` 1건(순수 조립 — 파일 쓰기·표면·러너 판독은 호출자).
 
     ``holding_events`` = :func:`read_runtime_holding_events` 의 결과. 시장 블록이 OK 가 아니면 그
     시장의 보유·이벤트는 ``None`` + 사유로 남고 강제 의제에 "미판독" 1건이 오른다.
+    ``runner_interest`` = 러너의 KR 관심(:func:`holding_events.read_runner_interest`) — 다음 주 관심종목.
     """
     from stockbot.portfolio.toss_account_ledger import build_capital_view
 
@@ -577,7 +580,6 @@ def build_weekly_review(
         nominal_equity_krw=nominal_equity_krw,
         nominal_source="equity_curve.equity_base_krw",
     )
-    kr = blocks["KR"]
     # 강제 의제 = 원장 경고 + 기한 만료 ACCUMULATE(§7-2 "주간 회고가 만료 항목을 강제 의제로").
     # ``enforced`` = 이 항목이 **자동으로 집행되는가**. 전 항목 False 다 — 이 모듈은 분류·집계만
     # 하고 어떤 게이트도 닫지 않는다(§11 "규칙 변경 장치가 아니라 실행 준수 점검 장치").
@@ -639,10 +641,8 @@ def build_weekly_review(
         },
         "portfolio": capital,
         "next_week": {
-            # 관심종목은 KR 후보 파일만 읽는다 — 미보유 판정도 KR 보유로.
-            "watchlist": _grade_a_watchlist(
-                observe_dir, held=kr.get("symbols"), held_blank_reason=kr.get("blank_reason"),
-            ),
+            # 관심종목 = 러너의 KR 관심(그 진술의 보유로 미보유 판정, as-of 와 함께).
+            "watchlist": _runner_watchlist(runner_interest),
             "event_calendar": {
                 market: {
                     "status": block.get("status"),
@@ -705,7 +705,7 @@ def refresh_weekly_review(
     learning_dir: str | Path,
     ledger_partition_dir: str | Path,
     surface_url: str | None = DEFAULT_SURFACE_URL,
-    observe_dir: str | Path | None = None,
+    runtime_deployments: Sequence[tuple[Path, Sequence[Path]]] = (),
     nominal_equity_krw: float | None = None,
     now: datetime | None = None,
     holding_events_fetch: HoldingEventsFetch | None = None,
@@ -715,13 +715,16 @@ def refresh_weekly_review(
     보유 이벤트는 ``surface_url`` 의 ``stock-surface`` 에서 읽는다(:func:`read_runtime_holding_events`).
     표면이 꺼져 있으면 그 절은 ABSENT + 사유로 나고 나머지는 그대로 산출된다.
 
+    다음 주 관심종목은 ``runtime_deployments``(``(러너 상태 폴더, shadow_config 파일들)``)의 러너 KR 관심이다
+    (:func:`holding_events.read_runner_interest`). 비어 있으면 그 절은 NOT_CONFIGURED + 사유.
+
     ``nominal_equity_krw`` 미주입이면 자본곡선 원장의 ``equity_base_krw`` 를 읽는다(명목자본
     SSOT 를 이 모듈이 재정의하지 않는다). 읽히지 않으면 괴리 계산만 비고 나머지는 그대로 난다.
 
     ``now`` 미주입이면 **KST 현재**다. 이 산출의 주 경계는 거래일(KST)이라 tz 없는 로컬 시계를
     쓰면 다른 tz 의 호스트에서 일요일 10:00 슬롯이 전 주 파일을 덮어쓴다.
     """
-    from stockbot.shared.paths import DATA_OBSERVE_DIR
+    from stockbot.analysis.holding_events import read_runner_interest
 
     moment = now or datetime.now(_KST)
     today = moment.date()
@@ -734,9 +737,9 @@ def refresh_weekly_review(
         ledger_partition_dir=ledger_dir,
         learning_dir=learning,
         holding_events=read_runtime_holding_events(surface_url, fetch=holding_events_fetch),
-        observe_dir=Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR),
         nominal_equity_krw=nominal_equity_krw,
         today=today,
+        runner_interest=read_runner_interest(runtime_deployments, "KR"),
     )
     dest = weekly_review_dir(learning) / f"{review['period']['end']}.json"
     write_json(dest, review)

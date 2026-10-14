@@ -3,8 +3,11 @@
 
     <python> scripts/ops/data_jobs/semantic_calendar.py --state-dir data/state \\
         --observe-dir data/observe [--release-days 14] [--max-llm 4] [--no-llm]
+        [--runtime-state C:/stock/state --shadow-config C:/stock/deploy/shadow_config.json ...]
 
-Reads the US econ/earnings calendar, the KR MODS release schedule, the KR earnings calendar and the
+Reads the US econ/earnings calendar, the KR MODS release schedule, the KR earnings calendar (its rows
+picked by the runner's KR interest - held, then open candidates - over the --runtime-state /
+--shadow-config pairs, holding_events.read_runner_interest; without them no KR earnings row) and the
 macro release ledger (SQLite, opened read-only), stamps each row's importance from the declared
 tier table, says where each expectation comes from (or why there is none), and — for US releases
 already out — reads actual vs a *pre-release* consensus vs previous plus the observed +5/+30-minute

@@ -3,7 +3,8 @@ master is a swapped `stockcore.symbol_resolve`).
 
 DART rows copy the shape of `list.json` (`corp_code · corp_name · stock_code · corp_cls · report_nm · rcept_no ·
 flr_nm · rcept_dt · rm`, as `providers/kr/dart_index.py` reads it); the targets come from a `hot_demand.v1` document
-in the runner's shape (`C:\\stock\\state\\hot_demand.v1.json`, read 2026-10-04). What is pinned: ① only claims that
+in the runner's shape (`C:\\stock\\state\\hot_demand.v1.json`, read 2026-10-04), read by the shared reader
+(`stockbot_io.hot_demand`, its set pinned in `test_stockbot_io_hot_demand.py`). What is pinned: ① only claims that
 hold or can take risk are targets ② the first poll that sees a filing is its `available_at_ns` (EXACT) and a later
 poll is a re-observation ③ a changed row is the next revision ④ the daily call cap stops before calling ⑤ the key
 never appears in the output ⑥ KR keeps every listed filing and a whole read states its list receipt (lead 6e
@@ -19,6 +20,7 @@ from pathlib import Path
 import httpx
 import pytest
 import stockcore
+from stockbot_io import hot_demand
 from stockbot_io.jobs import poll_adverse_disclosures as job
 
 KST = timezone(timedelta(hours=9))
@@ -40,7 +42,7 @@ def resolver(monkeypatch):
     monkeypatch.setattr(stockcore, "symbol_resolve", resolve)
 
 
-def hot_demand(path: Path, produced_ns: int) -> Path:
+def hot_demand_file(path: Path, produced_ns: int) -> Path:
     doc = {
         "schema": "hot_demand.v1",
         "produced_at_ns": produced_ns,
@@ -108,27 +110,8 @@ def argv(tmp: Path, hd: Path, *extra: str) -> list[str]:
             "--symbol-master", str(tmp / "master"), "--state-dir", str(tmp / "state"), "--no-gc", *extra]
 
 
-def test_targets_are_risk_holding_claims(tmp_path: Path) -> None:
-    doc = json.loads(hot_demand(tmp_path / "hd.json", RUN).read_text(encoding="utf-8"))
-    assert job.targets_of([doc], "KR") == ["000660", "005930"]
-    # A ready candidate whose entry is being decided keeps its A11 poll under its own reason.
-    doc["entries"].append({"market": "KR", "instrument_id": "068270", "reason": "PENDING_ENTRY",
-                           "strategy_id": "S04_SWING_BREAKOUT", "requested_at_ns": 1, "priority": 1})
-    assert job.targets_of([doc], "KR") == ["000660", "005930", "068270"]
-    doc["entries"].pop()
-    assert job.targets_of([doc], "US") == ["AAPL"]
-    # SB-47: a US starter candidate is a ready candidate — the rotating slice, not the core.
-    doc["entries"].append({"market": "US", "instrument_id": "MSFT", "reason": "STARTER_ENTRY",
-                           "strategy_id": "S04_SWING_BREAKOUT", "requested_at_ns": 1, "priority": 1})
-    assert job.targets_of([doc], "US") == ["AAPL", "MSFT"]
-    assert job.core_targets_of([doc], "US") == ["AAPL"]
-    doc["entries"].pop()
-    with pytest.raises(ValueError):
-        job.targets_of([{"schema": "other"}], "KR")
-
-
 def test_poll_writes_first_seen_instant_and_reobserves(tmp_path: Path, capsys) -> None:
-    hd = hot_demand(tmp_path / "hd.json", RUN - 10 * 1_000_000_000)
+    hd = hot_demand_file(tmp_path / "hd.json", RUN - 10 * 1_000_000_000)
     dart = Dart()
     with httpx.Client(transport=httpx.MockTransport(dart)) as client:
         assert job.main(argv(tmp_path, hd, "--commit"), client=client,
@@ -172,7 +155,7 @@ def test_poll_writes_first_seen_instant_and_reobserves(tmp_path: Path, capsys) -
 
 
 def test_daily_cap_stops_before_calling(tmp_path: Path, capsys) -> None:
-    hd = hot_demand(tmp_path / "hd.json", RUN)
+    hd = hot_demand_file(tmp_path / "hd.json", RUN)
     dart = Dart()
     with httpx.Client(transport=httpx.MockTransport(dart)) as client:
         code = job.main(argv(tmp_path, hd, "--commit", "--daily-cap", "1"), client=client,
@@ -188,7 +171,7 @@ def test_us_poll_uses_sec_acceptance(tmp_path: Path, monkeypatch) -> None:
         return [{"symbol": s, "status": "RESOLVED", "instrument_id": "US-000000015"} for s in symbols]
 
     monkeypatch.setattr(stockcore, "symbol_resolve", resolve)
-    hd = hot_demand(tmp_path / "hd.json", RUN)
+    hd = hot_demand_file(tmp_path / "hd.json", RUN)
     run_us = int(datetime(2026, 10, 6, 21, 0, tzinfo=UTC).timestamp()) * 1_000_000_000
     calls: list[str] = []
 
@@ -387,7 +370,7 @@ def test_us_poll_reads_core_targets_every_run_and_rotates_ready_candidates(tmp_p
     }
     hd = tmp_path / "hd.json"
     hd.write_text(json.dumps(doc), encoding="utf-8")
-    assert job.core_targets_of([doc], "US") == ["AAPL"]
+    assert hot_demand.core_targets_of([doc], "US") == ["AAPL"]
     polled, rotation = job.near_slice(near, 40, 0)
     assert polled == near[:40] and rotation == {"near": 100, "polled": 40, "slot": 0, "slots": 3}
     assert job.near_slice(near, 40, 2 * job.POLL_PERIOD_NS)[0] == near[80:]
@@ -418,6 +401,9 @@ def test_us_poll_reads_core_targets_every_run_and_rotates_ready_candidates(tmp_p
     summary = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert summary["near_rotation"] == {"near": 100, "polled": 20, "slot": 2, "slots": 3}
     assert summary["targets"] == 21
+    # The document (produced_at_ns 0) is stale: followed, said, and its as-of recorded.
+    assert summary["hot_demand_as_of"] == "1970-01-01T00:00:00+00:00"
+    assert any("stale hot demand" in note for note in summary["notes"])
     submissions = [c for c in calls if not c.endswith("company_tickers.json")]
     assert len(submissions) == 21  # AAPL every run + this run's 20 candidates
 

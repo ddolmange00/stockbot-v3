@@ -87,7 +87,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--hot-demand",
         action="append",
         default=[],
-        help="러너 hot_demand.v1.json(반복) — 보유·주문·준비 후보만(장중 kr_status 갱신)",
+        help="러너 hot_demand.v1.json(반복) — 보유·주문·대기 진입·준비 후보만(장중 kr_status 갱신,"
+        " 공용 판독 stockbot_io.hot_demand — 낡은 문서도 따르고 그 사실·produced_at 을 manifest 에 남긴다)",
     )
     parser.add_argument("--history-sessions", type=int, default=kso.DEFAULT_HISTORY_SESSIONS)
     parser.add_argument("--max-calls", type=int, default=kso.DEFAULT_MAX_CALLS)
@@ -199,11 +200,13 @@ def main(
             symbols: list[str] = []
             if per_symbol:
                 if args.hot_demand:
-                    from .poll_adverse_disclosures import targets_of
+                    from ..hot_demand import read_hot_demand
 
-                    documents = [json.loads(Path(p).read_text(encoding="utf-8")) for p in args.hot_demand]
+                    demand = read_hot_demand(args.hot_demand, now_ns=started)
+                    skipped.append(demand.describe())
+                    skipped.extend(demand.notes)
                     symbols = sorted(
-                        set(targets_of(documents, market))
+                        set(demand.targets(market))
                         | {s.strip() for s in (args.symbols or "").split(",") if s.strip()}
                     )
                     if not symbols:

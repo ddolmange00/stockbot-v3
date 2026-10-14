@@ -55,6 +55,7 @@ normalize/events.py          events.v1 행 부품 + 병합(재관측 · payload 
 jobs/ingest_kr_events.py     이벤트 one-shot CLI(dart_ds005 · kis_ksd · kis_vi → market=KR · kis_us_rights → market=US, lake/canonical/events/market=<M>/source=<원천 계열>/period=<해>)
 events_layout.py             events 원천 계열 배치(DAT-24c) — 행 → 파티션(Rust 바인딩) · 커밋된 파티션 찾기 · 옛 배치 이관 확인(`require_migrated`)
 jobs/migrate_events_layout.py  옛 배치(market/period) → 원천 계열 배치 이관 one-shot(행 그대로 · 옛 세대 보존 · 멱등)
+hot_demand.py                러너 hot_demand.v1 판독 하나(장중 필요 집합 = 보유·주문·대기 진입·시나리오 준비 후보 · 문서 produced_at = as-of · 낡은 문서도 따르고 표지) — poll_adverse_disclosures·ingest_symbol_features·scripts/ops/backfill_minute_bars.py 공용
 providers/kis_events.py      KIS 사건형 관측(DAT-24) — VI 현황 FHPST01390000(KR) · 해외 권리종합 HHDFS78330900(US) → events.v1, 행 원문 그대로
 providers/public_http.py     오픈 원천 공통 전송(간격·재시도·쿼리 키 없는 오류·Last-Modified·스트리밍 다운로드)
 providers/open_data.py       오픈 원천 공통 — 수집 결과(Collected)·판정 대기(Pending)·시각 라벨·수 표기

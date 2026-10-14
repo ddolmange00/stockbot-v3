@@ -20,11 +20,24 @@
 실적 예정일은 ``kr_earnings`` 축(``kr_earnings_calendar.json`` v2 — Rust ``stock-surface desk-collect``)이
 분석 lake 의 재무 기간이 있는 KR 전 종목을 종목별로 계산한다. 보유 종목은 Rust 보유 이벤트 결합이 거기서 고른다.
 
-**수집 대상 판독.** 어떤 종목을 KIS 에 물을지만 정한다: 러너 ``runtime.sqlite`` 를 ``mode=ro`` +
-``query_only`` 로 열어(쓰기 잠금 없음 · WAL 일관성 유지 · 파일 생성 없음) ``open_positions`` 의 KR 종목
-id 만 읽고, 배포의 ``shadow_config.v1`` 로 종목코드에 귀속한다. 화면에 나가는 보유 사실은 Rust 의 세대
-검증 판독이며 이 목록이 아니다. 대상 판독 실패는 사유와 함께 파일에 남고, Rust 결합은 수집되지 않은 보유
-종목을 "미수집"으로 드러낸다(``지정 없음``으로 둔갑하지 않는다).
+**수집 대상 판독.** 어떤 종목을 KIS 에 물을지만 정한다: :func:`read_held_kr_symbols` = 러너 관심
+판독(:func:`read_runner_interest`)의 KR 보유 부분이다. 화면에 나가는 보유 사실은 Rust 의 세대 검증 판독이며
+이 목록이 아니다. 대상 판독 실패는 사유와 함께 파일에 남고, Rust 결합은 수집되지 않은 보유 종목을
+"미수집"으로 드러낸다(``지정 없음``으로 둔갑하지 않는다).
+
+**러너 관심 판독(리드 6e 2026-10-14).** Python 소비자가 "관심 종목"을 읽는 곳은 :func:`read_runner_interest`
+하나다 — 러너 자신의 진술만 읽고, 2026-09-25(KR)·10-02(US)에 멈춘 구 스캔 후보 파일
+(``data/observe/candidates/KR_*.json`` · ``data/us/observe/candidates/US_*.json``)은 읽지 않으며 대신할 것도
+두지 않는다. 러너 ``runtime.sqlite`` 를 ``mode=ro`` + ``query_only`` 로 열어(쓰기 잠금 없음 · WAL 일관성 유지 ·
+파일 생성 없음) 한 읽기 트랜잭션으로:
+
+- 보유 = ``open_positions`` 중 그 시장의 ``qty_raw != 0`` 행(``stock-host`` ``deploy.rs`` ``held_instruments`` 와
+  Rust 데스크 ``surface_http/runtime.rs`` ``interest_symbols`` 의 규칙), 가장 오래된 ``opened_at_ns`` 먼저;
+- 후보 = ``candidate_record`` 중 ``state != 'CLOSED'``, ``SCENARIO_READY`` 먼저 그다음 최신 ``created_at_ns``;
+- as-of = ``runtime_heartbeat.sent_at_ns`` 최댓값(러너의 마지막 진술). 러너가 멈춰 있으면 그 DB 가 가진
+  마지막 진술을 쓰고, 이 시각이 그것이 언제인지 말한다. heartbeat 가 없으면 사유(실패 아님).
+
+종목은 배포의 ``shadow_config.v1`` 로 시장·종목코드에 귀속하고 각 종목은 한 번만 나온다.
 
 **trade-inert**: 어떤 값도 진입·사이징·청산 판정에 들어가지 않는다. 산출 실패는 사유를 남기고 no-op 이다.
 """
@@ -34,7 +47,7 @@ import re
 import sqlite3
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -98,66 +111,233 @@ NOT_CONFIGURED = HeldTargets(
     blank_reason="러너 배포 미지정(--runtime-state · --shadow-config) — 보유 종목상태 수집 대상 없음",
 )
 
+#: 러너 관심 판독의 배포 미지정 사유(소비자 공통).
+INTEREST_NOT_CONFIGURED = "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 보유·후보 종목 없음"
 
-def _held_instruments(db: Path) -> list[str]:
-    """``open_positions`` 의 KR 종목 id(가장 오래된 보유 먼저) — 읽기 전용 연결 한 번."""
+
+def _iso_ns(ns: int | None) -> str | None:
+    """나노초 epoch → UTC ISO(마이크로초까지, 부동소수 없이)."""
+    if ns is None:
+        return None
+    return (datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=ns // 1000)).isoformat()
+
+
+@dataclass(frozen=True)
+class RunnerInterest:
+    """러너 자신의 진술(``runtime.sqlite``)로 읽은 한 시장의 관심 종목 — :func:`read_runner_interest`.
+
+    ``status``: ``OK`` · ``PARTIAL``(일부 배포·기록·종목을 못 읽음) · ``UNREADABLE``(어느 배포의 보유도 못
+    읽음) · ``NOT_CONFIGURED``(배포 미지정). ``held`` = 수량 있는 ``open_positions``(가장 오래된 보유 먼저),
+    ``candidates`` = 닫히지 않은 ``candidate_record``(``SCENARIO_READY`` 먼저, 그다음 최신 생성 먼저) — 각
+    목록 안에서 종목은 한 번. ``as_of_ns`` = 배포들 중 가장 늦은 러너 진술 시각(``runtime_heartbeat``),
+    ``deployment_as_of`` = 배포(DB)별 같은 값(없으면 ``None``). ``notes`` = 사유(한국어), ``sources`` = 읽은 DB.
+    """
+
+    market: str
+    status: str
+    held: tuple[str, ...] = ()
+    candidates: tuple[str, ...] = ()
+    as_of_ns: int | None = None
+    deployment_as_of: tuple[tuple[str, int | None], ...] = ()
+    notes: tuple[str, ...] = ()
+    sources: tuple[str, ...] = ()
+
+    @property
+    def symbols(self) -> tuple[str, ...]:
+        """보유, 그다음 후보 — 각 종목 한 번."""
+        return tuple(dict.fromkeys((*self.held, *self.candidates)))
+
+    @property
+    def blank_reason(self) -> str | None:
+        return " · ".join(self.notes) or None
+
+    @property
+    def as_of_utc(self) -> str | None:
+        return _iso_ns(self.as_of_ns)
+
+    def held_targets(self) -> HeldTargets:
+        """보유 부분 — ``holding_events`` 의 수집 대상."""
+        if self.status == "NOT_CONFIGURED":
+            return NOT_CONFIGURED
+        if self.status == "UNREADABLE":
+            return HeldTargets("UNREADABLE", (), self.blank_reason or "러너 보유를 읽지 못함", self.sources)
+        return HeldTargets(self.status, self.held, self.blank_reason, self.sources)
+
+    def describe(self) -> str:
+        """로그 한 줄 — 상태 · 수 · 진술 시각 · 사유."""
+        text = (
+            f"러너 {self.market} 관심 {self.status} 보유 {len(self.held)} · 후보 {len(self.candidates)}"
+            f" · as-of {self.as_of_utc or '모름'}"
+        )
+        return text + (f" · {self.blank_reason}" if self.blank_reason else "")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "market": self.market,
+            "status": self.status,
+            "held": list(self.held),
+            "candidates": list(self.candidates),
+            "as_of_ns": self.as_of_ns,
+            "as_of_utc": self.as_of_utc,
+            "deployment_as_of": [
+                {"source": source, "as_of_ns": ns, "as_of_utc": _iso_ns(ns)}
+                for source, ns in self.deployment_as_of
+            ],
+            "blank_reason": self.blank_reason,
+            "notes": list(self.notes),
+            "sources": list(self.sources),
+        }
+
+
+@dataclass(frozen=True)
+class _Statement:
+    """한 배포 DB 의 진술 — 같은 읽기 트랜잭션의 세 질의."""
+
+    held: list[tuple[str, int]]
+    #: ``None`` = 후보 기록을 읽지 못함(``candidates_error`` 가 사유).
+    candidates: list[tuple[str, str, int]] | None
+    candidates_error: str | None
+    as_of_ns: int | None
+    as_of_note: str | None
+
+
+def _read_statement(db: Path, market: str) -> _Statement:
+    """``runtime.sqlite`` 읽기 전용 연결 한 번 · 읽기 트랜잭션 하나(세 질의가 같은 순간을 본다).
+
+    보유를 못 읽으면 ``sqlite3.Error``(배포 전체를 못 읽음). 후보 표·heartbeat 표를 못 읽는 것은 그 부분의
+    사유로 돌려준다 — 보유 판독을 막지 않는다.
+    """
     if not db.is_file():
         raise FileNotFoundError(db)
     conn = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=RUNTIME_READ_TIMEOUT_S)
     try:
         conn.execute("PRAGMA query_only = 1")
-        rows = conn.execute(
-            "SELECT instrument_id, min(opened_at_ns) FROM open_positions WHERE market = 'KR' "
-            "GROUP BY instrument_id ORDER BY min(opened_at_ns), instrument_id"
-        ).fetchall()
+        conn.execute("BEGIN")
+        held = [
+            (str(iid), int(opened or 0))
+            for iid, opened in conn.execute(
+                "SELECT instrument_id, min(opened_at_ns) FROM open_positions"
+                " WHERE market = ? AND qty_raw != 0"
+                " GROUP BY instrument_id ORDER BY min(opened_at_ns), instrument_id",
+                (market,),
+            )
+        ]
+        candidates: list[tuple[str, str, int]] | None
+        try:
+            candidates = [
+                (str(iid), str(state), int(created or 0))
+                for iid, state, created in conn.execute(
+                    "SELECT instrument_id, state, created_at_ns FROM candidate_record WHERE state != 'CLOSED'"
+                )
+            ]
+            candidates_error = None
+        except sqlite3.OperationalError as exc:
+            candidates, candidates_error = None, str(exc)
+        as_of_ns: int | None = None
+        as_of_note: str | None = None
+        try:
+            row = conn.execute("SELECT max(sent_at_ns) FROM runtime_heartbeat").fetchone()
+            if row is None or row[0] is None:
+                as_of_note = "heartbeat 행 없음 — 러너가 진술 시각을 남긴 적 없음(as-of 모름)"
+            else:
+                as_of_ns = int(row[0])
+        except sqlite3.OperationalError as exc:
+            as_of_note = f"heartbeat 를 읽지 못함 — {exc}(as-of 모름)"
+        conn.execute("COMMIT")
     finally:
         conn.close()
-    return [str(row[0]) for row in rows]
+    return _Statement(held, candidates, candidates_error, as_of_ns, as_of_note)
 
 
-def read_held_kr_symbols(deployments: Iterable[Deployment]) -> HeldTargets:
-    """러너의 보유 KR 종목코드(수집 대상) — 절대 raise 하지 않는다."""
+def _market_symbol(market: str, symbol: object) -> str | None:
+    """귀속된 종목코드 — KR 은 KRX 6자 단축코드만, US 는 비지 않은 티커."""
+    if market == "KR":
+        return _kr_symbol(symbol)
+    return symbol if isinstance(symbol, str) and symbol.strip() else None
+
+
+def read_runner_interest(deployments: Iterable[Deployment], market: str) -> RunnerInterest:
+    """러너의 ``market`` 관심 종목 — 보유, 그다음 열린 후보, 그리고 그 진술의 as-of. 절대 raise 하지 않는다.
+
+    ``deployments`` = ``(러너 상태 폴더, 그 배포의 shadow_config.v1 파일들)``. 모듈 문서 "러너 관심 판독".
+    """
     from stockbot.analysis.session_brief_inputs import _instrument_markets
 
     deployments = tuple(deployments)
     if not deployments:
-        return NOT_CONFIGURED
-    symbols: list[str] = []
+        return RunnerInterest(market, "NOT_CONFIGURED", notes=(INTEREST_NOT_CONFIGURED,))
+    held: list[tuple[int, str]] = []
+    candidates: list[tuple[int, int, str]] = []
     notes: list[str] = []
     sources: list[str] = []
+    as_of: list[tuple[str, int | None]] = []
+    gaps = False
     read_any = False
     for state_dir, configs in deployments:
         db = Path(state_dir) / RUNTIME_DB
         sources.append(str(db))
         try:
             instruments, config_notes = _instrument_markets(tuple(Path(c) for c in configs))
-        except Exception as exc:      # 설정 판독 사고도 사유로 남긴다(수집 축 무중단)
+        except Exception as exc:      # 설정 판독 사고도 사유로 남긴다(소비자 무중단)
             notes.append(f"{db}: 배포 설정을 읽지 못함 — {type(exc).__name__}")
+            gaps = True
             continue
         notes.extend(config_notes)
+        gaps = gaps or bool(config_notes)
         try:
-            held = _held_instruments(db)
+            statement = _read_statement(db, market)
         except FileNotFoundError:
             notes.append(f"{db} 없음 — 러너가 이 폴더를 연 적 없음")
+            gaps = True
             continue
         except sqlite3.Error as exc:
             notes.append(f"{db} 를 읽지 못함 — {exc}"[:300])
+            gaps = True
             continue
         read_any = True
+        as_of.append((str(db), statement.as_of_ns))
+        if statement.as_of_note:
+            notes.append(f"{db}: {statement.as_of_note}")
         unmapped = 0
-        for instrument_id in held:
-            market, symbol = instruments.get(instrument_id, (None, None))
-            code = _kr_symbol(symbol) if market == "KR" else None
+        for instrument_id, opened in statement.held:
+            attributed, symbol = instruments.get(instrument_id, (None, None))
+            code = _market_symbol(market, symbol) if attributed == market else None
             if code is None:
                 unmapped += 1
-            elif code not in symbols:
-                symbols.append(code)
+            else:
+                held.append((opened, code))
         if unmapped:
-            notes.append(f"{db}: 배포 설정이 KR 종목코드로 귀속하지 않는 보유 {unmapped}건")
-    reason = " · ".join(notes) or None
+            notes.append(f"{db}: 배포 설정이 {market} 종목코드로 귀속하지 않는 보유 {unmapped}건")
+            gaps = True
+        if statement.candidates is None:
+            notes.append(f"{db}: 후보 기록을 읽지 못함 — {statement.candidates_error}"[:300])
+            gaps = True
+            continue
+        for instrument_id, state, created in statement.candidates:
+            attributed, symbol = instruments.get(instrument_id, (None, None))
+            code = _market_symbol(market, symbol) if attributed == market else None
+            if code is not None:     # 다른 시장·귀속 안 되는 후보는 이 시장의 관심이 아니다
+                candidates.append((0 if state == "SCENARIO_READY" else 1, -created, code))
     if not read_any:
-        return HeldTargets("UNREADABLE", (), reason or "러너 보유를 읽지 못함", tuple(sources))
-    return HeldTargets("PARTIAL" if notes else "OK", tuple(symbols), reason, tuple(sources))
+        return RunnerInterest(
+            market, "UNREADABLE", notes=tuple(notes) or ("러너 기록을 읽지 못함",), sources=tuple(sources),
+        )
+    known = [ns for _source, ns in as_of if ns is not None]
+    return RunnerInterest(
+        market,
+        "PARTIAL" if gaps else "OK",
+        held=tuple(dict.fromkeys(code for _opened, code in sorted(held))),
+        candidates=tuple(dict.fromkeys(code for _ready, _created, code in sorted(candidates))),
+        as_of_ns=max(known) if known else None,
+        deployment_as_of=tuple(as_of),
+        notes=tuple(notes),
+        sources=tuple(sources),
+    )
+
+
+def read_held_kr_symbols(deployments: Iterable[Deployment]) -> HeldTargets:
+    """러너의 보유 KR 종목코드(수집 대상) = :func:`read_runner_interest` 의 KR 보유 부분. 절대 raise 하지 않는다."""
+    return read_runner_interest(deployments, "KR").held_targets()
 
 
 def collect_status_rows(
@@ -255,12 +435,15 @@ def _build_status_lookup(settings: Any) -> StatusLookup | None:
 
 
 __all__ = [
+    "INTEREST_NOT_CONFIGURED",
     "KR_HOLDING_STATUS_FILENAME",
     "KR_HOLDING_STATUS_SCHEMA",
     "MAX_STATUS_SYMBOLS",
     "NOT_CONFIGURED",
     "HeldTargets",
+    "RunnerInterest",
     "collect_status_rows",
     "read_held_kr_symbols",
+    "read_runner_interest",
     "refresh_holding_events",
 ]

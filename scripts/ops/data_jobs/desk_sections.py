@@ -11,9 +11,12 @@ What one run does (collection only — the Rust desk projects the screen section
 1. ``refresh_desk_market_data`` — every Python desk market-data axis whose cadence lease is
    due (``desk_source_health.sqlite3``) writes its durable file/store under ``data/state``; a
    failed axis is recorded there and never stops step 2. With ``--runtime-state``/``--shadow-config``
-   the Rust Shadow runner's held KR symbols (``runtime.sqlite`` opened read-only) are the collection
-   targets of ``holding_events`` (KIS stock status); without them ``holding_events`` records
-   NOT_CONFIGURED (the Rust holding-event join then shows the held symbols as not collected).
+   the Rust Shadow runner's KR interest (``holding_events.read_runner_interest``, ``runtime.sqlite``
+   opened read-only - a stopped runner's last statement, its as-of logged) gives the collection
+   targets of ``holding_events`` (KIS stock status: the held symbols) and the ``stock_ownership``
+   population (held, then open candidates); without them both record NOT_CONFIGURED (the Rust
+   holding-event join then shows the held symbols as not collected). The legacy scan's candidate
+   files are not read (lead 6e 2026-10-14).
 2. ``run_desk_collect`` — publishes the job's own facts (mode, order-gate verdict, resolved roots)
    and the XKRX holiday table as ``observation`` rows of ``data/observe/desk_sections.sqlite``
    (``desk_sections.v2``), rewriting only the rows that changed, and moves the store's heartbeat.
@@ -48,33 +51,6 @@ from _common import (
 )
 
 JOB = "desk_sections"
-#: The candidate symbols handed to the market-data axes (``stock_ownership``'s population) — the
-#: cap the earnings batch used (the Rust ``kr_earnings`` axis reads the same files with the same 60).
-_CANDIDATE_SYMBOLS_CAP = 60
-
-
-def symbols_from_latest_candidates(
-    observe_dir: str | Path, *, market: str = "KR", cap: int = _CANDIDATE_SYMBOLS_CAP
-) -> list[str]:
-    """The symbols of the latest candidate file (the largest name = the latest date), rank order,
-    first occurrence kept, at most ``cap``. No file or an unreadable one = ``[]`` (no network)."""
-    from stockbot.shared.utils.atomic_json import read_json_or_none
-
-    try:
-        files = sorted(Path(observe_dir).glob(f"{market}_*.json"))
-        if not files:
-            return []
-        doc = read_json_or_none(files[-1])
-        if not isinstance(doc, dict):
-            return []
-        out: list[str] = []
-        for candidate in doc.get("candidates") or []:
-            symbol = candidate.get("symbol") if isinstance(candidate, dict) else None
-            if isinstance(symbol, str) and symbol and symbol not in out:
-                out.append(symbol)
-        return out[:cap]
-    except Exception:
-        return []
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -96,7 +72,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--shadow-config",
         action="append",
         default=[],
-        help="that deployment's shadow_config.v1 (instrument -> KR code)",
+        help="that deployment's shadow_config.v1 (instrument -> market, code)",
     )
     return parser
 
@@ -113,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     from stockbot.analysis.refresh_desk_market_data import refresh_desk_market_data
-    from stockbot.shared.paths import candidates_dir, resolve_observe_dir, resolve_state_dir
+    from stockbot.shared.paths import resolve_observe_dir, resolve_state_dir
     from stockbot.surface.desk_sections.build import run_desk_collect
     from stockbot.surface.desk_sections.store import DeskSectionStore, desk_sections_path
 
@@ -125,17 +101,14 @@ def main(argv: list[str] | None = None) -> int:
             log(f"[{JOB}] {missing} — keyless axes only")
         if not args.no_market_data:
             receipt = refresh_desk_market_data(
-                settings,
-                state_dir=state_dir,
-                earnings_symbols=symbols_from_latest_candidates(
-                    candidates_dir(resolve_observe_dir(settings))
-                ),
-                runtime_deployments=deployments,
+                settings, state_dir=state_dir, runtime_deployments=deployments,
             )
             log(
                 f"[{JOB}] market data attempted={list(receipt.attempted)} "
                 f"failed={sorted(receipt.failures)}"
             )
+            if receipt.runner_interest is not None:
+                log(f"[{JOB}] {receipt.runner_interest}")
         store = DeskSectionStore(desk_sections_path(resolve_observe_dir(settings)))
         try:
             published = run_desk_collect(settings, store=store)

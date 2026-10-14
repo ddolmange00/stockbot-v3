@@ -287,8 +287,10 @@ def test_the_phase_changes_what_is_read(tmp_path: Path) -> None:
     assert close_f["kr_index.kr_mkt_kospi_last"]["basis"] == "SESSION_CLOSE"
     assert close_f["kr_index.kr_mkt_kospi_last"]["value"] == 3460.5
     assert any(f.startswith("kr_calendar.earn_") for f in close_f)  # 2026-09-28 = next session
-    # The runner's interest picks: 000660 (its candidate), never 035720 (only in the file).
+    # The runner's interest picks: 000660 (its candidate), never 035720 (only in the file); the
+    # statement that picked is dated (lead 6e 2026-10-14).
     assert "kr_calendar.earn_000660" in close_f and "kr_calendar.earn_035720" not in close_f
+    assert "러너 진술 as-of 2026-09-23T06:45:00+00:00" in _inputs(close)["kr_calendar"]["reason"]
     assert not any(f.startswith("kr_calendar.earn_") for f in pre_f)
     # Superseded by the next phase: the close points at the intraday brief, which points at 장전.
     assert close.brief["supersedes"]["phase"] == "INTRADAY"
@@ -398,6 +400,9 @@ def _runtime(path: Path, *, version: int = 10) -> None:
             entry_state TEXT, terminal_reason TEXT, created_at_ns INTEGER, ended_at_ns INTEGER, record_json TEXT);
         CREATE TABLE position_state (position_id TEXT PRIMARY KEY, account_id TEXT, instrument_id TEXT,
             lot_id TEXT, updated_at_ns INTEGER, state_json TEXT);
+        CREATE TABLE open_positions (position_id TEXT PRIMARY KEY, account_id TEXT, market TEXT,
+            instrument_id TEXT, qty_raw INTEGER, opened_at_ns INTEGER);
+        CREATE TABLE runtime_heartbeat (writer TEXT PRIMARY KEY, sent_at_ns INTEGER);
         """
     )
     rows = [
@@ -411,6 +416,10 @@ def _runtime(path: Path, *, version: int = 10) -> None:
     )
     conn.execute("INSERT INTO position_state VALUES ('p1', 'acct-kr', 'KR:005930', 'lot-1', ?, ?)",
                  (_at("2026-09-23T00:20:00Z"), json.dumps({"phase": "OPEN"})))
+    # The held lot as the runner's interest reads it (open_positions with a quantity) and its last statement.
+    conn.execute("INSERT INTO open_positions VALUES ('p1', 'acct-kr', 'KR', 'KR:005930', 10, ?)",
+                 (_at("2026-09-22T01:00:00Z"),))
+    conn.execute("INSERT INTO runtime_heartbeat VALUES ('stock-runtime', ?)", (_at("2026-09-23T06:45:00Z"),))
     # A paper account's lot beside the Shadow book (plan/LIVE.md LIVE-13 U4): not the brief's.
     conn.execute("INSERT INTO position_state VALUES ('p2', 'KR-PAPER-1', 'KR:000660', "
                  "'lot-2#KR-PAPER-1', ?, ?)",
@@ -497,3 +506,4 @@ def test_the_earnings_rows_need_the_runners_interest(tmp_path: Path) -> None:
     picks none and says why (lead 6e 2026-10-14 - interest is the runner's own statement)."""
     close = run(tmp_path, "KR", "CLOSE", "2026-09-23T06:50:00Z")
     assert not any(f.startswith("kr_calendar.earn_") for f in _facts(close))
+    assert "러너 배포 미지정" in _inputs(close)["kr_calendar"]["reason"]

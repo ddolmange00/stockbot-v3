@@ -8,8 +8,9 @@
 사본 로직을 만들지 않는다(같은 회고가 두 규칙으로 나오지 않게).
 
 입력은 이미 디스크에 있는 원장 + 이 호스트 데스크 표면(``stock-surface``)의 보유 이벤트
-(루프백 GET)이고 외부 네트워크·LLM 호출이 0이다. 표면이 꺼져 있으면 보유 이벤트 절은
-ABSENT + 사유. 텔레그램 fan-out 은 러너 슬롯이 소유한다(이 래퍼는 표준출력 요약만 낸다 — 수동 실행이 운영자 알림을 재발송하지 않게).
+(루프백 GET) + 러너 ``runtime.sqlite``(``--runtime-state``·``--shadow-config`` 짝, 읽기 전용 — 다음 주
+관심종목 = 러너의 KR 관심과 그 as-of)이고 외부 네트워크·LLM 호출이 0이다. 표면이 꺼져 있으면 보유
+이벤트 절은 ABSENT + 사유, 러너 배포를 주지 않으면 관심종목 절은 NOT_CONFIGURED + 사유. 텔레그램 fan-out 은 러너 슬롯이 소유한다(이 래퍼는 표준출력 요약만 낸다 — 수동 실행이 운영자 알림을 재발송하지 않게).
 
 수동 1회(이번 주):
   .venv/bin/python scripts/run_weekly_review.py
@@ -37,7 +38,6 @@ from stockbot.markets.kr.calendar.market_session import KST as _KST  # noqa: E40
 from stockbot.shared.paths import (  # noqa: E402
     DATA_LEARNING_DIR,
     DATA_LEDGER_DIR,
-    DATA_OBSERVE_DIR,
 )
 from stockbot.shared.utils.atomic_json import write_json  # noqa: E402
 
@@ -58,8 +58,18 @@ def main(argv: list[str] | None = None) -> int:
         "--surface-url", default=DEFAULT_SURFACE_URL,
         help="보유 이벤트를 읽을 stock-surface 주소(ui.runtime_holding_events.v1)",
     )
-    p.add_argument("--observe-dir", default=str(_REPO / DATA_OBSERVE_DIR))
+    p.add_argument(
+        "--runtime-state", action="append", default=[],
+        help="Rust 러너 상태 폴더(runtime.sqlite, 읽기 전용) — --shadow-config 와 순서대로 짝(반복)",
+    )
+    p.add_argument(
+        "--shadow-config", action="append", default=[],
+        help="그 배포의 shadow_config.v1(종목 → 시장·종목코드)",
+    )
     args = p.parse_args(argv)
+    if len(args.runtime_state) != len(args.shadow_config):
+        print("--runtime-state 와 --shadow-config 는 짝으로 준다", file=sys.stderr)
+        return 1
 
     moment = (
         datetime.fromisoformat(args.date) if args.date else datetime.now(_KST)
@@ -72,12 +82,15 @@ def main(argv: list[str] | None = None) -> int:
         learning_dir=args.learning_dir,
         ledger_partition_dir=partition,
         surface_url=args.surface_url,
-        observe_dir=args.observe_dir,
+        runtime_deployments=tuple(
+            (Path(state), (Path(config),))
+            for state, config in zip(args.runtime_state, args.shadow_config, strict=True)
+        ),
         now=moment,
     )
     if args.date:
         # 과거 재산출은 **as-of 를 지원하지 않는다**: 회고가 읽는 절 중 자본 뷰(최신 스냅샷)·보유
-        # 이벤트 캘린더(오늘 자 1건)·다음 주 관심종목(최신 후보 파일)은 "지금"을 읽으므로, 지난
+        # 이벤트 캘린더(오늘 자 1건)·다음 주 관심종목(러너 DB 의 지금 진술)은 "지금"을 읽으므로, 지난
         # 주 회고에 이번 주 상태가 섞인다. 그 사실을 산출물에 각인해 소비자가 섞인 절을 안다.
         review = {**review, "as_of_mismatch": True, "as_of_requested": args.date}
         dest = weekly_review_dir(Path(args.learning_dir)) / f"{review['period']['end']}.json"

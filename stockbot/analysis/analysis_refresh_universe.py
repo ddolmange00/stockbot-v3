@@ -8,20 +8,23 @@ producer made them (09-09..09-23, consensus / investor flow / credit balance / s
 
 The refresh population now comes from (tier order — a symbol counts under its first tier):
 
-1. ``HOLDING``          the Rust runner's positions not ``CLOSED`` (``runtime.sqlite`` read-only)
-2. ``RUNNER_CANDIDATE`` the runner's live candidates (not ``CLOSED``; ``SCENARIO_READY`` first, newest first)
+1. ``HOLDING``          the Rust runner's held lots (``open_positions`` with ``qty_raw != 0``, oldest first)
+2. ``RUNNER_CANDIDATE`` the runner's open candidates (not ``CLOSED``; ``SCENARIO_READY`` first, newest first)
 3. ``DESK_DEMAND``      instruments the owner asked the desk to analyse (``analysis_requests.sqlite``,
                         last :data:`DESK_DEMAND_DAYS` days, newest first)
 4. ``WATCHLIST``        the active watchlist
-5. ``CANDIDATE_FILE``   the newest unexpired scan-candidate file (US is still produced)
-6. ``COVERAGE``         a ranked coverage set — KR: the KOSPI200 + KOSDAQ150 constituents (lake
+5. ``COVERAGE``         a ranked coverage set — KR: the KOSPI200 + KOSDAQ150 constituents (lake
                         ``relations``, KRX index pages), US: common stocks of the US master by mean
                         20-session turnover (lake D1); both ranked by that turnover
-7. ``STORED``           every other stored analysis (the backlog the retired producer left)
+6. ``STORED``           every other stored analysis (the backlog the retired producer left)
+
+Tiers 1-2 are the runner's own statement (``stockbot.analysis.holding_events.read_runner_interest``,
+``runtime.sqlite`` read-only, with its heartbeat as-of); the scan-candidate files are not read and nothing
+stands in for them (lead 6e 2026-10-14).
 
 A symbol is *due* when its stored analysis is ``MISSING``, was made by the retired path
 (``RETIRED_PATH`` — a section the current producer supplies was stored as "provider not configured"),
-or is ``STALE`` (``pit_cutoff`` older than the tier's age limit — 1–5 use the short limit, 6–7 the long
+or is ``STALE`` (``pit_cutoff`` older than the tier's age limit — 1-4 use the short limit, 5-6 the long
 one). Order = tier, then ``RETIRED_PATH`` before the others, then the source's own order (``MISSING``
 and ``STALE`` keep the source order — a coverage name's turnover rank, ``STORED`` the oldest
 ``pit_cutoff`` first). The job runs the head of this list within its per-run
@@ -40,9 +43,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-TIERS = (
-    "HOLDING", "RUNNER_CANDIDATE", "DESK_DEMAND", "WATCHLIST", "CANDIDATE_FILE", "COVERAGE", "STORED",
-)
+TIERS = ("HOLDING", "RUNNER_CANDIDATE", "DESK_DEMAND", "WATCHLIST", "COVERAGE", "STORED")
 #: Tiers refreshed on the long age limit (a broad set refreshed in rotation, not daily).
 LONG_AGE_TIERS = frozenset({"COVERAGE", "STORED"})
 REASONS = ("RETIRED_PATH", "MISSING", "STALE")
@@ -164,60 +165,6 @@ def refresh_plan(
 
 
 # ── sources ───────────────────────────────────────────────────────────────────
-
-
-def runner_symbols(
-    deployments: Sequence[tuple[Path, Sequence[Path]]], market: str
-) -> tuple[list[str], list[str], list[str]]:
-    """(held symbols, live candidate symbols, notes) of ``market`` from each deployment's
-    ``runtime.sqlite`` (read-only, ``query_only``) attributed through its ``shadow_config.v1``.
-    Never raises: an unreadable deployment is a note (and its names are simply not in the lists)."""
-    from stockbot.analysis.session_brief_inputs import _instrument_markets
-
-    held: list[str] = []
-    candidates: list[tuple[int, int, str]] = []
-    notes: list[str] = []
-    for state_dir, configs in deployments:
-        db = Path(state_dir) / "runtime.sqlite"
-        try:
-            instruments, config_notes = _instrument_markets(tuple(Path(c) for c in configs))
-        except Exception as exc:  # a bad config is a note, not a failed refresh
-            notes.append(f"{db}: 배포 설정을 읽지 못함 — {type(exc).__name__}")
-            continue
-        notes.extend(config_notes)
-        ours = {iid: symbol for iid, (m, symbol) in instruments.items() if m == market}
-        if not db.is_file():
-            notes.append(f"{db} 없음 — 러너가 이 폴더를 연 적 없음")
-            continue
-        try:
-            conn = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=_RUNTIME_READ_TIMEOUT_S)
-            try:
-                conn.execute("PRAGMA query_only = 1")
-                positions = conn.execute(
-                    "SELECT instrument_id, json_extract(state_json, '$.phase'), updated_at_ns "
-                    "FROM position_state ORDER BY updated_at_ns, instrument_id"
-                ).fetchall()
-                live = conn.execute(
-                    "SELECT instrument_id, state, created_at_ns FROM candidate_record WHERE state != 'CLOSED'"
-                ).fetchall()
-            finally:
-                conn.close()
-        except sqlite3.Error as exc:
-            notes.append(f"{db}: 러너 기록을 읽지 못함 — {type(exc).__name__}")
-            continue
-        for iid, phase, _updated in positions:
-            symbol = ours.get(str(iid))
-            if symbol is not None and str(phase) != "CLOSED" and symbol not in held:
-                held.append(symbol)
-        for iid, state, created in live:
-            symbol = ours.get(str(iid))
-            if symbol is not None:
-                candidates.append((0 if state == "SCENARIO_READY" else 1, -int(created or 0), symbol))
-    ordered: list[str] = []
-    for _ready, _created, symbol in sorted(candidates):
-        if symbol not in ordered:
-            ordered.append(symbol)
-    return held, ordered, notes
 
 
 def desk_demand_symbols(db: Path, market: str, *, now: datetime, days: int = DESK_DEMAND_DAYS) -> list[str]:
@@ -343,7 +290,6 @@ __all__ = [
     "kr_index_constituents",
     "lake_turnover_rank",
     "refresh_plan",
-    "runner_symbols",
     "stored_states",
     "turnover_rank",
     "us_common_symbols",

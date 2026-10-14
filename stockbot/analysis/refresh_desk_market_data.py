@@ -31,8 +31,8 @@ from pathlib import Path
 
 from stockbot.analysis.desk_source_health_store import DeskSourceHealthStore
 from stockbot.analysis.holding_events import (
-    HeldTargets,
-    read_held_kr_symbols,
+    RunnerInterest,
+    read_runner_interest,
     refresh_holding_events,
 )
 from stockbot.analysis.public_figure_digest import (
@@ -105,6 +105,9 @@ MarketContextRefresh = Callable[[datetime], object]
 class MarketDataRefreshReceipt:
     attempted: tuple[str, ...]
     failures: dict[str, str]
+    #: The runner's KR interest this call read (``RunnerInterest.describe`` - status, counts, as-of,
+    #: reasons); ``None`` = no axis that needs it was due.
+    runner_interest: str | None = None
 
 
 # When the KR index daily bar may be fixed in the desk cache (lead 97 2026-10-12, 정민님: "일봉은 마감
@@ -156,6 +159,10 @@ _SOURCE_CADENCE_SECONDS = {
     # 레이더 확인 자산 반응(발표 후 +5/+30분 · KR 다음 정규장) — 대상 없으면 콜 0.
     "public_figure_reactions": 15 * 60,
 }
+#: ``stock_ownership``'s population = the runner's KR interest (held, then open candidates - lead 6e
+#: 2026-10-14: interest is read only from the runner's own statements), at most this many names (the
+#: cap the population had when it was the earnings batch's).
+_STOCK_OWNERSHIP_CAP = 60
 #: 보조 캘린더(ForexFactory weekly export)에서 **원장에 보존할** 국가.  US 외 통화는 국장·미장
 #: 브리핑의 배경 사실(무슨 나라가 무슨 지표를 언제 내나)로만 쓰이며, 추적 kind 승격·숫자 컨센서스·
 #: 서프라이즈 산식에는 구조적으로 들어가지 못한다(``official_macro_releases._foreign_kind``).
@@ -1029,7 +1036,6 @@ def refresh_desk_market_data(
     settings: Settings,
     *,
     state_dir: str | Path,
-    earnings_symbols: Iterable[str],
     now: datetime | None = None,
     market_context_refresh: MarketContextRefresh | None = None,
     only_sources: Iterable[str] | None = None,
@@ -1042,14 +1048,15 @@ def refresh_desk_market_data(
     surface cycle is therefore cheap after the first successful refresh and removes caller-specific
     scheduling semantics.
 
-    ``runtime_deployments`` = the Rust Shadow runner's ``(state dir, shadow configs)``: the held KR
-    symbols are read from it (read-only, at most once per call and only when an axis that needs
-    them is due) as the collection targets of ``holding_events``.  ``earnings_symbols`` (the latest
-    candidates) are the ``stock_ownership`` population.
+    ``runtime_deployments`` = the Rust Shadow runner's ``(state dir, shadow configs)``: its KR
+    interest (``holding_events.read_runner_interest`` - read-only, at most once per call and only
+    when an axis that needs it is due) gives the held KR symbols as the collection targets of
+    ``holding_events`` and, held first then open candidates (at most :data:`_STOCK_OWNERSHIP_CAP`),
+    the ``stock_ownership`` population.  A stopped runner's last statement is read; its as-of is in
+    the receipt (``runner_interest``) and the log.
     """
     cutoff = now or utc_now()
     root = Path(state_dir)
-    symbols = _unique_symbols(earnings_symbols)
     attempted: list[str] = []
     failures: dict[str, str] = {}
     results: dict[str, object] = {}
@@ -1062,12 +1069,13 @@ def refresh_desk_market_data(
         raise ValueError(f"unknown desk refresh sources: {sorted(unknown)}")
     if selected is not None and not forced.issubset(selected):
         raise ValueError("force_sources must be included in only_sources")
-    held: list[HeldTargets] = []
+    interest: list[RunnerInterest] = []
 
-    def held_targets() -> HeldTargets:
-        if not held:
-            held.append(read_held_kr_symbols(runtime_deployments))
-        return held[0]
+    def runner_interest() -> RunnerInterest:
+        if not interest:
+            interest.append(read_runner_interest(runtime_deployments, "KR"))
+            log.info("desk market refresh: %s", interest[0].describe())
+        return interest[0]
 
     def isolate(name: str, call: Callable[[], object]) -> object | None:
         if selected is not None and name not in selected:
@@ -1138,7 +1146,7 @@ def refresh_desk_market_data(
             settings,
             root,
             now=cutoff,
-            targets=held_targets(),
+            targets=runner_interest().held_targets(),
         ),
     )
     isolate(
@@ -1157,14 +1165,16 @@ def refresh_desk_market_data(
     isolate(
         "stock_ownership",
         lambda: refresh_stock_ownership(
-            settings, root, symbols=symbols, now=cutoff
+            settings, root, symbols=runner_interest().symbols[:_STOCK_OWNERSHIP_CAP], now=cutoff
         ),
     )
     isolate(
         "public_figure_reactions",
         lambda: refresh_public_figure_reactions(settings, root, now=cutoff),
     )
-    return MarketDataRefreshReceipt(tuple(attempted), failures)
+    return MarketDataRefreshReceipt(
+        tuple(attempted), failures, interest[0].describe() if interest else None,
+    )
 
 
 __all__ = [

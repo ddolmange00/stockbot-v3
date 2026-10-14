@@ -646,6 +646,33 @@ def test_a_universe_file_selects_the_minutes_the_runner_seeds_from(tmp_path: Pat
     assert '"universe:us_universe.json": 1' in log.read_text(encoding="utf-8")
 
 
+def test_the_runners_hot_demand_selects_its_intraday_set_with_its_as_of(tmp_path: Path) -> None:
+    """리드 6e 2026-10-14: 러너 hot_demand.v1 (공용 판독 stockbot_io.hot_demand) — 그 시장의 보유·주문·대기 진입·
+    시나리오 준비 후보만. 관찰 후보·다른 시장은 아니다. 낡은 문서도 따르고 그 사실과 produced_at 을 로그에 남긴다."""
+    import json
+
+    us_roster(tmp_path)
+    seen: list[httpx.Request] = []
+    handler = us_handler(seen, datetime(2026, 9, 23, 11, 0))
+    produced = US_NOW - 3_600 * 1_000_000_000
+    demand = tmp_path / "hot_demand.v1.json"
+    demand.write_text(json.dumps({
+        "schema": "hot_demand.v1", "produced_at_ns": produced, "producer": "stock-runtime:1", "unplaced": [],
+        "entries": [
+            {"market": "US", "instrument_id": "AAPL", "reason": "OPEN_POSITION", "requested_at_ns": 1},
+            {"market": "US", "instrument_id": "MSFT", "reason": "ENTRY_NEAR_CANDIDATE", "priority": 2,
+             "requested_at_ns": 1},
+            {"market": "KR", "instrument_id": "005930", "reason": "OPEN_POSITION", "requested_at_ns": 1},
+        ],
+    }), encoding="utf-8")
+    run(tmp_path, "US", handler, US_NOW, US_DAYS, calendar_of(US_DAYS, ET, (16, 0)), ["--hot-demand", str(demand)])
+    assert {r.url.params["SYMB"] for r in seen} == {"AAPL"}
+    [log] = (tmp_path / "state" / "logs" / "backfill_minute").glob("US-*.log")
+    text = log.read_text(encoding="utf-8")
+    assert '"hot_demand": 1' in text
+    assert "produced_at 2026-09-26T01:00:00+00:00" in text and "stale hot demand" in text
+
+
 # ── 구조적으로 분봉이 없는 날(리드 2026-10-07) ─────────────────────────────────────────────
 
 HALTED, GAP, LISTED = "000020", "000030", "000040"

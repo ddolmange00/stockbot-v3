@@ -14,9 +14,10 @@ One invocation = one poll (the scheduler repeats it every 300 s); nothing stays 
 ``OPEN_POSITION``, ``PENDING_ORDER``, ``PENDING_ENTRY`` (a ready candidate whose entry is being
 decided), and ``ENTRY_NEAR_CANDIDATE`` or ``STARTER_ENTRY`` (a US candidate whose starter may be
 placed before any trigger, SB-47 — a ready ``ENTRY_NEAR_CANDIDATE`` until 2026-10-13) whose scenario
-is ready (``priority`` 1) — the same set the VI poll reads — plus ``--symbols``. A stale document is still
-followed (dropping the protection of open positions because the producer went quiet would be the
-worse error) and the run says so.
+is ready (``priority`` 1) — the same set the VI poll reads — plus ``--symbols``. The documents are read by
+the shared reader (``stockbot_io.hot_demand``): a stale document is still followed (dropping the protection
+of open positions because the producer went quiet would be the worse error) and the run says so; the
+summary's ``hot_demand_as_of`` is the newest document's ``produced_at_ns``.
 
 **US budget** (review F-8, af 2026-10-13): SEC reads one ``submissions`` document per filer, and the
 runner's hot demand can name hundreds of scenario-ready candidates (821 US ``ENTRY_NEAR_CANDIDATE``
@@ -107,7 +108,7 @@ import hashlib
 import json
 import os
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -117,6 +118,7 @@ import stockcore
 
 from .. import events_layout
 from ..fsio import atomic_write_json, read_json
+from ..hot_demand import HotDemandError, iso_ns, read_hot_demand
 from ..manifest import add_gc_arguments
 from ..normalize.events import event_row
 from ..providers.base import ProviderError, RawBatch, RawPayload, RawRequest
@@ -133,42 +135,11 @@ SOURCE_KR = "dart_list_poll"
 EVENT_KIND = "DISCLOSURE_FILED"
 WRITER_ID = "stockbot_io.poll_adverse_disclosures"
 KR_TYPES = ("I", "B")
-TARGET_REASONS = {"OPEN_POSITION", "PENDING_ORDER", "PENDING_ENTRY"}
-# The ready candidates (``priority`` 1): the rotating US slice, not the core (module doc).
-READY_REASONS = {"ENTRY_NEAR_CANDIDATE", "STARTER_ENTRY"}
-SCENARIO_READY = 1
+# The targets: ``hot_demand.targets_of`` (core claims + ready candidates); the ready candidates outside
+# ``hot_demand.core_targets_of`` are the rotating US slice, not the core (module doc).
 POLL_PERIOD_NS = 300 * 1_000_000_000
 US_NEAR_PER_RUN = 40
-HOT_DEMAND_STALE_NS = 120 * 1_000_000_000
 EXIT_OK, EXIT_SOURCE, EXIT_LAKE = 0, 2, 3
-
-
-def targets_of(documents: Iterable[Mapping[str, Any]], market: str) -> list[str]:
-    """``hot_demand.v1`` claims that hold or can take risk in ``market`` (module doc), sorted."""
-    out: set[str] = set()
-    for doc in documents:
-        if doc.get("schema") != "hot_demand.v1":
-            raise ValueError("not a hot_demand.v1 document")
-        for entry in doc.get("entries") or []:
-            if entry.get("market") != market:
-                continue
-            reason = entry.get("reason")
-            ready = reason in READY_REASONS and entry.get("priority") == SCENARIO_READY
-            if reason in TARGET_REASONS or ready:
-                out.add(str(entry["instrument_id"]))
-    return sorted(out)
-
-
-def core_targets_of(documents: Iterable[Mapping[str, Any]], market: str) -> list[str]:
-    """The ``targets_of`` claims that hold risk or are being entered (``TARGET_REASONS``), sorted."""
-    return sorted(
-        {
-            str(entry["instrument_id"])
-            for doc in documents
-            for entry in doc.get("entries") or []
-            if entry.get("market") == market and entry.get("reason") in TARGET_REASONS
-        }
-    )
 
 
 def near_slice(near: Sequence[str], per_run: int, started_ns: int) -> tuple[list[str], dict[str, int]]:
@@ -638,17 +609,17 @@ def main(
         print(json.dumps(summary, ensure_ascii=False))
         return code
 
-    documents = []
-    for path in args.hot_demand:
-        doc = read_json(Path(path))
-        if not isinstance(doc, dict):
-            return done(EXIT_SOURCE, error=f"hot demand unreadable: {path}")
-        if started - int(doc.get("produced_at_ns") or 0) > HOT_DEMAND_STALE_NS:
-            summary.setdefault("notes", []).append(f"{path}: stale hot demand — following the last set")
-        documents.append(doc)
     try:
-        targets = set(targets_of(documents, args.market))
-        core = set(core_targets_of(documents, args.market))
+        demand = read_hot_demand(args.hot_demand, now_ns=started)
+    except HotDemandError as exc:
+        return done(EXIT_SOURCE, error=str(exc))
+    if demand.notes:
+        summary.setdefault("notes", []).extend(demand.notes)
+    if demand.sources:
+        summary["hot_demand_as_of"] = iso_ns(demand.as_of_ns)
+    try:
+        targets = set(demand.targets(args.market))
+        core = set(demand.core(args.market))
     except (ValueError, KeyError) as exc:
         return done(EXIT_SOURCE, error=str(exc))
     symbols = {s.strip() for s in args.symbols.split(",") if s.strip()}
