@@ -59,10 +59,7 @@ use stock_execution::corporate::ShareAction;
 use stock_execution::{
     AccountKey, IntentId, LotId, OrderEvent, StrategyId, StrategyIntent, TimeInForce,
 };
-use stock_features::{
-    DesignationSource, DisclosureFeed, DisclosureSource, ExtendedMinute, ExtendedTape,
-    QuoteObservation, Sources, TruthStamp, ViObservation, ViObserved, ViSource,
-};
+use stock_features::{DisclosureFeed, DisclosureSource, ExtendedMinute, ExtendedTape};
 use stock_host::composition::extended_tape::{KRX_AFTER, NXT_AFTER};
 use stock_host::composition::manage::ExtendedMark;
 use stock_host::composition::manage::HumanSell;
@@ -161,8 +158,6 @@ const OTHER: &str = "KRX:000660";
 const THIRD: &str = "KRX:035420";
 const NS: i64 = 1_000_000_000;
 const MINUTE: i64 = 60 * NS;
-/// The runner's quote age limit the harness's gates state (`Sources::set_quote_max_age_ns`).
-const QUOTE_MAX_AGE_NS: i64 = 5 * NS;
 const BAR: i64 = 15 * MINUTE;
 const ACCOUNT_REVISION: u64 = 7;
 const POSITION_REVISION: u64 = 3;
@@ -1037,83 +1032,7 @@ impl Harness {
     /// fields clear (KR), and its A11 input — the filings a test stated ([`Harness::disclose`]),
     /// else a window read clear; the quote age limit and the market's sessions.
     fn sync_sources(&mut self, now: i64) {
-        let market = self.venue.market;
-        let disclosures = &self.disclosures;
-        for gates in self.gates.accounts.values_mut() {
-            let mut sources = Sources::default();
-            sources.set_quote_max_age_ns(QUOTE_MAX_AGE_NS);
-            // The session before the decision's date, and the decision's own.
-            sources.set_sessions(
-                market,
-                vec![
-                    (now - 3 * 86_400 * NS, now - 3 * 86_400 * NS + NS),
-                    (now - NS, now + NS),
-                ],
-            );
-            sources.set_broker_truth(gates.instruments.iter().map(|(instrument, gates)| {
-                (
-                    market,
-                    instrument.clone(),
-                    TruthStamp {
-                        state: if gates.truth_fresh {
-                            "MATCHED"
-                        } else {
-                            "RECOVERING"
-                        }
-                        .to_owned(),
-                        observed_ns: now - NS,
-                        valid_until_ns: now + MINUTE,
-                    },
-                )
-            }));
-            for (instrument, gates) in &gates.instruments {
-                if let Some(at) = gates.market_event_ns {
-                    sources.set_market_event(market, instrument, at);
-                }
-                let quality = match gates.quote {
-                    QuoteState::Absent => None,
-                    QuoteState::Usable => Some(Quality::Healthy),
-                    QuoteState::Unusable => Some(Quality::Stale),
-                };
-                if let Some(quality) = quality {
-                    sources.set_quote(
-                        market,
-                        instrument,
-                        QuoteObservation {
-                            quality,
-                            as_of_ns: now - NS,
-                        },
-                    );
-                }
-                if market == MarketId::Kr {
-                    let clear = ViSource::Rows(vec![ViObservation {
-                        ts_ns: now - NS,
-                        available_ns: now - NS,
-                        revision: 0,
-                        observed: ViObserved::Clear,
-                    }]);
-                    sources.set_vi(
-                        market,
-                        instrument,
-                        entry_gate::vi_source(gates.vi, now).unwrap_or(clear),
-                    );
-                    sources.set_designation(
-                        market,
-                        instrument,
-                        DesignationSource::Fields([Some(0.0); 5]),
-                    );
-                }
-                sources.set_disclosures(
-                    market,
-                    instrument,
-                    disclosures
-                        .get(instrument)
-                        .cloned()
-                        .unwrap_or_else(|| entry_gate::clear_disclosures(market, now)),
-                );
-            }
-            gates.sources = sources;
-        }
+        entry_gate::sync_manage_sources(&mut self.gates, self.venue.market, now, &self.disclosures);
     }
 
     fn bar(&mut self, day: u32, index: i64, ohlc: [i64; 4]) -> ManageBatch {

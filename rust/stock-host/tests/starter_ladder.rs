@@ -1006,6 +1006,7 @@ impl Lot {
         {
             instrument.market_event_ns = Some(now);
         }
+        entry_gate::sync_manage_sources(&mut self.gates, MarketId::Kr, now, &BTreeMap::new());
         let batch = self
             .manage
             .on_mark(
@@ -1025,13 +1026,15 @@ impl Lot {
     }
 
     /// The market event of the instrument at `at`: the gates of a decision
-    /// that reads no price of its own.
+    /// that reads no price of its own — and the feature layer's inputs of them
+    /// at `at` (`entry_gate::sync_manage_sources`).
     fn fresh(&mut self, at: i64) {
         if let Some(account) = self.gates.accounts.get_mut(ACCOUNT)
             && let Some(instrument) = account.instruments.get_mut(INSTRUMENT)
         {
             instrument.market_event_ns = Some(at);
         }
+        entry_gate::sync_manage_sources(&mut self.gates, MarketId::Kr, at, &BTreeMap::new());
     }
 
     fn rung(&self, id: &str) -> RungStatus {
@@ -1769,6 +1772,7 @@ fn partial_cancel_and_unknown_release_nothing_early() {
         quiet.outputs
     );
     let at = kst(11, 0, 0);
+    entry_gate::sync_manage_sources(&mut lot.gates, MarketId::Kr, at, &BTreeMap::new());
     let mut seq = lot.seq;
     let batch = lot
         .manage
@@ -2138,7 +2142,7 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
         .runtime()
         .capital_view(&world::kr(), now)
         .expect("view");
-    let gates = ManageGates {
+    let mut gates = ManageGates {
         writer_fenced: false,
         draining: false,
         accounts: BTreeMap::from([(
@@ -2190,6 +2194,7 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
         trigger
     };
     let mut cursor = cursor.max(1_000);
+    entry_gate::sync_manage_sources(&mut gates, MarketId::Kr, at, &BTreeMap::new());
     let batch = manage
         .on_main_trigger(
             &trigger,

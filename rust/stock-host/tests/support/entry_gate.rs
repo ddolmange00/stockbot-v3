@@ -6,6 +6,9 @@
 //! and a disclosure feed that shows the A11 window clear (KR: an admissible snapshot's empty list;
 //! the US: an SEC receipt over it).
 //!
+//! The held lots' gate reads the same columns: a manage test's instrument gates are its scenario,
+//! and [`sync_manage_sources`] states them as the layer's inputs at each decision.
+//!
 //! A test of VI, A16 or A11 states the scenario at the input level too ([`Raw`]: [`vi_source`],
 //! [`designation_source`], [`disclosure_source`] — the answers that verdict is read from), so the
 //! gate's columns and the planner's wording read one scenario; a test that leaves them unstated
@@ -25,6 +28,7 @@ use stock_features::{
     TruthStamp, ViObservation, ViObserved, ViSource,
 };
 use stock_host::composition::disclosure::DisclosureGate;
+use stock_host::composition::manage::{ManageGates, QuoteState};
 use stock_host::composition::plan::{DesignationGate, Judgment, PlanAccount, PlanMarket};
 use stock_host::composition::vi::{ViState, ViUnknown};
 use stock_strategy::accumulate::thesis::Disclosure;
@@ -51,6 +55,103 @@ pub struct Raw {
     /// The instruments whose broker truth is `MATCHED` and valid at the instant; any other has
     /// no answer on record (`TRUTH_MISSING`).
     pub fresh: BTreeSet<String>,
+}
+
+/// The runner's quote age limit the held lots' gates state ([`sync_manage_sources`]).
+pub const QUOTE_MAX_AGE_NS: i64 = 5 * S;
+
+/// The feature layer's inputs of the held lots' gates at `now` (`AccountGates::sources`), as the
+/// runner fills them (`gate_sources`, `account_sources`) — read off the scenario a manage test
+/// states in each account's instrument gates, so the gate table's columns and the effector read
+/// one scenario (lead 6e 10-15: since S6 the gate decides truth, the market event, the quote,
+/// VI, A11 and A16 on these columns): each instrument's broker truth (`MATCHED` and valid, or
+/// `RECOVERING` when not fresh), its market event, its quote (`HEALTHY` a second old when
+/// usable, `STALE`-quality when not; none when absent), its VI answers (KR, [`vi_source`], an
+/// explicit clear answer where that states none), its designation fields clear (KR), and its
+/// A11 input — the filings the test stated (`disclosures`, by instrument), else a window read
+/// clear; the quote age limit and the market's sessions. Rebuilt whole at every decision: the
+/// answers are as of `now`.
+pub fn sync_manage_sources(
+    gates: &mut ManageGates,
+    market: MarketId,
+    now: i64,
+    disclosures: &BTreeMap<String, DisclosureSource>,
+) {
+    for account in gates.accounts.values_mut() {
+        let mut sources = Sources::default();
+        sources.set_quote_max_age_ns(QUOTE_MAX_AGE_NS);
+        // The session before the decision's date, and the decision's own.
+        sources.set_sessions(
+            market,
+            vec![
+                (now - 3 * 86_400 * S, now - 3 * 86_400 * S + S),
+                (now - S, now + S),
+            ],
+        );
+        sources.set_broker_truth(account.instruments.iter().map(|(instrument, gates)| {
+            (
+                market,
+                instrument.clone(),
+                TruthStamp {
+                    state: if gates.truth_fresh {
+                        "MATCHED"
+                    } else {
+                        "RECOVERING"
+                    }
+                    .to_owned(),
+                    observed_ns: now - S,
+                    valid_until_ns: now + 60 * S,
+                },
+            )
+        }));
+        for (instrument, gates) in &account.instruments {
+            if let Some(at) = gates.market_event_ns {
+                sources.set_market_event(market, instrument, at);
+            }
+            let quality = match gates.quote {
+                QuoteState::Absent => None,
+                QuoteState::Usable => Some(Quality::Healthy),
+                QuoteState::Unusable => Some(Quality::Stale),
+            };
+            if let Some(quality) = quality {
+                sources.set_quote(
+                    market,
+                    instrument,
+                    QuoteObservation {
+                        quality,
+                        as_of_ns: now - S,
+                    },
+                );
+            }
+            if market == MarketId::Kr {
+                let clear = ViSource::Rows(vec![ViObservation {
+                    ts_ns: now - S,
+                    available_ns: now - S,
+                    revision: 0,
+                    observed: ViObserved::Clear,
+                }]);
+                sources.set_vi(
+                    market,
+                    instrument,
+                    vi_source(gates.vi, now).unwrap_or(clear),
+                );
+                sources.set_designation(
+                    market,
+                    instrument,
+                    DesignationSource::Fields([Some(0.0); 5]),
+                );
+            }
+            sources.set_disclosures(
+                market,
+                instrument,
+                disclosures
+                    .get(instrument)
+                    .cloned()
+                    .unwrap_or_else(|| clear_disclosures(market, now)),
+            );
+        }
+        account.sources = sources;
+    }
 }
 
 /// The local date of `at` in `market`.
