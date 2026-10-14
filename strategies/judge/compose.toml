@@ -38,8 +38,11 @@ raise = [
   "zone.resist.r1",
   "zone.resist.r5",
   "invalid.brk_b2",
+  "invalid.brk_b2_kept",
   "invalid.rev_r2",
+  "invalid.rev_r2_kept",
   "invalid.mom_m2",
+  "invalid.mom_m2_kept",
 ]
 
 # One add a tick: the zone's request before the playbook variant's, then the structural add;

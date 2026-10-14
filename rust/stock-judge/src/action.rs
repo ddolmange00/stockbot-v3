@@ -3,8 +3,9 @@
 //! provide, or a reason code the registry does not hold, refuses the table.
 //!
 //! An action is written `verb` or `verb(arg, …)`. Scenario revisions (`revise.*`) are not
-//! written in rows: `compose` derives them from the zone and invalid machines' transitions, so
-//! one machine writes the scenario (design §4).
+//! written in rows: `compose` derives them from the zone machine's transitions, so one machine
+//! writes the scenario (design §4). A core invalidation's withdrawal revises nothing today; its
+//! record names the support revision's cause (`SCENARIO_NEXT_SUPPORT`, the effector's detail).
 
 use crate::catalogue::{Catalogue, CodeCatalogue};
 use crate::error::JudgeError;
@@ -55,11 +56,13 @@ pub enum Verb {
     ArmDeadline,
     /// Hold, with the reason.
     Hold,
-    /// Record a code.
+    /// Record a code. The machine's memory keeps each code its rows recorded, with the first
+    /// time: a once-a-lot condition's `*_taken` state predicate reads it (`invalid`'s held set).
     Record,
     /// Record a numeric observation.
     Emit,
-    /// Freeze a level's value into the machine's memory.
+    /// Freeze a level's value into the machine's memory; from then on the level reads the
+    /// frozen value (the entry bar low, the gap midpoint, a core invalidation's raise).
     Freeze,
     /// Escalate once per episode, with the code.
     Escalate,

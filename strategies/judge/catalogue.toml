@@ -625,7 +625,202 @@ definition = "trigger_close > support_band_lo"
 unknown = "hold"
 owner = "8f"
 
+# ── invalid (core invalidation, map B.3) ─────────────────────────────────────
+# A condition acts once a lot: <code>_applies is the playbook's list (Invalidation::of, PB-BRK
+# with its breakout bar confirmed before the fill read as PB-BRK-PB), <code>_condition the
+# kernel's verdict on the completed bars (invalid.rs, one implementation; an input the lot
+# does not hold = the condition does not hold, as today), <code>_taken the machine's memory of
+# the codes it recorded (InvalidMemory.held).
+
+[[predicate]]
+name = "invalid_ready"
+unknown = "skip"
+owner = "de"
+note = "bar_step's gate for the core invalidation: the session open for the lot (session_ok), the bar's quality actionable, the lot filled (first_fill_ns)"
+
+[[predicate]]
+name = "legs_open"
+unknown = "skip"
+owner = "de"
+note = "a ladder rung of the lot planned, working or cancel-pending (invalid_step legs_open)"
+
+[[predicate]]
+name = "entry_bar_low_to_freeze"
+unknown = "skip"
+owner = "de"
+note = "a PB-MOM lot whose entry bar low is not frozen yet and prices now (invalid::entry_bar_low over the M1 bars to the fill)"
+
+[[predicate]]
+name = "gap_mid_to_freeze"
+unknown = "skip"
+owner = "de"
+note = "a PB-EVT lot whose gap midpoint is not frozen yet and prices now (invalid::gap_midpoint over the D1 bars)"
+
+[[predicate]]
+name = "invalid_brk_b2_applies"
+unknown = "skip"
+owner = "de"
+note = "playbook axis capability: PM_INVALID_BRK_B2 is one of the playbook's core invalidations"
+
+[[predicate]]
+name = "invalid_brk_b2_condition"
+unknown = "skip"
+owner = "8f"
+note = "F kernel - invalid.rs brk_b2: within 3 D1 bars of the breakout bar a close under the pivot before any close over pivot + ceil(1 D1 ATR). Anchors: breakout_bar, pivot."
+
+[[predicate]]
+name = "invalid_brk_b2_taken"
+unknown = "skip"
+owner = "de"
+note = "the invalid machine recorded PM_INVALID_BRK_B2 for the lot (it acted already)"
+
+[[predicate]]
+name = "invalid_brkpb_p2_applies"
+unknown = "skip"
+owner = "de"
+note = "playbook axis capability: PM_INVALID_BRKPB_P2 is one of the playbook's core invalidations"
+
+[[predicate]]
+name = "invalid_brkpb_p2_condition"
+unknown = "skip"
+owner = "8f"
+note = "F kernel - invalid.rs p2 (PB-BRK-PB): the pullback volume ratio (the score row pullback_volume_ratio) over 1.5. Anchors: first_fill_ns."
+
+[[predicate]]
+name = "invalid_brkpb_p2_taken"
+unknown = "skip"
+owner = "de"
+note = "the invalid machine recorded PM_INVALID_BRKPB_P2 for the lot (it acted already)"
+
+[[predicate]]
+name = "invalid_ret_p2_applies"
+unknown = "skip"
+owner = "de"
+note = "playbook axis capability: PM_INVALID_RET_P2 is one of the playbook's core invalidations"
+
+[[predicate]]
+name = "invalid_ret_p2_condition"
+unknown = "skip"
+owner = "8f"
+note = "F kernel - invalid.rs p2 (PB-RET): the pullback volume ratio (the score row pullback_volume_ratio) over 1.5. Anchors: first_fill_ns."
+
+[[predicate]]
+name = "invalid_ret_p2_taken"
+unknown = "skip"
+owner = "de"
+note = "the invalid machine recorded PM_INVALID_RET_P2 for the lot (it acted already)"
+
+[[predicate]]
+name = "invalid_ret_p3_applies"
+unknown = "skip"
+owner = "de"
+note = "playbook axis capability: PM_INVALID_RET_P3 is one of the playbook's core invalidations"
+
+[[predicate]]
+name = "invalid_ret_p3_condition"
+unknown = "skip"
+owner = "8f"
+note = "F kernel - invalid.rs ret_p3: the last 2 completed M15 closes since the fill under level * (1 - buffer), the last over X. Anchors: first_fill_ns, entry_e, x."
+
+[[predicate]]
+name = "invalid_ret_p3_taken"
+unknown = "skip"
+owner = "de"
+note = "the invalid machine recorded PM_INVALID_RET_P3 for the lot (it acted already)"
+
+[[predicate]]
+name = "invalid_pull_l1_applies"
+unknown = "skip"
+owner = "de"
+note = "playbook axis capability: PM_INVALID_PULL_L1 is one of the playbook's core invalidations"
+
+[[predicate]]
+name = "invalid_pull_l1_condition"
+unknown = "skip"
+owner = "8f"
+note = "F kernel - invalid.rs pull_l1: two confirmed D1 swing lows after the fill, the later lower, the latest D1 close under SMA 50. Anchors: first_fill_ns."
+
+[[predicate]]
+name = "invalid_pull_l1_taken"
+unknown = "skip"
+owner = "de"
+note = "the invalid machine recorded PM_INVALID_PULL_L1 for the lot (it acted already)"
+
+[[predicate]]
+name = "invalid_pull_l2_applies"
+unknown = "skip"
+owner = "de"
+note = "playbook axis capability: PM_INVALID_PULL_L2 is one of the playbook's core invalidations"
+
+[[predicate]]
+name = "invalid_pull_l2_condition"
+unknown = "skip"
+owner = "8f"
+note = "F kernel - invalid.rs pull_l2 without its legs-open check (legs_open): the latest D1 close more than 3 D1 ATR under the highest D1 high of the pullback window."
+
+[[predicate]]
+name = "invalid_pull_l2_taken"
+unknown = "skip"
+owner = "de"
+note = "the invalid machine recorded PM_INVALID_PULL_L2 for the lot (it acted already)"
+
+[[predicate]]
+name = "invalid_rev_r2_applies"
+unknown = "skip"
+owner = "de"
+note = "playbook axis capability: PM_INVALID_REV_R2 is one of the playbook's core invalidations"
+
+[[predicate]]
+name = "invalid_rev_r2_condition"
+unknown = "skip"
+owner = "8f"
+note = "F kernel - invalid.rs rev_r2: 3 D1 bars ended after the fill, none closed over the level (E). Anchors: first_fill_ns, entry_e."
+
+[[predicate]]
+name = "invalid_rev_r2_taken"
+unknown = "skip"
+owner = "de"
+note = "the invalid machine recorded PM_INVALID_REV_R2 for the lot (it acted already)"
+
+[[predicate]]
+name = "invalid_mom_m2_applies"
+unknown = "skip"
+owner = "de"
+note = "playbook axis capability: PM_INVALID_MOM_M2 is one of the playbook's core invalidations"
+
+[[predicate]]
+name = "invalid_mom_m2_condition"
+unknown = "skip"
+owner = "8f"
+note = "F kernel - invalid.rs mom_m2: the entry bar low known, the latest M15 since the fill closed under the session VWAP (turnover / volume, healthy only), the session RVOL under 1.0. Anchors: first_fill_ns, entry_bar_low."
+
+[[predicate]]
+name = "invalid_mom_m2_taken"
+unknown = "skip"
+owner = "de"
+note = "the invalid machine recorded PM_INVALID_MOM_M2 for the lot (it acted already)"
+
+[[predicate]]
+name = "invalid_evt_e2_applies"
+unknown = "skip"
+owner = "de"
+note = "playbook axis capability: PM_INVALID_EVT_E2 is one of the playbook's core invalidations"
+
+[[predicate]]
+name = "invalid_evt_e2_condition"
+unknown = "skip"
+owner = "8f"
+note = "F kernel - invalid.rs evt_e2: the latest D1 bar ended after the fill closed under the gap midpoint. Anchors: first_fill_ns, gap_mid."
+
+[[predicate]]
+name = "invalid_evt_e2_taken"
+unknown = "skip"
+owner = "de"
+note = "the invalid machine recorded PM_INVALID_EVT_E2 for the lot (it acted already)"
+
 # ── level functions (design 7-2) ──────────────────────────────────────────────
+# A level a freeze action names reads its frozen value once frozen (the machine's memory);
+# before that it prices as it does now.
 
 [[level]]
 name = "h_prime"
@@ -653,9 +848,16 @@ name = "x_prime"
 
 [[level]]
 name = "entry_bar_low"
+note = "PB-MOM: the low of the M1 bar of the first fill (invalid::entry_bar_low); frozen by invalid.freeze_entry_bar_low"
 
 [[level]]
-name = "x_line"
+name = "rev_r2_raise"
+note = "PB-REV R2: the spring's low X as it stands when invalid.rev_r2 first holds; frozen then (InvalidMark.raise_to)"
 
 [[level]]
 name = "brk_b2_raise"
+note = "PB-BRK B2: the breakout band floor pivot - ceil(0.5 D1 ATR) - the cushion (the zone's, else X - the initial stop); frozen by invalid.brk_b2 when it first holds (InvalidMark.raise_to)"
+
+[[level]]
+name = "gap_mid"
+note = "PB-EVT: the gap midpoint (prior close + gap open) / 2 (invalid::gap_midpoint); frozen by invalid.freeze_gap_mid"
