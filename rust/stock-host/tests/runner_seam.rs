@@ -1771,6 +1771,7 @@ fn unresolved_protect_handoffs_are_listed_until_discharged() {
         },
         quantity: qty(4),
         expires_at_ns: i64::MAX,
+        order: None,
     };
     {
         let db = world.db(K::Runtime);

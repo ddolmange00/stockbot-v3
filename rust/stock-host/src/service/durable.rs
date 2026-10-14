@@ -1315,6 +1315,21 @@ fn record(
                     "HUMAN_PROTECTION_DRY_HANDOFF"
                 }
             }
+            // A person's order (§9-3): the runner places it through the tick commit and this
+            // execd's preflight; the request itself is kept as evidence, as a protective one.
+            Wire::HumanHandoff {
+                handoff:
+                    stock_runtime::human::HumanHandoff::Entry { expires_at_ns, .. }
+                    | stock_runtime::human::HumanHandoff::Add { expires_at_ns, .. }
+                    | stock_runtime::human::HumanHandoff::Cancel { expires_at_ns, .. }
+                    | stock_runtime::human::HumanHandoff::Modify { expires_at_ns, .. },
+            } => {
+                if now > expires_at_ns {
+                    "HUMAN_ORDER_EXPIRED"
+                } else {
+                    "HUMAN_ORDER_DRY_HANDOFF"
+                }
+            }
             // Execution chain messages carry their semantic receipt in the chain
             // tables (`consume_wire`); the idempotency row only names the class.
             Wire::Intent { .. } => "EXECUTION_INTENT",

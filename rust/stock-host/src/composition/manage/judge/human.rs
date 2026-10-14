@@ -166,7 +166,7 @@ pub(in crate::composition::manage) fn human_tick(
         facts: Vec::new(),
         source_seq: 0,
         details: Vec::new(),
-        issuer: Issuer::Human(request.command_id.clone()),
+        issuer: Issuer::Human(request.command_id.clone(), request.sell),
     };
     let under = Under {
         gates,

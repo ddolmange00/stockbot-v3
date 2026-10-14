@@ -40,6 +40,7 @@ use stock_data::calendar::{MarketCalendar, SessionState};
 use stock_domain::human::ActionActor;
 use stock_domain::numeric::Price;
 use stock_domain::quality::Quality;
+use stock_execution::TimeInForce;
 use stock_features::DecisionPrice;
 use stock_judge::machines::{Gate, GateState};
 use stock_judge::{Machine, Outcome, Subject, Verb, decide_batch};
@@ -49,11 +50,11 @@ use stock_runtime::queue::PriorityClass;
 use stock_runtime::tape::NumericObservation;
 
 use super::super::{
-    AccountGates, AddPrefix, Added, Cause, Decision, HoldEvidence, HoldReason, InstrumentGates,
-    IssueContext, LADDER_LEG_PARTIAL, LAST_MINUTE, ManageError, ManageGates, ManageOutput,
-    ManagedLot, ShortLeg, Work, absorb, absorb_noting, arms, backoff_holds, cancel_first, emit_add,
-    emit_exit, escalate, feed_price, hold, hold_with, observation, pm_link, reduce, vi_add_hold,
-    withdrawable,
+    AccountGates, AddPrefix, Added, Cause, Decision, HoldEvidence, HoldReason, HumanSell,
+    InstrumentGates, IssueContext, LADDER_LEG_PARTIAL, LAST_MINUTE, ManageError, ManageGates,
+    ManageOutput, ManagedLot, ShortLeg, Work, absorb, absorb_noting, arms, backoff_holds,
+    cancel_first, emit_add, emit_exit, escalate, feed_price, hold, hold_with, observation, pm_link,
+    reduce, vi_add_hold, withdrawable,
 };
 use super::request::{
     AddRequest, RaiseRequest, Request, RequestCtx, SellClass, SellOrigin, SellRequest,
@@ -78,8 +79,9 @@ pub(super) enum Feed {
 pub(super) enum Issuer {
     /// The lot's machines.
     Machine,
-    /// A human protective command, by its id.
-    Human(String),
+    /// A human protective command, by its id, and how the person priced and timed the sell
+    /// (`None` = the marketable protective sell).
+    Human(String, Option<HumanSell>),
     /// An adverse filing, by its id (DART `rcept_no`).
     Filing(String),
 }
@@ -298,7 +300,7 @@ pub(super) fn sell(
         }
         Gated::Pass => {
             record_unknowns(work, lot, cause, &unknowns);
-            if let Issuer::Human(command) = &sell.issuer
+            if let Issuer::Human(command, _) = &sell.issuer
                 && lot.state.phase() == PositionPhase::Exiting
             {
                 bind(lot, command);
@@ -882,7 +884,7 @@ fn exit(
     lot.memory.last_hold = None;
     let (actor, class) = match sell.issuer {
         Issuer::Machine => (ActionActor::Auto, PriorityClass::Position),
-        Issuer::Human(_) => (ActionActor::Human, PriorityClass::Safety),
+        Issuer::Human(..) => (ActionActor::Human, PriorityClass::Safety),
         Issuer::Filing(_) => (ActionActor::Auto, PriorityClass::Safety),
     };
     let decision = Decision {
@@ -899,10 +901,35 @@ fn exit(
     let now = under.now;
     let stable_id = match &sell.issuer {
         Issuer::Machine => format!("{}:{}:{now}", cause.code(), lot.lot_id.as_str()),
-        Issuer::Human(command) => format!("protect:{command}"),
+        Issuer::Human(command, _) => format!("protect:{command}"),
         Issuer::Filing(filing) => format!("disclosure:{}:{filing}", lot.lot_id.as_str()),
     };
-    if let Some(qty) = sell.request.qty {
+    let priced = match &sell.issuer {
+        Issuer::Human(_, priced) => priced.filter(HumanSell::rests),
+        Issuer::Machine | Issuer::Filing(_) => None,
+    };
+    if let Some(priced) = priced {
+        // A person's priced or timed sell (§9-3) rests as a reduce of the shares it names — the
+        // whole lot for an EXIT — at its limit for its session or auction: a protective decision
+        // cancels it first (`cancel_first`), and it never stops one.
+        emit_exit(
+            work,
+            lot,
+            &decision,
+            &super::super::Sell {
+                qty: sell.request.qty.unwrap_or(lot.state.qty()),
+                limit: priced.limit,
+                purpose: if priced.limit.is_some() {
+                    Purpose::Reduce
+                } else {
+                    Purpose::ProtectiveExit
+                },
+                registered: Purpose::Reduce,
+                stop_to: None,
+                tif: priced.tif,
+            },
+        )?;
+    } else if let Some(qty) = sell.request.qty {
         emit_exit(
             work,
             lot,
@@ -913,6 +940,7 @@ fn exit(
                 purpose: Purpose::ProtectiveExit,
                 registered: Purpose::Reduce,
                 stop_to: None,
+                tif: TimeInForce::Day,
             },
         )?;
     } else {
@@ -932,7 +960,7 @@ fn exit(
         // The lot leaves: a holding revision's legs waiting to be laid never come (D3).
         super::zone::drop_revise(work, lot, "EXIT");
     }
-    if let Issuer::Human(command) = &sell.issuer {
+    if let Issuer::Human(command, _) = &sell.issuer {
         let answer = if lot.memory.exits.contains_key(&answered_by) {
             answered_by
         } else {
