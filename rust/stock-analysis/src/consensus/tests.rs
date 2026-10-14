@@ -253,3 +253,78 @@ fn kept_kis_opinions_give_targets() {
     );
     assert_eq!(rows[1].currency, None);
 }
+
+/// A kr_est snapshot gives the estimate years' columns (E-marked labels) of the pinned rows, in
+/// won, observed on the estimate's day; an actual year, an unmarked label (a snapshot before the
+/// mark was kept) or no estimate day gives none.
+#[test]
+fn kis_estimate_snapshots_give_the_marked_years() {
+    let cells: std::collections::BTreeMap<String, f64> = [
+        ("o1_estdate", 20_260_812.0),
+        ("o4_r00_dt", 2025.12),
+        ("o4_r00_dt_e", 0.0),
+        ("o4_r01_dt", 2026.12),
+        ("o4_r01_dt_e", 1.0),
+        ("o4_r02_dt", 2027.12),
+        ("o2_r00_data1", 122_847.0),
+        ("o2_r00_data2", 133_663.0),
+        ("o2_r00_data3", 137_057.0),
+        ("o2_r02_data2", 4_893.0),
+        ("o3_r01_data2", 111_828.0),
+        ("o2_r04_data2", 2_230.0),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect();
+    let rows = super::kis_estimates::rows(&cells, "000120", 50, "kr_est@50", 9);
+    let read: Vec<(&str, Option<i32>, Option<f64>, i32, &str)> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.metric.as_str(),
+                row.period_end,
+                row.value,
+                row.observed_on,
+                row.stat.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (
+                "revenue",
+                Some(d("2026-12-31")),
+                Some(133_663.0e8),
+                d("2026-08-12"),
+                "VALUE"
+            ),
+            (
+                "operating_profit",
+                Some(d("2026-12-31")),
+                Some(4_893.0e8),
+                d("2026-08-12"),
+                "VALUE"
+            ),
+            (
+                "eps",
+                Some(d("2026-12-31")),
+                Some(111_828.0 * 0.1),
+                d("2026-08-12"),
+                "VALUE"
+            ),
+        ]
+    );
+    assert!(rows.iter().all(|row| row.kind == Kind::Estimate
+        && row.available_at_ns == 50
+        && row.currency.as_deref() == Some("KRW")));
+    let mut undated = cells.clone();
+    undated.remove("o1_estdate");
+    assert!(super::kis_estimates::rows(&undated, "000120", 50, "r", 9).is_empty());
+    assert!(
+        super::kis_estimates::reads("o2_r00_data5") && super::kis_estimates::reads("o4_r03_dt_e")
+    );
+    assert!(
+        !super::kis_estimates::reads("o2_r04_data1") && !super::kis_estimates::reads("o1_capital")
+    );
+}

@@ -22,9 +22,10 @@
 //!   surprise, observed on the read's day.
 //! * KR targets ([`kis`]): the union of KIS `FHKST663300C0` opinions `stock-filings
 //!   kis-consensus` keeps (`source=kis`, `opinions_<code>`) — each firm's opinion and target price
-//!   of the day it was issued, available from when this system first saw it. The KR fiscal-year
-//!   estimates (KIS `HHKST668300C0`, the open-data job's `kr_est` features) follow once one real
-//!   response has fixed which column is which year (install).
+//!   of the day it was issued, available from when this system first saw it.
+//! * KR estimates ([`kis_estimates`]): KIS `HHKST668300C0` 종목추정실적 snapshots the open-data
+//!   job keeps as features (`set=kr_est`) — one house's dated estimate of the coming fiscal years,
+//!   at the instrument's code at the receipt.
 //! * A value a source does not state is not written — never a 0.
 
 use std::collections::{BTreeMap, HashMap};
@@ -567,15 +568,234 @@ pub mod kis {
     }
 }
 
-/// The KR run (module doc): the kept KIS opinions, each instrument's in its bucket, committed to
-/// the analysis lake `lake` one bucket at a time when `commit_rows`.
+pub mod kis_estimates {
+    //! KIS `HHKST668300C0` 종목추정실적 as the open-data job keeps it (`stockbot_io`
+    //! `kis_symbol_observe`, features `set=kr_est`, one snapshot per receipt; the cells
+    //! `o<block>_r<row>_<field>`).
+    //!
+    //! * Columns: `data<k>` of a block row is the fiscal year `o4_r<k-1>_dt` states (year.month),
+    //!   an estimate when its `o4_r<k-1>_dt_e` is 1 (the label's E mark — kept from 2026-10-14;
+    //!   earlier snapshots dropped the estimate years' labels and give no rows). An actual year's
+    //!   column is not an estimate and is not written.
+    //! * One house's estimate, not a consensus average: about 200 instruments, each `o1_estdate`
+    //!   after its own results (2026-10 snapshots: 2025-04 … 2026-08, none changed in nine days) —
+    //!   stat `VALUE`, observed on `o1_estdate` (the day it was made), available from the receipt.
+    //! * Rows read ([`METRICS`]), pinned 2026-10-14 against the lake's DART annual periods
+    //!   (`fundamental_periods`, the actual-year columns of 196 instruments): revenue `o2_r00` (억원 —
+    //!   95 % of 527 within 1 %), operating profit `o2_r02` (억원 — 92 % of 514), EPS `o3_r01`
+    //!   (0.1 원 — 90 % of 460; growth rows in 0.1 %). The other rows are not pinned (net income on
+    //!   another basis — 43 %; ROE, interest cover — no basis matched) and are not read.
+
+    use std::collections::BTreeMap;
+
+    use super::{ConsensusRow, Kind, RULE_VERSION};
+
+    /// The source id of its rows.
+    pub const SOURCE: &str = "kis_estimate_perform";
+    /// The feature set.
+    pub const SET: &str = "kr_est";
+    /// The rows read (module doc): (metric, block row, scale to won).
+    pub const METRICS: [(&str, &str, f64); 3] = [
+        ("revenue", "o2_r00", 1e8),
+        ("operating_profit", "o2_r02", 1e8),
+        ("eps", "o3_r01", 0.1),
+    ];
+    /// Columns of a response.
+    const COLUMNS: usize = 5;
+
+    /// Whether [`rows`] reads the cell `name` (the feature id without the set).
+    pub fn reads(name: &str) -> bool {
+        name == "o1_estdate"
+            || (name.starts_with("o4_r") && (name.ends_with("_dt") || name.ends_with("_dt_e")))
+            || METRICS.iter().any(|(_, row, _)| {
+                name.strip_prefix(row)
+                    .is_some_and(|rest| rest.starts_with("_data"))
+            })
+    }
+
+    /// The day (Date32) of a `YYYYMMDD` number.
+    fn day_of(value: f64) -> Option<i32> {
+        if !(value.is_finite() && value.fract() == 0.0 && (1e7..1e8).contains(&value)) {
+            return None;
+        }
+        let n = value as i64;
+        let date = chrono::NaiveDate::from_ymd_opt(
+            i32::try_from(n / 10_000).ok()?,
+            u32::try_from(n / 100 % 100).ok()?,
+            u32::try_from(n % 100).ok()?,
+        )?;
+        Some(crate::time::date32(date))
+    }
+
+    /// The fiscal year's end (Date32) of a `year.month` label.
+    fn year_end(label: f64) -> Option<i32> {
+        if !label.is_finite() || label < 1900.0 {
+            return None;
+        }
+        let year = label.trunc();
+        let month = ((label - year) * 100.0).round();
+        if !(1.0..=12.0).contains(&month) {
+            return None;
+        }
+        crate::fiscal_calendar::period_end("KR", year as i32, None, month as u32)
+            .map(crate::time::date32)
+    }
+
+    /// The `ESTIMATE` rows of one snapshot of `instrument` (`cells` = feature id without the set →
+    /// value) received at `available_at_ns`; none without its estimate day.
+    pub fn rows(
+        cells: &BTreeMap<String, f64>,
+        instrument: &str,
+        available_at_ns: i64,
+        revision: &str,
+        computed_at_ns: i64,
+    ) -> Vec<ConsensusRow> {
+        let Some(observed_on) = cells.get("o1_estdate").copied().and_then(day_of) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for k in 1..=COLUMNS {
+            let label = format!("o4_r{:02}", k - 1);
+            if !cells
+                .get(&format!("{label}_dt_e"))
+                .is_some_and(|mark| *mark == 1.0)
+            {
+                continue;
+            }
+            let Some(period_end) = cells
+                .get(&format!("{label}_dt"))
+                .copied()
+                .and_then(year_end)
+            else {
+                continue;
+            };
+            for (metric, row, scale) in METRICS {
+                let Some(value) = cells
+                    .get(&format!("{row}_data{k}"))
+                    .map(|v| v * scale)
+                    .filter(|v| v.is_finite())
+                else {
+                    continue;
+                };
+                out.push(ConsensusRow {
+                    instrument_id: instrument.to_owned(),
+                    market: "KR".to_owned(),
+                    kind: Kind::Estimate,
+                    period_kind: Some("FY".to_owned()),
+                    period_end: Some(period_end),
+                    metric: metric.to_owned(),
+                    stat: "VALUE".to_owned(),
+                    firm: None,
+                    value: Some(value),
+                    text: None,
+                    observed_on,
+                    available_at_ns,
+                    source_id: SOURCE.to_owned(),
+                    source_revision: revision.to_owned(),
+                    currency: Some("KRW".to_owned()),
+                    rule_version: RULE_VERSION.to_owned(),
+                    computed_at_ns,
+                });
+            }
+        }
+        out
+    }
+}
+
+/// The `kr_est` snapshots of the features lake `features` (`<data>/lake/features`): per
+/// (permanent id, receipt instant), the receipt and the cells [`kis_estimates::rows`] reads.
+fn kr_est_snapshots(
+    features: &Path,
+) -> Result<BTreeMap<(String, i64), (i64, BTreeMap<String, f64>)>> {
+    let dataset = stock_domain::lake::FEATURES_DATASET;
+    let set = format!("market=KR/scope=INSTRUMENT/set={}", kis_estimates::SET);
+    let base = features.join(dataset).join(&set);
+    let mut periods: Vec<String> = match std::fs::read_dir(&base) {
+        Ok(entries) => entries
+            .filter_map(std::result::Result::ok)
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|name| name.starts_with("period="))
+            .collect(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error.into()),
+    };
+    periods.sort();
+    let prefix = format!("{}__", kis_estimates::SET);
+    let mut out: BTreeMap<(String, i64), (i64, BTreeMap<String, f64>)> = BTreeMap::new();
+    for period in periods {
+        let Some((_, batches)) = read_committed(features, dataset, &format!("{set}/{period}"))?
+        else {
+            continue;
+        };
+        for batch in &batches {
+            let ids = column::<StringArray>(batch, "instrument_id")?;
+            let instants = column::<Int64Array>(batch, "ts_ns")?;
+            let names = column::<StringArray>(batch, "feature_id")?;
+            let values = column::<Float64Array>(batch, "value")?;
+            let available = column::<Int64Array>(batch, "available_at_ns")?;
+            for i in 0..batch.num_rows() {
+                if values.is_null(i) {
+                    continue;
+                }
+                let Some(name) = names.value(i).strip_prefix(&prefix) else {
+                    continue;
+                };
+                if !kis_estimates::reads(name) {
+                    continue;
+                }
+                let snapshot = out
+                    .entry((ids.value(i).to_owned(), instants.value(i)))
+                    .or_insert_with(|| (available.value(i), BTreeMap::new()));
+                snapshot.0 = snapshot.0.max(available.value(i));
+                snapshot.1.insert(name.to_owned(), values.value(i));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The venue listings `(ticker, from, to)` of permanent id `id` in `master`, for [`ticker_at`].
+fn listing_windows(
+    master: &stock_symbol::SymbolMaster,
+    id: &str,
+) -> Vec<(String, i64, Option<i64>)> {
+    stock_symbol::CanonicalId::parse(id)
+        .map(|canonical| {
+            master
+                .listings_of(&canonical)
+                .into_iter()
+                .filter(|listing| listing.venue().is_some())
+                .map(|listing| {
+                    (
+                        listing.symbol().to_owned(),
+                        listing.valid_from_ns(),
+                        listing.valid_to_ns(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The KR run (module doc): the kept KIS opinions and the KIS estimate snapshots of the features
+/// lake `features` (each at its instrument's code in the symbol master of the canonical lake
+/// `canonical` at the receipt; a snapshot's row kept only when its value differs from the one its
+/// key last held — a re-issued estimate keeps its first receipt), each instrument's in its
+/// bucket, committed to the analysis lake `lake` one bucket at a time when `commit_rows`.
 ///
 /// # Errors
 ///
-/// A cache partition that cannot be read, or a commit the lake refused.
-pub fn produce_kr(lake: &Path, now_ns: i64, commit_rows: bool) -> Result<ConsensusRun> {
+/// A partition or the symbol master cannot be read, or a commit the lake refused.
+pub fn produce_kr(
+    canonical: &Path,
+    features: &Path,
+    lake: &Path,
+    now_ns: i64,
+    commit_rows: bool,
+) -> Result<ConsensusRun> {
     let mut run = ConsensusRun::default();
     let mut by_bucket: BTreeMap<u32, Vec<ConsensusRow>> = BTreeMap::new();
+    let mut instruments: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for cache_bucket in 0..crate::provider_cache::buckets_of("opinions") {
         let cache_partition = format!("source=kis/kind=opinions/bucket={cache_bucket:04}");
         let (_, cached) = crate::docstore::read::<crate::provider_cache::CacheRow>(
@@ -594,11 +814,42 @@ pub fn produce_kr(lake: &Path, now_ns: i64, commit_rows: bool) -> Result<Consens
             };
             let rows = kis::rows(&record, code, &entry.cache_key, now_ns);
             if !rows.is_empty() {
-                run.instruments += 1;
+                instruments.insert(code.to_owned());
             }
             by_bucket.entry(bucket_of(code)).or_default().extend(rows);
         }
     }
+    let master =
+        stock_symbol::arrow_io::load_committed(canonical, stock_domain::market::MarketId::Kr)
+            .map_err(|error| invalid(format!("symbol master KR: {error}")))?;
+    let mut listings: HashMap<String, Vec<(String, i64, Option<i64>)>> = HashMap::new();
+    let mut held: HashMap<(String, Option<i32>, String, i32), u64> = HashMap::new();
+    for ((id, _), (at, cells)) in kr_est_snapshots(features)? {
+        run.responses += 1;
+        let windows = listings
+            .entry(id.clone())
+            .or_insert_with(|| listing_windows(&master, &id));
+        let Some(code) = ticker_at(windows, at) else {
+            run.unresolved += 1;
+            continue;
+        };
+        let revision = format!("{}@{at}", kis_estimates::SET);
+        for row in kis_estimates::rows(&cells, &code, at, &revision, now_ns) {
+            let bits = row.value.map_or(0, f64::to_bits);
+            let key = (
+                code.clone(),
+                row.period_end,
+                row.metric.clone(),
+                row.observed_on,
+            );
+            if held.insert(key, bits) == Some(bits) {
+                continue;
+            }
+            instruments.insert(code.clone());
+            by_bucket.entry(bucket_of(&code)).or_default().push(row);
+        }
+    }
+    run.instruments = instruments.len();
     for bucket in 0..BUCKETS {
         let Some(rows) = by_bucket.remove(&bucket) else {
             continue;
@@ -708,24 +959,9 @@ pub fn produce_us(
                 run.responses += 1;
                 let id = ids.value(i);
                 let at = available.value(i);
-                let windows = listings.entry(id.to_owned()).or_insert_with(|| {
-                    stock_symbol::CanonicalId::parse(id)
-                        .map(|canonical| {
-                            master
-                                .listings_of(&canonical)
-                                .into_iter()
-                                .filter(|listing| listing.venue().is_some())
-                                .map(|listing| {
-                                    (
-                                        listing.symbol().to_owned(),
-                                        listing.valid_from_ns(),
-                                        listing.valid_to_ns(),
-                                    )
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default()
-                });
+                let windows = listings
+                    .entry(id.to_owned())
+                    .or_insert_with(|| listing_windows(&master, id));
                 let (Some(ticker), Some(day)) = (ticker_at(windows, at), new_york_day(at)) else {
                     run.unresolved += 1;
                     continue;

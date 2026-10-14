@@ -569,8 +569,10 @@ const OBSERVED_WITHIN_DAYS: i32 = 10;
 /// The fiscal-year estimates' rows (`consensus.v1`, N3): of `metric`, the fiscal year `ahead`
 /// years after the latest filed one (0 = the year in progress, the first fiscal year ending a
 /// month or more after it — a 52/53-week end beside its month end is the same year), its
-/// consensus average now, a week, a month and three months before (each the latest observation
-/// at most [`OBSERVED_WITHIN_DAYS`] before the day asked) and the change over the month.
+/// estimate now, a week, a month and three months before and the change over the month. A
+/// consensus average (US, `AVERAGE`) is the latest observation at most [`OBSERVED_WITHIN_DAYS`]
+/// before the day asked; a dated single estimate (KR KIS, `VALUE`) the latest made in the
+/// [`RECENCY_DAYS`] up to it — it stands until the next.
 fn estimate_cells(
     b: &mut Builder,
     s: &Sources,
@@ -596,7 +598,12 @@ fn estimate_cells(
         let why = if seen.is_empty() {
             cause(
                 ESTIMATES_NOT_PRODUCED,
-                format!("{label} — 연도별 전망치 없음"),
+                match s.market {
+                    stock_domain::market::MarketId::Kr => format!(
+                        "{label} — 연도별 전망치 없음 (KIS 종목추정실적은 약 200종목만 다루고, 추정 연도 표지를 남긴 수집부터 씀)"
+                    ),
+                    _ => format!("{label} — 연도별 전망치 없음"),
+                },
             )
         } else {
             cause(
@@ -642,9 +649,12 @@ fn estimate_cells(
             .copied()
             .filter(|row| {
                 row.period_end == Some(target)
-                    && row.stat == "AVERAGE"
                     && row.observed_on <= asked
-                    && row.observed_on >= asked - OBSERVED_WITHIN_DAYS
+                    && match row.stat.as_str() {
+                        "AVERAGE" => row.observed_on >= asked - OBSERVED_WITHIN_DAYS,
+                        "VALUE" => row.observed_on >= asked - RECENCY_DAYS,
+                        _ => false,
+                    }
             })
             .max_by_key(|row| row.observed_on);
         values.push(found.and_then(|row| row.value));
@@ -663,11 +673,16 @@ fn estimate_cells(
                 b.number(Num {
                     id: format!("CON-{}-{col}", rid.to_ascii_uppercase()),
                     input: "consensus",
-                    label: match analysts {
-                        Some(n) => format!(
+                    label: match (row.stat.as_str(), analysts) {
+                        ("VALUE", _) => {
+                            format!("{label} ({period} 종료 회계연도 · 단일 추정 · {observed} 작성)")
+                        }
+                        (_, Some(n)) => format!(
                             "{label} ({period} 종료 회계연도 · 평균 · {observed} 관찰 · 애널리스트 {n}명)"
                         ),
-                        None => format!("{label} ({period} 종료 회계연도 · 평균 · {observed} 관찰)"),
+                        (_, None) => {
+                            format!("{label} ({period} 종료 회계연도 · 평균 · {observed} 관찰)")
+                        }
                     },
                     value,
                     unit,
@@ -676,6 +691,9 @@ fn estimate_cells(
                     source: match row.source_id.as_str() {
                         consensus_rows::alpha_vantage::SOURCE => {
                             "Alpha Vantage EARNINGS_ESTIMATES (애널리스트 평균)".to_owned()
+                        }
+                        consensus_rows::kis_estimates::SOURCE => {
+                            "KIS 종목추정실적 (단일 추정 — 컨센서스 평균 아님)".to_owned()
                         }
                         other => other.to_owned(),
                     },
@@ -686,11 +704,16 @@ fn estimate_cells(
             None => Err(cause(
                 "CONSENSUS_NOT_OBSERVED",
                 format!(
-                    "{label} — {}의 관찰 없음 (그날 이전 {OBSERVED_WITHIN_DAYS}일 안)",
+                    "{label} — {}의 {}",
                     if back == 0 {
                         "오늘".to_owned()
                     } else {
                         format!("{back}일 전")
+                    },
+                    if of_metric.iter().any(|row| row.stat == "VALUE") {
+                        format!("추정 없음 (그날까지 {RECENCY_DAYS}일 안에 작성된 것)")
+                    } else {
+                        format!("관찰 없음 (그날 이전 {OBSERVED_WITHIN_DAYS}일 안)")
                     }
                 ),
             )),
