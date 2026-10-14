@@ -1156,6 +1156,10 @@ pub struct TossLiveVenue {
     published: Option<BrokerCashObservation>,
     /// New-risk notional accepted per KST trade date (raw, money scale).
     new_risk_sent: BTreeMap<String, i128>,
+    /// The reservation price each `MARKET` new-risk intent was admitted at
+    /// ([`BrokerAdapter::admit_planned`], `&self`), for the daily tally on its
+    /// accept.
+    reserved_at: std::sync::Mutex<BTreeMap<String, Price>>,
     /// The latest instant the venue was told of (poll, submit).
     clock_ns: i64,
     /// The live execd meets the credential-ownership contract
@@ -1241,6 +1245,7 @@ impl TossLiveVenue {
             faults: BTreeMap::new(),
             published: None,
             new_risk_sent: BTreeMap::new(),
+            reserved_at: std::sync::Mutex::new(BTreeMap::new()),
             clock_ns: 0,
             ownership_ok: false,
             backups: BTreeMap::new(),
@@ -1377,11 +1382,18 @@ impl TossLiveVenue {
     }
 
     /// The new-risk notional of `order` at the account's money scale: its
-    /// limit times its quantity (a new-risk `MARKET` has none to state).
-    fn new_risk_notional(&self, order: &OrderIntent) -> Result<i128, String> {
+    /// limit — for a `MARKET` order the plan's reservation price, the bound its
+    /// cash was reserved at — times its quantity. A `MARKET` order with no
+    /// reservation price stated has no notional to hold to the caps.
+    fn new_risk_notional(
+        &self,
+        order: &OrderIntent,
+        reservation_price: Option<Price>,
+    ) -> Result<i128, String> {
         let price = order
             .limit_price()
-            .ok_or("a new-risk MARKET order has no notional to hold to the caps")?;
+            .or(reservation_price)
+            .ok_or("a new-risk MARKET order without its reservation price has no notional")?;
         let notional = i128::from(price.raw())
             .checked_mul(i128::from(order.qty().raw()))
             .ok_or("the notional overflows")?;
@@ -1860,21 +1872,11 @@ impl TossLiveVenue {
                         "the key names order {order_id}; its row is awaited"
                     ))
                 }
-                TossSend::Refused { status, code, .. } if status == 409 => UnknownVerdict::Pending(
-                    format!("the first request is still being processed ({code})"),
-                ),
-                TossSend::Refused {
-                    status,
-                    code,
-                    message,
-                } if status == 422 && code.contains("idempotency") => {
-                    let reason = format!(
-                        "the key holds another request ({code}: {message}): an operator decides"
-                    );
-                    self.escalate(&intent, &reason);
-                    UnknownVerdict::ManualIntervention(reason)
-                }
-                // The key's first result was a refusal: nothing was placed.
+                // The key's first result was a refusal: nothing was placed. (A
+                // `409 request-in-progress`, a `422 idempotency-key-conflict`
+                // and a 5xx are the client's UNKNOWN fate, never a refusal:
+                // they arrive below as `Unknown` and are asked again — past
+                // the window the order lists decide.)
                 TossSend::Refused {
                     status,
                     code,
@@ -2744,6 +2746,18 @@ impl BrokerAdapter for TossLiveVenue {
     }
 
     fn admit(&self, order: &OrderIntent, purpose: Purpose) -> Result<(), VenueDeny> {
+        self.admit_planned(order, purpose, None)
+    }
+
+    /// [`BrokerAdapter::admit`] with the plan's reservation price: the bound a
+    /// new-risk `MARKET` order (a human market buy, §9-3) is held to the
+    /// `[[live]]` caps at — the price its cash was reserved at.
+    fn admit_planned(
+        &self,
+        order: &OrderIntent,
+        purpose: Purpose,
+        reservation_price: Option<Price>,
+    ) -> Result<(), VenueDeny> {
         if order.account_id() != self.config.account_id {
             return Err(VenueDeny::new(
                 "VENUE_ACCOUNT_MISMATCH",
@@ -2770,7 +2784,7 @@ impl BrokerAdapter for TossLiveVenue {
             return Ok(());
         }
         let notional = self
-            .new_risk_notional(order)
+            .new_risk_notional(order, reservation_price)
             .map_err(|reason| VenueDeny::new("VENUE_NEW_RISK_UNPRICED", reason, false))?;
         let per_order = self.cap_raw(self.config.order_notional_cap);
         if per_order.is_none_or(|cap| notional > cap) {
@@ -2799,6 +2813,11 @@ impl BrokerAdapter for TossLiveVenue {
                 ),
                 false,
             ));
+        }
+        if order.limit_price().is_none()
+            && let (Some(price), Ok(mut held)) = (reservation_price, self.reserved_at.lock())
+        {
+            held.insert(order.intent_id().to_string(), price);
         }
         Ok(())
     }
@@ -2851,8 +2870,13 @@ impl BrokerAdapter for TossLiveVenue {
                     };
                 };
                 self.bind(order.intent_id(), order.instrument_id(), &order_id);
+                let reserved = self
+                    .reserved_at
+                    .lock()
+                    .ok()
+                    .and_then(|held| held.get(order.intent_id()).copied());
                 if order.side() == Side::Buy
-                    && let Ok(notional) = self.new_risk_notional(order)
+                    && let Ok(notional) = self.new_risk_notional(order, reserved)
                 {
                     *self.new_risk_sent.entry(kst_date(now_ns)).or_insert(0) += notional;
                 }
@@ -2862,21 +2886,10 @@ impl BrokerAdapter for TossLiveVenue {
                     broker_org_no: None,
                 }
             }
-            // 409: the key's first request is still being processed — the
-            // order may exist. UNKNOWN; the in-window re-request settles it.
-            TossSend::Refused {
-                status: 409, code, ..
-            } => BrokerSubmitOutcome::Ambiguous {
-                stage: "409: a request under the key is in progress".to_string(),
-                code: Some(code),
-            },
-            // 422 idempotency-key-conflict: an order exists under the key.
-            TossSend::Refused {
-                status: 422, code, ..
-            } if code.contains("idempotency") => BrokerSubmitOutcome::Ambiguous {
-                stage: "422: the key already holds another request".to_string(),
-                code: Some(code),
-            },
+            // A `409 request-in-progress`, a `422 idempotency-key-conflict`
+            // and a 5xx never arrive as a refusal: the client's fate makes
+            // them `Unknown` (below) — the order may exist, and only the
+            // in-window re-request or the order lists say what it became.
             TossSend::Refused {
                 status: 401,
                 code,

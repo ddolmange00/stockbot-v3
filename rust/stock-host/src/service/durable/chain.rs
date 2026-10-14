@@ -2174,7 +2174,11 @@ impl DurableExecution {
                 now,
             );
         }
-        if let Err(deny) = broker.admit(&request.order, request.plan.purpose) {
+        if let Err(deny) = broker.admit_planned(
+            &request.order,
+            request.plan.purpose,
+            Some(request.plan.reservation_price),
+        ) {
             let settle = unsent(deny.reason, &deny.detail);
             return self.event_full(
                 &format!("{id}:venue-denied"),

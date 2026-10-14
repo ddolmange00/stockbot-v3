@@ -656,6 +656,25 @@ pub trait BrokerAdapter {
     /// The venue's refusal.
     fn admit(&self, order: &OrderIntent, purpose: Purpose) -> std::result::Result<(), VenueDeny>;
 
+    /// [`BrokerAdapter::admit`] with the plan's reservation price — the bound
+    /// a `MARKET` order's cash was reserved at, for a venue that holds new
+    /// risk to a notional cap (the live venue's `[[live]]` caps). The default
+    /// is [`BrokerAdapter::admit`]: a venue without caps decides as it always
+    /// did.
+    ///
+    /// # Errors
+    ///
+    /// The venue's refusal.
+    fn admit_planned(
+        &self,
+        order: &OrderIntent,
+        purpose: Purpose,
+        reservation_price: Option<Price>,
+    ) -> std::result::Result<(), VenueDeny> {
+        let _ = reservation_price;
+        self.admit(order, purpose)
+    }
+
     /// The request the venue would send for `order`, with every broker
     /// account field masked — the `execution_would_submits` payload. A
     /// function of the intent alone, so a re-drive states it again unchanged.
