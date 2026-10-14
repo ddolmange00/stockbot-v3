@@ -738,6 +738,48 @@ fn one_operator_file_renders_a_kr_and_us_deployment_every_loader_takes_and_the_r
         .collect();
     assert_eq!(served, ["KR-SHADOW-1", "US-SHADOW-1"]);
     assert!(!args(&config.execd_args).contains(&"--human-pipe"));
+    // Item A: execd in its own state directory under the state directory, with
+    // its own authority root there and the runtime's directory read only — in
+    // both files; the runtime keeps the deployment's authority root.
+    let state = world.root.0.join("state");
+    let execd_state = state.join(deploy::PAPER_EXECD_STATE_DIR);
+    for file in [deploy::STOCKCTL_FILE, deploy::FIRST_BOOT_FILE] {
+        let parsed = Config::parse(&std::fs::read_to_string(out.join(file)).expect("toml"))
+            .unwrap_or_else(|error| panic!("{file}: {error}"));
+        assert_eq!(
+            parsed.execd_state_dir.as_deref(),
+            Some(execd_state.as_path()),
+            "{file}"
+        );
+        assert!(
+            has(
+                &parsed.execd_args,
+                "--authority-root",
+                &execd_state.display().to_string()
+            ),
+            "{file}: {:?}",
+            parsed.execd_args
+        );
+        assert!(
+            has(
+                &parsed.execd_args,
+                "--shared-state",
+                &state.display().to_string()
+            ),
+            "{file}: {:?}",
+            parsed.execd_args
+        );
+        assert!(
+            has(
+                &parsed.runtime_args,
+                "--authority-root",
+                &world.root.0.join("authority").display().to_string()
+            ),
+            "{file}: {:?}",
+            parsed.runtime_args
+        );
+        assert!(!args(&parsed.runtime_args).contains(&"--shared-state"));
+    }
     // The platform STOP is recorded under a served account.
     assert!(
         generated
@@ -1707,6 +1749,11 @@ fn the_release_package_set_deploys_and_step_o_binds_what_deploy_init_binds() {
     assert!(
         set.iter()
             .any(|(id, _)| id.starts_with("S11_INTRADAY_MOMENTUM@")),
+        "{set:?}"
+    );
+    // §9-3 (lead 6e X4): the package of a person's lots is in every release set, ACTIVE.
+    assert!(
+        set.iter().any(|(id, _)| id == "HUMAN_MANUAL@1.0.0"),
         "{set:?}"
     );
 

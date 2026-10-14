@@ -31,8 +31,10 @@
 //! revision before the compare-and-swap:
 //!
 //! * a strategy the proposed set **drops** or **re-versions** while it still
-//!   has open lots (`open_positions`, `qty_raw <> 0`) or open candidates
-//!   (`candidate_record`, `state <> 'CLOSED'`) is [`PackagesError::OpenOwners`];
+//!   has open lots (`open_positions`, `qty_raw <> 0`, or a lot its management
+//!   still holds — `position_state` not `CLOSED`, an entry still working before
+//!   its first fill) or open candidates (`candidate_record`,
+//!   `state <> 'CLOSED'`) is [`PackagesError::OpenOwners`];
 //! * a package that any revision ever deployed as `RETIRED` cannot be deployed
 //!   `ACTIVE` or `NO_NEW` again ([`PackagesError::RetiredTerminal`]): `RETIRED`
 //!   is terminal (IMP-30 §6, `migrations/registry.sql`), and a new version is a
@@ -165,12 +167,22 @@ pub const ACTIVATE_REASON: &str = "stockctl packages activate";
 pub const SUPERSEDE_REASON: &str = "stockctl packages supersede";
 
 /// Open lots of one strategy: rows of `open_positions` it manages that still
-/// hold shares. A closed lot keeps its row at zero shares (the lot ledger lists
-/// every lot, open and closed), and any non-zero quantity counts, so a stored
-/// value the runner would not call open still blocks the change instead of
-/// admitting it.
-const OPEN_LOTS: &str =
-    "SELECT count(*) FROM open_positions WHERE management_owner_strategy = ?1 AND qty_raw <> 0";
+/// hold shares, and lots its management still holds — `position_state` rows
+/// pinned to it that are not `CLOSED` — counted once each. A closed lot keeps
+/// its row at zero shares (the lot ledger lists every lot, open and closed), and
+/// any non-zero quantity counts, so a stored value the runner would not call
+/// open still blocks the change instead of admitting it. The managed half is the
+/// lot whose entry still works before its first fill: a scan's entry is held by
+/// its open candidate, a person's (`plan/impl/STAGE-BOUNDARIES.md` §9-3,
+/// `HUMAN_MANUAL`) has no candidate, and its fill would land on a pin no set
+/// loads (`ORPHAN_LOT`, lead 6e X4 2026-10-14).
+const OPEN_LOTS: &str = "SELECT count(*) FROM (\
+     SELECT position_id FROM open_positions \
+      WHERE management_owner_strategy = ?1 AND qty_raw <> 0 \
+     UNION \
+     SELECT position_id FROM position_state \
+      WHERE json_extract(state_json, '$.pin.management_owner_strategy') = ?1 \
+        AND json_extract(state_json, '$.phase') IS NOT 'CLOSED')";
 
 /// Open candidates of one strategy, of any version: `candidate_record` rows that
 /// are not `CLOSED` (a closed candidate is final and cannot be revived).
@@ -1234,7 +1246,8 @@ pub struct OpenLots(BTreeMap<String, u64>);
 
 impl OpenLots {
     /// Counts the open lots of each of `strategies`: rows of `open_positions`
-    /// the strategy manages whose quantity is not zero.
+    /// the strategy manages whose quantity is not zero, and lots its management
+    /// still holds ([`OPEN_LOTS`]).
     ///
     /// # Errors
     ///

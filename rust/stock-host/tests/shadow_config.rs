@@ -3621,3 +3621,30 @@ fn the_live_list_is_the_live_roles_alone() {
     );
     assert_eq!(live.live_status(next).len(), 1);
 }
+
+/// Item A: the paper execd's isolated identity is held, not only declared - the
+/// process token is its declared principal and not the runtime's; a declaration
+/// missing, naming the runtime, or naming another principal is refused (its
+/// paper venues then `DISABLED`, `PAPER_IDENTITY_MISMATCH`).
+#[test]
+fn the_paper_execds_isolated_identity_is_the_process_token_never_the_declaration() {
+    use stock_host::shadow_config::{PAPER_IDENTITY_MISMATCH, paper_identity};
+    assert_eq!(PAPER_IDENTITY_MISMATCH, "PAPER_IDENTITY_MISMATCH");
+    assert!(paper_identity(None, Some("S-1-5-18")).is_err());
+    assert!(paper_identity(Some("S-1-5-21-1-2-3-1001"), None).is_err());
+    let same = paper_identity(Some("S-1-5-21-1-2-3-1001"), Some("S-1-5-21-1-2-3-1001"))
+        .expect_err("the runtime's own principal isolates nothing");
+    assert!(same.contains("nothing is isolated"), "{same}");
+    #[cfg(windows)]
+    {
+        let me = stock_ipc::windows::process_user_sid(None).expect("this process's principal");
+        assert_eq!(
+            paper_identity(Some(&me), Some("S-1-5-18")).as_deref(),
+            Ok(me.as_str()),
+            "run as the declared principal: held"
+        );
+        let other = paper_identity(Some("S-1-5-21-1-2-3-4242"), Some(&me))
+            .expect_err("run as another principal than the declared one");
+        assert!(other.contains("declared, not held"), "{other}");
+    }
+}

@@ -775,7 +775,11 @@ pub fn paper_manual_intervention(state_dir: &Path) -> Option<String> {
     if health["supervisor"]["health_stale"] == serde_json::Value::Bool(true) {
         return None;
     }
-    let bytes = std::fs::read(state_dir.join(crate::shadow_config::PAPER_STATUS_FILE)).ok()?;
+    // Execd's file, in its own directory once deploy moved it there (item A).
+    let bytes = std::fs::read(
+        crate::deploy::execd_state_dir(state_dir).join(crate::shadow_config::PAPER_STATUS_FILE),
+    )
+    .ok()?;
     let document: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     if document["schema"] != crate::shadow_config::PAPER_STATUS_SCHEMA {
         return None;

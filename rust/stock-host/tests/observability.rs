@@ -120,6 +120,7 @@ fn snapshot(execution_connected: bool, pending_orders: u32, unacked: u64) -> Sna
         storage_integrity: None,
         duplicate_orders: 0,
         driver_stall: None,
+        live_execution_connected: None,
     }
 }
 

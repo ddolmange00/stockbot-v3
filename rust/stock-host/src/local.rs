@@ -330,11 +330,10 @@ fn options() -> Result<Options> {
                 "the live execd role reads the runtime's state directory: --shared-state PATH",
             ));
         }
-        (ExecdRole::Shadow, Some(_)) => {
-            return Err(HostError::Contract(
-                "--shared-state belongs to the live execd role",
-            ));
-        }
+        // The Shadow / paper execd in its own state directory (item A,
+        // `deploy::PAPER_EXECD_STATE_DIR`): the runtime's, read only. Refused
+        // for any other service in `run`.
+        (ExecdRole::Shadow, Some(path)) => Some(PathBuf::from(path)),
         (ExecdRole::Shadow, None) => None,
     };
     if execd_role == ExecdRole::Live && shadow.is_none() {
@@ -753,6 +752,46 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     } else if options.execd_role == ExecdRole::Live {
         return Err(HostError::Contract("the live role is execd's"));
     }
+    if kind != ServiceKind::Execd && options.shared_state.is_some() {
+        return Err(HostError::Contract("--shared-state belongs to execd"));
+    }
+    // The Shadow / paper execd in its own state directory (item A): the runtime's
+    // is another, and the install's execution file was moved out of it — an execd
+    // that opened an empty file beside the unmoved one would run without its
+    // book. Checked before anything is created or opened.
+    if kind == ServiceKind::Execd
+        && options.execd_role == ExecdRole::Shadow
+        && let Some(shared) = &options.shared_state
+    {
+        if *shared == options.directory {
+            return Err(HostError::Contract(
+                "--shared-state is execd's own state directory: it names the runtime's",
+            ));
+        }
+        let unmoved = crate::deploy::unmoved_execd_files(shared);
+        if !unmoved.is_empty() {
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "event": crate::deploy::EXECD_STATE_NOT_MOVED,
+                    "detail": format!(
+                        "{} still in the runtime's state directory; execd's own is {} - \
+                         deploy-20261006.ps1 step p moves them (stack stopped)",
+                        unmoved
+                            .iter()
+                            .map(|path| path.display().to_string())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        options.directory.display()
+                    ),
+                })
+            );
+            return Err(HostError::Contract(
+                "EXECD_STATE_NOT_MOVED: execd's execution file still lies in the runtime's \
+                 state directory",
+            ));
+        }
+    }
     #[cfg(windows)]
     let mut human = match options.human {
         Some(config) if kind == ServiceKind::Runtime => {
@@ -798,6 +837,15 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         .pipe
         .as_ref()
         .filter(|_| live_role)
+        .map(|pipe| (pipe.execd_sid.clone(), pipe.runtime_sid.clone()));
+    // The Shadow / paper execd's declared own principal and the runtime's, its
+    // pipe's two (`--execd-sid`, `--runtime-sid`): where the deployment declares
+    // the isolated service identity, a paper venue opens only if the process
+    // token is the former (item A, `shadow_config::paper_identity`).
+    let paper_sids = options
+        .pipe
+        .as_ref()
+        .filter(|_| kind == ServiceKind::Execd && !live_role)
         .map(|pipe| (pipe.execd_sid.clone(), pipe.runtime_sid.clone()));
     // An adopted live execd's control channel: its own pipe's principals on
     // the telemetry endpoint of its namespace.
@@ -1292,6 +1340,27 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             // is DISABLED with that code.
             let mut kis = KisPaperOpener::new();
             let mut refusing;
+            // Declared is not held (item A, the live execd's HIGH-1 rule): where the
+            // deployment declares the isolated service identity, a paper venue opens
+            // only if this process runs as execd's own declared principal - never as
+            // the runtime's, which stockctl's spawn gives it.
+            let paper_identity =
+                (paper_permitted && deployment.paper_identity_required()).then(|| {
+                    crate::shadow_config::paper_identity(
+                        paper_sids.as_ref().map(|(execd_sid, _)| execd_sid.as_str()),
+                        paper_sids
+                            .as_ref()
+                            .map(|(_, runtime_sid)| runtime_sid.as_str()),
+                    )
+                });
+            if let Some(Err(why)) = &paper_identity {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({
+                        "event": crate::shadow_config::PAPER_IDENTITY_MISMATCH, "detail": why,
+                    })
+                );
+            }
             let opener: &mut dyn PaperBrokerOpener = if !PAPER_ORDER_LINKED {
                 refusing = RefusingPaperOpener(PaperOpenRefused::new(
                     PAPER_ORDER_FEATURE_ABSENT,
@@ -1303,6 +1372,12 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                     PAPER_ISOLATION_REQUIRED,
                     "the deployment declares neither the isolated service identity a \
                      credential-holding execd needs nor the paper identity exemption",
+                ));
+                &mut refusing
+            } else if let Some(Err(why)) = &paper_identity {
+                refusing = RefusingPaperOpener(PaperOpenRefused::new(
+                    crate::shadow_config::PAPER_IDENTITY_MISMATCH,
+                    why.clone(),
                 ));
                 &mut refusing
             } else {
@@ -1333,13 +1408,18 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             // Check 1 re-reads each account's kill switch from the runtime's own
             // rows right before a send (ARCHITECTURE §5-2: one row per account,
             // written by the runtime alone) — the paper accounts' as the Shadow
-            // ones' (plan/LIVE.md LIVE-13).
+            // ones' (plan/LIVE.md LIVE-13). The runtime's directory: `--shared-state`
+            // when execd runs in its own (item A), else execd's, the same one.
+            let runtime_state = options
+                .shared_state
+                .clone()
+                .unwrap_or_else(|| options.directory.clone());
             let kills: std::sync::Arc<dyn crate::execution::KillSource> =
                 std::sync::Arc::new(crate::execution::RuntimeKillReader::new(
-                    options.directory.join(crate::packages::RUNTIME_DATABASE),
+                    runtime_state.join(crate::packages::RUNTIME_DATABASE),
                 ));
             let execd = shadow_boot("venue", ShadowExecd::open(config, &host, at, opener))?
-                .following_demand(&options.directory)
+                .following_demand(&runtime_state)
                 .reading_kills(kills);
             drop(kis);
             let statuses = execd.paper_status(at);

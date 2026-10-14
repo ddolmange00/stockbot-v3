@@ -1019,7 +1019,7 @@ fn the_declared_paths_match_the_committed_generations() {
             (22, 23),
             (23, 24),
             (24, 25),
-            // gen 26: judgment-layer memory (other session)
+            (25, 26),
             (26, sqlite::RUNTIME_SCHEMA_VERSION)
         ]
     );
@@ -1592,6 +1592,110 @@ fn runtime_generation_15_to_16_lets_the_heartbeat_say_paper_and_carries_its_row(
     assert_eq!(
         columns(&conn, "runtime_heartbeat"),
         columns(&fresh_conn, "runtime_heartbeat")
+    );
+}
+
+/// Generation 25 → 26 (§9-3, lead 6e 10-14): `human_handoff_resolutions` admits ISSUED and
+/// REFUSED — the runner issued or refused a person's order — each with its registered code,
+/// beside FILL, RECONCILE and EXPIRY, whose code may stay absent. Every resolution comes across
+/// unchanged with no code, the table stays append-only and its columns are a fresh file's.
+#[test]
+fn runtime_generation_25_to_26_admits_issued_and_refused_resolutions() {
+    let scratch = Scratch::new("runtime-25-to-26");
+    write_generation_one(scratch.path(), RUNTIME_V1, &runtime_rows(&["CONSUMED"]));
+    let mut conn = Connection::open(scratch.path()).expect("open");
+    migrate::migrate(&mut conn, DbKind::Runtime, 1, 25).expect("reach generation 25");
+    let handoff = |conn: &Connection, id: &str| {
+        conn.execute(
+            "INSERT INTO human_runtime_receipts VALUES (?1, 'KR', '{}', '{}')",
+            [id],
+        )
+        .expect("a receipt");
+        conn.execute(
+            "INSERT INTO human_execution_handoffs (command_id, account_id, handoff_json) \
+             VALUES (?1, 'KR', '{}')",
+            [id],
+        )
+        .expect("a handoff");
+    };
+    handoff(&conn, "cmd-expired");
+    conn.execute(
+        "INSERT INTO human_handoff_resolutions \
+         (command_id, account_id, position_id, resolution, cause, resolved_at_ns) \
+         VALUES ('cmd-expired', 'KR', 'KR:lot', 'EXPIRY', 'cmd-expired', 5)",
+        [],
+    )
+    .expect("a generation-25 resolution");
+    handoff(&conn, "cmd-issued");
+    let issued = "INSERT INTO human_handoff_resolutions \
+         (command_id, account_id, position_id, resolution, cause, resolved_at_ns, code) \
+         VALUES ('cmd-issued', 'KR', 'KR:lot#KR', 'ISSUED', 'buy:cmd-issued', 6, \
+                 'HUMAN_ORDER_ISSUED')";
+    assert!(
+        conn.execute(issued, []).is_err(),
+        "generation 25 has neither ISSUED nor a code"
+    );
+
+    let report =
+        migrate::migrate(&mut conn, DbKind::Runtime, 25, 26).expect("generation 25 migrates");
+    assert_eq!((report.from, report.to, report.steps_applied), (25, 26, 2));
+    assert_eq!(user_version(scratch.path()), 26);
+    let carried: (String, String, Option<String>) = conn
+        .query_row(
+            "SELECT resolution, cause, code FROM human_handoff_resolutions \
+              WHERE command_id = 'cmd-expired'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("the resolution is carried");
+    assert_eq!(
+        carried,
+        ("EXPIRY".to_owned(), "cmd-expired".to_owned(), None)
+    );
+    conn.execute(issued, [])
+        .expect("ISSUED with its code is a resolution");
+    handoff(&conn, "cmd-refused");
+    assert!(
+        conn.execute(
+            "INSERT INTO human_handoff_resolutions \
+             (command_id, account_id, position_id, resolution, cause, resolved_at_ns) \
+             VALUES ('cmd-refused', 'KR', 'KR:lot#KR', 'REFUSED', 'KILL_ENGAGED', 7)",
+            [],
+        )
+        .is_err(),
+        "a REFUSED resolution names its code"
+    );
+    assert!(
+        conn.execute(
+            "INSERT INTO human_handoff_resolutions \
+             (command_id, account_id, position_id, resolution, cause, resolved_at_ns, code) \
+             VALUES ('cmd-refused', 'KR', 'KR:lot#KR', 'CANCELLED', 'x', 7, 'X')",
+            [],
+        )
+        .is_err(),
+        "an unknown resolution is still refused"
+    );
+    assert!(
+        conn.execute(
+            "UPDATE human_handoff_resolutions SET code = 'X' WHERE command_id = 'cmd-expired'",
+            []
+        )
+        .is_err(),
+        "the table stays append-only"
+    );
+    assert!(
+        conn.execute("DELETE FROM human_handoff_resolutions", [])
+            .is_err()
+    );
+
+    let fresh = Scratch::new("runtime-26-fresh");
+    let fresh_conn = Connection::open(fresh.path()).expect("open");
+    fresh_conn
+        .execute_batch(sqlite::RUNTIME_DDL)
+        .expect("the current DDL");
+    assert_eq!(
+        columns(&conn, "human_handoff_resolutions"),
+        columns(&fresh_conn, "human_handoff_resolutions")
     );
 }
 

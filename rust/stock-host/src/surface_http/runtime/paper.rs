@@ -600,7 +600,8 @@ fn venue_read(
     decl: Option<&PaperDecl>,
     now_ns: i64,
 ) -> VenueRead {
-    let path = state_dir.join(PAPER_STATUS_FILE);
+    // Execd's file, in its own directory once deploy moved it there (item A).
+    let path = crate::deploy::execd_state_dir(state_dir).join(PAPER_STATUS_FILE);
     let read = read_status_file(&path, PAPER_STATUS_SCHEMA, "venues");
     let declared = decl.is_some();
     let blank = |status: &str, reason: String, file: Value| {
