@@ -1785,6 +1785,75 @@ fn live_command(id: &str, kind: &str, revision: u64, reason: &str) -> Value {
     })
 }
 
+/// §9-3 U8 (de 38b23f63c): a held lot's stop raise is on every order
+/// account's row — a live one too — and goes to that account, never refused as
+/// a market command, with its new stop alone. The fixture's runtime holds no
+/// lot, so the runtime refuses it: the door asked it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lots_stop_raise_goes_to_its_order_account_with_its_new_stop_alone() {
+    let fx = fixture("stop-raise", true);
+    let terms = LiveDeclared {
+        venue: "TOSS".into(),
+        declaration_sha256: "b".repeat(64),
+        cash_validity_ns: 60_000_000_000,
+    };
+    let running = serve_with(&fx, live_config(&fx, &terms), Ok(PRINCIPAL)).await;
+    let addr = running.addr;
+    let envelope = availability(addr).await;
+    let token = token(&envelope);
+    let row = live_row(&envelope, "STOP_RAISE");
+    assert_eq!(row["allowed"], true, "{row}");
+    assert_eq!(row["risk_class"], "RISK_REDUCING");
+    let raise = |id: &str, payload: Value| {
+        json!({
+            "command_id": id,
+            "kind": "STOP_RAISE",
+            "target": {"kind": "POSITION", "id": "POS-1"},
+            "expected_revision": 7,
+            "reason": "손절 올림",
+            "account": LIVE_ACCOUNT,
+            "payload": payload,
+        })
+    };
+    for (id, payload, code) in [
+        ("desk-raise-0000001", json!({}), "DESK_ORDER_FIELD_MISSING"),
+        (
+            "desk-raise-0000002",
+            json!({"stop": "70000", "qty": "1"}),
+            "DESK_ORDER_FIELD_INVALID",
+        ),
+        (
+            "desk-raise-0000003",
+            json!({"stop": "70000.5"}),
+            "DESK_ORDER_FIELD_INVALID",
+        ),
+    ] {
+        let reply = post(addr, &token, &raise(id, payload)).await;
+        assert_eq!((reply.status, reply.code().as_str()), (422, code), "{id}");
+    }
+    // A lot names its account; the account itself is not its target.
+    let mut system = raise("desk-raise-0000004", json!({"stop": "70000"}));
+    system["target"] = json!({"kind": "SYSTEM", "id": LIVE_ACCOUNT});
+    system.as_object_mut().unwrap().remove("account");
+    let reply = post(addr, &token, &system).await;
+    assert_eq!(
+        (reply.status, reply.code().as_str()),
+        (422, "TARGET_REFUSED")
+    );
+    assert_eq!(fx.door.calls.load(Ordering::SeqCst), 0, "nothing sent yet");
+    let sent = post(
+        addr,
+        &token,
+        &raise("desk-raise-0000005", json!({"stop": "70000"})),
+    )
+    .await;
+    assert_eq!(sent.status, 202, "{}", String::from_utf8_lossy(&sent.body));
+    let receipt = settled(addr, "desk-raise-0000005").await;
+    assert_eq!(receipt["kind"], "STOP_RAISE", "{receipt}");
+    assert_eq!(fx.door.calls.load(Ordering::SeqCst), 1, "{receipt}");
+    running.stop().await.unwrap();
+}
+
 fn approval_rows(state: &Path) -> i64 {
     Connection::open(state.join("human.sqlite"))
         .unwrap()

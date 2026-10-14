@@ -1466,6 +1466,52 @@ fn reason_auto(data: &mut Map<String, Value>) {
     }
 }
 
+/// The keys [`put_order_reading`] puts on an `open_orders` row.
+const ORDER_READING_KEYS: [&str; 5] = ["human", "working", "cancelling", "position_id", "filled"];
+
+/// Puts on one `open_orders` row how a person's `ORDER_CANCEL` / `ORDER_MODIFY` reads that order
+/// (§9-3, [`read::OrderReading`] — the runtime's own reader): `human`, `working`, `cancelling`,
+/// `position_id` (the lot it was placed for) and `filled`; each `null` with its reason when the
+/// order could not be read. A cancel or a correction is a person's working order's alone (`human`,
+/// `working`, not `cancelling`) — the runtime refuses any other.
+fn put_order_reading(
+    row: &mut Value,
+    readings: &BTreeMap<String, Result<read::OrderReading, String>>,
+) {
+    let Some(object) = row.as_object_mut() else {
+        return;
+    };
+    let reading = object
+        .get("intent_id")
+        .and_then(Value::as_str)
+        .and_then(|id| readings.get(id));
+    let why = match reading {
+        Some(Ok(r)) => {
+            object.insert("human".into(), Value::Bool(r.human));
+            object.insert("working".into(), Value::Bool(r.working));
+            object.insert("cancelling".into(), Value::Bool(r.cancelling));
+            object.insert("position_id".into(), Value::String(r.position_id.clone()));
+            object.insert("filled".into(), Value::String(r.filled.clone()));
+            return;
+        }
+        Some(Err(error)) => blank::error(
+            "이 주문이 사람의 취소 · 정정 대상인지 읽지 못함",
+            "runtime.sqlite execution_intents",
+            error,
+            None,
+        ),
+        None => blank::unjudgeable(
+            "이 주문의 집행 기록이 없음 — 사람의 취소 · 정정 대상인지 읽을 행이 없음",
+            "runtime.sqlite execution_intents",
+            "행 없음",
+        ),
+    };
+    for key in ORDER_READING_KEYS {
+        object.insert(key.into(), Value::Null);
+        object.insert(format!("{key}_blank_reason"), why.clone());
+    }
+}
+
 fn fill_row(fill: &read::Fill, read: &InstrumentMap, names: &NameIndex) -> Value {
     let market = read.market(&fill.instrument_id);
     let symbol = read.symbol(&fill.instrument_id);
@@ -2727,7 +2773,16 @@ fn account_model(
                 "pending_buys".into(),
                 Value::Array(mine(&facts.pending_buys)),
             );
-            data.insert("open_orders".into(), Value::Array(mine(&facts.open_orders)));
+            // Each open order as a person's ORDER_CANCEL / ORDER_MODIFY reads it (§9-3): the
+            // order popup offers a cancel or a correction on a person's working order only.
+            let open_orders: Vec<Value> = mine(&facts.open_orders)
+                .into_iter()
+                .map(|mut row| {
+                    put_order_reading(&mut row, &facts.order_readings);
+                    row
+                })
+                .collect();
+            data.insert("open_orders".into(), Value::Array(open_orders));
             data.insert("book_blank_reason".into(), Value::Null);
         }
         _ => {
@@ -4065,5 +4120,46 @@ mod tests {
         );
         assert_eq!(judge_venue(&evidence(&["SHADOW"], true)).kind, "UNKNOWN");
         assert_eq!(judge_venue(&evidence(&[], false)).kind, "SHADOW");
+    }
+
+    /// An open order carries the runtime's own reading of it for a person's cancel /
+    /// correction (§9-3): read, unreadable (the reader's error as the reason), or without an
+    /// execution record — every null with its reason.
+    #[test]
+    fn an_open_order_carries_its_reading_for_a_persons_cancel_or_correction() {
+        let readings = BTreeMap::from([
+            (
+                "I-1".to_string(),
+                Ok(read::OrderReading {
+                    human: true,
+                    working: true,
+                    cancelling: false,
+                    position_id: "KR-SHADOW-1:L-1".into(),
+                    filled: "3".into(),
+                }),
+            ),
+            ("I-2".to_string(), Err("record unreadable".to_string())),
+        ]);
+        let put = |id: &str| {
+            let mut row = json!({"intent_id": id, "qty": "10"});
+            put_order_reading(&mut row, &readings);
+            row
+        };
+        let read = put("I-1");
+        assert_eq!(
+            (&read["human"], &read["working"], &read["cancelling"]),
+            (&json!(true), &json!(true), &json!(false))
+        );
+        assert_eq!(read["position_id"], "KR-SHADOW-1:L-1");
+        assert_eq!(read["filled"], "3");
+        assert!(read.get("human_blank_reason").is_none());
+        for (id, needle) in [("I-2", "record unreadable"), ("I-3", "행 없음")] {
+            let row = put(id);
+            for key in ORDER_READING_KEYS {
+                assert_eq!(row[key], Value::Null, "{id} {key}");
+                let why = row[format!("{key}_blank_reason")].to_string();
+                assert!(why.contains(needle), "{id} {key}: {why}");
+            }
+        }
     }
 }

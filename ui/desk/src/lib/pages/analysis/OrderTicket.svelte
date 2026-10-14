@@ -15,6 +15,8 @@
    * - 손절 올림(§9-3 STOP_RAISE, U8): 차트의 보유 손절선(그 로트에서 러너가 지키는 손절)을 끌면 올림 제안이 생긴다. 지금 손절 이하면
    *   보내기 전에 그 까닭으로 막고(올리기만), 위험 축소라 낡은 revision 도 통과한다. 원래 선은 러너가 적용을 확인한 뒤 장부를 다시
    *   읽을 때 옮겨진다(미리 옮기지 않는다). 서버가 이 명령을 내놓기 전에는 그 까닭과 함께 잠긴다.
+   * - 미체결(§9-3, 리드 10-15): 고른 계좌 장부의 이 종목 주문 — 사람이 낸 진행 중 주문만 취소 · 정정(러너 판독 그대로,
+   *   WorkingOrders.svelte). 정정은 원주문 취소 뒤 새 주문이라 확정 전에 그 대가를 먼저 말한다.
    */
   import { onDestroy, untrack } from 'svelte';
   import { reasonText } from '../../blank';
@@ -32,6 +34,8 @@
   import { accountPath } from '../auto/paper';
   import { moneyText } from '../auto/view';
   import { orderDraft } from './orderDraft.svelte';
+  import WorkingOrders from './WorkingOrders.svelte';
+  import { workingOrderOf, type WorkingOrder } from './workingOrders';
   import { orderPreviewPath, parseOrderPreview, rateText, type OrderPreviewEnvelope } from './orderPreview';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
@@ -118,6 +122,7 @@
   const ids = $derived(new Set(instrumentIds));
   const lots = $derived<LotRow[]>((book?.data.lots ?? []).filter((l) => ids.has(l.instrument_id)));
   const openOrders = $derived((book?.data.open_orders ?? []).filter((o) => typeof o.instrument_id === 'string' && ids.has(o.instrument_id)));
+  const working = $derived(openOrders.map(workingOrderOf).filter((o): o is WorkingOrder => o !== null));
   const lot = $derived<LotRow | null>(lots.find((l) => l.position_id === orderDraft.sellLot) ?? lots[0] ?? null);
 
   // ── 손절 올림(STOP_RAISE) — 보유 로트의 러너 손절을 차트에 그리고, 끈 자리를 올림 제안으로 ──
@@ -347,7 +352,7 @@
               <button type="button" class="submit" aria-disabled={!raiseGate.ok} onclick={fireRaise}>손절 올림 보내기</button>
               <button type="button" class="tb" onclick={() => (orderDraft.raise = null)}>제안 지우기</button>
             </div>
-            {#if raiseGate.why}<p class="why">{raiseGate.why}</p>{/if}
+            {#if raiseGate.why}<p class="why">{raiseGate.why}</p>{:else if raiseGate.ok}{@const note = acct?.commands.find((c) => c.kind === 'STOP_RAISE')?.notice}{#if note}<p class="sub">{note}</p>{/if}{/if}
             {#if raiseSend}
               {#if raiseSend.refused}<p class="why">보내지 않음 — {raiseSend.refused.message}</p>{/if}
               {#if raiseSend.unknown}<p class="why">결과 미확정 — 영수증 확인 {raiseSend.unknown === 'checking' ? '중' : '불가 — 명령 기록에서 다시 확인'}</p>{/if}
@@ -478,9 +483,7 @@
           </div>
         {/each}
 
-        {#if openOrders.length}
-          <p class="dim">이 계좌의 이 종목 미체결 {openOrders.length}건 — 정정 · 취소는 사람이 낸 주문만, 러너가 처리하게 된 뒤 열림</p>
-        {/if}
+        <WorkingOrders orders={working} {acct} {liveOn} loaded={book !== null} />
       </div>
     </section>
   {/if}
