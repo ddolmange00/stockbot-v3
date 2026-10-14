@@ -2,7 +2,7 @@
 //! request without a process cache (the worker keeps nothing between requests), and every read
 //! that fails is kept as its cause, never as an empty value.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use chrono::{Datelike, Duration, NaiveDate};
@@ -121,6 +121,155 @@ pub struct Sources {
     /// The instrument's KSD corporate schedule known at the instant (KR; empty for US — the
     /// depository is Korea's), or why none.
     pub ksd: Result<Vec<KsdEvent>, Cause>,
+    /// The instrument's KR earnings filings known at the instant (G7 L1/L2: its IR notices and
+    /// its preliminary results; empty for US), or why none.
+    pub kr_earnings: Result<KrEarnings, Cause>,
+}
+
+/// One KR IR notice as read from its document (`events.v1` `market=KR/source=dart_ir`,
+/// `IR_SCHEDULED` — `stock-filings ir-notices`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct IrNotice {
+    /// DART's receipt number.
+    pub rcept_no: String,
+    /// The filing's day (`rcept_dt`).
+    pub filed: NaiveDate,
+    /// The IR's day.
+    pub day: NaiveDate,
+    /// Its time (KST `HH:MM`), when stated.
+    pub time: Option<String>,
+    /// Its purpose, as filed.
+    pub purpose: Option<String>,
+    /// The purpose is the period's results.
+    pub earnings: bool,
+    /// The filing corrects an earlier one.
+    pub corrected: bool,
+    /// The corrected filing's day, when stated.
+    pub corrects: Option<NaiveDate>,
+}
+
+/// One KR preliminary-results filing the DART poll saw (`영업(잠정)실적(공정공시)` …): the
+/// period's results, released.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preliminary {
+    /// DART's receipt number.
+    pub rcept_no: String,
+    /// The filing's day.
+    pub filed: NaiveDate,
+    /// The filing name.
+    pub report_nm: String,
+}
+
+/// An instrument's KR earnings filings known at the instant.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KrEarnings {
+    /// Its IR notices read.
+    pub ir: Vec<IrNotice>,
+    /// Its IR notices whose document could not be read (no day).
+    pub unread: usize,
+    /// Its preliminary results.
+    pub preliminary: Vec<Preliminary>,
+    /// The IR producer committed a partition of the years read.
+    pub ir_committed: bool,
+    /// The poll committed a partition of the years read.
+    pub poll_committed: bool,
+}
+
+/// Whether a DART filing name is a preliminary-results disclosure (`영업(잠정)실적(공정공시)`,
+/// `연결재무제표기준영업(잠정)실적(공정공시)`, a correction included).
+pub fn is_preliminary_results(report_nm: &str) -> bool {
+    let key: String = report_nm.chars().filter(|c| !c.is_whitespace()).collect();
+    key.contains("(잠정)실적") || key.contains("잠정실적")
+}
+
+/// `symbol`'s KR earnings filings as known at `as_of_ns` ([`KrEarnings`]) over the KSD window's
+/// years: the IR notices `dart_ir` read, and the poll's preliminary-results filings. A row is the
+/// symbol's by its payload's `stock_code` (DART's row verbatim; the producer copies it), matched on
+/// the text before the JSON is parsed — the poll holds every listed company's filings.
+fn read_kr_earnings(canonical: &Path, symbol: &str, as_of_ns: i64) -> Result<KrEarnings, Cause> {
+    use arrow::array::{Array, Int64Array, StringArray};
+    let unreadable = |what: String| cause("KR_EARNINGS_FILINGS_UNREADABLE", what);
+    let marker = format!("\"stock_code\":\"{symbol}\"");
+    let day = |text: &str, format: &str| NaiveDate::parse_from_str(text.trim(), format).ok();
+    let mut out = KrEarnings::default();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for year in ksd_years(as_of_ns) {
+        for source in ["dart_ir", "dart_list_poll"] {
+            let partition = format!("market=KR/source={source}/period={year:04}");
+            let batches =
+                match stock_analysis::ingest::read_committed(canonical, "events", &partition) {
+                    Ok(Some((_, batches))) => batches,
+                    Ok(None) => continue,
+                    Err(e) => return Err(unreadable(format!("{partition}: {e}"))),
+                };
+            if source == "dart_ir" {
+                out.ir_committed = true;
+            } else {
+                out.poll_committed = true;
+            }
+            for batch in &batches {
+                let text = |name: &str| {
+                    batch
+                        .column_by_name(name)
+                        .and_then(|c| c.as_any().downcast_ref::<StringArray>())
+                        .ok_or_else(|| unreadable(format!("{partition}: no text column {name}")))
+                };
+                let payloads = text("payload_json")?;
+                let kinds = text("event_kind")?;
+                let quality = text("quality")?;
+                let available = batch
+                    .column_by_name("available_at_ns")
+                    .and_then(|c| c.as_any().downcast_ref::<Int64Array>())
+                    .ok_or_else(|| unreadable(format!("{partition}: no available_at_ns")))?;
+                for i in 0..batch.num_rows() {
+                    if available.is_null(i)
+                        || available.value(i) > as_of_ns
+                        || !payloads.value(i).contains(&marker)
+                    {
+                        continue;
+                    }
+                    let payload: Value = serde_json::from_str(payloads.value(i))
+                        .map_err(|e| unreadable(format!("{partition}: payload: {e}")))?;
+                    let field = |name: &str| payload[name].as_str().unwrap_or("").trim().to_owned();
+                    let rcept_no = field("rcept_no");
+                    let filed = day(&field("rcept_dt"), "%Y%m%d");
+                    if !seen.insert(format!("{source}:{rcept_no}")) {
+                        continue;
+                    }
+                    if source == "dart_ir" {
+                        let read = (quality.value(i) == "HEALTHY")
+                            .then(|| (filed, day(&field("ir_day"), "%Y-%m-%d")));
+                        let Some((Some(filed), Some(ir_day))) = read else {
+                            out.unread += 1;
+                            continue;
+                        };
+                        out.ir.push(IrNotice {
+                            rcept_no,
+                            filed,
+                            day: ir_day,
+                            time: payload["ir_time"].as_str().map(str::to_owned),
+                            purpose: payload["purpose"].as_str().map(str::to_owned),
+                            earnings: payload["earnings"].as_bool().unwrap_or(false),
+                            corrected: payload["corrected"].as_bool().unwrap_or(false),
+                            corrects: payload["corrects"]
+                                .as_str()
+                                .and_then(|text| day(text, "%Y-%m-%d")),
+                        });
+                    } else if kinds.value(i) == "DISCLOSURE_FILED"
+                        && is_preliminary_results(&field("report_nm"))
+                        && let Some(filed) = filed
+                    {
+                        out.preliminary.push(Preliminary {
+                            rcept_no,
+                            filed,
+                            report_nm: field("report_nm"),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// One KSD corporate schedule event (`events.v1` `source=kis_ksd`, `CORPORATE_SCHEDULE`): its
@@ -303,6 +452,8 @@ pub struct Needs {
     pub pattern: bool,
     /// The KSD corporate schedule (`events.v1` `kis_ksd`: dividends, meetings, lockups …).
     pub ksd: bool,
+    /// The KR earnings filings (`events.v1` `dart_ir` IR notices, the poll's preliminary results).
+    pub kr_earnings: bool,
 }
 
 impl Needs {
@@ -315,6 +466,7 @@ impl Needs {
         dividends: true,
         pattern: true,
         ksd: true,
+        kr_earnings: true,
     };
 
     /// What `sections` read — each one's own sources and those of the facts it cites (the cover
@@ -328,6 +480,7 @@ impl Needs {
             dividends: false,
             pattern: false,
             ksd: false,
+            kr_earnings: false,
         };
         for section in sections {
             match *section {
@@ -355,6 +508,7 @@ impl Needs {
                 "calendar" => {
                     needs.dividends = true;
                     needs.ksd = true;
+                    needs.kr_earnings = true;
                 }
                 "dilution" => needs.ksd = true,
                 _ => {}
@@ -572,6 +726,11 @@ impl Sources {
                 (false, _) => not_requested("예탁원 일정"),
                 (true, MarketId::Us) => Ok(Vec::new()),
                 (true, MarketId::Kr) => read_ksd(&canonical_lake(root), symbol, as_of_ns),
+            },
+            kr_earnings: match (needs.kr_earnings, market_id) {
+                (false, _) => not_requested("IR·잠정실적 공시"),
+                (true, MarketId::Us) => Ok(KrEarnings::default()),
+                (true, MarketId::Kr) => read_kr_earnings(&canonical_lake(root), symbol, as_of_ns),
             },
         })
     }
@@ -1076,4 +1235,25 @@ pub fn filed_instant_ns(text: &str) -> Option<i64> {
     }
     let date = NaiveDate::parse_from_str(text.get(..10)?, "%Y-%m-%d").ok()?;
     Some(day_after_ns(date.num_days_from_ce() - 719_163))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_preliminary_results;
+
+    /// The preliminary-results filings, a correction included; not another results filing.
+    #[test]
+    fn preliminary_results_are_known_by_their_name() {
+        assert!(is_preliminary_results("영업(잠정)실적(공정공시)"));
+        assert!(is_preliminary_results(
+            "연결재무제표기준영업(잠정)실적(공정공시)"
+        ));
+        assert!(is_preliminary_results(
+            "[기재정정]연결재무제표기준영업(잠정)실적(공정공시)"
+        ));
+        assert!(!is_preliminary_results(
+            "매출액또는손익구조30%(대규모법인은15%)이상변동"
+        ));
+        assert!(!is_preliminary_results("기업설명회(IR)개최(안내공시)"));
+    }
 }
