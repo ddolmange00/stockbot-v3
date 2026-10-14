@@ -2,7 +2,7 @@
   /**
    * 러너 관측 — 지금(정합 4, `ui.runtime_observations.v1`): 러너가 틱마다 보지만 커밋하지 않는 값.
    * - 추가 매수 차단 · 사람 확인 필요 = 러너가 마지막으로 적은 "지금 집합"(없음 = 러너가 없음을 적음, 아직 기록 없음 = 읽은 기간에 적은 적 없음).
-   * - 이 세션의 유니버스 제외 · 건너뛴 계획 초안(항목마다 가장 새 사유) · 모의 계좌 메모 · 생산자 거부 · 국장 하한.
+   * - 이 세션의 유니버스 제외 · 건너뛴 계획 초안(항목마다 가장 새 사유) · 계좌 메모(모의 · 실거래) · 생산자 거부 · 국장 하한.
    * 값은 러너의 말 그대로 — 코드는 용어집 말로, 원문은 툴팁. 화면은 판정·점수를 만들지 않는다. 1분 박자로 다시 읽는다.
    */
   import { requestRuntime } from '../../data/client.svelte';
@@ -117,7 +117,7 @@
         <dt>건너뛴 계획 초안</dt>
         <dd>{#if n.skipped_drafts.length}{@render rowsOf(n.skipped_drafts)}{:else}<span class="dim">없음</span>{/if}</dd>
       </div>
-      {#if n.paper.length}<div><dt>모의 계좌</dt><dd>{@render rowsOf(n.paper)}</dd></div>{/if}
+      {#if n.accounts.length}<div><dt>계좌</dt><dd>{@render rowsOf(n.accounts)}</dd></div>{/if}
       {#if n.refusals.length}<div><dt>생산자 거부</dt><dd>{@render rowsOf(n.refusals)}</dd></div>{/if}
       {#if n.floors.length}<div><dt>국장 하한</dt><dd>{@render rowsOf(n.floors)}</dd></div>{/if}
     </dl>

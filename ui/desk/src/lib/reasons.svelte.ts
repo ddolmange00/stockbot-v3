@@ -280,16 +280,14 @@ const ARG_LABEL: Readonly<Record<string, string>> = {
   atoms: '조건',
   name: '이름',
   number: '번호',
-  check: '어긋난 확인',
 };
 
 /**
  * 닫힌 낱말 인자의 값 → 화면 말(인자 이름별 — 레지스트리 인자 타입에는 값 사전이 없다). 원문 값은 사유의 원 코드와 함께 툴팁에 남는다.
  */
-const ARG_VALUE: Readonly<Record<string, Readonly<Record<string, string>>>> = {
-  // 진입 관문 동등성 결함이 가리키는 계획기 확인 칸(de plan/gate.rs `Column`, PLAN_GATE_PARITY{check=…}).
-  check: { Truth: '브로커 대조', Disclosure: '공시 차단', Designation: '종목 지정', Event: '시장 사건 나이', Quote: '호가', Vi: '변동성 완화 장치', Band: '스타터 밴드' },
-};
+// 지금 값 사전이 있는 인자는 없다 — PLAN_GATE_PARITY{check=…}(관문 확인 칸)는 de B4(cf5087382)에서 퇴역, 관문이 특징 층의 상태 칸을 다시
+// 읽지 않아 두 판독이 어긋날 일이 없다.
+const ARG_VALUE: Readonly<Record<string, Readonly<Record<string, string>>>> = {};
 
 function valueWord(name: string, value: unknown): string | null {
   return typeof value === 'string' && Object.hasOwn(ARG_VALUE, name) && Object.hasOwn(ARG_VALUE[name], value) ? ARG_VALUE[name][value] : null;
