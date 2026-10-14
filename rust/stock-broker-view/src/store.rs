@@ -39,6 +39,11 @@ pub const SCHEMA: &str = "toss_account.v1";
 /// microseconds). An unchanged order row keeps its old `written_at_us`, so the
 /// rows alone cannot tell a fresh history from one the service stopped reading.
 pub const ORDERS_PULLED_KEY: &str = "orders_pulled_at_us";
+/// `meta` key: the fingerprint of the Toss account the latest snapshot was read from
+/// (`stock_broker_toss::model::account_fingerprint` of its `accountSeq`), written in the same
+/// transaction as the snapshot. The live execd states the same fingerprint per live account, so
+/// the desk compares the two before it compares any holding (lead 2026-10-15).
+pub const ACCOUNT_FINGERPRINT_KEY: &str = "account_fingerprint";
 /// The schema of the `order_limits` row's document (written by
 /// `service::Service`'s limits read, read by the desk's order preview): what
 /// Toss itself states an order would meet — the commission rates, and per
@@ -260,17 +265,29 @@ impl Store {
     }
 
     /// Commits one sync atomically: the receipt and its events, the snapshot
-    /// history row and the latest snapshot. (The Python producer wrote the
+    /// history row, the latest snapshot and the fingerprint of the account it was
+    /// read from ([`ACCOUNT_FINGERPRINT_KEY`]). (The Python producer wrote the
     /// receipt before the snapshot so a crash between the two could not lose an
     /// event; one transaction makes the pair all-or-nothing.)
     ///
     /// # Errors
     ///
     /// SQLite; nothing is written then.
-    pub fn commit_sync(&mut self, receipt: &Receipt, snapshot: &Value, now_us: i64) -> Result<()> {
+    pub fn commit_sync(
+        &mut self,
+        receipt: &Receipt,
+        snapshot: &Value,
+        account_fingerprint: &str,
+        now_us: i64,
+    ) -> Result<()> {
         let tx = self.conn.transaction()?;
         insert_receipt(&tx, &receipt.to_value(), now_us)?;
         put_snapshot(&tx, Some(&receipt.sync_id), snapshot, now_us)?;
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![ACCOUNT_FINGERPRINT_KEY, account_fingerprint],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -666,6 +683,9 @@ pub struct AccountRead {
     /// [`ORDERS_PULLED_KEY`]: the last whole order-history read (`None` = never
     /// recorded, e.g. a store from before the key or one only migrated).
     pub orders_pulled_us: Option<i64>,
+    /// [`ACCOUNT_FINGERPRINT_KEY`]: the account the latest snapshot was read from
+    /// (`None` = no sync committed since the key existed).
+    pub account_fingerprint: Option<String>,
     /// `orders` by order id.
     pub orders: Table,
     /// `entry_reviews` by position id.
@@ -823,9 +843,18 @@ impl Reader {
             )
             .optional()?
             .and_then(|text| text.parse::<i64>().ok());
+        let account_fingerprint = self
+            .conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                params![ACCOUNT_FINGERPRINT_KEY],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
         Ok(AccountRead {
             snapshot,
             orders_pulled_us,
+            account_fingerprint,
             orders: self
                 .table("SELECT order_id, doc, written_at_us FROM orders ORDER BY order_id")?,
             reviews: self.table(
