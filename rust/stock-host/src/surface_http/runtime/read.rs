@@ -790,6 +790,23 @@ pub struct RunnerSections {
     pub members: BTreeMap<(String, String), RunnerMember>,
 }
 
+/// One open order as a person's `ORDER_CANCEL` / `ORDER_MODIFY` is evaluated against it
+/// (STAGE-BOUNDARIES §9-3) — read by the runtime's own reader
+/// (`service::durable::control::human_orders`, de bc4cdb31a), never by a copy of its rule.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrderReading {
+    /// Its plan is a person's: only such an order is cancelled or corrected by a command.
+    pub human: bool,
+    /// Working at the venue: not ended, no cancel pending, its state known.
+    pub working: bool,
+    /// A cancel of it is in flight (an attempt the venue has not refused).
+    pub cancelling: bool,
+    /// The lot it was placed for (`<account>:<lot id>`).
+    pub position_id: String,
+    /// Filled so far, a decimal at the quantity's scale.
+    pub filled: String,
+}
+
 /// What one poll read from `runtime.sqlite`.
 #[derive(Clone, Debug, Default)]
 pub struct RuntimeFacts {
@@ -821,6 +838,10 @@ pub struct RuntimeFacts {
     pub reservations: Vec<(String, Row)>,
     pub pending_buys: Vec<(String, Row)>,
     pub open_orders: Vec<(String, Row)>,
+    /// `intent_id →` how a person's `ORDER` command reads that open order ([`OrderReading`]),
+    /// or why its account and instrument could not be read. An open order with no entry has no
+    /// execution record.
+    pub order_readings: BTreeMap<String, Result<OrderReading, String>>,
     pub runs: Vec<Run>,
     pub issued_seq: Option<i64>,
     pub journal_at_ns: Option<i64>,
@@ -1640,6 +1661,51 @@ pub fn runtime_facts(conn: &Connection, now_ns: i64) -> Sql<RuntimeFacts> {
             ("limit_price", "limit_price_raw", "price_scale"),
         ],
     )?;
+    // How a person's ORDER command reads each open order (§9-3): the runtime's own reader, once
+    // per account and instrument with an open order, inside this snapshot. A reader error is
+    // that pair's orders' reason, never the poll's failure.
+    let pairs: BTreeSet<(String, String)> = facts
+        .open_orders
+        .iter()
+        .filter_map(|(account, row)| {
+            let instrument = row.get("instrument_id")?.as_str()?;
+            Some((account.clone(), instrument.to_string()))
+        })
+        .collect();
+    for (account, instrument) in pairs {
+        match crate::service::durable::control::human_orders(&tx, &account, &instrument) {
+            Ok(rows) => {
+                for row in rows {
+                    facts.order_readings.insert(
+                        row.order.intent_id.clone(),
+                        Ok(OrderReading {
+                            human: row.order.human,
+                            working: row.order.working,
+                            cancelling: row.cancelling,
+                            position_id: row.order.position_id.clone(),
+                            filled: fixed(row.order.filled),
+                        }),
+                    );
+                }
+            }
+            Err(error) => {
+                for (owner, row) in &facts.open_orders {
+                    let here = *owner == account
+                        && row.get("instrument_id").and_then(Value::as_str)
+                            == Some(instrument.as_str());
+                    if let Some(id) = row
+                        .get("intent_id")
+                        .and_then(Value::as_str)
+                        .filter(|_| here)
+                    {
+                        facts
+                            .order_readings
+                            .insert(id.to_string(), Err(error.to_string()));
+                    }
+                }
+            }
+        }
+    }
     {
         let mut stmt = tx.prepare(
             "SELECT r.run_id, r.account_id, r.replay_mode, r.opened_at_ns, s.sealed_at_ns, \
