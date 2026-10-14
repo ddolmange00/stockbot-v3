@@ -326,6 +326,43 @@ fn analysis_deep_states(py: Python<'_>, lake_root: &str, market: &str) -> PyResu
     Ok(out.unbind())
 }
 
+/// 미장 `ticker` 의 N-PORT 펀드 보유(`stock_analysis::nport_models::load_stock_holders`, 등록 펀드·ETF
+/// 마다 자기 직전 보고 대비)를 `as_of_ns` 시점으로 — `ui.nport_stock_holders.v1` JSON 문자열, 앞 `limit`
+/// 펀드(요약은 전부). 심볼 마스터가 그 시각의 티커를 모르면 `None`. `canonical_root` = `…/lake/canonical`
+/// (nport_contributions · 심볼 마스터), `analysis_root` = 분석 lake(발행주식수).
+#[pyfunction]
+#[pyo3(signature = (canonical_root, analysis_root, ticker, as_of_ns, limit))]
+fn nport_stock_holders(
+    py: Python<'_>,
+    canonical_root: &str,
+    analysis_root: &str,
+    ticker: &str,
+    as_of_ns: i64,
+    limit: usize,
+) -> PyResult<Option<String>> {
+    use stock_analysis::nport_models::{Lakes, load_stock_holders_by_ticker};
+
+    let (canonical, analysis) = (Path::new(canonical_root), Path::new(analysis_root));
+    let holders = py
+        .detach(|| {
+            load_stock_holders_by_ticker(
+                Lakes {
+                    canonical,
+                    analysis,
+                },
+                ticker,
+                as_of_ns,
+                limit,
+            )
+        })
+        .map_err(analysis_err)?;
+    holders
+        .map(|holders| {
+            serde_json::to_string(&holders).map_err(|e| PyRuntimeError::new_err(e.to_string()))
+        })
+        .transpose()
+}
+
 // ── filing documents · digests (`stock_analysis::filings`) ─────────────────
 
 fn outcome_list<'py>(
@@ -878,6 +915,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(provider_cache_get, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_index, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_states, m)?)?;
+    m.add_function(wrap_pyfunction!(nport_stock_holders, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_stage1_key, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_merged, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_put, m)?)?;

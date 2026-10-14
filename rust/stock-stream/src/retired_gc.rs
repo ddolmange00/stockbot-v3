@@ -106,16 +106,21 @@ pub struct RetiredGc {
     pub skipped: Option<String>,
 }
 
-/// Every retired partition below `<root>/<dataset>`, in path order.
+/// Every retired partition below `<root>/<dataset>`, in path order. `dataset`
+/// is one safe path component (`layout::check_name`), checked before anything
+/// is joined or walked: an absolute path or `..` never reaches the walk (7th
+/// safety audit F5).
 ///
 /// # Errors
 ///
-/// A directory that exists and cannot be listed; a marker that cannot be read
+/// A dataset that is not one safe path component; a directory that exists and
+/// cannot be listed; a marker that cannot be read
 /// ([`stock_lake::LakeError::CorruptRetired`]).
 pub fn retired_partitions(
     root: &Path,
     dataset: &str,
 ) -> Result<Vec<RetiredPartition>, StreamError> {
+    layout::check_name("dataset", dataset)?;
     let mut found = Vec::new();
     let mut pending = vec![(root.join(dataset), Vec::<String>::new())];
     while let Some((dir, segments)) = pending.pop() {
