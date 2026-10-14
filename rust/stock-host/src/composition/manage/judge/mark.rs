@@ -138,6 +138,7 @@ pub(in crate::composition::manage) fn mark_tick(
             ext: None,
             command: None,
             invalidated: None,
+            kill: None,
             now,
         };
         let lanes = LotLanes {

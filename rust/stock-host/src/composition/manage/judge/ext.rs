@@ -111,6 +111,7 @@ pub(in crate::composition::manage) fn ext_tick(
             ext: Some(&facts),
             command: None,
             invalidated: None,
+            kill: None,
             now,
         };
         let lanes = LotLanes {

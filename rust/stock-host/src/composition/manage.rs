@@ -3894,7 +3894,7 @@ impl ManageRuntime {
                     .code()
                 );
                 let mut lot = work.take(id)?;
-                let result = kill_step(work, &mut lot, *killed, now, &what, reason);
+                let result = judge::kill_tick(work, &mut lot, *killed, now, &what, reason);
                 work.put(lot);
                 result?;
             }
@@ -11700,59 +11700,6 @@ fn pyramided(state: &PositionState) -> i64 {
 }
 
 // ── kill and human commands ──────────────────────────────────────────────────
-
-/// The kill switch for one lot: the reducer's latch and the cancels it asks
-/// for — the lot frozen alone when its books refuse the event ([`contained`]).
-/// A frozen lot's books take nothing but truth, yet its working buys still
-/// stop, whether it was frozen before this kill or by it: their cancel needs
-/// no book, only the venue's record of each order. The reducer's latch
-/// follows once a reconciliation lifts the freeze.
-fn kill_step(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    engaged: bool,
-    now: i64,
-    what: &str,
-    reason: CancelReason,
-) -> Result<(), ManageError> {
-    // §4-1: a kill ends re-arming for good — the legs it withdrew, and any
-    // that expired around it, wait for a new decision, not the release.
-    // (A package lookup never fails a kill: the cancels below still go out.)
-    if engaged
-        && work
-            .package(lot)
-            .is_ok_and(|package| package.invalidation.is_some())
-        && let Some(ladder) = lot.memory.ladder.as_mut()
-        && ladder.rearm_off.is_none()
-    {
-        ladder.rearm_off = Some(RearmOff::Kill);
-    }
-    if !lot.memory.contradicted {
-        contained(work, lot, Cause::Kill, what, |work, lot| {
-            let ordering = work.key(PriorityClass::Safety, 0, format!("kill:{engaged}@{now}"))?;
-            let transition = reduce(
-                lot,
-                &PositionEvent::Kill { ordering, engaged },
-                Quality::Healthy,
-                &HoldPolicy,
-            )?;
-            reap(work, lot, &transition, reason)
-        })?;
-    }
-    if engaged && lot.memory.contradicted {
-        let working: Vec<String> = lot
-            .memory
-            .buys
-            .iter()
-            .filter(|(_, track)| track.working())
-            .map(|(intent_id, _)| intent_id.clone())
-            .collect();
-        for intent_id in working {
-            want_cancel(work, lot, &intent_id, reason)?;
-        }
-    }
-    Ok(())
-}
 
 /// A human command for the lot's whole quantity or more protects it; one for
 /// less reduces it.

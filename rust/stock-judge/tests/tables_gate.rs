@@ -434,6 +434,46 @@ fn property_12_refuses_a_sell_held_by_an_unknown_the_tag_let_pass() {
         .expect("new risk may wait on an unknown");
 }
 
+/// Property 13 (AGENTS §2, lead 6e): a block of new risk never stops a protective exit — the
+/// shipped gate's kill, block and drain rows are its adds', entries', discretionary sells' and
+/// reduces' only; a row a protective request reaches through one refuses the table, the same row
+/// reached by an add alone does not.
+#[test]
+fn property_13_refuses_a_protective_exit_stopped_by_a_block_of_new_risk() {
+    let catalogue = catalogue();
+    let table = |when: &str| {
+        format!(
+            "[table]\nmachine = \"gate\"\nversion = \"t\"\nevents = [\"request\"]\n\
+             classes = [\"class_protective\", \"class_add\"]\n\
+             protective_classes = [\"class_protective\"]\n\
+             new_risk_blocks = [\"lot_kill_engaged\"]\n\n\
+             [[row]]\nid = \"k\"\nevent = \"request\"\nwhen = \"{when}\"\n\
+             do = [\"hold(NEW_RISK_BLOCKED)\"]\ncode = \"NEW_RISK_BLOCKED\"\n\n\
+             [[row]]\nid = \"default\"\nwhen = \"TRUE\"\n"
+        )
+    };
+    let refused = Table::<Gate>::load(
+        &table("(class_protective OR class_add) AND lot_kill_engaged"),
+        &catalogue,
+        &Spelled,
+    )
+    .expect_err("a kill holding a protective exit");
+    assert!(refused.to_string().contains("property 13"), "{refused}");
+    Table::<Gate>::load(
+        &table("class_add AND lot_kill_engaged"),
+        &catalogue,
+        &Spelled,
+    )
+    .expect("the kill holds an add");
+    let gate = Table::<Gate>::load(GATE, &catalogue, &Spelled).expect("gate");
+    assert_eq!(gate.protective_classes(), ["class_protective"]);
+    assert!(
+        gate.new_risk_blocks()
+            .iter()
+            .any(|atom| atom == "lot_kill_engaged")
+    );
+}
+
 /// A human command for a lot already leaving (`request_binds_exit`, `protect_step`): the lot's
 /// books and the session hold it as any protective request; the sell ceiling, the working sell,
 /// the backoff and the ledger do not - it passes to the effector, which binds it to the working

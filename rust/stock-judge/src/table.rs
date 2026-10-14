@@ -122,6 +122,8 @@ pub struct Table<M: Machine> {
     events: BTreeSet<String>,
     classes: Vec<String>,
     sell_classes: Vec<String>,
+    protective_classes: Vec<String>,
+    new_risk_blocks: Vec<String>,
     rows: Vec<Row<M>>,
     hash: TableHash,
 }
@@ -149,6 +151,12 @@ struct HeaderDoc {
     /// The classes that sell (property 12).
     #[serde(default)]
     sell_classes: Vec<String>,
+    /// The classes a protective exit takes (property 13).
+    #[serde(default)]
+    protective_classes: Vec<String>,
+    /// The atoms that block new risk — the kill, the account's block, a drain (property 13).
+    #[serde(default)]
+    new_risk_blocks: Vec<String>,
 }
 
 /// One event or a list of them.
@@ -226,10 +234,21 @@ impl<M: Machine> Table<M> {
             .table
             .sell_classes
             .iter()
+            .chain(&doc.table.protective_classes)
             .find(|class| !doc.table.classes.contains(class))
         {
             return Err(JudgeError::Document(format!(
-                "the sell class `{class}` is not one of the table's classes"
+                "the sell or protective class `{class}` is not one of the table's classes"
+            )));
+        }
+        if let Some(atom) = doc
+            .table
+            .new_risk_blocks
+            .iter()
+            .find(|atom| catalogue.predicate(atom).is_none())
+        {
+            return Err(JudgeError::Document(format!(
+                "the table declares the new-risk block `{atom}`, which is no catalogue predicate"
             )));
         }
         let owner = owner_of(M::ID);
@@ -255,6 +274,8 @@ impl<M: Machine> Table<M> {
             events,
             classes: doc.table.classes.clone(),
             sell_classes: doc.table.sell_classes.clone(),
+            protective_classes: doc.table.protective_classes.clone(),
+            new_risk_blocks: doc.table.new_risk_blocks.clone(),
             rows,
             hash: table_hash(&doc),
         };
@@ -285,6 +306,16 @@ impl<M: Machine> Table<M> {
     /// The classes that sell (property 12).
     pub fn sell_classes(&self) -> &[String] {
         &self.sell_classes
+    }
+
+    /// The classes a protective exit takes (property 13).
+    pub fn protective_classes(&self) -> &[String] {
+        &self.protective_classes
+    }
+
+    /// The atoms that block new risk (property 13).
+    pub fn new_risk_blocks(&self) -> &[String] {
+        &self.new_risk_blocks
     }
 
     /// The rows, in priority order; the last is the default row.
@@ -416,6 +447,13 @@ fn table_hash(doc: &TableDoc) -> TableHash {
             "classes\u{1f}{}\u{1f}{}\u{1e}",
             doc.table.classes.join("\u{1d}"),
             doc.table.sell_classes.join("\u{1d}")
+        ));
+    }
+    if !doc.table.protective_classes.is_empty() || !doc.table.new_risk_blocks.is_empty() {
+        hasher.update(format!(
+            "protective\u{1f}{}\u{1f}{}\u{1e}",
+            doc.table.protective_classes.join("\u{1d}"),
+            doc.table.new_risk_blocks.join("\u{1d}")
         ));
     }
     for row in &doc.row {

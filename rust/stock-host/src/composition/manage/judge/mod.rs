@@ -35,6 +35,7 @@ mod closed;
 mod effect;
 mod ext;
 mod human;
+mod kill;
 mod levels;
 mod lot;
 mod mark;
@@ -65,6 +66,7 @@ pub(super) use close::close_tick;
 pub(super) use closed::closed_tick;
 pub(super) use ext::ext_tick;
 pub(super) use human::human_tick;
+pub(super) use kill::kill_tick;
 pub(super) use mark::mark_tick;
 
 /// The events of the exit table the host judges on so far (S6 slices: a print, a bar, the
@@ -214,6 +216,10 @@ impl Judgment {
             let read = resolve::<lot::LotCtx<'static>>(catalogue, Extended::ID, event, predicates)?;
             reads.insert((Extended::ID, event), read);
         }
+        // The kill: the re-arm latch.
+        let predicates = set.ladder_rearm.predicates_for(Some("kill"));
+        let read = resolve::<lot::LotCtx<'static>>(catalogue, LadderRearm::ID, "kill", predicates)?;
+        reads.insert((LadderRearm::ID, "kill"), read);
         // The candidate's close: the re-arm latch (the lot) and the ladder (each rung).
         let predicates = set.ladder_rearm.predicates_for(Some("candidate_closed"));
         let read = resolve::<lot::LotCtx<'static>>(
@@ -470,6 +476,25 @@ pub(super) fn hold_unjudged<M: Machine>(
             HoldReason::Unjudged,
             Some(format!("{}.{row}: {detail}", M::ID)),
         );
+    }
+}
+
+/// The sources of an event that carries no lanes (the kill): none — the boot resolved that its
+/// rows read no feature column, else this refuses rather than judge them blind.
+pub(super) fn lanes_unread(
+    judgment: &Judgment,
+    machine: &'static str,
+    event: &'static str,
+) -> Result<Sources, ManageError> {
+    let reads = judgment.reads(machine, event)?;
+    if reads.features.is_empty() {
+        Ok(Sources::default())
+    } else {
+        Err(ManageError::Judgment(format!(
+            "`{machine}` on `{event}` reads the feature columns {:?}, but the event carries no \
+             lanes",
+            reads.features
+        )))
     }
 }
 

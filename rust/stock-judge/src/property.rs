@@ -14,6 +14,7 @@
 //! | 10 | an acting row (actions or a next state) that reads a `skip` atom under `NOT` - where an unknown read as false becomes true - names why that is safe (the predicate's `under_not`) | here — a refusal |
 //! | 11 | a refusal-coded atom is read positively (the gate forces it true and names its first false one) | here — a refusal |
 //! | 12 | a sell request is never held by an unknown the tag let pass: every row a sell class can reach (that class true, the table's other classes false, every other atom unknown) reads a `hold` atom only with the predicate's `exit_hold_basis` (lead 6e 2026-10-14; AGENTS §2 — no block of new risk may stop a protective exit) | here — a refusal |
+//! | 13 | a block of new risk never stops a protective exit (AGENTS §2): no row a protective class can reach (as in 12) reads one of the table's `new_risk_blocks` — the kill, the account's block, a drain (lead 6e 2026-10-14) | here — a refusal |
 
 use stock_strategy::eval::{Column, ColumnInput, Kleene};
 
@@ -126,6 +127,26 @@ pub fn findings<M: Machine>(table: &Table<M>, catalogue: &Catalogue) -> Vec<Find
                         detail: format!(
                             "`{class}` reaches the row and `{atom}` holds it unknown without an \
                              exit hold basis: a sell would wait on an unknown"
+                        ),
+                    });
+                }
+            }
+        }
+    }
+    for class in table.protective_classes() {
+        for row in table.rows() {
+            if !reachable(row, table.classes(), class) {
+                continue;
+            }
+            for atom in row.condition.inputs() {
+                if table.new_risk_blocks().contains(atom) {
+                    found.push(Finding {
+                        number: 13,
+                        severity: Severity::Refusal,
+                        row: row.id.clone(),
+                        detail: format!(
+                            "`{class}` reaches the row and `{atom}` blocks new risk: a block of \
+                             new risk would stop a protective exit"
                         ),
                     });
                 }

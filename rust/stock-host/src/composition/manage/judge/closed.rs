@@ -71,6 +71,7 @@ pub(in crate::composition::manage) fn closed_tick(
             ext: None,
             command: None,
             invalidated: Some(invalidated),
+            kill: None,
             now,
         };
         let lanes = LotLanes {

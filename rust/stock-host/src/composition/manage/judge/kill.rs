@@ -1,0 +1,106 @@
+//! The kill switch for one lot (preservation map C10.1 `kill_step`): the re-arm latch of an
+//! X-model lot goes off for good when a kill engages (ladder.rearm k1 — a resumption is a new
+//! decision, never the release; the first latch kept), then the effector: the reducer's own latch
+//! (`Kill`) and the cancels it asks for, the lot frozen alone when its books refuse the event; a
+//! frozen lot's working buys still stop — their cancel needs no book, only the venue's record of
+//! each order. Exits are untouched, and no block of new risk may stop one (property 13).
+
+use stock_domain::quality::Quality;
+use stock_judge::machines::LadderRearm;
+use stock_judge::{Machine, Outcome, Subject, decide_batch};
+use stock_position::{HoldPolicy, PositionEvent};
+use stock_runtime::queue::PriorityClass;
+
+use super::super::{
+    CancelReason, Cause, InstrumentGates, ManageError, ManagedLot, Work, contained, reap, reduce,
+    want_cancel,
+};
+use super::lot::LotCtx;
+use super::memory::{rearm_state, set_rearm_state};
+use super::{lanes_unread, matrix};
+
+/// The kill switch `engaged` (or released) for `lot` at `now` (module doc); `what` names the call,
+/// `reason` the cancels.
+pub(in crate::composition::manage) fn kill_tick(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    engaged: bool,
+    now: i64,
+    what: &str,
+    reason: CancelReason,
+) -> Result<(), ManageError> {
+    // The latch (a package lookup never fails a kill: without one the latch is not judged, and
+    // the cancels below still go out).
+    if let Ok(package) = work.package(lot)
+        && let Some(before) = rearm_state(lot)
+    {
+        let judgment = work.judgment;
+        let decided = {
+            let ctx = LotCtx {
+                lot,
+                package,
+                instrument: &InstrumentGates::UNKNOWN,
+                price: None,
+                suspected: false,
+                bar: None,
+                close: None,
+                ext: None,
+                command: None,
+                invalidated: None,
+                kill: Some(engaged),
+                now,
+            };
+            let sources = lanes_unread(judgment, LadderRearm::ID, "kill")?;
+            let judged = matrix(
+                judgment,
+                LadderRearm::ID,
+                "kill",
+                std::slice::from_ref(&ctx),
+                sources,
+                now,
+            )?;
+            decide_batch(
+                &judgment.set().ladder_rearm,
+                &[Subject {
+                    state: before,
+                    event: Some("kill".to_owned()),
+                }],
+                &judged.atoms,
+            )?
+            .into_iter()
+            .next()
+        };
+        if let Some(decided) = decided
+            && let Outcome::Decided(decision) = &decided.chain
+            && decision.next != before
+        {
+            set_rearm_state(lot, decision.next);
+        }
+    }
+    // The effector: the reducer's latch and its cancels.
+    if !lot.memory.contradicted {
+        contained(work, lot, Cause::Kill, what, |work, lot| {
+            let ordering = work.key(PriorityClass::Safety, 0, format!("kill:{engaged}@{now}"))?;
+            let transition = reduce(
+                lot,
+                &PositionEvent::Kill { ordering, engaged },
+                Quality::Healthy,
+                &HoldPolicy,
+            )?;
+            reap(work, lot, &transition, reason)
+        })?;
+    }
+    if engaged && lot.memory.contradicted {
+        let working: Vec<String> = lot
+            .memory
+            .buys
+            .iter()
+            .filter(|(_, track)| track.working())
+            .map(|(intent_id, _)| intent_id.clone())
+            .collect();
+        for intent_id in working {
+            want_cancel(work, lot, &intent_id, reason)?;
+        }
+    }
+    Ok(())
+}
