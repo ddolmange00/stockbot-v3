@@ -939,6 +939,18 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             .as_ref()
             .is_some_and(|config| !config.paper_venues().is_empty());
     let deployment = deployment.with_paper_venues(false)?;
+    // A task-started Shadow / paper execd (owner decision 7) belongs to a deployment that
+    // declares the isolated service identity: a stockctl.toml carrying `[execd_task]` beside a
+    // manifest without it is refused, so a task never runs execd under the paper exemption.
+    if options.adopted
+        && options.execd_role == ExecdRole::Shadow
+        && !deployment.paper_identity_required()
+    {
+        return Err(HostError::Contract(
+            "--stockctl-config starts the Shadow / paper execd only where host_deployment.json \
+             declares the isolated service identity",
+        ));
+    }
     let paper_permitted = paper_declared && deployment.permits_paper_credentials();
     deployment.verify_rollback()?;
     // THE cutover step, before any SQLite file exists: a live legacy daemon, an autostart

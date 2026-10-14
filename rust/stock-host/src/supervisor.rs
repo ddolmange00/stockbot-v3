@@ -378,10 +378,13 @@ impl Managed {
     /// up, with its role's code: its task's failed run or its dropped pipe
     /// (its fault), a pipe another principal serves (its connection's note),
     /// or no pipe yet. `None` when it is up, or it is not adopted, or it gates
-    /// nothing.
+    /// nothing, or its task has not been run yet (the boot has not reached it).
     fn adoption_shortfall(&self) -> Option<String> {
         let adoption = self.adoption.as_ref()?;
         if self.up() || !adoption.role().gates_boot() {
+            return None;
+        }
+        if self.adopt_deadline.is_none() && self.started_at_ns.is_none() {
             return None;
         }
         let role = adoption.role();
@@ -2191,6 +2194,8 @@ mod tests {
             "the read model is spawned"
         );
         let (said, mut requests) = stand_in(&mut supervisor, task_runs);
+        // Before its task is run (the runtime still booting) it names no shortfall.
+        assert_eq!(supervisor.services[1].adoption_shortfall(), None);
         let state_dir = scratch.0.clone();
         supervisor
             .start_execd(&state_dir, 1)
