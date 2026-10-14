@@ -17,7 +17,8 @@
 
 <div class="receipt" class:compact data-phase={receipt.phase}>
   <p class="head">
-    <span class="phase">{say('commandPhase', receipt.phase)}{waiting ? ' — 전달이 끝나지 않아 다음 stock-human 실행 때 복구' : ''}</span>
+    <!-- 바뀐 단어만 --dur-flash 감쇠 강조(명세 "영수증이 바뀐다") — 단계가 바뀔 때마다 다시. -->
+    {#key receipt.phase}<span class="phase fresh">{say('commandPhase', receipt.phase)}{waiting ? ' — 전달이 끝나지 않아 다음 stock-human 실행 때 복구' : ''}</span>{/key}
     · {say('humanCommand', receipt.kind, `명령 종류 값 없음 — ${reasonText(null)}`)}
     {#if receipt.target}· 대상 <span class="mono">{receipt.target.kind}:{receipt.target.id}</span>{/if}
     {#if receipt.ledger?.received_at}· 접수 {kstStamp(receipt.ledger.received_at, now.ms)}{:else if receipt.asked_at}· 요청 {kstStamp(receipt.asked_at, now.ms)}{/if}
@@ -42,6 +43,26 @@
 </div>
 
 <style>
+  .fresh {
+    animation: fresh var(--dur-flash) var(--ease);
+  }
+
+  @keyframes fresh {
+    from {
+      background: color-mix(in srgb, var(--pt) 22%, transparent);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .fresh {
+      animation: none;
+    }
+  }
+
+  :global(:root[data-motion='reduce']) .fresh {
+    animation: none;
+  }
+
   .receipt {
     display: grid;
     gap: 4px;
