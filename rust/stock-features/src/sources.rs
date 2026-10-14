@@ -221,6 +221,7 @@ pub struct Sources {
     facts: HashMap<(MarketId, String, String), FactSnapshot>,
     sessions: HashMap<MarketId, Vec<(i64, i64)>>,
     disclosures: HashMap<(MarketId, String), DisclosureSource>,
+    m1_received: HashMap<(MarketId, String), i64>,
 }
 
 impl Sources {
@@ -324,6 +325,15 @@ impl Sources {
         self.sessions.insert(market, sessions);
     }
 
+    /// What the instrument's M1 lane was received through, UTC ns (lead 6e V7 2026-10-14): every
+    /// minute ending at or before it was received, so a minute missing there traded nothing; a
+    /// later one may not be collected yet. The REST minute tape's newest seen minute (the
+    /// collector's placement row), the lake's whole seeded days their completion.
+    pub fn set_m1_received_through(&mut self, market: MarketId, instrument: &str, through_ns: i64) {
+        self.m1_received
+            .insert((market, instrument.to_owned()), through_ns);
+    }
+
     /// The instrument's disclosure inputs at the supply's instant.
     pub fn set_disclosures(
         &mut self,
@@ -405,6 +415,13 @@ impl Sources {
     ) -> Option<&FactSnapshot> {
         self.facts
             .get(&(market, instrument.to_owned(), capability.to_owned()))
+    }
+
+    /// What the instrument's M1 lane was received through.
+    pub(crate) fn m1_received_through(&self, market: MarketId, instrument: &str) -> Option<i64> {
+        self.m1_received
+            .get(&(market, instrument.to_owned()))
+            .copied()
     }
 
     /// The instrument's disclosure inputs.
