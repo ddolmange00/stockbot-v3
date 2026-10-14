@@ -1,0 +1,726 @@
+# 집행(stock-execution · execd · 모의 · 섀도 어댑터) — 사전 점검 거부 · 경고, 주문 상태 사건의 사유, 모의 체결 모형.
+[owner]
+id = "exec"
+ko = "집행"
+
+[[reason]]
+code = "PREFLIGHT_PASSED"
+ko = "집행 쪽 안전 재검사 통과"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "PREFLIGHT_DENIED"
+ko = "사전 점검이 주문을 거부 — 브로커에 가지 않음"
+kind = "refuse"
+severity = "notice"
+measure = ["entry_funnel"]
+family = "refusal"
+args = { reason = "reason?" }
+legacy = true
+
+[[reason]]
+code = "SUBMITTED"
+ko = "브로커에 보내 주문 번호를 받음"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "ACKNOWLEDGED"
+ko = "브로커가 주문을 접수"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "DUPLICATE_FILL_IGNORED"
+ko = "이미 반영한 체결이 같은 사실로 다시 옴 — 무시"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "REJECTED"
+ko = "브로커가 주문을 거절"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "ACCOUNT_SNAPSHOT_MISMATCH"
+ko = "자본 스냅숏이 다른 계좌 · 시장의 것"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "ACCOUNT_TRUTH_NOT_HEALTHY"
+ko = "브로커 계좌 진실이 정상이 아님"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "OWNERSHIP_BLOCKED"
+ko = "이 종목 보유가 우리 것이 아님 — 외부 고아 보유 · 대조 못 한 수량"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "POSITION_TRUTH_MISSING"
+ko = "포지션 진실이 주어지지 않아 소유를 가르지 못함 — 보호 대체 주문까지 거부하고 올림"
+kind = "refuse"
+severity = "critical"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "RECONCILE_PENDING"
+ko = "이 종목 미체결 주문이 아직 대조되지 않음 — 결과를 모르는 채 다시 보내지 않음"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "APPROVAL_MISSING"
+ko = "실거래 모드인데 승인 근거가 완전하지 않음"
+kind = "refuse"
+severity = "critical"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "PAPER_AUTHORITY_MISSING"
+ko = "모의 주문인데 그 계좌의 모의 권한이 완전하지 않음"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "ORDER_CAPABILITY_DOWN"
+ko = "브로커가 지금 주문을 받을 수 없음"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "INSTRUMENT_HALTED"
+ko = "종목 거래 정지"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "INSTRUMENT_STATUS_UNKNOWN"
+ko = "종목 거래 가능 상태가 확인되지 않음"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "CLOCK_ORDER_VIOLATION"
+ko = "시각이 사전 점검 시계보다 미래"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "MARKET_QUALITY_NOT_HEALTHY"
+ko = "시세 품질이 이 목적에 쓸 수 없는 상태"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "MARKET_STALE"
+ko = "시세가 이 목적에 허용된 시간보다 오래됨"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "stale_market"
+legacy = true
+
+[[reason]]
+code = "QTY_NOT_POSITIVE"
+ko = "수량이 0 이하"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "QTY_NOT_LOT_ALIGNED"
+ko = "수량이 소수이거나 거래 단위에 맞지 않음"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "LIMIT_PRICE_MISSING"
+ko = "지정가 주문에 지정가가 없음"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "LIMIT_PRICE_UNEXPECTED"
+ko = "시장가 주문에 지정가가 있음"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "LIMIT_PRICE_INVALID"
+ko = "지정가를 호가 격자에 대 볼 수 없음(0 이하 · 척도)"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "PRICE_NOT_TICK_ALIGNED"
+ko = "지정가가 호가 단위에 맞지 않음"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "PRICE_OUTSIDE_DAILY_LIMIT"
+ko = "지정가가 그날 가격 제한폭 밖"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "QUOTE_REQUIRED"
+ko = "이 주문에 필요한 호가가 주어지지 않음"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "INSUFFICIENT_BUYING_POWER"
+ko = "묶이지 않은 현금이 매수를 덮지 못함"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "NUMERIC_OVERFLOW"
+ko = "정수 계산이 범위를 넘음 — 금액을 단정하지 않음"
+kind = "refuse"
+severity = "critical"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "STALE_POSITION_REVISION"
+ko = "지난 포지션 개정 위에서 만든 의도"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "QUOTE_QUALITY_NOT_HEALTHY"
+ko = "주어진 호가 품질이 정상이 아님"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "KILL_RISK_REDUCING_ONLY"
+ko = "킬 작동 중 — 위험을 줄이는 주문이라 통과"
+kind = "record"
+severity = "notice"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "MARKET_QUALITY_DEGRADED"
+ko = "시세 품질 저하 — 쓸 수는 있으나 계약 아래"
+kind = "record"
+severity = "notice"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "STALE_WARN"
+ko = "시세가 경고 단계(5분)보다 오래됨"
+kind = "record"
+severity = "notice"
+measure = ["ops_alert"]
+family = "stale_market"
+legacy = true
+
+[[reason]]
+code = "PROTECTIVE_OVERRIDE"
+ko = "다른 목적이면 거부됐을 조건에서 보호 청산을 통과시킴"
+kind = "record"
+severity = "warn"
+measure = ["ops_alert"]
+family = "protective"
+legacy = true
+
+[[reason]]
+code = "RECONCILE_LAGGING"
+ko = "미체결 주문이 브로커 진실과 이해되는 범위에서 어긋남 — 통과"
+kind = "record"
+severity = "notice"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "OPERATOR_ESCALATION"
+ko = "시세가 운영자 호출 단계(30분)보다 오래됨 — 통과했지만 알림"
+kind = "record"
+severity = "warn"
+measure = ["ops_alert"]
+family = "stale_market"
+legacy = true
+
+[[reason]]
+code = "QUOTE_PAST_TOLERANCE"
+ko = "보호 시장가 매도가 허용 시간보다 오래된 호가로 통과"
+kind = "record"
+severity = "notice"
+measure = ["ops_alert"]
+family = "protective"
+legacy = true
+
+[[reason]]
+code = "CARRY_EXHAUSTED"
+ko = "모형 경계 — 시장가 나머지를 정해진 지점 수 뒤 멈춤(없는 깊이를 지어내지 않음)"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "PRECISION_TRADE_ONLY"
+ko = "호가가 없어 체결가만으로 가격을 냄"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "NO_EXECUTABLE_POINT"
+ko = "유효 제출 시각 뒤 체결 가능한 지점이 없음"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "TRADING_SUSPENDED"
+ko = "정지 · 가격 잠금 지점을 건너뜀 — 주문은 살아 있음"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "VI_SINGLE_PRICE_CALL"
+ko = "변동성 완화 장치 단일가 중 지점을 건너뜀"
+kind = "record"
+severity = "info"
+family = "vi"
+legacy = true
+
+[[reason]]
+code = "VI_UNCROSS_APPROXIMATED"
+ko = "단일가 체결가를 첫 체결가로 근사함"
+kind = "record"
+severity = "info"
+family = "vi"
+legacy = true
+
+[[reason]]
+code = "VI_UNCROSS_UNOBSERVED"
+ko = "단일가 해제 뒤 체결가가 아직 보이지 않아 기다림"
+kind = "record"
+severity = "info"
+family = "vi"
+legacy = true
+
+[[reason]]
+code = "PRE_OPEN_NOT_EXECUTABLE"
+ko = "개장 전 지점을 건너뜀 — 주문은 대기"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "CLOSED_SESSION_IGNORED"
+ko = "장 마감 지점을 건너뜀 — 일봉 종가는 체결 가격이 아님"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "AUCTION_SIZE_UNKNOWN"
+ko = "단일가 수량 자료가 없어 나머지 전부가 체결된 것으로 가정"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "LIQUIDITY_HINT_MISSING"
+ko = "거래량 · 변동성 단서가 없는 지점 — 시장가가 체결되지 않고 대기"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "LIMIT_WITHOUT_QUOTE"
+ko = "정상 호가가 없는 지점 — 지정가가 대기"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "SPREAD_WIDENED"
+ko = "가혹 설정이 호가 스프레드를 넓힘"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "LIQUIDITY_REDUCED"
+ko = "가혹 설정이 보이는 수량을 나눔"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "PRINT_AT_ARRIVAL_IGNORED"
+ko = "도착 지점의 같은 가격 체결은 순서를 몰라 세지 않음"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "QUEUE_AHEAD_CONSUMED"
+ko = "같은 가격 체결이 앞 대기 수량에 먼저 감"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "LIMIT_TRADED_THROUGH"
+ko = "체결이 지정가를 뚫고 지나감 — 지정가에 체결"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "QUEUE_UNOBSERVABLE"
+ko = "앞 대기 수량이 보인 적 없어 같은 가격 체결을 세지 않음"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "BAR_PRINT_AT_LIMIT"
+ko = "봉 요약의 지정가 가격은 대기열과 순서를 댈 수 없어 세지 않음"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "ADVERSE_SELECTION_ASSUMED"
+ko = "가혹 갈래 — 지정가 체결 뒤 불리한 움직임을 가정"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "LIMIT_CROSSED_SPREAD"
+ko = "시장성 지정가가 스프레드를 건너 최우선 호가를 가져감"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "PRICE_MOVED_AWAY"
+ko = "지정가에 닿거나 뚫는 체결이 없는 지점"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "PATH_ENDS_BEFORE_DEADLINE"
+ko = "테이프가 주문 기한 전에 끝남 — 그 뒤 체결 여부는 판정하지 않음"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "SELL_UNKNOWN"
+ko = "결과를 모르는 매도 — 운영자 확인으로 올림"
+kind = "wait"
+severity = "critical"
+measure = ["ops_alert"]
+family = "truth"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "BALANCE_UNPROVEN"
+ko = "재기동이 결과를 모르게 남긴 주문을 일별 주문 · 잔고 어느 쪽도 증명하지 못함 — 즉시 운영자 몫"
+kind = "wait"
+severity = "critical"
+measure = ["ops_alert"]
+family = "truth"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "VENUE_ACCOUNT_MISMATCH"
+ko = "모의 거래처 — 다른 계좌의 주문"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "VENUE_SYMBOL_UNKNOWN"
+ko = "모의 거래처 — 모르는 종목 표기"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "VENUE_UNIVERSE_NOT_READY"
+ko = "모의 거래처 — 유니버스 준비 전"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "VENUE_INSTRUMENT_NOT_ELIGIBLE"
+ko = "모의 거래처 — 거래할 수 없는 종목"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "VENUE_PAYLOAD_UNBUILDABLE"
+ko = "모의 거래처 주문 본문을 만들지 못함"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NO_ANSWER_RECORDED"
+ko = "브로커 응답 코드가 기록되지 않음"
+kind = "record"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "WOULD_SUBMIT_MISSING"
+ko = "보낼 주문 기록이 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "WOULD_SUBMIT_NOT_PAPER"
+ko = "모의가 아닌 모드의 보낼 주문 — 거부"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "WOULD_SUBMIT_ALREADY_COUNTED"
+ko = "이미 센 보낼 주문"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "WOULD_SUBMIT_PAYLOAD_CHANGED"
+ko = "보낼 주문 본문이 기록과 달라짐"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "HUMAN_PROTECTION_EXPIRED"
+ko = "사람의 보호 명령이 만료됨"
+kind = "record"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "HUMAN_PROTECTION_DRY_HANDOFF"
+ko = "사람의 보호 명령을 실제 주문 없이 넘김"
+kind = "record"
+severity = "info"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PAPER_ORDER_FEATURE_ABSENT"
+ko = "모의 주문 기능 없이 빌드된 집행 — 모의 거래처를 열지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PAPER_ISOLATION_REQUIRED"
+ko = "격리된 서비스 계정이 필요 — 모의 거래처를 열지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PAPER_SERVICE_START_FAILED"
+ko = "모의 브로커 서비스 시작 실패"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PAPER_VENUE_REFUSED"
+ko = "모의 거래처가 설정을 거부"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PAPER_SUBMIT_OFF_WITH_HOLDINGS"
+ko = "주문 보내기가 꺼진 채 보유가 있음 — 모의 거래처 비활성"
+kind = "wait"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PAPER_ACCOUNT_NOT_OPENED"
+ko = "모의 장부 미개설 — 첫 쓸 수 있는 현금 관측이 아직 없음"
+kind = "wait"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PAPER_ENV_MISSING"
+ko = "모의 환경 파일이 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "PAPER_ENV_FORBIDDEN_KEY"
+ko = "모의 환경 파일에 금지된 키(실거래 · 계좌)가 있음"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "PAPER_ENV_INVALID"
+ko = "모의 환경 파일 형식이 틀림"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "PAPER_DUPLICATE_ACCOUNT"
+ko = "같은 모의 계좌가 두 번 선언됨"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "PAPER_ACCOUNT_HOLDINGS_PRESENT"
+ko = "모의 계좌에 보유가 있어 장부를 열지 않음"
+kind = "wait"
+severity = "notice"
+measure = ["ops_alert"]
+legacy = true

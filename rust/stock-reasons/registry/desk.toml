@@ -1,0 +1,3097 @@
+# 데스크 조회 모델(stock-host surface_http · legacy_import desk_projection · stock-analysis capture) — 화면이 그리는 빈 칸 · 구획 · 미리보기의 원인.
+# 상태 · 라벨 어휘는 레지스트리 밖(_out_of_scope)이다.
+[owner]
+id = "desk"
+ko = "데스크 조회 모델"
+
+[[reason]]
+code = "CUT_BEFORE_SESSION"
+ko = "그 세션 직전에 시계열이 잘려 포착 측정에서 뺌"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NOT_IN_DAILY_FEED"
+ko = "일봉 피드에 없는 종목 — 순위 목록만 봄"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NOT_IN_FEEDS"
+ko = "유니버스 밖 — 일봉 피드에 없음"
+detail = "순위 관측이 유니버스 밖이고 원인이 일봉 피드 부재다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_LAKE_D1"
+ko = "레이크 일봉 없음 — 셋업 판정 못 함"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "VIEW_ERROR"
+ko = "판정 뷰를 만들지 못함 — 셋업 판정 못 함"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "bars_d1"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NO_BAR_BEFORE_SESSION"
+ko = "그 세션 앞 봉이 없음 — 셋업 판정 못 함"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "SETUP_STOOD"
+ko = "그 세션 앞에 셋업이 섰음"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "SETUP_STOOD_NOT_DISCOVERED"
+ko = "셋업은 섰지만 발견이 후보를 만들지 않음"
+kind = "record"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NEAREST_MISS"
+ko = "가장 가까운 셋업 — 구조는 섰으나 판정 가드에 걸림"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+same_as = "report:NEAREST_MISS"
+legacy = true
+
+[[reason]]
+code = "NO_STRUCTURE"
+ko = "판정 봉까지 어느 쌍의 구조(베이스 · 박스 · 피벗 · 존)도 서지 않음"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+same_as = "report:NO_STRUCTURE"
+legacy = true
+
+[[reason]]
+code = "NO_RUNTIME_STATE_GIVEN"
+ko = "러너 상태 폴더가 주어지지 않아 러너 관측을 읽지 않음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "RUNNER_NOT_RUNNING"
+ko = "그날 러너가 돌지 않음 — 러너 원인 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_REFUSAL_RECORDED"
+ko = "후보였지만 그날까지 거부 기록 없음"
+detail = "거부 행은 사유가 바뀔 때만 쓰인다"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_LEG"
+ko = "반사실 — 따라갈 다리가 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "ENTRY_SESSION_MISSING"
+ko = "반사실 — 진입 세션 봉이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "SERIES_GAP"
+ko = "반사실 — 일봉 끊김(20일 초과)으로 추적 중단"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "LEG_SESSION_MISSING"
+ko = "반사실 — 다리 세션 봉이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "PROTECTIVE_STOP_GAP"
+ko = "반사실 — 갭 손절(시가가 손절 아래)"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+family = "protective"
+legacy = true
+
+[[reason]]
+code = "STATE_REFUSED"
+ko = "반사실 — 포지션 상태가 거부"
+kind = "fault"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "FACTS_REFUSED"
+ko = "반사실 — 종목 사실이 거부"
+kind = "fault"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "LATTICE_REFUSED"
+ko = "반사실 — 격자 계산이 거부"
+kind = "fault"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "CANDIDATE_NOT_HELD"
+ko = "앞날 라벨 — 후보가 보유되지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "MARKET_UNKNOWN"
+ko = "앞날 라벨 — 종목 시장을 정하지 못함"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "instrument_master"
+legacy = true
+
+[[reason]]
+code = "NO_STOP"
+ko = "반사실 — 손절가가 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_SCENARIO_READY"
+ko = "반사실 — 준비된 시나리오가 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "FILL_TIME_UNKNOWN"
+ko = "반사실 — 러너 체결 시각이 기록되지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_WAITING_DECISION"
+ko = "이 러너 프로세스의 대기 판단이 아직 없음 — 재기동 뒤 다음 판단까지"
+kind = "wait"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "QUEUED"
+ko = "다음 미리보기 차례 — 한 번에 판정하는 수 상한"
+kind = "wait"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "PACKAGE_NOT_ACTIVE"
+ko = "후보의 패키지가 활성 집합에 없거나 다른 판본이 적재됨"
+detail = "배포에는 있으나 꺼진 것 — 패키지 없음과 다르다"
+kind = "data_gap"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "PACKAGE_NOT_STEPPING"
+ko = "스캔이 이 패키지를 돌리지 않음(활성 아님 · 준비 안 됨) — 트리거되지 않음"
+detail = "배포에는 있으나 돌지 않는 것 — 패키지 없음과 다르다"
+kind = "data_gap"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "SCAN_DATA_NOT_READY"
+ko = "패키지 필수 능력이 이 종목 뷰에 없어 스캔이 보류 중"
+kind = "data_gap"
+severity = "notice"
+legacy = true
+
+[[reason]]
+code = "NO_MARKET_FACT"
+ko = "마지막 대기 판단이 시장 사실을 읽지 않음"
+kind = "data_gap"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "NO_VIEW"
+ko = "틱 · 공통 사실 어디에도 이 종목 뷰가 없음"
+kind = "data_gap"
+severity = "notice"
+legacy = true
+
+[[reason]]
+code = "FACTS_UNREADABLE"
+ko = "계획기가 쓰는 종목 사실을 읽지 못함"
+kind = "data_gap"
+severity = "notice"
+legacy = true
+
+[[reason]]
+code = "ACCOUNT_UNREADABLE"
+ko = "이번 틱 예약 뒤 계좌 뷰를 만들지 못함"
+kind = "data_gap"
+severity = "notice"
+family = "input_state"
+input_state = "UNREADABLE"
+input = "broker_truth"
+legacy = true
+
+[[reason]]
+code = "DRAFT_REFUSED"
+ko = "트리거가 만들 진입 초안이 거부됨"
+kind = "data_gap"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "FEE_REFUSED"
+ko = "수수료 계산이 거부됨"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_MARK"
+ko = "시세가 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "quote"
+legacy = true
+
+[[reason]]
+code = "NO_1R"
+ko = "1R 값이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NON_POSITIVE_1R"
+ko = "1R 값이 0 이하"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "FLAT_RANGE"
+ko = "가격 범위가 평평함 — 위치를 셀 수 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "NO_COMPLETED_D1"
+ko = "완료 일봉이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "OUTCOME_REFUSED"
+ko = "앞날 결과 계산이 거부됨"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_SCENARIO_AT_DECISION"
+ko = "결정 시각에 시나리오가 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "RETIRED_PRODUCER"
+ko = "생산자 퇴역 — 그 구획은 10-03 스냅숏(관측 아님)"
+detail = "늦은 것이 아니라 생산자가 없다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "SECTION_PARTIAL_ERROR"
+ko = "구획 일부 오류"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "SECTION_ERROR"
+ko = "구획 오류"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "PERMISSION_DENIED"
+ko = "원천 권한 거부"
+kind = "fault"
+severity = "warn"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "SOURCE_DATE_MISMATCH"
+ko = "원천 날짜 불일치"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "SECTION_SOURCE_DATE_MISMATCH"
+ko = "구획 원천 날짜 불일치"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "SECTION_UNSUPPORTED"
+ko = "미지원 구획"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "SECTION_INSUFFICIENT_SAMPLE"
+ko = "구획 표본 부족"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "DOC_REJECTED"
+ko = "원문 수집 불가"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+args = { reason = "text?" }
+legacy = true
+
+[[reason]]
+code = "STALE_IDENTITY"
+ko = "원문이 갱신됨 — 재생산 대기"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "UNAVAILABLE_HISTORY"
+ko = "반응 측정 — 가격 이력 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "UNAVAILABLE_SOURCE"
+ko = "반응 측정 — 원천 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "T30M_WINDOW_MISSING"
+ko = "반응 측정 — 30분 창 값 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_NEW_OBSERVATION"
+ko = "새 관측 없음"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "MEASUREMENT_POLICY_UNVERIFIED"
+ko = "측정 판본을 확인하지 못함"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "BASELINE_OUTSIDE_PRE_RELEASE_WINDOW"
+ko = "기준봉이 발표 전 허용 구간 밖"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "MEASUREMENT_UNIT_OR_SOURCE_MISMATCH"
+ko = "측정 단위 · 원천 · 부호 계약 불일치"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "SOURCE_RECEIPT_MISSING"
+ko = "원천 수신 해시 근거 부족"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "WINDOW_VALUE_UNAVAILABLE"
+ko = "해당 관측 창 값 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "WINDOW_CLOCK_UNVERIFIED"
+ko = "관측 창 봉의 종료 시각 근거 부족"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "ENDPOINT_OUTSIDE_DECLARED_WINDOW"
+ko = "관측 봉이 표시된 시간 창을 덮지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "WINDOW_NOT_YET_AVAILABLE"
+ko = "수집 · 조회 시점에 관측 창이 아직 완료되지 않음"
+kind = "wait"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "ENDPOINT_PRICE_UNVERIFIED"
+ko = "관측 창의 종료 가격 근거 부족"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "MEASUREMENT_ARITHMETIC_MISMATCH"
+ko = "보존 가격으로 계산한 변화율과 보고값 불일치"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "HEADLINE_TIMELINE_MISMATCH"
+ko = "대표 반응값과 30분 뒤 값 불일치"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "ACTUAL_UNAVAILABLE"
+ko = "발표값 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "macro_calendar"
+legacy = true
+
+[[reason]]
+code = "NOT_EVALUATED_EXPOSURES_REQUIRED"
+ko = "노출 값이 있어야 평가 — 평가하지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "INVALID_MARKET"
+ko = "시장 표기가 맞지 않음"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INVALID_SYMBOL"
+ko = "종목 표기가 맞지 않음"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INVALID_QUERY"
+ko = "조회 형식이 맞지 않음"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INVALID_TF"
+ko = "시간 단위 표기가 맞지 않음"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INVALID_LIMIT"
+ko = "봉 개수 한도가 범위 밖"
+kind = "refuse"
+severity = "info"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "INVALID_SECTION"
+ko = "구획 이름이 맞지 않음"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INVALID_RESEARCH_HISTORY_QUERY"
+ko = "연구 이력 조회 형식이 맞지 않음"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INVALID_OFFSET"
+ko = "목록 시작 위치가 맞지 않음"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INVALID_DEPTH"
+ko = "관계 깊이가 맞지 않음"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INVALID_CODE"
+ko = "코드가 필요함"
+kind = "refuse"
+severity = "info"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "INVALID_PARENT"
+ko = "상위 분류가 맞지 않음"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INVALID_DAYS"
+ko = "기간 일수가 범위 밖"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INVALID_SOURCE"
+ko = "실시간 원천 표기가 맞지 않음"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INVALID_ITEMS"
+ko = "실시간 항목은 목록이어야 함"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INVALID_ACCOUNT"
+ko = "계좌 표기가 맞지 않음"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INVALID_LANE"
+ko = "레인이 필요함"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INVALID_REASON"
+ko = "미진입 사유 코드가 목록에 없음"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INVALID_DATE"
+ko = "날짜는 연-월-일 형식"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INVALID_PERIOD"
+ko = "기간 표기가 맞지 않음"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INVALID_COMMAND_ID"
+ko = "명령 식별자 형식이 맞지 않음"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INVALID_ID"
+ko = "접수증 식별자 형식이 맞지 않음"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "RATE_LIMITED"
+ko = "요청이 너무 잦음"
+kind = "refuse"
+severity = "notice"
+legacy = true
+
+[[reason]]
+code = "WATCH_RATE"
+ko = "실시간 감시 요청이 너무 잦음"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "EXPOSE_RATE"
+ko = "실시간 노출 요청이 너무 잦음"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "BODY_TOO_LARGE"
+ko = "요청 본문이 너무 큼"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INVALID_BODY"
+ko = "요청 형식이 맞지 않음"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "PEER_REFUSED"
+ko = "요청한 프로세스가 허용 목록 밖"
+kind = "refuse"
+severity = "warn"
+legacy = true
+
+[[reason]]
+code = "HOST_NOT_LOOPBACK"
+ko = "데스크 주소가 아님"
+kind = "refuse"
+severity = "warn"
+legacy = true
+
+[[reason]]
+code = "ORIGIN_REFUSED"
+ko = "요청 출처가 데스크가 아님"
+kind = "refuse"
+severity = "warn"
+legacy = true
+
+[[reason]]
+code = "CONTENT_TYPE_REFUSED"
+ko = "요청 형식이 제이슨이 아님"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "TOKEN_REFUSED"
+ko = "요청 토큰이 맞지 않음 — 새로 고친 뒤 다시"
+kind = "refuse"
+severity = "notice"
+legacy = true
+
+[[reason]]
+code = "TIMEOUT"
+ko = "응답 시간 초과"
+kind = "fault"
+severity = "notice"
+legacy = true
+
+[[reason]]
+code = "NETWORK"
+ko = "데스크 서버에 연결되지 않음"
+kind = "fault"
+severity = "notice"
+legacy = true
+
+[[reason]]
+code = "CONTRACT"
+ko = "응답을 화면이 읽지 못함"
+kind = "fault"
+severity = "warn"
+legacy = true
+
+[[reason]]
+code = "CELL_ABSENT"
+ko = "표 행에 칸이 없음 — 배치 계약 위반"
+kind = "fault"
+severity = "warn"
+legacy = true
+
+[[reason]]
+code = "KIND_NOT_OFFERED"
+ko = "지금 내놓지 않은 명령 종류"
+kind = "refuse"
+severity = "info"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "TARGET_REFUSED"
+ko = "명령 대상이 거부됨"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "REASON_REQUIRED"
+ko = "명령 사유가 필요함"
+kind = "refuse"
+severity = "info"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "COMMANDS_NOT_CONFIGURED"
+ko = "명령 문이 설정되지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "REASONS_UNREADABLE"
+ko = "명령 사유 목록을 읽지 못함"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "COMMAND_ID_CONFLICT"
+ko = "같은 명령 식별자가 다른 내용으로 옴"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "LEDGER_UNREADABLE"
+ko = "명령 원장을 읽지 못함"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "REASON_NOT_RECORDED"
+ko = "명령 사유가 기록되지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "DOOR_NOT_STARTED"
+ko = "명령 문이 아직 열리지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "COMMAND_TASK_FAILED"
+ko = "명령 상태 작업 실패"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "RECEIPT_UNKNOWN"
+ko = "이 접수증 기록이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "NOT_RUNNING"
+ko = "플랫폼이 멈춰 명령을 보낼 수 없음"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "NOT_ALLOWED"
+ko = "지금은 이 명령을 보낼 수 없음"
+kind = "refuse"
+severity = "info"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "LIVE_NO_STATE_DIR"
+ko = "수집기 상태 폴더가 지정되지 않음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "LIVE_CACHE_UNREADABLE"
+ko = "수집기 실시간 캐시를 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "LIVE_NOT_CONFIGURED"
+ko = "실시간 연결이 설정되지 않음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "INSTRUMENT_NOT_FOUND"
+ko = "종목을 찾지 못함"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "INSTRUMENT_READ_RETRY"
+ko = "종목 정보를 잠시 읽지 못함 — 다시 시도"
+kind = "fault"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "INSTRUMENT_TASK_FAILED"
+ko = "종목 정보 작업 실패"
+kind = "fault"
+severity = "warn"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "ANALYSIS_REQUEST_RETRY"
+ko = "분석 요청 상태를 잠시 읽지 못함 — 다시 시도"
+kind = "fault"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "ANALYSIS_REQUEST_TASK_FAILED"
+ko = "분석 요청 작업 실패"
+kind = "fault"
+severity = "warn"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "OUTLOOK_TASK_FAILED"
+ko = "전망 작업 실패"
+kind = "fault"
+severity = "warn"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "PACKAGE_UNAVAILABLE"
+ko = "러너 패키지를 읽지 못해 전망 보류"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "package"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "HISTORY_UNREADABLE"
+ko = "일봉 이력을 읽지 못해 전망 보류"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "bars_d1"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "LLM_UNAVAILABLE"
+ko = "로컬 해설 모델 요약 불가"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_FACTS"
+ko = "해설에 쓸 사실이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "DATA_STALE"
+ko = "생산자 자료 지연"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "FUTURE_DATA_BLOCKED"
+ko = "미래 자료 차단 — 판단 시각 뒤 값이라 판정하지 않음"
+kind = "unjudged"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_BARS"
+ko = "일봉 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "INSUFFICIENT_HISTORY"
+ko = "일봉 이력 부족"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "NOT_YET_AVAILABLE"
+ko = "아직 가용 시각 전"
+kind = "wait"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "UNJUDGEABLE"
+ko = "판정 불가 — 입력이 판정을 세우지 못함"
+kind = "unjudged"
+severity = "notice"
+measure = ["data_health"]
+args = { input = "text?", why = "text?" }
+legacy = true
+
+[[reason]]
+code = "NO_SAMPLE"
+ko = "관측 태그 엣지 — 표본 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NOT_SIGNIFICANT"
+ko = "관측 태그 엣지 — 유의하지 않음"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "MACRO_LEDGER_MISSING"
+ko = "거시 원장이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "macro_calendar"
+legacy = true
+
+[[reason]]
+code = "NO_DECLARED_EXPIRY"
+ko = "근거에 만료 시각 선언이 없음"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "REGISTRATION_CLOCK_UNKNOWN"
+ko = "참고 자료 등록 시각이 기록되지 않음 — 뺌"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "REGISTERED_AFTER_REFERENCE_CLOCK"
+ko = "참고 자료가 기준 시각 뒤에 등록됨 — 뺌"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "PUBLICATION_DATE_UNKNOWN"
+ko = "참고 자료 발행일이 기록되지 않음 — 뺌"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "PUBLICATION_DATE_AFTER_REFERENCE_DAY"
+ko = "참고 자료 발행일이 기준일 뒤 — 뺌"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "PUBLICATION_DATE_DEFINITELY_AFTER_REFERENCE_CLOCK"
+ko = "참고 자료 발행이 기준 시각 뒤로 확정 — 뺌"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "INJECTION_REJECTED"
+ko = "참고 자료에 지시 주입이 보여 뺌"
+kind = "record"
+severity = "warn"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "STRATEGY_NOTE_CAP"
+ko = "전략 메모 수 상한 — 뺌"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "TOP_N_LIMIT"
+ko = "상위 개수 한도 — 뺌"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "CHAR_BUDGET"
+ko = "글자 예산 초과 — 뺌"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "EXACT_PRIOR_INTERVAL_MISSING"
+ko = "비교할 정확한 전기 구간이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "BUSINESS_DIMENSION_SOURCE_MISSING"
+ko = "부문 축 원천이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "business_document"
+legacy = true
+
+[[reason]]
+code = "BUSINESS_SOURCE_CLOCK_UNKNOWN_OR_FUTURE"
+ko = "부문 원천 시각이 기록되지 않았거나 미래 — 쓰지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "BUSINESS_COMPONENT_NOT_LIVE"
+ko = "부문 구성이 현재 것이 아님"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "XBRL_EVIDENCE_MISSING"
+ko = "재무 공시 태그 근거가 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "financials"
+legacy = true
+
+[[reason]]
+code = "QNAME_SOURCE_DECLARATIONS_NOT_CAPTURED"
+ko = "태그 이름 선언 원천이 수집되지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "financials"
+legacy = true
+
+[[reason]]
+code = "FILING_CLOCK_AFTER_COMPANY_CUTOFF"
+ko = "공시 시각이 분석 기준 시각 뒤 — 쓰지 않음"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "SOURCE_ENTITY_OR_ARCHIVE_URL_MISMATCH"
+ko = "원천 법인 · 보관 주소가 맞지 않음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "AMBIGUOUS_DIMENSION_AXES"
+ko = "부문 축이 모호함"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NONPOSITIVE_PRIOR_DENOMINATOR"
+ko = "전기 분모가 0 이하 — 증감률 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "NONFINITE_PERCENT_CHANGE"
+ko = "증감률이 유한하지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "NONFINITE_DIFFERENCE"
+ko = "차이가 유한하지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "NO_COMPARABLE_RETAINED_BUSINESS_DOMAIN"
+ko = "비교할 수 있는 부문이 남지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "CANDIDATE_SOURCE_NOT_CAPTURED"
+ko = "후보 원천이 수집되지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "CANDIDATE_SOURCE_KIND_UNSUPPORTED"
+ko = "후보 원천 종류를 지원하지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "CANDIDATE_SOURCE_SUBJECT_MISMATCH"
+ko = "후보 원천의 종목이 다름"
+kind = "fault"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "CANDIDATE_SOURCE_ROWS_INVALID"
+ko = "후보 원천 행이 유효하지 않음"
+kind = "fault"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "ORIGINAL_ANALYSIS_CANDIDATE_PIN_MISSING"
+ko = "원 분석의 후보 고정값이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "CANDIDATE_SOURCE_CLOCK_UNKNOWN"
+ko = "후보 원천 시각이 기록되지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "CANDIDATE_SOURCE_AFTER_ANALYSIS_CUTOFF"
+ko = "후보 원천이 분석 기준 시각 뒤"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "CANDIDATE_SOURCE_BEFORE_CANDIDATE_CUTOFF"
+ko = "후보 원천이 후보 기준 시각 앞"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "EXACT_CANDIDATE_IDENTITY_MISMATCH"
+ko = "후보 식별이 정확히 맞지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "EXACT_CANDIDATE_NOT_IN_CAPTURED_SNAPSHOT"
+ko = "수집한 스냅숏에 그 후보가 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "EXACT_CANDIDATE_AMBIGUOUS"
+ko = "후보가 둘 이상으로 모호함"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "ORIGINAL_CANDIDATE_INPUT_DOCUMENT_NOT_PRESERVED"
+ko = "원 후보 입력 문서가 보존되지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "CANDIDATE_ORIGINAL_BAR_INPUT_MISMATCH"
+ko = "원 후보 봉 입력이 다름"
+kind = "fault"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "CANDIDATE_ORIGINAL_CUTOFF_MISMATCH"
+ko = "원 후보 기준 시각이 다름"
+kind = "fault"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "CANDIDATE_ORIGINAL_PRICE_MISMATCH"
+ko = "원 후보 가격이 다름"
+kind = "fault"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "CANDIDATE_EVIDENCE_NOT_VALID"
+ko = "후보 근거가 유효하지 않음"
+kind = "fault"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "SCENARIO_MATCH_NOT_VALID"
+ko = "시나리오 짝이 유효하지 않음"
+kind = "fault"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "SCENARIO_MATCH_IDENTITY_MISMATCH"
+ko = "시나리오 짝의 식별이 다름"
+kind = "fault"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_SCENARIO_OUTCOMES_IN_CAPTURED_CANDIDATE"
+ko = "수집한 후보에 시나리오 결과가 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "ANALYSIS_PRICE_MISSING_OR_AFTER_CUTOFF"
+ko = "분석 가격이 없거나 기준 시각 뒤"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "SCENARIO_CUTOFF_DIFFERS_FROM_CANDIDATE"
+ko = "시나리오 기준 시각이 후보와 다름 — 보류"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "SCENARIO_AFTER_ANALYSIS_CUTOFF"
+ko = "시나리오가 분석 기준 시각 뒤 — 보류"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "SCENARIO_EXPIRED_AT_ANALYSIS_CUTOFF"
+ko = "분석 기준 시각에 시나리오가 이미 만료 — 보류"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "SCENARIO_REJECTED_BY_PRODUCER"
+ko = "생산자가 거부한 시나리오 — 보류"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "PRICE_DISTANCE_NUMERIC_RANGE"
+ko = "가격 거리가 유한하지 않음 — 보류"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "NO_VISIBLE_OBSERVATION_NOT_A_PAST_ABSENCE_RECEIPT"
+ko = "보이는 게시 관측 없음 — 과거에 없었다는 증거는 아님"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "LATEST_ATTEMPT_NOT_CONFIRMED_PUBLISHED"
+ko = "마지막 게시 시도가 확인되지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "FISCAL_QUARTER_MISSING"
+ko = "이 회계분기 재무 행 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "financials"
+legacy = true
+
+[[reason]]
+code = "DUPLICATE_FISCAL_PERIOD"
+ko = "같은 회계 기간 행이 둘 이상"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "CONFLICT"
+input = "financials"
+legacy = true
+
+[[reason]]
+code = "STATEMENT_SCOPE_UNKNOWN"
+ko = "재무제표 범위(연결 · 별도)가 확인되지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "INPUT_FIELD_MISSING"
+ko = "입력 기간에 이 계정 값 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "financials"
+legacy = true
+
+[[reason]]
+code = "NONFINITE_ARITHMETIC"
+ko = "계산 결과가 유한수가 아님"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "COMPATIBLE_PREDECESSOR_YTD_MISSING"
+ko = "맞물리는 직전 누적 값이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "financials"
+legacy = true
+
+[[reason]]
+code = "QUARTER_BASIS_UNVERIFIED"
+ko = "분기 값의 기간 기준(3개월 · 누적) 표기가 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "DECLARED_ANNUAL_MISSING"
+ko = "연간 기준으로 선언된 연간 값이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "financials"
+legacy = true
+
+[[reason]]
+code = "Q4_QUARTER_INPUTS_MISSING"
+ko = "4분기 차감에 필요한 1~3분기 값 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "financials"
+legacy = true
+
+[[reason]]
+code = "FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED"
+ko = "연속 4개 분기 값이 모두 있어야 최근 12개월 값 산출"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "financials"
+legacy = true
+
+[[reason]]
+code = "COMPARABLE_TTM_INPUTS_MISSING"
+ko = "비율의 분자 · 분모 최근 12개월 값이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "financials"
+legacy = true
+
+[[reason]]
+code = "NON_POSITIVE_DENOMINATOR"
+ko = "분모가 0 이하"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "OUTSIDE_RUNNER_UNIVERSE"
+ko = "러너 유니버스 밖 — 배포 설정에 없는 종목이라 러너가 보지 않음"
+kind = "refuse"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "BELOW_LIQUIDITY_FLOOR"
+ko = "레이크 하한 미달 — 셋업 검색 표에 없음"
+kind = "refuse"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NOT_CANDIDATE_SHAPED"
+ko = "후보 모양 아님 — 준비이고 진입선 근처인 쌍만 러너가 발굴"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "SCENARIO_NOT_BUILT"
+ko = "러너 시나리오 전 — 러너 가격 아직 없음"
+kind = "wait"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "RUNNER_GATE_EXCLUDED"
+ko = "러너 관문 제외 — 러너가 이 세션에 이 종목을 유니버스 관문에서 뺌"
+kind = "refuse"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "RUNNER_BEHIND_SESSION"
+ko = "러너가 이 세션을 아직 판정하지 않음"
+kind = "unjudged"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_SIGNAL"
+ko = "러너가 세션을 판정했지만 이 종목 신호가 관문에 오지 않음"
+kind = "unjudged"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "RUNTIME_NOT_SERVING"
+ko = "러너 심장박동이 없거나 낡았거나 정지"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "RUNTIME_UNREADABLE"
+ko = "러너 상태 데이터베이스가 없거나 손상되었거나 다른 세대"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_ACCOUNT"
+ko = "이 시장 계좌를 가진 배포가 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NOT_CONFIGURED"
+ko = "러너 상태 폴더가 지정되지 않음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_BROKER_STATE"
+ko = "브로커 조회 상태 기록이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "COVERAGE_LOW"
+ko = "점수 입력이 모자라 점수를 상한으로 묶음"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NOT_SUPPLIED"
+ko = "점수 입력 생산자가 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "STOP_TOO_TIGHT"
+ko = "귀속 판정 — 손절이 촘촘함"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_NAV_POINT"
+ko = "세션 마감 순자산 점 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_PRIOR_WEEK_POINT"
+ko = "앞 주 마감 점 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_CLOSED_LOT"
+ko = "닫힌 보유분 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "CAPTURE_NOT_PRODUCED"
+ko = "놓친 급등주 생산자 미가동"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_SEEN_MOVER"
+ko = "본 급등주가 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "CAPTURE_UNREADABLE"
+ko = "급등주 포착 기록을 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_LOSS"
+ko = "진 보유분 없음 — 해당 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_WIN"
+ko = "이긴 보유분 없음 — 해당 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "FILL_TIMES_UNREADABLE"
+ko = "체결 시각을 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "BOOK_DEPTH_LAKE_UNREADABLE"
+ko = "호가 레이크를 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "order_book"
+legacy = true
+
+[[reason]]
+code = "NAV_NOT_POSITIVE"
+ko = "시작 순자산이 0 이하"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "VALUATION_NAV_MISSING"
+ko = "평가액 순자산이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "TOTAL_NOT_POSITIVE"
+ko = "순실현 손익 합이 0 이하"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_R"
+ko = "1R 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "ADV_ABSENT"
+ko = "평균 거래대금 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "daily_values"
+legacy = true
+
+[[reason]]
+code = "AXIS_NOT_STAMPED"
+ko = "측정 축 표지가 찍히기 전의 보유분"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "WATCH_IS_ENTRY_STATE"
+ko = "측정 설명 — 관찰은 후보에 저장된 진입 상태(이력 없음)"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NAV_SESSION_CLOSE_ONLY"
+ko = "측정 설명 — 주간 수익은 러너가 기록한 세션 마감 점만 읽음"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "BOOK_DEPTH_MISSING"
+ko = "결정 시각 호가가 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "order_book"
+legacy = true
+
+[[reason]]
+code = "NOT_REPORTED"
+ko = "선언됐으나 집행 · 러너 보고가 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NOT_DECLARED"
+ko = "모의 거래처 · 모의 계좌가 선언되지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "RECONCILE_MANUAL_INTERVENTION"
+ko = "대조가 운영자 확인을 요청"
+kind = "wait"
+severity = "warn"
+measure = ["data_health"]
+family = "truth"
+legacy = true
+
+[[reason]]
+code = "VENUE_MANUAL_INTERVENTION"
+ko = "모의 거래처가 운영자에게 넘김"
+kind = "wait"
+severity = "warn"
+measure = ["data_health"]
+family = "truth"
+legacy = true
+
+[[reason]]
+code = "ORDER_UNKNOWN_RECOVERY"
+ko = "주문 상태 확인 필요(복구)"
+kind = "wait"
+severity = "warn"
+measure = ["data_health"]
+family = "truth"
+legacy = true
+
+[[reason]]
+code = "SUBMIT_UNKNOWN"
+ko = "전송했으나 응답이 확인되지 않음"
+kind = "wait"
+severity = "warn"
+measure = ["data_health"]
+family = "truth"
+legacy = true
+
+[[reason]]
+code = "PRICE_BASIS_NOT_READ"
+ko = "가격 기준 원장을 읽지 못함 — 저장 레인을 그대로 보임"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "corporate_actions"
+legacy = true
+
+[[reason]]
+code = "NO_SCENARIO_PACKAGE"
+ko = "시나리오 규칙 패키지 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "package"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "RUNNER_NOT_READ"
+ko = "이 답은 러너 후보 기록을 읽지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_LIVE_DETECTION"
+ko = "최근 돌파 검출 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "ATR_UNAVAILABLE"
+ko = "변동폭 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "SCENARIO_NOT_RECOMPUTED"
+ko = "셋업 패키지는 화면에서 다시 계산하지 않음 — 러너 기록을 봄"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NOT_ATTEMPTED"
+ko = "이번 실행에서 시도하지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { what = "text?", why = "text?" }
+legacy = true
+
+[[reason]]
+code = "NO_SOURCE"
+ko = "원천이 없음 — 해당 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "BEFORE_RELEASE"
+ko = "발표 전"
+kind = "wait"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "RUNNER_NOT_READY"
+ko = "러너 기록을 읽지 못함"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NOT_TRACKED"
+ko = "이 종목은 러너가 추적하지 않음(러너 유니버스 밖)"
+kind = "refuse"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "RUNNER_OBSERVING"
+ko = "발굴됨 — 시나리오 대기"
+kind = "wait"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "RUNNER_CLOSED"
+ko = "열린 후보 없음 — 마지막 후보가 닫힘"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_RUNNER_CANDIDATE"
+ko = "러너가 이 종목에 후보를 연 적이 없음"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "ALREADY_CROSSED_ANCHOR"
+ko = "이미 기준선을 넘음"
+kind = "refuse"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "ADV_CAP"
+ko = "평균 거래대금 상한으로 수량을 묶음"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "RISK_BUDGET_UNKNOWN"
+ko = "위험 예산이 정해지지 않음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "GRADE_UNKNOWN"
+ko = "등급 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "GRADE_AXES_MISSING"
+ko = "등급 결손 축"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "GRADE_NOT_A"
+ko = "등급 A 아님"
+kind = "refuse"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "GRADE_UNDECIDED"
+ko = "등급 미확정"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "FAMILY_NOT_ELIGIBLE"
+ko = "가격 행동 유형 불일치"
+kind = "refuse"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "BARS_STALE"
+ko = "일봉 늦음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "STALE"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "EDGE_NO_ESTIMATE"
+ko = "엣지 표본 부족 — 추정 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "EDGE_LOW_SAMPLE"
+ko = "엣지 표본 적음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "EDGE_CI_LOW"
+ko = "엣지 신뢰 구간 하단 낮음"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "TRIGGER_ZONE_REJECTS"
+ko = "트리거 존 되밀림"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "RESISTANCE_IN_CHASE"
+ko = "추격 구간 저항"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "RESISTANCE_BEFORE_TP1"
+ko = "첫 익절 전 저항"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "PIN_NOT_ACTIVE"
+ko = "활성 판본 아님"
+kind = "refuse"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "STARTER_IMMEDIATE"
+ko = "스타터 — 지금 조건 충족"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "GRADE_INELIGIBLE"
+ko = "스타터 — 후보 등급 A 아님"
+kind = "refuse"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "SOURCE_UNKNOWN"
+ko = "스타터 — 출처 미확인"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "SOURCE_INELIGIBLE"
+ko = "스타터 — 출처 검색식 불충족"
+kind = "refuse"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "THESIS_INVALIDATED_BELOW_ANCHOR"
+ko = "스타터 — 가격이 기준선 아래"
+kind = "refuse"
+severity = "info"
+measure = ["data_health"]
+family = "thesis_invalidated"
+legacy = true
+
+[[reason]]
+code = "OUTSIDE_PROXIMITY_BAND"
+ko = "스타터 — 가격이 밴드 밖"
+kind = "refuse"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "ETAG_INVALID"
+ko = "캐시 표지 형식이 맞지 않음"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INVALID_VIEW"
+ko = "보기 이름이 맞지 않음"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INVALID_KIND"
+ko = "종류 표기가 맞지 않음"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INVALID_SEQUENCE"
+ko = "순번은 1 이상 정수"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INVALID_LABEL"
+ko = "라벨이 필요함"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INVALID_INSTRUMENT"
+ko = "종목 표기가 맞지 않음"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "METHOD_NOT_ALLOWED"
+ko = "허용되지 않는 요청 방식"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "ORIGIN_NOT_LOOPBACK"
+ko = "실시간 연결 출처가 데스크가 아님"
+kind = "refuse"
+severity = "warn"
+legacy = true
+
+[[reason]]
+code = "LOGO_NOT_FOUND"
+ko = "저장된 로고 없음"
+kind = "data_gap"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "LOGO_STORE_UNREADABLE"
+ko = "로고 저장소를 읽지 못함"
+kind = "fault"
+severity = "notice"
+legacy = true
+
+[[reason]]
+code = "LOGO_TASK_FAILED"
+ko = "로고 작업 실패"
+kind = "fault"
+severity = "notice"
+legacy = true
+
+[[reason]]
+code = "ATLAS_NOT_FOUND"
+ko = "지도 항목을 찾지 못함"
+kind = "data_gap"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "RUNTIME_NOT_FOUND"
+ko = "러너 조회 항목을 찾지 못함"
+kind = "data_gap"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "RUNTIME_READ_RETRY"
+ko = "러너 상태를 잠시 읽지 못함 — 다시 시도"
+kind = "fault"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "RUNTIME_TASK_FAILED"
+ko = "러너 조회 작업 실패"
+kind = "fault"
+severity = "warn"
+legacy = true
+
+[[reason]]
+code = "REPORTS_UNAVAILABLE"
+ko = "리포트 저장소를 쓸 수 없음"
+kind = "fault"
+severity = "warn"
+legacy = true
+
+[[reason]]
+code = "REPORT_READ_RETRY"
+ko = "리포트를 잠시 읽지 못함 — 다시 시도"
+kind = "fault"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "REPORT_TASK_FAILED"
+ko = "리포트 조회 작업 실패"
+kind = "fault"
+severity = "warn"
+legacy = true
+
+[[reason]]
+code = "FACT_NOT_FOUND"
+ko = "사실을 찾지 못함"
+kind = "data_gap"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "STATIC_TASK_FAILED"
+ko = "화면 파일 작업 실패"
+kind = "fault"
+severity = "warn"
+legacy = true
+
+[[reason]]
+code = "STATIC_UNREADABLE"
+ko = "화면 파일을 읽지 못함"
+kind = "fault"
+severity = "warn"
+legacy = true
+
+[[reason]]
+code = "ASSETS_MISSING"
+ko = "화면 빌드 파일이 없음"
+kind = "fault"
+severity = "critical"
+legacy = true
+
+[[reason]]
+code = "ENTRY_PAUSED"
+ko = "옛 경보 — 신규 진입 정지"
+kind = "record"
+severity = "notice"
+legacy = true
+
+[[reason]]
+code = "KILL_SWITCH_ON"
+ko = "옛 경보 — 킬 스위치 작동"
+kind = "record"
+severity = "warn"
+legacy = true
+
+[[reason]]
+code = "STALE_COMMAND"
+ko = "대상이 바뀜 — 낡은 화면에서 낸 명령"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "MISSING_STATE_REFRESH"
+ko = "위험을 늘리는 명령에 최신 상태 확인이 없음"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "STATE_REFRESH_REVISION_MISMATCH"
+ko = "확인한 상태 개정이 명령과 다름"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "MISSING_EXPECTED_REVISION"
+ko = "승인이 어느 개정을 승인했는지 없음"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "EXPECTED_REVISION_MISMATCH"
+ko = "승인한 개정이 명령과 다름"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "MISSING_CONFIRM"
+ko = "위험을 늘리는 명령에 명시 확인이 없음"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "MISSING_ACTOR_AUTH"
+ko = "인증된 사용자가 없음"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "ACTOR_MISMATCH"
+ko = "인증된 사용자가 명령의 사용자와 다름"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "MISSING_APPROVAL"
+ko = "위험을 늘리는 명령을 받치는 승인 기록이 없음"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "FUTURE_EVIDENCE"
+ko = "증거 시각이 보낸 시각보다 미래"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "RUNTIME_REFUSED"
+ko = "러너가 지금 모드에서 이 명령을 안전하게 할 수 없음"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "LANE_SUMMARIES_RETAINED"
+ko = "레인 요약을 그대로 남김"
+kind = "record"
+severity = "info"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "POSITIONS_PNL_NOT_MERGED"
+ko = "포지션 손익을 합치지 않음"
+kind = "record"
+severity = "info"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "GRADE_A_REQUIRES_BROADER_INDEPENDENT_EVIDENCE"
+ko = "A 등급은 더 넓은 독립 근거 필요 — 점수 상한"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "CANDIDATE_LIQUIDITY_OR_SPREAD_RISK"
+ko = "유동성 · 호가 스프레드 위험 — 점수 상한"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "THIN_FLOAT_GAP_RISK"
+ko = "유통 주식 적음 — 갭 위험, 점수 상한"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "EXTREME_ATR_RELATIVE_TO_PRICE"
+ko = "가격 대비 변동폭 과다 — 점수 상한"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "RECENT_MATERIAL_DILUTION_OR_REFIX"
+ko = "최근 중대 희석 · 전환가 재조정 — 점수 상한"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "RECENT_DILUTION_REQUIRES_CAPITAL_RAISE_REVIEW"
+ko = "최근 희석 — 자금 조달 검토 필요, 점수 상한"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "CRITICAL_EXTRACTIVE_FILING_FINDING"
+ko = "공시 원문에서 중대 사항 — 점수 상한"
+kind = "record"
+severity = "notice"
+legacy = true
+
+[[reason]]
+code = "VERIFIED_EXTENDED_SESSION_GAP_DOWN_GTE_8PCT"
+ko = "확인된 시간외 8% 이상 하락 — 점수 상한"
+kind = "record"
+severity = "notice"
+legacy = true
+
+[[reason]]
+code = "VERIFIED_EXTENDED_SESSION_GAP_DOWN_GTE_4PCT"
+ko = "확인된 시간외 4% 이상 하락 — 점수 상한"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "KIND_FILTER"
+ko = "참고 자료 — 종류가 맞지 않아 뺌"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "METADATA_FILTER"
+ko = "참고 자료 — 메타데이터 조건에 맞지 않아 뺌"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "UNEMPLOYMENT_DOWN_PARTICIPATION_DOWN"
+ko = "노동 지표 메모 — 실업률 하락과 참가율 하락이 함께"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "PAYROLL_UP_UNEMPLOYMENT_UP"
+ko = "노동 지표 메모 — 고용 증가와 실업률 상승이 함께"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "PAYROLL_DOWN_UNEMPLOYMENT_UP"
+ko = "노동 지표 메모 — 고용 감소와 실업률 상승이 함께"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "AVERAGE_EARNINGS_UP_HOURS_DOWN"
+ko = "노동 지표 메모 — 평균 임금 상승과 근로 시간 감소가 함께"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "PARTIAL_REACTION"
+ko = "일부 반응만 확인"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "REACTION_UNVERIFIED"
+ko = "반응 측정 근거가 확인되지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "UNAVAILABLE_NO_APPROVED_MODEL"
+ko = "검증된 예측 모델이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "EPS_ESTIMATE_MISSING"
+ko = "주당순이익 예상치 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "kr_consensus"
+legacy = true
+
+[[reason]]
+code = "DISPLAY_ENRICHMENT_LIMIT"
+ko = "표시 보강 한도 — 보강하지 않음"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "PRIOR_YEAR_ACTUAL_NOT_RETURNED"
+ko = "전년 실적이 응답에 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "financials"
+legacy = true
+
+[[reason]]
+code = "OPEN_AT_OR_BELOW_STOP"
+ko = "반사실 — 시가가 손절 이하라 진입 안 함"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "BELOW_ONE_SHARE"
+ko = "반사실 — 1주 미만이라 진입 안 함"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "DATA_ENDED"
+ko = "반사실 — 일봉이 끝나 추적 중단"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "HORIZON_CAP"
+ko = "반사실 — 120세션 보유 상한으로 중단"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INITIAL_STOP"
+ko = "귀속 — 처음 손절선에서 청산"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "RAISED_STOP"
+ko = "귀속 — 올린 손절선에서 청산"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "BREAKEVEN_STOP"
+ko = "귀속 — 본절 손절선에서 청산"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "TRAIL_STOP"
+ko = "귀속 — 추적 손절선에서 청산"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "PROFIT_STOP"
+ko = "귀속 — 이익 구간 손절선에서 청산"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "STOP_UNCLASSIFIED"
+ko = "귀속 — 손절 청산이지만 어느 손절선인지 가르지 못함"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "PROTECTION_FALLBACK"
+ko = "귀속 — 보호 시한 대체 청산"
+kind = "record"
+severity = "notice"
+legacy = true
+
+[[reason]]
+code = "NEGATIVE_EXPECTANCY"
+ko = "귀속 판정 — 기대값 음수"
+kind = "record"
+severity = "notice"
+legacy = true
+
+[[reason]]
+code = "POSITIVE_EXPECTANCY"
+ko = "귀속 판정 — 기대값 양수"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "LOW_EXIT_CAPTURE"
+ko = "귀속 판정 — 청산이 움직임을 적게 잡음"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "EARLY_TAKE_PROFIT"
+ko = "귀속 판정 — 이른 익절"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "TIME_STOP_PREMATURE"
+ko = "귀속 판정 — 시간 손절이 너무 이름"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "TIME_STOP_PROTECTIVE"
+ko = "귀속 판정 — 시간 손절이 손실을 막음"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "ENTRY_FILTER_COSTLY"
+ko = "귀속 판정 — 진입 거름이 기회를 잃게 함"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "ENTRY_FILTER_PROTECTIVE"
+ko = "귀속 판정 — 진입 거름이 손실을 막음"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "WAITING_COSTLY"
+ko = "귀속 판정 — 기다림이 기회를 잃게 함"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "WAITING_PROTECTIVE"
+ko = "귀속 판정 — 기다림이 손실을 막음"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "STARTER_ONLY_FAVORED"
+ko = "귀속 판정 — 스타터만이 나음"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "ACTIVE_RULE_FAVORED"
+ko = "귀속 판정 — 지금 규칙이 나음"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "BALANCED"
+ko = "귀속 판정 — 균형"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "KERNEL_INPUT"
+ko = "패턴 — 계산 커널 입력을 만들지 못함"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "LEVEL_FACT_NOT_HEALTHY"
+ko = "패턴 — 러너 레벨 사실 품질이 정상이 아님"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { quality = "text?" }
+legacy = true
+
+[[reason]]
+code = "LEVEL_FACT_UNREADABLE"
+ko = "패턴 — 러너 레벨 사실을 읽지 못함"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+args = { why = "text?" }
+legacy = true
+
+[[reason]]
+code = "LOW_AT_H"
+ko = "패턴 — 저가가 하드 손절에 닿음"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "BEYOND_CHASE_CAP"
+ko = "패턴 — 추격 상한 너머"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "LIVE_ABSENT"
+ko = "패턴 — 실시간 값 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "LIVE_NOT_NEWER"
+ko = "패턴 — 실시간 값이 레인보다 새롭지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "LIVE_FINER_THAN_LANE"
+ko = "패턴 — 실시간 값이 레인 봉보다 잘게 나뉨"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "M1_CLOSE_ABSENT"
+ko = "패턴 — 1분봉 종가 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "M1_CLOSE_NOT_NEWER"
+ko = "패턴 — 1분봉 종가가 레인보다 새롭지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "M1_CLOSE_FINER_THAN_LANE"
+ko = "패턴 — 1분봉 종가가 레인 봉보다 잘게 나뉨"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "EVIDENCE_PRECEDES_COMMAND"
+ko = "증거가 명령보다 앞선 것이 아님 — 명령 거절"
+kind = "refuse"
+severity = "notice"
+legacy = true
+
+[[reason]]
+code = "ANALYSIS_PIT_AFTER_DECISION_CUTOFF"
+ko = "분석 시점이 결정 기준 시각 뒤 — 점수 상한"
+kind = "record"
+severity = "notice"
+legacy = true
+
+[[reason]]
+code = "FRESH_SESSION_PRICE_REQUIRED"
+ko = "새 세션 가격이 필요 — 점수 상한"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INTRADAY_LIQUIDITY_EVIDENCE_REQUIRED"
+ko = "장중 유동성 근거가 필요 — 점수 상한"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "INTRADAY_TIMING_EVIDENCE_REQUIRED"
+ko = "장중 시점 근거가 필요 — 점수 상한"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "EXTENDED"
+ko = "스타터 — 이미 많이 올라 확장됨"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "NON_POSITIVE_LEVELS"
+ko = "스타터 — 가격선이 양수가 아님"
+kind = "refuse"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "SUBMIT_PENDING"
+ko = "전송 응답 대기"
+kind = "wait"
+severity = "notice"
+family = "truth"
+legacy = true
+
+[[reason]]
+code = "SCENARIO_BUILT"
+ko = "시나리오가 만들어짐"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "RUNNER_SCENARIO"
+ko = "러너 시나리오를 보임"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "STRUCTURE_BEAR"
+ko = "대항 근거 — 구조가 하락"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "SETUPS_NOT_HEALTHY"
+ko = "셋업 판정 불가(사실 품질 미달) — 러너가 이 종목을 발굴에서 건너뜀"
+detail = "러너 관측 행의 종류이기도 하다. 그때 code 칸은 사실의 품질이다"
+kind = "unjudged"
+severity = "notice"
+measure = ["data_health"]
+args = { quality = "text?" }
+legacy = true

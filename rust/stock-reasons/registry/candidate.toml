@@ -1,0 +1,165 @@
+# 후보 기계(de 판단 층 candidate) — 후보를 관찰로 되돌리거나 놓아준 표지(why_not), 관찰 목록 표지, 축적 논지 판정.
+# 미진입 사유 9개(DATA_NOT_READY …)는 no_trade 소유가 정본이다. 철자는 지금 그대로(scan.rs · plan.rs · manage.rs · runner.rs 상수).
+[owner]
+id = "candidate"
+ko = "후보 기계"
+
+[[reason]]
+code = "WATCH_BELOW_THRESHOLD"
+ko = "점수가 진입 문턱 아래 — 관찰 목록에 남아 다음 트리거에 다시 점수"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+args = { marker = "text?" }
+legacy = true
+
+[[reason]]
+code = "PACKAGE_NOT_READY"
+ko = "패키지가 거부한 뷰 — 이 후보를 판단하지 못함, 복구 뒤 첫 행을 다시 씀"
+detail = "미진입 사유가 아니다. 어떤 행도 이 표지를 싣지 않는다"
+kind = "record"
+severity = "notice"
+measure = ["entry_funnel", "data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "package"
+legacy = true
+
+[[reason]]
+code = "TRIGGER_UNPLANNED_AT_RESTART"
+ko = "재기동 때 계획되지 않은 트리거 — 후보를 놓아줌"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "ENTRY_ORDER_ENDED_UNFILLED"
+ko = "진입 주문이 체결 없이 끝남 — 후보를 관찰로"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+family = "entry_unfilled"
+legacy = true
+
+[[reason]]
+code = "MAIN_ENTRY_ENDED_UNFILLED"
+ko = "본진입 주문이 체결 없이 끝남 — 후보를 관찰로"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+family = "entry_unfilled"
+legacy = true
+
+[[reason]]
+code = "MAIN_NO_BUDGET"
+ko = "동결된 1R 에 본진입에 쓸 주식이 남지 않음 — 트리거를 놓아줌"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "MAIN_ENTRY_REFUSED"
+ko = "보유분 장부가 본진입 결정을 거부 — 트리거를 놓아줌"
+kind = "decision"
+severity = "notice"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "MAIN_REFUSED"
+ko = "스타터 보유분의 본진입이 거부됨"
+kind = "decision"
+severity = "notice"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "setup_press"
+ko = "셋업 압박 중 — 기록"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "setup_hold_unjudged"
+ko = "셋업 유지 판정을 하지 못함 — 기록"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "watch_promoted_on_rescore"
+ko = "관찰 후보가 다시 점수 매겨 진입 초안으로 올라감 — 기록"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "BLOCK_EVENT"
+ko = "축적 논지 — 차단 사건이 있음"
+kind = "refuse"
+severity = "notice"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "FINANCIALS_NOT_MET"
+ko = "축적 논지 — 재무 조건 미충족"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "CATALYST_NOT_MET"
+ko = "축적 논지 — 촉매 조건 미충족"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "STRUCTURE_LOST"
+ko = "구조 이탈 — 후보 종결"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "EVIDENCE_STALE"
+ko = "근거 낡음 — 후보 종결"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "GRADE_DEMOTED"
+ko = "등급 강등 — 후보 종결"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "SUPERSEDED"
+ko = "다른 후보로 대체 — 후보 종결"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+family = "superseded"
+legacy = true
+
+[[reason]]
+code = "LOT_CLOSED"
+ko = "포지션 종료 — 후보 종결"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true

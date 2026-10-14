@@ -1,0 +1,197 @@
+# 유니버스(stock-host universe · stock-strategy us_universe · 판본) — 종목이 유니버스 밖인 까닭과 판본 갱신 대기.
+[owner]
+id = "universe"
+ko = "유니버스"
+
+[[reason]]
+code = "NOT_IN_DEPLOYED_UNIVERSE"
+ko = "배포 유니버스에 없는 종목"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "LISTED_NOT_PLACED"
+ko = "상장은 됐으나 유니버스에 배치되지 않음"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "WATCH_UNIVERSE_EXCLUDED"
+ko = "유니버스 관문이 관찰 요청을 거부"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "UNIVERSE_REFRESH_PENDING"
+ko = "유니버스 판본 갱신 대기 중"
+kind = "wait"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "STALE"
+input = "universe"
+legacy = true
+
+[[reason]]
+code = "UNIVERSE_DIFF_UNREADABLE"
+ko = "유니버스 판본 차이를 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "universe"
+legacy = true
+
+[[reason]]
+code = "PAPER_UNIVERSE_NOT_READY"
+ko = "모의 유니버스 준비 전"
+kind = "wait"
+severity = "notice"
+measure = ["entry_funnel"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "universe"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "UNSUPPORTED_EXCHANGE"
+ko = "지원하지 않는 거래소"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+markets = ["US"]
+market_note = "미장 유니버스 판정"
+legacy = true
+
+[[reason]]
+code = "NOT_COMMON"
+ko = "보통주가 아님"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { class = "text?" }
+legacy = true
+
+[[reason]]
+code = "BELOW_CAP"
+ko = "시가총액 하한 미달"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "BELOW_ADV"
+ko = "평균 거래대금 하한 미달"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "BELOW_MARKET_CAP"
+ko = "시총 하한 미달"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "CLASS_NOT_READ"
+ko = "국장 종목 분류를 읽지 못함 — 분류 규칙 전처럼 구성원 유지"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "instrument_master"
+args = { why = "reason?" }
+markets = ["KR"]
+market_note = "국장 종목 분류 규칙"
+legacy = true
+
+[[reason]]
+code = "NO_D1_ROW"
+ko = "티커를 풀 일봉 행이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "NO_MASTER"
+ko = "종목 마스터가 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "instrument_master"
+legacy = true
+
+[[reason]]
+code = "MASTER_UNREADABLE"
+ko = "종목 마스터를 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "instrument_master"
+legacy = true
+
+[[reason]]
+code = "HELD_LOT"
+ko = "보유 중이라 유니버스에 남김"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_D1_ROW_IN_RANGE"
+ko = "범위 안 일봉 행이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "MARKET_NOT_DEPLOYED"
+ko = "배포되지 않은 시장"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "BELOW_LIQUIDITY"
+ko = "20세션 평균 거래대금 하한 미달"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "DESIGNATED"
+ko = "거래소 지정 종목 — 유니버스 제외"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+markets = ["KR"]
+market_note = "거래소 종목 지정은 국장 제도"
+legacy = true

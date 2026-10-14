@@ -1,0 +1,77 @@
+# 핵심 무효 기계(de 판단 층 invalid · §19 ⑨) — 보유 중 플레이북 보유분의 핵심 무효: 아직 차지 않은 다리를 거두고 손절을 올린다.
+# 지금 철자 = stock-strategy playbook/pm.rs Invalidation::code.
+[owner]
+id = "invalid"
+ko = "핵심 무효 기계"
+
+[[reason]]
+code = "PM_INVALID_BRK_B2"
+ko = "돌파 후속 없음 — 3거래일 안 피벗 위 강한 종가 없이 피벗 아래 종가, 돌파 띠 하단으로 손절 상향"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "PM_INVALID_BRKPB_P2"
+ko = "돌파 눌림 무효 — 큰 거래량 실린 눌림, 다리를 거두고 손절 상향"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "PM_INVALID_RET_P2"
+ko = "되돌림 무효 — 큰 거래량 실린 눌림, 다리를 거두고 손절 상향"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "PM_INVALID_RET_P3"
+ko = "되돌림 무효 — 수준 아래 종가, 다리를 거두고 손절 상향"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "PM_INVALID_PULL_L1"
+ko = "눌림 무효 — 추세가 깨짐, 다리를 거두고 손절 상향"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "PM_INVALID_PULL_L2"
+ko = "눌림 무효 — 눌림이 너무 깊음, 기록만"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "PM_INVALID_REV_R2"
+ko = "스프링 시험 실패 — 3거래일 안 박스 하단 위 종가 없음, 스프링 저점으로 손절 상향"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "PM_INVALID_MOM_M2"
+ko = "모멘텀 상실 — 15분봉 종가가 세션 거래량 가중 평균가 아래이고 상대 거래량 1.0 미만, 진입 봉 저가로 손절 상향"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "PM_INVALID_EVT_E2"
+ko = "이벤트 무효 — 갭 중간값 아래, 다리를 거두고 손절 상향"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+legacy = true

@@ -107,3 +107,2858 @@ measure = ["data_health"]
 family = "feature_quality"
 args = { feature = "text?", why = "text?" }
 legacy = true
+
+[[reason]]
+code = "BARS_SHORT_FOR_SETUP"
+ko = "상장 · 이력 봉이 셋업 판정 최소(60)에 못 미침 — 판정하지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "bars_d1"
+args = { have = "u64?" }
+legacy = true
+
+[[reason]]
+code = "PRICE_BREAK_UNADJUSTED"
+ko = "보정되지 않은 가격 단절 뒤 봉이 60 미만 — 판정하지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "SESSION_GAP_OVER_20D"
+ko = "20일 넘는 거래 공백(정지) 뒤 봉이 60 미만 — 판정하지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "PRICE_BREAK_IN_HORIZON"
+ko = "판정 기간 안 가격 단절 — 그 앞을 자름"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "TURNOVER_HISTORY_SHORT"
+ko = "공식 거래대금이 알려진 세션 수 부족"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "daily_values"
+args = { sessions = "u64?" }
+legacy = true
+
+[[reason]]
+code = "TURNOVER_NOT_OFFICIAL"
+ko = "거래 상태가 없는 봉 때문에 공식 거래대금이 준비되지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "daily_values"
+args = { have = "u64?", window = "u64?" }
+legacy = true
+
+[[reason]]
+code = "FINRA_SETTLEMENT_GAP"
+ko = "공매도 상환 판정 — 창의 결제일 하나에 포지션이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "short_interest"
+markets = ["US"]
+market_note = "미국 금융산업규제청 공매도 자료만의 결제일 구조"
+legacy = true
+
+[[reason]]
+code = "FINRA_SPLIT_IN_WINDOW"
+ko = "공매도 창 안 액면 분할 — 판정하지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+markets = ["US"]
+market_note = "미국 금융산업규제청 공매도 자료 판정"
+legacy = true
+
+[[reason]]
+code = "NO_ANNUAL_OPERATING_PROFIT"
+ko = "연간 영업이익이 없어 판정하지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "financials"
+legacy = true
+
+[[reason]]
+code = "D3F_LEG_UNKNOWN"
+ko = "두 갈래 중 하나가 판정 불가 — 적중 여부 미정"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "CURRENT_NET_INCOME_NOT_ANNUAL"
+ko = "피오트로스키 — 당기순이익이 연간 값이 아님"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "CURRENT_CFO_OR_PROXY_NOT_ANNUAL"
+ko = "피오트로스키 — 영업현금흐름(대용)이 연간 값이 아님"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "ROA_NET_INCOME_ANNUAL_PERIOD_MISMATCH"
+ko = "피오트로스키 — 자산수익률과 순이익의 연간 기간이 다름"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "CFO_NET_INCOME_ANNUAL_PERIOD_MISMATCH"
+ko = "피오트로스키 — 영업현금흐름과 순이익의 연간 기간이 다름"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "INPUT_MISSING_OR_INVALID"
+ko = "피오트로스키 — 입력이 없거나 유효하지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "financials"
+legacy = true
+
+[[reason]]
+code = "GROSS_MARGIN_ANNUAL_PERIOD_MISMATCH"
+ko = "피오트로스키 — 매출총이익률의 연간 기간이 다름"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "REVENUE_ANNUAL_PERIOD_MISMATCH"
+ko = "피오트로스키 — 매출의 연간 기간이 다름"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "CA_GUARD_NOT_INJECTED"
+ko = "시장 폭 — 기업행동 보호가 주입되지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["data_health", "ops_alert"]
+legacy = true
+
+[[reason]]
+code = "SUB_MIN_MEMBERS"
+ko = "시장 폭 — 구성 종목 수가 최소 미만"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "market_breadth"
+legacy = true
+
+[[reason]]
+code = "AD_NO_PRIOR_SESSION"
+ko = "시장 폭 — 등락 비교할 전 세션 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "market_breadth"
+legacy = true
+
+[[reason]]
+code = "AD_CORPORATE_ACTION_SUSPECT"
+ko = "시장 폭 — 기업행동 의심 종목이라 등락에서 뺌"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "SMOOTHING_WINDOW_SHORT"
+ko = "시장 폭 — 평활 창이 짧음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "WINDOW_SESSIONS_SHORT"
+ko = "시장 폭 — 창의 세션이 모자람"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "market_breadth"
+legacy = true
+
+[[reason]]
+code = "KR_CALENDAR_UNKNOWN"
+ko = "국장 달력이 규칙 창의 날을 싣지 않음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "calendar"
+markets = ["KR"]
+market_note = "국장 사건 창 규칙"
+legacy = true
+
+[[reason]]
+code = "KR_CALENDAR_NO_OPEN_DAY"
+ko = "국장 달력에 그 뒤 개장일이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "calendar"
+markets = ["KR"]
+market_note = "국장 사건 창 규칙"
+legacy = true
+
+[[reason]]
+code = "KR_CALENDAR_NOT_INJECTED"
+ko = "국장 달력이 주입되지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["data_health", "ops_alert"]
+markets = ["KR"]
+market_note = "국장 사건 창 규칙"
+legacy = true
+
+[[reason]]
+code = "MSCI_DATES_BEYOND_ANNOUNCED_HORIZON"
+ko = "지수 편입 변경일이 발표된 범위 밖"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "macro_calendar"
+legacy = true
+
+[[reason]]
+code = "LEDGER_ROW_UNUSABLE"
+ko = "일정 원장 행을 쓸 수 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "calendar"
+legacy = true
+
+[[reason]]
+code = "MOM_NO_BARS"
+ko = "모멘텀 — 세션 분봉이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_m1"
+legacy = true
+
+[[reason]]
+code = "MOM_M1_NOT_FROM_OPEN"
+ko = "모멘텀 — 1분봉이 개장부터 이어지지 않음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "bars_m1"
+legacy = true
+
+[[reason]]
+code = "MOM_VWAP_DEGRADED"
+ko = "모멘텀 — 거래량 가중 평균가 품질 저하"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "NO_END_BAR"
+ko = "상대강도 — 창 끝 봉 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "NO_START_BAR"
+ko = "상대강도 — 창 시작 봉 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "NON_POSITIVE_CLOSE"
+ko = "상대강도 — 종가가 양수가 아님"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "THEME_SOURCE_MISSING"
+ko = "테마 분류 원천이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "theme_taxonomy"
+legacy = true
+
+[[reason]]
+code = "PIOTROSKI_NO_SCORE"
+ko = "연속 두 연간 기간이 피오트로스키 관문을 넘지 못하거나 판정 가능한 기준이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "financials"
+legacy = true
+
+[[reason]]
+code = "PIOTROSKI_LOW_COVERAGE"
+ko = "피오트로스키 — 판정 가능한 기준 수가 모자람"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "financials"
+legacy = true
+
+[[reason]]
+code = "SUE_FALLBACK_ONLY"
+ko = "실적 놀람 — 과거 변화 분산 0, 놀람 비율 대체값만 있음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "FLOWS_MISSING"
+ko = "투자자 수급 행이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "kr_flow"
+legacy = true
+
+[[reason]]
+code = "FLOWS_STALE"
+ko = "최신 수급 행이 허용 일수보다 오래됨"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "STALE"
+input = "kr_flow"
+legacy = true
+
+[[reason]]
+code = "SHORT_BALANCE_MISSING"
+ko = "공매도 잔고 행이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "short_interest"
+legacy = true
+
+[[reason]]
+code = "SHORT_BALANCE_STALE"
+ko = "최신 공매도 잔고가 허용 일수보다 오래됨"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "STALE"
+input = "short_interest"
+legacy = true
+
+[[reason]]
+code = "SHORT_BALANCE_HISTORY_SHORT"
+ko = "공매도 잔고 관측이 둘 미만이거나 기준이 양수 · 유한하지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "short_interest"
+legacy = true
+
+[[reason]]
+code = "SHORT_PROXY_LENDING_MISSING"
+ko = "대차 잔고 행이 없음(공매도 대용)"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "lending"
+legacy = true
+
+[[reason]]
+code = "SHORT_PROXY_LENDING_STALE"
+ko = "최신 대차 잔고가 허용 일수보다 오래됨"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "STALE"
+input = "lending"
+legacy = true
+
+[[reason]]
+code = "SETUPS_UNJUDGED"
+ko = "셋업 판정 못 함 — {why}"
+detail = "판정 창의 입력이 셋업을 판정할 수 없다(봉 부족 · 가격 단절 · 정규장 거래량 미확정 …)"
+kind = "unjudged"
+severity = "notice"
+measure = ["data_health"]
+args = { why = "reason?" }
+legacy = true
+
+[[reason]]
+code = "BARS_SHORT"
+ko = "일봉 수 부족 — 검출기가 읽을 봉이 모자람"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "DAYS_MISMATCH"
+ko = "봉과 거래일 목록의 길이가 다름 — 입력 불일치"
+kind = "fault"
+severity = "warn"
+measure = ["data_health", "ops_alert"]
+legacy = true
+
+[[reason]]
+code = "NO_ATR"
+ko = "변동폭 없음 — 변동폭을 셀 봉이 모자람"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "LEVELS_INVALID"
+ko = "구조는 섰으나 가격선이 하드 손절 < 무효선 < 진입선 순서가 아님"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "DETECTOR_ERROR"
+ko = "셋업 검출기 오류"
+kind = "fault"
+severity = "warn"
+measure = ["data_health", "ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "INVALID_BARS"
+ko = "봉 값이 유효하지 않음(유한한 양수가 아님)"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "VOLUME_ZERO"
+ko = "거래량 0 — 거래량 기준선을 셀 수 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "NO_TEMPLATE_READING"
+ko = "추세 템플릿을 읽지 못함"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "NO_ADX_READING"
+ko = "추세 강도 지표를 읽지 못함"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "NO_TREND_READING"
+ko = "추세를 읽지 못함"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "MONEY_FLOOR_UNSTATED"
+ko = "거래대금 하한이 주어지지 않아 판정하지 못함"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "daily_values"
+legacy = true
+
+[[reason]]
+code = "WEEKS_SHORT"
+ko = "완성 주봉 수 부족"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "STRUCTURE_NOT_FORMED"
+ko = "판정 봉까지 구조가 서지 않음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_52W_HIGH_NEAR"
+ko = "52주 고가 근처가 아님"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "BASE_TOO_WIDE"
+ko = "52주 고가 근처지만 베이스 폭이 넓음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "BOX_NOT_FOUND"
+ko = "박스(가로 횡보)를 찾지 못함"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "CLOSE_UNDER_TREND_MA"
+ko = "종가가 추세 이동평균 아래"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "BOX_TOUCHES_SHORT"
+ko = "박스 상단 · 하단 접촉 횟수 부족"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "BOX_TOO_NARROW"
+ko = "박스 폭이 너무 좁음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "BOX_TOO_WIDE"
+ko = "박스 폭이 너무 넓음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "BOX_NOT_ALTERNATING"
+ko = "박스 상단 · 하단 접촉이 번갈아 나오지 않음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NOT_NEAR_BOX_TOP"
+ko = "박스 안이지만 상단 근처가 아님"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NOT_IN_BOX"
+ko = "가격이 박스 안에 있지 않음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "BOX_BOTTOM_FAR"
+ko = "박스 하단에서 준비 거리(변동폭 배수) 밖"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_CONTRACTION"
+ko = "변동 수축이 없음(수축 횟수 부족)"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "TREND_TEMPLATE_FAIL"
+ko = "추세 템플릿 조건 불충족"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_BASE"
+ko = "베이스 없음 — 닿는 거리 안에 스윙 고점이 없음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "ABOVE_BASE_START"
+ko = "이미 베이스 시작점 위"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "TOO_MANY_CONTRACTIONS"
+ko = "수축 횟수가 너무 많음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "CONTRACTIONS_NOT_TIGHTENING"
+ko = "수축이 갈수록 좁아지지 않음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "FINAL_CONTRACTION_WIDE"
+ko = "마지막 수축이 좁지 않음(첫 수축보다 얕지 않음)"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_VOLUME_DRYUP"
+ko = "거래량 마름 없음(두 번째 저점 거래량이 가볍지 않음)"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "BASE_LOW_UNDERCUT"
+ko = "마지막 수축 저점(또는 두 번째 저점)을 깸"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_CUP"
+ko = "컵이 없음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_RIGHT_RIM"
+ko = "컵의 오른쪽 테두리가 없음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "RIGHT_RIM_LOW"
+ko = "컵의 오른쪽 테두리가 너무 낮음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "CUP_TOO_SHORT"
+ko = "컵 기간이 너무 짧음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "CUP_DEPTH_OUT_OF_RANGE"
+ko = "컵 깊이가 범위 밖"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "HANDLE_TOO_SHORT"
+ko = "손잡이 기간이 너무 짧음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "HANDLE_TOO_DEEP"
+ko = "손잡이가 너무 깊음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "HANDLE_LOW_IN_CUP"
+ko = "손잡이가 컵 아래쪽 절반에 있음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "BASE_TOO_SHORT"
+ko = "베이스 기간이 너무 짧음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "BASE_TOO_DEEP"
+ko = "베이스가 너무 깊음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_PRIOR_ADVANCE"
+ko = "앞선 상승(선행 추세)이 없음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_W_SHAPE"
+ko = "왼쪽 고점 뒤 더블유 모양이 아님"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "MIDDLE_PEAK_HIGH"
+ko = "더블유 가운데 고점이 왼쪽 고점 아래가 아님"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "SECOND_LOW_BROKE"
+ko = "두 번째 저점이 첫 저점을 깸"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "CLOSE_UNDER_SMA200"
+ko = "종가가 200일 이동평균 위가 아님"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "MA_NOT_RISING"
+ko = "이동평균이 오르지 않음(200일선 하락 · 30주선 상승 아님)"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_HIGHER_LOWS"
+ko = "저점이 높아지지 않음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "CLOSE_UNDER_EMA20"
+ko = "종가가 20일 지수이동평균 아래(변동폭 0.25배 넘게)"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "FLAG_TOO_SHORT"
+ko = "깃발 기간이 너무 짧음(고점 뒤 4봉 미만)"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_POLE"
+ko = "깃대 없음(깃대 저점의 1.9배까지 오르지 않음)"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "FLAG_TOO_DEEP"
+ko = "깃발이 너무 깊음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "S1_SKIP_AFTER_WIN"
+ko = "직전 같은 신호가 이겨 이번 신호는 건너뜀"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "BREAKOUT_NOT_FRESH"
+ko = "돌파가 새롭지 않음 — 이미 진입선 위"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "CHANNEL_HIGH_FAR"
+ko = "채널 고가에서 멀리 있음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "CLOSE_UNDER_MA30W"
+ko = "주봉 종가가 30주 평균 아래"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "VOLUME_LOW"
+ko = "거래량이 기준 배수에 못 미침"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "BASE_HIGH_FAR"
+ko = "베이스 고가에서 일봉 변동폭 3배 넘게 아래"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_PIVOT"
+ko = "수렴선을 그을 피벗이 모자람"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NOT_CONVERGING"
+ko = "선이 수렴하지 않음(띠 폭이 첫 피벗 때의 0.8배 이하가 아님)"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "PIVOT_OFF_LINE"
+ko = "피벗이 선에서 벗어남"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "CLOSES_OUTSIDE"
+ko = "첫 피벗 뒤 띠 밖 종가(변동폭 0.25배 넘게)가 2번 이상"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "RISING_WEDGE"
+ko = "상승 쐐기(아래로 이탈이 잦은 모양) — 이 셋업 아님"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_RECENT_BREAKOUT"
+ko = "최근 돌파가 없음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "LEVEL_FAR"
+ko = "레벨에서 멀리 있음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "VOLUME_NOT_LIGHTER"
+ko = "되돌림 거래량이 가볍지 않음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_ZONES"
+ko = "존을 만들지 못함"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_SUPPORT_ZONE"
+ko = "지지 존이 없음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_ZONE_IN_REACH"
+ko = "닿는 거리 안에 지지 존이 없음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "ZONE_FLIPPED"
+ko = "존이 역할 전환된 상태 — 지지 존 셋업 대상 아님"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "ZONE_NOT_FLIPPED"
+ko = "존이 역할 전환되지 않음 — 전환 재시험 셋업 대상 아님"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NOT_UPTREND"
+ko = "상승 추세가 아님"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_CONFLUENCE"
+ko = "겹치는 근거(합류)가 없음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "ADX_LOW"
+ko = "추세 강도 지표 30 이하"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "ADX_NOT_RISING"
+ko = "추세 강도 지표가 오르지 않음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_EMA20_TOUCH"
+ko = "저가가 20일 지수이동평균에 닿지 않음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "MA_TOUCHED"
+ko = "저가가 이동평균에 닿음 — 이 셋업의 이동평균 조건과 맞지 않음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "MA_FAR"
+ko = "이동평균에서 멀리 있음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_SWING_LOW"
+ko = "스윙 저점이 없음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "EMA10_MET_FIRST"
+ko = "10일 지수이동평균에 먼저 닿음 — 21일선 되돌림 아님"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NOT_FIRST_TOUCH"
+ko = "돌파 뒤 첫 접촉이 아님"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_PULLBACK"
+ko = "되돌림이 없음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NOT_H2"
+ko = "두 번째 반등 시도가 아님"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "SIGNAL_BAR_HIGHER"
+ko = "신호 봉이 직전보다 높음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "MONEY_FLOOR"
+ko = "거래대금 하한 미달"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_SURGE"
+ko = "급등이 없음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NOT_PULLBACK"
+ko = "급등 뒤 되돌림이 아님"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_TESTED_SUPPORT"
+ko = "시험된 지지가 없음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_SPRING"
+ko = "지지 아래 찌르기(스프링)가 없음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NOT_RECLAIMED"
+ko = "지지(기준선)를 되찾지 못함"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_BREAKDOWN"
+ko = "지지 이탈이 없음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "SUPPORT_TOO_RECENT"
+ko = "지지가 너무 최근에 생김"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NOT_DOWNTREND"
+ko = "하락 추세가 아님"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "PRIOR_CLOSE_OVER_REF"
+ko = "전일 종가가 되찾을 기준선 위"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "CRR_SOFT_SHORT"
+ko = "하락 추세 · 기준선 되찾기 · 거래량은 충족했으나 투매 소진 검출기의 나머지 조건 미충족"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "RSI2_NOT_OVERSOLD"
+ko = "2일 상대강도지수 10 이상 — 과매도 아님"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_GAP"
+ko = "갭이 없음(조건 크기 미달)"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "EXTENDED_BEFORE_GAP"
+ko = "갭 전 63일 동안 이미 30% 넘게 오름"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_RECENT_EPISODIC_PIVOT"
+ko = "최근 에피소딕 피벗(갭 급등)이 없음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NOT_GREEN_CLOSE"
+ko = "양봉 마감이 아님"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "WEAK_RECOVERY"
+ko = "회복이 약함(60% 미만)"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NOT_UNDER_PRIOR_LOW"
+ko = "시가가 전일 저가 아래가 아님"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "CLOSE_BELOW_X"
+ko = "종가가 무효선 아래 — 구조가 깨짐"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "VWAP_NO_VOLUME"
+ko = "거래량 가중 평균가 — 세션 거래량 0"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "DEV_PROFILE_NO_VOLUME"
+ko = "세션 거래량 분포 — 거래량 0"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "OR_FINER_THAN_LANE"
+ko = "개장 범위 길이가 레인 봉보다 짧음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "OR_FORMING"
+ko = "개장 범위가 아직 만들어지는 중"
+kind = "wait"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "OR_NO_BARS"
+ko = "개장 범위 봉이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_m1"
+legacy = true
+
+[[reason]]
+code = "NO_SESSION_BARS"
+ko = "세션 분봉이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_m1"
+legacy = true
+
+[[reason]]
+code = "M15_NO_LIVE_BREAK"
+ko = "15분봉 돌파가 아직 없음"
+kind = "wait"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "PREMARKET_NO_PRINTS"
+ko = "프리마켓 체결이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_ext"
+legacy = true
+
+[[reason]]
+code = "AVWAP_NO_PIVOT"
+ko = "기준 거래량 가중 평균가 — 확정된 피벗이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "AVWAP_ANCHOR_BEFORE_LANE"
+ko = "기준 거래량 가중 평균가 — 기준점이 레인 시작보다 앞섬"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "bars_m1"
+legacy = true
+
+[[reason]]
+code = "AVWAP_NO_GAP"
+ko = "기준 거래량 가중 평균가 — 메우지 않은 갭 날이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "REGULAR_VOLUME_UNKNOWN"
+ko = "판정 창에 정규장 거래량이 정해지지 않은 국장 세션 — 셋업 판정 안 함"
+detail = "일봉 거래량으로 대신 판정하지 않는다(정민님 10-12)"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "regular_session_values"
+markets = ["KR"]
+market_note = "국장 일봉은 애프터마켓 거래량을 포함해 정규장 값을 따로 읽는다"
+legacy = true
+
+[[reason]]
+code = "INTRADAY_VOLUME_PARTIAL"
+ko = "시간대 상대 거래량이 없어 15분봉 셋업 판정 못 함"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "volume_profiles"
+args = { cause = "reason?" }
+legacy = true
+
+[[reason]]
+code = "M15_NOT_FROM_OPEN"
+ko = "15분봉이 개장부터 이어지지 않음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "bars_m15"
+legacy = true
+
+[[reason]]
+code = "NO_SESSION_OPEN"
+ko = "그날 정규장 개장이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "calendar"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "INTRA_ERROR"
+ko = "장중 입력을 읽는 중 오류"
+kind = "fault"
+severity = "warn"
+measure = ["data_health", "ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SECTOR_UNMAPPED"
+ko = "종목에 섹터(국장은 업종 코드)가 없어 섹터 지수를 고르지 못함"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "company_profile"
+same_as = "report:SECTOR_UNMAPPED"
+legacy = true
+
+[[reason]]
+code = "SECTOR_BASIS_NOT_DECLARED"
+ko = "시장의 섹터 지수 표가 지수를 선언하지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "sector_index"
+same_as = "report:SECTOR_BASIS_NOT_DECLARED"
+legacy = true
+
+[[reason]]
+code = "SECTOR_BASIS_NOT_APPROVED"
+ko = "섹터 지수 표가 승인 전"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "sector_index"
+same_as = "report:SECTOR_BASIS_NOT_APPROVED"
+legacy = true
+
+[[reason]]
+code = "SECTOR_BASIS_UNNAMED"
+ko = "이 섹터에 대응하는 지수가 표에 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNSUPPORTED"
+input = "sector_index"
+same_as = "report:SECTOR_BASIS_UNNAMED"
+legacy = true
+
+[[reason]]
+code = "MARKET_BASIS_REFUSED"
+ko = "시장 기준 지수 창을 읽지 못함(창 거부)"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "market_index"
+legacy = true
+
+[[reason]]
+code = "MARKET_BASIS_SHORT"
+ko = "시장 기준 지수 봉 부족"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "market_index"
+legacy = true
+
+[[reason]]
+code = "SECTOR_BASIS_REFUSED"
+ko = "섹터 지수 창을 읽지 못함(창 거부)"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "sector_index"
+legacy = true
+
+[[reason]]
+code = "SECTOR_BASIS_SHORT"
+ko = "섹터 지수 봉 부족 — 수치는 보유 봉, 0 은 레인 · 백필 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "sector_index"
+legacy = true
+
+[[reason]]
+code = "D1_HISTORY_SHORT"
+ko = "일봉 이력 부족"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "bars_d1"
+args = { have = "u64?", need = "u64?" }
+legacy = true
+
+[[reason]]
+code = "INDEX_D1_MISSING"
+ko = "지수 일봉 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "market_index"
+legacy = true
+
+[[reason]]
+code = "SECTOR_BASIS_D1_MISSING"
+ko = "섹터 지수 일봉 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "sector_index"
+legacy = true
+
+[[reason]]
+code = "MARKET_BASIS_D1_MISSING"
+ko = "시장 기준 지수 일봉 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "market_index"
+legacy = true
+
+[[reason]]
+code = "MARKET_BASIS_STALE"
+ko = "시장 기준 지수가 낡음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "STALE"
+input = "market_index"
+legacy = true
+
+[[reason]]
+code = "SECTOR_RS_TOO_FEW_SECTORS"
+ko = "섹터 상대강도를 셀 섹터 수 부족"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+args = { sectors = "u64?" }
+legacy = true
+
+[[reason]]
+code = "MARGIN_NO_LAKE"
+ko = "신용잔고 — 정본 레이크가 지정되지 않음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "credit_balance"
+legacy = true
+
+[[reason]]
+code = "MARGIN_LAKE_UNREADABLE"
+ko = "신용잔고 레이크를 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "credit_balance"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "MARGIN_NOT_READ"
+ko = "신용잔고 창을 아직 읽지 않음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "credit_balance"
+legacy = true
+
+[[reason]]
+code = "MARGIN_NOT_COLLECTED"
+ko = "신용잔고가 수집되지 않음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "credit_balance"
+legacy = true
+
+[[reason]]
+code = "MARGIN_STALE"
+ko = "신용잔고가 낡음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "STALE"
+input = "credit_balance"
+legacy = true
+
+[[reason]]
+code = "MARGIN_ONE_DATE"
+ko = "신용잔고 날짜가 하나뿐 — 변화를 셀 수 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "credit_balance"
+legacy = true
+
+[[reason]]
+code = "MARGIN_BALANCE_BLANK"
+ko = "신용잔고 값이 비어 있음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "credit_balance"
+legacy = true
+
+[[reason]]
+code = "MARGIN_BALANCE_ZERO_BEFORE"
+ko = "전 신용잔고가 0 — 변화율을 셀 수 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "FLOW_KR_ONLY"
+ko = "투자자별 수급은 국장에만 있음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNSUPPORTED"
+input = "kr_flow"
+markets = ["KR"]
+market_note = "투자자별 수급은 국장 제도 · 원천만 있다"
+legacy = true
+
+[[reason]]
+code = "FLOW_NO_LAKE"
+ko = "수급 — 정본 레이크가 지정되지 않음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "kr_flow"
+legacy = true
+
+[[reason]]
+code = "FLOW_LAKE_UNREADABLE"
+ko = "수급 레이크를 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "kr_flow"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "FLOW_NOT_READ"
+ko = "수급 창을 아직 읽지 않음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "kr_flow"
+legacy = true
+
+[[reason]]
+code = "FLOW_NOT_PUBLISHED"
+ko = "그날 수급이 아직 발표되지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "kr_flow"
+legacy = true
+
+[[reason]]
+code = "FLOW_NO_TRADE"
+ko = "그날 거래가 없어 수급 행이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "FLOW_NOT_INGESTED"
+ko = "수급 행이 아직 적재되지 않음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "kr_flow"
+legacy = true
+
+[[reason]]
+code = "FLOW_GROUP_BLANK"
+ko = "수급 투자자 묶음 값이 비어 있음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "kr_flow"
+legacy = true
+
+[[reason]]
+code = "D1_BAR_MISSING"
+ko = "그날 일봉이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "TRADED_VALUE_UNKNOWN"
+ko = "그날 거래대금이 정해지지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "daily_values"
+legacy = true
+
+[[reason]]
+code = "PROGRAM_ROWS_APART"
+ko = "프로그램 매매 행의 날짜가 서로 어긋남"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "CONFLICT"
+input = "program_flow"
+legacy = true
+
+[[reason]]
+code = "PROGRAM_TRADED_VALUE_ZERO"
+ko = "프로그램 매매 거래대금이 0 — 비율을 셀 수 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "SHORT_ROWS_APART"
+ko = "공매도 행의 날짜가 서로 어긋남"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "CONFLICT"
+input = "short_flow"
+legacy = true
+
+[[reason]]
+code = "SHORT_VOLUME_ZERO"
+ko = "거래량이 0 — 공매도 비율을 셀 수 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "BOOK_NO_LADDER"
+ko = "호가창이 단계 호가를 싣지 않음(미장 1단계 · 최우선만 · 옛 세대 행)"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNSUPPORTED"
+input = "order_book"
+legacy = true
+
+[[reason]]
+code = "BOOK_NOT_TWO_SIDED"
+ko = "최신 호가창이 교차 · 한쪽만 · 비어 있음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "CONFLICT"
+input = "order_book"
+legacy = true
+
+[[reason]]
+code = "NO_RANK_SOURCE"
+ko = "순위 목록 원천이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "rank_lists"
+legacy = true
+
+[[reason]]
+code = "NO_RANK_OBSERVATION"
+ko = "순위 목록에 이 종목 관측이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "rank_lists"
+legacy = true
+
+[[reason]]
+code = "RANK_STALE"
+ko = "순위 목록이 낡음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "STALE"
+input = "rank_lists"
+legacy = true
+
+[[reason]]
+code = "RANK_LAKE_UNREADABLE"
+ko = "순위 목록 레이크를 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "rank_lists"
+legacy = true
+
+[[reason]]
+code = "NO_SESSION_TODAY"
+ko = "오늘 세션이 없어 장중 순위 · 등락 · 평균가 위치를 읽지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "calendar"
+legacy = true
+
+[[reason]]
+code = "INDEX_UNNAMED"
+ko = "상대강도 — 기준 지수 이름이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "market_index"
+legacy = true
+
+[[reason]]
+code = "BOARD_UNKNOWN"
+ko = "상대강도 — 종목의 시장 구분을 모르고 지수를 고르지 못함"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "instrument_master"
+legacy = true
+
+[[reason]]
+code = "BOARD_UNBENCHMARKED"
+ko = "상대강도 — 이 시장 구분에 기준 지수가 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNSUPPORTED"
+input = "market_index"
+legacy = true
+
+[[reason]]
+code = "D1_NOT_POSITIVE"
+ko = "일봉 값이 양수가 아님"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "NO_SESSION_ACTIVITY"
+ko = "세션 활동 사실이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "volume_profiles"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SESSION_ACTIVITY_NOT_HEALTHY"
+ko = "세션 활동 사실의 품질이 정상이 아님"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "volume_profiles"
+legacy = true
+
+[[reason]]
+code = "RVOL_TOD_OPENING_FLOOR"
+ko = "시간대 상대 거래량 — 개장 직후 하한 안이라 셈하지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "RVOL_TOD_ZERO_BASELINE"
+ko = "시간대 상대 거래량 — 기준 거래량 0"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "RVOL_TOD_UNREADABLE"
+ko = "시간대 상대 거래량을 읽지 못함"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "volume_profiles"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "FEATURES_NO_LAKE"
+ko = "특징 레이크가 지정되지 않음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "features_lake"
+legacy = true
+
+[[reason]]
+code = "FEATURE_NOT_KNOWABLE"
+ko = "판단 시각에 아직 알 수 있는 특징 값이 아님"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "features_lake"
+legacy = true
+
+[[reason]]
+code = "FEATURE_MISSING"
+ko = "특징 레이크에 값이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "features_lake"
+legacy = true
+
+[[reason]]
+code = "NOT_PB_BRK"
+ko = "피벗 매도 깊이는 돌파 플레이북만 씀 — 해당 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "NO_BAND_AT_LEG"
+ko = "다리 가격에 존 띠가 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "CAUSE_NOT_PASSED"
+ko = "모르는 점수 입력에 원인이 함께 오지 않음"
+detail = "원인이 빠진 빈 값은 이 이름으로 드러낸다(정민님 10-13)"
+kind = "fault"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "KNOWN_WITHOUT_F"
+ko = "알려졌다는 점수 입력에 값이 없음"
+kind = "fault"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_BAND_ABOVE"
+ko = "위에 저항 띠가 없음 — 알려진 값으로 셈"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "NO_BAND_AT_E"
+ko = "진입가에 존이 없음 — 알려진 값으로 셈"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "NO_SESSION_M1"
+ko = "완료된 1분봉이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_m1"
+legacy = true
+
+[[reason]]
+code = "M5_HISTORY_SHORT"
+ko = "5분봉 이력 부족"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "bars_m5"
+legacy = true
+
+[[reason]]
+code = "M5_ATR_ZERO"
+ko = "5분봉 변동폭이 0 이하"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "M5_UNREADABLE"
+ko = "5분봉을 읽지 못함"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "bars_m5"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "D1_ATR_ZERO"
+ko = "일봉 변동폭이 0 이하"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "D1_UNREADABLE"
+ko = "일봉을 읽지 못함"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "bars_d1"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PIVOTS_SHORT"
+ko = "고점 · 저점 피벗이 모자람"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NO_TIERS_FACT"
+ko = "구조 계층 사실이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "TIERS_CODE_UNKNOWN"
+ko = "구조 계층 사실에 정렬 코드가 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "TIERS_LONG_UNDECIDED"
+ko = "장기 구조 계층이 아직 정해지지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "CATALYST_DAY_UNKNOWN"
+ko = "달력이 촉매 날짜를 놓지 못함"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "calendar"
+legacy = true
+
+[[reason]]
+code = "DISCLOSURE_DAY_UNREAD"
+ko = "그날 공시를 읽지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "disclosures"
+legacy = true
+
+[[reason]]
+code = "ENTRY_NOT_POSITIVE"
+ko = "초안의 진입가가 양수가 아님"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "NO_RISK"
+ko = "위험 폭이 없어 다음 저항까지 배수를 셀 수 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "NO_BREAKOUT_DAY"
+ko = "돌파 날이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "VOLUME_MEAN_ZERO"
+ko = "평균 거래량이 0"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "PULLBACK_NOT_IN_D1"
+ko = "눌림이 일봉 창 안에 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "SECTOR_TOO_SMALL"
+ko = "섹터 구성 종목이 너무 적음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "ZERO_MEAN_VOLUME"
+ko = "50세션 평균 거래량이 0"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "BOOK_UNREADABLE"
+ko = "호가창을 읽지 못함"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "order_book"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "BOOK_NOT_COLLECTED"
+ko = "그때까지 이 종목 호가창이 수집되지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "order_book"
+legacy = true
+
+[[reason]]
+code = "BOOK_VALUE_UNSTATED"
+ko = "호가창이 그 값을 싣지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "order_book"
+legacy = true
+
+[[reason]]
+code = "FLOW_UNREADABLE"
+ko = "수급을 읽지 못함"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "kr_flow"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "FLOW_NOT_COLLECTED"
+ko = "그때까지 이 종목 · 날짜 수급 행이 수집되지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "kr_flow"
+legacy = true
+
+[[reason]]
+code = "FLOW_VALUE_UNSTATED"
+ko = "수급 행이 그 값을 싣지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "kr_flow"
+legacy = true
+
+[[reason]]
+code = "FLOW_SIDE_SOURCE_UNKNOWN"
+ko = "수급 매수 · 매도 구분 원천이 표에 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNSUPPORTED"
+input = "kr_flow"
+args = { source = "text?" }
+legacy = true
+
+[[reason]]
+code = "D1_ATR_UNKNOWN"
+ko = "종목의 일봉 변동폭이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "NO_CONFIRMED_SWING_HIGH"
+ko = "확정된 스윙 고점이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "NO_PULLBACK_BAR"
+ko = "스윙 고점이 마지막 봉 — 눌림 봉이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "RANK_NOT_APPLICABLE"
+ko = "이 시장에는 순위 목록이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNSUPPORTED"
+input = "rank_lists"
+legacy = true
+
+[[reason]]
+code = "NO_PREVIOUS_CLOSE"
+ko = "세션 전 일봉 종가가 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "M1_NOT_FROM_OPEN"
+ko = "1분봉이 개장부터 이어지지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "bars_m1"
+legacy = true
+
+[[reason]]
+code = "M1_UNREADABLE"
+ko = "레이크 분봉을 읽지 못함"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "bars_m1"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "ZERO_VWAP_SIGMA"
+ko = "거래량 가중 평균가 표준편차가 0"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "SECTOR_UNKNOWN"
+ko = "섹터 기준 행이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "company_profile"
+legacy = true
+
+[[reason]]
+code = "SECTOR_TOO_FEW_MEMBERS"
+ko = "섹터 구성 종목이 너무 적음 — 선도 순위를 매기지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "NO_REGIME_FACT"
+ko = "레짐 사실이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "market_regime"
+legacy = true
+
+[[reason]]
+code = "REGIME_MISSING"
+ko = "레짐 값이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "market_regime"
+legacy = true
+
+[[reason]]
+code = "REGIME_NOT_USABLE"
+ko = "레짐 값을 쓸 수 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "market_regime"
+legacy = true
+
+[[reason]]
+code = "REGIME_STALE"
+ko = "레짐 값이 낡음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "STALE"
+input = "market_regime"
+legacy = true
+
+[[reason]]
+code = "BREADTH_TOO_FEW_MEMBERS"
+ko = "시장 폭 — 구성 종목이 너무 적음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "market_breadth"
+legacy = true
+
+[[reason]]
+code = "NO_BREADTH_FACT"
+ko = "시장 폭 사실이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "market_breadth"
+legacy = true
+
+[[reason]]
+code = "BREADTH_MISSING"
+ko = "시장 폭 값이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "market_breadth"
+legacy = true
+
+[[reason]]
+code = "BREADTH_NOT_USABLE"
+ko = "시장 폭 값을 쓸 수 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "market_breadth"
+legacy = true
+
+[[reason]]
+code = "BREADTH_STALE"
+ko = "시장 폭 값이 낡음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "STALE"
+input = "market_breadth"
+legacy = true
+
+[[reason]]
+code = "BREADTH_BLANK"
+ko = "시장 폭 값이 비어 있음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "market_breadth"
+legacy = true
+
+[[reason]]
+code = "SECTOR_INDEX_NO_SOURCE"
+ko = "섹터 지수 원천이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "sector_index"
+legacy = true
+
+[[reason]]
+code = "SECTOR_INDEX_UNREADABLE"
+ko = "섹터 지수를 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "sector_index"
+legacy = true
+
+[[reason]]
+code = "SECTOR_INDEX_MISSING"
+ko = "섹터 지수 값이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "sector_index"
+legacy = true
+
+[[reason]]
+code = "SECTOR_INDEX_STALE"
+ko = "섹터 지수가 낡음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "STALE"
+input = "sector_index"
+legacy = true
+
+[[reason]]
+code = "SECTOR_INDEX_VALUELESS"
+ko = "섹터 지수 행에 값이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "SECTOR_INDEX_NO_BREADTH"
+ko = "섹터 지수에 등락 종목 수가 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "sector_index"
+legacy = true
+
+[[reason]]
+code = "MARKET_INDEX_MISSING"
+ko = "시장 지수 값이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "market_index"
+legacy = true
+
+[[reason]]
+code = "MARKET_INDEX_STALE"
+ko = "시장 지수가 낡음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "STALE"
+input = "market_index"
+legacy = true
+
+[[reason]]
+code = "SECTOR_INDEX_NO_MEMBERS"
+ko = "섹터 지수 구성 종목이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "sector_index"
+legacy = true
+
+[[reason]]
+code = "NON_FINITE"
+ko = "값이 유한하지 않음 — 계산 불가"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "D1_UNJUDGED"
+ko = "일봉 셋업이 판정되지 않아 15분봉 셋업도 판정 못 함"
+kind = "unjudged"
+severity = "notice"
+measure = ["data_health"]
+args = { cause = "reason?" }
+legacy = true
+
+[[reason]]
+code = "D1_WINDOW_STALE"
+ko = "일봉 판정 창이 직전 세션의 것이 아님"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "STALE"
+input = "bars_d1"
+args = { day = "date?" }
+legacy = true
+
+[[reason]]
+code = "EX_DATE_TODAY"
+ko = "오늘이 권리락일 — 15분봉 셋업 판정 안 함"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+args = { day = "date?" }
+legacy = true
+
+[[reason]]
+code = "M15_PRICE_SCALE"
+ko = "15분봉 가격 척도가 일봉과 맞지 않음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "AVWAP_NO_LAKE"
+ko = "기준 거래량 가중 평균가 — 세션 거래량 윤곽 레이크가 지정되지 않음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "volume_profiles"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SECTOR_BASIS_STALE"
+ko = "섹터 지수가 낡음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "STALE"
+input = "sector_index"
+legacy = true
+
+[[reason]]
+code = "SECTOR_BASIS_NOT_POSITIVE"
+ko = "섹터 지수 값이 양수가 아님"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "SECTOR_TREND_UNDECIDED"
+ko = "섹터 추세를 정하지 못함 — 수치는 창의 봉"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "NO_KEY_LEVELS"
+ko = "일봉 핵심 레벨이 아직 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "NONE_BELOW"
+ko = "현재가 아래 구조 레벨 없음"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "UNSTATED"
+ko = "생산자가 원인을 적지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true

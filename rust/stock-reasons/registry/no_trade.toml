@@ -86,3 +86,4 @@ severity = "notice"
 measure = ["no_trade"]
 family = "thesis_invalidated"
 legacy = true
+same_as = "exit:THESIS_INVALIDATED"

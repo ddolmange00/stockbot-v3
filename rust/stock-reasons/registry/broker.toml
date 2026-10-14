@@ -1,0 +1,153 @@
+# 브로커(stock-execution broker_error · stock-broker-kis · stock-broker-view) — 브로커가 거절 · 제한한 사유와 브로커 원 코드, 조회 상태.
+[owner]
+id = "broker"
+ko = "브로커"
+
+[[reason]]
+code = "EGW00201"
+ko = "증권사 초당 거래 건수 초과 — 접수 전 속도 제한 거부"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "EGW00121"
+ko = "증권사 접근 토큰 만료 · 무효"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "EGW00123"
+ko = "증권사 접근 토큰 만료 · 무효"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "EGW00133"
+ko = "증권사 토큰 발급이 너무 잦음"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "STORE_UNAVAILABLE"
+ko = "브로커 조회 저장소를 쓸 수 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "CREDENTIALS_REFUSED"
+ko = "브로커 조회 자격 증명이 거부됨"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "SYNC_FAILED"
+ko = "브로커 조회 동기화 실패"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "USD_CASH_UNKNOWN"
+ko = "계좌 응답에 달러 예수금이 없어 판정하지 못함"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "broker_truth"
+legacy = true
+
+[[reason]]
+code = "RETRYABLE_TRANSPORT"
+ko = "소켓 · 이름 풀이 · 보안 연결 · 서버 오류 — 요청이 닿았는지 확인되지 않음"
+kind = "fault"
+severity = "notice"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "RATE_LIMIT"
+ko = "브로커가 속도를 제한함 — 기다린 뒤 결과 확인"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "PERMANENT_REJECT"
+ko = "브로커가 주문을 이해하고 거절 — 그대로 다시 보내면 같은 거절"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "AUTH"
+ko = "자격 증명 · 승인 실패 — 사람이 고칠 때까지 주문 없음"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "MARKET_STATE"
+ko = "거래소가 닫혔거나 정지 등으로 이 주문을 받지 않음"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "AMBIGUOUS_SUBMIT"
+ko = "제출 결과가 확인되지 않음 — 대조 전까지 다시 보내지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+family = "truth"
+legacy = true
+
+[[reason]]
+code = "ACCOUNT_EXPIRED"
+ko = "브로커 계좌가 만료됨"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "NOTICE_SUBSCRIBE_REFUSED"
+ko = "증권사가 체결 통보 구독을 거절 — 거래처 저하"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { msg_cd = "text?", detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "FX_UNUSABLE"
+ko = "환율을 쓸 수 없어 원화 자본을 정하지 못함"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "fx"
+legacy = true

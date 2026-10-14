@@ -1,0 +1,137 @@
+# 존 기계(de 판단 층 zone.resist · zone.support · zone.add · TRADING-PIPELINE §12-1 · §19) — 저항 · 지지 존의 돌파 · 거부 · 되돌림.
+# 표 이름은 zone_resist · zone_support · zone_add 지만 소유는 한 파일이다. 지금 철자 = manage.rs ZoneMark · Cause · stock-strategy playbook/pm.rs.
+[owner]
+id = "zone"
+ko = "존 기계"
+
+[[reason]]
+code = "PM_ZONE_BREAKOUT"
+ko = "저항 존 돌파 — 넘은 존 아래로 손절 상향"
+detail = "보유분의 감시 존을 15분봉 종가가 상단 위로 닫았다"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "PM_ZONE_REJECT"
+ko = "저항 존 거부 — 15분봉 스윙 저점으로 손절 조임"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "PM_TP_ZONE_REJECT"
+ko = "강한 저항 존 거부 — 평단 위 전량 익절"
+detail = "15분봉 종가가 존 하단에서 버퍼를 뺀 값 아래로 닫혔다"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events", "exit_attribution"]
+same_as = "exit:PM_TP_ZONE_REJECT"
+legacy = true
+
+[[reason]]
+code = "PM_ADD_ZONE_BREAKOUT"
+ko = "저항 존 돌파 뒤 불타기 요청"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "PM_ADD_ZONE_RETEST"
+ko = "돌파한 존의 되돌림 확인 뒤 불타기 요청"
+detail = "돌파한 띠의 첫 되돌림을 5분봉이 되찾았다"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "LEGS_WITHDRAWN_ON_ZONE_BREAKOUT"
+ko = "존 돌파 — 계획 · 대기 중인 사다리 다리를 거둠"
+detail = "존 기계는 거기서 시작한다(다리가 찼든 안 찼든)"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+family = "ladder"
+legacy = true
+
+[[reason]]
+code = "ZONE_WATCH"
+ko = "존 감시 시작 — 기록"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "ZONE_BREAKOUT"
+ko = "존 돌파 사건 — 기록"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "ZONE_REJECT"
+ko = "존 거부 사건 — 기록"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "ZONE_REJECT_BEFORE_START"
+ko = "존 기계 시작 전(다리 남음 · 돌파 전) 띠 거부 — 기록만 하고 행동 안 함"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "ZONE_RETEST"
+ko = "돌파한 띠의 첫 되돌림 사건 — 기록"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "ZONE_TP_GIVEN_UP"
+ko = "존 익절을 내려놓음 — 기록"
+detail = "판단 층 새 기록 — 존 익절 조건이 더 이상 서지 않아 거둔다"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+
+[[reason]]
+code = "zone_reject_raise_subsumed"
+ko = "존 거부 상향이 더 높은 다른 상향에 흡수됨 — 기록"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "zone_reject_raise_under_stop"
+ko = "존 거부 상향 값이 지금 손절선 아래라 쓰지 않음 — 기록"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "M1_LANE_EMPTY"
+ko = "{judgement} 판정에 1분봉 레인이 비어 판정 못 함 — 기록"
+detail = "판정은 거짓으로 보고 원인만 남긴다"
+kind = "data_gap"
+severity = "notice"
+measure = ["pm_events", "data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "m1_lane"
+args = { judgement = "text" }
+same_as = "pm:M1_LANE_EMPTY"
+legacy = true

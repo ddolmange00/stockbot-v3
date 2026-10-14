@@ -100,3 +100,135 @@ source = []
 id = "broker_truth"
 ko = "브로커 잔고 · 주문 대조"
 source = []
+
+# 대량 등록(84 bulk, 10-14)에서 더한 입력 — 입력 상태 가족 행이 가리키는 이름. source = 지금 그 입력을 채우는 원천 · 데이터셋 이름.
+
+[[input]]
+id = "bars_m15"
+ko = "15분봉"
+source = []
+
+[[input]]
+id = "bars_ext"
+ko = "연장 세션 분봉"
+source = ["nxt_minutes", "us_extended_minutes"]
+
+[[input]]
+id = "order_book"
+ko = "호가창"
+source = ["quotes.v3"]
+
+[[input]]
+id = "market_breadth"
+ko = "시장 폭(상승 · 하락 종목 수)"
+source = ["BREADTH"]
+
+[[input]]
+id = "market_regime"
+ko = "시장 레짐"
+source = ["REGIME.COMPOSITE"]
+
+[[input]]
+id = "sector_index"
+ko = "섹터 지수"
+source = ["sector_index_basis"]
+
+[[input]]
+id = "market_index"
+ko = "시장 기준 지수"
+source = ["kis_benchmark_daily"]
+
+[[input]]
+id = "rank_lists"
+ko = "순위 목록(거래대금 · 등락률 등)"
+source = ["kis_rank_lists"]
+
+[[input]]
+id = "vi_state"
+ko = "변동성 완화 장치 상태"
+source = ["kis_vi_status"]
+
+[[input]]
+id = "program_flow"
+ko = "프로그램 매매"
+source = ["kis_program_trade"]
+
+[[input]]
+id = "features_lake"
+ko = "특징 레이크"
+source = ["features"]
+
+[[input]]
+id = "fx"
+ko = "환율"
+source = ["usdkrw"]
+
+[[input]]
+id = "corporate_actions"
+ko = "기업행동 원장"
+source = ["corporate_actions"]
+
+[[input]]
+id = "instrument_master"
+ko = "종목 마스터"
+source = ["kis_master", "nasdaq_otherlisted"]
+
+[[input]]
+id = "universe"
+ko = "유니버스 판본"
+source = ["universe_versions"]
+
+[[input]]
+id = "theme_taxonomy"
+ko = "테마 분류"
+source = ["theme_taxonomy.v1"]
+
+[[input]]
+id = "regular_session_values"
+ko = "정규장 거래량 · 거래대금"
+source = ["regular_session_values.v1"]
+
+[[input]]
+id = "volume_profiles"
+ko = "시간대별 거래량 윤곽"
+source = ["volume_profiles"]
+
+[[input]]
+id = "instrument_reference"
+ko = "종목 기준 정보"
+source = ["instrument_reference"]
+
+[[input]]
+id = "daily_values"
+ko = "일별 거래대금 · 시총"
+source = ["daily_values"]
+
+[[input]]
+id = "clock"
+ko = "외부 시각 측정"
+source = ["ntp"]
+
+[[input]]
+id = "kr_designation"
+ko = "거래소 종목 지정"
+source = ["kr_status"]
+
+[[input]]
+id = "lending"
+ko = "대차 잔고"
+source = ["kis_lending"]
+
+[[input]]
+id = "night_quote"
+ko = "야간 시세"
+source = ["night_futures", "tokenized_markets"]
+
+[[input]]
+id = "macro_calendar"
+ko = "거시 일정"
+source = ["fed_fomc_calendar", "macro_release"]
+
+[[input]]
+id = "edgar_8k"
+ko = "미장 8-K 공시"
+source = ["sec_edgar_submissions"]

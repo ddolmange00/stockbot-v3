@@ -1,0 +1,272 @@
+# 사다리 기계(de 판단 층 ladder · STRATEGY §5-2 · §4-1) — 본진입 · 사다리 다리의 계획 · 버림 · 재무장과 대기 주문 취소 사유,
+# 사다리 계획 거절(stock-strategy swing_ladder). 취소 사유(지금 manage.rs CancelReason)는 원장의 거둠 계기와 같은 취소를 두 어휘가 부른다.
+[owner]
+id = "ladder"
+ko = "사다리 기계"
+
+[[reason]]
+code = "LADDER_LEG"
+ko = "스타터 보유분의 계획 다리를 그 가격에 대기"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+family = "ladder"
+legacy = true
+
+[[reason]]
+code = "LADDER_DISCARD"
+ko = "주문 전 계획 다리를 버림 — 가격이 지나갔거나 계획이 풀렸거나 시나리오가 끝남"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+family = "ladder"
+legacy = true
+
+[[reason]]
+code = "LADDER_UNDER_STOP"
+ko = "지금 손절선 이하로 내려온 계획 다리를 주문 전에 버림"
+detail = "보내면 리듀서가 추가를 거부해 보유분과 보호 매도가 함께 동결된다"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+family = "ladder"
+legacy = true
+
+[[reason]]
+code = "LADDER_REARM"
+ko = "체결 없이 만료된 다리를 같은 가격 · 수량으로 다시 계획"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+family = "ladder"
+legacy = true
+
+[[reason]]
+code = "MAIN_ENTRY"
+ko = "스타터 보유분의 본진입을 시나리오 트리거에서 냄"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "KILL_RESTING_BUY"
+ko = "킬 스위치 — 대기 매수를 모두 거둠"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+family = "cancel"
+legacy = true
+
+[[reason]]
+code = "KILL_SCOPE_RESTING_BUY"
+ko = "범위 킬(전략 · 종목) — 그 보유분의 대기 매수를 거둠"
+detail = "매도는 계속 일한다"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+family = "cancel"
+legacy = true
+
+[[reason]]
+code = "DRAIN_RESTING_BUY"
+ko = "호스트 정리 — 지킬 것이 없을 때 체결되지 않도록 대기 매수를 거둠"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+family = "cancel"
+legacy = true
+
+[[reason]]
+code = "EXIT_WITHDRAWS_BUY"
+ko = "전량 청산 · 마지막 주식 매도 — 그 보유분의 진행 중 매수를 거둠"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+family = "cancel"
+legacy = true
+
+[[reason]]
+code = "PROTECT_CANCEL_FIRST"
+ko = "보호 매도 전에 대기 중인 익절 주문 취소를 먼저 기다림"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+family = "cancel"
+legacy = true
+
+[[reason]]
+code = "MAIN_WITHDRAWS_LEGS"
+ko = "본진입 체결 — 계획이 돌파 갈래로 풀려 아래 대기 다리를 거둠"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+family = "cancel"
+legacy = true
+
+[[reason]]
+code = "PYRAMID_WITHDRAWS_PLAN"
+ko = "불타기 전에 대기 본진입 · 사다리 다리를 거둠 — 1R 을 위아래로 동시에 걸지 않음"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+family = "cancel"
+legacy = true
+
+[[reason]]
+code = "ADD_OUT_OF_PROFIT"
+ko = "진행 중 불타기 가격이 평단 이하로 내려옴 — 거둠"
+detail = "손실 중 추가는 구조적으로 불가"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+family = "cancel"
+legacy = true
+
+[[reason]]
+code = "ADD_WINDOW_CLOSED"
+ko = "정규장 끝 직전 — 종가 단일가에 걸리지 않도록 진행 중 불타기를 거둠"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+family = "cancel"
+legacy = true
+
+[[reason]]
+code = "ADD_VI_HALT"
+ko = "변동성 완화 장치 상태가 깨끗하지 않아 진행 중 불타기를 거둠"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+family = "cancel"
+legacy = true
+
+[[reason]]
+code = "ENTRY_HOLD_WITHDRAWN"
+ko = "진입 대기 압박 중 아무것도 사지 못한 첫 다리를 거둠 — 후보는 관찰로"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+family = "cancel"
+legacy = true
+
+[[reason]]
+code = "DISCLOSURE_WARN_FREEZE"
+ko = "경고급 공시(감자 · 유상증자) — 새 다리 · 본진입 · 불타기를 거두고 보유분은 유지"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+family = "cancel"
+same_as = "gate:DISCLOSURE_WARN_FREEZE"
+legacy = true
+
+[[reason]]
+code = "ENTRY_WINDOW_CLOSED"
+ko = "정규장 끝 직전 — 종가 단일가에서 체결되지 않도록 대기 진입을 거둠"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+family = "cancel"
+legacy = true
+
+[[reason]]
+code = "ENTRY_VI_HALT"
+ko = "변동성 완화 장치 단일가 중 — 대기 진입을 거둠"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+family = "cancel"
+legacy = true
+
+[[reason]]
+code = "LEG_WINDOW_CLOSED"
+ko = "정규장 끝 직전 — 무효선 아래 단일가 체결을 피하려 대기 다리를 거둠"
+detail = "무효화 모델 다리는 다음 세션에 만료처럼 재무장한다"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+family = "cancel"
+legacy = true
+
+[[reason]]
+code = "ENTRY_UNFILLED_CANCELLED"
+ko = "보낸 뒤 정해진 시간까지 미체결인 트리거 진입의 나머지를 취소"
+detail = "부분 체결은 그 수량을 지키고, 체결 없으면 후보는 관찰로 돌아간다. 매도가 아니다"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+family = "entry_unfilled"
+legacy = true
+
+[[reason]]
+code = "LADDER_GEOMETRY"
+ko = "사다리 가격 배치가 성립하지 않음"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+family = "ladder"
+legacy = true
+
+[[reason]]
+code = "LADDER_NO_SHARES"
+ko = "사다리에 배정할 주식이 없음"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+family = "ladder"
+legacy = true
+
+[[reason]]
+code = "NO_LADDER_STRUCTURE"
+ko = "다리를 둘 구조가 없음"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+family = "ladder"
+legacy = true
+
+[[reason]]
+code = "LADDER_LEGS_UNPLACEABLE"
+ko = "무효선과 기준선 사이에 둘 수 있는 다리가 없음 — 한 번에 1R 진입"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+family = "ladder"
+legacy = true
+
+[[reason]]
+code = "LADDER_TICK"
+ko = "다리 가격이 호가 단위에 맞지 않음"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+family = "ladder"
+legacy = true
+
+[[reason]]
+code = "LADDER_LEG_PARTIAL"
+ko = "사다리 다리 부분 체결 — 기록"
+detail = "판단 층 표(ladder l6p)의 철자 — 지금 테이프 표지 철자는 별칭"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+family = "ladder"
+aliases = ["ladder_leg_partial"]
+
+[[reason]]
+code = "ladder_leg_cash_short"
+ko = "사다리 다리에 쓸 현금 부족 — 기록"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+family = "ladder"
+legacy = true
+
+[[reason]]
+code = "SCENARIO_CLOSED"
+ko = "후보의 시나리오가 닫힘 — 재무장 안 함"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+family = "ladder"
+legacy = true

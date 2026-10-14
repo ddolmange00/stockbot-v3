@@ -242,3 +242,1207 @@ ko = "비중 미기재"
 kind = "data_gap"
 severity = "info"
 legacy = true
+
+[[reason]]
+code = "EVIDENCE_MISSING"
+ko = "리포트 문장의 근거가 자료 묶음에 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "EVIDENCE_UNREGISTERED"
+ko = "리포트가 등록되지 않은 근거를 인용함"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "NUMBER_UNITLESS"
+ko = "리포트 숫자에 단위가 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "NUMBER_UNSOURCED"
+ko = "리포트 숫자에 출처가 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "NUMBER_MISMATCH"
+ko = "리포트 숫자가 근거 값과 다름"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "ATTRIBUTION"
+ko = "리포트 문장의 출처 표기가 틀림"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "UNAVAILABLE_WITH_NUMBER"
+ko = "값이 없다고 한 칸에 숫자가 있음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "WACC_NO_EQUITY_VALUE"
+ko = "자본비용 — 시가총액이 없거나 0 이하"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DCF_FCFF_NOT_POSITIVE"
+ko = "현금흐름 할인 — 기준 잉여현금흐름이 0 이하"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DCF_WACC_NOT_ABOVE_GROWTH"
+ko = "현금흐름 할인 — 자본비용이 성장률보다 크지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DCF_NO_SHARES"
+ko = "현금흐름 할인 — 주식 수 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "RIM_BOOK_NOT_POSITIVE"
+ko = "잔여이익 모형 — 자본총계가 0 이하"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "RIM_NO_SHARES"
+ko = "잔여이익 모형 — 주식 수 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "RIM_PERSISTENCE_OUT_OF_RANGE"
+ko = "잔여이익 모형 — 지속 계수가 범위 밖"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "BETA_SHORT_HISTORY"
+ko = "베타 — 수익률 이력이 짧음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "BETA_FLAT_MARKET"
+ko = "베타 — 지수 수익률 분산이 0"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "VALUATION_NO_METHOD"
+ko = "값을 낸 평가 방법이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NO_USABLE_INPUT"
+ko = "밸류에이션에 쓸 입력이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "valuation"
+legacy = true
+
+[[reason]]
+code = "BARS_MISSING"
+ko = "일봉 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_d1"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "BARS_UNREADABLE"
+ko = "일봉 레이크를 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "bars_d1"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PERIOD_BASIS_NOT_3M"
+ko = "분기 손익이 3개월 기준이 아님"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "FIELD_NOT_FILED"
+ko = "공시에 없는 항목"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "financials"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DENOMINATOR_ZERO"
+ko = "분모가 0"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NOT_COMPUTABLE"
+ko = "계산 불가"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PERIODS_MISSING"
+ko = "공시 재무 기간이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "financials"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DEEP_ANALYSIS_MISSING"
+ko = "저장 분석 없음 — 종목분석 요청이 먼저"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DEEP_ANALYSIS_UNREADABLE"
+ko = "저장 분석을 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "CONSENSUS_MISSING"
+ko = "컨센서스 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "kr_consensus"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "CONSENSUS_HISTORY_NOT_PRODUCED"
+ko = "전망치 수정 이력 생산 전"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "kr_consensus"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SURPRISE_NOT_PRODUCED"
+ko = "실적 놀람 이력 생산 전"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "kr_consensus"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "STATEMENTS_NOT_PRODUCED"
+ko = "전 계정 재무제표 생산 전"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "financials"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "STATEMENT_LINE_NOT_PRODUCED"
+ko = "재무제표 항목 생산 전"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "financials"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PROFILE_FIELD_MISSING"
+ko = "기업 개요 항목 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "company_profile"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SEGMENTS_NOT_PRODUCED"
+ko = "부문별 실적 생산 전"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "business_document"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "RELATIONS_NOT_PRODUCED"
+ko = "고객 · 공급사 관계 생산 전"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "business_document"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PEER_FIELD_MISSING"
+ko = "비교 기업 값 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "QUOTE_MISSING"
+ko = "종가 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "quote"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "VALUATION_CONFIG_UNREADABLE"
+ko = "밸류에이션 설정을 읽지 못함"
+kind = "fault"
+severity = "warn"
+measure = ["data_health", "ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "MULTIPLE_NOT_COMPUTABLE"
+ko = "배수 계산 불가"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "EBITDA_NOT_PRODUCED"
+ko = "상각 전 영업이익 생산 전"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "financials"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "BAND_SHORT_HISTORY"
+ko = "배수 밴드 이력 부족"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "valuation"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "RISK_FREE_MISSING"
+ko = "무위험금리 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "valuation"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "ASSUMPTION_MISSING"
+ko = "가정 값(주식 위험 프리미엄 등) 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "BETA_INDEX_MISSING"
+ko = "베타 기준 지수 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "market_index"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "COST_OF_EQUITY_MISSING"
+ko = "자기자본비용 없음 — 무위험금리 · 위험 프리미엄 · 베타 중 하나가 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "COST_OF_DEBT_MISSING"
+ko = "타인자본비용 없음 — 차입금 · 이자 또는 무위험금리가 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "WACC_MISSING"
+ko = "가중평균자본비용 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "GROWTH_SHORT_HISTORY"
+ko = "성장률 계산 이력 부족 — 연간 매출 4개년이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "financials"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DCF_INPUT_MISSING"
+ko = "현금흐름 할인 입력 부족"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "RIM_INPUT_MISSING"
+ko = "잔여이익 모형 입력 부족"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PAYOUT_NOT_COMPUTABLE"
+ko = "배당성향 계산 불가"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DIVIDEND_ROWS_NOT_USABLE"
+ko = "쓸 수 있는 배당 기록 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NO_DIVIDEND_RECORDED"
+ko = "배당 기록 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "GOVERNANCE_EMPTY"
+ko = "지배구조 기록 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "governance"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "OWNERSHIP_LEDGER_NOT_PRODUCED"
+ko = "지분 · 내부자 원장 생산 전"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "governance"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DILUTION_EMPTY"
+ko = "희석 사건 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DILUTION_NOT_PRODUCED"
+ko = "희석 원장 생산 전"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "governance"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DILUTION_LEDGER_NOT_PRODUCED"
+ko = "희석 원장 생산 전"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "governance"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "LOCKUP_NOT_PRODUCED"
+ko = "보호예수 일정 생산 전"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "governance"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "FLOWS_EMPTY"
+ko = "저장 분석에 투자자별 매매가 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "kr_flow"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "FLOWS_SHORT"
+ko = "수급 기록 부족"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "kr_flow"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "CREDIT_MISSING"
+ko = "신용잔고 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "credit_balance"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "FOREIGN_LIMIT_NOT_PRODUCED"
+ko = "외국인 한도 소진율 생산 전"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+markets = ["KR"]
+market_note = "외국인 한도는 국장 제도"
+legacy = true
+
+[[reason]]
+code = "NO_SCENARIO"
+ko = "시나리오 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NOT_STANDING"
+ko = "셋업이 서지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NO_SETUP"
+ko = "선 셋업이 없어 시나리오 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NO_SETUP_MATCH"
+ko = "맞는 셋업 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NO_NEAREST_MISS"
+ko = "가까운 셋업 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NO_SUPPORT_BAND"
+ko = "지지 띠 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NO_V2_PACKAGE_FOR_PAIR"
+ko = "셋업 쌍의 패키지 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "package"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "LEVEL_FACT_NOT_PUBLISHED"
+ko = "레벨 사실이 게시되지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "bars_d1"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "EARNINGS_DATE_MISSING"
+ko = "실적 발표일 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "calendar"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "KSD_EVENTS_NOT_READ"
+ko = "예탁원 일정 미수집"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "calendar"
+args = { detail = "text?" }
+markets = ["KR"]
+market_note = "예탁결제원 일정은 국장 원천"
+legacy = true
+
+[[reason]]
+code = "DISCLOSURES_EMPTY"
+ko = "공시 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "disclosures"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NEWS_EMPTY"
+ko = "저장 분석에 뉴스가 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "news"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "RISK_FACTORS_NOT_PRODUCED"
+ko = "위험 요인 원문 생산 전"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "business_document"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "AMOUNT_NOT_STATED"
+ko = "주당 금액 미공시"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SOURCES_CONFLICT"
+ko = "출처 간 불일치"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "CONFLICT"
+args = { input = "input?", detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "KEY_DATE_NOT_STATED"
+ko = "기준 날짜 미기재"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DATE_OUT_OF_RANGE"
+ko = "날짜가 범위 밖"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PEER_UNIVERSE_MISSING"
+ko = "비교 기업 스냅숏 없음(1단 분석 스냅숏)"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PEER_SECTOR_UNKNOWN"
+ko = "업종 분류 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "company_profile"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PEER_REFERENCE_UNREADABLE"
+ko = "비교 기업 기준 정보를 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PEER_FINANCIALS_MISSING"
+ko = "비교 기업 재무 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "financials"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DIVIDENDS_UNREADABLE"
+ko = "배당 기록을 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SECTOR_BASIS_UNREADABLE"
+ko = "섹터 기준을 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "sector_index"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SECTOR_BASIS_NOT_APPROVED"
+ko = "섹터 지수 표가 승인 전"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "sector_index"
+args = { detail = "text?" }
+same_as = "feature:SECTOR_BASIS_NOT_APPROVED"
+legacy = true
+
+[[reason]]
+code = "SECTOR_BASIS_NOT_DECLARED"
+ko = "시장의 섹터 지수 표가 지수를 선언하지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "sector_index"
+args = { detail = "text?" }
+same_as = "feature:SECTOR_BASIS_NOT_DECLARED"
+legacy = true
+
+[[reason]]
+code = "SECTOR_BASIS_UNNAMED"
+ko = "이 섹터에 대응하는 지수가 표에 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNSUPPORTED"
+input = "sector_index"
+args = { detail = "text?" }
+same_as = "feature:SECTOR_BASIS_UNNAMED"
+legacy = true
+
+[[reason]]
+code = "SECTOR_UNMAPPED"
+ko = "종목에 섹터가 없어 섹터 지수를 고르지 못함"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "company_profile"
+args = { detail = "text?" }
+same_as = "feature:SECTOR_UNMAPPED"
+legacy = true
+
+[[reason]]
+code = "SHARES_HISTORY_MISSING"
+ko = "상장주식수 이력 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SHARES_HISTORY_QUARANTINED"
+ko = "상장주식수 이력이 격리됨"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SHARES_HISTORY_UNREADABLE"
+ko = "상장주식수 이력을 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DESK_PATTERN_SYMBOL"
+ko = "차트 패턴 — 종목 표기가 맞지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DESK_PATTERN_PACKAGES_UNREADABLE"
+ko = "차트 패턴 패키지를 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "package"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DESK_PATTERN_CALENDAR_UNREADABLE"
+ko = "차트 패턴 거래일 달력을 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "calendar"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DESK_PATTERN_NOT_CONFIGURED"
+ko = "차트 패턴 배포 경로 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NEAREST_MISS"
+ko = "가장 가까운 셋업 — 구조는 섰으나 판정 가드에 걸림"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+same_as = "desk:NEAREST_MISS"
+legacy = true
+
+[[reason]]
+code = "NO_STRUCTURE"
+ko = "판정 봉까지 어느 쌍의 구조도 서지 않음"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+same_as = "desk:NO_STRUCTURE"
+legacy = true
+
+[[reason]]
+code = "LLM_PAUSED"
+ko = "개발 중 로컬 모델 정지"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "QUEUE_FULL"
+ko = "리포트 대기열이 가득 참"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "QUEUE_UNAVAILABLE"
+ko = "리포트 대기열을 열지 못함"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "INVALID_REPORT_ID"
+ko = "리포트 판 식별자 형식이 맞지 않음"
+kind = "refuse"
+severity = "info"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "COMPANY_REPORT_RETRY"
+ko = "리포트 상태를 잠시 읽지 못함 — 다시 시도"
+kind = "fault"
+severity = "info"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "COMPANY_REPORT_TASK_FAILED"
+ko = "리포트 상태 작업 실패"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "RSS_CAP"
+ko = "리포트 작성기가 메모리 상한에 닿아 종료"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "GOVERNANCE_AXIS_BLANK"
+ko = "지배구조 항목이 비어 있음 — 생산자가 적은 까닭"
+detail = "저장 분석의 지배구조 빈 사유(생산자 원문)를 세부로 보인다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "governance"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NONE_FILED_IN_WINDOW"
+ko = "조회창 안에 해당 공시 없음"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "GOVERNANCE_MISSING"
+ko = "저장 분석에 지배구조 · 자본거래 항목이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "governance"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "GOVERNANCE_WINDOW_MISSING"
+ko = "지배구조 조회창이 없어 결정 없음과 읽지 않음을 가를 수 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "governance"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "OUTSIDE_FILING_WINDOW"
+ko = "자기주식 결정 조회 시작 연도 밖"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "FLOWS_NOT_DECOMPOSED"
+ko = "기관 분해 없는 3분류 수급 원천 — 연기금 · 투신 값 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "kr_flow"
+args = { detail = "text?" }
+markets = ["KR"]
+market_note = "투자자별 수급 분해는 국장 원천"
+legacy = true
+
+[[reason]]
+code = "REPURCHASE_YEAR_NOT_FILED"
+ko = "그 해에 끝나는 회계연도의 자사주 매입 연간 집계가 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "governance"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "REPURCHASE_AMOUNT_NOT_FILED"
+ko = "자사주 매입이 주식 수만 보고되고 금액이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "governance"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "LOCKUP_NOT_READ"
+ko = "보호예수 해제일을 읽는 원천이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNSUPPORTED"
+input = "governance"
+args = { detail = "text?" }
+markets = ["US"]
+market_note = "미장 보호예수 해제일 원천이 없다(국장은 예탁원 일정)"
+legacy = true
+
+[[reason]]
+code = "PRIOR_YEAR_DURATION_MISMATCH"
+ko = "전년 보고 경계가 달라 증가율 보류"
+detail = "회계기간 끝이 7일 넘게 옮겨졌을 때만 낸다(52 · 53주 회계연도는 비교한다)"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "CONFLICT"
+input = "financials"
+args = { detail = "text?" }
+legacy = true

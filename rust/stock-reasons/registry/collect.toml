@@ -1,0 +1,558 @@
+# 수집(stock-stream · stock-feed · stock-provider · desk_collect · Python 수집 작업) — 수집기 · 테이프 · 레인의 빈 원인과 설정 거부.
+[owner]
+id = "collect"
+ko = "수집"
+
+[[reason]]
+code = "LIMIT_PRESSURE"
+ko = "자리가 찬 상태에서 더 강한 수요가 구독 자리를 가져감"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "LIMIT_EXCEEDED"
+ko = "매매 수요가 구독 한도 안에 들지 않음"
+kind = "refuse"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "LIMIT_RESERVED_FOR_TRADING"
+ko = "화면 요청 — 남은 자리가 매매 수요 몫이라 받지 않음"
+kind = "refuse"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NOT_GRANTED"
+ko = "구독 자리를 받지 못함"
+kind = "refuse"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "PLACEMENT_NO_FILE"
+ko = "수집 배치 파일이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "m1_lane"
+legacy = true
+
+[[reason]]
+code = "PLACEMENT_NO_SNAPSHOT"
+ko = "수집 배치 스냅숏이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "m1_lane"
+legacy = true
+
+[[reason]]
+code = "NOT_DEMANDED"
+ko = "이 종목은 실시간 수집 수요가 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "m1_lane"
+legacy = true
+
+[[reason]]
+code = "TAPE_NOT_REACHED"
+ko = "수집 테이프가 아직 이 시각에 닿지 않음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "STALE"
+input = "m1_lane"
+legacy = true
+
+[[reason]]
+code = "NO_LOCAL_CLOSE"
+ko = "야간 가격은 있으나 저장된 정규장 종가가 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "NO_QUOTE"
+ko = "야간 가격 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "night_quote"
+legacy = true
+
+[[reason]]
+code = "NO_FX"
+ko = "원 · 달러 환율이 없어 원화 환산 못 함"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "fx"
+legacy = true
+
+[[reason]]
+code = "STALE_LOCAL_CLOSE"
+ko = "저장된 종가가 마지막 국장 거래일보다 오래됨"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "STALE"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "VENUE_UNIVERSE_UNAVAILABLE"
+ko = "거래처 종목 목록을 쓸 수 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "night_quote"
+legacy = true
+
+[[reason]]
+code = "NO_LISTED_HIP3_ASSET"
+ko = "상장된 토큰 자산이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNSUPPORTED"
+input = "night_quote"
+legacy = true
+
+[[reason]]
+code = "AUTH_FAIL"
+ko = "공급자 자격 증명 거부"
+kind = "fault"
+severity = "critical"
+measure = ["data_health", "ops_alert"]
+legacy = true
+
+[[reason]]
+code = "STALE_CACHE"
+ko = "캐시 값만 있고 신선도 기준을 넘음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "STALE"
+args = { input = "input?" }
+legacy = true
+
+[[reason]]
+code = "PARTIAL_BATCH"
+ko = "묶음 응답이 요청 일부만 담음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+args = { input = "input?" }
+legacy = true
+
+[[reason]]
+code = "GAP_DETECTED"
+ko = "순번 공백 — 차분을 계속 적용할 수 없음"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NOT_ALLOCATED"
+ko = "실시간 구독 자리를 받지 못함"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "m1_lane"
+legacy = true
+
+[[reason]]
+code = "NOT_WS_SUBSCRIBED"
+ko = "실시간 구독이 없던 초"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "m1_lane"
+legacy = true
+
+[[reason]]
+code = "FEED_MISSING"
+ko = "피드가 없던 초"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "m1_lane"
+legacy = true
+
+[[reason]]
+code = "PRE_SB47_SESSION"
+ko = "수집 범위 기록이 생기기 전 세션"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "m1_lane"
+legacy = true
+
+[[reason]]
+code = "COVERAGE_WRITER_FAILED"
+ko = "수집 범위 기록기 실패"
+kind = "fault"
+severity = "warn"
+measure = ["data_health", "ops_alert"]
+legacy = true
+
+[[reason]]
+code = "COVERAGE_PARTITION_ABSENT"
+ko = "수집 범위 구획이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "m1_lane"
+legacy = true
+
+[[reason]]
+code = "CHECKPOINT"
+ko = "수집기 체크포인트 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "CONFIG"
+ko = "수집기 설정 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "ENV_FILE"
+ko = "수집기 환경 파일 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "ENV_MISSING"
+ko = "수집기 환경 값 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "BOOT_REFUSED"
+ko = "수집기 기동 거부"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "APPROVAL_TRANSPORT"
+ko = "실시간 접속 승인 요청 전송 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "APPROVAL_STATUS"
+ko = "실시간 접속 승인 응답 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "APPROVAL_MISSING_KEY"
+ko = "실시간 접속 승인 응답에 키가 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "WEBSOCKET"
+ko = "실시간 연결 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "UNSUPPORTED_TARGET"
+ko = "지원하지 않는 수집 대상"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "EVENT_CHANNEL_CLOSED"
+ko = "사건 통로가 닫힘"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "BAR_ROW"
+ko = "봉 행 쓰기 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "QUOTE_ROW"
+ko = "호가 행 쓰기 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "VI_ROW"
+ko = "변동성 완화 장치 행 쓰기 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "RANK_ROW"
+ko = "순위 행 쓰기 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SECTOR_INDEX_ROW"
+ko = "섹터 지수 행 쓰기 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "CREDIT_BALANCE_ROW"
+ko = "신용잔고 행 쓰기 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "COVERAGE_ROW"
+ko = "수집 범위 행 쓰기 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "ID_SCHEME_MISMATCH"
+ko = "식별 체계가 맞지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PROVIDER"
+ko = "공급자 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "FEED"
+ko = "피드 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "REST"
+ko = "조회 요청 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "BASE_BUDGET"
+ko = "순위 기본 조회 — 예산 한도"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "BASE_DEADLINE"
+ko = "순위 기본 조회 — 시한 초과"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "BASE_FAILED"
+ko = "순위 기본 조회 실패"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "rank_lists"
+legacy = true
+
+[[reason]]
+code = "NO_OUTPUT"
+ko = "순위 조회 출력이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "rank_lists"
+legacy = true
+
+[[reason]]
+code = "KEY_UNORDERED"
+ko = "순위 키가 정렬되지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "PAGE_CAP_NO_SLICE"
+ko = "쪽 상한 — 구간 나눔 없이 멈춤"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "BAND_FAILED"
+ko = "순위 가격 띠 조회 실패"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { count = "u64?" }
+legacy = true
+
+[[reason]]
+code = "OUTSIDE_BAND"
+ko = "순위 가격 띠 밖"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+args = { count = "u64?" }
+legacy = true
+
+[[reason]]
+code = "SLICES_COMPLETE"
+ko = "순위 구간 조회 완료"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "KR_WINDOW_END"
+ko = "국장 수집 창 끝으로 조임"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+markets = ["KR"]
+market_note = "국장 수집 창"
+legacy = true
+
+[[reason]]
+code = "NEXT_KR_WINDOW"
+ko = "다음 국장 수집 창으로 미룸"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+markets = ["KR"]
+market_note = "국장 수집 창"
+legacy = true
+
+[[reason]]
+code = "KR_DAY_UNKNOWN"
+ko = "국장 거래일을 정하지 못함"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "calendar"
+markets = ["KR"]
+market_note = "국장 수집 창"
+legacy = true

@@ -1,0 +1,88 @@
+# 연장 세션 기계(de 판단 층 extended · 정민님 결정 7 · D6 · D7) — 시간외 · 넥스트레이드 연장 세션의 손절 이탈.
+# 보유분 × 연장 세션마다 따로 판단한다. 모의 계좌는 연장 세션에 주문하지 못해 이탈을 기록하고 다음 정규장 첫 가격이 다시 판단한다.
+[owner]
+id = "extended"
+ko = "연장 세션 기계"
+
+[[reason]]
+code = "AFTER_H_BREACH"
+ko = "시간외 저가가 손절선 아래로 이탈 — 그 세션에서 보호 매도"
+detail = "연장 세션 누적 저가가 손절선에서 진입 변동폭의 일정 비율을 뺀 값 아래로 갔다"
+kind = "decision"
+severity = "warn"
+measure = ["exit_attribution"]
+family = "protective"
+same_as = "exit:AFTER_H_BREACH"
+legacy = true
+
+[[reason]]
+code = "EXT_SESSION_ORDER_UNSUPPORTED"
+ko = "연장 세션 이탈이지만 브로커가 주문을 받는 창 밖 — 보호 시한을 걸고 대기"
+detail = "다음 주문 창이나 다음 정규장 개장이 답한다(미장 애프터마켓 끝 이후 · 프리마켓 전 공백)"
+kind = "wait"
+severity = "notice"
+measure = ["exit_attribution"]
+legacy = true
+
+[[reason]]
+code = "NXT_NOT_SUPPORTED"
+ko = "주문 세션 이름이 없는 연장 관측 — 판단 · 주문 없음"
+detail = "10-14부터 넥스트레이드 프리 · 애프터는 자기 세션이라 여기 오지 않는다. 그 전에 쓴 행을 읽으려고 남긴다"
+kind = "wait"
+severity = "info"
+measure = ["exit_attribution"]
+legacy = true
+
+[[reason]]
+code = "EXT_ATR_UNKNOWN"
+ko = "진입 변동폭이 없어 시간외 버퍼를 몰라 보류"
+detail = "버퍼 없이 판단하지 않는다(손절 − 0.3 × 진입 변동폭)"
+kind = "wait"
+severity = "warn"
+measure = ["exit_attribution", "data_health"]
+legacy = true
+
+[[reason]]
+code = "EXT_BREACH_RECOVERED_AT_OPEN"
+ko = "연장 세션 이탈 뒤 정규장 첫 가격이 손절선 위로 회복 — 기록만"
+detail = "모의 계좌는 연장 세션에 주문하지 못한다(결정 D6)"
+kind = "record"
+severity = "info"
+measure = ["exit_attribution"]
+legacy = true
+
+[[reason]]
+code = "NXT_NOT_COLLECTED"
+ko = "레이크에 넥스트레이드 분봉이 전혀 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "bars_ext"
+markets = ["KR"]
+market_note = "넥스트레이드는 국장 대체거래소"
+legacy = true
+
+[[reason]]
+code = "EXT_NO_PRINTS_YET"
+ko = "세션은 열렸으나 아직 받은 분봉이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "bars_ext"
+legacy = true
+
+[[reason]]
+code = "EXT_TAPE_NOT_READ"
+ko = "연장 세션 테이프를 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "bars_ext"
+args = { detail = "text?" }
+legacy = true
