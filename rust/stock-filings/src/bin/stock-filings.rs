@@ -145,7 +145,7 @@ fn treasury_yields(mut args: impl Iterator<Item = String>) -> ExitCode {
 /// `ir-notices` (module doc, `stock_filings::ir_notices`).
 fn ir_notices(mut args: impl Iterator<Item = String>) -> ExitCode {
     use stock_filings::ir_notices::{
-        commit, event, fetch_document, held, notice_of, polled, read_archive,
+        commit, document_sha256, event, fetch_document, held, notice_of, polled, read_archive,
     };
 
     const DAY_NS: i64 = 86_400_000_000_000;
@@ -264,11 +264,15 @@ fn ir_notices(mut args: impl Iterator<Item = String>) -> ExitCode {
             }
             calls += 1;
             let read = match fetch_document(&client, key, &notice.rcept_no).await {
-                Ok(bytes) => read_archive(&bytes).map(|files| (files, now_ns())),
+                Ok(bytes) => {
+                    read_archive(&bytes).map(|files| (files, document_sha256(&bytes), now_ns()))
+                }
                 Err(why) => Err(why),
             };
             match read {
-                Ok((files, received)) => events.push(event(notice, &notice_of(&files), received)),
+                Ok((files, digest, received)) => {
+                    events.push(event(notice, &notice_of(&files), &digest, received))
+                }
                 Err(why) => *failed.entry(why).or_default() += 1,
             }
         }

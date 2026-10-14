@@ -2,8 +2,9 @@
 //! `docs/research/2026-10-14-report-gaps-design.md` §G7): the report calendar's confirmed earnings
 //! release when the IR's purpose is the period's results.
 //!
-//! The exchange's one form (the four public filings of `tests/fixtures/dart_ir`, 2024–2026), a
-//! table of numbered rows:
+//! The exchange's one form (the four public filings of `tests/fixtures/dart_ir`, 2024–2026 —
+//! OpenDART's `document.xml` answers as received: a zip of one `<rcept_no>.xml`, the form's HTML in
+//! UTF-8), a table of numbered rows:
 //!
 //! | row (as filed) | read |
 //! |---|---|
@@ -306,19 +307,28 @@ mod tests {
         NaiveDate::from_ymd_opt(y, m, d).expect("date")
     }
 
-    fn fixture(name: &str) -> String {
+    /// The document of a fixture filing: its OpenDART answer (a zip), read as the producer reads
+    /// it.
+    fn fixture(rcept_no: &str) -> String {
         let path = format!(
-            "{}/tests/fixtures/dart_ir/{name}",
+            "{}/tests/fixtures/dart_ir/{rcept_no}.zip",
             env!("CARGO_MANIFEST_DIR")
         );
-        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let files = crate::ir_notices::read_archive(&bytes).expect("a zip");
+        assert_eq!(files.len(), 1, "one file per filing");
+        files
+            .into_iter()
+            .next()
+            .map(|file| file.text)
+            .expect("one file")
     }
 
     /// 현대모비스 2026-10-13 (rcpNo 20261013800231): an earnings call, its day and time.
     #[test]
     fn an_earnings_ir_reads_its_day_and_time() {
         assert_eq!(
-            parse(&fixture("20261013800231.html")),
+            parse(&fixture("20261013800231")),
             Ok(IrNotice {
                 day: day(2026, 10, 30),
                 time: NaiveTime::from_hms_opt(10, 10, 0),
@@ -334,7 +344,7 @@ mod tests {
     /// 우리금융지주 2024-07-22 (rcpNo 20240722800230): a half year's results.
     #[test]
     fn a_half_years_results_ir_is_an_earnings_ir() {
-        let notice = parse(&fixture("20240722800230.html")).expect("read");
+        let notice = parse(&fixture("20240722800230")).expect("read");
         assert_eq!(notice.day, day(2024, 7, 25));
         assert_eq!(notice.time, NaiveTime::from_hms_opt(16, 0, 0));
         assert!(notice.earnings);
@@ -343,7 +353,7 @@ mod tests {
     /// SGC에너지 2026-06-01 (rcpNo 20260601800805): a business briefing is no earnings IR.
     #[test]
     fn a_business_briefing_is_no_earnings_ir() {
-        let notice = parse(&fixture("20260601800805.html")).expect("read");
+        let notice = parse(&fixture("20260601800805")).expect("read");
         assert_eq!(notice.day, day(2026, 6, 15));
         assert!(!notice.earnings);
     }
@@ -352,7 +362,7 @@ mod tests {
     /// the form; the corrected form's day stands and its time is not stated.
     #[test]
     fn a_correction_reads_the_corrected_form() {
-        let notice = parse(&fixture("20260715800392.html")).expect("read");
+        let notice = parse(&fixture("20260715800392")).expect("read");
         assert_eq!(notice.day, day(2026, 7, 24));
         assert_eq!(notice.time, None);
         assert!(notice.corrected);
