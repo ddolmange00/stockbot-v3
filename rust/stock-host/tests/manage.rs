@@ -34,6 +34,9 @@
 //!   is on its way to the venue; a lot whose books refuse a decision beside
 //!   one that breaches.
 
+#[path = "support/entry_gate.rs"]
+mod entry_gate;
+
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
@@ -433,6 +436,9 @@ struct Harness {
     take_profit: Option<i64>,
     /// The actor of every lot's entry the harness opens (`AUTO` unless a test says).
     opening_actor: ActionActor,
+    /// The filings a test stated for an instrument ([`Harness::disclose`]): its A11 input from
+    /// then on; every other instrument's window reads clear ([`Harness::sync_sources`]).
+    disclosures: BTreeMap<String, DisclosureSource>,
 }
 
 impl Harness {
@@ -493,6 +499,7 @@ impl Harness {
             opening: ACCOUNT,
             take_profit: None,
             opening_actor: ActionActor::Auto,
+            disclosures: BTreeMap::new(),
         }
     }
 
@@ -1011,6 +1018,21 @@ impl Harness {
                 gates.ledger_qty.insert(lot_id, shares(qty));
             }
         }
+        self.sync_sources(now);
+    }
+
+    /// The feature layer's inputs of each account's gates at `now` (`AccountGates::sources`), as
+    /// the runner fills them (`gate_sources`, `account_sources`) — read off the same scenario the
+    /// test states in its instruments' gates, so the gate table's columns and the effector read
+    /// one scenario (lead 6e 10-15: the gate decides truth, the market event, the quote, VI, A11
+    /// and A16 on these columns since S6): each instrument's broker truth (`MATCHED` and valid,
+    /// or `RECOVERING` when not fresh), its market event, its quote (`HEALTHY` a second old when
+    /// usable, `STALE`-quality when not; none when absent), its VI answers (KR,
+    /// `entry_gate::vi_source`, an explicit clear answer where that states none), its designation
+    /// fields clear (KR), and its A11 input — the filings a test stated ([`Harness::disclose`]),
+    /// else a window read clear; the quote age limit and the market's sessions.
+    fn sync_sources(&mut self, now: i64) {
+        entry_gate::sync_manage_sources(&mut self.gates, self.venue.market, now, &self.disclosures);
     }
 
     fn bar(&mut self, day: u32, index: i64, ohlc: [i64; 4]) -> ManageBatch {
@@ -1382,6 +1404,14 @@ fn held(batch: &ManageBatch) -> Vec<(String, Cause, HoldReason)> {
             _ => None,
         })
         .collect()
+}
+
+/// Whether `batch` decided anything under `cause`: a plan of it, or a hold under it. A request
+/// the gate held is still decided, so an assertion of no plan alone would pass on a hold the
+/// test does not name (lead 6e 10-15: the first build's run must not pass it for that reason).
+fn decided(batch: &ManageBatch, cause: Cause) -> bool {
+    plans(batch).iter().any(|(_, decided, _)| *decided == cause)
+        || held(batch).iter().any(|(_, decided, _)| *decided == cause)
 }
 
 /// The evidence of every hold of a batch that carries one.
@@ -4906,6 +4936,16 @@ fn a_callers_input_refuses_the_decision_call_and_freezes_no_lot() {
 
 // ── §7-1 ⑤ adverse disclosures ──────────────────────────────────────────────
 
+/// An A11 input that cannot show the window clear — no admissible snapshot: the gate holds every
+/// add of the instrument `NEW_RISK_BLOCKED` (`DISCLOSURE_UNKNOWN`, gate `g13b`); no exit reads
+/// it (`Harness::disclosures`, the layer's input the gate decides on since S6).
+fn a11_unread() -> DisclosureSource {
+    DisclosureSource {
+        feed: DisclosureFeed::NoSnapshot("no acc_inputs.v1 snapshot is admissible".to_owned()),
+        polled: Vec::new(),
+    }
+}
+
 /// `lot`'s instrument's filings at `at` (`disclosure.rs` `disclosure_source`): the 300 s poll saw
 /// a rights issue that day (an exit category) a minute before; no snapshot is admissible.
 fn adverse(h: &Harness, lot: &Lot, at: i64) -> (String, DisclosureSource) {
@@ -4946,6 +4986,8 @@ impl Harness {
                     )
                 },
             );
+        self.disclosures
+            .insert(instrument.clone(), filing.1.clone());
         self.gates
             .accounts
             .get_mut(&account)
@@ -5129,6 +5171,11 @@ fn pyramid_lot(tag: &'static str) -> (Harness, Lot) {
     let raise = h.bar(7, 1, RAISE_BAR);
     assert_eq!(rung(&raise), Some(Rule::StructureBreakeven));
     assert!(plans(&raise).is_empty(), "no add on the raise's tick");
+    assert!(
+        !decided(&raise, Cause::Rule(Rule::Pyramid)),
+        "no add asked, not one held: {:?}",
+        raise.outputs
+    );
     assert_eq!(h.state(&lot).stop(), Some(price(1_502)));
     (h, lot)
 }
@@ -5295,6 +5342,11 @@ fn a_structural_add_records_its_sizing_and_its_fill_reanchors_r() {
     assert_eq!(rung(&later), Some(Rule::BreakevenArm));
     assert_eq!(h.state(&lot).stop(), Some(price(1_519)));
     assert!(plans(&later).is_empty(), "{:?}", later.outputs);
+    assert!(
+        !decided(&later, Cause::Rule(Rule::Pyramid)),
+        "no add asked, not one held: {:?}",
+        later.outputs
+    );
     h.assert_tape();
 }
 
@@ -5375,11 +5427,9 @@ fn every_entry_gate_holds_an_add_and_a_protective_exit_is_never_held_by_them() {
     );
     // The A11 disclosure gate on the instrument (same hold, recorded once).
     h.account().new_risk_block = None;
-    h.account()
-        .add_blocks
-        .insert(INSTRUMENT.to_owned(), "DISCLOSURE_BLOCK".to_owned());
+    h.disclosures.insert(INSTRUMENT.to_owned(), a11_unread());
     assert!(hold_of(&next(&mut h)).is_empty());
-    h.account().add_blocks.clear();
+    h.disclosures.remove(INSTRUMENT);
 
     // Under every one of them the stop still protects: 1,490 breaches the raised 1,502 and the
     // whole lot goes — 100, nothing taken before it (the grid's TP1 left 60).
@@ -5733,7 +5783,7 @@ fn the_below_structure_streak_follows_the_python_and_survives_a_restart() {
                 [close, close + 5, close - 5, close],
             );
             assert!(
-                plans(&batch).is_empty(),
+                plans(&batch).is_empty() && !decided(&batch, Cause::AnticipatoryStop),
                 "{name} step {index}: {:?}",
                 batch.outputs
             );
@@ -5774,12 +5824,10 @@ fn a_close_under_the_frozen_structure_feeds_the_next_lean_and_the_exit_ignores_t
     });
     assert!(first.outputs.is_empty(), "{:?}", first.outputs);
     assert_eq!(h.lot(&lot).memory().below_streak(), 1);
-    // Every gate of new risk closed: the account killed, the A11 block, a VI
+    // Every gate of new risk closed: the account killed, the A11 gate, a VI
     // in force.
     h.account().new_risk_block = Some("killed".to_owned());
-    h.account()
-        .add_blocks
-        .insert(INSTRUMENT.to_owned(), "DISCLOSURE_BLOCK".to_owned());
+    h.disclosures.insert(INSTRUMENT.to_owned(), a11_unread());
     h.instrument(INSTRUMENT).vi = ViState::Active;
     // The same structure −0.5, and the streak of one: thesis −0.5, −1.0 — an
     // EXIT lean on a loser under its structure.
@@ -5882,7 +5930,7 @@ fn the_anticipatory_stop_follows_the_python_close_by_close() {
                 assert_eq!(index + 1, steps.len(), "{name}: the exit is the last step");
             } else {
                 assert!(
-                    plans(&batch).is_empty(),
+                    plans(&batch).is_empty() && !decided(&batch, Cause::AnticipatoryStop),
                     "{name} step {index} ({}): {:?}",
                     step["reason"],
                     batch.outputs
@@ -5902,9 +5950,7 @@ fn the_anticipatory_stop_ignores_the_entry_gates_and_waits_for_fresh_truth() {
     h.bar_with(under(0, 2, 1_445, Some(2.0)));
     h.bar_with(under(0, 3, 1_440, Some(2.0)));
     h.account().new_risk_block = Some("killed".to_owned());
-    h.account()
-        .add_blocks
-        .insert(INSTRUMENT.to_owned(), "DISCLOSURE_BLOCK".to_owned());
+    h.disclosures.insert(INSTRUMENT.to_owned(), a11_unread());
     h.instrument(INSTRUMENT).vi = ViState::Active;
     h.instrument(INSTRUMENT).truth_fresh = false;
     let held_exit = h.bar_with(under(0, 4, 1_438, Some(2.0)));
@@ -5941,7 +5987,11 @@ fn no_frozen_level_no_anticipatory_stop() {
     h.bar_with(mild(0, 1, [1_500, 1_560, 1_495, 1_555]));
     for bar in 2..6 {
         let batch = h.bar_with(under(0, bar, 1_430, Some(3.0)));
-        assert!(plans(&batch).is_empty(), "{:?}", batch.outputs);
+        assert!(
+            plans(&batch).is_empty() && !decided(&batch, Cause::AnticipatoryStop),
+            "{:?}",
+            batch.outputs
+        );
     }
     assert_eq!(h.lot(&lot).memory().below_streak(), 0);
 }
@@ -6040,6 +6090,16 @@ fn the_close_confirm_break_follows_the_python_in_the_closing_auction() {
         let fired = !plans(&batch).is_empty();
         let matching = hms < "15:30:00";
         assert_eq!(fired, python && matching, "{hms}");
+        // Not fired: nothing decided, or — due after the matching ended — held by the session
+        // alone, never by another gate.
+        assert!(
+            fired
+                || held(&batch)
+                    .iter()
+                    .all(|(_, _, reason)| *reason == HoldReason::SessionClosed),
+            "{hms}: {:?}",
+            batch.outputs
+        );
     }
 }
 
@@ -6233,6 +6293,11 @@ fn a_kr_close_over_the_target_takes_neither_the_us_rung_nor_a_take_profit() {
     let (mut h, _lot) = parity();
     let batch = h.bar(0, 1, [1_780, 1_820, 1_770, 1_810]);
     assert!(plans(&batch).is_empty(), "{:?}", batch.outputs);
+    assert!(
+        held(&batch).is_empty(),
+        "nothing decided: {:?}",
+        batch.outputs
+    );
 }
 
 /// ③ survives a restart: the restored runtime takes the same exit, under the
@@ -7032,6 +7097,11 @@ fn a_structural_add_follows_a_higher_low_and_a_close_above_the_swing_high() {
     // The same higher low again: no second add.
     let later = h.bar(7, 4, [1_545, 1_550, 1_544, 1_548]);
     assert!(plans(&later).is_empty(), "{:?}", plans(&later));
+    assert!(
+        !decided(&later, Cause::Rule(Rule::Pyramid)),
+        "no add asked, not one held: {:?}",
+        later.outputs
+    );
 }
 
 /// §7-1b: no add while the stop is under the average — the same geometry with
@@ -7057,6 +7127,11 @@ fn no_structural_add_while_the_lot_can_still_lose() {
     assert_eq!(moved_stop(&raise), Some(1_494));
     let next = h.bar(7, 2, [1_540, 1_544, 1_539, 1_542]);
     assert!(plans(&next).is_empty(), "{:?}", plans(&next));
+    assert!(
+        !decided(&next, Cause::Rule(Rule::Pyramid)),
+        "no add asked, not one held: {:?}",
+        next.outputs
+    );
 }
 
 /// §7-1 단계 1: the entry day's H1 low 1,507 (the third hour, 11:00–12:00 KST)
@@ -8087,6 +8162,11 @@ fn a_fall_that_never_touched_the_band_is_no_rejection() {
     let band = resistance(Some(STRONG_ZONE_MILLI));
     let watch = h.bar_with(zone_bar(1, [1_540, 1_557, 1_538, 1_555], band));
     assert!(plans(&watch).is_empty(), "{:?}", watch.outputs);
+    assert!(
+        !decided(&watch, Cause::ZoneRejectTakeProfit),
+        "{:?}",
+        watch.outputs
+    );
     let zone = h.lot(&lot).memory().zone().expect("the zone machine ran");
     let watched = zone.watch.expect("1,555 is within the approach");
     assert_eq!(
@@ -8143,6 +8223,11 @@ fn a_touched_weak_band_that_rejects_raises_the_stop_to_the_m15_swing_low() {
     ] {
         let bar = h.bar_with(zone_bar(index, ohlc, band));
         assert!(plans(&bar).is_empty(), "bar {index}: {:?}", bar.outputs);
+        assert!(
+            !decided(&bar, Cause::ZoneRejectTakeProfit),
+            "bar {index}: {:?}",
+            bar.outputs
+        );
         assert!(raises(&bar).is_empty(), "bar {index}: {:?}", raises(&bar));
     }
     assert_eq!(
@@ -8201,7 +8286,7 @@ fn a_rejection_before_the_machine_starts_is_recorded_only() {
         ] {
             let bar = h.bar_with(zone_bar(index, ohlc, band));
             assert!(
-                plans(&bar).is_empty(),
+                plans(&bar).is_empty() && !decided(&bar, Cause::ZoneRejectTakeProfit),
                 "{strength} bar {index}: {:?}",
                 bar.outputs
             );
@@ -8310,7 +8395,11 @@ fn a_strong_rejection_over_the_average_takes_the_profit_even_after_a_gate_held_i
         (4, [1_500, 1_535, 1_498, 1_530]),
     ] {
         let bar = h.bar_with(zone_bar(index, ohlc, band));
-        assert!(plans(&bar).is_empty(), "bar {index}: {:?}", bar.outputs);
+        assert!(
+            plans(&bar).is_empty() && !decided(&bar, Cause::ZoneRejectTakeProfit),
+            "given up, not held: bar {index}: {:?}",
+            bar.outputs
+        );
     }
     assert!(zone_record(&h, &lot).get("take_profit").is_none());
     assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
@@ -10620,6 +10709,8 @@ fn a_systems_discretionary_exit_refused_beside_a_persons_buy_waits_on_its_cause(
         "inside the first second: {:?}",
         inside.outputs
     );
+    // Its hold is the backoff's, recorded once at the escalation: no other gate holds it.
+    assert!(held(&inside).is_empty(), "{:?}", inside.outputs);
     let (cause, plan) = only_plan(&h.close_confirm_us(at + 1 + NS, 14_390));
     assert_eq!(cause, Cause::ExitByAvgStopLoss);
     let second = intent_of(&plan);
@@ -10637,4 +10728,60 @@ fn a_systems_discretionary_exit_refused_beside_a_persons_buy_waits_on_its_cause(
     );
     let (cause, _) = only_plan(&h.close_confirm_us(at + 4 * NS, 14_390));
     assert_eq!(cause, Cause::ExitByAvgStopLoss);
+}
+
+/// Lead decision 10 (safety audit #7 F6): the system's discretionary exit is held while a person's
+/// buy of the pair works — only the system's protective exit cancels a person's buy. A person's add
+/// of 50 at 1,450 works; three closes under the level on a high RVOL want the anticipatory stop,
+/// which holds `HUMAN_BUY_WORKING` naming the add: no sell, the add not cancelled. A breach of the
+/// stop then sells the lot protectively and cancels the add with the lot's other buys.
+#[test]
+fn a_systems_discretionary_exit_waits_for_a_persons_buy_a_protective_one_does_not() {
+    let (mut h, lot) = early_exit_lot("DISC_PERSON_BUY");
+    open_gates(&mut h, INSTRUMENT);
+    let at = h.open_at(0, 0) + 2 * BAR + 2 * NS;
+    h.mark(INSTRUMENT, at, 1_450);
+    let (_, outcome) = h.human_add(&person_add(&lot, 50, 1_450), at + NS);
+    let add = sent_add(outcome);
+    h.submit(&add, at + 2 * NS);
+
+    h.bar_with(under(0, 2, 1_445, Some(2.0)));
+    h.bar_with(under(0, 3, 1_440, Some(2.0)));
+    let wanted = h.bar_with(under(0, 4, 1_438, Some(2.0)));
+    assert!(plans(&wanted).is_empty(), "{:?}", wanted.outputs);
+    assert!(
+        cancels(&wanted).is_empty(),
+        "the person's add stays: {:?}",
+        wanted.outputs
+    );
+    assert_eq!(
+        held(&wanted),
+        vec![(
+            lot.position_id.clone(),
+            Cause::AnticipatoryStop,
+            HoldReason::HumanBuyWorking
+        )]
+    );
+    assert!(
+        details(&wanted)
+            .iter()
+            .any(|(reason, detail)| *reason == HoldReason::HumanBuyWorking
+                && detail.contains(&add)),
+        "{:?}",
+        details(&wanted)
+    );
+
+    let breach = h.mark(INSTRUMENT, h.open_at(0, 0) + 5 * BAR + 2 * NS, 1_390);
+    assert!(
+        plans(&breach)
+            .iter()
+            .any(|(_, cause, _)| *cause == Cause::Rule(Rule::ProtectiveStop)),
+        "{:?}",
+        breach.outputs
+    );
+    assert!(
+        cancels(&breach).iter().any(|(intent, _)| *intent == add),
+        "the protective exit cancels the person's add: {:?}",
+        breach.outputs
+    );
 }
