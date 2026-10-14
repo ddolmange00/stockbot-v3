@@ -294,10 +294,20 @@ $CargoPackages = @('stock-host', 'stock-stream', 'stock-broker-view', 'stock-ana
 $PaperDeclared = (Test-Path -LiteralPath $OperatorToml) -and
                  [regex]::IsMatch((Get-Content -Raw -LiteralPath $OperatorToml), '(?m)^\s*\[\[paper\]\]\s*$')
 if ($PaperDeclared) { $Exes += 'kis-paper-probe' }
+# LIVE venue (plan/impl/STAGE-BOUNDARIES.md 9-5): with [[live]] in deploy.toml the release also carries
+# stock-execd-live.exe - a byte copy of the stock-execd build with kis-paper-order and toss-live-order, under its own
+# image name: the live accounts' execd (stockctl.toml [live_execd], --execd-role live, state <state>\live-execd),
+# which stockctl starts and stops with execd. Declared = every live account OFF until the owner's LIVE_ENABLE. It needs
+# the isolated service identity (Assert-LiveIdentity before the build; deploy init refuses the same in f) and never
+# the paper identity exemption (step f does not write it while [[live]] is declared).
+$LiveDeclared = (Test-Path -LiteralPath $OperatorToml) -and
+                [regex]::IsMatch((Get-Content -Raw -LiteralPath $OperatorToml), '(?m)^\s*\[\[live\]\]\s*$')
+if ($LiveDeclared) { $Exes += 'stock-execd-live' }
+$LiveExecdState = Join-Path $State 'live-execd'
 $DeployFiles = @('boot.json', 'shadow_config.json', 'host_deployment.json', 'stockctl.toml',
                  'stockctl.first-boot.toml', 'us_venues.json')
 $ServiceImages = @('stockctl.exe', 'stock-runtime.exe', 'stock-execd.exe', 'stock-stream.exe',
-                   'stock-broker-view.exe', 'stock-surface.exe', 'stock-human.exe')
+                   'stock-broker-view.exe', 'stock-surface.exe', 'stock-human.exe', 'stock-execd-live.exe')
 # The state databases this deploy migrates, and the release constant each one's generation is
 # (rust/stock-domain/src/sqlite.rs). The generations themselves are read from the release commit
 # (Get-ReleaseGenerations) and from the files (Get-Generations); the backup must be taken before the
@@ -1089,6 +1099,17 @@ function Resolve-UsUniverse {
     Fail "us-universe latest --dir $given refused (exit $($r.ExitCode)): $($r.Text.Trim())"
 }
 
+# [[live]] (STAGE-BOUNDARIES 9-5) needs an execd declared to hold broker keys under its own service identity, with the
+# live execd's own Windows principal, and no paper identity exemption (deploy.rs live_identity): checked before the
+# build, so a refused declaration costs no build - deploy init refuses the same again in step f.
+function Assert-LiveIdentity {
+    $text = Get-Content -Raw -LiteralPath $OperatorToml
+    Assert ([regex]::IsMatch($text, '(?m)^\s*isolated_service_identity\s*=\s*true\b')) 'deploy.toml declares [[live]] without [deployment] isolated_service_identity = true - the live execd holds Toss keys: refused'
+    Assert (-not [regex]::IsMatch($text, '(?m)^\s*execd_has_broker_credentials\s*=\s*false\b')) 'deploy.toml declares [[live]] with execd_has_broker_credentials = false - the live execd holds broker keys: refused'
+    Assert (-not [regex]::IsMatch($text, '(?m)^\s*paper_identity_exemption\b')) 'deploy.toml declares [[live]] beside paper_identity_exemption - no exemption covers live keys: refused'
+    Assert ([regex]::IsMatch($text, '(?m)^\s*live_execd_sid\s*=\s*"S-1-[0-9-]+"')) 'deploy.toml declares [[live]] without identities.live_execd_sid (the live execd''s own Windows principal): refused'
+}
+
 # Step f's deploy.toml [deployment] paper_identity_exemption = { approved_by, decided_on }, the owner's (constants
 # above). Absent - no line names the key, as a key, a dotted key or a table - it is written on the line after
 # [deployment]'s isolated_service_identity, in that line's own line ending. Present as one inline table with the
@@ -1287,6 +1308,20 @@ function Step-A-Build {
         }
     } else {
         Log 'deploy.toml declares no [[paper]]: stock-execd keeps the default build'
+    }
+    # LIVE venue (STAGE-BOUNDARIES 9-5): one stock-execd for both roles - kis-paper-order and toss-live-order - rebuilt
+    # after the paper build above (which it supersedes), then copied as stock-execd-live.exe, the live role's image (the
+    # inventory tells the two execds apart by image name). Its bytes are stock-execd.exe's: a rollback serves it only so.
+    if ($LiveDeclared) {
+        Assert-LiveIdentity
+        $liveArgs = @('build', '--release', '--locked', '--manifest-path', (Join-Path $Repo 'rust\Cargo.toml'),
+                      '-p', 'stock-host', '--bin', 'stock-execd', '--features', 'kis-paper-order,toss-live-order')
+        Invoke-Change "cargo $($liveArgs -join ' ') (deploy.toml declares [[live]]; CARGO_TARGET_DIR=$TargetDir)" {
+            Push-Location (Join-Path $Repo 'rust')
+            try { $r = Invoke-Native 'cargo' $liveArgs (Join-Path $Work 'cargo-build-execd-live.log') } finally { Pop-Location }
+            Assert ($r.ExitCode -eq 0) "cargo build (stock-execd, kis-paper-order,toss-live-order) exit $($r.ExitCode); see $(Join-Path $Work 'cargo-build-execd-live.log')"
+        }
+        [void](Copy-Verified (Join-Path $ReleaseDir 'stock-execd.exe') (Join-Path $ReleaseDir 'stock-execd-live.exe'))
     }
     $built = [ordered]@{}
     foreach ($e in $Exes) {
@@ -1670,7 +1705,8 @@ function Step-F-Install {
     # 5c. [deployment] paper_identity_exemption: the owner's of 2026-10-05, for the new binaries' deploy init to
     #     validate (Set-PaperIdentityExemption; the ea03c83f binaries refuse the field, so the live file is not
     #     edited by hand and -Rollback's deploy.toml from the archive has none)
-    $exempted = Set-PaperIdentityExemption $after
+    #     Not while [[live]] is declared: no exemption covers live keys, and deploy init refuses one beside it.
+    $exempted = if ($LiveDeclared) { $after } else { Set-PaperIdentityExemption $after }
     if ($exempted -cne $after) { $edits += ', paper_identity_exemption' }
     $after = $exempted
     # 5d. [runner] corporate_action_revision: the trial's ledger label by content (readiness follow-up 4, lead
@@ -1711,11 +1747,18 @@ function Step-F-Install {
         # deploy.rs writes the exemption there only once the new binaries' deploy init has read and validated it
         $exemption = $hd.credentials.paper_identity_exemption
         $exemptionText = if ($exemption) { "$($exemption.approved_by), $($exemption.decided_on)" } else { 'absent' }
-        Assert ($exemption -and [string]$exemption.approved_by -ceq $PaperExemptionBy -and [string]$exemption.decided_on -ceq $PaperExemptionOn) "host_deployment.json credentials.paper_identity_exemption is $exemptionText, not $PaperExemptionBy, $PaperExemptionOn"
+        if ($LiveDeclared) {
+            # [[live]]: the isolated identity covers every key; no exemption beside it.
+            Assert (-not $exemption) "host_deployment.json credentials.paper_identity_exemption is $exemptionText beside [[live]]"
+            Assert ([bool]$hd.credentials.isolated_service_identity) 'host_deployment.json does not state the isolated service identity [[live]] needs'
+        } else {
+            Assert ($exemption -and [string]$exemption.approved_by -ceq $PaperExemptionBy -and [string]$exemption.decided_on -ceq $PaperExemptionOn) "host_deployment.json credentials.paper_identity_exemption is $exemptionText, not $PaperExemptionBy, $PaperExemptionOn"
+        }
         Log "host_deployment.json paper_identity_exemption ($exemptionText)"
         $toml = [System.IO.File]::ReadAllText($CtlCfg)
         Assert ($toml -match ("(?m)^start_timeout_ms = {0}\s*$" -f $StartTimeoutMs)) "stockctl.toml start_timeout_ms is not $StartTimeoutMs"
         Assert ($toml -match '(?m)^\[log\]\s*$') 'stockctl.toml has no [log] table (deploy.toml [supervisor] log_dir)'
+        if ($LiveDeclared) { Assert ($toml -match '(?m)^\[live_execd\]\s*$') 'stockctl.toml has no [live_execd] table though deploy.toml declares [[live]]' }
         $shadowSha = Get-Sha (Join-Path $DeployDir 'shadow_config.json')
         Assert ($toml -match $shadowSha) 'stockctl.toml does not pin the shadow_config.json on disk'
         Assert ((Get-Sha $DeskExe) -eq (Get-Sha (Join-Path $Bin 'stock-surface.exe'))) 'desk copy is not the installed stock-surface build'
@@ -2318,6 +2361,20 @@ function Invoke-Rollback {
     $paper = Get-PaperHoldingReason $State $VenvPy (Join-Path $DeployDir 'shadow_config.json')
     Assert (-not $paper) "rollback REFUSED: $paper"
     Log 'paper accounts: no holding or working order'
+    # 0b. the live execd's book (STAGE-BOUNDARIES 9-5) holds no order and no fill: they are real-money records the
+    #     restored databases would not know. Fail-closed while it cannot be read; an empty one is moved aside in step
+    #     3 - its link session would not match the restored runtime's.
+    $liveDb = Join-Path $LiveExecdState 'execution.sqlite'
+    if (Test-Path -LiteralPath $liveDb) {
+        $c = Invoke-Native $VenvPy @($StateDbPy, 'count', '--db', "$liveDb=orders,fills")
+        Assert ($c.ExitCode -eq 0) "rollback REFUSED: the live execd's book $liveDb cannot be read ($($c.Text.Trim()))"
+        $held = 0
+        foreach ($db in (($c.Text | ConvertFrom-Json).rows.PSObject.Properties)) {
+            foreach ($table in $db.Value.PSObject.Properties) { $held += [int]$table.Value }
+        }
+        Assert ($held -eq 0) "rollback REFUSED: the live execd's book holds $held order/fill row(s) - hand the live accounts over first"
+        Log 'live execd: no order or fill'
+    }
     # 1. nothing restarts or reads behind us
     if (Get-TaskOrNull $TaskWatchdog.Path $TaskWatchdog.Name) {
         Invoke-Change 'disable watchdog' { Disable-ScheduledTask -TaskPath $TaskWatchdog.Path -TaskName $TaskWatchdog.Name | Out-Null }
@@ -2348,6 +2405,12 @@ function Invoke-Rollback {
         $r = Invoke-Native $VenvPy @($StateDbPy, 'restore', '--manifest', $backupManifest, '--state-dir', $State, '--keep-current', $keep)
         Log "restore: $($r.Text)"
         Assert ($r.ExitCode -eq 0) 'database restore failed'
+    }
+    if (Test-Path -LiteralPath $LiveExecdState) {
+        Invoke-Change "move the live execd's state $LiveExecdState aside into $keep (its book is empty, step 0b)" {
+            New-Item -ItemType Directory -Force -Path $keep | Out-Null
+            Move-Item -LiteralPath $LiveExecdState -Destination (Join-Path $keep 'live-execd')
+        }
     }
     if (-not $WhatIfPreference) {
         # Exactly the generation the backup saved (backup_manifest.json), whatever it was.
