@@ -49,7 +49,7 @@
 - **84 설치 항목**: `git show wk/02-final:docs/research/handoff-20261014/02.md` §6 — 스크립트 6개 교체(그 작업이 돌지 않는 시각에)·universe-stage.ps1(아침 체인 8단계, 메모리 부족이면 7 로 건너뜀 — 리허설 정점 실측해 -NeedMB 기본 6,600 고치기)·tape_keys 기본 2·held lane·US M1 레인·bars_nxt·collector_standalone 교체.
 
 ## 2-9. 마지막 빌드 때 할 일 목록 (세션들이 넘긴 것)
-- 골든 재생성: 84 데스크 chart 골든 5(overlay 규칙 판·period_returns) · atlas US(market_map_us·sector_tree·field_us_semis 등)·미장 분석 overview(G10) · 8f 밸류 fixture(rust/stock-analysis/tests/fixtures/valuation_input_cases.json 등 — SB6_NATIVE_VALUATION_FIXTURE_DIR 로 pipeline 시험 돌려 다시 뽑기) · 레벨 엔진 level_engine_real_golden(띠 서로소 수정 f5128e8a4).
+- 골든 재생성: 84 ③(e99086187) discover·candidates·screener·runtime candidate·briefing 골든(옛 KR 스캔 구획 삭제, candidate_detail 경로 삭제) · 84 데스크 chart 골든 5(overlay 규칙 판·period_returns) · atlas US(market_map_us·sector_tree·field_us_semis 등)·미장 분석 overview(G10) · 8f 밸류 fixture(rust/stock-analysis/tests/fixtures/valuation_input_cases.json 등 — SB6_NATIVE_VALUATION_FIXTURE_DIR 로 pipeline 시험 돌려 다시 뽑기) · 레벨 엔진 level_engine_real_golden(띠 서로소 수정 f5128e8a4).
 - 생성물: `STOCK_REASONS_UPDATE=1 cargo test -p stock-reasons`(데스크 사전·대응표) → 같은 시험으로 대조 → vitest(registry.setup.ts).
 - 데이터: US 재무 재적재(G9 v3 영수증) + 같은 때 1단 재계산(G4 새 PER 을 lake 에) · KOSDAQ 지수 1,000세션 · af 데이터 단계(job-af-1014.ps1) · SEC 영수증 91일 백필.
 - 84 표면: overview.rs PBR·BPS 빈칸 문구가 옛 'KIS 주값' 논리(pbr_source=="self" 면 KIS 참고 칸 비움) — G4 뒤 늘 self 라 참고 칸이 가려짐(84 수정).
