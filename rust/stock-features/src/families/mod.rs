@@ -6,6 +6,7 @@
 //! the judgment layer reads it back with `ReasonRef::parse_text`). A column reading another takes
 //! the other's cause where the other has none (the lowest input's cause rises, design §8).
 
+mod extended;
 pub(crate) mod invalid;
 mod price;
 mod session;
@@ -97,6 +98,8 @@ pub(crate) fn make(name: &str, ctx: &Ctx<'_>, subjects: &[Subject]) -> Option<Ve
         "vwap_turnover_session" => session::vwap_turnover_session,
         "tick_rvol" => session::tick_rvol,
         "market_event_age_ns" => session::market_event_age_ns,
+        "ext_low_session" => extended::ext_low_session,
+        "ext_low_present" => extended::ext_low_present,
         "fill_bar_low" => invalid::fill_bar_low,
         "gap_midpoint" => invalid::gap_midpoint,
         "invalid_brk_b2_condition" => invalid::brk_b2,
