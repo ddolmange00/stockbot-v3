@@ -8,6 +8,8 @@
 //! what the tick contract promises about it: every plan is admitted, and the
 //! writer is not fenced (`WAVE2_CONTRACT` §3).
 
+#[path = "support/entry_gate.rs"]
+mod entry_gate;
 #[path = "support/world.rs"]
 mod world;
 
@@ -38,10 +40,10 @@ use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::manage::LadderOrigin;
 use stock_host::composition::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CAPITAL_BASE_AT_COST, CandidateDirective,
-    DesignationGate, InstrumentFacts, MAX_STOP_WIDTH_BP, MacroDial, MarkedHolding, PlanAccount,
-    PlanBatch, PlanError, PlanInput, PlanMarket, PlanPolicy, ScoreReading, SetupCapital,
-    SizingContext, SkippedDraft, Statistic, UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id,
-    plan, rank_of, takes_starter,
+    DesignationGate, GateInput, InstrumentFacts, MAX_STOP_WIDTH_BP, MacroDial, MarkedHolding,
+    PlanAccount, PlanBatch, PlanError, PlanInput, PlanMarket, PlanPolicy, ScoreReading,
+    SetupCapital, SizingContext, SkippedDraft, Statistic, UNCLASSIFIED_SECTOR, entry_intent_id,
+    entry_lot_id, plan, rank_of, takes_starter,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::setup_priority::{PriorityRow, PriorityStatus, SetupPriorityTable};
@@ -505,6 +507,9 @@ struct Case {
     /// by pair scope (none by default).
     setup_table: Option<SetupPriorityTable>,
     setup_open: BTreeMap<String, u32>,
+    /// The VI, A16 and A11 answers a case states beside its facts' verdicts
+    /// (`support/entry_gate.rs`).
+    raw: entry_gate::Raw,
 }
 
 impl Case {
@@ -527,7 +532,35 @@ impl Case {
             records: Vec::new(),
             setup_table: None,
             setup_open: BTreeMap::new(),
+            raw: entry_gate::Raw::default(),
         }
+    }
+
+    /// `instrument`'s VI verdict, and the answers it is read from.
+    fn set_vi(&mut self, instrument: &str, vi: ViState) {
+        self.facts(instrument).vi = vi;
+        match entry_gate::vi_source(vi, self.at) {
+            Some(source) => self.raw.vi.insert(instrument.to_owned(), source),
+            None => self.raw.vi.remove(instrument),
+        };
+    }
+
+    /// `instrument`'s A16 verdict, and the fields it is read from.
+    fn set_designation(&mut self, instrument: &str, gate: DesignationGate) {
+        match entry_gate::designation_source(&gate) {
+            Some(source) => self.raw.designation.insert(instrument.to_owned(), source),
+            None => self.raw.designation.remove(instrument),
+        };
+        self.facts(instrument).designation = gate;
+    }
+
+    /// `instrument`'s A11 verdict, and the input it is read from.
+    fn set_disclosure(&mut self, instrument: &str, gate: DisclosureGate) {
+        self.raw.disclosures.insert(
+            instrument.to_owned(),
+            entry_gate::disclosure_source(&gate, self.at),
+        );
+        self.facts(instrument).disclosure = gate;
     }
 
     /// Adds an S04 trigger of `instrument`/`scope` ([`Case::add_id`]).
@@ -633,8 +666,32 @@ impl Case {
         candidates: &CandidateRegistry,
     ) -> Result<(PlanBatch, u64), PlanError> {
         let mut seq = self.seq;
-        let batch = plan(&self.input(drafts, candidates), &mut seq)?;
+        let batch = self.plan(drafts, candidates, &mut seq)?;
         Ok((batch, seq))
+    }
+
+    /// The planner over `drafts` and `candidates` from `seq`, through the
+    /// gate table on the case's facts (`support/entry_gate.rs`); no hold — a
+    /// held trigger is the runner's.
+    fn plan(
+        &self,
+        drafts: &[EntryIntentDraft],
+        candidates: &CandidateRegistry,
+        seq: &mut u64,
+    ) -> Result<PlanBatch, PlanError> {
+        let sources = entry_gate::sources(
+            &self.account,
+            &self.market,
+            self.policy.quote_max_age_ns,
+            self.at,
+            &self.raw,
+        );
+        let gates = GateInput {
+            judgment: entry_gate::judgment(),
+            sources: &sources,
+            holds: None,
+        };
+        plan(&self.input(drafts, candidates), &gates, seq)
     }
 
     fn ok(&self) -> PlanBatch {
@@ -1706,7 +1763,7 @@ fn the_disclosure_hard_gate_refuses_new_risk() {
     let run = |gate: DisclosureGate| {
         let mut case = Case::new(at);
         let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
-        case.facts("KRX:005930").disclosure = gate;
+        case.set_disclosure("KRX:005930", gate);
         (case, id)
     };
     let hit = |title: &str| stock_strategy::disclosure::Hit {
@@ -1746,10 +1803,13 @@ fn the_disclosure_hard_gate_refuses_new_risk() {
     case.activate_acc(None);
     let id = case.add_id(acc_candidate("KRX:000660"), STOPLESS);
     case.facts("KRX:000660").hidden_gem_grade = Some(Grade::A);
-    case.facts("KRX:000660").disclosure = DisclosureGate::Blocked {
-        source: "KR/2026-09-17/1/abcd".into(),
-        hit: hit("주권매매거래정지"),
-    };
+    case.set_disclosure(
+        "KRX:000660",
+        DisclosureGate::Blocked {
+            source: "KR/2026-09-17/1/abcd".into(),
+            hit: hit("주권매매거래정지"),
+        },
+    );
     let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
     assert!(
         row.missing_condition()
@@ -1771,7 +1831,7 @@ fn the_designation_hard_gate_refuses_new_risk() {
     let run = |gate: DesignationGate, mode: ExecutionMode| {
         let mut case = Case::new(at);
         let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
-        case.facts("KRX:005930").designation = gate;
+        case.set_designation("KRX:005930", gate);
         case.mode = mode;
         (case, id)
     };
@@ -1849,10 +1909,13 @@ fn the_designation_hard_gate_refuses_new_risk() {
     case.activate_acc(None);
     let id = case.add_id(acc_candidate("KRX:000660"), STOPLESS);
     case.facts("KRX:000660").hidden_gem_grade = Some(Grade::A);
-    case.facts("KRX:000660").designation = DesignationGate::Blocked {
-        blocks: vec!["TRADING_HALT"],
-        observed_ns,
-    };
+    case.set_designation(
+        "KRX:000660",
+        DesignationGate::Blocked {
+            blocks: vec!["TRADING_HALT"],
+            observed_ns,
+        },
+    );
     let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
     assert!(
         row.missing_condition()
@@ -1948,7 +2011,7 @@ fn a_vi_holds_the_trigger_until_sixty_seconds_after_it_ends() {
     let run = |vi: ViState, mode: ExecutionMode| {
         let mut case = Case::new(at);
         let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
-        case.facts("KRX:005930").vi = vi;
+        case.set_vi("KRX:005930", vi);
         case.mode = mode;
         (case, id)
     };
@@ -3058,7 +3121,9 @@ fn contract_breaks_refuse_the_whole_batch() {
     let fails = |case: &Case, code: &str| {
         let registry = case.registry();
         let mut seq = case.seq;
-        let error = plan(&case.input(&case.drafts, &registry), &mut seq).expect_err("refused");
+        let error = case
+            .plan(&case.drafts, &registry, &mut seq)
+            .expect_err("refused");
         assert_eq!(error.code(), code, "{error}");
         assert_eq!(seq, case.seq, "the cursor is untouched");
     };
