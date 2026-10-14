@@ -2835,6 +2835,7 @@ fn stage1_layer_serves_instruments_without_a_deep_analysis() {
         periods: Vec::new(),
         benchmark: std::collections::BTreeMap::new(),
         benchmark_kosdaq: std::collections::BTreeMap::new(),
+        statements: Default::default(),
         computed_at_ns: (i64::from(day) + 1) * 86_400_000_000_000,
     };
     let output = stock_analysis::compute::compute(&inputs).unwrap();

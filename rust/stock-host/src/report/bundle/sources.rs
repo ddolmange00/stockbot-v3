@@ -813,7 +813,8 @@ fn read_document(lake: &Path, market: &str, symbol: &str) -> DocRead {
             Ok(deep) => {
                 let merged = match &stage1 {
                     Some(stage1) => stock_analysis::read::merge_deep(&deep, stage1).0,
-                    None => deep,
+                    // No stage 1: no valuation numbers of the deep document (one producer).
+                    None => stock_analysis::read::deep_alone(&deep),
                 };
                 (Ok(merged), Some(row.pit_cutoff_ns))
             }
