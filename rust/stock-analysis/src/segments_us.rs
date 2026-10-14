@@ -20,9 +20,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::LazyLock;
 
-use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::error::{Result, invalid};
@@ -60,44 +58,6 @@ pub const AXES: [&str; 3] = [
     "srt:StatementGeographicalAxis",
 ];
 
-fn re(pattern: &str) -> Regex {
-    Regex::new(pattern).unwrap_or_else(|e| panic!("segments_us regex {pattern:?}: {e}"))
-}
-
-static CONTEXT: LazyLock<Regex> =
-    LazyLock::new(|| re(r#"(?is)<xbrli:context\b[^>]*\bid="([^"]+)"[^>]*>(.*?)</xbrli:context>"#));
-static MEMBER: LazyLock<Regex> = LazyLock::new(|| {
-    re(
-        r#"(?is)<xbrldi:explicitMember\b[^>]*\bdimension="([^"]+)"[^>]*>\s*([^<\s]+)\s*</xbrldi:explicitMember>"#,
-    )
-});
-static TYPED: LazyLock<Regex> = LazyLock::new(|| re(r"(?is)<xbrldi:typedMember\b"));
-static START: LazyLock<Regex> = LazyLock::new(|| re(r"(?is)<xbrli:startDate>\s*([^<\s]+)\s*<"));
-static END: LazyLock<Regex> = LazyLock::new(|| re(r"(?is)<xbrli:endDate>\s*([^<\s]+)\s*<"));
-static INSTANT: LazyLock<Regex> = LazyLock::new(|| re(r"(?is)<xbrli:instant>\s*([^<\s]+)\s*<"));
-static UNIT: LazyLock<Regex> =
-    LazyLock::new(|| re(r#"(?is)<xbrli:unit\b[^>]*\bid="([^"]+)"[^>]*>(.*?)</xbrli:unit>"#));
-static MEASURE: LazyLock<Regex> = LazyLock::new(|| re(r"(?is)<xbrli:measure>\s*([^<\s]+)\s*<"));
-static FACT: LazyLock<Regex> =
-    LazyLock::new(|| re(r"(?is)<ix:nonFraction\b([^>]*)>(.*?)</ix:nonFraction>"));
-static TAG: LazyLock<Regex> = LazyLock::new(|| re(r"<[^>]*>"));
-
-/// The value of attribute `name` (any case) in `attrs`, double-quoted.
-fn attr<'a>(attrs: &'a str, name: &str) -> Option<&'a str> {
-    let lower = attrs.to_ascii_lowercase();
-    let needle = format!("{}=\"", name.to_ascii_lowercase());
-    let mut from = 0;
-    while let Some(at) = lower[from..].find(&needle).map(|i| from + i) {
-        from = at + needle.len();
-        if at > 0 && lower.as_bytes()[at - 1].is_ascii_alphanumeric() {
-            continue;
-        }
-        let rest = &attrs[from..];
-        return rest.find('"').map(|end| &rest[..end]);
-    }
-    None
-}
-
 /// The segment facts of a 10-K's inline XBRL (module doc), each as the fetcher keeps it:
 /// `concept`, `context`, `axis`, `member`, `consolidation` (the consolidation-items member, if
 /// any), `start` / `end` or `instant`, `measure`, `text`, `scale`, `sign`, `decimals`, `format`.
@@ -112,16 +72,14 @@ pub fn ixbrl_facts(document: &str) -> Vec<Value> {
         Option<String>,
     );
     let mut contexts: HashMap<String, Context> = HashMap::new();
-    for caps in CONTEXT.captures_iter(document) {
-        let body = &caps[2];
-        if TYPED.is_match(body) {
+    for (id, context) in crate::ixbrl::contexts(document) {
+        if context.typed {
             continue;
         }
         let mut axis = None;
         let mut consolidation = None;
         let mut other = false;
-        for member in MEMBER.captures_iter(body) {
-            let (dimension, value) = (member[1].to_owned(), member[2].to_owned());
+        for (dimension, value) in context.dims {
             if AXES.contains(&dimension.as_str()) && axis.is_none() {
                 axis = Some((dimension, value));
             } else if dimension == "srt:ConsolidationItemsAxis"
@@ -138,35 +96,22 @@ pub fn ixbrl_facts(document: &str) -> Vec<Value> {
         let Some((axis, member)) = axis.filter(|_| !other) else {
             continue;
         };
-        let date = |pattern: &Regex| pattern.captures(body).map(|c| c[1].to_owned());
         contexts.insert(
-            caps[1].to_owned(),
+            id,
             (
                 axis,
                 member,
                 consolidation,
-                date(&START),
-                date(&END),
-                date(&INSTANT),
+                context.start,
+                context.end,
+                context.instant,
             ),
         );
     }
-    let units: HashMap<String, String> = UNIT
-        .captures_iter(document)
-        .filter_map(|caps| {
-            let measures: Vec<String> = MEASURE
-                .captures_iter(&caps[2])
-                .map(|m| m[1].to_owned())
-                .collect();
-            // A divide unit (USD per share) has two measures: not an amount.
-            (measures.len() == 1).then(|| (caps[1].to_owned(), measures[0].clone()))
-        })
-        .collect();
+    let units = crate::ixbrl::units(document);
     let mut out = Vec::new();
-    for caps in FACT.captures_iter(document) {
-        let attrs = &caps[1];
-        let (Some(name), Some(context_ref)) = (attr(attrs, "name"), attr(attrs, "contextRef"))
-        else {
+    for fact in crate::ixbrl::facts(document) {
+        let (Some(name), Some(context_ref)) = (fact.attr("name"), fact.attr("contextRef")) else {
             continue;
         };
         if !METRICS.contains(&name) {
@@ -176,7 +121,6 @@ pub fn ixbrl_facts(document: &str) -> Vec<Value> {
         else {
             continue;
         };
-        let text = TAG.replace_all(&caps[2], "");
         out.push(json!({
             "concept": name,
             "context": context_ref,
@@ -186,12 +130,12 @@ pub fn ixbrl_facts(document: &str) -> Vec<Value> {
             "start": start,
             "end": end,
             "instant": instant,
-            "measure": attr(attrs, "unitRef").and_then(|u| units.get(u)),
-            "text": crate::dart_tables::unescape(text.trim()),
-            "scale": attr(attrs, "scale"),
-            "sign": attr(attrs, "sign"),
-            "decimals": attr(attrs, "decimals"),
-            "format": attr(attrs, "format"),
+            "measure": fact.attr("unitRef").and_then(|u| units.get(u)),
+            "text": fact.text(),
+            "scale": fact.attr("scale"),
+            "sign": fact.attr("sign"),
+            "decimals": fact.attr("decimals"),
+            "format": fact.attr("format"),
         }));
     }
     out

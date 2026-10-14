@@ -75,12 +75,16 @@
 //!                        keep -> ownership.v1, one partition per instrument bucket, replaced whole;
 //!                        no network)
 //!
-//! stock-analysis relations --market KR --data-root <data> [--mode dry-run|commit] [--json <file>]
-//!                        [--lake-root <analysis>] [--ledger-root <canonical>]
-//!                        (RPT-N8: the KR customers and suppliers the companies' 사업보고서 name, of
-//!                        the sections stock-filings dart-business keeps -> canonical relations.v1
-//!                        source=dart_business_table, one partition per period year; an unchanged
-//!                        edge is not written again, a changed one is its next revision; no network)
+//! stock-analysis relations --market KR|US --data-root <data> [--as-of-ns N]
+//!                        [--mode dry-run|commit] [--json <file>] [--lake-root <analysis>]
+//!                        [--ledger-root <canonical>]
+//!                        (RPT-N8: the customers and suppliers the companies' own filings name ->
+//!                        canonical relations.v1, one partition per source and period year; an
+//!                        unchanged edge is not written again, a changed one is its next revision;
+//!                        no network. KR: the 사업보고서's tables, of the sections stock-filings
+//!                        dart-business keeps (source=dart_business_table). US: the 10-K's tagged
+//!                        customer and supplier concentration stock-filings sec-10k keeps
+//!                        (source=sec_xbrl_concentration))
 //!
 //! stock-analysis segments --market KR|US --data-root <data> [--as-of-ns N]
 //!                        [--mode dry-run|commit] [--json <file>] [--lake-root <analysis>]
@@ -1857,10 +1861,71 @@ fn ownership(args: &Args) -> Result<(), (u8, String)> {
 }
 
 /// `relations --market KR` (module doc): the kept 사업보고서 sections -> canonical `relations.v1`.
+/// `relations --market US` (module doc): the kept 10-K concentration facts -> canonical
+/// `relations.v1`.
+fn relations_us(args: &Args) -> Result<(), (u8, String)> {
+    use stock_analysis::customers_us;
+    let started = Instant::now();
+    let lake = args.lake();
+    let canonical = args
+        .ledger_root
+        .clone()
+        .unwrap_or_else(|| args.data_root.join(CANONICAL_LAKE));
+    let now = args.as_of_ns.unwrap_or_else(now_ns);
+    let commit = args.mode == "commit";
+    let run =
+        customers_us::produce(&lake, &canonical, now, commit).map_err(|e| (2, e.to_string()))?;
+    log(&format!(
+        "relations US as_of_ns={now} mode={} rule={}",
+        args.mode,
+        customers_us::PARSER_REVISION
+    ));
+    log(&format!(
+        "  documents={} without_facts={} unmapped={} edges={} skipped={:?}",
+        run.documents, run.without_facts, run.unmapped, run.edges, run.skipped
+    ));
+    for write in &run.writes {
+        log(&format!(
+            "  {} offered={} added={} revised={} held={} generation={}",
+            write.partition,
+            write.offered,
+            write.added,
+            write.revised,
+            write.held,
+            write.generation
+        ));
+    }
+    if let Some(path) = &args.json_out {
+        let doc = serde_json::json!({
+            "market": "US",
+            "as_of_ns": now,
+            "mode": args.mode,
+            "parser_revision": customers_us::PARSER_REVISION,
+            "documents": run.documents,
+            "without_facts": run.without_facts,
+            "unmapped": run.unmapped,
+            "edges": run.edges,
+            "skipped": run.skipped,
+            "writes": run.writes.iter().map(|w| serde_json::json!({
+                "partition": w.partition, "offered": w.offered, "added": w.added,
+                "revised": w.revised, "held": w.held, "generation": w.generation,
+            })).collect::<Vec<_>>(),
+        });
+        let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| (2, e.to_string()))?;
+        std::fs::write(path, bytes).map_err(|e| (2, format!("{}: {e}", path.display())))?;
+    }
+    log(&format!("  done ({:.2}s)", started.elapsed().as_secs_f64()));
+    Ok(())
+}
+
+/// `relations` (module doc): the kept business tables (KR) or 10-K concentration facts (US) ->
+/// canonical `relations.v1`.
 fn relations(args: &Args) -> Result<(), (u8, String)> {
     use stock_analysis::relations_kr;
-    if args.market != "KR" {
-        return Err((1, format!("relations --market {}: KR", args.market)));
+    match args.market.as_str() {
+        "KR" => {}
+        "US" => return relations_us(args),
+        other => return Err((1, format!("relations --market {other}: KR or US"))),
     }
     let started = Instant::now();
     let lake = args.lake();
