@@ -290,15 +290,17 @@ def run(
     if isinstance(kr_earn, dict) and kr_earn.get("schema") == "kr_earnings_calendar.v2":
         # Every KR instrument by symbol (the Rust desk-collect kr_earnings axis): the runner's own
         # interest - its holdings, then its open candidates - picks (lead 6e 2026-10-14).
-        from stockbot.analysis.analysis_refresh_universe import runner_symbols
+        from stockbot.analysis.holding_events import read_runner_interest
 
-        held, live, notes = (
-            runner_symbols(deployments, "KR") if deployments
-            else ([], [], ["러너 배포 미지정(--runtime-state · --shadow-config) — 고를 보유·후보 종목 없음"])
-        )
+        interest = read_runner_interest(deployments, "KR")
+        log(f"[semantic_calendar] KR earnings picked by {interest.describe()}")
         by_symbol = kr_earn.get("by_symbol") if isinstance(kr_earn.get("by_symbol"), Mapping) else {}
-        rows = [by_symbol[s] for s in dict.fromkeys([*held, *live]) if isinstance(by_symbol.get(s), Mapping)]
-        inputs["kr_earnings_calendar"] = {"status": "READ", "rows": len(rows), **({"notes": notes} if notes else {})}
+        rows = [by_symbol[s] for s in interest.symbols if isinstance(by_symbol.get(s), Mapping)]
+        inputs["kr_earnings_calendar"] = {
+            "status": "READ", "rows": len(rows),
+            "runner_interest": {"status": interest.status, "as_of_utc": interest.as_of_utc},
+            **({"notes": list(interest.notes)} if interest.notes else {}),
+        }
         for row in rows:
             symbol = str(row.get("symbol") or "")
             put(f"KR:EARN:{symbol}:{_date(row.get('date')) or ''}", "KR", "EARNINGS", symbol or None)

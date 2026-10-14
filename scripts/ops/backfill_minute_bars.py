@@ -3,7 +3,7 @@
 
     <python> scripts/ops/backfill_minute_bars.py --market KR|US --lake-root data/lake/canonical \\
         --state-dir data/state --env-file env/trade.env [--sessions 20] [--to YYYY-MM-DD] \\
-        [--symbols A,B] [--top-turnover N] [--watchlist FILE] [--holdings FILE] [--candidates-dir DIR] \\
+        [--symbols A,B] [--top-turnover N] [--watchlist FILE] [--holdings FILE] [--hot-demand FILE] \\
         [--roster FILE] [--chunk-symbols 50] [--pause-seconds 0.05] [--revise] [--no-extended] [--dry-run] \
         [gc 인자]
 
@@ -33,7 +33,10 @@ NXT 는 다른 시장이라 받지 않는다. ``--no-extended`` = 정규장만.
 종목 고르기(합집합, 순서 = 적힌 순): ``--symbols`` · ``--holdings``(``toss_account.sqlite`` = Toss 계좌 정본의
 보유·주문 종목, 읽기 전용, 못 읽으면 NOT_READY 로그 / `manual_positions.json` 의 records / 멈춘
 `external_broker_snapshot.json` 의 positions — 그 시장 것만) · ``--watchlist``(`watchlist.json` 의 active 기록) ·
-``--candidates-dir``(그 시장의 가장 새 ``<M>_*.json`` 후보 파일) · ``--universe-file``(러너가 읽는
+``--hot-demand``(러너의 ``hot_demand.v1.json``, 반복 — 장중에 필요한 집합 = 보유·주문·대기 진입·시나리오 준비
+후보, 보유·주문·대기 진입 먼저; 공용 판독 ``stockbot_io.hot_demand``: 낡은 문서도 따르고 그 사실과 문서의
+``produced_at``(as-of)을 로그에 남긴다. 멈춘 구 스캔 후보 파일은 읽지 않는다 — 리드 6e 2026-10-14) ·
+``--universe-file``(러너가 읽는
 `stockbot_universe.v1` 유니버스 파일의 members — 러너의 장중 레인 시드가 이 종목들의 분봉을 읽는다) ·
 ``--top-turnover N``(lake D1 의 마지막 거래일 거래대금 상위 N, HEALTHY 행). 파일은 읽기만 하고 심볼 칸 말고는 옮기지 않는다.
 
@@ -97,6 +100,7 @@ import httpx  # noqa: E402
 import ingest_daily  # noqa: E402
 import stockcore  # noqa: E402
 import toss_holdings  # noqa: E402  (같은 폴더 — Toss 계좌 정본 toss_account.sqlite 읽기 전용)
+from stockbot_io.hot_demand import read_hot_demand  # noqa: E402
 from stockbot_io.jobs import ingest_bars  # noqa: E402
 from stockbot_io.manifest import (  # noqa: E402
     JobManifest,
@@ -204,7 +208,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="보유: data/state/toss_account.sqlite(Toss 계좌 정본, 읽기 전용) · manual_positions.json "
         "(external_broker_snapshot.json 은 2026-09-29 에 멈췄다), 반복"
     )
-    parser.add_argument("--candidates-dir", default=None, help="후보 파일 폴더(가장 새 <M>_*.json)")
+    parser.add_argument(
+        "--hot-demand",
+        action="append",
+        default=[],
+        help="러너 hot_demand.v1.json(반복) — 보유·주문·대기 진입·시나리오 준비 후보, 그 시장 것만",
+    )
     parser.add_argument(
         "--universe-file",
         action="append",
@@ -296,25 +305,6 @@ def holding_symbols(path: Path, market: str) -> list[str]:
         if _is_symbol(market, symbol):
             out.append(symbol)
     return out
-
-
-def candidate_symbols(folder: Path, market: str) -> tuple[list[str], str | None]:
-    files = sorted(folder.glob(f"{market}_*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
-    for path in files:
-        try:
-            doc = _read(path)
-        except (OSError, ValueError):
-            continue
-        items = doc.get("candidates") if isinstance(doc, dict) else None
-        if not isinstance(items, list):
-            continue
-        out = [
-            str(item.get("symbol") or "").strip().upper()
-            for item in items
-            if isinstance(item, dict) and _is_symbol(market, str(item.get("symbol") or "").strip().upper())
-        ]
-        return out, path.name
-    return [], None
 
 
 def top_turnover(lake_root: Path, market: str, count: int, end: date) -> list[str]:
@@ -577,9 +567,14 @@ def main(
                 add(label, holding_symbols(Path(path), market))
         if args.watchlist and recheck is None:
             add("watchlist", watchlist_symbols(Path(args.watchlist), market))
-        if args.candidates_dir and recheck is None:
-            found, name = candidate_symbols(Path(args.candidates_dir), market)
-            add(f"candidates:{name}", found)
+        if args.hot_demand and recheck is None:
+            demand = read_hot_demand(args.hot_demand, now_ns=started)
+            log(f"[backfill_minute] {demand.describe()}")
+            for note in demand.notes:
+                log(f"[backfill_minute] {note}")
+            # Holdings, orders and entries being decided first, then the ready candidates.
+            core = demand.core(market)
+            add("hot_demand", list(dict.fromkeys([*core, *demand.targets(market)])))
         for path in args.universe_file if recheck is None else []:
             add(f"universe:{Path(path).name}", universe_symbols(Path(path), market))
         if args.top_turnover > 0 and recheck is None:

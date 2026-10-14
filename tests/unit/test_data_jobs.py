@@ -33,7 +33,11 @@ _JOB_IMPORTS = {
     "desk_sections_seed": ("stockbot.surface.desk_sections.seed",),
     "probe_price_limits": ("stockbot.markets.kr.sources.kis_quote_feed", "stockbot.shared.paths"),
     "surface_refresh": (),
-    "company_analysis": ("stockbot.analysis.analyze_symbol_jobs", "stockbot.shared.watchlist"),
+    "company_analysis": (
+        "stockbot.analysis.analyze_symbol_jobs",
+        "stockbot.shared.watchlist",
+        "stockbot.analysis.holding_events",
+    ),
     "us_market_daily": ("stockbot.markets.us.sources.us_market_daily",),
     "market_context": ("stockbot_io.jobs.ingest_market_context",),
     "kr_events": ("stockbot_io.jobs.ingest_kr_events",),
@@ -51,6 +55,7 @@ _JOB_IMPORTS = {
     "open_data": (
         "stockbot_io.jobs.ingest_open_data",
         "stockbot.markets.us.sources.alpha_vantage",
+        "stockbot.analysis.holding_events",
     ),
     "owner_requests": (),
     "krx_cap_backfill": ("stockbot_io.providers.kr.krx_daily", "stockbot_io.normalize.sessions"),
@@ -703,10 +708,27 @@ def test_open_data_stops_before_the_collector_without_a_required_name(in_process
 
 
 def test_open_data_av_phase_orders_holdings_first_and_uses_the_existing_ledger(in_process):
+    from tests.unit._runner_store import runner_store, shadow_config
+
     module = _load("open_data")
     state, us_state = in_process / "state", in_process / "us_state"
     state.mkdir()
     us_state.mkdir()
+    # The runner's US interest (lead 6e 2026-10-14): a held lot, then an open candidate; a lot holding
+    # nothing and a KR lot are not in it. The legacy US_*.json candidate file is not read.
+    runner = in_process / "runner"
+    runner_store(
+        runner,
+        lots=[("p-1", "US", "US:TSLA", 3, 10), ("p-2", "US", "US:INTC", 0, 5), ("p-3", "KR", "KR:005930", 1, 1)],
+        candidates=[("US:AMD", "SCENARIO_READY", 20)],
+        heartbeats=[("stock-runtime", 1_791_898_266_394_814_000)],
+    )
+    config = shadow_config(in_process / "shadow_config.json", [
+        ("US:TSLA", "US", "TSLA"), ("US:INTC", "US", "INTC"), ("US:AMD", "US", "AMD"), ("KR:005930", "KR", "005930"),
+    ])
+    legacy = in_process / "data" / "us" / "observe" / "candidates"
+    legacy.mkdir(parents=True)
+    (legacy / "US_2026-10-01.json").write_text(json.dumps({"candidates": [{"symbol": "ZZZZ"}]}), encoding="utf-8")
     # The Toss account = the broker-view store (toss_account.sqlite), read-only.
     import sqlite3
 
@@ -736,13 +758,19 @@ def test_open_data_av_phase_orders_holdings_first_and_uses_the_existing_ledger(i
 
     code = module.main(
         ["--phase", "us_av_est", "--cwd", str(in_process), "--env-file", str(env),
-         "--state-dir", str(state), "--us-state-dir", str(us_state), "--av-daily-cap", "3"],
+         "--state-dir", str(state), "--us-state-dir", str(us_state), "--av-daily-cap", "3",
+         "--runtime-state", str(runner), "--shadow-config", str(config)],
         collector=collector,
     )  # fmt: skip
     assert code == 0
     [(argv, environ, _ledger)] = seen
     symbols = argv[argv.index("--symbols") + 1].split(",")
-    assert symbols[0] == "MSFT" and "005930" not in symbols and "AAPL" in symbols  # 보유 → … → 유니버스
+    assert symbols[:3] == ["MSFT", "TSLA", "AMD"]           # 보유 → 러너 US 관심(보유 → 후보) → … → 유니버스
+    assert "005930" not in symbols and "AAPL" in symbols and "ZZZZ" not in symbols
+    [log] = (state / "logs" / "open_data").glob("*.log")
+    text = log.read_text(encoding="utf-8")
+    assert "러너 US 관심 OK 보유 1 · 후보 1 · as-of 2026-10-13T13:31:06.394814+00:00" in text
+    assert "'runner': 2" in text
     assert sorted(environ) == ["ALPHA_VANTAGE_API_KEY"]
     budget = json.loads((us_state / "alpha_vantage_budget.json").read_text(encoding="utf-8"))
     assert budget["used"] == 1 and budget["cap"] == 3
@@ -918,25 +946,20 @@ def test_company_analysis_refreshes_the_current_population_within_the_daily_budg
     requests_job = _load("analysis_requests")
     state, observe = in_process / "state", in_process / "observe"
     now = datetime(2026, 10, 5, 0, 30, tzinfo=UTC)
-    # runner: one open position, a SCENARIO_READY and an OBSERVING candidate (read-only reader)
+    # runner (holding_events.read_runner_interest over the golden-DDL store): one lot with a quantity, a lot
+    # holding nothing, a SCENARIO_READY and an OBSERVING candidate and its heartbeat
+    from tests.unit._runner_store import runner_store, shadow_config
+
     runner = in_process / "runner"
-    runner.mkdir()
-    conn = sqlite3.connect(runner / "runtime.sqlite")
-    conn.executescript("""
-        CREATE TABLE candidate_record (candidate_id TEXT PRIMARY KEY, instrument_id TEXT, state TEXT,
-          created_at_ns INTEGER, terminal_reason TEXT, ended_at_ns INTEGER);
-        CREATE TABLE position_state (position_id TEXT PRIMARY KEY, instrument_id TEXT,
-          updated_at_ns INTEGER, state_json TEXT);
-        INSERT INTO candidate_record VALUES ('c1', 'i300', 'OBSERVING', 9, NULL, NULL),
-                                            ('c2', 'i200', 'SCENARIO_READY', 5, NULL, NULL);
-        INSERT INTO position_state VALUES ('p1', 'i100', 1, '{"phase": "OPEN"}');
-    """)
-    conn.commit()
-    conn.close()
-    config = in_process / "shadow_config.json"
-    config.write_text(json.dumps({"instruments": [
-        {"instrument_id": f"i{n}", "venue_symbol": {"market": "KR", "symbol": f"000{n}"}} for n in (100, 200, 300)
-    ]}), encoding="utf-8")
+    runner_store(
+        runner,
+        lots=[("p1", "KR", "i100", 1, 1), ("p2", "KR", "i400", 0, 2)],
+        candidates=[("i300", "OBSERVING", 9), ("i200", "SCENARIO_READY", 5)],
+        heartbeats=[("stock-runtime", 1_791_898_266_394_814_000)],
+    )
+    config = shadow_config(
+        in_process / "shadow_config.json", [(f"i{n}", "KR", f"000{n}") for n in (100, 200, 300, 400)],
+    )
     # desk demand: one request 2 days ago, one 40 days ago (out of the window)
     state.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(state / "analysis_requests.sqlite")
@@ -974,6 +997,7 @@ def test_company_analysis_refreshes_the_current_population_within_the_daily_budg
             "--daily-budget", "6", "--runtime-state", str(runner), "--shadow-config", str(config)]
     assert module.main(argv, now=now, runner=run) == _common.EXIT_OK
     assert ran == ["000100", "000200", "000300", "000500"]   # holding → ready → observing → desk demand
+    # (000400's lot holds nothing: not a holding)
     ran.clear()
     assert module.main(argv, now=now + timedelta(minutes=5), runner=run) == _common.EXIT_OK
     assert ran == ["000660", "000700"]                        # watchlist stale → retired path; budget 6 spent
@@ -986,6 +1010,10 @@ def test_company_analysis_refreshes_the_current_population_within_the_daily_budg
     assert lefts == ["3", "1", "1"]   # 000660 000700 000900 → 000900 → 000900 (budget spent, not run)
     assert "COVERAGE 읽지 못함" in text                         # no lake here: said, not silently empty
     assert "today ran=6 budget=6" in text
+    # The runner tiers' statement and its as-of are logged; no candidate file is consulted.
+    assert "러너 KR 관심 OK 보유 1 · 후보 2 · as-of 2026-10-13T13:31:06.394814+00:00" in text
+    assert "runner_as_of=2026-10-13T13:31:06.394814+00:00" in text
+    assert "candidates_file" not in text
 
 
 def test_company_analysis_respects_the_batch_limit(in_process):
@@ -1393,20 +1421,6 @@ def test_desk_sections_publishes_under_rust_authority_without_the_legacy_export(
     assert not (tmp_path / "data" / "state" / "market_briefs").exists()
     log = next((tmp_path / "data" / "state" / "logs" / "desk_sections").glob("*.log"))
     assert "done exit=0" in log.read_text(encoding="utf-8")
-
-
-def test_desk_sections_candidate_symbols_are_the_latest_file_deduplicated(tmp_path):
-    module = _load("desk_sections")
-    (tmp_path / "KR_PREMARKET_2026-07-16.json").write_text(
-        json.dumps({"candidates": [{"symbol": "OLD"}]}), encoding="utf-8"
-    )
-    (tmp_path / "KR_PREMARKET_2026-07-17.json").write_text(
-        json.dumps({"candidates": [{"symbol": "005930"}, {"symbol": "000660"}, {"symbol": "005930"}]}),
-        encoding="utf-8",
-    )
-    assert module.symbols_from_latest_candidates(tmp_path) == ["005930", "000660"]
-    assert module.symbols_from_latest_candidates(tmp_path, cap=1) == ["005930"]
-    assert module.symbols_from_latest_candidates(tmp_path / "absent") == []
 
 
 @pytest.mark.parametrize(

@@ -722,6 +722,7 @@ def read_kr_calendar(days: Sequence[date], roots: Roots, now_ns: int, *, role: s
     tz = ZoneInfo("Asia/Seoul")
     facts: list[Fact] = []
     reasons: list[str] = []
+    notes: list[str] = []
     stamps: list[int] = []
     macro, error = _read_json(roots.state / "kr_macro_calendar.json")
     if error:
@@ -752,16 +753,19 @@ def read_kr_calendar(days: Sequence[date], roots: Roots, now_ns: int, *, role: s
     elif isinstance(earnings, dict):
         # Every KR instrument by symbol (the Rust desk-collect kr_earnings axis): the runner's own
         # interest - its holdings, then its open candidates - picks (lead 6e 2026-10-14).
-        from stockbot.analysis.analysis_refresh_universe import runner_symbols
+        from stockbot.analysis.holding_events import read_runner_interest
 
         stamps.append(parse_instant(earnings.get("generated_at_utc")) or 0)
-        held, live, notes = (
-            runner_symbols(roots.deployments, "KR") if roots.deployments
-            else ([], [], ["러너 배포 미지정 — 실적 일정을 고를 보유·후보 종목 없음"])
-        )
-        reasons.extend(f"실적 일정 {note}" for note in notes)
+        interest = read_runner_interest(roots.deployments, "KR")
+        if interest.status in ("NOT_CONFIGURED", "UNREADABLE"):
+            # Nothing to pick with: the earnings part gave nothing, and this is why.
+            reasons.extend(f"실적 일정 {note}" for note in interest.notes)
+        else:
+            # Which statement picked (a stopped runner's last one) and when it was made.
+            notes.append(f"실적 일정을 고른 러너 진술 as-of {interest.as_of_utc or '모름'}")
+            notes.extend(f"실적 일정 {note}" for note in interest.notes)
         by_symbol = earnings.get("by_symbol") if isinstance(earnings.get("by_symbol"), dict) else {}
-        for symbol in dict.fromkeys([*held, *live]):
+        for symbol in interest.symbols:
             row = by_symbol.get(symbol)
             if not isinstance(row, dict):
                 continue
@@ -773,7 +777,7 @@ def read_kr_calendar(days: Sequence[date], roots: Roots, now_ns: int, *, role: s
                                   str(row.get("symbol") or ""), None, day.isoformat(), "SCHEDULED",
                                   "data/state/kr_earnings_calendar.json"))
     return _calendar_input(name, label, role, facts[:12], reasons, stamps,
-                           "data/state/kr_macro_calendar.json · kr_earnings_calendar.json", days)
+                           "data/state/kr_macro_calendar.json · kr_earnings_calendar.json", days, notes)
 
 
 def read_us_calendar(days: Sequence[date], roots: Roots, now_ns: int, *, role: str = "PRIMARY") -> InputRead:
@@ -816,10 +820,12 @@ def read_us_calendar(days: Sequence[date], roots: Roots, now_ns: int, *, role: s
     return _calendar_input(name, label, role, facts[:14], [], [stamp or 0], source, days)
 
 
-def _calendar_input(name, label, role, facts, reasons, stamps, source, days) -> InputRead:
+def _calendar_input(name, label, role, facts, reasons, stamps, source, days, notes=()) -> InputRead:
+    """``reasons`` = why a source gave nothing (two = both sources: ``MISSING``); ``notes`` = what the
+    reading rests on (shown, not counted)."""
     as_of = iso_ns(max(stamps)) if stamps and max(stamps) > 0 else None
     span = " · ".join(d.isoformat() for d in days)
-    reason = " · ".join(reasons) or None
+    reason = " · ".join([*reasons, *notes]) or None
     if facts:
         return InputRead(name, label, role, "OK", source, as_of=as_of, facts=facts, reason=reason)
     if reasons and len(reasons) == 2:

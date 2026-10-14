@@ -5,6 +5,7 @@
     C:\\stock\\venv-desk\\Scripts\\python.exe scripts\\ops\\data_jobs\\open_data.py --phase <phase>
         [--env-file env\\trade.env] [--canonical-root data\\lake\\canonical] [--features-root data\\lake\\features]
         [--symbol-master data\\lake\\canonical] [--state-dir data\\state] [--us-state-dir data\\us\\state]
+        [--runtime-state C:/stock/state --shadow-config C:/stock/deploy/shadow_config.json ...]
         [--period 2026q2 | --backfill-quarters N --max-quarters N] [--dry-run]
 
 | phase | collector | names (required ones marked *) | proposed slot (registration = operator) |
@@ -13,12 +14,18 @@
 | ``us_cot`` | ``cftc_cot`` last 4 report weeks | — | Sat 08:20 KST (Fri 15:30 ET release + margin) |
 | ``us_shint`` | ``finra_shint`` FINRA public settlement-date files, last 45 days | — | daily 07:45 KST |
 | ``us_cboe`` | ``cboe`` index history + P/C archive, last 10 days | — | Tue-Sat 07:50 KST |
-| ``us_av_est`` | ``av_estimates`` holdings → candidates → watchlist → US universe, minus symbols fetched within ``--fresh-days`` | ``ALPHA_VANTAGE_API_KEY`` * | daily 09:40 KST (after the 00:00 UTC budget reset) |
+| ``us_av_est`` | ``av_estimates`` holdings → the runner's US interest → watchlist → US universe, minus symbols fetched within ``--fresh-days`` | ``ALPHA_VANTAGE_API_KEY`` * | daily 09:40 KST (after the 00:00 UTC budget reset) |
 | ``us_fsds`` | ``sec_fsds`` latest quarter on the SEC list + not-yet-received earlier ones (ledger), or ``--period`` | ``SEC_USER_AGENT`` * | 10th of each month 03:30 KST |
 | ``us_nport`` | ``sec_nport`` latest quarter on the SEC list + not-yet-received earlier ones (ledger), or ``--period`` | ``SEC_USER_AGENT`` * | 12th of each month 03:30 KST |
 | ``us_relations`` | ``sampoq_sc`` then ``hp_tnic3`` then ``hp_vtnic10`` | ``SEC_USER_AGENT`` (for a ``--gvkey-map`` with CIKs) | 5th of each month 04:00 KST |
 | ``kr_kofia`` | ``kofia`` credit + market funds, last 7 days | ``DATA_GO_KR_API_KEY`` or ``CUSTOMS_API_KEY`` * (same portal key, separate 15094809 application) | weekdays 08:05 KST |
 | ``kr_ksd_slb`` | ``ksd_slb`` rank (5 days) + per-ISIN history | ``DATA_GO_KR_API_KEY`` or ``CUSTOMS_API_KEY`` * (15157426 application) · ``KRX_OPENAPI_KEY`` | weekdays 19:50 KST |
+
+``us_av_est``'s second group is the Rust runner's US interest — its held lots, then its open candidates
+(``stockbot.analysis.holding_events.read_runner_interest`` over the ``--runtime-state``/``--shadow-config``
+pairs, ``runtime.sqlite`` read-only; a stopped runner's last statement, its as-of logged). The legacy scan's
+``US_*.json`` candidate files are not read (lead 6e 2026-10-14). Without the pairs the group is empty and the log
+says NOT_CONFIGURED.
 
 None of these touch the KIS quote key, so no runner-window restriction applies; lake contention is the only
 constraint: phases writing ``events`` ``market=US`` (``us_trackers``, ``us_av_est``) take the same lock as
@@ -51,7 +58,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -124,19 +131,23 @@ def load_names(
 
 
 def priority_symbols(
-    state_dir: Path, us_state_dir: Path, data_root: Path
-) -> tuple[list[str], dict[str, int], str]:
-    """보유 → 후보 → 관심 → 패키지 US 유니버스(중복 제거, 순서 유지). 파일은 읽기만, 심볼 칸만.
+    state_dir: Path, us_state_dir: Path, deployments: Sequence[tuple[Path, Sequence[Path]]] = (),
+) -> tuple[list[str], dict[str, int], list[str]]:
+    """보유 → 러너 US 관심(보유 → 열린 후보) → 관심종목 → 패키지 US 유니버스(중복 제거, 순서 유지). 파일은
+    읽기만, 심볼 칸만.
 
     보유 = Toss 계좌(``<state>/toss_account.sqlite``, 읽기 전용 — ``scripts/ops/toss_holdings.py``) + 수동
-    ``manual_positions.json``. 세 번째 값 = 계좌를 읽은 결과 한 줄(NOT_READY 면 사유) — 호출자가 로그에 남긴다.
+    ``manual_positions.json``. 러너 관심 = ``holding_events.read_runner_interest(deployments, "US")``. 세 번째
+    값 = 계좌·러너를 읽은 결과 줄(NOT_READY·NOT_CONFIGURED 면 사유, 러너 as-of) — 호출자가 로그에 남긴다.
     """
     ops = Path(__file__).resolve().parents[1]
     if str(ops) not in sys.path:
         sys.path.insert(0, str(ops))
-    from backfill_minute_bars import candidate_symbols, holding_symbols, watchlist_symbols
+    from backfill_minute_bars import holding_symbols, watchlist_symbols
     from stockbot_io.universe import US_DEFAULT_UNIVERSE, load_universe
     from toss_holdings import read_toss_holdings
+
+    from stockbot.analysis.holding_events import read_runner_interest
 
     groups: list[tuple[str, list[str]]] = []
     held = read_toss_holdings(state_dir / "toss_account.sqlite")
@@ -145,9 +156,8 @@ def priority_symbols(
         path = folder / "manual_positions.json"
         if path.is_file():
             groups.append(("holdings", holding_symbols(path, "US")))
-    candidates_dir = data_root / "us" / "observe" / "candidates"
-    if candidates_dir.is_dir():
-        groups.append(("candidates", candidate_symbols(candidates_dir, "US")[0]))
+    runner = read_runner_interest(deployments, "US")
+    groups.append(("runner", list(runner.symbols)))
     for folder in (us_state_dir, state_dir):
         path = folder / "watchlist.json"
         if path.is_file():
@@ -160,7 +170,7 @@ def priority_symbols(
             if symbol not in out:
                 out.append(symbol)
                 counts[label] = counts.get(label, 0) + 1
-    return out, counts, held.describe()
+    return out, counts, [held.describe(), runner.describe()]
 
 
 class AvLedger:
@@ -233,7 +243,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--us-state-dir", default="data/us/state", help="Alpha Vantage budget ledger · US watchlist"
     )
-    parser.add_argument("--data-root", default="data")
+    parser.add_argument(
+        "--runtime-state", action="append", default=[],
+        help="us_av_est: Rust runner state directory (runtime.sqlite, read-only) — paired in order with --shadow-config",
+    )
+    parser.add_argument(
+        "--shadow-config", action="append", default=[],
+        help="us_av_est: that deployment's shadow_config.v1 (instrument -> market, symbol)",
+    )
     parser.add_argument(
         "--period",
         default=None,
@@ -272,7 +289,14 @@ def main(
     process_env: Mapping[str, str] | None = None,
 ) -> int:
     args = build_parser().parse_args(argv)
+    if len(args.runtime_state) != len(args.shadow_config):
+        print("--runtime-state and --shadow-config must be given in pairs", file=sys.stderr)
+        return EXIT_USAGE
     enter_cwd(args.cwd)
+    deployments = tuple(
+        (Path(state), (Path(config),))
+        for state, config in zip(args.runtime_state, args.shadow_config, strict=True)
+    )
     state_dir = Path(args.state_dir)
     sources, names, lock = PHASES[args.phase]
     process = os.environ if process_env is None else process_env
@@ -311,10 +335,11 @@ def main(
             kwargs: dict[str, Any] = {"environ": environ}
             extra: dict[str, Any] = {}
             if source == "av_estimates":
-                symbols, counts, account = priority_symbols(
-                    state_dir, Path(args.us_state_dir), Path(args.data_root)
+                symbols, counts, sources_read = priority_symbols(
+                    state_dir, Path(args.us_state_dir), deployments
                 )
-                log(f"[{JOB}] {args.phase}: {account}")
+                for line in sources_read:
+                    log(f"[{JOB}] {args.phase}: {line}")
                 log(f"[{JOB}] {args.phase}: priority {counts}")
                 extra["symbols"] = symbols
                 kwargs["ledger"] = AvLedger(Path(args.us_state_dir), args.av_daily_cap)

@@ -46,7 +46,7 @@
 
 원장·리포트 = `entry_deny_log_path()` · `verdict_reports_dir()` · `improvement_dir()` · `weekly_review_dir()`(STR-8 주 1파일).
 forward 정산 = `candidate_grade_forward_path()` · `core_screen_forward_path()` · (미장 스크린 forward 원장 `us/learning/us_core_screen_forward.json` 은 Rust `stock_analysis::us_core_screen_forward::FILENAME`) · `stock_direction_grade_ledger_path()`/`_report_path()` · `us_stock_direction_grade_ledger_path()`/`_report_path()`.
-입력 캐시 = `candidates_dir()` · lake KR D1(`stockbot.markets.kr.sources.kr_lake_daily`) · lake US D1(`stockbot.markets.us.sources.us_lake_daily`) · `index_history_cache_path()` · lake features `MKT:KR` `kr_breadth_*`(시장 내부지표 세션 이력 — 2026-10-04 까지 `market_internals_history.json`) · core 스크린 = 분석 lake `core_screen`(`stockbot.shared.contracts.core_screen`). 계층 = `../../ARCHITECTURE.md` §6.
+입력 캐시 = lake KR D1(`stockbot.markets.kr.sources.kr_lake_daily`) · lake US D1(`stockbot.markets.us.sources.us_lake_daily`) · `index_history_cache_path()` · lake features `MKT:KR` `kr_breadth_*`(시장 내부지표 세션 이력 — 2026-10-04 까지 `market_internals_history.json`) · core 스크린 = 분석 lake `core_screen`(`stockbot.shared.contracts.core_screen`). 주간 회고의 다음 주 관심종목 = 러너 `runtime.sqlite`(`stockbot.analysis.holding_events.read_runner_interest`, 읽기 전용) — 구 스캔 후보 파일(`candidates_dir()`)은 읽지 않는다(리드 6e 2026-10-14). 계층 = `../../ARCHITECTURE.md` §6.
 
 ## 6. 테스트
 

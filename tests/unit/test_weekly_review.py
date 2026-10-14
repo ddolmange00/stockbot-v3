@@ -207,7 +207,6 @@ def test_build_weekly_review_lifts_expired_accumulate_reviews_into_forced_agenda
         ledger_partition_dir=tmp_path / "ledger",
         learning_dir=tmp_path / "learning",
         holding_events=events,
-        observe_dir=tmp_path / "observe",
         nominal_equity_krw=20_000_000.0,
         today=date(2026, 9, 20),
     )
@@ -228,7 +227,6 @@ def test_trades_outside_the_week_are_not_counted(tmp_path) -> None:
         ledger_partition_dir=tmp_path / "ledger",
         learning_dir=tmp_path / "learning",
         holding_events=None,
-        observe_dir=tmp_path / "observe",
         nominal_equity_krw=None,
         today=date(2026, 9, 20),
     )
@@ -240,7 +238,6 @@ def test_refresh_writes_one_file_per_week(tmp_path) -> None:
         learning_dir=tmp_path / "learning",
         ledger_partition_dir=tmp_path / "ledger" / "counterfactual",
         surface_url=None,
-        observe_dir=tmp_path / "observe",
         nominal_equity_krw=None,
         now=datetime(2026, 9, 20, 10, 0, tzinfo=_KST),
     )
@@ -255,7 +252,6 @@ def test_telegram_summary_quotes_the_artifact(tmp_path) -> None:
         ledger_partition_dir=tmp_path / "ledger",
         learning_dir=tmp_path / "learning",
         holding_events=None,
-        observe_dir=tmp_path / "observe",
         nominal_equity_krw=20_000_000.0,
         today=date(2026, 9, 6),
     )
@@ -309,7 +305,6 @@ def test_forced_agenda_says_the_tranche_halt_is_not_enforced(tmp_path) -> None:
         ledger_partition_dir=tmp_path / "ledger",
         learning_dir=tmp_path / "learning",
         holding_events=events,
-        observe_dir=tmp_path / "observe",
         nominal_equity_krw=None,
         today=date(2026, 9, 20),
     )
@@ -334,7 +329,6 @@ def test_refresh_without_now_uses_the_kst_clock(monkeypatch, tmp_path) -> None:
         learning_dir=tmp_path / "learning",
         ledger_partition_dir=tmp_path / "ledger" / "counterfactual",
         surface_url=None,
-        observe_dir=tmp_path / "observe",
         nominal_equity_krw=None,
     )
     assert seen["tz"] is not None and str(seen["tz"]) == "Asia/Seoul"
@@ -359,7 +353,6 @@ def test_the_legacy_holding_events_file_is_not_read(tmp_path) -> None:
         learning_dir=tmp_path / "learning",
         ledger_partition_dir=tmp_path / "ledger" / "counterfactual",
         surface_url="http://127.0.0.1:9120",
-        observe_dir=tmp_path / "observe",
         nominal_equity_krw=None,
         now=datetime(2026, 9, 20, 10, 0, tzinfo=_KST),
         holding_events_fetch=_refused,
@@ -382,7 +375,6 @@ def test_a_runner_that_is_not_serving_is_not_ready_and_unknown_rows_stay_null(tm
         ledger_partition_dir=tmp_path / "ledger",
         learning_dir=tmp_path / "learning",
         holding_events=events,
-        observe_dir=tmp_path / "observe",
         nominal_equity_krw=None,
         today=date(2026, 9, 20),
     )
@@ -406,6 +398,61 @@ def test_a_response_outside_the_contract_is_unreadable() -> None:
     )
     assert {m["status"] for m in out["markets"].values()} == {"UNREADABLE"}
     assert all(m["holdings"] is None for m in out["markets"].values())
+
+
+# ------------------------------------------------------------------ 다음 주 관심종목 = 러너 진술
+
+
+def test_next_weeks_watchlist_is_the_runners_open_candidates_not_held_with_the_as_of(tmp_path) -> None:
+    """리드 6e 2026-10-14: 관심종목은 러너 자신의 진술(holding_events.read_runner_interest)만 — 구 스캔 후보
+    파일(등급 A)은 읽지 않는다. 미보유 판정은 같은 진술의 보유로."""
+    from stockbot.analysis.holding_events import RunnerInterest
+
+    interest = RunnerInterest(
+        "KR", "OK", held=("005930",), candidates=("000660", "005930", "035720"),
+        as_of_ns=1_791_898_266_394_814_000, sources=("rt/runtime.sqlite",),
+    )
+    review = wr.build_weekly_review(
+        trades=[], ledger_partition_dir=tmp_path / "ledger", learning_dir=tmp_path / "learning",
+        holding_events=None, nominal_equity_krw=None, today=date(2026, 9, 20), runner_interest=interest,
+    )
+    watch = review["next_week"]["watchlist"]
+    assert watch["source"] == "runner" and watch["status"] == "OK"
+    assert watch["rows"] == [{"symbol": "000660", "rank": 1}, {"symbol": "035720", "rank": 2}]
+    assert watch["held"] == ["005930"]
+    assert watch["as_of_utc"] == "2026-10-13T13:31:06.394814+00:00"
+    assert watch["blank_reason"] is None
+
+
+def test_refresh_reads_the_runner_and_says_why_when_it_cannot(tmp_path) -> None:
+    from tests.unit._runner_store import runner_store, shadow_config
+
+    runner = tmp_path / "rt"
+    runner_store(
+        runner,
+        lots=[("p-1", "KR", "KR:005930", 3, 1), ("p-2", "KR", "KR:000270", 0, 2)],
+        candidates=[("KR:000660", "OBSERVING", 10), ("KR:035720", "SCENARIO_READY", 5)],
+    )
+    config = shadow_config(tmp_path / "shadow_config.json", [
+        ("KR:005930", "KR", "005930"), ("KR:000270", "KR", "000270"),
+        ("KR:000660", "KR", "000660"), ("KR:035720", "KR", "035720"),
+    ])
+    common = {
+        "learning_dir": tmp_path / "learning",
+        "ledger_partition_dir": tmp_path / "ledger" / "counterfactual",
+        "surface_url": None,
+        "nominal_equity_krw": None,
+        "now": datetime(2026, 9, 20, 10, 0, tzinfo=_KST),
+    }
+    review = wr.refresh_weekly_review(**common, runtime_deployments=((runner, (config,)),))
+    watch = review["next_week"]["watchlist"]
+    assert [row["symbol"] for row in watch["rows"]] == ["035720", "000660"]   # ready first
+    assert watch["held"] == ["005930"]
+    # A stopped runner without a heartbeat: its last statement, the as-of unknown and said.
+    assert watch["as_of_utc"] is None and any("heartbeat" in note for note in watch["notes"])
+    unset = wr.refresh_weekly_review(**common)["next_week"]["watchlist"]
+    assert (unset["status"], unset["rows"], unset["held"]) == ("NOT_CONFIGURED", [], None)
+    assert "러너 배포 미지정" in unset["blank_reason"]
 
 
 def test_the_surface_is_read_over_loopback_http() -> None:

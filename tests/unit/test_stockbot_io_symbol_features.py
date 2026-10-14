@@ -320,6 +320,9 @@ def test_kr_status_hot_reads_the_runner_claims(tmp_path, resolver):
     assert run(tmp_path, handler, "--set", "kr_status", "--hot-demand", str(hd), "--allow-market-hours",
                "--commit", "--no-gc", now=session) == 0  # fmt: skip
     assert [p["FID_INPUT_ISCD"] for _tr, p in handler.calls] == ["005930"]  # observing candidate: not asked
+    # The shared reader (stockbot_io.hot_demand): the document's as-of is in the manifest, not dropped.
+    skipped = [line for m in manifests(tmp_path) for line in m["skipped"]]
+    assert any("produced_at 2026-10-06T08:00:00+00:00" in line for line in skipped)
 
 
 def test_kr_short_inputs_lending_settles_next_morning_short_sales_the_same_evening(tmp_path):

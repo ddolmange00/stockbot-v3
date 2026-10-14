@@ -16,12 +16,13 @@ runner, and the worker that drained the queue stops at cutover. One run of this 
 1. drains the market's pending desk requests (``data/state/analysis_jobs``, any actor — the owner's
    desk requests, the Toss poller's holdings), oldest first;
 2. then refreshes the due names of the refresh population (``stockbot/analysis/
-   analysis_refresh_universe.py``), in tier order — the runner's holdings and live candidates
-   (``--runtime-state``/``--shadow-config``, read-only), the owner's desk requests of the last 30
-   days, the active watchlist, the newest unexpired scan-candidate file, the ranked coverage set (KR
-   KOSPI200 + KOSDAQ150 constituents, US ``--us-coverage`` common stocks, both by lake 20-session
-   turnover) and every other stored analysis — retired-path records (a section stored as "provider
-   not configured") first inside each tier. Due = missing, retired-path, or older than
+   analysis_refresh_universe.py``), in tier order — the runner's holdings and open candidates
+   (``--runtime-state``/``--shadow-config``: ``holding_events.read_runner_interest``, read-only, a
+   stopped runner's last statement with its as-of logged; the legacy scan-candidate files are not
+   read), the owner's desk requests of the last 30 days, the active watchlist, the ranked coverage
+   set (KR KOSPI200 + KOSDAQ150 constituents, US ``--us-coverage`` common stocks, both by lake
+   20-session turnover) and every other stored analysis — retired-path records (a section stored as
+   "provider not configured") first inside each tier. Due = missing, retired-path, or older than
    ``--max-age-hours`` (``--coverage-max-age-hours`` for the coverage set and the rest). At most
    ``--daily-budget`` refresh runs per market trading date (all runs together) and ``--limit`` per
    run. Each gets one deterministic request per market trading date
@@ -112,8 +113,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_COVERAGE_MAX_AGE_HOURS,
         help=(
             "age limit of the coverage set and of the other stored analyses (default "
-            f"{DEFAULT_COVERAGE_MAX_AGE_HOURS:g}); holdings, runner candidates, desk demand, the "
-            "watchlist and candidate files use --max-age-hours"
+            f"{DEFAULT_COVERAGE_MAX_AGE_HOURS:g}); holdings, runner candidates, desk demand and the "
+            "watchlist use --max-age-hours"
         ),
     )
     parser.add_argument(
@@ -123,7 +124,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--runtime-state", action="append", default=[],
                         help="Rust runner state directory (runtime.sqlite, read-only) — paired with --shadow-config")
     parser.add_argument("--shadow-config", action="append", default=[],
-                        help="that runner's shadow_config.v1 (instrument → symbol)")
+                        help="that runner's shadow_config.v1 (instrument → market, symbol)")
     parser.add_argument(
         "--canonical-root", default=None,
         help="lake canonical root (default: <observe>/../lake/canonical) — index constituents and D1 turnover",
@@ -269,38 +270,6 @@ def watchlist_symbols(settings: Any, market: str) -> list[str]:
     return [record.symbol for record in records.values() if record.active]
 
 
-def candidate_symbols(settings: Any, market: str, *, now: datetime) -> tuple[list[str], str | None]:
-    """Symbols of the newest unexpired candidate file of the market (file order) and its name."""
-    from stockbot.shared.contracts.candidate_schema import (
-        CandidateSchemaError,
-        parse_candidate_file,
-    )
-    from stockbot.shared.paths import candidates_dir, resolve_observe_dir
-    from stockbot.shared.us_paths import US_DATA_OBSERVE_DIR
-    from stockbot.shared.utils.atomic_json import read_json_or_none
-    from stockbot.shared.utils.time_utils import is_expired
-
-    if market == "KR":
-        folder = candidates_dir(resolve_observe_dir(settings))
-    else:
-        folder = (
-            Path(settings.get("US_DATA_OBSERVE_DIR", US_DATA_OBSERVE_DIR) or US_DATA_OBSERVE_DIR)
-            / "candidates"
-        )
-    files = sorted(
-        folder.glob(f"{market}_*.json"), key=lambda path: path.stat().st_mtime, reverse=True
-    )
-    for path in files:
-        try:
-            parsed = parse_candidate_file(read_json_or_none(path))
-        except (OSError, ValueError, TypeError, CandidateSchemaError):
-            continue
-        if parsed.market != market or is_expired(parsed.expires_at, now):
-            continue
-        return [str(item.symbol) for item in parsed.candidates], path.name
-    return [], None
-
-
 def refresh_runs_today(state_dir: Path, market: str, trading_date: str) -> int:
     """Refresh analyses this job already ran for ``market`` on ``trading_date`` (its own request ids
     that reached SUCCEEDED or FAILED) — what the daily budget has spent."""
@@ -335,8 +304,9 @@ def refresh_sources(
 ) -> tuple[dict[str, list[str]], list[str], str | None]:
     """The refresh population by tier (``analysis_refresh_universe`` docstring), the notes of every
     source that could not be read (logged — an unreadable source is never an empty one silently), and
-    the candidate file used."""
+    the as-of of the runner statement the first two tiers came from (``None`` = not read / unknown)."""
     from stockbot.analysis import analysis_refresh_universe as universe
+    from stockbot.analysis.holding_events import read_runner_interest
     from stockbot.shared.utils.atomic_json import read_json_or_none
 
     sources: dict[str, list[str]] = {}
@@ -348,23 +318,21 @@ def refresh_sources(
         except Exception as exc:  # one unreadable source must not stop the others
             notes.append(f"{tier} 읽지 못함 — {type(exc).__name__}: {str(exc)[:160]}")
 
+    runner_as_of: str | None = None
     if len(args.runtime_state) != len(args.shadow_config):
         notes.append("--runtime-state 와 --shadow-config 의 수가 다르다 — 러너 보유·후보 없이 진행")
-    elif args.runtime_state:
-        held, live, runner_notes = universe.runner_symbols(
+    else:
+        interest = read_runner_interest(
             [(Path(s), (Path(c),)) for s, c in zip(args.runtime_state, args.shadow_config, strict=True)],
             market,
         )
-        sources["HOLDING"], sources["RUNNER_CANDIDATE"] = held, live
-        notes.extend(runner_notes)
-    else:
-        notes.append("러너 배포 미지정(--runtime-state · --shadow-config) — 러너 보유·후보 없음")
+        sources["HOLDING"], sources["RUNNER_CANDIDATE"] = list(interest.held), list(interest.candidates)
+        notes.append(interest.describe())
+        runner_as_of = interest.as_of_utc
     read("DESK_DEMAND", lambda: universe.desk_demand_symbols(
         Path(state_dir) / "analysis_requests.sqlite", market, now=now,
     ))
     read("WATCHLIST", lambda: watchlist_symbols(settings, market))
-    cand, cand_file = candidate_symbols(settings, market, now=now)
-    sources["CANDIDATE_FILE"] = cand
     canonical = Path(args.canonical_root) if args.canonical_root else Path(observe_dir).parent / "lake" / "canonical"
     try:
         if market == "KR":
@@ -380,7 +348,7 @@ def refresh_sources(
         notes.append(f"COVERAGE {label} · {rank_note} · 실행 대상 {len(sources['COVERAGE'])}")
     except Exception as exc:
         notes.append(f"COVERAGE 읽지 못함 — {type(exc).__name__}: {str(exc)[:160]}")
-    return sources, notes, cand_file
+    return sources, notes, runner_as_of
 
 
 def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=None) -> int:
@@ -467,7 +435,7 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=N
                 log(f"[{JOB}] skip unusable symbol {raw_symbol!r}")
                 return None
 
-        sources, notes, cand_file = refresh_sources(
+        sources, notes, runner_as_of = refresh_sources(
             args, settings, market, state_dir=state_dir, observe_dir=observe_dir, now=moment,
         )
         for note in notes:
@@ -555,7 +523,7 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=N
         # left = due names this run did not reach (budget or --limit), plus queued requests past
         # --limit; already-run-today names are not "left" (they ran).
         log(
-            f"[{JOB}] {market} candidates_file={cand_file} fresh={fresh} sec_refill={refill} "
+            f"[{JOB}] {market} runner_as_of={runner_as_of} fresh={fresh} sec_refill={refill} "
             f"drained={drained} ran={succeeded + failed + preferred} succeeded={succeeded} "
             f"failed={failed} preferred_not_analysed={preferred} "
             f"already_ran_today={terminal_today} "

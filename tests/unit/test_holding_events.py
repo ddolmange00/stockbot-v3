@@ -4,12 +4,14 @@ the KIS stock status per symbol, nothing joined (the join is ``stock-surface``'s
 
 The runner store is created from the golden DDL (``rust/stock-domain/migrations/lease.sql`` +
 ``runtime.sql``) in WAL mode, as the runtime writes it; KIS is replaced by the injected
-``status_lookup`` seam (no network).
+``status_lookup`` seam (no network). The runner-interest reader the axis takes its targets from
+(``read_runner_interest``) is tested at the end over the same DDL plus ``lifecycle.sql``.
 """
 from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -20,10 +22,12 @@ from stockbot.analysis.holding_events import (
     KR_HOLDING_STATUS_SCHEMA,
     HeldTargets,
     read_held_kr_symbols,
+    read_runner_interest,
     refresh_holding_events,
 )
 from stockbot.markets.kr.gates.stock_status import StockStatus
 from stockbot.shared.utils.env_loader import Settings
+from tests.unit._runner_store import runner_store, shadow_config
 
 REPO = Path(__file__).resolve().parents[2]
 MIGRATIONS = REPO / "rust" / "stock-domain" / "migrations"
@@ -208,3 +212,126 @@ def test_a_refresh_under_rust_authority_reads_no_legacy_ledger(tmp_path) -> None
         capture_output=True, text=True, timeout=120,
     )
     assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
+
+
+# ------------------------------------------------------------------ the runner-interest reader
+# read_runner_interest (lead 6e 2026-10-14): interest = the runner's own statement, never the legacy scan
+# files. The store is the golden DDL with lease + runtime + lifecycle (``tests/unit/_runner_store.py``).
+
+SENT = int(datetime(2026, 10, 13, 13, 31, 6, 394814, tzinfo=UTC).timestamp()) * 1_000_000_000 + 394_814_000
+
+
+def _interest_world(tmp_path: Path, **store) -> tuple[Path, Path]:
+    state = tmp_path / "rt"
+    store.setdefault("lots", [
+        ("p-1", "KR", "KR:005930", 10, 300),
+        ("p-2", "KR", "KR:000660", 5, 100),     # the oldest holding
+        ("p-3", "KR", "KR:035720", 0, 50),      # a lot holding nothing: not held
+        ("p-4", "KR", "KR:005930", 3, 400),     # a second lot of a held instrument
+        ("p-5", "US", "US:AAPL", 2, 200),
+    ])
+    store.setdefault("candidates", [
+        ("KR:000270", "OBSERVING", 900),
+        ("KR:051910", "SCENARIO_READY", 500),
+        ("KR:006400", "SCENARIO_READY", 700),
+        ("KR:035420", "CLOSED", 800),           # closed: not interest
+        ("KR:000660", "OBSERVING", 600),        # a held name with an open candidate
+        ("US:NVDA", "SCENARIO_READY", 650),
+        ("KR:999999", "SCENARIO_READY", 999),   # the deployment does not name it
+    ])
+    store.setdefault("heartbeats", [("stock-runtime", SENT - 5_000_000_000), ("stockctl", SENT)])
+    runner_store(state, **store)
+    config = shadow_config(tmp_path / "shadow_config.json", [
+        ("KR:005930", "KR", "005930"), ("KR:000660", "KR", "000660"), ("KR:035720", "KR", "035720"),
+        ("KR:000270", "KR", "000270"), ("KR:051910", "KR", "051910"), ("KR:006400", "KR", "006400"),
+        ("KR:035420", "KR", "035420"), ("US:AAPL", "US", "AAPL"), ("US:NVDA", "US", "NVDA"),
+    ])
+    return state, config
+
+
+def test_interest_is_the_held_lots_then_the_open_candidates_with_the_runners_as_of(tmp_path) -> None:
+    state, config = _interest_world(tmp_path)
+    before = sorted((p.name, p.read_bytes()) for p in state.iterdir())
+    kr = read_runner_interest([(state, (config,))], "KR")
+    assert kr.status == "OK" and kr.notes == ()
+    # Held = lots with a quantity, the oldest first, one entry per instrument (the deploy.rs rule).
+    assert kr.held == ("000660", "005930")
+    # Open candidates: SCENARIO_READY first, newest first, then the rest newest first; CLOSED and an
+    # instrument the deployment does not name are not the market's interest.
+    assert kr.candidates == ("006400", "051910", "000270", "000660")
+    assert kr.symbols == ("000660", "005930", "006400", "051910", "000270")
+    # As-of = the runner's last statement (the newest heartbeat of any writer), per deployment too.
+    assert kr.as_of_ns == SENT
+    assert kr.as_of_utc == "2026-10-13T13:31:06.394814+00:00"
+    assert kr.deployment_as_of == ((str(state / "runtime.sqlite"), SENT),)
+    # Read-only: the store is byte-identical and no file appeared beside it.
+    assert sorted((p.name, p.read_bytes()) for p in state.iterdir()) == before
+    # The held part is what holding_events collects.
+    assert read_held_kr_symbols([(state, (config,))]) == kr.held_targets()
+    assert kr.held_targets().symbols == ("000660", "005930")
+
+
+def test_the_market_filter_keeps_each_market_to_its_own(tmp_path) -> None:
+    state, config = _interest_world(tmp_path)
+    us = read_runner_interest([(state, (config,))], "US")
+    assert (us.status, us.held, us.candidates) == ("OK", ("AAPL",), ("NVDA",))
+    assert us.as_of_ns == SENT
+
+
+def test_a_runner_without_a_heartbeat_is_read_with_its_as_of_unknown(tmp_path) -> None:
+    state, config = _interest_world(tmp_path, heartbeats=[])
+    stopped = read_runner_interest([(state, (config,))], "KR")
+    assert stopped.status == "OK" and stopped.held == ("000660", "005930")
+    assert stopped.as_of_ns is None and stopped.as_of_utc is None
+    assert stopped.deployment_as_of == ((str(state / "runtime.sqlite"), None),)
+    assert any("heartbeat" in note and "as-of 모름" in note for note in stopped.notes)
+    conn = sqlite3.connect(state / "runtime.sqlite")
+    conn.execute("DROP TABLE runtime_heartbeat")
+    conn.commit()
+    conn.close()
+    no_table = read_runner_interest([(state, (config,))], "KR")
+    assert no_table.status == "OK" and no_table.symbols == stopped.symbols
+    assert any("heartbeat 를 읽지 못함" in note for note in no_table.notes)
+
+
+def test_unread_candidates_leave_the_holdings_and_say_so(tmp_path) -> None:
+    state, config = _interest_world(tmp_path, candidates=[], tables=("lease.sql", "runtime.sql"))
+    kr = read_runner_interest([(state, (config,))], "KR")
+    assert kr.status == "PARTIAL"
+    assert kr.held == ("000660", "005930") and kr.candidates == ()
+    assert any("후보 기록을 읽지 못함" in note for note in kr.notes)
+
+
+def test_interest_never_pretends_the_runner_has_none(tmp_path) -> None:
+    unset = read_runner_interest([], "KR")
+    assert (unset.status, unset.symbols) == ("NOT_CONFIGURED", ())
+    assert unset.notes == (subject.INTEREST_NOT_CONFIGURED,)
+    assert unset.held_targets() is subject.NOT_CONFIGURED
+    state, config = _interest_world(tmp_path)
+    missing = read_runner_interest([(tmp_path / "nowhere", (config,))], "KR")
+    assert missing.status == "UNREADABLE" and missing.symbols == () and missing.as_of_ns is None
+    assert any("없음" in note for note in missing.notes)
+    damaged_dir = tmp_path / "damaged"
+    damaged_dir.mkdir()
+    (damaged_dir / "runtime.sqlite").write_bytes(b"not a database at all")
+    damaged = read_runner_interest([(damaged_dir, (config,))], "KR")
+    assert damaged.status == "UNREADABLE"
+    assert damaged.held_targets().status == "UNREADABLE"
+    assert sorted(p.name for p in damaged_dir.iterdir()) == ["runtime.sqlite"], "the reader wrote"
+    # One deployment unreadable beside a readable one: the readable one's statement, PARTIAL, said.
+    partial = read_runner_interest([(tmp_path / "nowhere", (config,)), (state, (config,))], "KR")
+    assert partial.status == "PARTIAL" and partial.held == ("000660", "005930")
+    assert partial.as_of_ns == SENT and partial.deployment_as_of == ((str(state / "runtime.sqlite"), SENT),)
+
+
+def test_the_latest_statement_of_several_deployments_is_the_as_of(tmp_path) -> None:
+    first, config = _interest_world(tmp_path)
+    second = tmp_path / "rt2"
+    runner_store(second, lots=[("q-1", "KR", "KR:051910", 1, 50)], heartbeats=[("stock-runtime", SENT + 60)])
+    kr = read_runner_interest([(first, (config,)), (second, (config,))], "KR")
+    assert kr.status == "OK"
+    assert kr.held == ("051910", "000660", "005930")         # oldest lot first across deployments
+    assert kr.as_of_ns == SENT + 60
+    assert kr.deployment_as_of == (
+        (str(first / "runtime.sqlite"), SENT), (str(second / "runtime.sqlite"), SENT + 60),
+    )

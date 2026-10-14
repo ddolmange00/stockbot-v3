@@ -275,8 +275,9 @@ id = "score"
 ko = "플레이북 점수 행"
 source = []
 
-# 특징 층의 세션 열(setup_arm · setup_fire · mom_fire · setup_hold_pressure · setup_x_broken)이 읽는 시장의
-# 정규장 세션 목록 — host 가 Sources::set_sessions(market, [(start_ns, end_ns)]) 로 넘긴다(8f 4ae84623e, 10-14).
+# 특징 층의 세션 열(setup_arm · setup_fire · mom_fire · setup_hold_pressure · setup_x_broken, 그리고 결정일의 직전
+# 세션을 읽는 disclosure_gate · adverse_disclosure · disclosure_freeze)이 읽는 시장의 정규장 세션 목록 — host 가
+# Sources::set_sessions(market, [(start_ns, end_ns)]) 로 넘긴다(8f 4ae84623e · 88fc42cc8, 10-14).
 [[input]]
 id = "sessions"
 ko = "정규장 세션"

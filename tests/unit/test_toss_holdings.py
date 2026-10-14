@@ -200,12 +200,12 @@ def test_open_data_priority_puts_the_accounts_us_holdings_first(tmp_path):
     state, us_state = tmp_path / "state", tmp_path / "us_state"
     us_state.mkdir(parents=True)
     _store(state / "toss_account.sqlite", positions=[("US", "ZZZZ"), ("KR", "005930")])
-    symbols, counts, account = open_data.priority_symbols(state, us_state, tmp_path)
+    symbols, counts, read = open_data.priority_symbols(state, us_state)
     assert symbols[0] == "ZZZZ" and "005930" not in symbols and counts["holdings"] == 1
-    assert "READY: KR=1 US=1" in account
+    assert "READY: KR=1 US=1" in read[0]
     (state / "toss_account.sqlite").unlink()
-    symbols, counts, account = open_data.priority_symbols(state, us_state, tmp_path)
-    assert "holdings" not in counts and "NOT_READY" in account
+    symbols, counts, read = open_data.priority_symbols(state, us_state)
+    assert "holdings" not in counts and "NOT_READY" in read[0]
 
 
 def test_backfill_minute_bars_takes_the_store_as_holdings_and_logs_not_ready(tmp_path):

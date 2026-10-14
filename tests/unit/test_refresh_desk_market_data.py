@@ -50,11 +50,17 @@ def _stub_every_axis(monkeypatch, subject) -> None:
 def test_refresh_market_data_calls_all_shared_inputs_with_one_cutoff(
     monkeypatch, tmp_path,
 ) -> None:
+    from stockbot.analysis.holding_events import RunnerInterest
+
     subject = _subject()
     now = datetime(2026, 8, 6, 0, 10, tzinfo=UTC)
     settings = Settings({}, "test")
     calls: list[tuple] = []
     _stub_new_axes(monkeypatch, subject)
+    monkeypatch.setattr(
+        subject, "read_runner_interest",
+        lambda _deployments, market: RunnerInterest(market, "OK", ("005930",), ("000660", "005930")),
+    )
 
     monkeypatch.setattr(
         subject,
@@ -74,11 +80,12 @@ def test_refresh_market_data_calls_all_shared_inputs_with_one_cutoff(
     receipt = subject.refresh_desk_market_data(
         settings,
         state_dir=tmp_path,
-        earnings_symbols=["005930", "000660", "005930"],
         now=now,
         market_context_refresh=lambda cutoff: context_calls.append(cutoff),
+        runtime_deployments=((tmp_path / "rt", (tmp_path / "shadow_config.json",)),),
     )
 
+    # stock_ownership's population = the runner's KR interest, held first, each name once.
     assert calls == [
         ("official", tmp_path, now),
         ("ownership", ("005930", "000660"), tmp_path, now),
@@ -93,40 +100,64 @@ def test_refresh_market_data_calls_all_shared_inputs_with_one_cutoff(
     )
 
 
-def test_the_runners_holdings_are_read_once_as_the_holding_event_targets(monkeypatch, tmp_path) -> None:
-    """STR-9: the held KR symbols (Rust runner, read-only) are the holding_events targets; read once
-    per call, never from the legacy ledger (the earnings batch is Rust's ``kr_earnings`` axis)."""
-    from stockbot.analysis.holding_events import HeldTargets
+def test_the_runners_interest_is_read_once_for_both_axes(monkeypatch, tmp_path) -> None:
+    """STR-9 + lead 6e 2026-10-14: the runner's KR interest (Rust runner, read-only) is read once per
+    call; its held part is the holding_events targets and its symbols (held, then open candidates, at
+    most 60) are the stock_ownership population - never the legacy ledger nor the scan files. The
+    statement's as-of is in the receipt."""
+    from stockbot.analysis.holding_events import RunnerInterest
 
     subject = _subject()
     now = datetime(2026, 10, 5, 0, 10, tzinfo=UTC)
     _stub_every_axis(monkeypatch, subject)
     deployments = ((tmp_path / "rt", (tmp_path / "shadow_config.json",)),)
     reads: list[tuple] = []
-    held = HeldTargets("OK", ("035720",))
+    candidates = tuple(f"{n:06d}" for n in range(100, 170))
+    interest = RunnerInterest("KR", "OK", ("035720",), candidates, as_of_ns=1_791_898_266_394_814_000)
 
-    def read(given):
-        reads.append(tuple(given))
-        return held
+    def read(given, market):
+        reads.append((tuple(given), market))
+        return interest
 
     seen: dict[str, object] = {}
-    monkeypatch.setattr(subject, "read_held_kr_symbols", read)
+    monkeypatch.setattr(subject, "read_runner_interest", read)
     monkeypatch.setattr(
         subject, "refresh_holding_events",
         lambda settings, root, **kwargs: seen.setdefault("targets", kwargs["targets"])
         and {"status": "OK", "row_count": 1},
     )
+    monkeypatch.setattr(
+        subject, "refresh_stock_ownership",
+        lambda _settings, _root, **kwargs: seen.setdefault("ownership", tuple(kwargs["symbols"])),
+    )
     receipt = subject.refresh_desk_market_data(
         Settings({}, "test"),
         state_dir=tmp_path,
-        earnings_symbols=["005930", "035720"],
         now=now,
         market_context_refresh=lambda _cutoff: None,
         runtime_deployments=deployments,
     )
     assert "holding_events" not in receipt.failures
-    assert reads == [deployments]
-    assert seen["targets"] is held
+    assert reads == [(deployments, "KR")]
+    assert seen["targets"] == interest.held_targets()
+    assert seen["ownership"] == ("035720", *candidates[:59])
+    assert receipt.runner_interest == interest.describe()
+    assert "2026-10-13T13:31:06.394814+00:00" in receipt.runner_interest
+
+
+def test_no_axis_that_needs_the_runner_reads_it(monkeypatch, tmp_path) -> None:
+    subject = _subject()
+    _stub_every_axis(monkeypatch, subject)
+
+    def refuse(*_args):
+        raise AssertionError("the runner was read with no axis that needs it due")
+
+    monkeypatch.setattr(subject, "read_runner_interest", refuse)
+    receipt = subject.refresh_desk_market_data(
+        Settings({}, "test"), state_dir=tmp_path, now=datetime(2026, 10, 5, tzinfo=UTC),
+        market_context_refresh=lambda _cutoff: None, only_sources=("official_macro",),
+    )
+    assert receipt.attempted == ("official_macro",) and receipt.runner_interest is None
 
 
 def test_startup_selection_forces_only_requested_sources_inside_normal_cadence(
@@ -148,7 +179,6 @@ def test_startup_selection_forces_only_requested_sources_inside_normal_cadence(
     )
     kwargs = {
         "state_dir": tmp_path,
-        "earnings_symbols": [],
         "market_context_refresh": lambda _now: None,
         "only_sources": ("official_macro", "stock_ownership"),
         "force_sources": ("official_macro", "stock_ownership"),
@@ -184,9 +214,7 @@ def test_refresh_market_data_isolates_one_axis_failure(monkeypatch, tmp_path) ->
         lambda *_args, **_kwargs: called.append("ownership"),
     )
 
-    receipt = subject.refresh_desk_market_data(
-        settings, state_dir=tmp_path, earnings_symbols=[],
-    )
+    receipt = subject.refresh_desk_market_data(settings, state_dir=tmp_path)
 
     assert called == ["ownership"]
     assert receipt.failures == {"watchlist_news": "RuntimeError: news failed"}
@@ -212,7 +240,6 @@ def test_new_public_axes_are_isolated_and_health_snapshot_is_redacted(
     receipt = subject.refresh_desk_market_data(
         settings,
         state_dir=tmp_path,
-        earnings_symbols=["005930"],
         now=now,
         market_context_refresh=lambda _cutoff: None,
     )
@@ -512,7 +539,6 @@ def test_two_coordinators_do_not_duplicate_source_refreshes(monkeypatch, tmp_pat
 
     kwargs = {
         "state_dir": tmp_path,
-        "earnings_symbols": [],
         "now": now,
         "market_context_refresh": lambda _cutoff: calls.append("context"),
     }
@@ -616,7 +642,6 @@ def test_a_credential_never_reaches_the_durable_health_store(monkeypatch, tmp_pa
     receipt = subject.refresh_desk_market_data(
         Settings({"DART_API_KEY": "REALKEY123"}, "test"),
         state_dir=tmp_path,
-        earnings_symbols=["005930"],
         now=now,
         market_context_refresh=lambda _cutoff: None,
     )
@@ -641,7 +666,6 @@ def test_missing_cadence_registration_raises_instead_of_faking_a_source_failure(
         subject.refresh_desk_market_data(
             Settings({}, "test"),
             state_dir=tmp_path,
-            earnings_symbols=[],
             now=datetime(2026, 8, 21, tzinfo=UTC),
             market_context_refresh=lambda _cutoff: None,
         )
@@ -668,7 +692,6 @@ def test_blank_axis_result_does_not_look_freshly_updated(monkeypatch, tmp_path) 
 
     kwargs = {
         "state_dir": tmp_path,
-        "earnings_symbols": [],
         "market_context_refresh": lambda _cutoff: None,
     }
     subject.refresh_desk_market_data(Settings({}, "test"), now=first, **kwargs)
@@ -707,7 +730,6 @@ def test_result_of_a_lost_lease_is_not_written_over_the_new_owner(
         subject.refresh_desk_market_data(
             Settings({}, "test"),
             state_dir=tmp_path,
-            earnings_symbols=[],
             now=now,
             market_context_refresh=lambda _cutoff: None,
         )
