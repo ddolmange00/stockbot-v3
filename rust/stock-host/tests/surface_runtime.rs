@@ -1117,6 +1117,32 @@ fn golden_runner_models_for_both_markets() {
         "the candidate transition and the capital decision name the candidate"
     );
     assert_eq!(candidate["data"]["no_trades"].as_array().unwrap().len(), 1);
+    // ③: the runner's own record of the candidate is its detail — the tag row (recorded, or the
+    // desk's registry cause), the capital rank of its setup pair (or why there is none), and the
+    // grade or screen restated on the scenario document (or the desk's registry cause).
+    let data = &candidate["data"];
+    assert!(
+        data["tags"]["status"].is_string()
+            || data["tags"]["cause"]["code"] == "DESK_TAGS_NOT_RECORDED",
+        "{}",
+        data["tags"]
+    );
+    assert!(
+        data["capital_rank"]["rank"].is_u64()
+            || data["capital_rank"]["rank_blank_reason"].is_object(),
+        "{}",
+        data["capital_rank"]
+    );
+    let grade = &data["candidate_grade"];
+    assert!(
+        grade.get("rule").is_some()
+            || [
+                "DESK_SCENARIO_NOT_PUBLISHED",
+                "DESK_CANDIDATE_SCREEN_ABSENT"
+            ]
+            .contains(&grade["cause"]["code"].as_str().unwrap_or_default()),
+        "{grade}"
+    );
     // The candidate's decision tree, newest first, in its one (Shadow) account.
     let kinds = |evidence: &Value| -> Vec<String> {
         let groups = evidence["groups"].as_array().unwrap();

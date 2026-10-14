@@ -191,14 +191,9 @@ fn re_evaluated_freshness_and_expiry_at_both_clocks() {
         // it never reads `fresh` beside `STALE`. The fixture's section is STALE at both clocks.
         assert_eq!(flow["sector_flows"]["state"]["health"], "STALE", "{tag}");
         assert_eq!(flow["sector_flows"]["freshness"], "stale", "{tag}");
-        // The KR sector RS and the KR scan are retired producers: no freshness
-        // is re-evaluated for rows that are not shown.
+        // The KR sector RS is a retired producer: no freshness is re-evaluated
+        // for rows that are not shown.
         assert_eq!(flow["kr_rs"]["freshness"], Value::Null, "{tag}");
-        assert_eq!(
-            built.full.data["markets"]["KR"]["scan"],
-            Value::Null,
-            "{tag}"
-        );
     }
 }
 
@@ -557,21 +552,23 @@ fn briefing_header_and_the_session_summary_date_rule() {
     assert_eq!(built.briefing.data["session_summary"]["status"], "MISSING");
 }
 
-/// The Python KR display scan is retired: its seed's rows (display rank,
-/// context score, grade) are not shown as today's candidates in either view,
-/// even when the export carries them.
+/// The retired Python display scans are no source (③, lead 6e 2026-10-14):
+/// the candidate rows carry no scan block in either view, even when the
+/// export still holds the KR seed — each market is the runner's block alone
+/// (joined by the materializer), and the surface export is not read.
 #[test]
-fn the_retired_kr_scan_has_no_rows() {
+fn the_candidate_rows_are_the_runners_alone() {
     let repo = LegacyRepo::full("s1-candidates");
     let built = build(&imported_at(&repo, now_a()), now_a());
     assert_eq!(built.top5.data["view"], "top5");
     for output in [&built.top5, &built.full] {
-        let kr = &output.data["markets"]["KR"];
-        assert_eq!(kr["rows"], json!([]));
-        assert_eq!(kr["scan"], Value::Null);
-        assert_eq!(kr["funnel"], Value::Null);
-        assert_eq!(kr["blank_reason"], briefing::KR_SCAN_RETIRED);
-        assert_eq!(output.data["markets"]["US"]["rows"], json!([]));
+        assert_eq!(output.data["markets"], json!({"KR": {}, "US": {}}));
+        assert!(
+            output
+                .files
+                .iter()
+                .all(|file| file.name != "surface_snapshot")
+        );
     }
 }
 
@@ -967,15 +964,7 @@ fn every_block_is_honest_when_the_export_is_missing() {
     let us = &built.automation.data["markets"]["US"];
     assert_eq!(us["holding_count"], Value::Null);
     assert!(reason(us).contains("미장 shadow 장부 없음"));
-    assert_eq!(built.top5.data["markets"]["KR"]["scan"], Value::Null);
-    assert_eq!(
-        built.top5.data["markets"]["KR"]["blank_reason"],
-        briefing::KR_SCAN_RETIRED
-    );
-    assert_eq!(
-        built.top5.data["markets"]["US"]["blank_reason"],
-        briefing::US_SCAN_RETIRED
-    );
+    assert_eq!(built.top5.data["markets"], json!({"KR": {}, "US": {}}));
     assert_eq!(built.index.data["dates"], json!([]));
     assert!(reason(&built.index.data).starts_with("세션 리포트 원장 없음"));
     for output in [&built.automation, &built.top5, &built.index] {
@@ -987,8 +976,7 @@ fn every_block_is_honest_when_the_export_is_missing() {
 }
 
 /// STR-25 S4: the US display scan and its candidate file are retired — even a
-/// file left on disk is not read, and the US block says where the market's
-/// candidates are (the runner's discovery).
+/// file left on disk is not read; the US block is the runner's alone.
 #[test]
 fn the_retired_us_scan_file_is_not_read() {
     let repo = LegacyRepo::full("s1-us-retired");
@@ -1001,11 +989,7 @@ fn the_retired_us_scan_file_is_not_read() {
     .unwrap();
     let built = build(&imported_at(&repo, now_a()), now_a());
     for output in [&built.top5, &built.full] {
-        let us = &output.data["markets"]["US"];
-        assert_eq!(us["scan"], Value::Null);
-        assert_eq!(us["funnel"], Value::Null);
-        assert_eq!(us["rows"], json!([]));
-        assert_eq!(us["blank_reason"], briefing::US_SCAN_RETIRED);
+        assert_eq!(output.data["markets"]["US"], json!({}));
         assert!(output.files.iter().all(|file| file.name != "us_candidates"));
     }
 }

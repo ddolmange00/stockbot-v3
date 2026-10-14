@@ -24,11 +24,10 @@
 //! * **Staleness** is only what a producer declares: the export's 5 minutes
 //!   (the envelope's `surface_snapshot` file), a section `health == STALE`,
 //!   `scan_freshness` re-evaluated from the section's own time
-//!   (`_age_minutes` + `scan_freshness`, fresh ≤ 26 h, recent ≤ 90 h), the
-//!   candidate file's `expires_at` (`is_expired`), and two comparisons of
-//!   producer dates this contract defines (D1): `session_summary.status`
-//!   (`STALE` when the interpretation's `kst_date` precedes the briefing
-//!   session) and `scan.before_session` (the scan's `trading_date` precedes it).
+//!   (`_age_minutes` + `scan_freshness`, fresh ≤ 26 h, recent ≤ 90 h), and one
+//!   comparison of producer dates this contract defines (D1):
+//!   `session_summary.status` (`STALE` when the interpretation's `kst_date`
+//!   precedes the briefing session).
 //! * **Times** are RFC 3339 UTC, in a producer row or block passed through as
 //!   written too (`normalize_times`); a time without an offset is ambiguous:
 //!   `null`, and the object that held it says why.
@@ -1514,16 +1513,15 @@ pub fn sector_flow(view: &View<'_>) -> ModelOutput {
     if flows.is_some() && as_of_session.is_none() {
         flow_reasons.push("보드 수급 기준 거래일(flow_asof_session) 없음");
     }
-    let candidates = view.section("candidates");
     let mut flows_block = json!({
         "state": flows_state,
         "as_of_session": as_of_session,
         "computed_at": time(flows.and_then(|section| section.get("computed_at_utc")), "computed_at_utc", &mut flow_reasons),
         "source": field(flows, "source"),
         "source_contract": field(flows, "source_contract"),
-        // The producer copies the candidate scan's freshness; re-evaluated from its time.
-        "freshness": flows.map(|_| scan_freshness(age_minutes(
-            candidates.and_then(|section| section.get("created_at_utc")),
+        // The board flows' own time judged (the retired KR scan's time is no input, ③).
+        "freshness": flows.map(|section| scan_freshness(age_minutes(
+            section.get("computed_at_utc"),
             now,
         ))),
         "boards": with_market(
@@ -4283,37 +4281,19 @@ pub fn automation(view: &View<'_>) -> ModelOutput {
 
 // -------------------------------------------------------------- candidates
 
-/// Why the US block of `ui.candidate_row.v1` (and the US scan of
-/// `ui.discover.v1`) has no rows: the legacy US display scan and its
-/// candidate file were retired (STR-25 S4); the market's candidates are the
-/// Rust runner's own discovery.
-pub const US_SCAN_RETIRED: &str = "미장 표시 스캔 퇴역(STR-25 S4, 2026-10-03) — 미장 후보는 러너 발굴(시장 후보 페이지의 러너 블록)";
-
-/// Why the KR block of `ui.candidate_row.v1` (and the KR scan of
-/// `ui.discover.v1`) has no rows: the Python KR display scan (`candidates`,
-/// `intake_funnel`) is retired and only its 2026-10-03 seed is left in the
-/// desk store ([`desk_projection::FROZEN`]) — its `display_rank`,
-/// `context_score` and grade are not the runner's. The market's candidates
-/// are the Rust runner's own discovery (`runner` of each market,
-/// [`super::discover::apply_runner_candidates`]).
-pub const KR_SCAN_RETIRED: &str = "국장 표시 스캔(구 Python) 퇴역(STR-25, 2026-10-03 동결본) — 그 순위·점수·등급은 러너 판단이 아님. 국장 후보는 러너 발굴(러너 블록)";
-
 /// `ui.candidate_row.v1` — `limit` = `Some(5)` for `view=top5`, `None` for
-/// `view=full`. Both markets' scan blocks are retired ([`KR_SCAN_RETIRED`],
-/// [`US_SCAN_RETIRED`]): `scan`/`funnel` `null`, no rows. The runner's own
-/// candidates are joined per market by the materializer
-/// ([`super::discover::apply_runner_candidates`]).
+/// `view=full`: each market's `runner` block, the runner's own open
+/// candidates, joined by the materializer
+/// ([`super::discover::apply_runner_candidates`]). The retired Python display
+/// scans (KR 2026-10-03 seed, US STR-25 S4) are no source (③, lead 6e
+/// 2026-10-14).
 pub fn candidates(view: &View<'_>, limit: Option<usize>) -> ModelOutput {
-    let retired =
-        |reason: &str| json!({"scan": null, "funnel": null, "rows": [], "blank_reason": reason});
-    let mut files = vec![surface_file(view.ctx)];
-    files.extend(symbol_files(view.importer()));
     ModelOutput {
         data: json!({
             "view": if limit.is_some() { "top5" } else { "full" },
-            "markets": {"KR": retired(KR_SCAN_RETIRED), "US": retired(US_SCAN_RETIRED)},
+            "markets": {"KR": {}, "US": {}},
         }),
-        files,
+        files: symbol_files(view.importer()),
         volatile: &[],
     }
 }

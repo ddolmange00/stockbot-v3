@@ -15,7 +15,7 @@
 //! | `us_market` | `us_market_brief.json` + the `us_futures`/`us_realtime` observations |
 //! | `macro_release_analysis` | `macro_releases.sqlite3` ([`macro_release`]) |
 //! | `public_figure_posts` | `public_figure_posts.sqlite3` + `public_figure_digest_cache/` ([`figures`]) |
-//! | `market_flows`, `briefing_session` | `market_context_fallback.json` + `sector_flow` + the frozen scan/sector RS sections |
+//! | `market_flows`, `briefing_session` | `market_context_fallback.json` + `sector_flow` + the frozen sector RS section |
 //! | `sector_flow` | `data/observe/sector_flow_snapshot_KR.json` (`sector_flow.v1`, live producer `scripts/ops/data_jobs/sector_flow.py`), judged against `briefing_session.session_date` ([`files::sector_flow`]) |
 //! | `market_briefs` | the brief store index (`reports`, body-checked) + the `kr_calendar` observation |
 //! | `system` | `kill_switch.json`, `entry_pause.json` + the `job_facts` observation (dated by its `fetched_at_utc` only, [`OWN_TIME_ONLY`]) |
@@ -99,14 +99,12 @@ pub const PROJECTED: [&str; 20] = [
 /// `sector_flow` left this list when its producer came back (`scripts/ops/data_jobs/sector_flow.py`,
 /// d20d5bf6): a `LEGACY_FROZEN` row of that name still in the store is no longer imported
 /// ([`super::desk_sections::import_store`] reads only these names) — the projection owns the name.
-pub const FROZEN: [&str; 11] = [
+pub const FROZEN: [&str; 9] = [
     "positions",
     "auto",
     "watchlist",
-    "candidates",
     "sector_rs",
     "market_flow_analysis",
-    "intake_funnel",
     "watchlist_disclosures",
     "external_context_features",
     "benchmark_race",
@@ -131,7 +129,6 @@ pub fn retired_reason(name: &str) -> String {
             "구 Python 러너 자동매매 요약(러너 요약은 자동매매 페이지 ui.runtime_auto.v1)"
         }
         "watchlist" => "구 Python 관심종목 목록(data/state/watchlist.json, 쓰기 경로 legacy 전용)",
-        "candidates" | "intake_funnel" => "구 Python 국장 표시 스캔",
         "sector_rs" => "구 Python 스캔의 국장 섹터 RS",
         "market_flow_analysis" => "구 Python 스캔의 섹터 수급·수급 분석",
         "watchlist_disclosures" => "구 Python 관심종목 공시 수집",
@@ -154,19 +151,17 @@ pub const UNENVELOPED: [&str; 2] = ["producer_roots", "section_health"];
 pub const OWN_TIME_ONLY: [&str; 1] = ["system"];
 
 /// The export's `_SURFACE_SECTION_KEYS` order (`section_health`).
-const HEALTH_ORDER: [&str; 28] = [
+const HEALTH_ORDER: [&str; 26] = [
     "system",
     "positions",
     "auto",
     "watchlist",
-    "candidates",
     "market_briefs",
     "briefing_session",
     "sector_rs",
     "sector_flow",
     "market_flow_analysis",
     "market_flows",
-    "intake_funnel",
     "us_market",
     "kr_market_news",
     "watchlist_news",
@@ -327,8 +322,10 @@ impl Projector {
         // ── the board context: the stored index-cache fallback ──
         let (_, fallback) = self.read(state_dir, "market_context_fallback.json");
         let context = files::market_context(&fallback);
+        // The board flows' own time (the index-cache fallback's `computed_at_utc`) judged — the
+        // retired KR scan's time is no input (③, lead 6e 2026-10-14).
         let freshness = json!(files::scan_freshness(
-            frozen_field("candidates", "created_at_utc").as_ref(),
+            context.get("computed_at_utc"),
             now_us
         ));
         let flows = files::market_flows(&context, &freshness);
@@ -345,11 +342,9 @@ impl Projector {
             .cloned();
         let session = files::briefing_session(
             &context,
-            frozen_field("candidates", "trading_date").as_ref(),
             &flows,
             sector_flow_date.as_ref(),
             sector_rs_date.as_ref(),
-            frozen_field("intake_funnel", "trading_date").as_ref(),
         );
         files::judge_sector_flow(
             &mut sector_flow,

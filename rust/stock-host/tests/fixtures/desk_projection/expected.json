@@ -19,8 +19,6 @@
      "session_date": null,
      "source": "stockbot.surface.desk_sections",
      "source_dates": {
-      "candidate_scan": null,
-      "intake_funnel": null,
       "market_context": null,
       "market_flows": null,
       "sector_flow": null,
@@ -328,24 +326,12 @@
      "session_date": "2026-10-02",
      "source": "stockbot.surface.desk_sections",
      "source_dates": {
-      "candidate_scan": "2026-09-23",
-      "intake_funnel": "2026-09-23",
       "market_context": "2026-10-02",
       "market_flows": "2026-10-02",
       "sector_flow": "2026-09-19",
       "sector_rs": "2026-09-22"
      },
      "stale_sources": [
-      {
-       "section": "candidate_scan",
-       "session_date": "2026-10-02",
-       "source_date": "2026-09-23"
-      },
-      {
-       "section": "intake_funnel",
-       "session_date": "2026-10-02",
-       "source_date": "2026-09-23"
-      },
       {
        "section": "sector_flow",
        "session_date": "2026-10-02",
@@ -6850,10 +6836,8 @@
      "auto": "LIVE",
      "benchmark_race": "LIVE",
      "briefing_session": "LIVE",
-     "candidates": "LIVE",
      "external_context_features": "LIVE",
      "external_position_consensus": "LIVE",
-     "intake_funnel": "LIVE",
      "interpretation": "LIVE",
      "kr_earnings": "LIVE",
      "kr_index_live": "LIVE",
@@ -7429,24 +7413,12 @@
      "session_date": "2026-10-02",
      "source": "stockbot.surface.desk_sections",
      "source_dates": {
-      "candidate_scan": "2026-09-23",
-      "intake_funnel": "2026-09-23",
       "market_context": "2026-10-02",
       "market_flows": "2026-10-02",
       "sector_flow": "2026-09-19",
       "sector_rs": "2026-09-22"
      },
      "stale_sources": [
-      {
-       "section": "candidate_scan",
-       "session_date": "2026-10-02",
-       "source_date": "2026-09-23"
-      },
-      {
-       "section": "intake_funnel",
-       "session_date": "2026-10-02",
-       "source_date": "2026-09-23"
-      },
       {
        "section": "sector_flow",
        "session_date": "2026-10-02",
@@ -12765,7 +12737,7 @@
      "computed_at_utc": "2026-10-02T23:42:08.578117+00:00",
      "error": null,
      "error_code": null,
-     "freshness": "stale",
+     "freshness": "fresh",
      "health": "STALE",
      "rows": [
       {
@@ -14504,10 +14476,8 @@
      "auto": "LIVE",
      "benchmark_race": "LIVE",
      "briefing_session": "LIVE",
-     "candidates": "LIVE",
      "external_context_features": "LIVE",
      "external_position_consensus": "LIVE",
-     "intake_funnel": "LIVE",
      "interpretation": "LIVE",
      "kr_earnings": "LIVE",
      "kr_index_live": "LIVE",

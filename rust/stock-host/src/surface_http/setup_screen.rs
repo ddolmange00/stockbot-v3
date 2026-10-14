@@ -762,6 +762,66 @@ fn package_of(set: &ActiveSet, pair: Pair) -> Option<&CompiledPackage> {
         })
 }
 
+/// The capital rank of one runner candidate's setup pair (③ #8, lead 6e 2026-10-14): the
+/// planner's own (`plan::rank_of` over the deployment's pinned priority table and the deployed
+/// package that trades the pair, as [`rank_rows`] reads it) — `{rank, package}`, a `null` rank
+/// with `rank_blank_reason` when the candidate is no setup candidate, the deployment cannot be
+/// read, no deployed package trades the pair or the table has no row of it.
+pub(crate) fn candidate_capital_rank(
+    config: &RuntimeConfig,
+    candidate: &super::runtime::read::Candidate,
+    now_ns: i64,
+) -> Value {
+    let none = |package: Option<String>, why: Value| json!({"rank": null, "package": package, "rank_blank_reason": why});
+    let Some(pair) = pair_of(candidate) else {
+        return none(
+            None,
+            blank::not_applicable("셋업 후보가 아님 — 자본 순위는 셋업 패키지의 쌍마다 정해짐"),
+        );
+    };
+    let deployed = active_set(config, now_ns)
+        .and_then(|(set, _)| shadow_config(config).map(|(shadow, _)| (set, shadow)));
+    let (set, shadow) = match deployed {
+        Ok(found) => found,
+        Err(reason) => {
+            return none(
+                None,
+                blank::error(
+                    format!("러너 배포를 읽지 못해 순위를 싣지 않음 — {reason}"),
+                    "러너 배포(runtime.sqlite 활성 패키지 · --shadow-config)",
+                    &reason,
+                    None,
+                ),
+            );
+        }
+    };
+    let Some(compiled) = package_of(&set, pair) else {
+        return none(
+            None,
+            blank::not_applicable(
+                "이 쌍을 거래하는 셋업 패키지가 배포되지 않음 — 계획기 순위 없음",
+            ),
+        );
+    };
+    let ir = &compiled.frozen.ir;
+    let package = format!("{}@{}", ir.identity.strategy_id, ir.identity.version);
+    match rank_of(shadow.setup_priority(), compiled, pair.0, pair.1) {
+        Ok(Some(rank)) => json!({"rank": rank, "package": package, "rank_blank_reason": null}),
+        Ok(None) => none(
+            Some(package),
+            priority_missing(shadow.setup_priority(), compiled, pair),
+        ),
+        Err(why) => none(
+            Some(package),
+            blank::unjudgeable(
+                format!("계획기가 이 쌍을 순위에 올리지 않음 — {why}"),
+                "composition::plan::rank_of",
+                "순위 대상 아님",
+            ),
+        ),
+    }
+}
+
 /// Every row's capital rank and package (module doc), and the gaps that say why a rank is
 /// missing — one per reason, with how many rows it covers.
 fn rank_rows(rows: &mut [ScreenRow], config: &RuntimeConfig, now_ns: i64) -> Vec<Value> {

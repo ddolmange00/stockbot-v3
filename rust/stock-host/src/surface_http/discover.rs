@@ -1,6 +1,6 @@
-//! Stage-4 read models of the 시장 후보 page (`plan/UI.md` §17): the scan
-//! candidates of one market with the Rust runner's own facts about the same
-//! names, the watchlist, and the screener receipts.
+//! Stage-4 read models of the 시장 후보 page (`plan/UI.md` §17): the Rust
+//! runner's own candidates of one market, the core screen, the watchlist
+//! heads and the screener blocks.
 //!
 //! | model | route | topic |
 //! |---|---|---|
@@ -8,48 +8,43 @@
 //! | `ui.watchlist.v1` | `/api/v1/watchlist` | `watchlist` |
 //! | `ui.screener.v1` | `/api/v1/screener` | `screener` |
 //!
-//! Two sources meet here, and every block says which it came from:
+//! Every block says which source it came from:
 //!
-//! * `LEGACY_IMPORT` — the Python scan export (`candidates`, `intake_funnel`,
-//!   `watchlist`, `watchlist_news`, `watchlist_disclosures` sections) and
-//!   the sources the importer does not poll ([`DiscoverFiles`]): the latest
+//! * `RUNTIME` — the Rust runner's open candidates (`candidate_record`), read
+//!   through the §16 adapter ([`super::runtime`]): the runner's own discovery
+//!   list ([`runner_block`]), each row with the `candidate_grade` the runner
+//!   restated on the scenario's valuation document (`composition/runner.rs`
+//!   `grade_document`; every package's screen and screeners since de R1, the
+//!   §3-3 grade for S04 only) — projected, never computed here. A row's detail
+//!   is `ui.runtime_candidate.v1`.
+//! * the sources the importer does not poll ([`DiscoverFiles`]): the latest
 //!   core screen of each market — the analysis lake's `core_screen` +
 //!   `core_screen_rows` (`stock_analysis::core_screen`, re-read when the
-//!   newest head partition's `CURRENT` changes; per-date JSON files until
-//!   2026-10-04) — and the latest tag-edge verdict report of each market (a
-//!   file read whole and closed at once when its length or mtime changes).
-//! * `RUNTIME` — the Rust runner's open candidates (`candidate_record`), read
-//!   through the §16 adapter ([`super::runtime`]). A scan row names the runner
-//!   candidates of the same market and symbol; the runner's own discovery
-//!   list is its own block.
+//!   newest head partition's `CURRENT` changes) — and the latest tag-edge
+//!   verdict report of each market (a file read whole and closed at once when
+//!   its length or mtime changes).
+//! * `LEGACY_IMPORT` — only the watchlist's retired heads (`watchlist`,
+//!   `watchlist_news`, `watchlist_disclosures` sections).
 //!
-//! A runner candidate (a scan row's `runner[]` join and the runner block's
-//! rows) carries `candidate_grade`: the §3-3 grade, playbook score, breakdown
-//! and §5-2 sources the runner itself decided and restated on the scenario's
-//! valuation document (`composition/derive_grade.rs`) — projected, never
-//! computed here.
+//! The retired Python display scans (KR: the `candidates` / `intake_funnel`
+//! sections, frozen 2026-10-03; US: STR-25 S4) are no source of these models
+//! (③, lead 6e 2026-10-14): their rank, scores, grade, funnel and screener
+//! receipts were not the runner's.
 //!
-//! Nothing here scores, ranks, grades or recommends. Rows keep the producer's
-//! order (KR `display_rank`), facet counts only count rows, and a value no
-//! producer emits is a `gaps[]` entry with its reason.
-//!
-//! The US has no scan rows since STR-25 S4 (2026-10-03): the legacy US
-//! display scan and its candidate file were retired, and the market's
-//! candidates are the runner's own discovery (the `runner` block).
+//! Nothing here scores, ranks, grades or recommends. The runner list keeps the
+//! runner's order (newest discovered first), and a value no producer emits is
+//! a `gaps[]` entry with its reason.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
 use super::blank;
-use super::briefing::{self, Reasons, View, rows_of, time};
+use super::briefing::{self, Reasons, View, time};
 use super::envelope::SourceFile;
 use super::models::ModelOutput;
 use super::runtime::display::{self, Display};
-use super::runtime::read::Candidate;
 use super::runtime::{self, RuntimeRead};
-use crate::legacy_import::py::rfc3339_micros;
 use crate::legacy_import::rules::text;
 use crate::legacy_import::{FileMeta, SourceStatus};
 
@@ -59,11 +54,8 @@ pub const DISCOVER: &str = "ui.discover.v1";
 pub const WATCHLIST: &str = "ui.watchlist.v1";
 /// `ui.screener.v1`.
 pub const SCREENER: &str = "ui.screener.v1";
-/// `source.kind` of the two models that join the scan export and the runner.
+/// `source.kind` of `ui.watchlist.v1`: the retired watchlist's heads beside the runner's facts.
 pub const JOINED_KIND: &str = "LEGACY_IMPORT+RUNTIME";
-
-/// `funnel.rejects_top` / `conversion.skipped_top`: the three largest.
-pub const TOP_REASONS: usize = 3;
 /// D4 core rows (the Python reader's `DEFAULT_DISPLAY_ROWS`).
 pub const CORE_ROWS: usize = 20;
 /// Watchlist news and disclosures per row (the detail pane's three).
@@ -470,416 +462,25 @@ fn number(value: Option<&Value>) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// The runner's open candidates of `market` by venue symbol, or why the
-/// runner cannot be asked (`None` when it cannot).
-/// Open runner candidates of one market by venue symbol, each with the
-/// display facts (generation 10) of the deployment holding it.
-type RunnerIndex<'r> = BTreeMap<String, Vec<(&'r Candidate, Display<'r>)>>;
-
-fn runner_index<'r>(read: &'r RuntimeRead, market: &str) -> Option<RunnerIndex<'r>> {
-    if runtime::candidate_blank(read).is_some() {
-        return None;
-    }
-    let mut index: RunnerIndex<'r> = BTreeMap::new();
-    for (candidate, facts) in runtime::market_candidates(read, market, true) {
-        if let Some(symbol) = read.instruments.symbol(&candidate.instrument_id) {
-            index
-                .entry(symbol.to_string())
-                .or_default()
-                .push((candidate, Display::of(Some(facts), read.now_ns())));
-        }
-    }
-    Some(index)
-}
-
-/// A runner candidate as a scan row or a watchlist row names it, with the
-/// runner's current mark of the instrument and the scenario's distances.
-fn runner_join(candidate: &Candidate, display: Display<'_>) -> Value {
-    let record = &candidate.record;
-    let scenario = record.scenario.as_ref();
-    json!({
-        "candidate_id": record.id.as_str(),
-        "state": record.state.code(),
-        "entry_state": record.entry.map(|e| e.code()),
-        "strategy_id": record.id.strategy_id(),
-        "discovery_axis": record.discovery_axis.code(),
-        "last_why_not": record.last_why_not,
-        "wait_label": scenario.map(|s| s.coordinates().wait_label()),
-        "expiry_at": scenario.and_then(|s| rfc3339_micros(s.coordinates().expiry_at_ns().div_euclid(1_000))),
-        "current": display.mark(&candidate.instrument_id),
-        "distance": display.distance(record.id.as_str()),
-        "candidate_grade": display.candidate_grade(record.id.as_str()),
-    })
-}
-
-fn runner_for(index: Option<&RunnerIndex<'_>>, symbol: Option<&str>) -> Value {
-    match (index, symbol) {
-        (None, _) => Value::Null,
-        (Some(_), None) => Value::Array(Vec::new()),
-        (Some(index), Some(symbol)) => Value::Array(
-            index
-                .get(symbol)
-                .into_iter()
-                .flatten()
-                .map(|(candidate, display)| runner_join(candidate, *display))
-                .collect(),
-        ),
-    }
-}
-
-/// `{code, count}` of the values at `key` (a list value counts each item),
-/// most frequent first; a missing or `null` value counts under `null`.
-fn facet(rows: &[Value], key: &str, inner: Option<&str>) -> Value {
-    let mut counts: BTreeMap<Option<String>, usize> = BTreeMap::new();
-    for row in rows {
-        let mut value = row.get(key);
-        if let (Some(inner), Some(object)) = (inner, value) {
-            value = object.get(inner);
-        }
-        match value {
-            Some(Value::Array(items)) => {
-                for item in items {
-                    *counts.entry(item.as_str().map(str::to_string)).or_default() += 1;
-                }
-            }
-            Some(Value::String(code)) => *counts.entry(Some(code.clone())).or_default() += 1,
-            _ => *counts.entry(None).or_default() += 1,
-        }
-    }
-    let mut list: Vec<(Option<String>, usize)> = counts.into_iter().collect();
-    list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    Value::Array(
-        list.into_iter()
-            .map(|(code, count)| json!({"code": code, "count": count}))
-            .collect(),
-    )
-}
-
 // ── ui.discover.v1 ──────────────────────────────────────────────────────────
 
-/// The scan's `scan_run_evidence` head and its rejects.
-fn scan_run(evidence: Option<&Value>) -> (Value, Value, usize) {
-    let Some(evidence) = evidence.and_then(Value::as_object) else {
-        return (Value::Null, Value::Array(Vec::new()), 0);
-    };
-    let mut reasons = Reasons::default();
-    let run = json!({
-        "scan_run_id": evidence.get("scan_run_id"),
-        "scan_profile": evidence.get("scan_profile"),
-        "generator_revision": evidence.get("generator_revision"),
-        "pit_cutoff": time(evidence.get("pit_cutoff"), "pit_cutoff", &mut reasons),
-        "started_at": time(evidence.get("started_at"), "started_at", &mut reasons),
-        "completed_at": time(evidence.get("completed_at"), "completed_at", &mut reasons),
-        "blank_reason": reasons.value(),
-    });
-    let mut rejects: Vec<&Map<String, Value>> = evidence
-        .get("rejects")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_object)
-        .collect();
-    rejects.sort_by(|a, b| {
-        let count =
-            |row: &Map<String, Value>| row.get("count").and_then(Value::as_i64).unwrap_or(0);
-        count(b).cmp(&count(a))
-    });
-    let total = rejects.len();
-    let top = rejects
-        .into_iter()
-        .take(TOP_REASONS)
-        .map(|row| json!({"stage": row.get("stage"), "reason_code": row.get("reason_code"), "count": row.get("count")}))
-        .collect();
-    (run, Value::Array(top), total)
-}
-
-fn funnel_stages(funnel: &Value) -> Value {
-    Value::Array(
-        [
-            ("UNIVERSE", "universe_count"),
-            ("FILTERED", "filtered_count"),
-            ("SCOUT", "scout_count"),
-            ("CANDIDATE", "candidate_count"),
-        ]
-        .into_iter()
-        .map(|(stage, key)| json!({"stage": stage, "count": funnel.get(key).cloned().unwrap_or(Value::Null)}))
-        .collect(),
-    )
-}
-
-/// KR `intake_funnel` → the scenario conversion of the scan (KR only).
-fn conversion(view: &View<'_>) -> (Value, Value) {
-    let (section, state) = view.state("intake_funnel");
-    let Some(section) = section else {
-        return (
-            Value::Null,
-            state.get("blank_reason").cloned().unwrap_or(Value::Null),
-        );
-    };
-    let mut skipped: Vec<(String, i64)> = section
-        .get("skipped_by_reason")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-        .filter_map(|(reason, count)| count.as_i64().map(|count| (reason.clone(), count)))
-        .collect();
-    skipped.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    let by_playbook: Vec<Value> = section
-        .get("intake_by_playbook")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-        .map(|(playbook, counts)| {
-            json!({
-                "playbook": playbook,
-                "converted": counts.get("converted"),
-                "skipped": counts.get("skipped"),
-            })
-        })
-        .collect();
-    (
-        json!({
-            "trading_date": section.get("trading_date"),
-            "scenario_attempts": section.get("scenario_attempts"),
-            "converted": section.get("converted"),
-            "skipped_total": section.get("skipped_total"),
-            "intake_rate": number(section.get("intake_rate")),
-            "skipped_top": skipped.iter().take(TOP_REASONS).map(|(reason, count)| json!({"reason": reason, "count": count})).collect::<Vec<_>>(),
-            "skipped_reason_count": skipped.len(),
-            "by_playbook": by_playbook,
-        }),
-        Value::Null,
-    )
-}
-
-/// The symbols the watchlist holds (active rows), by market when known.
-fn watched(view: &View<'_>) -> Option<BTreeMap<String, bool>> {
-    let section = view.section("watchlist")?;
-    let mut out = BTreeMap::new();
-    for row in rows_of(Some(section), "rows") {
-        if let Some(symbol) = row.get("symbol").and_then(Value::as_str) {
-            let active = row.get("active").and_then(Value::as_bool).unwrap_or(false);
-            let entry = out.entry(symbol.to_string()).or_insert(false);
-            *entry = *entry || active;
-        }
-    }
-    Some(out)
-}
-
-/// The row's change against its reference price (`plan/UI.md` §17.1, the
-/// list's 변화율): `(current − reference) / reference` in percent, rounded to
-/// two decimals — both are producer prices; a missing one is `null` with the
-/// reason, never 0.
-fn change(current: Value, reference: Value) -> Value {
-    let (current, reference) = (current.as_f64(), reference.as_f64());
-    let pct = match (current, reference) {
-        (Some(current), Some(reference)) if reference > 0.0 => {
-            let pct = (current / reference - 1.0) * 100.0;
-            // `+ 0.0`: a change that rounds to zero is 0, never a signed -0.
-            pct.is_finite().then(|| (pct * 100.0).round() / 100.0 + 0.0)
-        }
-        _ => None,
-    };
-    let blank_reason = match (pct, current, reference) {
-        (Some(_), _, _) => Value::Null,
-        (None, None, _) => json!("현재가 없음 — 변화율을 잴 수 없음"),
-        (None, _, _) => json!("기준가(스캔 때 가격) 없음 — 변화율을 잴 수 없음"),
-    };
-    json!({
-        "pct": pct,
-        "basis": "CURRENT_VS_REFERENCE",
-        "blank_reason": blank_reason,
-    })
-}
-
-fn kr_row(
-    view: &View<'_>,
-    row: &Map<String, Value>,
-    runner: Option<&RunnerIndex<'_>>,
-    watch: Option<&BTreeMap<String, bool>>,
-) -> Value {
-    let mut reasons = Reasons::default();
-    let symbol = row.get("symbol").and_then(Value::as_str);
-    let (name, name_reason) = view.name(Some("KR"), symbol, None);
-    reasons.extend(name_reason);
-    let grade = match row.get("candidate_grade") {
-        Some(Value::Object(grade)) => json!({
-            "grade": grade.get("grade"),
-            "axes_hit": str_list(grade.get("axes_hit")),
-            "axes_missing": str_list(grade.get("axes_missing")),
-            "basis": grade.get("basis"),
-        }),
-        Some(Value::String(reason)) => {
-            reasons.push(format!("등급 없음 — {reason}"));
-            Value::Null
-        }
-        _ => Value::Null,
-    };
-    let levels = row
-        .get("key_levels")
-        .and_then(Value::as_object)
-        .map(|levels| {
-            json!({
-                "support": number(levels.get("support")),
-                "resistance": number(levels.get("resistance")),
-                "prior_close": number(levels.get("prior_close")),
-            })
-        });
-    let outcomes: Vec<Value> = row
-        .get("scenario_match_set")
-        .and_then(|set| set.get("outcomes"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_object)
-        .map(|outcome| {
-            let mut when = Reasons::default();
-            json!({
-                "playbook": outcome.get("playbook"),
-                "strategy_id": outcome.get("strategy_id"),
-                "status": outcome.get("status"),
-                "rejection_reason": outcome.get("rejection_reason"),
-                "entry": number(outcome.get("entry")),
-                "stop": number(outcome.get("stop")),
-                "target": number(outcome.get("target")),
-                "valid_until": time(outcome.get("valid_until"), "valid_until", &mut when),
-            })
-        })
-        .collect();
-    let current_price_asof = time(
-        row.get("current_price_asof"),
-        "current_price_asof",
-        &mut reasons,
-    );
-    if row.get("current_price").is_none_or(Value::is_null) {
-        reasons.push("현재가 마크 없음");
-    }
-    let thesis = row
-        .get("thesis_state")
-        .filter(|state| !state.is_null())
-        .map(|state| json!({"state": state, "days_tracked": row.get("thesis_days_tracked")}));
-    json!({
-        "display_rank": row.get("display_rank"),
-        "rank": row.get("rank"),
-        "symbol": symbol,
-        "name": name,
-        "market": "KR",
-        "sector": null,
-        "board": row.get("board"),
-        "grade": grade,
-        "scores": {
-            "context": number(row.get("context_score")),
-            "swing": number(row.get("swing_context_score")),
-            "intraday": number(row.get("intraday_potential_score")),
-        },
-        "scan_strategy": row.get("scan_strategy"),
-        "scan_strategies": str_list(row.get("scan_strategies")),
-        "entry_strategy": row.get("entry_strategy"),
-        "playbook": null,
-        "candidate_types": str_list(row.get("candidate_types")),
-        "candidate_origin": row.get("candidate_origin"),
-        "style": row.get("style"),
-        "sector_rs_flag": row.get("sector_rs_flag"),
-        "key_levels": levels,
-        "do_not_chase_above": number(row.get("do_not_chase_above")),
-        "current_price": number(row.get("current_price")),
-        "current_price_asof": current_price_asof,
-        "current_price_stale": row.get("current_price_stale").filter(|v| v.is_boolean()),
-        // The scan export's own mark of the name (KR).
-        "current_price_basis": if row.get("current_price").is_none_or(Value::is_null) { Value::Null } else { json!("EXPORT_MARK") },
-        "current_price_date": null,
-        "industry": null,
-        "reference_price": {
-            "value": number(row.get("scan_price")),
-            "basis": "SCAN_PRICE",
-            "as_of": time(row.get("scan_price_as_of"), "scan_price_as_of", &mut reasons),
-        },
-        "change": change(number(row.get("current_price")), number(row.get("scan_price"))),
-        "level_distance_atr": number(row.get("approach_facts").and_then(|facts| facts.get("nearest_level_dist_atr"))),
-        "thesis": thesis,
-        "invalidation": str_list(row.get("invalidation")),
-        "match": {
-            "status": row.get("scenario_match_status"),
-            "outcomes": outcomes,
-        },
-        "missing_capabilities": str_list(row.get("missing_capabilities")),
-        "risk_flags": [],
-        "candidate_id": row.get("candidate_id"),
-        "scan_run_id": row.get("scan_run_id"),
-        "watchlisted": watch.map(|watch| symbol.is_some_and(|s| watch.get(s).copied().unwrap_or(false))),
-        "runner": runner_for(runner, symbol),
-        "blank_reason": reasons.value(),
-    })
-}
-
-/// The scan rows of `market` in the producer's order (KR `display_rank`
-/// ascending, a row without one last). The US has none (STR-25 S4).
-fn scan_rows(
-    view: &View<'_>,
-    market: &str,
-    runner: Option<&RunnerIndex<'_>>,
-) -> Option<Vec<Value>> {
-    let watch = watched(view);
-    if market == "KR" {
-        let section = view.section("candidates")?;
-        let mut items = rows_of(Some(section), "items");
-        items.sort_by_key(|row| {
-            let rank = row.get("display_rank").and_then(Value::as_i64);
-            (rank.is_none(), rank.unwrap_or(0))
-        });
-        Some(
-            items
-                .into_iter()
-                .map(|row| kr_row(view, row, runner, watch.as_ref()))
-                .collect(),
-        )
-    } else {
-        None
-    }
-}
-
-/// The [국장 · 미장] toggle counts: scan rows and open runner candidates of
-/// each market (`null` when that source cannot be read).
-fn market_counts(full: &ModelOutput, read: &RuntimeRead) -> Value {
-    let mut out = Map::new();
+/// Each market's number of the runner's open candidates, or why the runner cannot be asked.
+fn market_counts(read: &RuntimeRead) -> Value {
     let runner_blank = runtime::candidate_blank(read);
+    let mut out = Map::new();
     for market in runtime::MARKETS {
-        let rows = &full.data["markets"][market];
-        let has_scan = rows.get("scan").is_some_and(|scan| !scan.is_null());
-        let scan = if has_scan {
-            rows.get("rows")
-                .and_then(Value::as_array)
-                .map_or(Value::Null, |rows| json!(rows.len()))
-        } else {
-            Value::Null
-        };
         let runner = runner_blank
             .is_none()
             .then(|| runtime::market_candidates(read, market, true).len());
-        let mut counts = json!({"scan": scan, "runner": runner});
-        blank::reason_nulls(&mut counts, |key| match key {
-            "runner" => blank::unjudgeable(
+        let mut counts = json!({"runner": runner});
+        blank::reason_nulls(&mut counts, |_| {
+            blank::unjudgeable(
                 runner_blank
                     .clone()
                     .unwrap_or_else(|| "러너 후보 기록을 읽지 못함".to_string()),
                 "runtime.sqlite candidate_record",
                 "읽지 못함",
-            ),
-            _ if has_scan => blank::unjudgeable(
-                format!(
-                    "{} 스캔 머리는 있으나 후보 행 목록이 없음",
-                    market_word(market)
-                ),
-                "§15 후보 모델 rows",
-                "행 없음",
-            ),
-            _ => blank::not_applicable(match rows.get("blank_reason").and_then(Value::as_str) {
-                Some(why) => format!("{} 스캔 없음 — {why}", market_word(market)),
-                None => format!(
-                    "{} 스캔 없음 — §15 후보 모델에 스캔 머리 없음",
-                    market_word(market)
-                ),
-            }),
+            )
         });
         out.insert(market.to_string(), counts);
     }
@@ -888,12 +489,7 @@ fn market_counts(full: &ModelOutput, read: &RuntimeRead) -> Value {
 
 /// The runner's own discovery list of `market` (its open candidates, the
 /// newest discovered first) and its open lanes.
-fn runner_block(
-    read: &RuntimeRead,
-    market: &str,
-    scan_symbols: &[String],
-    names: &briefing::NameIndex,
-) -> Value {
+fn runner_block(read: &RuntimeRead, market: &str, names: &briefing::NameIndex) -> Value {
     let (source, status) = read.source_block(Some(market));
     let mut out = Map::new();
     out.insert("runtime_source".into(), source);
@@ -901,7 +497,6 @@ fn runner_block(
         Some(reason) => {
             out.insert("lanes".into(), Value::Null);
             out.insert("rows".into(), Value::Null);
-            out.insert("not_in_scan".into(), Value::Null);
             out.insert("blank_reason".into(), Value::String(reason));
         }
         None => {
@@ -918,14 +513,6 @@ fn runner_block(
                     .cmp(&a.record.created.decision_at_ns())
                     .then_with(|| a.record.id.as_str().cmp(b.record.id.as_str()))
             });
-            let not_in_scan = open
-                .iter()
-                .filter(|(c, _)| {
-                    read.instruments
-                        .symbol(&c.instrument_id)
-                        .is_none_or(|symbol| !scan_symbols.iter().any(|s| s == symbol))
-                })
-                .count();
             let total = open.len();
             let rows: Vec<Value> = open
                 .iter()
@@ -949,7 +536,6 @@ fn runner_block(
                 out.insert("rows_total_count".into(), json!(total));
                 out.insert("rows_truncated".into(), Value::Bool(true));
             }
-            out.insert("not_in_scan".into(), json!(not_in_scan));
             out.insert(
                 "blank_reason".into(),
                 (status != "READY")
@@ -968,8 +554,7 @@ pub const RUNNER_ORDER: &str = "DISCOVERED_DESC";
 
 /// `ui.candidate_row.v1` (briefing H, plan/UI.md §15): each market's `runner`
 /// block — the runner's own open candidates ([`runner_block`]: lanes, rows
-/// with the §3-3 grade the runner decided) replacing the retired Python scan
-/// ([`briefing::KR_SCAN_RETIRED`]). `limit` (`view=top5`) keeps the first rows
+/// with the `candidate_grade` the runner restated). `limit` (`view=top5`) keeps the first rows
 /// of the runner's order ([`RUNNER_ORDER`]) and says how many there were;
 /// nothing is ranked or graded here.
 pub fn apply_runner_candidates(
@@ -979,9 +564,8 @@ pub fn apply_runner_candidates(
     limit: Option<usize>,
 ) {
     for market in runtime::MARKETS {
-        let mut block = runner_block(read, market, &[], names);
+        let mut block = runner_block(read, market, names);
         if let Value::Object(map) = &mut block {
-            map.remove("not_in_scan");
             map.insert("order".into(), json!(RUNNER_ORDER));
             if let (Some(limit), Some(Value::Array(rows))) = (limit, map.get_mut("rows"))
                 && rows.len() > limit
@@ -1113,186 +697,29 @@ fn core_row(view: &View<'_>, market: &str, row: &Value) -> Value {
     })
 }
 
-fn discover_gaps(market: &str) -> Vec<Value> {
-    let mut gaps = vec![
-        gap(
-            "current_price_distance",
-            "스캔 레벨까지의 현재가 거리 생산자 없음 — 스캔 시점 가까운 레벨까지 ATR 거리만(국장). 러너 후보는 runner[].distance 에 러너 기준가로 진입·손절·목표까지 거리",
-        ),
-        gap(
-            "tags",
-            "후보 행에 탐지 태그 목록 없음 — 등급 근거 축·후보 유형으로만 거른다",
-        ),
-        gap(
-            "core_second_layer",
-            "core 스크린 2층(DART 정본 재무 심화) 병합 미구현 — 1층 순서 그대로",
-        ),
-    ];
-    gaps.push(gap(
-        "scan",
-        if market == "KR" {
-            briefing::KR_SCAN_RETIRED
-        } else {
-            briefing::US_SCAN_RETIRED
-        },
-    ));
-    gaps
+fn discover_gaps() -> Vec<Value> {
+    vec![gap(
+        "core_second_layer",
+        "core 스크린 2층(DART 정본 재무 심화) 병합 미구현 — 1층 순서 그대로",
+    )]
 }
 
-/// `ui.discover.v1` for `market` — `full` is this tick's
-/// `ui.candidate_row.v1` `view=full` (its scan head and funnel are reused,
-/// not recomputed).
+/// `ui.discover.v1` for `market`: the runner's own discovery list (its open
+/// candidates and lanes, [`runner_block`]), each market's runner count, the
+/// market's core screen and the gaps.
 pub fn discover(
     view: &View<'_>,
-    full: &ModelOutput,
     read: &RuntimeRead,
     files: &DiscoverFiles,
     market: &str,
 ) -> ModelOutput {
-    let names = view.names();
-    let base = &full.data["markets"][market];
-    let runner = runner_index(read, market);
-    // No scan head = the §15 model refused the source (no export section) or
-    // the market has no scan (the US, STR-25 S4): no rows either.
-    let rows = if base.get("scan").is_none_or(Value::is_null) {
-        None
-    } else {
-        scan_rows(view, market, runner.as_ref())
-    };
-    let scan_symbols: Vec<String> = rows
-        .iter()
-        .flatten()
-        .filter_map(|row| {
-            row.get("symbol")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .collect();
-
-    // The scan head: the §15 block plus the run it came from.
-    let evidence: Option<Value> = if market == "KR" {
-        view.section("candidates")
-            .and_then(|section| section.get("scan_run_evidence"))
-            .cloned()
-    } else {
-        None
-    };
-    let (run, rejects_top, rejects_total) = scan_run(evidence.as_ref());
-    let scan = match base.get("scan") {
-        Some(Value::Object(scan)) => {
-            let mut scan = scan.clone();
-            scan.insert("run".into(), run);
-            if market == "KR" {
-                scan.insert(
-                    "grade_note".into(),
-                    view.section("candidates")
-                        .and_then(|s| s.get("grade_note"))
-                        .cloned()
-                        .unwrap_or(Value::Null),
-                );
-            } else {
-                scan.insert("grade_note".into(), Value::Null);
-                scan.insert(
-                    "grade_note_blank_reason".into(),
-                    blank::not_applicable("등급 주석은 국장 스캔(candidates 구획)에만 있음"),
-                );
-            }
-            Value::Object(scan)
-        }
-        _ => Value::Null,
-    };
-    let funnel = match base.get("funnel") {
-        Some(funnel @ Value::Object(_)) => {
-            let (conversion, conversion_reason) = if market == "KR" {
-                conversion(view)
-            } else {
-                (
-                    Value::Null,
-                    json!("시나리오 전환(적재·건너뜀)은 국장 전용 — 미장 깔때기는 스캔 근거만"),
-                )
-            };
-            json!({
-                "stages": funnel_stages(funnel),
-                "rejects_top": rejects_top,
-                "rejects_total_count": rejects_total,
-                "conversion": conversion,
-                "conversion_blank_reason": conversion_reason,
-                "blank_reason": funnel.get("blank_reason"),
-            })
-        }
-        _ => Value::Null,
-    };
-    let rows_value = rows.clone().map_or(Value::Null, Value::Array);
-    let facets = rows.as_ref().map_or(Value::Null, |rows| {
-        json!({
-            "grade": facet(rows, "grade", Some("grade")),
-            "entry_strategy": facet(rows, if market == "KR" { "entry_strategy" } else { "playbook" }, None),
-            "candidate_type": facet(rows, "candidate_types", None),
-            "axis_hit": facet(rows, "grade", Some("axes_hit")),
-            "sector_flag": facet(rows, "sector_rs_flag", None),
-            "origin": facet(rows, "candidate_origin", None),
-            // 2026-09-27 (§17.1): the list filters are dropdowns over every
-            // producer label a row carries — the scan strategy and the
-            // scenario match status (KR; a US row carries neither, so every
-            // US row counts as "값 없음").
-            "scan_strategy": facet(rows, "scan_strategy", None),
-            "match_status": facet(rows, "match", Some("status")),
-        })
-    });
     let mut data = Map::new();
     data.insert("market".into(), json!(market));
-    data.insert("counts".into(), market_counts(full, read));
-    data.insert("scan".into(), scan);
-    data.insert("funnel".into(), funnel);
-    data.insert("rows".into(), rows_value);
-    data.insert(
-        "rows_blank_reason".into(),
-        match &rows {
-            None => base
-                .get("blank_reason")
-                .cloned()
-                .filter(|reason| !reason.is_null())
-                .unwrap_or_else(|| json!(format!("{} 스캔 후보 원천 없음", market_word(market)))),
-            Some(_) => base.get("blank_reason").cloned().unwrap_or(Value::Null),
-        },
-    );
-    data.insert(
-        "runner_join_blank_reason".into(),
-        runtime::candidate_blank(read).map_or(Value::Null, Value::String),
-    );
-    data.insert("facets".into(), facets);
-    // The scan head, its funnel and the facets all hang on the scan: without it they say
-    // what the rows say.
-    let no_scan = data
-        .get("rows_blank_reason")
-        .cloned()
-        .unwrap_or(Value::Null);
-    for key in ["scan", "funnel", "facets"] {
-        if data.get(key).is_some_and(Value::is_null) {
-            let why = match key {
-                "funnel" if rows.is_some() => blank::unjudgeable(
-                    "§15 후보 모델에 깔때기(funnel) 블록 없음",
-                    "§15 후보 모델",
-                    "블록 없음",
-                ),
-                _ if no_scan.is_null() => blank::unjudgeable(
-                    format!("{} 스캔 머리 없음", market_word(market)),
-                    "§15 후보 모델 scan",
-                    "블록 없음",
-                ),
-                _ => no_scan.clone(),
-            };
-            data.insert(format!("{key}_blank_reason"), why);
-        }
-    }
-    data.insert(
-        "runner".into(),
-        runner_block(read, market, &scan_symbols, names),
-    );
+    data.insert("counts".into(), market_counts(read));
+    data.insert("runner".into(), runner_block(read, market, view.names()));
     data.insert("core".into(), core_block(view, files, market));
-    data.insert("gaps".into(), Value::Array(discover_gaps(market)));
-
-    let mut out_files = full.files.clone();
+    data.insert("gaps".into(), Value::Array(discover_gaps()));
+    let mut out_files = super::models::symbol_files(view.importer());
     out_files.push(files.core(market).file(CORE_MISSING));
     out_files.extend(read.files());
     ModelOutput {
@@ -1377,17 +804,6 @@ pub fn watchlist(view: &View<'_>, read: &RuntimeRead) -> ModelOutput {
 
 // ── ui.screener.v1 ──────────────────────────────────────────────────────────
 
-/// The KR screener receipts were the retired Python scan's
-/// (`candidates.screener_receipts`, [`briefing::KR_SCAN_RETIRED`]): `null`
-/// with the reason, never the 2026-10-03 seed as today's.
-fn receipts(view: &View<'_>) -> (Value, Value) {
-    let (_, state) = view.state("candidates");
-    let mut reasons = Reasons::default();
-    reasons.push("검색식 영수증은 구 Python 국장 표시 스캔의 산출물");
-    reasons.text(state.get("blank_reason"));
-    (Value::Null, reasons.value())
-}
-
 fn edge_block(files: &DiscoverFiles, market: &str) -> (Value, Value) {
     let latest = files.edge(market);
     match &latest.summary {
@@ -1467,14 +883,6 @@ fn factor_block(view: &View<'_>, files: &DiscoverFiles, market: &str) -> (Value,
 pub fn screener(view: &View<'_>, files: &DiscoverFiles) -> ModelOutput {
     let mut markets = Map::new();
     for market in runtime::MARKETS {
-        let (receipts, receipts_reason) = if market == "KR" {
-            receipts(view)
-        } else {
-            (
-                Value::Null,
-                json!("미장 스캔에는 검색식 영수증 생산자 없음 — 미장은 팩터 스크린 절"),
-            )
-        };
         let (edge, edge_reason) = edge_block(files, market);
         let (factor, factor_reason) = factor_block(view, files, market);
         let (hidden_gem, hidden_gem_reason) = match &files.acc {
@@ -1484,8 +892,6 @@ pub fn screener(view: &View<'_>, files: &DiscoverFiles) -> ModelOutput {
         markets.insert(
             market.to_string(),
             json!({
-                "receipts": receipts,
-                "receipts_blank_reason": receipts_reason,
                 "tag_edge": edge,
                 "tag_edge_blank_reason": edge_reason,
                 "factor_screen": factor,
@@ -1512,32 +918,5 @@ pub fn screener(view: &View<'_>, files: &DiscoverFiles) -> ModelOutput {
         data: json!({"markets": markets}),
         files: out_files,
         volatile: &[],
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn facets_count_rows_and_list_items_most_frequent_first() {
-        let rows = vec![
-            json!({"grade": {"grade": "C", "axes_hit": ["X", "Y"]}, "t": ["P"]}),
-            json!({"grade": {"grade": "B", "axes_hit": ["X"]}, "t": []}),
-            json!({"grade": null, "t": ["P", "Q"]}),
-            json!({"grade": {"grade": "C", "axes_hit": []}}),
-        ];
-        assert_eq!(
-            facet(&rows, "grade", Some("grade")),
-            json!([{"code": "C", "count": 2}, {"code": null, "count": 1}, {"code": "B", "count": 1}])
-        );
-        assert_eq!(
-            facet(&rows, "grade", Some("axes_hit")),
-            json!([{"code": "X", "count": 2}, {"code": null, "count": 1}, {"code": "Y", "count": 1}])
-        );
-        assert_eq!(
-            facet(&rows, "t", None),
-            json!([{"code": "P", "count": 2}, {"code": null, "count": 1}, {"code": "Q", "count": 1}])
-        );
     }
 }

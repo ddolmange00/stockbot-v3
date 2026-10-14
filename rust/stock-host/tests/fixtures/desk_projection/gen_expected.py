@@ -48,6 +48,11 @@ Hand edits since the freeze (each a contract change, not Python output):
   of those without a next filing; the ``kr_earnings`` section keeps ``by_symbol`` and
   ``unavailable`` whole (no ``rows``; the consumers pick their symbols) and the missing file's
   ``blank_reason`` names the desk-collect axis (``empty``). Nothing else moved.
+* 2026-10-14 (lead 6e, 84 ③): the retired KR display scan (``candidates``, ``intake_funnel``) left
+  the frozen set — ``section_health`` no longer lists them, ``briefing_session`` has no
+  ``candidate_scan`` / ``intake_funnel`` source date (nor their stale entries), and
+  ``market_flows.freshness`` is judged from the board flows' own ``computed_at_utc``
+  (``full_b``: ``fresh``, 3.3 h after it — was the scan's 10-day ``stale``). Nothing else moved.
 """
 from __future__ import annotations
 

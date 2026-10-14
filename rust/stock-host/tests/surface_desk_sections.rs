@@ -95,6 +95,14 @@ fn only_newer_rows_are_read_and_the_heartbeat_redates_cutoff_sections() {
     );
     put_section(
         &conn,
+        "sector_rs",
+        &json!({"sectors": [], "as_of": "2026-09-22"}),
+        1,
+    );
+    // A retired scan section the store still holds (③, lead 6e 2026-10-14): no longer
+    // frozen, so never imported.
+    put_section(
+        &conn,
         "candidates",
         &json!({"items": [], "count": 0, "as_of": "2026-09-22"}),
         1,
@@ -124,9 +132,10 @@ fn only_newer_rows_are_read_and_the_heartbeat_redates_cutoff_sections() {
         Some(json!("2026-09-23T02:58:00+00:00"))
     );
     assert_eq!(
-        digest.section("candidates").unwrap().as_of,
+        digest.section("sector_rs").unwrap().as_of,
         Some(json!("2026-09-22"))
     );
+    assert!(digest.section("candidates").is_none());
     assert_eq!(digest.field("system", "mode"), Some(&json!("shadow")));
     // The metadata blocks are never dated.
     assert!(digest.section("section_health").unwrap().as_of.is_none());
@@ -166,7 +175,7 @@ fn only_newer_rows_are_read_and_the_heartbeat_redates_cutoff_sections() {
         Some(json!("2026-09-23T02:58:00+00:00"))
     );
     assert_eq!(
-        digest.section("candidates").unwrap().as_of,
+        digest.section("sector_rs").unwrap().as_of,
         Some(json!("2026-09-22"))
     );
 
@@ -179,7 +188,7 @@ fn only_newer_rows_are_read_and_the_heartbeat_redates_cutoff_sections() {
         &facts("live", Some("2026-09-23T03:04:00+00:00")),
         2,
     );
-    conn.execute("DELETE FROM section WHERE name = 'candidates'", [])
+    conn.execute("DELETE FROM section WHERE name = 'sector_rs'", [])
         .unwrap();
     put_meta(&conn, "revision", "2");
     assert!(
@@ -193,8 +202,8 @@ fn only_newer_rows_are_read_and_the_heartbeat_redates_cutoff_sections() {
         digest.section("system").unwrap().as_of,
         Some(json!("2026-09-23T03:04:00+00:00"))
     );
-    assert!(digest.section("candidates").is_none());
-    assert!(digest.field("section_health", "candidates").is_none());
+    assert!(digest.section("sector_rs").is_none());
+    assert!(digest.field("section_health", "sector_rs").is_none());
 
     // A replaced store (another store_id) is reloaded whole.
     std::thread::sleep(std::time::Duration::from_millis(20));

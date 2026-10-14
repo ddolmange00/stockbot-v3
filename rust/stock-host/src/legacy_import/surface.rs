@@ -20,7 +20,7 @@
 //! * whole (small, read by a §15 model as-is): `section_health`,
 //!   `briefing_session`, `open_gap_forecast`, `interpretation`, `market_flows`,
 //!   `market_flow_analysis`, `kr_macro_calendar`, `kr_market_news`,
-//!   `macro_release_analysis`, `intake_funnel`, `sector_rs`, `sector_flow`,
+//!   `macro_release_analysis`, `sector_rs`, `sector_flow`,
 //!   `public_figure_posts`, `watchlist_disclosures`.
 //! * `system` — `kill_switch_*`, `entry_pause*`, `mode`, `env`, `order_capability`.
 //! * `producer_roots` — `state_layer_anomaly`, `state_dir_resolved`.
@@ -43,7 +43,6 @@
 //!   the total count; `external_position_consensus.rows` without
 //!   `top_positions`/`recent_trades`, and the symbol lists as counts;
 //!   `external_context_features.rows` reduced to the score columns;
-//!   `candidates.items` reduced to the row columns, with the scan head;
 //!   `auto.lanes` as per-lane item counts (the 13 MB `details` is skipped);
 //!   `positions.rows` as a count of object rows; `market_briefs.kinds` as
 //!   per-kind item counts and last-success stamps (the brief bodies are
@@ -263,44 +262,6 @@ pub const OWNERSHIP_EVENT_KEYS: &[&str] = &[
     "ownership_nature",
 ];
 
-/// The candidate-row columns kept (`ui.candidate_row.v1`, and the stage-4
-/// rows of `ui.discover.v1` — plan/UI.md §17).
-pub const CANDIDATE_ROW_KEYS: &[&str] = &[
-    "display_rank",
-    "rank",
-    "symbol",
-    "context_score",
-    "scan_strategy",
-    "entry_strategy",
-    "style",
-    "board",
-    "sector_rs_flag",
-    "scenario_match_status",
-    "current_price",
-    "current_price_asof",
-    "current_price_stale",
-    "candidate_grade",
-    // §17: why the scan holds the name and what it waits for.
-    "selection_rank",
-    "candidate_origin",
-    "intraday_potential_score",
-    "swing_context_score",
-    "scan_strategies",
-    "candidate_types",
-    "key_levels",
-    "approach_facts",
-    "thesis_state",
-    "thesis_days_tracked",
-    "invalidation",
-    "do_not_chase_above",
-    "candidate_id",
-    "scan_run_id",
-    "missing_capabilities",
-    "scenario_match_set",
-    "scan_price",
-    "scan_price_as_of",
-];
-
 /// The watchlist-row columns kept (`ui.watchlist.v1`, plan/UI.md §17).
 pub const WATCHLIST_ROW_KEYS: &[&str] = &[
     "symbol",
@@ -417,7 +378,6 @@ fn spec(name: &str) -> Spec {
         | "kr_macro_calendar"
         | "kr_market_news"
         | "macro_release_analysis"
-        | "intake_funnel"
         | "sector_rs"
         | "sector_flow"
         | "public_figure_posts"
@@ -568,23 +528,6 @@ fn spec(name: &str) -> Spec {
                 ("registration_error", Whole),
                 ("registered_symbols", Count),
                 ("rows", Ownership),
-            ],
-            None,
-        ),
-        "candidates" => (
-            false,
-            &[
-                ("latest_file", Whole),
-                ("created_at_utc", Whole),
-                ("count", Whole),
-                ("trading_date", Whole),
-                ("scan_mode", Whole),
-                ("expires_at", Whole),
-                ("freshness", Whole),
-                ("scan_run_evidence", Whole),
-                ("screener_receipts", Whole),
-                ("grade_note", Whole),
-                ("items", Pick(CANDIDATE_ROW_KEYS)),
             ],
             None,
         ),
@@ -1531,8 +1474,6 @@ mod tests {
                     {"underlying_events": [
                         {"event_type": "DART_TREASURY", "filed_date": "2026-09-22"},
                         {"event_type": "DART_INSIDER"}], "symbol": "000660", "name": "하이닉스", "market": "KR"}]},
-            "candidates": {"count": 2, "items": [{"symbol": "A", "display_rank": 2, "key_levels": {"x": 1}},
-                                                 {"symbol": "B", "display_rank": 1}], "top": [{"symbol": "A"}]},
             "external_context_features": {"rows": [{"symbol": "A", "aggregate_score": 60.0, "groups": {"x": 1}}]},
             "kr_earnings": {"kst_date": "2026-09-23", "by_symbol": {"1": {"symbol": "1", "date": "2026-11-10", "basis": "pattern", "junk": 1}}},
             "sector_flow": {"status": "PARTIAL", "error": null, "errors": [{"code": "E"}], "sectors": []}
@@ -1581,12 +1522,6 @@ mod tests {
         assert_eq!(ownership.latest[1].symbol, Some(json!("000660")));
         assert_eq!(radar.counts["registered_symbols"], 2);
         assert_eq!(radar.get("as_of"), Some(&json!("2026-09-22")));
-        let candidates = digest.section("candidates").unwrap();
-        assert_eq!(candidates.counts["items"], 2);
-        assert_eq!(
-            candidates.fields["items"],
-            json!([{"symbol": "A", "display_rank": 2, "key_levels": {"x": 1}}, {"symbol": "B", "display_rank": 1}])
-        );
         assert_eq!(
             digest.field("external_context_features", "rows"),
             Some(&json!([{"symbol": "A", "aggregate_score": 60.0}]))
