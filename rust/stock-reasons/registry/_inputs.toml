@@ -81,6 +81,12 @@ id = "kr_consensus"
 ko = "국장 컨센서스"
 source = ["FHKST663300C0", "FHKST663400C0"]
 
+# 연도별 애널리스트 전망 표(stock_analysis::consensus, 8f) — 국장 KIS 추정실적 · 미장 Alpha Vantage 추정치를 한 표로. 리포트 실적 절의 전망 수정 칸이 읽는다.
+[[input]]
+id = "consensus"
+ko = "애널리스트 컨센서스"
+source = ["consensus.v1"]
+
 [[input]]
 id = "valuation"
 ko = "밸류에이션 입력"
@@ -325,6 +331,10 @@ ko = "SEC 요약 재무"
 [[source]]
 id = "statements.v1"
 ko = "전 계정 재무제표 표"
+
+[[source]]
+id = "consensus.v1"
+ko = "연도별 애널리스트 전망 표"
 
 [[source]]
 id = "opendart_disclosure_list"

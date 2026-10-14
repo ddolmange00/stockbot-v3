@@ -521,6 +521,71 @@ args = { detail = "text?" }
 legacy = true
 
 [[reason]]
+code = "CONSENSUS_ESTIMATES_NOT_PRODUCED"
+ko = "이 종목의 컨센서스 생산 전"
+detail = "미장은 추정치 수집 순환(보유 · 후보 · 관심 순 7일)에 아직 없거나 생산 전, 국장은 연도별 전망 생산 전 — 세부에 어느 쪽인지"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "consensus"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(CONSENSUS_MISSING · CONSENSUS_HISTORY_NOT_PRODUCED)와 같은 철자(8f 47d6ba38f)"
+
+[[reason]]
+code = "CONSENSUS_UNREADABLE"
+ko = "컨센서스 표를 읽지 못함"
+detail = "연도별 전망 표 판독 실패 — 세부에 오류"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "consensus"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(CONSENSUS_MISSING · CONSENSUS_HISTORY_NOT_PRODUCED)와 같은 철자(8f 47d6ba38f)"
+
+[[reason]]
+code = "CONSENSUS_METRIC_NOT_STATED"
+ko = "컨센서스 원천이 내지 않는 항목"
+detail = "미장 원천(Alpha Vantage)은 주당순이익 · 매출 전망만 낸다 — 영업이익 전망 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNSUPPORTED"
+input = "consensus"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(CONSENSUS_MISSING · CONSENSUS_HISTORY_NOT_PRODUCED)와 같은 철자(8f 47d6ba38f)"
+
+[[reason]]
+code = "CONSENSUS_PERIOD_NOT_STATED"
+ko = "그 회계연도의 전망치 없음"
+detail = "원천의 연도별 전망에 이 연도(올해 · 내년)가 없다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "consensus"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(CONSENSUS_MISSING · CONSENSUS_HISTORY_NOT_PRODUCED)와 같은 철자(8f 47d6ba38f)"
+
+[[reason]]
+code = "CONSENSUS_NOT_OBSERVED"
+ko = "그 시점의 컨센서스 관찰 없음"
+detail = "1주 · 1개월 · 3개월 전 날짜 앞 10일 안에 관찰이 없다 — 전망 수정 이력이 아직 짧다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "consensus"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(CONSENSUS_MISSING · CONSENSUS_HISTORY_NOT_PRODUCED)와 같은 철자(8f 47d6ba38f)"
+
+[[reason]]
 code = "SURPRISE_NOT_PRODUCED"
 ko = "실적 서프라이즈 이력 생산 전"
 kind = "data_gap"
