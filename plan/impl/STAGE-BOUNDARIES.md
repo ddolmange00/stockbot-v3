@@ -115,6 +115,7 @@ stock-host     → 위 전부 (스케줄러·입출력·영속만)
 | V11 | ema20_d1 늘 계산(태그 = 불타기 분기 안에서만), 값은 같음 | [기록] OverheatUnknown 등 기록 시점만 |
 | V10 | 연장 세션 판정은 아직 host 벽시계 판정 그대로 — 달력이 특징 층으로 올 때 적용 | 지금은 차이 없음 |
 
+- 분석 출력(결정 아님): 1단 analysis_universe.v4 = fiscal_month 열 하나 + source 문자열("lake analysis_universe.v4")만 다름, 기존 값 불변. 결산월이 들어가 빈칸이던 리포트 값(심층 없는 KR·US 결산월·BPS 날짜·달력 정기보고서 행)만 채워짐. KR kis_value_master 참조 행 1회 개정(RPT-FYE).
 - 차이 아님(8f 확인): VI 첫 CLEAR 60초 RESUMING(태그 vi_state_at·vi_hold 그대로) · d1_close 시장 척도(태그 lot 척도 = price_scale) · 재생 면제 quote·designation·vi(g15e1·g15p·g16e3·63c59ca06) · quote_state 5코드(runner 3상태의 세분).
 - **재생 비교의 열 구분**: 결정 열(주문 방향·수량·지정가·세션, 손절선, 불타기, 청산, 시한 무장, lot 상태) vs 기록 열(보류·거절 사유 코드와 그 시점). J-S6-* 와 '기록만 늘어남'·관문 합침은 기록 열 차이만 설명한다 — 결정 열 차이를 이 줄들로 설명하면 안 된다(J-S6-2 의 lot 상태 EXITING→OPEN 은 예외로 명시).
 - de 가 S6 에서 고친 표 초안 결함 3건(③ 0주·청산 중 lot 시한 무장, LIVE-12 의심 시세 때 ③·대체 매도, 세션 닫힘 vs 자료 불량 순서)은 태그대로 되돌린 것 — 재생 차이 없음.
