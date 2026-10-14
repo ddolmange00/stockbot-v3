@@ -3792,6 +3792,46 @@ fn a_protective_sell_refused_under_a_lock_is_recorded_and_issued_again_when_it_c
     assert_eq!(h.lot(&lot).memory().reissue_after_ns(), None);
 }
 
+/// §9 (Toss 409 `OPPOSITE_ORDER_PENDING`, STAGE-BOUNDARIES §9-4): a protective sell
+/// the broker refused while a buy of the account worked on the symbol — execd cancels
+/// that buy and tells an operator — is handed back to the lot and issued again as a
+/// new intent after the backoff; a repeat is escalated under the broker's refusal
+/// code, read from the rejection execd records (`{"venue", "class", "refusal",
+/// "code", "msg"}`), never as the whole record.
+#[test]
+fn a_protective_sell_refused_for_a_pending_buy_is_issued_again_under_its_code() {
+    let reject = |h: &mut Harness, intent: &str, at: i64| {
+        let rejected = h.fact(
+            intent,
+            OrderEvent::Rejected {
+                reason: r#"{"venue":"TOSS","class":"MARKET_STATE","refusal":"OPPOSITE_ORDER_PENDING","code":"opposite-pending-order-exists","msg":""}"#
+                    .to_owned(),
+            },
+            at,
+        );
+        h.exec(&[rejected])
+    };
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let first = intent_of(&only_plan(&h.mark(INSTRUMENT, at, 1_390)).1);
+    reject(&mut h, &first, at + 1);
+    assert_eq!(
+        h.state(&lot).phase(),
+        PositionPhase::Open,
+        "the shares are back on the lot"
+    );
+    assert_eq!(h.lot(&lot).memory().reissue_after_ns(), Some(at + 1 + NS));
+    let second = intent_of(&only_plan(&h.mark(INSTRUMENT, at + 2 * NS, 1_388)).1);
+    assert_ne!(second, first, "the exit goes again as a new intent");
+    let repeated = reject(&mut h, &second, at + 2 * NS + 1);
+    assert_escalated(&repeated, "OPPOSITE_ORDER_PENDING", 2);
+    let third = h.mark(INSTRUMENT, at + 5 * NS, 1_386);
+    assert_eq!(
+        sell(&only_plan(&third).1),
+        (Purpose::ProtectiveExit, 100, None)
+    );
+}
+
 #[test]
 fn a_protective_exit_after_the_closing_auction_waits_for_the_next_open() {
     let (mut h, lot) = parity();

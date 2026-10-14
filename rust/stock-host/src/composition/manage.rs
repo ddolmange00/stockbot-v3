@@ -6674,11 +6674,18 @@ fn is_stale(refusal: &str) -> bool {
 
 /// The code of a refusal as execd recorded it: preflight's and the venue's
 /// denials are the deny as JSON (`{"reason": "<CODE>", "detail": …}`,
-/// `service/durable/chain.rs`), a broker rejection may be the bare code.
+/// `service/durable/chain.rs`), a broker's rejection its refusal as JSON
+/// (`{"venue", "class", "refusal": "<CODE>", "code", "msg"}`, `broker_rejection`
+/// — Toss's 409 `OPPOSITE_ORDER_PENDING` among them), anything else the bare code.
 fn refusal_code(refusal: &str) -> String {
     serde_json::from_str::<serde_json::Value>(refusal)
         .ok()
-        .and_then(|deny| deny.get("reason")?.as_str().map(str::to_owned))
+        .and_then(|deny| {
+            deny.get("reason")
+                .or_else(|| deny.get("refusal"))?
+                .as_str()
+                .map(str::to_owned)
+        })
         .unwrap_or_else(|| refusal.to_owned())
 }
 
