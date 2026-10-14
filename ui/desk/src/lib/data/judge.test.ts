@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import catalogue from '../../../../../strategies/judge/catalogue.toml?raw';
+import { say } from '../glossary';
 import { freezeOf, groupJudge, parseJudgeRow, rungCounts } from './judge';
 
-// 서버 analysis/bot.rs judge_json — 로트 하나의 기계 행들(판단 층 효과기 전: last 없음 · waiting 빈 목록).
+// 서버 analysis/bot.rs judge_json — 로트 하나의 기계 행들(아직 고른 결정 없음: last 없음 · waiting 빈 목록).
 const base = {
   entity_kind: 'LOT',
   entity_id: 'KR-SHADOW-1:lot:A',
@@ -10,7 +12,7 @@ const base = {
   state_args: {},
   memory: { values: {}, frozen: {}, recorded: {} },
   last: null,
-  last_blank_reason: '판단 층이 이 기계의 마지막 결정을 아직 남기지 않음',
+  last_blank_reason: '이 기계가 아직 기본 행 밖의 결정을 고른 적 없음',
   waiting: [],
   table_hash: 'a'.repeat(64),
   decided_at: '2026-10-15T01:00:00.000000Z',
@@ -28,7 +30,9 @@ describe('봇 판단 표(G13)', () => {
     expect(groups).toHaveLength(1);
     expect(groups[0].rows.map((r) => r.machine)).toEqual(['pm', 'exit', 'ladder', 'gate.freeze']);
     expect(groups[0].rows[0].last).toBeNull();
-    expect(groups[0].rows[0].last_blank_reason).toContain('아직 남기지 않음');
+    expect(groups[0].rows[0].last_blank_reason).toContain('고른 적 없음');
+    expect(groups[0].rows[0].waiting).toEqual([]);
+    expect(groups[0].rows[0].rungs).toEqual([]);
   });
 
   it('동결은 gate.freeze 가 Frozen 일 때 그 공시와 함께, 사다리는 다리 상태별 개수', () => {
@@ -39,5 +43,65 @@ describe('봇 판단 표(G13)', () => {
       { state: 'Planned', count: 2 },
       { state: 'Filled', count: 1 },
     ]);
+  });
+
+  it('마지막 결정 · 기다림 · 다리마다의 자취(de c800a3a93) — 원자 참 · 거짓 · 모름과 원인 그대로, 판단하지 않은 다리는 둘 다 없음', () => {
+    const decided = parseJudgeRow(
+      {
+        ...base,
+        machine: 'zone.resist',
+        state: 'Watching',
+        last: { row: 'r2', owner: 'zone', code: 'ZONE_TOUCHED', truth: { band_touched: { truth: 'T' }, m15_fresh: { truth: 'U', causes: ['INPUT_MISSING{input=bars}'] } }, at: '2026-10-15T01:00:00.000000Z' },
+        last_blank_reason: undefined,
+        waiting: [
+          { row: 'r3', owner: 'zone', code: null, blocking: [{ atom: 'm15_close_gt_band_hi', truth: 'F' }] },
+          { row: 'r4', owner: 'zone', code: 'ZONE_REJECTED', blocking: [{ atom: 'touched_now', truth: 'U', causes: ['INPUT_STALE{input=bars}'] }] },
+        ],
+      },
+      '$.judge[0]',
+    );
+    expect(decided.last?.code).toBe('ZONE_TOUCHED');
+    expect(decided.last?.atoms).toEqual([
+      { atom: 'band_touched', truth: 'T', causes: [] },
+      { atom: 'm15_fresh', truth: 'U', causes: ['INPUT_MISSING{input=bars}'] },
+    ]);
+    expect(decided.waiting.map((w) => [w.row, w.code, w.blocking.map((b) => `${b.atom}=${b.truth}`)])).toEqual([
+      ['r3', null, ['m15_close_gt_band_hi=F']],
+      ['r4', 'ZONE_REJECTED', ['touched_now=U']],
+    ]);
+
+    const ladder = parseJudgeRow(
+      {
+        ...base,
+        machine: 'ladder',
+        state: 'Ladder',
+        state_args: {
+          rungs: [
+            { id: '1', kind: 'LADDER', state: 'Working', trigger: '68000', last: { row: 'l1', owner: 'ladder', code: 'LADDER_LEG_SENT', truth: {}, at: '2026-10-15T01:00:00.000000Z' }, waiting: [] },
+            { id: '2', kind: 'LADDER', state: 'Planned', trigger: '66000' },
+          ],
+        },
+      },
+      '$.judge[1]',
+    );
+    expect(ladder.rungs.map((r) => [r.id, r.state, r.trigger, r.last?.code ?? null, r.waiting])).toEqual([
+      ['1', 'Working', '68000', 'LADDER_LEG_SENT', []],
+      ['2', 'Planned', '66000', null, null],
+    ]);
+    expect(rungCounts(ladder)).toEqual([
+      { state: 'Working', count: 1 },
+      { state: 'Planned', count: 1 },
+    ]);
+  });
+
+  it('모르는 참값은 계약 위반 — 화면이 짐작하지 않는다', () => {
+    expect(() => parseJudgeRow({ ...base, machine: 'pm', state: 'Live', waiting: [{ row: 'r1', owner: 'pm', code: null, blocking: [{ atom: 'price_le_stop', truth: 'MAYBE' }] }] }, '$.judge[0]')).toThrow();
+  });
+
+  it('판단 층 술어 표(catalogue.toml)의 술어마다 원자 말이 있다', () => {
+    const names = [...catalogue.matchAll(/^\[\[predicate\]\]\s*name = "([^"]+)"/gm)].map((m) => m[1]);
+    expect(names.length).toBeGreaterThan(250);
+    const missing = names.filter((n) => say('judgeAtom', n, '') === '');
+    expect(missing).toEqual([]);
   });
 });
