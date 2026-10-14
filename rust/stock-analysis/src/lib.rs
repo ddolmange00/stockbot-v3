@@ -49,6 +49,7 @@ pub mod ixbrl;
 pub mod knowledge;
 pub mod macro_window_feature;
 pub mod market_breadth;
+pub mod nport;
 pub mod ownership;
 pub mod piotroski;
 pub mod price_basis;

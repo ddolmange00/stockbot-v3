@@ -45,6 +45,10 @@ pub const LOCK_TMP_FILE: &str = "_lock.tmp";
 pub const CURRENT_FILE: &str = "CURRENT";
 /// Staging name for [`CURRENT_FILE`].
 pub const CURRENT_TMP_FILE: &str = "CURRENT.tmp";
+/// Marker of a retired partition ([`crate::retire`]).
+pub const RETIRED_FILE: &str = "RETIRED";
+/// Staging name for [`RETIRED_FILE`].
+pub const RETIRED_TMP_FILE: &str = "RETIRED.tmp";
 /// Prefix of a generation data directory.
 pub const GENERATION_PREFIX: &str = "gen-";
 /// Suffix appended to a manifest when its data is garbage collected.
@@ -74,13 +78,15 @@ pub const LOCK_WAIT: Duration = Duration::from_secs(5);
 
 /// Names this crate owns inside a partition directory. A partition path that
 /// contains one of them would collide with the layout itself.
-pub const RESERVED_SEGMENTS: [&str; 6] = [
+pub const RESERVED_SEGMENTS: [&str; 8] = [
     MANIFEST_DIR,
     TEMP_DIR,
     QUARANTINE_DIR,
     LOCK_FILE,
     LOCK_TMP_FILE,
     CURRENT_FILE,
+    RETIRED_FILE,
+    RETIRED_TMP_FILE,
 ];
 
 /// `<root>/<dataset>/<partition>`.
@@ -179,6 +185,11 @@ pub fn tombstone_path(partition_dir: &Path, generation: u64) -> PathBuf {
 /// `<partition>/CURRENT`.
 pub fn current_path(partition_dir: &Path) -> PathBuf {
     partition_dir.join(CURRENT_FILE)
+}
+
+/// `<partition>/RETIRED`.
+pub fn retired_path(partition_dir: &Path) -> PathBuf {
+    partition_dir.join(RETIRED_FILE)
 }
 
 /// Parses `gen-<n>` back to `n`, rejecting any spelling this crate would not

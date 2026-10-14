@@ -88,6 +88,7 @@ pub mod quotes;
 pub mod ranks;
 pub mod rest;
 pub mod rest_coverage;
+pub mod retired_gc;
 pub mod schedule;
 pub mod sector_index;
 pub mod session;

@@ -176,17 +176,18 @@ pub fn raw_of(market: &PlanMarket, at: i64) -> Raw {
 }
 
 /// The disclosure input a verdict on `market` is read from at `at` (module doc): a block's
-/// filing in an admissible snapshot's list, an unknown's missing snapshot, a clear window
-/// otherwise.
+/// filing in the list of the admissible snapshot it names (its `source`), an unknown's missing
+/// snapshot, a clear window otherwise.
 pub fn disclosure_source(gate: &DisclosureGate, market: MarketId, at: i64) -> DisclosureSource {
     match gate {
-        DisclosureGate::Blocked { hit, .. } => {
+        DisclosureGate::Blocked { source: read, hit } => {
             let mut source = clear_disclosures(MarketId::Kr, at);
             if let DisclosureFeed::Snapshot {
+                id,
                 feed: Input::Present(feed),
-                ..
             } = &mut source.feed
             {
+                id.clone_from(read);
                 feed.records.push(Disclosure {
                     date: hit.date,
                     title: hit.title.clone(),
@@ -207,19 +208,27 @@ pub fn disclosure_source(gate: &DisclosureGate, market: MarketId, at: i64) -> Di
 
 /// The `kr_status` fields a KR designation verdict is read from (`REQUIRED_FIELDS` order: the
 /// status code, the market warning code, liquidation, halt, management); `None` = no answer to
-/// state (a market without designations: the column reads none, which passes).
+/// state (a market without designations: the column reads none, which passes). A block's
+/// fields state each of its blocks (`kr_status::Block::code`): 관리 `mang_issu_cls_code` Y,
+/// 투자위험 `iscd` 52, 투자경고 `mrkt_warn` 02, 거래정지 `temp_stop_yn` Y, 정리매매 `sltr_yn` Y.
 pub fn designation_source(gate: &DesignationGate) -> Option<DesignationSource> {
     match gate {
         DesignationGate::NotApplicable => None,
         DesignationGate::Clear { .. } => Some(DesignationSource::Fields([Some(0.0); 5])),
-        // 투자경고 (`mrkt_warn` 02) and 관리 (`mang_issu_cls_code` Y): blocked.
-        DesignationGate::Blocked { .. } => Some(DesignationSource::Fields([
-            Some(0.0),
-            Some(2.0),
-            Some(0.0),
-            Some(0.0),
-            Some(1.0),
-        ])),
+        DesignationGate::Blocked { blocks, .. } => {
+            let mut fields = [Some(0.0); 5];
+            for block in blocks {
+                match *block {
+                    "MANAGEMENT" => fields[4] = Some(1.0),
+                    "INVEST_RISK" => fields[0] = Some(52.0),
+                    "INVEST_WARNING" => fields[1] = Some(2.0),
+                    "TRADING_HALT" => fields[3] = Some(1.0),
+                    "LIQUIDATION" => fields[2] = Some(1.0),
+                    other => panic!("no kr_status field states the block {other}"),
+                }
+            }
+            Some(DesignationSource::Fields(fields))
+        }
         DesignationGate::Unknown {
             observed: false, ..
         } => Some(DesignationSource::NoObservation),

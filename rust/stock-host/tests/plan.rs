@@ -1904,10 +1904,13 @@ fn the_disclosure_hard_gate_refuses_new_risk() {
         reason: "no KR acc_inputs.v1 snapshot is admissible".into(),
     });
     let row = assert_refused(&case, &id, NoTradeReason::DataNotReady);
+    // The feature layer's words (`disclosure.rs` `feed_of`): the list missing, and why.
+    let text = row.missing_condition().unwrap();
     assert!(
-        row.missing_condition()
-            .unwrap()
-            .starts_with("DISCLOSURE_UNKNOWN: no KR acc_inputs.v1 snapshot is admissible"),
+        text.starts_with(
+            "DISCLOSURE_UNKNOWN: 공시 목록 없음: no KR acc_inputs.v1 snapshot is admissible"
+        ),
+        "{text}"
     );
     assert_eq!(row.data_quality(), Quality::Missing);
 
@@ -1935,7 +1938,9 @@ fn the_disclosure_hard_gate_refuses_new_risk() {
 }
 
 /// `STRATEGY.md` §2 종목 상태 · §5-1 A16: a KRX HARD designation in the
-/// instrument's observation of the date refuses `SAFETY_DENY` naming it;
+/// instrument's observation of the date refuses `SAFETY_DENY` naming it, in the
+/// feature layer's words (phase B 4: the blocks its explanation states, in
+/// `kr_status::Block` order; the observation instant is no longer stated);
 /// input that cannot decide is `DATA_NOT_READY` / `MISSING` — except a replay
 /// with no observation at all, which plans stamped `designation_unobserved`;
 /// a market without a designation source plans on. The gate holds an
@@ -1954,22 +1959,29 @@ fn the_designation_hard_gate_refuses_new_risk() {
 
     let (case, id) = run(
         DesignationGate::Blocked {
-            blocks: vec!["INVEST_WARNING", "MANAGEMENT"],
+            blocks: vec!["MANAGEMENT", "INVEST_WARNING"],
             observed_ns,
         },
         ExecutionMode::Shadow,
     );
     let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
-    let text = row.missing_condition().unwrap();
-    assert!(
-        text.starts_with(&format!(
-            "DESIGNATION_BLOCK: INVEST_WARNING,MANAGEMENT (KRX designation observed at \
-             {observed_ns};"
-        )),
-        "{text}"
+    assert_eq!(
+        row.missing_condition(),
+        Some("DESIGNATION_BLOCK: MANAGEMENT,INVEST_WARNING (§2 · §5-1 A16 HARD_GATE)")
     );
 
-    for observed in [true, false] {
+    // The feature layer's words: an answer whose status code is missing, or no answer since
+    // the session began (`entry_gate::designation_source`).
+    for (observed, words) in [
+        (
+            true,
+            r#"DESIGNATION_UNKNOWN: the kr_status observation cannot decide: missing ["iscd_stat_cls_code"]"#,
+        ),
+        (
+            false,
+            "DESIGNATION_UNKNOWN: no kr_status answer since the session began",
+        ),
+    ] {
         let (case, id) = run(
             DesignationGate::Unknown {
                 reason: "no kr_status observation since 2026-09-22".into(),
@@ -1978,11 +1990,8 @@ fn the_designation_hard_gate_refuses_new_risk() {
             ExecutionMode::Shadow,
         );
         let row = assert_refused(&case, &id, NoTradeReason::DataNotReady);
-        assert!(
-            row.missing_condition()
-                .unwrap()
-                .starts_with("DESIGNATION_UNKNOWN: no kr_status observation since 2026-09-22"),
-        );
+        let text = row.missing_condition().unwrap();
+        assert!(text.starts_with(words), "{text}");
         assert_eq!(row.data_quality(), Quality::Missing);
     }
 

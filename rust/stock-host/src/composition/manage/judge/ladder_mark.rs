@@ -7,8 +7,9 @@
 //!   one `LADDER_REARM` link naming them) while the scenario is valid and the lot's re-arm latch
 //!   is on; a ladder profile's leg that ended part-filled is noted once in the lot's short legs
 //!   instead (l6p, `ladder_leg_partial`).
-//! * `mark` — over the rungs as the re-arm left them: a working pyramid add at or under the lot's
-//!   average is asked to cancel (l2, `ADD_OUT_OF_PROFIT`); a ladder profile lot holding no share
+//! * `mark` — over the rungs as the re-arm left them: a working pyramid add of the system's at or
+//!   under the lot's average is asked to cancel (l2, `ADD_OUT_OF_PROFIT`; a person's add is theirs
+//!   below the average, lead 6e 10-15); a ladder profile lot holding no share
 //!   whose entry still works is withdrawn while the T4 entry hold presses (l3,
 //!   `ENTRY_HOLD_WITHDRAWN`); a leg the stop rose to is folded (l8, `LADDER_UNDER_STOP`, its link
 //!   noting the stop and the average); a leg the price traded through at or under the floor is

@@ -996,19 +996,9 @@ args = { marker = "text?" }
 legacy = true
 
 [[reason]]
-code = "PLAN_GATE_PARITY"
-ko = "결함 — 진입 관문 표와 계획기 확인이 어긋나 이 초안만 거부"
-detail = "계획기가 특징 층 상태 칸(브로커 대조 · 공시 차단 · 종목 지정 · 시장 사건 나이 · 호가 · 변동성 완화 장치 · 스타터 밴드)을 직접 확인한 결과와 관문 표의 결정이 다르다. 그 초안만 거부하고 트리거를 놓아주며 나머지 초안은 계속 계획한다. 시장 사유가 아니라 관문의 결함이다(미진입 사유는 안전 거부 · 데이터 충돌)"
-kind = "fault"
-severity = "critical"
-measure = ["entry_funnel", "ops_alert"]
-args = { row = "row", check = "text", detail = "text?" }
-name_exempt = "de 진입 관문(wk/de-judge 722b6ad7d)이 이 철자로 낸다 — 계획기 조건 줄(PLAN_WITHDRAWING)과 같은 이름, 리드 6e 승인"
-
-[[reason]]
 code = "PLAN_GATE_DEFECT"
 ko = "결함 — 진입 관문 표의 결정을 계획기가 적용하지 못해 그 초안 · 후보만 거부"
-detail = "확인 낱말이 없는 행에서 판정 못 함 · 모르는 효과 · 다른 행이 이름 붙인 수량 거부 · 판정 행렬을 만들지 못함. 세션 걸쇠 아래 후보는 트리거를 이 표지로 놓아주고, 거래처 거부 걸쇠는 보고만 한다. 시장 사유가 아니라 관문의 결함이다(미진입 사유는 안전 거부)"
+detail = "특징 층이 설명하지 않은 상태 칸 기록 · 확인 낱말이 없는 행에서 판정 못 함 · 모르는 효과 · 다른 행이 이름 붙인 수량 거부 · 판정 행렬을 만들지 못함. 세션 걸쇠 아래 후보는 트리거를 이 표지로 놓아주고, 거래처 거부 걸쇠는 보고만 한다. 시장 사유가 아니라 관문의 결함이다(미진입 사유는 안전 거부)"
 kind = "fault"
 severity = "critical"
 measure = ["entry_funnel", "ops_alert"]

@@ -290,6 +290,16 @@ pub(super) fn sell(
             if let Some(first) = first {
                 cancel_first(work, lot, first)?;
             }
+            // A protective sell waiting on a working one keeps the pair's take-profit touch
+            // order from going back in front of it (safety audit #6 LOW-1, `take_profit`).
+            if sell.request.class == SellClass::Protective
+                && matches!(
+                    reason,
+                    HoldReason::ExitWorking | HoldReason::ProtectionOverdue
+                )
+            {
+                lot.memory.protect_waiting_ns = Some(under.now);
+            }
             hold_with(work, lot, cause, reason, detail);
             if fed_when_held(sell.feed, sell.price, matching, armed, Some(reason)) {
                 feed(work, lot, sell.price, sell.structure_low, sell, under.now)?;
@@ -906,6 +916,9 @@ fn exit(
 ) -> Result<(), ManageError> {
     let cause = sell.request.cause;
     lot.memory.last_hold = None;
+    if sell.request.class == SellClass::Protective {
+        lot.memory.protect_waiting_ns = None;
+    }
     let (actor, class) = match sell.issuer {
         Issuer::Machine => (ActionActor::Auto, PriorityClass::Position),
         Issuer::HumanTp(_) => (ActionActor::Human, PriorityClass::Position),
