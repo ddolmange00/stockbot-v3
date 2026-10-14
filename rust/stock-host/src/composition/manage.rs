@@ -1541,6 +1541,11 @@ pub struct EntryOpening<'a> {
     /// the lot's frozen 1R and its planned main entry and ladder legs. `None`
     /// = a single-leg entry whose 1R is `qty × (limit − stop)`.
     pub starter: Option<&'a StarterPlan>,
+    /// The playbook a person chose for their lot (`plan/impl/STAGE-BOUNDARIES.md` §9-3 X3,
+    /// `composition::human`): `PB_PULL` or `PB_BRK`, granted to that lot alone — its PM variant,
+    /// zone machine and core invalidation, a PB-BRK lot's breakout pivot `E`. `None` for every
+    /// other entry; one on a lot not pinned to `HUMAN_MANUAL` is refused.
+    pub playbook: Option<stock_strategy::playbook::Playbook>,
 }
 
 /// A lot's plan beyond its entry: the frozen 1R of the whole plan — not the
@@ -2876,8 +2881,9 @@ pub struct ManageMemory {
     invalid: Option<InvalidMemory>,
     /// TRADING-PIPELINE §7-3: the playbook of the support scenario the lot was entered on
     /// (`Playbook::code`, `PB_PULL`) — its PM variant and core invalidation are that playbook's,
-    /// never the pair's ([`lot_playbook`]); absent for every other lot, so every sidecar written
-    /// before it reads and writes as it did.
+    /// never the pair's ([`lot_playbook`]). A person's lot keeps the playbook they chose here
+    /// (§9-3 X3): its rule's grant ([`lot_rule`]). Absent for every other lot, so every sidecar
+    /// written before it reads and writes as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     support_playbook: Option<String>,
     /// STR-32 §2 PB-MOM: the structure low of the lot's first session ([`mom_day_low`]), frozen at
@@ -5079,8 +5085,8 @@ fn ladder_facts(
     };
     let higher_end = higher.map(|(idx, _)| daily_end[idx]);
     // STR-32 WP6: a playbook lot's PM variant (module doc of
-    // `stock_strategy::playbook::pm`).
-    let playbook = match spec.playbooks {
+    // `stock_strategy::playbook::pm`); a person's lot's by its own grant (§9-3 X3).
+    let playbook = match lot_rule(spec, lot) {
         Some(rule) => {
             let trail_bars = |minutes: u32| -> Vec<Bar> {
                 match minutes {
@@ -5261,6 +5267,48 @@ fn playbook_stop(
         max_adds: params.max_adds,
         add_trigger: fired.then(|| params.add.code()),
     }))
+}
+
+/// The discovery rule a lot's playbook is read under ([`lot_playbook`]): its package's
+/// ([`LadderSpec::playbooks`]), else — a person's lot that chose a playbook (§9-3 X3, kept as its
+/// support playbook) — that playbook's ([`human_rule`]). The grant is the lot's, never its
+/// package's: a person's lot without a playbook stays a ladder lot. `None` = no playbook lot.
+fn lot_rule(spec: &LadderSpec, lot: &ManagedLot) -> Option<DiscoveryRule> {
+    rule_of(
+        spec.playbooks,
+        lot.state.pin().management_owner_strategy(),
+        lot.memory.support_playbook.as_deref(),
+    )
+}
+
+/// [`lot_rule`] of a lot pinned to `owner` whose kept support playbook is `support`, under a
+/// package whose rule is `package`.
+fn rule_of(
+    package: Option<DiscoveryRule>,
+    owner: &str,
+    support: Option<&str>,
+) -> Option<DiscoveryRule> {
+    package.or_else(|| {
+        if owner == super::human::HUMAN_MANUAL {
+            human_rule(support?)
+        } else {
+            None
+        }
+    })
+}
+
+/// The rule whose pairs a person's playbook runs (§9-3 X3): PB-PULL the pullbacks
+/// (`D1_SETUPS_PULLBACK_V1`), PB-BRK the base breakouts (`D1_SETUPS_BREAKOUT_V2`); `None` for every
+/// other code. The lot's playbook is its kept code ([`playbook_of`]), so the rule only grants it.
+fn human_rule(code: &str) -> Option<DiscoveryRule> {
+    use stock_strategy::playbook::Playbook;
+    [
+        (Playbook::Pull, DiscoveryRule::D1SetupsPullbackV1),
+        (Playbook::Brk, DiscoveryRule::D1SetupsBreakoutV2),
+    ]
+    .into_iter()
+    .find(|(playbook, _)| playbook.code() == code)
+    .map(|(_, rule)| rule)
 }
 
 /// The playbook a lot is managed by: its support scenario's (TRADING-PIPELINE §7-3, kept at the
@@ -6829,6 +6877,15 @@ fn open_lot(
     if matches!(package.grid, Grid::Accumulate) {
         return Err(refuse("ACCUMULATE entries are not managed by this slice"));
     }
+    // §9-3 X3: a playbook is chosen for a person's lot alone, and only one a rule grants.
+    if let Some(playbook) = opening.playbook
+        && (draft.pin.management_owner_strategy() != super::human::HUMAN_MANUAL
+            || human_rule(playbook.code()).is_none())
+    {
+        return Err(refuse(
+            "a chosen playbook is a person's lot's (HUMAN_MANUAL), PB_PULL or PB_BRK",
+        ));
+    }
     let coordinates = draft.scenario.coordinates();
     let stop = coordinates
         .stop()
@@ -7001,13 +7058,15 @@ fn open_lot(
         ladder_wait_sessions: 0,
         ladder_add_pivot_ns: None,
         reissue: None,
-        // A support scenario is no breakout (TRADING-PIPELINE §7-3): no breakout mark.
+        // A support scenario is no breakout (TRADING-PIPELINE §7-3): no breakout mark. A
+        // person's PB-BRK lot breaks out of its entry `E` (§9-3 X3).
         breakout: package
             .ladder
             .filter(|_| coordinates.support().is_none())
             .and_then(|spec| spec.playbooks)
             .and_then(|rule| rule.pair_of_scope(draft.candidate_id.structural_scope()))
             .and_then(|(setup, timing)| stock_strategy::playbook::of_pair(setup, timing))
+            .or(opening.playbook)
             .filter(|playbook| *playbook == stock_strategy::playbook::Playbook::Brk)
             .map(|_| BreakoutMark {
                 pivot: coordinates.entry(),
@@ -7022,17 +7081,23 @@ fn open_lot(
         } else {
             BTreeMap::new()
         },
+        // A person's playbook lot's too (§9-3 X3): its level is `E`.
         invalid: package
             .ladder
-            .and_then(|spec| spec.playbooks)
+            .filter(|spec| spec.playbooks.is_some() || opening.playbook.is_some())
             .map(|_| InvalidMemory {
                 level: coordinates.entry(),
                 entry_bar_low: None,
                 gap_mid: None,
                 held: Vec::new(),
             }),
-        support_playbook: stock_strategy::playbook::support_of(coordinates)
-            .map(|(playbook, _)| playbook.code().to_owned()),
+        // A person's chosen playbook is kept here too (§9-3 X3): the lot's grant (`lot_rule`).
+        support_playbook: opening
+            .playbook
+            .or_else(|| {
+                stock_strategy::playbook::support_of(coordinates).map(|(playbook, _)| playbook)
+            })
+            .map(|playbook| playbook.code().to_owned()),
         mom_day_low: None,
         unjudged: BTreeMap::new(),
     };
@@ -10745,6 +10810,45 @@ mod tests {
         assert_eq!(
             playbook_of(None, &rule, &format!("{SETUP_SCOPE_PREFIX}NOT_A_SETUP_X")),
             None
+        );
+    }
+
+    /// §9-3 X3: a person's lot is granted the rule of the playbook they chose — by its pin
+    /// (`HUMAN_MANUAL`) and its kept code, never by its package — which reads its playbook back
+    /// from that code; a package's own rule stands for every lot of it, and a lot of any other
+    /// package with no rule is granted none.
+    #[test]
+    fn a_persons_lot_is_granted_its_chosen_playbooks_rule_alone() {
+        use stock_strategy::playbook::Playbook;
+        let human = super::super::human::HUMAN_MANUAL;
+        for (playbook, rule) in [
+            (Playbook::Pull, DiscoveryRule::D1SetupsPullbackV1),
+            (Playbook::Brk, DiscoveryRule::D1SetupsBreakoutV2),
+        ] {
+            assert_eq!(rule_of(None, human, Some(playbook.code())), Some(rule));
+            assert_eq!(
+                playbook_of(Some(playbook.code()), &rule, "CMD-cmd_7_desk"),
+                Some(playbook)
+            );
+        }
+        assert_eq!(
+            rule_of(None, human, None),
+            None,
+            "a person's lot without a playbook stays a ladder lot"
+        );
+        assert_eq!(rule_of(None, human, Some(Playbook::Mom.code())), None);
+        assert_eq!(
+            rule_of(None, "S04_PULLBACK_SWING", Some(Playbook::Pull.code())),
+            None,
+            "a kept code grants nothing to another package's lot"
+        );
+        assert_eq!(
+            rule_of(
+                Some(DiscoveryRule::IntradayMomentumV1),
+                "S04_PULLBACK_SWING",
+                None
+            ),
+            Some(DiscoveryRule::IntradayMomentumV1)
         );
     }
 

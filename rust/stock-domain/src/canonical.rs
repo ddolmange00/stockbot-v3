@@ -1,5 +1,5 @@
 //! Canonical source datasets — `fundamentals.v1`, `events.v1`,
-//! `corporate_actions.v1`, `relations.v1` (`ARCHITECTURE.md` §6, `STRATEGY.md` §9,
+//! `corporate_actions.v1`, `relations.v1`, `segments.v1` (`ARCHITECTURE.md` §6, `STRATEGY.md` §9,
 //! `plan/impl/IMP-50-DATA.md` §2/§13/§14/§15, GPT-PROPOSAL-0004 §1~§6).
 //!
 //! [`crate::arrow_schema`] owns the column layout; this module owns the rules a
@@ -47,7 +47,7 @@ use sha2::{Digest, Sha256};
 
 use crate::arrow_schema::{
     corporate_actions_schema, daily_values_schema, events_schema, fundamentals_schema,
-    investor_flows_schema, regular_session_values_schema, relations_schema,
+    investor_flows_schema, regular_session_values_schema, relations_schema, segments_schema,
 };
 use crate::error::DomainError;
 use crate::market::MarketId;
@@ -95,6 +95,35 @@ pub const EVENTS_DATASET: &str = "events";
 pub const CORPORATE_ACTIONS_DATASET: &str = "corporate_actions";
 /// Dataset name of `relations.v1` (company relationship edges, DAT-24).
 pub const RELATIONS_DATASET: &str = "relations";
+/// Dataset name of `segments.v1`: one company's breakdown of a metric by a
+/// segment or product member for one fiscal period, as one filing stated it
+/// (`crate::arrow_schema::segments_schema`).
+///
+/// # Observation only
+///
+/// Weight 0 until a promotion gate: the dataset records what a filing said,
+/// and no selection, sizing or score reads it before that gate exists.
+///
+/// # Stated, never derived
+///
+/// `share_raw` is the percentage the filing prints, never a producer's
+/// division of two amounts — a computed share stored here would be
+/// indistinguishable from a stated one, and the filing's own rounding and
+/// denominator would be lost. A row states an amount, a share, or both
+/// ([`validate_segment_row`]).
+///
+/// # Clocks
+///
+/// A KR DART filing is date-only (`available_date` + `NEXT_SESSION`, the
+/// receipt date in Seoul); a SEC filing is its acceptance instant (`EXACT`).
+///
+/// # Partitioned by source and fiscal year
+///
+/// `source=<source_id>/period=<YYYY of fiscal_end>`
+/// (`crate::lake::segments_partition`), for the same reason as `relations`:
+/// producers on unrelated clocks (DART tables, SEC XBRL) must not rewrite each
+/// other's rows in one shared directory.
+pub const SEGMENTS_DATASET: &str = "segments";
 /// Dataset name of `daily_values.v1`: one source's statement of a per-session
 /// value of one instrument — today the official traded value of a session
 /// whose bar in `bars` does not carry one (4f-approved shape, 2026-10-05; KR
@@ -395,6 +424,37 @@ code_enum! {
         Stake => "STAKE",
         /// Any other published relationship, labelled by `source_relation_kind`.
         Other => "OTHER",
+    }
+}
+
+code_enum! {
+    /// Which statement a `segments` row belongs to.
+    ///
+    /// A KR report states the same product table for the consolidated group
+    /// and for the parent alone, and the two disagree by design; folding them
+    /// into one logical row would make one silently restate the other.
+    pub enum SegmentScope {
+        /// The consolidated group.
+        Consolidated => "CONSOLIDATED",
+        /// The parent entity alone (KR 별도).
+        Separate => "SEPARATE",
+    }
+}
+
+code_enum! {
+    /// Where in the filing a `segments` row was read from.
+    ///
+    /// The three are different claims: an XBRL dimension is a tagged fact, a
+    /// disclosed table is a figure printed in the business description, and
+    /// an operating-segment note is the audited segment footnote. A reader
+    /// that compares members across filings needs to know which one it holds.
+    pub enum SegmentBasis {
+        /// An XBRL fact qualified by an axis/member pair (SEC).
+        XbrlDimension => "XBRL_DIMENSION",
+        /// A table printed in the report's business description (KR DART).
+        DisclosedTable => "DISCLOSED_TABLE",
+        /// The operating-segment note of the financial statements.
+        OperatingSegmentNote => "OPERATING_SEGMENT_NOTE",
     }
 }
 
@@ -752,6 +812,70 @@ pub struct RelationRow<'a> {
     /// Edge revision.
     pub revision: u32,
     /// Prior `edge_id`.
+    pub supersedes: Option<&'a str>,
+    /// Canonical stable JSON projection of the remaining source fields.
+    pub attrs_json: &'a str,
+    /// SHA-256 of the canonical UTF-8 attrs bytes.
+    pub attrs_sha256: &'a [u8],
+    /// [`Quality`] code.
+    pub quality: &'a str,
+}
+
+/// One segment/product member's figure of one company for one fiscal period,
+/// as one filing stated it (`segments.v1`, [`SEGMENTS_DATASET`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegmentRow<'a> {
+    /// Immutable row/revision identity.
+    pub segment_row_id: &'a str,
+    /// Provider id (`[a-z0-9]+(_[a-z0-9]+)*`, also the partition's `source=` segment).
+    pub source_id: &'a str,
+    /// Provider response / document lineage (`dart:document:<rcept>:<sha>`).
+    pub source_revision: &'a str,
+    /// Symbol-master id of the filer; its market dates a date-only availability.
+    pub instrument_id: &'a str,
+    /// Filing identity (SEC accession / DART `rcept_no`).
+    pub filing_id: &'a str,
+    /// Provider form / report type as written (`10-K`, `사업보고서`).
+    pub form: &'a str,
+    /// [`FiscalKind`] code.
+    pub fiscal_kind: &'a str,
+    /// Fiscal period start.
+    pub fiscal_start: i32,
+    /// Fiscal period end (the partition's year).
+    pub fiscal_end: i32,
+    /// [`SegmentScope`] code.
+    pub scope: &'a str,
+    /// [`SegmentBasis`] code.
+    pub basis: &'a str,
+    /// XBRL axis QName, or the KR table heading with its name columns' labels.
+    pub axis: &'a str,
+    /// The member as written (XBRL member QName, or the row's name cells joined).
+    pub member_raw: &'a str,
+    /// Display name as written.
+    pub segment_name: &'a str,
+    /// Provider-native metric as written (`us-gaap:Revenues`, `매출액`).
+    pub metric_id: &'a str,
+    /// Exact scaled amount, when the filing states one.
+    pub value_raw: Option<i64>,
+    /// Decimal scale of `value_raw`.
+    pub value_scale: Option<u8>,
+    /// ISO-4217 code of `value_raw`; present exactly when the amount is.
+    pub currency: Option<&'a str>,
+    /// The percentage exactly as the filing prints it (21.57% → 2157, scale 2).
+    pub share_raw: Option<i64>,
+    /// Decimal scale of `share_raw`.
+    pub share_scale: Option<u8>,
+    /// Exact public availability (SEC acceptance).
+    pub available_at_ns: Option<i64>,
+    /// Public date when time precision is absent (DART receipt date).
+    pub available_date: Option<i32>,
+    /// [`AvailabilityPolicy`] code.
+    pub availability_policy: &'a str,
+    /// Adapter receipt time.
+    pub ingested_at_ns: i64,
+    /// Row revision.
+    pub revision: u32,
+    /// Prior `segment_row_id`.
     pub supersedes: Option<&'a str>,
     /// Canonical stable JSON projection of the remaining source fields.
     pub attrs_json: &'a str,
@@ -1927,6 +2051,135 @@ pub fn validate_relation_row(row: &RelationRow<'_>) -> Result<(), DomainError> {
     validate_revision(row.edge_id, row.revision, row.supersedes)
 }
 
+// ── segments ───────────────────────────────────────────────────────────────
+
+/// Validates one `segments.v1` row ([`SEGMENTS_DATASET`]).
+///
+/// The canonical rules (availability triple, append-only lineage, exact
+/// numbers, digest of the projection) plus the dataset's own: the scope and
+/// basis are closed codes, the fiscal period is ordered, an amount carries its
+/// currency and a currency its amount, and a row states an amount or a share —
+/// a member with neither is a name, not a figure. The share's range is not
+/// checked: a filing may print an elimination row's negative share or a
+/// rounding total above 100, and the row records what it printed.
+pub fn validate_segment_row(row: &SegmentRow<'_>) -> Result<(), DomainError> {
+    require_text("segment_row_id", row.segment_row_id)?;
+    require_text("source_id", row.source_id)?;
+    if !crate::lake::is_feature_set(row.source_id) {
+        return Err(invalid(
+            "source_id",
+            format!(
+                "{:?} is not [a-z0-9]+(_[a-z0-9]+)* — it is the partition's source= segment",
+                row.source_id
+            ),
+        ));
+    }
+    require_text("source_revision", row.source_revision)?;
+    require_instrument_id("instrument_id", row.instrument_id)?;
+    require_text("filing_id", row.filing_id)?;
+    require_text("form", row.form)?;
+    FiscalKind::from_code(row.fiscal_kind).map_err(|_| {
+        invalid(
+            "fiscal_kind",
+            format!(
+                "unknown fiscal kind {:?} (one of {})",
+                row.fiscal_kind,
+                codes(&FiscalKind::ALL.map(FiscalKind::code))
+            ),
+        )
+    })?;
+    require_date("fiscal_start", row.fiscal_start)?;
+    require_date("fiscal_end", row.fiscal_end)?;
+    if row.fiscal_start > row.fiscal_end {
+        return Err(invalid(
+            "fiscal_start",
+            format!(
+                "fiscal_start {} is after fiscal_end {}",
+                date_label(row.fiscal_start),
+                date_label(row.fiscal_end)
+            ),
+        ));
+    }
+    SegmentScope::from_code(row.scope).map_err(|_| {
+        invalid(
+            "scope",
+            format!(
+                "unknown segment scope {:?} (one of {})",
+                row.scope,
+                codes(&SegmentScope::ALL.map(SegmentScope::code))
+            ),
+        )
+    })?;
+    SegmentBasis::from_code(row.basis).map_err(|_| {
+        invalid(
+            "basis",
+            format!(
+                "unknown segment basis {:?} (one of {})",
+                row.basis,
+                codes(&SegmentBasis::ALL.map(SegmentBasis::code))
+            ),
+        )
+    })?;
+    require_text("axis", row.axis)?;
+    require_text("member_raw", row.member_raw)?;
+    require_text("segment_name", row.segment_name)?;
+    require_text("metric_id", row.metric_id)?;
+
+    validate_scaled_value("value_raw", "value_scale", row.value_raw, row.value_scale)?;
+    match (row.value_raw, row.currency) {
+        (Some(_), None) => {
+            return Err(invalid(
+                "currency",
+                "an amount without a currency is not an amount — state the currency the filing \
+                 prints",
+            ));
+        }
+        (None, Some(_)) => {
+            return Err(invalid(
+                "currency",
+                "a currency without an amount states nothing — a share-only row has no currency",
+            ));
+        }
+        (Some(_), Some(currency)) => require_currency("currency", currency)?,
+        (None, None) => {}
+    }
+    validate_scaled_value("share_raw", "share_scale", row.share_raw, row.share_scale)?;
+    if row.value_raw.is_none() && row.share_raw.is_none() {
+        return Err(invalid(
+            "value_raw",
+            "neither an amount nor a share — a member the filing gives no figure for is not a \
+             row of this dataset",
+        ));
+    }
+
+    require_text("attrs_json", row.attrs_json)?;
+    require_quality("quality", row.quality)?;
+    let digest = Sha256::digest(row.attrs_json.as_bytes());
+    if row.attrs_sha256 != digest.as_slice() {
+        return Err(invalid(
+            "attrs_sha256",
+            format!(
+                "does not hash attrs_json: recorded {}, computed {}",
+                hex::encode(row.attrs_sha256),
+                hex::encode(digest)
+            ),
+        ));
+    }
+
+    // The filer's market dates a date-only availability (a DART receipt date
+    // is a Seoul date).
+    validate_availability(&Availability {
+        occurred_at_ns: None,
+        occurred_field: "occurred_at_ns",
+        available_at_ns: row.available_at_ns,
+        available_date: row.available_date,
+        availability_policy: row.availability_policy,
+        ingested_at_ns: row.ingested_at_ns,
+        market: Some(market_id_of(row.instrument_id)?),
+    })?;
+    validate_revision(row.segment_row_id, row.revision, row.supersedes)
+}
+
 /// The `value_id` of a `daily_values` row: source, market, ticker, session,
 /// metric and revision — the same fields always make the same id, so a
 /// re-observation is the same row and a restatement a new one.
@@ -2858,6 +3111,112 @@ impl<'a> RelationColumns<'a> {
     }
 }
 
+/// Column handles of one `segments.v1` batch.
+struct SegmentColumns<'a> {
+    segment_row_id: &'a StringArray,
+    source_id: &'a StringArray,
+    source_revision: &'a StringArray,
+    instrument_id: &'a StringArray,
+    filing_id: &'a StringArray,
+    form: &'a StringArray,
+    fiscal_kind: &'a StringArray,
+    fiscal_start: &'a Date32Array,
+    fiscal_end: &'a Date32Array,
+    scope: &'a StringArray,
+    basis: &'a StringArray,
+    axis: &'a StringArray,
+    member_raw: &'a StringArray,
+    segment_name: &'a StringArray,
+    metric_id: &'a StringArray,
+    value_raw: &'a Int64Array,
+    value_scale: &'a UInt8Array,
+    currency: &'a StringArray,
+    share_raw: &'a Int64Array,
+    share_scale: &'a UInt8Array,
+    available_at_ns: &'a Int64Array,
+    available_date: &'a Date32Array,
+    availability_policy: &'a StringArray,
+    ingested_at_ns: &'a Int64Array,
+    revision: &'a UInt32Array,
+    supersedes: &'a StringArray,
+    attrs_json: &'a StringArray,
+    attrs_sha256: &'a FixedSizeBinaryArray,
+    quality: &'a StringArray,
+}
+
+impl<'a> SegmentColumns<'a> {
+    fn new(batch: &'a RecordBatch) -> Result<Self, DomainError> {
+        Ok(SegmentColumns {
+            segment_row_id: column(batch, "segment_row_id")?,
+            source_id: column(batch, "source_id")?,
+            source_revision: column(batch, "source_revision")?,
+            instrument_id: column(batch, "instrument_id")?,
+            filing_id: column(batch, "filing_id")?,
+            form: column(batch, "form")?,
+            fiscal_kind: column(batch, "fiscal_kind")?,
+            fiscal_start: column(batch, "fiscal_start")?,
+            fiscal_end: column(batch, "fiscal_end")?,
+            scope: column(batch, "scope")?,
+            basis: column(batch, "basis")?,
+            axis: column(batch, "axis")?,
+            member_raw: column(batch, "member_raw")?,
+            segment_name: column(batch, "segment_name")?,
+            metric_id: column(batch, "metric_id")?,
+            value_raw: column(batch, "value_raw")?,
+            value_scale: column(batch, "value_scale")?,
+            currency: column(batch, "currency")?,
+            share_raw: column(batch, "share_raw")?,
+            share_scale: column(batch, "share_scale")?,
+            available_at_ns: column(batch, "available_at_ns")?,
+            available_date: column(batch, "available_date")?,
+            availability_policy: column(batch, "availability_policy")?,
+            ingested_at_ns: column(batch, "ingested_at_ns")?,
+            revision: column(batch, "revision")?,
+            supersedes: column(batch, "supersedes")?,
+            attrs_json: column(batch, "attrs_json")?,
+            attrs_sha256: column(batch, "attrs_sha256")?,
+            quality: column(batch, "quality")?,
+        })
+    }
+
+    fn row(&self, index: usize) -> Result<SegmentRow<'a>, DomainError> {
+        if self.attrs_sha256.is_null(index) {
+            return Err(invalid("attrs_sha256", "NULL in a non-nullable column"));
+        }
+        Ok(SegmentRow {
+            segment_row_id: text(self.segment_row_id, index, "segment_row_id")?,
+            source_id: text(self.source_id, index, "source_id")?,
+            source_revision: text(self.source_revision, index, "source_revision")?,
+            instrument_id: text(self.instrument_id, index, "instrument_id")?,
+            filing_id: text(self.filing_id, index, "filing_id")?,
+            form: text(self.form, index, "form")?,
+            fiscal_kind: text(self.fiscal_kind, index, "fiscal_kind")?,
+            fiscal_start: number(self.fiscal_start, index, "fiscal_start")?,
+            fiscal_end: number(self.fiscal_end, index, "fiscal_end")?,
+            scope: text(self.scope, index, "scope")?,
+            basis: text(self.basis, index, "basis")?,
+            axis: text(self.axis, index, "axis")?,
+            member_raw: text(self.member_raw, index, "member_raw")?,
+            segment_name: text(self.segment_name, index, "segment_name")?,
+            metric_id: text(self.metric_id, index, "metric_id")?,
+            value_raw: opt_number(self.value_raw, index),
+            value_scale: opt_number(self.value_scale, index),
+            currency: opt_text(self.currency, index),
+            share_raw: opt_number(self.share_raw, index),
+            share_scale: opt_number(self.share_scale, index),
+            available_at_ns: opt_number(self.available_at_ns, index),
+            available_date: opt_number(self.available_date, index),
+            availability_policy: text(self.availability_policy, index, "availability_policy")?,
+            ingested_at_ns: number(self.ingested_at_ns, index, "ingested_at_ns")?,
+            revision: number(self.revision, index, "revision")?,
+            supersedes: opt_text(self.supersedes, index),
+            attrs_json: text(self.attrs_json, index, "attrs_json")?,
+            attrs_sha256: self.attrs_sha256.value(index),
+            quality: text(self.quality, index, "quality")?,
+        })
+    }
+}
+
 struct DailyValueColumns<'a> {
     value_id: &'a StringArray,
     market: &'a StringArray,
@@ -3161,6 +3520,23 @@ fn corporate_action_logical_key(row: &CorporateActionRow<'_>) -> String {
 /// of the same logical edge.
 fn relation_logical_key(row: &RelationRow<'_>) -> String {
     logical_key(&[row.source_id, row.source_edge_id, row.relation_kind])
+}
+
+/// One member's metric of one company's fiscal period and statement scope as
+/// one source states it, without the revision. `filing_id` is not part of it:
+/// an amended report arrives under a new filing id and restates the same
+/// figure, so including it would make every correction a different fact.
+fn segment_logical_key(row: &SegmentRow<'_>) -> String {
+    logical_key(&[
+        row.source_id,
+        row.instrument_id,
+        &row.fiscal_start.to_string(),
+        &row.fiscal_end.to_string(),
+        row.scope,
+        row.axis,
+        row.member_raw,
+        row.metric_id,
+    ])
 }
 
 /// One source's value of one metric of one ticker's session, without the
@@ -3476,6 +3852,35 @@ pub fn validate_relations_batches(batches: &[RecordBatch]) -> Result<(), DomainE
     lineage.resolve("edge_id")
 }
 
+/// Validates every row of a `segments.v1` batch.
+pub fn validate_segments_batch(batch: &RecordBatch) -> Result<(), DomainError> {
+    validate_segments_batches(std::slice::from_ref(batch))
+}
+
+/// Validates every row of every `segments.v1` batch of one commit request,
+/// plus one row per (logical member figure, revision) and in-request lineage.
+pub fn validate_segments_batches(batches: &[RecordBatch]) -> Result<(), DomainError> {
+    let mut lineage = Lineage::new();
+    let mut index = 0;
+    for batch in batches {
+        let columns = SegmentColumns::new(batch)?;
+        for position in 0..batch.num_rows() {
+            let row = columns.row(position).map_err(|err| at_row(index, err))?;
+            validate_segment_row(&row).map_err(|err| at_row(index, err))?;
+            lineage.observe(
+                index,
+                row.segment_row_id,
+                segment_logical_key(&row),
+                row.revision,
+                row.supersedes,
+                true,
+            )?;
+            index += 1;
+        }
+    }
+    lineage.resolve("segment_row_id")
+}
+
 /// Hands every row of a committed `daily_values.v1` batch to `visit`, in
 /// batch order, after the same per-row validation a commit runs — the
 /// reader's side (a row that no longer validates is an error, never skipped).
@@ -3643,6 +4048,7 @@ pub fn has_supersedes_lineage(dataset: &str) -> bool {
             | EVENTS_DATASET
             | CORPORATE_ACTIONS_DATASET
             | RELATIONS_DATASET
+            | SEGMENTS_DATASET
             | DAILY_VALUES_DATASET
             | REGULAR_SESSION_VALUES_DATASET
             | INVESTOR_FLOWS_DATASET
@@ -3705,6 +4111,19 @@ fn lineage_rows(dataset: &str, batches: &[RecordBatch]) -> Result<Vec<LineageRow
                     out.push((
                         row.edge_id.to_owned(),
                         relation_logical_key(&row),
+                        row.revision,
+                        row.supersedes.map(str::to_owned),
+                    ));
+                    index += 1;
+                }
+            }
+            SEGMENTS_DATASET => {
+                let columns = SegmentColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    out.push((
+                        row.segment_row_id.to_owned(),
+                        segment_logical_key(&row),
                         row.revision,
                         row.supersedes.map(str::to_owned),
                     ));
@@ -4080,6 +4499,38 @@ pub fn validate_partition(
                                     "row belongs in partition {expected:?} (source = {}, period \
                                      = {}) but the commit addresses {partition:?}",
                                     row.source_id, row.period
+                                ),
+                            ),
+                        ));
+                    }
+                    index += 1;
+                }
+            }
+            SEGMENTS_DATASET => {
+                let columns = SegmentColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    let year = date32_year(row.fiscal_end).map_err(|_| {
+                        at_row(
+                            index,
+                            invalid(
+                                "fiscal_end",
+                                format!("day count {} has no calendar year", row.fiscal_end),
+                            ),
+                        )
+                    })?;
+                    let expected = crate::lake::segments_partition_segment(row.source_id, year)
+                        .map_err(|err| at_row(index, err))?;
+                    if partition != expected {
+                        return Err(at_row(
+                            index,
+                            invalid(
+                                "fiscal_end",
+                                format!(
+                                    "row belongs in partition {expected:?} (source = {}, \
+                                     fiscal_end = {}) but the commit addresses {partition:?}",
+                                    row.source_id,
+                                    date_label(row.fiscal_end)
                                 ),
                             ),
                         ));
@@ -4494,6 +4945,50 @@ pub fn relations_batch(rows: &[RelationRow<'_>]) -> Result<RecordBatch, DomainEr
     ];
     let encoded = batch(relations_schema(), columns)?;
     validate_relations_batch(&encoded)?;
+    Ok(encoded)
+}
+
+/// Validates `rows` and encodes them as one `segments.v1` batch.
+pub fn segments_batch(rows: &[SegmentRow<'_>]) -> Result<RecordBatch, DomainError> {
+    require_rows(rows.len())?;
+    for (index, row) in rows.iter().enumerate() {
+        validate_segment_row(row).map_err(|err| at_row(index, err))?;
+    }
+    let digests = FixedSizeBinaryArray::try_from_iter(rows.iter().map(|row| row.attrs_sha256))
+        .map_err(|err| invalid("attrs_sha256", err.to_string()))?;
+    let columns: Vec<ArrayRef> = vec![
+        utf8(rows.iter().map(|row| row.segment_row_id)),
+        utf8(rows.iter().map(|row| row.source_id)),
+        utf8(rows.iter().map(|row| row.source_revision)),
+        utf8(rows.iter().map(|row| row.instrument_id)),
+        utf8(rows.iter().map(|row| row.filing_id)),
+        utf8(rows.iter().map(|row| row.form)),
+        utf8(rows.iter().map(|row| row.fiscal_kind)),
+        date32(rows.iter().map(|row| row.fiscal_start)),
+        date32(rows.iter().map(|row| row.fiscal_end)),
+        utf8(rows.iter().map(|row| row.scope)),
+        utf8(rows.iter().map(|row| row.basis)),
+        utf8(rows.iter().map(|row| row.axis)),
+        utf8(rows.iter().map(|row| row.member_raw)),
+        utf8(rows.iter().map(|row| row.segment_name)),
+        utf8(rows.iter().map(|row| row.metric_id)),
+        opt_i64(rows.iter().map(|row| row.value_raw)),
+        opt_u8(rows.iter().map(|row| row.value_scale)),
+        opt_utf8(rows.iter().map(|row| row.currency)),
+        opt_i64(rows.iter().map(|row| row.share_raw)),
+        opt_u8(rows.iter().map(|row| row.share_scale)),
+        opt_i64(rows.iter().map(|row| row.available_at_ns)),
+        opt_date32(rows.iter().map(|row| row.available_date)),
+        utf8(rows.iter().map(|row| row.availability_policy)),
+        i64(rows.iter().map(|row| row.ingested_at_ns)),
+        u32(rows.iter().map(|row| row.revision)),
+        opt_utf8(rows.iter().map(|row| row.supersedes)),
+        utf8(rows.iter().map(|row| row.attrs_json)),
+        Arc::new(digests),
+        utf8(rows.iter().map(|row| row.quality)),
+    ];
+    let encoded = batch(segments_schema(), columns)?;
+    validate_segments_batch(&encoded)?;
     Ok(encoded)
 }
 
