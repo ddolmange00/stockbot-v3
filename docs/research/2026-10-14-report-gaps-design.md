@@ -200,6 +200,96 @@ US:
 - stock-filings: 받기 두 개.
 - stock-host: `Sources`·`Needs`·statements 절·valuation 절.
 
+## RPT-N3–N8 리포트 생산자 — 설계 (10-14)
+
+**실측 (읽기 전용, 10-14)**
+- 리포트는 이미 칸을 잡아 두고 원인만 냅니다: `CONSENSUS_ESTIMATES/HISTORY_NOT_PRODUCED`·`SURPRISE_NOT_PRODUCED`(earnings.rs), `DILUTION_LEDGER_NOT_PRODUCED`(dilution.rs), `RISK_FACTORS_NOT_PRODUCED`(risks.rs), `FOREIGN_LIMIT/OWNERSHIP_NOT_PRODUCED`(market.rs·cover.rs), `SEGMENTS/RELATIONS_NOT_PRODUCED`(business.rs).
+- 원 응답 보관:
+  - KIS 의견(FHKST663300C0·663400C0)·추정실적(HHKST668300C0)은 원 응답이 어디에도 없습니다. 추정실적은 `features.v1 set=kr_est` 숫자 칸만 남고, 2026-10 부터라 약 2주치입니다. `dataN` 열이 어느 회계연도·계정인지는 아직 확인되지 않았습니다.
+  - DART 지배구조 응답(`cvbdIsDecsn`·`bdwtIsDecsn`·`piicDecsn`·`elestock`·`majorstock`)은 provider_cache `kind=governance` 에 원문 그대로 있습니다. 다만 분석했던 종목만 있습니다(005930 elestock 3,371행 전체).
+  - `filing_documents.v1`(KR 만) 1/8 표본 1,063건 중 전환가액 17·전환청구 4·최대주주 135·잠정 33·사업보고서 10건입니다. 공개 공시 원문이 파서 fixture 로 쓸 만큼 있습니다.
+- 받는 곳이 없는 것:
+  - 최대주주 현황(`hyslrSttus`)을 받는 코드는 없습니다.
+  - 전환가액조정·전환청구권행사(거래소공시 I)는 API 가 없습니다. 제목만 `events.v1 source=dart_list_poll` 에 있습니다(전 종목은 10-14 부터).
+  - US 10-K Item 1A 추출기가 없습니다(Item 1 의 끝 표지로만 씀).
+  - inquire-price 의 외국인 소진율 필드(`hts_frgn_ehrt`·`frgn_hldn_qty`)는 어느 코드도 읽지 않습니다. fixture 는 잘려 있어 실응답 1회로 확인해야 합니다.
+- 이미 있는 원천:
+  - US Alpha Vantage `EARNINGS_ESTIMATES` 스냅숏이 `events.v1 source=alpha_vantage EARNINGS_ESTIMATE_SNAPSHOT` 에 원문 그대로 쌓입니다(7일 순환, 하루 약 20 호출). 응답 안에 `eps_estimate_average_*_days_ago` 가 있어(fixture 에서 30일 전 확인, 7·60·90일 전은 AV 문서 기준) 수정 추이를 그 자체로 압니다.
+  - KSD 보호예수는 `events.v1 source=kis_ksd` 로 이미 리포트가 읽습니다.
+  - relations.v1 은 5개 원천으로 live 입니다. kr-relations 브랜치(C:\t\krrel)는 Python 56c888ef(DART 매출처/매입처 표 → CUSTOMER/SUPPLIER)와 Rust bbb04af6(segments.v1 초안, 미컴파일)이 HEAD 에 병합되지 않았습니다.
+
+**공통 규칙** (N1 과 같음)
+- 생산자는 Rust 입니다(`stock-filings` 받기, `stock-analysis` 정규화·bin).
+- 받은 원 응답은 provider_cache 에 키로 남기고, 정규화 행은 analysis lake 열 지향 데이터셋에 둡니다.
+- 시각: `available_at`(그 공시·응답이 알려진 때)과 as-of 를 지킵니다. 이력은 받은 날마다 쌓이는 관찰입니다.
+- 없는 값은 행을 쓰지 않습니다(0 금지). 리포트의 원인 코드가 무엇이 빠졌는지 말합니다.
+- 받기마다 호출 상한·속도·다시 묻기(`asked_*`)를 둡니다. 비밀은 env 파일에서 이름으로만 읽습니다.
+- fixture 는 provider_cache·filing_documents·events 의 실응답 표본(공개 자료)입니다. 원 응답이 없는 KIS 두 TR 은 설치 때 1회 받아서 넣습니다(예약 작업, 값 미출력).
+
+**N3 `consensus.v1`** — 한 행 = 종목 × 관찰일 × 항목.
+- 항목: `ESTIMATE`(회계기간 · 계정 · 평균/최고/최저/증권사 수), `TARGET`(증권사 · 목표가 · 의견 · 직전 의견), `RECOMMENDATION`(US 월별 매수/중립/매도 수), `SURPRISE`(분기 · 실적 · 발표 직전 컨센서스 · 차이율).
+- KR:
+  - `stock-filings kis-consensus` 가 FHKST663300C0(+663400C0)·HHKST668300C0 를 종목마다 하루 1회 받습니다. 키는 `KIS_QUOTE_*` 이고 원문은 provider_cache `source=kis kind=consensus` 에 둡니다.
+  - 의견 행은 각 의견의 `stck_bsop_date` 가 관찰일입니다. 365일 창이라 목표가·의견 이력은 첫날부터 1년치가 있습니다.
+  - 추정실적 `dataN` 의미는 설치 때 실응답 1건으로 확정한 뒤 열 매핑을 고정합니다. 그전까지 행을 쓰지 않습니다.
+  - KR 서프라이즈 = 잠정실적(공정공시) 접수 시각 직전 관찰일의 컨센서스 대비입니다. 잠정 수치는 dart_document_metrics 의 잠정실적 파서 결과(filing_documents)를 읽습니다.
+- US:
+  - ESTIMATE·수정 추이는 `events.v1` alpha_vantage 원문을 읽기만 합니다(새 호출 없음).
+  - SURPRISE 는 Finnhub `/stock/earnings`(actual·estimate·surprise, 무료)를 종목 순환으로 받고 원문을 provider_cache `source=finnhub` 에 둡니다.
+  - RECOMMENDATION 은 Finnhub `/stock/recommendation`(월별 이력 그 자체)입니다.
+- 리포트:
+  - earnings `revenue_fy1`·`operating_profit_fy1`·`eps_fy1·fy2` 는 최신 ESTIMATE 에서, 1주·1개월·3개월 전 칸은 그 시각 관찰에서 채웁니다.
+  - US 는 AV 의 `*_days_ago` 를 씁니다.
+  - surprise 표는 SURPRISE 행에서 채웁니다.
+
+**N7 외국인 소진율·보유** (가장 작음)
+- 실응답 1건으로 필드를 확인한 뒤 정합니다. 이미 inquire-price 를 매일 부르는 `kis_symbol_observe`(features `set=kr_status`, 20:10 KST)가 그 응답에서 `hts_frgn_ehrt`·`frgn_hldn_qty` 두 칸을 더 남깁니다. 호출이 늘지 않습니다.
+- Rust 로 새로 받으면 같은 TR 을 하루 2.6k 번 더 부르게 됩니다. → **결정 필요 ①**: 기존 Python 일과에 두 칸을 더할지(권장), Rust 새 받기로 할지.
+- 리포트 market·cover 칸은 그 feature 의 최신 값과 날짜로 채웁니다.
+
+**N5 `ownership.v1`**
+- KR:
+  - `stock-filings dart-ownership` 이 종목마다 `elestock`·`majorstock`(창 없음, 전체 이력)·`hyslrSttus`(최대주주·특수관계인, 보고서마다 — N1 의 보고서 순회와 같은 계획)를 받습니다. 이미 캐시에 있는 회사는 다시 묻지 않습니다.
+  - 자기주식은 dart-statements 가 받는 `tesstkAcqsDspsSttus` 의 `change_qy_incnr`(소각)를 파서에 더합니다. 취득·처분 결정은 dart_ds005 이벤트를 읽습니다.
+  - 지금 30일 창 JSON(`ownership_events.v1`)은 이 데이터셋이 대신합니다. 브리핑 소비자는 옮긴 뒤 지웁니다(그건 84·de 와 협의).
+- US:
+  - Form 4 전체 이력은 submissions 의 Form 4 목록과 각 XML 입니다(종목당 수십~수백 호출). 이건 **결정 필요 ②**: 분석·리포트를 요청한 종목만 받기(권장), 아니면 전 종목.
+  - 13D/G·13F 는 Python 생산자가 있습니다. 옮기기는 이 단위 밖입니다.
+
+**N4 `dilution.v1`** — 사채 회차마다 원장.
+- 발행 결정: 회차, 권면총액, 전환가액, 리픽싱 하한, 전환청구 기간, 만기입니다. DS005 `cvbdIsDecsn`·`bdwtIsDecsn`·`exbdIsDecsn` 를 받기로 채웁니다. 지금 CB/BW 백필이 없어서 2015 부터 회사·연도로 받습니다.
+- 그 위에 거래소공시를 쌓습니다:
+  - 전환가액조정(조정 전·후 가액, 사유, 시행일)
+  - 전환청구권행사(청구 금액, 발행 주식 수, 미전환 잔액)
+  - 원문은 `filing_documents`·`ir_notices` 의 문서 받기 코드(`fetch_document`·`decode`·`read_archive`)로 읽고 표를 해석합니다. 제목 목록은 dart_list_poll 과 list.json 백필입니다.
+- 결과: 회차마다 현 전환가·미전환 잔액·잠재 주식 수·전환 가능일입니다. 유상증자는 `piicDecsn`, 보호예수는 이미 KSD 에서 읽습니다.
+- 잔액을 확정할 수 없는 회차(청구 공시 누락 의심: 발행 주식 합계 > 권면/가액)는 원인을 붙여 잔액을 비웁니다.
+
+**N6 `risk_factors.v1`**
+- US: 최신 10-K(·10-K/A) 주 문서의 Item 1A ~ Item 1B(없으면 Item 2) 구간입니다. 굵은 소제목마다 한 행(제목·발췌 900자·위치)입니다. SEC 받기는 sec-facts 와 같은 속도 잠금을 씁니다. 리포트를 요청한 종목만 받기(권장)입니다.
+- KR: 사업보고서에는 '위험 요인' 절이 따로 없습니다(증권신고서의 투자위험요소가 그 절입니다).
+  - 사업보고서의 'II. 사업의 내용 — 위험관리 및 파생거래'와 '기타 참고사항'의 위험 서술을 씁니다.
+  - 최근 1년 증권신고서가 있으면 그 '투자위험요소'를 우선합니다.
+  - → **결정 필요 ③**: KR 위험 절의 정의(이 안 권장).
+
+**N8 `segments.v1`·`relations.v1`**
+- kr-relations 의 Python 표 해석(매출처·매입처)을 Rust `stock-filings dart-relations` 로 옮깁니다. relations.v1 은 이미 있는 계약에 `source=dart_business` 로 씁니다.
+- segments.v1 은 bbb04af6 초안(29열)을 이 브랜치에 가져와 컴파일 가능한 형태로 마칩니다:
+  - KR: 사업보고서 부문 표
+  - US: inline XBRL 차원 사실 — 지금 심층 분석 `segment_facts` 의 원천과 같은 4개 filing
+- kr-relations 브랜치 소유(그 세션)와 겹치지 않게 리드가 정해 주세요. → **결정 필요 ④**: 8f 가 가져와 마무리할지.
+
+**순서 (제안)**
+N3 → N7 → N5(KR) → N4 → N6 → N8. N3·N4 가 리포트 빈칸이 가장 많고, N7 은 칸 둘입니다.
+
+**설치 때 실행** (전부 받기 = 네트워크·키)
+- KIS 두 TR 실응답 1건 캡처: fixture·열 매핑 확정
+- kis-consensus 첫 실행(전 종목 ≈ 2.6k × 3 호출)
+- dart-ownership(≈ 2.6k × 2 + 보고서)
+- dilution 백필(DS005 회사·연도, list.json I 형 백필)
+- Finnhub earnings 순환
+- 생산자 commit
+
 ## 순서·완료
 
 1. G9(작은 고침, Python 한 곳) → 2. G4 밸류에이션 함수 + 1단·심층·리포트 연결 → 3. 빌더 내용 단계(R1 절을 배치로, `COMPANY-REPORT.md` §8 — 최종 빌드 전 필수)와 함께 G15 진입점·데스크 경로 → 4. G7 L2 생산자·요청 때 L3/L4·KSD 일정 → 5. G11 요지 상태(정지 표지 포함) → 6. RPT-N1 재무 전 계정(위 절의 ①–④).
