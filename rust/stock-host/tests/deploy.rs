@@ -2479,6 +2479,118 @@ fn the_paper_identity_exemption_covers_paper_venues_alone() {
     }
 }
 
+/// `[[live]]` (STAGE-BOUNDARIES §9-1): absent, the shadow config has no `live`
+/// key and the human pipe serves the market accounts alone; declared, it is
+/// carried as the `live` list (which loads), the human pipe serves each live
+/// account after the market ones, and the generation warns that nothing is on
+/// and names the toss-live-order build. Without the isolated identity — or
+/// under the paper identity exemption, which never covers live keys — it is
+/// refused before anything is written.
+#[test]
+fn the_live_tables_need_the_isolated_identity_and_turn_nothing_on() {
+    let world = World::new();
+    world
+        .init(&world.us_universe, world.start)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    let shadow = read_json(&world.out().join(deploy::SHADOW_CONFIG_FILE));
+    assert!(shadow.get("live").is_none(), "no [[live]]: no live key");
+
+    let operator = world.operator(&world.us_universe, world.start);
+    let text = std::fs::read_to_string(&operator).expect("operator");
+    assert!(text.contains("isolated_service_identity = true"));
+    let live = format!(
+        "\n[[live]]\naccount_id = \"KR-LIVE-1\"\nvenue = \"TOSS\"\nmarket = \"KR\"\n\
+         currency = \"KRW\"\nenv_file = '{env}'\ntoken_cache_dir = '{cache}'\n\
+         fee_schedule = \"KR-CASH-2026-01\"\n\
+         opening_cash = {{ raw = 10_000_000, scale = 0 }}\n\
+         order_notional_cap = {{ raw = 2_000_000, scale = 0 }}\n\
+         daily_new_risk_cap = {{ raw = 6_000_000, scale = 0 }}\n\
+         approved_by = \"owner\"\nsubmit_wait_ms = 5_000\ncash_max_age_ms = 30_000\n\
+         cash_validity_ms = 60_000\nunknown_escalate_after_ms = 600_000\n\
+         backup_stop_buffer_bp = 300\n",
+        env = world
+            .root
+            .0
+            .join("live-credentials")
+            .join("toss.env")
+            .display(),
+        cache = world.root.0.join("toss-token").display(),
+    );
+    let at = wall_ns() + NS;
+    let init = |name: &str, body: String| {
+        let path = world.root.0.join(name);
+        std::fs::write(&path, body).expect("operator written");
+        deploy::init(&path, at)
+    };
+
+    for (name, body) in [
+        (
+            "operator-live-unisolated.toml",
+            text.replace(
+                "isolated_service_identity = true",
+                "isolated_service_identity = false",
+            ) + &live,
+        ),
+        (
+            "operator-live-exempted.toml",
+            text.replace(
+                "isolated_service_identity = true",
+                "execd_has_broker_credentials = false\nisolated_service_identity = false\n\
+                 paper_identity_exemption = { approved_by = \"owner\", decided_on = \"2026-10-14\" }",
+            ) + &live,
+        ),
+    ] {
+        let error = init(name, body).expect_err(name);
+        assert!(
+            error.to_string().contains("[[live]] needs"),
+            "{name}: {error}"
+        );
+    }
+
+    let generated =
+        init("operator-live.toml", text + &live).unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+        generated
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("KR-LIVE-1")
+                && warning.contains("stays OFF")
+                && warning.contains(deploy::LIVE_EXECD_BUILD)),
+        "{:?}",
+        generated.warnings
+    );
+    let build = deploy::LIVE_EXECD_BUILD;
+    assert_eq!(build.matches("--bin ").count(), 1, "{build}");
+    assert!(build.contains("--bin stock-execd"), "{build}");
+    assert!(
+        build.contains("toss-live-order") && build.contains("kis-paper-order"),
+        "{build}"
+    );
+    let path = world.out().join(deploy::SHADOW_CONFIG_FILE);
+    let shadow = read_json(&path);
+    assert_eq!(shadow["live"][0]["account_id"], "KR-LIVE-1", "{shadow}");
+    assert!(shadow.get("paper").is_none(), "{shadow}");
+    let config =
+        ShadowConfig::load(&path, &generated.shadow_config_sha256).expect("the config loads");
+    assert_eq!(config.live_venues().len(), 1);
+    for file in [deploy::STOCKCTL_FILE, deploy::FIRST_BOOT_FILE] {
+        let stockctl =
+            Config::parse(&std::fs::read_to_string(world.out().join(file)).expect("stockctl toml"))
+                .expect(file);
+        let served: Vec<&str> = stockctl
+            .runtime_args
+            .windows(2)
+            .filter(|pair| pair[0] == "--human-account")
+            .map(|pair| pair[1].as_str())
+            .collect();
+        assert_eq!(
+            served,
+            ["KR-SHADOW-1", "US-SHADOW-1", "KR-LIVE-1"],
+            "{file}"
+        );
+    }
+}
+
 /// The US universe from a folder of versions (the §2 producer's,
 /// `stock_host::us_universe`): the version valid on the session the
 /// deployment trades next. An instrument the target holds an open lot of stays

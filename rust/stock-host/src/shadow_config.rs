@@ -385,6 +385,20 @@
 //! and runs Shadow without it, the account `PAPER_ACCOUNT_NOT_OPENED` or
 //! `PAPER_ACCOUNT_HOLDINGS_PRESENT` on [`PAPER_ACCOUNT_STATUS_FILE`] under the
 //! runtime's state directory.
+//!
+//! # Live accounts
+//!
+//! `live` — optional like `paper`, absent in every deployment until 정민님
+//! confirms one — lists the Toss live accounts (`crate::live_config`,
+//! `plan/impl/STAGE-BOUNDARIES.md` §9-1), validated at load from the document
+//! alone (a label no Shadow or paper account's, a fee schedule this build
+//! carries). Only an execd of the live role opens them
+//! ([`ShadowExecd::open_live`]: no Shadow account booked, no paper venue, the
+//! Shadow venues for their tapes alone); [`ShadowExecd::open`] and
+//! [`ShadowExecd::new`] ignore the list, so a Shadow or paper execd never
+//! reads a live env file. A live venue the opener refuses is `DISABLED` with
+//! its `LIVE_*` code ([`ShadowExecd::live_status`]); one that opens sends
+//! nothing until its account is ON (`execution::live_approval`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

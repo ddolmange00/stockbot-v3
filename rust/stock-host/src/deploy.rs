@@ -181,6 +181,17 @@
 //! disables every paper venue (`PAPER_ORDER_FEATURE_ABSENT`). This generator
 //! starts no process, so it cannot ask the binary which build it is.
 //!
+//! With `[[live]]` tables (`live_config::LiveVenueDecl`, one per Toss live
+//! account, every key required) the shadow config carries them as its `live`
+//! list and the human pipe serves each live account after the paper ones (its
+//! kill, pause and `LIVE_ENABLE` are its own); without them nothing changes.
+//! A live account's execd holds Toss credentials, so `[[live]]` is refused
+//! unless `[deployment]` states `execd_has_broker_credentials = true` and
+//! `isolated_service_identity = true` — the paper identity exemption never
+//! covers live keys. Declaring a live account turns nothing on: each stays
+//! `OFF` until 정민님's `LIVE_ENABLE`, and its execd must be the
+//! [`LIVE_EXECD_BUILD`] (warned on every generation).
+//!
 //! Nothing here starts a process, opens a socket or reads the collector's,
 //! the account reader's or a paper account's env file (their paths are passed
 //! through). Nothing is
@@ -387,6 +398,10 @@ pub struct OperatorFile {
     /// written to the shadow config's `paper` list; absent = none (module doc).
     #[serde(default)]
     pub paper: Vec<crate::shadow_config::PaperVenueDecl>,
+    /// `[[live]]`: the Toss live accounts (`crate::live_config`), written to
+    /// the shadow config's `live` list; absent = none (module doc).
+    #[serde(default)]
+    pub live: Vec<crate::live_config::LiveVenueDecl>,
     /// `[collector]`: what the supervised collector runs beyond what the
     /// capabilities imply; absent = nothing more.
     #[serde(default)]
@@ -594,9 +609,10 @@ pub struct IdentitiesDecl {
     /// The Windows principal that runs `stockctl stop|drain|reconcile`.
     ///
     /// The accounts the human pipe serves are not declared here: they are
-    /// every `markets.<code>.account_id` and every `[[paper]]` `account_id`
-    /// (one `--human-account` each), so each account's kill, pause, release and
-    /// resume are addressed to it and no account is left unreachable.
+    /// every `markets.<code>.account_id`, every `[[paper]]` and every `[[live]]`
+    /// `account_id` (one `--human-account` each), so each account's kill, pause,
+    /// release and resume are addressed to it and no account is left
+    /// unreachable.
     pub operator_sid: String,
     /// `--session`; absent = the services' default.
     #[serde(default)]
@@ -2219,6 +2235,11 @@ fn shadow_config(
         document["paper"] =
             serde_json::to_value(&operator.paper).map_err(|e| refuse(e.to_string()))?;
     }
+    // And the live accounts (`live_config.rs`, "[[live]]").
+    if !operator.live.is_empty() {
+        document["live"] =
+            serde_json::to_value(&operator.live).map_err(|e| refuse(e.to_string()))?;
+    }
     Ok(document)
 }
 
@@ -2347,6 +2368,11 @@ fn stockctl_files(
     }
     for paper in &operator.paper {
         runtime_args.extend(["--human-account".to_owned(), paper.account_id.clone()]);
+    }
+    // Then every `[[live]]` account: its kill and pause, and the owner's
+    // `LIVE_ENABLE` / `LIVE_DISABLE`, are addressed to it alone.
+    for live in &operator.live {
+        runtime_args.extend(["--human-account".to_owned(), live.account_id.clone()]);
     }
     let mut execd_args = common;
     let mut collector = None;
@@ -3134,6 +3160,45 @@ fn identities(ids: &IdentitiesDecl) -> Result<()> {
 pub const PAPER_EXECD_BUILD: &str =
     "cargo build --release --locked -p stock-host --bin stock-execd --features kis-paper-order";
 
+/// The build a live deployment's `stock-execd.exe` must come from, after the
+/// default build (`rust/stock-host/Cargo.toml`, features `kis-paper-order`
+/// and `toss-live-order`): one binary for both roles — the Shadow role opens
+/// the paper venues, the live role the Toss ones, and no process holds both
+/// keys (`live_config`, "The live execd").
+pub const LIVE_EXECD_BUILD: &str = "cargo build --release --locked -p stock-host --bin stock-execd \
+     --features kis-paper-order,toss-live-order";
+
+/// `[[live]]` needs an execd declared to hold broker credentials under its own
+/// service identity; the paper identity exemption covers paper keys alone
+/// (module doc). Returns the warning a live deployment carries.
+fn live_identity(operator: &OperatorFile) -> Result<Option<String>> {
+    if operator.live.is_empty() {
+        return Ok(None);
+    }
+    let deployment = &operator.deployment;
+    if deployment.paper_identity_exemption.is_some()
+        || !(deployment.execd_has_broker_credentials && deployment.isolated_service_identity)
+    {
+        return Err(refuse(
+            "[[live]] needs deployment.execd_has_broker_credentials = true and \
+             deployment.isolated_service_identity = true, without a paper identity exemption: \
+             the live execd holds Toss credentials, which no exemption covers",
+        ));
+    }
+    let accounts: Vec<&str> = operator
+        .live
+        .iter()
+        .map(|live| live.account_id.as_str())
+        .collect();
+    Ok(Some(format!(
+        "[[live]] declared ({}): every account stays OFF until 정민님's LIVE_ENABLE; its execd \
+         must be the toss-live-order build ({LIVE_EXECD_BUILD}) running the live role under its \
+         own service identity, the Toss env file readable by that identity alone — this \
+         generation supervises no live-role execd (STAGE-BOUNDARIES §9-5)",
+        accounts.join(", ")
+    )))
+}
+
 #[allow(clippy::too_many_lines)]
 /// `[[paper]]` needs an execd that is declared to hold broker credentials and
 /// runs as its own service identity — or 대표님's paper identity exemption,
@@ -3194,6 +3259,9 @@ fn generate(operator: OperatorFile, now_ns: i64, staged: bool) -> Result<Generat
     identities(&operator.identities)?;
     if let Some(exempted) = paper_identity(&operator)? {
         warnings.push(exempted);
+    }
+    if let Some(live) = live_identity(&operator)? {
+        warnings.push(live);
     }
     if !operator.paper.is_empty() {
         warnings.push(format!(
