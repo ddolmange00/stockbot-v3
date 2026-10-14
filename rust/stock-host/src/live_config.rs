@@ -721,6 +721,55 @@ pub fn open_live_venues(
     (venues, disabled)
 }
 
+/// The argument vector of a live execd its scheduled task started
+/// (`stock-execd-live.exe --stockctl-config <stockctl.toml>`, the task's one
+/// fixed action): exactly what stockctl would have spawned — `[live_execd]`'s
+/// state directory, then its arguments — and `true` (adopted: its control
+/// channel is the control pipe, not stdin/stdout). Any other vector is
+/// returned as it is with `false`. The task carries no argument that changes
+/// with a release (the shadow config's digest does), so it is registered once
+/// and a deploy never re-enters the account's password.
+///
+/// # Errors
+///
+/// `--stockctl-config` beside another argument, a file that does not read or
+/// parse, no `[live_execd]` table, or a state directory that is not UTF-8.
+pub fn adopted_argv(argv: Vec<String>) -> Result<(Vec<String>, bool)> {
+    let refused = |reason: String| {
+        HostError::Domain(stock_domain::error::DomainError::InvalidField {
+            field: "--stockctl-config".to_string(),
+            reason,
+        })
+    };
+    let Some(at) = argv.iter().position(|arg| arg == "--stockctl-config") else {
+        return Ok((argv, false));
+    };
+    let only = "--stockctl-config <stockctl.toml> is the live execd task's only argument";
+    let [_, path] = argv.as_slice() else {
+        return Err(refused(only.to_string()));
+    };
+    if at != 0 {
+        return Err(refused(only.to_string()));
+    }
+    let text =
+        std::fs::read_to_string(path).map_err(|error| refused(format!("{path}: {error}")))?;
+    let config = crate::supervisor::config::Config::parse(&text)
+        .map_err(|error| refused(format!("{path}: {error}")))?;
+    let live = config.live_execd.ok_or_else(|| {
+        refused(format!(
+            "{path}: no [live_execd] table - this deployment runs no live execd"
+        ))
+    })?;
+    let state_dir = live
+        .state_dir
+        .to_str()
+        .ok_or_else(|| refused("[live_execd] state_dir is not UTF-8".to_string()))?
+        .to_owned();
+    let mut assembled = vec![state_dir];
+    assembled.extend(live.args);
+    Ok((assembled, true))
+}
+
 /// Whether this process runs the live execd image
 /// (`crate::cutover::LIVE_EXECD_IMAGE`): only it may take the live role, and
 /// it may take no other — the cold-boot inventory tells the two execds apart
@@ -1314,6 +1363,55 @@ mod tests {
         // Another principal than the one this process runs as: refused.
         icacls(&["/remove:g", "*S-1-1-0"]);
         assert!(env_file_private(&path, "S-1-5-21-1-2-3-999999").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The live execd task's one fixed argument becomes exactly the argv
+    /// stockctl would have spawned; anything else passes unchanged.
+    #[test]
+    fn the_task_argument_reads_the_live_execd_table() {
+        let dir = std::env::temp_dir().join(format!("live-argv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = if cfg!(windows) {
+            "C:/stock/state/live-execd"
+        } else {
+            "/stock/state/live-execd"
+        };
+        let file = dir.join("stockctl.toml");
+        std::fs::write(
+            &file,
+            format!(
+                "[live_execd]\nstate_dir = '{state}'\nargs = [\"--execd-role\", \"live\"]\n\
+                 task = '\\STOCK\\STOCK Live execd'\npipe_namespace = \"stock-live\"\n\
+                 sid = \"S-1-5-21-1-2-3-1002\"\n"
+            ),
+        )
+        .unwrap();
+        let path = file.to_str().unwrap().to_owned();
+        let (argv, adopted) =
+            adopted_argv(vec!["--stockctl-config".to_owned(), path.clone()]).unwrap();
+        assert!(adopted);
+        assert_eq!(argv, [state, "--execd-role", "live"]);
+        // Anything else: unchanged, not adopted.
+        let plain = vec![state.to_owned(), "--execd-role".to_owned()];
+        assert_eq!(adopted_argv(plain.clone()).unwrap(), (plain, false));
+        // The flag beside another argument, or a file without the table.
+        assert!(
+            adopted_argv(vec![
+                "--stockctl-config".to_owned(),
+                path,
+                "--execd-role".to_owned()
+            ])
+            .is_err()
+        );
+        std::fs::write(&file, "").unwrap();
+        assert!(
+            adopted_argv(vec![
+                "--stockctl-config".to_owned(),
+                file.to_str().unwrap().to_owned()
+            ])
+            .is_err()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
