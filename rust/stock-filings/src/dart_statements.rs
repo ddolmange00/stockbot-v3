@@ -157,7 +157,7 @@ pub struct Ask {
 }
 
 /// Whether an asked entry still stands (module doc).
-fn asked_stands(asked_at_ns: Option<i64>, due: NaiveDate, today: NaiveDate) -> bool {
+pub(crate) fn asked_stands(asked_at_ns: Option<i64>, due: NaiveDate, today: NaiveDate) -> bool {
     let Some(at) = asked_at_ns else {
         return false;
     };
@@ -277,7 +277,7 @@ pub fn read_answer(body: &str, report: Option<(i32, &str)>) -> Answer {
 }
 
 /// Asks one endpoint (module doc's retries); `report` = the financial report check.
-async fn ask(
+pub(crate) async fn ask(
     client: &reqwest::Client,
     url: &str,
     query: &[(&str, &str)],
