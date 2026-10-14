@@ -196,18 +196,23 @@ impl<'a> Display<'a> {
         })
     }
 
-    /// `candidate_grade` of a candidate: the §3-3 grade, playbook score,
-    /// breakdown and sources the runner restated on the scenario's valuation
-    /// document (`composition/runner.rs` `grade_document`), with
-    /// `blank_reason` = why it is stale; or a blank with its reason. The
-    /// surface grades nothing itself.
+    /// `candidate_grade` of a candidate: what the runner restated on the
+    /// scenario's valuation document (`composition/runner.rs`
+    /// `grade_document`) — for S04 the §3-3 grade, playbook score, breakdown
+    /// and sources with the screen; for every other package its `rule`,
+    /// `rule_version`, `screen`, `screeners` and `candidate_types` only (de R1
+    /// 74515b40d: the grade keys absent = no grading rule) — with
+    /// `blank_reason` = why it is stale. Without it, `grade: null` and a
+    /// registry cause (`desk.toml`): `DESK_SCENARIO_NOT_PUBLISHED` (no scenario
+    /// document) or `DESK_CANDIDATE_SCREEN_ABSENT` (a document without the
+    /// key). The surface grades nothing itself.
     pub fn candidate_grade(&self, candidate_id: &str) -> Value {
         let publication = self.publication_reason();
-        let grade = self
+        let found = self
             .valuation("SCENARIO", candidate_id)
-            .and_then(|doc| doc.get("candidate_grade"));
-        match grade {
-            Some(Value::Object(doc)) => {
+            .map(|doc| doc.get("candidate_grade"));
+        match found {
+            Some(Some(Value::Object(doc))) => {
                 let mut doc = doc.clone();
                 doc.insert(
                     "blank_reason".into(),
@@ -215,12 +220,14 @@ impl<'a> Display<'a> {
                 );
                 Value::Object(doc)
             }
-            _ => json!({
+            found => json!({
                 "grade": null,
-                "blank_reason": publication.unwrap_or_else(|| {
-                    "러너가 이 후보의 등급을 게시하지 않음 — S04 후보가 아니거나 시나리오·완료 일봉이 없음"
-                        .to_string()
+                "cause": desk_cause(if found.is_some() {
+                    "DESK_CANDIDATE_SCREEN_ABSENT"
+                } else {
+                    "DESK_SCENARIO_NOT_PUBLISHED"
                 }),
+                "blank_reason": publication.map_or(Value::Null, Value::String),
             }),
         }
     }
@@ -392,6 +399,11 @@ pub fn decorate_candidate(row: &mut Value, display: Display<'_>) {
         map.insert("current".into(), display.mark(&instrument));
         map.insert("distance".into(), display.distance(&id));
     }
+}
+
+/// A registry cause of the desk owner (`stock-reasons/registry/desk.toml`) without arguments.
+pub(crate) fn desk_cause(code: &str) -> Value {
+    json!({"owner": "desk", "code": code, "args": {}})
 }
 
 /// Adds `valuation` to a position row (`runtime::position_row`).

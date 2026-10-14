@@ -891,6 +891,27 @@ pub fn candidate_by_id(
     })
 }
 
+/// The candidate's `candidate_tag` row (`candidate_tags.v1`, runtime generation 15 — recorded once
+/// after discovery by the display publisher, `composition/candidate_tags.rs`): `None` before it is
+/// recorded, the parse error when the document is not a `CandidateTagsDoc`.
+pub fn candidate_tags_of(
+    conn: &Connection,
+    candidate_id: &str,
+) -> Sql<Option<Result<stock_strategy::candidate_tags::CandidateTagsDoc, String>>> {
+    conn.query_row(
+        "SELECT tags_json FROM candidate_tag WHERE candidate_id = ?1",
+        [candidate_id],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()
+    .map(|found| {
+        found.map(|json| {
+            serde_json::from_str(&json)
+                .map_err(|error| format!("candidate_tags.v1 로 읽을 수 없음 — {error}"))
+        })
+    })
+}
+
 /// Candidates of one lane, newest first (request-time). `state` and the
 /// optional `entry_state`/`terminal_reason` are the table's own vocabulary.
 pub fn lane_rows(

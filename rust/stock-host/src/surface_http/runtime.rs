@@ -3625,15 +3625,24 @@ pub fn candidate(
             .collect();
         let market = opened.instruments.market(&candidate.instrument_id);
         let shown = read::display_facts(conn, &mut defects).map_err(sql_refused)?;
+        let now_ns = now_us.saturating_mul(NANOS_PER_MICRO);
+        let facts_display = display::Display::from_display(&shown, now_ns);
         let mut row = candidate_row(&candidate, &opened.instruments, None, names);
-        display::decorate_candidate(
-            &mut row,
-            display::Display::from_display(&shown, now_us.saturating_mul(NANOS_PER_MICRO)),
-        );
+        display::decorate_candidate(&mut row, facts_display);
+        // ③ (lead 6e 2026-10-14): the runner's own record of the candidate is its detail — what
+        // it restated on the scenario's valuation document, the tags it recorded at discovery,
+        // the capital rank of its setup pair.
+        let tags = match read::candidate_tags_of(conn, id) {
+            Ok(found) => tags_json(found),
+            Err(error) => tags_unreadable(&error.to_string()),
+        };
         let mut data = json!({
             "market": market,
             "market_blank_reason": market.is_none().then(|| market_unmapped(&opened.instruments)),
             "candidate": row,
+            "candidate_grade": facts_display.candidate_grade(id),
+            "tags": tags,
+            "capital_rank": super::setup_screen::candidate_capital_rank(config, &candidate, now_ns),
             "no_trades": no_trades,
             "tape_links": links,
             "decision_evidence": decision_evidence,
@@ -3647,6 +3656,40 @@ pub fn candidate(
         return Ok((data, opened.files));
     }
     Err(Refused::NotFound(format!("후보 {id} 없음")))
+}
+
+/// `tags` of `ui.runtime_candidate.v1`: the candidate's `candidate_tag` row as recorded — its
+/// status, rule, the instants it was screened at and is as of, the tags present and undecided
+/// (each `{tag, family}`) and why there are none — or `null` cells with the registry cause.
+fn tags_json(
+    found: Option<Result<stock_strategy::candidate_tags::CandidateTagsDoc, String>>,
+) -> Value {
+    match found {
+        Some(Ok(doc)) => json!({
+            "status": doc.status.code(),
+            "rule": doc.rule,
+            "screened_at": at_ns(doc.screened_at_ns),
+            "as_of_bar": at_value(doc.as_of_bar_ns),
+            "present": doc.tags,
+            "undecided": doc.undecided,
+            "why": doc.why,
+            "cause": null,
+        }),
+        Some(Err(reason)) => tags_unreadable(&reason),
+        None => json!({
+            "status": null, "rule": null, "screened_at": null, "as_of_bar": null,
+            "present": null, "undecided": null, "why": null,
+            "cause": display::desk_cause("DESK_TAGS_NOT_RECORDED"),
+        }),
+    }
+}
+
+fn tags_unreadable(error: &str) -> Value {
+    json!({
+        "status": null, "rule": null, "screened_at": null, "as_of_bar": null,
+        "present": null, "undecided": null, "why": null,
+        "cause": {"owner": "desk", "code": "DESK_TAGS_UNREADABLE", "args": {"error": error}},
+    })
 }
 
 /// `ui.runtime_position.v1` (P-03); `now_us` judges the display facts' age.

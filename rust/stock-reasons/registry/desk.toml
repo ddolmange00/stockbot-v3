@@ -3115,3 +3115,36 @@ kind = "refuse"
 severity = "notice"
 measure = ["ops_alert"]
 legacy = true
+
+# ③ (리드 6e 10-14): 후보 상세 = 러너 기록. 러너 평가 문서 · 발견 태그가 비어 있는 원인.
+[[reason]]
+code = "DESK_SCENARIO_NOT_PUBLISHED"
+ko = "러너가 이 후보의 시나리오 평가 문서를 게시하지 않음"
+detail = "관찰 단계(시나리오 전) 후보이거나 러너의 첫 표시 회차 전 — 등급 · 화면 · 거리는 시나리오 문서에 실린다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+
+[[reason]]
+code = "DESK_CANDIDATE_SCREEN_ABSENT"
+ko = "러너 평가 문서에 이 후보의 화면 · 스크리너 기록 없음"
+detail = "de R1(74515b40d) 이전 빌드가 쓴 문서이거나, 완료 일봉이 없어 화면을 만들지 못한 후보"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+
+[[reason]]
+code = "DESK_TAGS_NOT_RECORDED"
+ko = "러너가 이 후보의 발견 태그를 아직 기록하지 않음"
+detail = "태그는 발견 뒤 러너 표시 회차(1분)마다 한 번 기록된다 — 첫 기록 전"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+
+[[reason]]
+code = "DESK_TAGS_UNREADABLE"
+ko = "러너의 발견 태그 기록을 읽지 못함"
+kind = "fault"
+severity = "notice"
+measure = ["data_health"]
+args = { error = "text" }

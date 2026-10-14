@@ -1,13 +1,13 @@
-//! `plan/UI.md` §17 — the stage-4 read models of the 시장 후보 page: the scan
-//! export joined with the Rust runner's own candidates (`ui.discover.v1`),
-//! the watchlist (`ui.watchlist.v1`) and the screener receipts
-//! (`ui.screener.v1`).
+//! `plan/UI.md` §17 — the stage-4 read models of the 시장 후보 page: the Rust
+//! runner's own candidates with the core screen (`ui.discover.v1`), the
+//! watchlist heads (`ui.watchlist.v1`) and the screener blocks
+//! (`ui.screener.v1`). The retired Python display scans are no source (③).
 //!
-//! The legacy side is the stage-1 fixture export with the stage-4 producer
-//! columns added (shapes copied from the Python export, synthetic values);
-//! the runner side is a state directory the production writer filled
+//! The legacy side is the stage-1 fixture export with the watchlist columns
+//! added (shapes copied from the Python export, synthetic values); the runner
+//! side is a state directory the production writer filled
 //! (`support/world.rs`): KR `005930` scenario-ready, KR `000660` observing,
-//! KR `111111` discovered but not in the scan, US `AAPL` discovered.
+//! KR `111111` discovered, US `AAPL` discovered.
 //!
 //! Goldens live in `tests/fixtures/discover/golden/` (the desk's vitest and
 //! its FIXTURE mode read them); set `STOCK_HOST_UPDATE_GOLDEN=1` to rewrite
@@ -206,48 +206,6 @@ fn legacy() -> LegacyRepo {
     let repo = LegacyRepo::full("discover");
     install_acc_snapshot(&repo);
     repo.edit_snapshot(|doc| {
-        let candidates = &mut doc["candidates"];
-        candidates["grade_note"] =
-            json!("등급은 랭킹·사이징·진입에 들어가지 않습니다 — UNMEASURED_PRIOR · 가중 0.");
-        candidates["screener_receipts"] = json!({
-            "status": "PRESENT",
-            "rows": [
-                {"screener": "SCREENER_SEPA_STAGE2", "hit_count": 1, "died_count": 6,
-                 "top_death_gate": "TREND_TEMPLATE_PASS", "top_death_count": 5,
-                 "death_gates": [{"gate": "TREND_TEMPLATE_PASS", "count": 5}, {"gate": "RS_LEADER", "count": 1}]},
-                {"screener": "SCREENER_THEME_LEADER", "hit_count": 0, "died_count": 7,
-                 "top_death_gate": "THEME_CLUSTER_MEMBER", "top_death_count": 7,
-                 "death_gates": [{"gate": "THEME_CLUSTER_MEMBER", "count": 7}]}
-            ],
-            "scanned_count": 7, "death_tag_count": 13, "unknown_tags": [], "blank_reason": null
-        });
-        candidates["scan_run_evidence"]["rejects"] = json!([
-            {"stage": "SCOUT_SCORE", "reason_code": "NOT_PASSED", "count": 233},
-            {"stage": "UNIVERSE_FILTER", "reason_code": "NOT_PASSED", "count": 1658},
-            {"stage": "UNIVERSE_FILTER", "reason_code": "ILLIQUID", "count": 3},
-            {"stage": "SCOUT_SCORE", "reason_code": "STALE_BARS", "count": 1}
-        ]);
-        for item in candidates["items"].as_array_mut().unwrap() {
-            if item["symbol"] == "005930" {
-                item["thesis_state"] = json!("READY");
-                item["thesis_days_tracked"] = json!(4);
-                item["invalidation"] = json!(["trigger_level_break_intraday", "rvol_collapse"]);
-                item["do_not_chase_above"] = json!(73500.0);
-                item["missing_capabilities"] = json!(["minute_bars"]);
-                item["approach_facts"] = json!({"rvol": 2.1, "nearest_level_dist_atr": 0.8});
-                item["scenario_match_set"] = json!({
-                    "schema_version": "scenario_match_set.v1",
-                    "outcomes": [
-                        {"playbook": "SWING_BREAKOUT", "strategy_id": "S04_swing_breakout", "status": "REJECTED",
-                         "rejection_reason": "stale_breakout", "entry": null, "stop": null, "target": null,
-                         "valid_until": "2026-09-23T07:00:00+00:00"},
-                        {"playbook": "SWING_PULLBACK_BUY", "strategy_id": "S03s_pullback_swing", "status": "SUPPORTED",
-                         "rejection_reason": null, "entry": 70100.0, "stop": 67800.0, "target": null,
-                         "valid_until": "2026-09-23T07:00:00+09:00"}
-                    ]
-                });
-            }
-        }
         doc["watchlist"]["rows"] = json!([
             {"symbol": "005930", "registered_at": "2026-09-18", "registration_source": "auto",
              "registration_reason": "screener:SCREENER_SEPA_STAGE2,SCREENER_THEME_LEADER",
@@ -428,13 +386,12 @@ fn build(repo: &LegacyRepo, config: &RuntimeConfig) -> Built {
     let s = &importer.sources;
     let names = NameIndex::build(&s.kr_master.outcome, &s.us_master.outcome);
     let view = View::new(&ctx, &names);
-    let full = briefing::candidates(&view, None);
     let read = RuntimeRead::poll(config, now_a());
     let mut files = DiscoverFiles::default();
     files.refresh(repo.root());
     Built {
-        kr: discover::discover(&view, &full, &read, &files, "KR"),
-        us: discover::discover(&view, &full, &read, &files, "US"),
+        kr: discover::discover(&view, &read, &files, "KR"),
+        us: discover::discover(&view, &read, &files, "US"),
         watchlist: discover::watchlist(&view, &read),
         screener: discover::screener(&view, &files),
     }
@@ -517,7 +474,7 @@ fn golden(name: &str, output: &ModelOutput, state: &Path, repo: &Path) -> Value 
 }
 
 #[test]
-fn golden_discover_models_join_the_scan_with_the_runner() {
+fn golden_discover_models_are_the_runners_list() {
     let (world, config) = runner_world();
     let repo = legacy();
     let built = build(&repo, &config);
@@ -527,26 +484,31 @@ fn golden_discover_models_join_the_scan_with_the_runner() {
     let watch = golden("watchlist", &built.watchlist, &state, repo.root())["data"].clone();
     let screener = golden("screener", &built.screener, &state, repo.root())["data"].clone();
 
-    // The KR display scan is retired like the US one: no rows, no scan head,
-    // no funnel, no facets — the reason, and the runner's own discovery as the
-    // market's candidates (`KR:111111` is the runner's own as well).
-    assert!(kr["scan"].is_null() && kr["rows"].is_null() && kr["funnel"].is_null());
-    assert!(kr["facets"].is_null());
-    assert_eq!(kr["rows_blank_reason"], briefing::KR_SCAN_RETIRED);
-    assert!(
-        kr["gaps"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|g| g["field"] == "scan" && g["reason"] == briefing::KR_SCAN_RETIRED)
-    );
+    // The retired display scans are no source (③): no scan head, rows, funnel
+    // or facets — the market's candidates are the runner's own discovery
+    // (`KR:111111` as well), with each market's runner count.
+    for key in [
+        "scan",
+        "rows",
+        "funnel",
+        "facets",
+        "rows_blank_reason",
+        "runner_join_blank_reason",
+    ] {
+        assert!(kr.get(key).is_none(), "KR {key}");
+        assert!(us.get(key).is_none(), "US {key}");
+    }
     for (market, runner) in [("KR", 3), ("US", 1)] {
         let counts = &kr["counts"][market];
-        assert_eq!(counts["scan"], Value::Null, "{counts}");
-        assert_eq!(counts["runner"], runner, "{counts}");
-        assert_eq!(
-            counts["scan_blank_reason"]["code"], "NOT_APPLICABLE",
-            "{counts}"
+        assert_eq!(counts, &json!({"runner": runner}), "{counts}");
+    }
+    for data in [&kr, &us] {
+        assert!(
+            !data["gaps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|g| g["field"] == "scan")
         );
     }
     // SB-52: every blank of the four models says why.
@@ -574,21 +536,10 @@ fn golden_discover_models_join_the_scan_with_the_runner() {
     assert_eq!(kr["core"]["status"], "MISSING");
     assert!(kr["core"]["rows"].is_null());
 
-    // The US has no scan since STR-25 S4: no rows, the reason, and the
-    // runner's own discovery (AAPL) as the market's candidates.
-    assert!(us["scan"].is_null() && us["rows"].is_null());
-    assert_eq!(us["rows_blank_reason"], briefing::US_SCAN_RETIRED);
+    // The US: the runner's own discovery (AAPL) as the market's candidates.
     assert_eq!(us["runner"]["rows"].as_array().unwrap().len(), 1);
     assert_eq!(us["runner"]["rows"][0]["symbol"], "AAPL");
     assert_eq!(us["runner"]["rows"][0]["state"], "DISCOVERED");
-    assert!(
-        us["gaps"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|g| g["field"] == "scan" && g["reason"] == briefing::US_SCAN_RETIRED)
-    );
-    assert!(us["funnel"].is_null());
     assert_eq!(us["core"]["status"], "PRESENT");
     assert_eq!(
         us["core"]["file"],
@@ -606,16 +557,11 @@ fn golden_discover_models_join_the_scan_with_the_runner() {
     assert_eq!(watch["state"]["health"], "RETIRED_PRODUCER");
     assert!(watch["gaps"][0]["field"] == "rows");
 
-    // The screener: the KR receipts were the retired scan's (null + reason),
+    // The screener: no receipts block (they were the retired scan's), the
     // significant tags only, the US factor screen.
-    assert!(screener["markets"]["KR"]["receipts"].is_null());
-    assert!(
-        screener["markets"]["KR"]["receipts_blank_reason"]
-            .as_str()
-            .unwrap()
-            .contains("구 Python 국장 표시 스캔")
-    );
-    assert!(screener["markets"]["US"]["receipts"].is_null());
+    for market in ["KR", "US"] {
+        assert!(screener["markets"][market].get("receipts").is_none());
+    }
     let edge = &screener["markets"]["KR"]["tag_edge"];
     assert_eq!(edge["significant"].as_array().unwrap().len(), 1);
     assert_eq!(edge["report_date"], "2026-09-22");
@@ -667,35 +613,29 @@ fn an_unreadable_runner_is_unknown_not_empty() {
     let repo = legacy();
     let built = build(&repo, &RuntimeConfig::default());
     let kr = &built.kr.data;
-    assert!(kr["rows"].is_null(), "the KR scan is retired");
-    assert!(kr["runner_join_blank_reason"].is_string());
     assert!(kr["runner"]["rows"].is_null());
     assert_eq!(kr["runner"]["runtime_source"]["status"], "NOT_CONFIGURED");
     assert_eq!(kr["counts"]["KR"]["runner"], Value::Null);
     assert!(built.watchlist.data["runner_join_blank_reason"].is_string());
 }
 
-/// No export: the scan blocks are `null` with the export's reason — not an
-/// empty list, not zero counts.
+/// No export: the discover models do not read it (the runner's list and the
+/// core screen stand), and the watchlist's rows stay `null` with the reason.
 #[test]
-fn a_missing_export_is_a_reason_not_an_empty_scan() {
+fn a_missing_export_leaves_the_runner_list() {
+    let (_world, config) = runner_world();
     let repo = legacy();
     repo.remove(stock_host::legacy_import::SourceId::SurfaceSnapshot);
-    let built = build(&repo, &RuntimeConfig::default());
-    let kr = &built.kr.data;
-    assert!(kr["rows"].is_null());
-    assert!(kr["rows_blank_reason"].is_string());
-    assert!(kr["facets"].is_null());
-    assert!(kr["scan"].is_null());
-    assert_eq!(kr["counts"]["KR"]["scan"], Value::Null);
+    let built = build(&repo, &config);
+    assert_eq!(built.kr.data["runner"]["rows"].as_array().unwrap().len(), 3);
+    assert_eq!(built.kr.data["counts"]["KR"]["runner"], 3);
     assert!(built.watchlist.data["rows"].is_null());
-    assert!(built.screener.data["markets"]["KR"]["receipts"].is_null());
-    assert!(built.screener.data["markets"]["KR"]["receipts_blank_reason"].is_string());
+    assert!(built.watchlist.data["rows_blank_reason"].is_string());
 }
 
-/// Briefing H (`ui.candidate_row.v1`): the retired scan has no rows; each
-/// market carries the runner's own open candidates in the runner's order, and
-/// `view=top5` keeps the first rows and says how many there were.
+/// Briefing H (`ui.candidate_row.v1`): each market is the runner's own open
+/// candidates in the runner's order (no scan block), and `view=top5` keeps
+/// the first rows and says how many there were.
 #[test]
 fn the_briefing_candidates_are_the_runners_own() {
     let (_world, config) = runner_world();
@@ -710,8 +650,10 @@ fn the_briefing_candidates_are_the_runners_own() {
     let mut top = briefing::candidates(&view, Some(2));
     discover::apply_runner_candidates(&mut top, &read, &names, Some(2));
     let kr = &top.data["markets"]["KR"];
-    assert_eq!(kr["rows"], json!([]));
-    assert_eq!(kr["blank_reason"], briefing::KR_SCAN_RETIRED);
+    assert_eq!(
+        kr.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["runner"]
+    );
     let runner = &kr["runner"];
     assert_eq!(runner["order"], discover::RUNNER_ORDER);
     assert!(runner.get("not_in_scan").is_none());

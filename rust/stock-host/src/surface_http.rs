@@ -48,7 +48,6 @@ pub mod company_report;
 pub mod atlas;
 pub mod blank;
 pub mod briefing;
-pub mod candidate_detail;
 pub mod command;
 pub mod desk_pattern;
 pub mod discover;

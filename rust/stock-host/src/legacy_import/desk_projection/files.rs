@@ -831,11 +831,9 @@ pub fn market_flows(context: &Value, freshness: &Value) -> Value {
 /// `readers.build_briefing_session_section`.
 pub fn briefing_session(
     context: &Value,
-    candidates_trading_date: Option<&Value>,
     market_flows: &Value,
     sector_flow_date: Option<&Value>,
     sector_rs_date: Option<&Value>,
-    intake_trading_date: Option<&Value>,
 ) -> Value {
     let anchors: [(&str, Option<String>); 4] = [
         (
@@ -847,14 +845,10 @@ pub fn briefing_session(
         ("sector_rs", normalized_date(sector_rs_date)),
     ];
     let session_date = anchors.iter().filter_map(|(_, d)| d.clone()).max();
-    // `source_dates` = {candidate_scan, intake_funnel} then `.update(anchors)` (dict order).
-    let mut source_dates: Vec<(&str, Option<String>)> = vec![
-        ("candidate_scan", normalized_date(candidates_trading_date)),
-        ("intake_funnel", normalized_date(intake_trading_date)),
-    ];
-    source_dates.extend(anchors.iter().cloned());
+    // The retired KR display scan (`candidate_scan`, `intake_funnel`) is no source date any more
+    // (③, lead 6e 2026-10-14): the anchors are the sources.
     let stale: Vec<Value> = match &session_date {
-        Some(session) => source_dates
+        Some(session) => anchors
             .iter()
             .filter_map(|(name, value)| {
                 let value = value.as_ref()?;
@@ -877,7 +871,7 @@ pub fn briefing_session(
         "session_date": session_date,
         "basis": if session_date.is_some() { json!("LATEST_COMPLETED_KR_SESSION") } else { Value::Null },
         "anchor_dates": to_map(&anchors),
-        "source_dates": to_map(&source_dates),
+        "source_dates": to_map(&anchors),
         "stale_sources": stale,
         "blank_reason": if session_date.is_some() {
             Value::Null
@@ -1011,7 +1005,8 @@ pub fn judge_sector_flow(section: &mut Value, session_date: Option<&str>) {
     map.insert("session_date".into(), json!(session));
 }
 
-/// `common.scan_freshness(_age_minutes(created_at_utc, now))`.
+/// `common.scan_freshness(_age_minutes(created_at_utc, now))` — fresh ≤ 26 h, recent ≤ 90 h of
+/// the section's own time.
 pub fn scan_freshness(created_at: Option<&Value>, now_us: i64) -> &'static str {
     let Some(at) = super::super::py::parse_iso_or_none(created_at) else {
         return "unknown";

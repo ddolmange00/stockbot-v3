@@ -10,8 +10,7 @@
 //! file changed, because several rules are clocks, not files — the export's
 //! 5-minute staleness, a live value's 5-minute age, the worker session's age,
 //! the watchdog check's age, VIX's 36 hours, a kill switch's
-//! `auto_release_at`, a scan's `scan_freshness`, a candidate file's
-//! `expires_at`, the KST date (today's trade-event partition, the calendar's
+//! `auto_release_at`, the board flows' `scan_freshness`, the KST date (today's trade-event partition, the calendar's
 //! `today_kst`) — and the runner's liveness is a process-table fact. A tick
 //! that only moves a clock-only field (`ModelOutput::volatile`, i.e.
 //! `surface_snapshot.age_sec`) publishes nothing, so `age_sec` is the age *at*
@@ -299,10 +298,13 @@ impl Model {
             | Model::RuntimeAccountKr
             | Model::RuntimeAccountUs
             | Model::RuntimeSystem => runtime::SOURCE_KIND,
-            // The scan export joined with the runner's own facts (§17).
-            Model::DiscoverKr | Model::DiscoverUs | Model::Watchlist => discover::JOINED_KIND,
-            // The retired scan's heads joined with the runner's own candidates.
-            Model::CandidatesTop5 | Model::CandidatesFull => discover::JOINED_KIND,
+            // The retired watchlist's news and disclosure heads beside the runner's facts (§17).
+            Model::Watchlist => discover::JOINED_KIND,
+            // The runner's own candidates (the discover list also names the core screen file).
+            Model::DiscoverKr
+            | Model::DiscoverUs
+            | Model::CandidatesTop5
+            | Model::CandidatesFull => runtime::SOURCE_KIND,
             _ => super::envelope::SOURCE_KIND,
         }
     }
@@ -1024,33 +1026,26 @@ impl Materializer {
                 (Model::CandidatesFull, briefing::candidates(&view, None)),
                 (Model::SessionReports, briefing::report_index(&view)),
             ];
-            // §17: the scan head and funnel of `view=full` are reused.
-            let stage4: Vec<(Model, ModelOutput)> = match built
-                .iter()
-                .find(|(model, _)| *model == Model::CandidatesFull)
-            {
-                Some((_, full)) => vec![
-                    (
-                        Model::DiscoverKr,
-                        discover::discover(&view, full, &runtime_read, &self.discover_files, "KR"),
-                    ),
-                    (
-                        Model::DiscoverUs,
-                        discover::discover(&view, full, &runtime_read, &self.discover_files, "US"),
-                    ),
-                    (Model::Watchlist, discover::watchlist(&view, &runtime_read)),
-                    (
-                        Model::Screener,
-                        if steady_due {
-                            discover::screener(&view, &self.discover_files)
-                        } else {
-                            steady_kept(Model::Screener)
-                        },
-                    ),
-                ],
-                None => Vec::new(),
-            };
-            built.extend(stage4);
+            // §17: the 시장 후보 page's models.
+            built.extend([
+                (
+                    Model::DiscoverKr,
+                    discover::discover(&view, &runtime_read, &self.discover_files, "KR"),
+                ),
+                (
+                    Model::DiscoverUs,
+                    discover::discover(&view, &runtime_read, &self.discover_files, "US"),
+                ),
+                (Model::Watchlist, discover::watchlist(&view, &runtime_read)),
+                (
+                    Model::Screener,
+                    if steady_due {
+                        discover::screener(&view, &self.discover_files)
+                    } else {
+                        steady_kept(Model::Screener)
+                    },
+                ),
+            ]);
             (built, ctx.memory.clone(), briefing::ai_date(&view))
         };
         self.onsets = onsets;
@@ -1078,8 +1073,7 @@ impl Materializer {
         if let Some((_, safety)) = built.iter_mut().find(|(model, _)| *model == Model::Safety) {
             super::safety::apply_runtime(safety, &runtime_read);
         }
-        // The briefing's candidates are the runner's own (the Python scan is retired) —
-        // joined after stage 4, which reads the scan blocks of `view=full`.
+        // The briefing's candidates are the runner's own (the Python scans are retired).
         for (model, output) in built.iter_mut() {
             let limit = match model {
                 Model::CandidatesTop5 => Some(briefing::TOP_CANDIDATES),
