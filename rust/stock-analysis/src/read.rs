@@ -728,8 +728,10 @@ fn document(
     };
     let selected = select_periods_for(&refs, known);
     // The filed-period leverage the valuation block states beside the multiples (lead 6e
-    // 2026-10-14: the valuation numbers have one producer): the latest fiscal year's net debt and
-    // interest coverage — the period's own, else operating profit over the cash interest paid.
+    // 2026-10-14: the valuation numbers have one producer): the latest fiscal year's net debt (in
+    // the currency, the period's unit applied) and interest coverage — the period's own, else
+    // operating profit over the cash interest paid. A SEC period (its flow receipt) keeps its own
+    // only: the producer's exact-duration guard refused a ratio it left out, and it is not rebuilt.
     let latest_annual = selected
         .iter()
         .copied()
@@ -737,6 +739,9 @@ fn document(
         .max_by_key(|p| p.fiscal_year);
     let net_debt = latest_annual.and_then(|p| p.number("net_debt").map(|v| v * p.unit as f64));
     let interest_coverage = latest_annual.and_then(|p| {
+        if p.flow_receipt.is_some() {
+            return p.number("interest_coverage");
+        }
         p.number("interest_coverage").or_else(|| {
             let profit = p.number("operating_profit")?;
             let paid = p.number("interest_paid")?;

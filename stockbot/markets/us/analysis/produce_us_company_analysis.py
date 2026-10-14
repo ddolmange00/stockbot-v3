@@ -12,14 +12,12 @@ market 파라미터를 받는다) 이 모듈은 US 전용 계약을 새로 만�
   · 기술지표/레벨 = ``build_company_analysis`` 가 pin 된 봉에서 파생(KR 과 동일 계산식).
   · 프로필(회사명·섹터·업종·시총) = 이미 디스크에 있는 NASDAQ 유니버스/스크리너 캐시 값(조회 0콜).
   · 재무(SU-3) = SEC EDGAR companyfacts 의 XBRL 정본을 분기 8기 + 연간 3기로 정규화한다
-    (``sec_client`` 주입 시). 밸류(E/P·PER)는 그 연간 EPS + 현재가에서 ``compute_valuation`` 이
-    자동 파생한다(통화 무관). B/P(PBR)는 SEC 정본(최신 재무상태표 자기자본 ÷ 주식수 = BPS →
-    현재가/BPS)에서 ``_valuation_builder`` 가 산출한다(SU-4 · 소스 라벨 ``sec``).
+    (``sec_client`` 주입 시). 밸류에이션(PER·PBR)은 내지 않는다 — 생산자는 1단 하나(G4 · 리드 6e
+    2026-10-14)이고 데스크·점수·리포트가 이 문서를 1단 위에 겹쳐 읽는다.
   · 뉴스·사업(최소)·컨센서스(SU-2) = Finnhub 무료 티어(``finnhub_client`` 주입 시). company-news →
     NewsFact · profile2 메타 → 사업 1건 · recommendation 집계 → ConsensusSnapshot(목표가는 무료 403).
-  · 재무·밸류 SEC 우선 규율(SU-2↔SU-3 통합): SEC 가 재무를 채우면 밸류는 SEC EPS 로 파생하고 PBR 은
-    SU-4 로 남긴다. SEC 가 이 종목을 못 덮으면(CIK 부재 등) Finnhub Basic Financials 스냅샷이 **폴백**
-    으로 재무(연간 비율)를 채우고 그때만 밸류에 Finnhub 연간 PBR 을 보탠다("SEC 미배선 시 Finnhub 단독").
+  · 재무 SEC 우선 규율(SU-2↔SU-3 통합): SEC 가 이 종목을 못 덮으면(CIK 부재 등) Finnhub Basic
+    Financials 스냅샷이 **폴백**으로 재무(연간 비율)를 채운다("SEC 미배선 시 Finnhub 단독").
 
 수급 중 FINRA 반월 공매도 잔고·RegSHO 일별 공개량, SEC Form 4 공개시장 P/S, structured
 Schedule 13D/G, companyfacts 자사주 실제 집계·EPS 분모 희석 proxy, 13F bulk 분기 보유를 전용
@@ -38,7 +36,6 @@ import math
 import sqlite3
 import threading
 from collections.abc import Sequence
-from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 from urllib.error import HTTPError
@@ -117,15 +114,12 @@ from stockbot.shared.contracts.company_analysis import (
     CompanyAnalysis,
     CompanyIdentity,
     DerivedMetrics,
-    FinancialPeriod,
     GovernanceEvents,
     MarketSnapshot,
     ShortFlowSeries,
     ShortInterestSnapshot,
     ShortSaleRow,
     UpcomingEarningsEvent,
-    ValuationSnapshot,
-    compute_valuation,
 )
 from stockbot.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
 from stockbot.shared.contracts.us_research import US_RESEARCH_COMPONENT_KEYS, UsResearchComponent
@@ -735,7 +729,6 @@ def produce_us_company_analysis(
                     price_source=price_source,
                     regular_close=regular_close,
                     # 주식수/액면/참고 PBR 은 KIS 해외 현재가 응답에 없다 — 지어내지 않는다.
-                    # BPS/PBR 은 SEC 정본(자기자본·주식수)에서 _valuation_builder 가 산출한다(SU-4).
                 ),
                 chart_series=series,
             )
@@ -827,7 +820,7 @@ def produce_us_company_analysis(
             raise SectionUnavailable(
                 f"SEC companyfacts(CIK{cik:010d}) 응답이 없거나 형식이 유효하지 않음."
             )
-        # BPS 산출부(_valuation_builder)가 같은 companyfacts 에서 최신 자기자본·주식수를 뽑도록 캐시
+        # 같은 companyfacts 를 다른 loader(공매도 비율 분모 주식수·자사주·희석·자본 품질)가 다시 쓰도록 캐시
         # (추가 콜 0 · SEC 재무를 실제로 채운 경로에서만 저장).
         sec_cache["facts"] = facts
         facts_settled.set()  # 값이 정해졌다 — 정규화(CPU)를 기다리지 않고 읽는 쪽을 풀어 준다
@@ -889,39 +882,6 @@ def produce_us_company_analysis(
                 "SEC 정본 미배선/부재 + Finnhub Basic Financials 조회 실패 — 재무 없음."
             )
         return build_finnhub_fundamentals_load(inner, financials=fin)
-
-    def _valuation_builder(
-        market_snapshot: MarketSnapshot | None,
-        financial_periods: tuple[FinancialPeriod, ...],
-    ) -> ValuationSnapshot | None:
-        """compute_valuation(G4 기준 하나) 에 SEC 주식수를 분모로 넘긴다 — KIS 해외 현재가 응답에는
-        주식수가 없어 SEC companyfacts(희석 가중평균 또는 발행 보통주, ``shares_basis`` 로 표기)가 채운다.
-
-        SEC 재무가 없고(CIK 부재) Finnhub 가 재무 소스면, 기준이 PBR 을 내지 못할 때만 Finnhub 연간 PBR 을
-        그것이라고 표기해 스탬프한다(BPS 없음 · 소스 라벨 ``finnhub`` — 재무 없는 1단의 참조 근사와 같은 자리).
-        """
-        facts = _sec_facts()
-        inputs = latest_book_value_inputs(facts) if facts is not None else None
-        shares = (
-            (inputs.shares, inputs.shares_basis)
-            if inputs is not None and inputs.shares > 0 else None
-        )
-        base = compute_valuation(market_snapshot, financial_periods, shares=shares)
-        if base is None or not financial_periods:
-            return base
-        fin = finnhub_cache.get("financials")
-        if (
-            base.pbr is None
-            and fin is not None
-            and fin.pb_annual is not None
-            and financial_periods[0].source_revision.startswith("finnhub_")
-        ):
-            # The stamp stands in for the basis's PBR, so its gap goes (a value and a gap never both).
-            return replace(
-                base, pbr=fin.pb_annual, pbr_source="finnhub",
-                basis_gaps=tuple(gap for gap in base.basis_gaps if gap[0] != "pbr"),
-            )
-        return base
 
     def short_loader(inner: CompanyAnalysisRequest):
         """FINRA 반월 short-interest 잔고 ÷ SEC 주식수 — 서로 다른 정본을 manifest로 pin."""
@@ -1561,7 +1521,6 @@ def produce_us_company_analysis(
         # None → 6필드가 정직하게 빈다.
         benchmark_label=benchmark_label,
         benchmark_closes=benchmark_closes,
-        valuation_builder=_valuation_builder,
         # 구획 loader 는 서로 다른 원천(KIS·SEC·Finnhub·FINRA·로컬 세대)을 부르므로 동시에 돈다.
         # 다른 loader 가 남긴 값을 읽는 곳은 그 값만 기다린다: companyfacts(재무 loader →
         # sec_cache)는 facts_settled, 13D/G 보유자(지배구조 loader → governance_cache)는
