@@ -116,6 +116,29 @@ async fn current_user_roundtrip_has_distinct_physical_channels_and_byte_mode() {
     );
 }
 
+/// The identities of the other end of another account, as the live pipe
+/// checks them (safety audit HIGH-1): the server reads the client's by
+/// impersonation once it has read from it, the client the pipe object's owner.
+#[tokio::test]
+async fn the_other_ends_identity_without_opening_its_process() {
+    let execution = Endpoint::<Execution>::new(&namespace()).unwrap();
+    let (mut server, mut client) = connected(&execution).await;
+    let own = support::current_user_sid().unwrap();
+    // The server created the pipe: its owner is this process's token owner —
+    // the user, or Administrators for an elevated administrator.
+    let owner = stock_ipc::windows::pipe_owner_sid(client.raw_handle().unwrap()).unwrap();
+    assert!(owner == own || owner == "S-1-5-32-544", "{owner}");
+    // Before anything was read the client cannot be impersonated.
+    assert!(stock_ipc::windows::pipe_client_user_sid(server.raw_handle().unwrap()).is_err());
+    let frame = Frame::new(Channel::Execution, 1, &[0x08, 0x01]).unwrap();
+    client.write_frame(&frame).await.unwrap();
+    assert_eq!(receive(&mut server).await, vec![DecodeEvent::Frame(frame)]);
+    assert_eq!(
+        stock_ipc::windows::pipe_client_user_sid(server.raw_handle().unwrap()).unwrap(),
+        own
+    );
+}
+
 #[tokio::test]
 async fn second_first_instance_is_refused() {
     let endpoint = Endpoint::<Execution>::new(&namespace()).unwrap();

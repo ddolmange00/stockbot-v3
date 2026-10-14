@@ -75,7 +75,7 @@ impl PipeIdentities {
 /// Read the actual process token owner. This is OS evidence, not a wire claim.
 pub fn process_user_sid(pid: Option<u32>) -> io::Result<String> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows_sys::Win32::Security::TOKEN_QUERY;
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
     };
@@ -102,6 +102,92 @@ pub fn process_user_sid(pid: Option<u32>) -> io::Result<String> {
     }
     // SAFETY: successful OpenProcessToken transfers a handle.
     let token = unsafe { OwnedHandle::from_raw_handle(raw) };
+    token_user_sid(&token)
+}
+
+/// The connected client's token user, read by impersonating it at the level
+/// the client granted (identification is enough; tokio's client asks for it by
+/// default) — OS evidence of a client of **another account**, whose process
+/// token this process may not open (`process_user_sid(Some(pid))` is then
+/// denied). Valid only once the server has read from the pipe (Windows refuses
+/// the impersonation before, `ERROR_CANNOT_IMPERSONATE`). The impersonation
+/// ends before this returns; a thread that cannot end it aborts the process
+/// rather than go on as the client.
+///
+/// # Errors
+///
+/// The impersonation or the token read refused.
+pub fn pipe_client_user_sid(pipe: std::os::windows::io::RawHandle) -> io::Result<String> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Security::{RevertToSelf, TOKEN_QUERY};
+    use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
+    // SAFETY: a borrowed live server pipe handle.
+    if unsafe { ImpersonateNamedPipeClient(pipe) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut raw = null_mut();
+    // SAFETY: this thread's pseudo handle; `OpenAsSelf` checks the open
+    // against the process's own token; `raw` is writable.
+    let opened = unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut raw) };
+    let error = io::Error::last_os_error();
+    // SAFETY: ends this thread's impersonation whatever the open did.
+    if unsafe { RevertToSelf() } == 0 {
+        std::process::abort();
+    }
+    if opened == 0 {
+        return Err(error);
+    }
+    // SAFETY: successful OpenThreadToken transfers a handle.
+    let token = unsafe { OwnedHandle::from_raw_handle(raw) };
+    token_user_sid(&token)
+}
+
+/// The owner of the pipe object behind a client's handle: the server's token
+/// owner when it created the instance (the pipe's SDDL sets no owner) — what a
+/// client can prove of a server of **another account**, whose process it may
+/// not open. A process without restore privilege cannot set another
+/// principal as an object's owner, so a squatter's pipe names the squatter.
+///
+/// # Errors
+///
+/// The descriptor unreadable (the handle needs `READ_CONTROL`, which a
+/// `GENERIC_READ` client handle has) or ownerless.
+pub fn pipe_owner_sid(pipe: std::os::windows::io::RawHandle) -> io::Result<String> {
+    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+    use windows_sys::Win32::Security::OWNER_SECURITY_INFORMATION;
+    let mut owner = null_mut();
+    let mut descriptor = null_mut();
+    // SAFETY: a borrowed live pipe handle; every output is writable; the
+    // descriptor is LocalAlloc-owned and `owner` points into it.
+    let status = unsafe {
+        GetSecurityInfo(
+            pipe,
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut descriptor,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    let _descriptor = LocalAllocation(
+        NonNull::new(descriptor).ok_or_else(|| io::Error::other("null security descriptor"))?,
+    );
+    if owner.is_null() {
+        return Err(io::Error::other("pipe without an owner"));
+    }
+    sid_string(owner)
+}
+
+/// The user SID of an open token (`TokenUser`), canonical numeric text.
+fn token_user_sid(token: &std::os::windows::io::OwnedHandle) -> io::Result<String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_USER, TokenUser};
     let mut bytes = 0;
     // SAFETY: null/zero requests the required buffer size.
     let status =
@@ -129,9 +215,15 @@ pub fn process_user_sid(pid: Option<u32>) -> io::Result<String> {
     }
     // SAFETY: successful query initialized TOKEN_USER and its inline SID.
     let user = unsafe { &*storage.as_ptr().cast::<TOKEN_USER>() };
+    sid_string(user.User.Sid)
+}
+
+/// Canonical numeric text of a SID the caller keeps alive.
+fn sid_string(sid: *mut c_void) -> io::Result<String> {
     let mut text = null_mut();
-    // SAFETY: inline SID lives through conversion; text is writable output.
-    if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut text) } == 0 {
+    // SAFETY: the caller keeps the SID alive through conversion; text is
+    // writable output.
+    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
         return Err(io::Error::last_os_error());
     }
     let _allocation = LocalAllocation(
