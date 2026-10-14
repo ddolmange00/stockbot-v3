@@ -95,11 +95,13 @@
     TickMarkType,
     createChart,
     createSeriesMarkers,
+    type AutoscaleInfo,
     type CandlestickData,
     type ChartOptions,
     type HistogramData,
     type IChartApi,
     type IPriceLine,
+    type IRange,
     type ISeriesApi,
     type ISeriesMarkersPluginApi,
     type LineData,
@@ -117,6 +119,7 @@
   import { dimmed, focused, setupDraws } from './setups';
   import { structureAt, structureBoxes, structureLines, structureMarks, zoneEvidenceLines, type StructureBox } from './structure';
   import { priceText } from './view';
+  import { reducedMotion } from '../../shell/motion';
   import { nearestZoneDraws, zoneAt, zoneDraws, zoneLines, type ZoneDraw } from './zones';
   import { edgeZoneLines } from './edge';
 
@@ -206,6 +209,40 @@
     orderLines?: readonly OrderLine[];
     onorderline?: (key: string, price: number) => void;
   } = $props();
+
+  /**
+   * 시간틀을 바꿀 때(보기가 바뀜) 봉은 즉시 바꾸고 세로 범위만 240ms 동안 옛 범위 → 새 자동 범위로 옮긴다(명세 모션 "시간틀을 바꾼다"
+   * ← TradingView 시간틀 전환, 옆으로 미끄러지지 않음). 시리즈의 autoscaleInfoProvider 가 자동 범위를 보간해 돌려주고, 매 프레임 다시
+   * 걸어 차트가 범위를 다시 묻게 한다 — 끝나면 기본 범위 그대로. 모션 줄이기면 즉시.
+   */
+  const RANGE_EASE_MS = 240;
+  let rangeEase: { from: IRange<number>; start: number } | null = null;
+  let easeRaf = 0;
+
+  function eased(original: () => AutoscaleInfo | null): AutoscaleInfo | null {
+    const target = original();
+    if (!rangeEase || !target?.priceRange) return target;
+    const k = Math.min(1, (performance.now() - rangeEase.start) / RANGE_EASE_MS);
+    const e = 1 - Math.pow(1 - k, 4);
+    const { minValue, maxValue } = target.priceRange;
+    const from = rangeEase.from;
+    return { ...target, priceRange: { minValue: from.from + (minValue - from.from) * e, maxValue: from.to + (maxValue - from.to) * e } };
+  }
+
+  function easeRange(from: IRange<number>): void {
+    if (reducedMotion() || !candles) return;
+    cancelAnimationFrame(easeRaf);
+    rangeEase = { from, start: performance.now() };
+    const step = () => {
+      if (!candles || !rangeEase) return;
+      const done = performance.now() - rangeEase.start >= RANGE_EASE_MS;
+      if (done) rangeEase = null;
+      // A new function each frame: the chart asks the provider again.
+      candles.applyOptions({ autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => eased(original) });
+      if (!done) easeRaf = requestAnimationFrame(step);
+    };
+    easeRaf = requestAnimationFrame(step);
+  }
 
   /** 주문 선을 잡는 거리(px) — 선 위아래. */
   const ORDER_GRAB = 6;
@@ -430,6 +467,13 @@
     }
     const next = bars.map((b, i) => candlePoint(b, t[i], forming(i), c));
     const keep = sameView ? chart.timeScale().getVisibleLogicalRange() : null;
+    // Another view of the same instrument over a drawn one (a timeframe switch — `resetKey` is
+    // market/symbol/tf/…): ease the vertical range from where it was. Another instrument starts anew.
+    const instrumentOf = (key: string | null) => key?.split('/').slice(0, 2).join('/') ?? null;
+    const fromRange =
+      !sameView && n0 > 0 && instrumentOf(held.key) !== null && instrumentOf(held.key) === instrumentOf(resetKey)
+        ? candles.priceScale().getVisibleRange()
+        : null;
     // 지난 봉을 앞에 붙였으면(같은 보기, 옛 첫 봉이 k 번째로 밀림) 보던 범위도 k 봉 뒤로 — 화면이 튀지 않게.
     const shift = sameView && n0 > 0 ? Math.max(0, t.indexOf(held.times[0])) : 0;
     candles.setData(next);
@@ -440,6 +484,7 @@
     applyOverlays();
     applyMarkers();
     applyBands();
+    if (fromRange) easeRange(fromRange);
   }
 
   function lineData(values: readonly (number | null)[], t: Time[]): (LineData<Time> | WhitespaceData<Time>)[] {
@@ -977,6 +1022,8 @@
       box.removeEventListener('pointerup', up, true);
       box.removeEventListener('pointercancel', up, true);
       orderPriceLines = [];
+      cancelAnimationFrame(easeRaf);
+      rangeEase = null;
       ro.disconnect();
       chart?.remove();
       chart = null;
