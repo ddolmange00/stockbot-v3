@@ -9,19 +9,23 @@
 //! * Every request is recorded `(operation, method, path)` — never a query, a
 //!   header or a body — so a read-only process can assert it sent no write
 //!   ([`TossClient::writes_sent`]).
-//! * The token is shared through the cache file ([`crate::auth`] module doc):
-//!   a 401 that rejects it makes the next call re-read the file before
-//!   issuing, and the rejected value is never taken back from the file.
+//! * The token is the client id's one shared token ([`crate::auth`] module
+//!   doc): [`obtain_token`] runs the algorithm — held, else the cache file,
+//!   else the issuance lock, a re-read, the cooldown, one issuance and the
+//!   cache write — for this client and for any other ([`TokenIssuer`]:
+//!   `stock-broker-view` drives the same function with its own issuance
+//!   request). A 401 that rejects the token makes the next call re-read the
+//!   file before issuing; the rejected value is never taken back.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::auth::{self, AccessToken};
+use crate::auth::{self, AccessToken, IssuanceLock, TokenSource, TokenStore};
 use crate::config::TossCredentials;
 use crate::endpoint::{Method, Operation, RateGroup};
 use crate::error::{TossError, decode_result, error_from_response};
@@ -101,16 +105,148 @@ pub fn request_headers(
     headers
 }
 
+/// Waits for the issuance lock of `store`'s cache file, polling every
+/// [`auth::LOCK_POLL`], at most `timeout` — contention is waited out, never
+/// skipped. A store without a cache file needs no lock.
+///
+/// # Errors
+///
+/// [`TossError::TokenLockBusy`] after `timeout`; [`TossError::TokenCache`]
+/// when the lock file cannot be opened or locked. Either way: do not issue.
+pub async fn acquire_issuance_lock(
+    store: &TokenStore,
+    timeout: Duration,
+) -> Result<IssuanceLock, TossError> {
+    let Some(cache) = store.cache_path() else {
+        return Ok(IssuanceLock::unshared());
+    };
+    let started = tokio::time::Instant::now();
+    loop {
+        if let Some(lock) = auth::try_issuance_lock(cache)? {
+            return Ok(lock);
+        }
+        let waited = started.elapsed();
+        if waited >= timeout {
+            return Err(TossError::TokenLockBusy {
+                waited_ms: u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
+            });
+        }
+        tokio::time::sleep(auth::LOCK_POLL.min(timeout - waited)).await;
+    }
+}
+
+/// The one issuance request of a token holder: called by [`obtain_token`]
+/// only under the issuance lock, after the cooldown. The issuer owns its
+/// request record, its pacing and its retry policy; it states the token's
+/// expiry from its own clock read after the answer.
+#[allow(async_fn_in_trait)]
+pub trait TokenIssuer {
+    /// The issuer's failure.
+    type Error;
+    /// Sends the issuance.
+    async fn issue(&mut self) -> Result<AccessToken, Self::Error>;
+}
+
+/// Why [`obtain_token`] gave no token.
+#[derive(Debug)]
+pub enum TokenError<E> {
+    /// The store: the clock, the lock (busy or unusable), the cooldown.
+    /// Nothing was issued.
+    Store(TossError),
+    /// The issuer's request failed.
+    Issue(E),
+}
+
+/// The shared token algorithm ([`crate::auth`] module doc, steps 1–6): the
+/// held or cached token; else the lock, a re-read, the cooldown, one
+/// issuance through `issuer`, the cache write, the release.
+///
+/// # Errors
+///
+/// [`TokenError::Store`] or [`TokenError::Issue`].
+pub async fn obtain_token<I: TokenIssuer>(
+    store: &mut TokenStore,
+    issuer: &mut I,
+    lock_timeout: Duration,
+) -> Result<(SecretString, TokenSource), TokenError<I::Error>> {
+    let now = wall_clock_ns().map_err(TokenError::Store)?;
+    if let Some(found) = store.current(now) {
+        return Ok(found);
+    }
+    let lock = acquire_issuance_lock(store, lock_timeout)
+        .await
+        .map_err(TokenError::Store)?;
+    // Another process may have issued while this one waited.
+    let now = wall_clock_ns().map_err(TokenError::Store)?;
+    if let Some(found) = store.current(now) {
+        return Ok(found);
+    }
+    store.begin_issue(&lock, now).map_err(TokenError::Store)?;
+    let issued = issuer.issue().await.map_err(TokenError::Issue)?;
+    let value = store.store_issued(&lock, issued);
+    drop(lock);
+    Ok((value, TokenSource::Issued))
+}
+
+/// This client's issuer: one `POST /oauth2/token` (paced in `AUTH`,
+/// recorded), never retried; a 429 is [`TossError::RateLimited`].
+struct ClientIssuer<'a, T: Transport> {
+    transport: &'a T,
+    credentials: &'a TossCredentials,
+    pacer: &'a mut Pacer,
+    requests: &'a mut Vec<RequestRecord>,
+    stats: &'a mut ClientStats,
+}
+
+impl<T: Transport> TokenIssuer for ClientIssuer<'_, T> {
+    type Error = TossError;
+
+    async fn issue(&mut self) -> Result<AccessToken, TossError> {
+        let op = Operation::IssueOAuth2Token;
+        let url = format!("{}{}", host::REST_BASE, auth::TOKEN_PATH);
+        host::check_rest_url(&url)?;
+        let wait = self.pacer.reserve(op.group(), Instant::now());
+        if !wait.is_zero() {
+            tokio::time::sleep(wait).await;
+        }
+        self.stats.requests += 1;
+        self.requests.push(RequestRecord {
+            operation: op,
+            method: op.method().as_str(),
+            path: auth::TOKEN_PATH.to_string(),
+        });
+        let body = auth::token_request_body(
+            self.credentials.client_id(),
+            self.credentials.client_secret(),
+        );
+        let response = self
+            .transport
+            .post_form(&url, body.expose().to_string())
+            .await
+            .map_err(|stage| TossError::Transport { op, stage })?;
+        let rate = response.rate_headers();
+        self.pacer
+            .observe(op.group(), Instant::now(), &rate, response.status);
+        if response.status == 429 {
+            self.stats.rate_limited += 1;
+            return Err(error_from_response(
+                op,
+                429,
+                &rate,
+                response.header("x-request-id"),
+                &response.body,
+            ));
+        }
+        auth::parse_issue_response(response.status, &response.body, wall_clock_ns()?)
+    }
+}
+
 /// The Toss client (module doc).
 pub struct TossClient<T: Transport> {
     pub(crate) transport: T,
     credentials: TossCredentials,
-    fingerprint: String,
-    cache: Option<PathBuf>,
-    token: Option<AccessToken>,
-    rejected: Option<SecretString>,
-    last_issued_ns: Option<i64>,
-    issue_cooldown: Duration,
+    tokens: TokenStore,
+    lock_timeout: Duration,
     pub(crate) pacer: Pacer,
     requests: Vec<RequestRecord>,
     pub(crate) stats: ClientStats,
@@ -119,8 +255,8 @@ pub struct TossClient<T: Transport> {
 impl<T: Transport> std::fmt::Debug for TossClient<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TossClient")
-            .field("token_cache", &self.cache.is_some())
-            .field("token_held", &self.token.is_some())
+            .field("token_cache", &self.tokens.cache_path().is_some())
+            .field("token_held", &self.tokens.held_expires_at_ns().is_some())
             .field("stats", &self.stats)
             .finish_non_exhaustive()
     }
@@ -138,13 +274,9 @@ impl<T: Transport> TossClient<T> {
         let fingerprint = auth::fingerprint(credentials.client_id(), credentials.client_secret());
         TossClient {
             transport,
-            cache: token_cache_dir.map(|dir| auth::cache_path(dir, &fingerprint)),
-            fingerprint,
+            tokens: TokenStore::new(fingerprint, token_cache_dir),
+            lock_timeout: auth::LOCK_TIMEOUT,
             credentials,
-            token: None,
-            rejected: None,
-            last_issued_ns: None,
-            issue_cooldown: auth::ISSUE_COOLDOWN,
             pacer: Pacer::new(Spacing::PRIOR),
             requests: Vec::new(),
             stats: ClientStats::default(),
@@ -161,13 +293,27 @@ impl<T: Transport> TossClient<T> {
     /// Replaces the per-process issuance cooldown ([`auth::ISSUE_COOLDOWN`]).
     #[must_use]
     pub fn with_issue_cooldown(mut self, cooldown: Duration) -> TossClient<T> {
-        self.issue_cooldown = cooldown;
+        self.tokens.set_cooldown(cooldown);
         self
     }
 
-    /// The counters so far.
-    pub const fn stats(&self) -> ClientStats {
-        self.stats
+    /// Replaces the wait for another process's issuance lock
+    /// ([`auth::LOCK_TIMEOUT`]).
+    #[must_use]
+    pub fn with_lock_timeout(mut self, timeout: Duration) -> TossClient<T> {
+        self.lock_timeout = timeout;
+        self
+    }
+
+    /// The counters so far (the token counters are the shared store's).
+    pub fn stats(&self) -> ClientStats {
+        let tokens = self.tokens.stats();
+        ClientStats {
+            tokens_issued: tokens.issued,
+            tokens_from_cache: tokens.from_cache,
+            token_cache_write_failures: tokens.cache_write_failures,
+            ..self.stats
+        }
     }
 
     /// Every request sent since the last [`TossClient::clear_requests`].
@@ -196,7 +342,7 @@ impl<T: Transport> TossClient<T> {
 
     /// The token cache file, when one is configured.
     pub fn token_cache_path(&self) -> Option<&Path> {
-        self.cache.as_deref()
+        self.tokens.cache_path()
     }
 
     pub(crate) fn url(path: &str) -> String {
@@ -219,93 +365,34 @@ impl<T: Transport> TossClient<T> {
         }
     }
 
-    fn is_rejected(&self, value: &SecretString) -> bool {
-        self.rejected
-            .as_ref()
-            .is_some_and(|rejected| rejected.same_as(value))
-    }
-
-    /// Forgets `used` after Toss refused it, so the next call takes another
-    /// (from the cache file when another process issued one, else a new
-    /// issuance) — never the same value back.
+    /// Forgets `used` after Toss refused it ([`TokenStore::reject`]): the
+    /// next call takes the cache file's token when another process refreshed,
+    /// else issues — never the same value back.
     pub(crate) fn reject_token(&mut self, used: &SecretString) {
-        if self
-            .token
-            .as_ref()
-            .is_some_and(|held| held.value.same_as(used))
-        {
-            self.token = None;
-        }
-        self.rejected = Some(used.clone());
+        self.tokens.reject(used);
     }
 
-    /// The token to call with: the held one while usable, else the cache
-    /// file's, else a new issuance — refused locally inside
-    /// the issuance cooldown. Also what the realtime handshake sends.
+    /// The token to call with — [`obtain_token`] with this client's issuer.
+    /// Also what the realtime handshake sends.
     ///
     /// # Errors
     ///
-    /// [`TossError::Clock`], [`TossError::TokenCooldown`],
+    /// [`TossError::Clock`], [`TossError::TokenLockBusy`],
+    /// [`TossError::TokenCache`], [`TossError::TokenCooldown`],
     /// [`TossError::HostNotToss`], [`TossError::Transport`],
     /// [`TossError::RateLimited`], [`TossError::Auth`].
     pub async fn access_token(&mut self) -> Result<SecretString, TossError> {
-        let now = wall_clock_ns()?;
-        if let Some(held) = &self.token
-            && held.usable_at(now)
-            && !self.is_rejected(&held.value)
-        {
-            return Ok(held.value.clone());
+        let mut issuer = ClientIssuer {
+            transport: &self.transport,
+            credentials: &self.credentials,
+            pacer: &mut self.pacer,
+            requests: &mut self.requests,
+            stats: &mut self.stats,
+        };
+        match obtain_token(&mut self.tokens, &mut issuer, self.lock_timeout).await {
+            Ok((token, _)) => Ok(token),
+            Err(TokenError::Store(error) | TokenError::Issue(error)) => Err(error),
         }
-        if let Some(path) = &self.cache
-            && let Some(cached) = auth::read_cache(path, &self.fingerprint)
-            && cached.usable_at(now)
-            && !self.is_rejected(&cached.value)
-        {
-            let value = cached.value.clone();
-            self.token = Some(cached);
-            self.stats.tokens_from_cache += 1;
-            return Ok(value);
-        }
-        auth::check_issue_allowed_within(self.last_issued_ns, now, self.issue_cooldown)?;
-        let op = Operation::IssueOAuth2Token;
-        let url = Self::url(auth::TOKEN_PATH);
-        host::check_rest_url(&url)?;
-        self.pace(op.group()).await;
-        self.record(op, auth::TOKEN_PATH);
-        self.last_issued_ns = Some(now);
-        let body = auth::token_request_body(
-            self.credentials.client_id(),
-            self.credentials.client_secret(),
-        );
-        let response = self
-            .transport
-            .post_form(&url, body.expose().to_string())
-            .await
-            .map_err(|stage| TossError::Transport { op, stage })?;
-        let rate = response.rate_headers();
-        self.pacer
-            .observe(op.group(), Instant::now(), &rate, response.status);
-        if response.status == 429 {
-            self.stats.rate_limited += 1;
-            return Err(error_from_response(
-                op,
-                429,
-                &rate,
-                response.header("x-request-id"),
-                &response.body,
-            ));
-        }
-        let issued = auth::parse_issue_response(response.status, &response.body, now)?;
-        if let Some(path) = &self.cache
-            && auth::write_cache(path, &self.fingerprint, &issued).is_err()
-        {
-            self.stats.token_cache_write_failures += 1;
-        }
-        self.stats.tokens_issued += 1;
-        let value = issued.value.clone();
-        self.token = Some(issued);
-        self.rejected = None;
-        Ok(value)
     }
 
     /// One read: `GET path?query`, decoded from the `{"result": …}` envelope,

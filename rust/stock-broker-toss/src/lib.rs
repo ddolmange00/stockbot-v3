@@ -44,7 +44,9 @@
 //!   `realtime-order` (`personal:order`) — lossless within a connection only
 //!   ([`realtime`]).
 //! * One valid access token per client id: an issuance revokes the previous
-//!   token ([`auth`]).
+//!   token — so every process of the client id (the live execd,
+//!   `stock-broker-view`) shares one token through one cache file and one
+//!   issuance lock ([`auth`] module doc: the algorithm).
 //!
 //! # Layers
 //!
@@ -55,9 +57,10 @@
 //! | order writes | `order-submit` | `order`, `transport::WriteTransport` |
 //!
 //! stock-host's execd turns `order-submit` on through its own feature
-//! (`toss-live-order`, STAGE-BOUNDARIES §9-4) in the execd build only; every
-//! other build — and the broker view — has no code that can send a write
-//! ([`ORDER_SUBMIT_COMPILED`]).
+//! (`toss-live-order = ["stock-broker-toss/order-submit"]`, STAGE-BOUNDARIES
+//! §9-4) in the execd build only; every other build — and the broker view,
+//! which links `net` alone for the shared token — has no code that can send a
+//! write ([`ORDER_SUBMIT_COMPILED`]).
 //!
 //! # Deliberately absent
 //!

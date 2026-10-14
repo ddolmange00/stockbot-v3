@@ -77,10 +77,16 @@ pub struct ReqwestTransport {
     client: reqwest::Client,
 }
 
-fn send_failure(error: &reqwest::Error) -> HttpFailure {
-    // `is_connect` first: a connect timeout is both, and nothing was sent.
+/// How a `reqwest` send failure is named: whether the connection opened
+/// (nothing is sent before it does) and whether it timed out. A connect
+/// timeout is both, so `is_connect` is asked first.
+pub fn send_failure(error: &reqwest::Error) -> HttpFailure {
     if error.is_connect() {
-        HttpFailure::Connect
+        if error.is_timeout() {
+            HttpFailure::ConnectTimeout
+        } else {
+            HttpFailure::Connect
+        }
     } else if error.is_timeout() {
         HttpFailure::Timeout
     } else {

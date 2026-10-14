@@ -122,6 +122,10 @@ pub mod codes {
 pub enum HttpFailure {
     /// The connection was never established (TCP or TLS): nothing was sent.
     Connect,
+    /// The connection was not established within the timeout: nothing was
+    /// sent (a timeout all the same — the broker view names it
+    /// `TimeoutException`, as `httpx.ConnectTimeout` is one).
+    ConnectTimeout,
     /// No answer within the timeout — the request may have been sent.
     Timeout,
     /// Sending failed or the connection was cut — the request may have been
@@ -136,6 +140,7 @@ impl HttpFailure {
     pub const fn as_str(self) -> &'static str {
         match self {
             HttpFailure::Connect => "connecting",
+            HttpFailure::ConnectTimeout => "connecting (timed out)",
             HttpFailure::Timeout => "waiting for the reply",
             HttpFailure::Send => "sending",
             HttpFailure::ReadBody => "reading the reply",
@@ -228,6 +233,13 @@ pub enum TossError {
     TokenCooldown {
         /// How long until issuance is allowed again.
         retry_after_ms: u64,
+    },
+    /// Another process held the issuance lock for longer than the wait
+    /// ([`crate::auth::LOCK_TIMEOUT`]): this process did **not** issue.
+    #[error("token issuance lock held by another process; waited {waited_ms} ms")]
+    TokenLockBusy {
+        /// How long this process waited.
+        waited_ms: u64,
     },
     /// The token cache file could not be used.
     #[error("token cache {path}: {reason}")]
@@ -376,6 +388,7 @@ impl TossError {
             | TossError::InvalidRequest { .. }
             | TossError::Auth { .. }
             | TossError::TokenCooldown { .. }
+            | TossError::TokenLockBusy { .. }
             | TossError::TokenCache { .. }
             | TossError::TooManyPages { .. }
             | TossError::WebSocket { .. }
@@ -384,7 +397,7 @@ impl TossError {
             | TossError::Frame { .. }
             | TossError::Clock => SubmitFate::NotSent,
             TossError::Transport { stage, .. } => match stage {
-                HttpFailure::Connect => SubmitFate::NotSent,
+                HttpFailure::Connect | HttpFailure::ConnectTimeout => SubmitFate::NotSent,
                 HttpFailure::Timeout | HttpFailure::Send | HttpFailure::ReadBody => {
                     SubmitFate::Unknown
                 }
@@ -693,6 +706,14 @@ mod tests {
         };
         assert_eq!(
             transport(HttpFailure::Connect).submit_fate(),
+            SubmitFate::NotSent
+        );
+        assert_eq!(
+            transport(HttpFailure::ConnectTimeout).submit_fate(),
+            SubmitFate::NotSent
+        );
+        assert_eq!(
+            TossError::TokenLockBusy { waited_ms: 15_000 }.submit_fate(),
             SubmitFate::NotSent
         );
         assert_eq!(

@@ -300,7 +300,7 @@ fn a_rejected_token_is_replaced_from_the_shared_cache_before_issuing() {
         200,
         &entry("get_accounts", "200", "brokerageAccount"),
     )));
-    let mut client_a = client(&a, Some(&dir.0));
+    let mut client_a = client(&a, Some(dir.0.as_path()));
     let rt = runtime();
     rt.block_on(client_a.accounts()).expect("accounts");
     assert_eq!(a.token_posts(), 1);
@@ -313,7 +313,7 @@ fn a_rejected_token_is_replaced_from_the_shared_cache_before_issuing() {
         200,
         &entry("get_accounts", "200", "brokerageAccount"),
     )));
-    let mut client_b = client(&b, Some(&dir.0));
+    let mut client_b = client(&b, Some(dir.0.as_path()));
     rt.block_on(client_b.accounts()).expect("accounts");
     assert_eq!(b.token_posts(), 0);
     assert_eq!(
@@ -322,21 +322,7 @@ fn a_rejected_token_is_replaced_from_the_shared_cache_before_issuing() {
     );
 
     // A re-issues (tok-A2 in the file); B's held tok-A is revoked.
-    let fingerprint = stock_broker_toss::auth::fingerprint(
-        credentials().client_id(),
-        credentials().client_secret(),
-    );
-    let now = stock_broker_toss::wall_clock_ns().expect("clock");
-    stock_broker_toss::auth::write_cache(
-        &cache,
-        &fingerprint,
-        &stock_broker_toss::auth::AccessToken {
-            value: SecretString::new("tok-A2").expect("token"),
-            expires_at_ns: now + 3_600 * 1_000_000_000,
-            issued_at_ns: Some(now),
-        },
-    )
-    .expect("cache");
+    write_token(&cache, "tok-A2");
     b.reply(Ok(answer(
         401,
         &entry("get_accounts", "401", "tokenRevoked"),
@@ -399,6 +385,152 @@ fn the_default_cooldown_refuses_a_second_issuance_within_ten_seconds() {
         "no second issuance inside the cooldown"
     );
     assert_eq!(transport.api_calls().len(), 1);
+}
+
+fn write_token(cache: &Path, value: &str) {
+    let fingerprint = stock_broker_toss::auth::fingerprint(
+        credentials().client_id(),
+        credentials().client_secret(),
+    );
+    let now = stock_broker_toss::wall_clock_ns().expect("clock");
+    stock_broker_toss::auth::write_cache(
+        cache,
+        &fingerprint,
+        &stock_broker_toss::auth::AccessToken {
+            value: SecretString::new(value).expect("token"),
+            expires_at_ns: now + 3_600 * 1_000_000_000,
+            issued_at_ns: Some(now),
+        },
+    )
+    .expect("cache");
+}
+
+fn read_token(cache: &Path) -> Option<String> {
+    let fingerprint = stock_broker_toss::auth::fingerprint(
+        credentials().client_id(),
+        credentials().client_secret(),
+    );
+    stock_broker_toss::auth::read_cache(cache, &fingerprint).map(|t| t.value.expose().to_string())
+}
+
+#[test]
+fn a_waiting_process_adopts_the_token_the_lock_holder_wrote() {
+    let dir = TempDir::new("contend");
+    let transport = Scripted::default();
+    transport.reply(Ok(answer(
+        200,
+        &entry("get_accounts", "200", "brokerageAccount"),
+    )));
+    let mut client = client(&transport, Some(dir.0.as_path()));
+    let cache = client.token_cache_path().expect("cache").to_path_buf();
+
+    // "Another process" (a thread with its own lock handle) holds the lock,
+    // writes a fresh token after 300 ms, then releases.
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let holder_cache = cache.clone();
+    let holder = std::thread::spawn(move || {
+        let lock = stock_broker_toss::auth::try_issuance_lock(&holder_cache)
+            .expect("lock file")
+            .expect("free");
+        held_tx.send(()).expect("signal");
+        std::thread::sleep(Duration::from_millis(300));
+        write_token(&holder_cache, "tok-holder");
+        drop(lock);
+    });
+    held_rx.recv().expect("holder has the lock");
+    runtime().block_on(client.accounts()).expect("accounts");
+    holder.join().expect("holder");
+
+    assert_eq!(
+        transport.token_posts(),
+        0,
+        "waited, re-read, adopted: no issuance"
+    );
+    assert_eq!(
+        transport.api_calls()[0].header("Authorization"),
+        Some("Bearer tok-holder")
+    );
+    assert_eq!(client.stats().tokens_from_cache, 1);
+}
+
+#[test]
+fn a_lock_held_past_the_wait_is_an_error_and_nothing_is_issued() {
+    let dir = TempDir::new("busy");
+    let transport = Scripted::default();
+    let mut client =
+        client(&transport, Some(dir.0.as_path())).with_lock_timeout(Duration::from_millis(300));
+    let cache = client.token_cache_path().expect("cache").to_path_buf();
+    let held = stock_broker_toss::auth::try_issuance_lock(&cache)
+        .expect("lock file")
+        .expect("free");
+    let rt = runtime();
+    let error = rt.block_on(client.accounts()).expect_err("busy");
+    assert!(
+        matches!(error, TossError::TokenLockBusy { .. }),
+        "{error:?}"
+    );
+    assert_eq!(transport.token_posts(), 0, "never issues without the lock");
+    assert!(transport.api_calls().is_empty());
+
+    drop(held);
+    transport.token("tok-1");
+    transport.reply(Ok(answer(
+        200,
+        &entry("get_accounts", "200", "brokerageAccount"),
+    )));
+    rt.block_on(client.accounts()).expect("after the release");
+    assert_eq!(transport.token_posts(), 1);
+    assert_eq!(
+        read_token(&cache).as_deref(),
+        Some("tok-1"),
+        "written for the others"
+    );
+}
+
+#[test]
+fn a_file_still_holding_the_rejected_token_makes_exactly_one_issuance() {
+    let dir = TempDir::new("stale");
+    let transport = Scripted::default();
+    let mut client = client(&transport, Some(dir.0.as_path()));
+    let cache = client.token_cache_path().expect("cache").to_path_buf();
+    write_token(&cache, "tok-old");
+    transport.token("tok-new");
+    transport
+        .reply(Ok(answer(
+            401,
+            &entry("get_accounts", "401", "invalidToken"),
+        )))
+        .reply(Ok(answer(
+            200,
+            &entry("get_accounts", "200", "brokerageAccount"),
+        )));
+    runtime().block_on(client.accounts()).expect("accounts");
+    assert_eq!(
+        transport.token_posts(),
+        1,
+        "the file had nothing newer: one issuance"
+    );
+    let calls = transport.api_calls();
+    assert_eq!(calls[0].header("Authorization"), Some("Bearer tok-old"));
+    assert_eq!(calls[1].header("Authorization"), Some("Bearer tok-new"));
+    assert_eq!(read_token(&cache).as_deref(), Some("tok-new"));
+}
+
+#[test]
+fn a_corrupt_cache_file_is_absent_and_replaced() {
+    let dir = TempDir::new("corrupt");
+    let transport = Scripted::default();
+    let mut client = client(&transport, Some(dir.0.as_path()));
+    let cache = client.token_cache_path().expect("cache").to_path_buf();
+    std::fs::write(&cache, b"{\"fingerprint\":\"").expect("partial");
+    transport.token("tok-1");
+    transport.reply(Ok(answer(
+        200,
+        &entry("get_accounts", "200", "brokerageAccount"),
+    )));
+    runtime().block_on(client.accounts()).expect("accounts");
+    assert_eq!(transport.token_posts(), 1);
+    assert_eq!(read_token(&cache).as_deref(), Some("tok-1"));
 }
 
 #[test]

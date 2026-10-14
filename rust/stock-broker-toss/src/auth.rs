@@ -1,5 +1,7 @@
-//! The access token: the OAuth2 request, its reply, the cache file and the
-//! issuance rules. Pure except [`read_cache`] / [`write_cache`] (one file each).
+//! The access token: the OAuth2 request and reply, and the **one** token every
+//! process using a client id shares — the cache file, its issuance lock and the
+//! refresh algorithm ([`TokenStore`]; the async driver is `client::obtain_token`,
+//! feature `net`).
 //!
 //! # Toss's rules (`#/paths/~1oauth2~1token/post`)
 //!
@@ -13,28 +15,55 @@
 //!   `error`, never on `code`; a 429 is the API envelope.
 //! * No refresh token: on expiry, issue again.
 //! * **One valid token per client: an issuance immediately revokes the
-//!   previous token** (`401 token-revoked` thereafter). Two processes holding
-//!   the same client credentials therefore must share one token, or each
-//!   issuance knocks the other out. This crate shares it through the cache
-//!   file: before issuing — and after a `401` that rejects the held token — it
-//!   reads the file first, and it takes a token from the file only when it is
-//!   not the one just rejected. Every process using the same client id must
-//!   point at the same cache directory. (`stock-broker-view` still holds its
-//!   token in memory: running it and the live venue on one client id makes
-//!   them revoke each other until it adopts this cache.)
-//! * [`ISSUE_COOLDOWN`] — `[U]`, not a Toss rule: at most one issuance per
-//!   ten seconds per process, so a fault can never become an issuance loop
-//!   that revokes every other holder over and over.
+//!   previous token** (`401 token-revoked` thereafter). Every process holding
+//!   the client id — the live execd and `stock-broker-view` (lead decision
+//!   2026-10-14: one client, one token) — therefore uses one token, through
+//!   one file.
 //!
-//! # The cache file
+//! # The shared token (cache file + issuance lock)
 //!
-//! `<dir>/toss_token.<fp16>.json`, `fp16` = the first 16 hex of
-//! `sha256("<client_id>:<client_secret>")` — no file name reveals a key (the
-//! KIS token cache's naming). Body `{fingerprint, access_token, expires_at_iso,
-//! issued_at_iso}`; `expires_at_iso` is Toss's stated expiry, readers apply
-//! [`REFRESH_MARGIN`]. Written to a sibling temp file and renamed over the
-//! target (atomic replace on the same volume).
+//! * Cache: `<dir>/toss_token.<fp16>.json`, `fp16` = the first 16 hex of
+//!   `sha256("<client_id>:<client_secret>")` — no file name reveals a key (the
+//!   KIS token cache's naming). Body `{fingerprint, access_token,
+//!   expires_at_iso, issued_at_iso}`; `expires_at_iso` is Toss's stated expiry.
+//!   The directory is explicit — every process of the client id points at the
+//!   same one ([`TOKEN_CACHE_REL`] under the repository root by default).
+//! * Lock: `<dir>/toss_token.<fp16>.json.lock` ([`lock_path`]) — empty, never
+//!   read, never deleted, held with an exclusive OS lock (`File::try_lock`:
+//!   `LockFileEx` on Windows, released by the kernel when the holder dies). A
+//!   separate file because a Windows lock is mandatory: locking the cache
+//!   itself would stop every reader (the stockctl lock's reasoning).
+//! * Writes: under the lock only, to a sibling `….json.tmp-<pid>` renamed over
+//!   the cache (an atomic replace on one volume). On Windows a rename fails
+//!   while any reader has the target open, so readers open, read and close at
+//!   once (`std::fs::read`) and the writer retries the rename
+//!   [`RENAME_ATTEMPTS`] times. A file that does not parse, belongs to another
+//!   fingerprint, or lacks a field is **absent** — never a token.
+//!
+//! The algorithm ([`TokenStore`] steps, driven by `client::obtain_token`):
+//!
+//! 1. **Current**: the held token while `now < expires_at − 30 s`
+//!    ([`REFRESH_MARGIN`]) and it is not the one Toss just rejected; else the
+//!    cache file's token by the same two tests — adopted without issuing.
+//! 2. **Lock**: otherwise wait for the issuance lock, polling every
+//!    [`LOCK_POLL`] up to [`LOCK_TIMEOUT`]. Contention is waited out; a lock
+//!    that cannot be taken in time, or a lock file that cannot be opened, is an
+//!    error — a process **never issues without the lock**.
+//! 3. **Re-read** under the lock: step 1 again — another process may have
+//!    issued while this one waited; if so, adopt it and release.
+//! 4. **Cooldown**: at most one issuance per [`ISSUE_COOLDOWN`] per process
+//!    (`[U]`, not a Toss rule) — a fault can never become an issuance loop
+//!    that revokes every other holder.
+//! 5. **Issue** (one `POST /oauth2/token`, the issuer's own retry policy),
+//!    still under the lock.
+//! 6. **Write** the cache (temp + rename) and hold the token; **release**.
+//!
+//! After a `401` `expired-token` / `token-revoked` / `invalid-token` the caller
+//! marks the token rejected ([`TokenStore::reject`]) and asks again: step 1
+//! then takes the file's token only if it differs from the rejected one and is
+//! unexpired (another process refreshed), else steps 2–6 issue one.
 
+use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -51,6 +80,17 @@ pub const TOKEN_PATH: &str = "/oauth2/token";
 pub const REFRESH_MARGIN: Duration = Duration::from_secs(30);
 /// At most one issuance per this long per process (module doc, `[U]`).
 pub const ISSUE_COOLDOWN: Duration = Duration::from_secs(10);
+/// How long a process waits for another's issuance lock before it gives up
+/// (and does not issue): longer than one issuance (a 10 s request timeout).
+pub const LOCK_TIMEOUT: Duration = Duration::from_secs(15);
+/// How often a waiting process tries the issuance lock again.
+pub const LOCK_POLL: Duration = Duration::from_millis(100);
+/// Rename attempts of a cache write (50 ms × attempt between them, ≈ 2.2 s in
+/// all) — a Windows rename fails while a reader has the cache open.
+pub const RENAME_ATTEMPTS: u64 = 10;
+/// The shared cache directory under the repository root: the default of every
+/// process of the client id (`stock-broker-view` and the live execd).
+pub const TOKEN_CACHE_REL: &str = "data/state/toss_token";
 
 const NS_PER_SEC: i64 = 1_000_000_000;
 
@@ -87,7 +127,12 @@ pub fn token_request_body(client_id: &SecretString, client_secret: &SecretString
 
 /// First 16 hex of `sha256("<client_id>:<client_secret>")`.
 pub fn fingerprint(client_id: &SecretString, client_secret: &SecretString) -> String {
-    let digest = sha2::Sha256::digest(format!("{}:{}", client_id.expose(), client_secret.expose()));
+    fingerprint_of(client_id.expose(), client_secret.expose())
+}
+
+/// [`fingerprint`] of values held in another secret type (the broker view's).
+pub fn fingerprint_of(client_id: &str, client_secret: &str) -> String {
+    let digest = sha2::Sha256::digest(format!("{client_id}:{client_secret}"));
     hex::encode(digest)[..16].to_string()
 }
 
@@ -272,7 +317,7 @@ pub fn write_cache(path: &Path, fingerprint: &str, token: &AccessToken) -> Resul
     std::fs::write(&staging, document.as_bytes())
         .map_err(|e| fail(format!("write: {}", e.kind())))?;
     let mut last = None;
-    for attempt in 0..3_u64 {
+    for attempt in 0..RENAME_ATTEMPTS {
         match std::fs::rename(&staging, path) {
             Ok(()) => return Ok(()),
             Err(error) => {
@@ -286,6 +331,203 @@ pub fn write_cache(path: &Path, fingerprint: &str, token: &AccessToken) -> Resul
         "rename: {}",
         last.map_or_else(|| "unknown".to_string(), |k| k.to_string())
     )))
+}
+
+/// `toss_token.<fp16>.json.lock` beside the cache (module doc).
+pub fn lock_path(cache: &Path) -> PathBuf {
+    cache.with_extension("json.lock")
+}
+
+/// The exclusive issuance lock, held while this value lives (the OS releases
+/// it when the file closes — on drop, or when the process dies).
+#[derive(Debug)]
+pub struct IssuanceLock {
+    file: Option<File>,
+}
+
+impl IssuanceLock {
+    /// The lock of a store without a cache file: one process, nothing to
+    /// exclude.
+    pub const fn unshared() -> IssuanceLock {
+        IssuanceLock { file: None }
+    }
+
+    /// Whether this holds an OS lock.
+    pub const fn is_shared(&self) -> bool {
+        self.file.is_some()
+    }
+}
+
+/// One non-blocking attempt at the issuance lock of `cache`: `Ok(Some(_))`
+/// held, `Ok(None)` held by another handle (wait and try again).
+///
+/// # Errors
+///
+/// [`TossError::TokenCache`] when the lock file cannot be created, opened or
+/// locked for another reason than contention — the caller must not issue.
+pub fn try_issuance_lock(cache: &Path) -> Result<Option<IssuanceLock>, TossError> {
+    let path = lock_path(cache);
+    let fail = |reason: String| TossError::TokenCache {
+        path: path.display().to_string(),
+        reason,
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| fail(format!("mkdir: {}", e.kind())))?;
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|e| fail(format!("open lock: {}", e.kind())))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(IssuanceLock { file: Some(file) })),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(fail(format!("lock: {}", error.kind()))),
+    }
+}
+
+/// Where a token came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenSource {
+    /// Already held by this process.
+    Held,
+    /// Read from the cache file (another process, or an earlier run, issued).
+    Cache,
+    /// Issued by this process, under the lock.
+    Issued,
+}
+
+/// What the store did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct TokenStats {
+    /// Tokens this process issued.
+    pub issued: u64,
+    /// Tokens adopted from the cache file.
+    pub from_cache: u64,
+    /// Cache writes that failed (the token stayed in memory; the other
+    /// processes keep the old one until a 401 makes one of them issue).
+    pub cache_write_failures: u64,
+}
+
+/// The shared token of one client id (module doc): the held token, the cache
+/// file, the rejected value and the cooldown. Pure but for the cache file and
+/// the lock file; the waiting and the issuance HTTP are the caller's.
+#[derive(Debug)]
+pub struct TokenStore {
+    fingerprint: String,
+    cache: Option<PathBuf>,
+    held: Option<AccessToken>,
+    rejected: Option<SecretString>,
+    last_issued_ns: Option<i64>,
+    cooldown: Duration,
+    stats: TokenStats,
+}
+
+impl TokenStore {
+    /// A store for the client of `fingerprint`; `cache_dir` holds the shared
+    /// cache, `None` keeps the token in this process only (then no other
+    /// process may use the client id).
+    pub fn new(fingerprint: String, cache_dir: Option<&Path>) -> TokenStore {
+        TokenStore {
+            cache: cache_dir.map(|dir| cache_path(dir, &fingerprint)),
+            fingerprint,
+            held: None,
+            rejected: None,
+            last_issued_ns: None,
+            cooldown: ISSUE_COOLDOWN,
+            stats: TokenStats::default(),
+        }
+    }
+
+    /// Replaces the issuance cooldown ([`ISSUE_COOLDOWN`]).
+    pub fn set_cooldown(&mut self, cooldown: Duration) {
+        self.cooldown = cooldown;
+    }
+
+    /// The cache file, when one is configured.
+    pub fn cache_path(&self) -> Option<&Path> {
+        self.cache.as_deref()
+    }
+
+    /// The counters so far.
+    pub const fn stats(&self) -> TokenStats {
+        self.stats
+    }
+
+    /// The held token's stated expiry, wall-clock ns.
+    pub fn held_expires_at_ns(&self) -> Option<i64> {
+        self.held.as_ref().map(|token| token.expires_at_ns)
+    }
+
+    fn is_rejected(&self, value: &SecretString) -> bool {
+        self.rejected
+            .as_ref()
+            .is_some_and(|rejected| rejected.same_as(value))
+    }
+
+    /// Steps 1 and 3: the held token while usable and not rejected, else the
+    /// cache file's by the same tests (adopted). `None`: a token must be
+    /// issued, under the lock.
+    pub fn current(&mut self, now_ns: i64) -> Option<(SecretString, TokenSource)> {
+        if let Some(held) = &self.held
+            && held.usable_at(now_ns)
+            && !self.is_rejected(&held.value)
+        {
+            return Some((held.value.clone(), TokenSource::Held));
+        }
+        let cached = read_cache(self.cache.as_deref()?, &self.fingerprint)?;
+        if !cached.usable_at(now_ns) || self.is_rejected(&cached.value) {
+            return None;
+        }
+        let value = cached.value.clone();
+        self.held = Some(cached);
+        self.stats.from_cache += 1;
+        Some((value, TokenSource::Cache))
+    }
+
+    /// Step 4: the cooldown. `Ok` starts the issuance (the cooldown runs from
+    /// this instant, whatever the issuance answers).
+    ///
+    /// # Errors
+    ///
+    /// [`TossError::TokenCooldown`] within the cooldown of this process's
+    /// last issuance.
+    pub fn begin_issue(&mut self, _lock: &IssuanceLock, now_ns: i64) -> Result<(), TossError> {
+        check_issue_allowed_within(self.last_issued_ns, now_ns, self.cooldown)?;
+        self.last_issued_ns = Some(now_ns);
+        Ok(())
+    }
+
+    /// Step 6: holds a token issued under `_lock` and writes it to the cache
+    /// file. A write that fails is counted; the token is still held.
+    pub fn store_issued(&mut self, _lock: &IssuanceLock, token: AccessToken) -> SecretString {
+        if let Some(path) = &self.cache
+            && write_cache(path, &self.fingerprint, &token).is_err()
+        {
+            self.stats.cache_write_failures += 1;
+        }
+        self.stats.issued += 1;
+        let value = token.value.clone();
+        self.held = Some(token);
+        self.rejected = None;
+        value
+    }
+
+    /// After Toss refused `used` (a 401 token code): never use it again; the
+    /// next [`TokenStore::current`] reads the file for another.
+    pub fn reject(&mut self, used: &SecretString) {
+        if self
+            .held
+            .as_ref()
+            .is_some_and(|held| held.value.same_as(used))
+        {
+            self.held = None;
+        }
+        self.rejected = Some(used.clone());
+    }
 }
 
 #[cfg(test)]
@@ -397,5 +639,170 @@ mod tests {
         assert_eq!(leftovers, 0);
         std::fs::remove_dir_all(&dir).expect("cleanup");
         assert!(parse_cache_document(fp, b"{not json").is_none());
+    }
+
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(tag: &str) -> Dir {
+            let path = std::env::temp_dir().join(format!("sbt-store-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("dir");
+            Dir(path)
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const FP: &str = "0123456789abcdef";
+
+    fn token(value: &str, expires_at_ns: i64) -> AccessToken {
+        AccessToken {
+            value: secret(value),
+            expires_at_ns,
+            issued_at_ns: Some(NOW),
+        }
+    }
+
+    #[test]
+    fn the_file_is_the_source_stale_and_refreshed_by_another() {
+        let dir = Dir::new("source");
+        let mut store = TokenStore::new(FP.to_string(), Some(dir.0.as_path()));
+        let cache = store.cache_path().expect("cache").to_path_buf();
+        assert_eq!(cache, dir.0.join(format!("toss_token.{FP}.json")));
+        assert_eq!(
+            lock_path(&cache),
+            dir.0.join(format!("toss_token.{FP}.json.lock"))
+        );
+        assert!(store.current(NOW).is_none(), "no file: issue");
+
+        // Another process wrote a token: adopted without issuing.
+        write_cache(&cache, FP, &token("tok-other", NOW + 3_600 * NS_PER_SEC)).expect("write");
+        let (value, source) = store.current(NOW).expect("adopted");
+        assert_eq!((value.expose(), source), ("tok-other", TokenSource::Cache));
+        let (_, source) = store.current(NOW).expect("held");
+        assert_eq!(source, TokenSource::Held);
+
+        // Toss rejects it and the file still holds it: stale, issue.
+        store.reject(&secret("tok-other"));
+        assert!(
+            store.current(NOW).is_none(),
+            "the rejected value is never taken back"
+        );
+
+        // Another process refreshed: a different, unexpired token is adopted.
+        write_cache(&cache, FP, &token("tok-fresh", NOW + 3_600 * NS_PER_SEC)).expect("write");
+        let (value, source) = store.current(NOW).expect("refreshed by another");
+        assert_eq!((value.expose(), source), ("tok-fresh", TokenSource::Cache));
+        assert_eq!(store.stats().from_cache, 2);
+        assert_eq!(store.stats().issued, 0);
+    }
+
+    #[test]
+    fn the_expiry_skew_makes_a_nearly_expired_token_stale() {
+        let dir = Dir::new("skew");
+        let mut store = TokenStore::new(FP.to_string(), Some(dir.0.as_path()));
+        let cache = store.cache_path().expect("cache").to_path_buf();
+        write_cache(&cache, FP, &token("tok-late", NOW + 20 * NS_PER_SEC)).expect("write");
+        assert!(store.current(NOW).is_none(), "20 s left < the 30 s margin");
+        write_cache(&cache, FP, &token("tok-ok", NOW + 31 * NS_PER_SEC)).expect("write");
+        assert!(store.current(NOW).is_some(), "31 s left");
+        assert!(
+            store.current(NOW + NS_PER_SEC).is_none(),
+            "the held one ages too"
+        );
+    }
+
+    #[test]
+    fn a_corrupt_partial_or_foreign_file_is_absent_never_a_token() {
+        let dir = Dir::new("corrupt");
+        let mut store = TokenStore::new(FP.to_string(), Some(dir.0.as_path()));
+        let cache = store.cache_path().expect("cache").to_path_buf();
+        let fresh = iso(NOW + 3_600 * NS_PER_SEC).expect("iso");
+        for bad in [
+            String::new(),
+            "{not json".to_string(),
+            format!(r#"{{"fingerprint":"{FP}","access_token":"tok","expires_at_iso":"#),
+            format!(
+                r#"{{"fingerprint":"fedcba9876543210","access_token":"tok","expires_at_iso":"{fresh}"}}"#
+            ),
+            format!(r#"{{"fingerprint":"{FP}","access_token":"","expires_at_iso":"{fresh}"}}"#),
+            format!(r#"{{"fingerprint":"{FP}","access_token":"tok","expires_at_iso":"tomorrow"}}"#),
+            format!(r#"{{"fingerprint":"{FP}","expires_at_iso":"{fresh}"}}"#),
+        ] {
+            std::fs::write(&cache, bad.as_bytes()).expect("write");
+            assert!(store.current(NOW).is_none(), "{bad:?}");
+        }
+        // A leftover staging file beside a missing cache is not read either.
+        std::fs::remove_file(&cache).expect("remove");
+        std::fs::write(
+            cache.with_extension("json.tmp-1"),
+            format!(r#"{{"fingerprint":"{FP}","access_token":"tok","expires_at_iso":"{fresh}"}}"#),
+        )
+        .expect("staging");
+        assert!(store.current(NOW).is_none());
+        // Issuing under the lock overwrites whatever was there.
+        let lock = try_issuance_lock(&cache).expect("lock").expect("free");
+        assert!(lock.is_shared());
+        store.begin_issue(&lock, NOW).expect("no cooldown yet");
+        let value = store.store_issued(&lock, token("tok-new", NOW + 3_600 * NS_PER_SEC));
+        drop(lock);
+        assert_eq!(value.expose(), "tok-new");
+        assert_eq!(
+            read_cache(&cache, FP).expect("written").value.expose(),
+            "tok-new"
+        );
+        assert_eq!(store.stats().issued, 1);
+    }
+
+    #[test]
+    fn the_issuance_lock_is_exclusive_and_released_on_drop() {
+        let dir = Dir::new("lock");
+        let cache = cache_path(&dir.0, FP);
+        let first = try_issuance_lock(&cache).expect("open").expect("free");
+        // A second handle — another process, or another thread here — waits.
+        assert!(
+            try_issuance_lock(&cache).expect("open").is_none(),
+            "contended"
+        );
+        drop(first);
+        assert!(
+            try_issuance_lock(&cache).expect("open").is_some(),
+            "released"
+        );
+        // The lock file is empty and stays (never deleted).
+        assert_eq!(
+            std::fs::metadata(lock_path(&cache))
+                .expect("lock file")
+                .len(),
+            0
+        );
+        assert!(!IssuanceLock::unshared().is_shared());
+    }
+
+    #[test]
+    fn the_cooldown_runs_from_the_issuance() {
+        let mut store = TokenStore::new(FP.to_string(), None);
+        let lock = IssuanceLock::unshared();
+        store.begin_issue(&lock, NOW).expect("first");
+        assert!(matches!(
+            store.begin_issue(&lock, NOW + 9 * NS_PER_SEC),
+            Err(TossError::TokenCooldown { .. })
+        ));
+        store
+            .begin_issue(&lock, NOW + 10 * NS_PER_SEC)
+            .expect("after ten seconds");
+        store.set_cooldown(Duration::ZERO);
+        store
+            .begin_issue(&lock, NOW + 10 * NS_PER_SEC)
+            .expect("no cooldown");
+        assert_eq!(
+            fingerprint_of("k", "s"),
+            fingerprint(&secret("k"), &secret("s"))
+        );
     }
 }

@@ -41,8 +41,10 @@ use crate::transport::{HttpResponse, WriteTransport};
 
 fn ambiguous_stage(failure: HttpFailure) -> AmbiguousStage {
     match failure {
-        // Not reached for Connect (handled before), kept total.
-        HttpFailure::Connect | HttpFailure::Send => AmbiguousStage::Send,
+        // Not reached for Connect / ConnectTimeout (handled before), kept total.
+        HttpFailure::Connect | HttpFailure::ConnectTimeout | HttpFailure::Send => {
+            AmbiguousStage::Send
+        }
         HttpFailure::Timeout => AmbiguousStage::Timeout,
         HttpFailure::ReadBody => AmbiguousStage::ReadBody,
     }
@@ -107,11 +109,9 @@ impl<'a, T: WriteTransport> TossOrderSender<'a, T> {
         };
         let response = match sent {
             Ok(response) => response,
-            Err(HttpFailure::Connect) => {
-                return Err(TossError::Transport {
-                    op,
-                    stage: HttpFailure::Connect,
-                });
+            Err(stage @ (HttpFailure::Connect | HttpFailure::ConnectTimeout)) => {
+                // The connection never opened: nothing was sent.
+                return Err(TossError::Transport { op, stage });
             }
             Err(failure) => {
                 return Err(TossError::Ambiguous {
