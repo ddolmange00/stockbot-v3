@@ -1426,13 +1426,23 @@ def table_digest(connection: sqlite3.Connection, table: str) -> dict | None:
     info = connection.execute(f'PRAGMA table_info("{table}")').fetchall()
     keys = [row[1] for row in sorted((row for row in info if row[5]), key=lambda row: row[5])]
     order = ", ".join(f'"{key}"' for key in keys) if keys else "rowid"
-    digest = hashlib.sha256()
+    names = [row[1] for row in info]
+    # A lot the new build's one-time conversion rewrote carries that command's machine-clock
+    # `updated_at_ns` until the replay touches it: digested apart, so determinism can tell it.
+    stamp = names.index("updated_at_ns") if "updated_at_ns" in names else None
+    digest, sans = hashlib.sha256(), hashlib.sha256()
     count = 0
     for row in connection.execute(f'SELECT * FROM "{table}" ORDER BY {order}'):
         values = [{"hex": value.hex()} if isinstance(value, bytes) else value for value in row]
         digest.update((json.dumps(values, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
+        if stamp is not None:
+            values[stamp] = None
+            sans.update((json.dumps(values, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
         count += 1
-    return {"rows": count, "sha256": digest.hexdigest()}
+    found = {"rows": count, "sha256": digest.hexdigest()}
+    if stamp is not None:
+        found["sha256_sans_updated_at_ns"] = sans.hexdigest()
+    return found
 
 
 def journal_generations(connection: sqlite3.Connection) -> dict:
@@ -1945,13 +1955,23 @@ def cmd_determinism(args: argparse.Namespace) -> int:
         "decisions_bytes_equal": (a_dir / DECISIONS).read_bytes() == (b_dir / DECISIONS).read_bytes(),
     }
     a_digests, b_digests = read_json(a_dir / DIGESTS), read_json(b_dir / DIGESTS)
-    differing = []
+    differing, stamped = [], []
     for database in sorted(set(a_digests) | set(b_digests)):
         left, right = a_digests.get(database) or {}, b_digests.get(database) or {}
         for table in sorted(set(left) | set(right)):
-            if left.get(table) != right.get(table):
-                differing.append({"database": database, "table": table, "a": left.get(table), "b": right.get(table)})
+            a, b = left.get(table), right.get(table)
+            if a == b:
+                continue
+            entry = {"database": database, "table": table, "a": a, "b": b}
+            if a and b and a.get("sha256_sans_updated_at_ns") and a.get("sha256_sans_updated_at_ns") == b.get("sha256_sans_updated_at_ns"):
+                stamped.append(entry)
+            else:
+                differing.append(entry)
     findings["digests_differing"] = differing
+    # Only `updated_at_ns` differs: rows the replay never touched after the new build's one-time
+    # lot-memory conversion, which ran on the machine clock before each arm (prepare). Reported,
+    # not counted against the replay's determinism.
+    findings["digests_differing_only_in_updated_at_ns"] = stamped
     findings["observer_equal"] = (a_digests.get(OBSERVER_DB) == b_digests.get(OBSERVER_DB))
     if not findings["decisions_equal_without_arm"] and a_table.num_rows == b_table.num_rows:
         for name in a_table.column_names:
