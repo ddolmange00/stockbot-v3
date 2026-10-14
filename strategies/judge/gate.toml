@@ -4,8 +4,9 @@
 # pyramid), or a new entry (E: a trigger draft or a starter). The rows are the gates in one
 # order; the class predicates say which apply. The first true row stops the request: a manage
 # request is held (hold - today's HoldReason); an entry request is refused (record - today's
-# no-trade condition code, the trigger released by the effector; a starter's refusal is written
-# STARTER_REFUSED(<code>) as plan_starters does). A row left undecided by a hold atom (truth
+# no-trade condition code, the trigger released by the effector with that code unless the row
+# names its own release - a score refusal's WATCH_BELOW_THRESHOLD, H9; a starter's refusal is
+# written STARTER_REFUSED(<code>) as plan_starters does). A row left undecided by a hold atom (truth
 # unread, the market event unseen) stops the request the same way, its cause kept. No true
 # row: the request passes.
 #
@@ -625,6 +626,22 @@ event = "request"
 when = "class_pyramid AND plan_rungs_open"
 do = ["hold(PLAN_WITHDRAWING)"]
 code = "PLAN_WITHDRAWING"
+
+[[row]]
+id = "g19c1"
+event = "request"
+when = "class_entry AND NOT class_starter AND entry_score_coverage_low"
+next = "Requested"
+do = ["record(SCORE_COVERAGE_LOW)", "candidate.release_trigger(WATCH_BELOW_THRESHOLD)"]
+code = "SCORE_COVERAGE_LOW"
+
+[[row]]
+id = "g19c2"
+event = "request"
+when = "class_entry AND NOT class_starter AND entry_score_below_threshold"
+next = "Requested"
+do = ["record(SCORE_BELOW_THRESHOLD)", "candidate.release_trigger(WATCH_BELOW_THRESHOLD)"]
+code = "SCORE_BELOW_THRESHOLD"
 
 [[row]]
 id = "g19e1"

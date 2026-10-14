@@ -274,3 +274,57 @@ fn every_class_stops_at_its_gate_as_traced() {
     );
     assert_eq!(next(&out[15]), Some(GateState::RefusedToday));
 }
+
+/// A trigger refused for its score is released `WATCH_BELOW_THRESHOLD` by its row (H9, M12 - no
+/// prefix read); a starter's score refusal is its sizing family's (`CAPITAL_DENY`, written
+/// STARTER_REFUSED by the effector).
+///
+/// | # | request | score | row |
+/// |---|---|---|---|
+/// | 0 | trigger | coverage low | g19c1 |
+/// | 1 | trigger | under the threshold | g19c2 |
+/// | 2 | starter | under the threshold (CAPITAL_DENY) | g19e2 |
+#[test]
+fn a_score_refusal_releases_its_trigger_watch_below_threshold() {
+    let catalogue = catalogue();
+    let gate = Table::<Gate>::load(GATE, &catalogue, &Spelled).expect("gate");
+    let subjects = (0..3)
+        .map(|_| Subject {
+            state: GateState::Requested,
+            event: Some("request".to_owned()),
+        })
+        .collect::<Vec<_>>();
+    let all = |code: &str| codes(&[Some(code), Some(code), Some(code)]);
+    let columns = vec![
+        ("class_entry", pattern("TTT")),
+        ("class_starter", pattern("FFT")),
+        ("session_regular", pattern("TTT")),
+        ("session_known", pattern("TTT")),
+        ("add_window_open", pattern("TTT")),
+        ("market_fresh", pattern("TTT")),
+        ("risk_sizing", pattern("TTT")),
+        ("scenario_has_stop", pattern("TTT")),
+        ("truth_state", all("MATCHED")),
+        ("quote_state", all("USABLE")),
+        ("vi_state", all("CLEAR")),
+        ("entry_score_coverage_low", pattern("TFF")),
+        ("entry_score_below_threshold", pattern("FTT")),
+        ("entry_size_capital_deny", pattern("TTT")),
+    ];
+    let input = MatrixInput {
+        columns: ColumnInput::new(3, columns).expect("columns"),
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &gate.predicates()).expect("atoms");
+    let out = decide_batch(&gate, &subjects, &atoms).expect("decided");
+    let rows: Vec<String> = out.iter().map(chain_row).collect();
+    assert_eq!(rows, ["g19c1", "g19c2", "g19e2"]);
+    assert_eq!(
+        decision_actions(&out[0]),
+        [
+            "Record(SCORE_COVERAGE_LOW)",
+            "ReleaseTrigger(WATCH_BELOW_THRESHOLD)"
+        ]
+    );
+    assert_eq!(decision_actions(&out[2]), ["Record(CAPITAL_DENY)"]);
+}

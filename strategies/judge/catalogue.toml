@@ -226,6 +226,13 @@ type = "code"
 owner = "8f"
 note = "the kr_status verdict of the decision date (A16): BLOCKED (a HARD designation - the categories in designation_detail), CLEAR (a market without the source included), UNKNOWN (no observation, a field missing, a code outside the table); a replay with no observation passes by the account axis"
 
+[[value]]
+name = "compose_outcome"
+kind = "state"
+type = "code"
+owner = "de"
+note = "discovery's composition of an OBSERVING candidate's scenario (compose / compose_setup / momentum, the factories kept as computation): ATTACH (the facts attach, noted or not), WAIT (an input missing, an earlier detection), STRUCTURE_LOST (DETECTION_ENDED, CALENDAR_UNKNOWN, SETUP_NOT_LIVE, a kernel's or factory's refusal code - the detail), SUPERSEDED (DETECTION_SUPERSEDED), HORIZON_EXPIRED (the facts would expire by now)"
+
 # ── exit ───────────────────────────────────────────────────────────────────────
 
 [[predicate]]
@@ -1376,13 +1383,13 @@ note = "a main or ladder rung Working or CancelPending, or the lot's entry live:
 name = "entry_size_safety_deny"
 unknown = "skip"
 owner = "de"
-note = "the entry's sizing refuses SAFETY_DENY (gate 4: chase limit not placeable, limit not above the stop, STOP_TOO_WIDE, NO_INVALIDATION_LINE, SCORE_BELOW_THRESHOLD, SCORE_COVERAGE_LOW, PRICE_BAND_MISMATCH, ACCUMULATE_UNMANAGED, grade C) - the condition is the detail (M19: one row per code after the per-function order check)"
+note = "the entry's sizing refuses SAFETY_DENY (gate 4: chase limit not placeable, limit not above the stop, STOP_TOO_WIDE, NO_INVALIDATION_LINE, PRICE_BAND_MISMATCH, ACCUMULATE_UNMANAGED, grade C) - the condition is the detail (M19: one row per code after the per-function order check)"
 
 [[predicate]]
 name = "entry_size_capital_deny"
 unknown = "skip"
 owner = "de"
-note = "the entry's sizing refuses CAPITAL_DENY (1R below one share, the notional cap, TARGET_WEIGHT caps)"
+note = "the entry's sizing refuses CAPITAL_DENY (1R below one share, the notional cap, TARGET_WEIGHT caps; a starter's score refusal - a trigger's has its own rows)"
 
 [[predicate]]
 name = "entry_size_liquidity_deny"
@@ -1684,6 +1691,110 @@ name = "trigger_break_first"
 unknown = "skip"
 owner = "8f"
 note = "the trigger lane's latest completed bar closes under the trigger's break line and the bars before it did not, the touch since ready known (scan weakened_link, breakout_geometry)"
+
+# ── candidate (design appendix E; map E, F2-F8, H9, H11, H14) ─────────────────────
+
+[[predicate]]
+name = "signal_live"
+unknown = "skip"
+owner = "8f"
+note = "the view's fact HEALTHY and a live detection the package's rule counts: STRUCTURE.BREAKOUT breakout_detected, or STRUCTURE.SETUPS / SETUPS_M15 judged and naming the rule's pair (discovery F.2)"
+
+[[predicate]]
+name = "signal_recordable"
+unknown = "skip"
+owner = "de"
+note = "the identity's newest candidate is not open, was not discovered from this detection or a later one and did not close at or after the decision instant; an M15 pair's daily candidate is not open (discovery F.2)"
+
+[[predicate]]
+name = "in_discovery_universe"
+unknown = "skip"
+owner = "de"
+note = "the instrument is in the market's discovery universe (gate_kr_discoveries / gate_us_discoveries)"
+
+[[predicate]]
+name = "package_stepping"
+unknown = "skip"
+owner = "de"
+note = "the package steps entries (Package::steps): a DISCOVERED candidate is observed"
+
+[[predicate]]
+name = "intraday_scope"
+unknown = "skip"
+owner = "de"
+note = "the candidate is of an M15 setup scope"
+
+[[predicate]]
+name = "intraday_superseded_by_d1"
+unknown = "skip"
+owner = "de"
+note = "the daily judgment of the session the M15 candidate was detected in names its pair (intraday_end)"
+
+[[predicate]]
+name = "intraday_session_ended"
+unknown = "skip"
+owner = "de"
+note = "the session the M15 candidate was detected in has ended (intraday_end)"
+
+[[predicate]]
+name = "entry_open_for_expiry"
+unknown = "skip"
+owner = "de"
+note = "the entry is WATCH, ARMED or TRIGGERED"
+
+[[predicate]]
+name = "scenario_expired"
+unknown = "skip"
+owner = "de"
+note = "now is at or after the scenario's expiry"
+
+[[predicate]]
+name = "entry_triggered"
+unknown = "skip"
+owner = "de"
+note = "the entry is TRIGGERED"
+
+[[predicate]]
+name = "trigger_unregistered"
+unknown = "skip"
+owner = "de"
+note = "no registered intent carries the TRIGGERED draft (release_unplanned at a restart)"
+
+[[predicate]]
+name = "entry_score_coverage_low"
+unknown = "skip"
+owner = "de"
+note = "the entry's score refuses by its coverage (below_threshold: SCORE_COVERAGE_LOW)"
+
+[[predicate]]
+name = "entry_score_below_threshold"
+unknown = "skip"
+owner = "de"
+note = "the entry's score is under its rule's threshold (below_threshold: SCORE_BELOW_THRESHOLD)"
+
+[[predicate]]
+name = "compose_attach"
+definition = "compose_outcome == 'ATTACH'"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "compose_structure_lost"
+definition = "compose_outcome == 'STRUCTURE_LOST'"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "compose_superseded"
+definition = "compose_outcome == 'SUPERSEDED'"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "compose_expired"
+definition = "compose_outcome == 'HORIZON_EXPIRED'"
+unknown = "skip"
+owner = "de"
 
 # ── level functions (design 7-2) ──────────────────────────────────────────────
 # A level a freeze action names reads its frozen value once frozen (the machine's memory);
