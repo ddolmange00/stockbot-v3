@@ -699,6 +699,28 @@ def test_open_data_nport_runs_the_rust_producer(in_process):
     assert "executable not found" in log.read_text(encoding="utf-8")
 
 
+def test_open_data_13f_and_ftd_run_the_rust_producers(in_process):
+    """us_13f / us_ftd = ``stock-filings sec-13f`` / ``sec-ftd`` (lead 6e 2026-10-15) as us_nport: their
+    window/half flags as given, the User-Agent in the child's environment only, the exit code the phase's."""
+    module = _load("open_data")
+    agent = "ops-contact x@example.invalid"
+    process = {"SEC_USER_AGENT": agent}
+    for phase, command, flag in (("us_13f", "sec-13f", "--windows"), ("us_ftd", "sec-ftd", "--halves")):
+        calls: list = []
+        base = ["--phase", phase, "--cwd", str(in_process), "--state-dir", str(in_process / "state"),
+                "--env-file", str(in_process / "missing.env")]  # fmt: skip
+        assert module.main(base, binary=_binary(calls), process_env=process) == 0
+        [(argv, env)] = calls
+        assert argv[1:4] == [command, "--data-root", "data"] and flag not in argv
+        assert env["SEC_USER_AGENT"] == agent and agent not in " ".join(argv)
+        calls.clear()
+        assert module.main([*base, flag, "2", "--dry-run"], binary=_binary(calls, code=2), process_env=process) == 2
+        argv = calls[0][0]
+        assert argv[argv.index(flag) + 1] == "2" and argv[-1] == "--dry-run"
+    text = "".join(log.read_text(encoding="utf-8") for log in (in_process / "state" / "logs" / "open_data").glob("*.log"))
+    assert "sec-13f exit=0" in text and "sec-ftd exit=2" in text and agent not in text
+
+
 def test_open_data_takes_a_name_the_file_lacks_from_the_process_environment(in_process):
     """2026-10-03 첫 실행: ``us_fsds``/``us_nport`` 가 ``names loaded []`` 로 SEC_USER_AGENT 없이 돌았다 — 그 이름은
     ``trade.env`` 줄이 아니라 사용자 환경변수였고(기존 SEC 수집기는 ``os.environ`` + env-file 로 읽는다), 래퍼는 파일만 봤다."""

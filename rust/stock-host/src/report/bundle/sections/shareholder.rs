@@ -1342,12 +1342,27 @@ fn institutional_holders(
             Vec::new(),
             None,
         );
-        t.blank = Some(cause("THIRTEEN_F_MISSING", "저장 분석에 13F 집계가 없음"));
+        // The section's own reason (no lake window before the cutoff, a quarter withheld because the
+        // windows do not cover its filing deadline, no position) — never a bare blank.
+        t.blank = Some(cause(
+            "THIRTEEN_F_MISSING",
+            section_reason(doc, "institutional_ownership").map_or_else(
+                || "저장 분석에 13F 집계가 없음".to_owned(),
+                |reason| format!("저장 분석에 13F 집계가 없음 — {reason}"),
+            ),
+        ));
         b.table(t);
         return;
     };
     let at = doc_at(s);
     let period = str_of(block, "report_period");
+    let withheld: Vec<&str> = block
+        .get("withheld_periods")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
     let shares_out = quote.and_then(|q| q.shares);
     let mut rows = Vec::new();
     for manager in block
@@ -1448,10 +1463,31 @@ fn institutional_holders(
         institution_columns(),
         rows,
         Some(format!(
-            "13F 상위 보고 기관 · 보고 분기 {period} · 공개 {}",
-            str_of(block, "published_through")
+            "13F 상위 보고 기관 · 보고 분기 {period} · 공개 {}{}",
+            str_of(block, "published_through"),
+            if withheld.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " · 미집계 분기 {} — lake 의 13F 데이터셋 창이 그 분기의 제출 기한(분기말+1~45일)을 \
+                     다 덮지 않음",
+                    withheld.join(", ")
+                )
+            }
         )),
     ));
+}
+
+/// The document's own reason for `section` (`evidence.sections[].blank_reason`), when it states one.
+fn section_reason<'a>(doc: &'a serde_json::Map<String, Value>, section: &str) -> Option<&'a str> {
+    doc.get("evidence")?
+        .get("sections")?
+        .as_array()?
+        .iter()
+        .find(|entry| entry.get("section").and_then(Value::as_str) == Some(section))?
+        .get("blank_reason")?
+        .as_str()
+        .filter(|reason| !reason.trim().is_empty())
 }
 
 fn institution_columns() -> Vec<(String, String)> {

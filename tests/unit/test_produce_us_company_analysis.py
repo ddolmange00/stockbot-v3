@@ -932,6 +932,11 @@ class _FakeSchedule13Client:
 
 
 class _Fake13FClient:
+    def read(self, cusip: str, *, pit_cutoff: str | None = None):
+        from stockbot.markets.us.sources.sec_13f import Sec13FRead
+
+        return Sec13FRead(snapshot=self.fetch(cusip, pit_cutoff=pit_cutoff), windows=("2026-03-01_2026-05-31",))
+
     def fetch(self, cusip: str, *, pit_cutoff: str | None = None):
         assert cusip == "037833100"
         assert pit_cutoff == _request().pit_cutoff
@@ -1063,18 +1068,31 @@ class _NoHoldersSchedule13Client:
         return self.holders
 
 
-def _ftd_index(tmp_path, rows: str):
-    import zipfile
+class _FakeFtdClient:
+    """The FTD lake client's link (``stockcore.sec_ftd_symbol`` answers it in Rust): the latest CUSIP a
+    symbol's rows carry before the cutoff, the earlier ones named."""
 
-    from stockbot.markets.us.sources.sec_ftd import SecFtdCacheClient, build_sec_ftd_index
+    def __init__(self, rows: str) -> None:
+        self.rows = [line.split("|") for line in rows.splitlines() if line]
 
-    source = tmp_path / "cnsfails202607a.zip"
-    with zipfile.ZipFile(source, "w") as archive:  # the official pipe-delimited member
-        archive.writestr(
-            "cnsfails202607a.txt", "SETTLEMENT DATE|CUSIP|SYMBOL|QUANTITY (FAILS)|DESCRIPTION|PRICE\n" + rows,
+    def cusip_for(self, symbol: str, *, pit_cutoff: str, lookback_days: int = 365):
+        from stockbot.markets.us.sources.sec_ftd import SecFtdCusip
+
+        mine = sorted(
+            ((day, cusip) for day, cusip, sym, *_ in self.rows if sym == symbol.upper()), reverse=True,
         )
-    build_sec_ftd_index((source,), tmp_path / "sec_ftd", downloaded_at="2026-07-20T00:00:00+00:00")
-    return SecFtdCacheClient(tmp_path / "sec_ftd")
+        if not mine:
+            return None
+        day = mine[0][0]
+        return SecFtdCusip(
+            cusip=mine[0][1], settlement_date=f"{day[:4]}-{day[4:6]}-{day[6:]}",
+            generation="sec_ftd:0123456789abcdef01234567",
+            earlier_cusips=tuple(dict.fromkeys(c for _, c in mine[1:] if c != mine[0][1])),
+        )
+
+
+def _ftd_index(tmp_path, rows: str):
+    return _FakeFtdClient(rows)
 
 
 def test_13f_links_through_the_ftd_ticker_cusip_when_no_13dg_names_the_company(tmp_path) -> None:
@@ -1090,7 +1108,7 @@ def test_13f_links_through_the_ftd_ticker_cusip_when_no_13dg_names_the_company(t
     assert analysis.institutional_ownership is not None
     section = _section(analysis, "institutional_ownership")
     assert section.source == "sec_form13f_bulk"
-    assert any(member.startswith("sec_ftd:ftd_") for member in section.member_revisions)
+    assert "sec_ftd:sec_ftd:0123456789abcdef01234567" in section.member_revisions
     assert "SEC FTD 티커 표기(2026-07-01" in (section.blank_reason or "")
     assert "037999999" in (section.blank_reason or "")  # the superseded CUSIP is named, not used
 

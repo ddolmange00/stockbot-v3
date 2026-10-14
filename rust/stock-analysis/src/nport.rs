@@ -241,6 +241,17 @@ impl DecimalSum {
         self.add_scaled(i128::from(raw), -i64::from(scale));
     }
 
+    /// Adds another running sum: its parts and its count (`sec_13f`: an amendment's positions
+    /// added to the manager's report).
+    pub fn add_sum(&mut self, other: &DecimalSum) {
+        self.count += other.count;
+        if other.out_of_range {
+            self.out_of_range = true;
+            return;
+        }
+        self.add_scaled(other.coefficient, other.exponent);
+    }
+
     /// A sum one of whose parts was out of the exact range: its count still counts.
     pub fn add_out_of_range(&mut self, count: i64) {
         self.count += count;
