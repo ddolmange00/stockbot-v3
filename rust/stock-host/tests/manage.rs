@@ -17,12 +17,11 @@
 //!
 //! The four axes of `plan/impl/IMP-CODE-RULES.md` §11:
 //!
-//! * **happy path** — each §7-1 rung through `on_bar` at the parity values;
-//!   TP1 → TP2 → the runner trail; a protective exit on a mark; a human
-//!   protective command; the tape assembles;
-//! * **boundary** — TP1's floor quantity and tick-up limit; the time stop at
-//!   four and five sessions; the holding limit at 59 and 60 trading days; the
-//!   15- and 30-minute stale tiers; the protection deadline at and past
+//! * **happy path** — each §7-1 rung through `on_bar` at the parity values
+//!   (K3 retired TP1, TP2 and the runner trail: a +1R bar takes nothing); a
+//!   protective exit on a mark; a human protective command; the tape assembles;
+//! * **boundary** — the time stop at four and five sessions; the holding
+//!   limit at 59 and 60 trading days; the 15- and 30-minute stale tiers; the protection deadline at and past
 //!   1,000 ms; the manage window's end;
 //! * **malformed / missing** — execution facts no lot owns; a fenced writer;
 //!   a stale bar; truth not matched; no quote; an `ACCUMULATE` package; a
@@ -30,7 +29,7 @@
 //!   decision instant before a lot's engine clock; another market's calendar;
 //! * **restart / duplicate / race** — snapshot and restore mid-run; the same
 //!   fact delivered twice; a fill id stated again; ③ and the clock on one
-//!   breach; a take-profit resting under a breach; two lots breaching
+//!   breach; a person's sell resting under a breach; two lots breaching
 //!   together; a protective exit refused at preflight; a kill while an entry
 //!   is on its way to the venue; a lot whose books refuse a decision beside
 //!   one that breaches.
@@ -9317,6 +9316,71 @@ fn a_persons_add_settles_the_1r_to_what_it_bought() {
         recorded,
         [(Some("18000->13200".to_owned()), Some(intent.clone()))],
         "the add it settles, named"
+    );
+}
+
+/// Owner-decision 9's machine half (lead 6e 10-15): the structural add that follows a person's
+/// settled add is sized on the lot that add left. On [`pyramid_lot`]'s 1.4.0 geometry a person's
+/// add of 50 at 1,480 — under the 1,500 average, over the 1,400 stop — raises the 1R to 10,000 +
+/// 50 × 80 = 14,000; 20 fill and the rest is cancelled, so it settles at 10,000 + 20 × 80 =
+/// 11,600, the lot 120 at ⌈(150,000 + 20 × 1,480) / 120⌉ = ⌈1,496.7⌉ = 1,497. The higher low's
+/// raise (1,502) puts the stop at or above that average and the next close over the swing high
+/// asks the add:
+///
+/// * its size is the previous leg × 0.5 — `sized_add` reads `last_add_qty`, and the person's 20
+///   are the last filled `PYRAMID` rung — ⌊0.5 × 20⌋ = 10, not half the base's 50;
+/// * its stop requirement reads the settled 1R: ⌈(179,600 + 10 × 1,542 − 11,600) / 130⌉ =
+///   ⌈1,410.9⌉ = 1,411 — under the raised 1,502, which binds (`projected_stop_full_fill`), as it
+///   would under the unsettled 14,000 (⌈1,392.5⌉ = 1,393): after a raise to the average the 1R
+///   term is slack.
+#[test]
+fn a_persons_settled_add_sizes_the_structural_add_that_follows() {
+    let (mut h, lot) = ladder_lot("LADDER_SETTLED");
+    open_gates(&mut h, INSTRUMENT);
+    add_geometry(&mut h);
+    let at = h.at(7, "09:10:00");
+    h.mark(INSTRUMENT, at, 1_480);
+    let (_, outcome) = h.human_add(&person_add(&lot, 50, 1_480), at + NS);
+    let intent = sent_add(outcome);
+    assert_eq!(h.state(&lot).initial_risk_1r(), won(14_000));
+    h.submit(&intent, at + 2 * NS);
+    h.fill(&intent, "fill-add-part", 20, 1_480, at + 3 * NS);
+    let (_, asked) = h.human_cancel("cmd-add-cancel", &intent, false, at + 4 * NS);
+    assert_eq!(asked, HumanCancelOutcome::Asked);
+    let t = at + 5 * NS;
+    let facts = [
+        h.fact(&intent, OrderEvent::CancelRequested, t),
+        h.fact(
+            &intent,
+            OrderEvent::CancelAck {
+                cancelled_qty: shares(30),
+            },
+            t,
+        ),
+    ];
+    h.exec(&facts);
+    assert_eq!(h.state(&lot).initial_risk_1r(), won(11_600));
+    assert_eq!(h.state(&lot).qty(), shares(120));
+    assert_eq!(h.state(&lot).avg_price(), price(1_497));
+    assert_eq!(
+        h.state(&lot).stop(),
+        Some(price(1_400)),
+        "its fill moved no stop"
+    );
+
+    let raise = h.bar(7, 1, RAISE_BAR);
+    assert_eq!(rung(&raise), Some(Rule::StructureBreakeven));
+    assert_eq!(h.state(&lot).stop(), Some(price(1_502)));
+    let add = h.bar(7, 2, ADD_BAR);
+    let (cause, plan) = only_plan(&add);
+    assert_eq!(cause, Cause::Rule(Rule::Pyramid));
+    assert_eq!(order_of(&plan), (Side::Buy, 10, Some(1_542), Purpose::Add));
+    let pm = pm_link(&add).expect("the add is on the tape");
+    assert_eq!(link_number(pm, "projected_stop_full_fill"), Some(1_502));
+    assert_eq!(
+        h.state(&lot).initial_risk_1r(),
+        won(11_600),
+        "the machine's add moves no budget"
     );
 }
 
