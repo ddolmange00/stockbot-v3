@@ -512,9 +512,17 @@ fn kept_major_holders(b: &mut Builder, kept: &[&OwnershipRow]) -> Vec<Row> {
     });
     let mut rows = Vec::new();
     for (i, holder) in holders.iter().take(15).enumerate() {
+        // The periodic report's total line is the group's sum, not a holder: said so.
+        let total = holder.kind == OwnershipKind::Largest
+            && matches!(holder.reporter.trim(), "계" | "합계" | "총계");
+        let name = if total {
+            "최대주주·특수관계인 합계".to_owned()
+        } else {
+            holder.reporter.clone()
+        };
         let label = match holder.security.as_deref() {
-            Some(kind) if kind != "보통주" => format!("{} ({kind})", holder.reporter),
-            _ => holder.reporter.clone(),
+            Some(kind) if kind != "보통주" => format!("{name} ({kind})"),
+            _ => name,
         };
         let source = match holder.kind {
             OwnershipKind::Largest => format!(
@@ -526,6 +534,7 @@ fn kept_major_holders(b: &mut Builder, kept: &[&OwnershipRow]) -> Vec<Row> {
         };
         let when = holder.available_at_ns;
         let relation = match holder.kind {
+            OwnershipKind::Largest if total => "합계".to_owned(),
             OwnershipKind::Largest => holder
                 .role
                 .clone()
