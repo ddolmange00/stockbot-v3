@@ -100,7 +100,7 @@ pub(in crate::composition::manage) fn ladder_mark_tick(
             extended: None,
         };
         let sources = lot_sources(judgment, Ladder::ID, "mark_rearm", &lanes, calendar, now)?;
-        ladder_on(judgment, lot, scope, "mark_rearm", sources)?
+        ladder_on(judgment, &work.traces, lot, scope, "mark_rearm", sources)?
     };
     let mut partial = Vec::new();
     let mut rearm = Vec::new();
@@ -127,7 +127,7 @@ pub(in crate::composition::manage) fn ladder_mark_tick(
             extended: None,
         };
         let sources = lot_sources(judgment, Ladder::ID, "mark", &lanes, calendar, now)?;
-        ladder_on(judgment, lot, scope, "mark", sources)?
+        ladder_on(judgment, &work.traces, lot, scope, "mark", sources)?
     };
     let mut cancels = Vec::new();
     let mut under_stop = Vec::new();

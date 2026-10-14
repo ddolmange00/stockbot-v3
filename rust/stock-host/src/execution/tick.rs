@@ -271,7 +271,8 @@ pub struct JudgeLastDecision {
     pub owner: String,
     /// The registry key's code.
     pub code: String,
-    /// The explanation, an object (`{atoms, params}`).
+    /// The chosen row's atoms, an object keyed by atom: `{atom: {truth: T|F|U, causes?}}`
+    /// (`composition::manage` view, "Last decision and waits").
     pub truth: serde_json::Value,
     /// When it was chosen.
     pub at_ns: i64,
@@ -304,7 +305,8 @@ pub struct JudgeViewRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<JudgeLastDecision>,
     /// What each other row of the state waits for, an array
-    /// (`[{row, owner, code, blocking: [{atom, truth, cause?}]}]`).
+    /// (`[{row, owner, code, blocking: [{atom, truth: T|F|U, causes?}]}]`, one entry a branch of
+    /// the row's condition; `code` null for a row without one).
     pub waiting: serde_json::Value,
     /// The hash of the table it was judged by (64 lower-case hex).
     pub table_hash: String,

@@ -222,7 +222,7 @@ pub(in crate::composition::manage) fn pyramid_add(
     let sources = lanes_unread(judgment, Ladder::ID, EVENT)?;
     let mut discards = Vec::new();
     let mut cancels = Vec::new();
-    for acted in ladder_on(judgment, lot, scope, EVENT, sources)? {
+    for acted in ladder_on(judgment, &work.traces, lot, scope, EVENT, sources)? {
         for action in &acted.actions {
             match (action.verb, acted.rung) {
                 (Verb::DiscardRung, RungRef::Plan(index)) => discards.push(index),

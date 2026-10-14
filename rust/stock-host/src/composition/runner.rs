@@ -14792,7 +14792,8 @@ impl Runner {
 
     /// The held lots whose `judge_view` statement (generation 26, design §14-2) is not what was
     /// last committed: every lot the runtime holds is stated again at `now_ns` — its machines'
-    /// part of the sidecar, its rungs, the warn freeze the gates read — and each row keeps the
+    /// part of the sidecar, its rungs, the warn freeze the gates read, what the effector kept of
+    /// its decisions (each machine's last decision and its waits) — and each row keeps the
     /// instant it was last decided at while it states the same, so a lot is written only when
     /// something it states changed (its memory, a rung, the freeze, a table). A closed lot, or one
     /// the runtime no longer holds, goes with its rows. Lots in position-id order; rows in machine
@@ -14813,7 +14814,12 @@ impl Runner {
             let rows = if lot.state().phase().is_terminal() {
                 Vec::new()
             } else {
-                let mut rows = match lot.judge_view(&tables, self.lot_freezes.get(id), now_ns) {
+                let mut rows = match lot.judge_view(
+                    &tables,
+                    self.lot_freezes.get(id),
+                    self.manage.traces(id),
+                    now_ns,
+                ) {
                     Ok(rows) => rows,
                     Err(error) => {
                         report.refuse(
@@ -15656,8 +15662,10 @@ fn restore_scan(
     .map_err(|error| composition(format!("scan restore: {}: {error}", error.code())))
 }
 
+/// Management as `state` holds it, its decisions' traces seeded from the `judge_view` rows last
+/// committed (a restarted runner states what was stated until its machines decide again).
 fn restore_manage(active: &ActiveSet, state: &RunnerState) -> Result<ManageRuntime> {
-    ManageRuntime::restore(
+    let mut manage = ManageRuntime::restore(
         active.members.values().map(|member| &member.verified),
         ManageSnapshot {
             issued_seq: state.issued_seq,
@@ -15675,7 +15683,9 @@ fn restore_manage(active: &ActiveSet, state: &RunnerState) -> Result<ManageRunti
                 .collect(),
         },
     )
-    .map_err(|error| composition(format!("manage restore: {}: {error}", error.code())))
+    .map_err(|error| composition(format!("manage restore: {}: {error}", error.code())))?;
+    manage.seed_traces(&state.judge_view);
+    Ok(manage)
 }
 
 /// The bar store's floors the derived facts of a deployment read (`derive.rs`

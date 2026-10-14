@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS judge_view (
   last_truth_json TEXT    CHECK (last_truth_json IS NULL OR (json_valid(last_truth_json)
                                           AND json_type(last_truth_json) = 'object')),
   last_at_ns      INTEGER CHECK (last_at_ns IS NULL OR last_at_ns >= 0),
-  -- [{row, owner, code, blocking: [{atom, truth: 'T'|'F'|'U', cause?}]}]
+  -- [{row, owner, code, blocking: [{atom, truth: 'T'|'F'|'U', causes?}]}], one entry a branch of
+  -- the row's condition (code null for a row without one).
   waiting_json    TEXT    NOT NULL CHECK (json_valid(waiting_json)
                                           AND json_type(waiting_json) = 'array'),
   table_hash      TEXT    NOT NULL CHECK (length(table_hash) = 64

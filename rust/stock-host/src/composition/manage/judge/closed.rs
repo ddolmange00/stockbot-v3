@@ -11,9 +11,7 @@ use stock_domain::human::ActionActor;
 use stock_domain::numeric::Price;
 use stock_domain::time::Pit4;
 use stock_judge::machines::{Exit, Ladder, LadderRearm};
-use stock_judge::{
-    Machine, MachineDecisions, Outcome, RaiseContext, Subject, Verb, decide_batch, settle,
-};
+use stock_judge::{Machine, MachineDecisions, Outcome, RaiseContext, Subject, Verb, settle};
 use stock_position::ExitReason;
 use stock_runtime::event::EventId;
 use stock_runtime::queue::PriorityClass;
@@ -27,7 +25,7 @@ use super::lot::LotCtx;
 use super::memory::{exit_state, rearm_state, set_exit_state, set_rearm_state};
 use super::request::{SellClass, SellOrigin, SellRequest};
 use super::rung::{RungRef, RungScope, ladder_on};
-use super::{LotLanes, hold_unjudged, lot_sources, matrix};
+use super::{LotLanes, decide_lot, hold_unjudged, lot_sources, matrix};
 
 const EVENT: &str = "candidate_closed";
 
@@ -93,28 +91,29 @@ pub(in crate::composition::manage) fn closed_tick(
                 now,
             )
         };
-        let exit_decided = decide_batch(
+        let exit_decided = decide_lot(
+            &work.traces,
+            lot,
             &judgment.set().exit,
-            &[Subject {
+            Subject {
                 state: exit_before,
                 event: event(),
-            }],
+            },
             &lot_matrix(Exit::ID)?.atoms,
-        )?
-        .into_iter()
-        .next()
-        .ok_or(ManageError::Internal("an exit decision for no lot"))?;
+            now,
+        )?;
         let rearm_decided = match rearm_before {
-            Some(state) => decide_batch(
+            Some(state) => Some(decide_lot(
+                &work.traces,
+                lot,
                 &judgment.set().ladder_rearm,
-                &[Subject {
+                Subject {
                     state,
                     event: event(),
-                }],
+                },
                 &lot_matrix(LadderRearm::ID)?.atoms,
-            )?
-            .into_iter()
-            .next(),
+                now,
+            )?),
             None => None,
         };
         // The ladder: one subject per rung, its write-offs its own.
@@ -128,7 +127,7 @@ pub(in crate::composition::manage) fn closed_tick(
             calendar: None,
             now,
         };
-        for acted in ladder_on(judgment, lot, scope, EVENT, sources)? {
+        for acted in ladder_on(judgment, &work.traces, lot, scope, EVENT, sources)? {
             for action in &acted.actions {
                 match (action.verb, acted.rung) {
                     (Verb::DiscardRung, RungRef::Plan(index)) => discards.push(index),
