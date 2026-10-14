@@ -25,7 +25,8 @@
    */
   function codeWord(code: string | null): string | null {
     if (!code) return null;
-    const view = conditionView(code, ['exec', 'gate']);
+    // 초안 · 수수료 · 테이프 · 순번 거부는 같은 뜻으로 데스크 · 포지션 · 스캔 소유에 있다(de U5a 원인).
+    const view = conditionView(code, ['exec', 'gate', 'desk', 'position', 'scan']);
     return view.known ? view.text : null;
   }
 

@@ -2308,6 +2308,14 @@ impl ShadowConfig {
         &self.live
     }
 
+    /// The deployment's quote tolerance, ns: the age past which the runner's
+    /// gates call a book unusable and preflight check 13 refuses it
+    /// (`RunnerConfig::quote_max_age_ns`) — the desk's order preview holds a
+    /// market buy's reservation quote to the same (§9-3).
+    pub fn quote_max_age_ns(&self) -> i64 {
+        self.quote_max_age_ns
+    }
+
     /// The fee schedule an order of `account_id` is charged at — the one each
     /// venue books its fills with: a Shadow account's declared schedule, a
     /// paper account's contest cost schedule
