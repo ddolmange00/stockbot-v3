@@ -130,6 +130,9 @@ pub const NEW_RISK_NOT_READY: &str = "NEW_RISK_NOT_READY";
 /// A cause of [`HUMAN_ORDER_UNPLACEABLE`]: the account's free cash does not cover the order's
 /// reservation and fee (`CASH_SHORT: …`).
 pub const CASH_SHORT: &str = "CASH_SHORT";
+/// A cause of [`HUMAN_ORDER_UNPLACEABLE`]: the account's execution link took no frame for the
+/// entry, which waited on it to its TTL (`OUTBOX_BACKPRESSURE: …`, lead 6e 10-15).
+pub const OUTBOX_BACKPRESSURE: &str = "OUTBOX_BACKPRESSURE";
 /// A cause of [`HUMAN_ORDER_UNPLACEABLE`]: a person's playbook's `X` is not below the entry `E`
 /// (`PLAYBOOK_X_NOT_BELOW_ENTRY: …`).
 pub const PLAYBOOK_X_NOT_BELOW_ENTRY: &str = "PLAYBOOK_X_NOT_BELOW_ENTRY";

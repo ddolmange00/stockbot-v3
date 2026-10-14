@@ -87,3 +87,22 @@ CREATE TRIGGER IF NOT EXISTS human_handoff_resolution_no_update
 CREATE TRIGGER IF NOT EXISTS human_handoff_resolution_no_delete
   BEFORE DELETE ON human_handoff_resolutions
   BEGIN SELECT RAISE(ABORT, 'human_handoff_resolutions is immutable'); END;
+
+-- A person's order handoff the runner holds back, its TTL permitting, for a brake
+-- that clears by itself (generation 26, `plan/impl/STAGE-BOUNDARIES.md` §9-3, lead
+-- 6e 10-15): the clock blocking new risk, the account's new risk not ready (its
+-- broker cash or tradable list; never LIVE_OFF, which needs a person and is refused
+-- at once), its link taking no frame. A current statement, not history: written by
+-- the tick that holds the handoff back (`since_ns` its first, `updated_at_ns` its
+-- latest change), deleted by the tick that resolves it. `code` and `cause` are the
+-- refusal it would be were its TTL to run out still waiting — the resolution that
+-- tick then writes (REFUSED, never EXPIRY); the desk's receipt reads
+-- "대기: <cause's head>".
+CREATE TABLE IF NOT EXISTS human_handoff_waits (
+  command_id TEXT PRIMARY KEY REFERENCES human_execution_handoffs(command_id),
+  account_id TEXT NOT NULL,
+  code TEXT NOT NULL CHECK(length(trim(code)) > 0),
+  cause TEXT NOT NULL CHECK(length(trim(cause)) > 0),
+  since_ns INTEGER NOT NULL CHECK(since_ns > 0),
+  updated_at_ns INTEGER NOT NULL CHECK(updated_at_ns > 0)
+) STRICT;
