@@ -951,8 +951,11 @@ impl Lot {
             .expect("instrument")
     }
 
+    /// The market event at `at`, and the feature layer's inputs of the gates then
+    /// (`entry_gate::sync_manage_sources`).
     fn fresh(&mut self, at: i64) {
         self.instrument().market_event_ns = Some(at);
+        entry_gate::sync_manage_sources(&mut self.gates, MarketId::Kr, at, &BTreeMap::new());
     }
 
     fn print(raw: i64, at: i64) -> NormalizedFact {
@@ -1784,6 +1787,7 @@ impl Lot {
 
     /// The candidate's scenario closed (`invalidated` or not) at `at`.
     fn scenario_closed(&mut self, invalidated: bool, at: i64) -> ManageBatch {
+        entry_gate::sync_manage_sources(&mut self.gates, MarketId::Kr, at, &BTreeMap::new());
         let session = self.calendar.session_state(at).ok();
         let batch = self
             .manage

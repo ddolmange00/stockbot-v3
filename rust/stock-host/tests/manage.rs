@@ -34,6 +34,9 @@
 //!   is on its way to the venue; a lot whose books refuse a decision beside
 //!   one that breaches.
 
+#[path = "support/entry_gate.rs"]
+mod entry_gate;
+
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
@@ -433,6 +436,9 @@ struct Harness {
     take_profit: Option<i64>,
     /// The actor of every lot's entry the harness opens (`AUTO` unless a test says).
     opening_actor: ActionActor,
+    /// The filings a test stated for an instrument ([`Harness::disclose`]): its A11 input from
+    /// then on; every other instrument's window reads clear ([`Harness::sync_sources`]).
+    disclosures: BTreeMap<String, DisclosureSource>,
 }
 
 impl Harness {
@@ -493,6 +499,7 @@ impl Harness {
             opening: ACCOUNT,
             take_profit: None,
             opening_actor: ActionActor::Auto,
+            disclosures: BTreeMap::new(),
         }
     }
 
@@ -1011,6 +1018,21 @@ impl Harness {
                 gates.ledger_qty.insert(lot_id, shares(qty));
             }
         }
+        self.sync_sources(now);
+    }
+
+    /// The feature layer's inputs of each account's gates at `now` (`AccountGates::sources`), as
+    /// the runner fills them (`gate_sources`, `account_sources`) — read off the same scenario the
+    /// test states in its instruments' gates, so the gate table's columns and the effector read
+    /// one scenario (lead 6e 10-15: the gate decides truth, the market event, the quote, VI, A11
+    /// and A16 on these columns since S6): each instrument's broker truth (`MATCHED` and valid,
+    /// or `RECOVERING` when not fresh), its market event, its quote (`HEALTHY` a second old when
+    /// usable, `STALE`-quality when not; none when absent), its VI answers (KR,
+    /// `entry_gate::vi_source`, an explicit clear answer where that states none), its designation
+    /// fields clear (KR), and its A11 input — the filings a test stated ([`Harness::disclose`]),
+    /// else a window read clear; the quote age limit and the market's sessions.
+    fn sync_sources(&mut self, now: i64) {
+        entry_gate::sync_manage_sources(&mut self.gates, self.venue.market, now, &self.disclosures);
     }
 
     fn bar(&mut self, day: u32, index: i64, ohlc: [i64; 4]) -> ManageBatch {
@@ -4906,6 +4928,16 @@ fn a_callers_input_refuses_the_decision_call_and_freezes_no_lot() {
 
 // ── §7-1 ⑤ adverse disclosures ──────────────────────────────────────────────
 
+/// An A11 input that cannot show the window clear — no admissible snapshot: the gate holds every
+/// add of the instrument `NEW_RISK_BLOCKED` (`DISCLOSURE_UNKNOWN`, gate `g13b`); no exit reads
+/// it (`Harness::disclosures`, the layer's input the gate decides on since S6).
+fn a11_unread() -> DisclosureSource {
+    DisclosureSource {
+        feed: DisclosureFeed::NoSnapshot("no acc_inputs.v1 snapshot is admissible".to_owned()),
+        polled: Vec::new(),
+    }
+}
+
 /// `lot`'s instrument's filings at `at` (`disclosure.rs` `disclosure_source`): the 300 s poll saw
 /// a rights issue that day (an exit category) a minute before; no snapshot is admissible.
 fn adverse(h: &Harness, lot: &Lot, at: i64) -> (String, DisclosureSource) {
@@ -4946,6 +4978,8 @@ impl Harness {
                     )
                 },
             );
+        self.disclosures
+            .insert(instrument.clone(), filing.1.clone());
         self.gates
             .accounts
             .get_mut(&account)
@@ -5375,11 +5409,9 @@ fn every_entry_gate_holds_an_add_and_a_protective_exit_is_never_held_by_them() {
     );
     // The A11 disclosure gate on the instrument (same hold, recorded once).
     h.account().new_risk_block = None;
-    h.account()
-        .add_blocks
-        .insert(INSTRUMENT.to_owned(), "DISCLOSURE_BLOCK".to_owned());
+    h.disclosures.insert(INSTRUMENT.to_owned(), a11_unread());
     assert!(hold_of(&next(&mut h)).is_empty());
-    h.account().add_blocks.clear();
+    h.disclosures.remove(INSTRUMENT);
 
     // Under every one of them the stop still protects: 1,490 breaches the raised 1,502 and the
     // whole lot goes — 100, nothing taken before it (the grid's TP1 left 60).
@@ -5774,12 +5806,10 @@ fn a_close_under_the_frozen_structure_feeds_the_next_lean_and_the_exit_ignores_t
     });
     assert!(first.outputs.is_empty(), "{:?}", first.outputs);
     assert_eq!(h.lot(&lot).memory().below_streak(), 1);
-    // Every gate of new risk closed: the account killed, the A11 block, a VI
+    // Every gate of new risk closed: the account killed, the A11 gate, a VI
     // in force.
     h.account().new_risk_block = Some("killed".to_owned());
-    h.account()
-        .add_blocks
-        .insert(INSTRUMENT.to_owned(), "DISCLOSURE_BLOCK".to_owned());
+    h.disclosures.insert(INSTRUMENT.to_owned(), a11_unread());
     h.instrument(INSTRUMENT).vi = ViState::Active;
     // The same structure −0.5, and the streak of one: thesis −0.5, −1.0 — an
     // EXIT lean on a loser under its structure.
@@ -5902,9 +5932,7 @@ fn the_anticipatory_stop_ignores_the_entry_gates_and_waits_for_fresh_truth() {
     h.bar_with(under(0, 2, 1_445, Some(2.0)));
     h.bar_with(under(0, 3, 1_440, Some(2.0)));
     h.account().new_risk_block = Some("killed".to_owned());
-    h.account()
-        .add_blocks
-        .insert(INSTRUMENT.to_owned(), "DISCLOSURE_BLOCK".to_owned());
+    h.disclosures.insert(INSTRUMENT.to_owned(), a11_unread());
     h.instrument(INSTRUMENT).vi = ViState::Active;
     h.instrument(INSTRUMENT).truth_fresh = false;
     let held_exit = h.bar_with(under(0, 4, 1_438, Some(2.0)));
