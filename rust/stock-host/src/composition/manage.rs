@@ -7775,10 +7775,29 @@ fn apply_fact(work: &mut Work<'_>, fact: &ExecutionFact) -> Result<(), ManageErr
         return Ok(());
     };
     let mut lot = work.take(&position_id)?;
+    let budget = lot.state.initial_risk_1r();
     let result = fact_step(work, &mut lot, fact);
+    // Owner-decision 9: a person's add that ended with shares unbought gave their risk back —
+    // the lot's 1R is what the person took ("위험 예산 X → Y", final).
+    if result.is_ok() && lot.state.initial_risk_1r() != budget {
+        work.output(ManageOutput::Recorded {
+            position_id: lot.position_id.clone(),
+            cause: Cause::HumanAdd,
+            code: RISK_BUDGET_SETTLED.to_owned(),
+            detail: Some(format!(
+                "{}->{}",
+                budget.raw(),
+                lot.state.initial_risk_1r().raw()
+            )),
+        });
+    }
     work.put(lot);
     result
 }
+
+/// The record of a person's add's settled 1R (owner-decision 9, lead 6e 10-15): detail
+/// `<from>-><to>` at the lot's money scale, once its order ended with shares unbought.
+pub const RISK_BUDGET_SETTLED: &str = "RISK_BUDGET_SETTLED";
 
 fn fact_step(
     work: &mut Work<'_>,
