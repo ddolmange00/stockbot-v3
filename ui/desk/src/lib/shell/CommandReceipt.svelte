@@ -26,7 +26,8 @@
   function codeWord(code: string | null): string | null {
     if (!code) return null;
     // 초안 · 수수료 · 테이프 · 순번 거부는 같은 뜻으로 데스크 · 포지션 · 스캔 소유에 있다(de U5a 원인).
-    const view = conditionView(code, ['exec', 'gate', 'desk', 'position', 'scan']);
+    // 주문의 거부는 러너가 읽는 규칙 그대로(de refusal_code) — 증권사 거절 분류는 broker 소유.
+    const view = conditionView(code, ['exec', 'gate', 'desk', 'position', 'scan', 'broker']);
     return view.known ? view.text : null;
   }
 
