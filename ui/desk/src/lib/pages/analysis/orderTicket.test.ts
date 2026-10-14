@@ -8,6 +8,7 @@ import {
   needsAmountConfirm,
   priceString,
   requiredStopOf,
+  restingSellNote,
   tifChoices,
   type Draft,
 } from './orderTicket';
@@ -117,5 +118,15 @@ describe('가격 제한폭 · 정정 금액 재확인(리드 10-15)', () => {
     expect(modifyNeedsAmountConfirm('LIVE', 'KR', order, { qty: '1500' })).toBe(true);
     expect(modifyNeedsAmountConfirm('LIVE', 'US', order, { qty: '2' })).toBe(true);
     expect(modifyNeedsAmountConfirm('LIVE', 'KR', { qty: '10', limit_price: null }, { qty: '12' })).toBe(true);
+  });
+});
+
+describe('걸린 지정가 매도와 백업 손절(안전 감사 5)', () => {
+  it('실거래 계좌의 지정가 매도에만', () => {
+    expect(restingSellNote('LIVE', { side: 'SELL', type: 'LIMIT' })).toBe(true);
+    expect(restingSellNote('LIVE', { side: 'SELL', type: 'MARKET' })).toBe(false);
+    expect(restingSellNote('LIVE', { side: 'BUY', type: 'LIMIT' })).toBe(false);
+    expect(restingSellNote('PAPER', { side: 'SELL', type: 'LIMIT' })).toBe(false);
+    expect(restingSellNote(null, { side: 'SELL', type: 'LIMIT' })).toBe(false);
   });
 });

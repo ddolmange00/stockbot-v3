@@ -49,8 +49,10 @@
     PLAYBOOK_CHOICES,
     TIF_WORD,
     VENUE_WORD,
+    RESTING_SELL_NOTE,
     addRuleWhy,
     bandWhy,
+    restingSellNote,
     fieldsOf,
     needsAmountConfirm,
     requiredStopOf,
@@ -256,7 +258,7 @@
   const pv = $derived(preview?.data.account_id === acct?.account_id ? (preview?.data ?? null) : null);
 
   /** lot = 추가 매수의 대상 로트(1R 거부 때 손절 올림 제안을 그 로트로). */
-  let sends = $state.raw<{ send: CommandSend; label: string; lot: string | null }[]>([]);
+  let sends = $state.raw<{ send: CommandSend; label: string; lot: string | null; note: string | null }[]>([]);
   onDestroy(() => sends.forEach((s) => s.send.dispose()));
   /** 실거래 밀어서 확정 — 보낸 그 명령의 영수증 phase 를 따른다(끝나면 칸을 고칠 때 새 손잡이). */
   let pending = $state.raw<CommandSend | null>(null);
@@ -303,7 +305,8 @@
     if (revision === null) return;
     const send = new CommandSend(newCommandId(cmd.limits.id_prefix, Date.now(), Math.random));
     const verb = sell ? (built.kind === 'EXIT' ? '청산' : '줄이기') : adding ? '추가 매수' : '매수';
-    sends = [{ send, label: `${verb} · ${acct.account_id}`, lot: adding && onLot ? onLot.position_id : null }, ...sends].slice(0, RECEIPTS);
+    const note = restingSellNote(acct.lane, orderDraft) ? RESTING_SELL_NOTE : null;
+    sends = [{ send, label: `${verb} · ${acct.account_id}`, lot: adding && onLot ? onLot.position_id : null, note }, ...sends].slice(0, RECEIPTS);
     pending = send;
     void send.send(token, {
       command_id: send.commandId,
@@ -511,6 +514,10 @@
           <label class="check warn"><input type="checkbox" bind:checked={amountOk} /> 금액 확인 — {orderDraft.type === 'LIMIT' && market === 'KR' && orderDraft.qty && orderDraft.limit ? `${orderDraft.qty}주 × ${orderDraft.limit}원 (1억 원 이상)` : '시장가 · 미장 주문은 금액을 화면이 정하지 못해 한 번 더 확인'}</label>
         {/if}
 
+        {#if restingSellNote(acct?.lane ?? null, orderDraft)}
+          <!-- 안전 감사 5(리드 10-15): 확정 전에 — 영수증에도 같은 문장. -->
+          <p class="sub warn">{RESTING_SELL_NOTE}</p>
+        {/if}
         {#if acct?.lane === 'LIVE' && liveOn}
           {#key slideGen}
             <SlideConfirm label={`실거래 ${verb} · ${acct.account_id}`} enabled={gate.ok || !!pending?.fired} server={pending?.server ?? null} onfire={fire} />
@@ -527,7 +534,7 @@
             <p class="dim">{s.label}</p>
             {#if s.send.refused}<p class="why">보내지 않음 — {s.send.refused.message}</p>{/if}
             {#if s.send.unknown}<p class="why">결과 미확정 — 영수증 확인 {s.send.unknown === 'checking' ? '중' : '불가 — 명령 기록에서 다시 확인'}</p>{/if}
-            {#if s.send.receipt}<CommandReceipt receipt={s.send.receipt} />{/if}
+            {#if s.send.receipt}<CommandReceipt receipt={s.send.receipt} note={s.note} />{/if}
             {#if s.lot && s.send.receipt?.handoff}
               {@const need = requiredStopOf(s.send.receipt.handoff.cause, market)}
               {#if need}
