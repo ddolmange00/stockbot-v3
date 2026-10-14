@@ -740,6 +740,45 @@ impl TossLiveVenue {
         outcomes
     }
 
+    /// Each symbol whose backup stop waits to be placed again after a cancel
+    /// of ours ended its take-profit touch order (`tp_restore`,
+    /// [`LiveVenueStatus::backup_restore_pending`]), with the symbol's lots as
+    /// last handed in and the backup row the ledger holds now (safety audit #7
+    /// F1): the venue-side flag a live execd's drain holds on, bounded
+    /// (`HostService::note_backup_restore_pending`), and what it writes down
+    /// when it stops waiting. Empty while nothing waits.
+    pub fn backup_restore_waits(&self) -> Vec<BackupRestoreWait> {
+        self.tp_restore
+            .iter()
+            .map(|(symbol, since)| BackupRestoreWait {
+                account_id: self.config.account_id.clone(),
+                symbol: symbol.clone(),
+                since_ns: *since,
+                lots: self
+                    .last_lots
+                    .iter()
+                    .filter(|lot| {
+                        self.symbol_of_instrument(lot.instrument.as_str())
+                            .is_some_and(|held| held.eq_ignore_ascii_case(symbol))
+                    })
+                    .map(|lot| BackupRestoreLot {
+                        lot_key: lot.lot_key.clone(),
+                        qty: TossDec::of_fixed(lot.qty).to_text(),
+                        stop: TossDec::of_fixed(lot.stop).to_text(),
+                    })
+                    .collect(),
+                backup: self.backups.get(symbol).map(|row| {
+                    format!(
+                        "{} {} share(s), trigger {}",
+                        row.state.code(),
+                        TossDec::of_fixed(row.qty).to_text(),
+                        TossDec::of_fixed(row.trigger).to_text()
+                    )
+                }),
+            })
+            .collect()
+    }
+
     /// At the first sync after a seat: every `WATCHING` row whose conditional
     /// the list does not show is a lost answer (it fired, expired or was
     /// cancelled while execd was down — or the list is behind): the list

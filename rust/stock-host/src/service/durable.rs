@@ -1017,16 +1017,28 @@ impl DurableExecution {
     /// `UNKNOWN_RECOVERY`, an unresolved reconcile, a buy still working, an
     /// order not yet sent and a pending buy still hold the drain.
     ///
-    /// One working sell is not left (safety audit #6 MED-2, lead 2026-10-15):
-    /// a live account's take-profit touch order (`HUMAN_TP`, its intent
-    /// `pm:<lot>:HUMAN_TP:<ns>`, `composition::manage::is_take_profit_intent`)
+    /// One working sell is not left at once (safety audit #6 MED-2, lead
+    /// 2026-10-15): a live account's take-profit touch order (`HUMAN_TP`, its
+    /// intent `pm:<lot>:HUMAN_TP:<ns>`, `composition::manage::is_take_profit_intent`)
     /// rests only while management watches its line, and while it works the
     /// lot's broker-side backup stop is reduced by it. The live venue cancels
-    /// it at the drain and restates its end in this book only once the lot's
-    /// backup stop stands again (`toss_venue`'s drain), so execd's drain holds
-    /// on it until both have settled — bounded, as a working buy is, by the
-    /// stop's wait. A Shadow or paper one is left working as any sell.
-    pub fn drain_counts(&self, cancel_window_over: bool) -> Result<PendingWork> {
+    /// it at the drain and restates its end in this book as it is, and the
+    /// drain holds on it while it works — until the cancel window is over, as
+    /// on an unanswered cancel; past it one still working is left, written
+    /// down as a protection gap (`drain_left`, safety audit #7 F1). A Shadow
+    /// or paper one is left working as any sell.
+    ///
+    /// The wait for the lot's backup stop to stand again after such an order
+    /// ended is the live venue's own flag, not an order of this book:
+    /// `backup_restore_waiting` is how many of its symbols the drain still
+    /// holds on (`HostService::note_backup_restore_pending`, each within its
+    /// grace), counted with the orders (safety audit #7 F1). The runtime's
+    /// count never holds one.
+    pub fn drain_counts(
+        &self,
+        cancel_window_over: bool,
+        backup_restore_waiting: u32,
+    ) -> Result<PendingWork> {
         let over = i64::from(cancel_window_over);
         Ok(self.writer.read(|conn| {
             let (orders, reservations): (u32, u32) = match self.kind {
@@ -1060,21 +1072,30 @@ impl DurableExecution {
                         |r| r.get(0),
                     )?;
                     // A live take-profit touch order still working is not left
-                    // (above): its intent's spelling is management's own, read
-                    // by the one predicate that spells it.
-                    let mut stmt = conn.prepare(
-                        "SELECT intent_id FROM orders WHERE side='SELL' \
-                         AND state IN ('SUBMITTED','ACK','PARTIAL') \
-                         AND execution_mode IN ('LIMITED_LIVE','PRODUCTION_LIVE')",
-                    )?;
-                    let touch = stmt
-                        .query_map([], |r| r.get::<_, String>(0))?
-                        .collect::<std::result::Result<Vec<_>, _>>()?
-                        .iter()
-                        .filter(|intent| crate::composition::manage::is_take_profit_intent(intent))
-                        .count();
+                    // inside the cancel window (above): its intent's spelling
+                    // is management's own, read by the one predicate that
+                    // spells it.
+                    let touch = if cancel_window_over {
+                        0
+                    } else {
+                        let mut stmt = conn.prepare(
+                            "SELECT intent_id FROM orders WHERE side='SELL' \
+                             AND state IN ('SUBMITTED','ACK','PARTIAL') \
+                             AND execution_mode IN ('LIMITED_LIVE','PRODUCTION_LIVE')",
+                        )?;
+                        let intents = stmt
+                            .query_map([], |r| r.get::<_, String>(0))?
+                            .collect::<std::result::Result<Vec<_>, _>>()?;
+                        intents
+                            .iter()
+                            .filter(|intent| {
+                                crate::composition::manage::is_take_profit_intent(intent)
+                            })
+                            .count()
+                    };
                     (
-                        held.saturating_add(u32::try_from(touch).unwrap_or(u32::MAX)),
+                        held.saturating_add(u32::try_from(touch).unwrap_or(u32::MAX))
+                            .saturating_add(backup_restore_waiting),
                         0,
                     )
                 }
@@ -1085,13 +1106,16 @@ impl DurableExecution {
     }
 
     /// Execd: the orders a drain leaves working (see [`Self::drain_counts`]),
-    /// each with why — `SELL_LEFT_WORKING` or `CANCEL_TIMEOUT_60S`.
+    /// each with why — `SELL_LEFT_WORKING` or `CANCEL_TIMEOUT_60S`. A live
+    /// take-profit touch order still working past the cancel window is the
+    /// latter, a protection gap: the drain's cancel of it did not end it, and
+    /// its lot's backup stays reduced by it (safety audit #7 F1).
     pub fn drain_left_working(
         &self,
         cancel_window_over: bool,
     ) -> Result<Vec<crate::service::drain_left::LeftOrder>> {
         use crate::service::drain_left::{
-            CANCEL_TIMEOUT_60S, LeftOrder, SELL_LEFT_WORKING, note_of,
+            CANCEL_TIMEOUT_60S, LeftOrder, SELL_LEFT_WORKING, note_of, touch_note,
         };
         if self.kind != ServiceKind::Execd {
             return Ok(Vec::new());
@@ -1100,7 +1124,7 @@ impl DurableExecution {
         Ok(self.writer.read(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT order_id, broker_order_id, intent_id, account_id, instrument_id, side, order_kind, \
-                 qty_raw, qty_scale, limit_price_raw, price_scale, filled_qty_raw, state FROM orders \
+                 qty_raw, qty_scale, limit_price_raw, price_scale, filled_qty_raw, state, execution_mode FROM orders \
                  WHERE (side='SELL' AND state IN ('SUBMITTED','ACK','PARTIAL')) OR (state='PENDING_CANCEL' AND ?1=1) \
                  ORDER BY order_id",
             )?;
@@ -1108,19 +1132,30 @@ impl DurableExecution {
                 .query_map([over], |r| {
                     let side: String = r.get(5)?;
                     let state: String = r.get(12)?;
-                    let reason = if state == "PENDING_CANCEL" {
+                    let intent: String = r.get(2)?;
+                    let mode: String = r.get(13)?;
+                    let touch = cancel_window_over
+                        && side == "SELL"
+                        && state != "PENDING_CANCEL"
+                        && matches!(mode.as_str(), "LIMITED_LIVE" | "PRODUCTION_LIVE")
+                        && crate::composition::manage::is_take_profit_intent(&intent);
+                    let reason = if state == "PENDING_CANCEL" || touch {
                         CANCEL_TIMEOUT_60S
                     } else {
                         SELL_LEFT_WORKING
                     };
                     Ok(LeftOrder {
-                        protection_gap: side == "SELL" && state == "PENDING_CANCEL",
+                        protection_gap: side == "SELL" && (state == "PENDING_CANCEL" || touch),
                         order_id: r.get(0)?,
                         broker_order_id: r.get(1)?,
-                        intent_id: r.get(2)?,
+                        intent_id: intent,
                         account_id: r.get(3)?,
                         instrument_id: r.get(4)?,
-                        note: note_of(reason, &side),
+                        note: if touch {
+                            touch_note()
+                        } else {
+                            note_of(reason, &side)
+                        },
                         side,
                         order_kind: r.get(6)?,
                         qty_raw: r.get(7)?,

@@ -28,12 +28,23 @@
 //! `UNKNOWN_RECOVERY` after that boot until the reconcile settles it — by
 //! design.
 //!
+//! A live execd's drain also waits for the backup stop of a symbol whose
+//! take-profit touch order it (or a lease) cancelled to stand again — at most
+//! `live_config::LIVE_BUY_CANCEL_GRACE` per symbol (safety audit #7 F1). One
+//! still not standing then is written down as well
+//! ([`DrainLeft::backup_restore_pending`], [`DRAIN_BACKUP_RESTORE_TIMEOUT`]
+//! with its lots), and the drain is never `CLEAN`; a live touch order its
+//! cancel did not end within the window is left as a [`CANCEL_TIMEOUT_60S`]
+//! [`PROTECTION_GAP`] (its lot's backup stays reduced by it).
+//!
 //! Not this: the first-boot stop hang (`RECONCILE_PENDING_BROKER` with no
 //! broker statement, SB-40) has another cause and is not changed here.
 
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+
+use crate::execution::toss_venue::BackupRestoreWait;
 
 /// How long a drain waits for the cancels it sent at its start.
 pub const DRAIN_CANCEL_WINDOW_NS: i64 = 60 * 1_000_000_000;
@@ -53,6 +64,12 @@ pub const PROTECTION_GAP: &str = "PROTECTION_GAP";
 /// The orders left could not be read: the drain is not `CLEAN`, a person
 /// checks the broker.
 pub const DRAIN_LEFT_READ_FAILED: &str = "DRAIN_LEFT_READ_FAILED";
+/// The operator-alert prefix — and the result's part — of a live symbol whose
+/// backup stop was not placed again within the drain's grace after its
+/// take-profit touch order ended (safety audit #7 F1): the drain stopped
+/// waiting, and its lots have no broker-side backup stop (or a reduced one)
+/// while the stack is down.
+pub const DRAIN_BACKUP_RESTORE_TIMEOUT: &str = "DRAIN_BACKUP_RESTORE_TIMEOUT";
 
 /// One order a drain left working (the `orders` row, restated).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,12 +103,17 @@ pub struct DrainLeft {
     pub session_id: String,
     pub drain_started_at_ns: i64,
     pub drain_ended_at_ns: i64,
-    /// `ORDERS_LEFT_WORKING:n`, `CLEAN`, or `DRAIN_LEFT_READ_FAILED: …`.
+    /// `ORDERS_LEFT_WORKING:n`, `DRAIN_BACKUP_RESTORE_TIMEOUT:n`, both, `CLEAN`,
+    /// or `DRAIN_LEFT_READ_FAILED: …`.
     pub result: String,
     /// How many of `orders` are a [`PROTECTION_GAP`].
     #[serde(default)]
     pub protection_gaps: usize,
     pub orders: Vec<LeftOrder>,
+    /// The live symbols whose backup stop was not placed again within the
+    /// drain's grace (safety audit #7 F1): the drain stopped waiting on them.
+    #[serde(default)]
+    pub backup_restore_pending: Vec<BackupRestoreWait>,
     /// Set by the next boot that read it (`DRAIN_LEFT_ADOPTED:n/m`), so the
     /// line is stated once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -107,13 +129,56 @@ pub struct Adoption {
     pub listed: usize,
 }
 
-/// `ORDERS_LEFT_WORKING:n` or `CLEAN`.
-pub fn result_of(left: &[LeftOrder]) -> String {
-    if left.is_empty() {
+/// `ORDERS_LEFT_WORKING:n`, `DRAIN_BACKUP_RESTORE_TIMEOUT:n`, both
+/// (space-separated), or `CLEAN` — never `CLEAN` while a backup stop is left
+/// unplaced (safety audit #7 F1).
+pub fn result_of(left: &[LeftOrder], restores: &[BackupRestoreWait]) -> String {
+    let mut parts = Vec::new();
+    if !left.is_empty() {
+        parts.push(format!("ORDERS_LEFT_WORKING:{}", left.len()));
+    }
+    if !restores.is_empty() {
+        parts.push(format!("{DRAIN_BACKUP_RESTORE_TIMEOUT}:{}", restores.len()));
+    }
+    if parts.is_empty() {
         "CLEAN".to_owned()
     } else {
-        format!("ORDERS_LEFT_WORKING:{}", left.len())
+        parts.join(" ")
     }
+}
+
+/// The note a person reads for a live take-profit touch order the drain's
+/// cancel did not end within the window (safety audit #7 F1).
+pub fn touch_note() -> String {
+    format!(
+        "{DRAIN_CANCEL_TIMEOUT_ALERT} {PROTECTION_GAP}: the drain's cancel of a take-profit touch \
+         order did not end it within 60 s — it rests at the broker, and while it does its lot's \
+         broker-side backup stop is reduced by it (none at all for a whole lot); check the broker \
+         screen now; the next boot's reconcile takes it back"
+    )
+}
+
+/// The alert a person reads for `restore` (safety audit #7 F1).
+pub fn restore_note(restore: &BackupRestoreWait) -> String {
+    let lots = if restore.lots.is_empty() {
+        "no lot as last handed in".to_owned()
+    } else {
+        restore
+            .lots
+            .iter()
+            .map(|lot| format!("{} {} share(s), stop {}", lot.lot_key, lot.qty, lot.stop))
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    format!(
+        "{DRAIN_BACKUP_RESTORE_TIMEOUT}: {} {} — the drain stopped waiting for its backup stop, \
+         not placed again after its take-profit touch order ended; lots: {lots}; backup at the \
+         broker: {} — these lots have no broker-side backup stop as they should while the stack \
+         is down; check the broker screen now (the next boot's sync places it again)",
+        restore.account_id,
+        restore.symbol,
+        restore.backup.as_deref().unwrap_or("none stands"),
+    )
 }
 
 /// The note a person reads for an order left with `reason` on `side`.
@@ -185,6 +250,7 @@ pub fn record(directory: &Path, left: &DrainLeft, now_unix_ns: i64) {
     let line = serde_json::json!({
         "event": "EXECD_DRAIN_RESULT", "result": left.result, "left": left.orders.len(),
         "protection_gaps": left.protection_gaps,
+        "backup_restore_pending": left.backup_restore_pending.len(),
         "file": path.display().to_string(), "written": outcome.is_ok(),
         "error": outcome.as_ref().err().map(ToString::to_string),
     });
@@ -203,6 +269,11 @@ pub fn record(directory: &Path, left: &DrainLeft, now_unix_ns: i64) {
             "{prefix}: {} {} {} {} — {}",
             order.account_id, order.instrument_id, order.side, order.order_id, order.note
         );
+    }
+    // Safety audit #7 F1: each symbol the drain stopped waiting on, with its
+    // lots — one loud line apiece, never folded into the count alone.
+    for restore in &left.backup_restore_pending {
+        eprintln!("{}", restore_note(restore));
     }
     if left.result.starts_with(DRAIN_LEFT_READ_FAILED) {
         eprintln!(
