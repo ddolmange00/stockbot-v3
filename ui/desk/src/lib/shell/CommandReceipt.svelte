@@ -11,7 +11,15 @@
   import { conditionView } from '../reasons.svelte';
   import { tip } from './tooltip.svelte';
 
-  let { receipt, compact = false }: { receipt: Receipt; compact?: boolean } = $props();
+  /** note = 주문이 걸려 있는 동안 같이 보일 문장(실거래 지정가 매도의 백업 손절 — 주문 창이 보낼 때 정한다). */
+  let { receipt, compact = false, note = null }: { receipt: Receipt; compact?: boolean; note?: string | null } = $props();
+
+  /** 주문이 걸려 있거나 걸릴 참인가 — 러너가 아직 답하지 않았거나 나가 진행 중 · 기다리는 중. 끝났거나 거부됐으면 아님. */
+  const resting = $derived(
+    receipt.phase !== 'REJECTED' &&
+      receipt.phase !== 'FAILED' &&
+      (receipt.handoff === null || receipt.handoff.reading === 'WORKING' || receipt.handoff.reading === 'ISSUED' || receipt.handoff.reading === 'WAITING'),
+  );
 
   const stale = $derived(receipt.ledger?.stale_observed ?? []);
   const waiting = $derived(!receipt.in_flight && (receipt.phase === 'RECEIVED' || receipt.phase === 'DISPATCHED'));
@@ -171,6 +179,7 @@
     {@const h = handoffLine(receipt.handoff)}
     <p class="line" class:refused={h.warn}><span use:tip={h.tip}>러너 — {h.text}</span>{#if receipt.handoff.resolved_at} · {kstStamp(receipt.handoff.resolved_at, now.ms)}{:else if receipt.handoff.since} · {kstStamp(receipt.handoff.since, now.ms)}부터{/if}</p>
   {/if}
+  {#if note && resting}<p class="line note">{note}</p>{/if}
   {#if receipt.door_error}<p class="line refused">전달 — {receipt.door_error}</p>{/if}
 </div>
 
@@ -236,6 +245,10 @@
 
   .dim {
     color: var(--ink3);
+  }
+
+  .note {
+    color: var(--warn);
   }
 
   .line {

@@ -223,3 +223,14 @@ export function modifyNeedsAmountConfirm(
   if (!(qty > 0) || !(price > 0)) return true;
   return qty * price >= HIGH_VALUE_KRW;
 }
+
+/** 걸린 지정가 매도와 브로커 백업 손절(안전 감사 5, 리드 10-15) — 확정 전과 영수증에 같은 문장. */
+export const RESTING_SELL_NOTE = '이 지정가 매도가 걸려 있는 동안 브로커 백업 손절은 그만큼 줄어든다';
+
+/**
+ * 그 문장을 보일 주문인가 — 실거래 계좌의 지정가 매도(줄이기 · 청산). 증권사는 걸린 매도 수량만큼 백업 손절을 줄인다(백업 손절은
+ * 실거래 집행에만 있다 — Shadow · 모의에는 없음).
+ */
+export function restingSellNote(lane: OrderAccount['lane'] | null, d: Pick<Draft, 'side' | 'type'>): boolean {
+  return lane === 'LIVE' && d.side === 'SELL' && d.type === 'LIMIT';
+}
