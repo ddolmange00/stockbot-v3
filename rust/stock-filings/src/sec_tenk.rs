@@ -23,8 +23,7 @@ use std::path::Path;
 
 use chrono::NaiveDate;
 use serde_json::{Value, json};
-use stock_analysis::docstore;
-use stock_analysis::provider_cache::{CACHE_SPEC, CacheRow, buckets_of, entry, put};
+use stock_analysis::provider_cache::{CacheRow, entry, put};
 use stock_analysis::risk_factors::{TENK_DAYS, item_1a};
 use stock_analysis::segments_us::{PARSER_REVISION as SEGMENT_FACTS_PARSER, ixbrl_facts};
 
@@ -52,11 +51,12 @@ pub fn key(cik: i64, accession: &str) -> String {
 /// A partition that cannot be read.
 pub fn held(lake: &Path) -> Result<HashSet<String>, String> {
     let mut out = HashSet::new();
-    for bucket in 0..buckets_of("tenk") {
-        let partition = format!("source=sec/kind=tenk/bucket={bucket:04}");
-        let (_, rows) = docstore::read::<CacheRow>(lake, &CACHE_SPEC, &partition)
-            .map_err(|e| format!("provider_cache {partition}: {e}"))?;
-        out.extend(rows.into_iter().map(|row| row.cache_key));
+    // Keys only, a bucket at a time.
+    for row in stock_analysis::provider_cache::entries(lake, "sec", "tenk") {
+        out.insert(
+            row.map_err(|e| format!("provider_cache tenk: {e}"))?
+                .cache_key,
+        );
     }
     Ok(out)
 }
@@ -218,14 +218,20 @@ pub async fn run(
                     break;
                 }
             };
-            let Some(region) = item_1a(&text) else {
+            let region = item_1a(&text);
+            let segment_facts = ixbrl_facts(&text);
+            if region.is_none() {
                 run.no_item_1a += 1;
-                continue;
-            };
+                // A 10-K/A of Part III only states neither: the next filing. A smaller reporting
+                // company's 10-K may omit Item 1A and still state its segments.
+                if segment_facts.is_empty() {
+                    continue;
+                }
+            }
             let record = json!({"cik": cik, "accession": filing.accession, "form": filing.form,
                 "filed": filing.filed.format("%Y-%m-%d").to_string(), "accepted": filing.accepted,
                 "primary_document": filing.document, "region": region,
-                "segment_facts": ixbrl_facts(&text),
+                "segment_facts": segment_facts,
                 "segment_facts_parser": SEGMENT_FACTS_PARSER});
             pending.push(
                 entry(

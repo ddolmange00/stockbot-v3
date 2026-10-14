@@ -1945,12 +1945,13 @@ fn segments_us(args: &Args) -> Result<(), (u8, String)> {
     ));
     for write in &run.writes {
         log(&format!(
-            "  {} offered={} added={} revised={} held={} generation={}",
+            "  {} offered={} added={} revised={} held={} older={} generation={}",
             write.partition,
             write.offered,
             write.added,
             write.revised,
             write.held,
+            write.older,
             write.generation
         ));
     }
@@ -1967,7 +1968,7 @@ fn segments_us(args: &Args) -> Result<(), (u8, String)> {
             "skipped": run.skipped,
             "writes": run.writes.iter().map(|w| serde_json::json!({
                 "partition": w.partition, "offered": w.offered, "added": w.added,
-                "revised": w.revised, "held": w.held, "generation": w.generation,
+                "revised": w.revised, "held": w.held, "older": w.older, "generation": w.generation,
             })).collect::<Vec<_>>(),
         });
         let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| (2, e.to_string()))?;
@@ -2010,12 +2011,13 @@ fn segments(args: &Args) -> Result<(), (u8, String)> {
     ));
     for write in &run.writes {
         log(&format!(
-            "  {} offered={} added={} revised={} held={} generation={}",
+            "  {} offered={} added={} revised={} held={} older={} generation={}",
             write.partition,
             write.offered,
             write.added,
             write.revised,
             write.held,
+            write.older,
             write.generation
         ));
     }
@@ -2032,7 +2034,7 @@ fn segments(args: &Args) -> Result<(), (u8, String)> {
             "skipped": run.skipped,
             "writes": run.writes.iter().map(|w| serde_json::json!({
                 "partition": w.partition, "offered": w.offered, "added": w.added,
-                "revised": w.revised, "held": w.held, "generation": w.generation,
+                "revised": w.revised, "held": w.held, "older": w.older, "generation": w.generation,
             })).collect::<Vec<_>>(),
         });
         let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| (2, e.to_string()))?;

@@ -3,9 +3,12 @@
 //!
 //! * Partition `segments/source=<source>/period=<fiscal_end year>` (`segments_partition_segment`).
 //! * Lineage: the contract's logical key (source, instrument, fiscal period, scope, axis, member,
-//!   metric). A figure the partition holds with the same value, currency and name is not written
-//!   again (a later filing restating it unchanged adds nothing); a changed one is the next revision
-//!   (`supersedes` = the latest's id). Committed rows never change.
+//!   metric). Every kept filing is offered each run, so one figure can come from several filings
+//!   (this year's report restates last year's figure): a key's drafts are taken oldest statement
+//!   first (availability, then filing). One with the latest's value, currency and name adds
+//!   nothing; a changed one available later than the latest is the next revision (`supersedes` =
+//!   the latest's id); a changed one available no later than the latest is an older statement a
+//!   later filing replaced, and adds nothing. Runs are idempotent. Committed rows never change.
 //! * A row's id: `<source>:<sha256(logical key)[:24]>:<revision>`.
 
 use std::collections::{BTreeMap, HashMap};
@@ -88,6 +91,12 @@ pub struct SegmentDraft {
 }
 
 impl SegmentDraft {
+    /// When it became knowable: `EXACT` its instant, `NEXT_SESSION` the UTC midnight after its
+    /// date.
+    fn available_ns(&self) -> i64 {
+        available_ns(self.available_at_ns, self.available_date)
+    }
+
     /// The logical key (`segment_logical_key`'s parts).
     fn logical(&self) -> String {
         logical(
@@ -117,6 +126,12 @@ fn logical(
     format!("{source}|{instrument}|{start}|{end}|{scope}|{axis}|{member}|{metric}")
 }
 
+/// A row's availability instant (`i64::MIN` when it states none — the contract refuses those).
+fn available_ns(at: Option<i64>, date: Option<i32>) -> i64 {
+    at.or_else(|| date.map(crate::ownership::day_after_ns))
+        .unwrap_or(i64::MIN)
+}
+
 /// The id of a figure's revision.
 fn row_id(source: &str, logical: &str, revision: u32) -> String {
     let digest = hex::encode(Sha256::digest(logical.as_bytes()));
@@ -136,6 +151,8 @@ pub struct FigureWrite {
     pub revised: usize,
     /// Figures held unchanged.
     pub held: usize,
+    /// Changed figures an earlier filing stated than the one held (a later filing replaced them).
+    pub older: usize,
     /// The committed generation (0 on a dry run or with nothing written).
     pub generation: u64,
 }
@@ -147,6 +164,14 @@ struct Content {
     value_scale: Option<u8>,
     currency: Option<String>,
     segment_name: String,
+}
+
+/// A logical figure's latest revision.
+struct Held {
+    revision: u32,
+    id: String,
+    content: Content,
+    available_ns: i64,
 }
 
 /// Commits `drafts` onto their partitions of the canonical lake `root` (module doc) as
@@ -173,8 +198,8 @@ pub fn commit(
     for (segment, incoming) in groups {
         let committed = read_committed(root, SEGMENTS_DATASET, &segment)?;
         let (prev, batches): (u64, Vec<RecordBatch>) = committed.unwrap_or((0, Vec::new()));
-        // The latest revision of each logical figure: (revision, row id, content).
-        let mut latest: HashMap<String, (u32, String, Content)> = HashMap::new();
+        // The latest revision of each logical figure.
+        let mut latest: HashMap<String, Held> = HashMap::new();
         for batch in &batches {
             visit_segment_rows(batch, |row| {
                 let key = logical(
@@ -187,19 +212,23 @@ pub fn commit(
                     row.member_raw,
                     row.metric_id,
                 );
-                if latest.get(&key).is_none_or(|held| row.revision > held.0) {
+                if latest
+                    .get(&key)
+                    .is_none_or(|held| row.revision > held.revision)
+                {
                     latest.insert(
                         key,
-                        (
-                            row.revision,
-                            row.segment_row_id.to_owned(),
-                            Content {
+                        Held {
+                            revision: row.revision,
+                            id: row.segment_row_id.to_owned(),
+                            content: Content {
                                 value_raw: row.value_raw,
                                 value_scale: row.value_scale,
                                 currency: row.currency.map(str::to_owned),
                                 segment_name: row.segment_name.to_owned(),
                             },
-                        ),
+                            available_ns: available_ns(row.available_at_ns, row.available_date),
+                        },
                     );
                 }
                 Ok(())
@@ -211,34 +240,55 @@ pub fn commit(
             offered: incoming.len(),
             ..FigureWrite::default()
         };
+        // Each logical figure's drafts, oldest statement first (module doc).
+        let mut by_key: BTreeMap<String, Vec<&SegmentDraft>> = BTreeMap::new();
+        for draft in incoming {
+            by_key.entry(draft.logical()).or_default().push(draft);
+        }
         // (draft, revision, row id, supersedes, attrs digest)
         let mut rows: Vec<(&SegmentDraft, u32, String, Option<String>, [u8; 32])> = Vec::new();
-        for draft in incoming {
-            let key = draft.logical();
-            let digest: [u8; 32] = Sha256::digest(draft.attrs_json.as_bytes()).into();
-            let content = Content {
-                value_raw: Some(draft.value.0),
-                value_scale: Some(draft.value.1),
-                currency: Some(draft.currency.clone()),
-                segment_name: draft.segment_name.clone(),
-            };
-            match latest.get(&key) {
-                Some((_, _, held)) if *held == content => write.held += 1,
-                Some((revision, prior, _)) => {
-                    write.revised += 1;
-                    let next = revision + 1;
-                    rows.push((
-                        draft,
-                        next,
-                        row_id(draft.source_id, &key, next),
-                        Some(prior.clone()),
-                        digest,
-                    ));
-                }
-                None => {
-                    write.added += 1;
-                    rows.push((draft, 0, row_id(draft.source_id, &key, 0), None, digest));
-                }
+        for (key, mut drafts) in by_key {
+            drafts.sort_by(|a, b| {
+                (a.available_ns(), &a.filing_id).cmp(&(b.available_ns(), &b.filing_id))
+            });
+            for draft in drafts {
+                let content = Content {
+                    value_raw: Some(draft.value.0),
+                    value_scale: Some(draft.value.1),
+                    currency: Some(draft.currency.clone()),
+                    segment_name: draft.segment_name.clone(),
+                };
+                let at = draft.available_ns();
+                let (revision, supersedes) = match latest.get(&key) {
+                    Some(held) if held.content == content => {
+                        write.held += 1;
+                        continue;
+                    }
+                    Some(held) if at <= held.available_ns => {
+                        write.older += 1;
+                        continue;
+                    }
+                    Some(held) => {
+                        write.revised += 1;
+                        (held.revision + 1, Some(held.id.clone()))
+                    }
+                    None => {
+                        write.added += 1;
+                        (0, None)
+                    }
+                };
+                let id = row_id(draft.source_id, &key, revision);
+                let digest: [u8; 32] = Sha256::digest(draft.attrs_json.as_bytes()).into();
+                latest.insert(
+                    key.clone(),
+                    Held {
+                        revision,
+                        id: id.clone(),
+                        content,
+                        available_ns: at,
+                    },
+                );
+                rows.push((draft, revision, id, supersedes, digest));
             }
         }
         if rows.is_empty() || dry_run {
@@ -307,7 +357,9 @@ pub fn commit(
 
 #[cfg(test)]
 mod tests {
-    use super::{OPERATING_PROFIT, REVENUE};
+    use super::{OPERATING_PROFIT, REVENUE, SegmentDraft, commit};
+    use crate::ingest::read_committed;
+    use stock_domain::canonical::{SEGMENTS_DATASET, visit_segment_rows};
 
     /// Every revenue and operating-profit id is one a producer writes.
     #[test]
@@ -320,5 +372,109 @@ mod tests {
         for id in REVENUE.iter().chain(&OPERATING_PROFIT) {
             assert!(written.iter().any(|w| w == id), "{id}");
         }
+    }
+
+    struct TempDir(std::path::PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A US figure of FY2024 as the filing `filing` available at `at` states it.
+    fn draft(filing: &str, at: i64, value: i64) -> SegmentDraft {
+        SegmentDraft {
+            source_id: "sec_xbrl_segments",
+            instrument_id: "US-000000001".to_owned(),
+            filing_id: filing.to_owned(),
+            source_revision: format!("sec:10k:{filing}"),
+            form: "10-K".to_owned(),
+            fiscal_kind: "FY",
+            fiscal_start: 19_631,
+            fiscal_end: 19_995,
+            scope: "CONSOLIDATED",
+            basis: "XBRL_DIMENSION",
+            axis: "us-gaap:StatementBusinessSegmentsAxis".to_owned(),
+            member_raw: "x:AmericasSegmentMember".to_owned(),
+            segment_name: "Americas".to_owned(),
+            metric_id: "us-gaap:Revenues".to_owned(),
+            value: (value, 0),
+            currency: "USD".to_owned(),
+            available_at_ns: Some(at),
+            available_date: None,
+            availability_policy: "EXACT",
+            ingested_at_ns: at,
+            attrs_json: "{}".to_owned(),
+        }
+    }
+
+    /// (revision, value, supersedes) of the committed rows, by revision.
+    fn committed(root: &std::path::Path) -> Vec<(u32, Option<i64>, Option<String>)> {
+        let (_, batches) = read_committed(
+            root,
+            SEGMENTS_DATASET,
+            "source=sec_xbrl_segments/period=2024",
+        )
+        .expect("read")
+        .expect("committed");
+        let mut out = Vec::new();
+        for batch in &batches {
+            visit_segment_rows(batch, |row| {
+                out.push((
+                    row.revision,
+                    row.value_raw,
+                    row.supersedes.map(str::to_owned),
+                ));
+                Ok(())
+            })
+            .expect("rows");
+        }
+        out.sort();
+        out
+    }
+
+    /// Two filings stating one figure in one run: the older statement first, the later
+    /// restatement its next revision; offering both again adds nothing, and the older one alone
+    /// never supersedes the restatement.
+    #[test]
+    fn a_restated_figure_is_the_next_revision_once() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let tmp = TempDir(
+            std::env::temp_dir().join(format!("sa-segments-{}-{nanos}", std::process::id())),
+        );
+        std::fs::create_dir_all(&tmp.0).expect("temp dir");
+        let old = draft("0000000001-25-000001", 1_000, 100);
+        let new = draft("0000000001-26-000001", 2_000, 120);
+        let revisions = ["test".to_owned()];
+        let first = commit(
+            &tmp.0,
+            &[new.clone(), old.clone()],
+            "test",
+            &revisions,
+            false,
+        )
+        .expect("commit");
+        assert_eq!((first[0].added, first[0].revised), (1, 1));
+        let rows = committed(&tmp.0);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            (rows[0].0, rows[0].1, rows[0].2.is_none()),
+            (0, Some(100), true)
+        );
+        assert_eq!(
+            (rows[1].0, rows[1].1, rows[1].2.is_some()),
+            (1, Some(120), true)
+        );
+        let again = commit(&tmp.0, &[old.clone(), new], "test", &revisions, false).expect("again");
+        assert_eq!(
+            (again[0].held, again[0].older, again[0].generation),
+            (1, 1, 0)
+        );
+        let stale = commit(&tmp.0, &[old], "test", &revisions, false).expect("stale");
+        assert_eq!((stale[0].older, stale[0].generation), (1, 0));
+        assert_eq!(committed(&tmp.0).len(), 2);
     }
 }

@@ -1221,13 +1221,16 @@ pub fn us_rows(
     revision: &str,
     computed_at_ns: i64,
 ) -> std::result::Result<(Vec<RiskRow>, bool), &'static str> {
-    let (Some(accession), Some(filed_on), Some(region)) = (
+    let (Some(accession), Some(filed_on)) = (
         field(record, "accession"),
         field(record, "filed")
             .and_then(|filed| crate::time::parse_date(filed.get(..10).unwrap_or(filed)).ok()),
-        field(record, "region"),
     ) else {
         return Err("RISK_RECORD_INCOMPLETE");
+    };
+    // A 10-K kept for its segments (or customers) without an Item 1A.
+    let Some(region) = field(record, "region") else {
+        return Err("RISK_NO_ITEM_1A");
     };
     let reading = item_1a_risks(region).ok_or("RISK_NO_TEXT")?;
     let available_at_ns = field(record, "accepted")
