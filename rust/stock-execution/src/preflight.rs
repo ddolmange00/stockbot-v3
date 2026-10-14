@@ -42,7 +42,7 @@
 //! | 2 | `ACCOUNT_TRUTH` | a snapshot for another account (always), or account truth that is not `HEALTHY` (all but the protection fallback) |
 //! | 3 | `POSITION_TRUTH` | an order on an instrument whose ownership blocks new risk, and **every** order — protective exits included — when there is no position truth at all (§18, `STRATEGY.md` §14) |
 //! | 4 | `RECONCILE_STATE` | an order on an instrument whose open orders are not reconciled (`STRATEGY.md` §14 "UNKNOWN 에서 재발사 금지") |
-//! | 5 | `MODE_APPROVAL` | a live mode without approval evidence; a `PAPER` intent without a paper-venue authority for its account |
+//! | 5 | `MODE_APPROVAL` | a live mode without approval evidence for its account (an order adding no risk on a held live lot excepted); a `PAPER` intent without a paper-venue authority for its account |
 //! | 6 | `SESSION_CAPABILITY` | a closed session or a broker that cannot take orders |
 //! | 7 | `INSTRUMENT_STATUS` | a halted instrument, or one whose status is unknown |
 //! | 8 | `MARKET_FRESHNESS` | unusable market quality, and the §17 stale tiers |
@@ -345,17 +345,59 @@ code_enum! {
         /// [`DenyReason::QuoteQualityNotHealthy`] for every other order
         /// (check 13).
         QuoteUnhealthy => "QUOTE_UNHEALTHY",
+        /// A live order that adds no risk passed check 5 on a declared live
+        /// account whose approval is off or unreadable, because the account
+        /// holds a lot the live venue filled: turning an account OFF stops
+        /// new risk, never the protection of what it holds (`AGENTS.md` §2,
+        /// `STAGE-BOUNDARIES.md` §9-2).
+        LiveApprovalRiskReducingOnly => "LIVE_APPROVAL_RISK_REDUCING_ONLY",
     }
 }
 
 code_enum! {
-    /// A broker's simulated (모의투자) venue a [`PaperVenueAuthority`] names.
+    /// A broker venue an order may be sent to: a broker's simulated (모의투자)
+    /// venue a [`PaperVenueAuthority`] names, or a live venue whose orders
+    /// move real money (`plan/impl/STAGE-BOUNDARIES.md` §9-1).
     ///
-    /// One venue today. The code is the one `execution_broker_submits.venue`
-    /// is pinned to in `execution.sqlite` generation 8.
-    pub enum PaperVenue {
+    /// The code is the one `execution_broker_submits.venue` records:
+    /// `KIS_PAPER` since `execution.sqlite` generation 8, `TOSS` since 9.
+    /// The paper path keeps its own name for it ([`PaperVenue`]).
+    pub enum BrokerVenue {
         /// KIS 모의투자 (`openapivts.koreainvestment.com`).
         KisPaper => "KIS_PAPER",
+        /// 토스증권 Open API (`openapi.tossinvest.com`), a live account: real
+        /// money, sent only under that account's [`ApprovalEvidence`].
+        Toss => "TOSS",
+    }
+}
+
+/// The venue a [`PaperVenueAuthority`] names: the paper path's name for
+/// [`BrokerVenue`]. Only [`BrokerVenue::KisPaper`] makes an authority
+/// complete ([`PaperVenueAuthority::is_complete`]).
+pub type PaperVenue = BrokerVenue;
+
+impl BrokerVenue {
+    /// Whether an order sent here moves real money — the venues only a live
+    /// mode under complete [`ApprovalEvidence`] may route to.
+    pub const fn is_live(self) -> bool {
+        matches!(self, BrokerVenue::Toss)
+    }
+
+    /// Whether this is a broker's simulated venue — the venues only `PAPER`
+    /// under a complete [`PaperVenueAuthority`] may route to.
+    pub const fn is_paper(self) -> bool {
+        matches!(self, BrokerVenue::KisPaper)
+    }
+
+    /// Whether an intent in `mode` may be sent to this venue at all: a paper
+    /// venue takes `PAPER` only, a live venue the two real-money modes only.
+    /// The counterfactual modes are sent nowhere.
+    pub const fn takes(self, mode: ExecutionMode) -> bool {
+        match mode {
+            ExecutionMode::Paper => self.is_paper(),
+            ExecutionMode::LimitedLive | ExecutionMode::ProductionLive => self.is_live(),
+            ExecutionMode::Replay | ExecutionMode::Shadow | ExecutionMode::LiveDryRun => false,
+        }
     }
 }
 
@@ -1276,22 +1318,44 @@ impl PreflightClock {
     }
 }
 
-/// The operator evidence a live execution mode requires.
+/// The operator evidence a live execution mode requires, for **one** account
+/// (`STAGE-BOUNDARIES.md` §9-2: ON is per account).
 ///
-/// The two booleans are the `ENABLE_TRADING` and
-/// `CONFIRM_LIVE_TRADING=YES_I_UNDERSTAND` gates of `.claude/rules/security.md`,
-/// carried as values rather than read from the environment: preflight does not
-/// touch `std::env`, so a test states the gate instead of setting it.
+/// The three pieces are the live lock, carried as values rather than read from
+/// the environment: preflight does not touch `std::env`, so a test states the
+/// gate instead of setting it. For a live venue the producer
+/// (`stock-host` `execution::live_approval`) states them as
+///
+/// * `enable_trading` — the account is a declared live account (`[[live]]`)
+///   of an execd built with the order sender: the deployment's half;
+/// * `confirm_live` — the account's durable `LIVE_ENABLE` approval stands
+///   (not revoked by `LIVE_DISABLE`, and readable): the owner's ON;
+/// * `approved_by` — who turned it ON.
+///
+/// The evidence names the account it is for ([`ApprovalEvidence::for_account`]);
+/// evidence without one covers no account, so it never routes an order
+/// anywhere (an unscoped approval would turn every live account on at once).
+///
+/// `live_holding` is what the producer read in execd's own book: the intent's
+/// account holds, in the intent's instrument, a lot a live order filled. It is
+/// the one ground on which a live order that adds no risk passes check 5
+/// without `confirm_live` ([`Warn::LiveApprovalRiskReducingOnly`]) — OFF, or
+/// an approval that cannot be read, stops new risk and never the protection of
+/// what the account already holds (`AGENTS.md` §2).
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct ApprovalEvidence {
     enable_trading: bool,
     confirm_live: bool,
     approved_by: Option<String>,
+    account_id: Option<String>,
+    live_holding: bool,
 }
 
 impl ApprovalEvidence {
     /// Records the evidence exactly as it was found. Nothing is inferred:
-    /// a blank `approved_by` stays blank and is refused at check 5.
+    /// a blank `approved_by` stays blank and is refused at check 5. The
+    /// evidence covers no account until [`ApprovalEvidence::for_account`]
+    /// names one.
     pub fn new(
         enable_trading: bool,
         confirm_live: bool,
@@ -1301,12 +1365,48 @@ impl ApprovalEvidence {
             enable_trading,
             confirm_live,
             approved_by: approved_by.map(str::to_string),
+            account_id: None,
+            live_holding: false,
         }
     }
 
     /// No approval at all — the state every non-live profile is in.
     pub fn none() -> ApprovalEvidence {
         ApprovalEvidence::default()
+    }
+
+    /// The same evidence, for `account_id` (the internal account label the
+    /// intent carries, never a broker account number). Exact match only.
+    #[must_use]
+    pub fn for_account(mut self, account_id: &str) -> ApprovalEvidence {
+        self.account_id = Some(account_id.to_string());
+        self
+    }
+
+    /// The same evidence, stating whether execd's book holds a lot a live
+    /// order filled in the intent's account and instrument.
+    #[must_use]
+    pub fn with_live_holding(mut self, held: bool) -> ApprovalEvidence {
+        self.live_holding = held;
+        self
+    }
+
+    /// The account this evidence is for, when it names one.
+    pub fn account_id(&self) -> Option<&str> {
+        self.account_id.as_deref()
+    }
+
+    /// Whether this evidence is for `account_id` — exact match, no trimming;
+    /// evidence naming no account (or a blank one) covers none.
+    pub fn covers(&self, account_id: &str) -> bool {
+        self.account_id
+            .as_deref()
+            .is_some_and(|own| !own.trim().is_empty() && own == account_id)
+    }
+
+    /// Whether execd's book holds a live-filled lot of the intent's pair.
+    pub const fn live_holding(&self) -> bool {
+        self.live_holding
     }
 
     /// `ENABLE_TRADING`.
@@ -1394,10 +1494,13 @@ impl PaperVenueAuthority {
         self.approved_by.as_deref()
     }
 
-    /// Whether the switch is on and both the account and the approver are
-    /// named. A blank name is absent.
+    /// Whether the switch is on, the venue is a simulated one and both the
+    /// account and the approver are named. A blank name is absent; an
+    /// authority naming a live venue is never complete — a paper authority
+    /// cannot route anything to a real-money venue.
     pub fn is_complete(&self) -> bool {
         self.submit_enabled
+            && self.venue.is_paper()
             && !self.account_id.trim().is_empty()
             && self
                 .approved_by
@@ -1481,7 +1584,7 @@ pub fn preflight_with_paper(
     check_account_truth(intent, broker, account, &mut warnings)?;
     check_position_truth(intent, truth, &mut warnings)?;
     check_reconcile_state(intent, truth, &mut warnings)?;
-    let route = check_mode_approval(intent, approval, paper)?;
+    let route = check_mode_approval(intent, approval, paper, &mut warnings)?;
     check_session_capability(broker)?;
     check_instrument_status(broker)?;
     check_market_freshness(intent, market, now, &mut warnings)?;
@@ -1727,14 +1830,21 @@ fn check_reconcile_state(
 /// `REPLAY`, `SHADOW` and `LIVE_DRY_RUN` earn a [`Route::Shadow`] permit: the
 /// order path is exercised in full but nothing may reach a broker, which is why
 /// a shadow permit is still a permit and not a deny. `LIMITED_LIVE` and
-/// `PRODUCTION_LIVE` earn [`Route::Broker`] only with complete evidence.
-/// `PAPER` earns [`Route::Broker`] only with a complete [`PaperVenueAuthority`]
-/// covering the intent's account; the two kinds of evidence never substitute
-/// for each other.
+/// `PRODUCTION_LIVE` earn [`Route::Broker`] only with complete evidence
+/// **for the intent's own account** (`STAGE-BOUNDARIES.md` §9-2: ON is per
+/// account) — with one carve-out: an order that adds no risk passes on a
+/// declared live account (`enable_trading`) whose ON is off or unreadable when
+/// execd's book holds a live-filled lot of the pair (`live_holding`), carrying
+/// [`Warn::LiveApprovalRiskReducingOnly`] — OFF stops new risk, never the
+/// protection of a held lot (`AGENTS.md` §2), as an engaged kill does at
+/// check 1. `PAPER` earns [`Route::Broker`] only with a complete
+/// [`PaperVenueAuthority`] covering the intent's account; the two kinds of
+/// evidence never substitute for each other.
 fn check_mode_approval(
     intent: &PreflightIntent,
     approval: &ApprovalEvidence,
     paper: Option<&PaperVenueAuthority>,
+    warnings: &mut Vec<Warn>,
 ) -> Result<Route, PreflightDeny> {
     match intent.execution_mode() {
         ExecutionMode::Paper => match paper {
@@ -1766,17 +1876,29 @@ fn check_mode_approval(
             Ok(Route::Shadow)
         }
         ExecutionMode::LimitedLive | ExecutionMode::ProductionLive => {
-            if approval.is_complete() {
+            let covered = approval.covers(intent.account_id());
+            if covered && approval.is_complete() {
+                Ok(Route::Broker)
+            } else if covered
+                && approval.enable_trading()
+                && approval.live_holding()
+                && !intent.adds_risk()
+            {
+                push_once(warnings, Warn::LiveApprovalRiskReducingOnly);
                 Ok(Route::Broker)
             } else {
                 Err(PreflightDeny::new(
                     DenyReason::ApprovalMissing,
                     format!(
-                        "{} needs enable_trading + confirm_live + approver, got {} / {} / {}",
+                        "{} for account {} needs that account's enable_trading + confirm_live + \
+                         approver, got account {} / {} / {} / {} (live holding {})",
                         intent.execution_mode().code(),
+                        intent.account_id(),
+                        approval.account_id().unwrap_or("<none>"),
                         approval.enable_trading(),
                         approval.confirm_live(),
-                        approval.approved_by().unwrap_or("<none>")
+                        approval.approved_by().unwrap_or("<none>"),
+                        approval.live_holding()
                     ),
                 ))
             }
