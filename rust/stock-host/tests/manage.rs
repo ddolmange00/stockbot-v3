@@ -72,7 +72,8 @@ use stock_host::composition::manage::{
 };
 use stock_host::composition::manage::{
     HUMAN_TP_YIELDS_PER_SESSION, HumanAddOutcome, HumanAddRequest, HumanCancelMark,
-    HumanCancelOutcome, StopRaiseOutcome, StopRaiseRequest, TpMoveOutcome, is_take_profit_intent,
+    HumanCancelOutcome, LotOrigin, StopRaiseOutcome, StopRaiseRequest, TpMoveOutcome,
+    is_take_profit_intent,
 };
 use stock_host::composition::plan::LiveCaps;
 use stock_host::composition::scan::EntryIntentDraft;
@@ -444,6 +445,8 @@ struct Harness {
     /// A person's take-profit line the next lot opens with (`EntryOpening::take_profit`, §9-3
     /// U9); taken by that opening.
     take_profit: Option<i64>,
+    /// The actor of every lot's entry the harness opens (`AUTO` unless a test says).
+    opening_actor: ActionActor,
 }
 
 impl Harness {
@@ -503,6 +506,7 @@ impl Harness {
             context: ForecastContext::default(),
             opening: ACCOUNT,
             take_profit: None,
+            opening_actor: ActionActor::Auto,
         }
     }
 
@@ -712,7 +716,7 @@ impl Harness {
         .expect("entry intent")
         .with_provenance(ActionProvenance {
             book: EconomicBook::Shadow,
-            actor: ActionActor::Auto,
+            actor: self.opening_actor,
         });
         let plan = ExecutionPlan {
             intents: vec![intent],
@@ -9662,7 +9666,7 @@ fn a_non_protective_sell_cancels_a_persons_take_profit_first_and_goes() {
     );
     assert_eq!(
         cancels(&held),
-        vec![(resting.clone(), CancelReason::ProtectCancelFirst)]
+        vec![(resting.clone(), CancelReason::ExitCancelFirst)]
     );
     let t = h.at(0, "09:30:01");
     let facts = [
@@ -9783,4 +9787,22 @@ fn a_take_profits_intent_is_spelled_by_its_cause() {
     ] {
         assert!(!is_take_profit_intent(other), "{other}");
     }
+}
+
+/// §9-3 (STAGE-BOUNDARIES "lot 에 origin HUMAN|AUTO"): a lot's origin is its entry's actor — the
+/// system's lot `AUTO`, its sidecar as before (no key); a person's `HUMAN`, its sidecar
+/// `"origin": "HUMAN"` for the desk.
+#[test]
+fn a_lots_origin_is_its_entrys_actor() {
+    let (h, lot) = parity();
+    assert_eq!(h.lot(&lot).memory().origin(), LotOrigin::Auto);
+    let sidecar = serde_json::to_value(h.lot(&lot).memory()).expect("the sidecar");
+    assert!(sidecar.get("origin").is_none(), "{sidecar}");
+
+    let mut h = Harness::new(&CANONICAL);
+    h.opening_actor = ActionActor::Human;
+    let person = h.open(&CANONICAL, Open::parity("PERSON"));
+    assert_eq!(h.lot(&person).memory().origin(), LotOrigin::Human);
+    let sidecar = serde_json::to_value(h.lot(&person).memory()).expect("the sidecar");
+    assert_eq!(sidecar["origin"], "HUMAN");
 }
