@@ -72,6 +72,8 @@ struct Script {
     conditional_lists_asked: usize,
     /// What a conditional modify answers (default: accepted).
     modify_answer: Option<TossSend<String>>,
+    /// What a conditional cancel answers (default: accepted).
+    conditional_cancel_answer: Option<TossSend<()>>,
     /// The `key_window` of every create, in order.
     key_windows: Vec<Option<Duration>>,
     /// What each conditional's own read answers, by id (MED-2).
@@ -173,7 +175,9 @@ impl TossBrokerIo for ScriptIo {
     fn cancel_conditional(&mut self, conditional_id: &str, _wait: Duration) -> TossSend<()> {
         self.with(|s| {
             s.conditional_cancels.push(conditional_id.to_string());
-            TossSend::Accepted(())
+            s.conditional_cancel_answer
+                .clone()
+                .unwrap_or(TossSend::Accepted(()))
         })
     }
 
@@ -2566,28 +2570,37 @@ fn a_lagging_list_is_settled_by_the_conditionals_own_read_and_keeps_the_row() {
     );
 }
 
-/// Safety audit 3 MED-2: every routine list is held against each settled
-/// `WATCHING` row: another conditional of our kind on its symbol is a
-/// duplicate, told to an operator. One whose id this venue superseded, standing
-/// exactly as it was, is ours and is cancelled; one it cannot prove its own —
-/// even with the row's very figures — is never touched.
-#[test]
-fn a_duplicate_on_a_routine_list_is_told_and_only_a_superseded_one_of_ours_cancelled() {
-    let io = ScriptIo::new();
-    let mut venue = venue(&io, 10_000_000);
-    let mut ledger = MemLedger::default();
+/// A venue whose backup on the symbol was raised once: cond-1 (10 at 970)
+/// superseded by cond-2 (10 at 1067), the ledger's.
+fn raised_once(io: &ScriptIo, ledger: &mut MemLedger) -> TossLiveVenue {
+    let mut venue = venue(io, 10_000_000);
     venue.seat_backups(Vec::new(), WALL_NS);
-    broker_state(&io, 10, Vec::new(), WALL_NS + 1);
-    venue.sync_backup_stops(&[lot("pos-1", 10, 1_000)], &mut ledger, WALL_NS + 2);
-    // The stop rises: cond-1 (10 at 970) is replaced by cond-2 (10 at 1067).
-    let raised = [lot("pos-1", 10, 1_100)];
-    let outcomes = venue.sync_backup_stops(&raised, &mut ledger, WALL_NS + 3);
+    broker_state(io, 10, Vec::new(), WALL_NS + 1);
+    venue.sync_backup_stops(&[lot("pos-1", 10, 1_000)], ledger, WALL_NS + 2);
+    let outcomes = venue.sync_backup_stops(&[lot("pos-1", 10, 1_100)], ledger, WALL_NS + 3);
     assert!(
         matches!(&outcomes[..], [BackupOutcome::Moved { .. }]),
         "{outcomes:?}"
     );
+    venue
+}
+
+/// Safety audit 3 MED-2 (lead 2026-10-15): every routine list is held against
+/// each settled `WATCHING` row. A conditional of our kind on its symbol whose
+/// id this venue superseded, standing exactly as it was, is ours: it is
+/// cancelled, and with the cancel taken nobody is told. One it cannot prove its
+/// own — even with the row's very figures, as the owner's own stop set in the
+/// app may have — is a notice that blocks nothing: never touched, never
+/// escalated, no `LIVE_ENABLE` held back.
+#[test]
+fn a_superseded_duplicate_is_cancelled_and_one_not_provably_ours_is_only_a_notice() {
+    let io = ScriptIo::new();
+    let mut ledger = MemLedger::default();
+    let mut venue = raised_once(&io, &mut ledger);
+    let raised = [lot("pos-1", 10, 1_100)];
     // A routine list well after: the ledger's cond-2, our superseded cond-1
-    // standing as it was, and cond-x — the row's figures, but not provably ours.
+    // standing as it was, and cond-x — the row's figures, not provably ours.
+    let owners = conditional_of_ours("cond-x", 10, 1_067);
     let later = WALL_NS + 61_000_000_000;
     broker_state(
         &io,
@@ -2595,7 +2608,7 @@ fn a_duplicate_on_a_routine_list_is_told_and_only_a_superseded_one_of_ours_cance
         vec![
             conditional_of_ours("cond-2", 10, 1_067),
             conditional_of_ours("cond-1", 10, 970),
-            conditional_of_ours("cond-x", 10, 1_067),
+            owners.clone(),
         ],
         later,
     );
@@ -2606,20 +2619,103 @@ fn a_duplicate_on_a_routine_list_is_told_and_only_a_superseded_one_of_ours_cance
         "{outcomes:?}"
     );
     assert_eq!(io.with(|s| s.conditional_cancels.clone()), ["cond-1"]);
-    let told = venue.status(&[], later + 1).manual_intervention;
-    for id in ["cond-1", "cond-x"] {
-        assert!(
-            told.iter()
-                .any(|line| line.contains("BACKUP_STOP_DUPLICATE") && line.contains(id)),
-            "{id}: {told:?}"
-        );
-    }
+    let status = venue.status(&[], later + 1);
+    assert!(
+        status.manual_intervention.is_empty(),
+        "nobody escalated: {:?}",
+        status.manual_intervention
+    );
+    assert!(
+        !status.on_blockers.contains(&"LIVE_RECONCILE_OPEN"),
+        "{:?}",
+        status.on_blockers
+    );
+    assert!(
+        status
+            .operator_notices
+            .iter()
+            .any(|line| line.contains("BACKUP_STOP_FOREIGN") && line.contains("cond-x")),
+        "{:?}",
+        status.operator_notices
+    );
+    // The next list, cond-x still standing: stated once, still never touched.
+    broker_state(
+        &io,
+        10,
+        vec![conditional_of_ours("cond-2", 10, 1_067), owners],
+        later + 2,
+    );
+    assert!(
+        venue
+            .sync_backup_stops(&raised, &mut ledger, later + 3)
+            .is_empty()
+    );
+    assert_eq!(
+        venue.status(&[], later + 3).operator_notices,
+        status.operator_notices
+    );
     assert!(
         io.with(|s| !s.conditional_cancels.contains(&"cond-x".to_string())
             && !s.conditional_modifies.iter().any(|(id, _)| id == "cond-x")),
         "one not provably ours is never touched"
     );
     assert_eq!(io.with(|s| s.conditional_creates.len()), 1);
+}
+
+/// Safety audit 3 MED-2 (lead 2026-10-15): a duplicate of ours whose cancel
+/// does not take — refused, lost or not sent — is escalated
+/// (`BACKUP_STOP_DUPLICATE`), and while it stands it is tried again past the
+/// retry pace.
+#[test]
+fn a_superseded_duplicate_whose_cancel_does_not_take_is_escalated_and_tried_again() {
+    let io = ScriptIo::new();
+    let mut ledger = MemLedger::default();
+    let mut venue = raised_once(&io, &mut ledger);
+    let raised = [lot("pos-1", 10, 1_100)];
+    let both = vec![
+        conditional_of_ours("cond-2", 10, 1_067),
+        conditional_of_ours("cond-1", 10, 970),
+    ];
+    io.with(|s| {
+        s.conditional_cancel_answer = Some(TossSend::Unknown {
+            stage: "timeout".to_string(),
+        })
+    });
+    let later = WALL_NS + 61_000_000_000;
+    broker_state(&io, 10, both.clone(), later);
+    let outcomes = venue.sync_backup_stops(&raised, &mut ledger, later + 1);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Failed { .. }]),
+        "{outcomes:?}"
+    );
+    let told = venue.status(&[], later + 1).manual_intervention;
+    assert!(
+        told.iter()
+            .any(|line| line.contains("BACKUP_STOP_DUPLICATE") && line.contains("cond-1")),
+        "{told:?}"
+    );
+    // Within the retry pace: not asked again.
+    broker_state(&io, 10, both.clone(), later + 2);
+    assert!(
+        venue
+            .sync_backup_stops(&raised, &mut ledger, later + 3)
+            .is_empty()
+    );
+    assert_eq!(io.with(|s| s.conditional_cancels.len()), 1);
+    // Past it, still standing: asked again, and taken.
+    io.with(|s| s.conditional_cancel_answer = None);
+    let again = later + 62_000_000_000;
+    broker_state(&io, 10, both, again);
+    let outcomes = venue.sync_backup_stops(&raised, &mut ledger, again + 1);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::DuplicateCancelled { conditional_id, .. }]
+            if conditional_id == "cond-1"),
+        "{outcomes:?}"
+    );
+    assert_eq!(
+        io.with(|s| s.conditional_cancels.clone()),
+        ["cond-1", "cond-1"]
+    );
 }
 
 /// Re-audit 5: a lost answer adopts only the conditional that is exactly the
