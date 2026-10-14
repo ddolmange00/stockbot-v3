@@ -50,10 +50,14 @@
                   principal (every \STOCK\ task's) modify, Users read+execute; the live execd's account read+execute
                   on bin and deploy, read on the files of state (runtime.sqlite, human.sqlite, their -wal/-shm,
                   hot_demand), modify on state\live-execd and on each [[live]] token cache directory (hardened the
-                  same way when it lies outside C:\stock); then the whole tree read back - an explicit write grant to
+                  same way when it lies outside C:\stock); every folder under C:\stock holding a token, a credential
+                  or a broker token cache (named by deploy.toml / shadow_config.json, or found by file name) loses Users
+                  and its inherited entries and is held to SYSTEM, Administrators, the runtime and the principal that
+                  uses it (item B); then the whole tree read back - an explicit write grant to
                   Everyone, Authenticated Users, Users, Interactive or the live account outside its own directories,
                   or a writer of bin / deploy / state other than SYSTEM, Administrators, TrustedInstaller and the
-                  runtime, stops the step. The live execd's scheduled task "\STOCK\STOCK Live execd" must be the
+                  runtime, or a secret folder the live account (or a group it carries) may read - its own Toss token
+                  cache and env file aside - stops the step. The live execd's scheduled task "\STOCK\STOCK Live execd" must be the
                   one deploy init rendered (C:\stock\deploy\live_execd_task.xml): its principal's SID is
                   identities.live_execd_sid (and host_deployment.json's live_identity pin), its one action
                   stock-execd-live.exe --stockctl-config <stockctl.toml>, LogonType Password, and its own security
@@ -2133,6 +2137,14 @@ $AclWriteMask = [long](0x2 -bor 0x4 -bor 0x40 -bor 0x10000 -bor 0x40000 -bor 0x8
 $AclBroadSids = @('S-1-1-0', 'S-1-5-11', 'S-1-5-32-545', 'S-1-5-4')
 # The writers the live execd admits for its inputs (LIVE_INPUT_TRUSTED_SIDS) beside the runtime's principal.
 $AclTrustedSids = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+# Item B (lead 6e 2026-10-14): the rights that read a file's data - read data / list, generic read, generic all.
+$AclReadMask = [long](0x1 -bor 0x80000000 -bor 0x10000000)
+# Item B: the well-known groups a non-administrator local account started by a task (a batch logon) carries - the broad
+# ones, BATCH, Local account, LOCAL, This Organization: an entry for one of them on a secret lets the live account in.
+$AclLiveGroupSids = $AclBroadSids + @('S-1-5-3', 'S-1-5-113', 'S-1-2-0', 'S-1-5-15')
+# Item B: the file names a token, a credential or a broker token cache is found by under C:\stock - by name only,
+# nothing is opened: the KIS and Toss token caches' files, env files, salts.
+$SecretNamePatterns = @('kis_token*', 'toss_token*', '*.env', '*.salt')
 
 # The allow entries of $Path that write it (Get-AclWriteGrants: explicit only, or every one with -All), by SID.
 function Get-AclWriteGrants([string]$Path, [bool]$IsDirectory, [switch]$All) {
@@ -2147,10 +2159,12 @@ function Get-AclWriteGrants([string]$Path, [bool]$IsDirectory, [switch]$All) {
 }
 
 # Every explicit write grant under $Root (the root's own included; an inherited grant is checked where it is explicit),
-# and the entries whose security did not read. Reparse points are judged, not entered.
+# the entries whose security did not read, and the files whose name says they hold a secret ($SecretNamePatterns,
+# item B). Reparse points are judged, not entered.
 function Get-TreeWriteGrants([string]$Root) {
     $grants = New-Object System.Collections.ArrayList
     $failed = New-Object System.Collections.ArrayList
+    $secrets = New-Object System.Collections.ArrayList
     foreach ($g in @(Get-AclWriteGrants $Root $true)) { [void]$grants.Add($g) }
     $stack = New-Object System.Collections.Stack
     $stack.Push($Root)
@@ -2163,10 +2177,14 @@ function Get-TreeWriteGrants([string]$Root) {
                 $isDir = ($attributes -band [System.IO.FileAttributes]::Directory) -ne 0
                 foreach ($g in @(Get-AclWriteGrants $entry $isDir)) { [void]$grants.Add($g) }
                 if ($isDir -and ($attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) { $stack.Push($entry) }
+                if (-not $isDir) {
+                    $leaf = [System.IO.Path]::GetFileName($entry)
+                    if (@($SecretNamePatterns | Where-Object { $leaf -like $_ }).Count -gt 0) { [void]$secrets.Add($entry) }
+                }
             } catch { [void]$failed.Add("${entry}: $($_.Exception.Message)") }
         }
     }
-    return [pscustomobject]@{ Grants = $grants.ToArray(); Failed = $failed.ToArray() }
+    return [pscustomobject]@{ Grants = $grants.ToArray(); Failed = $failed.ToArray(); Secrets = $secrets.ToArray() }
 }
 
 function Test-PathUnder([string]$Path, [string[]]$Roots) {
@@ -2190,7 +2208,8 @@ function Invoke-Icacls([string]$Path, [string[]]$Arguments) {
 # (identities.runtime_sid; Interactive, Limited or Highest), the tasks this script registers too (US universe monthly,
 # desk_sections, desk_collect; the standalone collector / Toss reader by register-collector-standalone.ps1); stockctl
 # spawns runtime, execd, surface, collector and broker view as that principal; no Windows service is registered. So the
-# runtime's principal keeps modify on the whole tree and nothing that runs today loses access; Users keep read+execute.
+# runtime's principal keeps modify on the whole tree and nothing that runs today loses access; Users keep read+execute
+# everywhere but the secret folders (item B, below).
 # The live execd's account: read+execute on bin and deploy, read on the files of state - runtime.sqlite, human.sqlite and
 # their -wal / -shm (SQLite opens a WAL file read-only through a read-only -shm while the runtime holds it; write on -shm
 # is not granted: a writer could corrupt the runtime's WAL index, and with the runtime down the read fails closed), and
@@ -2199,7 +2218,141 @@ function Invoke-Icacls([string]$Path, [string[]]$Arguments) {
 # bin and deploy and modify on each [[paper]] token cache directory; its execution.sqlite stays in state, which stockctl
 # writes as the runtime's principal (the account is never granted write there: the live execd refuses a writer of state
 # other than SYSTEM, Administrators, TrustedInstaller and the runtime).
-function Set-StockAcl([string]$LiveSid, [string]$Runtime, [string[]]$TokenCaches, [string]$PaperSid, [string[]]$PaperCaches) {
+#
+# Item B (lead 6e 2026-10-14): Users keep read+execute on the tree and the live account is a member of Users, so it
+# could read the paper broker's token (state\kis-paper\kis_token.paper.*.json) - paper and live credentials in one
+# process. Every folder under C:\stock that holds a token, a credential or a broker token cache (Get-SecretFolders: what
+# the deployment names, and what a name scan finds) loses Users and every inherited entry and is held to SYSTEM,
+# Administrators, the runtime's principal (the owner's own tools - kis-paper-probe, kis-paper-one-name - and today
+# every service) and the principal that uses it: a [[paper]] token cache the paper execd's own account when it runs
+# isolated, a [[live]] token cache the live execd's (Protect-SecretFolder). The read-back fails when the live account,
+# or a group it carries, may read one - its own Toss token cache and its own env file aside.
+#
+# $Ctx: LiveSid, Runtime, TokenCaches ([[live]] token caches), PaperSid ('' unless the paper execd runs isolated),
+# PaperCaches and PaperEnvs (every [[paper]] token cache / env file), LiveEnvs (every [[live]] env file), and Secrets
+# (Get-SecretFolders, filled here).
+
+# The principals a secret folder admits: SYSTEM, Administrators, the runtime and the ones its own grants name.
+function Get-SecretAllowed($Folder, [string]$Runtime) {
+    $sids = @('S-1-5-18', 'S-1-5-32-544', $Runtime)
+    foreach ($grant in @($Folder.Extra)) {
+        $hit = [regex]::Match([string]$grant, '^\*(?<s>S-1-[0-9-]+):')
+        if ($hit.Success) { $sids += $hit.Groups['s'].Value }
+    }
+    return $sids
+}
+
+# A secret folder and every entry below it (reparse points judged, not entered).
+function Get-SecretEntries([string]$Dir) {
+    $out = New-Object System.Collections.ArrayList
+    [void]$out.Add($Dir)
+    $stack = New-Object System.Collections.Stack
+    $stack.Push($Dir)
+    while ($stack.Count -gt 0) {
+        $d = [string]$stack.Pop()
+        foreach ($entry in [System.IO.Directory]::GetFileSystemEntries($d)) {
+            [void]$out.Add($entry)
+            $attributes = [System.IO.File]::GetAttributes($entry)
+            if (($attributes -band [System.IO.FileAttributes]::Directory) -ne 0 -and
+                ($attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) { $stack.Push($entry) }
+        }
+    }
+    return $out.ToArray()
+}
+
+# Every allow entry of $Path (explicit and inherited; inherit-only ones grant nothing on it) whose rights meet $Mask, and
+# its owner (an owner may grant itself access).
+function Get-AclAllows([string]$Path, [long]$Mask) {
+    $sections = [System.Security.AccessControl.AccessControlSections]::Access -bor [System.Security.AccessControl.AccessControlSections]::Owner
+    $acl = if ([System.IO.Directory]::Exists($Path)) { [System.IO.Directory]::GetAccessControl($Path, $sections) }
+           else { [System.IO.File]::GetAccessControl($Path, $sections) }
+    $allows = @()
+    foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
+        if (([long]([int]$rule.FileSystemRights) -band $Mask) -eq 0) { continue }
+        if (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
+        $allows += [pscustomobject]@{ Sid = $rule.IdentityReference.Value; Rights = [string]$rule.FileSystemRights; Inherited = $rule.IsInherited }
+    }
+    $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
+    return [pscustomobject]@{ Allows = $allows; Owner = $(if ($owner) { $owner.Value } else { '' }) }
+}
+
+# Item B: the folders that hold a token, a credential or a broker token cache, by name only (nothing is opened). The
+# deployment names them - deploy.toml env_file, salt_file, collector_env_file (their folders), token_cache_dir and
+# authority_root (the collector's REST tape token cache, deploy.rs stockctl_files), shadow_config.json [[paper]] /
+# [[live]] env_file and token_cache_dir - and $Found, the files under C:\stock whose name says they hold one
+# ($SecretNamePatterns, Get-TreeWriteGrants), names the rest. Each: Path, Why, Extra (the grants beside SYSTEM,
+# Administrators and the runtime's), Under (inside C:\stock: narrowed here; outside: only read back).
+function Get-SecretFolders($Ctx, [string[]]$Found) {
+    $byPath = [ordered]@{}
+    $note = {
+        param([string]$Dir, [string]$Why, [string[]]$Extra)
+        if (-not $Dir) { return }
+        $full = [System.IO.Path]::GetFullPath($Dir.Replace('/', '\')).TrimEnd('\')
+        $key = $full.ToLowerInvariant()
+        if (-not $byPath.Contains($key)) {
+            $byPath[$key] = [pscustomobject]@{ Path = $full; Why = @(); Extra = @(); Under = (Test-PathUnder $full @($StockRoot)) }
+        }
+        $item = $byPath[$key]
+        if ($item.Why -notcontains $Why) { $item.Why += $Why }
+        foreach ($e in @($Extra | Where-Object { $_ })) { if ($item.Extra -notcontains $e) { $item.Extra += $e } }
+    }
+    $text = [System.IO.File]::ReadAllText($OperatorToml)
+    foreach ($m in [regex]::Matches($text, '(?m)^[ \t]*(?<k>env_file|salt_file|collector_env_file)[ \t]*=[ \t]*[''"](?<v>[^''"]+)[''"]')) {
+        & $note ([System.IO.Path]::GetDirectoryName($m.Groups['v'].Value.Replace('/', '\'))) "deploy.toml $($m.Groups['k'].Value)" @()
+    }
+    foreach ($m in [regex]::Matches($text, '(?m)^[ \t]*(?<k>token_cache_dir|authority_root)[ \t]*=[ \t]*[''"](?<v>[^''"]+)[''"]')) {
+        & $note $m.Groups['v'].Value "deploy.toml $($m.Groups['k'].Value)" @()
+    }
+    $paperRead = @(if ($Ctx.PaperSid) { "*$($Ctx.PaperSid):(OI)(CI)RX" })
+    $paperModify = @(if ($Ctx.PaperSid) { "*$($Ctx.PaperSid):(OI)(CI)M" })
+    foreach ($env in @($Ctx.PaperEnvs)) { & $note ([System.IO.Path]::GetDirectoryName($env)) '[[paper]] env_file' $paperRead }
+    foreach ($dir in @($Ctx.PaperCaches)) { & $note $dir '[[paper]] token cache' $paperModify }
+    foreach ($dir in @($Ctx.TokenCaches)) { & $note $dir '[[live]] token cache' @("*$($Ctx.LiveSid):(OI)(CI)M") }
+    foreach ($file in @($Found)) { & $note ([System.IO.Path]::GetDirectoryName($file)) "found by name: $([System.IO.Path]::GetFileName($file))" @() }
+    return @($byPath.Values)
+}
+
+# A folder every service shares: a secret directly in it is not narrowed (the stack would lose it) - the read-back
+# names it, to be moved into a folder of its own.
+function Test-SharedFolder([string]$Path) {
+    return (@(@($StockRoot, $Bin, $DeployDir, $State, $LiveExecdState) | Where-Object { $_.TrimEnd('\') -ieq $Path.TrimEnd('\') }).Count -gt 0)
+}
+
+# Item B: one secret folder inside C:\stock held to SYSTEM, Administrators, the runtime and its own grants, inheritance
+# removed (Users with it); an explicit entry below it that lets another principal read or write is removed. $Keep:
+# files whose ACL is another's to set (a [[live]] env file, private to the live account - LIVE_ENV_EXPOSED), untouched.
+function Protect-SecretFolder($Folder, [string]$Runtime, [string[]]$Keep) {
+    if (-not $Folder.Under) { return }
+    if (Test-SharedFolder $Folder.Path) {
+        Log "  WARNING: $($Folder.Path) holds a secret ($($Folder.Why -join '; ')) and every service shares it - not narrowed (the read-back names it)"
+        return
+    }
+    if (-not (Test-Path -LiteralPath $Folder.Path)) {
+        if (@($Folder.Why | Where-Object { $_ -like '*token*' }).Count -eq 0) { Log "  $($Folder.Path) does not exist ($($Folder.Why -join '; ')): nothing to narrow"; return }
+        Invoke-Change "create $($Folder.Path)" { New-Item -ItemType Directory -Force -Path $Folder.Path | Out-Null }
+    }
+    Log ("  secret folder {0} ({1}): SYSTEM, Administrators, the runtime{2}; Users and every inherited entry removed" -f
+         $Folder.Path, ($Folder.Why -join '; '), $(if (@($Folder.Extra).Count) { ', ' + ($Folder.Extra -join ', ') } else { '' }))
+    Invoke-Icacls $Folder.Path (@('/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', "*${Runtime}:(OI)(CI)M") + @($Folder.Extra))
+    Invoke-Icacls $Folder.Path @('/inheritance:r')
+    if (-not (Test-Path -LiteralPath $Folder.Path)) { return }
+    $allowed = Get-SecretAllowed $Folder $Runtime
+    foreach ($entry in @(Get-SecretEntries $Folder.Path | Select-Object -Skip 1)) {
+        if ($Keep -contains $entry) { continue }
+        try { $read = Get-AclAllows $entry ($AclReadMask -bor $AclWriteMask) }
+        catch { Log "  WARNING: ${entry}: security does not read ($($_.Exception.Message)) - the read-back names it"; continue }
+        foreach ($sid in @($read.Allows | Where-Object { -not $_.Inherited -and $allowed -notcontains $_.Sid } | ForEach-Object { $_.Sid } | Select-Object -Unique)) {
+            Log "  ${entry}: removing ${sid}'s explicit entry (a secret folder's)"
+            Invoke-Icacls $entry @('/remove:g', "*$sid")
+        }
+    }
+}
+
+function Set-StockAcl($Ctx) {
+    $LiveSid = $Ctx.LiveSid
+    $Runtime = $Ctx.Runtime
+    $PaperSid = $Ctx.PaperSid
     $owners = @("*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*${Runtime}:(OI)(CI)M")
     # The root: explicit grants first, then inheritance from C:\ removed (its Authenticated Users modify with it).
     Invoke-Icacls $StockRoot (@('/grant:r') + $owners + @('*S-1-5-32-545:(OI)(CI)RX'))
@@ -2210,16 +2363,14 @@ function Set-StockAcl([string]$LiveSid, [string]$Runtime, [string[]]$TokenCaches
     # Users, whose read+execute is kept for the accounts that read C:\stock today).
     Invoke-Icacls $State @('/grant:r', "*${LiveSid}:(OI)(NP)R")
     Invoke-Icacls $LiveExecdState @('/grant:r', "*${LiveSid}:(OI)(CI)M")
-    foreach ($dir in $TokenCaches) {
+    foreach ($dir in @($Ctx.TokenCaches)) {
         if (-not (Test-Path -LiteralPath $dir)) {
             Invoke-Change "create $dir" { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
         }
-        if (Test-PathUnder $dir @($StockRoot)) {
-            Invoke-Icacls $dir @('/grant:r', "*${LiveSid}:(OI)(CI)M")
-        } else {
+        if (-not (Test-PathUnder $dir @($StockRoot))) {
             # Outside C:\stock (the broker view's default lies in the repository, whose state inherits write for
             # other accounts): the same explicit owners, the live account, inheritance removed - the live execd refuses
-            # a token cache another principal may write (LIVE_TOKEN_CACHE_EXPOSED).
+            # a token cache another principal may write (LIVE_TOKEN_CACHE_EXPOSED). Inside, Protect-SecretFolder.
             Invoke-Icacls $dir (@('/grant:r') + $owners + @("*${LiveSid}:(OI)(CI)M"))
             Invoke-Icacls $dir @('/inheritance:r')
         }
@@ -2227,17 +2378,31 @@ function Set-StockAcl([string]$LiveSid, [string]$Runtime, [string[]]$TokenCaches
     if ($PaperSid) {
         Invoke-Icacls $Bin @('/grant:r', "*${PaperSid}:(OI)(CI)RX")
         Invoke-Icacls $DeployDir @('/grant:r', "*${PaperSid}:(OI)(CI)RX")
-        foreach ($dir in $PaperCaches) {
+        # A [[paper]] token cache outside C:\stock: the paper account's modify, nothing else changed there (inside,
+        # Protect-SecretFolder).
+        foreach ($dir in @($Ctx.PaperCaches | Where-Object { -not (Test-PathUnder $_ @($StockRoot)) })) {
             if (Test-Path -LiteralPath $dir) { Invoke-Icacls $dir @('/grant:r', "*${PaperSid}:(OI)(CI)M") }
         }
     }
+    # Item B: the secret folders, by what the deployment names and what a name scan of C:\stock finds.
+    Log "scanning $StockRoot for secret folders (file names only) ..."
+    $scan = Get-TreeWriteGrants $StockRoot
+    $Ctx.Secrets = @(Get-SecretFolders $Ctx $scan.Secrets)
+    foreach ($folder in $Ctx.Secrets) { Protect-SecretFolder $folder $Runtime @($Ctx.LiveEnvs) }
 }
 
 # Re-audit 1a: the read-back. Stops the step (a WhatIf run logs) when any explicit grant under C:\stock lets Everyone,
 # Authenticated Users, Users or Interactive write, or the live account write outside its own directories; when bin,
 # deploy, state, their files or a [[live]] token cache directory may be written by another principal than the live
-# execd admits; or when an entry of those does not read.
-function Assert-StockAcl([string]$LiveSid, [string]$Runtime, [string[]]$TokenCaches) {
+# execd admits; or when an entry of those does not read. Item B: when a secret folder (Get-SecretFolders, found again
+# by this scan), its entries or files may be read or written by the live account (its own token cache and env files
+# aside) or a group it carries ($AclLiveGroupSids), or - inside C:\stock - by anyone but SYSTEM, Administrators, the
+# runtime and the folder's own principals, or are owned by another; or when a secret lies directly in a folder every
+# service shares.
+function Assert-StockAcl($Ctx) {
+    $LiveSid = $Ctx.LiveSid
+    $Runtime = $Ctx.Runtime
+    $TokenCaches = @($Ctx.TokenCaches)
     $problems = New-Object System.Collections.ArrayList
     $rootAcl = [System.IO.Directory]::GetAccessControl($StockRoot)
     if (-not $rootAcl.AreAccessRulesProtected) { [void]$problems.Add("$StockRoot still inherits from its parent") }
@@ -2268,15 +2433,55 @@ function Assert-StockAcl([string]$LiveSid, [string]$Runtime, [string[]]$TokenCac
             }
         }
     }
-    foreach ($p in @($StockRoot, $Bin, $DeployDir, $State, $LiveExecdState) + @($TokenCaches)) {
+    # Item B: the secret folders.
+    $secrets = @(Get-SecretFolders $Ctx $scan.Secrets)
+    foreach ($f in $secrets) {
+        if (-not (Test-Path -LiteralPath $f.Path)) { continue }
+        if ($f.Under -and (Test-SharedFolder $f.Path)) {
+            [void]$problems.Add("$($f.Path): a secret lies directly in a folder every service shares ($($f.Why -join '; ')) - move it into a folder of its own")
+            continue
+        }
+        $allowed = Get-SecretAllowed $f $Runtime
+        $liveOwnCache = @($TokenCaches | Where-Object { $_.TrimEnd('\') -ieq $f.Path }).Count -gt 0
+        # Inside C:\stock every entry below the folder; outside it (nothing there is changed) the folder, the files the
+        # deployment names in it and the files whose name says they hold a secret.
+        $entries = if ($f.Under) { @(Get-SecretEntries $f.Path) } else {
+            @($f.Path) + @([System.IO.Directory]::GetFiles($f.Path) | Where-Object {
+                $leaf = [System.IO.Path]::GetFileName($_)
+                (@($SecretNamePatterns | Where-Object { $leaf -like $_ }).Count -gt 0) -or
+                (@($Ctx.PaperEnvs) + @($Ctx.LiveEnvs)) -contains $_ })
+        }
+        $why = $f.Why -join '; '
+        # The folder of a [[live]] env file may be listed by the live account (its files are judged one by one).
+        $liveEnvFolder = @(@($Ctx.LiveEnvs) | Where-Object { [System.IO.Path]::GetDirectoryName($_) -ieq $f.Path }).Count -gt 0
+        foreach ($entry in $entries) {
+            try { $read = Get-AclAllows $entry ($AclReadMask -bor $AclWriteMask) } catch { [void]$problems.Add("security does not read: ${entry}: $($_.Exception.Message)"); continue }
+            $liveEnv = (@($Ctx.LiveEnvs) -contains $entry) -or ($liveEnvFolder -and $entry -ieq $f.Path)
+            $ok = if ($liveEnv) { @('S-1-5-18', 'S-1-5-32-544', $LiveSid) } else { $allowed }
+            foreach ($a in @($read.Allows)) {
+                if ($a.Sid -eq $LiveSid) {
+                    if (-not $liveOwnCache -and -not $liveEnv) { [void]$problems.Add("${entry}: the live account may read a secret folder ($why; $($a.Rights))") }
+                } elseif ($AclLiveGroupSids -contains $a.Sid) {
+                    [void]$problems.Add("${entry}: $($a.Sid) may read a secret folder, the live account with it ($why; $($a.Rights))")
+                } elseif ($f.Under -and $ok -notcontains $a.Sid) {
+                    [void]$problems.Add("${entry}: $($a.Sid) may read or write a secret folder ($why; $($a.Rights))")
+                }
+            }
+            if ($f.Under -and $read.Owner -and $ok -notcontains $read.Owner) {
+                [void]$problems.Add("${entry}: owned by $($read.Owner), who may grant itself the secret ($why)")
+            }
+        }
+        Log ("  secret folder {0} ({1}){2}: read back" -f $f.Path, $why, $(if ($f.Under) { '' } else { ', outside C:\stock' }))
+    }
+    foreach ($p in @($StockRoot, $Bin, $DeployDir, $State, $LiveExecdState) + @($TokenCaches) + @($secrets | ForEach-Object { $_.Path })) {
         if (Test-Path -LiteralPath $p) { Log ("  icacls {0}: {1}" -f $p, ((Invoke-Native 'icacls.exe' @($p)).Text -replace '\s+', ' ').Trim()) }
     }
-    Log ("ACL read-back: {0} explicit write grant(s) under {1}, {2} entr(ies) unread, {3} problem(s)" -f
-         @($scan.Grants).Count, $StockRoot, @($scan.Failed).Count, $problems.Count)
+    Log ("ACL read-back: {0} explicit write grant(s) under {1}, {2} entr(ies) unread, {3} secret folder(s), {4} problem(s)" -f
+         @($scan.Grants).Count, $StockRoot, @($scan.Failed).Count, $secrets.Count, $problems.Count)
     if ($problems.Count -gt 0) {
         foreach ($p in $problems) { Log "  ACL: $p" }
         if ($WhatIfPreference) { Log "WHATIF: step p would stop on $($problems.Count) ACL problem(s)" }
-        else { Fail "C:\stock ACL read-back: $($problems.Count) problem(s), listed above (re-audit 1a)" }
+        else { Fail "C:\stock ACL read-back: $($problems.Count) problem(s), listed above (re-audit 1a, items B)" }
     }
 }
 
@@ -2298,13 +2503,20 @@ function Step-P-LiveTask {
     $shadow = Read-Json (Join-Path $DeployDir 'shadow_config.json')
     $caches = @(@($shadow.live) | ForEach-Object { $_.token_cache_dir } | Where-Object { $_ } | ForEach-Object { ([string]$_).Replace('/', '\') } | Select-Object -Unique)
     $paperSid = ''
-    $paperCaches = @()
     $toml = [System.IO.File]::ReadAllText($OperatorToml)
     $execdSid = [regex]::Match($toml, '(?m)^execd_sid\s*=\s*"(?<s>S-1-[0-9-]+)"')
     if ([bool]$hd.credentials.isolated_service_identity -and $execdSid.Success -and $execdSid.Groups['s'].Value -like 'S-1-5-21-*' -and
         $execdSid.Groups['s'].Value -ne $runtime) {
         $paperSid = $execdSid.Groups['s'].Value
-        $paperCaches = @(@($shadow.paper) | ForEach-Object { $_.token_cache_dir } | Where-Object { $_ } | ForEach-Object { ([string]$_).Replace('/', '\') })
+    }
+    # The declared paths, full and with backslashes (item B: every [[paper]] token cache and env file, every [[live]]
+    # env file - whatever principal runs the paper execd).
+    $declaredPaths = { param($Items, [string]$Key) @(@($Items) | Where-Object { $_ } | ForEach-Object { $_.$Key } | Where-Object { $_ } |
+              ForEach-Object { [System.IO.Path]::GetFullPath(([string]$_).Replace('/', '\')).TrimEnd('\') } | Select-Object -Unique) }
+    $ctx = [pscustomobject]@{
+        LiveSid = $sid; Runtime = $runtime; TokenCaches = $caches; PaperSid = $paperSid
+        PaperCaches = @(& $declaredPaths $shadow.paper 'token_cache_dir'); PaperEnvs = @(& $declaredPaths $shadow.paper 'env_file')
+        LiveEnvs = @(& $declaredPaths $shadow.live 'env_file'); Secrets = @()
     }
     # Its own state directory - the task's working directory (Task Scheduler refuses a task whose directory does not
     # exist) and where it writes execution.sqlite, its status file and logs\. Before re-audit 1a every account could
@@ -2313,8 +2525,8 @@ function Step-P-LiveTask {
     if (-not (Test-Path -LiteralPath $LiveExecdState)) {
         Invoke-Change "create $LiveExecdState" { New-Item -ItemType Directory -Force -Path $LiveExecdState | Out-Null }
     }
-    Set-StockAcl $sid $runtime $caches $paperSid $paperCaches
-    Assert-StockAcl $sid $runtime $caches
+    Set-StockAcl $ctx
+    Assert-StockAcl $ctx
     $full = "$($TaskLiveExecd.Path)$($TaskLiveExecd.Name)"
     $task = Get-TaskOrNull $TaskLiveExecd.Path $TaskLiveExecd.Name
     if (-not (Test-LiveTask $task $sid $exe $arguments $runtime)) {
