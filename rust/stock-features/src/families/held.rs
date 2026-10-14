@@ -1,4 +1,5 @@
-//! A held playbook lot's management values (the runner's `ladder_facts` / `playbook_stop` reads,
+//! A held playbook lot's management values (what the pm table's rows read — the playbook raises
+//! and adds run only through them since de 7096f6efc; the runner's `ladder_facts` reads,
 //! `stock_strategy::playbook::pm`), each over the bars since the lot's first fill (a bar begun at
 //! or after it):
 //!

@@ -15,9 +15,11 @@
 //! read.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use chrono::NaiveDate;
 use stock_data::bar::Bar;
+use stock_data::calendar::MarketCalendar;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Price};
@@ -25,6 +27,8 @@ use stock_domain::quality::Quality;
 use stock_strategy::accumulate::thesis::Disclosure;
 use stock_strategy::accumulate::{Feed, Input};
 use stock_strategy::disclosure::PolledFiling;
+
+use crate::score_inputs::{Missing, SectorMember};
 
 /// A completed bar and its end, UTC ns.
 pub type HeldBar = (Bar, i64);
@@ -184,6 +188,21 @@ pub struct SecReceipt {
     pub knowable_ns: i64,
 }
 
+/// One DART day-list read (the host's `runner_inputs::ListReceipt`): the KST day whose list it
+/// read whole through its fetch — what states a KR decision day's filing list read
+/// (`disclosure_readings`, "Catalyst coverage").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListReceipt {
+    /// Immutable identity.
+    pub receipt_id: String,
+    /// The KST day whose list was read.
+    pub list_date: NaiveDate,
+    /// The first page's response: the read covers the list through it.
+    pub fetched_at_ns: i64,
+    /// Our commit of it: usable from then on.
+    pub knowable_ns: i64,
+}
+
 /// One extended-session minute (the host's `bars_rest_ext` / `bars_nxt` rows, the fields the low
 /// reads).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -216,6 +235,358 @@ pub enum ExtendedTape {
     Unreadable,
 }
 
+/// Why a market's ranking lists know nothing (the host's `ranks::RankUnknown`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RankUnknown {
+    /// The runner reads no ranking source.
+    NoSource,
+    /// No row today.
+    NoObservation,
+    /// Every list's newest answer is too old.
+    Stale,
+    /// The partition could not be read.
+    LakeUnreadable,
+}
+
+/// What a market's ranking lists can say (the host's `ranks::RankBookState`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RankState {
+    /// The market has no lists.
+    NotApplicable,
+    /// Nothing is known, and why.
+    Unknown(RankUnknown),
+    /// At least one fresh snapshot.
+    Ready,
+}
+
+/// One line that listed a member, as the score reads it (the host's `ranks::RankListing`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RankLine {
+    /// A change-rate list's line (KR `FLUCT`, US `US_UP`): the one `intraday_rank` reads.
+    pub change_list: bool,
+    /// The line's position, 1 = first.
+    pub rank: u32,
+    /// The answer's change rate (`prdy_ctrt`), verbatim.
+    pub change_rate: Option<String>,
+}
+
+/// A market's ranking lists as known at the supply's instant (the host's `ranks::RankBook`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RankView {
+    /// What the lists can say.
+    pub state: RankState,
+    /// The newest snapshot's receipt read, when any.
+    pub snapshot_ns: Option<i64>,
+    /// Members: instrument → the lines that list it, in `(list, board)` order.
+    pub listings: BTreeMap<String, Vec<RankLine>>,
+}
+
+impl RankView {
+    /// Lists that list nobody, in `state`.
+    pub fn empty(state: RankState) -> RankView {
+        RankView {
+            state,
+            snapshot_ns: None,
+            listings: BTreeMap::new(),
+        }
+    }
+}
+
+/// The ladder levels a book row states (the host's `quotes::LADDER_LEVELS`).
+pub const LADDER_LEVELS: usize = 10;
+
+/// The depth of an instrument's newest book (SB-64 `BOOK.DEPTH`; the host's `quotes::BookDepth`,
+/// field for field): plain data at the market's price scale; a value the book does not state is
+/// `None` and `cause` says why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BookDepth {
+    /// Σ the first five bid sizes (`bid_sum5`).
+    pub bid_sum5: Option<i64>,
+    /// Σ the first five ask sizes (`ask_sum5`).
+    pub ask_sum5: Option<i64>,
+    /// Σ the first ten bid sizes (`bid_sum10`).
+    pub bid_sum10: Option<i64>,
+    /// Σ the first ten ask sizes (`ask_sum10`).
+    pub ask_sum10: Option<i64>,
+    /// `(bid_sum5 − ask_sum5) / (bid_sum5 + ask_sum5)` at scale 6.
+    pub imbalance5: Option<Fixed>,
+    /// The same over ten levels.
+    pub imbalance10: Option<Fixed>,
+    /// Best ask − best bid in ticks of the bid's tick.
+    pub spread_ticks: Option<i64>,
+    /// The ladder's bids, best first (`bid_px<k>`/`bid_qty<k>`).
+    pub bids: [Option<(Fixed, i64)>; LADDER_LEVELS],
+    /// The ladder's asks, best first (`ask_px<k>`/`ask_qty<k>`).
+    pub asks: [Option<(Fixed, i64)>; LADDER_LEVELS],
+    /// The freshness clock; `book_age_ms` = the decision instant − this.
+    pub as_of_ns: i64,
+    /// The book's own event time.
+    pub event_at_ns: i64,
+    /// Why a value is missing (`BOOK_NO_LADDER`, `BOOK_NOT_TWO_SIDED`).
+    pub cause: Option<&'static str>,
+}
+
+/// An instrument's trade flow of the session as knowable at an instant (SB-64 `SESSION.FLOW`;
+/// the host's `quotes::SessionFlow`, field for field); `None` keys are values the rows do not
+/// state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionFlow {
+    /// The newest 체결강도 (scale 2).
+    pub cttr_last: Option<Fixed>,
+    /// The mean 체결강도 of the last completed minute (scale 2, half to even).
+    pub cttr_m1_mean: Option<Fixed>,
+    /// Buy-initiated volume of the last completed minute.
+    pub buy_vol_m1: i64,
+    /// Sell-initiated volume of the last completed minute.
+    pub sell_vol_m1: i64,
+    /// Buy / (buy + sell) volume of the session so far (scale 6); `None` without a sided print.
+    pub buy_ratio_session: Option<Fixed>,
+    /// The newest row's receipt (the reading's age clock).
+    pub as_of_ns: i64,
+    /// How the rows read the side (`CCLD_DVSN`, `BIVL_ASVL_DELTA`).
+    pub side_source: &'static str,
+}
+
+/// An instrument's book and flow as its readers answered them: `Err` = the reader's error (its
+/// text — the reading's code is the layer's), `Ok(None)` = no row by then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookFlow {
+    /// The newest book.
+    pub book: Result<Option<BookDepth>, String>,
+    /// The session's flow.
+    pub flow: Result<Option<SessionFlow>, String>,
+}
+
+/// A KR feature row's answer (the host's `LakeInputs::kr_feature`): the newest knowable value and
+/// its row's `ts`, or the reader's cause code and words.
+pub type FeatureAnswer = Result<(f64, i64), (&'static str, String)>;
+
+/// The flows window's answer for an instrument (the host's `kr_flow::KrFlowBook`, as the rows read
+/// it — [`crate::kr_flow`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InvestorFlow {
+    /// No canonical lake named.
+    NoLake,
+    /// The window could not be read: the reader's words.
+    Unreadable(String),
+    /// The window was not read yet.
+    NotRead,
+    /// None of the window's sessions is covered by a knowable acquisition.
+    NotPublished {
+        /// The window's sessions, ascending.
+        sessions: Vec<NaiveDate>,
+    },
+    /// The newest covered session and the instrument's cell of it.
+    Session {
+        /// The session.
+        session: NaiveDate,
+        /// The instrument's cell.
+        cell: InvestorCell,
+    },
+}
+
+/// An instrument's cell of a covered session (`stock_lake::investor_flows::FlowCell`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InvestorCell {
+    /// The session is covered and has no row of it: it did not trade.
+    NoTrade,
+    /// No row of it knowable (not asked, or not yet).
+    Unknown,
+    /// Its row's net KRW of the three groups the rows read (`None` = the group states none).
+    Flow {
+        /// `foreign`'s net value.
+        foreign: Option<i64>,
+        /// `institution`'s net value.
+        institution: Option<i64>,
+        /// `individual`'s net value.
+        individual: Option<i64>,
+    },
+}
+
+/// One trade date's margin loan balance of one revision (the host's `kr_flow::MarginPoint`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MarginPoint {
+    /// The trade date.
+    pub deal_date: NaiveDate,
+    /// The revision.
+    pub revision: u32,
+    /// When it was received (knowable from then).
+    pub available_ns: i64,
+    /// Outstanding shares; `None` = the source left it blank.
+    pub balance_qty: Option<i64>,
+}
+
+/// The margin balances' answer for an instrument (the host's `kr_flow::KrFlowBook`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MarginBalances {
+    /// No canonical lake named.
+    NoLake,
+    /// They could not be read: the reader's words.
+    Unreadable(String),
+    /// They were not read yet.
+    NotRead,
+    /// What was read: the sessions they were read for ([`crate::kr_flow::FLOW_READ_SESSIONS`])
+    /// and every revision of the instrument's trade dates, each with its receipt.
+    Read {
+        /// The sessions, ascending.
+        sessions: Vec<NaiveDate>,
+        /// The instrument's points.
+        points: Vec<MarginPoint>,
+    },
+}
+
+/// The time-of-day baseline the host's regular-session book answered for an instrument
+/// ([`crate::regular_sessions::RegularSessionBook::tod_baseline_on`] as it answers it, de
+/// 2026-10-15): the session, the cutoff and the offset it was asked at — `rvol_tod` reads it only
+/// at its own — and the answer: the past sessions' cumulative regular volumes at that offset on
+/// the session's share count, or `(cause, number, why)` (the book's refusals, and
+/// `RVOL_TOD_SHARE_ACTIONS_UNREADABLE` when the share ledger could not be read).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TodBaseline {
+    /// The session (its market-local date).
+    pub session: NaiveDate,
+    /// The cutoff the book was read as of: the session's regular open.
+    pub cutoff_ns: i64,
+    /// The offset into the session the volumes are at.
+    pub elapsed_ns: i64,
+    /// The book's answer.
+    pub past: Result<Vec<i64>, (&'static str, i64, String)>,
+}
+
+/// The sector's peers as the host's books answer them for `rs_3m_vs_sector_pp` (de 2026-10-15):
+/// the window they were read over — the instrument's own RS window, which the layer reads again
+/// and compares — and each peer's cap and window return on its adjusted series.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SectorPeers {
+    /// The window `(start, end)` the peers' returns are over, UTC ns.
+    pub window: (i64, i64),
+    /// Each peer with a cap and a return: `(cap, return %)`; the instrument itself left out.
+    pub peers: Vec<(f64, f64)>,
+}
+
+/// The 3-month RS inputs of an instrument as the host's books answer them (de 2026-10-15):
+/// its continuous adjusted `D1` as of the instant (`price_basis().series(..).last_segment()`),
+/// the index its market RS reads (board benchmarks where the market names them) with that
+/// index's `D1`, and its sector's peers — each with the host's cause where it has none.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RsInputs {
+    /// The instrument's continuous adjusted `D1`, oldest first.
+    pub own_adjusted_d1: Vec<Bar>,
+    /// The index id and its `D1`, or why there is none (`INDEX_UNNAMED`, `BOARD_UNKNOWN`,
+    /// `BOARD_UNBENCHMARKED`).
+    pub index: Result<(String, Vec<Bar>), Missing>,
+    /// The sector's peers, or why there are none (`SECTOR_UNMAPPED`).
+    pub sector_peers: Result<SectorPeers, Missing>,
+}
+
+/// What the host's KR flow books answer of an instrument (shapes agreed with de 2026-10-15).
+#[derive(Clone, Debug, PartialEq)]
+pub struct KrFlows {
+    /// The investor flows window.
+    pub investor: InvestorFlow,
+    /// `kr_pgm_stk`'s net traded value row.
+    pub program_net: FeatureAnswer,
+    /// `kr_pgm_stk`'s session traded value row.
+    pub program_traded: FeatureAnswer,
+    /// `kr_ssts`'s short-sale shares row.
+    pub short_qty: FeatureAnswer,
+    /// `kr_ssts`'s session volume row.
+    pub short_volume: FeatureAnswer,
+    /// The margin balances.
+    pub margin: MarginBalances,
+}
+
+/// How an instrument's sector picks its sector index (the host's
+/// `regime_basis::SectorIndexPick`, `RegimeBasisTable::sector_index_of`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SectorPick {
+    /// The table names it.
+    Index(String),
+    /// The market's table declares no sector index at all.
+    NotDeclared,
+    /// The owner has not approved the tables (`sector_indexes_approved`).
+    NotApproved,
+    /// The instrument's sector (or code) is one the table names no index for.
+    Unnamed(String),
+}
+
+/// One sector-context lane — a sector index or the basis it is measured against — as a decision
+/// may read it (the host's `regime_basis::LaneRead`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct IndexLane {
+    /// Its bars of the sessions before the instant's local date, each read after its generation
+    /// committed (the host's read lag), oldest first, one per session.
+    pub bars: Vec<Bar>,
+    /// The newest refused session of the window the decision could know, with why: a lane with
+    /// one is not read.
+    pub refused: Option<(NaiveDate, String)>,
+}
+
+/// Whether today's sector index partition was read (the host's `sector_index::SectorIndexState`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SectorIndexState {
+    /// Today's partition was read (it may hold no row yet).
+    Read,
+    /// The runner reads no such dataset.
+    NoSource,
+    /// The partition could not be read.
+    Unreadable,
+}
+
+/// One index's newest knowable row today, as the record rows read it
+/// (`stock_stream::sector_index::SectorIndexRow`; values verbatim).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SectorIndexRow {
+    /// The answer's receipt.
+    pub ts_ns: i64,
+    /// `KOSPI` or `KOSDAQ` (KR), `US` (an index ETF).
+    pub board: String,
+    /// `bstp_nmix_prdy_ctrt`: signed percent from the previous close.
+    pub day_change_pct: Option<String>,
+    /// `ascn_issu_cnt`: members up today.
+    pub advancers: Option<String>,
+    /// `down_issu_cnt`: members down today.
+    pub decliners: Option<String>,
+    /// `stnr_issu_cnt`: members unchanged.
+    pub unchanged: Option<String>,
+    /// `uplm_issu_cnt`: members at the upper limit.
+    pub limit_up: Option<String>,
+}
+
+/// The sector indexes knowable at the supply's instant (the host's `sector_index::SectorIndexBook`):
+/// per index id, its newest row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SectorIndexBook {
+    /// Whether the partition was read.
+    pub state: SectorIndexState,
+    /// Index id → its newest knowable row.
+    pub rows: BTreeMap<String, SectorIndexRow>,
+}
+
+/// A market's sector context inputs where the deployment has a basis table (shapes agreed with de
+/// 2026-10-15): the table's sector indexes with their lanes as the basis book holds them (an
+/// empty lane where it holds none; no index at all when it holds no lanes), the market basis's id
+/// and lane, and today's sector index rows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SectorIndexes {
+    /// The table's sector indexes of the market and their lanes.
+    pub indexes: Vec<(String, IndexLane)>,
+    /// The market basis's id and lane.
+    pub basis: (String, IndexLane),
+    /// Today's index rows.
+    pub book: SectorIndexBook,
+}
+
+/// A market calendar the supply reads against (the host's boot calendar).
+#[derive(Clone)]
+struct CalendarHandle(Arc<dyn MarketCalendar + Send + Sync>);
+
+impl core::fmt::Debug for CalendarHandle {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{}@{}", self.0.market(), self.0.revision())
+    }
+}
+
 /// The lanes and facts of one supply (module doc).
 #[derive(Clone, Debug, Default)]
 pub struct Sources {
@@ -232,6 +603,17 @@ pub struct Sources {
     sessions: HashMap<MarketId, Vec<(i64, i64)>>,
     disclosures: HashMap<(MarketId, String), DisclosureSource>,
     m1_received: HashMap<(MarketId, String, NaiveDate), i64>,
+    ranks: HashMap<MarketId, Arc<RankView>>,
+    book_flow: HashMap<(MarketId, String), BookFlow>,
+    asks: HashMap<(MarketId, String), Price>,
+    sector_members: HashMap<MarketId, Arc<Vec<SectorMember>>>,
+    kr_flows: HashMap<(MarketId, String), KrFlows>,
+    tod_baselines: HashMap<(MarketId, String), TodBaseline>,
+    rs: HashMap<(MarketId, String), RsInputs>,
+    sector_indexes: HashMap<MarketId, Arc<SectorIndexes>>,
+    sector_picks: HashMap<(MarketId, String), Option<SectorPick>>,
+    calendars: HashMap<MarketId, CalendarHandle>,
+    kr_list_receipts: Option<Arc<Vec<ListReceipt>>>,
 }
 
 impl Sources {
@@ -369,6 +751,79 @@ impl Sources {
             .insert((market, instrument.to_owned()), disclosures);
     }
 
+    /// The market's ranking lists at the supply's instant (`snapshot_ns` their newest receipt).
+    pub fn set_ranks(&mut self, market: MarketId, ranks: RankView) {
+        self.ranks.insert(market, Arc::new(ranks));
+    }
+
+    /// The instrument's newest book and its session flow as their readers answered them (each
+    /// with its own `as_of_ns`).
+    pub fn set_book_flow(&mut self, market: MarketId, instrument: &str, book_flow: BookFlow) {
+        self.book_flow
+            .insert((market, instrument.to_owned()), book_flow);
+    }
+
+    /// The instrument's best ask at the supply's instant (the preflight quote's) — what
+    /// `entry_pivot_distance_pct` reads.
+    pub fn set_quote_ask(&mut self, market: MarketId, instrument: &str, ask: Price) {
+        self.asks.insert((market, instrument.to_owned()), ask);
+    }
+
+    /// What the host's KR flow books answer of the instrument (each answer with its own as-of:
+    /// the covered session, the rows' `ts`, the margin points' receipts).
+    pub fn set_kr_flows(&mut self, market: MarketId, instrument: &str, flows: KrFlows) {
+        self.kr_flows.insert((market, instrument.to_owned()), flows);
+    }
+
+    /// The time-of-day baseline the host's regular-session book answered for the instrument (its
+    /// session, cutoff and offset with it).
+    pub fn set_tod_baseline(&mut self, market: MarketId, instrument: &str, baseline: TodBaseline) {
+        self.tod_baselines
+            .insert((market, instrument.to_owned()), baseline);
+    }
+
+    /// The instrument's 3-month RS inputs (its adjusted series is as of the supply's instant).
+    pub fn set_rs(&mut self, market: MarketId, instrument: &str, rs: RsInputs) {
+        self.rs.insert((market, instrument.to_owned()), rs);
+    }
+
+    /// The market's sector context inputs — only where the deployment has a basis table (none:
+    /// no sector context, the rows read the members).
+    pub fn set_sector_indexes(&mut self, market: MarketId, indexes: SectorIndexes) {
+        self.sector_indexes.insert(market, Arc::new(indexes));
+    }
+
+    /// The table's pick for the instrument's sector key (KR its sector code, US its sector);
+    /// `None` = the instrument has no key.
+    pub fn set_sector_pick(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        pick: Option<SectorPick>,
+    ) {
+        self.sector_picks
+            .insert((market, instrument.to_owned()), pick);
+    }
+
+    /// The KR DART day-list receipts (market-wide, each with its receipt instants): what states a
+    /// decision day's filing list read whole.
+    pub fn set_kr_list_receipts(&mut self, receipts: Vec<ListReceipt>) {
+        self.kr_list_receipts = Some(Arc::new(receipts));
+    }
+
+    /// The market's calendar (the host's boot calendar): the stale rule, today's session.
+    pub fn set_calendar(&mut self, calendar: Arc<dyn MarketCalendar + Send + Sync>) {
+        self.calendars
+            .insert(calendar.market(), CalendarHandle(calendar));
+    }
+
+    /// The market's universe as sector heat reads it: each member's atlas sector, cap, change
+    /// today, sector-return window and whether a fresh list names it (the host's rows,
+    /// `score_inputs::SectorMember`).
+    pub fn set_sector_members(&mut self, market: MarketId, members: Vec<SectorMember>) {
+        self.sector_members.insert(market, Arc::new(members));
+    }
+
     /// The sources of one instrument, with its market's sessions and the quote age limit — what
     /// one subject's supply reads, without copying an account's every instrument (de's runner: one
     /// `Sources` per account and tick, one supply per decision). The broker truth keeps whether it
@@ -413,6 +868,33 @@ impl Sources {
                 .filter(|((m, i, _), _)| *m == market && i == instrument)
                 .map(|(k, v)| (k.clone(), *v))
                 .collect(),
+            ranks: self
+                .ranks
+                .get(&market)
+                .map(|ranks| HashMap::from([(market, Arc::clone(ranks))]))
+                .unwrap_or_default(),
+            book_flow: one(&self.book_flow, &key),
+            asks: one(&self.asks, &key),
+            sector_members: self
+                .sector_members
+                .get(&market)
+                .map(|members| HashMap::from([(market, Arc::clone(members))]))
+                .unwrap_or_default(),
+            kr_flows: one(&self.kr_flows, &key),
+            tod_baselines: one(&self.tod_baselines, &key),
+            rs: one(&self.rs, &key),
+            sector_indexes: self
+                .sector_indexes
+                .get(&market)
+                .map(|indexes| HashMap::from([(market, Arc::clone(indexes))]))
+                .unwrap_or_default(),
+            sector_picks: one(&self.sector_picks, &key),
+            calendars: self
+                .calendars
+                .get(&market)
+                .map(|calendar| HashMap::from([(market, calendar.clone())]))
+                .unwrap_or_default(),
+            kr_list_receipts: self.kr_list_receipts.clone(),
         }
     }
 
@@ -512,6 +994,74 @@ impl Sources {
     /// The market's regular sessions.
     pub(crate) fn sessions(&self, market: MarketId) -> Option<&[(i64, i64)]> {
         self.sessions.get(&market).map(Vec::as_slice)
+    }
+
+    /// The market's ranking lists.
+    pub(crate) fn ranks(&self, market: MarketId) -> Option<&RankView> {
+        self.ranks.get(&market).map(Arc::as_ref)
+    }
+
+    /// The instrument's book and flow.
+    pub(crate) fn book_flow(&self, market: MarketId, instrument: &str) -> Option<&BookFlow> {
+        self.book_flow.get(&(market, instrument.to_owned()))
+    }
+
+    /// The instrument's best ask.
+    pub(crate) fn quote_ask(&self, market: MarketId, instrument: &str) -> Option<Price> {
+        self.asks.get(&(market, instrument.to_owned())).copied()
+    }
+
+    /// The market's universe rows.
+    pub(crate) fn sector_members(&self, market: MarketId) -> Option<&[SectorMember]> {
+        self.sector_members
+            .get(&market)
+            .map(|members| members.as_slice())
+    }
+
+    /// The instrument's KR flow answers.
+    pub(crate) fn kr_flows(&self, market: MarketId, instrument: &str) -> Option<&KrFlows> {
+        self.kr_flows.get(&(market, instrument.to_owned()))
+    }
+
+    /// The instrument's time-of-day baseline answer.
+    pub(crate) fn tod_baseline(&self, market: MarketId, instrument: &str) -> Option<&TodBaseline> {
+        self.tod_baselines.get(&(market, instrument.to_owned()))
+    }
+
+    /// The instrument's 3-month RS inputs.
+    pub(crate) fn rs(&self, market: MarketId, instrument: &str) -> Option<&RsInputs> {
+        self.rs.get(&(market, instrument.to_owned()))
+    }
+
+    /// The market's sector context inputs (only where the deployment has a basis table).
+    pub(crate) fn sector_indexes(&self, market: MarketId) -> Option<&SectorIndexes> {
+        self.sector_indexes.get(&market).map(Arc::as_ref)
+    }
+
+    /// The instrument's sector pick: `None` = not handed, `Some(None)` = the instrument has no key.
+    pub(crate) fn sector_pick(
+        &self,
+        market: MarketId,
+        instrument: &str,
+    ) -> Option<Option<&SectorPick>> {
+        self.sector_picks
+            .get(&(market, instrument.to_owned()))
+            .map(Option::as_ref)
+    }
+
+    /// The market's calendar.
+    pub(crate) fn calendar(&self, market: MarketId) -> Option<&dyn MarketCalendar> {
+        self.calendars
+            .get(&market)
+            .map(|calendar| calendar.0.as_ref() as &dyn MarketCalendar)
+    }
+
+    /// The KR DART day-list receipts (empty when not handed).
+    pub(crate) fn kr_list_receipts(&self) -> &[ListReceipt] {
+        self.kr_list_receipts
+            .as_deref()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
     }
 
     /// The instrument's last material market event, UTC ns.

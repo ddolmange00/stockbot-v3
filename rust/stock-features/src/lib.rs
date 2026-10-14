@@ -48,10 +48,17 @@
 
 pub mod anchors;
 pub mod catalogue;
+pub mod disclosure_readings;
 mod families;
+pub mod kr_flow;
 pub mod lanes;
 pub mod plan;
+pub mod regime_window;
 pub mod regular_sessions;
+pub mod score_geometry;
+pub mod score_inputs;
+pub mod score_supply;
+pub mod sector_context;
 pub mod sources;
 pub mod supply;
 
@@ -63,10 +70,14 @@ pub use catalogue::{CATALOGUE, ColumnKind, ColumnSpec, NumberScale, Provision, s
 pub use families::invalid::PULLBACK_WINDOW;
 pub use families::volume;
 pub use plan::plan;
+pub use score_supply::{ScoreSupply, score_supply};
 pub use sources::{
-    DesignationSource, DisclosureFeed, DisclosureSource, ExtendedMinute, ExtendedTape,
-    FactSnapshot, HeldBar, QuoteObservation, SecReceipt, SessionActivity, Sources, TruthStamp,
-    ViObservation, ViObserved, ViSource,
+    BookDepth, BookFlow, DesignationSource, DisclosureFeed, DisclosureSource, ExtendedMinute,
+    ExtendedTape, FactSnapshot, FeatureAnswer, HeldBar, IndexLane, InvestorCell, InvestorFlow,
+    KrFlows, ListReceipt, MarginBalances, MarginPoint, QuoteObservation, RankLine, RankState,
+    RankUnknown, RankView, RsInputs, SecReceipt, SectorIndexBook, SectorIndexRow, SectorIndexState,
+    SectorIndexes, SectorPeers, SectorPick, SessionActivity, SessionFlow, Sources, TodBaseline,
+    TruthStamp, ViObservation, ViObserved, ViSource,
 };
 pub use supply::{
     AsOf, DesignationExplanation, DisclosureExplanation, FeatureError, FeatureLayer,
