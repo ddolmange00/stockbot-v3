@@ -5,8 +5,14 @@
 //!   price scale; `mark_raw` — the same price whatever its quality (a breach at a price that may
 //!   not be decided on arms the protective deadline); `mark_actionable` — whether `mark` has a
 //!   value (no event price is false, never undecidable).
+//! * `close_window_print` — the close-window event's price (the print the host picked for the
+//!   closing judgement, carried as the decision price; the window itself is the judgment layer's
+//!   `in_close_judgement_span`, de 10-14); `close_window_print_actionable` — it is of actionable
+//!   quality, known by the instant and of the instant's market-local date (the host's
+//!   `on_close_confirm` "today's, knowable now"), false otherwise.
 //! * `d1_close` — the latest completed D1 bar's close.
 
+use stock_data::calendar::session::{local_datetime, market_tz};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::quality::Quality;
 
@@ -51,6 +57,23 @@ pub(super) fn mark_raw(_: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
 pub(super) fn mark_actionable(_: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
     Ok(Value::Bool(
         at_scale(subject, "mark_actionable").is_ok_and(|event| actionable(event.quality)),
+    ))
+}
+
+/// `close_window_print` (module doc).
+pub(super) fn close_window_print(_: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+    at_scale(subject, "close_window_print").map(|event| Value::Number(event.price))
+}
+
+/// `close_window_print_actionable` (module doc).
+pub(super) fn close_window_print_actionable(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+    let date = |at_ns: i64| local_datetime(at_ns, market_tz(subject.market)).date_naive();
+    Ok(Value::Bool(
+        at_scale(subject, "close_window_print_actionable").is_ok_and(|event| {
+            actionable(event.quality)
+                && event.observed_ns <= ctx.as_of
+                && date(event.observed_ns) == date(ctx.as_of)
+        }),
     ))
 }
 
@@ -130,6 +153,64 @@ mod tests {
         assert_eq!(marks(us), [ok("1234500@4"), ok("1234500@4"), ok("true")]);
         let missing = Err("INPUT_MISSING{input=quote}".to_owned());
         assert_eq!(marks(lot(0)), [missing.clone(), missing, ok("false")]);
+    }
+
+    /// The close-window print is the event's; actionable only when of actionable quality, known by
+    /// the instant and of its Seoul date (06:30 UTC = 15:30 KST; 15:30 UTC the day before is
+    /// already 00:30 KST that day).
+    #[test]
+    fn the_close_window_print_is_actionable_when_todays_and_known() {
+        let utc = |day: u32, hour: u32, minute: u32| {
+            chrono::NaiveDate::from_ymd_opt(2026, 10, day)
+                .and_then(|d| d.and_hms_opt(hour, minute, 0))
+                .and_then(|t| t.and_utc().timestamp_nanos_opt())
+                .expect("instant")
+        };
+        let now = utc(14, 6, 30);
+        let print = |quality: Quality, observed_ns: i64| {
+            let mut subject = lot(0);
+            subject.anchors.decision_price = Some(DecisionPrice {
+                price: p(70_100),
+                quality,
+                observed_ns,
+            });
+            subject
+        };
+        let subjects = [
+            print(Quality::Healthy, utc(14, 6, 25)),
+            print(Quality::Healthy, utc(13, 15, 30)),
+            print(Quality::Healthy, utc(13, 6, 30)),
+            print(Quality::Healthy, utc(14, 6, 35)),
+            print(Quality::Stale, utc(14, 6, 25)),
+            lot(0),
+        ];
+        let names = ["close_window_print", "close_window_print_actionable"];
+        let (columns, causes) = FeatureLayer::new(Sources::default())
+            .subject_columns(&names, &subjects, AsOf::at(now))
+            .expect("supply");
+        let (Column::Number(prints), Column::Bool(actionable)) = (&columns[0].1, &columns[1].1)
+        else {
+            panic!("a number and a truth column");
+        };
+        assert_eq!(prints[0], Some(p(70_100)));
+        assert_eq!(
+            causes[&("close_window_print".to_owned(), 5)],
+            "INPUT_MISSING{input=quote}"
+        );
+        assert_eq!(
+            (0..subjects.len())
+                .map(|i| Kleene::<u64>::lane(actionable, i))
+                .collect::<Vec<_>>(),
+            [
+                Some(true),
+                Some(true),
+                Some(false),
+                Some(false),
+                Some(false),
+                Some(false)
+            ],
+            "today's · today's in Seoul · yesterday's · after the instant · stale · none"
+        );
     }
 
     /// The latest completed D1 close as of the instant.
