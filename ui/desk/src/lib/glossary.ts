@@ -7,7 +7,7 @@
  * "번역 없음" 툴팁을 단다(숨기지 않는다). 세션 이름은 format.ts `sessionLabel`, 사건 유형은 EventLine `EVENT_TYPE_LABEL` 이 정본이다.
  */
 
-import { reasonByCode, reasonTerm } from './reasons';
+import { reasonByCode, reasonTerm } from './reasons.svelte';
 
 export type Domain =
   | 'status'

@@ -9,7 +9,7 @@
  */
 import { kstHm } from './format';
 import { term, type Domain } from './glossary';
-import { reasonByCode, reasonTerm } from './reasons';
+import { reasonByCode, reasonTerm } from './reasons.svelte';
 
 export type ReportVocab =
   | 'check'

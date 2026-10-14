@@ -11,6 +11,7 @@
   import { desk } from './lib/data/client.svelte';
   import { loadShellFonts } from './lib/fonts';
   import { kstDay } from './lib/format';
+  import { registryStatus } from './lib/reasons.svelte';
   import { PAGES, analysisPath, pageDef, tabPath, type PageId } from './lib/nav';
   import { router, type Route } from './lib/router.svelte';
   import Annunciator from './lib/shell/Annunciator.svelte';
@@ -136,7 +137,8 @@
     const root = document.documentElement;
     if (ready) return;
     root.dataset.deskBoot = failed ? 'error' : 'loading';
-    if (splash || !fontsReady || !safetyEnv || !stripEnv || !shown) return;
+    // 사유 사전이 오기 전에 걷으면 첫 화면에 원 코드가 잠깐 보인다 — 받거나 실패할 때까지 기다린다(실패는 주의 목록에).
+    if (splash || !fontsReady || !safetyEnv || !stripEnv || !shown || registryStatus() === 'loading') return;
     tick().then(() =>
       requestAnimationFrame(() => {
         if (ready) return;

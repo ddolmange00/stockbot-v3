@@ -11,6 +11,7 @@ import './lib/base.css';
 import { mount } from 'svelte';
 import App from './App.svelte';
 import { startData } from './lib/data/client.svelte';
+import { loadRegistry } from './lib/reasons.svelte';
 import type { FixtureVariant } from './lib/data/protocol';
 import { now } from './lib/now.svelte';
 import { router } from './lib/router.svelte';
@@ -39,6 +40,8 @@ function fixtureDelayMs(): number {
 const fixture = fixtureVariant();
 
 startData(fixture, fixtureDelayMs());
+// 사유 사전(정적 자산 — 초기 JS 예산 밖)을 부팅 요청과 나란히 받는다. 스플래시는 사전이 오거나 실패할 때 걷힌다.
+void loadRegistry();
 router.init(fixture);
 now.start();
 document.documentElement.toggleAttribute('data-doc-hidden', document.hidden);

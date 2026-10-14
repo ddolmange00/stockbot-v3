@@ -3,8 +3,13 @@
  * `generated/reasons.v1.json` 을 그대로 읽는다. 화면은 코드를 새로 해석하지 않는다: (소유, 코드) → 한국어 · 종류 · 심각도 ·
  * 툴팁 문장, `{인자}` 자리는 생산자가 보낸 인자로만 채운다. 사전에 없는 코드는 원문 그대로 `known: false`(숨기지 않는다).
  * 생성 파일은 Rust 시험 `desk_dictionary_equals_the_registry` 가 정본과 같게 지킨다(`STOCK_REASONS_UPDATE=1` 로 다시 씀).
+ *
+ * 사전(1,768행, gzip 약 65KB)은 JS 번들에 넣지 않는다 — §11 초기 JS 예산(250KB, 10-11 실측 229.5KB) 밖의 해시 이름 정적 자산으로
+ * 부팅 때 한 번 받는다(`loadRegistry`, 서버가 /assets 를 압축·캐시). 받기 전·실패 때 조회는 null(화면은 원 코드 + 툴팁),
+ * 받으면 상태가 바뀌어 그 값을 읽은 화면이 다시 그린다. 스플래시는 사전이 오거나 실패할 때까지 걷히지 않는다(App 준비 훅).
+ * 시험은 `installRegistry` 로 JSON 을 바로 넣는다(vitest setup).
  */
-import doc from './generated/reasons.v1.json';
+import registryUrl from './generated/reasons.v1.json?url';
 import { kstHm, tradeDay } from './format';
 
 export type ReasonKind = 'decision' | 'wait' | 'refuse' | 'unjudged' | 'data_gap' | 'fault' | 'record';
@@ -40,24 +45,78 @@ interface RegistryDoc {
   reasons: ReasonEntry[];
 }
 
-const REGISTRY = doc as unknown as RegistryDoc;
-if (REGISTRY.schema !== 'reasons.v1') throw new Error(`사유 사전 스키마 ${REGISTRY.schema} — reasons.v1 이 아님`);
+/** 받은 사전의 색인 — 바뀌면 통째로 갈아 끼운다(읽은 화면이 다시 그린다). */
+interface Index {
+  count: number;
+  byKey: Map<string, ReasonEntry>;
+  byCode: Map<string, ReasonEntry[]>;
+  owners: Map<string, string>;
+  inputs: Map<string, string>;
+  families: Map<string, { id: string; ko: string; detail: string | null }>;
+}
 
-const BY_KEY = new Map<string, ReasonEntry>();
-const BY_CODE = new Map<string, ReasonEntry[]>();
-for (const e of REGISTRY.reasons) {
-  for (const spelling of [e.code, ...e.aliases]) {
-    BY_KEY.set(`${e.owner}:${spelling}`, e);
-    BY_CODE.set(spelling, [...(BY_CODE.get(spelling) ?? []), e]);
+let index = $state.raw<Index | null>(null);
+let status = $state<'loading' | 'ready' | 'failed'>('loading');
+let failure = $state<string | null>(null);
+
+/** 사전 문서를 색인으로 — 스키마가 다르면 거부(화면이 짐작하지 않는다). */
+export function installRegistry(doc: unknown): void {
+  const registry = doc as RegistryDoc;
+  if (registry === null || typeof registry !== 'object' || registry.schema !== 'reasons.v1' || !Array.isArray(registry.reasons)) {
+    throw new Error(`사유 사전 스키마가 reasons.v1 이 아님(${String((registry as { schema?: unknown } | null)?.schema)})`);
+  }
+  const byKey = new Map<string, ReasonEntry>();
+  const byCode = new Map<string, ReasonEntry[]>();
+  for (const e of registry.reasons) {
+    for (const spelling of [e.code, ...e.aliases]) {
+      byKey.set(`${e.owner}:${spelling}`, e);
+      const held = byCode.get(spelling);
+      if (held) held.push(e);
+      else byCode.set(spelling, [e]);
+    }
+  }
+  index = {
+    count: registry.reasons.length,
+    byKey,
+    byCode,
+    owners: new Map(registry.owners.map((o) => [o.id, o.ko])),
+    inputs: new Map(registry.inputs.map((i) => [i.id, i.ko])),
+    families: new Map(registry.families.map((f) => [f.id, f])),
+  };
+  status = 'ready';
+  failure = null;
+}
+
+/** 부팅 때 한 번(main.ts) — 해시 이름 정적 자산을 받는다. 실패는 상태와 원인으로 남긴다(주의 목록 · 준비 훅). */
+export async function loadRegistry(): Promise<void> {
+  try {
+    const response = await fetch(registryUrl, { cache: 'force-cache' });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    installRegistry(await response.json());
+  } catch (error) {
+    status = 'failed';
+    failure = `사유 사전(${registryUrl})을 받지 못함 — ${error instanceof Error ? error.message : String(error)}`;
   }
 }
-const OWNERS = new Map(REGISTRY.owners.map((o) => [o.id, o.ko]));
-const INPUTS = new Map(REGISTRY.inputs.map((i) => [i.id, i.ko]));
-const FAMILIES = new Map(REGISTRY.families.map((f) => [f.id, f]));
 
-/** (소유, 코드 또는 옛 철자)의 행 — 없으면 null. */
+/** 사전 상태 — loading(받는 중) · ready · failed. */
+export function registryStatus(): 'loading' | 'ready' | 'failed' {
+  return status;
+}
+
+/** 받지 못한 원인(받았거나 받는 중이면 null). */
+export function registryFailure(): string | null {
+  return failure;
+}
+
+/** 등록된 사유 수(받기 전 0). */
+export function reasonCount(): number {
+  return index?.count ?? 0;
+}
+
+/** (소유, 코드 또는 옛 철자)의 행 — 없으면(사전을 받기 전 포함) null. */
 export function reasonEntry(owner: string, code: string): ReasonEntry | null {
-  return BY_KEY.get(`${owner}:${code}`) ?? null;
+  return index?.byKey.get(`${owner}:${code}`) ?? null;
 }
 
 /**
@@ -70,19 +129,19 @@ export function reasonByCode(code: string, owners: readonly string[] = []): Reas
     if (e) return e;
   }
   if (owners.length > 0) return null;
-  const all = BY_CODE.get(code) ?? [];
+  const all = index?.byCode.get(code) ?? [];
   return all.length === 1 ? all[0] : null;
 }
 
 /** 소유 · 입력 · 가족의 한국어 이름(없으면 null). */
 export function ownerName(id: string): string | null {
-  return OWNERS.get(id) ?? null;
+  return index?.owners.get(id) ?? null;
 }
 export function inputName(id: string): string | null {
-  return INPUTS.get(id) ?? null;
+  return index?.inputs.get(id) ?? null;
 }
 export function familyName(id: string): string | null {
-  return FAMILIES.get(id)?.ko ?? null;
+  return index?.families.get(id)?.ko ?? null;
 }
 
 /** 사유 한 개 — 와이어 `{owner, code, args}`(판단 층 · 입력 상태 원인) 또는 소유 없는 옛 문자열. */
@@ -207,5 +266,3 @@ export function reasonTerm(ref: ReasonRefLike, owners: readonly string[] = []): 
   return { text, code: ref.code, known: true, complete, detail, entry };
 }
 
-/** 등록된 사유 수(시스템 화면 · 시험). */
-export const REASON_COUNT = REGISTRY.reasons.length;

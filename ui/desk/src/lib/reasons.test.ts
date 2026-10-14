@@ -3,13 +3,15 @@ import doc from './generated/reasons.v1.json';
 import { NO_TRADE_REASONS } from './data/runtime';
 import { term } from './glossary';
 import { reportSay } from './glossary-report';
-import { inputName, REASON_COUNT, reasonByCode, reasonEntry, reasonTerm } from './reasons';
+import { inputName, reasonByCode, reasonCount, reasonEntry, reasonTerm, registryStatus } from './reasons.svelte';
 
 describe('사유 사전(rust/stock-reasons 생성본)', () => {
   it('스키마와 행을 읽었다', () => {
     expect(doc.schema).toBe('reasons.v1');
-    expect(REASON_COUNT).toBe(doc.reasons.length);
-    expect(REASON_COUNT).toBeGreaterThan(0);
+    // vitest setup(registry.setup.ts)이 생성 사전을 넣었다 — 화면은 부팅 때 정적 자산으로 받는다.
+    expect(registryStatus()).toBe('ready');
+    expect(reasonCount()).toBe(doc.reasons.length);
+    expect(reasonCount()).toBeGreaterThan(0);
   });
 
   it('미진입 사유 와이어 목록 = 레지스트리 닫힌 목록(순서까지)', () => {

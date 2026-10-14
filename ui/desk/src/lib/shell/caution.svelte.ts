@@ -16,6 +16,7 @@ import { STREAM_DOWN_CAUTION_MS, currentError, describeError, type FetchError, t
 import { kstStamp } from '../format';
 import { now } from '../now.svelte';
 import { readJson, writeJson } from '../storage';
+import { registryFailure } from '../reasons.svelte';
 
 export type CautionKind = 'connection' | 'stream' | 'server' | 'alert' | 'snapshot' | 'unknown' | 'request';
 
@@ -160,6 +161,7 @@ export function deriveCaution(
   health: TopicState<HealthEnvelope>,
   ws: WsState,
   streamIsDown: boolean,
+  registryFailed: string | null = null,
 ): CautionView {
   const env = state.env;
   const items: CautionItem[] = [];
@@ -177,6 +179,17 @@ export function deriveCaution(
     });
   }
   items.push(...serverItems(health));
+  if (registryFailed !== null) {
+    items.push({
+      key: 'registry:failed',
+      kind: 'server',
+      title: '사유 사전을 받지 못함 — 사유가 원 코드로 보임',
+      detail: registryFailed,
+      severity: null,
+      since: null,
+      retry: null,
+    });
+  }
   if (!env) {
     return { status: items.length ? 'caution' : 'unknown', items, lastKnown: false, env: null };
   }
@@ -253,7 +266,7 @@ class CautionState {
   acked = $state.raw<ReadonlySet<string>>(new Set(readJson('ack', isStringArray) ?? []));
   /** 스트림 끊김 판정(5초)은 1초 박자로만 바뀌는 불리언 — 목록 전체를 매초 다시 만들지 않는다. */
   private down = $derived(streamDown(desk.ws, now.ms));
-  view = $derived(deriveCaution(desk.safety, desk.health, desk.ws, this.down));
+  view = $derived(deriveCaution(desk.safety, desk.health, desk.ws, this.down, registryFailure()));
   unacked = $derived(this.view.items.filter((i) => !this.acked.has(i.key)));
   /** 띠에 올리는 항목(D5 가) — 없으면 띠를 그리지 않는다. */
   band = $derived(this.view.items.filter(onBand));
