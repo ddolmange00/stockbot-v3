@@ -10,13 +10,17 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use stock_domain::canonical::{CorporateActionRow, corporate_actions_batch};
+use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::market::MarketId;
-use stock_execution::OrderEvent;
 use stock_execution::corporate::CaSettlementProfile;
-use stock_host::execution::LotActionOutcome;
+use stock_execution::{ApprovalEvidence, BrokerVenue, OrderEvent, OrderIntent, OrderRecord};
 use stock_host::execution::share_actions::AccountSettlement;
+use stock_host::execution::{
+    BrokerAdapter, BrokerCancelOutcome, BrokerSubmitOutcome, CrashPoint, LotActionOutcome,
+    VenueDeny,
+};
 use stock_lake::commit::{CommitRequest, commit_partition};
-use stock_position::{FillId, Purpose, QtyFactor, Side};
+use stock_position::{FillId, OrderId, Purpose, QtyFactor, Side};
 use stock_runtime::lifecycle::ServiceKind as K;
 use stock_symbol::arrow_io::{self, CommitLedger};
 use stock_symbol::{Alias, EventKind, ListingEvent, NewListingEvent, SymbolMaster, Venue};
@@ -407,13 +411,11 @@ fn execd_names_a_holding_on_the_factor_before_its_correction() {
     assert_eq!(state, "MATCHED", "{detail}");
 }
 
-/// A ledger whose committed file cannot be read: the holding is judged without capital
-/// actions — the broker's post-split 20 diverges (fail-closed) and the finding says why.
-#[test]
-fn execd_fails_closed_on_an_unreadable_ledger() {
-    let (mut world, lake) = bought_across(&[split_row()]);
+/// Overwrites every committed `corporate_actions` file of the lake at `root` with bytes
+/// that are not parquet.
+fn spoil_ledger(root: &std::path::Path) {
     let mut corrupted = 0;
-    let mut pending = vec![lake.0.join("corporate_actions")];
+    let mut pending = vec![root.join("corporate_actions")];
     while let Some(dir) = pending.pop() {
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
@@ -426,6 +428,14 @@ fn execd_fails_closed_on_an_unreadable_ledger() {
         }
     }
     assert!(corrupted > 0, "the committed ledger file");
+}
+
+/// A ledger whose committed file cannot be read: the holding is judged without capital
+/// actions — the broker's post-split 20 diverges (fail-closed) and the finding says why.
+#[test]
+fn execd_fails_closed_on_an_unreadable_ledger() {
+    let (mut world, lake) = bought_across(&[split_row()]);
+    spoil_ledger(&lake.0);
     let orders = world.mirror();
     world.reconcile(ACCOUNT_KR, 20, orders);
     let (state, detail) = last_reconcile(&world);
@@ -518,4 +528,229 @@ fn execd_matches_a_paper_holding_the_split_moved_the_session_before() {
     world.reconcile(ACCOUNT_KR, 10, orders);
     let (state, detail) = last_reconcile(&world);
     assert_eq!(state, "MATCHED", "{detail}");
+}
+
+// ── a live account's OFF carve-out across a split (STAGE-BOUNDARIES §9-2) ───
+
+/// A Toss venue that accepts each send as `order_id` (scripted data: no network, no
+/// credential).
+struct TossAccepting {
+    order_id: &'static str,
+    sends: usize,
+}
+
+impl BrokerAdapter for TossAccepting {
+    fn venue(&self) -> BrokerVenue {
+        BrokerVenue::Toss
+    }
+
+    fn admit(&self, _order: &OrderIntent, _purpose: Purpose) -> Result<(), VenueDeny> {
+        Ok(())
+    }
+
+    fn payload(&mut self, order: &OrderIntent) -> Result<serde_json::Value, String> {
+        Ok(serde_json::json!({
+            "path": "/api/v1/orders",
+            "body": {"quantity": order.qty().raw().to_string()},
+        }))
+    }
+
+    fn submit(&mut self, _order: &OrderIntent, _now_ns: i64) -> BrokerSubmitOutcome {
+        self.sends += 1;
+        BrokerSubmitOutcome::Accepted {
+            broker_order_id: OrderId::new(self.order_id).unwrap(),
+            msg_cd: String::new(),
+            broker_org_no: None,
+        }
+    }
+
+    fn cancel(&mut self, record: &OrderRecord, _now_ns: i64) -> BrokerCancelOutcome {
+        BrokerCancelOutcome::Answered(vec![OrderEvent::CancelAck {
+            cancelled_qty: record.remaining(),
+        }])
+    }
+}
+
+/// Drives `intent` to `broker` under `approval`; a live order is never simulated.
+fn drive_toss(
+    world: &mut World,
+    intent: &str,
+    broker: &mut TossAccepting,
+    approval: &ApprovalEvidence,
+) {
+    let mut preflight = ScriptAdapter::new(vec![Err("a live order is never simulated".into())]);
+    let now = world.tick();
+    world
+        .execd()
+        .drive_live_execution(
+            intent,
+            &mut preflight,
+            broker,
+            approval,
+            now,
+            CrashPoint::None,
+        )
+        .unwrap();
+    assert_eq!(preflight.calls, 0);
+    world.pump();
+}
+
+/// The fixture account declared live (`TOSS`), its execd reading the lake's 2:1 split (the
+/// ledger first spoiled when `spoiled`): 10 shares bought live under the account's ON and
+/// filled before the ex-date; then the clock a day on and the runtime's lot re-based to 20.
+fn held_live_across_the_split(spoiled: bool) -> (World, Temp) {
+    let lake = Temp::new();
+    ledger_lake(&lake.0, &[split_row()]);
+    if spoiled {
+        spoil_ledger(&lake.0);
+    }
+    let lease = stock_domain::sqlite::LeasePolicy::new(4 * DAY, 2 * DAY, 5_000);
+    let mut world = World::with_lease(lease.unwrap());
+    world
+        .execd()
+        .enable_share_actions(lake.0.clone(), BTreeMap::new());
+    world.initialize(&kr());
+    world.reconcile(ACCOUNT_KR, 0, Vec::new());
+    world
+        .runtime()
+        .declare_live_accounts([ACCOUNT_KR.to_string()]);
+    let revision = world.account_revision(ACCOUNT_KR);
+    let buy = world
+        .submit_as(
+            plan(
+                "W01",
+                "l-buy",
+                "lot-1",
+                &kr(),
+                Side::Buy,
+                10,
+                Purpose::Add,
+                revision,
+                0,
+                10,
+            ),
+            ExecutionMode::LimitedLive,
+        )
+        .unwrap();
+    world.pump();
+    let on = ApprovalEvidence::new(true, true, Some("owner")).for_account(ACCOUNT_KR);
+    let mut broker = TossAccepting {
+        order_id: "toss-order-1",
+        sends: 0,
+    };
+    drive_toss(&mut world, &buy, &mut broker, &on);
+    world.intake(
+        &buy,
+        "toss-fill-1",
+        OrderEvent::Fill {
+            fill_id: FillId::new("toss-order-1:10").unwrap(),
+            qty: qty(10),
+            price: price(PRICE),
+            fee: money(FEE),
+        },
+    );
+    assert_eq!(world.order_state(&buy), "FILLED");
+    assert!(
+        world.now().unix_ns < EX_MIDNIGHT,
+        "bought before the ex-date"
+    );
+    world.step += DAY;
+    let now = world.tick();
+    let outcome = world
+        .runtime()
+        .apply_corporate_action(
+            ACCOUNT_KR,
+            &instrument(),
+            ACTION,
+            0,
+            "2023-11-16",
+            split(),
+            now.unix_ns,
+        )
+        .unwrap();
+    assert_eq!(outcome, LotActionOutcome::Applied { lots: 1 });
+    assert_eq!(world.local_qty(), 20);
+    (world, lake)
+}
+
+/// The broker shows `held`; the held lot's protective SELL of its 20 shares is handed off
+/// and driven while the account is OFF (declared, its ON off): the venue's sends and the
+/// order's events.
+fn protect_while_off(world: &mut World, held: i64) -> (usize, Vec<String>) {
+    let orders = world.mirror();
+    world.reconcile(ACCOUNT_KR, held, orders);
+    let revision = world.account_revision(ACCOUNT_KR);
+    let sell = world
+        .submit_as(
+            plan(
+                "W01",
+                "l-protect",
+                "lot-1",
+                &kr(),
+                Side::Sell,
+                20,
+                Purpose::ProtectiveExit,
+                revision,
+                0,
+                11,
+            ),
+            ExecutionMode::LimitedLive,
+        )
+        .unwrap();
+    world.pump();
+    let off = ApprovalEvidence::new(true, false, None).for_account(ACCOUNT_KR);
+    let mut broker = TossAccepting {
+        order_id: "toss-order-2",
+        sends: 0,
+    };
+    drive_toss(world, &sell, &mut broker, &off);
+    let db = world.db(K::Execd);
+    let mut stmt = db
+        .prepare("SELECT event_json FROM execution_events WHERE intent_id=?1 ORDER BY causal_seq")
+        .unwrap();
+    let events = stmt
+        .query_map([sell.as_str()], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<Vec<String>, _>>()
+        .unwrap();
+    (broker.sends, events)
+}
+
+/// OFF stops new risk, never the protection of a held lot (`AGENTS.md` §2) — across a
+/// split too: the 10 shares bought live before a 2:1 split are the 20 the re-based lot
+/// holds and the broker shows (matched across the split), and the lot's protective SELL
+/// of 20 goes while the account is OFF, carrying the carve-out. The open quantity the
+/// carve-out bounds it by is the live fills across the pair's share actions (LIVE-12, the
+/// reconcile's rule) — not their bare sum, 10, which refused it `APPROVAL_MISSING`.
+#[test]
+fn off_sends_a_live_lots_protective_sell_of_the_shares_a_split_doubled() {
+    let (mut world, _lake) = held_live_across_the_split(false);
+    let (sends, events) = protect_while_off(&mut world, 20);
+    let (state, detail) = last_reconcile(&world);
+    assert_eq!(state, "MATCHED", "{detail}");
+    assert_eq!(sends, 1, "OFF never holds the lot's protection: {events:?}");
+    assert!(
+        events.iter().any(|event| event.contains("PreflightPassed")
+            && event.contains("LIVE_APPROVAL_RISK_REDUCING_ONLY")),
+        "{events:?}"
+    );
+}
+
+/// The share actions cannot be stated (the ledger unreadable): the carve-out's bound is
+/// the bare sum of the live fills, as before — never a looser one. The broker, judged
+/// without capital actions, shows its 10 (matched); the protective SELL of the 20 the
+/// lot holds is refused `APPROVAL_MISSING` while the account is OFF, and nothing is sent.
+#[test]
+fn off_keeps_the_bare_bound_when_the_share_actions_cannot_be_stated() {
+    let (mut world, _lake) = held_live_across_the_split(true);
+    let (sends, events) = protect_while_off(&mut world, 10);
+    let (state, detail) = last_reconcile(&world);
+    assert_eq!(state, "MATCHED", "{detail}");
+    assert_eq!(sends, 0, "{events:?}");
+    assert!(
+        events
+            .iter()
+            .any(|event| event.contains("PreflightDenied") && event.contains("APPROVAL_MISSING")),
+        "{events:?}"
+    );
 }
