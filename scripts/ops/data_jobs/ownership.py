@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""지분 공시(RPT-N5 ``ownership.v1``) — 범위 종목의 받기 → 생산. Python 은 실행만 한다.
+"""지분 공시(RPT-N5 ``ownership.v1``)·희석 원장(RPT-N4 ``dilution.v1``, KR) — 범위 종목의 받기 → 생산. Python 은 실행만 한다.
 
     python scripts/ops/data_jobs/ownership.py --market KR|US --env-file <env> [--data-root data]
         (--runtime-state C:/stock/state --shadow-config C:/stock/deploy/shadow_config.json ... | --symbol 005930)
@@ -9,10 +9,11 @@
 1. 범위: ``stock-surface interest-symbols``(러너 보유 + 열린 후보 + 분석·리포트 요청 — 규칙의 유일한 읽기)가
    ``<data>/state/ownership/scope_<M>.txt`` 를 쓴다. 0 이 아니면 받지 않고 끝낸다(낡은 파일로 받지 않는다).
    요청 한 종목(``--symbol``)이면 그 종목 하나를 ``scope_<M>_request.txt`` 에 쓰고 이 단계를 건너뛴다.
-2. 받기: ``stock-filings dart-ownership``(KR: elestock·majorstock 하루 한 번, hyslrSttus 2년) ·
+2. 받기: ``stock-filings dart-ownership``(KR: elestock·majorstock 하루 한 번, hyslrSttus 2년) 다음
+   ``dart-dilution``(KR: 사채 발행결정 2015 부터 · 살아 있는 회차의 조정·청구 공시) ·
    ``sec-form4``(US: Form 4 2년, 없는 제출만). 키는 env 파일에서 이름으로만 읽힌다(이 job 은 읽지 않는다).
    받기가 중간에 멈춰도(종료 2) 받은 것은 남아 있으므로 생산은 돈다.
-3. 생산: ``stock-analysis ownership --mode commit`` → 분석 lake ``ownership.v1``.
+3. 생산: ``stock-analysis ownership --mode commit`` → ``ownership.v1`` · KR 은 ``dilution --mode commit`` → ``dilution.v1``.
 
 권장 일정: KR 매일 18:20 KST(장 마감 뒤, kis-consensus 18:10 다음) · US 매일 07:30 KST(뉴욕 마감 뒤).
 """
@@ -33,8 +34,10 @@ JOB = "ownership"
 DEFAULT_SURFACE_BIN = r"C:\stock\bin\stock-surface.exe"
 DEFAULT_FILINGS_BIN = r"C:\stock\bin\stock-filings.exe"
 DEFAULT_COMPUTE_BIN = r"C:\stock\bin\stock-analysis.exe"
-#: 시장 → 받기 하위 명령.
-FETCH = {"KR": "dart-ownership", "US": "sec-form4"}
+#: 시장 → 받기 하위 명령(차례대로).
+FETCH = {"KR": ("dart-ownership", "dart-dilution"), "US": ("sec-form4",)}
+#: 시장 → 생산 하위 명령(차례대로).
+PRODUCE = {"KR": ("ownership", "dilution"), "US": ("ownership",)}
 TIMEOUTS = {"scope": 300, "fetch": 3600, "produce": 1800}
 
 
@@ -109,24 +112,28 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
         if code != 0:
             log("범위를 읽지 못했다 — 지난 범위 파일로 받지 않고 끝낸다")
             return rd.EXIT_USAGE if code == 64 else rd.EXIT_SOURCE
-    command = [args.filings_bin, FETCH[args.market], "--data-root", str(data_root),
-               "--env-file", args.env_file, "--symbols-file", str(symbols_file)]  # fmt: skip
-    if args.max_calls:
-        command += ["--max-calls", str(args.max_calls)]
-    fetched = run_step(command, "fetch", log)
-    if fetched == 1:
-        return rd.EXIT_USAGE
-    if fetched == 3:
-        return rd.EXIT_WRITE
-    produced = run_step(
-        [args.compute_bin, "ownership", "--market", args.market, "--data-root", str(data_root),
-         "--mode", "commit"],
-        "produce",
-        log,
-    )  # fmt: skip
-    if produced != 0:
-        return {1: rd.EXIT_USAGE, 3: rd.EXIT_WRITE}.get(produced, rd.EXIT_SOURCE)
-    return rd.EXIT_OK if fetched == 0 else rd.EXIT_PARTIAL
+    partial = False
+    for verb in FETCH[args.market]:
+        command = [args.filings_bin, verb, "--data-root", str(data_root),
+                   "--env-file", args.env_file, "--symbols-file", str(symbols_file)]  # fmt: skip
+        if args.max_calls:
+            command += ["--max-calls", str(args.max_calls)]
+        fetched = run_step(command, "fetch", log)
+        if fetched == 1:
+            return rd.EXIT_USAGE
+        if fetched == 3:
+            return rd.EXIT_WRITE
+        partial = partial or fetched != 0
+    for verb in PRODUCE[args.market]:
+        produced = run_step(
+            [args.compute_bin, verb, "--market", args.market, "--data-root", str(data_root),
+             "--mode", "commit"],
+            "produce",
+            log,
+        )  # fmt: skip
+        if produced != 0:
+            return {1: rd.EXIT_USAGE, 3: rd.EXIT_WRITE}.get(produced, rd.EXIT_SOURCE)
+    return rd.EXIT_PARTIAL if partial else rd.EXIT_OK
 
 
 if __name__ == "__main__":
