@@ -475,6 +475,12 @@ fn write<T>(slot: &RwLock<Arc<T>>, value: T) {
 }
 
 impl Store {
+    /// The repository root (`data/` below it) — a reader that opens a file on request (the order
+    /// preview's broker view store).
+    pub fn repo_root(&self) -> &std::path::Path {
+        &self.root
+    }
+
     fn new(poll: Duration, runtime: RuntimeConfig, root: &Path) -> Store {
         Store {
             models: Model::ALL
