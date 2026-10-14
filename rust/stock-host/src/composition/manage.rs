@@ -653,7 +653,7 @@ pub use sidecar::{
     SIDECAR_ALREADY_CONVERTED, SIDECAR_CONVERTED, SIDECAR_JUDGE, SIDECAR_LEGACY, SidecarConversion,
     SidecarRefusal, convert_sidecar,
 };
-pub use view::{FREEZE_CLEAR, FREEZE_FROZEN, FREEZE_MACHINE, LotFreeze};
+pub use view::{FREEZE_CLEAR, FREEZE_FROZEN, FREEZE_MACHINE, LotFreeze, LotTraces, Trace};
 
 // ── constants ────────────────────────────────────────────────────────────────
 
@@ -3969,6 +3969,11 @@ pub struct ManageRuntime {
     /// [`ManageRuntime::hold_frames`]): the cancels of their lots wait. Not part of a snapshot —
     /// the runner states it at every tick.
     frames_held: BTreeMap<String, String>,
+    /// What the effector kept of each lot's decisions — each machine's last decision and its
+    /// waits (`judge_view`, design §14-2 G13; view.rs, "Last decision and waits"), by position
+    /// id. Not part of a snapshot nor of the lots: the display's, so a wait that moves writes
+    /// no sidecar; a restarted runtime is seeded from what the runner last committed.
+    traces: BTreeMap<String, LotTraces>,
 }
 
 /// Cash each account's buys reserved at one decision instant, notional plus
@@ -4003,6 +4008,7 @@ impl ManageRuntime {
             book: Book::default(),
             tick_cash: None,
             frames_held: BTreeMap::new(),
+            traces: BTreeMap::new(),
         })
     }
 
@@ -5328,6 +5334,7 @@ impl ManageRuntime {
                 _ => BTreeMap::new(),
             },
             held: BTreeSet::new(),
+            traces: view::Traces::default(),
         };
         call(&mut work)?;
         flush_cancels(&mut work);
@@ -5337,6 +5344,7 @@ impl ManageRuntime {
             mut batch,
             cash_spent,
             live_spent,
+            traces,
             ..
         } = work;
         if let Some(at_ns) = at_ns {
@@ -5379,6 +5387,7 @@ impl ManageRuntime {
             book.issued_seq = cursor;
         }
         self.book = book;
+        self.keep_traces(traces);
         *seq = cursor;
         Ok(batch)
     }
@@ -5418,6 +5427,8 @@ struct Work<'p> {
     /// evaluated a lot and left it out ends its hold episode
     /// ([`contained`]).
     held: BTreeSet<String>,
+    /// What the call's decisions traced, kept once it succeeds ([`ManageRuntime::traces`]).
+    traces: view::Traces,
 }
 
 impl<'p> Work<'p> {

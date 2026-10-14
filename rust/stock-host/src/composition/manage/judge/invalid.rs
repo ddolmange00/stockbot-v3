@@ -25,7 +25,7 @@ use stock_domain::human::ActionActor;
 use stock_domain::numeric::Price;
 use stock_features::DecisionPrice;
 use stock_judge::machines::{Invalid, InvalidState};
-use stock_judge::{Machine, MachineDecisions, Subject, Verb, decide_batch};
+use stock_judge::{Machine, MachineDecisions, Subject, Verb};
 use stock_runtime::queue::PriorityClass;
 use stock_strategy::playbook::pm::NEXT_SUPPORT_LINK;
 
@@ -37,7 +37,7 @@ use super::bar::{BarFacts, lanes};
 use super::levels::level;
 use super::lot::LotCtx;
 use super::zone::ZoneRead;
-use super::{lot_sources, matrix};
+use super::{decide_lot, lot_sources, matrix};
 
 /// The invalid machine's decisions on a bar and the feature layer's readings of its conditions
 /// (for their marks).
@@ -89,17 +89,17 @@ pub(super) fn decide(
             sources,
             now,
         )?;
-        let decided = decide_batch(
+        let decided = decide_lot(
+            &work.traces,
+            lot,
             &judgment.set().invalid,
-            &[Subject {
+            Subject {
                 state: InvalidState::Watching,
                 event: Some(EVENT.to_owned()),
-            }],
+            },
             &judged.atoms,
-        )?
-        .into_iter()
-        .next()
-        .ok_or(ManageError::Internal("an invalid decision for no lot"))?;
+            now,
+        )?;
         let row = judged.row(0);
         let mut frozen = Vec::new();
         for decision in &decided.independent {
@@ -170,17 +170,17 @@ pub(super) fn decide(
         .explanation(0)
         .map(|explanation| explanation.invalid.clone())
         .unwrap_or_default();
-    let decided = decide_batch(
+    let decided = decide_lot(
+        &work.traces,
+        lot,
         &judgment.set().invalid,
-        &[Subject {
+        Subject {
             state: InvalidState::Watching,
             event: Some("bar".to_owned()),
-        }],
+        },
         &judged.atoms,
-    )?
-    .into_iter()
-    .next()
-    .ok_or(ManageError::Internal("an invalid decision for no lot"))?;
+        now,
+    )?;
     Ok((
         MachineDecisions::of(&decided, InvalidState::Watching),
         readings,

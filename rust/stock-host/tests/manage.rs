@@ -7927,7 +7927,7 @@ fn a_lots_sidecar_is_the_judgment_layers_shape_and_reads_back_the_same() {
 
 /// Design §14-2 G13: a held lot's `judge_view` rows are its machines', in machine order — the
 /// judgment part's (`exit`, `pm`), `extended` and `gate.freeze` — each naming its table's hash,
-/// with no last decision and nothing waited for until the effector states them; the same lot is
+/// with no last decision and nothing waited for without the effector's traces; the same lot is
 /// the same bytes twice and after a restart; a warn freeze is stated with its filing, since its
 /// receipt.
 #[test]
@@ -7938,7 +7938,10 @@ fn a_held_lots_judge_view_is_its_machines_in_order_and_the_same_bytes_again() {
     let (mut h, lot) = parity();
     let tables = h.manage.table_hashes();
     let at = h.at(0, "09:10:00");
-    let rows = h.lot(&lot).judge_view(&tables, None, at).expect("the rows");
+    let rows = h
+        .lot(&lot)
+        .judge_view(&tables, None, None, at)
+        .expect("the rows");
     let machines: Vec<&str> = rows.iter().map(|row| row.machine.as_str()).collect();
     let mut sorted = machines.clone();
     sorted.sort_unstable();
@@ -7969,7 +7972,10 @@ fn a_held_lots_judge_view_is_its_machines_in_order_and_the_same_bytes_again() {
     assert_eq!(clear.state_args, serde_json::json!({}));
     assert_eq!(clear.table_hash, tables["gate"]);
 
-    let again = h.lot(&lot).judge_view(&tables, None, at).expect("again");
+    let again = h
+        .lot(&lot)
+        .judge_view(&tables, None, None, at)
+        .expect("again");
     assert_eq!(
         serde_json::to_string(&again).expect("json"),
         serde_json::to_string(&rows).expect("json"),
@@ -7978,7 +7984,7 @@ fn a_held_lots_judge_view_is_its_machines_in_order_and_the_same_bytes_again() {
     h.restart();
     assert_eq!(
         h.lot(&lot)
-            .judge_view(&h.manage.table_hashes(), None, at)
+            .judge_view(&h.manage.table_hashes(), None, None, at)
             .expect("after a restart"),
         rows
     );
@@ -7993,7 +7999,7 @@ fn a_held_lots_judge_view_is_its_machines_in_order_and_the_same_bytes_again() {
     };
     let frozen = h
         .lot(&lot)
-        .judge_view(&tables, Some(&freeze), at)
+        .judge_view(&tables, Some(&freeze), None, at)
         .expect("frozen");
     let frozen = row(&frozen, FREEZE_MACHINE);
     assert_eq!(frozen.state, FREEZE_FROZEN);
@@ -10327,5 +10333,70 @@ fn a_persons_filled_add_is_out_of_the_systems_add_count() {
     assert_eq!(
         (book.adds_taken, book.last_add_qty, book.base_qty),
         (0, None, 100)
+    );
+}
+
+/// Design §14-2 G13 (lead 6e 10-15): the effector keeps each machine's last decision and what its
+/// rows wait for, and the lot's `judge_view` rows state them. A print under the stop chooses the
+/// exit machine's `x3` (`PROTECTIVE_STOP`): the `exit` row states it as the last decision — owner
+/// `exit`, the print's instant, its atoms' truth — and the row the print left false waits
+/// (`x2`, `PROTECTION_DEADLINE`, on `deadline_passed`); a later call that chooses nothing keeps
+/// that last decision.
+#[test]
+fn the_effector_states_each_machines_last_decision_and_what_its_rows_wait_for() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    h.mark(INSTRUMENT, at, 1_390);
+    let stated = |h: &Harness| -> stock_host::execution::JudgeViewRow {
+        h.lot(&lot)
+            .judge_view(
+                &h.manage.table_hashes(),
+                None,
+                h.manage.traces(&lot.position_id),
+                at + NS,
+            )
+            .expect("the rows")
+            .into_iter()
+            .find(|row| row.machine == "exit")
+            .expect("the exit row")
+    };
+    let exit = stated(&h);
+    let last = exit
+        .last
+        .as_ref()
+        .expect("the breach is the exit's last decision");
+    assert_eq!(
+        (
+            last.row.as_str(),
+            last.owner.as_str(),
+            last.code.as_str(),
+            last.at_ns
+        ),
+        ("x3", "exit", "PROTECTIVE_STOP", at)
+    );
+    assert_eq!(last.truth["price_le_stop_raw"]["truth"], "T");
+    let waits: Vec<&serde_json::Value> = exit
+        .waiting
+        .as_array()
+        .expect("an array")
+        .iter()
+        .filter(|waits| waits["row"] == "x2")
+        .collect();
+    assert_eq!(waits.len(), 1, "{}", exit.waiting);
+    assert_eq!(waits[0]["code"], "PROTECTION_DEADLINE");
+    assert_eq!(waits[0]["owner"], "exit");
+    assert_eq!(
+        waits[0]["blocking"],
+        serde_json::json!([{ "atom": "deadline_passed", "truth": "F" }])
+    );
+
+    h.mark(INSTRUMENT, at + NS / 2, 1_395);
+    assert_eq!(
+        stated(&h)
+            .last
+            .as_ref()
+            .map(|last| (last.row.clone(), last.at_ns)),
+        Some(("x3".to_owned(), at)),
+        "nothing chosen since: the last decision stays"
     );
 }
