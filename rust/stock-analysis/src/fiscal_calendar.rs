@@ -227,6 +227,18 @@ pub fn next_kr_filing(periods: &[PeriodRow], fiscal_month: u32, as_of_ns: i64) -
     }
 }
 
+impl NextFiling {
+    /// The report the filing is, in DART's words: 사업보고서 (the year), 반기보고서 (the half), 분기보고서
+    /// (1분기 / 3분기) — the report calendar's and the desk's one naming.
+    pub fn report(&self) -> String {
+        match self.quarter {
+            0 => "사업보고서".to_owned(),
+            2 => "반기보고서".to_owned(),
+            q => format!("분기보고서 ({q}분기)"),
+        }
+    }
+}
+
 /// The next filing after the `filings` as of `today` (module doc); none without a filing or a
 /// fiscal month (1–12).
 pub fn next_filing(filings: &[Filing], fiscal_month: u32, today: NaiveDate) -> Option<NextFiling> {
