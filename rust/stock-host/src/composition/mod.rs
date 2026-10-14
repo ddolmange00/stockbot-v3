@@ -21,6 +21,7 @@ pub mod extended_tape;
 pub mod forecast_inputs;
 pub mod gate_preview;
 pub mod hot_set;
+pub mod human;
 mod identity;
 mod input;
 pub mod kr_flow;

@@ -1537,6 +1537,35 @@ fn human_manual_stays_in_the_set_while_a_persons_lot_is_managed_even_before_its_
     );
 }
 
+/// X2 (lead 6e 2026-10-14): a reader without the runner's loaded set — the desk's preview — reads
+/// the market buy's cap from the registry's active `HUMAN_MANUAL`, read-only, the package compiled
+/// once and held until the active one changes; with no active `HUMAN_MANUAL` it is
+/// `HUMAN_PACKAGE_NOT_ACTIVE`.
+#[test]
+fn the_desk_reads_the_market_buy_cap_of_the_active_human_manual() {
+    use stock_host::composition::human::{
+        ActiveChaseCap, HUMAN_ORDER_UNPLACEABLE, HUMAN_PACKAGE_NOT_ACTIVE,
+    };
+    let state = State::booted("human-cap");
+    register(&state, &[s04(), human_manual()], 1);
+    let mut cap = ActiveChaseCap::default();
+    let refused = cap
+        .read(&state.read_only(), T0)
+        .expect_err("nothing active yet");
+    assert_eq!(
+        (refused.code, refused.cause.as_str()),
+        (HUMAN_ORDER_UNPLACEABLE, HUMAN_PACKAGE_NOT_ACTIVE)
+    );
+    activate(&state, &format!("{S04} {HUMAN}"), 0, 2).expect("revision 1");
+    assert_eq!(cap.read(&state.read_only(), T0), Ok(30_000));
+    assert_eq!(cap.read(&state.read_only(), T0), Ok(30_000), "held");
+    activate(&state, S04, 1, 3).expect("no lot of it: it may leave");
+    let refused = cap
+        .read(&state.read_only(), T0)
+        .expect_err("not in the active set");
+    assert_eq!(refused.cause, HUMAN_PACKAGE_NOT_ACTIVE);
+}
+
 // --------------------------------------------------------------- ④ rollback
 
 /// A rollback re-activates the earlier membership as a new revision, which is
