@@ -34,7 +34,10 @@ use stock_reasons::{Owner, Reason, ReasonRef};
 
 use crate::anchors::Subject;
 use crate::sources::{HeldBar, Sources};
-use crate::supply::{DesignationExplanation, DisclosureExplanation, SubjectExplanation};
+use crate::supply::{
+    DesignationExplanation, DisclosureExplanation, MarketEventExplanation, QuoteExplanation,
+    SubjectExplanation, TruthExplanation, ViExplanation,
+};
 
 /// One cell's value.
 #[derive(Clone, Debug, PartialEq)]
@@ -73,6 +76,10 @@ pub(crate) struct Memo {
     disclosure: RefCell<HashMap<usize, DisclosureExplanation>>,
     designation: RefCell<HashMap<usize, DesignationExplanation>>,
     invalid: RefCell<HashMap<usize, BTreeMap<&'static str, String>>>,
+    pub(crate) truth: RefCell<HashMap<usize, TruthExplanation>>,
+    pub(crate) quote: RefCell<HashMap<usize, QuoteExplanation>>,
+    pub(crate) vi: RefCell<HashMap<usize, ViExplanation>>,
+    pub(crate) market_event: RefCell<HashMap<usize, MarketEventExplanation>>,
 }
 
 impl Memo {
@@ -87,8 +94,9 @@ impl Memo {
 
     /// What subject `i`'s supply computed beyond its cells: its entry verdict's records (PB-MOM's
     /// for a momentum anchor, else the setup kernel's), its score card, what its disclosure
-    /// verdicts fired on, what its designation verdict rests on and the readings of the
-    /// invalidation conditions that hold; `None` when it computed none of them.
+    /// verdicts fired on, what its designation verdict rests on, the readings of the
+    /// invalidation conditions that hold and the facts behind a truth, quote, VI or market event
+    /// that is not clear; `None` when it computed none of them.
     pub(crate) fn explanation(&self, i: usize, subject: &Subject) -> Option<SubjectExplanation> {
         let entry = if setup::is_momentum(subject) {
             &self.mom
@@ -106,17 +114,29 @@ impl Memo {
         let disclosure = self.disclosure.borrow().get(&i).cloned();
         let designation = self.designation.borrow().get(&i).cloned();
         let invalid = self.invalid.borrow().get(&i).cloned().unwrap_or_default();
+        let truth = self.truth.borrow().get(&i).cloned();
+        let quote = self.quote.borrow().get(&i).copied();
+        let vi = self.vi.borrow().get(&i).copied();
+        let market_event = self.market_event.borrow().get(&i).copied();
         (entry_records.is_some()
             || score.is_some()
             || disclosure.is_some()
             || designation.is_some()
-            || !invalid.is_empty())
+            || !invalid.is_empty()
+            || truth.is_some()
+            || quote.is_some()
+            || vi.is_some()
+            || market_event.is_some())
         .then_some(SubjectExplanation {
             entry_records,
             score,
             disclosure,
             designation,
             invalid,
+            truth,
+            quote,
+            vi,
+            market_event,
         })
     }
 }
