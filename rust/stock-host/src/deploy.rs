@@ -209,6 +209,17 @@
 //! to start while its execution file still lies in `<state_dir>`
 //! ([`EXECD_STATE_NOT_MOVED`]); readers find it through [`execd_state_dir`].
 //!
+//! With `isolated_service_identity = true` (`[[live]]` forces it) that execd
+//! runs as its own Windows account (owner decision 7, 2026-10-15: live ON
+//! keeps paper): `identities.execd_sid` must then be that account's SID,
+//! declared at install ([`paper_execd_identity`]); the Shadow `stockctl.toml`
+//! carries `[execd_task]` (stockctl adopts execd through
+//! [`PAPER_EXECD_TASK`] rather than spawning it), [`PAPER_EXECD_TASK_FILE`] is
+//! written for its one registration, and `host_deployment.json` pins
+//! `paper_identity` (`cutover::PaperIdentityPin`). The first boot's file spawns
+//! execd as before. Without the isolation none of this is written and execd is
+//! spawned exactly as before.
+//!
 //! Nothing here starts a process, opens a socket or reads the collector's,
 //! the account reader's or a paper account's env file (their paths are passed
 //! through). Nothing is
@@ -628,6 +639,14 @@ pub struct IdentitiesDecl {
     /// The execution and human pipe namespace.
     pub pipe_namespace: String,
     pub runtime_sid: String,
+    /// Execd's principal: its pipe's identity (`--execd-sid`). With
+    /// `isolated_service_identity = false` the pipe's second principal only
+    /// (execd runs as the runtime's user; a service SID such as
+    /// `NT SERVICE\W32Time`'s is a valid placeholder). With
+    /// `isolated_service_identity = true` it is the account the install
+    /// creates for execd and its task runs it as (owner decision 7): a local
+    /// or domain account SID (`S-1-5-21-…`), declared at install — anything
+    /// else refuses the deployment ([`paper_execd_identity`]).
     pub execd_sid: String,
     /// The Windows principal that runs `stockctl stop|drain|reconcile`.
     ///
@@ -2312,6 +2331,15 @@ fn host_deployment(operator: &OperatorFile) -> Value {
             "live_execd_sid": live_sid,
         });
     }
+    // An isolated deployment pins the Shadow / paper execd's two principals the same way
+    // (owner decision 7, `cutover::PaperIdentityPin`): that execd holds its `--execd-sid`,
+    // its process token and its `--runtime-sid` to these (`paper_execd_identity` checked them).
+    if operator.deployment.isolated_service_identity {
+        document["paper_identity"] = json!({
+            "runtime_sid": operator.identities.runtime_sid,
+            "execd_sid": operator.identities.execd_sid,
+        });
+    }
     document
 }
 
@@ -2342,7 +2370,17 @@ struct StockctlToml {
     #[serde(skip_serializing_if = "Option::is_none")]
     live_execd: Option<LiveExecdToml>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    execd_task: Option<ExecdTaskToml>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     log: Option<LogToml>,
+}
+
+/// `[execd_task]` (`supervisor::config::ExecdTaskConfig`).
+#[derive(Serialize)]
+struct ExecdTaskToml {
+    task: String,
+    pipe_namespace: String,
+    sid: String,
 }
 
 /// `[live_execd]` (`supervisor::config::LiveExecdConfig`).
@@ -2450,7 +2488,19 @@ fn stockctl_files(
     let mut collector = None;
     let mut broker_view = None;
     let mut live_execd = None;
+    let mut execd_task = None;
     if let Some((path, sha256)) = shadow {
+        // Owner decision 7: an isolated deployment's execd is started by its task as
+        // identities.execd_sid and adopted by stockctl ([`paper_execd_identity`] checked
+        // the identity before). The first boot's file spawns it as before: the task's one
+        // action names this file, and a first boot opens no venue.
+        if operator.deployment.isolated_service_identity {
+            execd_task = Some(ExecdTaskToml {
+                task: PAPER_EXECD_TASK.to_owned(),
+                pipe_namespace: ids.pipe_namespace.clone(),
+                sid: ids.execd_sid.clone(),
+            });
+        }
         // The live accounts' execd and the runtime's second link to it
         // (`[[live]]`, `live_identity` checked the identity before).
         if let Some(live_sid) = ids
@@ -2609,6 +2659,7 @@ fn stockctl_files(
         collector,
         broker_view,
         live_execd,
+        execd_task,
     };
     let body = toml::to_string(&document).map_err(|error| refuse(error.to_string()))?;
     Ok(format!(
@@ -3365,31 +3416,83 @@ pub const LIVE_EXECD_TASK: &str = "\\STOCK\\STOCK Live execd";
 /// ([`live_execd_task_xml`]): registered once, at install, by the owner.
 pub const LIVE_EXECD_TASK_FILE: &str = "live_execd_task.xml";
 
-/// The live execd's scheduled task (Task Scheduler XML, UTF-16 with its BOM,
-/// as `schtasks /Create /XML` reads it) when `[[live]]` is declared:
+/// The Shadow / paper execd's scheduled task (`[execd_task] task`) in a
+/// deployment declaring `isolated_service_identity = true` (owner decision 7,
+/// 2026-10-15): registered at install to run as `identities.execd_sid`, run and
+/// ended by stockctl through Task Scheduler (`crate::supervisor`, "The adopted
+/// execd").
+pub const PAPER_EXECD_TASK: &str = "\\STOCK\\STOCK Paper execd";
+
+/// Its task definition beside the deployment's files ([`paper_execd_task_xml`]):
+/// registered once, at install, by the owner.
+pub const PAPER_EXECD_TASK_FILE: &str = "paper_execd_task.xml";
+
+/// The live execd's scheduled task ([`execd_task_xml`]) when `[[live]]` is
+/// declared: principal `identities.live_execd_sid`, action
+/// `stock-execd-live.exe --stockctl-config <output_dir>\stockctl.toml` in
+/// `<state_dir>\live-execd`.
+fn live_execd_task_xml(operator: &OperatorFile) -> Option<Vec<u8>> {
+    let live_sid = operator
+        .identities
+        .live_execd_sid
+        .as_ref()
+        .filter(|_| !operator.live.is_empty())?;
+    Some(execd_task_xml(
+        operator,
+        live_sid,
+        crate::cutover::LIVE_EXECD_IMAGE,
+        LIVE_EXECD_STATE_DIR,
+        "STOCKBOT live execd: started here as the live account, adopted by stockctl. Generated \
+         by stockctl deploy init; register once (STAGE-BOUNDARIES 9-5).",
+    ))
+}
+
+/// The Shadow / paper execd's scheduled task ([`execd_task_xml`]) when the
+/// deployment declares `isolated_service_identity = true` (owner decision 7):
+/// principal `identities.execd_sid`, action
+/// `stock-execd.exe --stockctl-config <output_dir>\stockctl.toml` in
+/// `<state_dir>\paper-execd` ([`PAPER_EXECD_STATE_DIR`]).
+fn paper_execd_task_xml(operator: &OperatorFile) -> Option<Vec<u8>> {
+    operator.deployment.isolated_service_identity.then(|| {
+        execd_task_xml(
+            operator,
+            &operator.identities.execd_sid,
+            "stock-execd.exe",
+            PAPER_EXECD_STATE_DIR,
+            "STOCKBOT paper execd: started here as the paper account, adopted by stockctl. \
+             Generated by stockctl deploy init; register once (owner decision 7, 2026-10-15).",
+        )
+    })
+}
+
+/// An adopted execd's scheduled task (Task Scheduler XML, UTF-16 with its BOM,
+/// as `schtasks /Create /XML` reads it) — the live execd's and the isolated
+/// paper execd's, one shape:
 ///
-/// * principal = `identities.live_execd_sid`, `LogonType Password` (the
-///   owner types that account's password into `schtasks` itself at
+/// * principal = `principal` (that execd's own account), `LogonType Password`
+///   (the owner types that account's password into `schtasks` itself at
 ///   registration — nothing here or in the deploy script handles it),
 ///   `RunLevel LeastPrivilege`;
 /// * the task's own security descriptor: owned by Administrators (an owner may
 ///   rewrite the DACL — re-audit 1d), Administrators and SYSTEM full, the
 ///   runtime's principal read and execute only — what lets stockctl run and
-///   end it, never change it (a writable task would run any command as the
-///   live account); `deploy-20261006.ps1` step p reads it back (`Test-LiveTask`);
+///   end it, never change it (a writable task would run any command as that
+///   account); `deploy-20261006.ps1` step p reads it back (`Test-ExecdTask`);
 /// * one action that never changes with a release:
-///   `stock-execd-live.exe --stockctl-config <output_dir>\stockctl.toml`
-///   in the live execd's state directory (`live_config::adopted_argv`), so
-///   the task is registered once;
+///   `<install_dir>\<image> --stockctl-config <output_dir>\stockctl.toml`
+///   in `<state_dir>\<state>` (`live_config::adopted_argv`), so the task is
+///   registered once;
 /// * no trigger (stockctl runs it), `MultipleInstancesPolicy IgnoreNew` (a
 ///   run against a live instance is harmless), no execution time limit, not
 ///   held to batteries, normal priority.
-fn live_execd_task_xml(operator: &OperatorFile) -> Option<Vec<u8>> {
+fn execd_task_xml(
+    operator: &OperatorFile,
+    principal: &str,
+    image: &str,
+    state: &str,
+    description: &str,
+) -> Vec<u8> {
     let ids = &operator.identities;
-    let live_sid = ids
-        .live_execd_sid
-        .as_ref()
-        .filter(|_| !operator.live.is_empty())?;
     let escape = |text: &str| {
         text.replace('&', "&amp;")
             .replace('<', "&lt;")
@@ -3398,23 +3501,19 @@ fn live_execd_task_xml(operator: &OperatorFile) -> Option<Vec<u8>> {
             .replace('\'', "&apos;")
     };
     let path = |path: &Path| escape(&path.display().to_string());
-    let exe = operator
-        .paths
-        .install_dir
-        .join(crate::cutover::LIVE_EXECD_IMAGE);
+    let exe = operator.paths.install_dir.join(image);
     let config = operator.paths.output_dir.join(STOCKCTL_FILE);
-    let state = operator.paths.state_dir.join(LIVE_EXECD_STATE_DIR);
+    let state = operator.paths.state_dir.join(state);
     let xml = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n\
          <Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n\
          \x20 <RegistrationInfo>\r\n\
-         \x20   <Description>STOCKBOT live execd: started here as the live account, adopted by \
-         stockctl. Generated by stockctl deploy init; register once (STAGE-BOUNDARIES 9-5).</Description>\r\n\
+         \x20   <Description>{description}</Description>\r\n\
          \x20   <SecurityDescriptor>O:BAD:(A;;FA;;;BA)(A;;FA;;;SY)(A;;FRFX;;;{runtime})</SecurityDescriptor>\r\n\
          \x20 </RegistrationInfo>\r\n\
          \x20 <Principals>\r\n\
          \x20   <Principal id=\"Author\">\r\n\
-         \x20     <UserId>{live}</UserId>\r\n\
+         \x20     <UserId>{principal}</UserId>\r\n\
          \x20     <LogonType>Password</LogonType>\r\n\
          \x20     <RunLevel>LeastPrivilege</RunLevel>\r\n\
          \x20   </Principal>\r\n\
@@ -3442,8 +3541,9 @@ fn live_execd_task_xml(operator: &OperatorFile) -> Option<Vec<u8>> {
          \x20   </Exec>\r\n\
          \x20 </Actions>\r\n\
          </Task>\r\n",
+        description = escape(description),
         runtime = escape(&ids.runtime_sid),
-        live = escape(live_sid),
+        principal = escape(principal),
         exe = path(&exe),
         config = path(&config),
         state = path(&state),
@@ -3452,7 +3552,7 @@ fn live_execd_task_xml(operator: &OperatorFile) -> Option<Vec<u8>> {
     for unit in xml.encode_utf16() {
         bytes.extend_from_slice(&unit.to_le_bytes());
     }
-    Some(bytes)
+    bytes
 }
 
 /// The live execd's pipe namespace: the deployment's with `-live`.
@@ -3527,6 +3627,83 @@ fn live_identity(operator: &OperatorFile) -> Result<Option<String>> {
             .join(LIVE_EXECD_TASK_FILE)
             .display()
     )))
+}
+
+/// Whether `sid` is a local or domain account's SID (`S-1-5-21-…`): a principal
+/// a scheduled task can log on as with a password — not a well-known or a
+/// service SID (`S-1-5-80-…`, `NT SERVICE\…`).
+fn account_sid(sid: &str) -> bool {
+    numeric_sid(sid) && sid.starts_with("S-1-5-21-")
+}
+
+/// Owner decision 7 (2026-10-15): a deployment declaring
+/// `isolated_service_identity = true` — `[[live]]` forces it — runs the Shadow /
+/// paper execd as its own Windows account, started by its scheduled task
+/// [`PAPER_EXECD_TASK`] and adopted by stockctl (`stockctl.toml`
+/// `[execd_task]`), its principals pinned in `host_deployment.json`
+/// (`paper_identity`). `identities.execd_sid` is then that account, declared
+/// at install: a local or domain account SID ([`account_sid`]) apart from the
+/// runtime's (checked by [`identities`]), the operator's and the live
+/// execd's. The placeholder a spawned execd's pipe carries (`NT SERVICE\W32Time`'s
+/// `S-1-5-80-…` in this machine's file) cannot be held by any process and
+/// refuses the deployment while the isolation is declared. Returns the
+/// warning such a deployment carries; nothing without the isolation.
+fn paper_execd_identity(operator: &OperatorFile) -> Result<Option<String>> {
+    if !operator.deployment.isolated_service_identity {
+        return Ok(None);
+    }
+    let ids = &operator.identities;
+    if !account_sid(&ids.execd_sid) {
+        return Err(refuse(format!(
+            "identities.execd_sid = `{}` beside isolated_service_identity = true: execd then \
+             runs as its own account, started by its scheduled task, and execd_sid must be \
+             that account's SID (S-1-5-21-…, the account the install creates - \
+             `Get-LocalUser <name> | Select Sid`); a service SID such as NT SERVICE\\W32Time's \
+             (S-1-5-80-…) is a placeholder no process holds: declare it at install",
+            ids.execd_sid
+        )));
+    }
+    if ids.execd_sid == ids.operator_sid {
+        return Err(refuse(
+            "identities: the isolated execd's account must differ from the operator's",
+        ));
+    }
+    if ids.live_execd_sid.as_deref() == Some(ids.execd_sid.as_str()) {
+        return Err(refuse(
+            "identities: the isolated execd's account must differ from the live execd's",
+        ));
+    }
+    let output = &operator.paths.output_dir;
+    let mut warning = format!(
+        "isolated_service_identity = true: stock-execd.exe runs as identities.execd_sid \
+         ({sid}) itself, started by its scheduled task {PAPER_EXECD_TASK} and adopted by \
+         stockctl (owner decision 7) - register the task once, as Administrator, typing that \
+         account's password into schtasks's own prompt: schtasks /Create /TN \
+         \"{PAPER_EXECD_TASK}\" /XML \"{xml}\" /RU <that account> /RP * (the account must not \
+         be an administrator; it needs \"Log on as a batch job\"; deploy-20261006.ps1 step p \
+         -RegisterPaperTask does it). Unregistered, the stack does not boot \
+         (PAPER_EXECD_TASK_RUN_FAILED); run as another principal every paper venue is DISABLED \
+         (PAPER_IDENTITY_MISMATCH); its image, stockctl.toml, the shadow config, \
+         host_deployment.json, runtime.sqlite and their folders writable by SYSTEM, \
+         Administrators, TrustedInstaller and identities.runtime_sid alone, or every paper \
+         venue is DISABLED (PAPER_INPUT_WRITABLE; step p sets the ACLs)",
+        sid = ids.execd_sid,
+        xml = output.join(PAPER_EXECD_TASK_FILE).display(),
+    );
+    // Its env files are read by that account: a copy it alone (SYSTEM and
+    // Administrators aside) may read, named here — a file under the owner's profile is
+    // not readable by it (PAPER_ENV_MISSING). Step p checks the copy's ACL.
+    for paper in &operator.paper {
+        let _ = write!(
+            warning,
+            "; [[paper]] {} env_file {} is read as that account: place a copy readable by it, \
+             SYSTEM and Administrators alone and name it in env_file (step p refuses any other \
+             reader)",
+            paper.account_id,
+            paper.env_file.display()
+        );
+    }
+    Ok(Some(warning))
 }
 
 /// The broker view's default token cache under the repository root
@@ -3646,6 +3823,9 @@ fn generate(operator: OperatorFile, now_ns: i64, staged: bool) -> Result<Generat
     }
     if let Some(live) = live_identity(&operator)? {
         warnings.push(live);
+    }
+    if let Some(isolated) = paper_execd_identity(&operator)? {
+        warnings.push(isolated);
     }
     live_token_caches(&operator)?;
     if !operator.paper.is_empty() {
@@ -4085,6 +4265,12 @@ fn generate(operator: OperatorFile, now_ns: i64, staged: bool) -> Result<Generat
     let live_task = live_execd_task_xml(&operator);
     if let Some(bytes) = &live_task {
         written.push((&live_task_path, bytes));
+    }
+    // The isolated paper execd's (owner decision 7), likewise.
+    let paper_task_path = out.join(PAPER_EXECD_TASK_FILE);
+    let paper_task = paper_execd_task_xml(&operator);
+    if let Some(bytes) = &paper_task {
+        written.push((&paper_task_path, bytes));
     }
     for (path, bytes) in written {
         let path = at(path);
