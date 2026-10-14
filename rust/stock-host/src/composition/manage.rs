@@ -609,7 +609,7 @@ use stock_position::policies::focus::{
 use stock_position::policies::forecast::{
     ExitForecastParams, ForecastInputs, compute_exit_forecast,
 };
-use stock_position::policies::ladder::{LadderAddFacts, LadderFacts, LadderParams, PlaybookStop};
+use stock_position::policies::ladder::{LadderAddFacts, LadderFacts, LadderParams};
 use stock_position::policies::pyramid::PyramidParams;
 use stock_position::{
     BrokerTruth, EntryOpen, ExitReason, FillId, ForecastLean, HoldPolicy, KillState,
@@ -3171,8 +3171,8 @@ pub struct ManageMemory {
     support_playbook: Option<String>,
     /// STR-32 §2 PB-MOM: the structure low of the lot's first session ([`mom_day_low`]), frozen at
     /// the first decision after that session — the swing's hard stop from then on, offered
-    /// raise-only ([`playbook_stop`]); absent for every other lot, so every sidecar written before
-    /// it reads and writes as it did.
+    /// raise-only (the pm table's `raise_stop(mom_day_low)` row); absent for every other lot, so
+    /// every sidecar written before it reads and writes as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mom_day_low: Option<Price>,
     /// CODEMAP A11 (정민님 "모르는 값 금지·원인 명시"): each judgement the M1 lane could not feed —
@@ -5703,7 +5703,6 @@ fn ladder_facts(
     spec: &LadderSpec,
     scale: u8,
     now: i64,
-    add_context: AddContext,
 ) -> Result<(LadderFacts, Option<i64>), ManageError> {
     let empty = LadderFacts {
         daily_higher_low: None,
@@ -5783,189 +5782,19 @@ fn ladder_facts(
         _ => None,
     };
     let higher_end = higher.map(|(idx, _)| daily_end[idx]);
-    // STR-32 WP6: a playbook lot's PM variant (module doc of
-    // `stock_strategy::playbook::pm`); a person's lot's by its own grant (§9-3 X3).
-    let playbook = match lot_rule(spec, lot) {
-        Some(rule) => {
-            let trail_bars = |minutes: u32| -> Vec<Bar> {
-                match minutes {
-                    15 => series(Timeframe::M15).0,
-                    // M3: the M1 lane rolled into whole three-minute buckets.
-                    _ => roll_minutes(&series(Timeframe::M1).0, minutes),
-                }
-            };
-            let read = PlaybookRead {
-                daily: &daily,
-                daily_end: &daily_end,
-                daily_atr,
-                first,
-                now,
-                scale,
-                add_context,
-            };
-            playbook_stop(lot, &rule, spec, &read, &trail_bars)?
-        }
-        None => None,
-    };
     Ok((
         LadderFacts {
             daily_higher_low: higher.map(|(_, price)| price),
             daily_atr,
             intraday_low,
             add,
-            playbook,
+            // A playbook lot raises and adds by the pm machine on the feature layer's columns
+            // (trail swing low, switch EMA, add triggers): the reducer's own playbook proposal
+            // is the counterfactual arms' alone.
+            playbook: None,
         },
         higher_end,
     ))
-}
-
-/// The PM variant's stop for a playbook lot (STR-32 WP6): the lot's playbook
-/// from its candidate's pair in `rule` (an intraday momentum rule's lot is
-/// PB-MOM), the variant's numbers (`pm::params`), and `pm::raise` over the
-/// lot's average, frozen 1 R, high water, legs, the trail TF's latest
-/// confirmed swing low since the first fill and the variant's D1 EMA. PB-MOM
-/// trails M3 in its first session and M15 after the close
-/// (`PmParams::after_close`), its first session's structure low then its hard
-/// stop ([`mom_day_low`], `PM_MOM_DAY_LOW`). The proposal names the reducer's rules:
-/// break-even `BREAKEVEN_ARM`, a swing low or the EMA `STRUCTURE_BREAKEVEN`;
-/// its record code (`pm::record_code`) goes on the raise's PM link.
-/// `None` = the lot is no playbook lot (its pair unknown to the rule).
-fn playbook_stop(
-    lot: &ManagedLot,
-    rule: &DiscoveryRule,
-    spec: &LadderSpec,
-    read: &PlaybookRead<'_>,
-    trail_bars: &dyn Fn(u32) -> Vec<Bar>,
-) -> Result<Option<PlaybookStop>, ManageError> {
-    use stock_strategy::playbook::pm::{self, AddTrigger, MovingAverage, PmFacts, RaiseReason};
-    let PlaybookRead {
-        daily,
-        daily_end,
-        daily_atr,
-        first,
-        now,
-        scale,
-        add_context,
-    } = *read;
-    let Some(playbook) = lot_playbook(lot, rule) else {
-        return Ok(None);
-    };
-    let params = pm::params(pm::variant_of(playbook));
-    let state = lot.state();
-    // 1 R = the average less the plan's H (`initial_stop`, the V2 scenario's
-    // hard stop; moved only by a capital action's re-base), never the stop in
-    // force: a raised stop would shrink R and arm each step early, and a stop
-    // at the average would leave no R at all — no EMA switch, no trail (lead
-    // 46 pre-install review 2026-10-13).
-    let Some(risk) = playbook_risk(state.initial_stop(), state.avg_price()) else {
-        return Ok(Some(PlaybookStop {
-            proposal: None,
-            reason: None,
-            max_adds: params.max_adds,
-            add_trigger: None,
-        }));
-    };
-    // PB-MOM after its first session: the swing trail of the after-close TF.
-    let tz = stock_data::calendar::market_tz(lot.market());
-    let first_day = stock_data::calendar::local_datetime(first, tz).date_naive();
-    let today = stock_data::calendar::local_datetime(now, tz).date_naive();
-    let trail_tf = match params.after_close {
-        Some(after) if today > first_day => after.trail_tf,
-        _ => params.trail_tf,
-    };
-    let trail = trail_bars(trail_tf.minutes());
-    let swing_low = fractal_pivots(&trail, spec.pivot_bars)
-        .into_iter()
-        .rfind(|pivot| pivot.kind == SwingKind::Low && trail[pivot.idx].ts_ns() >= first)
-        .map(|pivot| pivot.price);
-    let switch_ma = match params.switch_ma {
-        Some(MovingAverage::D1Ema(period)) => {
-            let closes: Vec<Price> = daily.iter().map(Bar::close).collect();
-            let period = usize::try_from(period).unwrap_or(usize::MAX);
-            match ema_series(&closes, period) {
-                Ok(values) => values.last().copied().flatten().and_then(|value| {
-                    let scaled = (value * 10f64.powi(i32::from(scale))).round();
-                    #[allow(clippy::cast_possible_truncation)]
-                    (scaled.is_finite() && scaled > 0.0 && scaled < 9.0e15)
-                        .then(|| Price::new(scaled as i64, scale).ok())
-                        .flatten()
-                }),
-                Err(_) => None,
-            }
-        }
-        None => None,
-    };
-    let all_legs_filled = ladder_legs_done(state);
-    let average = state.avg_price();
-    let facts = PmFacts {
-        average,
-        risk,
-        high_water: lot.memory.high_water.unwrap_or(average),
-        all_legs_filled,
-        trail_swing_low: swing_low,
-        switch_ma,
-        breakeven_cost_bps: spec.breakeven_cost_bps,
-    };
-    let raised = pm::raise(&params, &facts);
-    let mut proposal = raised.map(|(price, reason)| {
-        let rule = match reason {
-            RaiseReason::Breakeven => Rule::BreakevenArm,
-            RaiseReason::SwingLow | RaiseReason::MovingAverage => Rule::StructureBreakeven,
-        };
-        (rule, price)
-    });
-    let mut reason = raised.map(|(_, reason)| pm::record_code(reason, &params, trail_tf));
-    // STR-32 §2 PB-MOM after its first session: that session's structure low is the swing's hard
-    // stop ([`mom_day_low`], frozen on the sidecar) — offered while it is the higher (raise-only
-    // stays the reducer's).
-    if params.after_close.is_some()
-        && today > first_day
-        && let Some(low) = lot.memory.mom_day_low
-        && low.scale() == scale
-        && proposal.is_none_or(|(_, level)| low.raw() > level.raw())
-    {
-        proposal = Some((Rule::StructureBreakeven, low));
-        reason = Some(pm::MOM_DAY_LOW_CODE);
-    }
-    // The variant's add (STR-32 WP6, lead 46 pre-install review 5): decided on the latest
-    // completed bar; the policy adds on it alone, under §7-1b's safety (stop ≥ average,
-    // one add, the size, the stop it brings).
-    let rvol_ok = add_context
-        .rvol
-        .is_some_and(|rvol| rvol >= add_context.rvol_min);
-    let fired = match params.add {
-        AddTrigger::PullbackHighBreak => {
-            rvol_ok && pullback_high_break(daily, daily_end, first, &trail)
-        }
-        AddTrigger::NewHighOnVolume => rvol_ok && new_high_close(first, &trail),
-        AddTrigger::BreakoutPullbackReclaim => {
-            match (
-                lot.memory.breakout.map(|mark| mark.pivot),
-                daily_atr,
-                add_context.buffer_bps,
-            ) {
-                (Some(pivot), Some(atr), Some(buffer_bps)) => {
-                    let half = i128::from(atr.raw())
-                        * i128::from(stock_strategy::lifecycle::BRK_PB_BAND_ATR_PPM)
-                        / 1_000_000;
-                    breakout_pullback_reclaim(
-                        pivot,
-                        i64::try_from(half).unwrap_or(i64::MAX),
-                        buffer_bps,
-                        first,
-                        &trail_bars(5),
-                    )
-                }
-                _ => false,
-            }
-        }
-    };
-    Ok(Some(PlaybookStop {
-        proposal,
-        reason,
-        max_adds: params.max_adds,
-        add_trigger: fired.then(|| params.add.code()),
-    }))
 }
 
 /// The discovery rule a lot's playbook is read under ([`lot_playbook`]): its package's
@@ -6086,69 +5915,6 @@ fn session_structure_low(m1: &[Bar], pivot_bars: usize) -> Option<Price> {
         .rfind(|pivot| pivot.kind == SwingKind::Low)
         .map(|pivot| pivot.price)
         .or_else(|| m3.iter().map(Bar::low).min_by_key(|low| low.raw()))
-}
-
-/// What [`playbook_stop`] reads beyond the lot (the daily lane, its D1 ATR, the instants and
-/// the add's context).
-#[derive(Clone, Copy)]
-struct PlaybookRead<'a> {
-    daily: &'a [Bar],
-    daily_end: &'a [i64],
-    daily_atr: Option<Price>,
-    first: i64,
-    now: i64,
-    scale: u8,
-    add_context: AddContext,
-}
-
-/// What a playbook lot's add trigger reads beyond its bars (STR-32 WP6): the session's RVOL
-/// (`SESSION.ACTIVITY` `tick_rvol`, when a decision may read it), the package's minimum
-/// (`anticipatory_rvol_min`, the bar the entry hold reads) and its `X` buffer.
-#[derive(Clone, Copy, Debug, Default)]
-struct AddContext {
-    rvol: Option<f64>,
-    rvol_min: f64,
-    buffer_bps: Option<u32>,
-}
-
-/// PM-PULL's add ([`stock_strategy::playbook::pm::AddTrigger::PullbackHighBreak`], "눌림 고점
-/// 돌파 + 거래량"): the pullback's high = the highest high of the last
-/// [`super::score_geometry::PULLBACK_WINDOW`] completed D1 bars ending at or before the first
-/// fill (the pullback the lot bought into, `no_news_window`'s start); the latest trail bar
-/// since the fill closed over it and the one before it did not — the break, once.
-fn pullback_high_break(daily: &[Bar], daily_end: &[i64], first: i64, trail: &[Bar]) -> bool {
-    let before: Vec<&Bar> = daily
-        .iter()
-        .zip(daily_end)
-        .filter(|(_, end)| **end <= first)
-        .map(|(bar, _)| bar)
-        .collect();
-    let window = &before[before
-        .len()
-        .saturating_sub(super::score_geometry::PULLBACK_WINDOW)..];
-    let Some(high) = window.iter().map(|bar| bar.high().raw()).max() else {
-        return false;
-    };
-    let since: Vec<&Bar> = trail.iter().filter(|bar| bar.ts_ns() >= first).collect();
-    match since.as_slice() {
-        [.., previous, last] => last.close().raw() > high && previous.close().raw() <= high,
-        [last] => last.close().raw() > high,
-        [] => false,
-    }
-}
-
-/// PM-MOM's add ([`stock_strategy::playbook::pm::AddTrigger::NewHighOnVolume`], "새 고가 +
-/// 거래량"): the latest trail bar since the first fill closed over every earlier one's high.
-fn new_high_close(first: i64, trail: &[Bar]) -> bool {
-    let since: Vec<&Bar> = trail.iter().filter(|bar| bar.ts_ns() >= first).collect();
-    let Some((last, earlier)) = since.split_last() else {
-        return false;
-    };
-    earlier
-        .iter()
-        .map(|bar| bar.high().raw())
-        .max()
-        .is_some_and(|high| last.close().raw() > high)
 }
 
 /// How near under a resistance band's low the price comes before the zone machine watches
@@ -6359,53 +6125,6 @@ fn withdraw_zone_legs(
         want_cancel(work, lot, intent, CancelReason::PyramidWithdrawsPlan)?;
     }
     Ok(())
-}
-
-/// The first M5 bar at or after `since_ns` whose low reaches `touch`, then the M5 reclaim over
-/// `band_low` (`confirm::reclaim`, its floor `band_low` less the buffer) confirmed on the
-/// latest bar.
-fn band_reclaim(touch: i128, band_low: Price, buffer_bps: u32, since_ns: i64, m5: &[Bar]) -> bool {
-    let since: Vec<Bar> = m5
-        .iter()
-        .filter(|bar| bar.ts_ns() >= since_ns)
-        .copied()
-        .collect();
-    let Some(at) = since
-        .iter()
-        .position(|bar| i128::from(bar.low().raw()) <= touch)
-    else {
-        return false;
-    };
-    match stock_data::confirm::reclaim(&since[at..], band_low, buffer_bps) {
-        Ok(stock_data::confirm::Decision::Confirmed(verdict)) => {
-            at + verdict.index + 1 == since.len()
-        }
-        _ => false,
-    }
-}
-
-/// PM-BRK's add ([`stock_strategy::playbook::pm::AddTrigger::BreakoutPullbackReclaim`],
-/// "돌파 뒤 첫 눌림(PB-BRK-PB) 성공 시 불타기"): after the first fill, the first M5 bar whose low
-/// reached the breakout band (`pivot + half`, the band `pivot ± 0.5 D1 ATR` the factory's
-/// PB-BRK-PB reads) starts the pullback; the M5 reclaim over it (`stock_data::confirm::reclaim`,
-/// its floor `pivot − half` less the buffer) confirmed on the latest bar.
-fn breakout_pullback_reclaim(
-    pivot: Price,
-    half: i64,
-    buffer_bps: u32,
-    first: i64,
-    m5: &[Bar],
-) -> bool {
-    let Ok(band_low) = Price::new(pivot.raw().saturating_sub(half), pivot.scale()) else {
-        return false;
-    };
-    band_reclaim(
-        i128::from(pivot.raw()) + i128::from(half),
-        band_low,
-        buffer_bps,
-        first,
-        m5,
-    )
 }
 
 /// The completed bars `(bar, end)` of `instrument`'s `tf` lane a decision at `now` may read,
@@ -12559,79 +12278,6 @@ mod tests {
             None,
             "a partial bucket is no bar"
         );
-    }
-
-    /// The playbook adds' bar readings (STR-32 WP6, lead 46 pre-install review 5).
-    /// PM-PULL: the pullback's high is 10,500 (the highest of the D1 bars before the fill);
-    /// the latest M15 close 10,520 over it after one at 10,480 is the break; a second close
-    /// over it is not. PM-MOM: a close over every earlier high since the fill. PM-BRK: pivot
-    /// 10,000, half band 100: a bar touching 10,100 then a higher low closing over the touch
-    /// bar's high reclaims; a close under the floor first does not.
-    #[test]
-    fn the_playbook_adds_read_their_bars() {
-        let p = |raw: i64| Price::new(raw, 0).expect("price");
-        let minute = 60_000_000_000_i64;
-        let bar = |start: i64, open: i64, high: i64, low: i64, close: i64| {
-            Bar::new(start, p(open), p(high), p(low), p(close), 1_000).expect("bar")
-        };
-        let day = 24 * 60 * minute;
-        let first = 10 * day;
-        let daily = vec![
-            bar(8 * day, 10_200, 10_500, 10_100, 10_300),
-            bar(9 * day, 10_300, 10_350, 9_900, 10_000),
-        ];
-        let daily_end = vec![8 * day + 390 * minute, 9 * day + 390 * minute];
-        let m15 = |k: i64, close: i64| {
-            bar(
-                first + 15 * minute * k,
-                10_400,
-                close.max(10_450),
-                10_380,
-                close,
-            )
-        };
-        let broke = vec![m15(1, 10_480), m15(2, 10_520)];
-        assert!(pullback_high_break(&daily, &daily_end, first, &broke));
-        let again = vec![m15(1, 10_480), m15(2, 10_520), m15(3, 10_530)];
-        assert!(!pullback_high_break(&daily, &daily_end, first, &again));
-        assert!(!pullback_high_break(
-            &daily,
-            &daily_end,
-            first,
-            &[m15(1, 10_480)]
-        ));
-
-        assert!(new_high_close(first, &[m15(1, 10_480), m15(2, 10_520)]));
-        assert!(!new_high_close(first, &[m15(1, 10_480), m15(2, 10_460)]));
-        assert!(!new_high_close(first, &[m15(1, 10_480)]));
-
-        let m5 = |k: i64, open: i64, high: i64, low: i64, close: i64| {
-            bar(first + 5 * minute * k, open, high, low, close)
-        };
-        let reclaimed = vec![
-            m5(1, 10_250, 10_260, 10_150, 10_160),
-            m5(2, 10_160, 10_170, 10_080, 10_100),
-            m5(3, 10_100, 10_200, 10_090, 10_190),
-        ];
-        assert!(breakout_pullback_reclaim(
-            p(10_000),
-            100,
-            50,
-            first,
-            &reclaimed
-        ));
-        let failed = vec![
-            m5(1, 10_250, 10_260, 10_150, 10_160),
-            m5(2, 10_160, 10_170, 9_800, 9_850),
-            m5(3, 9_870, 10_200, 9_860, 10_190),
-        ];
-        assert!(!breakout_pullback_reclaim(
-            p(10_000),
-            100,
-            50,
-            first,
-            &failed
-        ));
     }
 
     /// PB-BRK 실패 돌파: pivot 10,000, buffer 50 bp (floor 9,950). The breakout M1 bar
