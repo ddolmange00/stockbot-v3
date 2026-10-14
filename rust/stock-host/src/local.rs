@@ -23,7 +23,11 @@
 //! --stockctl-config`, `[execd_task]`, `logs/paper-execd.log`), and that execd
 //! opens no paper venue unless its token and command line are the principals
 //! `host_deployment.json` pins (`PAPER_IDENTITY_MISMATCH`) and its inputs are
-//! written by the trusted principals alone (`PAPER_INPUT_WRITABLE`).
+//! written by the trusted principals alone (`PAPER_INPUT_WRITABLE`). Either
+//! adopted execd's cold-boot inventory is the one the elevated stockctl took
+//! and handed down before it ran the task (`supervisor::handoff`,
+//! `EXECD_INVENTORY_HANDOFF_*`): its own account cannot list the
+//! scheduled-task store.
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -952,6 +956,32 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         ));
     }
     let paper_permitted = paper_declared && deployment.permits_paper_credentials();
+    // An adopted execd — the live execd, the isolated paper execd: one rule over both roles —
+    // runs as its own account, which cannot list the scheduled-task store, so its cold-boot
+    // inventory is the one the elevated stockctl took and handed down into the runtime's state
+    // directory before it ran this task (`supervisor::handoff`): judged by the same verify and
+    // the same observation_max_age_ns at the cutover below and on every host sample, written
+    // by the runtime principal host_deployment.json pins (or SYSTEM, Administrators,
+    // TrustedInstaller) alone, taken on this host. Absent, incomplete, stale, foreign or
+    // writable refuses the boot at the cutover below with EXECD_INVENTORY_HANDOFF_<reason>; it
+    // never falls back to its own scan. A spawned execd takes its own scan, as it always has.
+    let deployment = if options.adopted {
+        let runtime_state = options.shared_state.as_deref().ok_or(HostError::Contract(
+            "an adopted execd's cold-boot inventory is handed down into the runtime's state \
+             directory: --shared-state PATH",
+        ))?;
+        let runtime_sid = match options.execd_role {
+            ExecdRole::Live => deployment
+                .live_identity_pin()
+                .map(|pin| pin.runtime_sid.clone()),
+            ExecdRole::Shadow => deployment
+                .paper_identity_pin()
+                .map(|pin| pin.runtime_sid.clone()),
+        };
+        deployment.with_inventory_handoff(runtime_state, runtime_sid)?
+    } else {
+        deployment
+    };
     deployment.verify_rollback()?;
     // THE cutover step, before any SQLite file exists: a live legacy daemon, an autostart
     // residue or an unflat legacy book refuses the boot instead of latching the Python fence

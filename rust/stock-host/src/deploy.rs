@@ -2488,19 +2488,21 @@ fn stockctl_files(
     let mut collector = None;
     let mut broker_view = None;
     let mut live_execd = None;
-    let mut execd_task = None;
+    // Owner decision 7: an isolated deployment's execd is started by its task as
+    // identities.execd_sid and adopted by stockctl ([`paper_execd_identity`] checked the
+    // identity before). The first boot's file (no shadow config) spawns it as before - step
+    // o's decision, [`adopts_execd`]: the task's one action names the Shadow file, and a
+    // first boot opens no venue.
+    let execd_task = adopts_execd(
+        operator.deployment.isolated_service_identity,
+        shadow.is_none(),
+    )
+    .then(|| ExecdTaskToml {
+        task: PAPER_EXECD_TASK.to_owned(),
+        pipe_namespace: ids.pipe_namespace.clone(),
+        sid: ids.execd_sid.clone(),
+    });
     if let Some((path, sha256)) = shadow {
-        // Owner decision 7: an isolated deployment's execd is started by its task as
-        // identities.execd_sid and adopted by stockctl ([`paper_execd_identity`] checked
-        // the identity before). The first boot's file spawns it as before: the task's one
-        // action names this file, and a first boot opens no venue.
-        if operator.deployment.isolated_service_identity {
-            execd_task = Some(ExecdTaskToml {
-                task: PAPER_EXECD_TASK.to_owned(),
-                pipe_namespace: ids.pipe_namespace.clone(),
-                sid: ids.execd_sid.clone(),
-            });
-        }
         // The live accounts' execd and the runtime's second link to it
         // (`[[live]]`, `live_identity` checked the identity before).
         if let Some(live_sid) = ids
@@ -3426,6 +3428,38 @@ pub const PAPER_EXECD_TASK: &str = "\\STOCK\\STOCK Paper execd";
 /// Its task definition beside the deployment's files ([`paper_execd_task_xml`]):
 /// registered once, at install, by the owner.
 pub const PAPER_EXECD_TASK_FILE: &str = "paper_execd_task.xml";
+
+/// Whether a `stockctl.toml` adopts the Shadow / paper execd through
+/// [`PAPER_EXECD_TASK`] (`[execd_task]`): the Shadow file of a deployment
+/// declaring `isolated_service_identity = true`, and nothing else.
+///
+/// Step o's decision (lead 6e, 2026-10-15): the first boot's file
+/// ([`FIRST_BOOT_FILE`], deploy step o's migration boot — no runner, no venue,
+/// no collector) **never** adopts, isolation or not. Execd is spawned there
+/// as the deploy script's own elevated user, and that identity differing from
+/// `identities.execd_sid` is accepted because the boot trades nothing: it is
+/// given no `--shadow-config`, so it opens no venue and reads no credential
+/// (`local.rs`: no paper venue is declared, so no paper identity or input
+/// check runs), and it takes its own cold-boot inventory as the very user its
+/// runtime runs as — the runtime's own cutover gates that boot first, so the
+/// execd's completes whenever the runtime's did (the Shadow steps run in an
+/// administrator console) — and no inventory is handed down or written
+/// (`supervisor::handoff`). Adoption is the one of the two that could hang or
+/// trade:
+///
+/// * the task's one fixed action names the Shadow `stockctl.toml`, so a task
+///   run from the first boot would start the Shadow / paper execd with its
+///   venues — not a migration boot;
+/// * the first boot's stop waits on broker evidence nothing states
+///   (`RECONCILE_PENDING_BROKER`, 2026-10-12, `deploy-20261006.ps1`
+///   `Stop-FirstBoot`) and is bounded only because stockctl's exit path
+///   terminates the execd it spawned; an adopted execd is never terminated by
+///   stockctl — only its task ended through `schtasks /End`, which step o has
+///   never exercised — and a process of another account left running keeps
+///   step o waiting on it.
+fn adopts_execd(isolated_service_identity: bool, first_boot: bool) -> bool {
+    isolated_service_identity && !first_boot
+}
 
 /// The live execd's scheduled task ([`execd_task_xml`]) when `[[live]]` is
 /// declared: principal `identities.live_execd_sid`, action
@@ -4968,6 +5002,20 @@ impl Generated {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Step o's decision: the first boot never adopts execd, isolated or not —
+    /// it is spawned as the deploy script's user and opens no venue; only the
+    /// Shadow file of an isolated deployment adopts it through its task.
+    #[test]
+    fn the_first_boot_never_adopts_execd() {
+        assert!(adopts_execd(true, false), "the isolated Shadow file adopts");
+        assert!(!adopts_execd(true, true), "the isolated first boot spawns");
+        assert!(
+            !adopts_execd(false, false),
+            "without the isolation: spawned"
+        );
+        assert!(!adopts_execd(false, true));
+    }
 
     /// Item A: a reader of the state directory finds execd's files where they
     /// are — its own directory once its execution file is there, else the state

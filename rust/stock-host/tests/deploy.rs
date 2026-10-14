@@ -2874,6 +2874,38 @@ fn an_isolated_execd_is_adopted_through_its_task_and_its_account_is_pinned() {
         first.execd_state_dir.as_deref(),
         Some(execd_state.as_path())
     );
+    // Step o's decision (`deploy::adopts_execd`): under the isolation the
+    // first boot still spawns execd - stockctl adopts nothing from this file,
+    // so it hands down no inventory and the spawned execd takes its own - and
+    // gives it no shadow config, so it opens no venue and reads no credential
+    // as the deploy script's user. Its arguments are otherwise the Shadow
+    // file's: the same principals on the same pipe, the same state directories.
+    assert!(first.adopted(AdoptedRole::Primary).is_none());
+    assert!(first.adopted(AdoptedRole::Live).is_none());
+    assert!(
+        !first
+            .execd_args
+            .iter()
+            .any(|arg| arg.starts_with("--shadow-config")),
+        "{:?}",
+        first.execd_args
+    );
+    let without_shadow: Vec<&String> = {
+        let mut kept = Vec::new();
+        let mut args = stockctl.execd_args.iter();
+        while let Some(flag) = args.next() {
+            let value = args.next().expect("every flag has a value");
+            if !flag.starts_with("--shadow-config") {
+                kept.extend([flag, value]);
+            }
+        }
+        kept
+    };
+    assert_eq!(
+        first.execd_args.iter().collect::<Vec<_>>(),
+        without_shadow,
+        "the Shadow file's execd arguments without its shadow config"
+    );
 
     // The task definition.
     let xml = task_xml(&world, deploy::PAPER_EXECD_TASK_FILE);
