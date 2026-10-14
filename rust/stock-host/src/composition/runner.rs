@@ -9004,6 +9004,19 @@ impl Runner {
             Ok(entry) => entry,
             Err(refusal) => return Ok(refused(refusal)),
         };
+        // `AGENTS.md` §2's line on a held pair (owner 10-15, audit #5 MED-2): a person's second
+        // entry — or an entry's remainder — buys above every held lot's stop, never into one's
+        // armed breach; below the average is theirs to choose.
+        if let Some((code, why)) =
+            self.manage
+                .pair_buy_refusal(&read.key, instrument_id, entry.plan.reservation_price)
+        {
+            return Ok(refused(if code == human::BELOW_INVALIDATION {
+                HumanRefusal::new(human::BELOW_INVALIDATION, why)
+            } else {
+                unplaceable(format!("{code}: {why}"))
+            }));
+        }
         let reserved = i128::from(entry.plan.reservation_price.raw()) * i128::from(qty.raw())
             + i128::from(entry.plan.fee_budget.raw());
         if reserved > i128::from(view.cash_available.raw()) {
@@ -9520,10 +9533,16 @@ impl Runner {
                 cause: intent,
                 code: Some(HUMAN_ORDER_ISSUED.to_owned()),
             }),
+            // At or under the stop: the line's own code (owner 10-15, audit #5 MED-2).
+            HumanAddOutcome::Refused { code, detail }
+                if code == super::human::BELOW_INVALIDATION =>
+            {
+                refused(HumanRefusal::new(super::human::BELOW_INVALIDATION, detail))
+            }
             HumanAddOutcome::Refused { code, detail } => {
                 refused(unplaceable(format!("{code}: {detail}")))
             }
-            // §9-3 U9's buy rule: a take-profit of the pair stands down first.
+            // A person's sell resting on the pair: the add waits (`HUMAN_SELL_RESTING`).
             HumanAddOutcome::Waits { code, detail } => Placing::Waits(HumanRefusal::new(
                 super::human::HUMAN_ORDER_BLOCKED,
                 format!("{code}: {detail}"),

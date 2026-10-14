@@ -3238,6 +3238,16 @@ impl PositionState {
         }
     }
 
+    /// The state with its 1R budget at `budget` — a person's add alone raises it
+    /// ([`crate::PositionEvent::HumanAddRequested`], owner-decision 9); every other event keeps
+    /// it frozen ([`crate::Invariant::RiskBudgetFixed`]).
+    pub(crate) fn with_initial_risk_1r(&self, budget: Money) -> PositionState {
+        PositionState {
+            initial_risk_1r: budget,
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn with_kill(&self, kill: KillState) -> PositionState {
         PositionState {
             kill,

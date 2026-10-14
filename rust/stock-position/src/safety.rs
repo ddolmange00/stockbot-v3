@@ -12,9 +12,10 @@
 use crate::error::{Invariant, PositionError};
 use crate::intent::{PositionIntent, Purpose, Side};
 use crate::state::{
-    KillState, LotOrigin, PositionPhase, PositionState, RungKind, RungStatus, Sleeve, whole_shares,
+    KillState, LotOrigin, PositionPhase, PositionState, RungId, RungKind, RungStatus, Sleeve,
+    whole_shares,
 };
-use stock_domain::numeric::RoundMode;
+use stock_domain::numeric::{Money, RoundMode};
 
 /// Refuses a state that is already inconsistent.
 ///
@@ -431,19 +432,24 @@ pub fn check_invariants(
     next: &PositionState,
     intents: &[PositionIntent],
 ) -> Result<(), PositionError> {
-    check_invariants_rearming(prev, next, intents, None)
+    check_invariants_rearming(prev, next, intents, None, None)
 }
 
 /// [`check_invariants`] for a transition that may re-arm the ladder leg at
 /// `rearmed` (`PositionEvent::RungRearmed`, `STRATEGY.md` §4-1 재무장): the
 /// one exception to "the rung lifecycle only moves forward" — a `LADDER` rung
 /// that was `REAPED` having bought nothing may become `PLANNED` again at its
-/// planned price and size, naming no order. Nothing else about the rule moves.
+/// planned price and size, naming no order. Nothing else about the rule moves. And for a
+/// person's add (`PositionEvent::HumanAddRequested`, owner 2026-10-15): `human_add` is its rung
+/// and the budget it raises the 1R to — the one transition whose 1R moves, by exactly that, and
+/// whose pyramid rung goes below the average (its price above the stop is the reducer's line,
+/// `Invariant::BelowInvalidation`).
 pub(crate) fn check_invariants_rearming(
     prev: &PositionState,
     next: &PositionState,
     intents: &[PositionIntent],
     rearmed: Option<usize>,
+    human_add: Option<(&RungId, Money)>,
 ) -> Result<(), PositionError> {
     // 1, 2, 6 — the stop is monotone upward — compared on one price basis: a capital
     // action applied by this transition puts the old stop on the new basis first
@@ -472,9 +478,11 @@ pub(crate) fn check_invariants_rearming(
         }
     }
 
-    // 3 — the 1R budget is frozen, and filled plus resting ladder risk fits
-    // inside it (GPT-AUTO-CHECK-8c-0002 P1).
-    if prev.initial_risk_1r() != next.initial_risk_1r() {
+    // 3 — the 1R budget is frozen — a person's add alone raises it, to exactly its budget
+    // (owner-decision 9) — and filled plus resting ladder risk fits inside it
+    // (GPT-AUTO-CHECK-8c-0002 P1).
+    let budget = human_add.map_or(prev.initial_risk_1r(), |(_, budget)| budget);
+    if next.initial_risk_1r() != budget {
         return Err(PositionError::InvariantViolated(Invariant::RiskBudgetFixed));
     }
     if next.total_committed_risk()?.raw() > next.initial_risk_1r().raw() {
@@ -500,7 +508,11 @@ pub(crate) fn check_invariants_rearming(
                 Invariant::PlannedLadderOnly,
             ));
         };
-        if planned.kind() == RungKind::Pyramid {
+        // A person's add is theirs below the average too (owner 2026-10-15): its line is the
+        // stop, which the reducer holds it above.
+        if planned.kind() == RungKind::Pyramid
+            && human_add.is_none_or(|(human_rung, _)| human_rung != rung_id)
+        {
             let in_profit = match next.mark() {
                 Some(mark) => mark.raw() > next.avg_price().raw(),
                 None => false,

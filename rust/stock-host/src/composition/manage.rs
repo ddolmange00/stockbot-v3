@@ -1819,9 +1819,9 @@ pub enum HumanAddOutcome {
     Sent(String),
     /// Not sent, the lot untouched: why, as a code — `LOT_UNKNOWN`, `LOT_NOT_OPEN`,
     /// `LOT_CONTRADICTION`, `LOT_EXITING`, `PLAN_LIVE`, `ADD_LIVE`, `SELL_WORKING`,
-    /// `PRICE_SCALE`, a live cap's (`LIVE_ORDER_NOTIONAL_CAP`, `LIVE_DAILY_NEW_RISK_CAP`), or a
-    /// hold reason's (`ADD_REFUSED` — the reducer's pyramid rules —, `CASH_SHORT`) — and what
-    /// exactly.
+    /// `PRICE_SCALE`, `PROTECTION_DUE`, `BELOW_INVALIDATION` (at or under the stop), a live cap's
+    /// (`LIVE_ORDER_NOTIONAL_CAP`, `LIVE_DAILY_NEW_RISK_CAP`), or a hold reason's (`ADD_REFUSED` —
+    /// the reducer's add rules —, `CASH_SHORT`) — and what exactly.
     Refused {
         /// The code.
         code: String,
@@ -4020,6 +4020,50 @@ impl ManageRuntime {
         self.book.lots.values()
     }
 
+    /// What a person's buy of `instrument` on `account` at `price` meets of the lots the pair holds
+    /// (audit #5 MED-2 as the owner corrected it, 10-15): `PROTECTION_DUE` while a held lot's
+    /// breach arms its protection — no buy into an armed breach — and `BELOW_INVALIDATION` at or
+    /// under a held lot's stop, with what exactly; `None` when the pair holds no share or the
+    /// price is above every held lot's stop. Below the average is the person's to choose.
+    pub fn pair_buy_refusal(
+        &self,
+        account: &AccountKey,
+        instrument: &str,
+        price: Price,
+    ) -> Option<(&'static str, String)> {
+        let held = self.book.lots.values().filter(|lot| {
+            lot.account == *account
+                && lot.instrument() == instrument
+                && !lot.state.phase().is_terminal()
+                && lot.state.qty().raw() > 0
+        });
+        for lot in held {
+            if let Some(due) = lot.state.protection_due_ns() {
+                return Some((
+                    "PROTECTION_DUE",
+                    format!(
+                        "{}'s stop was breached: its protection is due at {due}, no buy beside it",
+                        lot.position_id
+                    ),
+                ));
+            }
+            if let Some(stop) = lot.state.stop()
+                && price.raw() <= stop.raw()
+            {
+                return Some((
+                    "BELOW_INVALIDATION",
+                    format!(
+                        "the price {} is not above {}'s stop {} - the line that invalidates it",
+                        price.raw(),
+                        lot.position_id,
+                        stop.raw()
+                    ),
+                ));
+            }
+        }
+        None
+    }
+
     /// Why the lot `position_id` is leaving (audit #5 MED-1): `LOT_CLOSED`, `LOT_EXITING`,
     /// `PROTECTION_DUE` (its stop breached, the protective sell due) or `SCENARIO_EXIT` (an exit by
     /// the average, or a starter's exit, decided); `None` for a lot that holds on, or none
@@ -4592,12 +4636,13 @@ impl ManageRuntime {
     /// A person's `ADD` ([`HumanAddRequest`], `plan/impl/STAGE-BOUNDARIES.md` §9-3, U5d; lead 6e
     /// 10-15): a `PYRAMID` rung of the shares they asked at their limit
     /// (`PositionEvent::HumanAddRequested`) — the system's own sizing of its adds (×0.5 of the
-    /// previous leg, at most three) does not apply; every safety line does: in profit (no
-    /// 물타기, `AGENTS.md` §2) on the instrument's fresh bid ([`HumanAddRequest::mark`], fed to
-    /// the books first — audit #4 MED-1), no breach of the stop armed (`PROTECTION_DUE`), one add
-    /// at a time, the stop in force below the add's price, and the
-    /// frozen 1R the person chose at the entry, at the stop in force (`ADD_REFUSED: RISK_BUDGET:
-    /// …`, the stop it must rise to first — [`ManageRuntime::on_human_stop_raise`]) — sent as a
+    /// previous leg, at most three) does not apply, nor its in-profit condition: below the average
+    /// is the person's to choose, at or under the stop never (`BELOW_INVALIDATION`, `AGENTS.md`
+    /// §2's line, owner 10-15). Every other safety line does: the instrument's fresh bid
+    /// ([`HumanAddRequest::mark`]) fed to the books first and no breach of the stop armed
+    /// (`PROTECTION_DUE`), one add at a time. It raises the lot's 1R by its own risk at the stop
+    /// in force (owner-decision 9, `risk_budget_from` → `risk_budget_to` on its link: "위험 예산
+    /// X → Y") — sent as a
     /// `LIMIT` `BUY` for their time in force, actor `HUMAN`, the popup's amount confirmation on
     /// the intent ([`Cause::HumanAdd`]). It never sizes the person's shares down and never
     /// cancels an order for them: a
@@ -10081,29 +10126,6 @@ enum AddRequest {
     },
 }
 
-/// `RISK_BUDGET: …` — a person's add of `qty` at `limit` the lot's frozen 1R does not hold at the
-/// stop in force (lead 6e 10-15): the stop it must rise to first ([`STOP_RAISE`] is the person's
-/// own command for it).
-fn risk_budget_detail(lot: &ManagedLot, qty: Qty, limit: Price) -> Result<String, ManageError> {
-    let required =
-        stock_position::human_add_required_stop(&lot.state, qty, limit, Some(lot.market()))?;
-    Ok(format!(
-        "RISK_BUDGET: the stop {} must rise to {} or above first - the add's {} at {} would take \
-         the lot past the 1R {} its entry chose",
-        lot.state
-            .stop()
-            .map_or_else(|| "-".to_owned(), |stop| stop.raw().to_string()),
-        required.map_or_else(|| "-".to_owned(), |stop| stop.raw().to_string()),
-        qty.raw(),
-        limit.raw(),
-        lot.state.initial_risk_1r().raw()
-    ))
-}
-
-/// The person's command that raises a held lot's stop (`plan/impl/STAGE-BOUNDARIES.md` §9-3,
-/// U8): what a [`HumanAddOutcome`] refused `RISK_BUDGET` asks of them first.
-pub const STOP_RAISE: &str = "STOP_RAISE";
-
 /// What became of one planned add.
 enum Added {
     /// Sent: its intent id.
@@ -10202,17 +10224,9 @@ fn emit_add(
         // to froze its lot; that leg is now folded before it is sent,
         // `LADDER_UNDER_STOP`, and any other refusal is held here).
         Err(error) => {
-            // A person's add past the 1R they chose: what the stop must rise to first.
-            let detail = match (human, &error) {
-                (
-                    Some((qty, limit)),
-                    PositionError::InvariantViolated(stock_position::Invariant::RiskBudgetFixed),
-                ) => risk_budget_detail(lot, qty, limit)?,
-                _ => error.to_string(),
-            };
             return Ok(Added::Held(
                 HoldReason::AddRefused,
-                Some(detail),
+                Some(error.to_string()),
                 HoldEvidence {
                     intent_id: Some(intent_id),
                     ..HoldEvidence::default()
@@ -11322,6 +11336,21 @@ fn human_add(
             ),
         );
     }
+    // `AGENTS.md` §2's line (owner 10-15): below the average is the person's to choose, at or
+    // under the stop — the line that invalidates the lot — never.
+    if let Some(stop) = lot.state.stop()
+        && request.limit.raw() <= stop.raw()
+    {
+        return refused(
+            "BELOW_INVALIDATION",
+            format!(
+                "the add's price {} is not above {lot_id}'s stop {} - the line that invalidates \
+                 it",
+                request.limit.raw(),
+                stop.raw()
+            ),
+        );
+    }
     // A live account's caps: the person's shares fit whole or the add is refused — never cut.
     let spent = work
         .live_spent
@@ -11392,6 +11421,14 @@ fn human_add(
     let intent_id = decision.id(lot);
     let mut evidence = request.evidence.clone();
     evidence.push(observation("human_add_qty", request.quantity)?);
+    // Owner-decision 9: the add raises the lot's 1R by its own risk at the stop in force — on its
+    // link as "위험 예산 X → Y" (the reducer moves the budget, `HumanAddRequested`).
+    let budget = stock_position::human_add_budget(&lot.state, request.quantity, request.limit)?;
+    evidence.push(observation(
+        "risk_budget_from",
+        lot.state.initial_risk_1r(),
+    )?);
+    evidence.push(observation("risk_budget_to", budget)?);
     match emit_add(
         work,
         lot,

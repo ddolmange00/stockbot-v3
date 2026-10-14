@@ -9122,14 +9122,32 @@ fn sent_add(outcome: HumanAddOutcome) -> String {
     }
 }
 
-/// §9-3 U5d (lead 6e 10-15): a person's `ADD` to a lot in profit is a `PYRAMID` rung of the shares
+/// The "위험 예산 X → Y" a person's add's link records (`risk_budget_from`, `risk_budget_to`).
+fn budget_note(batch: &ManageBatch) -> (i128, i128) {
+    let link = pm_link(batch).expect("the add is on the tape");
+    let value = |label: &str| {
+        link.item
+            .numeric()
+            .iter()
+            .find(|n| n.label() == label)
+            .map(|n| n.raw())
+            .expect(label)
+    };
+    (value("risk_budget_from"), value("risk_budget_to"))
+}
+
+/// Money at the parity lot's scale.
+fn won(raw: i64) -> Money {
+    Money::new(raw, 0).expect("money")
+}
+
+/// §9-3 U5d, owner-decision 9 (lead 6e 10-15): a person's `ADD` is a `PYRAMID` rung of the shares
 /// they asked at their limit — a `LIMIT` `BUY` for their time in force, actor `HUMAN`, their amount
-/// confirmation on the intent, under `HUMAN_ADD` — held to the 1R they chose at the entry at the
-/// stop in force: 50 more at 1,560 on 100 at 1,500 with 1R 10,000 needs the stop at 1,454 or
-/// above, so it is refused `RISK_BUDGET` until the person raises the stop (`STOP_RAISE`). One add
-/// at a time.
+/// confirmation on the intent, under `HUMAN_ADD` — and an explicit budget event: 50 more at 1,560
+/// on 100 at 1,500 with the stop at 1,400 raises the lot's 1R from 10,000 by 50 × 160 to 18,000,
+/// on its link as "위험 예산 10,000 → 18,000". No stop raise is asked first. One add at a time.
 #[test]
-fn a_persons_add_is_a_pyramid_rung_of_their_shares_inside_the_1r_they_chose() {
+fn a_persons_add_is_a_pyramid_rung_of_their_shares_and_raises_the_lots_1r() {
     let (mut h, lot) = parity();
     open_gates(&mut h, INSTRUMENT);
     let at = h.at(0, "10:00:00");
@@ -9137,26 +9155,9 @@ fn a_persons_add_is_a_pyramid_rung_of_their_shares_inside_the_1r_they_chose() {
     let mut request = person_add(&lot, 50, 1_560);
     request.tif = TimeInForce::Opg;
     request.confirm_high_value = true;
+    assert_eq!(h.state(&lot).initial_risk_1r(), won(10_000));
 
-    let (batch, budget) = h.human_add(&request, at + NS);
-    assert!(plans(&batch).is_empty());
-    let (code, detail) = refused_add(budget);
-    assert_eq!(code, "ADD_REFUSED");
-    assert!(
-        detail.starts_with("RISK_BUDGET: the stop 1400 must rise to 1454 or above first"),
-        "{detail}"
-    );
-
-    let (_, raised) = h.stop_raise(&lot, 1_460, at + 2 * NS);
-    assert_eq!(
-        raised,
-        StopRaiseOutcome::Raised {
-            from: Some(price(1_400))
-        }
-    );
-    assert_eq!(h.state(&lot).stop(), Some(price(1_460)));
-
-    let (batch, outcome) = h.human_add(&request, at + 3 * NS);
+    let (batch, outcome) = h.human_add(&request, at + NS);
     let intent = sent_add(outcome);
     let (cause, plan) = only_plan(&batch);
     assert_eq!(cause, Cause::HumanAdd);
@@ -9169,40 +9170,42 @@ fn a_persons_add_is_a_pyramid_rung_of_their_shares_inside_the_1r_they_chose() {
         Some(ActionActor::Human)
     );
     assert!(order.high_value_confirmed());
+    assert_eq!(h.state(&lot).initial_risk_1r(), won(18_000));
+    assert_eq!(budget_note(&batch), (10_000, 18_000));
+    assert_eq!(h.state(&lot).stop(), Some(price(1_400)), "no stop moved");
 
-    let (batch, again) = h.human_add(&person_add(&lot, 20, 1_560), at + 4 * NS);
+    let (batch, again) = h.human_add(&person_add(&lot, 20, 1_560), at + 2 * NS);
     assert!(plans(&batch).is_empty());
     assert_eq!(refused_add(again).0, "ADD_REFUSED", "one add at a time");
+    assert_eq!(
+        h.state(&lot).initial_risk_1r(),
+        won(18_000),
+        "nothing raised"
+    );
 }
 
-/// Lead 6e 10-15: a person's adds are not held to the system's own sizing of its adds — the
+/// Owner-decision 9 (lead 6e 10-15): a person's adds are held to none of the system's sizing — the
 /// second, 100 shares after a 50-share add, is more than half the previous leg, and the fourth is
-/// past the system's three — only to the 1R they chose, each after they raised the stop to what
-/// it needs. Their fills move no stop the person's raise does not already hold.
+/// past the system's three — and past the 1R the entry chose: each raises it by its own risk at
+/// the stop in force, 10,000 → 18,000 → 38,000 → 63,000 → 78,000, no stop raised first. Their
+/// fills move no stop and fit the raised 1R.
 #[test]
-fn a_persons_adds_are_held_to_their_1r_never_to_the_systems_sizing() {
+fn a_persons_adds_are_held_to_no_sizing_and_each_raises_the_1r_by_its_own_risk() {
     let (mut h, lot) = parity();
     open_gates(&mut h, INSTRUMENT);
     let mut at = h.at(0, "10:00:00");
-    // (mark, the stop the person raises to, shares, limit): each stop at or over the one the
-    // frozen 1R needs — 1,454, 1,512, 1,552, 1,570.
-    for (step, (mark, stop, qty, limit)) in [
-        (1_560, 1_460, 50, 1_560),
-        (1_600, 1_520, 100, 1_600),
-        (1_650, 1_560, 100, 1_650),
-        (1_700, 1_575, 50, 1_700),
+    // (mark, shares, limit, the 1R after): each add's risk at the stop 1,400.
+    for (step, (mark, qty, limit, budget)) in [
+        (1_560, 50, 1_560, 18_000),
+        (1_600, 100, 1_600, 38_000),
+        (1_650, 100, 1_650, 63_000),
+        (1_700, 50, 1_700, 78_000),
     ]
     .into_iter()
     .enumerate()
     {
         h.mark(INSTRUMENT, at, mark);
-        let (_, raised) = h.stop_raise(&lot, stop, at + NS);
-        assert!(
-            matches!(raised, StopRaiseOutcome::Raised { .. }),
-            "add {}: {raised:?}",
-            step + 1
-        );
-        let (batch, outcome) = h.human_add(&person_add(&lot, qty, limit), at + 2 * NS);
+        let (batch, outcome) = h.human_add(&person_add(&lot, qty, limit), at + NS);
         let intent = sent_add(outcome);
         assert_eq!(
             order_of(&only_plan(&batch).1),
@@ -9210,51 +9213,79 @@ fn a_persons_adds_are_held_to_their_1r_never_to_the_systems_sizing() {
             "add {}",
             step + 1
         );
-        h.submit(&intent, at + 3 * NS);
+        assert_eq!(
+            h.state(&lot).initial_risk_1r(),
+            won(budget),
+            "add {}",
+            step + 1
+        );
+        h.submit(&intent, at + 2 * NS);
         h.fill(
             &intent,
             &format!("fill-add-{step}"),
             qty,
             limit,
-            at + 3 * NS,
+            at + 2 * NS,
         );
         assert_eq!(
             h.state(&lot).stop(),
-            Some(price(stop)),
+            Some(price(1_400)),
             "add {}: its fill moved no stop",
             step + 1
         );
         at += 60 * NS;
     }
     assert_eq!(h.state(&lot).qty().raw(), 400);
+    assert_eq!(h.state(&lot).initial_risk_1r(), won(78_000));
+}
+
+/// `AGENTS.md` §2's line (정민님 10-15, audit #5 MED-2 as the owner corrected it): below the average
+/// is the person's to choose — 50 at 1,450 on 100 at 1,500 goes, the 1R raised by 50 × 50 to
+/// 12,500 — and at or under the stop never: 50 at the stop 1,400, the bid above it, is refused
+/// `BELOW_INVALIDATION`, nothing sent, the 1R as it was.
+#[test]
+fn a_persons_add_below_the_average_inside_the_invalidation_goes_and_at_the_stop_is_refused() {
+    let (mut h, lot) = parity();
+    open_gates(&mut h, INSTRUMENT);
+    let at = h.at(0, "10:00:00");
+    h.mark(INSTRUMENT, at, 1_450);
+    let (batch, outcome) = h.human_add(&person_add(&lot, 50, 1_450), at + NS);
+    sent_add(outcome);
+    assert_eq!(
+        order_of(&only_plan(&batch).1),
+        (Side::Buy, 50, Some(1_450), Purpose::Add)
+    );
+    assert_eq!(h.state(&lot).initial_risk_1r(), won(12_500));
+    assert_eq!(budget_note(&batch), (10_000, 12_500));
+
+    let (mut h, lot) = parity();
+    open_gates(&mut h, INSTRUMENT);
+    let mut at_stop = person_add(&lot, 50, 1_400);
+    at_stop.mark = price(1_410);
+    let (batch, refused) = h.human_add(&at_stop, at + NS);
+    assert!(plans(&batch).is_empty(), "nothing sent");
+    let (code, detail) = refused_add(refused);
+    assert_eq!(code, "BELOW_INVALIDATION");
+    assert!(detail.contains("1400"), "{detail}");
+    assert_eq!(h.state(&lot).initial_risk_1r(), won(10_000));
 }
 
 /// §9-3 U5d: a person's `ADD` is refused by the lot's own lines, the lot untouched — never cut down
-/// to fit, never cancelling an order for room: below the average (no 물타기, `AGENTS.md` §2,
-/// whatever the stop), a live account's per-order cap the shares do not fit whole, a sell working
-/// beside it, the lot's own entry still working (`PLAN_LIVE` — the person cancels it, an add never
+/// to fit, never cancelling an order for room: a live account's per-order cap the shares do not
+/// fit whole, the lot's own entry still working (`PLAN_LIVE` — the person cancels it, an add never
 /// does), a lot management does not hold.
 #[test]
 fn a_persons_add_is_refused_by_the_lots_own_lines_never_cut_or_cancelling() {
     let (mut h, lot) = parity();
     open_gates(&mut h, INSTRUMENT);
     let at = h.at(0, "10:00:00");
-    h.mark(INSTRUMENT, at, 1_480);
-    h.stop_raise(&lot, 1_430, at + NS);
-    let (batch, losing) = h.human_add(&person_add(&lot, 50, 1_480), at + 2 * NS);
-    assert!(plans(&batch).is_empty());
-    let (code, detail) = refused_add(losing);
-    assert_eq!(code, "ADD_REFUSED");
-    assert!(detail.contains("PYRAMID_WHILE_LOSING"), "{detail}");
-
     // 46,800 per order leaves 30 of the 50 asked at 1,560.
-    h.mark(INSTRUMENT, at + 3 * NS, 1_560);
-    h.stop_raise(&lot, 1_460, at + 4 * NS);
+    h.mark(INSTRUMENT, at, 1_560);
     h.account().live_caps = Some(LiveCaps {
         per_order: Money::new(46_800, 0).expect("cap"),
         daily_left: Money::new(10_000_000, 0).expect("room"),
     });
-    let (batch, capped) = h.human_add(&person_add(&lot, 50, 1_560), at + 5 * NS);
+    let (batch, capped) = h.human_add(&person_add(&lot, 50, 1_560), at + NS);
     assert!(plans(&batch).is_empty(), "never cut down to 30");
     assert_eq!(refused_add(capped).0, "LIVE_ORDER_NOTIONAL_CAP");
     h.account().live_caps = None;
@@ -9262,21 +9293,9 @@ fn a_persons_add_is_refused_by_the_lots_own_lines_never_cut_or_cancelling() {
     let mut stranger = person_add(&lot, 10, 1_560);
     stranger.position_id = format!("{ACCOUNT}:lot:nobody");
     assert_eq!(
-        refused_add(h.human_add(&stranger, at + 6 * NS).1).0,
+        refused_add(h.human_add(&stranger, at + 2 * NS).1).0,
         "LOT_UNKNOWN"
     );
-
-    // A take-profit working beside it.
-    let (mut h, lot) = parity();
-    open_gates(&mut h, INSTRUMENT);
-    let tp1 = h.bar(0, 1, TP1_BAR);
-    let take_profit = intent_of(&only_plan(&tp1).1);
-    let at = h.at(0, "09:30:05");
-    h.submit(&take_profit, at);
-    h.mark(INSTRUMENT, at + NS, 1_600);
-    let (batch, beside) = h.human_add(&person_add(&lot, 20, 1_600), at + 2 * NS);
-    assert!(cancels(&batch).is_empty(), "nothing cancelled for it");
-    assert_eq!(refused_add(beside).0, "SELL_WORKING");
 
     // The lot's own entry still working.
     let mut h = Harness::new(&CANONICAL);
@@ -9288,42 +9307,33 @@ fn a_persons_add_is_refused_by_the_lots_own_lines_never_cut_or_cancelling() {
     assert_eq!(refused_add(unfilled).0, "PLAN_LIVE");
 }
 
-/// Audit #4 MED-1 (lead 6e 10-15): a person's `ADD` is judged in profit on the runner's fresh bid,
-/// never on a mark an earlier bar left (no 물타기, `AGENTS.md` §2). The lot's last mark is 1,560,
-/// above its 1,500 average, and the stop is where the add's 1R needs it; the bid now is 1,480:
-/// the add at 1,560 is refused `PYRAMID_WHILE_LOSING`, nothing sent, and the bid is the lot's
-/// mark. At a bid of 1,560 the same add goes. A bid at or below a stop raised above the average
-/// has the lot's protection due: `PROTECTION_DUE`.
+/// Audit #4 MED-1 (lead 6e 10-15): a person's `ADD` feeds the runner's fresh bid to the lot first,
+/// never judging on a mark an earlier bar left. The bid 1,480 under the 1,500 average and above
+/// the 1,400 stop: the add goes (below the average is theirs to choose, owner 10-15) and the bid
+/// is the lot's mark. A bid at or below a stop raised above the average has the lot's protection
+/// due: `PROTECTION_DUE` — no add into an armed breach, whatever bid comes after.
 #[test]
-fn a_persons_add_is_judged_in_profit_on_the_fresh_bid_not_a_stale_mark() {
+fn a_persons_add_feeds_the_fresh_bid_and_never_adds_into_an_armed_breach() {
     let (mut h, lot) = parity();
     open_gates(&mut h, INSTRUMENT);
     let at = h.at(0, "10:00:00");
     h.mark(INSTRUMENT, at, 1_560);
-    h.stop_raise(&lot, 1_460, at + NS);
     let mut request = person_add(&lot, 50, 1_560);
     request.mark = price(1_480);
-    let (batch, losing) = h.human_add(&request, at + 2 * NS);
-    assert!(plans(&batch).is_empty(), "nothing sent");
-    let (code, detail) = refused_add(losing);
-    assert_eq!(code, "ADD_REFUSED");
-    assert!(detail.contains("PYRAMID_WHILE_LOSING"), "{detail}");
+    let (batch, outcome) = h.human_add(&request, at + NS);
+    let intent = sent_add(outcome);
+    let (cause, plan) = only_plan(&batch);
+    assert_eq!(cause, Cause::HumanAdd);
+    assert_eq!(order_of(&plan), (Side::Buy, 50, Some(1_560), Purpose::Add));
+    assert_eq!(plan.intents[0].intent_id().as_str(), intent);
     assert_eq!(
         h.state(&lot).mark(),
         Some(price(1_480)),
         "the bid is the lot's mark"
     );
 
-    request.mark = price(1_560);
-    let (batch, outcome) = h.human_add(&request, at + 3 * NS);
-    let intent = sent_add(outcome);
-    let (cause, plan) = only_plan(&batch);
-    assert_eq!(cause, Cause::HumanAdd);
-    assert_eq!(order_of(&plan), (Side::Buy, 50, Some(1_560), Purpose::Add));
-    assert_eq!(plan.intents[0].intent_id().as_str(), intent);
-
-    // The stop raised above the average to 1,550 and the bid at 1,540: in profit, but the stop
-    // is breached and the lot's protection due — refused, nothing sent.
+    // The stop raised above the average to 1,550 and the bid at 1,540: the stop is breached and
+    // the lot's protection due — refused, nothing sent.
     let (mut h, lot) = parity();
     open_gates(&mut h, INSTRUMENT);
     let at = h.at(0, "10:00:00");
