@@ -790,6 +790,7 @@ legacy = true
 
 [[reason]]
 code = "PEER_REFUSED"
+same_as = "ops:PEER_REFUSED"
 ko = "요청한 프로세스가 허용 목록 밖"
 kind = "refuse"
 severity = "warn"

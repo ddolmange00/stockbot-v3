@@ -3486,6 +3486,25 @@ struct Entries<'a> {
 
 /// Protective exits first, then every other exit, each group in the order it
 /// was decided.
+/// A person's sell as management places it ([`super::manage::HumanSell`]), from a protective
+/// handoff's order fields (§9-3): the limit at its own scale, the time in force.
+fn human_sell(
+    order: &stock_runtime::human::HumanOrder,
+) -> std::result::Result<super::manage::HumanSell, stock_domain::error::DomainError> {
+    use stock_runtime::human::HumanTif;
+    Ok(super::manage::HumanSell {
+        limit: order
+            .limit_price
+            .map(|limit| Price::new(limit.raw(), limit.scale()))
+            .transpose()?,
+        tif: match order.tif {
+            HumanTif::Day => stock_execution::TimeInForce::Day,
+            HumanTif::Opg => stock_execution::TimeInForce::Opg,
+            HumanTif::Cls => stock_execution::TimeInForce::Cls,
+        },
+    })
+}
+
 fn protective_first(mut exits: Vec<ExecutionPlan>) -> Vec<ExecutionPlan> {
     exits.sort_by_key(|plan| plan.purpose != Purpose::ProtectiveExit);
     exits
@@ -11879,11 +11898,19 @@ impl Runner {
                     continue;
                 }
             };
+            let sell = match handoff.order.as_ref().map(human_sell).transpose() {
+                Ok(sell) => sell,
+                Err(error) => {
+                    report.refuse("manage.on_protect", "PRICE_REFUSED", &error);
+                    continue;
+                }
+            };
             let request = ProtectRequest {
                 command_id: handoff.command_id.clone(),
                 position_id: handoff.position.position_id.clone(),
                 quantity,
                 expires_at_ns: handoff.expires_at_ns,
+                sell,
             };
             let session = self
                 .composition

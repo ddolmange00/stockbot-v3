@@ -60,6 +60,7 @@ use stock_execution::{
 use stock_features::{DisclosureFeed, DisclosureSource, ExtendedMinute, ExtendedTape};
 use stock_host::composition::extended_tape::{KRX_AFTER, NXT_AFTER};
 use stock_host::composition::manage::ExtendedMark;
+use stock_host::composition::manage::HumanSell;
 use stock_host::composition::manage::{
     AccountGates, CancelReason, CandidateMove, Cause, ENTRY_UNFILLED, EntryOpening, ExecutionFact,
     ForecastContext, HoldEvidence, HoldReason, InstrumentGates, LotSnapshot, ManageBatch,
@@ -463,6 +464,9 @@ impl Harness {
                 accounts: BTreeMap::from([(
                     ACCOUNT.to_owned(),
                     AccountGates {
+                        sources: stock_features::Sources::default(),
+                        untradable: std::collections::BTreeSet::new(),
+                        capital_actions: BTreeMap::new(),
                         sell_ceilings: BTreeMap::new(),
                         corporate_watch: BTreeMap::new(),
                         account_revision: ACCOUNT_REVISION,
@@ -2235,6 +2239,7 @@ fn a_lot_whose_broker_truth_is_unknown_is_frozen() {
         position_id: lot.position_id.clone(),
         quantity: shares(100),
         expires_at_ns: h.at(0, "10:05:00"),
+        sell: None,
     };
     let command = h.protect(&request, h.at(0, "10:00:01"));
     assert_eq!(
@@ -2495,6 +2500,7 @@ fn a_human_command_protects_the_whole_lot_or_reduces_part_of_it() {
         position_id: lot.position_id.clone(),
         quantity: shares(100),
         expires_at_ns: at + MINUTE,
+        sell: None,
     };
     let batch = h.protect(&request, at);
     let (cause, plan) = only_plan(&batch);
@@ -2520,6 +2526,7 @@ fn a_human_command_protects_the_whole_lot_or_reduces_part_of_it() {
         position_id: lot.position_id.clone(),
         quantity: shares(100),
         expires_at_ns: at - 1,
+        sell: None,
     };
     assert!(h.protect(&expired, at).outputs.is_empty());
 
@@ -2528,6 +2535,7 @@ fn a_human_command_protects_the_whole_lot_or_reduces_part_of_it() {
         position_id: lot.position_id.clone(),
         quantity: shares(30),
         expires_at_ns: at + MINUTE,
+        sell: None,
     };
     let batch = h.protect(&partial, at);
     let (cause, plan) = only_plan(&batch);
@@ -3208,6 +3216,7 @@ fn a_refused_human_protection_is_handled_again() {
         position_id: lot.position_id.clone(),
         quantity: shares(100),
         expires_at_ns: at + MINUTE,
+        sell: None,
     };
     let first = intent_of(&only_plan(&h.protect(&request, at)).1);
     let denied = h.fact(
@@ -4354,6 +4363,7 @@ fn a_lot_whose_books_contradict_the_broker_holds_every_decision_until_a_consiste
         position_id: lot.position_id.clone(),
         quantity: shares(100),
         expires_at_ns: t + MINUTE,
+        sell: None,
     };
     let command = h.protect(&request, t + 2 * NS);
     assert!(plans(&command).is_empty());
@@ -4628,6 +4638,7 @@ fn every_decision_call_keeps_a_lots_refusal_to_that_lot() {
         position_id: a.position_id.clone(),
         quantity: shares(100),
         expires_at_ns: t + MINUTE,
+        sell: None,
     };
     let command = h.protect(&request, t);
     assert!(plans(&command).is_empty());
@@ -4860,13 +4871,36 @@ fn adverse(h: &Harness, lot: &Lot, at: i64) -> (String, DisclosureSource) {
 }
 
 impl Harness {
+    /// `on_disclosure` as the runner calls it at `at` (c4a398cc2): `filing`'s input as the lot's
+    /// instrument's in its account's sources (`AccountGates::sources`), then the account's lots
+    /// judged on them. A lot no longer in the book is the harness's own instrument and account.
     fn disclose(&mut self, filing: &(String, DisclosureSource), at: i64) -> ManageBatch {
         self.refresh(at);
+        let (account, market, instrument) = self
+            .manage
+            .lots()
+            .find(|lot| lot.position_id() == filing.0)
+            .map_or_else(
+                || (ACCOUNT.to_owned(), self.venue.market, INSTRUMENT.to_owned()),
+                |lot| {
+                    (
+                        lot.account().account_id().to_owned(),
+                        lot.market(),
+                        lot.instrument().to_owned(),
+                    )
+                },
+            );
+        self.gates
+            .accounts
+            .get_mut(&account)
+            .expect("the lot's account")
+            .sources
+            .set_disclosures(market, &instrument, filing.1.clone());
         let session = self.calendar.session_state(at).ok();
         let batch = self
             .manage
             .on_disclosure(
-                std::slice::from_ref(filing),
+                &account,
                 session,
                 &self.calendar,
                 &self.gates,
@@ -8640,5 +8674,54 @@ fn a_live_accounts_pyramid_is_held_to_its_declared_caps() {
             .any(|(_, detail)| detail.contains("LIVE_ORDER_NOTIONAL_CAP")),
         "{:?}",
         details(&refused)
+    );
+}
+
+/// §9-3 (lead 6e 10-14): a person's priced sell — a `REDUCE` at a `LIMIT` — rests as a reduce of
+/// its shares at its limit for its time in force: a `REDUCE` plan, not the protective chain's
+/// market sell, the person's actor on it. A stop breach while it rests cancels it first and
+/// holds (`cancel_first`, as a take-profit's) — it never stops the protection.
+#[test]
+fn a_human_limit_reduce_rests_at_its_price_and_a_breach_cancels_it_first() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let request = ProtectRequest {
+        command_id: "cmd-limit".to_owned(),
+        position_id: lot.position_id.clone(),
+        quantity: shares(30),
+        expires_at_ns: at + MINUTE,
+        sell: Some(HumanSell {
+            limit: Some(price(1_600)),
+            tif: TimeInForce::Day,
+        }),
+    };
+    let batch = h.protect(&request, at);
+    let (cause, plan) = only_plan(&batch);
+    assert_eq!(cause, Cause::HumanReduce);
+    assert_eq!(sell(&plan), (Purpose::Reduce, 30, Some(1_600)));
+    assert_eq!(plan.tif, TimeInForce::Day);
+    assert_eq!(
+        plan.intents[0]
+            .provenance()
+            .map(|provenance| provenance.actor),
+        Some(ActionActor::Human)
+    );
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Reducing);
+    let resting = intent_of(&plan);
+    h.submit(&resting, at + NS);
+
+    let breach = h.mark(INSTRUMENT, at + MINUTE, 1_385);
+    assert!(plans(&breach).is_empty(), "no sell beside the resting one");
+    assert_eq!(
+        cancels(&breach),
+        vec![(resting, CancelReason::ProtectCancelFirst)]
+    );
+    assert_eq!(
+        held(&breach),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::ProtectiveStop),
+            HoldReason::ExitWorking
+        )]
     );
 }

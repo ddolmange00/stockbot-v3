@@ -11,7 +11,10 @@ use stock_host::{
     service::{HostError, HostService, Time},
 };
 use stock_runtime::{
-    human::{HumanEffect, HumanHandoff, HumanRequest},
+    human::{
+        HumanEffect, HumanHandoff, HumanOrder, HumanOrderType, HumanPlaybook, HumanRequest,
+        HumanTif,
+    },
     lifecycle::{ServiceKind, ServiceState},
 };
 use stock_surface::*;
@@ -1913,4 +1916,326 @@ fn a_draining_runtime_refuses_a_queued_command_and_a_later_stop_goes_through() {
     assert_eq!(settled, Settled::Terminal);
     assert_eq!(state_of(&surface, "stop"), State::Applied);
     assert_eq!(runtime.snapshot().lifecycle_state, ServiceState::Draining);
+}
+
+// ── §9-3 a person's orders: the runtime's evaluate ──────────────────────────
+
+fn payload(entries: &[(&str, PayloadValue)]) -> HumanPayload {
+    HumanPayload::new(
+        entries
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), value.clone()))
+            .collect(),
+    )
+    .unwrap()
+}
+
+fn amount(raw: i64) -> PayloadValue {
+    PayloadValue::Amount(Fixed::new(raw, 0).unwrap())
+}
+
+fn word(text: &str) -> PayloadValue {
+    PayloadValue::Text(text.to_owned())
+}
+
+/// A §9-3 order command of `kind` on `target` against `revision`, with `entries`: the five
+/// `IMP-60` §4 axes bound for a risk increase (as [`increasing`]), the audit anchor alone for a
+/// reduction.
+fn order_command(
+    id: &str,
+    kind: HumanCommandKind,
+    target: EntityRef,
+    revision: u64,
+    entries: &[(&str, PayloadValue)],
+) -> HumanRequest {
+    let mut req = request(id, "KR", kind, revision);
+    if kind.risk_class() == RiskClass::Increasing {
+        req.evidence = req
+            .evidence
+            .with_state_refresh(StateRefresh::new(revision, now(1).unix_ns).unwrap())
+            .with_expected_revision(revision)
+            .with_confirm(ExplicitConfirm::new(auth().actor().clone(), now(1).unix_ns).unwrap())
+            .with_approval(
+                ApprovalEvent::new(
+                    ApprovalId::new(id).unwrap(),
+                    auth().actor().clone(),
+                    now(1).unix_ns,
+                )
+                .unwrap(),
+            );
+    }
+    req.command = HumanCommand::new(
+        req.command.command_id().clone(),
+        auth().actor().clone(),
+        kind,
+        target,
+        revision,
+        now(1).unix_ns,
+        now(100).unix_ns,
+        payload(entries),
+    )
+    .unwrap();
+    req
+}
+
+fn account_target() -> EntityRef {
+    EntityRef::new(EntityKind::System, EntityId::new("KR").unwrap()).unwrap()
+}
+
+fn lot_target() -> EntityRef {
+    EntityRef::new(EntityKind::Position, EntityId::new("lot").unwrap()).unwrap()
+}
+
+/// `req` taken in, dispatched and applied by `runtime` at `t`: its receipt.
+fn applied(
+    surface: &mut HumanStore,
+    runtime: &mut HostService,
+    req: &HumanRequest,
+    t: i64,
+) -> stock_runtime::human::HumanReceipt {
+    persist(surface, req);
+    let req = dispatch(surface, req, t);
+    runtime.apply_human(&req, &auth(), now(t + 1)).unwrap()
+}
+
+/// The `NEW_ENTRY` of a `LIMIT` buy at 70,000 with its stop at 66,000.
+fn entry_fields() -> Vec<(&'static str, PayloadValue)> {
+    vec![
+        ("instrument_id", word("KR:005930")),
+        ("side", word("BUY")),
+        ("order_type", word("LIMIT")),
+        ("qty", amount(10)),
+        ("limit_price", amount(70_000)),
+        ("tif", word("DAY")),
+        ("stop_line", amount(66_000)),
+    ]
+}
+
+/// §9-3 (lead 6e 10-14): a `NEW_ENTRY` with its five axes and its fields is an `Entry` handoff —
+/// the order as asked, the stop line, the take-profit, the playbook the person chose and the
+/// popup's amount confirmation — recorded for the runner and as execd's evidence, and it moves no
+/// account control row. What its fields cannot say is refused, nothing reinterpreted.
+#[test]
+fn a_new_entry_is_handed_to_the_runner_as_asked_and_moves_no_control_row() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    let mut fields = entry_fields();
+    fields.extend([
+        ("tp_line", amount(80_000)),
+        ("playbook", word("PB_PULL")),
+        ("confirm_high_value", PayloadValue::Count(1)),
+    ]);
+    let entry = order_command(
+        "entry",
+        HumanCommandKind::RiskIncreasing(RiskIncreasing::NewEntry),
+        account_target(),
+        0,
+        &fields,
+    );
+    let receipt = applied(&mut surface, &mut runtime, &entry, 3);
+    let Ok(HumanEffect::Handoff(HumanHandoff::Entry {
+        instrument_id,
+        quantity,
+        order,
+        stop_line,
+        tp_line,
+        playbook,
+        confirm_high_value,
+        ..
+    })) = &receipt.result
+    else {
+        panic!("an Entry handoff: {receipt:?}");
+    };
+    assert_eq!(instrument_id, "KR:005930");
+    assert_eq!(*quantity, Fixed::new(10, 0).unwrap());
+    assert_eq!(
+        *order,
+        HumanOrder {
+            order_type: HumanOrderType::Limit,
+            limit_price: Some(Fixed::new(70_000, 0).unwrap()),
+            tif: HumanTif::Day,
+        }
+    );
+    assert_eq!(*stop_line, Fixed::new(66_000, 0).unwrap());
+    assert_eq!(*tp_line, Some(Fixed::new(80_000, 0).unwrap()));
+    assert_eq!(*playbook, Some(HumanPlaybook::Pull));
+    assert!(*confirm_high_value);
+    assert_eq!(receipt.control_after, None, "no control row moves");
+    let runtime_db = temp.db("runtime.sqlite");
+    assert_eq!(count(&runtime_db, "human_execution_handoffs"), 1);
+    assert_eq!(count(&runtime_db, "human_account_control"), 0);
+
+    let refused = |id: &str, fields: Vec<(&'static str, PayloadValue)>| {
+        let temp = Temp::new();
+        let mut surface = temp.surface(1);
+        let mut runtime = temp.runtime(1);
+        let req = order_command(
+            id,
+            HumanCommandKind::RiskIncreasing(RiskIncreasing::NewEntry),
+            account_target(),
+            0,
+            &fields,
+        );
+        let receipt = applied(&mut surface, &mut runtime, &req, 3);
+        let rejection = receipt.result.unwrap_err();
+        assert_eq!(rejection.reason(), RejectReason::RuntimeRefused, "{id}");
+        assert_eq!(
+            count(&temp.db("runtime.sqlite"), "human_execution_handoffs"),
+            0,
+            "{id}"
+        );
+        rejection.detail().to_owned()
+    };
+    let without = |key: &str| {
+        entry_fields()
+            .into_iter()
+            .filter(|(field, _)| *field != key)
+            .collect::<Vec<_>>()
+    };
+    let with = |key: &'static str, value: PayloadValue| {
+        let mut fields = without(key);
+        fields.push((key, value));
+        fields
+    };
+    assert!(refused("no-stop", without("stop_line")).contains("stop line"));
+    assert!(refused("stop-above", with("stop_line", amount(71_000))).contains("stop line"));
+    assert!(
+        refused("tp-below", {
+            let mut fields = entry_fields();
+            fields.push(("tp_line", amount(69_000)));
+            fields
+        })
+        .contains("take-profit")
+    );
+    assert!(
+        refused("hyphen", {
+            let mut fields = entry_fields();
+            fields.push(("playbook", word("PB-PULL")));
+            fields
+        })
+        .contains("playbook")
+    );
+    assert!(refused("market-priced", with("order_type", word("MARKET"))).contains("MARKET"));
+    assert!(refused("sell", with("side", word("SELL"))).contains("BUY"));
+    assert!(
+        refused("stranger", {
+            let mut fields = entry_fields();
+            fields.push(("reason", word("why not")));
+            fields
+        })
+        .contains("key")
+    );
+}
+
+/// §9-3: an `ADD` on an open lot is an `Add` handoff for its quantity and order; `REDUCE` and
+/// `EXIT` carry the person's order fields on their protective handoff — a `LIMIT` reduce its
+/// price, an `EXIT` at the opening auction its time in force — and without them are the
+/// marketable protective sell they always were. An `ORDER_CANCEL` of an id the runtime holds no
+/// order of is refused.
+#[test]
+fn an_add_and_priced_sells_carry_the_persons_order_fields() {
+    let add = |kind: HumanCommandKind, id: &str, entries: &[(&str, PayloadValue)]| {
+        let temp = Temp::new();
+        let mut surface = temp.surface(1);
+        let mut runtime = temp.runtime(1);
+        seed_position(&temp.db("runtime.sqlite"));
+        // An ORDER target is judged against the account's control revision (0, no row), a
+        // POSITION target against the lot's (1).
+        let (target, revision) = if kind
+            == HumanCommandKind::RiskIncreasing(RiskIncreasing::OrderCancel)
+        {
+            (
+                EntityRef::new(EntityKind::Order, EntityId::new("buy:nobody").unwrap()).unwrap(),
+                0,
+            )
+        } else {
+            (lot_target(), 1)
+        };
+        let req = order_command(id, kind, target, revision, entries);
+        applied(&mut surface, &mut runtime, &req, 3).result
+    };
+    let Ok(HumanEffect::Handoff(HumanHandoff::Add {
+        quantity, order, ..
+    })) = add(
+        HumanCommandKind::RiskIncreasing(RiskIncreasing::Add),
+        "add",
+        &[
+            ("order_type", word("MARKET")),
+            ("qty", amount(5)),
+            ("tif", word("DAY")),
+        ],
+    )
+    else {
+        panic!("an Add handoff");
+    };
+    assert_eq!(quantity, Fixed::new(5, 0).unwrap());
+    assert_eq!(order.order_type, HumanOrderType::Market);
+
+    let Ok(HumanEffect::Handoff(HumanHandoff::Protect {
+        quantity, order, ..
+    })) = add(
+        reducing(RiskReducing::Reduce),
+        "reduce",
+        &[
+            ("qty", amount(3)),
+            ("order_type", word("LIMIT")),
+            ("limit_price", amount(120)),
+        ],
+    )
+    else {
+        panic!("a priced reduce");
+    };
+    assert_eq!(quantity, Fixed::new(3, 0).unwrap());
+    assert_eq!(
+        order,
+        Some(HumanOrder {
+            order_type: HumanOrderType::Limit,
+            limit_price: Some(Fixed::new(120, 0).unwrap()),
+            tif: HumanTif::Day,
+        })
+    );
+    let Ok(HumanEffect::Handoff(HumanHandoff::Protect {
+        quantity, order, ..
+    })) = add(
+        reducing(RiskReducing::Exit),
+        "exit",
+        &[("order_type", word("MARKET")), ("tif", word("OPG"))],
+    )
+    else {
+        panic!("an auction exit");
+    };
+    assert_eq!(quantity, Fixed::new(10, 0).unwrap(), "the whole lot");
+    assert_eq!(order.map(|order| order.tif), Some(HumanTif::Opg));
+    let Ok(HumanEffect::Handoff(HumanHandoff::Protect { order, .. })) =
+        add(reducing(RiskReducing::Exit), "exit-plain", &[])
+    else {
+        panic!("a plain exit");
+    };
+    assert_eq!(order, None, "the marketable protective sell");
+
+    let cancel = add(
+        HumanCommandKind::RiskIncreasing(RiskIncreasing::OrderCancel),
+        "cancel",
+        &[],
+    )
+    .unwrap_err();
+    assert_eq!(cancel.reason(), RejectReason::RuntimeRefused);
+    assert!(cancel.detail().contains("no order"), "{}", cancel.detail());
+}
+
+/// The runtime spells a person's playbook as the strategy layer does (`Playbook::code`): the
+/// runtime cannot depend on `stock-strategy`, the desk's door reads its codes, so the two
+/// spellings are pinned together here.
+#[test]
+fn a_persons_playbook_is_spelled_as_the_strategy_layers() {
+    use stock_strategy::playbook::Playbook;
+    for (mine, theirs) in [
+        (HumanPlaybook::Pull, Playbook::Pull),
+        (HumanPlaybook::Brk, Playbook::Brk),
+    ] {
+        assert_eq!(mine.code(), theirs.code());
+        assert_eq!(HumanPlaybook::from_code(theirs.code()), Some(mine));
+    }
+    assert_eq!(HumanPlaybook::from_code("PB-PULL"), None);
 }

@@ -31,7 +31,8 @@ CREATE TRIGGER IF NOT EXISTS human_handoff_identity BEFORE UPDATE ON human_execu
   BEGIN SELECT RAISE(ABORT, 'human_execution_handoffs is immutable'); END;
 CREATE TRIGGER IF NOT EXISTS human_handoff_no_delete BEFORE DELETE ON human_execution_handoffs
   BEGIN SELECT RAISE(ABORT, 'human_execution_handoffs is immutable'); END;
--- How a handoff stopped being a live claim on a lot.
+-- How a handoff stopped being a live claim on a lot — or, for a person's order
+-- (generation 26, `plan/impl/STAGE-BOUNDARIES.md` §9-3), how the runner acted on it.
 --
 -- `human_execution_handoffs` is append-only history and says only whether the
 -- row reached the transport. Without a separate terminal fact, "this position
@@ -46,21 +47,37 @@ CREATE TRIGGER IF NOT EXISTS human_handoff_no_delete BEFORE DELETE ON human_exec
 --             quantity the command asked to be left standing;
 --   RECONCILE a matched broker observation confirmed that same reduction;
 --   EXPIRY    the command's own `expires_at_ns` passed, so the handoff can no
---             longer be acted on by anyone.
+--             longer be acted on by anyone;
+--   ISSUED    (generation 26) the runner issued the order a person's command
+--             asked for — an entry, an add, a cancel, a correction's
+--             replacement — in the same transaction as the order's
+--             reservation (`commit_tick`); what the order then does is its
+--             own record's;
+--   REFUSED   (generation 26) the runner refused to act on a person's command
+--             before any order of it went out, or a correction could not be
+--             carried through (its cancel refused, its replacement not issued).
 -- A cancel is deliberately absent: a protective attempt that is cancelled with
 -- the lot still held has not protected anything, so it keeps its claim until it
 -- expires. It becomes a resolution the day a protect handoff produces a real
 -- exit order (physical submission is locked).
 --
--- `cause` names the fact: the fill id, the observation id, or the command id
--- whose TTL elapsed.
+-- `cause` names the fact: the fill id, the observation id, the command id
+-- whose TTL elapsed, the intent issued, or what refused.
+--
+-- `code` (generation 26) is the registered code of the case: required for
+-- ISSUED and REFUSED, and it may name the case of another resolution (a
+-- correction whose order filled before its replacement: FILL +
+-- MODIFY_FILLED_NO_REPLACE). No row written before generation 26 has one.
 CREATE TABLE IF NOT EXISTS human_handoff_resolutions (
   command_id TEXT PRIMARY KEY REFERENCES human_execution_handoffs(command_id),
   account_id TEXT NOT NULL,
   position_id TEXT NOT NULL,
-  resolution TEXT NOT NULL CHECK(resolution IN ('FILL','RECONCILE','EXPIRY')),
+  resolution TEXT NOT NULL
+    CHECK(resolution IN ('FILL','RECONCILE','EXPIRY','ISSUED','REFUSED')),
   cause TEXT NOT NULL,
-  resolved_at_ns INTEGER NOT NULL CHECK(resolved_at_ns > 0)
+  resolved_at_ns INTEGER NOT NULL CHECK(resolved_at_ns > 0),
+  code TEXT CHECK(code IS NULL OR length(trim(code)) > 0),
+  CHECK(resolution NOT IN ('ISSUED','REFUSED') OR code IS NOT NULL)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS ix_human_handoff_resolutions_account
   ON human_handoff_resolutions(account_id, position_id);

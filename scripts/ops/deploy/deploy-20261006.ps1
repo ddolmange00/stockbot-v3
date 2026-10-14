@@ -262,9 +262,13 @@ param(
     # capital row) on every account; S07 and S08 stay at 1.0.0. Lead 6e 2026-10-14: the setup packages' D1 warmup 60 and
     # W1 warmup 12 (a lane under 260 bars - a new listing, a fresh mover - was refused at the capability gate): S04 1.6.2,
     # S04R 1.1.1, S03S 1.2.1, S07 / S08 / S10 1.1.1, and S06 / S09 1.2.0 with the same change.
+    # STAGE-BOUNDARIES 9-3 (lead 6e X4, 2026-10-14): HUMAN_MANUAL 1.0.0, the package of every lot a person opens
+    # by an order - no discovery rule, ACTIVE in every set; the registry refuses to drop, re-version or retire it
+    # while a lot pinned to it is managed (packages.rs OPEN_LOTS).
     [string[]]$PackageSet = @('S04_SWING_BREAKOUT@1.6.2', 'S04_SWING_RETEST@1.1.1', 'S03S_SWING_PULLBACK_BUY@1.2.1',
                               'S06_SWING_TREND_FOLLOW@1.2.0', 'S07_EVENT_GAP_FILL@1.1.1', 'S08_EVENT_CONTINUATION@1.1.1',
-                              'S09_VALUE_PULLBACK_BUY@1.2.0', 'S10_WYCKOFF_SPRING@1.1.1', 'S11_INTRADAY_MOMENTUM@1.0.0'),
+                              'S09_VALUE_PULLBACK_BUY@1.2.0', 'S10_WYCKOFF_SPRING@1.1.1', 'S11_INTRADAY_MOMENTUM@1.0.0',
+                              'HUMAN_MANUAL@1.0.0'),
     # Step o, the path before 2026-10-11: either one given = a set of that one package (owner decision 2026-10-06:
     # S04 1.4.0, the no-holding-time structural ladder - PLAN STR-28); not with -PackageSet.
     [string]$PackageStrategy = 'S04_SWING_BREAKOUT',

@@ -49,6 +49,7 @@ pub mod atlas;
 pub mod blank;
 pub mod briefing;
 pub mod command;
+pub mod command_handoff;
 pub mod desk_pattern;
 pub mod discover;
 pub mod envelope;

@@ -725,6 +725,47 @@ ALTER TABLE execution_broker_submits_migrated RENAME TO execution_broker_submits
 /// trigger reads either table; the two indexes on `ipc_outbox` went with the
 /// old table and the step's DDL ([`super::IPC_RUNTIME_DDL`],
 /// [`super::IPC_RETENTION_DDL`]) creates them again.
+/// `migrations/runtime_control.sql` as generation 25 left it
+/// (`migrations/frozen/runtime_control_25.sql`): the 4 → 5 and 6 → 7 steps install the control
+/// schema of their day with it, so a file migrated up from them is generation 25's until the
+/// 25 → 26 step widens `human_handoff_resolutions`.
+const RUNTIME_CONTROL_25: &str = include_str!("../../migrations/frozen/runtime_control_25.sql");
+
+/// `human_handoff_resolutions` admits `ISSUED` and `REFUSED`, each with a registered `code`
+/// (generation 26, `plan/impl/STAGE-BOUNDARIES.md` §9-3, lead 6e 10-14): a person's order is
+/// resolved when the runner issues it or refuses it.
+///
+/// SQLite cannot widen a CHECK in place, so the table is rebuilt in the generation-26 shape
+/// (`migrations/runtime_control.sql`), every row copied as it is with no code. A rename
+/// re-parses every trigger of the schema, and one that names a table the file does not have
+/// fails it: `candidate_supersession_names_the_successor_package` reads `package_record`, which
+/// a file migrated up from an older generation lacks until its open runs `registry.sql`, so it
+/// is dropped first and left to that open (`candidate_supersession.sql`, `CREATE … IF NOT
+/// EXISTS`) — re-created here it would fail the 26 → 27 step's renames the same way. The
+/// table's own triggers and index went with it and come back in the step's next DDL
+/// ([`super::RUNTIME_CONTROL_DDL`]). The foreign key to `human_execution_handoffs` is checked
+/// before the commit ([`migrate`]).
+const RUNTIME_HANDOFF_RESOLUTIONS_25_TO_26: &str = "\
+DROP TRIGGER IF EXISTS candidate_supersession_names_the_successor_package;
+CREATE TABLE human_handoff_resolutions_migrated (
+  command_id TEXT PRIMARY KEY REFERENCES human_execution_handoffs(command_id),
+  account_id TEXT NOT NULL,
+  position_id TEXT NOT NULL,
+  resolution TEXT NOT NULL
+    CHECK(resolution IN ('FILL','RECONCILE','EXPIRY','ISSUED','REFUSED')),
+  cause TEXT NOT NULL,
+  resolved_at_ns INTEGER NOT NULL CHECK(resolved_at_ns > 0),
+  code TEXT CHECK(code IS NULL OR length(trim(code)) > 0),
+  CHECK(resolution NOT IN ('ISSUED','REFUSED') OR code IS NOT NULL)
+) STRICT;
+INSERT INTO human_handoff_resolutions_migrated
+  (command_id, account_id, position_id, resolution, cause, resolved_at_ns, code)
+  SELECT command_id, account_id, position_id, resolution, cause, resolved_at_ns, NULL
+  FROM human_handoff_resolutions;
+DROP TABLE human_handoff_resolutions;
+ALTER TABLE human_handoff_resolutions_migrated RENAME TO human_handoff_resolutions;
+";
+
 const RUNTIME_IPC_LIVE_26_TO_27: &str = "\
 CREATE TABLE ipc_session_state_migrated (
   channel           TEXT NOT NULL PRIMARY KEY
@@ -941,7 +982,7 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         steps: &[
             super::EXECUTION_CHAIN_DDL,
             RUNTIME_EXECUTION_5,
-            super::RUNTIME_CONTROL_DDL,
+            RUNTIME_CONTROL_25,
         ],
     },
     Migration {
@@ -957,7 +998,7 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
             RUNTIME_ACCOUNT_FEES_6_TO_7,
             // Additive, `IF NOT EXISTS` throughout: the terminal-resolution
             // table joins the control schema the generation-5 step installed.
-            super::RUNTIME_CONTROL_DDL,
+            RUNTIME_CONTROL_25,
         ],
     },
     // Additive: the research evidence tables have no generation-7 predecessor
@@ -1104,7 +1145,17 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
             super::CANDIDATE_SCENARIO_HISTORY_DDL,
         ],
     },
-    // gen 26: judgment-layer memory (other session)
+    // The handoff resolutions admit a person's issued and refused orders (§9-3): the table
+    // rebuilt with its new CHECK and `code`, every row carried with none; its triggers and
+    // index from the live control DDL. The judgment layer's memory joins this step.
+    Migration {
+        from: 25,
+        to: 26,
+        steps: &[
+            RUNTIME_HANDOFF_RESOLUTIONS_25_TO_26,
+            super::RUNTIME_CONTROL_DDL,
+        ],
+    },
     // The runtime's second execution link (§9-5): both IPC tables rebuilt to
     // admit `EXECUTION_LIVE`, every row carried unchanged, then the indexes the
     // rebuild dropped created again.

@@ -311,8 +311,8 @@ pub struct ExecutionEventRecord {
 /// A human protective handoff no fill, reconcile or expiry has discharged yet.
 ///
 /// Expiry is judged by the reader at its own instant: the durable `EXPIRY`
-/// resolution is written only when the next protective command for the account
-/// is evaluated, so a handoff past `expires_at_ns` can still be listed here.
+/// resolution is written by the runner's sweep at its tick and by the account's next
+/// protective command, so a handoff past `expires_at_ns` can still be listed here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ProtectHandoff {
     /// The command that asked for the protection.
@@ -325,4 +325,7 @@ pub struct ProtectHandoff {
     pub quantity: Fixed,
     /// Command expiry (ns).
     pub expires_at_ns: i64,
+    /// How the person priced and timed the sell (§9-3); `None` = the marketable protective
+    /// sell.
+    pub order: Option<stock_runtime::human::HumanOrder>,
 }

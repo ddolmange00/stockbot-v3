@@ -1143,84 +1143,131 @@ fn an_8k_3_01_title_carries_the_reading_of_its_text() {
     );
 }
 
-/// The exit fires on a polled exit filing dated on or after the entry date,
-/// from its admission, with no snapshot read; the memo reads again when a new
-/// filing arrives.
+/// The §7-1 ⑤ and §7-1c verdicts of a lot of `instrument` entered on `entered`, as the runner
+/// reads them since c4a398cc2: the feature layer's `adverse_disclosure` (exit x1) and
+/// `disclosure_freeze` over the instrument's disclosure input — no snapshot admissible (KR) or no
+/// SEC fetch receipt (US), and the polled filings, what the runner hands `on_disclosure` in
+/// `AccountGates::sources` — at `at`, the market's `sessions` given. Each verdict's filing with
+/// the source the layer names; `None` = not fired.
+fn layer_verdicts(
+    market: MarketId,
+    instrument: &str,
+    polled: Vec<stock_strategy::disclosure::PolledFiling>,
+    entered: NaiveDate,
+    sessions: Vec<(i64, i64)>,
+    at: i64,
+) -> (
+    Option<(String, stock_strategy::disclosure::Hit)>,
+    Option<(String, stock_strategy::disclosure::Hit)>,
+) {
+    use stock_features::{
+        AsOf, DisclosureFeed, DisclosureSource, FeatureLayer, Sources, Subject, SubjectAnchors,
+    };
+    let mut sources = Sources::default();
+    sources.set_sessions(market, sessions);
+    let feed = match market {
+        MarketId::Kr => {
+            DisclosureFeed::NoSnapshot("no acc_inputs.v1 snapshot is admissible".to_owned())
+        }
+        _ => DisclosureFeed::SecReceipts(Vec::new()),
+    };
+    sources.set_disclosures(market, instrument, DisclosureSource { feed, polled });
+    let subject = Subject {
+        market,
+        instrument: instrument.to_owned(),
+        session: None,
+        anchors: SubjectAnchors {
+            entry_date: Some(entered),
+            ..SubjectAnchors::default()
+        },
+        params: BTreeMap::new(),
+        setup: None,
+        score: None,
+    };
+    let supply = FeatureLayer::new(sources)
+        .supply(
+            &["adverse_disclosure", "disclosure_freeze"],
+            std::slice::from_ref(&subject),
+            AsOf::at(at),
+        )
+        .expect("the disclosure columns");
+    let disclosure = supply
+        .explanation(0)
+        .and_then(|explanation| explanation.disclosure.clone());
+    (
+        disclosure
+            .as_ref()
+            .and_then(|disclosure| disclosure.exit.clone()),
+        disclosure.and_then(|disclosure| disclosure.freeze),
+    )
+}
+
+/// The KR regular sessions of the day before [`SESSION`] and of it (09:00–15:30 KST).
+fn kr_sessions() -> Vec<(i64, i64)> {
+    ["2026-09-21", SESSION]
+        .iter()
+        .map(|day| (kst(day, 9, 0), kst(day, 15, 30)))
+        .collect()
+}
+
+/// The US regular sessions of the day before [`SESSION`] and of it (09:30–16:00 New York, EDT:
+/// 22:30 KST to 05:00 KST the next day).
+fn us_sessions() -> Vec<(i64, i64)> {
+    ["2026-09-21", SESSION]
+        .iter()
+        .map(|day| (kst(day, 22, 30), kst(day, 22, 30) + 390 * MINUTE))
+        .collect()
+}
+
+/// The exit fires on a polled exit filing dated on or after the entry date, from its admission,
+/// with no snapshot read — the layer's `adverse_disclosure`, the exit the runner takes; a filing
+/// dated before the entry is known at entry and never fires; the US exits on a 4.02 under the SEC
+/// source.
 #[test]
 fn a_polled_exit_filing_fires_the_exit_the_same_session() {
-    use stock_host::composition::disclosure::{ExitMemo, POLL_SOURCE};
-    let calendar = calendar();
-    let entered = Some(date(SESSION));
-    let mut memo = ExitMemo::default();
+    use stock_host::composition::disclosure::{POLL_SOURCE, SEC_SOURCE};
+    let entered = date(SESSION);
     let at = kst(SESSION, 11, 0);
     assert_eq!(
-        memo.exit_trigger(
-            "lot-1",
-            None,
-            &[],
-            calendar.as_ref(),
-            MarketId::Kr,
-            CLEAN,
-            entered,
-            at
-        ),
+        layer_verdicts(MarketId::Kr, CLEAN, Vec::new(), entered, kr_sessions(), at).0,
         None,
         "no filing, no snapshot: never fires"
     );
     let halt = polled("20260922000333", "주권매매거래정지", SESSION, at);
-    let (source, hit) = memo
-        .exit_trigger(
-            "lot-1",
-            None,
-            std::slice::from_ref(&halt),
-            calendar.as_ref(),
-            MarketId::Kr,
-            CLEAN,
-            entered,
-            at,
-        )
+    let (source, hit) = layer_verdicts(MarketId::Kr, CLEAN, vec![halt], entered, kr_sessions(), at)
+        .0
         .expect("the halt exits");
     assert_eq!(source, POLL_SOURCE);
     assert_eq!(hit.filing, "20260922000333");
     // Dated before the entry date: known at entry, not news.
     let old = polled("20260921000444", "주권매매거래정지", "2026-09-21", at);
     assert_eq!(
-        memo.exit_trigger(
-            "lot-2",
-            None,
-            &[old],
-            calendar.as_ref(),
-            MarketId::Kr,
-            CLEAN,
-            entered,
-            at
-        ),
+        layer_verdicts(MarketId::Kr, CLEAN, vec![old], entered, kr_sessions(), at).0,
         None
     );
-    // The US: the same exit on a 4.02 (non-reliance = audit rejection), the SEC source named; a
-    // KR-only category the 8-K has no item for (the halt) never reaches a US lot through an 8-K.
-    let non_reliance = polled("0000320193-26-000303", "8-K:4.02", SESSION, at);
-    let (source, hit) = memo
-        .exit_trigger(
-            "lot-3",
-            None,
-            &[non_reliance],
-            calendar.as_ref(),
-            MarketId::Us,
-            "AAPL",
-            entered,
-            at,
-        )
-        .expect("a 4.02 exits a US lot");
-    assert_eq!(source, stock_host::composition::disclosure::SEC_SOURCE);
+    // The US: the same exit on a 4.02 (non-reliance = audit rejection), the SEC source named, in
+    // New York's session of the same date (15:00 EDT).
+    let us_at = kst("2026-09-23", 4, 0);
+    let non_reliance = polled("0000320193-26-000303", "8-K:4.02", SESSION, us_at);
+    let (source, hit) = layer_verdicts(
+        MarketId::Us,
+        "AAPL",
+        vec![non_reliance],
+        entered,
+        us_sessions(),
+        us_at,
+    )
+    .0
+    .expect("a 4.02 exits a US lot");
+    assert_eq!(source, SEC_SOURCE);
     assert_eq!(hit.classification.category, "audit_rejection");
 }
 
 /// `STRATEGY.md` §4-1 약화 · §7-1c (51f87cd4, 2026-10-06; review C1): a
 /// polled 유증 filing since the entry freezes the lot's new legs
 /// (`ExitMemo::freeze_trigger` → the runner's add block and
-/// `InstrumentGates::warn_freeze`) and never fires the exit; a block filing
-/// exits and does not freeze.
+/// `InstrumentGates::warn_freeze`; the layer's `disclosure_freeze` agrees) and never fires the
+/// exit (the layer's `adverse_disclosure`); a block filing exits and does not freeze.
 #[test]
 fn a_polled_warn_filing_freezes_the_lot_and_never_exits() {
     use stock_host::composition::disclosure::{ExitMemo, POLL_SOURCE};
@@ -1248,19 +1295,19 @@ fn a_polled_warn_filing_freezes_the_lot_and_never_exits() {
         .expect("the 유증 freezes");
     assert_eq!(source, POLL_SOURCE);
     assert_eq!(hit.classification.category, "rights_issue");
+    let (exit, freeze) = layer_verdicts(
+        MarketId::Kr,
+        CLEAN,
+        warn.to_vec(),
+        date(SESSION),
+        kr_sessions(),
+        at,
+    );
+    assert_eq!(exit, None, "a warn filing never sells the lot");
     assert_eq!(
-        memo.exit_trigger(
-            "lot-1",
-            None,
-            &warn,
-            calendar.as_ref(),
-            MarketId::Kr,
-            CLEAN,
-            entered,
-            at
-        ),
-        None,
-        "a warn filing never sells the lot"
+        freeze.map(|(source, hit)| (source, hit.filing)),
+        Some((POLL_SOURCE.to_owned(), "20260922000555".to_owned())),
+        "the layer freezes on it as the memo does"
     );
     let halt = [polled("20260922000333", "주권매매거래정지", SESSION, at)];
     assert_eq!(

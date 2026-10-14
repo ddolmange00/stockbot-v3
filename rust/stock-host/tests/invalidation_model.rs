@@ -727,6 +727,9 @@ impl Lot {
             accounts: BTreeMap::from([(
                 ACCOUNT.to_owned(),
                 AccountGates {
+                    sources: stock_features::Sources::default(),
+                    untradable: BTreeSet::new(),
+                    capital_actions: BTreeMap::new(),
                     sell_ceilings: BTreeMap::new(),
                     corporate_watch: BTreeMap::new(),
                     account_revision: REVISION,
