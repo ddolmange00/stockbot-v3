@@ -24,7 +24,7 @@
 //! * **Partition** — the receipt's KST year. Committed rows are never rewritten.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read as _};
 use std::path::Path;
 
 use arrow::array::{Array, Int64Array, RecordBatch, StringArray};
