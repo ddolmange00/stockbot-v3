@@ -2403,8 +2403,8 @@ struct AccountRead {
     lots: Vec<OpenLot>,
     mode: ExecutionMode,
     /// `Err(why)` = the account's new risk is `NOT_READY` this tick (a paper
-    /// account without usable broker cash or tradable list); a Shadow
-    /// account's is always `Ok`.
+    /// account without usable broker cash or tradable list, a live account
+    /// OFF — `LIVE_OFF`, audit #3 LOW-4); a Shadow account's is always `Ok`.
     new_risk: std::result::Result<(), String>,
 }
 
@@ -8269,7 +8269,20 @@ impl Runner {
             let new_risk = if account.is_shadow() {
                 Ok(())
             } else {
-                paper_cash(account, &mut view, host, now.unix_ns)
+                // Audit #3 LOW-4: a live account takes new risk only while it is ON, read as
+                // the live execd reads it — OFF plans nothing new (`LIVE_OFF`), so no intent
+                // check 5 refuses takes the day's room (`live_new_risk_today`).
+                paper_cash(account, &mut view, host, now.unix_ns).and_then(|()| {
+                    match account
+                        .mode
+                        .is_real_money()
+                        .then(|| host.live_off(account.key.account_id()))
+                        .flatten()
+                    {
+                        Some(off) => Err(off),
+                        None => Ok(()),
+                    }
+                })
             };
             // A live account's caps (lead 6e 10-14): the per-order cap, and what the day's
             // cap leaves of its live BUYs handed off today — the venue's measure.
@@ -13033,10 +13046,14 @@ impl Runner {
                     unquoted_adds: self.mode == ExecutionMode::Replay,
                     // D-7: the broker answers — its cash usable (`paper_cash`);
                     // a tradable list not yet known is not the venue's.
+                    // OFF is no venue's (LOW-4): its broker answered, its exits go.
                     order_capable: read.is_shadow()
                         || match &read.new_risk {
                             Ok(()) => true,
-                            Err(why) => why.starts_with("PAPER_UNIVERSE_NOT_READY"),
+                            Err(why) => {
+                                why.starts_with("PAPER_UNIVERSE_NOT_READY")
+                                    || why.starts_with(crate::live_on::LIVE_OFF)
+                            }
                         },
                     // ⑦: KIS 모의투자 takes no after-hours order (lead 6e
                     // 2026-10-14); the Shadow venue prices the extended tape.
