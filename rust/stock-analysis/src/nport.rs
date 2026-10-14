@@ -305,7 +305,7 @@ pub fn exact_sum(joined: Option<&str>) -> (Option<(i64, u8)>, i64) {
 // ── reports ─────────────────────────────────────────────────────────────────────────────────
 
 /// One filing as the report rule reads it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filing {
     /// The fund it speaks for (series id, else `cik:<cik>`; an edge's `src_node`).
     pub holder: String,
@@ -317,6 +317,12 @@ pub struct Filing {
     pub accession: String,
     /// When it became knowable.
     pub available_at_ns: i64,
+    /// The fund's name (series, else registrant), when the filing states it.
+    pub holder_name: Option<String>,
+    /// The fund's own instrument id, when its class ticker resolved.
+    pub fund_instrument_id: Option<String>,
+    /// The fund's net assets, exact.
+    pub net_assets: Option<(i64, u8)>,
 }
 
 /// Each `(holder, report date)`'s live filing as of `as_of_ns` (module doc): the greatest
@@ -359,6 +365,9 @@ pub fn edge_filing(row: &RelationRow<'_>) -> Option<Filing> {
         filing_date,
         accession,
         available_at_ns: row.available_at_ns?,
+        holder_name: None,
+        fund_instrument_id: row.src_instrument_id.map(str::to_string),
+        net_assets: None,
     })
 }
 
@@ -373,7 +382,7 @@ pub fn edge_is_live(row: &RelationRow<'_>, live: &HashMap<(String, String), Stri
 // ── the holdings aggregate ──────────────────────────────────────────────────────────────────
 
 /// One fund's part of a stock's holdings for a report date (an `ISSUER` row).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Part {
     /// The fund (series id, else `cik:<cik>`).
     pub holder: String,
@@ -481,6 +490,9 @@ fn filing_of(row: &NportContributionRow<'_>) -> Result<Filing> {
         filing_date: row.filing_date.map(iso).transpose()?,
         accession: row.accession.to_string(),
         available_at_ns: row.available_at_ns,
+        holder_name: row.holder_name.map(str::to_string),
+        fund_instrument_id: row.fund_instrument_id.map(str::to_string),
+        net_assets: row.net_assets_raw.zip(row.net_assets_scale),
     })
 }
 
@@ -730,6 +742,7 @@ mod tests {
             filing_date: Some(filed.to_string()),
             accession: accession.to_string(),
             available_at_ns: at,
+            ..Filing::default()
         }
     }
 

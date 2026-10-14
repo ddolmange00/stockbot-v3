@@ -25,6 +25,10 @@ fn filing<'a>() -> NportContributionRow<'a> {
         accession: "0000101507-26-000158",
         holder_key: "S000004789",
         series_id: Some("S000004789"),
+        holder_name: Some("USGI NEAR-TERM TAX FREE FUND"),
+        fund_instrument_id: Some("US-000000099"),
+        net_assets_raw: Some(12_345_678_912),
+        net_assets_scale: Some(2),
         report_date: day("2026-06-30"),
         filing_date: Some(day("2026-08-20")),
         ticker: None,
@@ -45,6 +49,10 @@ fn issuer<'a>() -> NportContributionRow<'a> {
     NportContributionRow {
         contribution_id: "0000101507-26-000158:AAPL",
         row_kind: "ISSUER",
+        holder_name: None,
+        fund_instrument_id: None,
+        net_assets_raw: None,
+        net_assets_scale: None,
         ticker: Some("AAPL"),
         instrument_id: Some("US-000000015"),
         holdings_n: 2,
@@ -176,6 +184,20 @@ fn a_part_that_is_not_what_it_says_is_refused() {
                 value_raw: None,
                 value_scale: None,
                 ..issuer()
+            },
+        ),
+        (
+            "an ISSUER row with the fund's name",
+            NportContributionRow {
+                holder_name: Some("A FUND"),
+                ..issuer()
+            },
+        ),
+        (
+            "a raw ticker as the fund",
+            NportContributionRow {
+                fund_instrument_id: Some("SPY"),
+                ..filing()
             },
         ),
         (
