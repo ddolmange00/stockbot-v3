@@ -45,7 +45,8 @@
                   and the exported calendar against what exists - a conflict stops f with nothing changed
     g  warm       sequential read of runtime.sqlite and execution.sqlite; row counts of the tables the first start
                   rewrites
-    p  live-task  with [[live]] in deploy.toml: the live execd's scheduled task "\STOCK\STOCK Live execd" must be the
+    p  live-task  with [[live]] in deploy.toml: C:\stock\state\live-execd created and its account granted modify on it;
+                  the live execd's scheduled task "\STOCK\STOCK Live execd" must be the
                   one deploy init rendered (C:\stock\deploy\live_execd_task.xml): its principal's SID is
                   identities.live_execd_sid, its one action stock-execd-live.exe --stockctl-config <stockctl.toml>,
                   LogonType Password - else the step stops with the registration command. It is registered (or
@@ -2017,6 +2018,16 @@ function Step-P-LiveTask {
     $exe = [string]$want.Task.Actions.Exec.Command
     $arguments = [string]$want.Task.Actions.Exec.Arguments
     Assert ($sid -match '^S-1-[0-9-]+$') "$LiveTaskXml names no numeric principal SID"
+    # Its own state directory - the task's working directory (Task Scheduler refuses a task whose directory does not
+    # exist) and where it writes execution.sqlite, its status file and logs\ - modifiable by its account, which
+    # does not inherit write to C:\stock\state.
+    if (-not (Test-Path -LiteralPath $LiveExecdState)) {
+        Invoke-Change "create $LiveExecdState" { New-Item -ItemType Directory -Force -Path $LiveExecdState | Out-Null }
+    }
+    Invoke-Change "grant $sid modify on $LiveExecdState" {
+        $r = Invoke-Native 'icacls.exe' @($LiveExecdState, '/grant', "*${sid}:(OI)(CI)M")
+        Assert ($r.ExitCode -eq 0) "icacls $LiveExecdState exit $($r.ExitCode): $($r.Text.Trim())"
+    }
     $full = "$($TaskLiveExecd.Path)$($TaskLiveExecd.Name)"
     $task = Get-TaskOrNull $TaskLiveExecd.Path $TaskLiveExecd.Name
     if (-not (Test-LiveTask $task $sid $exe $arguments)) {
