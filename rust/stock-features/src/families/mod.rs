@@ -6,7 +6,7 @@
 //! another takes the other's cause where the other has none (the lowest input's cause rises,
 //! design §8).
 
-mod invalid;
+pub(crate) mod invalid;
 mod session;
 mod volatility;
 pub mod volume;
