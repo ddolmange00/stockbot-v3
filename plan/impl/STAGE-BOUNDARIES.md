@@ -110,7 +110,7 @@ stock-host     → 위 전부 (스케줄러·입출력·영속만)
 | F-3 | B2·M2 조건이 수준 입력 없이도 참, 수준(brk_b2_raise·entry_bar_low)만 U. 태그 = 수준 없으면 조건 자체 없음 | 값 = 특징 층, 수준 = 판단 층 · [결정 가능: cushion·체결 M1 봉 없는 lot] 수준 U 인 올림 행이 `_taken` 기억을 남기지 않아야 태그와 같음(de 확인) |
 | F-4 | mark·close_window_print·ext_low_session 의 거친 척도 값을 시장 척도로 올려 읽음. 태그 = lot 척도와 다르면 off_grid | MarketId::price_scale(올림만) · [결정 이론상] 태그 시세·봉 읽기도 이미 올려 읽어 off_grid 경로 없음 — 재생 off_grid 기록 0 이면 차이 0 |
 | F-5 | truth_state 창 판정 시각 = 공급 as_of. 태그 = capital view 를 읽은 커밋 시각(틱당 1회) | 공급은 as_of 하나 · de S6 이 as_of = 그 커밋 시각으로 넘김 → 차이 없음 |
-| F-6 | ext_low 분봉 = Sources 에 들어온 분봉을 as_of 까지. 태그 = 30초 재읽기 북(EXTENDED_REFRESH_NS)이라 최근 30초 커밋분이 빠질 수 있음 | **리드 결정: 도착 즉시 반영**(정민님 '판단 지연 0') — 연장 분봉이 스트림으로 오면 커밋 때 Sources 갱신, 연장 이탈 보호 매도가 최대 30초 빨라짐 [결정 — 보호 쪽으로만]. lake 재읽기만 가능하면 30초 북 유지(차이 없음) — de 가 어느 쪽인지 적음 |
+| F-6 | ext_low 분봉 = Sources 에 들어온 분봉을 as_of 까지. 태그 = 30초 재읽기 북(EXTENDED_REFRESH_NS)이라 최근 30초 커밋분이 빠질 수 있음 | **리드 결정: 매 틱 확인**(정민님 '판단 지연 0') — 연장 분봉은 수집기 REST → lake bars_rest_ext·bars_nxt 로만 옴(스트림 없음, de 확인: extended_tape.rs·runner extended_observations). 30초 북 삭제, 틱마다 bucket CURRENT stat 1회 → 바뀐 때만 재읽기. 지연 = 수집기 커밋 주기, 연장 이탈 보호 매도가 최대 30초 빨라짐 [결정 — 보호 쪽으로만] |
 | V9 | vwap_turnover_session = 가격 척도 + 소수 6자리 Fixed(태그 f64 몫) | [결정 이론상] 종가가 VWAP 의 1e-6 틱 안쪽일 때만 M2 가 갈림 |
 | V11 | ema20_d1 늘 계산(태그 = 불타기 분기 안에서만), 값은 같음 | [기록] OverheatUnknown 등 기록 시점만 |
 | V10 | 연장 세션 판정은 아직 host 벽시계 판정 그대로 — 달력이 특징 층으로 올 때 적용 | 지금은 차이 없음 |
