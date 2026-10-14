@@ -15,16 +15,16 @@
                   crates' tests/, benches/ and examples/ aside - the one venv-desk holds first; else built with
                   maturin into <WheelRoot>\<release>); desk dist into a staging dir; C:\stock\src checked out at the
                   release commit
-    b  quiet      disable "\STOCK\STOCK Stack watchdog" and "\STOCK\STOCK Data desk_sections" (registered by hand
-                  2026-10-04 23:07; it reads runtime.sqlite every 2 minutes)
+    b  quiet      disable "\STOCK\STOCK Stack watchdog", "\STOCK\STOCK Data desk_sections" (registered by hand
+                  2026-10-04 23:07) and "\STOCK\STOCK Data desk_collect" (2026-10-14) - both read runtime.sqlite
     c  processes  no runner/desk process (stops the enabled standalone collector / Toss reader - started again
                   when the run ends - and the desk serve only with -StopDesk)
     d  backup     SQLite backup API -> C:\stock\backup\pre-deploy-<stamp>\ (size, sha256, quick_check, and the
                   live file's sha256 for a resumed d); the source generation must be at most the release's (a newer
                   one cannot be opened by it) and is recorded in backup_manifest.json - the rollback restores exactly that
     e  archive    current binaries, deploy files, deploy.toml, watchdog, the US universe wrappers, desk dist, surface_refresh /
-                  desk_sections task XML -> C:\stock\bin\archive-<stamp>\ (this run's record; -Rollback restores
-                  -RollbackArchive)
+                  desk_sections / desk_collect task XML -> C:\stock\bin\archive-<stamp>\ (this run's record; -Rollback
+                  restores -RollbackArchive)
     f  install    binaries (desk copy included; a binary a task is running - stock-launch.exe runs every \STOCK\ task -
                   is renamed aside, never overwritten), watchdog, us-universe.cmd, us-universe-refresh.ps1,
                   us-universe-monthly.cmd and the task "STOCK US universe monthly" (the 1st at 08:00, the monthly
@@ -65,10 +65,12 @@
                   (the pre-deploy database backup), not with stockctl packages rollback
     h  start      [Shadow] schtasks /run "STOCK Rust runner"; stockctl health until SERVING; HOST_OPEN_STAGE
                   host_migrate for both services; user_version = the release's generations
-    i  desk-data  desk_sections_seed, one desk_sections run, task "STOCK Data desk_sections" registered or enabled
-                  again, "STOCK Data surface_refresh" deleted (step i ran by hand 2026-10-04 23:07: harmless again)
-    j  desk       desk-serve.cmd headless; 127.0.0.1:9120/api/v1/health = 200; desk_sections back on when it was
-                  on before b (the install phase runs no i)
+    i  desk-data  desk_sections_seed, one desk_sections run and one desk_collect run, the tasks "STOCK Data
+                  desk_sections" (Python, every 15 minutes, --env-file) and "STOCK Data desk_collect" (Rust, every
+                  minute) registered, rewritten when their action or repetition differ, or enabled again; "STOCK Data
+                  surface_refresh" deleted (step i ran by hand 2026-10-04 23:07: harmless again)
+    j  desk       desk-serve.cmd headless; 127.0.0.1:9120/api/v1/health = 200; desk_sections and desk_collect back on
+                  when they were on before b (the install phase runs no i)
     k  watchdog   enable the watchdog again (new script installed in f) and run it once - over a serving stack, or
                   over a runner stockctl.json states STOPPED (the watchdog never starts what the operator stopped)
     m  inputs     [Shadow] enable the runner-input tasks kept off until Shadow (kr_status_hot, disclosures_kr,
@@ -98,10 +100,11 @@
 
   Rollback (-Rollback): REFUSED while a paper account holds a position or a working order, or while that cannot
   be read (paper-holding.ps1, SB-48 D1 2026-10-13; the restored databases would lose the lot) -> watchdog off ->
-  desk_sections off -> desk stop -> stockctl stop (audited human
+  desk_sections and desk_collect off -> desk stop -> stockctl stop (audited human
   pipe, re-issued every 15 s while a stack process lives) -> DB restore from this run's backup -> the files of
   -RollbackArchive (default archive-20261005: the 09-29 release as it served until 2026-10-04 - the generations
-  this run's backup holds) -> its tasks as it holds them (surface_refresh back, desk_sections absent) -> m and n
+  this run's backup holds) -> its tasks as it holds them, re-registered from its XML (surface_refresh back,
+  desk_sections and desk_collect absent) -> m and n
   undone (input tasks off, the logon runner line held again) -> the previous release started only if this
   deploy's h started a runner (or -RollbackStart), never with -RollbackNoStart -> desk -> watchdog on. The
   stockcore wheel in the venvs stays:
@@ -308,6 +311,9 @@ $OldWatchdogSha = '1823368953bf5e30117b880deb40edb4e62789079c19e94b194bc995cc1cf
 $TaskWatchdog = @{ Path = '\STOCK\'; Name = 'STOCK Stack watchdog' }
 $TaskRunner   = 'STOCK Rust runner'
 $TaskDeskSections = @{ Path = '\STOCK\'; Name = 'STOCK Data desk_sections' }
+# The desk's network axes and fast market-data axes in Rust (stock-surface desk-collect, lead 6e 2026-10-14): every
+# minute through desk-collect.cmd; desk_sections keeps the slower Python axes every 15 minutes.
+$TaskDeskCollect = @{ Path = '\STOCK\'; Name = 'STOCK Data desk_collect' }
 $TaskSurfaceRefresh = @{ Path = '\STOCK\'; Name = 'STOCK Data surface_refresh' }
 # STRATEGY 2's US universe, built monthly (owner 2026-10-05): the 1st at 08:00 KST, us-universe-monthly.cmd (step f) =
 # us-universe-refresh.ps1 -SkipWait: us-universe.cmd builds, deploy.toml names the version, deploy init. The task ran
@@ -328,7 +334,12 @@ $WheelInputExcludes = @(':(exclude,glob)rust/*/tests/**', ':(exclude,glob)rust/*
 # The task runs the wrapper through stock-launch.exe (no window; the wrapper's exit code is the task result -
 # `conhost --headless cmd /c` reported 0 for every child, lead 2026-10-04). Other tasks: relaunch-tasks.ps1.
 $Launcher = 'C:\stock\bin\stock-launch.exe'
-$DeskSectionsArgs = 'C:\stock\bin\data-job.cmd desk_sections --runtime-state C:\stock\state --shadow-config C:\stock\deploy\shadow_config.json'
+# desk_sections: the producer names from env\trade.env (named loading, trading names dropped - the DART jobs pass the
+# same file; the task ran without it until 2026-10-14, lead 6e), the runner's holdings for holding_events.
+$DeskSectionsArgs = "C:\stock\bin\data-job.cmd desk_sections --env-file $Repo\env\trade.env --runtime-state C:\stock\state --shadow-config C:\stock\deploy\shadow_config.json"
+$DeskSectionsMinutes = 15
+$DeskCollectCmd = 'C:\stock\bin\desk-collect.cmd'
+$DeskCollectMinutes = 1
 $UsUniverseCmd = 'C:\stock\bin\us-universe.cmd'
 $UsUniverseRefresh = 'C:\stock\bin\us-universe-refresh.ps1'
 $UsUniverseMonthlyCmd = 'C:\stock\bin\us-universe-monthly.cmd'
@@ -1348,6 +1359,19 @@ function Step-B-Quiet {
         }
         Log "desk_sections disabled (was $($ds.State))"
     }
+    # desk_collect (2026-10-14) reads runtime.sqlite too (kr_earnings' held symbols): off the same way.
+    $dc = Get-TaskOrNull $TaskDeskCollect.Path $TaskDeskCollect.Name
+    if ($dc) {
+        if (-not (Get-DeployState).desk_collect_state) { Set-DeployState 'desk_collect_state' ([string]$dc.State) }
+        Invoke-Change "disable $($TaskDeskCollect.Name)" {
+            Disable-ScheduledTask -TaskPath $TaskDeskCollect.Path -TaskName $TaskDeskCollect.Name | Out-Null
+        }
+        if (-not $WhatIfPreference) {
+            Assert (Wait-TaskIdle $TaskDeskCollect.Path $TaskDeskCollect.Name 600) 'desk_collect still running after 10 minutes'
+            Assert ((Get-TaskOrNull $TaskDeskCollect.Path $TaskDeskCollect.Name).State -eq 'Disabled') 'desk_collect task is not Disabled'
+        }
+        Log "desk_collect disabled (was $($dc.State))"
+    }
 }
 
 function Step-C-NoProcesses {
@@ -1474,6 +1498,15 @@ function Step-E-Archive {
             Write-Utf8 (Join-Path $ArchiveDir 'task-desk_sections.state') $dsState
         }
     }
+    $dc = Get-TaskOrNull $TaskDeskCollect.Path $TaskDeskCollect.Name
+    if ($dc) {
+        $before = (Get-DeployState).desk_collect_state
+        $dcState = if ($before) { [string]$before } else { [string]$dc.State }
+        Invoke-Change "export task $($TaskDeskCollect.Name) ($dcState)" {
+            Write-Utf8 (Join-Path $ArchiveDir 'task-desk_collect.xml') (Export-ScheduledTask -TaskPath $TaskDeskCollect.Path -TaskName $TaskDeskCollect.Name)
+            Write-Utf8 (Join-Path $ArchiveDir 'task-desk_collect.state') $dcState
+        }
+    }
     Invoke-Change "write $manifestPath" {
         Write-Utf8 $manifestPath ([pscustomobject]@{ schema = 'stockbot.deploy_archive.v1'; stamp = $Stamp; files = $files } | ConvertTo-Json -Depth 5)
     }
@@ -1537,8 +1570,9 @@ function Step-F-Install {
     # 2c. Wrappers the tasks call that live beside the binaries (installed by hand on 2026-10-06, now part of the
     #     release): the KR morning chain ("STOCK Ingest D1 KR morning", owner 2026-10-06 - KR main scan right after
     #     KRX publishes, STRATEGY 12), the standalone collector / Toss reader supervisors' launchers and the second
-    #     US D1 pass ("STOCK Ingest D1 US final", 20:20 KST - the 07:15 pass is mid after-hours, 2026-10-07).
-    foreach ($leaf in @('kr-morning-chain.cmd', 'collector-standalone.cmd', 'broker-view-standalone.cmd', 'register-collector-standalone.ps1', 'us-daily-final.cmd')) {
+    #     US D1 pass ("STOCK Ingest D1 US final", 20:20 KST - the 07:15 pass is mid after-hours, 2026-10-07) and the
+    #     desk's Rust collection ("STOCK Data desk_collect", 2026-10-14).
+    foreach ($leaf in @('kr-morning-chain.cmd', 'collector-standalone.cmd', 'broker-view-standalone.cmd', 'register-collector-standalone.ps1', 'us-daily-final.cmd', 'desk-collect.cmd')) {
         [void](Copy-Verified (Join-Path $SrcTree ('scripts\ops\bin\' + $leaf)) (Join-Path (Join-Path $StockRoot 'bin') $leaf))
     }
     # 3. desk dist
@@ -2038,43 +2072,20 @@ function Step-I-DeskData {
     Log ("seed {0:n0} s" -f ((Get-Date) - $started).TotalSeconds)
     $started = Get-Date
     Invoke-Change 'data-job.cmd desk_sections (first run)' {
-        $r = Invoke-Native $CmdExe @('/c', $dataJob, 'desk_sections', '--runtime-state', 'C:\stock\state', '--shadow-config', 'C:\stock\deploy\shadow_config.json') (Join-Path $Work 'desk_sections_first.txt')
+        $r = Invoke-Native $CmdExe @('/c', $dataJob, 'desk_sections', '--env-file', "$Repo\env\trade.env", '--runtime-state', 'C:\stock\state', '--shadow-config', 'C:\stock\deploy\shadow_config.json') (Join-Path $Work 'desk_sections_first.txt')
         Log "  desk_sections exit=$($r.ExitCode): $(($r.Lines | Select-Object -Last 3) -join ' | ')"
         Assert ($r.ExitCode -eq 0) 'desk_sections first run failed'
     }
     Log ("desk_sections first run {0:n0} s" -f ((Get-Date) - $started).TotalSeconds)
-    $existing = Get-TaskOrNull $TaskDeskSections.Path $TaskDeskSections.Name
-    if ($existing) {
-        Assert ($existing.Actions[0].Arguments -eq $DeskSectionsArgs) "task $($TaskDeskSections.Name) exists with other arguments: $($existing.Actions[0].Arguments)"
-        Log "task $($TaskDeskSections.Name) already registered ($($existing.State))"
-        if ($existing.State -eq 'Disabled') {
-            Invoke-Change "enable $($TaskDeskSections.Name) (off since step b)" {
-                Enable-ScheduledTask -TaskPath $TaskDeskSections.Path -TaskName $TaskDeskSections.Name | Out-Null
-            }
-        }
-    } else {
-        Invoke-Change "register task $($TaskDeskSections.Path)$($TaskDeskSections.Name)" {
-            $action = New-ScheduledTaskAction -Execute $Launcher -Argument $DeskSectionsArgs
-            $trigger = New-ScheduledTaskTrigger -Daily -At ([datetime]'2026-10-05T00:00:00')
-            $repeat = New-ScheduledTaskTrigger -Once -At ([datetime]'2026-10-05T00:00:00') -RepetitionInterval (New-TimeSpan -Minutes 2) -RepetitionDuration (New-TimeSpan -Hours 23 -Minutes 59)
-            $trigger.Repetition = $repeat.Repetition
-            $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -StartWhenAvailable
-            $user = (New-Object System.Security.Principal.SecurityIdentifier($RuntimeSid)).Translate([System.Security.Principal.NTAccount]).Value
-            $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive
-            Register-ScheduledTask -TaskPath $TaskDeskSections.Path -TaskName $TaskDeskSections.Name -Action $action -Trigger $trigger `
-                -Settings $settings -Principal $principal -Description 'Desk data job desk_sections (no trading authority), 2026-10-05 redeploy' | Out-Null
-        }
+    $started = Get-Date
+    Invoke-Change 'desk-collect.cmd (first run)' {
+        $r = Invoke-Native $CmdExe @('/c', $DeskCollectCmd) (Join-Path $Work 'desk_collect_first.txt')
+        Log "  desk_collect exit=$($r.ExitCode)"
+        Assert ($r.ExitCode -eq 0) 'desk_collect first run failed (C:\stock\logs\desk-collect.err.log)'
     }
-    if (-not $WhatIfPreference) {
-        $t = Get-ScheduledTask -TaskPath $TaskDeskSections.Path -TaskName $TaskDeskSections.Name
-        Log "  task action: $($t.Actions[0].Execute) $($t.Actions[0].Arguments)"
-        Assert ($t.Actions[0].Execute -eq $Launcher) "task executes $($t.Actions[0].Execute)"
-        Assert ($t.Actions[0].Arguments -eq $DeskSectionsArgs) "task arguments differ: $($t.Actions[0].Arguments)"
-        Assert ($t.Triggers[0].Repetition.Interval -eq 'PT2M') "task repetition $($t.Triggers[0].Repetition.Interval)"
-        Assert ($t.Settings.ExecutionTimeLimit -eq 'PT10M') "task limit $($t.Settings.ExecutionTimeLimit)"
-        Assert ([string]$t.Settings.MultipleInstances -eq 'IgnoreNew') "task multiple instances $($t.Settings.MultipleInstances)"
-        Assert (@('Ready', 'Running') -contains [string]$t.State) "task state $($t.State)"
-    }
+    Log ("desk_collect first run {0:n0} s" -f ((Get-Date) - $started).TotalSeconds)
+    Set-DeskDataTask $TaskDeskSections $DeskSectionsArgs $DeskSectionsMinutes 'Desk data job desk_sections - the slower Python axes (no trading authority), 2026-10-05 redeploy, 15 minutes 2026-10-14'
+    Set-DeskDataTask $TaskDeskCollect $DeskCollectCmd $DeskCollectMinutes 'Desk collection in Rust - network and fast market-data axes (no trading authority), 2026-10-14'
     $sr = Get-TaskOrNull $TaskSurfaceRefresh.Path $TaskSurfaceRefresh.Name
     if ($sr) {
         Assert (Test-Path -LiteralPath (Join-Path $ArchiveDir 'task-surface_refresh.xml')) 'surface_refresh task XML is not archived (step e)'
@@ -2083,7 +2094,52 @@ function Step-I-DeskData {
         }
         if (-not $WhatIfPreference) { Assert ($null -eq (Get-TaskOrNull $TaskSurfaceRefresh.Path $TaskSurfaceRefresh.Name)) 'surface_refresh task still exists' }
     }
-    Log 'desk data: seeded, desk_sections scheduled, surface_refresh removed'
+    Log 'desk data: seeded, desk_sections and desk_collect scheduled, surface_refresh removed'
+}
+
+# A desk data task as this release runs it, through the launcher every $Minutes: registered when absent; its action
+# and repetition rewritten when they differ (2026-10-14: desk_sections 2 -> 15 minutes and --env-file); enabled
+# again when step b turned it off. The rollback re-registers the archived XML.
+function Set-DeskDataTask($Task, [string]$Argument, [int]$Minutes, [string]$Description) {
+    $want = "PT$($Minutes)M"
+    $action = New-ScheduledTaskAction -Execute $Launcher -Argument $Argument
+    $trigger = New-ScheduledTaskTrigger -Daily -At ([datetime]'2026-10-05T00:00:00')
+    $repeat = New-ScheduledTaskTrigger -Once -At ([datetime]'2026-10-05T00:00:00') -RepetitionInterval (New-TimeSpan -Minutes $Minutes) -RepetitionDuration (New-TimeSpan -Hours 23 -Minutes 59)
+    $trigger.Repetition = $repeat.Repetition
+    $existing = Get-TaskOrNull $Task.Path $Task.Name
+    if ($existing) {
+        $same = $existing.Actions[0].Execute -eq $Launcher -and $existing.Actions[0].Arguments -eq $Argument -and $existing.Triggers[0].Repetition.Interval -eq $want
+        if ($same) {
+            Log "task $($Task.Name) already registered ($($existing.State))"
+        } else {
+            Invoke-Change "rewrite $($Task.Name): every $Minutes min, $Argument (was every $($existing.Triggers[0].Repetition.Interval), $($existing.Actions[0].Arguments))" {
+                Set-ScheduledTask -TaskPath $Task.Path -TaskName $Task.Name -Action $action -Trigger $trigger | Out-Null
+            }
+        }
+        if ($existing.State -eq 'Disabled') {
+            Invoke-Change "enable $($Task.Name) (off since step b)" {
+                Enable-ScheduledTask -TaskPath $Task.Path -TaskName $Task.Name | Out-Null
+            }
+        }
+    } else {
+        Invoke-Change "register task $($Task.Path)$($Task.Name)" {
+            $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -StartWhenAvailable
+            $user = (New-Object System.Security.Principal.SecurityIdentifier($RuntimeSid)).Translate([System.Security.Principal.NTAccount]).Value
+            $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive
+            Register-ScheduledTask -TaskPath $Task.Path -TaskName $Task.Name -Action $action -Trigger $trigger `
+                -Settings $settings -Principal $principal -Description $Description | Out-Null
+        }
+    }
+    if (-not $WhatIfPreference) {
+        $t = Get-ScheduledTask -TaskPath $Task.Path -TaskName $Task.Name
+        Log "  task action: $($t.Actions[0].Execute) $($t.Actions[0].Arguments) every $($t.Triggers[0].Repetition.Interval)"
+        Assert ($t.Actions[0].Execute -eq $Launcher) "task executes $($t.Actions[0].Execute)"
+        Assert ($t.Actions[0].Arguments -eq $Argument) "task arguments differ: $($t.Actions[0].Arguments)"
+        Assert ($t.Triggers[0].Repetition.Interval -eq $want) "task repetition $($t.Triggers[0].Repetition.Interval)"
+        Assert ($t.Settings.ExecutionTimeLimit -eq 'PT10M') "task limit $($t.Settings.ExecutionTimeLimit)"
+        Assert ([string]$t.Settings.MultipleInstances -eq 'IgnoreNew') "task multiple instances $($t.Settings.MultipleInstances)"
+        Assert (@('Ready', 'Running') -contains [string]$t.State) "task state $($t.State)"
+    }
 }
 
 function Start-Desk {
@@ -2114,12 +2170,15 @@ function Step-J-Desk {
         $p = @(Get-DeskServeProcesses)
         Assert ($p.Count -ge 1 -and $p[0].ExecutablePath -eq $DeskExe) "desk serve runs $($p[0].ExecutablePath)"
     }
-    # desk_sections back on as it was before b: the install phase runs no i (in the Shadow phase i turned it on).
-    $before = [string](Get-DeployState).desk_sections_state
-    $ds = Get-TaskOrNull $TaskDeskSections.Path $TaskDeskSections.Name
-    if ($ds -and [string]$ds.State -eq 'Disabled' -and $before -and $before -ne 'Disabled') {
-        Invoke-Change "enable $($TaskDeskSections.Name) (it was $before before step b)" {
-            Enable-ScheduledTask -TaskPath $TaskDeskSections.Path -TaskName $TaskDeskSections.Name | Out-Null
+    # desk_sections and desk_collect back on as they were before b: the install phase runs no i (in the Shadow phase
+    # i turned them on).
+    foreach ($d in @(@{ Task = $TaskDeskSections; Key = 'desk_sections_state' }, @{ Task = $TaskDeskCollect; Key = 'desk_collect_state' })) {
+        $before = [string](Get-DeployState).($d.Key)
+        $task = Get-TaskOrNull $d.Task.Path $d.Task.Name
+        if ($task -and [string]$task.State -eq 'Disabled' -and $before -and $before -ne 'Disabled') {
+            Invoke-Change "enable $($d.Task.Name) (it was $before before step b)" {
+                Enable-ScheduledTask -TaskPath $d.Task.Path -TaskName $d.Task.Name | Out-Null
+            }
         }
     }
 }
@@ -2219,7 +2278,7 @@ function Step-L-Summary {
     $gen = Get-Generations
     Log ("generations runtime {0} execution {1}" -f $gen['runtime.sqlite'], $gen['execution.sqlite'])
     Log (Get-HealthRows)
-    foreach ($t in @($TaskWatchdog, $TaskDeskSections, $TaskSurfaceRefresh, $TaskUsUniverse)) {
+    foreach ($t in @($TaskWatchdog, $TaskDeskSections, $TaskDeskCollect, $TaskSurfaceRefresh, $TaskUsUniverse)) {
         $task = Get-TaskOrNull $t.Path $t.Name
         Log ("task {0}: {1}" -f $t.Name, $(if ($task) { $task.State } else { 'absent' }))
     }
@@ -2267,6 +2326,12 @@ function Invoke-Rollback {
         }
         if (-not $WhatIfPreference) { Assert (Wait-TaskIdle $TaskDeskSections.Path $TaskDeskSections.Name 600) 'desk_sections still running after 10 minutes' }
     }
+    if (Get-TaskOrNull $TaskDeskCollect.Path $TaskDeskCollect.Name) {
+        Invoke-Change 'disable desk_collect task' {
+            Disable-ScheduledTask -TaskPath $TaskDeskCollect.Path -TaskName $TaskDeskCollect.Name | Out-Null
+        }
+        if (-not $WhatIfPreference) { Assert (Wait-TaskIdle $TaskDeskCollect.Path $TaskDeskCollect.Name 600) 'desk_collect still running after 10 minutes' }
+    }
     foreach ($p in @(Get-DeskServeProcesses)) {
         Invoke-Change "stop desk serve pid $($p.ProcessId)" { Stop-Process -Id $p.ProcessId -Force }
     }
@@ -2310,15 +2375,16 @@ function Invoke-Rollback {
         Invoke-Change "stockctl.toml (previous release) start_timeout_ms -> $StartTimeoutMs" { Write-Utf8 $CtlCfg $patched }
     }
     Step-G-Warm
-    # 5. surface_refresh / desk_sections as the rollback archive holds them: registered from its XML in its state,
-    #    or deleted when it holds none (archive-20261005: surface_refresh back, no desk_sections - the 09-29 desk)
-    foreach ($t in @(@{ Task = $TaskSurfaceRefresh; Key = 'surface_refresh' }, @{ Task = $TaskDeskSections; Key = 'desk_sections' })) {
+    # 5. surface_refresh / desk_sections / desk_collect as the rollback archive holds them: re-registered from its XML
+    #    (step i may have rewritten a present task's action and repetition) in its state, or deleted when it holds
+    #    none (archive-20261005: surface_refresh back, no desk_sections and no desk_collect - the 09-29 desk)
+    foreach ($t in @(@{ Task = $TaskSurfaceRefresh; Key = 'surface_refresh' }, @{ Task = $TaskDeskSections; Key = 'desk_sections' }, @{ Task = $TaskDeskCollect; Key = 'desk_collect' })) {
         $xml = Join-Path $RollbackArchive "task-$($t.Key).xml"
         $present = Get-TaskOrNull $t.Task.Path $t.Task.Name
         if (Test-Path -LiteralPath $xml) {
             $was = [System.IO.File]::ReadAllText((Join-Path $RollbackArchive "task-$($t.Key).state")).Trim()
             Invoke-Change "$($t.Task.Name) as archived ($was)" {
-                if (-not $present) { Register-ScheduledTask -TaskPath $t.Task.Path -TaskName $t.Task.Name -Xml ([System.IO.File]::ReadAllText($xml)) | Out-Null }
+                Register-ScheduledTask -TaskPath $t.Task.Path -TaskName $t.Task.Name -Xml ([System.IO.File]::ReadAllText($xml)) -Force | Out-Null
                 if ($was -eq 'Disabled') { Disable-ScheduledTask -TaskPath $t.Task.Path -TaskName $t.Task.Name | Out-Null }
                 else { Enable-ScheduledTask -TaskPath $t.Task.Path -TaskName $t.Task.Name | Out-Null }
             }
