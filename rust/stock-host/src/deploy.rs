@@ -2318,6 +2318,9 @@ struct LiveExecdToml {
     exe: PathBuf,
     state_dir: PathBuf,
     args: Vec<String>,
+    task: String,
+    pipe_namespace: String,
+    sid: String,
 }
 
 #[derive(Serialize)]
@@ -2419,6 +2422,9 @@ fn stockctl_files(
                 .clone()
                 .unwrap_or_else(|| crate::local::DEFAULT_SESSION_ID.to_owned());
             live_execd = Some(LiveExecdToml {
+                task: LIVE_EXECD_TASK.to_owned(),
+                pipe_namespace: namespace.clone(),
+                sid: live_sid.clone(),
                 exe: bin(crate::cutover::LIVE_EXECD_IMAGE),
                 args: vec![
                     "--deployment".to_owned(),
@@ -3241,6 +3247,11 @@ pub const LIVE_EXECD_BUILD: &str = "cargo build --release --locked -p stock-host
 /// The live execd's state directory under `paths.state_dir`: its own
 /// `execution.sqlite`, lock and `live_venue_status.json`.
 pub const LIVE_EXECD_STATE_DIR: &str = "live-execd";
+
+/// The live execd's scheduled task (`[live_execd] task`): registered at
+/// install to run as `identities.live_execd_sid`, run and ended by stockctl
+/// through Task Scheduler (`crate::supervisor`, "The live execd").
+pub const LIVE_EXECD_TASK: &str = "\\STOCK\\STOCK Live execd";
 
 /// The live execd's pipe namespace: the deployment's with `-live`.
 fn live_pipe_namespace(namespace: &str) -> String {

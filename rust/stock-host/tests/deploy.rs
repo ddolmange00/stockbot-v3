@@ -2643,6 +2643,10 @@ fn the_live_tables_need_the_isolated_identity_and_turn_nothing_on() {
         "{live_execd:?}"
     );
     assert!(live_execd.state_dir.ends_with(deploy::LIVE_EXECD_STATE_DIR));
+    // Adopted, not spawned: its task, its control pipe's namespace and the
+    // principal that must own it.
+    assert_eq!(live_execd.task, deploy::LIVE_EXECD_TASK);
+    assert_eq!(live_execd.sid, sid);
     let live_args = args(&live_execd.args);
     let pair = |args: &[&str], flag: &str| {
         args.windows(2)
@@ -2672,6 +2676,11 @@ fn the_live_tables_need_the_isolated_identity_and_turn_nothing_on() {
         pair(&runtime_args, "--live-pipe"),
         pair(&live_args, "--pipe"),
         "the runtime opens the pipe the live execd serves"
+    );
+    assert_eq!(
+        pair(&live_args, "--pipe").as_deref(),
+        Some(live_execd.pipe_namespace.as_str()),
+        "stockctl's control pipe is the live execd's own namespace"
     );
     let first = Config::parse(
         &std::fs::read_to_string(world.out().join(deploy::FIRST_BOOT_FILE)).expect("first boot"),
