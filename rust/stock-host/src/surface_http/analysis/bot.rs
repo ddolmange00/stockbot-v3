@@ -36,6 +36,7 @@ use serde_json::{Value, json};
 
 use super::Instrument;
 use super::overview::unexplained;
+use crate::execution::JudgeViewRow;
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::rfc3339_micros;
 use crate::surface_http::blank;
@@ -88,6 +89,11 @@ struct Held {
     /// The runner's session floors that apply to the instrument, every
     /// deployment's.
     floors: Vec<RunnerSessionFloorDoc>,
+    /// The judgment layer's display rows of the instrument's ids (`judge_view`, generation 26,
+    /// G13), every deployment's — read by the runtime's own reader.
+    judge: Vec<JudgeViewRow>,
+    /// Why a deployment's `judge_view` did not read.
+    judge_errors: Vec<String>,
 }
 
 fn read_held(
@@ -149,7 +155,52 @@ fn read_held(
     held.zones.extend(zones);
     let floors = runner_floors(&tx, market, ids, &mut held.defects)?;
     held.floors.extend(floors);
+    // The judgment layer's display (G13): every row is one machine of one entity; the
+    // instrument's are kept. A table that does not read is that deployment's reason, never the
+    // model's failure.
+    match crate::service::durable::judge_view::read(&tx, None) {
+        Ok(rows) => held.judge.extend(
+            rows.into_iter()
+                .filter(|row| ids.contains(&row.instrument_id)),
+        ),
+        Err(error) => held.judge_errors.push(error.to_string()),
+    }
     tx.finish()
+}
+
+/// Why a `judge_view` row's last decision is blank: the effector states it once it keeps each
+/// machine's last chosen row (de, after phase B) — until then absent, never a guess.
+pub const JUDGE_LAST_PENDING: &str = "판단 층이 이 기계의 마지막 결정을 아직 남기지 않음 — 효과기가 결정마다 남기게 되면 채워짐(마지막 행 · 원자 참/거짓/모름 · 기다리는 원자)";
+
+/// One `judge_view` row on the desk (G13): the machine's state with its arguments and memory as
+/// the runner stated them, its last decision (or why none) and what its other rows wait for, the
+/// table it was judged by and when. The desk words the state; it judges nothing.
+fn judge_json(row: &JudgeViewRow) -> Value {
+    let at = |ns: i64| rfc3339_micros(ns.div_euclid(1_000));
+    let mut out = json!({
+        "entity_kind": row.entity_kind.code(),
+        "entity_id": row.entity_id,
+        "account_id": row.account_id,
+        "instrument_id": row.instrument_id,
+        "machine": row.machine,
+        "state": row.state,
+        "state_args": row.state_args,
+        "memory": row.memory,
+        "last": row.last.as_ref().map(|last| json!({
+            "row": last.row,
+            "owner": last.owner,
+            "code": last.code,
+            "truth": last.truth,
+            "at": at(last.at_ns),
+        })),
+        "waiting": row.waiting,
+        "table_hash": row.table_hash,
+        "decided_at": at(row.decided_at_ns),
+    });
+    if row.last.is_none() {
+        out["last_blank_reason"] = Value::String(JUDGE_LAST_PENDING.to_string());
+    }
+    out
 }
 
 /// `session_floor` of a published floor: its session, the runner's status of
@@ -625,6 +676,20 @@ pub(crate) fn read_detailed(
         }
     };
     let (name, name_reason) = super::overview::dictionary_name(names, inst);
+    // G13: the judgment layer's rows of the instrument, or why none.
+    let judge: Vec<Value> = held.judge.iter().map(judge_json).collect();
+    let judge_blank = if !held.judge_errors.is_empty() {
+        Some(format!(
+            "러너 판단 층 표시(runtime.sqlite judge_view)를 읽지 못함 — {}",
+            held.judge_errors.join("; ")
+        ))
+    } else if judge.is_empty() {
+        Some(blank.clone().unwrap_or_else(|| {
+            "러너 판단 층 표시에 이 종목의 행이 없음 — 보유 로트가 없거나 러너가 아직 그 회차를 남기지 않음".to_string()
+        }))
+    } else {
+        None
+    };
     let data = json!({
             "market": inst.market,
             "symbol": inst.symbol,
@@ -648,6 +713,8 @@ pub(crate) fn read_detailed(
             "no_trades_total_count": held.no_trades.len(),
             "positions": open_positions,
             "closed_positions": closed_positions,
+            "judge": judge,
+            "judge_blank_reason": judge_blank,
             "timeline": timeline(&all_rows, &no_trade_rows),
             "gaps": gaps(),
             "row_defects": held.defects.iter().map(|d| json!({"table": d.table, "key": d.key, "reason": d.reason})).collect::<Vec<_>>(),

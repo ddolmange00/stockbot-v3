@@ -221,6 +221,10 @@ pub const KILL_SCOPES_DDL: &str = include_str!("../migrations/kill_scopes.sql");
 /// the same scenario, and the revision it replaces is kept, append-only.
 pub const CANDIDATE_SCENARIO_HISTORY_DDL: &str =
     include_str!("../migrations/candidate_scenario_history.sql");
+/// The judgment layer's display (`migrations/judge_view.sql`, generation 26, judgment-layer
+/// design §14-2 G13): one row per (entity, machine) — the machine's state, memory, last chosen
+/// row and what it waits for — replaced by the tick that changes the entity, read by the desk.
+pub const JUDGE_VIEW_DDL: &str = include_str!("../migrations/judge_view.sql");
 
 /// The research attempts (`migrations/research_attempt.sql`, generation 18):
 /// each execution of a registered trial, its `RUNNING` start committed before
@@ -278,6 +282,7 @@ pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/runner_structure_confluence.sql"),
     include_str!("../migrations/kill_scopes.sql"),
     include_str!("../migrations/candidate_scenario_history.sql"),
+    include_str!("../migrations/judge_view.sql"),
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
@@ -407,8 +412,10 @@ pub const RUNTIME_DDL: &str = concat!(
 /// a stop raise (lead 6e 10-15) — each with a registered `code`; the table is rebuilt, every row
 /// carried with no code (`migrate::RUNTIME_MIGRATIONS` 25 → 26). It adds `human_handoff_waits`
 /// (lead 6e 10-15): what a person's order handoff the runner holds back for a brake that clears
-/// by itself waits on now, empty at migration. The judgment layer's memory
-/// joins the same generation. A generation-25 build refuses the file afterwards, so a binary
+/// by itself waits on now, empty at migration. The judgment layer's display joins the same
+/// generation ([`JUDGE_VIEW_DDL`], `judge_view`, judgment-layer design §14-2, lead 10-14): one row
+/// per (entity, machine), empty at migration — the runner's first commit after the boot writes
+/// the held lots' rows. A generation-25 build refuses the file afterwards, so a binary
 /// rollback across it needs the pre-migration copy of `runtime.sqlite`.
 /// Generation 27 admits the runtime's second execution link (`plan/impl/STAGE-BOUNDARIES.md`
 /// §9-5): `ipc_session_state.channel` and `ipc_outbox.channel` gain `EXECUTION_LIVE`

@@ -150,6 +150,49 @@ fn a_playbook_lot_with_its_zone_invalidation_and_ladder_comes_back_equal() {
     assert_eq!(to_manage_memory(&memory, &rest).expect("rebuilds"), old);
 }
 
+/// D3 (cb2c6bad0): a zone breakout's holding revision whose new legs wait (`zone.revise`) is
+/// the zone's own memory - carried in `zone.resist`'s values and rebuilt equal, never refused
+/// as an unknown field (a refusal here would refuse the lot's every commit once the sidecar is
+/// written through the conversion).
+#[test]
+fn a_zone_revision_waiting_to_lay_its_legs_comes_back_equal() {
+    let band = |lo: i64, hi: i64| json!({ "lo": price(lo), "hi": price(hi), "at_ns": 7 });
+    let old = merged(json!({
+        "stage": "INITIAL_RISK",
+        "high_water": price(10_600),
+        "first_fill_ns": 100,
+        "sessions_seen": 2,
+        "last_session": "2026-10-14",
+        "entry_date": "2026-10-13",
+        "atr_at_entry": price(250),
+        "target_at_entry": null,
+        "entry_structure_lo": price(9_800),
+        "last_bar_end_ns": 960,
+        "zone": {
+            "rev": 3,
+            "cushion": 150,
+            "broken": band(10_400, 10_450),
+            "adds_at_pending": 0,
+            "last_m15_end_ns": 950,
+            "revision_link": "zone:sc@3@950",
+            "revise": {
+                "link": "zone:sc@3@950",
+                "rev": 3,
+                "entry": price(10_450),
+                "x": price(10_300),
+                "waiting": "LEGS_LIVE"
+            }
+        }
+    }));
+    let (memory, rest) = from_manage_memory(&old).expect("converts");
+    let resist = &memory.machines["zone.resist"];
+    assert_eq!(resist.state, "Idle");
+    assert_eq!(resist.values["revise"]["waiting"], json!("LEGS_LIVE"));
+    assert_eq!(memory.machines["zone.support"].state, "Broken");
+    assert_eq!(rest, host_fields());
+    assert_eq!(to_manage_memory(&memory, &rest).expect("rebuilds"), old);
+}
+
 #[test]
 fn a_starter_with_exit_by_avg_and_a_wanted_exit_keeps_both() {
     let old = merged(json!({
@@ -215,4 +258,24 @@ fn what_the_machines_cannot_carry_refuses() {
         from_manage_memory(&unknown),
         Err(MigrateError::Shape(_))
     ));
+}
+
+/// Lead 6e 10-15: the extended machine's waiting breach (`ext_unorderable`, D6) is the judgment
+/// layer's `extended` machine in `BreachedUnorderable`, and back; a lot without one carries no
+/// `extended` machine (Quiet) and rebuilds without the key.
+#[test]
+fn an_unorderable_extended_breach_is_the_extended_machines_state() {
+    let old = merged(json!({ "stage": "INITIAL_RISK", "ext_unorderable": true }));
+    let (memory, rest) = from_manage_memory(&old).expect("split");
+    assert_eq!(memory.machines["extended"].state, "BreachedUnorderable");
+    assert!(rest.get("ext_unorderable").is_none(), "the machine owns it");
+    assert_eq!(to_manage_memory(&memory, &rest).expect("rebuilt"), old);
+
+    let quiet = merged(json!({ "stage": "INITIAL_RISK" }));
+    let (memory, rest) = from_manage_memory(&quiet).expect("split");
+    assert!(
+        !memory.machines.contains_key("extended"),
+        "Quiet is its absence"
+    );
+    assert_eq!(to_manage_memory(&memory, &rest).expect("rebuilt"), quiet);
 }

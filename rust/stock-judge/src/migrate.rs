@@ -14,11 +14,12 @@
 //! | `mom_day_low` · `breakout` | `pm` | frozen (`mom_day_low`, `breakout_bar`) |
 //! | `x_exit` · `ladder.exit_wanted` | `exit` | state: `EXIT_BY_AVG_STOP_LOSS` → XBrokenLoss, `EXIT_BY_AVG_TAKE_PROFIT` → XBrokenProfit, exit wanted → StarterExitWanted, else Holding |
 //! | `x_confirm` · `x_not_ready` | `exit` | values |
+//! | `ext_unorderable` | `extended` | state BreachedUnorderable when true; absent = Quiet (the machine is held only while a breach waits, de 10-15) |
 //! | `zone.{watch, touched}` | `zone.resist` | state Touched / Watching / Idle, args `watch` |
 //! | `zone.{broken, retested}` | `zone.support` | state Retested / Broken / None, args `broken` |
 //! | `zone.{pending_add, adds_at_pending}` | `zone.add` | state PendingBreakout / PendingRetest / None, args `adds_at_pending` |
 //! | `zone.take_profit` | `zone.tp` | state Pending / None |
-//! | `zone.{rev, cushion, last_m15_end_ns, last, m5_close_over_hi, noted, revision_link}` | `zone.resist` | values |
+//! | `zone.{rev, cushion, last_m15_end_ns, last, m5_close_over_hi, noted, revision_link, revise}` | `zone.resist` | values (`revise`: D3's holding revision whose new legs wait, cb2c6bad0) |
 //! | `invalid.{level, entry_bar_low, gap_mid}` | `invalid` | frozen |
 //! | `invalid.held` | `invalid` | recorded (the lot's codes, each its `at_ns` and `detail`); a raise's `raise_to` frozen as `brk_b2_raise` / `rev_r2_raise` (PB-MOM's is the frozen `entry_bar_low`) |
 //! | `ladder.{setup, horizon_ns, profile_leg_ttl_sessions}` | `ladder` | values |
@@ -108,7 +109,7 @@ const PM_VALUES: [&str; 16] = [
     "focus",
     "unjudged",
 ];
-const ZONE_VALUES: [&str; 7] = [
+const ZONE_VALUES: [&str; 8] = [
     "rev",
     "cushion",
     "last_m15_end_ns",
@@ -116,6 +117,7 @@ const ZONE_VALUES: [&str; 7] = [
     "m5_close_over_hi",
     "noted",
     "revision_link",
+    "revise",
 ];
 const LADDER_VALUES: [&str; 3] = ["setup", "horizon_ns", "profile_leg_ttl_sessions"];
 /// `Invalidation`'s order (stock-strategy playbook::pm): the order its conditions act in.
@@ -208,6 +210,22 @@ pub fn from_manage_memory(old: &Value) -> Result<(JudgeMemory, Value), MigrateEr
         }
     }
     machines.insert("exit".to_owned(), exit);
+
+    // The extended machine (D6): held only while a breach the account could not order in
+    // waits for the regular open; Quiet is its absence.
+    match rest.remove("ext_unorderable") {
+        None | Some(Value::Bool(false)) => {}
+        Some(Value::Bool(true)) => {
+            machines.insert(
+                "extended".to_owned(),
+                MachineMemory {
+                    state: "BreachedUnorderable".to_owned(),
+                    ..MachineMemory::default()
+                },
+            );
+        }
+        Some(other) => return Err(MigrateError::Shape(format!("ext_unorderable {other}"))),
+    }
 
     if let Some(zone) = rest.remove("zone") {
         let zone = zone
@@ -453,6 +471,13 @@ pub fn to_manage_memory(memory: &JudgeMemory, rest: &Value) -> Result<Value, Mig
         }
         "Holding" | "StarterExitWanted" => {}
         other => return Err(MigrateError::Shape(format!("exit state {other}"))),
+    }
+    match machine("extended").map(|extended| extended.state.as_str()) {
+        Some("BreachedUnorderable") => {
+            old.insert("ext_unorderable".to_owned(), Value::Bool(true));
+        }
+        None | Some("Quiet") => {}
+        Some(other) => return Err(MigrateError::Shape(format!("extended state {other}"))),
     }
     for (key, value) in &exit.values {
         if key == "exit_wanted" {

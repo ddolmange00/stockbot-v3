@@ -117,7 +117,7 @@ source = ["segments"]
 [[input]]
 id = "relations"
 ko = "고객 · 공급사 관계 원장"
-source = ["relations", "sampoq"]
+source = ["relations", "sec_xbrl_concentration", "sampoq"]
 
 [[input]]
 id = "valuation"
@@ -392,11 +392,15 @@ ko = "부문별 실적 원장(국장 사업보고서 영업부문 XBRL · 미장
 
 [[source]]
 id = "relations"
-ko = "고객 · 공급사 관계 원장(국장 사업보고서 원재료 · 매출 및 수주 표)"
+ko = "고객 · 공급사 관계 원장(국장 사업보고서 원재료 · 매출 및 수주 표 · 미장 10-K 집중도 공시)"
+
+[[source]]
+id = "sec_xbrl_concentration"
+ko = "미장 10-K 고객 · 공급사 집중도 공시(회사가 직접 태그한 XBRL — 1차 자료, A 등급)"
 
 [[source]]
 id = "sampoq"
-ko = "Sampoq 공급망 추출(제3자, CC BY 4.0 — 출처 표기 필수)"
+ko = "Sampoq 공급망 추출(제3자, CC BY 4.0 — 출처 표기 필수, 10-K 가 직접 밝히지 않은 상대방만 · B 등급)"
 
 [[source]]
 id = "opendart_disclosure_list"

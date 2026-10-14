@@ -514,8 +514,43 @@ fn view_prior<'a>(
         .max_by_key(|f| f.available_ns)
 }
 
-/// The `relations` table (module doc): the latest filing's named customers and suppliers,
-/// customers first, the largest stated share first.
+/// A relation's grade, source line and link by its source (module doc).
+fn relation_source(e: &RelationEdge) -> (Grade, String, Option<String>) {
+    match e.source_id.as_str() {
+        s if s == stock_analysis::relations_kr::SOURCE_ID => (
+            Grade::A,
+            format!("사업보고서 {} 원재료 · 매출 및 수주 표", e.filing),
+            Some(format!(
+                "https://dart.fss.or.kr/dsaf001/main.do?rcpNo={}",
+                e.filing
+            )),
+        ),
+        s if s == stock_analysis::customers_us::SOURCE_ID => (
+            Grade::A,
+            format!("10-K {} 고객 · 공급사 집중 공시 (XBRL)", e.filing),
+            e.filer.strip_prefix("sec:").map(|cik| {
+                format!(
+                    "https://www.sec.gov/Archives/edgar/data/{cik}/{}/",
+                    e.filing.replace('-', "")
+                )
+            }),
+        ),
+        _ => (
+            Grade::B,
+            format!(
+                "{} — 10-K {} 의 제3자 언어 모델 추출 (THIRD_PARTY_EXTRACTION, 품질 {})",
+                e.attribution.as_deref().unwrap_or("Sampoq"),
+                e.filing,
+                e.quality
+            ),
+            None,
+        ),
+    }
+}
+
+/// The `relations` table (module doc): the company's own filing's customers and suppliers first
+/// (customers, then the largest stated share), then — US — a third party's for counterparties the
+/// filing does not name.
 fn relations(b: &mut Builder, s: &Sources) {
     let edges = match &s.relations {
         Ok(edges) => edges,
@@ -524,18 +559,20 @@ fn relations(b: &mut Builder, s: &Sources) {
             return;
         }
     };
-    let Some(first) = edges.first() else {
+    if edges.is_empty() {
         b.missing(
             "relations",
             "RELATIONS_NONE_STATED",
             "고객 · 공급사 행이 없음",
         );
         return;
-    };
+    }
+    let third = |e: &RelationEdge| e.source_id == crate::report::bundle::sources::SAMPOQ;
     let mut sorted: Vec<&RelationEdge> = edges.iter().collect();
     sorted.sort_by(|x, y| {
-        (x.kind != "CUSTOMER")
-            .cmp(&(y.kind != "CUSTOMER"))
+        third(x)
+            .cmp(&third(y))
+            .then((x.kind != "CUSTOMER").cmp(&(y.kind != "CUSTOMER")))
             .then(
                 y.share_pct
                     .unwrap_or(f64::NEG_INFINITY)
@@ -543,29 +580,13 @@ fn relations(b: &mut Builder, s: &Sources) {
             )
             .then(x.name.cmp(&y.name))
     });
-    let (grade, source, url) = match s.market {
-        MarketId::Kr => (
-            Grade::A,
-            format!("사업보고서 {} 원재료 · 매출 및 수주 표", first.filing),
-            Some(format!(
-                "https://dart.fss.or.kr/dsaf001/main.do?rcpNo={}",
-                first.filing
-            )),
-        ),
-        MarketId::Us => (
-            Grade::B,
-            format!(
-                "{} — 10-K {} 의 제3자 언어 모델 추출 (THIRD_PARTY_EXTRACTION, 품질 {})",
-                first.attribution.as_deref().unwrap_or("Sampoq"),
-                first.filing,
-                first.quality
-            ),
-            None,
-        ),
-    };
     let mut rows = Vec::new();
     for e in sorted.iter().copied().take(SHOWN) {
-        let key = format!("{:08x}", tag(&format!("{}|{}", e.kind, e.counterparty)));
+        let (grade, source, url) = relation_source(e);
+        let key = format!(
+            "{:08x}",
+            tag(&format!("{}|{}|{}", e.source_id, e.kind, e.counterparty))
+        );
         let id = |col: &str| {
             format!(
                 "REL-{}-{}",
@@ -576,15 +597,57 @@ fn relations(b: &mut Builder, s: &Sources) {
         let label = if e.anonymous {
             format!("{} (이름 비공개)", e.name)
         } else if let Some(ticker) = &e.ticker {
-            format!("{} ({ticker})", e.name)
+            match e.resolved_by.as_deref() {
+                // The listing met by the name without its legal and domain words, uniquely.
+                Some("NORMALIZED_UNIQUE") => {
+                    format!(
+                        "{} ({ticker} · 법인·도메인 꼬리를 뗀 이름이 유일하게 일치)",
+                        e.name
+                    )
+                }
+                _ => format!("{} ({ticker})", e.name),
+            }
         } else {
             e.name.clone()
         };
-        let relation = match (e.kind.as_str(), s.market, e.source_kind.as_deref()) {
-            ("CUSTOMER", MarketId::Kr, Some(head)) => format!("고객 (표: {head})"),
-            ("SUPPLIER", MarketId::Kr, Some(head)) => format!("공급사 (표: {head})"),
-            ("CUSTOMER", _, _) => "고객".to_owned(),
-            _ => "공급사".to_owned(),
+        let role = if e.kind == "CUSTOMER" {
+            "고객"
+        } else {
+            "공급사"
+        };
+        let basis_words = |basis: &str| {
+            if basis == "PURCHASES" {
+                "매입"
+            } else {
+                "매출"
+            }
+        };
+        let relation = match (e.source_id.as_str(), e.source_kind.as_deref(), &e.quote) {
+            (s, Some(head), _) if s == stock_analysis::relations_kr::SOURCE_ID => {
+                format!("{role} (표: {head})")
+            }
+            // One of a group whose share alone is tagged; the name from a sentence of the filing.
+            (_, _, _) if e.group.is_some() => {
+                let (count, share, basis) = e.group.clone().unwrap_or_default();
+                format!(
+                    "{role} — 상위 {count}곳 합계 {share}%({})의 하나, 개별 비중 미공시 · 이름: \u{201c}{}\u{201d} (같은 공시의 같은 비중 문장)",
+                    basis_words(&basis),
+                    e.naming_quote.as_deref().unwrap_or_default()
+                )
+            }
+            // A tagged share without a name, named by a sentence of the same filing.
+            (_, _, Some(quote)) if e.named_by.is_some() => format!(
+                "{role} — \u{201c}{quote}\u{201d} · 이름: \u{201c}{}\u{201d} (같은 공시의 같은 비중 문장)",
+                e.naming_quote.as_deref().unwrap_or_default()
+            ),
+            // The 10-K's own words, the stated value marked.
+            (s, _, Some(quote)) if s == stock_analysis::customers_us::SOURCE_ID => {
+                format!("{role} — \u{201c}{quote}\u{201d}")
+            }
+            (s, _, _) if s == crate::report::bundle::sources::SAMPOQ => {
+                format!("{role} (Sampoq 제3자 추출)")
+            }
+            _ => role.to_owned(),
         };
         let relation_cell = b
             .text(
@@ -599,12 +662,27 @@ fn relations(b: &mut Builder, s: &Sources) {
                 e.available_ns,
             )
             .ok_or_else(|| cause("NOT_COMPUTABLE", "관계"));
+        let of = match e.share_basis.as_deref() {
+            Some("REVENUE") => "매출 비중",
+            Some("PURCHASES") => "매입 비중",
+            _ => "비중",
+        };
         let share_cell = match e.share_pct.filter(|v| v.is_finite()) {
+            None if e.group.is_some() => {
+                let (count, share, basis) = e.group.clone().unwrap_or_default();
+                Err(cause(
+                    "NOT_STATED",
+                    format!(
+                        "개별 비중 미공시 — 상위 {count}곳 합계 {share}%({}), 나누지 않음",
+                        basis_words(&basis)
+                    ),
+                ))
+            }
             Some(value) => b
                 .number(Num {
                     id: id("share"),
                     input: "relations",
-                    label: format!("{label} 비중 (공시 그대로)"),
+                    label: format!("{label} {of} (공시 그대로)"),
                     value,
                     unit: Unit::Pct,
                     decimals: 2,
@@ -612,12 +690,17 @@ fn relations(b: &mut Builder, s: &Sources) {
                     source: source.clone(),
                     available_ns: e.available_ns,
                 })
-                .ok_or_else(|| cause("NOT_COMPUTABLE", "비중")),
+                .ok_or_else(|| cause("NOT_COMPUTABLE", of)),
             None => Err(cause(
                 "NOT_STATED",
-                match s.market {
-                    MarketId::Kr => "공시가 이 거래처 하나의 비중을 적지 않음",
-                    MarketId::Us => "추출 데이터에 비중 없음",
+                match e.source_id.as_str() {
+                    s if s == stock_analysis::relations_kr::SOURCE_ID => {
+                        "공시가 이 거래처 하나의 비중을 적지 않음"
+                    }
+                    s if s == stock_analysis::customers_us::SOURCE_ID => {
+                        "공시한 비중이 매출(고객) · 매입(공급사) 기준이 아님 (매출채권 비중 등 — 관계 칸의 원문)"
+                    }
+                    _ => "추출 데이터에 비중 없음",
                 },
             )),
         };
@@ -640,20 +723,43 @@ fn relations(b: &mut Builder, s: &Sources) {
             vec![relation_cell, share_cell, stated_cell],
         ));
     }
-    let mut note = match s.market {
-        MarketId::Kr => format!(
+    // One line per source shown.
+    let mut parts: Vec<String> = Vec::new();
+    let first_of = |source: &str| edges.iter().find(|e| e.source_id == source);
+    if let Some(e) = first_of(stock_analysis::relations_kr::SOURCE_ID) {
+        parts.push(format!(
             "사업보고서 {} ({}) — 회사가 II. 사업의 내용(원재료 · 매출 및 수주상황) 표에 이름을 밝힌 거래처. \
              비중은 공시가 한 거래처에 한 값만 적었을 때 그대로, 상장사는 종목코드",
-            first.filing, first.stated_on
-        ),
-        MarketId::Us => format!(
-            "{} — 10-K {} ({}) 를 제3자가 언어 모델로 추출한 고객 · 공급사 (품질 {}, 1차 공시와 대조 전, 비중 없음)",
-            first.attribution.as_deref().unwrap_or("Sampoq"),
-            first.filing,
-            first.stated_on,
-            first.quality
-        ),
-    };
+            e.filing, e.stated_on
+        ));
+    }
+    if let Some(e) = first_of(stock_analysis::customers_us::SOURCE_ID) {
+        parts.push(format!(
+            "10-K {} ({}) — 회사가 고객 · 공급사 집중 공시(XBRL)에 적은 거래처, 공시 문장 그대로 (등급 A). \
+             비중은 매출(고객) · 매입(공급사) 기준일 때만, 이름 없는 거래처는 공시의 표기(Customer A)로",
+            e.filing, e.stated_on
+        ));
+    }
+    if edges.iter().any(|e| e.named_by.is_some()) {
+        parts.push(
+            "태그된 비중에 이름이 없으면 같은 10-K 의 다른 문장이 같은 비중으로 이름을 댈 때만 그 이름 \
+             (SAME_FILING_PERCENT_MATCH, 두 문장 모두 인용) · 상위 n곳 합계만 태그되면 이름마다 행, \
+             합계 비중은 나누지 않음"
+                .to_owned(),
+        );
+    }
+    if let Some(e) = first_of(crate::report::bundle::sources::SAMPOQ) {
+        let n = edges.iter().filter(|e| third(e)).count();
+        parts.push(format!(
+            "{} — 10-K {} ({}) 를 제3자가 언어 모델로 추출한 거래처 중 회사 공시에 없는 {n}곳 \
+             (THIRD_PARTY_EXTRACTION, 품질 {}, 등급 B, 1차 공시와 대조 전, 비중 없음)",
+            e.attribution.as_deref().unwrap_or("Sampoq"),
+            e.filing,
+            e.stated_on,
+            e.quality
+        ));
+    }
+    let mut note = parts.join(" · ");
     if sorted.len() > SHOWN {
         note.push_str(&format!(" · {}곳 중 {SHOWN}곳", sorted.len()));
     }

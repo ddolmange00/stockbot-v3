@@ -16,6 +16,8 @@ use stock_runtime::tape::DecisionTape;
 use super::{HostError, Result, Time, Wire};
 mod backup_stops;
 mod chain;
+// The judgment layer's display (`judge_view`, generation 26): the desk's reader builds on its read.
+pub(crate) mod judge_view;
 // How long execd may send a withdrawn attempt again (`chain.rs`), read by the
 // live venue to tell an operator of a protective sell held past it (re-audit 6b).
 pub(crate) use chain::BROKER_RESEND_WINDOW_NS;
@@ -1323,7 +1325,8 @@ fn record(
                     | stock_runtime::human::HumanHandoff::Add { expires_at_ns, .. }
                     | stock_runtime::human::HumanHandoff::Cancel { expires_at_ns, .. }
                     | stock_runtime::human::HumanHandoff::Modify { expires_at_ns, .. }
-                    | stock_runtime::human::HumanHandoff::StopRaise { expires_at_ns, .. },
+                    | stock_runtime::human::HumanHandoff::StopRaise { expires_at_ns, .. }
+                    | stock_runtime::human::HumanHandoff::TpLine { expires_at_ns, .. },
             } => {
                 if now > expires_at_ns {
                     "HUMAN_ORDER_EXPIRED"

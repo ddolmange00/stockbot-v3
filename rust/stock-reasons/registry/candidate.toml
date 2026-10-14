@@ -164,6 +164,7 @@ legacy = true
 
 [[reason]]
 code = "LOT_CLOSED"
+distinct = "후보가 종결됨(진입한 포지션이 끝남) — 사람 명령이 가리킨 로트가 닫힘(exec)과 다른 뜻"
 ko = "포지션 종료"
 detail = "후보가 종결됐다 — 진입한 포지션이 끝나 기회가 소진됨"
 kind = "decision"

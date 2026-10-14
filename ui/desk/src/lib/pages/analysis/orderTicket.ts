@@ -36,6 +36,8 @@ export interface Draft {
   sellAll: boolean;
   /** 매수: 관리 방식(없음 = 칸을 보내지 않음). */
   playbook: HumanPlaybook;
+  /** 매수: 고른 보유 로트에 추가 매수(ADD, §9-3) — 아니면(없음 포함) 새 로트 진입. 손절 · 익절 · 관리 방식은 그 로트의 것. */
+  add?: boolean;
 }
 
 const DECIMAL = /^\d+(\.\d+)?$/;
@@ -76,7 +78,7 @@ export function linesOf(d: Draft): OrderLine[] {
   const out: OrderLine[] = [];
   const limit = positive(d.limit);
   if (d.type === 'LIMIT' && limit !== null) out.push({ key: 'limit', price: limit, title: `지정가 ${d.limit.trim()}`, tone: 'limit' });
-  if (d.side === 'BUY') {
+  if (d.side === 'BUY' && !d.add) {
     const stop = positive(d.stop);
     if (stop !== null) out.push({ key: 'stop', price: stop, title: `손절 ${d.stop.trim()}`, tone: 'stop' });
     const tp = positive(d.tp);
@@ -103,12 +105,19 @@ export function fieldsOf(d: Draft, venue: OrderAccount['venue'], instrumentId: s
   const limit = d.type === 'LIMIT' ? positive(d.limit) : null;
   if (d.type === 'LIMIT' && limit === null) return { ok: false, why: '지정가 — 0보다 큰 수를 적는다' };
   const base: OrderFields = { order_type, tif, ...(d.type === 'LIMIT' ? { limit_price: d.limit.trim() } : {}), ...(confirmHighValue ? { confirm_high_value: true } : {}) };
+  if (d.side === 'BUY' && d.add) {
+    // 추가 매수(ADD) — 대상은 고른 보유 로트(종목은 로트가 가진다). 손절 · 익절 · 관리 방식은 그 로트의 것이라 싣지 않는다.
+    if (positive(d.qty) === null || !/^\d+$/.test(d.qty.trim())) return { ok: false, why: '수량 — 1주 이상 정수' };
+    return { ok: true, kind: 'ADD', fields: { qty: d.qty.trim(), ...base } };
+  }
   if (d.side === 'BUY') {
     if (instrumentId === null) return { ok: false, why: '러너 종목 표에 이 종목이 없어 신규 매수 대상이 아님' };
     if (positive(d.qty) === null || !/^\d+$/.test(d.qty.trim())) return { ok: false, why: '수량 — 1주 이상 정수' };
     if (positive(d.stop) === null) return { ok: false, why: '손절선 — 신규 매수에는 손절선이 반드시 있어야 한다' };
     const tp = d.tp.trim();
     if (tp !== '' && positive(tp) === null) return { ok: false, why: '익절선 — 0보다 큰 수(비우면 없음)' };
+    // U9: 익절선은 진입 지정가보다 위(러너 TP_NOT_ABOVE_ENTRY) — 시장가는 러너가 최대 체결가로 판단한다.
+    if (tp !== '' && limit !== null && Number(tp) <= limit) return { ok: false, why: `익절선이 지정가(${d.limit.trim()}) 이하 — 러너가 거부(익절선은 진입가보다 위)` };
     return {
       ok: true,
       kind: 'NEW_ENTRY',
@@ -150,3 +159,75 @@ export const LANE_NOTE: Record<OrderAccount['lane'], string> = {
 };
 
 export const VENUE_WORD: Record<OrderAccount['venue'], string> = { SHADOW: 'Shadow', KIS_PAPER: '모의 KIS', TOSS: '실거래 토스' };
+
+/**
+ * 추가 매수를 러너가 거부할 것이 칸에서 이미 보이면 그 한 줄(§9-3 사람 ADD — 판정은 러너): 지정가가 그 로트의 지금 손절(무효화선)
+ * 이하(러너 `BELOW_INVALIDATION`). 평단 아래는 된다(정민님 교정 10-15 — 무효화선 위면 사람의 매수는 물타기 금지에 걸리지 않음).
+ * 시장가는 러너가 그때의 매수 1호가로 판단한다.
+ */
+export function addRuleWhy(d: Draft, lot: { stop: string | null } | null): string | null {
+  if (!(d.side === 'BUY' && d.add) || d.type !== 'LIMIT' || !lot) return null;
+  const limit = positive(d.limit);
+  if (limit === null) return null;
+  if (lot.stop !== null && limit <= Number(lot.stop)) {
+    return `지정가가 이 로트의 손절(무효화선 ${lot.stop}) 이하 — 무효화선 아래로는 더 사지 않는다(러너가 거부)`;
+  }
+  return null;
+}
+
+/**
+ * 지정가가 오늘 가격 제한폭 밖이면 그 한 줄 — 러너 · 사전 검사가 거부한다(de `LIMIT_ABOVE_UPPER_LIMIT` · `LIMIT_BELOW_LOWER_LIMIT`).
+ * 제한폭을 모르면(미장 · 기준가 미정 — 미리보기 `band` 없음) 말하지 않는다.
+ */
+export function bandWhy(type: OrderType, limitText: string, band: { upper: string; lower: string } | null): string | null {
+  if (type !== 'LIMIT' || !band) return null;
+  const limit = positive(limitText);
+  if (limit === null) return null;
+  if (limit > Number(band.upper)) return `지정가가 오늘 상한가(${band.upper}) 위 — 러너가 거부`;
+  if (limit < Number(band.lower)) return `지정가가 오늘 하한가(${band.lower}) 아래 — 러너가 거부`;
+  return null;
+}
+
+/**
+ * 정정의 금액 재확인(D7, 리드 10-15) — 원래 금액을 확인한 것이지 새 금액이 아니다: 실거래 계좌에서 새 전체 수량 × 새(또는 그대로인)
+ * 지정가가 1억 원 이상이거나, 화면이 원화 금액을 정하지 못하면(미장 · 값 없음) 한 번 더.
+ */
+export function modifyNeedsAmountConfirm(
+  lane: OrderAccount['lane'],
+  market: Market,
+  order: { qty: string | null; limit_price: string | null },
+  fields: { qty?: string; limit_price?: string },
+): boolean {
+  if (lane !== 'LIVE') return false;
+  if (market !== 'KR') return true;
+  const qty = Number(fields.qty ?? order.qty);
+  const price = Number(fields.limit_price ?? order.limit_price);
+  if (!(qty > 0) || !(price > 0)) return true;
+  return qty * price >= HIGH_VALUE_KRW;
+}
+
+/** 걸린 지정가 매도와 브로커 백업 손절(안전 감사 5, 리드 10-15) — 확정 전과 영수증에 같은 문장. */
+export const RESTING_SELL_NOTE = '이 지정가 매도가 걸려 있는 동안 브로커 백업 손절은 그만큼 줄어든다';
+
+/**
+ * 그 문장을 보일 주문인가 — 실거래 계좌의 지정가 매도(줄이기 · 청산). 증권사는 걸린 매도 수량만큼 백업 손절을 줄인다(백업 손절은
+ * 실거래 집행에만 있다 — Shadow · 모의에는 없음).
+ */
+export function restingSellNote(lane: OrderAccount['lane'] | null, d: Pick<Draft, 'side' | 'type'>): boolean {
+  return lane === 'LIVE' && d.side === 'SELL' && d.type === 'LIMIT';
+}
+
+/**
+ * 신규 진입(같은 종목 두 번째 진입)도 그 종목 보유 로트의 지금 손절(무효화선) 이하면 러너가 거부한다(`BELOW_INVALIDATION`, 리드 10-15 —
+ * 새 진입 자신의 손절선과 무관). 보유 로트가 없으면 말하지 않고, 여럿이면 가장 높은 손절과 비교한다. 시장가는 러너가 그때 호가로 판단.
+ */
+export function entryRuleWhy(d: Draft, lots: readonly { stop: string | null }[]): string | null {
+  if (d.side !== 'BUY' || d.add || d.type !== 'LIMIT') return null;
+  const limit = positive(d.limit);
+  if (limit === null) return null;
+  const stops = lots.map((l) => l.stop).filter((s): s is string => s !== null && Number.isFinite(Number(s)));
+  if (stops.length === 0) return null;
+  const top = stops.reduce((a, b) => (Number(b) > Number(a) ? b : a));
+  if (limit <= Number(top)) return `지정가가 보유 로트의 손절(무효화선 ${top}) 이하 — 무효화선 아래로는 더 사지 않는다(러너가 거부)`;
+  return null;
+}

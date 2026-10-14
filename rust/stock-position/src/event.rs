@@ -301,11 +301,12 @@ pub enum PositionEvent {
     /// 2026-10-15): a `PYRAMID` rung of the shares they asked, its order already sent. The
     /// quantity is the person's — the system's own sizing of its adds (`STRATEGY.md` §7-1 ×0.5
     /// of the previous leg, at most three) does not apply — and every safety line does: new
-    /// risk refused under a kill and while a full exit is in force, in profit with its limit
-    /// above the average (no 물타기, `AGENTS.md` §2), every planned main/ladder rung finished
-    /// first, one add at a time, the stop in force below its price, and the frozen 1R: at the
-    /// stop in force the lot, the add filled at its limit, risks no more than the 1R the person
-    /// chose at the entry ([`crate::Invariant::RiskBudgetFixed`] — the stop must rise first).
+    /// risk refused under a kill and while a full exit is in force, every planned main/ladder
+    /// rung finished first, one add at a time, and its price above the stop in force — below the
+    /// average is the person's to choose, at or under the stop never
+    /// ([`crate::Invariant::BelowInvalidation`], `AGENTS.md` §2's line, owner 2026-10-15). It is
+    /// the one event that moves the 1R: raised by the add's own risk at the stop in force,
+    /// `qty × (limit − stop)` ([`crate::human_add_budget`], owner-decision 9).
     HumanAddRequested {
         /// Causal order.
         ordering: OrderingKey,

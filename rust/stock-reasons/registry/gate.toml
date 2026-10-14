@@ -226,11 +226,21 @@ legacy = true
 [[reason]]
 code = "ADD_REFUSED"
 ko = "관문은 통과했지만 보유분 장부가 추가 매수를 거부"
-detail = "거부가 근거로 남고 장부는 그대로, 보유분은 동결되지 않는다"
+detail = "거부가 근거로 남고 장부는 그대로, 보유분은 동결되지 않는다. 크기 계산이 거부되면 그 오류 코드가 인자다"
 kind = "wait"
 severity = "notice"
 measure = ["pm_events"]
+args = { error = "reason?" }
 legacy = true
+
+[[reason]]
+code = "STOP_OFF_TICK_GRID"
+ko = "계산한 손절선을 시장 호가 단위에 맞출 수 없음"
+detail = "불타기 뒤 손절선의 자릿수에 그 가격대 호가 단위가 없다 — 그 불타기만 보류"
+kind = "refuse"
+severity = "warn"
+measure = ["pm_events"]
+name_exempt = "관리 계산 거부 철자(de 단계 B 3 · 리드 10-14) — g19r 의 오류 인자"
 
 [[reason]]
 code = "SCENARIO_INVALIDATED"
@@ -1010,9 +1020,32 @@ name_exempt = "de 진입 관문(wk/de-judge 722b6ad7d)이 이 철자로 낸다 �
 [[reason]]
 code = "LIVE_OUTBOX_FULL"
 ko = "실거래 송신함이 가득 차 이 계좌의 주문 요청을 보류 — 보호 매도 포함"
-detail = "보내도 전달되지 않고, 보내면 모든 계좌의 그 판단 회차가 거부된다. 손절선을 깨면 보호 마감 시각을 걸어 두고 자리가 나는 첫 회차에 매도가 나가며, 마감 시각의 매도까지 보류되면 근거와 함께 한 번 상향 보고한다. 그동안 증권사 쪽 예비 손절이 선다"
+detail = "보내도 전달되지 않고, 보내면 모든 계좌의 그 판단 회차가 거부된다. 손절선을 깨면 보호 마감 시각을 걸어 두고 자리가 나는 첫 회차에 매도가 나가며, 마감 시각의 매도까지 보류되면 근거와 함께 한 번 상향 보고한다. 그동안 증권사 쪽 예비 손절이 선다 — 사람이 걸어 둔 매도가 있으면 그 수량만큼 줄어든다"
 kind = "wait"
 severity = "warn"
 measure = ["pm_events", "ops_alert"]
 family = "protective"
 name_exempt = "판단 층 관문 표 g4l 의 보류 철자(de 3a255c673) — 형제 보류 코드와 같은 이름 규칙"
+
+# 사람이 걸어 둔 매도(감사 #5 HIGH-2 · 리드 10-15): 그 종목의 매수를 토스가 거절하므로 시스템 매수는 보류하고 사람 매수는 기다린다.
+
+[[reason]]
+code = "HUMAN_SELL_RESTING"
+ko = "사람이 걸어 둔 같은 종목 매도가 진행 중이라 매수 보류"
+detail = "증권사가 매도가 걸린 종목의 매수를 거절하고, 시스템은 사람의 매도를 취소하지 않는다. 그 매도가 끝나면 매수가 나간다"
+kind = "wait"
+severity = "notice"
+measure = ["pm_events"]
+name_exempt = "관리 보류 철자(de 감사 #5 HIGH-2 · 리드 10-15) — 형제 보류 코드와 같은 이름 규칙"
+
+# 보호 시한 초과(감사 #5 HIGH-3 · 리드 10-15 — 관문 표 g17d): 보호 매도가 시한을 넘기도록 앞선 매도에 막혀 있음.
+
+[[reason]]
+code = "PROTECTION_OVERDUE"
+ko = "보호 시한을 10초 넘겨서도 보호 매도가 같은 종목의 앞선 매도에 막혀 있음"
+detail = "앞선 매도의 취소를 먼저 요청하고 막힌 동안 한 번 상향 보고한다. 취소가 받아들여지는 즉시 매도가 나간다. 응답이 사라진 취소는 대조에서 주문이 열려 있으면 다시 낸다"
+kind = "wait"
+severity = "critical"
+measure = ["pm_events", "ops_alert"]
+family = "protective"
+name_exempt = "판단 층 관문 표 g17d 의 보류 철자(de 감사 #5 HIGH-3 · 리드 10-15) — 형제 보류 코드와 같은 이름 규칙"

@@ -50,11 +50,11 @@ use stock_runtime::queue::PriorityClass;
 use stock_runtime::tape::NumericObservation;
 
 use super::super::{
-    AccountGates, AddPrefix, Added, Cause, Decision, HoldEvidence, HoldReason, HumanSell,
-    InstrumentGates, IssueContext, LADDER_LEG_PARTIAL, LAST_MINUTE, ManageError, ManageGates,
-    ManageOutput, ManagedLot, ShortLeg, Work, absorb, absorb_noting, arms, backoff_holds,
-    cancel_first, emit_add, emit_exit, escalate, feed_price, hold, hold_with, observation, pm_link,
-    reduce, vi_add_hold, withdrawable,
+    AccountGates, AddPrefix, Added, CancelReason, Cause, Decision, HoldEvidence, HoldReason,
+    HumanSell, InstrumentGates, IssueContext, LADDER_LEG_PARTIAL, LAST_MINUTE, ManageError,
+    ManageGates, ManageOutput, ManagedLot, ShortLeg, Work, absorb, absorb_noting, arms,
+    backoff_holds, cancel_first, emit_add, emit_exit, escalate, feed_price, hold, hold_with,
+    observation, pm_link, reduce, vi_add_hold, withdrawable,
 };
 use super::request::{
     AddRequest, RaiseRequest, Request, RequestCtx, SellClass, SellOrigin, SellRequest,
@@ -84,6 +84,9 @@ pub(super) enum Issuer {
     Human(String, Option<HumanSell>),
     /// An adverse filing, by its id (DART `rcept_no`).
     Filing(String),
+    /// A person's take-profit line, touched (§9-3, audit #5 HIGH-2, `take_profit`): the lot's
+    /// whole quantity as one `LIMIT` `DAY` reduce at the line, actor `HUMAN`.
+    HumanTp(Price),
 }
 
 /// A sell compose chose, with what it read.
@@ -180,12 +183,13 @@ enum Gated {
     Pass,
     /// Waits for the ledger, or for R (rows g20p, g20d, g20r, g20i): nothing recorded.
     Wait,
-    /// Held at `row`, recorded.
+    /// Held at `row`, recorded; the working reduce limits asked to cancel first under the row's
+    /// reason, when it names one.
     Held {
         row: String,
         reason: HoldReason,
         detail: Option<String>,
-        cancel_first: bool,
+        cancel_first: Option<CancelReason>,
     },
 }
 
@@ -283,8 +287,8 @@ pub(super) fn sell(
             cancel_first: first,
             ..
         } => {
-            if first {
-                cancel_first(work, lot)?;
+            if let Some(first) = first {
+                cancel_first(work, lot, first)?;
             }
             hold_with(work, lot, cause, reason, detail);
             if fed_when_held(sell.feed, sell.price, matching, armed, Some(reason)) {
@@ -592,6 +596,7 @@ fn record_unknowns(work: &mut Work<'_>, lot: &ManagedLot, cause: Cause, unknowns
             cause,
             code,
             detail: None,
+            intent_id: None,
         });
     }
 }
@@ -625,6 +630,7 @@ fn gate(
     under: &Under<'_>,
 ) -> Result<(Gated, Vec<Unknown>), ManageError> {
     let sell_working = work.sell_working(lot);
+    let human_sell_resting = work.human_sell_resting(lot);
     let subject = Subject {
         state: GateState::Requested,
         event: Some("request".to_owned()),
@@ -643,6 +649,7 @@ fn gate(
             now: under.now,
             price,
             sell_working,
+            human_sell_resting: human_sell_resting.is_some(),
             backoff: backoff.clone(),
             request,
         };
@@ -736,7 +743,7 @@ fn gate(
                 row: row.clone(),
                 reason: HoldReason::Unjudged,
                 detail: Some(format!("gate.{row}: {detail}")),
-                cancel_first: false,
+                cancel_first: None,
             };
             return Ok((held, unknowns));
         }
@@ -745,14 +752,17 @@ fn gate(
         return Ok((Gated::Pass, unknowns));
     }
     let mut held = None;
-    let mut first = false;
+    let mut first = None;
     for action in &decision.actions {
         match action.verb {
             Verb::Hold => {
                 let code = action.args.first().map_or("", String::as_str);
                 held = Some(hold_reason(code)?);
             }
-            Verb::Cancel => first = true,
+            Verb::Cancel => {
+                let code = action.args.first().map_or("", String::as_str);
+                first = Some(super::rung::cancel_reason(code)?);
+            }
             other => {
                 return Err(ManageError::Judgment(format!(
                     "gate row `{}` asks `{}` of a held lot's request",
@@ -770,6 +780,18 @@ fn gate(
                 backoff
             } else if reason == HoldReason::LiveOutboxFull {
                 live_outbox_detail(&request, under.account)
+            } else if reason == HoldReason::HumanSellResting {
+                human_sell_resting.map(|resting| {
+                    format!(
+                        "a person's sell {resting} of {} rests: the buy waits until it ends",
+                        lot.instrument()
+                    )
+                })
+            } else if reason == HoldReason::ProtectionOverdue {
+                Some(format!(
+                    "the protective sell is held behind {} 10 s past the protection deadline",
+                    work.working_sells(lot).join(", ")
+                ))
             } else {
                 details
                     .iter()
@@ -795,7 +817,8 @@ fn live_outbox_detail(request: &Request, account: &AccountGates) -> Option<Strin
             ..
         }) => Some(format!(
             "the protection deadline passed with the protective sell held: {} - it goes on the \
-             first tick the live outbox has room; the broker-side backup stop stands",
+             first tick the live outbox has room; the broker-side backup stop stands, less the \
+             shares a person's resting sell holds",
             account.frames_held.as_deref().unwrap_or("LIVE_OUTBOX_FULL")
         )),
         _ => None,
@@ -885,6 +908,7 @@ fn exit(
     lot.memory.last_hold = None;
     let (actor, class) = match sell.issuer {
         Issuer::Machine => (ActionActor::Auto, PriorityClass::Position),
+        Issuer::HumanTp(_) => (ActionActor::Human, PriorityClass::Position),
         Issuer::Human(..) => (ActionActor::Human, PriorityClass::Safety),
         Issuer::Filing(_) => (ActionActor::Auto, PriorityClass::Safety),
     };
@@ -901,15 +925,34 @@ fn exit(
     let answered_by = decision.id(lot);
     let now = under.now;
     let stable_id = match &sell.issuer {
-        Issuer::Machine => format!("{}:{}:{now}", cause.code(), lot.lot_id.as_str()),
+        Issuer::Machine | Issuer::HumanTp(_) => {
+            format!("{}:{}:{now}", cause.code(), lot.lot_id.as_str())
+        }
         Issuer::Human(command, _) => format!("protect:{command}"),
         Issuer::Filing(filing) => format!("disclosure:{}:{filing}", lot.lot_id.as_str()),
     };
     let priced = match &sell.issuer {
         Issuer::Human(_, priced) => priced.filter(HumanSell::rests),
-        Issuer::Machine | Issuer::Filing(_) => None,
+        Issuer::Machine | Issuer::Filing(_) | Issuer::HumanTp(_) => None,
     };
-    if let Some(priced) = priced {
+    if let Issuer::HumanTp(line) = &sell.issuer {
+        // A person's take-profit line touched (§9-3, audit #5 HIGH-2): the lot's whole quantity
+        // at the line for the day — withdrawn when the bid leaves the line (`take_profit`), and a
+        // protective decision cancels it first (`cancel_first`).
+        emit_exit(
+            work,
+            lot,
+            &decision,
+            &super::super::Sell {
+                qty: lot.state.qty(),
+                limit: Some(*line),
+                purpose: Purpose::Reduce,
+                registered: Purpose::Reduce,
+                stop_to: None,
+                tif: TimeInForce::Day,
+            },
+        )?;
+    } else if let Some(priced) = priced {
         // A person's priced or timed sell (§9-3) rests as a reduce of the shares it names — the
         // whole lot for an EXIT — at its limit for its session or auction: a protective decision
         // cancels it first (`cancel_first`), and it never stops one.

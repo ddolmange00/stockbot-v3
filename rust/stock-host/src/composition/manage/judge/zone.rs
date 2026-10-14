@@ -334,6 +334,7 @@ pub(super) fn zone_stage(
                         price.price.raw(),
                         lot.state.avg_price().raw()
                     )),
+                    intent_id: None,
                 }),
                 Verb::SellDiscretionary => {}
                 other => return Err(not_acted(ZoneTp::ID, &decision.row, other)),
@@ -715,6 +716,7 @@ fn revise_record(work: &mut Work<'_>, lot: &ManagedLot, code: String, detail: Op
         cause: Cause::LadderRevised,
         code,
         detail,
+        intent_id: None,
     });
 }
 

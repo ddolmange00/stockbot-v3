@@ -310,7 +310,7 @@ US:
   - 빈 표의 원인: `RISK_SECTION_NO_ITEMS`(문서·절을 이름 대고 그 글을 인용), `RISK_FACTORS_STALE`(받기 창 — 증권신고서 365일·사업보고서 456일·10-K 550일 — 밖의 공시만 있음, 마지막 문서·날짜를 씀), `RISK_FACTORS_NOT_AVAILABLE`(그 시점까지 공시된 것 없음), `RISK_FACTORS_NOT_FETCHED`(범위 밖·다음 수집), `RISK_FACTORS_UNREADABLE`.
   - 배치 `report-layout.2026-10-15.1`: 구분 열을 넣고 표 제목을 고쳤습니다.
 
-**N8 `segments.v1`·`relations.v1`** — 회사가 공시한 부문 실적과 거래처 (구현 — a72ed1053 · df24350ab · 79eb6db8e · 2e0a711e9 · 95f86d459 · 리포트; 리드 결정 ④, 10-15 시장 전체)
+**N8 `segments.v1`·`relations.v1`** — 회사가 공시한 부문 실적과 거래처 (구현 — a72ed1053 · df24350ab · 79eb6db8e · 2e0a711e9 · 95f86d459 · bdc31e19b · 2716a170c · US 시장 전체·1차 공시 0b189254b · c4fb80c5d · d402b6dba · 51368c00d; 리드 결정 ④, 10-15 시장 전체·KR/US 같은 깊이)
 - 계약: `segments.v1`(bbb04af6a 를 stock-py 없이 가져옴, 계약 항목 `arrow.segments`, KNOWN·골든 포함). `relations.v1` 은 있던 계약에 `source=dart_business_table` 로 씁니다.
 - KR 받기 `stock-filings dart-business` — **시장 전체**(리드 10-15):
   - list.json 을 corp_code 없이 분기 창(3개월 상한)으로, 사업보고서(A001)·최종본·Y/K/N, 1년 3개월 뒤까지. 끝난 지 7일 지난 분기의 목록은 `bizlist_<YYYYQn>_<cls>` 로 두고 다시 묻지 않습니다.
@@ -320,13 +320,49 @@ US:
   - 첫 회 추정: 회사 ≈ 2,660(corp_code 있는 KR 종목). 호출 ≈ 2,660 문서 + 목록 ≈ 45 + 고유번호 1 ≈ 2,706 → 하루 600 호출이면 **5회(5일)**. 바이트: 문서 zip 이 평균 1 MB 이하면 호출이 먼저 걸림(zip 크기는 미측정 — 압축 해제 XML 중앙값 2.26 MB·p90 7.2 MB, 저장 문서 42건 실측; 첫 실행 기록으로 확정). 저장(조각)은 문서당 ≈ 200 KB(고정자료 6건) → ≈ 0.5 GB.
 - KR 거래처 `relations --market KR`(stock-analysis `relations_kr`): kr-relations 의 Python 규칙(`dart_business_tables`·`dart_business_relations`)을 그대로 옮김. II. 2–4절만 읽습니다(전체 II 를 읽으면 스왑 표의 은행이 공급사로 잡힘). 고정자료 4건(LG전자·디엘이앤씨·로킷헬스케어·지투파워)의 추출·정규화가 Python 결과와 같습니다(파서 표지만 다름). 상대 = DART 고유번호 사전의 정확한 정규화 이름 → 상장이면 접수일의 심볼 마스터 id. 익명(`A사`)은 `anonymous:`.
 - KR 부문 `segments --market KR`(`segments_kr`): 영업부문 주석의 XBRL 태그(ACODE·ACONTEXT·ADECIMAL·ANEGATED) — 연결/별도 축 필수, SegmentsAxis 필수, 조정 축은 OperatingSegmentsMember 만. 추적 계정 11개. 같은 값의 반복은 하나, 다른 값의 반복은 버림. 저장 사업보고서 42건 중 주 문서에 부문 태그가 있는 것 14건.
-- US 부문 `segments --market US`(`segments_us`): sec-10k 가 받는 10-K 의 inline XBRL — 사업 부문·제품/서비스·지역 축, 추적 계정 10개, 받는 김에 `segment_facts` 로 같이 저장. US 는 sec-10k 범위(관심·요청 종목). Apple 실측: 부문 매출 15·영업이익 15·원가 15, 제품 매출 21, 지역 9.
-- US 거래처는 있는 `sampoq_sc`(Sampoq, 10-K 의 제3자 언어 모델 추출, 품질 DEGRADED, CC BY 4.0) 그대로입니다. 10-K Item 1 고객 집중을 직접 읽는 1차 경로는 다음 항목.
-- 작업 `business_reports`(19:00 KST): dart-business → relations → segments → risk-factors(KR).
+- 부문 계보(segments_lake): 해마다 쌓이는 보고서가 지난해 값을 다시 적으므로, 한 논리 키의 초안을 공개 순서대로 받아 바뀐 값만 다음 판으로 씁니다. 옛 공시는 새 판을 덮지 않고, 실행은 멱등입니다(같은 실행 안 중복 판 번호·실행마다 값이 오가는 문제를 고침).
+- US 받기 `stock-filings sec-10k --all` — **시장 전체**(리드 10-15, KR/US 같은 깊이):
+  - 대상: `sec_company_tickers` CIK 5,904 제출사(종목 6,185).
+  - 순서: 하루 양식 색인(10일)에 새 10-K 가 있는 곳 → 한 번도 묻지 않은 곳 → 180일 지난 곳.
+  - 제출사마다: submissions → 최신 10-K → 주 문서.
+  - 주 문서에 문맥은 있는데 사실이 50개 미만이면, 재무제표가 같은 inline XBRL 묶음의 다른 문서에 있습니다(Clorox 는 EX-99.1). 제출 헤더(`-index-headers.html`)가 EX-13*·같은 줄기 `_` 문서를 알려 주고, 그것도 읽습니다.
+  - 남기는 것은 조각뿐입니다: Item 1A(없으면 null — 소규모 보고사)·부문 XBRL·고객/공급사 집중 XBRL.
+  - 제출사마다 `tenkcik_<cik>` 물음 기록(결과·최신 접수번호·사실 수)을 남깁니다. 다음 계획과 리포트 원인이 읽습니다.
+  - 상한: 실행마다 호출 4,000 · 3,000 MB. 상한 도달은 정상 종료입니다. `--symbols-file` 범위 실행은 요청 우선용으로 남깁니다.
+- US 부문 `segments --market US`(`segments_us`, 공용 iXBRL 파서 `ixbrl`): 사업 부문·제품/서비스·지역 축, 추적 계정 10개. Apple 실측: 부문 매출 15·영업이익 15·원가 15, 제품 매출 21, 지역 9.
+- US 1차 거래처 `relations --market US`(`customers_us`, `source=sec_xbrl_concentration`, 등급 A):
+  - 대상: `ConcentrationRiskPercentage1/2` 중 문맥이 거래처를 이름 대는 것(MajorCustomers·CounterpartyName·공급사 축).
+  - 거래처: 표 행의 첫 칸, 없으면 멤버 이름.
+  - 익명: Customer A·Vendor One·Company·Undisclosed.
+  - 묶음: 상위 n·복수 머리·A And B — 거래처가 아니라 간선이 없습니다.
+  - 종류: 기준(매출 = 고객, 매입·원가 = 공급사) → 공급사 낱말 → 유형 순으로 정합니다.
+  - 비중: 인쇄된 그대로, 관계 자신의 기준일 때만입니다. 매출채권 비중은 locator 에만 남깁니다.
+  - 상대: SEC 종목 목록 정규화 이름과 정확히 같은 한 제출사면 `sec:<cik>`(종목·티커)입니다.
+  - 근거: 공시 문장(값에 ⟦ ⟧)이나 표 행이 그대로 붙습니다.
+  - 실측(2025–26 10-K 15건): 13건이 거래처를 이 방식으로 이름 댑니다(1건은 연차보고서 첨부). Mattel 은 상위 3사 합계만 태그합니다(본문 Item 1 에는 Walmart·Target·Amazon 이름). Exxon 은 없습니다.
+  - 이름 연결(`named_by: SAME_FILING_PERCENT_MATCH`, 리드 10-15 — 같은 공시의 두 문장을 잇고 새로 지어내지 않음): 받기가 태그 사실 곁에 "비중 + 고객/공급사 낱말" 문장(`customer_statements`, 최대 200, 1–7 KB)을 남깁니다.
+    - 이름 없는 태그 비중은 같은 인쇄 비중(문장에 연도가 있으면 그 회계연도)의 문장 중 이름이 정확히 하나일 때만 그 이름으로 잇습니다 — 정의어 `X (“Y”)` 또는 동사 바로 앞 주어. `respectively` 문장·`and` 로 묶인 주어·일반어는 안 씁니다. 둘 이상이면 익명 그대로, 후보를 `naming` 에 남깁니다. 태그 문장과 이름 문장을 둘 다 인용합니다(등급 A).
+    - 합계만 태그된 묶음(Mattel 상위 3사 42%)은 수가 정확히 맞는 이름 목록 문장이 있으면 이름마다 가중치 없는 간선을 만들고, 합계는 `attrs.group` 에 그대로 둡니다(나누지 않음).
+    - 실문서 고정(Python 거울): PLUG 2025 24.2% → Walmart, Inc. · MAT 2025 42% · 2024 44% → Walmart · Target · Amazon · MAT 2023 44% 는 그해 문장이 없어 없음. WDC · NVDA · SWKS · HAS · PG · CLX 에 잘못 붙는 이름 없음.
+- `sampoq_sc`(Sampoq, 10-K 제3자 언어 모델 추출, DEGRADED, CC BY 4.0)는 등급 B 로 옆에 둡니다. 1차 공시에 없는 거래처만 보이고, 합치지 않습니다.
+- 작업 `business_reports --market KR`(19:00 KST): dart-business → relations → segments → risk-factors. `--market US`(08:30 KST, 지분 job US 07:30 다음): sec-10k --all → relations → segments → risk-factors. 지분 job 의 정기 US 실행은 10-K 원장을 다시 읽지 않고, 요청 한 종목만 바로 만듭니다.
+- US 첫 회 추정:
+  - 이름: 5,904 제출사.
+  - 문서: 550일 안 10-K 제출사 — 펀드·20-F/40-F 를 빼면 ≈ 3,800–4,800 (가정, 첫 실행 기록이 확정).
+  - 호출: 색인 10 + submissions 5,904 + 주 문서 3,800–4,800 + 첨부 소수 ≈ 1만–1.1만.
+  - 바이트: submissions 표본 ≈ 160 KB(긴 꼬리 — JPM 4.6 MB 넘음) ≈ 1–1.5 GB + 주 문서 표본 평균 2.7 MB(중앙 2.5, 최대 5.7, 15건) × 3,800–4,800 ≈ 10–13 GB → 합계 ≈ 11.5–14.5 GB.
+  - 일수: 하루 한 번, 4,000 호출 · 3,000 MB 상한이면 바이트가 먼저 걸립니다 → 4–5회(4–5일).
+  - 저장(조각): 미측정, ≈ 0.5–0.8 GB 로 추정합니다. tenk 1024 버킷이라 플러시마다 다시 쓰는 양이 작습니다.
 - 리포트:
   - `segments`: 연결 먼저, 매출이 있는 최신 회계연도, 축 하나(KR 영업부문, US 사업 부문 → 제품 → 지역), 매출·영업이익 계정은 가장 많은 부문이 쓴 것(`segments_lake::REVENUE`·`OPERATING_PROFIT`). 영업이익이 있는 부문이 둘 이상이면 그 부문들만(LG 처럼 매출을 다른 부문 목록으로 한 번 더 적는 주석). 매출 큰 순 12개. 비중 = 부문 매출 합계 대비(내부거래 포함 가능 — 주석에 씀), YoY = 같은 부문 전년, 이익률 = 부문 영업이익 / 매출. 시장 통화가 아니면 칸을 비우고 원인을 씀.
-  - `relations`: 회사 자신의 공시(src = 그 종목)만, 최신 공시의 거래처, 고객 먼저·비중 큰 순 12곳. KR 등급 A(사업보고서 표, 비중은 공시가 한 거래처에 한 값을 적었을 때만). US 등급 B — 모든 항목·주석에 Sampoq 출처 표기·`THIRD_PARTY_EXTRACTION`·품질.
-  - 빈 표의 원인(정확히): `SEGMENTS_NOT_FETCHED`/`RELATIONS_NOT_FETCHED`(고유번호 없음·수집이 아직 안 닿음·1년 3개월 안 보고서 없음 / US 10-K 범위 밖), `*_NOT_AVAILABLE`(받아 둔 최신 보고서가 그 시점 뒤 접수), `SEGMENTS_UNTAGGED`(부문 태그 표 없음 — KR 보고서·US 10-K 이름을 댐), `SEGMENTS_NOT_EXTRACTED`(태그 표는 있으나 행 없음), `SEGMENTS_NO_REVENUE`, `SEGMENTS_CURRENCY`(칸), `RELATIONS_SECTION_NOT_FOUND`, `RELATIONS_NONE_STATED`, `RELATIONS_NOT_IN_SOURCE`(US), `*_UNREADABLE`. 옛 `SEGMENTS_NOT_PRODUCED`·`RELATIONS_NOT_PRODUCED` 은 없어짐.
+  - `relations`: 회사 자신의 공시(src = 그 종목)만, 원천마다 최신 공시의 거래처입니다.
+    - 순서: 1차 공시 먼저, 고객 먼저, 비중 큰 순, 12곳.
+    - KR 은 등급 A 입니다(사업보고서 표, 비중은 공시가 한 거래처에 한 값을 적었을 때만).
+    - US 1차 공시는 등급 A 입니다: 관계 칸에 10-K 문장·표 행 원문을 싣고, 매출·매입 비중을 보입니다.
+    - Sampoq 는 등급 B 입니다: 1차 공시에 없는 거래처만이고, 모든 항목·주석에 출처 표기·`THIRD_PARTY_EXTRACTION`·품질을 붙입니다.
+  - 빈 표의 원인(정확히): `SEGMENTS_NOT_FETCHED`/`RELATIONS_NOT_FETCHED`(고유번호 없음·수집이 아직 안 닿음·1년 3개월 안 보고서 없음 / US 10-K 범위 밖), `*_NOT_AVAILABLE`(받아 둔 최신 보고서가 그 시점 뒤 접수), `SEGMENTS_UNTAGGED`(부문 태그 표 없음 — KR 보고서·US 10-K 이름을 댐), `SEGMENTS_NOT_EXTRACTED`(태그 표는 있으나 행 없음), `SEGMENTS_NO_REVENUE`, `SEGMENTS_CURRENCY`(칸), `RELATIONS_SECTION_NOT_FOUND`, `RELATIONS_NONE_STATED`, `*_UNREADABLE`.
+    - US 원인은 `tenkcik_<cik>` 물음 기록에서 옵니다: CIK 없음·아직 안 닿음·550일 안 10-K 없음·Part III 만, 공개 전, 부문/집중 사실 수.
+    - 옛 `SEGMENTS_NOT_PRODUCED`·`RELATIONS_NOT_PRODUCED` 은 없어졌고, `RELATIONS_NOT_IN_SOURCE` 도 더 내지 않습니다.
 
 **순서 (제안)**
 N3 → N7 → N5(KR) → N4 → N6 → N8. N3·N4 가 리포트 빈칸이 가장 많고, N7 은 칸 둘입니다.

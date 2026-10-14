@@ -760,6 +760,7 @@ impl Lot {
                     atr: Some(Fixed::new(400, 0).expect("atr")),
                     starter: Some(&starter_plan),
                     playbook: None,
+                    take_profit: None,
                 },
                 &calendar,
                 &mut seq,
@@ -1095,6 +1096,36 @@ fn the_starter_lot_freezes_the_whole_plan_and_one_r() {
     assert_eq!(
         lot.manage.started_candidates(),
         BTreeSet::from([candidate().as_str().to_owned()])
+    );
+}
+
+/// Design §14-2, appendix D: a starter lot's `judge_view` has one `ladder` row for the lot —
+/// each reducer rung in its arguments with the ladder table's spelling of its status — beside
+/// `ladder.rearm`, `On` while nothing turned re-arming off.
+#[test]
+fn a_starter_lots_judge_view_has_one_ladder_row_with_every_rung() {
+    let lot = Lot::open();
+    let managed = lot.manage.lot(&lot.position_id).expect("lot");
+    let rows = managed
+        .judge_view(&lot.manage.table_hashes(), None, kst(10, 0, 1))
+        .expect("rows");
+    let ladders: Vec<_> = rows.iter().filter(|row| row.machine == "ladder").collect();
+    let [ladder] = ladders.as_slice() else {
+        panic!("one ladder row: {rows:?}");
+    };
+    let rungs = ladder.state_args["rungs"].as_array().expect("rungs");
+    assert_eq!(rungs.len(), managed.state().ladder().rungs().len());
+    let main = rungs
+        .iter()
+        .find(|rung| rung["id"] == serde_json::json!("main"))
+        .expect("the main entry's rung");
+    assert_eq!(main["state"], "Planned");
+    assert_eq!(
+        rows.iter()
+            .find(|row| row.machine == "ladder.rearm")
+            .expect("the re-arm latch")
+            .state,
+        "On"
     );
 }
 
@@ -2094,6 +2125,7 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
                 atr: Some(Fixed::new(400, 0).expect("atr")),
                 starter: Some(&grant.starter),
                 playbook: None,
+                take_profit: None,
             },
             &calendar,
             &mut cursor,

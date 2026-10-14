@@ -16,8 +16,9 @@
    키는 env 파일에서 이름으로만 읽힌다(이 job 은 읽지 않는다).
    받기가 중간에 멈춰도(종료 2) 받은 것은 남아 있으므로 생산은 돈다.
 3. 생산: ``stock-analysis ownership --mode commit`` → ``ownership.v1`` · KR 은 ``dilution --mode commit`` → ``dilution.v1`` ·
-   ``risk-factors --mode commit`` → ``risk_factors.v1`` · US 는 ``segments --mode commit`` → canonical ``segments.v1``
-   (sec-10k 가 같은 10-K 에서 남긴 부문·제품·지역 XBRL 사실; KR 부문은 시장 전체 business_reports job).
+   ``risk-factors --mode commit`` → ``risk_factors.v1``. US 의 위험요소·부문·거래상대는 시장 전체 business_reports job
+   (``--market US``)이 10-K 원장 전체를 한 번 읽어 만든다 — 정기 실행은 다시 읽지 않는다. 요청 한 종목(``--symbol``)은
+   기다리지 않게 ``risk-factors``·``segments``·``relations`` 까지 바로 만든다.
 
 권장 일정: KR 매일 18:20 KST(장 마감 뒤, kis-consensus 18:10 다음) · US 매일 07:30 KST(뉴욕 마감 뒤).
 """
@@ -40,8 +41,10 @@ DEFAULT_FILINGS_BIN = r"C:\stock\bin\stock-filings.exe"
 DEFAULT_COMPUTE_BIN = r"C:\stock\bin\stock-analysis.exe"
 #: 시장 → 받기 하위 명령(차례대로).
 FETCH = {"KR": ("dart-ownership", "dart-dilution", "dart-risk"), "US": ("sec-form4", "sec-10k")}
-#: 시장 → 생산 하위 명령(차례대로).
-PRODUCE = {"KR": ("ownership", "dilution", "risk-factors"), "US": ("ownership", "risk-factors", "segments")}
+#: 시장 → 생산 하위 명령(차례대로) — 정기 실행.
+PRODUCE = {"KR": ("ownership", "dilution", "risk-factors"), "US": ("ownership",)}
+#: 요청 한 종목(``--symbol``)의 생산: US 는 받은 10-K 를 바로 위험요소·부문·거래상대로.
+PRODUCE_REQUEST = {"KR": PRODUCE["KR"], "US": ("ownership", "risk-factors", "segments", "relations")}
 TIMEOUTS = {"scope": 300, "fetch": 3600, "produce": 1800}
 
 
@@ -128,7 +131,7 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
         if fetched == 3:
             return rd.EXIT_WRITE
         partial = partial or fetched != 0
-    for verb in PRODUCE[args.market]:
+    for verb in (PRODUCE_REQUEST if args.symbol else PRODUCE)[args.market]:
         produced = run_step(
             [args.compute_bin, verb, "--market", args.market, "--data-root", str(data_root),
              "--mode", "commit"],

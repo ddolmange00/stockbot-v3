@@ -294,6 +294,33 @@ measure = ["pm_events", "ops_alert"]
 legacy = true
 
 [[reason]]
+code = "BELOW_INVALIDATION"
+ko = "보유분의 손절선 이하 가격의 추가 매수 거부"
+detail = "사람의 추가 매수는 평단 아래도 되지만 그 보유분의 현재 손절선(무효화 선)보다 높은 가격이어야 한다. 손절선은 내려가지 않는다"
+kind = "refuse"
+severity = "notice"
+measure = ["pm_events"]
+name_exempt = "포지션 불변식 철자(de 감사 #5 MED-2 · 정민님 10-15) — 형제 불변식 코드와 같은 이름 규칙"
+
+[[reason]]
+code = "SIDECAR_UNREPRESENTABLE"
+ko = "판단 층 형태로 담지 못하는 보유분 관리 기록 — 옛 형태로 기록하고 한 번 보고"
+detail = "그 보유분의 기록만 옛 문서로 쓰고 판단 회차와 다른 보유분의 보호 매도는 그대로 간다. 원인이 사라지면 다시 판단 층 형태로 쓴다"
+kind = "fault"
+severity = "critical"
+measure = ["pm_events", "ops_alert"]
+name_exempt = "관리 기록 변환 거부 철자(6e 메모리 단위 sidecar.rs · de 봉쇄 리드 10-15) — 형제 SIDECAR_ 코드와 같은 이름 규칙"
+
+[[reason]]
+code = "RISK_BUDGET_SETTLED"
+ko = "사람의 추가 매수가 끝나 위험 예산을 실제 체결분으로 맞춤"
+detail = "추가 매수 요청 때 늘린 1R 에서 사지 못한 수량의 위험만큼 되돌린다. 기록은 바뀌기 전 → 바뀐 뒤 예산이다"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+name_exempt = "포지션 기록 철자(de 감사 #5 MED-2 · 리드 10-15) — 형제 RISK_BUDGET_FIXED 와 같은 이름 규칙"
+
+[[reason]]
 code = "KILL_NEW_RISK_BLOCKED"
 ko = "킬 작동 중 새 매수 · 추가 거부"
 kind = "fault"

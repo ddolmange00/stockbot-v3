@@ -220,6 +220,10 @@ pub struct OrderControl {
     /// Its plan's actor is a human (`ActionActor::Human`): only a human order is cancelled or
     /// corrected by a command (§9-3).
     pub human: bool,
+    /// A person's take-profit (`HUMAN_TP`, §9-3 U9): its correction moves its limit price alone —
+    /// its size is the lot's — and its cancel retires the line.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub take_profit: bool,
 }
 
 const fn is_false(value: &bool) -> bool {
@@ -334,7 +338,11 @@ pub enum HumanHandoff {
         /// The new limit price; absent = the order's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit_price: Option<Fixed>,
-        /// Command expiry (ns): its cancel not sent by then, never sent.
+        /// The popup's second amount confirmation of the corrected amount (lead 6e 10-15): the
+        /// replacement carries this, never the original command's.
+        #[serde(default, skip_serializing_if = "is_false")]
+        confirm_high_value: bool,
+        /// Command expiry (ns): its cancel not asked by then, never asked.
         expires_at_ns: i64,
     },
     /// Raise a held lot's stop (`STOP_RAISE`, §9-3, lead 6e 2026-10-15) to the person's line:
@@ -351,6 +359,21 @@ pub enum HumanHandoff {
         /// Command expiry (ns): not applied by then, never applied.
         expires_at_ns: i64,
     },
+    /// Set, move or retire a held lot's take-profit line (`TP_LINE`, §9-3, audit #5 HIGH-2,
+    /// lead 6e 2026-10-15): a line management watches, never an order resting at the broker.
+    TpLine {
+        /// Command that asked for it.
+        command_id: CommandId,
+        /// Account of the lot.
+        account: AccountId,
+        /// The lot as it was read when the command was evaluated.
+        position: PositionControl,
+        /// The line, at the lot's price scale; absent = retire it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<Fixed>,
+        /// Command expiry (ns): not applied by then, never applied.
+        expires_at_ns: i64,
+    },
 }
 impl HumanHandoff {
     /// Command that produced this handoff.
@@ -362,7 +385,8 @@ impl HumanHandoff {
             | Self::Add { command_id, .. }
             | Self::Cancel { command_id, .. }
             | Self::Modify { command_id, .. }
-            | Self::StopRaise { command_id, .. } => command_id,
+            | Self::StopRaise { command_id, .. }
+            | Self::TpLine { command_id, .. } => command_id,
         }
     }
     /// Account the handoff applies to.
@@ -374,7 +398,8 @@ impl HumanHandoff {
             | Self::Add { account, .. }
             | Self::Cancel { account, .. }
             | Self::Modify { account, .. }
-            | Self::StopRaise { account, .. } => account,
+            | Self::StopRaise { account, .. }
+            | Self::TpLine { account, .. } => account,
         }
     }
 }
@@ -691,6 +716,11 @@ fn effect(
         HumanCommandKind::RiskReducing(RiskReducing::StopRaise) => {
             return stop_raise(request, held(request, position)?);
         }
+        // §9-3 (audit #5 HIGH-2): a held lot's take-profit line, waived a moved revision as
+        // every reduction is; what it moves is the runner's to judge against the line in force.
+        HumanCommandKind::RiskReducing(RiskReducing::TpLine) => {
+            return tp_line(request, held(request, position)?);
+        }
         HumanCommandKind::Neutral(_) => {
             return Err("neutral commands have no runtime effect");
         }
@@ -714,6 +744,7 @@ fn effect(
         // Answered above.
         RiskReducing::LiveDisable => return Err("live disable reached the account arm"),
         RiskReducing::StopRaise => return Err("stop raise reached the account arm"),
+        RiskReducing::TpLine => return Err("take-profit line reached the account arm"),
     };
     if let Some(effect) = account_scoped {
         account_target(request)?;
@@ -1011,11 +1042,40 @@ fn stop_raise(
     }))
 }
 
+/// `TP_LINE` (§9-3, audit #5 HIGH-2, lead 6e 10-15): the held lot's take-profit line — `tp`, a
+/// positive amount — or, without `tp`, its retirement; nothing else. Whether it moves anything is
+/// the runner's to judge against the line in force.
+fn tp_line(
+    request: &HumanRequest,
+    position: &PositionControl,
+) -> Result<HumanEffect, &'static str> {
+    only_keys(request, &["tp"])?;
+    let line = amount(request, "tp")?;
+    if line.is_some_and(|line| line.raw() <= 0) {
+        return Err("a take-profit line is a positive amount, or absent to retire it");
+    }
+    let command = &request.command;
+    Ok(HumanEffect::Handoff(HumanHandoff::TpLine {
+        command_id: command.command_id().clone(),
+        account: request.account.clone(),
+        position: position.clone(),
+        line,
+        expires_at_ns: command.expires_at_ns(),
+    }))
+}
+
 /// `ORDER_MODIFY` (§9-3): a new total above what has filled and/or a new limit price of a
-/// `LIMIT` order, at the order's scales — and something must change.
+/// `LIMIT` order, at the order's scales — and something must change — with the popup's amount
+/// confirmation of the corrected amount (`confirm_high_value`, lead 6e 10-15).
 fn modify(request: &HumanRequest, order: &OrderControl) -> Result<HumanEffect, &'static str> {
-    only_keys(request, &["qty", "limit_price"])?;
+    only_keys(request, &["qty", "limit_price", "confirm_high_value"])?;
     let quantity = amount(request, "qty")?;
+    if order.take_profit && quantity.is_some() {
+        return Err(
+            "a take-profit's correction moves its limit price alone: its size is the lot's \
+             (a REDUCE changes it)",
+        );
+    }
     let limit_price = amount(request, "limit_price")?;
     if let Some(qty) = quantity
         && (qty.scale() != order.quantity.scale() || qty.raw() <= order.filled.raw())
@@ -1045,6 +1105,7 @@ fn modify(request: &HumanRequest, order: &OrderControl) -> Result<HumanEffect, &
         order: order.clone(),
         quantity,
         limit_price,
+        confirm_high_value: confirmed(request)?,
         expires_at_ns: command.expires_at_ns(),
     }))
 }

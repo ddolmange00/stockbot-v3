@@ -33,12 +33,18 @@ class OrderDraftStore {
   sellAll = $state(false);
   /** 매수 lot 의 관리 방식(§9-3) — 기본 없음, 정민님이 고른다. */
   playbook = $state<HumanPlaybook>('none');
-  /** 매도 대상 로트(보유 로트 id). */
+  /** 매수: 고른 보유 로트에 추가 매수(ADD) — 아니면 새 로트 진입. */
+  add = $state(false);
+  /** 고른 보유 로트(보유 로트 id) — 매도와 추가 매수의 대상. */
   sellLot = $state<string | null>(null);
   /** 고른 계좌의 이 종목 보유 로트와 러너가 지키는 손절(주문 창이 장부를 읽을 때 채움) — 차트에 그 선을 그린다. */
   held = $state.raw<readonly { position_id: string; stop: string; qty: string }[]>([]);
   /** 손절 올림 제안(차트에서 보유 손절선을 끈 자리) — 보내 러너가 확인하기 전까지 원래 선은 움직이지 않는다. */
   raise = $state<{ position_id: string; price: string } | null>(null);
+  /** 고른 계좌의 이 종목 보유 로트의 익절선(de ad3a37ca5 — 러너가 지켜보는 선) — 차트에 그 선을 그린다(주문 창이 장부를 읽을 때 채움). */
+  heldTp = $state.raw<readonly { position_id: string; price: string; qty: string }[]>([]);
+  /** 익절선 제안(차트에서 익절선을 끈 자리 · 주문 창에서 정하기) — 보내 러너가 적용하기 전까지 원래 선은 그대로. */
+  tpMove = $state<{ position_id: string; price: string } | null>(null);
   /** 창의 자리(화면 왼쪽 위 기준 px) — 없으면 기본 자리. */
   pos = $state<{ x: number; y: number } | null>(readPos());
 
@@ -54,6 +60,7 @@ class OrderDraftStore {
       tif: this.tif,
       sellAll: this.sellAll,
       playbook: this.playbook,
+      add: this.add,
     };
   }
 
@@ -68,6 +75,13 @@ class OrderDraftStore {
     const r = this.raise;
     const at = r ? Number(r.price) : NaN;
     if (r && Number.isFinite(at) && at > 0) out.push({ key: `raise:${r.position_id}`, price: at, title: `올릴 손절 ${r.price}`, tone: 'raise' });
+    for (const t of this.heldTp) {
+      const price = Number(t.price);
+      if (Number.isFinite(price) && price > 0) out.push({ key: `tp-held:${t.position_id}`, price, title: `익절선 ${t.price} · ${t.qty}주`, tone: 'tp-held' });
+    }
+    const m = this.tpMove;
+    const to = m ? Number(m.price) : NaN;
+    if (m && Number.isFinite(to) && to > 0) out.push({ key: `tp-move:${m.position_id}`, price: to, title: `새 익절선 ${m.price}`, tone: 'tp-move' });
     return out;
   }
 
@@ -86,9 +100,12 @@ class OrderDraftStore {
       this.tif = 'DAY';
       this.sellAll = false;
       this.playbook = 'none';
+      this.add = false;
       this.sellLot = null;
       this.held = [];
       this.raise = null;
+      this.heldTp = [];
+      this.tpMove = null;
       this.stop = prefill.stop ?? '';
       this.limit = prefill.price ?? '';
     }
@@ -107,6 +124,12 @@ class OrderDraftStore {
     const lot = key.startsWith('held:') ? key.slice(5) : key.startsWith('raise:') ? key.slice(6) : null;
     if (lot !== null) {
       this.raise = { position_id: lot, price: text };
+      return;
+    }
+    // 로트의 익절선(또는 그 제안)을 끌면 그 로트의 익절선 제안 — 주문 창의 익절선 칸이 받는다(TP_LINE).
+    const tp = key.startsWith('tp-held:') ? key.slice(8) : key.startsWith('tp-move:') ? key.slice(8) : null;
+    if (tp !== null) {
+      this.tpMove = { position_id: tp, price: text };
       return;
     }
     if (key === 'limit') this.limit = text;

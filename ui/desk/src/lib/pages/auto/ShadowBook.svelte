@@ -8,6 +8,7 @@
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
   import Term from '../../widgets/Term.svelte';
+  import LotOrigin from '../../shell/LotOrigin.svelte';
   import RowDefects from '../brief/RowDefects.svelte';
   import { decimalText } from './view';
   import { NO_REASON, reasonText } from '../../blank';
@@ -51,11 +52,12 @@
     {:else}
       <div class="tbl-wrap">
         <table class="tbl">
-          <thead><tr><th>종목</th><th class="num">수량</th><th class="num">평단</th><th>전략</th><th>시나리오</th><th>진입</th></tr></thead>
+          <thead><tr><th>종목</th><th>연 쪽</th><th class="num">수량</th><th class="num">평단</th><th>전략</th><th>시나리오</th><th>진입</th></tr></thead>
           <tbody>
             {#each d.lots as l (l.position_id)}
               <tr>
                 <td><span class="nm">{l.name ?? l.symbol ?? l.instrument_id}</span>{#if l.symbol}<span class="code mono">{l.symbol}</span>{/if}</td>
+                <td><LotOrigin origin={l.origin} why={l.origin_blank_reason} /></td>
                 <td class="num tnum">{decimalText(l.qty)}</td>
                 <td class="num tnum">{decimalText(l.avg_price)}</td>
                 <td>{l.strategy} <span class="dim">{l.package_version}</span></td>

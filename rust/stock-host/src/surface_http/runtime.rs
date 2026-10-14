@@ -970,6 +970,9 @@ pub fn position_row(position: &Position, read: &InstrumentMap, names: &NameIndex
     let market = read.market(&position.instrument_id);
     let symbol = read.symbol(&position.instrument_id);
     let (name, name_reason) = named(names, market, symbol);
+    // The runner's record beside the reducer, read as the runner reads it.
+    let memory = serde_json::from_value::<ManageMemory>(position.sidecar.clone())
+        .map_err(|error| error.to_string());
     let mut row = json!({
         "position_id": position.position_id,
         "account_id": position.account_id,
@@ -989,14 +992,13 @@ pub fn position_row(position: &Position, read: &InstrumentMap, names: &NameIndex
         "avg_price": fixed(state.avg_price()),
         "cost_basis": fixed(state.cost_basis()),
         "stop": state.stop().map(fixed),
-        // The lot's entry-frozen invalidation line `X` (`manage.rs`
-        // `entry_structure_lo`, in the sidecar): the desk shows E / X / H.
-        "x": position
-            .sidecar
-            .get("entry_structure_lo")
-            .and_then(|value| {
-                serde_json::from_value::<stock_domain::numeric::Fixed>(value.clone()).ok()
-            })
+        // The lot's entry-frozen invalidation line `X`, read through the runner's own
+        // accessor (`ManageMemory::entry_structure_lo` — never a raw sidecar path, whose
+        // shape is the runner's): the desk shows E / X / H.
+        "x": memory
+            .as_ref()
+            .ok()
+            .and_then(ManageMemory::entry_structure_lo)
             .map(fixed),
         "initial_stop": state.initial_stop().map(fixed),
         "initial_risk_1r": fixed(state.initial_risk_1r()),
@@ -1017,7 +1019,7 @@ pub fn position_row(position: &Position, read: &InstrumentMap, names: &NameIndex
     if let Value::Object(map) = &mut row {
         scenario_now(map, position, held);
     }
-    reason_position(&mut row, position);
+    reason_position(&mut row, position, memory.as_ref().err());
     row
 }
 
@@ -1320,14 +1322,10 @@ fn reason_candidate(row: &mut Value, candidate: &Candidate, families_given: bool
 }
 
 /// Why each blank cell of a position row ([`position_row`]) is blank.
-fn reason_position(row: &mut Value, position: &Position) {
+/// `memory_error` = why the runner's record beside the reducer did not read as `ManageMemory`.
+fn reason_position(row: &mut Value, position: &Position, memory_error: Option<&String>) {
     let state = &position.state;
     let name_why = row["blank_reason"].as_str().map(str::to_string);
-    // `x` is blank when the sidecar froze no line, or froze one that is no price.
-    let frozen_x = position
-        .sidecar
-        .get("entry_structure_lo")
-        .filter(|value| !value.is_null());
     blank::reason_nulls(row, |key| match key {
         "symbol" | "name" => name_blank(name_why.as_deref()),
         "mark" => blank::not_ready(
@@ -1337,11 +1335,14 @@ fn reason_position(row: &mut Value, position: &Position) {
             "",
         ),
         "protection_due_at" => blank::not_applicable("무장된 보호 행동 없음 — 보호 기한 없음"),
-        "x" => match frozen_x {
+        // `x` is blank when the record froze no line, or when the record does not read.
+        "x" => match memory_error {
             None => blank::not_applicable("이 로트는 진입 때 구조 무효선 X 를 얼리지 않음"),
-            Some(value) => blank::unjudgeable(
-                format!("사이드카의 entry_structure_lo 를 가격으로 읽지 못함: {value}"),
-                "runtime.sqlite position_state sidecar_json entry_structure_lo",
+            Some(error) => blank::unjudgeable(
+                format!(
+                    "러너 관리 기록(sidecar)을 ManageMemory 로 읽지 못함 — 구조 무효선 X 를 읽지 못함: {error}"
+                ),
+                "runtime.sqlite position_state sidecar_json",
                 "형식 오류",
             ),
         },
@@ -1463,6 +1464,122 @@ fn reason_auto(data: &mut Map<String, Value>) {
                 _ => column_blank(key, "runtime.sqlite decision_run"),
             });
         }
+    }
+}
+
+/// The runner's record of lot `position_id` beside its reducer (`position_state` sidecar,
+/// [`ManageMemory`]): `None` without its `position_state` row, `Err` when it does not read.
+fn lot_memory(facts: &RuntimeFacts, position_id: &str) -> Option<Result<ManageMemory, String>> {
+    facts
+        .positions
+        .iter()
+        .find(|p| p.position_id == position_id)
+        .map(|p| {
+            serde_json::from_value::<ManageMemory>(p.sidecar.clone())
+                .map_err(|error| error.to_string())
+        })
+}
+
+/// One cell of a lot from its runner record ([`lot_memory`]): what `pick` reads, or why not — no
+/// `position_state` row, a record that does not read, or `absent` when the record states none.
+fn sidecar_cell(
+    memory: Option<&Result<ManageMemory, String>>,
+    what: &str,
+    pick: impl Fn(&ManageMemory) -> Option<Value>,
+    absent: &str,
+) -> (Value, Value) {
+    match memory {
+        None => (
+            Value::Null,
+            blank::unjudgeable(
+                format!(
+                    "러너 관리 상태(position_state)에 이 로트가 없음 — {what}을 읽을 행이 없음"
+                ),
+                "runtime.sqlite position_state",
+                "행 없음",
+            ),
+        ),
+        Some(Err(error)) => (
+            Value::Null,
+            blank::error(
+                format!("러너 관리 기록(sidecar)을 읽지 못함 — {what}을 읽지 못함"),
+                "runtime.sqlite position_state sidecar_json",
+                error,
+                None,
+            ),
+        ),
+        Some(Ok(memory)) => match pick(memory) {
+            Some(value) => (value, Value::Null),
+            None => (Value::Null, blank::not_applicable(absent)),
+        },
+    }
+}
+
+/// Who opened the lot (§9-3, de a9dfc7d9d): `HUMAN` — the record carries a person's mark, set at
+/// the lot's opening from its entry intent's actor and never changed — or `AUTO`, the record
+/// carrying none (the system's lots, and every lot opened before the mark existed, were the
+/// system's). Whether a person touched the lot since is `intervention`, not this.
+fn origin_cell(memory: Option<&Result<ManageMemory, String>>) -> (Value, Value) {
+    sidecar_cell(
+        memory,
+        "로트를 연 쪽",
+        |m| Some(Value::String(m.origin().code().to_string())),
+        "로트를 연 쪽 기록 없음",
+    )
+}
+
+/// The keys [`put_order_reading`] puts on an `open_orders` row.
+const ORDER_READING_KEYS: [&str; 6] = [
+    "human",
+    "working",
+    "cancelling",
+    "position_id",
+    "filled",
+    "take_profit",
+];
+
+/// Puts on one `open_orders` row how a person's `ORDER_CANCEL` / `ORDER_MODIFY` reads that order
+/// (§9-3, [`read::OrderReading`] — the runtime's own reader): `human`, `working`, `cancelling`,
+/// `position_id` (the lot it was placed for), `filled` and `take_profit` (a person's take-profit,
+/// U9: its correction moves the price alone); each `null` with its reason when the
+/// order could not be read. A cancel or a correction is a person's working order's alone (`human`,
+/// `working`, not `cancelling`) — the runtime refuses any other.
+fn put_order_reading(
+    row: &mut Value,
+    readings: &BTreeMap<String, Result<read::OrderReading, String>>,
+) {
+    let Some(object) = row.as_object_mut() else {
+        return;
+    };
+    let reading = object
+        .get("intent_id")
+        .and_then(Value::as_str)
+        .and_then(|id| readings.get(id));
+    let why = match reading {
+        Some(Ok(r)) => {
+            object.insert("human".into(), Value::Bool(r.human));
+            object.insert("working".into(), Value::Bool(r.working));
+            object.insert("cancelling".into(), Value::Bool(r.cancelling));
+            object.insert("position_id".into(), Value::String(r.position_id.clone()));
+            object.insert("filled".into(), Value::String(r.filled.clone()));
+            object.insert("take_profit".into(), Value::Bool(r.take_profit));
+            return;
+        }
+        Some(Err(error)) => blank::error(
+            "이 주문이 사람의 취소 · 정정 대상인지 읽지 못함",
+            "runtime.sqlite execution_intents",
+            error,
+            None,
+        ),
+        None => blank::unjudgeable(
+            "이 주문의 집행 기록이 없음 — 사람의 취소 · 정정 대상인지 읽을 행이 없음",
+            "runtime.sqlite execution_intents",
+            "행 없음",
+        ),
+    };
+    for key in ORDER_READING_KEYS {
+        object.insert(key.into(), Value::Null);
+        object.insert(format!("{key}_blank_reason"), why.clone());
     }
 }
 
@@ -2681,11 +2798,22 @@ fn account_model(
                     let (name, reason) = named(names, Some(lot.market.as_str()), symbol);
                     // The stop in force (position_state): the order popup draws it and a person's
                     // STOP_RAISE must go above it (§9-3, raise-only).
-                    let state = facts
+                    let position = facts
                         .positions
                         .iter()
-                        .find(|p| p.position_id == lot.position_id)
-                        .map(|p| &p.state);
+                        .find(|p| p.position_id == lot.position_id);
+                    let state = position.map(|p| &p.state);
+                    // The runner's record beside the reducer: a person's take-profit line (§9-3 U9 —
+                    // the popup lists its resting order and moves it by its line) and who opened
+                    // the lot (origin, de a9dfc7d9d).
+                    let memory = lot_memory(facts, &lot.position_id);
+                    let (tp_line, tp_why) = sidecar_cell(
+                        memory.as_ref(),
+                        "익절선",
+                        |m| m.human_tp().map(|line| Value::String(fixed(line))),
+                        "익절선 없음 — 사람이 정하지 않았거나 해제함",
+                    );
+                    let (origin, origin_why) = origin_cell(memory.as_ref());
                     let stop = state.and_then(|s| s.stop()).map(fixed);
                     let stop_why = match (state, &stop) {
                         (_, Some(_)) => Value::Null,
@@ -2713,6 +2841,10 @@ fn account_model(
                         "valuation": shown.lot(&lot.position_id, &lot.instrument_id),
                         "stop": stop,
                         "stop_blank_reason": stop_why,
+                        "tp_line": tp_line,
+                        "tp_line_blank_reason": tp_why,
+                        "origin": origin,
+                        "origin_blank_reason": origin_why,
                         "blank_reason": reason,
                     })
                 })
@@ -2727,7 +2859,16 @@ fn account_model(
                 "pending_buys".into(),
                 Value::Array(mine(&facts.pending_buys)),
             );
-            data.insert("open_orders".into(), Value::Array(mine(&facts.open_orders)));
+            // Each open order as a person's ORDER_CANCEL / ORDER_MODIFY reads it (§9-3): the
+            // order popup offers a cancel or a correction on a person's working order only.
+            let open_orders: Vec<Value> = mine(&facts.open_orders)
+                .into_iter()
+                .map(|mut row| {
+                    put_order_reading(&mut row, &facts.order_readings);
+                    row
+                })
+                .collect();
+            data.insert("open_orders".into(), Value::Array(open_orders));
             data.insert("book_blank_reason".into(), Value::Null);
         }
         _ => {
@@ -4065,5 +4206,60 @@ mod tests {
         );
         assert_eq!(judge_venue(&evidence(&["SHADOW"], true)).kind, "UNKNOWN");
         assert_eq!(judge_venue(&evidence(&[], false)).kind, "SHADOW");
+    }
+
+    /// An open order carries the runtime's own reading of it for a person's cancel /
+    /// correction (§9-3): read, unreadable (the reader's error as the reason), or without an
+    /// execution record — every null with its reason.
+    #[test]
+    fn an_open_order_carries_its_reading_for_a_persons_cancel_or_correction() {
+        let readings = BTreeMap::from([
+            (
+                "I-1".to_string(),
+                Ok(read::OrderReading {
+                    human: true,
+                    working: true,
+                    cancelling: false,
+                    position_id: "KR-SHADOW-1:L-1".into(),
+                    filled: "3".into(),
+                    take_profit: true,
+                }),
+            ),
+            ("I-2".to_string(), Err("record unreadable".to_string())),
+        ]);
+        let put = |id: &str| {
+            let mut row = json!({"intent_id": id, "qty": "10"});
+            put_order_reading(&mut row, &readings);
+            row
+        };
+        let read = put("I-1");
+        assert_eq!(
+            (&read["human"], &read["working"], &read["cancelling"]),
+            (&json!(true), &json!(true), &json!(false))
+        );
+        assert_eq!(read["position_id"], "KR-SHADOW-1:L-1");
+        assert_eq!(read["filled"], "3");
+        assert_eq!(read["take_profit"], true);
+        assert!(read.get("human_blank_reason").is_none());
+        // Who opened a lot (de a9dfc7d9d): no row and an unreadable record are named blanks.
+        let (none, why) = origin_cell(None);
+        assert!(
+            none.is_null() && why.to_string().contains("행 없음"),
+            "{why}"
+        );
+        let unread = Err("bad sidecar".to_string());
+        let (none, why) = origin_cell(Some(&unread));
+        assert!(
+            none.is_null() && why.to_string().contains("bad sidecar"),
+            "{why}"
+        );
+        for (id, needle) in [("I-2", "record unreadable"), ("I-3", "행 없음")] {
+            let row = put(id);
+            for key in ORDER_READING_KEYS {
+                assert_eq!(row[key], Value::Null, "{id} {key}");
+                let why = row[format!("{key}_blank_reason")].to_string();
+                assert!(why.contains(needle), "{id} {key}: {why}");
+            }
+        }
     }
 }

@@ -30,6 +30,15 @@
 //! `FEATURE_NOT_BUILT{feature=<name>}` — a gap that says what it is, never a value. Which columns
 //! are built is the families' dispatch (`families::make`).
 //!
+//! # Lanes
+//!
+//! The completed-bar history the kernels read ([`lanes`]: the bar store, the derived and weekly
+//! lanes) takes its facts through [`lanes::BarFact`] — what the lanes read of a fact, which the
+//! host implements over its stream facts — so the layer never names the stream's types. The
+//! regular-volume lane ([`regular_sessions`]: past sessions' regular totals, the RVOL baselines
+//! and the X-1 floors) reads past sessions through [`regular_sessions::RegularSessionSource`],
+//! which the host implements over its lake.
+//!
 //! # What is not here
 //!
 //! No comparison of a predicate (the judgment layer's definitions), no judgment-layer state (its
@@ -39,8 +48,17 @@
 
 pub mod anchors;
 pub mod catalogue;
+pub mod disclosure_readings;
 mod families;
+pub mod kr_flow;
+pub mod lanes;
 pub mod plan;
+pub mod regime_window;
+pub mod regular_sessions;
+pub mod score_geometry;
+pub mod score_inputs;
+pub mod score_supply;
+pub mod sector_context;
 pub mod sources;
 pub mod supply;
 
@@ -52,10 +70,14 @@ pub use catalogue::{CATALOGUE, ColumnKind, ColumnSpec, NumberScale, Provision, s
 pub use families::invalid::PULLBACK_WINDOW;
 pub use families::volume;
 pub use plan::plan;
+pub use score_supply::{ScoreSupply, score_supply};
 pub use sources::{
-    DesignationSource, DisclosureFeed, DisclosureSource, ExtendedMinute, ExtendedTape,
-    FactSnapshot, HeldBar, QuoteObservation, SecReceipt, SessionActivity, Sources, TruthStamp,
-    ViObservation, ViObserved, ViSource,
+    BookDepth, BookFlow, DesignationSource, DisclosureFeed, DisclosureSource, ExtendedMinute,
+    ExtendedTape, FactSnapshot, FeatureAnswer, HeldBar, IndexLane, InvestorCell, InvestorFlow,
+    KrFlows, ListReceipt, MarginBalances, MarginPoint, QuoteObservation, RankLine, RankState,
+    RankUnknown, RankView, RsInputs, SecReceipt, SectorIndexBook, SectorIndexRow, SectorIndexState,
+    SectorIndexes, SectorPeers, SectorPick, SessionActivity, SessionFlow, Sources, TodBaseline,
+    TruthStamp, ViObservation, ViObserved, ViSource,
 };
 pub use supply::{
     AsOf, DesignationExplanation, DisclosureExplanation, FeatureError, FeatureLayer,

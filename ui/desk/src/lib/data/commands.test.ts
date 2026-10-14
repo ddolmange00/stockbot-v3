@@ -15,7 +15,7 @@ import autoKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden
 import autoKrUnreadable from '../../../../../rust/stock-host/tests/fixtures/commands/golden/runtime_auto_kr_unreadable.json';
 import { controlLine } from '../pages/auto/view';
 import { parseRuntimeAuto } from './runtime';
-import { COMMAND_SCHEMA, newCommandId, parseCommands, parseReceipt, scopeOf } from './commands';
+import { COMMAND_SCHEMA, innerCause, isTakeProfitIntent, newCommandId, orderEndedOf, parseCommands, parseReceipt, scopeOf } from './commands';
 
 function envelope(schema: string, golden: { data: unknown; files: unknown }): unknown {
   return {
@@ -178,5 +178,34 @@ describe('명령 id', () => {
     expect(id.length).toBeGreaterThanOrEqual(13);
     expect(id.length).toBeLessThanOrEqual(64);
     expect(/^[A-Za-z0-9_-]+$/.test(id)).toBe(true);
+  });
+});
+
+// de 10-15: 취소 · 정정이 아무것도 하지 않은 원인(HUMAN_ORDER_ENDED)과 정정의 새 주문이 기다리는 브레이크.
+describe('order ended causes', () => {
+  it('reads the cause head only', () => {
+    expect(orderEndedOf('FILLED')).toEqual({ kind: 'STATE', state: 'FILLED' });
+    expect(orderEndedOf('CANCELLED: the order ended before its cancel went')).toEqual({ kind: 'STATE', state: 'CANCELLED' });
+    expect(orderEndedOf('CANCEL_PENDING: desk-abc12345 is cancelling it')).toEqual({ kind: 'PENDING' });
+    expect(orderEndedOf('ORDER_UNKNOWN: no intent i-9')).toEqual({ kind: 'UNKNOWN' });
+    expect(orderEndedOf('KILL_RESTING_BUY: the system withdraws the order')).toEqual({ kind: 'WITHDRAWN', reason: 'KILL_RESTING_BUY' });
+    // execd 의 자체 취소(시스템 관리가 묻지 않은 취소)도 시스템이 거두는 쪽, 사람의 취소 사유는 다른 명령이 진행 중.
+    expect(orderEndedOf('CANCEL_IN_FLIGHT: the system withdraws the order')).toEqual({ kind: 'WITHDRAWN', reason: 'CANCEL_IN_FLIGHT' });
+    expect(orderEndedOf('HUMAN_CANCEL: desk-abc12345')).toEqual({ kind: 'PENDING' });
+  });
+
+  it('takes the inner cause of a nested one', () => {
+    expect(innerCause('HUMAN_ORDER_BLOCKED: NEW_RISK_NOT_READY: TRUTH_MISSING: broker truth')).toBe('NEW_RISK_NOT_READY: TRUTH_MISSING: broker truth');
+    expect(innerCause('QUOTE_ABSENT')).toBeNull();
+  });
+});
+
+// de U9: 사람의 익절 주문 id 는 `pm:<로트>:HUMAN_TP:<ns>`.
+describe('take-profit intent', () => {
+  it('reads the cause segment before the last numeric one', () => {
+    expect(isTakeProfitIntent('pm:KR-SHADOW-1:lot:CMD-1:HUMAN_TP:1800000000000000000')).toBe(true);
+    expect(isTakeProfitIntent('pm:KR-SHADOW-1:lot:CMD-1:HUMAN_PROTECT:1800000000000000000')).toBe(false);
+    expect(isTakeProfitIntent('buy:CMD-1')).toBe(false);
+    expect(isTakeProfitIntent('pm:lot:HUMAN_TP:')).toBe(false);
   });
 });

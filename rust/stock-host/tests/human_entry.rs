@@ -13,7 +13,7 @@ use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Price, Qty};
 use stock_domain::quality::Quality;
-use stock_execution::{AccountKey, FeeSchedule, TimeInForce};
+use stock_execution::{AccountKey, FeeSchedule, PriceBand, TimeInForce};
 use stock_host::composition::TruthView;
 use stock_host::composition::human::{
     self, EntryAsk, EntryTerms, HUMAN_ORDER_UNPLACEABLE, HUMAN_PLAYBOOK_X_NOT_ABOVE_STOP,
@@ -60,6 +60,7 @@ fn limit_buy(instrument: &InstrumentId) -> EntryAsk<'_> {
         limit: Some(won(70_000)),
         tif: TimeInForce::Day,
         stop_line: won(66_000),
+        tp_line: None,
         playbook: None,
         confirm_high_value: false,
         expires_at_ns: T0 + 60_000_000_000,
@@ -136,6 +137,55 @@ fn a_market_buys_ceiling_is_the_packages_cap_floored_on_the_tick_grid() {
         human::market_ceiling(MarketId::Us, dollars(1_500_300), cap),
         Ok(dollars(1_545_300))
     );
+}
+
+/// Audit #4 L7 (lead 6e 10-15): a KR market buy's ceiling stops at the session's upper limit
+/// (상한가), as the automatic entries' does: 70,000 raised by 3 % is 72,100, over a 71,500 limit
+/// → 71,500; under a 75,000 limit it stays 72,100; no limit known clamps nothing. An ask above
+/// the limit is refused `ASK_ABOVE_UPPER_LIMIT`.
+#[test]
+fn a_market_buys_ceiling_stops_at_the_sessions_upper_limit() {
+    let cap = human::chase_cap_ppm(&human_manual().frozen.ir).expect("the cap");
+    let under = |ask: i64, upper: Option<i64>| {
+        human::market_ceiling_under(MarketId::Kr, won(ask), cap, upper.map(won))
+    };
+    assert_eq!(under(70_000, Some(71_500)), Ok(won(71_500)));
+    assert_eq!(under(70_000, Some(75_000)), Ok(won(72_100)));
+    assert_eq!(under(70_000, None), Ok(won(72_100)));
+    assert_eq!(
+        under(71_500, Some(71_500)),
+        Ok(won(71_500)),
+        "an ask at the limit"
+    );
+    let refused = under(72_000, Some(71_500)).expect_err("an ask above the limit");
+    assert_eq!(refused.code, human::HUMAN_ORDER_UNPLACEABLE);
+    assert!(
+        refused.cause.starts_with("ASK_ABOVE_UPPER_LIMIT: "),
+        "{refused:?}"
+    );
+}
+
+/// Lead 6e 10-15: a person's `LIMIT` buy outside the session's known daily limits is refused
+/// before it is issued — above 71,500 `LIMIT_ABOVE_UPPER_LIMIT`, below 50,500
+/// `LIMIT_BELOW_LOWER_LIMIT`; at either limit, or with no band known, it passes to preflight.
+#[test]
+fn a_persons_limit_buy_outside_the_daily_limits_is_refused() {
+    let band = Some(PriceBand {
+        lower: won(50_500),
+        upper: won(71_500),
+    });
+    for limit in [50_500, 60_000, 71_500] {
+        assert_eq!(human::limit_in_band(won(limit), band), Ok(()), "{limit}");
+    }
+    assert_eq!(human::limit_in_band(won(80_000), None), Ok(()));
+    for (limit, code) in [
+        (71_600, "LIMIT_ABOVE_UPPER_LIMIT: "),
+        (50_400, "LIMIT_BELOW_LOWER_LIMIT: "),
+    ] {
+        let refused = human::limit_in_band(won(limit), band).expect_err("outside the band");
+        assert_eq!(refused.code, human::HUMAN_ORDER_UNPLACEABLE);
+        assert!(refused.cause.starts_with(code), "{limit}: {refused:?}");
+    }
 }
 
 /// §9-3: a person's candidate scope is the command id with what a scope does not take replaced; the
@@ -456,4 +506,23 @@ fn the_desk_reads_the_runners_playbook_zone_from_its_published_confluence() {
     assert_eq!(desk, runner);
     assert_eq!(published(Quality::Degraded, &both), (None, None));
     assert_eq!(published(Quality::Healthy, &[]), (None, None));
+}
+
+/// §9-3 U9 (lead 6e 10-14): a person's take-profit line rides on their entry to its lot — above
+/// the order's limit, on the market's tick grid: 72,000 over a 70,000 limit is the lot's
+/// (`HumanEntry::take_profit`); at the limit it is `TP_NOT_ABOVE_ENTRY`; 72,050, off the KR
+/// 100-won grid at that price, `TP_OFF_TICK`.
+#[test]
+fn a_persons_take_profit_line_rides_on_the_entry_above_its_limit_on_the_grid() {
+    let instrument = instrument();
+    let mut ask = limit_buy(&instrument);
+    ask.tp_line = Some(won(72_000));
+    let entry = place(&ask, ExecutionMode::Shadow, Err(QUOTE_ABSENT)).expect("placed");
+    assert_eq!(entry.take_profit, Some(won(72_000)));
+    for (line, code) in [(70_000, "TP_NOT_ABOVE_ENTRY: "), (72_050, "TP_OFF_TICK: ")] {
+        ask.tp_line = Some(won(line));
+        let refused = place(&ask, ExecutionMode::Shadow, Err(QUOTE_ABSENT)).expect_err("refused");
+        assert_eq!(refused.code, human::HUMAN_ORDER_UNPLACEABLE);
+        assert!(refused.cause.starts_with(code), "{line}: {refused:?}");
+    }
 }

@@ -26,7 +26,7 @@ use crate::composition::regime_basis::{REGIME_BASIS_FILE, RegimeBasisTable, Sect
 use crate::surface_http::runtime::RuntimeConfig;
 
 mod business;
-pub use business::{RelationEdge, SegmentFigure, relation_source, segment_source};
+pub use business::{RelationEdge, SAMPOQ, SegmentFigure, relation_sources, segment_source};
 
 /// Days of D1 history the bundle reads (five years of bands, two of weekly beta).
 pub const HISTORY_DAYS: i64 = 5 * 366 + 31;

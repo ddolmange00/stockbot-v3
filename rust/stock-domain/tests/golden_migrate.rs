@@ -1599,8 +1599,8 @@ fn runtime_generation_15_to_16_lets_the_heartbeat_say_paper_and_carries_its_row(
 /// and REFUSED — the runner issued or refused a person's order — and APPLIED — it applied a
 /// stop raise — each with its registered code, beside FILL, RECONCILE and EXPIRY, whose code
 /// may stay absent. Every resolution comes across unchanged with no code, the table stays
-/// append-only, its columns are a fresh file's, and `human_handoff_waits` is there as a fresh
-/// file has it.
+/// append-only, its columns are a fresh file's, and `human_handoff_waits` and the judgment
+/// layer's `judge_view` (design §14-2) are there as a fresh file has them, empty.
 #[test]
 fn runtime_generation_25_to_26_admits_issued_and_refused_resolutions() {
     let scratch = Scratch::new("runtime-25-to-26");
@@ -1638,10 +1638,30 @@ fn runtime_generation_25_to_26_admits_issued_and_refused_resolutions() {
         "generation 25 has neither ISSUED nor a code"
     );
 
+    let judge_view_tables = |conn: &Connection| -> i64 {
+        conn.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'judge_view'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("master")
+    };
+    assert_eq!(
+        judge_view_tables(&conn),
+        0,
+        "generation 25 has no judge_view"
+    );
+
     let report =
         migrate::migrate(&mut conn, DbKind::Runtime, 25, 26).expect("generation 25 migrates");
-    assert_eq!((report.from, report.to, report.steps_applied), (25, 26, 2));
+    assert_eq!((report.from, report.to, report.steps_applied), (25, 26, 3));
     assert_eq!(user_version(scratch.path()), 26);
+    assert_eq!(judge_view_tables(&conn), 1);
+    assert_eq!(
+        count(&conn, "judge_view"),
+        0,
+        "no row is invented at migration"
+    );
     let carried: (String, String, Option<String>) = conn
         .query_row(
             "SELECT resolution, cause, code FROM human_handoff_resolutions \
@@ -1734,6 +1754,227 @@ fn runtime_generation_25_to_26_admits_issued_and_refused_resolutions() {
         columns(&conn, "human_handoff_waits"),
         columns(&fresh_conn, "human_handoff_waits")
     );
+    assert_eq!(
+        columns(&conn, "judge_view"),
+        columns(&fresh_conn, "judge_view")
+    );
+    assert_eq!(
+        table_sql(&conn, "judge_view"),
+        table_sql(&fresh_conn, "judge_view")
+    );
+}
+
+/// A lot's `judge_view` rows (generation 26, judgment-layer design §14-2): the CHECKs hold the
+/// row to its contract — one row per (entity, machine), the five `last_*` columns all present or
+/// all absent, objects and arrays where the desk parses them, a machine spelt as a table id, a
+/// table hash of 64 lower-case hex digits — and a row is replaced, not appended: no trigger
+/// refuses the tick's delete and insert.
+#[test]
+fn the_judge_view_admits_only_rows_of_its_contract() {
+    let fresh = Scratch::new("runtime-judge-view");
+    let conn = Connection::open(fresh.path()).expect("open");
+    conn.execute_batch(sqlite::RUNTIME_DDL)
+        .expect("the current DDL");
+    let hash = "0123456789abcdef".repeat(4);
+    let insert =
+        |machine: &str,
+         args: &str,
+         last: Option<(&str, &str, &str, &str, i64)>,
+         waiting: &str,
+         table_hash: &str| {
+            let (row, owner, code, truth, at) = match last {
+                Some((row, owner, code, truth, at)) => {
+                    (Some(row), Some(owner), Some(code), Some(truth), Some(at))
+                }
+                None => (None, None, None, None, None),
+            };
+            conn.execute(
+            "INSERT INTO judge_view (entity_kind, entity_id, account_id, instrument_id, machine, \
+             state, state_args_json, memory_json, last_row, last_owner, last_code, \
+             last_truth_json, last_at_ns, waiting_json, table_hash, decided_at_ns) \
+             VALUES ('LOT', 'KR-SHADOW-1:lot-1', 'KR-SHADOW-1', 'KR:005930', ?1, 'Live', ?2, \
+                     '{}', ?3, ?4, ?5, ?6, ?7, ?8, ?9, 10)",
+            rusqlite::params![machine, args, row, owner, code, truth, at, waiting, table_hash],
+        )
+        };
+    insert("pm", "{}", None, "[]", &hash).expect("a row with no last decision");
+    assert!(
+        insert("pm", "{}", None, "[]", &hash).is_err(),
+        "one row per (entity, machine)"
+    );
+    insert(
+        "zone.resist",
+        "{\"watch\":{}}",
+        Some(("zr2", "zone", "PM_ZONE_WATCH", "{\"atoms\":[]}", 9)),
+        "[{\"row\":\"zr3\",\"blocking\":[]}]",
+        &hash,
+    )
+    .expect("a row with its last decision and what it waits for");
+    for (label, result) in [
+        (
+            "a machine is a table id",
+            insert("Zone Resist", "{}", None, "[]", &hash),
+        ),
+        (
+            "the state's arguments are an object",
+            insert("exit", "[]", None, "[]", &hash),
+        ),
+        (
+            "what it waits for is an array",
+            insert("exit", "{}", None, "{}", &hash),
+        ),
+        (
+            "a table hash is 64 lower-case hex digits",
+            insert("exit", "{}", None, "[]", &hash.to_uppercase()),
+        ),
+        (
+            "a table hash is 64 digits",
+            insert("exit", "{}", None, "[]", "abc"),
+        ),
+    ] {
+        assert!(result.is_err(), "{label}");
+    }
+    assert!(
+        conn.execute(
+            "INSERT INTO judge_view (entity_kind, entity_id, account_id, instrument_id, machine, \
+             state, state_args_json, memory_json, last_row, waiting_json, table_hash, \
+             decided_at_ns) VALUES ('LOT', 'KR-SHADOW-1:lot-1', 'KR-SHADOW-1', 'KR:005930', \
+             'exit', 'Holding', '{}', '{}', 'x3', '[]', ?1, 10)",
+            [&hash],
+        )
+        .is_err(),
+        "the last decision's columns come together"
+    );
+    assert!(
+        conn.execute(
+            "INSERT INTO judge_view (entity_kind, entity_id, account_id, instrument_id, machine, \
+             state, state_args_json, memory_json, waiting_json, table_hash, decided_at_ns) \
+             VALUES ('SUBJECT', 'x', 'KR-SHADOW-1', 'KR:005930', 'exit', 'Holding', '{}', '{}', \
+             '[]', ?1, 10)",
+            [&hash],
+        )
+        .is_err(),
+        "an entity is a lot, a candidate or an entry request"
+    );
+    let replaced = conn
+        .execute(
+            "DELETE FROM judge_view WHERE entity_kind = 'LOT' AND entity_id = 'KR-SHADOW-1:lot-1'",
+            [],
+        )
+        .expect("a tick replaces the entity's rows");
+    assert_eq!(replaced, 2);
+}
+
+/// Generation 25 → 27 in one migration — the install's path for a live file at 25: the
+/// 25 → 26 step (`human_handoff_resolutions` rebuilt with its code, `human_handoff_waits`, the
+/// judgment layer's `judge_view`) and the 26 → 27 step (both IPC tables rebuilt for the live link)
+/// in one transaction. Trigger review: the 25 → 26 step drops
+/// `candidate_supersession_names_the_successor_package` before its rename and leaves it to the
+/// open, and `judge_view` brings no trigger, so the 26 → 27 renames re-parse no trigger naming a
+/// table the file lacks. Every resolution, session and frame comes across, `judge_view` is a fresh
+/// file's and empty, and the foreign keys are whole.
+#[test]
+fn runtime_generation_25_to_27_in_one_migration_carries_every_row_and_adds_the_judge_view() {
+    let scratch = Scratch::new("runtime-25-to-27");
+    write_generation_one(scratch.path(), RUNTIME_V1, &runtime_rows(&["CONSUMED"]));
+    let mut conn = Connection::open(scratch.path()).expect("open");
+    migrate::migrate(&mut conn, DbKind::Runtime, 1, 25).expect("reach generation 25");
+    conn.execute(
+        "INSERT INTO human_runtime_receipts VALUES ('cmd-a', 'KR', '{}', '{}')",
+        [],
+    )
+    .expect("a receipt");
+    conn.execute(
+        "INSERT INTO human_execution_handoffs (command_id, account_id, handoff_json) \
+         VALUES ('cmd-a', 'KR', '{}')",
+        [],
+    )
+    .expect("a handoff");
+    conn.execute(
+        "INSERT INTO human_handoff_resolutions \
+         (command_id, account_id, position_id, resolution, cause, resolved_at_ns) \
+         VALUES ('cmd-a', 'KR', 'KR:lot', 'FILL', 'fill-1', 5)",
+        [],
+    )
+    .expect("a generation-25 resolution");
+    conn.execute_batch(
+        "INSERT INTO ipc_session_state VALUES ('EXECUTION', 'session-a', \
+           X'0000000000000001', X'0000000000000000', X'0000000000000001', \
+           X'0000000000000000', 7);",
+    )
+    .expect("a session");
+    let frame = stock_ipc::encode(
+        &stock_ipc::Frame::new(stock_ipc::Channel::Execution, 1, b"{}").expect("frame"),
+    );
+    conn.execute(
+        "INSERT INTO ipc_outbox VALUES ('EXECUTION', 'session-a', ?1, ?2, 7, NULL)",
+        rusqlite::params![1_u64.to_be_bytes().to_vec(), frame],
+    )
+    .expect("a frame");
+    let sessions = dump(&conn, "ipc_session_state");
+    let outbox = dump(&conn, "ipc_outbox");
+
+    let report =
+        migrate::migrate(&mut conn, DbKind::Runtime, 25, 27).expect("generation 25 migrates");
+    assert_eq!((report.from, report.to, report.steps_applied), (25, 27, 6));
+    assert_eq!(user_version(scratch.path()), 27);
+    let carried: (String, String, Option<String>) = conn
+        .query_row(
+            "SELECT resolution, cause, code FROM human_handoff_resolutions \
+              WHERE command_id = 'cmd-a'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("the resolution is carried");
+    assert_eq!(carried, ("FILL".to_owned(), "fill-1".to_owned(), None));
+    assert_eq!(dump(&conn, "ipc_session_state"), sessions);
+    assert_eq!(dump(&conn, "ipc_outbox"), outbox);
+    assert_eq!(count(&conn, "human_handoff_waits"), 0);
+    assert_eq!(count(&conn, "judge_view"), 0);
+    let violation = {
+        let mut stmt = conn.prepare("PRAGMA foreign_key_check").expect("check");
+        let mut rows = stmt.query([]).expect("rows");
+        rows.next().expect("row").is_some()
+    };
+    assert!(!violation, "the foreign keys are whole");
+    // No trigger of the file names judge_view, and the dropped successor-package trigger is the
+    // open's to create again (`candidate_supersession.sql`).
+    let triggers_on_judge_view: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'judge_view'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("master");
+    assert_eq!(triggers_on_judge_view, 0);
+
+    let fresh = Scratch::new("runtime-27-fresh");
+    let fresh_conn = Connection::open(fresh.path()).expect("open");
+    fresh_conn
+        .execute_batch(sqlite::RUNTIME_DDL)
+        .expect("the current DDL");
+    for table in [
+        "human_handoff_resolutions",
+        "human_handoff_waits",
+        "judge_view",
+        "ipc_session_state",
+        "ipc_outbox",
+    ] {
+        assert_eq!(
+            columns(&conn, table),
+            columns(&fresh_conn, table),
+            "{table}"
+        );
+    }
+    // The open's DDL runs on the migrated file as it does on every open.
+    conn.execute_batch(sqlite::RUNTIME_DDL)
+        .expect("the current DDL over the migrated file");
+    conn.execute_batch(
+        "INSERT INTO ipc_session_state VALUES ('EXECUTION_LIVE', 'session-a.live', \
+           X'0000000000000000', X'0000000000000000', X'0000000000000000', \
+           X'0000000000000000', 9);",
+    )
+    .expect("generation 27 admits the live link");
 }
 
 /// Generation 24 → 25 (c2, lead 46 2026-10-13): a candidate's set scenario changes only to its
@@ -3528,8 +3769,9 @@ fn runtime_generation_21_to_22_lets_a_candidate_close_lot_closed_and_carries_eve
 /// admit `EXECUTION_LIVE`, the runtime's second execution link — every session
 /// and frame carried unchanged, the outbox's two indexes back, the foreign key
 /// whole, and a live session admitted afterwards. Generation 26 changes no IPC
-/// table, so a generation-25 file stamped 26 is its stand-in here until that
-/// step is joined.
+/// table, so a generation-25 file stamped 26 stands in for one here: this step
+/// alone. The real path from 25 through 26 to 27 in one migration is
+/// `runtime_generation_25_to_27_in_one_migration_carries_every_row_and_adds_the_judge_view`.
 #[test]
 fn runtime_generation_26_to_27_admits_the_live_link_and_carries_every_frame() {
     let scratch = Scratch::new("runtime-26-to-27");

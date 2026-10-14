@@ -484,7 +484,7 @@ impl Family for LotCtx<'_> {
                 Ok(c.sized()?
                     .is_some_and(|verdict| matches!(verdict, PyramidVerdict::Add { .. })))
             }),
-            // ── pm: the playbook variants (playbook_stop, pm::raise) ──
+            // ── pm: the playbook variants (pm::raise) ──
             "pb_risk_defined" => truth(|c, _| {
                 Ok(playbook_risk(c.lot.state.initial_stop(), c.lot.state.avg_price()).is_some())
             }),

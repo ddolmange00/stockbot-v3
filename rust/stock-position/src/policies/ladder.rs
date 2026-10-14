@@ -81,7 +81,9 @@ pub struct LadderFacts {
     pub add: Option<LadderAddFacts>,
     /// STR-32 WP6: a playbook lot's management (`stock_strategy::playbook::pm`,
     /// host-computed): when present it replaces the ladder's raise stages and
-    /// caps the structural adds; `None` for every other lot.
+    /// caps the structural adds; `None` for every other lot. The host's
+    /// counterfactual arms fill it; the live management runs the pm table's rows
+    /// on the feature layer's columns and leaves it `None`.
     pub playbook: Option<PlaybookStop>,
 }
 
@@ -93,9 +95,6 @@ pub struct PlaybookStop {
     /// The variant's proposal (before tick alignment and raise-only, which
     /// are the caller's); `None` = nothing to raise to yet.
     pub proposal: Option<(Rule, Price)>,
-    /// The proposal's record code (`stock_strategy::playbook::pm::record_code`,
-    /// e.g. `PM_SWING_LOW_M15`): the manage decision that raises to it says why.
-    pub reason: Option<&'static str>,
     /// The variant's adds in all (one).
     pub max_adds: u32,
     /// The variant's add trigger fired on the decision's latest bar — its record code

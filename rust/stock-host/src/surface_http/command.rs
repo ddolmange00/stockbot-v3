@@ -19,7 +19,8 @@
 //!   recorded), actor binding and the runtime's own refusal are the
 //!   `stock-surface` kernel's and the runtime's — this module re-implements
 //!   none of them and reports what the ledger wrote.
-//! * **Brakes, their two manual releases and a live account's ON / OFF only.**
+//! * **Brakes, their two manual releases, a live account's ON / OFF and a
+//!   person's orders on the order accounts (§9-3 / §9-6) only.**
 //!   [`OFFERED`] is five risk-reducing kinds (engage the kill switch, pause new
 //!   risk, request a reconcile, drain, stop), the two risk-increasing manual
 //!   releases `STRATEGY.md` §8 asks for (`KILL_RELEASE`, `RESUME_NEW_RISK`),
@@ -35,8 +36,25 @@
 //!   refuses it, read deny-only through the runtime's own reader
 //!   ([`crate::live_on::refusal`]) so the button and the runtime's refusal
 //!   never disagree; the runtime reads the file again when it applies the ON.
-//!   No order, no position command, no `ADD`/`NEW_ENTRY`, no mode, env or
-//!   configuration change can be expressed in a request body.
+//!   A held lot's `STOP_RAISE` (`STAGE-BOUNDARIES.md` §9-3) is a brake on that
+//!   lot, addressed to the order account that holds it ([`ON_ORDER_ACCOUNTS`]):
+//!   its new stop alone, at the market's price scale — raise-only is the
+//!   runner's to judge, and a moved revision passes it as it passes every brake.
+//!   `ORDER_CANCEL` and `ORDER_MODIFY` (§9-3 U8, de 78079c97a) name a person's
+//!   working order (`ORDER:<intent>`) and the order account that holds it; both
+//!   are risk increases — all five axes, the account's control revision the
+//!   operator saw, offered only while the runtime is confirmed running
+//!   ([`release_block`]). The runtime takes only a person's working order.
+//!   A person's `NEW_ENTRY` (the order account itself, `SYSTEM:<account>`, at
+//!   its control revision) and `ADD` (`POSITION:<lot>`, at the lot's
+//!   `state_revision` — checked here against `open_positions` as the runtime
+//!   reads it) are risk increases on the same terms; `REDUCE` and `EXIT` on a
+//!   lot are protective: a moved revision passes them and nothing but control
+//!   rows the runtime cannot read holds them back — never a kill, a pause, an
+//!   OFF live account or the runtime's health (`AGENTS.md` §2). Every order is
+//!   addressed to an order account the pipe serves ([`ON_ORDER_ACCOUNTS`]) and
+//!   goes through the runtime and execd's preflight like any other. No mode,
+//!   env or configuration change can be expressed in a request body.
 //! * **Browser safety.** Every request already names a loopback `Host`
 //!   (`server::loopback_host`). A POST must also carry `Origin` equal to
 //!   `http://<Host>` (the page this server served — exact same origin), an
@@ -113,10 +131,6 @@ pub const REASON_MAX_CHARS: usize = 500;
 pub const REASONS_FILE: &str = "desk_command_reasons.jsonl";
 /// Receipts `GET /api/v1/commands` lists.
 pub const HISTORY: usize = 20;
-/// Why an order account offers no order command yet (§9-6: the order kinds
-/// join [`OFFERED`] with the runtime's arms for them). A live account's ON and
-/// OFF are offered on its row ([`Gate::live_rows`]).
-const ORDERS_NOT_OFFERED: &str = "주문 명령은 아직 받지 않음 — 러너가 사람 주문(신규 진입 · 추가 · 줄이기 · 청산 · 정정 · 취소)을 처리하게 된 뒤 열림";
 /// The id prefix of a desk command (stockctl's are `stockctl-…`).
 pub const ID_PREFIX: &str = "desk-";
 /// How long one `stock-human` run may take before it is stopped.
@@ -137,11 +151,23 @@ const RESUME_NEW_RISK: HumanCommandKind =
     HumanCommandKind::RiskIncreasing(RiskIncreasing::ResumeNewRisk);
 const LIVE_ENABLE: HumanCommandKind = HumanCommandKind::RiskIncreasing(RiskIncreasing::LiveEnable);
 const LIVE_DISABLE: HumanCommandKind = HumanCommandKind::RiskReducing(RiskReducing::LiveDisable);
+const STOP_RAISE: HumanCommandKind = HumanCommandKind::RiskReducing(RiskReducing::StopRaise);
+const TP_LINE: HumanCommandKind = HumanCommandKind::RiskReducing(RiskReducing::TpLine);
+const ORDER_CANCEL: HumanCommandKind =
+    HumanCommandKind::RiskIncreasing(RiskIncreasing::OrderCancel);
+const ORDER_MODIFY: HumanCommandKind =
+    HumanCommandKind::RiskIncreasing(RiskIncreasing::OrderModify);
+const NEW_ENTRY: HumanCommandKind = HumanCommandKind::RiskIncreasing(RiskIncreasing::NewEntry);
+const ADD: HumanCommandKind = HumanCommandKind::RiskIncreasing(RiskIncreasing::Add);
+const REDUCE: HumanCommandKind = HumanCommandKind::RiskReducing(RiskReducing::Reduce);
+const EXIT: HumanCommandKind = HumanCommandKind::RiskReducing(RiskReducing::Exit);
 
-/// The only kinds a POST may name: five brakes, the two manual releases and a
-/// live account's ON / OFF (IMP-60 §4 — the risk increases with every axis,
-/// the brakes with an actor).
-pub const OFFERED: [HumanCommandKind; 9] = [
+/// The only kinds a POST may name: five brakes, the two manual releases, a
+/// live account's ON / OFF and a person's orders — a held lot's stop raise,
+/// the cancel / correction of their order, a new entry, an add, a reduction and
+/// an exit (IMP-60 §4 — the risk increases with every axis, the brakes with an
+/// actor).
+pub const OFFERED: [HumanCommandKind; 17] = [
     KILL_ACTIVATE,
     PAUSE_NEW_RISK,
     REQUEST_RECONCILE,
@@ -151,6 +177,14 @@ pub const OFFERED: [HumanCommandKind; 9] = [
     RESUME_NEW_RISK,
     LIVE_ENABLE,
     LIVE_DISABLE,
+    STOP_RAISE,
+    ORDER_CANCEL,
+    ORDER_MODIFY,
+    NEW_ENTRY,
+    ADD,
+    REDUCE,
+    EXIT,
+    TP_LINE,
 ];
 
 /// The two manual releases [`OFFERED`] holds.
@@ -158,11 +192,37 @@ const RELEASES: [HumanCommandKind; 2] = [KILL_RELEASE, RESUME_NEW_RISK];
 
 /// Every risk-increasing kind [`OFFERED`] holds — sent only against the
 /// revision the operator saw, with all five axes.
-const INCREASES: [HumanCommandKind; 3] = [KILL_RELEASE, RESUME_NEW_RISK, LIVE_ENABLE];
+const INCREASES: [HumanCommandKind; 7] = [
+    KILL_RELEASE,
+    RESUME_NEW_RISK,
+    LIVE_ENABLE,
+    ORDER_CANCEL,
+    ORDER_MODIFY,
+    NEW_ENTRY,
+    ADD,
+];
 
 /// A live account's ON and OFF (§9-2): addressed to a `LIVE` order account,
 /// never a market's.
 const LIVE_SWITCHES: [HumanCommandKind; 2] = [LIVE_ENABLE, LIVE_DISABLE];
+
+/// The kinds [`OFFERED`] holds that are a person's orders (§9-3 / §9-6):
+/// addressed to an order account — `NEW_ENTRY` names it as its `SYSTEM` target,
+/// the others name the lot or the order it holds — and judged on that account
+/// ([`Gate::order_block`]), never on its market's. Risk increases (the cancel,
+/// the correction, a new entry, an add) on [`release_block`]'s terms; brakes
+/// (the stop raise, the take-profit line, a reduction, an exit) held back only
+/// by control rows the runtime cannot read.
+const ON_ORDER_ACCOUNTS: [HumanCommandKind; 8] = [
+    STOP_RAISE,
+    ORDER_CANCEL,
+    ORDER_MODIFY,
+    NEW_ENTRY,
+    ADD,
+    REDUCE,
+    EXIT,
+    TP_LINE,
+];
 
 // ── configuration ────────────────────────────────────────────────────────────
 
@@ -300,6 +360,41 @@ impl CommandConfig {
         self.order_accounts
             .iter()
             .find(|o| o.lane == "LIVE" && o.account_id == account)
+    }
+
+    /// The order account `account`, any lane (declared and served).
+    fn order_account(&self, account: &str) -> Option<&OrderAccount> {
+        self.order_accounts.iter().find(|o| o.account_id == account)
+    }
+
+    /// The accounts a desk POST of `kind` may name — the `SYSTEM` target's id,
+    /// or a lot's or an order's `account`: a live account's ON / OFF its `LIVE`
+    /// order accounts, and the markets' (whose ON / OFF the gate then refuses
+    /// with the sentence that a market's account is no live account,
+    /// [`Gate::live_block`]); a lot's or an order's kind ([`ON_ORDER_ACCOUNTS`])
+    /// every order account (§9-6); the brakes and the releases
+    /// [`Self::desk_targets`] alone (a `[[paper]]` account's are `stockctl`'s).
+    fn addressable(&self, kind: HumanCommandKind) -> Vec<String> {
+        let order_accounts = |live_only: bool| {
+            self.order_accounts
+                .iter()
+                .filter(|o| !live_only || o.lane == "LIVE")
+                .map(|o| o.account_id.clone())
+                .collect::<Vec<_>>()
+        };
+        if LIVE_SWITCHES.contains(&kind) {
+            let mut accounts = self.desk_targets();
+            for live in order_accounts(true) {
+                if !accounts.contains(&live) {
+                    accounts.push(live);
+                }
+            }
+            accounts
+        } else if ON_ORDER_ACCOUNTS.contains(&kind) {
+            order_accounts(false)
+        } else {
+            self.desk_targets()
+        }
     }
 
     /// The market whose declared account is `account`.
@@ -1148,7 +1243,8 @@ fn runtime_notice(now: &Now) -> Option<String> {
 }
 
 /// The block of a risk increase — a manual release (`KILL_RELEASE`,
-/// `RESUME_NEW_RISK`) or a live account's ON (`LIVE_ENABLE`) — on `account`.
+/// `RESUME_NEW_RISK`), a live account's ON (`LIVE_ENABLE`) or a person's cancel
+/// / correction of their order (`ORDER_CANCEL`, `ORDER_MODIFY`) — on `account`.
 /// It adds risk, so — unlike a brake — it is offered only on what this read
 /// can confirm: the runtime's rows read now and readable, the runtime running
 /// and not shutting down, and, for a release, the state the runtime itself
@@ -1156,10 +1252,13 @@ fn runtime_notice(now: &Now) -> Option<String> {
 /// engaged kill; a resume only under a pause with the kill off — a kill
 /// release keeps the pause the kill carried).
 fn release_block(kind: HumanCommandKind, account: &str, now: &Now) -> Option<Block> {
-    let what = if kind == LIVE_ENABLE {
-        "실거래 켜기"
-    } else {
-        "해제·재개"
+    let what = match kind {
+        LIVE_ENABLE => "실거래 켜기",
+        ORDER_CANCEL => "주문 취소",
+        ORDER_MODIFY => "주문 정정",
+        NEW_ENTRY => "신규 진입",
+        ADD => "추가 매수",
+        _ => "해제·재개",
     };
     let view = match (now.control(account), &now.db_reason) {
         (Some(view), None) => view,
@@ -1251,6 +1350,12 @@ impl Gate {
             // Judged on the live account itself ([`Gate::live_block`]).
             return Some(Block::NotAllowed(
                 "실거래 켜기 · 끄기는 실거래 계좌 줄에서 — 시장 계좌 명령이 아님".to_string(),
+            ));
+        }
+        if ON_ORDER_ACCOUNTS.contains(&kind) {
+            // Judged on the order account that holds the lot ([`Gate::order_block`]).
+            return Some(Block::NotAllowed(
+                "보유 로트 · 주문 명령은 그 주문 계좌 줄에서 — 시장 계좌 명령이 아님".to_string(),
             ));
         }
         // The market's account is the deployment's (shadow_config accounts
@@ -1440,6 +1545,62 @@ impl Gate {
             .collect()
     }
 
+    /// The block of a lot's or an order's kind ([`ON_ORDER_ACCOUNTS`]) on the
+    /// order account `account` (`None` = it may be sent), judged on that
+    /// account itself (§9-6), never on its market's. The stop raise is a brake
+    /// on one lot (§9-3): neither the runtime's health nor a kill, a pause or an
+    /// OFF live account holds it back — only control rows the runtime cannot
+    /// read, which it refuses every command against. A person's cancel or
+    /// correction is a risk increase: offered only on what [`release_block`]
+    /// confirms — the rows read now and readable, the runtime running and not
+    /// shutting down — and sent only against the revision the operator saw.
+    fn order_block(&self, kind: HumanCommandKind, account: &str, now: &Now) -> Option<Block> {
+        if let Some(off) = self.off() {
+            return Some(Block::NotAllowed(off));
+        }
+        let setup = self.setup.as_ref()?;
+        if !OFFERED.contains(&kind) || !ON_ORDER_ACCOUNTS.contains(&kind) {
+            return Some(Block::NotAllowed(format!(
+                "주문 계좌 줄에서 보내지 않는 명령 {}",
+                kind.code()
+            )));
+        }
+        if setup.config.order_account(account).is_none() {
+            return Some(Block::NotAllowed(format!(
+                "계좌 {account} 는 배포가 선언한 주문 계좌가 아님 — 보유 로트 · 주문 명령은 주문 계좌에만"
+            )));
+        }
+        if INCREASES.contains(&kind) {
+            return release_block(kind, account, now);
+        }
+        match now.control(account) {
+            Some(ControlView::Unreadable(why)) => Some(Block::NotAllowed(format!(
+                "{UNREADABLE_SAYS} — 이 명령도 러너가 거부함: {why}"
+            ))),
+            _ => None,
+        }
+    }
+
+    /// The order rows of the order account `account` (§9-6): the brakes (stop
+    /// raise, reduction, exit) with the runtime's health notice; the risk
+    /// increases (cancel, correction, new entry, add), offered only on a
+    /// runtime confirmed running, with none.
+    fn order_rows(&self, account: &str, now: &Now) -> Vec<Value> {
+        let health = runtime_notice(now);
+        ON_ORDER_ACCOUNTS
+            .iter()
+            .map(|kind| {
+                let block = self.order_block(*kind, account, now);
+                let notice = if INCREASES.contains(kind) {
+                    None
+                } else {
+                    health.clone().filter(|_| block.is_none())
+                };
+                command_row_value(*kind, block.as_ref(), notice)
+            })
+            .collect()
+    }
+
     /// `ui.human_command.v1` `data` and its files.
     fn availability(&self, now_ns: i64) -> (Value, Vec<SourceFile>) {
         let Some(setup) = &self.setup else {
@@ -1536,13 +1697,21 @@ impl Gate {
             "gaps": [],
         }));
         // The popup's accounts (§9-6): each order account with the revision a
-        // command against it is compared with and its control. Which order
-        // kinds it takes is the runtime's: none is offered before its arms.
+        // command against it is compared with, its control and the person's
+        // orders it takes.
         let order_accounts: Vec<Value> = config
             .order_accounts
             .iter()
             .map(|o| {
                 let (rev, rev_blank) = revision(Some(&o.account_id));
+                // A live account's ON / OFF, then a person's orders every
+                // order account takes.
+                let mut commands = if o.lane == "LIVE" {
+                    self.live_rows(&o.account_id, &now)
+                } else {
+                    Vec::new()
+                };
+                commands.extend(self.order_rows(&o.account_id, &now));
                 let mut row = json!({
                     "lane": o.lane,
                     "venue": o.venue,
@@ -1552,9 +1721,9 @@ impl Gate {
                     "revision": rev,
                     "revision_blank_reason": rev_blank,
                     "control": control_value(now.control(&o.account_id)),
-                    // A live account's ON / OFF; no order kind is offered yet.
-                    "commands": if o.lane == "LIVE" { self.live_rows(&o.account_id, &now) } else { Vec::new() },
-                    "commands_blank_reason": ORDERS_NOT_OFFERED,
+                    "commands": commands,
+                    // Every order kind is on the row (blocked ones with why).
+                    "commands_blank_reason": null,
                 });
                 blank::reason_nulls(&mut row, |_| match &now.db_reason {
                     Some(why) => blank::error(
@@ -1601,7 +1770,12 @@ impl Gate {
                     .map(|r| {
                         let id = r.command().command_id().as_str();
                         let (asked, blank) = asked_of(&journal, id);
-                        let handoff = handoffs.handoff(id, market_buy(asked));
+                        let handoff = handoffs.handoff(
+                            id,
+                            market_buy(asked),
+                            protective(asked, Some(r)),
+                            price_scale_of(config, asked),
+                        );
                         receipt_value(id, asked, blank, Some(r), None, false, None, handoff)
                     })
                     .collect();
@@ -1698,6 +1872,9 @@ fn command_row_value(
         _ if kind == LIVE_ENABLE => blank::not_applicable(
             "실거래 켜기에는 러너 상태 주의를 붙이지 않음 — 켜기는 러너 가동이 확인될 때만 열림",
         ),
+        _ if INCREASES.contains(&kind) => blank::not_applicable(
+            "위험을 늘리는 명령에는 러너 상태 주의를 붙이지 않음 — 러너 가동이 확인될 때만 열림",
+        ),
         _ => blank::not_applicable("러너 상태 주의 없음 — 러너가 정상 가동으로 읽힘"),
     });
     row
@@ -1763,13 +1940,13 @@ impl Asked {
     }
 }
 
-/// What a kind targets: a held lot (`ADD`, `REDUCE`, `EXIT`), an order
+/// What a kind targets: a held lot (`ADD`, `REDUCE`, `EXIT`, `STOP_RAISE`), an order
 /// (`ORDER_CANCEL`, `ORDER_MODIFY` — human-origin orders only, the runtime's
 /// rule), else the account itself (`SYSTEM`: the brakes, the releases,
 /// `NEW_ENTRY`, `LIVE_ENABLE` / `LIVE_DISABLE`).
 fn target_kind_of(kind: &str) -> EntityKind {
     match kind {
-        "ADD" | "REDUCE" | "EXIT" => EntityKind::Position,
+        "ADD" | "REDUCE" | "EXIT" | "STOP_RAISE" | "TP_LINE" => EntityKind::Position,
         "ORDER_CANCEL" | "ORDER_MODIFY" => EntityKind::Order,
         _ => EntityKind::System,
     }
@@ -1821,6 +1998,14 @@ struct OrderAsk {
     /// reads the scan's zones for it and refuses the entry when it cannot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     playbook: Option<String>,
+    /// STOP_RAISE: the held lot's new stop, a decimal string (required) —
+    /// whether it is above the stop in force is the runner's to judge (§9-3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stop: Option<String>,
+    /// TP_LINE: the held lot's new take-profit line, a decimal string; absent
+    /// retires the line (de ad3a37ca5 — the line is watched, nothing rests).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tp: Option<String>,
 }
 
 /// The playbooks a human entry may name (§9-3): the pullback and the breakout
@@ -1844,6 +2029,8 @@ impl OrderAsk {
             ("tp_line", self.tp_line.is_some()),
             ("confirm_high_value", self.confirm_high_value.is_some()),
             ("playbook", self.playbook.is_some()),
+            ("stop", self.stop.is_some()),
+            ("tp", self.tp.is_some()),
         ]
         .into_iter()
         .filter_map(|(key, here)| here.then_some(key))
@@ -1885,7 +2072,12 @@ fn order_fields(kind: &str) -> &'static [&'static str] {
             "confirm_high_value",
         ],
         "EXIT" => &["order_type", "limit_price", "tif", "confirm_high_value"],
-        "ORDER_MODIFY" => &["qty", "limit_price"],
+        // A correction's own amount confirmation (lead 10-15): the person confirmed the original
+        // amount, not the new one.
+        "ORDER_MODIFY" => &["qty", "limit_price", "confirm_high_value"],
+        "STOP_RAISE" => &["stop"],
+        // Absent retires the line; nothing else is taken.
+        "TP_LINE" => &["tp"],
         _ => &[],
     }
 }
@@ -1903,6 +2095,8 @@ fn field_label(key: &str) -> &'static str {
         "tp_line" => "익절선",
         "confirm_high_value" => "고액 확인",
         "playbook" => "플레이북",
+        "stop" => "새 손절가",
+        "tp" => "익절선",
         _ => "주문 칸",
     }
 }
@@ -1992,12 +2186,17 @@ fn order_payload(
         ],
         "ADD" => &["order_type", "qty", "tif"],
         "REDUCE" => &["qty"],
+        "STOP_RAISE" => &["stop"],
         _ => &[],
     };
     if let Some(key) = required.iter().copied().find(|key| !present.contains(key)) {
         return Err(missing(key));
     }
-    if kind == "ORDER_MODIFY" && present.is_empty() {
+    if kind == "ORDER_MODIFY"
+        && !present
+            .iter()
+            .any(|key| matches!(*key, "qty" | "limit_price"))
+    {
         return Err(unprocessable(
             "DESK_ORDER_FIELD_MISSING",
             "정정은 수량이나 지정가 중 하나는 바꾼다",
@@ -2081,6 +2280,8 @@ fn order_payload(
         ("limit_price", &ask.limit_price, price_scale),
         ("stop_line", &ask.stop_line, price_scale),
         ("tp_line", &ask.tp_line, price_scale),
+        ("stop", &ask.stop, price_scale),
+        ("tp", &ask.tp, price_scale),
     ] {
         if let Some(text) = text {
             entries.insert(
@@ -2207,6 +2408,50 @@ fn asked_of<'j>(
 
 /// Whether the asked command is a market buy (`NEW_ENTRY` / `ADD` with `MARKET`): the runner
 /// sends it as a LIMIT at its ceiling (§9-3 H2 ②), which its order's limit then is.
+/// The lot `position_id`'s `state_revision` in `state_dir`'s `runtime.sqlite` — the row the
+/// runtime reads for a `POSITION` target (`service/durable/control.rs` `position`): `Ok(None)`
+/// when it holds no such lot, `Err` when the file does not read.
+fn lot_revision(state_dir: &Path, position_id: &str) -> Result<Option<u64>, String> {
+    use rusqlite::OptionalExtension;
+    let (db, conn) = read::open_checked(
+        state_dir,
+        read::RUNTIME_DB,
+        stock_domain::sqlite::RUNTIME_SCHEMA_VERSION,
+    );
+    let conn = conn.ok_or_else(|| {
+        db.reason
+            .clone()
+            .unwrap_or_else(|| "runtime.sqlite 를 열지 못함".to_string())
+    })?;
+    conn.query_row(
+        "SELECT state_revision FROM open_positions WHERE position_id = ?1",
+        [position_id],
+        |r| r.get::<_, i64>(0),
+    )
+    .optional()
+    .map_err(|error| error.to_string())?
+    .map(|revision| u64::try_from(revision).map_err(|_| format!("음수 state_revision {revision}")))
+    .transpose()
+}
+
+/// Whether the command is a protective sell (`REDUCE`, `EXIT` — the runtime's protective
+/// handoff), whose `FILL` · `RECONCILE` · `EXPIRY` are the protection's: the ledger's kind, else
+/// the asked one.
+fn protective(asked: Option<&Asked>, record: Option<&CommandRecord>) -> bool {
+    let kind = record
+        .map(|r| r.command().kind().code())
+        .or_else(|| asked.map(|a| a.kind.as_str()));
+    matches!(kind, Some("REDUCE" | "EXIT"))
+}
+
+/// The price scale of the market of the order account the asked command names: a lot command's
+/// `APPLIED` cause is `<from>-><to>` in raw prices at it. `None` without the asked line or for an
+/// account that is no order account.
+fn price_scale_of(config: &CommandConfig, asked: Option<&Asked>) -> Option<u8> {
+    let market = &config.order_account(asked?.account())?.market;
+    MarketId::from_code(market).ok().map(MarketId::price_scale)
+}
+
 fn market_buy(asked: Option<&Asked>) -> bool {
     asked.is_some_and(|a| {
         matches!(a.kind.as_str(), "NEW_ENTRY" | "ADD")
@@ -2369,7 +2614,12 @@ impl Gate {
         if asked.is_none() && record.is_none() && !in_flight && door_error.is_none() {
             return None;
         }
-        let handoff = HandoffReader::open(&setup.config.state_dir).handoff(id, market_buy(asked));
+        let handoff = HandoffReader::open(&setup.config.state_dir).handoff(
+            id,
+            market_buy(asked),
+            protective(asked, record.as_ref()),
+            price_scale_of(&setup.config, asked),
+        );
         Some(receipt_value(
             id,
             asked,
@@ -2456,7 +2706,7 @@ pub(super) fn check_headers(gate: &Gate, headers: &HeaderMap) -> Result<(), Refu
     Ok(())
 }
 
-fn check_body(bytes: &[u8], served: &[String]) -> Result<(Asked, HumanCommandKind), Refused> {
+fn check_body(bytes: &[u8], config: &CommandConfig) -> Result<(Asked, HumanCommandKind), Refused> {
     let mut asked: Asked = serde_json::from_slice(bytes).map_err(|error| {
         unprocessable("INVALID_BODY", format!("본문이 명령 계약과 다름 — {error}"))
     })?;
@@ -2496,6 +2746,8 @@ fn check_body(bytes: &[u8], served: &[String]) -> Result<(Asked, HumanCommandKin
             format!("{} 명령은 주문 칸을 받지 않음", asked.kind),
         ));
     }
+    // The accounts this kind may name ([`CommandConfig::addressable`]).
+    let served = config.addressable(kind);
     let wanted = target_kind_of(&asked.kind);
     let system = wanted == EntityKind::System;
     let target_ok = asked.target.kind == wanted.code()
@@ -2508,7 +2760,9 @@ fn check_body(bytes: &[u8], served: &[String]) -> Result<(Asked, HumanCommandKin
     if !target_ok {
         return Err(unprocessable(
             "TARGET_REFUSED",
-            if system {
+            if served.is_empty() {
+                format!("{} 명령을 받을 계좌가 배포에 없음", asked.kind)
+            } else if system {
                 format!(
                     "{} 명령의 대상은 러너 명령 통로 계좌 SYSTEM:{} 뿐",
                     asked.kind,
@@ -2516,7 +2770,7 @@ fn check_body(bytes: &[u8], served: &[String]) -> Result<(Asked, HumanCommandKin
                 )
             } else {
                 format!(
-                    "{} 명령의 대상은 {}(보유 로트 · 주문) — 그 계좌(account)가 러너 명령 통로 계좌 {} 중 하나",
+                    "{} 명령의 대상은 {}(보유 로트 · 주문) — 그 계좌(account)가 데스크 주문 계좌 {} 중 하나",
                     asked.kind,
                     wanted.code(),
                     served.join(" · ")
@@ -2693,6 +2947,22 @@ impl Gate {
                         )
                     })?,
             ),
+            // A lot's or an order's kind names the order account that holds
+            // it; its market is the one that account is declared on (§9-6).
+            _ if ON_ORDER_ACCOUNTS.contains(&kind) => Some(
+                config
+                    .order_account(&account)
+                    .map(|o| o.market.as_str())
+                    .ok_or_else(|| {
+                        Refused(
+                            StatusCode::CONFLICT,
+                            "NOT_ALLOWED",
+                            format!(
+                                "계좌 {account} 는 배포가 선언한 주문 계좌가 아님 — 보유 로트 · 주문 명령은 주문 계좌에만"
+                            ),
+                        )
+                    })?,
+            ),
             _ => Some(config.market_of(&account).ok_or_else(|| {
                 Refused(
                     StatusCode::CONFLICT,
@@ -2711,6 +2981,8 @@ impl Gate {
         };
         let block = if LIVE_SWITCHES.contains(&kind) {
             self.live_block(kind, &account, &now)
+        } else if ON_ORDER_ACCOUNTS.contains(&kind) {
+            self.order_block(kind, &account, &now)
         } else {
             self.block(kind, market, &now)
         };
@@ -2725,8 +2997,22 @@ impl Gate {
         // the ledger refuses a moved one (`STALE_COMMAND`, no waiver), and so
         // does this surface before anything is written.
         if INCREASES.contains(&kind) {
-            // `block` let a risk increase through only on readable rows.
-            let current = now.control(&account).and_then(ControlView::revision);
+            // The revision the runtime compares (`human_revision`): a lot's
+            // `state_revision` for a POSITION target (an add), else the
+            // account's control revision — `block` let a risk increase through
+            // only on readable rows.
+            let lot = target_kind_of(&asked.kind) == EntityKind::Position;
+            let current = if lot {
+                lot_revision(&config.state_dir, &asked.target.id).map_err(|why| {
+                    Refused(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "RUNTIME_UNREADABLE",
+                        format!("러너 장부(runtime.sqlite open_positions)를 읽지 못해 로트 revision 을 확인할 수 없음 — {why}"),
+                    )
+                })?
+            } else {
+                now.control(&account).and_then(ControlView::revision)
+            };
             if current != Some(asked.expected_revision) {
                 return Err(Refused(
                     StatusCode::CONFLICT,
@@ -2735,7 +3021,11 @@ impl Gate {
                         "화면의 revision {} ≠ 지금 {} — 위험을 늘리는 명령은 낡은 화면으로 보내지 않음: 새로 보고 다시",
                         asked.expected_revision,
                         current.map_or_else(
-                            || "없음(이 계좌의 제어 행을 읽지 못함)".to_string(),
+                            || if lot {
+                                "없음(러너 장부에 이 로트가 없음)".to_string()
+                            } else {
+                                "없음(이 계좌의 제어 행을 읽지 못함)".to_string()
+                            },
                             |r| r.to_string()
                         )
                     ),
@@ -2765,9 +3055,10 @@ impl Gate {
         )
         .map_err(field)?;
         let approval = if INCREASES.contains(&kind) {
-            // `state_refresh` is this surface's read of the control revision,
-            // which it has just checked equals the one the operator saw; the
-            // confirmation is the operator's slide-to-confirm.
+            // `state_refresh` is this surface's read of the revision the
+            // runtime compares (the account's control revision, a lot's
+            // `state_revision` for an add), which it has just checked equals
+            // the one the operator saw; the confirmation is the operator's.
             crate::human::release_evidence(&id, &actor, asked.expected_revision, now_ns)
                 .map_err(field)?
         } else {
@@ -2952,7 +3243,7 @@ async fn post_command(State(state): State<AppState>, request: Request) -> Respon
     if let Err(refused) = check_headers(&gate, &headers) {
         return refused.response();
     }
-    let Some(served) = gate.setup.as_ref().map(|s| s.config.desk_targets()) else {
+    let Some(config) = gate.setup.as_ref().map(|s| s.config.clone()) else {
         return Refused(
             StatusCode::SERVICE_UNAVAILABLE,
             "COMMANDS_NOT_CONFIGURED",
@@ -3000,7 +3291,7 @@ async fn post_command(State(state): State<AppState>, request: Request) -> Respon
         )
         .response();
     };
-    let (asked, kind) = match check_body(&bytes, &served) {
+    let (asked, kind) = match check_body(&bytes, &config) {
         Ok(checked) => checked,
         Err(refused) => return refused.response(),
     };
@@ -3213,6 +3504,117 @@ mod tests {
             refused("ORDER_MODIFY", "KR", json!({})),
             "DESK_ORDER_FIELD_MISSING"
         );
+        // Its own amount confirmation rides with a change, never alone (lead 10-15).
+        assert!(
+            order_payload(
+                "ORDER_MODIFY",
+                "KR",
+                Some(&ask(json!({"qty": "1500", "confirm_high_value": true})))
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            refused("ORDER_MODIFY", "KR", json!({"confirm_high_value": true})),
+            "DESK_ORDER_FIELD_MISSING"
+        );
+        // A held lot's stop raise (§9-3): its new stop alone, at the market's
+        // price scale, never rounded.
+        assert_eq!(
+            order_payload("STOP_RAISE", "US", Some(&ask(json!({"stop": "12.34"}))))
+                .unwrap()
+                .get("stop"),
+            Some(&PayloadValue::Amount(Fixed::new(123_400, 4).unwrap()))
+        );
+        assert_eq!(
+            refused("STOP_RAISE", "KR", json!({})),
+            "DESK_ORDER_FIELD_MISSING"
+        );
+        assert_eq!(
+            refused("STOP_RAISE", "KR", json!({"stop": "70000", "qty": "1"})),
+            "DESK_ORDER_FIELD_INVALID"
+        );
+        assert_eq!(
+            refused("STOP_RAISE", "KR", json!({"stop": "70000.5"})),
+            "DESK_ORDER_FIELD_INVALID"
+        );
+        assert_eq!(
+            refused("STOP_RAISE", "KR", json!({"stop": "0"})),
+            "DESK_ORDER_FIELD_INVALID"
+        );
+        assert_eq!(
+            refused("NEW_ENTRY", "KR", json!({"stop": "70000"})),
+            "DESK_ORDER_FIELD_INVALID"
+        );
+        // A lot's take-profit line (de ad3a37ca5): its line alone at the market's
+        // price scale; none retires it.
+        assert_eq!(
+            order_payload("TP_LINE", "KR", Some(&ask(json!({"tp": "82000"}))))
+                .unwrap()
+                .get("tp"),
+            Some(&PayloadValue::Amount(Fixed::new(82_000, 0).unwrap()))
+        );
+        assert!(order_payload("TP_LINE", "KR", None).unwrap().is_empty());
+        assert_eq!(
+            refused("TP_LINE", "KR", json!({"tp": "82000", "qty": "1"})),
+            "DESK_ORDER_FIELD_INVALID"
+        );
+        assert_eq!(
+            refused("TP_LINE", "KR", json!({"tp": "0"})),
+            "DESK_ORDER_FIELD_INVALID"
+        );
+    }
+
+    /// Each kind names its own accounts: the brakes and releases the markets'
+    /// (a paper account's are `stockctl`'s), a live ON / OFF the live accounts
+    /// and the markets', a held lot's stop raise every order account.
+    #[test]
+    fn each_kind_names_its_own_accounts() {
+        let order = |lane: &'static str, venue: &'static str, id: &str| OrderAccount {
+            lane,
+            venue,
+            market: "KR".into(),
+            account_id: id.into(),
+            live_terms: None,
+        };
+        let config = CommandConfig {
+            state_dir: PathBuf::from("state"),
+            namespace: "test".into(),
+            runtime_sid: "S-1-5-21-R".into(),
+            operator_sid: "S-1-5-21-O".into(),
+            accounts: vec![
+                "KR-LIVE-1".into(),
+                "KR-PAPER-1".into(),
+                "KR-SHADOW-1".into(),
+            ],
+            markets: vec![("KR".into(), "KR-SHADOW-1".into())],
+            markets_blank_reason: None,
+            order_accounts: vec![
+                order("SHADOW", "SHADOW", "KR-SHADOW-1"),
+                order("PAPER", "KIS_PAPER", "KR-PAPER-1"),
+                order("LIVE", "TOSS", "KR-LIVE-1"),
+            ],
+            human_exe: PathBuf::from("stock-human.exe"),
+        };
+        let names = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        assert_eq!(config.addressable(KILL_ACTIVATE), names(&["KR-SHADOW-1"]));
+        assert_eq!(config.addressable(KILL_RELEASE), names(&["KR-SHADOW-1"]));
+        // A market's account is nameable: the gate refuses its ON / OFF with its
+        // own sentence (409), never as a malformed target.
+        assert_eq!(
+            config.addressable(LIVE_ENABLE),
+            names(&["KR-SHADOW-1", "KR-LIVE-1"])
+        );
+        assert_eq!(
+            config.addressable(LIVE_DISABLE),
+            names(&["KR-SHADOW-1", "KR-LIVE-1"])
+        );
+        for kind in ON_ORDER_ACCOUNTS {
+            assert_eq!(
+                config.addressable(kind),
+                names(&["KR-SHADOW-1", "KR-PAPER-1", "KR-LIVE-1"]),
+                "{kind}"
+            );
+        }
     }
 
     #[test]
@@ -3233,5 +3635,31 @@ mod tests {
         // The OFF is a brake, the ON a risk increase; both are offered.
         assert!(LIVE_SWITCHES.iter().all(|kind| OFFERED.contains(kind)));
         assert!(LIVE_DISABLE.fail_safe_when_stale() && !LIVE_ENABLE.fail_safe_when_stale());
+        // A held lot's stop raise is a brake on that lot, addressed to the order
+        // account that holds it.
+        assert!(STOP_RAISE.fail_safe_when_stale() && TP_LINE.fail_safe_when_stale());
+        // A person's cancel and correction (§9-3 U8): risk increases on the order
+        // account that holds the order.
+        for kind in [ORDER_CANCEL, ORDER_MODIFY] {
+            assert!(
+                INCREASES.contains(&kind) && !kind.fail_safe_when_stale(),
+                "{kind}"
+            );
+            assert_eq!(target_kind_of(kind.code()), EntityKind::Order, "{kind}");
+        }
+        // A person's entry and add are risk increases; their reduction and exit
+        // are protective (AGENTS.md §2).
+        assert!(INCREASES.contains(&NEW_ENTRY) && INCREASES.contains(&ADD));
+        assert!(REDUCE.fail_safe_when_stale() && EXIT.fail_safe_when_stale());
+        for kind in ON_ORDER_ACCOUNTS {
+            assert!(OFFERED.contains(&kind), "{kind}");
+            // A new entry names the order account itself; every other order
+            // names its lot or its order.
+            assert_eq!(
+                target_kind_of(kind.code()) == EntityKind::System,
+                kind == NEW_ENTRY,
+                "{kind}"
+            );
+        }
     }
 }

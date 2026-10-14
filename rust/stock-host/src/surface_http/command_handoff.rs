@@ -18,11 +18,17 @@
 //! | `ORDER_GONE` | a correction cancelled the original and its replacement was not issued (`MODIFY_REPLACE_REFUSED`) or was denied (`MODIFY_REPLACED`, the replacement `REJECTED`) |
 //! | `ORDER_STANDS` | `MODIFY_CANCEL_REFUSED`: the venue refused the cancel, the original stands |
 //! | `FILLED_NO_REPLACE` | `MODIFY_FILLED_NO_REPLACE`: fills before the cancel ack left nothing to replace |
+//! | `ORDER_ENDED` | `HUMAN_ORDER_ENDED`: the order a cancel or a correction named had ended (`cause` its bare state `FILLED` · `CANCELLED` · `REJECTED`, or `CANCELLED: …`), another command was already cancelling or correcting it (`CANCEL_PENDING: <command id> …`), the runtime holds no such order (`ORDER_UNKNOWN: …`), or the system was withdrawing it (`<cancel reason>: the system withdraws the order`) — nothing done (de 10-15) |
 //! | `NOT_ISSUED` | any other `REFUSED`: no order went out |
 //! | `ISSUED` | issued, its order not read (the reason beside it) |
-//! | `PROTECT_FILLED` · `PROTECT_RECONCILED` · `PROTECT_EXPIRED` | a protective handoff's resolutions |
-//! | `APPLIED` | a lot command the runtime applied without an order (§9-3 `STOP_RAISE` → `HUMAN_STOP_RAISED`, cause = `<from>-><to>` in raw prices, de 38b23f63c) |
+//! | `PROTECT_FILLED` · `PROTECT_RECONCILED` · `PROTECT_EXPIRED` | a protective handoff's resolutions (`REDUCE` · `EXIT`) |
+//! | `EXPIRED` | any other command's `EXPIRY` (`cause` = the command id): past its TTL, the runner never acted — an entry or an add never issued, a cancel or a correction never asked, a stop never raised |
+//! | `APPLIED` | a lot command the runtime applied without an order (§9-3 `STOP_RAISE` → `HUMAN_STOP_RAISED`; `TP_LINE` → `HUMAN_TP_MOVED` / `TP_RETIRED` — cause = `<from>-><to>` in raw prices, `-` = no line, de 38b23f63c · ad3a37ca5), with `moved {from, to}` as decimals at the order account's market price scale (`null` for `-`) |
 //! | `WAITING` | not resolved: the runner holds the order back for a brake that clears by itself (`human_handoff_waits`, de 930777669 — a statement of now, gone in the transaction that resolves the handoff) — `cause` the brake, `code` what it resolves under if its time runs out still waiting, `since` / `updated_at` |
+//!
+//! An issued person's add (`pm:<lot>:<cause>:<ns>`) carries `risk_budget {from, to}`: its
+//! `ENTRY_PM_INTENT` link's `risk_budget_from` / `risk_budget_to` (de f29b8c378, owner-decision 9 —
+//! the add raises the lot's 1R), each at its own scale; absent when the link states none.
 //!
 //! A file before generation 26 has no `code` column: its rows read with `code` null (only
 //! protective handoffs then — no `ISSUED` or `REFUSED` row exists before it).
@@ -65,8 +71,19 @@ impl HandoffReader {
     }
 
     /// `(handoff, its blank reason)` of command `command_id` (module doc); `ceiling` = the
-    /// command asked a market buy, so its order's limit is the ceiling.
-    pub fn handoff(&self, command_id: &str, ceiling: bool) -> (Value, Value) {
+    /// command asked a market buy, so its order's limit is the ceiling; `protective` = the command
+    /// is a `REDUCE` / `EXIT` (the runtime's protective handoff), whose `EXPIRY` is the
+    /// protection's.
+    ///
+    /// `price_scale` = the command's order account's market price scale: an `APPLIED` cause's raw
+    /// `<from>-><to>` reads at it (`moved`).
+    pub fn handoff(
+        &self,
+        command_id: &str,
+        ceiling: bool,
+        protective: bool,
+        price_scale: Option<u8>,
+    ) -> (Value, Value) {
         let Some(conn) = &self.conn else {
             return (
                 Value::Null,
@@ -78,7 +95,7 @@ impl HandoffReader {
                 ),
             );
         };
-        match read_handoff(conn, command_id, ceiling) {
+        match read_handoff(conn, command_id, ceiling, protective, price_scale) {
             Ok(Found::Resolved(block)) => (block, Value::Null),
             Ok(Found::Pending) => (
                 Value::Null,
@@ -118,7 +135,13 @@ enum Found {
     NoHandoff,
 }
 
-fn read_handoff(conn: &Connection, command_id: &str, ceiling: bool) -> rusqlite::Result<Found> {
+fn read_handoff(
+    conn: &Connection,
+    command_id: &str,
+    ceiling: bool,
+    protective: bool,
+    price_scale: Option<u8>,
+) -> rusqlite::Result<Found> {
     let has_code: i64 = conn.query_row(
         "SELECT count(*) FROM pragma_table_info('human_handoff_resolutions') WHERE name = 'code'",
         [],
@@ -176,7 +199,7 @@ fn read_handoff(conn: &Connection, command_id: &str, ceiling: bool) -> rusqlite:
         Some(_) => refusal_of(conn, &cause)?,
         None => None,
     };
-    let reading = reading(&resolution, code.as_deref(), order.as_ref());
+    let reading = reading(&resolution, code.as_deref(), order.as_ref(), protective);
     let mut block = json!({
         "resolution": resolution,
         "code": code,
@@ -186,6 +209,53 @@ fn read_handoff(conn: &Connection, command_id: &str, ceiling: bool) -> rusqlite:
         "order": order.as_ref().map(|o| order_value(o, &cause, ceiling, refusal.as_deref())),
         "order_blank_reason": order_blank,
     });
+    // A lot command applied without an order: its raw `<from>-><to>` as decimals, `-` = no
+    // line (a take-profit set where there was none, or retired — de ad3a37ca5).
+    if resolution == "APPLIED"
+        && let Some((from, to)) = cause.split_once("->")
+    {
+        let side = |text: &str| -> Option<Option<i64>> {
+            let text = text.trim();
+            if text == "-" {
+                Some(None)
+            } else {
+                text.parse::<i64>().ok().map(Some)
+            }
+        };
+        match (price_scale, side(from), side(to)) {
+            (Some(scale), Some(from), Some(to)) => {
+                let scale = i64::from(scale);
+                block["moved"] = json!({
+                    "from": from.map(|raw| read::decimal(raw, scale)),
+                    "to": to.map(|raw| read::decimal(raw, scale)),
+                });
+            }
+            _ => {
+                block["moved"] = Value::Null;
+                block["moved_blank_reason"] = blank::unjudgeable(
+                    "옮긴 가격을 읽지 못함 — 원인 칸의 원 가격만 있음",
+                    "명령 계좌의 시장 가격 자릿수",
+                    "자릿수 또는 가격 없음",
+                );
+            }
+        }
+    }
+    // A person's add raises the lot's 1R: "위험 예산 X → Y" from its PM link.
+    if resolution == "ISSUED" && cause.starts_with("pm:") {
+        match risk_budget(conn, &cause) {
+            Ok(Some(budget)) => block["risk_budget"] = budget,
+            Ok(None) => {}
+            Err(error) => {
+                block["risk_budget"] = Value::Null;
+                block["risk_budget_blank_reason"] = blank::error(
+                    "추가 매수의 위험 예산 기록을 읽지 못함",
+                    "runtime.sqlite decision_tape_link item_json",
+                    &error.to_string(),
+                    None,
+                );
+            }
+        }
+    }
     if block["code"].is_null() {
         block["code_blank_reason"] = blank::not_applicable(
             "코드 없는 해소 — 보호 위임의 체결 · 대사 · 만료(코드는 나감 · 거부에만)",
@@ -197,6 +267,36 @@ fn read_handoff(conn: &Connection, command_id: &str, ceiling: bool) -> rusqlite:
         fields.remove("order_blank_reason");
     }
     Ok(Found::Resolved(block))
+}
+
+/// The 1R move a person's add `intent_id` recorded on its `ENTRY_PM_INTENT` link
+/// (`ENTRY_PM_INTENT:<intent>`, the item's numeric `risk_budget_from` / `risk_budget_to`, money at
+/// its own scale) as decimals; `None` without the link or the two numbers.
+fn risk_budget(conn: &Connection, intent_id: &str) -> rusqlite::Result<Option<Value>> {
+    let item: Option<String> = conn
+        .query_row(
+            "SELECT item_json FROM decision_tape_link WHERE link_id = ?1 LIMIT 1",
+            params![format!("ENTRY_PM_INTENT:{intent_id}")],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(item) = item.and_then(|text| serde_json::from_str::<Value>(&text).ok()) else {
+        return Ok(None);
+    };
+    let value = |label: &str| -> Option<String> {
+        let n = item["numeric"]
+            .as_array()?
+            .iter()
+            .find(|n| n["label"] == label)?;
+        let raw = n["raw"]
+            .as_i64()
+            .or_else(|| n["raw"].as_str().and_then(|text| text.parse().ok()))?;
+        Some(read::decimal(raw, n["scale"].as_i64()?))
+    };
+    Ok(match (value("risk_budget_from"), value("risk_budget_to")) {
+        (Some(from), Some(to)) => Some(json!({"from": from, "to": to})),
+        _ => None,
+    })
 }
 
 /// The `WAITING` reading of a handed-off command the runner holds back (module doc): its brake
@@ -290,17 +390,28 @@ fn order_value(
     value
 }
 
-/// The receipt's statement of the resolution (module doc).
-fn reading(resolution: &str, code: Option<&str>, order: Option<&OrderRecord>) -> &'static str {
+/// The receipt's statement of the resolution (module doc); `protective` = a `REDUCE` / `EXIT`.
+fn reading(
+    resolution: &str,
+    code: Option<&str>,
+    order: Option<&OrderRecord>,
+    protective: bool,
+) -> &'static str {
     let state = order.map(|o| o.state().code());
     match (resolution, code) {
         ("REFUSED", Some("MODIFY_CANCEL_REFUSED")) => "ORDER_STANDS",
         ("REFUSED", Some("MODIFY_REPLACE_REFUSED")) => "ORDER_GONE",
+        // de 10-15: a cancel or a correction whose order had ended, was being cancelled or
+        // corrected already, was unknown, or was being withdrawn by the system — nothing done.
+        ("REFUSED", Some("HUMAN_ORDER_ENDED")) => "ORDER_ENDED",
         ("REFUSED", _) => "NOT_ISSUED",
         ("FILL", Some("MODIFY_FILLED_NO_REPLACE")) => "FILLED_NO_REPLACE",
         ("FILL", _) => "PROTECT_FILLED",
         ("RECONCILE", _) => "PROTECT_RECONCILED",
-        ("EXPIRY", _) => "PROTECT_EXPIRED",
+        ("EXPIRY", _) if protective => "PROTECT_EXPIRED",
+        // Every other command's TTL (an entry, an add, a cancel or a correction not yet asked,
+        // a stop raise): the runner never acted on it.
+        ("EXPIRY", _) => "EXPIRED",
         // §9-3 U8: a person's STOP_RAISE applied to the lot, no order (cause = `<from>-><to>`).
         ("APPLIED", _) => "APPLIED",
         ("ISSUED", Some("MODIFY_REPLACED")) if state == Some("REJECTED") => "ORDER_GONE",
@@ -362,6 +473,7 @@ mod tests {
              CREATE TABLE execution_intents (intent_id TEXT PRIMARY KEY, record_json TEXT);
              CREATE TABLE execution_events (causal_seq INTEGER PRIMARY KEY AUTOINCREMENT,
                intent_id TEXT, event_json TEXT);
+             CREATE TABLE decision_tape_link (link_id TEXT, item_json TEXT);
              PRAGMA user_version = {};",
             if code { ", code TEXT" } else { "" },
             stock_domain::sqlite::RUNTIME_SCHEMA_VERSION
@@ -485,6 +597,39 @@ mod tests {
             "STALE",
             Some("HUMAN_QUOTE_UNUSABLE"),
         );
+        resolve(
+            &conn,
+            "desk-h",
+            "REFUSED",
+            "FILLED",
+            Some("HUMAN_ORDER_ENDED"),
+        );
+        resolve(&conn, "desk-x", "EXPIRY", "desk-x", None);
+        resolve(
+            &conn,
+            "desk-t",
+            "APPLIED",
+            "1234500->1250000",
+            Some("HUMAN_TP_MOVED"),
+        );
+        resolve(&conn, "desk-r", "APPLIED", "1234500->-", Some("TP_RETIRED"));
+        // A person's add (de f29b8c378): its PM link states the lot's 1R before and after.
+        intent_row(&conn, &order("pm:KR-LIVE-1:L-1:HUMAN_ADD:1"), &[]);
+        resolve(
+            &conn,
+            "desk-add",
+            "ISSUED",
+            "pm:KR-LIVE-1:L-1:HUMAN_ADD:1",
+            Some("HUMAN_ORDER_ISSUED"),
+        );
+        conn.execute(
+            "INSERT INTO decision_tape_link (link_id, item_json) VALUES (?1, ?2)",
+            params![
+                "ENTRY_PM_INTENT:pm:KR-LIVE-1:L-1:HUMAN_ADD:1",
+                r#"{"numeric":[{"label":"human_add_qty","raw":3,"scale":0},{"label":"risk_budget_from","raw":10000,"scale":0},{"label":"risk_budget_to","raw":18000,"scale":0}]}"#
+            ],
+        )
+        .unwrap();
         conn.execute(
             "INSERT INTO human_execution_handoffs (command_id) VALUES ('desk-g')",
             [],
@@ -501,33 +646,73 @@ mod tests {
         drop(conn);
 
         let reader = HandoffReader::open(&dir);
-        let (a, _) = reader.handoff("desk-a", true);
+        let (a, _) = reader.handoff("desk-a", true, false, None);
         assert_eq!(a["reading"], "WORKING", "{a}");
         assert_eq!(a["order"]["limit_price"], "72000");
         assert_eq!(a["order"]["ceiling"], true);
         assert_eq!(a["order"]["remaining"], "10");
-        let (b, _) = reader.handoff("desk-b", false);
+        let (b, _) = reader.handoff("desk-b", false, false, None);
         assert_eq!(b["reading"], "ORDER_GONE", "{b}");
         assert_eq!(b["order"]["state"], "REJECTED");
         assert_eq!(b["order"]["refusal"], "LIVE_OFF");
-        let reading = |id: &str| reader.handoff(id, false).0["reading"].clone();
+        let reading = |id: &str| reader.handoff(id, false, false, None).0["reading"].clone();
         assert_eq!(reading("desk-c"), "ORDER_GONE");
         assert_eq!(reading("desk-d"), "ORDER_STANDS");
         assert_eq!(reading("desk-e"), "FILLED_NO_REPLACE");
         assert_eq!(reading("desk-f"), "NOT_ISSUED");
-        let (f, _) = reader.handoff("desk-f", false);
+        assert_eq!(reading("desk-h"), "ORDER_ENDED");
+        // A person's command past its TTL is EXPIRED; a REDUCE / EXIT's is the protection's.
+        assert_eq!(reading("desk-x"), "EXPIRED");
+        // U9: a take-profit moved — its raw prices read at the account's market scale (US 4).
+        let (moved, _) = reader.handoff("desk-t", false, false, Some(4));
+        assert_eq!(moved["reading"], "APPLIED", "{moved}");
+        assert_eq!(
+            moved["moved"],
+            json!({"from": "123.4500", "to": "125.0000"})
+        );
+        let (added, _) = reader.handoff("desk-add", false, false, Some(0));
+        assert_eq!(
+            added["risk_budget"],
+            json!({"from": "10000", "to": "18000"}),
+            "{added}"
+        );
+        // An issued entry (not a pm intent) carries none.
+        assert!(
+            reader
+                .handoff("desk-a", true, false, None)
+                .0
+                .get("risk_budget")
+                .is_none()
+        );
+        // Retired: the line it had, none after.
+        let (retired, _) = reader.handoff("desk-r", false, false, Some(4));
+        assert_eq!(
+            retired["moved"],
+            json!({"from": "123.4500", "to": null}),
+            "{retired}"
+        );
+        let (unscaled, _) = reader.handoff("desk-t", false, false, None);
+        assert!(
+            unscaled["moved"].is_null() && unscaled["moved_blank_reason"].is_object(),
+            "{unscaled}"
+        );
+        assert_eq!(
+            reader.handoff("desk-x", false, true, None).0["reading"],
+            "PROTECT_EXPIRED"
+        );
+        let (f, _) = reader.handoff("desk-f", false, false, None);
         assert!(
             f["order"].is_null() && f["order_blank_reason"].is_object(),
             "{f}"
         );
-        let (pending, why) = reader.handoff("desk-g", false);
+        let (pending, why) = reader.handoff("desk-g", false, false, None);
         assert!(pending.is_null() && why.is_object());
-        let (wait, why) = reader.handoff("desk-w", false);
+        let (wait, why) = reader.handoff("desk-w", false, false, None);
         assert_eq!(wait["reading"], "WAITING", "{wait}");
         assert_eq!(wait["cause"], "CLOCK_BLOCKS_NEW_RISK");
         assert_eq!(wait["code"], "HUMAN_ORDER_BLOCKED");
         assert!(wait["resolution"].is_null() && wait["since"].is_string() && why.is_null());
-        let (none, why) = reader.handoff("desk-zz", false);
+        let (none, why) = reader.handoff("desk-zz", false, false, None);
         assert!(none.is_null() && why.is_object());
         drop(reader);
         let _ = std::fs::remove_dir_all(dir);
@@ -552,7 +737,7 @@ mod tests {
         )
         .unwrap();
         drop(conn);
-        let (block, _) = HandoffReader::open(&dir).handoff("desk-p", false);
+        let (block, _) = HandoffReader::open(&dir).handoff("desk-p", false, true, None);
         assert_eq!(block["reading"], "PROTECT_EXPIRED", "{block}");
         assert!(block["code"].is_null() && block["code_blank_reason"].is_object());
         let _ = std::fs::remove_dir_all(dir);

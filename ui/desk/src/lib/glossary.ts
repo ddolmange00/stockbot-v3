@@ -170,6 +170,10 @@ export type Domain =
   | 'edgeStatus'
   | 'reviewState'
   | 'membership'
+  // G13 봇 판단 표(판단 층 judge_view)
+  | 'judgeEntity'
+  | 'judgeMachine'
+  | 'judgeState'
   // §22 운영 명령(단계 8)
   | 'humanCommand'
   | 'commandPhase'
@@ -1274,6 +1278,10 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     x_line: '무효화선 X',
     // §9-3 X3(de U5e): 사람 주문 플레이북 진입의 무효선 — 러너 존 하단을 호가 단위에 맞춘 값(계좌 금액 자릿수).
     playbook_x: '플레이북 무효선 X',
+    // 사람의 추가 매수(de f29b8c378): 그 PM 링크가 남긴 수량과 로트의 위험 예산(1R) 전 · 후.
+    human_add_qty: '사람 추가 매수 수량',
+    risk_budget_from: '위험 예산(추가 전 1R)',
+    risk_budget_to: '위험 예산(추가 뒤 1R)',
     planned_qty: '계획 수량(3차까지)',
     planned_notional: '계획 금액(3차까지)',
     planned_risk: '계획 위험 금액(3차까지)',
@@ -1916,6 +1924,84 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     HIDDEN_GEM: '꿀종목(등급 A)',
     LEVEL_CONFLUENCE_: '지지 레벨 합류',
   },
+  /** G13 봇 판단 표의 대상(judge_view entity_kind). */
+  judgeEntity: {
+    LOT: '보유 로트',
+    CANDIDATE: '후보',
+    ENTRY_REQUEST: '진입 요청',
+  },
+  /** G13 판단 층의 기계(stock-judge machines · 러너 manage/view.rs) — 이름만, 뜻은 러너 표. */
+  judgeMachine: {
+    pm: '관리(손절 · 본절 · 추적)',
+    exit: '청산 판단',
+    invalid: '핵심 무효화 감시',
+    'zone.support': '존 — 돌파한 띠',
+    'zone.resist': '존 — 저항 띠',
+    'zone.add': '존 — 추가 매수',
+    'zone.tp': '존 — 강한 거부 익절',
+    ladder: '사다리(다리 · 본진입 · 불타기)',
+    'ladder.rearm': '사다리 재무장',
+    extended: '연장 세션 이탈',
+    'gate.freeze': '불타기 동결(공시)',
+    gate: '관문',
+    entry: '진입',
+    scenario: '시나리오',
+    candidate: '후보',
+    arbitration: '배분',
+  },
+  /** G13 기계 상태(`<기계>.<상태>` — 러너 표의 철자, 뜻은 stock-judge machines.rs 의 설명 그대로). */
+  judgeState: {
+    'pm.Live': '관리 중',
+    'exit.Holding': '보유 — 청산 결정 없음',
+    'exit.XBrokenLoss': '무효선 X 를 평단 아래 종가로 이탈 — 손절 청산이 나갈 때까지 유지',
+    'exit.XBrokenProfit': '무효선 X 를 평단 이상 종가로 이탈 — 익절 청산이 나갈 때까지 유지',
+    'exit.StarterExitWanted': '스타터 로트의 시나리오가 무효로 닫힘 — 매도가 나갈 때까지 청산 대기',
+    'extended.Quiet': '대기 중인 연장 세션 이탈 없음',
+    'extended.BreachedUnorderable': '연장 세션 이탈 — 이 계좌는 그 세션에 주문할 수 없어 정규장 시작에 다시 판단',
+    'zone.resist.Idle': '보는 저항 띠 없음',
+    'zone.resist.Watching': '가까운 띠를 보는 중',
+    'zone.resist.Touched': '보던 띠에 닿음',
+    'zone.support.None': '돌파한 띠 없음',
+    'zone.support.Broken': '띠를 돌파함',
+    'zone.support.Retested': '돌파한 띠를 다시 시험함',
+    'zone.add.None': '대기 중인 추가 매수 없음',
+    'zone.add.PendingBreakout': '돌파의 추가 매수 대기',
+    'zone.add.PendingRetest': '재시험의 추가 매수 대기',
+    'zone.tp.None': '대기 중인 익절 없음',
+    'zone.tp.Pending': '강한 거부의 익절 대기 — 나갈 때까지 봉마다, 종가가 평단으로 내려오면 끝',
+    'invalid.Watching': '감시 중 — 걸린 조건은 기록된 코드',
+    'ladder.Ladder': '사다리',
+    'ladder.Planned': '계획(주문 전)',
+    'ladder.Working': '주문 걸림',
+    'ladder.CancelPending': '취소 요청',
+    'ladder.Filled': '체결',
+    'ladder.Reaped': '거래처가 끝냄(만료 · 취소)',
+    'ladder.Discarded': '버림',
+    'ladder.rearm.On': '다리 재무장 가능',
+    'ladder.rearm.OffKill': '재무장 끝 — 이 로트에 킬',
+    'ladder.rearm.OffScenarioClosed': '재무장 끝 — 후보의 시나리오가 닫힘',
+    'gate.freeze.Frozen': '동결 — 이 공시 뒤로 새 다리 · 추가 매수를 내지 않음',
+    'gate.freeze.Clear': '동결 없음',
+    'gate.Requested': '새로 판단',
+    'gate.HeldTruth': '증권사 장부 확인을 기다리며 보류',
+    'gate.HeldQuote': '호가를 기다리며 보류',
+    'gate.RefusedToday': '이 장에 거래처가 이 로트의 진입을 거부함',
+    'entry.Watch': '관찰',
+    'entry.Armed': '장전',
+    'entry.Triggered': '발동 — 자본 · 집행 · 관리로 넘어감',
+    'entry.OrderPending': '주문 대기',
+    'entry.Active': '로트 활성',
+    'scenario.Own': '처음 시나리오',
+    'scenario.BrkPb': '돌파 뒤 눌림으로 고침',
+    'scenario.Support': '지지 띠로 고침',
+    'scenario.Closed': '닫힘',
+    'candidate.Absent': '열린 후보 없음',
+    'candidate.Discovered': '발견',
+    'candidate.Observing': '관찰 — 시나리오 전',
+    'candidate.ScenarioReady': '시나리오 붙음',
+    'candidate.Closed': '닫힘',
+    'arbitration.Requested': '배분 요청',
+  },
   /** §22 운영 명령 이름표(대표님 2026-09-26 "명칭을 명확하게") — 뜻은 러너 실제 동작 그대로(아래 COMMAND_EFFECT). */
   humanCommand: {
     PAUSE_NEW_RISK: '신규 진입 일시정지',
@@ -1928,6 +2014,15 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     // §9-2 실거래 계좌의 켜기 · 끄기(자동매매 실거래 패널).
     LIVE_ENABLE: '실거래 켜기',
     LIVE_DISABLE: '실거래 끄기',
+    // §9-3 · §9-6 사람의 주문(주문 창).
+    NEW_ENTRY: '신규 진입(매수)',
+    ADD: '추가 매수',
+    REDUCE: '줄이기(매도)',
+    EXIT: '청산(전량 매도)',
+    ORDER_CANCEL: '주문 취소',
+    ORDER_MODIFY: '주문 정정',
+    STOP_RAISE: '손절 올림',
+    TP_LINE: '익절선',
   },
   /** 영수증 `phase` — 컨트롤 손잡이가 따라가는 서버 상태. */
   commandPhase: {

@@ -3488,6 +3488,50 @@ fn a_tick_states_what_a_persons_handoff_waits_on_until_one_resolves_it() {
     assert!(world.runtime().human_handoff_waits().unwrap().is_empty());
 }
 
+/// Audit #5 HIGH-2 (lead 6e 10-15): a person's `TP_LINE` resolves `APPLIED` with its code in the
+/// tick's commit — `TP_RETIRED` for a retired line — and `APPLIED` of it without its code refuses
+/// the whole tick.
+#[test]
+fn a_tp_line_resolves_applied_with_its_code() {
+    let mut world = World::new();
+    world.initialize(&kr());
+    person_handoff(&world, "cmd-tp", "TpLine");
+    let tick = |human: Vec<HumanResolution>| TickCommit {
+        human,
+        ..TickCommit::default()
+    };
+    let refusal = commit(
+        &mut world,
+        tick(vec![resolved(
+            "cmd-tp",
+            HumanResolutionKind::Applied,
+            "11000->-",
+            None,
+        )]),
+    )
+    .expect_err("APPLIED without its code");
+    assert!(matches!(refusal, HostError::Contract(_)), "{refusal:?}");
+    commit(
+        &mut world,
+        tick(vec![resolved(
+            "cmd-tp",
+            HumanResolutionKind::Applied,
+            "11000->-",
+            Some("TP_RETIRED"),
+        )]),
+    )
+    .expect("the line retired");
+    let row: (String, Option<String>) = world
+        .db(K::Runtime)
+        .query_row(
+            "SELECT resolution, code FROM human_handoff_resolutions WHERE command_id = 'cmd-tp'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(row, ("APPLIED".to_owned(), Some("TP_RETIRED".to_owned())));
+}
+
 /// Lead 6e 10-15: a person's stop raise resolves `APPLIED` with its code in the tick's commit —
 /// the resolution of a command that sends no order — and only a stop raise does: `APPLIED` of an
 /// entry's handoff, `ISSUED` of a stop raise's, or `APPLIED` without its code refuses the whole

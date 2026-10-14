@@ -635,7 +635,6 @@ fn arm_playbook_stop(
             };
             (rule, price)
         }),
-        reason: raised.map(|(_, reason)| pm::record_code(reason, &params, params.trail_tf)),
         max_adds: params.max_adds,
         add_trigger: None,
     })

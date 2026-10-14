@@ -472,9 +472,18 @@ pub(crate) fn check_invariants_rearming(
         }
     }
 
-    // 3 — the 1R budget is frozen, and filled plus resting ladder risk fits
-    // inside it (GPT-AUTO-CHECK-8c-0002 P1).
-    if prev.initial_risk_1r() != next.initial_risk_1r() {
+    // 3 — the 1R budget is frozen but for a person's adds (owner-decision 9): each moves it by
+    // exactly its own risk — up when laid, its unbought remainder's down when its order ends
+    // ([`PositionState::human_budget_delta`]) — and filled plus resting ladder risk fits inside
+    // it (GPT-AUTO-CHECK-8c-0002 P1).
+    let budget = prev
+        .initial_risk_1r()
+        .raw()
+        .checked_add(prev.human_budget_delta(next)?)
+        .ok_or(PositionError::Overflow("position.human_budget"))?;
+    if next.initial_risk_1r().raw() != budget
+        || next.initial_risk_1r().scale() != prev.initial_risk_1r().scale()
+    {
         return Err(PositionError::InvariantViolated(Invariant::RiskBudgetFixed));
     }
     if next.total_committed_risk()?.raw() > next.initial_risk_1r().raw() {
@@ -500,7 +509,9 @@ pub(crate) fn check_invariants_rearming(
                 Invariant::PlannedLadderOnly,
             ));
         };
-        if planned.kind() == RungKind::Pyramid {
+        // A person's add is theirs below the average too (owner 2026-10-15): its line is the
+        // stop, which the reducer holds it above.
+        if planned.kind() == RungKind::Pyramid && planned.human_risk().is_none() {
             let in_profit = match next.mark() {
                 Some(mark) => mark.raw() > next.avg_price().raw(),
                 None => false,

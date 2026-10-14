@@ -43,9 +43,13 @@
 //!     [--max-calls 500] [--dry-run]
 //!     (RPT-N6: each KR instrument's latest 증권신고서 of a year (투자위험요소), else its latest
 //!      사업보고서 (위험관리 및 파생거래), the section alone when not held)
-//! stock-filings sec-10k --data-root <data> --env-file <env> --symbols-file <file>
-//!     [--max-calls 1000] [--dry-run]
-//!     (RPT-N6: each US instrument's latest 10-K Item 1A when not held; the shared SEC pace)
+//! stock-filings sec-10k --data-root <data> --env-file <env> (--all | --symbols-file <file>)
+//!     [--max-calls 4000 (all) | 1000 (scope)] [--max-mb 3000] [--dry-run]
+//!     (RPT-N6, RPT-N8: the latest 10-K of every US filer (--all: those with a new 10-K in the
+//!      daily form index, never asked, or stale) or of the scope, when not held — its Item 1A and
+//!      its segment and customer XBRL facts (the annual-report exhibit's too when the statements
+//!      are there), cut; a tenkcik_<cik> ask record each; the shared SEC pace; at most
+//!      --max-calls requests and --max-mb megabytes a run, a cap reached = a normal exit)
 //! stock-filings kis-consensus --data-root <data> --env-file <env> --token-cache-dir <dir>
 //!     [--rest-rate N] [--max-calls 3000] [--dry-run]
 //!     (RPT-N3: KIS FHKST663300C0 of every KR instrument not read today, a year back, merged
@@ -87,8 +91,8 @@ const USAGE: &str = "stock-filings treasury-yields --data-root <data> [--years 2
                      [--dry-run] | stock-filings dart-risk \
                      --data-root <data> --env-file <env> --symbols-file <file> \
                      [--max-calls 500] [--dry-run] | stock-filings sec-10k \
-                     --data-root <data> --env-file <env> --symbols-file <file> \
-                     [--max-calls 1000] [--dry-run]";
+                     --data-root <data> --env-file <env> (--all | --symbols-file <file>) \
+                     [--max-calls N] [--max-mb 3000] [--dry-run]";
 
 fn now_ns() -> i64 {
     std::time::SystemTime::now()
@@ -852,15 +856,51 @@ fn dart_risk(args: impl Iterator<Item = String>) -> ExitCode {
 }
 
 /// `sec-10k` (module doc, `stock_filings::sec_tenk`).
-fn sec_10k(args: impl Iterator<Item = String>) -> ExitCode {
+#[allow(clippy::too_many_lines)]
+fn sec_10k(mut args: impl Iterator<Item = String>) -> ExitCode {
     use stock_filings::sec_facts::{TIMEOUT, Throttle};
     use stock_filings::sec_tenk::{held, run};
 
-    let flags = match scoped_flags(args, 1_000, 100_000) {
-        Ok(flags) => flags,
-        Err(code) => return code,
+    let (mut data_root, mut env_file, mut symbols_file, mut all) =
+        (None::<PathBuf>, None::<PathBuf>, None::<PathBuf>, false);
+    let (mut max_calls, mut max_mb, mut dry_run) = (None::<usize>, 3_000_u64, false);
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--data-root" => data_root = args.next().map(PathBuf::from),
+            "--env-file" => env_file = args.next().map(PathBuf::from),
+            "--symbols-file" => symbols_file = args.next().map(PathBuf::from),
+            "--all" => all = true,
+            "--max-calls" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
+                Some(value) if value > 0 && value <= 100_000 => max_calls = Some(value),
+                _ => {
+                    eprintln!("--max-calls needs 1..=100000; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--max-mb" => match args.next().and_then(|v| v.parse::<u64>().ok()) {
+                Some(value) if value > 0 => max_mb = value,
+                _ => {
+                    eprintln!("--max-mb needs a positive number; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--dry-run" => dry_run = true,
+            other => {
+                eprintln!("unknown flag {other}; {USAGE}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let Some(data_root) = data_root else {
+        eprintln!("--data-root required; {USAGE}");
+        return ExitCode::from(1);
     };
-    let lake = flags.data_root.join("lake").join("analysis");
+    if all == symbols_file.is_some() {
+        eprintln!("one of --all or --symbols-file; {USAGE}");
+        return ExitCode::from(1);
+    }
+    let max_calls = max_calls.unwrap_or(if all { 4_000 } else { 1_000 });
+    let lake = data_root.join("lake").join("analysis");
     let now = now_ns();
     let lake_error = |why: String| {
         println!(
@@ -874,25 +914,40 @@ fn sec_10k(args: impl Iterator<Item = String>) -> ExitCode {
         Err(e) => return lake_error(e.to_string()),
     };
     let mut filers: Vec<i64> = Vec::new();
+    let mut symbols = 0_usize;
     let mut without_cik = 0_usize;
-    for symbol in &flags.symbols {
-        match ciks.get(symbol) {
-            Some(cik) if !filers.contains(cik) => filers.push(*cik),
-            Some(_) => {}
-            None => without_cik += 1,
+    if let Some(path) = &symbols_file {
+        let scope = match stock_filings::scope::read_symbols(path) {
+            Ok(symbols) => symbols,
+            Err(why) => {
+                eprintln!("--symbols-file unreadable: {why}");
+                return ExitCode::from(1);
+            }
+        };
+        symbols = scope.len();
+        for symbol in &scope {
+            match ciks.get(symbol) {
+                Some(cik) if !filers.contains(cik) => filers.push(*cik),
+                Some(_) => {}
+                None => without_cik += 1,
+            }
         }
+    } else {
+        let distinct: std::collections::BTreeSet<i64> = ciks.values().copied().collect();
+        filers = distinct.into_iter().collect();
     }
     let held = match held(&lake) {
         Ok(held) => held,
         Err(why) => return lake_error(why),
     };
-    if flags.dry_run || filers.is_empty() {
+    let mode = if all { "all" } else { "scope" };
+    if dry_run || filers.is_empty() {
         println!(
             "{}",
             serde_json::json!({
-                "producer": "sec-10k", "symbols": flags.symbols.len(),
+                "producer": "sec-10k", "mode": mode, "symbols": symbols,
                 "symbols_without_cik": without_cik, "filers": filers.len(),
-                "held": held.len(), "dry_run": flags.dry_run,
+                "held": held.keys.len(), "asked": held.asked.len(), "dry_run": dry_run,
             })
         );
         return ExitCode::SUCCESS;
@@ -904,7 +959,7 @@ fn sec_10k(args: impl Iterator<Item = String>) -> ExitCode {
         );
         ExitCode::from(2)
     };
-    let Some(env_file) = flags.env_file else {
+    let Some(env_file) = env_file else {
         eprintln!("--env-file required; {USAGE}");
         return ExitCode::from(1);
     };
@@ -936,8 +991,10 @@ fn sec_10k(args: impl Iterator<Item = String>) -> ExitCode {
         user_agent,
         &throttle,
         &filers,
+        !all,
         &held,
-        flags.max_calls,
+        max_calls,
+        max_mb.saturating_mul(1_000_000),
         today,
         now_ns,
     )) {
@@ -945,14 +1002,18 @@ fn sec_10k(args: impl Iterator<Item = String>) -> ExitCode {
             println!(
                 "{}",
                 serde_json::json!({
-                    "producer": "sec-10k", "symbols": flags.symbols.len(),
-                    "symbols_without_cik": without_cik, "filers": done.filers,
-                    "calls": done.calls, "none": done.none, "held": done.held,
-                    "kept": done.kept, "no_item_1a": done.no_item_1a, "failed": done.failed,
-                    "stopped": done.stopped, "left": done.left, "written": done.written,
+                    "producer": "sec-10k", "mode": mode, "symbols": symbols,
+                    "symbols_without_cik": without_cik, "filers": filers.len(),
+                    "planned": done.planned, "calls": done.calls, "bytes": done.bytes,
+                    "index_days": done.index_days, "none": done.none, "held": done.held,
+                    "kept": done.kept, "exhibits": done.exhibits,
+                    "no_content": done.no_content, "no_item_1a": done.no_item_1a,
+                    "failed": done.failed, "stopped": done.stopped, "left": done.left,
+                    "written": done.written,
                 })
             );
-            if done.failed.is_empty() && done.stopped.is_none() {
+            let capped = matches!(done.stopped, Some("MAX_CALLS" | "MAX_BYTES"));
+            if done.failed.is_empty() && (done.stopped.is_none() || capped) {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(2)

@@ -12,6 +12,7 @@
   import { reasonText } from '../../blank';
   import { tip } from '../../shell/tooltip.svelte';
   import Term from '../../widgets/Term.svelte';
+  import LotOrigin from '../../shell/LotOrigin.svelte';
   import { backupOutcomeLine } from './live';
   import { HOLDING_DIFFERS, ORDER_DIFFERS, bookCounts, liveBookPath, parseLiveBookModel, type LiveBookEnvelope } from './liveBook';
   import { decimalText, moneyText } from './view';
@@ -116,6 +117,7 @@
                         {#each h.lots as l (l.position_id)}
                           <li>
                             <span class="tnum">{decimalText(l.qty)}주 @ {decimalText(l.avg_price)}</span>
+                            · <LotOrigin origin={l.origin} why={l.reasons.origin ?? null} />
                             · {#if l.economic_book}<Term domain="economicBook" code={l.economic_book} />{:else}<span use:tip={reasonText(l.reasons.economic_book)}>장부 기록 없음</span>{/if}
                             {#if l.intervention === 'HUMAN_INTERVENED'}<span class="warn"> · <Term domain="intervention" code={l.intervention} /></span>{/if}
                             {#if l.valuation?.unrealized_net} · 평가 <span class="tnum">{moneyText(l.valuation.unrealized_net, currency)}</span>{/if}

@@ -121,6 +121,18 @@ pub fn reduce_position(
         PositionEvent::RungRearmed { tranche_idx, .. } => Some(*tranche_idx),
         _ => None,
     };
+    // Owner-decision 9: a person's add moves the 1R — up by its request when laid, down by its
+    // unbought remainder when its order ends — and nothing else does.
+    let budget = state.initial_risk_1r();
+    let settled = budget
+        .raw()
+        .checked_add(state.human_budget_delta(&next)?)
+        .ok_or(PositionError::Overflow("position.human_budget"))?;
+    let next = if settled == next.initial_risk_1r().raw() {
+        next
+    } else {
+        next.with_initial_risk_1r(Money::new(settled, budget.scale())?)
+    };
     check_invariants_rearming(state, &next, &intents, rearmed)?;
 
     Ok(Transition {
@@ -263,7 +275,7 @@ fn apply_mechanical(
             qty,
             order_id,
             ..
-        } => on_human_add_requested(state, rung_id, *limit, *qty, order_id, ctx.tick_market()),
+        } => on_human_add_requested(state, rung_id, *limit, *qty, order_id),
         PositionEvent::CancelRequested { order_id, .. } => {
             on_cancel_requested(state, order_id, ReapTrigger::PlanInvalidated)
         }
@@ -1394,8 +1406,10 @@ fn on_pyramid_requested(
 
 /// A person's add ([`PositionEvent::HumanAddRequested`], `plan/impl/STAGE-BOUNDARIES.md` §9-3,
 /// lead 6e 2026-10-15): the pyramid's safety lines without its sizing — no ×0.5 of the previous
-/// leg, no cap of three adds — and, instead of a stop its fills raise, the frozen 1R at the stop
-/// in force ([`human_add_required_stop`]). Its fills raise nothing the person's stop does not
+/// leg, no cap of three adds — and without its in-profit condition: below the average is the
+/// person's to choose, at or under the stop never ([`Invariant::BelowInvalidation`], owner
+/// 2026-10-15). It raises the lot's 1R by its own risk at the stop in force
+/// ([`human_add_budget`], owner-decision 9). Its fills raise nothing the person's stop does not
 /// already hold.
 fn on_human_add_requested(
     state: &PositionState,
@@ -1403,7 +1417,6 @@ fn on_human_add_requested(
     limit: Price,
     qty: Qty,
     order_id: &OrderId,
-    grid: Option<MarketId>,
 ) -> Result<Mechanical, PositionError> {
     refuse_if_closed(state)?;
     refuse_if_unknown(state)?;
@@ -1435,11 +1448,10 @@ fn on_human_add_requested(
     if limit.scale() != state.avg_price().scale() {
         return Err(PositionError::ScaleMismatch("human_add.limit"));
     }
-    let avg = state.avg_price().raw();
-    let in_profit = state.mark().is_some_and(|mark| mark.raw() > avg);
-    if !in_profit || limit.raw() <= avg || state.qty().raw() <= 0 {
-        return Err(PositionError::InvariantViolated(
-            Invariant::PyramidWhileLosing,
+    if state.qty().raw() <= 0 {
+        return Err(PositionError::invalid_field(
+            "human_add.held",
+            "a lot holding no share takes no add",
         ));
     }
     let book = state.pyramid_book().ok_or_else(|| {
@@ -1459,21 +1471,19 @@ fn on_human_add_requested(
         ));
     }
     if stop.raw() >= limit.raw() {
-        return Err(PositionError::invalid_field(
-            "human_add.limit",
-            "the stop in force is not below the add's price",
+        return Err(PositionError::InvariantViolated(
+            Invariant::BelowInvalidation,
         ));
     }
-    if human_add_required_stop(state, qty, limit, grid)?
-        .is_some_and(|required| stop.raw() < required.raw())
-    {
-        return Err(PositionError::InvariantViolated(Invariant::RiskBudgetFixed));
-    }
+    let budget = human_add_budget(state, qty, limit)?;
 
-    let rung = LadderRung::new(rung_id.clone(), RungKind::Pyramid, limit, qty)?.with_order(
-        OrderProgress::submitted(order_id.clone(), qty)?,
-        RungStatus::Working,
-    );
+    // Its per-share raise rides on the rung: the 1R gives back what it does not buy.
+    let rung = LadderRung::new(rung_id.clone(), RungKind::Pyramid, limit, qty)?
+        .with_human_risk(Some(Price::new(limit.raw() - stop.raw(), limit.scale())?))
+        .with_order(
+            OrderProgress::submitted(order_id.clone(), qty)?,
+            RungStatus::Working,
+        );
     let ladder = state.ladder().appended(rung)?;
     let reservation = state
         .reservation()
@@ -1487,45 +1497,55 @@ fn on_human_add_requested(
         Some(rung_id.clone()),
     )?;
     Ok((
-        state.with_ladder(ladder).with_reservation(reservation),
+        state
+            .with_ladder(ladder)
+            .with_reservation(reservation)
+            .with_initial_risk_1r(budget),
         vec![intent],
         ReasonCode::TrancheAdded,
     ))
 }
 
-/// The lowest stop at which `state`, `qty` more shares bought at `limit`, risks no more than its
-/// frozen 1R — `ceil((cost + qty × limit − 1R) / (held + qty))`
-/// ([`PositionState::required_stop_for`]), rounded up onto `grid`'s tick grid; `None` when any
-/// stop does (a person's add, lead 6e 2026-10-15: below it the stop must rise first).
+/// The lot's 1R budget once a person adds `qty` at `limit` (owner-decision 9, lead 6e
+/// 2026-10-15): the 1R raised by the add's own risk at the stop in force, `qty × (limit − stop)`
+/// — a person's add is an explicit budget event; every other event keeps the 1R frozen
+/// ([`Invariant::RiskBudgetFixed`]).
 ///
 /// # Errors
 ///
-/// A quantity that is not whole, or arithmetic past `i64`.
-pub fn human_add_required_stop(
+/// A lot without a stop, a quantity that is not whole and positive, a limit off the lot's price
+/// scale or not above the stop ([`Invariant::BelowInvalidation`]), or arithmetic past `i64`.
+pub fn human_add_budget(
     state: &PositionState,
     qty: Qty,
     limit: Price,
-    grid: Option<MarketId>,
-) -> Result<Option<Price>, PositionError> {
-    let new_qty = state
-        .qty()
+) -> Result<Money, PositionError> {
+    whole_shares_positive("human_add.qty", qty)?;
+    let stop = state.stop().ok_or_else(|| {
+        PositionError::invalid_field(
+            "human_add.stop",
+            "an add is held to a stop the lot must have",
+        )
+    })?;
+    let budget = state.initial_risk_1r();
+    if limit.scale() != stop.scale() || limit.scale() != budget.scale() {
+        return Err(PositionError::ScaleMismatch("human_add.budget"));
+    }
+    let per_share = limit
         .raw()
-        .checked_add(qty.raw())
-        .ok_or(PositionError::Overflow("human_add.new_qty"))?;
-    let add_cost = checked_mul_qty_price("human_add.add_cost", qty, limit)?;
-    let new_cost = state
-        .cost_basis()
+        .checked_sub(stop.raw())
+        .ok_or(PositionError::Overflow("human_add.per_share"))?;
+    if per_share <= 0 {
+        return Err(PositionError::InvariantViolated(
+            Invariant::BelowInvalidation,
+        ));
+    }
+    let raised = qty
         .raw()
-        .checked_add(add_cost.raw())
-        .ok_or(PositionError::Overflow("human_add.new_cost"))?;
-    let required = state.required_stop_for(
-        Qty::new(new_qty, 0)?,
-        Money::new(new_cost, state.cost_basis().scale())?,
-        limit.scale(),
-    )?;
-    required
-        .map(|required| tick_ceil(grid, required))
-        .transpose()
+        .checked_mul(per_share)
+        .and_then(|risk| budget.raw().checked_add(risk))
+        .ok_or(PositionError::Overflow("human_add.budget"))?;
+    Ok(Money::new(raised, budget.scale())?)
 }
 
 /// `price` rounded **up** onto `grid`'s tick grid — the 1R raise's direction:

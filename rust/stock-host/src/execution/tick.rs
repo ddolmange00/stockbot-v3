@@ -215,6 +215,124 @@ pub struct TickCommit {
     /// authored before keeps its bytes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub human_waits: Vec<HumanWait>,
+    /// The judgment layer's display of the entities whose view changed ([`JudgeViewSubject`],
+    /// `judge_view`, generation 26): each entity's rows replaced in this tick's transaction.
+    /// Absent while empty, so every tick authored before keeps its bytes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub judge_view: Vec<JudgeViewSubject>,
+}
+
+/// What a `judge_view` row is about (runtime.sqlite generation 26, judgment-layer design §14-2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum JudgeEntityKind {
+    /// A held lot: its id is the position id (`<account>:<lot>`).
+    #[serde(rename = "LOT")]
+    Lot,
+    /// A candidate: its id is the candidate id.
+    #[serde(rename = "CANDIDATE")]
+    Candidate,
+    /// An entry request.
+    #[serde(rename = "ENTRY_REQUEST")]
+    EntryRequest,
+}
+
+impl JudgeEntityKind {
+    /// The stored spelling.
+    pub const fn code(self) -> &'static str {
+        match self {
+            JudgeEntityKind::Lot => "LOT",
+            JudgeEntityKind::Candidate => "CANDIDATE",
+            JudgeEntityKind::EntryRequest => "ENTRY_REQUEST",
+        }
+    }
+
+    /// The kind its stored spelling names.
+    pub fn from_code(code: &str) -> Option<JudgeEntityKind> {
+        [
+            JudgeEntityKind::Lot,
+            JudgeEntityKind::Candidate,
+            JudgeEntityKind::EntryRequest,
+        ]
+        .into_iter()
+        .find(|kind| kind.code() == code)
+    }
+}
+
+/// A machine's last chosen row other than the default row (design §14-2 `LastDecision`): the row,
+/// the reason registry's key (owner machine, code), the explanation the row was chosen on — its
+/// atoms with their truth and causes, the parameters with the coordinate that gave each — and the
+/// instant.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JudgeLastDecision {
+    /// The row id.
+    pub row: String,
+    /// The registry key's owner machine (`zone` for `zone.resist`).
+    pub owner: String,
+    /// The registry key's code.
+    pub code: String,
+    /// The explanation, an object (`{atoms, params}`).
+    pub truth: serde_json::Value,
+    /// When it was chosen.
+    pub at_ns: i64,
+}
+
+/// One `judge_view` row (generation 26, design §14-2 G13): one machine of one entity — its state
+/// with its typed arguments, the memory it keeps, its last chosen row and what each other row of
+/// the state waits for — as the tick that last changed it stated it. The desk's reader parses
+/// these columns (`service::durable::judge_view::read`); a sentence is never stored (G1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JudgeViewRow {
+    /// The entity's kind.
+    pub entity_kind: JudgeEntityKind,
+    /// The entity's id.
+    pub entity_id: String,
+    /// Its account.
+    pub account_id: String,
+    /// Its instrument.
+    pub instrument_id: String,
+    /// The machine id (`pm`, `exit`, `zone.resist` …, `gate.freeze`).
+    pub machine: String,
+    /// The state's spelling (the machine's table spelling).
+    pub state: String,
+    /// The state's typed arguments, an object (keys sorted when stored).
+    pub state_args: serde_json::Value,
+    /// The memory the machine keeps, an object: `values`, `frozen`, `recorded`.
+    pub memory: serde_json::Value,
+    /// The last row chosen other than the default row; `None` until there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<JudgeLastDecision>,
+    /// What each other row of the state waits for, an array
+    /// (`[{row, owner, code, blocking: [{atom, truth, cause?}]}]`).
+    pub waiting: serde_json::Value,
+    /// The hash of the table it was judged by (64 lower-case hex).
+    pub table_hash: String,
+    /// The instant of the tick that last changed what the row states.
+    pub decided_at_ns: i64,
+}
+
+impl JudgeViewRow {
+    /// Whether `other` states what this row states, whenever each was decided.
+    pub fn same_statement(&self, other: &JudgeViewRow) -> bool {
+        JudgeViewRow {
+            decided_at_ns: other.decided_at_ns,
+            ..self.clone()
+        } == *other
+    }
+}
+
+/// One entity's `judge_view` rows a tick states (generation 26): every stored row of the entity
+/// is replaced by these in the tick's transaction — none, and the entity's rows go (it is
+/// terminal, or no longer held).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct JudgeViewSubject {
+    /// The entity's kind.
+    pub entity_kind: JudgeEntityKind,
+    /// The entity's id.
+    pub entity_id: String,
+    /// Its rows, one per machine, by machine id.
+    pub rows: Vec<JudgeViewRow>,
 }
 
 /// What resolved one of a person's order handoffs (`human_handoff_resolutions.resolution`,
@@ -383,4 +501,7 @@ pub struct RunnerState {
     /// The last recorded tick's `tick_seq`; 0 when none was recorded. The next
     /// tick is numbered above it.
     pub last_tick_seq: u64,
+    /// Every `judge_view` row (generation 26), by entity kind, entity id and machine: what the
+    /// last commits stated, so a restarted runner writes only what changes from it.
+    pub judge_view: Vec<JudgeViewRow>,
 }

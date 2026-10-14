@@ -18,7 +18,9 @@
 //! # A market buy's ceiling (lead 6e X2)
 //!
 //! A person's `MARKET` buy goes out as a marketable `LIMIT` at `reservation × (1 + cap)`, floored
-//! onto the market's tick grid so it never passes the cap ([`market_ceiling`]): the cap is
+//! onto the market's tick grid so it never passes the cap ([`market_ceiling`]), and at most the
+//! session's upper limit where the market has one (KR 상한가, [`market_ceiling_under`], audit #4
+//! L7 — the automatic entries' clamp, so preflight never refuses an issued order for it): the cap is
 //! `HUMAN_MANUAL`'s `execution_requirements.chase_cap_pct` ([`chase_cap_ppm`]), the reservation the
 //! best ask the runner's gates read at the tick that issues it. The lot's 1R is frozen on the
 //! ceiling, so committed risk never passes it whatever the fill (`RiskBudgetFixed`); the per-share R
@@ -40,7 +42,7 @@
 //! breakout pivot is `E`, and so is its core invalidation's level.
 
 use rusqlite::Connection;
-use stock_data::tick::round_to_market_tick;
+use stock_data::tick::{is_tick_aligned, round_to_market_tick};
 use stock_domain::candidate::CandidateId;
 use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::human::{ActionActor, ActionProvenance, EconomicBook};
@@ -101,12 +103,32 @@ pub const HUMAN_QUOTE_UNUSABLE: &str = "HUMAN_QUOTE_UNUSABLE";
 pub const HUMAN_ORDER_BLOCKED: &str = "HUMAN_ORDER_BLOCKED";
 /// `REFUSED`: the runner cannot form the order (cause = why).
 pub const HUMAN_ORDER_UNPLACEABLE: &str = "HUMAN_ORDER_UNPLACEABLE";
+/// `REFUSED`: a person's buy of a held pair — an `ADD`, a second `NEW_ENTRY`, an entry's remainder
+/// — at or under a held lot's stop, the line that invalidates it (`AGENTS.md` §2, owner 10-15;
+/// cause = the price and the stop). Below the average above the stop is theirs to choose.
+pub const BELOW_INVALIDATION: &str = "BELOW_INVALIDATION";
 /// `APPLIED`: a person's stop raise moved the lot's stop (cause = `<from>-><to>`, lead 6e 10-15).
 pub const HUMAN_STOP_RAISED: &str = "HUMAN_STOP_RAISED";
+/// `APPLIED`: a person's `TP_LINE`, or correction of their take-profit's touch order, set or moved
+/// its line (cause = `<from>-><to>`, `-` for none; §9-3, audit #5 HIGH-2); a touch order at the
+/// old line is withdrawn as management's own step and the new line is watched.
+pub const HUMAN_TP_MOVED: &str = "HUMAN_TP_MOVED";
+/// `APPLIED`: a person's `TP_LINE` without a line retired their take-profit (cause = `<from>->-`;
+/// §9-3, audit #5 HIGH-2): nothing is watched any more, a touch order at it is withdrawn.
+pub const TP_RETIRED: &str = "TP_RETIRED";
+/// `REFUSED`: a person's `TP_LINE` left the lot's take-profit as it was (cause = `<CODE>:
+/// <detail>` — `TP_UNCHANGED`, `TP_NONE`, `TP_OFF_TICK`, `PRICE_SCALE`, `LOT_UNKNOWN`,
+/// `LOT_CLOSED`, …).
+pub const HUMAN_TP_REFUSED: &str = "HUMAN_TP_REFUSED";
 /// `REFUSED`: a person's stop raise left the lot's stop as it was (cause = `<CODE>: <detail>` —
 /// `STOP_NOT_ABOVE` (raise-only), `LOT_UNKNOWN`, `LOT_NOT_OPEN`, …).
 pub const HUMAN_STOP_REFUSED: &str = "HUMAN_STOP_REFUSED";
-/// `REFUSED`: a cancel's or a correction's order ended before the runner acted (cause = its state).
+/// `REFUSED`: a cancel's or a correction's order is not the runner's to act on (§9-3 U8): it ended
+/// before the runner acted (cause = its state, bare: `FILLED`, `CANCELLED`, `REJECTED`), it ended
+/// before a correction's cancel went (`CANCELLED: …`), the system already withdraws it
+/// (`<CANCEL_REASON>: the system withdraws the order` — a correction never puts back what the
+/// system pulled), another person's command cancels or corrects it (`CANCEL_PENDING: …`), or no
+/// record holds it (`ORDER_UNKNOWN: …`).
 pub const HUMAN_ORDER_ENDED: &str = "HUMAN_ORDER_ENDED";
 /// A cause of [`HUMAN_ORDER_UNPLACEABLE`]: no `HUMAN_MANUAL` is active.
 pub const HUMAN_PACKAGE_NOT_ACTIVE: &str = "HUMAN_PACKAGE_NOT_ACTIVE";
@@ -130,7 +152,10 @@ pub const DRAINING: &str = "DRAINING";
 /// instrument (`KILL_SCOPE_ENGAGED: <scope>`).
 pub const KILL_SCOPE_ENGAGED: &str = "KILL_SCOPE_ENGAGED";
 /// A cause of [`HUMAN_ORDER_BLOCKED`]: the account's new risk is not ready this tick (a paper
-/// account without usable broker cash or tradable list), `NEW_RISK_NOT_READY: <why>`.
+/// account without usable broker cash or tradable list), or the instrument's broker truth is not
+/// `MATCHED` and valid at it (`NEW_RISK_NOT_READY: TRUTH_MISSING: …` — `TRUTH_LAPSED`,
+/// `TRUTH_DIVERGED`, `TRUTH_RECOVERING`, `TRUTH_UNREADABLE`, the planner's words; audit #4
+/// HIGH-1), `NEW_RISK_NOT_READY: <why>`. It clears by itself: the runner waits on it.
 pub const NEW_RISK_NOT_READY: &str = "NEW_RISK_NOT_READY";
 /// A cause of [`HUMAN_ORDER_UNPLACEABLE`]: the account's free cash does not cover the order's
 /// reservation and fee (`CASH_SHORT: …`).
@@ -248,6 +273,27 @@ pub fn account_block(view: &CapitalView, instrument: &str) -> Option<HumanRefusa
     Some(HumanRefusal::new(HUMAN_ORDER_BLOCKED, cause))
 }
 
+/// The lot a person's entry intent opens (§9-3 U8: a correction's replacement of an entry is a new
+/// lot): `buy:<candidate>@<ns>#<account>` → `lot:<candidate>@<ns>#<account>` — the planner's pair
+/// ([`super::plan::entry_intent_id`], [`super::plan::entry_lot_id`]). Its position is
+/// `<account>:<lot>`. `None` for an id that is no entry's.
+pub fn lot_of_entry_intent(intent_id: &str) -> Option<String> {
+    intent_id
+        .strip_prefix("buy:")
+        .map(|rest| format!("lot:{rest}"))
+}
+
+/// The time in force a person's order is placed with, as their command states one; `None` for
+/// one no person's order takes (`IOC`, `FOK`).
+pub const fn human_tif(tif: TimeInForce) -> Option<stock_runtime::human::HumanTif> {
+    match tif {
+        TimeInForce::Day => Some(stock_runtime::human::HumanTif::Day),
+        TimeInForce::Opg => Some(stock_runtime::human::HumanTif::Opg),
+        TimeInForce::Cls => Some(stock_runtime::human::HumanTif::Cls),
+        TimeInForce::Ioc | TimeInForce::Fok => None,
+    }
+}
+
 /// A person's time in force as the order carries it.
 pub const fn time_in_force(tif: stock_runtime::human::HumanTif) -> TimeInForce {
     match tif {
@@ -346,6 +392,75 @@ pub fn market_ceiling(
     } else {
         ceiling
     })
+}
+
+/// [`market_ceiling`] at most `upper`, the session's upper limit (KR 상한가; audit #4 L7, lead 6e
+/// 10-15) — `stock_data::order_price::marketable_buy_limit`'s clamp, the automatic entries': a buy
+/// above it is refused by preflight (check 10), so the ceiling stops there, floored onto the tick
+/// grid. `None` (a US instrument, or KR limits not known) clamps nothing, as the planner does. An
+/// ask above the upper limit is no price a buy can take: `ASK_ABOVE_UPPER_LIMIT`.
+pub fn market_ceiling_under(
+    market: MarketId,
+    reservation: Price,
+    cap_ppm: u32,
+    upper: Option<Price>,
+) -> Result<Price, HumanRefusal> {
+    let ceiling = market_ceiling(market, reservation, cap_ppm)?;
+    let Some(upper) = upper else {
+        return Ok(ceiling);
+    };
+    let upper = upper
+        .normalize_to(reservation.scale())
+        .map_err(|error| unplaceable(format!("CEILING_REFUSED: {error}")))?;
+    if reservation.raw() > upper.raw() {
+        return Err(unplaceable(format!(
+            "ASK_ABOVE_UPPER_LIMIT: the ask {} is above the session's upper limit {}",
+            reservation.raw(),
+            upper.raw()
+        )));
+    }
+    if ceiling.raw() <= upper.raw() {
+        return Ok(ceiling);
+    }
+    let clamped = round_to_market_tick(market, upper, RoundMode::Down)
+        .map_err(|error| unplaceable(format!("CEILING_REFUSED: {error}")))?;
+    Ok(if clamped.raw() < reservation.raw() {
+        reservation
+    } else {
+        clamped
+    })
+}
+
+/// A person's `LIMIT` buy inside the session's daily limits (lead 6e 10-15, the audit #4 L7
+/// symptom for a `LIMIT`): above the upper limit (상한가) it is `LIMIT_ABOVE_UPPER_LIMIT`, below
+/// the lower (하한가) `LIMIT_BELOW_LOWER_LIMIT` — preflight's check 10, stated before the order
+/// is issued rather than burned on it. `None` (a US instrument, or KR limits not known) leaves it
+/// to preflight.
+pub fn limit_in_band(limit: Price, band: Option<PriceBand>) -> Result<(), HumanRefusal> {
+    let Some(band) = band else {
+        return Ok(());
+    };
+    let at = |price: Price| {
+        price
+            .normalize_to(limit.scale())
+            .map_err(|error| unplaceable(format!("PRICE_SCALE: {error}")))
+    };
+    let (upper, lower) = (at(band.upper)?, at(band.lower)?);
+    if limit.raw() > upper.raw() {
+        return Err(unplaceable(format!(
+            "LIMIT_ABOVE_UPPER_LIMIT: the limit {} is above the session's upper limit {}",
+            limit.raw(),
+            upper.raw()
+        )));
+    }
+    if limit.raw() < lower.raw() {
+        return Err(unplaceable(format!(
+            "LIMIT_BELOW_LOWER_LIMIT: the limit {} is below the session's lower limit {}",
+            limit.raw(),
+            lower.raw()
+        )));
+    }
+    Ok(())
 }
 
 /// `HUMAN_MANUAL`'s chase cap as the registry's active set states it, for a reader without the
@@ -560,6 +675,8 @@ pub struct EntryAsk<'a> {
     pub tif: TimeInForce,
     /// The person's stop line: the lot's `H`.
     pub stop_line: Price,
+    /// The person's take-profit line (`HUMAN_TP`, §9-3 U9); `None` = none.
+    pub tp_line: Option<Price>,
     /// The playbook the person chose; `None` = the non-playbook management.
     pub playbook: Option<HumanPlaybook>,
     /// The popup's second amount confirmation.
@@ -619,6 +736,8 @@ pub struct HumanEntry {
     pub ceiling: Option<Price>,
     /// The playbook the person chose: the lot's (`EntryOpening::playbook`).
     pub playbook: Option<Playbook>,
+    /// The person's take-profit line: the lot's (`EntryOpening::take_profit`).
+    pub take_profit: Option<Price>,
 }
 
 /// The entry `ask` opens for `terms`' account, keyed from `seq` (the engine sequence): its draft,
@@ -657,7 +776,12 @@ pub fn entry(
             let best_ask = terms
                 .ask
                 .map_err(|cause| HumanRefusal::new(HUMAN_QUOTE_UNUSABLE, cause))?;
-            let ceiling = market_ceiling(market, best_ask, chase_cap_ppm(ir)?)?;
+            let ceiling = market_ceiling_under(
+                market,
+                best_ask,
+                chase_cap_ppm(ir)?,
+                terms.price_band.map(|band| band.upper),
+            )?;
             (ceiling, best_ask, Some(ceiling))
         }
     };
@@ -668,6 +792,38 @@ pub fn entry(
             ask.stop_line.scale(),
             terms.money_scale
         )));
+    }
+    // A person's own limit inside the session's daily limits (a market buy's ceiling is clamped).
+    if ask.limit.is_some() {
+        limit_in_band(limit, terms.price_band)?;
+    }
+    // The person's take-profit line (§9-3 U9): above the most the lot pays (its limit, a market
+    // buy's ceiling), on the market's tick grid at the order's scale — a resting `LIMIT` sell of
+    // the lot once it holds shares, which the venue would refuse off the grid.
+    if let Some(tp) = ask.tp_line {
+        if tp.scale() != limit.scale() {
+            return Err(unplaceable(format!(
+                "PRICE_SCALE: the take-profit line is at scale {}, the order's prices at {}",
+                tp.scale(),
+                limit.scale()
+            )));
+        }
+        if tp.raw() <= limit.raw() {
+            return Err(unplaceable(format!(
+                "TP_NOT_ABOVE_ENTRY: the take-profit line {} is not above the order's limit {}",
+                decimal(tp),
+                decimal(limit)
+            )));
+        }
+        if !is_tick_aligned(market, tp)
+            .map_err(|error| unplaceable(format!("TP_REFUSED: {error}")))?
+        {
+            return Err(unplaceable(format!(
+                "TP_OFF_TICK: the take-profit line {} is off the {} tick grid",
+                decimal(tp),
+                market.code()
+            )));
+        }
     }
     if ask.stop_line.raw() >= reservation.raw() {
         return Err(unplaceable(format!(
@@ -859,6 +1015,7 @@ pub fn entry(
             reservation,
             ceiling,
             playbook: ask.playbook.map(strategy_playbook),
+            take_profit: ask.tp_line,
         },
         cursor,
     ))

@@ -38,6 +38,9 @@ use crate::service::{HostError, Result};
 /// intent it touches.
 pub(crate) const MAX_EVENT_PAGE: usize = 1024;
 
+/// The corrections of one order [`DurableExecution::placing_handoff`] follows back.
+const MAX_CORRECTIONS: usize = 64;
+
 /// The durable account figures behind a [`CapitalView`], before the host adds
 /// the clock and lifecycle gates it owns.
 type AccountRow = (String, u8, i64, i64, i64, i64, i64, i64, i64);
@@ -403,13 +406,62 @@ impl DurableExecution {
                  LEFT JOIN human_handoff_resolutions r ON r.command_id=h.command_id \
                  WHERE r.command_id IS NULL \
                    AND json_extract(h.handoff_json, '$.kind') \
-                       IN ('Entry','Add','Cancel','Modify','StopRaise') \
+                       IN ('Entry','Add','Cancel','Modify','StopRaise','TpLine') \
                  ORDER BY h.rowid",
             )?;
             let rows = stmt
                 .query_map([], |r| r.get::<_, String>(0))?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             rows.iter().map(|row| parse::<HumanHandoff>(row)).collect()
+        })?)
+    }
+
+    /// A person's order of intent `intent_id` as an `ORDER` command is evaluated against, with its
+    /// state and time in force (`control::order_of`, §9-3 U8); `None` for an id this runtime
+    /// holds no order of. Read-only.
+    pub(crate) fn human_order(
+        &self,
+        intent_id: &str,
+    ) -> Result<Option<super::control::HumanOrderRow>> {
+        self.runtime_seam()?;
+        Ok(self
+            .writer
+            .read(|conn| super::control::order_of(conn, intent_id))?)
+    }
+
+    /// The person's `NEW_ENTRY` or `ADD` handoff that placed the order `intent_id` (§9-3 U8): the
+    /// handoff resolved `ISSUED` with it as cause (`HUMAN_ORDER_ISSUED`), followed back through
+    /// every correction that replaced an order with it (`MODIFY_REPLACED`) to the command that
+    /// first placed it. `None` for an order no person's entry or add placed — a person's sell
+    /// (its protective handoff resolves on its fill), a machine's order. Read-only.
+    pub fn placing_handoff(&self, intent_id: &str) -> Result<Option<HumanHandoff>> {
+        self.runtime_seam()?;
+        Ok(self.writer.read(|conn| {
+            let mut intent = intent_id.to_owned();
+            // Each step moves to the order a replacement corrected, placed before it.
+            for _ in 0..MAX_CORRECTIONS {
+                let row: Option<String> = conn
+                    .query_row(
+                        "SELECT h.handoff_json FROM human_handoff_resolutions r \
+                         JOIN human_execution_handoffs h ON h.command_id = r.command_id \
+                         WHERE r.resolution = 'ISSUED' AND r.cause = ?1 \
+                           AND r.code IN ('HUMAN_ORDER_ISSUED', 'MODIFY_REPLACED')",
+                        [&intent],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let Some(row) = row else {
+                    return Ok(None);
+                };
+                match parse::<HumanHandoff>(&row)? {
+                    HumanHandoff::Modify { order, .. } => intent = order.intent_id,
+                    handoff @ (HumanHandoff::Entry { .. } | HumanHandoff::Add { .. }) => {
+                        return Ok(Some(handoff));
+                    }
+                    _ => return Ok(None),
+                }
+            }
+            Ok(None)
         })?)
     }
 
@@ -540,6 +592,9 @@ impl DurableExecution {
                 .transpose()?;
             let last_tick_seq =
                 super::tick::last_tick(conn)?.map_or(0, |(_, receipt)| receipt.tick_seq);
+            // What the last commits stated of the judgment layer (generation 26): the runner
+            // writes only what changes from it.
+            let judge_view = super::judge_view::read(conn, None)?;
             Ok(RunnerState {
                 issued_seq,
                 candidates,
@@ -548,6 +603,7 @@ impl DurableExecution {
                 open_runs,
                 last_journal_seq,
                 last_tick_seq,
+                judge_view,
             })
         })?)
     }

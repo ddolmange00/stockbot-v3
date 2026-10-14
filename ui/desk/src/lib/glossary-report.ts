@@ -342,6 +342,23 @@ function lookup(code: string, kind: 'category' | 'value'): string | null {
  * `D1` · `PULLBACK_RECLAIM`) 사전 말로, 글 안의 대문자 밑줄 코드(`요지 대기 — LLM_PAUSED (…)`)도 사전 말로(괄호 설명은 툴팁).
  * 사전에 없는 코드는 원문 그대로 `known: false`, 생산자 괄호 설명이 있으면 그 설명을 보인다. 코드가 아닌 글은 손대지 않는다.
  */
+/**
+ * 원문 인용 안의 공시 값 표시(⟦ ⟧ — 8f 0bb7a934e, 미장 10-K 고객 · 공급사 집중도 문장의 "고객 — “… ⟦10%⟧ …”") — 표시한 부분만 따로
+ * 떼어 화면이 강조한다(괄호는 그리지 않는다). 표시가 없으면 글 전체 하나.
+ */
+export function statedParts(display: string): { text: string; stated: boolean }[] {
+  const out: { text: string; stated: boolean }[] = [];
+  let at = 0;
+  for (const m of display.matchAll(/⟦([^⟦⟧]*)⟧/g)) {
+    const start = m.index ?? 0;
+    if (start > at) out.push({ text: display.slice(at, start), stated: false });
+    out.push({ text: m[1], stated: true });
+    at = start + m[0].length;
+  }
+  if (at < display.length || out.length === 0) out.push({ text: display.slice(at), stated: false });
+  return out;
+}
+
 export function textParts(display: string, kind: 'category' | 'value' = 'value'): TextPart[] {
   const out: TextPart[] = [];
   display.split(' · ').forEach((part, i) => {

@@ -77,3 +77,13 @@ def test_without_the_binaries_nothing_runs(job, tmp_path):
     argv = [a if not a.endswith("stock-filings.exe") else str(tmp_path / "missing.exe") for a in argv]
     assert module.main(argv) == module.rd.EXIT_SOURCE
     assert calls == []
+
+
+def test_the_us_run_fetches_every_10k_then_produces_the_us_ledgers(job):
+    module, calls, _codes, argv, tmp_path = job
+    assert module.main([*argv, "--market", "US", "--max-mb", "3000"]) == module.rd.EXIT_OK
+    assert [c[1] for c in calls] == ["sec-10k", "relations", "segments", "risk-factors"]
+    assert "--all" in calls[0] and "--symbols-file" not in calls[0]
+    assert calls[0][-2:] == ["--max-mb", "3000"]
+    for produce in calls[1:]:
+        assert produce[2:] == ["--market", "US", "--data-root", str(tmp_path / "data"), "--mode", "commit"]

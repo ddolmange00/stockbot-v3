@@ -22,6 +22,7 @@
 //! stockctl deploy init <operator.toml> [--at <RFC 3339>]  write + verify the Shadow deployment's files
 //! stockctl deploy init <operator.toml> --stage   the same, into <output_dir>/staged (promoted by the restart)
 //! stockctl deploy promote <output_dir> --run-id <id>   swap the staged set in (between the stop and the boot)
+//! stockctl lots migrate-memory --runtime <runtime.sqlite> [--check] [--at-ns <ns>]
 //! ```
 //!
 //! `deploy init` (`stock_host::deploy`) takes no state directory: it renders the
@@ -73,6 +74,15 @@
 //! `{"verb":…,"ok":false,"reason":<code>,"detail":…}` — and exits 1 unless `ok`,
 //! including when the clock (`CLOCK`) or, on Windows, the operator's principal
 //! (`IDENTITY`) cannot be read.
+//!
+//! `lots migrate-memory` (`stock_host::lots`) is the install's one conversion of
+//! every lot's management sidecar into the judgment layer's shape (judgment-layer
+//! design §12-1 C), the old document kept as `legacy`: `--check` converts in memory
+//! and reports, writing nothing; without it every row is written in one transaction
+//! under the runtime's released writer lease, or none when any row does not convert.
+//! It refuses a `runtime.sqlite` not at this build's generation, leaves a row already
+//! converted as it is, and `--at-ns` pins the conversion instant. It prints one JSON
+//! line (`{"verb":"lots.migrate-memory","ok":…}`) and exits 1 unless `ok`.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -117,7 +127,8 @@ const USAGE: &str = "usage:
   stockctl packages supersede <state-dir> <strategy_id@version> --by <version>
   stockctl packages rollback <state-dir> --to-revision <n> --expected-revision <n>
   stockctl deploy init <operator.toml> [--at <RFC 3339>] [--stage]
-  stockctl deploy promote <output_dir> --run-id <id>";
+  stockctl deploy promote <output_dir> --run-id <id>
+  stockctl lots migrate-memory --runtime <runtime.sqlite> [--check] [--at-ns <ns>]";
 
 /// The operator verbs that carry a `HumanCommand`. Each one names the command
 /// the ledger will record and what `stockctl` must observe before it can say
@@ -392,6 +403,7 @@ fn run() -> Result<ExitCode> {
         "verify-platform-100" => verify_platform_100(input),
         "packages" => packages_command(input),
         "deploy" => deploy_command(input),
+        "lots" => lots_command(input),
         other => Err(refused(format!("unknown command `{other}`\n{USAGE}"))),
     }
 }
@@ -898,6 +910,64 @@ fn deploy_command(input: impl Iterator<Item = String>) -> Result<ExitCode> {
         .map_err(|error| refused(format!("deploy init refused: {error}")))?;
     print!("{}", generated.render());
     Ok(ExitCode::SUCCESS)
+}
+
+/// `stockctl lots migrate-memory --runtime <runtime.sqlite> [--check] [--at-ns <ns>]`
+/// (`stock_host::lots`): exactly one JSON line per outcome, a refused command line
+/// included, and exit 1 unless `ok`.
+fn lots_command(mut input: impl Iterator<Item = String>) -> Result<ExitCode> {
+    let verb = input.next().unwrap_or_default();
+    let outcome = if verb == "migrate-memory" {
+        lots_migrate_memory(input)
+    } else {
+        Err(stock_host::lots::LotsError::Usage(format!(
+            "unknown lots verb `{verb}`\n{USAGE}"
+        )))
+    };
+    println!("{}", stock_host::lots::render(&outcome)?);
+    Ok(if outcome.is_ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+/// The arguments of `lots migrate-memory`, each at most once, then the conversion.
+fn lots_migrate_memory(
+    mut words: impl Iterator<Item = String>,
+) -> std::result::Result<stock_host::lots::MigrateMemoryReport, stock_host::lots::LotsError> {
+    use stock_host::lots::LotsError;
+    let mut runtime = None;
+    let mut check = false;
+    let mut at_ns = None;
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--check" if !check => check = true,
+            "--runtime" if runtime.is_none() => {
+                let value = words
+                    .next()
+                    .ok_or_else(|| LotsError::Usage("`--runtime` requires a value".to_owned()))?;
+                runtime = Some(PathBuf::from(value));
+            }
+            "--at-ns" if at_ns.is_none() => {
+                let value = words
+                    .next()
+                    .ok_or_else(|| LotsError::Usage("`--at-ns` requires a value".to_owned()))?;
+                at_ns =
+                    Some(value.parse::<i64>().map_err(|error| {
+                        LotsError::Usage(format!("--at-ns `{value}`: {error}"))
+                    })?);
+            }
+            other => {
+                return Err(LotsError::Usage(format!(
+                    "unexpected or repeated argument `{other}`\n{USAGE}"
+                )));
+            }
+        }
+    }
+    let runtime =
+        runtime.ok_or_else(|| LotsError::Usage(format!("`--runtime` is required\n{USAGE}")))?;
+    stock_host::lots::migrate_memory(&runtime, check, at_ns, &SystemClock)
 }
 
 /// Hands every argument through to `verify_platform_100` and returns its code.

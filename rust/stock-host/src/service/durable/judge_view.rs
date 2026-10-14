@@ -1,0 +1,248 @@
+//! The judgment layer's display, `judge_view` (runtime.sqlite generation 26, judgment-layer design
+//! §14-2 G13, `stock-domain/migrations/judge_view.sql`): the one read of it — what a restarted
+//! runner continues from and what the desk builds its reader on — and the rows a tick's
+//! transaction replaces (`commit_tick`).
+//!
+//! The JSON columns are written from [`serde_json::Value`]s, whose objects keep their keys sorted,
+//! so one statement is one byte string: a replay compares rows.
+
+use rusqlite::{Connection, Transaction, params};
+use stock_domain::error::DomainError;
+
+use crate::execution::{
+    self as chain, JudgeEntityKind, JudgeLastDecision, JudgeViewRow, JudgeViewSubject,
+};
+
+const COLUMNS: &str = "entity_kind, entity_id, account_id, instrument_id, machine, state, \
+     state_args_json, memory_json, last_row, last_owner, last_code, last_truth_json, last_at_ns, \
+     waiting_json, table_hash, decided_at_ns";
+
+/// Every `judge_view` row — only `account_id`'s when it names one — by entity kind, entity id and
+/// machine (the primary key's order). Read-only: the desk opens its own read-only connection and
+/// calls this on it.
+///
+/// # Errors
+///
+/// A storage failure, or a row its own CHECKs should have kept out (an unknown entity kind,
+/// a JSON column that does not parse, a last decision in part).
+pub(crate) fn read(
+    conn: &Connection,
+    account_id: Option<&str>,
+) -> Result<Vec<JudgeViewRow>, DomainError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM judge_view WHERE ?1 IS NULL OR account_id = ?1 \
+         ORDER BY entity_kind, entity_id, machine"
+    ))?;
+    let rows = stmt
+        .query_map([account_id], |r| {
+            Ok(Raw {
+                entity_kind: r.get(0)?,
+                entity_id: r.get(1)?,
+                account_id: r.get(2)?,
+                instrument_id: r.get(3)?,
+                machine: r.get(4)?,
+                state: r.get(5)?,
+                state_args: r.get(6)?,
+                memory: r.get(7)?,
+                last_row: r.get(8)?,
+                last_owner: r.get(9)?,
+                last_code: r.get(10)?,
+                last_truth: r.get(11)?,
+                last_at_ns: r.get(12)?,
+                waiting: r.get(13)?,
+                table_hash: r.get(14)?,
+                decided_at_ns: r.get(15)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<Raw>>>()?;
+    rows.into_iter().map(Raw::decode).collect()
+}
+
+/// One stored row, before its columns are parsed.
+struct Raw {
+    entity_kind: String,
+    entity_id: String,
+    account_id: String,
+    instrument_id: String,
+    machine: String,
+    state: String,
+    state_args: String,
+    memory: String,
+    last_row: Option<String>,
+    last_owner: Option<String>,
+    last_code: Option<String>,
+    last_truth: Option<String>,
+    last_at_ns: Option<i64>,
+    waiting: String,
+    table_hash: String,
+    decided_at_ns: i64,
+}
+
+impl Raw {
+    fn decode(self) -> Result<JudgeViewRow, DomainError> {
+        let entity_kind = JudgeEntityKind::from_code(&self.entity_kind).ok_or_else(|| {
+            chain::invalid(format!("judge_view entity kind `{}`", self.entity_kind))
+        })?;
+        let json = |column: &str, text: &str| -> Result<serde_json::Value, DomainError> {
+            serde_json::from_str(text)
+                .map_err(|error| chain::invalid(format!("judge_view {column}: {error}")))
+        };
+        let last = match (
+            self.last_row,
+            self.last_owner,
+            self.last_code,
+            self.last_truth,
+            self.last_at_ns,
+        ) {
+            (None, None, None, None, None) => None,
+            (Some(row), Some(owner), Some(code), Some(truth), Some(at_ns)) => {
+                Some(JudgeLastDecision {
+                    row,
+                    owner,
+                    code,
+                    truth: json("last_truth_json", &truth)?,
+                    at_ns,
+                })
+            }
+            _ => {
+                return Err(chain::invalid(format!(
+                    "judge_view {}/{} {}: a last decision in part",
+                    self.entity_kind, self.entity_id, self.machine
+                )));
+            }
+        };
+        Ok(JudgeViewRow {
+            entity_kind,
+            state_args: json("state_args_json", &self.state_args)?,
+            memory: json("memory_json", &self.memory)?,
+            waiting: json("waiting_json", &self.waiting)?,
+            entity_id: self.entity_id,
+            account_id: self.account_id,
+            instrument_id: self.instrument_id,
+            machine: self.machine,
+            state: self.state,
+            last,
+            table_hash: self.table_hash,
+            decided_at_ns: self.decided_at_ns,
+        })
+    }
+}
+
+/// A row judged for its tick: its JSON columns as they are written.
+pub(super) struct Encoded<'a> {
+    row: &'a JudgeViewRow,
+    state_args: String,
+    memory: String,
+    waiting: String,
+    truth: Option<String>,
+}
+
+/// Whether `text` is 1 to `max` characters (SQLite's `length` on text).
+fn sized(text: &str, max: usize) -> bool {
+    (1..=max).contains(&text.chars().count())
+}
+
+/// A machine id or a registry owner: `[a-z0-9_.]`, 1 to 64 characters.
+fn table_id(text: &str) -> bool {
+    sized(text, 64)
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.')
+}
+
+/// `row` held to the table's contract (`judge_view.sql`) — so a row the CHECKs would refuse is
+/// the tick's refusal, before its transaction — and its JSON columns encoded.
+pub(super) fn encode(row: &JudgeViewRow) -> Result<Encoded<'_>, &'static str> {
+    if !sized(&row.entity_id, 512) {
+        return Err("a judge_view row's entity id is 1 to 512 characters");
+    }
+    if !sized(&row.account_id, 128) || !sized(&row.instrument_id, 128) {
+        return Err("a judge_view row names its account and instrument");
+    }
+    if !table_id(&row.machine) {
+        return Err("a judge_view machine is spelt as a table id");
+    }
+    if !sized(&row.state, 64) {
+        return Err("a judge_view state is 1 to 64 characters");
+    }
+    if !row.state_args.is_object() || !row.memory.is_object() || !row.waiting.is_array() {
+        return Err("a judge_view row's arguments and memory are objects, its waits an array");
+    }
+    if row.table_hash.len() != 64
+        || !row
+            .table_hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err("a judge_view table hash is 64 lower-case hex digits");
+    }
+    if row.decided_at_ns < 0 {
+        return Err("a judge_view row's instant is not negative");
+    }
+    let truth = match &row.last {
+        None => None,
+        Some(last) => {
+            if !sized(&last.row, 128)
+                || !table_id(&last.owner)
+                || !sized(&last.code, 128)
+                || !last
+                    .code
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'<' | b'>'))
+                || !last.truth.is_object()
+                || last.at_ns < 0
+            {
+                return Err("a judge_view row's last decision is not of its contract");
+            }
+            Some(last.truth.to_string())
+        }
+    };
+    Ok(Encoded {
+        row,
+        state_args: row.state_args.to_string(),
+        memory: row.memory.to_string(),
+        waiting: row.waiting.to_string(),
+        truth,
+    })
+}
+
+/// Replaces every stored row of `subject`'s entity with `rows`, inside the tick's transaction.
+pub(super) fn replace(
+    tx: &Transaction<'_>,
+    subject: &JudgeViewSubject,
+    rows: &[Encoded<'_>],
+) -> Result<(), DomainError> {
+    tx.execute(
+        "DELETE FROM judge_view WHERE entity_kind = ?1 AND entity_id = ?2",
+        params![subject.entity_kind.code(), subject.entity_id],
+    )?;
+    for encoded in rows {
+        let row = encoded.row;
+        let last = row.last.as_ref();
+        tx.execute(
+            &format!(
+                "INSERT INTO judge_view ({COLUMNS}) \
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)"
+            ),
+            params![
+                row.entity_kind.code(),
+                row.entity_id,
+                row.account_id,
+                row.instrument_id,
+                row.machine,
+                row.state,
+                encoded.state_args,
+                encoded.memory,
+                last.map(|last| last.row.as_str()),
+                last.map(|last| last.owner.as_str()),
+                last.map(|last| last.code.as_str()),
+                encoded.truth,
+                last.map(|last| last.at_ns),
+                encoded.waiting,
+                row.table_hash,
+                row.decided_at_ns,
+            ],
+        )?;
+    }
+    Ok(())
+}

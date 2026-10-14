@@ -49,7 +49,7 @@ export const ORDER_VENUES = ['SHADOW', 'KIS_PAPER', 'TOSS'] as const;
  * 서버 `OFFERED` 에 있어 실거래(LIVE) 계좌 줄의 `commands` 에 서버 판정과 함께 온다. 나머지는 `OFFERED` 에 들어가기 전까지 보낼 수 없다 —
  * 계좌 줄의 `commands` 에 없고 그 까닭이 `commands_blank_reason` 이다.
  */
-export const ORDER_KINDS = ['NEW_ENTRY', 'ADD', 'REDUCE', 'EXIT', 'ORDER_MODIFY', 'ORDER_CANCEL', 'STOP_RAISE', 'LIVE_ENABLE', 'LIVE_DISABLE'] as const;
+export const ORDER_KINDS = ['NEW_ENTRY', 'ADD', 'REDUCE', 'EXIT', 'ORDER_MODIFY', 'ORDER_CANCEL', 'STOP_RAISE', 'TP_LINE', 'LIVE_ENABLE', 'LIVE_DISABLE'] as const;
 export type OrderKind = (typeof ORDER_KINDS)[number];
 export const REASON_LOG_STATUSES = ['OK', 'MISSING', 'DEFECTS', 'UNREADABLE'] as const;
 
@@ -103,7 +103,8 @@ export interface OrderAccount {
   control: CommandControl | null;
   control_blank_reason: string | null;
   /** 지금 이 계좌로 보낼 수 있는 주문 명령(서버 판정 그대로). */
-  commands: { kind: string; allowed: boolean; block: string | null; blank_reason: string | null }[];
+  /** notice = 보낼 수 있는 브레이크(실거래 끄기 · 손절 올림)에 붙는 러너 상태 주의(서버 문장). 옛 서버는 null. */
+  commands: { kind: string; allowed: boolean; block: string | null; blank_reason: string | null; notice: string | null }[];
   commands_blank_reason: string | null;
 }
 
@@ -131,7 +132,40 @@ export const HANDOFF_READINGS = [
   'PROTECT_EXPIRED',
   'WAITING',
   'APPLIED',
+  'ORDER_ENDED',
+  'EXPIRED',
 ] as const;
+
+/**
+ * `ORDER_ENDED`(de 10-15 `HUMAN_ORDER_ENDED` — 취소 · 정정이 아무것도 하지 않음)의 원인 갈래. 원인 머리(`코드: …` 의 코드, 없으면
+ * 원인 전체)로만 나눈다: 이미 끝난 상태 · 다른 명령이 이미 취소 · 정정 중 · 러너가 모르는 주문 · 시스템이 거두는 중(그 취소 사유 코드).
+ */
+export type OrderEnded =
+  | { kind: 'STATE'; state: 'FILLED' | 'CANCELLED' | 'REJECTED' }
+  | { kind: 'PENDING' }
+  | { kind: 'UNKNOWN' }
+  | { kind: 'WITHDRAWN'; reason: string };
+
+export function orderEndedOf(cause: string): OrderEnded {
+  const head = (cause.split(': ')[0] ?? '').trim();
+  if (head === 'FILLED' || head === 'CANCELLED' || head === 'REJECTED') return { kind: 'STATE', state: head };
+  // 다른 사람 명령의 취소가 진행 중(de 10-15: 러너는 CANCEL_PENDING 으로 답하지만, 취소 요청의 사유가 머리에 올 때도 같은 뜻).
+  if (head === 'CANCEL_PENDING' || head === 'HUMAN_CANCEL' || head === 'HUMAN_MODIFY') return { kind: 'PENDING' };
+  if (head === 'ORDER_UNKNOWN') return { kind: 'UNKNOWN' };
+  return { kind: 'WITHDRAWN', reason: head };
+}
+
+/** 사람의 익절 주문인가(§9-3 U9, de `manage::is_take_profit_intent`): 주문 id `pm:<로트>:HUMAN_TP:<ns>`. */
+export function isTakeProfitIntent(id: string): boolean {
+  const parts = id.split(':');
+  return id.startsWith('pm:') && parts.length >= 4 && parts[parts.length - 2] === 'HUMAN_TP' && /^\d+$/.test(parts[parts.length - 1] ?? '');
+}
+
+/** `코드: 원인` 의 원인(첫 `: ` 뒤) — 정정의 새 주문이 기다리는 브레이크처럼 겹친 원인의 안쪽. 없으면 null. */
+export function innerCause(cause: string): string | null {
+  const at = cause.indexOf(': ');
+  return at < 0 ? null : cause.slice(at + 2).trim() || null;
+}
 
 /** 사람 주문 명령에 러너가 한 일(runtime gen 26 `human_handoff_resolutions`) — 원인이 주문이면 그 주문. */
 export interface ReceiptHandoff {
@@ -145,6 +179,10 @@ export interface ReceiptHandoff {
   reading: (typeof HANDOFF_READINGS)[number];
   /** 기다리는 중: 처음 기다린 시각 · 브레이크가 마지막으로 바뀐 시각(그 밖에는 null). */
   since: string | null;
+  /** 주문 없이 로트에 적용(APPLIED — 손절 올림 · 익절선)의 전 · 후 가격(서버가 시장 자릿수로 바꾼 10진, 선이 없었거나 해제면 그쪽 null). */
+  moved: { from: string | null; to: string | null } | null;
+  /** 사람의 추가 매수가 늘린 로트의 위험 예산(1R) 전 · 후(de f29b8c378 — 그 PM 링크의 기록). 추가 매수가 아니거나 기록이 없으면 null. */
+  risk_budget: { from: string; to: string } | null;
   updated_at: string | null;
   order: {
     intent_id: string;
@@ -272,6 +310,7 @@ function orderAccount(value: unknown, path: string): OrderAccount {
         allowed: bool(has(co, 'allowed', p), `${p}.allowed`),
         block: strOrNull(has(co, 'block', p), `${p}.block`),
         blank_reason: strOrNull(has(co, 'blank_reason', p), `${p}.blank_reason`),
+        notice: strOrNull(opt(co, 'notice') ?? null, `${p}.notice`),
       };
     }),
     commands_blank_reason: strOrNull(has(o, 'commands_blank_reason', path), `${path}.commands_blank_reason`),
@@ -365,6 +404,18 @@ function parseHandoff(value: unknown, path: string): ReceiptHandoff | null {
     reading: oneOf(has(o, 'reading', path), `${path}.reading`, HANDOFF_READINGS),
     since: timeOrNull(opt(o, 'since') ?? null, `${path}.since`),
     updated_at: timeOrNull(opt(o, 'updated_at') ?? null, `${path}.updated_at`),
+    moved: (() => {
+      const m = opt(o, 'moved');
+      if (m === null || m === undefined) return null;
+      const mo = obj(m, `${path}.moved`);
+      return { from: strOrNull(has(mo, 'from', `${path}.moved`), `${path}.moved.from`), to: strOrNull(has(mo, 'to', `${path}.moved`), `${path}.moved.to`) };
+    })(),
+    risk_budget: (() => {
+      const r = opt(o, 'risk_budget');
+      if (r === null || r === undefined) return null;
+      const ro = obj(r, `${path}.risk_budget`);
+      return { from: str(has(ro, 'from', `${path}.risk_budget`), `${path}.risk_budget.from`), to: str(has(ro, 'to', `${path}.risk_budget`), `${path}.risk_budget.to`) };
+    })(),
     order:
       order === null
         ? null
@@ -522,6 +573,8 @@ export interface OrderFields {
   playbook?: 'PB_PULL' | 'PB_BRK';
   /** STOP_RAISE: 보유 로트의 새 손절가(올리기만, §9-3 U8). */
   stop?: string;
+  /** TP_LINE: 보유 로트의 새 익절선(de ad3a37ca5) — 싣지 않으면 익절선 해제. */
+  tp?: string;
 }
 
 export interface OrderBody {

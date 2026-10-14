@@ -1944,3 +1944,15 @@ severity = "critical"
 measure = ["ops_alert"]
 args = { detail = "text?" }
 name_exempt = "격리 집행 기동 인계 철자(supervisor::handoff · 리드 0712aa013) — 형제 EXECD_STATE_NOT_MOVED · PAPER_EXECD_* 와 같은 운영 이벤트 이름 규칙"
+
+# 감사 4 LOW-6(리드 wk/6e-livex 2bb23e6b1) — 인계 목록을 쓰지 못한 재기동은 받아들인 집행을 붙잡고 재기동 예산을 쓰지 않는다.
+
+[[reason]]
+code = "EXECD_INVENTORY_HANDOFF_PENDING"
+ko = "기동 전 점검 목록을 쓰지 못해 받아들인 집행을 아직 띄우지 않음"
+detail = "감독기가 인계 목록을 쓰지 못했다 — 재기동 예산을 쓰지 않고, 목록 쓰기가 성공하면 그때 작업을 실행한다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "격리 집행 기동 인계 철자(supervisor::handoff · 감사 4 LOW-6 2bb23e6b1) — 형제 EXECD_INVENTORY_HANDOFF_ABSENT · _UNREADABLE 와 같은 운영 이벤트 이름 규칙"

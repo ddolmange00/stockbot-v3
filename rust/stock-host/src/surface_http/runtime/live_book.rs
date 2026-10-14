@@ -737,8 +737,16 @@ fn lot_json(
     ledger: &HashMap<String, LotView>,
     ledger_why: Option<&str>,
     shown: &Display<'_>,
+    facts: Option<&read::RuntimeFacts>,
 ) -> Value {
     let view = ledger.get(&lot.position_id);
+    // Who opened the lot (de a9dfc7d9d) beside its book and intervention: origin says who opened
+    // it, intervention whether a person touched it since.
+    let (origin, origin_why) = super::origin_cell(
+        facts
+            .and_then(|f| super::lot_memory(f, &lot.position_id))
+            .as_ref(),
+    );
     let mut row = json!({
         "position_id": lot.position_id,
         "qty": lot.qty,
@@ -753,6 +761,8 @@ fn lot_json(
         "realized_pnl": view.map(|v| read::fixed(v.realized)),
         "accrued_fee": view.map(|v| read::fixed(v.accrued_fee)),
         "valuation": shown.lot(&lot.position_id, &lot.instrument_id),
+        "origin": origin,
+        "origin_blank_reason": origin_why,
     });
     reason_nulls(&mut row, |key| match key {
         "opened_at" | "updated_at" => unjudgeable(
@@ -1153,7 +1163,7 @@ pub fn live_book_for(
                 "instrument_id": holding.instrument_id,
                 "name": name,
                 "book_qty": book_qty,
-                "lots": holding.lots.iter().map(|lot| lot_json(lot, &ledger, ledger_why.as_deref(), &shown)).collect::<Vec<_>>(),
+                "lots": holding.lots.iter().map(|lot| lot_json(lot, &ledger, ledger_why.as_deref(), &shown, facts)).collect::<Vec<_>>(),
                 "broker": holding.broker.map(|row| account_toss::holding_row(row, &observed_at)),
                 "agreement": agreement,
                 "agreement_reason": agreement_reason,
