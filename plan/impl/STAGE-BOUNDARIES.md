@@ -145,3 +145,44 @@ stock-host     → 위 전부 (스케줄러·입출력·영속만)
 3. Windows 빌드·clippy -D·전체 시험·휠·pytest·데스크 vitest/svelte-check.
 4. 실거래일 재생(태그 vs 새 구조, 행 단위) → 설명 안 되는 차이 0.
 5. KOSDAQ 지수·af 데이터 적재(새 휠) → 리허설(live 사본: 세대 21→26, lot 변환, 부팅 메모리) → 설치 → Shadow·모의 전송.
+
+## 9. 실거래·수동 주문 계약 (정민님 2026-10-14 14:5x — owner-decisions 맨 위)
+
+목적: ① 토스 실계좌 자동매매를 계좌별 ON 하나로 켤 수 있게 짓는다(켜는 건 정민님) ② 종목분석 화면의 접고 펴는 주문 팝업에서 세 모드(Shadow·모의·실거래)로 사람이 주문 ③ 사람이 낸 주문도 체결되면 lot 으로 시스템이 관리. 판단·시나리오·사이징·관리 코드는 그대로, 바뀌는 건 venue·사람 명령·데스크.
+
+### 9-1. 모드 = 계좌 (새 모드 개념 없음)
+| 모드 | 계좌 | venue | 실전송 |
+|---|---|---|---|
+| Shadow | KR-SHADOW-1 · US-SHADOW-1 | SHADOW(반사실) | 0 |
+| 모의 | KR-PAPER-1 | KIS_PAPER | `[[paper]] submit` |
+| 실거래 | KR-LIVE-1 · US-LIVE-1 | **TOSS** | 그 계좌 ON(승인 이벤트) 뒤에만 |
+- 팝업은 계좌를 고르고 execd 가 그 계좌의 venue 로 보낸다(계좌별 venue 는 이미 있음). 실거래 계좌 선언 = 운영 파일 `[[live]]`(account_id·market·currency·자격증명 env 파일 경로·opening 자본·주문당 명목 상한·일 신규 위험 상한) — 설치 때 정민님 확인. DB 에 계좌번호 열 없음(모의와 같은 규칙), 토스 `accountSeq` 는 부팅 때 `GET /api/v1/accounts` 로 해석.
+
+### 9-2. ON / OFF
+- **ON = 기존 `LIVE_ENABLE{account}` 사람 명령**(데스크 버튼, IMP-60 §4 다섯 축 + OS 운영자 SID, 리비전 이동이면 STALE 거부) → runtime 이 `human.sqlite` 에 durable 승인 이벤트 → `ApprovalEvidence` 생산자(지금 `none()` 뿐) → preflight 5 `MODE_APPROVAL` 이 **그 계좌만** 통과. 승인은 OFF 까지 유지(재시작에도), 부팅·첫 1시간 점검·데스크에 ON 상태 표시.
+- **OFF = 새 `LIVE_DISABLE{account}`(위험 축소, stale 에도 통과)** → 그 계좌 신규 위험 즉시 정지, 보호 매도는 계속(AGENTS §2). 킬은 별도·우선.
+- ON 거부 사유를 정확히(코드): venue 미선언·feature 미빌드·자격증명 판독 불가·broker truth 미대조·대조 미정리·자격증명 소유 계약 불충족.
+
+### 9-3. 사람 주문 (기존 명령 확장, 새 경로 없음)
+- 명령: `NEW_ENTRY`·`ADD`(위험 증가) · `REDUCE`·`EXIT`(위험 축소 — 지금 HUMAN_REDUCE/HUMAN_PROTECT 효과). 페이로드 = {account_id, instrument_id, side, order_type MARKET|LIMIT, qty, limit_price(LIMIT), tif DAY(기본)|OPG(KR)|CLS(US LIMIT), **stop_line(NEW_ENTRY 필수)**, tp_line(선택), expected_revision, ttl}. 수량은 사람 값(종목 30 %·매수가능·호가단위·가격띠는 preflight 가 그대로 검사).
+- 흐름: 데스크 → surface 명령(기존 보안 그대로) → human 파이프 → runtime evaluate → OrderIntent(origin HUMAN, purpose ENTRY/ADD/REDUCE/EXIT) → execd preflight 13 → 그 계좌 venue. **우회 없음** — 실거래 계좌는 ON 이어야 하고, Shadow 주문도 Shadow 체결 규칙을 탄다. 결과(PreflightDenied 사유 포함)는 명령 영수증으로 팝업에.
+- 체결 → reducer lot(origin HUMAN). 관리 = 비플레이북 V4 축 행(열린 lot 4개와 같은 축): 초기 손절 = stop_line(= H, X = H), 손절 raise-only·본절·트레일·존 기계·보호 청산 전부 적용. **tp_line = 그 lot 에만 적용하는 사람 익절 지시** — 체결 뒤 지정가 매도로 걸고(HUMAN_TP), lot 이 다른 이유로 나가면 취소. 자동 lot 의 '고정 익절 없음'(10-06)은 그대로.
+- 팝업 미리보기는 계산하지 않는다 — 백엔드 사실만(호가·매수가능·판매가능 수량·수수료·호가단위·가격띠, 실거래는 토스 GET). 최종 판정은 영수증의 preflight 결과.
+
+### 9-4. 토스 venue (`stock-broker-toss`, feature `toss-live-order`)
+- 근거 = `docs/research/2026-10-14-toss-openapi/SOURCE.md`(공식 openapi.json 1.2.24). 주문 POST 재시도 0. 멱등 `clientOrderId`(≤36자) = 우리 intent 의 결정 키. **UNKNOWN**: 10분 안 = 같은 clientOrderId 재요청(스펙상 이전 결과 반환)만, 10분 뒤 = `GET /api/v1/orders?status=OPEN|CLOSED`·`/orders/{orderId}` 대조로만 — 맹목 재전송 금지. 정정·취소 = 새 orderId 사슬. 체결 = 웹소켓 `realtime-order` + GET 대조(5 s). 요율 = 그룹별 토큰 버킷 헤더(`X-RateLimit-*`·`Retry-After`) 준수. 1억 이상 `confirmHighValueOrder` 는 사람 명령에서만.
+- 집행 스키마 세대 8→9: `mode` 에 LIVE, `venue` 에 TOSS, `real_submit_count` 는 PAPER·LIVE. live 거부 층 11개는 '승인 증거 없으면 거부'로 바꾸고 시험은 지우지 않는다(뜻을 바꿔 유지). 브로커 뷰(GET 전용 allowlist·`POST /api/v1/orders` 비허용 시험)는 그대로 — 주문은 다른 프로세스.
+- **보호 공백(SB-48 C)**: 실거래 lot 은 토스 조건주문 SINGLE(시장가 매도)을 손절선 아래 버퍼에 백업으로 둔다 — 우리 손절 판단이 주(主), 스택이 죽었을 때만 브로커가 막음. 손절 상향마다 modify, lot 종료 뒤 취소. 우리 보호 매도는 조건주문을 기다리지 않는다(중복 체결은 판매 가능 수량에서 거절됨을 확인). 버퍼 값 [U].
+
+### 9-5. 자격증명·프로세스 (AGENTS §4)
+- 모의 키와 실거래 키를 한 프로세스에 섞지 않는다 → **실거래 계좌는 별도 execd 인스턴스**(같은 바이너리, 실거래 계좌만 소유, 모의 키 0). runtime 은 계좌로 execd 를 고른다. 브로커 뷰의 토스 읽기 키와 같은 키를 실거래 execd 가 쓰는 것은 허용(모의/실전 혼합 아님) — 판독은 명시 경로 env 로더, 값 출력 금지.
+- `safety.rs` 자격증명 소유 계약(브로커 키를 가진 execd = 격리 서비스 계정, 모의만 예외)은 **완화하지 않는다** → 실거래 execd 는 격리 Windows 계정으로 실행 — 설치 때 정민님 단계(계정 만들기). 계약을 풀지는 정민님만 정함.
+
+### 9-6. 데스크 (84)
+- 주문 팝업: 종목분석 화면에서 띄우는 떠 있는 창(접기/펴기, 차트와 같이 봄) — 계좌 선택(각 계좌 venue·ON 상태·매수가능), 매수/매도, 시장가/지정가, 수량, TIF, 차트 위 손절·익절·지정가 선(끌어서 조정), 백엔드 미리보기, 제출 = 명령, 영수증·미체결 주문·취소/정정.
+- 자동매매 페이지: 계좌별 ON 패널(ON 전제 조건 목록·각 상태·ON/OFF 버튼), 실거래 계좌의 보유·주문·체결·손익, 사람 lot 과 자동 lot 구분, 판단 표 설명(judge_view, G13).
+- 명령 표면(`surface_http/command.rs` OFFERED)에 NEW_ENTRY·ADD·REDUCE·EXIT·LIVE_ENABLE·LIVE_DISABLE 추가 — 보안 규칙(루프백·같은 출처·토큰·속도·멱등·operator SID)은 그대로.
+
+### 9-7. 재생·시험
+- 녹화된 날에는 사람 명령이 없다 → §7 줄 없음. 태그 팔 설정엔 실거래 계좌 없음. 새 venue 는 결정 쪽 코드에 닿지 않아야 함(재생 비교로 확인).
+- 계약 시험: 토스 어댑터 = 공식 스펙 예시 응답 fixture(주문·정정·취소·409·422·429·UNKNOWN 10분 경계), ON/OFF·사람 주문 = human 명령 원장 시험, 실거래 거부 시험은 '승인 없으면 거부'로.
