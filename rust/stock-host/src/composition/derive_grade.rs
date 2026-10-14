@@ -448,9 +448,9 @@ fn blank_reasons(
             reasons.insert(
                 key,
                 if have < need {
-                    format!("SCREEN_HISTORY_SHORT{{have={have},need={need}}}")
+                    format!("SCAN_SCREEN_HISTORY_SHORT{{have={have},need={need}}}")
                 } else {
-                    "SCREEN_WINDOW_UNREADABLE".to_owned()
+                    "SCAN_SCREEN_WINDOW_UNREADABLE".to_owned()
                 },
             );
         }
@@ -459,8 +459,8 @@ fn blank_reasons(
         reasons.insert(
             "market_cap_blank_reason",
             match reference.market_cap_as_of {
-                None => "MARKET_CAP_SNAPSHOT_MISSING".to_owned(),
-                Some(as_of) => format!("MARKET_CAP_NOT_LISTED{{as_of={as_of}}}"),
+                None => "SCAN_MARKET_CAP_SNAPSHOT_MISSING".to_owned(),
+                Some(as_of) => format!("SCAN_MARKET_CAP_NOT_LISTED{{as_of={as_of}}}"),
             },
         );
     }
