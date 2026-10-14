@@ -7,7 +7,6 @@
  * - 사전에 없는 코드는 원문 그대로 `known: false` — 화면은 흐린 고정폭 원문 + "용어집에 아직 없는 코드" 툴팁(glossary.ts 와 같은 규칙,
  *   숨기지 않는다). 이유 코드 레지스트리가 생기면 이 사전은 그 생성물로 바뀐다 — glossary.ts 와 섞지 않는다(셋업 코드만 그쪽을 읽는다).
  */
-import { kstHm } from './format';
 import { term, type Domain } from './glossary';
 import { reasonByCode, reasonTerm } from './reasons.svelte';
 
@@ -377,22 +376,19 @@ export function textParts(display: string, kind: 'category' | 'value' = 'value')
 }
 
 /**
- * 공시 절 머리 한 줄(설계 §G11 `{total, digested, pending, cause}`) — "공시 12건 · 요지 9건 · 대기 3건 — 공시 요지 작업 정지(10.05 09:00부터)".
- * 원인의 사유·마지막 산출 시각·세부는 툴팁. 수는 서버 값 그대로(화면이 세지 않는다).
+ * 공시 절 머리 한 줄(G11, 8f 290a12a0d `{total, digested, pending, cause?: {code, detail}}`) — "공시 12건 · 요지 9건 · 대기 3건 — 공시 요지
+ * 작업 정지". 원인의 세부(생산자 문장 — 정지 시작 · 사유 · 마지막 산출 시각이 그 안에)는 툴팁. 수는 서버 값 그대로(화면이 세지 않는다).
  */
 export function digestLine(state: {
   total: number;
   digested: number;
   pending: number;
-  cause: { code: string; detail: string | null; since: string | null; why: string | null; last_run_at: string | null } | null;
+  cause: { code: string; detail: string | null } | null;
 }): { text: string; tip: string | null; known: boolean } {
   const head = `공시 ${state.total}건 · 요지 ${state.digested}건${state.pending > 0 ? ` · 대기 ${state.pending}건` : ''}`;
   const c = state.cause;
   if (c === null) return { text: head, tip: null, known: true };
   const t = reportSay('cause', c.code);
-  const since = c.since !== null ? `(${kstHm(c.since, 0)}부터)` : '';
-  const tip = [c.why, c.detail, c.last_run_at !== null ? `마지막 산출 ${kstHm(c.last_run_at, 0)}` : null, t.known ? `원 코드 ${c.code}` : reportTip(t)]
-    .filter((x): x is string => x !== null && x !== '')
-    .join(' · ');
-  return { text: `${head} — ${t.text}${since}`, tip, known: t.known };
+  const tip = [c.detail, t.known ? `원 코드 ${c.code}` : reportTip(t)].filter((x): x is string => x !== null && x !== '').join(' · ');
+  return { text: `${head} — ${t.text}`, tip, known: t.known };
 }

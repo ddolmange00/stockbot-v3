@@ -270,9 +270,9 @@ export type CompanyReportModel = Envelope<typeof COMPANY_REPORT_SCHEMA, ReportMo
 
 // ─────────────────────────────── 절 값 조회 모델(`ui.company_report_data.v1`) ───────────────────────────────
 //
-// 설계 docs/research/2026-10-14-report-gaps-design.md §G15(8f, 20e719aad): 리포트 빌더를 LLM 없이 절 단위로 불러, 요청한 절들의
-// 배치 표를 리포트 문서의 `bundle.tables` 와 같은 모양으로 낸다(표 · 그 표가 인용한 근거 · 입력 상태 + as_of · layout_revision ·
-// builder_revision). 라우트는 아직 없다 — 설계가 열어 둔 칸은 묶음 모양을 따른다고 가정했다(파서 주석에 적음).
+// G15(8f f90e60e45 · G11 290a12a0d): `GET /api/v1/instrument/report-data?market=&symbol=&section=` — 리포트 빌더(`report::bundle::
+// build_sections`)를 LLM 없이 요청한 절에만 불러, 그 절들의 배치 표를 묶음 모양 그대로 낸다(표 · 그 표가 인용한 근거 · 읽은 입력 상태 +
+// as_of · layout_revision · builder_revision · data_id, 리스크 절이면 공시 요지 상태). 알 수 없는 절·종목 = 422, 빌더 실패 = 503.
 
 export const COMPANY_REPORT_DATA_SCHEMA = 'ui.company_report_data.v1' as const;
 export const REPORT_DATA_ROUTE = '/api/v1/instrument/report-data';
@@ -284,37 +284,34 @@ export interface DigestState {
   total: number;
   digested: number;
   pending: number;
+  /** 생산자 원인(`Cause {code, detail}` — 정지 시작 · 사유 · 마지막 산출 시각은 detail 문장 안). 없으면 작업이 돌고 나머지는 차례 대기. */
   cause: {
     code: Open<(typeof DIGEST_CAUSES)[number]>;
     detail: string | null;
-    /** `DIGEST_PAUSED` — 정지 표지를 쓴 시각. */
-    since: string | null;
-    /** `DIGEST_PAUSED` — 정지 사유(운영 스크립트가 적은 한 줄). */
-    why: string | null;
-    /** `DIGEST_PRODUCER_IDLE` — 마지막 산출 시각. */
-    last_run_at: string | null;
   } | null;
 }
 
 export interface ReportValuesData {
   market: 'KR' | 'US';
   symbol: string;
-  /** 요청한 절(배치 순서). 응답에 없으면 표의 절에서 읽는다. */
+  /** 회사 이름. */
+  name: string;
+  /** 요청한 절(요청 순서 그대로). */
   sections: string[];
   /** 묶음 시각(RFC 3339 UTC) — 모든 값이 이 시각 기준(PIT). */
   as_of: string;
   layout_revision: string;
   builder_revision: string;
+  /** 이 응답 내용의 주소(입력 · 근거 · 표 · as_of 의 내용 id — 리포트의 bundle_id 와 같은 계산). */
+  data_id: string;
   /** 요청한 절의 표가 읽는 입력 상태. */
   inputs: ReportInput[];
   /** 표 id → 표(응답 순서 = 배치 순서). */
   tables: ReadonlyMap<string, ReportTableData>;
   /** 표가 인용한 근거. */
   evidence: ReadonlyMap<string, ReportEvidence>;
-  /** 공시 요지 상태(리스크 절을 요청했을 때). */
+  /** 공시 요지 상태(리스크 절을 요청했을 때만 — 아니면 null). */
   disclosure_digest: DigestState | null;
-  /** 이 종목의 절 값을 만들지 못한 사유(있으면 표가 없을 수 있다). */
-  blank_reason: string | null;
   unknown_codes: UnknownCode[];
   defects: RowDefect[];
 }
@@ -360,11 +357,11 @@ function causeOrNull(value: unknown, path: string): Cause | null {
 }
 
 /**
- * `lenientMap` 과 같되 묶음 모양(항목마다 `id` 가 있는 배열 — `bundle.tables` · `bundle.evidence`)도 받는다. 절 값 조회 모델
- * (`ui.company_report_data.v1`)은 아직 라우트가 없어, 설계 문서가 말한 "묶음 표와 같은 모양"(배열)과 리포트 라우트의 지도 둘 다 받는다.
+ * 묶음 모양(항목마다 `id` 가 있는 배열 — `bundle.tables` · `bundle.evidence`, 절 값 조회 모델)을 id → 값 지도로. 항목마다 따로 검사하고
+ * 결함 항목만 `defects` 에(리포트 라우트의 id 지도는 `lenientMap`). 배열이 아니면 계약 위반.
  */
 function lenientIndex<T>(ctx: Ctx, value: unknown, path: string, parse: (item: unknown, path: string, key: string) => T): Map<string, T> {
-  if (!Array.isArray(value)) return lenientMap(ctx, value, path, parse);
+  if (!Array.isArray(value)) fail(path, '항목마다 id 가 있는 배열', value);
   const out = new Map<string, T>();
   value.forEach((item, index) => {
     const p = `${path}[${index}]`;
@@ -695,18 +692,11 @@ export function parseCompanyReport(raw: unknown): CompanyReportModel {
   return parseEnvelope(raw, COMPANY_REPORT_SCHEMA, parseReportModelData);
 }
 
-/** RFC 3339 시각(어느 오프셋이든) 또는 null — 요지 상태 표지는 운영 스크립트가 쓰므로 UTC 로 한정하지 않는다. */
-function instantOrNull(value: unknown, path: string): string | null {
-  if (value === null) return null;
-  const s = str(value, path);
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s) || Number.isNaN(Date.parse(s))) fail(path, 'RFC 3339 시각', value);
-  return s;
-}
-
 function digest(ctx: Ctx, value: unknown, path: string): DigestState | null {
   if (value === null) return null;
   const o = obj(value, path);
-  const c = has(o, 'cause', path);
+  // 원인이 없으면 생산자가 키를 쓰지 않는다(`skip_serializing_if`).
+  const c = opt(o, 'cause');
   let cause: DigestState['cause'] = null;
   if (c !== null) {
     const co = obj(c, `${path}.cause`);
@@ -714,9 +704,6 @@ function digest(ctx: Ctx, value: unknown, path: string): DigestState | null {
     cause = {
       code: open(ctx, has(co, 'code', cp), `${cp}.code`, DIGEST_CAUSES, 'digestCause'),
       detail: strOrNull(opt(co, 'detail'), `${cp}.detail`),
-      since: instantOrNull(opt(co, 'since'), `${cp}.since`),
-      why: strOrNull(opt(co, 'why'), `${cp}.why`),
-      last_run_at: instantOrNull(opt(co, 'last_run_at'), `${cp}.last_run_at`),
     };
   }
   return {
@@ -728,10 +715,11 @@ function digest(ctx: Ctx, value: unknown, path: string): DigestState | null {
 }
 
 /**
- * `ui.company_report_data.v1` `data` — 가정(라우트 전, 설계 §G15 를 묶음 모양으로 읽음):
- * `{market, symbol, sections?, as_of, layout_revision, builder_revision, inputs: [InputState], tables: [Table] | {id: Table},
- *  evidence: [Evidence] | {id: Evidence}, disclosure_digest?: {total, digested, pending, cause}, blank_reason?}`.
- * 표·근거는 항목마다 따로 검사한다(결함 항목만 빠짐). 배치 판이 데스크 사본과 다르면 `unknown_codes` 에 남긴다(표는 그대로 그린다).
+ * `ui.company_report_data.v1` `data`(라우트 그대로, `surface_http::company_report::data_route`):
+ * `{schema, market, symbol, name, as_of, sections, layout_revision, builder_revision, data_id, inputs: [InputState], evidence: [Evidence],
+ *  tables: [Table], context: [Context], disclosure_digest: {total, digested, pending, cause?: {code, detail}} | null}`. `context`(인용 안 되는
+ * 맥락)는 LLM 문장이 없는 이 조회에서 쓰지 않는다. 표·근거는 항목마다 따로 검사한다(결함 항목만 빠짐). 배치 판이 데스크 사본과 다르면
+ * `unknown_codes` 에 남긴다(표는 그대로 그린다).
  */
 export function parseReportValuesData(value: unknown, path: string): ReportValuesData {
   const ctx: Ctx = { unknown: [], defects: [] };
@@ -739,20 +727,19 @@ export function parseReportValuesData(value: unknown, path: string): ReportValue
   const tables = lenientIndex(ctx, has(o, 'tables', path), `${path}.tables`, table);
   const layoutRevision = str(has(o, 'layout_revision', path), `${path}.layout_revision`);
   if (layoutRevision !== LAYOUT_REVISION) ctx.unknown.push({ path: `${path}.layout_revision`, vocabulary: 'layoutRevision', code: layoutRevision });
-  const sectionsRaw = opt(o, 'sections');
-  const sections = sectionsRaw === null ? [...new Set([...tables.values()].map((t) => t.section))] : strings(sectionsRaw, `${path}.sections`);
   return {
     market: oneOf(has(o, 'market', path), `${path}.market`, ['KR', 'US'] as const),
     symbol: str(has(o, 'symbol', path), `${path}.symbol`),
-    sections,
+    name: str(has(o, 'name', path), `${path}.name`),
+    sections: strings(has(o, 'sections', path), `${path}.sections`),
     as_of: time(has(o, 'as_of', path), `${path}.as_of`),
     layout_revision: layoutRevision,
     builder_revision: str(has(o, 'builder_revision', path), `${path}.builder_revision`),
+    data_id: str(has(o, 'data_id', path), `${path}.data_id`),
     inputs: list(has(o, 'inputs', path), `${path}.inputs`, (v, p) => input(ctx, v, p)),
     tables,
     evidence: lenientIndex(ctx, has(o, 'evidence', path), `${path}.evidence`, (v, p) => evidence(ctx, v, p)),
-    disclosure_digest: digest(ctx, opt(o, 'disclosure_digest'), `${path}.disclosure_digest`),
-    blank_reason: strOrNull(opt(o, 'blank_reason'), `${path}.blank_reason`),
+    disclosure_digest: digest(ctx, has(o, 'disclosure_digest', path), `${path}.disclosure_digest`),
     unknown_codes: ctx.unknown,
     defects: ctx.defects,
   };

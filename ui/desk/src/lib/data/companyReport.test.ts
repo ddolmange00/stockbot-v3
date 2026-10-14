@@ -1,6 +1,6 @@
 /**
  * 기업 리포트 조회 모델 가드(`ui.company_report.v1`, plan/impl/COMPANY-REPORT.md §6) — 입력은 리포트 소유자(8f)의 합성 예시 문서
- * (`rust/stock-analysis/tests/fixtures/report/company_report.example.{kr,us}.json` @ 53213aa96, 그대로 옮김)를 서버 라우트
+ * (`rust/stock-analysis/tests/fixtures/report/company_report.example.{kr,us}.json` @ 4a2568319 report-layout .3, 그대로 옮김)를 서버 라우트
  * (`surface_http::company_report::report_value`)와 같은 모양으로 싸서(표·근거를 id 지도로, 근거는 서버가 고르는 칸만, 사용량은 합계)
  * 넣는다. 리포트가 없는 상태들(요청 전 · 작성기 한 번도 안 돎 · 대기 · 실패)은 라우트 문구 그대로 손으로 쓴 봉투다.
  * 검사하는 것: 가드가 받아들이는지 · null 을 0 으로 바꾸지 않는지 · 어휘 밖 값을 원문 그대로 두고 모으는지 · 항목 결함이 리포트를
@@ -106,8 +106,10 @@ interface Doc {
   usage: { calls: DocCall[]; cost_usd: number };
   bundle: {
     market: string;
+    name: string;
     as_of: string;
     builder_revision: string;
+    bundle_id: string;
     evidence: (DocEvidence & { value: number | string; decimals?: number | null })[];
     tables: DocTable[];
     inputs: { id: string; status: string; cause: DocCause | null }[];
@@ -708,22 +710,24 @@ function valuesEnvelope(doc: Doc, sections: string[]): { data: Record<string, un
     snapshot_id: '7d1e0f9a2b3c4d5e',
     generated_at: '2026-10-14T06:10:00.000000Z',
     source: { kind: 'LEGACY_IMPORT', files: [] },
+    // `surface_http::company_report::data_route` 의 `data` 그대로(8f f90e60e45 · 290a12a0d) — 요지 상태는 리스크 절을 물었을 때만.
     data: {
+      schema: 'ui.company_report_data.v1',
       market: doc.market,
       symbol: doc.symbol,
-      sections,
+      name: doc.bundle.name,
       as_of: doc.bundle.as_of,
+      sections,
       layout_revision: LAYOUT_REVISION,
       builder_revision: doc.bundle.builder_revision,
+      data_id: doc.bundle.bundle_id,
       inputs: structuredClone(doc.bundle.inputs.filter((i) => reads.has(i.id))),
-      tables: structuredClone(tables),
       evidence: structuredClone(doc.bundle.evidence.filter((e) => cited.has(e.id))),
-      disclosure_digest: {
-        total: 2,
-        digested: 1,
-        pending: 1,
-        cause: { code: 'DIGEST_PAUSED', detail: null, since: '2026-10-05T00:00:00Z', why: '개발 기간 로컬 LLM 정지(정민님 10-05)', last_run_at: null },
-      },
+      tables: structuredClone(tables),
+      context: [],
+      disclosure_digest: sections.includes('risks')
+        ? { total: 2, digested: 1, pending: 1, cause: { code: 'DIGEST_PAUSED', detail: '공시 요지 작업(로컬 모델) 정지 — 2026-10-05부터 · 개발 기간 로컬 LLM 정지(정민님 10-05)' } }
+        : null,
     },
   };
 }
@@ -756,22 +760,25 @@ describe('ui.company_report_data.v1 — 절 값(리포트 없이, 같은 표 모
     const d = parseCompanyReportData(valuesEnvelope(KR, ['risks'])).data;
     expect(d.disclosure_digest).toMatchObject({ total: 2, digested: 1, pending: 1, cause: { code: 'DIGEST_PAUSED' } });
     const line = digestLine(d.disclosure_digest!);
-    expect(line.text.startsWith('공시 2건 · 요지 1건 · 대기 1건 — 공시 요지 작업 정지(')).toBe(true);
-    expect(line.tip).toContain('개발 기간 로컬 LLM 정지');
+    expect(line.text).toBe('공시 2건 · 요지 1건 · 대기 1건 — 공시 요지 작업 정지');
+    expect(line.tip).toContain('2026-10-05부터 · 개발 기간 로컬 LLM 정지');
+    // 원인이 없으면 생산자가 cause 키를 쓰지 않는다.
+    const running = valuesEnvelope(KR, ['risks']);
+    delete (running.data.disclosure_digest as Record<string, unknown>).cause;
+    expect(parseCompanyReportData(running).data.disclosure_digest?.cause).toBeNull();
     expect(digestLine({ total: 3, digested: 3, pending: 0, cause: null })).toEqual({ text: '공시 3건 · 요지 3건', tip: null, known: true });
     for (const code of ['DIGEST_PRODUCER_IDLE', 'DIGEST_LLM_UNAVAILABLE', 'DIGEST_PAUSED']) expect(reportSay('cause', code).known, code).toBe(true);
   });
 
-  it('표·근거가 지도 모양(리포트 라우트와 같은 꼴)으로 와도 받는다 · sections 가 없으면 표의 절에서', () => {
+  it('리스크 절이 아니면 요지 상태 null · 표·근거는 배열만(id 지도는 리포트 라우트의 꼴 — 이 조회에선 계약 위반)', () => {
     const env = valuesEnvelope(US, ['shareholder']);
-    env.data.tables = Object.fromEntries((env.data.tables as DocTable[]).map((t) => [t.id, t]));
-    env.data.evidence = Object.fromEntries((env.data.evidence as DocEvidence[]).map((e) => [e.id, e]));
-    delete env.data.sections;
-    delete env.data.disclosure_digest;
     const d = parseCompanyReportData(env).data;
     expect(d.sections).toEqual(['shareholder']);
+    expect(d.name).toBe(US.bundle.name);
     expect([...d.tables.keys()]).toEqual(['dividends', 'major_holders', 'insider_trades', 'institutional_holders']);
     expect(d.disclosure_digest).toBeNull();
+    env.data.tables = Object.fromEntries((env.data.tables as DocTable[]).map((t) => [t.id, t]));
+    expect(() => parseCompanyReportData(env)).toThrow(ContractError);
   });
 
   it('배치 판이 데스크 사본과 다르면 어휘 밖 값으로 알린다(표는 그대로) · 같은 근거 id 가 두 번이면 그 항목만 결함', () => {
