@@ -42,6 +42,8 @@ export function financialReason(reason: string | null): string {
 export function financialMethod(method: string | null): string {
   const labels: Record<string, string> = { DECLARED_QUARTER: '원자료의 3개월 금액', Q1_YTD_IDENTITY: '1분기 누적 = 3개월',
     YTD_DIFFERENCE: '현재 누적 − 직전 분기 누적', ANNUAL_MINUS_Q3_YTD: '연간 − 3분기 누적',
-    ANNUAL_MINUS_FIRST_THREE_QUARTERS: '연간 − 앞선 세 분기', FOUR_CONSECUTIVE_FISCAL_QUARTERS: '네 연속 회계분기 합계' };
+    ANNUAL_MINUS_FIRST_THREE_QUARTERS: '연간 − 앞선 세 분기', FOUR_CONSECUTIVE_FISCAL_QUARTERS: '네 연속 회계분기 합계',
+    SAME_FLOW_DURATION_PRIOR_YEAR: '같은 길이의 전년 기간 대비',
+    FISCAL_CALENDAR_PRIOR_YEAR: '전년 같은 회계 기간 대비 — 52·53주 회계연도라 끝 날짜가 며칠 다름' };
   return method === null ? '' : labels[method] ?? method;
 }

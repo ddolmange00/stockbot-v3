@@ -55,6 +55,12 @@ function metrics(value: unknown, path: string): Record<FinancialFlowField, Finan
   return Object.fromEntries(FINANCIAL_FLOW_FIELDS.map((field) => [field, metric(has(row, field, path), `${path}.${field}`)])) as Record<FinancialFlowField, FinancialMetric>;
 }
 
+/**
+ * SEC 재무 영수증 규칙 판본 중 이 화면이 읽는 것 — v2 = 같은 길이 기간만, v3 = 52·53주 회계연도의 전년 같은 회계 기간(끝 날짜 7일 이내)도
+ * 전년 대비로 잼(8f 855e201ef, G9). 저장된 v2 영수증은 그대로 유효하다(Rust `staging::FLOW_RECEIPT_RULES` 와 같은 목록).
+ */
+export const SEC_FLOW_RECEIPT_RULES = ['sec-financial-flow.v2.exact_duration', 'sec-financial-flow.v3.fiscal_calendar_yoy'] as const;
+
 export function parseFinancialComparison(value: unknown, path = 'financial_comparison'): FinancialComparison | null {
   if (value === null) return null;
   const root = obj(value, path);
@@ -93,7 +99,8 @@ export function parseFinancialComparison(value: unknown, path = 'financial_compa
       continue;
     }
     const source = obj(input.flow_receipt_source, `${inputPath}.flow_receipt_source`);
-    if (rule !== 'financial-comparison.v2.exact_flow_duration' || source.path !== `/financial_periods/${index}/flow_receipt` || source.rule_version !== 'sec-financial-flow.v2.exact_duration' || source.publication_clock !== 'SEC_FILED_DATE_NOT_SYSTEM_AVAILABILITY' || typeof source.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(source.sha256)) fail(inputPath, '지원 판본·원 경로·내용 지문·접수일 한계', source);
+    const receiptRule = typeof source.rule_version === 'string' ? source.rule_version : null;
+    if (rule !== 'financial-comparison.v2.exact_flow_duration' || source.path !== `/financial_periods/${index}/flow_receipt` || receiptRule === null || !(SEC_FLOW_RECEIPT_RULES as readonly string[]).includes(receiptRule) || source.publication_clock !== 'SEC_FILED_DATE_NOT_SYSTEM_AVAILABILITY' || typeof source.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(source.sha256)) fail(inputPath, '지원 판본·원 경로·내용 지문·접수일 한계', source);
     const fields = obj(input.flow_periods, `${inputPath}.flow_periods`);
     const names = [...FINANCIAL_FLOW_FIELDS.filter((field) => field !== 'free_cash_flow'), 'gross_profit', 'capital_expenditure', 'eps'];
     if (Object.keys(fields).length !== names.length) fail(inputPath, '누락 없는 8개 SEC 기간 계정', fields);

@@ -22,7 +22,7 @@
     "rows": "r-2 … r0 … r+2"
   },
   "keyed_row_id": "the item's own identity (ticker, receipt number, holder), else its ordinal in the order the bundle states",
-  "layout_revision": "report-layout.2026-10-14.1",
+  "layout_revision": "report-layout.2026-10-14.2",
   "period_columns": {
     "ANNUAL": "<YYYY>A reported, then <YYYY>E consensus; oldest first",
     "QUARTERS": "<YYYY>Q<n> reported, then <YYYY>Q<n>E consensus; oldest first"
@@ -934,6 +934,18 @@
                 "markets": "BOTH"
               },
               {
+                "id": "debt_ratio",
+                "kind": "pct",
+                "label": "부채비율",
+                "markets": "BOTH"
+              },
+              {
+                "id": "current_ratio",
+                "kind": "pct",
+                "label": "유동비율",
+                "markets": "BOTH"
+              },
+              {
                 "id": "net_debt_to_ebitda",
                 "kind": "multiple",
                 "label": "순차입금 / EBITDA",
@@ -1344,7 +1356,9 @@
           "id": "peers",
           "inputs": [
             "peers",
-            "valuation"
+            "valuation",
+            "quote",
+            "financials_annual"
           ],
           "kind": null,
           "markets": "BOTH",

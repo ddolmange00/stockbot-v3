@@ -5854,6 +5854,136 @@
       {
         "available_at": "2026-03-15T00:00:00.000000Z",
         "decimals": 1,
+        "display": "5.6%",
+        "grade": "A",
+        "id": "FIN-2021A-DEBT_RATIO",
+        "input": "statements",
+        "label": "2021A 부채비율",
+        "source": "코드 계산 (10-K)",
+        "source_url": null,
+        "unit": "pct",
+        "value": 5.6
+      },
+      {
+        "available_at": "2026-03-15T00:00:00.000000Z",
+        "decimals": 1,
+        "display": "10.7%",
+        "grade": "A",
+        "id": "FIN-2022A-DEBT_RATIO",
+        "input": "statements",
+        "label": "2022A 부채비율",
+        "source": "코드 계산 (10-K)",
+        "source_url": null,
+        "unit": "pct",
+        "value": 10.7
+      },
+      {
+        "available_at": "2026-03-15T00:00:00.000000Z",
+        "decimals": 1,
+        "display": "10.0%",
+        "grade": "A",
+        "id": "FIN-2023A-DEBT_RATIO",
+        "input": "statements",
+        "label": "2023A 부채비율",
+        "source": "코드 계산 (10-K)",
+        "source_url": null,
+        "unit": "pct",
+        "value": 10.0
+      },
+      {
+        "available_at": "2026-03-15T00:00:00.000000Z",
+        "decimals": 1,
+        "display": "22.1%",
+        "grade": "A",
+        "id": "FIN-2024A-DEBT_RATIO",
+        "input": "statements",
+        "label": "2024A 부채비율",
+        "source": "코드 계산 (10-K)",
+        "source_url": null,
+        "unit": "pct",
+        "value": 22.1
+      },
+      {
+        "available_at": "2026-03-15T00:00:00.000000Z",
+        "decimals": 1,
+        "display": "11.3%",
+        "grade": "A",
+        "id": "FIN-2025A-DEBT_RATIO",
+        "input": "statements",
+        "label": "2025A 부채비율",
+        "source": "코드 계산 (10-K)",
+        "source_url": null,
+        "unit": "pct",
+        "value": 11.3
+      },
+      {
+        "available_at": "2026-03-15T00:00:00.000000Z",
+        "decimals": 1,
+        "display": "14.3%",
+        "grade": "A",
+        "id": "FIN-2021A-CURRENT_RATIO",
+        "input": "statements",
+        "label": "2021A 유동비율",
+        "source": "코드 계산 (10-K)",
+        "source_url": null,
+        "unit": "pct",
+        "value": 14.3
+      },
+      {
+        "available_at": "2026-03-15T00:00:00.000000Z",
+        "decimals": 1,
+        "display": "11.2%",
+        "grade": "A",
+        "id": "FIN-2022A-CURRENT_RATIO",
+        "input": "statements",
+        "label": "2022A 유동비율",
+        "source": "코드 계산 (10-K)",
+        "source_url": null,
+        "unit": "pct",
+        "value": 11.2
+      },
+      {
+        "available_at": "2026-03-15T00:00:00.000000Z",
+        "decimals": 1,
+        "display": "6.6%",
+        "grade": "A",
+        "id": "FIN-2023A-CURRENT_RATIO",
+        "input": "statements",
+        "label": "2023A 유동비율",
+        "source": "코드 계산 (10-K)",
+        "source_url": null,
+        "unit": "pct",
+        "value": 6.6
+      },
+      {
+        "available_at": "2026-03-15T00:00:00.000000Z",
+        "decimals": 1,
+        "display": "20.3%",
+        "grade": "A",
+        "id": "FIN-2024A-CURRENT_RATIO",
+        "input": "statements",
+        "label": "2024A 유동비율",
+        "source": "코드 계산 (10-K)",
+        "source_url": null,
+        "unit": "pct",
+        "value": 20.3
+      },
+      {
+        "available_at": "2026-03-15T00:00:00.000000Z",
+        "decimals": 1,
+        "display": "17.1%",
+        "grade": "A",
+        "id": "FIN-2025A-CURRENT_RATIO",
+        "input": "statements",
+        "label": "2025A 유동비율",
+        "source": "코드 계산 (10-K)",
+        "source_url": null,
+        "unit": "pct",
+        "value": 17.1
+      },
+      {
+        "available_at": "2026-03-15T00:00:00.000000Z",
+        "decimals": 1,
         "display": "1.6배",
         "grade": "A",
         "id": "FIN-2021A-NET_DEBT_TO_EBITDA",
@@ -11728,6 +11858,48 @@
           {
             "cells": [
               {
+                "evidence_id": "FIN-2021A-DEBT_RATIO"
+              },
+              {
+                "evidence_id": "FIN-2022A-DEBT_RATIO"
+              },
+              {
+                "evidence_id": "FIN-2023A-DEBT_RATIO"
+              },
+              {
+                "evidence_id": "FIN-2024A-DEBT_RATIO"
+              },
+              {
+                "evidence_id": "FIN-2025A-DEBT_RATIO"
+              }
+            ],
+            "id": "debt_ratio",
+            "label": "부채비율"
+          },
+          {
+            "cells": [
+              {
+                "evidence_id": "FIN-2021A-CURRENT_RATIO"
+              },
+              {
+                "evidence_id": "FIN-2022A-CURRENT_RATIO"
+              },
+              {
+                "evidence_id": "FIN-2023A-CURRENT_RATIO"
+              },
+              {
+                "evidence_id": "FIN-2024A-CURRENT_RATIO"
+              },
+              {
+                "evidence_id": "FIN-2025A-CURRENT_RATIO"
+              }
+            ],
+            "id": "current_ratio",
+            "label": "유동비율"
+          },
+          {
+            "cells": [
+              {
                 "evidence_id": "FIN-2021A-NET_DEBT_TO_EBITDA"
               },
               {
@@ -12302,7 +12474,9 @@
         "id": "peers",
         "inputs": [
           "peers",
-          "valuation"
+          "valuation",
+          "quote",
+          "financials_annual"
         ],
         "note": "같은 업종에서 시가총액이 가까운 순 · 현재값 비교(스냅샷 2026-10-13)",
         "rows": [
