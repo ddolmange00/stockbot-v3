@@ -7,11 +7,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
-use stock_analysis::report::contract::{Bundle, CheckCode};
+use stock_analysis::report::contract::{Bundle, CheckCode, DraftSentence, Report};
 use stock_host::report::config::ReportConfig;
 use stock_host::report::engine::Engine;
 use stock_host::report::queue::{self, Enqueued, State};
-use stock_host::report::worker::write_report;
+use stock_host::report::worker::{assemble, write_report};
 use stock_stream::config::SecretString;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -47,8 +47,15 @@ fn sentence(
     text: &str,
     ids: &[&str],
 ) -> Value {
+    // A view's stance is the words it opens with.
+    let stance = match text.split(" — ").next() {
+        Some("매수 관점") if role == "VIEW" => json!("POSITIVE"),
+        Some("관망") if role == "VIEW" => json!("NEUTRAL"),
+        Some("비중 축소 관점") if role == "VIEW" => json!("NEGATIVE"),
+        _ => Value::Null,
+    };
     json!({"section": section, "index": index, "role": role, "horizon": horizon,
-           "kind": if role == "VIEW" { "OPINION" } else { "FACT" },
+           "stance": stance, "kind": if role == "VIEW" { "OPINION" } else { "FACT" },
            "text": text, "evidence_ids": ids, "needs": null})
 }
 
@@ -508,4 +515,50 @@ fn the_key_is_read_by_its_name_only_and_a_missing_file_is_its_cause() {
         "Debug never shows the key"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The layout's example documents (`stock-analysis` `tests/fixtures/report`, the desk's
+/// contract) are what the worker assembles from their bundle and sentences.
+#[test]
+fn the_layout_examples_are_what_the_worker_assembles() {
+    for name in [
+        "company_report.example.kr.json",
+        "company_report.example.us.json",
+    ] {
+        let path = repo()
+            .join("rust/stock-analysis/tests/fixtures/report")
+            .join(name);
+        let report: Report =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect(name)).expect(name);
+        let bundle: Bundle = serde_json::from_value(report.bundle.clone()).expect("its bundle");
+        let sentences = report
+            .sections
+            .iter()
+            .flat_map(|section| {
+                section.sentences.iter().map(move |s| {
+                    let draft = DraftSentence {
+                        section: section.id.clone(),
+                        index: s.index,
+                        role: s.role,
+                        horizon: s.horizon,
+                        stance: s.stance,
+                        kind: s.kind,
+                        text: s.text.clone(),
+                        evidence_ids: s.evidence_ids.clone(),
+                        needs: s.needs.clone(),
+                    };
+                    (draft, s.check.clone(), s.rewritten)
+                })
+            })
+            .collect();
+        let again = assemble(
+            &bundle,
+            sentences,
+            report.usage.clone(),
+            &report.model,
+            &report.prompt_revision,
+        );
+        assert_eq!(again.sections, report.sections, "{name}");
+        assert_eq!(again.check, report.check, "{name}");
+    }
 }

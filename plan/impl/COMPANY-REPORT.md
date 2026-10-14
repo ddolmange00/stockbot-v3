@@ -33,6 +33,17 @@
 - 표가 비면 그 표는 입력의 원인 코드(`inputs[].cause`)를 갖는다. 원천이 정말 없을 때만 원인 코드다(없는 생산자는 만든다 — §4).
 - `views` 표지: 화면에 'LLM 의견 — 봇 판단과 무관'.
 
+### 1-1. 배치 계약 `report_layout.v1` (리드 08 2026-10-14 — 데스크가 짓는 기준)
+
+- 정본 = `rust/stock-analysis/src/report/layout.rs` `TABLES`(절마다 표·행·열·칸 종류, 시장별). 데스크가 읽는 문서 = `layout::document()` → 골든 `rust/stock-analysis/tests/fixtures/report/report_layout.v1.json`. 합성 예시 문서 = 같은 폴더 `company_report.example.{kr,us}.json`(KR = R2/R3 입력 결측으로 빈 표 포함, US = 거의 채움) — 배치에 맞고, 저장된 검사 결과가 검사기 그대로이며, 워커가 같은 모양으로 조립함을 시험이 잡는다.
+- 닫힘: 묶음은 그 시장의 표를 이 순서로 전부, 그것만 갖는다(다른 시장 표는 없음 — KR `flows`, US `institutional_holders`). 빌더의 마지막 단계 `layout::shape`: 못 만든 표는 `blank` = 첫 결측 입력의 원인 + 모든 칸 빈칸, 못 만든 고정 행은 빈칸 행(입력이 다 있는데 비면 `LAYOUT_NOT_BUILT` = 빌더 공백). `layout::conform` 위반이 하나라도 있으면 빌더가 묶음을 거부한다(데스크는 배치만 그린다).
+- 주소: 칸 = `<표>.<행>.<열>`. 항목 행의 id = 항목 자신의 식별(티커·접수번호·보유자), 없으면 묶음이 적은 순번. 근거 id = 사실 하나에 id 하나(`FIN-2025A-REVENUE`) — 같은 사실을 보이는 모든 표와 문장이 같은 id 를 인용한다. 기간 열 = `<YYYY>A`·`<YYYY>E`, `<YYYY>Q<n>`·`<YYYY>Q<n>E`(오래된 것부터, 컨센서스는 뒤).
+- 그리기 종류: `PERIOD_GRID`(기간 가로·지표 세로) · `SCENARIO`(bear·base·bull) · `STATS`(라벨 → 값) · `MATRIX`(민감도 격자, `r0`·`c0` = 기준, 축 값은 묶음의 행·열 라벨) · `LIST`(항목 행). 칸 종류 = 열의 것 → 행의 것 → 표의 것, 근거 `unit` 과 맞아야 한다(`money`·`per_share` = 시장 통화).
+- 투자 의견 = cover `VIEW` 문장의 `stance`(`POSITIVE` 매수 관점 · `NEUTRAL` 관망 · `NEGATIVE` 비중 축소 관점, 기간마다 하나) — 문장 첫 말과 같아야 하고 아니면 재작성 요청(`worker::missing_cover`). 화면 표지 'LLM 의견 — 봇 판단과 무관', 데스크는 자체 등급을 만들지 않는다.
+- 배수 기준(G4): `valuation_basis` 가 기준 가격·날짜·EPS·BPS·주당 매출과 그 기간(TTM / 회계연도)을 적는다 — 리포트와 데스크의 모든 PER·PBR·PSR 은 이 기준 하나로 나눈 값이다.
+- 공시 행(G11·G12): 날짜·제목·분류(공시 커널 범주, 공개 제목에서 읽음 — 러너 상태 아님)·규칙 효과·요지 상태(있음 / 대기 — 원인). 보유 여부 표지는 묶음에 넣지 않는다(금지 키 — 데스크가 자기 보유 뷰와 합친다).
+- 바꾸면 `LAYOUT_REVISION` 을 올리고 골든을 다시 만들며(`STOCK_ANALYSIS_UPDATE_GOLDEN=report_layout`), 데스크(84)에 알린다.
+
 ## 2. 데이터 묶음 `company_report_bundle.v1` (코드만, PIT)
 
 만드는 곳: stock-host `report::bundle` (데스크 read model 의 읽기 함수 재사용). 진단용 CLI `stock-surface report-bundle --market --symbol [--as-of]` → stdout JSON.
@@ -198,7 +209,7 @@
                  "fallback_calls", "cost_notes": [] },
       "sections": [ /* 문서 sections 그대로 */ ],
       "tables": { "<table id>": { /* 묶음 표 그대로 */ } },
-      "evidence": { "<id>": { "label", "display", "unit", "grade", "source", "source_url", "available_at", "input" } }
+      "evidence": { "<id>": { "label", "value", "decimals", "display", "unit", "grade", "source", "source_url", "available_at", "input" } }
     },
     "revisions": [ { "report_id", "as_of", "model", "check_status", "created_at" } ]
   },
@@ -220,3 +231,5 @@
 ## 8. 단계 (결정 d·개정, 전부 이번 최종형)
 
 R1 엔진·검사기·큐·저장·라우트·워커 + 묶음(있는 데이터·차트 사실·요청 때 밴드) + valuation.rs → §16 B → R2 (N3·N4·N5) → R3 (N1·N6·N7·N8).
+
+- **배치 적합(내용 단계) — 최종 빌드 전 필수**(리드 08 2026-10-14): 배치 계약(§1-1, 53213aa96) 뒤 `Builder::finish` 가 배치를 어긴 묶음을 거부한다. 지금 배치에 맞는 R1 절은 차트(`chart`·`chart_levels`)뿐이라, 나머지 R1 절(실적·재무·사업·밸류에이션·주주·희석·수급·달력·리스크)을 배치의 표·행·열로 옮기고 R2/R3 생산자를 붙이는 일이 끝나기 전에는 실제 리포트가 나오지 않는다. 새 동작은 큰 파일에 덧붙이지 않고 절마다 자기 모듈(`report/bundle/sections/<절>.rs`)에 둔다. 완료 = 실제 묶음 고정 입력(KR·US)에서 `conform` 위반 0 · `LAYOUT_NOT_BUILT` 0.

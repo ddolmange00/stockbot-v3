@@ -104,7 +104,9 @@ impl FeatureLayer {
 fn fits(kind: ColumnKind, value: &Value) -> bool {
     matches!(
         (kind, value),
-        (ColumnKind::Bool, Value::Bool(_)) | (ColumnKind::Number(_), Value::Number(_))
+        (ColumnKind::Bool, Value::Bool(_))
+            | (ColumnKind::Number(_), Value::Number(_))
+            | (ColumnKind::Code(_), Value::Code(_))
     )
 }
 
@@ -134,7 +136,14 @@ fn column(kind: ColumnKind, cells: &[Cell], subjects: usize) -> Column {
                 })
                 .collect(),
         ),
-        ColumnKind::Code(_) => Column::Code(vec![None; subjects]),
+        ColumnKind::Code(_) => Column::Code(
+            (0..subjects)
+                .map(|i| match cells.get(i) {
+                    Some(Ok(Value::Code(value))) => Some(value.clone()),
+                    _ => None,
+                })
+                .collect(),
+        ),
     }
 }
 

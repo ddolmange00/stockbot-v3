@@ -712,6 +712,10 @@ def produce_us_company_analysis(
                     price_as_of=inner.pit_cutoff,
                     bar_revision=series.bar_set_id if series is not None else raw_series.bar_set_id,
                     daily_basis=daily_basis,
+                    # 밸류에이션 배수의 가격 = 완료 일봉의 마지막 종가(G4 — 장중 price 가 아님).
+                    completed_close=(
+                        series.bars[-1].close if series is not None and series.bars else None
+                    ),
                     intraday_bar_revision=(
                         intraday[_INTRADAY_INTERVAL].bar_set_id
                         if _INTRADAY_INTERVAL in intraday else None
@@ -890,37 +894,21 @@ def produce_us_company_analysis(
         market_snapshot: MarketSnapshot | None,
         financial_periods: tuple[FinancialPeriod, ...],
     ) -> ValuationSnapshot | None:
-        """PER/EPS 는 compute_valuation SSOT(연간 EPS+현재가). PBR 은 소스별 정본으로 파생한다(SU-4):
+        """compute_valuation(G4 기준 하나) 에 SEC 주식수를 분모로 넘긴다 — KIS 해외 현재가 응답에는
+        주식수가 없어 SEC companyfacts(희석 가중평균 또는 발행 보통주, ``shares_basis`` 로 표기)가 채운다.
 
-        · SEC 재무 = **정본**. 최신 재무상태표 자기자본 ÷ 주식수 = BPS → 현재가/BPS = PBR.
-          소스 라벨 ``sec``. (KR 은 KIS 현재가에 주식수가 있어 compute_valuation 이 자체 산출하지만,
-          미장 KIS 해외 현재가 응답에는 주식수가 없어 SEC companyfacts 로 분모를 채운다.)
-        · SEC 미덮음(CIK 부재)으로 Finnhub 가 재무 소스면 Finnhub 연간 PBR 을 스탬프한다(BPS 없음 ·
-          소스 라벨 ``finnhub``). 두 소스를 혼입하지 않는다(provenance 정본 통일).
+        SEC 재무가 없고(CIK 부재) Finnhub 가 재무 소스면, 기준이 PBR 을 내지 못할 때만 Finnhub 연간 PBR 을
+        그것이라고 표기해 스탬프한다(BPS 없음 · 소스 라벨 ``finnhub`` — 재무 없는 1단의 참조 근사와 같은 자리).
         """
-        base = compute_valuation(market_snapshot, financial_periods)
-        if base is None or market_snapshot is None or not financial_periods:
-            return base
-        is_sec = financial_periods[0].source_revision.startswith("sec:")
         facts = _sec_facts()
-        if base.pbr is None and is_sec and facts is not None:
-            inputs = latest_book_value_inputs(facts)
-            if (
-                inputs is not None
-                and market_snapshot.price_currency == financial_periods[0].currency
-                and inputs.shares > 0
-            ):
-                bps = inputs.equity / inputs.shares
-                if math.isfinite(bps) and bps > 0:
-                    return replace(
-                        base,
-                        pbr=market_snapshot.price / bps,
-                        bps=bps,
-                        shares_outstanding=inputs.shares,
-                        shares_basis=inputs.shares_basis,
-                        bps_source="sec",
-                        pbr_source="sec",
-                    )
+        inputs = latest_book_value_inputs(facts) if facts is not None else None
+        shares = (
+            (inputs.shares, inputs.shares_basis)
+            if inputs is not None and inputs.shares > 0 else None
+        )
+        base = compute_valuation(market_snapshot, financial_periods, shares=shares)
+        if base is None or not financial_periods:
+            return base
         fin = finnhub_cache.get("financials")
         if (
             base.pbr is None
@@ -928,7 +916,11 @@ def produce_us_company_analysis(
             and fin.pb_annual is not None
             and financial_periods[0].source_revision.startswith("finnhub_")
         ):
-            return replace(base, pbr=fin.pb_annual, pbr_source="finnhub")
+            # The stamp stands in for the basis's PBR, so its gap goes (a value and a gap never both).
+            return replace(
+                base, pbr=fin.pb_annual, pbr_source="finnhub",
+                basis_gaps=tuple(gap for gap in base.basis_gaps if gap[0] != "pbr"),
+            )
         return base
 
     def short_loader(inner: CompanyAnalysisRequest):

@@ -37,6 +37,42 @@ pub struct Peer {
     pub pbr: Option<f64>,
     /// Market cap.
     pub market_cap: Option<f64>,
+    /// PSR (market cap / the latest annual revenue).
+    pub psr: Option<f64>,
+    /// ROE % (the latest annual net income / equity).
+    pub roe: Option<f64>,
+    /// Operating margin % (the latest annual).
+    pub operating_margin: Option<f64>,
+    /// Revenue YoY % (the latest annual, as filed).
+    pub revenue_yoy: Option<f64>,
+}
+
+/// The latest annual period of a stage-1 document's `financial_periods`: `(revenue, operating
+/// profit, net income, equity, revenue YoY %)`, amounts in base units.
+fn latest_annual(doc: &Map<String, Value>) -> Option<[Option<f64>; 5]> {
+    let periods = doc.get("financial_periods")?.as_array()?;
+    let latest = periods
+        .iter()
+        .filter(|p| p.get("period_type").and_then(Value::as_str) == Some("ANNUAL"))
+        .max_by_key(|p| {
+            p.get("fiscal_year")
+                .and_then(Value::as_i64)
+                .unwrap_or(i64::MIN)
+        })?;
+    let unit = latest.get("unit").and_then(Value::as_f64).unwrap_or(1.0);
+    let field = |key: &str| {
+        latest
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+    };
+    Some([
+        field("revenue").map(|v| v * unit),
+        field("operating_profit").map(|v| v * unit),
+        field("net_income").map(|v| v * unit),
+        field("total_equity").map(|v| v * unit),
+        field("revenue_yoy_pct"),
+    ])
 }
 
 /// Everything a bundle reads, or why not.
@@ -80,6 +116,260 @@ pub struct Sources {
     /// The desk pattern's facts on the last completed D1 bar ([`super::chart::desk_pattern`]),
     /// or why none (`DESK_PATTERN_NOT_CONFIGURED`: the worker was given no deployment).
     pub pattern: Result<Value, Cause>,
+    /// The disclosure digest producer's state (G11).
+    pub digests: DigestProducer,
+    /// The instrument's KSD corporate schedule known at the instant (KR; empty for US — the
+    /// depository is Korea's), or why none.
+    pub ksd: Result<Vec<KsdEvent>, Cause>,
+}
+
+/// One KSD corporate schedule event (`events.v1` `source=kis_ksd`, `CORPORATE_SCHEDULE`): its
+/// latest revision known at the instant.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KsdEvent {
+    /// The event's key (its kind and the source's hash, stable across revisions).
+    pub key: String,
+    /// The KSD schedule kind (`dividend`, `sharehld-meet`, `mand-deposit` …).
+    pub kind: String,
+    /// The kind in the source's words (`배당`, `주주총회`, `의무예치` …).
+    pub kind_ko: String,
+    /// The source row as published.
+    pub row: Map<String, Value>,
+    /// When this system knew it, UTC ns.
+    pub available_ns: i64,
+}
+
+/// The years of KSD partitions a schedule as of `as_of_ns` reads: the instant's and the one
+/// before (a release announced last year).
+fn ksd_years(as_of_ns: i64) -> [i32; 2] {
+    let year = date_of_ns(as_of_ns).year();
+    [year - 1, year]
+}
+
+/// `symbol`'s KSD corporate schedule as known at `as_of_ns` (module doc of [`KsdEvent`]): the
+/// depository's rows whose short code is the symbol, each at its latest revision. A partition with
+/// quarantined files refuses (a schedule read short would hide an event).
+fn read_ksd(canonical: &Path, symbol: &str, as_of_ns: i64) -> Result<Vec<KsdEvent>, Cause> {
+    use arrow::array::{Array, Int64Array, StringArray, UInt32Array};
+    let unreadable = |what: String| cause("KSD_SCHEDULE_UNREADABLE", what);
+    let mut latest: BTreeMap<String, (u32, KsdEvent)> = BTreeMap::new();
+    let mut read_any = false;
+    for year in ksd_years(as_of_ns) {
+        let partition = format!("market=KR/source=kis_ksd/period={year:04}");
+        let batches = match stock_analysis::ingest::read_committed(canonical, "events", &partition)
+        {
+            Ok(Some((_, batches))) => batches,
+            Ok(None) => continue,
+            Err(e) => return Err(unreadable(format!("{partition}: {e}"))),
+        };
+        read_any = true;
+        for batch in &batches {
+            let column = |name: &str| {
+                batch
+                    .column_by_name(name)
+                    .ok_or_else(|| unreadable(format!("{partition}: no column {name}")))
+            };
+            let ids = column("source_event_id")?;
+            let ids = ids
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .ok_or_else(|| unreadable("source_event_id is not Utf8".into()))?;
+            let available = column("available_at_ns")?;
+            let available = available
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .ok_or_else(|| unreadable("available_at_ns is not Int64".into()))?;
+            let revisions = column("revision")?;
+            let revisions = revisions
+                .as_any()
+                .downcast_ref::<UInt32Array>()
+                .ok_or_else(|| unreadable("revision is not UInt32".into()))?;
+            let payloads = column("payload_json")?;
+            let payloads = payloads
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .ok_or_else(|| unreadable("payload_json is not Utf8".into()))?;
+            for i in 0..batch.num_rows() {
+                if available.is_null(i) || available.value(i) > as_of_ns {
+                    continue;
+                }
+                let payload: Value = serde_json::from_str(payloads.value(i))
+                    .map_err(|e| unreadable(format!("{partition}: payload: {e}")))?;
+                let Some(row) = payload["row"].as_object() else {
+                    continue;
+                };
+                if row.get("sht_cd").and_then(Value::as_str).map(str::trim) != Some(symbol) {
+                    continue;
+                }
+                let id = ids.value(i);
+                let revision = revisions.value(i);
+                if latest.get(id).is_some_and(|(held, _)| *held >= revision) {
+                    continue;
+                }
+                let kind = payload["type"].as_str().unwrap_or("").to_owned();
+                let hash = id.rsplit(':').next().unwrap_or(id);
+                latest.insert(
+                    id.to_owned(),
+                    (
+                        revision,
+                        KsdEvent {
+                            key: format!("{kind}-{}", hash.chars().take(12).collect::<String>()),
+                            kind,
+                            kind_ko: payload["type_ko"].as_str().unwrap_or("").to_owned(),
+                            row: row.clone(),
+                            available_ns: available.value(i),
+                        },
+                    ),
+                );
+            }
+        }
+    }
+    if !read_any {
+        return Err(cause(
+            "KSD_SCHEDULE_NOT_COMMITTED",
+            "예탁원 일정(events.v1 kis_ksd)이 이 기간에 커밋되지 않음",
+        ));
+    }
+    Ok(latest.into_values().map(|(_, event)| event).collect())
+}
+
+/// The disclosure digest producer's output, below the repository root
+/// (`stockbot.analysis.semantic.disclosures`).
+pub const DIGEST_OUTPUT: &str = "data/observe/semantic/disclosure_semantic.json";
+/// The operator's pause of the local-model jobs (`scripts/ops/llm_jobs.ps1`): `{since, why}`.
+pub const DIGEST_PAUSE_MARKER: &str = "data/state/semantic/llm_paused.json";
+
+/// The disclosure digest producer's state (G11): its last output, its model then, the operator's
+/// pause.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DigestProducer {
+    /// The last output's instant, UTC ns.
+    pub last_run_ns: Option<i64>,
+    /// The local model's state in that run (`AVAILABLE`, `UNAVAILABLE` …).
+    pub llm_status: Option<String>,
+    /// The operator's pause: (since, why).
+    pub paused: Option<(String, String)>,
+}
+
+/// [`DigestProducer`] below `root`: what the files say (an unreadable file states nothing).
+fn read_digest_producer(root: &Path) -> DigestProducer {
+    #[derive(serde::Deserialize)]
+    struct Output {
+        generated_at_utc: Option<String>,
+        llm: Option<Llm>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Llm {
+        status: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Pause {
+        since: String,
+        why: String,
+    }
+    fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+        let file = std::fs::File::open(path).ok()?;
+        serde_json::from_reader(std::io::BufReader::new(file)).ok()
+    }
+    let output: Option<Output> = read(&root.join(DIGEST_OUTPUT));
+    let paused: Option<Pause> = read(&root.join(DIGEST_PAUSE_MARKER));
+    DigestProducer {
+        last_run_ns: output
+            .as_ref()
+            .and_then(|o| o.generated_at_utc.as_deref())
+            .and_then(filed_instant_ns),
+        llm_status: output.and_then(|o| o.llm).and_then(|l| l.status),
+        paused: paused.map(|p| (p.since, p.why)),
+    }
+}
+
+/// What a build reads beyond the stored analysis and its filed periods (always read): every
+/// source for the report's bundle, only the requested sections' for the desk's report data
+/// ([`super::build_sections`], G15). A source left unread is a gap that says so
+/// (`NOT_REQUESTED`), in a table the answer then leaves out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Needs {
+    /// The D1 views (the quote, the returns, the bands, the beta) and the raw closes.
+    pub series: bool,
+    /// The listed shares' history.
+    pub shares: bool,
+    /// The risk-free rate.
+    pub risk_free: bool,
+    /// The sector peers.
+    pub peers: bool,
+    /// The cash dividends.
+    pub dividends: bool,
+    /// The desk pattern (the chart facts).
+    pub pattern: bool,
+    /// The KSD corporate schedule (`events.v1` `kis_ksd`: dividends, meetings, lockups …).
+    pub ksd: bool,
+}
+
+impl Needs {
+    /// Every source (the report's bundle).
+    pub const ALL: Needs = Needs {
+        series: true,
+        shares: true,
+        risk_free: true,
+        peers: true,
+        dividends: true,
+        pattern: true,
+        ksd: true,
+    };
+
+    /// What `sections` read — each one's own sources and those of the facts it cites (the cover
+    /// cites the quote, the valuation and the dividend yield; the peers' first row the quote).
+    pub fn of(sections: &[&str]) -> Needs {
+        let mut needs = Needs {
+            series: false,
+            shares: false,
+            risk_free: false,
+            peers: false,
+            dividends: false,
+            pattern: false,
+            ksd: false,
+        };
+        for section in sections {
+            match *section {
+                "cover" => {
+                    needs.series = true;
+                    needs.shares = true;
+                    needs.risk_free = true;
+                    needs.dividends = true;
+                }
+                "valuation" => {
+                    needs.series = true;
+                    needs.shares = true;
+                    needs.risk_free = true;
+                    needs.peers = true;
+                }
+                "shareholder" => {
+                    needs.series = true;
+                    needs.shares = true;
+                    needs.dividends = true;
+                }
+                "market" => {
+                    needs.series = true;
+                    needs.pattern = true;
+                }
+                "calendar" => {
+                    needs.dividends = true;
+                    needs.ksd = true;
+                }
+                "dilution" => needs.ksd = true,
+                _ => {}
+            }
+        }
+        needs
+    }
+}
+
+/// A source this build does not read ([`Needs`]).
+fn not_requested<T>(what: &str) -> Result<T, Cause> {
+    Err(cause(
+        "NOT_REQUESTED",
+        format!("{what} — 이 조회가 요청한 절이 쓰지 않아 읽지 않음"),
+    ))
 }
 
 /// The date a market's dividends are keyed by — the key `stock_data::adjust::dividend_events`
@@ -176,59 +466,87 @@ impl Sources {
         symbol: &str,
         as_of_ns: i64,
         runtime: Option<&RuntimeConfig>,
+        needs: Needs,
     ) -> Result<Sources, String> {
         let market_id = MarketId::from_code(market).map_err(|e| e.to_string())?;
         let lake = analysis_lake(root);
         let (doc, doc_cutoff_ns, periods, snapshot) = read_document(&lake, market, symbol);
-        let mut refs = ReferenceBook::from_lake(lake.clone());
-        let _ = refs.refresh(&[market_id], as_of_ns);
-        let sector_key = match market_id {
-            MarketId::Kr => {
-                crate::composition::derive_grade::sector_code_of(&refs, market_id, symbol, as_of_ns)
-            }
-            MarketId::Us => {
-                crate::composition::derive_grade::sector_of(&refs, market_id, symbol, as_of_ns)
-            }
+        // The sector and the board: what the lanes and the peers are chosen by.
+        let (sector_key, board) = if needs.series || needs.peers {
+            let mut refs = ReferenceBook::from_lake(lake.clone());
+            let _ = refs.refresh(&[market_id], as_of_ns);
+            let sector_key = match market_id {
+                MarketId::Kr => crate::composition::derive_grade::sector_code_of(
+                    &refs, market_id, symbol, as_of_ns,
+                ),
+                MarketId::Us => {
+                    crate::composition::derive_grade::sector_of(&refs, market_id, symbol, as_of_ns)
+                }
+            };
+            let board =
+                crate::composition::derive_grade::board_of(&refs, market_id, symbol, as_of_ns);
+            (sector_key, board)
+        } else {
+            (None, None)
         };
-        let board = crate::composition::derive_grade::board_of(&refs, market_id, symbol, as_of_ns);
-        drop(refs);
         let market_index = match (market_id, board.as_deref()) {
             (MarketId::Kr, Some(b)) if b.eq_ignore_ascii_case("KOSDAQ") => "KOSDAQ",
             (MarketId::Kr, _) => "KOSPI",
             (MarketId::Us, _) => "SPY",
         }
         .to_owned();
-        let sector_index = pick_sector_index(root, market_id, sector_key.as_deref());
+        let sector_index = if needs.series {
+            pick_sector_index(root, market_id, sector_key.as_deref())
+        } else {
+            not_requested("업종 지수")
+        };
         let mut wanted: HashSet<String> = [symbol.to_owned(), market_index.clone()].into();
         if let Ok(index) = &sector_index {
             wanted.insert(index.clone());
         }
-        let (series, raw_close) =
+        let (series, raw_close) = if needs.series {
             match read_series(&canonical_lake(root), market_id, wanted, as_of_ns, symbol) {
                 Ok((series, raw_close)) => (Ok(series), raw_close),
                 Err(c) => (Err(c), BTreeMap::new()),
-            };
-        let shares = read_shares(&lake, market, symbol, as_of_ns);
-        let risk_free = read_risk_free(root, market_id, as_of_ns);
+            }
+        } else {
+            (not_requested("일봉"), BTreeMap::new())
+        };
+        let shares = if needs.shares {
+            read_shares(&lake, market, symbol, as_of_ns)
+        } else {
+            not_requested("상장주식수 이력")
+        };
+        let risk_free = if needs.risk_free {
+            read_risk_free(root, market_id, as_of_ns)
+        } else {
+            not_requested("무위험금리")
+        };
         let peers_as_of = snapshot.as_ref().map(|snapshot| snapshot.date.clone());
-        let peers = match (&snapshot, &sector_key) {
-            (Some(snapshot), Some(key)) => {
+        let peers = match (needs.peers, &snapshot, &sector_key) {
+            (false, _, _) => not_requested("피어"),
+            (true, Some(snapshot), Some(key)) => {
                 read_peers(&lake, market, symbol, key, snapshot, as_of_ns)
             }
-            (None, _) => Err(cause("PEER_UNIVERSE_MISSING", "1단 분석 스냅샷이 없음")),
-            (_, None) => Err(cause(
+            (true, None, _) => Err(cause("PEER_UNIVERSE_MISSING", "1단 분석 스냅샷이 없음")),
+            (true, _, None) => Err(cause(
                 "PEER_SECTOR_UNKNOWN",
                 "이 종목의 업종 분류가 기준 정보에 없음",
             )),
         };
-        let dividends = read_dividends(&canonical_lake(root), market_id, symbol, as_of_ns);
+        let dividends = if needs.dividends {
+            read_dividends(&canonical_lake(root), market_id, symbol, as_of_ns)
+        } else {
+            not_requested("현금배당")
+        };
         let pattern = match runtime {
+            _ if !needs.pattern => not_requested("데스크 패턴"),
             Some(config) if config.configured() => {
                 super::chart::desk_pattern(root, config, market_id, symbol, as_of_ns)
             }
             _ => Err(cause(
                 "DESK_PATTERN_NOT_CONFIGURED",
-                "리포트 워커에 러너 배포(--runtime-state)·배포 설정(--shadow-config) 경로가 없음",
+                "러너 배포(--runtime-state)·배포 설정(--shadow-config) 경로가 없음",
             )),
         };
         Ok(Sources {
@@ -249,6 +567,12 @@ impl Sources {
             peers_as_of,
             dividends,
             pattern,
+            digests: read_digest_producer(root),
+            ksd: match (needs.ksd, market_id) {
+                (false, _) => not_requested("예탁원 일정"),
+                (true, MarketId::Us) => Ok(Vec::new()),
+                (true, MarketId::Kr) => read_ksd(&canonical_lake(root), symbol, as_of_ns),
+            },
         })
     }
 }
@@ -606,12 +930,23 @@ fn read_peers(
         let Ok(Some(doc)) = snapshot.document(id) else {
             continue;
         };
+        let market_cap = row.number("market_cap");
+        let [revenue, operating, net_income, equity, revenue_yoy] =
+            latest_annual(&doc).unwrap_or([None; 5]);
+        let ratio = |num: Option<f64>, den: Option<f64>| match (num, den) {
+            (Some(n), Some(d)) if d > 0.0 => Some(n / d),
+            _ => None,
+        };
         peers.push(Peer {
             symbol: (*id).to_owned(),
             name: text(&doc, &["identity", "name"]).unwrap_or(*id).to_owned(),
             per: number(&doc, &["valuation", "per"]),
             pbr: number(&doc, &["valuation", "pbr"]),
-            market_cap: row.number("market_cap"),
+            market_cap,
+            psr: ratio(market_cap, revenue),
+            roe: ratio(net_income, equity).map(|v| v * 100.0),
+            operating_margin: ratio(operating, revenue).map(|v| v * 100.0),
+            revenue_yoy,
         });
     }
     if peers.is_empty() {

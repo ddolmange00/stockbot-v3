@@ -364,6 +364,13 @@ impl PeriodRow {
     }
 }
 
+/// The SEC flow receipt rules a period may carry (`FinancialFlowReceipt.RULES`): v2 compares a
+/// prior year exactly one calendar year earlier, v3 also a 52/53-week fiscal calendar's (G9).
+pub const FLOW_RECEIPT_RULES: [&str; 2] = [
+    "sec-financial-flow.v2.exact_duration",
+    "sec-financial-flow.v3.fiscal_calendar_yoy",
+];
+
 /// An immutable original canonical receipt. Hash exact bytes, never reserialize floats to
 /// identify Python inputs. Parsed value is only used to verify and expose those inputs.
 #[derive(Clone, Debug, PartialEq)]
@@ -384,7 +391,9 @@ impl PeriodReceipt {
         let supported = match name {
             "flow_receipt" => {
                 value["schema"] == "financial_flow_receipt.v1"
-                    && value["rule_version"] == "sec-financial-flow.v2.exact_duration"
+                    && value["rule_version"]
+                        .as_str()
+                        .is_some_and(|rule| FLOW_RECEIPT_RULES.contains(&rule))
                     && value["publication_clock"] == "SEC_FILED_DATE_NOT_SYSTEM_AVAILABILITY"
             }
             "cash_flow_derivation" => {

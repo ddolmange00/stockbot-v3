@@ -288,10 +288,15 @@ pub fn enqueue(
 fn expire_in(conn: &Connection, now_us: i64) -> rusqlite::Result<usize> {
     conn.execute(
         &format!(
-            "UPDATE requests SET state = 'EXPIRED', completed_at_us = ?1 \
+            "UPDATE requests SET state = 'EXPIRED', completed_at_us = ?1, \
+             failure_code = 'REPORT_EXPIRED', failure_detail = ?3 \
              WHERE state IN {ACTIVE_SQL} AND requested_at_us < ?2"
         ),
-        params![now_us, now_us - WINDOW_HOURS * HOUR_US],
+        params![
+            now_us,
+            now_us - WINDOW_HOURS * HOUR_US,
+            format!("{WINDOW_HOURS}시간 안에 끝나지 않음 (대기 또는 작성 중)")
+        ],
     )
 }
 
@@ -727,6 +732,14 @@ mod tests {
         assert_eq!(spent_on(&conn, &day).unwrap(), (0.5, 2));
         enqueue(&mut conn, "KR", "000660", T0).unwrap();
         assert_eq!(expire(&conn, T0 + WINDOW_HOURS * HOUR_US + 1).unwrap(), 1);
+        let expired = conn
+            .query_row(
+                "SELECT failure_code FROM requests WHERE state = 'EXPIRED'",
+                [],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .unwrap();
+        assert_eq!(expired.as_deref(), Some("REPORT_EXPIRED"));
         assert_eq!(next(&conn).unwrap(), None);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
