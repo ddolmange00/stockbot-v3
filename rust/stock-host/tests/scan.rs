@@ -2660,6 +2660,30 @@ fn a_refused_evaluation_is_never_a_verdict_and_the_first_row_after_it_is_written
     );
 }
 
+/// W2-8 (84 10-14, lead 6e 10-14 ⑤): a setup input on a candidate whose scope is no pair of
+/// its package's discovery rule refuses the package for the view (`SETUP_PAIR_UNKNOWN`) — a
+/// package set up wrong does not trade, and no other pair's kernel, nor the primary playbook's,
+/// stands in for the missing one. The candidate stays at `WATCH`, marked, nothing decided.
+#[test]
+fn a_setup_input_on_a_scope_no_pair_names_refuses_the_package() {
+    let mut grafted = member(&S04_PACKAGE, RuntimeState::Active);
+    grafted.verified.compiled.frozen.ir.entry.can_arm = "setup_arm".to_string();
+    let (mut world, id, ready_at) = ready_world(&active(vec![(S04, grafted)]), WARMUP, far);
+    let outputs = world.deliver(zones(ready_at + MINUTE));
+    let [ScanOutput::PackageNotReady { strategy_id, error }] = outputs.as_slice() else {
+        panic!("the package is not ready, got {outputs:?}");
+    };
+    assert_eq!(strategy_id, S04);
+    assert!(
+        error.starts_with("SETUP_PAIR_UNKNOWN: setup_arm on "),
+        "{error}"
+    );
+    assert_eq!(world.why_not(&id).as_deref(), Some("PACKAGE_NOT_READY"));
+    let record = world.scan.candidates().get(&id).expect("record");
+    assert!(record.decision().is_none(), "nothing was decided");
+    assert_eq!(record.entry(), Some(EntryState::Watch));
+}
+
 /// The producer never emits a key that does not sort after the one before.
 /// An arm and a trigger on one view take four sequence values: three left is
 /// refused with nothing applied — not even the arm — and four is enough, the

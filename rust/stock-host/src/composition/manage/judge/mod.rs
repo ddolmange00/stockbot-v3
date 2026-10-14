@@ -27,6 +27,10 @@
 //! every predicate the event's rows read, and for each the arm that supplies it - a definition's
 //! values (the feature layer's, a parameter, a judgment-state value) or the host's own column. A
 //! name no arm supplies refuses the boot: the coverage check is the boot itself.
+//!
+//! The scan judges its candidates with the same machinery (`super::super::scan::entry`: the
+//! entry machine on `scan`, a candidate family of its own), so the boot resolves that matrix too
+//! and the families, the rows and the matrix are the composition's.
 
 mod bar;
 mod clock;
@@ -62,7 +66,7 @@ use stock_features::{
 };
 use stock_judge::catalogue::{Catalogue, NameKind};
 use stock_judge::machines::{
-    Exit, Extended, Gate, Invalid, Ladder, LadderRearm, Pm, Scenario, ZoneAdd, ZoneResist,
+    Entry, Exit, Extended, Gate, Invalid, Ladder, LadderRearm, Pm, Scenario, ZoneAdd, ZoneResist,
     ZoneSupport, ZoneTp,
 };
 use stock_judge::{AtomMatrix, Cell, Decisions, Machine, MatrixInputBuilder, Outcome, TableSet};
@@ -104,6 +108,9 @@ const EXIT_EVENTS: [&str; 9] = [
     "disclosure",
 ];
 
+/// The entry table's one event: the scan's evaluation of a candidate on a view.
+pub(in crate::composition) const ENTRY_EVENT: &str = "scan";
+
 /// The events of the extended table (an extended session's observation, the first regular print
 /// after a breach the account could not order in - D6).
 const EXTENDED_EVENTS: [&str; 2] = ["ext", "first_regular_mark"];
@@ -123,14 +130,14 @@ const LADDER_EVENTS: [&str; 8] = [
 ];
 
 /// A host column of one subject: its value, or why it is blank.
-pub(super) type Truth<C> = fn(&C, &FeatureRow<'_>) -> Cell<bool>;
+pub(in crate::composition) type Truth<C> = fn(&C, &FeatureRow<'_>) -> Cell<bool>;
 /// A host number column.
-pub(super) type Number<C> = fn(&C, &FeatureRow<'_>) -> Cell<Fixed>;
+pub(in crate::composition) type Number<C> = fn(&C, &FeatureRow<'_>) -> Cell<Fixed>;
 /// A host code column.
-pub(super) type Code<C> = fn(&C, &FeatureRow<'_>) -> Cell<String>;
+pub(in crate::composition) type Code<C> = fn(&C, &FeatureRow<'_>) -> Cell<String>;
 
 /// A judgment-state value's arm.
-pub(super) enum StateArm<C> {
+pub(in crate::composition) enum StateArm<C> {
     /// A truth.
     Truth(Truth<C>),
     /// A number.
@@ -142,7 +149,7 @@ pub(super) enum StateArm<C> {
 /// The subjects of one kind of matrix (a held lot, a request) and the host's arms for them. Each
 /// arm is one Rust expression; every name the catalogue says the host supplies for the family's
 /// tables has one, or the runtime does not boot.
-pub(super) trait Family: Sized {
+pub(in crate::composition) trait Family: Sized {
     /// The feature layer's columns the arms and the level functions of `machine`'s matrix on
     /// `event` read beyond what the definitions read.
     fn features(machine: &str, event: &str) -> &'static [&'static str];
@@ -161,25 +168,25 @@ pub(super) trait Family: Sized {
 }
 
 /// Truth arm (an explicit coercion site for a closure).
-pub(super) fn truth<C>(arm: Truth<C>) -> Option<Truth<C>> {
+pub(in crate::composition) fn truth<C>(arm: Truth<C>) -> Option<Truth<C>> {
     Some(arm)
 }
 
 /// Number arm.
-pub(super) fn number<C>(arm: Number<C>) -> Option<Number<C>> {
+pub(in crate::composition) fn number<C>(arm: Number<C>) -> Option<Number<C>> {
     Some(arm)
 }
 
 /// One subject's row of the feature layer's columns: what an arm or a level function reads of
 /// them.
-pub(super) struct FeatureRow<'a> {
+pub(in crate::composition) struct FeatureRow<'a> {
     columns: &'a [(String, Column)],
     subject: usize,
 }
 
 impl FeatureRow<'_> {
     /// The number `name`, when the feature layer gave one.
-    pub(super) fn number(&self, name: &str) -> Option<Fixed> {
+    pub(in crate::composition) fn number(&self, name: &str) -> Option<Fixed> {
         match self.column(name)? {
             Column::Number(values) => values.get(self.subject).copied().flatten(),
             _ => None,
@@ -187,7 +194,7 @@ impl FeatureRow<'_> {
     }
 
     /// The truth `name`.
-    pub(super) fn truth(&self, name: &str) -> Option<bool> {
+    pub(in crate::composition) fn truth(&self, name: &str) -> Option<bool> {
         match self.column(name)? {
             Column::Bool(words) => Kleene::lane(words, self.subject),
             _ => None,
@@ -195,7 +202,7 @@ impl FeatureRow<'_> {
     }
 
     /// The code `name`.
-    pub(super) fn code(&self, name: &str) -> Option<&str> {
+    pub(in crate::composition) fn code(&self, name: &str) -> Option<&str> {
         match self.column(name)? {
             Column::Code(values) => values.get(self.subject).and_then(|value| value.as_deref()),
             _ => None,
@@ -228,7 +235,7 @@ pub(super) struct Reads {
 
 /// The tables the runtime boots on and what each matrix reads.
 #[derive(Clone, Debug)]
-pub(super) struct Judgment {
+pub(in crate::composition) struct Judgment {
     set: TableSet,
     reads: BTreeMap<(&'static str, &'static str), Reads>,
 }
@@ -237,7 +244,7 @@ impl Judgment {
     /// Loads the shipped table set against the reason registry (design §12-1 B) and resolves
     /// every matrix the host builds: a set that fails a check, or a name no arm supplies,
     /// refuses the boot.
-    pub(super) fn boot() -> Result<Judgment, ManageError> {
+    pub(in crate::composition) fn boot() -> Result<Judgment, ManageError> {
         let set = TableSet::shipped()?;
         let mut reads = BTreeMap::new();
         let catalogue = &set.catalogue;
@@ -301,11 +308,20 @@ impl Judgment {
         let read =
             resolve::<request::RequestCtx<'static>>(catalogue, Gate::ID, "request", predicates)?;
         reads.insert((Gate::ID, "request"), read);
+        // The scan's: a candidate's entry on a view (`scan::entry`).
+        let predicates = set.entry.predicates_for(Some(ENTRY_EVENT));
+        let read = resolve::<crate::composition::scan::entry::CandidateCtx>(
+            catalogue,
+            Entry::ID,
+            ENTRY_EVENT,
+            predicates,
+        )?;
+        reads.insert((Entry::ID, ENTRY_EVENT), read);
         Ok(Judgment { set, reads })
     }
 
     /// The set.
-    pub(super) fn set(&self) -> &TableSet {
+    pub(in crate::composition) fn set(&self) -> &TableSet {
         &self.set
     }
 
@@ -397,15 +413,15 @@ fn resolve<F: Family>(
 
 /// One matrix built: the atoms, and the feature layer's supply — its columns the level functions
 /// read, each subject's explanation (the filing a verdict fired on …).
-pub(super) struct Judged {
+pub(in crate::composition) struct Judged {
     /// The atoms.
-    pub(super) atoms: AtomMatrix,
+    pub(in crate::composition) atoms: AtomMatrix,
     supply: Supply,
 }
 
 impl Judged {
     /// Subject `subject`'s row of the feature layer's columns.
-    pub(super) fn row(&self, subject: usize) -> FeatureRow<'_> {
+    pub(in crate::composition) fn row(&self, subject: usize) -> FeatureRow<'_> {
         FeatureRow {
             columns: &self.supply.columns,
             subject,
@@ -413,7 +429,10 @@ impl Judged {
     }
 
     /// What subject `subject`'s kernels recorded.
-    pub(super) fn explanation(&self, subject: usize) -> Option<&SubjectExplanation> {
+    pub(in crate::composition) fn explanation(
+        &self,
+        subject: usize,
+    ) -> Option<&SubjectExplanation> {
         self.supply.explanation(subject)
     }
 }
@@ -428,12 +447,48 @@ pub(super) fn matrix<F: Family>(
     sources: Sources,
     now: i64,
 ) -> Result<Judged, ManageError> {
-    let reads = judgment.reads(machine, event)?;
     let feature_subjects: Vec<Subject> = subjects.iter().map(Family::subject).collect();
+    let supply = supply(judgment, machine, event, &feature_subjects, sources, now)?;
+    matrix_over(judgment, machine, event, subjects, supply)
+}
+
+/// The feature layer's supply of the matrix of `machine` on `event` over `subjects` at `now`: the
+/// columns its definitions and its family's arms read ([`Family::features`]), and each subject's
+/// explanation.
+pub(in crate::composition) fn supply(
+    judgment: &Judgment,
+    machine: &'static str,
+    event: &'static str,
+    subjects: &[Subject],
+    sources: Sources,
+    now: i64,
+) -> Result<Supply, ManageError> {
+    let reads = judgment.reads(machine, event)?;
     let names: Vec<&str> = reads.features.iter().map(String::as_str).collect();
-    let supply = FeatureLayer::new(sources)
-        .supply(&names, &feature_subjects, AsOf::at(now))
-        .map_err(|error| ManageError::Judgment(error.to_string()))?;
+    FeatureLayer::new(sources)
+        .supply(&names, subjects, AsOf::at(now))
+        .map_err(|error| ManageError::Judgment(error.to_string()))
+}
+
+/// Subject `subject`'s row of `supply`, before its matrix is built: what a host reads of the
+/// feature layer to make an arm's value (the scan's guards).
+pub(in crate::composition) fn row_of(supply: &Supply, subject: usize) -> FeatureRow<'_> {
+    FeatureRow {
+        columns: &supply.columns,
+        subject,
+    }
+}
+
+/// [`matrix`] over a supply already made ([`supply`]): the host's arms over `subjects`, whose
+/// [`Family::subject`]s the supply was made for, in order.
+pub(in crate::composition) fn matrix_over<F: Family>(
+    judgment: &Judgment,
+    machine: &'static str,
+    event: &'static str,
+    subjects: &[F],
+    supply: Supply,
+) -> Result<Judged, ManageError> {
+    let reads = judgment.reads(machine, event)?;
     let row = |subject: usize| FeatureRow {
         columns: &supply.columns,
         subject,

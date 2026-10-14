@@ -3156,8 +3156,8 @@ fn exposure_by_instrument(view: &CapitalView) -> Option<BTreeMap<String, Money>>
 /// disclosure verdicts' decision day) and to the session holding `oldest_ns` (the M1 lane's oldest
 /// minute — the minute buckets are read inside the sessions only), then that date's when the
 /// market trades it. A day the calendar does not know ends the walk: the layer answers what it
-/// cannot place unknown.
-fn feature_sessions(
+/// cannot place unknown. The scan states its candidates' the same way (`scan::entry`).
+pub(super) fn feature_sessions(
     calendar: &dyn MarketCalendar,
     market: MarketId,
     now_ns: i64,

@@ -475,6 +475,9 @@ impl Family for RungCtx<'_> {
                 ..SubjectAnchors::default()
             },
             params: BTreeMap::new(),
+            // A held lot: no candidate setup, no score read.
+            setup: None,
+            score: None,
         }
     }
 }

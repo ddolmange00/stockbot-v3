@@ -2,22 +2,22 @@
 //!
 //! The four axes of `plan/impl/IMP-CODE-RULES.md` §11:
 //!
-//! * **happy path** — discovery → observing → scenario → entry steps on the
+//! * **happy path** — discovery → observing → scenario → entry moves on the
 //!   declared-only S04 package, the scenario built field by field from the IR
-//!   and the facts, `WATCH → ARMED → TRIGGERED` in two separate steps, then the
+//!   and the facts, `WATCH → ARMED → TRIGGERED` in two separate moves, then the
 //!   entry moves `TRIGGERED → ORDER_PENDING → ACTIVE` and both releases;
-//! * **boundary** — the whole 5 × 5 entry table, instants equal to and one
-//!   before every floor, expiry equal to and one after creation and
-//!   attachment, prices equal to and one tick beyond the long geometry;
-//! * **malformed / missing** — every refusal of the registry, the factory and
-//!   the step; undecidable inputs are never `Arm` or `Trigger`;
+//! * **boundary** — instants equal to and one before every floor, expiry equal
+//!   to and one after creation and attachment, prices equal to and one tick
+//!   beyond the long geometry (the entry table itself is the entry machine's,
+//!   `stock-judge` `tables_entry.rs`, cell by cell);
+//! * **malformed / missing** — every refusal of the registry and the factory;
+//!   undecidable inputs leave the decision undecidable, each named once;
 //! * **restart / duplicate** — `CLOSED` is never revived, a signal no later
 //!   than the last close is the old hit, epochs continue after a restore, a
 //!   snapshot restores to the same registry in any order, contradictory
-//!   snapshots are refused, the same input steps the same way, one instant has
-//!   one decision, an order replayed under its intent changes nothing.
+//!   snapshots are refused, the same input decides the same way, one instant
+//!   has one decision, an order replayed under its intent changes nothing.
 
-use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use stock_domain::candidate::{CandidateId, CandidateState, CandidateTerminalReason};
@@ -31,14 +31,14 @@ use stock_domain::scenario::{Horizon, InvalidationKind, ScenarioEnvelope};
 use stock_domain::time::Pit4;
 use stock_strategy::compile;
 use stock_strategy::eval::{
-    EntryPrograms, EvalContext, EvalInput, InputSlot, QualityOrMissing, UndecidableReason, Value,
+    EntryDecision, EntryOutcome, EntryPrograms, EvalContext, EvalError, EvalInput, InputSlot,
+    QualityOrMissing, UndecidableReason, Value, evaluate_entry,
 };
 use stock_strategy::ir::{CompileContext, NormalizedStrategyIr, RawInvalidation};
 use stock_strategy::lifecycle::{
     CandidateRecordWire, CandidateRegistry, CandidateTerminalWire, DecisionMark, DiscoverySignal,
-    EntryAction, EntryMove, EntryStep, FIRST_EPOCH, FIRST_SCENARIO_REVISION, LifecycleError,
-    OrderMark, ScenarioFacts, ScenarioRefusal, WaitReason, on_candidate_ready,
-    on_candidate_revised, step_entry,
+    EntryMove, FIRST_EPOCH, FIRST_SCENARIO_REVISION, LifecycleError, OrderMark, ScenarioFacts,
+    ScenarioRefusal, on_candidate_ready, on_candidate_revised,
 };
 use stock_strategy::registry::capability::{self, CapabilityRegistry};
 
@@ -194,19 +194,26 @@ fn input(close: i64, volume: i64, zone_hi: Option<i64>, zone_lo: Option<i64>) ->
     EvalInput::new(slots).expect("valid input")
 }
 
-/// One input per `EntryOutcome`, zones at 95 / 100.
-fn outcome_inputs() -> [(&'static str, EvalInput); 5] {
-    [
-        ("Invalidated", input(90, 10, Some(100), Some(95))),
-        ("Undecidable", input(105, 10, Some(100), None)),
-        ("Inert", input(100, 10, Some(100), Some(95))),
-        ("Armed", input(105, 0, Some(100), Some(95))),
-        ("Triggered", input(105, 10, Some(100), Some(95))),
-    ]
+/// The S04 guards' decision on `input`.
+fn decide(input: &EvalInput) -> Result<EntryDecision, EvalError> {
+    evaluate_entry(&S04.entry, &S04_PROGRAMS, input)
 }
 
-fn step(state: EntryState, input: &EvalInput) -> Result<EntryStep, LifecycleError> {
-    step_entry(state, &S04.entry, &S04_PROGRAMS, input)
+/// The entry moves the scan's decisions make (the entry machine, `stock-judge`
+/// `entry.toml`: `w_arm`, `a_wait`, `a_trigger`, `w_wait`).
+const ARM: (EntryState, EntryState) = (EntryState::Watch, EntryState::Armed);
+const STAY_ARMED: (EntryState, EntryState) = (EntryState::Armed, EntryState::Armed);
+const TRIGGER: (EntryState, EntryState) = (EntryState::Armed, EntryState::Triggered);
+const STAY_WATCH: (EntryState, EntryState) = (EntryState::Watch, EntryState::Watch);
+
+/// Records the entry move `(from, to)` at `at`.
+fn apply(
+    registry: &mut CandidateRegistry,
+    id: &CandidateId,
+    (from, to): (EntryState, EntryState),
+    at: i64,
+) -> Result<EntryState, LifecycleError> {
+    registry.apply_entry_move(id, from, to, at)
 }
 
 // ----------------------------------------------------------------- registry
@@ -397,15 +404,11 @@ fn a_closed_candidate_is_never_revived_and_the_next_discovery_is_a_new_epoch() {
     assert!(registry.open_for_instrument(SAMSUNG).is_empty());
 
     // Every mutation of the closed record is refused, and it stays as it was.
-    let step_from_watch =
-        step(EntryState::Watch, &input(105, 0, Some(100), Some(95))).expect("step");
     let refusals = [
         registry
             .advance(&id, CandidateState::Observing, T0 + 6)
             .map(|_| ()),
-        registry
-            .apply_entry_step(&id, &step_from_watch, T0 + 6)
-            .map(|_| ()),
+        apply(&mut registry, &id, ARM, T0 + 6).map(|_| ()),
         registry
             .note_why_not(&id, "ENTRY_NOT_TRIGGERED")
             .map(|_| ()),
@@ -536,28 +539,22 @@ fn instants_never_precede_the_floor() {
         .attach_scenario(&id, scenario, T0 + 10)
         .expect("ready at T0 + 10");
 
-    // Readiness is the floor of an entry step.
-    let arm = step(EntryState::Watch, &input(105, 0, Some(100), Some(95))).expect("arm");
+    // Readiness is the floor of an entry move.
     assert_eq!(
-        registry
-            .apply_entry_step(&id, &arm, T0 + 9)
-            .unwrap_err()
-            .code(),
+        apply(&mut registry, &id, ARM, T0 + 9).unwrap_err().code(),
         "INSTANT_REGRESSION"
     );
     assert_eq!(
-        registry.apply_entry_step(&id, &arm, T0 + 10),
+        apply(&mut registry, &id, ARM, T0 + 10),
         Ok(EntryState::Armed)
     );
-    // The last step is the floor of the next one; an equal instant is allowed.
-    let stay = step(EntryState::Armed, &input(105, 0, Some(100), Some(95))).expect("stay");
+    // The last move is the floor of the next one; an equal instant is allowed.
     assert_eq!(
-        registry.apply_entry_step(&id, &stay, T0 + 10),
+        apply(&mut registry, &id, STAY_ARMED, T0 + 10),
         Ok(EntryState::Armed)
     );
     assert_eq!(
-        registry
-            .apply_entry_step(&id, &stay, T0 + 9)
+        apply(&mut registry, &id, STAY_ARMED, T0 + 9)
             .unwrap_err()
             .code(),
         "INSTANT_REGRESSION"
@@ -569,8 +566,7 @@ fn instants_never_precede_the_floor() {
         .expect("decided");
     assert_eq!(registry.get(&id).expect("record").floor_ns(), T0 + 12);
     assert_eq!(
-        registry
-            .apply_entry_step(&id, &stay, T0 + 11)
+        apply(&mut registry, &id, STAY_ARMED, T0 + 11)
             .unwrap_err()
             .code(),
         "INSTANT_REGRESSION"
@@ -588,34 +584,58 @@ fn instants_never_precede_the_floor() {
 }
 
 #[test]
-fn an_entry_step_starts_where_the_record_is() {
+fn an_entry_move_starts_where_the_record_is() {
     let (mut registry, id) = ready();
     let revision = registry.get(&id).expect("record").revision();
-    let from_armed = step(EntryState::Armed, &input(105, 10, Some(100), Some(95))).expect("step");
     assert_eq!(
-        registry.apply_entry_step(&id, &from_armed, T0 + 1),
+        apply(&mut registry, &id, TRIGGER, T0 + 1),
         Err(LifecycleError::EntryStateMismatch {
             candidate_id: id.as_str().to_string(),
             current: EntryState::Watch,
-            step_from: EntryState::Armed,
+            move_from: EntryState::Armed,
         })
     );
+    // One move never crosses two states.
+    assert_eq!(
+        apply(
+            &mut registry,
+            &id,
+            (EntryState::Watch, EntryState::Triggered),
+            T0 + 1
+        )
+        .unwrap_err()
+        .code(),
+        "ILLEGAL_ENTRY_TRANSITION"
+    );
     // A wait that stays is bookkeeping, a move is a revision.
-    let wait = step(EntryState::Watch, &input(100, 10, Some(100), Some(95))).expect("wait");
-    registry.apply_entry_step(&id, &wait, T0 + 1).expect("wait");
+    apply(&mut registry, &id, STAY_WATCH, T0 + 1).expect("wait");
     let record = registry.get(&id).expect("record");
     assert_eq!(
         (record.revision(), record.last_step_at_ns()),
         (revision, Some(T0 + 1))
     );
-    let arm = step(EntryState::Watch, &input(105, 0, Some(100), Some(95))).expect("arm");
-    registry.apply_entry_step(&id, &arm, T0 + 2).expect("arm");
+    apply(&mut registry, &id, ARM, T0 + 2).expect("arm");
     assert_eq!(registry.get(&id).expect("record").revision(), revision + 1);
 
-    // An OBSERVING record has no entry state to step, decide or mark.
+    // From TRIGGERED on the scan moves nothing, a stay included: capital and
+    // execution move those states.
+    let (mut triggered, id_triggered) = triggered();
+    let before = triggered.clone();
+    for (from, to) in [
+        (EntryState::Triggered, EntryState::Triggered),
+        (EntryState::Triggered, EntryState::Watch),
+    ] {
+        assert_eq!(
+            apply(&mut triggered, &id_triggered, (from, to), T0 + 3),
+            Err(LifecycleError::NotSteppable(EntryState::Triggered))
+        );
+    }
+    assert_eq!(triggered, before, "a refusal changes nothing");
+
+    // An OBSERVING record has no entry state to move, decide or mark.
     let (mut registry, id) = observing();
     assert_eq!(
-        registry.apply_entry_step(&id, &arm, T0).unwrap_err().code(),
+        apply(&mut registry, &id, ARM, T0).unwrap_err().code(),
         "NO_ENTRY"
     );
     assert_eq!(
@@ -794,10 +814,7 @@ fn populated() -> CandidateRegistry {
     registry
         .attach_scenario(&second, scenario, T0 + 5)
         .expect("ready");
-    let arm = step(EntryState::Watch, &input(105, 0, Some(100), Some(95))).expect("arm");
-    registry
-        .apply_entry_step(&second, &arm, T0 + 6)
-        .expect("arm");
+    apply(&mut registry, &second, ARM, T0 + 6).expect("arm");
     registry
         .note_decision(&second, T0 + 6, "read-1")
         .expect("decided");
@@ -1682,109 +1699,17 @@ fn the_scenario_belongs_to_the_candidate_and_outlives_its_creation() {
 }
 
 // ----------------------------------------------------------------- entry
+//
+// The entry table — state × outcome, one move a step, Undecidable never an arm
+// or a trigger, nothing moved from TRIGGERED on — is the entry machine's
+// (`strategies/judge/entry.toml`), checked cell by cell in `stock-judge`
+// `tables_entry.rs`. What stays here is the guards' decision the machine reads.
 
-/// What a cell of the entry table holds.
-#[derive(Debug, PartialEq, Eq)]
-enum Cell {
-    Invalidate(EntryState),
-    DataNotReady(EntryState),
-    NotTriggered(EntryState),
-    Disarmed(EntryState),
-    Arm(EntryState),
-    Trigger(EntryState),
-    NotSteppable,
-}
-
-fn cell(result: Result<EntryStep, LifecycleError>) -> Cell {
-    match result {
-        Err(LifecycleError::NotSteppable(_)) => Cell::NotSteppable,
-        Err(other) => panic!("unexpected refusal {other}"),
-        Ok(step) => match step.action() {
-            EntryAction::Invalidate => Cell::Invalidate(step.to()),
-            EntryAction::Wait(WaitReason::DataNotReady(_)) => Cell::DataNotReady(step.to()),
-            EntryAction::Wait(WaitReason::NotTriggered) => Cell::NotTriggered(step.to()),
-            EntryAction::Wait(WaitReason::Disarmed) => Cell::Disarmed(step.to()),
-            EntryAction::Arm => Cell::Arm(step.to()),
-            EntryAction::Trigger => Cell::Trigger(step.to()),
-        },
-    }
-}
-
-/// The module-doc table: state × (Invalidated, Undecidable, Inert, Armed,
-/// Triggered).
+/// Each input would trigger if the missing or unhealthy slot were healthy: the
+/// decision is undecidable — the entry machine's data wait, never an arm or a
+/// trigger (`tables_entry.rs`).
 #[test]
-fn the_entry_table_is_total() {
-    use Cell::{Arm, DataNotReady, Disarmed, Invalidate, NotSteppable, NotTriggered, Trigger};
-    use EntryState::{Active, Armed, OrderPending, Triggered, Watch};
-    let expected: BTreeMap<&str, [Cell; 5]> = BTreeMap::from([
-        (
-            "WATCH",
-            [
-                Invalidate(Watch),
-                DataNotReady(Watch),
-                NotTriggered(Watch),
-                Arm(Armed),
-                Arm(Armed),
-            ],
-        ),
-        (
-            "ARMED",
-            [
-                Invalidate(Watch),
-                DataNotReady(Armed),
-                Disarmed(Watch),
-                NotTriggered(Armed),
-                Trigger(Triggered),
-            ],
-        ),
-        (
-            "TRIGGERED",
-            [
-                NotSteppable,
-                NotSteppable,
-                NotSteppable,
-                NotSteppable,
-                NotSteppable,
-            ],
-        ),
-        (
-            "ORDER_PENDING",
-            [
-                NotSteppable,
-                NotSteppable,
-                NotSteppable,
-                NotSteppable,
-                NotSteppable,
-            ],
-        ),
-        (
-            "ACTIVE",
-            [
-                NotSteppable,
-                NotSteppable,
-                NotSteppable,
-                NotSteppable,
-                NotSteppable,
-            ],
-        ),
-    ]);
-    let mut cells = 0;
-    for state in [Watch, Armed, Triggered, OrderPending, Active] {
-        let row = &expected[state.code()];
-        for (column, (outcome, input)) in outcome_inputs().iter().enumerate() {
-            assert_eq!(cell(step(state, input)), row[column], "{state} x {outcome}");
-            cells += 1;
-        }
-    }
-    assert_eq!(cells, 25);
-    // Every move the table makes is a domain edge.
-    for (from, to) in [(Watch, Armed), (Armed, Triggered), (Armed, Watch)] {
-        assert!(from.can_transition(to), "{from} -> {to}");
-    }
-}
-
-#[test]
-fn undecidable_is_never_arm_or_trigger() {
+fn undecidable_inputs_leave_the_decision_undecidable() {
     let healthy = |raw| slot(Some(raw), Quality::Healthy);
     // Each input would trigger if the missing or unhealthy slot were healthy.
     let cases: Vec<(&str, Vec<(&str, InputSlot)>)> = vec![
@@ -1827,18 +1752,9 @@ fn undecidable_is_never_arm_or_trigger() {
     ];
     for (case, slots) in cases {
         let input = EvalInput::new(slots).expect("input");
-        for state in [EntryState::Watch, EntryState::Armed] {
-            let step = step(state, &input).expect("step");
-            assert!(
-                matches!(
-                    step.action(),
-                    EntryAction::Wait(WaitReason::DataNotReady(_))
-                ),
-                "{case} from {state}: {:?}",
-                step.action()
-            );
-            assert_eq!(step.to(), state, "{case}: nothing moves");
-        }
+        let decision = decide(&input).expect("decision");
+        assert_eq!(decision.outcome(), EntryOutcome::Undecidable, "{case}");
+        assert!(!decision.undecidable_reasons().is_empty(), "{case}");
     }
 }
 
@@ -1852,13 +1768,11 @@ fn a_data_wait_names_each_undecided_input_once_in_order() {
         ("close", slot(Some(105), Quality::Stale)),
     ])
     .expect("input");
-    let step = step(EntryState::Watch, &input).expect("step");
-    let EntryAction::Wait(WaitReason::DataNotReady(reasons)) = step.action() else {
-        panic!("a data wait, got {:?}", step.action());
-    };
+    let decision = decide(&input).expect("decision");
+    assert_eq!(decision.outcome(), EntryOutcome::Undecidable);
     assert_eq!(
-        reasons,
-        &[
+        decision.undecidable_reasons(),
+        [
             UndecidableReason {
                 input: "close".to_string(),
                 quality_or_missing: QualityOrMissing::Unhealthy(Quality::Stale),
@@ -1869,28 +1783,6 @@ fn a_data_wait_names_each_undecided_input_once_in_order() {
             },
         ]
     );
-}
-
-#[test]
-fn watch_triggered_arms_and_the_second_step_triggers() {
-    let triggering = input(105, 10, Some(100), Some(95));
-    let first = step(EntryState::Watch, &triggering).expect("first step");
-    assert_eq!(
-        (first.from(), first.to(), first.action()),
-        (EntryState::Watch, EntryState::Armed, &EntryAction::Arm)
-    );
-    let second = step(first.to(), &triggering).expect("second step");
-    assert_eq!(
-        (second.from(), second.to(), second.action()),
-        (
-            EntryState::Armed,
-            EntryState::Triggered,
-            &EntryAction::Trigger
-        )
-    );
-    // Both steps read the same verdicts: the second is a separate step, not a
-    // different decision.
-    assert_eq!(first.decision(), second.decision());
 }
 
 #[test]
@@ -1909,18 +1801,13 @@ fn a_guard_refusal_is_never_a_verdict() {
         ("zone_lo", slot(Some(95), Quality::Healthy)),
     ])
     .expect("input");
-    let refused = step(EntryState::Watch, &input).unwrap_err();
-    assert!(matches!(refused, LifecycleError::Eval(_)));
-    assert_eq!(refused.code(), "EVAL_REFUSED");
-    // From a state the scan does not step, nothing is evaluated at all.
-    assert_eq!(
-        step(EntryState::Triggered, &input),
-        Err(LifecycleError::NotSteppable(EntryState::Triggered))
-    );
+    let refused = decide(&input).unwrap_err();
+    assert!(matches!(refused, EvalError::InGuard { .. }), "{refused}");
+    assert_eq!(refused.code(), "IN_GUARD");
 }
 
 #[test]
-fn the_same_input_steps_the_same_way_in_any_slot_order() {
+fn the_same_input_decides_the_same_way_in_any_slot_order() {
     let forward = input(105, 0, Some(100), Some(95));
     let backward = EvalInput::new(vec![
         ("zone_lo", slot(Some(95), Quality::Healthy)),
@@ -1929,11 +1816,9 @@ fn the_same_input_steps_the_same_way_in_any_slot_order() {
         ("close", slot(Some(105), Quality::Healthy)),
     ])
     .expect("input");
-    for state in [EntryState::Watch, EntryState::Armed] {
-        let once = step(state, &forward).expect("step");
-        assert_eq!(step(state, &forward).expect("again"), once);
-        assert_eq!(step(state, &backward).expect("permuted"), once);
-    }
+    let once = decide(&forward).expect("decision");
+    assert_eq!(decide(&forward).expect("again"), once);
+    assert_eq!(decide(&backward).expect("permuted"), once);
 }
 
 /// `ScenarioEnvelope` round-trips through serde (the snapshot carries it).
@@ -1950,17 +1835,12 @@ fn the_snapshot_scenario_is_the_validated_envelope() {
 
 // ------------------------------------------------------------ entry moves
 
-/// `ready()` stepped to `TRIGGERED`: armed at `T0 + 1`, triggered at `T0 + 2`
+/// `ready()` moved to `TRIGGERED`: armed at `T0 + 1`, triggered at `T0 + 2`
 /// (revision 4, floor `T0 + 2`, scenario expiry `T0 + 1_000`).
 fn triggered() -> (CandidateRegistry, CandidateId) {
     let (mut registry, id) = ready();
-    let triggering = input(105, 10, Some(100), Some(95));
-    let arm = step(EntryState::Watch, &triggering).expect("arm");
-    registry.apply_entry_step(&id, &arm, T0 + 1).expect("armed");
-    let trigger = step(EntryState::Armed, &triggering).expect("trigger");
-    registry
-        .apply_entry_step(&id, &trigger, T0 + 2)
-        .expect("triggered");
+    apply(&mut registry, &id, ARM, T0 + 1).expect("armed");
+    apply(&mut registry, &id, TRIGGER, T0 + 2).expect("triggered");
     (registry, id)
 }
 
@@ -2085,8 +1965,7 @@ fn at_entry(state: EntryState) -> (CandidateRegistry, CandidateId) {
         EntryState::Watch => ready(),
         EntryState::Armed => {
             let (mut registry, id) = ready();
-            let arm = step(EntryState::Watch, &input(105, 0, Some(100), Some(95))).expect("arm");
-            registry.apply_entry_step(&id, &arm, T0 + 1).expect("armed");
+            apply(&mut registry, &id, ARM, T0 + 1).expect("armed");
             (registry, id)
         }
         EntryState::Triggered => triggered(),
@@ -2150,7 +2029,7 @@ fn each_entry_move_starts_from_exactly_one_state() {
                 LifecycleError::EntryStateMismatch {
                     candidate_id: id.as_str().to_string(),
                     current: state,
-                    step_from: *from,
+                    move_from: *from,
                 }
             };
             assert_eq!(refused, expected, "{name} from {state}");
@@ -2279,38 +2158,41 @@ fn entry_moves_never_precede_the_floor() {
     released
         .release_trigger(&id, T0 + 5, "CAPITAL_DENY")
         .expect("released");
-    let arm = step(EntryState::Watch, &input(105, 10, Some(100), Some(95))).expect("arm");
     assert_eq!(
-        released
-            .apply_entry_step(&id, &arm, T0 + 4)
-            .unwrap_err()
-            .code(),
+        apply(&mut released, &id, ARM, T0 + 4).unwrap_err().code(),
         "INSTANT_REGRESSION"
     );
     assert_eq!(
-        released.apply_entry_step(&id, &arm, T0 + 5),
+        apply(&mut released, &id, ARM, T0 + 5),
         Ok(EntryState::Armed)
     );
 }
 
-/// A released entry is back at `WATCH`: the triggering data arms it and only a
-/// second, separate step triggers it — the trigger is never simply retried.
+/// A released entry is back at `WATCH`: it arms again and only a second,
+/// separate move triggers it — the trigger is never simply retried.
 #[test]
 fn a_released_entry_arms_and_triggers_again() {
     let (mut registry, id) = triggered();
     registry
         .release_trigger(&id, T0 + 3, "COMPETING_OPPORTUNITY")
         .expect("released");
-    let triggering = input(105, 10, Some(100), Some(95));
-    let again = step(EntryState::Watch, &triggering).expect("step");
-    assert_eq!(again.action(), &EntryAction::Arm);
     assert_eq!(
-        registry.apply_entry_step(&id, &again, T0 + 4),
+        apply(
+            &mut registry,
+            &id,
+            (EntryState::Watch, EntryState::Triggered),
+            T0 + 4
+        )
+        .unwrap_err()
+        .code(),
+        "ILLEGAL_ENTRY_TRANSITION"
+    );
+    assert_eq!(
+        apply(&mut registry, &id, ARM, T0 + 4),
         Ok(EntryState::Armed)
     );
-    let trigger = step(EntryState::Armed, &triggering).expect("step");
     assert_eq!(
-        registry.apply_entry_step(&id, &trigger, T0 + 5),
+        apply(&mut registry, &id, TRIGGER, T0 + 5),
         Ok(EntryState::Triggered)
     );
     // Seven lifecycle moves: observe, scenario, arm, trigger, release, arm,
@@ -2397,12 +2279,8 @@ fn ordered_records_survive_the_snapshot() {
     registry
         .attach_scenario(&pending, scenario, T0)
         .expect("ready");
-    let triggering = input(105, 10, Some(100), Some(95));
-    for (from, at) in [(EntryState::Watch, T0 + 1), (EntryState::Armed, T0 + 2)] {
-        let moved = step(from, &triggering).expect("step");
-        registry
-            .apply_entry_step(&pending, &moved, at)
-            .expect("step");
+    for (moved, at) in [(ARM, T0 + 1), (TRIGGER, T0 + 2)] {
+        apply(&mut registry, &pending, moved, at).expect("moved");
     }
     registry
         .mark_ordered(&pending, T0 + 3, "INT-9")
@@ -2447,12 +2325,8 @@ fn an_order_intent_belongs_to_one_candidate() {
     registry
         .attach_scenario(&second, scenario, T0)
         .expect("ready");
-    let triggering = input(105, 10, Some(100), Some(95));
-    for (from, at) in [(EntryState::Watch, T0 + 1), (EntryState::Armed, T0 + 2)] {
-        let moved = step(from, &triggering).expect("step");
-        registry
-            .apply_entry_step(&second, &moved, at)
-            .expect("step");
+    for (moved, at) in [(ARM, T0 + 1), (TRIGGER, T0 + 2)] {
+        apply(&mut registry, &second, moved, at).expect("moved");
     }
     let settled = registry.clone();
     let refused = registry.mark_ordered(&second, T0 + 3, "INT-1");
@@ -2501,9 +2375,8 @@ fn an_order_intent_belongs_to_one_candidate() {
     released
         .attach_scenario(&other, scenario, T0)
         .expect("ready");
-    for (from, at) in [(EntryState::Watch, T0 + 1), (EntryState::Armed, T0 + 2)] {
-        let moved = step(from, &triggering).expect("step");
-        released.apply_entry_step(&other, &moved, at).expect("step");
+    for (moved, at) in [(ARM, T0 + 1), (TRIGGER, T0 + 2)] {
+        apply(&mut released, &other, moved, at).expect("moved");
     }
     released
         .mark_ordered(&other, T0 + 5, "INT-1")
@@ -2519,35 +2392,25 @@ fn a_trigger_and_an_order_clear_the_why_not_marker() {
     registry
         .note_why_not(&id, "ENTRY_NOT_TRIGGERED")
         .expect("marker");
-    let triggering = input(105, 10, Some(100), Some(95));
-    let arm = step(EntryState::Watch, &triggering).expect("arm");
-    registry.apply_entry_step(&id, &arm, T0 + 1).expect("armed");
+    apply(&mut registry, &id, ARM, T0 + 1).expect("armed");
     assert_eq!(
         registry.get(&id).expect("record").last_why_not(),
         Some("ENTRY_NOT_TRIGGERED"),
         "an arm keeps the marker"
     );
-    let trigger = step(EntryState::Armed, &triggering).expect("trigger");
-    registry
-        .apply_entry_step(&id, &trigger, T0 + 2)
-        .expect("triggered");
+    apply(&mut registry, &id, TRIGGER, T0 + 2).expect("triggered");
     assert_eq!(registry.get(&id).expect("record").last_why_not(), None);
 
     // Refused, re-armed and re-triggered: the same refusal is a new code.
     registry
         .release_trigger(&id, T0 + 3, "CAPITAL_DENY")
         .expect("released");
-    let again = step(EntryState::Watch, &triggering).expect("arm");
-    registry
-        .apply_entry_step(&id, &again, T0 + 4)
-        .expect("armed");
+    apply(&mut registry, &id, ARM, T0 + 4).expect("armed");
     assert_eq!(
         registry.get(&id).expect("record").last_why_not(),
         Some("CAPITAL_DENY")
     );
-    registry
-        .apply_entry_step(&id, &trigger, T0 + 5)
-        .expect("triggered");
+    apply(&mut registry, &id, TRIGGER, T0 + 5).expect("triggered");
     assert_eq!(registry.get(&id).expect("record").last_why_not(), None);
     assert_eq!(registry.note_why_not(&id, "CAPITAL_DENY"), Ok(true));
 

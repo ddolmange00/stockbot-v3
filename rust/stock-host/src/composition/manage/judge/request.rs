@@ -410,6 +410,9 @@ impl Family for RequestCtx<'_> {
                 ..SubjectAnchors::default()
             },
             params: BTreeMap::new(),
+            // A held lot: no candidate setup, no score read.
+            setup: None,
+            score: None,
         }
     }
 }

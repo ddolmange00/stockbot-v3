@@ -850,6 +850,9 @@ impl Family for LotCtx<'_> {
                 ..SubjectAnchors::default()
             },
             params: subject_params,
+            // A held lot: no candidate setup, no score read.
+            setup: None,
+            score: None,
         }
     }
 }

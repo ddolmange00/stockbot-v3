@@ -275,7 +275,14 @@ name = "setup_hold_pressure"
 kind = "feature"
 type = "bool"
 owner = "8f"
-note = "SE::hold_pressure (T4): the trigger's hold pressure, before the RVOL floor"
+note = "SE::hold_pressure (T4): the trigger's hold pressure, before the RVOL floor - whether the hold acts or not (8f 968d35ea1)"
+
+[[value]]
+name = "entry_hold_acts"
+kind = "state"
+type = "bool"
+owner = "de"
+note = "the candidate's T4 pair (its support's timing first) in a SWING_LADDER package whose ladder profile governs it in the market with entry_hold = ON (hold_verdict's acts): the pressure holds the fire back; outside it the pressure is only noted (SETUP_PRESS)"
 
 [[value]]
 name = "trail_close"
@@ -1840,16 +1847,16 @@ note = "the package's can_trigger guard on the view"
 
 [[predicate]]
 name = "entry_fire_held"
-definition = "setup_fire AND setup_hold_pressure AND tick_rvol >= anticipatory_rvol_min"
+definition = "setup_fire AND entry_hold_acts AND setup_hold_pressure AND tick_rvol >= anticipatory_rvol_min"
 unknown = "skip"
 owner = "de"
-note = "the setup fired and the T4 entry hold keeps it back: hold pressure with the session RVOL at the anticipatory floor (ENTRY_HELD marker)"
+note = "the setup fired and the T4 entry hold keeps it back: a hold that acts, hold pressure with the session RVOL at the anticipatory floor (ENTRY_HELD marker; the scan's setup_hold slot)"
 
 [[predicate]]
 name = "entry_chase_exceeded"
 unknown = "skip"
-owner = "de"
-note = "playbook_entry recorded chase_exceeded = 1: a fire the chase cap kept back (ENTRY_CHASE_EXCEEDED marker, CODEMAP A9)"
+owner = "8f"
+note = "the feature layer's column (stock_features::spec): the entry verdict - PB-MOM's for a momentum anchor, else the setup table's - recorded chase_exceeded = 1, a fire the chase cap kept back (ENTRY_CHASE_EXCEEDED marker, CODEMAP A9)"
 
 [[predicate]]
 name = "entry_family_mismatch"

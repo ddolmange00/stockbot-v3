@@ -645,7 +645,7 @@ use super::vi::{ViHold, vi_hold};
 use super::{BarStore, CompletedBar, TruthView, bar_timeframe};
 use crate::execution::ExecutionPlan;
 
-mod judge;
+pub(in crate::composition) mod judge;
 
 // ── constants ────────────────────────────────────────────────────────────────
 
@@ -8872,8 +8872,9 @@ fn managed_risk(lot: &ManagedLot) -> Option<Price> {
 }
 
 /// The `SESSION.ACTIVITY` fact a decision at `now` may read: of the current
-/// session, describing an instant at or before `now` and knowable by then.
-fn session_activity<'v>(
+/// session, describing an instant at or before `now` and knowable by then (a held lot's and a
+/// scanned candidate's alike).
+pub(super) fn session_activity<'v>(
     view: &'v TruthView,
     calendar: &dyn MarketCalendar,
     now: i64,
