@@ -281,7 +281,7 @@ if ($WheelVenvs.Count -eq 0) { $WheelVenvs = @((Join-Path $StockRoot 'venv-desk'
 
 $Exes = @('stockctl', 'stock-runtime', 'stock-execd', 'stock-surface', 'stock-human', 'stock-stream',
           'stock-broker-view', 'stock-analysis', 'stock-migrate', 'release_bundle', 'stock-launch', 'us-universe',
-          'stock-research')
+          'stock-research', 'stock-standalone')
 $CargoPackages = @('stock-host', 'stock-stream', 'stock-broker-view', 'stock-analysis', 'stock-migrate')
 # PAPER venue (plan/LIVE.md LIVE-13): with [[paper]] in deploy.toml - declared, off until the owner brings the key
 # (no env file = DISABLED PAPER_ENV_MISSING, Shadow runs) - the release also carries the read-only
@@ -449,7 +449,7 @@ function Get-StackProcesses {
     return $found
 }
 
-# The runner-less supervisors of two stockctl children (scripts\ops\collector_standalone.py). A deploy
+# The runner-less supervisors of two stockctl children (C:\stock\bin\stock-standalone.exe). A deploy
 # replaces their binaries, so step c stops the enabled ones (stop file + task disabled) and the run's
 # end starts them again. 10-06/07 the lead stopped them by hand and did not restart them after an
 # install: the desk live view and the US quote tape lost about three hours of the US session.

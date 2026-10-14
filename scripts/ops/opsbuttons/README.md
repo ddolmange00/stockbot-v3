@@ -65,7 +65,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot
     - 거부 사유: "kill first". 강제 옵션은 없다.
   - 순서: 감시기 끔 → 감사 stop(최대 `2 × stop_timeout_ms + 60 s`) → 러너 입력 3작업 끔 → 로그온 러너 줄 보류 → 감시기 켬.
     - 감시기는 STOPPED 러너를 건드리지 않고 데스크는 지킨다.
-  - **takeover:** 단독 수집기 감독(`collector_standalone.py`) 밑에서 `stock-stream.exe`·`stock-broker-view.exe` 가 다시 도는지 최대 180 s 기다린다(분봉 누적이 이어짐). 안 뜨면 FAILED 이고, 사유에 수동 명령이 있다.
+  - **takeover:** 단독 수집기 감독(`stock-standalone.exe`) 밑에서 `stock-stream.exe`·`stock-broker-view.exe` 가 다시 도는지 최대 180 s 기다린다(분봉 누적이 이어짐). 안 뜨면 FAILED 이고, 사유에 수동 명령이 있다.
 - **shadow-start / restart.**
   - precheck(아무것도 바꾸기 전):
     - 설치 릴리스: `host_deployment.json` 의 번들을 가진 배포 스탬프에서 스탬프·커밋을 찾는다. 손으로 치지 않는다.

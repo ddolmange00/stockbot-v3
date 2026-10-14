@@ -374,6 +374,17 @@ describe('주소 규칙(§3)', () => {
     expect(parsePath('/analysis/US/NVDA', memory)).toEqual({ redirect: '/analysis/US/NVDA/overview' });
   });
 
+  it('개편 전 종목분석 탭 주소는 옮겨 간 절로 넘긴다(2026-10-14)', () => {
+    expect(parsePath('/analysis/KR/005930/financials', memory)).toEqual({ redirect: '/analysis/KR/005930/earnings' });
+    expect(parsePath('/analysis/KR/005930/consensus', memory)).toEqual({ redirect: '/analysis/KR/005930/earnings' });
+    expect(parsePath('/analysis/KR/005930/flow', memory)).toEqual({ redirect: '/analysis/KR/005930/market' });
+    expect(parsePath('/analysis/US/BRK.B/relations', memory)).toEqual({ redirect: '/analysis/US/BRK.B/business' });
+    expect(parsePath('/analysis/US/NVDA/scenarios', memory)).toEqual({ redirect: '/analysis/US/NVDA/bot' });
+    expect(analysisPath('KR', '005930', 'financials')).toBe('/analysis/KR/005930/earnings');
+    expect(parsePath('/analysis', { lastPath: null, lastAnalysis: '/analysis/KR/005930/flow' })).toEqual({ redirect: '/analysis/KR/005930/market' });
+    expect(route('/analysis/KR/005930/chart')).toMatchObject({ kind: 'page', page: 'analysis', tab: 'chart' });
+  });
+
   it('종목 없는 종목분석과 없는 주소', () => {
     expect(route('/analysis')).toEqual({ kind: 'page', page: 'analysis', tab: 'overview', market: null, symbol: null });
     expect(route('/auto/xx').kind).toBe('notfound');

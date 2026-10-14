@@ -7,7 +7,7 @@ import type { EventRow } from '../../data/briefing';
 import { ContractError } from '../../data/guard';
 import { parseChart, parseOverview } from '../../data/instrument';
 import { fixtureInstrument } from '../../fixtures/instrument';
-import { groupDisclosures, metricValueText, priceText, readable } from './view';
+import { groupDisclosures, metricValueText, missingCapability, priceText, readable } from './view';
 
 const chartGolden = () => structuredClone(fixtureInstrument({ kind: 'chart', market: 'KR', symbol: '005930' })) as { data: Record<string, unknown> };
 
@@ -122,5 +122,17 @@ describe('공시 묶음 · 구획 값 정리', () => {
     const { value, sources } = readable({ source_revision: 'finra_1', as_of: '2026-09-08T21:17:52Z', rows: [], ratio: 1.1, note: null });
     expect(value).toEqual({ ratio: 1.1 });
     expect(sources).toEqual(['원천 리비전 finra_1', '기준 시각 09.09 06:17']);
+  });
+});
+
+describe('빠진 능력 이름(생산자 missing_capabilities)', () => {
+  it('근거 구획 · 기업 정보 칸은 그 이름, 밸류에이션 · 피오트로스키 코드는 레지스트리 사유, 모르는 코드는 원문', () => {
+    expect(missingCapability('price_bars')).toEqual({ label: '가격 봉', detail: null });
+    expect(missingCapability('sector').label).toBe('섹터 분류');
+    const close = missingCapability('valuation_completed_close');
+    expect(close.label).toBe('완료 일봉 종가 없음 — 밸류에이션 안 만듦');
+    expect(close.detail).toContain('완료 일봉 종가');
+    expect(missingCapability('piotroski_requires_two_annual_reports').label).toBe('피오트로스키 — 연간 재무 두 해 없음');
+    expect(missingCapability('no_such_capability')).toEqual({ label: 'no_such_capability', detail: null });
   });
 });

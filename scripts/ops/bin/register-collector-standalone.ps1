@@ -1,4 +1,4 @@
-# Registers a stockctl child that runs without the runner (scripts\ops\collector_standalone.py):
+# Registers a stockctl child that runs without the runner (C:\stock\bin\stock-standalone.exe):
 #   -Child collector   (default) "\STOCK\STOCK Collector standalone"   -> collector-standalone.cmd   (desk live minutes/book)
 #   -Child broker_view           "\STOCK\STOCK Broker view standalone" -> broker-view-standalone.cmd (Toss account, read only)
 # At logon, every day at 08:30 and every 15 minutes (a second start while one runs is ignored), hidden through

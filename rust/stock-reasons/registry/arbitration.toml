@@ -1,0 +1,100 @@
+# 중재 기계(de 판단 층 arbitration · stock-position arbitration DenialReason) — 같은 묶음의 자본 배정 거절과 기록.
+# 다른 기회에 밀림(COMPETING_OPPORTUNITY)은 no_trade 소유가 정본이다.
+[owner]
+id = "arbitration"
+ko = "중재 기계"
+
+[[reason]]
+code = "INSUFFICIENT_CASH"
+ko = "이 묶음에서 남은 현금보다 큰 배정 요청 — 거절"
+kind = "refuse"
+severity = "notice"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "PENDING_EXPOSURE_LIMIT"
+ko = "대기 예약 합계가 상한을 넘어 거절"
+kind = "refuse"
+severity = "notice"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "INSTRUMENT_CONCENTRATION"
+ko = "종목 집중 상한을 넘어 거절"
+kind = "refuse"
+severity = "notice"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "SECTOR_CONCENTRATION"
+ko = "섹터 집중 상한을 넘어 거절"
+kind = "refuse"
+severity = "notice"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "OUTBOX_BACKPRESSURE"
+ko = "주문 출구 여유 없음 — 이번 틱 앞선 배정이 프레임 예산을 다 씀"
+kind = "refuse"
+severity = "notice"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "STARTER_SUPERSEDED_BY_TRIGGER"
+ko = "한 종목 한 요청 — 스타터가 트리거 진입에 밀림"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+family = "superseded"
+legacy = true
+name_exempt = "판단 층 새 기록(A7 한 종목 한 요청) — de 표가 이 철자를 쓴다"
+
+[[reason]]
+code = "priority_row_missing"
+ko = "셋업 우선순위 표에 행이 없음 — 기록"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "setup_cap_reached"
+ko = "셋업 동시 보유 상한 — 기록"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "measurement_insufficient"
+ko = "셋업 우선순위 측정 표본 부족 — 기록"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "COMPETING_OPPORTUNITY"
+same_as = "no_trade:COMPETING_OPPORTUNITY"
+ko = "다른 기회에 밀림"
+detail = "자본이 앞 순위의 다른 후보에게 갔다"
+kind = "refuse"
+severity = "info"
+measure = ["no_trade"]
+legacy = true
+
+[[reason]]
+code = "INSTRUMENT_TAKEN"
+same_as = "gate:INSTRUMENT_TAKEN"
+ko = "같은 묶음에서 먼저 배정된 종목"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+legacy = true

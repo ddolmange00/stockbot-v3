@@ -4,8 +4,9 @@
 //! * `config/atlas_taxonomy.v1.json` — the **declared mapping** (not a model
 //!   score): the twelve sectors (NASDAQ screener sectors one to one), which
 //!   KIS index-industry codes form each KR field and under which sector, the
-//!   sector of each sector ETF, and the KR field ↔ US (sector, industry) pairs
-//!   with their basis sentence. The file is curated by hand and carries its
+//!   sector of each sector ETF, the KR field ↔ US (sector, industry) pairs
+//!   with their basis sentence, and the Korean name of each NASDAQ screener
+//!   industry label (`us_industries`, G10 — the KR side's names are KIS's own). The file is curated by hand and carries its
 //!   review state, so a malformed file is refused **whole**
 //!   (`UNREADABLE`) — a reviewer fixes it rather than the desk trusting part
 //!   of it.
@@ -108,12 +109,26 @@ pub struct Taxonomy {
     pub pairs: Vec<PairDecl>,
     /// KR ↔ US listings of the same issuer (optional key; absent = none declared).
     pub issuers: Vec<IssuerDecl>,
+    /// NASDAQ screener industry label (trimmed) → Korean name (optional key; absent = none).
+    pub us_industries: BTreeMap<String, String>,
 }
 
 impl Taxonomy {
     /// The sector whose `us_sector` is `label`.
     pub fn us_sector(&self, label: &str) -> Option<usize> {
         self.sectors.iter().position(|s| s.us_sector == label)
+    }
+
+    /// The Korean name of the declared sector whose screener label is `label`.
+    pub fn us_sector_name(&self, label: &str) -> Option<&str> {
+        self.us_sector(label.trim())
+            .map(|i| self.sectors[i].name.as_str())
+    }
+
+    /// The Korean name of a NASDAQ screener industry label (the screener pads some labels
+    /// with spaces; the lookup trims).
+    pub fn us_industry_name(&self, label: &str) -> Option<&str> {
+        self.us_industries.get(label.trim()).map(String::as_str)
     }
 
     /// The KR field that gathers KIS axis code `code`.
@@ -354,6 +369,21 @@ pub fn parse_taxonomy(bytes: &[u8]) -> Result<Taxonomy, String> {
         }
     }
 
+    let mut us_industries = BTreeMap::new();
+    if root.contains_key("us_industries") {
+        for (i, d) in objects(root, "us_industries")?.into_iter().enumerate() {
+            let at = format!("us_industries[{i}]");
+            let label = required(d, "label", &at)?;
+            let name = required(d, "name", &at)?;
+            if !name.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c)) {
+                return Err(format!("{at}.name 이 한국어 이름이 아님({name})"));
+            }
+            if us_industries.insert(label.clone(), name).is_some() {
+                return Err(format!("미장 세부 업종 {label} 의 이름이 두 번 선언됨"));
+            }
+        }
+    }
+
     Ok(Taxonomy {
         version,
         review,
@@ -363,6 +393,7 @@ pub fn parse_taxonomy(bytes: &[u8]) -> Result<Taxonomy, String> {
         fund_sectors,
         pairs,
         issuers,
+        us_industries,
     })
 }
 
@@ -425,6 +456,26 @@ mod tests {
         assert_eq!(t.fund_sectors["XLK"], 0);
         assert_eq!(t.pairs[0].us[0].1, "Semiconductors");
         assert!(t.issuers.is_empty(), "the key is optional");
+        assert!(t.us_industries.is_empty(), "the key is optional");
+        assert_eq!(t.us_sector_name("Finance"), Some("금융"));
+        let named = GOOD.replace(
+            r#""field_pairs""#,
+            r#""us_industries":[{"label":"Semiconductors","name":"반도체"}],"field_pairs""#,
+        );
+        let t = parse_taxonomy(named.as_bytes()).unwrap();
+        assert_eq!(t.us_industry_name(" Semiconductors "), Some("반도체"));
+        assert_eq!(t.us_industry_name("Banks"), None);
+        for (to, needle) in [
+            (r#"{"label":"Semiconductors","name":"Semis"}"#, "한국어"),
+            (
+                r#"{"label":"Semiconductors","name":"반도체"},{"label":"Semiconductors","name":"반도체2"}"#,
+                "두 번",
+            ),
+        ] {
+            let broken = named.replace(r#"{"label":"Semiconductors","name":"반도체"}"#, to);
+            let error = parse_taxonomy(broken.as_bytes()).unwrap_err();
+            assert!(error.contains(needle), "{error}");
+        }
         let with = GOOD.replace(
             r#""field_pairs""#,
             r#""issuer_pairs":[{"kr":"105560","us":"kb","basis":"ADR","evidence_url":"https://www.sec.gov/x"}],"field_pairs""#,

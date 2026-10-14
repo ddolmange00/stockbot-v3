@@ -436,7 +436,9 @@ fn kr_live_breakout_one_tranche_with_the_ladder_if_active() {
     assert_eq!(ladder["rows"].as_array().unwrap().len(), 1);
     assert_eq!(ladder["rows"][0]["leg"], "MAIN");
     assert_eq!(ladder["rows"][0]["share"], "1R 전부");
-    assert_eq!(ladder["if_active"]["version"], LADDER_PACKAGE_VERSION);
+    // The "if active" column names the tranche policy, never a (retired) package version.
+    assert_eq!(ladder["if_active"]["version"], Value::Null);
+    assert_eq!(ladder["if_active"]["tranche_policy"], STARTER_LADDER_POLICIES[0]);
     assert!(
         ladder["text"].as_str().unwrap().contains("1트랜치"),
         "{ladder:#}"

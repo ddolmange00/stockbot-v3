@@ -7,7 +7,7 @@
     "proposed_at": "2026-09-27",
     "reviewed_by": null,
     "reviewed_at": null,
-    "note": "합성 — 0026(일반서비스)은 일부러 선언하지 않았다(선언 밖 KIS 코드 = 섹터 없는 분야)"
+    "note": "합성 — 0026(일반서비스)은 일부러 선언하지 않았다(선언 밖 KIS 코드 = 섹터 없는 분야) · 미장 세부 업종 Integrated oil Companies 는 한국어 이름을 일부러 선언하지 않았다(선언 밖 라벨 = 스크리너 이름 그대로 + 결함 한 줄)"
   },
   "rule": "합성 규칙 문장",
   "sectors": [
@@ -32,5 +32,11 @@
   ],
   "field_pairs": [
     {"kr": "KR:ELEC", "us": [["Technology", "Semiconductors"], ["Technology", "Computer Manufacturing"], ["Technology", "Electronic Components"]], "basis": "반도체·전자 기기"}
+  ],
+  "us_industries": [
+    {"label": "Computer Manufacturing", "name": "컴퓨터 제조"},
+    {"label": "Computer Software: Prepackaged Software", "name": "소프트웨어 — 패키지 소프트웨어"},
+    {"label": "Major Banks", "name": "대형 은행"},
+    {"label": "Semiconductors", "name": "반도체"}
   ]
 }

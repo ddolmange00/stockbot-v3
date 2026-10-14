@@ -23,6 +23,7 @@ function overlays(ts: number[]): ChartOverlays {
     volume_profile: null,
     swings: null,
     range_52w: null,
+    period_returns: null,
     zones: null,
     structure: null,
     patterns: null,

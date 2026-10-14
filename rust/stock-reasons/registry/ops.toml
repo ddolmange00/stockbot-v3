@@ -1,0 +1,1652 @@
+# 운영(stock-runtime · stock-host local · supervisor · deploy · packages · clock_sync · 러너 보고) — 부팅 · 설치 · 시계 · 러너 틱 보고의 사유.
+[owner]
+id = "ops"
+ko = "운영"
+
+[[reason]]
+code = "CLOCK_SYNC_NO_SERVER_DECLARED"
+ko = "시각 서버가 설정되지 않아 외부 측정 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "CLOCK_SYNC_SERVER_UNRESOLVED"
+ko = "시각 서버 이름을 풀지 못함"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "CLOCK_SYNC_RESOLVE_TIMEOUT"
+ko = "시각 서버 이름 풀이 시간 초과"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "CLOCK_SYNC_SOCKET_UNAVAILABLE"
+ko = "시각 측정 소켓을 열지 못함"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "CLOCK_SYNC_SEND_FAILED"
+ko = "시각 측정 요청을 보내지 못함"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "CLOCK_SYNC_NO_REPLY"
+ko = "시각 서버 응답 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "CLOCK_SYNC_SHORT_REPLY"
+ko = "시각 서버 응답이 짧음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "CLOCK_SYNC_NOT_A_SERVER_REPLY"
+ko = "시각 서버의 응답 형식이 아님"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "CLOCK_SYNC_VERSION_UNSUPPORTED"
+ko = "시각 프로토콜 판이 맞지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "CLOCK_SYNC_UNSYNCHRONIZED"
+ko = "시각 서버 자신이 동기화되지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "CLOCK_SYNC_KISS_OF_DEATH"
+ko = "시각 서버가 요청을 거절(접근 중지 신호)"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "CLOCK_SYNC_BOGUS_ORIGIN"
+ko = "시각 서버 응답의 원 시각이 요청과 다름"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "CLOCK_SYNC_NO_TRANSMIT_TIMESTAMP"
+ko = "시각 서버 응답에 송신 시각이 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "CLOCK_SYNC_NEGATIVE_ROUND_TRIP"
+ko = "왕복 시간이 음수 — 측정 버림"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "CLOCK_SYNC_ROUND_TRIP_TOO_LONG"
+ko = "왕복 시간이 너무 김 — 측정 버림"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "CLOCK_SYNC_LOCAL_CLOCK_UNUSABLE"
+ko = "이 컴퓨터 시계를 쓸 수 없음"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "CLOCK_SYNC_SERVER_TIME_UNUSABLE"
+ko = "서버 시각을 쓸 수 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "ACC_INPUTS_NOT_READ"
+ko = "축적 판정 입력을 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["ops_alert", "data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "financials"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "REGULAR_SESSION_VALUES_NOT_READ"
+ko = "정규장 거래량 · 거래대금을 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["ops_alert", "data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "regular_session_values"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "VOLUME_PROFILES_NOT_READ"
+ko = "시간대별 거래량 윤곽을 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["ops_alert", "data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "volume_profiles"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "REFERENCE_NOT_READ"
+ko = "종목 기준 정보를 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["ops_alert", "data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "instrument_reference"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "LAKE_INPUTS_NOT_READ"
+ko = "레이크 입력을 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["ops_alert", "data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "bars_d1"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "KR_FLOW_NOT_READ"
+ko = "국장 투자자 수급을 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["ops_alert", "data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "kr_flow"
+args = { detail = "text?" }
+markets = ["KR"]
+market_note = "투자자별 수급은 국장 원천만 있다"
+legacy = true
+
+[[reason]]
+code = "DAILY_VALUES_NOT_READ"
+ko = "일별 거래대금 · 시총을 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["ops_alert", "data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "daily_values"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DAILY_VALUES_BEFORE_WINDOW"
+ko = "일별 거래대금 · 시총이 창 시작보다 늦게 시작함"
+kind = "data_gap"
+severity = "notice"
+measure = ["ops_alert", "data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "daily_values"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "REGIME_BASIS_NOT_READ"
+ko = "레짐 기준을 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["ops_alert", "data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "market_regime"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "REGIME_BASIS_ROW_REFUSED"
+ko = "레짐 기준 행이 거부됨"
+kind = "data_gap"
+severity = "warn"
+measure = ["ops_alert", "data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "market_regime"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "REGULAR_SESSIONS_NOT_READ"
+ko = "정규장 세션 기록을 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["ops_alert", "data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "regular_session_values"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DAILY_FEED_NOT_REOPENED"
+ko = "일봉 피드를 다시 열지 못함"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "TAIL_FEED_NOT_READ"
+ko = "레이크 꼬리 피드를 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["ops_alert", "data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "bars_m1"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "CORPORATE_ACTIONS_NOT_READ"
+ko = "기업행동 원장을 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["ops_alert", "data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "corporate_actions"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "INPUT_REFUSED"
+ko = "구성 단계가 입력을 거부"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PRODUCER_REFUSED"
+ko = "결정 입력 생산자가 거부"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "LANE_CAUSE_SOURCES_NOT_SET"
+ko = "레인 원인 출처가 설정되지 않음 — 판단 지연 측정에 원인을 달지 못함"
+kind = "fault"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "INTRADAY_SEED_FAILED"
+ko = "장중 씨앗(시작 분봉)을 채우지 못함"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "HOLD_LOT_UNKNOWN"
+ko = "보류 기록의 보유분을 찾지 못함"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "CLOSE_CODE_MISSING"
+ko = "주입된 후보 닫기에 사유 코드가 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "LOT_REFUSED"
+ko = "모의 진입의 보유분 장부가 거부"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PRICE_REFUSED"
+ko = "관리가 시세 가격을 거부"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "QUANTITY_REFUSED"
+ko = "관리가 보호 수량을 거부"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SEAL_REFUSED"
+ko = "실행 봉인이 거부됨"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NO_GENERATION_READ"
+ko = "시험 기록 — 이번 실행이 레이크 세대를 하나도 읽지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "TRIAL_DEVIATES"
+ko = "시험 기록 — 사전 등록한 시험에서 벗어남"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "TRIAL_REFUSED"
+ko = "시험 기록이 거부됨"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DAILY_ROW_REFUSED"
+ko = "일봉 행이 거부됨(모의 부팅)"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NO_INTRADAY_BAR"
+ko = "판단 지연 측정 — 장중 봉 없이 판단함"
+kind = "record"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "COLLECTOR_RANK_LIST_INVALID"
+ko = "배포 설정 — 수집기 순위 목록이 허용 목록 밖이거나 두 번"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "COLLECTOR_RANKS_WITHOUT_REST_TAPE"
+ko = "배포 설정 — 순위 수집에 함께 돌 1분봉 조회 테이프가 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "COLLECTOR_TAPE_KEYS_INVALID"
+ko = "배포 설정 — 수집 테이프 키 수가 1 · 2 가 아님"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "COLLECTOR_TAPE_KEYS_WITHOUT_REST_TAPE"
+ko = "배포 설정 — 나눌 1분봉 조회 테이프 없이 테이프 키를 둠"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "HOST_WRITER_FENCED"
+ko = "다른 쓰기 주체가 호스트 상태를 잡음 — 이 호스트는 쓰지 않음"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DURABLE_STATE_FAILED"
+ko = "내구 상태 저장소 오류"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "RUNTIME_UNAVAILABLE"
+ko = "러너 런타임을 쓸 수 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "HOST_COMPOSITION_REFUSED"
+ko = "호스트 구성이 거부됨 — 기동 안 함"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "EXECUTION_TRANSPORT_FAILED"
+ko = "집행 프로세스와의 연결 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "LIFECYCLE_REFUSED"
+ko = "수명 기계가 거부"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "HOST_IO_FAILED"
+ko = "호스트 파일 입출력 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "HOST_DOCUMENT_INVALID"
+ko = "호스트 문서 형식 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "HUMAN_COMMAND_KERNEL_REFUSED"
+ko = "사람 명령 커널이 거부"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "RUNTIME_COMPOSITION_REFUSED"
+ko = "러너 구성이 거부"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "EXECUTION_FRAME_REFUSED"
+ko = "집행 프레임이 거부됨"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "EXECUTION_PROTOCOL_REJECTED"
+ko = "집행 프로토콜이 맞지 않아 연결 거부"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "EXECUTION_PEER_UNAVAILABLE"
+ko = "집행 프로세스를 쓸 수 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "EXECUTION_PEER_TIMEOUT"
+ko = "집행 프로세스 응답 시간 초과"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "EXECUTION_FRAME_REJECTED"
+ko = "집행 프레임이 거절돼 연결을 끊음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "EXECUTION_PIPE_CLOSED"
+ko = "집행 파이프가 닫힘"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { cause = "text?" }
+legacy = true
+
+[[reason]]
+code = "WRITE_FAILED"
+ko = "파이프 쓰기 실패"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "WRITE_DEADLINE"
+ko = "파이프 쓰기 시한 초과"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "CLOSED_BY_HOST"
+ko = "호스트가 파이프를 닫음"
+kind = "record"
+severity = "info"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "READ_FAILED"
+ko = "파이프 읽기 실패"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "FRAME_REJECTED"
+ko = "받은 프레임이 거부됨"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SOURCE_UNREADABLE"
+ko = "패키지 원본을 읽지 못함"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "COMPILE_REFUSED"
+ko = "패키지 컴파일이 거부됨"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { cause = "reason?", detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "RUNTIME_DB_MISSING"
+ko = "러너 상태 데이터베이스가 없음"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SCHEMA_GENERATION"
+ko = "러너 상태 데이터베이스 세대가 맞지 않음"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "LEASE_HELD"
+ko = "다른 프로세스가 임대를 잡고 있음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NOT_REGISTERED"
+ko = "등록되지 않은 패키지"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DUPLICATE_PACKAGE"
+ko = "같은 패키지가 두 번"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "RETIRE_WITH_OPEN_POSITIONS"
+ko = "보유가 남은 패키지는 퇴역할 수 없음"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "OPEN_OWNERS"
+ko = "열린 소유(후보 · 보유)가 남아 거부"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "WORKING_ORDERS"
+ko = "진행 중 주문이 남아 거부"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NOT_CURRENT"
+ko = "현재 판본이 아님"
+kind = "fault"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "RETIRED_TERMINAL"
+ko = "이미 퇴역한 패키지 — 되돌릴 수 없음"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "STALE_REVISION"
+ko = "지난 개정 위의 요청"
+kind = "fault"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "UNKNOWN_REVISION"
+ko = "모르는 개정"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "STORAGE"
+ko = "패키지 저장소 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "STORAGE_INTEGRITY_STALE"
+ko = "저장소 무결성 확인이 오래됨 — 표본 거부 · 준비 상태 잃음(펜스 아님)"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "CLOCK_SOURCE_FAILED"
+ko = "시계 원천 실패 — 쓰기 펜스"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "READINESS_SOURCE_FAILED"
+ko = "준비 상태 원천 실패"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "READINESS_OBSERVATION_FAILED"
+ko = "준비 상태 관측 실패 — 쓰기 펜스"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "INVALID_READINESS_EVIDENCE"
+ko = "준비 상태 근거가 유효하지 않음 — 쓰기 펜스"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "MONOTONIC_REGRESSION"
+ko = "단조 시계가 뒤로 감 — 쓰기 펜스"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "LEASE_HEARTBEAT_FAILED"
+ko = "임대 심장박동 실패 — 쓰기 펜스"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "LEASE_HEALTH_FAILED"
+ko = "임대 건강 확인 실패 — 쓰기 펜스"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PROTECTION_GAP"
+ko = "취소 대기로 남은 매도 — 스택이 내려간 동안 보유분에 청산 주문이 없을 수 있음"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DRAIN_LEFT_READ_FAILED"
+ko = "남은 주문을 읽지 못함 — 정리가 깨끗하지 않음, 사람이 브로커를 확인"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "WRITE_FAILURES"
+ko = "기록기 쓰기 실패가 이어짐"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NO_M1_TODAY"
+ko = "오늘 1분봉이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["ops_alert"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_m1"
+legacy = true
+
+[[reason]]
+code = "NO_TRADE_OUTCOMES_LABELLED"
+ko = "미진입 결과 라벨을 붙임"
+kind = "record"
+severity = "info"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "NO_SNAPSHOT"
+ko = "수명 상태 스냅숏이 아직 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "DRIVER_STALLED"
+ko = "구동기가 멈춤"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "NO_COLLECTOR_STATE"
+ko = "수집기 상태 기록이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "LEGACY_DAEMON"
+ko = "구 매매 데몬이 돌고 있음"
+kind = "record"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "LEGACY_UNKNOWN"
+ko = "구 프로세스를 식별하지 못함"
+kind = "record"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "PARSE"
+ko = "패키지 문서를 해석하지 못함"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SOURCE_NOT_UTF8"
+ko = "패키지 원본이 유니코드 문서가 아님"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "MISSING_SECTION"
+ko = "패키지에 필수 절이 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "UNKNOWN_KEY"
+ko = "패키지에 모르는 키"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "INVALID_ENUM"
+ko = "패키지 값이 허용 목록 밖"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "INVALID_VALUE"
+ko = "패키지 값이 유효하지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "OPEN_SECTION_EMPTY_BODY"
+ko = "열린 절의 본문이 비어 있음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "CARDINALITY_VIOLATION"
+ko = "항목 개수 규칙 위반"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "MISSING_REQUIRED_FIELD"
+ko = "필수 필드 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "OPEN_SECTION_MISSING_VERSION"
+ko = "열린 절에 판 번호가 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "UNRESOLVED_REF"
+ko = "풀리지 않는 정책 참조"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "CYCLIC_POLICY_REF"
+ko = "정책 참조가 돌고 돎"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "POLICY_VERSION_MISSING"
+ko = "정책 판 번호 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "POLICY_KIND_MISMATCH"
+ko = "정책 종류가 자리와 맞지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "UNKNOWN_CAPABILITY"
+ko = "모르는 능력 이름"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "CAPABILITY_MISSING_REQUIRED"
+ko = "필수 능력 선언이 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "FORBIDDEN_CAPABILITY_REQUESTED"
+ko = "금지된 능력(브로커 주문 쓰기 등)을 요청"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "INVALID_CAPABILITY_BOUND"
+ko = "능력 범위 값이 유효하지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "AUTHORITY_ABOVE_CEILING"
+ko = "권한이 상한을 넘음"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "UNKNOWN_TIMEFRAME"
+ko = "모르는 시간 단위"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "UNKNOWN_FEATURE"
+ko = "모르는 특징 이름"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "FEATURE_KIND_MISMATCH"
+ko = "특징 종류가 맞지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "FEATURE_TIMEFRAME_MISMATCH"
+ko = "특징 시간 단위가 맞지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "FEATURE_UNIT_MISMATCH"
+ko = "특징 단위가 맞지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "WARMUP_UNSATISFIABLE"
+ko = "준비 봉 수를 채울 수 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "EMPTY_INVALIDATION"
+ko = "무효 조건이 비어 있음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "RISK_BASED_WITHOUT_LOSS_DEFINITION"
+ko = "위험 기준 자본 정책에 손실 정의가 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "RISK_BASED_WITHOUT_TRANCHE_POLICY"
+ko = "위험 기준 자본 정책에 분할 정책이 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "TARGET_WEIGHT_WITH_R_UNIT_FIELD"
+ko = "목표 비중 정책에 1R 단위 필드가 있음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "STOP_NONE_WITHOUT_NON_PRICE_INVALIDATION"
+ko = "손절 없음인데 가격 아닌 무효 조건도 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NEGATIVE_TRANCHE"
+ko = "분할 값이 음수"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "MISSING_HORIZON"
+ko = "보유 기간 선언이 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "MISSING_PM_OWNER"
+ko = "보유 관리 주인이 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "UNSUPPORTED_EXECUTION_SEMANTIC"
+ko = "지원하지 않는 집행 방식"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "POLICY_PARAM_UNKNOWN"
+ko = "모르는 정책 매개변수"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "POLICY_PARAM_INVALID"
+ko = "정책 매개변수 값이 유효하지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "EXIT_PRIORITY_MISMATCH"
+ko = "청산 우선순위가 정책과 맞지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "POLICY_INCOMPATIBLE"
+ko = "정책끼리 맞지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DEFAULT_EXPANSION_AMBIGUOUS"
+ko = "기본값 펼침이 모호함"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "UNIT_MISMATCH"
+ko = "단위가 맞지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "RESCALE_FAILED"
+ko = "척도 변환 실패"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "AMBIGUOUS_VERSION_SPEC"
+ko = "판 지정이 모호함"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "ENGINE_INCOMPATIBLE"
+ko = "엔진 판과 맞지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DUPLICATE_ID_DIFFERENT_HASH"
+ko = "같은 식별자인데 내용 해시가 다름"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "ABI_FIELD_MISSING"
+ko = "인터페이스 필드가 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DOMAIN"
+ko = "도메인 값 검사 거부"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "KERNEL"
+ko = "계산 커널 거부"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "ARTIFACT_SERIALIZE"
+ko = "산출물 직렬화 실패"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "ARTIFACT_HASH_MISMATCH"
+ko = "산출물 해시가 맞지 않음"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SOURCE_PROJECTION_MISMATCH"
+ko = "원본과 투영이 맞지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "FIRST"
+ko = "경보 첫 전달"
+kind = "record"
+severity = "info"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "REOPENED"
+ko = "해소된 경보가 다시 열려 전달"
+kind = "record"
+severity = "notice"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "ESCALATED"
+ko = "경보가 단계 상향되어 전달"
+kind = "record"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "COOLDOWN_ELAPSED"
+ko = "쿨다운이 지나 다시 전달"
+kind = "record"
+severity = "info"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "WITHIN_COOLDOWN"
+ko = "쿨다운 안이라 전달 억제"
+kind = "record"
+severity = "info"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "MUTED"
+ko = "숨긴 경보라 전달 억제"
+kind = "record"
+severity = "info"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "LABEL_IMMATURE"
+ko = "라벨이 기준 시각 뒤에 확정됨 — 가용 위반"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "CUTOFF_MISMATCH"
+ko = "기준 시각이 맞지 않음 — 가용 위반"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "NO_STATEMENT"
+ko = "준비 조건 보고가 없음(확인 안 함 — 거짓과 다름)"
+kind = "data_gap"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "REFUTED"
+ko = "준비 조건이 반증됨(확인했고 거짓)"
+kind = "data_gap"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "BYTE_BUDGET"
+ko = "대기열 바이트 예산 초과 — 되돌려 보냄"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "OVERSIZED"
+ko = "봉투 하나가 바이트 예산 전체보다 큼 — 나눠야 함"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "PINNED_REVISION"
+ko = "고정된 개정이라 합칠 수 없음"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "CLOCK_INCIDENT"
+ko = "시계 사고 — 인수 · 정리의 근거로 쓰지 않음"
+kind = "record"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "NOT_OWNED"
+ko = "다른 서비스가 주인인 기록 — 정리하지 않음"
+kind = "record"
+severity = "info"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "LEASE_LIVE"
+ko = "임대가 아직 살아 있음 — 정리하지 않음"
+kind = "record"
+severity = "info"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "PARENT_ALIVE"
+ko = "부모 프로세스가 살아 있음 — 정리하지 않음"
+kind = "record"
+severity = "info"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "BUDGET_NOT_FIXED"
+ko = "성능 측정 — 정본이 이 지표의 예산을 정하지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "WINDOW_TOO_SHORT"
+ko = "성능 측정 — 표본이 둘 미만이라 회귀를 볼 수 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "NO_PRODUCER"
+ko = "성능 측정 — 이 지표의 생산자가 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "NO_OBSERVATIONS"
+ko = "성능 측정 — 창 안에 작업이 돌지 않아 관측 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "GAUGE_UNAVAILABLE"
+ko = "성능 측정 — 생산자가 불가능한 값을 보고"
+kind = "data_gap"
+severity = "notice"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "INVALID_CANONICAL_ID"
+ko = "정본 종목 식별자 형식이 틀림"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "SEQUENCE_EXHAUSTED"
+ko = "종목 식별 순번이 다 참"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "INVALID_FIELD"
+ko = "종목 식별 필드가 유효하지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "DUPLICATE_EVENT"
+ko = "같은 식별 사건이 두 번"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "BAD_SUPERSEDES"
+ko = "대체 관계가 틀림"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "LEDGER_NOT_APPEND_ONLY"
+ko = "원장이 덧붙이기 전용이 아님"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "BATCH"
+ko = "식별 묶음 거부"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "LAKE"
+ko = "레이크 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "ARROW"
+ko = "열 형식 파일 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true

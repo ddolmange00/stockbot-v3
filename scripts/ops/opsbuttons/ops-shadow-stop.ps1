@@ -15,7 +15,7 @@
     logon-hold   stack-boot.cmd's runner line held again (the copy the release's step n kept): a logon starts no runner
     watchdog-on  the watchdog on: it leaves a STOPPED runner alone and keeps the desk up
     takeover     the standalone collector and Toss reader running again under their own supervisors
-                 (collector_standalone.py takes over within 30 s of stockctl's exit): the minute bars keep accruing
+                 (stock-standalone.exe takes over within 30 s of stockctl's exit): the minute bars keep accruing
   The desk is not touched.
 
   Status C:\stock\state\ops\shadow-stop.json (stock_ops_status.v1), log C:\stock\logs\ops\shadow-stop-<run_id>.log.

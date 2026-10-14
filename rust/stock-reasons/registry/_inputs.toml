@@ -1,0 +1,542 @@
+# 입력 이름(registry design §2-6) — 입력 상태 가족의 `input` 과 데스크 원천 이름 사전(백엔드 공백 G8)을 겸한다.
+# `source` = 조회 모델·근거 구획이 내보내는 원천 id(그 입력을 채우는 것). 특징 레지스트리(8f)는 이 id 를 참조만 한다.
+
+[[input]]
+id = "company_profile"
+ko = "기업 정보"
+source = ["opendart_company", "kis_sector_taxonomy", "kis_daily_market_cap"]
+
+[[input]]
+id = "business_document"
+ko = "사업 내용"
+source = ["opendart_document"]
+
+[[input]]
+id = "financials"
+ko = "재무제표"
+source = ["opendart_full_financial", "opendart_multi_account", "sec_edgar_companyfacts", "sec_companyfacts_book", "sec_facts_compact"]
+
+[[input]]
+id = "disclosures"
+ko = "공시"
+source = ["opendart_disclosure_list", "structured_endpoints", "sec_edgar_submissions"]
+
+[[input]]
+id = "governance"
+ko = "지배구조 · 자본거래 공시"
+source = ["elestock", "majorstock", "tsstkAqDecsn", "tsstkDpDecsn", "cvbdIsDecsn", "bdwtIsDecsn", "piicDecsn"]
+
+[[input]]
+id = "news"
+ko = "뉴스"
+source = ["naver_news_search"]
+
+[[input]]
+id = "quote"
+ko = "시세"
+source = ["kis_quote_and_daily_history"]
+
+[[input]]
+id = "bars_d1"
+ko = "완료 일봉"
+source = ["derived_from_pinned_bars"]
+
+[[input]]
+id = "bars_m1"
+ko = "1분봉"
+source = ["lake_bars_m1"]
+
+[[input]]
+id = "bars_m5"
+ko = "5분봉"
+source = []
+
+[[input]]
+id = "m1_lane"
+ko = "1분봉 수집 레인"
+source = []
+
+[[input]]
+id = "kr_flow"
+ko = "국장 투자자 수급"
+source = ["investor_flows"]
+
+[[input]]
+id = "short_interest"
+ko = "공매도 잔고"
+source = ["krx_short_interest", "finra_short_interest"]
+
+[[input]]
+id = "short_flow"
+ko = "공매도 · 대차 흐름"
+source = ["FHPST04830000", "HHPST074500C0", "finra_short_volume"]
+
+[[input]]
+id = "credit_balance"
+ko = "신용잔고"
+source = ["kis_FHPST04760000"]
+
+[[input]]
+id = "kr_consensus"
+ko = "국장 컨센서스"
+source = ["FHKST663300C0", "FHKST663400C0"]
+
+[[input]]
+id = "valuation"
+ko = "밸류에이션 입력"
+source = ["kis_value_master", "krx_openapi_daily", "nasdaq_screener"]
+
+[[input]]
+id = "calendar"
+ko = "이벤트 일정"
+source = []
+
+[[input]]
+id = "package"
+ko = "전략 패키지"
+source = []
+
+[[input]]
+id = "broker_truth"
+ko = "브로커 잔고 · 주문 대조"
+source = []
+
+# 대량 등록(84 bulk, 10-14)에서 더한 입력 — 입력 상태 가족 행이 가리키는 이름. source = 지금 그 입력을 채우는 원천 · 데이터셋 이름.
+
+[[input]]
+id = "bars_m15"
+ko = "15분봉"
+source = []
+
+[[input]]
+id = "bars_ext"
+ko = "연장 세션 분봉"
+source = ["nxt_minutes", "us_extended_minutes"]
+
+[[input]]
+id = "order_book"
+ko = "호가창"
+source = ["quotes.v3"]
+
+[[input]]
+id = "market_breadth"
+ko = "시장 폭(상승 · 하락 종목 수)"
+source = ["BREADTH"]
+
+[[input]]
+id = "market_regime"
+ko = "시장 레짐"
+source = ["REGIME.COMPOSITE"]
+
+[[input]]
+id = "sector_index"
+ko = "섹터 지수"
+source = ["sector_index_basis"]
+
+[[input]]
+id = "market_index"
+ko = "시장 기준 지수"
+source = ["kis_benchmark_daily"]
+
+[[input]]
+id = "rank_lists"
+ko = "순위 목록(거래대금 · 등락률 등)"
+source = ["kis_rank_lists"]
+
+[[input]]
+id = "vi_state"
+ko = "변동성 완화 장치 상태"
+source = ["kis_vi_status"]
+
+[[input]]
+id = "program_flow"
+ko = "프로그램 매매"
+source = ["kis_program_trade"]
+
+[[input]]
+id = "features_lake"
+ko = "특징 레이크"
+source = ["features"]
+
+[[input]]
+id = "fx"
+ko = "환율"
+source = ["usdkrw"]
+
+[[input]]
+id = "corporate_actions"
+ko = "기업행동 원장"
+source = ["corporate_actions"]
+
+[[input]]
+id = "instrument_master"
+ko = "종목 마스터"
+source = ["kis_master", "nasdaq_otherlisted"]
+
+[[input]]
+id = "universe"
+ko = "유니버스 판본"
+source = ["universe_versions"]
+
+[[input]]
+id = "theme_taxonomy"
+ko = "테마 분류"
+source = ["theme_taxonomy.v1"]
+
+[[input]]
+id = "regular_session_values"
+ko = "정규장 거래량 · 거래대금"
+source = ["regular_session_values.v1"]
+
+[[input]]
+id = "volume_profiles"
+ko = "시간대별 거래량 윤곽"
+source = ["volume_profiles"]
+
+[[input]]
+id = "instrument_reference"
+ko = "종목 기준 정보"
+source = ["instrument_reference"]
+
+[[input]]
+id = "daily_values"
+ko = "일별 거래대금 · 시총"
+source = ["daily_values"]
+
+[[input]]
+id = "clock"
+ko = "외부 시각 측정"
+source = ["ntp"]
+
+[[input]]
+id = "kr_designation"
+ko = "거래소 종목 지정"
+source = ["kr_status"]
+
+[[input]]
+id = "lending"
+ko = "대차 잔고"
+source = ["kis_lending"]
+
+[[input]]
+id = "night_quote"
+ko = "야간 시세"
+source = ["night_futures", "tokenized_markets"]
+
+[[input]]
+id = "macro_calendar"
+ko = "거시 일정"
+source = ["fed_fomc_calendar", "macro_release"]
+
+[[input]]
+id = "edgar_8k"
+ko = "미장 8-K 공시"
+source = ["sec_edgar_submissions"]
+
+# 특징 층 카탈로그 입력(8f 0393eadf9 · a40f82935, 10-14) — INPUT_* 원인이 이 id 를 인자로 낸다. 연장 세션 분봉은 bars_ext 를 쓴다.
+
+[[input]]
+id = "session_activity"
+ko = "세션 거래 활동(거래대금 · 거래량 · 틱 RVOL)"
+source = ["SESSION.ACTIVITY"]
+
+[[input]]
+id = "market_event"
+ko = "종목의 마지막 시장 사건"
+source = []
+
+[[input]]
+id = "reference_close"
+ko = "상 · 하한가 기준 종가"
+source = []
+
+[[input]]
+id = "session_state"
+ko = "거래 정지 · 세션 상태"
+source = []
+
+[[input]]
+id = "structure_confluence"
+ko = "구조 합류(지지 · 저항 겹침)"
+source = ["STRUCTURE.CONFLUENCE"]
+
+[[input]]
+id = "structure_setups"
+ko = "구조 셋업"
+source = ["STRUCTURE.SETUPS"]
+
+[[input]]
+id = "discovery"
+ko = "발견 사건"
+source = []
+
+[[input]]
+id = "score"
+ko = "플레이북 점수 행"
+source = []
+
+# 원천 이름(백엔드 공백 G8) — 조회 모델 · 근거 구획이 내보내는 원천 id 의 화면 이름. 위 입력의 source 칸이 이 id 를 쓴다.
+
+[[source]]
+id = "opendart_company"
+ko = "전자공시 기업 개황"
+
+[[source]]
+id = "kis_sector_taxonomy"
+ko = "KIS 업종 분류"
+
+[[source]]
+id = "kis_daily_market_cap"
+ko = "KIS 일별 시가총액"
+
+[[source]]
+id = "opendart_document"
+ko = "전자공시 사업보고서 원문"
+
+[[source]]
+id = "opendart_full_financial"
+ko = "전자공시 전체 재무제표"
+
+[[source]]
+id = "opendart_multi_account"
+ko = "전자공시 주요 계정"
+
+[[source]]
+id = "sec_edgar_companyfacts"
+ko = "SEC 재무 사실"
+
+[[source]]
+id = "sec_companyfacts_book"
+ko = "SEC 자본 · 주식 수"
+
+[[source]]
+id = "sec_facts_compact"
+ko = "SEC 요약 재무"
+
+[[source]]
+id = "opendart_disclosure_list"
+ko = "전자공시 공시 목록"
+
+[[source]]
+id = "structured_endpoints"
+ko = "전자공시 구조화 공시"
+
+[[source]]
+id = "sec_edgar_submissions"
+ko = "SEC 제출 목록"
+
+[[source]]
+id = "elestock"
+ko = "임원·주요주주 소유 보고"
+
+[[source]]
+id = "majorstock"
+ko = "대량보유 보고"
+
+[[source]]
+id = "tsstkAqDecsn"
+ko = "자기주식 취득 결정"
+
+[[source]]
+id = "tsstkDpDecsn"
+ko = "자기주식 처분 결정"
+
+[[source]]
+id = "cvbdIsDecsn"
+ko = "전환사채 발행 결정"
+
+[[source]]
+id = "bdwtIsDecsn"
+ko = "신주인수권부사채 발행 결정"
+
+[[source]]
+id = "piicDecsn"
+ko = "유상증자 결정"
+
+[[source]]
+id = "naver_news_search"
+ko = "네이버 뉴스 검색"
+
+[[source]]
+id = "kis_quote_and_daily_history"
+ko = "KIS 시세 · 일봉"
+
+[[source]]
+id = "derived_from_pinned_bars"
+ko = "고정된 일봉에서 계산"
+
+[[source]]
+id = "lake_bars_m1"
+ko = "저장소 1분봉"
+
+[[source]]
+id = "investor_flows"
+ko = "투자자별 매매(정산)"
+
+[[source]]
+id = "krx_short_interest"
+ko = "KRX 공매도 잔고"
+
+[[source]]
+id = "finra_short_interest"
+ko = "FINRA 공매도 잔고"
+
+[[source]]
+id = "FHPST04830000"
+ko = "KIS 공매도 일별"
+
+[[source]]
+id = "HHPST074500C0"
+ko = "KIS 대차 잔고"
+
+[[source]]
+id = "finra_short_volume"
+ko = "FINRA 공매도 거래"
+
+[[source]]
+id = "kis_FHPST04760000"
+ko = "KIS 신용잔고"
+
+[[source]]
+id = "FHKST663300C0"
+ko = "KIS 증권사 의견"
+
+[[source]]
+id = "FHKST663400C0"
+ko = "KIS 목표가 이력"
+
+[[source]]
+id = "kis_value_master"
+ko = "KIS 밸류 자료"
+
+[[source]]
+id = "krx_openapi_daily"
+ko = "KRX 일별 자료"
+
+[[source]]
+id = "nasdaq_screener"
+ko = "나스닥 종목 자료"
+
+[[source]]
+id = "nxt_minutes"
+ko = "넥스트레이드 연장 세션 분봉"
+
+[[source]]
+id = "us_extended_minutes"
+ko = "미장 연장 세션 분봉"
+
+[[source]]
+id = "quotes.v3"
+ko = "실시간 호가 · 체결"
+
+[[source]]
+id = "BREADTH"
+ko = "시장 폭 계산(상승 · 하락 종목 수)"
+
+[[source]]
+id = "REGIME.COMPOSITE"
+ko = "시장 레짐 합성 판정"
+
+[[source]]
+id = "sector_index_basis"
+ko = "섹터 지수 기준 표"
+
+[[source]]
+id = "kis_benchmark_daily"
+ko = "KIS 기준 지수 일봉"
+
+[[source]]
+id = "kis_rank_lists"
+ko = "KIS 순위 목록"
+
+[[source]]
+id = "kis_vi_status"
+ko = "KIS 변동성 완화 장치 상태"
+
+[[source]]
+id = "kis_program_trade"
+ko = "KIS 프로그램 매매"
+
+[[source]]
+id = "features"
+ko = "특징 레이크"
+
+[[source]]
+id = "usdkrw"
+ko = "원 · 달러 환율"
+
+[[source]]
+id = "corporate_actions"
+ko = "기업행동 원장"
+
+[[source]]
+id = "kis_master"
+ko = "KIS 종목 마스터"
+
+[[source]]
+id = "nasdaq_otherlisted"
+ko = "나스닥 기타 상장 목록"
+
+[[source]]
+id = "universe_versions"
+ko = "유니버스 판본 기록"
+
+[[source]]
+id = "theme_taxonomy.v1"
+ko = "테마 분류 표"
+
+[[source]]
+id = "regular_session_values.v1"
+ko = "정규장 거래량 · 거래대금 표"
+
+[[source]]
+id = "volume_profiles"
+ko = "시간대별 거래량 윤곽"
+
+[[source]]
+id = "instrument_reference"
+ko = "종목 기준 정보"
+
+[[source]]
+id = "daily_values"
+ko = "일별 거래대금 · 시총 표"
+
+[[source]]
+id = "ntp"
+ko = "외부 시각 서버(NTP)"
+
+[[source]]
+id = "kr_status"
+ko = "거래소 종목 상태 · 지정"
+
+[[source]]
+id = "kis_lending"
+ko = "KIS 대차 잔고"
+
+[[source]]
+id = "night_futures"
+ko = "야간 선물 시세"
+
+[[source]]
+id = "tokenized_markets"
+ko = "토큰화 주식 시세"
+
+[[source]]
+id = "fed_fomc_calendar"
+ko = "연준 FOMC 일정"
+
+[[source]]
+id = "macro_release"
+ko = "거시 지표 발표 일정"
+
+[[source]]
+id = "SESSION.ACTIVITY"
+ko = "세션 거래 활동 계산(특징 층)"
+
+[[source]]
+id = "STRUCTURE.CONFLUENCE"
+ko = "구조 합류 계산(특징 층)"
+
+[[source]]
+id = "STRUCTURE.SETUPS"
+ko = "구조 셋업 계산(특징 층)"

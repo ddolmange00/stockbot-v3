@@ -1,7 +1,8 @@
 <script lang="ts">
   /**
-   * 공시 목록 — 같은 날 같은 제목은 한 줄로 묶고(×N), 행마다 내용 요지(해석 생산자의 원문 AI 요약)를 한 줄. 요지가 없으면 원문
-   * 문장을 대신 쏟지 않고 작은 "요지 미생성" 표식. 원문 추출 문장·서식·위험도는 행을 펼치면(각 건을 누르면 P-06 원문).
+   * 공시 목록 — 같은 날 같은 제목은 한 줄로 묶고(×N), 요지(해석 생산자의 원문 AI 요약)가 있으면 행마다 한 줄. 요지가 없는 행은
+   * 아무것도 덧붙이지 않고, 목록 머리에 한 번만 "요지 — n건 아직 없음"(2026-10-14 개편, 명세 문제 8 — 같은 빈 사유를 100번 쓰지 않는다;
+   * 생산 상태·원인은 생산자가 절 단위로 주면 그 문장으로 — 백엔드 공백 G11). 원문 추출 문장·서식·위험도는 행을 펼치면(각 건을 누르면 P-06 원문).
    */
   import type { EventRow } from '../../data/briefing';
   import { say } from '../../glossary';
@@ -26,9 +27,13 @@
     return out.flatMap((g) => ((g.runs ?? 1) >= 3 ? [g] : groupDisclosures(g.items).map((x) => ({ ...x, from: x.date, runs: 1 }))));
   });
   const shown = $derived(limit === null ? groups : groups.slice(0, limit));
+  const undigested = $derived(shown.filter((g) => !g.digest).length);
   const day = (d: string | null) => (d ? `${d.slice(5, 7)}.${d.slice(8, 10)}` : '—');
 </script>
 
+{#if undigested > 0 && shown.length > 0}
+  <p class="nog" use:tip={'요지 = 공시 원문을 해석 생산자가 요약한 한 줄 — 없는 건은 행을 펼치면 원문 추출 문장·원문 링크'}>요지 — {undigested === shown.length ? '모든 행' : `${undigested}건`} 아직 없음</p>
+{/if}
 <ul class="dl">
   {#each shown as g (g.key)}
     {@const risk = g.items.find((e) => e.classification?.risk_level)?.classification?.risk_level ?? null}
@@ -38,11 +43,7 @@
           <span class="d tnum" class:range={(g.runs ?? 1) >= 3} use:tip={(g.runs ?? 1) >= 3 ? `${g.from} ~ ${g.date} · ${g.runs}일` : g.date}>{(g.runs ?? 1) >= 3 ? `${day(g.from)}~${day(g.date)}` : day(g.date)}</span>
           <span class="t">{g.title}{#if g.items.length > 1}<span class="n"> ×{g.items.length}</span>{/if}</span>
           {#if risk && risk !== 'INFO'}<span class="risk">{say('risk', risk, risk)}</span>{/if}
-          {#if g.digest}
-            <span class="g">{g.digest}</span>
-          {:else}
-            <span class="nog" use:tip={'이 공시의 원문 요약(해석 생산자)이 아직 없음 — 펼치면 원문 추출 문장·원문 링크'}>요지 미생성</span>
-          {/if}
+          {#if g.digest}<span class="g">{g.digest}</span>{/if}
         </summary>
         <div class="items">
           {#each g.items as ev (ev.id)}
@@ -102,8 +103,7 @@
     color: var(--ink);
   }
 
-  .g,
-  .nog {
+  .g {
     grid-column: 2 / -1;
     font-size: var(--fs-13);
     color: var(--ink2);
@@ -111,7 +111,7 @@
   }
 
   .nog {
-    justify-self: start;
+    margin-bottom: 4px;
     font-size: var(--fs-12);
     color: var(--ink3);
     text-decoration: underline dotted;

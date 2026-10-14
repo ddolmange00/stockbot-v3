@@ -108,7 +108,7 @@
   import { dimmed, focused, setupDraws } from './setups';
   import { structureAt, structureBoxes, structureLines, structureMarks, zoneEvidenceLines, type StructureBox } from './structure';
   import { priceText } from './view';
-  import { zoneAt, zoneDraws, zoneLines, type ZoneDraw } from './zones';
+  import { nearestZoneDraws, zoneAt, zoneDraws, zoneLines, type ZoneDraw } from './zones';
   import { edgeZoneLines } from './edge';
 
   let {
@@ -134,6 +134,7 @@
     legend,
     legendOpen = $bindable(true),
     volumePane = false,
+    budget = false,
     onlevel,
     onmark,
     onbreak,
@@ -176,6 +177,11 @@
     legendOpen?: boolean;
     /** 거래량을 가격 아래 별도 칸으로(작업 차트). 끄면 가격 칸 바닥에 겹친다(미니 차트). */
     volumePane?: boolean;
+    /**
+     * 첫 화면 겹침 예산(2026-10-14 개편 D3 가) — 이동평균은 20·60일만, 존은 가장 가까운 지지·저항 하나씩(무채색 띠, 이름은 띠 안 말),
+     * 축 표지는 마지막가와 봇 레벨(진입·손절·목표·평단)만. 나머지 겹침은 부모가 [차트 읽기]를 켤 때(이 값 false).
+     */
+    budget?: boolean;
     onlevel?: (key: string | null) => void;
     onmark?: (id: string) => void;
     /** 판정이 있는 큰 하루 변동 표지를 누르면 — 그 판정(근거 주소는 부모가 연다). */
@@ -186,6 +192,14 @@
 
   /** 왼쪽 끝에서 이만큼 봉 안쪽에 들어오면 지난 쪽을 청한다. */
   const OLDER_EDGE = 10;
+  /** 예산 보기에서 축 표지를 다는 레벨 — 봇이 쓰는 값(진입·손절·목표·보유 평단). */
+  const BOT_TONES: ReadonlySet<Level['tone']> = new Set(['entry', 'stop', 'target', 'avg']);
+  /** 마지막 봉 종가(서버 10진 문자열 → 수) — 예산 보기의 가까운 존 고르기. */
+  function lastClose(): number | null {
+    const v = bars.at(-1)?.close;
+    const n = v === undefined ? NaN : Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
 
   /** 거래량 칸 높이(px) — 가격 칸 높이 `height` 와 따로. */
   const VOLUME_PANE = 88;
@@ -453,7 +467,7 @@
     const c = palette;
     const t = held.times;
     // 이동평균 — 창마다 한 선(서버 값, 창이 차기 전은 비움).
-    const wantMa = show.ma && overlays ? overlays.ma : [];
+    const wantMa = show.ma && overlays ? (budget ? overlays.ma.filter((m) => m.window === 20 || m.window === 60) : overlays.ma) : [];
     for (const [w, s] of maSeries) {
       if (!wantMa.some((m) => m.window === w)) {
         chart.removeSeries(s);
@@ -503,12 +517,13 @@
     const vp = show.profile ? overlays?.volume_profile : null;
     profile.set(vp?.bins ?? [], vp?.poc_index ?? null, c.ink3, c.ink2);
     // 지지·저항 존 — 서버 존을 상자로: 강도 = 진하기, 이탈 = 흐린 점선(처음 역할의 색), 역할 전환 = 점선 테두리(지금 역할의 색).
-    zoneList = show.zones && overlays ? zoneDraws(overlays.zones, bars) : [];
+    zoneList = show.zones && overlays ? (budget ? nearestZoneDraws(zoneDraws(overlays.zones, bars), lastClose()) : zoneDraws(overlays.zones, bars)) : [];
     // 상자가 새로 그려지면 호버 판독은 다음 포인터 이동에서 다시 정한다(여기서 읽지 않는다 — 효과가 호버마다 다시 돌지 않게).
     hoverZone = null;
     zoneLayer.set(
       zoneList.map((d) => {
-        const base = d.kind === 'support' ? c.levelSup : d.kind === 'resistance' ? c.levelRes : d.zone.origin === 'SWING_LOW' ? c.levelSup : c.levelRes;
+        // 예산 보기는 무채색 띠(빨강·파랑은 가격 방향 전용 — 지지·저항을 색으로 가르지 않는다), 이름은 띠 안 말.
+        const base = budget ? c.ink2 : d.kind === 'support' ? c.levelSup : d.kind === 'resistance' ? c.levelRes : d.zone.origin === 'SWING_LOW' ? c.levelSup : c.levelRes;
         const broken = d.kind === 'broken';
         return {
           from: d.from,
@@ -627,10 +642,10 @@
     // 수평선 — 스윙 지지·저항(옛 단일 선), 52주 고저, 서버 레벨.
     for (const l of priceLines) candles.removePriceLine(l);
     priceLines = [];
-    const line = (price: string | null, color: string, style: LineStyle, title: string) => {
+    const line = (price: string | null, color: string, style: LineStyle, title: string, axis = true) => {
       const p = Number(price);
       if (price === null || !Number.isFinite(p)) return;
-      priceLines.push(candles!.createPriceLine({ price: p, color, lineWidth: 1, lineStyle: style, axisLabelVisible: interactive, title }));
+      priceLines.push(candles!.createPriceLine({ price: p, color, lineWidth: 1, lineStyle: style, axisLabelVisible: interactive && axis, title: axis ? title : '' }));
     };
     const sw = show.swings ? overlays?.swings : null;
     if (sw) {
@@ -642,7 +657,8 @@
       line(r52.high, c.ink2, LineStyle.SparseDotted, `252세션 고 ${r52.high !== null ? priceText(r52.high) : ''}`);
       line(r52.low, c.ink2, LineStyle.SparseDotted, `252세션 저 ${r52.low !== null ? priceText(r52.low) : ''}`);
     }
-    for (const l of levels) line(l.price, toneColor(c, l.tone), l.tone === 'ref' ? LineStyle.SparseDotted : l.tone === 'pattern' ? LineStyle.Dotted : LineStyle.Dashed, l.label);
+    // 예산 보기: 축 표지는 봇 레벨(진입·손절·목표·평단)만 — 참고·패턴·다리·추격 선은 선만(이름은 마우스를 올린 판독 줄에서).
+    for (const l of levels) line(l.price, toneColor(c, l.tone), l.tone === 'ref' ? LineStyle.SparseDotted : l.tone === 'pattern' ? LineStyle.Dotted : LineStyle.Dashed, l.label, !budget || BOT_TONES.has(l.tone));
   }
 
   function applyMarkers() {
@@ -906,7 +922,7 @@
   });
 
   $effect(() => {
-    void [overlays, levels, planZones, marks, cuts, breakMarks, show.ma, show.ema, show.bollinger, show.profile, show.swings, show.zones, show.range, show.structure, show.orderBlocks, show.fvg, show.patterns, show.setups, setupFocus, show.rsi, show.macd];
+    void [overlays, levels, planZones, marks, cuts, breakMarks, budget, show.ma, show.ema, show.bollinger, show.profile, show.swings, show.zones, show.range, show.structure, show.orderBlocks, show.fvg, show.patterns, show.setups, setupFocus, show.rsi, show.macd];
     applyOverlays();
     applyMarkers();
   });

@@ -1,0 +1,357 @@
+# 레이크(stock-lake · stock-data integrity · adjust) — 봉 무결성 · 가격 단절 판정 · 수정 기준 · 적재 커밋의 사유.
+# 단절 판정(BreakVerdict)의 정본은 판정을 저장하는 쪽이다. 데스크의 접두 철자는 데스크 표시 문제라 레지스트리 밖.
+[owner]
+id = "lake"
+ko = "레이크"
+
+[[reason]]
+code = "UNKNOWN_BASIS"
+ko = "가격 기준을 몰라 시계열을 자름"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "UNEXPLAINED_BREAK"
+ko = "설명되지 않는 가격 단절 — 시계열을 자름"
+detail = "기업행동 원장으로 설명되지 않는 단절이다. 판정 전까지 그 앞을 쓰지 않는다"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "VERIFIED_DATA_ERROR"
+ko = "확인된 데이터 오류 — 그 구간을 자름"
+kind = "record"
+severity = "notice"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "VERIFIED_IDENTITY_CHANGE"
+ko = "확인된 종목 동일성 변경 — 그 구간을 자름"
+kind = "record"
+severity = "notice"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "VIEW_FAILED"
+ko = "수정 점검 중 뷰를 만들지 못함"
+kind = "fault"
+severity = "warn"
+measure = ["data_health", "ops_alert"]
+legacy = true
+
+[[reason]]
+code = "SERIES_END"
+ko = "시계열 끝 — 판정 창이 잘림"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "REAL_MOVE"
+ko = "가격 단절 판정 — 실제 움직임"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "DATA_ERROR"
+ko = "가격 단절 판정 — 데이터 오류"
+kind = "record"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "SPLIT"
+ko = "가격 단절 판정 — 액면 분할"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "REVERSE_SPLIT"
+ko = "가격 단절 판정 — 액면 병합"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "PENDING_VERIFICATION"
+ko = "가격 단절이 판정 대기 중"
+detail = "판정이 날 때까지 그 단절을 건너는 계산은 하지 않는다"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "ACTION_NOT_IN_LEDGER"
+ko = "기업행동이 원장에 아직 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "corporate_actions"
+legacy = true
+
+[[reason]]
+code = "SESSION_BARS_MISSING"
+ko = "세션 봉이 빠짐"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_m1"
+legacy = true
+
+[[reason]]
+code = "INTERIOR_BAR_MISSING"
+ko = "세션 중간 봉이 빠짐"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "bars_m1"
+legacy = true
+
+[[reason]]
+code = "SERIES_BEHIND_LATEST_SESSION"
+ko = "시계열이 마지막 세션까지 오지 않음"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "STALE"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "AS_OF_AGE_EXCEEDED"
+ko = "기준 시각보다 너무 오래된 값"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "STALE"
+args = { input = "input?" }
+legacy = true
+
+[[reason]]
+code = "BAR_LABEL_OFF_GRID"
+ko = "봉 시각 라벨이 격자에 맞지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["data_health", "ops_alert"]
+legacy = true
+
+[[reason]]
+code = "SESSION_MIX_UNTAGGED"
+ko = "세션 구분 표지 없이 정규장 · 연장 봉이 섞임"
+kind = "fault"
+severity = "warn"
+measure = ["data_health", "ops_alert"]
+legacy = true
+
+[[reason]]
+code = "BAR_AFTER_PIT_CUTOFF"
+ko = "판단 시각 뒤의 봉이 들어옴 — 미래 값이라 쓰지 않음"
+kind = "fault"
+severity = "critical"
+measure = ["data_health", "ops_alert"]
+legacy = true
+
+[[reason]]
+code = "EXPECTED_BARS_UNKNOWN"
+ko = "기대 봉 수를 정하지 못함(달력 · 세션 길이)"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "CROSS_TF_INSUFFICIENT_OVERLAP"
+ko = "시간 단위끼리 겹치는 구간이 모자람"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "PRICE_BASIS_UNKNOWN"
+ko = "봉의 가격 기준(원가 · 수정가)이 기록되지 않음"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "INSUFFICIENT_COMPLETED_BARS"
+ko = "완료 봉이 모자람"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+args = { input = "input?", have = "u64?", want = "u64?" }
+legacy = true
+
+[[reason]]
+code = "MISSING_OPENING_BAR"
+ko = "시가 봉이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_m1"
+legacy = true
+
+[[reason]]
+code = "INCOMPLETE_OPENING_RANGE"
+ko = "개장 구간 봉이 덜 참"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "bars_m1"
+legacy = true
+
+[[reason]]
+code = "TURNOVER_ABSENT"
+ko = "원천이 이 일봉의 거래대금을 싣지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "daily_values"
+legacy = true
+
+[[reason]]
+code = "SERIES_GAP_LABEL"
+ko = "시계열 공백 표지로 들어온 일봉 — 거래대금 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "daily_values"
+legacy = true
+
+[[reason]]
+code = "DAILY_BACKFILL_REFUSED"
+ko = "일봉 백필이 거부됨"
+kind = "fault"
+severity = "warn"
+measure = ["data_health", "ops_alert"]
+legacy = true
+
+[[reason]]
+code = "NOT_COMMITTED"
+ko = "그 세션 분봉이 아직 커밋되지 않음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "bars_m1"
+legacy = true
+
+[[reason]]
+code = "QUARANTINED"
+ko = "그 세션 분봉이 격리됨"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "bars_m1"
+args = { why = "text?" }
+legacy = true
+
+[[reason]]
+code = "COMMITTED_BEFORE_CLOSE"
+ko = "그 세션 분봉이 장 마감 전에 커밋됨 — 완료 세션이 아님"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "bars_m1"
+legacy = true
+
+[[reason]]
+code = "NOT_YET_KNOWABLE"
+ko = "판단 시각에 아직 알 수 있는 세션이 아님"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "bars_m1"
+legacy = true
+
+[[reason]]
+code = "INCOMPLETE_SESSION"
+ko = "스냅숏이 그 세션 완료보다 앞서 봉을 뺌"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "NO_IDENTITY"
+ko = "이관할 종목 식별이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "instrument_master"
+legacy = true
+
+[[reason]]
+code = "PRICE_BASIS_BOUNDARY_CROSSED"
+ko = "판정 창이 가격 기준 경계를 건넘"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "CROSS_TF_CONSTANT_BASIS_DEVIATION"
+ko = "시간 단위끼리 일정한 기준 차이"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "CROSS_TF_VARYING_DEVIATION"
+ko = "시간 단위끼리 들쭉날쭉한 차이"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+legacy = true

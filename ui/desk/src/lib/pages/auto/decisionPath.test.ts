@@ -110,7 +110,7 @@ describe('다음 판단을 막는 사실 — 서버가 내린 부정 판정만',
     d.no_trades[0].data_quality = 'DEGRADED';
     const lines = decisionPath(d, gate({ verdict: 'REFUSED', codes: ['GATE_2', 'STOP_TOO_WIDE', 'STOP_TOO_WIDE'], gate: '2', reason: 'STOP_TOO_WIDE' })).blockers.lines;
     expect(lines[0]).toMatch(/^러너 게이트 지금 — /);
-    expect(lines).toContain('러너 마지막 미진입 표지 — 진입 신호가 나왔지만 하락 압력이 강해 보류 중');
+    expect(lines).toContain('러너 마지막 미진입 표지 — 진입 신호가 나왔지만 진입 보류 조건(하락 압력)이 서서 대기');
     expect(lines).toContain('최근 미진입 판정의 데이터 저하');
     const closed = golden();
     closed.candidate.state = 'CLOSED';

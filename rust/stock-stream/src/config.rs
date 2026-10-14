@@ -290,6 +290,52 @@ impl EnvFile {
         })
     }
 
+    /// Reads a file keeping only the keys in `allow`. Every other line is dropped before its
+    /// value is parsed, so no other name's value is held — a producer process that needs a few
+    /// non-trading keys of a file that also holds trading and account names (the desk's
+    /// market-data axes, `stock_host::desk_collect`). A malformed line is refused as by
+    /// [`EnvFile::read`] only when its key is allowed; any other line is never looked at past its
+    /// key.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be read; an allowed key's line is malformed.
+    pub fn read_only(path: &Path, allow: &[&str]) -> Result<EnvFile, StreamError> {
+        use std::io::BufRead;
+        let shown = path.display().to_string();
+        let io = |err: std::io::Error| StreamError::Io {
+            path: shown.clone(),
+            kind: err.kind().to_string(),
+        };
+        let file = std::fs::File::open(path).map_err(io)?;
+        let mut entries = BTreeMap::new();
+        for (index, line) in std::io::BufReader::new(file).lines().enumerate() {
+            let raw_line = line.map_err(io)?;
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let line = line.strip_prefix("export ").unwrap_or(line);
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let key = key.trim();
+            if !allow.contains(&key) {
+                continue;
+            }
+            let value = parse_value(value).map_err(|reason| StreamError::EnvFile {
+                path: shown.clone(),
+                line: index + 1,
+                reason,
+            })?;
+            entries.insert(key.to_string(), value);
+        }
+        Ok(EnvFile {
+            path: shown,
+            entries,
+        })
+    }
+
     /// Path this file came from.
     pub fn path(&self) -> &str {
         &self.path

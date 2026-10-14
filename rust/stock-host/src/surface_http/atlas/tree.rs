@@ -555,12 +555,25 @@ impl Tree {
                         Some(b) => format!("선언 매핑 없음 — {b}"),
                         None => format!("스크리너 섹터 {label} 가 선언 섹터에 없음"),
                     });
+                    // The declared Korean name of the screener industry (G10); the id keeps the
+                    // screener label. A label the declaration lacks shows as the screener wrote
+                    // it and is listed as a defect, so the declaration gets the new label.
+                    let name = match (&industry, tax) {
+                        (Some(label), Some(t)) if !t.us_industries.is_empty() => match t.us_industry_name(label) {
+                            Some(ko) => ko.to_string(),
+                            None => {
+                                defects.push(json!({"source": "atlas_taxonomy", "key": label, "reason": "선언 매핑 us_industries 에 이 미장 세부 업종의 한국어 이름 없음 — 스크리너 이름 그대로 보임"}));
+                                label.clone()
+                            }
+                        },
+                        // No taxonomy, or one that declares no industry names (the key is optional).
+                        (Some(label), _) => label.clone(),
+                        (None, _) => "세부 업종 없음".to_string(),
+                    };
                     staged.push(Field {
                         id: id.clone(),
                         market: "US",
-                        name: industry
-                            .clone()
-                            .unwrap_or_else(|| "세부 업종 없음".to_string()),
+                        name,
                         name_status: "OK",
                         sector,
                         sector_blank,

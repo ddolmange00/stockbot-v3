@@ -1,0 +1,504 @@
+# 포지션 장부(stock-position 리듀서) — 전이마다 찍는 사유(ReasonCode), 거부된 전이가 깨뜨렸을 불변식(Invariant), 청산 사유(ExitReason),
+# 그리고 관리 런타임(manage.rs ManageError)의 호출 계약 거부. 판단 층 밖 — 원장의 어휘다.
+[owner]
+id = "position"
+ko = "포지션 장부"
+
+[[reason]]
+code = "NO_CHANGE"
+ko = "이 사건에는 할 일이 없음"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "CORPORATE_ACTION_REBASED"
+ko = "기업행동이 보유분을 다시 계산함"
+kind = "record"
+severity = "notice"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "CORPORATE_ACTION_CORRECTED"
+ko = "나중 원장 개정이 반영된 기업행동을 바로잡음"
+kind = "record"
+severity = "notice"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "FILL_APPLIED"
+ko = "체결을 장부에 반영"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "PARTIAL_FILL_APPLIED"
+ko = "부분 체결 반영 — 나머지는 예약 유지"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "CANCEL_REQUESTED"
+ko = "취소 요청 — 브로커 답 전까지 아무것도 풀지 않음"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+family = "cancel"
+legacy = true
+
+[[reason]]
+code = "CANCEL_RELEASED"
+ko = "취소 확인 — 나머지를 풀어 줌"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+family = "cancel"
+legacy = true
+
+[[reason]]
+code = "ENTRY_CANCELLED"
+ko = "진입 주문 나머지 취소 확인 — 보유 없음, 보유분을 닫음"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+family = "entry_unfilled"
+legacy = true
+
+[[reason]]
+code = "CANCEL_REFUSED"
+ko = "브로커가 취소를 거부 — 주문은 아직 일함"
+kind = "record"
+severity = "notice"
+measure = ["pm_events"]
+family = "refusal"
+legacy = true
+
+[[reason]]
+code = "STOP_RAISED"
+ko = "손절선 올림"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "TRANCHE_ADDED"
+ko = "계획된 칸을 채움"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+family = "ladder"
+legacy = true
+
+[[reason]]
+code = "EXIT_ORDER_REGISTERED"
+ko = "축소 주문을 보유분에 등록 — 체결 귀속용"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "EXIT_ORDER_CANCELLED"
+ko = "등록된 축소 주문의 취소 확인 — 그 주식을 다음 청산에 풀어 줌"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "TRANCHE_REAPED"
+ko = "일하던 칸 주문을 거둠"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+family = "ladder"
+legacy = true
+
+[[reason]]
+code = "RUNG_DISCARDED"
+ko = "계획된 칸을 주문 전에 버림"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+family = "ladder"
+legacy = true
+
+[[reason]]
+code = "RUNG_REARMED"
+ko = "체결 없이 끝난 다리를 다시 계획"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+family = "ladder"
+legacy = true
+
+[[reason]]
+code = "KILL_REQUESTED"
+ko = "킬 스위치 작동 — 새 위험 차단, 일하는 매수마다 취소 요청"
+kind = "record"
+severity = "notice"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "KILL_CLEARED"
+ko = "킬 스위치 해제"
+kind = "record"
+severity = "notice"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "PROTECTIVE_EXIT"
+ko = "보호 청산을 냄"
+kind = "record"
+severity = "notice"
+measure = ["pm_events"]
+family = "protective"
+legacy = true
+
+[[reason]]
+code = "EXIT_EMITTED"
+ko = "재량 청산을 냄"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "PROTECTION_DEADLINE_MISSED"
+ko = "보호 시한을 놓쳐 대체 보호 행동을 냄"
+kind = "record"
+severity = "warn"
+measure = ["pm_events"]
+family = "protective"
+legacy = true
+
+[[reason]]
+code = "AWAITING_RECONCILE"
+ko = "브로커 진실을 몰라 장부 동결 — 의도 없음"
+kind = "record"
+severity = "warn"
+measure = ["pm_events"]
+family = "truth"
+legacy = true
+
+[[reason]]
+code = "RECONCILED"
+ko = "대조가 장부를 브로커 진실로 바꿈"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+family = "truth"
+legacy = true
+
+[[reason]]
+code = "SLEEVE_PROMOTED"
+ko = "보유분을 스윙에서 축적으로 승격"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "MARK_UPDATED"
+ko = "새 시세 기록"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "CLOCK_ADVANCED"
+ko = "엔진 시계 진행"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "PROTECTIVE"
+ko = "위험 축소 청산 — 손절 · 킬 정리 · 변동성 완화 장치 · 데이터 보호"
+detail = "킬 게이트 밖에서 살아남는 유일한 청산 사유"
+kind = "decision"
+severity = "notice"
+measure = ["exit_attribution"]
+family = "protective"
+legacy = true
+
+[[reason]]
+code = "TAKE_PROFIT"
+ko = "익절 또는 계획 목표가 청산"
+kind = "decision"
+severity = "info"
+measure = ["exit_attribution"]
+legacy = true
+
+[[reason]]
+code = "TIME_LIMIT"
+ko = "보유 한도 · 시간 손절 도달"
+kind = "decision"
+severity = "info"
+measure = ["exit_attribution"]
+retired = { since = "2026-10-14", why = "리드 결정 K3 — 시간 청산 폐지(정민님 10-06), 옛 기록 읽기용" }
+legacy = true
+
+[[reason]]
+code = "STOP_RAISE_ONLY"
+ko = "손절선은 올리기만 — 내리는 전이 거부"
+kind = "fault"
+severity = "critical"
+measure = ["pm_events", "ops_alert"]
+legacy = true
+
+[[reason]]
+code = "RISK_BUDGET_FIXED"
+ko = "계획 손실 합이 동결된 1R 을 넘는 전이 거부"
+kind = "fault"
+severity = "critical"
+measure = ["pm_events", "ops_alert"]
+legacy = true
+
+[[reason]]
+code = "PLANNED_LADDER_ONLY"
+ko = "미리 정한 사다리 칸이 아닌 추가 매수 거부"
+kind = "fault"
+severity = "critical"
+measure = ["pm_events", "ops_alert"]
+legacy = true
+
+[[reason]]
+code = "PYRAMID_WHILE_LOSING"
+ko = "손실 중 불타기 거부"
+kind = "fault"
+severity = "critical"
+measure = ["pm_events", "ops_alert"]
+legacy = true
+
+[[reason]]
+code = "KILL_NEW_RISK_BLOCKED"
+ko = "킬 작동 중 새 매수 · 추가 거부"
+kind = "fault"
+severity = "warn"
+measure = ["pm_events", "ops_alert"]
+legacy = true
+
+[[reason]]
+code = "EXIT_NEW_RISK_BLOCKED"
+ko = "전량 청산 중 새 매수 · 추가 거부"
+kind = "fault"
+severity = "warn"
+measure = ["pm_events", "ops_alert"]
+legacy = true
+
+[[reason]]
+code = "UNKNOWN_RECOVERY_FROZEN"
+ko = "브로커 진실을 모르는 동안 수량 · 원가 · 예약 동결 — 전이 거부"
+kind = "fault"
+severity = "warn"
+measure = ["pm_events", "ops_alert"]
+family = "truth"
+legacy = true
+
+[[reason]]
+code = "UNKNOWN_BUY_PENDING"
+ko = "결과를 모르는 매수가 있어 새 매수 거부 — 확인된 수량까지 매도는 허용"
+kind = "fault"
+severity = "warn"
+measure = ["pm_events", "ops_alert"]
+legacy = true
+
+[[reason]]
+code = "SLEEVE_DOWNGRADE"
+ko = "축적에서 스윙으로 강등 거부"
+kind = "fault"
+severity = "critical"
+measure = ["pm_events", "ops_alert"]
+legacy = true
+
+[[reason]]
+code = "PROMOTION_WHILE_LOSING"
+ko = "손실 중 축적 승격 거부"
+kind = "fault"
+severity = "warn"
+measure = ["pm_events", "ops_alert"]
+legacy = true
+
+[[reason]]
+code = "POSITION_REFUSED"
+ko = "포지션 리듀서가 전이를 거부"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "WRITER_FENCED"
+ko = "다른 쓰기 주체가 장부를 잡음 — 이 쓰기 거부"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PACKAGE_NOT_LOADED"
+ko = "보유분의 패키지가 적재되지 않음"
+kind = "data_gap"
+severity = "warn"
+measure = ["ops_alert", "data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "package"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PACKAGE_UNREADABLE"
+ko = "보유분의 패키지를 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["ops_alert", "data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "package"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "ENTRY_REFUSED"
+ko = "진입 사건을 장부가 거부"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "COMMAND_REFUSED"
+ko = "사람 명령을 장부가 거부"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DUPLICATE_POSITION"
+ko = "같은 포지션이 두 번"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "UNKNOWN_POSITION"
+ko = "모르는 포지션"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "ACCOUNT_GATES_MISSING"
+ko = "계좌 관문 입력이 없음"
+kind = "data_gap"
+severity = "warn"
+measure = ["ops_alert", "data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "broker_truth"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "POSITION_REVISION_MISSING"
+ko = "포지션 개정 번호가 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "LOT_SCALE_MISMATCH"
+ko = "보유분의 금액 단위가 계좌와 다름"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "EXECUTION_MISMATCH"
+ko = "체결 사실이 보유분과 맞지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "CALENDAR_REFUSED"
+ko = "거래일 달력이 거부"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PLAN_REFUSED"
+ko = "계획기 묶음 거부(게이트 0)"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "TAPE_REFUSED"
+ko = "결정 테이프 쓰기가 거부됨"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SNAPSHOT_INVALID"
+ko = "장부 스냅숏이 유효하지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "ORPHAN_LOT"
+ko = "주인 없는 보유분"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "CONTRACT_VIOLATED"
+ko = "관리 계약 위반"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true

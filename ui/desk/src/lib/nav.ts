@@ -64,16 +64,24 @@ export const PAGES: readonly PageDef[] = [
     key: '4',
     label: '종목분석',
     short: '분석',
+    // 2026-10-14 개편(D1·D2 승인): 탭이 아니라 한 문서의 절 — 순서 = 기업 리포트 절 순서에 봇 판단·공시·근거를 끼운 것.
+    // 주소의 마지막 칸은 그 절로 스크롤할 자리다. `chart` 는 절이 아니라 차트 작업면(전체 화면)을 연다.
     tabs: [
-      { id: 'overview', label: '종합' },
-      { id: 'chart', label: '차트' },
-      { id: 'scenarios', label: '시나리오' },
-      { id: 'financials', label: '재무' },
+      { id: 'overview', label: '요약' },
+      { id: 'cover', label: '투자 요약' },
+      { id: 'bot', label: '봇 판단' },
+      { id: 'earnings', label: '실적' },
+      { id: 'statements', label: '재무제표' },
+      { id: 'business', label: '사업' },
+      { id: 'valuation', label: '밸류에이션' },
+      { id: 'shareholder', label: '주주·지배구조' },
+      { id: 'dilution', label: '희석' },
+      { id: 'market', label: '수급·시장' },
+      { id: 'calendar', label: '일정' },
+      { id: 'risks', label: '리스크' },
       { id: 'news', label: '공시·뉴스' },
-      { id: 'flow', label: '수급·가격' },
-      { id: 'consensus', label: '컨센서스' },
-      { id: 'relations', label: '관계·섹터' },
-      { id: 'evidence', label: '근거·품질' },
+      { id: 'evidence', label: '근거' },
+      { id: 'chart', label: '차트 크게' },
     ],
   },
   {
@@ -130,8 +138,20 @@ export function tabPath(page: PageId, tab: string): string {
 }
 
 export function analysisPath(market: string, symbol: string, tab = 'overview'): string {
-  return `/analysis/${encodeURIComponent(market)}/${encodeURIComponent(symbol)}/${tab}`;
+  return `/analysis/${encodeURIComponent(market)}/${encodeURIComponent(symbol)}/${LEGACY_ANALYSIS_TAB[tab] ?? tab}`;
 }
+
+/**
+ * 2026-10-14 전 종목분석 탭 주소 → 지금 절. 옛 링크·저장된 마지막 주소·북마크가 그대로 열리게(라우터가 이 표로 넘긴다).
+ * 컨센서스는 실적 절 안, 관계·섹터는 사업 절 안으로 옮겼다(명세 전수 대응표).
+ */
+export const LEGACY_ANALYSIS_TAB: Readonly<Record<string, string>> = {
+  scenarios: 'bot',
+  financials: 'earnings',
+  flow: 'market',
+  consensus: 'earnings',
+  relations: 'business',
+};
 
 export function defaultTab(page: PageId): string {
   return pageDef(page).tabs[0].id;

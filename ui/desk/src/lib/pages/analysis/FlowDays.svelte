@@ -8,7 +8,8 @@
   import type { InvestorDaily } from '../../data/instrument';
   import ContractGap from '../../widgets/state/ContractGap.svelte';
 
-  let { daily, blank = null, href }: { daily: InvestorDaily | null; blank?: string | null; href: string } = $props();
+  /** `href` = 일별 표 자리(같은 절 안에 접혀 있으면 주지 않는다 — 2026-10-14 수급·시장 절). */
+  let { daily, blank = null, href = null }: { daily: InvestorDaily | null; blank?: string | null; href?: string | null } = $props();
 
   const DAYS = 20;
   const WHO = [
@@ -65,7 +66,7 @@
         </p>
       {/if}
     {/each}
-    <p class="foot">맨 오른쪽 = {short(lastDate)} 정산 · 막대에 올리면 그날 값 · <a {href}>일별 표 →</a></p>
+    <p class="foot">맨 오른쪽 = {short(lastDate)} 정산 · 막대에 올리면 그날 값{#if href} · <a {href}>일별 표 →</a>{:else} · 일별 표는 아래 원천 값 표{/if}</p>
     {#if !stats}<ContractGap field="연속 일수 · 5·20세션 합 · 창 안 위치" reason={daily?.stats_blank_reason ?? '이 서버 응답에 수급 통계 없음'} compact />{:else}<p class="foot">위치 = 최근 {stats.window_sessions}세션 중 거래한 날 순매수에서 최신 값 이하 비율 · 사실 통계(판정 아님)</p>{/if}
   </div>
 {:else}

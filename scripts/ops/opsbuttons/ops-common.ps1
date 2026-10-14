@@ -286,13 +286,13 @@ if ($PaperHoldingScript) {
     }
 }
 
-# ---- the standalone collector and Toss reader take over once stockctl is gone (collector_standalone.py: within
+# ---- the standalone collector and Toss reader take over once stockctl is gone (stock-standalone.exe: within
 # 30 s while their tasks are enabled). True when a stock-stream.exe and a stock-broker-view.exe run whose parent is
-# a collector_standalone.py supervisor.
+# a stock-standalone.exe supervisor.
 function Wait-StandaloneTakeover($Run, [int]$WaitSeconds = 180) {
     $t0 = Get-Date
     while (((Get-Date) - $t0).TotalSeconds -lt $WaitSeconds) {
-        $sup = @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.CommandLine -match 'collector_standalone\.py' } | ForEach-Object { $_.ProcessId })
+        $sup = @(Get-CimInstance Win32_Process -Filter "Name='stock-standalone.exe'" | ForEach-Object { $_.ProcessId })
         $kids = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -in @('stock-stream.exe', 'stock-broker-view.exe') -and $sup -contains $_.ParentProcessId })
         $names = @($kids | ForEach-Object { $_.Name } | Sort-Object -Unique)
         if ($names -contains 'stock-stream.exe' -and $names -contains 'stock-broker-view.exe') {

@@ -1,0 +1,45 @@
+{
+  "schema": "ui.company_report.v1",
+  "snapshot_id": "51be7a0c3d9f2e84",
+  "generated_at": "2026-10-14T06:06:10.000000Z",
+  "source": {
+    "kind": "LEGACY_IMPORT",
+    "files": [
+      { "name": "company_report", "path": "data/lake/analysis/company_report/market=KR/bucket=07", "mtime": null, "status": "OK", "blank_reason": null },
+      { "name": "report_requests", "path": "data/state/report_requests.sqlite", "mtime": null, "status": "OK", "blank_reason": null }
+    ]
+  },
+  "data": {
+    "market": "KR",
+    "symbol": "005930",
+    "requestable": true,
+    "blank_reason": "REPORT_NONE — 이 종목(KR 005930)의 리포트가 아직 없음",
+    "csrf_token": "desk-token-fixture",
+    "engine": { "status": "CONFIGURED", "model": "claude-sonnet-5-5", "checked_at": "2026-10-14T06:06:00.000000Z", "cause": null },
+    "budget": {
+      "day_kst": "2026-10-14",
+      "cap_usd": 10.0,
+      "spent_usd": 1.23,
+      "remaining_usd": 8.77,
+      "calls_today": 3,
+      "status": "OK",
+      "price_revision": "2026-10-14 https://docs.claude.com/en/docs/about-claude/pricing"
+    },
+    "request": {
+      "request_id": "desk-report-7f3a91c0",
+      "state": "QUEUED",
+      "stage_started_at": null,
+      "requested_at": "2026-10-14T06:06:09.512000Z",
+      "started_at": null,
+      "completed_at": null,
+      "queue_position": 2,
+      "reused": false,
+      "failure": null
+    },
+    "worker": { "checked_at": "2026-10-14T06:06:00.000000Z", "silent": false, "rss_mb": 96.0, "blank_reason": null },
+    "report": null,
+    "revisions": [],
+    "answer": "CREATED",
+    "limits": { "rate_max": 6, "rate_window_ms": 60000, "queue_max": 30, "body_max_bytes": 512, "window_hours": 72 }
+  }
+}

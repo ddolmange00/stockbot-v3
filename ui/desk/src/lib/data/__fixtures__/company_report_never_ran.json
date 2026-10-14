@@ -1,0 +1,51 @@
+{
+  "schema": "ui.company_report.v1",
+  "snapshot_id": "9a04c2e1b37f5d60",
+  "generated_at": "2026-10-14T06:05:00.000000Z",
+  "source": {
+    "kind": "LEGACY_IMPORT",
+    "files": [
+      { "name": "company_report", "path": "data/lake/analysis/company_report/market=KR/bucket=07", "mtime": null, "status": "OK", "blank_reason": null },
+      {
+        "name": "report_requests",
+        "path": "data/state/report_requests.sqlite",
+        "mtime": null,
+        "status": "MISSING",
+        "blank_reason": "리포트 요청 대기열 없음 — 아직 요청이 없음"
+      }
+    ]
+  },
+  "data": {
+    "market": "KR",
+    "symbol": "005930",
+    "requestable": true,
+    "blank_reason": "REPORT_NONE — 이 종목(KR 005930)의 리포트가 아직 없음",
+    "csrf_token": "desk-token-fixture",
+    "engine": {
+      "status": "UNKNOWN_YET",
+      "model": null,
+      "checked_at": null,
+      "cause": { "code": "REPORT_WORKER_NEVER_RAN", "detail": "워커가 아직 키를 확인하지 않음" }
+    },
+    "budget": {
+      "day_kst": "2026-10-14",
+      "cap_usd": null,
+      "spent_usd": 0.0,
+      "remaining_usd": null,
+      "calls_today": 0,
+      "status": "UNKNOWN_YET",
+      "price_revision": null
+    },
+    "request": null,
+    "worker": {
+      "checked_at": null,
+      "silent": true,
+      "rss_mb": null,
+      "blank_reason": "REPORT_WORKER_NEVER_RAN — 리포트 워커(stock-surface report-worker)가 아직 한 번도 돌지 않음"
+    },
+    "report": null,
+    "revisions": [],
+    "answer": null,
+    "limits": { "rate_max": 6, "rate_window_ms": 60000, "queue_max": 30, "body_max_bytes": 512, "window_hours": 72 }
+  }
+}

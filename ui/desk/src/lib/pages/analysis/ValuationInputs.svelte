@@ -1,13 +1,16 @@
 <script lang="ts">
   import { parseValuationInputs, type ValuationInput } from '../../data/valuationInputs';
+  import { sourceName } from '../../reasons.svelte';
+  import { tip } from '../../shell/tooltip.svelte';
+  import SourceNote from './SourceNote.svelte';
   import { numberText } from './view';
+  // 해시·판본 문자열은 본문에 두지 않는다(2026-10-14 개편 — 명세 문제 10): 원천 판본은 원천 줄 툴팁, 입력 지문은 출처 표지.
   let { valuation }: { valuation: unknown } = $props();
   const view = $derived.by(() => {
     try { return { value: parseValuationInputs(valuation), error: null }; }
     catch (e) { return { value: null, error: e instanceof Error ? e.message : '입력 근거 확인 실패' }; }
   });
   const names = ['per', 'pbr', 'bps', 'eps'] as const;
-  const sources: Record<string, string> = { opendart_full_financial: 'DART 전체 재무', opendart_multi_account: 'DART 주요 계정', sec_edgar_companyfacts: 'SEC 재무', krx_openapi_daily: 'KRX 일별 자료', sec_companyfacts_book: 'SEC 자본·주식수', sec_facts_compact: 'SEC 요약 재무', nasdaq_screener: '나스닥 종목 자료', kis_value_master: 'KIS 밸류 자료' };
   const fields: Record<string, string> = { net_income: '순이익', total_equity: '자본총계', listed_shares: '주식수', book_equity: '자본', ttm_net_income: 'TTM 순이익', eps: '연간 EPS', earnings_yield: '연환산 이익수익률', book_to_price: '연환산 장부가 비율', market_cap: '시가총액' };
   const rows = (input: ValuationInput[]): ValuationInput[] => input.flatMap((n) => n.kind === 'DERIVED_MARKET_CAP' ? [n, ...rows(n.inputs ?? [])] : [n]);
 </script>
@@ -30,14 +33,13 @@
               {#if typeof node.row_as_of === 'string'}<span class="muted">자료 묶음 기준 {node.row_as_of}{typeof node.field_as_of === 'string' ? '' : ' · 계정별 기준일은 미보존'}</span>{/if}
               {#if typeof node.field_as_of === 'string'}<span class="muted">{node.field === 'listed_shares' ? '주식 수 보고 기준' : '자본 보고 기준'} {node.field_as_of}</span>{/if}
               {#if node.field === 'listed_shares'}<span class="muted">{node.shares_basis === 'SEC_DILUTED_WAVG' ? '희석 가중평균 주식 수 · 기간값, 시점 발행주식 수와 구분' : node.shares_basis === 'SEC_COMMON_OUTSTANDING' ? '발행 보통주 수 · 시점값' : node.shares_basis === 'COMMON_LISTED' ? '보통주 상장주식 수 · 시점값' : '주식 종류·평균/시점 구분은 이 원천 판본에 미보존'}</span>{/if}
-              {#if typeof node.source_id === 'string'}<span class="muted">{sources[node.source_id] ?? '원천 설명 미제공'}</span>{/if}
-              {#if typeof node.source_revision === 'string'}<small>원천 판본 {node.source_revision}</small>{/if}
+              {#if typeof node.source_id === 'string'}<span class="muted" use:tip={typeof node.source_revision === 'string' ? `원천 판본 ${node.source_revision}` : null}>{sourceName(node.source_id) ?? '이름 없는 원천'}</span>{/if}
             </li>
           {/each}
         </ul>
       </div>
     {/each}
-    <small class="digest">입력 지문 {view.value.sha256}</small>
+    <p class="digest"><SourceNote lines={[`입력 지문 ${view.value.sha256}`]} /></p>
   </details>
 {:else}<p class="muted">이 판본은 지표별 입력 근거를 제공하지 않습니다.</p>{/if}
 
@@ -47,8 +49,7 @@
   .metric { padding: var(--sp-8) 0; border-bottom: 1px solid var(--line); }
   ul { margin: var(--sp-8) 0; padding-left: var(--sp-16); }
   li { margin: var(--sp-8) 0; }
-  li span, small { display: block; }
-  small { overflow-wrap: anywhere; color: var(--ink3); }
+  li span { display: block; }
   .muted { color: var(--ink3); font-size: var(--fs-12); margin: var(--sp-8) 0; }
   .digest { padding-top: var(--sp-8); }
 </style>

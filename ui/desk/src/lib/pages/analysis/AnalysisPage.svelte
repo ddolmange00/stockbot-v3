@@ -1,20 +1,20 @@
 <script lang="ts">
   /**
-   * 종목분석(§5.4) — "이 종목은 어떤가, 봇은 어떻게 판단했나". 9탭, 국장·미장 같은 깊이(§8). 원천 = §19 조회 모델:
-   * 분석 정본(`ui.instrument_overview.v1`, 탭별 요청) · lake 완료 일봉(`ui.instrument_chart.v1`) · 러너 사실(`ui.runtime_instrument.v1`).
-   * 시장은 주소(= 검색 결과의 analysis_market)가 정하고 UI 는 추정하지 않는다. 종목 이름은 종목 사전(Worker) → 서버 사전 조인 → 분석 정본 순.
-   * 화면은 값을 만들지 않는다: 없는 값은 서버 사유·공백 줄. 머리 = 이름 · 코드 · 거래소 · 섹터 · 마지막 일봉 종가와 등락(서버 차트 값) ·
-   * 러너 좌표 한 줄. 차트 시간틀(일봉 · 5분 · 1분)은 페이지가 들고, 요약은 늘 일봉 값을 읽는다.
-   * 실시간(§19): 페이지가 열려 있는 동안 이 종목을 수집기에 요청한다(`watchLive` — 닫으면 거둔다). 머리의 현재가·등락은 수집기
-   * 캐시 값(서버 10진 문자열, 등락 = 서버가 전일 종가로 계산)이고, 없으면 마지막 일봉 종가다.
+   * 종목분석(§5.4, 2026-10-14 개편 — 명세 https://claude.ai/artifact/UpbAF6z6nDkY8Xj8bUehT2, D1 가 · D2 C · D3 가 · D4 가 · D5 가 승인).
+   * "이 종목은 지금 어떤 상태이고, 봇은 이 종목을 어떻게 보고 있나" — 탭 9개 대신 한 문서:
+   *   머리(이름 · 가격 · 봇 좌표) → 핵심 수치 띠 → 요약 3줄 → 차트(겹침 예산) | 오른쪽 고정 레일(호가·체결 · 봇 · 내 포지션)
+   *   → 절 목차(고정) → 절 13개(기업 리포트 절 순서 + 봇 판단 · 공시·뉴스 · 근거). 주소의 마지막 칸 = 그 절로 스크롤, `chart` = 차트 작업면.
+   * 원천 = §19 조회 모델: 분석 정본(`ui.instrument_overview.v1`, 절마다 요청 — 절이 화면 가까이 올 때만) · lake 완료 일봉(`ui.instrument_chart.v1`) ·
+   * 러너 사실(`ui.runtime_instrument.v1`) · 계획(`ui.symbol_plan.v1`) · 실시간(수집기). 시장은 주소(= 검색 결과의 analysis_market)가 정한다.
+   * 화면은 값을 만들지 않는다: 없는 값은 서버 사유·공백 줄. 머리의 현재가·등락은 수집기 값(서버 10진 문자열, 등락 = 서버가 전일 종가로 계산)이고,
+   * 없으면 마지막 일봉 종가다. 닫힌 장에서 서버 등락이 0 이면(직전 세션이 아니라 오늘 기준) 0.00% 를 그리지 않는다(명세 문제 15).
    */
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import type { DictionaryEntry } from '../../data/contracts';
   import { desk, lookupSymbol, watchLive, type LookupResult } from '../../data/client.svelte';
   import { SESSION_LABEL, type Session } from '../../data/live';
-  import { chartPrefs } from './chartPrefs.svelte';
-  import { isMarket, type ChartTf, type InstrumentSection, type InstrumentRequest } from '../../data/instrument';
-  import { currentError, describeError } from '../../data/protocol';
+  import { isMarket, type ChartTf, type InstrumentRequest, type InstrumentSection } from '../../data/instrument';
+  import { currentError, describeError, type FetchError } from '../../data/protocol';
   import { kstStamp } from '../../format';
   import { say } from '../../glossary';
   import { analysisPath } from '../../nav';
@@ -23,64 +23,133 @@
   import { overlays } from '../../shell/overlay.svelte';
   import { recent } from '../../shell/recent.svelte';
   import { tip } from '../../shell/tooltip.svelte';
+  import RollText from '../../widgets/RollText.svelte';
   import Term from '../../widgets/Term.svelte';
   import Blank from '../../widgets/state/Blank.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
+  import LoadingNote from '../../widgets/state/LoadingNote.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
-  import LoadingNote from '../../widgets/state/LoadingNote.svelte';
+  import ValueView from '../brief/ValueView.svelte';
   import PageFrame from '../PageFrame.svelte';
-  import ChartTab from './ChartTab.svelte';
-  import ConsensusTab from './ConsensusTab.svelte';
-  import ResearchHistory from './ResearchHistory.svelte';
-  import EvidenceTab from './EvidenceTab.svelte';
-  import FinancialsTab from './FinancialsTab.svelte';
-  import FlowTab from './FlowTab.svelte';
-  import NewsTab from './NewsTab.svelte';
-  import OverviewTab from './OverviewTab.svelte';
-  import RollText from '../../widgets/RollText.svelte';
   import AnalysisRequestLine from './AnalysisRequestLine.svelte';
+  import BusinessFacts from './blocks/BusinessFacts.svelte';
+  import ConsensusBlock from './blocks/ConsensusBlock.svelte';
+  import DilutionBlock from './blocks/DilutionBlock.svelte';
+  import EarningsDateBlock from './blocks/EarningsDateBlock.svelte';
+  import EarningsTrend from './blocks/EarningsTrend.svelte';
+  import EvidenceBlock from './blocks/EvidenceBlock.svelte';
+  import MarketFlowBlock from './blocks/MarketFlowBlock.svelte';
+  import NewsBlock from './blocks/NewsBlock.svelte';
+  import OwnershipBlock from './blocks/OwnershipBlock.svelte';
+  import PiotroskiBlock from './blocks/PiotroskiBlock.svelte';
+  import ResearchFold from './blocks/ResearchFold.svelte';
+  import SectorPlace from './blocks/SectorPlace.svelte';
+  import UsResearchBlock from './blocks/UsResearchBlock.svelte';
+  import ValuationBlock from './blocks/ValuationBlock.svelte';
+  import ChartReadLine from './chart/ChartReadLine.svelte';
+  import ChartWorkspace from './chart/ChartWorkspace.svelte';
+  import ChartPanel from './ChartPanel.svelte';
+  import { chartPrefs, setReading } from './chartPrefs.svelte';
+  import FinancialComparison from './FinancialComparison.svelte';
+  import FlowDays from './FlowDays.svelte';
+  import KeyStats from './head/KeyStats.svelte';
+  import SummaryLines from './head/SummaryLines.svelte';
+  import { PlanTracker } from './plan.svelte';
+  import { deskPatternLevels, mergeLevels, planBoxes, planLevels, runnerZoneBox } from './planView';
   import { InstrumentQuery } from './query.svelte';
-  import RelationsTab from './RelationsTab.svelte';
+  import AnalysisRail from './rail/AnalysisRail.svelte';
+  import ReportCover from './report/ReportCover.svelte';
+  import ReportLine from './report/ReportLine.svelte';
+  import SectionValues from './report/SectionValues.svelte';
+  import { ReportDataTracker } from './report/reportData.svelte';
+  import ReportStatus from './report/ReportStatus.svelte';
+  import { ReportTracker } from './report/report.svelte';
   import { requestLine } from './request';
   import { AnalysisRequestTracker } from './requestTracker.svelte';
-  import ScenariosTab from './ScenariosTab.svelte';
+  import BotSection from './sections/BotSection.svelte';
+  import LazySection from './sections/LazySection.svelte';
+  import SectionIndex from './sections/SectionIndex.svelte';
+  import { isSectionId, LIVE_TABLES, sectionDef, sectionDomId, type SectionId, type SectionNeed } from './sections/sections';
   import { setupFocus } from './setupFocus.svelte';
-  import { field, priceText, signedPct } from './view';
+  import SummaryPanel from './SummaryPanel.svelte';
+  import { ANALYSIS_KEY_LABELS, field, levelsOf, numberText, priceText, signedPct, slotOfLevel } from './view';
 
   let { tab, market, symbol }: { tab: string; market: string | null; symbol: string | null } = $props();
 
   /** 러너가 게시를 바꾸는 박자 — 페이지가 열려 있는 동안 러너 사실을 이만큼마다 다시 확인한다(ETag 로 대부분 304). */
   const BOT_REFRESH_MS = 15_000;
-  const TAB_SECTION: Record<string, InstrumentSection | null> = {
-    overview: null,
-    chart: null,
-    scenarios: null,
-    financials: 'financials',
-    news: 'news',
-    flow: 'flow',
-    consensus: 'consensus',
-    relations: 'relations',
-    evidence: 'evidence',
-  };
-
-  const TAB_LABEL: Record<string, string> = { financials: '재무', news: '공시·뉴스', flow: '수급·가격', consensus: '컨센서스', relations: '관계·섹터', evidence: '근거·품질' };
 
   const valid = $derived(isMarket(market) && !!symbol);
   const mkt = $derived(isMarket(market) ? market : null);
 
-  const head = new InstrumentQuery<Extract<InstrumentRequest, { kind: 'overview' }>>();
-  const section = new InstrumentQuery<Extract<InstrumentRequest, { kind: 'overview' }>>();
+  type SectionReq = Extract<InstrumentRequest, { kind: 'overview' }>;
+  const head = new InstrumentQuery<SectionReq>();
   const chart = new InstrumentQuery<Extract<InstrumentRequest, { kind: 'chart' }>>();
   const intraday = new InstrumentQuery<Extract<InstrumentRequest, { kind: 'chart' }>>();
   const bot = new InstrumentQuery<Extract<InstrumentRequest, { kind: 'bot' }>>();
-  // 종합 탭이 함께 보이는 수급(국장 투자자 일별)·선정 품질(재무 구획) — 종합일 때만 받는다(ETag 304, 압축 수십 KB).
-  const flowAux = new InstrumentQuery<Extract<InstrumentRequest, { kind: 'overview' }>>();
-  const finAux = new InstrumentQuery<Extract<InstrumentRequest, { kind: 'overview' }>>();
+  // 절 본문 — 절이 화면 가까이 올 때(또는 주소가 그 절을 가리킬 때) 그 절이 읽는 본문만 받는다.
+  const fin = new InstrumentQuery<SectionReq>();
+  const news = new InstrumentQuery<SectionReq>();
+  const flow = new InstrumentQuery<SectionReq>();
+  const cons = new InstrumentQuery<SectionReq>();
+  const rel = new InstrumentQuery<SectionReq>();
+  const evid = new InstrumentQuery<SectionReq>();
+  const plan = new PlanTracker();
+  // 기업 리포트(`ui.company_report.v1`, D1 가) — 리포트 줄이 있는 절이 화면 가까이 올 때 받는다. 요청(POST)은 [리포트 받기]로만.
+  const report = new ReportTracker();
+  // 절 값(G15 '지금 값', `ui.company_report_data.v1`) — 리포트 배치 절이 화면 가까이 올 때 그 절만(같은 틱의 절은 한 요청).
+  const values = new ReportDataTracker();
 
-  const headReq = $derived(mkt && symbol ? { kind: 'overview' as const, market: mkt, symbol, section: 'overview' as const } : null);
-  const sectionReq = $derived(mkt && symbol && TAB_SECTION[tab] ? { kind: 'overview' as const, market: mkt, symbol, section: TAB_SECTION[tab] as InstrumentSection } : null);
-  // 머리의 종가·등락도 일봉 겹침 값을 쓰므로 일봉은 탭과 관계없이 받는다(ETag 로 대부분 304).
+  // ── 어떤 본문을 받을지 — 종목이 바뀌면 처음부터. 국장은 첫 화면 핵심 수치 띠가 투자자 금액을 읽어 수급 본문을 바로 받는다.
+  const NONE: Record<SectionNeed, boolean> = { financials: false, news: false, flow: false, consensus: false, relations: false, evidence: false, report: false };
+  let need = $state<Record<SectionNeed, boolean>>({ ...NONE });
+  let needFor = '';
+  /** 이 종목의 필요 목록으로 — 종목이 바뀐 첫 부름만 비운다(효과 · 절의 `onneed` 어느 쪽이 먼저 돌아도 같은 결과). */
+  function needsOf(key: string) {
+    if (key === needFor) return;
+    needFor = key;
+    need = { ...NONE, flow: market === 'KR' };
+  }
+  $effect(() => needsOf(`${market}/${symbol}`));
+  function onneed(id: SectionId) {
+    needsOf(`${market}/${symbol}`);
+    // 표지(투자 요약)는 리포트 문서의 절 — 지금 값은 나머지 배치 절만.
+    const valuesSection = sectionDef(id).report;
+    if (valuesSection !== null && valuesSection !== 'cover') values.need(mkt, symbol, valuesSection);
+    const add = sectionDef(id).needs.filter((n) => !need[n]);
+    if (!add.length) return;
+    const next = { ...need };
+    for (const n of add) next[n] = true;
+    need = next;
+  }
+
+  const reqOf = (section: InstrumentSection, on: boolean): SectionReq | null => (mkt && symbol && on ? { kind: 'overview', market: mkt, symbol, section } : null);
+  const headReq = $derived(reqOf('overview', true));
+  const finReq = $derived(reqOf('financials', need.financials));
+  const newsReq = $derived(reqOf('news', need.news));
+  const flowReq = $derived(reqOf('flow', need.flow));
+  const consReq = $derived(reqOf('consensus', need.consensus));
+  const relReq = $derived(reqOf('relations', need.relations));
+  const evidReq = $derived(reqOf('evidence', need.evidence));
+  $effect(() => head.set(headReq));
+  $effect(() => fin.set(finReq));
+  $effect(() => news.set(newsReq));
+  $effect(() => flow.set(flowReq));
+  $effect(() => cons.set(consReq));
+  $effect(() => rel.set(relReq));
+  $effect(() => evid.set(evidReq));
+  $effect(() => {
+    plan.set(mkt, symbol);
+  });
+  $effect(() => {
+    report.set(need.report ? mkt : null, need.report ? symbol : null);
+  });
+  $effect(() => () => report.dispose());
+  $effect(() => () => values.dispose());
+  const rep = $derived(report.data?.report ?? null);
+
+  // 머리의 종가·등락도 일봉 겹침 값을 쓰므로 일봉은 늘 받는다(ETag 로 대부분 304).
   const chartReq = $derived(mkt && symbol ? { kind: 'chart' as const, market: mkt, symbol } : null);
   let tf = $state<ChartTf>('D1');
   let tfFor = '';
@@ -95,9 +164,7 @@
   });
   // 종목분석을 떠나면 셋업 강조를 잊는다(다음에 같은 종목을 열 때 남아 있지 않게).
   $effect(() => () => setupFocus.clear());
-  const intradayReq = $derived(
-    mkt && symbol && tf !== 'D1' ? { kind: 'chart' as const, market: mkt, symbol, tf, ext: chartPrefs.ext } : null,
-  );
+  const intradayReq = $derived(mkt && symbol && tf !== 'D1' ? { kind: 'chart' as const, market: mkt, symbol, tf, ext: chartPrefs.ext } : null);
   // 이 종목을 보는 동안 수집기가 받아 온다(현재가·분봉·장외 세션) — 다른 종목이나 페이지를 떠나면 거둔다.
   $effect(() => {
     const m = mkt;
@@ -105,23 +172,9 @@
     if (!m || !s) return;
     return watchLive(m, s, 2);
   });
-  const liveQuote = $derived(desk.live && desk.live.market === mkt && desk.live.symbol === symbol ? desk.live.quote : null);
+  const live = $derived(desk.live && desk.live.market === mkt && desk.live.symbol === symbol ? desk.live : null);
+  const liveQuote = $derived(live?.quote ?? null);
   const botReq = $derived(mkt && symbol ? { kind: 'bot' as const, market: mkt, symbol } : null);
-
-  $effect(() => head.set(headReq));
-  const flowAuxReq = $derived(mkt === 'KR' && symbol && tab === 'overview' ? { kind: 'overview' as const, market: mkt, symbol, section: 'flow' as const } : null);
-  const finAuxReq = $derived(mkt && symbol && tab === 'overview' ? { kind: 'overview' as const, market: mkt, symbol, section: 'financials' as const } : null);
-  $effect(() => flowAux.set(flowAuxReq));
-  $effect(() => finAux.set(finAuxReq));
-  const flowAuxBody = $derived.by(() => {
-    const c = flowAux.state.env?.data.content ?? null;
-    return c?.section === 'flow' ? c.body : null;
-  });
-  const finAuxBody = $derived.by(() => {
-    const c = finAux.state.env?.data.content ?? null;
-    return c?.section === 'financials' ? c.body : null;
-  });
-  $effect(() => section.set(sectionReq));
   $effect(() => chart.set(chartReq));
   $effect(() => intraday.set(intradayReq));
   const panel = $derived(tf === 'D1' ? chart.state : intraday.state);
@@ -136,12 +189,18 @@
     return () => clearInterval(timer);
   });
 
-  // 분석이 없거나 오래된 종목은 열면 한 번 분석 생성을 요청하고(§19.1 — 서버 판정 · 세션 안 중복 없음), 끝나면 분석을 다시 받는다.
+  // 분석이 없거나 오래된 종목은 열면 한 번 분석 생성을 요청하고(§19.1 — 서버 판정 · 세션 안 중복 없음), 끝나면 받은 본문을 다시 받는다.
   const analysisRequest = new AnalysisRequestTracker(() => {
-    const h = untrack(() => headReq);
-    const s = untrack(() => sectionReq);
-    if (h) head.reload(h);
-    if (s) section.reload(s);
+    const reqs: [InstrumentQuery<SectionReq>, SectionReq | null][] = untrack(() => [
+      [head, headReq],
+      [fin, finReq],
+      [news, newsReq],
+      [flow, flowReq],
+      [cons, consReq],
+      [rel, relReq],
+      [evid, evidReq],
+    ]);
+    for (const [q, r] of reqs) if (r) q.reload(r);
   });
   $effect(() => {
     const m = mkt;
@@ -177,15 +236,15 @@
     const s = symbol;
     void dictId;
     if (!m || !s) return;
-    let live = true;
+    let alive = true;
     const key = `${m}/${s}`;
     if (key !== lookedUp) lookup = 'pending';
     lookedUp = key;
     lookupSymbol(m, s).then((found) => {
-      if (live) lookup = found;
+      if (alive) lookup = found;
     });
     return () => {
-      live = false;
+      alive = false;
     };
   });
   const ref = $derived(lookup === 'pending' ? 'pending' : lookup.ref);
@@ -195,10 +254,10 @@
     return error ? `사전 조회 실패 — ${describeError(error)}` : '사전 조회 실패 — 사전을 아직 받지 못함';
   });
 
+  // ── 본문 ──
   const headData = $derived(head.state.env?.data ?? null);
   const identity = $derived(headData?.identity ?? null);
   const overviewBody = $derived(headData?.content?.section === 'overview' ? headData.content.body : null);
-  const snap = $derived(overviewBody?.snapshot ?? null);
   const daily = $derived(chart.state.env?.data ?? null);
   const lastBar = $derived(daily?.bars?.at(-1) ?? null);
   const lastChange = $derived(daily?.overlays && daily.bars && daily.overlays.change_pct.length === daily.bars.length ? (daily.overlays.change_pct.at(-1) ?? null) : null);
@@ -207,6 +266,72 @@
   );
   const botData = $derived(bot.state.env?.data ?? null);
   const firstCard = $derived(botData?.scenario_cards[0] ?? null);
+  const finBody = $derived.by(() => {
+    const c = fin.state.env?.data.content ?? null;
+    return c?.section === 'financials' ? c.body : null;
+  });
+  const newsBody = $derived.by(() => {
+    const c = news.state.env?.data.content ?? null;
+    return c?.section === 'news' ? c.body : null;
+  });
+  const flowBody = $derived.by(() => {
+    const c = flow.state.env?.data.content ?? null;
+    return c?.section === 'flow' ? c.body : null;
+  });
+  const consBody = $derived.by(() => {
+    const c = cons.state.env?.data.content ?? null;
+    return c?.section === 'consensus' ? c.body : null;
+  });
+  const relBody = $derived.by(() => {
+    const c = rel.state.env?.data.content ?? null;
+    return c?.section === 'relations' ? c.body : null;
+  });
+  const evidBody = $derived.by(() => {
+    const c = evid.state.env?.data.content ?? null;
+    return c?.section === 'evidence' ? c.body : null;
+  });
+
+  /**
+   * 닫힌 장의 등락(명세 문제 15) — 서버 시세가 오늘 기준이라 0 이면 직전 세션 등락이 아니다. 그때 마지막 일봉 종가가 같은 가격이면 그 일봉의
+   * 등락(서버 겹침 값)이 직전 세션 등락이고, 다르면(일봉이 아직 적재 전) 등락을 그리지 않고 이유를 툴팁에 둔다.
+   */
+  const closedChange = $derived.by((): { pct: number | null; why: string | null } | null => {
+    const q = liveQuote;
+    if (!q?.price || q.session !== null || q.change_pct !== 0) return null;
+    if (lastBar && Number(lastBar.close) === Number(q.price) && lastChange !== null) return { pct: lastChange, why: `직전 세션(${lastBar.date}) 종가 대비 — 마지막 일봉` };
+    return { pct: null, why: '장이 닫혀 시세의 등락이 오늘 기준(0)이다 — 직전 세션 등락은 그 일봉이 적재된 뒤 보인다' };
+  });
+
+  // ── 차트 레벨: 봇 레벨(러너 시나리오·보유)은 늘, 계획 자리·패턴 시나리오·참고 레벨은 [차트 읽기]일 때(D3 가) ──
+  const planData = $derived(plan.data);
+  const botLevels = $derived(botData ? levelsOf(botData.scenario_cards, botData.positions) : []);
+  const tech = $derived(overviewBody?.technicals.value ?? null);
+  const refLevels = $derived.by(() => {
+    const out: { key: string; price: string; label: string; tone: 'ref' }[] = [];
+    const add = (k: string, label: string) => {
+      const v = field(tech, k);
+      if (typeof v === 'number' && Number.isFinite(v)) out.push({ key: `ref:${k}`, price: String(v), label: `${label} ${numberText(v)}`, tone: 'ref' });
+    };
+    add('vp_poc', '거래 집중');
+    add('vp_vah', '가치 영역 위');
+    add('vp_val', '가치 영역 아래');
+    add('supply_zone_hi', '위 매물대 위');
+    add('supply_zone_lo', '위 매물대 아래');
+    add('prior_high', '전일 고가');
+    add('prior_low', '전일 저가');
+    return out;
+  });
+  const readingLevels = $derived(mergeLevels(mergeLevels(planLevels(planData?.chart.lines ?? []), deskPatternLevels(planData?.desk_pattern ?? null)), refLevels));
+  const runnerZone = $derived(botData?.structure_zone ?? null);
+  const planZones = $derived([...runnerZoneBox(runnerZone, panel.env?.data.bars ?? []), ...planBoxes(planData, panel.env?.data.bars ?? [])]);
+  const marks = $derived(
+    tf === 'D1' ? (overviewBody?.disclosure_marks.filter((m) => m.date !== null).map((m) => ({ id: m.id, date: m.date as string, label: m.title ?? m.id })) ?? []) : [],
+  );
+  let activeSlot = $state<string | null>(null);
+
+  function openEvent(id: string) {
+    if (mkt && symbol) overlays.open('modal', { type: 'instrumentEvent', market: mkt, symbol, id });
+  }
 
   // 연 종목을 최근 목록에 남긴다(사전에서 찾은 종목만 — 이름을 지어내지 않는다).
   $effect(() => {
@@ -216,12 +341,24 @@
       untrack(() => recent.addSymbol(entry));
     }
   });
-
   const recentSymbols = $derived(recent.symbols());
 
   function tabHref(t: string): string | null {
     return market && symbol ? analysisPath(market, symbol, t) : null;
   }
+
+  /** 머리 분류 이름(G10) — 백엔드 한국어 이름(국장 = KIS 이름, 미장 = 선언 매핑), 없으면 생산자 분류 원문과 그 이유(툴팁). */
+  function className(key: 'sector' | 'industry'): { text: string; tip: string | null } | null {
+    const raw = field(identity, key);
+    if (typeof raw !== 'string') return null;
+    const ko = field(identity, `${key}_name`);
+    if (typeof ko === 'string') return { text: ko, tip: ko !== raw ? `분류 원문 ${raw}` : null };
+    const why = field(identity, `${key}_name_blank_reason`);
+    return { text: raw, tip: typeof why === 'string' ? why : null };
+  }
+
+  const sectorName = $derived(className('sector'));
+  const industryName = $derived(className('industry'));
 
   function openSector(e: Event) {
     if (mkt && typeof field(identity, 'sector') === 'string') {
@@ -229,9 +366,49 @@
     }
   }
 
+  // ── 주소의 절로 이동(목차·옛 탭 주소·[봇 판단 →]) — 즉시(본문 스크롤 모션 없음, 지나는 절을 다 받지 않게). `chart` = 작업면, `overview` = 맨 위. ──
+  function jump(id: SectionId) {
+    onneed(id);
+    tick().then(() => {
+      const el = document.getElementById(sectionDomId(id));
+      if (!el) return;
+      el.scrollIntoView({ block: 'start' });
+      // 위 절이 받아지며 자라면 한 번 바로잡는다.
+      setTimeout(() => {
+        const masthead = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--masthead-h')) || 0;
+        const off = el.getBoundingClientRect().top - masthead - 52;
+        if (Math.abs(off) > 4) el.scrollIntoView({ block: 'start' });
+      }, 600);
+    });
+  }
+  let lastTab: string | null = null;
+  $effect(() => {
+    const t = tab;
+    const key = `${market}/${symbol}/${t}`;
+    if (key === lastTab) return;
+    const first = lastTab === null;
+    lastTab = key;
+    if (isSectionId(t)) untrack(() => jump(t));
+    else if (t === 'overview' && !first) window.scrollTo({ top: 0 });
+  });
+  const workspaceOpen = $derived(tab === 'chart' && !!mkt && !!symbol);
+  function closeWorkspace() {
+    if (market && symbol) router.navigate(analysisPath(market, symbol, 'overview'), true);
+  }
 </script>
 
+{#snippet bodyState(q: { env: unknown; pending: boolean; since: number | null; error: FetchError | null }, blank: string | null, label: string, onretry: () => void)}
+  {#if q.error && !q.env}
+    <ErrorState error={q.error} pending={q.pending} {onretry} />
+  {:else if q.env}
+    <Blank reason={blank ?? `${label} 본문 없음`} compact />
+  {:else}
+    <SkLines lines={4} {label} since={q.since} />
+  {/if}
+{/snippet}
+
 <PageFrame page="analysis" {tab} {tabHref}>
+  {#snippet nav()}{/snippet}
   {#snippet lead()}
     {#if market && symbol}
       <div class="sym" aria-label="선택한 종목">
@@ -245,28 +422,33 @@
           {/if}
           <span class="code mono">{symbol}</span>
           {#if field(identity, 'corp_class')}<span class="exch"><Term domain="exchange" code={field(identity, 'corp_class') as string} /></span>{/if}
-          {#if typeof field(identity, 'sector') === 'string'}
-            <button type="button" class="chip" onclick={openSector}>{field(identity, 'sector')}</button>
+          {#if sectorName}
+            <button type="button" class="chip" onclick={openSector} use:tip={sectorName.tip}>{sectorName.text}</button>
           {/if}
-          {#if typeof field(identity, 'industry') === 'string'}<span class="alt">{field(identity, 'industry')}</span>{/if}
+          {#if industryName}<span class="alt" use:tip={industryName.tip}>{industryName.text}</span>{/if}
           {#if ref !== 'pending' && ref && altName(ref)}<span class="alt">{altName(ref)}</span>{/if}
           {#if ref === null && !displayName}<span class="note">{dictFailure ?? '종목 사전에 없음'}</span>{/if}
         </p>
         <p class="px-line">
           {#if liveQuote?.price}
             <span class="px tnum" use:tip={'수집기가 KIS 에서 받은 현재가(실시간 보기) — 등락은 전일 종가 대비'}><RollText text={priceText(liveQuote.price)} dir={Math.sign(liveQuote.change_pct ?? 0)} /></span>
-            {#if liveQuote.change_pct !== null}<span class="chg tnum" class:up={liveQuote.change_pct > 0} class:down={liveQuote.change_pct < 0}>{signedPct(liveQuote.change_pct)}</span>{/if}
-            <span class="dim tnum">{liveQuote.session ? SESSION_LABEL[liveQuote.session as Session] : '장 닫힘'}{liveQuote.price_received_at ? ` · ${kstStamp(liveQuote.price_received_at, now.minute)}` : ''}</span>
+            {#if closedChange}
+              {#if closedChange.pct !== null}<span class="chg tnum" class:up={closedChange.pct > 0} class:down={closedChange.pct < 0} use:tip={closedChange.why}>{signedPct(closedChange.pct)}</span>{/if}
+            {:else if liveQuote.change_pct !== null}
+              <span class="chg tnum" class:up={liveQuote.change_pct > 0} class:down={liveQuote.change_pct < 0}>{signedPct(liveQuote.change_pct)}</span>
+            {/if}
+            <span class="dim tnum" use:tip={closedChange?.pct === null ? closedChange.why : null}>{liveQuote.session ? SESSION_LABEL[liveQuote.session as Session] : '장 닫힘 · 마지막 체결'}{liveQuote.price_received_at ? ` · ${kstStamp(liveQuote.price_received_at, now.minute)}` : ''}</span>
           {/if}
           {#if lastBar && !liveQuote?.price}
             <span class="px tnum">{priceText(lastBar.close)}</span>
             {#if lastChange !== null}<span class="chg tnum" class:up={lastChange > 0} class:down={lastChange < 0}>{signedPct(lastChange)}</span>{/if}
-            <span class="dim tnum">{lastBar.date.slice(5, 7)}.{lastBar.date.slice(8, 10)} 종가{#if field(snap?.value ?? null, 'price_currency')} · {field(snap?.value ?? null, 'price_currency')}{/if}</span>
+            <span class="dim tnum">{lastBar.date.slice(5, 7)}.{lastBar.date.slice(8, 10)} 종가{#if field(overviewBody?.snapshot.value ?? null, 'price_currency')} · {field(overviewBody?.snapshot.value ?? null, 'price_currency')}{/if}</span>
           {:else if headData && !headData.content && reqLine.kind === 'none'}
             <span class="dim">{headData.blank_reason ?? '분석 없음'}</span>
           {:else if !lastBar && !liveQuote?.price && (head.state.pending || chart.state.pending)}
             <LoadingNote label="시세·1단 분석" since={head.state.since ?? chart.state.since} />
           {/if}
+          {#if lastBar && liveQuote?.price}<span class="dim tnum">일봉 {lastBar.date.slice(5, 7)}.{lastBar.date.slice(8, 10)}까지</span>{/if}
           <AnalysisRequestLine line={reqLine} busy={analysisRequest.busy} onretry={() => void analysisRequest.ask()} />
           {#if botData?.current?.price}
             {@const cur = botData.current}
@@ -296,100 +478,245 @@
       {@const hs = head.state}
       {#if hs.error && !hs.env}<ErrorState error={hs.error} pending={hs.pending} onretry={() => headReq && head.reload(headReq)} />{/if}
       {#if headData && !headData.content}<Blank reason={headData.blank_reason} />{/if}
-      <OverviewTab
-        part="head"
-        market={mkt}
-        {symbol}
-        body={overviewBody}
-        chart={panel.env}
-        daily={chart.state.env}
-        chartError={panel.error}
-        chartPending={panel.pending}
-        chartSince={panel.since}
-        headPending={head.state.pending}
-        headSince={head.state.since}
-        {tf}
-        ontf={(next) => (tf = next)}
-        bot={bot.state.env}
-        newsHref={analysisPath(mkt, symbol, 'news')}
-        flowHref={analysisPath(mkt, symbol, 'flow')}
-        flow={flowAuxBody}
-        financials={finAuxBody}
-        live={desk.live && desk.live.market === mkt && desk.live.symbol === symbol ? desk.live : null}
-        onchartretry={panelReload}
-      />
+      <KeyStats market={mkt} body={overviewBody} daily={daily?.tf === 'D1' ? daily : null} flow={flowBody} live={liveQuote} />
     {/if}
   {/snippet}
 
   {#if market && symbol && !valid}
     <Blank reason="시장 {market} — 종목분석은 국장(KR)·미장(US)만(주소의 시장 값이 러너 어휘가 아님)" />
   {:else if mkt && symbol}
-    {#if tab === 'overview'}
-      <OverviewTab
-        part="rest"
-        market={mkt}
-        {symbol}
+    <div class="doc">
+      <div class="main">
+        <SummaryLines plan={planData} error={plan.error} pending={plan.pending} since={plan.since} onretry={() => plan.retry()} />
+
+        <div class="chart">
+          <div class="chart-top">
+            <a class="big" href={router.href(analysisPath(mkt, symbol, 'chart'))}>차트 크게 ↗</a>
+          </div>
+          <ChartPanel
+            env={panel.env}
+            error={panel.error}
+            pending={panel.pending}
+            since={panel.since}
+            levels={botLevels}
+            {readingLevels}
+            {planZones}
+            {runnerZone}
+            {marks}
+            {tf}
+            ontf={(next) => (tf = next)}
+            height={400}
+            budget
+            onretry={panelReload}
+            onlevel={(key) => (activeSlot = slotOfLevel(key))}
+            onmark={openEvent}
+          />
+          {#if !chartPrefs.reading && panel.env?.data.tf === 'D1'}
+            <ChartReadLine overlays={panel.env.data.overlays} technicals={tech} onread={() => setReading(true)} />
+          {/if}
+        </div>
+
+        <SectionIndex market={mkt} {symbol} onjump={jump} />
+
+        <div class="sections">
+          <!-- 절은 종목마다 새로(절이 한 번만 묻는다 — 같은 페이지에서 종목을 바꾸면 화면에 있던 절도 새 종목 본문을 다시 묻게). -->
+          {#key `${mkt}:${symbol}`}
+          <LazySection id="cover" {onneed}>
+            <ReportStatus tracker={report} />
+            {#if rep}
+              <ReportCover report={rep} market={mkt} liveTables={LIVE_TABLES.cover ?? []} />
+            {:else if report.data}
+              <p class="dim">리포트를 받으면 이 절에 의견 · 핵심 포인트 · 적정가가, 아래 절마다 그 절의 리포트 줄이 붙는다. 지금 값은 각 절에.</p>
+            {/if}
+          </LazySection>
+
+          <LazySection id="bot" {onneed}>
+            <BotSection
+              market={mkt}
+              {symbol}
+              bot={bot.state.env}
+              error={bot.state.error}
+              pending={bot.state.pending}
+              onretry={() => botReq && bot.reload(botReq)}
+              plan={planData}
+              planError={plan.error}
+              planPending={plan.pending}
+              planSince={plan.since}
+              onplanretry={() => plan.retry()}
+              {activeSlot}
+            />
+          </LazySection>
+
+          <LazySection id="earnings" {onneed}>
+            {#if finBody}
+              <EarningsTrend body={finBody} market={mkt} />
+            {:else}
+              {@render bodyState(fin.state, fin.state.env?.data.content ? null : (fin.state.env?.data.blank_reason ?? null), '재무', () => finReq && fin.reload(finReq))}
+            {/if}
+            <SummaryPanel market={mkt} body={overviewBody} chart={daily} rows={['growth']} source={false} />
+            <h3 class="sub">컨센서스</h3>
+            {#if consBody}
+              <ConsensusBlock body={consBody} market={mkt} price={liveQuote?.price ?? lastBar?.close ?? null} />
+            {:else}
+              {@render bodyState(cons.state, cons.state.env?.data.content ? null : (cons.state.env?.data.blank_reason ?? null), '컨센서스', () => consReq && cons.reload(consReq))}
+            {/if}
+            <SectionValues slot={values.slot(mkt, symbol, 'earnings')} sectionId="earnings" market={mkt} liveTables={LIVE_TABLES.earnings ?? []} onretry={() => values.retry(mkt, symbol, 'earnings')} />
+            {#if rep}<ReportLine report={rep} sectionId="earnings" market={mkt} tables={false} />{/if}
+          </LazySection>
+
+          <LazySection id="statements" {onneed}>
+            {#if finBody}
+              <FinancialComparison block={finBody.comparison} />
+            {:else}
+              {@render bodyState(fin.state, fin.state.env?.data.content ? null : (fin.state.env?.data.blank_reason ?? null), '재무', () => finReq && fin.reload(finReq))}
+            {/if}
+            <h3 class="sub">지표 판정 <span class="dim">— 섹터 동료 · 자기 3년 대비</span></h3>
+            <SummaryPanel market={mkt} body={overviewBody} chart={daily} rows={['quality', 'others']} />
+            {#if finBody}
+              <h3 class="sub">피오트로스키 9항목</h3>
+              <PiotroskiBlock body={finBody} />
+            {/if}
+            <SectionValues slot={values.slot(mkt, symbol, 'statements')} sectionId="statements" market={mkt} liveTables={LIVE_TABLES.statements ?? []} onretry={() => values.retry(mkt, symbol, 'statements')} />
+            {#if rep}<ReportLine report={rep} sectionId="statements" market={mkt} tables={false} />{/if}
+          </LazySection>
+
+          <LazySection id="business" {onneed}>
+            <BusinessFacts overview={overviewBody} financials={finBody} />
+            {#if relBody}
+              <p class="line">
+                <span use:tip={sectorName?.tip ?? null}>{sectorName?.text ?? relBody.sector.sector ?? '섹터 없음'}</span>{#if industryName}<span use:tip={industryName.tip}> · {industryName.text}</span>{:else if relBody.sector.industry} · {relBody.sector.industry}{/if}
+                {#if relBody.sector.sector_rank !== null}<span class="dim"> · 섹터 안 시총 {relBody.sector.sector_rank} / {relBody.sector.sector_peer_count ?? '—'}{relBody.sector.rank_asof ? ` (${relBody.sector.rank_asof})` : ''}</span>{:else if relBody.sector.rank_blank_reason}<span class="dim" use:tip={relBody.sector.rank_blank_reason}> · 섹터 안 순위 없음</span>{/if}
+                <a class="more" href={router.href(analysisPath(mkt, symbol, 'market'))}>섹터 안 자리 · 상대강도 →</a>
+              </p>
+            {/if}
+            {#if consBody}<UsResearchBlock body={consBody} market={mkt} />{/if}
+            <SectionValues slot={values.slot(mkt, symbol, 'business')} sectionId="business" market={mkt} liveTables={LIVE_TABLES.business ?? []} onretry={() => values.retry(mkt, symbol, 'business')} />
+            {#if rep}<ReportLine report={rep} sectionId="business" market={mkt} tables={false} />{/if}
+          </LazySection>
+
+          <LazySection id="valuation" {onneed}>
+            <SummaryPanel market={mkt} body={overviewBody} chart={daily} rows={['valuation']} source={false} />
+            {#if finBody}
+              <ValuationBlock body={finBody} market={mkt} />
+            {:else}
+              {@render bodyState(fin.state, fin.state.env?.data.content ? null : (fin.state.env?.data.blank_reason ?? null), '밸류에이션', () => finReq && fin.reload(finReq))}
+            {/if}
+            <SectionValues slot={values.slot(mkt, symbol, 'valuation')} sectionId="valuation" market={mkt} liveTables={LIVE_TABLES.valuation ?? []} onretry={() => values.retry(mkt, symbol, 'valuation')} />
+            {#if rep}<ReportLine report={rep} sectionId="valuation" market={mkt} tables={false} />{/if}
+          </LazySection>
+
+          <LazySection id="shareholder" {onneed}>
+            {#if flowBody}
+              <OwnershipBlock body={flowBody} />
+            {:else}
+              {@render bodyState(flow.state, flow.state.env?.data.content ? null : (flow.state.env?.data.blank_reason ?? null), '지분 공시', () => flowReq && flow.reload(flowReq))}
+            {/if}
+            <SectionValues slot={values.slot(mkt, symbol, 'shareholder')} sectionId="shareholder" market={mkt} liveTables={LIVE_TABLES.shareholder ?? []} onretry={() => values.retry(mkt, symbol, 'shareholder')} />
+            {#if rep}<ReportLine report={rep} sectionId="shareholder" market={mkt} tables={false} />{/if}
+          </LazySection>
+
+          <LazySection id="dilution" {onneed}>
+            {#if flowBody}
+              <DilutionBlock body={flowBody} />
+            {:else}
+              {@render bodyState(flow.state, flow.state.env?.data.content ? null : (flow.state.env?.data.blank_reason ?? null), '희석 공시', () => flowReq && flow.reload(flowReq))}
+            {/if}
+            <SectionValues slot={values.slot(mkt, symbol, 'dilution')} sectionId="dilution" market={mkt} liveTables={LIVE_TABLES.dilution ?? []} onretry={() => values.retry(mkt, symbol, 'dilution')} />
+            {#if rep}<ReportLine report={rep} sectionId="dilution" market={mkt} tables={false} />{/if}
+          </LazySection>
+
+          <LazySection id="market" {onneed}>
+            <SummaryPanel market={mkt} body={overviewBody} chart={daily} rows={['trend', 'position', 'flow']} source={false} />
+            {#if mkt === 'KR'}
+              <h3 class="sub">투자자 수급</h3>
+              <FlowDays daily={flowBody?.investor_daily ?? null} blank={flowBody?.investor_blank_reason ?? null} />
+            {:else}
+              <p class="dim">이 시장에 없는 항목: 투자자별 수급(외국인·기관·개인 — 미국은 공개 원천 없음)</p>
+            {/if}
+            {#if flowBody}
+              <MarketFlowBlock body={flowBody} market={mkt} />
+            {:else}
+              {@render bodyState(flow.state, flow.state.env?.data.content ? null : (flow.state.env?.data.blank_reason ?? null), '수급', () => flowReq && flow.reload(flowReq))}
+            {/if}
+            <h3 class="sub">섹터 안 자리 · 상대강도</h3>
+            <SectorPlace market={mkt} {symbol} />
+            <SectionValues slot={values.slot(mkt, symbol, 'market')} sectionId="market" market={mkt} liveTables={LIVE_TABLES.market ?? []} onretry={() => values.retry(mkt, symbol, 'market')} />
+            {#if rep}<ReportLine report={rep} sectionId="market" market={mkt} tables={false} />{/if}
+          </LazySection>
+
+          <LazySection id="calendar" {onneed}>
+            {#if consBody}
+              <EarningsDateBlock body={consBody} />
+            {:else}
+              {@render bodyState(cons.state, cons.state.env?.data.content ? null : (cons.state.env?.data.blank_reason ?? null), '일정', () => consReq && cons.reload(consReq))}
+            {/if}
+            <SectionValues slot={values.slot(mkt, symbol, 'calendar')} sectionId="calendar" market={mkt} liveTables={LIVE_TABLES.calendar ?? []} onretry={() => values.retry(mkt, symbol, 'calendar')} />
+            {#if rep}<ReportLine report={rep} sectionId="calendar" market={mkt} tables={false} />{/if}
+          </LazySection>
+
+          <LazySection id="risks" {onneed}>
+            <SectionValues slot={values.slot(mkt, symbol, 'risks')} sectionId="risks" market={mkt} liveTables={LIVE_TABLES.risks ?? []} onretry={() => values.retry(mkt, symbol, 'risks')} />
+            {#if rep}<ReportLine report={rep} sectionId="risks" market={mkt} tables={false} />{/if}
+          </LazySection>
+
+          <LazySection id="news" {onneed}>
+            {#if newsBody}
+              <NewsBlock body={newsBody} market={mkt} {symbol} marks={overviewBody?.disclosure_marks ?? []} chartFrom={daily?.bars?.[0]?.date ?? null} />
+            {:else}
+              {@render bodyState(news.state, news.state.env?.data.content ? null : (news.state.env?.data.blank_reason ?? null), '공시·뉴스', () => newsReq && news.reload(newsReq))}
+            {/if}
+          </LazySection>
+
+          <LazySection id="evidence" {onneed}>
+            {#if evidBody}
+              <EvidenceBlock body={evidBody} meta={evid.state.env?.data.analysis ?? null} />
+            {:else}
+              {@render bodyState(evid.state, evid.state.env?.data.content ? null : (evid.state.env?.data.blank_reason ?? null), '근거', () => evidReq && evid.reload(evidReq))}
+            {/if}
+            {#if relBody && relBody.major_holders.value !== null}
+              <details class="raw">
+                <summary>원천 값 — 주요 주주 · 지분 관계(원문)</summary>
+                <ValueView value={relBody.major_holders.value} labels={ANALYSIS_KEY_LABELS} />
+              </details>
+            {/if}
+            <ResearchFold market={mkt} {symbol} overview={overviewBody} financials={finBody} consensus={consBody} />
+            {#each [head, fin, news, flow, cons, rel, evid] as q, i (i)}
+              {#if q.state.env?.data.defects.length}
+                <p class="dim">화면 가드가 뺀 행 {q.state.env.data.defects.length}건 — {q.state.env.data.defects.map((d) => d.reason).join(' · ')}</p>
+              {/if}
+            {/each}
+          </LazySection>
+          {/key}
+        </div>
+      </div>
+
+      <aside class="rail-col">
+        <div class="rail-in">
+          <AnalysisRail market={mkt} {symbol} {live} bot={bot.state.env} {activeSlot} />
+        </div>
+      </aside>
+    </div>
+
+    {#if workspaceOpen}
+      <ChartWorkspace
+        title={`${displayName ?? symbol} ${symbol}`}
         body={overviewBody}
         chart={panel.env}
-        daily={chart.state.env}
         chartError={panel.error}
         chartPending={panel.pending}
         chartSince={panel.since}
-        headPending={head.state.pending}
-        headSince={head.state.since}
         {tf}
         ontf={(next) => (tf = next)}
-        bot={bot.state.env}
-        newsHref={analysisPath(mkt, symbol, 'news')}
-        flowHref={analysisPath(mkt, symbol, 'flow')}
-        flow={flowAuxBody}
-        financials={finAuxBody}
-        live={desk.live && desk.live.market === mkt && desk.live.symbol === symbol ? desk.live : null}
+        levels={botLevels}
+        {readingLevels}
+        {planZones}
+        {runnerZone}
+        {marks}
         onchartretry={panelReload}
+        onmark={openEvent}
+        onlevel={(key) => (activeSlot = slotOfLevel(key))}
+        onclose={closeWorkspace}
       />
-    {:else if tab === 'chart'}
-      <ChartTab
-        withChart={false}
-        market={mkt}
-        {symbol}
-        body={overviewBody}
-        chart={panel.env}
-        chartError={panel.error}
-        chartPending={panel.pending}
-        chartSince={panel.since}
-        {tf}
-        ontf={(next) => (tf = next)}
-        bot={bot.state.env}
-        onchartretry={panelReload}
-      />
-    {:else if tab === 'scenarios'}
-      <ScenariosTab market={mkt} {symbol} bot={bot.state.env} error={bot.state.error} pending={bot.state.pending} onretry={() => botReq && bot.reload(botReq)} />
-    {:else}
-      {@const s = section.state}
-      {@const content = s.env?.data.content ?? null}
-      {#if s.error}<ErrorState error={s.error} pending={s.pending} onretry={() => sectionReq && section.reload(sectionReq)} compact={!!s.env} />{/if}
-      {#if s.env && !content}
-        <Blank reason={s.env.data.blank_reason} />
-      {:else if content?.section === 'financials'}
-        <FinancialsTab body={content.body} market={mkt} {symbol} />
-      {:else if content?.section === 'news'}
-        <NewsTab body={content.body} market={mkt} {symbol} marks={overviewBody?.disclosure_marks ?? []} chartFrom={chart.state.env?.data.bars?.[0]?.date ?? null} />
-      {:else if content?.section === 'flow'}
-        <FlowTab body={content.body} market={mkt} />
-      {:else if content?.section === 'consensus'}
-        <ConsensusTab body={content.body} market={mkt} price={liveQuote?.price ?? lastBar?.close ?? null} />
-      {:else if content?.section === 'relations'}
-        <RelationsTab body={content.body} market={mkt} {symbol} />
-      {:else if content?.section === 'evidence'}
-        <EvidenceTab body={content.body} meta={s.env?.data.analysis ?? null} />
-      {:else if !s.error}
-        <SkLines lines={10} label={TAB_LABEL[tab] ?? null} since={s.since} />
-      {/if}
-      <!-- 보존된 연구 원문은 컨센서스 아래로(2026-10-11 — 의견·목표가가 먼저). -->
-      {#if tab === 'consensus'}{#key `${mkt}:${symbol}`}<ResearchHistory market={mkt} {symbol} />{/key}{/if}
-      {#if s.env?.data.defects.length}
-        <p class="note">화면 가드가 뺀 행 {s.env.data.defects.length}건 — {s.env.data.defects.map((d) => d.reason).join(' · ')}</p>
-      {/if}
     {/if}
   {:else}
     <div class="choose">
@@ -508,6 +835,113 @@
   .note {
     font-size: var(--fs-13);
     color: var(--ink3);
+  }
+
+  /* 문서(왼쪽) + 고정 레일(오른쪽) — D2 C안. 좁으면 레일이 차트 아래로(고정 풀림). */
+  .doc {
+    display: grid;
+    grid-template-columns: minmax(0, 8fr) minmax(0, 4fr);
+    gap: 0 var(--gutter);
+    align-items: start;
+  }
+
+  .main {
+    display: grid;
+    gap: var(--sp-16);
+    min-width: 0;
+  }
+
+  .rail-col {
+    min-width: 0;
+    align-self: stretch;
+  }
+
+  .rail-in {
+    position: sticky;
+    top: calc(var(--masthead-h) + 12px);
+    max-height: calc(100vh - var(--masthead-h) - 24px);
+    overflow-y: auto;
+    padding-top: 12px;
+    scrollbar-width: thin;
+  }
+
+  @media (max-width: 1100px) {
+    .doc {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .rail-col {
+      order: 0;
+    }
+
+    .rail-in {
+      position: static;
+      max-height: none;
+      overflow: visible;
+    }
+  }
+
+  .chart {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .chart-top {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .big,
+  .more {
+    font-size: var(--fs-13);
+    color: var(--ink2);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .big:hover,
+  .more:hover {
+    color: var(--ink);
+  }
+
+  .sections {
+    display: grid;
+    gap: var(--sp-32);
+    min-width: 0;
+  }
+
+  .sub {
+    margin-top: 14px;
+    font-size: var(--fs-15);
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .sub .dim {
+    font-weight: 400;
+  }
+
+  .line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 10px;
+    margin-top: 10px;
+    font-size: var(--fs-14);
+    color: var(--ink);
+  }
+
+  .raw {
+    border-top: 1px solid var(--line);
+    padding-top: 8px;
+    min-width: 0;
+  }
+
+  .raw > summary {
+    cursor: pointer;
+    font-size: var(--fs-13);
+    color: var(--ink2);
   }
 
   .choose {

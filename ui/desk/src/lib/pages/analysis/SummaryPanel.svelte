@@ -5,6 +5,8 @@
    * 문장을 지어내지 않는다 — 행마다 생산자 값과 그 판정(`metric_evaluations.v1`)을 옮기고, 차트 값(이동평균 대비 · 252세션 위치)은
    * 서버 차트 겹침 값 그대로다. 핵심 레벨은 글로 적지 않고 차트 위 선으로만 그린다(같은 날 대표님 "글로 적어봤자 눈에 안 들어와").
    * 값이 없는 행은 흐린 짧은 사유(툴팁 전문).
+   * `rows` = 그릴 행(2026-10-14 개편 — 행마다 그 내용의 절로: 추세·가격 위치·수급 = 수급·시장, 밸류에이션 = 밸류에이션,
+   * 수익성·성장·그 밖 = 재무제표, 일정 = 이벤트 달력). 판정 규칙·모집단 출처는 `source` 가 참인 곳 한 번만.
    */
   import type { ChartData, MetricEvaluation, OverviewBody } from '../../data/instrument';
   import { say } from '../../glossary';
@@ -13,7 +15,23 @@
   import Verdict from './Verdict.svelte';
   import { field, kstShort, metricValueText, numberText, priceText, signedPct } from './view';
 
-  let { market, body, chart }: { market: 'KR' | 'US'; body: OverviewBody | null; chart: ChartData | null } = $props();
+  type SummaryRow = 'trend' | 'position' | 'valuation' | 'quality' | 'growth' | 'flow' | 'calendar' | 'others';
+
+  let {
+    market,
+    body,
+    chart,
+    rows = ['trend', 'position', 'valuation', 'quality', 'growth', 'flow', 'calendar', 'others'],
+    source = true,
+  }: {
+    market: 'KR' | 'US';
+    body: OverviewBody | null;
+    chart: ChartData | null;
+    rows?: readonly SummaryRow[];
+    /** 판정 규칙·모집단 출처 줄을 이 자리에 그릴지(여러 절이 나눠 그리면 한 곳만). */
+    source?: boolean;
+  } = $props();
+  const want = (r: SummaryRow) => rows.includes(r);
 
   const ov = $derived(chart?.tf === 'D1' ? chart.overlays : null);
   const evals = $derived(body?.metric_evaluations ?? null);
@@ -52,6 +70,7 @@
 {/snippet}
 
 <dl class="sum">
+  {#if want('trend')}
   <div class="row">
     <dt>추세</dt>
     <dd>
@@ -67,7 +86,9 @@
       {/if}
     </dd>
   </div>
+  {/if}
 
+  {#if want('position')}
   <div class="row">
     <dt>가격 위치</dt>
     <dd>
@@ -90,23 +111,30 @@
       {/if}
     </dd>
   </div>
+  {/if}
 
+  {#if want('valuation')}
   <div class="row">
     <dt>밸류에이션</dt>
     <dd>{@render metricRow([['per', null], ['pbr', null]])}</dd>
   </div>
+  {/if}
 
+  {#if want('quality')}
   <div class="row">
     <dt>수익성 · 안정성</dt>
     <dd>{@render metricRow([['roa_pct', null], ['operating_margin_pct', null], ['debt_ratio_pct', null], ['piotroski_f_score', '피오트로스키']])}</dd>
   </div>
+  {/if}
 
+  {#if want('growth')}
   <div class="row">
     <dt>성장</dt>
     <dd>{@render metricRow([['revenue_yoy_pct', '매출 증가율(전년 대비)']])}</dd>
   </div>
+  {/if}
 
-  {#if market === 'KR'}
+  {#if market === 'KR' && want('flow')}
     <div class="row">
       <dt>수급</dt>
       <dd>
@@ -124,6 +152,7 @@
     </div>
   {/if}
 
+  {#if want('calendar')}
   <div class="row">
     <dt>일정</dt>
     <dd>
@@ -139,15 +168,16 @@
       {/if}
     </dd>
   </div>
+  {/if}
 
-  {#if others.length}
+  {#if others.length && want('others')}
     <div class="row">
       <dt>그 밖의 지표</dt>
       <dd>{@render metricRow(others)}</dd>
     </div>
   {/if}
 </dl>
-{#if evals}
+{#if evals && source}
   <p class="src">
     <SourceNote
       lines={[
@@ -158,7 +188,7 @@
       ]}
     />
   </p>
-{:else if gapOf('metric_evaluations')}
+{:else if source && gapOf('metric_evaluations')}
   <p class="src">지표 판정 블록 없음 — {gapOf('metric_evaluations')}</p>
 {/if}
 

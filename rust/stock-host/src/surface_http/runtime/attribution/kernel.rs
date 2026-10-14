@@ -99,6 +99,8 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 
 use crate::surface_http::blank;
+// No-trade reasons in `IMP-70` §15 order — the surface's one list (`NoTradeReason::ALL`).
+use crate::surface_http::runtime::NO_TRADE_REASONS;
 
 /// Identity of the attribution rules (module doc).
 pub const ATTRIBUTION_RULE: &str = "review_attribution.v1";
@@ -1628,19 +1630,6 @@ fn funnel_json(candidates: &[&CandidateInput]) -> Value {
         "drops": drops.into_iter().map(|((stage, reason), count)| json!({"stage": STAGES[stage], "reason": reason, "count": count})).collect::<Vec<_>>(),
     })
 }
-
-/// No-trade reasons in `IMP-70` §15 order.
-const NO_TRADE_REASONS: [&str; 9] = [
-    "DATA_NOT_READY",
-    "FAMILY_MISMATCH",
-    "ENTRY_NOT_TRIGGERED",
-    "SAFETY_DENY",
-    "CAPITAL_DENY",
-    "LIQUIDITY_DENY",
-    "EXPIRED",
-    "COMPETING_OPPORTUNITY",
-    "THESIS_INVALIDATED",
-];
 
 struct Missed {
     labeled_filled: usize,

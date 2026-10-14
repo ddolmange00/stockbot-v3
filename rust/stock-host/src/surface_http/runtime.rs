@@ -40,6 +40,8 @@ use std::path::PathBuf;
 
 use serde_json::{Map, Value, json};
 use stock_data::calendar::{local_datetime, market_tz};
+use stock_domain::candidate::CandidateTerminalReason;
+use stock_domain::entry::EntryState;
 use stock_domain::market::MarketId;
 
 use self::read::{
@@ -54,6 +56,7 @@ use crate::composition::manage::{ManageMemory, ZoneBandView};
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::{kst_text_or_raw, rfc3339_micros};
 use stock_domain::sqlite::{EXECUTION_SCHEMA_VERSION, RUNTIME_SCHEMA_VERSION};
+use stock_runtime::no_trade::NoTradeReason;
 
 /// `source.kind` of every model in this module.
 pub const SOURCE_KIND: &str = "RUNTIME";
@@ -92,30 +95,29 @@ pub const PAGE_MAX: usize = 200;
 
 /// Candidate states, in `CandidateState` order (`stock-domain/src/candidate.rs`).
 pub const CANDIDATE_STATES: [&str; 4] = ["DISCOVERED", "OBSERVING", "SCENARIO_READY", "CLOSED"];
+/// The contract strings of a closed list, in its declared order — read from the owning enum's
+/// `ALL` and `code()`, so the surface keeps no copy of its own (reason registry design §5: one
+/// definition per list; the two hand-written copies here and in `attribution` are gone).
+macro_rules! contract_codes {
+    ($list:ty) => {{
+        const N: usize = <$list>::ALL.len();
+        let mut out = [""; N];
+        let mut i = 0;
+        while i < N {
+            out[i] = <$list>::ALL[i].code();
+            i += 1;
+        }
+        out
+    }};
+}
+
 /// Entry states, in `EntryState` order (`stock-domain/src/entry.rs`).
-pub const ENTRY_STATES: [&str; 5] = ["WATCH", "ARMED", "TRIGGERED", "ORDER_PENDING", "ACTIVE"];
+pub const ENTRY_STATES: [&str; EntryState::ALL.len()] = contract_codes!(EntryState);
 /// Terminal reasons, in `CandidateTerminalReason` order.
-pub const TERMINAL_REASONS: [&str; 7] = [
-    "HORIZON_EXPIRED",
-    "STRUCTURE_LOST",
-    "EVIDENCE_STALE",
-    "THESIS_INVALIDATED",
-    "GRADE_DEMOTED",
-    "SUPERSEDED",
-    "LOT_CLOSED",
-];
-/// No-trade reasons, in IMP-70 §15 order (`no_trade_reason` CHECK).
-pub const NO_TRADE_REASONS: [&str; 9] = [
-    "DATA_NOT_READY",
-    "FAMILY_MISMATCH",
-    "ENTRY_NOT_TRIGGERED",
-    "SAFETY_DENY",
-    "CAPITAL_DENY",
-    "LIQUIDITY_DENY",
-    "EXPIRED",
-    "COMPETING_OPPORTUNITY",
-    "THESIS_INVALIDATED",
-];
+pub const TERMINAL_REASONS: [&str; CandidateTerminalReason::ALL.len()] =
+    contract_codes!(CandidateTerminalReason);
+/// No-trade reasons, in IMP-70 §15 order (`NoTradeReason::ALL`, the `no_trade_reason` CHECK).
+pub const NO_TRADE_REASONS: [&str; NoTradeReason::ALL.len()] = contract_codes!(NoTradeReason);
 
 const NANOS_PER_MICRO: i64 = 1_000;
 
@@ -3823,4 +3825,24 @@ pub fn no_trade(
         }),
         opened.files,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The registry's closed no-trade list (`stock_reasons::NoTradeCode`, the desk dictionary's
+    /// source) and the runtime's `NoTradeReason` are one contract: same strings, same order.
+    #[test]
+    fn the_no_trade_list_is_the_registry_list() {
+        assert_eq!(
+            NO_TRADE_REASONS,
+            stock_reasons::NoTradeCode::ALL.map(stock_reasons::NoTradeCode::code)
+        );
+        assert_eq!(
+            ENTRY_STATES,
+            ["WATCH", "ARMED", "TRIGGERED", "ORDER_PENDING", "ACTIVE"]
+        );
+        assert_eq!(TERMINAL_REASONS.len(), CandidateTerminalReason::ALL.len());
+    }
 }

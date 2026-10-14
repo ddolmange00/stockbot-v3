@@ -48,14 +48,23 @@
 
 pub mod cli;
 pub mod clock;
+pub mod health;
+pub mod kr_earnings;
 pub mod kr_index;
+pub mod kr_market_news;
+pub mod market_data;
 pub mod night;
+pub mod producer;
+pub mod public_figures;
+pub mod pytext;
 pub mod store;
 #[cfg(test)]
 pub(crate) mod testing;
 pub mod tokenized;
+pub mod us_market_brief;
 pub mod us_realtime;
 pub mod whale;
+pub mod xmltree;
 pub mod yahoo;
 
 use std::collections::BTreeSet;
@@ -100,6 +109,30 @@ pub trait PublicJson {
         body: &Value,
         timeout: Duration,
     ) -> impl std::future::Future<Output = Result<Value, PublicHttpError>> + Send;
+    /// `GET url?params` within `timeout`: a 2xx answer's text body (an RSS or Atom feed).
+    fn get_text(
+        &self,
+        url: &str,
+        params: &[(&str, &str)],
+        timeout: Duration,
+    ) -> impl std::future::Future<Output = Result<String, PublicHttpError>> + Send;
+    /// `GET url?params` with `headers` within `timeout`: a 2xx answer's JSON body — the one call
+    /// that carries a producer key ([`PublicHttp::get_json_keyed`]).
+    fn get_json_keyed(
+        &self,
+        url: &str,
+        params: &[(&str, &str)],
+        headers: &[(&str, &str)],
+        timeout: Duration,
+    ) -> impl std::future::Future<Output = Result<Value, PublicHttpError>> + Send;
+    /// `GET url?params` within `timeout` with a producer key in the query: a 2xx answer's bytes
+    /// (the DART `corpCode.xml` ZIP of `kr_earnings`).
+    fn get_bytes_keyed(
+        &self,
+        url: &str,
+        params: &[(&str, &str)],
+        timeout: Duration,
+    ) -> impl std::future::Future<Output = Result<Vec<u8>, PublicHttpError>> + Send;
 }
 
 impl PublicJson for PublicHttp {
@@ -119,6 +152,34 @@ impl PublicJson for PublicHttp {
         timeout: Duration,
     ) -> impl std::future::Future<Output = Result<Value, PublicHttpError>> + Send {
         PublicHttp::post_json(self, url, body, timeout)
+    }
+
+    fn get_text(
+        &self,
+        url: &str,
+        params: &[(&str, &str)],
+        timeout: Duration,
+    ) -> impl std::future::Future<Output = Result<String, PublicHttpError>> + Send {
+        PublicHttp::get_text(self, url, params, timeout)
+    }
+
+    fn get_json_keyed(
+        &self,
+        url: &str,
+        params: &[(&str, &str)],
+        headers: &[(&str, &str)],
+        timeout: Duration,
+    ) -> impl std::future::Future<Output = Result<Value, PublicHttpError>> + Send {
+        PublicHttp::get_json_keyed(self, url, params, headers, timeout)
+    }
+
+    fn get_bytes_keyed(
+        &self,
+        url: &str,
+        params: &[(&str, &str)],
+        timeout: Duration,
+    ) -> impl std::future::Future<Output = Result<Vec<u8>, PublicHttpError>> + Send {
+        PublicHttp::get_bytes_keyed(self, url, params, timeout)
     }
 }
 
@@ -142,6 +203,15 @@ pub struct DeskContext<H, A> {
     pub observe_dir: PathBuf,
     /// The NYSE rule calendar the US gate reads; `None` = the weekday rule.
     pub us_calendar: Option<UsRuleCalendar>,
+    /// The repository's `config` directory: the registries the market-data axes read
+    /// (`linked_asset_registry.json`, `public_figure_sources.json`); empty = not given.
+    pub config_dir: PathBuf,
+    /// The producer API keys of the market-data axes ([`producer::PRODUCER_KEYS`] only).
+    pub producer: producer::ProducerKeys,
+    /// The Rust Shadow runner's deployments (`--runtime-state` + `--shadow-config` pairs): the
+    /// state directory whose `runtime.sqlite` is read (read-only) for the held KR symbols, and
+    /// that deployment's `shadow_config.v1` files; empty = not given.
+    pub runtime_deployments: Vec<(PathBuf, Vec<PathBuf>)>,
     clock: Clock,
 }
 
@@ -165,6 +235,9 @@ impl<H, A> DeskContext<H, A> {
             state_dir,
             observe_dir,
             us_calendar,
+            config_dir: PathBuf::new(),
+            producer: producer::ProducerKeys::absent("--producer-env-file not given"),
+            runtime_deployments: Vec::new(),
             clock,
         }
     }

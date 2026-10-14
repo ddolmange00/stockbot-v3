@@ -8,6 +8,7 @@ import type { ScenarioCard } from '../../data/instrument';
 import type { PositionRow } from '../../data/runtime';
 import type { EventRow } from '../../data/briefing';
 import { decimalText } from '../auto/view';
+import { reasonByCode } from '../../reasons.svelte';
 
 /** 시나리오 카드 · 포지션 → 차트 레벨(가격이 없는 칸은 선이 없다). */
 export function levelsOf(cards: readonly ScenarioCard[], positions: readonly PositionRow[]): Level[] {
@@ -59,7 +60,26 @@ export const EVIDENCE_SECTION_LABEL: Readonly<Record<string, string>> = {
   institutional_ownership: '기관 보유',
   earnings_event: '실적 발표 일정',
   us_research: '미국 리서치',
+  // 빠진 능력 칸에 원문 그대로 보이던 이름(2026-10-14 실화면 — "industry") — 기업 정보의 빈 칸(생산자 identity_missing).
+  industry: '업종 분류',
+  sector: '섹터 분류',
+  market_cap_krw: '원화 시가총액',
+  market_cap_usd: '달러 시가총액',
 };
+
+/** 빠진 능력 코드 중 근거 구획 이름이 아닌 것의 소유(레지스트리) — 밸류에이션 공백(리포트) · 피오트로스키 관문(특징 층). */
+const MISSING_CAPABILITY_OWNERS = ['report', 'feature'] as const;
+
+/**
+ * 빠진 능력 한 개(분석 생산자 `missing_capabilities`) → 화면 이름과 툴팁. 근거 구획 · 기업 정보 칸 이름이면 그 이름, 아니면 레지스트리
+ * 사유(`valuation_completed_close` 등 — G4 2026-10-14). 둘 다 아니면 원 코드를 그대로 보인다(숨기지 않는다).
+ */
+export function missingCapability(code: string): { label: string; detail: string | null } {
+  const section = EVIDENCE_SECTION_LABEL[code];
+  if (section) return { label: section, detail: null };
+  const entry = reasonByCode(code, MISSING_CAPABILITY_OWNERS);
+  return entry ? { label: entry.ko, detail: entry.detail } : { label: code, detail: null };
+}
 
 /** 생산자 키 이름표(구조 렌더러 `labels`) — 실데이터 정본에 나온 키만. */
 export const ANALYSIS_KEY_LABELS: Readonly<Record<string, string>> = {

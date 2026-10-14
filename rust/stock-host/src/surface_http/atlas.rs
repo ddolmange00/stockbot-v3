@@ -623,12 +623,15 @@ fn links_kind(links: &Watched<Links>) -> Value {
     )
 }
 
-/// The US graph from the universe master, the screener and the SPDR holdings.
+/// The US graph from the universe master, the screener and the SPDR holdings. Group names are
+/// the declared Korean names (`taxonomy` sectors and `us_industries`, G10) where declared; the
+/// group `code` stays the screener label every link and the tree key on.
 fn us_graph(
     universe: &Watched<UsUniverse>,
     screener: &Watched<Screener>,
     holdings: &Watched<Holdings>,
     links: &Watched<Links>,
+    taxonomy: Option<&Taxonomy>,
 ) -> MarketGraph {
     let universe_missing =
         "미장 유니버스 마스터 없음(us_universe_master.json — 분석 워커 기동 후 생성)";
@@ -653,7 +656,12 @@ fn us_graph(
                 sectors.push(Group {
                     id: format!("US:{key}"),
                     code: key.clone(),
-                    name: sector_label.clone(),
+                    name: sector_label.as_deref().map(|label| {
+                        taxonomy
+                            .and_then(|t| t.us_sector_name(label))
+                            .unwrap_or(label)
+                            .to_string()
+                    }),
                     name_status: if sector_label.is_some() {
                         "OK"
                     } else {
@@ -675,7 +683,12 @@ fn us_graph(
                     industries.push(Group {
                         id: format!("US:I:{label}"),
                         code: label.clone(),
-                        name: Some(label.clone()),
+                        name: Some(
+                            taxonomy
+                                .and_then(|t| t.us_industry_name(&label))
+                                .unwrap_or(label.as_str())
+                                .to_string(),
+                        ),
                         name_status: "OK",
                         connects: true,
                         members: Vec::new(),
@@ -1354,12 +1367,13 @@ impl Atlas {
         } else {
             Arc::clone(&old.kr)
         };
-        let us = if first || us_changed || links_changed {
+        let us = if first || us_changed || links_changed || declared_changed {
             Arc::new(us_graph(
                 &self.us_universe,
                 &self.screener,
                 &self.holdings,
                 &self.links,
+                self.taxonomy.outcome.loaded(),
             ))
         } else {
             Arc::clone(&old.us)

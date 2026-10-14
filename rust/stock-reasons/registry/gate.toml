@@ -1,0 +1,985 @@
+# 관문 사슬(de 판단 층 gate 기계 · 대응표 §I) — 보유분의 매도 · 상향 · 불타기를 멈추는 보류(지금 manage.rs HoldReason)와
+# 신규 진입을 막는 계획기 조건(plan.rs 의 "CODE: 설명" 앞 코드 · 러너 add_blocks), 건너뛴 초안, 기록 표지.
+# 철자는 지금 그대로다. 조건 문자열의 뒤 설명은 detail 인자로 읽는다(parse_legacy).
+[owner]
+id = "gate"
+ko = "관문"
+
+[[reason]]
+code = "DATA_NOT_ACTIONABLE"
+ko = "결정에 읽은 봉 · 체결가를 쓸 수 없어 보류"
+detail = "봉이나 체결가의 품질이 정상 · 저하가 아니다. 늦음일 때만 보호 시한을 건다"
+kind = "wait"
+severity = "notice"
+measure = ["pm_events", "data_health"]
+same_as = "exit:DATA_NOT_ACTIONABLE"
+legacy = true
+
+[[reason]]
+code = "TRUTH_NOT_FRESH"
+ko = "브로커 대조 값이 일치 · 유효 상태가 아니어서 보류"
+kind = "wait"
+severity = "warn"
+measure = ["pm_events"]
+family = "truth"
+legacy = true
+
+[[reason]]
+code = "EXIT_WORKING"
+ko = "같은 종목 매도 주문이 아직 진행 중 — 한 번에 한 매도"
+kind = "wait"
+severity = "info"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "STALE_ESCALATION"
+ko = "시장 사건이 기준({threshold_ms}밀리초)보다 늦거나 없어 보류"
+detail = "사건 종류 {class} — 보호 판단 · 승격은 30분, 불타기 · 진입은 15분이 기준이다"
+kind = "wait"
+severity = "warn"
+measure = ["pm_events", "data_health"]
+family = "stale_market"
+args = { class = "text", threshold_ms = "u64" }
+legacy = true
+
+[[reason]]
+code = "QUOTE_UNUSABLE"
+ko = "주문에 필요한 호가가 이 종목에 없어 보류"
+kind = "wait"
+severity = "notice"
+measure = ["pm_events", "data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "quote"
+legacy = true
+
+[[reason]]
+code = "SESSION_CLOSED"
+ko = "관리 시간 창 밖 · 체결 시간 밖이라 보류"
+detail = "국장 주문은 15시 30분 종가 단일가 끝까지 체결된다"
+kind = "wait"
+severity = "info"
+measure = ["pm_events"]
+family = "session_window"
+legacy = true
+
+[[reason]]
+code = "UNKNOWN_RECOVERY"
+ko = "브로커 진실을 몰라 대조 복구 전까지 보류"
+kind = "wait"
+severity = "warn"
+measure = ["pm_events"]
+family = "truth"
+legacy = true
+
+[[reason]]
+code = "UNKNOWN_BUY"
+ko = "접수 응답을 잃은 매수가 있어 새 위험 보류 — 매도는 그대로"
+detail = "확인된 수량까지의 매도는 막지 않는다"
+kind = "wait"
+severity = "warn"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "DRAINING"
+ko = "호스트가 정리 중 — 보호 매도만 허용"
+kind = "wait"
+severity = "notice"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "CORPORATE_ACTION_REFUSED"
+ko = "기업행동을 보유분에 반영하지 못함 — 불타기 막고 틱마다 다시 시도"
+detail = "포지션이나 집행 장부가 거부했거나 원장이 브로커 기준 재계산과 어긋난다. 보호 매도는 막지 않는다"
+kind = "wait"
+severity = "warn"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "CORPORATE_ACTION_PENDING"
+ko = "기업행동으로 늘 주식이 아직 입고되지 않아 매도 보류"
+detail = "매도는 브로커가 가진 수량을 넘지 않는다(무상증자 새 주식은 몇 주 뒤 들어온다)"
+kind = "wait"
+severity = "notice"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "CORPORATE_ACTION_SUSPECTED"
+ko = "기업행동 반영 전 가격으로 보여 이 가격으로는 판단하지 않음"
+detail = "전일 종가의 가격 제한폭 밖이거나 분할 모양 갭이다. 반영될 때까지 손절 · 청산 · 상향 없이 기다린다"
+kind = "wait"
+severity = "warn"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "LEDGER_BEHIND"
+ko = "보유 수량이 매도를 허락하는 원장보다 많음 — 매도 보류 또는 원장 수량으로 줄임"
+detail = "구간마다 한 번 올린다"
+kind = "wait"
+severity = "warn"
+measure = ["pm_events", "ops_alert"]
+legacy = true
+
+[[reason]]
+code = "REISSUE_BACKOFF"
+ko = "보호 매도가 거부돼 다음 재발행을 기다림"
+kind = "wait"
+severity = "notice"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "RECONCILE_UNREPRESENTABLE"
+ko = "대조 결과를 보유분 장부가 담지 못해 복구 상태에 머묾"
+detail = "구간마다 한 번 올린다"
+kind = "wait"
+severity = "critical"
+measure = ["pm_events", "ops_alert"]
+family = "truth"
+legacy = true
+
+[[reason]]
+code = "LOT_CONTRADICTION"
+ko = "장부가 받을 수 없는 체결 · 결정 — 보유분 동결, 대조 전까지 보호까지 보류"
+detail = "리듀서 거부나 닫힌 보유분의 수량 변동이다. 구간마다 한 번 올린다"
+kind = "wait"
+severity = "critical"
+measure = ["pm_events", "ops_alert"]
+legacy = true
+
+[[reason]]
+code = "NEW_RISK_BLOCKED"
+ko = "계좌나 종목이 지금 새 위험을 받지 않음 — 계획된 추가 매수 보류"
+detail = "킬 스위치 · 일시 정지 · 시계 상태 · 정리 · 공시 하드블록. 보호 매도는 막지 않는다"
+kind = "wait"
+severity = "notice"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "CASH_SHORT"
+ko = "앞선 매수 뒤 남은 현금보다 큰 추가 매수 — 보류"
+kind = "wait"
+severity = "notice"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "ADD_LIVE"
+ko = "앞선 불타기가 아직 진행 중 — 한 번에 하나"
+kind = "wait"
+severity = "info"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "PLAN_WITHDRAWING"
+ko = "불타기 전에 미체결 본진입 · 사다리 다리 취소를 기다림"
+kind = "wait"
+severity = "info"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "NOTIONAL_CAP"
+ko = "불타기가 종목당 금액 상한(30%)을 넘거나 기준 자본을 몰라 보류"
+kind = "wait"
+severity = "notice"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "LIQUIDITY"
+ko = "유동성 관문 거부 — 호가 간격이 넓거나 평균 거래대금이 모자람"
+detail = "스프레드가 중간가의 0.5% 넘음 또는 평균 거래대금 1%가 1주 미만"
+kind = "wait"
+severity = "notice"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "VI_ACTIVE"
+ko = "변동성 완화 장치 단일가 중이거나 해제 60초 안 — 새 위험 보류"
+kind = "wait"
+severity = "notice"
+measure = ["pm_events"]
+family = "vi"
+legacy = true
+
+[[reason]]
+code = "VI_UNKNOWN"
+ko = "변동성 완화 장치 상태 관측 없음 — 추측하지 않고 새 위험 보류"
+detail = "행이 없거나 30초 넘게 지났거나 응답을 읽지 못했다"
+kind = "wait"
+severity = "warn"
+measure = ["pm_events"]
+family = "vi"
+legacy = true
+
+[[reason]]
+code = "ADD_REFUSED"
+ko = "관문은 통과했지만 보유분 장부가 추가 매수를 거부"
+detail = "거부가 근거로 남고 장부는 그대로, 보유분은 동결되지 않는다"
+kind = "wait"
+severity = "notice"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "SCENARIO_INVALIDATED"
+ko = "평단 기준 청산이 결정된 보유분 — 닫힐 때까지 새 위험 보류"
+kind = "wait"
+severity = "notice"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "FAILED_TO_EXECUTE_PROTECTION"
+ko = "거래 정지 · 단일가 · 하한가 잠금 중 보호 매도가 거부됨"
+detail = "잠금마다 한 번 기록하고 잠금이 풀린 첫 판단에 다시 낸다"
+kind = "wait"
+severity = "critical"
+measure = ["pm_events", "ops_alert"]
+family = "protective"
+legacy = true
+
+[[reason]]
+code = "PROTECTIVE_SELL_GATE_BREACH"
+ko = "보호 매도를 막지 않아야 할 관문(킬 · 모드 승인 · 매수 여력)이 막음 — 계약 위반"
+kind = "wait"
+severity = "critical"
+measure = ["pm_events", "ops_alert"]
+family = "protective"
+legacy = true
+
+[[reason]]
+code = "SESSION_CLOSING"
+ko = "정규장 마감 임박 — 종가로 넘어가는 신규 진입 없음"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+family = "session_window"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "KILL_SCOPE_ENGAGED"
+ko = "킬 범위(전략 · 종목)가 작동 중 — 그 범위의 새 위험 거부"
+kind = "refuse"
+severity = "warn"
+measure = ["entry_funnel"]
+args = { scope = "text?", detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "UNSUPPORTED_RISK_BUDGET"
+ko = "이 위험 예산은 비율이 정해지지 않아 쓸 수 없음"
+kind = "refuse"
+severity = "warn"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "UNSUPPORTED_ACCUMULATION_PLAN"
+ko = "이 축적 계획은 여기서 계획하지 않음"
+kind = "refuse"
+severity = "warn"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "UNSUPPORTED_CAPITAL_POLICY"
+ko = "지원하지 않는 자본 정책 — 위험 기준 · 목표 비중만"
+kind = "refuse"
+severity = "warn"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "MARKET_MISMATCH"
+ko = "다른 시장의 종목 사실이 이 계좌에 옴"
+kind = "refuse"
+severity = "warn"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SCALE_MISMATCH"
+ko = "시나리오 가격 · 평균 거래대금의 금액 단위가 계좌와 다름"
+detail = "관리 · 스캔도 같은 철자로 호출 계약 거부를 낸다"
+kind = "refuse"
+severity = "warn"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "TRUTH_MISSING"
+ko = "브로커 대조 기록 없음"
+detail = "브로커 진실(잔고 · 주문 대조)이 없어 신규 진입을 보류한다"
+kind = "refuse"
+severity = "notice"
+measure = ["entry_funnel"]
+family = "truth"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "TRUTH_LAPSED"
+ko = "브로커 대조 값의 유효 시간이 지나 신규 진입 보류"
+kind = "refuse"
+severity = "notice"
+measure = ["entry_funnel"]
+family = "truth"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "TRUTH_DIVERGED"
+ko = "브로커 대조 값이 장부와 어긋나 신규 진입 거부"
+kind = "refuse"
+severity = "warn"
+measure = ["entry_funnel"]
+family = "truth"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "TRUTH_RECOVERING"
+ko = "브로커 대조 복구 중 — 신규 진입 보류"
+kind = "refuse"
+severity = "notice"
+measure = ["entry_funnel"]
+family = "truth"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "TRUTH_UNREADABLE"
+ko = "브로커 대조 값을 읽지 못해 신규 진입 거부"
+kind = "refuse"
+severity = "warn"
+measure = ["entry_funnel"]
+family = "truth"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "INSTRUMENT_HELD"
+ko = "이미 보유한 종목"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "INSTRUMENT_WORKING"
+ko = "이 종목 매수 주문이 진행 중"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "INSTRUMENT_TAKEN"
+same_as = "arbitration:INSTRUMENT_TAKEN"
+ko = "같은 묶음에서 먼저 배정된 종목"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DISCLOSURE_BLOCK"
+ko = "90일 안 차단급 공시 — 공시 하드블록"
+kind = "refuse"
+severity = "warn"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DISCLOSURE_UNKNOWN"
+ko = "공시 입력이 창을 깨끗하다고 보여 주지 못함 — 신규 진입 보류"
+detail = "쓸 수 있는 공시 스냅숏이 없거나 종목이 목록에 없거나 피드가 짧다. 미장은 이 규칙이 없다"
+kind = "refuse"
+severity = "notice"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+markets = ["KR"]
+market_note = "공시 하드블록은 국장 전자공시 기준 규칙(미장 통과)"
+legacy = true
+
+[[reason]]
+code = "DESIGNATION_BLOCK"
+ko = "거래소 지정 종목(관리 · 투자위험 · 투자경고 · 거래정지 · 정리매매) — 차단"
+kind = "refuse"
+severity = "warn"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+markets = ["KR"]
+market_note = "거래소 종목 지정은 국장 제도"
+legacy = true
+
+[[reason]]
+code = "DESIGNATION_UNKNOWN"
+ko = "종목 지정 여부를 판정하지 못해 신규 진입 보류"
+detail = "그날 관측이 없거나 필드가 빠졌거나 표 밖 코드다"
+kind = "refuse"
+severity = "notice"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+markets = ["KR"]
+market_note = "거래소 종목 지정은 국장 제도"
+legacy = true
+
+[[reason]]
+code = "DISCLOSURE_WARN_FREEZE"
+ko = "경고급 공시로 추가 매수 동결"
+kind = "refuse"
+severity = "notice"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+same_as = "ladder:DISCLOSURE_WARN_FREEZE"
+legacy = true
+
+[[reason]]
+code = "PAPER_NOT_TRADABLE"
+ko = "모의투자에서 거래할 수 없는 종목"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "QUOTE_ABSENT"
+ko = "호가 없음 — 진입 보류"
+kind = "refuse"
+severity = "notice"
+measure = ["entry_funnel", "data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "quote"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "QUOTE_STALE"
+ko = "호가가 집행 사전 점검 허용 시간보다 오래됨 — 진입 보류"
+kind = "refuse"
+severity = "notice"
+measure = ["entry_funnel", "data_health"]
+family = "input_state"
+input_state = "STALE"
+input = "quote"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "QUOTE_UNHEALTHY"
+ko = "호가 품질이 정상이 아님 — 진입 보류"
+kind = "refuse"
+severity = "notice"
+measure = ["entry_funnel", "data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "QUOTE_AHEAD"
+ko = "호가 시각이 결정 시각보다 뒤 — 미래 값이라 쓰지 않음"
+kind = "refuse"
+severity = "warn"
+measure = ["entry_funnel", "data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "VI_RESUME_HOLD"
+ko = "변동성 완화 장치 해제 뒤 60초 대기"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+family = "vi"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SCORE_BELOW_THRESHOLD"
+ko = "점수가 진입 문턱 아래 — 관찰 목록에 남음"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SCORE_COVERAGE_LOW"
+ko = "점수 입력이 모자라 진입하지 않음"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { coverage_ppm = "u64?", detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "STOP_TOO_WIDE"
+ko = "손절 폭 상한 초과"
+detail = "스윙 8% · 무효화 모델은 4-1 규칙의 폭"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+same_as = "scenario:STOP_TOO_WIDE"
+legacy = true
+
+[[reason]]
+code = "NO_INVALIDATION_LINE"
+ko = "무효선 없음 — 시나리오가 무효선을 밝히지 않음"
+kind = "refuse"
+severity = "notice"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "INSIDE_INVALIDATION"
+ko = "스타터 지정가가 무효선 위가 아님"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "ACCUMULATE_UNMANAGED"
+ko = "축적 보유분 관리가 아직 없어 배정만 기록하고 주문하지 않음"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NO_FIXED_LIMIT"
+ko = "이 시장에는 고정 가격 제한폭이 없음"
+kind = "record"
+severity = "info"
+markets = ["US"]
+market_note = "미장은 일일 가격 제한폭 제도가 없다"
+legacy = true
+
+[[reason]]
+code = "NO_REFERENCE_CLOSE"
+ko = "기준가를 잡을 직전 정규장 완료 일봉 종가가 없음"
+detail = "갭 · 신규 상장 · 직전 달력일 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "CA_UNRESOLVED"
+ko = "그날 기업행동으로 기준가를 정하지 못함"
+detail = "원장을 못 읽었거나 비율 없는 행동(합병 · 분할)이 권리락일에 있다"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "REFERENCE_INVALID"
+ko = "기준가나 제한폭을 계산하지 못함"
+detail = "양수가 아닌 종가 · 범위 밖 비율 · 호가 단위 표 거부"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "TRUTH_HOLD_ENDED"
+ko = "브로커 대조를 기다리던 트리거가 판정 없이 관찰로 돌아감"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+family = "truth"
+legacy = true
+
+[[reason]]
+code = "ENTRY_REFUSED_THIS_SESSION"
+ko = "같은 세션에 이미 진입이 거부된 후보 — 다음 세션에 다시"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+family = "entry_unfilled"
+legacy = true
+
+[[reason]]
+code = "STALE_DRAFT"
+ko = "진입 초안이 낡아 건너뜀"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "EXPIRED_DRAFT"
+ko = "진입 초안 유효기간이 지나 건너뜀"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "ALREADY_ORDERED"
+ko = "이미 주문한 초안이라 건너뜀"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "STARTER_STALE"
+ko = "스타터 초안이 낡아 건너뜀"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "STARTER_INELIGIBLE"
+ko = "스타터 조건을 채우지 못해 건너뜀"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "STARTER_REFUSED"
+ko = "스타터 계획이 거부돼 건너뜀"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "spread_above_cap"
+ko = "호가 스프레드가 상한 위 — 기록만"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "spread_unobserved"
+ko = "호가 스프레드를 관측하지 못함 — 기록만"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "rr_below_floor"
+ko = "손익비가 하한 아래 — 기록만"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "size_mult_recorded_only"
+ko = "사이징 곱수는 기록만 하고 수량에 쓰지 않음"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "designation_unobserved"
+ko = "종목 지정 관측 없음 — 기록만"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "vi_unobserved"
+ko = "변동성 완화 장치 관측 없음 — 기록만"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "upper_limit_unknown"
+ko = "상한가를 정하지 못함 — 기록만"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "limit_at_upper"
+ko = "지정가가 상한가에 닿음 — 기록만"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "t3_next_session"
+ko = "다음 세션으로 넘어간 3차 다리 — 기록만"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "CAPITAL_BASE_AT_COST"
+ko = "시가 평가가 없어 자본 기준을 취득가로 잡음"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+args = { instrument = "text?" }
+legacy = true
+
+[[reason]]
+code = "CORPORATE_ACTION_UNRESOLVED"
+ko = "기업행동이 해소되지 않아 추가 매수 차단"
+kind = "wait"
+severity = "notice"
+measure = ["pm_events"]
+legacy = true
+
+[[reason]]
+code = "VI_SINGLE_PRICE"
+ko = "보호 잠금 — 변동성 완화 장치 단일가 중"
+kind = "wait"
+severity = "notice"
+measure = ["pm_events"]
+family = "vi"
+legacy = true
+
+[[reason]]
+code = "LOWER_LIMIT_LOCK"
+ko = "보호 잠금 — 체결가가 하한가 이하라 매도가 하한가 뒤에 대기"
+kind = "wait"
+severity = "notice"
+measure = ["pm_events"]
+markets = ["KR"]
+market_note = "하한가는 국장 가격 제한폭 제도"
+legacy = true
+
+[[reason]]
+code = "NOT_TRADABLE"
+ko = "거래할 수 없는 종목 — 진입 계획 안 함"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_VI_SOURCE"
+ko = "변동성 완화 장치 상태 원천이 없음"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "vi_state"
+legacy = true
+
+[[reason]]
+code = "NO_VI_OBSERVATION"
+ko = "이 종목 변동성 완화 장치 관측이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "vi_state"
+legacy = true
+
+[[reason]]
+code = "VI_STALE"
+ko = "변동성 완화 장치 관측이 30초보다 오래됨"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "STALE"
+input = "vi_state"
+legacy = true
+
+[[reason]]
+code = "VI_UNREADABLE"
+ko = "변동성 완화 장치 응답을 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "vi_state"
+legacy = true
+
+[[reason]]
+code = "VI_LAKE_UNREADABLE"
+ko = "변동성 완화 장치 레이크 구획을 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "vi_state"
+legacy = true
+
+# ── 진입 요청 거절(de gate 표 fff395fe8 · 10-14) — plan.rs instrument_gate · usability 의 자유 문장을 코드로.
+# 미진입 기록의 분류(no_trade)는 detail 에 적었다: 세션 · 가격 손절 없음 = 안전 거부, 시장 사실 없음 · ADV 음수 = 데이터 준비 안 됨.
+
+[[reason]]
+code = "SESSION_NOT_REGULAR"
+ko = "정규장이 아니라 신규 진입 안 함 — 지금 세션 {session}"
+detail = "신규 위험은 정규장에서만 연다(보호 매도는 세션과 무관). 미진입 기록 분류 = 안전 거부"
+kind = "refuse"
+severity = "info"
+measure = ["no_trade", "entry_funnel"]
+family = "session_window"
+args = { session = "text?" }
+name_exempt = "de 판단 층 gate 표 철자(10-14) — 옛 자유 문장 session X: new risk only in REGULAR 를 대신함"
+
+[[reason]]
+code = "SESSION_UNKNOWN"
+ko = "달력에 이 시각의 세션 판정이 없어 신규 진입 안 함"
+detail = "거래 달력이 세션을 정하지 못하면 진입을 열지 않는다. 미진입 기록 분류 = 안전 거부"
+kind = "refuse"
+severity = "warn"
+measure = ["no_trade", "entry_funnel", "data_health"]
+family = "session_window"
+name_exempt = "de 판단 층 gate 표 철자(10-14) — 옛 자유 문장 calendar has no session verdict 를 대신함"
+
+[[reason]]
+code = "NO_PRICE_STOP"
+ko = "시나리오에 가격 손절선이 없어 진입 안 함"
+detail = "손절 가격 없는 진입은 하드 관문에서 막는다. 미진입 기록 분류 = 안전 거부"
+kind = "refuse"
+severity = "warn"
+measure = ["no_trade", "entry_funnel"]
+name_exempt = "de 판단 층 gate 표 철자(10-14) — 옛 자유 문장 scenario has no price stop (HARD_GATE) 를 대신함"
+
+[[reason]]
+code = "FACTS_MISSING"
+ko = "이 종목의 시장 사실이 없어 진입 안 함"
+detail = "진입 크기를 정할 시장 사실(시세 · 거래대금 · 변동폭)이 이번 판단에 없다. 미진입 기록 분류 = 데이터 준비 안 됨"
+kind = "refuse"
+severity = "notice"
+measure = ["no_trade", "entry_funnel", "data_health"]
+args = { detail = "text?" }
+name_exempt = "de 판단 층 gate 표 철자(10-14) — 옛 자유 문장 no market facts for … 를 대신함"
+
+[[reason]]
+code = "ADV_NEGATIVE"
+ko = "평균 거래대금이 음수로 들어와 진입 안 함"
+detail = "원천 값끼리 어긋난 입력(값 상태 = 원천끼리 어긋남). 미진입 기록 분류 = 데이터 준비 안 됨"
+kind = "refuse"
+severity = "warn"
+measure = ["no_trade", "entry_funnel", "data_health"]
+args = { adv = "dec?" }
+name_exempt = "de 판단 층 gate 표 철자(10-14) — 옛 자유 문장 ADV … is negative 를 대신함"
+
+# ── 다른 소유와 같은 뜻으로 쓰는 철자(관문 사슬 하나, 대응표 §I).
+
+[[reason]]
+code = "PROTECT_CANCEL_FIRST"
+same_as = "ladder:PROTECT_CANCEL_FIRST"
+ko = "보호 매도 전에 대기 중인 익절 주문 취소를 먼저 기다림"
+detail = "관문의 보호 요청이 일하는 매도 주문에 막힐 때 그 주문 취소를 먼저 낸다"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+family = "cancel"
+legacy = true
+
+[[reason]]
+code = "EXT_SESSION_ORDER_UNSUPPORTED"
+same_as = "extended:EXT_SESSION_ORDER_UNSUPPORTED"
+ko = "연장 세션이지만 브로커가 주문을 받는 창 밖 — 보호 시한을 걸고 대기"
+kind = "wait"
+severity = "notice"
+measure = ["exit_attribution"]
+legacy = true
+
+[[reason]]
+code = "SAFETY_DENY"
+same_as = "no_trade:SAFETY_DENY"
+ko = "안전 거부"
+detail = "진입 크기 거절 가족(M19) — 조건 문자열(손절 폭 초과 등)은 세부로 온다"
+kind = "refuse"
+severity = "warn"
+measure = ["no_trade", "entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "CAPITAL_DENY"
+same_as = "no_trade:CAPITAL_DENY"
+ko = "자본 거부"
+detail = "진입 크기 거절 가족(M19) — 계좌가 줄 자본이 없음"
+kind = "refuse"
+severity = "notice"
+measure = ["no_trade", "entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "LIQUIDITY_DENY"
+same_as = "no_trade:LIQUIDITY_DENY"
+ko = "유동성 거부"
+detail = "진입 크기 거절 가족(M19) — 유동성 · 호가 간격 때문에 의도한 수량을 매매할 수 없음"
+kind = "refuse"
+severity = "notice"
+measure = ["no_trade", "entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DATA_NOT_READY"
+same_as = "no_trade:DATA_NOT_READY"
+ko = "데이터 준비 안 됨"
+detail = "진입 크기 거절 가족(M19) — 판단에 쓸 데이터가 늦거나 없거나 어긋남"
+kind = "refuse"
+severity = "notice"
+measure = ["no_trade", "entry_funnel", "data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "WATCH_BELOW_THRESHOLD"
+same_as = "candidate:WATCH_BELOW_THRESHOLD"
+ko = "점수가 진입 문턱 아래 — 관찰 목록에 남아 다음 트리거에 다시 점수"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+args = { marker = "text?" }
+legacy = true

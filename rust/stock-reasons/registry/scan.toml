@@ -1,0 +1,495 @@
+# 스캔(stock-host composition scan.rs · 스캔 계약 거부 · 연구 측정) — 스캔이 패키지를 돌리며 내는 계약 거부와 슬롯 거부, 태그 · 엣지 연구의 판정 못 함 원인.
+[owner]
+id = "scan"
+ko = "스캔"
+
+[[reason]]
+code = "FORWARD_NOT_KNOWABLE"
+ko = "앞날 결과가 아직 오지 않음 — 판정 보류"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_REFERENCE_SESSION"
+ko = "기준 세션이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "calendar"
+legacy = true
+
+[[reason]]
+code = "FORWARD_BAR_MISSING"
+ko = "앞날 봉이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "REFERENCE_BAR_MISSING"
+ko = "기준 봉이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "FORWARD_BAR_INVALID"
+ko = "앞날 봉이 유효하지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "NON_POSITIVE_PRICE"
+ko = "가격이 양수가 아님"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+legacy = true
+
+[[reason]]
+code = "PRICE_BREAK"
+ko = "가격 단절로 추적 중단"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "CALENDAR_GAP"
+ko = "달력 공백으로 추적 중단"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "ZERO_VOLUME"
+ko = "거래량 0 봉으로 추적 중단"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "UNKNOWN_STRATEGY"
+ko = "모르는 전략"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "ORPHAN_CANDIDATE"
+ko = "주인 패키지 없는 후보"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PACKAGE_IDLE"
+ko = "패키지가 쉬는 중 — 스캔하지 않음"
+kind = "fault"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SCENARIO_ALREADY_ATTACHED"
+ko = "시나리오가 이미 붙어 있음"
+kind = "fault"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "VIEW_INSTANT_MISMATCH"
+ko = "뷰 시각이 호출 시각과 다름 — 거부"
+detail = "관리 · 발견도 같은 철자로 낸다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "VIEW_SUPERSEDED"
+ko = "더 새로운 뷰가 있음 — 이 뷰 거부"
+kind = "fault"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "FAMILY_REGRESSION"
+ko = "가격 행동 유형이 뒤로 감"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DUPLICATE_FAMILY"
+ko = "같은 가격 행동 유형이 두 번"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "ROW_REFUSED"
+ko = "결정 행이 거부됨"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SEQ_EXHAUSTED"
+ko = "순번이 다 참"
+detail = "관리 · 계획기도 같은 철자로 낸다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SEQ_REGRESSION"
+ko = "순번이 뒤로 감 — 거부"
+detail = "관리 · 계획기도 같은 철자로 낸다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "BAR_STORE_UNFIT"
+ko = "봉 저장소가 이 호출에 맞지 않음"
+detail = "관리도 같은 철자로 낸다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "BAR_VALUE_REFUSED"
+ko = "봉 값 필드를 읽지 못함"
+kind = "fault"
+severity = "warn"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SCENARIO_INPUT_UNSUPPORTED"
+ko = "시나리오가 이 입력을 지원하지 않음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNSUPPORTED"
+input = "package"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "GEOMETRY_REFUSED"
+ko = "시나리오 가격 배치 계산이 거부"
+kind = "fault"
+severity = "warn"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SETUP_PAIR_UNKNOWN"
+ko = "셋업 쌍을 찾지 못함"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "package"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SETUP_SCENARIO_INCOMPLETE"
+ko = "셋업 시나리오가 덜 채워짐"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "package"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SETUP_ENTRY_REFUSED"
+ko = "셋업 진입 계산 커널이 거부"
+kind = "fault"
+severity = "warn"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "MOM_SCENARIO_INCOMPLETE"
+ko = "모멘텀 시나리오가 덜 채워짐"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "package"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PLAYBOOK_ENTRY_REFUSED"
+ko = "플레이북 진입 계산 커널이 거부"
+kind = "fault"
+severity = "warn"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PLAYBOOK_UNKNOWN"
+ko = "모르는 플레이북"
+kind = "fault"
+severity = "warn"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SETUP_HOLD_REFUSED"
+ko = "셋업 유지 판정 계산이 거부(존 값 넘침)"
+kind = "fault"
+severity = "warn"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "POSITION_PIN_REFUSED"
+ko = "포지션 고정 값이 거부됨"
+kind = "fault"
+severity = "warn"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DECISION_STEP_REFUSED"
+ko = "결정 한 걸음이 거부됨"
+kind = "fault"
+severity = "warn"
+measure = ["data_health"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SERIES_CUT"
+ko = "연구 — 시계열 절단으로 보유 추적 중단"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_BAR_AT_DECISION"
+ko = "연구 — 결정 시각에 봉이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "NO_SEGMENT"
+ko = "연구 — 판정 구간이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "X_RANGE_INVALID"
+ko = "연구 — 무효선 범위가 유효하지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "X_RANGE_ACROSS_CUT"
+ko = "연구 — 무효선 범위가 시계열 절단을 건넘"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_X"
+ko = "연구 — 무효선이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "X_NOT_BELOW_ENTRY"
+ko = "연구 — 무효선이 진입선 아래가 아님"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_ENTRY_LINE"
+ko = "연구 — 진입선이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "INVALIDATED_AT_DECISION"
+ko = "연구 — 결정 시각에 이미 무효"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "INVALIDATED_BEFORE_FILL"
+ko = "연구 — 체결 전에 무효 — 미진입"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "WINDOW_ACROSS_CUT"
+ko = "연구 — 창이 시계열 절단을 건넘"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "X_NOT_BELOW_FILL"
+ko = "연구 — 무효선이 체결가 아래가 아님"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "NO_LANE"
+ko = "연구 — 레인이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "VIEW_REFUSED"
+ko = "연구 — 뷰 생성이 거부"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "LANE_REFUSED"
+ko = "연구 — 레인이 거부"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "LANE_EXCLUDED"
+ko = "연구 — 레인이 제외됨"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "OVERLAPS_FORWARD_HORIZON"
+ko = "연구 시험 — 앞날 기간이 겹쳐 표본을 뺌"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "WITHIN_EMBARGO"
+ko = "연구 시험 — 금지 기간 안이라 표본을 뺌"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "DATA_END"
+ko = "연구 라벨 — 두 수준에 닿기 전에 자료가 끝나 중단"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "DELIST"
+ko = "연구 라벨 — 상장 폐지로 중단"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "HALT"
+ko = "연구 라벨 — 거래 정지로 중단"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true

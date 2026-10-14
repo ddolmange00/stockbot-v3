@@ -172,7 +172,7 @@ def disclosure_importance(row: Mapping[str, Any]) -> dict[str, Any]:
 
 # ── news ────────────────────────────────────────────────────────────────────────
 
-# KR producer topics (``refresh_desk_market_data._KR_MARKET_NEWS_TOPICS``) that are policy/macro.
+# KR producer topics (Rust ``desk_collect::kr_market_news::KR_MARKET_NEWS_TOPICS``) that are policy/macro.
 NEWS_POLICY_TOPICS = frozenset({"FED", "RATES", "FX", "TRADE", "OIL"})
 # Declared title terms for a policy/macro headline (both markets; lower-cased match).
 NEWS_POLICY_TERMS: tuple[str, ...] = (

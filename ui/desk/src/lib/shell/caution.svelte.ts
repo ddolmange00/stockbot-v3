@@ -16,6 +16,7 @@ import { STREAM_DOWN_CAUTION_MS, currentError, describeError, type FetchError, t
 import { kstStamp } from '../format';
 import { now } from '../now.svelte';
 import { readJson, writeJson } from '../storage';
+import { registryFailure } from '../reasons.svelte';
 
 export type CautionKind = 'connection' | 'stream' | 'server' | 'alert' | 'snapshot' | 'unknown' | 'request';
 
@@ -144,11 +145,23 @@ function unknownItems(data: SafetyData): CautionItem[] {
   return out;
 }
 
+/**
+ * 주의 띠에 올리는 항목인가(2026-10-14 개편 D5 가 — 명세 https://claude.ai/artifact/UpbAF6z6nDkY8Xj8bUehT2 문제 12):
+ * 띠는 매매와 화면 값의 신선도에 걸린 것만 — 서버 연결 끊김 · 실시간 스트림 끊김 · 화면 데이터 낡음 · 심각도 '위험' 경보.
+ * 그 밖(예: 대체 원천 사용 중 같은 정보성 경보, 서버 건강 세부, 조치 요청)은 상단 바 마스터 경보(!)·요청 수로만 — 누르면 같은 주의 목록.
+ * 항목을 지우지 않는다: 띠에 올릴지만 가른다.
+ */
+export function onBand(item: CautionItem): boolean {
+  if (item.kind === 'connection' || item.kind === 'stream' || item.kind === 'snapshot') return true;
+  return item.kind === 'alert' && item.severity === 'critical';
+}
+
 export function deriveCaution(
   state: TopicState<SafetyEnvelope>,
   health: TopicState<HealthEnvelope>,
   ws: WsState,
   streamIsDown: boolean,
+  registryFailed: string | null = null,
 ): CautionView {
   const env = state.env;
   const items: CautionItem[] = [];
@@ -166,6 +179,17 @@ export function deriveCaution(
     });
   }
   items.push(...serverItems(health));
+  if (registryFailed !== null) {
+    items.push({
+      key: 'registry:failed',
+      kind: 'server',
+      title: '사유 사전을 받지 못함 — 사유가 원 코드로 보임',
+      detail: registryFailed,
+      severity: null,
+      since: null,
+      retry: null,
+    });
+  }
   if (!env) {
     return { status: items.length ? 'caution' : 'unknown', items, lastKnown: false, env: null };
   }
@@ -242,8 +266,10 @@ class CautionState {
   acked = $state.raw<ReadonlySet<string>>(new Set(readJson('ack', isStringArray) ?? []));
   /** 스트림 끊김 판정(5초)은 1초 박자로만 바뀌는 불리언 — 목록 전체를 매초 다시 만들지 않는다. */
   private down = $derived(streamDown(desk.ws, now.ms));
-  view = $derived(deriveCaution(desk.safety, desk.health, desk.ws, this.down));
+  view = $derived(deriveCaution(desk.safety, desk.health, desk.ws, this.down, registryFailure()));
   unacked = $derived(this.view.items.filter((i) => !this.acked.has(i.key)));
+  /** 띠에 올리는 항목(D5 가) — 없으면 띠를 그리지 않는다. */
+  band = $derived(this.view.items.filter(onBand));
   /** 마스터 경보 램프: 정상 = 꺼짐 · 미확인 = 호박 점멸 · 확인 뒤 = 고정 호박. */
   lamp = $derived<'unknown' | 'off' | 'blink' | 'steady'>(
     this.view.status === 'unknown' ? 'unknown' : this.view.status === 'nominal' ? 'off' : this.unacked.length ? 'blink' : 'steady',

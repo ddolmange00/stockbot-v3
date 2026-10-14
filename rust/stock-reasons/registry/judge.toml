@@ -1,0 +1,246 @@
+# 판단 층 공통(de stock-judge, 판단 층 설계 §5 · §9) — 판단 불가와 표 거부. 표는 통째로 거부된다(부분 표 · 옛 표로 되돌림 없음).
+# 거부 코드 철자 = stock_judge::JudgeError::code() 그대로. 가드 언어 자신의 거부(UNSUPPORTED · UNDECLARED_INPUT …)는 strategy 소유.
+[owner]
+id = "judge"
+ko = "판단 층 공통"
+
+[[reason]]
+code = "UNJUDGED"
+ko = "판정 못 함 — {row} 행에서 모르는 조건 {atoms}"
+detail = "이 행의 조건 중 참·거짓을 모르는 것이 있어 아래 행으로 내려가지 않고 멈췄다. 조건마다 모르는 원인은 원인 목록에"
+kind = "unjudged"
+severity = "warn"
+measure = ["data_health"]
+args = { machine = "text", row = "row", atoms = "[atom]", causes = "[reason]" }
+legacy = true
+
+[[reason]]
+code = "TABLE_DOCUMENT"
+ko = "판단 표 문서를 읽지 못함 — 표 거부"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { table = "text", error = "text" }
+legacy = true
+
+[[reason]]
+code = "MACHINE_MISMATCH"
+ko = "다른 기계의 판단 표 — 표 거부"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { expected = "text", found = "text" }
+legacy = true
+
+[[reason]]
+code = "IN_ROW"
+ko = "판단 표 {row} 행이 거부됨"
+detail = "행 안의 거부 — 뒤에 붙은 원인 코드가 무엇이 틀렸는지 말한다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { row = "row", cause = "reason" }
+legacy = true
+
+[[reason]]
+code = "IN_PREDICATE"
+ko = "술어 {predicate} 정의가 거부됨"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { predicate = "atom", cause = "reason" }
+legacy = true
+
+[[reason]]
+code = "ROW_NOT_BOOLEAN"
+ko = "표 행 조건이 술어 이름의 참·거짓 식이 아님 — 표 거부"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "NAME_COLLISION"
+ko = "한 이름이 목록 두 곳에 있음 — 표 거부"
+detail = "특징 · 매개변수 · 상태 값 · 술어는 이름 공간 하나를 쓴다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { name = "text" }
+legacy = true
+
+[[reason]]
+code = "PARAM_UNDECLARED"
+ko = "표가 선언하지 않은 매개변수 {name} 를 씀 — 표 거부"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { name = "text" }
+legacy = true
+
+[[reason]]
+code = "CODE_UNREGISTERED"
+ko = "사유 코드가 레지스트리에 없음 — 표 거부"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { owner = "text", code = "text" }
+legacy = true
+
+[[reason]]
+code = "UNKNOWN_STATE"
+ko = "기계에 없는 상태 {name} — 표 거부"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { machine = "text", name = "text" }
+legacy = true
+
+[[reason]]
+code = "UNKNOWN_EVENT"
+ko = "표 머리에 없는 사건 {name} — 표 거부"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { name = "text" }
+legacy = true
+
+[[reason]]
+code = "ACTION_REFUSED"
+ko = "행동 어휘에 없거나 인자가 맞지 않는 행동 — 표 거부"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { text = "text", why = "text" }
+legacy = true
+
+[[reason]]
+code = "LEVEL_UNPROVIDED"
+ko = "제공되지 않는 수준 함수 {name} — 표 거부"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { name = "text" }
+legacy = true
+
+[[reason]]
+code = "DUPLICATE_ROW"
+ko = "행 id {row} 가 두 번 — 표 거부"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { row = "row" }
+legacy = true
+
+[[reason]]
+code = "NO_DEFAULT_ROW"
+ko = "마지막 행이 기본 행이 아님 — 표 거부"
+detail = "마지막 행은 모든 상태 · 모든 사건 · 참 · 변화 없음이어야 한다(성질 1 전체성)"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "PROPERTY_1"
+ko = "표 성질 1 전체성이 깨짐 — 표 거부"
+detail = "모든 상태 · 사건이 참인 행 하나 또는 판정 못 함으로 끝나야 한다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text" }
+legacy = true
+
+[[reason]]
+code = "PROPERTY_2"
+ko = "표 성질 2 보호 우위가 깨짐 — 표 거부"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text" }
+legacy = true
+
+[[reason]]
+code = "PROPERTY_3"
+ko = "표 성질 3 올리기만이 깨짐 — 표 거부"
+detail = "손절선은 올리기만 한다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text" }
+legacy = true
+
+[[reason]]
+code = "PROPERTY_4"
+ko = "표 성질 4 결정성이 깨짐 — 표 거부"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text" }
+legacy = true
+
+[[reason]]
+code = "PROPERTY_5"
+ko = "표 성질 5가 깨짐 — 보호 행이 판정 불가 조건을 거짓으로 읽을 근거가 없음"
+detail = "보호 행이 참 · 거짓이 서지 않는 조건을 거짓으로 읽으려면 그 술어에 정본 규칙 근거가 있어야 한다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text" }
+legacy = true
+
+[[reason]]
+code = "PROPERTY_6"
+ko = "표 성질 6 이름 등록이 깨짐 — 표 거부"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text" }
+legacy = true
+
+[[reason]]
+code = "PROPERTY_7"
+ko = "표 성질 7 매개변수 완전성이 깨짐 — 표 거부"
+detail = "축 매개변수가 배포된 패키지 묶음에서 풀려야 한다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text" }
+legacy = true
+
+[[reason]]
+code = "PROPERTY_8"
+ko = "표 성질 8 — 닿지 않는 행이 있음"
+detail = "표는 적재된다 — 경고로 보고"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text" }
+legacy = true
+
+[[reason]]
+code = "PROPERTY_9"
+ko = "표 성질 9 — 보호 행의 판정 불가가 다른 보호 행을 막음"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text" }
+legacy = true
+
+[[reason]]
+code = "PROPERTY"
+ko = "번호 없는 표 성질이 깨짐 — 표 거부"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { number = "u64", detail = "text" }
+legacy = true
+
+[[reason]]
+code = "MATRIX"
+ko = "이번 틱 입력이 원자 행렬 모양과 맞지 않음"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text" }
+legacy = true

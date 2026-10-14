@@ -1,0 +1,139 @@
+# 진입 기계(de 판단 층 entry) — 트리거 표지(진입 대기 · 추격 상한), 진입 근거 기록, 계획기 묶음 계약 거부(plan.rs PlanError).
+[owner]
+id = "entry"
+ko = "진입 기계"
+
+[[reason]]
+code = "ENTRY_HELD"
+ko = "진입 신호가 나왔지만 진입 보류 조건(하락 압력)이 서서 대기"
+detail = "셋업 발화와 진입 보류 조건이 함께 참 — 보류된 발화도 미진입 행(진입 조건 미충족)을 남긴다"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "ENTRY_CHASE_EXCEEDED"
+ko = "추격 상한을 넘어 진입하지 않음"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "chase_exceeded"
+ko = "추격 상한 초과 — 진입 근거 기록"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "reclaim_invalidated"
+ko = "되찾기가 무효가 됨 — 진입 근거 기록"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "volume_climax"
+ko = "거래량 절정 — 진입 근거 기록"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "brk_pb"
+ko = "돌파 눌림 갈래 — 진입 근거 기록"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "UNSUPPORTED_MODE"
+ko = "계획기가 지원하지 않는 실행 모드"
+kind = "fault"
+severity = "warn"
+measure = ["entry_funnel", "ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "ACCOUNT_CONTRACT"
+ko = "계좌 입력이 계획기 계약에 맞지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["entry_funnel", "ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "POLICY_CONTRACT"
+ko = "정책 입력이 계획기 계약에 맞지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["entry_funnel", "ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DRAFT_MALFORMED"
+ko = "진입 초안 형식이 틀림"
+kind = "fault"
+severity = "warn"
+measure = ["entry_funnel", "ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PLAN_WITHOUT_DRAFT"
+ko = "초안 없는 계획 — 러너가 거부"
+kind = "fault"
+severity = "warn"
+measure = ["entry_funnel", "ops_alert"]
+args = { intent = "text?" }
+legacy = true
+
+[[reason]]
+code = "DATA_NOT_READY"
+same_as = "no_trade:DATA_NOT_READY"
+ko = "데이터 준비 안 됨"
+detail = "결정 시각에 판단에 쓸 데이터가 늦거나 없거나 어긋났다"
+kind = "refuse"
+severity = "notice"
+measure = ["no_trade"]
+legacy = true
+
+[[reason]]
+code = "ENTRY_NOT_TRIGGERED"
+same_as = "no_trade:ENTRY_NOT_TRIGGERED"
+ko = "진입 조건 미충족"
+detail = "진입 조건이 끝내 서지 않았다 — 셋업이 셋업으로 남음"
+kind = "wait"
+severity = "info"
+measure = ["no_trade"]
+legacy = true
+
+[[reason]]
+code = "FAMILY_MISMATCH"
+same_as = "no_trade:FAMILY_MISMATCH"
+ko = "가격 행동 유형 불일치"
+detail = "후보가 이 패키지가 매매하는 가격 행동 유형이 아니었다"
+kind = "refuse"
+severity = "info"
+measure = ["no_trade"]
+legacy = true
+
+[[reason]]
+code = "THESIS_INVALIDATED"
+same_as = "no_trade:THESIS_INVALIDATED"
+ko = "진입 전 논지 무효"
+detail = "진입 전에 패키지의 무효 조건이 서서 후보가 닫혔다"
+kind = "refuse"
+severity = "notice"
+measure = ["no_trade"]
+family = "thesis_invalidated"
+legacy = true

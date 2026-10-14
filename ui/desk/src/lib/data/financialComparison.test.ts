@@ -46,6 +46,17 @@ describe('생산자의 분기·TTM 연구 계산', () => {
     expect(result?.groups[0].ttm.free_cash_flow.reason).toBe('FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED');
     expect(result?.input_receipts).toHaveLength(6);
   });
+  it('SEC 영수증 규칙 v2·v3 둘 다 읽고 모르는 판본은 거부한다(8f 855e201ef)', () => {
+    const fixture = secFlows.cases.find((fixture) => fixture.name === 'eps-ytd')!;
+    for (const [version, ok] of [['sec-financial-flow.v3.fiscal_calendar_yoy', true], ['sec-financial-flow.v4.future', false]] as const) {
+      const wire = structuredClone(fixture.research_document.financial_comparison) as unknown as Record<string, unknown>;
+      for (const row of wire.input_receipts as Record<string, unknown>[]) {
+        if (row.flow_receipt_source) (row.flow_receipt_source as Record<string, unknown>).rule_version = version;
+      }
+      if (ok) expect(() => parseFinancialComparison(wire)).not.toThrow();
+      else expect(() => parseFinancialComparison(wire)).toThrow(ContractError);
+    }
+  });
   it('미지원 정책·불리언 금액·충족으로 바뀐 결손을 정상으로 표시하지 않는다', () => {
     const policy = reading(); policy.rule_version = 'future';
     expect(() => parseFinancialComparison(policy)).toThrow(ContractError);

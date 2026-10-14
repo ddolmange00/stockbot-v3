@@ -4,6 +4,8 @@
    * 페이지 질문 같은 표어는 싣지 않는다(2026-09-27 대표님 — 그 자리는 시장 정보에 쓴다).
    * 서브탭은 주소가 있는 화면 이동이므로 탭 위젯이 아니라 링크 목록(aria-current)이다.
    * `above` = 서브탭 줄 위에 늘 보이는 머리(종목분석: 종목 요약 · 차트 · AI 해석 — 2026-10-08 대표님 "자세한 정보 탭은 AI 해석 밑에").
+   * `nav` = 서브탭 줄 대신 그 자리에 그릴 페이지 자신의 목차(종목분석 2026-10-14: 탭이 아니라 한 문서의 절 목차). 주어지면 주소의 탭이
+   * 바뀔 때 스크롤도 페이지가 맡는다(절로 내려가므로 서브탭 줄 기준 이동을 하지 않는다).
    */
   import { tick, type Snippet } from 'svelte';
   import { pageDef, type PageId } from '../nav';
@@ -15,6 +17,7 @@
     tabHref,
     lead,
     above,
+    nav: navOverride,
     children,
   }: {
     page: PageId;
@@ -25,6 +28,8 @@
     lead?: Snippet;
     /** 서브탭 줄 위에 늘 보이는 구획 — 탭을 바꿔도 그대로다. */
     above?: Snippet;
+    /** 서브탭 줄 대신 그릴 목차(있으면 탭 바뀜 스크롤도 페이지가 맡는다). */
+    nav?: Snippet;
     children: Snippet;
   } = $props();
 
@@ -39,6 +44,7 @@
     const prev = lastTab;
     lastTab = t;
     if (prev === null || prev === t) return;
+    if (navOverride) return;
     tick().then(() => {
       if (!above || !nav) {
         window.scrollTo({ top: 0 });
@@ -67,7 +73,7 @@
       </div>
       {#if lead}{@render lead()}{/if}
       <div class="above">{@render above()}</div>
-      {@render tabs()}
+      {#if navOverride}{@render navOverride()}{:else}{@render tabs()}{/if}
     {:else}
       <div class="row">
         <!-- 제목에는 툴팁을 달지 않는다 — 이동 뒤 앱이 제목에 포커스를 주므로 툴팁이 매번 뜨고, 페이지가 바뀌며 포커스된 제목이 빠질 때

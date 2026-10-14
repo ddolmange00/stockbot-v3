@@ -1,0 +1,869 @@
+# 시나리오 기계(de 판단 층 scenario) — 발견(discovery.rs)의 닫기 · 개정 · 고장, 시나리오 공장(stock-strategy lifecycle/factory)의 거절,
+# 수명 기계(lifecycle)의 계약 거부, 가드 언어(eval)의 거부. 철자는 지금 그대로.
+[owner]
+id = "scenario"
+ko = "시나리오 기계"
+
+[[reason]]
+code = "DETECTION_ENDED"
+ko = "돌파 감지가 끝남 — 구조 이탈로 닫음"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "DETECTION_SUPERSEDED"
+same_as = "candidate:DETECTION_SUPERSEDED"
+ko = "더 새로운 감지로 대체 — 닫음"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+family = "superseded"
+legacy = true
+
+[[reason]]
+code = "HORIZON_EXPIRED"
+same_as = "candidate:HORIZON_EXPIRED"
+ko = "시나리오 유효기간 지남 — 닫음"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "INTRADAY_SETUP_EXPIRED"
+same_as = "candidate:INTRADAY_SETUP_EXPIRED"
+ko = "장중 셋업 후보의 세션이 체결 없이 끝남 — 닫음"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "SUPERSEDED_BY_D1"
+same_as = "candidate:SUPERSEDED_BY_D1"
+ko = "그 세션의 일봉 판정이 같은 쌍을 냄 — 장중 후보를 닫음"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+family = "superseded"
+legacy = true
+
+[[reason]]
+code = "MOM_SESSION_ENDED"
+ko = "모멘텀 후보의 세션이 트리거 없이 끝남 — 닫음"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+args = { last_wait = "reason?" }
+legacy = true
+
+[[reason]]
+code = "NO_M1_LANE"
+ko = "모멘텀 후보가 1분봉 레인 없이 세션을 마침"
+kind = "data_gap"
+severity = "notice"
+measure = ["entry_funnel", "data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "m1_lane"
+legacy = true
+
+[[reason]]
+code = "NO_TRIGGER"
+ko = "모멘텀 후보의 트리거가 장 마감까지 서지 않음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "KERNEL_REFUSED"
+ko = "입력을 짜는 중 계산 커널이 거부 — 닫음"
+kind = "decision"
+severity = "notice"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "CALENDAR_UNKNOWN"
+ko = "거래일 달력이 판정 봉 날짜나 만료(5거래일)까지의 날을 싣지 않음 — 닫음"
+kind = "decision"
+severity = "notice"
+measure = ["entry_funnel", "data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "calendar"
+legacy = true
+
+[[reason]]
+code = "SETUP_NOT_LIVE"
+ko = "셋업 쌍이 살아 있지 않거나 읽을 수 없음 — 시나리오를 만들지 않음"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "BRK_TO_BRK_PB"
+ko = "돌파 시나리오를 돌파 눌림 시나리오로 개정"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "SCENARIO_NEXT_SUPPORT"
+ko = "다음 지지로 개정 — 사다리 다리를 거둠"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+family = "ladder"
+legacy = true
+
+[[reason]]
+code = "SCENARIO_WEAKENED"
+ko = "시나리오 약화 — 기록"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "SCENARIO_STRENGTHENED"
+ko = "보유분의 존 돌파로 시나리오를 강화해 개정"
+detail = "존 개정 연결(zone_revision_link)의 강화 — 짝은 시나리오 약화"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+name_exempt = "de 판단 층 scenario 표 철자(10-14) — 짝 SCENARIO_WEAKENED 와 같은 이름 규칙"
+
+[[reason]]
+code = "SCENARIO_REVISION_REFUSED"
+ko = "시나리오 개정이 거부됨"
+detail = "지지 개정은 한 번뿐이다. 판단 층에서는 개정 거부 뒤 후보를 닫는다"
+kind = "fault"
+severity = "warn"
+measure = ["entry_funnel", "ops_alert"]
+args = { why = "text?" }
+legacy = true
+
+[[reason]]
+code = "NO_SCENARIO_FACTORY"
+ko = "이 패키지에 시나리오 공장이 없음"
+kind = "fault"
+severity = "warn"
+measure = ["entry_funnel", "ops_alert"]
+args = { reason = "text?" }
+legacy = true
+
+[[reason]]
+code = "AMBIGUOUS_SCENARIO_FACTORY"
+ko = "시나리오 공장이 둘 이상이라 고르지 못함"
+kind = "fault"
+severity = "warn"
+measure = ["entry_funnel", "ops_alert"]
+args = { reason = "text?" }
+legacy = true
+
+[[reason]]
+code = "UNSUPPORTED_SCENARIO_FACTORY"
+ko = "지원하지 않는 시나리오 공장"
+kind = "fault"
+severity = "warn"
+measure = ["entry_funnel", "ops_alert"]
+args = { reason = "text?" }
+legacy = true
+
+[[reason]]
+code = "UNSUPPORTED_LABEL"
+ko = "공장이 그리지 않는 셋업 이름"
+kind = "refuse"
+severity = "notice"
+measure = ["entry_funnel"]
+args = { reason = "text?" }
+legacy = true
+
+[[reason]]
+code = "CALENDAR_MARKET_MISMATCH"
+ko = "달력의 시장이 종목 시장과 다름"
+kind = "fault"
+severity = "warn"
+measure = ["entry_funnel", "ops_alert"]
+args = { reason = "text?" }
+legacy = true
+
+[[reason]]
+code = "MIXED_SCALE"
+ko = "입력 가격의 금액 단위가 섞임"
+kind = "fault"
+severity = "warn"
+measure = ["entry_funnel", "ops_alert"]
+args = { reason = "text?" }
+legacy = true
+
+[[reason]]
+code = "NOT_POSITIVE"
+ko = "가격이 양수가 아님"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { reason = "text?" }
+legacy = true
+
+[[reason]]
+code = "DEGENERATE_ENTRY"
+ko = "진입가가 성립하지 않음"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { reason = "text?" }
+legacy = true
+
+[[reason]]
+code = "STALE_BREAKOUT"
+ko = "돌파가 이미 진행됨 — 신선도 밖"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { reason = "text?" }
+legacy = true
+
+[[reason]]
+code = "ENTRY_UNREACHABLE"
+ko = "트리거가 도달 범위 밖"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { reason = "text?" }
+legacy = true
+
+[[reason]]
+code = "ZONE_ANCHOR_MISMATCH"
+ko = "존 기준점이 시나리오 입력과 맞지 않음"
+kind = "refuse"
+severity = "notice"
+measure = ["entry_funnel"]
+args = { reason = "text?" }
+legacy = true
+
+[[reason]]
+code = "SUPPORT_ZONE_INCONSISTENT"
+ko = "지지 구간 판정이 서로 어긋남"
+kind = "refuse"
+severity = "notice"
+measure = ["entry_funnel"]
+args = { reason = "text?" }
+legacy = true
+
+[[reason]]
+code = "NO_INVALIDATION_STRUCTURE"
+ko = "무효선으로 쓸 베이스 존이 없음"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { reason = "text?" }
+legacy = true
+
+[[reason]]
+code = "NO_HARD_STOP_CUSHION"
+ko = "패키지에 하드 손절 쿠션이 없음"
+kind = "fault"
+severity = "warn"
+measure = ["entry_funnel", "ops_alert"]
+args = { reason = "text?" }
+legacy = true
+
+[[reason]]
+code = "DEGENERATE_STOP"
+ko = "손절가가 성립하지 않음 — 진입과 너무 가깝거나 0 이하"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { reason = "text?" }
+legacy = true
+
+[[reason]]
+code = "STOP_TOO_WIDE"
+ko = "손절 폭 상한 초과 — 하드 손절이 진입에서 패키지 상한보다 멀다"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+same_as = "gate:STOP_TOO_WIDE"
+legacy = true
+
+[[reason]]
+code = "V2_SOURCE_MISMATCH"
+ko = "공장 판 2 입력의 출처가 플레이북과 맞지 않음"
+kind = "refuse"
+severity = "notice"
+measure = ["entry_funnel"]
+args = { reason = "text?" }
+legacy = true
+
+[[reason]]
+code = "UNSUPPORTED_PLAYBOOK"
+ko = "이 플레이북은 공장 판 2 변형이 없음(이벤트는 판 1)"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { reason = "text?" }
+legacy = true
+
+[[reason]]
+code = "MOM_ANCHOR_STALE"
+ko = "모멘텀 기준점이 그 세션 마감 뒤에 관측됨"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { reason = "text?" }
+legacy = true
+
+[[reason]]
+code = "NO_CONFLUENCE_FACT"
+ko = "겹침 근거가 없어 판 2 대신 기본 선을 씀"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "NO_BAND_IN_RANGE"
+ko = "범위 안에 근거 띠가 없어 판 2 대신 기본 선을 씀"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "BREAKOUT_UNREADABLE"
+ko = "돌파 사실을 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["entry_funnel", "ops_alert"]
+family = "input_state"
+input_state = "UNREADABLE"
+args = { input = "input?", detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SETUPS_UNREADABLE"
+ko = "셋업 사실을 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["entry_funnel", "ops_alert"]
+family = "input_state"
+input_state = "UNREADABLE"
+args = { input = "input?", detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "ATR_UNREADABLE"
+ko = "일봉 변동폭 특징을 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["entry_funnel", "ops_alert"]
+family = "input_state"
+input_state = "UNREADABLE"
+args = { input = "input?", detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "CONFLUENCE_UNREADABLE"
+ko = "겹침 근거를 읽지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["entry_funnel", "ops_alert"]
+family = "input_state"
+input_state = "UNREADABLE"
+args = { input = "input?", detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SIGNAL_REFUSED"
+ko = "발견 신호가 수명 기계에 거부됨"
+kind = "fault"
+severity = "warn"
+measure = ["entry_funnel", "ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "FACTORY_RULE_MISMATCH"
+ko = "공장 규칙이 모멘텀 계획과 맞지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["entry_funnel", "ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "MOM_NO_M1_LANE"
+ko = "모멘텀 계획에 1분봉 레인이 없음"
+kind = "data_gap"
+severity = "warn"
+measure = ["entry_funnel", "ops_alert"]
+family = "input_state"
+input_state = "MISSING"
+input = "m1_lane"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "MOM_KERNEL_REFUSED"
+ko = "모멘텀 계산 커널이 거부"
+kind = "fault"
+severity = "warn"
+measure = ["entry_funnel", "ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "MOM_ATR_D1_FALLBACK"
+ko = "모멘텀 변동폭을 일봉 값으로 대신 씀"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel", "ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "FAMILY_REFUSED"
+ko = "가격 행동 유형을 정하지 못함"
+kind = "fault"
+severity = "warn"
+measure = ["entry_funnel", "ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "INVALID_SIGNAL"
+ko = "형식이 맞지 않는 신호"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "ALREADY_OPEN"
+ko = "이미 열린 후보"
+kind = "fault"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SIGNAL_PREDATES_CLOSE"
+ko = "앞 후보가 닫히기 전 시각의 신호"
+kind = "fault"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "EPOCH_EXHAUSTED"
+ko = "후보 세대 번호가 다 참"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "UNKNOWN_CANDIDATE"
+ko = "모르는 후보"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "CANDIDATE_CLOSED"
+ko = "이미 닫힌 후보"
+kind = "fault"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "ILLEGAL_TRANSITION"
+ko = "허용되지 않는 후보 전이"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "TRANSITION_NEEDS_INPUT"
+ko = "이 전이에는 입력이 필요함"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SCENARIO_MISMATCH"
+ko = "시나리오가 후보와 맞지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DUPLICATE_SCENARIO_ID"
+ko = "시나리오 식별자 중복"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "ALREADY_EXPIRED"
+ko = "이미 만료된 후보"
+kind = "fault"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NO_ENTRY"
+ko = "진입 상태가 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "ENTRY_STATE_MISMATCH"
+ko = "진입 상태가 맞지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "ILLEGAL_ENTRY_TRANSITION"
+ko = "허용되지 않는 진입 전이"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NOT_STEPPABLE"
+ko = "이 패키지는 한 걸음 판단을 할 수 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "EVAL_REFUSED"
+ko = "가드 식 평가가 거부됨"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "INSTANT_REGRESSION"
+ko = "시각이 뒤로 감 — 거부"
+detail = "관리 기계도 같은 철자로 낸다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "BLANK_WHY_NOT"
+ko = "미진입 사유가 비어 있음"
+kind = "fault"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DUPLICATE_INTENT"
+ko = "같은 의도가 두 번"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "INVALID_RECORD"
+ko = "형식이 맞지 않는 기록"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DUPLICATE_RECORD"
+ko = "같은 기록이 두 번"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DOMAIN_REFUSED"
+ko = "도메인 값 검사가 거부"
+detail = "관리 · 발견도 같은 철자로 낸다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NOT_OBSERVING"
+ko = "관찰 중이 아닌 시나리오"
+kind = "fault"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NOT_REVISABLE"
+ko = "개정할 수 없는 시나리오"
+kind = "fault"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SCENARIO_REVISION_EXHAUSTED"
+ko = "시나리오 개정 횟수를 다 씀"
+kind = "fault"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "PACKAGE_MISMATCH"
+ko = "패키지가 시나리오 · 초안과 맞지 않음"
+detail = "계획기 묶음 거부도 같은 철자다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "HORIZON_MISMATCH"
+ko = "기간이 패키지와 맞지 않음"
+detail = "스캔 계약 거부도 같은 철자다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "BLANK_SCENARIO_ID"
+ko = "시나리오 식별자가 비어 있음"
+kind = "fault"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "FACT_MISSING"
+ko = "시나리오가 선언한 사실이 입력에 없음"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+args = { input = "input?", detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "FACT_UNDECLARED"
+ko = "선언하지 않은 사실을 읽음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "EXPIRY_NOT_AFTER_CREATION"
+ko = "만료 시각이 생성 시각 뒤가 아님"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DEGENERATE_GEOMETRY"
+ko = "시나리오 가격 배치가 성립하지 않음"
+kind = "fault"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "EXPECTED_OPERAND"
+ko = "가드 식 — 피연산자가 와야 할 자리"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "MISSING_OPERATOR"
+ko = "가드 식 — 연산자 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "UNBALANCED_PARENTHESIS"
+ko = "가드 식 — 괄호 짝이 맞지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "NESTING_TOO_DEEP"
+ko = "가드 식 — 중첩이 너무 깊음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "UNSUPPORTED"
+ko = "가드 식 — 지원하지 않는 구문"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "UNDECLARED_INPUT"
+ko = "가드 식 — 선언하지 않은 입력을 읽음"
+detail = "패키지 컴파일도 같은 철자로 거부한다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "TYPE_MISMATCH"
+ko = "가드 식 — 타입이 맞지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SCALE_OVERFLOW"
+ko = "가드 식 — 소수 척도 넘침"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "INPUT_TYPE_MISMATCH"
+ko = "가드 식 — 입력 타입이 선언과 다름"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "INVALID_INPUT_NAME"
+ko = "가드 식 — 입력 이름 형식이 틀림"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DUPLICATE_INPUT"
+ko = "가드 식 — 같은 입력이 두 번"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "IN_GUARD"
+ko = "가드 {guard} 안의 거부"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { guard = "text?", cause = "reason?" }
+legacy = true
+
+[[reason]]
+code = "ENTRY_MISMATCH"
+ko = "가드 식 — 진입 조건이 패키지와 맞지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "SCENARIO_BREAKOUT_TO_SUPPORT"
+ko = "붙일 때 돌파 구조가 더 깊은 무효선을 요구해 지지 시나리오로 바꿈"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "STRUCTURE_LOST"
+same_as = "candidate:STRUCTURE_LOST"
+ko = "구조 이탈"
+detail = "후보가 종결됐다 — 발견이 기댄 구조가 사라짐"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true

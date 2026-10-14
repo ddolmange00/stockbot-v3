@@ -1,0 +1,2537 @@
+# 레지스트리 밖 문자열(설계 §6) — 조사표에 있으나 사유가 아닌 것: 상태 · 모드 · 태그 · 셋업 · 원형 · 플레이북 이름 · 후보 태그 · 등급 ·
+# 엔진 이름 · 재생 · 연구 모드 · 원천 요청 필드 · 기준(basis) 라벨 · 사유 아닌 enum 값. 한 문자열 = 한 항목, why = 무엇인지.
+
+[[item]]
+code = "FID_PERIOD_DIV_CODE"
+why = "증권사 API 요청 · 응답 필드 이름(사유 아님)"
+site = "python providers · stock-broker-kis · execution adapters"
+
+[[item]]
+code = "FID_COND_MRKT_DIV_CODE"
+why = "증권사 API 요청 · 응답 필드 이름(사유 아님)"
+site = "python providers · stock-broker-kis · execution adapters"
+
+[[item]]
+code = "FID_INPUT_ISCD"
+why = "증권사 API 요청 · 응답 필드 이름(사유 아님)"
+site = "python providers · stock-broker-kis · execution adapters"
+
+[[item]]
+code = "FID_MRKT_CLS_CODE"
+why = "증권사 API 요청 · 응답 필드 이름(사유 아님)"
+site = "python providers · stock-broker-kis · execution adapters"
+
+[[item]]
+code = "FID_DIV_CLS_CODE"
+why = "증권사 API 요청 · 응답 필드 이름(사유 아님)"
+site = "python providers · stock-broker-kis · execution adapters"
+
+[[item]]
+code = "FID_COND_SCR_DIV_CODE"
+why = "증권사 API 요청 · 응답 필드 이름(사유 아님)"
+site = "python providers · stock-broker-kis · execution adapters"
+
+[[item]]
+code = "FID_TRGT_CLS_CODE"
+why = "증권사 API 요청 · 응답 필드 이름(사유 아님)"
+site = "python providers · stock-broker-kis · execution adapters"
+
+[[item]]
+code = "FID_TRGT_EXLS_CLS_CODE"
+why = "증권사 API 요청 · 응답 필드 이름(사유 아님)"
+site = "python providers · stock-broker-kis · execution adapters"
+
+[[item]]
+code = "VOL_RANG"
+why = "증권사 API 요청 · 응답 필드 이름(사유 아님)"
+site = "python providers · stock-broker-kis · execution adapters"
+
+[[item]]
+code = "ACNT_PRDT_CD"
+why = "증권사 API 요청 · 응답 필드 이름(사유 아님)"
+site = "python providers · stock-broker-kis · execution adapters"
+
+[[item]]
+code = "INQR_END_DT"
+why = "증권사 API 요청 · 응답 필드 이름(사유 아님)"
+site = "python providers · stock-broker-kis · execution adapters"
+
+[[item]]
+code = "INQR_STRT_DT"
+why = "증권사 API 요청 · 응답 필드 이름(사유 아님)"
+site = "python providers · stock-broker-kis · execution adapters"
+
+[[item]]
+code = "INQR_DVSN_3"
+why = "증권사 API 요청 · 응답 필드 이름(사유 아님)"
+site = "python providers · stock-broker-kis · execution adapters"
+
+[[item]]
+code = "ORD_GNO_BRNO"
+why = "증권사 API 요청 · 응답 필드 이름(사유 아님)"
+site = "python providers · stock-broker-kis · execution adapters"
+
+[[item]]
+code = "INQR_DVSN_1"
+why = "증권사 API 요청 · 응답 필드 이름(사유 아님)"
+site = "python providers · stock-broker-kis · execution adapters"
+
+[[item]]
+code = "ORD_QTY"
+why = "증권사 API 요청 · 응답 필드 이름(사유 아님)"
+site = "python providers · stock-broker-kis · execution adapters"
+
+[[item]]
+code = "ORGN_ODNO"
+why = "증권사 API 요청 · 응답 필드 이름(사유 아님)"
+site = "python providers · stock-broker-kis · execution adapters"
+
+[[item]]
+code = "CNDT_PRIC"
+why = "증권사 API 요청 · 응답 필드 이름(사유 아님)"
+site = "python providers · stock-broker-kis · execution adapters"
+
+[[item]]
+code = "ORD_SVR_DVSN_CD"
+why = "증권사 API 요청 · 응답 필드 이름(사유 아님)"
+site = "python providers · stock-broker-kis · execution adapters"
+
+[[item]]
+code = "NOT_FOUND"
+why = "수집 작업 행 상태 낱말(사유 아님)"
+site = "python jobs"
+
+[[item]]
+code = "DRY_RUN"
+why = "수집 작업 행 상태 낱말(사유 아님)"
+site = "python jobs"
+
+[[item]]
+code = "LIST_ONLY"
+why = "수집 작업 행 상태 낱말(사유 아님)"
+site = "python jobs"
+
+[[item]]
+code = "LIVE_OK"
+why = "수집 작업 행 상태 낱말(사유 아님)"
+site = "python jobs"
+
+[[item]]
+code = "INFRA_FUND"
+why = "종목 종류 이름(사유 아님)"
+site = "python jobs"
+
+[[item]]
+code = "OPEN_POSITION"
+why = "실시간 수집 수요 이유 — 수집 우선순위 표지(de: 소유 = 수집, 범위 밖)"
+site = "stock-feed · stock-stream hot_demand · python poll_adverse_disclosures"
+
+[[item]]
+code = "PENDING_ENTRY"
+why = "실시간 수집 수요 이유 — 수집 우선순위 표지(de: 소유 = 수집, 범위 밖)"
+site = "stock-feed · stock-stream hot_demand · python poll_adverse_disclosures"
+
+[[item]]
+code = "PENDING_ORDER"
+why = "실시간 수집 수요 이유 — 수집 우선순위 표지(de: 소유 = 수집, 범위 밖)"
+site = "stock-feed · stock-stream hot_demand · python poll_adverse_disclosures"
+
+[[item]]
+code = "ENTRY_NEAR_CANDIDATE"
+why = "실시간 수집 수요 이유 — 수집 우선순위 표지(de: 소유 = 수집, 범위 밖)"
+site = "stock-feed · stock-stream hot_demand · python poll_adverse_disclosures"
+
+[[item]]
+code = "STARTER_ENTRY"
+why = "실시간 수집 수요 이유 — 수집 우선순위 표지(de: 소유 = 수집, 범위 밖)"
+site = "stock-feed · stock-stream hot_demand · python poll_adverse_disclosures"
+
+[[item]]
+code = "NO_TRADE"
+why = "봉 상태 어휘(체결 · 무체결 · 없음) — 상태"
+site = "stock-provider · stock-data bars_ingest · python normalize"
+
+[[item]]
+code = "SERIES_START"
+why = "가격 단절 주변 맥락 라벨 · 수정 기준 이름(상태)"
+site = "stock-analysis"
+
+[[item]]
+code = "AFTER_GAP"
+why = "가격 단절 주변 맥락 라벨 · 수정 기준 이름(상태)"
+site = "stock-analysis"
+
+[[item]]
+code = "NEAR_ACTION"
+why = "가격 단절 주변 맥락 라벨 · 수정 기준 이름(상태)"
+site = "stock-analysis"
+
+[[item]]
+code = "MIGRATED"
+why = "가격 단절 주변 맥락 라벨 · 수정 기준 이름(상태)"
+site = "stock-analysis"
+
+[[item]]
+code = "COMPANY_RESEARCH"
+why = "산출물 종류 · 권한 모드 이름"
+site = "stock-analysis"
+
+[[item]]
+code = "RESEARCH_AND_ADVISORY_ONLY_NOT_EXECUTION"
+why = "산출물 종류 · 권한 모드 이름"
+site = "stock-analysis"
+
+[[item]]
+code = "RUNNER_OBSERVATION"
+why = "원인 출처 라벨(원인이 어디서 왔는가) — 상태"
+site = "stock-analysis"
+
+[[item]]
+code = "SETUP_SCAN"
+why = "원인 출처 라벨(원인이 어디서 왔는가) — 상태"
+site = "stock-analysis"
+
+[[item]]
+code = "OFFICIAL_TRADED_VALUE_MEAN_20S_N5"
+why = "근거 기준 · 방법 · 가용 시각 라벨(어떻게 셌나) — 상태"
+site = "stock-analysis"
+
+[[item]]
+code = "YTD_CUMULATIVE"
+why = "근거 기준 · 방법 · 가용 시각 라벨(어떻게 셌나) — 상태"
+site = "stock-analysis"
+
+[[item]]
+code = "Q1_IDENTITY"
+why = "근거 기준 · 방법 · 가용 시각 라벨(어떻게 셌나) — 상태"
+site = "stock-analysis"
+
+[[item]]
+code = "YTD_DIFFERENCE"
+why = "근거 기준 · 방법 · 가용 시각 라벨(어떻게 셌나) — 상태"
+site = "stock-analysis"
+
+[[item]]
+code = "SEC_FILED_DATE_NOT_SYSTEM_AVAILABILITY"
+why = "근거 기준 · 방법 · 가용 시각 라벨(어떻게 셌나) — 상태"
+site = "stock-analysis"
+
+[[item]]
+code = "NOT_RECONSTRUCTED_FROM_ANALYSIS_CUTOFF"
+why = "근거 기준 · 방법 · 가용 시각 라벨(어떻게 셌나) — 상태"
+site = "stock-analysis"
+
+[[item]]
+code = "NOT_PRESERVED_SEPARATELY_BY_REFERENCE_V1"
+why = "근거 기준 · 방법 · 가용 시각 라벨(어떻게 셌나) — 상태"
+site = "stock-analysis"
+
+[[item]]
+code = "SOURCE_REPORTED_REFERENCE_V2"
+why = "근거 기준 · 방법 · 가용 시각 라벨(어떻게 셌나) — 상태"
+site = "stock-analysis"
+
+[[item]]
+code = "NOT_PRESERVED_BY_REFERENCE_V1"
+why = "근거 기준 · 방법 · 가용 시각 라벨(어떻게 셌나) — 상태"
+site = "stock-analysis"
+
+[[item]]
+code = "SOURCE_CLOCK_ONLY_NOT_HISTORICAL_SYSTEM_PROOF"
+why = "근거 기준 · 방법 · 가용 시각 라벨(어떻게 셌나) — 상태"
+site = "stock-analysis"
+
+[[item]]
+code = "FINANCIAL_COLUMN"
+why = "근거 기준 · 방법 · 가용 시각 라벨(어떻게 셌나) — 상태"
+site = "stock-analysis"
+
+[[item]]
+code = "FILING_DATE_NOT_HISTORICAL_SYSTEM_PROOF"
+why = "근거 기준 · 방법 · 가용 시각 라벨(어떻게 셌나) — 상태"
+site = "stock-analysis"
+
+[[item]]
+code = "MISS"
+why = "태그 엣지 결과 · 표본 상태(적중 · 미적중 · 대기 · 미태그) — 상태"
+site = "stock-analysis"
+
+[[item]]
+code = "PENDING"
+why = "태그 엣지 결과 · 표본 상태(적중 · 미적중 · 대기 · 미태그) — 상태"
+site = "stock-analysis"
+
+[[item]]
+code = "UNTAGGED"
+why = "태그 엣지 결과 · 표본 상태(적중 · 미적중 · 대기 · 미태그) — 상태"
+site = "stock-analysis"
+
+[[item]]
+code = "CONFIRM_LIVE_TRADING"
+why = "실거래 잠금 · 스위치 환경 이름(모드)"
+site = "stock-broker-kis config"
+
+[[item]]
+code = "ENABLE_TRADING"
+why = "실거래 잠금 · 스위치 환경 이름(모드)"
+site = "stock-broker-kis config"
+
+[[item]]
+code = "LIMITED_LIVE"
+why = "실거래 잠금 · 스위치 환경 이름(모드)"
+site = "stock-broker-kis config"
+
+[[item]]
+code = "CONFLICTED"
+why = "수정 계수 상태(충돌 · 범위 밖) — 상태"
+site = "stock-data"
+
+[[item]]
+code = "OUT_OF_RANGE"
+why = "수정 계수 상태(충돌 · 범위 밖) — 상태"
+site = "stock-data"
+
+[[item]]
+code = "CLOSED"
+why = "세션 상태(닫힘 · 정지) — 상태"
+site = "stock-data"
+
+[[item]]
+code = "HALTED"
+why = "세션 상태(닫힘 · 정지) — 상태"
+site = "stock-data"
+
+[[item]]
+code = "KR_AD_HOC_CLOSURES"
+why = "달력 · 일정 원천 이름"
+site = "stock-data"
+
+[[item]]
+code = "MSCI_ANNOUNCED_EFFECTIVE_DATES"
+why = "달력 · 일정 원천 이름"
+site = "stock-data"
+
+[[item]]
+code = "OB_REVISIT"
+why = "엣지 사건 종류 이름(연구 어휘)"
+site = "stock-data"
+
+[[item]]
+code = "BOS_RETEST"
+why = "엣지 사건 종류 이름(연구 어휘)"
+site = "stock-data"
+
+[[item]]
+code = "SWEEP_REVERSAL"
+why = "엣지 사건 종류 이름(연구 어휘)"
+site = "stock-data"
+
+[[item]]
+code = "FVG_FILL"
+why = "엣지 사건 종류 이름(연구 어휘)"
+site = "stock-data"
+
+[[item]]
+code = "HIT"
+why = "엣지 결과 · 표본 상태 — 상태"
+site = "stock-data"
+
+[[item]]
+code = "AMBIGUOUS"
+why = "엣지 결과 · 표본 상태 — 상태"
+site = "stock-data"
+
+[[item]]
+code = "NO_ESTIMATE"
+why = "엣지 결과 · 표본 상태 — 상태"
+site = "stock-data"
+
+[[item]]
+code = "LOW_SAMPLE"
+why = "엣지 결과 · 표본 상태 — 상태"
+site = "stock-data"
+
+[[item]]
+code = "MANAGEMENT"
+why = "거래소 종목 지정 종류 이름(관리 · 투자위험 · 투자경고 · 거래정지 · 정리매매) — 지정 차단 사유의 인자 값"
+site = "stock-data"
+
+[[item]]
+code = "INVEST_RISK"
+why = "거래소 종목 지정 종류 이름(관리 · 투자위험 · 투자경고 · 거래정지 · 정리매매) — 지정 차단 사유의 인자 값"
+site = "stock-data"
+
+[[item]]
+code = "INVEST_WARNING"
+why = "거래소 종목 지정 종류 이름(관리 · 투자위험 · 투자경고 · 거래정지 · 정리매매) — 지정 차단 사유의 인자 값"
+site = "stock-data"
+
+[[item]]
+code = "TRADING_HALT"
+why = "거래소 종목 지정 종류 이름(관리 · 투자위험 · 투자경고 · 거래정지 · 정리매매) — 지정 차단 사유의 인자 값"
+site = "stock-data"
+
+[[item]]
+code = "LIQUIDATION"
+why = "거래소 종목 지정 종류 이름(관리 · 투자위험 · 투자경고 · 거래정지 · 정리매매) — 지정 차단 사유의 인자 값"
+site = "stock-data"
+
+[[item]]
+code = "INACTIVE"
+why = "거시 창 상태 — 상태"
+site = "stock-data"
+
+[[item]]
+code = "CORRUPT"
+why = "품질 상태 낱말 — 상태"
+site = "stock-data"
+
+[[item]]
+code = "KOSDAQ"
+why = "보드 · 지수 이름"
+site = "stock-data"
+
+[[item]]
+code = "SWING_PULLBACK"
+why = "후보 유형 태그"
+site = "stock-data"
+
+[[item]]
+code = "GAP_FOLLOW"
+why = "후보 유형 태그"
+site = "stock-data"
+
+[[item]]
+code = "EVENT_DRIVEN"
+why = "후보 유형 태그"
+site = "stock-data"
+
+[[item]]
+code = "LIMIT_UP_NEAR"
+why = "스크린 맥락 태그 · 신호 태그 · 엔진 표지"
+site = "stock-data"
+
+[[item]]
+code = "LIMIT_UP_MID"
+why = "스크린 맥락 태그 · 신호 태그 · 엔진 표지"
+site = "stock-data"
+
+[[item]]
+code = "LIMIT_UP_FAR"
+why = "스크린 맥락 태그 · 신호 태그 · 엔진 표지"
+site = "stock-data"
+
+[[item]]
+code = "GAPDOWN_RECLAIM_DETECTED"
+why = "스크린 맥락 태그 · 신호 태그 · 엔진 표지"
+site = "stock-data"
+
+[[item]]
+code = "NO_REVERSAL_CANDLE"
+why = "스크린 맥락 태그 · 신호 태그 · 엔진 표지"
+site = "stock-data"
+
+[[item]]
+code = "SCREENER_THEME_LEADER"
+why = "스크리너 태그 · 관문 이름"
+site = "stock-data"
+
+[[item]]
+code = "SCREENER_LIMIT_UP_IMMINENT"
+why = "스크리너 태그 · 관문 이름"
+site = "stock-data"
+
+[[item]]
+code = "TREND_TEMPLATE_NEAR"
+why = "스크리너 태그 · 관문 이름"
+site = "stock-data"
+
+[[item]]
+code = "OVERHEAD_SUPPLY_CLEAR"
+why = "스크리너 태그 · 관문 이름"
+site = "stock-data"
+
+[[item]]
+code = "OVERHEAD_SUPPLY_LIGHT"
+why = "스크리너 태그 · 관문 이름"
+site = "stock-data"
+
+[[item]]
+code = "OVERHEAD_NOT_HEAVY"
+why = "스크리너 태그 · 관문 이름"
+site = "stock-data"
+
+[[item]]
+code = "UPSIDE_ROOM"
+why = "스크리너 태그 · 관문 이름"
+site = "stock-data"
+
+[[item]]
+code = "UPSIDE_ROOM_NEAR_OK"
+why = "스크리너 태그 · 관문 이름"
+site = "stock-data"
+
+[[item]]
+code = "NOT_LIMIT_UP_NEAR"
+why = "스크리너 태그 · 관문 이름"
+site = "stock-data"
+
+[[item]]
+code = "VOLUME_MONEY_SURGE"
+why = "스크리너 태그 · 관문 이름"
+site = "stock-data"
+
+[[item]]
+code = "LIMIT_UP_PROXIMITY"
+why = "스크리너 태그 · 관문 이름"
+site = "stock-data"
+
+[[item]]
+code = "T3_CLOSE_CONFIRM"
+why = "셋업 진입 시점(타이밍) 이름"
+site = "stock-data"
+
+[[item]]
+code = "T4_LIMIT_AT_LINE"
+why = "셋업 진입 시점(타이밍) 이름"
+site = "stock-data"
+
+[[item]]
+code = "T5_SIGNAL_BAR"
+why = "셋업 진입 시점(타이밍) 이름"
+site = "stock-data"
+
+[[item]]
+code = "T6_AT_CLOSE"
+why = "셋업 진입 시점(타이밍) 이름"
+site = "stock-data"
+
+[[item]]
+code = "D1_BOX_BOTTOM"
+why = "셋업 이름"
+site = "stock-data"
+
+[[item]]
+code = "A3_CUP_HANDLE"
+why = "셋업 이름"
+site = "stock-data"
+
+[[item]]
+code = "A3_VCP"
+why = "셋업 이름"
+site = "stock-data"
+
+[[item]]
+code = "B1_PIVOT_RETEST"
+why = "셋업 이름"
+site = "stock-data"
+
+[[item]]
+code = "C1_HOLY_GRAIL"
+why = "셋업 이름"
+site = "stock-data"
+
+[[item]]
+code = "C2_EMA10_PULLBACK"
+why = "셋업 이름"
+site = "stock-data"
+
+[[item]]
+code = "C2_EMA21_PULLBACK"
+why = "셋업 이름"
+site = "stock-data"
+
+[[item]]
+code = "C3_SMA50_FIRST_TOUCH"
+why = "셋업 이름"
+site = "stock-data"
+
+[[item]]
+code = "C5_H2_PULLBACK"
+why = "셋업 이름"
+site = "stock-data"
+
+[[item]]
+code = "E1_SPRING"
+why = "셋업 이름"
+site = "stock-data"
+
+[[item]]
+code = "E2_FAILED_BREAKDOWN"
+why = "셋업 이름"
+site = "stock-data"
+
+[[item]]
+code = "E3_CRR_RECLAIM"
+why = "셋업 이름"
+site = "stock-data"
+
+[[item]]
+code = "F1_EPISODIC_PIVOT"
+why = "셋업 이름"
+site = "stock-data"
+
+[[item]]
+code = "F2_POST_GAP_PULLBACK"
+why = "셋업 이름"
+site = "stock-data"
+
+[[item]]
+code = "F3_GAPDOWN_RECLAIM"
+why = "셋업 이름"
+site = "stock-data"
+
+[[item]]
+code = "ENTRY"
+why = "셋업 선 역할 이름(진입선 · 무효선 · 하드 손절)"
+site = "stock-data"
+
+[[item]]
+code = "INVALIDATION"
+why = "셋업 선 역할 이름(진입선 · 무효선 · 하드 손절)"
+site = "stock-data"
+
+[[item]]
+code = "HARD_STOP"
+why = "셋업 선 역할 이름(진입선 · 무효선 · 하드 손절)"
+site = "stock-data"
+
+[[item]]
+code = "NOT_READY"
+why = "범용 상태 낱말 — 준비 안 됨 · 모름 · 지연 · 비어 있음 · 없음 · 읽지 못함 · 미지원(사유는 각 소유의 구체 코드가 말한다)"
+site = "여러 곳(데스크 글로서리 여러 도메인)"
+
+[[item]]
+code = "UNKNOWN"
+why = "범용 상태 낱말 — 준비 안 됨 · 모름 · 지연 · 비어 있음 · 없음 · 읽지 못함 · 미지원(사유는 각 소유의 구체 코드가 말한다)"
+site = "여러 곳(데스크 글로서리 여러 도메인)"
+
+[[item]]
+code = "STALE"
+why = "범용 상태 낱말 — 준비 안 됨 · 모름 · 지연 · 비어 있음 · 없음 · 읽지 못함 · 미지원(사유는 각 소유의 구체 코드가 말한다)"
+site = "여러 곳(데스크 글로서리 여러 도메인)"
+
+[[item]]
+code = "EMPTY"
+why = "범용 상태 낱말 — 준비 안 됨 · 모름 · 지연 · 비어 있음 · 없음 · 읽지 못함 · 미지원(사유는 각 소유의 구체 코드가 말한다)"
+site = "여러 곳(데스크 글로서리 여러 도메인)"
+
+[[item]]
+code = "MISSING"
+why = "범용 상태 낱말 — 준비 안 됨 · 모름 · 지연 · 비어 있음 · 없음 · 읽지 못함 · 미지원(사유는 각 소유의 구체 코드가 말한다)"
+site = "여러 곳(데스크 글로서리 여러 도메인)"
+
+[[item]]
+code = "UNREADABLE"
+why = "범용 상태 낱말 — 준비 안 됨 · 모름 · 지연 · 비어 있음 · 없음 · 읽지 못함 · 미지원(사유는 각 소유의 구체 코드가 말한다)"
+site = "여러 곳(데스크 글로서리 여러 도메인)"
+
+[[item]]
+code = "PASS"
+why = "판정 갈래 · 결과 낱말(통과 · 미통과) — 상태"
+site = "stock-analysis · stock-data · gate preview"
+
+[[item]]
+code = "FAIL"
+why = "판정 갈래 · 결과 낱말(통과 · 미통과) — 상태"
+site = "stock-analysis · stock-data · gate preview"
+
+[[item]]
+code = "RANGE"
+why = "셋업 박스 · 피벗 라벨, 근거 종류 이름 — 라벨"
+site = "stock-data screen/setups · structure"
+
+[[item]]
+code = "GAP"
+why = "셋업 박스 · 피벗 라벨, 근거 종류 이름 — 라벨"
+site = "stock-data screen/setups · structure"
+
+[[item]]
+code = "RECLAIM_REF"
+why = "셋업 박스 · 피벗 라벨, 근거 종류 이름 — 라벨"
+site = "stock-data screen/setups · structure"
+
+[[item]]
+code = "GAP_DAY"
+why = "셋업 박스 · 피벗 라벨, 근거 종류 이름 — 라벨"
+site = "stock-data screen/setups · structure"
+
+[[item]]
+code = "RECENT_LOW"
+why = "셋업 박스 · 피벗 라벨, 근거 종류 이름 — 라벨"
+site = "stock-data screen/setups · structure"
+
+[[item]]
+code = "PRIOR_CLOSE"
+why = "셋업 박스 · 피벗 라벨, 근거 종류 이름 — 라벨"
+site = "stock-data screen/setups · structure"
+
+[[item]]
+code = "GAP_EDGE"
+why = "셋업 박스 · 피벗 라벨, 근거 종류 이름 — 라벨"
+site = "stock-data screen/setups · structure"
+
+[[item]]
+code = "HIGH_52W"
+why = "셋업 박스 · 피벗 라벨, 근거 종류 이름 — 라벨"
+site = "stock-data screen/setups · structure"
+
+[[item]]
+code = "HIGH_ALL_TIME"
+why = "셋업 박스 · 피벗 라벨, 근거 종류 이름 — 라벨"
+site = "stock-data screen/setups · structure"
+
+[[item]]
+code = "WATCH_INVALIDATED"
+why = "셋업 백테스트 결과 · 갭 · 블록 상태 — 상태"
+site = "stock-data screen/setups · structure"
+
+[[item]]
+code = "WATCH_OPEN"
+why = "셋업 백테스트 결과 · 갭 · 블록 상태 — 상태"
+site = "stock-data screen/setups · structure"
+
+[[item]]
+code = "STOP"
+why = "셋업 백테스트 결과 · 갭 · 블록 상태 — 상태"
+site = "stock-data screen/setups · structure"
+
+[[item]]
+code = "INVALIDATED"
+why = "셋업 백테스트 결과 · 갭 · 블록 상태 — 상태"
+site = "stock-data screen/setups · structure"
+
+[[item]]
+code = "TARGET"
+why = "셋업 백테스트 결과 · 갭 · 블록 상태 — 상태"
+site = "stock-data screen/setups · structure"
+
+[[item]]
+code = "CHART"
+why = "셋업 백테스트 결과 · 갭 · 블록 상태 — 상태"
+site = "stock-data screen/setups · structure"
+
+[[item]]
+code = "HIGHER"
+why = "셋업 백테스트 결과 · 갭 · 블록 상태 — 상태"
+site = "stock-data screen/setups · structure"
+
+[[item]]
+code = "OPEN"
+why = "셋업 백테스트 결과 · 갭 · 블록 상태 — 상태"
+site = "stock-data screen/setups · structure"
+
+[[item]]
+code = "TOUCHED"
+why = "셋업 백테스트 결과 · 갭 · 블록 상태 — 상태"
+site = "stock-data screen/setups · structure"
+
+[[item]]
+code = "FILLED"
+why = "셋업 백테스트 결과 · 갭 · 블록 상태 — 상태"
+site = "stock-data screen/setups · structure"
+
+[[item]]
+code = "ACTIVE"
+why = "셋업 백테스트 결과 · 갭 · 블록 상태 — 상태"
+site = "stock-data screen/setups · structure"
+
+[[item]]
+code = "MITIGATED"
+why = "셋업 백테스트 결과 · 갭 · 블록 상태 — 상태"
+site = "stock-data screen/setups · structure"
+
+[[item]]
+code = "TRENDLINE_LEVEL_ABSENT"
+why = "엔진 투표 태그"
+site = "stock-data screen/setups · structure"
+
+[[item]]
+code = "OUT_OF_TOLERANCE"
+why = "거래대금 상태(정상 · 없음 · 허용 오차 밖) — 상태"
+site = "stock-data screen/setups · structure"
+
+[[item]]
+code = "RISK_BASED"
+why = "자본 정책 · 실행 모드 · 주문 상태 · 거래 영역 이름"
+site = "stock-domain"
+
+[[item]]
+code = "PRODUCTION_LIVE"
+why = "자본 정책 · 실행 모드 · 주문 상태 · 거래 영역 이름"
+site = "stock-domain"
+
+[[item]]
+code = "PENDING_CANCEL"
+why = "자본 정책 · 실행 모드 · 주문 상태 · 거래 영역 이름"
+site = "stock-domain"
+
+[[item]]
+code = "CANDIDATE"
+why = "자본 정책 · 실행 모드 · 주문 상태 · 거래 영역 이름"
+site = "stock-domain"
+
+[[item]]
+code = "F03_BREAKOUT_FAILURE"
+why = "가격 행동 유형(family) 이름"
+site = "stock-domain"
+
+[[item]]
+code = "F04_PULLBACK_CONTINUATION"
+why = "가격 행동 유형(family) 이름"
+site = "stock-domain"
+
+[[item]]
+code = "F08_RECLAIM_RECOVERY"
+why = "가격 행동 유형(family) 이름"
+site = "stock-domain"
+
+[[item]]
+code = "DIVERGED_KNOWN"
+why = "대조 상태 · 소유 상태 — 상태"
+site = "stock-domain"
+
+[[item]]
+code = "DIVERGED_UNKNOWN"
+why = "대조 상태 · 소유 상태 — 상태"
+site = "stock-domain"
+
+[[item]]
+code = "EXTERNAL"
+why = "대조 상태 · 소유 상태 — 상태"
+site = "stock-domain"
+
+[[item]]
+code = "UNKNOWN_RECONCILED"
+why = "대조 상태 · 소유 상태 — 상태"
+site = "stock-domain"
+
+[[item]]
+code = "PRICE_STOP"
+why = "무효 종류 이름(가격 손절 · 자본 계획 · 데이터 유효성)"
+site = "stock-domain"
+
+[[item]]
+code = "CAPITAL_PLAN"
+why = "무효 종류 이름(가격 손절 · 자본 계획 · 데이터 유효성)"
+site = "stock-domain"
+
+[[item]]
+code = "DATA_VALIDITY"
+why = "무효 종류 이름(가격 손절 · 자본 계획 · 데이터 유효성)"
+site = "stock-domain"
+
+[[item]]
+code = "NO_NEW"
+why = "배포 구성원 실행 상태 — 상태"
+site = "stock-domain"
+
+[[item]]
+code = "RETIRED"
+why = "배포 구성원 실행 상태 — 상태"
+site = "stock-domain"
+
+[[item]]
+code = "DELIVERY_REPLAY"
+why = "재생 모드(연구 · 재현)"
+site = "stock-domain"
+
+[[item]]
+code = "IDEAL_PIT_REPLAY"
+why = "재생 모드(연구 · 재현)"
+site = "stock-domain"
+
+[[item]]
+code = "SHADOW_REPLAY"
+why = "재생 모드(연구 · 재현)"
+site = "stock-domain"
+
+[[item]]
+code = "SUCCEEDED"
+why = "연구 시도 상태 — 상태"
+site = "stock-domain"
+
+[[item]]
+code = "FAILED"
+why = "연구 시도 상태 — 상태"
+site = "stock-domain"
+
+[[item]]
+code = "CANCELLED"
+why = "연구 시도 상태 — 상태"
+site = "stock-domain"
+
+[[item]]
+code = "INSUFFICIENT_DATA"
+why = "연구 시도 상태 — 상태"
+site = "stock-domain"
+
+[[item]]
+code = "PM_PROTECTION"
+why = "마감 시한 종류 · 놓침 정책 이름"
+site = "stock-domain"
+
+[[item]]
+code = "FALLBACK_PROTECTION"
+why = "마감 시한 종류 · 놓침 정책 이름"
+site = "stock-domain"
+
+[[item]]
+code = "NEW_RISK_BLOCK_ESCALATE"
+why = "마감 시한 종류 · 놓침 정책 이름"
+site = "stock-domain"
+
+[[item]]
+code = "CLOSING_AUCTION"
+why = "모의 체결 세션 국면 · 나머지 상태 · 주문 종류"
+site = "stock-execution"
+
+[[item]]
+code = "PRICE_LOCK"
+why = "모의 체결 세션 국면 · 나머지 상태 · 주문 종류"
+site = "stock-execution"
+
+[[item]]
+code = "AFTER_MARKET"
+why = "모의 체결 세션 국면 · 나머지 상태 · 주문 종류"
+site = "stock-execution"
+
+[[item]]
+code = "NO_FILL"
+why = "모의 체결 세션 국면 · 나머지 상태 · 주문 종류"
+site = "stock-execution"
+
+[[item]]
+code = "MARKET"
+why = "모의 체결 세션 국면 · 나머지 상태 · 주문 종류"
+site = "stock-execution"
+
+[[item]]
+code = "LIMIT"
+why = "모의 체결 세션 국면 · 나머지 상태 · 주문 종류"
+site = "stock-execution"
+
+[[item]]
+code = "INSTRUMENT_STATUS"
+why = "사전 점검 항목 이름"
+site = "stock-execution"
+
+[[item]]
+code = "MARKET_FRESHNESS"
+why = "사전 점검 항목 이름"
+site = "stock-execution"
+
+[[item]]
+code = "SETUP_WATCH"
+why = "실시간 수집 수요 이유 — 수집 우선순위 표지"
+site = "stock-feed"
+
+[[item]]
+code = "NOT_ENTERED"
+why = "반사실 갈래 상태 · 비교 판정 상태 — 상태"
+site = "stock-host composition"
+
+[[item]]
+code = "CENSORED"
+why = "반사실 갈래 상태 · 비교 판정 상태 — 상태"
+site = "stock-host composition"
+
+[[item]]
+code = "INSUFFICIENT_SAMPLE"
+why = "반사실 갈래 상태 · 비교 판정 상태 — 상태"
+site = "stock-host composition"
+
+[[item]]
+code = "NOT_FIRED"
+why = "반사실 갈래 상태 · 비교 판정 상태 — 상태"
+site = "stock-host composition"
+
+[[item]]
+code = "RUNNER_FILLS"
+why = "근거 · 거래량 · 순이익 기준 라벨(어떻게 셌나)"
+site = "stock-host composition"
+
+[[item]]
+code = "CLOSED_NET_R_AND_NOT_ENTERED_ZERO"
+why = "근거 · 거래량 · 순이익 기준 라벨(어떻게 셌나)"
+site = "stock-host composition"
+
+[[item]]
+code = "TOD_RVOL"
+why = "근거 · 거래량 · 순이익 기준 라벨(어떻게 셌나)"
+site = "stock-host composition"
+
+[[item]]
+code = "DAILY"
+why = "근거 · 거래량 · 순이익 기준 라벨(어떻게 셌나)"
+site = "stock-host composition"
+
+[[item]]
+code = "PERIOD"
+why = "근거 · 거래량 · 순이익 기준 라벨(어떻게 셌나)"
+site = "stock-host composition"
+
+[[item]]
+code = "READY"
+why = "근거 · 거래량 · 순이익 기준 라벨(어떻게 셌나)"
+site = "stock-host composition"
+
+[[item]]
+code = "US_AFTER"
+why = "연장 세션 이름"
+site = "stock-host composition"
+
+[[item]]
+code = "NOT_PREVIEWED"
+why = "미리보기 결과 갈래 — 상태"
+site = "stock-host composition"
+
+[[item]]
+code = "NO_LINE"
+why = "실시간 수집 수요 이유 — 수집 우선순위 표지(de: 범위 밖)"
+site = "stock-host composition"
+
+[[item]]
+code = "NO_CLOSE"
+why = "실시간 수집 수요 이유 — 수집 우선순위 표지(de: 범위 밖)"
+site = "stock-host composition"
+
+[[item]]
+code = "TRADED"
+why = "일 단위 적재 상태 — 상태"
+site = "stock-host composition"
+
+[[item]]
+code = "REFUSED"
+why = "일 단위 적재 상태 — 상태"
+site = "stock-host composition"
+
+[[item]]
+code = "UNCOVERED"
+why = "일 단위 적재 상태 — 상태"
+site = "stock-host composition"
+
+[[item]]
+code = "BREAKOUT_BAR"
+why = "판정 이름 — 1분봉 레인 빔 기록 키의 앞부분(원인은 pm · zone 의 M1_LANE_EMPTY)"
+site = "stock-host composition"
+
+[[item]]
+code = "MOM_DAY_LOW"
+why = "판정 이름 — 1분봉 레인 빔 기록 키의 앞부분(원인은 pm · zone 의 M1_LANE_EMPTY)"
+site = "stock-host composition"
+
+[[item]]
+code = "MOM_M3_TRAIL"
+why = "판정 이름 — 1분봉 레인 빔 기록 키의 앞부분(원인은 pm · zone 의 M1_LANE_EMPTY)"
+site = "stock-host composition"
+
+[[item]]
+code = "ACK"
+why = "주문 사건 이름(접수 · 취소 확인 · 취소 거절 · 대조 해소) — 사건 종류"
+site = "stock-host composition"
+
+[[item]]
+code = "CANCEL_ACK"
+why = "주문 사건 이름(접수 · 취소 확인 · 취소 거절 · 대조 해소) — 사건 종류"
+site = "stock-host composition"
+
+[[item]]
+code = "CANCEL_REJECTED"
+why = "주문 사건 이름(접수 · 취소 확인 · 취소 거절 · 대조 해소) — 사건 종류"
+site = "stock-host composition"
+
+[[item]]
+code = "RECONCILE_RESOLVED"
+why = "주문 사건 이름(접수 · 취소 확인 · 취소 거절 · 대조 해소) — 사건 종류"
+site = "stock-host composition"
+
+[[item]]
+code = "NAV_RISK_0P5PCT_V1"
+why = "위험 예산 정책 id · 지정가 규칙 이름"
+site = "stock-host composition"
+
+[[item]]
+code = "AT_LINE"
+why = "위험 예산 정책 id · 지정가 규칙 이름"
+site = "stock-host composition"
+
+[[item]]
+code = "BARS"
+why = "레짐 기준 예약 id(라벨 충돌 방지 목록)"
+site = "stock-host composition"
+
+[[item]]
+code = "INSUFFICIENT"
+why = "레짐 기준 예약 id(라벨 충돌 방지 목록)"
+site = "stock-host composition"
+
+[[item]]
+code = "KR"
+why = "시장 이름"
+site = "stock-host composition"
+
+[[item]]
+code = "MEASURED"
+why = "셋업 우선순위 측정 상태 — 상태"
+site = "stock-host"
+
+[[item]]
+code = "MEASUREMENT_INSUFFICIENT"
+why = "셋업 우선순위 측정 상태 — 상태"
+site = "stock-host"
+
+[[item]]
+code = "LADDER_UNMEASURABLE_V1"
+why = "셋업 우선순위 측정 상태 — 상태"
+site = "stock-host"
+
+[[item]]
+code = "MARKET_CAP"
+why = "유니버스 관문 항목 이름"
+site = "stock-host"
+
+[[item]]
+code = "NOT_FILLED"
+why = "앞날 라벨 결정 갈래(미체결 · 기간 끝 종가) — 라벨"
+site = "stock-host"
+
+[[item]]
+code = "HORIZON_CLOSE"
+why = "앞날 라벨 결정 갈래(미체결 · 기간 끝 종가) — 라벨"
+site = "stock-host"
+
+[[item]]
+code = "HUMAN_COMMAND_RECEIPT"
+why = "되돌리기 원천 종류 이름"
+site = "stock-host"
+
+[[item]]
+code = "LAST_MEANINGFUL_CAPTURE"
+why = "지수 블록 기준 라벨(어떻게 셌나)"
+site = "stock-host"
+
+[[item]]
+code = "COMPLETED_DAILY_BAR"
+why = "지수 블록 기준 라벨(어떻게 셌나)"
+site = "stock-host"
+
+[[item]]
+code = "LATEST_COMPLETED_KR_SESSION"
+why = "지수 블록 기준 라벨(어떻게 셌나)"
+site = "stock-host"
+
+[[item]]
+code = "BACKED_EQUITY_TOKEN_SPOT"
+why = "토큰 상품 종류 이름"
+site = "stock-host"
+
+[[item]]
+code = "EQUITY_PERPETUAL"
+why = "토큰 상품 종류 이름"
+site = "stock-host"
+
+[[item]]
+code = "VENUE_CAPABILITY"
+why = "거래처 점검 이름"
+site = "stock-host"
+
+[[item]]
+code = "NOT_REQUESTED"
+why = "구획 · 문서 상태 낱말(요청 안 함 · 생산 안 됨 · 미지원 · 발행 안 됨 · 정상) — 상태"
+site = "stock-host"
+
+[[item]]
+code = "NOT_PRODUCED"
+why = "구획 · 문서 상태 낱말(요청 안 함 · 생산 안 됨 · 미지원 · 발행 안 됨 · 정상) — 상태"
+site = "stock-host"
+
+[[item]]
+code = "NOT_SUPPORTED"
+why = "구획 · 문서 상태 낱말(요청 안 함 · 생산 안 됨 · 미지원 · 발행 안 됨 · 정상) — 상태"
+site = "stock-host"
+
+[[item]]
+code = "NOT_WIRED"
+why = "구획 · 문서 상태 낱말(요청 안 함 · 생산 안 됨 · 미지원 · 발행 안 됨 · 정상) — 상태"
+site = "stock-host"
+
+[[item]]
+code = "VALID"
+why = "구획 · 문서 상태 낱말(요청 안 함 · 생산 안 됨 · 미지원 · 발행 안 됨 · 정상) — 상태"
+site = "stock-host"
+
+[[item]]
+code = "DURABLE_STORE_ONLY"
+why = "구획 · 문서 상태 낱말(요청 안 함 · 생산 안 됨 · 미지원 · 발행 안 됨 · 정상) — 상태"
+site = "stock-host"
+
+[[item]]
+code = "COMPLETE_LEVELS"
+why = "노동 · 거시 맥락 상태 · 근거 라벨 — 상태"
+site = "stock-host"
+
+[[item]]
+code = "NOT_DETERMINED"
+why = "노동 · 거시 맥락 상태 · 근거 라벨 — 상태"
+site = "stock-host"
+
+[[item]]
+code = "NOT_EVALUATED"
+why = "노동 · 거시 맥락 상태 · 근거 라벨 — 상태"
+site = "stock-host"
+
+[[item]]
+code = "EXACT_ONCHAIN_TOKEN_REGISTRY"
+why = "노동 · 거시 맥락 상태 · 근거 라벨 — 상태"
+site = "stock-host"
+
+[[item]]
+code = "POLYGON_FINALIZED_BLOCK_TAG"
+why = "노동 · 거시 맥락 상태 · 근거 라벨 — 상태"
+site = "stock-host"
+
+[[item]]
+code = "COMMON_TRUTH"
+why = "호스트 문서 종류 이름"
+site = "stock-host"
+
+[[item]]
+code = "DONE"
+why = "리포트 대기열 · 엔진 상태 값(원인은 report 의 엔진 원인 코드)"
+site = "stock-host"
+
+[[item]]
+code = "UNKNOWN_YET"
+why = "리포트 대기열 · 엔진 상태 값(원인은 report 의 엔진 원인 코드)"
+site = "stock-host"
+
+[[item]]
+code = "AUTH_FAILED"
+why = "리포트 대기열 · 엔진 상태 값(원인은 report 의 엔진 원인 코드)"
+site = "stock-host"
+
+[[item]]
+code = "LINE_CROSS"
+why = "셋업 진입 시점(트리거) 이름"
+site = "stock-host"
+
+[[item]]
+code = "LIMIT_AT_LINE"
+why = "셋업 진입 시점(트리거) 이름"
+site = "stock-host"
+
+[[item]]
+code = "CLOSE_CONFIRM"
+why = "셋업 진입 시점(트리거) 이름"
+site = "stock-host"
+
+[[item]]
+code = "AT_CLOSE"
+why = "셋업 진입 시점(트리거) 이름"
+site = "stock-host"
+
+[[item]]
+code = "ADD_BLOCK"
+why = "러너 관측 행 종류(kind) — 사유는 그 행의 code 칸"
+site = "stock-host"
+
+[[item]]
+code = "ESCALATION"
+why = "러너 관측 행 종류(kind) — 사유는 그 행의 code 칸"
+site = "stock-host"
+
+[[item]]
+code = "UNIVERSE_EXCLUDED"
+why = "러너 관측 행 종류(kind) — 사유는 그 행의 code 칸"
+site = "stock-host"
+
+[[item]]
+code = "JUDGE_LAG"
+why = "러너 관측 행 종류(kind) — 사유는 그 행의 code 칸"
+site = "stock-host"
+
+[[item]]
+code = "ENTRY_LATENCY"
+why = "러너 관측 행 종류(kind) — 사유는 그 행의 code 칸"
+site = "stock-host"
+
+[[item]]
+code = "FOCUS"
+why = "러너 관측 행 종류(kind) — 사유는 그 행의 code 칸"
+site = "stock-host"
+
+[[item]]
+code = "SKIPPED_DRAFT"
+why = "러너 관측 행 종류(kind) — 사유는 그 행의 code 칸"
+site = "stock-host"
+
+[[item]]
+code = "PAPER_NOTE"
+why = "러너 관측 행 종류(kind) — 사유는 그 행의 code 칸"
+site = "stock-host"
+
+[[item]]
+code = "PAPER_NOT_READY"
+why = "러너 관측 행 종류(kind) — 사유는 그 행의 code 칸"
+site = "stock-host"
+
+[[item]]
+code = "UNOWNED_INTENT"
+why = "러너 관측 행 종류(kind) — 사유는 그 행의 code 칸"
+site = "stock-host"
+
+[[item]]
+code = "SESSION_INPUTS"
+why = "러너 관측 행 종류(kind) — 사유는 그 행의 code 칸"
+site = "stock-host"
+
+[[item]]
+code = "PRODUCER_REFUSAL"
+why = "러너 관측 행 종류(kind) — 사유는 그 행의 code 칸"
+site = "stock-host"
+
+[[item]]
+code = "RECORDER"
+why = "러너 관측 행 종류(kind) — 사유는 그 행의 code 칸"
+site = "stock-host"
+
+[[item]]
+code = "LANE_FAULT"
+why = "러너 관측 행 종류(kind) — 사유는 그 행의 code 칸"
+site = "stock-host"
+
+[[item]]
+code = "SCENARIO_V2"
+why = "러너 관측 행 종류(kind) — 사유는 그 행의 code 칸"
+site = "stock-host"
+
+[[item]]
+code = "RANK_OUTSIDE_UNIVERSE"
+why = "러너 관측 행 종류(kind) — 사유는 그 행의 code 칸"
+site = "stock-host"
+
+[[item]]
+code = "DISCOVERY_FAULT"
+why = "러너 관측 행 종류(kind) — 사유는 그 행의 code 칸"
+site = "stock-host"
+
+[[item]]
+code = "EXECD_DRAIN_RESULT"
+why = "로그 사건 이름 · 주문 표지 상태"
+site = "stock-host"
+
+[[item]]
+code = "NOT_SENT"
+why = "로그 사건 이름 · 주문 표지 상태"
+site = "stock-host"
+
+[[item]]
+code = "ACCOUNT_OPEN"
+why = "킬 기록의 계좌 개설 상태 — 상태"
+site = "stock-host"
+
+[[item]]
+code = "BUILT"
+why = "러너 사실 구획 상태 — 상태"
+site = "stock-host"
+
+[[item]]
+code = "NO_MAP"
+why = "러너 사실 구획 상태 — 상태"
+site = "stock-host"
+
+[[item]]
+code = "NONE"
+why = "호가 선언 없음 표지 · 계좌 상태 — 상태"
+site = "stock-host"
+
+[[item]]
+code = "EXCLUDED"
+why = "호가 선언 없음 표지 · 계좌 상태 — 상태"
+site = "stock-host"
+
+[[item]]
+code = "STOPPED"
+why = "감독 · 수집기 · 브로커 조회 상태 낱말 — 상태"
+site = "stock-host"
+
+[[item]]
+code = "SYNCED"
+why = "감독 · 수집기 · 브로커 조회 상태 낱말 — 상태"
+site = "stock-host"
+
+[[item]]
+code = "IDLE"
+why = "감독 · 수집기 · 브로커 조회 상태 낱말 — 상태"
+site = "stock-host"
+
+[[item]]
+code = "STREAMING"
+why = "감독 · 수집기 · 브로커 조회 상태 낱말 — 상태"
+site = "stock-host"
+
+[[item]]
+code = "NOT_NEEDED"
+why = "감독 · 수집기 · 브로커 조회 상태 낱말 — 상태"
+site = "stock-host"
+
+[[item]]
+code = "MARKET_NAV"
+why = "토스 계좌 · 곡선 · 시간대 기준 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "CASH_PLUS_HOLDINGS"
+why = "토스 계좌 · 곡선 · 시간대 기준 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "MARKET_SAMPLE"
+why = "토스 계좌 · 곡선 · 시간대 기준 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "CASH_ONLY"
+why = "토스 계좌 · 곡선 · 시간대 기준 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "NOT_RECORDED"
+why = "토스 계좌 · 곡선 · 시간대 기준 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "LIVE_SNAPSHOT"
+why = "토스 계좌 · 곡선 · 시간대 기준 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "MARKET_LOCAL"
+why = "토스 계좌 · 곡선 · 시간대 기준 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "TOSS_OVERVIEW"
+why = "토스 계좌 · 곡선 · 시간대 기준 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "CAPITAL_SAMPLE"
+why = "토스 계좌 · 곡선 · 시간대 기준 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "NO_REACTION"
+why = "뉴스 반응 표지 · 패턴 · 진입 상태 — 상태"
+site = "stock-host surface_http"
+
+[[item]]
+code = "BROKEN_DOWN"
+why = "뉴스 반응 표지 · 패턴 · 진입 상태 — 상태"
+site = "stock-host surface_http"
+
+[[item]]
+code = "TRIGGERED"
+why = "뉴스 반응 표지 · 패턴 · 진입 상태 — 상태"
+site = "stock-host surface_http"
+
+[[item]]
+code = "ARMED"
+why = "뉴스 반응 표지 · 패턴 · 진입 상태 — 상태"
+site = "stock-host surface_http"
+
+[[item]]
+code = "ORDER_PENDING"
+why = "뉴스 반응 표지 · 패턴 · 진입 상태 — 상태"
+site = "stock-host surface_http"
+
+[[item]]
+code = "WATCH"
+why = "뉴스 반응 표지 · 패턴 · 진입 상태 — 상태"
+site = "stock-host surface_http"
+
+[[item]]
+code = "LISTED"
+why = "셋업 자격 · 레이크 실림 상태 — 상태"
+site = "stock-host surface_http"
+
+[[item]]
+code = "ELIGIBLE"
+why = "셋업 자격 · 레이크 실림 상태 — 상태"
+site = "stock-host surface_http"
+
+[[item]]
+code = "CURRENT_REFERENCE_CAPTURE_NOT_HISTORICAL_COMPANY_CUTOFF_AVAILABILITY"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "NO_CANONICAL_ITEMS_NOT_A_HEALTH_RECEIPT"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "READABLE_ITEMS"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "CANONICAL_REFERENCE_CORPUS_AND_SELECTED_INPUT_NOT_RETRIEVAL_INDEX_OR_WHOLE_GRAPH"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "REQUIRED_AT_CACHE_WRITE_NOT_A_SUCCESS_OR_AVAILABILITY_RECEIPT"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "DECLARED_REGISTRATION_AND_PUBLICATION_DATE_NOT_HISTORICAL_AVAILABILITY"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "RECENCY_AFTER_ERROR"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "CURRENT_EXPLANATORY_REFERENCES_NOT_STOCK_CANDIDATES"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "CAPTURED_TYPED_FOLD_NOT_RAW_LEDGER_BYTES_OR_COMMIT_AVAILABILITY"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "READABLE_MACRO_PIT_FOLD_ONLY_NOT_WHOLE_INPUT_GRAPH"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "MACRO_PIT_INPUT_AND_COOPERATING_SOURCE_STATE_NOT_WHOLE_INPUT_GRAPH"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "NOT_CAPTURED"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "CAPTURED_RESEARCH_INPUT"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "NOT_GENERATED"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "SEC_ACCEPTANCE_METADATA_ONLY"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "NOT_PROVIDED_BY_BYTES_LOADER"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "RETAINED_COMPARISON_DOMAIN"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "LATEST_RETAINED_PERIOD_PER_EXACT_DOMAIN_NOT_COMPANY_LATEST"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "YOY_SAME_CALENDAR_BOUNDARIES_LEAP_DAY_CLAMP"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "RETAINED_TYPED_SOURCE_QNAMES_AND_ARITHMETIC_NOT_UPSTREAM_OR_AVAILABILITY"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "LEGACY_SCAN_SURFACE_OBSERVATIONS_NOT_RUNTIME_ELIGIBILITY"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "OBSERVATION_ONLY_NOT_SELECTION_OR_ENTRY"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "NOT_EVALUATED_RUNTIME_CAPABILITIES_AND_ACTIVATION_REQUIRED"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "NOT_EVALUATED_COMPANY_EXPOSURES_REQUIRED"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "RECORDED_SCENARIO_CONDITIONS"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "CONDITIONAL_SETUP_OBSERVED"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "NOT_EVALUATED_RUNTIME_OWNED"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "LOCAL_PUBLISHER_OBSERVATIONS_NOT_UPSTREAM_OR_ARCHIVE_AVAILABILITY"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "PREPARED_BEFORE_PUBLICATION"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "PUBLICATION_OBSERVED_AFTER_ATOMIC_WRITE"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "UNCONFIRMED_LOCAL_PUBLICATION"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "LOCAL_REGISTRATION_CORROBORATION_OF_CAPTURED_NOTES_NOT_STOCK_ELIGIBILITY"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "RESEARCH_ONLY_NOT_EXECUTION"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "TTM_ARITHMETIC_COMPLETENESS_ONLY"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "OBSERVATION_WEIGHT_0"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "ARCHIVER_CAPTURE_CLOCK_NOT_COMMIT_OR_PUBLICATION_AVAILABILITY"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "NOT_REQUESTED_FOR_HISTORY_VIEW"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "CAPTURED_ORIGINAL_NOT_REVALIDATED_WITH_CURRENT_INPUTS"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "CAPTURED_RECORDS_ONLY_NOT_RECONSTRUCTED"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "NOT_ESTABLISHED_BY_ARCHIVE_CAPTURE"
+why = "거시 · 참고 자료 검증의 범위 · 상태 · 선택 방식 라벨(근거가 무엇을 증명하지 않는지 적은 문구)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "KRW_100M"
+why = "금액 단위 이름"
+site = "stock-host surface_http"
+
+[[item]]
+code = "COMPANY_REPORT"
+why = "문서 종류 이름"
+site = "stock-host surface_http"
+
+[[item]]
+code = "STRATEGY_MATERIAL"
+why = "문서 종류 이름"
+site = "stock-host surface_http"
+
+[[item]]
+code = "NOT_BOUND"
+why = "런타임 결합 상태 — 상태"
+site = "stock-host surface_http"
+
+[[item]]
+code = "ERROR"
+why = "범용 상태 낱말(오류) — 사유는 각 소유의 구체 코드"
+site = "stock-host surface_http"
+
+[[item]]
+code = "INCOMPLETE"
+why = "반응 판정 없음 읽기(대기 · 덜 참 · 산출 불가 · 미수집) — 상태"
+site = "stock-host surface_http"
+
+[[item]]
+code = "NOT_COLLECTED"
+why = "반응 판정 없음 읽기(대기 · 덜 참 · 산출 불가 · 미수집) — 상태"
+site = "stock-host surface_http"
+
+[[item]]
+code = "UNAVAILABLE"
+why = "반응 판정 없음 읽기(대기 · 덜 참 · 산출 불가 · 미수집) — 상태"
+site = "stock-host surface_http"
+
+[[item]]
+code = "ACCEPTED"
+why = "사람 명령 접수 결과 — 상태"
+site = "stock-host surface_http"
+
+[[item]]
+code = "ACCEPTED_STALE"
+why = "사람 명령 접수 결과 — 상태"
+site = "stock-host surface_http"
+
+[[item]]
+code = "DESK_PATTERN"
+why = "출처 · 반올림 · 기준 · 정렬 라벨"
+site = "stock-host surface_http"
+
+[[item]]
+code = "UP_BY_TIMING"
+why = "출처 · 반올림 · 기준 · 정렬 라벨"
+site = "stock-host surface_http"
+
+[[item]]
+code = "CURRENT_VS_REFERENCE"
+why = "출처 · 반올림 · 기준 · 정렬 라벨"
+site = "stock-host surface_http"
+
+[[item]]
+code = "EXPORT_MARK"
+why = "출처 · 반올림 · 기준 · 정렬 라벨"
+site = "stock-host surface_http"
+
+[[item]]
+code = "SCAN_PRICE"
+why = "출처 · 반올림 · 기준 · 정렬 라벨"
+site = "stock-host surface_http"
+
+[[item]]
+code = "DISCOVERED_DESC"
+why = "출처 · 반올림 · 기준 · 정렬 라벨"
+site = "stock-host surface_http"
+
+[[item]]
+code = "LAKE_AVAILABLE_AT"
+why = "출처 · 반올림 · 기준 · 정렬 라벨"
+site = "stock-host surface_http"
+
+[[item]]
+code = "PREV_CLOSE"
+why = "출처 · 반올림 · 기준 · 정렬 라벨"
+site = "stock-host surface_http"
+
+[[item]]
+code = "RUNTIME_HEARTBEAT"
+why = "출처 · 반올림 · 기준 · 정렬 라벨"
+site = "stock-host surface_http"
+
+[[item]]
+code = "RUNNER_JOURNAL"
+why = "출처 · 반올림 · 기준 · 정렬 라벨"
+site = "stock-host surface_http"
+
+[[item]]
+code = "OPEN_NOW"
+why = "출처 · 반올림 · 기준 · 정렬 라벨"
+site = "stock-host surface_http"
+
+[[item]]
+code = "STRUCTURAL_SCOPE"
+why = "출처 · 반올림 · 기준 · 정렬 라벨"
+site = "stock-host surface_http"
+
+[[item]]
+code = "CANDIDATE_RECORD"
+why = "출처 · 반올림 · 기준 · 정렬 라벨"
+site = "stock-host surface_http"
+
+[[item]]
+code = "RECOMPUTED_D1"
+why = "출처 · 반올림 · 기준 · 정렬 라벨"
+site = "stock-host surface_http"
+
+[[item]]
+code = "GROSS_NO_FEES"
+why = "출처 · 반올림 · 기준 · 정렬 라벨"
+site = "stock-host surface_http"
+
+[[item]]
+code = "STRATEGY_CANON"
+why = "전망 원천 · 시나리오 상태 · 패턴 결론 — 상태"
+site = "stock-host surface_http"
+
+[[item]]
+code = "HORIZON_SCORES"
+why = "전망 원천 · 시나리오 상태 · 패턴 결론 — 상태"
+site = "stock-host surface_http"
+
+[[item]]
+code = "AT_OR_ABOVE_TRIGGER"
+why = "전망 원천 · 시나리오 상태 · 패턴 결론 — 상태"
+site = "stock-host surface_http"
+
+[[item]]
+code = "NO_PATTERN"
+why = "전망 원천 · 시나리오 상태 · 패턴 결론 — 상태"
+site = "stock-host surface_http"
+
+[[item]]
+code = "HUMAN"
+why = "청산 분류 · 계열 · 단계 · 표본 라벨(귀속 측정 어휘)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "SIGNAL"
+why = "청산 분류 · 계열 · 단계 · 표본 라벨(귀속 측정 어휘)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "TIME"
+why = "청산 분류 · 계열 · 단계 · 표본 라벨(귀속 측정 어휘)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "FILL"
+why = "청산 분류 · 계열 · 단계 · 표본 라벨(귀속 측정 어휘)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "SCENARIO"
+why = "청산 분류 · 계열 · 단계 · 표본 라벨(귀속 측정 어휘)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "TRIGGER"
+why = "청산 분류 · 계열 · 단계 · 표본 라벨(귀속 측정 어휘)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "AFTER_STOP"
+why = "청산 분류 · 계열 · 단계 · 표본 라벨(귀속 측정 어휘)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "NO_TRADE_FILLED"
+why = "청산 분류 · 계열 · 단계 · 표본 라벨(귀속 측정 어휘)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "SERVING"
+why = "보유 원천 상태 — 상태"
+site = "stock-host surface_http"
+
+[[item]]
+code = "FRESH"
+why = "신선도 · 판정 상태 · 원천 상태 — 상태"
+site = "stock-host surface_http"
+
+[[item]]
+code = "NOT_JUDGED"
+why = "신선도 · 판정 상태 · 원천 상태 — 상태"
+site = "stock-host surface_http"
+
+[[item]]
+code = "ABSENT"
+why = "신선도 · 판정 상태 · 원천 상태 — 상태"
+site = "stock-host surface_http"
+
+[[item]]
+code = "NOT_READ"
+why = "신선도 · 판정 상태 · 원천 상태 — 상태"
+site = "stock-host surface_http"
+
+[[item]]
+code = "SEALED_BOOK_AT_COST"
+why = "기준 · 출처 · 범위 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "FLOW_ADJUSTED_VALUATION_NAV"
+why = "기준 · 출처 · 범위 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "LOT_LEDGER_REDUCE_NET_OF_FEES"
+why = "기준 · 출처 · 범위 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "FEE_INCLUDES_TAX"
+why = "기준 · 출처 · 범위 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "MANAGE_MEMORY"
+why = "기준 · 출처 · 범위 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "NOT_ROLLED"
+why = "기준 · 출처 · 범위 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "VIEW_WEEKS"
+why = "기준 · 출처 · 범위 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "RUNNER_STOP"
+why = "기준 · 출처 · 범위 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "RUNNER_STRUCTURE_FLOOR"
+why = "기준 · 출처 · 범위 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "RUNNER_CANDIDATE_EXPIRY"
+why = "기준 · 출처 · 범위 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "DETECTION_SESSION_END_PLUS_5_TRADING_DAYS"
+why = "기준 · 출처 · 범위 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "SEMANTIC_PRODUCER_FIRST_SEEN"
+why = "기준 · 출처 · 범위 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "SOURCE_REGISTRY"
+why = "기준 · 출처 · 범위 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "ANCHOR_MINUS_H"
+why = "기준 · 출처 · 범위 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "LIMIT_MINUS_STOP"
+why = "기준 · 출처 · 범위 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "FAMILY_UNKNOWN"
+why = "기준 · 출처 · 범위 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "RUNNER_FAMILY"
+why = "기준 · 출처 · 범위 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "NO_STARTER"
+why = "기준 · 출처 · 범위 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "ARTIFACT_PRESENT"
+why = "기준 · 출처 · 범위 라벨(어떻게 셌나)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "VENUE_MOVED"
+why = "종목 마스터 변경 종류(이름 바뀜 · 거래소 옮김)"
+site = "stock-host surface_http"
+
+[[item]]
+code = "SKIPPED"
+why = "이관 파일 · 구획 상태 — 상태"
+site = "stock-migrate"
+
+[[item]]
+code = "MISMATCH"
+why = "이관 파일 · 구획 상태 — 상태"
+site = "stock-migrate"
+
+[[item]]
+code = "ALL"
+why = "범위 이름"
+site = "stock-migrate"
+
+[[item]]
+code = "R4_SURFACE_SNAPSHOT_DUPLICATE"
+why = "보존 규칙 식별자"
+site = "stock-migrate"
+
+[[item]]
+code = "ADRR"
+why = "미장 증권 종류 이름(이관에서 빼는 종류)"
+site = "stock-migrate"
+
+[[item]]
+code = "ADRW"
+why = "미장 증권 종류 이름(이관에서 빼는 종류)"
+site = "stock-migrate"
+
+[[item]]
+code = "BOND"
+why = "미장 증권 종류 이름(이관에서 빼는 종류)"
+site = "stock-migrate"
+
+[[item]]
+code = "INDEX"
+why = "미장 증권 종류 이름(이관에서 빼는 종류)"
+site = "stock-migrate"
+
+[[item]]
+code = "PFD"
+why = "미장 증권 종류 이름(이관에서 빼는 종류)"
+site = "stock-migrate"
+
+[[item]]
+code = "RIGHT"
+why = "미장 증권 종류 이름(이관에서 빼는 종류)"
+site = "stock-migrate"
+
+[[item]]
+code = "UNIT"
+why = "미장 증권 종류 이름(이관에서 빼는 종류)"
+site = "stock-migrate"
+
+[[item]]
+code = "WARRANT"
+why = "미장 증권 종류 이름(이관에서 빼는 종류)"
+site = "stock-migrate"
+
+[[item]]
+code = "LOST_ACK"
+why = "포지션 사건 종류 이름"
+site = "stock-position"
+
+[[item]]
+code = "RESOLVED"
+why = "경보 · 사고 · 서비스 · 조건 상태 — 상태"
+site = "stock-runtime"
+
+[[item]]
+code = "CONTAINED"
+why = "경보 · 사고 · 서비스 · 조건 상태 — 상태"
+site = "stock-runtime"
+
+[[item]]
+code = "DEGRADED"
+why = "경보 · 사고 · 서비스 · 조건 상태 — 상태"
+site = "stock-runtime"
+
+[[item]]
+code = "MET"
+why = "경보 · 사고 · 서비스 · 조건 상태 — 상태"
+site = "stock-runtime"
+
+[[item]]
+code = "NOT_MET"
+why = "경보 · 사고 · 서비스 · 조건 상태 — 상태"
+site = "stock-runtime"
+
+[[item]]
+code = "NO_ELEMENT"
+why = "식별 직렬화 자리 표지(바이트)"
+site = "stock-runtime"
+
+[[item]]
+code = "NO_BOUND"
+why = "식별 직렬화 자리 표지(바이트)"
+site = "stock-runtime"
+
+[[item]]
+code = "NO_KEY"
+why = "식별 직렬화 자리 표지(바이트)"
+site = "stock-runtime"
+
+[[item]]
+code = "CAPABILITY"
+why = "사건 · 입력 스냅숏 · 단계 종류 이름"
+site = "stock-runtime"
+
+[[item]]
+code = "FIXED"
+why = "사건 · 입력 스냅숏 · 단계 종류 이름"
+site = "stock-runtime"
+
+[[item]]
+code = "LIVE_PROVIDER"
+why = "사건 · 입력 스냅숏 · 단계 종류 이름"
+site = "stock-runtime"
+
+[[item]]
+code = "CANDIDATE_TRANSITION"
+why = "사건 · 입력 스냅숏 · 단계 종류 이름"
+site = "stock-runtime"
+
+[[item]]
+code = "POLICY_COUNTERFACTUAL"
+why = "반사실 종류 · 섀도 갈래 · 승격 상태"
+site = "stock-runtime"
+
+[[item]]
+code = "IDEAL"
+why = "반사실 종류 · 섀도 갈래 · 승격 상태"
+site = "stock-runtime"
+
+[[item]]
+code = "CHALLENGER"
+why = "반사실 종류 · 섀도 갈래 · 승격 상태"
+site = "stock-runtime"
+
+[[item]]
+code = "P0_SAFETY"
+why = "대기열 우선순위 · 넘침 정책 이름"
+site = "stock-runtime"
+
+[[item]]
+code = "BACKPRESSURE"
+why = "대기열 우선순위 · 넘침 정책 이름"
+site = "stock-runtime"
+
+[[item]]
+code = "COALESCE"
+why = "대기열 우선순위 · 넘침 정책 이름"
+site = "stock-runtime"
+
+[[item]]
+code = "KEEP"
+why = "정리 결정 — 상태"
+site = "stock-runtime"
+
+[[item]]
+code = "NOT_RUN"
+why = "출시 점검 상태 · 점검 항목 · 요구 등급 이름"
+site = "stock-runtime"
+
+[[item]]
+code = "PROTECTIVE_POLICY"
+why = "출시 점검 상태 · 점검 항목 · 요구 등급 이름"
+site = "stock-runtime"
+
+[[item]]
+code = "BROKER_ERROR_TAXONOMY"
+why = "출시 점검 상태 · 점검 항목 · 요구 등급 이름"
+site = "stock-runtime"
+
+[[item]]
+code = "MARKET_SESSION_MATRIX"
+why = "출시 점검 상태 · 점검 항목 · 요구 등급 이름"
+site = "stock-runtime"
+
+[[item]]
+code = "OLD_POSITION_PIN"
+why = "출시 점검 상태 · 점검 항목 · 요구 등급 이름"
+site = "stock-runtime"
+
+[[item]]
+code = "CAPABILITY_MISSING_ISOLATION"
+why = "출시 점검 상태 · 점검 항목 · 요구 등급 이름"
+site = "stock-runtime"
+
+[[item]]
+code = "WHY_NOT_PROVENANCE_SURFACE"
+why = "출시 점검 상태 · 점검 항목 · 요구 등급 이름"
+site = "stock-runtime"
+
+[[item]]
+code = "REALISTIC_STRESSED_FILL"
+why = "출시 점검 상태 · 점검 항목 · 요구 등급 이름"
+site = "stock-runtime"
+
+[[item]]
+code = "P0"
+why = "출시 점검 상태 · 점검 항목 · 요구 등급 이름"
+site = "stock-runtime"
+
+[[item]]
+code = "UNIVERSE_SCAN_LATENCY_NS"
+why = "성능 지표 이름 · 측정 상태"
+site = "stock-runtime"
+
+[[item]]
+code = "NOT_MEASURED"
+why = "성능 지표 이름 · 측정 상태"
+site = "stock-runtime"
+
+[[item]]
+code = "WARN"
+why = "성능 지표 이름 · 측정 상태"
+site = "stock-runtime"
+
+[[item]]
+code = "VERIFIED"
+why = "공급망 검증 상태 — 상태"
+site = "stock-runtime"
+
+[[item]]
+code = "NOT_VERIFIED"
+why = "공급망 검증 상태 — 상태"
+site = "stock-runtime"
+
+[[item]]
+code = "BLOCKED"
+why = "공급망 검증 상태 — 상태"
+site = "stock-runtime"
+
+[[item]]
+code = "HOLDOUT"
+why = "연구 자료 역할 · 봉 상태 · 라벨 결과 이름"
+site = "stock-runtime"
+
+[[item]]
+code = "DELISTED"
+why = "연구 자료 역할 · 봉 상태 · 라벨 결과 이름"
+site = "stock-runtime"
+
+[[item]]
+code = "TRADING"
+why = "연구 자료 역할 · 봉 상태 · 라벨 결과 이름"
+site = "stock-runtime"
+
+[[item]]
+code = "CENSORED_DATA_END"
+why = "연구 자료 역할 · 봉 상태 · 라벨 결과 이름"
+site = "stock-runtime"
+
+[[item]]
+code = "CENSORED_DELIST"
+why = "연구 자료 역할 · 봉 상태 · 라벨 결과 이름"
+site = "stock-runtime"
+
+[[item]]
+code = "CENSORED_HALT"
+why = "연구 자료 역할 · 봉 상태 · 라벨 결과 이름"
+site = "stock-runtime"
+
+[[item]]
+code = "NO_PLAN"
+why = "축적 판정 · 계획 · 태그 상태 — 상태"
+site = "stock-strategy"
+
+[[item]]
+code = "COMPLETE"
+why = "축적 판정 · 계획 · 태그 상태 — 상태"
+site = "stock-strategy"
+
+[[item]]
+code = "SESSION_PASSED"
+why = "축적 판정 · 계획 · 태그 상태 — 상태"
+site = "stock-strategy"
+
+[[item]]
+code = "NO_SCREEN"
+why = "축적 판정 · 계획 · 태그 상태 — 상태"
+site = "stock-strategy"
+
+[[item]]
+code = "EXITED"
+why = "패키지 청산 우선순위 단 이름(작성 어휘)"
+site = "stock-strategy"
+
+[[item]]
+code = "DATA_BAD_HOLD"
+why = "패키지 청산 우선순위 단 이름(작성 어휘)"
+site = "stock-strategy"
+
+[[item]]
+code = "STOP_HIT"
+why = "패키지 청산 우선순위 단 이름(작성 어휘)"
+site = "stock-strategy"
+
+[[item]]
+code = "RESCENARIO"
+why = "패키지 청산 우선순위 단 이름(작성 어휘)"
+site = "stock-strategy"
+
+[[item]]
+code = "THESIS_BREAK"
+why = "패키지 청산 우선순위 단 이름(작성 어휘)"
+site = "stock-strategy"
+
+[[item]]
+code = "EXIT_THESIS_TARGET"
+why = "패키지 청산 우선순위 단 이름(작성 어휘)"
+site = "stock-strategy"
+
+[[item]]
+code = "REVIEW_EXPIRED_AND_RANK_EXIT"
+why = "패키지 청산 우선순위 단 이름(작성 어휘)"
+site = "stock-strategy"
+
+[[item]]
+code = "HARD_REVIEW_12M"
+why = "패키지 청산 우선순위 단 이름(작성 어휘)"
+site = "stock-strategy"
+
+[[item]]
+code = "BROKEN"
+why = "외부 맥락 상태 낱말(쓸 수 없는 상태 표지)"
+site = "stock-strategy"
+
+[[item]]
+code = "MARKET_AFTER_CONFIRM"
+why = "집행 방식 이름 · 컴파일 탐침 표지"
+site = "stock-strategy"
+
+[[item]]
+code = "RESTING_LIMIT"
+why = "집행 방식 이름 · 컴파일 탐침 표지"
+site = "stock-strategy"
+
+[[item]]
+code = "COMPILE_PROBE"
+why = "집행 방식 이름 · 컴파일 탐침 표지"
+site = "stock-strategy"
+
+[[item]]
+code = "PACKAGE_DEFINITION"
+why = "집행 방식 이름 · 컴파일 탐침 표지"
+site = "stock-strategy"
+
+[[item]]
+code = "OHLCV"
+why = "능력 계열 · 금지 능력 이름"
+site = "stock-strategy"
+
+[[item]]
+code = "BROKER_ORDER_WRITE"
+why = "능력 계열 · 금지 능력 이름"
+site = "stock-strategy"
+
+[[item]]
+code = "SETUP_SCENARIO_FACTORY_V2"
+why = "정책 · 공장 · 셋업 판 식별자"
+site = "stock-strategy"
+
+[[item]]
+code = "D1_SETUPS_SPRING_V1"
+why = "정책 · 공장 · 셋업 판 식별자"
+site = "stock-strategy"
+
+[[item]]
+code = "D1_SETUPS_GAP_FILL_V1"
+why = "정책 · 공장 · 셋업 판 식별자"
+site = "stock-strategy"
+
+[[item]]
+code = "D1_SETUPS_EVENT_V1"
+why = "정책 · 공장 · 셋업 판 식별자"
+site = "stock-strategy"
+
+[[item]]
+code = "D1_SETUPS_BREAKOUT_V2"
+why = "정책 · 공장 · 셋업 판 식별자"
+site = "stock-strategy"
+
+[[item]]
+code = "SWING_INVALIDATION_LADDER_V1"
+why = "정책 · 공장 · 셋업 판 식별자"
+site = "stock-strategy"
+
+[[item]]
+code = "INVALIDATION_HARD_STOP_V1"
+why = "정책 · 공장 · 셋업 판 식별자"
+site = "stock-strategy"
+
+[[item]]
+code = "ACC_SCENARIO_FACTORY_V1"
+why = "정책 · 공장 · 셋업 판 식별자"
+site = "stock-strategy"
+
+[[item]]
+code = "STRUCTURAL_INVALIDATION_V1"
+why = "정책 · 공장 · 셋업 판 식별자"
+site = "stock-strategy"
+
+[[item]]
+code = "MEMBER"
+why = "유니버스 판정 — 구성원(상태)"
+site = "stock-strategy"
+
+[[item]]
+code = "LIVE"
+why = "실시간 감시 상태 — 상태"
+site = "stock-stream · stock-surface"
+
+[[item]]
+code = "FAILING"
+why = "실시간 감시 상태 — 상태"
+site = "stock-stream · stock-surface"
+
+[[item]]
+code = "DECISION_REASON"
+why = "카드 필드 · 명령 종류 이름"
+site = "stock-stream · stock-surface"
+
+[[item]]
+code = "RESUME_NEW_RISK"
+why = "카드 필드 · 명령 종류 이름"
+site = "stock-stream · stock-surface"
+
+[[item]]
+code = "COMPARABLE_REPORTED_VALUES"
+why = "분석 · 거시 · 반응 · 실적 상태 낱말 — 상태"
+site = "stockbot · python"
+
+[[item]]
+code = "PARTIAL_REPORTED_COMPARISONS"
+why = "분석 · 거시 · 반응 · 실적 상태 낱말 — 상태"
+site = "stockbot · python"
+
+[[item]]
+code = "OBSERVED_FACTOR"
+why = "분석 · 거시 · 반응 · 실적 상태 낱말 — 상태"
+site = "stockbot · python"
+
+[[item]]
+code = "OBSERVED_LEVEL"
+why = "분석 · 거시 · 반응 · 실적 상태 낱말 — 상태"
+site = "stockbot · python"
+
+[[item]]
+code = "RECORDED_LEGACY"
+why = "분석 · 거시 · 반응 · 실적 상태 낱말 — 상태"
+site = "stockbot · python"
+
+[[item]]
+code = "VERIFIED_RECEIPT"
+why = "분석 · 거시 · 반응 · 실적 상태 낱말 — 상태"
+site = "stockbot · python"
+
+[[item]]
+code = "PENDING_SESSION"
+why = "분석 · 거시 · 반응 · 실적 상태 낱말 — 상태"
+site = "stockbot · python"
+
+[[item]]
+code = "PENDING_WINDOW"
+why = "분석 · 거시 · 반응 · 실적 상태 낱말 — 상태"
+site = "stockbot · python"
+
+[[item]]
+code = "POSITIVE_CONFIRMED"
+why = "분석 · 거시 · 반응 · 실적 상태 낱말 — 상태"
+site = "stockbot · python"
+
+[[item]]
+code = "RISK_CONFIRMED"
+why = "분석 · 거시 · 반응 · 실적 상태 낱말 — 상태"
+site = "stockbot · python"
+
+[[item]]
+code = "TURN_TO_LOSS"
+why = "분석 · 거시 · 반응 · 실적 상태 낱말 — 상태"
+site = "stockbot · python"
+
+[[item]]
+code = "LOSS_NARROWING"
+why = "분석 · 거시 · 반응 · 실적 상태 낱말 — 상태"
+site = "stockbot · python"
+
+[[item]]
+code = "LOSS_WIDENING"
+why = "분석 · 거시 · 반응 · 실적 상태 낱말 — 상태"
+site = "stockbot · python"
+
+[[item]]
+code = "PROFIT_DECLINE"
+why = "분석 · 거시 · 반응 · 실적 상태 낱말 — 상태"
+site = "stockbot · python"
+
+[[item]]
+code = "PROFIT_GROWTH"
+why = "분석 · 거시 · 반응 · 실적 상태 낱말 — 상태"
+site = "stockbot · python"
+
+[[item]]
+code = "PENDING_ANALYSIS"
+why = "분석 · 거시 · 반응 · 실적 상태 낱말 — 상태"
+site = "stockbot · python"
+
+[[item]]
+code = "OPEN_LOT"
+why = "분석 · 거시 · 반응 · 실적 상태 낱말 — 상태"
+site = "stockbot · python"
+
+[[item]]
+code = "PARTIAL_MATCH"
+why = "분석 · 거시 · 반응 · 실적 상태 낱말 — 상태"
+site = "stockbot · python"
+
+[[item]]
+code = "RESEARCH_WATCH"
+why = "분석 · 거시 · 반응 · 실적 상태 낱말 — 상태"
+site = "stockbot · python"
+
+[[item]]
+code = "NO_MATCH"
+why = "분석 · 거시 · 반응 · 실적 상태 낱말 — 상태"
+site = "stockbot · python"
+
+[[item]]
+code = "FID_ETC_CLS_CODE"
+why = "증권사 요청 필드 이름"
+site = "stockbot · python"
+
+[[item]]
+code = "FID_BLNG_CLS_CODE"
+why = "증권사 요청 필드 이름"
+site = "stockbot · python"
+
+[[item]]
+code = "BULL_FLAG"
+why = "차트 패턴 이름"
+site = "stockbot · python"
+
+[[item]]
+code = "ASC_TRIANGLE"
+why = "차트 패턴 이름"
+site = "stockbot · python"
+
+[[item]]
+code = "DOUBLE_BOTTOM"
+why = "차트 패턴 이름"
+site = "stockbot · python"
+
+[[item]]
+code = "DOUBLE_TOP"
+why = "차트 패턴 이름"
+site = "stockbot · python"
+
+[[item]]
+code = "HS_TOP"
+why = "차트 패턴 이름"
+site = "stockbot · python"

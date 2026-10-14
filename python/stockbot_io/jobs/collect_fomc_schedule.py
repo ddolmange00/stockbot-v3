@@ -18,9 +18,9 @@ on (the BEA collector's window). ``stockbot_io.jobs.ingest_macro_schedule`` then
 Nothing is written when the page yields no meeting decided at or after the fetch — a calendar that reaches no
 future meeting cannot make the window answerable and must not refresh the ledger's capture time.
 
-Legacy gate: the desk's US brief calendar (``econ_calendar`` → ``read_us_event_soon``, the legacy US entry hold)
-is built from the official collector's cycle rows, with this ledger as its fallback; the fallback leaves this
-source out (``refresh_desk_market_data._macro_rows``) so the legacy hold does not change without an owner decision.
+Legacy gate: the desk's US brief calendar (``econ_calendar``, the legacy US entry hold's input)
+is built from this ledger (Rust ``desk_collect::us_market_brief::official_macro_rows``), which leaves this source
+out (``FOMC_SCHEDULE_SOURCE``) so the legacy hold does not change without an owner decision.
 
 Exit 0 = done / dry-run, 2 = fetch or parse failed (nothing written), 3 = the ledger write failed.
 """

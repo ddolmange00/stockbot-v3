@@ -35,5 +35,7 @@ export default defineConfig({
   test: {
     include: ['src/**/*.test.ts'],
     environment: 'node',
+    // 사유 사전(정적 자산, 부팅 때 받음)을 시험에는 바로 넣는다.
+    setupFiles: ['src/lib/registry.setup.ts'],
   },
 });

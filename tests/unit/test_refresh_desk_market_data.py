@@ -24,18 +24,14 @@ def _stub_new_axes(monkeypatch, subject) -> None:
     monkeypatch.setattr(
         subject, "refresh_macro_reactions", lambda *_a, **_k: {"status": "OK", "row_count": 0}
     )
-    monkeypatch.setattr(subject, "refresh_kr_market_news", lambda *_a, **_k: None)
     monkeypatch.setattr(
         subject, "refresh_vix_term_structure",
         lambda *_a, **_k: {"status": "OK", "row_count": 8},
     )
     monkeypatch.setattr(subject, "refresh_watchlist_news", lambda *_a, **_k: None)
-    monkeypatch.setattr(subject, "refresh_public_figures", lambda *_a, **_k: None)
     monkeypatch.setattr(
         subject, "refresh_public_figure_reactions", lambda *_a, **_k: None
     )
-    monkeypatch.setattr(subject, "refresh_open_gap_forecast", lambda *_a, **_k: None)
-    monkeypatch.setattr(subject, "refresh_linked_ideas", lambda *_a, **_k: None)
     # STR-9 보유 이벤트 캘린더 — 실제 축은 KIS 상태 provider 조립을 시도하므로 여기서도 대체한다.
     monkeypatch.setattr(
         subject, "refresh_holding_events", lambda *_a, **_k: {"status": "OK", "row_count": 0}
@@ -48,8 +44,6 @@ def _stub_every_axis(monkeypatch, subject) -> None:
     monkeypatch.setattr(
         subject, "refresh_official_macro", lambda *_a, **_k: {"status": "OK", "rows": []}
     )
-    monkeypatch.setattr(subject, "refresh_us_market_brief", lambda *_a, **_k: None)
-    monkeypatch.setattr(subject, "refresh_kr_earnings_calendar", lambda *_a, **_k: None)
     monkeypatch.setattr(subject, "refresh_stock_ownership", lambda *_a, **_k: None)
 
 
@@ -58,34 +52,21 @@ def test_refresh_market_data_calls_all_shared_inputs_with_one_cutoff(
 ) -> None:
     subject = _subject()
     now = datetime(2026, 8, 6, 0, 10, tzinfo=UTC)
-    settings = Settings(
-        {"FINNHUB_API_KEY": "fin", "FRED_API_KEY": "fred", "DART_API_KEY": "dart"},
-        "test",
-    )
+    settings = Settings({}, "test")
     calls: list[tuple] = []
     _stub_new_axes(monkeypatch, subject)
 
     monkeypatch.setattr(
         subject,
         "refresh_official_macro",
-        lambda *_args, **_kwargs: {"status": "OK", "rows": []},
+        lambda _settings, state_dir, **kwargs: calls.append(("official", state_dir, kwargs["now"]))
+        or {"status": "OK", "rows": []},
     )
     monkeypatch.setattr(
         subject,
         "refresh_stock_ownership",
-        lambda *_args, **_kwargs: None,
-    )
-
-    monkeypatch.setattr(
-        subject, "refresh_us_market_brief",
-        lambda key, state_dir, **kwargs: calls.append(
-            ("us", key, state_dir, kwargs["fred_api_key"], kwargs["now"])
-        ),
-    )
-    monkeypatch.setattr(
-        subject, "refresh_kr_earnings_calendar",
-        lambda key, symbols, state_dir, **kwargs: calls.append(
-            ("kr", key, tuple(symbols), state_dir, kwargs["now"])
+        lambda _settings, state_dir, **kwargs: calls.append(
+            ("ownership", tuple(kwargs["symbols"]), state_dir, kwargs["now"])
         ),
     )
     context_calls: list[datetime] = []
@@ -99,23 +80,22 @@ def test_refresh_market_data_calls_all_shared_inputs_with_one_cutoff(
     )
 
     assert calls == [
-        ("us", "fin", tmp_path, "fred", now),
-        ("kr", "dart", ("005930", "000660"), tmp_path, now),
+        ("official", tmp_path, now),
+        ("ownership", ("005930", "000660"), tmp_path, now),
     ]
     assert context_calls == [now]
     assert receipt.attempted == (
         "official_macro", "vix_term_structure", "macro_predictions", "macro_reactions",
-        "us_market_brief",
-        "kr_market_news", "watchlist_news",
-        "kr_earnings", "holding_events", "kr_macro_calendar", "kr_market_context",
+        "watchlist_news",
+        "holding_events", "kr_macro_calendar", "kr_market_context",
         "stock_ownership",
-        "public_figures", "public_figure_reactions", "open_gap_forecast", "linked_ideas",
+        "public_figure_reactions",
     )
 
 
-def test_the_runners_holdings_are_read_once_and_head_both_kr_targets(monkeypatch, tmp_path) -> None:
-    """STR-9: the held KR symbols (Rust runner, read-only) are the holding_events targets and the
-    head of the earnings batch; read once per call, never from the legacy ledger."""
+def test_the_runners_holdings_are_read_once_as_the_holding_event_targets(monkeypatch, tmp_path) -> None:
+    """STR-9: the held KR symbols (Rust runner, read-only) are the holding_events targets; read once
+    per call, never from the legacy ledger (the earnings batch is Rust's ``kr_earnings`` axis)."""
     from stockbot.analysis.holding_events import HeldTargets
 
     subject = _subject()
@@ -132,16 +112,12 @@ def test_the_runners_holdings_are_read_once_and_head_both_kr_targets(monkeypatch
     seen: dict[str, object] = {}
     monkeypatch.setattr(subject, "read_held_kr_symbols", read)
     monkeypatch.setattr(
-        subject, "refresh_kr_earnings_calendar",
-        lambda key, symbols, state_dir, **kwargs: seen.setdefault("earnings", tuple(symbols)),
-    )
-    monkeypatch.setattr(
         subject, "refresh_holding_events",
         lambda settings, root, **kwargs: seen.setdefault("targets", kwargs["targets"])
         and {"status": "OK", "row_count": 1},
     )
     receipt = subject.refresh_desk_market_data(
-        Settings({"DART_API_KEY": "dart"}, "test"),
+        Settings({}, "test"),
         state_dir=tmp_path,
         earnings_symbols=["005930", "035720"],
         now=now,
@@ -150,7 +126,6 @@ def test_the_runners_holdings_are_read_once_and_head_both_kr_targets(monkeypatch
     )
     assert "holding_events" not in receipt.failures
     assert reads == [deployments]
-    assert seen["earnings"] == ("035720", "005930")
     assert seen["targets"] is held
 
 
@@ -168,15 +143,15 @@ def test_startup_selection_forces_only_requested_sources_inside_normal_cadence(
     )
     monkeypatch.setattr(
         subject,
-        "refresh_us_market_brief",
-        lambda *_a, **_k: calls.append("us_market_brief"),
+        "refresh_stock_ownership",
+        lambda *_a, **_k: calls.append("stock_ownership"),
     )
     kwargs = {
         "state_dir": tmp_path,
         "earnings_symbols": [],
         "market_context_refresh": lambda _now: None,
-        "only_sources": ("official_macro", "us_market_brief"),
-        "force_sources": ("official_macro", "us_market_brief"),
+        "only_sources": ("official_macro", "stock_ownership"),
+        "force_sources": ("official_macro", "stock_ownership"),
     }
 
     first = subject.refresh_desk_market_data(
@@ -186,8 +161,8 @@ def test_startup_selection_forces_only_requested_sources_inside_normal_cadence(
         Settings({}, "test"), now=now + timedelta(seconds=1), **kwargs
     )
 
-    assert first.attempted == second.attempted == ("official_macro", "us_market_brief")
-    assert calls == ["official_macro", "us_market_brief"] * 2
+    assert first.attempted == second.attempted == ("official_macro", "stock_ownership")
+    assert calls == ["official_macro", "stock_ownership"] * 2
 
 
 def test_refresh_market_data_isolates_one_axis_failure(monkeypatch, tmp_path) -> None:
@@ -199,33 +174,33 @@ def test_refresh_market_data_isolates_one_axis_failure(monkeypatch, tmp_path) ->
         "refresh_official_macro",
         lambda *_args, **_kwargs: {"status": "OK", "rows": []},
     )
-    monkeypatch.setattr(subject, "refresh_stock_ownership", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
-        subject, "refresh_us_market_brief",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("US failed")),
+        subject, "refresh_watchlist_news",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("news failed")),
     )
     called: list[str] = []
     monkeypatch.setattr(
-        subject, "refresh_kr_earnings_calendar",
-        lambda *_args, **_kwargs: called.append("kr"),
+        subject, "refresh_stock_ownership",
+        lambda *_args, **_kwargs: called.append("ownership"),
     )
 
     receipt = subject.refresh_desk_market_data(
         settings, state_dir=tmp_path, earnings_symbols=[],
     )
 
-    assert called == ["kr"]
-    assert receipt.failures == {"us_market_brief": "RuntimeError: US failed"}
+    assert called == ["ownership"]
+    assert receipt.failures == {"watchlist_news": "RuntimeError: news failed"}
 
 
 def test_new_public_axes_are_isolated_and_health_snapshot_is_redacted(
     monkeypatch, tmp_path,
 ) -> None:
+    from stockbot.analysis.desk_source_health_store import DeskSourceHealthStore
+
     subject = _subject()
     _stub_new_axes(monkeypatch, subject)
     settings = Settings({"BEA_API_KEY": "do-not-export"}, "test")
-    monkeypatch.setattr(subject, "refresh_us_market_brief", lambda *_a, **_k: None)
-    monkeypatch.setattr(subject, "refresh_kr_earnings_calendar", lambda *_a, **_k: None)
+    now = datetime(2026, 8, 21, tzinfo=UTC)
     monkeypatch.setattr(
         subject,
         "refresh_official_macro",
@@ -238,20 +213,19 @@ def test_new_public_axes_are_isolated_and_health_snapshot_is_redacted(
         settings,
         state_dir=tmp_path,
         earnings_symbols=["005930"],
-        now=datetime(2026, 8, 21, tzinfo=UTC),
+        now=now,
         market_context_refresh=lambda _cutoff: None,
     )
 
     assert called == ["ownership"]
     assert receipt.attempted == (
         "official_macro", "vix_term_structure", "macro_predictions", "macro_reactions",
-        "us_market_brief",
-        "kr_market_news", "watchlist_news",
-        "kr_earnings", "holding_events", "kr_macro_calendar", "kr_market_context",
+        "watchlist_news",
+        "holding_events", "kr_macro_calendar", "kr_market_context",
         "stock_ownership",
-        "public_figures", "public_figure_reactions", "open_gap_forecast", "linked_ideas",
+        "public_figure_reactions",
     )
-    health = json.loads((tmp_path / "desk_source_health.json").read_text(encoding="utf-8"))
+    health = DeskSourceHealthStore(tmp_path / "desk_source_health.sqlite3").snapshot(now=now)
     encoded = json.dumps(health)
     assert "top-secret" not in encoded
     assert "do-not-export" not in encoded
@@ -527,43 +501,13 @@ def test_two_coordinators_do_not_duplicate_source_refreshes(monkeypatch, tmp_pat
     )
     monkeypatch.setattr(
         subject,
-        "refresh_us_market_brief",
-        lambda *_a, **_k: calls.append("us"),
-    )
-    monkeypatch.setattr(
-        subject,
-        "refresh_kr_market_news",
-        lambda *_a, **_k: calls.append("news"),
-    )
-    monkeypatch.setattr(
-        subject,
         "refresh_watchlist_news",
         lambda *_a, **_k: calls.append("watch_news"),
     )
     monkeypatch.setattr(
         subject,
-        "refresh_kr_earnings_calendar",
-        lambda *_a, **_k: calls.append("earnings"),
-    )
-    monkeypatch.setattr(
-        subject,
         "refresh_stock_ownership",
         lambda *_a, **_k: calls.append("ownership"),
-    )
-    monkeypatch.setattr(
-        subject,
-        "refresh_public_figures",
-        lambda *_a, **_k: calls.append("people"),
-    )
-    monkeypatch.setattr(
-        subject,
-        "refresh_open_gap_forecast",
-        lambda *_a, **_k: calls.append("forecast"),
-    )
-    monkeypatch.setattr(
-        subject,
-        "refresh_linked_ideas",
-        lambda *_a, **_k: calls.append("links"),
     )
 
     kwargs = {
@@ -578,58 +522,13 @@ def test_two_coordinators_do_not_duplicate_source_refreshes(monkeypatch, tmp_pat
 
     assert first.attempted == (
         "official_macro", "vix_term_structure", "macro_predictions", "macro_reactions",
-        "us_market_brief",
-        "kr_market_news", "watchlist_news",
-        "kr_earnings", "holding_events", "kr_macro_calendar", "kr_market_context",
+        "watchlist_news",
+        "holding_events", "kr_macro_calendar", "kr_market_context",
         "stock_ownership",
-        "public_figures", "public_figure_reactions", "open_gap_forecast", "linked_ideas",
+        "public_figure_reactions",
     )
     assert second.attempted == ()
-    assert calls == [
-        "official", "us", "news", "watch_news", "earnings", "context", "ownership", "people",
-        "forecast", "links",
-    ]
-
-
-def test_failed_macro_collection_is_handed_down_as_none_not_empty_calendar(
-    monkeypatch, tmp_path,
-) -> None:
-    """수집 실패는 '확인된 빈 일정'이 아니다 — 브리핑 캐시를 비우지 않도록 None 을 넘긴다."""
-    subject = _subject()
-    _stub_every_axis(monkeypatch, subject)
-    monkeypatch.setattr(
-        subject,
-        "refresh_official_macro",
-        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("bls down")),
-    )
-    handed: list = []
-    monkeypatch.setattr(
-        subject,
-        "refresh_us_market_brief",
-        lambda *_a, **kwargs: handed.append(kwargs["official_macro_rows"]),
-    )
-
-    subject.refresh_desk_market_data(
-        Settings({}, "test"),
-        state_dir=tmp_path,
-        earnings_symbols=[],
-        now=datetime(2026, 8, 21, tzinfo=UTC),
-        market_context_refresh=lambda _cutoff: None,
-    )
-
-    assert handed == [None]
-
-
-def test_macro_rows_for_brief_separates_unknown_from_verified_empty(tmp_path) -> None:
-    subject = _subject()
-    stored = [{"event_id": "US:BLS:CPI:2026-08-12", "kind": "CPI"}]
-
-    # 소스가 답했지만 전량 드롭(PARTIAL) → 저장소 승계, 저장소도 비면 미제공(None).
-    assert subject._brief_macro_rows({"status": "PARTIAL", "rows": []}, tmp_path) is None
-    # 정상 회차의 빈 일정은 확인된 사실이므로 [] 그대로 내려간다.
-    assert subject._brief_macro_rows({"status": "OK", "rows": []}, tmp_path) == []
-    assert subject._brief_macro_rows({"status": "OK", "rows": stored}, tmp_path) == stored
-    assert subject._brief_macro_rows(None, tmp_path) is None
+    assert calls == ["official", "watch_news", "context", "ownership"]
 
 
 def _macro_config(monkeypatch, subject, settings: Settings, state_dir):
@@ -656,7 +555,7 @@ def test_official_macro_turns_on_bea_release_times_and_multi_currency(
 ) -> None:
     """W11-A: BEA 발표 시각 ON(owner 승인 · 보수화) + 보조 캘린더 다통화 보존.
 
-    BEA 행은 ``quality=OFFICIAL_SCHEDULE`` 이라 ``read_us_event_soon`` 이 GDP/PCE 날을 이벤트일로
+    BEA 행은 ``quality=OFFICIAL_SCHEDULE`` 이라 브리핑 이벤트 게이트가 GDP/PCE 날을 이벤트일로
     판정한다 = US 신규 진입 보류·KR 피라미딩 ADD 거부(보수 방향의 **거래 동작 변경**).
     """
     subject = _subject()
@@ -674,35 +573,6 @@ def test_official_macro_turns_on_bea_release_times_and_multi_currency(
         tmp_path,
     )
     assert off.include_bea_schedule is False
-
-
-def test_brief_rows_drop_foreign_calendar_before_the_us_event_gate(tmp_path) -> None:
-    """원장은 다통화를 보존하지만 미장 브리핑 캘린더는 US 축만 받는다(같은 커밋의 짝 가드).
-
-    필터가 없으면 유로존·일본 행이 국가 표기 없이 미장 캘린더 카드에 섞인다.
-    """
-    subject = _subject()
-    rows = [
-        {"event_id": "US:BLS:CPI:2026-09-10", "kind": "CPI", "country": "US"},
-        {"event_id": "USD:FAIRECONOMY_WEEKLY_EXPORT:PPI:2026-09-11",
-         "kind": "PPI", "country": "USD"},
-        {"event_id": "EUR:FAIRECONOMY_WEEKLY_EXPORT:GERMAN_PRELIM_CPI_M_M:2026-09-11",
-         "kind": "GERMAN_PRELIM_CPI_M_M", "country": "EUR"},
-        {"event_id": "JPY:FAIRECONOMY_WEEKLY_EXPORT:BOJ:2026-09-12",
-         "kind": "BOJ_POLICY_RATE", "country": "JPY"},
-        # country 키가 없는 구 행(US 축 생산자)은 계속 US 로 본다 — 게이트가 조용히 꺼지지 않는다.
-        {"event_id": "US:POLYMARKET:CPI:2026-09-10", "kind": "CPI"},
-    ]
-
-    kept = subject._brief_macro_rows({"status": "OK", "rows": rows}, tmp_path)
-
-    assert [row["event_id"] for row in kept] == [
-        "US:BLS:CPI:2026-09-10",
-        "USD:FAIRECONOMY_WEEKLY_EXPORT:PPI:2026-09-11",
-        "US:POLYMARKET:CPI:2026-09-10",
-    ]
-    # 원본 dict 그대로 내려간다(투영 계약 무변경 — country 키를 새로 붙이지 않는다).
-    assert kept[2] is rows[4]
 
 
 def test_redacted_error_masks_every_credential_query_parameter() -> None:
@@ -726,12 +596,15 @@ def test_redacted_error_masks_every_credential_query_parameter() -> None:
         assert "[REDACTED]" in redacted
 
 
-def test_dart_key_never_reaches_the_durable_health_file(monkeypatch, tmp_path) -> None:
+def test_a_credential_never_reaches_the_durable_health_store(monkeypatch, tmp_path) -> None:
+    from stockbot.analysis.desk_source_health_store import DeskSourceHealthStore
+
     subject = _subject()
     _stub_every_axis(monkeypatch, subject)
+    now = datetime(2026, 8, 21, tzinfo=UTC)
     monkeypatch.setattr(
         subject,
-        "refresh_kr_earnings_calendar",
+        "refresh_stock_ownership",
         lambda *_a, **_k: (_ for _ in ()).throw(
             RuntimeError(
                 "Client error '401 Unauthorized' for url "
@@ -744,12 +617,14 @@ def test_dart_key_never_reaches_the_durable_health_file(monkeypatch, tmp_path) -
         Settings({"DART_API_KEY": "REALKEY123"}, "test"),
         state_dir=tmp_path,
         earnings_symbols=["005930"],
-        now=datetime(2026, 8, 21, tzinfo=UTC),
+        now=now,
         market_context_refresh=lambda _cutoff: None,
     )
 
-    assert "REALKEY123" not in receipt.failures["kr_earnings"]
-    encoded = (tmp_path / "desk_source_health.json").read_text(encoding="utf-8")
+    assert "REALKEY123" not in receipt.failures["stock_ownership"]
+    encoded = json.dumps(
+        DeskSourceHealthStore(tmp_path / "desk_source_health.sqlite3").snapshot(now=now)
+    )
     assert "REALKEY123" not in encoded
     assert "[REDACTED]" in encoded
 
@@ -760,7 +635,7 @@ def test_missing_cadence_registration_raises_instead_of_faking_a_source_failure(
     """cadence 등록 누락은 provider 실패가 아니다 — 조용히 ERROR 로 기록되면 안 된다."""
     subject = _subject()
     _stub_every_axis(monkeypatch, subject)
-    monkeypatch.delitem(subject._SOURCE_CADENCE_SECONDS, "us_market_brief")
+    monkeypatch.delitem(subject._SOURCE_CADENCE_SECONDS, "watchlist_news")
 
     with pytest.raises(KeyError):
         subject.refresh_desk_market_data(
@@ -775,19 +650,21 @@ def test_missing_cadence_registration_raises_instead_of_faking_a_source_failure(
 
     store = DeskSourceHealthStore(tmp_path / "desk_source_health.sqlite3")
     sources = store.snapshot(now=datetime(2026, 8, 21, tzinfo=UTC))["sources"]
-    assert "us_market_brief" not in sources
+    assert "watchlist_news" not in sources
 
 
 def test_blank_axis_result_does_not_look_freshly_updated(monkeypatch, tmp_path) -> None:
+    from stockbot.analysis.desk_source_health_store import DeskSourceHealthStore
+
     subject = _subject()
     _stub_every_axis(monkeypatch, subject)
     first = datetime(2026, 8, 21, tzinfo=UTC)
-    later = first + timedelta(seconds=300)
+    later = first + timedelta(seconds=subject._SOURCE_CADENCE_SECONDS["stock_ownership"])
     outcomes = iter([
         {"status": "OK", "row_count": 3},
         {"status": "UNAVAILABLE_NO_CREDENTIALS", "row_count": 0},
     ])
-    monkeypatch.setattr(subject, "refresh_linked_ideas", lambda *_a, **_k: next(outcomes))
+    monkeypatch.setattr(subject, "refresh_stock_ownership", lambda *_a, **_k: next(outcomes))
 
     kwargs = {
         "state_dir": tmp_path,
@@ -797,12 +674,12 @@ def test_blank_axis_result_does_not_look_freshly_updated(monkeypatch, tmp_path) 
     subject.refresh_desk_market_data(Settings({}, "test"), now=first, **kwargs)
     subject.refresh_desk_market_data(Settings({}, "test"), now=later, **kwargs)
 
-    row = json.loads(
-        (tmp_path / "desk_source_health.json").read_text(encoding="utf-8")
-    )["sources"]["linked_ideas"]
+    row = DeskSourceHealthStore(tmp_path / "desk_source_health.sqlite3").snapshot(now=later)[
+        "sources"
+    ]["stock_ownership"]
     assert row["status"] == "UNAVAILABLE_NO_CREDENTIALS"
     assert row["last_success_at"] == first.isoformat()
-    assert row["age_s"] == 300.0  # 마지막 실데이터 이후
+    assert row["age_s"] == (later - first).total_seconds()  # 마지막 실데이터 이후
     assert row["attempt_age_s"] == 0.0  # 시도는 방금
     assert row["row_count"] == 0
 
@@ -821,11 +698,11 @@ def test_result_of_a_lost_lease_is_not_written_over_the_new_owner(
     def _steal(*_args, **_kwargs):
         # 이 축이 도는 동안 lease(300s)가 만료돼 다른 프로세스가 재claim 한 상황을 재현한다.
         assert store.claim(
-            "linked_ideas", now=now + timedelta(seconds=400), lease_seconds=300
+            "stock_ownership", now=now + timedelta(seconds=400), lease_seconds=300
         ) is not None
         return {"status": "OK", "row_count": 42}
 
-    monkeypatch.setattr(subject, "refresh_linked_ideas", _steal)
+    monkeypatch.setattr(subject, "refresh_stock_ownership", _steal)
     with caplog.at_level("WARNING"):
         subject.refresh_desk_market_data(
             Settings({}, "test"),
@@ -835,103 +712,10 @@ def test_result_of_a_lost_lease_is_not_written_over_the_new_owner(
             market_context_refresh=lambda _cutoff: None,
         )
 
-    row = json.loads(
-        (tmp_path / "desk_source_health.json").read_text(encoding="utf-8")
-    )["sources"]["linked_ideas"]
+    row = store.snapshot(now=now)["sources"]["stock_ownership"]
     assert row["status"] == "RUNNING"
     assert row["row_count"] is None
     assert any("lease token lost" in message for message in caplog.messages)
-
-
-def test_kr_market_news_collects_broad_topics_dedupes_and_preserves_kst_timestamp(
-    monkeypatch, tmp_path,
-) -> None:
-    subject = _subject()
-    now = datetime(2026, 8, 23, 0, 20, tzinfo=UTC)
-
-    def _fetch(query, **_kwargs):
-        return [SimpleNamespace(
-            title=f"<b>{query}</b> 시장 영향 점검",
-            url="https://news.example.com/shared" if query != "코스피" else "https://news.example.com/kospi",
-            pub_date=datetime(2026, 8, 23, 9, 15, tzinfo=UTC),
-        )]
-
-    monkeypatch.setattr(subject, "fetch_naver_news", _fetch)
-    result = subject.refresh_kr_market_news(
-        Settings({"NAVER_CLIENT_ID": "id", "NAVER_CLIENT_SECRET": "secret"}, "test"),
-        tmp_path,
-        now=now,
-    )
-
-    payload = json.loads((tmp_path / "kr_market_news.json").read_text(encoding="utf-8"))
-    assert result == {"status": "OK", "row_count": 2, "last_success_at": now.isoformat()}
-    assert payload["schema"] == "kr_market_news.v1"
-    assert payload["generated_at_utc"] == now.isoformat()
-    assert payload["rows"][0]["published_at"].endswith("+00:00")
-    assert "<b>" not in payload["rows"][0]["title"]
-
-
-def test_kr_market_news_covers_the_axes_that_move_the_board(monkeypatch, tmp_path) -> None:
-    """토픽 축이 지수·환율·금리·반도체에서 시장 전반·연준·유가·무역·2차전지까지 넓어졌다."""
-    subject = _subject()
-    topics = {topic for topic, _query, _aliases in subject._KR_MARKET_NEWS_TOPICS}
-
-    assert {"MARKET", "FED", "OIL", "TRADE", "BATTERY"} <= topics
-    # 질의어는 항상 자기 토픽의 별칭에 포함된다(별칭 표에서 질의어가 빠지면 그 토픽이 전멸한다).
-    for _topic, query, aliases in subject._KR_MARKET_NEWS_TOPICS:
-        assert query in aliases
-    # 행 예산은 구 5토픽×30 과 같은 자리에 머문다(콜 예산 주석의 근거를 코드로 잠근다).
-    assert len(subject._KR_MARKET_NEWS_TOPICS) * subject._KR_MARKET_NEWS_DISPLAY <= 150
-
-    queried: list[tuple[str, int]] = []
-
-    def _fetch(query, **kwargs):
-        queried.append((query, kwargs["display"]))
-        return []
-
-    monkeypatch.setattr(subject, "fetch_naver_news", _fetch)
-    subject.refresh_kr_market_news(
-        Settings({"NAVER_CLIENT_ID": "id", "NAVER_CLIENT_SECRET": "secret"}, "test"),
-        tmp_path,
-        now=datetime(2026, 8, 23, 0, 20, tzinfo=UTC),
-    )
-
-    assert len(queried) == len(subject._KR_MARKET_NEWS_TOPICS)
-    assert {display for _query, display in queried} == {subject._KR_MARKET_NEWS_DISPLAY}
-
-
-def test_kr_market_news_keeps_standard_synonyms_and_still_drops_off_topic_titles(
-    monkeypatch, tmp_path,
-) -> None:
-    """별칭 표기(KOSPI·원달러)는 살리고, 토픽과 무관한 제목은 계속 버린다."""
-    subject = _subject()
-    now = datetime(2026, 8, 23, 0, 20, tzinfo=UTC)
-    by_query = {
-        "코스피": ["KOSPI 2,600 회복 … 외국인 순매수", "프로야구 관중 신기록"],
-        "환율": ["원·달러 환율 1,390원 마감", "환경부 신규 규제 발표"],
-    }
-
-    def _fetch(query, **_kwargs):
-        return [
-            SimpleNamespace(
-                title=title,
-                url=f"https://news.example.com/{abs(hash(title))}",
-                pub_date=datetime(2026, 8, 23, 9, 15, tzinfo=UTC),
-            )
-            for title in by_query.get(query, [])
-        ]
-
-    monkeypatch.setattr(subject, "fetch_naver_news", _fetch)
-    subject.refresh_kr_market_news(
-        Settings({"NAVER_CLIENT_ID": "id", "NAVER_CLIENT_SECRET": "secret"}, "test"),
-        tmp_path,
-        now=now,
-    )
-
-    payload = json.loads((tmp_path / "kr_market_news.json").read_text(encoding="utf-8"))
-    titles = {row["title"] for row in payload["rows"]}
-    assert titles == {"KOSPI 2,600 회복 … 외국인 순매수", "원·달러 환율 1,390원 마감"}
-    assert {row["topic"] for row in payload["rows"]} == {"KOSPI", "FX"}
 
 
 def test_completed_index_refresh_builds_market_flow_with_the_same_quote_client(
@@ -1082,33 +866,6 @@ def test_a_failed_completed_index_refresh_commits_no_gate(monkeypatch, tmp_path)
     except RuntimeError:
         pass
     assert subject._read_context_gate(tmp_path) is None
-
-
-def test_public_figure_revision_receipt_is_reported_not_discarded(monkeypatch, tmp_path) -> None:
-    """발행처가 이미 저장된 원문을 수정해 재도착한 사실이 결과에서 사라지지 않는다."""
-    subject = _subject()
-    monkeypatch.setattr(
-        subject, "fetch_public_figure_posts",
-        lambda *_a, **_k: SimpleNamespace(posts=[{"post_id": "p1"}], errors=[]),
-    )
-
-    class _Store:
-        def __init__(self, _path):
-            pass
-
-        def capture(self, _posts):
-            return [{"post_id": "p1", "reason": "SOURCE_CONTENT_REVISED"}]
-
-    monkeypatch.setattr(subject, "PublicFigureStore", _Store)
-    warnings: list[str] = []
-    monkeypatch.setattr(subject.log, "warning", lambda msg, *a: warnings.append(msg % a))
-
-    result = subject.refresh_public_figures(
-        Settings({}, "test"), tmp_path, now=datetime(2026, 8, 6, 0, 10, tzinfo=UTC),
-    )
-
-    assert result["revised_count"] == 1 and result["revised_post_ids"] == ["p1"]
-    assert warnings and "revised" in warnings[0]
 
 
 # ── 관심종목별 뉴스(watchlist_news.v1) ────────────────────────────────────────────
@@ -1541,28 +1298,3 @@ def test_watchlist_news_without_resolved_name_is_honest_and_spends_no_call(
     assert calls == []
     assert result["status"] == "PARTIAL"
     assert row["status"] == "NAME_UNRESOLVED" and row["error"]
-
-
-def test_macro_rows_feed_only_us_rows_to_the_us_brief(tmp_path) -> None:
-    """W4-P0b 선행조건: 공용 원장의 KR 발표 일정이 US 진입 보수화 게이트(econ_calendar)로 새지 않는다.
-    country 없는 구 행(Polymarket fold)은 US 로 본다."""
-    from stockbot.market_data.macro_release_store import MacroReleaseStore
-
-    subject = _subject()
-    store = MacroReleaseStore(tmp_path / "macro_releases.sqlite3")
-    receipt = {"captured_at_utc": "2026-09-01T00:00:00Z", "source_type": "FACT", "raw_sha256": "a" * 64}
-    store.capture(
-        [
-            {"event_id": "US:BLS:CPI:2026-09-11", "kind": "CPI", "country": "US",
-             "scheduled_at_utc": "2026-09-11T12:30:00Z", "actual": None},
-            {"event_id": "KR:MODS:CPI:2026-09-02", "kind": "CPI", "country": "KR",
-             "scheduled_at_utc": "2026-09-01T23:00:00Z", "actual": None},
-            {"event_id": "US:LEGACY:NFP:2026-09-04", "kind": "EMPLOYMENT",
-             "scheduled_at_utc": "2026-09-04T12:30:00Z", "actual": None},
-        ],
-        [{"event_id": eid, **receipt} for eid in (
-            "US:BLS:CPI:2026-09-11", "KR:MODS:CPI:2026-09-02", "US:LEGACY:NFP:2026-09-04"
-        )],
-    )
-    ids = sorted(str(row["event_id"]) for row in subject._macro_rows(tmp_path))
-    assert ids == ["US:BLS:CPI:2026-09-11", "US:LEGACY:NFP:2026-09-04"]

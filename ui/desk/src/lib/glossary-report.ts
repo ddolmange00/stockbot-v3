@@ -1,0 +1,394 @@
+/**
+ * 기업 리포트(`ui.company_report.v1`, plan/impl/COMPANY-REPORT.md §1·§1-1·§3·§6) 화면 말 — 생산자 코드를 한국어로 옮기는 사전.
+ *
+ * - 값·판정을 만들지 않는다: 워커·묶음 빌더·검사기·대기열이 정한 코드를 이름으로 옮길 뿐이다. 어휘는 지금 코드에서 실제로 나오는
+ *   것만 담았다(stock-analysis `report::contract`·`report::layout`·`valuation`, stock-host `report::bundle`·`report::queue`·
+ *   `report::worker`·`surface_http::company_report`·`command::check_headers`, stock-strategy `disclosure` 범주, 예시 문서 2개).
+ * - 사전에 없는 코드는 원문 그대로 `known: false` — 화면은 흐린 고정폭 원문 + "용어집에 아직 없는 코드" 툴팁(glossary.ts 와 같은 규칙,
+ *   숨기지 않는다). 이유 코드 레지스트리가 생기면 이 사전은 그 생성물로 바뀐다 — glossary.ts 와 섞지 않는다(셋업 코드만 그쪽을 읽는다).
+ */
+import { term, type Domain } from './glossary';
+import { reasonByCode, reasonTerm } from './reasons.svelte';
+
+export type ReportVocab =
+  | 'check'
+  | 'checkShort'
+  | 'checkStatus'
+  | 'state'
+  | 'engine'
+  | 'budget'
+  | 'refresh'
+  | 'refreshKind'
+  | 'grade'
+  | 'gradeMeaning'
+  | 'role'
+  | 'horizon'
+  | 'stance'
+  | 'kind'
+  | 'unit'
+  | 'cellKind'
+  | 'answer'
+  | 'input'
+  | 'inputStatus'
+  | 'section'
+  | 'scenario'
+  | 'category'
+  | 'value'
+  | 'model'
+  | 'cause';
+
+const DICT: Record<ReportVocab, Readonly<Record<string, string>>> = {
+  /** 문장 검사 코드(§3-2) — 통과만 여기, 실패 코드 7개의 정본은 사유 레지스트리 `report`(CHECK_OWNERS). */
+  check: {
+    PASS: '통과',
+  },
+  /** 같은 코드의 짧은 말 — 실패 머리 한 칸. */
+  checkShort: {
+    PASS: '통과',
+    EVIDENCE_MISSING: '근거 없음',
+    EVIDENCE_UNREGISTERED: '없는 근거 인용',
+    NUMBER_UNITLESS: '단위 없는 숫자',
+    NUMBER_UNSOURCED: '출처 없는 숫자',
+    NUMBER_MISMATCH: '숫자 불일치',
+    ATTRIBUTION: '인용 표시 없음',
+    UNAVAILABLE_WITH_NUMBER: '확인 불가에 숫자',
+  },
+  checkStatus: {
+    PASS: '전 문장 통과',
+    PARTIAL: '일부 문장 검증 실패',
+  },
+  /** 대기열 상태(`report_requests.v1`) — 앞 다섯이 진행 중. */
+  state: {
+    QUEUED: '대기',
+    BUNDLING: '자료 묶는 중',
+    WRITING: '작성 중',
+    CHECKING: '문장 검사 중',
+    REWRITING: '실패 문장 고쳐 쓰는 중',
+    DONE: '완료',
+    FAILED: '실패',
+    EXPIRED: '만료',
+  },
+  /** 워커가 확인한 엔진 상태(`worker.engine_status`). */
+  engine: {
+    CONFIGURED: '엔진 연결됨',
+    NOT_CONFIGURED: '엔진 키 없음',
+    AUTH_FAILED: '엔진 인증 실패',
+    UNKNOWN_YET: '엔진 상태 아직 모름',
+  },
+  budget: {
+    OK: '예산 남음',
+    EXHAUSTED: '오늘 예산 소진',
+    UNKNOWN_YET: '예산 상한 아직 모름',
+  },
+  refresh: {
+    CURRENT: '최신',
+    REFRESHABLE: '갱신 가능',
+  },
+  /** 갱신 사유의 종류(제목으로 실적 공시를 가림 — `sources::filings_after`). */
+  refreshKind: {
+    DISCLOSURE: '공시',
+    EARNINGS: '실적 공시',
+  },
+  /** 근거 등급(§2, ValueUp 증거 정책) — 칩의 글자. */
+  grade: {
+    A: 'A',
+    B: 'B',
+    C: 'C',
+    D: 'D',
+  },
+  /** 등급의 뜻 — 툴팁과 펼친 줄. */
+  gradeMeaning: {
+    A: '1차 공식 자료(공시·거래소·공시 재무에서 코드가 계산한 값)',
+    B: '신뢰 2차 자료(컨센서스·허용 목록 언론·데이터 제공사)',
+    C: '이해관계 출처(분쟁 당사자·옹호 단체·공매도 리서치)',
+    D: '우리 가정(밸류에이션 가정 표)',
+  },
+  role: {
+    VIEW: '의견',
+    POINT: '핵심 포인트',
+    BODY: '본문',
+  },
+  horizon: {
+    SHORT: '단기',
+    MID: '중기',
+    LONG: '장기',
+  },
+  /** 표지 VIEW 문장의 관점(`Stance::phrase` 와 같은 말) — LLM 의견, 봇 판단 아님. */
+  stance: {
+    POSITIVE: '매수 관점',
+    NEUTRAL: '관망',
+    NEGATIVE: '비중 축소 관점',
+  },
+  kind: {
+    FACT: '사실',
+    ASSUMPTION: '가정',
+    OPINION: '의견',
+    UNAVAILABLE: '확인 불가',
+  },
+  unit: {
+    KRW: '원',
+    USD: '달러',
+    pct: '%',
+    pp: '%p',
+    bp: 'bp',
+    multiple: '배',
+    shares: '주',
+    count: '건',
+    days: '일',
+    text: '글',
+    date: '날짜',
+  },
+  /** 배치의 칸 종류(`layout::CellKind`) — 단위 불일치 툴팁. */
+  cellKind: {
+    money: '금액',
+    per_share: '주당 금액',
+    pct: '%',
+    pp: '%p',
+    bp: 'bp',
+    multiple: '배수',
+    shares: '주식 수',
+    count: '개수',
+    days: '일수',
+    text: '글',
+    date: '날짜',
+  },
+  answer: {
+    CREATED: '새 요청',
+    MERGED: '진행 중인 요청에 합침',
+  },
+  /** 묶음 입력(§2 표) — "○ {입력} 없음" 줄. */
+  input: {
+    profile: '기업 개요',
+    quote: '시세',
+    financials_annual: '연간 재무',
+    financials_quarterly: '분기 재무',
+    statements: '재무제표 전 계정',
+    consensus: '컨센서스',
+    valuation: '밸류에이션 계산',
+    valuation_history: '배수 이력',
+    peers: '피어 배수',
+    segments: '부문별 실적',
+    relations: '고객·공급사 관계',
+    ownership: '지분·내부자 거래',
+    dividends: '배당',
+    dilution: '희석·오버행',
+    flows: '투자자별 수급',
+    shorting: '공매도·대차·신용',
+    chart: '차트 패턴',
+    sector: '섹터 지수',
+    calendar: '이벤트 일정',
+    risk_factors: '위험 요인 원문',
+    disclosures: '공시',
+    news: '뉴스',
+  },
+  inputStatus: {
+    OK: '있음',
+    MISSING: '없음',
+  },
+  /** 절(`contract::SECTIONS`) — 제목은 문서가 들고 오지만 문서 밖에서 절을 부를 때. */
+  section: {
+    cover: '투자 요약',
+    earnings: '실적',
+    statements: '재무제표 요약',
+    business: '사업',
+    valuation: '밸류에이션',
+    shareholder: '주주환원·지배구조',
+    dilution: '희석·오버행',
+    market: '수급·시장',
+    calendar: '이벤트 달력',
+    risks: '리스크',
+  },
+  /** 시나리오 열(`layout::fixed_columns` Scenarios 의 말 그대로). */
+  scenario: {
+    bear: '약세',
+    base: '기본',
+    bull: '강세',
+  },
+  /** 공시 커널 범주(stock-strategy `disclosure::CATEGORIES` 15개 + 합병·상장 판별 4개) — `risk_disclosures` 분류 칸. */
+  category: {
+    audit_rejection: '감사의견 거절·부적정',
+    embezzlement: '횡령·배임',
+    delisting: '상장폐지·관리종목',
+    bankruptcy: '부도·회생',
+    trading_halt: '거래정지',
+    capital_reduction: '감자·주식병합',
+    unfaithful_disclosure: '불성실공시',
+    rights_issue: '유상증자',
+    dilutive_bond: '전환사채·신주인수권부사채 발행',
+    ownership_change: '대량보유·최대주주 변경',
+    inquiry: '조회공시',
+    litigation: '소송·가처분',
+    major_contract: '단일판매·공급계약',
+    treasury_acquire: '자기주식 취득',
+    free_share: '무상증자',
+    listing_notice_unjudged: '상장 통지(상폐·이전 미판별)',
+    delisting_merger: '현금 합병에 따른 상장폐지',
+    corporate_action_unfollowed: '주식 전환 합병(추적 불가)',
+    merger_halt: '합병 심사 중 거래정지',
+  },
+  /** 글 칸(셋업·봉 단위 등)에 섞여 오는 짧은 코드. */
+  value: {
+    D1: '일봉',
+    W1: '주봉',
+    M1: '1분봉',
+    M5: '5분봉',
+    M15: '15분봉',
+    TTM: '최근 4분기 합',
+  },
+  /** 모델 id → 이름(값은 워커 설정 그대로 — 모르는 모델은 원문). */
+  model: {
+    'claude-sonnet-5-5': 'Claude Sonnet 5.5',
+    'claude-opus-5-5': 'Claude Opus 5.5',
+    'claude-sonnet-5': 'Claude Sonnet 5',
+  },
+  /** 원인 코드 — 정본은 사유 레지스트리(`report` · `feature` · `desk`, CAUSE_OWNERS). 레지스트리에 없는 철자는 원문 그대로(known: false). */
+  cause: {},
+};
+
+/** 사전 한 칸 — 화면 글자, 생산자 원 코드, 사전에 있었나. */
+export interface ReportTerm {
+  text: string;
+  code: string;
+  known: boolean;
+}
+
+/** 원인 코드의 정본 소유 — 사유 레지스트리(`reasons.ts`) 에서 이 순서로 찾고, 없으면 이 파일의 cause 사전. */
+const CAUSE_OWNERS = ['report', 'feature', 'desk'] as const;
+/** 문장 검사 코드의 정본 소유. */
+const CHECK_OWNERS = ['report'] as const;
+
+/** 코드 한 개 → 화면 말(없으면 원문 그대로 `known: false`). */
+export function reportSay(kind: ReportVocab, code: string): ReportTerm {
+  if (kind === 'cause' || kind === 'check') {
+    const e = reasonByCode(code, kind === 'cause' ? CAUSE_OWNERS : CHECK_OWNERS);
+    if (e !== null) return { text: reasonTerm({ owner: e.owner, code }).text, code, known: true };
+  }
+  const dict = DICT[kind];
+  return Object.hasOwn(dict, code) ? { text: dict[code], code, known: true } : { text: code, code, known: false };
+}
+
+/** 문장 조립용 — 화면 글자만. */
+export function reportText(kind: ReportVocab, code: string): string {
+  return reportSay(kind, code).text;
+}
+
+/** 툴팁 — 번역된 글자에는 원 코드, 번역이 없으면 "용어집에 아직 없는 코드"(glossary.ts `codeTip` 과 같은 문형). */
+export function reportTip(t: ReportTerm, detail: string | null = null): string {
+  const head = t.known ? `원 코드 ${t.code}` : `용어집에 아직 없는 코드 — 생산자 원문 ${t.code}`;
+  return detail && detail !== t.code ? `${detail} · ${head}` : head;
+}
+
+const CODE_HEAD = /^([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+) — (.*)$/s;
+/** 원인 코드 모양(대문자·숫자·밑줄). */
+const CODE_WORD = /^[A-Z][A-Z0-9_]*$/;
+
+/**
+ * 서버 사유 문장 `CODE — 설명`(worker.blank_reason · data.blank_reason)을 코드와 설명으로 — 코드가 없으면 문장 전체가 설명이다.
+ */
+export function reasonParts(text: string): { code: string | null; detail: string } {
+  const m = CODE_HEAD.exec(text);
+  return m ? { code: m[1], detail: m[2] } : { code: null, detail: text };
+}
+
+/** 원인 한 개의 화면 모양 — 글자 · 툴팁 · 사전에 있었나. */
+export interface CauseView {
+  text: string;
+  tip: string;
+  known: boolean;
+}
+
+/**
+ * 원인 두 모양을 같은 말로: `{code, detail}`(엔진·요청 실패·표·칸·입력) 또는 `CODE — 설명` 문장(사유 칸). 코드를 알면 짧은 한국어 +
+ * 툴팁에 생산자 설명, 모르면 원 코드 그대로(숨기지 않음). 코드 없는 문장은 서버 문장 그대로다(이미 사람 말).
+ */
+export function causeView(cause: { code: string; detail: string | null } | string): CauseView {
+  const { code, detail } = typeof cause === 'string' ? reasonParts(cause) : cause;
+  // 코드 칸에 문장이 온 경우(워커가 엔진 원인을 `CODE: 설명` 없이 설명만 적으면 서버가 code = detail 로 싣는다)는 문장 그대로.
+  if (code === null || !CODE_WORD.test(code)) {
+    const text = detail ?? code ?? '';
+    return { text, tip: text, known: true };
+  }
+  const t = reportSay('cause', code);
+  return { text: t.text, tip: reportTip(t, detail), known: t.known };
+}
+
+/** 글 칸의 한 조각 — 생산자 글(`code: null`), 옮긴 코드, 또는 사전에 없는 코드 원문(`known: false`). */
+export interface TextPart {
+  text: string;
+  code: string | null;
+  known: boolean;
+  /** 옮긴 코드 뒤에 생산자가 괄호로 단 설명(툴팁에). */
+  note: string | null;
+}
+
+/** 조각 전체가 소문자 밑줄 식별자(`major_contract`) — 공시 커널 범주 같은 값. */
+const LOWER_SNAKE = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/;
+/** 글 안의 대문자 코드(`LLM_PAUSED`, `PULLBACK_RECLAIM`, 밑줄 없는 `D1`·`T2` 는 조각 전체일 때만) + 생산자 괄호 설명. */
+const UPPER_CODE = /\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b(?: \(([^)]*)\))?/g;
+const WHOLE_CODE = /^[A-Z][A-Z0-9_]*[A-Z0-9]$/;
+
+/** 셋업 칸(`chart.*.setup`)에 오는 러너 셋업·타이밍·플레이북 코드 — 데스크 공용 사전(glossary.ts)에 이미 있다. */
+const SETUP_DOMAINS: readonly Domain[] = ['setup', 'setupTiming', 'setupArchetype', 'setupPlaybook', 'playbook'];
+
+function lookup(code: string, kind: 'category' | 'value'): string | null {
+  if (kind === 'category' && Object.hasOwn(DICT.category, code)) return DICT.category[code];
+  if (Object.hasOwn(DICT.value, code)) return DICT.value[code];
+  const cause = reportSay('cause', code);
+  if (cause.known) return cause.text;
+  for (const d of SETUP_DOMAINS) {
+    const t = term(d, code);
+    if (t?.known) return t.text;
+  }
+  return null;
+}
+
+/**
+ * 글 칸 표시값(근거 `display`)의 코드만 옮긴다 — 값은 바꾸지 않는다. ` · ` 로 나눈 조각이 통째로 코드면(`major_contract` ·
+ * `D1` · `PULLBACK_RECLAIM`) 사전 말로, 글 안의 대문자 밑줄 코드(`요지 대기 — LLM_PAUSED (…)`)도 사전 말로(괄호 설명은 툴팁).
+ * 사전에 없는 코드는 원문 그대로 `known: false`, 생산자 괄호 설명이 있으면 그 설명을 보인다. 코드가 아닌 글은 손대지 않는다.
+ */
+export function textParts(display: string, kind: 'category' | 'value' = 'value'): TextPart[] {
+  const out: TextPart[] = [];
+  display.split(' · ').forEach((part, i) => {
+    if (i > 0) out.push({ text: ' · ', code: null, known: true, note: null });
+    const word = part.trim();
+    if (LOWER_SNAKE.test(word) || WHOLE_CODE.test(word)) {
+      const text = lookup(word, kind);
+      if (text !== null) return void out.push({ text, code: word, known: true, note: null });
+      // 밑줄 있는 식별자만 "모르는 코드"다 — 밑줄 없는 대문자 낱말(KOSPI · NASDAQ · PER)은 생산자 글이다.
+      if (word.includes('_')) return void out.push({ text: word, code: word, known: false, note: null });
+    }
+    let at = 0;
+    for (const m of part.matchAll(UPPER_CODE)) {
+      const start = m.index ?? 0;
+      if (start > at) out.push({ text: part.slice(at, start), code: null, known: true, note: null });
+      const code = m[1];
+      const note = m[2] ?? null;
+      const text = lookup(code, kind);
+      if (text !== null) out.push({ text, code, known: true, note });
+      else if (note) out.push({ text: note, code, known: true, note: null });
+      else out.push({ text: code, code, known: false, note: null });
+      at = start + m[0].length;
+    }
+    if (at < part.length) out.push({ text: part.slice(at), code: null, known: true, note: null });
+  });
+  return out;
+}
+
+/**
+ * 공시 절 머리 한 줄(G11, 8f 290a12a0d `{total, digested, pending, cause?: {code, detail}}`) — "공시 12건 · 요지 9건 · 대기 3건 — 공시 요지
+ * 작업 정지". 원인의 세부(생산자 문장 — 정지 시작 · 사유 · 마지막 산출 시각이 그 안에)는 툴팁. 수는 서버 값 그대로(화면이 세지 않는다).
+ */
+export function digestLine(state: {
+  total: number;
+  digested: number;
+  pending: number;
+  cause: { code: string; detail: string | null } | null;
+}): { text: string; tip: string | null; known: boolean } {
+  const head = `공시 ${state.total}건 · 요지 ${state.digested}건${state.pending > 0 ? ` · 대기 ${state.pending}건` : ''}`;
+  const c = state.cause;
+  if (c === null) return { text: head, tip: null, known: true };
+  const t = reportSay('cause', c.code);
+  const tip = [c.detail, t.known ? `원 코드 ${c.code}` : reportTip(t)].filter((x): x is string => x !== null && x !== '').join(' · ');
+  return { text: `${head} — ${t.text}`, tip, known: t.known };
+}

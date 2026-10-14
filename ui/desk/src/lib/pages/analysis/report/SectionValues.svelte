@@ -1,0 +1,99 @@
+<script lang="ts">
+  /**
+   * 한 절의 '지금 값'(G15 — `ui.company_report_data.v1`, D1 가) — 리포트 빌더가 요청 시각에 만든 그 절의 배치 표(라이브 구획이 이미
+   * 그리는 표 제외)와 빈 것의 원인 줄. 리포트가 없어도 그린다. 리포트 줄(ReportLine `tables={false}`)은 그 아래 문장만.
+   * - 머리 한 줄: '지금 값 · {기준 시각}'(빌더 묶음 시각), 리스크 절은 공시 요지 상태(`digestLine` — 수는 서버 값, 원인은 레지스트리 말).
+   * - 받는 중 · 실패(서버 문장 그대로 + [다시 시도]) · 그릴 표 없음(라이브가 다 그림)은 각각 한 줄.
+   */
+  import { kstHm } from '../../../format';
+  import { digestLine } from '../../../glossary-report';
+  import { now } from '../../../now.svelte';
+  import { tip } from '../../../shell/tooltip.svelte';
+  import LoadingNote from '../../../widgets/state/LoadingNote.svelte';
+  import { sectionValues, type ValuesSlot } from './reportData.svelte';
+  import SectionTables from './SectionTables.svelte';
+  import { partsEmpty, tableParts } from './sectionTables';
+
+  let {
+    slot,
+    sectionId,
+    market,
+    liveTables = [],
+    onretry,
+  }: {
+    /** 이 절의 조회 상태(아직 묻지 않았으면 null). */
+    slot: ValuesSlot | null;
+    sectionId: string;
+    market: 'KR' | 'US';
+    /** 라이브 구획이 이미 그리는 표 id — 여기서는 그리지 않는다. */
+    liveTables?: readonly string[];
+    onretry: () => void;
+  } = $props();
+
+  const view = $derived(slot?.status === 'ready' ? sectionValues(slot.data, sectionId) : null);
+  const parts = $derived(view ? tableParts(sectionId, view.tableIds, view.tables, view.inputs, liveTables) : null);
+  const digest = $derived(view?.digest ? digestLine(view.digest) : null);
+</script>
+
+{#if slot?.status === 'loading'}
+  <div class="sv"><LoadingNote label="지금 값" verb="계산 중" since={slot.since} /></div>
+{:else if slot?.status === 'failed'}
+  <p class="sv err">
+    <span use:tip={`원 코드 ${slot.error.code}`}>지금 값을 받지 못함 — {slot.error.message}</span>
+    <button type="button" class="act" onclick={onretry}>다시 시도</button>
+  </p>
+{:else if view && parts && (!partsEmpty(parts) || digest)}
+  <div class="sv">
+    <p class="head">지금 값 · {kstHm(view.as_of, now.minute)} 기준</p>
+    {#if digest}<p class="digest" class:unknown={!digest.known} use:tip={digest.tip}>{digest.text}</p>{/if}
+    <SectionTables {parts} evidence={view.evidence} {market} />
+  </div>
+{/if}
+
+<style>
+  .sv {
+    display: grid;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  p.err {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 8px;
+  }
+
+  .head {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .digest {
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+  .err {
+    font-size: var(--fs-13);
+    color: var(--ink2);
+    overflow-wrap: anywhere;
+  }
+
+  .unknown {
+    font-family: var(--f-mono);
+    font-size: 0.92em;
+  }
+
+  .act {
+    padding: 0 6px;
+    border: 1px solid var(--line2);
+    border-radius: var(--r-chip);
+    font-size: var(--fs-13);
+    color: var(--ink);
+  }
+
+  .act:hover {
+    border-color: var(--ink3);
+  }
+</style>

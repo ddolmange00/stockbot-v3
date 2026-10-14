@@ -808,36 +808,21 @@ def test_supplemental_defaults_to_us_only_and_preserves_countries_when_widened()
     assert any(r.get("source") == "FAIRECONOMY_WEEKLY_EXPORT" for r in receipts)
 
 
-def test_widened_rows_never_change_the_us_event_gate_verdict(tmp_path) -> None:
-    """소비 측 필터 이동의 무회귀 락 — 이벤트 게이트 US 판정은 두 겹으로 보호된다.
+def test_widened_rows_filter_back_to_the_us_collection_and_stay_supplemental() -> None:
+    """생산자 측 두 겹 — 원장이 다통화를 보존해도 US 소비자에게 새 행이 생기지 않는다.
 
-    1. ``filter_rows_by_country`` 를 거친 투영은 US 전용 수집과 **완전히 같다**.
-    2. 필터를 안 거쳐도 비-US 행은 quality 가 SUPPLEMENTAL* 이라 게이트 계산에서 빠진다
-       (``read_us_event_soon`` 의 공식-일정-only 규칙).
+    1. ``filter_rows_by_country`` 를 거친 넓힌 수집은 US 전용 수집과 **같은 이벤트**다.
+    2. 필터를 안 거쳐도 비-US 행은 quality 가 SUPPLEMENTAL* 이라 공식-일정-only 게이트에서 빠진다
+       (브리핑 캘린더·게이트 판독은 Rust ``desk_collect::us_market_brief`` 의 몫이다).
     """
-    from stockbot.analysis.us_market_brief import (
-        US_MARKET_BRIEF_FILENAME,
-        _project_official_macro_rows,
-        read_us_event_soon,
-    )
     from stockbot.markets.us.sources.official_macro_releases import filter_rows_by_country
 
     us_only, _ = _ff_collect()
     widened, _ = _ff_collect(countries=_WIDE_COUNTRIES)
 
-    assert _project_official_macro_rows(filter_rows_by_country(widened)) == (
-        _project_official_macro_rows(us_only)
+    assert sorted(row["event_id"] for row in filter_rows_by_country(widened)) == sorted(
+        row["event_id"] for row in us_only
     )
-
-    def _verdict(rows: list[dict]) -> bool | None:
-        (tmp_path / US_MARKET_BRIEF_FILENAME).write_text(
-            json.dumps({"econ_calendar": _project_official_macro_rows(rows)}), encoding="utf-8"
-        )
-        return read_us_event_soon(tmp_path, now=datetime(2026, 8, 31, 1, 0, tzinfo=UTC))
-
-    # 8/31(KST 9/1) 창에는 공식 미국 일정이 없다 — 유럽·중국 행이 그날을 이벤트일로 만들면 안 된다.
-    assert _verdict(us_only) is False
-    assert _verdict(widened) is False
     assert all(
         str(row.get("quality") or "").startswith("SUPPLEMENTAL")
         for row in widened if row["country"] != "US"

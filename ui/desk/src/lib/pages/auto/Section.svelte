@@ -5,8 +5,9 @@
    * 상태 줄은 말줄임 없이 접힌다.
    * `observe` = 서버가 이 구획 값에 실어 보낸 권한 코드 — 판단 권한 0 이면 제목 옆에 관측 표지 하나(러너가 읽지 않는 연구·관측 구획,
    * desk ↔ runner parity 2). 모르는 코드·없는 코드면 표지 없음.
+   * 제목 단계는 감싼 구획에서 이어받는다(문맥 `section-level`, 기본 2 — 2026-10-14 종목분석 한 문서: 절 안에 든 구획은 h3 · 작은 머리).
    */
-  import type { Snippet } from 'svelte';
+  import { getContext, setContext, type Snippet } from 'svelte';
   import { router } from '../../router.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import ObserveMark from '../../widgets/state/ObserveMark.svelte';
@@ -27,12 +28,16 @@
     observe?: string | null;
     children: Snippet;
   } = $props();
+
+  const level: number = getContext<number | undefined>('section-level') ?? 2;
+  setContext('section-level', level + 1);
+  const tag = `h${Math.min(level, 6)}`;
 </script>
 
 <section class="zone" aria-labelledby="zone-{id}-t" data-zone={id}>
   <header class="zh">
     <div class="ttl">
-      <h2 id="zone-{id}-t">{title}</h2>
+      <svelte:element this={tag} id="zone-{id}-t" class="zt" class:sub={level > 2}>{title}</svelte:element>
       <ObserveMark code={observe} label={title} />
     </div>
     {#if meta}
@@ -74,7 +79,7 @@
     min-width: 0;
   }
 
-  h2 {
+  .zt {
     min-width: 0;
     font-size: var(--fs-18);
     font-weight: 600;
@@ -82,6 +87,11 @@
     letter-spacing: -0.01em;
     color: var(--ink);
     overflow-wrap: anywhere;
+  }
+
+  /* 절 안에 든 구획(h3) — 절 머리보다 한 단 작게. */
+  .zt.sub {
+    font-size: var(--fs-15);
   }
 
   .meta {

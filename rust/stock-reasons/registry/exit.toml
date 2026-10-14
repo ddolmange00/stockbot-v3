@@ -1,0 +1,174 @@
+# 청산 기계(de 판단 층 exit · 판단 층 설계 부록 C) — 보호 매도 · 재량 청산 · 평단 기준 청산과 그 보류 · 기록.
+# 지금 철자 = manage.rs Cause::code. 표(strategies/judge/exit.toml)의 행 code 가 이 파일에서 풀린다.
+# 같은 문자열을 다른 기계도 쓰는 곳은 same_as(뜻이 같음)로 잇는다.
+[owner]
+id = "exit"
+ko = "청산 기계"
+
+[[reason]]
+code = "ADVERSE_DISCLOSURE"
+ko = "악재 공시 — 전량 보호 매도"
+detail = "진입 뒤 쓸 수 있게 된 악재 공시가 있다"
+kind = "decision"
+severity = "warn"
+measure = ["exit_attribution"]
+family = "protective"
+legacy = true
+
+[[reason]]
+code = "PROTECTION_DEADLINE"
+ko = "보호 시한이 지나도록 이탈에 답이 없음 — 보호 매도"
+kind = "decision"
+severity = "warn"
+measure = ["exit_attribution"]
+family = "protective"
+legacy = true
+
+[[reason]]
+code = "PROTECTIVE_STOP"
+ko = "손절선 이탈 — 보호 매도"
+kind = "decision"
+severity = "warn"
+measure = ["exit_attribution"]
+family = "protective"
+same_as = "pm:PROTECTIVE_STOP"
+legacy = true
+
+[[reason]]
+code = "FAILED_BREAKOUT"
+ko = "실패 돌파 — 15분봉 종가가 피벗 아래(돌파 봉 저가 이탈 뒤) 전량 매도"
+kind = "decision"
+severity = "warn"
+measure = ["exit_attribution"]
+family = "protective"
+legacy = true
+
+[[reason]]
+code = "HUMAN_PROTECT"
+ko = "사람의 보호 명령 — 전량 매도"
+kind = "decision"
+severity = "warn"
+measure = ["exit_attribution"]
+family = "protective"
+legacy = true
+
+[[reason]]
+code = "HUMAN_REDUCE"
+ko = "사람의 보호 명령 — 일부 매도"
+kind = "decision"
+severity = "notice"
+measure = ["exit_attribution"]
+family = "protective"
+legacy = true
+
+[[reason]]
+code = "AFTER_H_BREACH"
+ko = "시간외 저가가 손절선 아래로 이탈 — 그 세션에서 보호 매도"
+detail = "연장 세션 누적 저가가 손절선에서 진입 변동폭의 일정 비율을 뺀 값 아래로 갔다"
+kind = "decision"
+severity = "warn"
+measure = ["exit_attribution"]
+family = "protective"
+same_as = "extended:AFTER_H_BREACH"
+legacy = true
+
+[[reason]]
+code = "ANTICIPATORY_STOP"
+ko = "선제 손절 — 구조 이탈이 이어지고 거래량이 붙음"
+detail = "동결된 구조 수준 아래 종가가 정해진 횟수 연속, 마지막은 상대 거래량 하한 이상"
+kind = "decision"
+severity = "notice"
+measure = ["exit_attribution"]
+legacy = true
+
+[[reason]]
+code = "THESIS_INVALIDATED"
+ko = "스타터의 시나리오 무효 — 스타터 청산"
+kind = "decision"
+severity = "notice"
+measure = ["exit_attribution"]
+family = "thesis_invalidated"
+same_as = "no_trade:THESIS_INVALIDATED"
+legacy = true
+
+[[reason]]
+code = "EXIT_BY_AVG_STOP_LOSS"
+ko = "무효선 종가 이탈 확정 — 평단 아래 전량 손절 청산"
+detail = "확정된 결정은 보유분이 닫힐 때까지 매 체결가에 다시 시도된다"
+kind = "decision"
+severity = "notice"
+measure = ["exit_attribution"]
+legacy = true
+
+[[reason]]
+code = "EXIT_BY_AVG_TAKE_PROFIT"
+ko = "무효선 종가 이탈 확정 — 평단 이상 익절 · 본절 청산"
+detail = "확정된 결정은 보유분이 닫힐 때까지 매 체결가에 다시 시도된다"
+kind = "decision"
+severity = "notice"
+measure = ["exit_attribution"]
+legacy = true
+
+[[reason]]
+code = "PM_TP_ZONE_REJECT"
+ko = "강한 저항 존 거부 — 평단 위 전량 익절"
+detail = "15분봉 종가가 존 하단에서 버퍼를 뺀 값 아래로 닫혔다"
+kind = "decision"
+severity = "notice"
+measure = ["exit_attribution"]
+same_as = "zone:PM_TP_ZONE_REJECT"
+legacy = true
+
+[[reason]]
+code = "TARGET_REACHED"
+ko = "계획 목표가 도달 — 전량 청산"
+kind = "decision"
+severity = "notice"
+measure = ["exit_attribution"]
+retired = { since = "2026-10-14", why = "리드 결정 K3 — 옛 판 전용 청산 단 퇴역(정민님 10-06 목표 · 시간 청산 폐지), 옛 기록 읽기용" }
+legacy = true
+
+[[reason]]
+code = "CLOSE_CONFIRM_BREAK"
+ko = "종가 확정 구조 이탈 — 청산"
+kind = "decision"
+severity = "notice"
+measure = ["exit_attribution"]
+retired = { since = "2026-10-14", why = "리드 결정 K3(K2 흡수) — 무효선 종가 판정(평단 기준 청산)으로 대체, 옛 기록 읽기용" }
+legacy = true
+
+[[reason]]
+code = "X_CONFIRM_NOT_READY"
+ko = "오늘 무효선 종가 판정에 쓸 체결가가 아직 행동 가능하지 않음 — 보류"
+kind = "wait"
+severity = "notice"
+measure = ["exit_attribution", "data_health"]
+legacy = true
+
+[[reason]]
+code = "DATA_NOT_ACTIONABLE"
+ko = "결정에 읽은 봉 · 체결가를 쓸 수 없어 보류"
+kind = "wait"
+severity = "notice"
+measure = ["exit_attribution", "data_health"]
+same_as = "gate:DATA_NOT_ACTIONABLE"
+legacy = true
+
+[[reason]]
+code = "INVALIDATION_JUDGEMENT"
+ko = "무효선 종가 판정 기록 — 판정 가격과 그날 실제 종가"
+detail = "매도가 아니다. 판정 가격 · 실제 종가 · 차이를 나란히 남긴다"
+kind = "record"
+severity = "info"
+measure = ["exit_attribution"]
+legacy = true
+
+[[reason]]
+code = "EXIT_SUPERSEDED"
+ko = "같은 틱의 다른 매도에 밀려 내지 않은 매도({code})"
+detail = "판단 층 새 기록(같은 틱 매도 경합). 표의 철자는 이 코드와 밀린 사유 코드 인자다"
+kind = "record"
+severity = "info"
+measure = ["exit_attribution"]
+family = "superseded"
+args = { code = "reason" }

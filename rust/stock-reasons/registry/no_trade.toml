@@ -1,0 +1,97 @@
+# 미진입 사유(stock-runtime NoTradeReason, IMP-70 §15 · STRATEGY §11) — 닫힌 목록. 순서가 계약이다(집계가 이 순서로 돈다).
+# 새 코드는 §15 개정으로 끝에만 더한다. 정본은 이 파일 — host 와 attribution 의 거울 정의는 이 enum 을 쓴다.
+[owner]
+id = "no_trade"
+ko = "미진입 기록"
+closed = "NoTradeCode"
+
+[[reason]]
+code = "DATA_NOT_READY"
+same_as = "gate:DATA_NOT_READY"
+ko = "데이터 준비 안 됨"
+detail = "결정 시각에 판단에 쓸 데이터가 늦거나 없거나 어긋났다"
+kind = "refuse"
+severity = "notice"
+measure = ["no_trade"]
+legacy = true
+
+[[reason]]
+code = "FAMILY_MISMATCH"
+same_as = "entry:FAMILY_MISMATCH"
+ko = "가격 행동 유형 불일치"
+detail = "후보가 이 패키지가 매매하는 가격 행동 유형이 아니었다"
+kind = "refuse"
+severity = "info"
+measure = ["no_trade"]
+legacy = true
+
+[[reason]]
+code = "ENTRY_NOT_TRIGGERED"
+same_as = "entry:ENTRY_NOT_TRIGGERED"
+ko = "진입 조건 미충족"
+detail = "진입 조건이 끝내 서지 않았다 — 셋업이 셋업으로 남음"
+kind = "wait"
+severity = "info"
+measure = ["no_trade"]
+legacy = true
+
+[[reason]]
+code = "SAFETY_DENY"
+same_as = "gate:SAFETY_DENY"
+ko = "안전 거부"
+detail = "안전 관문이 거부했다 — 킬 스위치 · 위험 관리 · 보호 규칙"
+kind = "refuse"
+severity = "warn"
+measure = ["no_trade"]
+legacy = true
+
+[[reason]]
+code = "CAPITAL_DENY"
+same_as = "gate:CAPITAL_DENY"
+ko = "자본 거부"
+detail = "전략은 들어가려 했으나 계좌가 줄 자본이 없었다"
+kind = "refuse"
+severity = "notice"
+measure = ["no_trade"]
+legacy = true
+
+[[reason]]
+code = "LIQUIDITY_DENY"
+same_as = "gate:LIQUIDITY_DENY"
+ko = "유동성 거부"
+detail = "유동성이나 호가 간격 때문에 의도한 수량을 매매할 수 없었다"
+kind = "refuse"
+severity = "notice"
+measure = ["no_trade"]
+legacy = true
+
+[[reason]]
+code = "EXPIRED"
+distinct = "후보의 유효기간 만료 — 데스크 명령의 유효 시간 만료(desk)와 다른 뜻"
+ko = "만료"
+detail = "진입 전에 후보의 유효기간이 끝났다"
+kind = "refuse"
+severity = "info"
+measure = ["no_trade"]
+legacy = true
+
+[[reason]]
+code = "COMPETING_OPPORTUNITY"
+same_as = "arbitration:COMPETING_OPPORTUNITY"
+ko = "다른 기회에 밀림"
+detail = "자본이 앞 순위의 다른 후보에게 갔다"
+kind = "refuse"
+severity = "info"
+measure = ["no_trade"]
+legacy = true
+
+[[reason]]
+code = "THESIS_INVALIDATED"
+ko = "진입 전 논지 무효"
+detail = "진입 전에 패키지의 무효 조건이 서서 후보가 닫혔다"
+kind = "refuse"
+severity = "notice"
+measure = ["no_trade"]
+family = "thesis_invalidated"
+legacy = true
+same_as = "exit:THESIS_INVALIDATED"

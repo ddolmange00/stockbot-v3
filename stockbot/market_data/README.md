@@ -5,7 +5,7 @@
 
 ```
 원시 봉·체결 ─▶ 봉 집계·리샘플 ─▶ 무결성/품질 게이트(STALE·CORRUPT·누락봉)
-   ─▶ 지표(ATR·RSI·MA·볼린저) ─▶ 시장 상태(레짐·breadth·섹터 RS·테마·이벤트 창) ─▶ 스캔·진입·측정
+   ─▶ 지표(ATR·RSI·MA·볼린저) ─▶ 시장 상태(레짐·breadth·섹터 RS·테마) ─▶ 스캔·진입·측정
 ```
 
 - 입력: 일봉/분봉 OHLCV · 실시간 체결 프레임 · 전시장 일봉 패널
@@ -29,7 +29,6 @@
 | `market_context/theme_cluster.py` | `detect_theme_clusters` · `assign_theme_membership` · `tokenize_title` | 뉴스 제목 기반 테마/이벤트 클러스터(랭킹 비개입) | `app`, `strategies`, `learning`, `analysis` |
 | `sector_rs.py` | `compute_sector_rs_map` · `SectorRsLookup` · `normalize_sector_strength` | 섹터 상대강도(횡단면 컨텍스트 신호) | `app`, `markets`, `strategies` |
 | `factor_momentum.py` | `compute_residual_momentum_value` · `compute_residual_momentum_map` · `compute_dynamic_momentum_value` | 잔차·동적 모멘텀 횡단면 팩터 | `markets`, `strategies`, `analysis` |
-| `event_windows.py` | `active_event_windows` · `event_window_tag` · `msci_rebalance_session` | 결정 시각이 일정 이벤트 창 안인지 판정(순수) | `app`, `markets`, `learning`, `analysis` |
 | `macro_release_store.py` | `MacroReleaseStore` | 공식 매크로 릴리즈 관측 append-only 스토어 | `app`, `surface`, `analysis` |
 
 ## 계약·불변식
@@ -46,13 +45,14 @@
 
 ## 테스트
 
-`tests/unit/` — `test_bar_integrity.py`, `test_daily_indicators.py`, `test_quant_market_regime.py`, `test_market_breadth.py`, `test_breadth_internals.py`, `test_sector_rs.py`, `test_factor_momentum.py`, `test_event_windows.py`, `test_historical_replay.py`
+`tests/unit/` — `test_bar_integrity.py`, `test_daily_indicators.py`, `test_quant_market_regime.py`, `test_market_breadth.py`, `test_breadth_internals.py`, `test_sector_rs.py`, `test_factor_momentum.py`, `test_historical_replay.py`
 
 ## 알려진 한계
 
 - 1분봉 → 상위 TF 리샘플·실시간 1분봉 집계·리플레이 피드(`bars/`·`feed/`)는 Rust(`stock-data` `resample.rs`·`stock-stream`)가 정본이라 Python 사본은 STR-25 에서 삭제됐다.
 - `factor_momentum.py` 가 커널 SSOT 다(구 재수출 셔틀 `../strategies/signals/factors/factor_momentum.py` 는 STR-25 삭제).
 - 미장 펀넬 게이트 `us_gates.py`(룩어헤드 컷·봉 무결성·유동성)는 소비자(구 US 표시 스캔, STR-25 S4)와 함께 STR-25 정리(2026-10-04)에서 삭제 — 정본 = Rust `stock-data` `quality.rs`.
+- 이벤트 창 커널 `event_windows.py` 는 마지막 소비자(미장 브리핑·국장 실적 캘린더 — Rust `stock-surface desk-collect`, 2026-10-14)와 함께 삭제 — 정본 = Rust `stock-data` `event_windows.rs`.
 
 ## 관련 문서
 

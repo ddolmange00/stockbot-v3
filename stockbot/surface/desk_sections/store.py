@@ -8,9 +8,9 @@ the market-data axes write and from what this store carries:
   producer is retired, seeded once from the last legacy export (``origin = LEGACY_FROZEN``,
   ``seed.py``). ``payload`` is the section's JSON exactly as the legacy export carried it.
 * ``observation(name, payload, content_hash, revision, fetched_at_utc)`` — what the collector
-  observed that is not a durable file: the network axes (``build.NETWORK_AXES``, each fetched only
-  when its TTL is due), the job's own facts (trading mode, order-gate verdict, resolved roots) and
-  the XKRX holiday table. ``fetched_at_utc`` is when the axis was last fetched (the TTL clock),
+  observed that is not a durable file: the network axes (written by the Rust collector
+  ``stock-surface desk-collect``, each fetched only when its TTL is due), the job's own facts
+  (trading mode, order-gate verdict, resolved roots) and the XKRX holiday table (this Python job). ``fetched_at_utc`` is when the axis was last fetched (the TTL clock),
   moved even when the content is unchanged; ``revision`` moves only when the content changes.
 * ``meta`` — ``schema`` (``desk_sections.v2``), ``surface_schema`` (``surface_snapshot.v1``, the
   section contract), ``store_id`` (fixed at creation), ``revision`` (bumped once per publish that

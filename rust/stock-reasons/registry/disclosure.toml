@@ -1,0 +1,193 @@
+# 공시(stock-filings · composition disclosure.rs · 외부 맥락) — 공시 창 판정 못 함 원인, 공시 요지 · 외부 맥락 근거의 거부.
+[owner]
+id = "disclosure"
+ko = "공시"
+
+[[reason]]
+code = "NO_DISCLOSURE_SNAPSHOT"
+ko = "쓸 수 있는 공시 스냅숏이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "disclosures"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DISCLOSURE_LIST_SHORT"
+ko = "공시 목록이 창을 다 덮지 못함"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "disclosures"
+legacy = true
+
+[[reason]]
+code = "DISCLOSURE_LIST_MISSING"
+ko = "공시 목록이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "disclosures"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DISCLOSURE_SOURCE_UNSUPPORTED"
+ko = "이 시장 · 종목에 공시 원천이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNSUPPORTED"
+input = "disclosures"
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "US_8K_COVERAGE_UNSTATED"
+ko = "미장 8-K 수집 범위가 기록되지 않음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "edgar_8k"
+markets = ["US"]
+market_note = "미장 8-K 공시 창"
+legacy = true
+
+[[reason]]
+code = "INSUFFICIENT_COVERAGE"
+ko = "외부 맥락 원천 적용 범위 부족"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "disclosures"
+legacy = true
+
+[[reason]]
+code = "BUNDLE_IDENTITY_MISMATCH"
+ko = "외부 맥락 묶음의 종목 · 식별이 맞지 않음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "EXTERNAL_CONTEXT_INVALIDATED"
+ko = "외부 맥락이 무효가 됨"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "EXTERNAL_CONTEXT_NOT_APPLIED"
+ko = "외부 맥락을 적용하지 않음"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "EXTERNAL_CONTEXT_NO_EXIT_AUTHORITY"
+ko = "외부 맥락은 청산 권한이 없음 — 해석과 설명만"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "RECEIVED_AT_MISSING"
+ko = "근거 수신 시각이 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "EVIDENCE_AFTER_CUTOFF"
+ko = "근거가 기준 시각 뒤 — 쓰지 않음"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "SYMBOL_MISMATCH"
+ko = "근거의 종목이 다름"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "EVIDENCE_UNUSABLE"
+ko = "근거를 쓸 수 없는 상태"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "SCORE_INVALID"
+ko = "근거 점수가 유효하지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "CONFIDENCE_INVALID"
+ko = "근거 확신도가 유효하지 않음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "CONFIDENCE_ZERO"
+ko = "근거 확신도가 0"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "EVIDENCE_ID_MISSING"
+ko = "근거 식별자가 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "FETCH_FAILED"
+ko = "원문 받기 실패"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "disclosures"
+legacy = true
+
+[[reason]]
+code = "TOO_SHORT"
+ko = "원문이 너무 짧음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "news"
+legacy = true

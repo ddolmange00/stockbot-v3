@@ -1,7 +1,7 @@
 /**
  * 주소 규칙 — plan/UI.md §3.
  *   /brief(/calendar|/events|/reports) · /auto/kr|us|portfolio|review · /discover/candidates|watch|screener
- *   /analysis/:market/:symbol/:tab(9) · /account(/fills|/plan) · /system/status|data|requests|logs
+ *   /analysis/:market/:symbol/:절(13 + 요약 · 차트 크게, 옛 탭 주소는 절로 넘김) · /account(/fills|/plan) · /system/status|data|requests|logs
  *   /atlas/map|graph|knowledge|library · 흐름 지도 진입 /atlas/map/:market(/:섹터 이름) — 시장 KR|US, 이름은 브리핑 섹터(§5.7.2)
  * 종목분석의 시장은 종목 데이터(검색 결과의 analysis_market)가 정한다 — 라우터는 받은 값을 그대로 쓴다.
  * 개발 빌드의 `?fixtures=` 는 앱 안 이동에서 유지되고, `?d=` 는 열린 드로어(§4.5)를 기록한다.
@@ -12,7 +12,7 @@
 import { tick } from 'svelte';
 import { reducedMotion } from './shell/motion';
 import type { FixtureVariant } from './data/protocol';
-import { PAGE_IDS, pageDef, isBareDefault, defaultTab, tabPath, type PageId } from './nav';
+import { LEGACY_ANALYSIS_TAB, PAGE_IDS, pageDef, isBareDefault, defaultTab, tabPath, type PageId } from './nav';
 import { readString, writeString } from './storage';
 
 export type Route =
@@ -114,6 +114,8 @@ export function parsePath(rawPath: string, memory: RouteMemory): Resolution {
         if ('route' in resolved && resolved.route.kind === 'page' && resolved.route.symbol) {
           return { redirect: lastAnalysis };
         }
+        // 개편 전 탭 주소로 저장된 마지막 종목 — 옮겨 간 절 주소로 한 번 넘긴다.
+        if ('redirect' in resolved && resolved.redirect.startsWith('/analysis/')) return { redirect: resolved.redirect };
       }
       return { route: { kind: 'page', page, tab: 'overview', market: null, symbol: null } };
     }
@@ -122,6 +124,9 @@ export function parsePath(rawPath: string, memory: RouteMemory): Resolution {
     const market = decode(seg[1]);
     const symbol = decode(seg[2]);
     const tab = seg[3];
+    // 2026-10-14 전 탭 주소(재무·수급·컨센서스·관계·시나리오)는 그 내용이 옮겨 간 절로 넘긴다 — 옛 링크·저장된 마지막 주소가 그대로 열린다.
+    const moved = LEGACY_ANALYSIS_TAB[tab];
+    if (market && symbol && moved) return { redirect: `/analysis/${seg[1]}/${seg[2]}/${moved}` };
     if (!market || !symbol || !hasTab(page, tab)) return { route: { kind: 'notfound', path } };
     return { route: { kind: 'page', page, tab, market, symbol } };
   }

@@ -52,6 +52,11 @@ path = "src/bin/verify_platform_100.rs"
 name = "stockctl"
 path = "src/bin/stockctl.rs"
 
+# One stockctl child (collector or Toss reader) kept up without the stack (`supervisor::standalone`).
+[[bin]]
+name = "stock-standalone"
+path = "src/bin/stock-standalone.rs"
+
 # Scheduled-task launcher: runs a wrapper without a window and returns its exit
 # code (`conhost --headless` returned 0 for every child). std only.
 [[bin]]
@@ -94,6 +99,9 @@ stock-strategy = { path = "../stock-strategy" }
 stock-data = { path = "../stock-data" }
 stock-execution = { path = "../stock-execution" }
 stock-position = { path = "../stock-position" }
+# The reason-code registry (STAGE-BOUNDARIES §5): the judgment layer's code catalogue the host
+# hands to the table loader, the desk dictionary, and the closed no-trade list the surface pins.
+stock-reasons = { path = "../stock-reasons" }
 # Stage-1 analysis of every instrument (plan/UI.md §19): the overview reads its lake rows.
 stock-analysis = { path = "../stock-analysis" }
 # The runner's DAT-24 inputs resolve their tickers through the committed
@@ -134,6 +142,8 @@ axum = { workspace = true }
 reqwest = { workspace = true }
 brotli = { workspace = true }
 flate2 = { workspace = true }
+# desk_collect::xmltree: the market-data axes' XML (public figure feeds, DART CORPCODE.xml).
+quick-xml = { workspace = true }
 
 [dev-dependencies]
 # WebSocket client for the `/ws/v1` tests; both are already workspace dependencies.

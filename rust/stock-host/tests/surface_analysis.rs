@@ -1950,6 +1950,14 @@ fn chart_overlays_follow_the_served_bars() {
         "{poc}"
     );
     assert!(o["swings"]["pivots"].is_array());
+    // Period returns (G5, 2026-10-14): the last close 112 900 against the closes 5·21·63·126 sessions
+    // back (series bars 124 · 108 · 66 · 3); 252 sessions is beyond the 130 bars, so `y1` is null with its reason.
+    let pr = &o["period_returns"];
+    assert_eq!(pr["w1"], json!(0.44), "{pr}");
+    assert_eq!(pr["m1"], json!(1.9), "{pr}");
+    assert_eq!(pr["m3"], json!(5.91), "{pr}");
+    assert_eq!(pr["m6"], json!(12.56), "{pr}");
+    assert!(pr["y1"].is_null() && !pr["y1_blank_reason"].is_null(), "{pr}");
     assert!(
         o["range_52w"]["blank_reason"]
             .as_str()
