@@ -37,6 +37,7 @@ mod drain;
 mod effect;
 mod ext;
 mod human;
+mod invalid;
 mod kill;
 mod ladder_mark;
 mod levels;
@@ -61,8 +62,8 @@ use stock_features::{
 };
 use stock_judge::catalogue::{Catalogue, NameKind};
 use stock_judge::machines::{
-    Exit, Extended, Gate, Ladder, LadderRearm, Pm, Scenario, ZoneAdd, ZoneResist, ZoneSupport,
-    ZoneTp,
+    Exit, Extended, Gate, Invalid, Ladder, LadderRearm, Pm, Scenario, ZoneAdd, ZoneResist,
+    ZoneSupport, ZoneTp,
 };
 use stock_judge::{AtomMatrix, Cell, Decisions, Machine, MatrixInputBuilder, Outcome, TableSet};
 use stock_strategy::eval::{Column, Kleene};
@@ -284,6 +285,12 @@ impl Judgment {
         ] {
             let read = resolve::<lot::LotCtx<'static>>(catalogue, machine, "bar", predicates)?;
             reads.insert((machine, "bar"), read);
+        }
+        // The core invalidation's freeze event and its bar.
+        for event in ["freeze", "bar"] {
+            let predicates = set.invalid.predicates_for(Some(event));
+            let read = resolve::<lot::LotCtx<'static>>(catalogue, Invalid::ID, event, predicates)?;
+            reads.insert((Invalid::ID, event), read);
         }
         for event in ["zone_strengthen", "zone_weaken"] {
             let predicates = set.scenario.predicates_for(Some(event));

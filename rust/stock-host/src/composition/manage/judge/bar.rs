@@ -22,14 +22,15 @@
 //!     low, the V4 structure.
 //! 11. Stage 1, the zone machine (`zone.rs`) on a playbook ladder lot's judgeable bar: its
 //!     moves, revisions, records and withdrawn legs before anything else reads the lot (lead
-//!     10-14) — then the core invalidation (its own step until its slice) and the PB-BRK
+//!     10-14) — then the core invalidation's freeze event (`invalid.rs`) and the PB-BRK
 //!     breakout bar.
 //!
 //! # Stage 2
 //!
-//! The exit and pm machines on the moved lot; a weak zone rejection's record once the variant's
-//! raises are priced; compose over them and the zone's four sub-machines (the zone's own effects
-//! are stage 1's).
+//! The exit, pm and invalid machines on the moved lot; a weak zone rejection's record once the
+//! variant's raises are priced; compose over them and the zone's four sub-machines (the zone's
+//! own effects are stage 1's); the core invalidation's records and withdrawals, unless the bar's
+//! sell is the zone's take-profit (lead 10-14 Q4).
 //!
 //! # After compose
 //!
@@ -46,7 +47,7 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::{Price, RoundMode};
 use stock_domain::quality::Quality;
 use stock_features::{DecisionPrice, Sources};
-use stock_judge::machines::{Exit, Pm, PmState, ZoneAdd};
+use stock_judge::machines::{Exit, Invalid, Pm, PmState, ZoneAdd};
 use stock_judge::{
     Action, Decisions, Machine, MachineDecisions, Outcome, PlannedSell, RaiseContext, RowRef,
     Subject, Verb, compose_add, decide_batch, settle,
@@ -62,12 +63,12 @@ use stock_strategy::playbook::pm::{self as playbook_pm, PmParams, RaiseReason, T
 use stock_strategy::registry::capability::CapabilityId;
 
 use super::super::{
-    AddContext, BarView, Cause, Forecast, Grid, HoldReason, InstrumentGates, InvalidStep, Judge,
-    ManageError, ManagedLot, PyramidBar, SWING_LOW, SWINGS, TICK_RVOL, Work, actionable, arms,
-    bar_timeframe, before_rebase, deadline_passed, exit_forecast, fact_event_id, feed_price,
-    freeze_breakout, gates_of, hold, in_invalidation_zone, invalid_step, ladder_facts,
-    lot_playbook, mom_day_low, note_session, note_unjudged, observation, observe_focus,
-    readable_bars, session_activity, suspect_unrebased, tape_error, to_f64, worse_of, zone_fact,
+    AddContext, BarView, Cause, Forecast, Grid, HoldReason, InstrumentGates, Judge, ManageError,
+    ManagedLot, PyramidBar, SWING_LOW, SWINGS, TICK_RVOL, Work, actionable, arms, bar_timeframe,
+    before_rebase, deadline_passed, exit_forecast, fact_event_id, feed_price, freeze_breakout,
+    gates_of, hold, in_invalidation_zone, ladder_facts, lot_playbook, mom_day_low, note_session,
+    note_unjudged, note_unjudged_cause, observation, observe_focus, readable_bars,
+    session_activity, suspect_unrebased, tape_error, to_f64, worse_of, zone_fact,
 };
 use super::close::{CloseFacts, judged_close, record_judged_close};
 use super::effect::{self, Feed, Issuer, Raise, Sell, Under};
@@ -88,7 +89,7 @@ pub(super) const EMPTY_LADDER_FACTS: LadderFacts = LadderFacts {
 };
 
 /// The level functions a bar's raise may name.
-const BAR_LEVELS: [&str; 7] = [
+const BAR_LEVELS: [&str; 10] = [
     "breakeven",
     "hl_less_cushion",
     "d1_ema_switch",
@@ -96,6 +97,9 @@ const BAR_LEVELS: [&str; 7] = [
     "mom_day_low",
     "h_prime",
     "m15_swing_low_since_fill",
+    "brk_b2_raise",
+    "rev_r2_raise",
+    "entry_bar_low",
 ];
 
 /// A playbook lot's variant on a bar (`playbook_stop`).
@@ -569,7 +573,7 @@ pub(in crate::composition::manage) fn bar_tick(
             note_unjudged(lot, "MOM_M3_TRAIL", !since, now);
         }
     }
-    let mut ladder = match &package.ladder {
+    let ladder = match &package.ladder {
         Some(spec) if actionable(quality) => Some(ladder_facts(
             lot,
             input.bars,
@@ -650,51 +654,29 @@ pub(in crate::composition::manage) fn bar_tick(
             },
         )?;
     }
-    // A zone take-profit asked (r3, t2): the tag's early exit returned before the core
-    // invalidation.
-    let zone_sells = zone.as_ref().is_some_and(|stage| {
-        stage
-            .machines
-            .iter()
-            .flat_map(|machine| machine.decided.iter())
-            .any(|decided| {
-                decided
-                    .actions
-                    .iter()
-                    .any(|action| action.verb == Verb::SellDiscretionary)
-            })
-    });
-    // The core invalidation: its own step until its slice.
-    if !zone_sells
-        && judge.session_ok
+    // The core invalidation (invalid.rs): a playbook package's lot whose playbook resolves to
+    // none is said so (W2-8, 84 10-14 — never a silent skip); a playbook lot's freeze event.
+    if judge.session_ok
         && actionable(quality)
-        && let Some(spec) = package.ladder
-        && let Some(rule) = spec.playbooks
-        && let Some((facts, _)) = ladder.as_mut()
-        && let Some(first) = lot.memory.first_fill_ns
+        && let Some(rule) = package.ladder.and_then(|spec| spec.playbooks)
     {
-        let daily_atr = facts.daily_atr;
-        if let Some(playbook) = facts.playbook.as_mut() {
-            let step = InvalidStep {
-                rule: &rule,
-                first,
-                now,
-                close,
-                daily_atr,
-                add_context,
-                read: &read,
-                source_seq: view.delivery_seq,
-            };
-            invalid_step(
-                work,
-                lot,
-                (view, input.bars, input.calendar),
-                (&judge, account),
-                &step,
-                playbook,
-            )?;
-        }
+        let unresolved = lot_playbook(lot, &rule).is_none();
+        note_unjudged_cause(lot, "INVALIDATION", "PLAYBOOK_UNRESOLVED", unresolved, now);
     }
+    let invalid = if is_playbook {
+        Some(super::invalid::decide(
+            work,
+            lot,
+            package,
+            input,
+            &facts,
+            price,
+            (&instrument, account),
+            now,
+        )?)
+    } else {
+        None
+    };
     let higher_low_end = ladder.and_then(|(_, end)| end);
     // The PB-BRK breakout bar is frozen at the first decision after the fill.
     if actionable(quality) {
@@ -797,6 +779,14 @@ pub(in crate::composition::manage) fn bar_tick(
             .map(|(_, price)| *price)
     };
     let mut machines = machines;
+    // The core invalidation, decided where invalid_step ran (invalid.rs).
+    let readings = match invalid {
+        Some((decided, readings)) => {
+            machines.push(decided);
+            readings
+        }
+        None => Default::default(),
+    };
     if let Some(mut stage) = zone {
         // A weak rejection's revision and record, against the PM variant's own raise this bar
         // (lead 10-14: subsumed / under the stop measured).
@@ -836,17 +826,42 @@ pub(in crate::composition::manage) fn bar_tick(
             filter_each: !is_playbook,
         },
     )?;
-    // The zone's effects were stage 1's.
+    // The zone's effects were stage 1's; the core invalidation's are applied below.
     if let Some((row, action)) = settled
         .effects
         .iter()
-        .filter(|(row, _)| !row.machine.starts_with("zone."))
+        .filter(|(row, _)| !row.machine.starts_with("zone.") && row.machine != Invalid::ID)
         .find(|(_, action)| action.verb != Verb::Emit)
     {
         return Err(ManageError::Judgment(format!(
             "{row}: `{}` is not acted on a bar",
             action.verb.spelling()
         )));
+    }
+    // The core invalidation's records and withdrawals, before the bar's sell as invalid_step's
+    // were — none on a bar whose sell is the zone's take-profit (lead 10-14 Q4).
+    let zone_sell = settled
+        .sell
+        .as_ref()
+        .is_some_and(|planned| planned.row.machine.starts_with("zone."));
+    if !zone_sell
+        && let Some(invalid) = machines
+            .iter()
+            .find(|machine| machine.machine == Invalid::ID)
+    {
+        super::invalid::apply(
+            work,
+            lot,
+            invalid,
+            &readings,
+            &priced,
+            (&judge, account),
+            ZoneRead {
+                read: &read,
+                now,
+                source_seq: view.delivery_seq,
+            },
+        )?;
     }
 
     // ── the sell ──
