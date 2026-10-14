@@ -54,7 +54,7 @@ use super::super::{
     HumanSell, InstrumentGates, IssueContext, LADDER_LEG_PARTIAL, LAST_MINUTE, ManageError,
     ManageGates, ManageOutput, ManagedLot, ShortLeg, Work, absorb, absorb_noting, arms,
     backoff_holds, cancel_first, emit_add, emit_exit, escalate, feed_price, hold, hold_with,
-    observation, pm_link, reduce, vi_add_hold, withdrawable,
+    human_backed_off, observation, pm_link, reduce, vi_add_hold, withdrawable,
 };
 use super::request::{
     AddRequest, RaiseRequest, Request, RequestCtx, SellClass, SellOrigin, SellRequest,
@@ -266,10 +266,16 @@ pub(super) fn sell(
         return exit(work, lot, sell, under).map(|()| true);
     }
     let armed = lot.state.protection_due_ns().is_some();
-    let backoff = if sell.request.class == SellClass::Protective {
+    // A person's command its own refused sell holds — that command only, and inside its wait it
+    // lifts no park of the lot's (lead 6e 10-15, L1 · L2: `human_back_off`).
+    let own = match &sell.issuer {
+        Issuer::Human(command, _) => human_backed_off(lot, command, under.now),
+        Issuer::Machine | Issuer::Filing(_) | Issuer::HumanTp(_) => None,
+    };
+    let backoff = if own.is_none() && sell.request.class == SellClass::Protective {
         backoff_holds(lot, &under.context, under.now, sell.request.human)
     } else {
-        None
+        own
     };
     let (gated, unknowns) = gate(
         work,
