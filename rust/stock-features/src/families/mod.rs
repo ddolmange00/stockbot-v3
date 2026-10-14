@@ -83,6 +83,8 @@ pub(crate) fn make(name: &str, ctx: &Ctx<'_>, subjects: &[Subject]) -> Option<Ve
         "mark" => price::mark,
         "mark_raw" => price::mark_raw,
         "mark_actionable" => price::mark_actionable,
+        "close_window_print" => price::close_window_print,
+        "close_window_print_actionable" => price::close_window_print_actionable,
         "d1_close" => price::d1_close,
         "ema10_d1" => trend::ema10_d1,
         "ema20_d1" => trend::ema20_d1,
