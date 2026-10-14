@@ -7731,6 +7731,42 @@ pub(crate) fn refusal_code(refusal: &str) -> String {
     }
 }
 
+/// What a person's protective handoff (`REDUCE` · `EXIT`) waits on once the sell its command
+/// issued, `intent_id`, was refused `refusal` (lead 6e 10-15; `human_handoff_waits`, the desk's
+/// receipt, 84): `code` — the refusal's head as the runner reads it ([`refusal_code`] before its
+/// first `": "`: `OPPOSITE_ORDER_PENDING`, `PERMANENT_REJECT`, `NOT_SENT`, a preflight denial's
+/// reason); `cause` — `"<detail>: <intent id>"`, the detail the venue's own code under that head
+/// the desk words ([`REFUSAL_DETAIL_CODES`]: `OPPOSITE_BUY_KEPT`), else the venue code the head
+/// carries (`PERMANENT_REJECT: APBK0919` → `APBK0919`), else the head itself. A detail holds no
+/// `": "` and an intent id holds none: the intent is all after the first.
+pub(crate) fn refusal_wait(refusal: &str, intent_id: &str) -> (String, String) {
+    let read = refusal_code(refusal);
+    let (code, carried) = match read.split_once(": ") {
+        Some((head, rest)) => (head.to_owned(), Some(rest.to_owned())),
+        None => (read.clone(), None),
+    };
+    let detail = refusal_detail(refusal)
+        .or(carried)
+        .unwrap_or_else(|| code.clone());
+    (code, format!("{detail}: {intent_id}"))
+}
+
+/// The venue's own codes under a refusal's head the runtime and the desk word beside it (safety
+/// audit #6 LOW-2): a `SELL` not sent for a `BUY` it must not cancel.
+pub(crate) const REFUSAL_DETAIL_CODES: [&str; 1] =
+    [crate::execution::toss_venue::OPPOSITE_BUY_KEPT];
+
+/// A broker rejection record's `code` (`service::durable::chain::broker_rejection`) when it is
+/// one of [`REFUSAL_DETAIL_CODES`]; a deny, any other venue code and an unreadable record state
+/// none.
+pub(crate) fn refusal_detail(refusal: &str) -> Option<String> {
+    let record: serde_json::Value = serde_json::from_str(refusal).ok()?;
+    let code = record.get("code")?.as_str()?;
+    REFUSAL_DETAIL_CODES
+        .contains(&code)
+        .then(|| code.to_owned())
+}
+
 /// The wait after the `refusals`-th refusal in a row: the base, doubled per
 /// refusal after the first, never above the cap.
 fn backoff_wait_ns(refusals: u32) -> i64 {
@@ -12512,5 +12548,46 @@ mod tests {
         );
         assert_eq!(playbook_risk(Some(p(10_030)), average), None);
         assert_eq!(playbook_risk(None, average), None);
+    }
+
+    /// The receipt gap's spelling (lead 6e 10-15, 84): a protective handoff's wait is the
+    /// refusal's head, and `"<detail>: <intent>"` — the kept-`BUY` detail the desk words, the
+    /// venue code a permanent reject carries, else the head itself.
+    #[test]
+    fn a_refused_protective_sells_wait_is_its_head_then_its_detail_and_intent() {
+        let wait = |refusal: &str| refusal_wait(refusal, "pm:lot:HUMAN_PROTECT:1");
+        let spelled = |code: &str, cause: &str| (code.to_owned(), cause.to_owned());
+        assert_eq!(
+            wait(
+                r#"{"venue":"TOSS","class":"MARKET_STATE","refusal":"OPPOSITE_ORDER_PENDING","code":"OPPOSITE_BUY_KEPT","msg":"x"}"#
+            ),
+            spelled(
+                "OPPOSITE_ORDER_PENDING",
+                "OPPOSITE_BUY_KEPT: pm:lot:HUMAN_PROTECT:1"
+            )
+        );
+        assert_eq!(
+            wait(
+                r#"{"venue":"TOSS","class":"MARKET_STATE","refusal":"OPPOSITE_ORDER_PENDING","code":"opposite-pending-order-exists","msg":""}"#
+            ),
+            spelled(
+                "OPPOSITE_ORDER_PENDING",
+                "OPPOSITE_ORDER_PENDING: pm:lot:HUMAN_PROTECT:1"
+            )
+        );
+        assert_eq!(
+            wait(
+                r#"{"venue":"KIS_PAPER","class":"PERMANENT_REJECT","refusal":"PERMANENT_REJECT","code":"APBK0919","msg":"x"}"#
+            ),
+            spelled("PERMANENT_REJECT", "APBK0919: pm:lot:HUMAN_PROTECT:1")
+        );
+        assert_eq!(
+            wait(r#"{"reason":"QUOTE_UNUSABLE","detail":"x"}"#),
+            spelled("QUOTE_UNUSABLE", "QUOTE_UNUSABLE: pm:lot:HUMAN_PROTECT:1")
+        );
+        assert_eq!(
+            wait("NOT_SENT"),
+            spelled("NOT_SENT", "NOT_SENT: pm:lot:HUMAN_PROTECT:1")
+        );
     }
 }
