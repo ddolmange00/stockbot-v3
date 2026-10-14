@@ -162,3 +162,27 @@ measure = ["ops_alert"]
 family = "refusal"
 args = { detail = "text?" }
 name_exempt = "증권사 거절 분류 철자(BrokerRefusal, 실거래 안전 수정 1987fa490) — 형제 RATE_LIMIT · PERMANENT_REJECT · AUTH 와 같은 이름 규칙"
+
+# 증권사 거절의 자기 거부(de 1be10cb80 — 영수증이 러너와 같은 규칙으로 읽는 거부 철자).
+
+[[reason]]
+code = "NOT_SENT"
+ko = "주문을 증권사로 보내지 않음"
+detail = "집행이 보내기 전에 주문을 거두었다 — 증권사에 이 주문은 없다. 뒤에 붙은 설명이 그 까닭"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "증권사 거절의 자기 거부 철자(broker_rejection · composition::manage::refusal_code, de 1be10cb80) — 형제 OPPOSITE_ORDER_PENDING · PERMANENT_REJECT 와 같은 이름 규칙"
+
+[[reason]]
+code = "ROW_REJECTED"
+ko = "증권사가 받은 주문을 거부함 — 체결 없음"
+detail = "주문 조회에서 그 주문이 거부 상태로 나왔다 — 증권사에서 이 주문은 끝났다"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "증권사 거절의 자기 거부 철자(broker_rejection · composition::manage::refusal_code, de 1be10cb80) — 형제 OPPOSITE_ORDER_PENDING · PERMANENT_REJECT 와 같은 이름 규칙"

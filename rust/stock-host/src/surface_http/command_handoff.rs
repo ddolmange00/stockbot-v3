@@ -198,7 +198,10 @@ fn read_handoff(conn: &Connection, command_id: &str, ceiling: bool) -> rusqlite:
     Ok(Found::Resolved(block))
 }
 
-/// The last preflight denial or broker refusal recorded for `intent_id`.
+/// The last preflight denial or broker refusal recorded for `intent_id`, read as the runner reads
+/// it (`composition::manage::refusal_code`, de 1be10cb80): a deny's `reason`, a broker refusal of
+/// its own, a venue's own code under its class (`PERMANENT_REJECT: APBK0919`) — never the raw
+/// record, so the desk words it from the registry.
 fn refusal_of(conn: &Connection, intent_id: &str) -> rusqlite::Result<Option<String>> {
     let mut statement = conn.prepare(
         "SELECT event_json FROM execution_events WHERE intent_id = ?1 ORDER BY causal_seq",
@@ -210,7 +213,7 @@ fn refusal_of(conn: &Connection, intent_id: &str) -> rusqlite::Result<Option<Str
             && let OrderEvent::PreflightDenied { reason, .. } | OrderEvent::Rejected { reason, .. } =
                 update.event
         {
-            last = Some(reason);
+            last = Some(crate::composition::manage::refusal_code(&reason));
         }
     }
     Ok(last)
@@ -397,8 +400,10 @@ mod tests {
         intent_row(
             &conn,
             &order("i-replace"),
+            // A deny as execd records it (`{"reason", "detail"}`): read as its code.
             &[OrderEvent::PreflightDenied {
-                reason: "LIVE_OFF".to_string(),
+                reason: r#"{"reason":"LIVE_OFF","detail":"KR-LIVE-1 was never turned ON"}"#
+                    .to_string(),
             }],
         );
         resolve(
