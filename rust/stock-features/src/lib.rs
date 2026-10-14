@@ -27,10 +27,8 @@
 //! The catalogue names every column the predicate table supplies, with its kind and its U
 //! meaning's cause; a family fills a column's cells from the [`Sources`] (`families`), and a
 //! column whose family is not built yet answers undecidable with
-//! `FEATURE_NOT_BUILT{feature=<name>}` — a gap that says what it is, never a value. Built:
-//! the decision event's marks, `d1_close`, `atr_14`, the session's VWAP and RVOL, the
-//! market-event age, the nine invalidation conditions and the two values PB-MOM and PB-EVT
-//! freeze.
+//! `FEATURE_NOT_BUILT{feature=<name>}` — a gap that says what it is, never a value. Which columns
+//! are built is the families' dispatch (`families::make`).
 //!
 //! # What is not here
 //!
