@@ -61,6 +61,20 @@
 //!      time; at most --max-calls requests (the index days' too), paced with the Python SEC
 //!      client's shared lock; SEC_USER_AGENT alone from the env file, never printed; --dry-run
 //!      plans from what the lake holds, no call — the index is not read)
+//! stock-filings sec-nport --data-root <data> --env-file <env> [--period 2026q3 [--zip <file>]]
+//!     [--backfill-quarters 4] [--max-quarters 5] [--keep-cache] [--dry-run]
+//!     (SEC N-PORT data sets -> relations.v1 source=sec_nport/period=<filing quarter>: the newest
+//!      listed quarter and the ones before it within --backfill-quarters the received-quarter
+//!      ledger lacks, at most --max-quarters a run, or --period; refused while a sec_nport year
+//!      partition is not moved (nport-quarters migrate); SEC_USER_AGENT from the env file, else
+//!      this process's environment, never printed; --zip = a held copy of --period's zip, no
+//!      download, the ledger not marked; --dry-run reads and counts, no commit, no ledger)
+//! stock-filings nport-quarters (migrate [--dry-run] | retire) --data-root <data>
+//!     (the one-time move of the sec_nport year partitions into filing-quarter partitions with
+//!      per-year parity — the source_edge_id set and the content digest before and after —
+//!      recorded in relations/source=sec_nport/_quarter_migration.v1.json; retire = the RETIRED
+//!      marker on each year partition only when every year's parity holds — exit 2 otherwise,
+//!      nothing marked; stock-stream --lake-gc --retired collects them after the grace)
 //! ```
 //!
 //! One JSON line on stdout per run: the dates read, the rows added, re-observed and in conflict
@@ -92,7 +106,10 @@ const USAGE: &str = "stock-filings treasury-yields --data-root <data> [--years 2
                      --data-root <data> --env-file <env> --symbols-file <file> \
                      [--max-calls 500] [--dry-run] | stock-filings sec-10k \
                      --data-root <data> --env-file <env> (--all | --symbols-file <file>) \
-                     [--max-calls N] [--max-mb 3000] [--dry-run]";
+                     [--max-calls N] [--max-mb 3000] [--dry-run] | stock-filings sec-nport \
+                     --data-root <data> --env-file <env> [--period 2026q3 [--zip <file>]] \
+                     [--backfill-quarters 4] [--max-quarters 5] [--keep-cache] [--dry-run] | \
+                     stock-filings nport-quarters (migrate [--dry-run] | retire) --data-root <data>";
 
 fn now_ns() -> i64 {
     std::time::SystemTime::now()
@@ -117,6 +134,8 @@ fn main() -> ExitCode {
         Some("dart-risk") => dart_risk(args),
         Some("dart-business") => dart_business(args),
         Some("sec-10k") => sec_10k(args),
+        Some("sec-nport") => sec_nport(args),
+        Some("nport-quarters") => nport_quarters(args),
         Some(other) => {
             eprintln!("unknown command {other}; {USAGE}");
             ExitCode::from(1)
@@ -1695,5 +1714,248 @@ fn ir_notices(mut args: impl Iterator<Item = String>) -> ExitCode {
             }
         }
         Err(why) => lake_error(why),
+    }
+}
+
+/// `sec-nport` (module doc, `stock_filings::nport_run`).
+fn sec_nport(mut args: impl Iterator<Item = String>) -> ExitCode {
+    use stock_filings::nport_run::{RunOptions, TIMEOUT, run};
+    use stock_filings::sec_facts::Throttle;
+    use stock_filings::sec_nport::parse_quarter;
+    use stock_filings::sec_quarters::{NPORT_BACKFILL, NPORT_MAX_PER_RUN};
+
+    let mut options = RunOptions {
+        data_root: PathBuf::new(),
+        period: None,
+        zip: None,
+        backfill: NPORT_BACKFILL,
+        max_per_run: NPORT_MAX_PER_RUN,
+        keep_cache: false,
+        dry_run: false,
+    };
+    let (mut data_root, mut env_file) = (None::<PathBuf>, None::<PathBuf>);
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--data-root" => data_root = args.next().map(PathBuf::from),
+            "--env-file" => env_file = args.next().map(PathBuf::from),
+            "--period" => match args.next().as_deref().and_then(parse_quarter) {
+                Some(quarter) => options.period = Some(quarter),
+                None => {
+                    eprintln!("--period needs a quarter like 2026q3; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--zip" => options.zip = args.next().map(PathBuf::from),
+            "--backfill-quarters" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
+                Some(value) => options.backfill = value,
+                None => {
+                    eprintln!("--backfill-quarters needs a number; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--max-quarters" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
+                Some(value) if value > 0 => options.max_per_run = value,
+                _ => {
+                    eprintln!("--max-quarters needs a positive number; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--keep-cache" => options.keep_cache = true,
+            "--dry-run" => options.dry_run = true,
+            other => {
+                eprintln!("unknown flag {other}; {USAGE}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let Some(data_root) = data_root else {
+        eprintln!("--data-root required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    if options.zip.is_some() && options.period.is_none() {
+        eprintln!("--zip needs --period; {USAGE}");
+        return ExitCode::from(1);
+    }
+    options.data_root = data_root;
+    let source_error = |why: &str| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "sec-nport", "error": why})
+        );
+        ExitCode::from(2)
+    };
+    // The User-Agent is read by name and goes into the requests only — no line carries it. The
+    // env file's when it has one, else this process's (a user environment variable on the desk
+    // PC, as the Python open_data wrapper reads it).
+    let from_file = env_file
+        .as_ref()
+        .and_then(|path| stock_stream::config::EnvFile::read(path).ok())
+        .and_then(|file| file.get("SEC_USER_AGENT").map(str::to_string));
+    let Some(user_agent) = from_file
+        .or_else(|| std::env::var("SEC_USER_AGENT").ok())
+        .map(|ua| ua.trim().to_string())
+        .filter(|ua| !ua.is_empty() && !ua.contains(['\r', '\n']))
+    else {
+        return source_error("SEC_USER_AGENT_MISSING");
+    };
+    let canonical = options.data_root.join("lake").join("canonical");
+    let master = match stock_symbol::arrow_io::load_committed(
+        &canonical,
+        stock_domain::market::MarketId::Us,
+    ) {
+        Ok(master) if !master.events().is_empty() => master,
+        Ok(_) => {
+            println!(
+                "{}",
+                serde_json::json!({"producer": "sec-nport", "lake_error": "US symbol master not committed"})
+            );
+            return ExitCode::from(3);
+        }
+        Err(e) => {
+            println!(
+                "{}",
+                serde_json::json!({"producer": "sec-nport", "lake_error": e.to_string()})
+            );
+            return ExitCode::from(3);
+        }
+    };
+    let runtime = match runtime() {
+        Ok(runtime) => runtime,
+        Err(code) => return code,
+    };
+    let Ok(client) = reqwest::Client::builder().timeout(TIMEOUT).build() else {
+        return source_error("SEC_HTTP_CLIENT");
+    };
+    let throttle = Throttle::shared();
+    let report = runtime.block_on(run(
+        &options,
+        &client,
+        &user_agent,
+        &throttle,
+        &master,
+        now_ns,
+    ));
+    let quarters: Vec<serde_json::Value> = report
+        .quarters
+        .iter()
+        .map(|one| {
+            serde_json::json!({
+                "data_set": one.quarter, "revision": one.revision,
+                "available_basis": one.available_basis,
+                "submissions": one.load.submissions, "winners": one.load.winners,
+                "replaced": one.load.losers, "holding_rows": one.load.holding_rows,
+                "funds": one.funds, "holding_tickers": one.holding_tickers.0,
+                "holding_tickers_resolved": one.holding_tickers.1, "edges": one.edges.edges,
+                "writes": one.writes.iter().map(|w| serde_json::json!({
+                    "partition": w.partition, "offered": w.offered, "added": w.added,
+                    "revised": w.revised, "held": w.held, "known_release": w.known_release,
+                    "generation": w.generation,
+                })).collect::<Vec<_>>(),
+                "exit": one.exit, "error": one.error, "manifest": one.manifest,
+            })
+        })
+        .collect();
+    println!(
+        "{}",
+        serde_json::json!({
+            "producer": "sec-nport", "dry_run": options.dry_run, "notes": report.notes,
+            "class_tickers": report.class_tickers.0, "fund_series": report.class_tickers.1,
+            "quarters": quarters, "exit": report.exit, "error": report.error,
+        })
+    );
+    ExitCode::from(report.exit)
+}
+
+/// `nport-quarters migrate|retire` (module doc, `stock_filings::nport_quarters`).
+fn nport_quarters(mut args: impl Iterator<Item = String>) -> ExitCode {
+    use stock_filings::nport_quarters::{migrate, read_record, retire};
+
+    let Some(action) = args.next() else {
+        eprintln!("nport-quarters needs migrate or retire; {USAGE}");
+        return ExitCode::from(1);
+    };
+    let (mut data_root, mut dry_run) = (None::<PathBuf>, false);
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--data-root" => data_root = args.next().map(PathBuf::from),
+            "--dry-run" if action == "migrate" => dry_run = true,
+            other => {
+                eprintln!("unknown flag {other}; {USAGE}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let Some(data_root) = data_root else {
+        eprintln!("--data-root required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    let lake = data_root.join("lake").join("canonical");
+    let now = now_ns();
+    match action.as_str() {
+        "migrate" => match migrate(&lake, now, dry_run) {
+            Ok(report) => {
+                let proven = report.parity.values().all(|ok| *ok);
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "producer": "nport-quarters", "action": "migrate", "dry_run": dry_run,
+                        "years": report.years, "rows": report.rows, "undated": report.undated,
+                        "quarters": report.quarters.iter().map(|(partition, (added, already, generation))| {
+                            serde_json::json!({"partition": partition, "added": added,
+                                "already": already, "generation": generation})
+                        }).collect::<Vec<_>>(),
+                        "amendments_across_quarters": report.amendments.iter().map(|(series, period, filings)| {
+                            serde_json::json!({"series": series, "report_date": period, "filings": filings})
+                        }).collect::<Vec<_>>(),
+                        "parity": report.parity,
+                        "record": read_record(&lake).ok().map(|r| r.years),
+                    })
+                );
+                if report.undated > 0 || !proven {
+                    ExitCode::from(2)
+                } else {
+                    ExitCode::SUCCESS
+                }
+            }
+            Err(why) => {
+                println!(
+                    "{}",
+                    serde_json::json!({"producer": "nport-quarters", "action": "migrate", "lake_error": why})
+                );
+                ExitCode::from(3)
+            }
+        },
+        "retire" => match retire(&lake, now) {
+            Ok(done) => {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "producer": "nport-quarters", "action": "retire",
+                        "retired": done.iter().map(|(year, outcome)| match outcome {
+                            Ok(r) => serde_json::json!({"partition": year, "generation": r.generation,
+                                "retired_at_ns": r.retired_at_ns}),
+                            Err(why) => serde_json::json!({"partition": year, "error": why}),
+                        }).collect::<Vec<_>>(),
+                        "record": read_record(&lake).ok().map(|r| r.years),
+                    })
+                );
+                ExitCode::SUCCESS
+            }
+            Err(why) => {
+                println!(
+                    "{}",
+                    serde_json::json!({"producer": "nport-quarters", "action": "retire", "error": why})
+                );
+                if why.starts_with("parity not proven") {
+                    ExitCode::from(2)
+                } else {
+                    ExitCode::from(3)
+                }
+            }
+        },
+        other => {
+            eprintln!("nport-quarters {other}: migrate or retire; {USAGE}");
+            ExitCode::from(1)
+        }
     }
 }

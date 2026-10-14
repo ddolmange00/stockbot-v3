@@ -1,4 +1,4 @@
-"""SEC DERA 분기 데이터셋(FSDS · N-PORT)의 **어느 분기를 받을지** — 게시 목록 판정 + 받은 분기 원장(DAT-24d).
+"""SEC DERA 분기 데이터셋(FSDS)의 **어느 분기를 받을지** — 게시 목록 판정 + 받은 분기 원장(DAT-24d).
 
 2026-10-03 두 번째 실행: 래퍼가 "오늘의 바로 앞 분기"(``2026q3``)를 넘겼고, 분기가 9-30 에 끝난 직후라 SEC 가 아직 올리지 않아
 ``…/2026q3.zip`` · ``…/2026q3_nport.zip`` 둘 다 HTTP 404 → 종료코드 2 였다. 실패가 아니라 미게시다.
@@ -30,18 +30,16 @@ from ..base import ProviderError
 SCHEMA = "open_data_sec_quarters.v1"
 LISTING_URLS = {
     "sec_fsds": "https://www.sec.gov/data-research/sec-markets-data/financial-statement-data-sets",
-    "sec_nport": "https://www.sec.gov/data-research/sec-markets-data/form-n-port-data-sets",
 }
 _LINKS = {
     "sec_fsds": re.compile(r"/financial-statement-data-sets/(\d{4})q([1-4])\.zip"),
-    "sec_nport": re.compile(r"/form-n-port-data-sets/(\d{4})q([1-4])_nport\.zip"),
 }
 #: 첫 실행이 거슬러 받는 분기 수(최근 게시 분기 제외) · 한 실행에 받는 분기 수(기본 = 첫 실행에 기본 범위 전부).
 #: 2026-10-03 실측(2026q2, 데스크 PC): FSDS zip 60 MB · 받기+처리 28 s · 메모리 정점 66 MB(목록 표기 zip 57~122 MB) — 2년
 #: 9분기 ≈ 0.8 GB 받기 · 5분 안팎. N-PORT zip 441 MB · 받기 ≈ 35 s + 처리 95~120 s · SQLite 임시 정점 1.28 GB · 메모리 정점
 #: 250 MB — 1년 5분기 ≈ 2.2 GB 받기 · 13분 안팎, 디스크 정점 ≈ 1.7 GB(분기마다 zip·SQLite 를 지우고 다음으로).
-DEFAULT_BACKFILL = {"sec_fsds": 8, "sec_nport": 4}
-DEFAULT_MAX_PER_RUN = {"sec_fsds": 9, "sec_nport": 5}
+DEFAULT_BACKFILL = {"sec_fsds": 8}
+DEFAULT_MAX_PER_RUN = {"sec_fsds": 9}
 _QUARTER = re.compile(r"^(\d{4})q([1-4])$")
 
 
