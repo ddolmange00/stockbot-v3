@@ -2675,8 +2675,10 @@ pub struct Runner {
     /// (`valuation.rs`); no decision reads it.
     marks: MarkBook,
     /// The deployment's instrument → market list (`shadow_config.v1`
-    /// `instruments[]`), for the display valuation only: `markets` is what the
-    /// views said and stays the decision side's one attribution.
+    /// `instruments[]`), for the display valuation and a person's entry only
+    /// (§9-3: the person names the instrument, which no view may have shown
+    /// since the boot — `Runner::place_entry`): `markets` is what the views
+    /// said and stays every system decision's one attribution.
     declared_markets: BTreeMap<String, MarketId>,
     /// The daily screens, RS and sector cross-sections behind the §3-3 grade
     /// of an S04 candidate (`derive_grade.rs`), with the reference rows they
@@ -5344,8 +5346,9 @@ impl Runner {
     }
 
     /// The deployment's instrument → market list (`shadow_config.v1`
-    /// `instruments[]`), for the display valuation only: the decision side
-    /// keeps attributing an instrument by the views it arrived on.
+    /// `instruments[]`), for the display valuation and a person's entry only
+    /// (§9-3): every system decision keeps attributing an instrument by the
+    /// views it arrived on.
     pub fn place_instruments(&mut self, markets: BTreeMap<String, MarketId>) {
         self.declared_markets = markets;
     }

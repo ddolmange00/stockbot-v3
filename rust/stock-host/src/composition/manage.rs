@@ -6183,8 +6183,9 @@ impl Judge {
 ///
 /// A cancel of an account whose frames are held ([`ManageRuntime::hold_frames`], §9-5 g4l)
 /// waits, still wanted: its lot is held `LIVE_OUTBOX_FULL` once — under `KILL` for a kill's
-/// reap, `LATTICE` otherwise — and it goes at the end of the first call after the hold is
-/// lifted, which ends that episode.
+/// reap, `EXECUTION` otherwise: causes no bar's, mark's or clock's step decides, so no step
+/// ends the episode while the cancel waits ([`end_episode`]) — and it goes at the end of the
+/// first call after the hold is lifted, which ends that episode.
 fn flush_cancels(work: &mut Work<'_>) {
     let mut sent = Vec::new();
     let mut held = Vec::new();
@@ -6236,7 +6237,7 @@ fn flush_cancels(work: &mut Work<'_>) {
         };
         let cause = match reason {
             CancelReason::KillRestingBuy | CancelReason::KillScopeRestingBuy => Cause::Kill,
-            _ => Cause::Lattice,
+            _ => Cause::Execution,
         };
         hold_evidenced(
             work,
