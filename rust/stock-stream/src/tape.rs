@@ -816,6 +816,9 @@ struct Lane {
     last_error: Option<String>,
     /// The instant of the last poll asked, answered or not (the tail's order).
     last_polled_ns: Option<i64>,
+    /// Set when a live lane away past the page cap went back to paging toward the open: the end
+    /// of the minutes it held from the open (received through); cleared once it is live again.
+    gap_after_ns: Option<i64>,
 }
 
 impl Lane {
@@ -1324,8 +1327,15 @@ pub struct LaneMark {
     pub last_bar_end_ns: Option<i64>,
     /// The end of the newest complete minute the tape has seen of it, a no-trade minute
     /// (a zero-volume row, which writes no bar) included: later than `last_bar_end_ns` = the
-    /// minutes since were seen and nothing traded.
+    /// minutes since were seen and nothing traded. A live lane only — a backfilling lane's
+    /// minutes are not contiguous from the open, so they say nothing of the minutes between.
     pub last_seen_end_ns: Option<i64>,
+    /// A backfilling lane's paging position: the earliest minute start its pages have reached;
+    /// `None` before its first page, or live.
+    pub paged_back_to_ns: Option<i64>,
+    /// A lane backfilling after a gap (a live lane away past the page cap): the end of the
+    /// minutes it holds from the open; no minute after it is written until it is live again.
+    pub gap_after_ns: Option<i64>,
     /// When it was last polled, Unix ns.
     pub polled_ns: Option<i64>,
 }
@@ -1824,6 +1834,12 @@ impl Tape {
         let lane = self.lanes.entry(instrument.clone()).or_default();
         if lane.state == LaneState::Live && !reached_open && !reached_floor {
             lane.state = LaneState::Backfilling;
+            lane.gap_after_ns = Some(
+                lane.rows
+                    .keys()
+                    .next_back()
+                    .map_or(open_ns, |start| start + MINUTE_NS),
+            );
         }
         let mut ext_rows = 0_usize;
         for row in rows {
@@ -1838,6 +1854,7 @@ impl Tape {
         }
         if lane.state == LaneState::Backfilling && reached_open {
             lane.state = LaneState::Live;
+            lane.gap_after_ns = None;
         }
         lane.last_ok_ns = Some(received);
         lane.last_error = None;
@@ -1980,7 +1997,13 @@ impl Tape {
                 last_bar_end_ns: lane
                     .and_then(|lane| lane.last_written_ns)
                     .map(|start| start + MINUTE_NS),
-                last_seen_end_ns: lane.and_then(Lane::seen_end),
+                last_seen_end_ns: lane
+                    .filter(|lane| lane.state == LaneState::Live)
+                    .and_then(Lane::seen_end),
+                paged_back_to_ns: lane
+                    .filter(|lane| lane.state == LaneState::Backfilling)
+                    .and_then(|lane| lane.reached_ns),
+                gap_after_ns: lane.and_then(|lane| lane.gap_after_ns),
                 polled_ns: lane.and_then(|lane| lane.last_polled_ns),
             });
         }

@@ -444,6 +444,22 @@ async fn a_live_lane_past_the_page_cap_pages_back_before_it_writes() {
         away.iter().all(|batch| batch.coverage.is_empty()),
         "no coverage past the gap"
     );
+    // Its mark says so (the collector's health row, `lane_cause`): received from the open
+    // through 09:03, paged back to 13:50, and no "seen" minute — the rows it holds past the gap
+    // say nothing of the minutes between.
+    let mark = tape.view().lanes[0].clone();
+    assert_eq!(
+        (
+            mark.gap_after_ns,
+            mark.paged_back_to_ns,
+            mark.last_seen_end_ns
+        ),
+        (
+            Some(at(&session, 9, 3, 0)),
+            Some(at(&session, 13, 50, 0)),
+            None
+        )
+    );
 
     // 14:21:02 — it resumes one minute below the page it reached and pages to
     // the open (here one page down to 09:00): live again, 09:03..14:20 written
@@ -463,6 +479,15 @@ async fn a_live_lane_past_the_page_cap_pages_back_before_it_writes() {
         Some(at(&session, 9, 3, 0))
     );
     assert_eq!(rows.len(), 318, "09:03..14:20");
+    let mark = tape.view().lanes[0].clone();
+    assert_eq!(
+        (
+            mark.gap_after_ns,
+            mark.paged_back_to_ns,
+            mark.last_seen_end_ns
+        ),
+        (None, None, Some(at(&session, 14, 21, 0)))
+    );
     assert!(
         rows.windows(2)
             .all(|pair| pair[1].ts_ns - pair[0].ts_ns == MINUTE)
