@@ -113,3 +113,19 @@ detail = "흐름(가격 효과 제외)은 두 분기에 다 보고한 펀드만�
 kind = "data_gap"
 severity = "info"
 name_exempt = "N-PORT 섹터 모델의 값 철자(계획 §3, 8f) — 응답에 실려 오는 코드 그대로"
+
+[[reason]]
+code = "NO_SECTOR_VALUE"
+ko = "그 분기에 분류표가 섹터를 정한 보유 가치가 없음 — 섹터 비중을 내지 않음"
+kind = "data_gap"
+severity = "info"
+name_exempt = "N-PORT 섹터 모델의 값 철자(nport_models::MISSING_CODES, 8f 6fbf07a96) — 응답에 실려 오는 코드 그대로"
+
+[[reason]]
+code = "NO_SECTOR_COMPUTATION"
+ko = "그 시점까지 알 수 있는 N-PORT 섹터 계산 없음"
+detail = "섹터 흐름은 N-PORT 실행 뒤 한 번 계산해 분석 레이크에 둔다 — 그 계산이 아직 공개 전이다"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+name_exempt = "N-PORT 섹터 모델의 값 철자(nport_models::MISSING_CODES, 8f 6fbf07a96) — 응답에 실려 오는 코드 그대로"

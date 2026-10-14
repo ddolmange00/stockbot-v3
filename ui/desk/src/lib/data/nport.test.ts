@@ -180,6 +180,16 @@ describe('N-PORT 가드(plan/UI.md §26)', () => {
     expect(s.taxonomy.version).toBe('1.1.0');
   });
 
+  it('2^53 을 넘는 정확한 수는 정수 문자열로도 읽는다(소수 9–12 자리 원문 — 8f 10-15)', () => {
+    const big = structuredClone(spy);
+    big.top[0].value_usd = { raw: '3668441000123456789', scale: 9, n: 1 } as never;
+    const f = parseFundView(wrap('ui.nport_fund.v1', big)).data;
+    expect(usdText(f.top[0].value_usd)).toBe('$3.67B');
+    const bad = structuredClone(spy);
+    bad.top[0].value_usd = { raw: '3.5e9', scale: 0, n: 1 } as never;
+    expect(() => parseFundView(wrap('ui.nport_fund.v1', bad))).toThrow();
+  });
+
   it('계약이 어긋나면 멈춘다 — 값과 없음이 함께 · 모르는 상태 · 다른 스키마', () => {
     const both = structuredClone(holders);
     both.summary.pct_of_outstanding = { value: 0.1, missing: 'X', detail: 'y' } as never;

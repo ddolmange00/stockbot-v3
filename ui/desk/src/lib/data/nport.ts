@@ -3,6 +3,8 @@
  * docs/research/2026-10-15-nport-analysis-models.md). 화면은 계산하지 않는다: 합 · 비율 · 상태 · 집중도 · 흐름은 전부 서버 값이고, 여기는
  * 모양만 확인해 옮긴다.
  * - `Exact {raw, scale, n}` = raw ÷ 10^scale(정규화된 정확한 수), raw 가 null 이면 숫자가 하나도 없었음(n = 숫자였던 보유 행 수).
+ *   raw 는 2^53 을 넘을 수 있다(N-PORT 가 소수 9–12 자리로 적은 값 하나 — 8f 10-15). 화면은 자리만 옮겨 네 자리 안팎으로 보이므로 수 ·
+ *   숫자 문자열 둘 다 읽고 그 이상의 정밀도를 쓰지 않는다(계산 없음 — 합 · 비율은 서버 값).
  * - `Measured` = `{value}` 또는 `{missing, detail}` — 0–1 비율과 `*_pct`(이미 퍼센트)를 섞지 않는다(§26.0).
  * - 국장은 같은 스키마 이름에 `market: "KR"` 로 온다(원천 = KIS ETF 구성종목, 들어오기 전에는 화면이 요청하지 않는다).
  */
@@ -62,11 +64,20 @@ function int(value: unknown, path: string): number {
   return n;
 }
 
+/** 정확한 수의 정수부(raw) — JSON 수 또는 정수 문자열(2^53 을 넘는 값). 표시용 double 로만 옮긴다. */
+function rawInt(value: unknown, path: string): number {
+  if (typeof value === 'string') {
+    if (!/^-?\d+$/.test(value)) fail(path, '정수 문자열', value);
+    return Number(value);
+  }
+  return int(value, path);
+}
+
 export function parseExact(value: unknown, path: string): Exact {
   const o = obj(value, path);
   const raw = has(o, 'raw', path);
   return {
-    raw: raw === null ? null : int(raw, `${path}.raw`),
+    raw: raw === null ? null : rawInt(raw, `${path}.raw`),
     scale: int(has(o, 'scale', path), `${path}.scale`),
     n: int(has(o, 'n', path), `${path}.n`),
   };
@@ -74,7 +85,7 @@ export function parseExact(value: unknown, path: string): Exact {
 
 function parseScaled(value: unknown, path: string): Scaled {
   const o = obj(value, path);
-  return { raw: int(has(o, 'raw', path), `${path}.raw`), scale: int(has(o, 'scale', path), `${path}.scale`) };
+  return { raw: rawInt(has(o, 'raw', path), `${path}.raw`), scale: int(has(o, 'scale', path), `${path}.scale`) };
 }
 
 /** `{value}` · `{missing, detail}` — 둘 다 아니거나 둘 다면 계약 위반. */
