@@ -1806,8 +1806,12 @@ fn a_working_human_take_profit_is_left_out_of_the_backup_stop_until_its_cancel_i
     );
     // Its cancel asked, not acknowledged: the 40 stay committed, nothing moves.
     io.with(|s| {
-        s.rows
-            .push(take_profit_row(TossOrderStatus::PendingCancel, 40, 0, at + 3))
+        s.rows.push(take_profit_row(
+            TossOrderStatus::PendingCancel,
+            40,
+            0,
+            at + 3,
+        ))
     });
     venue.poll(&[], at + 3);
     assert!(
@@ -1855,11 +1859,20 @@ fn a_partly_filled_take_profit_commits_its_open_remainder() {
     venue.sync_backup_stops(&[lot("pos-1", 100, 1_000)], &mut ledger, at + 1);
     assert_eq!(io.with(|s| s.conditional_creates[0].quantity.raw()), 60);
     io.with(|s| {
-        s.rows
-            .push(take_profit_row(TossOrderStatus::PartialFilled, 40, 10, at + 2))
+        s.rows.push(take_profit_row(
+            TossOrderStatus::PartialFilled,
+            40,
+            10,
+            at + 2,
+        ))
     });
     venue.poll(&[], at + 2);
-    broker_state(&io, 90, vec![conditional_of_ours("cond-1", 60, 970)], at + 3);
+    broker_state(
+        &io,
+        90,
+        vec![conditional_of_ours("cond-1", 60, 970)],
+        at + 3,
+    );
     assert!(
         venue
             .sync_backup_stops(&[lot("pos-1", 90, 1_000)], &mut ledger, at + 4)
