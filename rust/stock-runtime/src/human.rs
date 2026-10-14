@@ -429,7 +429,12 @@ fn effect(
                 declaration_sha256: live.declaration_sha256.clone(),
             });
         }
-        HumanCommandKind::RiskIncreasing(RiskIncreasing::Add | RiskIncreasing::NewEntry)
+        HumanCommandKind::RiskIncreasing(
+            RiskIncreasing::Add
+            | RiskIncreasing::NewEntry
+            | RiskIncreasing::OrderCancel
+            | RiskIncreasing::OrderModify,
+        )
         | HumanCommandKind::Neutral(_) => {
             return Err("risk-increasing and unsupported commands are disabled");
         }

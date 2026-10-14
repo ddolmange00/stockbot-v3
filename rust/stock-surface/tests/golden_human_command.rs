@@ -706,6 +706,8 @@ fn command_codes_are_stable() {
             "RESUME_NEW_RISK",
             "LIVE_ENABLE",
             "KILL_SCOPE_RELEASE",
+            "ORDER_CANCEL",
+            "ORDER_MODIFY",
             "REDUCE",
             "EXIT",
             "KILL_ACTIVATE",
@@ -1031,13 +1033,15 @@ const PROTECTION: [RiskReducing; 9] = [
 ];
 
 /// The commands that add exposure or remove a brake — no waiver.
-const INCREASING: [RiskIncreasing; 6] = [
+const INCREASING: [RiskIncreasing; 8] = [
     RiskIncreasing::Add,
     RiskIncreasing::NewEntry,
     RiskIncreasing::KillRelease,
     RiskIncreasing::ResumeNewRisk,
     RiskIncreasing::LiveEnable,
     RiskIncreasing::KillScopeRelease,
+    RiskIncreasing::OrderCancel,
+    RiskIncreasing::OrderModify,
 ];
 
 /// The commands that move no risk — nothing to be fail-safe about.

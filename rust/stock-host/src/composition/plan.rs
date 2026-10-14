@@ -2311,7 +2311,7 @@ fn trigger_stage<'a>(
 
 /// Which side a request of the one arbitration is, and where its stage keeps it.
 #[derive(Clone, Copy)]
-enum Side {
+enum StageSide {
     /// The trigger at this index of its stage's `prepared` and `outcomes`.
     Trigger(usize),
     /// The starter at this position of its stage's `sized`.
@@ -2388,16 +2388,16 @@ fn plan_sides(
     // the link (`setup_numbers`); the account limits alone arbitrate.
     let mut cursor = *seq;
     let (arbitrated, triggered) = {
-        let mut order: Vec<(Side, &Prepared<'_>)> = Vec::new();
+        let mut order: Vec<(StageSide, &Prepared<'_>)> = Vec::new();
         for (index, (entry, outcome)) in trigger.prepared.iter().zip(&trigger.outcomes).enumerate()
         {
             if matches!(outcome, Outcome::Request(_)) {
-                order.push((Side::Trigger(index), entry));
+                order.push((StageSide::Trigger(index), entry));
             }
         }
         let triggered = !order.is_empty();
         for (position, (index, _)) in starter.sized.iter().enumerate() {
-            order.push((Side::Starter(position), &starter.prepared[*index].1));
+            order.push((StageSide::Starter(position), &starter.prepared[*index].1));
         }
         order.sort_by(|left, right| {
             grade_order(left.1)
@@ -2414,7 +2414,7 @@ fn plan_sides(
                 entry.entry_key.clone()
             };
             let request = match side {
-                Side::Trigger(index) => match &trigger.outcomes[index] {
+                StageSide::Trigger(index) => match &trigger.outcomes[index] {
                     // A setup ladder declares its tranches; every other request one.
                     Outcome::Request(sized) => {
                         let tranches = sized
@@ -2429,14 +2429,14 @@ fn plan_sides(
                         ));
                     }
                 },
-                Side::Starter(position) => {
+                StageSide::Starter(position) => {
                     let result = &starter.sized[position].1;
                     request(entry, &result.sized, result.planned_tranches, key)?
                 }
             };
             joint.push(arbitration::Joint {
                 entry,
-                starter: matches!(side, Side::Starter(_)),
+                starter: matches!(side, StageSide::Starter(_)),
                 request,
             });
         }
