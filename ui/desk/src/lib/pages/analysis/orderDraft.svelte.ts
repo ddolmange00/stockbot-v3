@@ -33,7 +33,9 @@ class OrderDraftStore {
   sellAll = $state(false);
   /** 매수 lot 의 관리 방식(§9-3) — 기본 없음, 정민님이 고른다. */
   playbook = $state<HumanPlaybook>('none');
-  /** 매도 대상 로트(보유 로트 id). */
+  /** 매수: 고른 보유 로트에 추가 매수(ADD) — 아니면 새 로트 진입. */
+  add = $state(false);
+  /** 고른 보유 로트(보유 로트 id) — 매도와 추가 매수의 대상. */
   sellLot = $state<string | null>(null);
   /** 고른 계좌의 이 종목 보유 로트와 러너가 지키는 손절(주문 창이 장부를 읽을 때 채움) — 차트에 그 선을 그린다. */
   held = $state.raw<readonly { position_id: string; stop: string; qty: string }[]>([]);
@@ -54,6 +56,7 @@ class OrderDraftStore {
       tif: this.tif,
       sellAll: this.sellAll,
       playbook: this.playbook,
+      add: this.add,
     };
   }
 
@@ -86,6 +89,7 @@ class OrderDraftStore {
       this.tif = 'DAY';
       this.sellAll = false;
       this.playbook = 'none';
+      this.add = false;
       this.sellLot = null;
       this.held = [];
       this.raise = null;
