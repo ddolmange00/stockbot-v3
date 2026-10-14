@@ -360,6 +360,7 @@ impl Family for RequestCtx<'_> {
             | "facts_market_mismatch"
             | "facts_missing"
             | "facts_scale_mismatch"
+            | "instrument_claimed_earlier"
             | "instrument_held"
             | "instrument_working"
             | "intent_registered"

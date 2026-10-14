@@ -318,6 +318,7 @@ fn a_score_refusal_releases_its_trigger_watch_below_threshold() {
 /// | 1 | trigger | Requested | the draft went stale | g0a: skipped STALE_DRAFT |
 /// | 2 | trigger | Requested | its intent registered | g0r: only marked ordered |
 /// | 3 | starter | Requested | starter_standing refuses | g0s1: STARTER_STALE |
+/// | 4 | trigger | HeldQuote | its intent registered | g0r: marked ordered, the hold dropped |
 #[test]
 fn a_draft_that_no_longer_stands_is_skipped_first() {
     let catalogue = catalogue();
@@ -327,6 +328,7 @@ fn a_draft_that_no_longer_stands_is_skipped_first() {
         GateState::Requested,
         GateState::Requested,
         GateState::Requested,
+        GateState::HeldQuote,
     ]
     .iter()
     .map(|state| Subject {
@@ -335,27 +337,88 @@ fn a_draft_that_no_longer_stands_is_skipped_first() {
     })
     .collect::<Vec<_>>();
     let columns = vec![
-        ("class_entry", pattern("TTTT")),
-        ("class_starter", pattern("FFFT")),
-        ("draft_stale", pattern("TTFF")),
-        ("intent_registered", pattern("FFTF")),
-        ("starter_stale", pattern("FFFT")),
-        ("in_starter_band", pattern("FFFT")),
+        ("class_entry", pattern("TTTTT")),
+        ("class_starter", pattern("FFFTF")),
+        ("draft_stale", pattern("TTFFF")),
+        ("intent_registered", pattern("FFTFT")),
+        ("starter_stale", pattern("FFFTF")),
+        ("in_starter_band", pattern("FFFTF")),
     ];
     let input = MatrixInput {
-        columns: ColumnInput::new(4, columns).expect("columns"),
+        columns: ColumnInput::new(5, columns).expect("columns"),
         causes: BTreeMap::new(),
     };
     let atoms = AtomMatrix::build(&catalogue, &input, &gate.predicates()).expect("atoms");
     let out = decide_batch(&gate, &subjects, &atoms).expect("decided");
     let rows: Vec<String> = out.iter().map(chain_row).collect();
-    assert_eq!(rows, ["g0h", "g0a", "g0r", "g0s1"]);
+    assert_eq!(rows, ["g0h", "g0a", "g0r", "g0s1", "g0r"]);
+    assert_eq!(next(&out[4]), Some(GateState::Requested));
     assert_eq!(
         decision_actions(&out[0]),
         ["ReleaseTrigger(TRUTH_HOLD_ENDED)"]
     );
     assert_eq!(next(&out[0]), Some(GateState::Requested));
     assert!(decision_actions(&out[1]).is_empty());
+}
+
+/// Two refusals at once leave the tag's code (an entry's rows in the tag's order, lead 6e 10-14):
+///
+/// | # | facts | row |
+/// |---|---|---|
+/// | 0 | kill engaged (new risk blocked) and draining | g8be (the kill's, PlanAccount::block's order) |
+/// | 1 | an unsupported risk budget and a closed session | g10b (the package before the session) |
+/// | 2 | taken earlier this tick and no price stop | g12t: INSTRUMENT_TAKEN (the tag's gate 3) |
+/// | 3 | taken earlier this tick and a quote to hold for | g12t (never held: the tag released it) |
+/// | 4 | a starter taken by a trigger | passes the gate (the arbitration's a1) |
+#[test]
+fn two_refusals_at_once_leave_the_tags_code() {
+    let catalogue = catalogue();
+    let gate = Table::<Gate>::load(GATE, &catalogue, &Spelled).expect("gate");
+    let subjects = (0..5)
+        .map(|_| Subject {
+            state: GateState::Requested,
+            event: Some("request".to_owned()),
+        })
+        .collect::<Vec<_>>();
+    let usable = Some("USABLE");
+    let columns = vec![
+        ("class_protective", pattern("FFFFF")),
+        ("class_discretionary", pattern("FFFFF")),
+        ("class_reduce", pattern("FFFFF")),
+        ("class_raise", pattern("FFFFF")),
+        ("class_add", pattern("FFFFF")),
+        ("class_pyramid", pattern("FFFFF")),
+        ("class_entry", pattern("TTTTT")),
+        ("class_starter", pattern("FFFFT")),
+        ("in_starter_band", pattern("FFFFT")),
+        ("new_risk_blocked", pattern("TFFFF")),
+        ("draining", pattern("TFFFF")),
+        ("risk_budget_unsupported", pattern("FTFFF")),
+        ("session_known", pattern("TTTTT")),
+        ("session_regular", pattern("TFTTT")),
+        ("add_window_open", pattern("TTTTT")),
+        ("instrument_claimed_earlier", pattern("FFTTT")),
+        ("risk_sizing", pattern("TTTTT")),
+        ("scenario_has_stop", pattern("TTFTT")),
+        ("truth_state", codes(&[Some("MATCHED"); 5])),
+        ("market_event_age_ns", Column::Number(vec![num(1); 5])),
+        ("market_stale_ns", Column::Number(vec![num(900); 5])),
+        ("entry_hold_window_open", pattern("FFFTF")),
+        (
+            "quote_state",
+            codes(&[usable, usable, usable, Some("STALE"), usable]),
+        ),
+        ("vi_state", codes(&[Some("CLEAR"); 5])),
+    ];
+    let input = MatrixInput {
+        columns: ColumnInput::new(5, columns).expect("columns"),
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &gate.predicates()).expect("atoms");
+    let out = decide_batch(&gate, &subjects, &atoms).expect("decided");
+    let rows: Vec<String> = out.iter().map(chain_row).collect();
+    assert_eq!(rows, ["g8be", "g10b", "g12t", "g12t", "default"]);
+    assert_eq!(decision_actions(&out[2]), ["Record(INSTRUMENT_TAKEN)"]);
 }
 
 /// The stop breach's request (exit x3, extended e3) after the session: a print that cannot be
