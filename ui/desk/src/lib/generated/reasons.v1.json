@@ -22938,6 +22938,98 @@
       "legacy": true
     },
     {
+      "owner": "feature",
+      "code": "piotroski_requires_two_annual_reports",
+      "ko": "피오트로스키 — 연간 재무 두 해 없음",
+      "detail": "F-Score 는 연속한 두 회계연도의 연간 재무를 비교한다",
+      "kind": "data_gap",
+      "severity": "info",
+      "family": "input_state",
+      "input_state": "MISSING",
+      "input": "financials",
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "feature",
+      "code": "piotroski_requires_consecutive_fiscal_years",
+      "ko": "피오트로스키 — 최근 두 연간 재무가 이어진 해가 아님",
+      "detail": "최근 연간 재무 두 개의 회계연도가 1년 차이가 아니어서 비교하지 않는다",
+      "kind": "data_gap",
+      "severity": "info",
+      "family": "input_state",
+      "input_state": "PARTIAL",
+      "input": "financials",
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "feature",
+      "code": "piotroski_requires_same_scope_currency_unit",
+      "ko": "피오트로스키 — 두 해의 연결 범위 · 통화 · 단위가 다름",
+      "detail": "두 해가 같은 연결 · 별도 범위, 같은 통화, 같은 금액 단위일 때만 비교한다",
+      "kind": "data_gap",
+      "severity": "info",
+      "family": "input_state",
+      "input_state": "CONFLICT",
+      "input": "financials",
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "feature",
+      "code": "piotroski_no_evaluable_components",
+      "ko": "피오트로스키 — 평가할 수 있는 항목 없음",
+      "detail": "두 해는 이어지지만 9항목 어느 것도 재무 값이 없어 점수를 내지 못함",
+      "kind": "data_gap",
+      "severity": "info",
+      "family": "input_state",
+      "input_state": "MISSING",
+      "input": "financials",
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
       "owner": "gate",
       "code": "DATA_NOT_ACTIONABLE",
       "ko": "결정에 읽은 봉 · 체결가를 쓸 수 없어 보류",
@@ -39988,6 +40080,52 @@
           "type": "text?"
         }
       ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "valuation_completed_close",
+      "ko": "완료 일봉 종가 없음 — 밸류에이션 안 만듦",
+      "detail": "PER · PBR 이 나누는 가격은 마지막 완료 일봉 종가다(G4). 일봉 시계열을 받지 않는 경로(후보 pin 재분석)는 그 종가가 없어 밸류에이션 블록을 만들지 않는다",
+      "kind": "data_gap",
+      "severity": "notice",
+      "family": "input_state",
+      "input_state": "MISSING",
+      "input": "bars_d1",
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "valuation_shares_outstanding",
+      "ko": "상장주식수 없음 — BPS · PBR 없음",
+      "detail": "BPS = 최근 재무상태표 자본 ÷ 상장주식수. 자본은 있으나 주식수가 없어 못 낸 경우만 이 코드다(자본이 없으면 쓰지 않는다)",
+      "kind": "data_gap",
+      "severity": "notice",
+      "family": "input_state",
+      "input_state": "MISSING",
+      "input": "valuation",
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [],
       "aliases": [],
       "same_as": null,
       "distinct": null,

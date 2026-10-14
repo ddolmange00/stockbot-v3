@@ -12,7 +12,7 @@
   import SourceNote from '../SourceNote.svelte';
   import { sourceText } from '../../../reasons.svelte';
   import ValueView from '../../brief/ValueView.svelte';
-  import { EVIDENCE_SECTION_LABEL, field } from '../view';
+  import { EVIDENCE_SECTION_LABEL, field, missingCapability } from '../view';
 
   let { body, meta }: { body: EvidenceBody; meta: AnalysisMeta | null } = $props();
 
@@ -61,7 +61,7 @@
   <div class="part">
     <h3>빠진 능력 · 칸별 빈 사유</h3>
     <p class="caps">
-      {#each body.missing_capabilities as c (c)}<span class="chip">{EVIDENCE_SECTION_LABEL[c] ?? c}</span>{:else}<span class="why">빠진 능력 없음</span>{/each}
+      {#each body.missing_capabilities as c (c)}{@const cap = missingCapability(c)}<span class="chip" use:tip={cap.detail}>{cap.label}</span>{:else}<span class="why">빠진 능력 없음</span>{/each}
     </p>
     {#if body.detail_blank_reasons.derived_metrics}
       <h4>파생 지표</h4>

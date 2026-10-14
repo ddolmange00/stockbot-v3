@@ -1447,3 +1447,28 @@ input_state = "CONFLICT"
 input = "financials"
 args = { detail = "text?" }
 legacy = true
+
+# 심층 분석(build_company_analysis.py)의 빠진 능력(missing_capabilities) 중 근거 구획 이름이 아닌 밸류에이션 코드(소문자 — 생산자 철자 그대로).
+[[reason]]
+code = "valuation_completed_close"
+ko = "완료 일봉 종가 없음 — 밸류에이션 안 만듦"
+detail = "PER · PBR 이 나누는 가격은 마지막 완료 일봉 종가다(G4). 일봉 시계열을 받지 않는 경로(후보 pin 재분석)는 그 종가가 없어 밸류에이션 블록을 만들지 않는다"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "bars_d1"
+legacy = true
+
+[[reason]]
+code = "valuation_shares_outstanding"
+ko = "상장주식수 없음 — BPS · PBR 없음"
+detail = "BPS = 최근 재무상태표 자본 ÷ 상장주식수. 자본은 있으나 주식수가 없어 못 낸 경우만 이 코드다(자본이 없으면 쓰지 않는다)"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "valuation"
+legacy = true
