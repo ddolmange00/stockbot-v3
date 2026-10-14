@@ -172,19 +172,17 @@ fn options() -> Result<Options> {
     // Which table that file is read for: the image's role (`[live_execd]` for
     // stock-execd-live.exe, `[execd_task]` for stock-execd.exe).
     let live_image = named_config.is_some() && crate::live_config::running_live_image()?;
+    let refused_event = if live_image {
+        "LIVE_EXECD_TASK_REFUSED"
+    } else {
+        "PAPER_EXECD_TASK_REFUSED"
+    };
     let (argv, adopted) =
         crate::live_config::adopted_argv(std::env::args().skip(1).collect(), live_image)
             .inspect_err(|error| {
                 eprintln!(
                     "{}",
-                    serde_json::json!({
-                        "event": if live_image {
-                            "LIVE_EXECD_TASK_REFUSED"
-                        } else {
-                            "PAPER_EXECD_TASK_REFUSED"
-                        },
-                        "detail": error.to_string(),
-                    })
+                    serde_json::json!({"event": refused_event, "detail": error.to_string()})
                 );
             })?;
     let mut args = argv.into_iter();
