@@ -151,8 +151,6 @@
   $effect(() => rel.set(relReq));
   $effect(() => evid.set(evidReq));
   $effect(() => funds.set(fundsReq));
-  const fundViewReq = $derived(mkt === 'US' && symbol && fundClass && need.fund ? { kind: 'fund' as const, market: mkt, symbol, top: 25 } : null);
-  $effect(() => fundView.set(fundViewReq));
   $effect(() => {
     plan.set(mkt, symbol);
   });
@@ -280,6 +278,8 @@
   );
   /** 심볼 마스터가 펀드(ETF · ETP)로 적은 종목의 그 종류 코드(plan/UI.md §26.3) — 미상은 null(보통 종목 화면, 접지 않음). */
   const fundClass = $derived(fundClassOf(headData?.instrument_class ?? null));
+  const fundViewReq = $derived(mkt === 'US' && symbol && fundClass && need.fund ? { kind: 'fund' as const, market: mkt, symbol, top: 25 } : null);
+  $effect(() => fundView.set(fundViewReq));
   /** 펀드의 회사 전용 절 한 줄 — 회사가 아니면 null(절을 그대로 그린다). */
   function foldOf(id: SectionId): string | null {
     if (!fundClass || !sectionDef(id).company) return null;

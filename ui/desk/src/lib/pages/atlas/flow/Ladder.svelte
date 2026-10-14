@@ -54,8 +54,8 @@
     <label>
       <span class="sr">정렬</span>
       <select value={sort} onchange={(e) => onsort((e.currentTarget as HTMLSelectElement).value as SortKey)}>
-        <option value="long">{words.x}{axes.rot ? '' : ' 부모 대비'} 순</option>
-        <option value="short">{words.y}{axes.rot ? '' : ' 부모 대비'} 순</option>
+        <option value="long">{words.x}{axes.rot || axes.fund ? '' : ' 부모 대비'} 순</option>
+        <option value="short">{words.y}{axes.rot || axes.fund ? '' : ' 부모 대비'} 순</option>
         <option value="mcap">시총 순</option>
       </select>
     </label>
@@ -76,14 +76,14 @@
             </small>
           </span>
           <span class="v tnum tone-{tone(c.x)}" title={coordBlank(it, axes, 'x') ?? undefined}>{coordText(c.x, axes) ?? '—'}</span>
-          <span class="v tnum tone-{tone(c.y)}" title={coordBlank(it, axes, 'y') ?? undefined}>{coordText(c.y, axes) ?? '—'}</span>
+          <span class="v tnum tone-{tone(c.y)}" title={coordBlank(it, axes, 'y') ?? undefined}>{coordText(c.y, axes, 'y') ?? '—'}</span>
           <span class="q q-{q ?? 'none'}" title={n !== null ? `${n}거래일째` : undefined}>{q ? quadrantWords(q, axes).name : '—'}{#if n !== null}<small class="tnum">{n}일</small>{/if}</span>
         </button>
         <button type="button" class="go" aria-label="{it.name} {it.kind === 'INSTRUMENT' ? '종목분석' : '안으로'}" onclick={() => ondive(it.key)}>→</button>
       </li>
     {/each}
   </ol>
-  <p class="foot">{window}세션 색 기준 · 값은 서버 계산({axes.rot ? `상대 추세·추세 변화 100 기준 · ${axes.rot.dates[Math.round(axes.rot.t)] ?? ''}` : '부모 대비 %p'}){axes.rot ? ' · 사분면 옆 = 그 사분면에 머문 거래일' : ''} · 한 번 누름 = 선택 · → = {view.level === 'FIELD' ? '종목분석' : '안으로'}</p>
+  <p class="foot">{axes.fund ? '비중 변화 부호' : `${window}세션`} 색 기준 · 값은 서버 계산({axes.fund ? `비중 변화 %p · 가격 뺀 순매수 % · ${axes.fund.quarters[Math.round(axes.fund.t)] ?? ''}` : axes.rot ? `상대 추세·추세 변화 100 기준 · ${axes.rot.dates[Math.round(axes.rot.t)] ?? ''}` : '부모 대비 %p'}){axes.rot ? ' · 사분면 옆 = 그 사분면에 머문 거래일' : ''} · 한 번 누름 = 선택 · → = {view.level === 'FIELD' ? '종목분석' : '안으로'}</p>
 </div>
 
 <style>

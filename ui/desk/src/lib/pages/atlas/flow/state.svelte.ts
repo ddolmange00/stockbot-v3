@@ -19,8 +19,13 @@ class FlowState {
   peek = $state<string | null>(null);
   /** 관계 보기 가운데 종목 코드. */
   relCenter = $state<string | null>(null);
-  /** 그림 축 — 상대 추세 회전(§21.3, 기본) · 창 차이(60·20세션 부모 대비 — 회전 값을 못 받으면 이쪽으로 돌아간다). */
-  basis = $state<'rotation' | 'windows'>('rotation');
+  /**
+   * 그림 축 — 상대 추세 회전(§21.3, 기본) · 창 차이(60·20세션 부모 대비 — 회전 값을 못 받으면 이쪽으로 돌아간다) · 분기 펀드 포지셔닝
+   * (plan/UI.md §26.4 — N-PORT 섹터 흐름, 시장 단계만; 못 받거나 섹터 안이면 창 차이로).
+   */
+  basis = $state<'rotation' | 'windows' | 'fund'>('rotation');
+  /** 펀드 포지셔닝 꼬리 길이(분기): 0 · 1 · 2 · 4. */
+  fundTail = $state<number>(2);
   /** 회전 보기 시점(축 위 자리, 소수 = 재생 중) — null = 마지막 세션. */
   t = $state<number | null>(null);
   /** 꼬리 길이(세션): 0 · 10(2주) · 20(4주) · 40(8주). */

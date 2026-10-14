@@ -31,6 +31,7 @@ import {
   type RelationsRequest,
 } from './atlas';
 import { parseRotation, rotationPath, type RotationRequest } from './atlasRotation';
+import { parseSectorFlow, sectorFlowPath } from './nport';
 import { parseMarketContext } from './market_context';
 import { parseMarketSession } from './marketSession';
 import { parseRuntimeAccount, parseRuntimeAuto, parseRuntimeDetail, parseRuntimeHealth, runtimePath, type RuntimeRequest } from './runtime';
@@ -91,6 +92,7 @@ import {
   type RelationsOutcome,
   type FieldOutcome,
   type RotationOutcome,
+  type FundPositioningOutcome,
   type ReportRequest,
   type RuntimeOutcome,
   type InstrumentOutcome,
@@ -983,6 +985,19 @@ async function rotation(id: number, req: RotationRequest): Promise<void> {
   else if (got.kind === 'error') reply({ kind: 'error', error: got.error });
 }
 
+/** §26.4 · 26.5 펀드 · ETF 분기 섹터 포지셔닝(N-PORT) — 한 번 조회(8f 가 계산해 둔 표). 예제 모드에는 Rust 골든이 아직 없다. */
+async function fundPositioning(id: number, market: 'KR' | 'US'): Promise<void> {
+  const path = sectorFlowPath(market);
+  const reply = (outcome: FundPositioningOutcome) => scope.postMessage({ t: 'fundPositioning', id, outcome });
+  if (fixture !== null) {
+    reply({ kind: 'error', error: { kind: 'not_found', status: null, message: `${FIXTURE_NO_GOLDEN} — N-PORT 섹터 경로 골든 전(8f)`, path, retrying: false } });
+    return;
+  }
+  const got = await fetchOnce(path, parseSectorFlow, null);
+  if (got.kind === 'ready') reply({ kind: 'ready', env: got.value });
+  else if (got.kind === 'error') reply({ kind: 'error', error: got.error });
+}
+
 // ─────────────────────────────── 검색 ───────────────────────────────
 
 let searchCtrl: AbortController | null = null;
@@ -1082,6 +1097,9 @@ scope.addEventListener('message', (event) => {
       break;
     case 'rotation':
       void rotation(m.id, m.req);
+      break;
+    case 'fundPositioning':
+      void fundPositioning(m.id, m.market);
       break;
     case 'warm-dictionary':
       warmDictionary();

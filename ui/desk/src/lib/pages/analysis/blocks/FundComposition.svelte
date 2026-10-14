@@ -54,7 +54,7 @@
 
 {#snippet holdingName(h: FundHolding)}
   {#if h.ticker}
-    <a href={router.href(analysisPath('US', h.ticker))}>{h.issuer_name ?? h.ticker}</a> <span class="mono dim">{h.ticker}</span>
+    <a href={router.href(analysisPath(market, h.ticker))}>{h.issuer_name ?? h.ticker}</a> <span class="mono dim">{h.ticker}</span>
   {:else}
     <span use:tip={h.key}>{h.issuer_name ?? '이름 없는 발행사'}</span>
   {/if}
