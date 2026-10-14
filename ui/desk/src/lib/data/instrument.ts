@@ -611,6 +611,12 @@ export interface OverviewData {
   analysis: AnalysisMeta | null;
   /** 정본 identity 의 표시용 사실(이름·섹터·업종·거래소 코드·시총·주소 …) — 원문 그대로. */
   identity: JsonObject | null;
+  /**
+   * 심볼 마스터가 그 순간 적은 종목 종류(STOCK · ETF · ETN · ETP · REIT …, plan/UI.md §26.0) — 머리(overview 절)에만 싣는다.
+   * 적지 않음 · 둘 이상 · 해석 못 함 · 마스터를 못 읽음 = null(사유 = instrument_class_blank_reason) — 주식으로 추정하지 않는다.
+   */
+  instrument_class: string | null;
+  instrument_class_blank_reason: string | null;
   /** 분석 정본이 없거나 읽을 수 없으면 null(사유 = blank_reason). */
   content: SectionBody | null;
   blank_reason: string | null;
@@ -779,6 +785,8 @@ export function parseOverview(raw: unknown): OverviewEnvelope {
         schema_version: strOrNull(has(a, 'schema_version', p), `${p}.schema_version`),
       })),
       identity: json(has(o, 'identity', path), `${path}.identity`),
+      instrument_class: strOrNull(opt(o, 'instrument_class') ?? null, `${path}.instrument_class`),
+      instrument_class_blank_reason: strOrNull(opt(o, 'instrument_class_blank_reason') ?? null, `${path}.instrument_class_blank_reason`),
       content: body === null ? null : parseSectionBody(section, body, `${path}.body`, defects),
       blank_reason: blankReasonRequired(o, path),
       defects,

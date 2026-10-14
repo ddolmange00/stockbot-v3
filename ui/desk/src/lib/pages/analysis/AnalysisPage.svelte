@@ -72,7 +72,7 @@
   import BotSection from './sections/BotSection.svelte';
   import LazySection from './sections/LazySection.svelte';
   import SectionIndex from './sections/SectionIndex.svelte';
-  import { isSectionId, LIVE_TABLES, sectionDef, sectionDomId, type SectionId, type SectionNeed } from './sections/sections';
+  import { fundClassOf, isSectionId, LIVE_TABLES, sectionDef, sectionDomId, type SectionId, type SectionNeed } from './sections/sections';
   import { setupFocus } from './setupFocus.svelte';
   import SummaryPanel from './SummaryPanel.svelte';
   import { ANALYSIS_KEY_LABELS, field, levelsOf, numberText, priceText, signedPct, slotOfLevel } from './view';
@@ -116,6 +116,8 @@
   $effect(() => needsOf(`${market}/${symbol}`));
   function onneed(id: SectionId) {
     needsOf(`${market}/${symbol}`);
+    // 펀드의 회사 전용 절은 접혀 본문을 받지 않는다(§26.3 — 주소로 바로 온 경우도).
+    if (foldOf(id)) return;
     // 표지(투자 요약)는 리포트 문서의 절 — 지금 값은 나머지 배치 절만.
     const valuesSection = sectionDef(id).report;
     if (valuesSection !== null && valuesSection !== 'cover') values.need(mkt, symbol, valuesSection);
@@ -266,6 +268,13 @@
   const displayName = $derived(
     (ref !== 'pending' && ref?.name) || headData?.name || (typeof field(identity, 'name') === 'string' ? (field(identity, 'name') as string) : null),
   );
+  /** 심볼 마스터가 펀드(ETF · ETP)로 적은 종목의 그 종류 코드(plan/UI.md §26.3) — 미상은 null(보통 종목 화면, 접지 않음). */
+  const fundClass = $derived(fundClassOf(headData?.instrument_class ?? null));
+  /** 펀드의 회사 전용 절 한 줄 — 회사가 아니면 null(절을 그대로 그린다). */
+  function foldOf(id: SectionId): string | null {
+    if (!fundClass || !sectionDef(id).company) return null;
+    return `${say('instrumentClass', fundClass, fundClass)} — 회사가 아니라 펀드라서 이 절의 항목이 해당하지 않음 · 보유 종목은 'ETF 구성' 절(심볼 마스터가 적은 종류 기준)`;
+  }
   const botData = $derived(bot.state.env?.data ?? null);
   const firstCard = $derived(botData?.scenario_cards[0] ?? null);
   const finBody = $derived.by(() => {
@@ -443,6 +452,9 @@
           {/if}
           <span class="code mono">{symbol}</span>
           {#if field(identity, 'corp_class')}<span class="exch"><Term domain="exchange" code={field(identity, 'corp_class') as string} /></span>{/if}
+          {#if headData?.instrument_class && headData.instrument_class !== 'STOCK'}
+            <span class="exch" use:tip={'심볼 마스터가 적은 종목 종류'}>{say('instrumentClass', headData.instrument_class, headData.instrument_class)}</span>
+          {/if}
           {#if sectorName}
             <button type="button" class="chip" onclick={openSector} use:tip={sectorName.tip}>{sectorName.text}</button>
           {/if}
@@ -574,7 +586,7 @@
             />
           </LazySection>
 
-          <LazySection id="earnings" {onneed}>
+          <LazySection id="earnings" {onneed} folded={foldOf('earnings')}>
             {#if finBody}
               <EarningsTrend body={finBody} market={mkt} />
             {:else}
@@ -591,7 +603,7 @@
             {#if rep}<ReportLine report={rep} sectionId="earnings" market={mkt} tables={false} />{/if}
           </LazySection>
 
-          <LazySection id="statements" {onneed}>
+          <LazySection id="statements" {onneed} folded={foldOf('statements')}>
             {#if finBody}
               <FinancialComparison block={finBody.comparison} />
             {:else}
@@ -607,7 +619,7 @@
             {#if rep}<ReportLine report={rep} sectionId="statements" market={mkt} tables={false} />{/if}
           </LazySection>
 
-          <LazySection id="business" {onneed}>
+          <LazySection id="business" {onneed} folded={foldOf('business')}>
             <BusinessFacts overview={overviewBody} financials={finBody} />
             {#if relBody}
               <p class="line">
@@ -621,7 +633,7 @@
             {#if rep}<ReportLine report={rep} sectionId="business" market={mkt} tables={false} />{/if}
           </LazySection>
 
-          <LazySection id="valuation" {onneed}>
+          <LazySection id="valuation" {onneed} folded={foldOf('valuation')}>
             <SummaryPanel market={mkt} body={overviewBody} chart={daily} rows={['valuation']} source={false} />
             {#if finBody}
               <ValuationBlock body={finBody} market={mkt} />
@@ -642,7 +654,7 @@
             {#if rep}<ReportLine report={rep} sectionId="shareholder" market={mkt} tables={false} />{/if}
           </LazySection>
 
-          <LazySection id="dilution" {onneed}>
+          <LazySection id="dilution" {onneed} folded={foldOf('dilution')}>
             {#if flowBody}
               <DilutionBlock body={flowBody} />
             {:else}

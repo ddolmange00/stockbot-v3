@@ -174,6 +174,8 @@ export type Domain =
   | 'judgeEntity'
   | 'judgeMachine'
   | 'judgeState'
+  | 'instrumentClass'
+  | 'fundStatus'
   // §22 운영 명령(단계 8)
   | 'humanCommand'
   | 'commandPhase'
@@ -1927,6 +1929,27 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     // §5-2 스타터 원천 표지(candidate_grade source_tags) · 지지 합류를 판정 못 했을 때의 표지.
     HIDDEN_GEM: '꿀종목(등급 A)',
     LEVEL_CONFLUENCE_: '지지 레벨 합류',
+  },
+  /** 심볼 마스터가 적은 종목 종류(`stock_symbol::InstrumentClass` — 종목분석 머리 `instrument_class`, plan/UI.md §26.0). */
+  instrumentClass: {
+    STOCK: '주식',
+    ETF: 'ETF',
+    ETN: 'ETN',
+    ETP: '상장지수상품',
+    REIT: '리츠',
+    INFRA_FUND: '인프라 투융자회사',
+    DR: '예탁증권',
+    FOREIGN_SHARE: '외국 주권',
+    INVESTMENT_COMPANY: '투자회사',
+  },
+  /** N-PORT 펀드 보유의 직전 보고 대비 상태(8f `ui.nport_stock_holders.v1` · `ui.nport_fund.v1` status, plan/UI.md §26.0). */
+  fundStatus: {
+    NEW: '새로',
+    ADDED: '늘림',
+    CUT: '줄임',
+    UNCHANGED: '그대로',
+    EXITED: '빠짐',
+    FIRST_SEEN: '처음 보임',
   },
   /** G13 봇 판단 표의 대상(judge_view entity_kind). */
   judgeEntity: {
