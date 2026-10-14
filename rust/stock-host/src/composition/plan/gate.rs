@@ -689,7 +689,7 @@ fn effect(
             parity(rows, at, Some(column), r)?;
             return column
                 .check(r)
-                .map(|refusal| Pass::Decided(Outcome::Refused(refusal)))
+                .map(|refusal| Pass::Decided(Outcome::Refused(refusal, None)))
                 .ok_or_else(|| {
                     Defect::parity(
                         row,
@@ -753,7 +753,9 @@ fn effect(
                 ),
             ));
         }
-        return Ok(Pass::Decided(Outcome::Refused(refusal)));
+        // The marker the row releases it by, when it names one (`g19c*`: WATCH_BELOW_THRESHOLD).
+        let marker = release_of(decision).map(str::to_owned);
+        return Ok(Pass::Decided(Outcome::Refused(refusal, marker)));
     }
     // A hold: the planner's check refuses the column, held instead of written.
     if matches!(decision.next, GateState::HeldTruth | GateState::HeldQuote) {
@@ -916,8 +918,10 @@ pub(super) fn decide<S>(
     };
     // The sizing's refusal, named by the table (`g19e*`).
     Ok(Decided::Stopped(match pass(Some(&refusal)) {
-        Ok((_, Pass::Decided(Outcome::Refused(named)))) if named.condition == refusal.condition => {
-            Outcome::Refused(refusal)
+        Ok((_, Pass::Decided(Outcome::Refused(named, marker))))
+            if named.condition == refusal.condition =>
+        {
+            Outcome::Refused(refusal, marker)
         }
         Ok((decided, _)) => Defect::unapplied(
             chain_row(&decided),

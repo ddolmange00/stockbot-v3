@@ -1421,13 +1421,17 @@ pub enum CandidateDirective {
         /// The persisted intent.
         intent_id: String,
     },
-    /// `TRIGGERED → WATCH` (`ScanRuntime::release_trigger`), `reason.code()`
-    /// becoming the why_not marker.
+    /// `TRIGGERED → WATCH` (`ScanRuntime::release_trigger`), `marker` — else
+    /// `reason.code()` — becoming the why_not marker.
     ReleaseTrigger {
         /// The candidate.
         candidate: CandidateId,
         /// The refusal's last reason.
         reason: NoTradeReason,
+        /// The marker the refusing row releases it by, when it names one: a
+        /// score refusal's [`WATCH_BELOW_THRESHOLD`] (the gate table's `g19c*`,
+        /// 정민님 §19 ④ — the card stays on the watch list).
+        marker: Option<String>,
     },
 }
 
@@ -2123,7 +2127,8 @@ enum Outcome {
     Registered,
     /// Held for its broker truth or quote, waiting in this gate state.
     Held(GateState),
-    Refused(Refusal),
+    /// Refused, and the marker its row releases it by when it names one.
+    Refused(Refusal, Option<String>),
     /// Refused for a defect of the gate on this draft alone, the defect's code.
     Defect(Refusal, &'static str),
     Request(Box<Sized>),
@@ -2258,14 +2263,17 @@ pub fn plan(
             allocation = Some(full);
         } else {
             for &index in &sized_at[keep..] {
-                outcomes[index] = Outcome::Refused(prepared[index].refusal(
-                    Gate::Outbox,
-                    NoTradeReason::SafetyDeny,
-                    format!(
-                        "OUTBOX_BACKPRESSURE: the execution outbox takes {frame_budget} more \
-                         intents this tick and the batch's earlier grants use them"
+                outcomes[index] = Outcome::Refused(
+                    prepared[index].refusal(
+                        Gate::Outbox,
+                        NoTradeReason::SafetyDeny,
+                        format!(
+                            "OUTBOX_BACKPRESSURE: the execution outbox takes {frame_budget} more \
+                             intents this tick and the batch's earlier grants use them"
+                        ),
                     ),
-                ));
+                    None,
+                );
             }
             requests.truncate(keep);
             if keep > 0 {
@@ -2307,16 +2315,16 @@ pub fn plan(
                 candidate: candidate.clone(),
                 intent_id: entry.intent_id.clone(),
             }),
-            Outcome::Refused(refusal) => {
+            Outcome::Refused(refusal, marker) => {
                 let row = policy_row(entry, at, &refusal, evidence(entry))?;
-                release(&mut batch, entry, row, refusal.reason);
+                release(&mut batch, entry, row, (refusal.reason, marker));
             }
             Outcome::Defect(refusal, code) => {
                 batch
                     .defects
                     .push((candidate.clone(), code, refusal.condition.clone()));
                 let row = policy_row(entry, at, &refusal, evidence(entry))?;
-                release(&mut batch, entry, row, refusal.reason);
+                release(&mut batch, entry, row, (refusal.reason, None));
             }
             Outcome::Request(sized) => {
                 let index = arbitrated;
@@ -2374,7 +2382,7 @@ pub fn plan(
                 };
                 let competing = alone.competitor(index, denial)?;
                 let (row, reason) = capital_row(entry, at, &sized, denial, competing, refs)?;
-                release(&mut batch, entry, row, reason);
+                release(&mut batch, entry, row, (reason, None));
             }
         }
     }
@@ -3015,7 +3023,7 @@ pub(crate) fn judge_one(
         trigger_size(&entry, usable, input, base, card)
     })? {
         gate::Decided::Sized(sized) => Ok(Ok(sized)),
-        gate::Decided::Stopped(Outcome::Refused(refusal) | Outcome::Defect(refusal, _)) => {
+        gate::Decided::Stopped(Outcome::Refused(refusal, _) | Outcome::Defect(refusal, _)) => {
             Ok(Err(refusal))
         }
         gate::Decided::Stopped(
@@ -5250,7 +5258,7 @@ pub fn plan_starters(
                 sized.push((index, result));
             }
             gate::Decided::Stopped(Outcome::Skip(skipped, _)) => batch.skipped.push(skipped),
-            gate::Decided::Stopped(Outcome::Refused(refusal)) => {
+            gate::Decided::Stopped(Outcome::Refused(refusal, _)) => {
                 skip(&mut batch, entry, STARTER_REFUSED, describe(&refusal));
             }
             gate::Decided::Stopped(Outcome::Defect(refusal, code)) => {
@@ -6463,11 +6471,18 @@ fn capital_row(
     Ok((NoTradeRecord::new(draft).map_err(internal)?, reason))
 }
 
-/// A refused draft: its row, and the move back to `WATCH` with `reason`.
-fn release(batch: &mut PlanBatch, entry: &Prepared<'_>, row: NoTradeRecord, reason: NoTradeReason) {
+/// A refused draft: its row, and the move back to `WATCH` with `reason` and
+/// the marker its row names, if one does.
+fn release(
+    batch: &mut PlanBatch,
+    entry: &Prepared<'_>,
+    row: NoTradeRecord,
+    (reason, marker): (NoTradeReason, Option<String>),
+) {
     batch.no_trades.push(row);
     batch.directives.push(CandidateDirective::ReleaseTrigger {
         candidate: entry.draft.candidate_id.clone(),
         reason,
+        marker,
     });
 }
