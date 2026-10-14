@@ -10638,3 +10638,59 @@ fn a_systems_discretionary_exit_refused_beside_a_persons_buy_waits_on_its_cause(
     let (cause, _) = only_plan(&h.close_confirm_us(at + 4 * NS, 14_390));
     assert_eq!(cause, Cause::ExitByAvgStopLoss);
 }
+
+/// Lead decision 10 (safety audit #7 F6): the system's discretionary exit is held while a person's
+/// buy of the pair works — only the system's protective exit cancels a person's buy. A person's add
+/// of 50 at 1,450 works; three closes under the level on a high RVOL want the anticipatory stop,
+/// which holds `HUMAN_BUY_WORKING` naming the add: no sell, the add not cancelled. A breach of the
+/// stop then sells the lot protectively and cancels the add with the lot's other buys.
+#[test]
+fn a_systems_discretionary_exit_waits_for_a_persons_buy_a_protective_one_does_not() {
+    let (mut h, lot) = early_exit_lot("DISC_PERSON_BUY");
+    open_gates(&mut h, INSTRUMENT);
+    let at = h.open_at(0, 0) + 2 * BAR + 2 * NS;
+    h.mark(INSTRUMENT, at, 1_450);
+    let (_, outcome) = h.human_add(&person_add(&lot, 50, 1_450), at + NS);
+    let add = sent_add(outcome);
+    h.submit(&add, at + 2 * NS);
+
+    h.bar_with(under(0, 2, 1_445, Some(2.0)));
+    h.bar_with(under(0, 3, 1_440, Some(2.0)));
+    let wanted = h.bar_with(under(0, 4, 1_438, Some(2.0)));
+    assert!(plans(&wanted).is_empty(), "{:?}", wanted.outputs);
+    assert!(
+        cancels(&wanted).is_empty(),
+        "the person's add stays: {:?}",
+        wanted.outputs
+    );
+    assert_eq!(
+        held(&wanted),
+        vec![(
+            lot.position_id.clone(),
+            Cause::AnticipatoryStop,
+            HoldReason::HumanBuyWorking
+        )]
+    );
+    assert!(
+        details(&wanted)
+            .iter()
+            .any(|(reason, detail)| *reason == HoldReason::HumanBuyWorking
+                && detail.contains(&add)),
+        "{:?}",
+        details(&wanted)
+    );
+
+    let breach = h.mark(INSTRUMENT, h.open_at(0, 0) + 5 * BAR + 2 * NS, 1_390);
+    assert!(
+        plans(&breach)
+            .iter()
+            .any(|(_, cause, _)| *cause == Cause::Rule(Rule::ProtectiveStop)),
+        "{:?}",
+        breach.outputs
+    );
+    assert!(
+        cancels(&breach).iter().any(|(intent, _)| *intent == add),
+        "the protective exit cancels the person's add: {:?}",
+        breach.outputs
+    );
+}

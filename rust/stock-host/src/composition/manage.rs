@@ -151,6 +151,7 @@
 //! | quote absent | passes (a protective `MARKET` sell) | `QUOTE_UNUSABLE` | passes (a `LIMIT` needs none) | passes |
 //! | quote stale or unhealthy | passes | `QUOTE_UNUSABLE` | `QUOTE_UNUSABLE` | passes |
 //! | another sell of the account and instrument working | `EXIT_WORKING`, resting take-profits asked to cancel first; 10 s past the protection deadline `PROTECTION_OVERDUE`, escalated once with the working sells (audit #5 HIGH-3) | `EXIT_WORKING` | `EXIT_WORKING` | passes |
+//! | a person's `BUY` of the account and instrument works — their `ADD`, their `NEW_ENTRY`, a part-filled one's remainder (lead decision 10, safety audit #7 F6) | passes — the protective exit cancels it with the lot's other buys | `HUMAN_BUY_WORKING`: never sent, so nothing of the person's is cancelled | passes | passes |
 //! | a protective sell was refused and its backoff runs | `REISSUE_BACKOFF` (the refusal as detail) | passes | passes | passes |
 //! | a discretionary exit of the same cause was refused and its wait runs | passes | `REISSUE_BACKOFF` (the refusal as detail) | passes | passes |
 //! | a protective sell issued under a lock ([`ProtectionLock`]: a halt, a VI single-price call, a KR mark at the 하한가) was refused | `FAILED_TO_EXECUTE_PROTECTION` recorded once (`<lock>: <refusal>`), no fill invented; issued again on the first decision the lock has cleared (IN-0064) | passes | passes | passes |
@@ -999,6 +1000,14 @@ pub enum HoldReason {
     /// buy holds (gate `g17h`); a person's waits, its TTL permitting.
     #[serde(rename = "HUMAN_SELL_RESTING")]
     HumanSellResting,
+    /// The system's discretionary exit beside a person's `BUY` of the pair (lead decision 10,
+    /// safety audit #7 F6): their `ADD`, their `NEW_ENTRY` or a part-filled one's remainder works
+    /// for the account and instrument, and only the system's protective exit cancels a person's
+    /// buy — a discretionary exit would reap it with the lot's working buys, and the venue
+    /// refuses a sell beside one it must not cancel (`OPPOSITE_BUY_KEPT`). Held, never sent,
+    /// until it ends (gate `g17b`); the buy named as detail.
+    #[serde(rename = "HUMAN_BUY_WORKING")]
+    HumanBuyWorking,
     /// The judgment layer's shape cannot carry the lot's memory (lead 6e 10-15, the containment):
     /// its sidecar is written in the older document, which still reads, and this is escalated
     /// once — the call, the snapshot and the tick go on, every other lot's protection with them.
@@ -1046,6 +1055,7 @@ impl HoldReason {
         HoldReason::ProtectionOverdue,
         HoldReason::Unjudged,
         HoldReason::HumanSellResting,
+        HoldReason::HumanBuyWorking,
         HoldReason::SidecarUnrepresentable,
     ];
 
@@ -1088,6 +1098,7 @@ impl HoldReason {
             HoldReason::ProtectionOverdue => "PROTECTION_OVERDUE",
             HoldReason::Unjudged => "UNJUDGED",
             HoldReason::HumanSellResting => "HUMAN_SELL_RESTING",
+            HoldReason::HumanBuyWorking => "HUMAN_BUY_WORKING",
             HoldReason::SidecarUnrepresentable => "SIDECAR_UNREPRESENTABLE",
         }
     }
@@ -5635,6 +5646,42 @@ impl<'p> Work<'p> {
             .flat_map(|each| each.memory.exits.iter())
             .find(|(_, ticket)| ticket.order.working() && persons_sell(ticket.cause))
             .map(|(intent, _)| intent.clone())
+    }
+
+    /// A person's buy of `lot`'s account and instrument still live at the broker — `lot` itself
+    /// (out of the book) and every other lot: a person's `ADD` (a rung with its own risk,
+    /// `LadderRung::human_risk`) or a person's lot's entry (`NEW_ENTRY`), working or with its
+    /// cancel not answered yet, a part-filled one's remainder included (lead decision 10, safety
+    /// audit #7 F6). Only the system's protective exit cancels it: the system's discretionary
+    /// exit holds `HUMAN_BUY_WORKING` beside it. The first one's order (its rung when it has
+    /// none yet).
+    fn human_buy_working(&self, lot: &ManagedLot) -> Option<String> {
+        let others = self.book.lots.values().filter(|other| {
+            other.position_id != lot.position_id
+                && other.account == lot.account
+                && other.instrument() == lot.instrument()
+        });
+        std::iter::once(lot).chain(others).find_map(|each| {
+            let add = each
+                .state
+                .ladder()
+                .rungs()
+                .iter()
+                .find(|rung| rung.human_risk().is_some() && rung.status().is_open())
+                .map(|rung| {
+                    rung.order().map_or_else(
+                        || rung.id().to_string(),
+                        |order| order.order_id().as_str().to_owned(),
+                    )
+                });
+            add.or_else(|| {
+                (each.memory.origin == LotOrigin::Human)
+                    .then(|| each.state.entry())
+                    .flatten()
+                    .filter(|entry| entry.status().is_open())
+                    .map(|entry| entry.order_id().as_str().to_owned())
+            })
+        })
     }
 
     /// What a person's add of `lot` at `price` meets of the other lots of its account and
