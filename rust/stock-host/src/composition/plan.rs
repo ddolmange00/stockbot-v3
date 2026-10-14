@@ -2617,7 +2617,8 @@ fn finish_triggers(
                 let capital_id = capital.link_id.clone();
                 batch.links.push(capital);
                 let Some(denial) = grant.denial() else {
-                    let (plan, order) = entry_plan(entry, &sized, account, &capital_id, cursor)?;
+                    let (plan, order) =
+                        entry_plan(entry, &sized, account, input.mode, &capital_id, cursor)?;
                     if let Some(ladder) = &sized.ladder {
                         batch
                             .setup_ladders
@@ -5234,6 +5235,18 @@ fn clip_plan_legs(plan: &mut StarterPlan, entry: i64) -> Result<i128, PlanError>
     Ok(clipped)
 }
 
+/// The economic book an automatic entry's lot is kept in (lead 6e decision 2, 2026-10-14;
+/// `stock_domain::human::EconomicBook`): a live account's `AUTO_LIVE`, every other account's —
+/// Shadow and paper — `SHADOW`. Every later action of the lot inherits it (`manage`'s
+/// `ManageMemory::book`), and the lot ledger holds an `AUTO_LIVE` lot to the `AUTO` actor.
+const fn automatic_book(mode: ExecutionMode) -> EconomicBook {
+    if mode.is_real_money() {
+        EconomicBook::AutoLive
+    } else {
+        EconomicBook::Shadow
+    }
+}
+
 fn fee_budget(notional: i128, qty: i128, fees: &FeeSchedule) -> i128 {
     let rate = match fees {
         FeeSchedule::Kr(model) => model.commission_rate(),
@@ -5904,7 +5917,14 @@ fn finish_starters(
             capital = with_number(capital, number(why, 1, 0)?)?;
         }
         let capital_id = capital.link_id.clone();
-        let (plan, order) = entry_plan(entry, &result.sized, account, &capital_id, cursor)?;
+        let (plan, order) = entry_plan(
+            entry,
+            &result.sized,
+            account,
+            input.mode,
+            &capital_id,
+            cursor,
+        )?;
         batch.links.extend(starter.draft.links.iter().cloned());
         batch.links.push(capital);
         batch.links.push(order);
@@ -6815,11 +6835,12 @@ fn capital_link(
 
 /// The plan of one granted request and its `ORDER_INTENT` link under
 /// `capital_link_id`. The plan must form an order (gate 7): a refusal here is
-/// a defect of the gates before it.
+/// a defect of the gates before it. Its book is the account's ([`automatic_book`]).
 fn entry_plan(
     entry: &Prepared<'_>,
     sized: &Sized,
     account: &PlanAccount,
+    mode: ExecutionMode,
     capital_link_id: &str,
     cursor: &mut u64,
 ) -> Result<(ExecutionPlan, TapeLink), PlanError> {
@@ -6855,7 +6876,7 @@ fn entry_plan(
     )
     .map_err(internal)?
     .with_provenance(ActionProvenance {
-        book: EconomicBook::Shadow,
+        book: automatic_book(mode),
         actor: ActionActor::Auto,
     });
     let plan = ExecutionPlan {

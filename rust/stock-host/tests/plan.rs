@@ -3601,9 +3601,30 @@ fn contract_breaks_refuse_the_whole_batch() {
     let mut live = base();
     live.mode = ExecutionMode::LimitedLive;
     let id = candidate("KRX:005930", "BASE");
+    let batch = live.ok();
     assert_eq!(
-        intents(&live.ok()),
+        intents(&batch),
         [format!("{}#{ACCOUNT}", entry_intent_id(&id, at))]
+    );
+    // Its lot is kept in the AUTO_LIVE book (lead 6e decision 2); a Shadow account's in SHADOW.
+    let book = |batch: &PlanBatch| {
+        batch.plans[0].intents[0]
+            .provenance()
+            .map(|provenance| (provenance.book, provenance.actor))
+    };
+    assert_eq!(
+        book(&batch),
+        Some((
+            stock_domain::human::EconomicBook::AutoLive,
+            stock_domain::human::ActionActor::Auto
+        ))
+    );
+    assert_eq!(
+        book(&base().ok()),
+        Some((
+            stock_domain::human::EconomicBook::Shadow,
+            stock_domain::human::ActionActor::Auto
+        ))
     );
 
     // A draft decided after the tick it is planned on. One decided before it
