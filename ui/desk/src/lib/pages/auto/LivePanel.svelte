@@ -16,7 +16,7 @@
   import { requestJson, type RequestError } from '../../data/http';
   import { kstStamp } from '../../format';
   import { reasonText } from '../../blank';
-  import { reasonTerm } from '../../reasons.svelte';
+  import { conditionView, reasonTerm } from '../../reasons.svelte';
   import CommandReceipt from '../../shell/CommandReceipt.svelte';
   import { CommandSend } from '../../shell/commandSend.svelte';
   import SlideConfirm from '../../shell/SlideConfirm.svelte';
@@ -70,9 +70,19 @@
     if (!o) return { allowed: false, why: cmd.order_accounts_blank_reason ?? '러너 명령 통로가 이 실거래 계좌를 받지 않음' };
     const row = o.commands.find((c) => c.kind === kind);
     if (!row) return { allowed: false, why: o.commands_blank_reason ?? '이 명령을 지금 내놓지 않음' };
-    if (!row.allowed) return { allowed: false, why: reasonText(row.blank_reason) };
+    if (!row.allowed) return { allowed: false, why: blockWord(row.blank_reason) };
     if (o.revision === null && kind === 'LIVE_ENABLE') return { allowed: false, why: `현재 revision 값 없음 — ${reasonText(o.revision_blank_reason)}` };
     return { allowed: cmd.csrf_token !== null, why: cmd.csrf_token === null ? reasonText(cmd.blank_reason) : null };
+  }
+
+  /**
+   * 서버 막힘 사유 — 켜기가 막힌 까닭이 런타임 켜기 거부와 같은 `코드: 설명`(실거래 집행 상태 파일을 거부 전용으로 읽은 것)이면 사전 말로,
+   * 그 밖의 서버 문장은 그대로.
+   */
+  function blockWord(blank: string | null): string {
+    if (!blank) return reasonText(blank);
+    const view = conditionView(blank, ['exec']);
+    return view.known ? view.text : blank;
   }
 
   function prereqWord(code: string): string {

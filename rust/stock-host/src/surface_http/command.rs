@@ -19,18 +19,24 @@
 //!   recorded), actor binding and the runtime's own refusal are the
 //!   `stock-surface` kernel's and the runtime's — this module re-implements
 //!   none of them and reports what the ledger wrote.
-//! * **Brakes and their two manual releases only.** [`OFFERED`] is five
-//!   risk-reducing kinds (engage the kill switch, pause new risk, request a
-//!   reconcile, drain, stop) and exactly two risk-increasing ones, the manual
-//!   releases `STRATEGY.md` §8 asks for: `KILL_RELEASE` and `RESUME_NEW_RISK`.
-//!   A release carries all five `IMP-60` §4 axes (the operator's read of the
-//!   revision, that revision, the operator's confirmation, the approval, and —
-//!   attached by `stock-human` from the OS — the authenticated actor) and is
-//!   refused here already when the target's revision is not the one the
+//! * **Brakes, their two manual releases and a live account's ON / OFF only.**
+//!   [`OFFERED`] is five risk-reducing kinds (engage the kill switch, pause new
+//!   risk, request a reconcile, drain, stop), the two risk-increasing manual
+//!   releases `STRATEGY.md` §8 asks for (`KILL_RELEASE`, `RESUME_NEW_RISK`),
+//!   and a declared live account's ON and OFF (`STAGE-BOUNDARIES.md` §9-2):
+//!   `LIVE_ENABLE`, a risk increase, and `LIVE_DISABLE`, a brake — both
+//!   addressed to a `[[live]]` account the pipe serves, never a market's. A
+//!   risk increase carries all five `IMP-60` §4 axes (the operator's read of
+//!   the revision, that revision, the operator's confirmation, the approval,
+//!   and — attached by `stock-human` from the OS — the authenticated actor) and
+//!   is refused here already when the target's revision is not the one the
 //!   operator saw (the ledger refuses it again: no stale pass for a risk
-//!   increase). No order, no position command, no `ADD`/`NEW_ENTRY`/
-//!   `LIVE_ENABLE`, no mode, env or configuration change can be expressed in a
-//!   request body.
+//!   increase). An ON is also held back while the live execd's status file
+//!   refuses it, read deny-only through the runtime's own reader
+//!   ([`crate::live_on::refusal`]) so the button and the runtime's refusal
+//!   never disagree; the runtime reads the file again when it applies the ON.
+//!   No order, no position command, no `ADD`/`NEW_ENTRY`, no mode, env or
+//!   configuration change can be expressed in a request body.
 //! * **Browser safety.** Every request already names a loopback `Host`
 //!   (`server::loopback_host`). A POST must also carry `Origin` equal to
 //!   `http://<Host>` (the page this server served — exact same origin), an
@@ -106,9 +112,10 @@ pub const REASON_MAX_CHARS: usize = 500;
 pub const REASONS_FILE: &str = "desk_command_reasons.jsonl";
 /// Receipts `GET /api/v1/commands` lists.
 pub const HISTORY: usize = 20;
-/// Why an order account offers no command yet (§9-6: the order kinds join
-/// [`OFFERED`] with the runtime's arms for them).
-const ORDERS_NOT_OFFERED: &str = "주문 명령은 아직 받지 않음 — 러너가 사람 주문(신규 진입 · 추가 · 줄이기 · 청산 · 정정 · 취소 · 실거래 켜기와 끄기)을 처리하게 된 뒤 열림";
+/// Why an order account offers no order command yet (§9-6: the order kinds
+/// join [`OFFERED`] with the runtime's arms for them). A live account's ON and
+/// OFF are offered on its row ([`Gate::live_rows`]).
+const ORDERS_NOT_OFFERED: &str = "주문 명령은 아직 받지 않음 — 러너가 사람 주문(신규 진입 · 추가 · 줄이기 · 청산 · 정정 · 취소)을 처리하게 된 뒤 열림";
 /// The id prefix of a desk command (stockctl's are `stockctl-…`).
 pub const ID_PREFIX: &str = "desk-";
 /// How long one `stock-human` run may take before it is stopped.
@@ -127,10 +134,13 @@ const KILL_RELEASE: HumanCommandKind =
     HumanCommandKind::RiskIncreasing(RiskIncreasing::KillRelease);
 const RESUME_NEW_RISK: HumanCommandKind =
     HumanCommandKind::RiskIncreasing(RiskIncreasing::ResumeNewRisk);
+const LIVE_ENABLE: HumanCommandKind = HumanCommandKind::RiskIncreasing(RiskIncreasing::LiveEnable);
+const LIVE_DISABLE: HumanCommandKind = HumanCommandKind::RiskReducing(RiskReducing::LiveDisable);
 
-/// The only kinds a POST may name: five brakes and the two manual releases
-/// (IMP-60 §4 — the releases with every axis, the brakes with an actor).
-pub const OFFERED: [HumanCommandKind; 7] = [
+/// The only kinds a POST may name: five brakes, the two manual releases and a
+/// live account's ON / OFF (IMP-60 §4 — the risk increases with every axis,
+/// the brakes with an actor).
+pub const OFFERED: [HumanCommandKind; 9] = [
     KILL_ACTIVATE,
     PAUSE_NEW_RISK,
     REQUEST_RECONCILE,
@@ -138,10 +148,20 @@ pub const OFFERED: [HumanCommandKind; 7] = [
     STOP,
     KILL_RELEASE,
     RESUME_NEW_RISK,
+    LIVE_ENABLE,
+    LIVE_DISABLE,
 ];
 
-/// The two risk-increasing kinds [`OFFERED`] holds.
+/// The two manual releases [`OFFERED`] holds.
 const RELEASES: [HumanCommandKind; 2] = [KILL_RELEASE, RESUME_NEW_RISK];
+
+/// Every risk-increasing kind [`OFFERED`] holds — sent only against the
+/// revision the operator saw, with all five axes.
+const INCREASES: [HumanCommandKind; 3] = [KILL_RELEASE, RESUME_NEW_RISK, LIVE_ENABLE];
+
+/// A live account's ON and OFF (§9-2): addressed to a `LIVE` order account,
+/// never a market's.
+const LIVE_SWITCHES: [HumanCommandKind; 2] = [LIVE_ENABLE, LIVE_DISABLE];
 
 // ── configuration ────────────────────────────────────────────────────────────
 
@@ -273,6 +293,14 @@ impl CommandConfig {
             .map(|(_, a)| a.as_str())
     }
 
+    /// The `LIVE` order account `account` — declared under `live` and served
+    /// by the pipe — if it is one.
+    fn live_account(&self, account: &str) -> Option<&OrderAccount> {
+        self.order_accounts
+            .iter()
+            .find(|o| o.lane == "LIVE" && o.account_id == account)
+    }
+
     /// The market whose declared account is `account`.
     fn market_of(&self, account: &str) -> Option<&str> {
         self.markets
@@ -329,6 +357,37 @@ pub struct OrderAccount {
     pub market: String,
     /// The internal account label.
     pub account_id: String,
+    /// A `LIVE` account's ON terms, as the runtime derives them from its
+    /// declaration (`local.rs`): what the live execd's status file is read
+    /// against before an ON is offered ([`crate::live_on::refusal`]). `Err` =
+    /// the declaration did not read (no ON is offered); `None` on the other
+    /// lanes.
+    pub live_terms: Option<Result<crate::live_on::LiveDeclared, String>>,
+}
+
+/// A `[[live]]` entry's ON terms, derived as the runtime derives them
+/// (`local.rs` `declare_live_on`): its venue, its declaration's sha256 and its
+/// cash validity — or why they do not read.
+fn live_terms_of(entry: &Value) -> Result<crate::live_on::LiveDeclared, String> {
+    let decl: crate::live_config::LiveVenueDecl = serde_json::from_value(entry.clone())
+        .map_err(|error| format!("배포 설정의 실거래 선언을 읽지 못함 — {error}"))?;
+    let declaration_sha256 = decl.declaration_sha256().ok_or_else(|| {
+        "실거래 선언의 지문을 만들지 못함 — 선언의 경로가 UTF-8 이 아님".to_string()
+    })?;
+    let cash_validity_ns = i64::try_from(decl.cash_validity_ms)
+        .ok()
+        .and_then(|ms| ms.checked_mul(1_000_000))
+        .ok_or_else(|| {
+            format!(
+                "실거래 선언의 현금 유효 시간 {}ms 가 범위 밖",
+                decl.cash_validity_ms
+            )
+        })?;
+    Ok(crate::live_on::LiveDeclared {
+        venue: decl.venue,
+        declaration_sha256,
+        cash_validity_ns,
+    })
 }
 
 /// `(market, account_id)` pairs, every served order account, and why a served
@@ -382,6 +441,7 @@ fn deployment_markets(path: &Path, served: &[String]) -> Result<DeploymentMarket
             venue: "SHADOW",
             market: market.clone(),
             account_id: account.clone(),
+            live_terms: None,
         })
         .collect();
     for (list, lane, venue) in [("paper", "PAPER", "KIS_PAPER"), ("live", "LIVE", "TOSS")] {
@@ -405,6 +465,7 @@ fn deployment_markets(path: &Path, served: &[String]) -> Result<DeploymentMarket
                     venue,
                     market: market.to_string(),
                     account_id: account.to_string(),
+                    live_terms: (lane == "LIVE").then(|| live_terms_of(entry)),
                 });
             }
         }
@@ -896,6 +957,8 @@ fn same_bytes(a: &[u8], b: &[u8]) -> bool {
 
 /// One read of the state directory: supervisor, runtime, accounts, control.
 struct Now {
+    /// The instant of the read, UNIX ns.
+    at_ns: i64,
     supervisor_live: Option<bool>,
     supervisor_reason: Option<String>,
     runtime_alive: Option<bool>,
@@ -949,6 +1012,7 @@ fn read_now(config: &CommandConfig, now_ns: i64) -> Now {
         stock_domain::sqlite::RUNTIME_SCHEMA_VERSION,
     );
     let mut now = Now {
+        at_ns: now_ns,
         supervisor_live,
         supervisor_reason,
         runtime_alive: facts.alive,
@@ -1082,14 +1146,20 @@ fn runtime_notice(now: &Now) -> Option<String> {
     })
 }
 
-/// The block of a manual release (`KILL_RELEASE`, `RESUME_NEW_RISK`) on
-/// `account`. A release adds risk, so — unlike a brake — it is offered only on
-/// what this read can confirm: the runtime's rows read now and readable, the
-/// runtime running and not shutting down, and the state the runtime itself
-/// accepts the release in (`service/durable/control.rs`: a release only under
-/// an engaged kill; a resume only under a pause with the kill off — a kill
+/// The block of a risk increase — a manual release (`KILL_RELEASE`,
+/// `RESUME_NEW_RISK`) or a live account's ON (`LIVE_ENABLE`) — on `account`.
+/// It adds risk, so — unlike a brake — it is offered only on what this read
+/// can confirm: the runtime's rows read now and readable, the runtime running
+/// and not shutting down, and, for a release, the state the runtime itself
+/// accepts it in (`service/durable/control.rs`: a release only under an
+/// engaged kill; a resume only under a pause with the kill off — a kill
 /// release keeps the pause the kill carried).
 fn release_block(kind: HumanCommandKind, account: &str, now: &Now) -> Option<Block> {
+    let what = if kind == LIVE_ENABLE {
+        "실거래 켜기"
+    } else {
+        "해제·재개"
+    };
     let view = match (now.control(account), &now.db_reason) {
         (Some(view), None) => view,
         (_, reason) => {
@@ -1103,7 +1173,7 @@ fn release_block(kind: HumanCommandKind, account: &str, now: &Now) -> Option<Blo
     };
     if let ControlView::Unreadable(why) = view {
         return Some(Block::NotAllowed(format!(
-            "{UNREADABLE_SAYS} — 러너가 해제·재개를 거부함: {why}"
+            "{UNREADABLE_SAYS} — 러너가 {what}를 거부함: {why}"
         )));
     }
     let why = now
@@ -1114,12 +1184,12 @@ fn release_block(kind: HumanCommandKind, account: &str, now: &Now) -> Option<Blo
         Some(true) => {}
         Some(false) => {
             return Some(Block::NotRunning(format!(
-                "러너가 가동 중이 아님 — {why} · 해제·재개는 가동이 확인될 때만"
+                "러너가 가동 중이 아님 — {why} · {what}는 가동이 확인될 때만"
             )));
         }
         None => {
             return Some(Block::NotRunning(format!(
-                "러너 가동을 판정하지 못함 — {why} · 해제·재개는 가동이 확인될 때만"
+                "러너 가동을 판정하지 못함 — {why} · {what}는 가동이 확인될 때만"
             )));
         }
     }
@@ -1129,7 +1199,7 @@ fn release_block(kind: HumanCommandKind, account: &str, now: &Now) -> Option<Blo
         .filter(|state| matches!(*state, "DRAINING" | "STOPPING" | "STOPPED"))
     {
         return Some(Block::NotAllowed(format!(
-            "러너가 종료 절차 중(수명 상태 {state}) — 해제·재개 없음"
+            "러너가 종료 절차 중(수명 상태 {state}) — {what} 없음"
         )));
     }
     let (kill_engaged, paused) = match view {
@@ -1175,6 +1245,12 @@ impl Gate {
                 "데스크가 보내지 않는 명령 {}",
                 kind.code()
             )));
+        }
+        if LIVE_SWITCHES.contains(&kind) {
+            // Judged on the live account itself ([`Gate::live_block`]).
+            return Some(Block::NotAllowed(
+                "실거래 켜기 · 끄기는 실거래 계좌 줄에서 — 시장 계좌 명령이 아님".to_string(),
+            ));
         }
         // The market's account is the deployment's (shadow_config accounts
         // ∩ --human-account), never guessed from runtime rows; every check
@@ -1283,30 +1359,74 @@ impl Gate {
                 } else {
                     health.clone().filter(|_| block.is_none())
                 };
-                let mut row = json!({
-                    "kind": kind.code(),
-                    "risk_class": kind.risk_class().code(),
-                    "allowed": block.is_none(),
-                    "block": block.as_ref().map(Block::code),
-                    "blank_reason": block.as_ref().map(|b| b.reason().to_string()),
-                    "notice": notice,
-                });
-                // SB-52: why an allowed command has no block, and why a row has no notice.
-                let blocked = block.is_some();
-                blank::reason_nulls(&mut row, |key| match key {
-                    "block" => blank::not_applicable("막힘 없음 — 이 명령을 보낼 수 있음"),
-                    _ if blocked => {
-                        blank::not_applicable("막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임")
-                    }
-                    _ if *kind == KILL_RELEASE => blank::not_applicable(
-                        "킬이 함께 건 일시정지 없음 — 해제 뒤 남는 정지 없음",
-                    ),
-                    _ if RELEASES.contains(kind) => blank::not_applicable(
-                        "해제 명령에는 러너 상태 주의를 붙이지 않음 — 해제는 러너 가동이 확인될 때만 열림",
-                    ),
-                    _ => blank::not_applicable("러너 상태 주의 없음 — 러너가 정상 가동으로 읽힘"),
-                });
-                row
+                command_row_value(*kind, block.as_ref(), notice)
+            })
+            .collect()
+    }
+
+    /// The block of a live account's ON / OFF (§9-2) on `account` (`None` = it
+    /// may be sent). The account must be a `LIVE` order account the pipe
+    /// serves. The OFF is a brake: nothing the runtime's health or rows say
+    /// holds it back. The ON is a risk increase: offered only on what
+    /// [`release_block`] confirms, and then only while the live execd's status
+    /// file refuses nothing — read through the runtime's own reader
+    /// ([`crate::live_on::refusal`], deny-only), whose `CODE: detail` is this
+    /// block's reason, the same sentence the runtime refuses the ON with.
+    fn live_block(&self, kind: HumanCommandKind, account: &str, now: &Now) -> Option<Block> {
+        if let Some(off) = self.off() {
+            return Some(Block::NotAllowed(off));
+        }
+        let setup = self.setup.as_ref()?;
+        let Some(live) = setup.config.live_account(account) else {
+            return Some(Block::NotAllowed(format!(
+                "계좌 {account} 는 배포가 선언한 실거래 계좌가 아님 — 켜기 · 끄기는 실거래 계좌에만"
+            )));
+        };
+        if kind == LIVE_DISABLE {
+            return None;
+        }
+        if kind != LIVE_ENABLE {
+            return Some(Block::NotAllowed(format!(
+                "실거래 계좌 줄에서 보내지 않는 명령 {}",
+                kind.code()
+            )));
+        }
+        if let Some(block) = release_block(kind, account, now) {
+            return Some(block);
+        }
+        let terms = match &live.live_terms {
+            Some(Ok(terms)) => terms,
+            Some(Err(why)) => return Some(Block::NotAllowed(why.clone())),
+            None => {
+                return Some(Block::NotAllowed(
+                    "실거래 계좌의 켜기 조건(선언)이 이 표면 설정에 없음".to_string(),
+                ));
+            }
+        };
+        crate::live_on::refusal(
+            &crate::live_on::status_file(&setup.config.state_dir),
+            account,
+            terms,
+            now.at_ns,
+        )
+        .map(Block::NotAllowed)
+    }
+
+    /// The ON / OFF rows of the live order account `account` (§9-2).
+    fn live_rows(&self, account: &str, now: &Now) -> Vec<Value> {
+        let health = runtime_notice(now);
+        LIVE_SWITCHES
+            .iter()
+            .map(|kind| {
+                let block = self.live_block(*kind, account, now);
+                // The ON is only offered on a runtime confirmed running, so the
+                // health notice belongs to the OFF.
+                let notice = if *kind == LIVE_DISABLE {
+                    health.clone().filter(|_| block.is_none())
+                } else {
+                    None
+                };
+                command_row_value(*kind, block.as_ref(), notice)
             })
             .collect()
     }
@@ -1423,7 +1543,8 @@ impl Gate {
                     "revision": rev,
                     "revision_blank_reason": rev_blank,
                     "control": control_value(now.control(&o.account_id)),
-                    "commands": [],
+                    // A live account's ON / OFF; no order kind is offered yet.
+                    "commands": if o.lane == "LIVE" { self.live_rows(&o.account_id, &now) } else { Vec::new() },
                     "commands_blank_reason": ORDERS_NOT_OFFERED,
                 });
                 blank::reason_nulls(&mut row, |_| match &now.db_reason {
@@ -1533,6 +1654,41 @@ impl Gate {
         ];
         (data, files)
     }
+}
+
+/// One `commands[]` row: the kind, whether it may be sent now, why not, and
+/// the notice (SB-52: every null with its reason).
+fn command_row_value(
+    kind: HumanCommandKind,
+    block: Option<&Block>,
+    notice: Option<String>,
+) -> Value {
+    let mut row = json!({
+        "kind": kind.code(),
+        "risk_class": kind.risk_class().code(),
+        "allowed": block.is_none(),
+        "block": block.map(Block::code),
+        "blank_reason": block.map(|b| b.reason().to_string()),
+        "notice": notice,
+    });
+    let blocked = block.is_some();
+    blank::reason_nulls(&mut row, |key| match key {
+        "block" => blank::not_applicable("막힘 없음 — 이 명령을 보낼 수 있음"),
+        _ if blocked => {
+            blank::not_applicable("막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임")
+        }
+        _ if kind == KILL_RELEASE => {
+            blank::not_applicable("킬이 함께 건 일시정지 없음 — 해제 뒤 남는 정지 없음")
+        }
+        _ if RELEASES.contains(&kind) => blank::not_applicable(
+            "해제 명령에는 러너 상태 주의를 붙이지 않음 — 해제는 러너 가동이 확인될 때만 열림",
+        ),
+        _ if kind == LIVE_ENABLE => blank::not_applicable(
+            "실거래 켜기에는 러너 상태 주의를 붙이지 않음 — 켜기는 러너 가동이 확인될 때만 열림",
+        ),
+        _ => blank::not_applicable("러너 상태 주의 없음 — 러너가 정상 가동으로 읽힘"),
+    });
+    row
 }
 
 fn limits() -> Value {
@@ -2457,6 +2613,22 @@ impl Gate {
         // for a market; `block` then judges that same account.
         let market = match kind {
             DRAIN | STOP => None,
+            // A live account's ON / OFF names the live account; its market is
+            // the one it is declared on.
+            LIVE_ENABLE | LIVE_DISABLE => Some(
+                config
+                    .live_account(&account)
+                    .map(|live| live.market.as_str())
+                    .ok_or_else(|| {
+                        Refused(
+                            StatusCode::CONFLICT,
+                            "NOT_ALLOWED",
+                            format!(
+                                "계좌 {account} 는 배포가 선언한 실거래 계좌가 아님 — 켜기 · 끄기는 실거래 계좌에만"
+                            ),
+                        )
+                    })?,
+            ),
             _ => Some(config.market_of(&account).ok_or_else(|| {
                 Refused(
                     StatusCode::CONFLICT,
@@ -2473,7 +2645,12 @@ impl Gate {
             Some(market) => order_payload(&asked.kind, market, asked.payload.as_ref())?,
             None => HumanPayload::empty(),
         };
-        if let Some(block) = self.block(kind, market, &now) {
+        let block = if LIVE_SWITCHES.contains(&kind) {
+            self.live_block(kind, &account, &now)
+        } else {
+            self.block(kind, market, &now)
+        };
+        if let Some(block) = block {
             let status = match block {
                 Block::NotRunning(_) => StatusCode::SERVICE_UNAVAILABLE,
                 Block::NotAllowed(_) => StatusCode::CONFLICT,
@@ -2483,8 +2660,8 @@ impl Gate {
         // A risk increase is sent only against the revision the operator saw:
         // the ledger refuses a moved one (`STALE_COMMAND`, no waiver), and so
         // does this surface before anything is written.
-        if RELEASES.contains(&kind) {
-            // `block` let a release through only on readable rows.
+        if INCREASES.contains(&kind) {
+            // `block` let a risk increase through only on readable rows.
             let current = now.control(&account).and_then(ControlView::revision);
             if current != Some(asked.expected_revision) {
                 return Err(Refused(
@@ -2523,7 +2700,7 @@ impl Gate {
             payload,
         )
         .map_err(field)?;
-        let approval = if RELEASES.contains(&kind) {
+        let approval = if INCREASES.contains(&kind) {
             // `state_refresh` is this surface's read of the control revision,
             // which it has just checked equals the one the operator saw; the
             // confirmation is the operator's slide-to-confirm.
@@ -2955,11 +3132,11 @@ mod tests {
     }
 
     #[test]
-    fn brakes_and_exactly_the_two_manual_releases_are_offered() {
+    fn brakes_the_two_manual_releases_and_the_live_on_off_are_offered() {
         for kind in OFFERED {
             assert_eq!(
                 kind.fail_safe_when_stale(),
-                !RELEASES.contains(&kind),
+                !INCREASES.contains(&kind),
                 "{kind}"
             );
         }
@@ -2967,6 +3144,10 @@ mod tests {
             .into_iter()
             .filter(|kind| !kind.fail_safe_when_stale())
             .collect();
-        assert_eq!(increasing, RELEASES.to_vec());
+        assert_eq!(increasing, INCREASES.to_vec());
+        assert!(RELEASES.iter().all(|kind| INCREASES.contains(kind)));
+        // The OFF is a brake, the ON a risk increase; both are offered.
+        assert!(LIVE_SWITCHES.iter().all(|kind| OFFERED.contains(kind)));
+        assert!(LIVE_DISABLE.fail_safe_when_stale() && !LIVE_ENABLE.fail_safe_when_stale());
     }
 }
