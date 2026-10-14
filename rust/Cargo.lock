@@ -1778,6 +1778,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "quick-xml"
+version = "0.41.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e660451e55124f798a69a5af3f49ccfbefbd41910eefd25caf2393e1f3473ec1"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "quinn"
 version = "0.11.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2505,6 +2514,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "stock-features"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde_json",
+ "stock-data",
+ "stock-domain",
+ "stock-reasons",
+ "stock-strategy",
+ "thiserror",
+]
+
+[[package]]
 name = "stock-feed"
 version = "0.1.0"
 dependencies = [
@@ -2542,6 +2564,7 @@ dependencies = [
  "futures-util",
  "hex",
  "parquet",
+ "quick-xml",
  "reqwest",
  "rusqlite",
  "rustix",
@@ -2558,6 +2581,7 @@ dependencies = [
  "stock-lake",
  "stock-position",
  "stock-provider",
+ "stock-reasons",
  "stock-runtime",
  "stock-strategy",
  "stock-stream",
@@ -2586,8 +2610,10 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "serde",
+ "serde_json",
  "sha2",
  "stock-domain",
+ "stock-reasons",
  "stock-strategy",
  "thiserror",
  "toml",
@@ -2674,6 +2700,15 @@ dependencies = [
  "stock-runtime",
  "stock-strategy",
  "stock-symbol",
+]
+
+[[package]]
+name = "stock-reasons"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]
