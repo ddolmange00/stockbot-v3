@@ -219,6 +219,13 @@ type = "code"
 owner = "8f"
 note = "the KRX VI state at now (vi.rs vi_hold): ACTIVE (a single-price call in force), RESUMING (one may have ended less than vi_resume 60 s ago), CLEAR (a market without VI included), or why it is unknown: NO_SOURCE, NO_OBSERVATION, STALE (newest row older than 30 s), UNREADABLE, LAKE_UNREADABLE"
 
+[[value]]
+name = "designation_state"
+kind = "feature"
+type = "code"
+owner = "8f"
+note = "the kr_status verdict of the decision date (A16): BLOCKED (a HARD designation - the categories in designation_detail), CLEAR (a market without the source included), UNKNOWN (no observation, a field missing, a code outside the table); a replay with no observation passes by the account axis"
+
 # ── exit ───────────────────────────────────────────────────────────────────────
 
 [[predicate]]
@@ -1300,18 +1307,6 @@ owner = "de"
 note = "A11 cannot show the window clear: no admissible snapshot, the instrument unlisted, the feed short (DisclosureGate::Unknown; a market without the rule passes)"
 
 [[predicate]]
-name = "designation_blocked"
-unknown = "skip"
-owner = "de"
-note = "A16: a KRX HARD designation in the decision date's kr_status (DesignationGate::Blocked)"
-
-[[predicate]]
-name = "designation_unknown"
-unknown = "skip"
-owner = "de"
-note = "A16 cannot decide (DesignationGate::Unknown) - except a replay with no observation at all, which passes"
-
-[[predicate]]
 name = "paper_not_tradable"
 unknown = "skip"
 owner = "de"
@@ -1537,6 +1532,20 @@ owner = "de"
 note = "the VI state cannot show the instrument clear"
 
 [[predicate]]
+name = "designation_blocked"
+definition = "designation_state == 'BLOCKED'"
+unknown = "skip"
+owner = "de"
+note = "A16: a KRX HARD designation in the decision date's kr_status"
+
+[[predicate]]
+name = "designation_unknown"
+definition = "designation_state == 'UNKNOWN'"
+unknown = "skip"
+owner = "de"
+note = "A16 cannot decide (a replay with no observation passes by the account axis, 8f)"
+
+[[predicate]]
 name = "vi_unobserved"
 definition = "vi_state == 'NO_SOURCE' OR vi_state == 'NO_OBSERVATION'"
 unknown = "skip"
@@ -1548,6 +1557,59 @@ name = "market_fresh"
 unknown = "hold"
 owner = "8f"
 note = "now - the last material market event < market_stale_ns, the column keyed by the request's class: 30 min for D R, 15 min for A E (STALE_ESCALATION / ENTRY_BLOCK_TIER_NS); none or from the future = undecided (INPUT_STALE{market_event})"
+
+# ── entry (design appendix G, map E; lifecycle/entry.rs table) ─────────────────────
+# A subject is one candidate's entry. The three guards are the package's programs evaluated
+# once on the view (evaluate_entry, Kleene): undecidable = undecided here (the inputs are the
+# causes), as the kernel's DataNotReady wait.
+
+[[predicate]]
+name = "entry_required_ready"
+unknown = "hold"
+owner = "8f"
+note = "the package's required capabilities are ready for the view (Judgement: none blocked); blocked = undecided, each capability=quality a cause (plan_decision #1)"
+
+[[predicate]]
+name = "entry_invalidate"
+unknown = "hold"
+owner = "de"
+note = "the package's invalidate guard on the view (False when the entry declares none)"
+
+[[predicate]]
+name = "entry_can_arm"
+unknown = "hold"
+owner = "de"
+note = "the package's can_arm guard on the view"
+
+[[predicate]]
+name = "entry_can_trigger"
+unknown = "hold"
+owner = "de"
+note = "the package's can_trigger guard on the view"
+
+[[predicate]]
+name = "entry_fire_held"
+unknown = "skip"
+owner = "de"
+note = "the setup fired and the T4 entry hold keeps it back: the SETUP_FIRE and SETUP_HOLD slots true (ENTRY_HELD marker)"
+
+[[predicate]]
+name = "entry_chase_exceeded"
+unknown = "skip"
+owner = "de"
+note = "playbook_entry recorded chase_exceeded = 1: a fire the chase cap kept back (ENTRY_CHASE_EXCEEDED marker, CODEMAP A9)"
+
+[[predicate]]
+name = "entry_family_mismatch"
+unknown = "skip"
+owner = "de"
+note = "the package allows only some families and the instrument's known family is not among them (family_refusal)"
+
+[[predicate]]
+name = "entry_family_unresolved"
+unknown = "skip"
+owner = "de"
+note = "the package allows only some families, the family is not known now and UNRESOLVED is not among them (family_refusal: DATA_NOT_READY family=UNRESOLVED)"
 
 # ── level functions (design 7-2) ──────────────────────────────────────────────
 # A level a freeze action names reads its frozen value once frozen (the machine's memory);
