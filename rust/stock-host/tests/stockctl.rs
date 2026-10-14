@@ -1992,6 +1992,56 @@ fn a_running_legacy_daemon_refuses_the_boot() {
     drop(decoy);
 }
 
+/// Owner decision 7: a platform whose `stockctl.toml` adopts execd
+/// (`[execd_task]`, an isolated deployment) and whose task is not registered
+/// does not boot, as a platform whose execd does not start does not: the
+/// runtime comes up, the task's run fails, the boot is refused with
+/// `PAPER_EXECD_TASK_RUN_FAILED` and `schtasks`' own answer, the runtime is
+/// stopped and `stockctl` exits non-zero; execd's health row names its task.
+/// It runs `schtasks /Run` against a task name no machine has (nothing is
+/// registered, run or changed).
+#[test]
+fn an_unregistered_execd_task_refuses_the_boot_with_its_code() {
+    let _serial = serial();
+    let marker = unique("legacy-marker");
+    let execd_state = Temp::new("stockctl-execd-task-state");
+    let task = format!("\\STOCK-TEST\\{}", unique("no-such-paper-execd"));
+    let setup = Setup::new(
+        "stockctl-execd-task",
+        &[&marker],
+        &format!(
+            "execd_state_dir = '{state}'\n\n[execd_task]\ntask = '{task}'\n\
+             pipe_namespace = '{namespace}'\nsid = '{sid}'\n",
+            state = execd_state.path().display(),
+            namespace = unique("stockctl-execd-task-ns"),
+            sid = windows::DEDICATED_SERVICE_SID,
+        ),
+    );
+    let refused = setup.start().output().unwrap();
+    assert!(!refused.status.success(), "{refused:?}");
+    let message = String::from_utf8_lossy(&refused.stderr);
+    assert!(message.contains("PAPER_EXECD_TASK_RUN_FAILED"), "{message}");
+    let overview = setup
+        .document("stockctl.json")
+        .expect("a refusal is published, not only printed");
+    assert_eq!(overview["phase"], "FAILED", "{overview:#}");
+    let fault = overview["fault"].as_str().unwrap_or_default();
+    assert!(
+        fault.starts_with("PAPER_EXECD_TASK_RUN_FAILED") && fault.contains(&task),
+        "{overview:#}"
+    );
+    // Execd's row: adopted through its task, never started by this supervisor.
+    let execd = setup.document("stock-execd.json").expect("execd's row");
+    assert_eq!(execd["supervisor"]["adopted"]["task"], task, "{execd:#}");
+    assert_eq!(execd["supervisor"]["running"], false, "{execd:#}");
+    assert_eq!(execd["supervisor"]["pid"], Value::Null, "{execd:#}");
+    // The runtime was started first and stopped with the refused boot.
+    let runtime = setup
+        .document("stock-runtime.json")
+        .expect("the runtime's row");
+    assert_eq!(runtime["supervisor"]["running"], false, "{runtime:#}");
+}
+
 #[test]
 fn the_desk_boot_shortcut_is_not_a_legacy_daemon_but_a_runner_autostart_is() {
     let _serial = serial();
