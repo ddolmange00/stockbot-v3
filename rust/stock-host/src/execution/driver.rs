@@ -2882,9 +2882,14 @@ impl ExecdDriver {
     /// (CRIT-3): a protective order always may; one that adds risk only on a
     /// clear kill (the account's and the order's scoped ones, read now) and an
     /// account that is ON now — the re-ask may be the first send that reaches
-    /// the broker.
+    /// the broker. What adds risk is judged as the venue's caps judge it
+    /// (`TossLiveVenue::admit_planned`, safety audit LOW (d)): every `BUY` of a
+    /// cash account, whatever its purpose label, and any new-risk purpose
+    /// (re-audit 6a).
     fn reask_gate(&self, live: usize, current: &BookedOrder) -> ReaskGate {
-        if !current.handoff.plan.purpose.is_new_risk() {
+        let adds_risk = current.handoff.order.side() == stock_position::Side::Buy
+            || current.handoff.plan.purpose.is_new_risk();
+        if !adds_risk {
             return ReaskGate::Open;
         }
         let order = &current.handoff.order;
