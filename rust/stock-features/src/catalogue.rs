@@ -11,6 +11,9 @@
 pub enum NumberScale {
     /// The subject's price scale (prices, price distances).
     Price,
+    /// The subject's price scale plus this many decimals (a mean of prices: a price compares with
+    /// it as with the exact mean, not with a mean rounded to the tick).
+    PriceFiner(u8),
     /// A fixed number of decimals (ratios, scores).
     Decimals(u8),
     /// UTC nanoseconds (instants, ages).
@@ -78,10 +81,13 @@ const fn col(
 }
 
 use ColumnKind::{Bool, Code, Number};
-use NumberScale::{Decimals, Nanos, Price};
+use NumberScale::{Decimals, Nanos, Price, PriceFiner};
 use Provision::{Anchored, Kernel, State, Value};
 
 const PRICE: ColumnKind = Number(Price);
+
+/// The decimals the session VWAP keeps past the instrument's price scale.
+pub const VWAP_EXTRA_DECIMALS: u8 = 6;
 
 /// The execution truth's states (de S4f).
 pub const TRUTH_STATES: &[&str] = &[
@@ -548,7 +554,7 @@ pub const CATALOGUE: &[ColumnSpec] = &[
     ),
     col(
         "vwap_turnover_session",
-        PRICE,
+        Number(PriceFiner(VWAP_EXTRA_DECIMALS)),
         Value,
         "session_activity",
         &[],
@@ -593,6 +599,23 @@ pub const CATALOGUE: &[ColumnSpec] = &[
         "disclosures",
         &[],
         "disclosure::exit_trigger_polled since the entry session (the six exit categories)",
+    ),
+    // ── the values PB-MOM and PB-EVT freeze (de's levels take the frozen value, else these) ──
+    col(
+        "fill_bar_low",
+        PRICE,
+        Anchored,
+        "bars_m1",
+        &[],
+        "PB-MOM: the low of the completed M1 bar the first fill fell in",
+    ),
+    col(
+        "gap_midpoint",
+        PRICE,
+        Anchored,
+        "bars_d1",
+        &[],
+        "PB-EVT: the midpoint of the latest gap open of the D1 bars ended at or before the first fill",
     ),
     // ── the invalidation conditions (de S4d; the kernels of composition/invalid.rs, one implementation) ──
     col(
@@ -664,7 +687,7 @@ pub const CATALOGUE: &[ColumnSpec] = &[
         Bool,
         Kernel,
         "bars_d1",
-        &[],
+        &["gap_midpoint"],
         "PB-EVT E2: the last D1 bar since the fill closed under the gap midpoint",
     ),
 ];

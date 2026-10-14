@@ -2,13 +2,15 @@
 //! every undecidable cell (`stock_judge::matrix::MatrixInput` — the host builds its `ColumnInput`
 //! from the columns and keeps the causes as they are).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use stock_strategy::eval::{Column, Kleene};
 
 use crate::anchors::Subject;
 use crate::catalogue::{CATALOGUE, ColumnKind};
+use crate::families::{self, Cell, Ctx, Value};
 use crate::plan::plan;
+use crate::sources::Sources;
 
 /// The columns of one supply and the cause of each undecidable cell, by `(name, subject)` — an
 /// `INPUT_*` or `FEATURE_*` family code of the reason registry.
@@ -41,13 +43,6 @@ pub enum FeatureError {
     Cycle(String),
 }
 
-/// The lanes and facts the families read (the lake's bars, the runtime's structure, session and
-/// tape facts, the broker reconciliation, the KR status and VI states, the disclosures). Empty
-/// until the families are built; a field added later keeps `Sources::default()` building.
-#[derive(Clone, Debug, Default)]
-#[non_exhaustive]
-pub struct Sources {}
-
 /// The feature layer of one process.
 #[derive(Clone, Debug, Default)]
 pub struct FeatureLayer {
@@ -63,16 +58,26 @@ impl FeatureLayer {
     /// The columns `names` over `subjects` as of `as_of`, in the order asked, each once, and the
     /// cause of each undecidable cell. A name the catalogue does not have refuses.
     ///
-    /// Skeleton (crate doc): every cell is undecidable with `FEATURE_NOT_BUILT{feature=<name>}`
-    /// until its family is built.
+    /// Every column is made after the columns it reads (the plan), each once; a column whose
+    /// family is not built yet is undecidable with `FEATURE_NOT_BUILT{feature=<name>}`.
     pub fn subject_columns(
         &self,
         names: &[&str],
         subjects: &[Subject],
         as_of: AsOf,
     ) -> Result<Supplied, FeatureError> {
-        let _ = (&self.sources, as_of);
-        plan(CATALOGUE, names)?;
+        let mut made: HashMap<&'static str, Vec<Cell>> = HashMap::new();
+        for spec in plan(CATALOGUE, names)? {
+            let ctx = Ctx {
+                sources: &self.sources,
+                as_of: as_of.at_ns,
+                made: &made,
+            };
+            let cells = families::make(spec.name, &ctx, subjects).unwrap_or_else(|| {
+                vec![Err(format!("FEATURE_NOT_BUILT{{feature={}}}", spec.name)); subjects.len()]
+            });
+            made.insert(spec.name, cells);
+        }
         let mut columns: Vec<(String, Column)> = Vec::new();
         let mut causes = BTreeMap::new();
         for name in names {
@@ -81,23 +86,55 @@ impl FeatureLayer {
             }
             let spec = crate::catalogue::spec(name)
                 .ok_or_else(|| FeatureError::UnknownColumn((*name).to_owned()))?;
-            columns.push(((*name).to_owned(), undecidable(spec.kind, subjects.len())));
-            for subject in 0..subjects.len() {
-                causes.insert(
-                    ((*name).to_owned(), subject),
-                    format!("FEATURE_NOT_BUILT{{feature={name}}}"),
-                );
+            let cells = made.get(spec.name).map_or(&[][..], Vec::as_slice);
+            columns.push(((*name).to_owned(), column(spec.kind, cells, subjects.len())));
+            for (subject, cell) in cells.iter().enumerate() {
+                let cause = match cell {
+                    Ok(value) if fits(spec.kind, value) => continue,
+                    Ok(_) => format!("FEATURE_UNDEFINED{{feature={name},why=kind}}"),
+                    Err(cause) => cause.clone(),
+                };
+                causes.insert(((*name).to_owned(), subject), cause);
             }
         }
         Ok((columns, causes))
     }
 }
 
-/// A column of `subjects` undecidable cells of `kind`.
-fn undecidable(kind: ColumnKind, subjects: usize) -> Column {
+/// Whether `value` is a cell of a `kind` column.
+fn fits(kind: ColumnKind, value: &Value) -> bool {
+    matches!(
+        (kind, value),
+        (ColumnKind::Bool, Value::Bool(_)) | (ColumnKind::Number(_), Value::Number(_))
+    )
+}
+
+/// The `kind` column of `cells` over `subjects` subjects: a cell with no value (or not of the
+/// kind) is undecidable.
+fn column(kind: ColumnKind, cells: &[Cell], subjects: usize) -> Column {
     match kind {
-        ColumnKind::Bool => Column::Bool(vec![Kleene::all_unknown(); subjects.div_ceil(64)]),
-        ColumnKind::Number(_) => Column::Number(vec![None; subjects]),
+        ColumnKind::Bool => {
+            let mut words = vec![Kleene::<u64>::all_unknown(); subjects.div_ceil(64)];
+            for (i, cell) in cells.iter().enumerate() {
+                if let Ok(Value::Bool(truth)) = cell {
+                    let bit = 1u64 << (i % 64);
+                    if *truth {
+                        words[i / 64].t |= bit;
+                    } else {
+                        words[i / 64].f |= bit;
+                    }
+                }
+            }
+            Column::Bool(words)
+        }
+        ColumnKind::Number(_) => Column::Number(
+            (0..subjects)
+                .map(|i| match cells.get(i) {
+                    Some(Ok(Value::Number(value))) => Some(*value),
+                    _ => None,
+                })
+                .collect(),
+        ),
         ColumnKind::Code(_) => Column::Code(vec![None; subjects]),
     }
 }
@@ -117,6 +154,7 @@ mod tests {
                 instrument: format!("{i:06}"),
                 session: None,
                 anchors: SubjectAnchors::default(),
+                params: std::collections::BTreeMap::new(),
             })
             .collect()
     }
