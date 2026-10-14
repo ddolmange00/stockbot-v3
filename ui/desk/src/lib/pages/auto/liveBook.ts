@@ -21,6 +21,8 @@ export const HOLDING_AGREEMENTS = ['MATCH', 'QTY_DIFFERS', 'BOOK_ONLY', 'BROKER_
 export const ORDER_AGREEMENTS = ['MATCH', 'OPEN_DIFFERS', 'FILLED_DIFFERS', 'BROKER_MISSING', 'NO_BROKER_ID', 'NOT_COMPARED'] as const;
 /** 토스 스냅숏 — 300초 안 · 그보다 오래됨 · 읽지 못함. */
 export const BROKER_STATES = ['LIVE', 'STALE', 'UNREAD'] as const;
+/** 브로커 뷰와 실거래 집행이 같은 토스 계좌를 읽나(계좌 지문, 서버 판정) — 다르면 보유 · 주문을 맞춰 보지 않는다. */
+export const ACCOUNT_CHECKS = ['MATCH', 'ACCOUNT_MISMATCH', 'NOT_COMPARED'] as const;
 
 /** 서버가 칸마다 붙인 빈 사유(`<칸>_blank_reason`, 문장). */
 type Reasons = Readonly<Record<string, string>>;
@@ -140,6 +142,8 @@ export interface LiveBookData {
   currency: string;
   venue: string;
   fee_schedule: string;
+  /** 두 쪽의 토스 계좌가 같은지 — 다르면 맨 위 경고, 행마다의 맞춤은 비교 안 함. */
+  account_check: { state: (typeof ACCOUNT_CHECKS)[number]; blank_reason: string | null };
   broker: {
     observed_at: string | null;
     status: (typeof BROKER_STATES)[number];
@@ -310,12 +314,26 @@ function parseLiveBookData(value: unknown, path: string): LiveBookData {
   const bp = `${path}.broker`;
   const p = obj(has(o, 'pnl', path), `${path}.pnl`);
   const pp = `${path}.pnl`;
+  // 계좌 확인 칸이 없는 옛 서버 = 확인 전.
+  const ac = opt(o, 'account_check');
+  const acp = `${path}.account_check`;
+  const account_check =
+    ac === undefined || ac === null
+      ? { state: 'NOT_COMPARED' as const, blank_reason: null }
+      : (() => {
+          const a = obj(ac, acp);
+          return {
+            state: oneOf(has(a, 'state', acp), `${acp}.state`, ACCOUNT_CHECKS),
+            blank_reason: strOrNull(has(a, 'blank_reason', acp), `${acp}.blank_reason`),
+          };
+        })();
   return {
     account_id: str(has(o, 'account_id', path), `${path}.account_id`),
     market: oneOf(has(o, 'market', path), `${path}.market`, ['KR', 'US'] as const),
     currency: str(has(o, 'currency', path), `${path}.currency`),
     venue: str(has(o, 'venue', path), `${path}.venue`),
     fee_schedule: str(has(o, 'fee_schedule', path), `${path}.fee_schedule`),
+    account_check,
     broker: {
       observed_at: timeOrNull(has(b, 'observed_at', bp), `${bp}.observed_at`),
       status: oneOf(has(b, 'status', bp), `${bp}.status`, BROKER_STATES),

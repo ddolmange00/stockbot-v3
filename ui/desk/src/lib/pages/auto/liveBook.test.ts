@@ -98,6 +98,7 @@ function envelope(data: Record<string, unknown>) {
       currency: 'KRW',
       venue: 'TOSS',
       fee_schedule: 'toss-kr-2026',
+      account_check: { state: 'MATCH', blank_reason: null },
       broker: { observed_at: '2026-10-15T01:00:00Z', status: 'LIVE', account_ref: 'toss_acct_…1234', orders_read_at: '2026-10-15T01:00:01Z', blank_reason: null },
       holdings: [
         {
@@ -292,6 +293,16 @@ describe('실거래 장부(ui.runtime_live_book.v1)', () => {
     expect(got.orders).toBeNull();
     expect(got.reasons.orders).toContain('기동하지 않음');
     expect(bookCounts(got).working).toBe(0);
+  });
+
+  it('두 쪽의 토스 계좌가 다르면 그 판정과 까닭을 그대로 · 칸이 없는 옛 서버는 확인 전', () => {
+    const got = parseLiveBookModel(
+      envelope({ account_check: { state: 'ACCOUNT_MISMATCH', blank_reason: '서로 다른 토스 계좌를 읽음' } }),
+    ).data;
+    expect(got.account_check).toEqual({ state: 'ACCOUNT_MISMATCH', blank_reason: '서로 다른 토스 계좌를 읽음' });
+    const old = envelope({});
+    delete (old.data as Record<string, unknown>).account_check;
+    expect(parseLiveBookModel(old).data.account_check.state).toBe('NOT_COMPARED');
   });
 
   it('모르는 맞춤 값은 거부하고, 주소는 계좌 하나', () => {

@@ -14,6 +14,13 @@
 //!
 //! # Agreement — the desk compares, never picks
 //!
+//! - **The account** first (lead 2026-10-15): the broker view states the fingerprint of the Toss
+//!   account its snapshot was read from (`meta.account_fingerprint`), the live execd the one its
+//!   venue resolved (`live_venue_status.json` `account_fingerprint`), both
+//!   `stock_broker_toss::model::account_fingerprint`. Different = `ACCOUNT_MISMATCH`, stated above
+//!   everything, and no holding or order is compared (each `NOT_COMPARED` with that reason) — two
+//!   accounts' rows would all read as disagreements. Either side without one = `NOT_COMPARED` with
+//!   why; the rows are compared as before.
 //! - **Holdings**, per symbol: the runner's open lots of this account against Toss's position of
 //!   the same symbol (the deployment's venue symbol, the one the live venue trades under) in the
 //!   account's market — `MATCH`, `QTY_DIFFERS`, `BOOK_ONLY`, `BROKER_ONLY`, or `NOT_COMPARED` with
@@ -46,7 +53,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
-use stock_broker_view::store::{ORDERS_PULLED_KEY, Reader, StoreError};
+use stock_broker_view::store::{ACCOUNT_FINGERPRINT_KEY, ORDERS_PULLED_KEY, Reader, StoreError};
 use stock_domain::sqlite::{EXECUTION_SCHEMA_VERSION, RUNTIME_SCHEMA_VERSION};
 
 use super::display::Display;
@@ -280,13 +287,17 @@ struct TossRead {
     recent: Vec<(String, Value)>,
     /// Why the store as a whole was not read (`None` when it was).
     unread: Option<String>,
+    /// The Toss account the snapshot was read from (`ACCOUNT_FINGERPRINT_KEY`).
+    account_fingerprint: Option<String>,
     file: SourceFile,
     defects: Vec<Value>,
 }
 
-/// `(snapshot (doc, written µs), orders pulled, asked orders, newest orders)` as stored text.
+/// `(snapshot (doc, written µs), orders pulled, account fingerprint, asked orders, newest orders)`
+/// as stored text.
 type TossRaw = (
     Option<(String, i64)>,
+    Option<String>,
     Option<String>,
     Vec<(String, String)>,
     Vec<(String, String)>,
@@ -301,6 +312,7 @@ fn toss_read(root: &Path, ids: &[String]) -> TossRead {
         orders: HashMap::new(),
         recent: Vec::new(),
         unread: Some(why.clone()),
+        account_fingerprint: None,
         file: SourceFile {
             name: "toss_account_store",
             path: shown.clone(),
@@ -340,6 +352,13 @@ fn toss_read(root: &Path, ids: &[String]) -> TossRead {
                 |r| r.get(0),
             )
             .optional()?;
+        let fingerprint: Option<String> = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                params![ACCOUNT_FINGERPRINT_KEY],
+                |r| r.get(0),
+            )
+            .optional()?;
         let mut asked = Vec::new();
         {
             let mut stmt = conn.prepare("SELECT doc FROM orders WHERE order_id = ?1")?;
@@ -358,9 +377,9 @@ fn toss_read(root: &Path, ids: &[String]) -> TossRead {
         let recent: Vec<(String, String)> = stmt
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        Ok((snapshot, pulled, asked, recent))
+        Ok((snapshot, pulled, fingerprint, asked, recent))
     });
-    let (snapshot, pulled, asked, recent) = match raw {
+    let (snapshot, pulled, fingerprint, asked, recent) = match raw {
         Ok(raw) => raw,
         Err(error) => {
             return failed(
@@ -402,6 +421,7 @@ fn toss_read(root: &Path, ids: &[String]) -> TossRead {
         orders,
         recent,
         unread: None,
+        account_fingerprint: fingerprint,
         file: SourceFile {
             name: "toss_account_store",
             path: shown,
@@ -441,6 +461,46 @@ fn kst_us(us: i64) -> String {
 }
 
 // ── agreement ───────────────────────────────────────────────────────────────
+
+/// Whether the broker view and the live execd read one Toss account (module doc): `(state, why)`
+/// — `MATCH`, `ACCOUNT_MISMATCH`, or `NOT_COMPARED` when either side states no fingerprint.
+/// `reported` = the status file lists the account; `status_why` = why it does not.
+fn account_check(
+    live: Option<&str>,
+    reported: bool,
+    status_why: &str,
+    broker: Option<&str>,
+    broker_unread: Option<&str>,
+) -> (&'static str, Option<String>) {
+    match (live, broker) {
+        (Some(live), Some(broker)) if live == broker => ("MATCH", None),
+        (Some(_), Some(_)) => (
+            "ACCOUNT_MISMATCH",
+            Some(
+                "브로커 뷰와 실거래 집행이 서로 다른 토스 계좌를 읽음(계좌 지문이 다름) — 보유 · 주문을 맞춰 보지 않음"
+                    .to_string(),
+            ),
+        ),
+        (None, _) if !reported => (
+            "NOT_COMPARED",
+            Some(format!("실거래 집행이 확인한 토스 계좌 없음 — {status_why}")),
+        ),
+        (None, _) => (
+            "NOT_COMPARED",
+            Some(
+                "실거래 집행이 아직 이 계좌의 토스 계좌를 확인하지 않음 — 거래처가 열리기 전이거나 그 칸을 싣기 전 빌드"
+                    .to_string(),
+            ),
+        ),
+        (Some(_), None) => (
+            "NOT_COMPARED",
+            Some(match broker_unread {
+                Some(why) => format!("브로커 뷰의 토스 계좌를 확인하지 못함 — {why}"),
+                None => "브로커 뷰가 토스 계좌 지문을 아직 기록하지 않음 — 첫 동기화 전이거나 그 기록 전 빌드".to_string(),
+            }),
+        ),
+    }
+}
 
 /// One holding's agreement (module doc): `(agreement, why not compared)`.
 fn holding_agreement(
@@ -555,6 +615,7 @@ fn order_json(
     order: &ExecOrder,
     book: &ExecBook,
     toss: &TossRead,
+    mismatch: Option<&str>,
     instruments: &InstrumentMap,
     names: &NameIndex,
 ) -> Value {
@@ -565,9 +626,10 @@ fn order_json(
         .as_deref()
         .and_then(toss_order_id)
         .and_then(|id| toss.orders.get(id));
-    let store = match &toss.unread {
-        Some(why) => Err(why.as_str()),
-        None => Ok(toss.pulled_us),
+    let store = match (&toss.unread, mismatch) {
+        (Some(why), _) => Err(why.as_str()),
+        (None, Some(why)) => Err(why),
+        (None, None) => Ok(toss.pulled_us),
     };
     let (agreement, agreement_reason) = order_agreement(order, broker_row, store);
     let booked = book.fees.get(&order.order_id).copied();
@@ -938,7 +1000,20 @@ pub fn live_book_for(
             account_toss::check_snapshot(doc)
                 .map_err(|why| format!("토스 계좌 스냅샷 계약 불일치 — {why}"))
         });
+    let (account_state, account_why) = account_check(
+        entry
+            .and_then(|e| e.get("account_fingerprint"))
+            .and_then(Value::as_str),
+        entry.is_some(),
+        &outcomes_why,
+        toss.account_fingerprint.as_deref(),
+        toss.unread.as_deref(),
+    );
+    let mismatch = (account_state == "ACCOUNT_MISMATCH")
+        .then_some(account_why.clone())
+        .flatten();
     let observed = match &checked {
+        _ if mismatch.is_some() => Observed::Not(mismatch.clone().unwrap_or_default()),
         Err(why) => Observed::Not(why.clone()),
         Ok(snapshot) if now_us - snapshot.observed_us > STALE_AFTER_SEC * 1_000_000 => {
             Observed::Not(format!(
@@ -1136,6 +1211,10 @@ pub fn live_book_for(
     data.insert("currency".into(), json!(decl.currency));
     data.insert("venue".into(), json!(decl.venue));
     data.insert("fee_schedule".into(), json!(decl.fee_schedule));
+    data.insert(
+        "account_check".into(),
+        json!({"state": account_state, "blank_reason": account_why}),
+    );
     data.insert("broker".into(), broker);
     data.insert("holdings".into(), Value::Array(holding_rows));
     match &book {
@@ -1144,7 +1223,16 @@ pub fn live_book_for(
                 .working
                 .iter()
                 .chain(&book.ended)
-                .map(|order| order_json(order, book, &toss, &read.instruments, names))
+                .map(|order| {
+                    order_json(
+                        order,
+                        book,
+                        &toss,
+                        mismatch.as_deref(),
+                        &read.instruments,
+                        names,
+                    )
+                })
                 .collect();
             data.insert("orders".into(), Value::Array(orders));
             data.insert("orders_ended_truncated".into(), json!(book.ended_more));
@@ -1169,6 +1257,7 @@ pub fn live_book_for(
         }
     }
     let broker_only: Option<Vec<Value>> = match (&toss.unread, &book) {
+        _ if mismatch.is_some() => None,
         (Some(_), _) | (_, None) => None,
         (None, Some(book)) => Some(
             toss.recent
@@ -1257,9 +1346,10 @@ pub fn live_book_for(
     let mut data = Value::Object(data);
     reason_nulls(&mut data, |key| match key {
         "orders" | "fills" | "reconcile" => unjudgeable(exec_why.clone(), EXEC_SOURCE, "읽지 못함"),
-        "broker_only_orders" => match &toss.unread {
-            Some(why) => unjudgeable(why.clone(), "토스 계좌 저장소", "읽지 못함"),
-            None => unjudgeable(
+        "broker_only_orders" => match (&toss.unread, &mismatch) {
+            (_, Some(why)) => not_applicable(why.clone()),
+            (Some(why), _) => unjudgeable(why.clone(), "토스 계좌 저장소", "읽지 못함"),
+            (None, None) => unjudgeable(
                 format!("우리 주문 번호를 몰라 토스에만 있는 주문을 가를 수 없음 — {exec_why}"),
                 EXEC_SOURCE,
                 "읽지 못함",
@@ -1405,6 +1495,27 @@ mod tests {
             holding_agreement(Some("10"), None, false, &fresh, None).0,
             "NOT_COMPARED"
         );
+    }
+
+    #[test]
+    fn the_account_check_compares_fingerprints_and_names_a_missing_side() {
+        assert_eq!(
+            account_check(Some("ab12"), true, "", Some("ab12"), None),
+            ("MATCH", None)
+        );
+        assert_eq!(
+            account_check(Some("ab12"), true, "", Some("cd34"), None).0,
+            "ACCOUNT_MISMATCH"
+        );
+        let (state, why) = account_check(None, true, "", Some("ab12"), None);
+        assert_eq!(state, "NOT_COMPARED");
+        assert!(why.unwrap().contains("확인하지 않음"));
+        let (state, why) = account_check(None, false, "상태 파일 없음", Some("ab12"), None);
+        assert_eq!(state, "NOT_COMPARED");
+        assert!(why.unwrap().contains("상태 파일 없음"));
+        let (state, why) = account_check(Some("ab12"), true, "", None, Some("저장소 없음"));
+        assert_eq!(state, "NOT_COMPARED");
+        assert!(why.unwrap().contains("저장소 없음"));
     }
 
     #[test]

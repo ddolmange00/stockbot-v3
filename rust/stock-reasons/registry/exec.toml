@@ -1102,8 +1102,8 @@ name_exempt = "실거래 집행 쪽 철자(실거래 안전 재감사 wk/6e-live
 
 [[reason]]
 code = "BACKUP_STOP_FOREIGN"
-ko = "우리 모양의 조건 주문인데 이 거래처가 걸지 않은 것 — 손대지 않음"
-detail = "운영자에게 알리기만 하고 정정 · 취소하지 않는다 — 아무것도 막지 않는다"
+ko = "우리 모양의 조건 주문인데 이 거래처가 자기 것으로 증명하지 못함 — 손대지 않음"
+detail = "정민님이 토스 앱에서 직접 건 손절도 여기에 든다 — 운영자에게 한 번만 알리고 정정 · 취소하지 않으며 아무것도 막지 않는다"
 kind = "record"
 severity = "notice"
 measure = ["ops_alert"]
@@ -1557,3 +1557,35 @@ severity = "notice"
 measure = []
 args = { detail = "text?" }
 name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · de c42b11d1a) — 형제 INSTRUMENT_NOT_OF_ACCOUNT 와 같은 이름 규칙"
+
+# 실거래 안전 감사 3(리드 986ddd24d · 564e3ade6) — 예비 손절의 운영자 넘김 둘, 인증 정보 묶임이 없는 켜기.
+
+[[reason]]
+code = "BACKUP_STOP_UNCOVERED"
+ko = "러너 로트가 있는데 증권사 보유에 그 몫이 없음 — 예비 손절을 걸 수 없어 운영자 확인"
+detail = "우리 매도가 걸려 있지 않은데도 증권사 보유에 이 종목 몫이 보이지 않는 상태가 기다림 시간을 넘겼다 — 서 있는 조건 주문은 그대로 두고 운영자가 대사한다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(리드 실거래 수정 986ddd24d · 564e3ade6, 안전 감사 3) — 형제 VENUE_* · BACKUP_STOP_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "BACKUP_STOP_DUPLICATE"
+ko = "우리가 대체한 예비 손절이 다시 서 있는데 그 취소가 듣지 않음 — 운영자 확인"
+detail = "이 거래처가 정정 · 취소로 대체했다고 증명할 수 있는 조건 주문이 그대로 다시 서 있어 취소했으나 거부되거나 답이 없거나 보내지 못했다 — 두 손절이 함께 팔 수 있다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(리드 실거래 수정 986ddd24d · 564e3ade6, 안전 감사 3) — 형제 VENUE_* · BACKUP_STOP_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_CREDENTIAL_BINDING_LOST"
+ko = "켜기 승인이 어느 인증 정보에 묶였는지 기록이 없어 꺼진 것으로 읽음 — 끄고 다시 켜야 함"
+detail = "이 실거래 집행이 인증 정보를 열기 전에 준 켜기라 묶인 인증 정보가 남지 않았다 — 끄기 · 켜기로 다시 승인하기 전까지 꺼진 것으로 읽는다"
+kind = "wait"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(리드 실거래 수정 986ddd24d · 564e3ade6, 안전 감사 3) — 형제 VENUE_* · BACKUP_STOP_* · LIVE_* 와 같은 이름 규칙"

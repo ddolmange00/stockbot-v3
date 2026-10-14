@@ -73,6 +73,10 @@
   {:else if d && counts}
     {@const acct = d.pnl.account}
     {@const val = d.pnl.valuation}
+    {#if d.account_check.state === 'ACCOUNT_MISMATCH'}
+      <!-- 두 쪽이 다른 토스 계좌를 읽으면 행마다의 다름은 뜻이 없다 — 이 한 줄을 맨 위에. -->
+      <p class="warn strong">토스 계좌가 다름 — {d.account_check.blank_reason ?? '브로커 뷰와 실거래 집행이 서로 다른 토스 계좌를 읽음'}</p>
+    {/if}
     <p class="sum">
       <button type="button" class="toggle" aria-expanded={open} onclick={() => (open = !open)}>장부</button>
       <span>보유 {counts.held}종목</span>
@@ -89,6 +93,7 @@
     {#if error}<p class="dim">다시 읽기 실패 — 앞서 읽은 장부를 보임: {error.message}</p>{/if}
 
     {#if open}
+      {#if d.account_check.state === 'NOT_COMPARED' && d.account_check.blank_reason}<p class="dim">토스 계좌 확인 전 — {d.account_check.blank_reason}</p>{/if}
       <p class="dim">
         토스 {#if d.broker.observed_at}관측 {stamp(d.broker.observed_at)}{/if}{#if d.broker.orders_read_at} · 주문 이력 {stamp(d.broker.orders_read_at)}{/if}{#if d.broker.account_ref} · {d.broker.account_ref}{/if}{#if d.broker.blank_reason} — {d.broker.blank_reason}{/if}
       </p>
@@ -309,6 +314,12 @@
 
   .warn {
     color: var(--warn);
+  }
+
+  .strong {
+    margin: 0 0 var(--sp-4, 4px);
+    font-size: var(--fs-13);
+    font-weight: 600;
   }
 
   .dim {
