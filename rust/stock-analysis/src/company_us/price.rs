@@ -701,6 +701,9 @@ pub struct PriceSections {
     pub series: Vec<String>,
     /// The raw set the latest pointer names.
     pub latest: Option<String>,
+    /// The completed set the payloads pin: its `bar_set_id` and bars (`None` = NOT_READY) — the
+    /// earnings reactions' bars (`market.chart_series`).
+    pub pinned: Option<(String, Vec<DayBar>)>,
 }
 
 fn opt(v: Option<f64>) -> PyValue {
@@ -721,6 +724,7 @@ fn failed(fail: &Fail) -> PriceSections {
         derived_metrics: None,
         series: Vec::new(),
         latest: None,
+        pinned: None,
     }
 }
 
@@ -870,6 +874,10 @@ pub fn sections(
         stored.push(text.clone());
     }
     stored.push(raw_text);
+    let pinned = completed
+        .series
+        .as_ref()
+        .map(|(id, _)| (id.clone(), completed.bars.clone()));
     PriceSections {
         price_evidence,
         market_snapshot: Some(PyValue::Dict(snap)),
@@ -878,6 +886,7 @@ pub fn sections(
         derived_metrics,
         series: stored,
         latest: Some(raw_id),
+        pinned,
     }
 }
 

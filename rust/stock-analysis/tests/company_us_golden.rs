@@ -10,7 +10,10 @@ use std::path::Path;
 
 use serde_json::json;
 use stock_analysis::company_us::fundamentals::{period_dict, piotroski_dict};
+use stock_analysis::company_news::NewsRow;
+use stock_analysis::company_us::earnings::{self, CalendarRead};
 use stock_analysis::company_us::price::{self, DayBar, UsCalendar};
+use stock_analysis::consensus::{ConsensusRow, Kind};
 use stock_data::screen::pyf::Ohlcv;
 use stock_analysis::company_us::research::{self, Component, nport_component_of};
 use stock_analysis::company_us::short::{ShortInterestInputs, flow_from, interest_from};
@@ -100,6 +103,57 @@ fn price_inputs() -> (Vec<DayBar>, BTreeMap<i32, f64>) {
         );
     }
     (bars, bench)
+}
+
+/// A `company_news.v1` row of AAPL received at `at`.
+fn news_row(kind: &str, key: &str, at: i64, published: Option<i64>, headline: &str) -> NewsRow {
+    NewsRow {
+        market: "US".into(),
+        row_kind: kind.into(),
+        instrument_id: Some("US-0000000001".into()),
+        ticker: "AAPL".into(),
+        item_key: key.into(),
+        provider_id: published.map(|p| p / 1_000_000_000),
+        published_at_ns: published,
+        headline: Some(headline.into()),
+        source: Some("Reuters".into()),
+        url: Some(format!("https://example.com/news/{key}")),
+        summary: None,
+        category: Some("company".into()),
+        related: Some("AAPL".into()),
+        window_from: None,
+        window_to: None,
+        items: None,
+        status: (kind == "READ").then(|| "OK".to_string()),
+        available_at_ns: at,
+        last_seen_ns: at,
+        source_id: "finnhub_company_news".into(),
+        source_revision: "finnhub:/company-news".into(),
+        collected_at_ns: at,
+    }
+}
+
+/// A `consensus.v1` RECOMMENDATION count of AAPL read on `observed`.
+fn rec_row(period: &str, metric: &str, value: f64) -> ConsensusRow {
+    ConsensusRow {
+        instrument_id: "AAPL".into(),
+        market: "US".into(),
+        kind: Kind::Recommendation,
+        period_kind: Some("MONTH".into()),
+        period_end: Some(day(period)),
+        metric: metric.into(),
+        stat: "COUNT".into(),
+        firm: None,
+        value: Some(value),
+        text: None,
+        observed_on: day("2026-10-12"),
+        available_at_ns: 1_791_800_000_000_000_000,
+        source_id: "finnhub_recommendation".into(),
+        source_revision: "provider_cache:finnhub:recommendation_AAPL_20261012".into(),
+        currency: None,
+        rule_version: "consensus.2026-10-14.1".into(),
+        computed_at_ns: 1_791_800_000_000_000_000,
+    }
 }
 
 fn draft(request: &Request) -> Draft {
@@ -259,11 +313,52 @@ fn draft(request: &Request) -> Draft {
         20,
         &request.pit_cutoff,
     );
+    // news (the read of 10-14 NY, received 10-14T23:00Z), consensus, the calendar read of 10-14
+    let read_at = 1_792_018_800_000_000_000;
+    let news_rows = vec![
+        news_row("READ", "read|2026-10-14", read_at, None, ""),
+        news_row("ITEM", "n1", read_at, Some(1_792_000_000_000_000_000), "Apple raises its buyback"),
+        news_row("ITEM", "n2", read_at, Some(1_791_900_000_000_000_000), " 애플, 신제품 발표 "),
+    ];
+    let (news_evidence, news) =
+        stock_analysis::company_us::news::from_rows(request, &news_rows).expect("news");
+    let mut rec_rows = Vec::new();
+    for (i, period) in ["2026-08-01", "2026-09-01", "2026-10-01"].iter().enumerate() {
+        for (metric, base) in [("strong_buy", 12.0), ("buy", 20.0), ("hold", 8.0), ("sell", 1.0), ("strong_sell", 0.0)] {
+            rec_rows.push(rec_row(period, metric, base + i as f64));
+        }
+    }
+    let consensus =
+        stock_analysis::company_us::consensus::from_rows(request, &rec_rows).expect("consensus");
+    let calendar = CalendarRead {
+        day: day("2026-10-14"),
+        key: "calendar_AAPL_20261014".into(),
+        sha256: "ab".repeat(32),
+        rows: json!([
+            {"date": "2026-10-29", "symbol": "AAPL", "hour": "amc", "quarter": 4, "year": 2026,
+             "epsEstimate": 1.78, "revenueEstimate": 1.02e11},
+            {"date": "2026-07-30", "symbol": "AAPL", "hour": "amc", "epsActual": 1.57, "epsEstimate": 1.43,
+             "revenueActual": 9.4e10, "revenueEstimate": 8.9e10},
+            {"date": "2026-04-30", "symbol": "AAPL", "hour": "amc", "epsActual": 1.65, "epsEstimate": 1.62},
+            {"date": "2026-01-29", "symbol": "AAPL", "hour": "amc", "epsActual": 2.4, "epsEstimate": 2.35}
+        ])
+        .as_array()
+        .cloned()
+        .expect("rows"),
+    };
+    let upcoming = earnings::upcoming_from(request, &calendar).expect("upcoming");
+    let history = earnings::history_from(
+        request,
+        &calendar,
+        prices.pinned.as_ref().map(|(id, bars)| (id.as_str(), bars.as_slice())),
+    );
+    assert_eq!(history.health, "LIVE");
     let components: Vec<Component> = research::KEYS
         .iter()
         .map(|key| match *key {
             "fails_to_deliver" => ftd.clone(),
             "fund_holdings" => nport.clone(),
+            "earnings_history" => history.clone(),
             other => Component::unavailable(other, NOT_ASSEMBLED, false),
         })
         .collect();
@@ -275,17 +370,17 @@ fn draft(request: &Request) -> Draft {
             fundamentals,
             pending("disclosures"),
             prices.price_evidence,
-            pending("news"),
+            news_evidence,
             Evidence::unsupported("ownership", NO_SUPPLY),
             short.evidence,
-            pending("consensus"),
+            consensus.evidence,
             Evidence::unsupported("investor_flow", NO_INVESTOR_FLOW),
             flow.evidence,
             prices.derived_evidence,
             pending("governance"),
             Evidence::unsupported("credit_balance", NO_CREDIT_BALANCE),
             inst,
-            pending("earnings_event"),
+            upcoming.evidence,
             us_research.evidence,
         ],
         identity,
@@ -295,9 +390,9 @@ fn draft(request: &Request) -> Draft {
         market_snapshot: prices.market_snapshot,
         supply_snapshot: None,
         short_interest: Some(short.payload),
-        news: Vec::new(),
+        news,
         technicals: prices.technicals,
-        consensus: None,
+        consensus: Some(consensus.payload),
         investor_flow: None,
         short_flow: Some(flow.payload),
         derived_metrics: prices.derived_metrics,
@@ -306,7 +401,7 @@ fn draft(request: &Request) -> Draft {
         governance: None,
         credit_balance: None,
         institutional_ownership: Some(inst_payload),
-        upcoming_earnings: None,
+        upcoming_earnings: Some(upcoming.payload),
         us_research: Some(us_research.payload),
         charts: prices.series,
         chart_latest: prices.latest,
@@ -349,7 +444,9 @@ fn the_document_of_a_fixed_draft_is_the_golden() {
         &format!("{}\n", serde_json::to_string_pretty(&closes).expect("json")),
     );
     assert!(!done.not_assembled.contains(&"price_bars".to_string()));
-    assert!(done.not_assembled.contains(&"news".to_string()));
+    assert!(done.not_assembled.contains(&"business".to_string()));
+    assert!(!done.not_assembled.contains(&"news".to_string()));
+    assert!(!done.not_assembled.contains(&"us_research.earnings_history".to_string()));
     assert!(done.not_assembled.contains(&"us_research.segment_facts".to_string()));
     assert!(!done.missing_capabilities.contains(&"ownership".to_string()), "13F present");
     assert!(!done.missing_capabilities.contains(&"price_bars".to_string()), "completed through the last session");

@@ -22,8 +22,11 @@
 //!   filled — no half-empty Rust document replaces it).
 //! * The store is [`crate::deep::put`] — the same call the Python store reaches.
 
+pub mod consensus;
+pub mod earnings;
 pub mod fundamentals;
 pub mod identity;
+pub mod news;
 pub mod ownership;
 pub mod price;
 pub mod research;
@@ -628,12 +631,36 @@ pub fn assemble_with(
         settle(short::interest(lakes, request), "short", "finra_shint");
     let (flow_evidence, flow_payload) =
         settle(short::flow(lakes, request), "short_flow", "finra_regsho");
+    let prices = price::load(lakes, request, book);
+    let (news_evidence, news_items) = news::load(lakes, request);
+    let (consensus_evidence, consensus_payload) =
+        settle(consensus::load(lakes, request), "consensus", consensus::SOURCE);
+    // One calendar read: the upcoming event and the earnings history.
+    let calendar = earnings::read_for(lakes, request);
+    let (earnings_evidence, earnings_payload) = settle(
+        calendar
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|read| earnings::upcoming_from(request, read)),
+        "earnings_event",
+        earnings::SOURCE,
+    );
+    let earnings_history = match &calendar {
+        Ok(read) => earnings::history_from(
+            request,
+            read,
+            prices
+                .pinned
+                .as_ref()
+                .map(|(id, bars)| (id.as_str(), bars.as_slice())),
+        ),
+        Err(fail) => earnings::history_unavailable(fail),
+    };
     let (research_evidence, research_payload) = settle(
-        research::load(lakes, request),
+        research::load(lakes, request, earnings_history),
         "us_research",
         "sec+finnhub+us_official_research_bundle",
     );
-    let prices = price::load(lakes, request, book);
     let pending = |section: &'static str| Evidence::unsupported(section, NOT_ASSEMBLED);
     let draft = Draft {
         sections: vec![
@@ -642,17 +669,17 @@ pub fn assemble_with(
             funds.evidence,
             pending("disclosures"),
             prices.price_evidence,
-            pending("news"),
+            news_evidence,
             Evidence::unsupported("ownership", NO_SUPPLY),
             short_evidence,
-            pending("consensus"),
+            consensus_evidence,
             Evidence::unsupported("investor_flow", NO_INVESTOR_FLOW),
             flow_evidence,
             prices.derived_evidence,
             pending("governance"),
             Evidence::unsupported("credit_balance", NO_CREDIT_BALANCE),
             inst_evidence,
-            pending("earnings_event"),
+            earnings_evidence,
             research_evidence,
         ],
         identity: identity_payload,
@@ -662,9 +689,9 @@ pub fn assemble_with(
         market_snapshot: prices.market_snapshot,
         supply_snapshot: None,
         short_interest: short_payload,
-        news: Vec::new(),
+        news: news_items,
         technicals: prices.technicals,
-        consensus: None,
+        consensus: consensus_payload,
         investor_flow: None,
         short_flow: flow_payload,
         derived_metrics: prices.derived_metrics,
@@ -673,7 +700,7 @@ pub fn assemble_with(
         governance: None,
         credit_balance: None,
         institutional_ownership: inst_payload,
-        upcoming_earnings: None,
+        upcoming_earnings: earnings_payload,
         us_research: research_payload,
         charts: prices.series,
         chart_latest: prices.latest,
