@@ -99,24 +99,25 @@ use crate::analysis_schema::{
     CHART_SERIES_DATASET, CHART_SERIES_V1, COMPANY_NEWS_DATASET, COMPANY_NEWS_V1,
     COMPANY_REPORT_DATASET, COMPANY_REPORT_V1, CONSENSUS_DATASET, CONSENSUS_V1,
     CORE_SCREEN_DATASET, CORE_SCREEN_ROWS_DATASET, CORE_SCREEN_ROWS_V1, CORE_SCREEN_V1,
-    DILUTION_DATASET, DILUTION_V1, EDGE_EVENTS_DATASET, EDGE_EVENTS_V1, EDGE_STATS_DATASET,
-    EDGE_STATS_V1, FILING_DIGESTS_DATASET, FILING_DIGESTS_V1, FILING_DOCUMENTS_DATASET,
-    FILING_DOCUMENTS_V1, FUNDAMENTAL_PERIODS_DATASET, FUNDAMENTAL_PERIODS_V1,
-    FUNDAMENTAL_PERIODS_V2, INSTRUMENT_REFERENCE_DATASET, INSTRUMENT_REFERENCE_V1,
-    INSTRUMENT_REFERENCE_V2, INSTRUMENT_REFERENCE_V3, KNOWLEDGE_EVENTS_DATASET,
-    KNOWLEDGE_EVENTS_V1, KR_ETF_HOLDINGS_DATASET, KR_ETF_HOLDINGS_V1, MOVER_CAPTURE_DATASET,
-    MOVER_CAPTURE_V1, NPORT_SECTOR_FLOW_DATASET, NPORT_SECTOR_FLOW_V1, OWNERSHIP_DATASET,
-    OWNERSHIP_V1, PROVIDER_CACHE_DATASET, PROVIDER_CACHE_V1, RISK_FACTORS_DATASET, RISK_FACTORS_V1,
-    SEC_13F_FILINGS_DATASET, SEC_13F_FILINGS_V1, SEC_13F_HOLDINGS_DATASET, SEC_13F_HOLDINGS_V1,
-    SEC_FACTS_DATASET, SEC_FACTS_V1, SEC_FTD_BALANCES_DATASET, SEC_FTD_BALANCES_V1,
-    SETUP_EVENTS_DATASET, SETUP_EVENTS_V1, STATEMENTS_DATASET, STATEMENTS_V1, TAG_EDGE_OBS_DATASET,
-    TAG_EDGE_OBS_V1, TAG_EDGE_STATS_DATASET, TAG_EDGE_STATS_V1, US_OFFICIAL_RECORDS_DATASET,
-    US_OFFICIAL_RECORDS_V1, acc_inputs_rows_schema_v1, analysis_artifacts_schema_v1,
-    analysis_deep_schema_v1, analysis_evaluations_schema_v1, analysis_scores_schema_v1,
-    analysis_universe_schema_v1, analysis_universe_schema_v2, analysis_universe_schema_v3,
-    analysis_universe_schema_v4, chart_latest_schema_v1, chart_series_schema_v1,
-    company_news_schema_v1, company_report_schema_v1, consensus_schema_v1,
-    core_screen_rows_schema_v1, core_screen_schema_v1, dilution_schema_v1, edge_events_schema_v1,
+    DART_FILINGS_DATASET, DART_FILINGS_V1, DILUTION_DATASET, DILUTION_V1, EDGE_EVENTS_DATASET,
+    EDGE_EVENTS_V1, EDGE_STATS_DATASET, EDGE_STATS_V1, FILING_DIGESTS_DATASET, FILING_DIGESTS_V1,
+    FILING_DOCUMENTS_DATASET, FILING_DOCUMENTS_V1, FUNDAMENTAL_PERIODS_DATASET,
+    FUNDAMENTAL_PERIODS_V1, FUNDAMENTAL_PERIODS_V2, INSTRUMENT_REFERENCE_DATASET,
+    INSTRUMENT_REFERENCE_V1, INSTRUMENT_REFERENCE_V2, INSTRUMENT_REFERENCE_V3,
+    KNOWLEDGE_EVENTS_DATASET, KNOWLEDGE_EVENTS_V1, KR_ETF_HOLDINGS_DATASET, KR_ETF_HOLDINGS_V1,
+    MOVER_CAPTURE_DATASET, MOVER_CAPTURE_V1, NPORT_SECTOR_FLOW_DATASET, NPORT_SECTOR_FLOW_V1,
+    OWNERSHIP_DATASET, OWNERSHIP_V1, PROVIDER_CACHE_DATASET, PROVIDER_CACHE_V1,
+    RISK_FACTORS_DATASET, RISK_FACTORS_V1, SEC_13F_FILINGS_DATASET, SEC_13F_FILINGS_V1,
+    SEC_13F_HOLDINGS_DATASET, SEC_13F_HOLDINGS_V1, SEC_FACTS_DATASET, SEC_FACTS_V1,
+    SEC_FTD_BALANCES_DATASET, SEC_FTD_BALANCES_V1, SETUP_EVENTS_DATASET, SETUP_EVENTS_V1,
+    STATEMENTS_DATASET, STATEMENTS_V1, TAG_EDGE_OBS_DATASET, TAG_EDGE_OBS_V1,
+    TAG_EDGE_STATS_DATASET, TAG_EDGE_STATS_V1, US_OFFICIAL_RECORDS_DATASET, US_OFFICIAL_RECORDS_V1,
+    acc_inputs_rows_schema_v1, analysis_artifacts_schema_v1, analysis_deep_schema_v1,
+    analysis_evaluations_schema_v1, analysis_scores_schema_v1, analysis_universe_schema_v1,
+    analysis_universe_schema_v2, analysis_universe_schema_v3, analysis_universe_schema_v4,
+    chart_latest_schema_v1, chart_series_schema_v1, company_news_schema_v1,
+    company_report_schema_v1, consensus_schema_v1, core_screen_rows_schema_v1,
+    core_screen_schema_v1, dart_filings_schema_v1, dilution_schema_v1, edge_events_schema_v1,
     edge_stats_schema_v1, filing_digests_schema_v1, filing_documents_schema_v1,
     fundamental_periods_schema_v1, fundamental_periods_schema_v2, instrument_reference_schema_v1,
     instrument_reference_schema_v2, instrument_reference_schema_v3, knowledge_events_schema_v1,
@@ -226,7 +227,7 @@ pub const STREAM_COVERAGE_DATASET: &str = "stream_coverage";
 pub const STREAM_COVERAGE_V1: &str = "stream_coverage.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 67] = [
+pub const KNOWN: [(&str, &[&str]); 68] = [
     ("bars", &[BARS_V1, BARS_V2]),
     // Extended-session (pre-/after-market) minutes: the `bars` columns, kept
     // out of `bars` whose minutes every reader takes as the regular session
@@ -377,6 +378,8 @@ pub const KNOWN: [(&str, &[&str]); 67] = [
     (COMPANY_NEWS_DATASET, &[COMPANY_NEWS_V1]),
     // The US official-sector records: ClinicalTrials.gov, openFDA, USAspending.
     (US_OFFICIAL_RECORDS_DATASET, &[US_OFFICIAL_RECORDS_V1]),
+    // The KR filings list: every OpenDART list.json filing of the listed companies and its reads.
+    (DART_FILINGS_DATASET, &[DART_FILINGS_V1]),
 ];
 
 /// Dataset of the collector's REST minute tape (`stock_stream::tape`).
@@ -893,6 +896,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         (US_OFFICIAL_RECORDS_DATASET, US_OFFICIAL_RECORDS_V1) => {
             Ok(us_official_records_schema_v1())
         }
+        (DART_FILINGS_DATASET, DART_FILINGS_V1) => Ok(dart_filings_schema_v1()),
         _ => Err(LakeError::UnknownSchemaVersion {
             dataset: dataset.to_string(),
             schema_version: schema_version.to_string(),
@@ -909,7 +913,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
 /// an arm in [`dataset_rules`]; a dataset in neither is refused at commit
 /// (`every_known_dataset_declares_its_row_rules` keeps the two in step, so a
 /// new dataset cannot slip through with no validation at all).
-pub const NO_ROW_RULES: [&str; 53] = [
+pub const NO_ROW_RULES: [&str; 54] = [
     "bars",
     BARS_EXT_DATASET,
     BARS_REST_DATASET,
@@ -963,6 +967,7 @@ pub const NO_ROW_RULES: [&str; 53] = [
     SEC_FTD_BALANCES_DATASET,
     COMPANY_NEWS_DATASET,
     US_OFFICIAL_RECORDS_DATASET,
+    DART_FILINGS_DATASET,
 ];
 
 /// The row rules of a `dataset` that declares some — `None` when it declares

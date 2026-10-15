@@ -22,6 +22,7 @@
 | ``us_13f`` | ``stock-filings sec-13f`` (Rust): the ``--windows`` newest Form 13F filing windows on the SEC list the analysis lake lacks | ``SEC_USER_AGENT`` * | Sun 05:30 KST weekly (a window is published quarterly) |
 | ``us_ftd`` | ``stock-filings sec-ftd`` (Rust): the ``--halves`` newest fails-to-deliver half months on the SEC list the analysis lake lacks | ``SEC_USER_AGENT`` * | Sun 06:30 KST weekly (published twice a month) |
 | ``us_relations`` | ``sampoq_sc`` then ``hp_tnic3`` then ``hp_vtnic10`` | ``SEC_USER_AGENT`` (for a ``--gvkey-map`` with CIKs) | 5th of each month 04:00 KST |
+| ``kr_filings`` | ``stock-filings dart-filings`` (Rust): the KR filings list — OpenDART ``list.json`` of every listed company, all filing types, a receipt day and class at a time, the last 450 Seoul days not yet read whole and settled (the first run = the backfill, ≈ 2,000 calls) | ``DART_API_KEY`` * | daily 19:40 KST |
 | ``kr_kofia`` | ``kofia`` credit + market funds, last 7 days | ``DATA_GO_KR_API_KEY`` or ``CUSTOMS_API_KEY`` * (same portal key, separate 15094809 application) | weekdays 08:05 KST |
 | ``kr_ksd_slb`` | ``ksd_slb`` rank (5 days) + per-ISIN history | ``DATA_GO_KR_API_KEY`` or ``CUSTOMS_API_KEY`` * (15157426 application) · ``KRX_OPENAPI_KEY`` | weekdays 19:50 KST |
 
@@ -118,6 +119,7 @@ PHASES: dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] = {
         ("SEC_USER_AGENT",),
         "open_data-us_relations",
     ),
+    "kr_filings": (("dart_filings",), ("DART_API_KEY",), "open_data-kr_filings"),
     "kr_kofia": (("kofia",), ("DATA_GO_KR_API_KEY", "CUSTOMS_API_KEY"), "open_data-kr_kofia"),
     "kr_ksd_slb": (
         ("ksd_slb",),
@@ -133,6 +135,7 @@ REQUIRED: dict[str, tuple[tuple[str, ...], ...]] = {
     "us_official": (("SEC_USER_AGENT",),),
     "us_13f": (("SEC_USER_AGENT",),),
     "us_ftd": (("SEC_USER_AGENT",),),
+    "kr_filings": (("DART_API_KEY",),),
     "kr_kofia": (("DATA_GO_KR_API_KEY", "CUSTOMS_API_KEY"),),
     "kr_ksd_slb": (("DATA_GO_KR_API_KEY", "CUSTOMS_API_KEY"),),
 }
@@ -151,6 +154,9 @@ FILINGS_PHASES: dict[str, tuple[str, float]] = {
     "us_regsho": ("finra-regsho", 900.0),
     # The official-sector records (company_analysis US port): ~1 request a second, a week apart per name.
     "us_official": ("official-records", 1800.0),
+    # The KR filings list (company_analysis KR port, lead 6e 2026-10-15): ≈ 2,000 list pages the first run (the
+    # 450-day backfill, a request each 150 ms plus DART's answer), tens a day after.
+    "kr_filings": ("dart-filings", 3600.0),
 }
 
 

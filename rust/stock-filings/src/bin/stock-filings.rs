@@ -72,6 +72,15 @@
 //!      business sections, the tagged segment tables, the cover and the 위험관리 section kept;
 //!      the quarter lists kept once settled; the DART corp registry weekly; at most --max-calls
 //!      requests and --max-mb megabytes received a run)
+//! stock-filings dart-filings --data-root <data> [--env-file <env>] [--days 450]
+//!     [--max-calls 3000] [--deadline-ns N] [--dry-run]
+//!     (company_analysis KR port: the KR filings list — OpenDART list.json of every listed company,
+//!      all filing types, originals and corrections, a receipt day and class at a time — of the
+//!      last --days Seoul days not yet read whole and settled, newest first -> analysis
+//!      dart_filings.v1 market=KR/month=<YYYY-MM>, filings and per-day reads; so the first run is
+//!      the backfill and a stopped run resumes; DART_API_KEY from the env file, else this
+//!      process's environment, never printed; --dry-run plans from what the lake holds, no call —
+//!      the open_data job's kr_filings phase)
 //! stock-filings dart-risk --data-root <data> --env-file <env> --symbols-file <file>
 //!     [--max-calls 500] [--dry-run]
 //!     (RPT-N6: each KR instrument's latest 증권신고서 of a year (투자위험요소), else its latest
@@ -176,6 +185,8 @@ const USAGE: &str = "stock-filings treasury-yields --data-root <data> [--years 2
                      --data-root <data> --env-file <env> --symbols-file <file> \
                      [--max-calls 2000] [--dry-run] | stock-filings dart-business \
                      --data-root <data> --env-file <env> [--max-calls 600] [--max-mb 600] \
+                     [--dry-run] | stock-filings dart-filings --data-root <data> \
+                     [--env-file <env>] [--days 450] [--max-calls 3000] [--deadline-ns N] \
                      [--dry-run] | stock-filings dart-risk \
                      --data-root <data> --env-file <env> --symbols-file <file> \
                      [--max-calls 500] [--dry-run] | stock-filings sec-10k \
@@ -220,6 +231,7 @@ fn main() -> ExitCode {
         Some("sec-form4") => sec_form4(args),
         Some("dart-risk") => dart_risk(args),
         Some("dart-business") => dart_business(args),
+        Some("dart-filings") => dart_filings(args),
         Some("sec-10k") => sec_10k(args),
         Some("sec-nport") => sec_nport(args),
         Some("nport-sector") => nport_sector(args),
@@ -1019,6 +1031,162 @@ fn sec_form4(args: impl Iterator<Item = String>) -> ExitCode {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(2)
+            }
+        }
+        Err(why) => lake_error(why),
+    }
+}
+
+/// `dart-filings` (module doc, `stock_filings::dart_filings`): exit 0 = done (a `--max-calls` or
+/// deadline stop included — the rest is the next run's) · 2 = DART stopped the run or a read
+/// failed, or no key · 3 = the lake · 1 = usage.
+#[allow(clippy::too_many_lines)]
+fn dart_filings(mut args: impl Iterator<Item = String>) -> ExitCode {
+    use stock_filings::dart_filings::{DAYS, due, held, run};
+    use stock_filings::dart_statements::{DAILY_LIMIT, TIMEOUT};
+
+    let (mut data_root, mut env_file, mut days, mut max_calls, mut deadline_ns, mut dry_run) = (
+        None::<PathBuf>,
+        None::<PathBuf>,
+        DAYS,
+        3_000_usize,
+        None::<i64>,
+        false,
+    );
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--data-root" => data_root = args.next().map(PathBuf::from),
+            "--env-file" => env_file = args.next().map(PathBuf::from),
+            "--days" => match args.next().and_then(|v| v.parse::<i64>().ok()) {
+                Some(value) if (1..=3_660).contains(&value) => days = value,
+                _ => {
+                    eprintln!("--days needs 1..=3660; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--max-calls" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
+                Some(value) if value > 0 && value <= DAILY_LIMIT => max_calls = value,
+                _ => {
+                    eprintln!("--max-calls needs 1..={DAILY_LIMIT}; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--deadline-ns" => match args.next().and_then(|v| v.parse::<i64>().ok()) {
+                Some(value) if value > 0 => deadline_ns = Some(value),
+                _ => {
+                    eprintln!("--deadline-ns needs a positive instant; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--dry-run" => dry_run = true,
+            other => {
+                eprintln!("unknown flag {other}; {USAGE}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let Some(data_root) = data_root else {
+        eprintln!("--data-root required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    let lake = data_root.join("lake").join("analysis");
+    let started = now_ns();
+    let today = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(started)
+        .with_timezone(&chrono_tz::Asia::Seoul)
+        .date_naive();
+    let from = today - chrono::Duration::days(days - 1);
+    let lake_error = |why: String| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "dart-filings", "lake_error": why})
+        );
+        ExitCode::from(3)
+    };
+    let reads = match held(&lake, from, today) {
+        Ok(reads) => reads,
+        Err(why) => return lake_error(why),
+    };
+    let plan = due(&reads, from, today);
+    drop(reads);
+    let planned_days = plan
+        .iter()
+        .map(|(day, _)| *day)
+        .collect::<std::collections::BTreeSet<_>>();
+    if dry_run || plan.is_empty() {
+        println!(
+            "{}",
+            serde_json::json!({
+                "producer": "dart-filings", "from": from.to_string(), "to": today.to_string(),
+                "planned": plan.len(), "planned_days": planned_days.len(),
+                "newest": planned_days.last().map(ToString::to_string),
+                "oldest": planned_days.first().map(ToString::to_string),
+                "dry_run": dry_run,
+            })
+        );
+        return ExitCode::SUCCESS;
+    }
+    let source_error = |why: &str| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "dart-filings", "error": why})
+        );
+        ExitCode::from(2)
+    };
+    // The key is read by name — the env file's, else this process's (the open_data job passes it
+    // in the environment) — and goes into the request only; no line carries it.
+    let from_file = env_file
+        .as_ref()
+        .and_then(|path| stock_stream::config::EnvFile::read(path).ok())
+        .and_then(|file| file.get("DART_API_KEY").map(str::trim).map(str::to_owned));
+    let Some(key) = from_file
+        .or_else(|| {
+            std::env::var("DART_API_KEY")
+                .ok()
+                .map(|v| v.trim().to_owned())
+        })
+        .filter(|key| !key.is_empty())
+    else {
+        return source_error("DISCLOSURE_DART_API_KEY_MISSING");
+    };
+    let runtime = match runtime() {
+        Ok(runtime) => runtime,
+        Err(code) => return code,
+    };
+    let Ok(client) = reqwest::Client::builder().timeout(TIMEOUT).build() else {
+        return source_error("DISCLOSURE_HTTP_CLIENT");
+    };
+    match runtime.block_on(run(
+        &lake,
+        &client,
+        &key,
+        &plan,
+        max_calls,
+        deadline_ns,
+        started,
+        now_ns,
+    )) {
+        Ok(done) => {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "producer": "dart-filings", "from": from.to_string(), "to": today.to_string(),
+                    "planned": done.planned, "calls": done.calls, "pages": done.pages,
+                    "complete": done.complete, "incomplete": done.incomplete,
+                    "filings": done.filings, "refused": done.refused, "failed": done.failed,
+                    "stopped": done.stopped, "left": done.left,
+                    "commits": done.commits.iter().map(|c| serde_json::json!({
+                        "partition": c.partition, "generation": c.generation, "written": c.written,
+                    })).collect::<Vec<_>>(),
+                })
+            );
+            let dart_stop = done
+                .stopped
+                .as_deref()
+                .is_some_and(|why| why != "MAX_CALLS" && why != "DEADLINE");
+            if dart_stop || !done.failed.is_empty() {
+                ExitCode::from(2)
+            } else {
+                ExitCode::SUCCESS
             }
         }
         Err(why) => lake_error(why),

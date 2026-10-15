@@ -35,6 +35,7 @@ pub mod consensus;
 pub mod core_screen;
 pub mod customers_us;
 pub mod daily_view;
+pub mod dart_filings;
 pub mod dart_grid;
 pub mod dart_tables;
 pub mod deep;

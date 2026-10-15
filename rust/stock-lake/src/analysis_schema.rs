@@ -42,6 +42,7 @@
 //! | `sec_ftd_balances` | `sec_ftd_balances.v1` | settlement day · CUSIP · symbol (the file replaced whole per release) | `market=US/half=<YYYYMM><a\|b>` |
 //! | `us_official_records` | `us_official_records.v1` | ticker · record id (records and reads merged per run; a record keeps its first receipt) | `market=US/source=<ctgov\|openfda\|usaspending>` |
 //! | `company_news` | `company_news.v1` | ticker · item key (items and reads merged per pass; an item keeps its first receipt) | `market=US/month=<YYYY-MM>` |
+//! | `dart_filings` | `dart_filings.v1` | row key (filings and reads merged per run; a filing keeps its first receipt) | `market=KR/month=<YYYY-MM>` (the receipt day's) |
 
 use arrow::datatypes::{DataType, Field, Schema};
 use std::sync::Arc;
@@ -157,6 +158,12 @@ pub const COMPANY_NEWS_V1: &str = "company_news.v1";
 pub const US_OFFICIAL_RECORDS_DATASET: &str = "us_official_records";
 /// First contract of [`US_OFFICIAL_RECORDS_DATASET`].
 pub const US_OFFICIAL_RECORDS_V1: &str = "us_official_records.v1";
+/// The KR filings list the company analysis reads (`stock_analysis::dart_filings`,
+/// company_analysis KR port 2026-10-15): every OpenDART `list.json` filing of the listed companies
+/// and the reads that listed them.
+pub const DART_FILINGS_DATASET: &str = "dart_filings";
+/// First contract of [`DART_FILINGS_DATASET`].
+pub const DART_FILINGS_V1: &str = "dart_filings.v1";
 /// Deep (per-request) analyses, one row per instrument and analysis revision.
 pub const ANALYSIS_DEEP_DATASET: &str = "analysis_deep";
 /// First contract of [`ANALYSIS_DEEP_DATASET`].
@@ -1131,6 +1138,39 @@ pub fn us_official_records_schema_v1() -> Schema {
         Field::new("items", DataType::Int64, true),
         Field::new("query_from", DataType::Date32, true),
         Field::new("query_to", DataType::Date32, true),
+        Field::new("available_at_ns", DataType::Int64, false),
+        Field::new("last_seen_ns", DataType::Int64, false),
+        utf8("source_revision", false),
+        Field::new("collected_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `dart_filings.v1` — the KR filings list (`stock_analysis::dart_filings`): partition
+/// `market=KR/month=<YYYY-MM of rcept_dt>`, rows ordered by corp code.
+///
+/// * `row_kind` `FILING` — one OpenDART `list.json` receipt of a listed company (`row_key` =
+///   `rcept_no`), the list's fields as DART states them. `READ` — one per receipt day and listed
+///   class (`row_key` = `read|<YYYY-MM-DD>|<class>`): `status` `OK` · `EMPTY` · `INCOMPLETE` ·
+///   `FAILED:<code>`, `items` the rows listed, `total` DART's `total_count`.
+/// * Commit key = `row_key`; `available_at_ns` = the first read that listed the row (a read: its
+///   first complete read), `last_seen_ns` the latest; `collected_at_ns` the run.
+pub fn dart_filings_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("market", false),
+        utf8("row_kind", false),
+        utf8("row_key", false),
+        utf8("rcept_no", true),
+        utf8("corp_code", true),
+        utf8("corp_name", true),
+        utf8("stock_code", true),
+        utf8("corp_cls", false),
+        utf8("report_nm", true),
+        utf8("flr_nm", true),
+        Field::new("rcept_dt", DataType::Date32, false),
+        utf8("rm", true),
+        utf8("status", true),
+        Field::new("items", DataType::Int64, true),
+        Field::new("total", DataType::Int64, true),
         Field::new("available_at_ns", DataType::Int64, false),
         Field::new("last_seen_ns", DataType::Int64, false),
         utf8("source_revision", false),
