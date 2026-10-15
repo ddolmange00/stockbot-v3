@@ -1159,7 +1159,7 @@ def produce_us_company_analysis(
                 f"CUSIP {cusip} = SEC FTD 티커 표기({ftd.settlement_date} 결제분)"
                 + (f" · 이전 CUSIP {', '.join(ftd.earlier_cusips)} 은 쓰지 않음" if ftd.earlier_cusips else "")
             )
-            link_members: tuple[str, ...] = (f"sec_ftd:{ftd.generation}",)
+            link_members: tuple[str, ...] = (ftd.generation,)  # sec_ftd:<visible halves digest>
         elif len(cusips) == 1:
             cusip = next(iter(cusips))
             link = f"CUSIP {cusip} = 이 회사가 대상인 Schedule 13D/G"

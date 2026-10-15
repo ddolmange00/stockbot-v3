@@ -1091,6 +1091,14 @@ class _FakeFtdClient:
         )
 
 
+    def fetch_component(self, symbol: str, *, pit_cutoff: str, limit: int = 24):
+        return UsResearchComponent(
+            key="fails_to_deliver", label="인도 실패 잔고", source="SEC Fails-to-Deliver",
+            cadence="semi-monthly publication / daily balances", health="UNSUPPORTED",
+            blank_reason="fixture: the FTD balances are not this test's subject",
+        )
+
+
 def _ftd_index(tmp_path, rows: str):
     return _FakeFtdClient(rows)
 
@@ -1108,7 +1116,7 @@ def test_13f_links_through_the_ftd_ticker_cusip_when_no_13dg_names_the_company(t
     assert analysis.institutional_ownership is not None
     section = _section(analysis, "institutional_ownership")
     assert section.source == "sec_form13f_bulk"
-    assert "sec_ftd:sec_ftd:0123456789abcdef01234567" in section.member_revisions
+    assert "sec_ftd:0123456789abcdef01234567" in section.member_revisions
     assert "SEC FTD 티커 표기(2026-07-01" in (section.blank_reason or "")
     assert "037999999" in (section.blank_reason or "")  # the superseded CUSIP is named, not used
 

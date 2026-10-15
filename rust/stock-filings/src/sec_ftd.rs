@@ -473,7 +473,8 @@ mod tests {
         assert_eq!(parsed.skipped, 4);
         assert_eq!(parsed.rows.len(), 2);
         assert_eq!(parsed.rows[0].symbol, "AAPL");
-        assert_eq!(parsed.rows[0].price, Some((21_050, 2)));
+        // Exact as printed, trailing zeros dropped (`exact_decimal` = Python `Decimal.normalize`).
+        assert_eq!(parsed.rows[0].price, Some((2_105, 1)));
         assert_eq!(parsed.rows[1].quantity, 12);
         assert_eq!(parsed.rows[1].price, None);
     }
