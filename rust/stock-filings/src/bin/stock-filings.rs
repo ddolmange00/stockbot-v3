@@ -84,10 +84,11 @@
 //!      are there), cut; a tenkcik_<cik> ask record each; the shared SEC pace; at most
 //!      --max-calls requests and --max-mb megabytes a run, a cap reached = a normal exit)
 //! stock-filings kis-consensus --data-root <data> --env-file <env> --token-cache-dir <dir>
-//!     [--rest-rate N] [--max-calls 3000] [--dry-run]
-//!     (RPT-N3: KIS FHKST663300C0 of every KR instrument not read today, a year back, merged
-//!      into provider_cache source=kis opinions_<code>; the collector's quote client and token
-//!      cache, the second quote key when configured; after the close; --dry-run plans, no call)
+//!     [--rest-rate N] [--max-calls 6000] [--dry-run]
+//!     (RPT-N3: KIS FHKST663300C0 and FHKST663400C0 (two calls an instrument) of every KR
+//!      instrument not read today, a year back, their union merged into provider_cache source=kis
+//!      opinions_<code>; the collector's quote client and token cache, the second quote key when
+//!      configured; after the close; --dry-run plans, no call)
 //! stock-filings sec-facts --data-root <data> --env-file <env> [--max-calls 6000] [--dry-run]
 //!     (RPT-N1: the SEC XBRL companyfacts of the US filers with a periodic report in the last
 //!      days' form index, never read, or stale -> analysis sec_facts.v1, one bucket commit at a
@@ -1440,7 +1441,7 @@ fn kis_consensus(mut args: impl Iterator<Item = String>) -> ExitCode {
 
     let mut rest = RestConfig::default();
     let (mut data_root, mut env_file, mut max_calls, mut dry_run) =
-        (None::<PathBuf>, None::<PathBuf>, 3_000_usize, false);
+        (None::<PathBuf>, None::<PathBuf>, 6_000_usize, false);
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--data-root" => data_root = args.next().map(PathBuf::from),
@@ -1547,7 +1548,7 @@ fn kis_consensus(mut args: impl Iterator<Item = String>) -> ExitCode {
                     "key": credentials.namespace().code(),
                     "planned": done.planned, "calls": done.calls, "kept": done.kept,
                     "added": done.added, "empty": done.empty, "failed": done.failed,
-                    "stopped": done.stopped, "left": done.left,
+                    "bysec_failed": done.bysec_failed, "stopped": done.stopped, "left": done.left,
                 })
             );
             if done.stopped.is_none() {
