@@ -5,9 +5,9 @@
 
 ## 커서
 
-현재: **[2026-10-15 — 리드 6e(노트 docs/research/handoff-20261014/6e-lead.md §0-0·0-2, 빌드 목록 build-checklist.md). §9 실거래·수동 주문 코드 거의 완성(토스 venue·ON/OFF·상한·백업 손절·격리 execd·인벤토리 인계·팝업 진입/추가/매도/손절 올리기/익절/취소·정정, 미빌드) — 안전 검수 4차까지 수정 병합, 5차(취소·정정·익절) 진행. 남은 큰 단위 4: de 구조 정리(B) ∥ 메모리 단위(리드 coder, C:\t\6e-memory) · 8f 점수 입력 이관 · 런타임 읽기 전환(B 뒤). 통합 머리 wk/33-tonight-base(C:\t\6e-int) 미빌드.]**
+현재: **[2026-10-15 밤 — 리드 6e(노트 docs/research/handoff-20261014/6e-lead.md §0-00 = 이어받기 지점). 통합 머리 wk/33-tonight-base 3135f6cdc(C:\t\6e-int) 미빌드: §9 실거래·수동 주문 + 안전 검수 5–7차 수정 · 특징 층 전환 1–3단계 · N-PORT 분석·화면 · 13F/FTD/FINRA/Finnhub/공식 기록/KR 수집기 Rust · company-us 조립기 일부. 8차(최종) 검수 B(전체 불변식) 끝 — I1-A HIGH(실거래 outbox 일부만 남으면 전 계좌 틱 거부) 수정이 주간 사용 한도로 중단(C:\t\6e-i1a 미커밋). Opus 재개 10-18 07:00 KST.]**
 가동: **Shadow 정지(10-13 22:31~). 데스크 10-15 01:26 재기동(10-12 릴리스 데스크가 스레드 517 로 멈춤 — 원인·수정 84 d1bd8d08c·감시 87c4892de, 미설치). 열린 Shadow lot 4(KR-SHADOW-1) — 설치 때 `stockctl lots migrate-memory` 로 변환. 수집기·브로커 뷰·데스크 가동.**
-다음: **[① 5차 안전 검수 → 수정 ② de B(3·6·4·5) ∥ 메모리 단위 → de 검토·병합 ③ 8f FEAT-SCORE-READINGS → B 뒤 런타임 읽기 전환(de 와) ④ 84 G13 판단 표(메모리 뒤) ⑤ 정적 컴파일 점검 재실행·cargo fmt·최종 검수 → 마지막 빌드 1회 → 재생 비교(P·L) → 데이터 적재 → 리허설(격리 execd 실제 부팅 포함) → 설치.]**
+다음: **[① I1-A 마무리·병합 ② venue 자본 조치 시험 ③ 8차 A 검수(tmp audit8a 브리프) → 수정 ④ company_analysis US 조립기 끝 + KR ⑤ 정적 점검·cargo fmt → 빌드 1회 → 골든 재생성 → 재생 비교(P·L) → 데이터 적재 → 리허설(격리 execd 실제 부팅) → 설치.]**
 결정 대기: **설치 때 정민님: `[[live]]` 선언(시드·주문당 상한 < 30억·일 신규 위험 상한) · 격리 Windows 계정 2개(실거래·모의, 일괄 작업 로그온) + deploy.toml 190행 execd_sid · 모의 env 사본 icacls · 두 예약 작업 등록(/RP *) · ON. 정민님 대신 정한 의미 7건 확인(owner-decisions 맨 위).**
 
 ## backlog 요약
