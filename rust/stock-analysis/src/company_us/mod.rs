@@ -25,6 +25,7 @@
 pub mod fundamentals;
 pub mod identity;
 pub mod ownership;
+pub mod price;
 pub mod research;
 pub mod short;
 
@@ -380,6 +381,10 @@ pub struct Draft {
     pub upcoming_earnings: Option<PyValue>,
     /// `us_research`.
     pub us_research: Option<PyValue>,
+    /// The `chart_series.v1` documents the payloads pin, stored before the document.
+    pub charts: Vec<String>,
+    /// The chart set the latest `(US, symbol, 1d)` pointer names.
+    pub chart_latest: Option<String>,
 }
 
 /// A finished document.
@@ -398,6 +403,10 @@ pub struct Assembled {
     pub not_assembled: Vec<String>,
     /// `missing_capabilities`.
     pub missing_capabilities: Vec<String>,
+    /// The `chart_series.v1` documents to store with it ([`Draft::charts`]).
+    pub charts: Vec<String>,
+    /// The chart set the latest pointer names ([`Draft::chart_latest`]).
+    pub chart_latest: Option<String>,
 }
 
 fn sha24(text: &str) -> String {
@@ -554,6 +563,8 @@ pub fn finish(request: &Request, draft: Draft) -> Result<Assembled> {
         health: draft.sections.iter().map(|e| (e.section, e.health)).collect(),
         not_assembled,
         missing_capabilities: missing,
+        charts: draft.charts,
+        chart_latest: draft.chart_latest,
     })
 }
 
@@ -570,13 +581,42 @@ pub const NO_INVESTOR_FLOW: &str =
 /// `credit_balance` (PUB:203).
 pub const NO_CREDIT_BALANCE: &str = "종목별 신용잔고의 검증된 미국 등가 원장이 없어 UNSUPPORTED.";
 
-/// Assembles `request`'s document from `lakes` (every section this assembler fills; the others
-/// [`NOT_ASSEMBLED`]).
+/// The D1 view of a batch at one cutoff ([`price::read_daily_book`]), a failure carried as the
+/// price section's ([`Fail`]): one read for every document of a run.
+pub fn daily_book(
+    lakes: Lakes<'_>,
+    symbols: &[String],
+    cutoff_ns: i64,
+) -> std::result::Result<price::DailyBook, Fail> {
+    let cutoff_ns = cutoff_ns - cutoff_ns.rem_euclid(1_000);
+    let symbols: Vec<String> = symbols
+        .iter()
+        .map(|s| crate::py_compat::py_strip(s).to_uppercase())
+        .collect();
+    price::read_daily_book(lakes.canonical, &symbols, cutoff_ns).map_err(Fail::from)
+}
+
+/// Assembles `request`'s document from `lakes`, reading its D1 view alone ([`assemble_with`]).
 ///
 /// # Errors
 ///
 /// [`finish`]'s.
 pub fn assemble(lakes: Lakes<'_>, request: &Request) -> Result<Assembled> {
+    let book = daily_book(lakes, std::slice::from_ref(&request.symbol), request.cutoff_ns);
+    assemble_with(lakes, request, &book)
+}
+
+/// Assembles `request`'s document from `lakes` and the batch's D1 view `book` (every section this
+/// assembler fills; the others [`NOT_ASSEMBLED`]).
+///
+/// # Errors
+///
+/// [`finish`]'s.
+pub fn assemble_with(
+    lakes: Lakes<'_>,
+    request: &Request,
+    book: &std::result::Result<price::DailyBook, Fail>,
+) -> Result<Assembled> {
     let (identity_evidence, identity_payload) = identity::load(lakes, request);
     let funds = fundamentals::load(lakes, request);
     let (inst_evidence, inst_payload) = settle(
@@ -593,6 +633,7 @@ pub fn assemble(lakes: Lakes<'_>, request: &Request) -> Result<Assembled> {
         "us_research",
         "sec+finnhub+us_official_research_bundle",
     );
+    let prices = price::load(lakes, request, book);
     let pending = |section: &'static str| Evidence::unsupported(section, NOT_ASSEMBLED);
     let draft = Draft {
         sections: vec![
@@ -600,14 +641,14 @@ pub fn assemble(lakes: Lakes<'_>, request: &Request) -> Result<Assembled> {
             pending("business"),
             funds.evidence,
             pending("disclosures"),
-            pending("price_bars"),
+            prices.price_evidence,
             pending("news"),
             Evidence::unsupported("ownership", NO_SUPPLY),
             short_evidence,
             pending("consensus"),
             Evidence::unsupported("investor_flow", NO_INVESTOR_FLOW),
             flow_evidence,
-            pending("derived_metrics"),
+            prices.derived_evidence,
             pending("governance"),
             Evidence::unsupported("credit_balance", NO_CREDIT_BALANCE),
             inst_evidence,
@@ -618,15 +659,15 @@ pub fn assemble(lakes: Lakes<'_>, request: &Request) -> Result<Assembled> {
         business_facts: Vec::new(),
         financial_periods: funds.periods,
         disclosures: Vec::new(),
-        market_snapshot: None,
+        market_snapshot: prices.market_snapshot,
         supply_snapshot: None,
         short_interest: short_payload,
         news: Vec::new(),
-        technicals: None,
+        technicals: prices.technicals,
         consensus: None,
         investor_flow: None,
         short_flow: flow_payload,
-        derived_metrics: None,
+        derived_metrics: prices.derived_metrics,
         piotroski: funds.piotroski,
         piotroski_blank: funds.piotroski_blank,
         governance: None,
@@ -634,6 +675,8 @@ pub fn assemble(lakes: Lakes<'_>, request: &Request) -> Result<Assembled> {
         institutional_ownership: inst_payload,
         upcoming_earnings: None,
         us_research: research_payload,
+        charts: prices.series,
+        chart_latest: prices.latest,
     };
     finish(request, draft)
 }
@@ -649,12 +692,19 @@ pub enum Written {
     Partial(Vec<String>),
 }
 
-/// Stores `assembled` in the analysis lake `analysis` ([`crate::deep::put`]) — refused while
-/// sections are [`NOT_ASSEMBLED`] unless `allow_partial`.
+/// The latest pointer is not moved to a set of fewer than half the bars it names now
+/// (`ChartSeriesStore._LATEST_DOWNGRADE_RATIO`).
+const LATEST_DOWNGRADE_RATIO: i64 = 2;
+
+/// Stores `assembled` in the analysis lake `analysis` — refused while sections are
+/// [`NOT_ASSEMBLED`] unless `allow_partial`. The chart sets it pins first
+/// ([`crate::charts::put_series`]; a pin never names a set not stored), the latest `1d` pointer
+/// moved to its raw set unless that would halve the bars it names (`ChartSeriesStore.save`), then
+/// the document ([`crate::deep::put`] — the call the Python store reaches).
 ///
 /// # Errors
 ///
-/// The store refused the document; the lake refused the commit.
+/// A chart set or the document refused; the lake refused a commit.
 pub fn write(
     analysis: &Path,
     assembled: &Assembled,
@@ -663,6 +713,47 @@ pub fn write(
 ) -> Result<Written> {
     if !assembled.not_assembled.is_empty() && !allow_partial {
         return Ok(Written::Partial(assembled.not_assembled.clone()));
+    }
+    let mut rows = Vec::with_capacity(assembled.charts.len());
+    for text in &assembled.charts {
+        let row = crate::charts::series_row(
+            text.clone(),
+            format!("producer:{WRITER}"),
+            None,
+            None,
+            now_ns,
+        )
+        .map_err(|why| {
+            invalid(format!(
+                "company-us {}: a chart set was refused ({why})",
+                assembled.symbol
+            ))
+        })?;
+        rows.push(row);
+    }
+    let latest_row = assembled
+        .chart_latest
+        .as_ref()
+        .and_then(|id| rows.iter().find(|r| &r.bar_set_id == id).cloned());
+    if !rows.is_empty() {
+        crate::charts::put_series(analysis, rows, now_ns)?;
+    }
+    if let Some(row) = latest_row {
+        let held = crate::charts::latest(analysis)?.into_iter().find(|p| {
+            (p.market.as_str(), p.symbol.as_str(), p.interval.as_str())
+                == (row.market.as_str(), row.symbol.as_str(), row.interval.as_str())
+        });
+        let downgrade = held.as_ref().is_some_and(|p| {
+            p.bar_set_id != row.bar_set_id && row.bar_count * LATEST_DOWNGRADE_RATIO < p.bar_count
+        });
+        let moved = held.as_ref().is_none_or(|p| p.bar_set_id != row.bar_set_id);
+        if moved && !downgrade {
+            crate::charts::put_latest(
+                analysis,
+                vec![crate::charts::latest_of(&row, now_ns)],
+                now_ns,
+            )?;
+        }
     }
     let report = crate::deep::put(
         analysis,
@@ -714,6 +805,8 @@ mod tests {
             institutional_ownership: None,
             upcoming_earnings: None,
             us_research: None,
+            charts: Vec::new(),
+            chart_latest: None,
         }
     }
 

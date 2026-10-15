@@ -1395,18 +1395,10 @@ pub fn compute_market_risk(
     window: usize,
     min_obs: usize,
 ) -> Result<Option<MarketRiskSignal>, KernelError> {
-    if window < min_obs || min_obs < 2 {
-        return Err(KernelError::InvalidParameter {
-            name: "window",
-            reason: format!("require window >= min_obs >= 2, got {window} and {min_obs}"),
-        });
-    }
+    check_market_risk_params(window, min_obs)?;
     single_scale(stock_closes)?;
     single_scale(market_closes)?;
     let n = stock_closes.len().min(market_closes.len());
-    if n < min_obs.checked_add(1).ok_or(KernelError::Overflow)? {
-        return Ok(None);
-    }
     let s: Vec<f64> = stock_closes[stock_closes.len() - n..]
         .iter()
         .map(|c| to_f64(*c))
@@ -1415,8 +1407,43 @@ pub fn compute_market_risk(
         .iter()
         .map(|c| to_f64(*c))
         .collect();
-    let r_s_all = pct_changes_f64(&s);
-    let r_m_all = pct_changes_f64(&m);
+    compute_market_risk_f64(&s, &m, window, min_obs)
+}
+
+fn check_market_risk_params(window: usize, min_obs: usize) -> Result<(), KernelError> {
+    if window < min_obs || min_obs < 2 {
+        return Err(KernelError::InvalidParameter {
+            name: "window",
+            reason: format!("require window >= min_obs >= 2, got {window} and {min_obs}"),
+        });
+    }
+    Ok(())
+}
+
+/// [`compute_market_risk`] on closes that are statistics already — the
+/// capital-adjusted `D1` view's (`stock_analysis::daily_view`), whose factors
+/// leave no tick grid to hold them on. The same arithmetic, the same refusals
+/// (no scale check: there is no scale).
+///
+/// # Errors
+///
+/// [`KernelError::InvalidParameter`] when `window < min_obs` or `min_obs < 2`,
+/// [`KernelError::Overflow`] when `min_obs + 1` does not fit in a `usize`.
+pub fn compute_market_risk_f64(
+    stock_closes: &[f64],
+    market_closes: &[f64],
+    window: usize,
+    min_obs: usize,
+) -> Result<Option<MarketRiskSignal>, KernelError> {
+    check_market_risk_params(window, min_obs)?;
+    let n = stock_closes.len().min(market_closes.len());
+    if n < min_obs.checked_add(1).ok_or(KernelError::Overflow)? {
+        return Ok(None);
+    }
+    let s = &stock_closes[stock_closes.len() - n..];
+    let m = &market_closes[market_closes.len() - n..];
+    let r_s_all = pct_changes_f64(s);
+    let r_m_all = pct_changes_f64(m);
     let r_s = &r_s_all[r_s_all.len().saturating_sub(window)..];
     let r_m = &r_m_all[r_m_all.len().saturating_sub(window)..];
 

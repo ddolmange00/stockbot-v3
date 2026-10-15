@@ -5,10 +5,13 @@
 //! `evidence_set_id` recomputed by the Python rules), so the Rust shapes and digests are pinned on
 //! both sides. Regenerate with `STOCK_ANALYSIS_UPDATE_GOLDEN=company_us`.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde_json::json;
 use stock_analysis::company_us::fundamentals::{period_dict, piotroski_dict};
+use stock_analysis::company_us::price::{self, DayBar, UsCalendar};
+use stock_data::screen::pyf::Ohlcv;
 use stock_analysis::company_us::research::{self, Component, nport_component_of};
 use stock_analysis::company_us::short::{ShortInterestInputs, flow_from, interest_from};
 use stock_analysis::company_us::{
@@ -64,8 +67,48 @@ fn period(label: &str, kind: &str, year: i32, quarter: Option<i32>, revenue: f64
     }
 }
 
+/// 300 sessions of a fixed path through 2026-10-14 (NYSE days) and the benchmark's closes.
+fn price_inputs() -> (Vec<DayBar>, BTreeMap<i32, f64>) {
+    let mut calendar = UsCalendar::default();
+    let mut days = Vec::new();
+    let mut date = chrono::NaiveDate::from_ymd_opt(2026, 10, 14).expect("date");
+    while days.len() < 300 {
+        if calendar.trading(date) {
+            days.push(date);
+        }
+        date = date.pred_opt().expect("previous");
+    }
+    days.reverse();
+    let mut bars = Vec::new();
+    let mut bench = BTreeMap::new();
+    for (i, d) in days.iter().enumerate() {
+        let x = i as f64;
+        let c = 150.0 + 20.0 * (x / 11.0).sin() + 0.08 * x;
+        bars.push(DayBar {
+            day: stock_analysis::time::date32(*d),
+            ohlcv: Ohlcv {
+                open: c - 0.4 + (i % 3) as f64 * 0.3,
+                high: c + 1.2 + (i % 5) as f64 * 0.3,
+                low: c - 1.1 - (i % 7) as f64 * 0.2,
+                close: c,
+                volume: 50_000_000.0 + (i % 17) as f64 * 1_000_000.0,
+            },
+        });
+        bench.insert(
+            stock_analysis::time::date32(*d),
+            500.0 + 30.0 * (x / 13.0).sin() + 0.1 * x + 0.3 * (x / 3.0).cos(),
+        );
+    }
+    (bars, bench)
+}
+
 fn draft(request: &Request) -> Draft {
     let pending = |s: &'static str| Evidence::unsupported(s, NOT_ASSEMBLED);
+    // price_bars, market_snapshot, technicals, derived_metrics (no M1 in the lake)
+    let (bars, bench) = price_inputs();
+    let mut no_minutes =
+        |_: i32, _: (i64, i64)| -> stock_analysis::error::Result<Option<(f64, i64)>> { Ok(None) };
+    let prices = price::sections(request, &bars, None, &bench, &mut no_minutes);
     // identity
     let identity_rev = "us_profile_0123456789abcdef01234567".to_string();
     let identity_evidence = Evidence::usable(
@@ -231,14 +274,14 @@ fn draft(request: &Request) -> Draft {
             pending("business"),
             fundamentals,
             pending("disclosures"),
-            pending("price_bars"),
+            prices.price_evidence,
             pending("news"),
             Evidence::unsupported("ownership", NO_SUPPLY),
             short.evidence,
             pending("consensus"),
             Evidence::unsupported("investor_flow", NO_INVESTOR_FLOW),
             flow.evidence,
-            pending("derived_metrics"),
+            prices.derived_evidence,
             pending("governance"),
             Evidence::unsupported("credit_balance", NO_CREDIT_BALANCE),
             inst,
@@ -249,15 +292,15 @@ fn draft(request: &Request) -> Draft {
         business_facts: Vec::new(),
         financial_periods: periods,
         disclosures: Vec::new(),
-        market_snapshot: None,
+        market_snapshot: prices.market_snapshot,
         supply_snapshot: None,
         short_interest: Some(short.payload),
         news: Vec::new(),
-        technicals: None,
+        technicals: prices.technicals,
         consensus: None,
         investor_flow: None,
         short_flow: Some(flow.payload),
-        derived_metrics: None,
+        derived_metrics: prices.derived_metrics,
         piotroski,
         piotroski_blank: None,
         governance: None,
@@ -265,7 +308,24 @@ fn draft(request: &Request) -> Draft {
         institutional_ownership: Some(inst_payload),
         upcoming_earnings: None,
         us_research: Some(us_research.payload),
+        charts: prices.series,
+        chart_latest: prices.latest,
     }
+}
+
+/// `tests/fixtures/company_us/<name>`, written under `STOCK_ANALYSIS_UPDATE_GOLDEN=company_us`,
+/// compared otherwise (line endings aside).
+fn golden(name: &str, text: &str) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/company_us")
+        .join(name);
+    if std::env::var("STOCK_ANALYSIS_UPDATE_GOLDEN").as_deref() == Ok("company_us") {
+        std::fs::create_dir_all(path.parent().expect("dir")).expect("mkdir");
+        std::fs::write(&path, text).expect("write golden");
+    }
+    let stored = std::fs::read_to_string(&path)
+        .unwrap_or_else(|_| panic!("golden {name} (STOCK_ANALYSIS_UPDATE_GOLDEN=company_us)"));
+    assert_eq!(text.replace("\r\n", "\n"), stored.replace("\r\n", "\n"), "{name}");
 }
 
 #[test]
@@ -273,14 +333,24 @@ fn the_document_of_a_fixed_draft_is_the_golden() {
     // 2026-10-15T07:21:03.123456Z
     let request = Request::new("AAPL", 1_792_048_863_123_456_000);
     let done = finish(&request, draft(&request)).expect("finish");
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/company_us/AAPL.json");
-    if std::env::var("STOCK_ANALYSIS_UPDATE_GOLDEN").as_deref() == Ok("company_us") {
-        std::fs::create_dir_all(path.parent().expect("dir")).expect("mkdir");
-        std::fs::write(&path, &done.text).expect("write golden");
-    }
-    let golden = std::fs::read_to_string(&path).expect("golden (STOCK_ANALYSIS_UPDATE_GOLDEN=company_us)");
-    assert_eq!(done.text.replace("\r\n", "\n"), golden.replace("\r\n", "\n"));
-    assert!(done.not_assembled.contains(&"price_bars".to_string()));
+    golden("AAPL.json", &done.text);
+    // The pinned chart sets (completed, then raw) and the benchmark's closes, for the Python side
+    // to re-derive the completed set and the technicals from.
+    assert_eq!(done.charts.len(), 2);
+    golden("AAPL.chart_completed.json", &done.charts[0]);
+    golden("AAPL.chart_raw.json", &done.charts[1]);
+    let (_, bench) = price_inputs();
+    let closes: serde_json::Map<String, serde_json::Value> = bench
+        .iter()
+        .map(|(d, c)| (stock_analysis::time::date_label(*d), serde_json::json!(c)))
+        .collect();
+    golden(
+        "AAPL.benchmark.json",
+        &format!("{}\n", serde_json::to_string_pretty(&closes).expect("json")),
+    );
+    assert!(!done.not_assembled.contains(&"price_bars".to_string()));
+    assert!(done.not_assembled.contains(&"news".to_string()));
     assert!(done.not_assembled.contains(&"us_research.segment_facts".to_string()));
     assert!(!done.missing_capabilities.contains(&"ownership".to_string()), "13F present");
+    assert!(!done.missing_capabilities.contains(&"price_bars".to_string()), "completed through the last session");
 }

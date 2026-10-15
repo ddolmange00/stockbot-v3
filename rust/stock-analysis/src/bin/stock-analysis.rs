@@ -2751,7 +2751,7 @@ fn main() -> ExitCode {
 /// `company-us` (module doc): each ticker's document assembled from the lakes as of the cutoff,
 /// written to `--out` and, `--mode commit`, stored when complete.
 fn company_us(args: &Args) -> Result<(), (u8, String)> {
-    use stock_analysis::company_us::{Lakes, Request, Written, assemble, write};
+    use stock_analysis::company_us::{Lakes, Request, Written, assemble_with, daily_book, write};
     if args.market != "US" {
         return Err((1, format!("company-us --market {}: US", args.market)));
     }
@@ -2781,11 +2781,16 @@ fn company_us(args: &Args) -> Result<(), (u8, String)> {
     if let Some(dir) = &args.out {
         std::fs::create_dir_all(dir).map_err(|e| (2, format!("{}: {e}", dir.display())))?;
     }
+    // The D1 view of every ticker and the benchmark: one decode of each month partition.
+    let book = daily_book(lakes, &symbols, cutoff);
+    if let Err(fail) = &book {
+        log(&format!("company-us: the D1 view could not be read ({fail:?})"));
+    }
     let mut results = Vec::new();
     let mut failed = 0_usize;
     for symbol in &symbols {
         let request = Request::new(symbol, cutoff);
-        let assembled = match assemble(lakes, &request) {
+        let assembled = match assemble_with(lakes, &request, &book) {
             Ok(assembled) => assembled,
             Err(e) => {
                 failed += 1;

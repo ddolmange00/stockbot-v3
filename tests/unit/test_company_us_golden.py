@@ -13,17 +13,45 @@ import hashlib
 import json
 from pathlib import Path
 
-from stockbot.analysis.build_company_analysis import content_analysis_id
+import math
+
+from stockbot.analysis.build_company_analysis import (
+    compute_drawdown_from_high,
+    content_analysis_id,
+    derive_technicals,
+)
+from stockbot.analysis.daily_analysis_basis import verify_completed_daily_derivation
+from stockbot.shared.contracts.chart_series import parse_chart_series
 from stockbot.shared.contracts.company_analysis import parse_company_analysis
 
-GOLDEN = (
-    Path(__file__).resolve().parents[2]
-    / "rust" / "stock-analysis" / "tests" / "fixtures" / "company_us" / "AAPL.json"
-)
+FIXTURES = Path(__file__).resolve().parents[2] / "rust" / "stock-analysis" / "tests" / "fixtures" / "company_us"
+GOLDEN = FIXTURES / "AAPL.json"
 
 
 def _raw() -> dict:
     return json.loads(GOLDEN.read_text(encoding="utf-8"))
+
+
+def _fixture(name: str) -> dict:
+    return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+
+
+def _same(left: object, right: object, path: str = "") -> None:
+    """Equal, floats within 1e-12 relative (the Rust kernels keep Python's operation order; a last-bit
+    difference of a libm call is not a different formula)."""
+    if isinstance(left, float) or isinstance(right, float):
+        assert isinstance(left, (int, float)) and isinstance(right, (int, float)), path
+        assert math.isclose(left, right, rel_tol=1e-12, abs_tol=0.0), (path, left, right)
+    elif isinstance(left, dict):
+        assert isinstance(right, dict) and list(left) == list(right), path
+        for key in left:
+            _same(left[key], right[key], f"{path}.{key}")
+    elif isinstance(left, list):
+        assert isinstance(right, list) and len(left) == len(right), path
+        for i, (a, b) in enumerate(zip(left, right)):
+            _same(a, b, f"{path}[{i}]")
+    else:
+        assert left == right, (path, left, right)
 
 
 def test_the_rust_document_parses_under_the_python_contract() -> None:
@@ -51,3 +79,43 @@ def test_the_digests_are_the_python_rules() -> None:
         sort_keys=True, ensure_ascii=False, separators=(",", ":"),
     ).encode("utf-8")
     assert evidence["evidence_set_id"] == "evidence_" + hashlib.sha256(encoded).hexdigest()[:24]
+
+
+def test_the_pinned_chart_sets_are_the_python_derivation() -> None:
+    """The stored sets re-derive under the Python rules: the raw and completed ``bar_set_id``s
+    (``_assemble``), the completed membership against the receipt (``verify_completed_daily_derivation``),
+    and the snapshot pins."""
+    analysis = parse_company_analysis(_raw())
+    source = parse_chart_series(_fixture("AAPL.chart_raw.json"))
+    completed = parse_chart_series(_fixture("AAPL.chart_completed.json"))
+    snapshot = analysis.market_snapshot
+    assert snapshot is not None and snapshot.daily_basis is not None
+    verify_completed_daily_derivation(source, completed, snapshot.daily_basis)
+    assert snapshot.bar_revision == completed.bar_set_id
+    assert snapshot.price_status in {"CLOSE", "REFERENCE"} and snapshot.price_as_of == analysis.pit_cutoff
+    assert snapshot.completed_close == completed.bars[-1].close
+    for name in ("AAPL.chart_raw.json", "AAPL.chart_completed.json"):
+        text = (FIXTURES / name).read_text(encoding="utf-8")
+        assert text == json.dumps(json.loads(text), ensure_ascii=False, indent=2) + "\n"
+
+
+def test_the_technicals_are_the_python_chain_over_the_pinned_set() -> None:
+    """``derive_technicals`` (the Python chain: indicators, price levels, market risk) over the pinned
+    completed set and the benchmark's closes gives the document's technicals; the drawdown likewise."""
+    analysis = parse_company_analysis(_raw())
+    completed = parse_chart_series(_fixture("AAPL.chart_completed.json"))
+    expected = derive_technicals(
+        completed,
+        analysis.market_snapshot,
+        benchmark_label="S&P500(SPY)",
+        benchmark_closes=_fixture("AAPL.benchmark.json"),
+    )
+    assert expected is not None and analysis.technicals is not None
+    assert expected.beta is not None and expected.supply_bucket is not None and expected.vp_poc is not None
+    _same(analysis.technicals.to_dict(), expected.to_dict(), "technicals")
+    assert analysis.derived_metrics is not None and analysis.derived_metrics.drawdown is not None
+    _same(
+        analysis.derived_metrics.drawdown.to_dict(),
+        compute_drawdown_from_high(completed, analysis.market_snapshot.price).to_dict(),
+        "drawdown",
+    )
