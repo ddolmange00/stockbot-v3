@@ -8,6 +8,9 @@
 
 1. 범위: ``stock-surface interest-symbols``(러너 보유 + 열린 후보 + 분석·리포트 요청 — 규칙의 유일한 읽기)가
    ``<data>/state/ownership/scope_<M>.txt`` 를 쓴다. 0 이 아니면 받지 않고 끝낸다(낡은 파일로 받지 않는다).
+   그 위에 그 시장의 저장된 심층 분석 종목(분석 lake ``analysis_deep`` 의 현재 분석 — ``deep_index``)을 더한다
+   (company_analysis 이관, 리드 6e 2026-10-15: 조립기의 지배구조 구획이 관심 범위 밖 분석 종목에서 비지 않게 — KR·US
+   같은 깊이). 저장 분석을 못 읽으면 원인을 남기고 관심 범위만 받으며 실행은 부분(종료 4)이다.
    요청 한 종목(``--symbol``)이면 그 종목 하나를 ``scope_<M>_request.txt`` 에 쓰고 이 단계를 건너뛴다.
 2. 받기: ``stock-filings dart-ownership``(KR: elestock·majorstock 하루 한 번, hyslrSttus 2년) 다음
    ``dart-dilution``(KR: 사채 발행결정 2015 부터 · 살아 있는 회차의 조정·청구 공시) 다음
@@ -64,6 +67,27 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def stored_analysis_symbols(data_root: Path, market: str) -> list[str]:
+    """그 시장의 저장된 심층 분석 종목(현재 분석의 신원만 — 문서 본문은 읽지 않는다)."""
+    from stockbot.shared.analysis_lake import deep_index
+
+    return [str(row["symbol"]) for row in deep_index(data_root / "lake" / "analysis", market)]
+
+
+def widen_scope(symbols_file: Path, extra: list[str]) -> tuple[int, int]:
+    """범위 파일에 ``extra`` 를 더해 다시 쓴다(관심 범위 순서 먼저, 겹침 제거) — (관심 범위 수, 더한 수)."""
+    interest: list[str] = []
+    if symbols_file.is_file():
+        lines = symbols_file.read_text(encoding="utf-8").splitlines()
+        interest = [line.strip() for line in lines if line.strip()]
+    seen = set(interest)
+    fresh = dict.fromkeys(symbol.strip() for symbol in extra)
+    added = [symbol for symbol in fresh if symbol and symbol not in seen]
+    text = "".join(f"{symbol}\n" for symbol in [*interest, *added])
+    symbols_file.write_text(text, encoding="utf-8")
+    return len(interest), len(added)
+
+
 def run_step(command: list[str], step: str, log) -> int:
     """명령 한 번 — 출력은 job 로그로, 종료코드를 그대로 돌려준다(시간 초과·실행 실패 = -1)."""
     started = time.monotonic()
@@ -89,7 +113,12 @@ def run_step(command: list[str], step: str, log) -> int:
     return proc.returncode
 
 
-def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    now: datetime | None = None,
+    stored_symbols=stored_analysis_symbols,
+) -> int:
     args = build_parser().parse_args(argv)
     data_root = Path(args.data_root)
     log = rd.JobLog(data_root, JOB, args.market, now or datetime.now(UTC))
@@ -101,6 +130,7 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
             return rd.EXIT_SOURCE
     scope_dir = data_root / "state" / "ownership"
     scope_dir.mkdir(parents=True, exist_ok=True)
+    partial = False
     if args.symbol:
         symbols_file = scope_dir / f"scope_{args.market}_request.txt"
         symbols_file.write_text(args.symbol.strip() + "\n", encoding="utf-8")
@@ -119,7 +149,15 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
         if code != 0:
             log("범위를 읽지 못했다 — 지난 범위 파일로 받지 않고 끝낸다")
             return rd.EXIT_USAGE if code == 64 else rd.EXIT_SOURCE
-    partial = False
+        try:
+            stored = stored_symbols(data_root, args.market)
+        except Exception as exc:  # 관심 범위의 보호는 지킨다 — 저장 분석만 빠지고 원인이 남는다
+            why = f"{type(exc).__name__}: {exc}"[:200]
+            log(f"scope: 저장 분석 종목을 읽지 못했다 — 관심 범위만 받는다 ({why})")
+            stored = []
+            partial = True
+        interest, added = widen_scope(symbols_file, stored)
+        log(f"scope: 관심 {interest} + 저장 분석에서 더한 {added} = {interest + added}")
     for verb in FETCH[args.market]:
         command = [args.filings_bin, verb, "--data-root", str(data_root),
                    "--env-file", args.env_file, "--symbols-file", str(symbols_file)]  # fmt: skip
