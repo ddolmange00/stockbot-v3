@@ -200,6 +200,23 @@ impl DurableExecution {
         ));
     }
 
+    /// Execd: the share actions of `instrument` that `account`'s holding has begun at
+    /// `now_ns`, as `(identity, boundary_ns)` (`ShareActionBook::begun`, 8th audit part B),
+    /// or why the ledger did not read; `None` when no lake is named.
+    pub(crate) fn share_actions_begun(
+        &mut self,
+        account: &str,
+        market: stock_domain::market::MarketId,
+        instrument: &str,
+        now_ns: i64,
+    ) -> Option<std::result::Result<Vec<(String, i64)>, String>> {
+        let book = self.share_actions.as_mut()?;
+        Some(
+            book.begun(account, market, instrument, now_ns)
+                .map_err(|error| error.to_string()),
+        )
+    }
+
     /// Opens `kind`'s file and claims its writer lease at `now`.
     ///
     /// `claimed` runs the moment the lease is held, before anything else this

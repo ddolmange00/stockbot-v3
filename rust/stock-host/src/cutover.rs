@@ -2049,10 +2049,24 @@ fn legacy_manifest(authority_root: &Path) -> Result<Option<LegacyManifest>> {
     Ok(Some(LegacyManifest { pid, started_at_ns }))
 }
 
+/// The Toss live credential keys (`stock_broker_toss::config::KEY_CLIENT_ID` /
+/// `KEY_CLIENT_SECRET`, spelled here because that crate is linked only under the
+/// `toss-live` feature): they belong in the `[[live]]` env file the live execd reads by
+/// its declared path (`live_config`), never in any process environment (8th audit part B,
+/// LOW).
+const TOSS_CREDENTIAL_KEYS: [&str; 2] = ["TOSS_CLIENT_ID", "TOSS_CLIENT_SECRET"];
+
 fn this_process_has_broker_credentials() -> bool {
+    carries_broker_credentials(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+}
+
+/// Whether any broker credential variable is `present` (non-empty) — the rule of
+/// [`this_process_has_broker_credentials`] over a reader of its own.
+fn carries_broker_credentials(present: impl Fn(&str) -> bool) -> bool {
     // Value-free: only the presence of a credential variable in THIS process is read. The
     // paper keys (`stock_broker_kis::config::ALLOWED_KEYS`, `KIS_PAPER_*`) belong in the one
-    // env file execd reads by its declared path — never in any process environment.
+    // env file execd reads by its declared path — never in any process environment — and
+    // so do the Toss live keys ([`TOSS_CREDENTIAL_KEYS`]).
     [
         "KIS_APP_KEY",
         "KIS_APP_SECRET",
@@ -2061,7 +2075,8 @@ fn this_process_has_broker_credentials() -> bool {
     ]
     .iter()
     .chain(stock_broker_kis::config::ALLOWED_KEYS.iter())
-    .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+    .chain(TOSS_CREDENTIAL_KEYS.iter())
+    .any(|name| present(name))
 }
 
 struct ObservedProcess {
@@ -2335,4 +2350,27 @@ fn registry_autostart_references(legacy_root: &Path) -> Result<bool> {
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TOSS_CREDENTIAL_KEYS, carries_broker_credentials};
+
+    /// 8th audit part B (LOW): a Toss live credential in a process's environment counts as a
+    /// broker credential the process carries, as a KIS one does — the Toss keys belong in the
+    /// `[[live]]` env file alone.
+    #[test]
+    fn a_toss_credential_in_the_environment_is_a_broker_credential() {
+        for key in TOSS_CREDENTIAL_KEYS {
+            assert!(carries_broker_credentials(|name| name == key), "{key}");
+        }
+        assert!(carries_broker_credentials(|name| name == "KIS_APP_KEY"));
+        assert!(carries_broker_credentials(
+            |name| name == "KIS_PAPER_APP_KEY"
+        ));
+        assert!(!carries_broker_credentials(
+            |name| name == "TOSS_UNRELATED_SETTING"
+        ));
+        assert!(!carries_broker_credentials(|_| false));
+    }
 }

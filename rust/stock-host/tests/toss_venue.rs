@@ -31,8 +31,8 @@ use stock_execution::{
 use stock_host::execution::kis_venue::{PaperCostSchedule, UnknownVerdict, WorkingVerdict};
 use stock_host::execution::live_approval::{LiveApprovalRead, LiveApprovalSource};
 use stock_host::execution::toss_venue::{
-    BackupLedger, BackupState, BackupStop, NoBackupLedger, Stamped, TossConditional,
-    TossConditionalRead, TossHolding,
+    BackupLedger, BackupState, BackupStop, LedgerAction, LotRebase, NoBackupLedger, Stamped,
+    TossConditional, TossConditionalRead, TossHolding,
 };
 use stock_host::execution::toss_venue::{
     BackupOutcome, LiveLotProtection, ReaskGate, TossAccountCache, TossBackupStop, TossBrokerIo,
@@ -1579,6 +1579,7 @@ fn lot(key: &str, shares: i64, stop: i64) -> LiveLotProtection {
         instrument: instrument(),
         qty: Qty::new(shares, 0).unwrap(),
         stop: Price::new(stop, 0).unwrap(),
+        rebases: Vec::new(),
     }
 }
 
@@ -3944,4 +3945,340 @@ fn a_venue_without_the_order_sender_sends_nothing_and_states_it() {
     let status = venue.status(&[], 1);
     assert!(status.on_blockers.contains(&"LIVE_ORDER_FEATURE_ABSENT"));
     assert!(!status.order_capability);
+}
+
+// ── capital actions and the backup stop (8th audit part B) ───────────────────
+
+/// A lot of the world's instrument on the basis `rebases` leave it on.
+fn lot_on(key: &str, shares: i64, stop: i64, rebases: Vec<LotRebase>) -> LiveLotProtection {
+    LiveLotProtection {
+        rebases,
+        ..lot(key, shares, stop)
+    }
+}
+
+/// `action` applied to a lot: ex `ex_date` (`Date32`), prices divided by
+/// `num / den`.
+fn rebase(action: &str, ex_date: i32, num: i64, den: i64) -> LotRebase {
+    LotRebase {
+        action_id: action.to_string(),
+        ex_date,
+        price_factor: stock_position::QtyFactor::new(num, den).unwrap(),
+    }
+}
+
+/// 2026-09-21, the ex-date of these tests (`Date32`), and its KST midnight.
+const EX_DATE: i32 = 20_717;
+
+fn ex_midnight() -> i64 {
+    stock_host::execution::share_actions::midnight_of(MarketId::Kr, EX_DATE)
+        .unwrap()
+        .1
+}
+
+/// The ledger states `CA-1` begun at the ex-date's midnight, seen at `at`.
+fn ledger_states_ca1(venue: &mut TossLiveVenue, at: i64) {
+    venue.note_ledger_actions(
+        instrument().as_str(),
+        Ok(vec![LedgerAction {
+            identity: "CA-1".to_string(),
+            boundary_ns: ex_midnight(),
+        }]),
+        at,
+    );
+}
+
+/// A backup stop of 100 at 9,700 placed for a lot of 100 stopped at 10,000
+/// before the ex-date (`cond-1`).
+fn placed_before_the_ex_date(io: &ScriptIo, venue: &mut TossLiveVenue, ledger: &mut MemLedger) {
+    venue.seat_backups(Vec::new(), WALL_NS);
+    broker_state(io, 100, Vec::new(), WALL_NS + 1);
+    let outcomes = venue.sync_backup_stops(&[lot("pos-1", 100, 10_000)], ledger, WALL_NS + 2);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Placed { .. }]),
+        "{outcomes:?}"
+    );
+    assert_eq!(io.with(|s| s.conditional_creates[0].trigger.raw()), 9_700);
+}
+
+/// 8th audit part B: a 2:1 split applied to a live lot (its stop 10,000 →
+/// 5,000, its 100 shares → 200) puts the standing backup on the new basis
+/// before the ex-date's session — cancelled and placed again (never a modify:
+/// Toss may have adjusted the conditional itself) at the stored trigger
+/// divided by the split, raise-only against the lots' own — never left at the
+/// old 9,700, which would sell the whole position at the relisting.
+#[test]
+fn a_split_on_a_live_lot_replaces_the_backup_stop_on_the_new_basis() {
+    use stock_host::execution::toss_venue::backup::BACKUP_STOP_REBASED;
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    placed_before_the_ex_date(&io, &mut venue, &mut ledger);
+    // The ex-date's midnight: the runtime re-bases the lot, the broker shows 200.
+    let at = ex_midnight() + 1_000_000_000;
+    broker_state(
+        &io,
+        200,
+        vec![conditional_of_ours("cond-1", 100, 9_700)],
+        at,
+    );
+    ledger_states_ca1(&mut venue, at);
+    let lots = [lot_on(
+        "pos-1",
+        200,
+        5_000,
+        vec![rebase("CA-1", EX_DATE, 2, 1)],
+    )];
+    venue.sync_backup_stops(&lots, &mut ledger, at + 1);
+    assert_eq!(io.with(|s| s.conditional_cancels.clone()), ["cond-1"]);
+    assert!(
+        io.with(|s| s.conditional_modifies.is_empty()),
+        "replaced, never modified"
+    );
+    let placed = io.with(|s| s.conditional_creates[1].clone());
+    assert_eq!(placed.trigger.raw(), 4_850, "9,700 / 2 on the tick grid");
+    assert_eq!(placed.quantity.raw(), 200);
+    assert!(placed.trigger.raw() < 5_000, "never above the new stop");
+    assert!(
+        venue
+            .status(&[], at + 1)
+            .operator_notices
+            .iter()
+            .any(|line| line.starts_with(BACKUP_STOP_REBASED)),
+        "said once"
+    );
+    // On the new basis now: the next sync writes nothing.
+    broker_state(
+        &io,
+        200,
+        vec![conditional_of_ours("cond-2", 200, 4_850)],
+        at + 2,
+    );
+    venue.sync_backup_stops(&lots, &mut ledger, at + 3);
+    assert_eq!(io.with(|s| s.conditional_creates.len()), 2);
+    assert_eq!(io.with(|s| s.conditional_cancels.len()), 1);
+}
+
+/// 8th audit part B: a ledger correction of an applied action (its price
+/// factor 2:1 → 4:1 on the same action) re-bases the backup by `new / old` —
+/// the step `stock_position::check_invariants` applies to the lot's stop.
+#[test]
+fn a_corrected_factor_rebases_the_backup_by_the_correction_alone() {
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    placed_before_the_ex_date(&io, &mut venue, &mut ledger);
+    let at = ex_midnight() + 1_000_000_000;
+    broker_state(
+        &io,
+        200,
+        vec![conditional_of_ours("cond-1", 100, 9_700)],
+        at,
+    );
+    let split = [lot_on(
+        "pos-1",
+        200,
+        5_000,
+        vec![rebase("CA-1", EX_DATE, 2, 1)],
+    )];
+    venue.sync_backup_stops(&split, &mut ledger, at + 1);
+    assert_eq!(io.with(|s| s.conditional_creates[1].trigger.raw()), 4_850);
+    // The correction: 4:1, the lot at 400 shares stopped at 2,500.
+    broker_state(
+        &io,
+        400,
+        vec![conditional_of_ours("cond-2", 200, 4_850)],
+        at + 2,
+    );
+    let corrected = [lot_on(
+        "pos-1",
+        400,
+        2_500,
+        vec![rebase("CA-1", EX_DATE, 4, 1)],
+    )];
+    venue.sync_backup_stops(&corrected, &mut ledger, at + 3);
+    assert_eq!(
+        io.with(|s| s.conditional_cancels.clone()),
+        ["cond-1", "cond-2"]
+    );
+    let placed = io.with(|s| s.conditional_creates[2].clone());
+    assert_eq!(placed.trigger.raw(), 2_425, "4,850 × 2/4");
+    assert_eq!(placed.quantity.raw(), 400);
+}
+
+/// A backup row the ledger seats at a restart: 100 at `trigger`, last written
+/// at `sent_at_ns`.
+fn seated_row(trigger: i64, qty: i64, sent_at_ns: i64) -> BackupStop {
+    BackupStop {
+        symbol: SYMBOL.to_string(),
+        instrument: instrument().as_str().to_string(),
+        state: BackupState::Watching,
+        conditional_id: Some("cond-9".to_string()),
+        client_order_id: stock_host::execution::toss_venue::client_order_id("seated"),
+        qty: Qty::new(qty, 0).unwrap(),
+        trigger: Price::new(trigger, 0).unwrap(),
+        expire_date: "2027-09-01".to_string(),
+        sent_at_ns,
+        at_ns: sent_at_ns,
+    }
+}
+
+/// 8th audit part B, at a restart (the row's basis is not in memory): an
+/// action whose ex-date began after the row was last written is in the step
+/// for certain — re-based as in process; one that began before is ambiguous,
+/// and the row is placed again from the lots' own stops only when its trigger
+/// stands above theirs — a row already on the new basis is left alone. No
+/// escalation either way.
+#[test]
+fn a_seated_backup_is_rebased_when_it_predates_the_action_and_kept_when_it_is_on_the_basis() {
+    let lots = [lot_on(
+        "pos-1",
+        200,
+        5_000,
+        vec![rebase("CA-1", EX_DATE, 2, 1)],
+    )];
+    let after = ex_midnight() + 1_000_000_000;
+    // Written the day before the ex-date: re-based for certain.
+    {
+        let io = ScriptIo::new();
+        let mut venue = venue(&io, 10_000_000);
+        let mut ledger = MemLedger::default();
+        venue.seat_backups(vec![seated_row(9_700, 100, ex_midnight() - 1)], after);
+        broker_state(
+            &io,
+            200,
+            vec![conditional_of_ours("cond-9", 100, 9_700)],
+            after + 1,
+        );
+        venue.sync_backup_stops(&lots, &mut ledger, after + 2);
+        assert_eq!(io.with(|s| s.conditional_cancels.clone()), ["cond-9"]);
+        assert_eq!(io.with(|s| s.conditional_creates[0].trigger.raw()), 4_850);
+        assert!(venue.status(&[], after + 2).manual_intervention.is_empty());
+    }
+    // Written after the ex-date began, at the old 9,700: above the lots' own.
+    {
+        let io = ScriptIo::new();
+        let mut venue = venue(&io, 10_000_000);
+        let mut ledger = MemLedger::default();
+        venue.seat_backups(vec![seated_row(9_700, 100, ex_midnight() + 1)], after);
+        broker_state(
+            &io,
+            200,
+            vec![conditional_of_ours("cond-9", 100, 9_700)],
+            after + 1,
+        );
+        venue.sync_backup_stops(&lots, &mut ledger, after + 2);
+        assert_eq!(io.with(|s| s.conditional_cancels.clone()), ["cond-9"]);
+        assert_eq!(io.with(|s| s.conditional_creates[0].trigger.raw()), 4_850);
+        assert!(venue.status(&[], after + 2).manual_intervention.is_empty());
+    }
+    // Written after the ex-date began, on the new basis: left alone.
+    {
+        let io = ScriptIo::new();
+        let mut venue = venue(&io, 10_000_000);
+        let mut ledger = MemLedger::default();
+        venue.seat_backups(vec![seated_row(4_850, 200, ex_midnight() + 1)], after);
+        broker_state(
+            &io,
+            200,
+            vec![conditional_of_ours("cond-9", 200, 4_850)],
+            after + 1,
+        );
+        venue.sync_backup_stops(&lots, &mut ledger, after + 2);
+        assert!(io.with(|s| s.conditional_cancels.is_empty()));
+        assert!(io.with(|s| s.conditional_creates.is_empty()));
+        assert!(io.with(|s| s.conditional_modifies.is_empty()));
+    }
+}
+
+/// 8th audit part B: the ledger states a split begun since the backup stop was
+/// placed, and no lot of the symbol carries it a grace after the venue saw it
+/// — the runtime did not apply it, so the lots' stops (and any trigger from
+/// them) are on the old basis. The backup is cancelled and escalated, none is
+/// placed while it holds, and once the lots carry the action one is placed on
+/// the new basis.
+#[test]
+fn a_ledger_action_the_lots_do_not_carry_cancels_and_escalates_the_backup() {
+    use stock_host::execution::toss_venue::backup::{
+        BACKUP_STOP_REBASE_UNKNOWN, REBASE_APPLY_GRACE_NS,
+    };
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    placed_before_the_ex_date(&io, &mut venue, &mut ledger);
+    let seen = ex_midnight() + 1_000_000_000;
+    let stale = [lot("pos-1", 100, 10_000)];
+    broker_state(
+        &io,
+        100,
+        vec![conditional_of_ours("cond-1", 100, 9_700)],
+        seen,
+    );
+    ledger_states_ca1(&mut venue, seen);
+    // Inside the grace: nothing written, nobody told.
+    venue.sync_backup_stops(&stale, &mut ledger, seen + 1);
+    assert!(io.with(|s| s.conditional_cancels.is_empty()));
+    assert!(venue.status(&[], seen + 1).manual_intervention.is_empty());
+    // Past it: cancelled and escalated.
+    let past = seen + REBASE_APPLY_GRACE_NS + 1;
+    ledger_states_ca1(&mut venue, past);
+    venue.sync_backup_stops(&stale, &mut ledger, past);
+    assert_eq!(io.with(|s| s.conditional_cancels.clone()), ["cond-1"]);
+    let escalated = venue.status(&[], past).manual_intervention;
+    assert!(
+        escalated
+            .iter()
+            .any(|line| line.contains(BACKUP_STOP_REBASE_UNKNOWN) && line.contains("CA-1")),
+        "{escalated:?}"
+    );
+    // Held off: nothing placed while the lots do not carry it.
+    broker_state(&io, 100, Vec::new(), past + 1);
+    venue.sync_backup_stops(&stale, &mut ledger, past + 2);
+    assert_eq!(io.with(|s| s.conditional_creates.len()), 1, "none placed");
+    // The runtime applies it: placed on the new basis.
+    broker_state(&io, 200, Vec::new(), past + 3);
+    ledger_states_ca1(&mut venue, past + 4);
+    let rebased = [lot_on(
+        "pos-1",
+        200,
+        5_000,
+        vec![rebase("CA-1", EX_DATE, 2, 1)],
+    )];
+    venue.sync_backup_stops(&rebased, &mut ledger, past + 4);
+    let placed = io.with(|s| s.conditional_creates[1].clone());
+    assert_eq!(placed.trigger.raw(), 4_850);
+    assert_eq!(placed.quantity.raw(), 200);
+}
+
+/// 8th audit part B: two lots of one symbol stating two factors for one
+/// action cannot be read as one basis — the backup is cancelled and
+/// escalated rather than kept or re-placed on a guess.
+#[test]
+fn lots_disagreeing_on_an_actions_factor_cancel_and_escalate_the_backup() {
+    use stock_host::execution::toss_venue::backup::BACKUP_STOP_REBASE_UNKNOWN;
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    placed_before_the_ex_date(&io, &mut venue, &mut ledger);
+    let at = ex_midnight() + 1_000_000_000;
+    broker_state(
+        &io,
+        300,
+        vec![conditional_of_ours("cond-1", 100, 9_700)],
+        at,
+    );
+    let lots = [
+        lot_on("pos-1", 200, 5_000, vec![rebase("CA-1", EX_DATE, 2, 1)]),
+        lot_on("pos-2", 100, 3_400, vec![rebase("CA-1", EX_DATE, 3, 1)]),
+    ];
+    venue.sync_backup_stops(&lots, &mut ledger, at + 1);
+    assert_eq!(io.with(|s| s.conditional_cancels.clone()), ["cond-1"]);
+    assert_eq!(io.with(|s| s.conditional_creates.len()), 1, "none placed");
+    assert!(
+        venue
+            .status(&[], at + 1)
+            .manual_intervention
+            .iter()
+            .any(|line| line.contains(BACKUP_STOP_REBASE_UNKNOWN))
+    );
 }
