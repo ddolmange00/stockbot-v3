@@ -9,6 +9,10 @@
 //! * `/stock/profile2` every [`PROFILE_DAYS`] days → `profile_<ticker>_<YYYYMMDD>` — the business
 //!   facts' fallback when SEC has no 10-K Item 1 (an empty object = a symbol Finnhub does not know,
 //!   kept: the read happened);
+//! * `/company-news` of the read day − [`NEWS_DAYS`] … the read day, daily → `company_news.v1`
+//!   (`stock_analysis::company_news`: the items and the read — `OK` · `EMPTY` · `FAILED:<code>`;
+//!   the ticker resolved through the US symbol master at the read, an unresolved one not asked),
+//!   committed once per touched month at the end of the pass;
 //! * `/calendar/earnings` of the read day − [`CALENDAR_BACK_DAYS`] … + [`CALENDAR_AHEAD_DAYS`] (one
 //!   call for the history and the upcoming event) → `calendar_<ticker>_<YYYYMMDD>`
 //!   (`{"request": {"symbol", "from", "to"}, "payload"}`) — the report's upcoming earnings and its
@@ -35,6 +39,7 @@ use std::time::Duration;
 
 use chrono::{Datelike, NaiveDate};
 use serde_json::{Value, json};
+use stock_analysis::company_news;
 use stock_analysis::docstore;
 use stock_analysis::provider_cache::{CACHE_SPEC, CacheRow, buckets_of, entry, put};
 
@@ -48,6 +53,8 @@ pub const TIMEOUT: Duration = Duration::from_secs(30);
 pub const FLUSH: usize = 100;
 /// The provider-cache writer.
 pub const WRITER: &str = "stock_filings_finnhub_pass";
+/// The news window: the read day and the days before it (the Python's cutoff − 30 days).
+pub const NEWS_DAYS: i64 = 30;
 /// A recommendation read is read again after this many days.
 pub const RECOMMENDATION_DAYS: i64 = 7;
 /// A profile read is read again after this many days.
@@ -70,11 +77,18 @@ pub enum Read {
     Profile,
     /// `/calendar/earnings`.
     Calendar,
+    /// `/company-news` (into `company_news.v1`, not the cache).
+    News,
 }
 
 impl Read {
     /// Every kind, in a ticker's read order.
-    pub const ALL: [Read; 3] = [Read::Calendar, Read::Recommendation, Read::Profile];
+    pub const ALL: [Read; 4] = [
+        Read::News,
+        Read::Calendar,
+        Read::Recommendation,
+        Read::Profile,
+    ];
 
     /// The provider-cache kind (the key's first word).
     pub fn kind(self) -> &'static str {
@@ -82,6 +96,7 @@ impl Read {
             Read::Recommendation => "recommendation",
             Read::Profile => "profile",
             Read::Calendar => "calendar",
+            Read::News => "news",
         }
     }
 
@@ -91,6 +106,7 @@ impl Read {
             Read::Recommendation => "/stock/recommendation",
             Read::Profile => "/stock/profile2",
             Read::Calendar => "/calendar/earnings",
+            Read::News => "/company-news",
         }
     }
 
@@ -100,6 +116,7 @@ impl Read {
             Read::Recommendation => RECOMMENDATION_DAYS,
             Read::Profile => PROFILE_DAYS,
             Read::Calendar => CALENDAR_DAYS,
+            Read::News => 1,
         }
     }
 
@@ -112,25 +129,32 @@ impl Read {
     /// the `earningsCalendar` list).
     pub fn accepts(self, payload: &Value) -> bool {
         match self {
-            Read::Recommendation => payload.is_array(),
+            Read::Recommendation | Read::News => payload.is_array(),
             Read::Profile => payload.is_object(),
             Read::Calendar => payload["earningsCalendar"].is_array(),
         }
     }
 
-    /// The query beside `symbol` and `token` for a read on `today` (the calendar's window).
-    pub fn window(self, today: NaiveDate) -> Option<(String, String)> {
+    /// The read's window on `today` (the calendar's, the news').
+    pub fn window_days(self, today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
         match self {
             Read::Calendar => Some((
-                (today - chrono::Duration::days(CALENDAR_BACK_DAYS))
-                    .format("%Y-%m-%d")
-                    .to_string(),
-                (today + chrono::Duration::days(CALENDAR_AHEAD_DAYS))
-                    .format("%Y-%m-%d")
-                    .to_string(),
+                today - chrono::Duration::days(CALENDAR_BACK_DAYS),
+                today + chrono::Duration::days(CALENDAR_AHEAD_DAYS),
             )),
+            Read::News => Some((today - chrono::Duration::days(NEWS_DAYS), today)),
             Read::Recommendation | Read::Profile => None,
         }
+    }
+
+    /// The query's `from`/`to` beside `symbol` and `token` for a read on `today`.
+    pub fn window(self, today: NaiveDate) -> Option<(String, String)> {
+        self.window_days(today).map(|(from, to)| {
+            (
+                from.format("%Y-%m-%d").to_string(),
+                to.format("%Y-%m-%d").to_string(),
+            )
+        })
     }
 
     /// Whether a kept payload states nothing (an empty list · object · calendar).
@@ -139,7 +163,7 @@ impl Read {
             Read::Calendar => payload["earningsCalendar"]
                 .as_array()
                 .is_none_or(Vec::is_empty),
-            Read::Recommendation | Read::Profile => {
+            Read::Recommendation | Read::Profile | Read::News => {
                 payload.as_array().is_some_and(Vec::is_empty)
                     || payload.as_object().is_some_and(serde_json::Map::is_empty)
             }
@@ -267,6 +291,7 @@ pub fn plan(
             let last = held.get(&read).and_then(|days| days.get(ticker)).copied();
             let is_due = match read {
                 Read::Calendar => calendar_due(last, next.get(ticker).copied(), today),
+                Read::News => last.is_none_or(|day| day < today),
                 Read::Recommendation | Read::Profile => due(ticker, last, today, read.every()),
             };
             if is_due {
@@ -320,15 +345,67 @@ pub struct Run {
     pub stopped: Option<&'static str>,
     /// Reads left for the next pass.
     pub left: usize,
+    /// The news rows read (`company_news.v1`, items and reads) for the caller's commit.
+    pub news: Vec<company_news::NewsRow>,
+    /// News entries without a headline or a publication instant (no item).
+    pub news_dropped: usize,
 }
 
-/// Reads `plan` (at most `max_calls` requests, none started past `deadline_ns`) with `token`,
-/// keeping each response under `today`'s key.
+/// One response's outcome: the payload, or why there is none (`stop` = the pass stops).
+enum Answer {
+    Payload(Value),
+    Failed(&'static str, String),
+    Stop(&'static str),
+}
+
+async fn ask(
+    client: &reqwest::Client,
+    read: Read,
+    ticker: &str,
+    token: &str,
+    window: Option<&(String, String)>,
+) -> Answer {
+    let mut query: Vec<(&str, &str)> = vec![("symbol", ticker), ("token", token)];
+    if let Some((from, to)) = window {
+        query.push(("from", from.as_str()));
+        query.push(("to", to.as_str()));
+    }
+    let response = match client
+        .get(format!("{BASE}{}", read.path()))
+        .query(&query)
+        .send()
+        .await
+    {
+        Ok(response) => response,
+        Err(e) if e.is_timeout() => return Answer::Failed("timeout", "FAILED:TIMEOUT".into()),
+        Err(_) => return Answer::Failed("transport", "FAILED:TRANSPORT".into()),
+    };
+    match response.status().as_u16() {
+        200 => {}
+        401 | 403 => return Answer::Stop("FINNHUB_KEY_REFUSED"),
+        429 => return Answer::Stop("FINNHUB_RATE_LIMITED"),
+        status => return Answer::Failed("status", format!("FAILED:HTTP_{status}")),
+    }
+    let Ok(payload) = response.json::<Value>().await else {
+        return Answer::Failed("json", "FAILED:JSON".into());
+    };
+    if !read.accepts(&payload) {
+        return Answer::Failed("shape", "FAILED:SHAPE".into());
+    }
+    Answer::Payload(payload)
+}
+
+/// Reads `plan` (at most `max_calls` requests, none started past `deadline_ns`) with `token`:
+/// the cached kinds kept under `today`'s key in the provider cache; the news resolved by `resolve`
+/// (`(ticker, instant) → permanent id`, or the status) at the read and returned as
+/// `company_news.v1` rows ([`Run::news`]) for the caller's commit — a read that failed (or a
+/// ticker the master did not resolve: Finnhub not asked) is a `FAILED:<code>` read row, so a
+/// reader tells "not read" from "no news". `collected_ns` = the pass's start.
 ///
 /// # Errors
 ///
 /// The cache refused a write (what was written stays).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub async fn run(
     lake: &Path,
     client: &reqwest::Client,
@@ -337,6 +414,8 @@ pub async fn run(
     max_calls: usize,
     deadline_ns: Option<i64>,
     today: NaiveDate,
+    collected_ns: i64,
+    resolve: impl Fn(&str, i64) -> Result<String, String>,
     now_ns: impl Fn() -> i64,
 ) -> Result<Run, String> {
     let mut run = Run {
@@ -347,7 +426,30 @@ pub async fn run(
     let mut pending: Vec<CacheRow> = Vec::new();
     let mut attempted = 0;
     'pass: for (ticker, reads) in plan {
-        for read in reads {
+        for &read in reads {
+            // A ticker the master does not resolve: its news read row says so; nothing is asked.
+            let instrument = if read == Read::News {
+                match resolve(ticker, now_ns()) {
+                    Ok(id) => Some(id),
+                    Err(_) => {
+                        attempted += 1;
+                        run.news.push(company_news::read_row(
+                            ticker,
+                            None,
+                            today,
+                            read.window_days(today),
+                            None,
+                            company_news::UNRESOLVED,
+                            now_ns(),
+                            collected_ns,
+                        ));
+                        *run.failed.entry("unresolved").or_default() += 1;
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
             if run.calls >= max_calls {
                 run.stopped = Some("MAX_CALLS");
                 break 'pass;
@@ -366,53 +468,58 @@ pub async fn run(
             attempted += 1;
             run.calls += 1;
             let window = read.window(today);
-            let mut query: Vec<(&str, &str)> = vec![("symbol", ticker.as_str()), ("token", token)];
-            if let Some((from, to)) = &window {
-                query.push(("from", from.as_str()));
-                query.push(("to", to.as_str()));
-            }
-            let response = client
-                .get(format!("{BASE}{}", read.path()))
-                .query(&query)
-                .send()
-                .await;
-            let response = match response {
-                Ok(response) => response,
-                Err(e) => {
-                    *run.failed
-                        .entry(if e.is_timeout() {
-                            "timeout"
-                        } else {
-                            "transport"
-                        })
-                        .or_default() += 1;
+            let answer = ask(client, read, ticker, token, window.as_ref()).await;
+            let received = now_ns();
+            let payload = match answer {
+                Answer::Payload(payload) => payload,
+                Answer::Stop(why) => {
+                    run.stopped = Some(why);
+                    break 'pass;
+                }
+                Answer::Failed(why, status) => {
+                    *run.failed.entry(why).or_default() += 1;
+                    if read == Read::News {
+                        run.news.push(company_news::read_row(
+                            ticker,
+                            instrument.as_deref(),
+                            today,
+                            read.window_days(today),
+                            None,
+                            &status,
+                            received,
+                            collected_ns,
+                        ));
+                    }
                     continue;
                 }
             };
-            match response.status().as_u16() {
-                200 => {}
-                401 | 403 => {
-                    run.stopped = Some("FINNHUB_KEY_REFUSED");
-                    break 'pass;
-                }
-                429 => {
-                    run.stopped = Some("FINNHUB_RATE_LIMITED");
-                    break 'pass;
-                }
-                _ => {
-                    *run.failed.entry("status").or_default() += 1;
-                    continue;
-                }
-            }
-            let Ok(payload) = response.json::<Value>().await else {
-                *run.failed.entry("json").or_default() += 1;
-                continue;
-            };
-            if !read.accepts(&payload) {
-                *run.failed.entry("shape").or_default() += 1;
-                continue;
-            }
             run.empty += usize::from(read.is_empty(&payload));
+            *run.kept.entry(read.kind()).or_default() += 1;
+            if let (Read::News, Some(instrument)) = (read, instrument.as_deref()) {
+                let before = run.news.len();
+                for entry in payload.as_array().into_iter().flatten() {
+                    match company_news::item(entry, ticker, instrument, received, collected_ns) {
+                        Some(item) => run.news.push(item),
+                        None => run.news_dropped += 1,
+                    }
+                }
+                let items = run.news.len() - before;
+                run.news.push(company_news::read_row(
+                    ticker,
+                    Some(instrument),
+                    today,
+                    read.window_days(today),
+                    Some(i64::try_from(items).unwrap_or(i64::MAX)),
+                    if items > 0 {
+                        company_news::OK
+                    } else {
+                        company_news::EMPTY
+                    },
+                    received,
+                    collected_ns,
+                ));
+                continue;
+            }
             let request = match &window {
                 Some((from, to)) => json!({"symbol": ticker, "from": from, "to": to}),
                 None => json!({"symbol": ticker}),
@@ -424,11 +531,10 @@ pub async fn run(
                     &read.key(ticker, today),
                     record.to_string(),
                     WRITER,
-                    now_ns(),
+                    received,
                 )
                 .map_err(|e| e.to_string())?,
             );
-            *run.kept.entry(read.kind()).or_default() += 1;
             if pending.len() >= FLUSH {
                 put(lake, std::mem::take(&mut pending), now_ns())
                     .map_err(|e| format!("provider_cache put: {e}"))?;
@@ -510,10 +616,16 @@ mod tests {
             ("OLD".to_owned(), day("2026-10-14")),
             ("OLDER".to_owned(), day("2026-10-14")),
         ]);
+        let news = HashMap::from([
+            ("FRESH".to_owned(), today),
+            ("OLD".to_owned(), today),
+            ("OLDER".to_owned(), today),
+        ]);
         let held = BTreeMap::from([
             (Read::Recommendation, recommendation),
             (Read::Profile, profile),
             (Read::Calendar, calendar),
+            (Read::News, news),
         ]);
         assert_eq!(
             plan(&tickers, &held, &HashMap::new(), today),
@@ -553,6 +665,10 @@ mod tests {
             Some(("2025-04-13".to_owned(), "2027-02-12".to_owned()))
         );
         assert_eq!(Read::Profile.window(today), None);
+        assert_eq!(
+            Read::News.window(today),
+            Some(("2026-09-15".to_owned(), "2026-10-15".to_owned()))
+        );
         assert!(Read::Calendar.accepts(&serde_json::json!({"earningsCalendar": []})));
         assert!(Read::Calendar.is_empty(&serde_json::json!({"earningsCalendar": []})));
         assert!(!Read::Calendar.accepts(&serde_json::json!([])));
