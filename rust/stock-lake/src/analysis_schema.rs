@@ -37,6 +37,9 @@
 //! | `statements` | `statements.v1` | instrument · period end · quarter · basis · scope · line · source revision (the partition replaced whole per run) | `market=<M>/bucket=<NN>` (symbol hash, `stock_analysis::statements::bucket_of`) |
 //! | `sec_facts` | `sec_facts.v1` | instrument · taxonomy · tag · unit · period · accession (a filer's rows replaced whole per fetch) | `market=US/bucket=<NN>` (the statements' bucket of the instrument) |
 //! | `consensus` | `consensus.v1` | instrument · kind · period · metric · statistic · firm · observed day · source revision (the partition replaced whole per run) | `market=<M>/bucket=<NN>` (the statements' bucket of the instrument) |
+//! | `sec_13f_filings` | `sec_13f_filings.v1` | accession (the window replaced whole per release) | `market=US/window=<start>_<end>` (the data set's filing window) |
+//! | `sec_13f_holdings` | `sec_13f_holdings.v1` | CUSIP · accession (as its window) | `market=US/window=<start>_<end>/bucket=<NN>` (CUSIP hash, `stock_analysis::sec_13f::bucket_of`) |
+//! | `sec_ftd_balances` | `sec_ftd_balances.v1` | settlement day · CUSIP · symbol (the file replaced whole per release) | `market=US/half=<YYYYMM><a\|b>` |
 
 use arrow::datatypes::{DataType, Field, Schema};
 use std::sync::Arc;
@@ -128,6 +131,20 @@ pub const NPORT_SECTOR_FLOW_V1: &str = "nport_sector_flow.v1";
 pub const KR_ETF_HOLDINGS_DATASET: &str = "kr_etf_holdings";
 /// First contract of [`KR_ETF_HOLDINGS_DATASET`].
 pub const KR_ETF_HOLDINGS_V1: &str = "kr_etf_holdings.v1";
+/// The SEC Form 13F data sets' holdings reports (`stock_analysis::sec_13f`, lead 6e 2026-10-15):
+/// one row per 13F-HR or 13F-HR/A filed in a data set's filing window.
+pub const SEC_13F_FILINGS_DATASET: &str = "sec_13f_filings";
+/// First contract of [`SEC_13F_FILINGS_DATASET`].
+pub const SEC_13F_FILINGS_V1: &str = "sec_13f_filings.v1";
+/// The SEC Form 13F data sets' share positions: one row per report × CUSIP.
+pub const SEC_13F_HOLDINGS_DATASET: &str = "sec_13f_holdings";
+/// First contract of [`SEC_13F_HOLDINGS_DATASET`].
+pub const SEC_13F_HOLDINGS_V1: &str = "sec_13f_holdings.v1";
+/// The SEC fails-to-deliver files' daily balances (`stock_analysis::sec_ftd`, lead 6e
+/// 2026-10-15): one row per settlement day × CUSIP × symbol.
+pub const SEC_FTD_BALANCES_DATASET: &str = "sec_ftd_balances";
+/// First contract of [`SEC_FTD_BALANCES_DATASET`].
+pub const SEC_FTD_BALANCES_V1: &str = "sec_ftd_balances.v1";
 /// Deep (per-request) analyses, one row per instrument and analysis revision.
 pub const ANALYSIS_DEEP_DATASET: &str = "analysis_deep";
 /// First contract of [`ANALYSIS_DEEP_DATASET`].
@@ -974,6 +991,97 @@ pub fn kr_etf_holdings_schema_v1() -> Schema {
         Field::new("collected_at_ns", DataType::Int64, false),
     ]);
     Schema::new(fields)
+}
+
+/// `sec_13f_filings.v1` — one row per Form 13F holdings report (`13F-HR`, `13F-HR/A`) of an SEC
+/// Form 13F data set (`stock_analysis::sec_13f`): partition `market=US/window=<start>_<end>`, the
+/// data set's filing window (`01mar2026-31may2026_form13f.zip` → `2026-03-01_2026-05-31`).
+///
+/// * `accession` is the commit key (a report is in exactly one window); `manager_name` the cover
+///   page's `FILINGMANAGER_NAME`, `CIK <n>` when blank; `amendment_type` the cover page's
+///   `AMENDMENTTYPE` upper-cased (`RESTATEMENT`, `NEW HOLDINGS`), absent for an original.
+/// * `available_at_ns` = 00:00 UTC of the day after `filing_date` — the bulk data states no
+///   acceptance time, so a report becomes usable the next UTC day (a same-day amendment never
+///   reaches an intraday cutoff).
+/// * `source_revision` = `sec_13f:<window>:<zip sha256, 16>`, the same on every row of the window
+///   and on its holdings partitions; `collected_at_ns` the zip's receipt.
+pub fn sec_13f_filings_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("market", false),
+        utf8("window", false),
+        utf8("accession", false),
+        Field::new("manager_cik", DataType::Int64, false),
+        utf8("manager_name", false),
+        utf8("form_type", false),
+        utf8("amendment_type", true),
+        Field::new("report_period", DataType::Date32, false),
+        Field::new("filing_date", DataType::Date32, false),
+        Field::new("available_at_ns", DataType::Int64, false),
+        utf8("source_id", false),
+        utf8("source_revision", false),
+        Field::new("collected_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// The reader (`stock_analysis::sec_13f::ownership`) counts a report period only when the
+/// windows it reads cover the period's whole filing deadline (period end + 1 … + 45 days); a
+/// period withheld for that reason is named on its answer (`withheld_periods`).
+///
+/// `sec_13f_holdings.v1` — one row per report × CUSIP of an SEC Form 13F data set's
+/// `INFOTABLE` (`stock_analysis::sec_13f`): partition `market=US/window=<start>_<end>/bucket=<NN>`
+/// (the CUSIP's bucket, `stock_analysis::sec_13f::bucket_of`), rows ordered by CUSIP so a reader of
+/// one security decodes one row group.
+///
+/// * Only share positions: `SSHPRNAMTTYPE` `SH` and no `PUTCALL`; the lines of a report naming
+///   the same CUSIP are summed (`lines` of them). `shares` and `value` (US dollars as filed) are
+///   exact as printed (`*_raw` / `*_scale`).
+/// * Commit key = (`cusip`, `accession`); `issuer_name` / `title_class` as the first line printed
+///   them; `source_revision` the window's (its filings partition's).
+pub fn sec_13f_holdings_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("market", false),
+        utf8("window", false),
+        utf8("cusip", false),
+        utf8("accession", false),
+        utf8("issuer_name", true),
+        utf8("title_class", true),
+        Field::new("shares_raw", DataType::Int64, false),
+        Field::new("shares_scale", DataType::Int32, false),
+        Field::new("value_raw", DataType::Int64, false),
+        Field::new("value_scale", DataType::Int32, false),
+        Field::new("lines", DataType::Int64, false),
+        utf8("source_revision", false),
+    ])
+}
+
+/// `sec_ftd_balances.v1` — one row per settlement day × CUSIP × symbol of an SEC
+/// fails-to-deliver file (`cnsfails<YYYYMM><a|b>.zip`, `stock_analysis::sec_ftd`): partition
+/// `market=US/half=<YYYYMM><a|b>`, rows ordered by symbol.
+///
+/// * The balance is NSCC's aggregate fails outstanding that day (`quantity`), not new fails;
+///   `price` the previous day's close as printed (exact, absent when blank).
+/// * Commit key = (`settlement_date`, `cusip`, `symbol`); a line repeating a key replaces the
+///   earlier one (`source_member` the file it came from).
+/// * `available_at_ns` = the file's `Last-Modified` when not after its receipt, else the receipt —
+///   the half-month file is the balances' first publication; `source_revision` =
+///   `sec_ftd:<half>:<zip sha256, 16>`.
+pub fn sec_ftd_balances_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("market", false),
+        utf8("half", false),
+        utf8("symbol", false),
+        utf8("cusip", false),
+        Field::new("settlement_date", DataType::Date32, false),
+        Field::new("quantity", DataType::Int64, false),
+        utf8("description", true),
+        Field::new("price_raw", DataType::Int64, true),
+        Field::new("price_scale", DataType::Int32, true),
+        utf8("source_member", false),
+        Field::new("available_at_ns", DataType::Int64, false),
+        utf8("source_id", false),
+        utf8("source_revision", false),
+        Field::new("collected_at_ns", DataType::Int64, false),
+    ])
 }
 
 /// `filing_documents.v1` — one disclosure's original document as the producer extracted it

@@ -540,18 +540,47 @@ Add-Row '14' '분봉 백필' $v14 ($bfParts -join ' · ') 'exit 0 = 합격 · ex
 # ── 15. what the last drain left working (SB-48 3(a), 33 2026-10-13) ────────
 # execd_drain_left.json (execd_drain_left.v1): a drain leaves working sells and, past its 60 s window,
 # unanswered cancels at the broker; the next execd boot writes how many of them its book took back.
+# Safety audit 7 follow-ups (lead 2026-10-15): orders left working BY DESIGN that the next boot adopted
+# whole pass, as before. FAIL on DRAIN_BACKUP_RESTORE_TIMEOUT:n or any backup stop not placed again
+# (backup_restore_pending), any CANCEL_TIMEOUT_60S / PROTECTION_GAP entry, or orders the next boot did not
+# adopt - even with no order listed for the first two. Not adopted yet with the runner down = DOWN; the
+# orders unread (DRAIN_LEFT_READ_FAILED) = UNKNOWN.
 $dl = Read-Json (Join-Path $State 'execd_drain_left.json')
 if ($null -eq $dl) { $v15 = $PASS; $m15 = '파일 없음(해당 없음)' }
-elseif (@($dl.orders).Count -eq 0) { $v15 = $PASS; $m15 = "$($dl.result) - 남긴 주문 없음" }
-elseif ($null -eq $dl.adoption) {
-    $v15 = $(if ($started) { $FAIL } else { $DOWN })
-    $m15 = "$($dl.result) · 다음 부팅의 인수 기록 없음(DRAIN_LEFT_ADOPTED 없음)"
-} else {
-    $an = [int]$dl.adoption.adopted; $am = [int]$dl.adoption.listed
-    $v15 = $(if ($an -eq $am) { $PASS } else { $FAIL })
-    $m15 = "DRAIN_LEFT_ADOPTED:$an/$am · $($dl.result)" + $(if ($an -lt $am) { " · 장부에 없는 주문 $($am - $an)개 - KIS 화면에서 확인" } else { '' })
+else {
+    $dlLeft = @(); if ($dl.orders) { $dlLeft = @($dl.orders) }
+    $dlRestore = @(); if ($dl.backup_restore_pending) { $dlRestore = @($dl.backup_restore_pending) }
+    $dlGaps = @($dlLeft | Where-Object { $_.protection_gap -or $_.reason -eq 'CANCEL_TIMEOUT_60S' }).Count
+    $dlResult = [string]$dl.result
+    $dlBad = @(); $dlNote = @()
+    if ($dlRestore.Count -gt 0 -or $dlResult -match 'DRAIN_BACKUP_RESTORE_TIMEOUT') {
+        $dlSyms = @(foreach ($r in $dlRestore) {
+            $lots = (@($r.lots) | Where-Object { $_ } | ForEach-Object { "$($_.lot_key) $($_.qty)주 손절 $($_.stop)" }) -join ', '
+            "$($r.account_id) $($r.symbol)" + $(if ($lots) { "($lots)" } else { '' })
+        })
+        $dlNamed = if ($dlSyms.Count -gt 0) { $dlSyms -join ' / ' } else { '(파일에 종목 목록 없음 - 결과 줄만)' }
+        $dlBad += "예비 손절을 다시 못 건 종목 $dlNamed - 증권사 화면에서 확인"
+    }
+    if ($dlGaps -gt 0) { $dlBad += "취소 시한을 넘긴 주문·보호 공백 $($dlGaps)건(CANCEL_TIMEOUT_60S/PROTECTION_GAP) - 증권사 화면에서 확인" }
+    $dlDown = $false
+    if ($dlLeft.Count -gt 0) {
+        if ($null -eq $dl.adoption) {
+            if ($started) { $dlBad += '다음 부팅의 인수 기록 없음(DRAIN_LEFT_ADOPTED 없음)' }
+            else { $dlDown = $true; $dlNote += '다음 부팅의 인수 기록 없음(DRAIN_LEFT_ADOPTED 없음)' }
+        } else {
+            $an = [int]$dl.adoption.adopted; $am = [int]$dl.adoption.listed
+            if ($an -lt $am) { $dlBad += "DRAIN_LEFT_ADOPTED:$an/$am · 장부에 없는 주문 $($am - $an)개 - 증권사 화면에서 확인" }
+            else { $dlNote += "DRAIN_LEFT_ADOPTED:$an/$am" }
+        }
+    }
+    $dlUnread = $dlResult.StartsWith('DRAIN_LEFT_READ_FAILED')
+    if ($dlUnread) { $dlNote += '남긴 주문을 읽지 못함 - 증권사 화면에서 확인' }
+    $v15 = if ($dlBad.Count -gt 0) { $FAIL } elseif ($dlDown) { $DOWN } elseif ($dlUnread) { $UNKNOWN } else { $PASS }
+    $m15 = if ($dlBad.Count -gt 0) { (@("$dlResult") + $dlBad + $dlNote) -join ' · ' }
+           elseif ($dlLeft.Count -eq 0 -and -not $dlUnread) { "$dlResult - 남긴 주문 없음" }
+           else { (@($dlNote) + "$dlResult") -join ' · ' }
 }
-Add-Row '15' '정지 때 남긴 주문' $v15 $m15 '파일 없음 = 해당 없음 · 있으면 다음 부팅의 DRAIN_LEFT_ADOPTED n == m(살려 둔 주문 = 이어받은 주문) · n < m 이면 불합격(남은 수를 적는다)'
+Add-Row '15' '정지 때 남긴 주문' $v15 $m15 '파일 없음 = 해당 없음 · 설계대로 남긴 주문은 다음 부팅의 DRAIN_LEFT_ADOPTED n == m 이면 합격(살려 둔 주문 = 이어받은 주문), n < m 이면 불합격(남은 수를 적는다), 러너가 아직 안 떠 인수 기록이 없으면 미기동 · DRAIN_BACKUP_RESTORE_TIMEOUT:n(예비 손절을 다시 못 건 종목)이나 CANCEL_TIMEOUT_60S/PROTECTION_GAP 항목이 하나라도 있으면 남긴 주문이 없어도 불합격 · 남긴 주문을 읽지 못함(DRAIN_LEFT_READ_FAILED) = 미확인'
 
 # ── output ───────────────────────────────────────────────────────────────────
 

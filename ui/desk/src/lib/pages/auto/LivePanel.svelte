@@ -27,6 +27,8 @@
     WORKING_BUY_WORD,
     approvalOf,
     backupOutcomeLine,
+    backupRestoreText,
+    backupRestoreTip,
     blockedPrerequisites,
     escalationParts,
     liveAccountsPath,
@@ -178,7 +180,7 @@
           실거래 집행이 증권사에 주문을 남긴 채 강제로 멈춤{#if fs.forced_at} · {kstStamp(fs.forced_at)}{/if}{#if fs.forced_by} · {fs.forced_by}{/if} —
           {#if fs.working_buys}남았을 수 있는 매수 {fs.working_buys.length}건{#if fs.working_buys.length}({fs.working_buys.map((b) => b.order_id ?? b.intent_id).join(', ')}){/if}{:else}남은 매수를 읽지 못함{#if fs.unknown_reason} — {fs.unknown_reason}{/if}{/if}
           · {#if fs.working_touch_orders}남았을 수 있는 익절 주문 {fs.working_touch_orders.length}건{#if fs.working_touch_orders.length}({fs.working_touch_orders.map((t) => t.order_id ?? t.intent_id).join(', ')}) — 그 로트의 예비 손절이 줄어 있음{/if}{:else}남은 익절 주문을 읽지 못함{#if fs.touch_unknown_reason} — {fs.touch_unknown_reason}{/if}{/if}{#if fs.backup_restore_pending && fs.backup_restore_pending.length}
-            · 예비 손절을 다시 걸지 못한 종목 {fs.backup_restore_pending.map((r) => r.symbol).join(', ')} — 다음 기동까지 예비 손절 없음{/if}.
+            · 예비 손절을 다시 걸지 못한 종목 <span use:tip={backupRestoreTip(fs.backup_restore_pending)}>{fs.backup_restore_pending.map(backupRestoreText).join(', ')}</span> — 다음 기동까지 그 로트에 예비 손절이 없거나 줄어 있음{/if}.
           증권사 화면에서 확인한다. 다음 기동이 한 번 알리고 이 기록을 치운다.
         </p>
       {/if}
@@ -252,7 +254,7 @@
                 {#if a.manual_intervention && a.manual_intervention.length > 0}<div><dt>운영자에게 넘김</dt><dd class="warn">{a.manual_intervention.length}건</dd></div>{/if}
                 <div><dt>증권사 매수</dt><dd>{a.working_buys === null ? reasonText(a.reasons.working_buys) : a.working_buys.length === 0 ? '남은 매수 없음' : `${a.working_buys.length}건${cancelling(a) > 0 ? ` · 취소 중 ${cancelling(a)}건` : ''}`}</dd></div>
                 <div><dt>증권사 익절 주문</dt><dd>{a.working_touch_orders === null ? reasonText(a.reasons.working_touch_orders) : a.working_touch_orders.length === 0 ? '남은 익절 주문 없음' : `${a.working_touch_orders.length}건 — 그 로트의 예비 손절이 줄어 있음${touchCancelling(a) > 0 ? ` · 취소 중 ${touchCancelling(a)}건` : ''}`}</dd></div>
-                {#if a.backup_restore_pending && a.backup_restore_pending.length > 0}<div><dt>예비 손절 복원 대기</dt><dd class="warn">{a.backup_restore_pending.join(', ')} — 익절 주문이 끝나 예비 손절을 다시 거는 중</dd></div>{/if}
+                {#if a.backup_restore_pending && a.backup_restore_pending.length > 0}<div><dt>예비 손절 복원 대기</dt><dd class="warn" use:tip={backupRestoreTip(a.backup_restore_pending)}>{a.backup_restore_pending.map(backupRestoreText).join(', ')} — 익절 주문이 끝나 예비 손절을 다시 거는 중</dd></div>{/if}
               </dl>
               {#if a.manual_intervention && a.manual_intervention.length > 0}
                 <ul class="items" aria-label="운영자에게 넘긴 주문">

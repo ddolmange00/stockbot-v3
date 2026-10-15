@@ -125,7 +125,7 @@ pub struct ReferenceFact {
     pub sector: Option<Arc<str>>,
     /// The source's sector code — KR `kis_sector_master` `sector_code`, the KIS 업종 index code
     /// the sector label names (`0013` KOSPI 전기·전자, `1028` KOSDAQ 전기·전자); `None` for a
-    /// source without one (`derive_sector.rs` reads it).
+    /// source without one (`stock_features::sector_context` reads it).
     pub sector_code: Option<Arc<str>>,
     /// Market capitalisation in the market's money (`None` = not stated).
     pub market_cap: Option<f64>,

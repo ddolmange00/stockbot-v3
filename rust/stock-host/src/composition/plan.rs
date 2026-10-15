@@ -436,7 +436,7 @@ use stock_execution::{
     AccountKey, ENTRY_BLOCK_TIER_NS, FeeSchedule, IntentId, LotId, PreflightQuote, PriceBand,
     StrategyId, StrategyIntent, TimeInForce,
 };
-use stock_features::{AsOf, FeatureLayer, ScoreInputs, Sources, Subject, SubjectAnchors};
+use stock_features::{AsOf, FeatureLayer, Sources, Subject, SubjectAnchors};
 use stock_judge::machines::GateState;
 use stock_position::arbitration::{
     AccountId, AccountSnapshot, Allocation, ArbitrationRequest, ConcentrationLimits, DenialReason,
@@ -883,13 +883,6 @@ impl PlanAccount {
     }
 }
 
-/// One score-table row as the runner states it: the indicator id and its reading, or the cause and
-/// its number when it has none ([`InstrumentFacts::score_inputs`]).
-pub type ScoreReading = (&'static str, Result<Statistic, (&'static str, i64)>);
-
-/// A score-table row with its reading as `f64` (`score_supply`'s inputs).
-type StatedReading = (&'static str, Result<f64, (&'static str, i64)>);
-
 /// No fixed daily limit in this market (US): [`InstrumentFacts::price_band`].
 pub const NO_FIXED_LIMIT: &str = "NO_FIXED_LIMIT";
 /// No previous regular session's completed D1 close to take the reference
@@ -954,50 +947,10 @@ pub struct InstrumentFacts {
     /// `PRICE_BAND_MISMATCH:<lower>-<upper>/<llam>-<mxpr>` (the rule's, then
     /// the broker's); nothing is decided on it. `None` = not stated.
     pub broker_band: Option<PriceBand>,
-    /// The playbook score's indicator readings the runner states (STR-32
-    /// §0-2, `stock_strategy::playbook::score`), by indicator id: the value, or
-    /// why its producer cannot state one: a cause code — `D1_HISTORY_SHORT`,
-    /// `RANK_STALE`, … — and its one number (the minutes missing, the bars or
-    /// sessions held, the members known; `1` when the cause has none), 정민님
-    /// 2026-10-13 04:1x "모르면 원인을 정확히". A table row nobody states is
-    /// `NO_PRODUCER` on the link — never 0.
-    pub score_inputs: Vec<ScoreReading>,
-    /// The market regime's bucket the score tables are chosen by
-    /// (`score_inputs::regime_bucket`: `UPTREND` · `RANGE` · `DOWNTREND` ·
-    /// `HIGH_VOL`), or why none — `(cause, number)` as a reading's.
-    pub regime_bucket: Result<&'static str, (&'static str, i64)>,
-    /// The nearest `STRUCTURE.CONFLUENCE` resistance band's low above the
-    /// instant (`res1_lo`): `Ok(None)` = no band above; `Err` = why the bands
-    /// are not known. Read for the draft's `next_resistance_r`.
-    pub resistance_above: Result<Option<Price>, &'static str>,
     /// The `STRUCTURE.CONFLUENCE` bands around the instant (`in_*`, `sup<k>_*`,
     /// `res<k>_*`) as [`Zone`]s, or why they are not known — read for the
-    /// draft's zone readings at its `E` and its ladder legs' holds.
+    /// draft's ladder legs' holds (the zone at its `E` is the feature layer's).
     pub zones: Result<Vec<Zone>, &'static str>,
-    /// What the draft's own score readings need beyond `score_inputs` (weight priors §4-3).
-    pub score_context: ScoreContext,
-}
-
-/// The runner's facts behind the planner's own score readings (STR-32 weight priors §4-3).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ScoreContext {
-    /// SB-64: the instrument's book depth as the runner read it beside the quote (af's
-    /// `quotes.rs`), for the PB-BRK pivot's sell depth (a record row); `None` = no book.
-    pub book: Option<super::quotes::BookDepth>,
-    /// The last completed D1 bars, oldest first (at most
-    /// `score_geometry::BREAKOUT_CONTEXT`) — `pullback_holds_breakout_low` and
-    /// `breakout_volume_multiple` at the draft's `E`.
-    pub d1_recent: Vec<stock_data::bar::Bar>,
-    /// The closed-session span `no_news_window` read (`from`, `through` = the previous closed
-    /// session), when it read one — stamped on the link, so a reading's missing today shows.
-    pub news_window: Option<(NaiveDate, NaiveDate)>,
-    /// The benchmark `rs_3m_vs_market_pp` is measured against (the runner's per market),
-    /// stamped on the link — KR the instrument's board index (SB-56, `runner.rs` `rs_index`).
-    pub rs_benchmark: Option<String>,
-    /// The sector index context's link rows (`derive_sector.rs`, recorded only): what the two
-    /// sector rows read (`sector_rows_basis_index` / `_members`), the index and its regime —
-    /// `(label, value, scale)`, stamped as given.
-    pub sector_stamps: Vec<(String, i128, u8)>,
 }
 
 /// The `STRATEGY.md` §9 macro event window ("이벤트 창 사이징 다이얼 0.5") as
@@ -4115,219 +4068,9 @@ pub(super) fn spread_refusal(quote: Option<PreflightQuote>) -> Option<String> {
         .then(|| format!("spread {bid}/{ask} is wider than {MAX_SPREAD_BP} bp of the mid"))
 }
 
-/// What this host supplies a draft's score (STR-32 §0-2; the feature layer's `score_*`, which
-/// picks the playbook and its table): the runner's readings and the draft's own — the ask over
-/// `E`, the room to the next resistance band in R, the zone at `E` and its hold, the breakout's
-/// low hold and volume, the sell depth over its pivot — whichever playbook the layer scores it on,
-/// and the evidence its card's link states beside the card.
-struct ScoreSupply {
-    inputs: ScoreInputs,
-    /// `(indicator id, (cause code, its number))` of every reading stated as missing.
-    causes: Vec<(&'static str, (&'static str, i64))>,
-    /// The regime bucket the table is chosen by, or why there is none.
-    regime: Result<&'static str, (&'static str, i64)>,
-    news_window: Option<(NaiveDate, NaiveDate)>,
-    rs_benchmark: Option<String>,
-    /// Which band `zone_hold_at_e` read — kept by the card for a playbook whose table reads it.
-    hold_basis: Option<&'static str>,
-    sector_stamps: Vec<(String, i128, u8)>,
-    /// Every record row, the runner's reading or the draft's own, or why there is none.
-    records: Vec<(&'static str, u8, StatedRecord)>,
-}
-
 /// The playbook of PB-BRK's sell depth over its pivot (a record row): another playbook's card
 /// states `NOT_PB_BRK` for it.
 const PIVOT_SELL_DEPTH: &str = "book_pivot_sell_depth";
-
-/// The draft's [`ScoreSupply`] from its facts (module doc, "Sizing").
-#[allow(clippy::too_many_lines)]
-fn score_supply(draft: &EntryIntentDraft, facts: &InstrumentFacts) -> ScoreSupply {
-    // The draft's own readings (`score_geometry.rs`): the ask over `E`, and
-    // the room to the next resistance band in R.
-    let coordinates = draft.scenario.coordinates();
-    let e = stock_data::bar::to_f64(coordinates.entry());
-    let h = coordinates.stop().map_or(e, stock_data::bar::to_f64);
-    let resistance = super::score_geometry::next_resistance_r(
-        &facts
-            .resistance_above
-            .map(|band| band.map(stock_data::bar::to_f64)),
-        e,
-        h,
-    );
-    let room_id = stock_strategy::playbook::score::NEXT_RESISTANCE_R;
-    let runner_states = |id: &str| facts.score_inputs.iter().any(|(stated, _)| *stated == id);
-    // No band above is a known state (f = 1), never a made-up R.
-    let mut states: Vec<(&str, &'static str, u32)> = match &resistance {
-        Ok(None) if !runner_states(room_id) => vec![(
-            room_id,
-            super::score_geometry::NO_BAND_ABOVE,
-            stock_strategy::policy_params::PPM,
-        )],
-        _ => Vec::new(),
-    };
-    // The zone at E (af's bands): its evidence and timeframes and (rule .7, PB-PULL's) its
-    // hold, or the known state that no band lies there (f = 0).
-    let evidence_id = stock_strategy::playbook::score::ZONE_EVIDENCE_COUNT;
-    let tfs_id = stock_strategy::playbook::score::ZONE_TIMEFRAME_COUNT;
-    let hold_id = stock_strategy::playbook::score::ZONE_HOLD_AT_E;
-    let zone_ids = [evidence_id, tfs_id, hold_id];
-    let mut zone_readings: Vec<(&'static str, super::score_inputs::Reading)> = Vec::new();
-    let mut hold_basis = None;
-    match &facts.zones {
-        Err(cause) => {
-            for &id in &zone_ids {
-                zone_readings.push((
-                    id,
-                    Err(super::score_inputs::Missing {
-                        code: cause,
-                        value: 1,
-                        detail: "the level engine's bands".to_owned(),
-                    }),
-                ));
-            }
-        }
-        Ok(bands) => {
-            let bands: Vec<super::score_geometry::ZoneBand> = bands
-                .iter()
-                .map(|(lo, hi, evidence, tfs, hold, inside)| {
-                    (
-                        stock_data::bar::to_f64(*lo),
-                        stock_data::bar::to_f64(*hi),
-                        *evidence,
-                        *tfs,
-                        *hold,
-                        *inside,
-                    )
-                })
-                .collect();
-            match super::score_geometry::zone_at(&bands, e, (e - h).max(0.0) / 2.0) {
-                Some((evidence, tfs, hold, inside)) => {
-                    zone_readings.push((evidence_id, Ok(f64::from(evidence))));
-                    zone_readings.push((tfs_id, Ok(f64::from(tfs))));
-                    hold_basis = Some(if inside { "in_band" } else { "side_band" });
-                    zone_readings.push((
-                        hold_id,
-                        hold.map_err(|code| super::score_inputs::Missing {
-                            code,
-                            value: 1,
-                            detail: "the band at E".to_owned(),
-                        }),
-                    ));
-                }
-                None => {
-                    for &id in &zone_ids {
-                        if !runner_states(id) {
-                            states.push((id, super::score_geometry::NO_BAND_AT_E, 0));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let mut own = vec![(
-        stock_strategy::playbook::score::ENTRY_PIVOT_DISTANCE_PCT,
-        super::score_geometry::entry_pivot_distance_pct(
-            facts
-                .quote
-                .as_ref()
-                .map(|quote| stock_data::bar::to_f64(quote.ask())),
-            e,
-        ),
-    )];
-    // PB-BRK-PB's and PB-RET's breakout-low hold at the draft's E (weight priors §4-3).
-    own.push((
-        stock_strategy::playbook::score::PULLBACK_HOLDS_BREAKOUT_LOW,
-        super::score_geometry::pullback_holds_breakout_low(&facts.score_context.d1_recent, e),
-    ));
-    // Their breakout day's volume against the 50 sessions before it (lead 46 pre-install review 7).
-    let volume_id = stock_strategy::playbook::score::BREAKOUT_VOLUME_MULTIPLE;
-    if !runner_states(volume_id) {
-        own.push((
-            volume_id,
-            super::score_geometry::breakout_volume_multiple(&facts.score_context.d1_recent, e),
-        ));
-    }
-    // SB-64: PB-BRK's sell depth over its pivot (a record row, weight 0; [`PIVOT_SELL_DEPTH`]).
-    own.push((
-        PIVOT_SELL_DEPTH,
-        super::score_inputs::pivot_sell_depth(
-            facts.score_context.book.as_ref(),
-            e,
-            stock_data::indicators::wilder_atr(&facts.score_context.d1_recent, 14)
-                .ok()
-                .flatten()
-                .map(|atr| atr.stat()),
-        ),
-    ));
-    let own_room = match resistance {
-        Ok(Some(r)) => Some(Ok(r)),
-        Ok(None) => None,
-        Err(missing) => Some(Err(missing)),
-    };
-    let stated: Vec<StatedReading> = facts
-        .score_inputs
-        .iter()
-        .map(|(id, value)| {
-            (
-                *id,
-                value.as_ref().map(|value| value.0).map_err(|cause| *cause),
-            )
-        })
-        .chain(
-            own.into_iter()
-                .chain(own_room.map(|reading| (room_id, reading)))
-                .chain(zone_readings)
-                // The runner's reading of an id wins: a second one would be a
-                // duplicate the kernel sets aside.
-                .filter(|(id, _)| !facts.score_inputs.iter().any(|(stated, _)| stated == id))
-                .map(|(id, reading)| {
-                    (id, reading.map_err(|missing| (missing.code, missing.value)))
-                }),
-        )
-        .collect();
-    let causes = stated
-        .iter()
-        .filter_map(|(id, value)| value.as_ref().err().map(|cause| (*id, *cause)))
-        .collect();
-    // SB-64: every record row, the runner's reading or `NO_PRODUCER` (weight 0, never scored).
-    let records = stock_strategy::playbook::score::RECORD_ROWS
-        .iter()
-        .map(|&(id, scale)| {
-            let reading = stated
-                .iter()
-                .find(|(stated, _)| *stated == id)
-                .map_or(Err(("NO_PRODUCER", 1)), |(_, reading)| *reading);
-            (id, scale, reading)
-        })
-        .collect();
-    // STR-32 §0-3 4: the table of the instrument's regime bucket (02's `regime_bucket`); no
-    // bucket = the base table, said on the link.
-    let regime = match facts.regime_bucket {
-        Ok(bucket) => stock_strategy::playbook::score::RegimeBucket::parse(bucket)
-            .ok_or(("REGIME_BUCKET_UNKNOWN", 1)),
-        Err((cause, number)) => Err((cause, u32::try_from(number).unwrap_or(u32::MAX))),
-    };
-    ScoreSupply {
-        inputs: ScoreInputs {
-            regime,
-            readings: stated
-                .iter()
-                .map(|(id, value)| ((*id).to_owned(), value.as_ref().ok().copied()))
-                .collect(),
-            states: states
-                .iter()
-                .map(|(id, code, f_ppm)| ((*id).to_owned(), *code, *f_ppm))
-                .collect(),
-        },
-        causes,
-        regime: facts.regime_bucket,
-        news_window: facts.score_context.news_window,
-        rs_benchmark: facts.score_context.rs_benchmark.clone(),
-        hold_basis,
-        sector_stamps: facts.score_context.sector_stamps.clone(),
-        records,
-    }
-}
 
 /// The draft's playbook score card (STR-32 §0-2): the feature layer's (`score_*`, one card a
 /// subject — the playbook its support's, else its pair's, PB-MOM for an intraday momentum
@@ -4391,8 +4134,9 @@ fn card_of(
 }
 
 /// One `STRUCTURE.CONFLUENCE` band: `(lo, hi, evidence_n, timeframes, hold, inside)` — the hold
-/// score (rule `.7`, `score_geometry::ZoneHold`) or why it has none; `inside` = the band holding
-/// the price (`in_*`), whose hold the runner computes (`score_geometry::ZoneBand`).
+/// score (rule `.7`, `stock_features::score_geometry::ZoneHold`) or why it has none; `inside` = the
+/// band holding the price (`in_*`), whose hold the runner computes
+/// (`stock_features::score_geometry::ZoneBand`).
 pub type Zone = (Price, Price, u32, u32, Result<f64, &'static str>, bool);
 
 /// `leg<n>_hold` (lead 46 2026-10-13 C): the hold score of the band each frozen ladder leg sits in,
@@ -4438,14 +4182,14 @@ struct PlaybookCard {
     causes: Vec<(&'static str, (&'static str, i64))>,
     /// The regime bucket the table was chosen by, or why there is none.
     regime: Result<&'static str, (&'static str, i64)>,
-    /// The closed-session span `no_news_window` read (`ScoreContext::news_window`).
+    /// The closed-session span `no_news_window` read (`stock_features::ScoreSupply::news_window`).
     news_window: Option<(NaiveDate, NaiveDate)>,
-    /// The benchmark of `rs_3m_vs_market_pp` (`ScoreContext::rs_benchmark`).
+    /// The benchmark of `rs_3m_vs_market_pp` (`stock_features::ScoreSupply::rs_benchmark`).
     rs_benchmark: Option<String>,
     /// Which band `zone_hold_at_e` read: `in_band` (the band holding the price, its hold the
     /// runner's) or `side_band` (af's `sup<k>_hold`/`res<k>_hold`); `None` = not read.
     hold_basis: Option<&'static str>,
-    /// The sector index context's link rows (`ScoreContext::sector_stamps`).
+    /// The sector index context's link rows (`stock_features::ScoreSupply::sector_stamps`).
     sector_stamps: Vec<(String, i128, u8)>,
     /// Every record row (`score::RECORD_ROWS`, SB-64), in its order: the runner's reading, or
     /// why there is none (`NO_PRODUCER` when nobody stated it).
@@ -4655,7 +4399,7 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
         if reading.id == stock_strategy::playbook::score::TIERS_ALIGNMENT_RANK
             && let Some(code) = reading
                 .raw
-                .and_then(super::score_geometry::tiers_alignment_code)
+                .and_then(stock_features::score_geometry::tiers_alignment_code)
         {
             evidence.push((
                 format!("tiers_alignment_{}", code.to_ascii_lowercase()).into(),

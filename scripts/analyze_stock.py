@@ -678,8 +678,9 @@ def analyze_us_once(
     form4_client = SecForm4Client(submissions_client=submissions_client)
     schedule13_client = SecSchedule13Client(submissions_client=submissions_client)
     sec_filing_client = SecCompanyFilingClient(submissions_client)
-    sec13f_client = Sec13FCacheClient(observe_dir / "sec_13f")
-    sec_ftd_client = SecFtdCacheClient(observe_dir / "sec_ftd")
+    # 13F·FTD = Rust 생산자(stock-filings sec-13f · sec-ftd)의 분석 lake — 옛 수동 SQLite 색인(08-13·09-16 고정) 아님.
+    sec13f_client = Sec13FCacheClient(analysis_lake_dir(observe_dir))
+    sec_ftd_client = SecFtdCacheClient(analysis_lake_dir(observe_dir))
     # 등록 펀드 보유 = Rust N-PORT 생산자의 lake(nport_contributions.v1) — 옛 수동 SQLite 색인(2026q2 고정) 아님.
     sec_nport_client = NportHoldersClient(
         observe_dir.parent / "lake" / "canonical", analysis_lake_dir(observe_dir),

@@ -25,13 +25,13 @@
 | `evidence` | 9 KB | 2.6 % | 영수증 |
 | 나머지 18 키 | 각 ≤ 3.5 KB | 7 % | news(Finnhub) · business_facts(10-K Item 1·Finnhub) · technicals·derived·valuation·piotroski(일봉 계산) · market_snapshot(KIS) · consensus·upcoming_earnings(Finnhub) · short_interest·short_flow(FINRA) · identity(NASDAQ) |
 
-## 2. 결함: 수동 SEC 벌크 캐시 셋이 8-13 에 멈춤
+## 2. 결함: 수동 SEC 벌크 캐시 셋이 멈춤(예약 작업 없음)
 
 | 캐시 | 마지막 생성 | 크기 | 쓰는 곳 | 상태 |
 |---|---|---|---|---|
 | `observe/sec_nport` | 2026q2, 08-13 | 3.0 GB | `fund_holdings` | **고침 496e0f9ef**(디렉터리 삭제는 설치 목록) |
-| `observe/sec_13f` | 01mar2026–31may2026, 08-13 | 1.6 GB | `institutional_ownership`(문서) → 데스크 MarketFlowBlock · 리포트 `institutional_holders` 표 | **멈춤** — 6–8월 데이터셋(9월 공개) 미반영 |
-| `observe/sec_ftd` | 08-13 | 1.1 GB | `us_research.fails_to_deliver` | **멈춤** |
+| `observe/sec_13f` | 01mar2026–31may2026, 08-13 | 1.6 GB | `institutional_ownership`(문서) → 데스크 MarketFlowBlock · 리포트 `institutional_holders` 표 | **멈춤** — 6–8월 데이터셋(9월 공개) 미반영 → A: Rust `stock-filings sec-13f` · `sec_13f_filings.v1`/`sec_13f_holdings.v1` |
+| `observe/sec_ftd` | `cnsfails202608b`, 09-16 손 실행(정정: 08-13 고정 아님 — `current.json` 09-27) | 1.1 GB | `us_research.fails_to_deliver` · 13F CUSIP 연결 | **뒤처짐** — 예약 작업 없음, 202609a/b 미반영 → A: Rust `stock-filings sec-ftd` · `sec_ftd_balances.v1` |
 
 셋 다 `scripts/ingest_sec_*.py` 수동 실행으로만 만들어졌다. 13F·FTD 는 N-PORT 와 같은 처치가 맞다: Rust 생산자 → lake 데이터셋(PIT) → 읽기 바인딩, 예약 작업, 옛 색인 삭제.
 
@@ -68,3 +68,16 @@
 | C. A 다음 B 를 구획 순으로 | A → 이미 Rust 데이터가 있는 구획부터 조립기(재무·부문·지배구조·N-PORT·계산 구획 ≈ 문서 바이트의 65 %) → 남은 수집 6종 | B 와 같음, 순서만 |
 
 8f 권고: **C** — A 는 지금 틀린 데이터(멈춘 13F·FTD)를 고치는 일이라 먼저, 그다음 조립기는 이미 Rust 원천이 있는 구획부터(문서 바이트의 대부분), 새 수집은 마지막.
+
+## 5. 결정과 진행 (리드 6e 2026-10-15)
+
+**C 순서, B 최종 형태, 이 릴리스.** A(13F·FTD) → 계약 대응표 → `stock-analysis company-us` 조립기(Rust 원천 있는 구획부터)
+→ 새 수집 6종(84: Finnhub 뉴스·추천·프로필, FINRA 공매도 잔고·RegSHO / 8f: SEC submissions 목록·공식 섹터) → analysis_requests ·
+company_analysis 작업의 Python 제거. KR 생산자가 뒤따른다.
+
+A (8f, 미빌드):
+- 13F 규칙은 Python `build_institutional_ownership` 그대로(제출일 다음 UTC 일 PIT, 정정 재생, 48일 대기, 두 분기 모두 제출한
+  운용사만 비교) + 하나 추가(리드 승인): 분기는 lake 의 데이터셋 창이 그 분기의 **제출 기한 전체(분기말+1~45일)를 덮을 때만** 센다
+  — 늦은 제출·정정만 담긴 뒤 창이 "직전 분기" 가 되지 않게. 그렇게 빠진 분기는 `withheld_periods` 로 문서·리포트 근거에 적는다.
+- FTD 는 반월 파일 단위 PIT(`Last-Modified`, 없으면 수신 시각) — 옛 색인의 "세대 생성 시각이 컷오프 뒤면 전부 거부" 규칙 대체.
+- 설치 목록: 첫 실행이 읽는 쪽 없음을 보인 뒤 `data/observe/sec_13f`(1.6 GB) · `data/observe/sec_ftd`(1.1 GB) 삭제.

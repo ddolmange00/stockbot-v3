@@ -2031,10 +2031,10 @@ fn drain_sell(db: &Connection, id: &str, intent: &str, mode: &str, state: &str) 
 
 /// Safety audit #6 MED-2 (lead 2026-10-15): a live account's take-profit
 /// touch order still working holds the drain — the live venue cancels it at
-/// the drain, and restates its end only once the lot's backup stop stands
-/// again — and the drain goes on once it has ended. A live protective sell, a
-/// paper touch order and a working sell whose intent only looks like one are
-/// left working as before.
+/// the drain and restates its end as it is (safety audit #7 F1) — and the
+/// drain goes on once it has ended. A live protective sell, a paper touch
+/// order and a working sell whose intent only looks like one are left working
+/// as before.
 #[test]
 fn a_live_take_profit_touch_order_holds_the_drain_until_it_has_ended() {
     let dir = Temp::new();
@@ -2108,4 +2108,201 @@ fn a_partly_filled_live_touch_order_holds_the_drain_and_an_ended_one_does_not() 
             host.snapshot().shutdown_hold
         );
     }
+}
+
+/// Safety audit #7 F1: a live touch order the drain's cancel did not end
+/// within the cancel window no longer holds the drain — never an unbounded
+/// wait — and is written down as left, a protection gap with its own note:
+/// its lot's backup stays reduced by it.
+#[test]
+fn a_live_touch_order_past_the_cancel_window_is_left_as_a_protection_gap() {
+    let dir = Temp::new();
+    let mut host = dir.open(K::Execd, 0);
+    host.set_drain_cancel_window_ns(5);
+    let db = dir.db(K::Execd);
+    drain_sell(&db, "o-tp", "pm:lot-1:HUMAN_TP:7", "LIMITED_LIVE", "ACK");
+    let met = |time| evidence(&[C::CredentialHealth, C::BrokerRead, C::Reconcile], time);
+    for time in 1..5 {
+        host.tick(now(time), met(time), true).unwrap();
+    }
+    assert!(
+        host.snapshot()
+            .shutdown_hold
+            .is_some_and(|hold| hold.starts_with("PENDING_WORK: 1 orders")),
+        "inside the window the touch order holds: {:?}",
+        host.snapshot().shutdown_hold
+    );
+    for time in 5..20 {
+        host.tick(now(time), met(time), true).unwrap();
+    }
+    assert_eq!(
+        host.snapshot().lifecycle_state,
+        S::Stopped,
+        "{:?}",
+        host.snapshot().shutdown_hold
+    );
+    let left = drain_left(&dir);
+    assert_eq!(left["result"], "ORDERS_LEFT_WORKING:1");
+    assert_eq!(left["protection_gaps"], 1);
+    assert_eq!(left["orders"][0]["order_id"], "o-tp");
+    assert_eq!(left["orders"][0]["reason"], "CANCEL_TIMEOUT_60S");
+    assert_eq!(left["orders"][0]["protection_gap"], true);
+    let note = left["orders"][0]["note"].as_str().unwrap();
+    assert!(
+        note.starts_with("DRAIN_CANCEL_TIMEOUT PROTECTION_GAP") && note.contains("backup stop"),
+        "{note}"
+    );
+}
+
+/// A live backup stop waiting to be placed again after its touch order ended
+/// on `005930`, as the live venue states it
+/// (`TossLiveVenue::backup_restore_waits`).
+fn restore_wait() -> stock_host::execution::toss_venue::BackupRestoreWait {
+    stock_host::execution::toss_venue::BackupRestoreWait {
+        account_id: "KR-LIVE-1".to_string(),
+        symbol: "005930".to_string(),
+        since_ns: 1_000_001,
+        lots: vec![stock_host::execution::toss_venue::BackupRestoreLot {
+            lot_key: "pos-1".to_string(),
+            qty: "100".to_string(),
+            stop: "70000".to_string(),
+        }],
+        backup: None,
+    }
+}
+
+/// Safety audit #7 F1: the live venue's flag that a backup stop waits to be
+/// placed again holds the drain, named, for at most its grace from the drain's
+/// start — never an unbounded wait, whatever reached the drain — and past it
+/// the drain goes on and writes the symbol down loudly with its lots
+/// (`DRAIN_BACKUP_RESTORE_TIMEOUT`, never `CLEAN`).
+#[test]
+fn a_backup_restore_holds_the_drain_for_its_grace_then_is_written_down_with_its_lots() {
+    let dir = Temp::new();
+    let mut host = dir.open(K::Execd, 0);
+    host.set_drain_restore_grace_ns(5);
+    let met = |time| evidence(&[C::CredentialHealth, C::BrokerRead, C::Reconcile], time);
+    for time in 1..6 {
+        host.note_backup_restore_pending(vec![restore_wait()], now(time));
+        host.tick(now(time), met(time), true).unwrap();
+    }
+    assert_ne!(host.snapshot().lifecycle_state, S::Stopped);
+    let hold = host.snapshot().shutdown_hold.unwrap_or_default();
+    assert!(
+        hold.starts_with("PENDING_WORK: 1 orders")
+            && hold.contains("DRAIN_BACKUP_RESTORE_PENDING")
+            && hold.contains("KR-LIVE-1:005930"),
+        "the wait is named: {hold}"
+    );
+    for time in 6..30 {
+        host.note_backup_restore_pending(vec![restore_wait()], now(time));
+        host.tick(now(time), met(time), true).unwrap();
+    }
+    assert_eq!(
+        host.snapshot().lifecycle_state,
+        S::Stopped,
+        "past its grace the drain goes on: {:?}",
+        host.snapshot().shutdown_hold
+    );
+    let left = drain_left(&dir);
+    assert_eq!(left["result"], "DRAIN_BACKUP_RESTORE_TIMEOUT:1");
+    assert_eq!(left["orders"], serde_json::json!([]));
+    let restore = &left["backup_restore_pending"][0];
+    assert_eq!(restore["account_id"], "KR-LIVE-1");
+    assert_eq!(restore["symbol"], "005930");
+    assert_eq!(restore["lots"][0]["lot_key"], "pos-1");
+    assert_eq!(restore["lots"][0]["qty"], "100");
+    assert!(restore["backup"].is_null());
+}
+
+/// Safety audit #7 F1: a backup stop placed again inside the grace — the
+/// venue no longer states it — releases the drain, and nothing is written
+/// down for it: the drain is `CLEAN`.
+#[test]
+fn a_backup_restored_inside_its_grace_releases_the_drain_clean() {
+    let dir = Temp::new();
+    let mut host = dir.open(K::Execd, 0);
+    host.set_drain_restore_grace_ns(1_000);
+    let met = |time| evidence(&[C::CredentialHealth, C::BrokerRead, C::Reconcile], time);
+    for time in 1..5 {
+        host.note_backup_restore_pending(vec![restore_wait()], now(time));
+        host.tick(now(time), met(time), true).unwrap();
+    }
+    assert_ne!(host.snapshot().lifecycle_state, S::Stopped);
+    for time in 5..20 {
+        host.note_backup_restore_pending(Vec::new(), now(time));
+        host.tick(now(time), met(time), true).unwrap();
+    }
+    assert_eq!(
+        host.snapshot().lifecycle_state,
+        S::Stopped,
+        "{:?}",
+        host.snapshot().shutdown_hold
+    );
+    let left = drain_left(&dir);
+    assert_eq!(left["result"], "CLEAN");
+    assert_eq!(left["backup_restore_pending"], serde_json::json!([]));
+}
+
+/// The steered number a runtime ping carries (`Wire::Ping`'s `steered`).
+fn steered(frame: &stock_ipc::Frame) -> Option<u64> {
+    match serde_json::from_slice::<Wire>(frame.payload()).unwrap() {
+        Wire::Ping { steered, .. } => steered,
+        other => panic!("not a ping: {other:?}"),
+    }
+}
+
+/// Safety audit #7 F3: the live take-profit lease is renewed by management's
+/// progress, not by the pipe. A runtime ping numbers a steered tick only after
+/// a runner tick that ended accepted while the outbox the live accounts'
+/// frames travel has room (here the primary's: no live link), and execd
+/// renews only when that number moves, at its own instant — never on a ping
+/// with none (a refused tick, frames held in a full outbox, before any tick),
+/// nor on the same bytes again (the pipe worker's keepalive), while the
+/// connection stays up throughout.
+#[test]
+fn the_take_profit_lease_is_renewed_by_steered_ticks_not_by_the_pipe() {
+    let dir = Temp::new();
+    let mut runtime = dir.open(K::Runtime, 0);
+    let mut execd = dir.open(K::Execd, 0);
+    connect(&mut runtime, &mut execd, 1);
+    // Before any tick: nothing steered, nothing renewed.
+    let ping = runtime.ping().unwrap();
+    assert_eq!(steered(&ping), None);
+    execd.receive_frame(ping, now(2)).unwrap();
+    assert_eq!(execd.runtime_steered_at(), None);
+    // An accepted tick with room: renewed at execd's own instant.
+    runtime.note_runner_tick(true).unwrap();
+    let ping = runtime.ping().unwrap();
+    assert_eq!(steered(&ping), Some(1));
+    execd.receive_frame(ping.clone(), now(3)).unwrap();
+    assert_eq!(execd.runtime_steered_at(), Some(now(3).unix_ns));
+    // The same bytes again: no renewal.
+    execd.receive_frame(ping, now(4)).unwrap();
+    assert_eq!(execd.runtime_steered_at(), Some(now(3).unix_ns));
+    // A refused tick: the pings carry nothing, the pipe still up.
+    runtime.note_runner_tick(false).unwrap();
+    let ping = runtime.ping().unwrap();
+    assert_eq!(steered(&ping), None);
+    execd.receive_frame(ping, now(5)).unwrap();
+    assert_eq!(execd.runtime_steered_at(), Some(now(3).unix_ns));
+    assert!(execd.snapshot().execution_connected);
+    // Accepted again: a new number renews.
+    runtime.note_runner_tick(true).unwrap();
+    let ping = runtime.ping().unwrap();
+    assert_eq!(steered(&ping), Some(2));
+    execd.receive_frame(ping, now(6)).unwrap();
+    assert_eq!(execd.runtime_steered_at(), Some(now(6).unix_ns));
+    // The outbox full — frames held, execd connected but not taking them: an
+    // accepted tick steers nothing.
+    for i in 0..64 {
+        enqueue(&mut runtime, &format!("r-{i}"), 7);
+    }
+    assert_eq!(runtime.outbox_room().unwrap(), 0);
+    runtime.note_runner_tick(true).unwrap();
+    let ping = runtime.ping().unwrap();
+    assert_eq!(steered(&ping), None);
+    execd.receive_frame(ping, now(8)).unwrap();
+    assert_eq!(execd.runtime_steered_at(), Some(now(6).unix_ns));
+    assert!(execd.snapshot().execution_connected);
 }

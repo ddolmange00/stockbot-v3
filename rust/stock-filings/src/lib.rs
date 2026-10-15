@@ -18,6 +18,8 @@
 //! | [`sec_tenk`] | SEC submissions and the latest 10-K's (or 10-K/A's) primary document of the US instruments in scope ([`scope`]), its Item 1A alone (`SEC_USER_AGENT`) | analysis `provider_cache.v1` `source=sec` (`tenk_<cik>_<accession>`) — read by `stock-analysis risk-factors --market US` |
 //! | [`sec_nport`] | SEC Form N-PORT data sets, one per calendar quarter of filings (`SEC_USER_AGENT`; the published list and the received-quarter ledger) | `relations.v1` `source=sec_nport/period=<filing quarter>` (fund/ETF → holding `STAKE` edges) |
 //! | [`sec_facts`] | SEC XBRL `companyfacts` of the US filers with a new periodic report, never read or stale (the daily form index; `SEC_USER_AGENT`) | analysis `sec_facts.v1` (+ `provider_cache.v1` `source=sec` `asked_*`) — read by `stock-analysis statements --market US` |
+//! | [`sec_13f`] | SEC Form 13F data sets, one per filing window (`SEC_USER_AGENT`; the published list) | analysis `sec_13f_filings.v1` `market=US/window=<start>_<end>` and `sec_13f_holdings.v1` `…/bucket=<NN>` — read by `stock_analysis::sec_13f::ownership` (`stockcore.sec_13f_ownership`) |
+//! | [`sec_ftd`] | SEC fails-to-deliver files, one per half month (`SEC_USER_AGENT`; the published list) | analysis `sec_ftd_balances.v1` `market=US/half=<YYYYMM><a\|b>` — read by `stock_analysis::sec_ftd::symbol_balances` (`stockcore.sec_ftd_symbol`) |
 //!
 //! Every value keeps its receipt as `available_at` (point in time); a value a source restates is
 //! not overwritten (`features.v1` keeps the first receipt). A producer reads the clock only in its
@@ -40,8 +42,10 @@ pub mod nport_contributions;
 pub mod nport_quarters;
 pub mod nport_run;
 pub mod scope;
+pub mod sec_13f;
 pub mod sec_facts;
 pub mod sec_form4;
+pub mod sec_ftd;
 pub mod sec_nport;
 pub mod sec_quarters;
 pub mod sec_tenk;

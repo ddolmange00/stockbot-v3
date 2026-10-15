@@ -2781,13 +2781,13 @@ impl ExecdDriver {
             for booked in &book {
                 self.register(&account, booked.handoff.order.instrument_id().clone());
             }
-            // Safety audit #6 MED-2: the runtime's link as this execd holds it
-            // (the live execd's one peer is the runtime) — what the venue's
-            // poll judges a take-profit touch order's lease on.
-            let connected = host.snapshot().execution_connected;
+            // Safety audit #6 MED-2, #7 F3: when the runtime last renewed the
+            // take-profit lease — a ping carrying a newly steered tick of
+            // management's, not the pipe being up — what the venue's poll
+            // judges a take-profit touch order's lease on.
             self.lives[live]
                 .venue
-                .note_runtime_link(connected, now.unix_ns);
+                .note_runtime_renewal(host.runtime_steered_at(), now.unix_ns);
             let poll = self.lives[live].venue.poll(&book, now.unix_ns);
             tick.orphans += poll.orphans;
             tick.anomalies.extend(poll.anomalies);
@@ -2860,6 +2860,15 @@ impl ExecdDriver {
             self.lives[live].status = Some(self.lives[live].venue.status(&book, now.unix_ns));
             report.live.push(tick);
         }
+        // Safety audit #7 F1: the backup stops the live venues wait to place
+        // again after a touch order of theirs ended — the venue-side flag a
+        // draining execd holds on, at most `LIVE_BUY_CANCEL_GRACE`.
+        let waits = self
+            .lives
+            .iter()
+            .flat_map(|slot| slot.venue.backup_restore_waits())
+            .collect();
+        host.note_backup_restore_pending(waits, now);
         Ok(())
     }
 

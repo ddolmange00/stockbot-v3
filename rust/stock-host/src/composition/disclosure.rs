@@ -49,16 +49,11 @@
 //! KR date feed's `complete_from ..= complete_through`. A window they do not cover is
 //! [`DisclosureGate::Unknown`] — new risk refused `DATA_NOT_READY`, as KR without a snapshot.
 //!
-//! # Catalyst coverage
+//! # Catalyst
 //!
-//! [`catalyst`] reads the decision day's filings: a positive one is today's catalyst. "None
-//! today" is a reading only where a receipt states the day's list read whole
-//! ([`DayReceipts`], [`day_covered`]; lead 6e 2026-10-14): KR a `dart_list_receipts.v1`
-//! receipt of the decision day (the poll read every page of types I and B — where the
-//! catalyst's positives are filed — and kept every listed filing, through the read's start),
-//! US a SEC fetch receipt of the instrument fetched on the decision day (New York). Covered,
-//! no filing is a known none through [`CatalystReading::Read`]'s `covered_through`;
-//! otherwise it is unread and says so ([`DAY_UNREAD_CAUSE`]) — never a zero.
+//! The PB-MOM catalyst and the no-news window are the feature layer's readings
+//! (`stock_features::disclosure_readings`, FEAT-SCORE-READINGS stage 3) over the same input
+//! the runner hands the layer (`disclosure_source`) and the DART day-list receipts.
 //!
 //! # Unknown
 //!
@@ -81,7 +76,7 @@ use stock_strategy::disclosure::{self, EntryGate, FreezeTrigger, Hit, PolledFili
 
 use super::acc_inputs::AccInputBook;
 use super::derive_acc::walk;
-use super::runner_inputs::{ListReceipt, SecReceipt};
+use super::runner_inputs::SecReceipt;
 
 /// Whether the A11 and §7-1 ⑤ rules apply to `market` (module doc).
 pub const fn applies(market: MarketId) -> bool {
@@ -431,63 +426,6 @@ impl ExitMemo {
     }
 }
 
-// ── catalyst (STR-32 §0-2 PB-MOM "촉매 = 당일 공시") ────────────────────────
-
-/// What the instrument filed around the decision day, for the PB-MOM score's
-/// catalyst indicator (STR-32 §0-2; lead 46 2026-10-13): every filing
-/// classified by the one title table (`stock_strategy::disclosure::classify`
-/// — the A11 gate reads the same), with why a part could not be read (owner
-/// 2026-10-13 04:1x: the cause, never a blank "unknown").
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CatalystReading {
-    /// The filings read.
-    Read {
-        /// Filings dated the decision day the 300 s poll holds, usable at the
-        /// instant (module doc, "The 300 s poll").
-        today: Vec<Hit>,
-        /// The instant through which a receipt states the decision day's list read whole
-        /// (module doc, "Catalyst coverage"); `None` = no receipt: no filing is not none.
-        covered_through: Option<i64>,
-        /// Filings dated the previous session in the admissible snapshot's
-        /// DART list (every listed KR filer), when the list reaches it.
-        previous_session: Vec<Hit>,
-        /// The snapshot read, when one was.
-        source: Option<String>,
-        /// Why a part says less than it seems: no receipt states today's list
-        /// read whole, so no filing today is not proof of none; no snapshot, or
-        /// a list short of the previous session.
-        causes: Vec<String>,
-    },
-    /// The calendar cannot place the decision day (why).
-    Unknown {
-        /// Why.
-        reason: String,
-    },
-}
-
-/// What `no_news_window` reads (weight priors §4-3; lead 46 decision (b), 2026-10-13).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum NewsWindow {
-    /// The span cannot be read: a cause code and what it means.
-    Unknown {
-        /// `US_8K_COVERAGE_UNSTATED` · `CALENDAR_UNKNOWN` · `NO_DISCLOSURE_SNAPSHOT` ·
-        /// `DISCLOSURE_LIST_SHORT` · `DISCLOSURE_LIST_MISSING` · `DISCLOSURE_SOURCE_UNSUPPORTED`.
-        code: &'static str,
-        /// Why, in words.
-        detail: String,
-    },
-    /// The span read: the material filings in it (and any the poll holds today).
-    Read {
-        /// The pullback's first day (moved to `through` when it is later).
-        from: NaiveDate,
-        /// The previous closed session — the list's span ends there; today is the poll's.
-        through: NaiveDate,
-        /// Material filings found: a `disclosure::classify` category matched, its sign not
-        /// judged.
-        material: usize,
-    },
-}
-
 /// The 8-K items that make a filing material for `no_news_window` (SB-54) [U]: the
 /// agreements, the completed transactions and results, the triggering events, the listing
 /// and security changes, the auditor and non-reliance items, control and officers, the
@@ -520,278 +458,6 @@ pub fn material_8k(form_items: &str) -> bool {
             MATERIAL_8K_ITEMS.contains(item)
                 || (!ROUTINE_8K_ITEMS.contains(item) && !item.starts_with("6."))
         })
-}
-
-/// The [`NewsWindow`] of `instrument` from `from` at `at_ns`: the admissible DART list's material
-/// filings dated `from ..= the previous closed session`, plus the poll's material filings of the
-/// decision day. A material filing the poll holds today is read even when the list is short.
-/// In the US the filings are the SEC 8-Ks (`sec`, SB-54): a material one dated in the window
-/// or today is 0; none is `US_8K_COVERAGE_UNSTATED` until the receipts state how far each
-/// filer's list was fetched (`sec_fetch_receipts`, af).
-#[allow(clippy::too_many_arguments)]
-pub fn news_window(
-    book: Option<&AccInputBook>,
-    polled: &[PolledFiling],
-    sec: &[PolledFiling],
-    receipts: &[super::runner_inputs::SecReceipt],
-    calendar: &dyn MarketCalendar,
-    market: MarketId,
-    instrument: &str,
-    from: NaiveDate,
-    at_ns: i64,
-) -> NewsWindow {
-    let Some(day) = decision_day(calendar, market, at_ns) else {
-        return NewsWindow::Unknown {
-            code: "CALENDAR_UNKNOWN",
-            detail: format!("the calendar cannot place the session before {at_ns}"),
-        };
-    };
-    if !applies(market) {
-        return us_news_window(sec, receipts, &day, from, at_ns);
-    }
-    let through = day.previous_session;
-    let from = from.min(through);
-    let material = |title: &str| !disclosure::classify(title).matched_keyword.is_empty();
-    let today = polled
-        .iter()
-        .filter(|filing| {
-            filing.date == day.date && filing.available_at_ns <= at_ns && material(&filing.title)
-        })
-        .count();
-    let read = |listed: usize| NewsWindow::Read {
-        from,
-        through,
-        material: listed + today,
-    };
-    let snapshot = book.and_then(|book| book.admissible(market, at_ns));
-    let unknown = |code: &'static str, detail: String| {
-        if today > 0 {
-            read(0)
-        } else {
-            NewsWindow::Unknown { code, detail }
-        }
-    };
-    let Some(snapshot) = snapshot else {
-        return unknown("NO_DISCLOSURE_SNAPSHOT", no_snapshot(book, market, at_ns));
-    };
-    match &snapshot.inputs(instrument).disclosures {
-        Input::Present(feed) => {
-            if feed.complete_from > from || feed.complete_through < through {
-                return unknown(
-                    "DISCLOSURE_LIST_SHORT",
-                    format!(
-                        "the list covers {}..={}, the window {from}..={through}",
-                        feed.complete_from, feed.complete_through
-                    ),
-                );
-            }
-            read(
-                feed.records
-                    .iter()
-                    .filter(|record: &&Disclosure| {
-                        record.date >= from && record.date <= through && material(&record.title)
-                    })
-                    .count(),
-            )
-        }
-        Input::Missing(why) => unknown("DISCLOSURE_LIST_MISSING", why.to_string()),
-        Input::Unsupported(why) => unknown("DISCLOSURE_SOURCE_UNSUPPORTED", why.to_string()),
-    }
-}
-
-/// The US [`NewsWindow`] (SB-54) over the SEC 8-Ks of the instrument and its filer's fetch
-/// receipts: a material 8-K in the window or today is 0; none is 1 only when a receipt
-/// committed by the decision was fetched on a US day after the window's last session, asked from
-/// the window's first day or earlier (`since_date`: older acceptances never reach the events), and
-/// its list holds the whole window — `filings.recent` not truncated (every filing is in it), or
-/// its oldest acceptance on a US day before the window's first (a same-day older one may sit in
-/// an unread page) — else `US_8K_COVERAGE_UNSTATED`.
-fn us_news_window(
-    sec: &[PolledFiling],
-    receipts: &[super::runner_inputs::SecReceipt],
-    day: &DecisionDay,
-    from: NaiveDate,
-    at_ns: i64,
-) -> NewsWindow {
-    let through = day.previous_session;
-    let from = from.min(through);
-    let material = sec
-        .iter()
-        .filter(|filing| filing.available_at_ns <= at_ns && material_8k(&filing.title))
-        .filter(|filing| (filing.date >= from && filing.date <= through) || filing.date == day.date)
-        .count();
-    if material > 0 {
-        return NewsWindow::Read {
-            from,
-            through,
-            material,
-        };
-    }
-    let tz = market_tz(MarketId::Us);
-    let local = |at: i64| local_datetime(at, tz).date_naive();
-    let covered = receipts.iter().any(|receipt| {
-        receipt.knowable_ns <= at_ns
-            && local(receipt.fetched_at_ns) > through
-            && receipt.since <= from
-            && (!receipt.truncated
-                || receipt
-                    .recent_from_ns
-                    .is_some_and(|oldest| local(oldest) < from))
-    });
-    if covered {
-        return NewsWindow::Read {
-            from,
-            through,
-            material: 0,
-        };
-    }
-    let last_fetched = receipts
-        .iter()
-        .filter(|receipt| receipt.knowable_ns <= at_ns)
-        .map(|receipt| receipt.fetched_at_ns)
-        .max();
-    NewsWindow::Unknown {
-        code: "US_8K_COVERAGE_UNSTATED",
-        detail: format!(
-            "no material 8-K in {from}..={through}, and no receipt states the filer's SEC list was \
-             read over it (latest receipt fetched at {})",
-            last_fetched.map_or_else(|| "none".to_owned(), |at| at.to_string())
-        ),
-    }
-}
-
-/// Stated whenever no filing of the day is held for the instrument and no receipt states the
-/// day's list read whole (module doc, "Catalyst coverage").
-pub const DAY_UNREAD_CAUSE: &str =
-    "당일 공시 목록을 끝까지 읽었다는 영수증이 없음 — 0건이 무공시를 뜻하지 않음";
-
-/// What states a decision day's filing list read whole (module doc, "Catalyst coverage").
-#[derive(Clone, Copy, Debug, Default)]
-pub struct DayReceipts<'a> {
-    /// KR: the DART day-list receipts (market-wide).
-    pub kr_lists: &'a [ListReceipt],
-    /// US: the instrument's SEC fetch receipts.
-    pub sec: &'a [SecReceipt],
-}
-
-/// The instant through which `market`'s filing list of `day` is read whole at `at_ns` — the
-/// latest knowable receipt of that day (module doc, "Catalyst coverage"); `None` = none.
-pub fn day_covered(
-    receipts: DayReceipts<'_>,
-    market: MarketId,
-    day: NaiveDate,
-    at_ns: i64,
-) -> Option<i64> {
-    match market {
-        MarketId::Kr => receipts
-            .kr_lists
-            .iter()
-            .filter(|receipt| receipt.list_date == day && receipt.knowable_ns <= at_ns)
-            .map(|receipt| receipt.fetched_at_ns)
-            .max(),
-        MarketId::Us => {
-            let tz = market_tz(MarketId::Us);
-            receipts
-                .sec
-                .iter()
-                .filter(|receipt| {
-                    receipt.knowable_ns <= at_ns
-                        && local_datetime(receipt.fetched_at_ns, tz).date_naive() == day
-                })
-                .map(|receipt| receipt.fetched_at_ns)
-                .max()
-        }
-    }
-}
-
-/// The [`CatalystReading`] of `instrument` at `at_ns`: the poll's filings
-/// dated the decision day — with the instant `receipts` state that day's list
-/// read whole through — and the admissible snapshot's filings dated the
-/// previous session.
-pub fn catalyst(
-    book: Option<&AccInputBook>,
-    polled: &[PolledFiling],
-    receipts: DayReceipts<'_>,
-    calendar: &dyn MarketCalendar,
-    market: MarketId,
-    instrument: &str,
-    at_ns: i64,
-) -> CatalystReading {
-    let Some(day) = decision_day(calendar, market, at_ns) else {
-        return CatalystReading::Unknown {
-            reason: format!("the calendar cannot place the session before {at_ns}"),
-        };
-    };
-    let covered_through = day_covered(receipts, market, day.date, at_ns);
-    let hit = |date: NaiveDate, filing: &str, title: &str| Hit {
-        date,
-        filing: filing.to_owned(),
-        title: title.to_owned(),
-        classification: disclosure::classify(title),
-    };
-    let today: Vec<Hit> = polled
-        .iter()
-        .filter(|filing| filing.date == day.date && filing.available_at_ns <= at_ns)
-        .map(|filing| hit(filing.date, &filing.filing, &filing.title))
-        .collect();
-    let mut causes = Vec::new();
-    if !applies(market) {
-        // The US: the 8-Ks (`polled`) dated the decision day; the previous session's are in the
-        // same list (module doc, "Markets").
-        if today.is_empty() && covered_through.is_none() {
-            causes.push(DAY_UNREAD_CAUSE.to_owned());
-        }
-        let previous_session = polled
-            .iter()
-            .filter(|filing| filing.date == day.previous_session && filing.available_at_ns <= at_ns)
-            .map(|filing| hit(filing.date, &filing.filing, &filing.title))
-            .collect();
-        return CatalystReading::Read {
-            today,
-            covered_through,
-            previous_session,
-            source: Some(SEC_SOURCE.to_owned()),
-            causes,
-        };
-    }
-    if today.is_empty() && covered_through.is_none() {
-        causes.push(DAY_UNREAD_CAUSE.to_owned());
-    }
-    let snapshot = book.and_then(|book| book.admissible(market, at_ns));
-    let mut previous_session = Vec::new();
-    let inputs = snapshot.map(|snapshot| snapshot.inputs(instrument));
-    match inputs.as_ref().map(|inputs| &inputs.disclosures) {
-        None => causes.push(format!(
-            "전 세션 공시 미확인: {}",
-            no_snapshot(book, market, at_ns)
-        )),
-        Some(Input::Present(feed)) => {
-            if feed.complete_through < day.previous_session
-                || feed.complete_from > day.previous_session
-            {
-                causes.push(format!(
-                    "전 세션 {} 공시 미확인: 목록 범위 {}~{}",
-                    day.previous_session, feed.complete_from, feed.complete_through
-                ));
-            } else {
-                previous_session = feed
-                    .records
-                    .iter()
-                    .filter(|record: &&Disclosure| record.date == day.previous_session)
-                    .map(|record| hit(record.date, &record.filing, &record.title))
-                    .collect();
-            }
-        }
-        Some(Input::Missing(why)) => causes.push(format!("전 세션 공시 미확인: {why}")),
-        Some(Input::Unsupported(why)) => causes.push(format!("전 세션 공시 원천 없음: {why}")),
-    }
-    CatalystReading::Read {
-        today,
-        covered_through,
-        previous_session,
-        source: snapshot.map(|snapshot| snapshot.id.clone()),
-        causes,
-    }
 }
 
 /// Earnings titles an anchored VWAP anchors at besides the material ones (`[U]` keywords: the
@@ -864,7 +530,7 @@ pub fn event_anchor_instants(
 
 #[cfg(test)]
 mod tests {
-    use super::{DecisionDay, NaiveDate, NewsWindow, material_8k, us_news_window};
+    use super::material_8k;
 
     /// SB-54: an 8-K is material by its items, its sign not judged; exhibits, votes and the
     /// like are not; a bare 8-K or an unknown item errs toward news; other forms are not 8-Ks.
@@ -879,81 +545,5 @@ mod tests {
         assert!(!material_8k("8-K:6.01"));
         assert!(!material_8k("10-Q"));
         assert!(!material_8k("4"));
-    }
-
-    /// SB-54: no material 8-K reads 1 only under a receipt committed by the decision, fetched
-    /// after the window's last session, whose list reaches before the window's first day.
-    #[test]
-    fn a_us_window_without_8ks_is_read_only_under_a_covering_receipt() {
-        use crate::composition::runner_inputs::SecReceipt;
-        let date = |d: u32| NaiveDate::from_ymd_opt(2026, 10, d).unwrap();
-        // 2026-10-13 09:00 New York (EDT) = 13:00 UTC.
-        let ny = |d: u32, h: i64| {
-            date(d)
-                .and_hms_opt(0, 0, 0)
-                .unwrap()
-                .and_utc()
-                .timestamp_nanos_opt()
-                .unwrap()
-                + (h + 4) * 3_600_000_000_000
-        };
-        let day = DecisionDay {
-            date: date(13),
-            previous_session: date(12),
-        };
-        let at = ny(13, 9);
-        let receipt =
-            |fetched: i64, oldest: Option<i64>, truncated: bool, knowable: i64| SecReceipt {
-                receipt_id: format!("r{fetched}"),
-                fetched_at_ns: fetched,
-                recent_from_ns: oldest,
-                truncated,
-                since: date(1) - chrono::Days::new(30),
-                knowable_ns: knowable,
-            };
-        let read = |receipts: &[SecReceipt]| us_news_window(&[], receipts, &day, date(1), at);
-        let covered = |window: NewsWindow| matches!(window, NewsWindow::Read { material: 0, .. });
-        // fetched this morning, the truncated list reaching September
-        assert!(covered(read(&[receipt(
-            ny(13, 6),
-            Some(ny(20, 0) - 30 * 86_400_000_000_000),
-            true,
-            ny(13, 6)
-        )])));
-        // an untruncated list holds every filing
-        assert!(covered(read(&[receipt(
-            ny(13, 6),
-            Some(ny(5, 10)),
-            false,
-            ny(13, 6)
-        )])));
-        // truncated, its oldest on the window's first day: unstated
-        assert!(!covered(read(&[receipt(
-            ny(13, 6),
-            Some(ny(1, 10)),
-            true,
-            ny(13, 6)
-        )])));
-        // fetched on the window's last session: unstated
-        assert!(!covered(read(&[receipt(
-            ny(12, 15),
-            None,
-            false,
-            ny(12, 15)
-        )])));
-        // committed after the decision: unstated
-        assert!(!covered(read(&[receipt(
-            ny(13, 6),
-            None,
-            false,
-            ny(13, 10)
-        )])));
-        assert!(!covered(read(&[])));
-        // asked from after the window's first day: its older 8-Ks never reached the events
-        let late = SecReceipt {
-            since: date(2),
-            ..receipt(ny(13, 6), None, false, ny(13, 6))
-        };
-        assert!(!covered(read(&[late])));
     }
 }

@@ -229,6 +229,17 @@ pub enum Wire {
     },
     Ping {
         session_id: String,
+        /// Runtime → execd: management's progress as the live venue's
+        /// take-profit lease reads it (safety audit #7 F3,
+        /// `toss_venue::TP_LEASE_NS`) — the number of the runner's last tick
+        /// that completed with its commit accepted (or nothing to commit)
+        /// while the outbox its live accounts' frames travel had room
+        /// ([`HostService::note_runner_tick`]); absent while the newest tick
+        /// did not, before any, and from execd. Execd renews the lease when
+        /// the number moves ([`HostService::runtime_steered_at`]): the pipe
+        /// worker's keepalive repeats the same bytes, and renews nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        steered: Option<u64>,
     },
     Pong {
         session_id: String,
@@ -445,6 +456,28 @@ pub struct HostService {
     shutdown_hold: Option<String>,
     /// How long a drain waits for the cancels it sent at its start (SB-48 3(a)).
     drain_cancel_window_ns: i64,
+    /// Execd: the live venues' backup stops waiting to be placed again after
+    /// a take-profit touch order of theirs ended, by `(account, symbol)`, as
+    /// the driver last stated them
+    /// ([`HostService::note_backup_restore_pending`]), each with the
+    /// monotonic instant it was first stated at (safety audit #7 F1).
+    backup_restore: std::collections::BTreeMap<
+        (String, String),
+        (i64, crate::execution::toss_venue::BackupRestoreWait),
+    >,
+    /// How long a drain holds on each of them
+    /// ([`crate::live_config::LIVE_BUY_CANCEL_GRACE`]).
+    drain_restore_grace_ns: i64,
+    /// Runtime: the runner's accepted ticks numbered so far
+    /// ([`HostService::note_runner_tick`], safety audit #7 F3).
+    management_ticks: u64,
+    /// Runtime: the number of the runner's last tick if it steered — accepted,
+    /// with room in the live accounts' outbox — what every ping carries;
+    /// `None` while the newest tick did not.
+    management_steered: Option<u64>,
+    /// Execd: the last steered number a runtime ping carried, and the Unix
+    /// instant it first arrived ([`HostService::runtime_steered_at`]).
+    runtime_steered: Option<(u64, i64)>,
     /// Runtime: the newest broker cash observation per account execd sent
     /// (`Wire::BrokerCash`). A process's own memory: a restarted runtime holds
     /// none until execd's next restatement, and a runner reads that absence
@@ -677,6 +710,14 @@ impl HostService {
             reconcile_requests: 0,
             shutdown_hold: None,
             drain_cancel_window_ns: drain_left::DRAIN_CANCEL_WINDOW_NS,
+            backup_restore: std::collections::BTreeMap::new(),
+            drain_restore_grace_ns: i64::try_from(
+                crate::live_config::LIVE_BUY_CANCEL_GRACE.as_nanos(),
+            )
+            .unwrap_or(i64::MAX),
+            management_ticks: 0,
+            management_steered: None,
+            runtime_steered: None,
             selected: None,
             host_observation: None,
             storage_checked: false,
@@ -721,6 +762,64 @@ impl HostService {
     /// their tests run on nanosecond clocks.
     pub fn set_drain_cancel_window_ns(&mut self, window_ns: i64) {
         self.drain_cancel_window_ns = window_ns.max(0);
+    }
+
+    /// How long a drain holds on a live backup stop waiting to be placed again
+    /// (safety audit #7 F1): [`crate::live_config::LIVE_BUY_CANCEL_GRACE`]
+    /// (60 s) unless a driver states another — the deterministic drivers and
+    /// their tests run on nanosecond clocks.
+    pub fn set_drain_restore_grace_ns(&mut self, grace_ns: i64) {
+        self.drain_restore_grace_ns = grace_ns.max(0);
+    }
+
+    /// Execd: the live venues' backup stops waiting to be placed again after
+    /// a cancel of theirs ended a take-profit touch order
+    /// (`TossLiveVenue::backup_restore_waits`, safety audit #7 F1), stated by
+    /// the driver at every tick — the venue-side flag a drain holds on. Each
+    /// keeps the instant it was first stated while it stays stated; one no
+    /// longer stated (its backup stands again, or no lot is left) is
+    /// forgotten.
+    ///
+    /// A drain holds on each for at most [`Self::set_drain_restore_grace_ns`]
+    /// from that instant or from the drain's start, whichever is later
+    /// (`DurableExecution::drain_counts`) — never unbounded, whatever
+    /// reached the drain (a supervisor's `DRAIN` or `STOP`, a fence) — and the
+    /// ones it stopped waiting on are written down with their lots when it
+    /// ends (`drain_left`, `DRAIN_BACKUP_RESTORE_TIMEOUT`).
+    pub fn note_backup_restore_pending(
+        &mut self,
+        waits: Vec<crate::execution::toss_venue::BackupRestoreWait>,
+        now: Time,
+    ) {
+        let mut stated = std::collections::BTreeMap::new();
+        for wait in waits {
+            let key = (wait.account_id.clone(), wait.symbol.clone());
+            let since = self
+                .backup_restore
+                .get(&key)
+                .map_or(now.monotonic_ns, |(since, _)| *since);
+            stated.insert(key, (since, wait));
+        }
+        self.backup_restore = stated;
+    }
+
+    /// Execd: the backup stops a drain still holds on at `now`, as
+    /// `account:symbol` — each stated pending for no longer than the grace,
+    /// counted from when it was first stated or from the drain's start,
+    /// whichever is later (safety audit #7 F1).
+    fn backup_restore_held(&self, now: Time) -> Vec<String> {
+        let started = self
+            .fsm
+            .plan()
+            .map_or(now.monotonic_ns, |plan| plan.started_at_ns());
+        self.backup_restore
+            .iter()
+            .filter(|(_, (since, _))| {
+                now.monotonic_ns.saturating_sub((*since).max(started))
+                    <= self.drain_restore_grace_ns
+            })
+            .map(|((account, symbol), _)| format!("{account}:{symbol}"))
+            .collect()
     }
 
     /// Moves the lease heartbeat off the calling thread (`lease_keeper.rs`).
@@ -1485,8 +1584,50 @@ impl HostService {
     pub fn ping(&self) -> Result<Frame> {
         Wire::Ping {
             session_id: self.durable.session_id().into(),
+            steered: self.management_steered,
         }
         .control_frame()
+    }
+
+    /// Runtime: states how the runner's tick that just ran ended — `accepted`
+    /// when it completed with its commit accepted or with nothing to commit,
+    /// not when its commit was refused (`TickReport::refused`) or it failed —
+    /// as evidence that management still steers the live account's orders
+    /// (safety audit #7 F3). An accepted tick while the outbox the live
+    /// accounts' frames travel has room (the live link's when it is open,
+    /// else the primary's — `DurableExecution::link_for_account`) numbers a
+    /// new steered tick; any other leaves none until the next. Every ping then
+    /// carries it ([`Wire::Ping`]'s `steered`), and execd renews a take-profit
+    /// touch order's lease only on a number that moves
+    /// (`toss_venue::TP_LEASE_NS`): a runtime whose ticks are refused, whose
+    /// frames are held (`LIVE_OUTBOX_FULL`) or whose loop stalls behind a
+    /// connected pipe renews nothing.
+    ///
+    /// # Errors
+    ///
+    /// The outbox room could not be read.
+    pub fn note_runner_tick(&mut self, accepted: bool) -> Result<()> {
+        let room = if self.live_link.is_some() {
+            self.live_outbox_room()?.unwrap_or(0)
+        } else {
+            self.outbox_room()?
+        };
+        if accepted && room > 0 {
+            self.management_ticks = self.management_ticks.saturating_add(1);
+            self.management_steered = Some(self.management_ticks);
+        } else {
+            self.management_steered = None;
+        }
+        Ok(())
+    }
+
+    /// Execd: when the runtime last renewed the take-profit lease — the Unix
+    /// instant, on this process's clock, a ping arrived whose `steered`
+    /// number moved ([`HostService::note_runner_tick`], safety audit #7 F3);
+    /// `None` before one did. What the live venue's lease is judged on
+    /// (`TossLiveVenue::note_runtime_renewal`).
+    pub fn runtime_steered_at(&self) -> Option<i64> {
+        self.runtime_steered.map(|(_, at)| at)
     }
 
     /// Runtime: opens the live execd's link (`plan/impl/STAGE-BOUNDARIES.md`
@@ -1550,6 +1691,7 @@ impl HostService {
     pub fn live_ping(&self) -> Result<Frame> {
         Wire::Ping {
             session_id: self.durable.session_id_on(Link::Live)?.into(),
+            steered: self.management_steered,
         }
         .control_frame()
     }
@@ -1622,7 +1764,8 @@ impl HostService {
                 self.storage_result(result)?;
                 None
             }
-            Wire::Ping { session_id } => {
+            // The live execd's ping carries no steering of its own.
+            Wire::Ping { session_id, .. } => {
                 check(&self.durable, &session_id)?;
                 Some(Wire::Pong { session_id }.control_frame()?)
             }
@@ -1809,8 +1952,20 @@ impl HostService {
                 self.storage_result(result)?;
                 None
             }
-            Wire::Ping { session_id } => {
+            Wire::Ping {
+                session_id,
+                steered,
+            } => {
                 self.check_peer(&session_id)?;
+                // Safety audit #7 F3: a steered number that moved renews the
+                // take-profit lease, at this process's own instant; the same
+                // number again (the pipe worker's keepalive) renews nothing.
+                if self.fsm.kind() == ServiceKind::Execd
+                    && let Some(number) = steered
+                    && self.runtime_steered.is_none_or(|(seen, _)| seen != number)
+                {
+                    self.runtime_steered = Some((number, now.unix_ns));
+                }
                 Some(Wire::Pong { session_id }.control_frame()?)
             }
             Wire::Pong { session_id } => {
@@ -2798,9 +2953,15 @@ impl HostService {
         let cancel_window_over = self.fsm.plan().is_some_and(|plan| {
             now.monotonic_ns.saturating_sub(plan.started_at_ns()) > self.drain_cancel_window_ns
         });
-        let result = self.durable.drain_counts(cancel_window_over);
+        // Safety audit #7 F1: a live backup stop still to be placed again
+        // after a touch order's end holds the drain, within its grace only.
+        let restores = self.backup_restore_held(now);
+        let result = self.durable.drain_counts(
+            cancel_window_over,
+            u32::try_from(restores.len()).unwrap_or(u32::MAX),
+        );
         let pending = self.storage_result(result)?;
-        self.shutdown_hold = self.shutdown_hold_for(step, pending)?;
+        self.shutdown_hold = self.shutdown_hold_for(step, pending, &restores)?;
         if self.shutdown_hold.is_some() {
             return Ok(());
         }
@@ -2840,12 +3001,20 @@ impl HostService {
     }
 
     /// SB-48 3(a): the orders this drain leaves working, written down for a
-    /// person and the next boot (`drain_left`). Never holds the drain.
+    /// person and the next boot (`drain_left`). Never holds the drain. With
+    /// them, every live backup stop still not placed again — the drain
+    /// stopped waiting on it past its grace (safety audit #7 F1) — with its
+    /// lots.
     fn record_drain_left(&self, cancel_window_over: bool, now: Time) {
         let (orders, failed) = match self.durable.drain_left_working(cancel_window_over) {
             Ok(orders) => (orders, None),
             Err(error) => (Vec::new(), Some(error.to_string())),
         };
+        let restores: Vec<crate::execution::toss_venue::BackupRestoreWait> = self
+            .backup_restore
+            .values()
+            .map(|(_, wait)| wait.clone())
+            .collect();
         let started = self.fsm.plan().map_or(now.unix_ns, |plan| {
             now.unix_ns
                 .saturating_sub(now.monotonic_ns.saturating_sub(plan.started_at_ns()))
@@ -2857,10 +3026,11 @@ impl HostService {
             drain_ended_at_ns: now.unix_ns,
             result: match failed {
                 Some(error) => format!("{}: {error}", drain_left::DRAIN_LEFT_READ_FAILED),
-                None => drain_left::result_of(&orders),
+                None => drain_left::result_of(&orders, &restores),
             },
             protection_gaps: orders.iter().filter(|order| order.protection_gap).count(),
             orders,
+            backup_restore_pending: restores,
             adoption: None,
         };
         drain_left::record(&self.directory, &left, now.unix_ns);
@@ -2869,8 +3039,10 @@ impl HostService {
     /// Why `step` cannot complete now, named; `None` when it can.
     ///
     /// * A step that clears pending work, and the lease release, wait for no
-    ///   outstanding order, broker finding or capital reservation and for the
-    ///   peer to have acknowledged the handoff ([`Self::unacked_handoff`]).
+    ///   outstanding order, broker finding or capital reservation — nor a live
+    ///   backup stop still to be placed again within its grace (`restores`,
+    ///   counted in `pending` and named) — and for the peer to have
+    ///   acknowledged the handoff ([`Self::unacked_handoff`]).
     /// * Execd's reconcile, persist and release wait, once its file holds any
     ///   state, for the broker conditions to be met — credentials, a broker
     ///   read and a reconcile against broker truth — and a condition that is
@@ -2880,12 +3052,23 @@ impl HostService {
         &self,
         step: ShutdownStep,
         pending: PendingWork,
+        restores: &[String],
     ) -> Result<Option<String>> {
         if step.clears_pending_orders() || step == ShutdownStep::ReleaseLease {
             if !pending.is_clear() {
+                let restoring = if restores.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "; {}: the backup stop of {} is not yet placed again (held at most {} s)",
+                        crate::execution::toss_venue::DRAIN_BACKUP_RESTORE_PENDING,
+                        restores.join(", "),
+                        self.drain_restore_grace_ns / 1_000_000_000
+                    )
+                };
                 return Ok(Some(format!(
                     "PENDING_WORK: {} orders or unresolved broker findings, {} capital \
-                     reservations outstanding",
+                     reservations outstanding{restoring}",
                     pending.pending_orders, pending.capital_reservations
                 )));
             }

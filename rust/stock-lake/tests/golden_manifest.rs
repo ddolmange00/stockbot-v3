@@ -681,7 +681,12 @@ fn the_symbol_master_dataset_is_registered() {
             // N-PORT positioning by atlas sector and report quarter.
             "nport_sector_flow",
             // Every KR ETF's composition (KIS PDF).
-            "kr_etf_holdings"
+            "kr_etf_holdings",
+            // SEC Form 13F data sets: the holdings reports and their share positions.
+            "sec_13f_filings",
+            "sec_13f_holdings",
+            // SEC fails-to-deliver daily balances.
+            "sec_ftd_balances"
         ]
     );
     schema::check_schema_version("symbol_master", schema::SYMBOL_MASTER_V1)

@@ -224,36 +224,80 @@ pub const MAX_ORDER_AMOUNT_EXCEEDED: &str = "MAX_ORDER_AMOUNT_EXCEEDED";
 /// venue holds no time limit of its own, so it says so.
 pub const PROTECTIVE_SELL_WITHHELD: &str = "PROTECTIVE_SELL_WITHHELD";
 
-/// How long a person's take-profit touch order may keep working while the
-/// runtime's link is down before this venue cancels it itself (safety audit #6
-/// MED-2). The touch order (`HUMAN_TP`, `STAGE-BOUNDARIES.md` §9-3: the lot's
-/// whole quantity as one `LIMIT` `DAY` reduce at the person's line, intent
-/// `pm:<lot>:HUMAN_TP:<ns>`) is meant to rest only while management watches
-/// the line — management cancels it once the bid leaves the line — and while it
-/// works the broker-side backup stop is reduced by it (`backup`: `min(lots,
-/// broker)` less our working `SELL`s, nothing at all for a whole lot). With the
-/// runtime gone nobody watches the line, and the order would rest, the lot
-/// without its broker-side protection, until the session ends. A retreat
-/// cancel held in a full live outbox is the same case: the outbox stays full
-/// only while this execd does not acknowledge, that is while the link is down;
-/// one that drains while the link holds sends the cancel itself.
+/// The first pause before a venue-own cancel of a `BUY` that did not take is
+/// tried again (safety audit #7 follow-up 1): each further miss doubles it, up
+/// to [`BUY_CANCEL_RETRY_CAP_NS`] — a protective exit waiting on the `BUY` is
+/// never left behind one refusal, and Toss is never hammered every tick.
+pub const BUY_CANCEL_RETRY_BASE_NS: i64 = 1_000_000_000;
+/// The longest pause between tries of a venue-own `BUY` cancel.
+pub const BUY_CANCEL_RETRY_CAP_NS: i64 = 30 * 1_000_000_000;
+/// Toss's `error.code`s of a cancel refusal that is final for the order
+/// (spec, `409` on modify/cancel; `404`): it filled, was cancelled, rejected or
+/// replaced, or does not exist. Never asked again — the order's row settles
+/// it ([`TossLiveVenue::check_working`]); a row read after the refusal that
+/// still shows it working resumes the tries.
+pub const FINAL_CANCEL_REFUSALS: [&str; 5] = [
+    "already-filled",
+    "already-canceled",
+    "already-rejected",
+    "already-modified",
+    "order-not-found",
+];
+/// How long the system's protective exit may wait behind a `BUY` it cancels
+/// before an operator is told, once ([`PROTECTIVE_SELL_BLOCKED`], safety audit
+/// #7 follow-up 1): the runtime's own overdue grace past the protection
+/// deadline (`composition::manage::PROTECTION_OVERDUE_GRACE_MS`, 10 s). The
+/// venue holds no lot's deadline; a protective exit reaches it no later than
+/// that deadline (planned at the breach, or as the deadline's own fallback),
+/// so the wait counted from its first withholding passes this no later than
+/// the runtime's `PROTECTION_OVERDUE` — and a cancel acknowledged within a few
+/// seconds, which is normal, never raises it.
+pub const PROTECTIVE_BUY_CANCEL_OVERDUE_NS: i64 =
+    crate::composition::manage::PROTECTION_OVERDUE_GRACE_MS as i64 * 1_000_000;
+/// The prefix of the escalation of a `BUY` still working at the broker when
+/// the system's protective exit has waited [`PROTECTIVE_BUY_CANCEL_OVERDUE_NS`]
+/// behind its cancel (safety audit #7 follow-up 1, AGENTS §2): the venue keeps
+/// asking with its backoff, and an operator cancels the `BUY` at the broker.
+pub const PROTECTIVE_SELL_BLOCKED: &str = "PROTECTIVE_SELL_BLOCKED";
+
+/// How long a person's take-profit touch order may keep working with no
+/// renewal from management before this venue cancels it itself (safety audit
+/// #6 MED-2, #7 F3). The touch order (`HUMAN_TP`, `STAGE-BOUNDARIES.md` §9-3:
+/// the lot's whole quantity as one `LIMIT` `DAY` reduce at the person's line,
+/// intent `pm:<lot>:HUMAN_TP:<ns>`) is meant to rest only while management
+/// steers it — management cancels it once the bid leaves the line — and while
+/// it works the broker-side backup stop is reduced by it (`backup`:
+/// `min(lots, broker)` less our working `SELL`s, nothing at all for a whole
+/// lot). When management cannot steer it the order would rest, the lot
+/// without its broker-side protection, until the session ends.
+///
+/// The lease follows management's progress, not the pipe: it is renewed only
+/// by a runtime ping whose `steered` number moved (`Wire::Ping`,
+/// `HostService::note_runner_tick`) — the runner's tick completed with its
+/// commit accepted (or nothing to commit) while the outbox the live accounts'
+/// frames travel had room. So a runtime gone or silent, one whose ticks are
+/// refused while the pipe stays up, and one whose frames are held in a full
+/// live outbox (`LIVE_OUTBOX_FULL` — a connected but slow execd, the retreat
+/// cancel among the held frames) all leave the lease to run out; the pipe
+/// worker's keepalive repeats the last ping's bytes and renews nothing, so a
+/// stalled runtime loop behind a connected pipe does too.
 ///
 /// Thirty seconds: fifteen times the link's own silence limit (`local.rs`
-/// `IPC_TIMEOUT_NS`, 2 s, pings every 0.5 s), so a reconnect of the pipe or a
-/// quick restart of the runtime never fires it and the order keeps its place
-/// in the queue; many of management's mark and clock calls, so a runtime that
-/// has not answered that long is not watching the line; and the chain's own
-/// settle horizon (`service::durable::BROKER_RESEND_WINDOW_NS`,
-/// `backup::BACKUP_SETTLE_NS`). The lot is then short of its backup for at
-/// most the lease, a row refresh ([`ROW_REFRESH_NS`]) and a sync — never for
-/// the rest of the session. Firing costs the order its queue place and one
-/// send at the next touch once the link is back, nothing more: the lease errs
-/// short.
+/// `IPC_TIMEOUT_NS`, 2 s, pings every 0.5 s), so a reconnect of the pipe, a
+/// quick restart of the runtime or a few slow or refused ticks never fire it
+/// and the order keeps its place in the queue; many of management's mark and
+/// clock calls, so a runtime that has not steered that long is not watching
+/// the line; and the chain's own settle horizon
+/// (`service::durable::BROKER_RESEND_WINDOW_NS`, `backup::BACKUP_SETTLE_NS`).
+/// The lot is then short of its backup for at most the lease, a row refresh
+/// ([`ROW_REFRESH_NS`]) and a sync — never for the rest of the session.
+/// Firing costs the order its queue place and one send at the next touch once
+/// management steers again, nothing more: the lease errs short.
 pub const TP_LEASE_NS: i64 = 30 * 1_000_000_000;
 
 /// The prefix of the operator notice of a take-profit touch order this venue
-/// cancelled when its lease ran out ([`TP_LEASE_NS`], safety audit #6 MED-2).
-/// It blocks nothing.
+/// cancelled when its lease ran out — no renewal from management for
+/// [`TP_LEASE_NS`] (safety audit #6 MED-2, #7 F3). It blocks nothing.
 pub const TP_LEASE_EXPIRED: &str = "TP_LEASE_EXPIRED";
 
 /// The fault a cash observation execd refused raises.
@@ -1172,6 +1216,44 @@ struct CancelEpisode {
     cancel_order_id: Option<String>,
     /// When the episode began (sent, or adopted).
     since_ns: i64,
+    /// Execd asked for it ([`BrokerAdapter::cancel`], its record
+    /// `PENDING_CANCEL`): its end is answered there. `false` for a cancel this
+    /// venue sent of its own — a take-profit touch order's lease or the
+    /// drain, a `BUY` withdrawn for an OFF, a kill, the drain or a `SELL` —
+    /// whose end the order's row restates (`check_working`) until a cancel of
+    /// execd's adopts it (safety audit #7 F1).
+    execd_asked: bool,
+}
+
+/// A venue-own cancel of a working `BUY` that has not taken yet (safety audit
+/// #7 follow-up 1): Toss refused it, it did not leave, it was rate limited or
+/// its answer was lost. The `BUY` is asked again after a doubling backoff
+/// ([`BUY_CANCEL_RETRY_BASE_NS`] up to [`BUY_CANCEL_RETRY_CAP_NS`]) for as long
+/// as it works and is to be cancelled — a refusal Toss marks final
+/// ([`FINAL_CANCEL_REFUSALS`]) waits for the order's row instead.
+#[derive(Clone, Copy, Debug, Default)]
+struct BuyCancelRetry {
+    /// Tries in a row that did not take.
+    misses: u32,
+    /// The earliest instant the next try may go.
+    next_ns: i64,
+    /// When Toss answered a refusal it marks final (the order filled, was
+    /// cancelled, rejected or replaced, or is not found): no try goes until a
+    /// row of the order read after it says it still works.
+    final_at: Option<i64>,
+}
+
+/// A `SELL` withheld behind the account's `BUY` cancels (CRIT-4, re-audit 6b).
+#[derive(Clone, Debug)]
+struct WithheldSell {
+    /// Its instrument.
+    instrument: String,
+    /// Since when it waits.
+    since_ns: i64,
+    /// It is the system's protective exit ([`Seller::Protective`]): a `BUY`
+    /// still working past [`PROTECTIVE_BUY_CANCEL_OVERDUE_NS`] is escalated
+    /// ([`PROTECTIVE_SELL_BLOCKED`]).
+    protective: bool,
 }
 
 /// Since when an order needs the broker's row of it.
@@ -1514,17 +1596,56 @@ pub struct LiveWorkingTouchOrder {
     pub cancel_sent: bool,
 }
 
+/// One open lot of a [`BackupRestoreWait`] symbol, as last handed to the venue
+/// ([`TossLiveVenue::sync_backup_stops`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct BackupRestoreLot {
+    /// The lot (`position_state.position_id`).
+    pub lot_key: String,
+    /// Its shares, as a decimal.
+    pub qty: String,
+    /// Its stop, as a decimal.
+    pub stop: String,
+}
+
+/// A symbol whose take-profit touch order a cancel of this venue's own ended
+/// (its lease, or the drain) and whose backup stop is not yet placed again at
+/// what its lots want (`tp_restore`, safety audit #7 F1,
+/// [`TossLiveVenue::backup_restore_waits`]): what a live execd's drain waits
+/// on — at most `live_config::LIVE_BUY_CANCEL_GRACE`
+/// (`HostService::note_backup_restore_pending`) — and writes down with its
+/// lots when it stops waiting (`drain_left::DrainLeft::backup_restore_pending`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct BackupRestoreWait {
+    /// The account.
+    pub account_id: String,
+    /// The symbol.
+    pub symbol: String,
+    /// When the venue saw the touch order's end (wall ns).
+    pub since_ns: i64,
+    /// The symbol's open lots as last handed in — the shares a backup stop
+    /// does not cover as it should now.
+    pub lots: Vec<BackupRestoreLot>,
+    /// The backup row the ledger holds for the symbol now (`STATE n share(s),
+    /// trigger p`); `None` when none stands.
+    pub backup: Option<String>,
+}
+
 /// The prefix of the draining venue's line for its take-profit touch orders
 /// still working at the broker (safety audit #6 MED-2, lead 2026-10-15): the
 /// drain cancels them, and execd's drain holds its lease on each until it has
 /// ended (`DurableExecution::drain_counts` counts a live touch order still
-/// working).
+/// working) — at most the drain's cancel window
+/// (`drain_left::DRAIN_CANCEL_WINDOW_NS`), past which one still working is
+/// written down as left (safety audit #7 F1).
 pub const DRAIN_TOUCH_ORDER_PENDING: &str = "DRAIN_TOUCH_ORDER_PENDING";
-/// The prefix of the draining venue's line — and of the reason a touch order's
-/// end waits — for a symbol whose take-profit touch order ended and whose
-/// backup stop is not yet placed again: the venue restates the touch order's
-/// end in execd's book only once it is, so execd's drain holds its lease on
-/// it until then.
+/// The prefix of the draining venue's line — and of the drain's hold — for a
+/// symbol whose take-profit touch order ended and whose backup stop is not
+/// yet placed again (safety audit #7 F1): the touch order's end is restated in
+/// execd's book as it is, and the wait for the backup is the venue's own flag
+/// (`tp_restore`, [`TossLiveVenue::backup_restore_waits`]), which execd's drain
+/// holds its lease on for at most `live_config::LIVE_BUY_CANCEL_GRACE`
+/// (`HostService::note_backup_restore_pending`).
 pub const DRAIN_BACKUP_RESTORE_PENDING: &str = "DRAIN_BACKUP_RESTORE_PENDING";
 
 /// The live venue's own readiness, apart from every other venue's.
@@ -1595,8 +1716,12 @@ pub struct LiveVenueStatus {
     pub working_touch_orders: Vec<LiveWorkingTouchOrder>,
     /// Symbols whose take-profit touch order a cancel of ours ended (its
     /// lease, or the drain) and whose backup stop is not yet placed again at
-    /// what the lots want: a stop waits on them too.
-    pub backup_restore_pending: Vec<String>,
+    /// what the lots want: a stop waits on them too, and execd's own drain
+    /// (both at most `live_config::LIVE_BUY_CANCEL_GRACE`). Each with its lots
+    /// and the backup row the ledger holds ([`BackupRestoreWait`], the drain-left
+    /// record's shape): what a forced stop records for a person (safety audit
+    /// #7 follow-up 3).
+    pub backup_restore_pending: Vec<BackupRestoreWait>,
     /// The cash observation last published to the runner.
     pub broker_cash: Option<BrokerCashObservation>,
     /// Whether the `realtime-order` channel is connected.
@@ -1701,17 +1826,18 @@ pub struct TossLiveVenue {
     /// and when the original's row was asked for (`None` before).
     cancel_unproven: BTreeMap<String, Option<i64>>,
     /// BUYs this venue asked to cancel so a `SELL` on their symbol may go
-    /// (CRIT-4), by the BUY's intent: the cancel's new order id.
+    /// (CRIT-4), by the BUY's intent: the cancel's new order id, while Toss has
+    /// not refused it.
     preempted: BTreeMap<String, String>,
-    /// When a cancel of each such BUY was last tried and not accepted — tried
-    /// again no sooner than [`RESEND_PACE_NS`] (a rate limit or a lost answer
-    /// is not hammered every tick).
-    buy_cancel_tried: BTreeMap<String, i64>,
+    /// Each such BUY whose cancel of ours has not taken yet, by intent: tries
+    /// that did not take in a row, when the next may go, and a refusal Toss
+    /// marked final ([`BuyCancelRetry`], safety audit #7 follow-up 1).
+    buy_cancel_retry: BTreeMap<String, BuyCancelRetry>,
     /// Intents whose last send this venue withdrew before it left, since when.
     unsent: BTreeMap<String, i64>,
     /// `SELL`s withheld behind the account's `BUY` cancels (CRIT-4), by
-    /// intent: the instrument and since when (re-audit 6b).
-    sell_withheld: BTreeMap<String, (String, i64)>,
+    /// intent (re-audit 6b, [`WithheldSell`]).
+    sell_withheld: BTreeMap<String, WithheldSell>,
     /// Cancels that did not leave, by intent: how many in a row, and the
     /// earliest instant the next may be tried.
     cancel_unsent: BTreeMap<String, (u32, i64)>,
@@ -1804,11 +1930,12 @@ pub struct TossLiveVenue {
     backup_superseded: BTreeMap<String, Vec<Superseded>>,
     /// When a cancel of each duplicate of ours was last tried, by id.
     backup_duplicate_tried: BTreeMap<String, i64>,
-    /// Since when the runtime's link has been down, as the driver last stated
-    /// it ([`TossLiveVenue::note_runtime_link`]); `None` while it is up, and
-    /// before anything was stated — what a take-profit touch order's lease is
-    /// judged on ([`TP_LEASE_NS`], safety audit #6 MED-2).
-    runtime_link_down_since: Option<i64>,
+    /// When the runtime last renewed the take-profit lease, as the driver last
+    /// stated it ([`TossLiveVenue::note_runtime_renewal`]) — or, before any
+    /// renewal, when the venue was first told; `None` before anything was
+    /// stated — what a take-profit touch order's lease is judged on
+    /// ([`TP_LEASE_NS`], safety audit #6 MED-2, #7 F3).
+    lease_renewed_ns: Option<i64>,
     /// Take-profit touch orders this venue cancelled when their lease ran out,
     /// by intent: the cancel's new order id. Sent once each; Toss's row of the
     /// order then restates it in execd's book (`check_working`, a row that
@@ -1886,7 +2013,7 @@ impl TossLiveVenue {
             cancels: BTreeMap::new(),
             cancel_unproven: BTreeMap::new(),
             preempted: BTreeMap::new(),
-            buy_cancel_tried: BTreeMap::new(),
+            buy_cancel_retry: BTreeMap::new(),
             unsent: BTreeMap::new(),
             sell_withheld: BTreeMap::new(),
             cancel_unsent: BTreeMap::new(),
@@ -1924,7 +2051,7 @@ impl TossLiveVenue {
             backup_vanished: BTreeSet::new(),
             backup_superseded: BTreeMap::new(),
             backup_duplicate_tried: BTreeMap::new(),
-            runtime_link_down_since: None,
+            lease_renewed_ns: None,
             tp_leased: BTreeMap::new(),
             tp_lease_tried: BTreeMap::new(),
             tp_restore: BTreeMap::new(),
@@ -2241,19 +2368,20 @@ impl TossLiveVenue {
         }
     }
 
-    /// States the runtime's link as execd holds it at `now_ns` (safety audit
-    /// #6 MED-2): the live execd's one peer is the runtime, and the link is
-    /// down — never connected since this process started, dropped, or silent
-    /// past the peer timeout (`HostService::tick`) — while execd's
-    /// `Snapshot::execution_connected` is false. The driver states it before
-    /// every [`TossLiveVenue::poll`], which cancels a take-profit touch order
-    /// once the link has been down longer than [`TP_LEASE_NS`]. A link back up
-    /// ends the episode: what was not yet cancelled is not cancelled for it.
-    pub fn note_runtime_link(&mut self, connected: bool, now_ns: i64) {
-        if connected {
-            self.runtime_link_down_since = None;
-        } else if self.runtime_link_down_since.is_none() {
-            self.runtime_link_down_since = Some(now_ns);
+    /// States when the runtime last renewed the take-profit lease, as execd
+    /// holds it at `now_ns` (safety audit #6 MED-2, #7 F3):
+    /// `HostService::runtime_steered_at` — the instant a ping arrived carrying
+    /// a newly steered tick of management's (`Wire::Ping`'s `steered`), `None`
+    /// before one did. The driver states it before every
+    /// [`TossLiveVenue::poll`], which cancels a take-profit touch order once no
+    /// renewal came for longer than [`TP_LEASE_NS`]; the venue's first word
+    /// starts the lease when no renewal is known yet (a restarted execd that
+    /// finds no runtime). A renewal inside the lease ends the episode: what was
+    /// not yet cancelled is not cancelled for it.
+    pub fn note_runtime_renewal(&mut self, renewed_at_ns: Option<i64>, now_ns: i64) {
+        let held = self.lease_renewed_ns.get_or_insert(now_ns);
+        if let Some(at) = renewed_at_ns {
+            *held = (*held).max(at);
         }
     }
 
@@ -2419,8 +2547,10 @@ impl TossLiveVenue {
                 ));
             }
         }
+        self.escalate_blocked_protective_sells(now_ns);
         self.note_withheld_sells(now_ns);
         self.prune_sell_holds(book, now_ns);
+        self.settle_own_cancels(book);
         self.expire_tp_leases(book, now_ns);
         if self.draining {
             let withdrawn = self.withdraw_new_risk(now_ns);
@@ -2430,12 +2560,15 @@ impl TossLiveVenue {
                 ));
             }
             // Its take-profit touch orders went in `expire_tp_leases` above;
-            // execd's drain holds on each until it has ended, and on its end
-            // until the lot's backup stop stands again (`restore_holds`).
+            // execd's drain holds on each until it has ended (at most its
+            // cancel window), and then on its symbol's backup stop until it
+            // stands again (`tp_restore`, at most `LIVE_BUY_CANCEL_GRACE`):
+            // `HostService::note_backup_restore_pending` (safety audit #7 F1).
             if !self.tp_leased.is_empty() {
                 poll.anomalies.push(format!(
                     "{DRAIN_TOUCH_ORDER_PENDING}: the live execd drains: {} take-profit touch \
-                     order(s) are being cancelled - its drain holds until each has ended",
+                     order(s) are being cancelled - its drain holds until each has ended, at \
+                     most its cancel window",
                     self.tp_leased.len()
                 ));
             }
@@ -2443,12 +2576,13 @@ impl TossLiveVenue {
                 poll.anomalies.push(format!(
                     "{DRAIN_BACKUP_RESTORE_PENDING}: the live execd drains: the backup stop of {} \
                      is not yet placed again after its take-profit touch order ended - its drain \
-                     holds until it stands",
+                     holds until it stands, at most {} s",
                     self.tp_restore
                         .keys()
                         .cloned()
                         .collect::<Vec<_>>()
-                        .join(", ")
+                        .join(", "),
+                    crate::live_config::LIVE_BUY_CANCEL_GRACE.as_secs()
                 ));
             }
         } else {
@@ -2543,8 +2677,10 @@ impl TossLiveVenue {
     /// What execd should do about a **working** live order of this account,
     /// from its broker row, when the steps cannot say (module doc): a channel
     /// gap, an inexact step, unattributed or held shares, or a row that seals
-    /// the order without a cancel episode (a `DAY` order's end, a cancel made
-    /// in the app). A row must postdate the question; past
+    /// the order with no cancel of execd's in flight (a `DAY` order's end, a
+    /// cancel made in the app, one this venue sent of its own). A terminal row
+    /// is always restated as what it is — nothing here withholds an order's
+    /// end (safety audit #7 F1). A row must postdate the question; past
     /// [`TossLiveVenueConfig::unknown_escalate_after_ns`] without one the
     /// order is an operator's.
     pub fn check_working(&mut self, order: &BookedOrder, now_ns: i64) -> WorkingVerdict {
@@ -2566,10 +2702,16 @@ impl TossLiveVenue {
         let gap = self.gap.contains(&intent);
         let held =
             record.unattributed_filled().raw() > 0 || !record.pending_attribution().is_empty();
-        // A row that ends the order while no cancel of ours is in flight.
+        // A row that ends the order while no cancel of execd's is in flight —
+        // one this venue sent of its own (a lease, the drain, a `BUY`
+        // withdrawn) included: execd learns that end here, as it is (safety
+        // audit #7 F1).
         let sealed_unasked = row.as_ref().is_some_and(|row| {
             row.status.is_working() == Some(false)
-                && !self.cancels.contains_key(&intent)
+                && !self
+                    .cancels
+                    .get(&intent)
+                    .is_some_and(|episode| episode.execd_asked)
                 && !(row.status == TossOrderStatus::Rejected && row.filled_quantity.units == 0)
                 && row.status != TossOrderStatus::Filled
         });
@@ -2591,12 +2733,6 @@ impl TossLiveVenue {
                     if agrees {
                         self.row_needs.remove(&intent);
                         WorkingVerdict::Fine
-                    } else if resolution.observed.is_terminal()
-                        && let Some(why) = self.restore_holds(&intent)
-                    {
-                        // Audit #6 MED-2: a draining venue's touch order ends
-                        // in execd's book once its backup stands again.
-                        WorkingVerdict::Waiting(why)
                     } else {
                         WorkingVerdict::Resolve(resolution)
                     }
@@ -3245,7 +3381,7 @@ impl TossLiveVenue {
             operator_notices: self.notices.clone(),
             working_buys: self.working_buys_of(book),
             working_touch_orders: self.working_touch_orders_of(book),
-            backup_restore_pending: self.tp_restore.keys().cloned().collect(),
+            backup_restore_pending: self.backup_restore_waits(),
         }
     }
 
@@ -3563,9 +3699,14 @@ impl BrokerAdapter for TossLiveVenue {
                     self.unsent
                         .entry(order.intent_id().to_string())
                         .or_insert(now_ns);
+                    let protective = self.seller(order, purpose) == Seller::Protective;
                     self.sell_withheld
                         .entry(order.intent_id().to_string())
-                        .or_insert_with(|| (order.instrument_id().as_str().to_string(), now_ns));
+                        .or_insert_with(|| WithheldSell {
+                            instrument: order.instrument_id().as_str().to_string(),
+                            since_ns: now_ns,
+                            protective,
+                        });
                     return BrokerSubmitOutcome::Withdrawn { reason };
                 }
                 SellGate::Refuse(why) => {
@@ -3840,9 +3981,10 @@ impl TossLiveVenue {
     /// The account's BUYs working at the broker on `sell`'s instrument
     /// (CRIT-4), judged by who sells and what for ([`Seller`], safety audit #6
     /// LOW-2; `purpose` the one its send was admitted under). The ones the
-    /// `SELL` may cancel are each asked to cancel once — its row then ends it
-    /// in execd's book ([`TossLiveVenue::check_working`], a seal without a
-    /// cancel episode of the runner's) — and the `SELL` waits while any works
+    /// `SELL` may cancel are each asked to cancel — again, after a backoff,
+    /// when a cancel does not take ([`TossLiveVenue::cancel_buys_once`]) — and
+    /// its row then ends it in execd's book ([`TossLiveVenue::check_working`],
+    /// a seal with no cancel of execd's in flight); the `SELL` waits while any works
     /// ([`SellGate::Wait`]); one it must not cancel refuses it, and then
     /// nothing is cancelled ([`SellGate::Refuse`]). A BUY whose create is
     /// UNKNOWN (no order id) cannot be cancelled and does not hold the SELL:
@@ -3916,8 +4058,8 @@ impl TossLiveVenue {
     }
 
     /// The account's `BUY`s that may still work at Toss under a known order
-    /// id, as `(intent, order_id)`; a preemption whose `BUY` no longer works
-    /// is forgotten.
+    /// id, as `(intent, order_id)`; a preemption, or a cancel still to be
+    /// tried again, whose `BUY` no longer works is forgotten.
     fn working_buys(&mut self) -> Vec<(String, String)> {
         let working: Vec<(String, String)> = self
             .orders
@@ -3934,33 +4076,213 @@ impl TossLiveVenue {
             .collect();
         self.preempted
             .retain(|intent, _| working.iter().any(|(held, _)| held == intent));
+        self.buy_cancel_retry
+            .retain(|intent, _| working.iter().any(|(held, _)| held == intent));
         working
     }
 
-    /// Cancels each of `working` once (`cancelOrder`, the cancel's id chained
-    /// to the intent); one already cancelled — by us or by execd's own cancel —
-    /// is asked for its row again. Its `CANCELED` row restates the order in
-    /// execd's book (`check_working`, a row that ended it unasked).
+    /// Cancels each of `working` — this venue's own cancel
+    /// ([`TossLiveVenue::send_own_cancel`]); one already cancelled — by us or
+    /// by execd's own cancel — is asked for its row again. Its `CANCELED` row
+    /// restates the order in execd's book (`check_working`, a row that ended
+    /// it with no cancel of execd's in flight).
+    ///
+    /// Safety audit #7 follow-up 1 (AGENTS §2): a cancel that does not take —
+    /// Toss refused it at once or by its `CANCEL_REJECTED` row after taking
+    /// it, it did not leave, it was rate limited, its answer was lost — is
+    /// tried again for as long as the `BUY` works and is to be cancelled (a
+    /// protective exit waiting on it presents it again on every send, the
+    /// OFF, kill and drain sweeps on every poll), after a pause that doubles
+    /// from [`BUY_CANCEL_RETRY_BASE_NS`] to [`BUY_CANCEL_RETRY_CAP_NS`]. A
+    /// refusal Toss marks final ([`FINAL_CANCEL_REFUSALS`]) is not asked again:
+    /// the order's row settles it, and only a row read after the refusal that
+    /// still shows the `BUY` working resumes the tries.
     fn cancel_buys_once(&mut self, working: &[(String, String)], now_ns: i64) {
         for (intent, order_id) in working {
-            let paced = self
-                .buy_cancel_tried
-                .get(intent)
-                .is_some_and(|at| now_ns.saturating_sub(*at) < RESEND_PACE_NS);
-            if paced || self.preempted.contains_key(intent) || self.cancels.contains_key(intent) {
+            // A cancel of ours Toss took and then refused: the BUY works on.
+            if let Some(cancel_order_id) = self.preempted.get(intent)
+                && self
+                    .rows
+                    .get(cancel_order_id)
+                    .is_some_and(|row| row.status == TossOrderStatus::CancelRejected)
+            {
+                self.preempted.remove(intent);
+                if self
+                    .cancels
+                    .get(intent)
+                    .is_some_and(|episode| !episode.execd_asked)
+                {
+                    self.cancels.remove(intent);
+                }
+                self.miss_buy_cancel(intent, now_ns, 0);
+            }
+            if self.preempted.contains_key(intent) || self.cancels.contains_key(intent) {
                 self.ask_order(order_id, now_ns);
                 continue;
             }
-            self.buy_cancel_tried.insert(intent.clone(), now_ns);
-            if let TossSend::Accepted(cancel_order_id) =
-                self.io.cancel(order_id, self.config.submit_wait)
-            {
-                self.by_order_id
-                    .insert(cancel_order_id.clone(), intent.clone());
-                self.preempted.insert(intent.clone(), cancel_order_id);
+            let retry = self
+                .buy_cancel_retry
+                .get(intent)
+                .copied()
+                .unwrap_or_default();
+            if let Some(refused_at) = retry.final_at {
+                let works_after = self.rows.get(order_id).is_some_and(|row| {
+                    row.received_at_ns >= refused_at && row.status.is_working() != Some(false)
+                });
+                if !works_after {
+                    self.ask_order(order_id, now_ns);
+                    continue;
+                }
+                // Final in name only: the order works on after it.
+                if let Some(held) = self.buy_cancel_retry.get_mut(intent) {
+                    held.final_at = None;
+                }
+            }
+            if now_ns < retry.next_ns {
+                self.ask_order(order_id, now_ns);
+                continue;
+            }
+            match self.send_own_cancel(intent, order_id, now_ns) {
+                TossSend::Accepted(cancel_order_id) => {
+                    self.preempted.insert(intent.clone(), cancel_order_id);
+                }
+                TossSend::Refused { code, .. }
+                    if FINAL_CANCEL_REFUSALS.contains(&code.as_str()) =>
+                {
+                    self.buy_cancel_retry
+                        .entry(intent.clone())
+                        .or_default()
+                        .final_at = Some(now_ns);
+                }
+                TossSend::RateLimited { retry_after_s } => {
+                    let after = retry_after_s
+                        .and_then(|s| i64::try_from(s).ok())
+                        .map_or(0, |s| s.saturating_mul(1_000_000_000));
+                    self.miss_buy_cancel(intent, now_ns, after);
+                }
+                TossSend::Refused { .. }
+                | TossSend::NotSent { .. }
+                | TossSend::Withdrawn { .. }
+                | TossSend::Unknown { .. } => self.miss_buy_cancel(intent, now_ns, 0),
             }
             self.ask_order(order_id, now_ns);
         }
+    }
+
+    /// Counts a try of `intent`'s `BUY` cancel that did not take at `now_ns`:
+    /// the next goes after the doubling backoff, or after `at_least_ns` when
+    /// Toss asked for longer (a rate limit's `Retry-After`).
+    fn miss_buy_cancel(&mut self, intent: &str, now_ns: i64, at_least_ns: i64) {
+        let retry = self.buy_cancel_retry.entry(intent.to_string()).or_default();
+        retry.misses = retry.misses.saturating_add(1);
+        let doubled = BUY_CANCEL_RETRY_BASE_NS
+            .saturating_mul(1_i64 << retry.misses.saturating_sub(1).min(5))
+            .min(BUY_CANCEL_RETRY_CAP_NS);
+        retry.next_ns = now_ns.saturating_add(doubled.max(at_least_ns));
+    }
+
+    /// Safety audit #7 follow-up 1 (AGENTS §2): the system's protective exit
+    /// withheld behind a `BUY` of the account for
+    /// [`PROTECTIVE_BUY_CANCEL_OVERDUE_NS`] while that `BUY` still works at
+    /// the broker — its cancel refused, unanswered or not yet ended — is put to
+    /// an operator, once per `BUY` ([`PROTECTIVE_SELL_BLOCKED`], the venue's
+    /// escalation): the tries go on with their backoff meanwhile.
+    fn escalate_blocked_protective_sells(&mut self, now_ns: i64) {
+        let overdue: Vec<(String, String, i64)> = self
+            .sell_withheld
+            .iter()
+            .filter(|(_, held)| {
+                held.protective
+                    && now_ns.saturating_sub(held.since_ns) >= PROTECTIVE_BUY_CANCEL_OVERDUE_NS
+            })
+            .map(|(sell, held)| (sell.clone(), held.instrument.clone(), held.since_ns))
+            .collect();
+        if overdue.is_empty() {
+            return;
+        }
+        let working = self.working_buys();
+        for (sell, instrument, since) in overdue {
+            for (buy, order_id) in &working {
+                let on_symbol = self
+                    .orders
+                    .get(buy)
+                    .is_some_and(|live| live.instrument.as_str() == instrument);
+                if !on_symbol {
+                    continue;
+                }
+                let misses = self
+                    .buy_cancel_retry
+                    .get(buy)
+                    .map_or(0, |retry| retry.misses);
+                let reason = format!(
+                    "{PROTECTIVE_SELL_BLOCKED}: the protective SELL {sell} on {instrument} has \
+                     waited {} s behind BUY {buy} (toss:{order_id}), still working at the broker \
+                     - its cancel did not take ({misses} tr(ies) refused, unsent or lost, asked \
+                     again every {} s at most); cancel the BUY at the broker",
+                    now_ns.saturating_sub(since) / 1_000_000_000,
+                    BUY_CANCEL_RETRY_CAP_NS / 1_000_000_000
+                );
+                self.escalate(buy, &reason);
+            }
+        }
+    }
+
+    /// Sends `cancelOrder` for `intent`'s order `order_id` of this venue's own
+    /// accord — no record of execd's asked for it — and, once Toss accepts it,
+    /// chains the cancel's new id to the intent and records the episode as
+    /// this venue's (safety audit #7 F1): a cancel execd then asks for the same
+    /// order adopts it ([`TossLiveVenue::cancel_once`]) instead of sending a
+    /// second `cancelOrder`, and until one does the order's row restates its
+    /// end ([`TossLiveVenue::check_working`]). Toss's answer, as it came.
+    fn send_own_cancel(&mut self, intent: &str, order_id: &str, now_ns: i64) -> TossSend<String> {
+        let answer = self.io.cancel(order_id, self.config.submit_wait);
+        if let TossSend::Accepted(cancel_order_id) = &answer {
+            self.by_order_id
+                .insert(cancel_order_id.clone(), intent.to_string());
+            self.cancels.insert(
+                intent.to_string(),
+                CancelEpisode {
+                    cancel_order_id: Some(cancel_order_id.clone()),
+                    since_ns: now_ns,
+                    execd_asked: false,
+                },
+            );
+        }
+        answer
+    }
+
+    /// Forgets each cancel this venue sent of its own once it is settled
+    /// (safety audit #7 F1): Toss refused it (the cancel's `CANCEL_REJECTED`
+    /// row — the order works on, and its sender may try again), or the order
+    /// has ended at Toss and execd's `book` holds it working no more (its row
+    /// restated the end). One execd adopted is answered, and forgotten, by
+    /// execd's cancel ([`TossLiveVenue::cancel_once`]).
+    fn settle_own_cancels(&mut self, book: &[BookedOrder]) {
+        let working: BTreeSet<&str> = book
+            .iter()
+            .filter(|booked| {
+                booked.handoff.order.account_id() == self.config.account_id
+                    && working_at_broker(booked.record.state())
+            })
+            .map(|booked| booked.handoff.order.intent_id())
+            .collect();
+        let (rows, orders) = (&self.rows, &self.orders);
+        self.cancels.retain(|intent, episode| {
+            if episode.execd_asked {
+                return true;
+            }
+            let refused = episode
+                .cancel_order_id
+                .as_ref()
+                .and_then(|id| rows.get(id))
+                .is_some_and(|row| row.status == TossOrderStatus::CancelRejected);
+            let ended = orders
+                .get(intent)
+                .and_then(|live| live.order_id.as_ref())
+                .and_then(|id| rows.get(id))
+                .is_some_and(|row| row.status.is_working() == Some(false));
+            !(refused || (ended && !working.contains(intent.as_str())))
+        });
     }
 
     /// Re-audit 6b: a `SELL` withheld behind the account's `BUY` cancels has
@@ -3974,8 +4296,8 @@ impl TossLiveVenue {
         let past: Vec<(String, String, i64)> = self
             .sell_withheld
             .iter()
-            .filter(|(_, (_, since))| now_ns.saturating_sub(*since) > window)
-            .map(|(intent, (instrument, since))| (intent.clone(), instrument.clone(), *since))
+            .filter(|(_, held)| now_ns.saturating_sub(held.since_ns) > window)
+            .map(|(intent, held)| (intent.clone(), held.instrument.clone(), held.since_ns))
             .collect();
         for (intent, instrument, since) in past {
             self.sell_withheld.remove(&intent);
@@ -3990,17 +4312,22 @@ impl TossLiveVenue {
         }
     }
 
-    /// Safety audit #6 MED-2: a person's take-profit touch order is leased to
-    /// the runtime's link ([`TP_LEASE_NS`]). Once the link has been down longer
-    /// than the lease, each touch order of the account still working at Toss
-    /// is cancelled here — once; a cancel that does not take is tried again
-    /// every [`RESEND_PACE_NS`] — and an operator is told
-    /// ([`TP_LEASE_EXPIRED`]). Its row then restates it in execd's book
-    /// (`check_working`, a row that ended the order unasked), the backup stop
-    /// takes its shares back at the next sync, and once the link is back
-    /// management watches the line again and sends it again on the next touch.
+    /// Safety audit #6 MED-2, #7 F3: a person's take-profit touch order is
+    /// leased to management's progress ([`TP_LEASE_NS`]), renewed only by a
+    /// newly steered tick of the runtime's ([`TossLiveVenue::note_runtime_renewal`]).
+    /// Once no renewal came for longer than the lease — the link down, the
+    /// runtime's ticks refused, its frames held in a full outbox, its loop
+    /// stalled — each touch order of the account still working at Toss is
+    /// cancelled here — once, this venue's own cancel
+    /// ([`TossLiveVenue::send_own_cancel`]: a cancel the runtime then asks for
+    /// adopts it); a cancel that does not take is tried again every
+    /// [`RESEND_PACE_NS`] — and an operator is told ([`TP_LEASE_EXPIRED`]). Its
+    /// row then restates it in execd's book as it is (`check_working`, a row
+    /// that ended the order with no cancel of execd's in flight), the backup stop
+    /// takes its shares back at the next sync, and once management steers
+    /// again it watches the line and sends it again on the next touch.
     /// A draining venue (lead 2026-10-15) does the same at once, whatever the
-    /// link: the stack is leaving and nobody will watch the line — no notice
+    /// lease: the stack is leaving and nobody will watch the line — no notice
     /// then, the drain's own line says it. Each symbol whose touch order a
     /// cancel of ours ended — while draining, whoever cancelled it — waits, as
     /// `tp_restore`, for a sync to place its backup stop again
@@ -4072,10 +4399,10 @@ impl TossLiveVenue {
         for symbol in restore {
             self.tp_restore.entry(symbol).or_insert(now_ns);
         }
-        let down_ns = self
-            .runtime_link_down_since
-            .map(|since| now_ns.saturating_sub(since));
-        if !(draining || down_ns.is_some_and(|down| down > TP_LEASE_NS))
+        let quiet_ns = self
+            .lease_renewed_ns
+            .map(|renewed| now_ns.saturating_sub(renewed));
+        if !(draining || quiet_ns.is_some_and(|quiet| quiet > TP_LEASE_NS))
             || self.io.order_capable().is_err()
         {
             return;
@@ -4129,19 +4456,19 @@ impl TossLiveVenue {
             }
             self.tp_lease_tried.insert(intent.clone(), now_ns);
             if let TossSend::Accepted(cancel_order_id) =
-                self.io.cancel(&order_id, self.config.submit_wait)
+                self.send_own_cancel(&intent, &order_id, now_ns)
             {
-                self.by_order_id
-                    .insert(cancel_order_id.clone(), intent.clone());
                 self.tp_leased.insert(intent.clone(), cancel_order_id);
                 if !draining {
                     self.notice(format!(
                         "{TP_LEASE_EXPIRED}: the take-profit touch order {intent} \
-                         (toss:{order_id}) on {instrument} was cancelled - the runtime's link has \
-                         been down {} s, past its {} s lease, so nobody watches its line; the \
-                         backup stop takes its shares back at the next sync, and management \
-                         sends it again on the next touch once the link is back",
-                        down_ns.unwrap_or(0) / 1_000_000_000,
+                         (toss:{order_id}) on {instrument} was cancelled - the runtime has not \
+                         renewed its lease for {} s, past its {} s lease (no tick of \
+                         management's steered: its link down, its ticks refused or its frames \
+                         held), so nobody steers its line; the backup stop takes its shares back \
+                         at the next sync, and management sends it again on the next touch once \
+                         it steers again",
+                        quiet_ns.unwrap_or(0) / 1_000_000_000,
                         TP_LEASE_NS / 1_000_000_000
                     ));
                 }
@@ -4231,31 +4558,6 @@ impl TossLiveVenue {
         self.draining
     }
 
-    /// Safety audit #6 MED-2 (lead 2026-10-15): why the end of `intent`'s
-    /// order waits to be restated in execd's book — while the live execd
-    /// drains, a take-profit touch order whose symbol's backup stop is not yet
-    /// placed again after it ended (`tp_restore`). Execd's drain holds its
-    /// lease on a live touch order still working
-    /// (`DurableExecution::drain_counts`), so it holds until the backup stands
-    /// again; outside a drain nothing waits — the runtime follows the order's
-    /// end. `None` when nothing waits.
-    fn restore_holds(&self, intent: &str) -> Option<String> {
-        if !self.draining || !crate::composition::manage::is_take_profit_intent(intent) {
-            return None;
-        }
-        let live = self
-            .orders
-            .get(intent)
-            .filter(|live| live.side == Some(Side::Sell))?;
-        let symbol = self.symbols.get(live.instrument.as_str())?.symbol();
-        self.tp_restore.contains_key(symbol).then(|| {
-            format!(
-                "{DRAIN_BACKUP_RESTORE_PENDING}: {intent} has ended at Toss and the backup stop \
-                 of {symbol} is not yet placed again - its end is restated once it is"
-            )
-        })
-    }
-
     /// The account's take-profit touch orders in `book` that may still work
     /// at the broker ([`LiveWorkingTouchOrder`]): a `SELL` of a person's plan
     /// whose intent is `pm:<lot>:HUMAN_TP:<ns>`, the orders the lease and the
@@ -4327,6 +4629,12 @@ impl TossLiveVenue {
                 reason: "the venue does not know the order's Toss id".to_string(),
             };
         };
+        // Safety audit #7 F1: a cancel this venue sent of its own (a
+        // take-profit lease, the drain, a `BUY` withdrawn) is adopted by
+        // execd's — answered from its rows like execd's own, never sent twice.
+        if let Some(episode) = self.cancels.get_mut(&intent_id) {
+            episode.execd_asked = true;
+        }
         if let Some(episode) = self.cancels.get(&intent_id).cloned() {
             let cancel_row = episode
                 .cancel_order_id
@@ -4360,13 +4668,6 @@ impl TossLiveVenue {
                 self.ask_order(&original, now_ns);
                 return BrokerCancelOutcome::Answered(Vec::new());
             };
-            // Audit #6 MED-2: a draining venue's touch order ends in execd's
-            // book once its backup stands again (`restore_holds`) — the
-            // cancel is not confirmed before.
-            if self.restore_holds(&intent_id).is_some() {
-                self.ask_order(&original, now_ns);
-                return BrokerCancelOutcome::Answered(Vec::new());
-            }
             let scale = record
                 .intent()
                 .limit_price()
@@ -4450,6 +4751,7 @@ impl TossLiveVenue {
                         CancelEpisode {
                             cancel_order_id: None,
                             since_ns: now_ns,
+                            execd_asked: true,
                         },
                     );
                     return self.cancel_once(record, now_ns);
@@ -4475,6 +4777,7 @@ impl TossLiveVenue {
                     CancelEpisode {
                         cancel_order_id: Some(cancel_order_id),
                         since_ns: now_ns,
+                        execd_asked: true,
                     },
                 );
                 self.ask_order(&original, now_ns);
