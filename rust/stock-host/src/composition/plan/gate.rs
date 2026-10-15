@@ -409,6 +409,48 @@ const VI_STATE: &str = "vi_state";
 /// `market_event_age_ns`, read for a `STALE_ESCALATION` record's words.
 const MARKET_EVENT_AGE: &str = "market_event_age_ns";
 
+/// The replay's VI exemption (`g16e3`): no VI recorded at all.
+const VI_UNOBSERVED: &str = "vi_unobserved";
+
+/// The replay's designation exemption (`g13ed`): no designation observed at all.
+const DESIGNATION_UNOBSERVED: &str = "designation_unobserved";
+
+/// The replay's quote exemption: no quote at all (`quote_state` `ABSENT`).
+const QUOTE_ABSENT: &str = "quote_absent";
+
+/// A matrix's decisions of one request, what its effector made of them and the exemptions taken.
+type Passed = (Decisions<GateMachine>, Pass, Unobserved);
+
+/// The replay's exemptions a passing row took (lead 6e 10-15, the leftovers' planner side): the
+/// table's own atoms `quote_absent`, `vi_unobserved` and `designation_unobserved` over the
+/// feature layer's `quote_state` (`ABSENT`), `vi_state` and `designation_state` (`NO_SOURCE` or
+/// `NO_OBSERVATION`) — outside a replay a row refuses each, g16e3 / g13ed and the quote's —,
+/// which the sized request's link records (`capital_link`; the table's head: "the effector
+/// writes them"). A table that reads no such atom grants no such exemption: false.
+#[derive(Clone, Copy)]
+struct Unobserved {
+    quote: bool,
+    vi: bool,
+    designation: bool,
+}
+
+impl Unobserved {
+    fn of(judged: &Judged) -> Unobserved {
+        let atom = |predicate| judged.atoms.truth(predicate, 0) == Some(true);
+        Unobserved {
+            quote: atom(QUOTE_ABSENT),
+            vi: atom(VI_UNOBSERVED),
+            designation: atom(DESIGNATION_UNOBSERVED),
+        }
+    }
+
+    fn stamp(self, sized: &mut super::Sized) {
+        sized.spread_unobserved = self.quote;
+        sized.vi_unobserved = self.vi;
+        sized.designation_unobserved = self.designation;
+    }
+}
+
 /// A feature-layer state column the gate's entry rows read (module doc, "The feature layer's
 /// columns word their own records").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -946,9 +988,10 @@ fn one(
 }
 
 /// One entry's request through the gate table and, when it passes, its side's sizing (`sizer`, the
-/// draft's usable facts and a trigger's playbook card), decided again on a sizing refusal (module
-/// doc).
-pub(super) fn decide<S>(
+/// draft's usable facts and a trigger's playbook card) — the sized request stamped with the
+/// replay's exemptions the passing row took (`Unobserved`) —, decided again on a sizing refusal
+/// (module doc).
+pub(super) fn decide<S: AsMut<super::Sized>>(
     request: Request<'_>,
     gates: &GateInput<'_>,
     sizer: impl FnOnce(&Usable<'_>, Option<&PlaybookCard>) -> Result<Result<S, Refusal>, PlanError>,
@@ -978,7 +1021,7 @@ pub(super) fn decide<S>(
     let score = below_threshold(entry, card);
     let market = input.account.account.market();
     let starter = matches!(kind, Kind::Starter { .. });
-    let pass = |size: Option<&Refusal>| -> Result<(Decisions<GateMachine>, Pass), Defect> {
+    let pass = |size: Option<&Refusal>| -> Result<Passed, Defect> {
         let read = Read {
             entry,
             input,
@@ -1004,13 +1047,13 @@ pub(super) fn decide<S>(
             ));
         };
         let pass = effect(&decided, &judged, read, gates.judgment)?;
-        Ok((decided, pass))
+        Ok((decided, pass, Unobserved::of(&judged)))
     };
-    match pass(None) {
-        Ok((_, Pass::Decided(outcome))) => return Ok(Decided::Stopped(outcome)),
-        Ok((_, Pass::Passed)) => {}
+    let unobserved = match pass(None) {
+        Ok((_, Pass::Decided(outcome), _)) => return Ok(Decided::Stopped(outcome)),
+        Ok((_, Pass::Passed, unobserved)) => unobserved,
         Err(defect) => return Ok(Decided::Stopped(defect.outcome())),
-    }
+    };
     let Ok(usable) = &entry.usable else {
         return Ok(Decided::Stopped(
             Defect::unapplied(
@@ -1021,17 +1064,20 @@ pub(super) fn decide<S>(
         ));
     };
     let refusal = match sizer(usable, card)? {
-        Ok(sized) => return Ok(Decided::Sized(sized)),
+        Ok(mut sized) => {
+            unobserved.stamp(sized.as_mut());
+            return Ok(Decided::Sized(sized));
+        }
         Err(refusal) => refusal,
     };
     // The sizing's refusal, named by the table (`g19e*`).
     Ok(Decided::Stopped(match pass(Some(&refusal)) {
-        Ok((_, Pass::Decided(Outcome::Refused(named, marker))))
+        Ok((_, Pass::Decided(Outcome::Refused(named, marker)), _))
             if named.condition == refusal.condition =>
         {
             Outcome::Refused(refusal, marker)
         }
-        Ok((decided, _)) => Defect::unapplied(
+        Ok((decided, ..)) => Defect::unapplied(
             chain_row(&decided),
             format!(
                 "the sizing refused {} ({}), the table named another row",

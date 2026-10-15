@@ -63,8 +63,8 @@ use stock_host::composition::manage::{
     QuoteState, StarterPlan, ViState, x_broken,
 };
 use stock_host::composition::plan::{
-    DesignationGate, GateInput, InstrumentFacts, MacroDial, PlanAccount, PlanBatch, PlanInput,
-    PlanMarket, PlanPolicy, SUPPORTS_NO_KEY_LEVELS, SUPPORTS_UNSTATED, SetupCapital, SizingContext,
+    GateInput, InstrumentFacts, MacroDial, PlanAccount, PlanBatch, PlanInput, PlanMarket,
+    PlanPolicy, SUPPORTS_NO_KEY_LEVELS, SUPPORTS_UNSTATED, SetupCapital, SizingContext,
     StarterBatch, StarterDraft, StarterInput, plan, plan_starters, starter_draft, starter_lot_id,
 };
 use stock_host::composition::scan::EntryIntentDraft;
@@ -272,14 +272,10 @@ fn facts(at: i64, quote: Option<PreflightQuote>) -> InstrumentFacts {
         session_after_lead: Some(SessionState::Regular),
         last_market_event_ns: Some(at - NS),
         quote,
-        vi: ViState::Clear {
-            last_active_ns: None,
-        },
         adv_turnover: None,
         sector: None,
         family: Some(Family::F02BreakoutContinuation),
         hidden_gem_grade: None,
-        designation: DesignationGate::Clear { observed_ns: 0 },
         sizing: SizingContext::default(),
         macro_window: MacroDial::Inactive,
         price_band: Err(stock_host::composition::plan::NO_REFERENCE_CLOSE),
