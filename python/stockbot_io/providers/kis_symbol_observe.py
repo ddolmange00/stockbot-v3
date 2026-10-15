@@ -15,7 +15,7 @@
 | ``kr_trdvol`` | KR | ``FHKST03010800`` 종목별 일별 매수·매도 체결량(종목마다) | 이력(날짜 행) | 그 날짜 개장 |
 | ``kr_loan`` | KR | ``HHPST074500C0`` 일별 대차거래추이(종목마다, 신규·상환·잔고) — DAT-27 공매도 급증 대용 입력 | 이력(날짜 행) | 그 날짜 개장 |
 | ``kr_ssts`` | KR | ``FHPST04830000`` 일별 공매도 체결(종목마다, 체결량·거래량) — DAT-27 | 이력(날짜 행) | 그 날짜 개장 |
-| ``kr_status`` | KR | ``FHKST01010100`` 현재가의 종목상태 다섯 칸(종목마다) — 관리·투자경고/위험·정리매매·거래정지 — 와 외국인 두 칸(RPT-N7) | 스냅샷 | 수신 순간 |
+| ``kr_status`` | KR | ``FHKST01010100`` 현재가의 종목상태 다섯 칸(종목마다) — 관리·투자경고/위험·정리매매·거래정지 — 와 외국인 두 칸(RPT-N7)·시세 네 칸(종목분석 KR) | 스냅샷 | 수신 순간 |
 | ``us_rank_updown`` · ``us_rank_volsurge`` · ``us_rank_amount`` · ``us_rank_newhl`` · ``us_rank_fluct`` | US | ``HHDFS76290000`` 상승률·하락률 · ``76270000`` 거래량급증 · ``76320010`` 거래대금 · ``76300000`` 신고·신저가 · ``76260000`` 급등락(거래소 NAS·NYS·AMS 마다) | 순위 스냅샷 | 수신 순간 |
 | ``us_ind`` | US | ``HHDFS76370100`` 업종 목록 → ``HHDFS76370000`` 업종별 종목(거래소·업종마다) | 소속 스냅샷 | 수신 순간 |
 
@@ -29,6 +29,10 @@
 * 외국인 두 칸(``kr_status``, RPT-N7): 같은 현재가 응답의 ``hts_frgn_ehrt``·``frgn_hldn_qty`` 를 원문 수 그대로 —
   이름으로 읽히는 뜻(HTS 외국인 소진율 %, 외국인 보유 주식 수)은 실응답 대조 전이라 확정하지 않는다. 빈 칸·없는 칸·
   수 아닌 표기 = 빈 칸(MISSING, 수 아닌 표기는 사유). 호출이 늘지 않는다. 상태 판정(``classify_features``)은 다섯 칸만 읽는다.
+* 시세 네 칸(``kr_status``, company_analysis KR 이관 — 리드 6e 2026-10-15 결정 §5-2): 같은 현재가 응답의 ``lstn_stcn``(상장
+  주식 수)·``cpfn``(자본금)·``stck_fcam``(액면가)·``pbr`` 을 외국인 두 칸과 같은 규칙으로(원문 수 · 원문 단위, 빈 칸·수 아닌
+  표기 = MISSING). 옛 Python 종목분석이 분석마다 같은 응답에서 읽던 칸(``MarketSnapshot`` 의 ``listed_shares``·
+  ``paid_in_capital_raw``·``face_value``·``reference_pbr``)을 Rust 조립기가 lake 에서 읽게 한다. 호출이 늘지 않는다.
 * 종목상태(``kr_status``, `STRATEGY.md` §2 종목 상태 · §5-1 A16): 칸 이름이 2026-06-01 실호출(`tests/unit/test_stock_status.py`
   005930 응답)로 확인된 다섯 칸만 — ``iscd_stat_cls_code``·``mrkt_warn_cls_code`` = 두 자리 코드를 수로(``"00"`` → 0, 읽는 쪽이
   두 자리로 되돌린다), ``sltr_yn``·``temp_stop_yn``·``mang_issu_cls_code`` = Y → 1 · N → 0. 빈 칸·모르는 표기 = 빈 칸(MISSING 행 —
@@ -103,6 +107,8 @@ STATUS_FIELDS: tuple[tuple[str, str], ...] = (
 )
 #: ``kr_status`` 에 함께 남기는 외국인 칸(RPT-N7, 모듈 문서) — 원문 수, 뜻 미확정.
 FOREIGN_FIELDS = ("hts_frgn_ehrt", "frgn_hldn_qty")
+#: ``kr_status`` 에 함께 남기는 시세 칸(모듈 문서) — 원문 수 · 원문 단위.
+QUOTE_FIELDS = ("lstn_stcn", "cpfn", "stck_fcam", "pbr")
 #: 추정실적 결산년월 표기(모듈 문서) — 연 · 월 · 추정 표지.
 SETTLEMENT_LABEL = re.compile(r"(\d{4})[./]?(\d{2})\s*(?:\(\s*([Ee])\s*\)|([Ee]))?")
 IND_LIST = ("/uapi/overseas-price/v1/quotations/industry-price", "HHDFS76370100")
@@ -327,6 +333,9 @@ class SymbolObserver:
         foreign, odd_foreign = foreign_cells(book)
         cells.update(foreign)
         odd += odd_foreign
+        quote, odd_quote = quote_cells(book)
+        cells.update(quote)
+        odd += odd_quote
         if odd:
             report.skipped.append(f"kr_status: {symbol} 모르는 표기 {', '.join(odd)} — 빈 칸(MISSING)")
         report.observations.append(Observation(symbol, None, received, received, cells))
@@ -576,9 +585,20 @@ def status_cells(book: Mapping[str, Any]) -> tuple[dict[str, str], list[str]]:
 
 def foreign_cells(book: Mapping[str, Any]) -> tuple[dict[str, str], list[str]]:
     """현재가 응답의 외국인 두 칸(:data:`FOREIGN_FIELDS`) → 원문 수(빈 칸·없는 칸 = 빈 칸) + 수 아닌 표기 목록."""
+    return _raw_number_cells(book, FOREIGN_FIELDS)
+
+
+def quote_cells(book: Mapping[str, Any]) -> tuple[dict[str, str], list[str]]:
+    """현재가 응답의 시세 네 칸(:data:`QUOTE_FIELDS`) → :func:`foreign_cells` 와 같은 규칙."""
+    return _raw_number_cells(book, QUOTE_FIELDS)
+
+
+def _raw_number_cells(
+    book: Mapping[str, Any], fields: Sequence[str]
+) -> tuple[dict[str, str], list[str]]:
     cells: dict[str, str] = {}
     odd: list[str] = []
-    for name in FOREIGN_FIELDS:
+    for name in fields:
         text = as_text(book.get(name))
         if text in BLANKS or _number(text) is not None:
             cells[name] = text

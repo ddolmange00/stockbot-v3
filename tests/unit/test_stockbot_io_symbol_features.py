@@ -279,10 +279,11 @@ class StatusKis:
         normal = {"iscd_stat_cls_code": "55", "mrkt_warn_cls_code": "00", "sltr_yn": "N",
                   "temp_stop_yn": "N", "mang_issu_cls_code": "N", "ssts_yn": "Y",
                   "short_over_yn": "N", "vi_cls_code": "N", "stck_prpr": "341250",
-                  "hts_frgn_ehrt": "50.12", "frgn_hldn_qty": "2950000000"}
+                  "hts_frgn_ehrt": "50.12", "frgn_hldn_qty": "2950000000",
+                  "lstn_stcn": "5919637922", "cpfn": "7780", "stck_fcam": "100", "pbr": "1.38"}
         output = {
             "005930": normal,
-            "000660": {**normal, "iscd_stat_cls_code": "58", "temp_stop_yn": "Y", "hts_frgn_ehrt": ""},
+            "000660": {**normal, "iscd_stat_cls_code": "58", "temp_stop_yn": "Y", "hts_frgn_ehrt": "", "pbr": ""},
             "123456": {"stck_prpr": "1000"},
             "035720": {**normal, "mang_issu_cls_code": "X", "mrkt_warn_cls_code": "", "frgn_hldn_qty": "N/A"},
         }[params["FID_INPUT_ISCD"]]
@@ -311,6 +312,12 @@ def test_kr_status_snapshot_keeps_codes_and_never_folds_blanks_into_normal(tmp_p
     assert got[("KR-000000335", "kr_status__frgn_hldn_qty")] == (2_950_000_000.0, "HEALTHY")
     assert got[("KR-000000044", "kr_status__hts_frgn_ehrt")] == (None, "MISSING")
     assert got[("KR-000000700", "kr_status__frgn_hldn_qty")] == (None, "MISSING")
+    # The quote fields (company_analysis KR): the same answer's raw numbers, a blank MISSING.
+    assert got[("KR-000000335", "kr_status__lstn_stcn")] == (5_919_637_922.0, "HEALTHY")
+    assert got[("KR-000000335", "kr_status__cpfn")] == (7_780.0, "HEALTHY")
+    assert got[("KR-000000335", "kr_status__stck_fcam")] == (100.0, "HEALTHY")
+    assert got[("KR-000000335", "kr_status__pbr")] == (1.38, "HEALTHY")
+    assert got[("KR-000000044", "kr_status__pbr")] == (None, "MISSING")
     # An answer without any status field gives no observation at all.
     assert not any(i == "KR-000000900" for i, _f in got)
     assert all(r["ts_ns"] == r["available_at_ns"] == RUN for r in rows)
@@ -398,3 +405,6 @@ def test_settlement_labels_keep_the_estimate_mark_and_the_foreign_fields_stay_ra
     cells, odd = kso.foreign_cells({"hts_frgn_ehrt": "50.12", "frgn_hldn_qty": "N/A"})
     assert cells == {"hts_frgn_ehrt": "50.12", "frgn_hldn_qty": ""} and odd == ["frgn_hldn_qty=N/A"]
     assert kso.foreign_cells({}) == ({"hts_frgn_ehrt": "", "frgn_hldn_qty": ""}, [])
+    cells, odd = kso.quote_cells({"lstn_stcn": "1,000", "cpfn": "N/A", "pbr": "0.85"})
+    assert cells == {"lstn_stcn": "1,000", "cpfn": "", "stck_fcam": "", "pbr": "0.85"}
+    assert odd == ["cpfn=N/A"]

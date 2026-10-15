@@ -753,6 +753,26 @@ def test_open_data_official_runs_the_rust_producer_with_the_user_agent_only(in_p
     assert calls == []
 
 
+def test_open_data_kr_filings_runs_the_rust_producer_with_the_dart_key_only(in_process):
+    """kr_filings = ``stock-filings dart-filings`` (company_analysis KR port, lead 6e 2026-10-15): DART_API_KEY only
+    in the child's environment, never on its command line; without it the phase stops before any call."""
+    module = _load("open_data")
+    key = "dart-key-value-not-printed"
+    calls: list = []
+    base = ["--phase", "kr_filings", "--cwd", str(in_process), "--state-dir", str(in_process / "state"),
+            "--env-file", str(in_process / "missing.env")]  # fmt: skip
+    output = '{"producer": "dart-filings", "planned": 0}'
+    process = {"DART_API_KEY": key}
+    assert module.main(base, binary=_binary(calls, output=output), process_env=process) == 0
+    [(argv, env)] = calls
+    assert argv[1:] == ["dart-filings", "--data-root", "data"]
+    assert env["DART_API_KEY"] == key and key not in " ".join(argv)
+    calls.clear()
+    code = module.main(base, binary=_binary(calls, output=output), process_env={})
+    assert code == module.EXIT_USAGE
+    assert calls == []
+
+
 def test_finnhub_job_runs_the_pass_then_earnings_then_consensus_before_the_deadline(tmp_path):
     """company_analysis US port (8f 2026-10-15): one daily Finnhub run — the pass (with the interest scope when the
     runner pairs are given), the earnings, then the consensus commit; every read stops at 08:25 KST of the run's Seoul

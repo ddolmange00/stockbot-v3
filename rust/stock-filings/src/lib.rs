@@ -28,6 +28,7 @@
 
 pub mod dart_business;
 pub mod dart_dilution;
+pub mod dart_filings;
 pub mod dart_ir;
 pub mod dart_ownership;
 pub mod dart_risk;
