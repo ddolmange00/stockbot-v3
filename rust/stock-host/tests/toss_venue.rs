@@ -3225,7 +3225,8 @@ fn a_draining_venue_restates_its_touch_orders_end_at_once_and_flags_the_backup_r
     );
     assert_eq!(
         venue.status(&book, WALL_NS + 6).backup_restore_pending,
-        [SYMBOL.to_string()]
+        venue.backup_restore_waits(),
+        "the status states each with its lots and backup row (safety audit #7 follow-up 3)"
     );
     assert_eq!(
         venue.backup_restore_waits(),
@@ -3260,8 +3261,13 @@ fn a_draining_venue_restates_its_touch_orders_end_at_once_and_flags_the_backup_r
         other => panic!("expected the end restated at once, got {other:?}"),
     }
     assert_eq!(
-        venue.status(&book, WALL_NS + 9).backup_restore_pending,
-        [SYMBOL.to_string()],
+        venue
+            .status(&book, WALL_NS + 9)
+            .backup_restore_pending
+            .iter()
+            .map(|wait| wait.symbol.as_str())
+            .collect::<Vec<_>>(),
+        [SYMBOL],
         "the flag stands apart from the order's end"
     );
     // A sync places the backup: the flag clears.

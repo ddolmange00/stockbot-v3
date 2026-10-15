@@ -1717,8 +1717,11 @@ pub struct LiveVenueStatus {
     /// Symbols whose take-profit touch order a cancel of ours ended (its
     /// lease, or the drain) and whose backup stop is not yet placed again at
     /// what the lots want: a stop waits on them too, and execd's own drain
-    /// (both at most `live_config::LIVE_BUY_CANCEL_GRACE`).
-    pub backup_restore_pending: Vec<String>,
+    /// (both at most `live_config::LIVE_BUY_CANCEL_GRACE`). Each with its lots
+    /// and the backup row the ledger holds ([`BackupRestoreWait`], the drain-left
+    /// record's shape): what a forced stop records for a person (safety audit
+    /// #7 follow-up 3).
+    pub backup_restore_pending: Vec<BackupRestoreWait>,
     /// The cash observation last published to the runner.
     pub broker_cash: Option<BrokerCashObservation>,
     /// Whether the `realtime-order` channel is connected.
@@ -3378,7 +3381,7 @@ impl TossLiveVenue {
             operator_notices: self.notices.clone(),
             working_buys: self.working_buys_of(book),
             working_touch_orders: self.working_touch_orders_of(book),
-            backup_restore_pending: self.tp_restore.keys().cloned().collect(),
+            backup_restore_pending: self.backup_restore_waits(),
         }
     }
 
