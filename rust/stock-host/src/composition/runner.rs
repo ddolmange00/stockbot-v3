@@ -8929,10 +8929,17 @@ impl Runner {
         };
         // `AGENTS.md` §2's line on a held pair (owner 10-15, audit #5 MED-2): a person's second
         // entry — or an entry's remainder — buys above every held lot's stop, never into one's
-        // armed breach; below the average is theirs to choose.
-        if let Some((code, why)) =
-            self.manage
-                .pair_buy_refusal(&read.key, instrument_id, entry.plan.reservation_price)
+        // armed breach; below the average is theirs to choose. A market buy is read at its ask
+        // as well as its ceiling (safety audit #7 F4, lead 6e 10-15): a ceiling above a stop the
+        // ask is not above would fill under that stop.
+        let lowest = if entry.reservation.raw() < entry.plan.reservation_price.raw() {
+            entry.reservation
+        } else {
+            entry.plan.reservation_price
+        };
+        if let Some((code, why)) = self
+            .manage
+            .pair_buy_refusal(&read.key, instrument_id, lowest)
         {
             return Ok(refused(if code == human::BELOW_INVALIDATION {
                 HumanRefusal::new(human::BELOW_INVALIDATION, why)
@@ -9347,12 +9354,12 @@ impl Runner {
         // add's ceiling at most the upper (audit #4 L7, lead 6e 10-15).
         let band = self.price_band(market, instrument, now_ns).ok();
         // A market buy goes as a `LIMIT` at its ceiling (lead 6e X2), as an entry does.
-        let (limit, evidence) = match limit {
+        let (limit, reservation, evidence) = match limit {
             Some(limit) => {
                 if let Err(refusal) = human::limit_in_band(limit, band) {
                     return Ok(refused(refusal));
                 }
-                (limit, Vec::new())
+                (limit, limit, Vec::new())
             }
             None => {
                 let best = quote.ask();
@@ -9386,7 +9393,7 @@ impl Runner {
                         "TAPE_REFUSED: the market buy's ceiling is not recordable".to_owned(),
                     )));
                 };
-                (ceiling.0, numbers)
+                (ceiling.0, best, numbers)
             }
         };
         // A frame on the account's link: none free, the add waits for the next tick.
@@ -9420,6 +9427,7 @@ impl Runner {
             position_id: position.position_id.clone(),
             quantity: qty,
             limit,
+            reservation,
             tif,
             confirm_high_value: *confirm_high_value,
             mark: quote.bid(),
