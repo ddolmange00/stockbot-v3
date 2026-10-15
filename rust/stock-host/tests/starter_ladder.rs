@@ -63,9 +63,9 @@ use stock_host::composition::manage::{
 };
 use stock_host::composition::manage::{CorporateFacts, CorporateWatch, LotActionRequest};
 use stock_host::composition::plan::{
-    DesignationGate, GateInput, InstrumentFacts, LiveCaps, MacroDial, PlanAccount, PlanMarket,
-    PlanPolicy, SUPPORTS_NONE_BELOW, SetupCapital, SizingContext, StarterBatch, StarterDraft,
-    StarterInput, plan_starters, starter_draft, starter_intent_id, starter_lot_id,
+    GateInput, InstrumentFacts, LiveCaps, MacroDial, PlanAccount, PlanMarket, PlanPolicy,
+    SUPPORTS_NONE_BELOW, SetupCapital, SizingContext, StarterBatch, StarterDraft, StarterInput,
+    plan_starters, starter_draft, starter_intent_id, starter_lot_id,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::execution::{
@@ -278,14 +278,10 @@ fn facts(at: i64) -> InstrumentFacts {
         session_after_lead: Some(SessionState::Regular),
         last_market_event_ns: Some(at - NS),
         quote: Some(book(at)),
-        vi: ViState::Clear {
-            last_active_ns: None,
-        },
         adv_turnover: None,
         sector: None,
         family: Some(Family::F02BreakoutContinuation),
         hidden_gem_grade: None,
-        designation: DesignationGate::Clear { observed_ns: 0 },
         sizing: SizingContext::default(),
         macro_window: MacroDial::Inactive,
         price_band: Err(stock_host::composition::plan::NO_REFERENCE_CLOSE),
@@ -341,6 +337,9 @@ struct Starter {
     started: BTreeSet<String>,
     /// The instrument's A11 verdict, as the input it is read from; `None` = the window clear.
     disclosure: Option<DisclosureGate>,
+    /// The instrument's VI verdict, as the answers it is read from
+    /// (`entry_gate::vi_source`); `None` = none stated.
+    vi: Option<ViState>,
 }
 
 impl Starter {
@@ -361,6 +360,7 @@ impl Starter {
             },
             started: BTreeSet::new(),
             disclosure: None,
+            vi: None,
         }
     }
 
@@ -399,6 +399,9 @@ impl Starter {
         let policy = policy();
         // The gate's inputs: the case's facts in the feature layer's shape, its verdicts' answers.
         let mut raw = entry_gate::raw_of(&self.market, self.at);
+        if let Some(vi) = self.vi.and_then(|vi| entry_gate::vi_source(vi, self.at)) {
+            raw.vi.insert(INSTRUMENT.to_owned(), vi);
+        }
         if let Some(gate) = &self.disclosure {
             raw.disclosures.insert(
                 INSTRUMENT.to_owned(),
@@ -657,12 +660,7 @@ fn the_new_risk_gates_hold_the_starter() {
         ),
     ] {
         let mut starter = Starter::new();
-        starter
-            .market
-            .instruments
-            .get_mut(INSTRUMENT)
-            .expect("facts")
-            .vi = vi;
+        starter.vi = Some(vi);
         let (code, detail) = starter.skipped();
         assert_eq!(code, "STARTER_REFUSED");
         assert!(detail.starts_with(expected), "{detail}");

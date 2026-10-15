@@ -456,14 +456,10 @@ fn facts(at: i64) -> InstrumentFacts {
         session_after_lead: Some(SessionState::Regular),
         last_market_event_ns: Some(at - NS),
         quote: Some(quote(at)),
-        vi: ViState::Clear {
-            last_active_ns: None,
-        },
         adv_turnover: None,
         sector: None,
         family: Some(Family::F02BreakoutContinuation),
         hidden_gem_grade: None,
-        designation: DesignationGate::Clear { observed_ns: 0 },
         sizing: SizingContext::default(),
         macro_window: MacroDial::Inactive,
         price_band: Err(stock_host::composition::plan::NO_REFERENCE_CLOSE),
@@ -566,22 +562,21 @@ impl Case {
         }
     }
 
-    /// `instrument`'s VI verdict, and the answers it is read from.
+    /// `instrument`'s VI, stated as the answers its verdict is read from (the layer's input).
     fn set_vi(&mut self, instrument: &str, vi: ViState) {
-        self.facts(instrument).vi = vi;
         match entry_gate::vi_source(vi, self.at) {
             Some(source) => self.raw.vi.insert(instrument.to_owned(), source),
             None => self.raw.vi.remove(instrument),
         };
     }
 
-    /// `instrument`'s A16 verdict, and the fields it is read from.
+    /// `instrument`'s A16 designation, stated as the fields its verdict is read from (the
+    /// layer's input).
     fn set_designation(&mut self, instrument: &str, gate: DesignationGate) {
         match entry_gate::designation_source(&gate) {
             Some(source) => self.raw.designation.insert(instrument.to_owned(), source),
             None => self.raw.designation.remove(instrument),
         };
-        self.facts(instrument).designation = gate;
     }
 
     /// `instrument`'s A11 verdict, as the input it is read from.

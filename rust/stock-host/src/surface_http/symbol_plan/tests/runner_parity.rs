@@ -45,10 +45,9 @@ use stock_strategy::registry::store::{ActiveMember, ActiveSet};
 use stock_strategy::{compile_and_lower, load_spkg};
 
 use super::*;
-use crate::composition::manage::ViState;
 use crate::composition::plan::{
-    DesignationGate, InstrumentFacts, MacroDial, PlanAccount, PlanMarket, PlanPolicy, SetupCapital,
-    SizingContext, StarterBatch, StarterDraft, StarterInput, plan_starters, starter_draft,
+    InstrumentFacts, MacroDial, PlanAccount, PlanMarket, PlanPolicy, SetupCapital, SizingContext,
+    StarterBatch, StarterDraft, StarterInput, plan_starters, starter_draft,
 };
 use crate::execution::KillView;
 
@@ -219,14 +218,10 @@ fn runner_plan(source: &str, version: &str, data: &Value, nav: i64) -> StarterBa
                 session: Some(SessionState::Regular),
                 last_market_event_ns: Some(AT - NS),
                 quote: Some(quote),
-                vi: ViState::Clear {
-                    last_active_ns: None,
-                },
                 adv_turnover: None,
                 sector: None,
                 family: Some(Family::F02BreakoutContinuation),
                 hidden_gem_grade: None,
-                designation: DesignationGate::Clear { observed_ns: 0 },
                 sizing: SizingContext::default(),
                 macro_window: MacroDial::Inactive,
                 session_after_lead: Some(SessionState::Regular),

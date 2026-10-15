@@ -291,23 +291,21 @@ pub fn clear_disclosures(market: MarketId, at: i64) -> DisclosureSource {
     }
 }
 
-/// The raw answers each instrument's stated verdicts are read from ([`vi_source`],
-/// [`designation_source`]) — for a case that states its scenario as the verdicts of its facts —
-/// each instrument's broker truth fresh, and the A11 window clear (a case states another by
-/// [`disclosure_source`]).
-pub fn raw_of(market: &PlanMarket, at: i64) -> Raw {
+/// The raw answers of every instrument of `market`: its broker truth fresh, its designation
+/// fields clear ([`CLEAR_DESIGNATION`]), no VI answer, and the A11 window clear — a case states
+/// another in [`Raw`] ([`vi_source`], [`designation_source`], [`disclosure_source`]).
+pub fn raw_of(market: &PlanMarket, _at: i64) -> Raw {
     let mut raw = Raw::default();
-    for (instrument, facts) in &market.instruments {
+    for instrument in market.instruments.keys() {
         raw.fresh.insert(instrument.clone());
-        if let Some(vi) = vi_source(facts.vi, at) {
-            raw.vi.insert(instrument.clone(), vi);
-        }
-        if let Some(designation) = designation_source(&facts.designation) {
-            raw.designation.insert(instrument.clone(), designation);
-        }
+        raw.designation
+            .insert(instrument.clone(), CLEAR_DESIGNATION);
     }
     raw
 }
+
+/// The KRX designation fields of no designation (every field 0).
+pub const CLEAR_DESIGNATION: DesignationSource = DesignationSource::Fields([Some(0.0); 5]);
 
 /// The disclosure input a verdict on `market` is read from at `at` (module doc): a block's
 /// filing in the list of the admissible snapshot it names (its `source`), an unknown's missing
@@ -348,7 +346,7 @@ pub fn disclosure_source(gate: &DisclosureGate, market: MarketId, at: i64) -> Di
 pub fn designation_source(gate: &DesignationGate) -> Option<DesignationSource> {
     match gate {
         DesignationGate::NotApplicable => None,
-        DesignationGate::Clear { .. } => Some(DesignationSource::Fields([Some(0.0); 5])),
+        DesignationGate::Clear { .. } => Some(CLEAR_DESIGNATION),
         DesignationGate::Blocked { blocks, .. } => {
             let mut fields = [Some(0.0); 5];
             for block in blocks {
