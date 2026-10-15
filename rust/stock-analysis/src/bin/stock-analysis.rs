@@ -1732,8 +1732,13 @@ fn consensus(args: &Args) -> Result<(), (u8, String)> {
         consensus::RULE_VERSION
     ));
     log(&format!(
-        "  responses={} unresolved={} unreadable={} instruments={} rows={}",
-        run.responses, run.unresolved, run.unreadable, run.instruments, run.rows
+        "  responses={} unresolved={} unreadable={} refused_periods={} instruments={} rows={}",
+        run.responses,
+        run.unresolved,
+        run.unreadable,
+        run.refused_periods,
+        run.instruments,
+        run.rows
     ));
     log(&format!(
         "  commits={} written={}",
@@ -1749,6 +1754,7 @@ fn consensus(args: &Args) -> Result<(), (u8, String)> {
             "responses": run.responses,
             "unresolved": run.unresolved,
             "unreadable": run.unreadable,
+            "refused_periods": run.refused_periods,
             "instruments": run.instruments,
             "rows": run.rows,
             "commits": run.commits.iter().map(|c| serde_json::json!({

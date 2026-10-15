@@ -733,6 +733,46 @@ def test_open_data_regsho_runs_the_rust_producer(in_process):
     assert calls[0][0][1:] == ["finra-regsho", "--data-root", "data", "--dry-run"]
 
 
+def test_finnhub_job_runs_the_pass_then_earnings_then_consensus_before_the_deadline(tmp_path):
+    """company_analysis US port (8f 2026-10-15): one daily Finnhub run — the pass (with the interest scope when the
+    runner pairs are given), the earnings, then the consensus commit; every read stops at 08:25 KST of the run's Seoul
+    day; a run started after it reads nothing (the analysis lake takes no writes in the KR session)."""
+    from datetime import UTC, datetime
+
+    module = _load("finnhub")
+    bins = {name: tmp_path / f"{name}.exe" for name in ("surface", "filings", "compute")}
+    for path in bins.values():
+        path.write_text("", encoding="utf-8")
+    calls: list[list[str]] = []
+
+    def step(command, kind, log):
+        calls.append(list(command))
+        return 0
+
+    base = ["--env-file", str(tmp_path / "trade.env"), "--data-root", str(tmp_path / "data"),
+            "--surface-bin", str(bins["surface"]), "--filings-bin", str(bins["filings"]),
+            "--compute-bin", str(bins["compute"])]  # fmt: skip
+    at = datetime(2026, 10, 14, 22, 0, tzinfo=UTC)  # 2026-10-15 07:00 KST
+    deadline = str(int(datetime(2026, 10, 14, 23, 25, tzinfo=UTC).timestamp()) * 1_000_000_000)
+    paired = [*base, "--runtime-state", "S", "--shadow-config", "C"]
+    assert module.main(paired, clock=lambda: at, step=step) == 0
+    steps = ["interest-symbols", "finnhub-pass", "finnhub-earnings", "consensus"]
+    assert [c[1] for c in calls] == steps
+    pass_call, earnings_call = calls[1], calls[2]
+    assert pass_call[pass_call.index("--deadline-ns") + 1] == deadline
+    assert pass_call[pass_call.index("--symbols-file") + 1].endswith("scope_US.txt")
+    assert "--symbols-file" not in earnings_call
+    assert earnings_call[earnings_call.index("--deadline-ns") + 1] == deadline
+    calls.clear()
+    assert module.main(base, clock=lambda: at, step=step) == 0
+    assert [c[1] for c in calls] == ["finnhub-pass", "finnhub-earnings", "consensus"]
+    assert "--symbols-file" not in calls[0]
+    calls.clear()
+    late = datetime(2026, 10, 14, 23, 30, tzinfo=UTC)  # 08:30 KST
+    assert module.main(base, clock=lambda: late, step=step) == 0
+    assert calls == []
+
+
 def test_open_data_takes_a_name_the_file_lacks_from_the_process_environment(in_process):
     """2026-10-03 첫 실행: ``us_fsds``/``us_nport`` 가 ``names loaded []`` 로 SEC_USER_AGENT 없이 돌았다 — 그 이름은
     ``trade.env`` 줄이 아니라 사용자 환경변수였고(기존 SEC 수집기는 ``os.environ`` + env-file 로 읽는다), 래퍼는 파일만 봤다."""

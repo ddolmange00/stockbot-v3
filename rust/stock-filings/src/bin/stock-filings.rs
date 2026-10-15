@@ -28,10 +28,19 @@
 //!      --max-calls requests (capped at the daily limit); DART_API_KEY alone from the env file,
 //!      never printed; --dry-run plans, no call)
 //! stock-filings finnhub-earnings --data-root <data> --env-file <env> [--max-calls 600]
-//!     [--dry-run]
+//!     [--deadline-ns N] [--dry-run]
 //!     (RPT-N3: Finnhub /stock/earnings of the US instruments never read or read a week ago ->
-//!      provider_cache source=finnhub earnings_<ticker>_<day>; a request a 1.1 s;
-//!      FINNHUB_API_KEY alone from the env file, never printed; --dry-run plans, no call)
+//!      provider_cache source=finnhub earnings_<ticker>_<day>; a request a 1.25 s (the shared
+//!      pace); no request started past --deadline-ns; FINNHUB_API_KEY alone from the env file,
+//!      never printed; --dry-run plans, no call)
+//! stock-filings finnhub-pass --data-root <data> --env-file <env> [--symbols-file <file>]
+//!     [--max-calls 3000] [--deadline-ns N] [--dry-run]
+//!     (the company_analysis US coverage — the stored US analyses and the file's interest
+//!      symbols — Finnhub /stock/recommendation every 7 days and /stock/profile2 every 30 days,
+//!      a never-read ticker on the day its hash falls -> provider_cache source=finnhub
+//!      recommendation_<ticker>_<day> / profile_<ticker>_<day>; the oldest due first, a request a
+//!      1.25 s, none started past --deadline-ns (the rest = the next pass); FINNHUB_API_KEY alone
+//!      from the env file, never printed; --dry-run plans, no call)
 //! stock-filings dart-ownership --data-root <data> --env-file <env> --symbols-file <file>
 //!     [--max-calls 500] [--dry-run]
 //!     (RPT-N5: OpenDART elestock + majorstock of each KR instrument in the file not read today,
@@ -124,7 +133,10 @@ const USAGE: &str = "stock-filings treasury-yields --data-root <data> [--years 2
                      --data-root <data> --env-file <env> [--max-calls 2000] [--dry-run] | \
                      stock-filings sec-facts --data-root <data> --env-file <env> \
                      [--max-calls 6000] [--dry-run] | stock-filings finnhub-earnings \
-                     --data-root <data> --env-file <env> [--max-calls 600] [--dry-run] | \
+                     --data-root <data> --env-file <env> [--max-calls 600] [--deadline-ns N] \
+                     [--dry-run] | stock-filings finnhub-pass --data-root <data> \
+                     --env-file <env> [--symbols-file <file>] [--max-calls 3000] \
+                     [--deadline-ns N] [--dry-run] | \
                      stock-filings kis-consensus --data-root <data> --env-file <env> \
                      --token-cache-dir <dir> [--rest-rate N] [--max-calls 3000] [--dry-run] | \
                      stock-filings dart-ownership --data-root <data> --env-file <env> \
@@ -166,6 +178,7 @@ fn main() -> ExitCode {
         Some("dart-statements") => dart_statements(args),
         Some("sec-facts") => sec_facts(args),
         Some("finnhub-earnings") => finnhub_earnings(args),
+        Some("finnhub-pass") => finnhub_pass(args),
         Some("kis-consensus") => kis_consensus(args),
         Some("dart-ownership") => dart_ownership(args),
         Some("dart-dilution") => dart_dilution(args),
@@ -1334,6 +1347,7 @@ fn finnhub_earnings(mut args: impl Iterator<Item = String>) -> ExitCode {
 
     let (mut data_root, mut env_file, mut max_calls, mut dry_run) =
         (None::<PathBuf>, None::<PathBuf>, 600_usize, false);
+    let mut deadline_ns = None::<i64>;
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--data-root" => data_root = args.next().map(PathBuf::from),
@@ -1342,6 +1356,13 @@ fn finnhub_earnings(mut args: impl Iterator<Item = String>) -> ExitCode {
                 Some(value) if value > 0 => max_calls = value,
                 _ => {
                     eprintln!("--max-calls needs a positive count; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--deadline-ns" => match args.next().and_then(|v| v.parse::<i64>().ok()) {
+                Some(value) => deadline_ns = Some(value),
+                None => {
+                    eprintln!("--deadline-ns needs an instant (UTC ns); {USAGE}");
                     return ExitCode::from(1);
                 }
             },
@@ -1417,7 +1438,14 @@ fn finnhub_earnings(mut args: impl Iterator<Item = String>) -> ExitCode {
         return source_error("FINNHUB_HTTP_CLIENT");
     };
     let outcome = runtime.block_on(run(
-        &lake, &client, token, &tickers, max_calls, today, now_ns,
+        &lake,
+        &client,
+        token,
+        &tickers,
+        max_calls,
+        deadline_ns,
+        today,
+        now_ns,
     ));
     match outcome {
         Ok(done) => {
@@ -1430,7 +1458,157 @@ fn finnhub_earnings(mut args: impl Iterator<Item = String>) -> ExitCode {
                     "left": done.left,
                 })
             );
-            if done.failed.is_empty() && done.stopped.is_none() {
+            if done.failed.is_empty() && matches!(done.stopped, None | Some("DEADLINE")) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            }
+        }
+        Err(why) => lake_error(why),
+    }
+}
+
+/// `finnhub-pass` (module doc, `stock_filings::finnhub_pass`): exit 0 = done (a deadline stop
+/// included — the next pass reads the rest) · 2 = the key refused, the rate limit, a read failed ·
+/// 3 = the lake · 1 = usage.
+#[allow(clippy::too_many_lines)]
+fn finnhub_pass(mut args: impl Iterator<Item = String>) -> ExitCode {
+    use stock_filings::finnhub_pass::{Read, TIMEOUT, coverage, held, plan, run};
+
+    let (mut data_root, mut env_file, mut symbols_file) =
+        (None::<PathBuf>, None::<PathBuf>, None::<PathBuf>);
+    let (mut max_calls, mut deadline_ns, mut dry_run) = (3_000_usize, None::<i64>, false);
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--data-root" => data_root = args.next().map(PathBuf::from),
+            "--env-file" => env_file = args.next().map(PathBuf::from),
+            "--symbols-file" => symbols_file = args.next().map(PathBuf::from),
+            "--max-calls" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
+                Some(value) if value > 0 => max_calls = value,
+                _ => {
+                    eprintln!("--max-calls needs a positive count; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--deadline-ns" => match args.next().and_then(|v| v.parse::<i64>().ok()) {
+                Some(value) => deadline_ns = Some(value),
+                None => {
+                    eprintln!("--deadline-ns needs an instant (UTC ns); {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--dry-run" => dry_run = true,
+            other => {
+                eprintln!("unknown flag {other}; {USAGE}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let Some(data_root) = data_root else {
+        eprintln!("--data-root required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    let lake = data_root.join("lake").join("analysis");
+    let lake_error = |why: String| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "finnhub-pass", "lake_error": why})
+        );
+        ExitCode::from(3)
+    };
+    let analysed: Vec<String> = match stock_analysis::deep::index(&lake, "US") {
+        Ok(index) => index.into_iter().map(|identity| identity.symbol).collect(),
+        Err(e) => return lake_error(format!("analysis_deep US: {e}")),
+    };
+    let interest = match &symbols_file {
+        Some(path) => match stock_filings::scope::read_symbols(path) {
+            Ok(symbols) => symbols,
+            Err(why) => {
+                eprintln!("--symbols-file unreadable: {why}");
+                return ExitCode::from(1);
+            }
+        },
+        None => Vec::new(),
+    };
+    let (analysed_n, interest_n) = (analysed.len(), interest.len());
+    let tickers = coverage(analysed, interest);
+    let mut held_by = std::collections::BTreeMap::new();
+    for read in Read::ALL {
+        match held(&lake, read) {
+            Ok(days) => {
+                held_by.insert(read, days);
+            }
+            Err(why) => return lake_error(why),
+        }
+    }
+    let today = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(now_ns())
+        .with_timezone(&chrono_tz::America::New_York)
+        .date_naive();
+    let planned = plan(&tickers, &held_by, today);
+    let reads: usize = planned.iter().map(|(_, reads)| reads.len()).sum();
+    if dry_run || planned.is_empty() {
+        println!(
+            "{}",
+            serde_json::json!({
+                "producer": "finnhub-pass", "coverage": tickers.len(), "analysed": analysed_n,
+                "interest": interest_n, "planned": planned.len(), "reads": reads,
+                "dry_run": dry_run,
+            })
+        );
+        return ExitCode::SUCCESS;
+    }
+    let source_error = |why: &str| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "finnhub-pass", "error": why})
+        );
+        ExitCode::from(2)
+    };
+    let Some(env_file) = env_file else {
+        eprintln!("--env-file required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    // The key is read by name and goes into the query only — no line carries it.
+    let Ok(file) = stock_stream::config::EnvFile::read(&env_file) else {
+        return source_error("FINNHUB_ENV_FILE_UNREADABLE");
+    };
+    let Some(token) = file
+        .get("FINNHUB_API_KEY")
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+    else {
+        return source_error("FINNHUB_API_KEY_MISSING");
+    };
+    let runtime = match runtime() {
+        Ok(runtime) => runtime,
+        Err(code) => return code,
+    };
+    let Ok(client) = reqwest::Client::builder().timeout(TIMEOUT).build() else {
+        return source_error("FINNHUB_HTTP_CLIENT");
+    };
+    let outcome = runtime.block_on(run(
+        &lake,
+        &client,
+        token,
+        &planned,
+        max_calls,
+        deadline_ns,
+        today,
+        now_ns,
+    ));
+    match outcome {
+        Ok(done) => {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "producer": "finnhub-pass", "coverage": tickers.len(),
+                    "analysed": analysed_n, "interest": interest_n,
+                    "planned": done.planned, "reads": done.reads, "calls": done.calls,
+                    "kept": done.kept, "empty": done.empty, "failed": done.failed,
+                    "stopped": done.stopped, "left": done.left,
+                })
+            );
+            if done.failed.is_empty() && matches!(done.stopped, None | Some("DEADLINE")) {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(2)
