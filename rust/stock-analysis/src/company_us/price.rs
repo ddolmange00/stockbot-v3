@@ -18,7 +18,8 @@
 //!   did.
 //! * **Price** — never LIVE, `price_as_of` = the cutoff (the contract: the basis cutoff ≤ the price
 //!   as-of), `provider_asof` = the print's own instant:
-//!   - in a regular session: the latest completed minute the lake's `bars` M1 holds for it
+//!   - in a regular session: the latest completed minute the lake holds for it — the REST tape
+//!     (`bars_rest`) in the session, the minute history (`bars`) after it ([`MINUTE_DATASETS`])
 //!     (REFERENCE · `REGULAR`); none yet → the last session's close (REFERENCE ·
 //!     `CLOSED_REFERENCE`);
 //!   - between sessions: the last completed session's close — its D1 bar, else its last regular
@@ -280,9 +281,35 @@ pub fn read_daily_book(canonical: &Path, symbols: &[String], cutoff_ns: i64) -> 
     Ok(book)
 }
 
+/// The regular-session minute datasets, by precedence at an equal minute: the provider's minute
+/// history (`bars`, written after the day) over the collector's REST tape (`bars_rest`, written in
+/// the session — `stock_stream::tape`). Extended-session and NXT minutes live elsewhere
+/// (`bars_ext` · `bars_rest_ext` · `bars_nxt`) and are never a regular print.
+pub const MINUTE_DATASETS: [(&str, u8); 2] = [("bars", 1), ("bars_rest", 0)];
+
+/// The partitions of `dataset`'s M1 day `base` holding a committed generation: the day itself or
+/// its `bucket=NN` children.
+fn minute_partitions(canonical: &Path, dataset: &str, base: &str) -> Result<Vec<String>> {
+    let dir = layout::partition_dir(canonical, dataset, base)?;
+    if layout::read_current(&dir)?.is_some() {
+        return Ok(vec![base.to_string()]);
+    }
+    let mut out = Vec::new();
+    for (name, is_dir) in layout::list_dir(&dir)? {
+        if is_dir
+            && name.starts_with("bucket=")
+            && layout::read_current(&dir.join(&name))?.is_some()
+        {
+            out.push(format!("{base}/{name}"));
+        }
+    }
+    Ok(out)
+}
+
 /// The latest completed minute of `symbol` inside the regular session `bounds` of `day` in the
-/// lake's `bars` M1, knowable and received by the cutoff: `(close, minute end ns)`. `None` when the
-/// lake holds none.
+/// lake's regular minutes ([`MINUTE_DATASETS`]), knowable and received by the cutoff and received
+/// after the minute ended (a row received before its end is a forming minute): `(close, minute end
+/// ns)`. `None` when the lake holds none.
 ///
 /// # Errors
 ///
@@ -293,27 +320,20 @@ pub fn last_minute(
     day: i32,
     bounds: (i64, i64),
 ) -> Result<Option<(f64, i64)>> {
-    let base = format!("market=US/tf=M1/date={}", date_label(day));
-    let dir = layout::partition_dir(canonical, "bars", &base)?;
-    let mut partitions = Vec::new();
-    if layout::read_current(&dir)?.is_some() {
-        partitions.push(base.clone());
-    } else {
-        for (name, is_dir) in layout::list_dir(&dir)? {
-            if is_dir
-                && name.starts_with("bucket=")
-                && layout::read_current(&dir.join(&name))?.is_some()
-            {
-                partitions.push(format!("{base}/{name}"));
-            }
+    let base = format!("market={}/tf=M1/date={}", super::MARKET, date_label(day));
+    let mut reads = Vec::new();
+    for (dataset, rank) in MINUTE_DATASETS {
+        for partition in minute_partitions(canonical, dataset, &base)? {
+            reads.push((dataset, rank, partition));
         }
     }
-    // ts → (revision, close) — of each minute the highest revision.
-    let mut best: BTreeMap<i64, (u32, f64)> = BTreeMap::new();
-    for partition in partitions {
+    // ts → (dataset rank, revision, close) — of each minute the history's, then the highest
+    // revision.
+    let mut best: BTreeMap<i64, (u8, u32, f64)> = BTreeMap::new();
+    for (dataset, rank, partition) in reads {
         let read = read_partition_where(
             canonical,
-            "bars",
+            dataset,
             &partition,
             Verify::Sha256,
             StringEq {
@@ -323,7 +343,7 @@ pub fn last_minute(
         )?;
         if let Some(q) = read.quarantined.first() {
             return Err(invalid(format!(
-                "bars/{partition}: {} did not verify ({})",
+                "{dataset}/{partition}: {} did not verify ({})",
                 q.path, q.reason
             )));
         }
@@ -349,15 +369,16 @@ pub fn last_minute(
                     || end > bounds.1
                     || end > request.cutoff_ns
                     || available.value(i) > request.cutoff_ns
+                    || available.value(i) < end
                     || ingested.is_some_and(|c| !c.is_null(i) && c.value(i) > request.cutoff_ns)
                 {
                     continue;
                 }
                 let value = close.value(i) as f64 / 10_f64.powi(i32::from(scale.value(i)));
-                let rev = revision.value(i);
-                let slot = best.entry(ts.value(i)).or_insert((rev, value));
-                if rev >= slot.0 {
-                    *slot = (rev, value);
+                let key = (rank, revision.value(i));
+                let slot = best.entry(ts.value(i)).or_insert((key.0, key.1, value));
+                if key >= (slot.0, slot.1) {
+                    *slot = (key.0, key.1, value);
                 }
             }
         }
@@ -365,7 +386,7 @@ pub fn last_minute(
     Ok(best
         .iter()
         .next_back()
-        .map(|(ts, (_, close))| (*close, ts + 60 * NS))
+        .map(|(ts, (_, _, close))| (*close, ts + 60 * NS))
         .filter(|(close, _)| close.is_finite() && *close > 0.0))
 }
 
