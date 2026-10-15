@@ -48,10 +48,62 @@ const HEAVY_STRENGTH: f64 = 0.15;
 const HEAVY_DIST_ATR: f64 = 1.0;
 const MIN_ZONE_SESSIONS: usize = 3;
 const MAX_BINS: usize = 600;
+const VALUE_AREA_FRACTION: f64 = 0.70;
 
-/// `compute_overhead_supply(bars, price=close, atr=wilder_atr(bars, 14))`'s
-/// bucket; `None` where the legacy returns `None`.
-pub fn overhead_supply(bars: &[Ohlcv], price: f64, atr: f64) -> Option<OverheadBucket> {
+/// The nearest overhead supply zone of an [`OverheadSupply`] (`OverheadSupplyResult`'s zone
+/// fields).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SupplyZone {
+    /// `zone_lo`.
+    pub lo: f64,
+    /// `zone_hi`.
+    pub hi: f64,
+    /// `zone_strength` — the zone's volume over the window's, in (0, 1].
+    pub strength: f64,
+    /// `dist_atr` — `(zone_lo - price) / atr`.
+    pub dist_atr: f64,
+}
+
+/// `OverheadSupplyResult`: the bucket and, unless CLEAR, its zone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverheadSupply {
+    /// The bucket.
+    pub bucket: OverheadBucket,
+    /// The zone (`None` = CLEAR).
+    pub zone: Option<SupplyZone>,
+}
+
+/// `ValueAreaResult`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ValueArea {
+    /// Point of control — the centre of the heaviest bin.
+    pub poc: f64,
+    /// Value-area high — the upper edge of its highest bin.
+    pub vah: f64,
+    /// Value-area low — the lower edge of its lowest bin.
+    pub val: f64,
+}
+
+/// `_VapHistogram`: the daily-OHLCV imputed volume-at-price histogram both readers share.
+struct VapHistogram {
+    range_lo: f64,
+    bin_width: f64,
+    n_bins: usize,
+    vols: Vec<f64>,
+    total_vol: f64,
+}
+
+impl VapHistogram {
+    /// `min(max(int((pr - lo) / w), 0), n - 1)`: `int` truncates toward 0.
+    fn bin_index(&self, pr: f64) -> usize {
+        let raw = ((pr - self.range_lo) / self.bin_width).trunc();
+        let clamped = if raw < 0.0 { 0.0 } else { raw };
+        (clamped as usize).min(self.n_bins - 1)
+    }
+}
+
+/// `_build_vap_histogram` over the trailing [`LOOKBACK_DAYS`] bars; `None` where the legacy is.
+fn vap_histogram(bars: &[Ohlcv], price: f64, atr: f64) -> Option<VapHistogram> {
     let window = &bars[bars.len().saturating_sub(LOOKBACK_DAYS)..];
     if window.len() < MIN_BARS || !finite_valid(window) {
         return None;
@@ -77,40 +129,58 @@ pub fn overhead_supply(bars: &[Ohlcv], price: f64, atr: f64) -> Option<OverheadB
     if n_bins < 1 {
         return None;
     }
-    let bin_index = |pr: f64| -> usize {
-        // `min(max(int((pr - lo) / w), 0), n - 1)`: `int` truncates toward 0.
-        let raw = ((pr - range_lo) / bin_width).trunc();
-        let clamped = if raw < 0.0 { 0.0 } else { raw };
-        (clamped as usize).min(n_bins - 1)
+    let mut hist = VapHistogram {
+        range_lo,
+        bin_width,
+        n_bins,
+        vols: vec![0.0_f64; n_bins],
+        total_vol: 0.0,
     };
-    let mut vols = vec![0.0_f64; n_bins];
     for b in window {
         if b.high <= b.low {
-            vols[bin_index(b.close)] += b.volume;
+            let i = hist.bin_index(b.close);
+            hist.vols[i] += b.volume;
             continue;
         }
         let span = b.high - b.low;
-        for i in bin_index(b.low)..=bin_index(b.high) {
+        for i in hist.bin_index(b.low)..=hist.bin_index(b.high) {
             let bin_lo = range_lo + i as f64 * bin_width;
             let overlap = b.high.min(bin_lo + bin_width) - b.low.max(bin_lo);
             if overlap > 0.0 {
-                vols[i] += b.volume * (overlap / span);
+                hist.vols[i] += b.volume * (overlap / span);
             }
         }
     }
-    let total_vol = py_sum(vols.iter().copied());
-    if !(total_vol > 0.0) {
-        return None;
-    }
+    hist.total_vol = py_sum(hist.vols.iter().copied());
+    (hist.total_vol > 0.0).then_some(hist)
+}
+
+/// `compute_overhead_supply(bars, price=close, atr=wilder_atr(bars, 14))`'s
+/// bucket; `None` where the legacy returns `None`.
+pub fn overhead_supply(bars: &[Ohlcv], price: f64, atr: f64) -> Option<OverheadBucket> {
+    overhead_supply_zone(bars, price, atr).map(|supply| supply.bucket)
+}
+
+/// `compute_overhead_supply(bars, price=price, atr=atr)` with the default params: the bucket and
+/// the nearest zone above the price; `None` where the legacy returns `None`.
+pub fn overhead_supply_zone(bars: &[Ohlcv], price: f64, atr: f64) -> Option<OverheadSupply> {
+    let hist = vap_histogram(bars, price, atr)?;
+    let window = &bars[bars.len().saturating_sub(LOOKBACK_DAYS)..];
+    let clear = OverheadSupply {
+        bucket: OverheadBucket::Clear,
+        zone: None,
+    };
+    let (range_lo, bin_width, n_bins, vols) =
+        (hist.range_lo, hist.bin_width, hist.n_bins, &hist.vols);
     let overhead: Vec<usize> = (0..n_bins)
         .filter(|&i| range_lo + i as f64 * bin_width >= price)
         .collect();
     if overhead.is_empty() {
-        return Some(OverheadBucket::Clear);
+        return Some(clear);
     }
     let overhead_mean = py_sum(overhead.iter().map(|&i| vols[i])) / overhead.len() as f64;
     if !(overhead_mean > 0.0) {
-        return Some(OverheadBucket::Clear);
+        return Some(clear);
     }
     let floor_i = overhead[0];
     let threshold = overhead_mean * PROMINENCE_MULT;
@@ -124,7 +194,7 @@ pub fn overhead_supply(bars: &[Ohlcv], price: f64, atr: f64) -> Option<OverheadB
         .copied()
         .find(|&i| vols[i] >= threshold && is_local_max(i))
     else {
-        return Some(OverheadBucket::Clear);
+        return Some(clear);
     };
     let half = vols[peak_i] * 0.5;
     let mut lo_i = peak_i;
@@ -137,13 +207,13 @@ pub fn overhead_supply(bars: &[Ohlcv], price: f64, atr: f64) -> Option<OverheadB
     }
     let zone_lo = range_lo + lo_i as f64 * bin_width;
     let zone_hi = range_lo + (hi_i + 1) as f64 * bin_width;
-    let strength = py_sum(vols[lo_i..=hi_i].iter().copied()) / total_vol;
+    let strength = py_sum(vols[lo_i..=hi_i].iter().copied()) / hist.total_vol;
     let dist_atr = (zone_lo - price) / atr;
     let zone_sessions = window
         .iter()
         .filter(|b| {
             if b.high <= b.low {
-                let i = bin_index(b.close);
+                let i = hist.bin_index(b.close);
                 lo_i <= i && i <= hi_i
             } else {
                 b.high.min(zone_hi) - b.low.max(zone_lo) > 0.0
@@ -153,11 +223,81 @@ pub fn overhead_supply(bars: &[Ohlcv], price: f64, atr: f64) -> Option<OverheadB
     let heavy = strength >= HEAVY_STRENGTH
         && dist_atr <= HEAVY_DIST_ATR
         && zone_sessions >= MIN_ZONE_SESSIONS;
-    Some(if heavy {
-        OverheadBucket::Heavy
-    } else {
-        OverheadBucket::Light
+    Some(OverheadSupply {
+        bucket: if heavy {
+            OverheadBucket::Heavy
+        } else {
+            OverheadBucket::Light
+        },
+        zone: Some(SupplyZone {
+            lo: zone_lo,
+            hi: zone_hi,
+            strength,
+            dist_atr,
+        }),
     })
+}
+
+/// `compute_value_area(bars, price=price, atr=atr)` with the default params: the 70 % value area
+/// of the same histogram ([`overhead_supply_zone`]'s); `None` where the legacy returns `None`.
+///
+/// POC = the heaviest bin, at a tie the one whose centre is nearest the range's middle (then the
+/// lower index); the area grows by two-bin sums, the larger side first, up first at a tie.
+pub fn value_area(bars: &[Ohlcv], price: f64, atr: f64) -> Option<ValueArea> {
+    let hist = vap_histogram(bars, price, atr)?;
+    let (range_lo, bin_width, n_bins, vols) =
+        (hist.range_lo, hist.bin_width, hist.n_bins, &hist.vols);
+    let max_vol = max_of(vols.iter().copied());
+    let center = range_lo + n_bins as f64 * bin_width / 2.0;
+    let mut poc_i: Option<usize> = None;
+    let mut best_dist = f64::INFINITY;
+    for i in 0..n_bins {
+        if vols[i] < max_vol {
+            continue;
+        }
+        let dist = (range_lo + (i as f64 + 0.5) * bin_width - center).abs();
+        if dist < best_dist {
+            best_dist = dist;
+            poc_i = Some(i);
+        }
+    }
+    let poc_i = poc_i?;
+    let target = hist.total_vol * VALUE_AREA_FRACTION;
+    let (mut lo_i, mut hi_i) = (poc_i, poc_i);
+    let mut running = vols[poc_i];
+    while running < target && (lo_i > 0 || hi_i < n_bins - 1) {
+        let up = if hi_i < n_bins - 1 {
+            vols[hi_i + 1] + if hi_i + 2 < n_bins { vols[hi_i + 2] } else { 0.0 }
+        } else {
+            -1.0
+        };
+        let down = if lo_i > 0 {
+            vols[lo_i - 1] + if lo_i >= 2 { vols[lo_i - 2] } else { 0.0 }
+        } else {
+            -1.0
+        };
+        if up < 0.0 && down < 0.0 {
+            break;
+        }
+        if up >= down {
+            for _ in 0..2.min(n_bins - 1 - hi_i) {
+                hi_i += 1;
+                running += vols[hi_i];
+            }
+        } else {
+            for _ in 0..2.min(lo_i) {
+                lo_i -= 1;
+                running += vols[lo_i];
+            }
+        }
+    }
+    let poc = range_lo + (poc_i as f64 + 0.5) * bin_width;
+    let vah = range_lo + (hi_i + 1) as f64 * bin_width;
+    let val = range_lo + lo_i as f64 * bin_width;
+    [poc, vah, val]
+        .iter()
+        .all(|v| v.is_finite() && *v > 0.0)
+        .then_some(ValueArea { poc, vah, val })
 }
 
 // ── KRX limit-up distance ───────────────────────────────────────────────────

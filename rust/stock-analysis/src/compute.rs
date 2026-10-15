@@ -148,25 +148,25 @@ pub struct Inputs<'a> {
 
 /// One instrument's resolved identity.
 #[derive(Clone, Debug, Default)]
-struct Identity {
-    name: Option<String>,
-    name_local: Option<String>,
-    sector: Option<String>,
-    sector_code: Option<String>,
-    industry: Option<String>,
-    board: Option<String>,
-    issuer_code: Option<String>,
+pub(crate) struct Identity {
+    pub(crate) name: Option<String>,
+    pub(crate) name_local: Option<String>,
+    pub(crate) sector: Option<String>,
+    pub(crate) sector_code: Option<String>,
+    pub(crate) industry: Option<String>,
+    pub(crate) board: Option<String>,
+    pub(crate) issuer_code: Option<String>,
     /// The fiscal month the reference states (KR, the KIS master's).
-    fiscal_month: Option<i32>,
-    sources: Vec<String>,
-    listed_shares: Option<(f64, String, i32)>,
-    market_cap_ref: Option<(f64, String, i32)>,
-    book: Option<(f64, Option<f64>, String, i32)>,
-    ttm_net_income: Option<(f64, i32)>,
-    value_master: Option<(Option<f64>, Option<f64>, i32)>,
-    newest_as_of: Option<i32>,
-    known_ns: i64,
-    valuation_refs: BTreeMap<&'static str, Value>,
+    pub(crate) fiscal_month: Option<i32>,
+    pub(crate) sources: Vec<String>,
+    pub(crate) listed_shares: Option<(f64, String, i32)>,
+    pub(crate) market_cap_ref: Option<(f64, String, i32)>,
+    pub(crate) book: Option<(f64, Option<f64>, String, i32)>,
+    pub(crate) ttm_net_income: Option<(f64, i32)>,
+    pub(crate) value_master: Option<(Option<f64>, Option<f64>, i32)>,
+    pub(crate) newest_as_of: Option<i32>,
+    pub(crate) known_ns: i64,
+    pub(crate) valuation_refs: BTreeMap<&'static str, Value>,
 }
 
 /// Output of one instrument.
@@ -190,7 +190,9 @@ fn source_order(market: &str, column: &str) -> &'static [&'static str] {
     }
 }
 
-fn resolve_identity(market: &str, rows: &[&ReferenceRow]) -> Identity {
+/// One instrument's identity from its reference rows: per column the stage-1 source order, the
+/// latest as-of per source (then the highest revision).
+pub(crate) fn resolve_identity(market: &str, rows: &[&ReferenceRow]) -> Identity {
     // Latest as-of per source (then highest revision).
     let mut latest: HashMap<&str, &ReferenceRow> = HashMap::new();
     for row in rows {
