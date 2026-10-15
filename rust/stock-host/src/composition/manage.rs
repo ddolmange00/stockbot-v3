@@ -10879,6 +10879,25 @@ fn emit_add(
             },
         ));
     }
+    // The pair's other lots (8th audit part B LOW, lead 6e 10-15): a machine add — a pyramid or a
+    // planned leg — buys above each one's stop and never beside one's armed breach, as a person's
+    // add and entry do (`pair_buy_refusal_of`); a person's lot beside the machine's included.
+    // Held `ADD_REFUSED` with that lot's code, the books untouched, judged again on the next
+    // call. A person's add was judged so before it got here (`human_add`).
+    if human.is_none()
+        && let Some((code, detail)) = work.pair_buy_refusal(lot, limit)
+    {
+        return Ok(Added::Held(
+            HoldReason::AddRefused,
+            Some(format!("{code}: {detail}")),
+            HoldEvidence {
+                leg: Some(rung.to_string()),
+                intent_id: Some(intent_id),
+                amounts: Vec::new(),
+                error: None,
+            },
+        ));
+    }
     // §9-1 (lead 6e 10-14): a live account's add held to its declared caps ([`live_add_room`]).
     // A clip goes for fewer shares through the reducer's own ceiling (`max_qty`; a pyramid's
     // shares were held to them when it was sized, `pyramid_add`), recorded; under one share
