@@ -959,3 +959,128 @@ fn the_binary_writes_a_plan_on_a_dry_run() {
     assert!(text.contains("R1_SEC_GENERATION_KEEP_2"));
     assert!(root.join("sec_ftd/generations/ftd_a/index.sqlite").exists());
 }
+
+/// `plan` with its `index`-th candidate (in plan order) renamed `path`.
+fn with_candidate_path(plan: &RetentionPlan, index: usize, path: &str) -> RetentionPlan {
+    let mut plan = plan.clone();
+    let candidate = plan
+        .rules
+        .iter_mut()
+        .flat_map(|rule| rule.candidates.iter_mut())
+        .nth(index)
+        .expect("candidate");
+    candidate.path = path.to_string();
+    plan
+}
+
+/// 8th audit part B (LOW): a plan path that could leave its root — `..`, absolute, a
+/// drive, a `\`, an empty or `.` segment — is refused by the preflight before it is
+/// joined onto the root, and nothing inside or outside the root is touched.
+#[test]
+fn a_plan_path_that_leaves_its_root_is_refused_by_the_preflight() {
+    let fixture = ApplyFixture::new("ftd_d");
+    let outside = TempRoot::new("retention-outside");
+    let victim = outside.write("victim.txt", "keep me");
+    for bad in [
+        "../victim.txt",
+        "sec_ftd/../../victim.txt",
+        "/etc/passwd",
+        "C:/Windows/win.ini",
+        "sec_ftd\\generations",
+        "",
+        "./tmpstale.tmp",
+        "sec_ftd//generations",
+    ] {
+        let plan = with_candidate_path(&fixture.plan, 0, bad);
+        let out = TempRoot::new("retention-escape-out");
+        let plan_path = write_plan(&plan, out.path()).expect("write plan");
+        let err = apply_plan(&ApplyRequest {
+            plan: &plan,
+            plan_path: &plan_path,
+            out_dir: out.path(),
+            ..fixture.request()
+        })
+        .expect_err("a path that leaves its root refuses the plan");
+        let MigrateError::PreflightFailed { failures } = &err else {
+            panic!("{bad:?}: expected a preflight refusal, got {err}");
+        };
+        assert!(
+            failures
+                .iter()
+                .any(|failure| failure.contains("the candidate path")),
+            "{bad:?}: {failures:?}"
+        );
+        assert!(
+            !out.join(JOURNAL_FILE).exists(),
+            "{bad:?}: no journal is begun"
+        );
+        assert!(
+            victim.exists(),
+            "{bad:?}: nothing outside the root is touched"
+        );
+    }
+    // An archive target is judged the same way.
+    let mut plan = fixture.plan.clone();
+    let moved = plan
+        .rules
+        .iter_mut()
+        .flat_map(|rule| rule.candidates.iter_mut())
+        .find(|candidate| candidate.action == CandidateAction::ArchiveMove)
+        .expect("an archive move");
+    moved.archive_target = Some("../outside/x.json".to_string());
+    let out = TempRoot::new("retention-escape-target");
+    let plan_path = write_plan(&plan, out.path()).expect("write plan");
+    let err = apply_plan(&ApplyRequest {
+        plan: &plan,
+        plan_path: &plan_path,
+        out_dir: out.path(),
+        ..fixture.request()
+    })
+    .expect_err("a target that leaves the archive root refuses the plan");
+    assert!(err.to_string().contains("the archive target"), "{err}");
+    assert!(
+        fixture.all_sources_present(),
+        "a refused apply mutates nothing"
+    );
+}
+
+/// 8th audit part B (LOW): `--resume` reloads the plan the journal names and joins its
+/// paths onto the root to settle an unconfirmed candidate; a plan whose path could leave
+/// the root is refused before that, even when the journal's digest binds it.
+#[test]
+fn a_resume_refuses_a_plan_path_that_leaves_its_root_before_settling_anything() {
+    let fixture = ApplyFixture::new("ftd_d");
+    apply_plan_with(&fixture.request(), ApplyStop::AfterCandidate(0))
+        .expect_err("the stop point ends the run");
+    let outside = TempRoot::new("retention-resume-outside");
+    let victim = outside.write("victim.txt", "keep me");
+    // The plan document rewritten with an escaping path, and the journal's digest
+    // rewritten to bind it: only the path rule stands between it and the root.
+    let old_digest = stock_migrate::bytes_sha256(&std::fs::read(&fixture.plan_path).expect("plan"));
+    let tampered = with_candidate_path(&fixture.plan, 1, "../../victim.txt");
+    write_plan(&tampered, fixture.out.path()).expect("rewrite plan");
+    let new_digest = stock_migrate::bytes_sha256(&std::fs::read(&fixture.plan_path).expect("plan"));
+    let journal = std::fs::read_to_string(fixture.journal()).expect("journal");
+    assert!(
+        journal.contains(&old_digest),
+        "the journal binds the plan by digest"
+    );
+    std::fs::write(fixture.journal(), journal.replace(&old_digest, &new_digest)).expect("rewrite");
+
+    let err = resume_apply(&fixture.journal(), &fixture.approval)
+        .expect_err("an escaping path refuses the resume");
+    let MigrateError::PreflightFailed { failures } = &err else {
+        panic!("expected a preflight refusal, got {err}");
+    };
+    assert!(
+        failures
+            .iter()
+            .any(|failure| failure.contains("../../victim.txt")),
+        "{failures:?}"
+    );
+    assert!(victim.exists());
+    assert!(
+        fixture.sources().iter().skip(1).all(|path| path.exists()),
+        "the rest of the plan is untouched"
+    );
+}
