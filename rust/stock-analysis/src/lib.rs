@@ -28,6 +28,7 @@ pub mod artifacts;
 pub mod bars;
 pub mod capture;
 pub mod charts;
+pub mod company_us;
 pub mod compute;
 pub mod consensus;
 pub mod core_screen;

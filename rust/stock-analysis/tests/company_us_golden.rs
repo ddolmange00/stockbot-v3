@@ -1,0 +1,286 @@
+//! The US company analysis document (`stock_analysis::company_us`) of a fixed draft — every
+//! section the assembler fills, built by its own pure functions — against the committed golden
+//! `tests/fixtures/company_us/AAPL.json`. The Python contract checks that golden
+//! (`tests/unit/test_company_us_golden.py`: `parse_company_analysis`, and `analysis_id` /
+//! `evidence_set_id` recomputed by the Python rules), so the Rust shapes and digests are pinned on
+//! both sides. Regenerate with `STOCK_ANALYSIS_UPDATE_GOLDEN=company_us`.
+
+use std::path::Path;
+
+use serde_json::json;
+use stock_analysis::company_us::fundamentals::{period_dict, piotroski_dict};
+use stock_analysis::company_us::research::{self, Component, nport_component_of};
+use stock_analysis::company_us::short::{ShortInterestInputs, flow_from, interest_from};
+use stock_analysis::company_us::{
+    Draft, Evidence, NO_CREDIT_BALANCE, NO_INVESTOR_FLOW, NO_SUPPLY, NOT_ASSEMBLED, Request,
+    finish, identity,
+};
+use stock_analysis::compute::piotroski_inputs;
+use stock_analysis::py_compat::PyValue;
+use stock_analysis::sec_13f::{FilingRow, HoldingRow, build};
+use stock_analysis::staging::PeriodRow;
+
+fn day(text: &str) -> i32 {
+    stock_analysis::time::parse_date(text).expect("date")
+}
+
+fn period(label: &str, kind: &str, year: i32, quarter: Option<i32>, revenue: f64, ni: f64) -> PeriodRow {
+    let mut numbers = vec![None; 25];
+    numbers[0] = Some(revenue);
+    numbers[1] = Some(ni * 1.2);
+    numbers[2] = Some(ni);
+    numbers[3] = Some(revenue * 2.0);
+    numbers[4] = Some(revenue);
+    numbers[5] = Some(revenue);
+    numbers[6] = Some(1_000.0);
+    numbers[7] = Some(ni * 1.1);
+    numbers[10] = Some(ni / (revenue * 2.0) * 100.0);
+    numbers[11] = Some(100.0);
+    numbers[12] = Some(150.0);
+    numbers[13] = Some(40.0);
+    PeriodRow {
+        instrument_id: "AAPL".to_string(),
+        market: "US".to_string(),
+        period: label.to_string(),
+        period_type: kind.to_string(),
+        fiscal_year: year,
+        fiscal_quarter: quarter,
+        statement_scope: "CONSOLIDATED".to_string(),
+        currency: "USD".to_string(),
+        unit: 1,
+        income_basis: Some(if quarter.is_some() { "QUARTER_3M" } else { "ANNUAL" }.to_string()),
+        cash_flow_basis: Some(if quarter.is_some() { "QUARTER_3M" } else { "ANNUAL" }.to_string()),
+        flow_receipt: None,
+        cash_flow_derivation: None,
+        coverage: 0.8,
+        proxy_fields: Vec::new(),
+        numbers,
+        source_id: "sec_edgar_companyfacts".to_string(),
+        source_revision: format!("sec:320193:{year}:{}:filed=2026-01-30", quarter.map_or("FY".to_string(), |q| format!("Q{q}"))),
+        available_date: Some(day("2026-01-30")),
+        ingested_at_ns: 0,
+        quality: "HEALTHY".to_string(),
+        revision: 0,
+    }
+}
+
+fn draft(request: &Request) -> Draft {
+    let pending = |s: &'static str| Evidence::unsupported(s, NOT_ASSEMBLED);
+    // identity
+    let identity_rev = "us_profile_0123456789abcdef01234567".to_string();
+    let identity_evidence = Evidence::usable(
+        "identity",
+        identity::SOURCE,
+        identity_rev.clone(),
+        vec![identity_rev],
+        &request.pit_cutoff,
+        false,
+        Some(1.0),
+        None,
+    );
+    let identity = identity::payload(
+        request,
+        "Apple Inc. Common Stock",
+        Some("Technology"),
+        Some("Computer Manufacturing"),
+        Some(3_512_000_000_000.0),
+        Some("NASDAQ"),
+    );
+    // fundamentals + piotroski
+    let rows = [
+        period("2025FY", "ANNUAL", 2025, None, 416_000_000_000.0, 112_000_000_000.0),
+        period("2024FY", "ANNUAL", 2024, None, 391_000_000_000.0, 93_700_000_000.0),
+        period("2026Q2", "QUARTERLY", 2026, Some(2), 94_000_000_000.0, 23_400_000_000.0),
+    ];
+    let periods: Vec<PyValue> = rows.iter().map(|r| period_dict(r).expect("period")).collect();
+    let members: Vec<String> = rows.iter().map(|r| r.source_revision.clone()).collect();
+    let fundamentals = Evidence::usable(
+        "fundamentals",
+        stock_analysis::company_us::fundamentals::SOURCE,
+        "sec_financial_0123456789abcdef01234567".to_string(),
+        members,
+        &request.pit_cutoff,
+        false,
+        Some(0.8),
+        None,
+    );
+    let annual: Vec<&PeriodRow> = rows.iter().filter(|r| r.period_type == "ANNUAL").collect();
+    let piotroski = stock_analysis::piotroski::score(&piotroski_inputs(&annual))
+        .map(|s| piotroski_dict(&s))
+        .ok();
+    // institutional ownership (the 13F reader's own builder)
+    let filings = vec![
+        FilingRow {
+            accession: "0000000001-26-000001".into(),
+            manager_cik: 1,
+            manager_name: "Manager One".into(),
+            form_type: "13F-HR".into(),
+            amendment_type: None,
+            report_period: day("2026-06-30"),
+            filing_date: day("2026-08-10"),
+        },
+        FilingRow {
+            accession: "0000000002-26-000001".into(),
+            manager_cik: 2,
+            manager_name: "Manager Two".into(),
+            form_type: "13F-HR".into(),
+            amendment_type: None,
+            report_period: day("2026-06-30"),
+            filing_date: day("2026-08-12"),
+        },
+    ];
+    let holdings = vec![HoldingRow {
+        cusip: "037833100".into(),
+        accession: "0000000001-26-000001".into(),
+        issuer_name: Some("APPLE INC".into()),
+        title_class: Some("COM".into()),
+        shares: (1_200_000, 0),
+        value: (300_000_000, 0),
+        lines: 1,
+    }];
+    let (snapshot, _) = build(
+        &filings,
+        &holdings,
+        "037833100",
+        request.cutoff_ns,
+        &|_| true,
+        "sec_13f:0123456789abcdef01234567",
+    )
+    .expect("13F");
+    let snapshot = snapshot.expect("snapshot");
+    let inst = Evidence::usable(
+        "institutional_ownership",
+        stock_analysis::company_us::ownership::SOURCE,
+        snapshot.source_revision.clone(),
+        vec![snapshot.source_revision.clone(), "sec_ftd:0123456789abcdef01234567".into()],
+        &request.pit_cutoff,
+        false,
+        Some(1.0),
+        Some(stock_analysis::company_us::ownership::NOTE.to_string()),
+    );
+    let inst_payload = PyValue::from(&serde_json::to_value(&snapshot).expect("json"));
+    // short interest and flow
+    let short = interest_from(
+        request,
+        &ShortInterestInputs {
+            day: day("2026-09-30"),
+            current: 120_000_000.0,
+            previous: Some(110_000_000.0),
+            change: Some(9.09),
+            denominator: 14_800_000_000.0,
+            basis: "SEC_COMMON_OUTSTANDING".into(),
+            denominator_date: "2026-07-18".into(),
+        },
+    );
+    let flow = flow_from(request, day("2026-10-14"), 2_100_000.5, 5_000_000.0, &mut vec!["Q".into(), "N".into()]);
+    // us_research: FTD and N-PORT components, the others not assembled
+    let ftd = Component {
+        key: "fails_to_deliver",
+        label: "인도 실패 잔고".into(),
+        source: "SEC Fails-to-Deliver".into(),
+        cadence: "semi-monthly publication / daily balances".into(),
+        health: "LIVE",
+        as_of: Some("2026-10-01T12:00:00+00:00".into()),
+        revision: Some("sec_ftd:0123456789abcdef01234567".into()),
+        records: vec![research::record(
+            "ftd:AAPL:2026-09-29:037833100",
+            "FTD_BALANCE",
+            "AAPL 미결제 인도 잔고",
+            "2026-09-29",
+            research::FTD_PAGE,
+            vec![
+                research::metric("quantity", "미결제 수량", PyValue::Int(1200), Some("shares")),
+                research::metric("price", "전일 종가", PyValue::Float(210.5), Some("USD")),
+                research::metric("cusip", "CUSIP", PyValue::from("037833100"), None),
+            ],
+            Some("SEC/NSCC 일별 누적 잔고이며 신규 실패량·공매도 원인·불법 공매 증거가 아닙니다."),
+        )],
+        record_ids: vec!["ftd:AAPL:2026-09-29:037833100".into()],
+        blank_reason: None,
+        coverage: Some(1.0),
+    };
+    let nport = nport_component_of(
+        &json!({
+            "lag": "가장 늦은 보고일 2026-06-30.", "coverage_gaps": [],
+            "summary": {"latest_available_at_ns": 1_791_389_601_000_000_000_i64,
+                        "report_dates": {"from": "2026-06-30", "to": "2026-06-30"}},
+            "funds": [{"holder_key": "S0000000A", "holder_name": "A FUND", "ticker": "VTI", "status": "ADDED",
+                       "current": {"report_date": "2026-06-30", "filing_date": "2026-08-27",
+                                   "accession": "0000000000-26-000010",
+                                   "shares": {"raw": 10, "scale": 0, "n": 1},
+                                   "value_usd": {"raw": 2105, "scale": 0, "n": 1}},
+                       "shares_change": {"raw": 2, "scale": 0, "n": 2},
+                       "pct_of_outstanding": {"value": 0.001}, "weight_in_fund": {"value": 0.05}}],
+            "by_report_month": [{"report_month": "2026-06"}],
+        }),
+        20,
+        &request.pit_cutoff,
+    );
+    let components: Vec<Component> = research::KEYS
+        .iter()
+        .map(|key| match *key {
+            "fails_to_deliver" => ftd.clone(),
+            "fund_holdings" => nport.clone(),
+            other => Component::unavailable(other, NOT_ASSEMBLED, false),
+        })
+        .collect();
+    let us_research = research::section(request, components).expect("research");
+    Draft {
+        sections: vec![
+            identity_evidence,
+            pending("business"),
+            fundamentals,
+            pending("disclosures"),
+            pending("price_bars"),
+            pending("news"),
+            Evidence::unsupported("ownership", NO_SUPPLY),
+            short.evidence,
+            pending("consensus"),
+            Evidence::unsupported("investor_flow", NO_INVESTOR_FLOW),
+            flow.evidence,
+            pending("derived_metrics"),
+            pending("governance"),
+            Evidence::unsupported("credit_balance", NO_CREDIT_BALANCE),
+            inst,
+            pending("earnings_event"),
+            us_research.evidence,
+        ],
+        identity,
+        business_facts: Vec::new(),
+        financial_periods: periods,
+        disclosures: Vec::new(),
+        market_snapshot: None,
+        supply_snapshot: None,
+        short_interest: Some(short.payload),
+        news: Vec::new(),
+        technicals: None,
+        consensus: None,
+        investor_flow: None,
+        short_flow: Some(flow.payload),
+        derived_metrics: None,
+        piotroski,
+        piotroski_blank: None,
+        governance: None,
+        credit_balance: None,
+        institutional_ownership: Some(inst_payload),
+        upcoming_earnings: None,
+        us_research: Some(us_research.payload),
+    }
+}
+
+#[test]
+fn the_document_of_a_fixed_draft_is_the_golden() {
+    // 2026-10-15T07:21:03.123456Z
+    let request = Request::new("AAPL", 1_792_048_863_123_456_000);
+    let done = finish(&request, draft(&request)).expect("finish");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/company_us/AAPL.json");
+    if std::env::var("STOCK_ANALYSIS_UPDATE_GOLDEN").as_deref() == Ok("company_us") {
+        std::fs::create_dir_all(path.parent().expect("dir")).expect("mkdir");
+        std::fs::write(&path, &done.text).expect("write golden");
+    }
+    let golden = std::fs::read_to_string(&path).expect("golden (STOCK_ANALYSIS_UPDATE_GOLDEN=company_us)");
+    assert_eq!(done.text.replace("\r\n", "\n"), golden.replace("\r\n", "\n"));
+    assert!(done.not_assembled.contains(&"price_bars".to_string()));
+    assert!(done.not_assembled.contains(&"us_research.segment_facts".to_string()));
+    assert!(!done.missing_capabilities.contains(&"ownership".to_string()), "13F present");
+}

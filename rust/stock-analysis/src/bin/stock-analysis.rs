@@ -54,6 +54,13 @@
 //!                        SEC facts the lake keeps, sec_facts.v1 (US) -> statements.v1, one partition
 //!                        per instrument bucket, replaced whole; no network)
 //!
+//! stock-analysis company-us --market US --data-root <data> (--symbol <ticker> | --symbols-file <file>)
+//!                        [--as-of-ns N] [--mode dry-run|commit] [--out <dir>] [--json <file>]
+//!                        [--allow-partial]
+//!                        (the US company analysis document, company_analysis.v1, assembled from the
+//!                        lakes as of the cutoff — the contract map 2026-10-15; commit stores it with
+//!                        deep::put only when every section is assembled (--allow-partial: tests);
+//!                        --out writes each document's text to <dir>/<TICKER>.json)
 //! stock-analysis consensus --market KR|US --data-root <data> [--as-of-ns N] [--mode dry-run|commit]
 //!                        [--json <file>] [--lake-root <analysis>]
 //!                        (RPT-N3: the analysts' consensus of the kept responses -> consensus.v1, one
@@ -183,6 +190,10 @@ struct Args {
     print_top: usize,
     /// `core-screen`: store the screen only, leave the forward ledger alone.
     skip_forward: bool,
+    /// `company-us`: one ticker a line (`#` comments), beside or instead of `--symbol`.
+    symbols_file: Option<PathBuf>,
+    /// `company-us`: store a document whose sections are not all assembled (tests only).
+    allow_partial: bool,
 }
 
 impl Args {
@@ -254,10 +265,16 @@ fn parse() -> Option<Args> {
         top_n: 50,
         print_top: 20,
         skip_forward: false,
+        symbols_file: None,
+        allow_partial: false,
     };
     while let Some(flag) = it.next() {
         if flag == "--skip-forward" {
             args.skip_forward = true;
+            continue;
+        }
+        if flag == "--allow-partial" {
+            args.allow_partial = true;
             continue;
         }
         let value = it.next()?;
@@ -306,6 +323,7 @@ fn parse() -> Option<Args> {
             "--since" => args.since = Some(value),
             "--top-n" => args.top_n = value.parse().ok().filter(|n: &usize| *n >= 1)?,
             "--print-top" => args.print_top = value.parse().ok()?,
+            "--symbols-file" => args.symbols_file = Some(PathBuf::from(value)),
             _ => return None,
         }
     }
@@ -2715,6 +2733,7 @@ fn main() -> ExitCode {
         "risk-factors" => risk_factors(&args),
         "relations" => relations(&args),
         "segments" => segments(&args),
+        "company-us" => company_us(&args),
         _ => return usage(),
     };
     if let Some(peak) = peak_memory_mib() {
@@ -2727,4 +2746,104 @@ fn main() -> ExitCode {
             ExitCode::from(code)
         }
     }
+}
+
+/// `company-us` (module doc): each ticker's document assembled from the lakes as of the cutoff,
+/// written to `--out` and, `--mode commit`, stored when complete.
+fn company_us(args: &Args) -> Result<(), (u8, String)> {
+    use stock_analysis::company_us::{Lakes, Request, Written, assemble, write};
+    if args.market != "US" {
+        return Err((1, format!("company-us --market {}: US", args.market)));
+    }
+    let started = Instant::now();
+    let mut symbols: Vec<String> = args.symbol.iter().cloned().collect();
+    if let Some(path) = &args.symbols_file {
+        let text = std::fs::read_to_string(path).map_err(|e| (1, format!("{}: {e}", path.display())))?;
+        symbols.extend(
+            text.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .map(str::to_string),
+        );
+    }
+    if symbols.is_empty() {
+        return Err((1, "company-us: --symbol or --symbols-file".to_string()));
+    }
+    let analysis = args.lake();
+    let canonical = args.data_root.join("lake").join("canonical");
+    let features = args.data_root.join("lake").join("features");
+    let lakes = Lakes {
+        canonical: &canonical,
+        analysis: &analysis,
+        features: &features,
+    };
+    let cutoff = args.as_of_ns.unwrap_or_else(now_ns);
+    if let Some(dir) = &args.out {
+        std::fs::create_dir_all(dir).map_err(|e| (2, format!("{}: {e}", dir.display())))?;
+    }
+    let mut results = Vec::new();
+    let mut failed = 0_usize;
+    for symbol in &symbols {
+        let request = Request::new(symbol, cutoff);
+        let assembled = match assemble(lakes, &request) {
+            Ok(assembled) => assembled,
+            Err(e) => {
+                failed += 1;
+                log(&format!("company-us {symbol}: {e}"));
+                results.push(serde_json::json!({"symbol": request.symbol, "error": e.to_string()}));
+                continue;
+            }
+        };
+        if let Some(dir) = &args.out {
+            let path = dir.join(format!("{}.json", assembled.symbol));
+            std::fs::write(&path, &assembled.text).map_err(|e| (2, format!("{}: {e}", path.display())))?;
+        }
+        let written = if args.mode == "commit" {
+            match write(&analysis, &assembled, args.allow_partial, now_ns()) {
+                Ok(Written::Added) => "added".to_string(),
+                Ok(Written::Unchanged) => "unchanged".to_string(),
+                Ok(Written::Partial(missing)) => format!("not stored: not assembled {}", missing.join(", ")),
+                Err(e) => {
+                    failed += 1;
+                    format!("refused: {e}")
+                }
+            }
+        } else {
+            "dry-run".to_string()
+        };
+        let health: Vec<serde_json::Value> = assembled
+            .health
+            .iter()
+            .map(|(section, health)| serde_json::json!([section, health.as_str()]))
+            .collect();
+        log(&format!(
+            "company-us {} {} — {} · not assembled {} · missing {}",
+            assembled.symbol,
+            assembled.analysis_id,
+            written,
+            assembled.not_assembled.len(),
+            assembled.missing_capabilities.len()
+        ));
+        results.push(serde_json::json!({
+            "symbol": assembled.symbol, "analysis_id": assembled.analysis_id,
+            "written": written, "health": health, "not_assembled": assembled.not_assembled,
+            "missing_capabilities": assembled.missing_capabilities, "bytes": assembled.text.len(),
+        }));
+    }
+    if let Some(path) = &args.json_out {
+        let doc = serde_json::json!({
+            "cutoff_ns": cutoff, "mode": args.mode, "documents": results, "failed": failed,
+        });
+        let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| (2, e.to_string()))?;
+        std::fs::write(path, bytes).map_err(|e| (2, format!("{}: {e}", path.display())))?;
+    }
+    log(&format!(
+        "company-us {} documents, {failed} failed ({:.2}s)",
+        symbols.len(),
+        started.elapsed().as_secs_f64()
+    ));
+    if failed > 0 {
+        return Err((3, format!("company-us: {failed} documents failed")));
+    }
+    Ok(())
 }
