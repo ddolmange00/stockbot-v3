@@ -1304,7 +1304,7 @@ pub struct LivePoll {
 /// One open live lot the backup stop protects — the input seam
 /// ([`TossLiveVenue::sync_backup_stops`]): the runtime's lot as its
 /// `position_state` row states it (`live_protection_from_rows`), or another
-/// producer of the same three facts.
+/// producer of the same facts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveLotProtection {
     /// The lot (`position_state.position_id`).
@@ -1315,6 +1315,39 @@ pub struct LiveLotProtection {
     pub qty: Qty,
     /// Its current stop.
     pub stop: Price,
+    /// The capital actions the runtime applied to the lot's basis, oldest
+    /// first (`stock_position::PositionState::rebases`, `plan/LIVE.md`
+    /// LIVE-12): its `qty` and `stop` are on the basis they leave — what a
+    /// standing backup stop's trigger is put on before the next session
+    /// (8th audit part B).
+    pub rebases: Vec<LotRebase>,
+}
+
+/// One capital action the runtime applied to a live lot's basis
+/// (`stock_position::BasisRebase`, LIVE-12), as the backup stop reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LotRebase {
+    /// The ledger action's identity (`share_actions::KnownAction::identity`),
+    /// or `<identity>:BROKER_QTY` for one the runtime derived from the
+    /// broker's holding.
+    pub action_id: String,
+    /// The first session on the new basis (`Date32`, market-local).
+    pub ex_date: i32,
+    /// The factor the lot's prices were divided by.
+    pub price_factor: stock_position::QtyFactor,
+}
+
+/// A share action of an instrument the lake's ledger states, whose boundary
+/// has begun (`share_actions::ShareActionBook::begun`, execd's own read of the
+/// ledger the runtime applies): what the lots' [`LotRebase`]s are checked
+/// against before a backup stop stands across it (8th audit part B).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LedgerAction {
+    /// The action's identity (`KnownAction::identity` / `UnresolvedAction::identity`).
+    pub identity: String,
+    /// When the holding takes it — the ex-date's market-local midnight for a
+    /// live account, ns.
+    pub boundary_ns: i64,
 }
 
 /// Where one backup conditional stands in execd's ledger (`backup`).
@@ -1953,6 +1986,22 @@ pub struct TossLiveVenue {
     /// with its symbol — followed to its end whoever cancels it (execd's own
     /// cancel too), when its symbol joins `tp_restore`.
     drain_touch: BTreeMap<String, String>,
+    /// The capital actions the lots of each symbol carried, with their price
+    /// factors, when this process last wrote the symbol's backup stop — the
+    /// basis its trigger is on (8th audit part B, `backup`). A row seated
+    /// from the ledger is absent until a sync establishes it.
+    backup_basis: BTreeMap<String, BTreeMap<String, stock_position::QtyFactor>>,
+    /// The ledger's begun share actions of each instrument as the driver last
+    /// stated them ([`TossLiveVenue::note_ledger_actions`]), or why they did
+    /// not read.
+    ledger_actions: BTreeMap<String, Result<Vec<LedgerAction>, String>>,
+    /// When this process first saw each ledger action begun, by identity:
+    /// what [`backup::REBASE_APPLY_GRACE_NS`] runs from.
+    ledger_seen: BTreeMap<String, i64>,
+    /// Symbols whose backup stop is held off because its trigger cannot be put
+    /// on the lots' basis — cancelled, an operator told — with the ledger
+    /// action that waits to reach the lots, when one does.
+    rebase_blocked: BTreeMap<String, backup::RebaseBlock>,
 }
 
 impl std::fmt::Debug for TossLiveVenue {
@@ -2056,6 +2105,10 @@ impl TossLiveVenue {
             tp_lease_tried: BTreeMap::new(),
             tp_restore: BTreeMap::new(),
             drain_touch: BTreeMap::new(),
+            backup_basis: BTreeMap::new(),
+            ledger_actions: BTreeMap::new(),
+            ledger_seen: BTreeMap::new(),
+            rebase_blocked: BTreeMap::new(),
         })
     }
 
@@ -3541,6 +3594,15 @@ pub fn live_protection_from_rows(
                         instrument: state.instrument_id().clone(),
                         qty: state.qty(),
                         stop,
+                        rebases: state
+                            .rebases()
+                            .iter()
+                            .map(|rebase| LotRebase {
+                                action_id: rebase.action_id.clone(),
+                                ex_date: rebase.ex_date,
+                                price_factor: rebase.price_factor,
+                            })
+                            .collect(),
                     });
                 }
             }

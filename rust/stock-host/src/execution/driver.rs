@@ -2847,6 +2847,35 @@ impl ExecdDriver {
                 }
             }
             if let Some(lots) = self.lives[live].protection.clone() {
+                // 8th audit part B: the ledger's begun share actions of each
+                // instrument the lots hold — what the venue holds their applied
+                // rebases against before a backup stop stands across one.
+                let market = self.lives[live].venue.market();
+                let instruments: BTreeSet<String> = lots
+                    .iter()
+                    .map(|lot| lot.instrument.as_str().to_string())
+                    .collect();
+                for instrument in instruments {
+                    if let Some(read) = host.share_actions_begun(&account, market, &instrument, now)
+                    {
+                        let actions = read.map(|begun| {
+                            begun
+                                .into_iter()
+                                .map(|(identity, boundary_ns)| {
+                                    crate::execution::toss_venue::LedgerAction {
+                                        identity,
+                                        boundary_ns,
+                                    }
+                                })
+                                .collect()
+                        });
+                        self.lives[live].venue.note_ledger_actions(
+                            &instrument,
+                            actions,
+                            now.unix_ns,
+                        );
+                    }
+                }
                 let mut ledger = HostBackupLedger {
                     host: &mut *host,
                     now,

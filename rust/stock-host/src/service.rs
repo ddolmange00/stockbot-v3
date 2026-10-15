@@ -1240,6 +1240,23 @@ impl HostService {
         self.durable.enable_share_actions(root, settlements);
     }
 
+    /// Execd: the share actions of `instrument` that `account`'s holding has begun at
+    /// `now` — with a factor or without — as `(identity, boundary_ns)`, oldest first, read
+    /// from the same lake ledger the runtime applies to its lots (8th audit part B: what the
+    /// live venue holds its lots' rebases against before a backup stop stands across one);
+    /// `Err` = the ledger did not read; `None` = no lake named
+    /// ([`HostService::enable_share_actions`]).
+    pub fn share_actions_begun(
+        &mut self,
+        account: &str,
+        market: stock_domain::market::MarketId,
+        instrument: &str,
+        now: Time,
+    ) -> Option<std::result::Result<Vec<(String, i64)>, String>> {
+        self.durable
+            .share_actions_begun(account, market, instrument, now.unix_ns)
+    }
+
     pub fn publish_runner_facts(
         &mut self,
         sections: &[&crate::composition::runner_facts::SectionPublication],
