@@ -14353,9 +14353,10 @@ impl Runner {
     /// order, their JSON with sorted keys: one state is one byte string (a replay compares rows).
     ///
     /// A lot whose rows cannot be stated (its memory does not split, a machine no loaded table
-    /// judges) keeps the rows last committed and is refused into the report
-    /// (`JUDGE_VIEW_UNSTATED`): no decision reads `judge_view`, so the display never holds the
-    /// tick — a lot's own sidecar write is the hard stop it always was (`rows`).
+    /// judges, a row off the table's contract — `judge_view::check`, which the commit holds the
+    /// whole tick to; safety audit #7 2.7) keeps the rows last committed and is refused into the
+    /// report (`JUDGE_VIEW_UNSTATED`): no decision reads `judge_view`, so the display never
+    /// holds the tick — a lot's own sidecar write is the hard stop it always was (`rows`).
     fn judge_view_changes(&self, now_ns: i64, report: &mut TickReport) -> Vec<JudgeViewSubject> {
         let tables = self.manage.table_hashes();
         let mut subjects = Vec::new();
@@ -14383,6 +14384,13 @@ impl Runner {
                         continue;
                     }
                 };
+                if let Some(why) = rows
+                    .iter()
+                    .find_map(|row| crate::service::durable::judge_view::check(row).err())
+                {
+                    report.refuse("judge_view", "JUDGE_VIEW_UNSTATED", format!("{id}: {why}"));
+                    continue;
+                }
                 if let Some(committed) = committed {
                     for row in &mut rows {
                         let before = committed
