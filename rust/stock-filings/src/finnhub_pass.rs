@@ -8,7 +8,13 @@
 //!   `stock-analysis consensus --market US` maps it to `consensus.v1` `RECOMMENDATION` rows;
 //! * `/stock/profile2` every [`PROFILE_DAYS`] days → `profile_<ticker>_<YYYYMMDD>` — the business
 //!   facts' fallback when SEC has no 10-K Item 1 (an empty object = a symbol Finnhub does not know,
-//!   kept: the read happened).
+//!   kept: the read happened);
+//! * `/calendar/earnings` of the read day − [`CALENDAR_BACK_DAYS`] … + [`CALENDAR_AHEAD_DAYS`] (one
+//!   call for the history and the upcoming event) → `calendar_<ticker>_<YYYYMMDD>`
+//!   (`{"request": {"symbol", "from", "to"}, "payload"}`) — the report's upcoming earnings and its
+//!   earnings history. Due ([`calendar_due`]): never read, or daily while the last read's next
+//!   event is at most [`CALENDAR_NEAR_DAYS`] away (or has passed), else every
+//!   [`CALENDAR_DAYS`] days.
 //!
 //! * Due ([`due`]): a ticker read before is read again once its period has passed; a ticker never
 //!   read is first read on the day its hash falls on (the day number modulo the period), so a
@@ -46,6 +52,14 @@ pub const WRITER: &str = "stock_filings_finnhub_pass";
 pub const RECOMMENDATION_DAYS: i64 = 7;
 /// A profile read is read again after this many days.
 pub const PROFILE_DAYS: i64 = 30;
+/// A calendar read far from an event is read again after this many days.
+pub const CALENDAR_DAYS: i64 = 7;
+/// A calendar read whose next event is this close is read again daily.
+pub const CALENDAR_NEAR_DAYS: i64 = 14;
+/// The calendar read's window before the read day (the earnings history, ~6 quarters).
+pub const CALENDAR_BACK_DAYS: i64 = 550;
+/// The calendar read's window after the read day (the upcoming event).
+pub const CALENDAR_AHEAD_DAYS: i64 = 120;
 
 /// One kind of read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -54,17 +68,20 @@ pub enum Read {
     Recommendation,
     /// `/stock/profile2`.
     Profile,
+    /// `/calendar/earnings`.
+    Calendar,
 }
 
 impl Read {
     /// Every kind, in a ticker's read order.
-    pub const ALL: [Read; 2] = [Read::Recommendation, Read::Profile];
+    pub const ALL: [Read; 3] = [Read::Calendar, Read::Recommendation, Read::Profile];
 
     /// The provider-cache kind (the key's first word).
     pub fn kind(self) -> &'static str {
         match self {
             Read::Recommendation => "recommendation",
             Read::Profile => "profile",
+            Read::Calendar => "calendar",
         }
     }
 
@@ -73,6 +90,7 @@ impl Read {
         match self {
             Read::Recommendation => "/stock/recommendation",
             Read::Profile => "/stock/profile2",
+            Read::Calendar => "/calendar/earnings",
         }
     }
 
@@ -81,6 +99,7 @@ impl Read {
         match self {
             Read::Recommendation => RECOMMENDATION_DAYS,
             Read::Profile => PROFILE_DAYS,
+            Read::Calendar => CALENDAR_DAYS,
         }
     }
 
@@ -89,11 +108,41 @@ impl Read {
         format!("{}_{ticker}_{}", self.kind(), day.format("%Y%m%d"))
     }
 
-    /// Whether `payload` has the endpoint's shape (a list of months · an object).
+    /// Whether `payload` has the endpoint's shape (a list of months · an object · an object with
+    /// the `earningsCalendar` list).
     pub fn accepts(self, payload: &Value) -> bool {
         match self {
             Read::Recommendation => payload.is_array(),
             Read::Profile => payload.is_object(),
+            Read::Calendar => payload["earningsCalendar"].is_array(),
+        }
+    }
+
+    /// The query beside `symbol` and `token` for a read on `today` (the calendar's window).
+    pub fn window(self, today: NaiveDate) -> Option<(String, String)> {
+        match self {
+            Read::Calendar => Some((
+                (today - chrono::Duration::days(CALENDAR_BACK_DAYS))
+                    .format("%Y-%m-%d")
+                    .to_string(),
+                (today + chrono::Duration::days(CALENDAR_AHEAD_DAYS))
+                    .format("%Y-%m-%d")
+                    .to_string(),
+            )),
+            Read::Recommendation | Read::Profile => None,
+        }
+    }
+
+    /// Whether a kept payload states nothing (an empty list · object · calendar).
+    pub fn is_empty(self, payload: &Value) -> bool {
+        match self {
+            Read::Calendar => payload["earningsCalendar"]
+                .as_array()
+                .is_none_or(Vec::is_empty),
+            Read::Recommendation | Read::Profile => {
+                payload.as_array().is_some_and(Vec::is_empty)
+                    || payload.as_object().is_some_and(serde_json::Map::is_empty)
+            }
         }
     }
 }
@@ -129,6 +178,63 @@ pub fn held(lake: &Path, read: Read) -> Result<HashMap<String, NaiveDate>, Strin
     Ok(out)
 }
 
+/// Each ticker's next earnings event as its latest calendar read states it: the first `date` on
+/// or after the read's day (none when that read lists none). The `calendar` partitions read once.
+///
+/// # Errors
+///
+/// A partition that cannot be read.
+pub fn next_events(lake: &Path) -> Result<HashMap<String, NaiveDate>, String> {
+    let mut latest: HashMap<String, (NaiveDate, String)> = HashMap::new();
+    for bucket in 0..buckets_of(Read::Calendar.kind()) {
+        let partition = format!("source=finnhub/kind=calendar/bucket={bucket:04}");
+        let (_, rows) = docstore::read::<CacheRow>(lake, &CACHE_SPEC, &partition)
+            .map_err(|e| format!("provider_cache {partition}: {e}"))?;
+        for row in rows {
+            let Some((ticker, day)) = key_parts(Read::Calendar, &row.cache_key) else {
+                continue;
+            };
+            if latest.get(ticker).is_none_or(|(held, _)| day > *held) {
+                latest.insert(ticker.to_owned(), (day, row.record));
+            }
+        }
+    }
+    let mut out = HashMap::new();
+    for (ticker, (day, record)) in latest {
+        let Ok(record) = serde_json::from_str::<Value>(&record) else {
+            continue;
+        };
+        let next = record["payload"]["earningsCalendar"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|event| event["date"].as_str())
+            .filter_map(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
+            .filter(|date| *date >= day)
+            .min();
+        if let Some(next) = next {
+            out.insert(ticker, next);
+        }
+    }
+    Ok(out)
+}
+
+/// Whether a calendar read last made on `last`, whose next event was `next`, is due `today`
+/// (module doc): never read; else not the same day, and a week passed, or the event is at most
+/// [`CALENDAR_NEAR_DAYS`] away or already passed.
+pub fn calendar_due(last: Option<NaiveDate>, next: Option<NaiveDate>, today: NaiveDate) -> bool {
+    let Some(last) = last else {
+        return true;
+    };
+    if last >= today {
+        return false;
+    }
+    if (today - last).num_days() >= CALENDAR_DAYS {
+        return true;
+    }
+    next.is_some_and(|event| (event - today).num_days() <= CALENDAR_NEAR_DAYS)
+}
+
 /// A ticker's place in a period (FNV-1a, stable across runs and machines).
 fn spread(ticker: &str) -> i64 {
     i64::from(docstore::fnv1a32(ticker.bytes()))
@@ -146,10 +252,11 @@ pub fn due(ticker: &str, last: Option<NaiveDate>, today: NaiveDate, every: i64) 
 }
 
 /// The tickers with a due read and their due reads, the oldest due read first (never read first),
-/// then by ticker.
+/// then by ticker. `next` = each ticker's next earnings event ([`next_events`]).
 pub fn plan(
     tickers: &[String],
     held: &BTreeMap<Read, HashMap<String, NaiveDate>>,
+    next: &HashMap<String, NaiveDate>,
     today: NaiveDate,
 ) -> Vec<(String, Vec<Read>)> {
     let mut out: Vec<(Option<NaiveDate>, String, Vec<Read>)> = Vec::new();
@@ -158,7 +265,11 @@ pub fn plan(
         let mut oldest: Option<Option<NaiveDate>> = None;
         for read in Read::ALL {
             let last = held.get(&read).and_then(|days| days.get(ticker)).copied();
-            if due(ticker, last, today, read.every()) {
+            let is_due = match read {
+                Read::Calendar => calendar_due(last, next.get(ticker).copied(), today),
+                Read::Recommendation | Read::Profile => due(ticker, last, today, read.every()),
+            };
+            if is_due {
                 reads.push(read);
                 oldest = Some(match oldest {
                     None => last,
@@ -254,9 +365,15 @@ pub async fn run(
             tokio::time::sleep(spacing).await;
             attempted += 1;
             run.calls += 1;
+            let window = read.window(today);
+            let mut query: Vec<(&str, &str)> = vec![("symbol", ticker.as_str()), ("token", token)];
+            if let Some((from, to)) = &window {
+                query.push(("from", from.as_str()));
+                query.push(("to", to.as_str()));
+            }
             let response = client
                 .get(format!("{BASE}{}", read.path()))
-                .query(&[("symbol", ticker.as_str()), ("token", token)])
+                .query(&query)
                 .send()
                 .await;
             let response = match response {
@@ -295,11 +412,12 @@ pub async fn run(
                 *run.failed.entry("shape").or_default() += 1;
                 continue;
             }
-            run.empty += usize::from(
-                payload.as_array().is_some_and(Vec::is_empty)
-                    || payload.as_object().is_some_and(serde_json::Map::is_empty),
-            );
-            let record = json!({"request": {"symbol": ticker}, "payload": payload});
+            run.empty += usize::from(read.is_empty(&payload));
+            let request = match &window {
+                Some((from, to)) => json!({"symbol": ticker, "from": from, "to": to}),
+                None => json!({"symbol": ticker}),
+            };
+            let record = json!({"request": request, "payload": payload});
             pending.push(
                 entry(
                     "finnhub",
@@ -330,7 +448,7 @@ mod tests {
 
     use chrono::NaiveDate;
 
-    use super::{Read, coverage, due, key_parts, plan};
+    use super::{Read, calendar_due, coverage, due, key_parts, plan};
 
     fn day(text: &str) -> NaiveDate {
         NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("a date")
@@ -387,17 +505,57 @@ mod tests {
             ("OLD".to_owned(), day("2026-10-01")),
             ("OLDER".to_owned(), day("2026-10-10")),
         ]);
+        let calendar = HashMap::from([
+            ("FRESH".to_owned(), day("2026-10-14")),
+            ("OLD".to_owned(), day("2026-10-14")),
+            ("OLDER".to_owned(), day("2026-10-14")),
+        ]);
         let held = BTreeMap::from([
             (Read::Recommendation, recommendation),
             (Read::Profile, profile),
+            (Read::Calendar, calendar),
         ]);
         assert_eq!(
-            plan(&tickers, &held, today),
+            plan(&tickers, &held, &HashMap::new(), today),
             [
                 ("OLDER".to_owned(), vec![Read::Recommendation]),
                 ("OLD".to_owned(), vec![Read::Recommendation]),
             ]
         );
+    }
+
+    /// The calendar: never read = due; read today = not; a week old = due; nearer than two weeks
+    /// to the next event (or past it) = daily; else weekly. The window brackets the read day.
+    #[test]
+    fn the_calendar_is_read_daily_near_an_event() {
+        let today = day("2026-10-15");
+        assert!(calendar_due(None, None, today));
+        assert!(!calendar_due(Some(today), Some(day("2026-10-16")), today));
+        assert!(calendar_due(Some(day("2026-10-08")), None, today));
+        assert!(calendar_due(
+            Some(day("2026-10-14")),
+            Some(day("2026-10-29")),
+            today
+        ));
+        assert!(calendar_due(
+            Some(day("2026-10-14")),
+            Some(day("2026-10-13")),
+            today
+        ));
+        assert!(!calendar_due(
+            Some(day("2026-10-14")),
+            Some(day("2026-11-30")),
+            today
+        ));
+        assert!(!calendar_due(Some(day("2026-10-14")), None, today));
+        assert_eq!(
+            Read::Calendar.window(today),
+            Some(("2025-04-13".to_owned(), "2027-02-12".to_owned()))
+        );
+        assert_eq!(Read::Profile.window(today), None);
+        assert!(Read::Calendar.accepts(&serde_json::json!({"earningsCalendar": []})));
+        assert!(Read::Calendar.is_empty(&serde_json::json!({"earningsCalendar": []})));
+        assert!(!Read::Calendar.accepts(&serde_json::json!([])));
     }
 
     /// The stored analyses first, then the interest symbols, each once.

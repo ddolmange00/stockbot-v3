@@ -10,7 +10,8 @@
    ``<data>/state/finnhub/scope_US.txt``; without the ``--runtime-state``/``--shadow-config`` pairs there is no such
    file and the pass reads the stored analyses alone (logged). ``stock-filings finnhub-pass`` adds the stored US
    analyses (``analysis_deep``) itself.
-2. ``stock-filings finnhub-pass`` (recommendation every 7 days, profile every 30 days, a never-read ticker spread by its
+2. ``stock-filings finnhub-pass`` (the earnings calendar daily within 14 days of the next event else weekly,
+   recommendation every 7 days, profile every 30 days, a never-read ticker's recommendation and profile spread by its
    hash), then ``stock-filings finnhub-earnings`` (each US instrument with a CIK a week apart). Both pace at one request
    per 1.25 s — the key's 60 a minute is shared with the desk's watchlist news and the US market brief — and start no
    request past the deadline: ``--deadline-kst`` (default 08:25) of the run's Seoul day, because the analysis lake takes

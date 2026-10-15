@@ -36,8 +36,10 @@
 //! stock-filings finnhub-pass --data-root <data> --env-file <env> [--symbols-file <file>]
 //!     [--max-calls 3000] [--deadline-ns N] [--dry-run]
 //!     (the company_analysis US coverage — the stored US analyses and the file's interest
-//!      symbols — Finnhub /stock/recommendation every 7 days and /stock/profile2 every 30 days,
-//!      a never-read ticker on the day its hash falls -> provider_cache source=finnhub
+//!      symbols — Finnhub /calendar/earnings (read day -550/+120 days; daily within 14 days of
+//!      the next event, else weekly), /stock/recommendation every 7 days and /stock/profile2
+//!      every 30 days, a never-read ticker's recommendation and profile on the day its hash
+//!      falls -> provider_cache source=finnhub calendar_<ticker>_<day> /
 //!      recommendation_<ticker>_<day> / profile_<ticker>_<day>; the oldest due first, a request a
 //!      1.25 s, none started past --deadline-ns (the rest = the next pass); FINNHUB_API_KEY alone
 //!      from the env file, never printed; --dry-run plans, no call)
@@ -1473,7 +1475,7 @@ fn finnhub_earnings(mut args: impl Iterator<Item = String>) -> ExitCode {
 /// 3 = the lake · 1 = usage.
 #[allow(clippy::too_many_lines)]
 fn finnhub_pass(mut args: impl Iterator<Item = String>) -> ExitCode {
-    use stock_filings::finnhub_pass::{Read, TIMEOUT, coverage, held, plan, run};
+    use stock_filings::finnhub_pass::{Read, TIMEOUT, coverage, held, next_events, plan, run};
 
     let (mut data_root, mut env_file, mut symbols_file) =
         (None::<PathBuf>, None::<PathBuf>, None::<PathBuf>);
@@ -1541,10 +1543,14 @@ fn finnhub_pass(mut args: impl Iterator<Item = String>) -> ExitCode {
             Err(why) => return lake_error(why),
         }
     }
+    let next = match next_events(&lake) {
+        Ok(next) => next,
+        Err(why) => return lake_error(why),
+    };
     let today = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(now_ns())
         .with_timezone(&chrono_tz::America::New_York)
         .date_naive();
-    let planned = plan(&tickers, &held_by, today);
+    let planned = plan(&tickers, &held_by, &next, today);
     let reads: usize = planned.iter().map(|(_, reads)| reads.len()).sum();
     if dry_run || planned.is_empty() {
         println!(
