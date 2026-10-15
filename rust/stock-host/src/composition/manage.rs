@@ -1874,11 +1874,11 @@ pub struct HumanAddRequest {
     /// The order's limit: the person's, or a market buy's ceiling
     /// (`composition::human::market_ceiling`).
     pub limit: Price,
-    /// The price the add reserves on, as an entry's (`human::HumanEntry::reservation`): a
-    /// `LIMIT`'s own limit, a market buy's best ask — what its ceiling chases from, the price it
-    /// takes now. `AGENTS.md` §2's line reads the lower of it and [`HumanAddRequest::limit`]
-    /// (safety audit #7 F4, lead 6e 10-15): a ceiling above a stop the ask is not above would
-    /// fill under that stop.
+    /// The price the add takes now (safety audit #7 F4, lead 6e 10-15): a market buy's best ask
+    /// — what its ceiling chases from —, a `LIMIT`'s limit, or the ask under it (a marketable
+    /// limit fills at the ask). `AGENTS.md` §2's line reads the lower of it and
+    /// [`HumanAddRequest::limit`]: a limit above a stop the ask is not above would fill under
+    /// that stop.
     pub reservation: Price,
     /// Its time in force.
     pub tif: TimeInForce,
@@ -4214,6 +4214,15 @@ impl ManageRuntime {
     /// Every lot, by position id.
     pub fn lots(&self) -> impl Iterator<Item = &ManagedLot> {
         self.book.lots.values()
+    }
+
+    /// Whether a lot of `instrument` on `account` holds a share — what
+    /// [`ManageRuntime::pair_buy_refusal`] reads: the runner reads a `LIMIT` entry's fresh ask
+    /// for it only then (safety audit #7 F4, lead 6e 10-15).
+    pub fn pair_holds(&self, account: &AccountKey, instrument: &str) -> bool {
+        self.book.lots.values().any(|lot| {
+            lot.account == *account && lot.instrument() == instrument && holds_share(lot)
+        })
     }
 
     /// What a person's buy of `instrument` on `account` at `price` meets of the lots the pair holds
@@ -11813,6 +11822,11 @@ fn human_stop_raise(
     Ok(StopRaiseOutcome::Raised { from })
 }
 
+/// Whether `lot` holds a share: not closed, its quantity above zero.
+fn holds_share(lot: &ManagedLot) -> bool {
+    !lot.state.phase().is_terminal() && lot.state.qty().raw() > 0
+}
+
 /// What a person's buy at `price` meets of `pair` — lots of one account and instrument
 /// ([`ManageRuntime::pair_buy_refusal`]): `PROTECTION_DUE` while a held lot's breach arms its
 /// protection, `BELOW_INVALIDATION` at or under a held lot's stop; `None` when none holds a share
@@ -11821,7 +11835,7 @@ fn pair_buy_refusal_of<'a>(
     pair: impl Iterator<Item = &'a ManagedLot>,
     price: Price,
 ) -> Option<(&'static str, String)> {
-    let held = pair.filter(|lot| !lot.state.phase().is_terminal() && lot.state.qty().raw() > 0);
+    let held = pair.filter(|lot| holds_share(lot));
     for lot in held {
         if let Some(due) = lot.state.protection_due_ns() {
             return Some((

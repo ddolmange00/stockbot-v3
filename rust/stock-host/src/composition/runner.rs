@@ -8929,14 +8929,24 @@ impl Runner {
         };
         // `AGENTS.md` §2's line on a held pair (owner 10-15, audit #5 MED-2): a person's second
         // entry — or an entry's remainder — buys above every held lot's stop, never into one's
-        // armed breach; below the average is theirs to choose. A market buy is read at its ask
-        // as well as its ceiling (safety audit #7 F4, lead 6e 10-15): a ceiling above a stop the
-        // ask is not above would fill under that stop.
-        let lowest = if entry.reservation.raw() < entry.plan.reservation_price.raw() {
+        // armed breach; below the average is theirs to choose. Each stop is read at the lowest
+        // price the buy takes (safety audit #7 F4, lead 6e 10-15): a market buy's ask under its
+        // ceiling, a `LIMIT`'s limit or — the pair holding a share — the fresh ask under it (a
+        // marketable limit fills at the ask). No fresh ask, the limit alone: a `LIMIT` entry
+        // never waits for a quote.
+        let mut lowest = if entry.reservation.raw() < entry.plan.reservation_price.raw() {
             entry.reservation
         } else {
             entry.plan.reservation_price
         };
+        if limit.is_some()
+            && self.manage.pair_holds(&read.key, instrument_id)
+            && let Ok(ask) = self.human_ask(read, instrument_id, now_ns, report)
+            && let Ok(ask) = ask.normalize_to(lowest.scale())
+            && ask.raw() < lowest.raw()
+        {
+            lowest = ask;
+        }
         if let Some((code, why)) = self
             .manage
             .pair_buy_refusal(&read.key, instrument_id, lowest)
@@ -9359,7 +9369,13 @@ impl Runner {
                 if let Err(refusal) = human::limit_in_band(limit, band) {
                     return Ok(refused(refusal));
                 }
-                (limit, limit, Vec::new())
+                // A marketable limit takes the ask (safety audit #7 F4): its reservation.
+                let ask = quote
+                    .ask()
+                    .normalize_to(limit.scale())
+                    .ok()
+                    .filter(|ask| ask.raw() < limit.raw());
+                (limit, ask.unwrap_or(limit), Vec::new())
             }
             None => {
                 let best = quote.ask();
