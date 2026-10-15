@@ -1874,6 +1874,12 @@ pub struct HumanAddRequest {
     /// The order's limit: the person's, or a market buy's ceiling
     /// (`composition::human::market_ceiling`).
     pub limit: Price,
+    /// The price the add takes now (safety audit #7 F4, lead 6e 10-15): a market buy's best ask
+    /// — what its ceiling chases from —, a `LIMIT`'s limit, or the ask under it (a marketable
+    /// limit fills at the ask). `AGENTS.md` §2's line reads the lower of it and
+    /// [`HumanAddRequest::limit`]: a limit above a stop the ask is not above would fill under
+    /// that stop.
+    pub reservation: Price,
     /// Its time in force.
     pub tif: TimeInForce,
     /// The popup's second amount confirmation, carried on the intent.
@@ -4210,6 +4216,15 @@ impl ManageRuntime {
         self.book.lots.values()
     }
 
+    /// Whether a lot of `instrument` on `account` holds a share — what
+    /// [`ManageRuntime::pair_buy_refusal`] reads: the runner reads a `LIMIT` entry's fresh ask
+    /// for it only then (safety audit #7 F4, lead 6e 10-15).
+    pub fn pair_holds(&self, account: &AccountKey, instrument: &str) -> bool {
+        self.book.lots.values().any(|lot| {
+            lot.account == *account && lot.instrument() == instrument && holds_share(lot)
+        })
+    }
+
     /// What a person's buy of `instrument` on `account` at `price` meets of the lots the pair holds
     /// (audit #5 MED-2 as the owner corrected it, 10-15): `PROTECTION_DUE` while a held lot's
     /// breach arms its protection — no buy into an armed breach — and `BELOW_INVALIDATION` at or
@@ -4819,7 +4834,9 @@ impl ManageRuntime {
     /// (`PositionEvent::HumanAddRequested`) — the system's own sizing of its adds (×0.5 of the
     /// previous leg, at most three) does not apply, nor its in-profit condition: below the average
     /// is the person's to choose, at or under the stop never (`BELOW_INVALIDATION`, `AGENTS.md`
-    /// §2's line, owner 10-15). Every other safety line does: the instrument's fresh bid
+    /// §2's line, owner 10-15) — nor the other held lots' stops, each read at the lower of the
+    /// add's limit and its [`HumanAddRequest::reservation`] (a market buy's ask; safety audit #7
+    /// F4). Every other safety line does: the instrument's fresh bid
     /// ([`HumanAddRequest::mark`]) fed to the books first and no breach of the stop armed
     /// (`PROTECTION_DUE`), one add at a time. It raises the lot's 1R by its own risk at the stop
     /// in force (owner-decision 9, `risk_budget_from` → `risk_budget_to` on its link: "위험 예산
@@ -11805,6 +11822,11 @@ fn human_stop_raise(
     Ok(StopRaiseOutcome::Raised { from })
 }
 
+/// Whether `lot` holds a share: not closed, its quantity above zero.
+fn holds_share(lot: &ManagedLot) -> bool {
+    !lot.state.phase().is_terminal() && lot.state.qty().raw() > 0
+}
+
 /// What a person's buy at `price` meets of `pair` — lots of one account and instrument
 /// ([`ManageRuntime::pair_buy_refusal`]): `PROTECTION_DUE` while a held lot's breach arms its
 /// protection, `BELOW_INVALIDATION` at or under a held lot's stop; `None` when none holds a share
@@ -11813,7 +11835,7 @@ fn pair_buy_refusal_of<'a>(
     pair: impl Iterator<Item = &'a ManagedLot>,
     price: Price,
 ) -> Option<(&'static str, String)> {
-    let held = pair.filter(|lot| !lot.state.phase().is_terminal() && lot.state.qty().raw() > 0);
+    let held = pair.filter(|lot| holds_share(lot));
     for lot in held {
         if let Some(due) = lot.state.protection_due_ns() {
             return Some((
@@ -11925,6 +11947,23 @@ fn human_add(
             ),
         );
     }
+    if request.reservation.scale() != request.limit.scale() {
+        return refused(
+            "PRICE_SCALE",
+            format!(
+                "the add's reservation is at scale {}, its limit at {}",
+                request.reservation.scale(),
+                request.limit.scale()
+            ),
+        );
+    }
+    // The lowest price the add can buy at, which the stops are read against (safety audit #7
+    // F4): a market buy's ask under its ceiling, else its limit.
+    let lowest = if request.reservation.raw() < request.limit.raw() {
+        request.reservation
+    } else {
+        request.limit
+    };
     // A lot an earlier breach left with its protection due is to be sold, not added to — judged
     // before the bid is fed, whose clock step must never reach a missed deadline here: it would
     // emit the protective exit, and the feed keeps no transition (the clock steps act on it).
@@ -11937,7 +11976,7 @@ fn human_add(
     // The pair's other lots (safety audit #6 MED-3, lead 6e 10-15): an add buys above each one's
     // stop and never into one's armed breach, as a person's entry is held to them — the lot's own
     // stop and breach are judged on its fed bid below.
-    if let Some((code, detail)) = work.pair_buy_refusal(lot, request.limit) {
+    if let Some((code, detail)) = work.pair_buy_refusal(lot, lowest) {
         return refused(code, detail);
     }
     // Audit #4 MED-1 (10-15): in profit on the market's price now (`AGENTS.md` §2) — the fresh
@@ -11980,14 +12019,14 @@ fn human_add(
     // `AGENTS.md` §2's line (owner 10-15): below the average is the person's to choose, at or
     // under the stop — the line that invalidates the lot — never.
     if let Some(stop) = lot.state.stop()
-        && request.limit.raw() <= stop.raw()
+        && lowest.raw() <= stop.raw()
     {
         return refused(
             "BELOW_INVALIDATION",
             format!(
                 "the add's price {} is not above {lot_id}'s stop {} - the line that invalidates \
                  it",
-                request.limit.raw(),
+                lowest.raw(),
                 stop.raw()
             ),
         );

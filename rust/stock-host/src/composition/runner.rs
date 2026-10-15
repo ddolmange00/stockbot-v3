@@ -8929,10 +8929,27 @@ impl Runner {
         };
         // `AGENTS.md` §2's line on a held pair (owner 10-15, audit #5 MED-2): a person's second
         // entry — or an entry's remainder — buys above every held lot's stop, never into one's
-        // armed breach; below the average is theirs to choose.
-        if let Some((code, why)) =
-            self.manage
-                .pair_buy_refusal(&read.key, instrument_id, entry.plan.reservation_price)
+        // armed breach; below the average is theirs to choose. Each stop is read at the lowest
+        // price the buy takes (safety audit #7 F4, lead 6e 10-15): a market buy's ask under its
+        // ceiling, a `LIMIT`'s limit or — the pair holding a share — the fresh ask under it (a
+        // marketable limit fills at the ask). No fresh ask, the limit alone: a `LIMIT` entry
+        // never waits for a quote.
+        let mut lowest = if entry.reservation.raw() < entry.plan.reservation_price.raw() {
+            entry.reservation
+        } else {
+            entry.plan.reservation_price
+        };
+        if limit.is_some()
+            && self.manage.pair_holds(&read.key, instrument_id)
+            && let Ok(ask) = self.human_ask(read, instrument_id, now_ns, report)
+            && let Ok(ask) = ask.normalize_to(lowest.scale())
+            && ask.raw() < lowest.raw()
+        {
+            lowest = ask;
+        }
+        if let Some((code, why)) = self
+            .manage
+            .pair_buy_refusal(&read.key, instrument_id, lowest)
         {
             return Ok(refused(if code == human::BELOW_INVALIDATION {
                 HumanRefusal::new(human::BELOW_INVALIDATION, why)
@@ -9347,12 +9364,18 @@ impl Runner {
         // add's ceiling at most the upper (audit #4 L7, lead 6e 10-15).
         let band = self.price_band(market, instrument, now_ns).ok();
         // A market buy goes as a `LIMIT` at its ceiling (lead 6e X2), as an entry does.
-        let (limit, evidence) = match limit {
+        let (limit, reservation, evidence) = match limit {
             Some(limit) => {
                 if let Err(refusal) = human::limit_in_band(limit, band) {
                     return Ok(refused(refusal));
                 }
-                (limit, Vec::new())
+                // A marketable limit takes the ask (safety audit #7 F4): its reservation.
+                let ask = quote
+                    .ask()
+                    .normalize_to(limit.scale())
+                    .ok()
+                    .filter(|ask| ask.raw() < limit.raw());
+                (limit, ask.unwrap_or(limit), Vec::new())
             }
             None => {
                 let best = quote.ask();
@@ -9386,7 +9409,7 @@ impl Runner {
                         "TAPE_REFUSED: the market buy's ceiling is not recordable".to_owned(),
                     )));
                 };
-                (ceiling.0, numbers)
+                (ceiling.0, best, numbers)
             }
         };
         // A frame on the account's link: none free, the add waits for the next tick.
@@ -9420,6 +9443,7 @@ impl Runner {
             position_id: position.position_id.clone(),
             quantity: qty,
             limit,
+            reservation,
             tif,
             confirm_high_value: *confirm_high_value,
             mark: quote.bid(),
@@ -14329,9 +14353,10 @@ impl Runner {
     /// order, their JSON with sorted keys: one state is one byte string (a replay compares rows).
     ///
     /// A lot whose rows cannot be stated (its memory does not split, a machine no loaded table
-    /// judges) keeps the rows last committed and is refused into the report
-    /// (`JUDGE_VIEW_UNSTATED`): no decision reads `judge_view`, so the display never holds the
-    /// tick — a lot's own sidecar write is the hard stop it always was (`rows`).
+    /// judges, a row off the table's contract — `judge_view::check`, which the commit holds the
+    /// whole tick to; safety audit #7 2.7) keeps the rows last committed and is refused into the
+    /// report (`JUDGE_VIEW_UNSTATED`): no decision reads `judge_view`, so the display never
+    /// holds the tick — a lot's own sidecar write is the hard stop it always was (`rows`).
     fn judge_view_changes(&self, now_ns: i64, report: &mut TickReport) -> Vec<JudgeViewSubject> {
         let tables = self.manage.table_hashes();
         let mut subjects = Vec::new();
@@ -14359,6 +14384,13 @@ impl Runner {
                         continue;
                     }
                 };
+                if let Some(why) = rows
+                    .iter()
+                    .find_map(|row| crate::service::durable::judge_view::check(row).err())
+                {
+                    report.refuse("judge_view", "JUDGE_VIEW_UNSTATED", format!("{id}: {why}"));
+                    continue;
+                }
                 if let Some(committed) = committed {
                     for row in &mut rows {
                         let before = committed
