@@ -1575,8 +1575,11 @@ pub fn status_working_touch_orders(
 
 /// The symbols whose backup stop the live status file in `state_dir` states
 /// waits to be placed again after a cancel of ours ended their take-profit
-/// touch order (`venues[].backup_restore_pending`), each as
-/// `{account_id, symbol}` (safety audit #6 MED-2).
+/// touch order (`venues[].backup_restore_pending`, safety audit #6 MED-2),
+/// each as the venue states it — `{account_id, symbol, since_ns, lots,
+/// backup}`, the drain-left record's shape (`toss_venue::BackupRestoreWait`,
+/// safety audit #7 follow-up 3); an older execd's bare symbol is stated as
+/// `{account_id, symbol}`, its lots unknown.
 ///
 /// # Errors
 ///
@@ -1625,9 +1628,10 @@ fn write_whole(path: &Path, value: &serde_json::Value) -> std::io::Result<()> {
 /// 4): [`LIVE_FORCED_STOP_FILE`] in its `state_dir` — who forced it, when, and
 /// the `BUY`s its status file states, or why they are unknown — and, the same
 /// way, its take-profit touch orders and the symbols whose backup stop was
-/// not yet placed again after one (safety audit #6 MED-2, lead 2026-10-15).
-/// Returns the line to state loudly (`LIVE_EXECD_FORCED_STOP`), which names
-/// every one.
+/// not yet placed again after one (safety audit #6 MED-2, lead 2026-10-15),
+/// each with its lots and the backup row the ledger held (safety audit #7
+/// follow-up 3, [`status_backup_restore_pending`]). Returns the line to state
+/// loudly (`LIVE_EXECD_FORCED_STOP`), which names every one.
 pub fn record_forced_stop(state_dir: &Path, forced_by: &str, now_ns: i64) -> String {
     let buys = status_working_buys(state_dir);
     let touch = status_working_touch_orders(state_dir);
@@ -2667,24 +2671,37 @@ mod tests {
         assert_eq!(file.step(&[touching], true, at(2)), None);
         assert!(live_touch_cancel_in_flight(&dir));
         assert!(!live_buy_cancel_in_flight(&dir));
-        // Its row ended it; the backup stop is not placed again yet.
+        // Its row ended it; the backup stop is not placed again yet — stated
+        // with its lots and backup row (safety audit #7 follow-up 3).
         let mut restoring = quiet;
-        restoring.backup_restore_pending = vec!["005930".to_string()];
+        restoring.backup_restore_pending = vec![crate::execution::toss_venue::BackupRestoreWait {
+            account_id: "KR-LIVE-1".to_string(),
+            symbol: "005930".to_string(),
+            since_ns: 3,
+            lots: vec![crate::execution::toss_venue::BackupRestoreLot {
+                lot_key: "pos-1".to_string(),
+                qty: "100".to_string(),
+                stop: "70000".to_string(),
+            }],
+            backup: Some("WATCHING 40 share(s), trigger 67900".to_string()),
+        }];
         assert_eq!(file.step(&[restoring], true, at(3)), None);
         assert!(live_touch_cancel_in_flight(&dir));
         let line = record_forced_stop(&dir, "stockctl", 4);
         assert!(
-            line.contains("005930") && line.contains("KR-LIVE-1"),
+            line.contains("005930") && line.contains("KR-LIVE-1") && line.contains("pos-1"),
             "{line}"
         );
         let record: serde_json::Value =
             serde_json::from_slice(&std::fs::read(dir.join(LIVE_FORCED_STOP_FILE)).unwrap())
                 .unwrap();
-        assert_eq!(record["backup_restore_pending"][0]["symbol"], "005930");
-        assert_eq!(
-            record["backup_restore_pending"][0]["account_id"],
-            "KR-LIVE-1"
-        );
+        let restore = &record["backup_restore_pending"][0];
+        assert_eq!(restore["symbol"], "005930");
+        assert_eq!(restore["account_id"], "KR-LIVE-1");
+        assert_eq!(restore["lots"][0]["lot_key"], "pos-1");
+        assert_eq!(restore["lots"][0]["qty"], "100");
+        assert_eq!(restore["lots"][0]["stop"], "70000");
+        assert_eq!(restore["backup"], "WATCHING 40 share(s), trigger 67900");
         assert_eq!(record["working_touch_orders"], serde_json::json!([]));
         assert_eq!(record["working_buys"], serde_json::json!([]));
         assert_eq!(record["touch_unknown_reason"], serde_json::Value::Null);

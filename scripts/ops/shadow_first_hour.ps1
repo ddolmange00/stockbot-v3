@@ -540,18 +540,37 @@ Add-Row '14' '분봉 백필' $v14 ($bfParts -join ' · ') 'exit 0 = 합격 · ex
 # ── 15. what the last drain left working (SB-48 3(a), 33 2026-10-13) ────────
 # execd_drain_left.json (execd_drain_left.v1): a drain leaves working sells and, past its 60 s window,
 # unanswered cancels at the broker; the next execd boot writes how many of them its book took back.
+# Safety audit 7 follow-up 2 (lead 2026-10-15): any result but CLEAN fails - DRAIN_BACKUP_RESTORE_TIMEOUT:n
+# (backup stops not placed again, backup_restore_pending) and a CANCEL_TIMEOUT_60S / PROTECTION_GAP order
+# included, even with no order listed. The next boot's DRAIN_LEFT_ADOPTED n/m is still stated.
 $dl = Read-Json (Join-Path $State 'execd_drain_left.json')
 if ($null -eq $dl) { $v15 = $PASS; $m15 = '파일 없음(해당 없음)' }
-elseif (@($dl.orders).Count -eq 0) { $v15 = $PASS; $m15 = "$($dl.result) - 남긴 주문 없음" }
-elseif ($null -eq $dl.adoption) {
-    $v15 = $(if ($started) { $FAIL } else { $DOWN })
-    $m15 = "$($dl.result) · 다음 부팅의 인수 기록 없음(DRAIN_LEFT_ADOPTED 없음)"
-} else {
-    $an = [int]$dl.adoption.adopted; $am = [int]$dl.adoption.listed
-    $v15 = $(if ($an -eq $am) { $PASS } else { $FAIL })
-    $m15 = "DRAIN_LEFT_ADOPTED:$an/$am · $($dl.result)" + $(if ($an -lt $am) { " · 장부에 없는 주문 $($am - $an)개 - KIS 화면에서 확인" } else { '' })
+else {
+    $dlLeft = @(); if ($dl.orders) { $dlLeft = @($dl.orders) }
+    $dlRestore = @(); if ($dl.backup_restore_pending) { $dlRestore = @($dl.backup_restore_pending) }
+    $dlGaps = @($dlLeft | Where-Object { $_.protection_gap -or $_.reason -eq 'CANCEL_TIMEOUT_60S' }).Count
+    $dlResult = [string]$dl.result
+    if ($dlResult -eq 'CLEAN' -and $dlLeft.Count -eq 0 -and $dlRestore.Count -eq 0) {
+        $v15 = $PASS; $m15 = "$dlResult - 남긴 주문 없음"
+    } else {
+        $v15 = $FAIL
+        $dlWhy = @("result $dlResult")
+        if ($dlLeft.Count -gt 0) {
+            if ($null -eq $dl.adoption) {
+                $dlWhy += $(if ($started) { 'no DRAIN_LEFT_ADOPTED from the next boot' } else { 'next boot not yet (runner down)' })
+            } else {
+                $an = [int]$dl.adoption.adopted; $am = [int]$dl.adoption.listed
+                $dlWhy += "DRAIN_LEFT_ADOPTED:$an/$am" + $(if ($an -lt $am) { " - $($am - $an) not in the book, check the broker screen" } else { '' })
+            }
+        }
+        if ($dlGaps -gt 0) { $dlWhy += "CANCEL_TIMEOUT_60S/PROTECTION_GAP $dlGaps" }
+        if ($dlRestore.Count -gt 0) {
+            $dlWhy += 'DRAIN_BACKUP_RESTORE_TIMEOUT ' + (($dlRestore | ForEach-Object { "$($_.account_id) $($_.symbol)" }) -join ', ') + ' - no backup stop as wanted, check the broker screen'
+        }
+        $m15 = $dlWhy -join '; '
+    }
 }
-Add-Row '15' '정지 때 남긴 주문' $v15 $m15 '파일 없음 = 해당 없음 · 있으면 다음 부팅의 DRAIN_LEFT_ADOPTED n == m(살려 둔 주문 = 이어받은 주문) · n < m 이면 불합격(남은 수를 적는다)'
+Add-Row '15' '정지 때 남긴 주문' $v15 $m15 'no file = n/a; result CLEAN = PASS; any other result (ORDERS_LEFT_WORKING:n, DRAIN_BACKUP_RESTORE_TIMEOUT:n, a CANCEL_TIMEOUT_60S / PROTECTION_GAP order, DRAIN_LEFT_READ_FAILED) = FAIL even with no order listed - the next boot DRAIN_LEFT_ADOPTED n/m, the gaps and the unplaced backup stops are named'
 
 # ── output ───────────────────────────────────────────────────────────────────
 

@@ -35,7 +35,9 @@
 //!   each is in flight (what a drain or a stop of the live execd waits on), and the same for its
 //!   take-profit touch orders (`working_touch_orders`) with the symbols whose backup stop is not yet
 //!   placed again after a cancel of ours ended one (`backup_restore_pending`) — safety audit #6
-//!   MED-2: a drain cancels the touch orders and a stop waits on both;
+//!   MED-2: a drain cancels the touch orders and a stop waits on both; each such symbol with its
+//!   lots and the backup row the ledger holds, as execd states it (`{account_id, symbol, since_ns,
+//!   lots, backup}`, safety audit #7 follow-up 3 — an older execd states the symbol alone);
 //! - `forced_stop` (model level) — the record a stop of the live execd that had to end it with
 //!   orders still working leaves beside the status file (`live_config::LIVE_FORCED_STOP_FILE`):
 //!   who, when, those BUYs, those touch orders and the symbols left without their backup stop
@@ -789,10 +791,17 @@ mod tests {
                 "cancel_sent": true}],
             "working_touch_orders": [{"intent_id": "pm:KR-LIVE-1:L-1:HUMAN_TP:1", "order_id": "toss:8",
                 "state": "PENDING_CANCEL", "cancel_sent": true}],
-            "backup_restore_pending": ["005930"]});
+            "backup_restore_pending": [{"account_id": "KR-LIVE-1", "symbol": "005930",
+                "since_ns": NOW, "lots": [{"lot_key": "pos-1", "qty": "100", "stop": "70000"}],
+                "backup": null}]});
         let row = account_row(&decl(), &loaded(entry, NOW), NOW);
         assert_eq!(row["working_touch_orders"][0]["order_id"], "toss:8");
-        assert_eq!(row["backup_restore_pending"], json!(["005930"]));
+        assert_eq!(row["backup_restore_pending"][0]["symbol"], "005930");
+        assert_eq!(
+            row["backup_restore_pending"][0]["lots"][0]["lot_key"],
+            "pos-1"
+        );
+        assert!(row["backup_restore_pending"][0]["backup"].is_null());
         assert_eq!(
             row["operator_notices"][0],
             "BACKUP_STOP_FOREIGN: conditional c-9 on 005930"
@@ -850,7 +859,9 @@ mod tests {
                 "working_touch_orders": [{"intent_id": "pm:KR-LIVE-1:L-1:HUMAN_TP:1",
                     "order_id": "toss:8", "state": "ACK", "cancel_sent": false,
                     "account_id": "KR-LIVE-1"}],
-                "backup_restore_pending": [{"symbol": "005930", "account_id": "KR-LIVE-1"}],
+                "backup_restore_pending": [{"symbol": "005930", "account_id": "KR-LIVE-1",
+                    "since_ns": NOW, "lots": [{"lot_key": "pos-1", "qty": "100", "stop": "70000"}],
+                    "backup": "WATCHING 40 share(s), trigger 67900"}],
                 "touch_unknown_reason": null})
             .to_string(),
         )
@@ -858,6 +869,11 @@ mod tests {
         let (record, _) = forced_stop(&file);
         assert_eq!(record["working_touch_orders"][0]["order_id"], "toss:8");
         assert_eq!(record["backup_restore_pending"][0]["symbol"], "005930");
+        assert_eq!(record["backup_restore_pending"][0]["lots"][0]["qty"], "100");
+        assert_eq!(
+            record["backup_restore_pending"][0]["backup"],
+            "WATCHING 40 share(s), trigger 67900"
+        );
         assert!(record["touch_unknown_reason"].is_null());
         let _ = std::fs::remove_dir_all(dir);
     }
