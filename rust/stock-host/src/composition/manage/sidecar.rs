@@ -95,6 +95,28 @@ fn document(memory: &ManageMemory) -> Result<Value, SidecarRefusal> {
     Ok(Value::Object(doc))
 }
 
+/// `memory` as the document a write stores (lead 6e 10-15, the containment): the judgment layer's
+/// shape, or — when the split refuses it (`SIDECAR_SHAPE`, `SIDECAR_UNREPRESENTABLE`: a state its
+/// machines cannot carry) — the older document as it is, which still reads ([`read`]'s
+/// pre-shape branch). One lot's display shape never refuses a write, a snapshot or a tick;
+/// management escalates it once ([`split_refusal`], `SIDECAR_UNREPRESENTABLE`). The older
+/// document keeps no `legacy` (it is one itself).
+fn contained_document(memory: &ManageMemory) -> Result<Value, SidecarRefusal> {
+    match document(memory) {
+        Err(why) if matches!(why.code, "SIDECAR_SHAPE" | "SIDECAR_UNREPRESENTABLE") => {
+            ManageMemory::serialize(memory, serde_json::value::Serializer)
+                .map_err(|error| refusal("SIDECAR_UNREADABLE", error.to_string()))
+        }
+        other => other,
+    }
+}
+
+/// Why `memory` does not split into the judgment layer's shape; `None` when it does (the
+/// containment's escalation, [`contained_document`]).
+pub(super) fn split_refusal(memory: &ManageMemory) -> Option<SidecarRefusal> {
+    split(memory).err()
+}
+
 /// A stored document as the memory: the judgment layer's shape rebuilt into the older one, or
 /// the older one as it is (kept as `legacy`).
 fn read(doc: Value) -> Result<ManageMemory, SidecarRefusal> {
@@ -130,7 +152,7 @@ fn read(doc: Value) -> Result<ManageMemory, SidecarRefusal> {
 
 impl Serialize for ManageMemory {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        document(self)
+        contained_document(self)
             .map_err(serde::ser::Error::custom)?
             .serialize(serializer)
     }

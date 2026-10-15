@@ -1449,12 +1449,12 @@ fn identity_json(doc: &Doc<'_>) -> Value {
 const TAXONOMY_ABSENT: &str = "선언 매핑 파일 없음(config/atlas_taxonomy.v1.json) — 미장 섹터·세부 업종의 한국어 이름을 정할 수 없음";
 
 /// One watched taxonomy slot per repository root.
-type TaxonomySlots = std::sync::Mutex<BTreeMap<std::path::PathBuf, Watched<Taxonomy>>>;
+pub(crate) type TaxonomySlots = std::sync::Mutex<BTreeMap<std::path::PathBuf, Watched<Taxonomy>>>;
 
 /// The declared taxonomy the head's US names read — one slot per repository root for the
 /// process: a stat per request, parsed again only when the file changed (the atlas keeps its
 /// own slot of the same file for the 관계망).
-fn taxonomy_slots() -> &'static TaxonomySlots {
+pub(crate) fn taxonomy_slots() -> &'static TaxonomySlots {
     static SLOTS: std::sync::OnceLock<TaxonomySlots> = std::sync::OnceLock::new();
     SLOTS.get_or_init(|| std::sync::Mutex::new(BTreeMap::new()))
 }
@@ -2534,6 +2534,17 @@ fn read_with(
     if let Some(head) = identity.as_object_mut() {
         files.extend(sector_names(root, inst.market, head));
     }
+    // The head's security kind from the symbol master (plan/UI.md §26): a fund's page draws its
+    // composition and folds the company-only sections. Beside `identity`, which is `null` for an
+    // instrument without an analysis — most funds.
+    let (class, class_why) = if section == Section::Overview {
+        let now_ns = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(i64::MAX);
+        let (class, why, source) = super::class::read(root, inst, now_ns);
+        files.push(source);
+        (Some(class), why)
+    } else {
+        (None, Value::Null)
+    };
     let mut data = json!({
         "market": inst.market,
         "symbol": inst.symbol,
@@ -2545,6 +2556,10 @@ fn read_with(
         "body": body_value,
         "blank_reason": missing_why,
     });
+    if let (Some(class), Some(map)) = (class, data.as_object_mut()) {
+        map.insert("instrument_class".into(), class);
+        map.insert("instrument_class_blank_reason".into(), class_why);
+    }
     // A loaded analysis fills every block; the missing or unreadable one is the row's reason.
     if data["blank_reason"].is_null() {
         blank::reason_nulls(&mut data, |key| unexplained("종목분석 정본", key));

@@ -45,11 +45,9 @@ use stock_strategy::registry::store::{ActiveMember, ActiveSet};
 use stock_strategy::{compile_and_lower, load_spkg};
 
 use super::*;
-use crate::composition::disclosure::DisclosureGate;
-use crate::composition::manage::ViState;
 use crate::composition::plan::{
-    DesignationGate, InstrumentFacts, MacroDial, PlanAccount, PlanMarket, PlanPolicy, SetupCapital,
-    SizingContext, StarterBatch, StarterDraft, StarterInput, plan_starters, starter_draft,
+    InstrumentFacts, MacroDial, PlanAccount, PlanMarket, PlanPolicy, SetupCapital, SizingContext,
+    StarterBatch, StarterDraft, StarterInput, plan_starters, starter_draft,
 };
 use crate::execution::KillView;
 
@@ -220,26 +218,15 @@ fn runner_plan(source: &str, version: &str, data: &Value, nav: i64) -> StarterBa
                 session: Some(SessionState::Regular),
                 last_market_event_ns: Some(AT - NS),
                 quote: Some(quote),
-                vi: ViState::Clear {
-                    last_active_ns: None,
-                },
                 adv_turnover: None,
                 sector: None,
                 family: Some(Family::F02BreakoutContinuation),
                 hidden_gem_grade: None,
-                disclosure: DisclosureGate::Clear {
-                    source: "KR/2026-09-18/1/fixture".into(),
-                },
-                designation: DesignationGate::Clear { observed_ns: 0 },
                 sizing: SizingContext::default(),
                 macro_window: MacroDial::Inactive,
                 session_after_lead: Some(SessionState::Regular),
                 price_band: Err(crate::composition::plan::NO_REFERENCE_CLOSE),
                 broker_band: None,
-                score_inputs: Vec::new(),
-                regime_bucket: Err(("NO_REGIME_FACT", 1)),
-                score_context: Default::default(),
-                resistance_above: Err("NO_CONFLUENCE_FACT"),
                 zones: Err("NO_CONFLUENCE_FACT"),
             },
         )]),
@@ -259,8 +246,6 @@ fn runner_plan(source: &str, version: &str, data: &Value, nav: i64) -> StarterBa
         paused: false,
         clock_blocks_new_risk: false,
         draining: false,
-        fresh_instruments: BTreeSet::from([INSTRUMENT.to_owned()]),
-        broker_truth: Default::default(),
         occupied_instruments: BTreeSet::new(),
         registered_intents: BTreeSet::new(),
         capital_base_evidence: Vec::new(),

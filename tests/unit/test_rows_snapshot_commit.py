@@ -24,6 +24,7 @@ if not hasattr(stockcore, "rows_snapshot_commit"):
     pytest.skip("stockcore without rows_snapshot_commit (an older wheel)", allow_module_level=True)
 
 from stockbot_io.jobs import _open_commit as oc  # noqa: E402
+from stockbot_io.jobs import commit_break_verdicts as cbv  # noqa: E402
 from stockbot_io.normalize.relations import node, relation_row  # noqa: E402
 
 
@@ -128,3 +129,81 @@ def test_relations(tmp_path: Path) -> None:
         [_edge("e2", 250, at=t0 + 2), _edge("e3", 1, at=t0 + 2)],  # restated + new
         [_edge("e2", 300, at=t0 + 3)],                       # restated again (revision 2)
     ])  # fmt: skip
+
+
+#: 2026-10-10 08:00 UTC — after every session below.
+CHECKED = 1_791_619_200_000_000_000
+
+
+def _verdict(
+    instrument: str, ticker: str, day: str, verdict: str, *, at: int = 0, rerun: int = 0
+) -> dict:
+    # ``at`` moves the check (content); ``rerun`` only the lineage (input file, ingest clock).
+    return {
+        "verdict_id": f"US:{instrument}:{day}:r0", "market": "US", "instrument_id": instrument, "ticker": ticker,
+        "id_resolved_at": "SESSION", "session_date": day, "verdict": verdict,
+        "evidence_url": "https://www.sec.gov/v", "evidence_kind": "SEC_filing", "evidence_summary": "Read the filing.",
+        "confidence": "HIGH", "checker": "fact-check batch A", "notes": None, "source_id": "fact_check",
+        "source_revision": f"file-{rerun}", "checked_at_ns": CHECKED + at, "available_at_ns": CHECKED + at,
+        "ingested_at_ns": CHECKED + at + 5 + rerun, "revision": 0, "supersedes": None,
+    }  # fmt: skip
+
+
+def test_break_verdicts(tmp_path: Path) -> None:
+    """`commit_break_verdicts.merge` (cross-partition latest) + one `lake_commit_rows` per partition = one
+    `rows_snapshot_commit` per session year: the same appended rows, the same re-observation count, the same
+    generations read back — over two year partitions."""
+    a, b = tmp_path / "a", tmp_path / "b"
+
+    def partition_of(row: dict) -> str:
+        return stockcore.canonical_partition(
+            "break_verdicts", str(row["session_date"]), market="US"
+        )
+
+    steps = [
+        [_verdict("US-000000101", "ABVX", "2025-06-02", "REAL_MOVE"),
+         _verdict("US-000000101", "ABVX", "2026-06-02", "DATA_ERROR"),
+         _verdict("US-000000102", "MFP", "2026-06-29", "SPLIT")],
+        [_verdict("US-000000101", "ABVX", "2026-06-02", "DATA_ERROR", rerun=1),  # resend: lineage only differs
+         _verdict("US-000000102", "MFP", "2026-06-29", "SPLIT", rerun=1)],
+        [_verdict("US-000000101", "ABVX", "2026-06-02", "REAL_MOVE", at=2),    # re-checked: revision 1
+         _verdict("US-000000103", "OBX", "2025-08-04", "OTHER_ACTION", at=2)],
+        [_verdict("US-000000101", "ABVX", "2026-06-02", "DATA_ERROR", at=3)],  # read again: revision 2
+    ]  # fmt: skip
+    partitions = sorted({partition_of(r) for step in steps for r in step})
+    for n, step in enumerate(steps):
+        revisions = [f"step-{n}"]
+        existing, held = {}, {}
+        for partition in partitions:
+            if stockcore.lake_current_generation(str(a), "break_verdicts", partition) is not None:
+                read = stockcore.lake_read_rows(str(a), "break_verdicts", partition)
+                existing[partition], held[partition] = read["rows"], list(read["source_revisions"])
+        snapshots, added_py, unchanged_py = cbv.merge(
+            existing, [dict(r) for r in step], partition_of
+        )
+        for partition, snapshot in snapshots.items():
+            current = stockcore.lake_current_generation(str(a), "break_verdicts", partition)
+            stockcore.lake_commit_rows(str(a), "break_verdicts", partition, snapshot, writer_id="test",
+                                       source_revisions=sorted(set(revisions) | set(held.get(partition, []))),
+                                       expected_prev=current or 0)  # fmt: skip
+        groups: dict[str, list[dict]] = {}
+        for row in step:
+            groups.setdefault(partition_of(row), []).append(dict(row))
+        added_rs, unchanged_rs = {}, 0
+        for partition, group in sorted(groups.items()):
+            out = stockcore.rows_snapshot_commit(str(b), "break_verdicts", partition, group, revisions,
+                                                 writer_id="test")  # fmt: skip
+            assert out["notes"] == [], n
+            assert (out["commit"] is None) == (not out["added"]), n
+            unchanged_rs += len(group) - len(out["added"])
+            if out["added"]:
+                added_rs[partition] = list(out["added"])
+        assert added_rs == added_py, n
+        assert unchanged_rs == unchanged_py, n
+        for partition in partitions:
+            read_a = stockcore.lake_read_rows(str(a), "break_verdicts", partition)
+            read_b = stockcore.lake_read_rows(str(b), "break_verdicts", partition)
+            assert read_b["rows"] == read_a["rows"], (n, partition)
+            assert read_b["generation"] == read_a["generation"], (n, partition)
+            assert read_b["source_revisions"] == read_a["source_revisions"], (n, partition)
+    assert [r["revision"] for r in added_rs["market=US/period=2026"]] == [2]

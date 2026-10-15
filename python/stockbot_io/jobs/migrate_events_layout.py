@@ -8,6 +8,9 @@
 * **세대 보존**: 옛 파티션은 지우지도 고치지도 않는다(모든 generation·``CURRENT`` 그대로 — pin·재생이 이름한 세대가
   남는다). 새 파티션 계보에는 ``events_layout_migration:v1:<옛 파티션>@gen<g>`` 한 줄이 붙는다(행을 만든 원천 계보는
   그 옛 generation manifest 에 있다).
+* **병합**: 새 파티션마다 `stockcore.merge_snapshot_commit` 의 ``events_relayout`` 규칙(아래 `plan_target` +
+  `snapshot_order` 와 같은 규칙) — 새 파티션은 Arrow 로만 읽고 dict 로 만들지 않는다(메모리 인벤토리 §2 #20). 옛 파티션
+  읽기는 이관의 입력이라 그대로다. dry-run 도 다음 generation 을 커밋의 행 규칙으로 판정한다(쓰지는 않는다).
 * **멱등**: 새 파티션에 같은 ``event_id`` 가 이미 같은 내용으로 있으면 건너뛰고, 더할 행이 없으면 커밋하지 않는다.
   옛 파티션마다 이관한 generation 을 ``events/_layout_migration.v1.json`` 에 적는다 — 기록된 generation 그대로면
   다시 읽지도 않는다. 옛 파티션이 이관 뒤 다시 커졌으면(옛 코드가 썼다) 그 generation 을 다시 이관한다(늘어난 행만
@@ -51,7 +54,7 @@ EXIT_OK, EXIT_CONFLICT, EXIT_LAKE = 0, 2, 3
 
 
 class Conflict(ValueError):
-    """같은 ``event_id`` 가 새 파티션에 다른 내용으로 있다."""
+    """같은 ``event_id`` 가 새 파티션에 다른 내용으로 있다(`plan_target` 의 거부 — Rust 규칙은 같은 글의 ``ValueError``)."""
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -69,7 +72,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def snapshot_order(row: Mapping[str, Any]) -> tuple[Any, ...]:
-    """`normalize.events.merge_events` 스냅샷과 같은 순서(가용 날짜·식별·revision)."""
+    """`normalize.events.merge_events` 스냅샷과 같은 순서(가용 날짜·식별·revision).
+
+    `main` 은 이 함수와 `plan_target` 을 부르지 않는다 — 같은 규칙을 Rust(`stockcore.merge_snapshot_commit` 의
+    ``events_relayout``)가 돌린다. 둘은 동등성 시험(`tests/unit/test_merge_snapshot_commit.py`)이 대조하는 원본이다."""
     return (
         row["available_date"] or "",
         row["available_at_ns"] or 0,
@@ -206,48 +212,38 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
                 notes.append(
                     f"시장·해가 옛 파티션과 다르다({market_segment}/{period_segment}) — 행의 instrument_id·가용 날짜를 따른다"
                 )
+            # The target's committed generation is merged in Rust (`events_relayout` = `plan_target` +
+            # `snapshot_order`; the target is not read into dicts): the same row under an id = there
+            # already, another row = the caller's `ValueError` (a conflict, or a row the commit's rule
+            # refuses — both exit 2, the legacy partition stays unrecorded). Lineage = the target's and
+            # the marker; CAS on the generation it read. The dry run writes nothing but judges the next
+            # generation by the commit's row rule.
             try:
-                current = read_current(lake_root, target)
-                existing = current["rows"] if current else []
-                lineage = list(current["source_revisions"]) if current else []
-                add = plan_target(existing, rows)
-            except Conflict as exc:
+                out = stockcore.merge_snapshot_commit(
+                    str(lake_root),
+                    DATASET,
+                    target,
+                    rows,
+                    [marker],
+                    rule="events_relayout",
+                    writer_id=WRITER,
+                    write=not args.dry_run,
+                )
+            except ValueError as exc:
                 worst = max(worst, emit(EXIT_CONFLICT, target, 0, None, notes, error=str(exc)))
                 failed = True
                 break
             except (RuntimeError, OSError) as exc:
                 return emit(EXIT_LAKE, target, 0, None, notes, error=f"{type(exc).__name__}: {exc}")
-            already = len(rows) - len(add)
+            added = len(out["added"])
+            already = len(rows) - added
             if already:
                 notes.append(f"이미 같은 내용으로 있는 행 {already}")
             targets[target] = len(rows)
-            if not add:
-                emit(EXIT_OK, target, 0, None, notes)
+            if out["commit"] is None:
+                emit(EXIT_OK, target, added, None, notes)
                 continue
-            if args.dry_run:
-                emit(EXIT_OK, target, len(add), None, notes)
-                continue
-            snapshot = sorted([*existing, *add], key=snapshot_order)
-            try:
-                result = stockcore.lake_commit_rows(
-                    str(lake_root),
-                    DATASET,
-                    target,
-                    snapshot,
-                    writer_id=WRITER,
-                    source_revisions=sorted(set(lineage) | {marker}),
-                    expected_prev=int(current["generation"]) if current else 0,
-                )
-            except (ValueError, RuntimeError, OSError) as exc:
-                return emit(
-                    EXIT_LAKE,
-                    target,
-                    0,
-                    None,
-                    notes,
-                    error=f"{type(exc).__name__}: {exc} (넣으려던 행 {len(add)})",
-                )
-            code = emit(EXIT_OK, target, len(add), int(result["generation"]), notes)
+            code = emit(EXIT_OK, target, added, int(out["commit"]["generation"]), notes)
             if code:
                 return code
         if failed:

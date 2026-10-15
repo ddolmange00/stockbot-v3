@@ -170,6 +170,7 @@ const DICT: Record<ReportVocab, Readonly<Record<string, string>>> = {
     segments: '부문별 실적',
     relations: '고객·공급사 관계',
     ownership: '지분·내부자 거래',
+    nport: '펀드 · ETF 보유(N-PORT)',
     dividends: '배당',
     dilution: '희석·오버행',
     flows: '투자자별 수급',
@@ -232,7 +233,8 @@ export interface ReportTerm {
 }
 
 /** 원인 코드의 정본 소유 — 사유 레지스트리(`reasons.ts`) 에서 이 순서로 찾고, 없으면 이 파일의 cause 사전. */
-const CAUSE_OWNERS = ['report', 'feature', 'desk'] as const;
+// nport = 펀드 보유 표(fund_holders)의 빈 원인 · 국장 입력 원인(8f eb54f9d90, plan/UI.md §26).
+const CAUSE_OWNERS = ['report', 'feature', 'desk', 'nport'] as const;
 /** 문장 검사 코드의 정본 소유. */
 const CHECK_OWNERS = ['report'] as const;
 

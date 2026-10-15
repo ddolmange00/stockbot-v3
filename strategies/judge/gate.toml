@@ -704,6 +704,17 @@ when = "class_add AND human_sell_resting"
 do = ["hold(HUMAN_SELL_RESTING)"]
 code = "HUMAN_SELL_RESTING"
 
+# The system's discretionary exit beside a person's buy of the pair (lead decision 10, safety
+# audit #7 F6): only the system's protective exit cancels a person's buy - a discretionary exit
+# would reap it with the lot's working buys, and the venue refuses a sell beside one it must not
+# cancel (OPPOSITE_BUY_KEPT). Held, never sent, until the buy ends; a protective exit passes.
+[[row]]
+id = "g17b"
+event = "request"
+when = "class_discretionary AND human_buy_working"
+do = ["hold(HUMAN_BUY_WORKING)"]
+code = "HUMAN_BUY_WORKING"
+
 # Any other request waits for the working sell. A person's take-profit touch order works only
 # while the bid touches its line (STAGE-BOUNDARIES §9-3, audit #5 HIGH-2), so nothing waits
 # behind it for a session.
@@ -714,12 +725,14 @@ when = "(class_discretionary OR class_reduce OR class_pyramid) AND sell_working"
 do = ["hold(EXIT_WORKING)"]
 code = "EXIT_WORKING"
 
-# ── 18 the re-issue backoff (P) ───────────────────────────────────────────────
+# ── 18 the re-issue backoff (P · D) ───────────────────────────────────────────
 
+# A protective sell waits out the lot's backoff, a person's command its own refused sell's; a
+# discretionary exit its cause's refused sell's (lead 6e 10-15), which holds no protective one.
 [[row]]
 id = "g18"
 event = "request"
-when = "class_protective AND reissue_backoff_holds AND NOT request_binds_exit"
+when = "(class_protective OR class_discretionary) AND reissue_backoff_holds AND NOT request_binds_exit"
 do = ["hold(REISSUE_BACKOFF)"]
 code = "REISSUE_BACKOFF"
 

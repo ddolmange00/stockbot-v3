@@ -29,6 +29,7 @@
 
 pub mod bot;
 pub mod chart;
+mod class;
 mod company_macro;
 mod financials;
 pub mod nport;

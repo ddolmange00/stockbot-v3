@@ -49,8 +49,8 @@ use stock_domain::quality::Quality;
 use stock_features::{DecisionPrice, Sources};
 use stock_judge::machines::{Exit, Invalid, Pm, PmState, ZoneAdd};
 use stock_judge::{
-    Action, Decisions, Machine, MachineDecisions, Outcome, PlannedSell, RaiseContext, RowRef,
-    Subject, Verb, compose_add, decide_batch, settle,
+    Action, Machine, MachineDecisions, Outcome, PlannedSell, RaiseContext, RowRef, Subject, Verb,
+    compose_add, settle,
 };
 use stock_position::policies::align_stop;
 use stock_position::policies::focus::{self as focus_kernel, Observation};
@@ -77,7 +77,7 @@ use super::lot::LotCtx;
 use super::memory::{exit_state, set_exit_state};
 use super::request::{SellClass, SellOrigin, SellRequest};
 use super::zone::{ZoneLanes, ZoneRead, finish_weak, lay_revised, zone_lanes, zone_stage};
-use super::{LotLanes, lot_sources, matrix};
+use super::{LotLanes, decide_lot, lot_sources, matrix};
 
 /// The V4 structure when none is known (`walk_ladder`'s default).
 pub(super) const EMPTY_LADDER_FACTS: LadderFacts = LadderFacts {
@@ -129,14 +129,6 @@ pub(in crate::composition::manage) struct BarFacts {
     pub(super) playbook: Option<PlaybookFacts>,
     /// What the zone machine reads of the bar's lanes (default where it does not run).
     pub(super) zone: ZoneLanes,
-}
-
-/// The one subject's decisions of a batch.
-fn one<M: Machine>(decisions: Vec<Decisions<M>>) -> Result<Decisions<M>, ManageError> {
-    decisions
-        .into_iter()
-        .next()
-        .ok_or(ManageError::Internal("a decision for no lot"))
 }
 
 /// A price on the lot's scale: rescaled when no digit is lost, else rounded to its nearest
@@ -366,14 +358,17 @@ pub(in crate::composition::manage) fn bar_tick(
                 sources,
                 now,
             )?;
-            one(decide_batch(
+            decide_lot(
+                &work.traces,
+                lot,
                 &judgment.set().exit,
-                &[Subject {
+                Subject {
                     state: before,
                     event: Some("d1_settled".to_owned()),
-                }],
+                },
                 &judged_matrix.atoms,
-            )?)?
+                now,
+            )?
         };
         if decided
             .independent
@@ -461,14 +456,17 @@ pub(in crate::composition::manage) fn bar_tick(
                 sources,
                 now,
             )?;
-            one(decide_batch(
+            decide_lot(
+                &work.traces,
+                lot,
                 &judgment.set().exit,
-                &[Subject {
+                Subject {
                     state: before,
                     event: Some("bar".to_owned()),
-                }],
+                },
                 &judged.atoms,
-            )?)?
+                now,
+            )?
         };
         let machines = [MachineDecisions::of(&decided, before)];
         let no_level = |_: &str| -> Option<Price> { None };
@@ -708,14 +706,17 @@ pub(in crate::composition::manage) fn bar_tick(
             sources,
             now,
         )?;
-        let exit = one(decide_batch(
+        let exit = decide_lot(
+            &work.traces,
+            lot,
             &judgment.set().exit,
-            &[Subject {
+            Subject {
                 state: exit_before,
                 event: Some("bar".to_owned()),
-            }],
+            },
             &judged.atoms,
-        )?)?;
+            now,
+        )?;
         let sources = lot_sources(
             judgment,
             Pm::ID,
@@ -732,14 +733,17 @@ pub(in crate::composition::manage) fn bar_tick(
             sources,
             now,
         )?;
-        let pm = one(decide_batch(
+        let pm = decide_lot(
+            &work.traces,
+            lot,
             &judgment.set().pm,
-            &[Subject {
+            Subject {
                 state: PmState::Live,
                 event: Some("bar".to_owned()),
-            }],
+            },
             &judged.atoms,
-        )?)?;
+            now,
+        )?;
         let levels: Vec<(&str, Price)> = BAR_LEVELS
             .into_iter()
             .filter_map(|name| {
@@ -1002,14 +1006,17 @@ pub(in crate::composition::manage) fn bar_tick(
             sources,
             now,
         )?;
-        let pm = one(decide_batch(
+        let pm = decide_lot(
+            &work.traces,
+            lot,
             &judgment.set().pm,
-            &[Subject {
+            Subject {
                 state: PmState::Live,
                 event: Some("bar".to_owned()),
-            }],
+            },
             &judged.atoms,
-        )?)?;
+            now,
+        )?;
         // The zone's asks stand: they read no stop.
         MachineDecisions::of(&pm, PmState::Live)
             .decided

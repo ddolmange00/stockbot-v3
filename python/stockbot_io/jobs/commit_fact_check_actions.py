@@ -18,9 +18,10 @@
   새로 쓰지 않는다(``already_in_ledger`` — 재실행 멱등).
 * PIT: 공개 시각 = 확인 시각(EXACT), 받은 시각 = 이 실행. 티커 판정 = `normalize.fact_check.resolve_checked`(효력일, 안 되면
   확인 시각; 둘이 다르면 거부).
-* 병합·revision·파티션·커밋 = `commit_corporate_actions` 와 같은 경로(`normalize.corporate_actions.merge_actions` →
-  `stockcore.lake_commit_rows`, CAS·원자 커밋·Rust 행 규칙). 원천 재정규화는 팩트체크 정정을 되돌리지 않는다
-  (`merge_actions` ``held_by_fact_check``).
+* 병합·revision·파티션·커밋 = `commit_corporate_actions` 와 같은 경로(`stockcore.corporate_actions_snapshot_commit` —
+  `merge_actions` 의 규칙, 원장은 Arrow 로만 읽는다, 메모리 인벤토리 §2 #20; CAS·원자 커밋·Rust 행 규칙). 위의 정정 대상
+  확인·``already_in_ledger`` 는 그 바인딩의 ``gate="fact_check"``(아래 `plan` 과 같은 규칙). 원천 재정규화는 팩트체크 정정을
+  되돌리지 않는다(``held_by_fact_check``).
 
 기본 = dry-run(계획을 JSON 으로 표준 출력, 아무것도 쓰지 않음). ``--apply`` 일 때만 커밋. 종료코드: 0 = 완료 · 1 = 사용법 ·
 2 = 입력 거부 · 3 = lake 실패. 판단 권한 0.
@@ -56,7 +57,7 @@ from ..normalize.corporate_actions import (
     partition_date,
 )
 from ..normalize.fact_check import SOURCE_ID, file_revision, parse_utc_ns, resolve_checked
-from .commit_corporate_actions import committed_partitions, read_committed
+from .commit_corporate_actions import planned_partition
 
 DATASET = "corporate_actions"
 WRITER = "stockbot_io.corporate_actions.fact_check"
@@ -185,7 +186,10 @@ def _terms(row: dict[str, Any]) -> tuple:
 def plan(
     existing: dict[str, list[dict[str, Any]]], candidates: list[dict[str, Any]], market: str
 ) -> tuple[Any, list[str], list[str]]:
-    """(``merge_actions`` 결과, 이미 원장에 있는 행, 거부 사유). 정정 대상이 없으면 거부."""
+    """(``merge_actions`` 결과, 이미 원장에 있는 행, 거부 사유). 정정 대상이 없으면 거부.
+
+    `main` 은 이 함수를 부르지 않는다 — 같은 규칙을 Rust(`stockcore.corporate_actions_snapshot_commit` 의
+    ``gate="fact_check"``)가 원장 전부에 돌린다. 여기 남은 것은 동등성 시험이 대조하는 원본이다."""
     latest: dict[tuple[str, str], dict[str, Any]] = {}
     superseded: set[str] = set()
     for rows in existing.values():
@@ -261,11 +265,19 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
         candidates = build_rows(
             rows, market, resolved, source_revision=revision, ingested_at_ns=started
         )
-        existing = {
-            partition: read_committed(lake_root, DATASET, partition)["rows"]
-            for partition in committed_partitions(lake_root, DATASET, market)
-        }
-        merged, already, refused = plan(existing, candidates, market)
+        # The gate and the merge in Rust over the whole ledger (`plan`'s rule); this pass writes nothing.
+        partitions = [planned_partition(row, market) for row in candidates]
+        merged = stockcore.corporate_actions_snapshot_commit(
+            str(lake_root),
+            market,
+            candidates,
+            partitions,
+            [revision],
+            writer_id=WRITER,
+            gate="fact_check",
+            write=False,
+        )
+        already, refused = list(merged["already"]), list(merged["refused"])
     except InputError as exc:
         print(f"[commit_fact_check_actions] 입력 거부: {exc}", file=sys.stderr)
         return EXIT_INPUT
@@ -285,7 +297,7 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
         "unresolved": sorted(f"{t} {d}: {why}" for (t, d), why in unresolved.items()),
         "already_in_ledger": already,
         "refused": refused,
-        "unchanged": merged.unchanged,
+        "unchanged": merged["unchanged"],
         "added": {
             partition: [
                 {
@@ -306,7 +318,7 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
                 }
                 for r in added
             ]
-            for partition, added in sorted(merged.added.items())
+            for partition, added in sorted(merged["added"].items())
         },
     }
     if refused:
@@ -317,25 +329,24 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
         print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
         return EXIT_OK
     date_iso = datetime.fromtimestamp(started / 1_000_000_000, UTC).date().isoformat()
-    for partition, added in sorted(merged.added.items()):
-        try:
-            current = stockcore.lake_current_generation(str(lake_root), DATASET, partition)
-            lineage = [revision]
-            if current is not None:
-                lineage += read_committed(lake_root, DATASET, partition)["source_revisions"]
-            result = stockcore.lake_commit_rows(
-                str(lake_root),
-                DATASET,
-                partition,
-                merged.snapshots[partition],
-                writer_id=WRITER,
-                source_revisions=sorted(set(lineage)),
-                expected_prev=current or 0,
-            )
-            generation = int(result["generation"])
-        except (ValueError, RuntimeError, OSError) as exc:
-            print(f"[commit_fact_check_actions] {partition} 커밋 실패: {exc}", file=sys.stderr)
-            return EXIT_LAKE
+    # The same gate and merge again, now committed (CAS on the generations it reads; the lineage = this file's
+    # revision and each committed partition's).
+    try:
+        done = stockcore.corporate_actions_snapshot_commit(
+            str(lake_root),
+            market,
+            candidates,
+            partitions,
+            [revision],
+            writer_id=WRITER,
+            gate="fact_check",
+        )
+    except (ValueError, RuntimeError, OSError) as exc:
+        print(f"[commit_fact_check_actions] 커밋 실패: {exc}", file=sys.stderr)
+        return EXIT_LAKE
+    for partition, summary in sorted(done["commits"].items()):
+        added = done["added"][partition]
+        generation = int(summary["generation"])
         gc_report = (
             None
             if args.no_gc
@@ -383,6 +394,13 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
         print(
             f"[commit_fact_check_actions] {partition} rows={len(added)} generation={generation} manifest={path}"
         )
+    if done["failed"]:
+        failed = done["failed"]
+        print(
+            f"[commit_fact_check_actions] {failed['partition']} 커밋 실패: {failed['error']}",
+            file=sys.stderr,
+        )
+        return EXIT_LAKE
     print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
     return EXIT_OK
 

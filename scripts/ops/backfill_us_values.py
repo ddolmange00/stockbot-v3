@@ -239,20 +239,17 @@ def value_rows(
 
 
 def held_values(lake_root: Path, days: Iterable[str]) -> set[tuple[str, str]]:
-    """``daily_values`` 에 이미 있는 ``(티커, 세션 ISO)`` — ``days`` 의 연도 파티션만. 읽지 못하면 ``RuntimeError``."""
+    """``daily_values`` 에 이미 있는 ``(티커, 세션 ISO)`` — ``days`` 의 연도 파티션만. 읽지 못하면 ``RuntimeError``.
+
+    키 두 칸만 Rust 에서 읽는다(`stockcore.lake_rows_key_set`, ``metric_id = METRIC`` 행만 — 행을 dict 로 만들지 않는다,
+    메모리 인벤토리 §2 #20). 커밋된 것이 없는 파티션은 ``None`` 이라 건너뛰고, 격리된 파일은 그 바인딩의 ``RuntimeError``."""
     held: set[tuple[str, str]] = set()
     for partition in sorted({partition_of(day) for day in days}):
-        current = stockcore.lake_current_generation(str(lake_root), DATASET, partition)
-        if current is None:
-            continue
-        read = stockcore.lake_read_rows(str(lake_root), DATASET, partition)
-        if read["quarantined"] or read["generation"] != current:
-            raise RuntimeError(
-                f"{DATASET}/{partition}: 격리된 파일이 있거나 읽는 사이 generation 이 바뀌었다"
-            )
-        for row in read["rows"]:
-            if row["metric_id"] == METRIC:
-                held.add((str(row["instrument_id"]), str(row["session_date"])))
+        keys = stockcore.lake_rows_key_set(
+            str(lake_root), DATASET, partition, ["instrument_id", "session_date"], only=("metric_id", METRIC)
+        )  # fmt: skip
+        if keys is not None:
+            held.update((str(ticker), str(session)) for ticker, session in keys)
     return held
 
 

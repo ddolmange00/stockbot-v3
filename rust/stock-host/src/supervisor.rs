@@ -363,14 +363,16 @@ impl Managed {
     }
 
     /// An adopted live execd still up whose status file states a `BUY` whose
-    /// cancel is in flight (re-audit 4): its task is not ended yet.
-    fn live_buy_cancel_in_flight(&self) -> bool {
+    /// cancel is in flight (re-audit 4), or a take-profit touch order whose
+    /// cancel is in flight or a backup stop not yet placed again after one
+    /// (safety audit #6 MED-2, lead 2026-10-15): its task is not ended yet.
+    fn live_cancel_in_flight(&self) -> bool {
         self.up()
             && self.adopted_role() == Some(adopt::AdoptedRole::Live)
-            && self
-                .own_state_dir
-                .as_deref()
-                .is_some_and(crate::live_config::live_buy_cancel_in_flight)
+            && self.own_state_dir.as_deref().is_some_and(|dir| {
+                crate::live_config::live_buy_cancel_in_flight(dir)
+                    || crate::live_config::live_touch_cancel_in_flight(dir)
+            })
     }
 
     /// Runs the adopted child's task and gives it `start_timeout` to connect
@@ -1918,14 +1920,12 @@ impl Supervisor {
         }
         // Re-audit 4: a live BUY whose cancel is in flight (the live execd
         // drains its BUYs first) is waited for, bounded, before the task is
-        // ended — one left working may fill while nothing watches it.
+        // ended — one left working may fill while nothing watches it. So is a
+        // take-profit touch order's cancel the drain sent with them, and the
+        // backup stop it gives back (safety audit #6 MED-2): left working, the
+        // touch order keeps its lot's backup reduced while nothing watches.
         let grace = Instant::now() + crate::live_config::LIVE_BUY_CANCEL_GRACE;
-        while Instant::now() < grace
-            && self
-                .services
-                .iter()
-                .any(Managed::live_buy_cancel_in_flight)
-        {
+        while Instant::now() < grace && self.services.iter().any(Managed::live_cancel_in_flight) {
             let now = now_ns().unwrap_or(self.started_at_ns);
             for service in &mut self.services {
                 service.pump(now);

@@ -1094,6 +1094,40 @@ fn an_expired_protective_handoff_is_resolved_by_the_sweep_without_a_later_comman
     assert_eq!(count(&conn, "human_handoff_resolutions"), 1);
 }
 
+/// Lead 6e 10-15 (the receipt gap, 84): a person's protective handoff whose sell was refused
+/// waits (`human_handoff_waits`, which the runner's tick states), and the resolution that ends
+/// the handoff deletes that wait in its own transaction (`execution::resolve_protect_handoffs`,
+/// every `FILL` · `RECONCILE` · `EXPIRY`) — here the sweep past its TTL.
+#[test]
+fn a_protective_handoffs_wait_goes_with_its_resolution() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    seed_position(&temp.db("runtime.sqlite"));
+    let exit = protective_until("protect-w", RiskReducing::Exit, 0, 50);
+    persist(&mut surface, &exit);
+    let exit = dispatch(&mut surface, &exit, 2);
+    let accepted = runtime.apply_human(&exit, &auth(), now(3)).unwrap();
+    assert!(accepted.result.is_ok(), "{accepted:?}");
+    let conn = temp.db("runtime.sqlite");
+    conn.execute(
+        "INSERT INTO human_handoff_waits \
+         (command_id, account_id, code, cause, since_ns, updated_at_ns) \
+         VALUES ('protect-w', 'KR', 'OPPOSITE_ORDER_PENDING', 'OPPOSITE_BUY_KEPT: pm:x', ?1, ?1)",
+        params![now(4).unix_ns],
+    )
+    .unwrap();
+    assert_eq!(runtime.human_handoff_waits().unwrap().len(), 1);
+
+    assert_eq!(runtime.expire_protect_handoffs(now(51)).unwrap(), 1);
+    assert_eq!(
+        count(&conn, "human_handoff_waits"),
+        0,
+        "resolved: it waits on nothing"
+    );
+    assert!(runtime.human_handoff_waits().unwrap().is_empty());
+}
+
 /// `GPT-AUTO-CHECK-0056` P0-3: the position revision is a counter, not a clock.
 ///
 /// Two states written inside the same nanosecond, and a state written after the

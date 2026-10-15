@@ -27,6 +27,8 @@
     WORKING_BUY_WORD,
     approvalOf,
     backupOutcomeLine,
+    backupRestoreText,
+    backupRestoreTip,
     blockedPrerequisites,
     escalationParts,
     liveAccountsPath,
@@ -122,6 +124,11 @@
     return (a.working_buys ?? []).filter((b) => b.cancel_sent).length;
   }
 
+  /** 취소가 나가 있는 익절 주문(안전 감사 6차 — 종료 절차 · 정지가 이것도 기다린다). */
+  function touchCancelling(a: LiveAccount): number {
+    return (a.working_touch_orders ?? []).filter((t) => t.cancel_sent).length;
+  }
+
   const STATE_WORD = { MET: '충족', BLOCKED: '막힘', NOT_JUDGED: '판정 안 됨' } as const;
   const APPROVAL_WORD = { ON: '켜짐', OFF: '꺼짐', UNREADABLE: '승인 기록을 읽지 못함 — 꺼진 것으로 다룸', NOT_REPORTED: '집행이 아직 이 계좌를 적지 않음' } as const;
 
@@ -170,8 +177,10 @@
       {#if data.forced_stop}
         {@const fs = data.forced_stop}
         <p class="warn">
-          실거래 집행이 매수를 남긴 채 강제로 멈춤{#if fs.forced_at} · {kstStamp(fs.forced_at)}{/if}{#if fs.forced_by} · {fs.forced_by}{/if} —
-          {#if fs.working_buys}남았을 수 있는 매수 {fs.working_buys.length}건({fs.working_buys.map((b) => b.order_id ?? b.intent_id).join(', ')}){:else}남은 매수를 읽지 못함{#if fs.unknown_reason} — {fs.unknown_reason}{/if}{/if}.
+          실거래 집행이 증권사에 주문을 남긴 채 강제로 멈춤{#if fs.forced_at} · {kstStamp(fs.forced_at)}{/if}{#if fs.forced_by} · {fs.forced_by}{/if} —
+          {#if fs.working_buys}남았을 수 있는 매수 {fs.working_buys.length}건{#if fs.working_buys.length}({fs.working_buys.map((b) => b.order_id ?? b.intent_id).join(', ')}){/if}{:else}남은 매수를 읽지 못함{#if fs.unknown_reason} — {fs.unknown_reason}{/if}{/if}
+          · {#if fs.working_touch_orders}남았을 수 있는 익절 주문 {fs.working_touch_orders.length}건{#if fs.working_touch_orders.length}({fs.working_touch_orders.map((t) => t.order_id ?? t.intent_id).join(', ')}) — 그 로트의 예비 손절이 줄어 있음{/if}{:else}남은 익절 주문을 읽지 못함{#if fs.touch_unknown_reason} — {fs.touch_unknown_reason}{/if}{/if}{#if fs.backup_restore_pending && fs.backup_restore_pending.length}
+            · 예비 손절을 다시 걸지 못한 종목 <span use:tip={backupRestoreTip(fs.backup_restore_pending)}>{fs.backup_restore_pending.map(backupRestoreText).join(', ')}</span> — 다음 기동까지 그 로트에 예비 손절이 없거나 줄어 있음{/if}.
           증권사 화면에서 확인한다. 다음 기동이 한 번 알리고 이 기록을 치운다.
         </p>
       {/if}
@@ -244,6 +253,8 @@
                 <div><dt>예비 손절</dt><dd>{a.backup_stops === null ? reasonText(a.reasons.backup_stops) : `${a.backup_stops}건`}</dd></div>
                 {#if a.manual_intervention && a.manual_intervention.length > 0}<div><dt>운영자에게 넘김</dt><dd class="warn">{a.manual_intervention.length}건</dd></div>{/if}
                 <div><dt>증권사 매수</dt><dd>{a.working_buys === null ? reasonText(a.reasons.working_buys) : a.working_buys.length === 0 ? '남은 매수 없음' : `${a.working_buys.length}건${cancelling(a) > 0 ? ` · 취소 중 ${cancelling(a)}건` : ''}`}</dd></div>
+                <div><dt>증권사 익절 주문</dt><dd>{a.working_touch_orders === null ? reasonText(a.reasons.working_touch_orders) : a.working_touch_orders.length === 0 ? '남은 익절 주문 없음' : `${a.working_touch_orders.length}건 — 그 로트의 예비 손절이 줄어 있음${touchCancelling(a) > 0 ? ` · 취소 중 ${touchCancelling(a)}건` : ''}`}</dd></div>
+                {#if a.backup_restore_pending && a.backup_restore_pending.length > 0}<div><dt>예비 손절 복원 대기</dt><dd class="warn" use:tip={backupRestoreTip(a.backup_restore_pending)}>{a.backup_restore_pending.map(backupRestoreText).join(', ')} — 익절 주문이 끝나 예비 손절을 다시 거는 중</dd></div>{/if}
               </dl>
               {#if a.manual_intervention && a.manual_intervention.length > 0}
                 <ul class="items" aria-label="운영자에게 넘긴 주문">
@@ -268,6 +279,13 @@
                 <ul class="items" aria-label="증권사에 남았을 수 있는 매수">
                   {#each a.working_buys as b (b.intent_id)}
                     <li class:warn={b.cancel_sent}><span class="mono">{b.order_id ?? b.intent_id}</span> · {WORKING_BUY_WORD[b.state] ?? '집행이 새로 적은 상태'}{b.cancel_sent ? ' · 취소 나감' : ''}</li>
+                  {/each}
+                </ul>
+              {/if}
+              {#if a.working_touch_orders && a.working_touch_orders.length > 0}
+                <ul class="items" aria-label="증권사에 남았을 수 있는 익절 주문">
+                  {#each a.working_touch_orders as t (t.intent_id)}
+                    <li class:warn={t.cancel_sent}>익절 주문 · <span class="mono">{t.order_id ?? t.intent_id}</span> · {WORKING_BUY_WORD[t.state] ?? '집행이 새로 적은 상태'}{t.cancel_sent ? ' · 취소 나감' : ''}</li>
                   {/each}
                 </ul>
               {/if}

@@ -37,7 +37,9 @@ pub fn buckets_of(kind: &str) -> u32 {
         "financial" | "bizdoc" | "tenk" => 1024,
         "governance" | "disclosures" | "treasury" | "riskdoc" => 256,
         // `tenkcik`: one small ask record per US filer (~6 thousand), rewritten as asked.
-        "structured" | "tenkcik" => 64,
+        // `calendar`: Finnhub's earnings calendar of the US coverage (~1,100 names), a read of
+        // ~2–3 KB a ticker daily near an event, else weekly (`stock-filings finnhub-pass`).
+        "structured" | "tenkcik" | "calendar" => 64,
         "corp_codes" => 1,
         _ => 16,
     }

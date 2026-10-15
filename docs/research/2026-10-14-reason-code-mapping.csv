@@ -9,6 +9,8 @@ ACCEPTED_STALE,stock-host/src/surface_http/command.rs:1579,out_of_scope,,사람 
 ACCOUNT_CONTRACT,stock-host/src/composition/plan.rs:1438,code,entry:ACCOUNT_CONTRACT,
 ACCOUNT_EXPIRED,stock-host/src/execution.rs:497,code,broker:ACCOUNT_EXPIRED,
 ACCOUNT_GATES_MISSING,stock-host/src/composition/manage.rs:1984,code,position:ACCOUNT_GATES_MISSING,
+ACCOUNT_NOTE,stock-host/src/runner_observations.rs:128,out_of_scope,,러너 관측 행 종류(kind) — 사유는 그 행의 code 칸
+ACCOUNT_NOT_READY,stock-host/src/runner_observations.rs:129,out_of_scope,,러너 관측 행 종류(kind) — 사유는 그 행의 code 칸
 ACCOUNT_OPEN,stock-host/src/service/durable/control.rs:326,out_of_scope,,킬 기록의 계좌 개설 상태 — 상태
 ACCOUNT_SNAPSHOT_MISMATCH,stock-execution/src/preflight.rs:194,code,exec:ACCOUNT_SNAPSHOT_MISMATCH,
 ACCOUNT_TRUTH_NOT_HEALTHY,stock-execution/src/preflight.rs:196,code,exec:ACCOUNT_TRUTH_NOT_HEALTHY,
@@ -1639,8 +1641,6 @@ PAGE_CAP_NO_SLICE,stock-stream/src/ranks.rs:1587,code,collect:PAGE_CAP_NO_SLICE,
 PAPER_ACCOUNT_NOT_OPENED,stock-host/src/shadow_config.rs:4380,code,exec:PAPER_ACCOUNT_NOT_OPENED,
 PAPER_AUTHORITY_MISSING,stock-execution/src/preflight.rs:212,code,exec:PAPER_AUTHORITY_MISSING,
 PAPER_ISOLATION_REQUIRED,stock-host/src/shadow_config.rs:1004,code,exec:PAPER_ISOLATION_REQUIRED,
-PAPER_NOTE,stock-host/src/runner_observations.rs:128,out_of_scope,,러너 관측 행 종류(kind) — 사유는 그 행의 code 칸
-PAPER_NOT_READY,stock-host/src/runner_observations.rs:129,out_of_scope,,러너 관측 행 종류(kind) — 사유는 그 행의 code 칸
 PAPER_ORDER_FEATURE_ABSENT,stock-host/src/shadow_config.rs:1000,code,exec:PAPER_ORDER_FEATURE_ABSENT,
 PAPER_SERVICE_START_FAILED,stock-host/src/shadow_config.rs:1017,code,exec:PAPER_SERVICE_START_FAILED,
 PAPER_SUBMIT_OFF_WITH_HOLDINGS,stock-host/src/shadow_config.rs:1028,code,exec:PAPER_SUBMIT_OFF_WITH_HOLDINGS,

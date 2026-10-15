@@ -15,23 +15,26 @@
 //!
 //! Each host predicate is the planner's own check (`super::usability`, `super::standing`,
 //! `super::session_refusal` …): its arm is whether the check refuses, and the decided row's record
-//! is that check's refusal — the tag's text, gate and quality. A row of a feature-layer column
-//! words its record from the planner's facts the same way (`super::truth_refusal`,
-//! `super::quote_refusal` …), as does a row the column left undecided (its cause kept: broker
-//! truth unread, A11's input missing, no market event) — the tag refused those.
+//! is that check's refusal — the tag's text, gate and quality.
 //!
-//! # Parity (lead 6e 10-14, until phase B words from the feature layer's explanation)
+//! # The feature layer's columns word their own records (phase B 4, lead 6e 10-14)
 //!
-//! The planner's checks of those columns are a second reading of the same inputs: where the table
-//! stops on such a row the planner's check must refuse — with the row's code, where its text
-//! carries one — and every such check the chain read before the decided row (the whole chain, for
-//! a request that passes) must not. A disagreement is that draft's defect alone (§7 F-7, lead 6e
-//! 10-14): it is refused `SAFETY_DENY`, `CONFLICTED`, under `PLAN_GATE_PARITY{row=…,check=…}` —
-//! never a fallback text — and named to the operator (`PlanBatch::defects`); the rest of the batch
-//! plans on. A row the planner cannot apply (undecided where no check words it, an effect it does
-//! not know, a sizing refusal the table names otherwise, a matrix that cannot be built) is the
-//! draft's `PLAN_GATE_DEFECT{row=…}` the same way. It reaches entry planning only: a held lot's
-//! protective path never reads it.
+//! A row of a feature-layer state column words its record from the matrix that decided it, never
+//! from a second reading of the same input: the column's code, its number (the market event's
+//! age) and the supply's explanation of a state that is not clear (`SubjectExplanation`: the
+//! broker truth row, the quote, the clear run of a VI, the disclosure filing, the designation's
+//! blocks, a market event from the future). A row the column left undecided (an input unread:
+//! broker truth, A11's input, the market event) is worded from its atoms' causes; the tag refused
+//! those. The §15 reason and quality are each code's, as the tag wrote them.
+//!
+//! # Defects
+//!
+//! A row the planner cannot apply — a record the matrix does not explain, an effect it does not
+//! know, a sizing refusal the table names otherwise, a matrix that cannot be built — is that
+//! draft's defect alone (§7 F-7, lead 6e 10-14): it is refused `SAFETY_DENY`, `CONFLICTED`, under
+//! `PLAN_GATE_DEFECT{row=…}` — never a fallback text — and named to the operator
+//! (`PlanBatch::defects`); the rest of the batch plans on. It reaches entry planning only: a held
+//! lot's protective path never reads it.
 //!
 //! # Sizing, two passes
 //!
@@ -63,14 +66,14 @@ use stock_runtime::no_trade::NoTradeReason;
 use stock_strategy::swing_ladder::{ApproachSide, decide_starter_band};
 
 use super::super::manage::judge::{
-    self, Family, FeatureSubject, Judgment, Number, StateArm, Truth, number, truth,
+    self, Family, FeatureSubject, Judged, Judgment, Number, StateArm, Truth, number, truth,
 };
+use super::super::vi::{ViHold, ViUnknown};
 use super::{
     Gate, GateInput, Outcome, PlanError, PlanInput, PlaybookCard, Prepared, Refusal,
     STARTER_INELIGIBLE, STARTER_STALE, ScoreRefusal, Sizing, SkippedDraft, Standing, StarterDraft,
-    TRUTH_HOLD_NS, UnusableKind, Usable, account_refusal, below_threshold, designation_refusal,
-    disclosure_refusal, event_refusal, held_refusal, quote_refusal, scope_refusal, session_refusal,
-    stop_refusal, taken_refusal, truth_refusal, vi_refusal, working_refusal,
+    TRUTH_HOLD_NS, UnusableKind, Usable, account_refusal, below_threshold, held_refusal,
+    scope_refusal, session_refusal, stop_refusal, taken_refusal, working_refusal,
 };
 
 /// The gate table's event of a request.
@@ -79,11 +82,8 @@ const REQUEST: &str = "request";
 /// The gate table's event of the venue's refusal of a candidate's own entry (`t0r`).
 pub(in crate::composition) const ENTRY_REJECTED: &str = "entry_rejected";
 
-/// A draft's defect: the planner's check of a feature-layer column and the gate table disagree
-/// (module doc, "Parity").
-pub const PLAN_GATE_PARITY: &str = "PLAN_GATE_PARITY";
-
-/// A draft's defect: the gate table decided what the planner cannot apply (module doc, "Parity").
+/// A draft's defect: the gate table decided what the planner cannot apply (module doc,
+/// "Defects").
 pub const PLAN_GATE_DEFECT: &str = "PLAN_GATE_DEFECT";
 
 /// What an entry's request is beside its draft.
@@ -400,8 +400,59 @@ fn request_subject(market: MarketId, entry: &Prepared<'_>, kind: Kind<'_>) -> Su
     subject
 }
 
-/// A feature-layer state column the gate's entry rows read, and the planner's check of it (module
-/// doc, "Parity").
+/// `truth_state`, read for a `TRUTH_NOT_FRESH` record's words.
+const TRUTH_STATE: &str = "truth_state";
+
+/// `vi_state`, read for a `VI_UNKNOWN` record's words.
+const VI_STATE: &str = "vi_state";
+
+/// `market_event_age_ns`, read for a `STALE_ESCALATION` record's words.
+const MARKET_EVENT_AGE: &str = "market_event_age_ns";
+
+/// The replay's VI exemption (`g16e3`): no VI recorded at all.
+const VI_UNOBSERVED: &str = "vi_unobserved";
+
+/// The replay's designation exemption (`g13ed`): no designation observed at all.
+const DESIGNATION_UNOBSERVED: &str = "designation_unobserved";
+
+/// The replay's quote exemption: no quote at all (`quote_state` `ABSENT`).
+const QUOTE_ABSENT: &str = "quote_absent";
+
+/// A matrix's decisions of one request, what its effector made of them and the exemptions taken.
+type Passed = (Decisions<GateMachine>, Pass, Unobserved);
+
+/// The replay's exemptions a passing row took (lead 6e 10-15, the leftovers' planner side): the
+/// table's own atoms `quote_absent`, `vi_unobserved` and `designation_unobserved` over the
+/// feature layer's `quote_state` (`ABSENT`), `vi_state` and `designation_state` (`NO_SOURCE` or
+/// `NO_OBSERVATION`) — outside a replay a row refuses each, g16e3 / g13ed and the quote's —,
+/// which the sized request's link records (`capital_link`; the table's head: "the effector
+/// writes them"). A table that reads no such atom grants no such exemption: false.
+#[derive(Clone, Copy)]
+struct Unobserved {
+    quote: bool,
+    vi: bool,
+    designation: bool,
+}
+
+impl Unobserved {
+    fn of(judged: &Judged) -> Unobserved {
+        let atom = |predicate| judged.atoms.truth(predicate, 0) == Some(true);
+        Unobserved {
+            quote: atom(QUOTE_ABSENT),
+            vi: atom(VI_UNOBSERVED),
+            designation: atom(DESIGNATION_UNOBSERVED),
+        }
+    }
+
+    fn stamp(self, sized: &mut super::Sized) {
+        sized.spread_unobserved = self.quote;
+        sized.vi_unobserved = self.vi;
+        sized.designation_unobserved = self.designation;
+    }
+}
+
+/// A feature-layer state column the gate's entry rows read (module doc, "The feature layer's
+/// columns word their own records").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Column {
     /// `truth_state` (`g11h`, `g11e*`).
@@ -419,17 +470,6 @@ enum Column {
     /// A starter's `in_starter_band` (`g0s2`).
     Band,
 }
-
-/// The columns, in no particular order (each is placed by its rows).
-const COLUMNS: [Column; 7] = [
-    Column::Band,
-    Column::Truth,
-    Column::Disclosure,
-    Column::Designation,
-    Column::Event,
-    Column::Quote,
-    Column::Vi,
-];
 
 impl Column {
     /// The column of an entry's record `code`.
@@ -463,99 +503,272 @@ impl Column {
         Column::of_code(row.code.as_deref()?)
     }
 
-    /// The planner's check of the column (the tag's gate 3 rows, in its words).
-    fn check(self, r: &Read<'_>) -> Option<Refusal> {
-        let (entry, input) = (r.entry, r.input);
-        let now = input.at.decision_at_ns();
-        match (self, r.kind) {
-            (Column::Truth, _) => return truth_refusal(entry, input.account, now),
-            // `decide_starter_band` from below (the tag's `plan_starters` check): its reason is
-            // the skip's.
-            (Column::Band, Kind::Starter { starter, band_bp }) => {
-                let decision = decide_starter_band(
-                    i128::from(starter.price.raw()),
-                    i128::from(entry.draft.scenario.coordinates().entry().raw()),
-                    ApproachSide::Below,
-                    band_bp,
-                );
-                return (!decision.eligible).then(|| {
-                    Refusal::new(
-                        Gate::Instrument,
-                        NoTradeReason::SafetyDeny,
-                        entry.quality,
-                        decision.reason.to_owned(),
-                    )
-                });
+    /// The record of `code`, decided on one of the column's rows, in the words of `judged` — the
+    /// matrix that decided it (module doc, "The feature layer's columns word their own
+    /// records"): the column's code, number or the supply's explanation; the §15 reason and
+    /// quality the tag gave the code. `Err` = what the matrix does not say.
+    #[allow(clippy::too_many_lines)]
+    fn record(self, code: &str, judged: &Judged, r: &Read<'_>) -> Result<Refusal, String> {
+        let entry = r.entry;
+        let now = r.input.at.decision_at_ns();
+        let truth = || super::truth_base(entry.instrument.as_str(), now);
+        let explained = judged.explanation(0);
+        let unexplained = || format!("{code}: the feature layer explains no {self:?} state");
+        let deny = |condition: String| {
+            entry.refusal(Gate::Instrument, NoTradeReason::SafetyDeny, condition)
+        };
+        let not_ready = |quality: Quality, condition: String| {
+            Refusal::new(
+                Gate::Instrument,
+                NoTradeReason::DataNotReady,
+                quality,
+                condition,
+            )
+        };
+        Ok(match (self, code) {
+            (Column::Truth, "TRUTH_MISSING") => {
+                deny(format!("TRUTH_MISSING: {} (no answer on record)", truth()))
             }
-            (Column::Band, Kind::Trigger) => return None,
-            _ => {}
-        }
-        let facts = r.facts().ok()?;
-        match self {
-            Column::Truth | Column::Band => None,
-            Column::Disclosure => disclosure_refusal(entry, facts),
-            Column::Designation => designation_refusal(entry, facts, input.mode),
-            Column::Event => event_refusal(facts, now),
-            Column::Quote => quote_refusal(facts, input, now),
-            Column::Vi => vi_refusal(entry, facts, input.mode, now),
-        }
+            // The row's own stamps, never a computed age, so the no-trade row audits against
+            // `execution_truth` (`super::truth_condition`).
+            (
+                Column::Truth,
+                "TRUTH_LAPSED" | "TRUTH_DIVERGED" | "TRUTH_RECOVERING" | "TRUTH_UNREADABLE",
+            ) => {
+                let row = explained
+                    .and_then(|explained| explained.truth.as_ref())
+                    .ok_or_else(unexplained)?;
+                deny(format!(
+                    "{code}: {} (state={} observed_at={} valid_until={} now={now})",
+                    truth(),
+                    row.state,
+                    row.observed_ns,
+                    row.valid_until_ns
+                ))
+            }
+            (Column::Truth, "TRUTH_NOT_FRESH") => {
+                let columns = judged.row(0);
+                let state = columns
+                    .code(TRUTH_STATE)
+                    .ok_or_else(|| format!("{code}: no {TRUTH_STATE}"))?;
+                deny(format!(
+                    "TRUTH_NOT_FRESH: {} ({TRUTH_STATE}={state})",
+                    truth()
+                ))
+            }
+            (Column::Disclosure, "DISCLOSURE_BLOCK") => {
+                let (source, hit) = explained
+                    .and_then(|explained| explained.disclosure.as_ref())
+                    .and_then(|disclosure| disclosure.blocked.as_ref())
+                    .ok_or_else(unexplained)?;
+                deny(format!(
+                    "DISCLOSURE_BLOCK: {} in {source} (A11 HARD_GATE)",
+                    hit.describe()
+                ))
+            }
+            (Column::Disclosure, "DISCLOSURE_UNKNOWN") => {
+                let why = explained
+                    .and_then(|explained| explained.disclosure.as_ref())
+                    .and_then(|disclosure| disclosure.unknown.as_ref())
+                    .ok_or_else(unexplained)?;
+                not_ready(
+                    Quality::Missing,
+                    format!("DISCLOSURE_UNKNOWN: {why} (A11 HARD_GATE)"),
+                )
+            }
+            (Column::Designation, "DESIGNATION_BLOCK") => {
+                let designation = explained
+                    .and_then(|explained| explained.designation.as_ref())
+                    .filter(|designation| !designation.blocks.is_empty())
+                    .ok_or_else(unexplained)?;
+                deny(format!(
+                    "DESIGNATION_BLOCK: {} (§2 · §5-1 A16 HARD_GATE)",
+                    designation.blocks.join(",")
+                ))
+            }
+            (Column::Designation, "DESIGNATION_UNKNOWN") => {
+                let why = explained
+                    .and_then(|explained| explained.designation.as_ref())
+                    .and_then(|designation| designation.unknown.as_ref())
+                    .ok_or_else(unexplained)?;
+                not_ready(
+                    Quality::Missing,
+                    format!("DESIGNATION_UNKNOWN: {why} (§5-1 A16 HARD_GATE)"),
+                )
+            }
+            (Column::Event, "STALE_ESCALATION") => {
+                let age = judged
+                    .row(0)
+                    .number(MARKET_EVENT_AGE)
+                    .ok_or_else(|| format!("{code}: no {MARKET_EVENT_AGE}"))?;
+                not_ready(
+                    Quality::Stale,
+                    format!(
+                        "market event {}ns old, new risk stops at {ENTRY_BLOCK_TIER_NS}ns \
+                         (STRATEGY.md §8)",
+                        age.raw()
+                    ),
+                )
+            }
+            (Column::Quote, "QUOTE_ABSENT") => {
+                not_ready(Quality::Missing, "QUOTE_ABSENT: quote absent".to_owned())
+            }
+            (Column::Quote, "QUOTE_AHEAD") => {
+                let quote = explained
+                    .and_then(|explained| explained.quote)
+                    .ok_or_else(unexplained)?;
+                not_ready(
+                    Quality::Missing,
+                    format!(
+                        "QUOTE_AHEAD: quote as of {} is after the decision instant",
+                        quote.as_of_ns
+                    ),
+                )
+            }
+            (Column::Quote, "QUOTE_STALE") => {
+                let quote = explained
+                    .and_then(|explained| explained.quote)
+                    .ok_or_else(unexplained)?;
+                not_ready(
+                    Quality::Stale,
+                    format!(
+                        "QUOTE_STALE: quote {}ns old, the venue's preflight accepts {}ns",
+                        i128::from(now) - i128::from(quote.as_of_ns),
+                        quote.max_age_ns
+                    ),
+                )
+            }
+            (Column::Quote, "QUOTE_UNHEALTHY") => {
+                let quote = explained
+                    .and_then(|explained| explained.quote)
+                    .ok_or_else(unexplained)?;
+                not_ready(
+                    quote.quality,
+                    format!("QUOTE_UNHEALTHY: quote quality {}", quote.quality.code()),
+                )
+            }
+            (Column::Vi, "VI_ACTIVE") => deny(ViHold::Active.condition(now)),
+            (Column::Vi, "VI_RESUME_HOLD") => {
+                let run = explained
+                    .and_then(|explained| explained.vi)
+                    .ok_or_else(unexplained)?;
+                deny(
+                    ViHold::Resuming {
+                        ended_ns: run.clear_since_ns,
+                    }
+                    .condition(now),
+                )
+            }
+            (Column::Vi, "VI_UNKNOWN") => {
+                let why = judged
+                    .row(0)
+                    .code(VI_STATE)
+                    .and_then(vi_unknown)
+                    .ok_or_else(|| format!("{code}: no unknown {VI_STATE}"))?;
+                not_ready(Quality::Missing, ViHold::Unknown(why).condition(now))
+            }
+            _ => return Err(format!("{code} is no record of the {self:?} column")),
+        })
     }
 
-    /// Whether the check's text leads with the row's code (`QUOTE_STALE: …`): broker truth's only
-    /// when the account's rows were read (else the tag's plain wording), the market event's never.
-    fn coded(self, r: &Read<'_>) -> bool {
-        match self {
-            Column::Truth => r.input.account.broker_truth.is_some(),
-            Column::Event | Column::Band => false,
-            Column::Disclosure | Column::Designation | Column::Quote | Column::Vi => true,
-        }
+    /// The record of a row the column left undecided — an input unread (broker truth, A11's
+    /// input, the market event: their `hold` atoms; the other columns' rows skip an unknown),
+    /// worded from the atoms' `causes`, and a market event from the future from its instant.
+    fn undecided(self, causes: &str, judged: &Judged, r: &Read<'_>) -> Result<Refusal, String> {
+        let entry = r.entry;
+        let now = r.input.at.decision_at_ns();
+        let missing = |condition: String| {
+            Refusal::new(
+                Gate::Instrument,
+                NoTradeReason::DataNotReady,
+                Quality::Missing,
+                condition,
+            )
+        };
+        Ok(match self {
+            Column::Truth => entry.refusal(
+                Gate::Instrument,
+                NoTradeReason::SafetyDeny,
+                format!(
+                    "TRUTH_NOT_FRESH: {} ({causes})",
+                    super::truth_base(entry.instrument.as_str(), now)
+                ),
+            ),
+            Column::Disclosure => missing(format!("DISCLOSURE_UNKNOWN: {causes} (A11 HARD_GATE)")),
+            Column::Event => missing(
+                match judged
+                    .explanation(0)
+                    .and_then(|explained| explained.market_event)
+                {
+                    Some(event) => format!(
+                        "market event at {} is after the decision instant",
+                        event.at_ns
+                    ),
+                    None => format!("no market event observed ({causes})"),
+                },
+            ),
+            Column::Designation | Column::Quote | Column::Vi | Column::Band => {
+                return Err(format!(
+                    "left undecided ({causes}), a column whose rows skip an unknown"
+                ));
+            }
+        })
     }
 }
 
-/// A defect of the gate on one draft or candidate (module doc, "Parity"): that one alone is
+/// The registered spelling (`ViUnknown::code`) of a `vi_state` the `vi_unknown` predicate reads.
+fn vi_unknown(state: &str) -> Option<ViUnknown> {
+    Some(match state {
+        "NO_SOURCE" => ViUnknown::NoSource,
+        "NO_OBSERVATION" => ViUnknown::NoObservation,
+        "STALE" => ViUnknown::Stale,
+        "UNREADABLE" => ViUnknown::Unreadable,
+        "LAKE_UNREADABLE" => ViUnknown::LakeUnreadable,
+        _ => return None,
+    })
+}
+
+/// A starter's band reason (`g0s2`): `decide_starter_band` from below — the tag's
+/// `plan_starters` check, its reason the skip's detail (`in_starter_band` decides; the feature
+/// layer explains no band yet); `None` = it states none (a trigger's request, or inside).
+fn band_reason(r: &Read<'_>) -> Option<&'static str> {
+    let Kind::Starter { starter, band_bp } = r.kind else {
+        return None;
+    };
+    let decision = decide_starter_band(
+        i128::from(starter.price.raw()),
+        i128::from(r.entry.draft.scenario.coordinates().entry().raw()),
+        ApproachSide::Below,
+        band_bp,
+    );
+    (!decision.eligible).then_some(decision.reason)
+}
+
+/// A defect of the gate on one draft or candidate (module doc, "Defects"): that one alone is
 /// refused, and named to the operator.
 struct Defect {
-    /// [`PLAN_GATE_PARITY`] or [`PLAN_GATE_DEFECT`].
-    code: &'static str,
     /// The row it was found at (`matrix` when no row was reached).
     row: String,
-    /// The column whose check disagrees (a parity defect's).
-    check: Option<Column>,
-    /// What disagreed.
+    /// What the planner cannot apply.
     detail: String,
 }
 
 impl Defect {
-    /// The planner's check of `check` and the table disagree at `row`.
-    fn parity(row: &str, check: Column, detail: String) -> Defect {
-        Defect {
-            code: PLAN_GATE_PARITY,
-            row: row.to_owned(),
-            check: Some(check),
-            detail,
-        }
-    }
-
     /// The table decided at `row` what the planner cannot apply.
     fn unapplied(row: &str, detail: String) -> Defect {
         Defect {
-            code: PLAN_GATE_DEFECT,
             row: row.to_owned(),
-            check: None,
             detail,
         }
     }
 
-    /// `CODE{row=…[,check=…]}: …`.
+    /// `PLAN_GATE_DEFECT{row=…}: …`.
     fn condition(&self) -> String {
-        let check = self
-            .check
-            .map_or_else(String::new, |check| format!(",check={check:?}"));
-        format!("{}{{row={}{check}}}: {}", self.code, self.row, self.detail)
+        format!("{PLAN_GATE_DEFECT}{{row={}}}: {}", self.row, self.detail)
     }
 
-    /// The draft's outcome: refused `SAFETY_DENY`, `CONFLICTED` — two readings of its inputs
-    /// disagree, or the table's decision cannot be applied — under the defect.
+    /// The draft's outcome: refused `SAFETY_DENY`, `CONFLICTED` — the table's decision cannot be
+    /// applied — under the defect.
     fn outcome(&self) -> Outcome {
         Outcome::Defect(
             Refusal::new(
@@ -564,43 +777,9 @@ impl Defect {
                 Quality::Conflicted,
                 self.condition(),
             ),
-            self.code,
+            PLAN_GATE_DEFECT,
         )
     }
-}
-
-/// Module doc, "Parity": every column whose first entry row precedes row `at` left the planner's
-/// check silent; `own`, the column of the row itself, is checked by the caller.
-fn parity(
-    rows: &[Row<GateMachine>],
-    at: usize,
-    own: Option<Column>,
-    r: &Read<'_>,
-) -> Result<(), Defect> {
-    for column in COLUMNS {
-        if Some(column) == own {
-            continue;
-        }
-        let Some(first) = rows
-            .iter()
-            .position(|row| Column::of_row(row) == Some(column))
-        else {
-            continue;
-        };
-        if first < at
-            && let Some(refusal) = column.check(r)
-        {
-            return Err(Defect::parity(
-                &rows[first].id,
-                column,
-                format!(
-                    "the feature layer's column passed where the planner refuses: {}",
-                    refusal.condition
-                ),
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// The record of an entry's row of `code` (module doc, "Checks with payload").
@@ -637,7 +816,7 @@ fn payload(code: &str, r: &Read<'_>) -> Option<Refusal> {
             r.score.map(|(_, refusal)| refusal.clone())
         }
         "SAFETY_DENY" | "CAPITAL_DENY" | "LIQUIDITY_DENY" | "DATA_NOT_READY" => r.size.cloned(),
-        _ => Column::of_code(code).and_then(|column| column.check(r)),
+        _ => None,
     }
 }
 
@@ -659,71 +838,59 @@ fn release_of(decision: &Decision<GateMachine>) -> Option<&str> {
         .map(String::as_str)
 }
 
-/// The effector of one pass (module doc).
-#[allow(clippy::too_many_lines)]
+/// The effector of one pass over `judged`, the matrix `decided` was decided on (module doc).
 fn effect(
     decided: &Decisions<GateMachine>,
+    judged: &Judged,
     r: &Read<'_>,
     judgment: &Judgment,
 ) -> Result<Pass, Defect> {
     let rows = judgment.set().gate.rows();
-    let position = |id: &str| {
+    let column_of = |id: &str| {
         rows.iter()
-            .position(|row| row.id == id)
+            .find(|row| row.id == id)
+            .map(Column::of_row)
             .ok_or_else(|| Defect::unapplied(id, "no row of the table".to_owned()))
     };
     let decision = match &decided.chain {
         // A column left undecided (its hold atom's input unread): the tag's refusal of it.
         Chain::Unjudged { row, atoms } => {
-            let at = position(row)?;
             let causes = atoms
                 .iter()
                 .map(|atom| format!("{}={}", atom.atom, atom.causes.join("+")))
                 .collect::<Vec<_>>()
                 .join(",");
-            let Some(column) = Column::of_row(&rows[at]) else {
+            let Some(column) = column_of(row)? else {
                 return Err(Defect::unapplied(
                     row,
                     format!("left undecided ({causes}), a row the planner words no refusal of"),
                 ));
             };
-            parity(rows, at, Some(column), r)?;
             return column
-                .check(r)
+                .undecided(&causes, judged, r)
                 .map(|refusal| Pass::Decided(Outcome::Refused(refusal, None)))
-                .ok_or_else(|| {
-                    Defect::parity(
-                        row,
-                        column,
-                        format!(
-                            "left undecided ({causes}) where the planner's check refuses nothing"
-                        ),
-                    )
-                });
+                .map_err(|why| Defect::unapplied(row, why));
         }
         Chain::Decided(decision) => decision,
     };
     let row = decision.row.as_str();
-    let at = position(row)?;
-    let own = Column::of_row(&rows[at]);
-    parity(rows, at, own, r)?;
+    let own = column_of(row)?;
     // A starter outside its band (`g0s2`): skipped with the band's reason.
     if own == Some(Column::Band) {
-        let Some(refusal) = Column::Band.check(r) else {
-            return Err(Defect::parity(
+        let Some(reason) = band_reason(r) else {
+            return Err(Defect::unapplied(
                 row,
-                Column::Band,
-                "outside the band where the planner's check finds it inside".to_owned(),
+                "outside the band where `decide_starter_band` states no reason".to_owned(),
             ));
         };
         let skipped = SkippedDraft {
             candidate: r.entry.draft.candidate_id.clone(),
             code: STARTER_INELIGIBLE,
-            detail: refusal.condition,
+            detail: reason.to_owned(),
         };
         return Ok(Pass::Decided(Outcome::Skip(skipped, None)));
     }
-    // A record: the planner's check of what the row read.
+    // A record: a host predicate's check, or the feature-layer column's own words.
     if decision
         .actions
         .iter()
@@ -733,43 +900,23 @@ fn effect(
             .code
             .as_deref()
             .ok_or_else(|| Defect::unapplied(row, "a record without a code".to_owned()))?;
-        let Some(refusal) = payload(code, r) else {
-            let detail = format!("refused {code} where the planner's check refuses nothing");
-            return Err(match own {
-                Some(column) => Defect::parity(row, column, detail),
-                None => Defect::unapplied(row, detail),
-            });
+        let refusal = match own {
+            Some(column) => column
+                .record(code, judged, r)
+                .map_err(|why| Defect::unapplied(row, why))?,
+            None => payload(code, r).ok_or_else(|| {
+                Defect::unapplied(
+                    row,
+                    format!("refused {code} where the planner's check refuses nothing"),
+                )
+            })?,
         };
-        if let Some(column) = own
-            && column.coded(r)
-            && code != "TRUTH_NOT_FRESH"
-            && !refusal.condition.starts_with(code)
-        {
-            return Err(Defect::parity(
-                row,
-                column,
-                format!(
-                    "refused {code} where the planner refuses: {}",
-                    refusal.condition
-                ),
-            ));
-        }
         // The marker the row releases it by, when it names one (`g19c*`: WATCH_BELOW_THRESHOLD).
         let marker = release_of(decision).map(str::to_owned);
         return Ok(Pass::Decided(Outcome::Refused(refusal, marker)));
     }
-    // A hold: the planner's check refuses the column, held instead of written.
+    // A hold of broker truth or the quote (`g11h`, `g15h`): held instead of written.
     if matches!(decision.next, GateState::HeldTruth | GateState::HeldQuote) {
-        let Some(column) = own else {
-            return Err(Defect::unapplied(row, "a hold of no column".to_owned()));
-        };
-        if column.check(r).is_none() {
-            return Err(Defect::parity(
-                row,
-                column,
-                "held where the planner's check refuses nothing".to_owned(),
-            ));
-        }
         return Ok(Pass::Decided(Outcome::Held(decision.next)));
     }
     // The draft no longer stands (`g0h` releases a held one by the row's marker, `g0a`–`g0c`
@@ -801,14 +948,15 @@ fn chain_row(decided: &Decisions<GateMachine>) -> &str {
 }
 
 /// One subject of the table: its single-subject matrix over `sources`, decided in `state` on
-/// `event` — a matrix that cannot be built is that subject's defect.
+/// `event`, and the matrix (what words a record) — a matrix that cannot be built is that
+/// subject's defect.
 fn one(
     judgment: &Judgment,
     ctx: &EntryCtx<'_>,
     (state, event): (GateState, &'static str),
     sources: Option<Sources>,
     now: i64,
-) -> Result<Decisions<GateMachine>, Defect> {
+) -> Result<(Decisions<GateMachine>, Judged), Defect> {
     let matrix = |error: String| Defect::unapplied("matrix", error);
     let judged = match sources {
         Some(sources) => judge::matrix(
@@ -832,16 +980,18 @@ fn one(
         state,
         event: Some(event.to_owned()),
     };
-    decide_batch(&judgment.set().gate, &[subject], &judged.atoms)
+    let decided = decide_batch(&judgment.set().gate, &[subject], &judged.atoms)
         .map_err(|error| matrix(error.to_string()))?
         .pop()
-        .ok_or_else(|| matrix("no subject decided".to_owned()))
+        .ok_or_else(|| matrix("no subject decided".to_owned()))?;
+    Ok((decided, judged))
 }
 
 /// One entry's request through the gate table and, when it passes, its side's sizing (`sizer`, the
-/// draft's usable facts and a trigger's playbook card), decided again on a sizing refusal (module
-/// doc).
-pub(super) fn decide<S>(
+/// draft's usable facts and a trigger's playbook card) — the sized request stamped with the
+/// replay's exemptions the passing row took (`Unobserved`) —, decided again on a sizing refusal
+/// (module doc).
+pub(super) fn decide<S: AsMut<super::Sized>>(
     request: Request<'_>,
     gates: &GateInput<'_>,
     sizer: impl FnOnce(&Usable<'_>, Option<&PlaybookCard>) -> Result<Result<S, Refusal>, PlanError>,
@@ -871,7 +1021,7 @@ pub(super) fn decide<S>(
     let score = below_threshold(entry, card);
     let market = input.account.account.market();
     let starter = matches!(kind, Kind::Starter { .. });
-    let pass = |size: Option<&Refusal>| -> Result<(Decisions<GateMachine>, Pass), Defect> {
+    let pass = |size: Option<&Refusal>| -> Result<Passed, Defect> {
         let read = Read {
             entry,
             input,
@@ -889,21 +1039,21 @@ pub(super) fn decide<S>(
             read: Some(read),
         };
         let sources = gates.sources.subset(market, entry.instrument.as_str());
-        let decided = one(gates.judgment, &ctx, (state, REQUEST), Some(sources), now)?;
+        let (decided, judged) = one(gates.judgment, &ctx, (state, REQUEST), Some(sources), now)?;
         let Some(read) = &ctx.read else {
             return Err(Defect::unapplied(
                 "matrix",
                 "an entry read nothing".to_owned(),
             ));
         };
-        let pass = effect(&decided, read, gates.judgment)?;
-        Ok((decided, pass))
+        let pass = effect(&decided, &judged, read, gates.judgment)?;
+        Ok((decided, pass, Unobserved::of(&judged)))
     };
-    match pass(None) {
-        Ok((_, Pass::Decided(outcome))) => return Ok(Decided::Stopped(outcome)),
-        Ok((_, Pass::Passed)) => {}
+    let unobserved = match pass(None) {
+        Ok((_, Pass::Decided(outcome), _)) => return Ok(Decided::Stopped(outcome)),
+        Ok((_, Pass::Passed, unobserved)) => unobserved,
         Err(defect) => return Ok(Decided::Stopped(defect.outcome())),
-    }
+    };
     let Ok(usable) = &entry.usable else {
         return Ok(Decided::Stopped(
             Defect::unapplied(
@@ -914,17 +1064,20 @@ pub(super) fn decide<S>(
         ));
     };
     let refusal = match sizer(usable, card)? {
-        Ok(sized) => return Ok(Decided::Sized(sized)),
+        Ok(mut sized) => {
+            unobserved.stamp(sized.as_mut());
+            return Ok(Decided::Sized(sized));
+        }
         Err(refusal) => refusal,
     };
     // The sizing's refusal, named by the table (`g19e*`).
     Ok(Decided::Stopped(match pass(Some(&refusal)) {
-        Ok((_, Pass::Decided(Outcome::Refused(named, marker))))
+        Ok((_, Pass::Decided(Outcome::Refused(named, marker)), _))
             if named.condition == refusal.condition =>
         {
             Outcome::Refused(refusal, marker)
         }
-        Ok((decided, _)) => Defect::unapplied(
+        Ok((decided, ..)) => Defect::unapplied(
             chain_row(&decided),
             format!(
                 "the sizing refused {} ({}), the table named another row",
@@ -964,7 +1117,7 @@ pub(in crate::composition) fn refused_this_session(
                 Some(Sources::default()),
                 now,
             )
-            .and_then(|decided| match &decided.chain {
+            .and_then(|(decided, _)| match &decided.chain {
                 Chain::Decided(decision) => {
                     release_of(decision).map(str::to_owned).ok_or_else(|| {
                         Defect::unapplied(
@@ -1006,7 +1159,7 @@ pub(in crate::composition) fn entry_rejected(
         None,
         now,
     )
-    .and_then(|decided| match &decided.chain {
+    .and_then(|(decided, _)| match &decided.chain {
         Chain::Decided(decision) => Ok(decision.next),
         Chain::Unjudged { row, .. } => Err(Defect::unapplied(
             row,

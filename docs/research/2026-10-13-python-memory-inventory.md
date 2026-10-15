@@ -25,7 +25,7 @@
 | #17 | #9 | open_data us_nport → Rust N-PORT 파서 | **닫힘** | 8f: 8fdf21802 (파서·간선·분기 커밋) · fdcb632dc (실행·분기 이관·퇴역·래퍼 전환·Python 제공자 삭제) · 59106c580 · a674e07cb (기여·PIT 리더·백필) |
 | #18 | — | data_completeness | **닫힘** | ce2e4913f |
 | #19 | — | open_data us_fsds 외 | 열림(담당 없음) | 병합은 Rust, DictReader 스트리밍 — 실익 작음 |
-| #20 | — | 작은 파티션 전체 읽기 잔여 | 열림 | 8f(큰 두 건 뒤): `commit_corporate_actions.py:104` · `commit_break_verdicts.py:281` · `backfill_us_values.py:248` · `migrate_events_layout.py:87` · `_open_commit.py:561` · 수동 `backfill_us_history.py:249`·`restate_tiingo_float32.py:141`(맨 뒤, 몇 줄일 때만) |
+| #20 | — | 작은 파티션 전체 읽기 잔여 | **닫힘**(수동 2건 제외) | 84: 3988d27a0 (`_open_commit` 도달 불가 Python 병합 경로 삭제 · `backfill_us_values` → `lake_rows_key_set`) · ba14a295a (`commit_break_verdicts` → `rows_snapshot_commit` `break_verdicts`) · 469d8107e (`migrate_events_layout` → `merge_snapshot_commit` `events_relayout` — `immutable_events` 는 키가 달라 r1 을 충돌로 거부해서 쓰지 않음) · 3286c24c2 (`commit_corporate_actions`·`commit_fact_check_actions` → `corporate_actions_snapshot_commit`, 원장 전 파티션 Arrow). 남은 dict 읽기 = 입력 자체: `commit_corporate_actions` 의 events 읽기(정규화기 입력) · `migrate_events_layout` 의 옛 파티션 읽기(이관 원본). 수동 `backfill_us_history.py:249`·`restate_tiingo_float32.py:141` 은 건너뜀(리드 6e 동의) — 각각 (종목, ts) 최신 revision 종가·price_scale>4 행을 고르는 새 필터 리더가 필요해 '몇 줄' 조건 밖, 둘 다 수동 일회성 |
 
 8f 순서(리드 6e 10-15): 측정한 피크 순 — company_analysis US 와 N-PORT 의 피크를 먼저 재고 큰 쪽부터, 다음 7B(SEC16-B 산출물을 읽지 않으면 SEC16-B 앞), 다음 §2 #20.
 

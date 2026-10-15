@@ -10,7 +10,6 @@
 | ``luxalgo_mt`` | LuxAlgo market-trackers-data daily deltas (Form 3/4/5, 13F, congress, Fed, FDA, trials, contracts, grants, lobbying, Reg SHO short volume, wiki pageviews, COT) | events · features |
 | ``cftc_cot`` | CFTC legacy futures-only COT (public Socrata) | features ``MKT:US`` |
 | ``sec_fsds`` | SEC Financial Statement (and Notes) data sets, as filed (no ``--period``: quarters from the SEC list + ledger) | fundamentals |
-| ``finra_shint`` | FINRA equity short interest (twice a month, public settlement-date files) | features |
 | ``cboe`` | Cboe index history CSVs (VIX family) + put/call archive | features ``MKT:US`` |
 | ``av_estimates`` | Alpha Vantage EARNINGS_ESTIMATES (needs the budget-ledger adapter → run through data_jobs) | events |
 | ``hp_tnic3`` · ``hp_vtnic10`` | Hoberg-Phillips TNIC-3 / Fresard-Hoberg-Phillips VTNIC 10% | relations |
@@ -64,7 +63,6 @@ SOURCES = (
     "luxalgo_mt",
     "cftc_cot",
     "sec_fsds",
-    "finra_shint",
     "cboe",
     "av_estimates",
     "hp_tnic3",
@@ -230,10 +228,6 @@ def build_source(
         from ..providers.us.cftc_cot import DEFAULT_WEEKS, CftcCotSource
 
         return CftcCotSource(http, weeks=args.weeks or DEFAULT_WEEKS, now_ns=now_ns)
-    if name == "finra_shint":
-        from ..providers.us.finra_short_interest import DEFAULT_DAYS, FinraShortInterestSource
-
-        return FinraShortInterestSource(http, days=args.days or DEFAULT_DAYS, now_ns=now_ns)
     if name == "cboe":
         from ..providers.us.cboe_history import (
             DEFAULT_INDICES,

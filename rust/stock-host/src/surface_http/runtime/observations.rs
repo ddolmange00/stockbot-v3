@@ -10,15 +10,15 @@
 //! * `now` — the management's current sets (`ADD_BLOCK`, `ESCALATION`): the newest written
 //!   set, filtered to the market — empty when that set is the `NONE` row, `null` when no set
 //!   was written in the window (unknown, never "none"); and the newest row per item of the
-//!   event kinds within `session` (exclusions, skipped drafts), the newest file day's paper
-//!   notes and producer refusals, the KR floors;
+//!   event kinds within `session` (exclusions, skipped drafts), the newest file day's account
+//!   notes (`accounts`: any broker account's, paper or live) and producer refusals, the KR floors;
 //! * `recent` — the newest [`RECENT`] rows of the market, newest first (the gate preview's
 //!   rows are `ui.runtime_gates.v1`'s, [`super::gates`]);
 //! * `recorder` — the newest `RECORDER` row: write failures since the writer started;
 //! * `read` — files read, partial last messages ignored and counted (`truncated`),
 //!   unreadable files named.
 //!
-//! Rows without a market (a producer refusal, a paper note, the recorder's own) reach both
+//! Rows without a market (a producer refusal, an account note, the recorder's own) reach both
 //! markets' answers. Every value is the runner's own row — nothing here judges a gate,
 //! scores or ranks.
 
@@ -370,7 +370,7 @@ fn answer(
             "universe_excluded": list(excluded),
             "skipped_drafts": list(skipped),
             "focus": list(focus),
-            "paper": list(on_newest_day(&["PAPER_NOTE", "PAPER_NOT_READY"])),
+            "accounts": list(on_newest_day(&["ACCOUNT_NOTE", "ACCOUNT_NOT_READY"])),
             "refusals": list(on_newest_day(&["PRODUCER_REFUSAL", "UNOWNED_INTENT"])),
             "floors": list(floors),
         },

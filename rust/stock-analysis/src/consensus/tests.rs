@@ -215,6 +215,65 @@ fn a_finnhub_read_gives_its_surprises() {
     assert_eq!(super::finnhub::key_parts("earnings_X_2026"), None);
 }
 
+/// A Finnhub recommendation read gives each month's opinion counts, observed on the read's day and
+/// available from its receipt; a count not stated (or negative) is no row, never a 0; a month whose
+/// period is not `YYYY-MM-DD` is refused and counted.
+#[test]
+fn a_finnhub_recommendation_read_gives_its_counts() {
+    let payload = json!([
+        {"buy": 24, "hold": 7, "period": "2026-10-01", "sell": 0, "strongBuy": 13, "strongSell": 0,
+         "symbol": "TEST"},
+        {"buy": 22, "hold": null, "period": "2026-09-01", "sell": -1, "strongBuy": 12,
+         "symbol": "TEST"},
+        {"buy": 1, "period": "2026-08", "symbol": "TEST"}
+    ]);
+    let (rows, refused) = super::finnhub_recommendation::rows(
+        &payload,
+        "TEST",
+        d("2026-10-14"),
+        7,
+        "recommendation_TEST_20261014",
+        9,
+    );
+    assert_eq!(refused, 1);
+    let stated: Vec<(i32, &str, f64)> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.period_end.expect("an end"),
+                row.metric.as_str(),
+                row.value.expect("a value"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        stated,
+        [
+            (d("2026-10-01"), "strong_buy", 13.0),
+            (d("2026-10-01"), "buy", 24.0),
+            (d("2026-10-01"), "hold", 7.0),
+            (d("2026-10-01"), "sell", 0.0),
+            (d("2026-10-01"), "strong_sell", 0.0),
+            (d("2026-09-01"), "strong_buy", 12.0),
+            (d("2026-09-01"), "buy", 22.0),
+        ]
+    );
+    assert!(rows.iter().all(|row| row.kind == Kind::Recommendation
+        && row.period_kind.as_deref() == Some("MONTH")
+        && row.stat == "COUNT"
+        && row.observed_on == d("2026-10-14")
+        && row.available_at_ns == 7
+        && row.source_id == super::finnhub_recommendation::SOURCE));
+    assert_eq!(
+        super::finnhub_recommendation::key_parts("recommendation_BRK.B_20261014"),
+        Some(("BRK.B", "20261014"))
+    );
+    assert_eq!(
+        super::finnhub_recommendation::key_parts("earnings_X_20261014"),
+        None
+    );
+}
+
 /// A kept KIS opinion is one firm's target and opinion of its day, available from when it was
 /// first seen; a row without a firm, a day or anything stated is not read; a 0 target is none.
 #[test]

@@ -18,14 +18,12 @@ use std::collections::BTreeMap;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::candidate::CandidateState;
 use stock_domain::market::MarketId;
-use stock_domain::quality::Quality;
-use stock_features::{FactSnapshot, SetupContext, Sources, Subject, SubjectAnchors};
+use stock_features::{SetupContext, Sources, Subject, SubjectAnchors};
 use stock_judge::columns::input_missing;
 use stock_judge::machines::{Candidate, CandidateState as Phase};
 use stock_judge::{Cell, Decisions, Machine, Outcome};
 use stock_strategy::ir::NormalizedStrategyIr;
 use stock_strategy::lifecycle::ScenarioFactory;
-use stock_strategy::registry::capability::CapabilityId;
 use stock_strategy::registry::policy::{DiscoveryKind, DiscoveryRule};
 
 use super::super::TruthView;
@@ -216,28 +214,7 @@ pub(super) fn subject(
 /// `healthy_fact`).
 pub(super) fn sources(view: &TruthView, capabilities: &[&str]) -> Sources {
     let mut sources = Sources::default();
-    for capability in capabilities {
-        let id = CapabilityId((*capability).to_owned());
-        let Some(fact) = view.facts.get(&id) else {
-            continue;
-        };
-        sources.set_fact(
-            view.market,
-            &view.instrument,
-            capability,
-            FactSnapshot {
-                capability_quality: view
-                    .capabilities
-                    .get(&id)
-                    .map_or(Quality::Missing, |state| state.quality),
-                occurred_ns: fact.occurred_at_ns,
-                available_ns: fact.available_at_ns,
-                values: fact.values.clone(),
-                codes: fact.codes.clone(),
-                flags: fact.flags.clone(),
-            },
-        );
-    }
+    super::super::score_sources::set_view_facts(&mut sources, view, capabilities);
     sources
 }
 

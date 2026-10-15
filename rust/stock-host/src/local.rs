@@ -1853,7 +1853,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                             .apply(input, now)
                             .map_err(|e| HostError::Composition(e.to_string()))?;
                         // The process consumes exactly the same common-truth
-                        // path as StrategyDispatch; no surface-specific state.
+                        // path as the runner; no surface-specific state.
                         let views = runtime
                             .drain(now)
                             .map_err(|e| HostError::Composition(e.to_string()))?;
@@ -2066,6 +2066,10 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             let ticked = runner.tick(&mut host, &mut clock, *budget);
             slow_step("runner_tick", tick_started);
             loop_stage(&mut telemetry, "loop.runner_tick", tick_started);
+            // Safety audit #7 F3: how the tick ended is what the live
+            // take-profit lease is renewed on — the next pings carry it, and
+            // a refused or failed tick, or held live frames, renew nothing.
+            host.note_runner_tick(matches!(&ticked, Ok(report) if report.refused.is_none()))?;
             match ticked {
                 Ok(report) => {
                     if let Some((sampler, _, _)) = telemetry.as_mut() {
@@ -2125,7 +2129,10 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         if let Some(execd) = shadow_execd.as_mut() {
             let venue_started = Instant::now();
             // Re-audit 4: a draining live execd cancels its working BUYs first
-            // (protective SELLs keep working), before any stop can end its task.
+            // (protective SELLs keep working), before any stop can end its task
+            // — and its take-profit touch orders with them (safety audit #6
+            // MED-2): nothing will watch their line, and while they work the
+            // lot's backup stop stays reduced.
             if live_role && host.snapshot().lifecycle_state == ServiceState::Draining {
                 execd.begin_live_drain();
             }

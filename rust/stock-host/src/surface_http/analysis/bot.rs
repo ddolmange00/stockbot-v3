@@ -156,25 +156,27 @@ fn read_held(
     let floors = runner_floors(&tx, market, ids, &mut held.defects)?;
     held.floors.extend(floors);
     // The judgment layer's display (G13): every row is one machine of one entity; the
-    // instrument's are kept. A table that does not read is that deployment's reason, never the
-    // model's failure.
-    match crate::service::durable::judge_view::read(&tx, None) {
-        Ok(rows) => held.judge.extend(
-            rows.into_iter()
-                .filter(|row| ids.contains(&row.instrument_id)),
-        ),
+    // instrument's are read on the instrument index (de fa030787d), not the whole table. A table
+    // that does not read is that deployment's reason, never the model's failure.
+    let wanted: Vec<&str> = ids.iter().map(String::as_str).collect();
+    match crate::service::durable::judge_view::read_instruments(&tx, None, &wanted) {
+        Ok(rows) => held.judge.extend(rows),
         Err(error) => held.judge_errors.push(error.to_string()),
     }
     tx.finish()
 }
 
-/// Why a `judge_view` row's last decision is blank: the effector states it once it keeps each
-/// machine's last chosen row (de, after phase B) — until then absent, never a guess.
-pub const JUDGE_LAST_PENDING: &str = "판단 층이 이 기계의 마지막 결정을 아직 남기지 않음 — 효과기가 결정마다 남기게 되면 채워짐(마지막 행 · 원자 참/거짓/모름 · 기다리는 원자)";
+/// Why a `judge_view` row's last decision is blank: the machine has chosen no coded row other
+/// than its default one yet — or the runtime has not decided it since it started and the runner
+/// committed none (de c800a3a93, `composition::manage::view` "Last decision and waits").
+pub const JUDGE_NO_LAST: &str = "이 기계가 아직 기본 행 밖의 결정을 고른 적 없음 — 러너가 기동한 뒤 아직 판단하지 않았고 이전 기록도 없을 수 있음";
 
 /// One `judge_view` row on the desk (G13): the machine's state with its arguments and memory as
-/// the runner stated them, its last decision (or why none) and what its other rows wait for, the
-/// table it was judged by and when. The desk words the state; it judges nothing.
+/// the runner stated them, its last decision (or why none — [`JUDGE_NO_LAST`]) and what its other
+/// rows wait for on the event last decided (de c800a3a93), the table it was judged by and when.
+/// The ladder row's rungs carry their own `last` / `waiting` (design appendix D): each rung's
+/// last decision's instant reads as the row's (`at`), its trigger as a decimal (`trigger`). The
+/// desk words the state; it judges nothing.
 fn judge_json(row: &JudgeViewRow) -> Value {
     let at = |ns: i64| rfc3339_micros(ns.div_euclid(1_000));
     let mut out = json!({
@@ -198,7 +200,28 @@ fn judge_json(row: &JudgeViewRow) -> Value {
         "decided_at": at(row.decided_at_ns),
     });
     if row.last.is_none() {
-        out["last_blank_reason"] = Value::String(JUDGE_LAST_PENDING.to_string());
+        out["last_blank_reason"] = Value::String(JUDGE_NO_LAST.to_string());
+    }
+    if let Some(rungs) = out["state_args"]
+        .get_mut("rungs")
+        .and_then(Value::as_array_mut)
+    {
+        for rung in rungs.iter_mut().filter_map(Value::as_object_mut) {
+            let trigger = rung.get("trigger_price").and_then(|price| {
+                Some(decimal(
+                    price.get("raw")?.as_i64()?,
+                    price.get("scale")?.as_i64()?,
+                ))
+            });
+            if let Some(trigger) = trigger {
+                rung.insert("trigger".into(), Value::String(trigger));
+            }
+            if let Some(last) = rung.get_mut("last").and_then(Value::as_object_mut)
+                && let Some(ns) = last.get("at_ns").and_then(Value::as_i64)
+            {
+                last.insert("at".into(), Value::String(at(ns)));
+            }
+        }
     }
     out
 }
@@ -725,4 +748,69 @@ pub(crate) fn read_detailed(
         grades,
         weakened,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{JUDGE_NO_LAST, judge_json};
+    use crate::execution::{JudgeEntityKind, JudgeLastDecision, JudgeViewRow};
+
+    fn row(machine: &str, state_args: serde_json::Value) -> JudgeViewRow {
+        JudgeViewRow {
+            entity_kind: JudgeEntityKind::Lot,
+            entity_id: "KR-SHADOW-1:A".into(),
+            account_id: "KR-SHADOW-1".into(),
+            instrument_id: "005930".into(),
+            machine: machine.into(),
+            state: "Watching".into(),
+            state_args,
+            memory: json!({"values": {}, "frozen": {}, "recorded": {}}),
+            last: None,
+            waiting: json!([]),
+            table_hash: "a".repeat(64),
+            decided_at_ns: 1_800_000_000_000_000_000,
+        }
+    }
+
+    /// G13 (de c800a3a93): a machine's last decision and waits pass through as the runner states
+    /// them, a missing last with its reason; a ladder rung's own last reads its instant as the
+    /// row's does and its trigger as a decimal, a rung never decided keeps neither key.
+    #[test]
+    fn a_rows_last_and_its_rungs_read_as_the_runner_states_them() {
+        let mut decided = row("zone.resist", json!({}));
+        decided.last = Some(JudgeLastDecision {
+            row: "r2".into(),
+            owner: "zone".into(),
+            code: "ZONE_TOUCHED".into(),
+            truth: json!({"band_touched": {"truth": "T"}}),
+            at_ns: 1_800_000_000_000_000_000,
+        });
+        decided.waiting = json!([{"row": "r3", "owner": "zone", "code": null,
+            "blocking": [{"atom": "m15_fresh", "truth": "U", "causes": ["INPUT_MISSING{input=bars}"]}]}]);
+        let out = judge_json(&decided);
+        assert_eq!(out["last"]["code"], "ZONE_TOUCHED");
+        assert_eq!(out["last"]["truth"]["band_touched"]["truth"], "T");
+        assert!(out["last"]["at"].is_string());
+        assert!(out.get("last_blank_reason").is_none());
+        assert_eq!(out["waiting"][0]["blocking"][0]["atom"], "m15_fresh");
+
+        let ladder = judge_json(&row(
+            "ladder",
+            json!({"rungs": [
+                {"id": "1", "kind": "LADDER", "trigger_price": {"raw": 6800000, "scale": 2},
+                 "state": "Planned", "last": {"row": "l1", "owner": "ladder", "code": "LADDER_LEG_SENT",
+                     "truth": {}, "at_ns": 1_800_000_000_000_000_000_i64}, "waiting": []},
+                {"id": "2", "kind": "LADDER", "trigger_price": {"raw": 66000, "scale": 0},
+                 "state": "Planned"}
+            ]}),
+        ));
+        let rungs = ladder["state_args"]["rungs"].as_array().unwrap();
+        assert_eq!(rungs[0]["trigger"], "68000.00");
+        assert!(rungs[0]["last"]["at"].is_string());
+        assert_eq!(rungs[1]["trigger"], "66000");
+        assert!(rungs[1].get("last").is_none() && rungs[1].get("waiting").is_none());
+        assert_eq!(ladder["last_blank_reason"], JUDGE_NO_LAST);
+    }
 }

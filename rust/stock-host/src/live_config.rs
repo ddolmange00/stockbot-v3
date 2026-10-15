@@ -1493,19 +1493,26 @@ pub const LIVE_FORCED_STOP_FILE: &str = "live_forced_stop.json";
 /// [`LIVE_FORCED_STOP_FILE`]'s schema.
 pub const LIVE_FORCED_STOP_SCHEMA: &str = "live_forced_stop.v1";
 /// How long a stop waits, past its own deadline, while the live status file
-/// states a `BUY` whose cancel is in flight, before it ends the live execd's
-/// task (re-audit 4). `[U]` prior: one minute.
+/// states a `BUY` or a take-profit touch order whose cancel is in flight, or a
+/// backup stop waiting to be placed again after one (re-audit 4; safety audit
+/// #6 MED-2), before it ends the live execd's task — and how long the live
+/// execd's own drain, whatever started it, holds on each such backup stop
+/// before it writes it down and goes on (safety audit #7 F1,
+/// `HostService::note_backup_restore_pending`). `[U]` prior: one minute.
 pub const LIVE_BUY_CANCEL_GRACE: Duration = Duration::from_secs(60);
 
-/// The `BUY`s the live status file in `state_dir` states may still work
-/// (`venues[].working_buys`), each with its account (re-audit 4).
+/// Every venue's `key` list in the live status file in `state_dir`, each
+/// entry with its account: an object entry gains `account_id`, any other is
+/// stated as `{account_id, <item>: entry}`.
 ///
 /// # Errors
 ///
 /// The file does not read, is not [`LIVE_STATUS_SCHEMA`], or a venue of it
-/// states no `working_buys` (an older execd's): what works is unknown.
-pub fn status_working_buys(
+/// states no `key` (an older execd's): what it would list is unknown.
+fn status_listed(
     state_dir: &Path,
+    key: &str,
+    item: &str,
 ) -> std::result::Result<Vec<serde_json::Value>, String> {
     let path = state_dir.join(LIVE_STATUS_FILE);
     let label = path.display().to_string();
@@ -1518,20 +1525,69 @@ pub fn status_working_buys(
     let venues = document["venues"]
         .as_array()
         .ok_or_else(|| format!("{label} states no venues"))?;
-    let mut buys = Vec::new();
+    let mut entries = Vec::new();
     for venue in venues {
-        let listed = venue["working_buys"]
+        let listed = venue[key]
             .as_array()
-            .ok_or_else(|| format!("{label}: a venue states no working_buys"))?;
-        for buy in listed {
-            let mut buy = buy.clone();
-            if let Some(fields) = buy.as_object_mut() {
-                fields.insert("account_id".to_string(), venue["account_id"].clone());
-            }
-            buys.push(buy);
+            .ok_or_else(|| format!("{label}: a venue states no {key}"))?;
+        for entry in listed {
+            let mut fields = match entry {
+                serde_json::Value::Object(fields) => fields.clone(),
+                other => {
+                    let mut fields = serde_json::Map::new();
+                    fields.insert(item.to_string(), other.clone());
+                    fields
+                }
+            };
+            fields.insert("account_id".to_string(), venue["account_id"].clone());
+            entries.push(serde_json::Value::Object(fields));
         }
     }
-    Ok(buys)
+    Ok(entries)
+}
+
+/// The `BUY`s the live status file in `state_dir` states may still work
+/// (`venues[].working_buys`), each with its account (re-audit 4).
+///
+/// # Errors
+///
+/// The file does not read, is not [`LIVE_STATUS_SCHEMA`], or a venue of it
+/// states no `working_buys` (an older execd's): what works is unknown.
+pub fn status_working_buys(
+    state_dir: &Path,
+) -> std::result::Result<Vec<serde_json::Value>, String> {
+    status_listed(state_dir, "working_buys", "buy")
+}
+
+/// The take-profit touch orders the live status file in `state_dir` states
+/// may still work (`venues[].working_touch_orders`), each with its account
+/// (safety audit #6 MED-2, lead 2026-10-15).
+///
+/// # Errors
+///
+/// As [`status_working_buys`]: a venue that states no `working_touch_orders`
+/// (an older execd's) leaves what works unknown.
+pub fn status_working_touch_orders(
+    state_dir: &Path,
+) -> std::result::Result<Vec<serde_json::Value>, String> {
+    status_listed(state_dir, "working_touch_orders", "touch_order")
+}
+
+/// The symbols whose backup stop the live status file in `state_dir` states
+/// waits to be placed again after a cancel of ours ended their take-profit
+/// touch order (`venues[].backup_restore_pending`, safety audit #6 MED-2),
+/// each as the venue states it — `{account_id, symbol, since_ns, lots,
+/// backup}`, the drain-left record's shape (`toss_venue::BackupRestoreWait`,
+/// safety audit #7 follow-up 3); an older execd's bare symbol is stated as
+/// `{account_id, symbol}`, its lots unknown.
+///
+/// # Errors
+///
+/// As [`status_working_buys`].
+pub fn status_backup_restore_pending(
+    state_dir: &Path,
+) -> std::result::Result<Vec<serde_json::Value>, String> {
+    status_listed(state_dir, "backup_restore_pending", "symbol")
 }
 
 /// Whether the live status file in `state_dir` states a `BUY` whose cancel is
@@ -1540,6 +1596,17 @@ pub fn status_working_buys(
 pub fn live_buy_cancel_in_flight(state_dir: &Path) -> bool {
     status_working_buys(state_dir)
         .is_ok_and(|buys| buys.iter().any(|buy| buy["cancel_sent"] == true))
+}
+
+/// Whether the live status file in `state_dir` states a take-profit touch
+/// order whose cancel is in flight, or a backup stop waiting to be placed
+/// again after one ended (safety audit #6 MED-2, lead 2026-10-15): a stop
+/// waits for it as for a `BUY`'s cancel, within the same
+/// [`LIVE_BUY_CANCEL_GRACE`].
+pub fn live_touch_cancel_in_flight(state_dir: &Path) -> bool {
+    status_working_touch_orders(state_dir)
+        .is_ok_and(|orders| orders.iter().any(|order| order["cancel_sent"] == true))
+        || status_backup_restore_pending(state_dir).is_ok_and(|pending| !pending.is_empty())
 }
 
 /// Writes `value` to `path` whole: a staging file synced, then renamed over.
@@ -1559,16 +1626,26 @@ fn write_whole(path: &Path, value: &serde_json::Value) -> std::io::Result<()> {
 
 /// Records what a forced stop of the live execd may leave working (re-audit
 /// 4): [`LIVE_FORCED_STOP_FILE`] in its `state_dir` — who forced it, when, and
-/// the `BUY`s its status file states, or why they are unknown. Returns the
-/// line to state loudly (`LIVE_EXECD_FORCED_STOP`), which names every one.
+/// the `BUY`s its status file states, or why they are unknown — and, the same
+/// way, its take-profit touch orders and the symbols whose backup stop was
+/// not yet placed again after one (safety audit #6 MED-2, lead 2026-10-15),
+/// each with its lots and the backup row the ledger held (safety audit #7
+/// follow-up 3, [`status_backup_restore_pending`]). Returns the line to state
+/// loudly (`LIVE_EXECD_FORCED_STOP`), which names every one.
 pub fn record_forced_stop(state_dir: &Path, forced_by: &str, now_ns: i64) -> String {
     let buys = status_working_buys(state_dir);
+    let touch = status_working_touch_orders(state_dir);
+    let restore = status_backup_restore_pending(state_dir);
+    let touch_unknown = touch.as_ref().err().or(restore.as_ref().err());
     let record = serde_json::json!({
         "schema": LIVE_FORCED_STOP_SCHEMA,
         "forced_by": forced_by,
         "forced_at_ns": now_ns,
         "working_buys": buys.as_ref().ok(),
         "unknown_reason": buys.as_ref().err(),
+        "working_touch_orders": touch.as_ref().ok(),
+        "backup_restore_pending": restore.as_ref().ok(),
+        "touch_unknown_reason": touch_unknown,
     });
     let written = write_whole(&state_dir.join(LIVE_FORCED_STOP_FILE), &record);
     serde_json::json!({
@@ -1576,10 +1653,15 @@ pub fn record_forced_stop(state_dir: &Path, forced_by: &str, now_ns: i64) -> Str
         "forced_by": forced_by,
         "working_buys": buys.as_ref().ok(),
         "unknown_reason": buys.as_ref().err(),
+        "working_touch_orders": touch.as_ref().ok(),
+        "backup_restore_pending": restore.as_ref().ok(),
+        "touch_unknown_reason": touch_unknown,
         "recorded": written.is_ok(),
         "record_error": written.err().map(|error| error.to_string()),
         "note": "a BUY left working may fill while the stack is down, with no runtime lot and no \
-                 backup stop until the next boot: check the broker screen now",
+                 backup stop until the next boot; a take-profit touch order left working keeps \
+                 its lot's backup stop reduced, and a symbol whose backup was not placed again \
+                 has none, until the next boot: check the broker screen now",
     })
     .to_string()
 }
@@ -2561,6 +2643,68 @@ mod tests {
             "{stated}"
         );
         assert_eq!(adopt_forced_stop(&dir, 10), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Safety audit #6 MED-2 (lead 2026-10-15): a stop waits on a take-profit
+    /// touch order whose cancel is in flight, and on a backup stop not yet
+    /// placed again after one, as on a BUY's cancel; forced all the same, it
+    /// records both beside the BUYs.
+    #[test]
+    fn a_forced_stop_waits_on_and_records_touch_orders_and_backups_to_restore() {
+        let dir =
+            std::env::temp_dir().join(format!("live-touch-{}-{}", std::process::id(), line!()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut file = LiveStatusFile::new(&dir);
+        // Nothing working: nothing to wait on.
+        let quiet = LiveVenueStatus::disabled("KR-LIVE-1", LIVE_CLIENT_ABSENT, "x");
+        assert_eq!(file.step(&[quiet.clone()], true, at(1)), None);
+        assert!(!live_touch_cancel_in_flight(&dir));
+        // A touch order whose cancel is in flight.
+        let mut touching = quiet.clone();
+        touching.working_touch_orders = vec![crate::execution::toss_venue::LiveWorkingTouchOrder {
+            intent_id: "pm:lot-1:HUMAN_TP:1".to_string(),
+            order_id: Some("toss:ord-tp".to_string()),
+            state: "ACK",
+            cancel_sent: true,
+        }];
+        assert_eq!(file.step(&[touching], true, at(2)), None);
+        assert!(live_touch_cancel_in_flight(&dir));
+        assert!(!live_buy_cancel_in_flight(&dir));
+        // Its row ended it; the backup stop is not placed again yet — stated
+        // with its lots and backup row (safety audit #7 follow-up 3).
+        let mut restoring = quiet;
+        restoring.backup_restore_pending = vec![crate::execution::toss_venue::BackupRestoreWait {
+            account_id: "KR-LIVE-1".to_string(),
+            symbol: "005930".to_string(),
+            since_ns: 3,
+            lots: vec![crate::execution::toss_venue::BackupRestoreLot {
+                lot_key: "pos-1".to_string(),
+                qty: "100".to_string(),
+                stop: "70000".to_string(),
+            }],
+            backup: Some("WATCHING 40 share(s), trigger 67900".to_string()),
+        }];
+        assert_eq!(file.step(&[restoring], true, at(3)), None);
+        assert!(live_touch_cancel_in_flight(&dir));
+        let line = record_forced_stop(&dir, "stockctl", 4);
+        assert!(
+            line.contains("005930") && line.contains("KR-LIVE-1") && line.contains("pos-1"),
+            "{line}"
+        );
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join(LIVE_FORCED_STOP_FILE)).unwrap())
+                .unwrap();
+        let restore = &record["backup_restore_pending"][0];
+        assert_eq!(restore["symbol"], "005930");
+        assert_eq!(restore["account_id"], "KR-LIVE-1");
+        assert_eq!(restore["lots"][0]["lot_key"], "pos-1");
+        assert_eq!(restore["lots"][0]["qty"], "100");
+        assert_eq!(restore["lots"][0]["stop"], "70000");
+        assert_eq!(restore["backup"], "WATCHING 40 share(s), trigger 67900");
+        assert_eq!(record["working_touch_orders"], serde_json::json!([]));
+        assert_eq!(record["working_buys"], serde_json::json!([]));
+        assert_eq!(record["touch_unknown_reason"], serde_json::Value::Null);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

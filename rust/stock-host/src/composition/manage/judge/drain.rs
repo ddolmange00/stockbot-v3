@@ -30,7 +30,7 @@ pub(in crate::composition::manage) fn drain_tick(
         calendar: None,
         now,
     };
-    for acted in ladder_on(judgment, lot, scope, EVENT, sources)? {
+    for acted in ladder_on(judgment, &work.traces, lot, scope, EVENT, sources)? {
         for action in &acted.actions {
             match action.verb {
                 Verb::Cancel => {

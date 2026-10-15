@@ -2606,6 +2606,7 @@ dependencies = [
  "chrono-tz",
  "encoding_rs",
  "hex",
+ "regex",
  "reqwest",
  "rusqlite",
  "serde",

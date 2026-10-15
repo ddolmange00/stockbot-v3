@@ -63,9 +63,9 @@ use stock_host::composition::manage::{
 };
 use stock_host::composition::manage::{CorporateFacts, CorporateWatch, LotActionRequest};
 use stock_host::composition::plan::{
-    DesignationGate, GateInput, InstrumentFacts, LiveCaps, MacroDial, PlanAccount, PlanMarket,
-    PlanPolicy, SUPPORTS_NONE_BELOW, SetupCapital, SizingContext, StarterBatch, StarterDraft,
-    StarterInput, plan_starters, starter_draft, starter_intent_id, starter_lot_id,
+    GateInput, InstrumentFacts, LiveCaps, MacroDial, PlanAccount, PlanMarket, PlanPolicy,
+    SUPPORTS_NONE_BELOW, SetupCapital, SizingContext, StarterBatch, StarterDraft, StarterInput,
+    plan_starters, starter_draft, starter_intent_id, starter_lot_id,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::execution::{
@@ -278,25 +278,14 @@ fn facts(at: i64) -> InstrumentFacts {
         session_after_lead: Some(SessionState::Regular),
         last_market_event_ns: Some(at - NS),
         quote: Some(book(at)),
-        vi: ViState::Clear {
-            last_active_ns: None,
-        },
         adv_turnover: None,
         sector: None,
         family: Some(Family::F02BreakoutContinuation),
         hidden_gem_grade: None,
-        disclosure: DisclosureGate::Clear {
-            source: "KR/2026-09-18/1/fixture".into(),
-        },
-        designation: DesignationGate::Clear { observed_ns: 0 },
         sizing: SizingContext::default(),
         macro_window: MacroDial::Inactive,
         price_band: Err(stock_host::composition::plan::NO_REFERENCE_CLOSE),
         broker_band: None,
-        score_inputs: Vec::new(),
-        regime_bucket: Err(("NO_REGIME_FACT", 1)),
-        score_context: Default::default(),
-        resistance_above: Err("NO_CONFLUENCE_FACT"),
         zones: Err("NO_CONFLUENCE_FACT"),
     }
 }
@@ -317,8 +306,6 @@ fn account() -> PlanAccount {
         paused: false,
         clock_blocks_new_risk: false,
         draining: false,
-        fresh_instruments: BTreeSet::from([INSTRUMENT.to_owned()]),
-        broker_truth: Default::default(),
         occupied_instruments: BTreeSet::new(),
         registered_intents: BTreeSet::new(),
         capital_base_evidence: Vec::new(),
@@ -348,6 +335,11 @@ struct Starter {
     account: PlanAccount,
     market: PlanMarket,
     started: BTreeSet<String>,
+    /// The instrument's A11 verdict, as the input it is read from; `None` = the window clear.
+    disclosure: Option<DisclosureGate>,
+    /// The instrument's VI verdict, as the answers it is read from
+    /// (`entry_gate::vi_source`); `None` = none stated.
+    vi: Option<ViState>,
 }
 
 impl Starter {
@@ -367,6 +359,8 @@ impl Starter {
                 instruments: BTreeMap::from([(INSTRUMENT.to_owned(), facts(at))]),
             },
             started: BTreeSet::new(),
+            disclosure: None,
+            vi: None,
         }
     }
 
@@ -404,12 +398,22 @@ impl Starter {
         let active = active();
         let policy = policy();
         // The gate's inputs: the case's facts in the feature layer's shape, its verdicts' answers.
+        let mut raw = entry_gate::raw_of(&self.market, self.at);
+        if let Some(vi) = self.vi.and_then(|vi| entry_gate::vi_source(vi, self.at)) {
+            raw.vi.insert(INSTRUMENT.to_owned(), vi);
+        }
+        if let Some(gate) = &self.disclosure {
+            raw.disclosures.insert(
+                INSTRUMENT.to_owned(),
+                entry_gate::disclosure_source(gate, MarketId::Kr, self.at),
+            );
+        }
         let sources = entry_gate::sources(
             &self.account,
             &self.market,
             policy.quote_max_age_ns,
             self.at,
-            &entry_gate::raw_of(&self.market, self.at),
+            &raw,
         );
         let batch = plan_starters(
             &StarterInput {
@@ -638,14 +642,9 @@ fn the_new_risk_gates_hold_the_starter() {
     );
 
     let mut starter = Starter::new();
-    starter
-        .market
-        .instruments
-        .get_mut(INSTRUMENT)
-        .expect("facts")
-        .disclosure = DisclosureGate::Unknown {
+    starter.disclosure = Some(DisclosureGate::Unknown {
         reason: "no admissible snapshot".to_owned(),
-    };
+    });
     let (code, detail) = starter.skipped();
     assert_eq!(code, "STARTER_REFUSED");
     assert!(detail.contains("DISCLOSURE_UNKNOWN"), "{detail}");
@@ -661,12 +660,7 @@ fn the_new_risk_gates_hold_the_starter() {
         ),
     ] {
         let mut starter = Starter::new();
-        starter
-            .market
-            .instruments
-            .get_mut(INSTRUMENT)
-            .expect("facts")
-            .vi = vi;
+        starter.vi = Some(vi);
         let (code, detail) = starter.skipped();
         assert_eq!(code, "STARTER_REFUSED");
         assert!(detail.starts_with(expected), "{detail}");
@@ -719,6 +713,9 @@ struct Lot {
     position_id: String,
     starter: String,
     outputs: Vec<ManageOutput>,
+    /// The filings a test stated for an instrument: its A11 input from then on; every other
+    /// instrument's window reads clear (`entry_gate::sync_manage_sources`).
+    disclosures: BTreeMap<String, stock_features::DisclosureSource>,
 }
 
 impl Lot {
@@ -835,6 +832,7 @@ impl Lot {
             lot_id,
             starter: intent,
             outputs: Vec::new(),
+            disclosures: BTreeMap::new(),
         };
         lot.take(batch);
         lot
@@ -1006,6 +1004,7 @@ impl Lot {
         {
             instrument.market_event_ns = Some(now);
         }
+        entry_gate::sync_manage_sources(&mut self.gates, MarketId::Kr, now, &self.disclosures);
         let batch = self
             .manage
             .on_mark(
@@ -1025,13 +1024,15 @@ impl Lot {
     }
 
     /// The market event of the instrument at `at`: the gates of a decision
-    /// that reads no price of its own.
+    /// that reads no price of its own — and the feature layer's inputs of them
+    /// at `at` (`entry_gate::sync_manage_sources`).
     fn fresh(&mut self, at: i64) {
         if let Some(account) = self.gates.accounts.get_mut(ACCOUNT)
             && let Some(instrument) = account.instruments.get_mut(INSTRUMENT)
         {
             instrument.market_event_ns = Some(at);
         }
+        entry_gate::sync_manage_sources(&mut self.gates, MarketId::Kr, at, &self.disclosures);
     }
 
     fn rung(&self, id: &str) -> RungStatus {
@@ -1107,7 +1108,7 @@ fn a_starter_lots_judge_view_has_one_ladder_row_with_every_rung() {
     let lot = Lot::open();
     let managed = lot.manage.lot(&lot.position_id).expect("lot");
     let rows = managed
-        .judge_view(&lot.manage.table_hashes(), None, kst(10, 0, 1))
+        .judge_view(&lot.manage.table_hashes(), None, None, kst(10, 0, 1))
         .expect("rows");
     let ladders: Vec<_> = rows.iter().filter(|row| row.machine == "ladder").collect();
     let [ladder] = ladders.as_slice() else {
@@ -1337,16 +1338,18 @@ fn new_risk_blocks_hold_the_legs_but_never_the_protective_exit() {
     );
     assert_eq!(lot.rung("leg2"), RungStatus::Planned);
 
+    // A11 as the gate reads it (the layer's disclosure input): the window cannot be read — no
+    // admissible snapshot — so the leg holds NEW_RISK_BLOCKED (`DISCLOSURE_UNKNOWN`, g13b).
     let mut lot = Lot::starter_filled();
-    lot.gates
-        .accounts
-        .get_mut(ACCOUNT)
-        .expect("account")
-        .add_blocks
-        .insert(
-            INSTRUMENT.to_owned(),
-            "DISCLOSURE_BLOCK: 횡령 (A11)".to_owned(),
-        );
+    lot.disclosures.insert(
+        INSTRUMENT.to_owned(),
+        stock_features::DisclosureSource {
+            feed: stock_features::DisclosureFeed::NoSnapshot(
+                "no acc_inputs.v1 snapshot is admissible".to_owned(),
+            ),
+            polled: Vec::new(),
+        },
+    );
     let held = lot.mark(9_900, kst(10, 6, 0));
     assert_eq!(
         holds(&held),
@@ -1769,6 +1772,7 @@ fn partial_cancel_and_unknown_release_nothing_early() {
         quiet.outputs
     );
     let at = kst(11, 0, 0);
+    entry_gate::sync_manage_sources(&mut lot.gates, MarketId::Kr, at, &lot.disclosures);
     let mut seq = lot.seq;
     let batch = lot
         .manage
@@ -2138,7 +2142,7 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
         .runtime()
         .capital_view(&world::kr(), now)
         .expect("view");
-    let gates = ManageGates {
+    let mut gates = ManageGates {
         writer_fenced: false,
         draining: false,
         accounts: BTreeMap::from([(
@@ -2190,6 +2194,7 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
         trigger
     };
     let mut cursor = cursor.max(1_000);
+    entry_gate::sync_manage_sources(&mut gates, MarketId::Kr, at, &BTreeMap::new());
     let batch = manage
         .on_main_trigger(
             &trigger,
@@ -2525,6 +2530,16 @@ fn a_suspected_price_sends_no_ladder_leg() {
         "{:?}",
         near.outputs
     );
+    // Held by the suspicion, not by a gate the test does not name.
+    let held = holds(&near);
+    assert!(
+        !held.is_empty()
+            && held
+                .iter()
+                .all(|(_, reason)| *reason == HoldReason::CorporateActionSuspected),
+        "{:?}",
+        near.outputs
+    );
     assert_eq!(lot.rung("leg2"), RungStatus::Planned);
 }
 
@@ -2586,6 +2601,8 @@ fn a_print_from_before_the_ex_date_sends_no_ladder_leg() {
         "{:?}",
         late.outputs
     );
+    // A print of the old basis is read by no machine: nothing asked, nothing held.
+    assert!(holds(&late).is_empty(), "{:?}", late.outputs);
     assert_eq!(lot.rung("leg2"), RungStatus::Planned);
 }
 

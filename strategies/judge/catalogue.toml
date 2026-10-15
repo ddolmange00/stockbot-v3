@@ -849,6 +849,12 @@ unknown = "skip"
 owner = "de"
 
 [[predicate]]
+name = "human_buy_working"
+unknown = "skip"
+owner = "de"
+note = "a person's buy of the lot's account and instrument is live at the broker - their ADD, their NEW_ENTRY, a part-filled one's remainder (lead decision 10, safety audit #7 F6): judgment state the host always has, never unknown"
+
+[[predicate]]
 name = "human_sell_resting"
 unknown = "skip"
 owner = "de"
@@ -1114,6 +1120,13 @@ name = "rung_is_pyramid"
 unknown = "skip"
 owner = "de"
 note = "the subject is a pyramid add rung (RungKind::Pyramid)"
+
+[[predicate]]
+name = "rung_is_persons_add"
+unknown = "skip"
+under_not = "judgment state the host always has (the rung's own human_risk): never unknown"
+owner = "de"
+note = "the subject is a person's add - a pyramid rung carrying their 1R raise (LadderRung::human_risk, owner-decision 9): their own price and size, below the average included (owner 10-15), so no system profit rule withdraws it (lead 6e 10-15)"
 
 [[predicate]]
 name = "rung_is_entry"
@@ -1630,7 +1643,7 @@ note = "the account lets a pyramid add go out with no top of book (unquoted_adds
 name = "reissue_backoff_holds"
 unknown = "skip"
 owner = "de"
-note = "a protective re-issue backoff still holds: same date, its refusal's axis not released, no lock lifted, now before its end (backoff_holds; an expired one is dropped)"
+note = "a re-issue backoff still holds the sell: the lot's protective one (same date, its refusal's axis not released, no lock lifted, now before its end; backoff_holds, an expired one dropped), a person's command's own refused sell's (human_back_off), a discretionary exit's cause's (exit_back_off)"
 
 [[predicate]]
 name = "add_live"

@@ -87,6 +87,20 @@ pub enum ViUnknown {
 }
 
 impl ViUnknown {
+    /// The unknown the feature layer's `vi_state` spells `state` (`NO_SOURCE`, `NO_OBSERVATION`,
+    /// `STALE`, `UNREADABLE`, `LAKE_UNREADABLE` — the `vi_unknown` predicate's); `None` for a
+    /// known state.
+    pub fn of_state(state: &str) -> Option<ViUnknown> {
+        Some(match state {
+            "NO_SOURCE" => ViUnknown::NoSource,
+            "NO_OBSERVATION" => ViUnknown::NoObservation,
+            "STALE" => ViUnknown::Stale,
+            "UNREADABLE" => ViUnknown::Unreadable,
+            "LAKE_UNREADABLE" => ViUnknown::LakeUnreadable,
+            _ => return None,
+        })
+    }
+
     /// Stable spelling, for rows and holds.
     pub const fn code(self) -> &'static str {
         match self {

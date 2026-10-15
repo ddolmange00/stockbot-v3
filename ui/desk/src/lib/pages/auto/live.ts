@@ -45,13 +45,31 @@ export interface BackupOutcome {
   detail: Readonly<Record<string, string>>;
 }
 
-/** 실거래 집행이 매수를 남긴 채 강제로 멈춘 기록 — 다음 기동이 한 번 알리고 치울 때까지. */
+/**
+ * 익절 주문이 끝난 뒤 예비 손절을 아직 다시 걸지 못한 종목 하나(집행 `BackupRestoreWait` — 종료 절차의 남김 기록과 같은 모양,
+ * 안전 감사 7차 후속 3): 그 종목의 로트와 증권사에 걸린 예비 손절 원문.
+ */
+export interface BackupRestore {
+  symbol: string;
+  account_id: string | null;
+  /** 그 종목의 로트(로트 키 · 수량 · 손절가, 10진 문자열) — 종목만 적던 옛 집행의 것이면 null. */
+  lots: { lot_key: string; qty: string; stop: string }[] | null;
+  /** 증권사에 걸려 있는 예비 손절 한 줄(집행 원문 — 상태 · 수량 · 발동가) — 걸린 것이 없으면 null. */
+  backup: string | null;
+}
+
+/** 실거래 집행이 주문을 남긴 채 강제로 멈춘 기록 — 다음 기동이 한 번 알리고 치울 때까지. */
 export interface ForcedStop {
   forced_by: string | null;
   forced_at: string | null;
   /** 남았을 수 있는 매수(계좌 id 포함) — 읽지 못했으면 null 이고 그 까닭이 unknown_reason. */
   working_buys: { intent_id: string; account_id: string | null; order_id: string | null }[] | null;
   unknown_reason: string | null;
+  /** 남았을 수 있는 익절 주문(안전 감사 6차) — 읽지 못했거나 옛 집행의 기록이면 null, 까닭은 touch_unknown_reason. */
+  working_touch_orders: { intent_id: string; account_id: string | null; order_id: string | null }[] | null;
+  /** 익절 주문이 끝난 뒤 예비 손절을 다시 걸지 못한 종목 — 그 로트와 예비 손절 원문까지. */
+  backup_restore_pending: BackupRestore[] | null;
+  touch_unknown_reason: string | null;
 }
 
 export interface LiveAccount {
@@ -87,6 +105,10 @@ export interface LiveAccount {
   /** 아무것도 막지 않는 운영자 알림(`코드: 설명` 한 줄씩, 오래된 것부터). */
   operator_notices: string[] | null;
   working_buys: WorkingBuy[] | null;
+  /** 증권사에 남았을 수 있는 익절 주문(안전 감사 6차 — 매수와 같은 모양). 옛 집행의 파일이면 null + 빈 사유. */
+  working_touch_orders: WorkingBuy[] | null;
+  /** 우리 취소로 익절 주문이 끝난 뒤 예비 손절을 아직 다시 걸지 못한 종목(로트 · 예비 손절 원문까지) — 정지가 이것도 기다린다. */
+  backup_restore_pending: BackupRestore[] | null;
   backup_stops: number | null;
   /** 예비 손절의 최근 결과(오래된 것부터). */
   backup_outcomes: BackupOutcome[] | null;
@@ -156,10 +178,56 @@ export function parseBackupOutcome(value: unknown, path: string): BackupOutcome 
   };
 }
 
+/** 예비 손절 복원 대기 한 종목 — 집행이 적은 모양(로트 · 예비 손절 원문까지), 종목만 적던 옛 집행의 것은 로트 null. */
+export function parseBackupRestore(value: unknown, path: string): BackupRestore {
+  if (typeof value === 'string') return { symbol: value, account_id: null, lots: null, backup: null };
+  const o = obj(value, path);
+  const lots = Object.hasOwn(o, 'lots') ? o.lots : null;
+  return {
+    symbol: str(has(o, 'symbol', path), `${path}.symbol`),
+    account_id: Object.hasOwn(o, 'account_id') ? strOrNull(o.account_id, `${path}.account_id`) : null,
+    lots:
+      lots === null
+        ? null
+        : list(lots, `${path}.lots`, (l, p) => {
+            const lo = obj(l, p);
+            return {
+              lot_key: str(has(lo, 'lot_key', p), `${p}.lot_key`),
+              qty: str(has(lo, 'qty', p), `${p}.qty`),
+              stop: str(has(lo, 'stop', p), `${p}.stop`),
+            };
+          }),
+    backup: Object.hasOwn(o, 'backup') ? strOrNull(o.backup, `${path}.backup`) : null,
+  };
+}
+
+/**
+ * 예비 손절 복원 대기 한 종목의 말 — 종목, 그 로트(로트 · 수량 · 손절가), 증권사에 예비 손절이 걸려 있는지. 걸린 것의 원문(상태 ·
+ * 수량 · 발동가)은 툴팁 몫(`backup`). 로트를 적지 않은 옛 집행의 기록이면 그렇다고 말한다.
+ */
+export function backupRestoreText(r: BackupRestore): string {
+  const lots =
+    r.lots === null
+      ? '로트를 적지 않은 옛 집행의 기록'
+      : r.lots.length === 0
+        ? '남은 로트 없음'
+        : r.lots.map((l) => `${l.lot_key} ${l.qty}주 · 손절 ${l.stop}`).join(' / ');
+  const backup = r.backup === null ? '증권사 예비 손절 없음' : '증권사 예비 손절이 로트만큼 서지 않음';
+  return `${r.symbol}(${lots} — ${backup})`;
+}
+
+/** 예비 손절 복원 대기 종목들의 툴팁 — 종목마다 증권사에 걸린 예비 손절의 집행 원문, 없으면 그렇다고. */
+export function backupRestoreTip(rs: readonly BackupRestore[]): string {
+  return rs.map((r) => `${r.symbol}: ${r.backup ?? '증권사 예비 손절 없음'}`).join(' · ');
+}
+
 function parseForcedStop(value: unknown, path: string): ForcedStop | null {
   if (value === null) return null;
   const o = obj(value, path);
   const buys = has(o, 'working_buys', path);
+  const field = (k: string): unknown => (Object.hasOwn(o, k) ? o[k] : null);
+  const touch = field('working_touch_orders');
+  const restore = field('backup_restore_pending');
   return {
     forced_by: strOrNull(has(o, 'forced_by', path), `${path}.forced_by`),
     forced_at: timeOrNull(has(o, 'forced_at', path), `${path}.forced_at`),
@@ -172,6 +240,16 @@ function parseForcedStop(value: unknown, path: string): ForcedStop | null {
             return { intent_id: str(has(bo, 'intent_id', p), `${p}.intent_id`), account_id: opt('account_id'), order_id: opt('order_id') };
           }),
     unknown_reason: strOrNull(has(o, 'unknown_reason', path), `${path}.unknown_reason`),
+    working_touch_orders:
+      touch === null
+        ? null
+        : list(touch, `${path}.working_touch_orders`, (t, p) => {
+            const to = obj(t, p);
+            const opt = (k: string) => (Object.hasOwn(to, k) ? strOrNull(to[k], `${p}.${k}`) : null);
+            return { intent_id: str(has(to, 'intent_id', p), `${p}.intent_id`), account_id: opt('account_id'), order_id: opt('order_id') };
+          }),
+    backup_restore_pending: restore === null ? null : list(restore, `${path}.backup_restore_pending`, parseBackupRestore),
+    touch_unknown_reason: strOrNull(field('touch_unknown_reason'), `${path}.touch_unknown_reason`),
   };
 }
 
@@ -191,6 +269,8 @@ function parseLiveAccount(value: unknown, path: string): LiveAccount {
   const t = (k: string) => timeOrNull(has(o, k, path), `${path}.${k}`);
   const stops = has(o, 'backup_stops', path);
   const buys = has(o, 'working_buys', path);
+  const touch = Object.hasOwn(o, 'working_touch_orders') ? o.working_touch_orders : null;
+  const restore = Object.hasOwn(o, 'backup_restore_pending') ? o.backup_restore_pending : null;
   const outcomes = has(o, 'backup_outcomes', path);
   return {
     account_id: str(has(o, 'account_id', path), `${path}.account_id`),
@@ -220,6 +300,8 @@ function parseLiveAccount(value: unknown, path: string): LiveAccount {
     manual_intervention: strList(has(o, 'manual_intervention', path), `${path}.manual_intervention`),
     operator_notices: strList(has(o, 'operator_notices', path), `${path}.operator_notices`),
     working_buys: buys === null ? null : list(buys, `${path}.working_buys`, parseWorkingBuy),
+    working_touch_orders: touch === null ? null : list(touch, `${path}.working_touch_orders`, parseWorkingBuy),
+    backup_restore_pending: restore === null ? null : list(restore, `${path}.backup_restore_pending`, parseBackupRestore),
     backup_outcomes: outcomes === null ? null : list(outcomes, `${path}.backup_outcomes`, parseBackupOutcome),
     // 예비 손절은 개수만 화면에 — 항목의 모양은 집행 쪽 것(lot 키 · 가격)이라 여기서 다시 읽지 않는다.
     backup_stops: Array.isArray(stops) ? stops.length : null,

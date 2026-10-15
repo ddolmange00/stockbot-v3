@@ -56,7 +56,7 @@ use stock_judge::machines::{
 };
 use stock_judge::{
     ComposeOrder, Decision as RowDecision, Decisions, Machine, MachineDecisions, Outcome,
-    RevisionKind, RowRef, Subject, Table, Verb, decide_batch,
+    RevisionKind, RowRef, Subject, Table, Verb,
 };
 use stock_position::{
     HoldPolicy, Invariant, KillState, PositionError, PositionEvent, PositionPhase, RevisedLeg,
@@ -88,7 +88,7 @@ use super::memory::{
     zone_tp_state,
 };
 use super::pyramid::instrument_cap_ppm;
-use super::{Judged, hold_unjudged, lanes_unread, lot_sources, matrix};
+use super::{Judged, decide_lot, hold_unjudged, lanes_unread, lot_sources, matrix};
 
 /// What a zone decision read and when: its links' facts and order.
 #[derive(Clone, Copy)]
@@ -187,17 +187,17 @@ fn decide<M: Machine>(
         sources,
         now,
     )?;
-    let decided = decide_batch(
+    let decided = decide_lot(
+        &work.traces,
+        lot,
         table,
-        &[Subject {
+        Subject {
             state,
             event: Some("bar".to_owned()),
-        }],
+        },
         &judged.atoms,
-    )?
-    .into_iter()
-    .next()
-    .ok_or(ManageError::Internal("a zone decision for no lot"))?;
+        now,
+    )?;
     Ok((decided, judged))
 }
 
@@ -334,6 +334,7 @@ pub(super) fn zone_stage(
                         price.price.raw(),
                         lot.state.avg_price().raw()
                     )),
+                    intent_id: None,
                 }),
                 Verb::SellDiscretionary => {}
                 other => return Err(not_acted(ZoneTp::ID, &decision.row, other)),
@@ -655,17 +656,17 @@ fn revise(
         sources,
         zread.now,
     )?;
-    let decided = decide_batch(
+    let decided = decide_lot(
+        &work.traces,
+        lot,
         &judgment.set().scenario,
-        &[Subject {
+        Subject {
             state: before,
             event: Some(event.to_owned()),
-        }],
+        },
         &judged.atoms,
-    )?
-    .into_iter()
-    .next()
-    .ok_or(ManageError::Internal("a scenario decision for no lot"))?;
+        zread.now,
+    )?;
     let Outcome::Decided(decision) = &decided.chain else {
         return Err(ManageError::Judgment(format!(
             "scenario on `{event}` is undecided for a held lot"
@@ -715,6 +716,7 @@ fn revise_record(work: &mut Work<'_>, lot: &ManagedLot, code: String, detail: Op
         cause: Cause::LadderRevised,
         code,
         detail,
+        intent_id: None,
     });
 }
 

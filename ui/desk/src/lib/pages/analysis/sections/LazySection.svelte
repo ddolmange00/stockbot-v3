@@ -12,6 +12,7 @@
     id,
     observe = null,
     meta = null,
+    folded = null,
     onneed,
     children,
   }: {
@@ -19,6 +20,8 @@
     /** 서버 권한 코드 — 판단 권한 0 이면 제목 옆 관측 표지(`Section` 과 같음). */
     observe?: string | null;
     meta?: { tone: 'ok' | 'warn' | 'crit' | 'muted'; text: string; tip?: string | null } | null;
+    /** 접힌 절의 한 줄(펀드의 회사 전용 절, plan/UI.md §26.3) — 있으면 몸통 대신 이 줄만 그리고 본문을 요청하지 않는다. */
+    folded?: string | null;
     /** 처음 화면 가까이 왔을 때 한 번 — 페이지가 이 절의 본문을 요청한다. */
     onneed: (id: SectionId) => void;
     children: Snippet;
@@ -30,7 +33,7 @@
 
   $effect(() => {
     const node = el;
-    if (!node || asked) return;
+    if (!node || asked || folded) return;
     // 한 화면 아래까지 미리(내려 읽는 속도보다 응답이 먼저 오게). 관측자가 없는 환경(시험)은 바로 요청.
     if (typeof IntersectionObserver === 'undefined') {
       asked = true;
@@ -53,7 +56,7 @@
 
 <div class="sec" id={sectionDomId(id)} data-section={id} bind:this={el}>
   <Section id={`a-${id}`} title={def.label} {observe} meta={meta && meta.tone !== 'muted' ? { tone: meta.tone, text: meta.text, tip: meta.tip ?? null } : null}>
-    {@render children()}
+    {#if folded}<p class="fold">{folded}</p>{:else}{@render children()}{/if}
   </Section>
 </div>
 
@@ -62,5 +65,10 @@
     min-width: 0;
     /* 절로 스크롤하면 머리(상단 바 · 주의 띠)와 고정 목차 아래에 제목이 온다. */
     scroll-margin-top: calc(var(--masthead-h) + 52px);
+  }
+
+  .fold {
+    font-size: var(--fs-13);
+    color: var(--ink3);
   }
 </style>

@@ -4,6 +4,7 @@ import type { RotationData } from '../../../data/atlasRotation';
 import { pctText } from '../graph';
 import { sceneOf } from './scene';
 import {
+  attachFund,
   attachRotation,
   axisWindows,
   coordBlank,
@@ -28,6 +29,8 @@ import {
   sortItems,
   summarize,
   validPath,
+  quadrantWords,
+  type FundSeries,
 } from './model';
 
 const g = (window: number, return_pct: number | null, vs_market_pct: number | null, vs_sector_pct: number | null = null, rank: number | null = null, of: number | null = null) => ({
@@ -362,5 +365,43 @@ describe('상대 추세 회전 보기(§21.3) — 서버 배열을 고르고 놓
     expect(sceneOf(view, at(3), 20, 'KRW_100M', new Set(), 3).scene.items.find((s) => s.key === 'S:IT')?.quad).toBe('WEAK');
     expect(sceneOf(view, at(1), 20, 'KRW_100M', new Set(), 3).scene.items.find((s) => s.key === 'S:IT')?.quad).toBe('IMPR');
     expect(sceneOf(view, axes, 20, 'KRW_100M', new Set(), 0).scene.items.every((s) => s.quad === undefined)).toBe(true);
+  });
+});
+
+describe('분기 펀드 포지셔닝 축(plan/UI.md §26.4)', () => {
+  // 서버 섹터 점을 축 단위로만 옮긴 계열 — x = 비중 변화 %p, y = 가격 뺀 순매수 %, 첫 분기는 직전 없음.
+  const it2: FundSeries = { x: [null, 1.2], y: [null, 0.61], value: [9e12, 9.4e12], xWhy: ['비교할 직전 분기 없음(첫 분기)', null], yWhy: ['비교할 직전 분기 없음(첫 분기)', null] };
+  const view = attachFund(levelView(doc, ROOT), new Map([['IT', it2]]));
+  const at = (t: number) => ({ long: 60, short: 20, fund: { t, quarters: ['2026q1', '2026q2'] } });
+
+  it('섹터 id 로만 붙이고, 없는 섹터는 표에 없다고', () => {
+    const itItem = view.items.find((i) => i.id === 'IT');
+    const fin = view.items.find((i) => i.id === 'FIN');
+    expect(itItem?.fund).toBe(it2);
+    expect(fin?.fund).toBeNull();
+    if (!fin) throw new Error('FIN');
+    expect(coordBlank(fin, at(1), 'x')).toBe('분기 펀드 포지셔닝 표에 없는 섹터');
+  });
+
+  it('좌표 = 그 분기 서버 값, 첫 분기는 값 없음과 그 까닭, 글자 단위는 x %p · y %', () => {
+    const itItem = view.items.find((i) => i.id === 'IT');
+    if (!itItem) throw new Error('IT');
+    expect(coords(itItem, at(1))).toEqual({ x: 1.2, y: 0.61 });
+    expect(coords(itItem, at(0))).toEqual({ x: null, y: null });
+    expect(coordBlank(itItem, at(0), 'y')).toContain('첫 분기');
+    expect(coordText(1.2, at(1), 'x')).toBe('+1.2%p');
+    expect(coordText(0.61, at(1), 'y')).toBe('+0.61%');
+    expect(streakAt(itItem, at(1))).toBeNull();
+  });
+
+  it('사분면은 부호를 말로 옮길 뿐(판정 이름 없음), 색은 비중 변화 부호', () => {
+    expect(quadrantWords('LEAD', at(1)).name).toBe('비중↑ 순매수');
+    expect(quadrantWords('LAG', at(1)).sub).toContain('순매도');
+    const scene = sceneOf(view, at(1), 20, 'KRW_100M', new Set(), 1).scene;
+    const s = scene.items.find((x) => x.key === 'S:IT');
+    expect(s?.tone).toBe(1.2);
+    expect(s?.quad).toBeUndefined();
+    expect(s?.size).toBe(9.4e12);
+    expect(scene.axisNames).toEqual({ x: '비중 변화', y: '가격 뺀 순매수' });
   });
 });

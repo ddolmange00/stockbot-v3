@@ -1762,6 +1762,23 @@ fn runtime_generation_25_to_26_admits_issued_and_refused_resolutions() {
         table_sql(&conn, "judge_view"),
         table_sql(&fresh_conn, "judge_view")
     );
+    // Its two indexes too: the account's and the desk's per-instrument read (84, G13).
+    let indexes = |conn: &Connection| -> Vec<String> {
+        conn.prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'judge_view' \
+             AND sql IS NOT NULL ORDER BY name",
+        )
+        .expect("master")
+        .query_map([], |row| row.get(0))
+        .expect("indexes")
+        .collect::<rusqlite::Result<_>>()
+        .expect("names")
+    };
+    assert_eq!(
+        indexes(&conn),
+        ["ix_judge_view_account", "ix_judge_view_instrument"]
+    );
+    assert_eq!(indexes(&conn), indexes(&fresh_conn));
 }
 
 /// A lot's `judge_view` rows (generation 26, judgment-layer design §14-2): the CHECKs hold the

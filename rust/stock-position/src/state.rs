@@ -751,6 +751,10 @@ pub struct LadderRung {
     /// each [`crate::PositionEvent::LadderRevised`] (a holding scenario revision's new legs,
     /// decision D3 2026-10-14). Ladder geometry is checked within a generation.
     generation: u32,
+    /// A person's add (owner-decision 9, lead 6e 10-15): the 1R it raises per share it may still
+    /// buy or bought — `limit − stop` at its request ([`PositionState::human_budget_delta`]).
+    /// `None` for every system rung.
+    human_risk: Option<Price>,
 }
 
 /// Untrusted shape of [`LadderRung`]; only reachable through `TryFrom`.
@@ -767,6 +771,10 @@ struct LadderRungWire {
     /// for byte as it did.
     #[serde(default, skip_serializing_if = "is_first_generation")]
     generation: u32,
+    /// A person's add's per-share raise of the 1R; left out for every system rung, so every rung
+    /// stored before it reads and writes byte for byte as it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    human_risk: Option<Price>,
 }
 
 /// Whether a rung belongs to the plan frozen when its lot opened (generation 0).
@@ -785,6 +793,7 @@ impl From<LadderRung> for LadderRungWire {
             status: rung.status,
             order: rung.order,
             generation: rung.generation,
+            human_risk: rung.human_risk,
         }
     }
 }
@@ -801,7 +810,8 @@ impl TryFrom<LadderRungWire> for LadderRung {
             wire.status,
             wire.order,
         )?
-        .in_generation(wire.generation))
+        .in_generation(wire.generation)
+        .with_human_risk(wire.human_risk))
     }
 }
 
@@ -886,6 +896,7 @@ impl LadderRung {
             status: RungStatus::Planned,
             order: None,
             generation: 0,
+            human_risk: None,
         })
     }
 
@@ -903,6 +914,17 @@ impl LadderRung {
     /// The same rung in plan generation `generation`.
     pub(crate) fn in_generation(self, generation: u32) -> LadderRung {
         LadderRung { generation, ..self }
+    }
+
+    /// A person's add's per-share raise of the lot's 1R (owner-decision 9); `None` for a
+    /// system rung.
+    pub const fn human_risk(&self) -> Option<Price> {
+        self.human_risk
+    }
+
+    /// The same rung carrying a person's add's per-share raise (`None`: a system rung).
+    pub(crate) fn with_human_risk(self, human_risk: Option<Price>) -> LadderRung {
+        LadderRung { human_risk, ..self }
     }
 
     /// Ladder or pyramid.
@@ -1515,7 +1537,9 @@ impl EntryOrder {
 ///
 /// * Ladder legs: strictly descending price, non-increasing size
 ///   (`STRATEGY.md` §5-2 "가격 DESCEND ∧ 수량 NON-INCREASING").
-/// * Pyramid legs: strictly ascending price, each at most half the previous
+/// * Pyramid legs of the system's own (a person's add, carrying
+///   [`LadderRung::human_risk`], is held to its own 1R budget and the stop instead,
+///   lead 6e 10-15): strictly ascending price, each at most half the previous
 ///   one, at most [`MAX_PYRAMID_ADDS`] of them (`STRATEGY.md` §7 "최대 3회 ·
 ///   직전 leg × 0.5").
 ///
@@ -1696,10 +1720,12 @@ impl PlannedLadder {
         // with nothing bought — reaped unfilled, or written off — was never an
         // add (`STRATEGY.md` §7-1 counts adds, and the Python counted a grown
         // position), so it neither uses one of the three nor is the "previous
-        // leg" the next one halves.
+        // leg" the next one halves. A person's add (`human_risk`) is none of the
+        // system's: its price and size are the person's, within the 1R they raised
+        // and above the stop (lead 6e 10-15).
         let pyramid: Vec<&LadderRung> = rungs
             .iter()
-            .filter(|r| r.kind == RungKind::Pyramid && r.counts_as_add())
+            .filter(|r| r.kind == RungKind::Pyramid && r.counts_as_add() && r.human_risk.is_none())
             .collect();
         if pyramid.len() > MAX_PYRAMID_ADDS {
             return Err(PositionError::invalid_field(
@@ -1861,9 +1887,13 @@ pub struct PyramidBook {
     /// Shares bought before any add: the entry order's and every planned
     /// main/ladder rung's fills — the first add's "previous leg".
     pub base_qty: i64,
-    /// Adds that are live or bought something (`STRATEGY.md` §7-1 "최대 3회").
+    /// Adds of the system's own that are live or bought something (`STRATEGY.md` §7-1
+    /// "최대 3회"); a person's add is out of the cap, as out of the x0.5 (lead 6e 10-15).
     pub adds_taken: u32,
-    /// Shares the latest add that bought anything bought.
+    /// Shares the latest add of the system's own that bought anything bought — the next
+    /// add's "previous leg" (§7-1 x0.5). A person's add (a rung carrying
+    /// [`LadderRung::human_risk`]) sizes nothing of the system's (lead 6e 10-15): their own
+    /// price and size, within the 1R they raised.
     pub last_add_qty: Option<i64>,
     /// An add is still live (planned, working or cancel-pending): the
     /// idempotent marker — no second add while one is out.
@@ -2808,11 +2838,12 @@ impl PositionState {
                     plan_live |= !rung.status().is_terminal();
                 }
                 RungKind::Pyramid => {
-                    if rung.counts_as_add() {
+                    if rung.counts_as_add() && rung.human_risk().is_none() {
                         adds_taken = adds_taken.saturating_add(1);
                     }
                     if let Some(order) = rung.order()
                         && rung.filled_qty() > 0
+                        && rung.human_risk().is_none()
                     {
                         last_add_qty = Some(current(order.order_id(), rung.filled_qty()));
                     }
@@ -3012,6 +3043,39 @@ impl PositionState {
             .checked_mul(per_share)
             .ok_or(PositionError::Overflow("position.pending_entry_risk"))?;
         Ok(Money::new(raw, scale)?)
+    }
+
+    /// What a transition from `self` to `next` moves the 1R by (owner-decision 9, lead 6e 10-15):
+    /// a person's add raises it by its request's risk at the stop in force when its rung is laid,
+    /// and gives its unbought remainder's back when its order ends — cancelled, expired,
+    /// rejected — so the budget is what the person actually took. Every other rung and every
+    /// other transition moves nothing.
+    ///
+    /// # Errors
+    ///
+    /// Arithmetic past `i64`.
+    pub fn human_budget_delta(&self, next: &PositionState) -> Result<i64, PositionError> {
+        let mut delta: i64 = 0;
+        for rung in next.ladder.rungs() {
+            let Some(per_share) = rung.human_risk() else {
+                continue;
+            };
+            let shares = match self.ladder.by_id(rung.id()) {
+                // Laid now: its whole request.
+                None => rung.planned_qty().raw(),
+                // Ended now: what it did not buy goes back.
+                Some((_, before)) if before.status().is_open() && !rung.status().is_open() => {
+                    let bought = rung.filled_qty() - before.filled_qty();
+                    -(before.open_qty() - bought)
+                }
+                Some(_) => 0,
+            };
+            delta = shares
+                .checked_mul(per_share.raw())
+                .and_then(|moved| delta.checked_add(moved))
+                .ok_or(PositionError::Overflow("position.human_budget_delta"))?;
+        }
+        Ok(delta)
     }
 
     /// Filled risk plus resting ladder risk plus the live entry remainder's

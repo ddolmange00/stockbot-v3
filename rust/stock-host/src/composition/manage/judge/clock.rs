@@ -8,9 +8,7 @@
 use stock_data::calendar::{MarketCalendar, SessionState};
 use stock_domain::numeric::Price;
 use stock_judge::machines::Exit;
-use stock_judge::{
-    Machine, MachineDecisions, Outcome, RaiseContext, Subject, Verb, decide_batch, settle,
-};
+use stock_judge::{Machine, MachineDecisions, Outcome, RaiseContext, Subject, Verb, settle};
 use stock_position::{ExitReason, PositionPhase};
 use stock_runtime::event::EventId;
 
@@ -22,7 +20,7 @@ use super::effect::{self, Feed, Issuer, Sell, Under};
 use super::lot::LotCtx;
 use super::memory::{exit_state, set_exit_state};
 use super::request::{SellClass, SellOrigin, SellRequest};
-use super::{LotLanes, lot_sources, matrix};
+use super::{LotLanes, decide_lot, lot_sources, matrix};
 
 /// The clock for `lot` at `now` (module doc).
 pub(in crate::composition::manage) fn clock_tick(
@@ -126,17 +124,17 @@ pub(in crate::composition::manage) fn clock_tick(
             sources,
             now,
         )?;
-        decide_batch(
+        decide_lot(
+            &work.traces,
+            lot,
             &judgment.set().exit,
-            &[Subject {
+            Subject {
                 state: before,
                 event: Some("clock".to_owned()),
-            }],
+            },
             &judged.atoms,
+            now,
         )?
-        .into_iter()
-        .next()
-        .ok_or(ManageError::Internal("an exit decision for no lot"))?
     };
     if let Outcome::Decided(decision) = &decided.chain
         && decision.next != before

@@ -7,7 +7,7 @@
 
 use stock_domain::quality::Quality;
 use stock_judge::machines::LadderRearm;
-use stock_judge::{Machine, Outcome, Subject, decide_batch};
+use stock_judge::{Machine, Outcome, Subject};
 use stock_position::{HoldPolicy, PositionEvent};
 use stock_runtime::queue::PriorityClass;
 
@@ -17,7 +17,7 @@ use super::super::{
 };
 use super::lot::LotCtx;
 use super::memory::{rearm_state, set_rearm_state};
-use super::{lanes_unread, matrix};
+use super::{decide_lot, lanes_unread, matrix};
 
 /// The kill switch `engaged` (or released) for `lot` at `now` (module doc); `what` names the call,
 /// `reason` the cancels.
@@ -59,16 +59,17 @@ pub(in crate::composition::manage) fn kill_tick(
                 sources,
                 now,
             )?;
-            decide_batch(
+            Some(decide_lot(
+                &work.traces,
+                lot,
                 &judgment.set().ladder_rearm,
-                &[Subject {
+                Subject {
                     state: before,
                     event: Some("kill".to_owned()),
-                }],
+                },
                 &judged.atoms,
-            )?
-            .into_iter()
-            .next()
+                now,
+            )?)
         };
         if let Some(decided) = decided
             && let Outcome::Decided(decision) = &decided.chain

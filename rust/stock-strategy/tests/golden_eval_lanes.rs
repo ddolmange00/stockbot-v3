@@ -142,6 +142,42 @@ fn negated_inputs_count_the_nots_above_each_truth() {
     assert_eq!(program.negated_inputs(), [false, true, false, true, false]);
 }
 
+/// The judgment layer's display (design §14-2 G13): a row condition's disjunctive normal form —
+/// De Morgan and distribution only, a literal kept once in a branch, nothing else simplified —
+/// within a cap; none for a condition that is not pure boolean.
+#[test]
+fn a_pure_boolean_program_has_its_branches() {
+    // Inputs sort a = 0, b = 1, k = 2, x = 3, y = 4.
+    let branches = |expression: &str| compile(expression).branches(8);
+    assert_eq!(
+        branches("a AND (b OR NOT k)"),
+        Some(vec![
+            vec![(0, true), (1, true)],
+            vec![(0, true), (2, false)]
+        ])
+    );
+    assert_eq!(
+        branches("NOT (a AND b)"),
+        Some(vec![vec![(0, false)], vec![(1, false)]])
+    );
+    assert_eq!(
+        branches("NOT (a OR NOT b)"),
+        Some(vec![vec![(0, false), (1, true)]])
+    );
+    assert_eq!(branches("TRUE"), Some(vec![Vec::new()]));
+    assert_eq!(branches("FALSE"), Some(Vec::new()));
+    assert_eq!(branches("a AND a"), Some(vec![vec![(0, true)]]));
+    assert_eq!(
+        branches("x AND NOT x"),
+        Some(vec![vec![(3, true), (3, false)]]),
+        "unknown for an unknown x: kept"
+    );
+    let eight = compile("(a OR b) AND (k OR x) AND (y OR a)");
+    assert_eq!(eight.branches(8).map(|branches| branches.len()), Some(8));
+    assert_eq!(eight.branches(7), None, "past the cap");
+    assert_eq!(branches("x > y"), None, "not pure boolean");
+}
+
 fn number(raw: i64, scale: u8) -> Fixed {
     Fixed::new(raw, scale).expect("fixed")
 }

@@ -33,6 +33,7 @@ import {
   type FactsRequest,
   type FieldOutcome,
   type RotationOutcome,
+  type FundPositioningOutcome,
   type InstrumentOutcome,
   type DetailOutcome,
   type FetchError,
@@ -140,6 +141,7 @@ const detailWaiters = new Map<number, (outcome: DetailOutcome) => void>();
 const relationsWaiters = new Map<number, (outcome: RelationsOutcome) => void>();
 const fieldWaiters = new Map<number, (outcome: FieldOutcome) => void>();
 const rotationWaiters = new Map<number, (outcome: RotationOutcome) => void>();
+const fundPositioningWaiters = new Map<number, (outcome: FundPositioningOutcome) => void>();
 
 function send(message: ToWorker): void {
   worker?.postMessage(message);
@@ -267,6 +269,14 @@ function handle(message: FromWorker): void {
       const resolve = rotationWaiters.get(message.id);
       if (resolve) {
         rotationWaiters.delete(message.id);
+        resolve(message.outcome);
+      }
+      break;
+    }
+    case 'fundPositioning': {
+      const resolve = fundPositioningWaiters.get(message.id);
+      if (resolve) {
+        fundPositioningWaiters.delete(message.id);
         resolve(message.outcome);
       }
       break;
@@ -409,6 +419,8 @@ function workerFailed(reason: string): void {
   fieldWaiters.clear();
   for (const resolve of rotationWaiters.values()) resolve({ kind: 'error', error });
   rotationWaiters.clear();
+  for (const resolve of fundPositioningWaiters.values()) resolve({ kind: 'error', error });
+  fundPositioningWaiters.clear();
 }
 
 /**
@@ -581,6 +593,16 @@ export function requestRotation(req: RotationRequest): Promise<RotationOutcome> 
   return new Promise((resolve) => {
     rotationWaiters.set(id, resolve);
     send({ t: 'rotation', id, req });
+  });
+}
+
+/** §26.4 · 26.5 펀드 · ETF 분기 섹터 포지셔닝(N-PORT) 한 번 — 화면은 `fundPositioning` 가게(시장마다 한 벌)로 읽는다. */
+export function requestFundPositioning(market: 'KR' | 'US'): Promise<FundPositioningOutcome> {
+  if (!worker) return Promise.resolve({ kind: 'error', error: workerMissing() });
+  const id = nextId++;
+  return new Promise((resolve) => {
+    fundPositioningWaiters.set(id, resolve);
+    send({ t: 'fundPositioning', id, market });
   });
 }
 

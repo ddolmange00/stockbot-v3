@@ -57,15 +57,14 @@ use stock_domain::scenario::{
 };
 use stock_domain::time::{OrderingKey, Pit4};
 use stock_execution::{AccountKey, FeeSchedule, OrderEvent, PreflightQuote};
-use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::manage::{
     AccountGates, CancelReason, CandidateMove, Cause, EntryOpening, ExecutionFact, ForecastContext,
     HoldReason, InstrumentGates, ManageBatch, ManageGates, ManageOutput, ManageRuntime, Mark,
     QuoteState, StarterPlan, ViState, x_broken,
 };
 use stock_host::composition::plan::{
-    DesignationGate, GateInput, InstrumentFacts, MacroDial, PlanAccount, PlanBatch, PlanInput,
-    PlanMarket, PlanPolicy, SUPPORTS_NO_KEY_LEVELS, SUPPORTS_UNSTATED, SetupCapital, SizingContext,
+    GateInput, InstrumentFacts, MacroDial, PlanAccount, PlanBatch, PlanInput, PlanMarket,
+    PlanPolicy, SUPPORTS_NO_KEY_LEVELS, SUPPORTS_UNSTATED, SetupCapital, SizingContext,
     StarterBatch, StarterDraft, StarterInput, plan, plan_starters, starter_draft, starter_lot_id,
 };
 use stock_host::composition::scan::EntryIntentDraft;
@@ -273,25 +272,14 @@ fn facts(at: i64, quote: Option<PreflightQuote>) -> InstrumentFacts {
         session_after_lead: Some(SessionState::Regular),
         last_market_event_ns: Some(at - NS),
         quote,
-        vi: ViState::Clear {
-            last_active_ns: None,
-        },
         adv_turnover: None,
         sector: None,
         family: Some(Family::F02BreakoutContinuation),
         hidden_gem_grade: None,
-        disclosure: DisclosureGate::Clear {
-            source: "KR/2026-09-18/1/fixture".into(),
-        },
-        designation: DesignationGate::Clear { observed_ns: 0 },
         sizing: SizingContext::default(),
         macro_window: MacroDial::Inactive,
         price_band: Err(stock_host::composition::plan::NO_REFERENCE_CLOSE),
         broker_band: None,
-        score_inputs: Vec::new(),
-        regime_bucket: Err(("NO_REGIME_FACT", 1)),
-        score_context: Default::default(),
-        resistance_above: Err("NO_CONFLUENCE_FACT"),
         zones: Err("NO_CONFLUENCE_FACT"),
     }
 }
@@ -312,8 +300,6 @@ fn account() -> PlanAccount {
         paused: false,
         clock_blocks_new_risk: false,
         draining: false,
-        fresh_instruments: BTreeSet::from([INSTRUMENT.to_owned()]),
-        broker_truth: Default::default(),
         occupied_instruments: BTreeSet::new(),
         registered_intents: BTreeSet::new(),
         capital_base_evidence: Vec::new(),
@@ -618,7 +604,7 @@ fn trigger_plan(stop: i64, target: Option<i64>) -> PlanBatch {
         &market,
         policy.quote_max_age_ns,
         at,
-        &entry_gate::Raw::default(),
+        &entry_gate::raw_of(&market, at),
     );
     plan(
         &PlanInput {
@@ -957,8 +943,11 @@ impl Lot {
             .expect("instrument")
     }
 
+    /// The market event at `at`, and the feature layer's inputs of the gates then
+    /// (`entry_gate::sync_manage_sources`).
     fn fresh(&mut self, at: i64) {
         self.instrument().market_event_ns = Some(at);
+        entry_gate::sync_manage_sources(&mut self.gates, MarketId::Kr, at, &BTreeMap::new());
     }
 
     fn print(raw: i64, at: i64) -> NormalizedFact {
@@ -1790,6 +1779,7 @@ impl Lot {
 
     /// The candidate's scenario closed (`invalidated` or not) at `at`.
     fn scenario_closed(&mut self, invalidated: bool, at: i64) -> ManageBatch {
+        entry_gate::sync_manage_sources(&mut self.gates, MarketId::Kr, at, &BTreeMap::new());
         let session = self.calendar.session_state(at).ok();
         let batch = self
             .manage
@@ -1829,6 +1819,11 @@ fn an_exit_that_ends_unfilled_keeps_the_scenario_invalidated() {
     // decision.
     let working = lot.mark(9_710, kst(15, 23, 0));
     assert!(plans(&working).is_empty(), "{:?}", working.outputs);
+    assert!(
+        holds(&working).is_empty(),
+        "decided nothing, held nothing: {:?}",
+        working.outputs
+    );
     assert_eq!(lot.memory().x_exit(), Some(Cause::ExitByAvgStopLoss));
     lot.expire(&sell, kst(15, 30, 0));
     assert_eq!(lot.state().phase(), PositionPhase::Open);
@@ -2008,6 +2003,15 @@ fn a_decided_exit_blocks_the_main_entry_and_the_legs() {
     lot.ledger(0);
     let held = lot.close(9_700, kst(15, 22, 0));
     assert_eq!(sells(&held), 0, "{:?}", held.outputs);
+    // Held for the ledger (g20d, escalated LEDGER_BEHIND), by no other gate.
+    assert!(
+        holds(&held)
+            .iter()
+            .all(|(_, reason)| *reason == HoldReason::LedgerBehind)
+            && holds(&held).contains(&(Cause::ExitByAvgStopLoss, HoldReason::LedgerBehind)),
+        "{:?}",
+        held.outputs
+    );
     assert_eq!(lot.memory().x_exit(), Some(Cause::ExitByAvgStopLoss));
     assert_eq!(lot.rung("main"), RungStatus::Discarded);
 
@@ -2144,6 +2148,11 @@ fn an_unconfirmed_x_break_holds_the_re_arm() {
     let leg2 = lot.rest_leg2();
     let judged = lot.close(9_700, kst(15, 22, 0));
     assert_eq!(sells(&judged), 0, "one close of two: {:?}", judged.outputs);
+    assert_eq!(
+        lot.memory().x_exit(),
+        None,
+        "one close of two decides no exit"
+    );
     assert!(lot.memory().x_confirm().expect("judged").broken);
     lot.expire(&leg2, kst(15, 30, 0));
     lot.mark(10_050, kst_on(23, 9, 30, 0));
@@ -2187,6 +2196,14 @@ fn an_x_break_or_an_h_touch_invalidates_the_candidate() {
     lot.close(9_700, kst(15, 22, 0));
     let closed = lot.scenario_closed(true, kst(15, 22, 30));
     assert_eq!(sells(&closed), 0, "{:?}", closed.outputs);
+    // No second exit decided — not one the unusable quote holds.
+    assert!(
+        holds(&closed)
+            .iter()
+            .all(|(cause, _)| *cause != Cause::ThesisInvalidated),
+        "{:?}",
+        closed.outputs
+    );
 }
 
 /// §4-1 "근사 오차는 다음 날 실제 종가와 대조해 기록" (STR-27): the day's

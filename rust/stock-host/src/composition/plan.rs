@@ -82,10 +82,11 @@
 //! runner, `gate::refused_this_session`); a Shadow batch's broker-truth and
 //! quote refusals within [`TRUTH_HOLD_NS`] of the first are held
 //! ([`PlanBatch::held`], [`GateInput::holds`]) instead of written. A defect
-//! of the gate on one draft — the planner's check and the table disagree, or
-//! the table decided what the planner cannot apply — refuses that draft
-//! alone (`PLAN_GATE_PARITY`, `PLAN_GATE_DEFECT`, [`PlanBatch::defects`]); the
-//! batch plans on (§7 F-7).
+//! of the gate on one draft — the table decided what the planner cannot
+//! apply — refuses that draft alone (`PLAN_GATE_DEFECT`,
+//! [`PlanBatch::defects`]); the batch plans on (§7 F-7). The state columns'
+//! records are worded from the feature layer's own matrix (`gate.rs`), never
+//! from a second reading here.
 //!
 //! `WAVE2_CONTRACT` §6's sizing chain names `CAPITAL_DENY` for every size below
 //! one share; a size the ADV clip leaves below one share is refused
@@ -435,7 +436,7 @@ use stock_execution::{
     AccountKey, ENTRY_BLOCK_TIER_NS, FeeSchedule, IntentId, LotId, PreflightQuote, PriceBand,
     StrategyId, StrategyIntent, TimeInForce,
 };
-use stock_features::{AsOf, FeatureLayer, ScoreInputs, Sources, Subject, SubjectAnchors};
+use stock_features::{AsOf, FeatureLayer, Sources, Subject, SubjectAnchors};
 use stock_judge::machines::GateState;
 use stock_position::arbitration::{
     AccountId, AccountSnapshot, Allocation, ArbitrationRequest, ConcentrationLimits, DenialReason,
@@ -466,11 +467,9 @@ use stock_strategy::swing_ladder::{
     plan_profile_ladder_on, plan_setup_ladder_on, plan_starter_ladder,
 };
 
-use super::disclosure::DisclosureGate;
 use super::manage::{LadderOrigin, PlannedRung, StarterPlan};
 use super::scan::{EntryIntentDraft, read_set_refs};
 use super::setup_priority::{PriorityRow, PriorityStatus, SetupPriorityTable, planner_row};
-use super::vi::{ViHold, ViState, ViUnknown, vi_hold};
 use crate::execution::{AllocationCommit, BrokerTruthStamp, CapitalView, ExecutionPlan, KillView};
 
 pub(in crate::composition) mod arbitration;
@@ -715,12 +714,6 @@ pub struct PlanAccount {
     pub clock_blocks_new_risk: bool,
     /// The host is draining.
     pub draining: bool,
-    /// Instruments whose broker truth is `MATCHED` and valid now.
-    pub fresh_instruments: BTreeSet<String>,
-    /// The account's broker truth rows as stamped
-    /// ([`CapitalView::broker_truth`]): only the wording of a refusal on an
-    /// instrument outside `fresh_instruments`; `None` when not read.
-    pub broker_truth: Option<BTreeMap<String, BrokerTruthStamp>>,
     /// Instruments held or with a working BUY.
     pub occupied_instruments: BTreeSet<String>,
     /// Every intent id registered for the account.
@@ -837,8 +830,6 @@ impl PlanAccount {
             paused: view.paused,
             clock_blocks_new_risk: view.clock_blocks_new_risk,
             draining: view.draining,
-            fresh_instruments: view.fresh_instruments.clone(),
-            broker_truth: view.broker_truth.clone(),
             occupied_instruments: view.occupied_instruments.clone(),
             registered_intents: view.registered_intents.clone(),
             capital_base_evidence,
@@ -891,13 +882,6 @@ impl PlanAccount {
     }
 }
 
-/// One score-table row as the runner states it: the indicator id and its reading, or the cause and
-/// its number when it has none ([`InstrumentFacts::score_inputs`]).
-pub type ScoreReading = (&'static str, Result<Statistic, (&'static str, i64)>);
-
-/// A score-table row with its reading as `f64` (`score_supply`'s inputs).
-type StatedReading = (&'static str, Result<f64, (&'static str, i64)>);
-
 /// No fixed daily limit in this market (US): [`InstrumentFacts::price_band`].
 pub const NO_FIXED_LIMIT: &str = "NO_FIXED_LIMIT";
 /// No previous regular session's completed D1 close to take the reference
@@ -927,9 +911,6 @@ pub struct InstrumentFacts {
     pub last_market_event_ns: Option<i64>,
     /// Top of book, when one is known.
     pub quote: Option<PreflightQuote>,
-    /// The instrument's KRX VI state at the instant (`vi.rs`; `STRATEGY.md`
-    /// §5-1 X-3).
-    pub vi: ViState,
     /// Average daily traded value at the account's money scale, when known.
     pub adv_turnover: Option<Money>,
     /// Concentration bucket; `None` = [`UNCLASSIFIED_SECTOR`].
@@ -939,10 +920,6 @@ pub struct InstrumentFacts {
     /// The decided §3-2 grade (`HIDDEN_GEM.GRADE`) at the instant, when one
     /// is; sizes a `TARGET_WEIGHT` tranche.
     pub hidden_gem_grade: Option<Grade>,
-    /// The A11 disclosure gate at the instant (`disclosure::entry_gate`).
-    pub disclosure: DisclosureGate,
-    /// The A16 designation gate at the instant (`runner_inputs.rs`).
-    pub designation: DesignationGate,
     /// The `STRATEGY.md` §5-3 axes' inputs at the instant (module doc,
     /// "Sizing"); [`SizingContext::default`] = none known, every such axis
     /// neutral — and stamped `<axis>_not_ready`.
@@ -964,50 +941,10 @@ pub struct InstrumentFacts {
     /// `PRICE_BAND_MISMATCH:<lower>-<upper>/<llam>-<mxpr>` (the rule's, then
     /// the broker's); nothing is decided on it. `None` = not stated.
     pub broker_band: Option<PriceBand>,
-    /// The playbook score's indicator readings the runner states (STR-32
-    /// §0-2, `stock_strategy::playbook::score`), by indicator id: the value, or
-    /// why its producer cannot state one: a cause code — `D1_HISTORY_SHORT`,
-    /// `RANK_STALE`, … — and its one number (the minutes missing, the bars or
-    /// sessions held, the members known; `1` when the cause has none), 정민님
-    /// 2026-10-13 04:1x "모르면 원인을 정확히". A table row nobody states is
-    /// `NO_PRODUCER` on the link — never 0.
-    pub score_inputs: Vec<ScoreReading>,
-    /// The market regime's bucket the score tables are chosen by
-    /// (`score_inputs::regime_bucket`: `UPTREND` · `RANGE` · `DOWNTREND` ·
-    /// `HIGH_VOL`), or why none — `(cause, number)` as a reading's.
-    pub regime_bucket: Result<&'static str, (&'static str, i64)>,
-    /// The nearest `STRUCTURE.CONFLUENCE` resistance band's low above the
-    /// instant (`res1_lo`): `Ok(None)` = no band above; `Err` = why the bands
-    /// are not known. Read for the draft's `next_resistance_r`.
-    pub resistance_above: Result<Option<Price>, &'static str>,
     /// The `STRUCTURE.CONFLUENCE` bands around the instant (`in_*`, `sup<k>_*`,
     /// `res<k>_*`) as [`Zone`]s, or why they are not known — read for the
-    /// draft's zone readings at its `E` and its ladder legs' holds.
+    /// draft's ladder legs' holds (the zone at its `E` is the feature layer's).
     pub zones: Result<Vec<Zone>, &'static str>,
-    /// What the draft's own score readings need beyond `score_inputs` (weight priors §4-3).
-    pub score_context: ScoreContext,
-}
-
-/// The runner's facts behind the planner's own score readings (STR-32 weight priors §4-3).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ScoreContext {
-    /// SB-64: the instrument's book depth as the runner read it beside the quote (af's
-    /// `quotes.rs`), for the PB-BRK pivot's sell depth (a record row); `None` = no book.
-    pub book: Option<super::quotes::BookDepth>,
-    /// The last completed D1 bars, oldest first (at most
-    /// `score_geometry::BREAKOUT_CONTEXT`) — `pullback_holds_breakout_low` and
-    /// `breakout_volume_multiple` at the draft's `E`.
-    pub d1_recent: Vec<stock_data::bar::Bar>,
-    /// The closed-session span `no_news_window` read (`from`, `through` = the previous closed
-    /// session), when it read one — stamped on the link, so a reading's missing today shows.
-    pub news_window: Option<(NaiveDate, NaiveDate)>,
-    /// The benchmark `rs_3m_vs_market_pp` is measured against (the runner's per market),
-    /// stamped on the link — KR the instrument's board index (SB-56, `runner.rs` `rs_index`).
-    pub rs_benchmark: Option<String>,
-    /// The sector index context's link rows (`derive_sector.rs`, recorded only): what the two
-    /// sector rows read (`sector_rows_basis_index` / `_members`), the index and its regime —
-    /// `(label, value, scale)`, stamped as given.
-    pub sector_stamps: Vec<(String, i128, u8)>,
 }
 
 /// The `STRATEGY.md` §9 macro event window ("이벤트 창 사이징 다이얼 0.5") as
@@ -1500,7 +1437,7 @@ pub struct PlanBatch {
     /// releases them, in draft order.
     pub released: Vec<(CandidateId, String)>,
     /// The drafts a defect of the gate refused (module doc, "The table
-    /// decides"): the defect's code (`PLAN_GATE_PARITY`, `PLAN_GATE_DEFECT`)
+    /// decides"): the defect's code (`PLAN_GATE_DEFECT`)
     /// and its row's condition, for the operator — each is also the draft's
     /// row and release, in draft order.
     pub defects: Vec<(CandidateId, &'static str, String)>,
@@ -2121,11 +2058,15 @@ pub(crate) struct Sized {
     pub(crate) loss: Money,
     /// The ADV cap in shares; `None` = no ADV, not clipped.
     pub(crate) adv_cap_qty: Option<i64>,
-    /// A replay without a quote passed the spread gate unobserved.
+    /// A replay without a quote passed the quote gate unobserved: the gate's `quote_absent` over
+    /// the layer's `quote_state`, stamped as `vi_unobserved` is.
     pub(crate) spread_unobserved: bool,
-    /// A replay with no VI recorded passed the X-3 gate unobserved.
+    /// A replay with no VI recorded passed the X-3 gate unobserved: the gate's
+    /// `vi_unobserved` over the layer's `vi_state`, stamped by the gate (`gate::decide`).
     pub(crate) vi_unobserved: bool,
-    /// A replay with no designation recorded passed the A16 gate unobserved.
+    /// A replay with no designation recorded passed the A16 gate unobserved: the gate's
+    /// `designation_unobserved` over the layer's `designation_state`, stamped as
+    /// `vi_unobserved` is.
     pub(crate) designation_unobserved: bool,
     /// What the §5-3 axes and the §9 dial read (`ContextAxes::evidence`).
     pub(crate) evidence: Vec<(Cow<'static, str>, i128, u8)>,
@@ -2817,8 +2758,8 @@ fn prepare<'a>(
     let facts = input.market.instruments.get(candidate.instrument_id());
     let quality = facts.map_or(Quality::Missing, |facts| {
         worse_of(
-            event_age(facts.last_market_event_ns, now).0,
-            quote_state(facts.quote, input, now).0,
+            event_quality(facts.last_market_event_ns, now),
+            quote_quality(facts.quote, input, now),
         )
     });
     let usable = usability(
@@ -2839,14 +2780,7 @@ fn prepare<'a>(
     }
     // STR-32 §0-2: the playbook card, for a draft the planner can size.
     let card = match &usable {
-        Ok(usable) => card_of(
-            draft,
-            &compiled.frozen.ir,
-            input,
-            usable.facts,
-            sources,
-            now,
-        )?,
+        Ok(_) => card_of(draft, &compiled.frozen.ir, input, sources, now)?,
         Err(_) => None,
     };
     Ok(Prepared {
@@ -3130,83 +3064,43 @@ fn standing(
     None
 }
 
-/// The market event's quality at `now` and, when it refuses, why.
-fn event_age(last_event_ns: Option<i64>, now: i64) -> (Quality, Option<String>) {
+/// The market event's quality at `now`: the draft's quality, every refusal's
+/// (the gate's `g14e` refuses it on the feature layer's `market_event_age_ns`
+/// and words it from there, `gate.rs`).
+fn event_quality(last_event_ns: Option<i64>, now: i64) -> Quality {
     let Some(last) = last_event_ns else {
-        return (
-            Quality::Missing,
-            Some("no market event observed".to_string()),
-        );
+        return Quality::Missing;
     };
     let age = i128::from(now) - i128::from(last);
     if age < 0 {
-        (
-            Quality::Missing,
-            Some(format!(
-                "market event at {last} is after the decision instant"
-            )),
-        )
+        Quality::Missing
     } else if age >= i128::from(ENTRY_BLOCK_TIER_NS) {
-        (
-            Quality::Stale,
-            Some(format!(
-                "market event {age}ns old, new risk stops at {ENTRY_BLOCK_TIER_NS}ns (STRATEGY.md §8)"
-            )),
-        )
+        Quality::Stale
     } else {
-        (Quality::Healthy, None)
+        Quality::Healthy
     }
 }
 
-/// The quote's quality at `now` and, when it refuses, why — preflight check
-/// 13's order for an order that is not a protective exit: age first, then
-/// quality. A replay without a quote is `HEALTHY` with nothing to use: the
-/// spread is not observed. Each refusal's condition leads with its code
-/// (`QUOTE_ABSENT` · `QUOTE_AHEAD` · `QUOTE_STALE` · `QUOTE_UNHEALTHY`): the
-/// runner holds a trigger refused for an absent, stale or unhealthy book and
-/// judges it again on the pending book (`runner.rs` `hold_for_truth`, CODEMAP A8).
-fn quote_state(
-    quote: Option<PreflightQuote>,
-    input: &PlanInput<'_>,
-    now: i64,
-) -> (Quality, Option<String>) {
+/// The quote's quality at `now` — preflight check 13's order for an order
+/// that is not a protective exit: age first, then quality. A replay without a
+/// quote is `HEALTHY` with nothing to use: the spread is not observed. The
+/// draft's quality, every refusal's (the gate's `g15*` refuse it on the
+/// feature layer's `quote_state` and word it from there, `gate.rs`).
+fn quote_quality(quote: Option<PreflightQuote>, input: &PlanInput<'_>, now: i64) -> Quality {
     let Some(quote) = quote else {
         return if input.mode == ExecutionMode::Replay {
-            (Quality::Healthy, None)
+            Quality::Healthy
         } else {
-            (
-                Quality::Missing,
-                Some("QUOTE_ABSENT: quote absent".to_string()),
-            )
+            Quality::Missing
         };
     };
     let age = i128::from(now) - i128::from(quote.as_of_ns());
-    let tolerance = input.policy.quote_max_age_ns;
     if age < 0 {
-        (
-            Quality::Missing,
-            Some(format!(
-                "QUOTE_AHEAD: quote as of {} is after the decision instant",
-                quote.as_of_ns()
-            )),
-        )
-    } else if age > i128::from(tolerance) {
-        (
-            Quality::Stale,
-            Some(format!(
-                "QUOTE_STALE: quote {age}ns old, the venue's preflight accepts {tolerance}ns"
-            )),
-        )
-    } else if quote.quality() != Quality::Healthy {
-        (
-            quote.quality(),
-            Some(format!(
-                "QUOTE_UNHEALTHY: quote quality {}",
-                quote.quality().code()
-            )),
-        )
+        Quality::Missing
+    } else if age > i128::from(input.policy.quote_max_age_ns) {
+        Quality::Stale
     } else {
-        (Quality::Healthy, None)
+        quote.quality()
     }
 }
 
@@ -3315,21 +3209,29 @@ fn trigger_size(
     }
 }
 
+/// The base of every broker-truth refusal's words: `instrument` and the
+/// decision instant (this and the gate's `g11*` records, `gate.rs`).
+fn truth_base(instrument: &str, now: i64) -> String {
+    format!("broker truth of {instrument} is not MATCHED and valid at {now}")
+}
+
 /// Why the broker truth of `instrument` does not admit new risk at `now`, as
 /// a `SAFETY_DENY` condition — the wording only: the refusal itself is the
-/// instrument's absence from `fresh_instruments`. With the account's truth
+/// instrument's absence from [`CapitalView::fresh_instruments`]. With the account's truth
 /// rows read: `TRUTH_MISSING` (no answer on record), `TRUTH_LAPSED` (a
 /// `MATCHED` answer whose window `now` is outside), `TRUTH_DIVERGED` /
 /// `TRUTH_RECOVERING` (the row's state), the row's own `observed_at` and
 /// `valid_until` and the decision's `now` stated as stamped, never as a
 /// computed age, so the no-trade row can be audited against
-/// `execution_truth`. Without them (`None`), the plain wording.
+/// `execution_truth`. Without them (`None`), the plain wording. A person's
+/// new risk (`runner.rs` `NEW_RISK_NOT_READY`); an entry's words are the
+/// gate's, from the feature layer's explanation.
 pub(crate) fn truth_condition(
     instrument: &str,
     rows: Option<&BTreeMap<String, BrokerTruthStamp>>,
     now: i64,
 ) -> String {
-    let base = format!("broker truth of {instrument} is not MATCHED and valid at {now}");
+    let base = truth_base(instrument, now);
     let Some(rows) = rows else {
         return base;
     };
@@ -3389,19 +3291,6 @@ fn session_refusal(entry: &Prepared<'_>, facts: &InstrumentFacts, now: i64) -> O
         None => format!("the calendar has no session verdict at {now}"),
     };
     Some(entry.refusal(Gate::Instrument, NoTradeReason::SafetyDeny, condition))
-}
-
-/// Gate 3's broker truth (`g11*`): `MATCHED` and valid at `now`
-/// (`fresh_instruments`), else refused in [`truth_condition`]'s words.
-fn truth_refusal(entry: &Prepared<'_>, account: &PlanAccount, now: i64) -> Option<Refusal> {
-    let instrument = entry.instrument.as_str();
-    (!account.fresh_instruments.contains(instrument)).then(|| {
-        entry.refusal(
-            Gate::Instrument,
-            NoTradeReason::SafetyDeny,
-            truth_condition(instrument, account.broker_truth.as_ref(), now),
-        )
-    })
 }
 
 /// Gate 3's held instrument (`g12a`).
@@ -3464,132 +3353,6 @@ fn stop_refusal(entry: &Prepared<'_>, usable: &Usable<'_>) -> Option<Refusal> {
             ),
         )
     })
-}
-
-/// A11 공시 하드블록 (`g13ea`, `g13eb`; `disclosure.rs`, every package).
-fn disclosure_refusal(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Refusal> {
-    match &facts.disclosure {
-        DisclosureGate::NotApplicable | DisclosureGate::Clear { .. } => None,
-        DisclosureGate::Blocked { source, hit } => Some(entry.refusal(
-            Gate::Instrument,
-            NoTradeReason::SafetyDeny,
-            format!(
-                "DISCLOSURE_BLOCK: {} in {source} (A11 HARD_GATE)",
-                hit.describe()
-            ),
-        )),
-        DisclosureGate::Unknown { reason } => Some(Refusal::new(
-            Gate::Instrument,
-            NoTradeReason::DataNotReady,
-            Quality::Missing,
-            format!("DISCLOSURE_UNKNOWN: {reason} (A11 HARD_GATE)"),
-        )),
-    }
-}
-
-/// `STRATEGY.md` §2 종목 상태 · §5-1 A16 (`g13ec`, `g13ed`): a replay with no
-/// observation at all passes (`designation_unobserved`).
-fn designation_refusal(
-    entry: &Prepared<'_>,
-    facts: &InstrumentFacts,
-    mode: ExecutionMode,
-) -> Option<Refusal> {
-    match &facts.designation {
-        DesignationGate::NotApplicable | DesignationGate::Clear { .. } => None,
-        DesignationGate::Blocked {
-            blocks,
-            observed_ns,
-        } => Some(entry.refusal(
-            Gate::Instrument,
-            NoTradeReason::SafetyDeny,
-            format!(
-                "DESIGNATION_BLOCK: {} (KRX designation observed at {observed_ns}; \
-                 §2 · §5-1 A16 HARD_GATE)",
-                blocks.join(",")
-            ),
-        )),
-        DesignationGate::Unknown {
-            observed: false, ..
-        } if mode == ExecutionMode::Replay => None,
-        DesignationGate::Unknown { reason, .. } => Some(Refusal::new(
-            Gate::Instrument,
-            NoTradeReason::DataNotReady,
-            Quality::Missing,
-            format!("DESIGNATION_UNKNOWN: {reason} (§5-1 A16 HARD_GATE)"),
-        )),
-    }
-}
-
-/// The market event (`g14e`, [`event_age`]).
-fn event_refusal(facts: &InstrumentFacts, now: i64) -> Option<Refusal> {
-    let (quality, condition) = event_age(facts.last_market_event_ns, now);
-    condition.map(|condition| {
-        Refusal::new(
-            Gate::Instrument,
-            NoTradeReason::DataNotReady,
-            quality,
-            condition,
-        )
-    })
-}
-
-/// The quote (`g15e*`, [`quote_state`]).
-fn quote_refusal(facts: &InstrumentFacts, input: &PlanInput<'_>, now: i64) -> Option<Refusal> {
-    let (quality, condition) = quote_state(facts.quote, input, now);
-    condition.map(|condition| {
-        Refusal::new(
-            Gate::Instrument,
-            NoTradeReason::DataNotReady,
-            quality,
-            condition,
-        )
-    })
-}
-
-/// `STRATEGY.md` §5-1 X-3 (`g16e*`): the trigger is held, not reshaped — the
-/// release leaves the entry at `WATCH`, and a later trigger is judged again; a
-/// replay with no VI recorded at all passes (`vi_unobserved`).
-fn vi_refusal(
-    entry: &Prepared<'_>,
-    facts: &InstrumentFacts,
-    mode: ExecutionMode,
-    now: i64,
-) -> Option<Refusal> {
-    match vi_hold(facts.vi, now) {
-        None => None,
-        Some(ViHold::Unknown(ViUnknown::NoSource | ViUnknown::NoObservation))
-            if mode == ExecutionMode::Replay =>
-        {
-            None
-        }
-        Some(hold @ ViHold::Unknown(_)) => Some(Refusal::new(
-            Gate::Instrument,
-            NoTradeReason::DataNotReady,
-            Quality::Missing,
-            hold.condition(now),
-        )),
-        Some(hold) => Some(entry.refusal(
-            Gate::Instrument,
-            NoTradeReason::SafetyDeny,
-            hold.condition(now),
-        )),
-    }
-}
-
-/// A replay passed the A16 gate with no designation recorded (gate 3).
-fn designation_unobserved(designation: &DesignationGate) -> bool {
-    matches!(
-        designation,
-        DesignationGate::Unknown {
-            observed: false,
-            ..
-        }
-    )
-}
-
-/// A replay passed the X-3 gate with no VI recorded (gate 3).
-fn vi_unobserved(vi: ViState) -> bool {
-    matches!(vi, ViState::Unknown { .. })
 }
 
 /// Gates 4 and 5: the limit, the stop's width, reward/risk and the size the
@@ -3866,9 +3629,10 @@ fn size_tiered(
         loss: money(qty * risk)?,
         fee_budget,
         adv_cap_qty,
-        spread_unobserved: facts.quote.is_none(),
-        vi_unobserved: vi_unobserved(facts.vi),
-        designation_unobserved: designation_unobserved(&facts.designation),
+        // The gate stamps the replay's exemptions its row took (`gate::decide`).
+        spread_unobserved: false,
+        vi_unobserved: false,
+        designation_unobserved: false,
         ladder: None,
     }))
 }
@@ -4055,9 +3819,10 @@ fn size_setup_ladder(
         adv_cap_qty: adv_cap
             .map(|order_cap| i64::try_from(order_cap / line_raw).map_err(internal))
             .transpose()?,
-        spread_unobserved: facts.quote.is_none(),
-        vi_unobserved: vi_unobserved(facts.vi),
-        designation_unobserved: designation_unobserved(&facts.designation),
+        // The gate stamps the replay's exemptions its row took (`gate::decide`).
+        spread_unobserved: false,
+        vi_unobserved: false,
+        designation_unobserved: false,
         ladder: Some(Box::new(LadderSized {
             plan: StarterPlan {
                 budget_1r: money(budget)?,
@@ -4258,9 +4023,10 @@ fn size_profile_ladder(
         adv_cap_qty: adv_cap
             .map(|order_cap| i64::try_from(order_cap / line_raw).map_err(internal))
             .transpose()?,
-        spread_unobserved: facts.quote.is_none(),
-        vi_unobserved: vi_unobserved(facts.vi),
-        designation_unobserved: designation_unobserved(&facts.designation),
+        // The gate stamps the replay's exemptions its row took (`gate::decide`).
+        spread_unobserved: false,
+        vi_unobserved: false,
+        designation_unobserved: false,
         ladder: Some(Box::new(LadderSized {
             plan: StarterPlan {
                 budget_1r: money(ladder.planned_risk)?,
@@ -4287,225 +4053,17 @@ pub(super) fn spread_refusal(quote: Option<PreflightQuote>) -> Option<String> {
         .then(|| format!("spread {bid}/{ask} is wider than {MAX_SPREAD_BP} bp of the mid"))
 }
 
-/// What this host supplies a draft's score (STR-32 §0-2; the feature layer's `score_*`, which
-/// picks the playbook and its table): the runner's readings and the draft's own — the ask over
-/// `E`, the room to the next resistance band in R, the zone at `E` and its hold, the breakout's
-/// low hold and volume, the sell depth over its pivot — whichever playbook the layer scores it on,
-/// and the evidence its card's link states beside the card.
-struct ScoreSupply {
-    inputs: ScoreInputs,
-    /// `(indicator id, (cause code, its number))` of every reading stated as missing.
-    causes: Vec<(&'static str, (&'static str, i64))>,
-    /// The regime bucket the table is chosen by, or why there is none.
-    regime: Result<&'static str, (&'static str, i64)>,
-    news_window: Option<(NaiveDate, NaiveDate)>,
-    rs_benchmark: Option<String>,
-    /// Which band `zone_hold_at_e` read — kept by the card for a playbook whose table reads it.
-    hold_basis: Option<&'static str>,
-    sector_stamps: Vec<(String, i128, u8)>,
-    /// Every record row, the runner's reading or the draft's own, or why there is none.
-    records: Vec<(&'static str, u8, StatedRecord)>,
-}
-
 /// The playbook of PB-BRK's sell depth over its pivot (a record row): another playbook's card
 /// states `NOT_PB_BRK` for it.
 const PIVOT_SELL_DEPTH: &str = "book_pivot_sell_depth";
 
-/// The draft's [`ScoreSupply`] from its facts (module doc, "Sizing").
-#[allow(clippy::too_many_lines)]
-fn score_supply(draft: &EntryIntentDraft, facts: &InstrumentFacts) -> ScoreSupply {
-    // The draft's own readings (`score_geometry.rs`): the ask over `E`, and
-    // the room to the next resistance band in R.
-    let coordinates = draft.scenario.coordinates();
-    let e = stock_data::bar::to_f64(coordinates.entry());
-    let h = coordinates.stop().map_or(e, stock_data::bar::to_f64);
-    let resistance = super::score_geometry::next_resistance_r(
-        &facts
-            .resistance_above
-            .map(|band| band.map(stock_data::bar::to_f64)),
-        e,
-        h,
-    );
-    let room_id = stock_strategy::playbook::score::NEXT_RESISTANCE_R;
-    let runner_states = |id: &str| facts.score_inputs.iter().any(|(stated, _)| *stated == id);
-    // No band above is a known state (f = 1), never a made-up R.
-    let mut states: Vec<(&str, &'static str, u32)> = match &resistance {
-        Ok(None) if !runner_states(room_id) => vec![(
-            room_id,
-            super::score_geometry::NO_BAND_ABOVE,
-            stock_strategy::policy_params::PPM,
-        )],
-        _ => Vec::new(),
-    };
-    // The zone at E (af's bands): its evidence and timeframes and (rule .7, PB-PULL's) its
-    // hold, or the known state that no band lies there (f = 0).
-    let evidence_id = stock_strategy::playbook::score::ZONE_EVIDENCE_COUNT;
-    let tfs_id = stock_strategy::playbook::score::ZONE_TIMEFRAME_COUNT;
-    let hold_id = stock_strategy::playbook::score::ZONE_HOLD_AT_E;
-    let zone_ids = [evidence_id, tfs_id, hold_id];
-    let mut zone_readings: Vec<(&'static str, super::score_inputs::Reading)> = Vec::new();
-    let mut hold_basis = None;
-    match &facts.zones {
-        Err(cause) => {
-            for &id in &zone_ids {
-                zone_readings.push((
-                    id,
-                    Err(super::score_inputs::Missing {
-                        code: cause,
-                        value: 1,
-                        detail: "the level engine's bands".to_owned(),
-                    }),
-                ));
-            }
-        }
-        Ok(bands) => {
-            let bands: Vec<super::score_geometry::ZoneBand> = bands
-                .iter()
-                .map(|(lo, hi, evidence, tfs, hold, inside)| {
-                    (
-                        stock_data::bar::to_f64(*lo),
-                        stock_data::bar::to_f64(*hi),
-                        *evidence,
-                        *tfs,
-                        *hold,
-                        *inside,
-                    )
-                })
-                .collect();
-            match super::score_geometry::zone_at(&bands, e, (e - h).max(0.0) / 2.0) {
-                Some((evidence, tfs, hold, inside)) => {
-                    zone_readings.push((evidence_id, Ok(f64::from(evidence))));
-                    zone_readings.push((tfs_id, Ok(f64::from(tfs))));
-                    hold_basis = Some(if inside { "in_band" } else { "side_band" });
-                    zone_readings.push((
-                        hold_id,
-                        hold.map_err(|code| super::score_inputs::Missing {
-                            code,
-                            value: 1,
-                            detail: "the band at E".to_owned(),
-                        }),
-                    ));
-                }
-                None => {
-                    for &id in &zone_ids {
-                        if !runner_states(id) {
-                            states.push((id, super::score_geometry::NO_BAND_AT_E, 0));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let mut own = vec![(
-        stock_strategy::playbook::score::ENTRY_PIVOT_DISTANCE_PCT,
-        super::score_geometry::entry_pivot_distance_pct(
-            facts
-                .quote
-                .as_ref()
-                .map(|quote| stock_data::bar::to_f64(quote.ask())),
-            e,
-        ),
-    )];
-    // PB-BRK-PB's and PB-RET's breakout-low hold at the draft's E (weight priors §4-3).
-    own.push((
-        stock_strategy::playbook::score::PULLBACK_HOLDS_BREAKOUT_LOW,
-        super::score_geometry::pullback_holds_breakout_low(&facts.score_context.d1_recent, e),
-    ));
-    // Their breakout day's volume against the 50 sessions before it (lead 46 pre-install review 7).
-    let volume_id = stock_strategy::playbook::score::BREAKOUT_VOLUME_MULTIPLE;
-    if !runner_states(volume_id) {
-        own.push((
-            volume_id,
-            super::score_geometry::breakout_volume_multiple(&facts.score_context.d1_recent, e),
-        ));
-    }
-    // SB-64: PB-BRK's sell depth over its pivot (a record row, weight 0; [`PIVOT_SELL_DEPTH`]).
-    own.push((
-        PIVOT_SELL_DEPTH,
-        super::score_inputs::pivot_sell_depth(
-            facts.score_context.book.as_ref(),
-            e,
-            stock_data::indicators::wilder_atr(&facts.score_context.d1_recent, 14)
-                .ok()
-                .flatten()
-                .map(|atr| atr.stat()),
-        ),
-    ));
-    let own_room = match resistance {
-        Ok(Some(r)) => Some(Ok(r)),
-        Ok(None) => None,
-        Err(missing) => Some(Err(missing)),
-    };
-    let stated: Vec<StatedReading> = facts
-        .score_inputs
-        .iter()
-        .map(|(id, value)| {
-            (
-                *id,
-                value.as_ref().map(|value| value.0).map_err(|cause| *cause),
-            )
-        })
-        .chain(
-            own.into_iter()
-                .chain(own_room.map(|reading| (room_id, reading)))
-                .chain(zone_readings)
-                // The runner's reading of an id wins: a second one would be a
-                // duplicate the kernel sets aside.
-                .filter(|(id, _)| !facts.score_inputs.iter().any(|(stated, _)| stated == id))
-                .map(|(id, reading)| {
-                    (id, reading.map_err(|missing| (missing.code, missing.value)))
-                }),
-        )
-        .collect();
-    let causes = stated
-        .iter()
-        .filter_map(|(id, value)| value.as_ref().err().map(|cause| (*id, *cause)))
-        .collect();
-    // SB-64: every record row, the runner's reading or `NO_PRODUCER` (weight 0, never scored).
-    let records = stock_strategy::playbook::score::RECORD_ROWS
-        .iter()
-        .map(|&(id, scale)| {
-            let reading = stated
-                .iter()
-                .find(|(stated, _)| *stated == id)
-                .map_or(Err(("NO_PRODUCER", 1)), |(_, reading)| *reading);
-            (id, scale, reading)
-        })
-        .collect();
-    // STR-32 §0-3 4: the table of the instrument's regime bucket (02's `regime_bucket`); no
-    // bucket = the base table, said on the link.
-    let regime = match facts.regime_bucket {
-        Ok(bucket) => stock_strategy::playbook::score::RegimeBucket::parse(bucket)
-            .ok_or(("REGIME_BUCKET_UNKNOWN", 1)),
-        Err((cause, number)) => Err((cause, u32::try_from(number).unwrap_or(u32::MAX))),
-    };
-    ScoreSupply {
-        inputs: ScoreInputs {
-            regime,
-            readings: stated
-                .iter()
-                .map(|(id, value)| ((*id).to_owned(), value.as_ref().ok().copied()))
-                .collect(),
-            states: states
-                .iter()
-                .map(|(id, code, f_ppm)| ((*id).to_owned(), *code, *f_ppm))
-                .collect(),
-        },
-        causes,
-        regime: facts.regime_bucket,
-        news_window: facts.score_context.news_window,
-        rs_benchmark: facts.score_context.rs_benchmark.clone(),
-        hold_basis,
-        sector_stamps: facts.score_context.sector_stamps.clone(),
-        records,
-    }
-}
-
 /// The draft's playbook score card (STR-32 §0-2): the feature layer's (`score_*`, one card a
 /// subject — the playbook its support's, else its pair's, PB-MOM for an intraday momentum
-/// package, a PB-BRK pair a D1 close confirmed on PB-BRK-PB's table; lead 6e F-8) over this
-/// host's [`ScoreSupply`]; `None` for a draft without a playbook, or one §0-2 has no table for
-/// (PB-RET, PB-EVT — the base risk).
+/// package, a PB-BRK pair a D1 close confirmed on PB-BRK-PB's table; lead 6e F-8) over the
+/// layer's score supply (`stock_features::score_supply`, FEAT-SCORE-READINGS design §11 ②) —
+/// read from the instrument's `sources` and the subject's anchors (`E` the entry, `H` the stop,
+/// the candidate's detection), the card's evidence from the same supply; `None` for a draft
+/// without a playbook, or one §0-2 has no table for (PB-RET, PB-EVT — the base risk).
 ///
 /// # Errors
 ///
@@ -4514,20 +4072,22 @@ fn card_of(
     draft: &EntryIntentDraft,
     ir: &NormalizedStrategyIr,
     input: &PlanInput<'_>,
-    facts: &InstrumentFacts,
     sources: &Sources,
     now: i64,
 ) -> Result<Option<PlaybookCard>, PlanError> {
-    let supply = score_supply(draft, facts);
     let candidate = &draft.candidate_id;
     let market = input.account.account.market();
     let coordinates = draft.scenario.coordinates();
-    let subject = Subject {
+    let sources = sources.subset(market, candidate.instrument_id());
+    let mut subject = Subject {
         market,
         instrument: candidate.instrument_id().to_owned(),
         session: None,
         anchors: SubjectAnchors {
             entry_e: Some(coordinates.entry()),
+            // `H`: the room to the next resistance in R, the half-width the zone at `E` is
+            // looked for in (`E` without one).
+            h: coordinates.stop(),
             // The candidate's detection: its record's creation (`after_breakout_now`); none
             // without the record, which keeps a PB-BRK pair on its own table.
             detected_ns: input
@@ -4542,9 +4102,11 @@ fn card_of(
             candidate.structural_scope(),
             Some(coordinates),
         )),
-        score: Some(supply.inputs.clone()),
+        score: None,
     };
-    let supplied = FeatureLayer::new(sources.subset(market, candidate.instrument_id()))
+    let supply = stock_features::score_supply(&sources, &subject, now);
+    subject.score = Some(supply.inputs.clone());
+    let supplied = FeatureLayer::new(sources)
         .supply(&["score_known"], &[subject], AsOf::at(now))
         .map_err(internal)?;
     let Some(card) = supplied
@@ -4557,8 +4119,9 @@ fn card_of(
 }
 
 /// One `STRUCTURE.CONFLUENCE` band: `(lo, hi, evidence_n, timeframes, hold, inside)` — the hold
-/// score (rule `.7`, `score_geometry::ZoneHold`) or why it has none; `inside` = the band holding
-/// the price (`in_*`), whose hold the runner computes (`score_geometry::ZoneBand`).
+/// score (rule `.7`, `stock_features::score_geometry::ZoneHold`) or why it has none; `inside` = the
+/// band holding the price (`in_*`), whose hold the runner computes
+/// (`stock_features::score_geometry::ZoneBand`).
 pub type Zone = (Price, Price, u32, u32, Result<f64, &'static str>, bool);
 
 /// `leg<n>_hold` (lead 46 2026-10-13 C): the hold score of the band each frozen ladder leg sits in,
@@ -4604,14 +4167,14 @@ struct PlaybookCard {
     causes: Vec<(&'static str, (&'static str, i64))>,
     /// The regime bucket the table was chosen by, or why there is none.
     regime: Result<&'static str, (&'static str, i64)>,
-    /// The closed-session span `no_news_window` read (`ScoreContext::news_window`).
+    /// The closed-session span `no_news_window` read (`stock_features::ScoreSupply::news_window`).
     news_window: Option<(NaiveDate, NaiveDate)>,
-    /// The benchmark of `rs_3m_vs_market_pp` (`ScoreContext::rs_benchmark`).
+    /// The benchmark of `rs_3m_vs_market_pp` (`stock_features::ScoreSupply::rs_benchmark`).
     rs_benchmark: Option<String>,
     /// Which band `zone_hold_at_e` read: `in_band` (the band holding the price, its hold the
     /// runner's) or `side_band` (af's `sup<k>_hold`/`res<k>_hold`); `None` = not read.
     hold_basis: Option<&'static str>,
-    /// The sector index context's link rows (`ScoreContext::sector_stamps`).
+    /// The sector index context's link rows (`stock_features::ScoreSupply::sector_stamps`).
     sector_stamps: Vec<(String, i128, u8)>,
     /// Every record row (`score::RECORD_ROWS`, SB-64), in its order: the runner's reading, or
     /// why there is none (`NO_PRODUCER` when nobody stated it).
@@ -4622,15 +4185,20 @@ struct PlaybookCard {
 type StatedRecord = Result<f64, (&'static str, i64)>;
 
 impl PlaybookCard {
-    /// The feature layer's `card` with this host's evidence, the playbook-specific parts as the
-    /// card's playbook keeps them: which band `zone_hold_at_e` read for a table that reads it,
-    /// PB-BRK's sell depth for PB-BRK (`NOT_PB_BRK` for another).
-    fn of(card: ScoreCard, supply: ScoreSupply) -> PlaybookCard {
+    /// The feature layer's `card` with the evidence of its supply (each missing reading's cause
+    /// and number), the playbook-specific parts as the card's playbook keeps them: which band
+    /// `zone_hold_at_e` read for a table that reads it, PB-BRK's sell depth for PB-BRK
+    /// (`NOT_PB_BRK` for another — the supply does not know the card's playbook).
+    fn of(card: ScoreCard, supply: stock_features::ScoreSupply) -> PlaybookCard {
         let reads_hold =
             stock_strategy::playbook::score::table(card.playbook).is_some_and(|rows| {
                 rows.iter()
                     .any(|row| row.id == stock_strategy::playbook::score::ZONE_HOLD_AT_E)
             });
+        let causes = supply
+            .causes()
+            .map(|(id, why)| (id, (why.code, why.value)))
+            .collect();
         let records = supply
             .records
             .into_iter()
@@ -4638,13 +4206,13 @@ impl PlaybookCard {
                 if id == PIVOT_SELL_DEPTH && card.playbook != Playbook::Brk {
                     (id, scale, Err(("NOT_PB_BRK", 1)))
                 } else {
-                    (id, scale, reading)
+                    (id, scale, reading.map_err(|why| (why.code, why.value)))
                 }
             })
             .collect();
         PlaybookCard {
             card,
-            causes: supply.causes,
+            causes,
             regime: supply.regime,
             news_window: supply.news_window,
             rs_benchmark: supply.rs_benchmark,
@@ -4816,7 +4384,7 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
         if reading.id == stock_strategy::playbook::score::TIERS_ALIGNMENT_RANK
             && let Some(code) = reading
                 .raw
-                .and_then(super::score_geometry::tiers_alignment_code)
+                .and_then(stock_features::score_geometry::tiers_alignment_code)
         {
             evidence.push((
                 format!("tiers_alignment_{}", code.to_ascii_lowercase()).into(),
@@ -5534,6 +5102,19 @@ struct StarterSized {
     x_numbers: Vec<(&'static str, i128)>,
 }
 
+// The request the gate stamps with the replay's exemptions its row took (`gate::decide`).
+impl AsMut<Sized> for Sized {
+    fn as_mut(&mut self) -> &mut Sized {
+        self
+    }
+}
+
+impl AsMut<Sized> for StarterSized {
+    fn as_mut(&mut self) -> &mut Sized {
+        &mut self.sized
+    }
+}
+
 /// Plans the tick's starters (`STRATEGY.md` §5-2 스타터 + 사다리) for one
 /// account — the same gates a trigger passes (module doc, "Gates"), every
 /// one, and then:
@@ -6053,8 +5634,8 @@ fn prepare_starter<'a>(
     let facts = input.market.instruments.get(candidate.instrument_id());
     let quality = facts.map_or(Quality::Missing, |facts| {
         worse_of(
-            event_age(facts.last_market_event_ns, now).0,
-            quote_state(facts.quote, input, now).0,
+            event_quality(facts.last_market_event_ns, now),
+            quote_quality(facts.quote, input, now),
         )
     });
     let usable = usability(
@@ -6075,14 +5656,7 @@ fn prepare_starter<'a>(
     }
     // STR-32 §0-2: the playbook card, for a draft the planner can size.
     let card = match &usable {
-        Ok(usable) => card_of(
-            draft,
-            &compiled.frozen.ir,
-            input,
-            usable.facts,
-            sources,
-            now,
-        )?,
+        Ok(_) => card_of(draft, &compiled.frozen.ir, input, sources, now)?,
         Err(_) => None,
     };
     Ok(Prepared {
@@ -6450,9 +6024,10 @@ fn size_starter_tiered(
             loss: money(qty * risk)?,
             fee_budget,
             adv_cap_qty,
-            spread_unobserved: facts.quote.is_none(),
-            vi_unobserved: vi_unobserved(facts.vi),
-            designation_unobserved: designation_unobserved(&facts.designation),
+            // The gate stamps the replay's exemptions its row took (`gate::decide`).
+            spread_unobserved: false,
+            vi_unobserved: false,
+            designation_unobserved: false,
             ladder: None,
         },
         starter: StarterPlan {
@@ -6709,9 +6284,10 @@ fn size_starter_x(
             adv_cap_qty: adv_cap
                 .map(|order_cap| i64::try_from(order_cap / limit_raw).map_err(internal))
                 .transpose()?,
-            spread_unobserved: facts.quote.is_none(),
-            vi_unobserved: vi_unobserved(facts.vi),
-            designation_unobserved: designation_unobserved(&facts.designation),
+            // The gate stamps the replay's exemptions its row took (`gate::decide`).
+            spread_unobserved: false,
+            vi_unobserved: false,
+            designation_unobserved: false,
             ladder: None,
         },
         starter: StarterPlan {

@@ -271,7 +271,8 @@ pub struct JudgeLastDecision {
     pub owner: String,
     /// The registry key's code.
     pub code: String,
-    /// The explanation, an object (`{atoms, params}`).
+    /// The chosen row's atoms, an object keyed by atom: `{atom: {truth: T|F|U, causes?}}`
+    /// (`composition::manage` view, "Last decision and waits").
     pub truth: serde_json::Value,
     /// When it was chosen.
     pub at_ns: i64,
@@ -304,7 +305,8 @@ pub struct JudgeViewRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<JudgeLastDecision>,
     /// What each other row of the state waits for, an array
-    /// (`[{row, owner, code, blocking: [{atom, truth, cause?}]}]`).
+    /// (`[{row, owner, code, blocking: [{atom, truth: T|F|U, causes?}]}]`, one entry a branch of
+    /// the row's condition; `code` null for a row without one).
     pub waiting: serde_json::Value,
     /// The hash of the table it was judged by (64 lower-case hex).
     pub table_hash: String,
@@ -395,12 +397,17 @@ pub struct HumanResolution {
 /// itself (`human_handoff_waits`, runtime.sqlite generation 26; `plan/impl/STAGE-BOUNDARIES.md`
 /// §9-3, lead 6e 10-15): the clock blocking new risk, the account's new risk not ready, its link
 /// taking no frame. The refusal it would be were its TTL to run out still waiting — the tick
-/// that then resolves it writes that, `REFUSED`, never `EXPIRY`.
+/// that then resolves it writes that, `REFUSED`, never `EXPIRY`. A person's protective handoff
+/// (`REDUCE` · `EXIT`) waits too once the sell its command issued was refused: `code` the
+/// refusal's head, `cause` `"<detail>: <intent id>"` (`composition::manage::refusal_wait`:
+/// `OPPOSITE_ORDER_PENDING` · `OPPOSITE_BUY_KEPT: pm:…`); it still resolves `FILL` ·
+/// `RECONCILE` · `EXPIRY` as it always did, its wait deleted with it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct HumanWait {
     /// The command whose handoff waits.
     pub command_id: String,
-    /// The registered code it would be refused under (`composition::human`).
+    /// The registered code it would be refused under (`composition::human`); a protective
+    /// handoff's, its sell's refusal head.
     pub code: String,
     /// What holds it, as that refusal's cause states it (`CLOCK_BLOCKS_NEW_RISK`,
     /// `NEW_RISK_NOT_READY: …`, `OUTBOX_BACKPRESSURE: …`).

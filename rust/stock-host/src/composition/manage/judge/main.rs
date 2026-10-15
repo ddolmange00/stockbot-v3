@@ -70,7 +70,7 @@ pub(in crate::composition::manage) fn main_tick(
     };
     let sources = lot_sources(judgment, Ladder::ID, "main_trigger", &lanes, calendar, now)?;
     let mut asked = None;
-    for acted in ladder_on(judgment, lot, scope, "main_trigger", sources)? {
+    for acted in ladder_on(judgment, &work.traces, lot, scope, "main_trigger", sources)? {
         for action in &acted.actions {
             match (action.verb, acted.rung) {
                 (Verb::AskAdd, RungRef::Plan(index)) if asked.is_none() => asked = Some(index),
@@ -114,7 +114,7 @@ pub(in crate::composition::manage) fn main_tick(
         entry_intent_id(&candidate, now),
         lot_suffix(lot.lot_id.as_str(), lot.account.account_id())
     );
-    let details = add_details(lot, account, &instrument, &under);
+    let details = add_details(lot, account, &under);
     let added = effect::add(
         work,
         lot,
@@ -194,7 +194,7 @@ pub(in crate::composition::manage) fn main_tick(
     let sources = lot_sources(judgment, Ladder::ID, "main_sent", &lanes, calendar, now)?;
     let mut cancels = Vec::new();
     let mut discards = Vec::new();
-    for acted in ladder_on(judgment, lot, scope, "main_sent", sources)? {
+    for acted in ladder_on(judgment, &work.traces, lot, scope, "main_sent", sources)? {
         for action in &acted.actions {
             match (action.verb, acted.rung) {
                 (Verb::Cancel, _) => {

@@ -13,6 +13,9 @@
 #
 # The V1-V3 grid rungs (giveback, TP1/TP2, runner trail, holding limit, time stop, the grid's
 # pyramid) are not here: retired with S04_SWING_BREAKOUT 1.0.0-1.3.0 (K3, lead 6e 2026-10-14).
+# Nor is the US book's planned target exit (TARGET_REACHED, target_at_entry): a fixed take-profit,
+# retired with the owner's 10-06 "no time or fixed take-profit exits, managed by structure" (lead
+# 6e 10-15) - the S04 factory states no target, and the tape code stays readable for old rows.
 #
 # A raise's tape cause is its row code (the lattice rule); the variant's reason
 # (PM_BREAKEVEN_1R, PM_SWING_LOW_M3/M15, PM_EMA10/21, PM_MOM_DAY_LOW) is the level function's,

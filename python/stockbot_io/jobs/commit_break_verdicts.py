@@ -17,8 +17,9 @@ SPINOFF · OTHER_ACTION · IDENTITY_CHANGE — 레인의 그 세션 앞 봉이 �
 * 같은 판정(시장·종목·세션)이 이미 같은 내용으로 커밋돼 있으면 쓰지 않는다(재실행 멱등). 내용이 다르면 다음 revision
   (``supersedes`` = 직전 행) — 재확인. 커밋된 행은 고치지 않는다.
 * PIT: ``available_at_ns`` = 확인 시각(그 전 시각을 재생하는 뷰에서 이 세션은 `검증 대기`), ``ingested_at_ns`` = 이 실행.
-* 파티션 = 세션 해(``break_verdicts/market=<M>/period=<YYYY>``), 커밋 = `stockcore.lake_commit_rows`(CAS·원자 커밋·행 규칙은
-  Rust `stock_domain::canonical::break_verdicts` 가 판정) — `commit_corporate_actions` 와 같은 경로.
+* 파티션 = 세션 해(``break_verdicts/market=<M>/period=<YYYY>``). 병합·커밋 = `stockcore.rows_snapshot_commit` 의
+  ``break_verdicts`` 규칙(아래 `merge` 와 같은 규칙 — 커밋된 파티션은 Arrow 로만 읽고 dict 로 만들지 않는다, 메모리 인벤토리
+  §2 #20; CAS·원자 커밋·행 규칙은 Rust `stock_domain::canonical::break_verdicts` 가 판정).
 
 기본 = dry-run(아무것도 쓰지 않고 계획을 JSON 으로 표준 출력에). ``--apply`` 일 때만 커밋하고 job manifest 를
 ``<lake-root>/../jobs`` 에 쓴다. 종료코드: 0 = 완료(쓸 것 없음 포함) · 1 = 사용법 · 2 = 입력 거부(열 없음·중복 판정·잘못된 값) ·
@@ -210,7 +211,10 @@ def merge(
     incoming: list[dict[str, Any]],
     partition_of: Callable[[dict[str, Any]], str],
 ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]], int]:
-    """(파티션 → 다음 스냅샷, 파티션 → 덧붙인 행, 같은 내용이라 쓰지 않은 수). 커밋된 행은 그대로."""
+    """(파티션 → 다음 스냅샷, 파티션 → 덧붙인 행, 같은 내용이라 쓰지 않은 수). 커밋된 행은 그대로.
+
+    `main` 은 이 함수를 부르지 않는다 — 같은 규칙을 Rust(`stockcore.rows_snapshot_commit` 의 ``break_verdicts``)가 파티션마다
+    돌린다. 여기 남은 것은 동등성 시험(`tests/unit/test_rows_snapshot_commit.py`)이 대조하는 원본이다."""
     latest: dict[tuple[str, str, str], dict[str, Any]] = {}
     for rows in existing.values():
         for row in rows:
@@ -244,19 +248,6 @@ def merge(
     return snapshots, added, unchanged
 
 
-def committed_partitions(lake_root: Path, market: str) -> list[str]:
-    base = lake_root / DATASET / f"market={market}"
-    if not base.is_dir():
-        return []
-    out = []
-    for child in sorted(base.iterdir()):
-        if child.is_dir() and child.name.startswith("period="):
-            partition = f"market={market}/{child.name}"
-            if stockcore.lake_current_generation(str(lake_root), DATASET, partition) is not None:
-                out.append(partition)
-    return out
-
-
 def lane_last_reader(lake_root: Path, market: str, days: list[str]):
     """티커들 → 그 이름의 D1 lane 마지막 봉 ``ts_ns`` — 가장 이른 판정 세션의 달부터 이번 달까지 월 파티션마다 한 번
     (`stockcore.bars_last_ts_of_other_sources`, 원천 제외 없음). 커밋 안 된 달은 건너뛴다."""
@@ -275,16 +266,6 @@ def lane_last_reader(lake_root: Path, market: str, days: list[str]):
         return {t: int(ns) for t, ns in last.items() if t in tickers}
 
     return read
-
-
-def read_committed(lake_root: Path, partition: str) -> dict[str, Any]:
-    outcome = stockcore.lake_read_rows(str(lake_root), DATASET, partition)
-    if outcome["quarantined"]:
-        raise RuntimeError(
-            f"{DATASET}/{partition} generation {outcome['generation']} 에 검증 실패 파일 "
-            f"{len(outcome['quarantined'])}개 — 복구 전에는 읽지 않는다"
-        )
-    return outcome
 
 
 def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.time_ns) -> int:
@@ -349,19 +330,39 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
             },
         }
     )
+    # Each session's verdicts merge in Rust against that year's committed generation
+    # (`stockcore.rows_snapshot_commit`, the `break_verdicts` rule = `merge`; memory inventory §2 #20 —
+    # no partition is read into dicts). This pass writes nothing (`write=False`): the next generation
+    # is judged by the rule the commit applies (`lake_validate_rows`, the same Rust validation), so a
+    # row the lake would refuse is not reported green and stops the run before any partition is
+    # written (2026-10-11). The rule has no gate that drops a row: a candidate not appended is a
+    # re-observation.
+    groups: dict[str, list[dict[str, Any]]] = {}
+    added: dict[str, list[dict[str, Any]]] = {}
+    unchanged = 0
     try:
-        existing = {
-            partition: read_committed(lake_root, partition)["rows"]
-            for partition in committed_partitions(lake_root, market)
-        }
-        snapshots, added, unchanged = merge(
-            existing,
-            candidates,
-            partition_of=lambda row: stockcore.canonical_partition(
-                DATASET, str(row["session_date"]), market=market
-            ),
-        )
-    except (RuntimeError, ValueError, OSError) as exc:
+        for candidate in candidates:
+            partition = stockcore.canonical_partition(
+                DATASET, str(candidate["session_date"]), market=market
+            )
+            groups.setdefault(partition, []).append(candidate)
+        for partition, group in sorted(groups.items()):
+            planned = stockcore.rows_snapshot_commit(
+                str(lake_root),
+                DATASET,
+                partition,
+                group,
+                [revision],
+                writer_id=WRITER,
+                write=False,
+            )
+            unchanged += len(group) - len(planned["added"])
+            if planned["added"]:
+                added[partition] = list(planned["added"])
+    except ValueError as exc:
+        print(f"[commit_break_verdicts] 행 규칙 거부: {exc}", file=sys.stderr)
+        return EXIT_INPUT
+    except (RuntimeError, OSError) as exc:
         print(f"[commit_break_verdicts] lake 읽기 실패: {exc}", file=sys.stderr)
         return EXIT_LAKE
     report["unchanged"] = unchanged
@@ -373,40 +374,36 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
         ]
         for partition, rows in sorted(added.items())
     }
-    # The dry run judges every snapshot by the rule the commit applies (`stockcore.lake_validate_rows`,
-    # the same Rust validation), so a row the lake would refuse is not reported green (2026-10-11).
-    try:
-        for partition in sorted(added):
-            stockcore.lake_validate_rows(DATASET, partition, snapshots[partition])
-    except ValueError as exc:
-        print(f"[commit_break_verdicts] 행 규칙 거부: {exc}", file=sys.stderr)
-        return EXIT_INPUT
     if not args.apply:
         print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
         return EXIT_OK
     date_iso = datetime.fromtimestamp(started / 1_000_000_000, UTC).date().isoformat()
-    for partition, rows_added in sorted(added.items()):
+    for partition in sorted(added):
+        # The same merge again, now committed (CAS on the generation it reads; the lineage = this
+        # file's revision and the committed generation's).
         try:
-            current = stockcore.lake_current_generation(str(lake_root), DATASET, partition)
-            lineage = [revision]
-            if current is not None:
-                lineage += read_committed(lake_root, partition)["source_revisions"]
-            result = stockcore.lake_commit_rows(
+            done = stockcore.rows_snapshot_commit(
                 str(lake_root),
                 DATASET,
                 partition,
-                snapshots[partition],
+                groups[partition],
+                [revision],
                 writer_id=WRITER,
-                source_revisions=sorted(set(lineage)),
-                expected_prev=current or 0,
             )
-            generation = int(result["generation"])
         except (ValueError, RuntimeError, OSError) as exc:
             print(
                 f"[commit_break_verdicts] {partition} 커밋 실패: {type(exc).__name__}: {exc}",
                 file=sys.stderr,
             )
             return EXIT_LAKE
+        if done["commit"] is None:
+            print(
+                f"[commit_break_verdicts] {partition}: 계획 뒤 같은 판정이 먼저 커밋됨 — 쓸 행 없음",
+                file=sys.stderr,
+            )
+            continue
+        rows_added = list(done["added"])
+        generation = int(done["commit"]["generation"])
         gc_report = (
             None
             if args.no_gc

@@ -714,7 +714,69 @@ impl TossLiveVenue {
                 }
             }
         }
+        // Safety audit #6 MED-2: a symbol whose take-profit touch order a
+        // cancel of ours ended is restored once its row stands at what the
+        // lots want — or when nothing is to stand there (no lot left, every
+        // share committed or not shown by the broker). Lots that cannot be
+        // sized keep it pending: a stop then waits on it, or records it.
+        let restored: Vec<String> = self
+            .tp_restore
+            .keys()
+            .filter(|symbol| match wanted.get(symbol.as_str()) {
+                None => true,
+                Some(None) => false,
+                Some(Some(want)) => {
+                    want.qty.raw() <= 0
+                        || self.backups.get(symbol.as_str()).is_some_and(|row| {
+                            row.state == BackupState::Watching && row.qty == want.qty
+                        })
+                }
+            })
+            .cloned()
+            .collect();
+        for symbol in restored {
+            self.tp_restore.remove(&symbol);
+        }
         outcomes
+    }
+
+    /// Each symbol whose backup stop waits to be placed again after a cancel
+    /// of ours ended its take-profit touch order (`tp_restore`,
+    /// [`LiveVenueStatus::backup_restore_pending`]), with the symbol's lots as
+    /// last handed in and the backup row the ledger holds now (safety audit #7
+    /// F1): the venue-side flag a live execd's drain holds on, bounded
+    /// (`HostService::note_backup_restore_pending`), and what it writes down
+    /// when it stops waiting. Empty while nothing waits.
+    pub fn backup_restore_waits(&self) -> Vec<BackupRestoreWait> {
+        self.tp_restore
+            .iter()
+            .map(|(symbol, since)| BackupRestoreWait {
+                account_id: self.config.account_id.clone(),
+                symbol: symbol.clone(),
+                since_ns: *since,
+                lots: self
+                    .last_lots
+                    .iter()
+                    .filter(|lot| {
+                        self.symbol_of_instrument(lot.instrument.as_str())
+                            .is_some_and(|held| held.eq_ignore_ascii_case(symbol))
+                    })
+                    .map(|lot| BackupRestoreLot {
+                        lot_key: lot.lot_key.clone(),
+                        qty: TossDec::of_fixed(lot.qty).to_text(),
+                        stop: TossDec::of_fixed(lot.stop).to_text(),
+                    })
+                    .collect(),
+                backup: self.backups.get(symbol).map(|row| {
+                    format!(
+                        "{} {} share(s), trigger {}",
+                        row.state.code(),
+                        TossDec::of_fixed(row.qty).to_text(),
+                        TossDec::of_fixed(row.trigger).to_text()
+                    )
+                }),
+            })
+            .collect()
     }
 
     /// At the first sync after a seat: every `WATCHING` row whose conditional

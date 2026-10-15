@@ -6,7 +6,7 @@
    */
   import { analysisPath } from '../../../nav';
   import { router } from '../../../router.svelte';
-  import { SECTION_DEFS, sectionDomId, type SectionId } from './sections';
+  import { sectionDomId, sectionsFor, type SectionId } from './sections';
 
   let {
     market,
@@ -14,6 +14,7 @@
     onjump,
     head = null,
     watch = null,
+    fund = false,
   }: {
     market: string;
     symbol: string;
@@ -23,7 +24,10 @@
     head?: { name: string; price: string | null; change: number | null; changeText: string | null } | null;
     /** 지켜볼 위 머리(종목 이름 · 가격 줄). */
     watch?: HTMLElement | null;
+    /** 펀드(ETF · ETP) 종목 — 펀드 전용 절(ETF 구성)까지 목차에(§26.3). */
+    fund?: boolean;
   } = $props();
+  const defs = $derived(sectionsFor(fund));
 
   /** 위 머리가 상단 바 밑으로 사라졌나. */
   let folded = $state(false);
@@ -72,12 +76,12 @@
         }
         // 띠 안에 든 절 중 문서 순서로 마지막 — 짧은 절이 여럿 겹쳐도 아래로 읽어 가는 쪽을 따른다.
         let last: SectionId | null = null;
-        for (const d of SECTION_DEFS) if (seen.get(d.id)) last = d.id;
+        for (const d of defs) if (seen.get(d.id)) last = d.id;
         if (last !== null || entries.some((e) => e.isIntersecting)) current = last;
       },
       { rootMargin: `-${Math.round(masthead + 56)}px 0px -60% 0px` },
     );
-    for (const d of SECTION_DEFS) {
+    for (const d of defs) {
       const el = document.getElementById(sectionDomId(d.id));
       if (el) io.observe(el);
     }
@@ -102,7 +106,7 @@
     </p>
   {/if}
   <ul bind:this={list}>
-    {#each SECTION_DEFS as d (d.id)}
+    {#each defs as d (d.id)}
       <li>
         <a href={router.href(analysisPath(market, symbol, d.id))} data-id={d.id} aria-current={current === d.id ? 'location' : undefined} onclick={(e) => go(e, d.id)}>{d.label}</a>
       </li>

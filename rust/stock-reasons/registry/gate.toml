@@ -226,11 +226,21 @@ legacy = true
 [[reason]]
 code = "ADD_REFUSED"
 ko = "관문은 통과했지만 보유분 장부가 추가 매수를 거부"
-detail = "거부가 근거로 남고 장부는 그대로, 보유분은 동결되지 않는다"
+detail = "거부가 근거로 남고 장부는 그대로, 보유분은 동결되지 않는다. 크기 계산이 거부되면 그 오류 코드가 인자다"
 kind = "wait"
 severity = "notice"
 measure = ["pm_events"]
+args = { error = "reason?" }
 legacy = true
+
+[[reason]]
+code = "STOP_OFF_TICK_GRID"
+ko = "계산한 손절선을 시장 호가 단위에 맞출 수 없음"
+detail = "불타기 뒤 손절선의 자릿수에 그 가격대 호가 단위가 없다 — 그 불타기만 보류"
+kind = "refuse"
+severity = "warn"
+measure = ["pm_events"]
+name_exempt = "관리 계산 거부 철자(de 단계 B 3 · 리드 10-14) — g19r 의 오류 인자"
 
 [[reason]]
 code = "SCENARIO_INVALIDATED"
@@ -986,19 +996,9 @@ args = { marker = "text?" }
 legacy = true
 
 [[reason]]
-code = "PLAN_GATE_PARITY"
-ko = "결함 — 진입 관문 표와 계획기 확인이 어긋나 이 초안만 거부"
-detail = "계획기가 특징 층 상태 칸(브로커 대조 · 공시 차단 · 종목 지정 · 시장 사건 나이 · 호가 · 변동성 완화 장치 · 스타터 밴드)을 직접 확인한 결과와 관문 표의 결정이 다르다. 그 초안만 거부하고 트리거를 놓아주며 나머지 초안은 계속 계획한다. 시장 사유가 아니라 관문의 결함이다(미진입 사유는 안전 거부 · 데이터 충돌)"
-kind = "fault"
-severity = "critical"
-measure = ["entry_funnel", "ops_alert"]
-args = { row = "row", check = "text", detail = "text?" }
-name_exempt = "de 진입 관문(wk/de-judge 722b6ad7d)이 이 철자로 낸다 — 계획기 조건 줄(PLAN_WITHDRAWING)과 같은 이름, 리드 6e 승인"
-
-[[reason]]
 code = "PLAN_GATE_DEFECT"
 ko = "결함 — 진입 관문 표의 결정을 계획기가 적용하지 못해 그 초안 · 후보만 거부"
-detail = "확인 낱말이 없는 행에서 판정 못 함 · 모르는 효과 · 다른 행이 이름 붙인 수량 거부 · 판정 행렬을 만들지 못함. 세션 걸쇠 아래 후보는 트리거를 이 표지로 놓아주고, 거래처 거부 걸쇠는 보고만 한다. 시장 사유가 아니라 관문의 결함이다(미진입 사유는 안전 거부)"
+detail = "특징 층이 설명하지 않은 상태 칸 기록 · 확인 낱말이 없는 행에서 판정 못 함 · 모르는 효과 · 다른 행이 이름 붙인 수량 거부 · 판정 행렬을 만들지 못함. 세션 걸쇠 아래 후보는 트리거를 이 표지로 놓아주고, 거래처 거부 걸쇠는 보고만 한다. 시장 사유가 아니라 관문의 결함이다(미진입 사유는 안전 거부)"
 kind = "fault"
 severity = "critical"
 measure = ["entry_funnel", "ops_alert"]
@@ -1027,6 +1027,17 @@ kind = "wait"
 severity = "notice"
 measure = ["pm_events"]
 name_exempt = "관리 보류 철자(de 감사 #5 HIGH-2 · 리드 10-15) — 형제 보류 코드와 같은 이름 규칙"
+
+# 사람이 걸어 둔 매수(리드 결정 10 · 감사 #7 F6 — 관문 표 g17b): 시스템의 재량 청산은 사람의 매수를 취소하지 않으므로 그 매수가 끝날 때까지 나가지 않는다. 보호 청산은 그대로 나간다.
+
+[[reason]]
+code = "HUMAN_BUY_WORKING"
+ko = "사람이 건 같은 종목 매수가 진행 중이라 시스템의 재량 청산 보류"
+detail = "사람의 매수(추가 · 신규 · 남은 수량)를 취소할 수 있는 것은 시스템의 보호 청산뿐이다. 그 매수가 끝나면 재량 청산이 나간다. 손절 같은 보호 청산은 보류되지 않는다"
+kind = "wait"
+severity = "notice"
+measure = ["pm_events"]
+name_exempt = "관리 보류 철자(de 감사 #7 F6 · 리드 결정 10) — 형제 보류 코드와 같은 이름 규칙"
 
 # 보호 시한 초과(감사 #5 HIGH-3 · 리드 10-15 — 관문 표 g17d): 보호 매도가 시한을 넘기도록 앞선 매도에 막혀 있음.
 

@@ -406,8 +406,8 @@ pub fn board_of(
 }
 
 /// `instrument`'s sector code at `now_ns` in the same membership snapshot as [`sector_of`] — KR
-/// the KIS 업종 index code its sector label names (`derive_sector.rs`); `None` when the row
-/// states none (every US row: the NASDAQ screener has no code).
+/// the KIS 업종 index code its sector label names (`stock_features::sector_context`); `None` when
+/// the row states none (every US row: the NASDAQ screener has no code).
 pub fn sector_code_of(
     refs: &ReferenceBook,
     market: MarketId,

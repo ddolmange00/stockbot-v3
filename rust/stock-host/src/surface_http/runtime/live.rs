@@ -32,10 +32,18 @@
 //!   through `LIVE_RECONCILE_OPEN`; an ON in force stays), the operator notices that hold nothing
 //!   (a conditional of our kind we did not place, a protective sell withheld past the resend
 //!   window), and the account's BUYs that may still work at the broker with whether a cancel of
-//!   each is in flight (what a drain or a stop of the live execd waits on);
+//!   each is in flight (what a drain or a stop of the live execd waits on), and the same for its
+//!   take-profit touch orders (`working_touch_orders`) with the symbols whose backup stop is not yet
+//!   placed again after a cancel of ours ended one (`backup_restore_pending`) — safety audit #6
+//!   MED-2: a drain cancels the touch orders and a stop waits on both; each such symbol with its
+//!   lots and the backup row the ledger holds, as execd states it (`{account_id, symbol, since_ns,
+//!   lots, backup}`, safety audit #7 follow-up 3 — an older execd states the symbol alone);
 //! - `forced_stop` (model level) — the record a stop of the live execd that had to end it with
-//!   BUYs still working leaves beside the status file (`live_config::LIVE_FORCED_STOP_FILE`): who,
-//!   when, those BUYs. The next boot states it once and moves it aside, so it is shown until then.
+//!   orders still working leaves beside the status file (`live_config::LIVE_FORCED_STOP_FILE`):
+//!   who, when, those BUYs, those touch orders and the symbols left without their backup stop
+//!   (`touch_unknown_reason` when the last two could not be read — an older execd's record states
+//!   neither, and says so). The next boot states it once and moves it aside, so it is shown until
+//!   then.
 //!
 //! Nothing here judges ON or sizes an order: the desk shows the declaration and the file. An
 //! `ENABLED` entry older than the account's declared cash validity is `STALE` (execd restates the
@@ -435,6 +443,8 @@ fn account_row(decl: &LiveVenueDecl, file: &LiveFile, now_ns: i64) -> Value {
         "backup_outcomes": backup_outcomes(entry),
         "operator_notices": field("operator_notices"),
         "working_buys": field("working_buys"),
+        "working_touch_orders": field("working_touch_orders"),
+        "backup_restore_pending": field("backup_restore_pending"),
         "broker_cash": broker_cash,
         "broker_cash_blank_reason": cash_blank,
         "freshness": fresh.code(),
@@ -494,12 +504,23 @@ fn forced_stop(file: &LiveFile) -> (Value, Value) {
         Ok(record)
             if record.get("schema").and_then(Value::as_str) == Some(LIVE_FORCED_STOP_SCHEMA) =>
         {
+            // A record of an execd before safety audit #6 states no touch orders: unknown, said so.
+            let touch_unknown = if record.get("working_touch_orders").is_none() {
+                json!(
+                    "이 기록을 쓴 실거래 집행은 익절 주문과 예비 손절 복원을 적지 않는 판 — 증권사 화면에서 확인"
+                )
+            } else {
+                record["touch_unknown_reason"].clone()
+            };
             (
                 json!({
                     "forced_by": record["forced_by"],
                     "forced_at": at_value(record["forced_at_ns"].as_i64()),
                     "working_buys": record["working_buys"],
                     "unknown_reason": record["unknown_reason"],
+                    "working_touch_orders": record["working_touch_orders"],
+                    "backup_restore_pending": record["backup_restore_pending"],
+                    "touch_unknown_reason": touch_unknown,
                 }),
                 Value::Null,
             )
@@ -758,15 +779,29 @@ mod tests {
     }
 
     /// The re-audit's fields pass through as execd states them (notices that hold nothing, the
-    /// BUYs that may still work); an older execd's file without them shows a named blank. The
-    /// forced-stop record beside the status file is read until the next boot moves it aside.
+    /// BUYs and take-profit touch orders that may still work, the symbols waiting for their backup
+    /// stop again — safety audit #6); an older execd's file without them shows a named blank. The
+    /// forced-stop record beside the status file is read until the next boot moves it aside; an
+    /// older execd's record, without the touch orders, says it does not state them.
     #[test]
     fn notices_working_buys_and_the_forced_stop_record() {
         let entry = json!({"account_id": "KR-LIVE-1", "state": "ENABLED", "approval": "ON",
             "on_blockers": [], "operator_notices": ["BACKUP_STOP_FOREIGN: conditional c-9 on 005930"],
             "working_buys": [{"intent_id": "i-1", "order_id": "toss:7", "state": "ACK",
-                "cancel_sent": true}]});
+                "cancel_sent": true}],
+            "working_touch_orders": [{"intent_id": "pm:KR-LIVE-1:L-1:HUMAN_TP:1", "order_id": "toss:8",
+                "state": "PENDING_CANCEL", "cancel_sent": true}],
+            "backup_restore_pending": [{"account_id": "KR-LIVE-1", "symbol": "005930",
+                "since_ns": NOW, "lots": [{"lot_key": "pos-1", "qty": "100", "stop": "70000"}],
+                "backup": null}]});
         let row = account_row(&decl(), &loaded(entry, NOW), NOW);
+        assert_eq!(row["working_touch_orders"][0]["order_id"], "toss:8");
+        assert_eq!(row["backup_restore_pending"][0]["symbol"], "005930");
+        assert_eq!(
+            row["backup_restore_pending"][0]["lots"][0]["lot_key"],
+            "pos-1"
+        );
+        assert!(row["backup_restore_pending"][0]["backup"].is_null());
         assert_eq!(
             row["operator_notices"][0],
             "BACKUP_STOP_FOREIGN: conditional c-9 on 005930"
@@ -785,6 +820,8 @@ mod tests {
         let row = account_row(&decl(), &loaded(older, NOW), NOW);
         assert!(row["operator_notices"].is_null());
         assert!(row["operator_notices_blank_reason"].is_object());
+        assert!(row["working_touch_orders"].is_null());
+        assert!(row["working_touch_orders_blank_reason"].is_object());
 
         let dir =
             std::env::temp_dir().join(format!("live-forced-stop-{}-{}", std::process::id(), NOW));
@@ -808,6 +845,36 @@ mod tests {
         assert_eq!(record["forced_by"], "stockctl stop");
         assert_eq!(record["working_buys"][0]["intent_id"], "i-1");
         assert!(record["forced_at"].is_string());
+        assert!(record["working_touch_orders"].is_null());
+        assert!(
+            record["touch_unknown_reason"]
+                .as_str()
+                .unwrap()
+                .contains("적지 않는 판")
+        );
+        std::fs::write(
+            dir.join(LIVE_FORCED_STOP_FILE),
+            json!({"schema": LIVE_FORCED_STOP_SCHEMA, "forced_by": "stockctl stop",
+                "forced_at_ns": NOW, "working_buys": [], "unknown_reason": null,
+                "working_touch_orders": [{"intent_id": "pm:KR-LIVE-1:L-1:HUMAN_TP:1",
+                    "order_id": "toss:8", "state": "ACK", "cancel_sent": false,
+                    "account_id": "KR-LIVE-1"}],
+                "backup_restore_pending": [{"symbol": "005930", "account_id": "KR-LIVE-1",
+                    "since_ns": NOW, "lots": [{"lot_key": "pos-1", "qty": "100", "stop": "70000"}],
+                    "backup": "WATCHING 40 share(s), trigger 67900"}],
+                "touch_unknown_reason": null})
+            .to_string(),
+        )
+        .unwrap();
+        let (record, _) = forced_stop(&file);
+        assert_eq!(record["working_touch_orders"][0]["order_id"], "toss:8");
+        assert_eq!(record["backup_restore_pending"][0]["symbol"], "005930");
+        assert_eq!(record["backup_restore_pending"][0]["lots"][0]["qty"], "100");
+        assert_eq!(
+            record["backup_restore_pending"][0]["backup"],
+            "WATCHING 40 share(s), trigger 67900"
+        );
+        assert!(record["touch_unknown_reason"].is_null());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

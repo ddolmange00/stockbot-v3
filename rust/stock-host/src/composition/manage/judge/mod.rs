@@ -80,6 +80,7 @@ use super::{
 };
 use crate::composition::derive::{SESSION_TURNOVER, SESSION_VOLUME, TICK_RVOL};
 
+use super::view::{TraceKey, Traces};
 pub(super) use bar::bar_tick;
 pub(super) use clock::clock_tick;
 pub(super) use close::close_tick;
@@ -848,4 +849,32 @@ fn inputs_of(columns: &[String]) -> BTreeSet<&'static str> {
         }
     }
     inputs
+}
+
+/// [`stock_judge::decide_batch`] for one lot's one `subject` on `atoms`, the machine's trace kept
+/// in `traces` — its last chosen row and what its rows wait for, `judge_view`'s (design §14-2
+/// G13; `view.rs`, "Last decision and waits").
+pub(super) fn decide_lot<M: Machine>(
+    traces: &Traces,
+    lot: &ManagedLot,
+    table: &stock_judge::Table<M>,
+    subject: stock_judge::Subject<M>,
+    atoms: &AtomMatrix,
+    at_ns: i64,
+) -> Result<Decisions<M>, ManageError> {
+    let decided = stock_judge::decide_batch(table, std::slice::from_ref(&subject), atoms)?
+        .into_iter()
+        .next()
+        .ok_or(ManageError::Internal("a decision for no lot"))?;
+    traces.record(
+        &lot.position_id,
+        TraceKey::Machine(M::ID),
+        table,
+        &subject,
+        0,
+        &decided,
+        atoms,
+        at_ns,
+    );
+    Ok(decided)
 }

@@ -40,6 +40,13 @@ pub enum JudgeError {
     /// A row condition with a comparison, a non-boolean literal or a non-boolean input.
     #[error("the condition is not boolean over predicate names")]
     RowNotBoolean,
+    /// A row condition whose disjunctive normal form exceeds the cap
+    /// ([`crate::table::MAX_ROW_BRANCHES`]): the display could not list what it waits for.
+    #[error("the condition has more than {cap} branches in normal form")]
+    RowBranches {
+        /// The cap.
+        cap: usize,
+    },
     /// One name in two of the catalogue's lists (one namespace).
     #[error("`{name}` is named twice in the catalogue")]
     NameCollision {
@@ -120,6 +127,7 @@ impl JudgeError {
             Self::InPredicate { .. } => "IN_PREDICATE",
             Self::Eval(error) => error.code(),
             Self::RowNotBoolean => "ROW_NOT_BOOLEAN",
+            Self::RowBranches { .. } => "ROW_BRANCHES_OVER_CAP",
             Self::NameCollision { .. } => "NAME_COLLISION",
             Self::ParamUndeclared { .. } => "PARAM_UNDECLARED",
             Self::CodeUnregistered { .. } => "CODE_UNREGISTERED",

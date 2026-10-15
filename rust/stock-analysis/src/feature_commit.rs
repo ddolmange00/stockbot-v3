@@ -207,6 +207,8 @@ pub struct PartitionWrite {
     pub reobserved: usize,
     /// Keys already committed with another value (first receipt kept).
     pub conflicts: usize,
+    /// Of the rows added, those `DEGRADED` (a job manifest's `degraded_rows`).
+    pub added_degraded: usize,
     /// The new generation, `None` when nothing was added (or dry run).
     pub generation: Option<u64>,
 }
@@ -292,6 +294,7 @@ pub fn commit_features(
             }
         }
         report.added = added.len();
+        report.added_degraded = added.iter().filter(|r| r.quality == "DEGRADED").count();
         if added.is_empty() || dry_run {
             out.push(report);
             continue;

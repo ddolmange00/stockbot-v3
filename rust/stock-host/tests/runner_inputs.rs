@@ -905,33 +905,39 @@ fn a_polled_block_filing_blocks_new_risk_the_same_session() {
     }
 }
 
-/// STR-32 §0-2 PB-MOM catalyst: a filing of the decision day the poll holds
-/// is today's catalyst, classified by the one title table; without a snapshot
-/// the previous session states why it was not read; before the filing's
-/// admission no filing is held, and without a receipt of the day's list that
-/// is stated as unread, never read as no filing — with one it is a covered
-/// none (lead 6e 2026-10-14); the US reads its 8-Ks and its fetch receipts.
+/// STR-32 §0-2 PB-MOM catalyst, as the feature layer reads it
+/// (`stock_features::disclosure_readings`; the host's copy went with stage 3): a filing of the
+/// decision day the poll holds is today's catalyst, classified by the one title table; without a
+/// snapshot the previous session states why it was not read; before the filing's admission no
+/// filing is held, and without a receipt of the day's list that is stated as unread, never read
+/// as no filing — with one it is a covered none (lead 6e 2026-10-14); the US reads its 8-Ks and
+/// its fetch receipts.
 #[test]
 fn the_catalyst_is_the_days_polled_filings_with_the_causes_of_what_was_not_read() {
-    use stock_host::composition::disclosure::{
-        self, CatalystReading, DAY_UNREAD_CAUSE, DayReceipts,
+    use stock_features::disclosure_readings::{
+        CatalystReading, DAY_UNREAD_CAUSE, SEC_SOURCE, catalyst, decision_day,
     };
-    use stock_host::composition::runner_inputs::{ListReceipt, SecReceipt};
+    use stock_features::{DisclosureFeed, DisclosureSource, ListReceipt, SecReceipt};
     let calendar = calendar();
     let admitted = kst(SESSION, 10, 8);
-    let filings = vec![polled(
-        "20260922000222",
-        "단일판매ㆍ공급계약체결",
-        SESSION,
-        admitted,
-    )];
-    match disclosure::catalyst(
-        None,
-        &filings,
-        DayReceipts::default(),
-        calendar.as_ref(),
+    let day = |market: MarketId, at: i64| decision_day(calendar.as_ref(), market, at);
+    // KR without an admissible snapshot: the runner states why (`disclosure::disclosure_source`).
+    let no_snapshot = "no KR acc_inputs.v1 snapshot is admissible";
+    let previous_unread = format!("전 세션 공시 미확인: {no_snapshot}");
+    let kr = DisclosureSource {
+        feed: DisclosureFeed::NoSnapshot(no_snapshot.to_owned()),
+        polled: vec![polled(
+            "20260922000222",
+            "단일판매ㆍ공급계약체결",
+            SESSION,
+            admitted,
+        )],
+    };
+    match catalyst(
+        Some(&kr),
+        &[],
+        day(MarketId::Kr, admitted),
         MarketId::Kr,
-        CLEAN,
         admitted,
     ) {
         CatalystReading::Read {
@@ -948,28 +954,22 @@ fn the_catalyst_is_the_days_polled_filings_with_the_causes_of_what_was_not_read(
             assert!(today[0].classification.severity > 0);
             assert!(previous_session.is_empty());
             assert_eq!(source, None);
-            assert_eq!(causes.len(), 1, "{causes:?}");
-            assert!(
-                causes[0].starts_with("전 세션 공시 미확인") && causes[0].contains("acc_inputs"),
-                "{causes:?}"
-            );
+            assert_eq!(causes, [previous_unread.clone()]);
         }
         other => panic!("{other:?}"),
     }
-    match disclosure::catalyst(
-        None,
-        &filings,
-        DayReceipts::default(),
-        calendar.as_ref(),
+    match catalyst(
+        Some(&kr),
+        &[],
+        day(MarketId::Kr, admitted - 1),
         MarketId::Kr,
-        CLEAN,
         admitted - 1,
     ) {
         CatalystReading::Read { today, causes, .. } => {
             assert!(today.is_empty());
-            assert!(
-                causes.iter().any(|cause| cause == DAY_UNREAD_CAUSE),
-                "{causes:?}"
+            assert_eq!(
+                causes,
+                [DAY_UNREAD_CAUSE.to_owned(), previous_unread.clone()]
             );
         }
         other => panic!("{other:?}"),
@@ -984,16 +984,11 @@ fn the_catalyst_is_the_days_polled_filings_with_the_causes_of_what_was_not_read(
         knowable_ns: knowable,
     };
     let read_whole = [receipt(SESSION, admitted - 120 * NS, admitted - 100 * NS)];
-    match disclosure::catalyst(
-        None,
-        &filings,
-        DayReceipts {
-            kr_lists: &read_whole,
-            sec: &[],
-        },
-        calendar.as_ref(),
+    match catalyst(
+        Some(&kr),
+        &read_whole,
+        day(MarketId::Kr, admitted - 1),
         MarketId::Kr,
-        CLEAN,
         admitted - 1,
     ) {
         CatalystReading::Read {
@@ -1004,10 +999,7 @@ fn the_catalyst_is_the_days_polled_filings_with_the_causes_of_what_was_not_read(
         } => {
             assert!(today.is_empty());
             assert_eq!(covered_through, Some(admitted - 120 * NS));
-            assert!(
-                !causes.iter().any(|cause| cause == DAY_UNREAD_CAUSE),
-                "{causes:?}"
-            );
+            assert_eq!(causes, [previous_unread.clone()]);
         }
         other => panic!("{other:?}"),
     }
@@ -1015,16 +1007,11 @@ fn the_catalyst_is_the_days_polled_filings_with_the_causes_of_what_was_not_read(
         receipt("2026-09-21", admitted - 120 * NS, admitted - 100 * NS),
         receipt(SESSION, admitted - 120 * NS, admitted),
     ] {
-        match disclosure::catalyst(
-            None,
-            &filings,
-            DayReceipts {
-                kr_lists: std::slice::from_ref(&stale),
-                sec: &[],
-            },
-            calendar.as_ref(),
+        match catalyst(
+            Some(&kr),
+            std::slice::from_ref(&stale),
+            day(MarketId::Kr, admitted - 1),
             MarketId::Kr,
-            CLEAN,
             admitted - 1,
         ) {
             CatalystReading::Read {
@@ -1035,25 +1022,32 @@ fn the_catalyst_is_the_days_polled_filings_with_the_causes_of_what_was_not_read(
     }
     // The US: the day's 8-Ks (decision day = the New York date, 2026-09-21 at 21:08 EDT); 1.01
     // is the positive the KR supply contract is.
-    let agreement = polled(
-        "0000320193-26-000202",
-        "8-K:1.01,9.01",
-        "2026-09-21",
-        admitted,
+    let us = |polled: Vec<stock_strategy::disclosure::PolledFiling>, receipts: Vec<SecReceipt>| {
+        DisclosureSource {
+            feed: DisclosureFeed::SecReceipts(receipts),
+            polled,
+        }
+    };
+    let agreement = us(
+        vec![polled(
+            "0000320193-26-000202",
+            "8-K:1.01,9.01",
+            "2026-09-21",
+            admitted,
+        )],
+        Vec::new(),
     );
-    match disclosure::catalyst(
-        None,
-        std::slice::from_ref(&agreement),
-        DayReceipts::default(),
-        calendar.as_ref(),
+    match catalyst(
+        Some(&agreement),
+        &[],
+        day(MarketId::Us, admitted),
         MarketId::Us,
-        "AAPL",
         admitted,
     ) {
         CatalystReading::Read { today, source, .. } => {
             assert_eq!(today.len(), 1);
             assert!(today[0].classification.severity > 0, "{today:?}");
-            assert_eq!(source.as_deref(), Some(disclosure::SEC_SOURCE));
+            assert_eq!(source.as_deref(), Some(SEC_SOURCE));
         }
         other => panic!("{other:?}"),
     }
@@ -1061,24 +1055,19 @@ fn the_catalyst_is_the_days_polled_filings_with_the_causes_of_what_was_not_read(
     // day covers it; none — unread.
     let fetched = admitted - 600 * NS;
     let sec = SecReceipt {
-        receipt_id: format!("US:US-000000001:{fetched}"),
-        fetched_at_ns: fetched,
-        recent_from_ns: None,
-        truncated: false,
         since: "2026-09-18".parse().expect("a date"),
+        truncated: false,
+        recent_from_ns: None,
+        fetched_at_ns: fetched,
         knowable_ns: fetched + NS,
     };
-    for (receipts, covered) in [(vec![sec.clone()], Some(fetched)), (Vec::new(), None)] {
-        match disclosure::catalyst(
-            None,
+    for (receipts, covered) in [(vec![sec], Some(fetched)), (Vec::new(), None)] {
+        let filer = us(Vec::new(), receipts);
+        match catalyst(
+            Some(&filer),
             &[],
-            DayReceipts {
-                kr_lists: &[],
-                sec: &receipts,
-            },
-            calendar.as_ref(),
+            day(MarketId::Us, admitted),
             MarketId::Us,
-            "AAPL",
             admitted,
         ) {
             CatalystReading::Read {
@@ -1089,11 +1078,12 @@ fn the_catalyst_is_the_days_polled_filings_with_the_causes_of_what_was_not_read(
             } => {
                 assert!(today.is_empty());
                 assert_eq!(covered_through, covered);
-                assert_eq!(
-                    causes.iter().any(|cause| cause == DAY_UNREAD_CAUSE),
-                    covered.is_none(),
-                    "{causes:?}"
-                );
+                let unread: &[&str] = if covered.is_none() {
+                    &[DAY_UNREAD_CAUSE]
+                } else {
+                    &[]
+                };
+                assert_eq!(causes, unread, "{covered:?}");
             }
             other => panic!("{other:?}"),
         }
