@@ -6,10 +6,11 @@
 //! instead of calling the three APIs live.
 //!
 //! * The coverage: the stored US analyses and the interest symbols (`--symbols-file`), as
-//!   `finnhub-pass`. Each ticker's name, sector and industry: its latest US `instrument_reference`
-//!   row at or before the run (the name of the latest row; sector and industry of the latest row
-//!   stating them) — the assembler's identity source, so the gate and the name are what the
-//!   document shows.
+//!   `finnhub-pass`. Each ticker's name, sector and industry: the assembler's own rule,
+//!   `stock_analysis::company_us::identity::resolve` over the US `instrument_reference` rows of
+//!   the run's New York day (`reference_rows_months`) as known at the run's start — the stage-1
+//!   source order per column (8f 2026-10-15) — so the gate and the name are what the document
+//!   states.
 //! * The gate (the Python's words, a substring of `"<sector> <industry>"` case-folded):
 //!   [`HEALTH_WORDS`] → ClinicalTrials.gov and openFDA; [`FEDERAL_WORDS`] → USAspending; both possible;
 //!   neither = nothing read (the reader states the section unsupported).
@@ -33,6 +34,7 @@ use std::time::Duration;
 
 use chrono::NaiveDate;
 use serde_json::{Value, json};
+use stock_analysis::company_us::identity::resolve;
 use stock_analysis::staging::ReferenceRow;
 use stock_analysis::us_official_records::{
     self as records, CTGOV, EMPTY, OK, OPENFDA, OfficialRow, READ, RECORD, UNRESOLVED, USASPENDING,
@@ -199,47 +201,25 @@ pub struct Identity {
     pub industry: Option<String>,
 }
 
-/// Each ticker's identity from `references` known at `now_ns` (module doc): the name of its latest
-/// row (by as-of day, then intake), sector and industry of the latest row stating either.
-pub fn identities(references: &[ReferenceRow], now_ns: i64) -> HashMap<String, Identity> {
-    let known = |row: &ReferenceRow| row.available_at_ns.unwrap_or(row.ingested_at_ns) <= now_ns;
-    let mut latest: HashMap<&str, &ReferenceRow> = HashMap::new();
-    let mut described: HashMap<&str, &ReferenceRow> = HashMap::new();
-    let text = |row: &ReferenceRow, index: usize| {
-        row.texts
-            .get(index)
-            .cloned()
-            .flatten()
-            .map(|t| t.trim().to_owned())
-            .filter(|t| !t.is_empty())
-    };
-    for row in references.iter().filter(|row| known(row)) {
-        let rank = (row.as_of_date, row.ingested_at_ns);
-        if text(row, 0).is_some()
-            && latest
-                .get(row.instrument_id.as_str())
-                .is_none_or(|held| rank > (held.as_of_date, held.ingested_at_ns))
-        {
-            latest.insert(&row.instrument_id, row);
-        }
-        if (text(row, 2).is_some() || text(row, 4).is_some())
-            && described
-                .get(row.instrument_id.as_str())
-                .is_none_or(|held| rank > (held.as_of_date, held.ingested_at_ns))
-        {
-            described.insert(&row.instrument_id, row);
-        }
-    }
-    latest
-        .into_iter()
-        .filter_map(|(ticker, row)| {
-            let described = described.get(ticker);
+/// Each of `tickers`' identity at `cutoff_ns` (module doc): the document's
+/// [`resolve`] over `references` (the US rows of `read_references(lake, "US",
+/// &reference_rows_months(<the cutoff's New York day>))`), keyed by the ticker as given. A ticker
+/// no row names is absent — nothing to match a sponsor against.
+pub fn identities(
+    references: &[ReferenceRow],
+    tickers: &[String],
+    cutoff_ns: i64,
+) -> HashMap<String, Identity> {
+    tickers
+        .iter()
+        .filter_map(|ticker| {
+            let found = resolve(references, ticker, cutoff_ns);
             Some((
-                ticker.to_owned(),
+                ticker.clone(),
                 Identity {
-                    name: text(row, 0)?,
-                    sector: described.and_then(|d| text(d, 2)),
-                    industry: described.and_then(|d| text(d, 4)),
+                    name: found.name?,
+                    sector: found.sector,
+                    industry: found.industry,
                 },
             ))
         })
@@ -804,6 +784,100 @@ mod tests {
 
     fn day(text: &str) -> NaiveDate {
         NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("a date")
+    }
+
+    /// A US reference row of `source` as of `as_of`, received at `at_ns`: name, sector, industry.
+    fn reference(
+        ticker: &str,
+        source: &str,
+        as_of: &str,
+        texts: [Option<&str>; 3],
+        at_ns: i64,
+    ) -> ReferenceRow {
+        let mut row_texts = vec![None; 9];
+        row_texts[0] = texts[0].map(str::to_owned);
+        row_texts[2] = texts[1].map(str::to_owned);
+        row_texts[4] = texts[2].map(str::to_owned);
+        ReferenceRow {
+            instrument_id: ticker.to_owned(),
+            market: "US".to_owned(),
+            as_of_date: stock_analysis::time::date32(day(as_of)),
+            source_id: source.to_owned(),
+            source_revision: format!("{source}:{as_of}"),
+            texts: row_texts,
+            numbers: vec![None; 10],
+            shares_basis: None,
+            shares_as_of: None,
+            equity_as_of: None,
+            fiscal_month: None,
+            available_at_ns: Some(at_ns),
+            ingested_at_ns: at_ns,
+            quality: "HEALTHY".to_owned(),
+            revision: 0,
+        }
+    }
+
+    /// The identity is the document's (`company_us::identity::resolve`): the name from the
+    /// directory, sector and industry from the screener, a row as of a later New York day or
+    /// received after the cutoff unseen, the ticker kept as given, an unnamed ticker absent.
+    #[test]
+    fn identities_are_the_documents() {
+        // 2026-10-15 14:00 UTC = 10:00 New York.
+        let cutoff = 1_792_072_800_000_000_000;
+        let before = cutoff - 3_600_000_000_000;
+        let rows = vec![
+            reference(
+                "MRNA",
+                "nasdaq_symbol_directory",
+                "2026-10-15",
+                [Some(" Moderna, Inc. "), None, None],
+                before,
+            ),
+            reference(
+                "MRNA",
+                "nasdaq_screener",
+                "2026-10-14",
+                [
+                    Some("MODERNA INC"),
+                    Some("Health Care"),
+                    Some("Biotechnology: Pharmaceutical Preparations"),
+                ],
+                before,
+            ),
+            // A later as-of day and a later receipt: neither is known at the cutoff.
+            reference(
+                "MRNA",
+                "nasdaq_screener",
+                "2026-10-16",
+                [None, Some("Technology"), Some("Software")],
+                before,
+            ),
+            reference(
+                "MRNA",
+                "nasdaq_symbol_directory",
+                "2026-10-15",
+                [Some("Renamed Co"), None, None],
+                cutoff + 1,
+            ),
+            reference(
+                "ZZZZ",
+                "nasdaq_screener",
+                "2026-10-14",
+                [None, Some("Industrials"), None],
+                before,
+            ),
+        ];
+        let tickers = vec!["mrna".to_owned(), "ZZZZ".to_owned(), "NONE".to_owned()];
+        let found = identities(&rows, &tickers, cutoff);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found.get("mrna"),
+            Some(&Identity {
+                name: "Moderna, Inc.".to_owned(),
+                sector: Some("Health Care".to_owned()),
+                industry: Some("Biotechnology: Pharmaceutical Preparations".to_owned()),
+            })
+        );
     }
 
     /// The Python's normalization: security words, then company suffixes; a class letter.

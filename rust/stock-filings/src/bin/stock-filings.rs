@@ -430,27 +430,23 @@ fn official_records(mut args: impl Iterator<Item = String>) -> ExitCode {
     };
     let tickers = stock_filings::finnhub_pass::coverage(analysed, interest);
     let started = now_ns();
-    let this_month = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(started).date_naive();
-    let last_month = chrono::Datelike::with_day(&this_month, 1)
-        .and_then(|first| first.pred_opt())
-        .unwrap_or(this_month);
-    let months = [
-        last_month.format("%Y-%m").to_string(),
-        this_month.format("%Y-%m").to_string(),
-    ];
+    let today = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(started)
+        .with_timezone(&chrono_tz::America::New_York)
+        .date_naive();
+    // The document's identity rows: the reference months of the run's New York day.
+    let months = stock_analysis::company_us::identity::reference_rows_months(
+        stock_analysis::time::date32(today),
+    );
     let references = match stock_analysis::compute::read_references(&lake, "US", &months) {
         Ok(rows) => rows,
         Err(e) => return lake_error(format!("instrument_reference US: {e}")),
     };
-    let names = identities(&references, started);
+    let names = identities(&references, &tickers, started);
     drop(references);
     let held = match stock_analysis::us_official_records::read_days(&lake) {
         Ok(held) => held,
         Err(e) => return lake_error(format!("us_official_records: {e}")),
     };
-    let today = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(started)
-        .with_timezone(&chrono_tz::America::New_York)
-        .date_naive();
     let planned = plan(&tickers, &names, &held, today);
     let reads: usize = planned.iter().map(|(_, sources)| sources.len()).sum();
     if dry_run || planned.is_empty() {
