@@ -106,7 +106,9 @@ use crate::analysis_schema::{
     KNOWLEDGE_EVENTS_DATASET, KNOWLEDGE_EVENTS_V1, KR_ETF_HOLDINGS_DATASET, KR_ETF_HOLDINGS_V1,
     MOVER_CAPTURE_DATASET, MOVER_CAPTURE_V1, NPORT_SECTOR_FLOW_DATASET, NPORT_SECTOR_FLOW_V1,
     OWNERSHIP_DATASET, OWNERSHIP_V1, PROVIDER_CACHE_DATASET, PROVIDER_CACHE_V1,
-    RISK_FACTORS_DATASET, RISK_FACTORS_V1, SEC_FACTS_DATASET, SEC_FACTS_V1, SETUP_EVENTS_DATASET,
+    RISK_FACTORS_DATASET, RISK_FACTORS_V1, SEC_13F_FILINGS_DATASET, SEC_13F_FILINGS_V1,
+    SEC_13F_HOLDINGS_DATASET, SEC_13F_HOLDINGS_V1, SEC_FACTS_DATASET, SEC_FACTS_V1,
+    SEC_FTD_BALANCES_DATASET, SEC_FTD_BALANCES_V1, SETUP_EVENTS_DATASET,
     SETUP_EVENTS_V1, STATEMENTS_DATASET, STATEMENTS_V1, TAG_EDGE_OBS_DATASET, TAG_EDGE_OBS_V1,
     TAG_EDGE_STATS_DATASET, TAG_EDGE_STATS_V1, acc_inputs_rows_schema_v1,
     analysis_artifacts_schema_v1, analysis_deep_schema_v1, analysis_evaluations_schema_v1,
@@ -118,7 +120,9 @@ use crate::analysis_schema::{
     fundamental_periods_schema_v1, fundamental_periods_schema_v2, instrument_reference_schema_v1,
     instrument_reference_schema_v2, instrument_reference_schema_v3, knowledge_events_schema_v1,
     kr_etf_holdings_schema_v1, mover_capture_schema_v1, nport_sector_flow_schema_v1,
-    ownership_schema_v1, provider_cache_schema_v1, risk_factors_schema_v1, sec_facts_schema_v1,
+    ownership_schema_v1, provider_cache_schema_v1, risk_factors_schema_v1,
+    sec_13f_filings_schema_v1, sec_13f_holdings_schema_v1, sec_facts_schema_v1,
+    sec_ftd_balances_schema_v1,
     setup_events_schema_v1, statements_schema_v1, tag_edge_obs_schema_v1, tag_edge_stats_schema_v1,
 };
 use crate::error::LakeError;
@@ -221,7 +225,7 @@ pub const STREAM_COVERAGE_DATASET: &str = "stream_coverage";
 pub const STREAM_COVERAGE_V1: &str = "stream_coverage.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 62] = [
+pub const KNOWN: [(&str, &[&str]); 65] = [
     ("bars", &[BARS_V1, BARS_V2]),
     // Extended-session (pre-/after-market) minutes: the `bars` columns, kept
     // out of `bars` whose minutes every reader takes as the regular session
@@ -363,6 +367,11 @@ pub const KNOWN: [(&str, &[&str]); 62] = [
     (NPORT_SECTOR_FLOW_DATASET, &[NPORT_SECTOR_FLOW_V1]),
     // Every KR ETF's composition (KIS PDF), the KR side of the fund positioning.
     (KR_ETF_HOLDINGS_DATASET, &[KR_ETF_HOLDINGS_V1]),
+    // SEC Form 13F data sets: the holdings reports and their share positions.
+    (SEC_13F_FILINGS_DATASET, &[SEC_13F_FILINGS_V1]),
+    (SEC_13F_HOLDINGS_DATASET, &[SEC_13F_HOLDINGS_V1]),
+    // SEC fails-to-deliver daily balances.
+    (SEC_FTD_BALANCES_DATASET, &[SEC_FTD_BALANCES_V1]),
 ];
 
 /// Dataset of the collector's REST minute tape (`stock_stream::tape`).
@@ -872,6 +881,9 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         (RISK_FACTORS_DATASET, RISK_FACTORS_V1) => Ok(risk_factors_schema_v1()),
         (NPORT_SECTOR_FLOW_DATASET, NPORT_SECTOR_FLOW_V1) => Ok(nport_sector_flow_schema_v1()),
         (KR_ETF_HOLDINGS_DATASET, KR_ETF_HOLDINGS_V1) => Ok(kr_etf_holdings_schema_v1()),
+        (SEC_13F_FILINGS_DATASET, SEC_13F_FILINGS_V1) => Ok(sec_13f_filings_schema_v1()),
+        (SEC_13F_HOLDINGS_DATASET, SEC_13F_HOLDINGS_V1) => Ok(sec_13f_holdings_schema_v1()),
+        (SEC_FTD_BALANCES_DATASET, SEC_FTD_BALANCES_V1) => Ok(sec_ftd_balances_schema_v1()),
         _ => Err(LakeError::UnknownSchemaVersion {
             dataset: dataset.to_string(),
             schema_version: schema_version.to_string(),
@@ -888,7 +900,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
 /// an arm in [`dataset_rules`]; a dataset in neither is refused at commit
 /// (`every_known_dataset_declares_its_row_rules` keeps the two in step, so a
 /// new dataset cannot slip through with no validation at all).
-pub const NO_ROW_RULES: [&str; 48] = [
+pub const NO_ROW_RULES: [&str; 51] = [
     "bars",
     BARS_EXT_DATASET,
     BARS_REST_DATASET,
@@ -937,6 +949,9 @@ pub const NO_ROW_RULES: [&str; 48] = [
     RISK_FACTORS_DATASET,
     NPORT_SECTOR_FLOW_DATASET,
     KR_ETF_HOLDINGS_DATASET,
+    SEC_13F_FILINGS_DATASET,
+    SEC_13F_HOLDINGS_DATASET,
+    SEC_FTD_BALANCES_DATASET,
 ];
 
 /// The row rules of a `dataset` that declares some — `None` when it declares

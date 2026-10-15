@@ -16,7 +16,9 @@
 | ``us_cboe`` | ``cboe`` index history + P/C archive, last 10 days | — | Tue-Sat 07:50 KST |
 | ``us_av_est`` | ``av_estimates`` holdings → the runner's US interest → watchlist → US universe, minus symbols fetched within ``--fresh-days`` | ``ALPHA_VANTAGE_API_KEY`` * | daily 09:40 KST (after the 00:00 UTC budget reset) |
 | ``us_fsds`` | ``sec_fsds`` latest quarter on the SEC list + not-yet-received earlier ones (ledger), or ``--period`` | ``SEC_USER_AGENT`` * | 10th of each month 03:30 KST |
-| ``us_nport`` | ``stock-filings sec-nport`` (Rust): latest quarter on the SEC list + not-yet-received earlier ones (ledger), or ``--period`` | ``SEC_USER_AGENT`` * | 12th of each month 03:30 KST |
+| ``us_nport`` | ``stock-filings sec-nport`` (Rust): latest quarter on the SEC list + not-yet-received earlier ones (ledger), or ``--period`` | ``SEC_USER_AGENT`` * | registered: Sun 05:00 KST weekly |
+| ``us_13f`` | ``stock-filings sec-13f`` (Rust): the ``--windows`` newest Form 13F filing windows on the SEC list the analysis lake lacks | ``SEC_USER_AGENT`` * | Sun 05:30 KST weekly (a window is published quarterly) |
+| ``us_ftd`` | ``stock-filings sec-ftd`` (Rust): the ``--halves`` newest fails-to-deliver half months on the SEC list the analysis lake lacks | ``SEC_USER_AGENT`` * | Sun 06:30 KST weekly (published twice a month) |
 | ``us_relations`` | ``sampoq_sc`` then ``hp_tnic3`` then ``hp_vtnic10`` | ``SEC_USER_AGENT`` (for a ``--gvkey-map`` with CIKs) | 5th of each month 04:00 KST |
 | ``kr_kofia`` | ``kofia`` credit + market funds, last 7 days | ``DATA_GO_KR_API_KEY`` or ``CUSTOMS_API_KEY`` * (same portal key, separate 15094809 application) | weekdays 08:05 KST |
 | ``kr_ksd_slb`` | ``ksd_slb`` rank (5 days) + per-ISIN history | ``DATA_GO_KR_API_KEY`` or ``CUSTOMS_API_KEY`` * (15157426 application) · ``KRX_OPENAPI_KEY`` | weekdays 19:50 KST |
@@ -45,6 +47,12 @@ default ``C:\\stock\\bin\\stock-filings.exe``) as a child process over ``--data-
 environment with ``SEC_USER_AGENT`` set to the loaded value (never on its command line); its JSON line goes to the log;
 its exit code is the phase's. Edges go to ``relations source=sec_nport/period=<filing quarter>``; the producer refuses
 until ``stock-filings nport-quarters migrate`` moved the year partitions.
+
+13F and FTD (lead 6e 2026-10-15): ``us_13f`` / ``us_ftd`` run ``stock-filings sec-13f`` / ``sec-ftd`` the same way into the
+analysis lake (``lake/analysis``: ``sec_13f_filings.v1`` + ``sec_13f_holdings.v1``, ``sec_ftd_balances.v1``), replacing the
+manual ``scripts/ingest_sec_13f.py`` / ``ingest_sec_ftd.py`` and their SQLite indexes (``data/observe/sec_13f`` read on 2026-08-13,
+``data/observe/sec_ftd`` to ``cnsfails202608b`` on 2026-09-16, neither scheduled). A window or half month the lake holds is not
+downloaded again.
 
 SEC quarters (DAT-24d): the 2026-10-03 run handed ``--period 2026q3`` (the quarter before today) three days after the
 quarter ended and both zips were HTTP 404 — not yet published (SEC posted 2025q4/2026q1/2026q2 1-7 weeks after the quarter
@@ -93,6 +101,8 @@ PHASES: dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] = {
     "us_av_est": (("av_estimates",), ("ALPHA_VANTAGE_API_KEY",), "kr_events-US"),
     "us_fsds": (("sec_fsds",), ("SEC_USER_AGENT",), "open_data-us_fsds"),
     "us_nport": (("sec_nport",), ("SEC_USER_AGENT",), "open_data-us_nport"),
+    "us_13f": (("sec_13f",), ("SEC_USER_AGENT",), "open_data-us_13f"),
+    "us_ftd": (("sec_ftd",), ("SEC_USER_AGENT",), "open_data-us_ftd"),
     "us_relations": (
         ("sampoq_sc", "hp_tnic3", "hp_vtnic10"),
         ("SEC_USER_AGENT",),
@@ -110,6 +120,8 @@ REQUIRED: dict[str, tuple[tuple[str, ...], ...]] = {
     "us_av_est": (("ALPHA_VANTAGE_API_KEY",),),
     "us_fsds": (("SEC_USER_AGENT",),),
     "us_nport": (("SEC_USER_AGENT",),),
+    "us_13f": (("SEC_USER_AGENT",),),
+    "us_ftd": (("SEC_USER_AGENT",),),
     "kr_kofia": (("DATA_GO_KR_API_KEY", "CUSTOMS_API_KEY"),),
     "kr_ksd_slb": (("DATA_GO_KR_API_KEY", "CUSTOMS_API_KEY"),),
 }
@@ -118,6 +130,12 @@ DEFAULT_AV_CAP = 20
 #: us_nport's producer (Rust) and how long a run may take (up to 5 quarters of ~460 MB zips).
 DEFAULT_FILINGS_BIN = r"C:\stock\bin\stock-filings.exe"
 NPORT_TIMEOUT_S = 7200.0
+#: The Rust SEC bulk producers: phase -> (command, timeout). 13F: up to 4 windows of ~95 MB zips, ~3.5 M lines each.
+FILINGS_PHASES: dict[str, tuple[str, float]] = {
+    "us_nport": ("sec-nport", NPORT_TIMEOUT_S),
+    "us_13f": ("sec-13f", 7200.0),
+    "us_ftd": ("sec-ftd", 1800.0),
+}
 
 
 def load_names(
@@ -259,6 +277,21 @@ def nport_argv(args: argparse.Namespace) -> list[str]:
     return argv
 
 
+def filings_argv(args: argparse.Namespace) -> list[str]:
+    """The phase's ``stock-filings`` command line — the source rule is the producer's."""
+    if args.phase == "us_nport":
+        return nport_argv(args)
+    command, _ = FILINGS_PHASES[args.phase]
+    argv = [args.filings_bin, command, "--data-root", args.data_root]
+    if args.phase == "us_13f" and args.windows is not None:
+        argv += ["--windows", str(args.windows)]
+    if args.phase == "us_ftd" and args.halves is not None:
+        argv += ["--halves", str(args.halves)]
+    if args.dry_run:
+        argv.append("--dry-run")
+    return argv
+
+
 def run_binary(argv: list[str], env: Mapping[str, str], timeout_s: float) -> tuple[int, str]:
     """One child process: (exit code, its output). A timeout or a start failure = (-1, why)."""
     try:
@@ -326,10 +359,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="us_av_est: skip symbols fetched within this many days (collector default 7)",
     )
     parser.add_argument(
-        "--data-root", default="data", help="us_nport: the producer's data root (lake/canonical, state)"
+        "--windows", type=int, default=None,
+        help="us_13f: the newest SEC filing windows kept current (producer default 4)",
     )
     parser.add_argument(
-        "--filings-bin", default=DEFAULT_FILINGS_BIN, help="us_nport: the stock-filings executable"
+        "--halves", type=int, default=None,
+        help="us_ftd: the newest SEC half months kept current (producer default 24)",
+    )
+    parser.add_argument(
+        "--data-root", default="data",
+        help="us_nport/us_13f/us_ftd: the producer's data root (lake/canonical, lake/analysis, state)",
+    )
+    parser.add_argument(
+        "--filings-bin", default=DEFAULT_FILINGS_BIN,
+        help="us_nport/us_13f/us_ftd: the stock-filings executable",
     )
     parser.add_argument("--dry-run", action="store_true", help="collector dry-run (no commit)")
     return parser
@@ -381,8 +424,8 @@ def main(
                 "(neither --env-file nor the process environment has it)"
             )
             return EXIT_USAGE
-        if args.phase == "us_nport":
-            return run_nport(log, environ)
+        if args.phase in FILINGS_PHASES:
+            return run_filings(log, environ)
         run = collector
         if run is None:
             from stockbot_io.jobs.ingest_open_data import main as run
@@ -409,15 +452,16 @@ def main(
             worst = max(worst, code)
         return worst
 
-    def run_nport(log: JobLog, environ: dict[str, str]) -> int:
-        prefix = f"[{JOB}] {args.phase}/sec_nport:"
+    def run_filings(log: JobLog, environ: dict[str, str]) -> int:
+        command, timeout_s = FILINGS_PHASES[args.phase]
+        prefix = f"[{JOB}] {args.phase}/{sources[0]}:"
         if binary is None and not Path(args.filings_bin).is_file():
             log(f"{prefix} executable not found — {args.filings_bin} (not installed: nothing read)")
             return EXIT_PROVIDER
         child = dict(process)
         child.update(environ)
-        argv = nport_argv(args)
-        code, output = (binary or run_binary)(argv, child, NPORT_TIMEOUT_S)
+        argv = filings_argv(args)
+        code, output = (binary or run_binary)(argv, child, timeout_s)
         for line in output.splitlines():
             if line.strip():
                 log(f"{prefix} {line}")

@@ -365,6 +365,50 @@ fn nport_stock_holders(
         .transpose()
 }
 
+/// CUSIP `cusip` 의 SEC 13F 기관 보유(`stock_analysis::sec_13f::ownership`, 분석 lake 의
+/// `sec_13f_filings.v1`·`sec_13f_holdings.v1`)를 `as_of_ns` 시점으로 — JSON 문자열
+/// `{"snapshot": InstitutionalOwnershipSnapshot.to_dict() | null, "windows": [...],
+/// "uncovered_periods": [...]}`. 9자리 영숫자가 아닌 CUSIP 은 `ValueError`.
+#[pyfunction]
+#[pyo3(signature = (analysis_root, cusip, as_of_ns))]
+fn sec_13f_ownership(
+    py: Python<'_>,
+    analysis_root: &str,
+    cusip: &str,
+    as_of_ns: i64,
+) -> PyResult<String> {
+    let analysis = Path::new(analysis_root);
+    let ownership = py
+        .detach(|| stock_analysis::sec_13f::ownership(analysis, cusip, as_of_ns))
+        .map_err(analysis_err)?;
+    serde_json::to_string(&ownership).map_err(|e| PyRuntimeError::new_err(e.to_string()))
+}
+
+/// 미장 `symbol` 의 SEC 미결제 인도(FTD) 잔고(`stock_analysis::sec_ftd::symbol_balances`, 분석 lake 의
+/// `sec_ftd_balances.v1`)를 `as_of_ns` 시점으로 — JSON 문자열 `{"revision", "as_of_ns", "halves",
+/// "latest_half", "cusip": {"cusip", "settlement_date", "earlier_cusips"} | null, "rows": [...]}`
+/// (`lookback_days` = CUSIP 연결 구간, `limit` = 최근 잔고 행 수). 그 시각까지 공개된 반월 파일이
+/// lake 에 없으면 `None`.
+#[pyfunction]
+#[pyo3(signature = (analysis_root, symbol, as_of_ns, lookback_days, limit))]
+fn sec_ftd_symbol(
+    py: Python<'_>,
+    analysis_root: &str,
+    symbol: &str,
+    as_of_ns: i64,
+    lookback_days: i32,
+    limit: usize,
+) -> PyResult<Option<String>> {
+    let analysis = Path::new(analysis_root);
+    let read = py
+        .detach(|| {
+            stock_analysis::sec_ftd::symbol_balances(analysis, symbol, as_of_ns, lookback_days, limit)
+        })
+        .map_err(analysis_err)?;
+    read.map(|read| serde_json::to_string(&read).map_err(|e| PyRuntimeError::new_err(e.to_string())))
+        .transpose()
+}
+
 // ── filing documents · digests (`stock_analysis::filings`) ─────────────────
 
 fn outcome_list<'py>(
@@ -918,6 +962,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(analysis_deep_index, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_states, m)?)?;
     m.add_function(wrap_pyfunction!(nport_stock_holders, m)?)?;
+    m.add_function(wrap_pyfunction!(sec_13f_ownership, m)?)?;
+    m.add_function(wrap_pyfunction!(sec_ftd_symbol, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_stage1_key, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_merged, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_put, m)?)?;

@@ -93,6 +93,21 @@
 //!      recorded in relations/source=sec_nport/_quarter_migration.v1.json; retire = the RETIRED
 //!      marker on each year partition only when every year's parity holds — exit 2 otherwise,
 //!      nothing marked; stock-stream --lake-gc --retired collects them after the grace)
+//! stock-filings sec-13f --data-root <data> [--env-file <env>] [--windows 4] [--zip <file>]
+//!     [--refresh] [--keep-cache] [--dry-run]
+//!     (SEC Form 13F data sets -> analysis sec_13f_holdings.v1 (window x CUSIP bucket) and
+//!      sec_13f_filings.v1 (window, last): the --windows newest filing windows the SEC lists,
+//!      a committed window skipped unless --refresh; the zip under <data>/state/open_data/sec_13f,
+//!      removed after (--keep-cache keeps it); --zip = a held copy, its window from its name;
+//!      SEC_USER_AGENT from the env file, else this process's environment, never printed;
+//!      --dry-run reads and counts, no commit)
+//! stock-filings sec-ftd --data-root <data> [--env-file <env>] [--halves 24] [--zip <file>]
+//!     [--refresh] [--dry-run]
+//!     (SEC fails-to-deliver files -> analysis sec_ftd_balances.v1 market=US/half=<YYYYMM><a|b>:
+//!      the --halves newest half months the SEC lists, a committed half skipped unless --refresh,
+//!      available from the file's Last-Modified (else the receipt); --zip = a held copy, its half
+//!      from its name, available from the receipt; SEC_USER_AGENT as sec-13f; --dry-run reads
+//!      and counts, no commit)
 //! ```
 //!
 //! One JSON line on stdout per run: the dates read, the rows added, re-observed and in conflict
@@ -132,7 +147,11 @@ const USAGE: &str = "stock-filings treasury-yields --data-root <data> [--years 2
                      --data-root <data> [--taxonomy <file>] [--as-of-ns N] [--dry-run] | \
                      stock-filings kis-etf-holdings --data-root <data> --env-file <env> \
                      --token-cache-dir <dir> [--rest-rate N] [--max-calls 1500] [--dry-run] | \
-                     stock-filings nport-quarters (migrate [--dry-run] | retire) --data-root <data>";
+                     stock-filings nport-quarters (migrate [--dry-run] | retire) --data-root <data> | \
+                     stock-filings sec-13f --data-root <data> [--env-file <env>] [--windows 4] \
+                     [--zip <file>] [--refresh] [--keep-cache] [--dry-run] | stock-filings sec-ftd \
+                     --data-root <data> [--env-file <env>] [--halves 24] [--zip <file>] \
+                     [--refresh] [--dry-run]";
 
 fn now_ns() -> i64 {
     std::time::SystemTime::now()
@@ -161,6 +180,8 @@ fn main() -> ExitCode {
         Some("nport-sector") => nport_sector(args),
         Some("kis-etf-holdings") => kis_etf_holdings(args),
         Some("nport-quarters") => nport_quarters(args),
+        Some("sec-13f") => sec_13f(args),
+        Some("sec-ftd") => sec_ftd(args),
         Some(other) => {
             eprintln!("unknown command {other}; {USAGE}");
             ExitCode::from(1)
@@ -2228,4 +2249,191 @@ fn nport_quarters(mut args: impl Iterator<Item = String>) -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// The SEC User-Agent: the env file's when it has one, else this process's (a user environment
+/// variable on the desk PC, as the Python open_data wrapper reads it) — never printed.
+fn sec_user_agent(env_file: Option<&PathBuf>) -> Option<String> {
+    let from_file = env_file
+        .and_then(|path| stock_stream::config::EnvFile::read(path).ok())
+        .and_then(|file| file.get("SEC_USER_AGENT").map(str::to_string));
+    from_file
+        .or_else(|| std::env::var("SEC_USER_AGENT").ok())
+        .map(|ua| ua.trim().to_string())
+        .filter(|ua| !ua.is_empty() && !ua.contains(['\r', '\n']))
+}
+
+/// `sec-13f` (module doc, `stock_filings::sec_13f`).
+fn sec_13f(mut args: impl Iterator<Item = String>) -> ExitCode {
+    use stock_filings::nport_run::TIMEOUT;
+    use stock_filings::sec_13f::{RunOptions, WINDOWS, run};
+    use stock_filings::sec_facts::Throttle;
+
+    let mut options = RunOptions {
+        data_root: PathBuf::new(),
+        zip: None,
+        windows: WINDOWS,
+        refresh: false,
+        keep_cache: false,
+        dry_run: false,
+    };
+    let (mut data_root, mut env_file) = (None::<PathBuf>, None::<PathBuf>);
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--data-root" => data_root = args.next().map(PathBuf::from),
+            "--env-file" => env_file = args.next().map(PathBuf::from),
+            "--zip" => options.zip = args.next().map(PathBuf::from),
+            "--windows" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
+                Some(value) if value > 0 => options.windows = value,
+                _ => {
+                    eprintln!("--windows needs a positive number; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--refresh" => options.refresh = true,
+            "--keep-cache" => options.keep_cache = true,
+            "--dry-run" => options.dry_run = true,
+            other => {
+                eprintln!("unknown flag {other}; {USAGE}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let Some(data_root) = data_root else {
+        eprintln!("--data-root required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    options.data_root = data_root;
+    let Some(user_agent) = sec_user_agent(env_file.as_ref()) else {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "sec-13f", "error": "SEC_USER_AGENT_MISSING"})
+        );
+        return ExitCode::from(2);
+    };
+    let runtime = match runtime() {
+        Ok(runtime) => runtime,
+        Err(code) => return code,
+    };
+    let Ok(client) = reqwest::Client::builder().timeout(TIMEOUT).build() else {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "sec-13f", "error": "SEC_HTTP_CLIENT"})
+        );
+        return ExitCode::from(2);
+    };
+    let throttle = Throttle::shared();
+    let report = runtime.block_on(run(&options, &client, &user_agent, &throttle, now_ns));
+    let windows: Vec<serde_json::Value> = report
+        .windows
+        .iter()
+        .map(|one| {
+            let r = &one.rejected;
+            serde_json::json!({
+                "window": one.window, "url": one.url, "revision": one.revision,
+                "known_release": one.known_release, "filings": one.filings,
+                "info_lines": one.lines, "staged_lines": one.staged,
+                "holdings": one.write.holdings, "buckets": one.write.buckets,
+                "buckets_written": one.write.written, "buckets_held": one.write.held,
+                "filings_generation": one.write.filings_generation,
+                "rejected": {
+                    "invalid_cik": r.invalid_cik, "unknown_accession": r.unknown_accession,
+                    "invalid_cusip": r.invalid_cusip, "non_share": r.non_share,
+                    "put_call": r.put_call, "invalid_amount": r.invalid_amount,
+                    "sum_out_of_range": r.sum_out_of_range,
+                },
+                "exit": one.exit, "error": one.error,
+            })
+        })
+        .collect();
+    println!(
+        "{}",
+        serde_json::json!({
+            "producer": "sec-13f", "dry_run": options.dry_run, "notes": report.notes,
+            "windows": windows, "exit": report.exit, "error": report.error,
+        })
+    );
+    ExitCode::from(report.exit)
+}
+
+/// `sec-ftd` (module doc, `stock_filings::sec_ftd`).
+fn sec_ftd(mut args: impl Iterator<Item = String>) -> ExitCode {
+    use stock_filings::nport_run::TIMEOUT;
+    use stock_filings::sec_facts::Throttle;
+    use stock_filings::sec_ftd::{HALVES, RunOptions, run};
+
+    let mut options = RunOptions {
+        data_root: PathBuf::new(),
+        zip: None,
+        halves: HALVES,
+        refresh: false,
+        dry_run: false,
+    };
+    let (mut data_root, mut env_file) = (None::<PathBuf>, None::<PathBuf>);
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--data-root" => data_root = args.next().map(PathBuf::from),
+            "--env-file" => env_file = args.next().map(PathBuf::from),
+            "--zip" => options.zip = args.next().map(PathBuf::from),
+            "--halves" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
+                Some(value) if value > 0 => options.halves = value,
+                _ => {
+                    eprintln!("--halves needs a positive number; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--refresh" => options.refresh = true,
+            "--dry-run" => options.dry_run = true,
+            other => {
+                eprintln!("unknown flag {other}; {USAGE}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let Some(data_root) = data_root else {
+        eprintln!("--data-root required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    options.data_root = data_root;
+    let Some(user_agent) = sec_user_agent(env_file.as_ref()) else {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "sec-ftd", "error": "SEC_USER_AGENT_MISSING"})
+        );
+        return ExitCode::from(2);
+    };
+    let runtime = match runtime() {
+        Ok(runtime) => runtime,
+        Err(code) => return code,
+    };
+    let Ok(client) = reqwest::Client::builder().timeout(TIMEOUT).build() else {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "sec-ftd", "error": "SEC_HTTP_CLIENT"})
+        );
+        return ExitCode::from(2);
+    };
+    let throttle = Throttle::shared();
+    let report = runtime.block_on(run(&options, &client, &user_agent, &throttle, now_ns));
+    let halves: Vec<serde_json::Value> = report
+        .halves
+        .iter()
+        .map(|one| {
+            serde_json::json!({
+                "half": one.half, "revision": one.revision,
+                "available_basis": one.available_basis, "known_release": one.known_release,
+                "members": one.members, "lines": one.lines, "rows": one.rows,
+                "skipped": one.skipped, "generation": one.generation, "written": one.written,
+                "exit": one.exit, "error": one.error,
+            })
+        })
+        .collect();
+    println!(
+        "{}",
+        serde_json::json!({
+            "producer": "sec-ftd", "dry_run": options.dry_run, "notes": report.notes,
+            "halves": halves, "exit": report.exit, "error": report.error,
+        })
+    );
+    ExitCode::from(report.exit)
 }
