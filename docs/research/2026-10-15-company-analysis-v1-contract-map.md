@@ -74,10 +74,22 @@ GEN = `stockbot/analysis/produce_company_analysis.py`, BUILD = `stockbot/analysi
 - **완성 봉(`DailyAnalysisBasis`)**: Rust 이식 없음 → 이식한다(`stock_data::calendar` US 규칙·조기 폐장 사용). 봉 상태 FORMING·PRE_SESSION·
   FUTURE·CLOSED_SESSION·CALENDAR_UNKNOWN, `calendar_source` = Rust 캘린더 판본 문자열(Python 의 exchange_calendars 판본 대신 — 계약은
   비어 있지 않은 문자열만 요구).
-- **현재가**: 컷오프 이전 lake 의 최신 정규장 체결(M1/`bars_rest`, 수집 종목) → 없으면 완성 일봉 종가(status CLOSE). 실시간 KIS REST
-  호출은 하지 않는다(조립기는 배치, 현재가는 데스크가 따로 보인다). price_status·price_session·price_source 는 그 출처대로.
-- **분봉 고정(1m·5m·15m `chart_series`)**: 데스크·리포트 차트는 lake `bars` 를 직접 읽는다 — 문서의 분봉 고정은 넣지 않는다(계약상 선택).
-  일봉 고정은 `charts::put_series` 로 `bars_<sha>` 시리즈를 함께 써 provenance 를 남긴다(`lake_d1:` 꼴은 `series_row` 가 거부).
+- **기준 표기(리드 확정)**: 근거 `price_bars` 의 source = `lake_bars_d1_capital_adjusted`, blank_reason 에 "가격 기준: 자본조정(분할·병합)
+  일봉, 배당 미조정" — 읽는 쪽이 옛 MODP=1 문서와 같은 값으로 비교하지 않게(§6).
+- **현재가(리드 확정)**: 컷오프 이전 lake 의 최신 정규장 체결(M1/`bars_rest`, 수집 종목) → 없으면 완성 일봉 종가. **LIVE 로 표시하지 않는다**:
+  장중 저장 체결 = `price_status` REFERENCE, 종가 = CLOSE, 둘 다 `price_as_of` = 그 체결·봉의 시각, `price_source` = 출처(`lake_m1`·`lake_d1_close`).
+  실시간 KIS REST 호출은 하지 않는다(조립기는 배치, 현재가는 데스크가 따로 보인다).
+- **분봉 고정(1m·5m·15m `chart_series`) 제거(리드 확정)**: 데스크·리포트 차트는 lake `bars` 를 직접 읽는다 — 문서의 분봉 고정은 넣지 않는다
+  (계약상 선택). 일봉 고정은 `charts::put_series` 로 `bars_<sha>` 시리즈를 함께 써 provenance 를 남긴다(`lake_d1:` 꼴은 `series_row` 가 거부).
+  `chart_series`·`chart_latest` 를 읽는 곳 전부(10-15 grep):
+  - `rust/stock-host/src/desk_collect/night.rs:431-470`(`resolve_regular_close`) · Python `stockbot/markets/kr/sources/night_market.py:772` —
+    **KR 만**, `1d` 포인터의 마지막 봉, 없으면 KR 심층 문서의 `market_snapshot.price`. 분봉 고정 안 읽음 → 영향 없음.
+  - `stockbot/analysis/refill_company_technicals.py:101,287` — 문서의 `technicals.bar_revision`(일봉 고정)으로 시리즈를 읽어 technicals 를 다시 만든다.
+    조립기 문서는 technicals 를 항상 가지므로 대상 아님; 일봉 고정은 남는다.
+  - `scripts/run_retention.py:134-` — 문서가 참조하는 bar_set_id 를 스윕에서 보호(일봉 고정 계속 참조됨).
+  - Python 생산자 쪽(`daily_history_reuse.py`·`us_research_bundle.py`·`produce_*_company_analysis.py`·`chart_series_store.py`) — Python 생산자와 함께
+    퇴역. stockcore `chart_series_put/get`·`chart_latest_all/point`(`rust/stock-py/src/analysis_io.rs:626-733`)는 그 Python 저장소의 바인딩.
+  - 데스크 차트(`surface_http/analysis/chart.rs`)·리포트 차트(`report/bundle/chart.rs`)는 lake `bars`/`bars_ext`/`bars_rest` 직독 — chart_series 안 읽음.
 - **매물대 구간·Value Area**: `stock_data` 의 `overhead_supply` 는 HEAVY/LIGHT/CLEAR 만, `volume_profile.rs` 는 다른 커널 → Python
   `compute_overhead_supply`(120 세션·빈 너비 max(0.5 ATR, 0.5 %)·현저도 1.5·강도 0.15) 와 `compute_value_area`(70 %) 를 이식한다.
 - **베타**: 벤치마크 = lake D1 SPY(1단 `lake_benchmark` 와 같음), 최소 표본 30.
@@ -155,9 +167,25 @@ GEN = `stockbot/analysis/produce_company_analysis.py`, BUILD = `stockbot/analysi
 6. 전환: 조립기가 모든 구획을 채우면 `company_analysis`·`analysis_requests` 작업을 Rust 로 돌리고 Python 생산자 제거.
    그 전까지는 Python 생산자가 계속 쓴다(구획이 빈 Rust 문서로 덮지 않는다).
 
-## 5. 리드 확인이 필요한 것
+## 5. 리드 결정 (10-15, 병합 54d44df3b)
 
-- **가격 기준**(§2.2): Python 문서의 배당 조정 일봉 → lake 자본조정 일봉(정민님 10-11 정책). 지표 값이 배당만큼 바뀐다.
-- **현재가**: 실시간 KIS REST 없이 lake 의 컷오프 이전 최신 체결(없으면 종가). 문서 갱신 주기가 그 신선도를 정한다.
-- **분봉 고정 제거**: 문서의 1m·5m·15m `chart_series` 고정을 넣지 않는다(차트는 lake bars 직독).
-- **몫**: Finnhub 실적 캘린더 · 공식 섹터를 84 에(같은 HTTP 수집 모양), SEC 쪽 전부와 이식·조립기는 8f.
+1. 가격 기준 = lake D1 자본조정 — 확정, 근거에 기준 표기(§2.2).
+2. 현재가 = 컷오프 이전 lake 정규장 체결, 없으면 종가(CLOSE) — 확정, as-of·상태를 싣고 LIVE 로 보이지 않는다.
+3. 분봉 고정 제거 — 확정(읽는 곳 점검 §2.2: 분봉 고정을 읽는 곳 없음).
+4. 몫 — Finnhub 실적 캘린더·공식 섹터 = 84, SEC 수집·이식·조립기 = 8f.
+
+## 6. 옛 문서와 다른 점 (읽는 쪽 주의)
+
+- technicals·derived_metrics: 자본조정 일봉(배당 미조정) — 옛 문서(KIS MODP=1, 분할·배당 조정)보다 배당락 이전 봉의 값이 배당만큼 높다 → SMA·볼린저·
+  52주 고저·낙폭·ATR 이 그만큼 다르고, RSI·변동성은 배당락 날 하루치만 다르다. 근거 `price_bars` 의 source·blank_reason 이 기준을 말한다.
+- market_snapshot.price: LIVE 없음(REFERENCE·CLOSE 만), as-of = 저장 체결·봉 시각.
+- 분봉 고정(`intraday_bar_revisions`) 없음.
+- financial_periods: `filed < 컷오프 UTC 날짜`(엄격)로 lake 행 선택, IFRS 신고자도 SEC 행(옛 문서는 Finnhub 폴백).
+- 13F: 창이 제출 기한을 다 덮지 않은 분기 = `withheld_periods`(A).
+- 과거 시점 재조립: 모든 원천이 available_at ≤ 컷오프 — 옛 문서의 "현재 응답만, 300 s 가드" 구획(실적 캘린더·공식 섹터)도 과거 컷오프에서 그 시점까지 받은 것만.
+
+## 7. 처음 확인할 것(첫 실행 표본)
+
+- `instrument_reference.v1.board` 의 US 값(NASDAQ/NYSE/AMEX?) — `corp_class` 원천.
+- `ownership.v1` US 행의 보고자 순서(`line_no`) = Form 4 XML 순서인지 — "첫 보고자" 거르기.
+- US 종목의 lake M1 범위(현재가 REFERENCE 가 몇 종목에 생기는지).
