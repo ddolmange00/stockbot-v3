@@ -12,7 +12,7 @@
 |---|---|---|---|
 | ``us_trackers`` | ``luxalgo_mt`` all bundles, last 3 ingestion days | — | daily 02:10 KST (dump CI ≈ 15:15 UTC) |
 | ``us_cot`` | ``cftc_cot`` last 4 report weeks | — | Sat 08:20 KST (Fri 15:30 ET release + margin) |
-| ``us_shint`` | ``finra_shint`` FINRA public settlement-date files, last 45 days | — | daily 07:45 KST |
+| ``us_shint`` | ``stock-filings finra-shint`` (Rust): FINRA public settlement-date files, last 45 days | — | daily 07:45 KST |
 | ``us_cboe`` | ``cboe`` index history + P/C archive, last 10 days | — | Tue-Sat 07:50 KST |
 | ``us_av_est`` | ``av_estimates`` holdings → the runner's US interest → watchlist → US universe, minus symbols fetched within ``--fresh-days`` | ``ALPHA_VANTAGE_API_KEY`` * | daily 09:40 KST (after the 00:00 UTC budget reset) |
 | ``us_fsds`` | ``sec_fsds`` latest quarter on the SEC list + not-yet-received earlier ones (ledger), or ``--period`` | ``SEC_USER_AGENT`` * | 10th of each month 03:30 KST |
@@ -45,6 +45,10 @@ default ``C:\\stock\\bin\\stock-filings.exe``) as a child process over ``--data-
 environment with ``SEC_USER_AGENT`` set to the loaded value (never on its command line); its JSON line goes to the log;
 its exit code is the phase's. Edges go to ``relations source=sec_nport/period=<filing quarter>``; the producer refuses
 until ``stock-filings nport-quarters migrate`` moved the year partitions.
+
+FINRA short interest (company_analysis US port, 8f handover 2026-10-15): ``us_shint`` runs ``stock-filings finra-shint``
+the same way (no names; ``--data-root``, ``--dry-run``) — the same ``features`` ``us_shint`` rows the retired Python
+collector wrote, a job manifest per partition in ``<data-root>/lake/jobs``.
 
 SEC quarters (DAT-24d): the 2026-10-03 run handed ``--period 2026q3`` (the quarter before today) three days after the
 quarter ended and both zips were HTTP 404 — not yet published (SEC posted 2025q4/2026q1/2026q2 1-7 weeks after the quarter
@@ -118,6 +122,8 @@ DEFAULT_AV_CAP = 20
 #: us_nport's producer (Rust) and how long a run may take (up to 5 quarters of ~460 MB zips).
 DEFAULT_FILINGS_BIN = r"C:\stock\bin\stock-filings.exe"
 NPORT_TIMEOUT_S = 7200.0
+#: us_shint's run: four settlement files of ~3 MB and one commit per month.
+SHINT_TIMEOUT_S = 900.0
 
 
 def load_names(
@@ -259,6 +265,18 @@ def nport_argv(args: argparse.Namespace) -> list[str]:
     return argv
 
 
+def shint_argv(args: argparse.Namespace) -> list[str]:
+    """``stock-filings finra-shint`` for this run — the window is the producer's (45 days)."""
+    argv = [args.filings_bin, "finra-shint", "--data-root", args.data_root]
+    if args.dry_run:
+        argv.append("--dry-run")
+    return argv
+
+
+#: phase -> (the Rust producer's argv for this run, its timeout) — phases that run a stock-filings command.
+RUST_PHASES = {"us_nport": (nport_argv, NPORT_TIMEOUT_S), "us_shint": (shint_argv, SHINT_TIMEOUT_S)}
+
+
 def run_binary(argv: list[str], env: Mapping[str, str], timeout_s: float) -> tuple[int, str]:
     """One child process: (exit code, its output). A timeout or a start failure = (-1, why)."""
     try:
@@ -326,10 +344,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="us_av_est: skip symbols fetched within this many days (collector default 7)",
     )
     parser.add_argument(
-        "--data-root", default="data", help="us_nport: the producer's data root (lake/canonical, state)"
+        "--data-root",
+        default="data",
+        help="us_nport/us_shint: the producer's data root (lake/canonical, lake/features, state)",
     )
     parser.add_argument(
-        "--filings-bin", default=DEFAULT_FILINGS_BIN, help="us_nport: the stock-filings executable"
+        "--filings-bin",
+        default=DEFAULT_FILINGS_BIN,
+        help="us_nport/us_shint: the stock-filings executable",
     )
     parser.add_argument("--dry-run", action="store_true", help="collector dry-run (no commit)")
     return parser
@@ -381,8 +403,8 @@ def main(
                 "(neither --env-file nor the process environment has it)"
             )
             return EXIT_USAGE
-        if args.phase == "us_nport":
-            return run_nport(log, environ)
+        if args.phase in RUST_PHASES:
+            return run_rust(log, environ)
         run = collector
         if run is None:
             from stockbot_io.jobs.ingest_open_data import main as run
@@ -409,15 +431,16 @@ def main(
             worst = max(worst, code)
         return worst
 
-    def run_nport(log: JobLog, environ: dict[str, str]) -> int:
-        prefix = f"[{JOB}] {args.phase}/sec_nport:"
+    def run_rust(log: JobLog, environ: dict[str, str]) -> int:
+        prefix = f"[{JOB}] {args.phase}/{sources[0]}:"
         if binary is None and not Path(args.filings_bin).is_file():
             log(f"{prefix} executable not found — {args.filings_bin} (not installed: nothing read)")
             return EXIT_PROVIDER
         child = dict(process)
         child.update(environ)
-        argv = nport_argv(args)
-        code, output = (binary or run_binary)(argv, child, NPORT_TIMEOUT_S)
+        build_argv, timeout_s = RUST_PHASES[args.phase]
+        argv = build_argv(args)
+        code, output = (binary or run_binary)(argv, child, timeout_s)
         for line in output.splitlines():
             if line.strip():
                 log(f"{prefix} {line}")

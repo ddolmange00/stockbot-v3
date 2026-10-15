@@ -615,7 +615,6 @@ def test_symbol_features_daily_kr_status_reads_the_status_dictionary_too():
     [
         ("us_trackers", None, [], []),
         ("us_cboe", None, [], []),
-        ("us_shint", None, [], []),  # DAT-24c: FINRA 공개 파일 — 자격 이름 없음
         ("kr_kofia", {"CUSTOMS_API_KEY": "portal", "KIS_APP_KEY": "main", "TOSS_KEY": "t"},
          ["CUSTOMS_API_KEY"], ["--api-key-env", "CUSTOMS_API_KEY"]),
         ("kr_ksd_slb", {"DATA_GO_KR_API_KEY": "portal", "CUSTOMS_API_KEY": "old", "KRX_OPENAPI_KEY": "k"},
@@ -697,6 +696,26 @@ def test_open_data_nport_runs_the_rust_producer(in_process):
     missing = [*base, "--filings-bin", str(in_process / "no.exe")]
     assert module.main(missing, process_env=process) == 2
     assert "executable not found" in log.read_text(encoding="utf-8")
+
+
+def test_open_data_shint_runs_the_rust_producer(in_process):
+    """us_shint = ``stock-filings finra-shint`` (company_analysis US port, 8f 2026-10-15): no names, the data root
+    and the dry run as given, the child's lines in the job log, its exit code the phase's."""
+    module = _load("open_data")
+    calls: list = []
+    base = ["--phase", "us_shint", "--cwd", str(in_process), "--state-dir", str(in_process / "state")]
+    output = '{"producer": "finra-shint", "rows": 0}'
+    assert module.main(base, binary=_binary(calls, output=output), process_env={"PATH": "p"}) == 0
+    [(argv, env)] = calls
+    assert argv[1:] == ["finra-shint", "--data-root", "data"]
+    assert env == {"PATH": "p"}
+    calls.clear()
+    args = [*base, "--dry-run", "--data-root", "D"]
+    assert module.main(args, binary=_binary(calls, code=2, output=output), process_env={}) == 2
+    assert calls[0][0][1:] == ["finra-shint", "--data-root", "D", "--dry-run"]
+    [log] = (in_process / "state" / "logs" / "open_data").glob("*.log")
+    text = log.read_text(encoding="utf-8")
+    assert "us_shint/finra_shint:" in text and "finra-shint exit=2" in text
 
 
 def test_open_data_takes_a_name_the_file_lacks_from_the_process_environment(in_process):
