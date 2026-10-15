@@ -45,7 +45,7 @@ def job(tmp_path, monkeypatch):
 def test_a_scheduled_run_reads_the_scope_then_fetches_then_produces(job):
     module, calls, _codes, argv, tmp_path = job
     code = module.main([*argv, "--market", "KR", "--runtime-state", "S1", "--runtime-state", "S2",
-                        "--shadow-config", "C1"])  # fmt: skip
+                        "--shadow-config", "C1"], stored_symbols=lambda _root, _market: [])  # fmt: skip
     assert code == module.rd.EXIT_OK
     assert [c[1] for c in calls] == ["interest-symbols", "dart-ownership", "dart-dilution", "dart-risk", "ownership",
                                      "dilution", "risk-factors"]  # fmt: skip
@@ -57,6 +57,41 @@ def test_a_scheduled_run_reads_the_scope_then_fetches_then_produces(job):
     assert calls[3][calls[3].index("--symbols-file") + 1] == scope
     assert calls[4][-4:] == ["--data-root", str(tmp_path / "data"), "--mode", "commit"]
     assert calls[6][:4] == [calls[6][0], "risk-factors", "--market", "KR"]
+
+
+def test_the_scope_adds_the_stored_analyses(job, monkeypatch):
+    """company_analysis port (lead 6e 2026-10-15): the scope = the interest plus the market's stored analyses — the
+    interest order first, no repeats; a lake that cannot be read leaves the interest scope and a partial run."""
+    module, calls, _codes, argv, tmp_path = job
+    scope = tmp_path / "data" / "state" / "ownership" / "scope_KR.txt"
+    original = module.subprocess.run
+
+    def interest_writes(command, **kwargs):
+        if command[1] == "interest-symbols":
+            out = Path(command[command.index("--out") + 1])
+            out.write_text("005930\n000660\n", encoding="utf-8")
+        return original(command, **kwargs)
+
+    monkeypatch.setattr(module.subprocess, "run", interest_writes)
+    asked: list[tuple[Path, str]] = []
+
+    def stored(data_root, market):
+        asked.append((data_root, market))
+        return ["000660", "035720", " 035720 ", "", "247540"]
+
+    run = [*argv, "--market", "KR", "--runtime-state", "S", "--shadow-config", "C"]
+    assert module.main(run, stored_symbols=stored) == module.rd.EXIT_OK
+    assert asked == [(tmp_path / "data", "KR")]
+    assert scope.read_text(encoding="utf-8") == "005930\n000660\n035720\n247540\n"
+    assert calls[1][calls[1].index("--symbols-file") + 1] == str(scope)
+
+    def unreadable(_data_root, _market):
+        raise RuntimeError("lake")
+
+    calls.clear()
+    assert module.main(run, stored_symbols=unreadable) == module.rd.EXIT_PARTIAL
+    assert scope.read_text(encoding="utf-8") == "005930\n000660\n"
+    assert [c[1] for c in calls][:2] == ["interest-symbols", "dart-ownership"]
 
 
 def test_an_unread_scope_fetches_nothing(job):
@@ -127,6 +162,7 @@ def test_an_answered_request_runs_the_ownership_job_for_its_symbol(tmp_path, mon
 
 def test_a_scheduled_us_run_leaves_the_10k_ledgers_to_the_market_wide_job(job):
     module, calls, _codes, argv, _tmp = job
-    code = module.main([*argv, "--market", "US", "--runtime-state", "S", "--shadow-config", "C"])
+    code = module.main([*argv, "--market", "US", "--runtime-state", "S", "--shadow-config", "C"],
+                       stored_symbols=lambda _root, _market: [])  # fmt: skip
     assert code == module.rd.EXIT_OK
     assert [c[1] for c in calls] == ["interest-symbols", "sec-form4", "sec-10k", "ownership"]
