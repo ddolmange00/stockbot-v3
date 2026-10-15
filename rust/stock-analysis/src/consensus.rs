@@ -20,6 +20,11 @@
 //!   finnhub-earnings` keeps in the provider cache (`source=finnhub`, `earnings_<ticker>_<day>`)
 //!   — each fiscal quarter's EPS as reported, the estimate it is measured against and the
 //!   surprise, observed on the read's day.
+//! * US opinion counts ([`finnhub_recommendation`]): Finnhub's `/stock/recommendation` reads
+//!   `stock-filings finnhub-pass` keeps in the provider cache (`source=finnhub`,
+//!   `recommendation_<ticker>_<day>`, a week apart) — each month's count of strong buy, buy, hold,
+//!   sell and strong sell opinions, observed on the read's day (company_analysis US port, 8f
+//!   handover 2026-10-15). A count Finnhub does not state is no row — never a 0.
 //! * KR targets ([`kis`]): the union of KIS `FHKST663300C0` opinions `stock-filings
 //!   kis-consensus` keeps (`source=kis`, `opinions_<code>`) — each firm's opinion and target price
 //!   of the day it was issued, available from when this system first saw it.
@@ -503,6 +508,84 @@ pub mod finnhub {
     }
 }
 
+pub mod finnhub_recommendation {
+    //! Finnhub `/stock/recommendation` (module doc of [`super`]): per element, `period` = the
+    //! month (`YYYY-MM-DD`, Finnhub's first day of it — refused when it is not that form, the
+    //! contract's calendar date), `strongBuy` · `buy` · `hold` · `sell` · `strongSell` the counts
+    //! of opinions that month. A count that is absent, not a number or negative is no row.
+
+    use serde_json::Value;
+
+    use super::{ConsensusRow, Kind, RULE_VERSION};
+    use crate::time::parse_date;
+
+    /// The source id of its rows.
+    pub const SOURCE: &str = "finnhub_recommendation";
+
+    /// The counts: Finnhub field → metric.
+    pub const COUNTS: [(&str, &str); 5] = [
+        ("strongBuy", "strong_buy"),
+        ("buy", "buy"),
+        ("hold", "hold"),
+        ("sell", "sell"),
+        ("strongSell", "strong_sell"),
+    ];
+
+    /// The ticker and day (`YYYYMMDD`) of a kept read's key (`recommendation_<ticker>_<day>`).
+    pub fn key_parts(key: &str) -> Option<(&str, &str)> {
+        let (ticker, day) = key.strip_prefix("recommendation_")?.rsplit_once('_')?;
+        (day.len() == 8 && day.bytes().all(|b| b.is_ascii_digit())).then_some((ticker, day))
+    }
+
+    /// The rows of one read observed on `observed_on` (Date32), received at `available_at_ns`,
+    /// and the number of elements refused (no `YYYY-MM-DD` period).
+    pub fn rows(
+        payload: &Value,
+        instrument: &str,
+        observed_on: i32,
+        available_at_ns: i64,
+        revision: &str,
+        computed_at_ns: i64,
+    ) -> (Vec<ConsensusRow>, usize) {
+        let mut out = Vec::new();
+        let mut refused = 0;
+        for month in payload.as_array().into_iter().flatten() {
+            let period = month["period"].as_str().unwrap_or_default();
+            let calendar = period.len() == 10 && period.as_bytes()[4] == b'-';
+            let Some(period_end) = calendar.then(|| parse_date(period).ok()).flatten() else {
+                refused += 1;
+                continue;
+            };
+            for (field, metric) in COUNTS {
+                let Some(count) = month[field].as_f64().filter(|v| v.is_finite() && *v >= 0.0)
+                else {
+                    continue;
+                };
+                out.push(ConsensusRow {
+                    instrument_id: instrument.to_owned(),
+                    market: "US".to_owned(),
+                    kind: Kind::Recommendation,
+                    period_kind: Some("MONTH".to_owned()),
+                    period_end: Some(period_end),
+                    metric: metric.to_owned(),
+                    stat: "COUNT".to_owned(),
+                    firm: None,
+                    value: Some(count),
+                    text: None,
+                    observed_on,
+                    available_at_ns,
+                    source_id: SOURCE.to_owned(),
+                    source_revision: revision.to_owned(),
+                    currency: None,
+                    rule_version: RULE_VERSION.to_owned(),
+                    computed_at_ns,
+                });
+            }
+        }
+        (out, refused)
+    }
+}
+
 pub mod kis {
     //! KIS `FHKST663300C0` 종목투자의견 rows kept by `stock-filings kis-consensus` (module doc of
     //! [`super`]): `stck_bsop_date` the opinion's day, `mbcr_name` the firm, `invt_opnn` its
@@ -871,6 +954,8 @@ pub struct ConsensusRun {
     pub unresolved: usize,
     /// Responses that were not JSON.
     pub unreadable: usize,
+    /// Recommendation months refused (a period that is not `YYYY-MM-DD`).
+    pub refused_periods: usize,
     /// Instruments written.
     pub instruments: usize,
     /// Rows made.
@@ -1010,6 +1095,42 @@ pub fn produce_us(
                 &entry.cache_key,
                 now_ns,
             );
+            instruments.insert(ticker.to_owned());
+            by_bucket.entry(bucket_of(ticker)).or_default().extend(rows);
+        }
+    }
+    // Finnhub's recommendation reads, each its own observation (`stock-filings finnhub-pass`).
+    for cache_bucket in 0..crate::provider_cache::buckets_of("recommendation") {
+        let cache_partition =
+            format!("source=finnhub/kind=recommendation/bucket={cache_bucket:04}");
+        let (_, cached) = crate::docstore::read::<crate::provider_cache::CacheRow>(
+            lake,
+            &crate::provider_cache::CACHE_SPEC,
+            &cache_partition,
+        )?;
+        for entry in cached {
+            let Some((ticker, day)) = finnhub_recommendation::key_parts(&entry.cache_key) else {
+                continue;
+            };
+            let Ok(observed_on) =
+                crate::time::parse_date(&format!("{}-{}-{}", &day[..4], &day[4..6], &day[6..]))
+            else {
+                continue;
+            };
+            run.responses += 1;
+            let Ok(record) = serde_json::from_str::<Value>(&entry.record) else {
+                run.unreadable += 1;
+                continue;
+            };
+            let (rows, refused) = finnhub_recommendation::rows(
+                &record["payload"],
+                ticker,
+                observed_on,
+                entry.written_at_ns,
+                &entry.cache_key,
+                now_ns,
+            );
+            run.refused_periods += refused;
             instruments.insert(ticker.to_owned());
             by_bucket.entry(bucket_of(ticker)).or_default().extend(rows);
         }

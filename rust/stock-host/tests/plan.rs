@@ -42,9 +42,9 @@ use stock_host::composition::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CAPITAL_BASE_AT_COST, CandidateDirective,
     DesignationGate, GateInput, InstrumentFacts, LiveCaps, MAX_STOP_WIDTH_BP, MacroDial,
     MarkedHolding, PlanAccount, PlanBatch, PlanError, PlanInput, PlanMarket, PlanPolicy,
-    ScoreReading, SetupCapital, SizingContext, SkippedDraft, StarterBatch, StarterDraft,
-    StarterInput, Statistic, UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id, plan,
-    plan_together, rank_of, starter_draft, starter_intent_id, takes_starter,
+    SetupCapital, SizingContext, SkippedDraft, StarterBatch, StarterDraft, StarterInput, Statistic,
+    UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id, plan, plan_together, rank_of,
+    starter_draft, starter_intent_id, takes_starter,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::setup_priority::{PriorityRow, PriorityStatus, SetupPriorityTable};
@@ -62,6 +62,7 @@ use stock_runtime::tape::{DecisionStep, DecisionTape, StepItem, StepKind, TapeLi
 use stock_strategy::accumulate::Grade;
 use stock_strategy::ir::{CompileContext, RuntimeState};
 use stock_strategy::lifecycle::{CandidateRecordWire, CandidateRegistry, DecisionMark, OrderMark};
+use stock_strategy::playbook::Playbook;
 use stock_strategy::registry::store::{ActiveMember, ActiveSet};
 use stock_strategy::swing_ladder::StarterGrade;
 use stock_strategy::{VerifiedPackage, compile_and_lower, load_spkg};
@@ -467,17 +468,49 @@ fn facts(at: i64) -> InstrumentFacts {
         macro_window: MacroDial::Inactive,
         price_band: Err(stock_host::composition::plan::NO_REFERENCE_CLOSE),
         broker_band: None,
-        // One known row so a playbook card has a score (rule .8: no known row = no entry):
-        // RS 11 %p on the 0..20 line = f 0.55, grade B — the base risk the cases size by.
-        score_inputs: vec![(
-            stock_strategy::playbook::score::RS_3M_VS_MARKET_PP,
-            Ok(Statistic(11.0)),
-        )],
-        regime_bucket: Err(("NO_REGIME_FACT", 1)),
-        score_context: Default::default(),
-        resistance_above: Err("NO_CONFLUENCE_FACT"),
         zones: Err("NO_CONFLUENCE_FACT"),
     }
+}
+
+/// The score readings of an instrument of [`facts`] at `at`: one known row so a playbook card
+/// has a score (rule .8: no known row = no entry) — RS 11 %p on the 0..20 line = f 0.55, grade
+/// B, the base risk the cases size by; stated in the layer's RS inputs
+/// (`support/entry_gate.rs` [`entry_gate::ScoreRaw`]), checked against every table's rows.
+fn default_score(at: i64, instrument: &str) -> entry_gate::ScoreRaw {
+    entry_gate::ScoreRaw::of(
+        &entry_gate::ScoreAt {
+            market: MarketId::Kr,
+            instrument,
+            at,
+            entry: None,
+            stop: None,
+            playbook: None,
+        },
+        &[(stock_strategy::playbook::score::RS_3M_VS_MARKET_PP, 11.0)],
+        &[],
+    )
+}
+
+/// The score readings of `KRX:005930`'s C2 T4 draft ([`setup_candidate`] on [`BASE_GEOMETRY`]:
+/// `E` 10,000, `H` 9,500), carded on PB-PULL's table, at `at`: `values` and `causes` each in its
+/// producer's input (`support/entry_gate.rs` [`entry_gate::ScoreRaw`]).
+fn pull_score(
+    at: i64,
+    values: &[(&str, f64)],
+    causes: &[(&str, &str, i64)],
+) -> entry_gate::ScoreRaw {
+    entry_gate::ScoreRaw::of(
+        &entry_gate::ScoreAt {
+            market: MarketId::Kr,
+            instrument: "KRX:005930",
+            at,
+            entry: Some(price(BASE_GEOMETRY.entry)),
+            stop: BASE_GEOMETRY.stop.map(price),
+            playbook: Some(Playbook::Pull),
+        },
+        values,
+        causes,
+    )
 }
 
 fn kr_fees() -> FeeSchedule {
@@ -504,8 +537,8 @@ struct Case {
     /// by pair scope (none by default).
     setup_table: Option<SetupPriorityTable>,
     setup_open: BTreeMap<String, u32>,
-    /// The VI, A16 and A11 answers a case states beside its facts' verdicts
-    /// (`support/entry_gate.rs`).
+    /// The VI, A16 and A11 answers a case states beside its facts' verdicts, and the score
+    /// readings it states (`support/entry_gate.rs`).
     raw: entry_gate::Raw,
 }
 
@@ -625,6 +658,19 @@ impl Case {
             .expect("the instrument has facts")
     }
 
+    /// The raw inputs the gate table and the score read: the case's, every instrument whose
+    /// score readings the case does not state reading [`default_score`]'s — what [`facts`]
+    /// carried.
+    fn raw(&self) -> entry_gate::Raw {
+        let mut raw = self.raw.clone();
+        for instrument in self.market.instruments.keys() {
+            raw.score
+                .entry(instrument.clone())
+                .or_insert_with(|| default_score(self.at, instrument));
+        }
+        raw
+    }
+
     fn registry(&self) -> CandidateRegistry {
         CandidateRegistry::restore(self.records.clone()).expect("the records restore")
     }
@@ -681,7 +727,7 @@ impl Case {
             &self.market,
             self.policy.quote_max_age_ns,
             self.at,
-            &self.raw,
+            &self.raw(),
         );
         let gates = GateInput {
             judgment: entry_gate::judgment(),
@@ -747,7 +793,7 @@ impl Case {
             &self.market,
             self.policy.quote_max_age_ns,
             self.at,
-            &self.raw,
+            &self.raw(),
         );
         let gates = GateInput {
             judgment: entry_gate::judgment(),
@@ -2746,10 +2792,19 @@ fn contest(
         starters.push(case.add_starter(starter.clone()));
     }
     for (instrument, reading) in [("KRX:005930", rs.0), ("KRX:000660", rs.1)] {
-        case.facts(instrument).score_inputs = vec![(
-            stock_strategy::playbook::score::RS_3M_VS_MARKET_PP,
-            Ok(Statistic(reading)),
-        )];
+        let score = entry_gate::ScoreRaw::of(
+            &entry_gate::ScoreAt {
+                market: MarketId::Kr,
+                instrument,
+                at,
+                entry: None,
+                stop: None,
+                playbook: None,
+            },
+            &[(stock_strategy::playbook::score::RS_3M_VS_MARKET_PP, reading)],
+            &[],
+        );
+        case.raw.score.insert(instrument.to_owned(), score);
     }
     let (plans, starts) = case.together(&starters);
     (trigger, starter, plans, starts)
@@ -4672,6 +4727,27 @@ fn a_brokers_daily_limits_that_differ_from_the_rules_are_stated_not_used() {
     }
 }
 
+/// Every PB-PULL row at f = 1 but the 52-week nearness, no-news, breadth and three sector-heat
+/// rows ([`pull_score`]): the zone at `E` (4 evidence, 3 timeframes, hold 1), both trends
+/// `HH_HL`, the tiers `PULLBACK_IN_UPTREND`, the SMA50 slope, the pullback volume 0.4, RS 20 and
+/// 10 %p, the room 3 R. The slope is 6.25 % where the host's input said 5.0 (f = 1 either way, 5
+/// the line's end): the layer reads it as (SMA50 now ÷ then − 1) × 100, which no SMA pair makes
+/// exactly 5.0 (F-20). `regime_index_vs_sma200_pct` is gone: no table reads it and the layer has
+/// no producer of it.
+const BEST_PULL: &[(&str, f64)] = &[
+    ("zone_evidence_count", 4.0),
+    ("zone_timeframe_count", 3.0),
+    ("zone_hold_at_e", 1.0),
+    ("trend_d1_hh_hl", 1.0),
+    ("tiers_alignment_rank", 2.0),
+    ("trend_w1_hh_hl", 1.0),
+    ("trend_sma50_slope_pct", 6.25),
+    ("pullback_volume_ratio", 0.4),
+    ("rs_3m_vs_market_pp", 20.0),
+    ("rs_3m_vs_sector_pp", 10.0),
+    ("next_resistance_r", 3.0),
+];
+
 /// STR-32 §0-2 (정민님 2026-10-13 03:2x): a setup draft's playbook grade picks
 /// one risk step of the base 50 bp — no multiplier chain. C2 T4 (PB-PULL),
 /// limit = E = 10,000, stop 9,500, risk 500:
@@ -4684,79 +4760,72 @@ fn a_brokers_daily_limits_that_differ_from_the_rules_are_stated_not_used() {
 #[test]
 fn a_playbook_grade_steps_the_risk_once() {
     let at = at_default();
-    let best: Vec<ScoreReading> = vec![
-        ("zone_evidence_count", Ok(Statistic(4.0))),
-        ("zone_timeframe_count", Ok(Statistic(3.0))),
-        ("zone_hold_at_e", Ok(Statistic(1.0))),
-        ("trend_d1_hh_hl", Ok(Statistic(1.0))),
-        ("tiers_alignment_rank", Ok(Statistic(2.0))),
-        ("trend_w1_hh_hl", Ok(Statistic(1.0))),
-        ("trend_sma50_slope_pct", Ok(Statistic(5.0))),
-        ("pullback_volume_ratio", Ok(Statistic(0.4))),
-        ("rs_3m_vs_market_pp", Ok(Statistic(20.0))),
-        ("rs_3m_vs_sector_pp", Ok(Statistic(10.0))),
-        ("next_resistance_r", Ok(Statistic(3.0))),
-        ("regime_index_vs_sma200_pct", Ok(Statistic(5.0))),
+    let best = BEST_PULL;
+    let worst: &[(&str, f64)] = &[
+        ("zone_evidence_count", 1.0),
+        ("zone_timeframe_count", 1.0),
+        ("zone_hold_at_e", 0.0),
+        ("trend_d1_hh_hl", 0.0),
+        ("tiers_alignment_rank", 0.0),
+        ("trend_w1_hh_hl", 0.0),
+        ("trend_sma50_slope_pct", 0.0),
+        ("pullback_volume_ratio", 1.0),
+        ("rs_3m_vs_market_pp", 0.0),
+        ("rs_3m_vs_sector_pp", 0.0),
+        ("next_resistance_r", 1.0),
     ];
-    let worst: Vec<ScoreReading> = vec![
-        ("zone_evidence_count", Ok(Statistic(1.0))),
-        ("zone_timeframe_count", Ok(Statistic(1.0))),
-        ("zone_hold_at_e", Ok(Statistic(0.0))),
-        ("trend_d1_hh_hl", Ok(Statistic(0.0))),
-        ("tiers_alignment_rank", Ok(Statistic(0.0))),
-        ("trend_w1_hh_hl", Ok(Statistic(0.0))),
-        ("trend_sma50_slope_pct", Ok(Statistic(0.0))),
-        ("pullback_volume_ratio", Ok(Statistic(1.0))),
-        ("rs_3m_vs_market_pp", Ok(Statistic(0.0))),
-        ("rs_3m_vs_sector_pp", Ok(Statistic(0.0))),
-        ("next_resistance_r", Ok(Statistic(1.0))),
-        ("regime_index_vs_sma200_pct", Ok(Statistic(-5.0))),
-    ];
-    let run = |inputs: &[ScoreReading]| {
+    let run = |values: &[(&str, f64)]| {
         let mut case = setup_case(at);
         case.add_id(
             setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
             BASE_GEOMETRY,
         );
-        case.facts("KRX:005930").score_inputs = inputs.to_vec();
+        case.raw
+            .score
+            .insert("KRX:005930".to_owned(), pull_score(at, values, &[]));
         let batch = case.ok();
         let capital = numbers(capital_links(&batch)[0]);
         (batch.plans[0].intents[0].qty().raw(), capital)
     };
 
     // Nothing known: no score to grade — refused by the coverage, each row saying why.
-    let refused_with = |inputs: &[ScoreReading]| {
+    let refused_with = |values: &[(&str, f64)], causes: &[(&str, &str, i64)]| {
         let mut case = setup_case(at);
         let id = case.add_id(
             setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
             BASE_GEOMETRY,
         );
-        case.facts("KRX:005930").score_inputs = inputs.to_vec();
+        case.raw
+            .score
+            .insert("KRX:005930".to_owned(), pull_score(at, values, causes));
         let row = assert_refused_watching(&case, &id);
         row.missing_condition().unwrap_or_default().to_owned()
     };
-    let condition = refused_with(&[]);
+    let condition = refused_with(&[], &[]);
     assert!(
         condition.starts_with("SCORE_COVERAGE_LOW:0: score_coverage_low PB_PULL"),
         "{condition}"
     );
+    // The layer states every row, each with its own cause: no `STRUCTURE.CONFLUENCE` fact is the
+    // trend row's (FEAT-SCORE-READINGS, F-20: the host's `NO_PRODUCER` here before).
     assert!(
-        condition.contains("score_missing_trend_d1_hh_hl__NO_PRODUCER=1"),
-        "a row nobody states says so: {condition}"
+        condition.contains("score_missing_trend_d1_hh_hl__NO_CONFLUENCE_FACT=1"),
+        "a row with no input says why: {condition}"
     );
     assert!(
         condition.contains("score_missing_zone_evidence_count__NO_CONFLUENCE_FACT=1"),
         "the planner's own zone reading says why it has none: {condition}"
     );
 
-    // A producer that cannot state a reading gives its cause and its number.
-    let condition = refused_with(&[("zone_evidence_count", Err(("D1_HISTORY_SHORT", 37)))]);
+    // A producer that cannot state a reading gives its cause and its number: 37 D1 bars held,
+    // the 52-week row's (F-20: the zone row's own causes carry no number, so the row moved).
+    let condition = refused_with(&[], &[("high52w_nearness", "D1_HISTORY_SHORT", 37)]);
     assert!(
-        condition.contains("score_missing_zone_evidence_count__D1_HISTORY_SHORT=37"),
+        condition.contains("score_missing_high52w_nearness__D1_HISTORY_SHORT=37"),
         "{condition}"
     );
 
-    let (qty, capital) = run(&best);
+    let (qty, capital) = run(best);
     assert_eq!(qty, 124);
     assert_eq!(capital["score_grade_a"], (1, 0));
     assert_eq!(capital["risk_tier_ppm"], (1_250_000, 6));
@@ -4778,7 +4847,9 @@ fn a_playbook_grade_steps_the_risk_once() {
         setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
         BASE_GEOMETRY,
     );
-    case.facts("KRX:005930").score_inputs = worst.clone();
+    case.raw
+        .score
+        .insert("KRX:005930".to_owned(), pull_score(at, worst, &[]));
     let row = assert_refused_watching(&case, &id);
     let condition = row.missing_condition().unwrap_or_default().to_owned();
     assert!(
@@ -4825,45 +4896,44 @@ fn a_support_scenario_is_carded_as_its_playbook_and_says_why() {
 }
 
 /// SB-64 record rows (weight 0): the capital link states every one — a supplied reading at its
-/// scale (`sector_index_intraday_pct` 1.25 % at scale 4 = 12,500), a stated cause with its
-/// number, and `NO_PRODUCER` for one nobody states — and the score is the one without them.
+/// scale (`margin_balance_change_pct` 1.25 % at scale 4 = 12,500), a stated cause with its
+/// number, and the layer's own cause for one whose input it was not handed — and the score is
+/// the one without them.
+///
+/// F-20 (FEAT-SCORE-READINGS): the layer states every record row from its producer's input. The
+/// supplied value is the margin row's, no longer `sector_index_intraday_pct`'s: the sector index
+/// row that states it also states `sector_return_today_pct` in the session (one row, the index
+/// override), a PB-PULL score row, so that record row cannot ride unscored. The investor rows'
+/// unpublished window is `FLOW_NOT_PUBLISHED` (the layer's code, its number the sessions read;
+/// `KRX_NOT_PUBLISHED` was a code no producer writes), and the book rows read `BOOK_UNREADABLE`
+/// (no book handed to the layer) where nobody stated them before (`NO_PRODUCER`).
 #[test]
 fn record_rows_ride_on_the_card_unscored() {
     let at = at_default();
-    let best: Vec<ScoreReading> = vec![
-        ("zone_evidence_count", Ok(Statistic(4.0))),
-        ("zone_timeframe_count", Ok(Statistic(3.0))),
-        ("zone_hold_at_e", Ok(Statistic(1.0))),
-        ("trend_d1_hh_hl", Ok(Statistic(1.0))),
-        ("tiers_alignment_rank", Ok(Statistic(2.0))),
-        ("trend_w1_hh_hl", Ok(Statistic(1.0))),
-        ("trend_sma50_slope_pct", Ok(Statistic(5.0))),
-        ("pullback_volume_ratio", Ok(Statistic(0.4))),
-        ("rs_3m_vs_market_pp", Ok(Statistic(20.0))),
-        ("rs_3m_vs_sector_pp", Ok(Statistic(10.0))),
-        ("next_resistance_r", Ok(Statistic(3.0))),
-        ("regime_index_vs_sma200_pct", Ok(Statistic(5.0))),
-    ];
-    let mut inputs = best.clone();
-    inputs.push(("sector_index_intraday_pct", Ok(Statistic(1.25))));
-    inputs.push(("foreign_net_ratio", Err(("KRX_NOT_PUBLISHED", 1))));
-    let capital = |inputs: &[ScoreReading]| {
+    let mut values = BEST_PULL.to_vec();
+    values.push(("margin_balance_change_pct", 1.25));
+    let capital = |values: &[(&str, f64)], causes: &[(&str, &str, i64)]| {
         let mut case = setup_case(at);
         case.add_id(
             setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
             BASE_GEOMETRY,
         );
-        case.facts("KRX:005930").score_inputs = inputs.to_vec();
+        case.raw
+            .score
+            .insert("KRX:005930".to_owned(), pull_score(at, values, causes));
         numbers(capital_links(&case.ok())[0])
     };
-    let with = capital(&inputs);
-    let without = capital(&best);
-    assert_eq!(with["score_rec_sector_index_intraday_pct"], (12_500, 4));
+    let with = capital(&values, &[("foreign_net_ratio", "FLOW_NOT_PUBLISHED", 1)]);
+    let without = capital(BEST_PULL, &[]);
+    assert_eq!(with["score_rec_margin_balance_change_pct"], (12_500, 4));
     assert_eq!(
-        with["score_rec_missing_foreign_net_ratio__KRX_NOT_PUBLISHED"],
+        with["score_rec_missing_foreign_net_ratio__FLOW_NOT_PUBLISHED"],
         (1, 0)
     );
-    assert_eq!(with["score_rec_missing_book_age_ms__NO_PRODUCER"], (1, 0));
+    assert_eq!(
+        with["score_rec_missing_book_age_ms__BOOK_UNREADABLE"],
+        (1, 0)
+    );
     assert_eq!(with["score_ppm"], without["score_ppm"]);
     assert_eq!(with["score_coverage_ppm"], without["score_coverage_ppm"]);
     // ec: the rule that scored the card, one-hot (`playbook_score.2026-10-13.8` →
@@ -4885,21 +4955,7 @@ fn record_rows_ride_on_the_card_unscored() {
 #[test]
 fn a_watched_card_that_clears_its_rescore_says_so() {
     let at = at_default();
-    let best: Vec<ScoreReading> = vec![
-        ("zone_evidence_count", Ok(Statistic(4.0))),
-        ("zone_timeframe_count", Ok(Statistic(3.0))),
-        ("zone_hold_at_e", Ok(Statistic(1.0))),
-        ("trend_d1_hh_hl", Ok(Statistic(1.0))),
-        ("tiers_alignment_rank", Ok(Statistic(2.0))),
-        ("trend_w1_hh_hl", Ok(Statistic(1.0))),
-        ("trend_sma50_slope_pct", Ok(Statistic(5.0))),
-        ("pullback_volume_ratio", Ok(Statistic(0.4))),
-        ("rs_3m_vs_market_pp", Ok(Statistic(20.0))),
-        ("rs_3m_vs_sector_pp", Ok(Statistic(10.0))),
-        ("next_resistance_r", Ok(Statistic(3.0))),
-        ("regime_index_vs_sma200_pct", Ok(Statistic(5.0))),
-    ];
-    let watched = |inputs: &[ScoreReading]| {
+    let watched = |values: &[(&str, f64)]| {
         let mut case = setup_case(at);
         let id = case.add_id(
             setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
@@ -4910,11 +4966,13 @@ fn a_watched_card_that_clears_its_rescore_says_so() {
             .expect("the draft")
             .notes
             .push(("watch_promoted_on_rescore", 1));
-        case.facts("KRX:005930").score_inputs = inputs.to_vec();
+        case.raw
+            .score
+            .insert("KRX:005930".to_owned(), pull_score(at, values, &[]));
         (case, id)
     };
 
-    let (case, _) = watched(&best);
+    let (case, _) = watched(BEST_PULL);
     let batch = case.ok();
     let capital = numbers(capital_links(&batch)[0]);
     assert_eq!(capital["score_grade_a"], (1, 0));
@@ -4940,26 +4998,27 @@ fn a_watched_card_that_clears_its_rescore_says_so() {
 #[test]
 fn the_grade_orders_setup_and_other_drafts_alike() {
     let at = at_default();
-    let c_grade: Vec<ScoreReading> = vec![
-        ("zone_evidence_count", Ok(Statistic(4.0))),
-        ("zone_timeframe_count", Ok(Statistic(3.0))),
-        ("zone_hold_at_e", Ok(Statistic(1.0))),
-        ("tiers_alignment_rank", Ok(Statistic(0.0))),
-        ("trend_d1_hh_hl", Ok(Statistic(0.0))),
-        ("trend_w1_hh_hl", Ok(Statistic(0.0))),
-        ("trend_sma50_slope_pct", Ok(Statistic(0.0))),
-        ("pullback_volume_ratio", Ok(Statistic(1.0))),
-        ("rs_3m_vs_market_pp", Ok(Statistic(20.0))),
-        ("rs_3m_vs_sector_pp", Ok(Statistic(10.0))),
-        ("next_resistance_r", Ok(Statistic(1.0))),
-        ("regime_index_vs_sma200_pct", Ok(Statistic(-5.0))),
+    let c_grade: &[(&str, f64)] = &[
+        ("zone_evidence_count", 4.0),
+        ("zone_timeframe_count", 3.0),
+        ("zone_hold_at_e", 1.0),
+        ("tiers_alignment_rank", 0.0),
+        ("trend_d1_hh_hl", 0.0),
+        ("trend_w1_hh_hl", 0.0),
+        ("trend_sma50_slope_pct", 0.0),
+        ("pullback_volume_ratio", 1.0),
+        ("rs_3m_vs_market_pp", 20.0),
+        ("rs_3m_vs_sector_pp", 10.0),
+        ("next_resistance_r", 1.0),
     ];
     let mut case = setup_case(at);
     let setup = case.add_id(
         setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
         BASE_GEOMETRY,
     );
-    case.facts("KRX:005930").score_inputs = c_grade;
+    case.raw
+        .score
+        .insert("KRX:005930".to_owned(), pull_score(at, c_grade, &[]));
     let breakout = case.add("KRX:000660", "BASE", BASE_GEOMETRY);
     let (batch, _) = case.run().expect("plans");
     let order: Vec<String> = capital_links(&batch)
@@ -5003,18 +5062,23 @@ fn a_momentum_draft_is_priced_by_its_rule_cap() {
         .expect("candidate id"),
         BASE_GEOMETRY,
     );
-    let facts = case.facts("KRX:005930");
-    facts.family = None;
-    facts.score_inputs = vec![
-        (
-            stock_strategy::playbook::score::CATALYST_TODAY,
-            Ok(Statistic(1.0)),
-        ),
-        (
-            stock_strategy::playbook::score::VWAP_POSITION_SIGMA,
-            Ok(Statistic(1.0)),
-        ),
-    ];
+    case.facts("KRX:005930").family = None;
+    let score = entry_gate::ScoreRaw::of(
+        &entry_gate::ScoreAt {
+            market: MarketId::Kr,
+            instrument: "KRX:005930",
+            at,
+            entry: Some(price(BASE_GEOMETRY.entry)),
+            stop: BASE_GEOMETRY.stop.map(price),
+            playbook: Some(Playbook::Mom),
+        },
+        &[
+            (stock_strategy::playbook::score::CATALYST_TODAY, 1.0),
+            (stock_strategy::playbook::score::VWAP_POSITION_SIGMA, 1.0),
+        ],
+        &[],
+    );
+    case.raw.score.insert("KRX:005930".to_owned(), score);
     let batch = case.ok();
     assert_eq!(intents(&batch), [entry_intent_id(&id, at)]);
     assert_eq!(batch.plans[0].intents[0].limit(), Some(price(10_300)));
@@ -5028,32 +5092,39 @@ fn a_momentum_draft_is_priced_by_its_rule_cap() {
 /// 0.31: zone_evidence_count f 1 (w 70k) + zone_timeframe_count f 1 (w 70k) + zone_hold_at_e f 1
 ///       (w 60k), the other eight known PULL rows f 0 (w 440k), the rest unknown:
 ///       ⌊200,000 × 10⁶ / 640,000⌋ = 312,500 < 350,000 → D
-/// sparse: zone rows (2 × 70k + hold 60k) + rs market (45k) + rs sector (45k) known = 290k < 500k
-///         → B
+/// sparse: zone rows (2 × 70k + hold 60k) at f 1, next_resistance_r (60k), rs market (45k) and
+///         rs sector (45k) at f 0 known = 350k < 500k → B
 /// ```
+///
+/// F-20 (FEAT-SCORE-READINGS): `sparse` states `next_resistance_r` (1 R, f 0) beside the zone
+/// rows — the layer reads both off one `STRUCTURE.CONFLUENCE` fact, so with the zone at `E`
+/// known the room is known too (a band above: its R; none: `NO_BAND_ABOVE`, f 1). Its coverage
+/// is 350,000 where it was 290,000 and its score 571,428 where it was 689,655; the grade (B), the
+/// low coverage and the quantity (100) are the same.
 #[test]
 fn the_entry_threshold_is_a_score_of_point_three_five() {
     let at = at_default();
-    let thirty: Vec<ScoreReading> = vec![
-        ("zone_evidence_count", Ok(Statistic(4.0))),
-        ("zone_timeframe_count", Ok(Statistic(3.0))),
-        ("zone_hold_at_e", Ok(Statistic(1.0))),
-        ("trend_d1_hh_hl", Ok(Statistic(0.0))),
-        ("tiers_alignment_rank", Ok(Statistic(0.0))),
-        ("trend_w1_hh_hl", Ok(Statistic(0.0))),
-        ("trend_sma50_slope_pct", Ok(Statistic(0.0))),
-        ("pullback_volume_ratio", Ok(Statistic(1.0))),
-        ("rs_3m_vs_market_pp", Ok(Statistic(0.0))),
-        ("rs_3m_vs_sector_pp", Ok(Statistic(0.0))),
-        ("next_resistance_r", Ok(Statistic(1.0))),
-        ("regime_index_vs_sma200_pct", Ok(Statistic(-5.0))),
+    let thirty: &[(&str, f64)] = &[
+        ("zone_evidence_count", 4.0),
+        ("zone_timeframe_count", 3.0),
+        ("zone_hold_at_e", 1.0),
+        ("trend_d1_hh_hl", 0.0),
+        ("tiers_alignment_rank", 0.0),
+        ("trend_w1_hh_hl", 0.0),
+        ("trend_sma50_slope_pct", 0.0),
+        ("pullback_volume_ratio", 1.0),
+        ("rs_3m_vs_market_pp", 0.0),
+        ("rs_3m_vs_sector_pp", 0.0),
+        ("next_resistance_r", 1.0),
     ];
     let mut case = setup_case(at);
     let id = case.add_id(
         setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
         BASE_GEOMETRY,
     );
-    case.facts("KRX:005930").score_inputs = thirty;
+    case.raw
+        .score
+        .insert("KRX:005930".to_owned(), pull_score(at, thirty, &[]));
     let row = assert_refused_watching(&case, &id);
     let condition = row.missing_condition().unwrap_or_default().to_owned();
     assert!(
@@ -5062,27 +5133,31 @@ fn the_entry_threshold_is_a_score_of_point_three_five() {
     );
 
     // Rule .8: a coverage under half is recorded, the grade the score's — the zone rows at
-    // f = 1 (70k + 70k + 60k), both RS rows at 0 (90k): 200,000 / 290,000 = 689,655 → B.
-    let sparse: Vec<ScoreReading> = vec![
-        ("zone_evidence_count", Ok(Statistic(4.0))),
-        ("zone_timeframe_count", Ok(Statistic(3.0))),
-        ("zone_hold_at_e", Ok(Statistic(1.0))),
-        ("rs_3m_vs_market_pp", Ok(Statistic(0.0))),
-        ("rs_3m_vs_sector_pp", Ok(Statistic(0.0))),
+    // f = 1 (70k + 70k + 60k), the room and both RS rows at 0 (150k): 200,000 / 350,000 =
+    // 571,428 → B.
+    let sparse: &[(&str, f64)] = &[
+        ("zone_evidence_count", 4.0),
+        ("zone_timeframe_count", 3.0),
+        ("zone_hold_at_e", 1.0),
+        ("next_resistance_r", 1.0),
+        ("rs_3m_vs_market_pp", 0.0),
+        ("rs_3m_vs_sector_pp", 0.0),
     ];
     let mut case = setup_case(at);
     case.add_id(
         setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
         BASE_GEOMETRY,
     );
-    case.facts("KRX:005930").score_inputs = sparse;
+    case.raw
+        .score
+        .insert("KRX:005930".to_owned(), pull_score(at, sparse, &[]));
     let batch = case.ok();
     let capital = numbers(capital_links(&batch)[0]);
     assert_eq!(batch.plans[0].intents[0].qty().raw(), 100);
     assert_eq!(capital["score_grade_b"], (1, 0));
     assert_eq!(capital["score_coverage_low"], (1, 0));
-    assert_eq!(capital["score_coverage_ppm"], (290_000, 6));
-    assert_eq!(capital["score_ppm"], (689_655, 6));
+    assert_eq!(capital["score_coverage_ppm"], (350_000, 6));
+    assert_eq!(capital["score_ppm"], (571_428, 6));
 }
 
 /// The regular session's last minute holds new entries (`SESSION_CLOSING`):

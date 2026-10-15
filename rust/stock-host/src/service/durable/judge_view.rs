@@ -238,6 +238,17 @@ pub(super) fn encode(row: &JudgeViewRow) -> Result<Encoded<'_>, &'static str> {
     })
 }
 
+/// Whether `row` is of the table's contract ([`encode`]'s checks): the runner states a lot one of
+/// whose rows is not as unstated (`JUDGE_VIEW_UNSTATED`) rather than hand the tick a row its
+/// commit refuses whole (safety audit #7 2.7, lead 6e 10-15); the commit stays strict.
+///
+/// # Errors
+///
+/// What of the contract the row breaks.
+pub(crate) fn check(row: &JudgeViewRow) -> Result<(), &'static str> {
+    encode(row).map(|_| ())
+}
+
 /// Replaces every stored row of `subject`'s entity with `rows`, inside the tick's transaction.
 pub(super) fn replace(
     tx: &Transaction<'_>,
@@ -284,8 +295,8 @@ mod tests {
     use rusqlite::Connection;
     use serde_json::json;
 
-    use super::{encode, read, read_instruments, replace};
-    use crate::execution::{JudgeEntityKind, JudgeViewRow, JudgeViewSubject};
+    use super::{check, encode, read, read_instruments, replace};
+    use crate::execution::{JudgeEntityKind, JudgeLastDecision, JudgeViewRow, JudgeViewSubject};
 
     fn row(entity: &str, account: &str, instrument: &str) -> JudgeViewRow {
         JudgeViewRow {
@@ -355,6 +366,28 @@ mod tests {
         assert_eq!(
             indexes,
             ["ix_judge_view_account", "ix_judge_view_instrument"]
+        );
+    }
+
+    /// Safety audit #7 2.7 (lead 6e 10-15): `check` holds a row to the contract the commit
+    /// does — a last decision whose code is no code fails it, the same row with a code passes.
+    #[test]
+    fn a_row_off_the_contract_fails_its_check() {
+        let mut decided = row("lot-a", "KR-1", "KRX:005930");
+        decided.last = Some(JudgeLastDecision {
+            row: "g9".to_owned(),
+            owner: "pm".to_owned(),
+            code: "HOLD".to_owned(),
+            truth: json!({}),
+            at_ns: 1,
+        });
+        assert_eq!(check(&decided), Ok(()));
+        if let Some(last) = decided.last.as_mut() {
+            last.code = "NOT A CODE".to_owned();
+        }
+        assert_eq!(
+            check(&decided),
+            Err("a judge_view row's last decision is not of its contract")
         );
     }
 }

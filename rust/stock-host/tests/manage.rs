@@ -8906,14 +8906,15 @@ fn a_human_limit_reduce_rests_at_its_price_and_a_breach_cancels_it_first() {
 
 // ── a person's ADD and STOP_RAISE (§9-3, U5d / U8) ──────────────────────────────
 
-/// A person's `ADD` of `qty` at `limit` to `lot`, for the day, the runner's fresh bid at the
-/// limit.
+/// A person's `ADD` of `qty` at `limit` to `lot`, for the day, a `LIMIT` (its reservation the
+/// limit), the runner's fresh bid at the limit.
 fn person_add(lot: &Lot, qty: i64, limit: i64) -> HumanAddRequest {
     HumanAddRequest {
         command_id: "cmd-add".to_owned(),
         position_id: lot.position_id.clone(),
         quantity: shares(qty),
         limit: price(limit),
+        reservation: price(limit),
         tif: TimeInForce::Day,
         confirm_high_value: false,
         mark: price(limit),
@@ -10220,7 +10221,9 @@ fn a_take_profits_touch_order_is_withdrawn_while_no_bid_is_known() {
 
 /// Safety audit #6 MED-3 (lead 6e 10-15): a person's add is held to every lot of its pair, as
 /// their entry is — at or under another lot's stop it is refused `BELOW_INVALIDATION` naming that
-/// lot, and beside another lot's armed breach `PROTECTION_DUE`; nothing is sent.
+/// lot, and beside another lot's armed breach `PROTECTION_DUE`; nothing is sent. A market add is
+/// read at its ask as well as its ceiling (safety audit #7 F4): a ceiling above the stop does not
+/// let an ask at it through.
 #[test]
 fn a_persons_add_is_held_to_the_other_lots_of_its_pair() {
     let mut h = Harness::new(&CANONICAL);
@@ -10239,6 +10242,20 @@ fn a_persons_add_is_held_to_the_other_lots_of_its_pair() {
 
     // 1,470: above B's own stop 1,400, not above A's 1,480.
     let (batch, refused) = h.human_add(&person_add(&b, 50, 1_470), at + 2 * NS);
+    assert!(plans(&batch).is_empty(), "nothing sent");
+    let (code, detail) = refused_add(refused);
+    assert_eq!(code, "BELOW_INVALIDATION");
+    assert!(
+        detail.contains(&a.position_id) && detail.contains("1480"),
+        "{detail}"
+    );
+
+    // A market add: its ceiling 1,520 above A's stop, its ask 1,480 — where it would fill — at
+    // it, the bid under.
+    let mut market = person_add(&b, 50, 1_520);
+    market.reservation = price(1_480);
+    market.mark = price(1_475);
+    let (batch, refused) = h.human_add(&market, at + 2 * NS + NS / 2);
     assert!(plans(&batch).is_empty(), "nothing sent");
     let (code, detail) = refused_add(refused);
     assert_eq!(code, "BELOW_INVALIDATION");

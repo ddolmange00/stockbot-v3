@@ -1802,6 +1802,26 @@ args = { detail = "text?" }
 name_exempt = "러너 회차 거부 철자(composition/runner.rs · de 45f8c56a5) — 형제 회차 거부 코드(ACC_INPUTS_NOT_READ · REFERENCE_NOT_READ)와 같은 이름 규칙"
 
 [[reason]]
+code = "HUMAN_ORDER_NOT_READ"
+ko = "사람 주문의 기록을 읽지 못함"
+detail = "이번 회차는 그 사람 주문(진입 · 추가 매수 · 정정 · 취소)을 처리하지 않았다 — 다음 회차가 다시 읽는다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "러너 회차 거부 철자(composition/runner.rs human_orders 단계) — 형제 HUMAN_HANDOFFS_NOT_READ 와 같은 이름 규칙"
+
+[[reason]]
+code = "JUDGE_VIEW_UNSTATED"
+ko = "보유 로트의 판단 표시를 이번 회차에 새로 적지 못함"
+detail = "그 로트의 판단 표시 행이 표의 계약을 벗어나 지난번에 적은 행을 그대로 둔다 — 다른 로트는 이번 회차에 적고, 매매 판단은 이 표시를 읽지 않는다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "러너 회차 거부 철자(composition/runner.rs judge_view 단계 · de c257f22d3) — 형제 회차 거부 코드와 같은 이름 규칙"
+
+[[reason]]
 code = "QUOTE_NOT_READ"
 ko = "시장가 매수의 호가를 읽지 못함"
 detail = "호가 원천을 읽지 못해 이번 회차의 시장가 매수는 호가를 쓸 수 없다는 사유로 거부된다"

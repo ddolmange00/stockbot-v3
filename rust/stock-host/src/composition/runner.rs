@@ -449,9 +449,7 @@ use super::plan::{
     takes_starter,
 };
 use super::regime_basis::{BasisRead, RegimeBasisBook, RegimeBasisTable};
-use super::regular_sessions::{
-    BASELINE_SESSIONS, KrX1Reading, RegularReadReport, RegularSessionBook, RvolBaseline,
-};
+use super::regular_sessions::{KrX1Reading, RegularReadReport, RegularSessionBook, RvolBaseline};
 use super::runner_facts::{HeldFloor, hold_floor};
 use super::runner_inputs::{DesignationReading, LakeInputs};
 use super::scan::{
@@ -1185,39 +1183,6 @@ impl DecisionInputs for JsonlDecisionInputs {
 /// that keeps none answers KR `Unknown { NoSource }` — every new-risk order on
 /// a KR instrument then holds `VI_UNKNOWN` (`STRATEGY.md` §5-1 X-3), exits do
 /// not read it — and the US `NotApplicable`.
-/// SB-64: the book's depth and the session's flow of `instrument` at `now_ns`, read beside its
-/// quote — the depth for the planner's PB-BRK pivot row, and the weight-0 record rows
-/// (`score_inputs::book_flow_readings`). A reader's error is a missing reading, never a refusal:
-/// a record row decides nothing.
-fn book_and_flow(
-    quotes: &mut dyn QuoteSource,
-    market: MarketId,
-    instrument: &str,
-    now_ns: i64,
-) -> (
-    Option<super::quotes::BookDepth>,
-    Vec<super::plan::ScoreReading>,
-) {
-    let book = quotes
-        .book_depth(market, instrument, now_ns)
-        .map_err(|error| error.to_string());
-    let flow = quotes
-        .session_flow(market, instrument, now_ns)
-        .map_err(|error| error.to_string());
-    let readings = super::score_inputs::book_flow_readings(&book, &flow, now_ns)
-        .into_iter()
-        .map(|(id, reading)| {
-            (
-                id,
-                reading
-                    .map(Statistic)
-                    .map_err(|missing| (missing.code, missing.value)),
-            )
-        })
-        .collect();
-    (book.ok().flatten(), readings)
-}
-
 pub trait QuoteSource {
     /// The book of `instrument` as of `at_ns`, when there is one.
     fn quote(
@@ -2207,21 +2172,6 @@ pub(super) struct Session {
     over_ns: i64,
 }
 
-/// The nearest `STRUCTURE.CONFLUENCE` resistance band's low of `view`
-/// (`res1_lo`, af 221b3f23) for the planner's `next_resistance_r`: `Ok(None)`
-/// = the fact states no band above; `Err` = no healthy fact.
-fn resistance_above(view: &TruthView) -> std::result::Result<Option<Price>, &'static str> {
-    let id = CapabilityId("STRUCTURE.CONFLUENCE".to_owned());
-    let healthy = view
-        .capabilities
-        .get(&id)
-        .is_some_and(|state| state.quality == Quality::Healthy);
-    let Some(fact) = view.facts.get(&id).filter(|_| healthy) else {
-        return Err("NO_CONFLUENCE_FACT");
-    };
-    Ok(fact.values.get("res1_lo").copied())
-}
-
 /// Every `STRUCTURE.CONFLUENCE` band of `view` (`in_*`, `sup<k>_*`,
 /// `res<k>_*`, k = 1..5) as `(lo, hi, evidence_n, timeframes)` — the
 /// timeframes counted from its `*_tfs` code (`W1+D1+H1` = 3); a band missing
@@ -2746,7 +2696,7 @@ pub struct Runner {
     regular_read: Vec<(MarketId, RegularReadReport)>,
     /// Instrument → its latest execution-critical market event.
     market_events: BTreeMap<String, i64>,
-    /// `rs_3m_vs_sector_pp`'s member returns (`Runner::rs_readings`), keyed by
+    /// `rs_3m_vs_sector_pp`'s member returns (`Runner::rs_inputs`), keyed by
     /// member, window start and end, and the price basis' generation. A cache.
     rs_member_returns: std::sync::Mutex<RsMemberReturns>,
     /// Where a name's missing minute lane is explained (SB-47 part 2,
@@ -2908,7 +2858,7 @@ pub struct Runner {
     /// local date of the KR session they belong to (a new date clears them).
     discovery_faults_seen: (Option<NaiveDate>, BTreeSet<(String, &'static str)>),
     /// The tick's KR ranking lists, restricted to the KR universe: what the
-    /// planner's score readings read (`score_inputs.rs`).
+    /// score supply's ranking readings read (`Runner::score_market_sources`).
     rank_book: super::ranks::RankBook,
     /// The US has no lists: its book is always `NotApplicable`.
     us_rank_book: super::ranks::RankBook,
@@ -2983,58 +2933,6 @@ fn consolidated_volume(
         .map(|completed| completed.bar.volume())
         .filter(|volume| *volume > 0)
         .map(|volume| volume as f64)
-}
-
-/// The sector index an instrument's sector readings read, or why none: the sector context's pick
-/// (`derive_sector.rs`); without a context (no table), `SECTOR_BASIS_NOT_DECLARED`.
-fn sector_pick(
-    context: Option<&super::derive_sector::SectorContext>,
-) -> std::result::Result<&str, super::score_inputs::Missing> {
-    let undeclared = |detail: &str| super::score_inputs::Missing {
-        code: "SECTOR_BASIS_NOT_DECLARED",
-        value: 1,
-        detail: detail.to_owned(),
-    };
-    match context {
-        Some(context) => match (&context.index, &context.sector_rs_strength) {
-            (Some(index), _) => Ok(index.as_str()),
-            // No index: the pick's cause, which every sector context reading carries.
-            (None, Err(cause)) => Err(cause.clone()),
-            (None, Ok(_)) => Err(undeclared("no sector index picked")),
-        },
-        None => Err(undeclared("the deployment names no sector index table")),
-    }
-}
-
-/// The change of a daily lane's last close over the one before, %; `None` without two positive
-/// closes.
-fn last_return_pct(lane: &super::regime_basis::LaneRead) -> Option<f64> {
-    use stock_data::bar::to_f64;
-    match lane.bars.as_slice() {
-        [.., before, last] if to_f64(before.close()) > 0.0 => {
-            Some((to_f64(last.close()) / to_f64(before.close()) - 1.0) * 100.0)
-        }
-        _ => None,
-    }
-}
-
-/// The decision link's sector stamps (`derive_sector.rs`, recorded only): what the two sector
-/// rows read — `sector_rows_basis_index` with the context's own stamps (`sector_index_<id>`,
-/// `sector_trend_*` …), or `sector_rows_basis_members` when they read the members (no approval,
-/// no index for the sector) beside the context's cause. A deployment without a basis table has
-/// no sector context: nothing is stamped.
-fn sector_stamps(context: Option<&super::derive_sector::SectorContext>) -> Vec<(String, i128, u8)> {
-    let Some(context) = context else {
-        return Vec::new();
-    };
-    let basis = if context.index.is_some() {
-        "sector_rows_basis_index"
-    } else {
-        "sector_rows_basis_members"
-    };
-    let mut stamps = vec![(basis.to_owned(), 1, 0)];
-    stamps.extend(context.stamps.iter().cloned());
-    stamps
 }
 
 /// The deployment's universe of `market`: every instrument its daily feeds
@@ -5283,8 +5181,10 @@ impl Runner {
         market: MarketId,
         instrument: &str,
         now_ns: i64,
-    ) -> std::result::Result<(String, stock_data::regime::Board), super::score_inputs::Missing>
-    {
+    ) -> std::result::Result<
+        (String, stock_data::regime::Board),
+        stock_features::score_inputs::Missing,
+    > {
         let index = self.rs_index(market, instrument, now_ns)?;
         let on_benchmark = self
             .derivation
@@ -9029,10 +8929,27 @@ impl Runner {
         };
         // `AGENTS.md` §2's line on a held pair (owner 10-15, audit #5 MED-2): a person's second
         // entry — or an entry's remainder — buys above every held lot's stop, never into one's
-        // armed breach; below the average is theirs to choose.
-        if let Some((code, why)) =
-            self.manage
-                .pair_buy_refusal(&read.key, instrument_id, entry.plan.reservation_price)
+        // armed breach; below the average is theirs to choose. Each stop is read at the lowest
+        // price the buy takes (safety audit #7 F4, lead 6e 10-15): a market buy's ask under its
+        // ceiling, a `LIMIT`'s limit or — the pair holding a share — the fresh ask under it (a
+        // marketable limit fills at the ask). No fresh ask, the limit alone: a `LIMIT` entry
+        // never waits for a quote.
+        let mut lowest = if entry.reservation.raw() < entry.plan.reservation_price.raw() {
+            entry.reservation
+        } else {
+            entry.plan.reservation_price
+        };
+        if limit.is_some()
+            && self.manage.pair_holds(&read.key, instrument_id)
+            && let Ok(ask) = self.human_ask(read, instrument_id, now_ns, report)
+            && let Ok(ask) = ask.normalize_to(lowest.scale())
+            && ask.raw() < lowest.raw()
+        {
+            lowest = ask;
+        }
+        if let Some((code, why)) = self
+            .manage
+            .pair_buy_refusal(&read.key, instrument_id, lowest)
         {
             return Ok(refused(if code == human::BELOW_INVALIDATION {
                 HumanRefusal::new(human::BELOW_INVALIDATION, why)
@@ -9447,12 +9364,18 @@ impl Runner {
         // add's ceiling at most the upper (audit #4 L7, lead 6e 10-15).
         let band = self.price_band(market, instrument, now_ns).ok();
         // A market buy goes as a `LIMIT` at its ceiling (lead 6e X2), as an entry does.
-        let (limit, evidence) = match limit {
+        let (limit, reservation, evidence) = match limit {
             Some(limit) => {
                 if let Err(refusal) = human::limit_in_band(limit, band) {
                     return Ok(refused(refusal));
                 }
-                (limit, Vec::new())
+                // A marketable limit takes the ask (safety audit #7 F4): its reservation.
+                let ask = quote
+                    .ask()
+                    .normalize_to(limit.scale())
+                    .ok()
+                    .filter(|ask| ask.raw() < limit.raw());
+                (limit, ask.unwrap_or(limit), Vec::new())
             }
             None => {
                 let best = quote.ask();
@@ -9486,7 +9409,7 @@ impl Runner {
                         "TAPE_REFUSED: the market buy's ceiling is not recordable".to_owned(),
                     )));
                 };
-                (ceiling.0, numbers)
+                (ceiling.0, best, numbers)
             }
         };
         // A frame on the account's link: none free, the add waits for the next tick.
@@ -9520,6 +9443,7 @@ impl Runner {
             position_id: position.position_id.clone(),
             quantity: qty,
             limit,
+            reservation,
             tif,
             confirm_high_value: *confirm_high_value,
             mark: quote.bid(),
@@ -9710,11 +9634,8 @@ impl Runner {
         let quote = self.quotes.quote(view.market, instrument, now_ns)?;
         let vi = self.quotes.vi(view.market, instrument, now_ns);
         let broker_band = self.quotes.broker_limits(view.market, instrument, now_ns);
-        let (book, flow) = book_and_flow(self.quotes.as_mut(), view.market, instrument, now_ns);
         let mut facts = self.facts_with(view, instrument, scale, family, now_ns, quote, vi);
         facts.broker_band = broker_band;
-        facts.score_context.book = book;
-        facts.score_inputs.extend(flow);
         Ok(facts)
     }
 
@@ -9732,10 +9653,6 @@ impl Runner {
         vi: ViState,
     ) -> InstrumentFacts {
         let market = view.market;
-        let news = self.no_news_window(market, instrument, now_ns);
-        // The sector index context (`derive_sector.rs`): the two sector rows' index reading
-        // where the table names one, and the recorded-only stamps.
-        let sector_context = self.sector_context(market, instrument, now_ns);
         InstrumentFacts {
             market,
             session: view.session,
@@ -9758,37 +9675,7 @@ impl Runner {
             price_band: self.price_band(market, instrument, now_ns),
             // Set by the caller that reads the book (`instrument_facts`).
             broker_band: None,
-            resistance_above: resistance_above(view),
             zones: confluence_zones(view),
-            // STR-32 §0-2: the readings this runner produces (`score_inputs.rs`),
-            // each a value or its cause code.
-            score_inputs: {
-                let mut readings =
-                    self.score_readings(view, instrument, now_ns, sector_context.as_ref());
-                readings.extend(self.view_readings(view, market, instrument, now_ns));
-                readings.push((
-                    stock_strategy::playbook::score::NO_NEWS_WINDOW,
-                    news.0
-                        .map(Statistic)
-                        .map_err(|missing| (missing.code, missing.value)),
-                ));
-                readings
-            },
-            regime_bucket: super::score_inputs::regime_bucket(view),
-            score_context: super::plan::ScoreContext {
-                d1_recent: {
-                    let d1 = self.d1_held(instrument);
-                    d1[d1
-                        .len()
-                        .saturating_sub(super::score_geometry::BREAKOUT_CONTEXT)..]
-                        .to_vec()
-                },
-                news_window: news.1,
-                rs_benchmark: self.rs_index(market, instrument, now_ns).ok(),
-                // Set by the caller that reads the book (`instrument_facts`).
-                book: None,
-                sector_stamps: sector_stamps(sector_context.as_ref()),
-            },
         }
     }
 
@@ -10074,17 +9961,10 @@ impl Runner {
         let own_lane = lane(instrument);
         let own_series = basis.series(market, instrument, &own_lane, Some(calendar), now_ns);
         let own = own_series.last_segment();
-        let index = self
-            .rs_index(market, instrument, now_ns)
-            .map(|index| {
-                let bars = lane(&index);
-                (index, bars)
-            })
-            .map_err(|missing| Missing {
-                code: missing.code,
-                value: missing.value,
-                detail: missing.detail,
-            });
+        let index = self.rs_index(market, instrument, now_ns).map(|index| {
+            let bars = lane(&index);
+            (index, bars)
+        });
         let sector_peers = (|| {
             let (start, end) = rs_window(own, |_| true)?.ok_or_else(|| Missing {
                 code: "D1_HISTORY_SHORT",
@@ -10151,74 +10031,6 @@ impl Runner {
             own_adjusted_d1: own.to_vec(),
             index,
             sector_peers,
-        }
-    }
-
-    /// The instrument's completed D1 bars held, oldest first.
-    fn d1_held(&self, instrument: &str) -> &[stock_data::bar::Bar] {
-        let len = self.bars.completed_len(instrument, Timeframe::D1);
-        if len == 0 {
-            return &[];
-        }
-        self.bars
-            .bars(instrument, Timeframe::D1, len)
-            .unwrap_or(&[])
-    }
-
-    /// `no_news_window` (`score_geometry.rs`; weight priors §4-3, lead 46 decision (b)) of
-    /// `instrument` at `now_ns`, and the closed-session span it read.
-    fn no_news_window(
-        &self,
-        market: MarketId,
-        instrument: &str,
-        now_ns: i64,
-    ) -> (
-        super::score_inputs::Reading,
-        Option<(chrono::NaiveDate, chrono::NaiveDate)>,
-    ) {
-        use super::score_inputs::Missing;
-        let start = match super::score_geometry::pullback_start_ns(self.d1_held(instrument)) {
-            Ok(start) => start,
-            Err(missing) => return (Err(missing), None),
-        };
-        let from =
-            stock_data::calendar::local_datetime(start, stock_data::calendar::market_tz(market))
-                .date_naive();
-        let (sec, receipts) = if market == MarketId::Us {
-            (
-                self.lake_inputs.sec_filings(instrument, now_ns),
-                self.lake_inputs.sec_receipts(instrument, now_ns),
-            )
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        match disclosure::news_window(
-            self.derivation.as_ref().map(Derivation::acc_inputs),
-            &self.polled_of(market, instrument, now_ns),
-            &sec,
-            &receipts,
-            self.composition.boot.calendar(market),
-            market,
-            instrument,
-            from,
-            now_ns,
-        ) {
-            disclosure::NewsWindow::Unknown { code, detail } => (
-                Err(Missing {
-                    code,
-                    value: 1,
-                    detail,
-                }),
-                None,
-            ),
-            disclosure::NewsWindow::Read {
-                from,
-                through,
-                material,
-            } => (
-                super::score_geometry::no_news_window(material),
-                Some((from, through)),
-            ),
         }
     }
 
@@ -10377,280 +10189,6 @@ impl Runner {
             .and_then(|sector| SectorId::new(sector).ok())
     }
 
-    /// The playbook score's indicator readings of `instrument` at `now_ns`
-    /// (`score_inputs.rs`): the D1 volume ratios, the intraday rank, change and
-    /// VWAP position, and the sector leader rank — each a value or the cause
-    /// code it has none.
-    fn score_readings(
-        &self,
-        view: &TruthView,
-        instrument: &str,
-        now_ns: i64,
-        sector_context: Option<&super::derive_sector::SectorContext>,
-    ) -> Vec<super::plan::ScoreReading> {
-        let market = view.market;
-        use super::score_inputs::{
-            d1_volume_readings, intraday_readings, sector_leader_rank, sector_return,
-        };
-        use chrono::TimeZone;
-        use stock_data::bar::{Bar, to_f64};
-        fn held<'b>(bars: &'b BarStore, instrument: &str, timeframe: Timeframe) -> &'b [Bar] {
-            let len = bars.completed_len(instrument, timeframe);
-            if len == 0 {
-                return &[];
-            }
-            bars.bars(instrument, timeframe, len).unwrap_or(&[])
-        }
-        let d1 = held(&self.bars, instrument, Timeframe::D1);
-        let mut readings = d1_volume_readings(d1);
-        // c2's share (STR-32 §0-2): base geometry, the fire bar's close
-        // location, the M5 reclaim strength, the pullback depth.
-        readings.extend(super::score_geometry::geometry_readings(
-            d1,
-            held(&self.bars, instrument, Timeframe::M5),
-            held(&self.bars, instrument, Timeframe::M1),
-        ));
-        // The market axis: af's REGIME.COMPOSITE and BREADTH.INTERNALS on the view.
-        readings.extend(super::score_inputs::market_readings(view));
-        // Sector heat (정민님 05:3x): the instrument's atlas sector today and its RS.
-        readings.extend(self.sector_heat(market, instrument, now_ns));
-        // The 3-month relative strength over the market and the sector (lead 46: the
-        // producers the weight priors' strongest axis lacked).
-        readings.extend(self.rs_readings(market, instrument, now_ns));
-        // SB-64: the instrument's sector index today, weight-0 record rows (`sector_index.rs`) —
-        // from the book the tick read, through the sector context's pick.
-        let index_book = match market {
-            MarketId::Kr => &self.sector_index_book,
-            MarketId::Us => &self.us_sector_index_book,
-        };
-        let picked = sector_pick(sector_context);
-        readings.extend(super::sector_index::intraday_readings(
-            picked.clone(),
-            index_book,
-            now_ns,
-        ));
-        // SB-64: the investor, program and short flows of the newest published session,
-        // weight-0 record rows (`kr_flow.rs`).
-        readings.extend(super::kr_flow::readings(
-            market,
-            instrument,
-            &self.kr_flow,
-            &self.lake_inputs,
-            d1,
-            now_ns,
-        ));
-        // Where the table names the instrument's sector index (approved), the sector rows read
-        // it instead of the members (`derive_sector.rs`, lead 46 decision A; the sector heat's
-        // today too, lead 46 2026-10-13): the RS rows on its daily lane, today on its intraday
-        // row (`sector_index::sector_today_reading`).
-        if let Some(context) = sector_context.filter(|context| context.index.is_some()) {
-            use stock_strategy::playbook::score::RS_3M_VS_SECTOR_PP;
-            let today = picked.as_ref().ok().map(|index| {
-                super::sector_index::sector_today_reading(
-                    index,
-                    index_book,
-                    self.today_phase(market, now_ns),
-                    self.regime_basis
-                        .sector_lanes(market, now_ns)
-                        .and_then(|lanes| lanes.get(*index).and_then(last_return_pct)),
-                    now_ns,
-                )
-            });
-            for (id, reading) in &mut readings {
-                if *id == RS_3M_VS_SECTOR_PP {
-                    *reading = context.rs_3m_vs_sector_pp.clone();
-                } else if *id == super::score_inputs::SECTOR_RS_STRENGTH {
-                    *reading = context.sector_rs_strength.clone();
-                } else if *id == super::score_inputs::SECTOR_RETURN_TODAY_PCT
-                    && let Some(today) = &today
-                {
-                    *reading = today.clone();
-                }
-            }
-        }
-        let calendar = self.composition.boot.calendar(market);
-        let tz = market_tz(market);
-        let open_ns = calendar
-            .session_hours(local_datetime(now_ns, tz).date_naive())
-            .ok()
-            .and_then(|hours| {
-                let date = local_datetime(now_ns, tz).date_naive();
-                let midnight = tz
-                    .from_local_datetime(&date.and_hms_opt(0, 0, 0)?)
-                    .single()?
-                    .timestamp_nanos_opt()?;
-                midnight.checked_add(
-                    i64::from(hours.regular_open.minutes_since_midnight())
-                        .checked_mul(60_000_000_000)?,
-                )
-            });
-        match open_ns {
-            Some(open_ns) => {
-                let previous_close = d1
-                    .iter()
-                    .rev()
-                    .find(|bar| bar.ts_ns() < open_ns)
-                    .map(|bar| to_f64(bar.close()));
-                let book = match market {
-                    MarketId::Kr => &self.rank_book,
-                    MarketId::Us => &self.us_rank_book,
-                };
-                readings.extend(intraday_readings(
-                    instrument,
-                    held(&self.bars, instrument, Timeframe::M1),
-                    open_ns,
-                    now_ns,
-                    previous_close,
-                    book,
-                ));
-            }
-            None => {
-                for id in [
-                    stock_strategy::playbook::score::INTRADAY_RANK,
-                    stock_strategy::playbook::score::INTRADAY_CHANGE_PCT,
-                    stock_strategy::playbook::score::VWAP_POSITION_SIGMA,
-                ] {
-                    readings.push((
-                        id,
-                        Err(super::score_inputs::Missing {
-                            code: "NO_SESSION_TODAY",
-                            value: 1,
-                            detail: String::new(),
-                        }),
-                    ));
-                }
-            }
-        }
-        let sector = self.sector_of(market, instrument, now_ns);
-        let peers: Vec<Option<f64>> = match &sector {
-            Some(sector) => universe_of(
-                &self.sources,
-                &self.markets,
-                self.derivation.as_ref(),
-                market,
-            )
-            .into_iter()
-            .filter(|peer| *peer != instrument)
-            .filter(|peer| self.sector_of(market, peer, now_ns).as_ref() == Some(sector))
-            .map(|peer| {
-                let len = self.bars.completed_len(peer, Timeframe::D1);
-                self.bars
-                    .bars(peer, Timeframe::D1, len)
-                    .ok()
-                    .and_then(sector_return)
-            })
-            .collect(),
-            None => Vec::new(),
-        };
-        readings.push((
-            stock_strategy::playbook::score::RVOL_TOD,
-            self.rvol_tod(view, instrument, now_ns),
-        ));
-        readings.push((
-            stock_strategy::playbook::score::SECTOR_LEADER_RANK,
-            sector_leader_rank(
-                sector.as_ref().map(SectorId::as_str),
-                sector_return(d1),
-                &peers,
-            ),
-        ));
-        readings
-            .into_iter()
-            .map(|(id, reading)| {
-                (
-                    id,
-                    reading
-                        .map(Statistic)
-                        .map_err(|missing| (missing.code, missing.value)),
-                )
-            })
-            .collect()
-    }
-
-    /// The sector heat readings of `instrument` (`score_inputs.rs`, "Sector heat"): every
-    /// universe member of `market` with its atlas sector, cap, change today (in the session the
-    /// ranking line's, else its HOT M1 over its previous close; outside it the latest session's)
-    /// and 20-session return.
-    fn sector_heat(
-        &self,
-        market: MarketId,
-        instrument: &str,
-        now_ns: i64,
-    ) -> Vec<(&'static str, super::score_inputs::Reading)> {
-        use chrono::TimeZone;
-        use stock_data::bar::to_f64;
-        let calendar = self.composition.boot.calendar(market);
-        let tz = market_tz(market);
-        let date = local_datetime(now_ns, tz).date_naive();
-        // The regular session's `[open, completion)` of today, when it is a session.
-        let bounds = calendar.session_hours(date).ok().and_then(|hours| {
-            let midnight = tz
-                .from_local_datetime(&date.and_hms_opt(0, 0, 0)?)
-                .single()?
-                .timestamp_nanos_opt()?;
-            let at =
-                |minute: u16| midnight.checked_add(i64::from(minute).checked_mul(60_000_000_000)?);
-            Some((
-                at(hours.regular_open.minutes_since_midnight())?,
-                at(hours.session_complete.minutes_since_midnight())?,
-            ))
-        });
-        let open_ns = bounds.map(|(open, _)| open);
-        let in_session = bounds.is_some_and(|(open, close)| open <= now_ns && now_ns < close);
-        let book = match market {
-            MarketId::Kr => &self.rank_book,
-            MarketId::Us => &self.us_rank_book,
-        };
-        let refs = self.grades.references();
-        let members: Vec<super::score_inputs::SectorMember> = universe_of(
-            &self.sources,
-            &self.markets,
-            self.derivation.as_ref(),
-            market,
-        )
-        .into_iter()
-        .map(|id| {
-            let len = self.bars.completed_len(id, Timeframe::D1);
-            let d1 = self.bars.bars(id, Timeframe::D1, len).unwrap_or(&[]);
-            let listing = book.members.get(id);
-            let today_pct = if in_session {
-                let open = open_ns.unwrap_or(now_ns);
-                let previous = d1
-                    .iter()
-                    .rev()
-                    .find(|bar| bar.ts_ns() < open)
-                    .map(|bar| to_f64(bar.close()));
-                listing
-                    .into_iter()
-                    .flatten()
-                    .find_map(|line| line.change_rate.as_deref()?.parse::<f64>().ok())
-                    .or_else(|| {
-                        let last = self.bars.latest_completed(id, Timeframe::M1)?;
-                        let close = previous.filter(|close| *close > 0.0)?;
-                        (last.bar.ts_ns() >= open)
-                            .then(|| (to_f64(last.bar.close()) / close - 1.0) * 100.0)
-                    })
-            } else {
-                match d1 {
-                    [.., before, last] if to_f64(before.close()) > 0.0 => {
-                        Some((to_f64(last.close()) / to_f64(before.close()) - 1.0) * 100.0)
-                    }
-                    _ => None,
-                }
-            };
-            super::score_inputs::SectorMember {
-                instrument: id.to_owned(),
-                sector: super::derive_grade::sector_of(refs, market, id, now_ns),
-                cap: super::derive_grade::market_cap_of(refs, market, id, now_ns),
-                today_pct: today_pct.filter(|change| change.is_finite()),
-                return_pct: super::score_inputs::sector_return(d1).map(|ret| ret * 100.0),
-                listed: listing.is_some(),
-            }
-        })
-        .collect();
-        super::score_inputs::sector_heat_readings(instrument, &members, in_session, book)
-    }
-
     /// The index `instrument`'s `rs_3m_vs_market_pp` is read against at `now_ns` (SB-56): in a
     /// market naming board benchmarks, its board's (`derive_grade::board_of`, as of the
     /// instant — `BOARD_UNKNOWN` without one, `BOARD_UNBENCHMARKED` for a board naming none,
@@ -10660,8 +10198,8 @@ impl Runner {
         market: MarketId,
         instrument: &str,
         now_ns: i64,
-    ) -> std::result::Result<String, super::score_inputs::Missing> {
-        use super::score_inputs::Missing;
+    ) -> std::result::Result<String, stock_features::score_inputs::Missing> {
+        use stock_features::score_inputs::Missing;
         let unnamed = || Missing {
             code: "INDEX_UNNAMED",
             value: 1,
@@ -10689,425 +10227,6 @@ impl Runner {
                 value: 1,
                 detail: format!("{instrument}: board {board} names no benchmark"),
             })
-    }
-
-    /// Where `now_ns` stands to `market`'s regular session of its local date
-    /// (`sector_index::TodayPhase`): the session's `[open, completion)` as `sector_heat` reads
-    /// it; a day without a session is before the open.
-    fn today_phase(&self, market: MarketId, now_ns: i64) -> super::sector_index::TodayPhase {
-        use super::sector_index::TodayPhase;
-        use chrono::TimeZone;
-        let calendar = self.composition.boot.calendar(market);
-        let tz = market_tz(market);
-        let date = local_datetime(now_ns, tz).date_naive();
-        let bounds = calendar.session_hours(date).ok().and_then(|hours| {
-            let midnight = tz
-                .from_local_datetime(&date.and_hms_opt(0, 0, 0)?)
-                .single()?
-                .timestamp_nanos_opt()?;
-            let at =
-                |minute: u16| midnight.checked_add(i64::from(minute).checked_mul(60_000_000_000)?);
-            Some((
-                at(hours.regular_open.minutes_since_midnight())?,
-                at(hours.session_complete.minutes_since_midnight())?,
-            ))
-        });
-        match bounds {
-            Some((open, close)) if open <= now_ns && now_ns < close => TodayPhase::InSession,
-            Some((_, close)) if now_ns >= close => TodayPhase::AfterClose,
-            _ => TodayPhase::BeforeOpen,
-        }
-    }
-
-    /// The sector index context of `instrument` at `now_ns` (`derive_sector.rs`): its sector key
-    /// (KR the `kis_sector_master` code, US the NASDAQ sector) through the deployment's table,
-    /// and the lanes the basis book holds. `None` without a table (no sector context at all).
-    fn sector_context(
-        &self,
-        market: MarketId,
-        instrument: &str,
-        now_ns: i64,
-    ) -> Option<super::derive_sector::SectorContext> {
-        use super::derive_sector::{SectorInputs, sector_context};
-        use super::regime_basis::SectorIndexPick;
-        let table = self.regime_basis.table()?;
-        let refs = self.grades.references();
-        let key = match market {
-            MarketId::Kr => super::derive_grade::sector_code_of(refs, market, instrument, now_ns),
-            _ => super::derive_grade::sector_of(refs, market, instrument, now_ns),
-        };
-        let pick = key.map(|key| table.sector_index_of(market, &key));
-        // The lanes only for a picked index (a pick's cause needs none), built once per lake
-        // generation and knowability span (`RegimeBasisBook::sector_lanes`), not per decision.
-        let lanes = if matches!(pick, Some(SectorIndexPick::Index(_))) {
-            self.regime_basis.sector_lanes(market, now_ns)
-        } else {
-            None
-        };
-        fn lane_of<'l>(
-            lanes: Option<&'l BTreeMap<String, super::regime_basis::LaneRead>>,
-            empty: &'l super::regime_basis::LaneRead,
-            id: &str,
-        ) -> &'l super::regime_basis::LaneRead {
-            lanes.and_then(|lanes| lanes.get(id)).unwrap_or(empty)
-        }
-        let empty = super::regime_basis::LaneRead::default();
-        let held = lanes.as_deref();
-        let indexes: Vec<(&str, &super::regime_basis::LaneRead)> = if held.is_some() {
-            table
-                .sector_indexes(market)
-                .into_iter()
-                .map(|id| (id, lane_of(held, &empty, id)))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let basis = lane_of(held, &empty, table.market_basis(market));
-        let calendar = self.composition.boot.calendar(market);
-        let len = self.bars.completed_len(instrument, Timeframe::D1);
-        let own_lane = self
-            .bars
-            .bars(instrument, Timeframe::D1, len)
-            .map(<[_]>::to_vec)
-            .unwrap_or_default();
-        let own_series =
-            self.price_basis()
-                .series(market, instrument, &own_lane, Some(calendar), now_ns);
-        Some(sector_context(&SectorInputs {
-            market,
-            pick,
-            own: own_series.last_segment(),
-            indexes,
-            basis: (table.market_basis(market), basis),
-            today: local_datetime(now_ns, market_tz(market)).date_naive(),
-            calendar,
-        }))
-    }
-
-    /// `rs_3m_vs_market_pp` and `rs_3m_vs_sector_pp` of `instrument` at `now_ns`
-    /// (`score_geometry.rs`): every lane on its adjusted basis as of the instant,
-    /// the members' returns cached per window and basis generation.
-    fn rs_readings(
-        &self,
-        market: MarketId,
-        instrument: &str,
-        now_ns: i64,
-    ) -> Vec<(&'static str, super::score_inputs::Reading)> {
-        use super::score_geometry::{rs_vs_market, rs_vs_sector, rs_window, window_return_pct};
-        use super::score_inputs::Missing;
-        use stock_strategy::playbook::score::{RS_3M_VS_MARKET_PP, RS_3M_VS_SECTOR_PP};
-        let calendar = self.composition.boot.calendar(market);
-        let lane = |id: &str| -> Vec<stock_data::bar::Bar> {
-            let len = self.bars.completed_len(id, Timeframe::D1);
-            self.bars
-                .bars(id, Timeframe::D1, len)
-                .map(<[_]>::to_vec)
-                .unwrap_or_default()
-        };
-        let basis = self.price_basis();
-        let own_lane = lane(instrument);
-        let own_series = basis.series(market, instrument, &own_lane, Some(calendar), now_ns);
-        let own = own_series.last_segment();
-        let vs_market = self
-            .rs_index(market, instrument, now_ns)
-            .and_then(|index| rs_vs_market(own, &lane(&index), &index));
-        let vs_sector = (|| {
-            let (start, end) = rs_window(own, |_| true)?.ok_or_else(|| Missing {
-                code: "D1_HISTORY_SHORT",
-                value: 0,
-                detail: "no window end".to_owned(),
-            })?;
-            let own_pct = window_return_pct(own, start, end).ok_or_else(|| Missing {
-                code: "D1_NOT_POSITIVE",
-                value: 1,
-                detail: "the window's start close is not positive".to_owned(),
-            })?;
-            let refs = self.grades.references();
-            let sector = super::derive_grade::sector_of(refs, market, instrument, now_ns)
-                .ok_or_else(|| Missing {
-                    code: "SECTOR_UNMAPPED",
-                    value: 1,
-                    detail: format!("{instrument}: no atlas sector as of the decision"),
-                })?;
-            let generation = basis.generation();
-            let mut peers = Vec::new();
-            for peer in universe_of(
-                &self.sources,
-                &self.markets,
-                self.derivation.as_ref(),
-                market,
-            ) {
-                if peer == instrument
-                    || super::derive_grade::sector_of(refs, market, peer, now_ns).as_deref()
-                        != Some(sector.as_str())
-                {
-                    continue;
-                }
-                let Some(cap) = super::derive_grade::market_cap_of(refs, market, peer, now_ns)
-                else {
-                    continue;
-                };
-                let key = (peer.to_owned(), start, end, generation);
-                let cached = self
-                    .rs_member_returns
-                    .lock()
-                    .ok()
-                    .and_then(|cache| cache.get(&key).copied());
-                let ret = match cached {
-                    Some(ret) => ret,
-                    None => {
-                        let peer_lane = lane(peer);
-                        let series = basis.series(market, peer, &peer_lane, Some(calendar), now_ns);
-                        let ret = window_return_pct(series.last_segment(), start, end);
-                        if let Ok(mut cache) = self.rs_member_returns.lock() {
-                            // One trading day's windows at a time, bounded.
-                            if cache.len() > 50_000 {
-                                cache.clear();
-                            }
-                            cache.insert(key, ret);
-                        }
-                        ret
-                    }
-                };
-                if let Some(ret) = ret {
-                    peers.push((cap, ret));
-                }
-            }
-            rs_vs_sector(own_pct, &peers)
-        })();
-        vec![
-            (RS_3M_VS_MARKET_PP, vs_market),
-            (RS_3M_VS_SECTOR_PP, vs_sector),
-        ]
-    }
-
-    /// The time-of-day RVOL of `instrument` at `now_ns` (`score_inputs.rs`,
-    /// STR-32 §0-2 `rvol_tod`): the session's regular volume so far — the
-    /// view's `SESSION.ACTIVITY` — over the mean cumulative regular volume at
-    /// the same offset of its newest [`BASELINE_SESSIONS`] known sessions
-    /// (`regular_sessions.rs` `tod_baseline`, as knowable at the session's
-    /// open); `stock_data::intraday_levels::rvol_time_of_day`, nothing stated
-    /// in the first [`RVOL_TOD_OPENING_FLOOR_NS`].
-    fn rvol_tod(
-        &self,
-        view: &TruthView,
-        instrument: &str,
-        now_ns: i64,
-    ) -> std::result::Result<f64, super::score_inputs::Missing> {
-        use super::derive::{SESSION_ACTIVITY, SESSION_START_NS, SESSION_VOLUME};
-        use super::score_inputs::Missing;
-        let missing = |code: &'static str, detail: String| {
-            Err(Missing {
-                code,
-                value: 1,
-                detail,
-            })
-        };
-        let id = CapabilityId(SESSION_ACTIVITY.to_owned());
-        let quality = view.capabilities.get(&id).map(|state| state.quality);
-        let Some(fact) = view.facts.get(&id) else {
-            return missing("NO_SESSION_ACTIVITY", format!("{instrument}: no fact"));
-        };
-        if quality != Some(Quality::Healthy) {
-            return missing(
-                "SESSION_ACTIVITY_NOT_HEALTHY",
-                format!("{instrument}: {quality:?}"),
-            );
-        }
-        let (Some(volume), Some(start)) = (
-            fact.values.get(SESSION_VOLUME).copied(),
-            fact.values.get(SESSION_START_NS).copied(),
-        ) else {
-            return missing(
-                "NO_SESSION_ACTIVITY",
-                format!("{instrument}: no {SESSION_VOLUME} / {SESSION_START_NS}"),
-            );
-        };
-        let market = view.market;
-        let tz = market_tz(market);
-        let date = local_datetime(start.raw(), tz).date_naive();
-        if date != local_datetime(now_ns, tz).date_naive() {
-            return missing(
-                "NO_SESSION_ACTIVITY",
-                format!("{instrument}: the activity is of {date}"),
-            );
-        }
-        let calendar = self.composition.boot.calendar(market);
-        let Some(cutoff) = liquidity_floor::session_cutoff(calendar, date) else {
-            return missing("CALENDAR_UNKNOWN", format!("{date}"));
-        };
-        let elapsed = now_ns.saturating_sub(start.raw());
-        // On the session's share count (review E-X2, as the RVOL baseline):
-        // the ledger knowable at the cutoff; none read = the profiles as
-        // stored; one that cannot be read is no reading, and says why.
-        let actions = match self.price_basis().share_actions(market, instrument, cutoff) {
-            Some(Err(why)) => {
-                return missing(
-                    "RVOL_TOD_SHARE_ACTIONS_UNREADABLE",
-                    format!("the share actions of {instrument} cannot be read: {why}"),
-                );
-            }
-            actions => actions.and_then(std::result::Result::ok),
-        };
-        let past = match self.regular.tod_baseline_on(
-            market,
-            calendar,
-            instrument,
-            date,
-            cutoff,
-            elapsed,
-            actions.as_ref(),
-        ) {
-            Ok(past) => past,
-            Err((code, value, why)) => {
-                return Err(Missing {
-                    code,
-                    value,
-                    detail: why,
-                });
-            }
-        };
-        match stock_data::intraday_levels::rvol_time_of_day(
-            volume.raw(),
-            &past,
-            elapsed,
-            RVOL_TOD_OPENING_FLOOR_NS,
-            BASELINE_SESSIONS,
-        ) {
-            Ok(Some(rvol)) => Ok(stock_data::bar::to_f64(rvol)),
-            Ok(None) if elapsed < RVOL_TOD_OPENING_FLOOR_NS => missing(
-                "RVOL_TOD_OPENING_FLOOR",
-                format!("{} s into the session", elapsed / 1_000_000_000),
-            ),
-            Ok(None) => missing(
-                "RVOL_TOD_ZERO_BASELINE",
-                format!("no volume at this offset in the {BASELINE_SESSIONS} past sessions"),
-            ),
-            Err(error) => missing("RVOL_TOD_UNREADABLE", error.to_string()),
-        }
-    }
-
-    /// The score readings c2 wires from the view and the disclosure poll
-    /// (STR-32 §0-2, lead 46 split): `trend_d1_hh_hl` / `trend_w1_hh_hl` from
-    /// `STRUCTURE.CONFLUENCE` (af), `trend_sma50_slope_pct` from the D1 bars,
-    /// `catalyst_today` from `disclosure::catalyst` (af) — each a value or its
-    /// cause (`score_geometry.rs`).
-    fn view_readings(
-        &self,
-        view: &TruthView,
-        market: MarketId,
-        instrument: &str,
-        now_ns: i64,
-    ) -> Vec<super::plan::ScoreReading> {
-        use stock_strategy::playbook::score::{
-            CATALYST_TODAY, HIGH52W_NEARNESS, TIERS_ALIGNMENT_RANK, TREND_D1_HH_HL,
-            TREND_SMA50_SLOPE_PCT, TREND_W1_HH_HL,
-        };
-        let id = CapabilityId("STRUCTURE.CONFLUENCE".to_owned());
-        let healthy = view
-            .capabilities
-            .get(&id)
-            .is_some_and(|state| state.quality == Quality::Healthy);
-        let confluence = view.facts.get(&id).filter(|_| healthy);
-        let code = |key: &str| confluence.and_then(|fact| fact.codes.get(key).map(String::as_str));
-        // Rule .7: the structure tiers' alignment (af `STRUCTURE.TIERS`), ranked.
-        let tiers_id = CapabilityId(super::derive::TIERS.to_owned());
-        let tiers = view
-            .facts
-            .get(&tiers_id)
-            .filter(|_| {
-                view.capabilities
-                    .get(&tiers_id)
-                    .is_some_and(|state| state.quality == Quality::Healthy)
-            })
-            .map(|fact| {
-                fact.codes
-                    .get(super::derive_tiers::TIERS_ALIGNMENT)
-                    .map(String::as_str)
-            });
-        let d1 = {
-            let len = self.bars.completed_len(instrument, Timeframe::D1);
-            if len == 0 {
-                &[][..]
-            } else {
-                self.bars
-                    .bars(instrument, Timeframe::D1, len)
-                    .unwrap_or(&[])
-            }
-        };
-        // The day's list read whole (`disclosure.rs` "Catalyst coverage"): KR the DART day-list
-        // receipts, US the instrument's SEC fetch receipts.
-        let kr_lists = if market == MarketId::Kr {
-            self.lake_inputs.kr_list_receipts(now_ns)
-        } else {
-            Vec::new()
-        };
-        let sec = self.receipts_of(market, instrument, now_ns);
-        let catalyst = disclosure::catalyst(
-            self.derivation.as_ref().map(Derivation::acc_inputs),
-            &self.polled_of(market, instrument, now_ns),
-            disclosure::DayReceipts {
-                kr_lists: &kr_lists,
-                sec: &sec,
-            },
-            self.composition.boot.calendar(market),
-            market,
-            instrument,
-            now_ns,
-        );
-        let catalyst = match catalyst {
-            disclosure::CatalystReading::Unknown { .. } => {
-                super::score_geometry::catalyst_today(None, None)
-            }
-            disclosure::CatalystReading::Read {
-                today,
-                covered_through,
-                ..
-            } => super::score_geometry::catalyst_today(
-                Some((
-                    today.len(),
-                    today.iter().any(|hit| hit.classification.severity > 0),
-                )),
-                covered_through,
-            ),
-        };
-        let trend_missing = |key: &str| -> super::score_inputs::Reading {
-            match confluence {
-                None => Err(super::score_inputs::Missing {
-                    code: "NO_CONFLUENCE_FACT",
-                    value: 1,
-                    detail: String::new(),
-                }),
-                Some(_) => super::score_geometry::hh_hl(code(key)),
-            }
-        };
-        [
-            (TREND_D1_HH_HL, trend_missing(super::derive::TREND_D1)),
-            (TREND_W1_HH_HL, trend_missing(super::derive::TREND_W1)),
-            (
-                TIERS_ALIGNMENT_RANK,
-                super::score_geometry::tiers_alignment_rank(tiers),
-            ),
-            (
-                TREND_SMA50_SLOPE_PCT,
-                super::score_geometry::sma50_slope(d1),
-            ),
-            (
-                HIGH52W_NEARNESS,
-                super::score_geometry::high52w_nearness(d1),
-            ),
-            (CATALYST_TODAY, catalyst),
-        ]
-        .into_iter()
-        .map(|(id, reading)| {
-            (
-                id,
-                reading
-                    .map(Statistic)
-                    .map_err(|missing| (missing.code, missing.value)),
-            )
-        })
-        .collect()
     }
 
     /// The market value of every instrument `view`'s account holds (lead 46
@@ -13022,12 +12141,8 @@ impl Runner {
             .get(instrument)
             .filter(|fact| fact.at.decision_at_ns() <= now_ns)
             .map(|fact| fact.family);
-        let (book, flow) =
-            book_and_flow(&mut *run.quotes, preview_account.market, instrument, now_ns);
         let mut facts = self.facts_with(truth, instrument, scale, family, now_ns, quote, vi);
         facts.broker_band = broker_band;
-        facts.score_context.book = book;
-        facts.score_inputs.extend(flow);
         // The gate table's inputs of the instrument, read as its facts were.
         let market = preview_account.market;
         let mut sources = Sources::default();
@@ -15238,9 +14353,10 @@ impl Runner {
     /// order, their JSON with sorted keys: one state is one byte string (a replay compares rows).
     ///
     /// A lot whose rows cannot be stated (its memory does not split, a machine no loaded table
-    /// judges) keeps the rows last committed and is refused into the report
-    /// (`JUDGE_VIEW_UNSTATED`): no decision reads `judge_view`, so the display never holds the
-    /// tick — a lot's own sidecar write is the hard stop it always was (`rows`).
+    /// judges, a row off the table's contract — `judge_view::check`, which the commit holds the
+    /// whole tick to; safety audit #7 2.7) keeps the rows last committed and is refused into the
+    /// report (`JUDGE_VIEW_UNSTATED`): no decision reads `judge_view`, so the display never
+    /// holds the tick — a lot's own sidecar write is the hard stop it always was (`rows`).
     fn judge_view_changes(&self, now_ns: i64, report: &mut TickReport) -> Vec<JudgeViewSubject> {
         let tables = self.manage.table_hashes();
         let mut subjects = Vec::new();
@@ -15268,6 +14384,13 @@ impl Runner {
                         continue;
                     }
                 };
+                if let Some(why) = rows
+                    .iter()
+                    .find_map(|row| crate::service::durable::judge_view::check(row).err())
+                {
+                    report.refuse("judge_view", "JUDGE_VIEW_UNSTATED", format!("{id}: {why}"));
+                    continue;
+                }
                 if let Some(committed) = committed {
                     for row in &mut rows {
                         let before = committed
@@ -16210,10 +15333,6 @@ const SETUP_WAIT_SESSIONS: u64 = 6;
 /// The longest regular session of the markets traded (KRX 09:00–15:30, the
 /// US 09:30–16:00): 390 minutes.
 const REGULAR_SESSION_NS: u64 = 390 * 60 * 1_000_000_000;
-
-/// The opening minutes in which the time-of-day RVOL states nothing: the
-/// opening range's five minutes (`[U]`, STR-32 §2 ORB width).
-const RVOL_TOD_OPENING_FLOOR_NS: i64 = 5 * 60 * 1_000_000_000;
 
 /// [`Runner`]'s `rs_member_returns`: a member's window return by member, window start and end,
 /// and the price basis' generation.

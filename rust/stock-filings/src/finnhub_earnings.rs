@@ -8,8 +8,10 @@
 //! * The instruments: the US instruments with a CIK (`stock_analysis::statements::us::ciks`).
 //! * What is asked ([`plan`]): an instrument never read, then the longest unread one — each read
 //!   again once [`FRESH_DAYS`] passed.
-//! * Pace: the free plan's 60 calls a minute — a request start every [`SPACING`]. A 401 or 403
-//!   (the key refused) or a 429 stops the run.
+//! * Pace: a request start every [`SPACING`] — the free plan's 60 calls a minute is shared with
+//!   `finnhub-pass`, the desk's watchlist news and the US market brief
+//!   ([`crate::finnhub_pass::SPACING`]). A 401 or 403 (the key refused), a 429 or the deadline
+//!   (`--deadline-ns`, the Finnhub job's: no analysis-lake writes in the KR session) stops the run.
 //! * The key (`FINNHUB_API_KEY`, read by name from the env file) rides in the query only: no
 //!   error line carries the URL.
 
@@ -24,8 +26,8 @@ use stock_analysis::provider_cache::{CACHE_SPEC, CacheRow, buckets_of, entry, pu
 
 /// The endpoint.
 pub const URL: &str = "https://finnhub.io/api/v1/stock/earnings";
-/// One request start per this (60 a minute).
-pub const SPACING: Duration = Duration::from_millis(1_100);
+/// One request start per this — the shared Finnhub pace (48 a minute).
+pub const SPACING: Duration = crate::finnhub_pass::SPACING;
 /// An instrument read this many days ago is read again.
 pub const FRESH_DAYS: i64 = 7;
 /// One response's limit.
@@ -105,17 +107,20 @@ pub struct Run {
     pub left: usize,
 }
 
-/// Reads `tickers` (at most `max_calls`) with `token`, keeping each response under `today`'s key.
+/// Reads `tickers` (at most `max_calls`, none started past `deadline_ns`) with `token`, keeping
+/// each response under `today`'s key.
 ///
 /// # Errors
 ///
 /// The cache refused a write (what was written stays).
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     lake: &Path,
     client: &reqwest::Client,
     token: &str,
     tickers: &[String],
     max_calls: usize,
+    deadline_ns: Option<i64>,
     today: NaiveDate,
     now_ns: impl Fn() -> i64,
 ) -> Result<Run, String> {
@@ -126,9 +131,17 @@ pub async fn run(
     let mut pending: Vec<CacheRow> = Vec::new();
     let mut reached = 0;
     for ticker in tickers.iter().take(max_calls) {
-        if run.calls > 0 {
-            tokio::time::sleep(SPACING).await;
+        let spacing = if run.calls > 0 {
+            SPACING
+        } else {
+            Duration::ZERO
+        };
+        let start_at = now_ns().saturating_add(i64::try_from(spacing.as_nanos()).unwrap_or(0));
+        if deadline_ns.is_some_and(|deadline| start_at >= deadline) {
+            run.stopped = Some("DEADLINE");
+            break;
         }
+        tokio::time::sleep(spacing).await;
         reached += 1;
         run.calls += 1;
         let response = client
