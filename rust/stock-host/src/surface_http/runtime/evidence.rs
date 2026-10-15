@@ -54,7 +54,7 @@ const FLAGS: [(&str, &str); 3] = [
 const ABSENT_BECAUSE: &str = "_absent_";
 
 /// The infix of a reasoned blank the sector-context rows stamp in place of a value
-/// (`<subject>_missing__<CODE>`, `composition/derive_sector.rs`): the subject is absent for the
+/// (`<subject>_missing__<CODE>`, `stock_features::sector_context`): the subject is absent for the
 /// cause `CODE`, and the number is that cause's own figure (bars held, sectors counted), kept
 /// as the value.
 const MISSING_BECAUSE: &str = "_missing__";
@@ -86,7 +86,7 @@ const CATEGORIES: [(&str, &[&str]); 12] = [
     ),
     // Which band the PB-PULL hold at E read (`composition/plan.rs`, rule .7, lead 46).
     ("zone_hold_at_e_basis", &["in_band", "side_band"]),
-    // The sector context (`composition/derive_sector.rs`, 5a): which basis the two sector
+    // The sector context (`stock_features::sector_context`, 5a): which basis the two sector
     // rows read, and the sector index's trend label.
     ("sector_rows_basis", &["index", "members"]),
     ("sector_trend", &["bull", "sideways", "bear"]),
