@@ -459,12 +459,16 @@ pub fn fund_holdings(lakes: super::Lakes<'_>, request: &Request) -> Component {
 // ── the section ─────────────────────────────────────────────────────────────────────────────
 
 /// The section of `request` (module doc).
-pub fn load(lakes: super::Lakes<'_>, request: &Request) -> Outcome {
+pub fn load(lakes: super::Lakes<'_>, request: &Request, earnings_history: Component) -> Outcome {
+    let mut earnings_history = Some(earnings_history);
     let components: Vec<Component> = KEYS
         .iter()
         .map(|key| match *key {
             "fails_to_deliver" => fails_to_deliver(lakes, request),
             "fund_holdings" => fund_holdings(lakes, request),
+            "earnings_history" => earnings_history
+                .take()
+                .unwrap_or_else(|| Component::unavailable("earnings_history", NOT_ASSEMBLED, false)),
             other => Component::unavailable(other, NOT_ASSEMBLED, false),
         })
         .collect();
@@ -500,7 +504,11 @@ pub fn section(request: &Request, components: Vec<Component>) -> Outcome {
             PyValue::Dict(d)
         })
         .collect();
-    let snapshot_revision = revision("us_research_", &compact_sorted(&PyValue::List(content)));
+    // `json.dumps(content, sort_keys=True, separators=(",", ":"))`: the default `ensure_ascii`.
+    let snapshot_revision = revision(
+        "us_research_",
+        &crate::py_compat::ascii_escaped(&compact_sorted(&PyValue::List(content))),
+    );
     let mut members: Vec<String> = Vec::new();
     for c in &usable {
         if let Some(r) = &c.revision
