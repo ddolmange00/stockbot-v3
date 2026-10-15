@@ -19,7 +19,7 @@
 - de 에 요청(10-14): 하네스가 부르는 표면(Runner::boot·HostService open·ShadowExecd::new·initialize_accounts·place_instruments·틱/pump) S6 동안 고정, Q1 setup_priority 매칭 축·shadow_config 새 키, Q2 사이드카 변환 설치 진입점(없으면 stockctl 하위 명령 하나 — 설치와 재생 L 이 같은 명령). 결정성 정적 검수(HashMap 순회 → 출력) 리드가 돌리는 중.
 
 ## 0-00. 이어받기 (10-15 밤, 주간 사용 한도 — Opus 재개 10-18 07:00 KST)
-- **통합 머리 = C:\t\6e-int wk/33-tonight-base 3135f6cdc(미빌드)** · lake KNOWN 68 / NO_ROW_RULES 54(`tmp\count_lake2.py <rev>`, 매 병합 뒤) · 레지스트리 2,101 코드 0 오류(84 거울).
+- **통합 머리 = C:\t\6e-int wk/33-tonight-base 61ea3a066(미빌드; 3135f6cdc + 8f company_us 뉴스·consensus·실적 37144cdec)** · 8f 7B 점수 공식 이식 = 검토가 한도로 죽어 미커밋(10-18 뒤 검토 후 커밋) · company_us 아직 미조립: business·disclosures·governance·us_research capital_quality·equity_supply·segment_facts·sector_official(8f SEC 수집기 + 84 공식 기록 뒤) · lake KNOWN 68 / NO_ROW_RULES 54(`tmp\count_lake2.py <rev>`, 매 병합 뒤) · 레지스트리 2,101 코드 0 오류(84 거울).
 - **멈춘 리드 coder 2(한도로 중단, 작업은 디스크에 있음 — 재개 = 같은 agent 에 SendMessage, 없으면 새 coder 가 아래 지점에서)**:
   1. **I1-A HIGH(실거래 ON 차단, 8차 B)** = C:\t\6e-i1a wk/6e-i1a, **미커밋 11파일 575+/158−**(manage.rs·judge/effect.rs·judge/request.rs·runner.rs·durable/tick.rs·gate.toml·catalogue.toml·시험 4) — 마지막 = `rooms()` 를 계좌별로 세고 실거래 자리 도우미 추가 중. 설계 = de.md·이 노트 §0-2 8차 B 줄(관리에 실거래 자리 예산, 프레임마다 차감, 안 맞으면 LIVE_OUTBOX_FULL 보류, 사람 문 같은 예산, tick.rs 는 백스톱). 추가 할 일: 22fbed432 기계 추가 쌍 보류 시험. **반쪽 상태를 통합에 병합하지 말 것.** 재개 전 `git -C C:\t\6e-i1a diff` 로 읽고 이어서.
   2. **venue 8차 B** = wk/6e-livex 병합됨(3135f6cdc): 0d392bbd8(모의 env·cutover 가 TOSS_* 거부)·8455fd3a3(retention 경로)·ec25865d7(자본 조치 → 백업 손절 재기준 또는 보류) — **ec25865d7 의 시험 미작성**, 조사 4개(ClockOrderViolation 시각 기준·모의 venue DISABLED + 보유 상신·live-execd 상태 초기화 뒤 OFF 계좌 ApprovalMissing) 미보고.
