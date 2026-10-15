@@ -4372,9 +4372,17 @@ class InstitutionalOwnershipSnapshot:
     comparable_shares_change_pct: float | None = None
     top_increases: tuple[InstitutionalManagerChange, ...] = field(default_factory=tuple)
     top_decreases: tuple[InstitutionalManagerChange, ...] = field(default_factory=tuple)
+    #: Report periods not counted because the 13F filing windows read do not cover their whole
+    #: filing deadline (period end + 1 … + 45 days) — of the two latest periods past the 48-day
+    #: delay (``stock_analysis::sec_13f``). A missing previous quarter is stated, never blank.
+    withheld_periods: tuple[str, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
         _calendar_date(self.report_period, "institutional report_period")
+        if not isinstance(self.withheld_periods, tuple):
+            raise CompanyAnalysisContractError("institutional withheld_periods must be a tuple")
+        for period in self.withheld_periods:
+            _calendar_date(period, "institutional withheld_period")
         _iso(self.published_through, "institutional published_through")
         _text(self.cusip, "institutional cusip")
         _text(self.source_revision, "institutional source_revision")
@@ -4511,6 +4519,7 @@ class InstitutionalOwnershipSnapshot:
             "comparable_shares_change_pct": self.comparable_shares_change_pct,
             "top_increases": [row.to_dict() for row in self.top_increases],
             "top_decreases": [row.to_dict() for row in self.top_decreases],
+            "withheld_periods": list(self.withheld_periods),
         }
 
     @classmethod
@@ -4546,6 +4555,7 @@ class InstitutionalOwnershipSnapshot:
             top_decreases=tuple(
                 InstitutionalManagerChange.from_dict(row) for row in decreases
             ),
+            withheld_periods=tuple(str(period) for period in raw.get("withheld_periods") or ()),
         )
 
 

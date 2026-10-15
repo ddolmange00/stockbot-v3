@@ -146,7 +146,8 @@ pub fn resolve(
     (resolved, unresolved)
 }
 
-async fn get(
+/// One GET of `url` (the shared SEC pace): its body, or why not.
+pub(crate) async fn get(
     client: &reqwest::Client,
     url: &str,
     user_agent: &str,
@@ -180,13 +181,17 @@ async fn get(
 }
 
 /// A downloaded data set.
-struct Fetched {
-    received_ns: i64,
-    sha256: String,
-    last_modified_ns: Option<i64>,
+pub(crate) struct Fetched {
+    /// When the body was received.
+    pub(crate) received_ns: i64,
+    /// Its sha256 (hex).
+    pub(crate) sha256: String,
+    /// Its `Last-Modified`.
+    pub(crate) last_modified_ns: Option<i64>,
 }
 
-async fn download(
+/// `url` streamed to `dest` (the shared SEC pace), hashed on the way.
+pub(crate) async fn download(
     client: &reqwest::Client,
     url: &str,
     user_agent: &str,
@@ -243,7 +248,8 @@ async fn download(
     })
 }
 
-fn sha256_file(path: &Path) -> Result<String, String> {
+/// The sha256 (hex) of a file.
+pub(crate) fn sha256_file(path: &Path) -> Result<String, String> {
     let mut file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut hash = Sha256::new();
     std::io::copy(&mut file, &mut hash).map_err(|e| format!("{}: {e}", path.display()))?;
