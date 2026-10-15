@@ -80,6 +80,7 @@ pub mod staging;
 pub mod statements;
 pub mod table;
 pub mod tag_edge;
+pub mod us_official_records;
 pub mod time;
 pub mod us_core_screen;
 pub mod us_core_screen_forward;

@@ -16,6 +16,14 @@
 //!      symbols resolved through the US symbol master at the run's start; keyless; a job manifest
 //!      per partition; --dry-run reads and counts, prints the manifests, no commit — the
 //!      open_data job's us_regsho phase)
+//! stock-filings official-records --data-root <data> [--env-file <env>] [--symbols-file <file>]
+//!     [--max-calls 900] [--deadline-ns N] [--dry-run]
+//!     (the US company-analysis coverage's official-sector records, a week apart per ticker and
+//!      source: ClinicalTrials.gov + openFDA when the sector/industry is health, USAspending when
+//!      federal -> analysis us_official_records.v1; the sponsor/recipient matched to the
+//!      reference name as the Python did; SEC_USER_AGENT as the User-Agent, from the env file
+//!      else this process's environment, never printed; --dry-run plans, no call — the open_data
+//!      job's us_official phase)
 //! stock-filings ir-notices --data-root <data> --env-file <env> [--days 7] [--max-calls 200]
 //!     [--dry-run]
 //!     (the DART poll's 기업설명회(IR)개최 filings of the last days not yet read -> their
@@ -147,7 +155,9 @@ use std::time::Duration;
 const USAGE: &str = "stock-filings treasury-yields --data-root <data> [--years 2026,2025] \
                      [--dry-run] | stock-filings finra-shint --data-root <data> [--days 45] \
                      [--dry-run] | stock-filings finra-regsho --data-root <data> [--days 14] \
-                     [--dry-run] | stock-filings ir-notices --data-root <data> --env-file <env> \
+                     [--dry-run] | stock-filings official-records --data-root <data> \
+                     [--env-file <env>] [--symbols-file <file>] [--max-calls 900] \
+                     [--deadline-ns N] [--dry-run] | stock-filings ir-notices --data-root <data> --env-file <env> \
                      [--days 7] [--max-calls 200] [--dry-run] | stock-filings dart-statements \
                      --data-root <data> --env-file <env> [--max-calls 2000] [--dry-run] | \
                      stock-filings sec-facts --data-root <data> --env-file <env> \
@@ -196,6 +206,7 @@ fn main() -> ExitCode {
     match args.next().as_deref() {
         Some("treasury-yields") => treasury_yields(args),
         Some("finra-shint") => finra(args, false),
+        Some("official-records") => official_records(args),
         Some("finra-regsho") => finra(args, true),
         Some("ir-notices") => ir_notices(args),
         Some("dart-statements") => dart_statements(args),
@@ -353,6 +364,193 @@ fn finra_run(
         "listed": received.listed, "files": received.files.len(), "calls": received.calls,
     });
     delivery.deliver(built, read, &now_ns, out)
+}
+
+/// `official-records` (module doc, `stock_filings::official_records`): exit 0 = done (a deadline
+/// stop included) · 2 = a read failed (an unresolved ticker is a stated read, not a failure) or no
+/// User-Agent · 3 = the lake · 1 = usage.
+#[allow(clippy::too_many_lines)]
+fn official_records(mut args: impl Iterator<Item = String>) -> ExitCode {
+    use stock_filings::official_records::{TIMEOUT, identities, plan, run};
+
+    let (mut data_root, mut env_file, mut symbols_file) =
+        (None::<PathBuf>, None::<PathBuf>, None::<PathBuf>);
+    let (mut max_calls, mut deadline_ns, mut dry_run) = (900_usize, None::<i64>, false);
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--data-root" => data_root = args.next().map(PathBuf::from),
+            "--env-file" => env_file = args.next().map(PathBuf::from),
+            "--symbols-file" => symbols_file = args.next().map(PathBuf::from),
+            "--max-calls" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
+                Some(value) if value > 0 => max_calls = value,
+                _ => {
+                    eprintln!("--max-calls needs a positive count; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--deadline-ns" => match args.next().and_then(|v| v.parse::<i64>().ok()) {
+                Some(value) => deadline_ns = Some(value),
+                None => {
+                    eprintln!("--deadline-ns needs an instant (UTC ns); {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--dry-run" => dry_run = true,
+            other => {
+                eprintln!("unknown flag {other}; {USAGE}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let Some(data_root) = data_root else {
+        eprintln!("--data-root required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    let lake = data_root.join("lake").join("analysis");
+    let lake_error = |why: String| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "official-records", "lake_error": why})
+        );
+        ExitCode::from(3)
+    };
+    let analysed: Vec<String> = match stock_analysis::deep::index(&lake, "US") {
+        Ok(index) => index.into_iter().map(|identity| identity.symbol).collect(),
+        Err(e) => return lake_error(format!("analysis_deep US: {e}")),
+    };
+    let interest = match &symbols_file {
+        Some(path) => match stock_filings::scope::read_symbols(path) {
+            Ok(symbols) => symbols,
+            Err(why) => {
+                eprintln!("--symbols-file unreadable: {why}");
+                return ExitCode::from(1);
+            }
+        },
+        None => Vec::new(),
+    };
+    let tickers = stock_filings::finnhub_pass::coverage(analysed, interest);
+    let started = now_ns();
+    let this_month = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(started).date_naive();
+    let last_month = chrono::Datelike::with_day(&this_month, 1)
+        .and_then(|first| first.pred_opt())
+        .unwrap_or(this_month);
+    let months = [
+        last_month.format("%Y-%m").to_string(),
+        this_month.format("%Y-%m").to_string(),
+    ];
+    let references = match stock_analysis::compute::read_references(&lake, "US", &months) {
+        Ok(rows) => rows,
+        Err(e) => return lake_error(format!("instrument_reference US: {e}")),
+    };
+    let names = identities(&references, started);
+    drop(references);
+    let held = match stock_analysis::us_official_records::read_days(&lake) {
+        Ok(held) => held,
+        Err(e) => return lake_error(format!("us_official_records: {e}")),
+    };
+    let today = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(started)
+        .with_timezone(&chrono_tz::America::New_York)
+        .date_naive();
+    let planned = plan(&tickers, &names, &held, today);
+    let reads: usize = planned.iter().map(|(_, sources)| sources.len()).sum();
+    if dry_run || planned.is_empty() {
+        println!(
+            "{}",
+            serde_json::json!({
+                "producer": "official-records", "coverage": tickers.len(),
+                "identified": names.len(), "planned": planned.len(), "reads": reads,
+                "dry_run": dry_run,
+            })
+        );
+        return ExitCode::SUCCESS;
+    }
+    let source_error = |why: &str| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "official-records", "error": why})
+        );
+        ExitCode::from(2)
+    };
+    // The User-Agent (an operator contact) is read by name — the env file's, else this process's —
+    // and goes into the header only.
+    let from_file = env_file
+        .as_ref()
+        .and_then(|path| stock_stream::config::EnvFile::read(path).ok())
+        .and_then(|file| file.get("SEC_USER_AGENT").map(str::trim).map(str::to_owned));
+    let Some(user_agent) = from_file
+        .or_else(|| {
+            std::env::var("SEC_USER_AGENT")
+                .ok()
+                .map(|v| v.trim().to_owned())
+        })
+        .filter(|agent| !agent.is_empty())
+    else {
+        return source_error("SEC_USER_AGENT_MISSING");
+    };
+    let runtime = match runtime() {
+        Ok(runtime) => runtime,
+        Err(code) => return code,
+    };
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(TIMEOUT)
+        .user_agent(user_agent)
+        .build()
+    else {
+        return source_error("OFFICIAL_HTTP_CLIENT");
+    };
+    let canonical = data_root.join("lake").join("canonical");
+    let master = match stock_symbol::arrow_io::load_committed(
+        &canonical,
+        stock_domain::market::MarketId::Us,
+    ) {
+        Ok(master) => master,
+        Err(e) => return lake_error(format!("US symbol master: {e}")),
+    };
+    let resolve = |ticker: &str, at_ns: i64| {
+        use stock_symbol::{Resolution, ResolveQuery, Resolver};
+        match master.resolve(&ResolveQuery::any_venue("kis", ticker, at_ns)) {
+            Resolution::Resolved { instrument, .. } => Ok(instrument.as_str().to_owned()),
+            other => Err(other.code().to_owned()),
+        }
+    };
+    let mut done = runtime.block_on(run(
+        &client,
+        &planned,
+        &names,
+        max_calls,
+        deadline_ns,
+        today,
+        started,
+        resolve,
+        now_ns,
+    ));
+    let rows = std::mem::take(&mut done.rows);
+    let row_count = rows.len();
+    let commits = match stock_analysis::us_official_records::commit(&lake, rows) {
+        Ok(commits) => commits,
+        Err(e) => return lake_error(format!("us_official_records: {e}")),
+    };
+    println!(
+        "{}",
+        serde_json::json!({
+            "producer": "official-records", "coverage": tickers.len(),
+            "identified": names.len(), "planned": done.planned, "reads": done.reads,
+            "calls": done.calls, "records": done.records, "failed": done.failed,
+            "stopped": done.stopped, "left": done.left, "rows": row_count,
+            "commits": commits.iter().map(|c| serde_json::json!({
+                "partition": c.partition, "generation": c.generation, "written": c.written,
+            })).collect::<Vec<_>>(),
+        })
+    );
+    let failed = done
+        .failed
+        .keys()
+        .any(|why| why != stock_analysis::us_official_records::UNRESOLVED);
+    if !failed && matches!(done.stopped, None | Some("DEADLINE")) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    }
 }
 
 /// `treasury-yields` (module doc).

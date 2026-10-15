@@ -688,7 +688,9 @@ fn the_symbol_master_dataset_is_registered() {
             // SEC fails-to-deliver daily balances.
             "sec_ftd_balances",
             // The US company news (Finnhub /company-news items and reads).
-            "company_news"
+            "company_news",
+            // The US official-sector records (ClinicalTrials.gov, openFDA, USAspending).
+            "us_official_records"
         ]
     );
     schema::check_schema_version("symbol_master", schema::SYMBOL_MASTER_V1)
