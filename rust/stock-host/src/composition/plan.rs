@@ -2066,9 +2066,12 @@ pub(crate) struct Sized {
     pub(crate) adv_cap_qty: Option<i64>,
     /// A replay without a quote passed the spread gate unobserved.
     pub(crate) spread_unobserved: bool,
-    /// A replay with no VI recorded passed the X-3 gate unobserved.
+    /// A replay with no VI recorded passed the X-3 gate unobserved: the gate's
+    /// `vi_unobserved` over the layer's `vi_state`, stamped by the gate (`gate::decide`).
     pub(crate) vi_unobserved: bool,
-    /// A replay with no designation recorded passed the A16 gate unobserved.
+    /// A replay with no designation recorded passed the A16 gate unobserved: the gate's
+    /// `designation_unobserved` over the layer's `designation_state`, stamped as
+    /// `vi_unobserved` is.
     pub(crate) designation_unobserved: bool,
     /// What the §5-3 axes and the §9 dial read (`ContextAxes::evidence`).
     pub(crate) evidence: Vec<(Cow<'static, str>, i128, u8)>,
@@ -3357,22 +3360,6 @@ fn stop_refusal(entry: &Prepared<'_>, usable: &Usable<'_>) -> Option<Refusal> {
     })
 }
 
-/// A replay passed the A16 gate with no designation recorded (gate 3).
-fn designation_unobserved(designation: &DesignationGate) -> bool {
-    matches!(
-        designation,
-        DesignationGate::Unknown {
-            observed: false,
-            ..
-        }
-    )
-}
-
-/// A replay passed the X-3 gate with no VI recorded (gate 3).
-fn vi_unobserved(vi: ViState) -> bool {
-    matches!(vi, ViState::Unknown { .. })
-}
-
 /// Gates 4 and 5: the limit, the stop's width, reward/risk and the size the
 /// 1R budget, ADV and the notional cap leave (module doc, "Sizing"); a setup
 /// ladder pair's are [`size_setup_ladder`]'s.
@@ -3648,8 +3635,9 @@ fn size_tiered(
         fee_budget,
         adv_cap_qty,
         spread_unobserved: facts.quote.is_none(),
-        vi_unobserved: vi_unobserved(facts.vi),
-        designation_unobserved: designation_unobserved(&facts.designation),
+        // The gate stamps the replay's exemptions its row took (`gate::decide`).
+        vi_unobserved: false,
+        designation_unobserved: false,
         ladder: None,
     }))
 }
@@ -3837,8 +3825,9 @@ fn size_setup_ladder(
             .map(|order_cap| i64::try_from(order_cap / line_raw).map_err(internal))
             .transpose()?,
         spread_unobserved: facts.quote.is_none(),
-        vi_unobserved: vi_unobserved(facts.vi),
-        designation_unobserved: designation_unobserved(&facts.designation),
+        // The gate stamps the replay's exemptions its row took (`gate::decide`).
+        vi_unobserved: false,
+        designation_unobserved: false,
         ladder: Some(Box::new(LadderSized {
             plan: StarterPlan {
                 budget_1r: money(budget)?,
@@ -4040,8 +4029,9 @@ fn size_profile_ladder(
             .map(|order_cap| i64::try_from(order_cap / line_raw).map_err(internal))
             .transpose()?,
         spread_unobserved: facts.quote.is_none(),
-        vi_unobserved: vi_unobserved(facts.vi),
-        designation_unobserved: designation_unobserved(&facts.designation),
+        // The gate stamps the replay's exemptions its row took (`gate::decide`).
+        vi_unobserved: false,
+        designation_unobserved: false,
         ladder: Some(Box::new(LadderSized {
             plan: StarterPlan {
                 budget_1r: money(ladder.planned_risk)?,
@@ -5117,6 +5107,19 @@ struct StarterSized {
     x_numbers: Vec<(&'static str, i128)>,
 }
 
+// The request the gate stamps with the replay's exemptions its row took (`gate::decide`).
+impl AsMut<Sized> for Sized {
+    fn as_mut(&mut self) -> &mut Sized {
+        self
+    }
+}
+
+impl AsMut<Sized> for StarterSized {
+    fn as_mut(&mut self) -> &mut Sized {
+        &mut self.sized
+    }
+}
+
 /// Plans the tick's starters (`STRATEGY.md` §5-2 스타터 + 사다리) for one
 /// account — the same gates a trigger passes (module doc, "Gates"), every
 /// one, and then:
@@ -6027,8 +6030,9 @@ fn size_starter_tiered(
             fee_budget,
             adv_cap_qty,
             spread_unobserved: facts.quote.is_none(),
-            vi_unobserved: vi_unobserved(facts.vi),
-            designation_unobserved: designation_unobserved(&facts.designation),
+            // The gate stamps the replay's exemptions its row took (`gate::decide`).
+            vi_unobserved: false,
+            designation_unobserved: false,
             ladder: None,
         },
         starter: StarterPlan {
@@ -6286,8 +6290,9 @@ fn size_starter_x(
                 .map(|order_cap| i64::try_from(order_cap / limit_raw).map_err(internal))
                 .transpose()?,
             spread_unobserved: facts.quote.is_none(),
-            vi_unobserved: vi_unobserved(facts.vi),
-            designation_unobserved: designation_unobserved(&facts.designation),
+            // The gate stamps the replay's exemptions its row took (`gate::decide`).
+            vi_unobserved: false,
+            designation_unobserved: false,
             ladder: None,
         },
         starter: StarterPlan {
