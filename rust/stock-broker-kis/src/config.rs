@@ -13,6 +13,8 @@
 //!
 //! * a key of another KIS namespace — `KIS_APP_*` (the trade runner's key),
 //!   `KIS_QUOTE_*` (the quote-split key), `KIS_ACCOUNT*` (a trading account);
+//! * another broker's key — `TOSS_*` (the Toss live credential, whose own file
+//!   the live execd reads; 8th audit part B);
 //! * a live-trading lock or switch anywhere in a key — `ENABLE_TRADING`,
 //!   `CONFIRM_LIVE_TRADING`, `LIMITED_LIVE` (matched as substrings,
 //!   case-insensitively, so a prefixed or renamed variant trips too): this
@@ -24,7 +26,7 @@
 //! * the same key twice;
 //! * a blank required value, or `KIS_PAPER_ENV` other than `paper`.
 //!
-//! Keys outside the `KIS_` prefix are ignored. `KIS_PAPER_HTS_ID` is
+//! Other keys outside the `KIS_` prefix are ignored. `KIS_PAPER_HTS_ID` is
 //! optional: absent **or blank** both mean "no execution-notice
 //! subscription", because the committed template carries it blank.
 //!
@@ -80,6 +82,13 @@ pub const ALLOWED_KEYS: [&str; 7] = [
 
 /// Prefixes of other KIS credential namespaces.
 const FOREIGN_PREFIXES: [&str; 3] = ["KIS_APP_", "KIS_QUOTE_", "KIS_ACCOUNT"];
+
+/// Prefixes of other brokers' credential namespaces (8th audit part B, LOW): the
+/// Toss live keys (`TOSS_CLIENT_ID`, `TOSS_CLIENT_SECRET`, `stock-broker-toss`) are
+/// real-money trading keys and live in their own `[[live]]` env file; a paper file
+/// that holds any `TOSS_*` key is refused. Toss is the one other broker this tree
+/// has a client for.
+const FOREIGN_BROKER_PREFIXES: [&str; 1] = ["TOSS_"];
 
 /// Live-trading locks and switches, matched anywhere in a key.
 const LIVE_MARKERS: [&str; 3] = ["ENABLE_TRADING", "CONFIRM_LIVE_TRADING", "LIMITED_LIVE"];
@@ -197,6 +206,11 @@ fn guard_keys(lines: &EnvLines) -> Result<(), KisError> {
             .find(|prefix| upper.starts_with(*prefix))
         {
             refused.push(format!("{key} (foreign namespace {prefix}*)"));
+        } else if let Some(prefix) = FOREIGN_BROKER_PREFIXES
+            .iter()
+            .find(|prefix| upper.starts_with(*prefix))
+        {
+            refused.push(format!("{key} (another broker's keys {prefix}*)"));
         } else if upper.starts_with(KIS_PREFIX) && !ALLOWED_KEYS.contains(&key.as_str()) {
             refused.push(format!("{key} (unknown KIS_* key)"));
         }
@@ -548,6 +562,10 @@ UNRELATED_SETTING=whatever
             "KIS_PAPER_BASE_URL=https://openapi.koreainvestment.com:9443",
             "KIS_PAPER_APPKEY=typo",
             "kis_paper_app_key=lowercase",
+            // 8th audit part B: another broker's trading keys.
+            "TOSS_CLIENT_ID=tossclientvalue",
+            "TOSS_CLIENT_SECRET=tosssecretvalue",
+            "toss_client_secret=lowercasesecret",
         ];
         for line in cases {
             let (key, value) = line.split_once('=').expect("case");
