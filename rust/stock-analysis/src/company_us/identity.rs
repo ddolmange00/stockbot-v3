@@ -11,6 +11,7 @@
 
 use crate::compute::{read_references, reference_months, resolve_identity};
 use crate::py_compat::{PyDict, PyValue};
+use crate::staging::ReferenceRow;
 use crate::time::date_label;
 
 use super::{Evidence, Request, revision};
@@ -53,22 +54,44 @@ pub fn payload(
     PyValue::Dict(d)
 }
 
-/// The identity section of `request` (module doc).
-pub fn load(lakes: super::Lakes<'_>, request: &Request) -> (Evidence, PyValue) {
-    let day = request.et_day();
-    let rows = match read_references(lakes.analysis, super::MARKET, &reference_months(day, day)) {
-        Ok(rows) => rows,
-        Err(error) => {
-            let fail: super::Fail = error.into();
-            return (fail.evidence("identity", SOURCE), fallback(request));
-        }
-    };
-    let mine: Vec<_> = rows
+/// A ticker's identity as the document states it ([`resolve`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Resolved {
+    /// The company name (stripped; `None` when no reference row states one).
+    pub name: Option<String>,
+    /// The sector.
+    pub sector: Option<String>,
+    /// The industry.
+    pub industry: Option<String>,
+    /// The listing exchange (the reference `board`).
+    pub exchange: Option<String>,
+    /// The market cap, USD, finite and positive.
+    pub market_cap_usd: Option<f64>,
+    /// The newest reference as-of among the rows used (`Date32`).
+    pub newest_as_of: Option<i32>,
+}
+
+/// The rows to read for a cutoff whose New York day is `day` (`Date32`):
+/// [`read_references`]`(analysis_lake, "US", &reference_rows_months(day))`, read once for a batch.
+pub fn reference_rows_months(day: i32) -> Vec<String> {
+    reference_months(day, day)
+}
+
+/// `ticker`'s identity among the US reference rows `rows` as known at `cutoff_ns` — the one rule
+/// the document and the collectors share (84's `official_records`, 2026-10-15): the rows of the
+/// ticker with an as-of day ≤ the cutoff's New York day and an availability (else the receipt)
+/// ≤ the cutoff, each column by the stage-1 source order (each source's newest as-of, then its
+/// highest revision — [`resolve_identity`]), stripped, empty = `None`.
+pub fn resolve(rows: &[ReferenceRow], ticker: &str, cutoff_ns: i64) -> Resolved {
+    let day = crate::time::session_date(chrono_tz::America::New_York, cutoff_ns)
+        .map_or(i32::MIN, crate::time::date32);
+    let ticker = crate::py_compat::py_strip(ticker).to_uppercase();
+    let mine: Vec<&ReferenceRow> = rows
         .iter()
         .filter(|r| {
-            r.instrument_id == request.symbol
+            r.instrument_id == ticker
                 && r.as_of_date <= day
-                && r.available_at_ns.unwrap_or(r.ingested_at_ns) <= request.cutoff_ns
+                && r.available_at_ns.unwrap_or(r.ingested_at_ns) <= cutoff_ns
         })
         .collect();
     let id = resolve_identity(super::MARKET, &mine);
@@ -78,15 +101,33 @@ pub fn load(lakes: super::Lakes<'_>, request: &Request) -> (Evidence, PyValue) {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
     };
-    let name = strip(&id.name).unwrap_or_default();
-    let sector = strip(&id.sector);
-    let industry = strip(&id.industry);
-    let exchange = strip(&id.board);
-    let cap = id
-        .market_cap_ref
-        .as_ref()
-        .map(|(cap, _, _)| *cap)
-        .filter(|cap| cap.is_finite() && *cap > 0.0);
+    Resolved {
+        name: strip(&id.name),
+        sector: strip(&id.sector),
+        industry: strip(&id.industry),
+        exchange: strip(&id.board),
+        market_cap_usd: id
+            .market_cap_ref
+            .as_ref()
+            .map(|(cap, _, _)| *cap)
+            .filter(|cap| cap.is_finite() && *cap > 0.0),
+        newest_as_of: id.newest_as_of,
+    }
+}
+
+/// The identity section of `request` (module doc).
+pub fn load(lakes: super::Lakes<'_>, request: &Request) -> (Evidence, PyValue) {
+    let day = request.et_day();
+    let rows = match read_references(lakes.analysis, super::MARKET, &reference_rows_months(day)) {
+        Ok(rows) => rows,
+        Err(error) => {
+            let fail: super::Fail = error.into();
+            return (fail.evidence("identity", SOURCE), fallback(request));
+        }
+    };
+    let id = resolve(&rows, &request.symbol, request.cutoff_ns);
+    let name = id.name.clone().unwrap_or_default();
+    let (sector, industry, exchange, cap) = (id.sector, id.industry, id.exchange, id.market_cap_usd);
     if name.is_empty() && sector.is_none() && cap.is_none() {
         return (
             Evidence::unsupported(
