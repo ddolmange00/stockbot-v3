@@ -347,6 +347,15 @@ fn draft(request: &Request) -> Draft {
         .expect("rows"),
     };
     let upcoming = earnings::upcoming_from(request, &calendar).expect("upcoming");
+    let business = stock_analysis::company_us::business::from_tenk(
+        request,
+        320_193,
+        &json!({"cik": 320193, "accession": "0000320193-25-000079", "form": "10-K",
+            "accepted": "2025-10-31T06:01:26.000Z", "primary_document": "aapl-20250927.htm",
+            "business": ["Apple Inc. designs, manufactures and markets smartphones, personal computers, tablets, wearables and accessories, and sells a variety of related services.",
+                         "The Company's fiscal year is the 52- or 53-week period that ends on the last Saturday of September."]}),
+    )
+    .expect("business");
     let history = earnings::history_from(
         request,
         &calendar,
@@ -366,7 +375,7 @@ fn draft(request: &Request) -> Draft {
     Draft {
         sections: vec![
             identity_evidence,
-            pending("business"),
+            business.evidence,
             fundamentals,
             pending("disclosures"),
             prices.price_evidence,
@@ -384,7 +393,7 @@ fn draft(request: &Request) -> Draft {
             us_research.evidence,
         ],
         identity,
-        business_facts: Vec::new(),
+        business_facts: business.payload.as_list().expect("facts").to_vec(),
         financial_periods: periods,
         disclosures: Vec::new(),
         market_snapshot: prices.market_snapshot,
@@ -444,7 +453,8 @@ fn the_document_of_a_fixed_draft_is_the_golden() {
         &format!("{}\n", serde_json::to_string_pretty(&closes).expect("json")),
     );
     assert!(!done.not_assembled.contains(&"price_bars".to_string()));
-    assert!(done.not_assembled.contains(&"business".to_string()));
+    assert!(done.not_assembled.contains(&"disclosures".to_string()));
+    assert!(!done.not_assembled.contains(&"business".to_string()));
     assert!(!done.not_assembled.contains(&"news".to_string()));
     assert!(!done.not_assembled.contains(&"us_research.earnings_history".to_string()));
     assert!(done.not_assembled.contains(&"us_research.segment_facts".to_string()));

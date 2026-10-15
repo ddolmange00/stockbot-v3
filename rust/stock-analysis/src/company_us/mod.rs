@@ -22,6 +22,7 @@
 //!   filled — no half-empty Rust document replaces it).
 //! * The store is [`crate::deep::put`] — the same call the Python store reaches.
 
+pub mod business;
 pub mod consensus;
 pub mod earnings;
 pub mod fundamentals;
@@ -632,6 +633,12 @@ pub fn assemble_with(
     let (flow_evidence, flow_payload) =
         settle(short::flow(lakes, request), "short_flow", "finra_regsho");
     let prices = price::load(lakes, request, book);
+    // The 10-K Item 1 of the ticker's filer (the reference's CIK), else the Finnhub profile.
+    let business = match crate::statements::us::ciks(lakes.analysis, request.cutoff_ns) {
+        Ok(ciks) => business::load(lakes, request, ciks.get(&request.symbol).copied()),
+        Err(error) => Err(error.into()),
+    };
+    let (business_evidence, business_payload) = settle(business, "business", business::SOURCE);
     let (news_evidence, news_items) = news::load(lakes, request);
     let (consensus_evidence, consensus_payload) =
         settle(consensus::load(lakes, request), "consensus", consensus::SOURCE);
@@ -665,7 +672,7 @@ pub fn assemble_with(
     let draft = Draft {
         sections: vec![
             identity_evidence,
-            pending("business"),
+            business_evidence,
             funds.evidence,
             pending("disclosures"),
             prices.price_evidence,
@@ -683,7 +690,11 @@ pub fn assemble_with(
             research_evidence,
         ],
         identity: identity_payload,
-        business_facts: Vec::new(),
+        business_facts: business_payload
+            .as_ref()
+            .and_then(PyValue::as_list)
+            .map(<[PyValue]>::to_vec)
+            .unwrap_or_default(),
         financial_periods: funds.periods,
         disclosures: Vec::new(),
         market_snapshot: prices.market_snapshot,
