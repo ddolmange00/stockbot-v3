@@ -13,6 +13,7 @@
 | ``us_trackers`` | ``luxalgo_mt`` all bundles, last 3 ingestion days | — | daily 02:10 KST (dump CI ≈ 15:15 UTC) |
 | ``us_cot`` | ``cftc_cot`` last 4 report weeks | — | Sat 08:20 KST (Fri 15:30 ET release + margin) |
 | ``us_shint`` | ``stock-filings finra-shint`` (Rust): FINRA public settlement-date files, last 45 days | — | daily 07:45 KST |
+| ``us_regsho`` | ``stock-filings finra-regsho`` (Rust): FINRA Reg SHO consolidated NMS daily files, the weekdays of the last 14 New York days | — | daily 08:10 KST (the evening's file posted; before the KR session) |
 | ``us_cboe`` | ``cboe`` index history + P/C archive, last 10 days | — | Tue-Sat 07:50 KST |
 | ``us_av_est`` | ``av_estimates`` holdings → the runner's US interest → watchlist → US universe, minus symbols fetched within ``--fresh-days`` | ``ALPHA_VANTAGE_API_KEY`` * | daily 09:40 KST (after the 00:00 UTC budget reset) |
 | ``us_fsds`` | ``sec_fsds`` latest quarter on the SEC list + not-yet-received earlier ones (ledger), or ``--period`` | ``SEC_USER_AGENT`` * | 10th of each month 03:30 KST |
@@ -48,7 +49,9 @@ until ``stock-filings nport-quarters migrate`` moved the year partitions.
 
 FINRA short interest (company_analysis US port, 8f handover 2026-10-15): ``us_shint`` runs ``stock-filings finra-shint``
 the same way (no names; ``--data-root``, ``--dry-run``) — the same ``features`` ``us_shint`` rows the retired Python
-collector wrote, a job manifest per partition in ``<data-root>/lake/jobs``.
+collector wrote, a job manifest per partition in ``<data-root>/lake/jobs``. ``us_regsho`` runs ``stock-filings
+finra-regsho`` alike: the Reg SHO daily short-sale volume into ``features`` ``us_regsho`` (the market-trackers dump that
+was to carry it as ``us_shvol`` never reached the lake — measured 2026-10-15).
 
 SEC quarters (DAT-24d): the 2026-10-03 run handed ``--period 2026q3`` (the quarter before today) three days after the
 quarter ended and both zips were HTTP 404 — not yet published (SEC posted 2025q4/2026q1/2026q2 1-7 weeks after the quarter
@@ -93,6 +96,7 @@ PHASES: dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] = {
     "us_trackers": (("luxalgo_mt",), (), "kr_events-US"),
     "us_cot": (("cftc_cot",), (), "open_data-us_cot"),
     "us_shint": (("finra_shint",), (), "open_data-us_shint"),
+    "us_regsho": (("finra_regsho",), (), "open_data-us_regsho"),
     "us_cboe": (("cboe",), (), "open_data-us_cboe"),
     "us_av_est": (("av_estimates",), ("ALPHA_VANTAGE_API_KEY",), "kr_events-US"),
     "us_fsds": (("sec_fsds",), ("SEC_USER_AGENT",), "open_data-us_fsds"),
@@ -273,8 +277,20 @@ def shint_argv(args: argparse.Namespace) -> list[str]:
     return argv
 
 
+def regsho_argv(args: argparse.Namespace) -> list[str]:
+    """``stock-filings finra-regsho`` for this run — the window is the producer's (14 New York days)."""
+    argv = [args.filings_bin, "finra-regsho", "--data-root", args.data_root]
+    if args.dry_run:
+        argv.append("--dry-run")
+    return argv
+
+
 #: phase -> (the Rust producer's argv for this run, its timeout) — phases that run a stock-filings command.
-RUST_PHASES = {"us_nport": (nport_argv, NPORT_TIMEOUT_S), "us_shint": (shint_argv, SHINT_TIMEOUT_S)}
+RUST_PHASES = {
+    "us_nport": (nport_argv, NPORT_TIMEOUT_S),
+    "us_shint": (shint_argv, SHINT_TIMEOUT_S),
+    "us_regsho": (regsho_argv, SHINT_TIMEOUT_S),
+}
 
 
 def run_binary(argv: list[str], env: Mapping[str, str], timeout_s: float) -> tuple[int, str]:
@@ -346,12 +362,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--data-root",
         default="data",
-        help="us_nport/us_shint: the producer's data root (lake/canonical, lake/features, state)",
+        help="us_nport/us_shint/us_regsho: the producer's data root (lake/canonical, lake/features, state)",
     )
     parser.add_argument(
         "--filings-bin",
         default=DEFAULT_FILINGS_BIN,
-        help="us_nport/us_shint: the stock-filings executable",
+        help="us_nport/us_shint/us_regsho: the stock-filings executable",
     )
     parser.add_argument("--dry-run", action="store_true", help="collector dry-run (no commit)")
     return parser

@@ -10,6 +10,12 @@
 //!      resolved through the US symbol master at the run's start; keyless; a job manifest per
 //!      partition in <data>/lake/jobs; --dry-run reads and counts, prints the manifests, no
 //!      commit — the open_data job's us_shint phase)
+//! stock-filings finra-regsho --data-root <data> [--days 14] [--dry-run]
+//!     (FINRA Reg SHO daily short-sale volume: the consolidated NMS file of each weekday of the
+//!      last --days New York days -> features.v1 market=US/scope=INSTRUMENT/set=us_regsho, the
+//!      symbols resolved through the US symbol master at the run's start; keyless; a job manifest
+//!      per partition; --dry-run reads and counts, prints the manifests, no commit — the
+//!      open_data job's us_regsho phase)
 //! stock-filings ir-notices --data-root <data> --env-file <env> [--days 7] [--max-calls 200]
 //!     [--dry-run]
 //!     (the DART poll's 기업설명회(IR)개최 filings of the last days not yet read -> their
@@ -112,6 +118,7 @@ use std::time::Duration;
 
 const USAGE: &str = "stock-filings treasury-yields --data-root <data> [--years 2026,2025] \
                      [--dry-run] | stock-filings finra-shint --data-root <data> [--days 45] \
+                     [--dry-run] | stock-filings finra-regsho --data-root <data> [--days 14] \
                      [--dry-run] | stock-filings ir-notices --data-root <data> --env-file <env> \
                      [--days 7] [--max-calls 200] [--dry-run] | stock-filings dart-statements \
                      --data-root <data> --env-file <env> [--max-calls 2000] [--dry-run] | \
@@ -153,7 +160,8 @@ fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("treasury-yields") => treasury_yields(args),
-        Some("finra-shint") => finra_shint(args),
+        Some("finra-shint") => finra(args, false),
+        Some("finra-regsho") => finra(args, true),
         Some("ir-notices") => ir_notices(args),
         Some("dart-statements") => dart_statements(args),
         Some("sec-facts") => sec_facts(args),
@@ -191,18 +199,22 @@ fn runtime() -> Result<tokio::runtime::Runtime, ExitCode> {
         })
 }
 
-/// `finra-shint` (module doc, `stock_filings::finra_shint`): exit 0 = done (nothing new
+/// `finra-shint` / `finra-regsho` (module docs, `stock_filings::finra_shint` and
+/// `stock_filings::finra_regsho`): exit 0 = done (nothing new
 /// included) · 2 = the source did not read, or nothing to write while symbols were unresolved ·
 /// 3 = the lake (the symbol master, a commit, a manifest) · 1 = usage.
-#[allow(clippy::too_many_lines)]
-fn finra_shint(mut args: impl Iterator<Item = String>) -> ExitCode {
-    use stock_filings::finra_shint::{
-        DEFAULT_DAYS, ManifestFacts, SYMBOL_PROVIDER, TIMEOUT, USER_AGENT, build, commit, manifest,
-        receive, write_manifest,
-    };
-    use stock_symbol::{Resolution, ResolveQuery, Resolver};
+fn finra(mut args: impl Iterator<Item = String>, regsho: bool) -> ExitCode {
+    use stock_filings::finra_shint::{Delivery, SHINT};
 
-    let (mut data_root, mut days, mut dry_run) = (None::<PathBuf>, DEFAULT_DAYS, false);
+    let (collector, default_days) = if regsho {
+        (
+            stock_filings::finra_regsho::REGSHO,
+            stock_filings::finra_regsho::DEFAULT_DAYS,
+        )
+    } else {
+        (SHINT, stock_filings::finra_shint::DEFAULT_DAYS)
+    };
+    let (mut data_root, mut days, mut dry_run) = (None::<PathBuf>, default_days, false);
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--data-root" => data_root = args.next().map(PathBuf::from),
@@ -224,169 +236,85 @@ fn finra_shint(mut args: impl Iterator<Item = String>) -> ExitCode {
         eprintln!("--data-root required; {USAGE}");
         return ExitCode::from(1);
     };
-    let started = now_ns();
-    let features_root = data_root.join("lake").join("features");
-    // One manifest: printed on a dry run, else written (a write failure = exit 3).
-    let emit = |facts: &ManifestFacts<'_>| -> Result<(), ExitCode> {
-        let document = manifest(facts, now_ns());
-        if dry_run {
-            println!("{document}");
-            return Ok(());
-        }
-        match write_manifest(&data_root, &document) {
-            Ok(path) => {
-                println!(
-                    "[finra-shint] {} rows={} generation={} exit={} manifest={path}",
-                    document["partition"].as_str().unwrap_or("-"),
-                    document["rows"],
-                    document["generation"],
-                    document["exit_code"],
-                );
-                Ok(())
-            }
-            Err(why) => {
-                eprintln!("[finra-shint] job manifest write failed: {why}");
-                Err(ExitCode::from(3))
-            }
-        }
+    let delivery = Delivery {
+        collector,
+        data_root: &data_root,
+        started_ns: now_ns(),
+        dry_run,
     };
-    let failed = |exit: u8, why: String, notes: &[String], unresolved: &[String]| -> ExitCode {
-        let facts = ManifestFacts {
-            started_ns: started,
-            features_root: &features_root,
-            written: None,
-            all_revisions: Vec::new(),
-            notes,
-            unresolved,
-            dry_run,
-            exit,
-            error: Some(why.clone()),
-        };
-        if let Err(code) = emit(&facts) {
-            return code;
-        }
-        println!(
-            "{}",
-            serde_json::json!({"producer": "finra-shint", "error": why, "exit": exit})
-        );
-        ExitCode::from(exit)
-    };
+    let mut out = Vec::new();
+    let code = finra_run(&delivery, days, regsho, &mut out);
+    for line in out {
+        println!("{line}");
+    }
+    ExitCode::from(code)
+}
+
+/// `finra-shint` / `finra-regsho` after their flags: the read, the symbols,
+/// [`Delivery::deliver`](stock_filings::finra_shint::Delivery::deliver).
+fn finra_run(
+    delivery: &stock_filings::finra_shint::Delivery<'_>,
+    days: i64,
+    regsho: bool,
+    out: &mut Vec<String>,
+) -> u8 {
+    use stock_filings::finra_shint::{SYMBOL_PROVIDER, TIMEOUT, USER_AGENT};
+    use stock_filings::{finra_regsho, finra_shint};
+    use stock_symbol::{Resolution, ResolveQuery, Resolver};
+
     let runtime = match runtime() {
         Ok(runtime) => runtime,
-        Err(code) => return code,
+        Err(_) => return delivery.fail(1, "tokio runtime", &[], &[], now_ns(), out),
     };
     let Ok(client) = reqwest::Client::builder()
         .timeout(TIMEOUT)
         .user_agent(USER_AGENT)
         .build()
     else {
-        return failed(2, "FINRA_HTTP_CLIENT".to_owned(), &[], &[]);
+        return delivery.fail(2, "FINRA_HTTP_CLIENT", &[], &[], now_ns(), out);
     };
-    let received = match runtime.block_on(receive(&client, days, &now_ns)) {
+    let read = if regsho {
+        runtime.block_on(finra_regsho::receive(&client, days, &now_ns))
+    } else {
+        runtime.block_on(finra_shint::receive(&client, days, &now_ns))
+    };
+    let received = match read {
         Ok(received) => received,
-        Err(why) => return failed(2, why, &[], &[]),
+        Err(why) => return delivery.fail(2, &why, &[], &[], now_ns(), out),
     };
-    let canonical = data_root.join("lake").join("canonical");
+    let canonical = delivery.data_root.join("lake").join("canonical");
     let master = match stock_symbol::arrow_io::load_committed(
         &canonical,
         stock_domain::market::MarketId::Us,
     ) {
         Ok(master) => master,
-        Err(e) => return failed(3, format!("US symbol master: {e}"), &received.notes, &[]),
+        Err(e) => {
+            let why = format!("US symbol master: {e}");
+            return delivery.fail(3, &why, &received.notes, &[], now_ns(), out);
+        }
     };
+    let at_ns = delivery.started_ns;
     let resolve = |symbol: &str| match master.resolve(&ResolveQuery::any_venue(
         SYMBOL_PROVIDER,
         symbol,
-        started,
+        at_ns,
     )) {
         Resolution::Resolved { instrument, .. } => Ok(instrument.as_str().to_owned()),
         other => Err(other.code().to_owned()),
     };
-    let built = match build(&received, resolve) {
-        Ok(built) => built,
-        Err(why) => return failed(2, why, &received.notes, &[]),
+    let built = if regsho {
+        finra_regsho::build(&received, resolve)
+    } else {
+        finra_shint::build(&received, resolve)
     };
-    let (notes, unresolved) = (built.notes.clone(), built.unresolved.clone());
-    let all_revisions: Vec<String> = built
-        .revisions
-        .values()
-        .flatten()
-        .cloned()
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let (rows, dropped) = (built.rows.len(), built.dropped);
-    if rows == 0 {
-        if !unresolved.is_empty() {
-            return failed(
-                2,
-                format!("쓸 행 0 — 판정 못 한 종목 {}개", unresolved.len()),
-                &notes,
-                &unresolved,
-            );
-        }
-        let facts = ManifestFacts {
-            started_ns: started,
-            features_root: &features_root,
-            written: None,
-            all_revisions,
-            notes: &notes,
-            unresolved: &unresolved,
-            dry_run,
-            exit: 0,
-            error: None,
-        };
-        if let Err(code) = emit(&facts) {
-            return code;
-        }
-        println!(
-            "{}",
-            serde_json::json!({
-                "producer": "finra-shint", "listed": received.listed, "files": received.files.len(),
-                "calls": received.calls, "rows": 0, "dry_run": dry_run,
-            })
-        );
-        return ExitCode::SUCCESS;
-    }
-    let (writes, failure) = commit(&features_root, built, dry_run);
-    for written in &writes {
-        let facts = ManifestFacts {
-            started_ns: started,
-            features_root: &features_root,
-            written: Some(written),
-            all_revisions: all_revisions.clone(),
-            notes: &notes,
-            unresolved: &unresolved,
-            dry_run,
-            exit: 0,
-            error: None,
-        };
-        if let Err(code) = emit(&facts) {
-            return code;
-        }
-    }
-    if let Some((partition, why)) = failure {
-        return failed(
-            3,
-            format!("{partition}: {why} (넣으려던 행 {rows})"),
-            &notes,
-            &unresolved,
-        );
-    }
-    println!(
-        "{}",
-        serde_json::json!({
-            "producer": "finra-shint", "listed": received.listed, "files": received.files.len(),
-            "calls": received.calls, "rows": rows, "unresolved": unresolved.len(),
-            "dropped": dropped, "dry_run": dry_run,
-            "partitions": writes.iter().map(|w| serde_json::json!({
-                "partition": w.write.partition, "offered": w.write.offered, "added": w.write.added,
-                "reobserved": w.write.reobserved, "conflicts": w.write.conflicts,
-                "generation": w.write.generation,
-            })).collect::<Vec<_>>(),
-        })
-    );
-    ExitCode::SUCCESS
+    let built = match built {
+        Ok(built) => built,
+        Err(why) => return delivery.fail(2, &why, &received.notes, &[], now_ns(), out),
+    };
+    let read = serde_json::json!({
+        "listed": received.listed, "files": received.files.len(), "calls": received.calls,
+    });
+    delivery.deliver(built, read, &now_ns, out)
 }
 
 /// `treasury-yields` (module doc).

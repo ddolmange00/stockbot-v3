@@ -67,6 +67,30 @@ pub const SYMBOL_PROVIDER: &str = "kis";
 /// Unresolved symbols a manifest names (the rest counted).
 pub const MAX_UNRESOLVED_LINES: usize = 500;
 
+/// What a FINRA feature collector writes as (shared with [`crate::finra_regsho`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Collector {
+    /// The binary's command (log lines).
+    pub command: &'static str,
+    /// The source id (manifests, revisions).
+    pub source_id: &'static str,
+    /// The contract's version.
+    pub version: &'static str,
+    /// The feature set (partition `set=`).
+    pub set: &'static str,
+    /// The writer recorded on the commit.
+    pub writer_id: &'static str,
+}
+
+/// `finra-shint`.
+pub const SHINT: Collector = Collector {
+    command: "finra-shint",
+    source_id: SOURCE_ID,
+    version: PROVIDER_VERSION,
+    set: FEATURE_SET,
+    writer_id: WRITER_ID,
+};
+
 /// The columns a file must have.
 const REQUIRED: [&str; 3] = [
     "settlementDate",
@@ -267,7 +291,7 @@ pub fn read_file(body: &[u8], day: NaiveDate) -> Result<FileRows, String> {
 /// A finite decimal `[+-]digits[.digits][(e|E)[+-]digits]` as `(negative, digits, exponent)`
 /// (`value = ±digits × 10^exponent`) — what Python's `Decimal` accepts of a plain number; `None`
 /// for anything else (its special values included).
-fn decimal(text: &str) -> Option<(bool, String, i64)> {
+pub(crate) fn decimal(text: &str) -> Option<(bool, String, i64)> {
     let (negative, rest) = match text.as_bytes().first()? {
         b'-' => (true, &text[1..]),
         b'+' => (false, &text[1..]),
@@ -422,9 +446,14 @@ pub struct SettlementFile {
 impl SettlementFile {
     /// `finra_shint:<YYYYMMDD>:<sha256[:16]>`.
     pub fn revision(&self) -> String {
+        self.revision_as(SOURCE_ID)
+    }
+
+    /// `<source>:<YYYYMMDD>:<sha256[:16]>`.
+    pub fn revision_as(&self, source_id: &str) -> String {
         let digest = hex::encode(Sha256::digest(&self.body));
         format!(
-            "{SOURCE_ID}:{}:{}",
+            "{source_id}:{}:{}",
             self.day.format("%Y%m%d"),
             &digest[..16]
         )
@@ -453,7 +482,7 @@ pub struct Received {
     pub calls: usize,
 }
 
-async fn get(
+pub(crate) async fn get(
     client: &reqwest::Client,
     url: &str,
     accept_json: bool,
@@ -566,11 +595,11 @@ pub struct Built {
     pub dropped: usize,
 }
 
-/// The partition of a row.
-pub fn partition_of(row: &OwnedFeature) -> Result<String, String> {
+/// The partition of a row of feature set `set`.
+pub fn partition_of(set: &str, row: &OwnedFeature) -> Result<String, String> {
     Ok(instrument_features_segment(
         MarketId::Us,
-        FEATURE_SET,
+        set,
         &month_of(row.ts_ns).map_err(|e| e.to_string())?,
     ))
 }
@@ -658,17 +687,18 @@ pub struct Written {
     pub revisions: Vec<String>,
 }
 
-/// Commits `built` into `features_root` (`<data>/lake/features`), one partition at a time with
-/// its own lineage, in partition order. Returns the commits made and, when one failed, the
-/// partition and why (the ones before it stay committed; the rest are not tried).
+/// Commits `built` into `features_root` (`<data>/lake/features`) as `collector`, one partition at
+/// a time with its own lineage, in partition order. Returns the commits made and, when one
+/// failed, the partition and why (the ones before it stay committed; the rest are not tried).
 pub fn commit(
+    collector: Collector,
     features_root: &Path,
     built: Built,
     dry_run: bool,
 ) -> (Vec<Written>, Option<(String, String)>) {
     let mut by_partition: BTreeMap<String, Vec<OwnedFeature>> = BTreeMap::new();
     for row in built.rows {
-        match partition_of(&row) {
+        match partition_of(collector.set, &row) {
             Ok(partition) => by_partition.entry(partition).or_default().push(row),
             Err(why) => return (Vec::new(), Some((String::new(), why))),
         }
@@ -683,8 +713,11 @@ pub fn commit(
         match commit_features(
             features_root,
             rows,
-            |row| partition_of(row).map_err(stock_analysis::error::AnalysisError::Invalid),
-            WRITER_ID,
+            |row| {
+                partition_of(collector.set, row)
+                    .map_err(stock_analysis::error::AnalysisError::Invalid)
+            },
+            collector.writer_id,
             &revisions,
             dry_run,
         ) {
@@ -720,8 +753,8 @@ pub struct ManifestFacts<'a> {
     pub error: Option<String>,
 }
 
-/// The `ingest_job.v1` document (the Python `ingest_open_data` manifest's fields).
-pub fn manifest(facts: &ManifestFacts<'_>, finished_ns: i64) -> Value {
+/// The `ingest_job.v1` document of `collector` (the Python `ingest_open_data` manifest's fields).
+pub fn manifest(collector: Collector, facts: &ManifestFacts<'_>, finished_ns: i64) -> Value {
     let seed = Sha256::digest(format!(
         "{}:{}:{}",
         facts.started_ns,
@@ -731,7 +764,8 @@ pub fn manifest(facts: &ManifestFacts<'_>, finished_ns: i64) -> Value {
             .map_or(String::new(), |w| w.write.partition.clone())
     ));
     let job_id = format!(
-        "open-data-{SOURCE_ID}-{}-{}",
+        "open-data-{}-{}-{}",
+        collector.source_id,
         facts.started_ns,
         &hex::encode(seed)[..32]
     );
@@ -772,8 +806,8 @@ pub fn manifest(facts: &ManifestFacts<'_>, finished_ns: i64) -> Value {
     json!({
         "schema": "ingest_job.v1",
         "job_id": job_id,
-        "provider": SOURCE_ID,
-        "version": PROVIDER_VERSION,
+        "provider": collector.source_id,
+        "version": collector.version,
         "market": MarketId::Us.code(),
         "timeframe": if facts.written.is_some() { "features" } else { "open_data" },
         "date": date,
@@ -814,6 +848,192 @@ pub fn write_manifest(data_root: &Path, document: &Value) -> Result<String, Stri
     std::fs::write(&staging, bytes).map_err(|e| format!("{}: {e}", staging.display()))?;
     std::fs::rename(&staging, &path).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path.display().to_string())
+}
+
+/// The rest of a run once the network is read (shared by `finra-shint` and `finra-regsho`): the
+/// commit, a manifest per partition (printed on a dry run, else written) and the summary line.
+/// The lines a binary prints are returned, never printed here.
+pub struct Delivery<'a> {
+    /// What writes.
+    pub collector: Collector,
+    /// `<data>`.
+    pub data_root: &'a Path,
+    /// The run's start, UTC ns.
+    pub started_ns: i64,
+    /// A dry run.
+    pub dry_run: bool,
+}
+
+impl Delivery<'_> {
+    fn features_root(&self) -> std::path::PathBuf {
+        self.data_root.join("lake").join("features")
+    }
+
+    /// One manifest; a write that fails = exit 3.
+    fn emit(
+        &self,
+        facts: &ManifestFacts<'_>,
+        now_ns: i64,
+        out: &mut Vec<String>,
+    ) -> Result<(), u8> {
+        let document = manifest(self.collector, facts, now_ns);
+        if self.dry_run {
+            out.push(document.to_string());
+            return Ok(());
+        }
+        match write_manifest(self.data_root, &document) {
+            Ok(path) => {
+                out.push(format!(
+                    "[{}] {} rows={} generation={} exit={} manifest={path}",
+                    self.collector.command,
+                    document["partition"].as_str().unwrap_or("-"),
+                    document["rows"],
+                    document["generation"],
+                    document["exit_code"],
+                ));
+                Ok(())
+            }
+            Err(why) => {
+                out.push(format!(
+                    "[{}] job manifest write failed: {why}",
+                    self.collector.command
+                ));
+                Err(3)
+            }
+        }
+    }
+
+    /// A run that stopped before its commit: its manifest and an error line; returns `exit`
+    /// (3 when the manifest itself could not be written).
+    pub fn fail(
+        &self,
+        exit: u8,
+        why: &str,
+        notes: &[String],
+        unresolved: &[String],
+        now_ns: i64,
+        out: &mut Vec<String>,
+    ) -> u8 {
+        let features_root = self.features_root();
+        let facts = ManifestFacts {
+            started_ns: self.started_ns,
+            features_root: &features_root,
+            written: None,
+            all_revisions: Vec::new(),
+            notes,
+            unresolved,
+            dry_run: self.dry_run,
+            exit,
+            error: Some(why.to_owned()),
+        };
+        if let Err(code) = self.emit(&facts, now_ns, out) {
+            return code;
+        }
+        out.push(
+            json!({"producer": self.collector.command, "error": why, "exit": exit}).to_string(),
+        );
+        exit
+    }
+
+    /// Commits `built` and states it (module doc). `read` = what the network did (`listed`,
+    /// `files`, `calls`, …), merged into the summary line. Nothing to write while symbols went
+    /// unresolved = exit 2 (the Python's "쓸 행 0"); a refused commit = 3 after the manifests of the
+    /// partitions written before it.
+    pub fn deliver(
+        &self,
+        built: Built,
+        read: Value,
+        now_ns: &impl Fn() -> i64,
+        out: &mut Vec<String>,
+    ) -> u8 {
+        let features_root = self.features_root();
+        let (notes, unresolved) = (built.notes.clone(), built.unresolved.clone());
+        let all_revisions: Vec<String> = built
+            .revisions
+            .values()
+            .flatten()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let (rows, dropped) = (built.rows.len(), built.dropped);
+        let mut summary = json!({
+            "producer": self.collector.command, "rows": rows,
+            "unresolved": unresolved.len(), "dropped": dropped, "dry_run": self.dry_run,
+        });
+        if let (Some(target), Value::Object(fields)) = (summary.as_object_mut(), read) {
+            target.extend(fields);
+        }
+        if rows == 0 {
+            if !unresolved.is_empty() {
+                return self.fail(
+                    2,
+                    &format!("쓸 행 0 — 판정 못 한 종목 {}개", unresolved.len()),
+                    &notes,
+                    &unresolved,
+                    now_ns(),
+                    out,
+                );
+            }
+            let facts = ManifestFacts {
+                started_ns: self.started_ns,
+                features_root: &features_root,
+                written: None,
+                all_revisions,
+                notes: &notes,
+                unresolved: &unresolved,
+                dry_run: self.dry_run,
+                exit: 0,
+                error: None,
+            };
+            if let Err(code) = self.emit(&facts, now_ns(), out) {
+                return code;
+            }
+            out.push(summary.to_string());
+            return 0;
+        }
+        let (writes, failure) = commit(self.collector, &features_root, built, self.dry_run);
+        for written in &writes {
+            let facts = ManifestFacts {
+                started_ns: self.started_ns,
+                features_root: &features_root,
+                written: Some(written),
+                all_revisions: all_revisions.clone(),
+                notes: &notes,
+                unresolved: &unresolved,
+                dry_run: self.dry_run,
+                exit: 0,
+                error: None,
+            };
+            if let Err(code) = self.emit(&facts, now_ns(), out) {
+                return code;
+            }
+        }
+        if let Some((partition, why)) = failure {
+            return self.fail(
+                3,
+                &format!("{partition}: {why} (넣으려던 행 {rows})"),
+                &notes,
+                &unresolved,
+                now_ns(),
+                out,
+            );
+        }
+        summary["partitions"] = Value::Array(
+            writes
+                .iter()
+                .map(|w| {
+                    json!({
+                        "partition": w.write.partition, "offered": w.write.offered,
+                        "added": w.write.added, "reobserved": w.write.reobserved,
+                        "conflicts": w.write.conflicts, "generation": w.write.generation,
+                    })
+                })
+                .collect(),
+        );
+        out.push(summary.to_string());
+        0
+    }
 }
 
 #[cfg(test)]

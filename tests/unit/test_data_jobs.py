@@ -703,7 +703,7 @@ def test_open_data_shint_runs_the_rust_producer(in_process):
     and the dry run as given, the child's lines in the job log, its exit code the phase's."""
     module = _load("open_data")
     calls: list = []
-    base = ["--phase", "us_shint", "--cwd", str(in_process), "--state-dir", str(in_process / "state")]
+    base = ["--phase", "us_shint", "--cwd", str(in_process), "--state-dir", str(in_process / "state")]  # fmt: skip
     output = '{"producer": "finra-shint", "rows": 0}'
     assert module.main(base, binary=_binary(calls, output=output), process_env={"PATH": "p"}) == 0
     [(argv, env)] = calls
@@ -716,6 +716,21 @@ def test_open_data_shint_runs_the_rust_producer(in_process):
     [log] = (in_process / "state" / "logs" / "open_data").glob("*.log")
     text = log.read_text(encoding="utf-8")
     assert "us_shint/finra_shint:" in text and "finra-shint exit=2" in text
+
+
+def test_open_data_regsho_runs_the_rust_producer(in_process):
+    """us_regsho = ``stock-filings finra-regsho`` (2026-10-15: the ``us_shvol`` dump never reached the lake): no names,
+    the data root and the dry run as given, its exit code the phase's."""
+    module = _load("open_data")
+    calls: list = []
+    base = ["--phase", "us_regsho", "--cwd", str(in_process), "--state-dir", str(in_process / "state")]  # fmt: skip
+    output = '{"producer": "finra-regsho", "rows": 0}'
+    assert module.main(base, binary=_binary(calls, output=output), process_env={}) == 0
+    assert calls[0][0][1:] == ["finra-regsho", "--data-root", "data"]
+    calls.clear()
+    args = [*base, "--dry-run"]
+    assert module.main(args, binary=_binary(calls, code=3, output=output), process_env={}) == 3
+    assert calls[0][0][1:] == ["finra-regsho", "--data-root", "data", "--dry-run"]
 
 
 def test_open_data_takes_a_name_the_file_lacks_from_the_process_environment(in_process):
