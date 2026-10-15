@@ -12,7 +12,8 @@
 |---|---|---|---|
 | ``us_trackers`` | ``luxalgo_mt`` all bundles, last 3 ingestion days | — | daily 02:10 KST (dump CI ≈ 15:15 UTC) |
 | ``us_cot`` | ``cftc_cot`` last 4 report weeks | — | Sat 08:20 KST (Fri 15:30 ET release + margin) |
-| ``us_shint`` | ``finra_shint`` FINRA public settlement-date files, last 45 days | — | daily 07:45 KST |
+| ``us_shint`` | ``stock-filings finra-shint`` (Rust): FINRA public settlement-date files, last 45 days | — | daily 07:45 KST |
+| ``us_regsho`` | ``stock-filings finra-regsho`` (Rust): FINRA Reg SHO consolidated NMS daily files, the weekdays of the last 14 New York days | — | daily 08:10 KST (the evening's file posted; before the KR session) |
 | ``us_cboe`` | ``cboe`` index history + P/C archive, last 10 days | — | Tue-Sat 07:50 KST |
 | ``us_av_est`` | ``av_estimates`` holdings → the runner's US interest → watchlist → US universe, minus symbols fetched within ``--fresh-days`` | ``ALPHA_VANTAGE_API_KEY`` * | daily 09:40 KST (after the 00:00 UTC budget reset) |
 | ``us_fsds`` | ``sec_fsds`` latest quarter on the SEC list + not-yet-received earlier ones (ledger), or ``--period`` | ``SEC_USER_AGENT`` * | 10th of each month 03:30 KST |
@@ -47,6 +48,12 @@ default ``C:\\stock\\bin\\stock-filings.exe``) as a child process over ``--data-
 environment with ``SEC_USER_AGENT`` set to the loaded value (never on its command line); its JSON line goes to the log;
 its exit code is the phase's. Edges go to ``relations source=sec_nport/period=<filing quarter>``; the producer refuses
 until ``stock-filings nport-quarters migrate`` moved the year partitions.
+
+FINRA short interest (company_analysis US port, 8f handover 2026-10-15): ``us_shint`` runs ``stock-filings finra-shint``
+the same way (no names; ``--data-root``, ``--dry-run``) — the same ``features`` ``us_shint`` rows the retired Python
+collector wrote, a job manifest per partition in ``<data-root>/lake/jobs``. ``us_regsho`` runs ``stock-filings
+finra-regsho`` alike: the Reg SHO daily short-sale volume into ``features`` ``us_regsho`` (the market-trackers dump that
+was to carry it as ``us_shvol`` never reached the lake — measured 2026-10-15).
 
 13F and FTD (lead 6e 2026-10-15): ``us_13f`` / ``us_ftd`` run ``stock-filings sec-13f`` / ``sec-ftd`` the same way into the
 analysis lake (``lake/analysis``: ``sec_13f_filings.v1`` + ``sec_13f_holdings.v1``, ``sec_ftd_balances.v1``), replacing the
@@ -97,6 +104,7 @@ PHASES: dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] = {
     "us_trackers": (("luxalgo_mt",), (), "kr_events-US"),
     "us_cot": (("cftc_cot",), (), "open_data-us_cot"),
     "us_shint": (("finra_shint",), (), "open_data-us_shint"),
+    "us_regsho": (("finra_regsho",), (), "open_data-us_regsho"),
     "us_cboe": (("cboe",), (), "open_data-us_cboe"),
     "us_av_est": (("av_estimates",), ("ALPHA_VANTAGE_API_KEY",), "kr_events-US"),
     "us_fsds": (("sec_fsds",), ("SEC_USER_AGENT",), "open_data-us_fsds"),
@@ -135,6 +143,9 @@ FILINGS_PHASES: dict[str, tuple[str, float]] = {
     "us_nport": ("sec-nport", NPORT_TIMEOUT_S),
     "us_13f": ("sec-13f", 7200.0),
     "us_ftd": ("sec-ftd", 1800.0),
+    # FINRA (company_analysis US port, 8f 2026-10-15): four ~3 MB settlement files · ten small daily files.
+    "us_shint": ("finra-shint", 900.0),
+    "us_regsho": ("finra-regsho", 900.0),
 }
 
 
@@ -368,11 +379,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--data-root", default="data",
-        help="us_nport/us_13f/us_ftd: the producer's data root (lake/canonical, lake/analysis, state)",
+        help="us_nport/us_13f/us_ftd/us_shint/us_regsho: the producer's data root (lake/canonical, lake/analysis, lake/features, state)",
     )
     parser.add_argument(
         "--filings-bin", default=DEFAULT_FILINGS_BIN,
-        help="us_nport/us_13f/us_ftd: the stock-filings executable",
+        help="us_nport/us_13f/us_ftd/us_shint/us_regsho: the stock-filings executable",
     )
     parser.add_argument("--dry-run", action="store_true", help="collector dry-run (no commit)")
     return parser
@@ -453,7 +464,7 @@ def main(
         return worst
 
     def run_filings(log: JobLog, environ: dict[str, str]) -> int:
-        command, timeout_s = FILINGS_PHASES[args.phase]
+        _command, timeout_s = FILINGS_PHASES[args.phase]
         prefix = f"[{JOB}] {args.phase}/{sources[0]}:"
         if binary is None and not Path(args.filings_bin).is_file():
             log(f"{prefix} executable not found — {args.filings_bin} (not installed: nothing read)")
