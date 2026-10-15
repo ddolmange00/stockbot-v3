@@ -36,7 +36,9 @@
 //! stock-filings finnhub-pass --data-root <data> --env-file <env> [--symbols-file <file>]
 //!     [--max-calls 3000] [--deadline-ns N] [--dry-run]
 //!     (the company_analysis US coverage — the stored US analyses and the file's interest
-//!      symbols — Finnhub /calendar/earnings (read day -550/+120 days; daily within 14 days of
+//!      symbols — Finnhub /company-news daily (the last 30 days -> company_news.v1, the ticker
+//!      resolved through the US symbol master at the read, an unresolved one not asked),
+//!      /calendar/earnings (read day -550/+120 days; daily within 14 days of
 //!      the next event, else weekly), /stock/recommendation every 7 days and /stock/profile2
 //!      every 30 days, a never-read ticker's recommendation and profile on the day its hash
 //!      falls -> provider_cache source=finnhub calendar_<ticker>_<day> /
@@ -1555,9 +1557,25 @@ fn finnhub_pass(mut args: impl Iterator<Item = String>) -> ExitCode {
     };
     let (analysed_n, interest_n) = (analysed.len(), interest.len());
     let tickers = coverage(analysed, interest);
+    // The news' last read days come from company_news.v1's read rows (this and the last UTC month);
+    // the other kinds' from the provider cache.
+    let started = now_ns();
+    let this_month = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(started).date_naive();
+    let last_month = chrono::Datelike::with_day(&this_month, 1)
+        .and_then(|first| first.pred_opt())
+        .unwrap_or(this_month);
+    let months = [
+        this_month.format("%Y-%m").to_string(),
+        last_month.format("%Y-%m").to_string(),
+    ];
     let mut held_by = std::collections::BTreeMap::new();
     for read in Read::ALL {
-        match held(&lake, read) {
+        let days = if read == Read::News {
+            stock_analysis::company_news::read_days(&lake, &months).map_err(|e| e.to_string())
+        } else {
+            held(&lake, read)
+        };
+        match days {
             Ok(days) => {
                 held_by.insert(read, days);
             }
@@ -1613,6 +1631,22 @@ fn finnhub_pass(mut args: impl Iterator<Item = String>) -> ExitCode {
     let Ok(client) = reqwest::Client::builder().timeout(TIMEOUT).build() else {
         return source_error("FINNHUB_HTTP_CLIENT");
     };
+    // The news' tickers resolve through the US symbol master at each read (provider kis).
+    let canonical = data_root.join("lake").join("canonical");
+    let master = match stock_symbol::arrow_io::load_committed(
+        &canonical,
+        stock_domain::market::MarketId::Us,
+    ) {
+        Ok(master) => master,
+        Err(e) => return lake_error(format!("US symbol master: {e}")),
+    };
+    let resolve = |ticker: &str, at_ns: i64| {
+        use stock_symbol::{Resolution, ResolveQuery, Resolver};
+        match master.resolve(&ResolveQuery::any_venue("kis", ticker, at_ns)) {
+            Resolution::Resolved { instrument, .. } => Ok(instrument.as_str().to_owned()),
+            other => Err(other.code().to_owned()),
+        }
+    };
     let outcome = runtime.block_on(run(
         &lake,
         &client,
@@ -1621,10 +1655,18 @@ fn finnhub_pass(mut args: impl Iterator<Item = String>) -> ExitCode {
         max_calls,
         deadline_ns,
         today,
+        started,
+        resolve,
         now_ns,
     ));
     match outcome {
-        Ok(done) => {
+        Ok(mut done) => {
+            let news = std::mem::take(&mut done.news);
+            let news_rows = news.len();
+            let commits = match stock_analysis::company_news::commit(&lake, news) {
+                Ok(commits) => commits,
+                Err(e) => return lake_error(format!("company_news: {e}")),
+            };
             println!(
                 "{}",
                 serde_json::json!({
@@ -1633,9 +1675,15 @@ fn finnhub_pass(mut args: impl Iterator<Item = String>) -> ExitCode {
                     "planned": done.planned, "reads": done.reads, "calls": done.calls,
                     "kept": done.kept, "empty": done.empty, "failed": done.failed,
                     "stopped": done.stopped, "left": done.left,
+                    "news_rows": news_rows, "news_dropped": done.news_dropped,
+                    "news_commits": commits.iter().map(|c| serde_json::json!({
+                        "partition": c.partition, "generation": c.generation, "written": c.written,
+                    })).collect::<Vec<_>>(),
                 })
             );
-            if done.failed.is_empty() && matches!(done.stopped, None | Some("DEADLINE")) {
+            // A ticker the master does not resolve is a stated read, not a failed pass.
+            let failed = done.failed.keys().any(|why| *why != "unresolved");
+            if !failed && matches!(done.stopped, None | Some("DEADLINE")) {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(2)

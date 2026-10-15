@@ -40,6 +40,7 @@
 //! | `sec_13f_filings` | `sec_13f_filings.v1` | accession (the window replaced whole per release) | `market=US/window=<start>_<end>` (the data set's filing window) |
 //! | `sec_13f_holdings` | `sec_13f_holdings.v1` | CUSIP · accession (as its window) | `market=US/window=<start>_<end>/bucket=<NN>` (CUSIP hash, `stock_analysis::sec_13f::bucket_of`) |
 //! | `sec_ftd_balances` | `sec_ftd_balances.v1` | settlement day · CUSIP · symbol (the file replaced whole per release) | `market=US/half=<YYYYMM><a\|b>` |
+//! | `company_news` | `company_news.v1` | ticker · item key (items and reads merged per pass; an item keeps its first receipt) | `market=US/month=<YYYY-MM>` |
 
 use arrow::datatypes::{DataType, Field, Schema};
 use std::sync::Arc;
@@ -145,6 +146,11 @@ pub const SEC_13F_HOLDINGS_V1: &str = "sec_13f_holdings.v1";
 pub const SEC_FTD_BALANCES_DATASET: &str = "sec_ftd_balances";
 /// First contract of [`SEC_FTD_BALANCES_DATASET`].
 pub const SEC_FTD_BALANCES_V1: &str = "sec_ftd_balances.v1";
+/// The US company news the company analysis reads (`stock_analysis::company_news`, company_analysis
+/// US port 2026-10-15): Finnhub `/company-news` items and the reads that listed them.
+pub const COMPANY_NEWS_DATASET: &str = "company_news";
+/// First contract of [`COMPANY_NEWS_DATASET`].
+pub const COMPANY_NEWS_V1: &str = "company_news.v1";
 /// Deep (per-request) analyses, one row per instrument and analysis revision.
 pub const ANALYSIS_DEEP_DATASET: &str = "analysis_deep";
 /// First contract of [`ANALYSIS_DEEP_DATASET`].
@@ -1078,6 +1084,45 @@ pub fn sec_ftd_balances_schema_v1() -> Schema {
         Field::new("price_scale", DataType::Int32, true),
         utf8("source_member", false),
         Field::new("available_at_ns", DataType::Int64, false),
+        utf8("source_id", false),
+        utf8("source_revision", false),
+        Field::new("collected_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `company_news.v1` — the US company news (`stock_analysis::company_news`): partition
+/// `market=US/month=<YYYY-MM>`, rows ordered by instrument.
+///
+/// * `row_kind` `ITEM` — one news item a Finnhub `/company-news` read listed: `published_at_ns`,
+///   `headline`, `source`, `url`, `summary`, `category`, `related` as stated; `item_key` =
+///   `finnhub_news_<24 hex>` (the retired Python's evidence revision). `READ` — one per ticker and
+///   New York read day (`item_key` = `read|<YYYY-MM-DD>`): `status` `OK` · `EMPTY` ·
+///   `FAILED:<code>`, the window asked, the items listed.
+/// * `instrument_id` = the US symbol master's permanent id at the read (null on a
+///   `FAILED:UNRESOLVED` read); `ticker` the symbol asked. Commit key = (`ticker`, `item_key`).
+/// * `available_at_ns` = the first receipt that listed the row (kept on merge), `last_seen_ns`
+///   the latest; `collected_at_ns` the pass that collected it.
+pub fn company_news_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("market", false),
+        utf8("row_kind", false),
+        utf8("instrument_id", true),
+        utf8("ticker", false),
+        utf8("item_key", false),
+        Field::new("provider_id", DataType::Int64, true),
+        Field::new("published_at_ns", DataType::Int64, true),
+        utf8("headline", true),
+        utf8("source", true),
+        utf8("url", true),
+        utf8("summary", true),
+        utf8("category", true),
+        utf8("related", true),
+        Field::new("window_from", DataType::Date32, true),
+        Field::new("window_to", DataType::Date32, true),
+        Field::new("items", DataType::Int64, true),
+        utf8("status", true),
+        Field::new("available_at_ns", DataType::Int64, false),
+        Field::new("last_seen_ns", DataType::Int64, false),
         utf8("source_id", false),
         utf8("source_revision", false),
         Field::new("collected_at_ns", DataType::Int64, false),
