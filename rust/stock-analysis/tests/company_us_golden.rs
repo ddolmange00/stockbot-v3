@@ -112,6 +112,7 @@ fn news_row(kind: &str, key: &str, at: i64, published: Option<i64>, headline: &s
         row_kind: kind.into(),
         instrument_id: Some("US-0000000001".into()),
         ticker: "AAPL".into(),
+        name_queried: None,
         item_key: key.into(),
         provider_id: published.map(|p| p / 1_000_000_000),
         published_at_ns: published,

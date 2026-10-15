@@ -1,7 +1,10 @@
-//! The US company news the company analysis reads (`company_news.v1`, company_analysis US port —
-//! 8f handover 2026-10-15): the Finnhub `/company-news` reads of the US coverage that
-//! `stock-filings finnhub-pass` makes daily, so the analysis reads the lake instead of calling
-//! Finnhub live.
+//! The company news the company analysis reads (`company_news.v1`): the US Finnhub
+//! `/company-news` reads of the US coverage that `stock-filings finnhub-pass` makes daily
+//! (company_analysis US port, 8f handover 2026-10-15) and the KR Naver news searches of the KR
+//! coverage that `stock-surface kr-company-news` makes daily (company_analysis KR port, lead 6e
+//! 2026-10-15), so the analysis reads the lake instead of calling either live.
+//!
+//! # US (Finnhub)
 //!
 //! * `ITEM` rows: one per news item a read listed — headline, source, URL, summary, category,
 //!   related tickers and the publication instant as Finnhub states them. The `item_key` is the
@@ -16,14 +19,34 @@
 //! * PIT: an item's `available_at_ns` = the first receipt that listed it (kept when merged: a
 //!   back-dated cutoff never sees an item Finnhub served later), `last_seen_ns` the latest. A reader
 //!   keeps items whose `available_at_ns` and `published_at_ns` are both at or before its cutoff.
-//! * `instrument_id` = the US symbol master's permanent id at the read instant (provider `kis`),
-//!   `ticker` the symbol asked; `instrument_id` is null on a `FAILED:UNRESOLVED` read. The lake key
-//!   is (`ticker`, `item_key`): a null cannot key the lake, and the item key already names the
-//!   ticker.
-//! * Partition `market=US/month=<YYYY-MM>` — an item's UTC month of publication, a read's UTC
-//!   month of its receipt; rows ordered by instrument so a one-stock read skips the others' row
-//!   groups. A commit merges the fresh rows into the partition and writes it whole (an item seen
-//!   again moves its `last_seen_ns`, so the read months are rewritten each pass).
+//!
+//! # KR (Naver)
+//!
+//! * `ITEM` rows are the search's raw items — no relevance filter here: the company analysis's
+//!   news builder applies the retired Python's relevance and date rules over them, so the rule
+//!   stays in one place and is reproducible at any cutoff. Kept as Naver sent them: `headline` =
+//!   the title with its `<b>` highlights and entities, `summary` = the description, `url` =
+//!   `originallink`, else `link` (the Python's rule), `published_at_ns` = the `pubDate` (an item
+//!   without a parseable dated `pubDate` is no item, as the Python skipped it). `name_queried` =
+//!   the company name the search asked (the relevance rule reads it). The `item_key` is a
+//!   collection identity (`naver_` + the first 24 hex of sha256(`ticker ␟ pubDate as sent ␟ title
+//!   as sent ␟ url`)), not the Python's evidence revision — the builder computes that from the
+//!   cleaned title.
+//! * `READ` rows: one per ticker and Seoul read day — `OK` · `EMPTY` · `FAILED:<code>`
+//!   (`FAILED:UNRESOLVED` = the KR symbol master did not resolve the ticker, `FAILED:NO_NAME` = no
+//!   company name to search; Naver not asked) — with `name_queried` and the items listed.
+//!
+//! # Both
+//!
+//! * `instrument_id` = the symbol master's permanent id at the read instant, `ticker` the symbol
+//!   asked; `instrument_id` is null on a `FAILED:UNRESOLVED` read. The lake key is (`ticker`,
+//!   `item_key`): a null cannot key the lake, and the item key already names the ticker.
+//! * Partition `market=<M>/month=<YYYY-MM>/bucket=<NN>` — an item's UTC month of publication, a
+//!   read's UTC month of its receipt, the ticker's [`crate::statements::bucket_of`] bucket, so a
+//!   commit rewrites bounded partitions and a one-stock reader ([`read_instrument`]) reads one
+//!   bucket a month; rows ordered by instrument. A commit merges the fresh rows into each partition
+//!   it touches and writes it whole (an item seen again moves its `last_seen_ns`, so the read months
+//!   are rewritten each pass).
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
@@ -38,14 +61,21 @@ use crate::compute::{CommitReport, commit_one};
 use crate::docstore::sha256_hex;
 use crate::error::{Result, invalid};
 use crate::ingest::read_committed;
+use crate::statements::{BUCKETS, bucket_of};
 use crate::table::{Cell, Table, column, opt_date, opt_i64, opt_str};
 
-/// The rows' source id.
+/// The US rows' source id.
 pub const SOURCE_ID: &str = "finnhub_company_news";
-/// The endpoint the rows came from.
+/// The endpoint the US rows came from.
 pub const SOURCE_REVISION: &str = "finnhub:/company-news";
-/// The market.
-pub const MARKET: &str = "US";
+/// The KR rows' source id.
+pub const NAVER_SOURCE_ID: &str = "naver_news_search";
+/// The endpoint the KR rows came from.
+pub const NAVER_SOURCE_REVISION: &str = "naver:/v1/search/news.json";
+/// The US market.
+pub const US: &str = "US";
+/// The KR market.
+pub const KR: &str = "KR";
 /// An item row.
 pub const ITEM: &str = "ITEM";
 /// A read row.
@@ -54,15 +84,17 @@ pub const READ: &str = "READ";
 pub const OK: &str = "OK";
 /// A read that listed none.
 pub const EMPTY: &str = "EMPTY";
-/// The status of a ticker the symbol master did not resolve (Finnhub not asked).
+/// The status of a ticker the symbol master did not resolve (the source not asked).
 pub const UNRESOLVED: &str = "FAILED:UNRESOLVED";
+/// The status of a KR ticker without a company name to search (Naver not asked).
+pub const NO_NAME: &str = "FAILED:NO_NAME";
 /// The lake key.
 pub const KEY_COLUMNS: [&str; 2] = ["ticker", "item_key"];
 
 /// One `company_news.v1` row (module doc).
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewsRow {
-    /// `US`.
+    /// `US` · `KR`.
     pub market: String,
     /// [`ITEM`] · [`READ`].
     pub row_kind: String,
@@ -70,7 +102,9 @@ pub struct NewsRow {
     pub instrument_id: Option<String>,
     /// The symbol asked.
     pub ticker: String,
-    /// `finnhub_news_<24 hex>` · `read|<YYYY-MM-DD>`.
+    /// The company name a KR search asked (`None` for US rows).
+    pub name_queried: Option<String>,
+    /// `finnhub_news_<24 hex>` · `naver_<24 hex>` · `read|<YYYY-MM-DD>`.
     pub item_key: String,
     /// Finnhub's `id`.
     pub provider_id: Option<i64>,
@@ -135,6 +169,11 @@ impl NewsRow {
             .to_string())
     }
 
+    /// The row's instrument bucket (module doc).
+    pub fn bucket(&self) -> u32 {
+        bucket_of(&self.ticker)
+    }
+
     fn order(&self) -> (&str, &str, &str) {
         (
             self.instrument_id.as_deref().unwrap_or_default(),
@@ -144,9 +183,9 @@ impl NewsRow {
     }
 }
 
-/// `market=US/month=<YYYY-MM>`.
-pub fn partition(month: &str) -> String {
-    format!("market={MARKET}/month={month}")
+/// `market=<M>/month=<YYYY-MM>/bucket=<NN>`.
+pub fn partition(market: &str, month: &str, bucket: u32) -> String {
+    format!("market={market}/month={month}/bucket={bucket:02}")
 }
 
 /// The retired Python's evidence revision of an item (module doc): `published_at_s` = Finnhub's
@@ -192,10 +231,11 @@ pub fn item(
     }
     let url = entry["url"].as_str().map(str::trim).unwrap_or_default();
     Some(NewsRow {
-        market: MARKET.to_owned(),
+        market: US.to_owned(),
         row_kind: ITEM.to_owned(),
         instrument_id: Some(instrument.to_owned()),
         ticker: ticker.to_owned(),
+        name_queried: None,
         item_key: item_key(ticker, seconds, &headline, url)?,
         provider_id: entry["id"].as_i64(),
         published_at_ns: seconds.checked_mul(1_000_000_000),
@@ -230,10 +270,11 @@ pub fn read_row(
     collected_ns: i64,
 ) -> NewsRow {
     NewsRow {
-        market: MARKET.to_owned(),
+        market: US.to_owned(),
         row_kind: READ.to_owned(),
         instrument_id: instrument.map(str::to_owned),
         ticker: ticker.to_owned(),
+        name_queried: None,
         item_key: read_key(day),
         provider_id: None,
         published_at_ns: None,
@@ -251,6 +292,97 @@ pub fn read_row(
         last_seen_ns: received_ns,
         source_id: SOURCE_ID.to_owned(),
         source_revision: SOURCE_REVISION.to_owned(),
+        collected_at_ns: collected_ns,
+    }
+}
+
+/// The KR item key (module doc): `naver_` + sha256(`ticker ␟ pubDate as sent ␟ title as sent ␟
+/// url`)[..24].
+pub fn naver_key(ticker: &str, pub_date: &str, title: &str, url: &str) -> String {
+    let digest = sha256_hex(format!("{ticker}\u{1f}{pub_date}\u{1f}{title}\u{1f}{url}").as_bytes());
+    format!("naver_{}", &digest[..24])
+}
+
+/// One raw item of a KR search (module doc): the search of `name` for `ticker` (`instrument` at
+/// the read), the item's `pubDate` as sent and its instant, the title and description as sent and
+/// the URL by the Python's rule, received at `received_ns` by the run of `collected_ns`.
+#[allow(clippy::too_many_arguments)]
+pub fn naver_item(
+    ticker: &str,
+    instrument: &str,
+    name: &str,
+    pub_date: &str,
+    published_at_ns: i64,
+    title: &str,
+    description: &str,
+    url: &str,
+    received_ns: i64,
+    collected_ns: i64,
+) -> NewsRow {
+    let stated = |text: &str| (!text.is_empty()).then(|| text.to_owned());
+    NewsRow {
+        market: KR.to_owned(),
+        row_kind: ITEM.to_owned(),
+        instrument_id: Some(instrument.to_owned()),
+        ticker: ticker.to_owned(),
+        name_queried: Some(name.to_owned()),
+        item_key: naver_key(ticker, pub_date, title, url),
+        provider_id: None,
+        published_at_ns: Some(published_at_ns),
+        headline: stated(title),
+        source: None,
+        url: stated(url),
+        summary: stated(description),
+        category: None,
+        related: None,
+        window_from: None,
+        window_to: None,
+        items: None,
+        status: None,
+        available_at_ns: received_ns,
+        last_seen_ns: received_ns,
+        source_id: NAVER_SOURCE_ID.to_owned(),
+        source_revision: NAVER_SOURCE_REVISION.to_owned(),
+        collected_at_ns: collected_ns,
+    }
+}
+
+/// The read row of a KR search of `ticker` on Seoul `day` (module doc): `name` the name asked
+/// (`None` on [`NO_NAME`]).
+#[allow(clippy::too_many_arguments)]
+pub fn naver_read_row(
+    ticker: &str,
+    instrument: Option<&str>,
+    name: Option<&str>,
+    day: NaiveDate,
+    items: Option<i64>,
+    status: &str,
+    received_ns: i64,
+    collected_ns: i64,
+) -> NewsRow {
+    NewsRow {
+        market: KR.to_owned(),
+        row_kind: READ.to_owned(),
+        instrument_id: instrument.map(str::to_owned),
+        ticker: ticker.to_owned(),
+        name_queried: name.map(str::to_owned),
+        item_key: read_key(day),
+        provider_id: None,
+        published_at_ns: None,
+        headline: None,
+        source: None,
+        url: None,
+        summary: None,
+        category: None,
+        related: None,
+        window_from: None,
+        window_to: None,
+        items,
+        status: Some(status.to_owned()),
+        available_at_ns: received_ns,
+        last_seen_ns: received_ns,
+        source_id: NAVER_SOURCE_ID.to_owned(),
+        source_revision: NAVER_SOURCE_REVISION.to_owned(),
         collected_at_ns: collected_ns,
     }
 }
@@ -274,6 +406,11 @@ pub fn batch(rows: &[NewsRow]) -> Result<RecordBatch> {
             Cell::opt_str(r.instrument_id.clone()),
         )?;
         table.set(&mut c, "ticker", s(&r.ticker))?;
+        table.set(
+            &mut c,
+            "name_queried",
+            Cell::opt_str(r.name_queried.clone()),
+        )?;
         table.set(&mut c, "item_key", s(&r.item_key))?;
         table.set(&mut c, "provider_id", Cell::opt_i64(r.provider_id))?;
         table.set(&mut c, "published_at_ns", Cell::opt_i64(r.published_at_ns))?;
@@ -306,11 +443,12 @@ pub fn rows_of(batch: &RecordBatch) -> Result<Vec<NewsRow>> {
     let s = |name: &str| column::<StringArray>(batch, name);
     let i = |name: &str| column::<Int64Array>(batch, name);
     let d = |name: &str| column::<Date32Array>(batch, name);
-    let (market, kind, instrument, ticker, key) = (
+    let (market, kind, instrument, ticker, name, key) = (
         s("market")?,
         s("row_kind")?,
         s("instrument_id")?,
         s("ticker")?,
+        s("name_queried")?,
         s("item_key")?,
     );
     let (headline, source, url, summary, category, related, status) = (
@@ -337,6 +475,7 @@ pub fn rows_of(batch: &RecordBatch) -> Result<Vec<NewsRow>> {
             row_kind: kind.value(k).to_owned(),
             instrument_id: owned(instrument, k),
             ticker: ticker.value(k).to_owned(),
+            name_queried: owned(name, k),
             item_key: key.value(k).to_owned(),
             provider_id: opt_i64(provider_id, k),
             published_at_ns: opt_i64(published, k),
@@ -359,18 +498,68 @@ pub fn rows_of(batch: &RecordBatch) -> Result<Vec<NewsRow>> {
         .collect())
 }
 
-/// Every row of one month's partition (empty when nothing is committed).
+/// Every row of one partition (empty when nothing is committed).
 ///
 /// # Errors
 ///
 /// The partition cannot be read or did not verify.
-pub fn read_month(lake: &Path, month: &str) -> Result<Vec<NewsRow>> {
-    let Some((_, batches)) = read_committed(lake, COMPANY_NEWS_DATASET, &partition(month))? else {
+pub fn read_partition(lake: &Path, market: &str, month: &str, bucket: u32) -> Result<Vec<NewsRow>> {
+    let Some((_, batches)) = read_committed(
+        lake,
+        COMPANY_NEWS_DATASET,
+        &partition(market, month, bucket),
+    )?
+    else {
         return Ok(Vec::new());
     };
     let mut out = Vec::new();
     for batch in &batches {
         out.extend(rows_of(batch)?);
+    }
+    Ok(out)
+}
+
+/// Every row of `market`'s month (every bucket).
+///
+/// # Errors
+///
+/// A partition cannot be read or did not verify.
+pub fn read_market_month(lake: &Path, market: &str, month: &str) -> Result<Vec<NewsRow>> {
+    let mut out = Vec::new();
+    for bucket in 0..BUCKETS {
+        out.extend(read_partition(lake, market, month, bucket)?);
+    }
+    Ok(out)
+}
+
+/// Every row of one US month (every bucket) — the US readers' month.
+///
+/// # Errors
+///
+/// A partition cannot be read or did not verify.
+pub fn read_month(lake: &Path, month: &str) -> Result<Vec<NewsRow>> {
+    read_market_month(lake, US, month)
+}
+
+/// The rows of `market` ticker `ticker` in `months` — its bucket alone each month.
+///
+/// # Errors
+///
+/// A partition cannot be read or did not verify.
+pub fn read_instrument(
+    lake: &Path,
+    market: &str,
+    ticker: &str,
+    months: &[String],
+) -> Result<Vec<NewsRow>> {
+    let bucket = bucket_of(ticker);
+    let mut out = Vec::new();
+    for month in months {
+        out.extend(
+            read_partition(lake, market, month, bucket)?
+                .into_iter()
+                .filter(|row| row.ticker == ticker),
+        );
     }
     Ok(out)
 }
@@ -402,43 +591,53 @@ pub fn merge(held: Vec<NewsRow>, fresh: Vec<NewsRow>) -> Vec<NewsRow> {
     out
 }
 
-/// Merges `fresh` into each month partition it touches ([`merge`]) and commits them (a partition
-/// whose content did not change writes nothing).
+/// Merges `fresh` into each partition it touches ([`merge`]) and commits them (a partition whose
+/// content did not change writes nothing).
 ///
 /// # Errors
 ///
 /// An item without a publication instant; a partition that cannot be read; a row the contract
-/// refuses; the lake refused a commit (the months before it stay committed).
+/// refuses; the lake refused a commit (the partitions before it stay committed).
 pub fn commit(lake: &Path, fresh: Vec<NewsRow>) -> Result<Vec<CommitReport>> {
-    let mut by_month: BTreeMap<String, Vec<NewsRow>> = BTreeMap::new();
+    let mut by_partition: BTreeMap<(String, String, u32), Vec<NewsRow>> = BTreeMap::new();
     for row in fresh {
-        by_month.entry(row.month()?).or_default().push(row);
+        let key = (row.market.clone(), row.month()?, row.bucket());
+        by_partition.entry(key).or_default().push(row);
     }
     let mut out = Vec::new();
-    for (month, rows) in by_month {
-        let merged = merge(read_month(lake, &month)?, rows);
+    for ((market, month, bucket), rows) in by_partition {
+        let (source_id, revision) = if market == KR {
+            (NAVER_SOURCE_ID, NAVER_SOURCE_REVISION)
+        } else {
+            (SOURCE_ID, SOURCE_REVISION)
+        };
+        let merged = merge(read_partition(lake, &market, &month, bucket)?, rows);
         out.push(commit_one(
             lake,
             COMPANY_NEWS_DATASET,
             COMPANY_NEWS_V1,
-            &partition(&month),
+            &partition(&market, &month, bucket),
             batch(&merged)?,
             &KEY_COLUMNS,
-            &[format!("source:{SOURCE_ID}:{SOURCE_REVISION}")],
+            &[format!("source:{source_id}:{revision}")],
         )?);
     }
     Ok(out)
 }
 
-/// Each ticker's last read day among `months`' partitions (its read rows).
+/// Each `market` ticker's last read day among `months`' partitions (its read rows).
 ///
 /// # Errors
 ///
 /// A partition that cannot be read.
-pub fn read_days(lake: &Path, months: &[String]) -> Result<HashMap<String, NaiveDate>> {
+pub fn read_days(
+    lake: &Path,
+    market: &str,
+    months: &[String],
+) -> Result<HashMap<String, NaiveDate>> {
     let mut out: HashMap<String, NaiveDate> = HashMap::new();
     for month in months {
-        for row in read_month(lake, month)? {
+        for row in read_market_month(lake, market, month)? {
             let Some(day) = row
                 .item_key
                 .strip_prefix("read|")
@@ -584,6 +783,56 @@ mod tests {
         );
     }
 
+    /// A KR raw item keeps the title and description as sent, its key a collection identity over
+    /// the ticker, the `pubDate` as sent, the title and the URL; the read names the query.
+    #[test]
+    fn a_naver_item_is_kept_raw() {
+        let row = naver_item(
+            "005930",
+            "KR-000000335",
+            "삼성전자",
+            "Thu, 15 Oct 2026 09:10:00 +0900",
+            1_792_023_000_000_000_000,
+            "<b>삼성전자</b> 실적 &quot;호조&quot;",
+            "",
+            "https://news.example.com/a",
+            10,
+            9,
+        );
+        assert_eq!(row.market, KR);
+        assert_eq!(
+            row.headline.as_deref(),
+            Some("<b>삼성전자</b> 실적 &quot;호조&quot;")
+        );
+        assert_eq!(row.summary, None);
+        assert_eq!(row.name_queried.as_deref(), Some("삼성전자"));
+        let expected = sha256_hex(
+            "005930\u{1f}Thu, 15 Oct 2026 09:10:00 +0900\u{1f}<b>삼성전자</b> 실적 &quot;호조&quot;\u{1f}https://news.example.com/a"
+                .as_bytes(),
+        );
+        assert_eq!(row.item_key, format!("naver_{}", &expected[..24]));
+        assert_eq!(row.month().unwrap(), "2026-10");
+        assert_eq!(row.bucket(), bucket_of("005930"));
+        let read = naver_read_row(
+            "005930",
+            None,
+            None,
+            day("2026-10-15"),
+            None,
+            NO_NAME,
+            10,
+            9,
+        );
+        assert_eq!(
+            (read.market.as_str(), read.item_key.as_str()),
+            (KR, "read|2026-10-15")
+        );
+        assert_eq!(
+            partition(KR, "2026-10", read.bucket()),
+            format!("market=KR/month=2026-10/bucket={:02}", bucket_of("005930"))
+        );
+    }
+
     /// A batch round-trips every column.
     #[test]
     fn a_batch_round_trips() {
@@ -596,6 +845,28 @@ mod tests {
                 Some("US-000000015"),
                 day("2026-10-14"),
                 Some((day("2026-09-14"), day("2026-10-14"))),
+                Some(1),
+                OK,
+                10,
+                9,
+            ),
+            naver_item(
+                "005930",
+                "KR-000000335",
+                "삼성전자",
+                "Thu, 15 Oct 2026 09:10:00 +0900",
+                1_792_023_000_000_000_000,
+                "t",
+                "d",
+                "u",
+                10,
+                9,
+            ),
+            naver_read_row(
+                "005930",
+                Some("KR-000000335"),
+                Some("삼성전자"),
+                day("2026-10-15"),
                 Some(1),
                 OK,
                 10,
