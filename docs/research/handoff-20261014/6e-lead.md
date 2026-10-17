@@ -121,6 +121,33 @@
 
 - **84 설치 항목**: `git show wk/02-final:docs/research/handoff-20261014/02.md` §6 — 스크립트 6개 교체(그 작업이 돌지 않는 시각에)·universe-stage.ps1(아침 체인 8단계, 메모리 부족이면 7 로 건너뜀 — 리허설 정점 실측해 -NeedMB 기본 6,600 고치기)·tape_keys 기본 2·held lane·US M1 레인·bars_nxt·collector_standalone 교체.
 
+- **SB-43b / FINAL-FORM T4.9 — KR 분봉 종가 단일가 이동 + 재백필(T5 82, 10-18 판독 = `docs/research/handoff-20261018/t5.md` §T4.9)**:
+  - 사실: KIS 가 일부 종목의 KRX 종가 단일가를 15:32 로 줌. 20:00 뒤에 받은 날은 `bars_ext` 15:32 행으로 남고, 그 전에 받은 날은 버려짐(종목·날 7.4 %, 576b43040).
+  - 10-18 행 판독: `bars_ext` 가 있는 37 거래일(08-20~10-16) 표본 10일 **전부**에 15:32 행(1~45건/일)이 있고, 거래량 0 행은 0 = 아직 하나도 안 옮겨짐. 설치본 521799c55 에 수집 시점 라벨 수정이 없어 **설치 날까지 매일 늘어남**.
+  - 범위: 08-20 ~ **새 빌드의 매일 분봉 작업이 처음 받는 날의 전날**(= 아래 `<전날>`).
+  - 공통 조건:
+    - 저장소 루트에서 **새 릴리스의 stockcore 휠**로 실행(venv-dev 휠은 10-12 판).
+    - Shadow 정지 상태.
+    - KR 매일 분봉 작업(20:00–20:35)과 겹치지 않게 — 같은 파티션 CAS 충돌이면 exit 3.
+  - 시각: **KR D1 18:30 적재 뒤** a·b·c(18:40–19:50 또는 20:40 뒤) → d 는 **21:30 뒤 1회성 예약 작업**(KIS 시세 키를 쓰는 17:40 credit·18:10 kis-consensus·18:40 kis-etf-holdings·short_flow 백필과 안 겹치게) → e → **재생 비교 P·L·Shadow 재가동 전에 끝**. 러너 부팅 intraday_seed·데스크 분봉 차트가 lake M1 을 읽고, 재생 비교 두 빌드는 같은 lake 를 써야 함.
+  - N-PORT·SEC·DART·statements 체인과는 데이터 의존 없음 — 시각만 피함(N-PORT 일요일 05:00, company_analysis US 05:40·01:30·21:40).
+  - a. 기초 보정 확인(10-13 01:16 실행은 08-20~09-21 만 고침): `scripts/ops/repair_minute_basis.py --lake-root data/lake/canonical --state-dir data/state --from 2026-10-13 --to <전날> --dry-run --scratch-root %TEMP%\sb43-basis-dry` → 고칠 것 0 이면 끝, 있으면 `--dry-run` 빼고 실행. 보통 0 세대. 키·승인 파일 없음.
+  - b. 15:32 이동: `scripts/ops/move_closing_auction.py --lake-root data/lake/canonical --state-dir data/state --from 2026-08-20 --to <전날> --dry-run --scratch-root %TEMP%\sb43b-move-dry` → 보고 `data/state/logs/move_closing_auction/KR-<utc>-dry.json` 의 moved·skipped·post 확인 → `--dry-run` 빼고 실행.
+    - 이동 있는 날마다 커밋 2(bars 새 15:30 행 → bars_ext 15:32 행 revision+1 거래량 0) → **≤ 2 × 날짜 수(37 + 설치까지) ≈ 74+ 세대**.
+    - 거래량 합 검사 실패 = exit 5. 다시 돌리면 할 일 0. 키·승인 파일 없음.
+  - c. 재백필 목록(읽기 전용): `scripts/ops/closing_auction_gaps.py --lake-root data/lake/canonical --from 2026-08-20 --to <전날> --out data/state/logs/closing_auction_gaps/KR-<utc>.json`(통합 05b8a7cd5).
+    - 날마다 move/refetch 목록 + 날짜별 재백필 명령. refetch = 정규장 행 있음 · 15:30 봉 없음 · ext 15:30~15:40 행 없음 · 그날 D1 거래량 > 0.
+    - 10-15·16 시험: move 32·9, refetch 66·83 → 전체 어림 ≈ 2,500~3,000 종목·일.
+  - d. 재백필(**키 필요 — 리드 1회성 예약 작업, 키 값 안 읽음, 끝나면 해제**): c 의 `commands` 를 날짜마다 `scripts/ops/backfill_minute_bars.py --market KR --lake-root data/lake/canonical --state-dir data/state --env-file <시세 env> --to <날> --sessions 1 --symbols <목록> --revise`. 먼저 한 날만 `--dry-run`.
+    - 세대: 날마다 bars·bars_ext 를 `--chunk-symbols 50` 마다 커밋 → 날당 ≈ 2–4, 전체 ≈ 80–150.
+    - 호출 ≈ 6 콜/종목·일 × ≈2,500–3,000 ≈ **15–18k 콜**(0.07 s 간격 → 최소 20분 이상).
+    - 종가 단일가가 체결 안 된 종목은 다시 받아도 15:30 이 안 생김. `--revise` 라 같은 값은 그대로, 호출만 듦.
+  - e. 확인:
+    - c 재실행 → refetch 가 줄었는지(남는 것 = 종가 단일가 체결 없던 종목) · move 0.
+    - 표본 날짜 `bars_ext` 15:32 행이 거래량 0 · `bars` 15:30 봉 생김.
+    - `stockcore.bars_minute_volume` 하루 합 = 정규 + 장후(종가 단일가 한 번).
+    - af 의 '15:30 누락 재집계'는 이 c 재실행으로 대신함.
+
 ## 2-9. 마지막 빌드 때 할 일 목록 (세션들이 넘긴 것)
 - 골든 재생성: 84 stack_health_cases(c4c134c09 실거래 execd 단독 미가동 → 200 + live_execd, 다른 행 장애 → 503) · 84 개요·뉴스 골든(9f983ed5c 공시 kernel 칸) · 84 symbol_plan_none·사유 있는 symbol_plan 골든(e2e5b7c4e, 코드 머리 빠짐) · 84 surface_command commands 골든 전부(1953c54f6·b6b7ee8aa order_accounts 칸) + 데스크 vitest(orderTicket·live·commands) · 84·8f 1단 없는 심층(1867c91fc·24b515e63) instrument_overview·financials·symbol_quick kr/us(valuation null + VALUATION_STAGE1_MISSING) + 그 골든을 읽는 데스크 TS 시험 · 84 ③(e99086187·527f6b384) discover·candidate_row·candidates·screener·runtime_candidate·briefing 골든 + ui 픽스처 runtime_candidate_kr.json(옛 KR 스캔 구획·candidate_detail 삭제) · 84 데스크 chart 골든 5(overlay 규칙 판·period_returns) · atlas US(market_map_us·sector_tree·field_us_semis 등)·미장 분석 overview(G10) · 8f 밸류 fixture(rust/stock-analysis/tests/fixtures/valuation_input_cases.json 등 — SB6_NATIVE_VALUATION_FIXTURE_DIR 로 pipeline 시험 돌려 다시 뽑기) · 레벨 엔진 level_engine_real_golden(띠 서로소 수정 f5128e8a4).
 - 골든 재생성(8f N-PORT, 병합 62d06c549): `STOCK_FILINGS_UPDATE_GOLDEN=1 cargo test -p stock-filings --test sec_nport_parity the_desk_goldens_are_the_models_answers` 한 번 → `rust/stock-filings/tests/fixtures/sec_nport/golden/*.json` 4개 검토·커밋 → 84 데스크 시험이 그 파일로 전환. 보고서 LAYOUT_REVISION = report-layout.2026-10-15.2(8f 손 편집 report_layout.v1.json·US 예시; 다른 단위가 올렸으면 높은 번호 + `STOCK_ANALYSIS_UPDATE_GOLDEN=report_layout`).
