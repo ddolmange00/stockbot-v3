@@ -1,20 +1,35 @@
 //! Playbook management variants (`plan/impl/STR-32-playbooks.md` §2 "관리", WP6; rule
-//! [`PM_RULE`]): how a lot opened by a playbook scenario raises its stop — break-even, the
-//! intraday swing trail, the switch to a daily moving average — and which add it may make once.
+//! [`PM_RULE`]): how a lot opened by a playbook scenario raises its stop — the support-confirmed
+//! break-even, the intraday swing trail, the switch to a daily moving average — and which add it
+//! may make once.
 //!
 //! | variant | playbooks | break-even | trail | switch | add (once) |
 //! |---|---|---|---|---|---|
-//! | [`PmVariant::Pull`] | PB-PULL, PB-REV | MFE ≥ 1 R **after every leg filled** → average + cost | the latest confirmed M15 swing low | once break-even is armed: D1 EMA21 | the pullback's high broken on volume ([`AddTrigger::PullbackHighBreak`]) |
-//! | [`PmVariant::Brk`] | PB-BRK, PB-BRK-PB, PB-RET, PB-EVT | MFE ≥ 1 R → average + cost | the latest confirmed M15 swing low | MFE ≥ 3 R: D1 EMA10 | a successful PB-BRK-PB reclaim ([`AddTrigger::BreakoutPullbackReclaim`]) |
-//! | [`PmVariant::Mom`] | PB-MOM | — | the latest confirmed M3 swing low | — | a new high on volume ([`AddTrigger::NewHighOnVolume`]) |
+//! | [`PmVariant::Pull`] | PB-PULL, PB-REV | support-confirmed (host rows) | the latest confirmed M15 swing low, **once break-even is true** and every leg filled | once break-even is true: D1 EMA21 | the pullback's high broken on volume ([`AddTrigger::PullbackHighBreak`]) |
+//! | [`PmVariant::Brk`] | PB-BRK, PB-BRK-PB, PB-RET, PB-EVT | support-confirmed (host rows) | the latest confirmed M15 swing low, **once break-even is true** | MFE ≥ 3 R: D1 EMA10 | a successful PB-BRK-PB reclaim ([`AddTrigger::BreakoutPullbackReclaim`]) |
+//! | [`PmVariant::Mom`] | PB-MOM | — | the latest confirmed M3 swing low (no break-even wait) | — | a new high on volume ([`AddTrigger::NewHighOnVolume`]) |
 //!
-//! The swing trail waits for every planned leg to have filled (lead 46 pre-install review
-//! 2026-10-13): STRATEGY §7-1 단계 0 holds the stop at `H` while the price is above `X` — a dip
-//! there is the normal pullback the 2nd and 3rd legs buy ("넓게 잡고 그 안에서 3차까지") — so a
-//! swing low may not lift the stop over a leg still to fill (the ladder would cancel it,
-//! `LADDER_UNDER_STOP`). Trailing "only under the lowest open leg" would still lift the stop off
-//! `H` before the structure breaks, which 단계 0 does not allow. The same rule as PM-PULL's
-//! break-even ([`PmParams::breakeven_after_all_legs`]).
+//! **The support-confirmed break-even** (`plan/impl/FLOW-1018.md` §1-6, 정민님 2026-10-18 #6 —
+//! it replaces `MFE ≥ 1 R → average + cost`, which shook normal pullbacks out): the lot's
+//! protected zone — the breakout band for PB-BRK and its kin, the first support band over the
+//! average for PB-PULL and PB-REV — is dipped into and reclaimed on M5 (the zone machine's
+//! `confirm::reclaim`), the trigger close back over the zone; the stop then goes to
+//! `max(X, ⌊zone low × (1 − b)⌋) − cushion` (the zone breakout's `X′` less the entry's cushion),
+//! a true break-even when that is at or over the average plus the round trip
+//! ([`BREAKEVEN_SUPPORT_CONFIRMED_CODE`]), a structural raise under it otherwise
+//! ([`STRUCTURE_SUPPORT_CONFIRMED_CODE`]). The zone and the rows are the host's (`stock-host`
+//! `composition/manage`, `strategies/judge/pm.toml` `b1s_*`): this module states the codes and the
+//! waits below.
+//!
+//! **Before a true break-even the stop moves on structure only** (FLOW-1018 §1-6 rule 7, 정민님
+//! #7 '노이즈에 털리지 않게'): the support-confirmed raise, the zone breakout's `X′`, the core
+//! invalidation's raises. The M15 swing trail and the EMA21 switch wait for the stop at or over
+//! the average plus the round trip ([`PmFacts::true_breakeven_done`]) — PB-MOM's M3 trail does
+//! not wait (an intraday momentum lot has no support zone to confirm). The swing trail also waits
+//! for every planned leg to have filled (lead 46 pre-install review 2026-10-13): STRATEGY §7-1
+//! 단계 0 holds the stop at `H` while the price is above `X` — a dip there is the normal pullback
+//! the 2nd and 3rd legs buy ("넓게 잡고 그 안에서 3차까지") — so a swing low may not lift the
+//! stop over a leg still to fill (the ladder would cancel it, `LADDER_UNDER_STOP`).
 //!
 //! Held lots run the zone machine on top (TRADING-PIPELINE §12-1, SB-74 B, lead 46 2026-10-13;
 //! `stock-host` `composition/manage.rs`): a resistance band approached, broken on the M15 close
@@ -64,7 +79,7 @@ use stock_domain::numeric::Price;
 use super::Playbook;
 
 /// Rule version of this module (bump on any change of a variant's numbers).
-pub const PM_RULE: &str = "playbook-pm.2026-10-13.4";
+pub const PM_RULE: &str = "playbook-pm.2026-10-18.1";
 
 /// A management variant (module doc table).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -157,14 +172,10 @@ pub struct AfterClose {
 pub struct PmParams {
     /// The variant.
     pub variant: PmVariant,
-    /// Break-even arms at this MFE, in R as ppm; `None` = no break-even step.
-    pub breakeven_r_ppm: Option<u32>,
-    /// Break-even waits for every planned leg to have filled.
-    pub breakeven_after_all_legs: bool,
     /// The trail's timeframe (its latest confirmed swing low).
     pub trail_tf: TrailTf,
     /// When the trail switches to [`PmParams::switch_ma`]: at this MFE in R as ppm, or (`None`)
-    /// once break-even is armed.
+    /// once break-even is true ([`PmFacts::true_breakeven_done`]).
     pub switch_r_ppm: Option<u32>,
     /// The daily moving average the trail switches to; `None` = no switch.
     pub switch_ma: Option<MovingAverage>,
@@ -182,8 +193,6 @@ pub const fn params(variant: PmVariant) -> PmParams {
     match variant {
         PmVariant::Pull => PmParams {
             variant,
-            breakeven_r_ppm: Some(1_000_000),
-            breakeven_after_all_legs: true,
             trail_tf: TrailTf::M15,
             switch_r_ppm: None,
             switch_ma: Some(MovingAverage::D1Ema(21)),
@@ -193,8 +202,6 @@ pub const fn params(variant: PmVariant) -> PmParams {
         },
         PmVariant::Brk => PmParams {
             variant,
-            breakeven_r_ppm: Some(1_000_000),
-            breakeven_after_all_legs: false,
             trail_tf: TrailTf::M15,
             switch_r_ppm: Some(3_000_000),
             switch_ma: Some(MovingAverage::D1Ema(10)),
@@ -204,8 +211,6 @@ pub const fn params(variant: PmVariant) -> PmParams {
         },
         PmVariant::Mom => PmParams {
             variant,
-            breakeven_r_ppm: None,
-            breakeven_after_all_legs: false,
             trail_tf: TrailTf::M3,
             switch_r_ppm: None,
             switch_ma: None,
@@ -230,19 +235,18 @@ pub struct PmFacts {
     /// Every planned leg has filled (a lot without legs: true).
     pub all_legs_filled: bool,
     /// The latest confirmed swing low of the trail's timeframe since the first fill; it trails
-    /// only once every planned leg has filled (module doc).
+    /// only once every planned leg has filled and, but for PB-MOM, break-even is true (module doc).
     pub trail_swing_low: Option<Price>,
     /// The switch average's latest value.
     pub switch_ma: Option<Price>,
-    /// The round trip break-even adds, bp of the average.
-    pub breakeven_cost_bps: u32,
+    /// The stop in force is at or over the average plus the round trip — a true break-even
+    /// (module doc; the host's, from its cost and the lot's books).
+    pub true_breakeven_done: bool,
 }
 
 /// Why a stop was proposed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RaiseReason {
-    /// Break-even: the average plus the round trip.
-    Breakeven,
     /// The trail's confirmed swing low.
     SwingLow,
     /// The daily moving average after the switch.
@@ -253,7 +257,6 @@ impl RaiseReason {
     /// Stable code.
     pub const fn code(self) -> &'static str {
         match self {
-            RaiseReason::Breakeven => "PM_BREAKEVEN",
             RaiseReason::SwingLow => "PM_SWING_LOW",
             RaiseReason::MovingAverage => "PM_MOVING_AVERAGE",
         }
@@ -268,6 +271,11 @@ pub const ZONE_REJECT_CODE: &str = "PM_ZONE_REJECT";
 pub const ZONE_ADD_BREAKOUT_CODE: &str = "PM_ADD_ZONE_BREAKOUT";
 /// The zone machine's add on the first pullback into a broken band, reclaimed.
 pub const ZONE_ADD_RETEST_CODE: &str = "PM_ADD_ZONE_RETEST";
+/// The support-confirmed raise at or over the average plus the round trip — a true break-even
+/// (module doc, FLOW-1018 §1-6).
+pub const BREAKEVEN_SUPPORT_CONFIRMED_CODE: &str = "PM_BREAKEVEN_SUPPORT_CONFIRMED";
+/// The support-confirmed raise under the average plus the round trip — structural, no break-even.
+pub const STRUCTURE_SUPPORT_CONFIRMED_CODE: &str = "PM_STRUCTURE_SUPPORT_CONFIRMED";
 /// PB-MOM's raise to its first session's structure low once that session ended (module doc,
 /// STR-32 §2 "마감 뒤에는 그날 구조 저점을 H 로").
 pub const MOM_DAY_LOW_CODE: &str = "PM_MOM_DAY_LOW";
@@ -394,12 +402,15 @@ impl Invalidation {
 /// The link a withdrawal of the legs names (module doc): the support revision's cause.
 pub const NEXT_SUPPORT_LINK: &str = "SCENARIO_NEXT_SUPPORT";
 
-/// Every code a playbook raise records: [`record_code`]'s and the zone machine's (the desk's
-/// evidence reader lists them as the categories of `pm_reason`, `stock-host`
-/// `surface_http/runtime/evidence.rs`).
-pub const RECORD_CODES: [&str; 13] = [
+/// Every code a playbook raise records: [`record_code`]'s, the support-confirmed raise's and the
+/// zone machine's (the desk's evidence reader lists them as the categories of `pm_reason`,
+/// `stock-host` `surface_http/runtime/evidence.rs`). `PM_BREAKEVEN_1R` and `PM_BREAKEVEN` stay
+/// for the rows rule `.4` and before wrote (no raise records them from rule `2026-10-18.1` on).
+pub const RECORD_CODES: [&str; 15] = [
     "PM_BREAKEVEN_1R",
     "PM_BREAKEVEN",
+    BREAKEVEN_SUPPORT_CONFIRMED_CODE,
+    STRUCTURE_SUPPORT_CONFIRMED_CODE,
     "PM_SWING_LOW_M3",
     "PM_SWING_LOW_M15",
     "PM_EMA10",
@@ -415,18 +426,14 @@ pub const RECORD_CODES: [&str; 13] = [
 
 /// The decision record's code for a raise of `params` for `reason` (lead 46, 2026-10-13: the desk
 /// shows why the stop went where it did, 정민님 "원인을 정확히"): the reason with the variant's
-/// number — `PM_BREAKEVEN_1R`, `PM_SWING_LOW_M3` / `PM_SWING_LOW_M15` (`trail_tf` = the trail in
-/// force), `PM_EMA10` / `PM_EMA21`. A number no variant declares keeps the bare reason code.
+/// number — `PM_SWING_LOW_M3` / `PM_SWING_LOW_M15` (`trail_tf` = the trail in force), `PM_EMA10`
+/// / `PM_EMA21`. A number no variant declares keeps the bare reason code.
 pub const fn record_code(
     reason: RaiseReason,
     params: &PmParams,
     trail_tf: TrailTf,
 ) -> &'static str {
     match reason {
-        RaiseReason::Breakeven => match params.breakeven_r_ppm {
-            Some(1_000_000) => "PM_BREAKEVEN_1R",
-            _ => reason.code(),
-        },
         RaiseReason::SwingLow => match trail_tf {
             TrailTf::M3 => "PM_SWING_LOW_M3",
             TrailTf::M15 => "PM_SWING_LOW_M15",
@@ -441,7 +448,8 @@ pub const fn record_code(
 
 /// The highest stop the variant proposes for `facts`, and why; `None` = none yet (a proposal at or
 /// under the stop in force is the caller's to drop — raise-only is the reducer's invariant).
-/// `None` too when a price is on another scale than the average or 1 R is not positive.
+/// `None` too when a price is on another scale than the average or 1 R is not positive. The
+/// support-confirmed break-even is the host's row, not a proposal here (module doc).
 pub fn raise(params: &PmParams, facts: &PmFacts) -> Option<(Price, RaiseReason)> {
     let scale = facts.average.scale();
     let same = |price: Price| price.scale() == scale;
@@ -451,38 +459,22 @@ pub fn raise(params: &PmParams, facts: &PmFacts) -> Option<(Price, RaiseReason)>
     let average = i128::from(facts.average.raw());
     let risk = i128::from(facts.risk.raw());
     let mfe_ppm = (i128::from(facts.high_water.raw()) - average) * 1_000_000 / risk;
-    let breakeven_armed = params.breakeven_r_ppm.is_some_and(|r| {
-        mfe_ppm >= i128::from(r) && (!params.breakeven_after_all_legs || facts.all_legs_filled)
-    });
     let switched = params.switch_ma.is_some()
         && match params.switch_r_ppm {
             Some(r) => mfe_ppm >= i128::from(r),
-            None => breakeven_armed,
+            None => facts.true_breakeven_done,
         };
-    let mut best: Option<(i128, RaiseReason)> = None;
-    let mut offer = |raw: i128, reason: RaiseReason| {
-        if best.is_none_or(|(held, _)| raw > held) {
-            best = Some((raw, reason));
-        }
-    };
-    if breakeven_armed {
-        offer(
-            average + average * i128::from(facts.breakeven_cost_bps) / 10_000,
-            RaiseReason::Breakeven,
-        );
-    }
     if switched {
-        if let Some(ma) = facts.switch_ma.filter(|ma| same(*ma)) {
-            offer(i128::from(ma.raw()), RaiseReason::MovingAverage);
-        }
-    } else if facts.all_legs_filled
-        && let Some(low) = facts.trail_swing_low.filter(|low| same(*low))
-    {
-        offer(i128::from(low.raw()), RaiseReason::SwingLow);
+        let ma = facts.switch_ma.filter(|ma| same(*ma))?;
+        return Some((ma, RaiseReason::MovingAverage));
     }
-    let (raw, reason) = best?;
-    let raw = i64::try_from(raw).ok()?;
-    Price::new(raw, scale).ok().map(|price| (price, reason))
+    let trails =
+        facts.all_legs_filled && (facts.true_breakeven_done || params.variant == PmVariant::Mom);
+    if !trails {
+        return None;
+    }
+    let low = facts.trail_swing_low.filter(|low| same(*low))?;
+    Some((low, RaiseReason::SwingLow))
 }
 
 #[cfg(test)]
@@ -494,10 +486,6 @@ mod tests {
         let pull = params(PmVariant::Pull);
         let brk = params(PmVariant::Brk);
         let mom = params(PmVariant::Mom);
-        assert_eq!(
-            record_code(RaiseReason::Breakeven, &pull, TrailTf::M15),
-            "PM_BREAKEVEN_1R"
-        );
         assert_eq!(
             record_code(RaiseReason::SwingLow, &pull, TrailTf::M15),
             "PM_SWING_LOW_M15"
@@ -514,13 +502,20 @@ mod tests {
             record_code(RaiseReason::MovingAverage, &brk, TrailTf::M15),
             "PM_EMA10"
         );
+        for code in [
+            BREAKEVEN_SUPPORT_CONFIRMED_CODE,
+            STRUCTURE_SUPPORT_CONFIRMED_CODE,
+            "PM_BREAKEVEN_1R",
+        ] {
+            assert!(RECORD_CODES.contains(&code), "{code}");
+        }
     }
 
     fn p(raw: i64) -> Price {
         Price::new(raw, 0).expect("price")
     }
 
-    fn facts(high_water: i64, all_legs: bool) -> PmFacts {
+    fn facts(high_water: i64, all_legs: bool, breakeven: bool) -> PmFacts {
         PmFacts {
             average: p(10_000),
             risk: p(500),
@@ -528,7 +523,7 @@ mod tests {
             all_legs_filled: all_legs,
             trail_swing_low: Some(p(9_800)),
             switch_ma: Some(p(10_600)),
-            breakeven_cost_bps: 30,
+            true_breakeven_done: breakeven,
         }
     }
 
@@ -547,50 +542,43 @@ mod tests {
         }
     }
 
-    /// PM-PULL: under 1 R the M15 swing low trails; at 1 R with every leg filled, break-even
-    /// (10,000 + 30 bp = 10,030) arms and the trail switches to D1 EMA21 (10,600); at 1 R with a
-    /// leg still open, nothing arms and the swing low does not trail (단계 0: the stop stays at
-    /// `H` over the legs).
+    /// FLOW-1018 §1-6: no variant proposes a break-even at 1 R any more — PM-PULL at 1 R and every
+    /// leg filled, before a true break-even, proposes nothing (the old rule raised to 10,030 and
+    /// switched to the EMA21).
     #[test]
-    fn pull_breaks_even_after_every_leg_then_rides_the_ema() {
+    fn pull_does_not_break_even_at_one_r_any_more() {
+        let pull = params(PmVariant::Pull);
+        assert_eq!(raise(&pull, &facts(10_500, true, false)), None);
+        assert_eq!(raise(&pull, &facts(10_400, true, false)), None);
+    }
+
+    /// FLOW-1018 §1-6 rule 7: after a true break-even PM-PULL switches to the EMA21 at once; the
+    /// swing trail never lifts the stop over a leg still to fill.
+    #[test]
+    fn ema21_switch_waits_for_true_breakeven() {
         let pull = params(PmVariant::Pull);
         assert_eq!(
-            raise(&pull, &facts(10_400, true)),
+            raise(&pull, &facts(10_400, true, true)),
+            Some((p(10_600), RaiseReason::MovingAverage))
+        );
+        let brk = params(PmVariant::Brk);
+        assert_eq!(raise(&brk, &facts(10_400, false, true)), None, "a leg open");
+    }
+
+    /// PM-BRK: before a true break-even nothing trails (1 R or more alike); after it, the M15 swing
+    /// low trails until 3 R switches to the EMA10.
+    #[test]
+    fn m15_swing_trail_waits_for_true_breakeven() {
+        let brk = params(PmVariant::Brk);
+        assert_eq!(raise(&brk, &facts(10_500, true, false)), None);
+        assert_eq!(
+            raise(&brk, &facts(10_500, true, true)),
             Some((p(9_800), RaiseReason::SwingLow))
         );
         assert_eq!(
-            raise(&pull, &facts(10_500, true)),
-            Some((p(10_600), RaiseReason::MovingAverage))
-        );
-        assert_eq!(raise(&pull, &facts(10_500, false)), None);
-        assert_eq!(raise(&pull, &facts(10_400, false)), None);
-    }
-
-    /// PM-BRK with a leg still open: the swing low does not trail under 1 R; break-even at 1 R
-    /// is the variant's own (`breakeven_after_all_legs` false), the swing low still held back.
-    #[test]
-    fn no_swing_trail_while_a_leg_is_open() {
-        let brk = params(PmVariant::Brk);
-        assert_eq!(raise(&brk, &facts(10_400, false)), None);
-        assert_eq!(
-            raise(&brk, &facts(10_400, true)),
-            Some((p(9_800), RaiseReason::SwingLow))
-        );
-        let mom = params(PmVariant::Mom);
-        assert_eq!(raise(&mom, &facts(12_000, false)), None);
-    }
-
-    /// PM-BRK: 1 R arms break-even over the swing low; the EMA10 waits for 3 R.
-    #[test]
-    fn brk_switches_to_the_ema_at_three_r() {
-        let brk = params(PmVariant::Brk);
-        assert_eq!(
-            raise(&brk, &facts(10_500, false)),
-            Some((p(10_030), RaiseReason::Breakeven))
-        );
-        assert_eq!(
-            raise(&brk, &facts(11_500, false)),
-            Some((p(10_600), RaiseReason::MovingAverage))
+            raise(&brk, &facts(11_500, true, false)),
+            Some((p(10_600), RaiseReason::MovingAverage)),
+            "the 3 R switch is no break-even"
         );
     }
 
@@ -610,12 +598,12 @@ mod tests {
         assert_eq!(Invalidation::of(Playbook::Mom), &[Invalidation::MomM2]);
     }
 
-    /// PM-MOM: only the M3 swing low, no break-even step.
+    /// PM-MOM: its M3 swing low trails with no break-even wait (FLOW-1018 §1-6 rule 7).
     #[test]
-    fn mom_trails_its_swing_low_only() {
+    fn mom_keeps_its_m3_trail_before_breakeven() {
         let mom = params(PmVariant::Mom);
         assert_eq!(
-            raise(&mom, &facts(12_000, true)),
+            raise(&mom, &facts(12_000, true, false)),
             Some((p(9_800), RaiseReason::SwingLow))
         );
     }

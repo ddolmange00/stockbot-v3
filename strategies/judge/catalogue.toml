@@ -670,18 +670,63 @@ unknown = "skip"
 owner = "de"
 note = "a hard stop H on the lot's scale below the average (playbook_risk)"
 
+[[value]]
+name = "protected_zone_hi"
+kind = "state"
+type = "number"
+owner = "de"
+note = "FLOW-1018 §1-6: the held playbook lot's protected zone's high (manage.rs ProtectedZone), taken and not used"
+
 [[predicate]]
-name = "pb_breakeven_armed"
+name = "protected_zone_frozen"
 unknown = "skip"
 owner = "de"
-note = "MFE >= the variant's breakeven_r and (no wait for all legs, or all legs filled) - pm::raise"
+note = "FLOW-1018 §1-6: a protected zone taken and not used (observe_protected_zone)"
+
+[[predicate]]
+name = "m5_reclaim_protected"
+unknown = "skip+note"
+owner = "8f"
+note = "kernel confirm::reclaim over the protected zone on M5 (M1 rolled) since it was taken, latched; INPUT_MISSING{bars_m1} without M1"
+
+[[predicate]]
+name = "trigger_close_gt_zone_hi"
+definition = "trigger_close > protected_zone_hi"
+unknown = "skip"
+owner = "de"
+note = "the trigger close back over the protected zone (the bounce's close over it, 정민님 #6)"
+
+[[predicate]]
+name = "zone_raise_gt_stop"
+unknown = "skip"
+owner = "de"
+note = "the support-confirmed level (protected_zone_lo_less_cushion) over the stop in force"
+
+[[predicate]]
+name = "zone_raise_ge_true_be"
+unknown = "skip"
+under_not = "judgment state the host always has (the level and the average plus the round trip; an unpriced level makes zone_raise_gt_stop false first): never unknown"
+owner = "de"
+note = "the support-confirmed level at or over the average plus the round trip - a true break-even"
+
+[[predicate]]
+name = "true_breakeven_done"
+unknown = "skip"
+owner = "de"
+note = "FLOW-1018 §1-6: the stop in force at or over the average plus the round trip (the playbook variant's cost)"
+
+[[predicate]]
+name = "pm_variant_mom"
+unknown = "skip"
+owner = "de"
+note = "playbook axis capability: the lot's variant is PM-MOM (its M3 trail waits for no break-even)"
 
 [[predicate]]
 name = "pb_switched"
 unknown = "skip"
 under_not = "judgment state the host always has (the variant's switch from the lot's memory: its high water and legs): never unknown"
 owner = "de"
-note = "the variant switches to its D1 moving average: switch_r reached, or break-even armed when the variant has no switch_r - pm::raise"
+note = "the variant switches to its D1 moving average: switch_r reached, or (no switch_r) a true break-even - pm::raise, FLOW-1018 §1-6"
 
 [[predicate]]
 name = "switch_ma_known"
@@ -2208,6 +2253,10 @@ note = "8f's ema10_d1 or ema21_d1, by the variant's switch_ma"
 
 [[level]]
 name = "mom_day_low"
+
+# FLOW-1018 §1-6: the support-confirmed raise (levels.rs protected_zone_level).
+[[level]]
+name = "protected_zone_lo_less_cushion"
 
 [[level]]
 name = "m15_swing_low_since_fill"
