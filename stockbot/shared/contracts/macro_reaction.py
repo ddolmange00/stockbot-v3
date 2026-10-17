@@ -32,4 +32,11 @@ MACRO_REACTION_AXES = (
     MacroReactionAxis("BTC", "BINANCE", "BTCUSDT", 1, "Binance USD-M 선물 %변화"),
 )
 
-__all__ = ["MACRO_REACTION_AXES", "MacroReactionAxis"]
+#: The venues a collector may still read. YAHOO is retired (its Terms of Service §4 item 9 forbid automated
+#: collection, lead 2026-10-18): the US2Y / DXY / NQ specs stay above only so the rows stored before are
+#: still validated and shown as they were measured; no new YAHOO bar is fetched.
+COLLECTED_VENUES = frozenset({"BINANCE"})
+#: The axes a collector measures now — the declared ones whose venue is collected.
+COLLECTED_REACTION_AXES = tuple(spec for spec in MACRO_REACTION_AXES if spec.venue in COLLECTED_VENUES)
+
+__all__ = ["COLLECTED_REACTION_AXES", "COLLECTED_VENUES", "MACRO_REACTION_AXES", "MacroReactionAxis"]

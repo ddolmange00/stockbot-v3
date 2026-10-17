@@ -86,7 +86,7 @@ from stockbot.markets.us.sources.polymarket_macro import (
 )
 from stockbot.shared.paths import (
     index_history_cache_path,
-    resolve_observe_dir,
+    lake_canonical_dir,
     watchlist_news_path,
     watchlist_path,
 )
@@ -838,7 +838,8 @@ def refresh_public_figure_reactions(
 ) -> dict[str, object]:
     """레이더 카드가 선언한 확인 자산의 발표 후 반응을 실관측한다(owner 2026-08-26).
 
-    입력은 이미 수집된 post 저장소뿐이고, 네트워크는 Yahoo 공개 차트 하나다(키 0 · 주문 0).
+    입력은 이미 수집된 post 저장소와 레이크 KR 일봉뿐이다(네트워크 0 · 키 0 · 주문 0). 장중 확인 자산 네 축은
+    Yahoo 약관 퇴출(2026-10-18)로 재지 않고 사유와 함께 종결한다.
     관측치는 표시·판정 전용이며 family score·사이징·진입 경로에 들어가지 않는다.
     """
     store = PublicFigureStore(Path(state_dir) / _PUBLIC_FIGURE_STORE_FILENAME)
@@ -872,7 +873,8 @@ def refresh_public_figure_reactions(
             "last_success_at": now.isoformat(),
         }
     receipt = collect_post_reactions(
-        eligible, now, digest_cache_dir(state_dir), PostReactionConfig()
+        eligible, now, digest_cache_dir(state_dir),
+        PostReactionConfig(lake_root=lake_canonical_dir(state_dir)),
     )
     return {
         "status": "PARTIAL" if receipt.get("transient_errors") else "OK",
