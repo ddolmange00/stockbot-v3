@@ -1,0 +1,312 @@
+//! `ui.scenario_board.v1` — `GET /api/v1/runtime/scenario-board?market=KR|US`
+//! (`plan/impl/DESK-1018.md` §3.6 C7, f1 2026-10-18): every open scenario and every open lot of
+//! the market's Shadow deployments in one read — the board's one price line per row.
+//!
+//! Read on request through the §16 read-only opener, one deferred read per database:
+//!
+//! * a candidate row = a `SCENARIO_READY` candidate with a scenario ([`super::read::lane_rows`]):
+//!   its frozen coordinates (`entry` E, `structure_floor` X, `stop` H, `target`), the entry
+//!   state, the wait label, the expiry, the last why-not, and the runner's display valuation of
+//!   it (`current` mark, `distance` to entry / stop / target — generation 10);
+//! * a lot row = a `position_state` row not `CLOSED` ([`super::position_row`]): its average,
+//!   the line X, the stop in force H (and the first one), the quantity and whether it is held,
+//!   the zone machine's support / watched band and touch, its ladder as the reducer stores it
+//!   (`state_json.ladder`, published as the position read publishes it), and its valuation
+//!   (mark, unrealized net, R).
+//!
+//! Rows: lots first (newest update first), then candidates in the Z4 order (expiry soonest,
+//! then id). Every value is the owner's; nothing is computed here but the selection.
+//!
+//! Not on the board yet, said in `gaps`: the next condition's code (T1.6 / T1.7 — the runner
+//! publishes none) and the TP1 half-stop line (`tp1_guard`, after b0's reducer field).
+
+use serde_json::{Value, json};
+
+use super::display::{self, Display};
+use super::read::{self, Defect};
+use super::{
+    Answer, NANOS_PER_MICRO, candidate_row, check_market, open_all, position_row, sql_refused,
+};
+use crate::surface_http::blank;
+use crate::surface_http::briefing::NameIndex;
+
+/// `ui.scenario_board.v1`.
+pub const SCENARIO_BOARD: &str = "ui.scenario_board.v1";
+
+/// What the board does not carry yet, and who owes it.
+fn gaps() -> Vec<Value> {
+    vec![
+        json!({"field": "next_condition", "reason": "다음 조건 한 줄(서버 문장 코드) — 러너가 대기 중인 조건 코드를 게시하지 않음(T1.6·T1.7 계약 뒤)"}),
+        json!({"field": "tp1_guard", "reason": "TP1 절반 손절선 — 로트의 tp1_guard{qty, line} 은 b0 reducer 칸 뒤(T1.7)"}),
+    ]
+}
+
+/// The keys of `from` the board keeps, in its own names.
+fn pick(from: &Value, keys: &[(&str, &str)]) -> Value {
+    let mut out = serde_json::Map::new();
+    for (to, key) in keys {
+        out.insert((*to).to_string(), from[*key].clone());
+        let why = &from[format!("{key}_blank_reason")];
+        if !why.is_null() {
+            out.insert(format!("{to}_blank_reason"), why.clone());
+        }
+    }
+    Value::Object(out)
+}
+
+/// A `levels` block with a reason beside each price the owner left empty (the owner's own reason
+/// first, [`pick`] carried it).
+fn levels(mut block: Value, why: impl Fn(&str) -> Value) -> Value {
+    blank::reason_nulls(&mut block, why);
+    block
+}
+
+/// Why a row has no symbol or name: the projected row's own sentence (`blank_reason`, where
+/// `named` puts it).
+fn name_reason(row: &Value) -> Value {
+    match &row["blank_reason"] {
+        Value::Null => blank::unjudgeable(
+            "이 종목의 시장 기호·이름 없음",
+            "shadow_config · 종목 사전",
+            "값 없음",
+        ),
+        why => why.clone(),
+    }
+}
+
+fn candidate_line(row: &Value) -> Value {
+    let s = &row["scenario"];
+    let mut line = json!({
+        "kind": "CANDIDATE",
+        "id": row["candidate_id"],
+        "instrument_id": row["instrument_id"],
+        "symbol": row["symbol"],
+        "name": row["name"],
+        "strategy_id": row["strategy_id"],
+        "structural_scope": row["structural_scope"],
+        "state": row["entry_state"],
+        "levels": levels(
+            pick(s, &[("e", "entry"), ("x", "structure_floor"), ("h", "stop"), ("target", "target")]),
+            |key| match key {
+                "x" => blank::not_applicable("이 시나리오는 구조 무효선 X 를 얼리지 않음"),
+                "h" => blank::not_applicable("시나리오에 손절가 없음"),
+                "target" => blank::not_applicable("목표가 없음 — 추적 청산"),
+                _ => blank::unjudgeable(format!("시나리오에 {key} 없음"), "runtime.sqlite candidate_record", "값 없음"),
+            },
+        ),
+        "current": row["current"],
+        "distance": row["distance"],
+        "wait_label": s["wait_label"],
+        "expiry_at": s["expiry_at"],
+        "last_why_not": row["last_why_not"],
+    });
+    blank::reason_nulls(&mut line, |key: &str| match key {
+        "state" => blank::not_applicable(
+            "진입 상태 없음 — 시나리오 준비 뒤 아직 진입 기계가 상태를 찍지 않음",
+        ),
+        "wait_label" => blank::not_applicable("시나리오의 대기 표지 없음"),
+        "expiry_at" => blank::not_applicable("시나리오에 만료 시각 없음"),
+        "last_why_not" => {
+            blank::not_applicable("미진입 사유 기록 없음 — 아직 판정하지 않았거나 막힌 적 없음")
+        }
+        "symbol" | "name" => name_reason(row),
+        _ => blank::unjudgeable(
+            format!("후보 행에 {key} 없음"),
+            "runtime.sqlite candidate_record",
+            "값 없음",
+        ),
+    });
+    line
+}
+
+fn lot_line(row: &Value, ladder: &Value) -> Value {
+    let zone = &row["zone"];
+    let mut line = json!({
+        "kind": "LOT",
+        "id": row["position_id"],
+        "account_id": row["account_id"],
+        "instrument_id": row["instrument_id"],
+        "symbol": row["symbol"],
+        "name": row["name"],
+        "strategy_id": row["strategy"],
+        "state": row["phase"],
+        "held": row["held"],
+        "qty": row["qty"],
+        "levels": levels(
+            pick(row, &[("e", "avg_price"), ("x", "x"), ("h", "stop"), ("h_initial", "initial_stop")]),
+            |key| match key {
+                "x" => blank::not_applicable("이 로트는 진입 때 구조 무효선 X 를 얼리지 않음"),
+                "h" | "h_initial" => blank::not_applicable("로트에 손절가 없음"),
+                _ => blank::unjudgeable(format!("로트에 {key} 없음"), "runtime.sqlite position_state", "값 없음"),
+            },
+        ),
+        "current": row["valuation"]["mark"],
+        "valuation": pick(&row["valuation"], &[("unrealized_net", "unrealized_net"), ("r_multiple_bp", "r_multiple_bp")]),
+        "zone": if zone.is_object() {
+            pick(zone, &[("support", "support"), ("watch", "watch"), ("touched", "touched"), ("rev", "rev")])
+        } else {
+            Value::Null
+        },
+        "ladder": ladder,
+    });
+    let zone_why = row["zone_blank_reason"].clone();
+    blank::reason_nulls(&mut line, |key: &str| match key {
+        "zone" if !zone_why.is_null() => zone_why.clone(),
+        "zone" => blank::not_applicable("존 기계 기록 없음"),
+        "ladder" => blank::not_applicable("사다리 없는 로트(로트 상태에 사다리 칸이 비었음)"),
+        "current" => {
+            blank::unjudgeable("러너 표시 평가의 기준가 없음", "러너 표시 평가", "값 없음")
+        }
+        "symbol" | "name" => name_reason(row),
+        _ => blank::unjudgeable(
+            format!("로트 행에 {key} 없음"),
+            "runtime.sqlite position_state",
+            "값 없음",
+        ),
+    });
+    line
+}
+
+/// `ui.scenario_board.v1` of `market` at `now_us`.
+pub fn read(
+    config: &super::RuntimeConfig,
+    names: &NameIndex,
+    market: Option<&str>,
+    now_us: i64,
+) -> Answer {
+    let market = check_market(market)?;
+    let opened = open_all(config);
+    let now_ns = now_us.saturating_mul(NANOS_PER_MICRO);
+    let mut defects: Vec<Defect> = Vec::new();
+    let mut lots: Vec<(i64, Value)> = Vec::new();
+    let mut candidates: Vec<(i64, String, Value)> = Vec::new();
+    for (_, runtime, _) in &opened.deployments {
+        let Some(conn) = runtime else { continue };
+        let tx = conn.unchecked_transaction().map_err(sql_refused)?;
+        let shown = read::display_facts(&tx, &mut defects).map_err(sql_refused)?;
+        let shown = Display::from_display(&shown, now_ns);
+        for c in read::lane_rows(&tx, "SCENARIO_READY", None, &mut defects).map_err(sql_refused)? {
+            if opened.instruments.market(&c.instrument_id) != Some(market) {
+                continue;
+            }
+            let Some(expiry) = c
+                .record
+                .scenario
+                .as_ref()
+                .map(|s| s.coordinates().expiry_at_ns())
+            else {
+                continue;
+            };
+            let mut row = candidate_row(&c, &opened.instruments, None, names);
+            display::decorate_candidate(&mut row, shown);
+            candidates.push((
+                expiry,
+                c.record.id.as_str().to_string(),
+                candidate_line(&row),
+            ));
+        }
+        let positions = read::position_rows(
+            &tx,
+            &format!(
+                "SELECT {} FROM position_state WHERE json_extract(state_json, '$.phase') IS NOT 'CLOSED' ORDER BY updated_at_ns DESC, position_id",
+                read::POSITION_COLUMNS
+            ),
+            &[],
+            &mut defects,
+        )
+        .map_err(sql_refused)?;
+        for p in positions {
+            if opened.instruments.market(&p.instrument_id) != Some(market) {
+                continue;
+            }
+            let mut row = position_row(&p, &opened.instruments, names);
+            display::decorate_position(&mut row, shown);
+            let ladder = p.state_raw.get("ladder").cloned().unwrap_or(Value::Null);
+            lots.push((p.updated_at_ns, lot_line(&row, &ladder)));
+        }
+        tx.finish().map_err(sql_refused)?;
+    }
+    lots.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let (lot_count, candidate_count) = (lots.len(), candidates.len());
+    let rows: Vec<Value> = lots
+        .into_iter()
+        .map(|(_, v)| v)
+        .chain(candidates.into_iter().map(|(_, _, v)| v))
+        .collect();
+    let blank = if !opened.instruments.configured() {
+        Some("배포 설정(--shadow-config)이 없어 후보·로트의 시장을 정할 수 없음".to_string())
+    } else {
+        super::not_ready(&opened.files)
+    };
+    Ok((
+        json!({
+            "market": market,
+            "rows": rows,
+            "lot_count": lot_count,
+            "candidate_count": candidate_count,
+            "order": "로트(최근 갱신 순) → 후보(만료 이른 순, 같으면 id)",
+            "gaps": gaps(),
+            "row_defects": defects.iter().map(|d| json!({"table": d.table, "key": d.key, "reason": d.reason})).collect::<Vec<_>>(),
+            "blank_reason": blank,
+        }),
+        opened.files,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_candidate_line_keeps_the_scenario_prices_and_says_why_one_is_missing() {
+        let row = json!({
+            "candidate_id": "cand:1", "instrument_id": "KR_005930", "symbol": "005930", "name": "삼성전자",
+            "strategy_id": "S04", "structural_scope": "D1_SETUP_A2_T2", "entry_state": "ARMED",
+            "scenario": {"entry": "71000", "structure_floor": null, "stop": "68000", "target": null,
+                         "wait_label": "PULLBACK", "expiry_at": "2026-10-20T06:30:00.000000Z"},
+            "current": {"price": "72400"}, "distance": {"entry": "-190"}, "last_why_not": null,
+        });
+        let line = candidate_line(&row);
+        assert_eq!(line["kind"], "CANDIDATE");
+        assert_eq!(line["levels"]["e"], "71000");
+        assert_eq!(line["levels"]["h"], "68000");
+        assert!(line["levels"]["x"].is_null());
+        assert_eq!(line["levels"]["x_blank_reason"]["code"], "NOT_APPLICABLE");
+        assert_eq!(
+            line["levels"]["target_blank_reason"]["text"],
+            "목표가 없음 — 추적 청산"
+        );
+        assert_eq!(line["last_why_not_blank_reason"]["code"], "NOT_APPLICABLE");
+        assert_eq!(line["state"], "ARMED");
+    }
+
+    #[test]
+    fn a_lot_line_carries_the_owners_reasons_and_its_ladder() {
+        let row = json!({
+            "position_id": "acct:lot1", "account_id": "acct", "instrument_id": "KR_005930",
+            "symbol": "005930", "name": "삼성전자", "strategy": "S04", "phase": "OPEN", "held": true,
+            "qty": "10", "avg_price": "70000", "x": null, "x_blank_reason": "진입 때 X 를 얼리지 않은 로트",
+            "stop": "67000", "initial_stop": "66000",
+            "valuation": {"mark": {"price": "72400"}, "unrealized_net": "24000", "r_multiple_bp": 6000},
+            "zone": null, "zone_blank_reason": "존 기계가 이 로트를 기록하지 않음",
+        });
+        let ladder = json!({"rungs": [{"price": "69000"}]});
+        let line = lot_line(&row, &ladder);
+        assert_eq!(line["levels"]["e"], "70000");
+        // The owner's own reason is carried, not replaced.
+        assert_eq!(
+            line["levels"]["x_blank_reason"],
+            "진입 때 X 를 얼리지 않은 로트"
+        );
+        assert_eq!(
+            line["zone_blank_reason"],
+            "존 기계가 이 로트를 기록하지 않음"
+        );
+        assert_eq!(line["ladder"]["rungs"][0]["price"], "69000");
+        assert_eq!(line["current"]["price"], "72400");
+        assert_eq!(line["valuation"]["r_multiple_bp"], 6000);
+        let none = lot_line(&row, &Value::Null);
+        assert_eq!(none["ladder_blank_reason"]["code"], "NOT_APPLICABLE");
+    }
+}
