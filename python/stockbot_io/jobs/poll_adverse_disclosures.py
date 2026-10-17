@@ -82,8 +82,10 @@ state dir), forms 8-K/10-K/10-Q/4 accepted in the last ``--us-since-days`` days,
 `providers.us.sec_events` normaliser: ``source_id = sec_edgar``, ``available_at_ns`` = SEC
 ``acceptanceDateTime`` (EXACT, `STRATEGY.md` §9), replay = first receipt, item codes in
 ``source_event_kind`` (``8-K:2.02,9.01``), the filer by its CIK window. ``--universe`` adds every member
-of a ``stockbot_universe.v1`` file (the daily universe-wide record — the hot-demand poll alone only ever
-sees held and pending names), ``--us-since`` a fixed start date (backfill). One read per filer (share
+of a ``stockbot_universe.v1`` file, or of the version valid today in a versions folder
+(``data/state/us_universe``, ``stockbot_io.universe.resolve_universe_path`` — a monthly version change needs no
+new command line) (the daily universe-wide record — the hot-demand poll alone only ever sees held and pending
+names), ``--us-since`` a fixed start date (backfill). One read per filer (share
 classes share a CIK) through ``SecClient`` (paced 0.12 s, 429/503 retried); ``filings.recent`` holds the
 newest ~1,000 filings, so a heavy filer cut after the start date is counted (``recent_window_short``),
 not silently short.
@@ -132,6 +134,7 @@ from ..providers.symbols import resolve_many
 from ..providers.us import sec_listing_notice
 from ..providers.us.sec_client import SUBMISSIONS_URL, SecClient
 from ..providers.us.sec_events import NormalizedEvents, SecEventsProvider, filing_records
+from ..universe import resolve_universe_path
 from ._open_commit import commit_partition
 from .ingest_acc_inputs import LINK_SOURCE, issuer_links
 
@@ -579,8 +582,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--universe",
         action="append",
         default=[],
-        help="US: every member of this stockbot_universe.v1 file is a target (repeatable) — the "
-        "universe-wide filing record, beside the hot-demand poll",
+        help="US: every member of this stockbot_universe.v1 file (or of the version valid today in a "
+        "versions folder) is a target (repeatable) — the universe-wide filing record, beside the hot-demand poll",
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", dest="dry_run", action="store_true")
@@ -642,10 +645,13 @@ def main(
         return done(EXIT_SOURCE, error="--universe is US only")
     for path in args.universe:
         try:
-            members = universe_symbols(read_json(Path(path)))
+            resolved = resolve_universe_path(path)
+            members = universe_symbols(read_json(resolved))
         except ValueError as exc:
             return done(EXIT_SOURCE, error=f"universe unreadable: {path}: {exc}")
-        summary.setdefault("universe", []).append({"path": path, "members": len(members)})
+        summary.setdefault("universe", []).append(
+            {"path": path, "version": resolved.name, "members": len(members)}
+        )
         targets |= members
         core |= members
     if args.market == "US":

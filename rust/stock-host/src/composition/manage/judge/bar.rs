@@ -65,9 +65,10 @@ use super::super::{
     BarView, Cause, Forecast, Grid, HoldReason, InstrumentGates, Judge, ManageError, ManagedLot,
     PyramidBar, SWING_LOW, SWINGS, Work, actionable, arms, bar_timeframe, before_rebase,
     deadline_passed, exit_forecast, fact_event_id, feed_price, freeze_breakout, gates_of, hold,
-    in_invalidation_zone, ladder_facts, lot_playbook, lot_rule, mom_day_low, note_session,
-    note_unjudged, note_unjudged_cause, observation, observe_focus, observe_protected_zone,
-    readable_bars, suspect_unrebased, tape_error, worse_of, zone_fact,
+    in_invalidation_zone, ladder_facts, lot_playbook, lot_rule, mom_day_low, note_guard_covers,
+    note_session, note_unjudged, note_unjudged_cause, observation, observe_focus,
+    observe_protected_zone, observe_tp_lines, readable_bars, suspect_unrebased, tape_error,
+    worse_of, zone_fact,
 };
 use super::close::{CloseFacts, judged_close, record_judged_close};
 use super::effect::{self, Feed, Issuer, Raise, Sell, Under};
@@ -129,6 +130,9 @@ pub(in crate::composition::manage) struct BarFacts {
     pub(super) playbook: Option<PlaybookFacts>,
     /// What the zone machine reads of the bar's lanes (default where it does not run).
     pub(super) zone: ZoneLanes,
+    /// The end of the trigger timeframe's bar the decision is of, UTC ns: the feature layer's
+    /// `trigger_close` reads that bar only (`SubjectAnchors::event_bar_end_ns`).
+    pub(super) event_bar_end_ns: i64,
 }
 
 /// A price on the lot's scale: rescaled when no digit is lost, else rounded to its nearest
@@ -162,7 +166,7 @@ fn bar_sell(
     let cause = Cause::from_code(code)?;
     let word = planned.action.args.first().map(String::as_str);
     let (class, reason) = match planned.action.verb {
-        Verb::SellProtective => (SellClass::Protective, ExitReason::Protective),
+        Verb::SellProtective | Verb::SellGuard => (SellClass::Protective, ExitReason::Protective),
         Verb::SellDiscretionary => (
             SellClass::Discretionary,
             match word {
@@ -179,13 +183,24 @@ fn bar_sell(
             )));
         }
     };
+    // FLOW-1018 §1-7: the guard's stop sells the guarded shares, a protective partial sell.
+    let qty = if planned.action.verb == Verb::SellGuard {
+        Some(
+            lot.state
+                .tp1_guard()
+                .ok_or(ManageError::Internal("a guard's sale without its guard"))?
+                .qty(),
+        )
+    } else {
+        None
+    };
     let deadline = cause == Cause::ProtectionDeadline;
     Ok(Sell {
         request: SellRequest {
             cause,
             class,
             human: false,
-            qty: None,
+            qty,
             origin: if deadline {
                 SellOrigin::Fallback
             } else {
@@ -596,7 +611,7 @@ pub(in crate::composition::manage) fn bar_tick(
         && is_playbook
         && buffer_bps.is_some();
     let zone_lanes = match (zone_on, package.ladder, first_fill) {
-        (true, Some(spec), Some(first)) => ZoneLanes {
+        (true, Some(_), Some(_)) => ZoneLanes {
             buffer_bps,
             ..zone_lanes(input, lot, scale, now)
         },
@@ -613,6 +628,7 @@ pub(in crate::composition::manage) fn bar_tick(
                 .is_some_and(|spec| lot_rule(&spec, lot).is_some()),
         playbook,
         zone: zone_lanes,
+        event_bar_end_ns: bar.provenance.occurred_at_ns,
     };
 
     // ── stage 1: the zone machine ──
@@ -667,15 +683,26 @@ pub(in crate::composition::manage) fn bar_tick(
     if actionable(quality) {
         freeze_breakout(lot, input.bars, close.scale(), now);
     }
-    // FLOW-1018 §1-6: a playbook lot's protected zone, taken or kept (manage.rs).
+    // FLOW-1018 §1-6: a playbook lot's protected zone, taken or kept; §1-7: its TP lines, drawn
+    // once (manage.rs).
     if actionable(quality)
-        && let Some(rule) = package.ladder.and_then(|spec| lot_rule(&spec, lot))
+        && let Some(spec) = package.ladder
+        && let Some(rule) = lot_rule(&spec, lot)
         && let Some(playbook) = lot_playbook(lot, &rule)
     {
         let atr = ladder.and_then(|(facts, _)| facts.daily_atr);
         let buffer = i64::from(buffer_bps.unwrap_or(0));
         observe_protected_zone(lot, view, playbook, close, (atr, buffer), now);
+        observe_tp_lines(
+            work,
+            lot,
+            (view, &mut read),
+            input.bars,
+            (spec.pivot_bars, close.scale()),
+            now,
+        )?;
     }
+    note_guard_covers(work, lot);
 
     // ── the machines ──
     let exit_before = exit_state(lot);

@@ -22,6 +22,8 @@ pub(super) fn level(name: &str, c: &LotCtx<'_>, row: &FeatureRow<'_>) -> Option<
         "breakeven" => breakeven_level(c.lot.state.avg_price(), c.v4()?.breakeven_cost).ok(),
         // FLOW-1018 §1-6: the support-confirmed raise ([`protected_zone_level`]).
         "protected_zone_lo_less_cushion" => protected_zone_level(c),
+        // FLOW-1018 §1-7: the TP1 guard's line.
+        "tp1_guard_line" => tp1_guard_line(c.lot),
         // V4 stage 2: the daily higher low less its cushion in D1 ATR.
         "hl_less_cushion" => {
             let facts = c.bar?.ladder.unwrap_or(EMPTY_LADDER_FACTS);
@@ -103,6 +105,14 @@ pub(super) fn protected_zone_level(c: &LotCtx<'_>) -> Option<Price> {
         .invalidation
         .map_or(0, |policy| i64::from(policy.buffer_bps));
     super::super::protected_raise(c.lot, zone, buffer)
+}
+
+/// FLOW-1018 §1-7: the TP1 guard's line, `TP1 − ⌈0.3·D⌉` (`playbook::tp1::split_line`) over the
+/// lot's TP1 and the D1 ATR frozen at entry; none before the lines are drawn.
+pub(super) fn tp1_guard_line(lot: &super::super::ManagedLot) -> Option<Price> {
+    let tp1 = lot.memory.tp.as_ref()?.tp1?;
+    let d = lot.memory.atr_at_entry?;
+    stock_strategy::playbook::tp1::split_line(tp1, d)
 }
 
 /// PB-BRK B2's raise (`invalid::brk_b2`): the breakout band's floor `pivot − ⌈ATR ×

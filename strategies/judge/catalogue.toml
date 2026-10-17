@@ -37,6 +37,27 @@ type = "number"
 owner = "de"
 
 [[value]]
+name = "guard_line"
+kind = "state"
+type = "number"
+owner = "de"
+note = "FLOW-1018 §1-7: the TP1 guard's line (the reducer's PositionState.tp1_guard), when set"
+
+[[value]]
+name = "tp1_line"
+kind = "state"
+type = "number"
+owner = "de"
+note = "FLOW-1018 §1-7: the lot's TP1, drawn at the first bar after the fill (playbook::tp1::locate)"
+
+[[value]]
+name = "tp2_line"
+kind = "state"
+type = "number"
+owner = "de"
+note = "FLOW-1018 §1-7: the lot's TP2 = locate(TP1) - the guarded half's take-profit (the host's watch)"
+
+[[value]]
 name = "avg_price"
 kind = "state"
 type = "number"
@@ -401,6 +422,49 @@ name = "price_le_stop_raw"
 definition = "mark_raw <= stop"
 unknown = "hold"
 owner = "8f"
+
+[[predicate]]
+name = "price_le_guard_line_raw"
+definition = "mark_raw <= guard_line"
+unknown = "hold"
+owner = "8f"
+note = "FLOW-1018 §1-7: the print at or under the TP1 guard's line - x3g's breach, the same price and touch as x3's"
+
+[[predicate]]
+name = "tp1_guard_set"
+unknown = "skip"
+protective_skip_basis = "a lot without a TP1 guard has no guarded part: its stop protects every share (x3)"
+owner = "de"
+note = "FLOW-1018 §1-7: the reducer holds a TP1 guard for the lot"
+
+[[predicate]]
+name = "tp1_guard_stop_selling"
+unknown = "skip"
+under_not = "judgment state the host always has (the guard's bound sale and its ticket's cause): never unknown"
+protective_skip_basis = "the guarded shares' own stop sale already works: a second would sell the same shares twice (one sale at a time)"
+owner = "de"
+note = "FLOW-1018 §1-7: the sale bound to the TP1 guard is its stop sale (TP1_GUARD_STOP) and works"
+
+[[predicate]]
+name = "mark_ge_tp1"
+definition = "mark_raw >= tp1_line"
+unknown = "skip"
+owner = "8f"
+note = "FLOW-1018 §1-7: the print at or over the lot's TP1"
+
+[[predicate]]
+name = "lot_qty_ge_2"
+unknown = "skip"
+under_not = "judgment state the host always has (the lot's quantity): never unknown"
+owner = "de"
+note = "FLOW-1018 §1-7: the lot holds two shares or more (a guard of half is one share at least)"
+
+[[predicate]]
+name = "tp1_guard_blocked"
+unknown = "skip"
+under_not = "judgment state the host always has (the lot's phase and orders, as the reducer reads them): never unknown"
+owner = "de"
+note = "FLOW-1018 §1-7: the reducer would refuse Tp1GuardSet - the lot not OPEN (a sale works), its entry or a leg working, or an unknown buy"
 
 [[predicate]]
 name = "mark_actionable"
@@ -2266,6 +2330,10 @@ name = "mom_day_low"
 # FLOW-1018 §1-6: the support-confirmed raise (levels.rs protected_zone_level).
 [[level]]
 name = "protected_zone_lo_less_cushion"
+
+# FLOW-1018 §1-7: the TP1 guard's line, TP1 - ceil(0.3 D) (playbook::tp1::split_line).
+[[level]]
+name = "tp1_guard_line"
 
 [[level]]
 name = "x_prime"

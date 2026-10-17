@@ -56,6 +56,33 @@ pub fn check_state_wellformed(state: &PositionState) -> Result<(), PositionError
         }
         (None, Some(_)) | (None, None) => {}
     }
+    // FLOW-1018 §1-7: the TP1 guard holds some of the lot's shares, at a line on its grid, and
+    // the sale bound to it works.
+    if let Some(guard) = state.tp1_guard() {
+        if guard.qty().scale() != 0
+            || guard.qty().raw() <= 0
+            || guard.qty().raw() > state.qty().raw()
+        {
+            return Err(PositionError::CorruptState(
+                "the TP1 guard holds none of the lot's shares or more than it holds",
+            ));
+        }
+        if guard.line().scale() != state.avg_price().scale() || guard.line().raw() <= 0 {
+            return Err(PositionError::CorruptState(
+                "the TP1 guard's line is off the lot's price grid",
+            ));
+        }
+        if let Some(order) = guard.order()
+            && !state
+                .exit_orders()
+                .get(order)
+                .is_some_and(|sale| sale.outstanding_raw() > 0)
+        {
+            return Err(PositionError::CorruptState(
+                "the TP1 guard's sale is no working sale of the lot",
+            ));
+        }
+    }
     // `STRATEGY.md` §7-2 exempts ACCUMULATE from a per-name stop and nothing
     // else; a SWING lot restored without one has no stop for §7-1 or the
     // protection deadline to act on.
@@ -387,6 +414,9 @@ pub fn check_policy_scope(base: &PositionState, next: &PositionState) -> Result<
     }
     if base.unknown_buys() != next.unknown_buys() {
         return Err(PositionError::PolicyScopeViolation("unknown_buys"));
+    }
+    if base.tp1_guard() != next.tp1_guard() {
+        return Err(PositionError::PolicyScopeViolation("tp1_guard"));
     }
     if base.phase() == PositionPhase::UnknownRecovery && next.phase() != base.phase() {
         return Err(PositionError::PolicyScopeViolation(

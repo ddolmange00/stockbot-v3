@@ -1215,6 +1215,15 @@ pub enum Cause {
     /// TRADING-PIPELINE §12-1 "존이 바뀔 때마다 근거" (CODEMAP A5): the record of one zone event
     /// ([`ZoneMark`]) — a PM link with no order and no stop under it (`judge::zone`).
     Zone(ZoneMark),
+    /// FLOW-1018 §1-7: the TP1 guard's stop — the guarded shares sold at or under its line
+    /// (exit `x3g`, a protective partial sell).
+    Tp1GuardStop,
+    /// FLOW-1018 §1-7: TP2 touched — the guarded shares as one `LIMIT` `DAY` reduce at the line
+    /// (`judge::take_profit`).
+    Tp2TakeProfit,
+    /// FLOW-1018 §1-7: a TP1 record ([`stock_strategy::playbook::tp1::Tp1Mark`]) — the lines
+    /// drawn, the guard set, deferred or waived, the legs withdrawn, the guard covering the lot.
+    Tp1(stock_strategy::playbook::tp1::Tp1Mark),
 }
 
 impl Cause {
@@ -1252,6 +1261,9 @@ impl Cause {
             Cause::PlaybookInvalid(it) => it.code(),
             Cause::AfterHoursBreach => "AFTER_H_BREACH",
             Cause::Zone(mark) => mark.code(),
+            Cause::Tp1GuardStop => "TP1_GUARD_STOP",
+            Cause::Tp2TakeProfit => "PM_TP2_TAKE_PROFIT",
+            Cause::Tp1(mark) => mark.code(),
         }
     }
 
@@ -1286,13 +1298,17 @@ impl Cause {
             "LEGS_WITHDRAWN_ON_ZONE_BREAKOUT" => Cause::LegsWithdrawnOnZoneBreakout,
             "PM_TP_ZONE_REJECT" => Cause::ZoneRejectTakeProfit,
             "AFTER_H_BREACH" => Cause::AfterHoursBreach,
+            "TP1_GUARD_STOP" => Cause::Tp1GuardStop,
+            "PM_TP2_TAKE_PROFIT" => Cause::Tp2TakeProfit,
             other => match (
                 stock_strategy::playbook::pm::Invalidation::from_code(other),
                 ZoneMark::from_code(other),
+                stock_strategy::playbook::tp1::Tp1Mark::from_code(other),
             ) {
-                (Some(it), _) => Cause::PlaybookInvalid(it),
-                (None, Some(mark)) => Cause::Zone(mark),
-                (None, None) => Cause::Rule(Rule::from_code(other)?),
+                (Some(it), _, _) => Cause::PlaybookInvalid(it),
+                (None, Some(mark), _) => Cause::Zone(mark),
+                (None, None, Some(mark)) => Cause::Tp1(mark),
+                (None, None, None) => Cause::Rule(Rule::from_code(other)?),
             },
         })
     }
@@ -1443,11 +1459,19 @@ pub enum CancelReason {
     /// is withdrawn and nothing is watched any more.
     #[serde(rename = "HUMAN_TP_RETIRED")]
     HumanTpRetired,
+    /// FLOW-1018 §1-7: the bid left TP2 before its touch order filled — withdrawn, TP2 watched
+    /// again (it rests only while the bid touches it).
+    #[serde(rename = "TP2_UNTOUCHED")]
+    Tp2Untouched,
+    /// FLOW-1018 §1-7: the bid under TP2 is unknown while its touch order works — withdrawn
+    /// fail-closed, TP2 watched again once a bid is known.
+    #[serde(rename = "TP2_UNQUOTED")]
+    Tp2Unquoted,
 }
 
 impl CancelReason {
     /// Every reason, for the code a table row names.
-    pub const ALL: [CancelReason; 22] = [
+    pub const ALL: [CancelReason; 24] = [
         CancelReason::KillRestingBuy,
         CancelReason::DrainRestingBuy,
         CancelReason::ExitWithdrawsBuy,
@@ -1470,6 +1494,8 @@ impl CancelReason {
         CancelReason::HumanTpUnquoted,
         CancelReason::HumanTpMoved,
         CancelReason::HumanTpRetired,
+        CancelReason::Tp2Untouched,
+        CancelReason::Tp2Unquoted,
     ];
 
     /// Stable contract string: the `CancelRequest::reason` the runner sends.
@@ -1497,6 +1523,8 @@ impl CancelReason {
             CancelReason::HumanTpUnquoted => "HUMAN_TP_UNQUOTED",
             CancelReason::HumanTpMoved => "HUMAN_TP_MOVED",
             CancelReason::HumanTpRetired => "HUMAN_TP_RETIRED",
+            CancelReason::Tp2Untouched => "TP2_UNTOUCHED",
+            CancelReason::Tp2Unquoted => "TP2_UNQUOTED",
         }
     }
 }
@@ -2160,7 +2188,10 @@ pub enum ManageOutput {
         position_id: String,
         /// The decision it is of.
         cause: Cause,
-        /// The reason registry's code.
+        /// The reason registry's text form — `CODE`, or `CODE{name=value,…}` with its arguments
+        /// (`UNKNOWN_PASSED{row=…}`, `LADDER_REVISE_WAIT_<why>{revision_link=…}`): the runner
+        /// keeps the code alone as the record's reason and the arguments in its detail's `args`
+        /// (`Runner::registry_parts`).
         code: String,
         /// What it names: the gate's row and each unknown atom with its cause.
         detail: Option<String>,
@@ -3375,6 +3406,11 @@ pub struct ManageMemory {
     /// other lot, so every sidecar written before it reads and writes as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     protected_zone: Option<ProtectedZone>,
+    /// FLOW-1018 §1-7: a held playbook lot's TP lines and its TP1 machine's state (`pm.tp1`,
+    /// [`TpMemory`]); absent until the first bar after the fill draws them, and for every other
+    /// lot, so every sidecar written before it reads and writes as it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tp: Option<TpMemory>,
     /// CODEMAP A11 (정민님 "모르는 값 금지·원인 명시"): each judgement the M1 lane could not feed —
     /// `<judgement>:M1_LANE_EMPTY` ([`UNJUDGED_M1_LANE_EMPTY`]: the zone retest, the breakout bar,
     /// PB-MOM's M3 trail and day low) — with the instant it was first noticed; cleared when the
@@ -4649,7 +4685,15 @@ impl ManageRuntime {
             .book
             .lots
             .values()
-            .filter(|lot| lot.market() == market && lot.memory.human_tp.is_some())
+            .filter(|lot| {
+                lot.market() == market
+                    && (lot.memory.human_tp.is_some()
+                        || lot
+                            .memory
+                            .tp
+                            .as_ref()
+                            .is_some_and(|tp| tp.state == "Guarded"))
+            })
             .map(|lot| lot.position_id.clone())
             .collect();
         let what = format!("CLOCK at {now}");
@@ -6571,6 +6615,233 @@ fn under_floor(close: Price, lo: Price, buffer_bps: i64) -> bool {
         && i128::from(close.raw()) * 10_000 < i128::from(lo.raw()) * i128::from(10_000 - buffer_bps)
 }
 
+/// FLOW-1018 §1-7 (정민님 2026-10-18 #7; lead T1.7 decision: one lot, the TP1 guard): a held
+/// playbook lot's TP1 and TP2 — drawn once at the first actionable bar after the fill
+/// ([`observe_tp_lines`], `stock_strategy::playbook::tp1::locate`) — and its `pm.tp1` machine's
+/// state, with TP2's touch order's refusals (as a person's take-profit line keeps them,
+/// [`HumanTp`]) and whether the guard covering the whole lot was recorded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TpMemory {
+    /// The `pm.tp1` state's spelling (`Set`, `Deferred`, `Guarded`, `Waived`).
+    state: String,
+    /// TP1; `None` when the lines could not be drawn (Waived).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tp1: Option<Price>,
+    /// TP2 = locate(TP1): the guarded half's take-profit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tp2: Option<Price>,
+    /// What TP1 stands on (`tp1::Basis::spelling`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tp1_basis: Option<String>,
+    /// What TP2 stands on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tp2_basis: Option<String>,
+    /// TP2's touch order refused this session for what would refuse it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tp2_refused_on: Option<NaiveDate>,
+    /// TP2's touch order's refusals in a row for what clears by itself.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    tp2_refusals: u32,
+    /// TP2's touch order not tried again before this instant (the doubling wait).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tp2_retry_at_ns: Option<i64>,
+    /// `PM_TP1_GUARD_COVERS_LOT` recorded: the lot is down to the guarded shares.
+    #[serde(default, skip_serializing_if = "is_false")]
+    covers_lot: bool,
+}
+
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
+/// FLOW-1018 §1-7: at the first actionable bar after the fill of a held playbook lot whose lines
+/// are not drawn yet, TP1 = `locate(E)` and TP2 = `locate(TP1)` (`stock_strategy::playbook::tp1`)
+/// over the scenario's entry line `E` (the core invalidation's frozen level), the D1 ATR frozen at
+/// entry `D`, the `STRUCTURE.CONFLUENCE` resistance bands the bar's view states (`res1`…`res5`)
+/// and the D1 swing highs confirmed by the fill (`fractal_pivots`, the ladder's pivot bars) —
+/// frozen, recorded (`PM_TP1_SET`, the lines and their bases). Without `E` or `D` the lines
+/// cannot be drawn: the machine is waived and that recorded (`PM_TP1_LINE_UNKNOWN`) — the lot
+/// stays on structure. A lot whose lines are drawn is left alone.
+pub(super) fn observe_tp_lines(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    (view, read): (&TruthView, &mut Vec<EventId>),
+    bars: &BarStore,
+    (pivot_bars, scale): (usize, u8),
+    now: i64,
+) -> Result<(), ManageError> {
+    use stock_strategy::playbook::tp1::{self, ResistanceBand, Tp1Mark};
+    if lot.memory.tp.is_some() {
+        return Ok(());
+    }
+    let Some(first) = lot.memory.first_fill_ns else {
+        return Ok(());
+    };
+    let base = lot.memory.invalid.as_ref().map(|memory| memory.level);
+    let d = lot.memory.atr_at_entry;
+    let (Some(base), Some(d)) = (
+        base.filter(|line| line.scale() == scale),
+        d.filter(|atr| atr.scale() == scale),
+    ) else {
+        let missing = if base.is_none() { "E" } else { "atr_at_entry" };
+        waive_tp(
+            work,
+            lot,
+            format!("no {missing} on the lot's scale {scale}"),
+        );
+        return Ok(());
+    };
+    let fact = view
+        .facts
+        .get(&CapabilityId(STRUCTURE_CONFLUENCE.to_owned()))
+        .filter(|fact| {
+            actionable(fact.quality) && fact.occurred_at_ns <= now && fact.available_at_ns <= now
+        });
+    // CODEMAP A5: the fact the lines read joins the bar's read set (the replay fingerprint binds
+    // it) and their record.
+    let fact_id = fact.map(fact_event_id).transpose().map_err(tape_error)?;
+    if let Some(id) = &fact_id
+        && !read.contains(id)
+    {
+        read.push(id.clone());
+    }
+    let bands: Vec<ResistanceBand> = fact
+        .map(|fact| {
+            (1_u8..=5)
+                .filter_map(|k| {
+                    let edge = |field: &str| {
+                        fact.values
+                            .get(&format!("res{k}_{field}"))
+                            .copied()
+                            .and_then(|value| value.normalize_to(scale).ok())
+                    };
+                    let strength_milli = fact
+                        .values
+                        .get(&format!("res{k}_strength"))
+                        .copied()
+                        .and_then(|value| value.normalize_to(3).ok())
+                        .map(|value| value.raw());
+                    Some(ResistanceBand {
+                        lo: edge("lo")?,
+                        hi: edge("hi")?,
+                        strength_milli,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let daily = readable_bars(bars, lot.instrument(), Timeframe::D1, scale, now);
+    let series: Vec<Bar> = daily.iter().map(|(bar, _)| *bar).collect();
+    let highs: Vec<Price> = fractal_pivots(&series, pivot_bars)
+        .into_iter()
+        .filter(|pivot| pivot.kind == SwingKind::High && daily[pivot.idx].1 <= first)
+        .map(|pivot| pivot.price)
+        .filter(|high| high.scale() == scale)
+        .collect();
+    let market = lot.market();
+    let strong = ZONE_TP_MIN_STRENGTH_MILLI;
+    let located = tp1::locate(market, base, &bands, &highs, d, strong).and_then(|one| {
+        tp1::locate(market, one.line, &bands, &highs, d, strong).map(|two| (one, two))
+    });
+    let (one, two) = match located {
+        Ok(pair) => pair,
+        Err(error) => {
+            waive_tp(
+                work,
+                lot,
+                format!("the lines could not be located: {error}"),
+            );
+            return Ok(());
+        }
+    };
+    lot.memory.tp = Some(TpMemory {
+        state: "Set".to_owned(),
+        tp1: Some(one.line),
+        tp2: Some(two.line),
+        tp1_basis: Some(one.basis.spelling().to_owned()),
+        tp2_basis: Some(two.basis.spelling().to_owned()),
+        tp2_refused_on: None,
+        tp2_refusals: 0,
+        tp2_retry_at_ns: None,
+        covers_lot: false,
+    });
+    work.output(ManageOutput::Recorded {
+        position_id: lot.position_id.clone(),
+        cause: Cause::Tp1(Tp1Mark::Set),
+        code: Tp1Mark::Set.code().to_owned(),
+        detail: Some(format!(
+            "tp1 {} ({}), tp2 {} ({}), E {}, D {}, bands {}",
+            one.line.raw(),
+            one.basis.spelling(),
+            two.line.raw(),
+            two.basis.spelling(),
+            base.raw(),
+            d.raw(),
+            fact_id
+                .as_ref()
+                .map_or_else(|| "none".to_owned(), ToString::to_string)
+        )),
+        intent_id: None,
+    });
+    Ok(())
+}
+
+/// FLOW-1018 §1-7: a lot whose TP lines cannot be drawn — no guard, structure only — recorded
+/// (`PM_TP1_LINE_UNKNOWN`) with why.
+fn waive_tp(work: &mut Work<'_>, lot: &mut ManagedLot, detail: String) {
+    use stock_strategy::playbook::tp1::Tp1Mark;
+    lot.memory.tp = Some(TpMemory {
+        state: "Waived".to_owned(),
+        tp1: None,
+        tp2: None,
+        tp1_basis: None,
+        tp2_basis: None,
+        tp2_refused_on: None,
+        tp2_refusals: 0,
+        tp2_retry_at_ns: None,
+        covers_lot: false,
+    });
+    work.output(ManageOutput::Recorded {
+        position_id: lot.position_id.clone(),
+        cause: Cause::Tp1(Tp1Mark::LineUnknown),
+        code: Tp1Mark::LineUnknown.code().to_owned(),
+        detail: Some(detail),
+        intent_id: None,
+    });
+}
+
+/// FLOW-1018 §1-7 (lead requirement 3): the lot is down to its guarded shares — another sale
+/// took the structural ones — so the guard's line is the stop of all it holds: recorded once
+/// (`PM_TP1_GUARD_COVERS_LOT`), for the desk.
+pub(super) fn note_guard_covers(work: &mut Work<'_>, lot: &mut ManagedLot) {
+    use stock_strategy::playbook::tp1::Tp1Mark;
+    let covers = lot
+        .state
+        .tp1_guard()
+        .is_some_and(|guard| guard.qty().raw() >= lot.state.qty().raw());
+    let Some(tp) = lot.memory.tp.as_mut() else {
+        return;
+    };
+    if !covers || tp.covers_lot {
+        return;
+    }
+    tp.covers_lot = true;
+    work.output(ManageOutput::Recorded {
+        position_id: lot.position_id.clone(),
+        cause: Cause::Tp1(Tp1Mark::CoversLot),
+        code: Tp1Mark::CoversLot.code().to_owned(),
+        detail: lot.state.tp1_guard().map(|guard| {
+            format!(
+                "{} shares held, all under the guard's line {}",
+                lot.state.qty().raw(),
+                guard.line().raw()
+            )
+        }),
+        intent_id: None,
+    });
+}
+
 /// The capability of the zone machine's band (af's confluence of structure levels).
 const STRUCTURE_CONFLUENCE: &str = "STRUCTURE.CONFLUENCE";
 
@@ -7591,6 +7862,32 @@ fn emit_exit(
         ));
     }
     let sell = &Sell { qty, ..*sell };
+    // FLOW-1018 §1-7: the guarded shares' own sale is bound to the guard once it is registered,
+    // so it goes only when it can be — the guard there, no other sale bound to it, no more
+    // shares than it holds — decided before anything is registered: a sale that could not be
+    // bound is held, never left registered and unsent.
+    if matches!(decision.cause, Cause::Tp1GuardStop | Cause::Tp2TakeProfit) {
+        let unbindable = match lot.state.tp1_guard() {
+            None => Some("the lot has no TP1 guard"),
+            Some(guard) if guard.order().is_some() => {
+                Some("another sale of the guarded shares works")
+            }
+            Some(guard) if sell.qty.raw() > guard.qty().raw() => {
+                Some("the sale asks more shares than the TP1 guard holds")
+            }
+            Some(_) => None,
+        };
+        if let Some(why) = unbindable {
+            hold_with(
+                work,
+                lot,
+                decision.cause,
+                HoldReason::ExitWorking,
+                Some(why.into()),
+            );
+            return Ok(());
+        }
+    }
 
     let mut numeric = vec![observation("qty", sell.qty)?];
     let band = band_of(decision, lot);
@@ -7688,6 +7985,24 @@ fn emit_exit(
         Quality::Healthy,
         &HoldPolicy,
     )?;
+    // FLOW-1018 §1-7: the guarded shares' own sale — their stop sale or TP2 — is bound to the
+    // guard, so its fills, and only its, leave it.
+    if matches!(decision.cause, Cause::Tp1GuardStop | Cause::Tp2TakeProfit) {
+        let ordering = work.key(
+            PriorityClass::Execution,
+            decision.source_seq,
+            format!("tp1_guard:{intent_id}"),
+        )?;
+        reduce(
+            lot,
+            &PositionEvent::Tp1GuardOrder {
+                ordering,
+                order_id: OrderId::new(intent_id.clone())?,
+            },
+            Quality::Healthy,
+            &HoldPolicy,
+        )?;
+    }
     lot.memory.exits.insert(
         intent_id.clone(),
         ExitTicket {
@@ -7759,8 +8074,13 @@ fn back_off(work: &mut Work<'_>, lot: &mut ManagedLot, intent_id: &str, refusal:
     let Some(ticket) = lot.memory.exits.get(intent_id) else {
         return;
     };
+    // FLOW-1018 §1-7 (G2 audit LOW-3): the TP1 guard's partial sale is no lot-wide protective
+    // sell — its refusal holds back neither the lot's own stop (x3) nor its next print.
     if ticket.purpose != Purpose::ProtectiveExit
-        || matches!(ticket.cause, Cause::HumanProtect | Cause::HumanReduce)
+        || matches!(
+            ticket.cause,
+            Cause::HumanProtect | Cause::HumanReduce | Cause::Tp1GuardStop
+        )
     {
         return;
     }
@@ -8512,6 +8832,7 @@ fn open_lot(
             .map(|playbook| playbook.code().to_owned()),
         mom_day_low: None,
         protected_zone: None,
+        tp: None,
         // A lot opened in the judgment layer's shape has no older document (design §12-1 C).
         legacy: None,
         sidecar_contained: false,
@@ -8662,6 +8983,20 @@ fn fact_step(
     {
         tp.refusals = 0;
         tp.retry_at_ns = None;
+    }
+    // ... and TP2's (FLOW-1018 §1-7).
+    if matches!(
+        fact.state,
+        OrderState::Ack | OrderState::Partial | OrderState::Filled
+    ) && lot
+        .memory
+        .exits
+        .get(&fact.intent_id)
+        .is_some_and(|ticket| ticket.cause == Cause::Tp2TakeProfit)
+        && let Some(tp) = lot.memory.tp.as_mut()
+    {
+        tp.tp2_refusals = 0;
+        tp.tp2_retry_at_ns = None;
     }
     // The venue took a sell answering a person's protective command: its refusals in a row end
     // (lead 6e 10-15, `human_back_off`).
@@ -9383,6 +9718,26 @@ fn exit_cancelled(
             .exits
             .get(&fact.intent_id)
             .is_some_and(|ticket| ticket.cause == Cause::HumanTp);
+        // FLOW-1018 §1-7: TP2's touch order, the same rule.
+        if lot
+            .memory
+            .exits
+            .get(&fact.intent_id)
+            .is_some_and(|ticket| ticket.cause == Cause::Tp2TakeProfit)
+        {
+            let date = local_datetime(fact.occurred_at_ns, market_tz(lot.market())).date_naive();
+            if let Some(tp) = lot.memory.tp.as_mut() {
+                if refusal_repeats(reason) {
+                    tp.tp2_refused_on = Some(date);
+                } else {
+                    tp.tp2_refusals = tp.tp2_refusals.saturating_add(1);
+                    tp.tp2_retry_at_ns = Some(
+                        fact.occurred_at_ns
+                            .saturating_add(backoff_wait_ns(tp.tp2_refusals)),
+                    );
+                }
+            }
+        }
         if take_profit {
             let date = local_datetime(fact.occurred_at_ns, market_tz(lot.market())).date_naive();
             if let Some(tp) = lot.memory.human_tp.as_mut() {
@@ -10013,6 +10368,16 @@ impl ManageMemory {
         }
         for ticket in memory.exits.values_mut() {
             ticket.limit = some(ticket.limit)?;
+        }
+        // FLOW-1018 §1-6 / §1-7: the protected zone and the TP lines on the new basis, as the
+        // reducer re-bases the TP1 guard's line — never a TP2 order at the old price.
+        if let Some(zone) = memory.protected_zone.as_mut() {
+            zone.lo = one(zone.lo)?;
+            zone.hi = one(zone.hi)?;
+        }
+        if let Some(tp) = memory.tp.as_mut() {
+            tp.tp1 = some(tp.tp1)?;
+            tp.tp2 = some(tp.tp2)?;
         }
         Ok(memory)
     }
@@ -12855,9 +13220,12 @@ mod tests {
                 Cause::LegsWithdrawnOnZoneBreakout,
                 Cause::ZoneRejectTakeProfit,
                 Cause::AfterHoursBreach,
+                Cause::Tp1GuardStop,
+                Cause::Tp2TakeProfit,
             ])
             .chain(stock_strategy::playbook::pm::Invalidation::ALL.map(Cause::PlaybookInvalid))
-            .chain(ZoneMark::ALL.map(Cause::Zone));
+            .chain(ZoneMark::ALL.map(Cause::Zone))
+            .chain(stock_strategy::playbook::tp1::Tp1Mark::ALL.map(Cause::Tp1));
         for cause in causes {
             assert_eq!(Cause::from_code(cause.code()).expect("parse"), cause);
             let json = serde_json::to_string(&cause).expect("json");

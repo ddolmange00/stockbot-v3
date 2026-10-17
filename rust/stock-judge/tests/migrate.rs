@@ -160,6 +160,33 @@ fn a_playbook_lot_with_its_zone_invalidation_and_ladder_comes_back_equal() {
     assert_eq!(to_manage_memory(&dropped, &rest).expect("rebuilds"), old);
 }
 
+/// FLOW-1018 §1-7: a playbook lot's TP lines and TP1 state (`tp`) are the `pm.tp1` machine's -
+/// its state, and the rest of the object frozen as it is - and come back equal.
+#[test]
+fn the_tp1_lines_and_state_are_the_tp1_machines_and_come_back_equal() {
+    let old = merged(json!({
+        "stage": "INITIAL_RISK",
+        "first_fill_ns": 100,
+        "tp": {
+            "state": "Guarded",
+            "tp1": price(10_790),
+            "tp2": price(11_590),
+            "tp1_basis": "STRONG_BAND",
+            "tp2_basis": "STRONG_BAND"
+        }
+    }));
+    let (memory, rest) = from_manage_memory(&old).expect("converts");
+    let tp1 = &memory.machines["pm.tp1"];
+    assert_eq!(tp1.state, "Guarded");
+    assert_eq!(tp1.frozen["tp"]["tp1"], price(10_790));
+    assert!(
+        tp1.frozen["tp"].get("state").is_none(),
+        "the state is the machine's"
+    );
+    assert!(rest.get("tp").is_none());
+    assert_eq!(to_manage_memory(&memory, &rest).expect("rebuilds"), old);
+}
+
 /// D3 (cb2c6bad0): a zone breakout's holding revision whose new legs wait (`zone.revise`) is
 /// the zone's own memory - carried in `zone.resist`'s values and rebuilt equal, never refused
 /// as an unknown field (a refusal here would refuse the lot's every commit once the sidecar is

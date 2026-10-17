@@ -44,6 +44,10 @@ pub enum Verb {
     SellDiscretionary,
     /// A protective partial sell of the commanded quantity (a human reduce command).
     SellReduce,
+    /// FLOW-1018 §1-7: a protective partial sell of the TP1 guard's shares at or under its line.
+    SellGuard,
+    /// FLOW-1018 §1-7: set the TP1 guard — half the lot's shares guarded at a level.
+    GuardSet,
     /// Ask for an add: a structural, ladder-leg or main entry, or a playbook trigger code.
     AskAdd,
     /// Withdraw the lot's planned and resting legs, with the cause.
@@ -87,12 +91,14 @@ pub enum Verb {
 
 impl Verb {
     /// Every verb.
-    pub const ALL: [Verb; 23] = [
+    pub const ALL: [Verb; 25] = [
         Verb::RaiseStop,
         Verb::SetX,
         Verb::SellProtective,
         Verb::SellDiscretionary,
         Verb::SellReduce,
+        Verb::SellGuard,
+        Verb::GuardSet,
         Verb::AskAdd,
         Verb::WithdrawLegs,
         Verb::DiscardRung,
@@ -121,6 +127,8 @@ impl Verb {
             Verb::SellProtective => "sell.protective",
             Verb::SellDiscretionary => "sell.discretionary",
             Verb::SellReduce => "sell.reduce",
+            Verb::SellGuard => "sell.guard",
+            Verb::GuardSet => "guard.set",
             Verb::AskAdd => "ask_add",
             Verb::WithdrawLegs => "withdraw_legs",
             Verb::DiscardRung => "discard_rung",
@@ -144,9 +152,12 @@ impl Verb {
 
     const fn args(self) -> Args {
         match self {
-            Verb::RaiseStop | Verb::SetX | Verb::Freeze | Verb::LadderRevise => Args::Level,
+            Verb::RaiseStop | Verb::SetX | Verb::Freeze | Verb::LadderRevise | Verb::GuardSet => {
+                Args::Level
+            }
             Verb::SellProtective
             | Verb::SellReduce
+            | Verb::SellGuard
             | Verb::RearmRung
             | Verb::ArmDeadline
             | Verb::CandidateInvalidate

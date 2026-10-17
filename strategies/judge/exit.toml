@@ -52,6 +52,19 @@ when = "price_le_stop_raw AND lot_holds_shares AND NOT lot_exiting_or_terminal A
 do = ["sell.protective"]
 code = "PROTECTIVE_STOP"
 
+# FLOW-1018 §1-7: the TP1 guard's stop - the print at or under the guard's line sells the guarded
+# shares (a protective partial sell, sell.guard), as x3 sells the lot at its stop: the same price
+# and touch. One sale at a time: not while the guard's own stop sale works (another working sale -
+# TP2, a person's take-profit - is the gate's protective cancel-first). A breach of the lot's stop
+# is x3's, ranked first.
+[[row]]
+id = "x3g"
+protective = true
+event = ["bar", "mark"]
+when = "tp1_guard_set AND price_le_guard_line_raw AND lot_holds_shares AND NOT lot_exiting_or_terminal AND NOT accumulate_lot AND NOT price_suspected AND NOT tp1_guard_stop_selling"
+do = ["sell.guard"]
+code = "TP1_GUARD_STOP"
+
 [[row]]
 id = "x4"
 protective = true
