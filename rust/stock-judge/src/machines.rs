@@ -109,18 +109,6 @@ machine!(
 );
 
 machine!(
-    /// A strong rejection's take-profit waiting to go (design appendix A, A3).
-    ZoneTp, ZoneTpState, "zone.tp",
-    [
-        /// None waiting.
-        None,
-        /// The take-profit sells again on each bar until it goes or the close falls to the
-        /// average.
-        Pending,
-    ]
-);
-
-machine!(
     /// A held playbook lot's core invalidation (map B.3).
     Invalid, InvalidState, "invalid",
     [

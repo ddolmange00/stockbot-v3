@@ -11,7 +11,7 @@ use crate::compose::{ComposeOrder, check_sets, machine_states};
 use crate::error::JudgeError;
 use crate::machines::{
     Arbitration, Candidate, Entry, Exit, Extended, Gate, Invalid, Ladder, LadderRearm, Pm,
-    Scenario, ZoneAdd, ZoneResist, ZoneSupport, ZoneTp,
+    Scenario, ZoneAdd, ZoneResist, ZoneSupport,
 };
 use crate::table::{Machine, Table, TableHash};
 
@@ -75,10 +75,6 @@ pub const DOCUMENTS: [(&str, &str); 15] = [
         ZoneSupport::ID,
         include_str!("../../../strategies/judge/zone_support.toml"),
     ),
-    (
-        ZoneTp::ID,
-        include_str!("../../../strategies/judge/zone_tp.toml"),
-    ),
 ];
 
 /// The loaded and checked table set.
@@ -116,8 +112,6 @@ pub struct TableSet {
     pub zone_resist: Table<ZoneResist>,
     /// `zone.support`.
     pub zone_support: Table<ZoneSupport>,
-    /// `zone.tp`.
-    pub zone_tp: Table<ZoneTp>,
 }
 
 fn document(id: &str) -> Result<&'static str, JudgeError> {
@@ -175,7 +169,6 @@ impl TableSet {
             zone_add: load(&catalogue, codes)?,
             zone_resist: load(&catalogue, codes)?,
             zone_support: load(&catalogue, codes)?,
-            zone_tp: load(&catalogue, codes)?,
             catalogue,
             compose,
         };
@@ -205,7 +198,6 @@ impl TableSet {
             loaded(&self.zone_add),
             loaded(&self.zone_resist),
             loaded(&self.zone_support),
-            loaded(&self.zone_tp),
         ]
     }
 
@@ -248,7 +240,6 @@ impl TableSet {
             (ZoneAdd::ID, self.zone_add.hash()),
             (ZoneResist::ID, self.zone_resist.hash()),
             (ZoneSupport::ID, self.zone_support.hash()),
-            (ZoneTp::ID, self.zone_tp.hash()),
         ];
         for (machine, hash) in hashes {
             out.insert(machine, hash.0.clone());

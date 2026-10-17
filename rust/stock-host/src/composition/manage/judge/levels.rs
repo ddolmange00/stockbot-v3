@@ -51,7 +51,6 @@ pub(super) fn level(name: &str, c: &LotCtx<'_>, row: &FeatureRow<'_>) -> Option<
             (h > 0).then(|| Price::new(h, x.scale()).ok()).flatten()
         }
         // A weak rejection's trail: the latest confirmed M15 swing low since the fill.
-        "m15_swing_low_since_fill" => c.bar?.zone.trail,
         // PB-BRK B2: the breakout band's floor `pivot − ⌈0.5 D1 ATR⌉ − (X − H)` (`invalid::brk_b2`),
         // frozen when B2 first holds; none at or under zero.
         "brk_b2_raise" => match c.invalid_raise_or_taken(Invalidation::BrkB2) {

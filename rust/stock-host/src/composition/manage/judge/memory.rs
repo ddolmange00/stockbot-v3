@@ -5,7 +5,7 @@
 
 use stock_judge::machines::{
     ExitState, ExtendedState, LadderRearmState, ScenarioState, ZoneAddState, ZoneResistState,
-    ZoneSupportState, ZoneTpState,
+    ZoneSupportState,
 };
 use stock_strategy::playbook::pm::ZONE_ADD_RETEST_CODE;
 
@@ -107,20 +107,6 @@ pub(super) fn zone_add_state(lot: &ManagedLot) -> ZoneAddState {
         None => ZoneAddState::None,
         Some(ZONE_ADD_RETEST_CODE) => ZoneAddState::PendingRetest,
         Some(_) => ZoneAddState::PendingBreakout,
-    }
-}
-
-/// A strong rejection's take-profit waiting (`zone.take_profit`).
-pub(super) fn zone_tp_state(lot: &ManagedLot) -> ZoneTpState {
-    if lot
-        .memory
-        .zone
-        .as_ref()
-        .is_some_and(|zone| zone.take_profit)
-    {
-        ZoneTpState::Pending
-    } else {
-        ZoneTpState::None
     }
 }
 

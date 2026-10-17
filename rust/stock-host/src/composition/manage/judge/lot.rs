@@ -692,7 +692,6 @@ impl Family for LotCtx<'_> {
             "adds_taken_since_pending" => {
                 truth(|c, _| Ok(c.adds_taken().unwrap_or(0) != c.zone()?.adds_at_pending))
             }
-            "sell_working" => truth(|c, _| Ok(c.bar()?.zone.sell_working)),
             "adds_lt_pb_max" => truth(|c, _| {
                 let Some(playbook) = c.bar()?.playbook.as_ref() else {
                     return Ok(false);

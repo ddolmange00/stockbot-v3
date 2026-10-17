@@ -707,7 +707,6 @@
             "code": "NOT_APPLICABLE",
             "text": "아직 돌파한 저항 띠 없음 — 지지는 진입 때의 X"
           },
-          "take_profit": false,
           "touched": false,
           "watch": {
             "broke_at": null,

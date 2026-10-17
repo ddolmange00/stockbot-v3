@@ -1,10 +1,9 @@
-//! The zone machine's four tables (`strategies/judge/zone_*.toml`, design appendix A) on
+//! The zone machine's three tables (`strategies/judge/zone_*.toml`, design appendix A) on
 //! hand-traced subjects: the breakout, a rejection on the bar that first touches the band (D1 -
-//! the flag is set before the decision), the weak rejection's trail, a new watch, the machine
-//! idle without X and H, a strong rejection while a sell works (r3w), no watch on a retest's bar;
-//! the take-profit retried and given up; the zone add; the retest's skip+note without M1 and no
-//! retest on a breakout's bar (the tag's one event a bar, lead 10-14 Q2); only the protective set
-//! ranks above the zone's take-profit (Q4, I1).
+//! the flag is set before the decision) - strong or weak, a sell working or not, one record-only
+//! row (FLOW-1018 §1-7(g)) - a new watch, the machine idle without X and H, no watch on a
+//! retest's bar; the zone add; the retest's skip+note without M1 and no retest on a breakout's
+//! bar (the tag's one event a bar, lead 10-14 Q2); no zone row sells.
 
 mod common;
 
@@ -13,8 +12,7 @@ use std::collections::BTreeMap;
 use common::{COMPOSE, Spelled, catalogue, chain_row, num, pattern};
 use stock_judge::machines::{
     ZoneAdd, ZoneAddState as AddState, ZoneResist as Resist, ZoneResistState as ResistState,
-    ZoneSupport as Support, ZoneSupportState as SupportState, ZoneTp as TakeProfit,
-    ZoneTpState as TpState,
+    ZoneSupport as Support, ZoneSupportState as SupportState,
 };
 use stock_judge::{
     AtomMatrix, ComposeOrder, Machine, MatrixInput, Outcome, Subject, Table, Verb, check_sets,
@@ -25,7 +23,6 @@ use stock_strategy::eval::{Column, ColumnInput};
 const RESIST: &str = include_str!("../../../strategies/judge/zone_resist.toml");
 const SUPPORT: &str = include_str!("../../../strategies/judge/zone_support.toml");
 const ADD: &str = include_str!("../../../strategies/judge/zone_add.toml");
-const TP: &str = include_str!("../../../strategies/judge/zone_tp.toml");
 
 fn bar() -> Option<String> {
     Some("bar".to_owned())
@@ -49,7 +46,6 @@ fn the_zone_tables_load_and_every_sell_raise_and_add_is_ranked() {
     let resist = Table::<Resist>::load(RESIST, &catalogue, &Spelled).expect("resist");
     let support = Table::<Support>::load(SUPPORT, &catalogue, &Spelled).expect("support");
     let add = Table::<ZoneAdd>::load(ADD, &catalogue, &Spelled).expect("add");
-    let tp = Table::<TakeProfit>::load(TP, &catalogue, &Spelled).expect("tp");
     order
         .check_rows(
             Resist::ID,
@@ -76,20 +72,11 @@ fn the_zone_tables_load_and_every_sell_raise_and_add_is_ranked() {
                 .map(|r| (r.id.as_str(), r.actions.as_slice())),
         )
         .expect("add ranked");
-    order
-        .check_rows(
-            TakeProfit::ID,
-            tp.rows()
-                .iter()
-                .map(|r| (r.id.as_str(), r.actions.as_slice())),
-        )
-        .expect("tp ranked");
-    // The resistance side sets the other three sub-machines: each target is loaded.
+    // The resistance side sets the other two sub-machines: each target is loaded.
     let machines: BTreeMap<String, Vec<String>> = [
         machine_states::<Resist>(),
         machine_states::<Support>(),
         machine_states::<ZoneAdd>(),
-        machine_states::<TakeProfit>(),
     ]
     .into_iter()
     .collect();
@@ -229,86 +216,51 @@ fn the_resistance_side_follows_the_traced_subjects() {
             && action.args == ["zone.support", "Broken"]));
     }
     // 1: watching, untouched before; this bar's M15 high 100 touches lo 100 and the close 95 is
-    // under 97 → a strong rejection (5 >= 4.159) above the average (99 > 90) on the same bar.
+    // under 97 → the rejection on the same bar (a strong band, 5 >= 4.159, over the average):
+    // recorded and weakened, nothing sold (FLOW-1018 §1-7(g)).
     assert_eq!(chain_row(&out[1]), "r3");
-    // 2: a rejection with no strength known → weak → the trail raise.
-    assert_eq!(chain_row(&out[2]), "r5");
+    // 2: a rejection with no strength known → the same row, no trail raise.
+    assert_eq!(chain_row(&out[2]), "r3");
+    for subject in [1, 2] {
+        if let Outcome::Decided(decision) = &out[subject].chain {
+            assert_eq!(decision.next, ResistState::Idle);
+            assert!(
+                decision
+                    .actions
+                    .iter()
+                    .all(|action| matches!(action.verb, Verb::Record | Verb::Emit)),
+                "{subject}: a rejection only records"
+            );
+        }
+    }
     // 3: idle, res1 after the fill, not the support, 99 >= 98 near, 99 and 99 under 100 → watch.
     assert_eq!(chain_row(&out[3]), "r8");
     // 4: no X / H → the zone machine does nothing, whatever the bar.
     assert_eq!(chain_row(&out[4]), "r0");
-    // 5: subject 1's strong rejection while a sell works → recorded and weakened, no sell.
-    assert_eq!(chain_row(&out[5]), "r3w");
-    if let Outcome::Decided(decision) = &out[5].chain {
-        assert!(
-            decision
-                .actions
-                .iter()
-                .all(|action| !matches!(action.verb, Verb::SellDiscretionary | Verb::Set))
-        );
-    }
+    // 5: subject 1's rejection while a sell works → the same record-only row.
+    assert_eq!(chain_row(&out[5]), "r3");
     // 6: subject 3's watch on a bar the broken band's retest fires → no watch (Q2).
     assert_eq!(chain_row(&out[6]), "default");
 }
 
-/// Lead 10-14 (Q4, I1): the only sells compose ranks above the zone's take-profit are the
-/// protective set — a bar whose chosen sell is a zone row had no other exit decided above it, as
-/// the tag's zone take-profit returned before any other exit was judged.
+/// FLOW-1018 §1-7(g): compose ranks no zone sell — a rejection takes no profit (zone.tp and
+/// r3's sell retired), so a bar's sell is always an exit machine's or pm's.
 #[test]
-fn only_the_protective_set_ranks_above_the_zone_take_profit() {
+fn no_zone_row_sells() {
     let order = ComposeOrder::load(COMPOSE).expect("compose");
-    let sells: Vec<String> = order.sells().iter().map(ToString::to_string).collect();
-    let first = sells
-        .iter()
-        .position(|row| row.starts_with("zone."))
-        .expect("a zone sell");
-    assert_eq!(
-        sells[..first],
-        [
-            "exit.x1",
-            "exit.x2e",
-            "exit.x2",
-            "exit.x3",
-            "extended.e3",
-            "exit.x4"
-        ]
+    assert!(
+        order
+            .sells()
+            .iter()
+            .all(|row| !row.to_string().starts_with("zone.")),
+        "{:?}",
+        order.sells()
     );
-    assert_eq!(sells[first..first + 2], ["zone.resist.r3", "zone.tp.t2"]);
 }
 
 #[test]
-fn the_take_profit_add_and_retest_follow_the_traced_subjects() {
+fn the_add_and_retest_follow_the_traced_subjects() {
     let catalogue = catalogue();
-    let tp = Table::<TakeProfit>::load(TP, &catalogue, &Spelled).expect("tp");
-    let subjects = vec![
-        Subject {
-            state: TpState::Pending,
-            event: bar(),
-        },
-        Subject {
-            state: TpState::Pending,
-            event: bar(),
-        },
-        Subject {
-            state: TpState::Pending,
-            event: bar(),
-        },
-    ];
-    let tick = input(
-        3,
-        vec![
-            ("sell_working", pattern("FFT")),
-            ("trigger_close", numbers(&[Some(95), Some(90), Some(95)])),
-            ("avg_price", numbers(&[Some(90); 3])),
-        ],
-    );
-    let atoms = AtomMatrix::build(&catalogue, &tick, &tp.predicates()).expect("atoms");
-    let out = decide_batch(&tp, &subjects, &atoms).expect("decided");
-    // 95 > 90 → sell again; 90 not above 90 → given up; a working sell → done.
-    assert_eq!(chain_row(&out[0]), "t2");
-    assert_eq!(chain_row(&out[1]), "t3");
-    assert_eq!(chain_row(&out[2]), "t1");
-
     let add = Table::<ZoneAdd>::load(ADD, &catalogue, &Spelled).expect("add");
     let subjects = vec![
         Subject {

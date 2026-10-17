@@ -68,7 +68,7 @@ use stock_features::{
 use stock_judge::catalogue::{Catalogue, NameKind};
 use stock_judge::machines::{
     Arbitration, Candidate, Entry, Exit, Extended, Gate, Invalid, Ladder, LadderRearm, Pm,
-    Scenario, ZoneAdd, ZoneResist, ZoneSupport, ZoneTp,
+    Scenario, ZoneAdd, ZoneResist, ZoneSupport,
 };
 use stock_judge::{AtomMatrix, Cell, Decisions, Machine, MatrixInputBuilder, Outcome, TableSet};
 use stock_strategy::eval::{Column, Kleene};
@@ -290,10 +290,9 @@ impl Judgment {
         let predicates = set.pm.predicates_for(Some("bar"));
         let read = resolve::<lot::LotCtx<'static>>(catalogue, Pm::ID, "bar", predicates)?;
         reads.insert((Pm::ID, "bar"), read);
-        // The zone machine's four sub-machines on a bar, and the scenario's revisions of a held
+        // The zone machine's three sub-machines on a bar, and the scenario's revisions of a held
         // lot they derive.
         for (machine, predicates) in [
-            (ZoneTp::ID, set.zone_tp.predicates_for(Some("bar"))),
             (ZoneResist::ID, set.zone_resist.predicates_for(Some("bar"))),
             (
                 ZoneSupport::ID,
