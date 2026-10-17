@@ -216,6 +216,58 @@ pub fn refusal(path: &Path, account: &str, declared: &LiveDeclared, now_ns: i64)
     ))
 }
 
+/// Why `account` is not ON now, read as the live execd reads it (audit #3 LOW-4): `source`'s
+/// read of it on `declared`'s venue — the ledger against that declaration
+/// (`execution::live_approval::HumanApprovalReader`; an ON for another declaration reads OFF) —
+/// and an ON the status file beside `state_dir` states was given under another credential, or
+/// lost its binding, reading OFF too (`LIVE_CREDENTIAL_CHANGED`, `LIVE_CREDENTIAL_BINDING_LOST`,
+/// execd's `CredentialBoundApproval`). `LIVE_OFF: …` with why;
+/// `None` when ON. A ledger that does not read is not ON (fail-closed, as check 5).
+pub fn off_reason(
+    source: &dyn crate::execution::live_approval::LiveApprovalSource,
+    state_dir: &Path,
+    account: &str,
+    declared: &LiveDeclared,
+) -> Option<String> {
+    use crate::execution::live_approval::{LIVE_APPROVAL_UNREADABLE, LiveApprovalRead};
+    let Some(venue) = stock_execution::BrokerVenue::ALL
+        .into_iter()
+        .find(|venue| venue.code() == declared.venue)
+    else {
+        return Some(format!(
+            "{LIVE_OFF}: {account} is declared on {}, a venue this build does not know",
+            declared.venue
+        ));
+    };
+    match source.approval(account, venue) {
+        LiveApprovalRead::On { command_id, .. } => {
+            credential_lost(&status_file(state_dir), account).map(|code| {
+                format!(
+                    "{LIVE_OFF}: {code}: {account}'s ON ({command_id}) does not stand for the \
+                     credential the live execd holds"
+                )
+            })
+        }
+        LiveApprovalRead::Off {
+            command_id,
+            revoked_at_ns,
+            code,
+        } => Some(match (code, command_id, revoked_at_ns) {
+            (Some(code), command, _) => format!(
+                "{LIVE_OFF}: {code}: {account}'s ON ({}) was given for another declaration",
+                command.as_deref().unwrap_or("-")
+            ),
+            (None, Some(command), Some(at)) => {
+                format!("{LIVE_OFF}: {account} was turned OFF by {command} at {at}")
+            }
+            _ => format!("{LIVE_OFF}: {account} was never turned ON"),
+        }),
+        LiveApprovalRead::Unreadable { reason } => {
+            Some(format!("{LIVE_OFF}: {LIVE_APPROVAL_UNREADABLE}: {reason}"))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,57 +391,5 @@ mod tests {
         let path = file(&dir, &status(NOW - VALIDITY, open(serde_json::json!([]))));
         assert_eq!(refusal(&path, "KR-LIVE-1", &declared(), NOW), None);
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-}
-
-/// Why `account` is not ON now, read as the live execd reads it (audit #3 LOW-4): `source`'s
-/// read of it on `declared`'s venue — the ledger against that declaration
-/// (`execution::live_approval::HumanApprovalReader`; an ON for another declaration reads OFF) —
-/// and an ON the status file beside `state_dir` states was given under another credential, or
-/// lost its binding, reading OFF too (`LIVE_CREDENTIAL_CHANGED`, `LIVE_CREDENTIAL_BINDING_LOST`,
-/// execd's `CredentialBoundApproval`). `LIVE_OFF: …` with why;
-/// `None` when ON. A ledger that does not read is not ON (fail-closed, as check 5).
-pub fn off_reason(
-    source: &dyn crate::execution::live_approval::LiveApprovalSource,
-    state_dir: &Path,
-    account: &str,
-    declared: &LiveDeclared,
-) -> Option<String> {
-    use crate::execution::live_approval::{LIVE_APPROVAL_UNREADABLE, LiveApprovalRead};
-    let Some(venue) = stock_execution::BrokerVenue::ALL
-        .into_iter()
-        .find(|venue| venue.code() == declared.venue)
-    else {
-        return Some(format!(
-            "{LIVE_OFF}: {account} is declared on {}, a venue this build does not know",
-            declared.venue
-        ));
-    };
-    match source.approval(account, venue) {
-        LiveApprovalRead::On { command_id, .. } => {
-            credential_lost(&status_file(state_dir), account).map(|code| {
-                format!(
-                    "{LIVE_OFF}: {code}: {account}'s ON ({command_id}) does not stand for the \
-                     credential the live execd holds"
-                )
-            })
-        }
-        LiveApprovalRead::Off {
-            command_id,
-            revoked_at_ns,
-            code,
-        } => Some(match (code, command_id, revoked_at_ns) {
-            (Some(code), command, _) => format!(
-                "{LIVE_OFF}: {code}: {account}'s ON ({}) was given for another declaration",
-                command.as_deref().unwrap_or("-")
-            ),
-            (None, Some(command), Some(at)) => {
-                format!("{LIVE_OFF}: {account} was turned OFF by {command} at {at}")
-            }
-            _ => format!("{LIVE_OFF}: {account} was never turned ON"),
-        }),
-        LiveApprovalRead::Unreadable { reason } => {
-            Some(format!("{LIVE_OFF}: {LIVE_APPROVAL_UNREADABLE}: {reason}"))
-        }
     }
 }

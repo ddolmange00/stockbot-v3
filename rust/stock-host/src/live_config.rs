@@ -2554,7 +2554,10 @@ mod tests {
     fn the_status_log_and_file_follow_changes_and_the_heartbeat() {
         let mut log = LiveVenueLog::new();
         let first = status("KR-LIVE-1");
-        assert_eq!(log.step(&[first.clone()], at(1)).unwrap().len(), 1);
+        assert_eq!(
+            log.step(std::slice::from_ref(&first), at(1)).unwrap().len(),
+            1
+        );
         let mut answered = first.clone();
         answered.account_answered_at_ns = Some(5);
         answered.orders_listed_at_ns = Some(6);
@@ -2658,7 +2661,7 @@ mod tests {
         let mut file = LiveStatusFile::new(&dir);
         // Nothing working: nothing to wait on.
         let quiet = LiveVenueStatus::disabled("KR-LIVE-1", LIVE_CLIENT_ABSENT, "x");
-        assert_eq!(file.step(&[quiet.clone()], true, at(1)), None);
+        assert_eq!(file.step(std::slice::from_ref(&quiet), true, at(1)), None);
         assert!(!live_touch_cancel_in_flight(&dir));
         // A touch order whose cancel is in flight.
         let mut touching = quiet.clone();
