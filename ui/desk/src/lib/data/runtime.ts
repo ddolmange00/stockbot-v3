@@ -501,8 +501,6 @@ export interface PositionZone {
   m5_close_over_hi: boolean | null;
   /** 지켜보는 띠에 그 지켜보기가 시작된 뒤 닿았는가(거부 판정은 닿아야 한다, de A5). 옛 서버 = null(칸 없음). */
   touched: boolean | null;
-  /** 강한 띠의 거부로 익절했고 그 매도가 아직 나가지 않았다. 옛 서버 = null. */
-  take_profit: boolean | null;
   /** 행동 없이 기록만 한 마지막 존 사건의 코드(`zoneNoted` 사전) — 없으면 null + 서버 사유. */
   noted: string | null;
   noted_blank_reason: string | null;
@@ -821,7 +819,6 @@ function parsePositionZone(value: unknown, path: string): PositionZone | null {
     pending_add_blank_reason: strOrNull(opt(o, 'pending_add_blank_reason'), `${p}.pending_add_blank_reason`),
     m5_close_over_hi: boolOrNull(opt(o, 'm5_close_over_hi'), `${p}.m5_close_over_hi`),
     touched: boolOrNull(opt(o, 'touched'), `${p}.touched`),
-    take_profit: boolOrNull(opt(o, 'take_profit'), `${p}.take_profit`),
     noted: strOrNull(opt(o, 'noted'), `${p}.noted`),
     noted_blank_reason: strOrNull(opt(o, 'noted_blank_reason'), `${p}.noted_blank_reason`),
     revision_link: strOrNull(opt(o, 'revision_link'), `${p}.revision_link`),

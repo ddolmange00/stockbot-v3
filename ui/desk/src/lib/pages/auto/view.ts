@@ -97,7 +97,7 @@ export function raiseCell(r: Pick<PositionRow, 'last_raise' | 'last_raise_blank_
 
 /**
  * §15 존 기계 한 줄(자동매매 Z5 · P-03): "존 개정 2 · 지지 1,000–1,020 · 익절 대기" + 툴팁(지금 X·H, 지켜보는 띠와 닿았는지,
- * 요청한 불타기, 되돌림 확인, 기록만 한 사건, 보유 중 개정 링크). 한 줄에는 봇이 지금 기다리는 것(익절 매도·띠 닿기)을 보인다
+ * 요청한 불타기, 되돌림 확인, 기록만 한 사건, 보유 중 개정 링크). 한 줄에는 봇이 지금 기다리는 것(띠 닿기)을 보인다 — 띠 거부는 기록만(T1.7 9b6949167, 존 익절 없음)
  * (리드 08 2026-10-14 — 서버 값 그대로). 기록이 없으면 null(사유는 `zone_blank_reason` — 부르는 쪽이 필요하면 보인다).
  */
 export function zoneCell(r: Pick<PositionRow, 'zone'>): { text: string; tip: string } | null {
@@ -111,7 +111,6 @@ export function zoneCell(r: Pick<PositionRow, 'zone'>): { text: string; tip: str
     z.support ? `지지(마지막 돌파 띠) ${bandText(z.support)}${z.support.id ? ` · id ${z.support.id}` : ''}` : z.support_blank_reason,
     z.watch ? `지켜보는 띠 ${bandText(z.watch)}` : z.watch_blank_reason,
     z.watch && z.touched !== null ? (z.touched ? '지켜보는 띠에 닿음 — 거부 판정 가능' : '지켜보는 띠에 아직 안 닿음 — 거부는 닿은 뒤에만 판정') : null,
-    z.take_profit ? '강한 띠 거부로 익절 — 매도 아직 안 나감' : null,
     z.pending_add ? say('zoneAdd', z.pending_add, z.pending_add) : null,
     z.retested ? '돌파 띠 되돌림 확인됨' : null,
     z.noted ? `기록만 한 사건: ${say('zoneNoted', z.noted, z.noted)}` : null,
@@ -122,9 +121,8 @@ export function zoneCell(r: Pick<PositionRow, 'zone'>): { text: string; tip: str
   return { text: `존 개정 ${z.rev}${support}${zoneWaiting(z)}`, tip };
 }
 
-/** 존 기계가 지금 기다리는 것(서버 값만): 익절 매도가 아직 안 나감 · 지켜보는 띠에 닿음(거부 판정 가능). 없으면 빈 글자. */
+/** 존 기계가 지금 기다리는 것(서버 값만): 지켜보는 띠에 닿음(거부 판정 가능 — 거부는 기록만). 없으면 빈 글자. */
 function zoneWaiting(z: NonNullable<PositionRow['zone']>): string {
-  if (z.take_profit) return ' · 익절 대기';
   if (z.watch && z.touched) return ' · 띠 닿음';
   return '';
 }
