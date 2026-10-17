@@ -52,7 +52,7 @@
 ### T0 리드 · 통합 컴파일
 | 단위 | 내용 | 인수 기준 | 상태 |
 |---|---|---|---|
-| T0.1 | 통합 컴파일 정리(맥 `cargo check --workspace --all-targets` → clippy -D warnings → test --no-run, stock-py 는 Windows) — 전담 리드 coder `C:	f-fix` wk/ff-fix, 수정 커밋마다 리드가 통합에 병합 | 맥 check·clippy·test 컴파일 0 오류 · 매매 의미 변경 0 | 진행(1·2회 리드 직접: d732dc039·6b6d553f9 — stock-analysis Array import·stock-judge State 'static·KR statements 시험·nport json! 한도·report_layout 수명·golden_manifest 판) |
+| T0.1 | 통합 컴파일 정리(맥 `cargo check --workspace --all-targets` → clippy -D warnings → test --no-run, stock-py 는 Windows) — 전담 리드 coder `C:\t\ff-fix` wk/ff-fix, 수정 커밋마다 리드가 통합에 병합 | 맥 check·clippy·test 컴파일 0 오류 · 매매 의미 변경 0 | 병합(306b91366 = wk/ff-fix 맥 6회: 오류·clippy 정리, 행위 변경 1 = human.rs STOP_RAISE·TP_LINE 처리기 도달 fe501724b; 리드 직접 d732dc039·6b6d553f9·1ab8e1dfd) — 남은 것: 맥 전용 cfg(windows) 경고 때문에 clippy -D warnings 는 Windows G4 에서 판정 · stock-py 는 Windows · fmt 기존 흐트러짐(company_us/*.rs·toss_venue.rs) |
 
 ### T1 매매 의미
 | 단위 | 내용 | 인수 기준 | 상태 |
