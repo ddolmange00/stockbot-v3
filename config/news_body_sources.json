@@ -36,7 +36,6 @@
     {"host": "www.nocutnews.co.kr", "market": "KR", "role": "DOCUMENT", "review": "UNREVIEWED_TERMS"},
     {"host": "www.mediapen.com", "market": "KR", "role": "DOCUMENT", "review": "UNREVIEWED_TERMS"},
     {"host": "www.cnbc.com", "market": "US", "role": "DOCUMENT", "review": "UNREVIEWED_TERMS"},
-    {"host": "finance.yahoo.com", "market": "US", "role": "DOCUMENT", "review": "UNREVIEWED_TERMS"},
     {"host": "apnews.com", "market": "US", "role": "DOCUMENT", "review": "UNREVIEWED_TERMS"},
     {"host": "www.reuters.com", "market": "US", "role": "DOCUMENT", "review": "UNREVIEWED_TERMS"},
     {"host": "www.marketwatch.com", "market": "US", "role": "DOCUMENT", "review": "UNREVIEWED_TERMS"},
