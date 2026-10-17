@@ -39,7 +39,7 @@ use serde_json::Value;
 use stock_domain::canonical::RELATIONS_DATASET;
 use stock_domain::lake::LAKE_CANONICAL;
 use stock_domain::market::MarketId;
-use stock_symbol::{ResolveQuery, SymbolMaster};
+use stock_symbol::{ResolveQuery, Resolver, SymbolMaster};
 
 use super::lake::LAKE_POLL_US;
 use super::supply::{generations, us_ticker};
@@ -366,7 +366,7 @@ impl ThemeReader {
         let table_path = self.root.join(THEME_CONFIG);
         let table: Table = match std::fs::read_to_string(&table_path)
             .map_err(|e| e.to_string())
-            .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
+            .and_then(|t| serde_json::from_str::<Table>(&t).map_err(|e| e.to_string()))
         {
             Ok(table) if table.schema == THEME_SCHEMA => table,
             Ok(table) => {

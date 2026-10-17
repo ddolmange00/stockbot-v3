@@ -1810,9 +1810,6 @@ fn edge_kinds(index: &AtlasIndex) -> Value {
     };
     let tax_blank = t.taxonomy_json["blank_reason"].as_str().map(str::to_string);
     let fields_of = |g: &MarketGraph| t.fields.iter().filter(|f| f.market == g.market).count();
-    let no_producer = |why: &'static str| {
-        move |_: &MarketGraph| ("NO_PRODUCER".to_string(), Some(why.to_string()))
-    };
     // 공급·고객: 레이크 관계 원천(미장 Sampoq·10-K XBRL, 국장 사업보고서 표)의 간선이 그 시장 명단에 있으면 OK, 없으면 생산자 없음 사유 그대로(4f 2026-10-08, f1 10-18).
     let supply_kind = |kind: &'static str, why: &'static str| {
         move |g: &MarketGraph| -> (String, Option<String>) {
