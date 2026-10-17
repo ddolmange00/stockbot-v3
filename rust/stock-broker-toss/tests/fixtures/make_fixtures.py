@@ -44,6 +44,7 @@ OPS = [
     ("get", "/api/v1/price-limits", "get_price_limit"),
     ("get", "/api/v1/prices", "get_prices"),
     ("get", "/api/v1/orderbook", "get_orderbook"),
+    ("get", "/api/v1/exchange-rate", "get_exchange_rate"),
 ]
 
 SOURCE = "docs/research/2026-10-14-toss-openapi/openapi.json (OpenAPI 3.1.0, info.version {})".format(

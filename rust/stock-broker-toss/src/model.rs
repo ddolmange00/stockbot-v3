@@ -698,6 +698,41 @@ pub struct PriceLimitResponse {
     pub currency: Currency,
 }
 
+/// `ExchangeRateResponse.rateChangeType` — 등락 구분.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RateChangeType {
+    /// 상승.
+    Up,
+    /// 보합.
+    Equal,
+    /// 하락.
+    Down,
+}
+
+/// `ExchangeRateResponse` — the 1-minute display rate (`getExchangeRate`: "참고용 표시 환율. 실제 주문 시
+/// 적용되는 거래 환율과 다를 수 있습니다"), valid from `validFrom` to `validUntil`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExchangeRateResponse {
+    /// 기준 통화.
+    pub base_currency: Currency,
+    /// 표시 통화.
+    pub quote_currency: Currency,
+    /// 매수 환율 (1 baseCurrency = ? quoteCurrency).
+    pub rate: TossDecimal,
+    /// 매매기준율 (은행간 mid rate).
+    pub mid_rate: TossDecimal,
+    /// 매매기준율 대비 basis points, `(rate - midRate) / midRate * 10000`.
+    pub basis_point: TossDecimal,
+    /// 등락 구분.
+    pub rate_change_type: RateChangeType,
+    /// 환율 유효 시작 시각.
+    pub valid_from: String,
+    /// 환율 유효 종료 시각.
+    pub valid_until: String,
+}
+
 /// `PriceResponse`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

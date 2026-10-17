@@ -386,11 +386,13 @@ pub enum Operation {
     GetPrices,
     /// `GET /api/v1/orderbook`.
     GetOrderbook,
+    /// `GET /api/v1/exchange-rate` — the 1-minute KRW↔USD display rate (no account).
+    GetExchangeRate,
 }
 
 impl Operation {
     /// Every implemented operation.
-    pub const ALL: [Operation; 19] = [
+    pub const ALL: [Operation; 20] = [
         Operation::IssueOAuth2Token,
         Operation::GetAccounts,
         Operation::GetHoldings,
@@ -410,6 +412,7 @@ impl Operation {
         Operation::GetPriceLimit,
         Operation::GetPrices,
         Operation::GetOrderbook,
+        Operation::GetExchangeRate,
     ];
 
     /// The spec's `operationId`.
@@ -434,6 +437,7 @@ impl Operation {
             Operation::GetPriceLimit => "getPriceLimit",
             Operation::GetPrices => "getPrices",
             Operation::GetOrderbook => "getOrderbook",
+            Operation::GetExchangeRate => "getExchangeRate",
         }
     }
 
@@ -458,7 +462,8 @@ impl Operation {
             | Operation::GetConditionalOrder
             | Operation::GetPriceLimit
             | Operation::GetPrices
-            | Operation::GetOrderbook => Method::Get,
+            | Operation::GetOrderbook
+            | Operation::GetExchangeRate => Method::Get,
         }
     }
 
@@ -487,6 +492,7 @@ impl Operation {
             Operation::GetPriceLimit => "/api/v1/price-limits",
             Operation::GetPrices => "/api/v1/prices",
             Operation::GetOrderbook => "/api/v1/orderbook",
+            Operation::GetExchangeRate => "/api/v1/exchange-rate",
         }
     }
 
@@ -512,6 +518,7 @@ impl Operation {
             Operation::GetPriceLimit | Operation::GetPrices | Operation::GetOrderbook => {
                 RateGroup::MarketData
             }
+            Operation::GetExchangeRate => RateGroup::MarketInfo,
         }
     }
 
@@ -539,6 +546,7 @@ impl Operation {
                 | Operation::GetPriceLimit
                 | Operation::GetPrices
                 | Operation::GetOrderbook
+                | Operation::GetExchangeRate
         )
     }
 }
