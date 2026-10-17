@@ -86,6 +86,7 @@ pub mod statements;
 pub mod story_inputs;
 pub mod table;
 pub mod tag_edge;
+pub mod theme_baskets;
 pub mod us_official_records;
 pub mod time;
 pub mod us_core_screen;
