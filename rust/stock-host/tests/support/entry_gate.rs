@@ -55,7 +55,7 @@ use stock_features::{
 use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::manage::{ManageGates, QuoteState};
 use stock_host::composition::plan::{DesignationGate, Judgment, PlanAccount, PlanMarket};
-use stock_host::composition::vi::{ViState, ViUnknown};
+use stock_host::composition::vi::{VI_RESUME_HOLD_NS, ViState, ViUnknown};
 use stock_strategy::accumulate::thesis::Disclosure;
 use stock_strategy::accumulate::{Feed, Input};
 use stock_strategy::disclosure::PolledFiling;
@@ -102,8 +102,9 @@ pub const QUOTE_MAX_AGE_NS: i64 = 5 * S;
 /// one scenario (lead 6e 10-15: since S6 the gate decides truth, the market event, the quote,
 /// VI, A11 and A16 on these columns): each instrument's broker truth (`MATCHED` and valid, or
 /// `RECOVERING` when not fresh), its market event, its quote (`HEALTHY` a second old when
-/// usable, `STALE`-quality when not; none when absent), its VI answers (KR, [`vi_source`], an
-/// explicit clear answer where that states none), its designation fields clear (KR), and its
+/// usable, `STALE`-quality when not; none when absent), its VI answers (KR, [`vi_source`]; where
+/// that states none, no VI today: a run of clear answers every 10 s since before the resume
+/// hold's span, so it reads `CLEAR`, not `RESUMING`), its designation fields clear (KR), and its
 /// A11 input — the filings the test stated (`disclosures`, by instrument), else a window read
 /// clear; the quote age limit and the market's sessions. Rebuilt whole at every decision: the
 /// answers are as of `now`.
@@ -160,12 +161,21 @@ pub fn sync_manage_sources(
                 );
             }
             if market == MarketId::Kr {
-                let clear = ViSource::Rows(vec![ViObservation {
-                    ts_ns: now - S,
-                    available_ns: now - S,
-                    revision: 0,
-                    observed: ViObserved::Clear,
-                }]);
+                // No VI today (`vi.rs` `vi_state_at`, the layer's `vi_state`): a clear run's first
+                // answer is the latest a VI may have ended, so one that began under
+                // `VI_RESUME_HOLD_NS` ago is `RESUMING` — this run began 71 s ago, its newest a
+                // second ago, 10 s apart.
+                let clear = ViSource::Rows(
+                    (0..=VI_RESUME_HOLD_NS / (10 * S) + 1)
+                        .rev()
+                        .map(|k| ViObservation {
+                            ts_ns: now - S - k * 10 * S,
+                            available_ns: now - S - k * 10 * S,
+                            revision: 0,
+                            observed: ViObserved::Clear,
+                        })
+                        .collect(),
+                );
                 sources.set_vi(
                     market,
                     instrument,

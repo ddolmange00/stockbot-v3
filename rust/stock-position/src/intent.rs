@@ -102,6 +102,10 @@ code_enum! {
         RungRearmed => "RUNG_REARMED",
         /// A holding scenario revision laid a new generation of ladder legs (D3).
         LadderRevised => "LADDER_REVISED",
+        /// FLOW-1018 §1-7: the TP1 guard was set.
+        Tp1GuardSet => "TP1_GUARD_SET",
+        /// FLOW-1018 §1-7: a sale was bound to the TP1 guard.
+        Tp1GuardOrderBound => "TP1_GUARD_ORDER_BOUND",
         /// The kill switch engaged: new risk is blocked and a cancel was
         /// *requested* for every working buy. Nothing is cancelled until the
         /// broker acknowledges it.

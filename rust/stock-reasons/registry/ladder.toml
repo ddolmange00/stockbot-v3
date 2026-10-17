@@ -398,6 +398,24 @@ family = "cancel"
 name_exempt = "취소 사유 철자(composition::manage CancelReason · de ad3a37ca5 · 리드 10-15) — 형제 PROTECT_CANCEL_FIRST 와 같은 이름 규칙"
 
 [[reason]]
+code = "TP2_UNTOUCHED"
+ko = "매수 1호가가 TP2 아래로 내려가 TP2 주문(guard 몫)을 거둠 — TP2 는 남아 다시 지켜본다"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+family = "cancel"
+name_exempt = "취소 사유 철자(composition::manage CancelReason · FLOW-1018 §1-7) — 형제 HUMAN_TP_UNTOUCHED 와 같은 이름 규칙"
+
+[[reason]]
+code = "TP2_UNQUOTED"
+ko = "매수 1호가를 몰라 TP2 주문(guard 몫)을 거둠 — 호가가 돌아오면 TP2 를 다시 지켜본다"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+family = "cancel"
+name_exempt = "취소 사유 철자(composition::manage CancelReason · FLOW-1018 §1-7) — 형제 HUMAN_TP_UNQUOTED 와 같은 이름 규칙"
+
+[[reason]]
 code = "HUMAN_TP_UNQUOTED"
 ko = "매수 1호가를 몰라 익절 주문을 거둠 — 호가가 돌아오면 선을 다시 지켜본다"
 detail = "쓸 수 있는 호가가 없는 동안 익절 주문을 두지 않아 브로커 쪽 백업 손절이 주식을 되찾는다(안전 감사 6 MED-2)"

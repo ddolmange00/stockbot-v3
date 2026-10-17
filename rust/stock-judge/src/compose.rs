@@ -180,9 +180,10 @@ impl ComposeOrder {
             };
             for action in actions {
                 let (list, what) = match action.verb {
-                    Verb::SellProtective | Verb::SellDiscretionary | Verb::SellReduce => {
-                        (&self.sells, "sell")
-                    }
+                    Verb::SellProtective
+                    | Verb::SellDiscretionary
+                    | Verb::SellReduce
+                    | Verb::SellGuard => (&self.sells, "sell"),
                     Verb::RaiseStop => (&self.raises, "raise"),
                     Verb::AskAdd => (&self.adds, "add"),
                     _ => continue,
@@ -435,7 +436,7 @@ pub fn settle(
         for action in &row.actions {
             if matches!(
                 action.verb,
-                Verb::SellProtective | Verb::SellDiscretionary | Verb::SellReduce
+                Verb::SellProtective | Verb::SellDiscretionary | Verb::SellReduce | Verb::SellGuard
             ) {
                 let rank = rank(&order.sells, &row.row, "sell")?;
                 sells.push((rank, row, action));
@@ -541,6 +542,7 @@ pub fn settle(
                 Verb::SellProtective
                 | Verb::SellDiscretionary
                 | Verb::SellReduce
+                | Verb::SellGuard
                 | Verb::RaiseStop => {}
                 Verb::AskAdd => {
                     if sell.is_none() {

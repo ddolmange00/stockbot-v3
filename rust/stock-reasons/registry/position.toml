@@ -151,6 +151,23 @@ family = "ladder"
 name_exempt = "stock-position ReasonCode 닫힌 어휘 — 형제 코드(RUNG_REARMED 등)와 같은 철자"
 
 [[reason]]
+code = "TP1_GUARD_SET"
+ko = "TP1 첫 닿음 — 물량 절반의 손절선을 TP1 − 0.3·ATR 에(TP1 guard, 매도 없음)"
+detail = "FLOW-1018 §1-7: 한 로트 안의 두 번째 손절선 — 그 절반은 선 아래로 되돌아오면 보호 매도, 나머지는 로트 손절·구조 관리"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+name_exempt = "stock-position ReasonCode 닫힌 어휘 — 형제 코드(LADDER_REVISED 등)와 같은 철자"
+
+[[reason]]
+code = "TP1_GUARD_ORDER_BOUND"
+ko = "TP1 guard 몫을 파는 매도(손절 매도·TP2)가 guard 에 묶임 — 그 체결만 guard 수량을 줄임"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+name_exempt = "stock-position ReasonCode 닫힌 어휘 — 형제 코드(LADDER_REVISED 등)와 같은 철자"
+
+[[reason]]
 code = "KILL_REQUESTED"
 ko = "킬 스위치 작동 — 새 위험 차단, 일하는 매수마다 취소 요청"
 kind = "record"

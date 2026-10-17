@@ -124,6 +124,12 @@ pub fn index_url(day: NaiveDate) -> String {
 /// fixed-width table under a dashed rule: form type, company name, CIK, date filed (`YYYYMMDD`),
 /// file name — the form read up to the first run of two spaces, the rest from the right.
 pub fn parse_index(text: &str) -> Vec<(i64, String, NaiveDate)> {
+    parse_index_forms(text, |form| PERIODIC_FORMS.contains(&form))
+}
+
+/// The filings of one daily form index whose form `keep` takes, read as [`parse_index`] reads
+/// them: `(cik, form, date filed)` (`sec-filings` reads every form but the insiders').
+pub fn parse_index_forms(text: &str, keep: impl Fn(&str) -> bool) -> Vec<(i64, String, NaiveDate)> {
     let mut out = Vec::new();
     let mut body = false;
     for line in text.lines() {
@@ -134,7 +140,7 @@ pub fn parse_index(text: &str) -> Vec<(i64, String, NaiveDate)> {
         let Some(form) = line.split("  ").next().map(str::trim) else {
             continue;
         };
-        if !PERIODIC_FORMS.contains(&form) {
+        if form.is_empty() || !keep(form) {
             continue;
         }
         let mut right = line.split_whitespace().rev();

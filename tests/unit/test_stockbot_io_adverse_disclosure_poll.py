@@ -293,6 +293,40 @@ def test_us_universe_reads_each_filer_once_from_a_fixed_start(tmp_path: Path, mo
     assert by_id["0001067983-26-000500"]["instrument_id"] == "US-000000777"
 
 
+def test_us_universe_reads_the_version_valid_today_from_a_versions_folder(tmp_path: Path, capsys) -> None:
+    """``--universe <versions folder>`` reads the version valid today (``resolve_universe_path``), so the daily
+    universe-wide task needs no new command line when the monthly version changes; a folder with no valid version
+    stops before any call."""
+    folder = tmp_path / "us_universe"
+    folder.mkdir()
+    for valid_from, members in (("2026-09-01", ["OLD"]), ("2026-10-06", ["AAPL", "MSFT"])):
+        (folder / f"US_LIQUIDITY_FLOOR@{valid_from}.json").write_text(json.dumps({
+            "schema": "stockbot_universe.v1", "universe_id": "US_LIQUIDITY_FLOOR", "valid_from": valid_from,
+            "members": [{"symbol": s} for s in members],
+        }), encoding="utf-8")
+    common = ["--market", "US", "--us-since", "2026-10-01", "--lake-root", str(tmp_path / "lake" / "canonical"),
+              "--symbol-master", str(tmp_path / "master"), "--state-dir", str(tmp_path / "state"), "--no-gc"]
+    calls: list[str] = []
+
+    def sec(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(500)
+
+    with httpx.Client(transport=httpx.MockTransport(sec)) as client:
+        code = job.main([*common, "--universe", str(folder), "--dry-run"], client=client, environ={},
+                        now_ns=lambda: RUN)
+    summary = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert summary["universe"] == [
+        {"path": str(folder), "version": "US_LIQUIDITY_FLOOR@2026-10-06.json", "members": 2}
+    ]
+    assert code != 0 and calls == [], "no lake, no User-Agent: nothing asked"
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    code = job.main([*common, "--universe", str(empty), "--dry-run"], environ={}, now_ns=lambda: RUN)
+    summary = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert code == job.EXIT_SOURCE and summary["error"].startswith("universe unreadable")
+
+
 def test_no_targets_calls_nothing(tmp_path: Path) -> None:
     hd = tmp_path / "hd.json"
     hd.write_text(json.dumps({"schema": "hot_demand.v1", "produced_at_ns": RUN, "producer": "x",
@@ -408,41 +442,68 @@ def test_us_poll_reads_core_targets_every_run_and_rotates_ready_candidates(tmp_p
     assert len(submissions) == 21  # AAPL every run + this run's 20 candidates
 
 
-def test_a_filer_read_gives_one_receipt_per_instrument_it_covers() -> None:
+def test_a_filer_read_gives_a_receipt_only_for_the_instrument_its_filings_landed_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """SB-54: a read says how far back filings.recent reached (acceptance instants, exact) and whether
-    pages were left unread; an 8-K-free filer gets a receipt all the same."""
+    pages were left unread; an 8-K-free filer gets a receipt all the same. The receipt names the one
+    instrument the events normaliser resolves the filer to, and none when a filing went nowhere or
+    elsewhere — else "read, no 8-K" would stand for an 8-K the lake filed under no one (c2)."""
+    from stockbot_io.providers.us.sec_events import NormalizedEvents
 
     class Stub:
         provider_id = "sec_edgar"
         cik = 1067983
+        answer: str | None = "US-000000778"
 
-        def _by_cik(self, at_ns: int) -> list[str]:
-            return ["US-000000777", "US-000000778"]  # two share classes
+        def _resolve(self, tickers: list[str], at_ns: int, report: NormalizedEvents) -> str | None:
+            assert tickers == ["BRK-A", "BRK-B"] and at_ns == fetched
+            return self.answer
 
+    def resolve(master, market, symbols, *, provider, at_ns):
+        ids = {"BRK-A": "US-000000777", "BRK-B": "US-000000778"}
+        return [{"symbol": s, "status": "RESOLVED", "instrument_id": ids[s]} for s in symbols]
+
+    monkeypatch.setattr(stockcore, "symbol_resolve", resolve)
     fetched = int(datetime(2026, 10, 6, 21, 0, tzinfo=UTC).timestamp()) * 1_000_000_000
-    body = {"filings": {
+    body = {"tickers": ["BRK-A", "BRK-B"], "filings": {
         "recent": {
             "accessionNumber": ["a", "b"],
             "acceptanceDateTime": ["2026-10-06T16:05:09.000Z", "2026-09-01T12:00:00.250Z"],
         },
         "files": [{"name": "CIK0001067983-submissions-001.json"}],
     }}
-    rows, why = job.receipt_rows(Stub(), body, ["BRK-B", "BRK-A"], symbol_master="m",
-                                 fetched_at_ns=fetched, since="2026-10-03", source="poll")
-    assert why is None
-    assert [r["instrument_id"] for r in rows] == ["US-000000777", "US-000000778"]
+    landed = NormalizedEvents(rows=[{"instrument_id": "US-000000778"}])
+
+    def receipts(stub, body, report, source="poll"):
+        return job.receipt_rows(stub, body, report, ["BRK-B", "BRK-A"], symbol_master="m",
+                                fetched_at_ns=fetched, since="2026-10-03", source=source)
+
+    rows, why = receipts(Stub(), body, landed)
+    assert why is None and len(rows) == 1
     first = rows[0]
-    assert first["receipt_id"] == f"US:US-000000777:{fetched}"
-    assert first["ticker"] == "BRK-A" and first["cik"] == 1067983
+    assert first["receipt_id"] == f"US:US-000000778:{fetched}" and first["instrument_id"] == "US-000000778"
+    assert first["ticker"] == "BRK-B" and first["cik"] == 1067983
     assert first["recent_count"] == 2 and first["recent_truncated"] is True
     assert first["recent_from_ns"] == int(datetime(2026, 9, 1, 12, 0, tzinfo=UTC).timestamp()) * 10**9 + 250_000_000
     assert first["available_at_ns"] == first["fetched_at_ns"] == fetched
     assert first["since_date"] == "2026-10-03" and first["source"] == "poll"
+    # A filing resolved to no instrument: no receipt.
+    rows, why = receipts(Stub(), body, NormalizedEvents(rows=landed.rows, unresolved_rows=1))
+    assert rows == [] and "no instrument" in why
+    # A filing resolved to the other class: no receipt for this one either.
+    rows, why = receipts(Stub(), body, NormalizedEvents(rows=[{"instrument_id": "US-000000777"}]))
+    assert rows == [] and "US-000000777" in why
+    # The tickers do not split the filer's classes at the fetch: no receipt.
+    split = Stub()
+    split.answer = None
+    rows, why = receipts(split, body, NormalizedEvents())
+    assert rows == [] and "no single instrument" in why
     # An empty recent list: a receipt with no oldest filing.
-    rows, why = job.receipt_rows(Stub(), {"filings": {"recent": {}}}, ["BRK-B"], symbol_master="m",
-                                 fetched_at_ns=fetched, since="2026-10-03", source="backfill")
+    rows, why = receipts(Stub(), {"tickers": ["BRK-A", "BRK-B"], "filings": {"recent": {}}},
+                         NormalizedEvents(), source="backfill")
     assert why is None and rows[0]["recent_from_ns"] is None and rows[0]["recent_count"] == 0
-    assert rows[0]["recent_truncated"] is False
+    assert rows[0]["recent_truncated"] is False and rows[0]["source"] == "backfill"
 
 
 def test_a_whole_day_read_states_its_list_receipt_and_a_short_one_none(tmp_path: Path) -> None:

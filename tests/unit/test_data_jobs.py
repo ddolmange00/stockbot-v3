@@ -890,6 +890,33 @@ def test_open_data_13f_and_ftd_run_the_rust_producers(in_process):
     assert "sec-13f exit=0" in text and "sec-ftd exit=2" in text and agent not in text
 
 
+def test_open_data_us_filings_runs_the_rust_producer_with_its_own_deadline(in_process):
+    """us_filings = ``stock-filings sec-filings`` (FINAL-FORM T4.3, FLOW-1018 §1-1): the User-Agent in the child's
+    environment only, a ``--deadline-ns`` the job's timeout less the margin away (the producer stops and commits what it
+    read before the job is killed); without the User-Agent the phase stops before any call."""
+    import time
+
+    module = _load("open_data")
+    agent = "ops-contact x@example.invalid"
+    calls: list = []
+    base = ["--phase", "us_filings", "--cwd", str(in_process), "--state-dir", str(in_process / "state"),
+            "--env-file", str(in_process / "missing.env")]  # fmt: skip
+    output = '{"producer": "sec-filings", "planned": 0}'
+    before = time.time_ns()
+    assert module.main(base, binary=_binary(calls, output=output), process_env={"SEC_USER_AGENT": agent}) == 0
+    after = time.time_ns()
+    [(argv, env)] = calls
+    assert argv[1:4] == ["sec-filings", "--data-root", "data"]
+    _, timeout_s = module.FILINGS_PHASES["us_filings"]
+    window = int((timeout_s - module.FILINGS_MARGIN_S) * 1_000_000_000)
+    deadline = int(argv[argv.index("--deadline-ns") + 1])
+    assert before + window <= deadline <= after + window
+    assert env["SEC_USER_AGENT"] == agent and agent not in " ".join(argv)
+    calls.clear()
+    assert module.main(base, binary=_binary(calls, output=output), process_env={}) == module.EXIT_USAGE
+    assert calls == []
+
+
 def test_open_data_takes_a_name_the_file_lacks_from_the_process_environment(in_process):
     """2026-10-03 첫 실행: ``us_fsds``/``us_nport`` 가 ``names loaded []`` 로 SEC_USER_AGENT 없이 돌았다 — 그 이름은
     ``trade.env`` 줄이 아니라 사용자 환경변수였고(기존 SEC 수집기는 ``os.environ`` + env-file 로 읽는다), 래퍼는 파일만 봤다."""
@@ -1735,7 +1762,7 @@ def test_runner_inputs_sec_filings_us_reads_the_universe(in_process, monkeypatch
     assert sorted(environ) == ["SEC_USER_AGENT"]
     assert argv[:2] == ["--market", "US"]
     assert argv[argv.index("--universe") + 1] == "US_LIQUIDITY_FLOOR@2026-10-06.json"
-    assert "--hot-demand" not in argv and argv[argv.index("--us-since-days") + 1] == "3"
+    assert "--hot-demand" not in argv and argv[argv.index("--us-since-days") + 1] == "100"
     assert argv[-1] == "--commit"
     calls.clear()
     assert module.main(

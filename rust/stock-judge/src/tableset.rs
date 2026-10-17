@@ -11,7 +11,7 @@ use crate::compose::{ComposeOrder, check_sets, machine_states};
 use crate::error::JudgeError;
 use crate::machines::{
     Arbitration, Candidate, Entry, Exit, Extended, Gate, Invalid, Ladder, LadderRearm, Pm,
-    Scenario, ZoneAdd, ZoneResist, ZoneSupport,
+    Scenario, Tp1, ZoneAdd, ZoneResist, ZoneSupport,
 };
 use crate::table::{Machine, Table, TableHash};
 
@@ -67,6 +67,7 @@ pub const DOCUMENTS: [(&str, &str); 15] = [
         ZoneAdd::ID,
         include_str!("../../../strategies/judge/zone_add.toml"),
     ),
+    (Tp1::ID, include_str!("../../../strategies/judge/tp1.toml")),
     (
         ZoneResist::ID,
         include_str!("../../../strategies/judge/zone_resist.toml"),
@@ -106,6 +107,8 @@ pub struct TableSet {
     pub pm: Table<Pm>,
     /// `scenario`.
     pub scenario: Table<Scenario>,
+    /// `pm.tp1` (FLOW-1018 §1-7).
+    pub tp1: Table<Tp1>,
     /// `zone.add`.
     pub zone_add: Table<ZoneAdd>,
     /// `zone.resist`.
@@ -166,6 +169,7 @@ impl TableSet {
             ladder_rearm: load(&catalogue, codes)?,
             pm: load(&catalogue, codes)?,
             scenario: load(&catalogue, codes)?,
+            tp1: load(&catalogue, codes)?,
             zone_add: load(&catalogue, codes)?,
             zone_resist: load(&catalogue, codes)?,
             zone_support: load(&catalogue, codes)?,
@@ -182,7 +186,7 @@ impl TableSet {
         TableSet::load(&stock_reasons::Registry)
     }
 
-    fn tables(&self) -> [Loaded<'_>; 15] {
+    fn tables(&self) -> [Loaded<'_>; 14] {
         [
             loaded(&self.arbitration),
             loaded(&self.candidate),
@@ -195,6 +199,7 @@ impl TableSet {
             loaded(&self.ladder_rearm),
             loaded(&self.pm),
             loaded(&self.scenario),
+            loaded(&self.tp1),
             loaded(&self.zone_add),
             loaded(&self.zone_resist),
             loaded(&self.zone_support),
@@ -225,7 +230,7 @@ impl TableSet {
         let mut out = BTreeMap::new();
         out.insert("catalogue", self.catalogue.hash().to_owned());
         out.insert("compose", self.compose.version().to_owned());
-        let hashes: [(&'static str, &TableHash); 15] = [
+        let hashes: [(&'static str, &TableHash); 14] = [
             (Arbitration::ID, self.arbitration.hash()),
             (Candidate::ID, self.candidate.hash()),
             (Entry::ID, self.entry.hash()),
@@ -237,6 +242,7 @@ impl TableSet {
             (LadderRearm::ID, self.ladder_rearm.hash()),
             (Pm::ID, self.pm.hash()),
             (Scenario::ID, self.scenario.hash()),
+            (Tp1::ID, self.tp1.hash()),
             (ZoneAdd::ID, self.zone_add.hash()),
             (ZoneResist::ID, self.zone_resist.hash()),
             (ZoneSupport::ID, self.zone_support.hash()),

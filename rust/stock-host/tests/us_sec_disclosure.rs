@@ -630,21 +630,28 @@ impl Held {
 
     /// `ManageRuntime::on_disclosure` as the runner calls it at `at`: `filings` the instrument's
     /// disclosure input in the account's sources — no SEC fetch receipt, the polled 8-Ks
-    /// (`disclosure::disclosure_source`) — then the account's lots judged on them.
+    /// (`disclosure::disclosure_source`) — and the market's sessions the layer's decision day
+    /// reads (the runner's `feature_sessions`: the session before the decision's date, and its
+    /// own), then the account's lots judged on them.
     fn disclose(&mut self, filings: &[PolledFiling], at: i64) -> ManageBatch {
-        self.gates
+        let sources = &mut self
+            .gates
             .accounts
             .get_mut(ACCOUNT)
             .expect("account gates")
-            .sources
-            .set_disclosures(
-                MarketId::Us,
-                TICKER,
-                DisclosureSource {
-                    feed: DisclosureFeed::SecReceipts(Vec::new()),
-                    polled: filings.to_vec(),
-                },
-            );
+            .sources;
+        sources.set_sessions(
+            MarketId::Us,
+            vec![(at - 3 * DAY, at - 3 * DAY + NS), (at - NS, at + NS)],
+        );
+        sources.set_disclosures(
+            MarketId::Us,
+            TICKER,
+            DisclosureSource {
+                feed: DisclosureFeed::SecReceipts(Vec::new()),
+                polled: filings.to_vec(),
+            },
+        );
         let session = self.calendar.session_state(at).ok();
         self.manage
             .on_disclosure(
