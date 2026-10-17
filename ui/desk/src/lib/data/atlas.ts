@@ -1629,15 +1629,19 @@ export interface GraphEdge {
   review_state: string | null;
   /** 공급·고객만 — 밝힌 쪽(a·b). 옛 응답·다른 종류는 null. */
   disclosed_by: 'a' | 'b' | null;
-  /** 공급·고객만 — `THIRD_PARTY_EXTRACTION`(표시 전용). */
+  /** 공급·고객만 — `THIRD_PARTY_EXTRACTION`(제3자 추출) · `FILING_DISCLOSURE`(공시 원문 표). 표시 전용. */
   provenance: string | null;
   /** 원천 행 품질(`DEGRADED` 등). */
   quality: string | null;
   source_id: string | null;
-  /** 주장의 기간(이 원천은 10-K 제출일). */
+  /** 주장의 기간(Sampoq = 10-K 제출일, 사업보고서 = 회계연도). */
   period: string | null;
   filing_id: string | null;
   available_at: string | null;
+  /** 공개 시각이 없는 원천(DART)의 접수일 `YYYY-MM-DD`. 옛 응답은 null. */
+  available_date: string | null;
+  /** 공시가 밝힌 매출·매입 비중(%) 문자열 — 계산하지 않은 값. 옛 응답·밝히지 않음은 null. */
+  weight_pct: string | null;
 }
 
 export interface SectorGraphData {
@@ -1943,6 +1947,8 @@ function parseSectorGraphData(raw: unknown, p: string): SectorGraphData {
         period: strOrNull(opt(e, 'period'), `${q}.period`),
         filing_id: strOrNull(opt(e, 'filing_id'), `${q}.filing_id`),
         available_at: strOrNull(opt(e, 'available_at'), `${q}.available_at`),
+        available_date: strOrNull(opt(e, 'available_date'), `${q}.available_date`),
+        weight_pct: strOrNull(opt(e, 'weight_pct'), `${q}.weight_pct`),
       };
     }),
     edge_kinds: list(has(o, 'edge_kinds', p), `${p}.edge_kinds`, parseEdgeKind),

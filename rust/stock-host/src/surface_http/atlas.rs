@@ -1073,14 +1073,13 @@ impl AtlasIndex {
         }
     }
 
-    /// The lake's customer·supplier edges whose both ends are on `market`'s
-    /// roster (`US` only — no KR producer), with the two node indices. A
-    /// ticker the master spells `BRK.B` is the roster's `BRK/B` (and back).
+    /// The lake's customer·supplier edges of `market` whose both ends are on its roster, with the
+    /// two node indices (US: Sampoq + 10-K XBRL; KR: the 사업보고서 tables — `supply`). A ticker
+    /// the master spells `BRK.B` is the roster's `BRK/B` (and back).
     pub fn supply_on_roster(&self, market: &str) -> Vec<(&supply::SupplyEdge, usize, usize)> {
-        if market != "US" {
+        let Some(g) = self.graph(market) else {
             return Vec::new();
-        }
-        let g = &self.us;
+        };
         let find = |t: &str| {
             g.by_code
                 .get(t)
@@ -1091,6 +1090,7 @@ impl AtlasIndex {
         self.supply
             .edges
             .iter()
+            .filter(|e| e.market.code() == market)
             .filter_map(|e| Some((e, find(&e.seller)?, find(&e.buyer)?)))
             .collect()
     }
@@ -1804,7 +1804,7 @@ fn edge_kinds(index: &AtlasIndex) -> Value {
     let no_producer = |why: &'static str| {
         move |_: &MarketGraph| ("NO_PRODUCER".to_string(), Some(why.to_string()))
     };
-    // 공급·고객: 레이크 관계 원천(미장 Sampoq)의 간선이 그 시장 명단에 있으면 OK, 없으면 생산자 없음 사유 그대로(4f 2026-10-08).
+    // 공급·고객: 레이크 관계 원천(미장 Sampoq·10-K XBRL, 국장 사업보고서 표)의 간선이 그 시장 명단에 있으면 OK, 없으면 생산자 없음 사유 그대로(4f 2026-10-08, f1 10-18).
     let supply_kind = |kind: &'static str, why: &'static str| {
         move |g: &MarketGraph| -> (String, Option<String>) {
             if index
@@ -1814,9 +1814,9 @@ fn edge_kinds(index: &AtlasIndex) -> Value {
             {
                 return ("OK".to_string(), None);
             }
-            let blank = match (g.market, index.supply.blank.as_deref()) {
-                ("US", Some(b)) => format!("{why} — {b}"),
-                _ => why.to_string(),
+            let blank = match index.supply.blank.as_deref() {
+                Some(b) => format!("{why} — {b}"),
+                None => why.to_string(),
             };
             ("NO_PRODUCER".to_string(), Some(blank))
         }
@@ -1920,22 +1920,22 @@ fn edge_kinds(index: &AtlasIndex) -> Value {
             "SUPPLY_CHAIN",
             "INSTRUMENT",
             "공급망",
-            "DART 사업보고서·SEC 10-K 원문의 거래 상대 추출 — 지금은 미장만: Sampoq 공급망 데이터셋(10-K 의 제3자 언어모델 추출 · DEGRADED · 표시 전용)",
+            "국장 = DART 사업보고서 매입처 표(공시 원문, relations source=dart_business_table) · 미장 = 10-K XBRL 집중 공시(sec_xbrl_concentration) + Sampoq 공급망 데이터셋(10-K 의 제3자 언어모델 추출 · DEGRADED) — 표시 전용",
             "공시가 밝힌 공급 관계(a = 파는 쪽, b = 사는 쪽, disclosed_by = 밝힌 쪽)",
             per_market(&supply_kind(
                 supply::SUPPLY_CHAIN,
-                "공시 원문에서 공급 관계를 뽑는 생산자가 없음",
+                "양 끝이 이 시장 종목으로 풀린 공급 관계 없음(원천 수집 전이거나 상대가 비상장·이름 없음)",
             )),
         ),
         (
             "CUSTOMER",
             "INSTRUMENT",
             "주요 고객",
-            "DART 사업보고서 주요 매출처·SEC 10-K major customers — 지금은 미장만: Sampoq 공급망 데이터셋(10-K 의 제3자 언어모델 추출 · DEGRADED · 표시 전용)",
+            "국장 = DART 사업보고서 매출처 표(공시 원문, dart_business_table) · 미장 = 10-K XBRL 고객 집중 공시(sec_xbrl_concentration) + Sampoq(제3자 언어모델 추출 · DEGRADED) — 이름 없는 고객(Customer A 등)은 선 없음, 표시 전용",
             "공시가 밝힌 고객 관계(a = 파는 쪽, b = 사는 쪽, disclosed_by = 밝힌 쪽)",
             per_market(&supply_kind(
                 supply::CUSTOMER,
-                "공시 원문에서 주요 고객을 뽑는 생산자가 없음",
+                "양 끝이 이 시장 종목으로 풀린 고객 관계 없음(원천 수집 전이거나 상대가 비상장·이름 없음)",
             )),
         ),
         (

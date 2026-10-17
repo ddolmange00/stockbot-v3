@@ -23,6 +23,8 @@ describe('공급·고객 선(제3자 추출)은 관계망 그림에 들어가지
       period: '2026-02-04',
       filing_id: '0000002488-26-000018',
       available_at: '2026-10-03T11:30:13.613115Z',
+      available_date: null,
+      weight_pct: null,
     };
     const withSupply: SectorGraphData = { ...us, edges: [...us.edges, supply, { ...supply, kind: 'CUSTOMER', disclosed_by: 'a' }] };
     const before = buildWorld(kr, us, 'both');
