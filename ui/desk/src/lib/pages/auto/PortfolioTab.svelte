@@ -27,10 +27,11 @@
   import { ends, gapLabel, gapsIn, sealedSeries, shareText } from './ledger';
   import Section from './Section.svelte';
   import NavCurve from './NavCurve.svelte';
+  import PortfolioRisk from './PortfolioRisk.svelte';
   import RiskBudgetBar from './RiskBudgetBar.svelte';
   import ShadowBook from './ShadowBook.svelte';
   import { bpText, rText } from '../../data/valuation';
-  import { MARKET_WORD, absentShort, controlLine, decimalDirection, decimalText, heldCount, markCell, moneyText, sourceLine, notHeld, notHeldNote, raiseCell, scenarioCell } from './view';
+  import { MARKET_WORD, absentShort, controlLine, donutArcs as arcs, decimalDirection, decimalText, heldCount, markCell, moneyText, sourceLine, notHeld, notHeldNote, raiseCell, scenarioCell } from './view';
 
   $effect(() => demandTopics('auto-portfolio', ['runtimeAccountKr', 'runtimeAccountUs', 'runtimeSystem']));
 
@@ -88,23 +89,6 @@
     return r.name ?? r.symbol ?? r.instrument_id;
   }
 
-  /** 도넛 조각(배치 — 서버 bp 를 호 길이로). 조각 사이 틈 1.5° · 0 인 칸은 그리지 않는다. */
-  function arcs(parts: { key: string; share_bp: number | null }[]): { key: string; d: string }[] {
-    const R = 42;
-    const out: { key: string; d: string }[] = [];
-    let start = -90;
-    for (const p of parts) {
-      const bp = p.share_bp ?? 0;
-      if (bp <= 0) continue;
-      const sweep = (bp / 10_000) * 360;
-      const a0 = ((start + 0.75) * Math.PI) / 180;
-      const a1 = ((start + Math.max(sweep - 0.75, 0.76)) * Math.PI) / 180;
-      const large = sweep > 180 ? 1 : 0;
-      out.push({ key: p.key, d: `M ${50 + R * Math.cos(a0)} ${50 + R * Math.sin(a0)} A ${R} ${R} 0 ${large} 1 ${50 + R * Math.cos(a1)} ${50 + R * Math.sin(a1)}` });
-      start += sweep;
-    }
-    return out;
-  }
 </script>
 
 <div class="pf" data-market={market}>
@@ -333,6 +317,9 @@
         </Section>
       </div>
 
+      <!-- 포트 위험(DESK-1018 C3) — 섹터 노출 · 베타 · 상관 · 오늘 손익, 서버 계산 그대로 -->
+      <div class="prisk"><PortfolioRisk {market} {trigger} short={selShort} /></div>
+
       <!-- P5 운용 규율 — 러너가 가진 것은 배포된 전략 패키지뿐 -->
       <div class="p5">
         <Section id="pf-p5" title="운용 규율">
@@ -498,6 +485,7 @@
   }
 
   .p5,
+  .prisk,
   .book {
     grid-column: span 12;
   }

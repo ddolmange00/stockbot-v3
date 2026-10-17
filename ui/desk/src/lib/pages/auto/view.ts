@@ -288,3 +288,21 @@ export function distanceCell(level: LevelDistance | null, block: DistanceBlock |
   if (level === null || level.distance_bp === null) return { text: '—', tip: block.blank_reason };
   return { text: bpText(level.distance_bp) ?? '—', tip: `수준 ${decimalText(level.price)} − 기준가 = ${level.distance ? decimalText(level.distance) : '—'}${block.blank_reason ? ` · ${block.blank_reason}` : ''}` };
 }
+
+/** 도넛 조각(배치 — 서버 bp 를 호 길이로). 조각 사이 틈 1.5° · 0 인 칸은 그리지 않는다. */
+export function donutArcs(parts: { key: string; share_bp: number | null }[]): { key: string; d: string }[] {
+  const R = 42;
+  const out: { key: string; d: string }[] = [];
+  let start = -90;
+  for (const p of parts) {
+    const bp = p.share_bp ?? 0;
+    if (bp <= 0) continue;
+    const sweep = (bp / 10_000) * 360;
+    const a0 = ((start + 0.75) * Math.PI) / 180;
+    const a1 = ((start + Math.max(sweep - 0.75, 0.76)) * Math.PI) / 180;
+    const large = sweep > 180 ? 1 : 0;
+    out.push({ key: p.key, d: `M ${50 + R * Math.cos(a0)} ${50 + R * Math.sin(a0)} A ${R} ${R} 0 ${large} 1 ${50 + R * Math.cos(a1)} ${50 + R * Math.sin(a1)}` });
+    start += sweep;
+  }
+  return out;
+}
