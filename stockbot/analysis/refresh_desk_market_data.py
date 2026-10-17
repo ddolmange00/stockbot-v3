@@ -140,8 +140,6 @@ _POLYMARKET_ONCHAIN_CURSOR_FILENAME = "polymarket_onchain_cursor.json"
 _MACRO_REACTION_MAX_TRANSIENT_ATTEMPTS = 96
 _SOURCE_CADENCE_SECONDS = {
     "official_macro": 24 * 60 * 60,
-    # W4-P0a VIX 기간구조 — provider 자체가 6회/일·30분 간격을 강제하므로 cadence 는 느슨해도 된다.
-    "vix_term_structure": 60 * 60,
     # 예측시장 가격은 공식 일정/actual 과 독립된 CONTEXT_ONLY 관측이다. 원장 전체 fold 비용과
     # 공개 데이터 호출을 억제하면서도 장중 변화를 볼 수 있는 초기 cadence 를 1시간으로 둔다.
     "macro_predictions": 60 * 60,
@@ -886,26 +884,6 @@ def refresh_public_figure_reactions(
     }
 
 
-def refresh_vix_term_structure(settings: Settings, *, now: datetime) -> dict[str, object]:
-    """W4-P0a VIX 기간구조 일 관측 수집(무키 Yahoo caret 8종 — provider 가 6회/일·30분 간격 예의를
-    강제). durable 파일 = ``vix_term_structure_path(observe_dir)``, 소비자 = 트레이더 사실시트 시장
-    소축(``desk_trader_advisor``). Yahoo fetch 는 판독 SSOT(``night_market.fetch_yahoo_quotes``)를
-    주입한다(이원화 금지)."""
-    from stockbot.markets.kr.sources.night_market import fetch_yahoo_quotes
-    from stockbot.markets.us.sources.vix_term_structure import VixTermStructureProvider
-
-    payload = VixTermStructureProvider(
-        yahoo_fetch=fetch_yahoo_quotes, observe_dir=resolve_observe_dir(settings),
-    ).collect(now=now)
-    available = int(payload.get("available_count") or 0)
-    return {
-        "status": "OK" if available else "PARTIAL",
-        "row_count": available,
-        "last_success_at": now.isoformat() if available else None,
-        **({"error": payload["error"]} if payload.get("error") else {}),
-    }
-
-
 def _latest_completed_anchor(state_dir: Path, cutoff: datetime) -> str | None:
     """현재 지수 캐시에 존재하는 거래일 중 최신 완료세션을 고른다."""
     from stockbot.markets.kr.calendar.market_session import latest_completed_session
@@ -1120,10 +1098,6 @@ def refresh_desk_market_data(
     isolate(
         "official_macro",
         lambda: refresh_official_macro(settings, root, now=cutoff),
-    )
-    isolate(
-        "vix_term_structure",
-        lambda: refresh_vix_term_structure(settings, now=cutoff),
     )
     isolate(
         "macro_predictions",
