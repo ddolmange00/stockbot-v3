@@ -39,8 +39,11 @@
 //!                        verdicts, financial comparison - of every stored analysis laid over stage 1,
 //!                        score_formulas::batch, the retired analysis_scores.py; --symbols = only those
 //!                        instruments, the request path's call, one `outcome <M>:<S> <written|skipped|
-//!                        failed|write_error>` line each; commit writes analysis_scores (+ history) and
-//!                        the batch key state/analysis_scores/<M>.batch_key.json, the batch logs to
+//!                        failed|write_error>` line each, scored against the market's peers kept at
+//!                        state/analysis_scores/<M>.peers.parquet - score_formulas::peers, refreshed
+//!                        by the buckets that moved, read whole when stage 1 moved; commit writes
+//!                        analysis_scores (+ history), the kept peers and (batch) the batch key
+//!                        state/analysis_scores/<M>.batch_key.json, the batch logs to
 //!                        state/logs/analysis_scores/; exit 0 done, 3 a document, bucket or stage-1
 //!                        read failed, 4 a lake write failed - the data jobs' codes)
 //! stock-analysis verify-scores  --market KR|US --data-root <data> (every old score file in the lake; exit 2 if not)

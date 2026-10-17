@@ -17,9 +17,10 @@
 //!    job laid each bucket over whatever stage 1 was current and checked the key per bucket; one
 //!    snapshot makes a move inside the run impossible.)
 //! 3. Pass 1 walks the 32 buckets one at a time and keeps only the comparison summary of each laid
-//!    document (the peers); pass 2 walks them again, scores each document of the bucket against all
-//!    the market's peers and commits that bucket once. The memory held is one bucket's documents
-//!    plus the summaries.
+//!    document (the peers, [`super::peers::build`]) — with `commit`, kept for the request path at
+//!    `<data-root>/state/analysis_scores/<M>.peers.parquet` ([`super::peers`]); pass 2 walks them
+//!    again, scores each document of the bucket against all the market's peers and commits that
+//!    bucket once. The memory held is one bucket's documents plus the summaries.
 //! 4. A document is skipped when its stored score has both revisions, a financial comparison, the
 //!    same two fingerprints (`file_sha256` = the stored deep text, `document_sha256` = the laid
 //!    text) and the same verdict digest (`metric_evaluations.digest` — it moves when a peer's value
@@ -28,8 +29,11 @@
 //! 5. The key is written after the market's last bucket, with the market's failure count.
 //!
 //! **On request** ([`run`] with symbols — `analysis_requests.py` after it stores an analysis): the
-//! same peers (the whole market, pass 1), only those instruments' documents and stored scores
-//! read, the same per-document rule, one commit; the batch key is neither read nor written.
+//! same peers as a full read of the whole market — taken from the kept peers when they rest on the
+//! current stage-1 key and formula revision, only the buckets that moved since read again (the
+//! staleness rule is [`super::peers`]'s), else read whole and kept again — only those instruments'
+//! documents and stored scores read, the same per-document rule, one commit; the batch key is
+//! neither read nor written.
 //!
 //! Exit (the data jobs' `_refdata` codes): 0 done · 3 something failed (a document, a bucket read, a
 //! moved stage 1 — also the failures a skipped market kept) · 4 a lake write failed (the run stops
@@ -47,7 +51,8 @@ use stock_lake::layout;
 
 use super::document::{self, Fingerprints, financial_comparison_revision, formula_revision};
 use super::iso_date;
-use super::metric_evaluations::{PeerSummary, summarize};
+use super::metric_evaluations::PeerSummary;
+use super::peers::{self, Artifact, Refresh};
 use crate::deep::{self, DEEP_BUCKETS};
 use crate::docstore::sha256_hex;
 use crate::error::Result;
@@ -71,13 +76,19 @@ pub struct Layer {
 }
 
 impl Layer {
-    /// The newest committed stage-1 snapshot of `market` ([`UniverseCache`]).
+    /// The newest committed stage-1 snapshot of `market`: whole ([`UniverseCache`]) for `scope`
+    /// `None`, only the rows of the instruments `scope` names otherwise
+    /// ([`Snapshot::load_for`] — the request path's, over peers a whole snapshot at the same key
+    /// built).
     ///
     /// # Errors
     ///
     /// Stage 1 could not be read.
-    pub fn load(lake: &Path, market: &str) -> Result<Layer> {
-        let snapshot = UniverseCache::global().snapshot(lake, market)?;
+    pub fn load(lake: &Path, market: &str, scope: Option<&[String]>) -> Result<Layer> {
+        let snapshot = match scope {
+            None => UniverseCache::global().snapshot(lake, market)?,
+            Some(ids) => Snapshot::load_for(lake, market, ids)?.map(Arc::new),
+        };
         Ok(Layer {
             key: snapshot.as_ref().map(|s| s.key_text()),
             snapshot,
@@ -99,13 +110,18 @@ impl Layer {
     }
 
     /// `text` (the stored deep document of `symbol`) laid over this layer, or why not.
-    fn lay(&self, symbol: &str, text: String) -> std::result::Result<String, String> {
+    ///
+    /// # Errors
+    ///
+    /// Why there is no laid document ([`read::lay_over`]).
+    pub fn lay(&self, symbol: &str, text: String) -> std::result::Result<String, String> {
         read::lay_over(self.snapshot.as_deref(), symbol, text)
     }
 }
 
-/// Where a run takes each market's stage-1 layer from — [`Layer::load`] in the job.
-pub type Stage1<'a> = &'a dyn Fn(&Path, &str) -> Result<Layer>;
+/// Where a run takes each market's stage-1 layer from — [`Layer::load`] in the job: the market and
+/// the instruments the layer must hold (`None` = the whole snapshot).
+pub type Stage1<'a> = &'a dyn Fn(&Path, &str, Option<&[String]>) -> Result<Layer>;
 
 /// What one run is asked to do.
 #[derive(Clone, Debug)]
@@ -298,6 +314,30 @@ struct Peers {
     index: SectorIndex,
 }
 
+impl Peers {
+    /// The peers `artifact` holds, in the full read's order, with their sector index.
+    fn of(artifact: &Artifact) -> Peers {
+        let summaries = artifact.summaries();
+        let index = SectorIndex::new(&summaries);
+        Peers { summaries, index }
+    }
+}
+
+/// Keeps `artifact` for the request path (with `commit` only); a failure is logged — the next
+/// request reads the market whole — never counted against the documents.
+fn keep_peers(options: &Options, market: &str, artifact: &Artifact, log: &mut dyn FnMut(&str)) {
+    if !options.commit {
+        return;
+    }
+    let path = peers::path(&options.data_root, market);
+    if let Err(error) = peers::write(&path, artifact) {
+        log(&format!(
+            "{market} 비교 동료 보관본 쓰기 실패 — {}",
+            clip(&error.to_string(), 200)
+        ));
+    }
+}
+
 /// `score_one`: one laid document → its score document, `Skipped`, or `Failed` (reason logged).
 fn score_one(
     item: &Item<'_>,
@@ -406,26 +446,6 @@ fn flush(
 
 // ── the market ─────────────────────────────────────────────────────────────────────────────
 
-/// Pass 1: the comparison summary of every stored analysis of `market` laid over `layer`, a
-/// bucket at a time, in symbol order — a document that cannot be laid or is not a JSON object is
-/// not a peer (its own failure is logged in pass 2).
-fn market_peers(lake: &Path, market: &str, layer: &Layer) -> Result<Peers> {
-    let mut held: BTreeMap<String, PeerSummary> = BTreeMap::new();
-    for bucket in 0..DEEP_BUCKETS {
-        for (symbol, row) in deep::latest_in_bucket(lake, market, bucket)? {
-            let Ok(text) = layer.lay(&symbol, row.document) else {
-                continue;
-            };
-            if let Ok(doc @ Value::Object(_)) = serde_json::from_str::<Value>(&text) {
-                held.insert(symbol, summarize(&doc));
-            }
-        }
-    }
-    let summaries: Vec<PeerSummary> = held.into_values().collect();
-    let index = SectorIndex::new(&summaries);
-    Ok(Peers { summaries, index })
-}
-
 /// The batch of one market (module documentation).
 fn score_market(
     options: &Options,
@@ -462,7 +482,7 @@ fn score_market(
         report.failed += usize::try_from(kept).unwrap_or(usize::MAX);
         return;
     }
-    let layer = match stage1(options.lake.as_path(), market) {
+    let layer = match stage1(options.lake.as_path(), market, None) {
         Ok(layer) => layer,
         Err(error) => {
             log(&format!(
@@ -485,9 +505,14 @@ fn score_market(
             return;
         }
     }
-    // Pass 1: the market's peers, one bucket's documents at a time.
-    let peers = match market_peers(&options.lake, market, &layer) {
-        Ok(peers) => peers,
+    // Pass 1: the market's peers, one bucket's documents at a time (a document that cannot be laid
+    // or is not a JSON object is not a peer; its own failure is logged in pass 2), kept for the
+    // request path.
+    let peers = match peers::build(&options.lake, market, &layer, &[]) {
+        Ok((artifact, _)) => {
+            keep_peers(options, market, &artifact, log);
+            Peers::of(&artifact)
+        }
         Err(error) => {
             log(&format!(
                 "{market} 분석 lake 읽기 실패 — {}",
@@ -574,12 +599,13 @@ fn score_symbols(
     log: &mut dyn FnMut(&str),
 ) {
     let mut outcomes: Vec<(String, Outcome)> = Vec::with_capacity(symbols.len());
-    let read = stage1(options.lake.as_path(), market).and_then(|layer| {
-        let peers = market_peers(&options.lake, market, &layer)?;
-        let rows = deep::latest_of(&options.lake, market, symbols)?;
-        let stored = scores::of(&options.lake, market, symbols)?;
-        Ok((layer, peers, rows, stored))
-    });
+    let held = peers::read(&peers::path(&options.data_root, market))
+        .map_err(|error| clip(&error.to_string(), 200));
+    let read = peers::for_request(&options.lake, market, symbols, held, options.force, stage1)
+        .and_then(|found| {
+            let stored = scores::of(&options.lake, market, symbols)?;
+            Ok((found, stored))
+        });
     match read {
         Err(error) => {
             log(&format!(
@@ -588,7 +614,16 @@ fn score_symbols(
             ));
             outcomes.extend(symbols.iter().map(|s| (s.clone(), Outcome::Failed)));
         }
-        Ok((layer, peers, rows, stored)) => {
+        Ok((found, stored)) => {
+            log(&format!(
+                "{market} 비교 동료 — {}",
+                found.refresh.describe()
+            ));
+            if found.refresh != Refresh::Kept {
+                keep_peers(options, market, &found.artifact, log);
+            }
+            let peers = Peers::of(&found.artifact);
+            let (layer, rows) = (found.layer, found.rows);
             let mut pending: Vec<(String, Value)> = Vec::new();
             for symbol in symbols {
                 let name = format!("{market}_{symbol}.json");
