@@ -23,6 +23,8 @@
 ## 4. 병합 기록 (wk/33-tonight-base)
 - (머리 이동마다 한 줄: 해시 · 무엇 · lake KNOWN/NO_ROW_RULES 수)
 - 10-18 06:1x **a99062857** · wk/84-desk 병합(9d7188afb company_news.v1 KR 분할, 6494d1ed4 네이버 KR 뉴스 수집기·작업) · lake 68/54(count_lake2 선언 = 실제).
+- 10-18 06:3x 05b8a7cd5 · e34e69bda — scripts/ops/closing_auction_gaps.py(T4.9) · assemble_valuation_fixtures.py(T4.8) 리드 직접.
+- 10-18 07:2x **35296920d** · wk/6e-i1a 병합(43948351b 기준 병합 + 96faff323 I1-A: 실거래 프레임 예산, LiveRoom struct → LiveFrameRoom, g4l 프레임 수 = 묶이거나 기다리면 0 · 취소 먼저면 취소+1 · 그 밖 1, 시험 = runner 리그 2·manage 1(22fbed432)·문서화 1) · lake 68/54. 빌드 확인 시험 줄 = 82 골든 목록. 'link down' = 별도 규칙 없음(전달 시각 preflight 재판정 — driver.rs:3109-3154·chain.rs:1037-1112, 대기 실거래 의도에 나이 컷 없음).
 
 ## 5. 열린 질문 · 정민님께 올릴 것
 - G1: T1.0·T3.0 설계 요약(특히 TP1 거리 상한·TP1 뒤 손절·사이징 등급 값·잡주 규칙 목록).
