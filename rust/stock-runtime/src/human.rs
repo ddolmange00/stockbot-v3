@@ -661,6 +661,16 @@ fn effect(
                 venue: live.map_or_else(|| LIVE_VENUE.to_owned(), |live| live.venue.clone()),
             });
         }
+        // §9-3 (lead 6e 10-15): a brake on one held lot, waived a moved revision as every
+        // reduction is; raise-only is the runner's to judge against the stop in force.
+        HumanCommandKind::RiskReducing(RiskReducing::StopRaise) => {
+            return stop_raise(request, held(request, position)?);
+        }
+        // §9-3 (audit #5 HIGH-2): a held lot's take-profit line, waived a moved revision as
+        // every reduction is; what it moves is the runner's to judge against the line in force.
+        HumanCommandKind::RiskReducing(RiskReducing::TpLine) => {
+            return tp_line(request, held(request, position)?);
+        }
         HumanCommandKind::RiskReducing(kind) => kind,
         // The two manual brake releases `STRATEGY.md` §8 asks for. They reach
         // this point only with all five `IMP-60` §4 axes bound to this command
@@ -710,16 +720,6 @@ fn effect(
         }
         HumanCommandKind::RiskIncreasing(RiskIncreasing::OrderModify) => {
             return modify(request, human_order(request, order)?);
-        }
-        // §9-3 (lead 6e 10-15): a brake on one held lot, waived a moved revision as every
-        // reduction is; raise-only is the runner's to judge against the stop in force.
-        HumanCommandKind::RiskReducing(RiskReducing::StopRaise) => {
-            return stop_raise(request, held(request, position)?);
-        }
-        // §9-3 (audit #5 HIGH-2): a held lot's take-profit line, waived a moved revision as
-        // every reduction is; what it moves is the runner's to judge against the line in force.
-        HumanCommandKind::RiskReducing(RiskReducing::TpLine) => {
-            return tp_line(request, held(request, position)?);
         }
         HumanCommandKind::Neutral(_) => {
             return Err("neutral commands have no runtime effect");
