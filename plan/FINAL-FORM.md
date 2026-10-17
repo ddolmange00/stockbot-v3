@@ -106,6 +106,7 @@
 | T4.8 | 밸류 fixture 조립 절차: `SB6_NATIVE_VALUATION_FIXTURE_DIR` 는 %TEMP% 에 파일 4개만 내보내고 `valuation_input_cases.json`({"documents":[…]}) 조립 스크립트가 저장소에 없음(마지막 갱신 10-03, T5.3 목록 P1) → 조립 스크립트 또는 절차 문서 | G4 골든 단계에서 재현 가능 | 준비 끝(조립 스크립트 초안·절차 = T5.3 P1, G4 에서 실행) |
 | T4.9 | SB-43 설치 때 데이터 단계: KR 분봉 종가 단일가 이동(`move_closing_auction.py`) + 재백필 — 날짜 목록을 다시 만든다(af 의 plan.json·run.ps1 은 10-18 정리로 사라짐), 범위 = 08-20 ~ **설치일**(15:32 라벨 수정 576b4304 가 설치 전이라 그 뒤 분봉도 대상일 수 있음 — 행 판독으로 확정) | 날짜 목록 생성 스크립트 + 실행 명령을 6e-lead §3 설치 데이터 단계에 추가 | 준비 끝(설치 단계에서 실행) |
 | T4.10 | T1 이 요청한 입력(FLOW-1018 §F): 잡주 원천 활성화(dart_filings.v1 KR 제목 450일 · sec_facts.v1 US dei 주식수 · 8-K 24개월 백필 · `SEC_8K_ITEMS` 5.01 매핑 · US SIC) · `scrin_junk` 집합 생산(screen-inputs) · 스토리 입력 9항목(판단 행과 짝인 특징 열 — protected_zone_reclaimed·held_*·pullback_since_last_add_or_tp1·wide_up_bars_3·price_near_upper_limit·adverse_reduce_filing — 은 T1 이 직접, 리드 승인 10-18) · US 공모 증자(424B·S-3) 분류 · 셋업 사실 lake 판 올림(setup_facts.v2) | 특징 레지스트리·as-of 시험 · KNOWN/NO_ROW_RULES · 활성화 전 해당 J 규칙 = 판정 불가 | 진행(원천 = wk/ff-t4src · scrin_junk·setup_facts.v2 = wk/ff-t4scr · 판단 행 짝 열 = b0) |
+| T4.11 | US 일봉 이력 허용 원천 재구축 — 실가동 lake US D1 키의 72 %(8,230,590 · 5,417종목 · 2016-09~2026-10)가 yfinance 이관 행뿐(f1 10-18 측정), Yahoo 약관 §4 ⑨ 자동 수집 금지 → KIS HHDFS76240000 원가 + stock_data::adjust 기업행동 조정 · 새 revision · 겹친 키 대조 도구로 전환 판정(통과 전 독자 그대로) · 설치 때 깊이 탐침 → 백필 1회성 키 작업 | 설계 노트 · 대조 보고 · 시험(픽스처) · 설치 줄 | 진행(리드 coder `C:	f-t4d1` wk/ff-t4d1) |
 
 ### T5 정리·문서·골든 (medium 세션)
 | 단위 | 내용 | 인수 기준 | 상태 |
