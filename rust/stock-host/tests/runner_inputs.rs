@@ -954,7 +954,7 @@ fn the_catalyst_is_the_days_polled_filings_with_the_causes_of_what_was_not_read(
             assert!(today[0].classification.severity > 0);
             assert!(previous_session.is_empty());
             assert_eq!(source, None);
-            assert_eq!(causes, [previous_unread.clone()]);
+            assert_eq!(causes, std::slice::from_ref(&previous_unread));
         }
         other => panic!("{other:?}"),
     }
@@ -999,7 +999,7 @@ fn the_catalyst_is_the_days_polled_filings_with_the_causes_of_what_was_not_read(
         } => {
             assert!(today.is_empty());
             assert_eq!(covered_through, Some(admitted - 120 * NS));
-            assert_eq!(causes, [previous_unread.clone()]);
+            assert_eq!(causes, std::slice::from_ref(&previous_unread));
         }
         other => panic!("{other:?}"),
     }
@@ -1133,6 +1133,9 @@ fn an_8k_3_01_title_carries_the_reading_of_its_text() {
     );
 }
 
+/// A fired disclosure verdict: its filing's source and the hit ([`layer_verdicts`]).
+type Verdict = (String, stock_strategy::disclosure::Hit);
+
 /// The §7-1 ⑤ and §7-1c verdicts of a lot of `instrument` entered on `entered`, as the runner
 /// reads them since c4a398cc2: the feature layer's `adverse_disclosure` (exit x1) and
 /// `disclosure_freeze` over the instrument's disclosure input — no snapshot admissible (KR) or no
@@ -1146,10 +1149,7 @@ fn layer_verdicts(
     entered: NaiveDate,
     sessions: Vec<(i64, i64)>,
     at: i64,
-) -> (
-    Option<(String, stock_strategy::disclosure::Hit)>,
-    Option<(String, stock_strategy::disclosure::Hit)>,
-) {
+) -> (Option<Verdict>, Option<Verdict>) {
     use stock_features::{
         AsOf, DisclosureFeed, DisclosureSource, FeatureLayer, Sources, Subject, SubjectAnchors,
     };

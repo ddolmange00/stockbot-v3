@@ -10031,7 +10031,7 @@ fn a_lot_the_judgment_shape_cannot_carry_is_written_older_and_escalated_once() {
         .collect();
     assert_eq!(
         escalated,
-        [b.position_id.clone()],
+        std::slice::from_ref(&b.position_id),
         "once, the carried-wrong lot"
     );
 
