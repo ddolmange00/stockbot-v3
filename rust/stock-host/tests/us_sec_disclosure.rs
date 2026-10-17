@@ -572,7 +572,6 @@ fn held_us_lot() -> Held {
                 new_risk_block: None,
                 order_capable: true,
                 extended_orders: true,
-                frames_held: None,
                 live_caps: None,
                 add_blocks: BTreeMap::new(),
                 cash_available: None,
