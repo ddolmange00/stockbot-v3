@@ -1451,6 +1451,166 @@ measure = ["entry_funnel"]
 legacy = true
 
 [[reason]]
+code = "NO_IMPULSE"
+ko = "완성된 상승 다리(확정 저점 → 고점, 3 ATR 이상)가 없음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+name_exempt = "셋업 판정 원인 어휘(stock-data setups ABSENT_CAUSES, rule scan-setups.2026-10-18.8) — 기존 셋업 원인과 같은 철자 규칙"
+
+[[reason]]
+code = "NO_STRUCTURE_BREAK"
+ko = "다리 고점이 직전 스윙 고점을 넘지 못함 — 구조 돌파가 아님"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+name_exempt = "셋업 판정 원인 어휘(stock-data setups ABSENT_CAUSES, rule scan-setups.2026-10-18.8) — 기존 셋업 원인과 같은 철자 규칙"
+
+[[reason]]
+code = "NEW_HIGH_SINCE"
+ko = "기준 고점 뒤 더 높은 고가가 나옴 — 다리가 끝나지 않음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+name_exempt = "셋업 판정 원인 어휘(stock-data setups ABSENT_CAUSES, rule scan-setups.2026-10-18.8) — 기존 셋업 원인과 같은 철자 규칙"
+
+[[reason]]
+code = "RETRACE_TOO_DEEP"
+ko = "되돌림이 0.786 아래로 마감 — 다리 무효"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+name_exempt = "셋업 판정 원인 어휘(stock-data setups ABSENT_CAUSES, rule scan-setups.2026-10-18.8) — 기존 셋업 원인과 같은 철자 규칙"
+
+[[reason]]
+code = "RETRACE_SHALLOW"
+ko = "아직 0.5 되돌림까지 내려오지 않음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+name_exempt = "셋업 판정 원인 어휘(stock-data setups ABSENT_CAUSES, rule scan-setups.2026-10-18.8) — 기존 셋업 원인과 같은 철자 규칙"
+
+[[reason]]
+code = "NO_BULL_GAP"
+ko = "최근 40봉 안에 기준 폭 이상의 상승 FVG 가 없음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+name_exempt = "셋업 판정 원인 어휘(stock-data setups ABSENT_CAUSES, rule scan-setups.2026-10-18.8) — 기존 셋업 원인과 같은 철자 규칙"
+
+[[reason]]
+code = "GAP_INVERTED"
+ko = "상승 FVG 의 아래 가장자리를 종가가 뚫음(역전)"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+name_exempt = "셋업 판정 원인 어휘(stock-data setups ABSENT_CAUSES, rule scan-setups.2026-10-18.8) — 기존 셋업 원인과 같은 철자 규칙"
+
+[[reason]]
+code = "TRENDLINE_FLAT"
+ko = "지지 추세선이 오르지 않음(기울기 0 이하)"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+name_exempt = "셋업 판정 원인 어휘(stock-data setups ABSENT_CAUSES, rule scan-setups.2026-10-18.8) — 기존 셋업 원인과 같은 철자 규칙"
+
+[[reason]]
+code = "NO_TRENDLINE"
+ko = "유효한 지지 추세선이 없음(터치 3회·관통 비율 기준)"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+name_exempt = "셋업 판정 원인 어휘(stock-data setups ABSENT_CAUSES, rule scan-setups.2026-10-18.8) — 기존 셋업 원인과 같은 철자 규칙"
+
+[[reason]]
+code = "TOUCH_TOO_RECENT"
+ko = "선 위 마지막 확정 저점이 너무 최근(3봉 미만)"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+name_exempt = "셋업 판정 원인 어휘(stock-data setups ABSENT_CAUSES, rule scan-setups.2026-10-18.8) — 기존 셋업 원인과 같은 철자 규칙"
+
+[[reason]]
+code = "TRENDLINE_BROKEN"
+ko = "종가가 추세선 아래로 허용폭 넘게 이탈"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+name_exempt = "셋업 판정 원인 어휘(stock-data setups ABSENT_CAUSES, rule scan-setups.2026-10-18.8) — 기존 셋업 원인과 같은 철자 규칙"
+
+[[reason]]
+code = "NO_LINE_PIVOT"
+ko = "추세선 위에 놓인 확정 스윙 저점이 없음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+name_exempt = "셋업 판정 원인 어휘(stock-data setups ABSENT_CAUSES, rule scan-setups.2026-10-18.8) — 기존 셋업 원인과 같은 철자 규칙"
+
+[[reason]]
+code = "NO_DOWN_STRUCTURE"
+ko = "앞선 하락 구조(낮은 고점·낮은 저점)가 없음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+name_exempt = "셋업 판정 원인 어휘(stock-data setups ABSENT_CAUSES, rule scan-setups.2026-10-18.8) — 기존 셋업 원인과 같은 철자 규칙"
+
+[[reason]]
+code = "NO_CHOCH"
+ko = "직전 낮은 고점을 넘는 종가(성격 전환)가 없음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+name_exempt = "셋업 판정 원인 어휘(stock-data setups ABSENT_CAUSES, rule scan-setups.2026-10-18.8) — 기존 셋업 원인과 같은 철자 규칙"
+
+[[reason]]
+code = "NO_HIGHER_LOW"
+ko = "전환 뒤 첫 저점이 직전 저점보다 높지 않음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+name_exempt = "셋업 판정 원인 어휘(stock-data setups ABSENT_CAUSES, rule scan-setups.2026-10-18.8) — 기존 셋업 원인과 같은 철자 규칙"
+
+[[reason]]
+code = "EVENTS_UNSTATED"
+ko = "악재 공시 공급이 주어지지 않아 판정하지 못함"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+name_exempt = "셋업 판정 원인 어휘(stock-data setups ABSENT_CAUSES, rule scan-setups.2026-10-18.8) — 기존 셋업 원인과 같은 철자 규칙"
+
+[[reason]]
+code = "QUALITY_UNSTATED"
+ko = "품질 거르개(잡주·현금 품질) 결과가 주어지지 않아 판정하지 못함"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+name_exempt = "셋업 판정 원인 어휘(stock-data setups ABSENT_CAUSES, rule scan-setups.2026-10-18.8) — 기존 셋업 원인과 같은 철자 규칙"
+
+[[reason]]
+code = "QUALITY_FAILED"
+ko = "품질 거르개를 통과하지 못한 회사"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+name_exempt = "셋업 판정 원인 어휘(stock-data setups ABSENT_CAUSES, rule scan-setups.2026-10-18.8) — 기존 셋업 원인과 같은 철자 규칙"
+
+[[reason]]
+code = "NO_ADVERSE_EVENT"
+ko = "최근 20세션 안에 축소 범주 악재 공시가 없음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+name_exempt = "셋업 판정 원인 어휘(stock-data setups ABSENT_CAUSES, rule scan-setups.2026-10-18.8) — 기존 셋업 원인과 같은 철자 규칙"
+
+[[reason]]
+code = "NO_ABSORPTION"
+ko = "악재 뒤 저점·고점·더 높은 저점(흡수)이 아직 없음"
+kind = "wait"
+severity = "info"
+measure = ["entry_funnel"]
+name_exempt = "셋업 판정 원인 어휘(stock-data setups ABSENT_CAUSES, rule scan-setups.2026-10-18.8) — 기존 셋업 원인과 같은 철자 규칙"
+
+[[reason]]
 code = "CLOSE_BELOW_X"
 ko = "종가가 무효선 아래 — 구조가 깨짐"
 kind = "wait"
