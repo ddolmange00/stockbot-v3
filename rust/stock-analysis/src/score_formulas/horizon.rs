@@ -1159,8 +1159,9 @@ fn long_term_axes(analysis: &Value, filing_rank: Option<i64>) -> (Axes, Vec<Cap>
     )
 }
 
-/// `DailyAnalysisBasis.to_dict()` of a stored basis (`from_dict` defaults filled in).
-fn daily_basis_dict(basis: &Value) -> Value {
+/// `DailyAnalysisBasis.to_dict()` of a stored basis (`from_dict` defaults filled in) — also what
+/// its `revision` hashes ([`super::contract`]).
+pub(super) fn daily_basis_dict(basis: &Value) -> Value {
     let mut map = Map::new();
     map.insert(
         "schema_version".into(),

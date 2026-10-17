@@ -233,32 +233,15 @@ fn analysis_merged(
     py.detach(|| {
         let snapshot = read::UniverseCache::global().snapshot(lake, market)?;
         let key = snapshot.as_ref().map(|s| s.key_text());
+        // One implementation of the overlay text: the Rust score batch lays documents the same way.
         let merged = documents
             .into_iter()
-            .map(|(symbol, text)| {
-                let Ok(doc) = deep::parse(&text) else {
-                    return (symbol, Some(text), None);
-                };
-                let layer = match snapshot.as_ref().map(|s| s.document(&symbol)).transpose() {
-                    Ok(layer) => layer.flatten(),
-                    Err(error) => {
-                        let why = format!("1단 분석 행을 읽지 못함 — {error}");
-                        return (symbol, None, Some(why));
-                    }
-                };
-                let shown = match &layer {
-                    Some(stage1) => read::merge_deep(&doc, stage1).0,
-                    None => read::deep_alone(&doc),
-                };
-                match serde_json::to_string(&shown) {
-                    Ok(out) => (symbol, Some(out), None),
-                    Err(error) => (
-                        symbol,
-                        None,
-                        Some(format!("겹친 문서 직렬화 실패 — {error}")),
-                    ),
-                }
-            })
+            .map(
+                |(symbol, text)| match read::lay_over(snapshot.as_deref(), &symbol, text) {
+                    Ok(text) => (symbol, Some(text), None),
+                    Err(why) => (symbol, None, Some(why)),
+                },
+            )
             .collect();
         Ok::<_, AnalysisError>((key, merged))
     })

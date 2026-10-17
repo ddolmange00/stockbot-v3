@@ -11,10 +11,16 @@
 //! * [`metric_evaluations`] — `stockbot/analysis/metric_evaluations.py` `summarize` / `evaluate`, the
 //!   reading side over the one rule engine [`crate::evaluate`].
 //!
+//! and the job around them (`analysis_scores.py` and its on-request `score_symbols`, retired):
+//! [`contract`] (the `company_analysis.v1` checks a score rests on), [`document`] (the stored
+//! `company_analysis_scores.v1` document and the two formula revisions) and [`batch`] (the
+//! two-pass batch over the analysis lake, the input key, the job log — `stock-analysis scores`).
+//!
 //! Every function takes the analysis document the Python parses with `parse_company_analysis` (the
 //! deep document laid over stage 1, `read::merge_deep`) as JSON and returns the JSON value of the
-//! Python result: the document is already contract-valid, so the contract is not checked again, but
-//! the defaults `from_dict` fills in and the `to_dict` projections the formulas emit are mirrored
+//! Python result: the formulas do not check the contract themselves ([`document`] runs
+//! [`contract::check`] before them, as the Python parse did), but the defaults `from_dict` fills in
+//! and the `to_dict` projections the formulas emit are mirrored
 //! (an `int` stays an `int`, a `float` a `float`). `tests/scores_parity.rs` replays the Python
 //! modules' own outputs (`tests/fixtures/scores/gen_expected.py`).
 //!
@@ -36,6 +42,9 @@ use stock_data::bars_ingest::pyrepr::float_repr;
 
 use crate::error::{Result, invalid};
 
+pub mod batch;
+pub mod contract;
+pub mod document;
 pub mod filing_assessment;
 pub mod fin_compare;
 pub mod horizon;
