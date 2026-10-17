@@ -1931,14 +1931,17 @@ impl Collector {
         commit_bars(pipeline, writer, self.options.dry_run, &units)?;
         let units = pipeline.take_ready_quotes(now_ns, force)?;
         let flow = pipeline.take_ready_flow(now_ns, force)?;
+        let large = pipeline.take_ready_large(now_ns, force)?;
         match quote_writer {
             Some(writer) => {
                 commit_quotes(pipeline, Some(&mut *writer), self.options.dry_run, &units)?;
-                commit_flow(Some(writer), self.options.dry_run, &flow)
+                commit_flow(Some(&mut *writer), self.options.dry_run, &flow)?;
+                commit_large_prints(Some(writer), self.options.dry_run, &large)
             }
             None => {
                 commit_quotes(pipeline, None, self.options.dry_run, &units)?;
-                commit_flow(None, self.options.dry_run, &flow)
+                commit_flow(None, self.options.dry_run, &flow)?;
+                commit_large_prints(None, self.options.dry_run, &large)
             }
         }
     }
@@ -2979,6 +2982,39 @@ pub fn commit_quotes(
                 rows,
                 units = units.len(),
                 "dry-run: quote rows not committed"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Commits the large-print units through the quote writer's large-print writer
+/// (`crate::large_prints`, DESK-1018 §5.2); a dry run or a run without a lake writes nothing and
+/// says so.
+///
+/// # Errors
+///
+/// The writer's.
+pub fn commit_large_prints(
+    writer: Option<&mut QuoteWriter>,
+    dry_run: bool,
+    units: &[crate::large_prints::LargePrintCommitUnit],
+) -> Result<(), StreamError> {
+    if units.is_empty() {
+        return Ok(());
+    }
+    match (writer, dry_run) {
+        (Some(writer), false) => {
+            for unit in units {
+                tokio::task::block_in_place(|| writer.large_mut().commit(unit))?;
+            }
+        }
+        _ => {
+            let rows: usize = units.iter().map(|unit| unit.rows.len()).sum();
+            tracing::info!(
+                rows,
+                units = units.len(),
+                "dry-run: large print rows not committed"
             );
         }
     }

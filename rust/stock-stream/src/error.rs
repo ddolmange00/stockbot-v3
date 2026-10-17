@@ -144,6 +144,14 @@ pub enum StreamError {
         reason: String,
     },
 
+    /// A large print could not be turned into a `trade_prints_large.v1` row, or a
+    /// committed row breaks that contract (`crate::large_prints`, DESK-1018 §5.2).
+    #[error("large print row: {reason}")]
+    LargePrintRow {
+        /// Why the row was refused.
+        reason: String,
+    },
+
     /// A polled intraday investor answer could not be turned into
     /// `investor_intraday.v1` rows, or a committed row breaks that contract
     /// (`crate::investor_intraday`, DESK-1018 §5.1).
@@ -273,6 +281,7 @@ impl StreamError {
             StreamError::RankRow { .. } => "RANK_ROW",
             StreamError::SectorIndexRow { .. } => "SECTOR_INDEX_ROW",
             StreamError::InvestorIntradayRow { .. } => "INVESTOR_INTRADAY_ROW",
+            StreamError::LargePrintRow { .. } => "LARGE_PRINT_ROW",
             StreamError::CreditBalanceRow { .. } => "CREDIT_BALANCE_ROW",
             StreamError::CoverageRow { .. } => "COVERAGE_ROW",
             StreamError::RestCoverageRow { .. } => "REST_COVERAGE_ROW",

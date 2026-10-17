@@ -35,6 +35,7 @@
 //! | `vi_state` | `vi_state.v2` | [`vi_state_schema_v2`] — additive 기준가·상한가·하한가 of the same answer (D-5-BAND-VI) |
 //! | `rank_snap` | `rank_snap.v1` | [`rank_snap_schema_v1`] — the collector's polled KRX ranking lists (`stock_stream::ranks`, STR-32 §3 PB-MOM) |
 //! | `sector_index_snap` | `sector_index_snap.v1` | [`sector_index_snap_schema_v1`] — the collector's polled KIS industry indexes (`stock_stream::sector_index`, SB-64) |
+//! | `trade_prints_large` | `trade_prints_large.v1` | [`trade_prints_large_schema_v1`] — the socket's large prints, kept one by one (`stock_stream::large_prints`, DESK-1018 §5.2) |
 //! | `investor_intraday` | `investor_intraday.v1` | [`investor_intraday_schema_v1`] — the collector's polled KR intraday investor flow of the tape's targets (`stock_stream::investor_intraday`, DESK-1018 §5.1) |
 //! | `credit_balance` | `credit_balance.v1` | [`credit_balance_schema_v1`] — the daily per-stock margin (신용) balances, KIS `FHPST04760000` (`stock_stream::credit_balance`, SB-64) |
 //! | `stream_coverage` | `stream_coverage.v1` | [`stream_coverage_schema_v1`] — what the collector's realtime socket covered, per instrument and TR (`stock_stream::coverage`, SB-47) |
@@ -215,6 +216,11 @@ pub const RANK_SNAP_V1: &str = "rank_snap.v1";
 pub const SECTOR_INDEX_SNAP_DATASET: &str = "sector_index_snap";
 /// One row per answered industry index of one poll, first contract.
 pub const SECTOR_INDEX_SNAP_V1: &str = "sector_index_snap.v1";
+/// Dataset of the socket's large prints (`stock_stream::large_prints`, DESK-1018 §5.2, f1
+/// 2026-10-18).
+pub const TRADE_PRINTS_LARGE_DATASET: &str = "trade_prints_large";
+/// One row per large print, first contract.
+pub const TRADE_PRINTS_LARGE_V1: &str = "trade_prints_large.v1";
 /// Dataset of the collector's polled KR intraday investor flow (`stock_stream::investor_intraday`,
 /// DESK-1018 §5.1, f1 2026-10-18).
 pub const INVESTOR_INTRADAY_DATASET: &str = "investor_intraday";
@@ -233,7 +239,7 @@ pub const STREAM_COVERAGE_DATASET: &str = "stream_coverage";
 pub const STREAM_COVERAGE_V1: &str = "stream_coverage.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 69] = [
+pub const KNOWN: [(&str, &[&str]); 70] = [
     ("bars", &[BARS_V1, BARS_V2]),
     // Extended-session (pre-/after-market) minutes: the `bars` columns, kept
     // out of `bars` whose minutes every reader takes as the regular session
@@ -293,6 +299,8 @@ pub const KNOWN: [(&str, &[&str]); 69] = [
     ("quotes", &[QUOTES_V1, QUOTES_V2, QUOTES_V3]),
     // The collector's per-second trade flow: what the runner's SESSION.FLOW reads (SB-64).
     (TRADE_FLOW_DATASET, &[TRADE_FLOW_V1]),
+    // The socket's large prints, one by one: the desk's 대량체결 tape (DESK-1018 §5.2).
+    (TRADE_PRINTS_LARGE_DATASET, &[TRADE_PRINTS_LARGE_V1]),
     // The collector's polled KRX VI state: what the runner's §5-1 X-3 hold reads.
     (VI_STATE_DATASET, &[VI_STATE_V1, VI_STATE_V2]),
     // The collector's polled KRX ranking lists: what the runner's intraday momentum discovery reads.
@@ -651,6 +659,37 @@ pub fn sector_index_snap_schema_v1() -> Schema {
     ])
 }
 
+/// `trade_prints_large.v1` — one row per large print of the realtime socket
+/// (`stock_stream::large_prints`, DESK-1018 §5.2): KRX `H0STCNT0` / US `HDFSCNT0` prints whose
+/// price × size is at least the market's floor (KR ₩100,000,000, US $200,000) or, after 200
+/// prints of the session, ten times their mean so far (`rule` `FLOOR` / `RELATIVE`, `[U]`).
+///
+/// The field list lives here, its writer and decoder are `stock_stream::large_prints`. The commit
+/// key is (`instrument_id`, `ts_ns`, `price`, `qty`, `revision`); `ts_ns` = the print's event
+/// time; `price`, `amount` and `session_mean_amount` are exact decimal strings at the frame's
+/// price scale; `side` `BUY` · `SELL` · `NONE` read as `side_source` says (`CCLD_DVSN` /
+/// `BIVL_ASVL_DELTA`, `trade_flow.v1`'s rule); `session_prints` = the instrument's prints this
+/// session in the writing process. Only socket-carried instruments have rows.
+pub fn trade_prints_large_schema_v1() -> Schema {
+    Schema::new(vec![
+        Field::new("instrument_id", DataType::Utf8, false),
+        Field::new("market", DataType::Utf8, false),
+        Field::new("ts_ns", DataType::Int64, false),
+        Field::new("price", DataType::Utf8, false),
+        Field::new("qty", DataType::Int64, false),
+        Field::new("amount", DataType::Utf8, false),
+        Field::new("side", DataType::Utf8, false),
+        Field::new("side_source", DataType::Utf8, false),
+        Field::new("rule", DataType::Utf8, false),
+        Field::new("session_prints", DataType::Int64, false),
+        Field::new("session_mean_amount", DataType::Utf8, true),
+        Field::new("pit_available_at_ns", DataType::Int64, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("revision", DataType::UInt32, false),
+    ])
+}
+
 /// `investor_intraday.v1` — the KR intraday investor flow the collector polls for the REST tape's
 /// targets (`stock_stream::investor_intraday`, DESK-1018 §5.1): KIS `HHPTJ04160200` (the brokers'
 /// provisional foreign / institution input, `source` `ESTIMATE`, investors `FOREIGN` ·
@@ -877,6 +916,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         ("quotes", QUOTES_V2) => Ok(quotes_schema_v2()),
         ("quotes", QUOTES_V3) => Ok(quotes_schema_v3()),
         (TRADE_FLOW_DATASET, TRADE_FLOW_V1) => Ok(trade_flow_schema_v1()),
+        (TRADE_PRINTS_LARGE_DATASET, TRADE_PRINTS_LARGE_V1) => Ok(trade_prints_large_schema_v1()),
         (VI_STATE_DATASET, VI_STATE_V1) => Ok(vi_state_schema_v1()),
         (VI_STATE_DATASET, VI_STATE_V2) => Ok(vi_state_schema_v2()),
         (RANK_SNAP_DATASET, RANK_SNAP_V1) => Ok(rank_snap_schema_v1()),
@@ -961,7 +1001,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
 /// an arm in [`dataset_rules`]; a dataset in neither is refused at commit
 /// (`every_known_dataset_declares_its_row_rules` keeps the two in step, so a
 /// new dataset cannot slip through with no validation at all).
-pub const NO_ROW_RULES: [&str; 55] = [
+pub const NO_ROW_RULES: [&str; 56] = [
     "bars",
     BARS_EXT_DATASET,
     BARS_REST_DATASET,
@@ -973,6 +1013,7 @@ pub const NO_ROW_RULES: [&str; 55] = [
     "symbol_master",
     "quotes",
     TRADE_FLOW_DATASET,
+    TRADE_PRINTS_LARGE_DATASET,
     VI_STATE_DATASET,
     RANK_SNAP_DATASET,
     SECTOR_INDEX_SNAP_DATASET,

@@ -1033,6 +1033,9 @@ pub struct QuoteWriter {
     /// The per-second trade flow beside the books (`crate::flow`, SB-64): same root, same writer
     /// identity, so every path that carries the quote writer carries it.
     flow: crate::flow::FlowWriter,
+    /// The large prints beside the flow (`crate::large_prints`, DESK-1018 §5.2): the same root
+    /// and identity.
+    large: crate::large_prints::LargePrintWriter,
 }
 
 impl QuoteWriter {
@@ -1042,11 +1045,17 @@ impl QuoteWriter {
         let writer_id = writer_id.into();
         QuoteWriter {
             flow: crate::flow::FlowWriter::new(root.clone(), writer_id.clone()),
+            large: crate::large_prints::LargePrintWriter::new(root.clone(), writer_id.clone()),
             root,
             writer_id,
             partitions: BTreeMap::new(),
             promotions: 0,
         }
+    }
+
+    /// The large-print writer beside the flow (`crate::large_prints`).
+    pub fn large_mut(&mut self) -> &mut crate::large_prints::LargePrintWriter {
+        &mut self.large
     }
 
     /// The trade-flow writer beside the books (`crate::flow`).
