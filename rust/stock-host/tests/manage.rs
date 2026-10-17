@@ -5384,12 +5384,15 @@ fn every_entry_gate_holds_an_add_and_a_protective_exit_is_never_held_by_them() {
         vec![(cause, HoldReason::StaleEscalation)]
     );
     h.market_age = 0;
-    // No book: the add's quote cannot be judged.
+    // No book: the add's quote cannot be judged (g15p). The runner's book and the layer's quote
+    // are one preflight quote, so none is on record either (4f662043d: the quote's one source).
     h.instrument(INSTRUMENT).book = None;
+    h.instrument(INSTRUMENT).quote = QuoteState::Absent;
     assert_eq!(
         hold_of(&next(&mut h)),
         vec![(cause, HoldReason::QuoteUnusable)]
     );
+    h.instrument(INSTRUMENT).quote = QuoteState::Usable;
     // A spread wider than 50 bp of the mid holds nothing (정민님 결정 h: the
     // add's link records it): the add goes on to the capital base, unknown.
     h.instrument(INSTRUMENT).book = Some(book(1_600, 1_700));
