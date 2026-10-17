@@ -153,5 +153,5 @@ pub use state::{
     BasisRebase, EntryOpen, EntryOrder, ExitOrder, FillId, KillState, LadderQuantities, LadderRung,
     LotOrigin, OrderId, OrderProgress, PlannedLadder, PositionOpen, PositionPhase, PositionState,
     PyramidBook, QTY_FACTOR_TERM_LIMIT, QtyFactor, RebaseCorrection, RebaseStatus, RungId,
-    RungKind, RungStatus, Sleeve,
+    RungKind, RungStatus, Sleeve, Tp1Guard,
 };

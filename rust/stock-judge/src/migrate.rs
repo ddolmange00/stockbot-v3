@@ -18,6 +18,7 @@
 //! | `zone.{watch, touched}` | `zone.resist` | state Touched / Watching / Idle, args `watch` |
 //! | `zone.{broken, retested}` | `zone.support` | state Retested / Broken / None, args `broken` |
 //! | `zone.{pending_add, adds_at_pending}` | `zone.add` | state PendingBreakout / PendingRetest / None, args `adds_at_pending` |
+//! | `tp` (FLOW-1018 §1-7: the TP lines and the TP1 machine's state) | `pm.tp1` | state `tp.state`, frozen `tp` (the rest of the object, as it is) |
 //! | `zone.take_profit` (an older document's) | — | read and dropped: zone.tp retired (FLOW-1018 §1-7(g) — a rejection takes no profit) |
 //! | `zone.{rev, cushion, last_m15_end_ns, last, m5_close_over_hi, noted, revision_link, revise}` | `zone.resist` | values (`revise`: D3's holding revision whose new legs wait, cb2c6bad0) |
 //! | `invalid.{level, entry_bar_low, gap_mid}` | `invalid` | frozen |
@@ -170,6 +171,23 @@ pub fn from_manage_memory(old: &Value) -> Result<(JudgeMemory, Value), MigrateEr
         pm.frozen.insert("breakout_bar".to_owned(), mark);
     }
     machines.insert("pm".to_owned(), pm);
+    // FLOW-1018 §1-7: the TP1 machine — its state, and the lines as the host keeps them.
+    if let Some(tp) = rest.remove("tp") {
+        let mut tp = match tp {
+            Value::Object(tp) => tp,
+            other => return Err(MigrateError::Shape(format!("tp {other}"))),
+        };
+        let state = match tp.remove("state") {
+            Some(Value::String(state)) => state,
+            other => return Err(MigrateError::Shape(format!("tp.state {other:?}"))),
+        };
+        let mut tp1 = MachineMemory {
+            state,
+            ..MachineMemory::default()
+        };
+        tp1.frozen.insert("tp".to_owned(), Value::Object(tp));
+        machines.insert("pm.tp1".to_owned(), tp1);
+    }
 
     let mut ladder_rest = match rest.remove("ladder") {
         Some(Value::Object(ladder)) => Some(ladder),
@@ -454,6 +472,14 @@ pub fn to_manage_memory(memory: &JudgeMemory, rest: &Value) -> Result<Value, Mig
     }
     if let Some(mark) = pm.frozen.get("breakout_bar") {
         old.insert("breakout".to_owned(), mark.clone());
+    }
+    if let Some(tp1) = machine("pm.tp1") {
+        let mut tp = match tp1.frozen.get("tp") {
+            Some(Value::Object(tp)) => tp.clone(),
+            other => return Err(MigrateError::Shape(format!("pm.tp1 frozen tp {other:?}"))),
+        };
+        tp.insert("state".to_owned(), Value::String(tp1.state.clone()));
+        old.insert("tp".to_owned(), Value::Object(tp));
     }
 
     let exit = machine("exit").ok_or_else(|| MigrateError::Shape("no exit machine".to_owned()))?;

@@ -208,6 +208,7 @@ fn reads_print(sell: &SellRequest) -> bool {
                 | Cause::FailedBreakout
                 | Cause::ZoneRejectTakeProfit
                 | Cause::AfterHoursBreach
+                | Cause::Tp1GuardStop
         )
 }
 
@@ -217,7 +218,7 @@ fn stop_breach(sell: &SellRequest) -> bool {
     sell.origin == SellOrigin::Decided
         && matches!(
             sell.cause,
-            Cause::Rule(Rule::ProtectiveStop) | Cause::AfterHoursBreach
+            Cause::Rule(Rule::ProtectiveStop) | Cause::AfterHoursBreach | Cause::Tp1GuardStop
         )
 }
 

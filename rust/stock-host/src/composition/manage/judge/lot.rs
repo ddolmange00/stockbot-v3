@@ -26,10 +26,10 @@ use stock_strategy::playbook::Playbook;
 use stock_strategy::playbook::pm::{AddTrigger, Invalidation, MovingAverage, PmVariant};
 
 use super::super::{
-    BreakoutBar, BreakoutMark, EXT_BREACH_ATR_PPM, Grid, InstrumentGates, ManagedLot, PmPackage,
-    ProtectRequest, ZONE_APPROACH_ATR_PPM, ZONE_TP_MIN_STRENGTH_MILLI, ZoneBand, ZoneMemory,
-    before_rebase, deadline_passed, fixed_statistic, ladder_legs_done, lot_playbook, lot_rule,
-    playbook_risk, x_judged_on,
+    BreakoutBar, BreakoutMark, Cause, EXT_BREACH_ATR_PPM, Grid, InstrumentGates, ManagedLot,
+    PmPackage, ProtectRequest, ZONE_APPROACH_ATR_PPM, ZONE_TP_MIN_STRENGTH_MILLI, ZoneBand,
+    ZoneMemory, before_rebase, deadline_passed, fixed_statistic, ladder_legs_done, lot_playbook,
+    lot_rule, playbook_risk, x_judged_on,
 };
 use super::bar::{BarFacts, EMPTY_LADDER_FACTS};
 use super::close::CloseFacts;
@@ -308,6 +308,46 @@ impl LotCtx<'_> {
     }
 }
 
+/// FLOW-1018 §1-7: what would make the reducer refuse the TP1 guard now (`Tp1GuardSet`) — the
+/// lot not `OPEN` (a sale works), its entry or a leg working, an unknown buy — named for the
+/// deferral's record; `None` when nothing does.
+pub(super) fn tp1_guard_blocker(lot: &ManagedLot) -> Option<&'static str> {
+    if lot.state.stop().is_none() {
+        return Some("NO_STOP");
+    }
+    if lot.state.phase() != PositionPhase::Open {
+        return Some("SALE_WORKING");
+    }
+    if lot
+        .state
+        .entry()
+        .is_some_and(|entry| entry.status().is_open())
+    {
+        return Some("ENTRY_WORKING");
+    }
+    if lot
+        .state
+        .ladder()
+        .rungs()
+        .iter()
+        .any(|rung| rung.status().is_open())
+    {
+        return Some("LEG_WORKING");
+    }
+    if lot.state.has_unknown_buy() {
+        return Some("BUY_UNKNOWN");
+    }
+    if lot
+        .state
+        .exit_orders()
+        .values()
+        .any(|sale| sale.outstanding_raw() > 0)
+    {
+        return Some("SALE_WORKING");
+    }
+    None
+}
+
 impl Family for LotCtx<'_> {
     fn features(machine: &str, event: &str) -> &'static [&'static str] {
         match (machine, event) {
@@ -496,6 +536,20 @@ impl Family for LotCtx<'_> {
             "pb_risk_defined" => truth(|c, _| {
                 Ok(playbook_risk(c.lot.state.initial_stop(), c.lot.state.avg_price()).is_some())
             }),
+            // ── FLOW-1018 §1-7: the TP1 guard ──
+            "tp1_guard_set" => truth(|c, _| Ok(c.lot.state.tp1_guard().is_some())),
+            "tp1_guard_stop_selling" => truth(|c, _| {
+                Ok(c.lot
+                    .state
+                    .tp1_guard()
+                    .and_then(|guard| guard.order())
+                    .and_then(|order| c.lot.memory.exits.get(order.as_str()))
+                    .is_some_and(|ticket| {
+                        ticket.cause == Cause::Tp1GuardStop && ticket.order.working()
+                    }))
+            }),
+            "lot_qty_ge_2" => truth(|c, _| Ok(c.lot.state.qty().raw() >= 2)),
+            "tp1_guard_blocked" => truth(|c, _| Ok(tp1_guard_blocker(c.lot).is_some())),
             // ── pm: the support-confirmed break-even (FLOW-1018 §1-6) ──
             "protected_zone_frozen" => truth(|c, _| Ok(c.protected_zone().is_some())),
             "zone_raise_gt_stop" => truth(|c, _| {
@@ -716,6 +770,22 @@ impl Family for LotCtx<'_> {
                 c.lot.state.stop().ok_or_else(|| input_missing("package"))
             })),
             "avg_price" => Some(StateArm::Number(|c, _| Ok(c.lot.state.avg_price()))),
+            // FLOW-1018 §1-7: the TP1 guard's line (the reducer's) and the lot's TP1.
+            "guard_line" => Some(StateArm::Number(|c, _| {
+                c.lot
+                    .state
+                    .tp1_guard()
+                    .map(|guard| guard.line())
+                    .ok_or_else(|| input_missing("tp1_guard"))
+            })),
+            "tp1_line" => Some(StateArm::Number(|c, _| {
+                c.lot
+                    .memory
+                    .tp
+                    .as_ref()
+                    .and_then(|tp| tp.tp1)
+                    .ok_or_else(|| input_missing("tp_lines"))
+            })),
             // FLOW-1018 §1-6: the protected zone's high (the trigger close back over it).
             "protected_zone_hi" => Some(StateArm::Number(|c, _| {
                 c.protected_zone()
@@ -893,6 +963,9 @@ impl FeatureSubject for LotCtx<'_> {
                 },
                 decision_price: self.price,
                 trigger_tf: Some(self.package.trigger_tf),
+                // The bar a bar decision is of (`trigger_close` reads that bar only); none on a
+                // print, a clock or a command.
+                event_bar_end_ns: self.bar.map(|bar| bar.event_bar_end_ns),
                 ..SubjectAnchors::default()
             },
             params: subject_params,
