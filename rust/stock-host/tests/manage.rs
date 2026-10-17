@@ -9890,7 +9890,9 @@ fn a_breach_cancels_a_persons_timed_sell_first_and_its_command_stays_answered() 
     };
     let batch = h.protect(&request, at);
     let (cause, plan) = only_plan(&batch);
-    assert_eq!(cause, Cause::HumanProtect);
+    // 30 of the lot's 100: a person's command for part of the lot reduces it (`protect_cause`,
+    // exit x9p).
+    assert_eq!(cause, Cause::HumanReduce);
     assert_eq!(plan.tif, TimeInForce::Opg);
     let timed = intent_of(&plan);
     h.submit(&timed, at + NS);
@@ -9924,7 +9926,7 @@ fn a_breach_cancels_a_persons_timed_sell_first_and_its_command_stays_answered() 
     assert!(
         plans(&again)
             .iter()
-            .all(|(_, cause, _)| *cause != Cause::HumanProtect),
+            .all(|(_, cause, _)| *cause != Cause::HumanReduce),
         "the open handoff sends nothing again: {:?}",
         plans(&again)
     );
