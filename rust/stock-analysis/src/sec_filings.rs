@@ -14,7 +14,9 @@
 //!   [`coverage`]): from which filing day every filing SEC listed by the read is held, and whether
 //!   no older page is left unread. A read is never replaced.
 //! * Partition `market=US/bucket=<NN>` = [`bucket_of`] (CIK mod [`BUCKETS`]) for both; a run
-//!   merges a bucket's fresh rows into it and writes it whole ([`commit`]).
+//!   merges a bucket's fresh rows into it and writes it whole ([`commit`]), then collects the
+//!   generations before the one it superseded (that one stays for a reader holding it) — a bucket
+//!   is rewritten every day.
 //! * Two clocks, both kept: SEC publishes a filing at its acceptance ([`FilingRow::knowable_at_ns`]
 //!   — `acceptanceDateTime`, else the first sighting when SEC states none), and this system first
 //!   held it at `first_seen_ns`. A reader that follows the screen-input rule (inputs "filed by the
@@ -39,6 +41,7 @@ use stock_lake::analysis_schema::{
     SEC_FILERS_DATASET, SEC_FILERS_V1, SEC_FILINGS_DATASET, SEC_FILINGS_V1, sec_filers_schema_v1,
     sec_filings_schema_v1,
 };
+use stock_lake::compaction::{DEFAULT_MIN_GRACE_NS, GcRequest, gc};
 
 use crate::compute::{CommitReport, commit_one};
 use crate::error::{Result, invalid};
@@ -68,6 +71,8 @@ pub const CAUSE_READ_STALE: &str = "SEC_FILER_READ_STALE";
 const FILING_KEY: [&str; 2] = ["cik", "accession"];
 /// The commit key of a read.
 const FILER_KEY: [&str; 2] = ["cik", "read_at_ns"];
+/// How long a quarantined writer's output is kept (the docstore's).
+const QUARANTINE_GRACE_NS: i64 = 7 * 24 * 3_600 * 1_000_000_000;
 
 /// The bucket of a filer.
 pub fn bucket_of(cik: i64) -> u32 {
@@ -678,14 +683,21 @@ pub fn filer_rows_of(batch: &RecordBatch) -> Result<Vec<FilerRow>> {
 ///
 /// The partition cannot be read or did not verify.
 pub fn read_filings(lake: &Path, bucket: u32) -> Result<Vec<FilingRow>> {
-    let Some((_, batches)) = read_committed(lake, SEC_FILINGS_DATASET, &partition(bucket))? else {
-        return Ok(Vec::new());
+    Ok(held_filings(lake, bucket)?.1)
+}
+
+/// The current generation of one bucket's filings and its rows.
+fn held_filings(lake: &Path, bucket: u32) -> Result<(Option<u64>, Vec<FilingRow>)> {
+    let Some((generation, batches)) =
+        read_committed(lake, SEC_FILINGS_DATASET, &partition(bucket))?
+    else {
+        return Ok((None, Vec::new()));
     };
     let mut out = Vec::new();
     for batch in &batches {
         out.extend(filing_rows_of(batch)?);
     }
-    Ok(out)
+    Ok((Some(generation), out))
 }
 
 /// Every read of one bucket (empty when nothing is committed).
@@ -694,14 +706,38 @@ pub fn read_filings(lake: &Path, bucket: u32) -> Result<Vec<FilingRow>> {
 ///
 /// The partition cannot be read or did not verify.
 pub fn read_filers(lake: &Path, bucket: u32) -> Result<Vec<FilerRow>> {
-    let Some((_, batches)) = read_committed(lake, SEC_FILERS_DATASET, &partition(bucket))? else {
-        return Ok(Vec::new());
+    Ok(held_filers(lake, bucket)?.1)
+}
+
+/// The current generation of one bucket's reads and its rows.
+fn held_filers(lake: &Path, bucket: u32) -> Result<(Option<u64>, Vec<FilerRow>)> {
+    let Some((generation, batches)) = read_committed(lake, SEC_FILERS_DATASET, &partition(bucket))?
+    else {
+        return Ok((None, Vec::new()));
     };
     let mut out = Vec::new();
     for batch in &batches {
         out.extend(filer_rows_of(batch)?);
     }
-    Ok(out)
+    Ok((Some(generation), out))
+}
+
+/// Collects one bucket's generations before `superseded` (kept for a reader that holds it) once
+/// past the lake's grace. A failed collection leaves files, never rows: the next commit collects
+/// them.
+fn collect(lake: &Path, dataset: &str, bucket: u32, superseded: Option<u64>, now_ns: i64) {
+    let partition = partition(bucket);
+    let pinned: Vec<u64> = superseded.into_iter().collect();
+    let _ = gc(&GcRequest {
+        root: lake,
+        dataset,
+        partition: &partition,
+        grace_ns: DEFAULT_MIN_GRACE_NS,
+        min_grace_ns: DEFAULT_MIN_GRACE_NS,
+        quarantine_grace_ns: QUARANTINE_GRACE_NS,
+        now_ns,
+        pinned: &pinned,
+    });
 }
 
 /// The latest read of every filer, every bucket read once (what `stock-filings sec-filings`
@@ -765,7 +801,8 @@ pub fn merge_filers(held: Vec<FilerRow>, fresh: Vec<FilerRow>) -> Vec<FilerRow> 
 
 /// Merges one bucket's fresh filings and reads into what it holds ([`merge_filings`],
 /// [`merge_filers`]) and commits each dataset that has fresh rows (a partition whose content did
-/// not change writes nothing): `(filings, filers)` reports.
+/// not change writes nothing), then collects the generations a write left behind (module doc;
+/// `now_ns` the clock of the grace): `(filings, filers)` reports.
 ///
 /// # Errors
 ///
@@ -776,6 +813,7 @@ pub fn commit(
     bucket: u32,
     filings: Vec<FilingRow>,
     filers: Vec<FilerRow>,
+    now_ns: i64,
 ) -> Result<(Option<CommitReport>, Option<CommitReport>)> {
     if let Some(cik) = filings
         .iter()
@@ -791,30 +829,38 @@ pub fn commit(
     let filed = if filings.is_empty() {
         None
     } else {
-        let merged = merge_filings(read_filings(lake, bucket)?, filings);
-        Some(commit_one(
+        let (superseded, held) = held_filings(lake, bucket)?;
+        let report = commit_one(
             lake,
             SEC_FILINGS_DATASET,
             SEC_FILINGS_V1,
             &partition(bucket),
-            filings_batch(&merged)?,
+            filings_batch(&merge_filings(held, filings))?,
             &FILING_KEY,
             &revisions,
-        )?)
+        )?;
+        if report.written {
+            collect(lake, SEC_FILINGS_DATASET, bucket, superseded, now_ns);
+        }
+        Some(report)
     };
     let read = if filers.is_empty() {
         None
     } else {
-        let merged = merge_filers(read_filers(lake, bucket)?, filers);
-        Some(commit_one(
+        let (superseded, held) = held_filers(lake, bucket)?;
+        let report = commit_one(
             lake,
             SEC_FILERS_DATASET,
             SEC_FILERS_V1,
             &partition(bucket),
-            filers_batch(&merged)?,
+            filers_batch(&merge_filers(held, filers))?,
             &FILER_KEY,
             &revisions,
-        )?)
+        )?;
+        if report.written {
+            collect(lake, SEC_FILERS_DATASET, bucket, superseded, now_ns);
+        }
+        Some(report)
     };
     Ok((filed, read))
 }
@@ -1233,6 +1279,7 @@ mod tests {
             bucket,
             vec![filing("0000000065-26-000002", 20, 100, "5.01")],
             vec![reader.clone()],
+            1,
         )
         .expect("commit");
         assert!(filed.is_some_and(|r| r.written) && read.is_some_and(|r| r.written));
@@ -1244,6 +1291,7 @@ mod tests {
                 filing("0000000065-26-000003", 30, 200, "3.02"),
             ],
             Vec::new(),
+            2,
         )
         .expect("second commit");
         let back = read_filings(&tmp.0, bucket).expect("read");
@@ -1253,6 +1301,6 @@ mod tests {
         assert_eq!(latest_reads(&tmp.0).expect("latest")[&65], reader);
         let mut stray = filing("0000000066-26-000001", 1, 1, "");
         stray.cik = 66;
-        assert!(commit(&tmp.0, bucket, vec![stray], Vec::new()).is_err());
+        assert!(commit(&tmp.0, bucket, vec![stray], Vec::new(), 3).is_err());
     }
 }

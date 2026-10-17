@@ -98,7 +98,8 @@ pub struct Ask {
     pub why: Why,
 }
 
-/// What to read (module doc): the filers of `filers` (CIK → instruments) by [`Why`], then CIK.
+/// What to read (module doc): the filers of `filers` (CIK → instruments) by [`Why`], then bucket
+/// (CIK mod 64), then CIK.
 /// `held` = each filer's latest read; `filings` = the index's `(cik, form, date filed)` (the
 /// quiet forms already left out); `floor` = the window's first New York day.
 pub fn plan(
@@ -137,7 +138,9 @@ pub fn plan(
             Some(Ask { cik: *cik, why })
         })
         .collect();
-    out.sort_by_key(|ask| (ask.why, ask.cik));
+    // Within one why, bucket by bucket: a backfill fills the buckets in turn, so each commit
+    // rewrites few of them.
+    out.sort_by_key(|ask| (ask.why, bucket_of(ask.cik), ask.cik));
     out
 }
 
@@ -401,10 +404,11 @@ pub async fn read_filer(
 /// The rows waiting for their bucket.
 type Waiting = BTreeMap<u32, (Vec<FilingRow>, Vec<FilerRow>)>;
 
-/// Commits every waiting bucket (both datasets, each once) and empties `waiting`.
-fn flush(lake: &Path, waiting: &mut Waiting, run: &mut Run) -> Result<(), String> {
+/// Commits every waiting bucket (both datasets, each once) and empties `waiting`; `now_ns` =
+/// the clock of the old generations' grace.
+fn flush(lake: &Path, waiting: &mut Waiting, run: &mut Run, now_ns: i64) -> Result<(), String> {
     for (bucket, (filings, filers)) in std::mem::take(waiting) {
-        let (filed, read) = commit(lake, bucket, filings, filers)
+        let (filed, read) = commit(lake, bucket, filings, filers, now_ns)
             .map_err(|e| format!("sec_filings bucket {bucket}: {e}"))?;
         run.commits.push((
             bucket,
@@ -471,11 +475,11 @@ pub async fn run(
         slot.0.extend(read.filings);
         slot.1.push(read.filer);
         if buffered >= FLUSH_ROWS {
-            flush(lake, &mut waiting, &mut run)?;
+            flush(lake, &mut waiting, &mut run, now_ns())?;
             buffered = 0;
         }
     }
-    flush(lake, &mut waiting, &mut run)?;
+    flush(lake, &mut waiting, &mut run, now_ns())?;
     run.left = asks.len() - reached;
     Ok(run)
 }
