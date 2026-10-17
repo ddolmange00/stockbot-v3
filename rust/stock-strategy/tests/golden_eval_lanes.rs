@@ -168,8 +168,9 @@ fn a_pure_boolean_program_has_its_branches() {
     assert_eq!(branches("FALSE"), Some(Vec::new()));
     assert_eq!(branches("a AND a"), Some(vec![vec![(0, true)]]));
     assert_eq!(
+        // x is this program's only input: index 0.
         branches("x AND NOT x"),
-        Some(vec![vec![(3, true), (3, false)]]),
+        Some(vec![vec![(0, true), (0, false)]]),
         "unknown for an unknown x: kept"
     );
     let eight = compile("(a OR b) AND (k OR x) AND (y OR a)");
