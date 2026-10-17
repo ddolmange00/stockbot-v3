@@ -67,7 +67,7 @@
 ### T2 안전·실행 (리드 직속 coder)
 | 단위 | 내용 | 인수 기준 | 상태 |
 |---|---|---|---|
-| T2.1 | I1-A 마무리: `LiveRoom` 개명(E0428) · 'link down' 조건 판단 · 러너+실거래 링크 리그 시험 · 22fbed432 시험 · rooms() 회귀 · STAGE-BOUNDARIES:199 문구 | §0-000 판독 6단계 · 병합 | 대기 |
+| T2.1 | I1-A 마무리: `LiveRoom` 개명(E0428) · 'link down' 조건 판단 · 러너+실거래 링크 리그 시험 · 22fbed432 시험 · rooms() 회귀 · STAGE-BOUNDARIES:199 문구 | §0-000 판독 6단계 · 병합 | 병합(96faff323 → 통합 35296920d, 미빌드) |
 | T2.2 | venue: ec25865d7 MED(행 없을 때도 원장 대조) · `reasons.v1.json` 새 코드 3 · LOW 3 · 빠진 시험(역분할·6/5·ambiguous+크기 모름·UNCHECKED·가격 ≤0·취소 실패·드라이버 배선) | 시험 · 레지스트리 생성물 | 대기 |
 | T2.3 | 모의 venue DISABLED + 보유 → 전용 경보·보호 경로(조용한 미집행 제거), 첫 1시간 행 4 보정 | 시험 · shadow_first_hour 판정 | 대기 |
 | T2.4 | `state\live-execd` 초기화 뒤 OFF 계좌 보호 매도 ApprovalMissing 해소 · ORPHAN 해제 경로 | 시험 · 리허설 항목 | 대기 |
