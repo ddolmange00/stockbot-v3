@@ -360,3 +360,8 @@ OPS-15·16·17·18·19·20의 기존 수치/계약을 유지하는 상세다. �
 - 단계 1~2: 데이터/매매 dependency별 최신 targeted evidence와 해당 성능 결과. 알려진 defect와 연구 가설을 같은 commit/evidence로 혼합하지 않는다.
 - 단계 3~4: module conformance·baseline/challenger capsule·L1/L2/L3/holdout 실제 실행 증거.
 - 최종: PLAN ID↔canonical check↔ReleaseBundle/evidence 연결, source correctness·성능·fault/restore/soak 각각 판정. 모든 작업의 임시 fixture/다운로드/worktree는 소유 확인 후 정리하고 회수 용량을 보고; shared target/venv/사용자 데이터는 보존한다.
+
+### 7. 데스크 기반 준비도 점검 자료 — 2026-10-08
+
+- 대표님의 기반 완결→전략 연구·패키지→섀도우→10/12 KIS PAPER 순서에 대한 코드·읽기 전용 운영 진단과 외부 도구 조사는 [기반 파이프라인 준비도와 보완 권고](../docs/research/2026-10-08-stage1-readiness.md)에 둔다. 설치 판본/DB 세대, 필수 capability, 연구 사전등록→capsule→독립 재생, 자본/포지션 조회, SLA producer와 PAPER 서버 계약의 확인 범위·완료 증거를 기존 S4/S8·MEA·DAT·OPS-15·17·18·19·20·LIVE-13에 연결했다.
+- 이 자료는 새 작업원장이나 PLATFORM-100 정의 변경이 아니다. 같은 릴리스 120시간 soak와 LIVE-13 PAPER 예외를 구분하며, EmbeddingGemma 2·번역·OCR·연구 데이터 엔진은 비교 후 채택할 선택 개선으로 둔다. 운영 변경·설치·주문·commit/push는 실행하지 않았다. 검증용 Temp 2곳(743,519B)의 삭제는 자동 승인 검토 `blocked by policy`로 거절되어 보존/회수 0B다.
