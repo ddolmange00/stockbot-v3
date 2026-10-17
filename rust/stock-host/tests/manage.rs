@@ -2538,7 +2538,8 @@ fn a_breach_under_a_persons_resting_sell_cancels_it_first_then_exits() {
 #[test]
 fn a_cancel_whose_answer_was_lost_is_not_asked_again_and_the_overdue_protection_escalates() {
     let (mut h, lot) = parity();
-    let (_, resting) = resting_reduce(&mut h, &lot, h.at(0, "09:30:00"));
+    let placed_at = h.at(0, "09:30:00");
+    let (_, resting) = resting_reduce(&mut h, &lot, placed_at);
 
     let breach_at = h.at(0, "10:00:00");
     let breach = h.mark(INSTRUMENT, breach_at, 1_385);
@@ -8869,7 +8870,8 @@ fn a_full_live_outbox_never_holds_another_accounts_sell() {
 #[test]
 fn a_live_room_short_of_a_cancel_first_pair_holds_the_protective_sell_whole() {
     let (mut h, lot) = parity();
-    let (_, resting) = resting_reduce(&mut h, &lot, h.at(0, "09:30:00"));
+    let placed_at = h.at(0, "09:30:00");
+    let (_, resting) = resting_reduce(&mut h, &lot, placed_at);
     h.manage.set_live_room(live_room(&[ACCOUNT], 1));
     let at = h.at(0, "10:00:00");
     let breach = h.mark(INSTRUMENT, at, 1_390);

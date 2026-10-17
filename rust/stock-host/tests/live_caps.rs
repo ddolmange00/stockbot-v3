@@ -64,7 +64,7 @@ fn the_days_live_new_risk_is_every_live_buy_handed_off_that_day() {
             .runtime()
             .live_new_risk_today(ACCOUNT_KR, 0, now)
             .unwrap(),
-        15 * PRICE
+        i128::from(15 * PRICE)
     );
     world.step += DAY;
     let tomorrow = world.tick();
