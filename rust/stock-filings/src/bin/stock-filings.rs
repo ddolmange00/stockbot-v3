@@ -106,8 +106,20 @@
 //!     (RPT-N1: the SEC XBRL companyfacts of the US filers with a periodic report in the last
 //!      days' form index, never read, or stale -> analysis sec_facts.v1, one bucket commit at a
 //!      time; at most --max-calls requests (the index days' too), paced with the Python SEC
-//!      client's shared lock; SEC_USER_AGENT alone from the env file, never printed; --dry-run
-//!      plans from what the lake holds, no call — the index is not read)
+//!      client's shared lock; SEC_USER_AGENT from the env file, else this process's
+//!      environment, never printed; --dry-run plans from what the lake holds, no call — the index
+//!      is not read)
+//! stock-filings sec-filings --data-root <data> [--env-file <env>] [--days 731]
+//!     [--max-calls 15000] [--max-mb 4000] [--deadline-ns N] [--dry-run]
+//!     (FINAL-FORM T4.3 / T4.10: every US filer's SEC submissions -> analysis sec_filings.v1
+//!      (every filing listed, all forms) and sec_filers.v1 (one row a read: the identity as stated
+//!      — SIC among it — and how far the list is held); the filers with a filing in the last ten
+//!      days' daily form index since their last read (the insiders' 3/4/5/144 aside), never read,
+//!      not yet held back to --days, or read a week ago; the older pages only until the window is
+//!      held; so the first run is the backfill and a stopped run resumes; at most --max-calls
+//!      requests and --max-mb megabytes, none started past --deadline-ns (a cap = a normal exit);
+//!      the shared SEC pace; SEC_USER_AGENT from the env file, else this process's environment,
+//!      never printed; --dry-run plans from what the lake holds, no call — the index is not read)
 //! stock-filings sec-nport --data-root <data> --env-file <env> [--period 2026q3 [--zip <file>]
 //!     | --received] [--force-merge] [--backfill-quarters 4] [--max-quarters 5] [--keep-cache]
 //!     [--taxonomy <file>] [--dry-run]
@@ -175,7 +187,9 @@ const USAGE: &str = "stock-filings treasury-yields --data-root <data> [--years 2
                      [--days 7] [--max-calls 200] [--dry-run] | stock-filings dart-statements \
                      --data-root <data> --env-file <env> [--max-calls 2000] [--dry-run] | \
                      stock-filings sec-facts --data-root <data> --env-file <env> \
-                     [--max-calls 6000] [--dry-run] | stock-filings finnhub-earnings \
+                     [--max-calls 6000] [--dry-run] | stock-filings sec-filings \
+                     --data-root <data> [--env-file <env>] [--days 731] [--max-calls 15000] \
+                     [--max-mb 4000] [--deadline-ns N] [--dry-run] | stock-filings finnhub-earnings \
                      --data-root <data> --env-file <env> [--max-calls 600] [--deadline-ns N] \
                      [--dry-run] | stock-filings finnhub-pass --data-root <data> \
                      --env-file <env> [--symbols-file <file>] [--max-calls 3000] \
@@ -228,6 +242,7 @@ fn main() -> ExitCode {
         Some("ir-notices") => ir_notices(args),
         Some("dart-statements") => dart_statements(args),
         Some("sec-facts") => sec_facts(args),
+        Some("sec-filings") => sec_filings(args),
         Some("finnhub-earnings") => finnhub_earnings(args),
         Some("finnhub-pass") => finnhub_pass(args),
         Some("kis-consensus") => kis_consensus(args),
@@ -2221,19 +2236,10 @@ fn sec_facts(mut args: impl Iterator<Item = String>) -> ExitCode {
         );
         ExitCode::from(2)
     };
-    let Some(env_file) = env_file else {
-        eprintln!("--env-file required; {USAGE}");
-        return ExitCode::from(1);
-    };
-    // The User-Agent is read by name and goes into the requests only — no line carries it.
-    let Ok(file) = stock_stream::config::EnvFile::read(&env_file) else {
-        return source_error("SEC_ENV_FILE_UNREADABLE");
-    };
-    let Some(user_agent) = file
-        .get("SEC_USER_AGENT")
-        .map(str::trim)
-        .filter(|ua| !ua.is_empty() && !ua.contains(['\r', '\n']))
-    else {
+    // The User-Agent is read by name — the env file's, else this process's (a user environment
+    // variable on the desk PC, as the other SEC producers read it) — and goes into the requests
+    // only; no line carries it.
+    let Some(user_agent) = sec_user_agent(env_file.as_ref()) else {
         return source_error("SEC_USER_AGENT_MISSING");
     };
     let runtime = match runtime() {
@@ -2246,10 +2252,19 @@ fn sec_facts(mut args: impl Iterator<Item = String>) -> ExitCode {
     let throttle = Throttle::shared();
     let outcome = runtime.block_on(async {
         let (filings, index_calls, index_failed) =
-            recent_reports(&client, user_agent, &throttle, today).await;
+            recent_reports(&client, &user_agent, &throttle, today).await;
         let asks = plan(&filers, &held, &filings, today);
         let budget = max_calls.saturating_sub(index_calls);
-        let done = run(&lake, &client, user_agent, &throttle, &asks, budget, now_ns).await;
+        let done = run(
+            &lake,
+            &client,
+            &user_agent,
+            &throttle,
+            &asks,
+            budget,
+            now_ns,
+        )
+        .await;
         (filings.len(), index_calls, index_failed, asks, done)
     });
     let (reports, index_calls, index_failed, asks, done) = outcome;
@@ -2275,6 +2290,185 @@ fn sec_facts(mut args: impl Iterator<Item = String>) -> ExitCode {
                 })
             );
             if done.failed.is_empty() && done.stopped.is_none() && index_failed.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            }
+        }
+        Err(why) => lake_error(why),
+    }
+}
+
+/// `sec-filings` (module doc, `stock_filings::sec_filings`): exit 0 = done (a `--max-calls`,
+/// `--max-mb` or deadline stop included — the rest is the next run's) · 2 = SEC refused the pace,
+/// a read failed, or no User-Agent · 3 = the lake · 1 = usage.
+#[allow(clippy::too_many_lines)]
+fn sec_filings(mut args: impl Iterator<Item = String>) -> ExitCode {
+    use stock_filings::sec_facts::{TIMEOUT, Throttle, filers};
+    use stock_filings::sec_filings::{
+        Ask, DAYS, Limits, Run, Why, ny_day, plan, recent_index, run,
+    };
+
+    let (mut data_root, mut env_file, mut days) = (None::<PathBuf>, None::<PathBuf>, DAYS);
+    let (mut max_calls, mut max_mb, mut deadline_ns, mut dry_run) =
+        (15_000_usize, 4_000_u64, None::<i64>, false);
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--data-root" => data_root = args.next().map(PathBuf::from),
+            "--env-file" => env_file = args.next().map(PathBuf::from),
+            "--days" => match args.next().and_then(|v| v.parse::<i64>().ok()) {
+                Some(value) if (1..=3_660).contains(&value) => days = value,
+                _ => {
+                    eprintln!("--days needs 1..=3660; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--max-calls" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
+                Some(value) if value > 0 => max_calls = value,
+                _ => {
+                    eprintln!("--max-calls needs a positive count; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--max-mb" => match args.next().and_then(|v| v.parse::<u64>().ok()) {
+                Some(value) if value > 0 => max_mb = value,
+                _ => {
+                    eprintln!("--max-mb needs a positive number; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--deadline-ns" => match args.next().and_then(|v| v.parse::<i64>().ok()) {
+                Some(value) if value > 0 => deadline_ns = Some(value),
+                _ => {
+                    eprintln!("--deadline-ns needs a positive instant; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--dry-run" => dry_run = true,
+            other => {
+                eprintln!("unknown flag {other}; {USAGE}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let Some(data_root) = data_root else {
+        eprintln!("--data-root required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    let lake = data_root.join("lake").join("analysis");
+    let started = now_ns();
+    let lake_error = |why: String| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "sec-filings", "lake_error": why})
+        );
+        ExitCode::from(3)
+    };
+    let ciks = match stock_analysis::statements::us::ciks(&lake, started) {
+        Ok(ciks) => ciks,
+        Err(e) => return lake_error(e.to_string()),
+    };
+    let filers = filers(&ciks);
+    let held = match stock_analysis::sec_filings::latest_reads(&lake) {
+        Ok(held) => held,
+        Err(e) => return lake_error(e.to_string()),
+    };
+    let today = ny_day(started);
+    let floor = today - chrono::Duration::days(days - 1);
+    let by_why = |asks: &[Ask]| {
+        let mut out: BTreeMap<&str, usize> = BTreeMap::new();
+        for ask in asks {
+            *out.entry(ask.why.code()).or_default() += 1;
+        }
+        out
+    };
+    if dry_run {
+        let asks = plan(&filers, &held, &[], today, floor);
+        println!(
+            "{}",
+            serde_json::json!({
+                "producer": "sec-filings", "instruments": ciks.len(), "filers": filers.len(),
+                "held": held.len(), "floor": floor.to_string(), "planned": asks.len(),
+                "by_why": by_why(&asks), "index_read": false, "dry_run": true,
+            })
+        );
+        return ExitCode::SUCCESS;
+    }
+    let source_error = |why: &str| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "sec-filings", "error": why})
+        );
+        ExitCode::from(2)
+    };
+    // The User-Agent is read by name — the env file's, else this process's (the open_data job
+    // passes it in the environment) — and goes into the requests only; no line carries it.
+    let Some(user_agent) = sec_user_agent(env_file.as_ref()) else {
+        return source_error("SEC_USER_AGENT_MISSING");
+    };
+    let runtime = match runtime() {
+        Ok(runtime) => runtime,
+        Err(code) => return code,
+    };
+    let Ok(client) = reqwest::Client::builder().timeout(TIMEOUT).build() else {
+        return source_error("SEC_HTTP_CLIENT");
+    };
+    let throttle = Throttle::shared();
+    let limits = Limits {
+        max_calls,
+        max_bytes: max_mb.saturating_mul(1_000_000),
+        deadline_ns,
+    };
+    let (asks, done) = runtime.block_on(async {
+        let mut counts = Run::default();
+        let index = recent_index(
+            &client,
+            &user_agent,
+            &throttle,
+            today,
+            &limits,
+            &mut counts,
+            &now_ns,
+        )
+        .await;
+        let asks = plan(&filers, &held, &index, today, floor);
+        let done = run(
+            &lake,
+            &client,
+            &user_agent,
+            &throttle,
+            &asks,
+            &held,
+            floor,
+            &limits,
+            counts,
+            now_ns,
+            started,
+        )
+        .await;
+        (asks, done)
+    });
+    match done {
+        Ok(done) => {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "producer": "sec-filings", "instruments": ciks.len(), "filers": filers.len(),
+                    "held": held.len(), "floor": floor.to_string(),
+                    "index_filings": done.index_filings, "planned": done.planned,
+                    "by_why": by_why(&asks),
+                    "new_filing": asks.iter().filter(|a| a.why == Why::NewFiling).count(),
+                    "calls": done.calls, "bytes": done.bytes, "read": done.read,
+                    "pages_read": done.pages_read, "filings": done.filings,
+                    "malformed": done.malformed, "not_found": done.not_found,
+                    "failed": done.failed, "stopped": done.stopped, "left": done.left,
+                    "commits": done.commits.len(),
+                    "filings_written": done.commits.iter().filter(|c| c.1).count(),
+                    "filers_written": done.commits.iter().filter(|c| c.2).count(),
+                })
+            );
+            let capped = matches!(done.stopped, Some("MAX_CALLS" | "MAX_BYTES" | "DEADLINE"));
+            if done.failed.is_empty() && (done.stopped.is_none() || capped) {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(2)

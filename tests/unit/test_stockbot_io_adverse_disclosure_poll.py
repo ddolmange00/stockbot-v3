@@ -293,6 +293,40 @@ def test_us_universe_reads_each_filer_once_from_a_fixed_start(tmp_path: Path, mo
     assert by_id["0001067983-26-000500"]["instrument_id"] == "US-000000777"
 
 
+def test_us_universe_reads_the_version_valid_today_from_a_versions_folder(tmp_path: Path, capsys) -> None:
+    """``--universe <versions folder>`` reads the version valid today (``resolve_universe_path``), so the daily
+    universe-wide task needs no new command line when the monthly version changes; a folder with no valid version
+    stops before any call."""
+    folder = tmp_path / "us_universe"
+    folder.mkdir()
+    for valid_from, members in (("2026-09-01", ["OLD"]), ("2026-10-06", ["AAPL", "MSFT"])):
+        (folder / f"US_LIQUIDITY_FLOOR@{valid_from}.json").write_text(json.dumps({
+            "schema": "stockbot_universe.v1", "universe_id": "US_LIQUIDITY_FLOOR", "valid_from": valid_from,
+            "members": [{"symbol": s} for s in members],
+        }), encoding="utf-8")
+    common = ["--market", "US", "--us-since", "2026-10-01", "--lake-root", str(tmp_path / "lake" / "canonical"),
+              "--symbol-master", str(tmp_path / "master"), "--state-dir", str(tmp_path / "state"), "--no-gc"]
+    calls: list[str] = []
+
+    def sec(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(500)
+
+    with httpx.Client(transport=httpx.MockTransport(sec)) as client:
+        code = job.main([*common, "--universe", str(folder), "--dry-run"], client=client, environ={},
+                        now_ns=lambda: RUN)
+    summary = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert summary["universe"] == [
+        {"path": str(folder), "version": "US_LIQUIDITY_FLOOR@2026-10-06.json", "members": 2}
+    ]
+    assert code != 0 and calls == [], "no lake, no User-Agent: nothing asked"
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    code = job.main([*common, "--universe", str(empty), "--dry-run"], environ={}, now_ns=lambda: RUN)
+    summary = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert code == job.EXIT_SOURCE and summary["error"].startswith("universe unreadable")
+
+
 def test_no_targets_calls_nothing(tmp_path: Path) -> None:
     hd = tmp_path / "hd.json"
     hd.write_text(json.dumps({"schema": "hot_demand.v1", "produced_at_ns": RUN, "producer": "x",
