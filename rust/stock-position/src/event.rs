@@ -355,6 +355,31 @@ pub enum PositionEvent {
         /// The new legs, highest first.
         legs: Vec<RevisedLeg>,
     },
+    /// FLOW-1018 §1-7: the lot's price first reached TP1 — `qty` of its shares (half) are
+    /// guarded at `line` (`TP1 − ⌈0.3·D⌉`, [`crate::Tp1Guard`]). Refused on a lot that is closed,
+    /// recovering or not `OPEN` (a sale works), while a buy of it works (its entry or a leg — the
+    /// quantity would still move), with a guard already set, a quantity outside `[1, held − 1]`,
+    /// a line off the lot's price grid or not over its stop, or no link.
+    Tp1GuardSet {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// The guarded shares.
+        qty: Qty,
+        /// Their stop.
+        line: Price,
+        /// The decision's tape link id (the TP1 touch); required.
+        link: String,
+    },
+    /// FLOW-1018 §1-7: the registered sale `order_id` sells the guarded shares — the guard's stop
+    /// sale or TP2 — so its fills leave the guard ([`crate::Tp1Guard`]). Refused without a guard,
+    /// for an order that is no working sale of the lot or sells more than the guard holds, and
+    /// while another sale is bound to the guard.
+    Tp1GuardOrder {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// The bound sale.
+        order_id: OrderId,
+    },
     /// Someone asked to cancel a working buy order — a planned rung's, or the
     /// lot's entry order.
     CancelRequested {
@@ -455,6 +480,8 @@ impl PositionEvent {
             | PositionEvent::RungDiscarded { ordering, .. }
             | PositionEvent::RungRearmed { ordering, .. }
             | PositionEvent::LadderRevised { ordering, .. }
+            | PositionEvent::Tp1GuardSet { ordering, .. }
+            | PositionEvent::Tp1GuardOrder { ordering, .. }
             | PositionEvent::CancelRequested { ordering, .. }
             | PositionEvent::ExitRequested { ordering, .. }
             | PositionEvent::SleeveChangeRequested { ordering, .. }
@@ -483,6 +510,8 @@ impl PositionEvent {
             PositionEvent::RungDiscarded { .. } => "RUNG_DISCARDED",
             PositionEvent::RungRearmed { .. } => "RUNG_REARMED",
             PositionEvent::LadderRevised { .. } => "LADDER_REVISED",
+            PositionEvent::Tp1GuardSet { .. } => "TP1_GUARD_SET",
+            PositionEvent::Tp1GuardOrder { .. } => "TP1_GUARD_ORDER",
             PositionEvent::CancelRequested { .. } => "CANCEL_REQUESTED",
             PositionEvent::ExitRequested { .. } => "EXIT_REQUESTED",
             PositionEvent::SleeveChangeRequested { .. } => "SLEEVE_CHANGE_REQUESTED",

@@ -2232,6 +2232,64 @@ pub struct EntryOpen {
     pub clock_ns: i64,
 }
 
+/// FLOW-1018 §1-7 (정민님 2026-10-18 #7; lead T1.7 decision: one lot, the TP1 guard): once the
+/// lot's price first reached TP1, `qty` of its shares — half, the part TP2 takes — are protected
+/// at `line` (`TP1 − ⌈0.3·D⌉`): a second stop for that part, at or under which those shares leave
+/// as a protective sale, while the lot's own stop stays the stop of every share. The 1R and the
+/// open risk stay measured on the lot's stop — the guard is never room for an add. Set once
+/// ([`crate::PositionEvent::Tp1GuardSet`]). Its shares leave it only through the sale bound to it
+/// ([`crate::PositionEvent::Tp1GuardOrder`] — its stop sale or TP2): a partial fill leaves the
+/// rest guarded at the same line. Any other sale takes the structural shares first, so the guard
+/// keeps `min(qty, held)` — once the lot is down to it, `line` is the stop of all it holds.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tp1Guard {
+    qty: Qty,
+    line: Price,
+    /// The working sale of the guarded shares, while one works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    order: Option<OrderId>,
+}
+
+impl Tp1Guard {
+    /// A guard of `qty` whole shares at `line`, its sale `order` when one works.
+    ///
+    /// # Errors
+    ///
+    /// [`PositionError::InvalidField`] for a quantity that is not a positive whole number of
+    /// shares or a line that is not positive.
+    pub fn new(qty: Qty, line: Price, order: Option<OrderId>) -> Result<Tp1Guard, PositionError> {
+        if qty.scale() != 0 || qty.raw() <= 0 {
+            return Err(PositionError::invalid_field(
+                "tp1_guard.qty",
+                "must be a positive whole number of shares",
+            ));
+        }
+        if line.raw() <= 0 {
+            return Err(PositionError::invalid_field(
+                "tp1_guard.line",
+                "must be positive",
+            ));
+        }
+        Ok(Tp1Guard { qty, line, order })
+    }
+
+    /// The guarded shares.
+    pub const fn qty(&self) -> Qty {
+        self.qty
+    }
+
+    /// Their stop: at or under it they leave.
+    pub const fn line(&self) -> Price {
+        self.line
+    }
+
+    /// The working sale bound to them.
+    pub fn order(&self) -> Option<&OrderId> {
+        self.order.as_ref()
+    }
+}
+
 /// One position lot: immutable, advanced only through
 /// [`crate::reduce_position`].
 ///
@@ -2284,6 +2342,8 @@ pub struct PositionState {
     /// up to the confirmed shares goes, no new buy does until each resolves.
     /// Empty everywhere else, and then omitted from the wire.
     unknown_buys: BTreeSet<OrderId>,
+    /// The TP1 guard, once set ([`Tp1Guard`]).
+    tp1_guard: Option<Tp1Guard>,
     last_event_seq: OrderingKey,
 }
 
@@ -2327,6 +2387,10 @@ struct PositionStateWire {
     /// unknown buy keeps its bytes (and every replay digest over them).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     unknown_buys: BTreeSet<OrderId>,
+    /// Absent before FLOW-1018 §1-7 and omitted while unset, so a lot without a guard keeps its
+    /// bytes (the open Shadow lots restore as they were).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tp1_guard: Option<Tp1Guard>,
     last_event_seq: OrderingKey,
 }
 
@@ -2356,6 +2420,7 @@ impl From<PositionState> for PositionStateWire {
             pending: state.pending,
             rebases: state.rebases,
             unknown_buys: state.unknown_buys,
+            tp1_guard: state.tp1_guard,
             last_event_seq: state.last_event_seq,
         }
     }
@@ -2389,6 +2454,7 @@ impl TryFrom<PositionStateWire> for PositionState {
             pending: wire.pending,
             rebases: wire.rebases,
             unknown_buys: wire.unknown_buys,
+            tp1_guard: wire.tp1_guard,
             last_event_seq: wire.last_event_seq,
         };
         state.check_restored()?;
@@ -2527,6 +2593,7 @@ impl PositionState {
             pending: FillLedger::new(),
             rebases: Vec::new(),
             unknown_buys: BTreeSet::new(),
+            tp1_guard: None,
             last_event_seq: opened_at_seq,
         };
         crate::safety::check_state_wellformed(&state)?;
@@ -2724,6 +2791,7 @@ impl PositionState {
             pending: FillLedger::new(),
             rebases: Vec::new(),
             unknown_buys: BTreeSet::new(),
+            tp1_guard: None,
             last_event_seq: opened_at_seq,
         };
         crate::safety::check_state_wellformed(&state)?;
@@ -3237,6 +3305,19 @@ impl PositionState {
     pub(crate) fn with_unknown_buys(&self, unknown_buys: BTreeSet<OrderId>) -> PositionState {
         PositionState {
             unknown_buys,
+            ..self.clone()
+        }
+    }
+
+    /// The TP1 guard, once set (FLOW-1018 §1-7, [`Tp1Guard`]).
+    pub fn tp1_guard(&self) -> Option<&Tp1Guard> {
+        self.tp1_guard.as_ref()
+    }
+
+    /// The reducer's, never a policy's (`check_policy_scope`).
+    pub(crate) fn with_tp1_guard(&self, tp1_guard: Option<Tp1Guard>) -> PositionState {
+        PositionState {
+            tp1_guard,
             ..self.clone()
         }
     }

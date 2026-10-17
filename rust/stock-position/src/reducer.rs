@@ -68,7 +68,7 @@ use crate::safety::{check_invariants_rearming, check_policy_scope, check_state_w
 use crate::state::{
     BasisRebase, ExitOrder, FillId, KillState, LadderRung, LotOrigin, OrderId, OrderProgress,
     PlannedLadder, PositionPhase, PositionState, QtyFactor, RebaseCorrection, RebaseStatus, RungId,
-    RungKind, RungStatus, Sleeve, ceil_div, checked_mul_qty_price,
+    RungKind, RungStatus, Sleeve, Tp1Guard, ceil_div, checked_mul_qty_price,
 };
 use stock_domain::time::OrderingKey;
 
@@ -116,7 +116,7 @@ pub fn reduce_position(
         next = reaped;
         intents.extend(reaps);
     }
-    let next = prune_unknown_buys(settle_protection(next), event);
+    let next = settle_guard(state, prune_unknown_buys(settle_protection(next), event))?;
     let rearmed = match event {
         PositionEvent::RungRearmed { tranche_idx, .. } => Some(*tranche_idx),
         _ => None,
@@ -219,6 +219,39 @@ fn reap_working_buys(
 /// covers every way into `EXITING` — the policy, a reconciliation, a human —
 /// and a breach tick that arrives while the exit is working can no longer arm
 /// a deadline the clock would answer with another exit.
+/// FLOW-1018 §1-7: the TP1 guard after an event ([`Tp1Guard`]) — the shares its bound sale sold
+/// leave it (counted on the order's own `filled`, a named fill or a reconciliation alike); any
+/// other change of the lot's quantity takes the structural shares first, so it keeps
+/// `min(qty, held)`; the bound sale no longer working unbinds; none left, or the lot done, ends it.
+fn settle_guard(prev: &PositionState, next: PositionState) -> Result<PositionState, PositionError> {
+    let Some(guard) = next.tp1_guard().cloned() else {
+        return Ok(next);
+    };
+    let filled = |state: &PositionState, id: &OrderId| {
+        state
+            .exit_orders()
+            .get(id)
+            .map_or(0, |sale| sale.filled().raw())
+    };
+    let sold = guard.order().map_or(0, |id| {
+        filled(&next, id).saturating_sub(filled(prev, id)).max(0)
+    });
+    let kept = guard.qty().raw().saturating_sub(sold).min(next.qty().raw());
+    if kept <= 0 || next.phase().is_terminal() {
+        return Ok(next.with_tp1_guard(None));
+    }
+    let order = guard
+        .order()
+        .filter(|id| {
+            next.exit_orders()
+                .get(*id)
+                .is_some_and(|sale| sale.outstanding_raw() > 0)
+        })
+        .cloned();
+    let guard = Tp1Guard::new(Qty::new(kept, 0)?, guard.line(), order)?;
+    Ok(next.with_tp1_guard(Some(guard)))
+}
+
 fn settle_protection(next: PositionState) -> PositionState {
     if next.phase() == PositionPhase::Exiting && next.protection_due_ns().is_some() {
         next.with_protection_due(None)
@@ -287,6 +320,10 @@ fn apply_mechanical(
             ..
         } => on_ladder_revised(state, scenario_revision_link, legs),
         PositionEvent::ExitRequested { reason, .. } => on_exit_requested(state, *reason),
+        PositionEvent::Tp1GuardSet {
+            qty, line, link, ..
+        } => on_tp1_guard_set(state, *qty, *line, link),
+        PositionEvent::Tp1GuardOrder { order_id, .. } => on_tp1_guard_order(state, order_id),
         PositionEvent::SleeveChangeRequested { to, .. } => on_sleeve_change(state, *to, ctx),
         PositionEvent::ExitOrderSubmitted {
             order_id,
@@ -649,6 +686,118 @@ fn average(cost: Money, qty: Qty) -> Result<Price, PositionError> {
 
 /// The plan on the new price basis: stops up, mark and triggers to nearest, planned
 /// sizes of unsent rungs scaled (module doc of [`on_corporate_action`]).
+/// FLOW-1018 §1-7: the TP1 guard set (`Tp1GuardSet`, module doc of [`Tp1Guard`]).
+fn on_tp1_guard_set(
+    state: &PositionState,
+    qty: Qty,
+    line: Price,
+    link: &str,
+) -> Result<Mechanical, PositionError> {
+    refuse_if_closed(state)?;
+    refuse_if_unknown(state)?;
+    if state.phase() != PositionPhase::Open {
+        return Err(PositionError::invalid_field(
+            "tp1_guard",
+            "the lot is not OPEN (a sale works)",
+        ));
+    }
+    if state.tp1_guard().is_some() {
+        return Err(PositionError::invalid_field("tp1_guard", "already set"));
+    }
+    if link.is_empty() || link.len() > 512 {
+        return Err(PositionError::invalid_field(
+            "tp1_guard.link",
+            "must be 1 to 512 bytes",
+        ));
+    }
+    let buying = state.entry().is_some_and(|entry| entry.status().is_open())
+        || state
+            .ladder()
+            .rungs()
+            .iter()
+            .any(|rung| rung.status().is_open());
+    if buying || state.has_unknown_buy() {
+        return Err(PositionError::invalid_field(
+            "tp1_guard",
+            "a buy of the lot works: its quantity would still move",
+        ));
+    }
+    if state
+        .exit_orders()
+        .values()
+        .any(|sale| sale.outstanding_raw() > 0)
+    {
+        return Err(PositionError::invalid_field("tp1_guard", "a sale works"));
+    }
+    if qty.scale() != 0 || qty.raw() < 1 || qty.raw() >= state.qty().raw() {
+        return Err(PositionError::invalid_field(
+            "tp1_guard.qty",
+            "must be a whole number of shares in [1, held - 1]",
+        ));
+    }
+    if line.scale() != state.avg_price().scale() {
+        return Err(PositionError::ScaleMismatch("tp1_guard.line"));
+    }
+    if state.stop().is_none_or(|stop| line.raw() <= stop.raw()) {
+        return Err(PositionError::invalid_field(
+            "tp1_guard.line",
+            "must be over the lot's stop",
+        ));
+    }
+    let guard = Tp1Guard::new(qty, line, None)?;
+    Ok((
+        state.with_tp1_guard(Some(guard)),
+        Vec::new(),
+        ReasonCode::Tp1GuardSet,
+    ))
+}
+
+/// FLOW-1018 §1-7: a registered sale bound to the TP1 guard (`Tp1GuardOrder`).
+fn on_tp1_guard_order(
+    state: &PositionState,
+    order_id: &OrderId,
+) -> Result<Mechanical, PositionError> {
+    refuse_if_closed(state)?;
+    refuse_if_unknown(state)?;
+    let Some(guard) = state.tp1_guard() else {
+        return Err(PositionError::invalid_field("tp1_guard", "no guard is set"));
+    };
+    match guard.order() {
+        Some(bound) if bound == order_id => {
+            return Ok((state.clone(), Vec::new(), ReasonCode::NoChange));
+        }
+        Some(_) => {
+            return Err(PositionError::invalid_field(
+                "tp1_guard.order",
+                "another sale is bound to the guard",
+            ));
+        }
+        None => {}
+    }
+    let Some(sale) = state
+        .exit_orders()
+        .get(order_id)
+        .filter(|sale| sale.outstanding_raw() > 0)
+    else {
+        return Err(PositionError::invalid_field(
+            "tp1_guard.order",
+            "no working sale of the lot",
+        ));
+    };
+    if sale.qty().raw() > guard.qty().raw() {
+        return Err(PositionError::invalid_field(
+            "tp1_guard.order",
+            "sells more than the guard holds",
+        ));
+    }
+    let bound = Tp1Guard::new(guard.qty(), guard.line(), Some(order_id.clone()))?;
+    Ok((
+        state.with_tp1_guard(Some(bound)),
+        Vec::new(),
+        ReasonCode::Tp1GuardOrderBound,
+    ))
+}
+
 fn rebase_prices(state: &PositionState, factor: QtyFactor) -> Result<PositionState, PositionError> {
     let stop = state
         .stop()
@@ -671,6 +820,22 @@ fn rebase_prices(state: &PositionState, factor: QtyFactor) -> Result<PositionSta
     let mut next = state.with_stops(stop, initial).with_ladder(ladder);
     if let Some(mark) = state.mark() {
         next = next.with_mark(factor.price(mark, RoundMode::Nearest)?);
+    }
+    // FLOW-1018 §1-7: the TP1 guard on the new basis — its line as the stop (rounded up), its
+    // shares as the lot's (whole shares kept; none kept ends it). No sale works across a rebase
+    // (`rebase_preconditions`), so none is bound.
+    if let Some(guard) = state.tp1_guard() {
+        let (kept, _) = factor.shares(guard.qty().raw())?;
+        let rebased = if kept > 0 {
+            Some(Tp1Guard::new(
+                Qty::new(kept, 0)?,
+                factor.price(guard.line(), RoundMode::Up)?,
+                None,
+            )?)
+        } else {
+            None
+        };
+        next = next.with_tp1_guard(rebased);
     }
     Ok(next)
 }
