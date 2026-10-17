@@ -90,6 +90,7 @@ pub mod rest;
 pub mod rest_coverage;
 pub mod retired_gc;
 pub mod schedule;
+pub mod investor_intraday;
 pub mod sector_index;
 pub mod session;
 pub mod tape;

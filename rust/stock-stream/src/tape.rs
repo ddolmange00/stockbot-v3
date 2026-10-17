@@ -2155,6 +2155,10 @@ pub enum TapeEvent {
     SectorIndexes(Vec<crate::sector_index::SectorIndexCommitUnit>),
     /// The industry index poll's health after a sweep.
     SectorIndexesView(crate::sector_index::SectorIndexView),
+    /// Intraday investor rows to commit (`crate::investor_intraday`, the KR poll beside the index one).
+    InvestorIntraday(Vec<crate::investor_intraday::InvestorCommitUnit>),
+    /// The intraday investor poll's health after a sweep.
+    InvestorIntradayView(crate::investor_intraday::InvestorIntradayView),
     /// The pending-entry book poll's health after a sweep
     /// (`crate::pending_book`; its books arrive as [`TapeEvent::Rows`]).
     PendingView(crate::pending_book::PendingBookView),

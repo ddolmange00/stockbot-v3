@@ -144,6 +144,15 @@ pub enum StreamError {
         reason: String,
     },
 
+    /// A polled intraday investor answer could not be turned into
+    /// `investor_intraday.v1` rows, or a committed row breaks that contract
+    /// (`crate::investor_intraday`, DESK-1018 §5.1).
+    #[error("investor intraday row: {reason}")]
+    InvestorIntradayRow {
+        /// Why the row was refused.
+        reason: String,
+    },
+
     /// A daily credit balance answer could not be turned into a
     /// `credit_balance.v1` row, or a committed row breaks that contract
     /// (`crate::credit_balance`, SB-64).
@@ -263,6 +272,7 @@ impl StreamError {
             StreamError::ViRow { .. } => "VI_ROW",
             StreamError::RankRow { .. } => "RANK_ROW",
             StreamError::SectorIndexRow { .. } => "SECTOR_INDEX_ROW",
+            StreamError::InvestorIntradayRow { .. } => "INVESTOR_INTRADAY_ROW",
             StreamError::CreditBalanceRow { .. } => "CREDIT_BALANCE_ROW",
             StreamError::CoverageRow { .. } => "COVERAGE_ROW",
             StreamError::RestCoverageRow { .. } => "REST_COVERAGE_ROW",
