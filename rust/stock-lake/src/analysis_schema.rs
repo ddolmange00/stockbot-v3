@@ -1242,8 +1242,8 @@ pub fn sec_filings_schema_v1() -> Schema {
 /// * Coverage — what `sec_filings` holds of the filer's list after the read: `covered_from` = the
 ///   earliest filing day from which every filing SEC listed by `read_at_ns` is held (the recent
 ///   block and the older pages read, joined to the previous read's coverage when they meet; null
-///   when the filer has no filing); `history_complete` = no older page is left unread (the whole
-///   list is held). `recent_count`, `pages` (the older pages the answer names) and `pages_read`
+///   when none is established — the filer has no filing, or the read met an entry it could not
+///   keep); `history_complete` = no older page is left unread (the whole list is held). `recent_count`, `pages` (the older pages the answer names) and `pages_read`
 ///   say how it was read.
 /// * Commit key = (`cik`, `read_at_ns`); a read is never replaced.
 /// * `source_id` = `sec_submissions`; `collected_at_ns` the run.
