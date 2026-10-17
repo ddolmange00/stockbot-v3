@@ -1372,7 +1372,8 @@ export interface ScenarioCard {
 
 export interface InstrumentTimelineRow {
   at: string;
-  kind: 'CANDIDATE' | 'NO_TRADE';
+  /** 후보 상태 전이만(2026-10-18 — 미진입 결정은 `no_trades` 한 곳, DESK-1018 §3.4). */
+  kind: 'CANDIDATE';
   candidate_id: string;
   strategy_id: string | null;
   state: string | null;
@@ -1482,7 +1483,7 @@ function parseTimelineRow(value: unknown, path: string): InstrumentTimelineRow {
   const reasons = has(o, 'reasons', path);
   return {
     at: time(has(o, 'at', path), `${path}.at`),
-    kind: oneOf(has(o, 'kind', path), `${path}.kind`, ['CANDIDATE', 'NO_TRADE'] as const),
+    kind: oneOf(has(o, 'kind', path), `${path}.kind`, ['CANDIDATE'] as const),
     candidate_id: str(has(o, 'candidate_id', path), `${path}.candidate_id`),
     strategy_id: strOrNull(has(o, 'strategy_id', path), `${path}.strategy_id`),
     state: strOrNull(has(o, 'state', path), `${path}.state`),

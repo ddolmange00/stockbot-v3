@@ -3,7 +3,8 @@
    * 봇 판단 절(2026-10-14 개편 — 옛 시나리오 탭 + 종목 요약의 계획 상세 · 러너 게이트 줄) — 이 종목에 대해 봇이 무엇을 기다리고 무엇을 했나.
    * 순서: 지금 계획 상세(손절·사다리·손익·만료 줄 + 펼침 — 요약 3줄은 첫 화면이 그린다) → 러너 게이트 지금 → 규칙 기반 전망(분석용 —
    * 옛 종합 전망의 패턴 · 시나리오 · 꿀종목 + 근거) → 열린 시나리오(러너 카드,
-   * 없으면 [시나리오 보기] 분석용 요청) → 열린 후보·최근 종결 → 상태 전이 타임라인 → 미진입 기록(접힘).
+   * 없으면 [시나리오 보기] 분석용 요청) → 열린 후보·최근 종결 → 상태 전이 타임라인(후보 상태만) → 미진입 기록(접힘 — 미진입은 여기 한 곳,
+   * 같은 후보·같은 사유가 연달으면 ×N 한 줄, 2026-10-18 DESK-1018 §3.4).
    * 값은 러너 원천(`ui.runtime_instrument.v1`)과 계획(`ui.symbol_plan.v1`) 그대로 — 판정을 만들지 않는다. 판단 층(de)의 기계 상태·마지막 결정 행·
    * 원자 참/거짓/모름(JudgeView, runtime 세대 26)은 이 절 맨 위의 봇 판단 표(G13, blocks/JudgeTable) — 마지막 결정과 기다리는 원자는
    * 판단 층 효과기가 결정마다 남긴 것(de c800a3a93), 기다림은 마지막으로 판단한 사건 기준.
@@ -29,6 +30,7 @@
   import RunnerGateLine from '../RunnerGateLine.svelte';
   import ScenarioCard from '../ScenarioCard.svelte';
   import ScenarioOnDemand from '../ScenarioOnDemand.svelte';
+  import { foldNoTrades } from '../noTradeFold';
 
   let {
     market,
@@ -118,12 +120,8 @@
       {#each b.timeline as t, i (i)}
         <li class="tl">
           <span class="tm tnum">{kstStamp(t.at, now.minute)}</span>
-          {#if t.kind === 'CANDIDATE'}
-            <span><Term domain="candidateState" code={t.state} />{#if t.terminal_reason} · <Term domain="terminal" code={t.terminal_reason} />{/if}</span>
-            <span class="dim"><Term domain="strategy" code={t.strategy_id} /></span>
-          {:else}
-            <span>미진입 — {(t.reasons ?? []).map((x) => say('noTrade', x, x)).join(' · ')}</span>
-          {/if}
+          <span><Term domain="candidateState" code={t.state} />{#if t.terminal_reason} · <Term domain="terminal" code={t.terminal_reason} />{/if}</span>
+          <span class="dim"><Term domain="strategy" code={t.strategy_id} /></span>
         </li>
       {:else}
         <li class="dim">{unread ? '러너 기록을 읽지 못함' : '러너가 찍은 전이 없음'}</li>
@@ -133,10 +131,11 @@
     <details class="fold">
       <summary>미진입 기록 {b.no_trades_total_count}건</summary>
       <ul class="rows">
-        {#each b.no_trades as r (r.candidate_id + (r.decided_at ?? ''))}
+        {#each foldNoTrades(b.no_trades) as f (f.row.candidate_id + (f.row.decided_at ?? '') + f.count)}
+          {@const r = f.row}
           <li class="nt">
-            <span class="tm tnum">{r.decided_at ? kstStamp(r.decided_at, now.minute) : '시각 없음'}</span>
-            <span>{r.reasons.map((x) => say('noTrade', x, x)).join(' · ')}</span>
+            <span class="tm tnum">{#if f.count > 1}{f.first_at ? kstStamp(f.first_at, now.minute) : '시각 없음'}–{f.last_at ? kstStamp(f.last_at, now.minute) : '시각 없음'}{:else}{r.decided_at ? kstStamp(r.decided_at, now.minute) : '시각 없음'}{/if}</span>
+            <span>{r.reasons.map((x) => say('noTrade', x, x)).join(' · ')}{#if f.count > 1} <span class="dim">×{f.count}</span>{/if}</span>
             <span class="dim"><Term domain="dataQuality" code={r.data_quality} />{r.missing_condition ? ` · 빠진 조건 ${r.missing_condition}` : ''}</span>
           </li>
         {:else}

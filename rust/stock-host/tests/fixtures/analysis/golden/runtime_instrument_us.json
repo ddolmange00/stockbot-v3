@@ -419,32 +419,13 @@
     "symbol": "NVDA",
     "timeline": [
       {
-        "at": "2023-11-14T19:13:20.000000Z",
-        "candidate_id": "NVDA:S04@1.0.0:base-1:DAYS:1",
-        "kind": "NO_TRADE",
-        "reasons": [
-          "DATA_NOT_READY"
-        ],
-        "state": null,
-        "state_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "미진입 결정 행 — 후보 상태·전략은 같은 후보 id 의 후보 상태 행에"
-        },
-        "strategy_id": null,
-        "strategy_id_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "미진입 결정 행 — 후보 상태·전략은 같은 후보 id 의 후보 상태 행에"
-        },
-        "terminal_reason": null
-      },
-      {
         "at": "2023-11-14T18:13:20.000000Z",
         "candidate_id": "NVDA:S04@1.0.0:base-2:DAYS:1",
         "kind": "CANDIDATE",
         "reasons": null,
         "reasons_blank_reason": {
           "code": "NOT_APPLICABLE",
-          "text": "후보 상태 행 — 미진입 사유(reasons)는 미진입(NO_TRADE) 행에만"
+          "text": "후보 상태 행 — 미진입 사유는 미진입 기록(no_trades) 한 곳에만"
         },
         "state": "CLOSED",
         "strategy_id": "S04",
@@ -457,7 +438,7 @@
         "reasons": null,
         "reasons_blank_reason": {
           "code": "NOT_APPLICABLE",
-          "text": "후보 상태 행 — 미진입 사유(reasons)는 미진입(NO_TRADE) 행에만"
+          "text": "후보 상태 행 — 미진입 사유는 미진입 기록(no_trades) 한 곳에만"
         },
         "state": "SCENARIO_READY",
         "strategy_id": "S04",
@@ -470,7 +451,7 @@
         "reasons": null,
         "reasons_blank_reason": {
           "code": "NOT_APPLICABLE",
-          "text": "후보 상태 행 — 미진입 사유(reasons)는 미진입(NO_TRADE) 행에만"
+          "text": "후보 상태 행 — 미진입 사유는 미진입 기록(no_trades) 한 곳에만"
         },
         "state": "OBSERVING",
         "strategy_id": "S04",
@@ -483,7 +464,7 @@
         "reasons": null,
         "reasons_blank_reason": {
           "code": "NOT_APPLICABLE",
-          "text": "후보 상태 행 — 미진입 사유(reasons)는 미진입(NO_TRADE) 행에만"
+          "text": "후보 상태 행 — 미진입 사유는 미진입 기록(no_trades) 한 곳에만"
         },
         "state": "DISCOVERED",
         "strategy_id": "S04",
@@ -496,7 +477,7 @@
         "reasons": null,
         "reasons_blank_reason": {
           "code": "NOT_APPLICABLE",
-          "text": "후보 상태 행 — 미진입 사유(reasons)는 미진입(NO_TRADE) 행에만"
+          "text": "후보 상태 행 — 미진입 사유는 미진입 기록(no_trades) 한 곳에만"
         },
         "state": "DISCOVERED",
         "strategy_id": "S04",
