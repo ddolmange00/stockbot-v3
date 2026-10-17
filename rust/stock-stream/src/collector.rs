@@ -18,6 +18,8 @@
 //!                                    board, every 60 s, on the tape's client (`rank_snap`)
 //!                                 sector_index::run ── KR the 46 KIS industry indexes and
 //!                                    0001/1001, US the 11 SPDRs, SPY and QQQ, every 60 s (`sector_index_snap`, SB-64)
+//!                                 investor_intraday::run ── KR the tape's first 60 targets, three KIS
+//!                                    investor TRs each, every 5 min (`investor_intraday`, DESK-1018 §5.1)
 //!                                 pending_book::run ── a REST book every 10 s of each PENDING_ENTRY
 //!                                    candidate the socket did not take, on the tape's client
 //!                       at the window's end: close the open second, commit, close the socket
@@ -156,6 +158,9 @@ use crate::error::StreamError;
 use crate::held_lane::{HeldLaneConfig, HeldLaneInput, HeldLaneView, LaneGates, held_targets};
 use crate::hot::{HotConfig, HotSet, HotUpdate, UsVenue, is_krx_short_code};
 use crate::hot_demand::{HOT_DEMAND_STALE_NS, HotDemandDocument};
+use crate::investor_intraday::{
+    InvestorCommitUnit, InvestorIntradayPoll, InvestorIntradayView, InvestorIntradayWriter,
+};
 use crate::lake_gc::{self, PinAuthority};
 use crate::live::demand::{UiDemandKind, UiWatch, read_watches};
 use crate::live::sweep::{QuietWindow, SweepConfig, SweepView};
@@ -682,6 +687,12 @@ pub struct CollectorSnapshot {
     pub sector_indexes: Option<SectorIndexView>,
     /// Industry index rows committed, this process.
     pub sector_index_rows_committed: u64,
+    /// The KR session's intraday investor poll (`crate::investor_intraday`, DESK-1018 §5.1): it
+    /// runs beside the index poll over the tape's targets; `None` outside a KR window, without
+    /// `--rest-tape`, or before its first sweep.
+    pub investor_intraday: Option<InvestorIntradayView>,
+    /// Intraday investor rows committed, this process.
+    pub investor_rows_committed: u64,
     /// The pending-entry book poll (`crate::pending_book`): the runner's
     /// `PENDING_ENTRY` candidates the socket did not take; `None` outside a
     /// window or without `--rest-tape`, or before its first sweep.
@@ -827,6 +838,10 @@ struct Collector {
     rank_rows_committed: u64,
     sector_index_view: Option<SectorIndexView>,
     sector_index_rows_committed: u64,
+    /// The intraday investor poll's targets: the tape's KR targets, in its order.
+    investor_targets: Vec<String>,
+    investor_view: Option<InvestorIntradayView>,
+    investor_rows_committed: u64,
     /// The pending-entry book poll's targets, from the last allocation.
     pending_targets: Vec<TapeTarget>,
     pending_view: Option<PendingBookView>,
@@ -915,6 +930,8 @@ struct TapeLink {
     plan_second: Option<watch::Sender<Vec<TapeTarget>>>,
     /// The VI poll's targets (a KR session's; empty elsewhere).
     vi_plan: watch::Sender<Vec<String>>,
+    /// The intraday investor poll's targets (a KR session's; empty elsewhere).
+    investor_plan: watch::Sender<Vec<String>>,
     /// The pending-entry book poll's targets; changed only when they change.
     pending_plan: watch::Sender<Vec<TapeTarget>>,
     handle: tokio::task::JoinHandle<Result<(), StreamError>>,
@@ -1013,6 +1030,8 @@ impl Collector {
             rank_rows_committed: self.rank_rows_committed,
             sector_indexes: self.sector_index_view.clone(),
             sector_index_rows_committed: self.sector_index_rows_committed,
+            investor_intraday: self.investor_view.clone(),
+            investor_rows_committed: self.investor_rows_committed,
             pending_books: self.pending_view.clone(),
             live: self.live.as_ref().map(|link| {
                 let mut view = link.view.borrow().clone();
@@ -1445,6 +1464,15 @@ impl Collector {
         };
         self.placements = crate::placement::placements(&demands, &update, polled);
         self.vi_targets = vi_targets(market, &demands, &desk_demands);
+        // The investor poll follows the tape's KR targets in the tape's order (DESK-1018 §5.1).
+        self.investor_targets = if market == MarketId::Kr {
+            self.tape_targets
+                .iter()
+                .map(|target| target.instrument_id.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         self.pending_targets = pending_book_targets(hot, &demands, &update);
         self.tell_ws_held(market, desk_held);
         let mut mark = |ticker: &str, status: &'static str, detail: Option<String>| {
@@ -1531,6 +1559,7 @@ impl Collector {
         let (plan, plan_rx) =
             watch::channel(crate::tape::targets_of_key(&self.tape_targets, 0, keys));
         let (vi_plan, vi_plan_rx) = watch::channel(self.vi_targets.clone());
+        let (investor_plan, investor_plan_rx) = watch::channel(self.investor_targets.clone());
         let (pending_plan, pending_plan_rx) = watch::channel(self.pending_targets.clone());
         let (events_tx, events) = mpsc::channel(256);
         let (shutdown, shutdown_rx) = watch::channel(false);
@@ -1604,6 +1633,16 @@ impl Collector {
             events_tx.clone(),
             shutdown_rx.clone(),
         );
+        // The intraday investor poll (DESK-1018 §5.1): KR only (no US source), on the same key.
+        let investor_poll = (spec.market() == MarketId::Kr).then(|| {
+            crate::investor_intraday::run(
+                side_api.clone(),
+                InvestorIntradayPoll::new(spec.clone()),
+                investor_plan_rx,
+                events_tx.clone(),
+                shutdown_rx.clone(),
+            )
+        });
         let rank_task = async move {
             let ranks = async move {
                 match rank_poll {
@@ -1611,7 +1650,13 @@ impl Collector {
                     None => Ok(()),
                 }
             };
-            tokio::try_join!(ranks, sector_poll).map(|_| ())
+            let investors = async move {
+                match investor_poll {
+                    Some(poll) => poll.await,
+                    None => Ok(()),
+                }
+            };
+            tokio::try_join!(ranks, sector_poll, investors).map(|_| ())
         };
         let vi_task = (spec.market() == MarketId::Kr).then(|| {
             crate::vi::run(
@@ -1640,6 +1685,7 @@ impl Collector {
             plan,
             plan_second,
             vi_plan,
+            investor_plan,
             pending_plan,
             handle,
         })
@@ -1670,6 +1716,25 @@ impl Collector {
         &self,
         writer: Option<&mut RankWriter>,
         units: &[RankCommitUnit],
+    ) -> Result<u64, StreamError> {
+        let mut rows = 0_u64;
+        if let Some(writer) = writer
+            && !self.options.dry_run
+        {
+            for unit in units {
+                tokio::task::block_in_place(|| writer.commit(unit))?;
+                rows += unit.rows.len() as u64;
+            }
+        }
+        Ok(rows)
+    }
+
+    /// Commits one intraday investor sweep's units through `writer` (DESK-1018 §5.1); returns
+    /// the rows committed. A dry run (or no lake) writes and counts nothing.
+    fn commit_investors(
+        &self,
+        writer: Option<&mut InvestorIntradayWriter>,
+        units: &[InvestorCommitUnit],
     ) -> Result<u64, StreamError> {
         let mut rows = 0_u64;
         if let Some(writer) = writer
@@ -1866,14 +1931,17 @@ impl Collector {
         commit_bars(pipeline, writer, self.options.dry_run, &units)?;
         let units = pipeline.take_ready_quotes(now_ns, force)?;
         let flow = pipeline.take_ready_flow(now_ns, force)?;
+        let large = pipeline.take_ready_large(now_ns, force)?;
         match quote_writer {
             Some(writer) => {
                 commit_quotes(pipeline, Some(&mut *writer), self.options.dry_run, &units)?;
-                commit_flow(Some(writer), self.options.dry_run, &flow)
+                commit_flow(Some(&mut *writer), self.options.dry_run, &flow)?;
+                commit_large_prints(Some(writer), self.options.dry_run, &large)
             }
             None => {
                 commit_quotes(pipeline, None, self.options.dry_run, &units)?;
-                commit_flow(None, self.options.dry_run, &flow)
+                commit_flow(None, self.options.dry_run, &flow)?;
+                commit_large_prints(None, self.options.dry_run, &large)
             }
         }
     }
@@ -2035,6 +2103,16 @@ impl Collector {
             }
             _ => None,
         };
+        // The intraday investor poll's writer (DESK-1018 §5.1): every REST-tape window (KR polls).
+        let mut investor_writer = match (&self.options.lake_root, self.options.dry_run) {
+            (Some(root), false) if self.options.rest_tape.is_some() => {
+                Some(InvestorIntradayWriter::new(
+                    root.clone(),
+                    format!("stock-stream-investor-intraday-{}", std::process::id()),
+                ))
+            }
+            _ => None,
+        };
         // What the socket covered (`crate::coverage`, SB-47): intervals from
         // the session's acknowledgements, proof from the pipeline's prints.
         let mut coverage = CoverageTracker::new(market.code());
@@ -2134,6 +2212,13 @@ impl Collector {
                         Some(TapeEvent::SectorIndexesView(view)) => {
                             self.sector_index_view = Some(view);
                         }
+                        Some(TapeEvent::InvestorIntraday(units)) => {
+                            let rows = self.commit_investors(investor_writer.as_mut(), &units)?;
+                            self.investor_rows_committed += rows;
+                        }
+                        Some(TapeEvent::InvestorIntradayView(view)) => {
+                            self.investor_view = Some(view);
+                        }
                         Some(TapeEvent::PendingView(view)) => self.pending_view = Some(view),
                         // The tape ended: its session is over, or it failed.
                         None => {
@@ -2192,6 +2277,7 @@ impl Collector {
                             }
                         }
                         let _ = tape.vi_plan.send(self.vi_targets.clone());
+                        let _ = tape.investor_plan.send(self.investor_targets.clone());
                         let pending = &self.pending_targets;
                         tape.pending_plan.send_if_modified(|held| {
                             let changed = *held != *pending;
@@ -2364,10 +2450,15 @@ impl Collector {
                             self.commit_sector_indexes(sector_index_writer.as_mut(), &units)?;
                         self.sector_index_rows_committed += rows;
                     }
+                    TapeEvent::InvestorIntraday(units) => {
+                        let rows = self.commit_investors(investor_writer.as_mut(), &units)?;
+                        self.investor_rows_committed += rows;
+                    }
                     TapeEvent::View(_)
                     | TapeEvent::ViView(_)
                     | TapeEvent::RanksView(_)
                     | TapeEvent::SectorIndexesView(_)
+                    | TapeEvent::InvestorIntradayView(_)
                     | TapeEvent::PendingView(_) => {}
                 }
             }
@@ -2454,6 +2545,8 @@ impl Collector {
         self.placements = Vec::new();
         self.vi_view = None;
         self.vi_targets = Vec::new();
+        self.investor_targets = Vec::new();
+        self.investor_view = None;
         self.pending_view = None;
         self.pending_targets = Vec::new();
         self.capacity_breach = false;
@@ -2895,6 +2988,39 @@ pub fn commit_quotes(
     Ok(())
 }
 
+/// Commits the large-print units through the quote writer's large-print writer
+/// (`crate::large_prints`, DESK-1018 §5.2); a dry run or a run without a lake writes nothing and
+/// says so.
+///
+/// # Errors
+///
+/// The writer's.
+pub fn commit_large_prints(
+    writer: Option<&mut QuoteWriter>,
+    dry_run: bool,
+    units: &[crate::large_prints::LargePrintCommitUnit],
+) -> Result<(), StreamError> {
+    if units.is_empty() {
+        return Ok(());
+    }
+    match (writer, dry_run) {
+        (Some(writer), false) => {
+            for unit in units {
+                tokio::task::block_in_place(|| writer.large_mut().commit(unit))?;
+            }
+        }
+        _ => {
+            let rows: usize = units.iter().map(|unit| unit.rows.len()).sum();
+            tracing::info!(
+                rows,
+                units = units.len(),
+                "dry-run: large print rows not committed"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Commits the closed trade-flow units through the quote writer's flow writer (`crate::flow`,
 /// SB-64); a dry run or a run without a lake writes nothing and says so.
 ///
@@ -3116,6 +3242,9 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
         rank_rows_committed: 0,
         sector_index_view: None,
         sector_index_rows_committed: 0,
+        investor_targets: Vec::new(),
+        investor_view: None,
+        investor_rows_committed: 0,
         pending_targets: Vec::new(),
         pending_view: None,
         vi_rows_committed: 0,

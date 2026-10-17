@@ -928,6 +928,12 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     F1_EPISODIC_PIVOT: '에피소딕 피벗',
     F2_POST_GAP_PULLBACK: '갭 뒤 첫 이평 되돌림',
     F3_GAPDOWN_RECLAIM: '갭다운 리클레임',
+    // T1.2 (FLOW-1018 §1-2, stock-data screen/setups.rs rule .8 — 2026-10-18).
+    C7_FIB_618_RETRACE: '피보나치 0.618 되돌림 반등',
+    C8_FVG_FILL: '공정가치 갭(FVG) 채우기',
+    D4_TRENDLINE_SUPPORT: '상승 추세선 지지 반등',
+    E5_EARLY_UPTREND_BOS: '상승 초입 — 성격 변화 뒤 첫 높은 저점, 구조 돌파',
+    F4_ADVERSE_ABSORB_RECLAIM: '악재 소화 반등 — 품질 통과 회사의 악재 뒤 되찾기',
   },
   /** 셋업 진입 타이밍(STR-31 §4 — 짧은·긴 표기 모두). 러너가 어떻게 들어가는지를 한 문장으로. */
   setupTiming: {
@@ -970,6 +976,12 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     S10_WYCKOFF_SPRING: '와이코프 스프링(S10)',
     S07_EVENT_GAP_FILL: '이벤트 갭 메우기(S07)',
     S08_EVENT_CONTINUATION: '이벤트 연속(S08)',
+    S12: '구조 눌림(S12)',
+    S13: '상승 초입(S13)',
+    S14: '악재 소화 반등(S14)',
+    S12_STRUCTURE_PULLBACK: '구조 눌림(S12)',
+    S13_EARLY_UPTREND: '상승 초입(S13)',
+    S14_ADVERSE_ABSORB: '악재 소화 반등(S14)',
   },
   /** 셋업 상태(차트 겹침 — 형성 뒤 5세션까지). 버킷은 setupBucket, 러너 연결은 setupRunner. */
   setupState: {
@@ -996,6 +1008,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     INVALIDATION: '무효선 X(종가 기준)',
     HARD_STOP: '하드 손절 H(장중 즉시)',
     MA: '이동평균',
+    FIB: '피보나치 되돌림 레벨',
     BASE: '베이스',
     BOX: '박스',
     FLAG: '플래그',
@@ -1084,6 +1097,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     RECLAIM_REF: '되찾은 스윙 저점',
     GAP_DAY: '갭 날 저가',
     RECENT_LOW: '최근 저점',
+    CHOCH: '성격 변화(CHoCH) — 종가로 넘은 직전 낮은 고점',
+    EVENT_DAY: '악재 공시가 알려진 날',
   },
   /** 러너 관측(`ui.runtime_observations.v1` kind — 정합 4). */
   runnerObs: {
