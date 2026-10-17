@@ -151,7 +151,7 @@ describe('ui.runtime_candidate.v1 — 러너 기록 세 칸(골든 사본)', () 
     v.data.candidate_grade = structuredClone(S04);
     v.data.tags = {
       status: 'TAGGED',
-      rule: 'candidate-tags.2026-10-13.1',
+      rule: 'candidate-tags.2026-10-18.1',
       screened_at: '2026-10-14T00:12:00.123456Z',
       as_of_bar: '2026-10-13T00:00:00Z',
       present: [{ tag: 'TREND_TEMPLATE_NEAR', family: 'trend_template' }],
