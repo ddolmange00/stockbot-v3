@@ -17,16 +17,11 @@ use super::lot::LotCtx;
 pub(super) fn level(name: &str, c: &LotCtx<'_>, row: &FeatureRow<'_>) -> Option<Price> {
     let scale = c.lot.state.avg_price().scale();
     match name {
-        // V4 stages 1 / 1': the average plus the round trip, rounded up; a playbook variant's:
-        // the average plus its cost in bp, rounded down (pm::raise).
-        "breakeven" => match c.bar.and_then(|bar| bar.playbook.as_ref()) {
-            Some(playbook) => {
-                let average = i128::from(c.lot.state.avg_price().raw());
-                let raw = average + average * i128::from(playbook.breakeven_cost_bps) / 10_000;
-                Price::new(i64::try_from(raw).ok()?, scale).ok()
-            }
-            None => breakeven_level(c.lot.state.avg_price(), c.v4()?.breakeven_cost).ok(),
-        },
+        // V4 stages 1 / 1': the average plus the round trip, rounded up. A playbook lot has no
+        // MFE break-even any more (FLOW-1018 §1-6): its raise is the support-confirmed one below.
+        "breakeven" => breakeven_level(c.lot.state.avg_price(), c.v4()?.breakeven_cost).ok(),
+        // FLOW-1018 §1-6: the support-confirmed raise ([`protected_zone_level`]).
+        "protected_zone_lo_less_cushion" => protected_zone_level(c),
         // V4 stage 2: the daily higher low less its cushion in D1 ATR.
         "hl_less_cushion" => {
             let facts = c.bar?.ladder.unwrap_or(EMPTY_LADDER_FACTS);
@@ -92,6 +87,23 @@ pub(super) fn level(name: &str, c: &LotCtx<'_>, row: &FeatureRow<'_>) -> Option<
             .or_else(|| row.number("gap_midpoint")),
         _ => None,
     }
+}
+
+/// FLOW-1018 §1-6: the support-confirmed raise (`manage::protected_raise` — the zone breakout's
+/// `X′` over the protected zone's low less the entry's cushion, the package's `X` buffer); none
+/// without an open zone (`ProtectedZone::open`), a cushion, or at or under zero.
+pub(super) fn protected_zone_level(c: &LotCtx<'_>) -> Option<Price> {
+    let zone = c
+        .lot
+        .memory
+        .protected_zone
+        .as_ref()
+        .filter(|zone| zone.open())?;
+    let buffer = c
+        .package
+        .invalidation
+        .map_or(0, |policy| i64::from(policy.buffer_bps));
+    super::super::protected_raise(c.lot, zone, buffer)
 }
 
 /// PB-BRK B2's raise (`invalid::brk_b2`): the breakout band's floor `pivot − ⌈ATR ×

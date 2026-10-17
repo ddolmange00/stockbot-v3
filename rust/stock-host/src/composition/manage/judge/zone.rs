@@ -1079,11 +1079,8 @@ fn not_acted(machine: &str, row: &str, verb: Verb) -> ManageError {
 
 /// The breakout's `X' = max(X, ⌊band low × (1 − b)⌋)`: the broken resistance is the new support.
 fn x_prime_of(lot: &ManagedLot, lo: Price, facts: &BarFacts) -> Result<Price, ManageError> {
-    let buffer = i128::from(facts.zone.buffer_bps.unwrap_or(0));
-    let x_now = lot.memory.entry_structure_lo.map_or(i64::MIN, |x| x.raw());
-    let x_band = i64::try_from(i128::from(lo.raw()) * (10_000 - buffer) / 10_000)
-        .map_err(|_| ManageError::Internal("a zone line overflows"))?;
-    Ok(Price::new(x_now.max(x_band), lo.scale())?)
+    super::super::x_over_band(lot, lo, i64::from(facts.zone.buffer_bps.unwrap_or(0)))
+        .ok_or(ManageError::Internal("a zone line overflows"))
 }
 
 /// The numbers a zone event's record and revision carry (CODEMAP A5, the desk's "어느 존·근거"):

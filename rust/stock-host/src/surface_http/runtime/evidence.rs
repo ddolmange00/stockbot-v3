@@ -115,6 +115,8 @@ const CATEGORIES: [(&str, &[&str]); 12] = [
         &[
             "pm_breakeven_1r",
             "pm_breakeven",
+            "pm_breakeven_support_confirmed",
+            "pm_structure_support_confirmed",
             "pm_swing_low_m3",
             "pm_swing_low_m15",
             "pm_ema10",

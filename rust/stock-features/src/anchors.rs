@@ -160,7 +160,8 @@ pub struct BreakoutBar {
     pub end_ns: i64,
 }
 
-/// The band the price last broke — the lot's support now.
+/// A band and the instant its watch starts: the band the price last broke (the lot's support
+/// now), or a held playbook lot's protected zone and when it was taken (FLOW-1018 §1-6).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BrokenBand {
     /// Its low edge.
@@ -199,6 +200,8 @@ pub struct SubjectAnchors {
     pub breakout_bar: Option<BreakoutBar>,
     /// The band last broken.
     pub broken_band: Option<BrokenBand>,
+    /// A held playbook lot's protected zone, taken and not yet used (FLOW-1018 §1-6).
+    pub protected_zone: Option<BrokenBand>,
     /// The end of the last M15 bar the zone machine judged, UTC ns.
     pub last_judged_m15_end_ns: Option<i64>,
     /// The ATR the scenario's cushion fixed: `cushion × 10⁶ ÷ hard_stop_cushion_atr_ppm`
