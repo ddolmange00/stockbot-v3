@@ -1083,6 +1083,8 @@ export interface RelationshipGraphData {
   links: RelationLink[];
   links_blank_reason: string | null;
   link_kinds: LinkKind[];
+  /** 이 종목이 속한 테마(테마 ETF 보유) — 옛 서버는 빈 목록. */
+  themes: FocusTheme[];
   gaps: Gap[];
   // ── §21.1 계층·상대강도(2026-09-27) ──
   path: {
@@ -1372,6 +1374,7 @@ function parseRelationsData(raw: unknown, p: string): RelationshipGraphData {
     }),
     links_blank_reason: strOrNull(has(o, 'links_blank_reason', p), `${p}.links_blank_reason`),
     link_kinds: list(has(o, 'link_kinds', p), `${p}.link_kinds`, parseLinkKind),
+    themes: parseFocusThemes(opt(o, 'themes'), `${p}.themes`),
     gaps: list(has(o, 'gaps', p), `${p}.gaps`, parseGap),
     ...parseRelationExtras(o, p),
   };
@@ -1672,7 +1675,95 @@ export interface SectorGraphData {
   field_edges: { kind: string; kr: string; us: string; basis: string; review_state: string | null }[];
   edges: GraphEdge[];
   edge_kinds: EdgeKind[];
+  /** 테마 ETF 보유로 만든 테마 소속(DESK-1018 §5.4) — 옛 서버는 빈 목록. */
+  themes: GraphTheme[];
+  /** 선언 테마 ETF 마다 읽은 결과 — 옛 서버는 null. */
+  theme_receipts: ThemeReceipts | null;
   gaps: Gap[];
+}
+
+/** 한 테마의 이 시장 구성(서버 `themes[]`) — members 는 비중 큰 순. */
+export interface GraphTheme {
+  id: string;
+  ko: string;
+  as_of: string | null;
+  as_of_blank_reason: string | null;
+  funds_read: number;
+  funds_declared: number;
+  members: { code: string; weight_bp: number; etfs: number }[];
+}
+
+export interface ThemeReceipts {
+  counts: Record<string, number>;
+  not_read: { theme: string; fund: string; status: string; detail: string | null }[];
+  blank_reason: string | null;
+}
+
+/** 관계 포커스의 테마(서버 `themes[]`) — 그 종목이 속한 테마, 비중 큰 순. */
+export interface FocusTheme {
+  id: string;
+  ko: string;
+  weight_bp: number;
+  etfs: number;
+  funds_read: number;
+  as_of: string | null;
+  peers: { code: string; name: string; weight_bp: number; etfs: number }[];
+  members_total: number;
+}
+
+function parseGraphThemes(v: unknown, p: string): GraphTheme[] {
+  if (v === undefined || v === null) return [];
+  return list(v, p, (t, q): GraphTheme => {
+    const o = obj(t, q);
+    const cols = list(has(o, 'member_columns', q), `${q}.member_columns`, (c, cq) => str(c, cq));
+    if (cols.join(',') !== 'code,weight_bp,etfs') fail(`${q}.member_columns`, 'code,weight_bp,etfs', cols);
+    return {
+      id: str(has(o, 'id', q), `${q}.id`),
+      ko: str(has(o, 'ko', q), `${q}.ko`),
+      as_of: strOrNull(has(o, 'as_of', q), `${q}.as_of`),
+      as_of_blank_reason: strOrNull(opt(o, 'as_of_blank_reason'), `${q}.as_of_blank_reason`),
+      funds_read: num(has(o, 'funds_read', q), `${q}.funds_read`),
+      funds_declared: num(has(o, 'funds_declared', q), `${q}.funds_declared`),
+      members: list(has(o, 'members', q), `${q}.members`, (m, mq) => {
+        const a = arr(m, mq);
+        return { code: str(a[0], `${mq}[0]`), weight_bp: num(a[1], `${mq}[1]`), etfs: num(a[2], `${mq}[2]`) };
+      }),
+    };
+  });
+}
+
+function parseThemeReceipts(v: unknown, p: string): ThemeReceipts | null {
+  if (v === undefined || v === null) return null;
+  const o = obj(v, p);
+  const counts = obj(has(o, 'counts', p), `${p}.counts`);
+  return {
+    counts: Object.fromEntries(Object.entries(counts).map(([k, c]) => [k, num(c, `${p}.counts.${k}`)])),
+    not_read: list(has(o, 'not_read', p), `${p}.not_read`, (r, q) => {
+      const x = obj(r, q);
+      return { theme: str(has(x, 'theme', q), `${q}.theme`), fund: str(has(x, 'fund', q), `${q}.fund`), status: str(has(x, 'status', q), `${q}.status`), detail: strOrNull(has(x, 'detail', q), `${q}.detail`) };
+    }),
+    blank_reason: strOrNull(has(o, 'blank_reason', p), `${p}.blank_reason`),
+  };
+}
+
+function parseFocusThemes(v: unknown, p: string): FocusTheme[] {
+  if (v === undefined || v === null) return [];
+  return list(v, p, (t, q): FocusTheme => {
+    const o = obj(t, q);
+    return {
+      id: str(has(o, 'id', q), `${q}.id`),
+      ko: str(has(o, 'ko', q), `${q}.ko`),
+      weight_bp: num(has(o, 'weight_bp', q), `${q}.weight_bp`),
+      etfs: num(has(o, 'etfs', q), `${q}.etfs`),
+      funds_read: num(has(o, 'funds_read', q), `${q}.funds_read`),
+      as_of: strOrNull(has(o, 'as_of', q), `${q}.as_of`),
+      peers: list(has(o, 'peers', q), `${q}.peers`, (x, xq) => {
+        const e = obj(x, xq);
+        return { code: str(has(e, 'code', xq), `${xq}.code`), name: str(has(e, 'name', xq), `${xq}.name`), weight_bp: num(has(e, 'weight_bp', xq), `${xq}.weight_bp`), etfs: num(has(e, 'etfs', xq), `${xq}.etfs`) };
+      }),
+      members_total: num(has(o, 'members_total', q), `${q}.members_total`),
+    };
+  });
 }
 
 export type SectorGraphEnvelope = Envelope<typeof ATLAS_SCHEMA.sectorGraph, SectorGraphData>;
@@ -1952,6 +2043,8 @@ function parseSectorGraphData(raw: unknown, p: string): SectorGraphData {
       };
     }),
     edge_kinds: list(has(o, 'edge_kinds', p), `${p}.edge_kinds`, parseEdgeKind),
+    themes: parseGraphThemes(opt(o, 'themes'), `${p}.themes`),
+    theme_receipts: parseThemeReceipts(opt(o, 'theme_receipts'), `${p}.theme_receipts`),
     gaps: list(has(o, 'gaps', p), `${p}.gaps`, parseGap),
   };
 }

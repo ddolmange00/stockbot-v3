@@ -1,0 +1,77 @@
+/** 관계 포커스(DESK-1018 §3.2) — 관련 있는 종목만, 서버 관계를 구역으로(새 관계 없음), 구역 상한, 결정적 배치·겹침 없음. */
+import { describe, expect, it } from 'vitest';
+import type { RelationshipGraphData, SectorGraphData } from '../../../data/atlas';
+import { layoutFocus, radii } from './focusLayout';
+import { focusModel } from './focusModel';
+
+const end = (code: string) => ({ market: 'KR' as const, code, name: `종목${code}` });
+function doc(): SectorGraphData {
+  const row = (code: string, mcap: number | null, r20: number | null) => ({ code, name: `종목${code}`, field: 0, mcap, ret: [r20, null] });
+  return {
+    market: 'KR',
+    rows: [row('005930', 4000, 1), row('000660', 1500, -1), row('009150', 120, 2), row('066570', 140, null), row('999990', 10, 0)],
+    edges: [
+      // 000660 이 005930 에 판다(사는 쪽 005930 = 중심 → 000660 은 공급사).
+      { kind: 'SUPPLY_CHAIN', a: end('000660'), b: end('005930'), basis: '사업보고서 매입처 표', weight_pct: '12.50' },
+      // 005930 이 066570 에 판다(중심이 파는 쪽 → 고객).
+      { kind: 'CUSTOMER', a: end('005930'), b: end('066570'), basis: '사업보고서 매출처 표', weight_pct: null },
+      // 중심과 상관없는 간선은 들어오지 않는다.
+      { kind: 'CUSTOMER', a: end('009150'), b: end('999990'), basis: 'x', weight_pct: null },
+      { kind: 'SAME_ISSUER', a: end('005930'), b: end('005935'), basis: '같은 발행사', weight_pct: null },
+    ],
+  } as unknown as SectorGraphData;
+}
+function rel(peers = 3): RelationshipGraphData {
+  return {
+    market: 'KR',
+    code: '005930',
+    center: { code: '005930', name: '삼성전자' },
+    path: { field: { id: 'semi', name: '반도체', market: 'KR' } },
+    issuers: [],
+    field_peers: { leaders: [{ code: '005930', name: '삼성전자', mcap: 4000, is_center: true, rs: [] }, ...Array.from({ length: peers }, (_, i) => ({ code: `10000${i}`, name: `동료${i}`, mcap: 100 - i, is_center: false, rs: [] }))], below: [] },
+    counterparts: [{ field: { id: 'us_semi', market: 'US', name: 'Semiconductors' }, basis: '선언 대응', leaders: [{ code: 'NVDA', name: 'NVIDIA', mcap: null, is_center: null, rs: [] }] }],
+    themes: [{ id: 'SEMICONDUCTOR', ko: '반도체', weight_bp: 2500, etfs: 4, funds_read: 4, as_of: '2026-10-19', peers: [{ code: '000660', name: 'SK하이닉스', weight_bp: 2100, etfs: 4 }, { code: '009150', name: '삼성전기', weight_bp: 300, etfs: 2 }], members_total: 30 }],
+  } as unknown as RelationshipGraphData;
+}
+
+describe('focusModel', () => {
+  it('관계가 있는 종목만 — 공급사·고객은 서버 a(파는 쪽)/b(사는 쪽)로, 상관없는 간선은 없음, 한 종목은 한 구역', () => {
+    const m = focusModel(doc(), rel());
+    const zone = (code: string) => m.nodes.find((n) => n.code === code)?.zone;
+    expect(zone('000660')).toBe('supplier');
+    expect(zone('066570')).toBe('customer');
+    expect(zone('005935')).toBe('near');
+    expect(zone('999990')).toBeUndefined();
+    expect(zone('009150')).toBe('theme');
+    expect(zone('NVDA')).toBe('cross');
+    expect(m.nodes.filter((n) => n.code === '000660')).toHaveLength(1);
+    expect(m.nodes.find((n) => n.code === '000660')!.strength).toBe(12.5);
+    expect(m.nodes.some((n) => n.code === '005930')).toBe(false);
+  });
+
+  it('구역마다 상한 — 넘친 수를 센다', () => {
+    const m = focusModel(doc(), rel(20), 12);
+    expect(m.nodes.filter((n) => n.zone === 'peer')).toHaveLength(12);
+    expect(m.cut.peer).toBe(8);
+  });
+});
+
+describe('layoutFocus', () => {
+  it('중심 = 원점 · 같은 입력은 같은 그림 · 원끼리 크게 겹치지 않음 · 공급사는 왼쪽 고객은 오른쪽', () => {
+    const m = focusModel(doc(), rel(6));
+    const a = layoutFocus(m);
+    const b = layoutFocus(m);
+    expect(a.map((p) => [Math.round(p.x), Math.round(p.y)])).toEqual(b.map((p) => [Math.round(p.x), Math.round(p.y)]));
+    expect(a[0]).toMatchObject({ x: 0, y: 0 });
+    for (let i = 0; i < a.length; i += 1)
+      for (let j = i + 1; j < a.length; j += 1) {
+        const d = Math.hypot(a[i].x - a[j].x, a[i].y - a[j].y);
+        expect(d).toBeGreaterThan((a[i].r + a[j].r) * 0.8);
+      }
+    const sup = a.find((p) => p.node.zone === 'supplier')!;
+    const cus = a.find((p) => p.node.zone === 'customer')!;
+    expect(sup.x).toBeLessThan(0);
+    expect(cus.x).toBeGreaterThan(0);
+    expect(radii(m)[0]).toBeGreaterThan(Math.max(...radii(m).slice(1)));
+  });
+});
