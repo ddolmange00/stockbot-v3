@@ -352,28 +352,67 @@ pub struct Annual {
     pub operating_cash_flow: Option<f64>,
 }
 
-fn receipt_of(row: &PeriodRow) -> &str {
+/// The receipt a period row was filed under (the source revision's second part).
+pub(crate) fn receipt_of(row: &PeriodRow) -> &str {
     row.source_revision
         .split(':')
         .nth(1)
         .unwrap_or(&row.source_revision)
 }
 
-/// The annual statement of one name known at session `as_of` (date32) and `cutoff_ns`.
-pub fn select_annual(rows: &[&PeriodRow], as_of: i32, cutoff_ns: i64) -> Option<Annual> {
-    let known: Vec<&PeriodRow> = rows
+/// The annual rows one name is judged on ([`select_annual`]'s rule for any market): of one fiscal
+/// year, consolidated before separate, the latest receipt within it, its rows (the two DART API
+/// rows of one receipt) read field by field.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnnualPick<'a> {
+    pub fiscal_year: i32,
+    /// `CONSOLIDATED` | `SEPARATE`.
+    pub scope: &'static str,
+    /// The receipt (DART receipt number; the SEC rows' own revision token).
+    pub receipt: &'a str,
+    pub available_date: i32,
+    /// The rows of that receipt, input order.
+    pub rows: Vec<&'a PeriodRow>,
+}
+
+impl AnnualPick<'_> {
+    /// The first of the receipt's rows that states `name`.
+    pub fn field(&self, name: &str) -> Option<f64> {
+        self.rows.iter().find_map(|r| r.number(name))
+    }
+
+    /// The amounts' currency (the first row's).
+    pub fn currency(&self) -> &str {
+        self.rows.first().map_or("", |r| r.currency.as_str())
+    }
+}
+
+/// The annual statement of fiscal year `year` (the newest known when `None`) of one name, filed by
+/// session `as_of` (date32, `available_date ≤ as_of`) and ingested by `cutoff_ns`, in `currency`
+/// when one is named; `None` when that year has no such row.
+pub fn pick_annual<'a>(
+    rows: &[&'a PeriodRow],
+    as_of: i32,
+    cutoff_ns: i64,
+    currency: Option<&str>,
+    year: Option<i32>,
+) -> Option<AnnualPick<'a>> {
+    let known: Vec<&'a PeriodRow> = rows
         .iter()
         .copied()
         .filter(|r| {
             r.period_type == "ANNUAL"
-                && r.currency == "KRW"
+                && currency.is_none_or(|c| r.currency == c)
                 && r.ingested_at_ns <= cutoff_ns
                 && r.available_date.is_some_and(|d| d <= as_of)
                 && matches!(r.statement_scope.as_str(), "CONSOLIDATED" | "SEPARATE")
         })
         .collect();
-    let year = known.iter().map(|r| r.fiscal_year).max()?;
-    let in_year: Vec<&PeriodRow> = known
+    let year = match year {
+        Some(year) => year,
+        None => known.iter().map(|r| r.fiscal_year).max()?,
+    };
+    let in_year: Vec<&'a PeriodRow> = known
         .into_iter()
         .filter(|r| r.fiscal_year == year)
         .collect();
@@ -382,7 +421,7 @@ pub fn select_annual(rows: &[&PeriodRow], as_of: i32, cutoff_ns: i64) -> Option<
     } else {
         "SEPARATE"
     };
-    let scoped: Vec<&PeriodRow> = in_year
+    let scoped: Vec<&'a PeriodRow> = in_year
         .into_iter()
         .filter(|r| r.statement_scope == scope)
         .collect();
@@ -390,19 +429,31 @@ pub fn select_annual(rows: &[&PeriodRow], as_of: i32, cutoff_ns: i64) -> Option<
         .iter()
         .map(|r| (r.available_date.unwrap_or(i32::MIN), receipt_of(r)))
         .max()?;
-    let same: Vec<&PeriodRow> = scoped
+    let same: Vec<&'a PeriodRow> = scoped
         .into_iter()
         .filter(|r| (r.available_date.unwrap_or(i32::MIN), receipt_of(r)) == latest)
         .collect();
-    let field = |name: &str| same.iter().find_map(|r| r.number(name));
-    Some(Annual {
+    Some(AnnualPick {
         fiscal_year: year,
-        scope: scope.to_string(),
-        receipt: latest.1.to_string(),
+        scope,
+        receipt: latest.1,
         available_date: latest.0,
-        eps: field("eps"),
-        operating_profit: field("operating_profit"),
-        operating_cash_flow: field("operating_cash_flow"),
+        rows: same,
+    })
+}
+
+/// The annual statement of one name known at session `as_of` (date32) and `cutoff_ns`: KRW rows,
+/// the newest fiscal year ([`pick_annual`]).
+pub fn select_annual(rows: &[&PeriodRow], as_of: i32, cutoff_ns: i64) -> Option<Annual> {
+    let pick = pick_annual(rows, as_of, cutoff_ns, Some("KRW"), None)?;
+    Some(Annual {
+        fiscal_year: pick.fiscal_year,
+        scope: pick.scope.to_string(),
+        receipt: pick.receipt.to_string(),
+        available_date: pick.available_date,
+        eps: pick.field("eps"),
+        operating_profit: pick.field("operating_profit"),
+        operating_cash_flow: pick.field("operating_cash_flow"),
     })
 }
 
