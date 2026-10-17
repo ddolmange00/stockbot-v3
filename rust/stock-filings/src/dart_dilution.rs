@@ -208,7 +208,9 @@ pub async fn run(
         }
         let rows = std::mem::take(pending);
         run.written += rows.len();
-        put(lake, rows, now_ns()).map_err(|e| format!("provider_cache put: {e}"))
+        put(lake, rows, now_ns())
+            .map(|_| ())
+            .map_err(|e| format!("provider_cache put: {e}"))
     };
     let record = |key: &str, value: Value| -> Result<CacheRow, String> {
         entry("dart", key, value.to_string(), WRITER, now_ns()).map_err(|e| e.to_string())

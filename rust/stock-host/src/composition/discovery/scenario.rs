@@ -43,7 +43,7 @@ pub(in crate::composition) const DISCOVERY: &str = "discovery";
 /// What a ready candidate's revision does, as the rows decided it.
 pub(super) enum Revision {
     /// The scenario's next revision and its note.
-    Revise(ScenarioFacts, ScenarioNote),
+    Revise(Box<ScenarioFacts>, ScenarioNote),
     /// The candidate closed, with the code that says why.
     Close(CandidateTerminalReason, String),
 }
@@ -51,7 +51,7 @@ pub(super) enum Revision {
 /// A factory's answer.
 enum Answer {
     /// Its scenario.
-    Revised(ScenarioFacts, ScenarioNote),
+    Revised(Box<ScenarioFacts>, ScenarioNote),
     /// No revision of this kind (another playbook, no band).
     None,
     /// It refused, with the code.
@@ -373,7 +373,7 @@ fn after_breakout(
                 " revision={} cause=BRK_TO_BRK_PB",
                 scenario.revision() + 1
             ));
-            Answer::Revised(v2.scenario.facts, note)
+            Answer::Revised(Box::new(v2.scenario.facts), note)
         }
         Ok(_) => Answer::None,
         Err(FactoryRefusal::CalendarUnknown { .. }) => Answer::Unknown,
@@ -464,7 +464,7 @@ fn next_support(
                 " revision={} cause=SCENARIO_NEXT_SUPPORT depth={depth}",
                 scenario.revision() + 1
             ));
-            Answer::Revised(v2.scenario.facts, note)
+            Answer::Revised(Box::new(v2.scenario.facts), note)
         }
         Ok(None) => Answer::None,
         Err(FactoryRefusal::CalendarUnknown { .. }) => Answer::Unknown,

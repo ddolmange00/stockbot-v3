@@ -97,7 +97,7 @@ pub fn listed(html: &str) -> Vec<Listed> {
             url: format!("https://www.sec.gov{path}"),
         });
     }
-    out.sort_by(|a, b| (b.window.end, b.window.start).cmp(&(a.window.end, a.window.start)));
+    out.sort_by_key(|l| std::cmp::Reverse((l.window.end, l.window.start)));
     out
 }
 

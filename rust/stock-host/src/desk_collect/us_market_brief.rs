@@ -237,10 +237,9 @@ fn fold(mut snapshots: Vec<Snapshot>) -> Vec<Map<String, Value>> {
             replace(target, &ACTUAL_CAPTURE_FIELDS);
         }
         for (anchor, fields) in EXPECTATION_BUNDLES {
-            if decoded.get(anchor).is_some_and(|value| !value.is_null()) {
-                replace(target, fields);
-            } else if fields.iter().any(|key| decoded.contains_key(*key))
-                && target.get(anchor).is_none_or(Value::is_null)
+            if decoded.get(anchor).is_some_and(|value| !value.is_null())
+                || (fields.iter().any(|key| decoded.contains_key(*key))
+                    && target.get(anchor).is_none_or(Value::is_null))
             {
                 replace(target, fields);
             }

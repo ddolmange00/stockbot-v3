@@ -96,7 +96,7 @@ pub fn listed_forms(
     forms: &[&str],
 ) -> (Vec<Listed>, Option<NaiveDate>) {
     let column = |name: &str| block[name].as_array().cloned().unwrap_or_default();
-    let (accessions, forms, filed, accepted, primary) = (
+    let (accessions, form_column, filed, accepted, primary) = (
         column("accessionNumber"),
         column("form"),
         column("filingDate"),
@@ -116,7 +116,7 @@ pub fn listed_forms(
         earliest = Some(earliest.map_or(day, |e| e.min(day)));
         let (Some(accession), Some(form), Some(document)) = (
             accession.as_str(),
-            forms.get(i).and_then(Value::as_str),
+            form_column.get(i).and_then(Value::as_str),
             primary.get(i).and_then(Value::as_str),
         ) else {
             continue;

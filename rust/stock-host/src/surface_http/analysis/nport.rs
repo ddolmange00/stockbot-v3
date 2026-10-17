@@ -26,7 +26,7 @@ use stock_analysis::nport_models::{
 };
 use stock_analysis::nport_sector::load_sector_flow;
 use stock_domain::market::MarketId;
-use stock_symbol::{CanonicalId, InstrumentClass, ResolveQuery, SymbolMaster};
+use stock_symbol::{CanonicalId, InstrumentClass, ResolveQuery, Resolver, SymbolMaster};
 
 use super::{instrument, last};
 use crate::legacy_import::SourceStatus;

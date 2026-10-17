@@ -6313,7 +6313,7 @@ fn a_persons_limit_entry_is_placed_in_the_tick_and_its_handoff_resolved_with_it(
             .as_ref()
             .expect("the tick committed")
             .admitted,
-        [intent.clone()],
+        std::slice::from_ref(&intent),
         "the person's buy and nothing else: {report:?}"
     );
     assert_eq!(
@@ -6713,7 +6713,7 @@ fn a_persons_entry_waits_for_fresh_broker_truth_and_is_issued_once_it_arrives() 
             .as_ref()
             .expect("the tick committed")
             .admitted,
-        [issued.cause.clone()],
+        std::slice::from_ref(&issued.cause),
         "the person's buy: {report:?}"
     );
     assert!(
@@ -7015,7 +7015,7 @@ fn a_persons_cancel_and_correction_of_their_entry_resolve_in_the_tick() {
     assert!(receipt.admitted.is_empty(), "nothing is placed: {report:?}");
     assert_eq!(
         receipt.cancels,
-        [buy.clone()],
+        std::slice::from_ref(&buy),
         "the buy's cancel: {report:?}"
     );
     assert_eq!(
@@ -7112,7 +7112,7 @@ fn a_persons_cancel_and_correction_of_their_entry_resolve_in_the_tick() {
     );
     assert_eq!(
         receipt.cancels,
-        [buy.clone()],
+        std::slice::from_ref(&buy),
         "the buy's cancel: {report:?}"
     );
     assert_eq!(
@@ -7166,7 +7166,7 @@ fn a_persons_cancel_and_correction_of_their_entry_resolve_in_the_tick() {
             .as_ref()
             .expect("the tick committed")
             .admitted,
-        [replacement.clone()],
+        std::slice::from_ref(&replacement),
         "the replacement and nothing else: {report:?}"
     );
     assert_eq!(
@@ -7182,7 +7182,7 @@ fn a_persons_cancel_and_correction_of_their_entry_resolve_in_the_tick() {
         rig.strings(&format!(
             "SELECT lot_id FROM position_state WHERE position_id = '{ACCOUNT}:{lot}'"
         )),
-        [lot.clone()],
+        std::slice::from_ref(&lot),
         "the replacement's lot is committed with its order"
     );
     assert_eq!(
@@ -7342,7 +7342,7 @@ fn person_filled_entry_with(
             .as_ref()
             .expect("the tick committed")
             .admitted,
-        [issued.cause.clone()],
+        std::slice::from_ref(&issued.cause),
         "the person's buy and nothing beside it: {report:?}"
     );
     rig.pump(placed_at + 100 * MS);
@@ -7450,7 +7450,7 @@ fn a_persons_take_profit_rests_while_the_bid_touches_its_line_and_a_second_entry
     let receipt = report.receipt.as_ref().expect("the tick committed");
     assert_eq!(
         receipt.admitted,
-        [tp.clone()],
+        std::slice::from_ref(&tp),
         "the lot's take-profit and nothing else: {report:?}"
     );
     assert!(
@@ -7533,7 +7533,7 @@ fn a_persons_take_profit_rests_while_the_bid_touches_its_line_and_a_second_entry
     let receipt = report.receipt.as_ref().expect("the tick committed");
     assert_eq!(
         receipt.cancels,
-        [tp.clone()],
+        std::slice::from_ref(&tp),
         "the touch order's cancel: {report:?}"
     );
     assert!(receipt.admitted.is_empty(), "nothing is placed: {report:?}");
@@ -7598,7 +7598,7 @@ fn a_persons_take_profit_rests_while_the_bid_touches_its_line_and_a_second_entry
             .as_ref()
             .expect("the tick committed")
             .admitted,
-        [again.cause.clone()],
+        std::slice::from_ref(&again.cause),
         "the second buy and nothing else: {report:?}"
     );
     assert!(
@@ -8284,7 +8284,7 @@ fn a_management_cancel_of_a_live_lot_is_counted_on_the_live_link() {
             .as_ref()
             .expect("the tick committed")
             .admitted,
-        [tp.clone()],
+        std::slice::from_ref(&tp),
         "{report:?}"
     );
     rig.pump(rests_at + 100 * MS);
@@ -8313,7 +8313,7 @@ fn a_management_cancel_of_a_live_lot_is_counted_on_the_live_link() {
     );
     assert_eq!(
         report.receipt.as_ref().expect("the tick committed").cancels,
-        [tp.clone()],
+        std::slice::from_ref(&tp),
         "the touch order's cancel: {report:?}"
     );
     assert_eq!(

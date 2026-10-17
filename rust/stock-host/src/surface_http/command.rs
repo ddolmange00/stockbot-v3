@@ -2636,6 +2636,7 @@ impl Gate {
 // ── the POST ─────────────────────────────────────────────────────────────────
 
 /// A refused request: status, error code, message.
+#[derive(Debug)]
 pub(super) struct Refused(
     pub(super) StatusCode,
     pub(super) &'static str,

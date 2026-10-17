@@ -243,6 +243,13 @@ fn main() {
             item.code
         );
         assert!(
+            item.site
+                .as_deref()
+                .is_none_or(|site| !site.trim().is_empty()),
+            "_out_of_scope.toml {}: site 가 비어 있음",
+            item.code
+        );
+        assert!(
             out_codes.insert(item.code.as_str()),
             "_out_of_scope.toml {}: 중복",
             item.code

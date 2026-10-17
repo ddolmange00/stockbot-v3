@@ -336,7 +336,7 @@ pub fn history_from(
             continue;
         }
         let hour = row.hour.as_deref().unwrap_or_default().to_lowercase();
-        let (baseline, reactions): (Vec<&(String, f64)>, Vec<&(String, f64)>) = if hour == "bmo" {
+        let (baseline, reactions): (Vec<_>, Vec<_>) = if hour == "bmo" {
             (
                 dated.iter().filter(|(d, _)| d.as_str() < event).collect(),
                 dated.iter().filter(|(d, _)| d.as_str() >= event).collect(),

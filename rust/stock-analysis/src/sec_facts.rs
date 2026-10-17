@@ -134,8 +134,8 @@ pub fn parse(
         ..Parsed::default()
     };
     // (taxonomy, tag, unit, start, end, accn) → the entry, first kept.
-    let mut seen: BTreeMap<(String, String, String, Option<i32>, i32, String), FactRow> =
-        BTreeMap::new();
+    type Key = (String, String, String, Option<i32>, i32, String);
+    let mut seen: BTreeMap<Key, FactRow> = BTreeMap::new();
     for (taxonomy, concepts) in facts {
         let Some(concepts) = concepts.as_object() else {
             continue;

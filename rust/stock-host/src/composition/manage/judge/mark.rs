@@ -84,7 +84,7 @@ pub(in crate::composition::manage) fn mark_tick(
     if before_rebase(lot, mark.fact.occurred_at_ns) {
         return Ok(());
     }
-    let judge = Judge::new(gates, account, lot, mark.session, now, calendar).at_price(mark.price);
+    let judge = Judge::new(account, lot, mark.session, now, calendar).at_price(mark.price);
     let mut suspected = false;
     if holding && let Some(params) = swing {
         suspected = suspect_unrebased(work, lot, account, mark.price, now);

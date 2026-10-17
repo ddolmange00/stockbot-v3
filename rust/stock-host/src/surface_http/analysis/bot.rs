@@ -219,7 +219,7 @@ fn judge_json(row: &JudgeViewRow) -> Value {
             if let Some(last) = rung.get_mut("last").and_then(Value::as_object_mut)
                 && let Some(ns) = last.get("at_ns").and_then(Value::as_i64)
             {
-                last.insert("at".into(), Value::String(at(ns)));
+                last.insert("at".into(), at(ns).map_or(Value::Null, Value::String));
             }
         }
     }

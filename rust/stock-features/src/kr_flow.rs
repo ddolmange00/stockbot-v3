@@ -259,7 +259,7 @@ fn program_rows(ticker: &str, net: &FeatureAnswer, traded: &FeatureAnswer) -> (R
         Err(why) => Err(why.clone()),
         Ok((net, net_ts)) => match traded {
             Err((code, why)) => Err(missing(
-                *code,
+                code,
                 1,
                 format!("{PROGRAM_TRADED_VALUE_FEATURE}: {why}"),
             )),

@@ -303,7 +303,7 @@ impl Num {
                 // Python compares an int and a float exactly, never through a rounded float.
                 f.is_finite()
                     && f.fract() == 0.0
-                    && (-9.223_372_036_854_775_808e18..9.223_372_036_854_775_808e18).contains(&f)
+                    && (i64::MIN as f64..-(i64::MIN as f64)).contains(&f)
                     && f as i64 == i
             }
         }

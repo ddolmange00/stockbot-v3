@@ -4072,7 +4072,7 @@ impl TossLiveVenue {
             return SellGate::Clear;
         }
         let seller = self.seller(sell, purpose);
-        let (cancellable, kept): (Vec<(String, String)>, Vec<(String, String)>) =
+        let (cancellable, kept): (Vec<_>, Vec<_>) =
             working.into_iter().partition(|(intent, _)| match seller {
                 Seller::Protective => true,
                 Seller::Person | Seller::Discretionary => {

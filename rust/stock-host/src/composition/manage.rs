@@ -641,12 +641,11 @@ use stock_position::policies::forecast::{
 use stock_position::policies::ladder::{LadderAddFacts, LadderFacts, LadderParams};
 use stock_position::policies::pyramid::PyramidParams;
 use stock_position::{
-    BrokerTruth, EntryOpen, ExitReason, FillId, ForecastLean, HoldPolicy, KillState,
-    LadderQuantities, LadderRung, LadderStage, OrderId, PlannedLadder, PolicyContext,
-    PositionError, PositionEvent, PositionIntent, PositionPhase, PositionPolicy, PositionState,
-    PromotionGate, Purpose, Ratio, ReasonCode, ReconciledOrder, Reservation, ReservationClass,
-    Rule, RungId, RungKind, RungStatus, Side, Sleeve, StrategyParams, Tp1Anchor, Transition,
-    reduce_position,
+    BrokerTruth, EntryOpen, FillId, ForecastLean, HoldPolicy, KillState, LadderQuantities,
+    LadderRung, LadderStage, OrderId, PlannedLadder, PolicyContext, PositionError, PositionEvent,
+    PositionIntent, PositionPhase, PositionPolicy, PositionState, PromotionGate, Purpose, Ratio,
+    ReasonCode, ReconciledOrder, Reservation, ReservationClass, Rule, RungId, RungKind, RungStatus,
+    Side, Sleeve, StrategyParams, Tp1Anchor, Transition, reduce_position,
 };
 use stock_provider::orchestrator::health::worse_of;
 use stock_runtime::config::digest;
@@ -1019,7 +1018,7 @@ pub enum HoldReason {
 
 impl HoldReason {
     /// Every reason, in declaration order.
-    pub const ALL: [HoldReason; 37] = [
+    pub const ALL: [HoldReason; 38] = [
         HoldReason::DataNotActionable,
         HoldReason::TruthNotFresh,
         HoldReason::ExitWorking,
@@ -1196,7 +1195,7 @@ pub enum Cause {
     /// STR-32 §2 PB-BRK 실패 돌파: an M15 close under `pivot × (1 − buffer)`
     /// once the breakout bar's low was traded under (`stock_data::confirm::
     /// failed_breakout`) — the whole lot leaves before the failure rides down
-    /// to `H` ([`failed_breakout`]).
+    /// to `H` (the exit table's `breakout_failed`, a feature column).
     FailedBreakout,
     /// TRADING-PIPELINE §12-1 (lead 46 2026-10-13): the planned and resting ladder legs a
     /// zone breakout withdraws — the zone machine starts there, legs filled or not
@@ -3335,7 +3334,7 @@ pub struct ManageMemory {
     reissue: Option<Reissue>,
     /// A PB-BRK lot's breakout ([`BreakoutMark`]): its pivot — the scenario's `E` — frozen
     /// at the entry, and the breakout bar frozen at the first decision after the fill, for
-    /// the failed-breakout exit ([`failed_breakout`]) and the PM-BRK add; absent for every
+    /// the failed-breakout exit (`breakout_failed`) and the PM-BRK add; absent for every
     /// other lot, so every sidecar written before it reads and writes as it did (an older
     /// binary refuses a sidecar that carries it: roll back with none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6902,56 +6901,6 @@ fn breakout_bar(pivot: Price, first: i64, d1: &[(Bar, i64)], m1: &[(Bar, i64)]) 
         })
 }
 
-/// STR-32 §2 PB-BRK 실패 돌파 ("M15 종가 < 피벗 − 버퍼 그리고 돌파 봉 저가 이탈 → 손절"): for a
-/// lot whose frozen breakout bar was found ([`BreakoutMark`]), the verdict of
-/// `stock_data::confirm::failed_breakout` over the completed M15 bars that began after it,
-/// the buffer the package's `invalidation_confirm_buffer_bps` (the scan's) — on any day, the
-/// bar frozen. No mark, a PB-BRK-PB entry, no bar found, no bars: false.
-fn failed_breakout(
-    lot: &ManagedLot,
-    bars: &BarStore,
-    buffer_bps: u32,
-    scale: u8,
-    now: i64,
-) -> bool {
-    let Some(BreakoutMark {
-        pivot,
-        bar: Some(BreakoutBar::Found { low, end_ns }),
-    }) = lot.memory.breakout
-    else {
-        return false;
-    };
-    if pivot.scale() != scale {
-        return false;
-    }
-    breakout_failed(
-        pivot,
-        low,
-        end_ns,
-        buffer_bps,
-        &readable_bars(bars, lot.instrument(), Timeframe::M15, scale, now),
-    )
-}
-
-/// [`failed_breakout`] over the completed M15 bars `(bar, end)`.
-fn breakout_failed(
-    pivot: Price,
-    low: Price,
-    end_ns: i64,
-    buffer_bps: u32,
-    m15: &[(Bar, i64)],
-) -> bool {
-    let after: Vec<Bar> = m15
-        .iter()
-        .filter(|(bar, _)| bar.ts_ns() >= end_ns)
-        .map(|(bar, _)| *bar)
-        .collect();
-    matches!(
-        stock_data::confirm::failed_breakout(&after, pivot, buffer_bps, low),
-        Ok(stock_data::confirm::Decision::Confirmed(_))
-    )
-}
-
 /// A PB-BRK lot's breakout, frozen so its failure is judged on any later day (lead 46 C2
 /// review 3: the M1 lane holds about one session, so the bar read at the check was gone the
 /// next morning).
@@ -7117,7 +7066,6 @@ impl Judge {
     }
 
     fn new(
-        gates: &ManageGates,
         account: &AccountGates,
         lot: &ManagedLot,
         session: Option<SessionState>,
@@ -8704,11 +8652,10 @@ fn fact_step(
             }
         }
         OrderEvent::ReconcileResolved {
-            counted_fill_ids, ..
+            counted_fill_ids: Some(counted),
+            ..
         } => {
-            if let Some(counted) = counted_fill_ids {
-                track.reconciled_fills = counted.iter().cloned().collect();
-            }
+            track.reconciled_fills = counted.iter().cloned().collect();
             // A resolution that finds the order open again leaves `cancel_sent` as it was
             // (safety audit #6 HIGH-1, lead 6e 10-15): a cancel whose answer was lost keeps its
             // attempt open in the runtime, and execd re-drives it itself (`PENDING_CANCEL`,
@@ -12128,7 +12075,7 @@ fn human_stop_raise(
         );
     }
     let account = gates_of(gates, lot)?;
-    let judge = Judge::new(gates, account, lot, session, now, calendar);
+    let judge = Judge::new(account, lot, session, now, calendar);
     let ordering = work.key(
         PriorityClass::Position,
         0,
@@ -12399,7 +12346,7 @@ fn human_add(
             );
         }
     }
-    let judge = Judge::new(gates, account, lot, session, now, calendar);
+    let judge = Judge::new(account, lot, session, now, calendar);
     let decision = Decision {
         cause: Cause::HumanAdd,
         actor: ActionActor::Human,
@@ -13021,6 +12968,27 @@ mod tests {
             None,
             "a partial bucket is no bar"
         );
+    }
+
+    /// The failed-breakout verdict the exit table's `breakout_failed` reads (stock-features
+    /// `families::held::breakout_failed`): the kernel over the completed M15 bars `(bar, end)`
+    /// that began at or after the frozen breakout bar's end.
+    fn breakout_failed(
+        pivot: Price,
+        low: Price,
+        end_ns: i64,
+        buffer_bps: u32,
+        m15: &[(Bar, i64)],
+    ) -> bool {
+        let after: Vec<Bar> = m15
+            .iter()
+            .filter(|(bar, _)| bar.ts_ns() >= end_ns)
+            .map(|(bar, _)| *bar)
+            .collect();
+        matches!(
+            stock_data::confirm::failed_breakout(&after, pivot, buffer_bps, low),
+            Ok(stock_data::confirm::Decision::Confirmed(_))
+        )
     }
 
     /// PB-BRK 실패 돌파: pivot 10,000, buffer 50 bp (floor 9,950). The breakout M1 bar

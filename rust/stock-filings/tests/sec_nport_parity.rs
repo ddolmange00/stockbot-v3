@@ -650,7 +650,8 @@ fn the_models_read_the_committed_fixture() {
             .format("%Y-%m")
             .to_string()
     };
-    let mut months: BTreeMap<String, BTreeMap<String, (Option<i64>, u8, i64)>> = BTreeMap::new();
+    type Cells = BTreeMap<String, (Option<i64>, u8, i64)>;
+    let mut months: BTreeMap<String, Cells> = BTreeMap::new();
     for row in table(&expected["features"]) {
         if row["instrument_id"] != json!(STOCK) {
             continue;

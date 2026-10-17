@@ -199,7 +199,8 @@ fn a_form_4_reads_its_owner_and_non_derivative_transactions() {
     let record = json!({"accession": "0000320193-26-000010", "form": "4",
         "filed": "2026-01-30", "accepted": "2026-01-30T21:30:00.000Z", "xml": xml});
     let rows = form4::rows(&record, "AAPL", "form4_320193_0000320193-26-000010", 7).expect("rows");
-    let read: Vec<(i32, Option<&str>, Option<f64>, Option<f64>, Option<f64>)> = rows
+    type Read<'r> = (i32, Option<&'r str>, Option<f64>, Option<f64>, Option<f64>);
+    let read: Vec<Read<'_>> = rows
         .iter()
         .map(|row| {
             (

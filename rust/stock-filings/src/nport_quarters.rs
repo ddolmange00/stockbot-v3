@@ -264,8 +264,11 @@ fn write_record(lake: &Path, record: &Record) -> Result<(), String> {
     std::fs::rename(&staging, &path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// One partition below `relations/`: `(segment, period, CURRENT, retired)`.
+type Partition = (String, RelationsPeriod, Option<u64>, bool);
+
 /// The source's partitions below `relations/`: `(segment, period, CURRENT, retired)`.
-fn partitions(lake: &Path) -> Result<Vec<(String, RelationsPeriod, Option<u64>, bool)>, String> {
+fn partitions(lake: &Path) -> Result<Vec<Partition>, String> {
     let dir = source_dir(lake);
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
@@ -319,6 +322,10 @@ pub fn pending_years(lake: &Path) -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// A `(series node, report date)` filed in more than one quarter: the accessions and their
+/// quarters ([`MigrationReport::amendments`]).
+pub type Amendment = (String, String, Vec<(String, String)>);
+
 /// What [`migrate`] did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MigrationReport {
@@ -332,7 +339,7 @@ pub struct MigrationReport {
     pub quarters: BTreeMap<String, (u64, u64, Option<u64>)>,
     /// `(series node, report date)` with filings in more than one quarter: the accessions and
     /// their quarters.
-    pub amendments: Vec<(String, String, Vec<(String, String)>)>,
+    pub amendments: Vec<Amendment>,
     /// Year → parity.
     pub parity: BTreeMap<String, bool>,
 }
@@ -425,7 +432,7 @@ pub fn migrate(lake: &Path, now_ns: i64, dry_run: bool) -> Result<MigrationRepor
             ));
         }
     }
-    let mut amendments: Vec<(String, String, Vec<(String, String)>)> = filings
+    let mut amendments: Vec<Amendment> = filings
         .into_iter()
         .filter(|(_, accessions)| {
             accessions.len() > 1 && accessions.values().collect::<BTreeSet<_>>().len() > 1

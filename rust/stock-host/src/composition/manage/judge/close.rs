@@ -159,7 +159,7 @@ pub(in crate::composition::manage) fn close_tick(
     let Some(extended) = closing_judgement(lot, account, session, now, calendar, true) else {
         return Ok(());
     };
-    let mut judge = Judge::new(gates, account, lot, session, now, calendar);
+    let mut judge = Judge::new(account, lot, session, now, calendar);
     if extended {
         // The VI-extended close is still the session's call: it decides and matches like the
         // dated window.

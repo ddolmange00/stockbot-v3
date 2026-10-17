@@ -246,7 +246,8 @@ pub fn commit(
             by_key.entry(draft.logical()).or_default().push(draft);
         }
         // (draft, revision, row id, supersedes, attrs digest)
-        let mut rows: Vec<(&SegmentDraft, u32, String, Option<String>, [u8; 32])> = Vec::new();
+        type Row<'d> = (&'d SegmentDraft, u32, String, Option<String>, [u8; 32]);
+        let mut rows: Vec<Row<'_>> = Vec::new();
         for (key, mut drafts) in by_key {
             drafts.sort_by(|a, b| {
                 (a.available_ns(), &a.filing_id).cmp(&(b.available_ns(), &b.filing_id))

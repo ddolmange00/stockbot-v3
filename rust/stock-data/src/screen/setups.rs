@@ -4799,9 +4799,16 @@ mod tests {
         assert_eq!(absent.len(), SETUP_CATALOG.len());
         // Nothing is recorded or formatted for the hits' readers.
         assert!(
-            judge(&bars[..59], &days[..59], None, false, &mut Discard)
-                .1
-                .is_empty()
+            judge(
+                &bars[..59],
+                &days[..59],
+                None,
+                &ScanContext::NONE,
+                false,
+                &mut Discard
+            )
+            .1
+            .is_empty()
         );
     }
 

@@ -289,7 +289,7 @@ pub(in crate::composition::manage) fn bar_tick(
     }
     let now = input.at.decision_at_ns();
     let account = gates_of(input.gates, lot)?;
-    let judge = Judge::new(input.gates, account, lot, view.session, now, input.calendar);
+    let judge = Judge::new(account, lot, view.session, now, input.calendar);
     if lot.memory.contradicted {
         hold(work, lot, Cause::Lattice, HoldReason::LotContradiction);
         return Ok(());

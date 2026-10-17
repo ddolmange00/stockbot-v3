@@ -321,9 +321,9 @@ fn split_parts(cell: &str) -> Vec<String> {
         let (at, ch) = chars[i];
         let next_at = chars.get(i + 1).map_or(cell.len(), |(p, _)| *p);
         let mut cut: Option<usize> = None; // the byte offset after the separator
-        if matches!(ch, '\n' | '、' | '·' | 'ㆍ' | ';' | '/') {
-            cut = Some(next_at);
-        } else if ch == ',' && !corporate_tail(&cell[next_at..]) {
+        if matches!(ch, '\n' | '、' | '·' | 'ㆍ' | ';' | '/')
+            || (ch == ',' && !corporate_tail(&cell[next_at..]))
+        {
             cut = Some(next_at);
         } else if ch.is_whitespace()
             && chars.get(i + 1).is_some_and(|(_, c)| *c == '및')
