@@ -27,10 +27,9 @@
 //!
 //! # Stage 2
 //!
-//! The exit, pm and invalid machines on the moved lot; a weak zone rejection's record once the
-//! variant's raises are priced; compose over them and the zone's four sub-machines (the zone's
-//! own effects are stage 1's); the core invalidation's records and withdrawals, unless the bar's
-//! sell is the zone's take-profit (lead 10-14 Q4).
+//! The exit, pm and invalid machines on the moved lot; compose over them and the zone's three
+//! sub-machines (the zone's own effects are stage 1's); the core invalidation's records and
+//! withdrawals.
 //!
 //! # After compose
 //!
@@ -76,7 +75,7 @@ use super::levels::level;
 use super::lot::LotCtx;
 use super::memory::{exit_state, set_exit_state};
 use super::request::{SellClass, SellOrigin, SellRequest};
-use super::zone::{ZoneLanes, ZoneRead, finish_weak, lay_revised, zone_lanes, zone_stage};
+use super::zone::{ZoneLanes, ZoneRead, lay_revised, zone_lanes, zone_stage};
 use super::{LotLanes, decide_lot, lot_sources, matrix};
 
 /// The V4 structure when none is known (`walk_ladder`'s default).
@@ -97,7 +96,6 @@ const BAR_LEVELS: [&str; 11] = [
     "trail_swing_low",
     "mom_day_low",
     "h_prime",
-    "m15_swing_low_since_fill",
     "brk_b2_raise",
     "rev_r2_raise",
     "entry_bar_low",
@@ -196,12 +194,8 @@ fn bar_sell(
         },
         reason,
         feed: if deadline { Feed::None } else { Feed::Always },
-        // The early exits (map C.1 `early_exit`): the failed breakout, the anticipatory stop,
-        // a strong zone rejection's take-profit.
-        early: matches!(
-            cause,
-            Cause::FailedBreakout | Cause::AnticipatoryStop | Cause::ZoneRejectTakeProfit
-        ),
+        // The early exits (map C.1 `early_exit`): the failed breakout, the anticipatory stop.
+        early: matches!(cause, Cause::FailedBreakout | Cause::AnticipatoryStop),
         price: Some(price),
         structure_low: swing_low,
         facts: if deadline {
@@ -603,9 +597,8 @@ pub(in crate::composition::manage) fn bar_tick(
         && buffer_bps.is_some();
     let zone_lanes = match (zone_on, package.ladder, first_fill) {
         (true, Some(spec), Some(first)) => ZoneLanes {
-            sell_working: work.sell_working(lot),
             buffer_bps,
-            ..zone_lanes(input, lot, spec.pivot_bars, first, scale, now)
+            ..zone_lanes(input, lot, scale, now)
         },
         _ => ZoneLanes::default(),
     };
@@ -794,32 +787,7 @@ pub(in crate::composition::manage) fn bar_tick(
         }
         None => Default::default(),
     };
-    if let Some(mut stage) = zone {
-        // A weak rejection's revision and record, against the PM variant's own raise this bar
-        // (lead 10-14: subsumed / under the stop measured).
-        if let Some(weak) = stage.weak.take() {
-            let variant = machines
-                .iter()
-                .filter(|machine| machine.machine == Pm::ID)
-                .flat_map(|machine| machine.decided.iter())
-                .flat_map(|decided| decided.actions.iter())
-                .filter(|action| action.verb == Verb::RaiseStop)
-                .filter_map(|action| action.args.first())
-                .filter_map(|name| priced(name.as_str()))
-                .max_by_key(|level| level.raw());
-            finish_weak(
-                work,
-                lot,
-                weak,
-                (facts.zone.trail, variant),
-                (&judge, account),
-                ZoneRead {
-                    read: &read,
-                    now,
-                    source_seq: view.delivery_seq,
-                },
-            )?;
-        }
+    if let Some(stage) = zone {
         machines.extend(stage.machines);
     }
     let settled = settle(

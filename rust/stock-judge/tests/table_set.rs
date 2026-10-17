@@ -46,10 +46,10 @@ fn an_order_naming_a_table_not_loaded_is_refused() {
             )
         })
         .collect();
-    rows.remove("zone.tp");
+    rows.remove("zone.add");
     let refused = ComposeOrder::load(COMPOSE)
         .expect("compose")
         .check_coverage(&rows)
-        .expect_err("zone.tp.t2 is ranked");
-    assert!(refused.to_string().contains("zone.tp.t2"), "{refused}");
+        .expect_err("zone.add's rows are ranked");
+    assert!(refused.to_string().contains("zone.add.a2"), "{refused}");
 }

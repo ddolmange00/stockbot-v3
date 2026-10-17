@@ -169,7 +169,8 @@ fn aligned(level: Price) -> Option<Price> {
     Some(level)
 }
 
-/// The kept B2 raise beside the variant's breakeven (`pm.b1`) on a playbook lot, mark 200: at
+/// The kept B2 raise beside the variant's support-confirmed break-even (`pm.b1s_true`, FLOW-1018
+/// §1-6) on a playbook lot, mark 200: at
 /// equal levels the variant's row stands (`invalid_step` replaces the proposal only when
 /// strictly higher); one unit higher, the kept raise wins.
 #[test]
@@ -180,10 +181,10 @@ fn a_kept_raise_wins_only_when_strictly_higher() {
             MachineDecisions {
                 machine: "pm".to_owned(),
                 decided: vec![Decided {
-                    row: RowRef::parse("pm.b1").expect("row"),
+                    row: RowRef::parse("pm.b1s_true").expect("row"),
                     actions: vec![Action {
                         verb: Verb::RaiseStop,
-                        args: vec!["breakeven".to_owned()],
+                        args: vec!["protected_zone_lo_less_cushion".to_owned()],
                     }],
                     code: Some("BREAKEVEN_ARM".to_owned()),
                     protective: false,
@@ -206,7 +207,7 @@ fn a_kept_raise_wins_only_when_strictly_higher() {
         ]
     };
     let equal = |name: &str| match name {
-        "breakeven" | "brk_b2_raise" => Some(price(100)),
+        "protected_zone_lo_less_cushion" | "brk_b2_raise" => Some(price(100)),
         _ => None,
     };
     let context = RaiseContext {
@@ -218,10 +219,10 @@ fn a_kept_raise_wins_only_when_strictly_higher() {
     };
     let settled = settle(&order, &machines(), &context).expect("settled");
     let raise = settled.raise.expect("a raise");
-    assert_eq!(raise.row, RowRef::parse("pm.b1").expect("row"));
+    assert_eq!(raise.row, RowRef::parse("pm.b1s_true").expect("row"));
 
     let higher = |name: &str| match name {
-        "breakeven" => Some(price(100)),
+        "protected_zone_lo_less_cushion" => Some(price(100)),
         "brk_b2_raise" => Some(price(101)),
         _ => None,
     };

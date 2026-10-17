@@ -18,7 +18,7 @@
 //! | `zone.{watch, touched}` | `zone.resist` | state Touched / Watching / Idle, args `watch` |
 //! | `zone.{broken, retested}` | `zone.support` | state Retested / Broken / None, args `broken` |
 //! | `zone.{pending_add, adds_at_pending}` | `zone.add` | state PendingBreakout / PendingRetest / None, args `adds_at_pending` |
-//! | `zone.take_profit` | `zone.tp` | state Pending / None |
+//! | `zone.take_profit` (an older document's) | — | read and dropped: zone.tp retired (FLOW-1018 §1-7(g) — a rejection takes no profit) |
 //! | `zone.{rev, cushion, last_m15_end_ns, last, m5_close_over_hi, noted, revision_link, revise}` | `zone.resist` | values (`revise`: D3's holding revision whose new legs wait, cb2c6bad0) |
 //! | `invalid.{level, entry_bar_low, gap_mid}` | `invalid` | frozen |
 //! | `invalid.held` | `invalid` | recorded (the lot's codes, each its `at_ns` and `detail`); a raise's `raise_to` frozen as `brk_b2_raise` / `rev_r2_raise` (PB-MOM's is the frozen `entry_bar_low`) |
@@ -297,7 +297,9 @@ fn split_zone(
     let touched = flag(&mut zone, "touched")?;
     let broken = zone.remove("broken");
     let retested = flag(&mut zone, "retested")?;
-    let take_profit = flag(&mut zone, "take_profit")?;
+    // FLOW-1018 §1-7(g): zone.tp is retired — a rejection takes no profit — so an older document's
+    // waiting take-profit is read (its shape checked) and dropped.
+    flag(&mut zone, "take_profit")?;
     let pending_add = zone.remove("pending_add");
     let adds_at_pending = zone.remove("adds_at_pending");
 
@@ -361,15 +363,9 @@ fn split_zone(
         add.args.insert("adds_at_pending".to_owned(), count);
     }
 
-    let tp = MachineMemory {
-        state: if take_profit { "Pending" } else { "None" }.to_owned(),
-        ..MachineMemory::default()
-    };
-
     machines.insert("zone.resist".to_owned(), resist);
     machines.insert("zone.support".to_owned(), support);
     machines.insert("zone.add".to_owned(), add);
-    machines.insert("zone.tp".to_owned(), tp);
     Ok(())
 }
 
@@ -531,9 +527,6 @@ pub fn to_manage_memory(memory: &JudgeMemory, rest: &Value) -> Result<Value, Mig
             if let Some(count) = add.args.get("adds_at_pending") {
                 zone.insert("adds_at_pending".to_owned(), count.clone());
             }
-        }
-        if machine("zone.tp").is_some_and(|tp| tp.state == "Pending") {
-            zone.insert("take_profit".to_owned(), Value::Bool(true));
         }
         old.insert("zone".to_owned(), Value::Object(zone));
     }

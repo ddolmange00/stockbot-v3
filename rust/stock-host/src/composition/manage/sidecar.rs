@@ -119,13 +119,23 @@ pub(super) fn split_refusal(memory: &ManageMemory) -> Option<SidecarRefusal> {
 
 /// A stored document as the memory: the judgment layer's shape rebuilt into the older one, or
 /// the older one as it is (kept as `legacy`).
+/// An older document without the fields of a retired machine — read and dropped, as
+/// `stock_judge::migrate` drops them from the judgment shape (FLOW-1018 §1-7(g): `zone.take_profit`,
+/// zone.tp's — a rejection takes no profit).
+fn without_retired(mut doc: Value) -> Value {
+    if let Some(zone) = doc.get_mut("zone").and_then(Value::as_object_mut) {
+        zone.remove("take_profit");
+    }
+    doc
+}
+
 fn read(doc: Value) -> Result<ManageMemory, SidecarRefusal> {
     let Value::Object(mut map) = doc else {
         return Err(refusal("SIDECAR_SHAPE", "the sidecar is not an object"));
     };
     let Some(judge) = map.remove(SIDECAR_JUDGE) else {
         let old = Value::Object(map);
-        let mut memory = ManageMemory::deserialize(old.clone())
+        let mut memory = ManageMemory::deserialize(without_retired(old.clone()))
             .map_err(|error| refusal("SIDECAR_UNREADABLE", error.to_string()))?;
         memory.legacy = Some(old);
         return Ok(memory);

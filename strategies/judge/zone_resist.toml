@@ -1,25 +1,29 @@
 # The zone machine's resistance side (design appendix A, zone_decide / zone_step): a held
 # playbook lot watching the nearest resistance band (STRUCTURE.CONFLUENCE res1).
-# The zone machine is four independent sub-machines - zone.resist (this), zone.support (the band
-# last broken), zone.add (the add a zone event asks for) and zone.tp (a strong rejection's
-# take-profit waiting to go) - so a watch, a retest and a pending take-profit run side by side
-# (A6), as the sidecar fields do today.
+# The zone machine is three independent sub-machines - zone.resist (this), zone.support (the band
+# last broken) and zone.add (the add a zone event asks for) - so a watch and a retest run side by
+# side (A6), as the sidecar fields do today.
 #
 # States: Idle - Watching (a band near) - Touched (the band touched since the watch began). Only a
 # touched band rejects (D1): band_touched counts this bar's touch, as zone_step sets the flag
 # before zone_decide. Event: bar (the trigger timeframe's closed bar - the zone machine
-# runs in bar_step); the M15 rows read m15_fresh. The breakout and the acted rejections revise the
-# scenario through compose (strengthen r1, weaken r3-r5 and r3w; one writer).
+# runs in bar_step); the M15 rows read m15_fresh. The breakout and the rejection revise the
+# scenario through compose (strengthen r1, weaken r3; one writer).
 #
 # The tag's zone_decide made one event a bar (lead 10-14 Q2, Q3): a watch does not start on a bar
-# the broken band's retest fires (r7, r8 - zone.support s1 excludes the other way round), and a
-# strong rejection over the average while a sell already works records and weakens only (r3w: no
-# sell, no take-profit waiting - the tag cleared it at once).
+# the broken band's retest fires (r7, r8 - zone.support s1 excludes the other way round).
+#
+# FLOW-1018 §1-7(g) (정민님 2026-10-18 #7, changing 10-13 §19 ① 'a strong band's rejection takes
+# the whole profit'): a rejection sells nothing and raises nothing - it is recorded (its band's
+# strength in zone_strong) and weakens the scenario. A fall back from the band TP1 stands on is the
+# TP1 line's (the half's stop, tp1); a strong band under TP1 rejecting is held through ('바로 위가
+# 익절선이라고 ... 추세 좋으면 홀딩'); the weak one's M15 trail raise is gone too (G-7: before a true
+# break-even the stop moves on structure only). Retired: zone.tp (t1-t3), r3w, r4, r5.
 
 [table]
 machine = "zone.resist"
-version = "zone.resist.2026-10-14.1"
-params = ["rvol_min", "tp_min_strength"]
+version = "zone.resist.2026-10-18.1"
+params = ["rvol_min"]
 events = ["bar"]
 
 [[row]]
@@ -63,52 +67,10 @@ code = "ZONE_REJECT_BEFORE_START"
 id = "r3"
 state = ["Watching", "Touched"]
 event = "bar"
-when = "band_touched AND m15_fresh AND m15_close_lt_band_lo_less_buffer AND machine_started AND band_strength_ge_tp_min AND close_gt_avg AND NOT sell_working"
+when = "band_touched AND m15_fresh AND m15_close_lt_band_lo_less_buffer AND machine_started"
 next = "Idle"
-do = [
-  "sell.discretionary(TAKE_PROFIT)",
-  "set(zone.tp, Pending)",
-  "record(ZONE_REJECT)",
-  "emit(zone_strong)",
-  "emit(zone_take_profit)",
-]
-code = "PM_TP_ZONE_REJECT"
-
-[[row]]
-id = "r3w"
-state = ["Watching", "Touched"]
-event = "bar"
-when = "band_touched AND m15_fresh AND m15_close_lt_band_lo_less_buffer AND machine_started AND band_strength_ge_tp_min AND close_gt_avg AND sell_working"
-next = "Idle"
-do = ["record(ZONE_REJECT)", "emit(zone_strong)", "emit(zone_take_profit)"]
+do = ["record(ZONE_REJECT)", "emit(zone_strong)"]
 code = "ZONE_REJECT"
-
-[[row]]
-id = "r4"
-state = ["Watching", "Touched"]
-event = "bar"
-when = "band_touched AND m15_fresh AND m15_close_lt_band_lo_less_buffer AND machine_started AND band_strength_ge_tp_min AND NOT close_gt_avg"
-next = "Idle"
-do = ["record(ZONE_REJECT)", "emit(zone_strong)", "emit(zone_take_profit)"]
-code = "ZONE_REJECT"
-
-[[row]]
-id = "r5"
-state = ["Watching", "Touched"]
-event = "bar"
-when = "band_touched AND m15_fresh AND m15_close_lt_band_lo_less_buffer AND machine_started AND NOT band_strength_ge_tp_min"
-next = "Idle"
-do = [
-  "raise_stop(m15_swing_low_since_fill)",
-  "record(ZONE_REJECT)",
-  "emit(zone_strong)",
-  "emit(zone_take_profit)",
-  "emit(zone_trail)",
-  "emit(zone_reject_raise_subsumed)",
-  "emit(zone_variant_stop)",
-  "emit(zone_reject_raise_under_stop)",
-]
-code = "PM_ZONE_REJECT"
 
 [[row]]
 id = "r6"
