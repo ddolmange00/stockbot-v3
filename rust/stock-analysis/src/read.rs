@@ -1201,6 +1201,35 @@ pub fn deep_alone(deep: &Map<String, Value>) -> Map<String, Value> {
     out
 }
 
+/// One stored deep analysis text laid over stage 1 as the desk shows it — the text
+/// `stockcore.analysis_merged` returns for it and the score batch
+/// ([`crate::score_formulas::batch`]) scores: [`merge_deep`] over the instrument's stage-1 document,
+/// [`deep_alone`] when stage 1 holds no row for it (or there is no stage 1, `snapshot` `None`), and
+/// the text itself when it is not a JSON object (the reader's contract check names that).
+///
+/// # Errors
+///
+/// Why there is no document: the instrument's stage-1 row could not be read (it is never laid as a
+/// document without valuation instead), or the merged document could not be serialised.
+pub fn lay_over(
+    snapshot: Option<&Snapshot>,
+    symbol: &str,
+    text: String,
+) -> std::result::Result<String, String> {
+    let Ok(doc) = crate::deep::parse(&text) else {
+        return Ok(text);
+    };
+    let layer = match snapshot.map(|s| s.document(symbol)).transpose() {
+        Ok(layer) => layer.flatten(),
+        Err(error) => return Err(format!("1단 분석 행을 읽지 못함 — {error}")),
+    };
+    let shown = match &layer {
+        Some(stage1) => merge_deep(&doc, stage1).0,
+        None => deep_alone(&doc),
+    };
+    serde_json::to_string(&shown).map_err(|error| format!("겹친 문서 직렬화 실패 — {error}"))
+}
+
 /// UTC ns of the regular close of `day` (KR 15:30 Seoul · US 16:00 New York).
 pub fn session_close_ns(market: &str, day: i32) -> Option<i64> {
     use chrono::TimeZone;

@@ -66,6 +66,7 @@ fn catalogue() -> Catalogue {
         .supplied("g", UnknownMeaning::Skip)
         .supplied("h", UnknownMeaning::Hold)
         .protective_skip_basis("g", "toy rule: no input, no trigger")
+        .under_not("q", "toy rule: q is the state s, always known")
         .level("lvl")
         .build()
         .expect("catalogue")

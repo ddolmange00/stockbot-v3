@@ -1,0 +1,1239 @@
+{
+ "source": "stockbot.shared.contracts.company_analysis.parse_company_analysis",
+ "cases": [
+  {
+   "name": "schema",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/schema_version",
+     "value": "company_analysis.v0"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "unsupported company analysis schema"
+   }
+  },
+  {
+   "name": "analysis_id_blank",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/analysis_id",
+     "value": " "
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "analysis_id must be a non-empty string"
+   }
+  },
+  {
+   "name": "revision_missing",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "del",
+     "path": "/revision"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "revision must be a non-empty string"
+   }
+  },
+  {
+   "name": "pit_naive",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/pit_cutoff",
+     "value": "2026-07-30T00:00:00"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "pit_cutoff must include timezone"
+   }
+  },
+  {
+   "name": "pit_unreadable",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/pit_cutoff",
+     "value": "yesterday at noon"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "pit_cutoff must be ISO-8601"
+   }
+  },
+  {
+   "name": "pit_differs_from_evidence",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/pit_cutoff",
+     "value": "2026-07-28T00:00:00+00:00"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "pit_cutoff must match instrument evidence"
+   }
+  },
+  {
+   "name": "news_missing",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "del",
+     "path": "/news"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "news must be an array"
+   }
+  },
+  {
+   "name": "disclosures_null",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/disclosures",
+     "value": null
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "disclosures must be an array"
+   }
+  },
+  {
+   "name": "period_not_object",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "append",
+     "path": "/financial_periods",
+     "value": "2025FY"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "financial period must be an object"
+   }
+  },
+  {
+   "name": "unknown_top_level_key",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/unrelated_extra",
+     "value": {
+      "x": 1
+     }
+    }
+   ],
+   "refusal": null
+  },
+  {
+   "name": "market_snapshot_text",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/market_snapshot",
+     "value": "price 1"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "market_snapshot must be an object"
+   }
+  },
+  {
+   "name": "governance_list",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/governance",
+     "value": []
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "governance must be an object"
+   }
+  },
+  {
+   "name": "identity_other_symbol",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/identity/symbol",
+     "value": "000660"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "identity must match instrument evidence"
+   }
+  },
+  {
+   "name": "identity_market",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/identity/market",
+     "value": "JP"
+    },
+    {
+     "op": "set",
+     "path": "/evidence/market",
+     "value": "JP"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "unsupported market: 'JP'"
+   }
+  },
+  {
+   "name": "identity_name_missing",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "del",
+     "path": "/identity/name"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "name must be a non-empty string"
+   }
+  },
+  {
+   "name": "identity_fiscal_month",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/identity/fiscal_month",
+     "value": 13
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "fiscal_month must be 1..12"
+   }
+  },
+  {
+   "name": "identity_fiscal_month_bool",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/identity/fiscal_month",
+     "value": true
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "fiscal_month must be 1..12"
+   }
+  },
+  {
+   "name": "identity_homepage",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/identity/homepage_url",
+     "value": "ftp://example.com"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "homepage_url must be HTTP(S)"
+   }
+  },
+  {
+   "name": "identity_market_cap",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/identity/market_cap_krw",
+     "value": -1
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "market_cap_krw must be positive"
+   }
+  },
+  {
+   "name": "identity_established",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/identity/established_date",
+     "value": "2001-2-3"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "established_date must be canonical"
+   }
+  },
+  {
+   "name": "identity_sector_blank",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/identity/sector",
+     "value": ""
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "sector must be a non-empty string"
+   }
+  },
+  {
+   "name": "evidence_schema_missing",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "del",
+     "path": "/evidence/schema_version"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "schema_version must be 'instrument_evidence.v1'"
+   }
+  },
+  {
+   "name": "evidence_set_id_missing",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "del",
+     "path": "/evidence/evidence_set_id"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "evidence_set_id must be a non-empty string"
+   }
+  },
+  {
+   "name": "evidence_no_sections",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/evidence/sections",
+     "value": []
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "sections must contain at least one source receipt"
+   }
+  },
+  {
+   "name": "evidence_health_unknown",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/evidence/sections/0/health",
+     "value": "GOOD"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "unknown evidence health: 'GOOD'"
+   }
+  },
+  {
+   "name": "evidence_as_of_after_cutoff",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/evidence/sections/0/as_of",
+     "value": "2099-01-01T00:00:00+00:00"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "section 'fundamentals' as_of cannot exceed pit_cutoff"
+   }
+  },
+  {
+   "name": "evidence_duplicate_section",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "copy",
+     "path": "/evidence/sections/0/section",
+     "from": "/evidence/sections/1/section"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "instrument section names must be unique"
+   }
+  },
+  {
+   "name": "evidence_live_without_as_of",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/evidence/sections/0/as_of",
+     "value": null
+    },
+    {
+     "op": "set",
+     "path": "/evidence/sections/0/health",
+     "value": "LIVE"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "LIVE source evidence requires as_of"
+   }
+  },
+  {
+   "name": "evidence_members_without_revision",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/evidence/sections/0/revision",
+     "value": null
+    },
+    {
+     "op": "set",
+     "path": "/evidence/sections/0/member_revisions",
+     "value": [
+      "m1"
+     ]
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "member_revisions require a manifest revision"
+   }
+  },
+  {
+   "name": "evidence_members_repeated",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/evidence/sections/0/member_revisions",
+     "value": [
+      "m1",
+      "m1"
+     ]
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "member_revisions must be a unique tuple of non-empty revisions"
+   }
+  },
+  {
+   "name": "evidence_coverage",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/evidence/sections/0/coverage",
+     "value": 2
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "coverage must be finite and between 0 and 1"
+   }
+  },
+  {
+   "name": "evidence_latency_negative",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/evidence/sections/0/latency_ms",
+     "value": -5
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "latency_ms must be a non-negative integer"
+   }
+  },
+  {
+   "name": "evidence_broken_without_reason",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/evidence/sections/0/health",
+     "value": "BROKEN"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "BROKEN source evidence requires blank_reason or error_code"
+   }
+  },
+  {
+   "name": "evidence_unsupported_with_reason",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "append",
+     "path": "/evidence/sections",
+     "value": {
+      "source": "x",
+      "section": "credit_extra",
+      "health": "UNSUPPORTED",
+      "blank_reason": "none"
+     }
+    }
+   ],
+   "refusal": null
+  },
+  {
+   "name": "evidence_fundamentals_broken",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/evidence/sections/0/health",
+     "value": "BROKEN"
+    },
+    {
+     "op": "set",
+     "path": "/evidence/sections/0/blank_reason",
+     "value": "down"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "financial period revision is not pinned by usable evidence"
+   }
+  },
+  {
+   "name": "periods_repeated",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "append",
+     "path": "/financial_periods",
+     "value": {
+      "bonds_payable": null,
+      "capital_stock": null,
+      "cash_and_equivalents": null,
+      "cash_flow_basis": "",
+      "coverage": 0.75,
+      "currency": "KRW",
+      "current_ratio_pct": 180.0,
+      "debt_ratio_pct": 31.6,
+      "eps": 5500.0,
+      "fiscal_quarter": null,
+      "fiscal_year": 2025,
+      "free_cash_flow": 31000000.0,
+      "gross_margin_pct": 40.0,
+      "income_basis": "",
+      "interest_coverage": null,
+      "interest_paid": null,
+      "long_term_borrowings": null,
+      "net_debt": null,
+      "net_income": 25000000.0,
+      "net_income_yoy_pct": null,
+      "operating_cash_flow": 45000000.0,
+      "operating_profit": 30000000.0,
+      "operating_profit_yoy_pct": null,
+      "period": "2025FY",
+      "period_type": "ANNUAL",
+      "proxy_fields": [],
+      "revenue": 300000000.0,
+      "revenue_yoy_pct": 25.0,
+      "roa_pct": 5.2,
+      "short_term_borrowings": null,
+      "short_term_financial_assets": null,
+      "source_revision": "kis:005930:202512",
+      "statement_scope": "CONSOLIDATED",
+      "total_assets": 500000000.0,
+      "total_equity": 380000000.0,
+      "total_liabilities": 120000000.0,
+      "unit": 1000000
+     }
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "financial periods must be unique"
+   }
+  },
+  {
+   "name": "period_unpinned",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/financial_periods/0/source_revision",
+     "value": "unpinned"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "financial period revision is not pinned by usable evidence"
+   }
+  },
+  {
+   "name": "period_pinned_by_member",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/evidence/sections/0/member_revisions",
+     "value": [
+      "fund_member_1"
+     ]
+    },
+    {
+     "op": "set",
+     "path": "/financial_periods/0/source_revision",
+     "value": "fund_member_1"
+    }
+   ],
+   "refusal": null
+  },
+  {
+   "name": "capabilities_repeated",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/missing_capabilities",
+     "value": [
+      "a",
+      "a"
+     ]
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "missing_capabilities must be unique"
+   }
+  },
+  {
+   "name": "capabilities_blank",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/missing_capabilities",
+     "value": [
+      " "
+     ]
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "missing_capabilities must contain non-empty strings"
+   }
+  },
+  {
+   "name": "valuation_price_unpinned",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/valuation/price_revision",
+     "value": "unpinned"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "valuation price revision is not pinned by usable evidence"
+   }
+  },
+  {
+   "name": "valuation_fundamentals_unpinned",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/valuation/fundamentals_revision",
+     "value": "unpinned"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "valuation fundamentals revision is not pinned by usable evidence"
+   }
+  },
+  {
+   "name": "technicals_unpinned",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/technicals/bar_revision",
+     "value": "unpinned"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "technicals price revision is not pinned by usable evidence"
+   }
+  },
+  {
+   "name": "market_snapshot_unpinned",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/market_snapshot/bar_revision",
+     "value": "unpinned"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "market snapshot revision is not pinned by usable evidence"
+   }
+  },
+  {
+   "name": "derived_source_unpinned",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/derived_metrics/source_revision",
+     "value": "unpinned"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "derived metrics revision is not pinned by usable evidence"
+   }
+  },
+  {
+   "name": "derived_bars_unpinned",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/derived_metrics/bar_revision",
+     "value": "unpinned"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "derived metrics bars revision is not pinned by usable evidence"
+   }
+  },
+  {
+   "name": "piotroski_unpinned",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/piotroski/fundamentals_revision",
+     "value": "unpinned"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "piotroski revision is not pinned by usable evidence"
+   }
+  },
+  {
+   "name": "disclosure_unpinned",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/disclosures/0/source_revision",
+     "value": "unpinned"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "disclosure revision is not pinned by usable evidence"
+   }
+  },
+  {
+   "name": "news_unpinned",
+   "base": "kr_rich",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/news/0/source_revision",
+     "value": "unpinned"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "news fact revision is not pinned by usable evidence"
+   }
+  },
+  {
+   "name": "tech_basis_count",
+   "base": "real_us_aapl",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/technicals/daily_basis/included_count",
+     "value": 1001
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "technicals differ from completed daily basis"
+   }
+  },
+  {
+   "name": "basis_market",
+   "base": "real_us_aapl",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/market_snapshot/daily_basis/market",
+     "value": "KR"
+    },
+    {
+     "op": "set",
+     "path": "/technicals/daily_basis/market",
+     "value": "KR"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "daily analysis basis market/cutoff mismatch"
+   }
+  },
+  {
+   "name": "basis_status",
+   "base": "real_us_aapl",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/market_snapshot/daily_basis/status",
+     "value": "BOGUS"
+    }
+   ],
+   "refusal": {
+    "type": "ValueError",
+    "message": "invalid daily basis status"
+   }
+  },
+  {
+   "name": "basis_extra_key",
+   "base": "real_us_aapl",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/market_snapshot/daily_basis/extra",
+     "value": 1
+    }
+   ],
+   "refusal": {
+    "type": "TypeError",
+    "message": "DailyAnalysisBasis.__init__() got an unexpected keyword argument 'extra'"
+   }
+  },
+  {
+   "name": "basis_missing_key",
+   "base": "real_us_aapl",
+   "edits": [
+    {
+     "op": "del",
+     "path": "/market_snapshot/daily_basis/calendar_source"
+    }
+   ],
+   "refusal": {
+    "type": "TypeError",
+    "message": "DailyAnalysisBasis.__init__() missing 1 required positional argument: 'calendar_source'"
+   }
+  },
+  {
+   "name": "basis_completed_after_cutoff",
+   "base": "real_us_aapl",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/market_snapshot/daily_basis/completed_at",
+     "value": "2099-01-01T00:00:00+00:00"
+    },
+    {
+     "op": "set",
+     "path": "/technicals/daily_basis/completed_at",
+     "value": "2099-01-01T00:00:00+00:00"
+    }
+   ],
+   "refusal": {
+    "type": "ValueError",
+    "message": "daily basis completion must be known by cutoff"
+   }
+  },
+  {
+   "name": "basis_differs",
+   "base": "real_us_aapl",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/technicals/daily_basis/calendar_source",
+     "value": "OTHER"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "technical completed basis requires matching market receipt"
+   }
+  },
+  {
+   "name": "tech_basis_only_market",
+   "base": "real_us_aapl",
+   "edits": [
+    {
+     "op": "del",
+     "path": "/technicals/daily_basis"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "market and technical daily analysis bases differ"
+   }
+  },
+  {
+   "name": "market_bar_differs_from_basis",
+   "base": "real_us_aapl",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/market_snapshot/bar_revision",
+     "value": "other_bars"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "market bar revision differs from daily analysis basis"
+   }
+  },
+  {
+   "name": "derived_bar_differs",
+   "base": "real_us_aapl",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/derived_metrics/bar_revision",
+     "value": "other_bars"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "derived metrics differ from completed daily basis"
+   }
+  },
+  {
+   "name": "drawdown_lookback",
+   "base": "real_us_aapl",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/derived_metrics/drawdown/lookback_bars",
+     "value": 1001
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "derived metrics differ from completed daily basis"
+   }
+  },
+  {
+   "name": "basis_cutoff_after_pit",
+   "base": "real_us_aapl",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/market_snapshot/daily_basis/cutoff",
+     "value": "2099-01-01T00:00:00+00:00"
+    },
+    {
+     "op": "set",
+     "path": "/technicals/daily_basis/cutoff",
+     "value": "2099-01-01T00:00:00+00:00"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "market daily basis is after price snapshot cutoff"
+   }
+  },
+  {
+   "name": "intraday_pin_unpinned",
+   "base": "real_us_aapl",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/market_snapshot/intraday_bar_revisions",
+     "value": {
+      "1m": "unpinned"
+     }
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "market snapshot intraday bars revision is not pinned by usable evidence"
+   }
+  },
+  {
+   "name": "intraday_pins_list",
+   "base": "real_us_aapl",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/market_snapshot/intraday_bar_revisions",
+     "value": [
+      "x"
+     ]
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "intraday_bar_revisions must be an object"
+   }
+  },
+  {
+   "name": "price_pins_broken",
+   "base": "real_us_aapl",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/evidence/sections/4/health",
+     "value": "BROKEN"
+    },
+    {
+     "op": "set",
+     "path": "/evidence/sections/4/blank_reason",
+     "value": "down"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "market snapshot revision is not pinned by usable evidence"
+   }
+  },
+  {
+   "name": "piotroski_basis",
+   "base": "real_us_aapl",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/piotroski/period_basis",
+     "value": "LEGACY_UNVERIFIED_ACCOUNT_PERIODS"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "piotroski basis differs from original annual pair"
+   }
+  },
+  {
+   "name": "piotroski_prior_unpinned",
+   "base": "real_us_aapl",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/piotroski/prior_fundamentals_revision",
+     "value": "unpinned"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "piotroski prior revision is not pinned by usable evidence"
+   }
+  },
+  {
+   "name": "piotroski_pair_missing",
+   "base": "real_us_aapl",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/piotroski/current_period",
+     "value": "1999FY"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "piotroski original annual pair is not preserved"
+   }
+  },
+  {
+   "name": "reprocessing_same_parent",
+   "base": "daily_basis_reprocessing",
+   "edits": [
+    {
+     "op": "copy",
+     "path": "/reprocessing/parent_analysis_id",
+     "from": "/analysis_id"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "reprocessing must preserve a distinct prior analysis and clock"
+   }
+  },
+  {
+   "name": "reprocessing_before_cutoff",
+   "base": "daily_basis_reprocessing",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/reprocessing/reprocessed_at",
+     "value": "2000-01-01T00:00:00+00:00"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "reprocessing must preserve a distinct prior analysis and clock"
+   }
+  },
+  {
+   "name": "reprocessing_basis",
+   "base": "daily_basis_reprocessing",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/reprocessing/basis_revision",
+     "value": "daily_basis_other"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "reprocessing basis differs from market basis"
+   }
+  },
+  {
+   "name": "reprocessing_field_missing",
+   "base": "daily_basis_reprocessing",
+   "edits": [
+    {
+     "op": "del",
+     "path": "/reprocessing/benchmark_status"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "reprocessing requires benchmark_status"
+   }
+  },
+  {
+   "name": "reprocessing_v2_shape",
+   "base": "daily_basis_reprocessing",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/reprocessing/schema_version",
+     "value": "analysis_reprocessing.v2"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "source restoration requires exact policy/section/parent SHA256"
+   }
+  },
+  {
+   "name": "reprocessing_v1_claims_restoration",
+   "base": "daily_basis_reprocessing",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/reprocessing/corrected_section",
+     "value": "us_research"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "v1 reprocessing cannot claim source restoration metadata"
+   }
+  },
+  {
+   "name": "reprocessing_text",
+   "base": "daily_basis_reprocessing",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/reprocessing",
+     "value": "yes"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "reprocessing must be an object"
+   }
+  },
+  {
+   "name": "us_research_on_kr",
+   "base": "us_flow_matching",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/identity/market",
+     "value": "KR"
+    },
+    {
+     "op": "set",
+     "path": "/evidence/market",
+     "value": "KR"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "us_research is valid only for US instruments"
+   }
+  },
+  {
+   "name": "us_research_unpinned",
+   "base": "us_flow_matching",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/us_research/source_revision",
+     "value": "unpinned"
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "US research snapshot revision is not pinned by usable evidence"
+   }
+  }
+ ]
+}

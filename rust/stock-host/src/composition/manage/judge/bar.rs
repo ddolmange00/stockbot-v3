@@ -845,6 +845,22 @@ pub(in crate::composition::manage) fn bar_tick(
             action.verb.spelling()
         )));
     }
+    // FLOW-1018 §1-6: the protected zone's reclaim invalidated (pm `b1f`, the feature's own
+    // `confirm::reclaim` verdict) — retired as failed; the next zone is looked for on the next bar.
+    let zone_failed = machines
+        .iter()
+        .filter(|machine| machine.machine == Pm::ID)
+        .flat_map(|machine| machine.decided.iter())
+        .any(|decided| decided.row.row == "b1f");
+    if zone_failed
+        && let Some(zone) = lot
+            .memory
+            .protected_zone
+            .as_mut()
+            .filter(|zone| zone.open())
+    {
+        zone.failed = true;
+    }
     // The core invalidation's records and withdrawals, before the bar's sell as invalid_step's
     // were — none on a bar whose sell is the zone's take-profit (lead 10-14 Q4).
     let zone_sell = settled

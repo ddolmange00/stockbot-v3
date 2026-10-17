@@ -19,4 +19,6 @@ serde_json = { workspace = true }
 # dependencies (no new package).
 [build-dependencies]
 serde = { workspace = true }
-toml = { workspace = true }
+# `preserve_order`: a row's `args` keep the order the row declares them, the text form's order
+# (build-dependency only — resolver 3 does not carry it to the crates that read TOML at run time).
+toml = { workspace = true, features = ["preserve_order"] }

@@ -152,6 +152,9 @@ fn every_class_stops_at_its_gate_as_traced() {
         ("ledger_lt_qty", pattern("FFFFFFFTF FFFFFFFF")),
         ("ledger_le_zero", pattern("FFFFFFFTF FFFFFFFF")),
         ("refused_today", pattern("FFFFFFFFF FFFFFTFF")),
+        // A11 read clear for every subject (2e28e2e4c: disclosure_blocked / _unknown are defined
+        // over this code; unread, they hold new risk - g13a / g13ea).
+        ("disclosure_gate", codes(&[clear; 17])),
         (
             "truth_state",
             codes(&[
@@ -348,6 +351,7 @@ fn a_score_refusal_releases_its_trigger_watch_below_threshold() {
         ("truth_state", all("MATCHED")),
         ("quote_state", all("USABLE")),
         ("vi_state", all("CLEAR")),
+        ("disclosure_gate", all("CLEAR")),
         ("entry_score_coverage_low", pattern("TFF")),
         ("entry_score_below_threshold", pattern("FTT")),
         ("entry_size_capital_deny", pattern("TTT")),
