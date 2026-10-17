@@ -117,7 +117,8 @@ fn rules() -> Value {
         "why": "why = row_windows 순서(5·20·60세션) 값이 없는 사유의 reasons 번호(없으면 null), 모두 있으면 null",
         "windows": "창이 걸린 열은 <열>_<창> 이름으로 창마다 한 칸 — 읽는 쪽은 위치가 아니라 이름·row_windows 의 창 값으로 찾는다",
         "layout": "그림 좌표(값 아님) — 종목은 분야 원 안에 시총 큰 순 원 채우기, 분야는 섹터·시장 묶음 안에 같은 방식. 좌표 ×100 정수, 종목은 분야 중심 기준 · 분야는 묶음 중심 기준",
-        "edges": "선 = 선언·생산자가 준 관계만(국장↔미장 대응 분야 · 동일 발행사 · 연계 자산 · 미장 공급·고객 = 제3자 언어모델 추출, 표시 전용). 선의 굵기·거리는 세기가 아님",
+        "edges": "선 = 선언·생산자가 준 관계만(국장↔미장 대응 분야 · 동일 발행사 · 연계 자산 · 공급·고객 = 국장 사업보고서 표 · 미장 10-K XBRL·제3자 추출, 표시 전용). 선의 굵기·거리는 세기가 아님",
+        "themes": "테마 = 선언 테마 ETF 들의 실제 보유(themes[].members = [종목, 비중 bp, 담은 ETF 수]) — 비중은 담은 ETF 들에서의 평균, 테마는 선이 아니라 소속으로 싣는다",
         "desk": super::tree::RS_DESK,
         "runner": super::tree::RS_RUNNER,
     })
@@ -1026,6 +1027,8 @@ pub fn model(
         "field_edges": field_edges,
         "edges": edges,
         "edge_kinds": super::edge_kinds(index),
+        "themes": super::themes::graph_json(&index.themes, market, |c| graph.by_code.contains_key(c)),
+        "theme_receipts": super::themes::receipts_json(&index.themes, market),
         "gaps": super::gaps(),
     });
     blank::reason_nulls(&mut data, |key: &str| match (key, mt) {
