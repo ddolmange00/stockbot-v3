@@ -143,5 +143,6 @@
 | `plan/impl/STR-31-setups.md` · `STR-32-playbooks.md` · `TRADING-PIPELINE.md` · `TRADING-PIPELINE-CODEMAP.md` | 현행(T1 이 갱신) | 셋업·플레이북 계약, 파이프라인 지도 |
 | `docs/research/handoff-20261014/6e-lead.md` §0-000·§0-00·§2-9·§3 · `de.md`(wk/de-judge) · `build-checklist.md` | 현행(빌드·설치 할 일 원장) | 설치 단계·리허설 확인 목록·골든 목록 |
 | `plan/UI.md` · 84 데스크 명세 아티팩트 | 현행(T3.0 이 위에 얹음) | 화면 명세 |
-| `PLAN.md` §0–§3 · `plan/S8.md` · `plan/impl/IMP-*` · `plan/STR.md`·`DAT.md`·`MEA.md`·`OPS.md`·`LIVE.md` | 대부분 09월~10월 초 틀(PLATFORM-100) — **판정 대기(T5.1)** | 참조. 겹치면 이 파일이 우선 |
-| `docs/research/handoff-20261014/` 의 33·5a·b6·c2·46-lead·BRIEFING | 구식(10-14 초기화 인계) | 참조만 |
+| `PLAN.md` · `plan/S8.md`·`DAT.md`·`OPS.md`·`LIVE.md` · `plan/impl/README.md`·`IMP-*` · `TRADING-PIPELINE-CODEMAP.md` | 부분 현행(T5.1 판정 `docs/research/handoff-20261018/t5-plan-doc-verdicts.md`) — 구식 절·문서는 머리에 보관 표지. 코드 주석·시험이 경로로 인용해 옮기지 않음 | 참조. 겹치면 이 파일이 우선 |
+| `plan/STR.md`·`MEA.md`·`plan/impl/strategy-conformance.md` | 구식(보관 표지) | 참조만 |
+| `docs/archive/handoff-20261014/`(BRIEFING·46-lead·33·5a·b6·c2) · `docs/archive/plan-impl/IMP-TASK-TEMPLATE.md` | 보관(10-18 이동, 7f27712a1) | 참조만 |
