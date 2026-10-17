@@ -85,6 +85,14 @@
 //! | `D1_SETUPS_SPRING_V1` | E1, E2 on T3 | recovery |
 //! | `D1_SETUPS_GAP_FILL_V1` | F3 on T6 | recovery |
 //! | `D1_SETUPS_EVENT_V1` | F1 on T1; F2 on T4 | breakout |
+//! | `D1_SETUPS_STRUCTURE_PULLBACK_V1` | C7, C8, D4 on T4 | pullback |
+//! | `D1_SETUPS_EARLY_UPTREND_V1` | E5 on T2 | breakout |
+//! | `D1_SETUPS_ADVERSE_ABSORB_V1` | F4 on T3 | recovery |
+//!
+//! The last three (`plan/impl/FLOW-1018.md` §1-2, 정민님 2026-10-18 #2) own the five pairs
+//! `stock-data` appends with rule `scan-setups.2026-10-18.8`, one new package each
+//! (`S12_STRUCTURE_PULLBACK`, `S13_EARLY_UPTREND`, `S14_ADVERSE_ABSORB` — new trials, traded in
+//! Shadow and paper at once, the 10-11 rule).
 //!
 //! Decision c (정민님 2026-10-12; S1 selection audit
 //! `docs/research/2026-10-12-selection-audit/RESULTS.md`): two V2 rules are
@@ -585,6 +593,20 @@ const SPRING_PAIRS: [(&str, Timing); 2] = [
 const SPRING_PAIRS_V2: [(&str, Timing); 1] = [("E1_SPRING", Timing::CloseConfirm)];
 /// `D1_SETUPS_GAP_FILL_V1` (`S07_EVENT_GAP_FILL@1.0.0`, `@1.1.0`).
 const GAP_FILL_PAIRS: [(&str, Timing); 1] = [("F3_GAPDOWN_RECLAIM", Timing::AtClose)];
+/// `D1_SETUPS_STRUCTURE_PULLBACK_V1` (`S12_STRUCTURE_PULLBACK@1.0.0`): the Fibonacci 0.618
+/// retracement, the fair-value gap fill and the trendline support (FLOW-1018 §1-2).
+const STRUCTURE_PULLBACK_PAIRS: [(&str, Timing); 3] = [
+    ("C7_FIB_618_RETRACE", Timing::LimitAtLine),
+    ("C8_FVG_FILL", Timing::LimitAtLine),
+    ("D4_TRENDLINE_SUPPORT", Timing::LimitAtLine),
+];
+/// `D1_SETUPS_EARLY_UPTREND_V1` (`S13_EARLY_UPTREND@1.0.0`): the break of structure after the
+/// change of character and the first higher low.
+const EARLY_UPTREND_PAIRS: [(&str, Timing); 1] = [("E5_EARLY_UPTREND_BOS", Timing::LineCross)];
+/// `D1_SETUPS_ADVERSE_ABSORB_V1` (`S14_ADVERSE_ABSORB@1.0.0`): the reclaim after an adverse
+/// filing was absorbed (FLOW-1018 §1-5).
+const ADVERSE_ABSORB_PAIRS: [(&str, Timing); 1] =
+    [("F4_ADVERSE_ABSORB_RECLAIM", Timing::CloseConfirm)];
 /// `D1_SETUPS_EVENT_V1` (`S08_EVENT_CONTINUATION@1.0.0`, `@1.1.0`).
 const EVENT_PAIRS: [(&str, Timing); 2] = [
     ("F1_EPISODIC_PIVOT", Timing::OpenRange),
@@ -628,6 +650,12 @@ pub enum DiscoveryRule {
     D1SetupsBreakoutV2,
     /// `D1_SETUPS_SPRING_V2@1.0.0`: V1 without E2 on T3 (decision c).
     D1SetupsSpringV2,
+    /// `D1_SETUPS_STRUCTURE_PULLBACK_V1@1.0.0`: C7, C8, D4 (FLOW-1018 §1-2).
+    D1SetupsStructurePullbackV1,
+    /// `D1_SETUPS_EARLY_UPTREND_V1@1.0.0`: E5 (FLOW-1018 §1-2).
+    D1SetupsEarlyUptrendV1,
+    /// `D1_SETUPS_ADVERSE_ABSORB_V1@1.0.0`: F4 (FLOW-1018 §1-5).
+    D1SetupsAdverseAbsorbV1,
     /// `INTRADAY_MOMENTUM_V1@1.0.0`: a name on the KRX ranking lists, traded by
     /// `PB-MOM` (module doc, "The intraday momentum rule").
     IntradayMomentumV1,
@@ -636,8 +664,8 @@ pub enum DiscoveryRule {
 impl DiscoveryRule {
     /// Every rule this build implements: the breakout rule, the eight V1
     /// setup rules in `plan/impl/STR-31-setups.md` §2 order, then decision c's
-    /// two V2 rules, then the intraday momentum rule.
-    pub const ALL: [DiscoveryRule; 12] = [
+    /// two V2 rules, then the intraday momentum rule, then FLOW-1018's three.
+    pub const ALL: [DiscoveryRule; 15] = [
         DiscoveryRule::D1BreakoutDetectorsV1,
         DiscoveryRule::D1SetupsBreakoutV1,
         DiscoveryRule::D1SetupsRetestV1,
@@ -650,6 +678,9 @@ impl DiscoveryRule {
         DiscoveryRule::D1SetupsBreakoutV2,
         DiscoveryRule::D1SetupsSpringV2,
         DiscoveryRule::IntradayMomentumV1,
+        DiscoveryRule::D1SetupsStructurePullbackV1,
+        DiscoveryRule::D1SetupsEarlyUptrendV1,
+        DiscoveryRule::D1SetupsAdverseAbsorbV1,
     ];
 
     /// The policy id a package pins in `discovery.policy_ref`.
@@ -666,6 +697,9 @@ impl DiscoveryRule {
             Self::D1SetupsEventV1 => "D1_SETUPS_EVENT_V1",
             Self::D1SetupsBreakoutV2 => "D1_SETUPS_BREAKOUT_V2",
             Self::D1SetupsSpringV2 => "D1_SETUPS_SPRING_V2",
+            Self::D1SetupsStructurePullbackV1 => "D1_SETUPS_STRUCTURE_PULLBACK_V1",
+            Self::D1SetupsEarlyUptrendV1 => "D1_SETUPS_EARLY_UPTREND_V1",
+            Self::D1SetupsAdverseAbsorbV1 => "D1_SETUPS_ADVERSE_ABSORB_V1",
             Self::IntradayMomentumV1 => "INTRADAY_MOMENTUM_V1",
         }
     }
@@ -704,7 +738,10 @@ impl DiscoveryRule {
             | Self::D1SetupsGapFillV1
             | Self::D1SetupsEventV1
             | Self::D1SetupsBreakoutV2
-            | Self::D1SetupsSpringV2 => DiscoveryKind::Setups,
+            | Self::D1SetupsSpringV2
+            | Self::D1SetupsStructurePullbackV1
+            | Self::D1SetupsEarlyUptrendV1
+            | Self::D1SetupsAdverseAbsorbV1 => DiscoveryKind::Setups,
             Self::IntradayMomentumV1 => DiscoveryKind::IntradayMomentum,
         }
     }
@@ -726,6 +763,9 @@ impl DiscoveryRule {
             Self::D1SetupsEventV1 => &EVENT_PAIRS,
             Self::D1SetupsBreakoutV2 => &BREAKOUT_PAIRS_V2,
             Self::D1SetupsSpringV2 => &SPRING_PAIRS_V2,
+            Self::D1SetupsStructurePullbackV1 => &STRUCTURE_PULLBACK_PAIRS,
+            Self::D1SetupsEarlyUptrendV1 => &EARLY_UPTREND_PAIRS,
+            Self::D1SetupsAdverseAbsorbV1 => &ADVERSE_ABSORB_PAIRS,
         }
     }
 
@@ -869,14 +909,17 @@ impl DiscoveryRule {
             Self::D1SetupsBreakoutV1
             | Self::D1SetupsBreakoutV2
             | Self::D1SetupsEventV1
+            | Self::D1SetupsEarlyUptrendV1
             | Self::IntradayMomentumV1 => Some(EntryArchetype::Breakout),
-            Self::D1SetupsSpringV1 | Self::D1SetupsSpringV2 | Self::D1SetupsGapFillV1 => {
-                Some(EntryArchetype::Recovery)
-            }
+            Self::D1SetupsSpringV1
+            | Self::D1SetupsSpringV2
+            | Self::D1SetupsGapFillV1
+            | Self::D1SetupsAdverseAbsorbV1 => Some(EntryArchetype::Recovery),
             Self::D1SetupsRetestV1
             | Self::D1SetupsPullbackV1
             | Self::D1SetupsTrendV1
-            | Self::D1SetupsValueV1 => Some(EntryArchetype::Pullback),
+            | Self::D1SetupsValueV1
+            | Self::D1SetupsStructurePullbackV1 => Some(EntryArchetype::Pullback),
         }
     }
 
@@ -1383,6 +1426,15 @@ fn builtin_specs() -> Vec<PolicySpec> {
         //   contract: plan/impl/STR-32-playbooks.md §3
         //   tier A: the source, the reader and the kernel are built in this program (WP5).
         discovery(DiscoveryRule::IntradayMomentumV1, Tier::A),
+        // FLOW-1018 §1-2 (정민님 2026-10-18 #2, lead decision 10-18 06:30): the five pairs
+        // stock-data appends with rule scan-setups.2026-10-18.8, one package each.
+        //   rust:   rust/stock-data/src/screen/setups.rs (C7, C8, D4, E5, F4; F4 reads
+        //           ScanContext — the adverse filings and the quality gate)
+        //   contract: plan/impl/FLOW-1018.md §1-2, §1-5
+        //   tier A: the kernels are built in this program (T1.2).
+        discovery(DiscoveryRule::D1SetupsStructurePullbackV1, Tier::A),
+        discovery(DiscoveryRule::D1SetupsEarlyUptrendV1, Tier::A),
+        discovery(DiscoveryRule::D1SetupsAdverseAbsorbV1, Tier::A),
         // SWING scenario factory: a swing setup's six coordinate axes come from
         // the playbook's own structure.
         //   canon:  STRATEGY.md:187 (coordinate axes) - STRATEGY.md:189 (stop ownership)

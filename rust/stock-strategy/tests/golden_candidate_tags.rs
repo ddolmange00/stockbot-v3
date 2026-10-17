@@ -179,7 +179,7 @@ fn the_vocabulary_and_its_families_are_pinned() {
     assert_eq!(family_of("LEVEL_CONFLUENCE_4"), LEVEL_CONFLUENCE_FAMILY);
     assert_eq!(family_of("ENGINE_VOTE_NOBODY_EMITS"), "unregistered");
     assert_eq!(CANDIDATE_TAGS_SCHEMA, "candidate_tags.v1");
-    assert_eq!(CANDIDATE_TAGS_RULE, "candidate-tags.2026-10-13.1");
+    assert_eq!(CANDIDATE_TAGS_RULE, "candidate-tags.2026-10-18.1");
 }
 
 /// Every setup tag of rule `scan-setups.2026-10-04.2` keeps its name and family under rule
@@ -200,7 +200,8 @@ fn the_rule_2_setup_tags_keep_their_names() {
 /// Rule `scan-setups.2026-10-11.3` (STR-31 §0, §7): `D3_DOWNTREND_SUPPORT_LADDER` on T4 joins
 /// the pairs and `C5_H2_PULLBACK` leaves observe-only, so the two setup families hold
 /// `1 + 33 + 33 = 67` tags (64 under rule `.2`) — what `candidate-tags.2026-10-11.1` names.
-/// Red until `stock-data` lands rule `.3` (STR-31 WP-A).
+/// Rule `.8` (FLOW-1018 §1-2) appends five pairs: `1 + 38 + 38 = 77`
+/// (`candidate-tags.2026-10-18.1`).
 #[test]
 fn the_setup_families_are_rule_3s_67_tags() {
     let setup: Vec<&str> = registry()
@@ -208,8 +209,10 @@ fn the_setup_families_are_rule_3s_67_tags() {
         .filter(|(_, family)| *family == "scan_setup" || *family == "scan_setup_shaped")
         .map(|(tag, _)| tag)
         .collect();
-    assert_eq!(setup.len(), 67, "{setup:?}");
+    assert_eq!(setup.len(), 77, "{setup:?}");
     for tag in [
+        "SETUP_C7_FIB_618_RETRACE_T4",
+        "SETUP_F4_ADVERSE_ABSORB_RECLAIM_T3_SHAPED",
         "SETUP_D3_DOWNTREND_SUPPORT_LADDER_T4",
         "SETUP_D3_DOWNTREND_SUPPORT_LADDER_T4_SHAPED",
         "SETUP_C5_H2_PULLBACK_T5_SHAPED",
