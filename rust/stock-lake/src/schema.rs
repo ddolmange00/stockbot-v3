@@ -111,6 +111,7 @@ use crate::analysis_schema::{
     OWNERSHIP_DATASET, OWNERSHIP_V1, PROVIDER_CACHE_DATASET, PROVIDER_CACHE_V1,
     RISK_FACTORS_DATASET, RISK_FACTORS_V1, SEC_13F_FILINGS_DATASET, SEC_13F_FILINGS_V1,
     SEC_13F_HOLDINGS_DATASET, SEC_13F_HOLDINGS_V1, SEC_FACTS_DATASET, SEC_FACTS_V1,
+    SEC_FILERS_DATASET, SEC_FILERS_V1, SEC_FILINGS_DATASET, SEC_FILINGS_V1,
     SEC_FTD_BALANCES_DATASET, SEC_FTD_BALANCES_V1, SETUP_EVENTS_DATASET, SETUP_EVENTS_V1,
     STATEMENTS_DATASET, STATEMENTS_V1, TAG_EDGE_OBS_DATASET, TAG_EDGE_OBS_V1,
     TAG_EDGE_STATS_DATASET, TAG_EDGE_STATS_V1, US_OFFICIAL_RECORDS_DATASET, US_OFFICIAL_RECORDS_V1,
@@ -126,8 +127,9 @@ use crate::analysis_schema::{
     kr_etf_holdings_schema_v1, mover_capture_schema_v1, nport_sector_flow_schema_v1,
     ownership_schema_v1, provider_cache_schema_v1, risk_factors_schema_v1,
     sec_13f_filings_schema_v1, sec_13f_holdings_schema_v1, sec_facts_schema_v1,
-    sec_ftd_balances_schema_v1, setup_events_schema_v1, statements_schema_v1,
-    tag_edge_obs_schema_v1, tag_edge_stats_schema_v1, us_official_records_schema_v1,
+    sec_filers_schema_v1, sec_filings_schema_v1, sec_ftd_balances_schema_v1,
+    setup_events_schema_v1, statements_schema_v1, tag_edge_obs_schema_v1, tag_edge_stats_schema_v1,
+    us_official_records_schema_v1,
 };
 use crate::error::LakeError;
 
@@ -239,7 +241,7 @@ pub const STREAM_COVERAGE_DATASET: &str = "stream_coverage";
 pub const STREAM_COVERAGE_V1: &str = "stream_coverage.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 70] = [
+pub const KNOWN: [(&str, &[&str]); 72] = [
     ("bars", &[BARS_V1, BARS_V2]),
     // Extended-session (pre-/after-market) minutes: the `bars` columns, kept
     // out of `bars` whose minutes every reader takes as the regular session
@@ -396,6 +398,10 @@ pub const KNOWN: [(&str, &[&str]); 70] = [
     (US_OFFICIAL_RECORDS_DATASET, &[US_OFFICIAL_RECORDS_V1]),
     // The KR filings list: every OpenDART list.json filing of the listed companies and its reads.
     (DART_FILINGS_DATASET, &[DART_FILINGS_V1]),
+    // The US filings list: every filing each US filer's SEC submissions list (FINAL-FORM T4.3).
+    (SEC_FILINGS_DATASET, &[SEC_FILINGS_V1]),
+    // Who each US filer is at a read (the SEC industry code) and how far its list was read.
+    (SEC_FILERS_DATASET, &[SEC_FILERS_V1]),
 ];
 
 /// Dataset of the collector's REST minute tape (`stock_stream::tape`).
@@ -985,6 +991,8 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
             Ok(us_official_records_schema_v1())
         }
         (DART_FILINGS_DATASET, DART_FILINGS_V1) => Ok(dart_filings_schema_v1()),
+        (SEC_FILINGS_DATASET, SEC_FILINGS_V1) => Ok(sec_filings_schema_v1()),
+        (SEC_FILERS_DATASET, SEC_FILERS_V1) => Ok(sec_filers_schema_v1()),
         _ => Err(LakeError::UnknownSchemaVersion {
             dataset: dataset.to_string(),
             schema_version: schema_version.to_string(),
@@ -1001,7 +1009,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
 /// an arm in [`dataset_rules`]; a dataset in neither is refused at commit
 /// (`every_known_dataset_declares_its_row_rules` keeps the two in step, so a
 /// new dataset cannot slip through with no validation at all).
-pub const NO_ROW_RULES: [&str; 56] = [
+pub const NO_ROW_RULES: [&str; 58] = [
     "bars",
     BARS_EXT_DATASET,
     BARS_REST_DATASET,
@@ -1058,6 +1066,8 @@ pub const NO_ROW_RULES: [&str; 56] = [
     COMPANY_NEWS_DATASET,
     US_OFFICIAL_RECORDS_DATASET,
     DART_FILINGS_DATASET,
+    SEC_FILINGS_DATASET,
+    SEC_FILERS_DATASET,
 ];
 
 /// The row rules of a `dataset` that declares some — `None` when it declares
