@@ -28,7 +28,8 @@ use stock_strategy::eval::{Column, ColumnInput};
 /// | stop_ge_avg | T | T | F | T | T |
 /// | new_high_close_and_mark, overheat_known, add_qty_ge_1, projected_stop_lt_mark | T | T | T | T | T |
 /// | d1_close / overheat_line (overheat_clear) | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 |
-/// | pb_risk_defined, pb_breakeven_armed | F | F | F | T | F |
+/// | pb_risk_defined, protected_zone_frozen, m5_reclaim_protected, zone_raise_gt_stop, zone_raise_ge_true_be | F | F | F | T | F |
+/// | trigger_close / protected_zone_hi (trigger_close_gt_zone_hi) | — | — | — | 105 / 102 | — |
 /// | pb_add_pullback_high_break, adds_lt_pb_max | F | F | F | T | F |
 /// | pullback_high_broken | — | — | — | T | — |
 /// | tick_rvol / rvol_min | — | — | — | 2 / 1 | — |
@@ -58,7 +59,18 @@ fn tick() -> (Vec<Subject<Pm>>, MatrixInput) {
             ("add_qty_ge_1", pattern(all)),
             ("projected_stop_lt_mark", pattern(all)),
             ("pb_risk_defined", pattern("FFFTF")),
-            ("pb_breakeven_armed", pattern("FFFTF")),
+            ("protected_zone_frozen", pattern("FFFTF")),
+            ("m5_reclaim_protected", pattern("FFFTF")),
+            ("zone_raise_gt_stop", pattern("FFFTF")),
+            ("zone_raise_ge_true_be", pattern("FFFTF")),
+            (
+                "trigger_close",
+                Column::Number(vec![None, None, None, num(105), None]),
+            ),
+            (
+                "protected_zone_hi",
+                Column::Number(vec![None, None, None, num(102), None]),
+            ),
             ("pb_add_pullback_high_break", pattern("FFFTF")),
             ("pullback_high_broken", pattern("---T-")),
             ("adds_lt_pb_max", pattern("FFFTF")),
@@ -108,9 +120,9 @@ fn the_pm_table_follows_the_traced_subjects() {
         out[2].refusals,
         [("v4".to_owned(), "stop_below_average".to_owned())]
     );
-    // 3: a PM-PULL lot - break-even and the pullback-high add; the V4 rows do not apply, and
-    // nothing is recorded refused for them.
-    assert_eq!(independent_rows(&out[3]), ["b1", "b5_pull"]);
+    // 3: a PM-PULL lot - the support-confirmed true break-even (FLOW-1018 §1-6) and the
+    // pullback-high add; the V4 rows do not apply, and nothing is recorded refused for them.
+    assert_eq!(independent_rows(&out[3]), ["b1s_true", "b5_pull"]);
     assert!(out[3].refusals.is_empty());
     // 4: a V4 lot whose market does not pyramid, nothing else true: nothing (an ACCUMULATE lot
     //    is the bar scheduler's hold, not a pm row).

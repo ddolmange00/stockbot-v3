@@ -21,7 +21,11 @@
 //!   starts it, then the M5 reclaim over its low (`confirm::reclaim`, its floor the low less the `X`
 //!   buffer) confirmed on the latest bar. M5 is the M1 lane rolled on the session grid
 //!   ([`super::held::rolled_m1`], V7, read from the break); no M1 bar at all is the tag's
-//!   `ZONE_RETEST` unjudged note — `INPUT_MISSING{bars_m1}`, never a quiet false.
+//!   `ZONE_RETEST` unjudged note — `INPUT_MISSING{bars_m1}`, never a quiet false;
+//! * `m5_reclaim_protected` — a held playbook lot's protected zone (`SubjectAnchors::
+//!   protected_zone`, FLOW-1018 §1-6) dipped into and reclaimed the same way from when the zone
+//!   was taken — confirmed on any M5 bar since (latched: the support-confirmed raise reads it on
+//!   the trigger bar, whose close it also asks over the zone).
 
 use stock_data::bar::Bar;
 use stock_data::confirm::{self, Decision};
@@ -31,7 +35,7 @@ use stock_domain::quality::Quality;
 
 use super::held::rolled_m1;
 use super::{Cell, Ctx, Value, input_state, missing, raw_at, undefined, unreadable, warmup};
-use crate::anchors::{Subject, params};
+use crate::anchors::{BrokenBand, Subject, params};
 use crate::sources::FactSnapshot;
 
 /// The fact the zone machine reads its bands from.
@@ -182,15 +186,40 @@ pub(super) fn m5_reclaim_band(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cel
         .anchors
         .broken_band
         .ok_or_else(|| undefined(F, "no_broken_band"))?;
+    reclaim_of(ctx, i, subject, band, F, false)
+}
+
+/// `m5_reclaim_protected` (module doc).
+pub(super) fn m5_reclaim_protected(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
+    const F: &str = "m5_reclaim_protected";
+    let band = subject
+        .anchors
+        .protected_zone
+        .ok_or_else(|| undefined(F, "no_protected_zone"))?;
+    reclaim_of(ctx, i, subject, band, F, true)
+}
+
+/// The M5 reclaim of `band` from its `at_ns`: the first M5 low at or under its high + ⌊ATR ×
+/// [`ZONE_APPROACH_ATR_PPM`]⌋ starts it, then `confirm::reclaim` over its low (the floor its low
+/// less the `X` buffer) — confirmed on the latest bar, or (`latched`) on any bar since.
+fn reclaim_of(
+    ctx: &Ctx<'_>,
+    i: usize,
+    subject: &Subject,
+    band: BrokenBand,
+    feature: &str,
+    latched: bool,
+) -> Cell {
     let buffer_bp = subject
         .params
         .get(params::INVALIDATION_BUFFER_BPS)
         .copied()
         .ok_or_else(|| missing("package"))?;
-    let buffer_bp = u32::try_from(buffer_bp).map_err(|_| undefined(F, "param_out_of_range"))?;
+    let buffer_bp =
+        u32::try_from(buffer_bp).map_err(|_| undefined(feature, "param_out_of_range"))?;
     let scale = band.lo.scale();
-    let atr = raw_at(ctx.number("atr_14", i)?, scale, F)?;
-    let touch = i128::from(raw_at(band.hi, scale, F)?)
+    let atr = raw_at(ctx.number("atr_14", i)?, scale, feature)?;
+    let touch = i128::from(raw_at(band.hi, scale, feature)?)
         + i128::from(atr) * ZONE_APPROACH_ATR_PPM / 1_000_000;
     if ctx.bars(subject, Timeframe::M1, "bars_m1")?.is_empty() {
         return Err(missing("bars_m1"));
@@ -202,7 +231,7 @@ pub(super) fn m5_reclaim_band(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cel
         .collect();
     let mut reached = None;
     for (k, bar) in since.iter().enumerate() {
-        if i128::from(raw_at(bar.low(), scale, F)?) <= touch {
+        if i128::from(raw_at(bar.low(), scale, feature)?) <= touch {
             reached = Some(k);
             break;
         }
@@ -211,11 +240,13 @@ pub(super) fn m5_reclaim_band(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cel
         return Ok(Value::Bool(false));
     };
     match confirm::reclaim(&since[at..], band.lo, buffer_bp) {
-        Ok(Decision::Confirmed(verdict)) => Ok(Value::Bool(at + verdict.index + 1 == since.len())),
+        Ok(Decision::Confirmed(verdict)) => Ok(Value::Bool(
+            latched || at + verdict.index + 1 == since.len(),
+        )),
         Ok(Decision::Invalidated(_) | Decision::NotYet | Decision::Unknown(_)) => {
             Ok(Value::Bool(false))
         }
-        Err(_) => Err(undefined(F, "reclaim_refused")),
+        Err(_) => Err(undefined(feature, "reclaim_refused")),
     }
 }
 

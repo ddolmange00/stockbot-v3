@@ -23,7 +23,7 @@ use stock_position::policies::ladder::{
 use stock_position::policies::pyramid::{PyramidInputs, PyramidRefusal, PyramidVerdict};
 use stock_position::{PositionError, PositionPhase, RungKind, RungStatus, Sleeve, StrategyParams};
 use stock_strategy::playbook::Playbook;
-use stock_strategy::playbook::pm::{AddTrigger, Invalidation, MovingAverage};
+use stock_strategy::playbook::pm::{AddTrigger, Invalidation, MovingAverage, PmVariant};
 
 use super::super::{
     BreakoutBar, BreakoutMark, EXT_BREACH_ATR_PPM, Grid, InstrumentGates, ManagedLot, PmPackage,
@@ -214,19 +214,35 @@ impl LotCtx<'_> {
             .then(|| (i128::from(high_water.raw()) - i128::from(average.raw())) * 1_000_000 / risk)
     }
 
-    /// `pm::raise`'s break-even step armed.
-    fn pb_breakeven_armed(&self) -> Cell<bool> {
+    /// The average plus the round trip a true break-even keeps (FLOW-1018 §1-6; the playbook
+    /// variant's cost, rounded down as its old break-even level was); `None` for a lot that is
+    /// no playbook lot on this bar.
+    fn true_breakeven_line(&self) -> Cell<Option<i128>> {
         let Some(playbook) = self.bar()?.playbook.as_ref() else {
+            return Ok(None);
+        };
+        let average = i128::from(self.lot.state.avg_price().raw());
+        Ok(Some(
+            average + average * i128::from(playbook.breakeven_cost_bps) / 10_000,
+        ))
+    }
+
+    /// The stop in force at or over the average plus the round trip — a true break-even.
+    fn true_breakeven_done(&self) -> Cell<bool> {
+        let (Some(line), Some(stop)) = (self.true_breakeven_line()?, self.lot.state.stop()) else {
             return Ok(false);
         };
-        let Some(mfe) = self.playbook_mfe_ppm() else {
-            return Ok(false);
-        };
-        let params = &playbook.params;
-        Ok(params.breakeven_r_ppm.is_some_and(|r| {
-            mfe >= i128::from(r)
-                && (!params.breakeven_after_all_legs || ladder_legs_done(&self.lot.state))
-        }))
+        Ok(stop.scale() == self.lot.state.avg_price().scale() && i128::from(stop.raw()) >= line)
+    }
+
+    /// The protected zone taken and not used ([`super::super::ProtectedZone`]).
+    fn protected_zone(&self) -> Option<(Price, Price, i64)> {
+        self.lot
+            .memory
+            .protected_zone
+            .as_ref()
+            .filter(|zone| !zone.used)
+            .map(|zone| (zone.lo, zone.hi, zone.at_ns))
     }
 
     /// The pyramid book's adds taken.
@@ -488,7 +504,33 @@ impl Family for LotCtx<'_> {
             "pb_risk_defined" => truth(|c, _| {
                 Ok(playbook_risk(c.lot.state.initial_stop(), c.lot.state.avg_price()).is_some())
             }),
-            "pb_breakeven_armed" => truth(|c, _| c.pb_breakeven_armed()),
+            // ── pm: the support-confirmed break-even (FLOW-1018 §1-6) ──
+            "protected_zone_frozen" => truth(|c, _| Ok(c.protected_zone().is_some())),
+            "zone_raise_gt_stop" => truth(|c, _| {
+                let (Some(level), Some(stop)) =
+                    (super::levels::protected_zone_level(c), c.lot.state.stop())
+                else {
+                    return Ok(false);
+                };
+                Ok(level.scale() == stop.scale() && level.raw() > stop.raw())
+            }),
+            "zone_raise_ge_true_be" => truth(|c, _| {
+                let (Some(level), Some(line)) = (
+                    super::levels::protected_zone_level(c),
+                    c.true_breakeven_line()?,
+                ) else {
+                    return Ok(false);
+                };
+                Ok(level.scale() == c.lot.state.avg_price().scale()
+                    && i128::from(level.raw()) >= line)
+            }),
+            "true_breakeven_done" => truth(|c, _| c.true_breakeven_done()),
+            "pm_variant_mom" => truth(|c, _| {
+                Ok(c.bar()?
+                    .playbook
+                    .as_ref()
+                    .is_some_and(|playbook| playbook.params.variant == PmVariant::Mom))
+            }),
             "pb_switched" => truth(|c, _| {
                 let Some(playbook) = c.bar()?.playbook.as_ref() else {
                     return Ok(false);
@@ -499,7 +541,7 @@ impl Family for LotCtx<'_> {
                 }
                 match params.switch_r_ppm {
                     Some(r) => Ok(c.playbook_mfe_ppm().is_some_and(|mfe| mfe >= i128::from(r))),
-                    None => c.pb_breakeven_armed(),
+                    None => c.true_breakeven_done(),
                 }
             }),
             "switch_ma_known" => truth(|c, row| {
@@ -683,6 +725,12 @@ impl Family for LotCtx<'_> {
                 c.lot.state.stop().ok_or_else(|| input_missing("package"))
             })),
             "avg_price" => Some(StateArm::Number(|c, _| Ok(c.lot.state.avg_price()))),
+            // FLOW-1018 §1-6: the protected zone's high (the trigger close back over it).
+            "protected_zone_hi" => Some(StateArm::Number(|c, _| {
+                c.protected_zone()
+                    .map(|(_, hi, _)| hi)
+                    .ok_or_else(|| input_missing("structure_confluence"))
+            })),
             // 정민님 결정 ⑦: stop − ⌈0.3 · ATR at entry⌉ (a breach needs the full buffer).
             "ext_breach_line" => Some(StateArm::Number(|c, _| {
                 let stop = c.lot.state.stop().ok_or_else(|| input_missing("package"))?;
@@ -821,6 +869,11 @@ impl FeatureSubject for LotCtx<'_> {
                         hi: band.hi,
                         at_ns: band.at_ns,
                     }),
+                protected_zone: self.protected_zone().map(|(lo, hi, at_ns)| BrokenBand {
+                    lo,
+                    hi,
+                    at_ns,
+                }),
                 last_judged_m15_end_ns: lot
                     .memory
                     .zone

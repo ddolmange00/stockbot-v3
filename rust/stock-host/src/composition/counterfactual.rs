@@ -578,7 +578,9 @@ pub struct SimInput<'a> {
 
 /// The PM variant's stop for an arm's lot at the close of `date` (module doc, "Management"):
 /// `pm::raise` over the average, 1 R from the initial stop, the high water, whether every leg
-/// filled, no intraday trail and the variant's D1 EMA of the closes up to `date`.
+/// filled, no intraday trail and the variant's D1 EMA of the closes up to `date`. The arm draws no
+/// protected zone (no M5 lane): it never reaches the support-confirmed break-even (FLOW-1018
+/// §1-6), so its only switch is PM-BRK's 3 R one.
 #[allow(clippy::too_many_arguments)]
 fn arm_playbook_stop(
     market: MarketId,
@@ -589,10 +591,9 @@ fn arm_playbook_stop(
     initial_stop: Price,
     high_water: Option<Price>,
     all_legs_filled: bool,
-    breakeven_cost_bps: u32,
 ) -> Option<stock_position::policies::ladder::PlaybookStop> {
     use stock_position::Rule;
-    use stock_strategy::playbook::pm::{self, MovingAverage, PmFacts, RaiseReason};
+    use stock_strategy::playbook::pm::{self, MovingAverage, PmFacts};
     let params = pm::params(pm::variant_of(playbook));
     let scale = avg.scale();
     let risk = Price::new(avg.raw().checked_sub(initial_stop.raw())?, scale).ok()?;
@@ -624,17 +625,11 @@ fn arm_playbook_stop(
         all_legs_filled,
         trail_swing_low: None,
         switch_ma,
-        breakeven_cost_bps,
+        true_breakeven_done: false,
     };
     let raised = pm::raise(&params, &facts);
     Some(stock_position::policies::ladder::PlaybookStop {
-        proposal: raised.map(|(price, reason)| {
-            let rule = match reason {
-                RaiseReason::Breakeven => Rule::BreakevenArm,
-                RaiseReason::SwingLow | RaiseReason::MovingAverage => Rule::StructureBreakeven,
-            };
-            (rule, price)
-        }),
+        proposal: raised.map(|(price, _)| (Rule::StructureBreakeven, price)),
         max_adds: params.max_adds,
         add_trigger: None,
     })
@@ -1043,8 +1038,6 @@ pub fn simulate(input: &SimInput<'_>) -> SimOutcome {
                 add: None,
                 // Lead 46 L6: a playbook lot's arm raises by its PM variant (module doc).
                 playbook: input.playbook.and_then(|playbook| {
-                    let cost = params.breakeven_cost;
-                    let bps = cost.num().checked_mul(10_000)? / cost.den();
                     arm_playbook_stop(
                         market,
                         playbook,
@@ -1054,7 +1047,6 @@ pub fn simulate(input: &SimInput<'_>) -> SimOutcome {
                         input.stop,
                         high_water,
                         next_leg >= legs.len(),
-                        u32::try_from(bps).ok()?,
                     )
                 }),
             }),
@@ -2111,9 +2103,9 @@ mod tests {
         Price::new(raw, 0).expect("price")
     }
 
-    /// Lead 46 L6: a PB-BRK arm at 1 R (average 10,000, initial stop 9,500, high water
-    /// 10,500) breaks even at the average plus 30 bp; a PB-PULL arm with a leg not taken does
-    /// not (break-even after every leg); no intraday trail is drawn.
+    /// Lead 46 L6 as FLOW-1018 §1-6 left it: no arm breaks even at 1 R any more (average 10,000,
+    /// initial stop 9,500, high water 10,500) — PB-BRK and PB-PULL alike propose nothing — and no
+    /// intraday trail is drawn.
     #[test]
     fn a_playbook_arm_raises_by_its_variant() {
         let date = NaiveDate::from_ymd_opt(2026, 10, 13).expect("date");
@@ -2126,14 +2118,9 @@ mod tests {
             p(9_500),
             Some(p(10_500)),
             false,
-            30,
         )
         .expect("a stop");
-        assert_eq!(
-            brk.proposal,
-            Some((stock_position::Rule::BreakevenArm, p(10_030)))
-        );
-        assert_eq!(brk.reason, Some("PM_BREAKEVEN_1R"));
+        assert_eq!(brk.proposal, None, "no 1 R break-even");
         let pull = arm_playbook_stop(
             MarketId::Kr,
             Playbook::Pull,
@@ -2143,9 +2130,8 @@ mod tests {
             p(9_500),
             Some(p(10_500)),
             false,
-            30,
         )
         .expect("a stop");
-        assert_eq!(pull.proposal, None, "PM-PULL waits for every leg");
+        assert_eq!(pull.proposal, None, "PM-PULL: no 1 R break-even either");
     }
 }

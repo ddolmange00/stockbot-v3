@@ -284,6 +284,14 @@ pub const CATALOGUE: &[ColumnSpec] = &[
         "confirm::reclaim of the broken band confirmed on the latest M5 bar (M1 roll-up, session grid)",
     ),
     col(
+        "m5_reclaim_protected",
+        Bool,
+        Kernel,
+        "bars_m5",
+        &[],
+        "confirm::reclaim of a held playbook lot's protected zone confirmed on any M5 bar since it was taken (FLOW-1018 §1-6)",
+    ),
+    col(
         "breakout_failed",
         Bool,
         Kernel,

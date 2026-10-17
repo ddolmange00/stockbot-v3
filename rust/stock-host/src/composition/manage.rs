@@ -3372,6 +3372,10 @@ pub struct ManageMemory {
     /// every sidecar written before it reads and writes as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mom_day_low: Option<Price>,
+    /// FLOW-1018 §1-6: a held playbook lot's protected zone ([`ProtectedZone`]); absent for every
+    /// other lot, so every sidecar written before it reads and writes as it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    protected_zone: Option<ProtectedZone>,
     /// CODEMAP A11 (정민님 "모르는 값 금지·원인 명시"): each judgement the M1 lane could not feed —
     /// `<judgement>:M1_LANE_EMPTY` ([`UNJUDGED_M1_LANE_EMPTY`]: the zone retest, the breakout bar,
     /// PB-MOM's M3 trail and day low) — with the instant it was first noticed; cleared when the
@@ -6551,6 +6555,22 @@ struct ZoneBand {
     at_ns: i64,
 }
 
+/// FLOW-1018 §1-6 (정민님 2026-10-18 #6): a held playbook lot's protected zone — the band whose
+/// dip and M5 reclaim (the feature layer's `m5_reclaim_protected`) raise the stop to its low less
+/// the entry's cushion (the pm table's `b1s_*` rows, [`observe_protected_zone`]). Once that raise
+/// went the zone is `used` and the next is looked for over it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct ProtectedZone {
+    lo: Price,
+    hi: Price,
+    /// When the zone was taken — its dip is looked for from here, UTC ns.
+    at_ns: i64,
+    /// `BREAKOUT_BAND` (a breakout-kin lot's first) or `SUPPORT_BAND`.
+    source: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    used: bool,
+}
+
 /// The capability of the zone machine's band (af's confluence of structure levels).
 const STRUCTURE_CONFLUENCE: &str = "STRUCTURE.CONFLUENCE";
 
@@ -6653,6 +6673,113 @@ fn note_unjudged_cause(
 /// review 3), while the M1 lane still holds it ([`breakout_bar`]). Once frozen it is kept.
 /// Not held for want of any M1 bar up to the fill, it says so ([`note_unjudged`],
 /// `BREAKOUT_BAR`): no failed-breakout judgement for that lot.
+/// FLOW-1018 §1-6 (정민님 2026-10-18 #6, [`ProtectedZone`]): on an actionable bar of a held
+/// playbook lot, the zone whose dip and M5 reclaim may raise its stop. A zone taken and not yet
+/// used stays. Else the lot takes the next: a breakout-kin lot (PB-BRK · PB-BRK-PB · PB-RET ·
+/// PB-EVT) first its breakout band — the frozen pivot ± ⌈D1 ATR × `BRK_PB_BAND_ATR_PPM`⌉,
+/// PB-BRK-PB's band — and then, as every lot does, the nearest `STRUCTURE.CONFLUENCE` support
+/// band under the close, published after the fill, whose low is over the average and over the
+/// last used zone's high. None found: nothing (the rows read no zone).
+pub(super) fn observe_protected_zone(
+    lot: &mut ManagedLot,
+    view: &TruthView,
+    playbook: stock_strategy::playbook::Playbook,
+    close: Price,
+    daily_atr: Option<Price>,
+    now: i64,
+) {
+    use stock_strategy::playbook::Playbook;
+    if lot
+        .memory
+        .protected_zone
+        .as_ref()
+        .is_some_and(|zone| !zone.used)
+    {
+        return;
+    }
+    let Some(first) = lot.memory.first_fill_ns else {
+        return;
+    };
+    let scale = close.scale();
+    let average = lot.state.avg_price();
+    if average.scale() != scale {
+        return;
+    }
+    let over = lot
+        .memory
+        .protected_zone
+        .as_ref()
+        .map_or(average.raw(), |zone| zone.hi.raw().max(average.raw()));
+    let breakout_kin = matches!(
+        playbook,
+        Playbook::Brk | Playbook::BrkPb | Playbook::Ret | Playbook::Evt
+    );
+    let first_breakout = (lot.memory.protected_zone.is_none() && breakout_kin)
+        .then(|| breakout_band(lot, daily_atr, scale))
+        .flatten();
+    let found = first_breakout.or_else(|| support_band_over(view, first, now, over, close));
+    if let Some((lo, hi, source)) = found {
+        lot.memory.protected_zone = Some(ProtectedZone {
+            lo,
+            hi,
+            at_ns: now,
+            source: source.to_owned(),
+            used: false,
+        });
+    }
+}
+
+/// A breakout-kin lot's first protected zone: the frozen pivot ± ⌈D1 ATR × `BRK_PB_BAND_ATR_PPM`⌉.
+fn breakout_band(
+    lot: &ManagedLot,
+    daily_atr: Option<Price>,
+    scale: u8,
+) -> Option<(Price, Price, &'static str)> {
+    let pivot = lot.memory.breakout?.pivot;
+    let atr = daily_atr?;
+    if pivot.scale() != scale || atr.scale() != scale {
+        return None;
+    }
+    let band = (i128::from(atr.raw()) * i128::from(stock_strategy::lifecycle::BRK_PB_BAND_ATR_PPM)
+        + 999_999)
+        .div_euclid(1_000_000);
+    let band = i64::try_from(band).ok()?;
+    let lo = pivot.raw().checked_sub(band)?;
+    let hi = pivot.raw().checked_add(band)?;
+    (lo > 0).then_some(())?;
+    Some((
+        Price::new(lo, scale).ok()?,
+        Price::new(hi, scale).ok()?,
+        "BREAKOUT_BAND",
+    ))
+}
+
+/// The nearest `STRUCTURE.CONFLUENCE` support band (`sup1`…`sup5`, nearest first) of a fact
+/// published after the fill whose low is over `over` and whose high is under the close.
+fn support_band_over(
+    view: &TruthView,
+    first: i64,
+    now: i64,
+    over: i64,
+    close: Price,
+) -> Option<(Price, Price, &'static str)> {
+    let fact = zone_fact(view, first, now)?;
+    (1_u8..=5).find_map(|k| {
+        let edge = |field: &str| {
+            fact.values
+                .get(&format!("sup{k}_{field}"))
+                .copied()
+                .and_then(|value| value.normalize_to(close.scale()).ok())
+        };
+        let (lo, hi) = (edge("lo")?, edge("hi")?);
+        (lo.raw() > over && lo.raw() < hi.raw() && hi.raw() < close.raw()).then_some((
+            lo,
+            hi,
+            "SUPPORT_BAND",
+        ))
+    })
+}
+
 fn freeze_breakout(lot: &mut ManagedLot, bars: &BarStore, scale: u8, now: i64) {
     let (Some(mark), Some(first)) = (lot.memory.breakout, lot.memory.first_fill_ns) else {
         return;
@@ -8379,6 +8506,7 @@ fn open_lot(
             })
             .map(|playbook| playbook.code().to_owned()),
         mom_day_low: None,
+        protected_zone: None,
         // A lot opened in the judgment layer's shape has no older document (design §12-1 C).
         legacy: None,
         sidecar_contained: false,
@@ -12898,7 +13026,7 @@ mod tests {
             all_legs_filled: true,
             trail_swing_low: Some(p(10_900)),
             switch_ma: Some(p(11_100)),
-            breakeven_cost_bps: 30,
+            true_breakeven_done: false,
         };
         assert_eq!(
             pm::raise(&pm::params(PmVariant::Brk), &facts),
