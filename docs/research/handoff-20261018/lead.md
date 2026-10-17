@@ -14,10 +14,12 @@
 ## 3. T2 · T4 리드 직속 작업 기록
 - (배정 뒤 여기에 단위·worktree·커밋·병합 해시를 적는다)
 - 10-18 06:0x **T2.1 I1-A** → 리드 coder(Opus) 배정, `C:\t\6e-i1a` wk/6e-i1a. 결정: 'link down' 별도 규칙 없음 — 링크 열림 + room None = room 0 보류(R:9561-9564), execd 부재 중 쌓인 프레임은 실거래 execd 사전검사가 받을 때 다시 거름(근거 file:line 은 커밋 메시지) → manage 시험 하나로 고정. 할 일 = LiveRoom struct 개명(E0428) · 러너+실거래 링크 리그 시험 · rooms() 회귀 · 22fbed432 시험 · 레지스트리 문구. STAGE-BOUNDARIES:199 문구는 리드가 본 트리에 반영.
+- 10-18 06:1x **T2.2 venue** → 리드 coder(Opus) 배정, `C:\t\6e-livex` wk/6e-livex: ec25865d7 MED(행 없을 때도 원장 대조) · reasons.v1.json 3코드 · LOW 3 · 빠진 시험 9 · cutover 키 상수. + T2.3(모의 DISABLED + 보유)·T2.4(live-execd 초기화 뒤 OFF 보호 매도·ORPHAN) 설계안만(코드는 리드 검토 뒤). manage.rs·runner.rs·tick.rs 는 T2.1 이 편집 중 — 건드리지 않게 지시.
 - 세션 배정 메시지 10-18 06:0x: b0 = T1.0 설계 · f1 = T3.0 설계(+T4.4 원천 사실 확인) · 82 = T5.1 판정표·T5.2 판단 문서 3개·T5.5 확인·T5.4 원장 초안.
 
 ## 4. 병합 기록 (wk/33-tonight-base)
 - (머리 이동마다 한 줄: 해시 · 무엇 · lake KNOWN/NO_ROW_RULES 수)
+- 10-18 06:1x **a99062857** · wk/84-desk 병합(9d7188afb company_news.v1 KR 분할, 6494d1ed4 네이버 KR 뉴스 수집기·작업) · lake 68/54(count_lake2 선언 = 실제).
 
 ## 5. 열린 질문 · 정민님께 올릴 것
 - G1: T1.0·T3.0 설계 요약(특히 TP1 거리 상한·TP1 뒤 손절·사이징 등급 값·잡주 규칙 목록).
