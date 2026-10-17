@@ -74,7 +74,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--canonical-root", default="data/lake/canonical")
     parser.add_argument("--state-dir", default="data/state")
     parser.add_argument("--hot-demand", action="append", default=[])
-    parser.add_argument("--universe", action="append", default=[], help="sec_filings_us: stockbot_universe.v1 US file")
+    parser.add_argument("--universe", action="append", default=[],
+                        help="sec_filings_us: stockbot_universe.v1 US file, or a versions folder (the version valid today)")
     parser.add_argument("--us-since-days", type=int, default=3, help="sec_filings_us: window in days")
     parser.add_argument("--dry-run", action="store_true")
     return parser
