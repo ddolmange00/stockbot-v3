@@ -150,7 +150,8 @@ pub fn interest(lakes: super::Lakes<'_>, request: &Request) -> Outcome {
     };
     let rows = facts(lakes.features, "us_shint", &id, request, SHINT_MONTHS * 31)?;
     // settlement day → (position, prior position, change %)
-    let mut by_day: BTreeMap<i32, (Option<f64>, Option<f64>, Option<f64>)> = BTreeMap::new();
+    type Interest = (Option<f64>, Option<f64>, Option<f64>);
+    let mut by_day: BTreeMap<i32, Interest> = BTreeMap::new();
     for row in rows {
         let slot = by_day.entry(row.day).or_default();
         match row.feature.as_str() {
@@ -303,7 +304,8 @@ pub fn flow(lakes: super::Lakes<'_>, request: &Request) -> Outcome {
     let sessions = us_sessions(request.et_day(), FLOW_SESSIONS);
     let rows = facts(lakes.features, "us_regsho", &id, request, 40)?;
     // trade day → (short, total, facilities)
-    let mut by_day: BTreeMap<i32, (Option<f64>, Option<f64>, Vec<String>)> = BTreeMap::new();
+    type Volume = (Option<f64>, Option<f64>, Vec<String>);
+    let mut by_day: BTreeMap<i32, Volume> = BTreeMap::new();
     for row in rows {
         let slot = by_day.entry(row.day).or_default();
         match row.feature.as_str() {

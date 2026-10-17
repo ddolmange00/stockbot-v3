@@ -23,6 +23,11 @@
 //! `.6` reads that `.4` did not: the volume dry-up (cup handle, flat base's last 10 bars, the W's
 //! lighter second leg), the swing low before the base (flat, double bottom) and the template's 252
 //! bars (flat). The `.3` comparisons the reshaped fixtures no longer make are dropped, each noted.
+//!
+//! Rule `.8` (`plan/impl/FLOW-1018.md` §1-2, 2026-10-18): five pairs appended after `.3`'s 33 (C7, C8,
+//! D4, E5, F4) — the first 33 keep their order. F4 reads more than the bars (`ScanContext`), so the
+//! seeded corpus (bars alone) never states it; the five keep their own fixtures in the module's
+//! unit tests, and the corpus holds the 33 to what it held.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -682,10 +687,14 @@ fn template_passes(bars: &[Bar]) -> bool {
 
 #[test]
 fn rule_five_keeps_rule_three_s_pairs() {
-    // Rule `.6` keeps `.5`'s (and `.3`'s) pairs and order; only the A3 definitions moved.
-    assert_eq!(SETUP_RULE, "scan-setups.2026-10-13.7");
+    // Rule `.6` keeps `.5`'s (and `.3`'s) pairs and order; only the A3 definitions moved. Rule `.8`
+    // appends five pairs after them.
+    assert_eq!(SETUP_RULE, "scan-setups.2026-10-18.8");
     assert_eq!(rule_3::SETUP_RULE, "scan-setups.2026-10-11.3");
-    let now: Vec<(&str, &str)> = SETUP_TIMINGS.iter().map(|(s, t)| (*s, t.code())).collect();
+    let now: Vec<(&str, &str)> = SETUP_TIMINGS[..rule_3::SETUP_TIMINGS.len()]
+        .iter()
+        .map(|(s, t)| (*s, t.code()))
+        .collect();
     let then: Vec<(&str, &str)> = rule_3::SETUP_TIMINGS
         .iter()
         .map(|(s, t)| (*s, t.code()))
@@ -1827,15 +1836,17 @@ fn geometry_anchors_lie_on_input_bars() {
         }
     }
     eprintln!("geometry checked: {checked:?}");
-    // Every setup's geometry is checked somewhere in the corpus.
-    let codes: std::collections::BTreeSet<&str> = SETUP_TIMINGS.iter().map(|(s, _)| *s).collect();
-    assert_eq!(
-        checked
-            .keys()
-            .copied()
-            .collect::<std::collections::BTreeSet<_>>(),
-        codes
-    );
+    // Every setup of `.3`'s pairs has its geometry checked somewhere in the corpus; rule `.8`'s five
+    // may appear too (their own fixtures are the module's unit tests — F4 needs `ScanContext`).
+    let codes: std::collections::BTreeSet<&str> = SETUP_TIMINGS[..rule_3::SETUP_TIMINGS.len()]
+        .iter()
+        .map(|(s, _)| *s)
+        .collect();
+    let all: std::collections::BTreeSet<&str> = SETUP_TIMINGS.iter().map(|(s, _)| *s).collect();
+    let seen: std::collections::BTreeSet<&str> = checked.keys().copied().collect();
+    assert!(codes.is_subset(&seen), "{:?}", codes.difference(&seen));
+    assert!(seen.is_subset(&all));
+    assert!(!seen.contains("F4_ADVERSE_ABSORB_RECLAIM"));
 }
 
 /// Prefix determinism: a verdict — hits and geometry — on bar `k` is a function of `bars[..=k]`

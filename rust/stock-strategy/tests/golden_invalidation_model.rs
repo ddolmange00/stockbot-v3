@@ -977,8 +977,9 @@ fn setup_ladder_geometry_is_h_under_x_under_e_on_the_tick() {
     );
 }
 
-/// The ladder pairs are C4 and D2 (the pullback rule's) and D3 (the value
-/// rule's), all on T4 (`plan/impl/STR-31-setups.md` §4).
+/// The ladder pairs are C4 and D2 (the pullback rule's), D3 (the value
+/// rule's) and FLOW-1018's C7, C8, D4 (the structure pullback rule's), all on T4
+/// (`plan/impl/STR-31-setups.md` §4, `plan/impl/FLOW-1018.md` §1-2).
 #[test]
 fn the_setup_ladder_pairs_are_c4_d2_d3_on_t4() {
     assert_eq!(
@@ -987,6 +988,9 @@ fn the_setup_ladder_pairs_are_c4_d2_d3_on_t4() {
             ("C4_SUPPORT_ZONE", Timing::LimitAtLine),
             ("D2_CONFLUENCE_ZONE", Timing::LimitAtLine),
             ("D3_DOWNTREND_SUPPORT_LADDER", Timing::LimitAtLine),
+            ("C7_FIB_618_RETRACE", Timing::LimitAtLine),
+            ("C8_FVG_FILL", Timing::LimitAtLine),
+            ("D4_TRENDLINE_SUPPORT", Timing::LimitAtLine),
         ]
     );
     let pullback = DiscoveryRule::D1SetupsPullbackV1.pairs();
@@ -994,4 +998,6 @@ fn the_setup_ladder_pairs_are_c4_d2_d3_on_t4() {
     assert!(pullback.contains(&SETUP_LADDER_PAIRS[0]));
     assert!(pullback.contains(&SETUP_LADDER_PAIRS[1]));
     assert!(value.contains(&SETUP_LADDER_PAIRS[2]));
+    let structure = DiscoveryRule::D1SetupsStructurePullbackV1.pairs();
+    assert_eq!(structure, &SETUP_LADDER_PAIRS[3..]);
 }

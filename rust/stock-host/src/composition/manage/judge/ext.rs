@@ -87,7 +87,7 @@ pub(in crate::composition::manage) fn ext_tick(
             mark.window
                 .is_some_and(|window| window.session == session && window.contains(now))
         });
-    let judge = Judge::new(gates, account, lot, None, now, calendar);
+    let judge = Judge::new(account, lot, None, now, calendar);
     let mut context = judge.context();
     if let Some(session) = session {
         context.session = session;

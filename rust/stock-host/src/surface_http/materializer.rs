@@ -478,7 +478,7 @@ impl Store {
     /// The repository root (`data/` below it) — a reader that opens a file on request (the order
     /// preview's broker view store).
     pub fn repo_root(&self) -> &std::path::Path {
-        &self.root
+        self.instrument.root()
     }
 
     fn new(poll: Duration, runtime: RuntimeConfig, root: &Path) -> Store {

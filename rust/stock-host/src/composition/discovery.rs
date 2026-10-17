@@ -1004,7 +1004,7 @@ enum Judging<'r> {
     Record {
         record: &'r CandidateRecord,
         end: Option<(CandidateTerminalReason, String)>,
-        step: Option<Step>,
+        step: Option<Box<Step>>,
         /// Its revision's place among the view's revisable candidates (`scenario`).
         revision: Option<usize>,
     },
@@ -1306,7 +1306,7 @@ fn decide_instrument(
         subjects.judging.push(Judging::Record {
             record,
             end,
-            step,
+            step: step.map(Box::new),
             revision,
         });
     }
@@ -1388,7 +1388,7 @@ fn settle(
                 revision,
             } => {
                 let id = record.id().clone();
-                match (row, end, step, revision) {
+                match (row, end, step.map(|step| *step), revision) {
                     (
                         candidate::SUPERSEDED_BY_D1 | candidate::SESSION_ENDED,
                         Some((why, code)),
@@ -1431,7 +1431,7 @@ fn settle(
                     (_, _, _, Some(index)) => {
                         match revisions.get_mut(index).and_then(Option::take) {
                             Some(scenario::Revision::Revise(facts, note)) => {
-                                plan.scenario_revisions.push((id, facts, at));
+                                plan.scenario_revisions.push((id, *facts, at));
                                 plan.scenario_notes.push(note);
                             }
                             Some(scenario::Revision::Close(why, code)) => {
@@ -2073,7 +2073,7 @@ fn momentum(
         subjects.judging.push(Judging::Record {
             record,
             end: None,
-            step: Some(step),
+            step: Some(Box::new(step)),
             revision: None,
         });
     }

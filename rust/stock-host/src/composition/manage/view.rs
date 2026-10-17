@@ -209,7 +209,10 @@ pub(super) enum TraceKey {
 /// call succeeds ([`ManageRuntime::keep_traces`]). Written through a shared reference: the
 /// decision sites hold the call's other parts.
 #[derive(Debug, Default)]
-pub(super) struct Traces(RefCell<Vec<(String, TraceKey, Option<JudgeLastDecision>, Value)>>);
+pub(super) struct Traces(RefCell<Vec<KeptTrace>>);
+
+/// One kept trace: the lot's position id, whose, the last decision chosen and the waits.
+type KeptTrace = (String, TraceKey, Option<JudgeLastDecision>, Value);
 
 impl Traces {
     /// Keeps `key`'s trace on `position_id` from `decided`, subject `index` of `subject`'s

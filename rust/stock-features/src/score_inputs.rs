@@ -1080,7 +1080,7 @@ pub fn rvol_tod(
         Ok(past) => past,
         Err((code, value, why)) => {
             return Err(Missing {
-                code: *code,
+                code,
                 value: *value,
                 detail: why.clone(),
             });

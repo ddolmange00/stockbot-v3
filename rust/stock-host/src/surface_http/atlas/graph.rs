@@ -33,8 +33,10 @@
 //!
 //! **Edges** are only what a producer or the declared file states: KR ↔ US
 //! field pairs (`field_pairs`), KR ↔ US listings of the same issuer
-//! (`issuer_pairs` — depositary receipts), active linked assets. Supply chain,
-//! customers and themes have no producer (`edge_kinds` says so).
+//! (`issuer_pairs` — depositary receipts), active linked assets, and the
+//! lake's customer · supplier claims of both markets ([`super::supply`]: US
+//! Sampoq extraction and the 10-K's XBRL, KR the 사업보고서 tables). Themes have
+//! no producer yet (`edge_kinds` says so).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -115,7 +117,8 @@ fn rules() -> Value {
         "why": "why = row_windows 순서(5·20·60세션) 값이 없는 사유의 reasons 번호(없으면 null), 모두 있으면 null",
         "windows": "창이 걸린 열은 <열>_<창> 이름으로 창마다 한 칸 — 읽는 쪽은 위치가 아니라 이름·row_windows 의 창 값으로 찾는다",
         "layout": "그림 좌표(값 아님) — 종목은 분야 원 안에 시총 큰 순 원 채우기, 분야는 섹터·시장 묶음 안에 같은 방식. 좌표 ×100 정수, 종목은 분야 중심 기준 · 분야는 묶음 중심 기준",
-        "edges": "선 = 선언·생산자가 준 관계만(국장↔미장 대응 분야 · 동일 발행사 · 연계 자산 · 미장 공급·고객 = 제3자 언어모델 추출, 표시 전용). 선의 굵기·거리는 세기가 아님",
+        "edges": "선 = 선언·생산자가 준 관계만(국장↔미장 대응 분야 · 동일 발행사 · 연계 자산 · 공급·고객 = 국장 사업보고서 표 · 미장 10-K XBRL·제3자 추출, 표시 전용). 선의 굵기·거리는 세기가 아님",
+        "themes": "테마 = 선언 테마 ETF 들의 실제 보유(themes[].members = [종목, 비중 bp, 담은 ETF 수]) — 비중은 담은 ETF 들에서의 평균, 테마는 선이 아니라 소속으로 싣는다",
         "desk": super::tree::RS_DESK,
         "runner": super::tree::RS_RUNNER,
     })
@@ -249,19 +252,27 @@ fn edge_blank(kind: &str, key: &str) -> Value {
             "https 주소 없음",
         ),
         (_, "evidence_url") => blank::not_applicable(
-            "제3자 언어모델 추출 공급망 행 — 1차 근거 주소 없음(출처는 period·filing_id)",
+            "공시·추출 공급망 행 — 1차 근거 주소 칸 없음(출처는 source_id·period·filing_id)",
         ),
         (_, "review_state") => {
-            blank::not_applicable("제3자 추출 관계 — 선언 매핑 검토 대상이 아님(표시 전용)")
+            blank::not_applicable("공시·추출 관계 — 선언 매핑 검토 대상이 아님(표시 전용)")
         }
         (_, "filing_id") => blank::unjudgeable(
             "공급망 원천 행이 공시 접수번호(filing_id)를 주지 않음",
-            "lake relations(sampoq_sc) filing_id",
+            "lake relations attrs_json filing_accession",
             "값 없음",
         ),
         (_, "available_at") => blank::unjudgeable(
-            "공급망 원천 행에 공개 시각(available_at)이 없거나 RFC 3339 범위 밖",
-            "lake relations(sampoq_sc) available_at",
+            "원천이 공개 시각(available_at)을 주지 않음 — DART 원천은 접수일만(available_date)",
+            "lake relations available_at_ns",
+            "값 없음",
+        ),
+        (_, "available_date") => {
+            blank::not_applicable("공개 시각(available_at)이 있는 원천 — 날짜만 따로 없음")
+        }
+        (_, "weight_pct") => blank::unjudgeable(
+            "공시가 이 관계의 매출·매입 비중을 밝히지 않음(계산하지 않음)",
+            "lake relations weight_raw",
             "값 없음",
         ),
         _ => blank::unjudgeable(
@@ -1016,6 +1027,8 @@ pub fn model(
         "field_edges": field_edges,
         "edges": edges,
         "edge_kinds": super::edge_kinds(index),
+        "themes": super::themes::graph_json(&index.themes, market, |c| graph.by_code.contains_key(c)),
+        "theme_receipts": super::themes::receipts_json(&index.themes, market),
         "gaps": super::gaps(),
     });
     blank::reason_nulls(&mut data, |key: &str| match (key, mt) {
@@ -1096,9 +1109,10 @@ pub fn instrument_edges(index: &AtlasIndex, market: &str) -> Vec<Value> {
         }
         out.push(edge);
     }
-    // 공급·고객(레이크 relations source=sampoq_sc) — 제3자 언어모델 추출이라 출처·품질을 실어 보낸다(점선 "제3자 추출", 표시 전용).
+    // 공급·고객(레이크 relations — 미장 Sampoq 제3자 추출·10-K XBRL, 국장 사업보고서 표) — 출처·품질·밝힌 비중을 실어 보낸다(표시 전용).
+    let roster = if market == "US" { &index.us } else { &index.kr };
     for (e, a, b) in index.supply_on_roster(market) {
-        let (na, nb) = (&index.us.nodes[a], &index.us.nodes[b]);
+        let (na, nb) = (&roster.nodes[a], &roster.nodes[b]);
         let discloser = e.discloser_name.clone().unwrap_or_else(|| {
             if e.disclosed_by == "a" {
                 na.name.clone()
@@ -1106,18 +1120,29 @@ pub fn instrument_edges(index: &AtlasIndex, market: &str) -> Vec<Value> {
                 nb.name.clone()
             }
         });
+        let basis = match e.source_id {
+            super::supply::SUPPLY_SOURCE => {
+                format!("{discloser} 10-K({}) — 제3자 언어모델 추출", e.period)
+            }
+            "dart_business_table" => {
+                format!("{discloser} 사업보고서({}) 매출처·매입처 표", e.period)
+            }
+            _ => format!("{discloser} 10-K({}) XBRL 고객·공급 집중 공시", e.period),
+        };
         out.push(json!({
             "kind": e.kind,
-            "a": {"market": "US", "code": na.code, "name": na.name},
-            "b": {"market": "US", "code": nb.code, "name": nb.name},
+            "a": {"market": market, "code": na.code, "name": na.name},
+            "b": {"market": market, "code": nb.code, "name": nb.name},
             "disclosed_by": e.disclosed_by,
-            "provenance": super::supply::PROVENANCE,
+            "provenance": e.provenance,
             "quality": e.quality,
-            "source_id": super::supply::SUPPLY_SOURCE,
+            "source_id": e.source_id,
             "period": e.period,
             "filing_id": e.filing_id,
             "available_at": e.available_at_ns.and_then(|ns| crate::legacy_import::py::rfc3339_micros(ns.div_euclid(1_000))),
-            "basis": format!("{discloser} 10-K({}) — 제3자 언어모델 추출", e.period),
+            "available_date": e.available_date,
+            "weight_pct": e.weight,
+            "basis": basis,
             "evidence_url": Value::Null,
             "review_state": Value::Null,
         }));

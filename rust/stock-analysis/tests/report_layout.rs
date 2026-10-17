@@ -267,7 +267,7 @@ fn departures(edit: impl FnOnce(&mut Bundle)) -> Vec<String> {
         .collect()
 }
 
-fn cell(b: &mut Bundle, table: &str, row: &str) -> &mut Cell {
+fn cell<'a>(b: &'a mut Bundle, table: &str, row: &str) -> &'a mut Cell {
     let t = table_mut(b, table);
     let row = t.rows.iter_mut().find(|r| r.id == row).expect(row);
     &mut row.cells[0]

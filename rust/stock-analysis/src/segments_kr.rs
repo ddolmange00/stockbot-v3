@@ -563,8 +563,8 @@ pub fn drafts(
 ) -> (Vec<FigureDraft>, BTreeMap<&'static str, usize>) {
     let mut out: Vec<FigureDraft> = Vec::new();
     let mut skipped: BTreeMap<&'static str, usize> = BTreeMap::new();
-    let mut seen: HashMap<(String, i32, i32, &'static str, String, String), (i64, u8)> =
-        HashMap::new();
+    type Key = (String, i32, i32, &'static str, String, String);
+    let mut seen: HashMap<Key, (i64, u8)> = HashMap::new();
     let start = meta.period_from.unwrap_or(meta.period_to);
     for group in groups {
         let (facts, why) = facts(group);

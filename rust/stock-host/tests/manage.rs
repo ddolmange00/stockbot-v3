@@ -2538,7 +2538,8 @@ fn a_breach_under_a_persons_resting_sell_cancels_it_first_then_exits() {
 #[test]
 fn a_cancel_whose_answer_was_lost_is_not_asked_again_and_the_overdue_protection_escalates() {
     let (mut h, lot) = parity();
-    let (_, resting) = resting_reduce(&mut h, &lot, h.at(0, "09:30:00"));
+    let placed_at = h.at(0, "09:30:00");
+    let (_, resting) = resting_reduce(&mut h, &lot, placed_at);
 
     let breach_at = h.at(0, "10:00:00");
     let breach = h.mark(INSTRUMENT, breach_at, 1_385);
@@ -8265,12 +8266,13 @@ fn a_fall_that_never_touched_the_band_is_no_rejection() {
 
 /// TRADING-PIPELINE §12-1 rejection of a weak band, touched first (lead 6e D1): the stop goes to
 /// the latest confirmed M15 swing low since the fill, the raise's PM link saying
-/// `PM_ZONE_REJECT`. Past 3 R PM-BRK trails by break-even and its D1 EMA10 (1,500), not the
-/// swing low, so the zone's is the higher stop: bar 1's high 1,620 (1.2 R) arms break-even
-/// 1,504 and bar 2's 1,820 (3.2 R) switches the trail; the band 1,860–1,880 (strength 2.0) is
-/// watched from bar 3's close 1,856 and touched by bar 4's high 1,866; bar 5's low 1,790 is
-/// confirmed by bars 6 and 7 while the closes stay over 1,860 × (1 − 50 bp) = 1,850.7 — the
-/// stop stays at 1,504 — and bar 8 closes at 1,845, under it: the rejection, the stop to 1,790.
+/// `PM_ZONE_REJECT`. FLOW-1018 §1-6: no 1 R break-even any more — bar 1's high 1,620 (1.2 R)
+/// raises nothing; bar 2's 1,820 (3.2 R) switches PM-BRK to its D1 EMA10 (1,500, over `H`
+/// 1,400) — that switch needs no break-even — and past it the swing low does not trail. The band
+/// 1,860–1,880 (strength 2.0) is watched from bar 3's close 1,856 and touched by bar 4's high
+/// 1,866; bar 5's low 1,790 is confirmed by bars 6 and 7 while the closes stay over 1,860 × (1 −
+/// 50 bp) = 1,850.7 — the stop stays at 1,500 — and bar 8 closes at 1,845, under it: the
+/// rejection, the stop to 1,790.
 #[test]
 fn a_touched_weak_band_that_rejects_raises_the_stop_to_the_m15_swing_low() {
     let (mut h, lot) = zone_lot(&[]);
@@ -8280,10 +8282,19 @@ fn a_touched_weak_band_that_rejects_raises_the_stop_to_the_m15_swing_low() {
         id: "D1:zone:r2",
         strength_milli: Some(WEAK_ZONE_MILLI),
     };
-    let breakeven = h.bar_with(zone_bar(1, [1_500, 1_620, 1_500, 1_610], band));
-    assert_eq!(raises(&breakeven), vec![(Rule::BreakevenArm.code(), 1_504)]);
+    let first = h.bar_with(zone_bar(1, [1_500, 1_620, 1_500, 1_610], band));
+    assert!(
+        raises(&first).is_empty(),
+        "no 1 R break-even: {:?}",
+        raises(&first)
+    );
+    let switch = h.bar_with(zone_bar(2, [1_610, 1_820, 1_605, 1_810], band));
+    assert_eq!(
+        raises(&switch),
+        vec![(Rule::StructureBreakeven.code(), 1_500)],
+        "3.2 R: the D1 EMA10"
+    );
     for (index, ohlc) in [
-        (2, [1_610, 1_820, 1_605, 1_810]),
         (3, [1_810, 1_858, 1_805, 1_856]),
         (4, [1_856, 1_866, 1_820, 1_858]),
         (5, [1_858, 1_862, 1_790, 1_852]),
@@ -8301,7 +8312,7 @@ fn a_touched_weak_band_that_rejects_raises_the_stop_to_the_m15_swing_low() {
     }
     assert_eq!(
         h.state(&lot).stop(),
-        Some(price(1_504)),
+        Some(price(1_500)),
         "no swing trail past 3 R"
     );
     let watching = h.lot(&lot).memory().zone().and_then(|zone| zone.watch);
@@ -8869,7 +8880,8 @@ fn a_full_live_outbox_never_holds_another_accounts_sell() {
 #[test]
 fn a_live_room_short_of_a_cancel_first_pair_holds_the_protective_sell_whole() {
     let (mut h, lot) = parity();
-    let (_, resting) = resting_reduce(&mut h, &lot, h.at(0, "09:30:00"));
+    let placed_at = h.at(0, "09:30:00");
+    let (_, resting) = resting_reduce(&mut h, &lot, placed_at);
     h.manage.set_live_room(live_room(&[ACCOUNT], 1));
     let at = h.at(0, "10:00:00");
     let breach = h.mark(INSTRUMENT, at, 1_390);
@@ -10029,7 +10041,7 @@ fn a_lot_the_judgment_shape_cannot_carry_is_written_older_and_escalated_once() {
         .collect();
     assert_eq!(
         escalated,
-        [b.position_id.clone()],
+        std::slice::from_ref(&b.position_id),
         "once, the carried-wrong lot"
     );
 

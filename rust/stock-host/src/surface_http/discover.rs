@@ -435,10 +435,6 @@ fn tag_edge_summary(run: &stock_analysis::tag_edge::StoredRun) -> Value {
 
 // ── shared pieces ───────────────────────────────────────────────────────────
 
-fn market_word(market: &str) -> &'static str {
-    if market == "US" { "미장" } else { "국장" }
-}
-
 fn gap(field: &str, reason: &str) -> Value {
     json!({"field": field, "reason": reason})
 }

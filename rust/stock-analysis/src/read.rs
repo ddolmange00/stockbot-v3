@@ -166,10 +166,17 @@ pub fn latest_date(root: &Path, dataset: &str, market: &str) -> Result<Option<(S
     Ok(None)
 }
 
+/// A stage-1 snapshot's identity ([`stage1_key`]): its date and the committed generations of
+/// (universe, evaluations, periods).
+pub type Stage1Key = (String, (u64, u64, Option<u64>));
+
+/// Filed periods by instrument ([`periods_for`]).
+pub type PeriodsByInstrument = HashMap<String, Vec<PeriodRow>>;
+
 /// The identity of `market`'s newest stage-1 snapshot, read without decoding it: its date and the
 /// committed generations of (universe, evaluations, periods) — what [`Snapshot::generations`]
 /// holds once loaded (no evaluations = 0). `None` when stage 1 never committed one.
-pub fn stage1_key(root: &Path, market: &str) -> Result<Option<(String, (u64, u64, Option<u64>))>> {
+pub fn stage1_key(root: &Path, market: &str) -> Result<Option<Stage1Key>> {
     let Some((date, generation)) = latest_date(root, ANALYSIS_UNIVERSE_DATASET, market)? else {
         return Ok(None);
     };
@@ -207,7 +214,7 @@ pub fn periods_for(
     root: &Path,
     market: &str,
     instruments: Option<&[&str]>,
-) -> Result<Option<(u64, HashMap<String, Vec<PeriodRow>>)>> {
+) -> Result<Option<(u64, PeriodsByInstrument)>> {
     let Some((generation, batches)) = read_committed(
         root,
         crate::compute::PERIODS_DATASET,

@@ -100,6 +100,8 @@ export interface IntradayStock {
   change_bp: number | null;
   price: number | null;
   received_at_ms: number;
+  /** 오늘 거래대금(KIS 값 그대로 — 국장 원, 미장 null). */
+  turnover: number | null;
 }
 
 export interface AtlasIntradayData {
@@ -119,6 +121,9 @@ export interface AtlasIntradayData {
   sectors: IntradaySector[];
   fields: IntradayField[];
   price_scale: number;
+  /** 거래대금 단위(국장 KRW) — 미장은 null 과 그 까닭. */
+  turnover_unit: 'KRW' | null;
+  turnover_blank_reason: string | null;
   stocks: IntradayStock[];
   gaps: { field: string; reason: string }[];
 }
@@ -230,12 +235,13 @@ function parseSector(v: unknown, p: string): IntradaySector {
 
 function parseStock(v: unknown, p: string): IntradayStock {
   const a = arr(v, p);
-  if (a.length !== 4) fail(p, '[code, change_bp, price, received_at_ms]', v);
+  if (a.length !== 5) fail(p, '[code, change_bp, price, received_at_ms, turnover]', v);
   return {
     code: str(a[0], `${p}[0]`),
     change_bp: signedIntOrNull(a[1], `${p}[1]`),
     price: numOrNull(a[2], `${p}[2]`),
     received_at_ms: num(a[3], `${p}[3]`),
+    turnover: numOrNull(a[4], `${p}[4]`),
   };
 }
 
@@ -247,7 +253,7 @@ function parseData(raw: unknown, p: string): AtlasIntradayData {
   const index = indexRaw === null ? null : obj(indexRaw, `${p}.source.index`);
   const rule = obj(has(o, 'rule', p), `${p}.rule`);
   const columns = list(has(o, 'stock_columns', p), `${p}.stock_columns`, (c, q) => str(c, q));
-  if (columns.join(',') !== 'code,change_bp,price,received_at_ms') fail(`${p}.stock_columns`, 'code,change_bp,price,received_at_ms', columns);
+  if (columns.join(',') !== 'code,change_bp,price,received_at_ms,turnover') fail(`${p}.stock_columns`, 'code,change_bp,price,received_at_ms,turnover', columns);
   return {
     market: oneOf(has(o, 'market', p), `${p}.market`, ['KR', 'US'] as const),
     status: oneOf(has(o, 'status', p), `${p}.status`, INTRADAY_STATUSES),
@@ -282,6 +288,11 @@ function parseData(raw: unknown, p: string): AtlasIntradayData {
     sectors: list(has(o, 'sectors', p), `${p}.sectors`, parseSector),
     fields: list(has(o, 'fields', p), `${p}.fields`, parseField),
     price_scale: num(has(o, 'price_scale', p), `${p}.price_scale`),
+    turnover_unit: (() => {
+      const u = has(o, 'turnover_unit', p);
+      return u === null ? null : oneOf(u, `${p}.turnover_unit`, ['KRW'] as const);
+    })(),
+    turnover_blank_reason: strOrNull(has(o, 'turnover_blank_reason', p), `${p}.turnover_blank_reason`),
     stocks: list(has(o, 'stocks', p), `${p}.stocks`, parseStock),
     gaps: list(has(o, 'gaps', p), `${p}.gaps`, (g, q) => {
       const go = obj(g, q);

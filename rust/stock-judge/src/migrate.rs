@@ -11,7 +11,7 @@
 //! |---|---|---|
 //! | `stage` | — | must be `INITIAL_RISK` (K3: no TP lattice moves it any more); anything else refuses |
 //! | `high_water` `below_streak` `risk_anchor` `entry_structure_lo` `atr_at_entry` `target_at_entry` `entry_date` `first_fill_ns` `sessions_seen` `last_session` `ladder_wait_sessions` `ladder_add_pivot_ns` `last_bar_end_ns` `support_playbook` `focus` `unjudged` | `pm` | values |
-//! | `mom_day_low` · `breakout` | `pm` | frozen (`mom_day_low`, `breakout_bar`) |
+//! | `mom_day_low` · `breakout` · `protected_zone` | `pm` | frozen (`mom_day_low`, `breakout_bar`, `protected_zone` — FLOW-1018 §1-6) |
 //! | `x_exit` · `ladder.exit_wanted` | `exit` | state: `EXIT_BY_AVG_STOP_LOSS` → XBrokenLoss, `EXIT_BY_AVG_TAKE_PROFIT` → XBrokenProfit, exit wanted → StarterExitWanted, else Holding |
 //! | `x_confirm` · `x_not_ready` | `exit` | values |
 //! | `ext_unorderable` | `extended` | state BreachedUnorderable when true; absent = Quiet (the machine is held only while a breach waits, de 10-15) |
@@ -162,6 +162,9 @@ pub fn from_manage_memory(old: &Value) -> Result<(JudgeMemory, Value), MigrateEr
     }
     if let Some(low) = rest.remove("mom_day_low") {
         pm.frozen.insert("mom_day_low".to_owned(), low);
+    }
+    if let Some(zone) = rest.remove("protected_zone") {
+        pm.frozen.insert("protected_zone".to_owned(), zone);
     }
     if let Some(mark) = rest.remove("breakout") {
         pm.frozen.insert("breakout_bar".to_owned(), mark);
@@ -449,6 +452,9 @@ pub fn to_manage_memory(memory: &JudgeMemory, rest: &Value) -> Result<Value, Mig
     }
     if let Some(low) = pm.frozen.get("mom_day_low") {
         old.insert("mom_day_low".to_owned(), low.clone());
+    }
+    if let Some(zone) = pm.frozen.get("protected_zone") {
+        old.insert("protected_zone".to_owned(), zone.clone());
     }
     if let Some(mark) = pm.frozen.get("breakout_bar") {
         old.insert("breakout".to_owned(), mark.clone());

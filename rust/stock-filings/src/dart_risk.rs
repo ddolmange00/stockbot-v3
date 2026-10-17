@@ -129,8 +129,18 @@ pub fn latest(payload: &Value, wanted: fn(&str) -> bool) -> (Option<Listed>, u32
     (found, pages)
 }
 
+/// A place a company's risks are read from: (the DART filing kind, the days back, the filings it
+/// reads, the section title, the section name).
+type Step = (
+    &'static str,
+    i32,
+    fn(&str) -> bool,
+    &'static str,
+    &'static str,
+);
+
 /// The two places a company's risks are read from, in order.
-const STEPS: [(&str, i32, fn(&str) -> bool, &str, &str); 2] = [
+const STEPS: [Step; 2] = [
     (
         "C",
         REGISTRATION_DAYS,

@@ -59,7 +59,7 @@ export const RUNNER_LEVELS_BLANK = ['SCENARIO_NOT_BUILT'] as const;
 export const LAKE_LISTING = ['LISTED', 'BELOW_LIQUIDITY_FLOOR'] as const;
 export type SetupBucket = (typeof SETUP_BUCKETS)[number];
 export const SETUP_ARCHETYPES = ['BREAKOUT', 'RETEST', 'PULLBACK', 'SUPPORT', 'REVERSAL', 'EVENT'] as const;
-export const LINE_ROLES = ['UPPER', 'LOWER', 'ENTRY', 'INVALIDATION', 'HARD_STOP', 'MA'] as const;
+export const LINE_ROLES = ['UPPER', 'LOWER', 'ENTRY', 'INVALIDATION', 'HARD_STOP', 'MA', 'FIB'] as const;
 export type SetupLineRole = (typeof LINE_ROLES)[number];
 export const BOX_ROLES = ['BASE', 'BOX', 'FLAG', 'ZONE', 'RANGE', 'GAP'] as const;
 export type SetupBoxRole = (typeof BOX_ROLES)[number];
@@ -70,6 +70,8 @@ export type SetupBoxRole = (typeof BOX_ROLES)[number];
 export const SETUP_PIVOT_LABELS = [
   'HIGH_52W', 'PIVOT', 'BASE_LOW', 'BASE_HIGH', 'HANDLE_LOW', 'CUP_LOW', 'NECKLINE', 'SUPPORT', 'PRIOR_LOW', 'POLE_LOW', 'FLAG_HIGH', 'FLAG_LOW',
   'CHANNEL_HIGH', 'CHANNEL_LOW', 'SWING_HIGH', 'SWING_LOW', 'BREAKOUT', 'SIGNAL', 'SURGE_DAY', 'SPRING_LOW', 'BREAKDOWN', 'RECLAIM_REF', 'GAP_DAY', 'RECENT_LOW',
+  // scan-setups `.8` (T1.2, 2026-10-18): E5 의 성격 변화 지점 · F4 의 악재가 알려진 날.
+  'CHOCH', 'EVENT_DAY',
 ] as const;
 
 /** 선 끝 한 점 — 봉 이름표와 그 자리 값. */

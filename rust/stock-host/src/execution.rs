@@ -903,6 +903,9 @@ pub(crate) fn load(conn: &Connection, id: &str) -> Result<(IntentHandoff, OrderR
     }
     Ok((handoff, record))
 }
+/// `(scale, [(submitted instant, signed filled quantity)])` ([`live_fills`]).
+pub(crate) type LiveFills = (u8, Vec<(i64, i64)>);
+
 /// The fills execd's book holds of `account` and `instrument` from live
 /// orders — `(scale, [(submitted instant, signed filled quantity)])`, buys
 /// positive, sells negative, each at the finest scale among them (an order
@@ -918,7 +921,7 @@ pub(crate) fn live_fills(
     conn: &Connection,
     account: &str,
     instrument: &str,
-) -> Result<Option<(u8, Vec<(i64, i64)>)>> {
+) -> Result<Option<LiveFills>> {
     let mut stmt = conn.prepare(
         "SELECT side, filled_qty_raw, qty_scale, submitted_at_ns FROM orders \
          WHERE account_id=?1 AND instrument_id=?2 AND filled_qty_raw > 0 \

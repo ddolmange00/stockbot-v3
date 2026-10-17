@@ -67,8 +67,8 @@ use super::super::{
     PyramidBar, SWING_LOW, SWINGS, Work, actionable, arms, bar_timeframe, before_rebase,
     deadline_passed, exit_forecast, fact_event_id, feed_price, freeze_breakout, gates_of, hold,
     in_invalidation_zone, ladder_facts, lot_playbook, lot_rule, mom_day_low, note_session,
-    note_unjudged, note_unjudged_cause, observation, observe_focus, readable_bars,
-    suspect_unrebased, tape_error, worse_of, zone_fact,
+    note_unjudged, note_unjudged_cause, observation, observe_focus, observe_protected_zone,
+    readable_bars, suspect_unrebased, tape_error, worse_of, zone_fact,
 };
 use super::close::{CloseFacts, judged_close, record_judged_close};
 use super::effect::{self, Feed, Issuer, Raise, Sell, Under};
@@ -89,8 +89,9 @@ pub(super) const EMPTY_LADDER_FACTS: LadderFacts = LadderFacts {
 };
 
 /// The level functions a bar's raise may name.
-const BAR_LEVELS: [&str; 10] = [
+const BAR_LEVELS: [&str; 11] = [
     "breakeven",
+    "protected_zone_lo_less_cushion",
     "hl_less_cushion",
     "d1_ema_switch",
     "trail_swing_low",
@@ -106,7 +107,8 @@ const BAR_LEVELS: [&str; 10] = [
 pub(in crate::composition::manage) struct PlaybookFacts {
     /// The variant's numbers (`pm::params`).
     pub(super) params: PmParams,
-    /// The round trip break-even keeps, in bp (`ladder_breakeven_cost_bps`).
+    /// The round trip a true break-even keeps, in bp (`ladder_breakeven_cost_bps`; FLOW-1018
+    /// §1-6 — the support-confirmed raise at or over the average plus it).
     pub(super) breakeven_cost_bps: u32,
     /// The trail's timeframe this bar (PB-MOM's after its first session).
     pub(super) trail_tf: TrailTf,
@@ -287,7 +289,7 @@ pub(in crate::composition::manage) fn bar_tick(
     }
     let now = input.at.decision_at_ns();
     let account = gates_of(input.gates, lot)?;
-    let judge = Judge::new(input.gates, account, lot, view.session, now, input.calendar);
+    let judge = Judge::new(account, lot, view.session, now, input.calendar);
     if lot.memory.contradicted {
         hold(work, lot, Cause::Lattice, HoldReason::LotContradiction);
         return Ok(());
@@ -672,6 +674,15 @@ pub(in crate::composition::manage) fn bar_tick(
     if actionable(quality) {
         freeze_breakout(lot, input.bars, close.scale(), now);
     }
+    // FLOW-1018 §1-6: a playbook lot's protected zone, taken or kept (manage.rs).
+    if actionable(quality)
+        && let Some(rule) = package.ladder.and_then(|spec| lot_rule(&spec, lot))
+        && let Some(playbook) = lot_playbook(lot, &rule)
+    {
+        let atr = ladder.and_then(|(facts, _)| facts.daily_atr);
+        let buffer = i64::from(buffer_bps.unwrap_or(0));
+        observe_protected_zone(lot, view, playbook, close, (atr, buffer), now);
+    }
 
     // ── the machines ──
     let exit_before = exit_state(lot);
@@ -901,11 +912,14 @@ pub(in crate::composition::manage) fn bar_tick(
                 Some(code)
             } else {
                 match raise_level(&machines, &planned.row) {
-                    Some("breakeven") => Some(playbook_pm::record_code(
-                        RaiseReason::Breakeven,
-                        &playbook.params,
-                        playbook.trail_tf,
-                    )),
+                    // FLOW-1018 §1-6: the support-confirmed raise — a true break-even or not.
+                    Some("protected_zone_lo_less_cushion") => {
+                        Some(if planned.row.row == "b1s_true" {
+                            playbook_pm::BREAKEVEN_SUPPORT_CONFIRMED_CODE
+                        } else {
+                            playbook_pm::STRUCTURE_SUPPORT_CONFIRMED_CODE
+                        })
+                    }
                     Some("d1_ema_switch") => Some(playbook_pm::record_code(
                         RaiseReason::MovingAverage,
                         &playbook.params,
@@ -971,6 +985,13 @@ pub(in crate::composition::manage) fn bar_tick(
             return Ok(());
         }
         raised = true;
+        // FLOW-1018 §1-6: a support-confirmed raise uses its zone; the next is looked for over it.
+        if planned.row.machine == Pm::ID
+            && planned.row.row.starts_with("b1s_")
+            && let Some(zone) = lot.memory.protected_zone.as_mut()
+        {
+            zone.used = true;
+        }
     }
 
     // ── the add ──

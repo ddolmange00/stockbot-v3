@@ -36,12 +36,15 @@ fn accounts_reply() -> HttpResponse {
     )
 }
 
+/// One call's `(method, url, authorization)`.
+type Call = (String, String, Option<String>);
+
 /// Scripted answers; records `(method, url, authorization)` of every call.
 #[derive(Clone, Default)]
 struct Scripted {
     tokens: Rc<RefCell<VecDeque<HttpResponse>>>,
     replies: Rc<RefCell<VecDeque<HttpResponse>>>,
-    calls: Rc<RefCell<Vec<(String, String, Option<String>)>>>,
+    calls: Rc<RefCell<Vec<Call>>>,
 }
 
 impl Scripted {

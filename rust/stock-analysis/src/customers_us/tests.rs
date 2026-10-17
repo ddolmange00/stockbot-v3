@@ -238,8 +238,8 @@ fn record(ticker: &str) -> Value {
 }
 
 /// The edge of `kind` to `dst` for `period`, as (weight, resolution status).
-fn edge<'a>(
-    edges: &'a [crate::relations_lake::RelationDraft],
+fn edge(
+    edges: &[crate::relations_lake::RelationDraft],
     kind: &str,
     dst: &str,
     period: &str,
@@ -465,7 +465,7 @@ fn an_anonymous_share_is_named_by_the_same_filing() {
         instruments: vec!["US-000000005".to_owned()],
     };
     let (edges, skipped) = drafts(&named_record("PLUG"), &filer, &registry, 7);
-    assert!(skipped.get("NAMING_AMBIGUOUS").is_none(), "{skipped:?}");
+    assert!(!skipped.contains_key("NAMING_AMBIGUOUS"), "{skipped:?}");
     let walmart = edges
         .iter()
         .find(|e| e.period == "2025-12-31" && e.dst_node == "sec:104169")

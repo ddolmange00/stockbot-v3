@@ -102,7 +102,7 @@ pub(in crate::composition::manage) fn tp_watch_tick(
     {
         return Ok(());
     }
-    let judge = Judge::new(gates, account, lot, session, now, calendar);
+    let judge = Judge::new(account, lot, session, now, calendar);
     let context = judge.context();
     if lot
         .memory

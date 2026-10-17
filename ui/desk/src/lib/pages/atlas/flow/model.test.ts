@@ -108,12 +108,12 @@ const doc = {
   reasons: ['기준일 봉 없음'],
   field_edges: [],
   edges: [
-    { kind: 'SAME_ISSUER', a: { market: 'KR', code: '005930', name: '종목005930' }, b: { market: 'KR', code: '005935', name: '우선주' }, basis: '같은 발행사', evidence_url: null, review_state: null, disclosed_by: null, provenance: null, quality: null, source_id: null, period: null, filing_id: null, available_at: null },
+    { kind: 'SAME_ISSUER', a: { market: 'KR', code: '005930', name: '종목005930' }, b: { market: 'KR', code: '005935', name: '우선주' }, basis: '같은 발행사', evidence_url: null, review_state: null, disclosed_by: null, provenance: null, quality: null, source_id: null, period: null, filing_id: null, available_at: null, available_date: null, weight_pct: null },
     // 공급: 000660 이 005930 에 판다 — 사는 쪽(b)이 밝힘 + 같은 쌍을 파는 쪽(a)이 CUSTOMER 로도 밝힘 → 한 상대로 합쳐 '양쪽'.
-    { kind: 'SUPPLY_CHAIN', a: { market: 'KR', code: '000660', name: '종목000660' }, b: { market: 'KR', code: '005930', name: '종목005930' }, basis: 'x', evidence_url: null, review_state: null, disclosed_by: 'b', provenance: 'THIRD_PARTY_EXTRACTION', quality: 'DEGRADED', source_id: 'sampoq_sc', period: '2026-02-04', filing_id: null, available_at: null },
-    { kind: 'CUSTOMER', a: { market: 'KR', code: '000660', name: '종목000660' }, b: { market: 'KR', code: '005930', name: '종목005930' }, basis: 'x', evidence_url: null, review_state: null, disclosed_by: 'a', provenance: 'THIRD_PARTY_EXTRACTION', quality: 'DEGRADED', source_id: 'sampoq_sc', period: '2026-03-01', filing_id: null, available_at: null },
+    { kind: 'SUPPLY_CHAIN', a: { market: 'KR', code: '000660', name: '종목000660' }, b: { market: 'KR', code: '005930', name: '종목005930' }, basis: 'x', evidence_url: null, review_state: null, disclosed_by: 'b', provenance: 'THIRD_PARTY_EXTRACTION', quality: 'DEGRADED', source_id: 'sampoq_sc', period: '2026-02-04', filing_id: null, available_at: null, available_date: null, weight_pct: null },
+    { kind: 'CUSTOMER', a: { market: 'KR', code: '000660', name: '종목000660' }, b: { market: 'KR', code: '005930', name: '종목005930' }, basis: 'x', evidence_url: null, review_state: null, disclosed_by: 'a', provenance: 'THIRD_PARTY_EXTRACTION', quality: 'DEGRADED', source_id: 'sampoq_sc', period: '2026-03-01', filing_id: null, available_at: null, available_date: null, weight_pct: null },
     // 고객: 005930 이 105560 에 판다(파는 쪽이 밝힘).
-    { kind: 'CUSTOMER', a: { market: 'KR', code: '005930', name: '종목005930' }, b: { market: 'KR', code: '105560', name: '종목105560' }, basis: 'x', evidence_url: null, review_state: null, disclosed_by: 'a', provenance: 'THIRD_PARTY_EXTRACTION', quality: 'DEGRADED', source_id: 'sampoq_sc', period: '2026-02-04', filing_id: null, available_at: null },
+    { kind: 'CUSTOMER', a: { market: 'KR', code: '005930', name: '종목005930' }, b: { market: 'KR', code: '105560', name: '종목105560' }, basis: 'x', evidence_url: null, review_state: null, disclosed_by: 'a', provenance: 'THIRD_PARTY_EXTRACTION', quality: 'DEGRADED', source_id: 'sampoq_sc', period: '2026-02-04', filing_id: null, available_at: null, available_date: null, weight_pct: null },
   ],
   edge_kinds: [
     { kind: 'SUPPLY_CHAIN', level: 'INSTRUMENT', label: '공급망', source: 'DART', basis: 'x', markets: [{ market: 'KR', status: 'NO_PRODUCER', blank_reason: '공시 원문에서 공급 관계를 뽑는 생산자가 없음' }] },

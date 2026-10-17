@@ -29,10 +29,10 @@ use stock_runtime::queue::PriorityClass;
 use stock_runtime::tape::NumericObservation;
 
 use super::super::{
-    AddPrefix, Added, BP, Cause, Decision, HoldEvidence, HoldReason, Judge, LiveRoom, ManageError,
-    ManagedLot, PyramidBar, SizedAdd, Work, actionable, cash_short, discard_rungs, emit_add,
-    feed_price, fixed_statistic, hold_evidenced, live_add_room, observation, pyramid_size,
-    recaused, sizing_error_code, tape_error, want_cancel,
+    AccountGates, AddPrefix, Added, BP, Cause, Decision, HoldEvidence, HoldReason, Judge, LiveRoom,
+    ManageError, ManagedLot, PmPackage, PyramidBar, SizedAdd, Work, actionable, cash_short,
+    discard_rungs, emit_add, feed_price, fixed_statistic, hold_evidenced, live_add_room,
+    observation, pyramid_size, recaused, sizing_error_code, tape_error, want_cancel,
 };
 use super::effect::{self, AddGated, Under, add_details};
 use super::lanes_unread;

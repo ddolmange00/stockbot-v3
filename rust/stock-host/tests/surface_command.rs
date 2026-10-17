@@ -1917,7 +1917,7 @@ async fn a_persons_cancel_and_correction_are_risk_increases_on_their_order_accou
     let running = serve_with(&fx, live_config(&fx, &terms), Ok(PRINCIPAL)).await;
     let addr = running.addr;
     let envelope = availability(addr).await;
-    let token = token(&envelope);
+    let token = crate::token(&envelope);
     for kind in ["ORDER_CANCEL", "ORDER_MODIFY"] {
         let row = live_row(&envelope, kind);
         assert_eq!(row["allowed"], true, "{row}");
@@ -2092,7 +2092,7 @@ async fn a_persons_entry_and_add_are_risk_increases_on_their_order_account() {
     let running = serve_with(&fx, order_config(&fx, &terms), Ok(PRINCIPAL)).await;
     let addr = running.addr;
     let envelope = availability(addr).await;
-    let token = token(&envelope);
+    let token = crate::token(&envelope);
     for kind in ["NEW_ENTRY", "ADD"] {
         let row = order_row(&envelope, PIPE_ACCOUNT, kind);
         assert_eq!(row["allowed"], true, "{row}");

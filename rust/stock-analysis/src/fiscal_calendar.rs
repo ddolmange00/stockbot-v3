@@ -290,7 +290,10 @@ mod tests {
         NaiveDate::from_ymd_opt(y, m, d).expect("day")
     }
 
-    fn filed(rows: &[((i32, u32, u32), (i32, u32, u32))]) -> Vec<Filing> {
+    /// (year, month, day).
+    type Ymd = (i32, u32, u32);
+
+    fn filed(rows: &[(Ymd, Ymd)]) -> Vec<Filing> {
         rows.iter()
             .map(|&((y, m, d), (fy, fm, fd))| Filing {
                 period_end: day(y, m, d),

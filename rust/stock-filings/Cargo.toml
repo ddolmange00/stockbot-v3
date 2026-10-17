@@ -33,7 +33,8 @@ zip = { workspace = true }
 encoding_rs = { workspace = true }
 chrono = { workspace = true }
 chrono-tz = { workspace = true }
-reqwest = { workspace = true }
+# `query`: the fetchers' `RequestBuilder::query` (reqwest 0.13 puts it behind this feature).
+reqwest = { workspace = true, features = ["query"] }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

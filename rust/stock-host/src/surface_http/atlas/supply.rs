@@ -1,13 +1,19 @@
 //! Customer and supplier edges already in the lake (`plan/UI.md` §21.1 edge
 //! kinds `SUPPLY_CHAIN`·`CUSTOMER`, 4f ruling 2026-10-08,
-//! `docs/research/2026-10-08-relation-sources.md` §0·§6.3).
+//! `docs/research/2026-10-08-relation-sources.md` §0·§6.3; KR and the filings'
+//! own tables joined 2026-10-18, `plan/impl/DESK-1018.md` §3.2).
 //!
-//! The source is the canonical `relations` dataset, `source=sampoq_sc`: the
-//! Sampoq supply-chain dataset, a **third-party language-model extraction** of
-//! each filer's latest 10-K (quality `DEGRADED`, available from its collection
-//! instant). It is projected as such — `provenance: THIRD_PARTY_EXTRACTION`
-//! with the row's quality carried through — for display and observation only:
-//! no point-in-time or backtest reader takes it from here.
+//! The canonical `relations` dataset, three sources ([`SOURCES`]):
+//!
+//! | source | market | what | `provenance` |
+//! |---|---|---|---|
+//! | `sampoq_sc` | US | the Sampoq supply-chain dataset, a third-party language-model extraction of each filer's latest 10-K (quality `DEGRADED`) | `THIRD_PARTY_EXTRACTION` |
+//! | `sec_xbrl_concentration` | US | the 10-K's own XBRL concentration-risk facts (`stock_analysis::customers_us`) — mostly unnamed customers, which draw no line | `FILING_DISCLOSURE` |
+//! | `dart_business_table` | KR | the 사업보고서's own 매출처·매입처 tables (`stock_analysis::relations_kr`) | `FILING_DISCLOSURE` |
+//!
+//! Each row's quality and source travel with its edge; for display and observation only: no
+//! point-in-time or backtest reader takes it from here. A stated share (`weight_raw` at
+//! `weight_scale`, the filing's own percentage — never computed) is carried as `weight`.
 //!
 //! Direction is one rule for both kinds: `a` sells, `b` buys. A `CUSTOMER`
 //! row (`src` sells to `dst`) is the `CUSTOMER` edge `a = src, b = dst`
@@ -15,17 +21,17 @@
 //! `SUPPLY_CHAIN` edge `a = dst, b = src` disclosed by `b`. The two names stay
 //! (the ruling), and `disclosed_by` says whose filing said it.
 //!
-//! An edge needs both ends resolved by the symbol master (`*_instrument_id`)
-//! to a listing of a US venue; the rest are named counterparties without a
-//! listing and draw no line. Each `source_edge_id` counts once, at its latest
-//! revision. The partitions and the US master are read again only when one of
-//! their `CURRENT` generations moved, looked at every [`LAKE_POLL_US`] at most.
+//! An edge needs both ends resolved by the symbol master of the source's market
+//! (`*_instrument_id`) to a listing of that market; the rest are named counterparties without a
+//! listing and draw no line. Each `source_edge_id` counts once, at its latest revision. The
+//! partitions and the two masters are read again only when one of their `CURRENT` generations
+//! moved, looked at every [`LAKE_POLL_US`] at most.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use arrow::array::{Array, Int64Array, StringArray, UInt32Array};
+use arrow::array::{Array, Date32Array, Int64Array, StringArray, UInt8Array, UInt32Array};
 use serde_json::Value;
 use stock_domain::canonical::RELATIONS_DATASET;
 use stock_domain::lake::LAKE_CANONICAL;
@@ -35,10 +41,26 @@ use stock_symbol::{CanonicalId, SymbolMaster};
 
 use super::lake::LAKE_POLL_US;
 
-/// The relations source projected here.
+/// The third-party relations source (the report bundle names it too).
 pub const SUPPLY_SOURCE: &str = "sampoq_sc";
-/// What every edge of it is.
+/// A third-party extraction's provenance.
 pub const PROVENANCE: &str = "THIRD_PARTY_EXTRACTION";
+/// A filing's own table's provenance.
+pub const FILING_DISCLOSURE: &str = "FILING_DISCLOSURE";
+/// `(source, market, provenance)` of every relations source projected here (module doc).
+pub const SOURCES: [(&str, MarketId, &str); 3] = [
+    (SUPPLY_SOURCE, MarketId::Us, PROVENANCE),
+    (
+        stock_analysis::customers_us::SOURCE_ID,
+        MarketId::Us,
+        FILING_DISCLOSURE,
+    ),
+    (
+        stock_analysis::relations_kr::SOURCE_ID,
+        MarketId::Kr,
+        FILING_DISCLOSURE,
+    ),
+];
 /// The edge kind of a `SUPPLIER` row.
 pub const SUPPLY_CHAIN: &str = "SUPPLY_CHAIN";
 /// The edge kind of a `CUSTOMER` row.
@@ -61,17 +83,27 @@ pub struct RelRow {
     pub period: String,
     /// When the row became knowable.
     pub available_at_ns: Option<i64>,
+    /// The Seoul day it became knowable when the source states no instant (DART), `YYYY-MM-DD`.
+    pub available_date: Option<String>,
+    /// The filing's own stated share, a decimal string.
+    pub weight: Option<String>,
     /// Correction revision.
     pub revision: u32,
-    /// Row quality (`DEGRADED` for this source).
+    /// Row quality.
     pub quality: String,
     /// `attrs_json` — filing accession and filer name.
     pub attrs_json: String,
 }
 
-/// One projected edge — both ends US tickers.
+/// One projected edge — both ends tickers of its market.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SupplyEdge {
+    /// The market both ends list on.
+    pub market: MarketId,
+    /// The relations source.
+    pub source_id: &'static str,
+    /// [`PROVENANCE`] · [`FILING_DISCLOSURE`].
+    pub provenance: &'static str,
     /// [`SUPPLY_CHAIN`] · [`CUSTOMER`].
     pub kind: &'static str,
     /// The selling side's ticker.
@@ -88,6 +120,10 @@ pub struct SupplyEdge {
     pub filing_id: Option<String>,
     /// When the row became knowable.
     pub available_at_ns: Option<i64>,
+    /// The Seoul day it became knowable when the source states no instant (DART).
+    pub available_date: Option<String>,
+    /// The filing's own stated share, a decimal string.
+    pub weight: Option<String>,
     /// Row quality.
     pub quality: String,
     /// The source's own token.
@@ -97,10 +133,12 @@ pub struct SupplyEdge {
 /// What the lake gave: the projected edges and how much of it could not draw a line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SupplySet {
-    /// Both ends resolved to a US listing, latest revision of each claim.
+    /// Both ends resolved to a listing of their market, latest revision of each claim.
     pub edges: Vec<SupplyEdge>,
-    /// `CUSTOMER`·`SUPPLIER` claims read (latest revisions).
+    /// `CUSTOMER`·`SUPPLIER` claims read (latest revisions), every source.
     pub claims: usize,
+    /// Claims read per source.
+    pub claims_by_source: BTreeMap<&'static str, usize>,
     /// Why nothing could be read (no dataset, a partition or master that failed).
     pub blank: Option<String>,
 }
@@ -122,9 +160,13 @@ pub fn latest_claims(rows: Vec<RelRow>) -> Vec<RelRow> {
     latest.into_values().collect()
 }
 
-/// Claims → edges, ends resolved by `ticker` (symbol-master id → US ticker).
-/// A claim with an unresolved end draws no line.
-pub fn edges_of(claims: &[RelRow], ticker: impl Fn(&str) -> Option<String>) -> Vec<SupplyEdge> {
+/// Claims of `source` (on `market`, of `provenance`) → edges, ends resolved by `ticker`
+/// (symbol-master id → that market's ticker). A claim with an unresolved end draws no line.
+pub fn edges_of(
+    claims: &[RelRow],
+    (source_id, market, provenance): (&'static str, MarketId, &'static str),
+    ticker: impl Fn(&str) -> Option<String>,
+) -> Vec<SupplyEdge> {
     let mut out = Vec::new();
     for c in claims {
         let (Some(src), Some(dst)) = (
@@ -144,6 +186,9 @@ pub fn edges_of(claims: &[RelRow], ticker: impl Fn(&str) -> Option<String>) -> V
             (SUPPLY_CHAIN, dst, src, "b")
         };
         out.push(SupplyEdge {
+            market,
+            source_id,
+            provenance,
             kind,
             seller,
             buyer,
@@ -152,6 +197,8 @@ pub fn edges_of(claims: &[RelRow], ticker: impl Fn(&str) -> Option<String>) -> V
             period: c.period.clone(),
             filing_id: text("filing_accession"),
             available_at_ns: c.available_at_ns,
+            available_date: c.available_date.clone(),
+            weight: c.weight.clone(),
             quality: c.quality.clone(),
             source_relation_kind: c.source_relation_kind.clone(),
         });
@@ -165,11 +212,16 @@ pub fn edges_of(claims: &[RelRow], ticker: impl Fn(&str) -> Option<String>) -> V
 /// The US ticker of a symbol-master id: its current venue listing (or, when
 /// none is current, the one that started last).
 pub fn us_ticker(master: &SymbolMaster, id: &str) -> Option<String> {
+    ticker_on(master, id, MarketId::Us)
+}
+
+/// The `market` ticker of a symbol-master id (as [`us_ticker`]): a KR id is its KRX code.
+pub fn ticker_on(master: &SymbolMaster, id: &str, market: MarketId) -> Option<String> {
     let canonical = CanonicalId::parse(id).ok()?;
     let listings: Vec<_> = master
         .listings_of(&canonical)
         .into_iter()
-        .filter(|l| l.venue().is_some_and(|v| v.market() == MarketId::Us))
+        .filter(|l| l.venue().is_some_and(|v| v.market() == market))
         .collect();
     listings
         .iter()
@@ -203,8 +255,13 @@ pub(super) fn generations(dir: &Path) -> Result<Vec<(String, u64)>, String> {
     Ok(out)
 }
 
-/// What a read depends on: the relations partitions and the US master partitions.
-type Key = (Vec<(String, u64)>, Vec<(String, u64)>);
+/// What a read depends on: each source's relations partitions, then the KR and US master
+/// partitions.
+type Key = (
+    Vec<Vec<(String, u64)>>,
+    Vec<(String, u64)>,
+    Vec<(String, u64)>,
+);
 
 /// Reads the projection from the canonical lake, keeping it until a generation moves.
 #[derive(Debug)]
@@ -227,21 +284,26 @@ impl SupplyReader {
         }
     }
 
-    fn source_dir(&self) -> PathBuf {
+    fn source_dir(&self, source: &str) -> PathBuf {
         self.lake
             .join(RELATIONS_DATASET)
-            .join(format!("source={SUPPLY_SOURCE}"))
+            .join(format!("source={source}"))
     }
 
     fn current_key(&self) -> Result<Key, String> {
-        let relations = generations(&self.source_dir())?;
-        let master = generations(
-            &self
-                .lake
-                .join(stock_symbol::arrow_io::DATASET)
-                .join("market=US"),
-        )?;
-        Ok((relations, master))
+        let mut relations = Vec::new();
+        for (source, ..) in SOURCES {
+            relations.push(generations(&self.source_dir(source))?);
+        }
+        let master = |market: &str| {
+            generations(
+                &self
+                    .lake
+                    .join(stock_symbol::arrow_io::DATASET)
+                    .join(format!("market={market}")),
+            )
+        };
+        Ok((relations, master("KR")?, master("US")?))
     }
 
     /// Looks at the lake when due; `true` when the projection changed.
@@ -262,13 +324,14 @@ impl SupplyReader {
                 blank: Some(format!("관계 원천을 읽지 못함 — {error}")),
                 ..SupplySet::default()
             },
-            Ok((relations, _)) if relations.is_empty() => SupplySet {
+            Ok((relations, ..)) if relations.iter().all(Vec::is_empty) => SupplySet {
                 blank: Some(format!(
-                    "레이크에 relations source={SUPPLY_SOURCE} 파티션 없음"
+                    "레이크에 relations 공급·고객 원천 파티션 없음({})",
+                    SOURCES.map(|(s, ..)| s).join(" · ")
                 )),
                 ..SupplySet::default()
             },
-            Ok((relations, _)) => self.read(relations),
+            Ok((relations, ..)) => self.read(relations),
         };
         self.key = Some(key);
         let changed = *self.set != set;
@@ -276,48 +339,75 @@ impl SupplyReader {
         changed
     }
 
-    fn read(&self, partitions: &[(String, u64)]) -> SupplySet {
-        let mut rows = Vec::new();
+    fn read(&self, partitions: &[Vec<(String, u64)>]) -> SupplySet {
         let mut failed = Vec::new();
-        for (name, _) in partitions {
-            let partition = format!("source={SUPPLY_SOURCE}/{name}");
-            match read_partition(&self.lake, RELATIONS_DATASET, &partition, Verify::Sha256) {
-                Ok(read) => {
-                    if !read.quarantined.is_empty() {
-                        failed.push(format!(
-                            "{name}: 검증 실패 파일 {}개",
-                            read.quarantined.len()
-                        ));
-                    }
-                    for batch in &read.batches {
-                        if let Err(error) = rows_of(batch, &mut rows) {
-                            failed.push(format!("{name}: {error}"));
+        let mut set = SupplySet::default();
+        let mut masters: BTreeMap<&'static str, Result<SymbolMaster, String>> = BTreeMap::new();
+        for ((source, market, provenance), parts) in SOURCES.iter().zip(partitions) {
+            let mut rows = Vec::new();
+            for (name, _) in parts {
+                let partition = format!("source={source}/{name}");
+                match read_partition(&self.lake, RELATIONS_DATASET, &partition, Verify::Sha256) {
+                    Ok(read) => {
+                        if !read.quarantined.is_empty() {
+                            failed.push(format!(
+                                "{source}/{name}: 검증 실패 파일 {}개",
+                                read.quarantined.len()
+                            ));
+                        }
+                        for batch in &read.batches {
+                            if let Err(error) = rows_of(batch, &mut rows) {
+                                failed.push(format!("{source}/{name}: {error}"));
+                            }
                         }
                     }
+                    Err(error) => failed.push(format!("{source}/{name}: {error}")),
                 }
-                Err(error) => failed.push(format!("{name}: {error}")),
+            }
+            let claims = latest_claims(rows);
+            set.claims += claims.len();
+            set.claims_by_source.insert(*source, claims.len());
+            if claims.is_empty() {
+                continue;
+            }
+            let master = masters.entry(market.code()).or_insert_with(|| {
+                stock_symbol::arrow_io::load_committed(&self.lake, *market)
+                    .map_err(|error| error.to_string())
+            });
+            match master {
+                Ok(master) => {
+                    set.edges
+                        .extend(edges_of(&claims, (*source, *market, *provenance), |id| {
+                            ticker_on(master, id, *market)
+                        }))
+                }
+                Err(error) => failed.push(format!(
+                    "{source}: {} 종목 마스터를 읽지 못해 간선 끝을 종목에 잇지 못함 — {error}",
+                    market.code()
+                )),
             }
         }
-        let claims = latest_claims(rows);
-        let master = match stock_symbol::arrow_io::load_committed(&self.lake, MarketId::Us) {
-            Ok(master) => master,
-            Err(error) => {
-                return SupplySet {
-                    claims: claims.len(),
-                    blank: Some(format!(
-                        "미장 종목 마스터를 읽지 못해 간선 끝을 종목에 잇지 못함 — {error}"
-                    )),
-                    ..SupplySet::default()
-                };
-            }
-        };
-        let edges = edges_of(&claims, |id| us_ticker(&master, id));
-        SupplySet {
-            edges,
-            claims: claims.len(),
-            blank: (!failed.is_empty())
-                .then(|| format!("일부 파티션을 읽지 못함 — {}", failed.join(" · "))),
-        }
+        set.edges.sort_by(|a, b| {
+            (
+                a.market.code(),
+                a.source_id,
+                a.kind,
+                &a.seller,
+                &a.buyer,
+                &a.period,
+            )
+                .cmp(&(
+                    b.market.code(),
+                    b.source_id,
+                    b.kind,
+                    &b.seller,
+                    &b.buyer,
+                    &b.period,
+                ))
+        });
+        set.blank =
+            (!failed.is_empty()).then(|| format!("일부 원천을 읽지 못함 — {}", failed.join(" · ")));
+        set
     }
 }
 
@@ -345,6 +435,18 @@ fn rows_of(batch: &arrow::record_batch::RecordBatch, out: &mut Vec<RelRow>) -> R
         .column_by_name("revision")
         .and_then(|c| c.as_any().downcast_ref::<UInt32Array>())
         .ok_or("relations: column revision is not u32")?;
+    let available_date = batch
+        .column_by_name("available_date")
+        .and_then(|c| c.as_any().downcast_ref::<Date32Array>())
+        .ok_or("relations: column available_date is not date32")?;
+    let weight_raw = batch
+        .column_by_name("weight_raw")
+        .and_then(|c| c.as_any().downcast_ref::<Int64Array>())
+        .ok_or("relations: column weight_raw is not i64")?;
+    let weight_scale = batch
+        .column_by_name("weight_scale")
+        .and_then(|c| c.as_any().downcast_ref::<UInt8Array>())
+        .ok_or("relations: column weight_scale is not u8")?;
     for i in 0..batch.num_rows() {
         out.push(RelRow {
             source_edge_id: edge.value(i).to_string(),
@@ -354,12 +456,30 @@ fn rows_of(batch: &arrow::record_batch::RecordBatch, out: &mut Vec<RelRow>) -> R
             dst_id: opt(dst, i),
             period: period.value(i).to_string(),
             available_at_ns: (!available.is_null(i)).then(|| available.value(i)),
+            available_date: (!available_date.is_null(i))
+                .then(|| available_date.value_as_date(i))
+                .flatten()
+                .map(|d| d.format("%Y-%m-%d").to_string()),
+            weight: (!weight_raw.is_null(i) && !weight_scale.is_null(i))
+                .then(|| decimal_text(weight_raw.value(i), weight_scale.value(i))),
             revision: revision.value(i),
             quality: quality.value(i).to_string(),
             attrs_json: attrs.value(i).to_string(),
         });
     }
     Ok(())
+}
+
+/// `raw` at `scale` as a decimal string (`1234`, 2 → `12.34`; `-5`, 1 → `-0.5`).
+fn decimal_text(raw: i64, scale: u8) -> String {
+    if scale == 0 {
+        return raw.to_string();
+    }
+    let digits = raw.unsigned_abs().to_string();
+    let scale = usize::from(scale);
+    let padded = format!("{digits:0>width$}", width = scale + 1);
+    let (whole, frac) = padded.split_at(padded.len() - scale);
+    format!("{}{whole}.{frac}", if raw < 0 { "-" } else { "" })
 }
 
 #[cfg(test)]
@@ -381,6 +501,8 @@ mod tests {
             dst_id: dst.map(str::to_string),
             period: "2026-02-04".into(),
             available_at_ns: Some(1_791_027_013_613_115_000),
+            available_date: None,
+            weight: None,
             revision,
             quality: "DEGRADED".into(),
             attrs_json: r#"{"filing_accession":"0000002488-26-000018","source_name":"ADVANCED MICRO DEVICES INC"}"#.into(),
@@ -402,8 +524,13 @@ mod tests {
             claim("e1", "CUSTOMER", Some("US-1"), Some("US-2"), 0),
             claim("e2", "SUPPLIER", Some("US-1"), Some("US-3"), 0),
         ]);
-        let edges = edges_of(&claims, ticker);
+        let edges = edges_of(&claims, SOURCES[0], ticker);
         assert_eq!(edges.len(), 2);
+        assert!(
+            edges
+                .iter()
+                .all(|e| e.market == MarketId::Us && e.provenance == PROVENANCE)
+        );
         let customer = edges.iter().find(|e| e.kind == CUSTOMER).unwrap();
         assert_eq!(
             (
@@ -440,8 +567,32 @@ mod tests {
             claim("e4", "COMPETITOR", Some("US-1"), Some("US-2"), 0),
         ]);
         assert_eq!(claims.len(), 3);
-        let edges = edges_of(&claims, ticker);
+        let edges = edges_of(&claims, SOURCES[0], ticker);
         assert_eq!(edges.len(), 1);
         assert_eq!(edges[0].buyer, "TSM");
+    }
+
+    #[test]
+    fn a_kr_filing_table_edge_keeps_its_source_and_stated_share() {
+        let mut row = claim("k1", "CUSTOMER", Some("KR-1"), Some("KR-2"), 0);
+        row.weight = Some(decimal_text(3125, 2));
+        row.available_date = Some("2026-03-18".into());
+        let kr = |id: &str| match id {
+            "KR-1" => Some("005930".to_string()),
+            "KR-2" => Some("000660".to_string()),
+            _ => None,
+        };
+        let edges = edges_of(&latest_claims(vec![row]), SOURCES[2], kr);
+        assert_eq!(edges.len(), 1);
+        let e = &edges[0];
+        assert_eq!(
+            (e.market, e.source_id, e.provenance),
+            (MarketId::Kr, "dart_business_table", FILING_DISCLOSURE)
+        );
+        assert_eq!((e.seller.as_str(), e.buyer.as_str()), ("005930", "000660"));
+        assert_eq!(e.weight.as_deref(), Some("31.25"));
+        assert_eq!(e.available_date.as_deref(), Some("2026-03-18"));
+        assert_eq!(decimal_text(-5, 1), "-0.5");
+        assert_eq!(decimal_text(7, 0), "7");
     }
 }

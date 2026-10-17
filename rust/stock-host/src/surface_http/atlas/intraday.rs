@@ -820,7 +820,9 @@ pub fn model(
         }
     }
 
-    // Instruments: [code, change_bp, price, received_at_ms] for every priced member of the map.
+    // Instruments: [code, change_bp, price, received_at_ms, turnover] for every priced member of the
+    // map — turnover = today's traded value as KIS stated it (KR `acml_tr_pbmn`, won; the US price TR
+    // states none, so `null` there) — the market map's "size by turnover" (DESK-1018 §3.2).
     let scale = if market == "US" { 4 } else { 0 };
     let mut stocks: Vec<Value> = graph
         .nodes
@@ -831,7 +833,8 @@ pub fn model(
                 node.code,
                 row.quote.change_bp,
                 row.quote.price,
-                row.received_ns / 1_000_000
+                row.received_ns / 1_000_000,
+                row.quote.turnover
             ]))
         })
         .collect();
@@ -867,7 +870,13 @@ pub fn model(
         "taxonomy_review": tree.review_state(),
         "sectors": sectors_json,
         "fields": fields_json,
-        "stock_columns": ["code", "change_bp", "price", "received_at_ms"],
+        "stock_columns": ["code", "change_bp", "price", "received_at_ms", "turnover"],
+        "turnover_unit": if market == "US" { Value::Null } else { json!("KRW") },
+        "turnover_blank_reason": if market == "US" {
+            json!("미장 시세 응답(HHDFS00000300)에 거래대금 칸이 없음 — 지도 넓이 '거래대금'은 국장만")
+        } else {
+            Value::Null
+        },
         "price_scale": scale,
         "stocks": stocks,
         "gaps": if market == "US" {

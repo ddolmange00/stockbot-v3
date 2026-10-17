@@ -391,6 +391,24 @@ args = { detail = "text?" }
 legacy = true
 
 [[reason]]
+code = "LARGE_PRINT_ROW"
+ko = "대량체결 행 쓰기 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "수집 행 쓰기 오류 철자(StreamError::LargePrintRow, 4cf7188fd) — 형제 VI_ROW · RANK_ROW · SECTOR_INDEX_ROW 와 같은 이름 규칙"
+
+[[reason]]
+code = "INVESTOR_INTRADAY_ROW"
+ko = "장중 투자자 수급 행 쓰기 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "수집 행 쓰기 오류 철자(StreamError::InvestorIntradayRow, f31d8e198) — 형제 VI_ROW · RANK_ROW · SECTOR_INDEX_ROW 와 같은 이름 규칙"
+
+[[reason]]
 code = "CREDIT_BALANCE_ROW"
 ko = "신용잔고 행 쓰기 오류"
 kind = "fault"

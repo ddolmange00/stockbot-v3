@@ -2995,7 +2995,7 @@ fn an_isolated_execd_is_adopted_through_its_task_and_its_account_is_pinned() {
     let operator_sid = text
         .replace(
             &format!("execd_sid = \"{paper_sid}\""),
-            &format!("execd_sid = \"S-1-5-21-1-2-3-1003\""),
+            "execd_sid = \"S-1-5-21-1-2-3-1003\"",
         )
         .replace(
             &format!("operator_sid = \"{runtime_sid}\""),

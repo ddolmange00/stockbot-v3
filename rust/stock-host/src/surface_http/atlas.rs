@@ -50,6 +50,7 @@ pub mod rotation;
 pub mod sources;
 pub mod supply;
 pub mod taxonomy;
+pub mod themes;
 pub mod tree;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -1014,8 +1015,10 @@ pub struct AtlasIndex {
     pub logos: Arc<logos::LogoSet>,
     /// Why there are no logos.
     pub logos_blank: Option<String>,
-    /// Customer·supplier edges of the lake (`relations` source=sampoq_sc), both ends US tickers.
+    /// Customer·supplier edges of the lake (`relations`: US Sampoq · 10-K XBRL, KR 사업보고서 tables).
     pub supply: Arc<supply::SupplySet>,
+    /// Theme baskets from the theme ETFs' holdings (`config/theme_etfs.v1.json`, `themes`).
+    pub themes: Arc<themes::ThemeSet>,
     /// KR daily caps of the KRX boards (analysis lake) — the rotation's point-in-time weights.
     pub caps_kr: Arc<caps::CapSet>,
 }
@@ -1069,18 +1072,18 @@ impl AtlasIndex {
             logos: Arc::new(logos::LogoSet::new()),
             logos_blank: None,
             supply: Arc::new(supply::SupplySet::default()),
+            themes: Arc::new(themes::ThemeSet::default()),
             caps_kr: Arc::new(caps::CapSet::default()),
         }
     }
 
-    /// The lake's customer·supplier edges whose both ends are on `market`'s
-    /// roster (`US` only — no KR producer), with the two node indices. A
-    /// ticker the master spells `BRK.B` is the roster's `BRK/B` (and back).
+    /// The lake's customer·supplier edges of `market` whose both ends are on its roster, with the
+    /// two node indices (US: Sampoq + 10-K XBRL; KR: the 사업보고서 tables — `supply`). A ticker
+    /// the master spells `BRK.B` is the roster's `BRK/B` (and back).
     pub fn supply_on_roster(&self, market: &str) -> Vec<(&supply::SupplyEdge, usize, usize)> {
-        if market != "US" {
+        let Some(g) = self.graph(market) else {
             return Vec::new();
-        }
-        let g = &self.us;
+        };
         let find = |t: &str| {
             g.by_code
                 .get(t)
@@ -1091,6 +1094,7 @@ impl AtlasIndex {
         self.supply
             .edges
             .iter()
+            .filter(|e| e.market.code() == market)
             .filter_map(|e| Some((e, find(&e.seller)?, find(&e.buyer)?)))
             .collect()
     }
@@ -1225,6 +1229,7 @@ pub struct Atlas {
     benchmarks: Watched<Benchmarks>,
     lake: LakeCoverage,
     supply: supply::SupplyReader,
+    themes: themes::ThemeReader,
     caps: caps::CapReader,
     knowledge: Knowledge,
     library: Library,
@@ -1289,6 +1294,7 @@ impl Atlas {
             ),
             lake: LakeCoverage::new(root),
             supply: supply::SupplyReader::new(root),
+            themes: themes::ThemeReader::new(root),
             caps: caps::CapReader::new(root),
             knowledge: Knowledge::default(),
             library: Library::default(),
@@ -1326,6 +1332,7 @@ impl Atlas {
         let links_changed = self.links.poll(&root, sources::parse_links);
         let lake_changed = self.lake.refresh(now_us);
         let supply_changed = self.supply.poll(now_us);
+        let themes_changed = self.themes.poll(now_us);
         // Read by the rotation as of the tree's instant: a new set rebuilds the tree so that instant
         // is not older than the caps just received (no published model reads the caps).
         let caps_changed = self.caps.poll(now_us);
@@ -1453,6 +1460,7 @@ impl Atlas {
             logos: Arc::clone(&self.logos.set),
             logos_blank: self.logos.blank_reason.clone(),
             supply: Arc::clone(&self.supply.set),
+            themes: Arc::clone(&self.themes.set),
             caps_kr: Arc::clone(&self.caps.set),
         };
         let map_changed = |market: &str| {
@@ -1502,6 +1510,7 @@ impl Atlas {
         if facts_changed
             || links_changed
             || supply_changed
+            || themes_changed
             || logos_changed
             || runner_changed("KR")
             || runner_changed("US")
@@ -1804,7 +1813,7 @@ fn edge_kinds(index: &AtlasIndex) -> Value {
     let no_producer = |why: &'static str| {
         move |_: &MarketGraph| ("NO_PRODUCER".to_string(), Some(why.to_string()))
     };
-    // 공급·고객: 레이크 관계 원천(미장 Sampoq)의 간선이 그 시장 명단에 있으면 OK, 없으면 생산자 없음 사유 그대로(4f 2026-10-08).
+    // 공급·고객: 레이크 관계 원천(미장 Sampoq·10-K XBRL, 국장 사업보고서 표)의 간선이 그 시장 명단에 있으면 OK, 없으면 생산자 없음 사유 그대로(4f 2026-10-08, f1 10-18).
     let supply_kind = |kind: &'static str, why: &'static str| {
         move |g: &MarketGraph| -> (String, Option<String>) {
             if index
@@ -1814,9 +1823,9 @@ fn edge_kinds(index: &AtlasIndex) -> Value {
             {
                 return ("OK".to_string(), None);
             }
-            let blank = match (g.market, index.supply.blank.as_deref()) {
-                ("US", Some(b)) => format!("{why} — {b}"),
-                _ => why.to_string(),
+            let blank = match index.supply.blank.as_deref() {
+                Some(b) => format!("{why} — {b}"),
+                None => why.to_string(),
             };
             ("NO_PRODUCER".to_string(), Some(blank))
         }
@@ -1920,31 +1929,46 @@ fn edge_kinds(index: &AtlasIndex) -> Value {
             "SUPPLY_CHAIN",
             "INSTRUMENT",
             "공급망",
-            "DART 사업보고서·SEC 10-K 원문의 거래 상대 추출 — 지금은 미장만: Sampoq 공급망 데이터셋(10-K 의 제3자 언어모델 추출 · DEGRADED · 표시 전용)",
+            "국장 = DART 사업보고서 매입처 표(공시 원문, relations source=dart_business_table) · 미장 = 10-K XBRL 집중 공시(sec_xbrl_concentration) + Sampoq 공급망 데이터셋(10-K 의 제3자 언어모델 추출 · DEGRADED) — 표시 전용",
             "공시가 밝힌 공급 관계(a = 파는 쪽, b = 사는 쪽, disclosed_by = 밝힌 쪽)",
             per_market(&supply_kind(
                 supply::SUPPLY_CHAIN,
-                "공시 원문에서 공급 관계를 뽑는 생산자가 없음",
+                "양 끝이 이 시장 종목으로 풀린 공급 관계 없음(원천 수집 전이거나 상대가 비상장·이름 없음)",
             )),
         ),
         (
             "CUSTOMER",
             "INSTRUMENT",
             "주요 고객",
-            "DART 사업보고서 주요 매출처·SEC 10-K major customers — 지금은 미장만: Sampoq 공급망 데이터셋(10-K 의 제3자 언어모델 추출 · DEGRADED · 표시 전용)",
+            "국장 = DART 사업보고서 매출처 표(공시 원문, dart_business_table) · 미장 = 10-K XBRL 고객 집중 공시(sec_xbrl_concentration) + Sampoq(제3자 언어모델 추출 · DEGRADED) — 이름 없는 고객(Customer A 등)은 선 없음, 표시 전용",
             "공시가 밝힌 고객 관계(a = 파는 쪽, b = 사는 쪽, disclosed_by = 밝힌 쪽)",
             per_market(&supply_kind(
                 supply::CUSTOMER,
-                "공시 원문에서 주요 고객을 뽑는 생산자가 없음",
+                "양 끝이 이 시장 종목으로 풀린 고객 관계 없음(원천 수집 전이거나 상대가 비상장·이름 없음)",
             )),
         ),
         (
             "THEME",
             "INSTRUMENT",
             "같은 테마",
-            "테마 분류 생산자",
-            "선언된 테마 소속",
-            per_market(&no_producer("테마 분류 생산자가 없음")),
+            "테마 ETF 의 실제 보유(config/theme_etfs.v1.json — 국장 kr_etf_holdings.v1 KIS 구성종목 · 미장 N-PORT 보고, 분기 끝 + 약 60일)",
+            "그 테마 ETF 들이 담은 종목 — 비중 = 담은 ETF 들에서의 비중 평균(담지 않은 ETF 는 0 이 아님)",
+            per_market(&|g: &MarketGraph| {
+                let any = index
+                    .themes
+                    .themes
+                    .iter()
+                    .any(|t| !t.part(g.market).members.is_empty());
+                if any {
+                    ("OK".to_string(), None)
+                } else {
+                    let why = index.themes.blank.clone().unwrap_or_else(|| {
+                        "선언된 테마 ETF 의 보유를 아직 하나도 읽지 못함 — theme_receipts 참고"
+                            .to_string()
+                    });
+                    ("NOT_READY".to_string(), Some(why))
+                }
+            }),
         ),
     ];
     Value::Array(
@@ -2747,6 +2771,9 @@ fn basis_of(graph: &MarketGraph, kind: GroupKind) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Same-theme peers a relation focus lists per theme (DESK-1018 §6.1 "종류별 상위 N").
+pub const THEME_PEERS: usize = 12;
+
 /// `ui.relationship_graph.v1` for `?market=&code=&depth=`.
 pub fn relations(
     index: &AtlasIndex,
@@ -2958,6 +2985,9 @@ pub fn relations(
         "links": links,
         "links_blank_reason": links_blank,
         "link_kinds": graph.link_kinds,
+        "themes": themes::focus_json(&index.themes, market, &code, THEME_PEERS, |c| {
+            graph.by_code.get(c).map(|&i| graph.nodes[i].name.clone())
+        }),
         "gaps": gaps(),
     });
     if let Some(object) = data.as_object_mut() {

@@ -176,7 +176,7 @@ fn order(
 /// The order of intent `id` as this transaction reads it: its intent and record, whether a
 /// cancel of it is in flight (an attempt the venue has not refused,
 /// `DurableExecution::working_orders`' rule), whether its plan is a person's
-/// (`ActionActor::Human` on every intent), its state and time in force. `None` for an id this
+/// (`ActionActor::Human` on every intent), its time in force. `None` for an id this
 /// runtime holds no order of.
 pub(super) fn order_of(
     conn: &Connection,
@@ -241,7 +241,6 @@ pub(super) fn order_of(
             take_profit: crate::composition::manage::is_take_profit_intent(id),
         },
         cancelling,
-        state: record.state(),
         tif: order.tif(),
     }))
 }
@@ -253,8 +252,6 @@ pub(crate) struct HumanOrderRow {
     pub(crate) order: OrderControl,
     /// A cancel of it is in flight: an attempt the venue has not refused.
     pub(crate) cancelling: bool,
-    /// Its state as its record stands (§9-3 U8).
-    pub(crate) state: OrderState,
     /// Its time in force as placed: a correction's replacement keeps it.
     pub(crate) tif: TimeInForce,
 }
