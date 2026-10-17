@@ -269,11 +269,7 @@ mod tests {
         let at = label_ns(NaiveDate::from_ymd_opt(2026, 10, 9).unwrap()).unwrap();
         assert_eq!(at, 1_791_552_600_000_000_000);
         let rows = rows(&parse_csv(CSV).unwrap(), 42).unwrap();
-        let ten = rows
-            .iter()
-            .filter(|r| r.feature_id == FEATURE_ID)
-            .next_back()
-            .unwrap();
+        let ten = rows.iter().rfind(|r| r.feature_id == FEATURE_ID).unwrap();
         assert_eq!(ten.instrument_id, "MKT:US");
         assert_eq!(
             (ten.value, ten.available_at_ns, ten.ts_ns),
