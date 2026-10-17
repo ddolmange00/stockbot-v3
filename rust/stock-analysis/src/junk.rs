@@ -439,7 +439,7 @@ pub struct Balance {
 }
 
 /// A period's quarter: the fiscal quarter, 4 for the annual statement.
-fn quarter(r: &PeriodRow) -> i32 {
+pub fn quarter(r: &PeriodRow) -> i32 {
     if r.period_type == "ANNUAL" {
         4
     } else {
@@ -447,21 +447,57 @@ fn quarter(r: &PeriodRow) -> i32 {
     }
 }
 
-/// The newest period's balance (annual or quarterly — the annual statement is the fourth
-/// quarter) filed by `as_of` and ingested by `cutoff_ns`: consolidated before separate, the latest
-/// receipt of that period, its rows read field by field (the [`pick_annual`] rule).
-pub fn latest_balance(rows: &[&PeriodRow], as_of: i32, cutoff_ns: i64) -> Option<Balance> {
-    let known: Vec<&PeriodRow> = rows
+/// One period's rows a name is read on (any period kind — the [`pick_annual`] rule over the
+/// periods `accept` admits).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PeriodPick<'a> {
+    /// Fiscal year.
+    pub fiscal_year: i32,
+    /// Quarter ([`quarter`]: 4 = the annual statement).
+    pub quarter: i32,
+    /// Receipt day (`Date32`).
+    pub available_date: i32,
+    /// The rows of that receipt, input order.
+    pub rows: Vec<&'a PeriodRow>,
+}
+
+impl PeriodPick<'_> {
+    /// The first of the receipt's rows that states `name`.
+    pub fn field(&self, name: &str) -> Option<f64> {
+        self.rows.iter().find_map(|r| r.number(name))
+    }
+
+    /// The amounts' currency (the first row's).
+    pub fn currency(&self) -> &str {
+        self.rows.first().map_or("", |r| r.currency.as_str())
+    }
+}
+
+/// The period `(fiscal year, quarter)` (the newest one `accept` admits when `None`) of one name
+/// filed by `as_of` and ingested by `cutoff_ns`: consolidated before separate, the latest receipt
+/// of that period, its rows read field by field (the [`pick_annual`] rule).
+pub fn pick_period<'a>(
+    rows: &[&'a PeriodRow],
+    as_of: i32,
+    cutoff_ns: i64,
+    accept: &dyn Fn(&PeriodRow) -> bool,
+    period: Option<(i32, i32)>,
+) -> Option<PeriodPick<'a>> {
+    let known: Vec<&'a PeriodRow> = rows
         .iter()
         .copied()
         .filter(|r| {
             r.ingested_at_ns <= cutoff_ns
                 && r.available_date.is_some_and(|d| d <= as_of)
                 && matches!(r.statement_scope.as_str(), "CONSOLIDATED" | "SEPARATE")
+                && accept(*r)
         })
         .collect();
-    let period = known.iter().map(|r| (r.fiscal_year, quarter(r))).max()?;
-    let in_period: Vec<&PeriodRow> = known
+    let period = match period {
+        Some(period) => period,
+        None => known.iter().map(|r| (r.fiscal_year, quarter(r))).max()?,
+    };
+    let in_period: Vec<&'a PeriodRow> = known
         .into_iter()
         .filter(|r| (r.fiscal_year, quarter(r)) == period)
         .collect();
@@ -473,7 +509,7 @@ pub fn latest_balance(rows: &[&PeriodRow], as_of: i32, cutoff_ns: i64) -> Option
     } else {
         "SEPARATE"
     };
-    let scoped: Vec<&PeriodRow> = in_period
+    let scoped: Vec<&'a PeriodRow> = in_period
         .into_iter()
         .filter(|r| r.statement_scope == scope)
         .collect();
@@ -481,17 +517,28 @@ pub fn latest_balance(rows: &[&PeriodRow], as_of: i32, cutoff_ns: i64) -> Option
         .iter()
         .map(|r| (r.available_date.unwrap_or(i32::MIN), receipt_of(r)))
         .max()?;
-    let same: Vec<&PeriodRow> = scoped
+    let same: Vec<&'a PeriodRow> = scoped
         .into_iter()
         .filter(|r| (r.available_date.unwrap_or(i32::MIN), receipt_of(r)) == latest)
         .collect();
-    let field = |name: &str| same.iter().find_map(|r| r.number(name));
-    Some(Balance {
+    Some(PeriodPick {
         fiscal_year: period.0,
         quarter: period.1,
         available_date: latest.0,
-        total_equity: field("total_equity"),
-        capital_stock: field("capital_stock"),
+        rows: same,
+    })
+}
+
+/// The newest period's balance (annual or quarterly — the annual statement is the fourth
+/// quarter, [`pick_period`] over every period kind).
+pub fn latest_balance(rows: &[&PeriodRow], as_of: i32, cutoff_ns: i64) -> Option<Balance> {
+    let pick = pick_period(rows, as_of, cutoff_ns, &|_| true, None)?;
+    Some(Balance {
+        fiscal_year: pick.fiscal_year,
+        quarter: pick.quarter,
+        available_date: pick.available_date,
+        total_equity: pick.field("total_equity"),
+        capital_stock: pick.field("capital_stock"),
     })
 }
 

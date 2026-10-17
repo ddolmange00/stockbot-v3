@@ -477,7 +477,7 @@ pub struct Member {
 }
 
 /// pandas `rank(pct=True)` (method average) over the present values, `ascending`.
-fn pct_rank(values: &[Option<f64>], ascending: bool) -> Vec<Option<f64>> {
+pub(crate) fn pct_rank(values: &[Option<f64>], ascending: bool) -> Vec<Option<f64>> {
     let mut idx: Vec<usize> = (0..values.len()).filter(|&i| values[i].is_some()).collect();
     let key = |i: usize| {
         let v = values[i].unwrap_or(0.0);

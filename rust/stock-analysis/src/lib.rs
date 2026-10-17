@@ -83,6 +83,7 @@ pub mod setup_events;
 pub mod setup_facts;
 pub mod staging;
 pub mod statements;
+pub mod story_inputs;
 pub mod table;
 pub mod tag_edge;
 pub mod us_official_records;

@@ -1,0 +1,1181 @@
+//! The story score's measured inputs (`plan/impl/FLOW-1018.md` §1-3, T1.3 · T4.5): for each of the
+//! nine items of the §1-3 table, the raw, point-in-time numbers the runner's story table
+//! (`stock-strategy::playbook::story`, T1.3) normalises into `f_i` and weighs — **not** `f_i`, not
+//! the score `S`. Produced by `stock-analysis screen-inputs` (family `story`), published as features
+//! set [`SET_STORY`] (KR and US). Information that is not the price only: the chart, the relative
+//! strength and the sector heat stay the playbook score's.
+//!
+//! # Rows (`scrin_story__<field>`, instrument scope, `feature_version` [`FEATURE_VERSION`])
+//!
+//! `session` (QTY `YYYYMMDD`, the anchor — every other row of a run has its `ts_ns`) and `rule`
+//! (QTY [`STORY_RULE_CODE`]); then per item, its values and, **when a value of the component is a
+//! `MISSING` row**, a `<component>_cause` QTY row ([`STORY_CAUSES`]) naming why (the first missing
+//! value's cause). A component with every value known has no cause row.
+//!
+//! | item | fields (kind, unit) | definition (PIT: received by the session) | KR source | US source |
+//! |---|---|---|---|---|
+//! | `earn_growth` | `eg_oi_yoy_pct` STAT % · `eg_rev_yoy_pct` STAT % · `eg_turnaround` QTY 1/0 · `eg_period` QTY `YYYYQ` · `eg_as_of` QTY `YYYYMMDD` · `eg_cause` | the newest three-month quarter or annual statement against the same period a year before, one currency; YoY = `(now / base − 1) × 100` over a positive base (a base ≤ 0: `BASE_NOT_POSITIVE`, `eg_turnaround` decides — loss to profit = 1); `eg_period` = fiscal year × 10 + quarter (4 = the annual statement) | `fundamental_periods` (DART) | same (SEC companyfacts) |
+//! | `earn_surprise` | `es_surprise_pct` STAT % · `es_period_end` QTY · `es_as_of` QTY · `es_cause` | the newest reported quarter's EPS against its consensus estimate, `(actual − estimate) / |estimate| × 100`; a quarter ended more than [`SURPRISE_STALE_DAYS`] before the session is `SURPRISE_STALE` | none: `NO_CONSENSUS_SOURCE` (KIS estimates are one house's, not a consensus) | `consensus.v1` `SURPRISE` (Finnhub) |
+//! | `catalyst_filing` | `cf_severity` QTY · `cf_age` QTY sessions · `cf_count` QTY · `cf_as_of` QTY · `cf_cause` | the positive filings (`stock_strategy::disclosure::classify` severity > 0: 공급계약 +20 · 자기주식취득 +30 · 무상증자 +10 / 8-K 1.01 +20) received in the last [`CATALYST_SESSIONS`] sessions; the strongest by severity × (5 − age) / 5, its age (0 = the session); 0 when a covering feed has none | DART titles + DS005 | `sec_filings.v1` |
+//! | `news_surge` | `ns_count_3d` QTY · `ns_count_60d` QTY · `ns_ratio` STAT · `ns_as_of` QTY · `ns_cause` | items published in the last 3 days and in the 60 before them; `ns_ratio` = (3-day count / 3) ÷ (60-day count / 60); counts only (no LLM, no relevance rule) | `company_news.v1` KR (Naver) | `company_news.v1` US (Finnhub) |
+//! | `theme_lead` | `tl_themes` QTY · `tl_top_pct` STAT 0–1 · `tl_theme_ret20_pct` STAT % · `tl_weight_bp` QTY · `tl_as_of` QTY · `tl_cause` | the theme baskets that hold it (`crate::theme_baskets`), each basket's 20-session weighted return, ranked in the market: `tl_top_pct` = the share of themes above its best one (0 = the top theme); not held by any = `tl_themes` 0, `NOT_IN_THEME` | `kr_etf_holdings.v1` | N-PORT |
+//! | `smart_money_flow` | KR `sm_net5_adv_pct` STAT % · `sm_net20_adv_pct` STAT % · `sm_streak` QTY · US `sm_13f_change_pct` STAT % · `sm_flow_as_of` QTY · `sm_flow_cause` · both `sm_ud_ratio50` STAT · `sm_ud_cause` | KR: foreign + institution net KRW over the last 5 / 20 sessions ÷ the 20-session mean traded value × 100, and the consecutive sessions of a positive net; both: up-day volume ÷ down-day volume over the last [`UD_BARS`] bars | `investor_flows.v1` + D1 | 13F (`SOURCE_NOT_ACTIVE`) + D1 |
+//! | `quality` | `q_cash_quality` QTY 1/0 · `q_earn_yield` STAT · `q_ey_pctile` STAT 0–1 · `q_as_of` QTY · `q_cash_cause` · `q_ey_cause` | §3-2a cash quality (operating cash flow > 0 ∧ operating profit > 0, the newest annual statement); earnings yield = annual EPS ÷ the session close (the market's currency), its percentile among the market's names with one (1 = the highest) | `fundamental_periods` + D1 | same |
+//! | `insider_treasury` | `it_treasury_60d` QTY 1/0 · `it_as_of` QTY · `it_treasury_cause` · `it_insider_net` (always `MISSING`) · `it_insider_cause` | a direct treasury-share acquisition decision (DS005 `tsstkAqDecsn`, not a trust contract, not for employee compensation) received in the last [`TREASURY_DAYS`] days; insiders' net buying has no market-wide source | DS005 | `NO_MARKET_WIDE_SOURCE` (Form 4 is scoped) |
+//! | `adverse_clear` | `ac_clear` QTY 1/0 · `ac_worst` QTY · `ac_days` QTY · `ac_as_of` QTY · `ac_cause` | 1 when no filing at or below the warn severity (`WARN_THRESHOLD`, −40) was received in the last [`ADVERSE_DAYS`] days; else 0 with the worst severity and the days since the latest | DART titles + DS005 | `sec_filings.v1` |
+//!
+//! # Unknown is never zero
+//!
+//! A count over a filing feed is a known 0 only when the feed covers the window; a feed that starts
+//! inside it is `WINDOW_SHORT`, one with nothing committed `SOURCE_NOT_ACTIVE`. A filing seen is a
+//! fact whatever the coverage (a partial feed only under-counts), so a positive catalyst or a warn
+//! filing is stated from a partial feed.
+
+use stock_strategy::disclosure::WARN_THRESHOLD;
+
+use crate::consensus::{ConsensusRow, Kind};
+use crate::junk::{AnnualFacts, kand, pick_period};
+use crate::staging::PeriodRow;
+
+/// Feature set.
+pub const SET_STORY: &str = "scrin_story";
+/// Rule version of the measured inputs (definitions, windows, causes).
+pub const STORY_RULE: &str = "story-inputs.2026-10-18.1";
+/// [`STORY_RULE`] as the `rule` row's number.
+pub const STORY_RULE_CODE: i64 = 2_026_101_801;
+/// `feature_version` of every row of the set.
+pub const FEATURE_VERSION: &str = "1.0.0";
+
+/// Every field of the set (`scrin_story__<field>`), the reader's list.
+pub const STORY_FIELDS: [&str; 52] = [
+    "session",
+    "rule",
+    "eg_oi_yoy_pct",
+    "eg_rev_yoy_pct",
+    "eg_turnaround",
+    "eg_period",
+    "eg_as_of",
+    "eg_cause",
+    "es_surprise_pct",
+    "es_period_end",
+    "es_as_of",
+    "es_cause",
+    "cf_severity",
+    "cf_age",
+    "cf_count",
+    "cf_as_of",
+    "cf_cause",
+    "ns_count_3d",
+    "ns_count_60d",
+    "ns_ratio",
+    "ns_as_of",
+    "ns_cause",
+    "tl_themes",
+    "tl_top_pct",
+    "tl_theme_ret20_pct",
+    "tl_weight_bp",
+    "tl_as_of",
+    "tl_cause",
+    "sm_net5_adv_pct",
+    "sm_net20_adv_pct",
+    "sm_streak",
+    "sm_13f_change_pct",
+    "sm_flow_as_of",
+    "sm_flow_cause",
+    "sm_ud_ratio50",
+    "sm_ud_cause",
+    "q_cash_quality",
+    "q_earn_yield",
+    "q_ey_pctile",
+    "q_as_of",
+    "q_cash_cause",
+    "q_ey_cause",
+    "it_treasury_60d",
+    "it_as_of",
+    "it_treasury_cause",
+    "it_insider_net",
+    "it_insider_cause",
+    "ac_clear",
+    "ac_worst",
+    "ac_days",
+    "ac_as_of",
+    "ac_cause",
+];
+
+/// `earn_surprise`: a quarter ended more than this many days before the session is stale [U].
+pub const SURPRISE_STALE_DAYS: i32 = 200;
+/// `catalyst_filing`: the sessions back (the session included).
+pub const CATALYST_SESSIONS: usize = 5;
+/// `news_surge`: the recent days (the session's day included).
+pub const NEWS_RECENT_DAYS: i32 = 3;
+/// `news_surge`: the base days before the recent ones.
+pub const NEWS_BASE_DAYS: i32 = 60;
+/// `news_surge`: a KR read lists the newest 100 items — a day at most this far after the read before
+/// it is taken as covered by it [U].
+pub const NEWS_MAX_GAP_DAYS: i32 = 3;
+/// `theme_lead`: sessions of the basket return.
+pub const THEME_RETURN_SESSIONS: usize = 20;
+/// `theme_lead`: the share of a basket's weight whose return must be known.
+pub const THEME_MIN_KNOWN_WEIGHT: f64 = 0.5;
+/// `smart_money_flow`: the short and long flow windows, sessions.
+pub const FLOW_SHORT: usize = 5;
+/// See [`FLOW_SHORT`].
+pub const FLOW_LONG: usize = 20;
+/// `smart_money_flow`: bars of the up/down volume ratio (O'Neil's U/D, 50 days).
+pub const UD_BARS: usize = 50;
+/// `insider_treasury`: days back.
+pub const TREASURY_DAYS: i32 = 60;
+/// `adverse_clear`: days back (A11's window).
+pub const ADVERSE_DAYS: i32 = 90;
+
+/// The cause codes of the `<component>_cause` rows: `(code, name)`.
+pub const STORY_CAUSES: [(i64, &str); 27] = [
+    (1, "NO_STATEMENT"),
+    (2, "PERIOD_BASE_MISSING"),
+    (3, "INPUT_MISSING"),
+    (4, "CURRENCY_CHANGE"),
+    (5, "BASE_NOT_POSITIVE"),
+    (6, "NO_CONSENSUS_SOURCE"),
+    (7, "NO_SURPRISE_ROW"),
+    (8, "SURPRISE_STALE"),
+    (9, "ESTIMATE_ZERO"),
+    (10, "SOURCE_NOT_ACTIVE"),
+    (11, "WINDOW_SHORT"),
+    (12, "NOT_IN_COVERAGE"),
+    (13, "READ_STALE"),
+    (14, "READ_GAP"),
+    (15, "HISTORY_SHORT"),
+    (16, "BASE_ZERO"),
+    (17, "NOT_IN_THEME"),
+    (18, "BASKET_RETURN_UNKNOWN"),
+    (19, "FLOW_NOT_INGESTED"),
+    (20, "FLOW_SESSION_NOT_COVERED"),
+    (21, "ADV_UNKNOWN"),
+    (22, "D1_HISTORY_SHORT"),
+    (23, "SERIES_CUT"),
+    (24, "NO_BAR"),
+    (25, "NO_DOWN_VOLUME"),
+    (26, "NO_MARKET_WIDE_SOURCE"),
+    (27, "SESSIONS_SHORT"),
+];
+
+/// Why a value is missing ([`STORY_CAUSES`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Cause {
+    /// No statement known.
+    NoStatement,
+    /// The same period a year before is not known.
+    PeriodBaseMissing,
+    /// A value the input needs is missing.
+    InputMissing,
+    /// The two periods are in different currencies (or the statement's is not the price's).
+    CurrencyChange,
+    /// The base is not positive: a YoY is not defined (the turnaround flag decides).
+    BaseNotPositive,
+    /// No consensus source exists for the market.
+    NoConsensusSource,
+    /// The consensus source has no reported quarter of this name.
+    NoSurpriseRow,
+    /// The newest reported quarter is older than [`SURPRISE_STALE_DAYS`].
+    SurpriseStale,
+    /// The estimate is 0.
+    EstimateZero,
+    /// The source has nothing committed.
+    SourceNotActive,
+    /// The feed starts inside the window.
+    WindowShort,
+    /// A scoped source never read this name.
+    NotInCoverage,
+    /// The newest complete read is older than the day before the session.
+    ReadStale,
+    /// The reads leave a hole in the window.
+    ReadGap,
+    /// The reads start inside the window.
+    HistoryShort,
+    /// The base count is 0 (the ratio is not defined; the counts stand).
+    BaseZero,
+    /// No theme basket holds it (a known 0, not an unknown).
+    NotInTheme,
+    /// Its themes' basket returns are not known.
+    BasketReturnUnknown,
+    /// A session's flow is not ingested for it.
+    FlowNotIngested,
+    /// A session of the window is not covered by the flows.
+    FlowSessionNotCovered,
+    /// The mean traded value is not known.
+    AdvUnknown,
+    /// Fewer bars than the window.
+    D1HistoryShort,
+    /// A price cut inside the window.
+    SeriesCut,
+    /// No bar at the session.
+    NoBar,
+    /// The window has no down-day volume (the ratio is not defined).
+    NoDownVolume,
+    /// No market-wide source exists.
+    NoMarketWideSource,
+    /// Fewer market sessions than the window.
+    SessionsShort,
+}
+
+impl Cause {
+    /// Every cause, in [`STORY_CAUSES`] order.
+    pub const ALL: [Cause; 27] = [
+        Cause::NoStatement,
+        Cause::PeriodBaseMissing,
+        Cause::InputMissing,
+        Cause::CurrencyChange,
+        Cause::BaseNotPositive,
+        Cause::NoConsensusSource,
+        Cause::NoSurpriseRow,
+        Cause::SurpriseStale,
+        Cause::EstimateZero,
+        Cause::SourceNotActive,
+        Cause::WindowShort,
+        Cause::NotInCoverage,
+        Cause::ReadStale,
+        Cause::ReadGap,
+        Cause::HistoryShort,
+        Cause::BaseZero,
+        Cause::NotInTheme,
+        Cause::BasketReturnUnknown,
+        Cause::FlowNotIngested,
+        Cause::FlowSessionNotCovered,
+        Cause::AdvUnknown,
+        Cause::D1HistoryShort,
+        Cause::SeriesCut,
+        Cause::NoBar,
+        Cause::NoDownVolume,
+        Cause::NoMarketWideSource,
+        Cause::SessionsShort,
+    ];
+
+    /// Its `<component>_cause` code.
+    pub fn code(self) -> i64 {
+        let at = Cause::ALL.iter().position(|c| *c == self).unwrap_or(0);
+        STORY_CAUSES[at].0
+    }
+
+    /// Its name.
+    pub fn name(self) -> &'static str {
+        let at = Cause::ALL.iter().position(|c| *c == self).unwrap_or(0);
+        STORY_CAUSES[at].1
+    }
+
+    /// The cause of a code.
+    pub fn from_code(code: i64) -> Option<Cause> {
+        STORY_CAUSES
+            .iter()
+            .position(|(c, _)| *c == code)
+            .map(|at| Cause::ALL[at])
+    }
+}
+
+/// A measured value, or why it is missing.
+pub type Reading<T> = Result<T, Cause>;
+
+/// The first missing cause of a component's readings.
+pub fn first_cause(causes: &[Option<Cause>]) -> Option<Cause> {
+    causes.iter().copied().flatten().next()
+}
+
+// ── earn_growth ─────────────────────────────────────────────────────────────
+
+/// `earn_growth`'s readings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EarnGrowth {
+    /// `(fiscal year, quarter)` of the newest period (4 = annual).
+    pub period: Option<(i32, i32)>,
+    /// Its receipt day (`Date32`).
+    pub as_of: Option<i32>,
+    /// Operating profit YoY, percent.
+    pub oi_yoy_pct: Reading<f64>,
+    /// Revenue YoY, percent.
+    pub rev_yoy_pct: Reading<f64>,
+    /// Loss to profit (base ≤ 0, now > 0).
+    pub turnaround: Reading<bool>,
+}
+
+/// A three-month quarter (1–3) or an annual statement: the periods whose flows compare a year apart.
+fn flow_period(r: &PeriodRow) -> bool {
+    match r.period_type.as_str() {
+        "ANNUAL" => true,
+        "QUARTERLY" => {
+            r.income_basis.as_deref() == Some("QUARTER_3M")
+                && r.fiscal_quarter.is_some_and(|q| (1..=3).contains(&q))
+        }
+        _ => false,
+    }
+}
+
+/// `(now / base − 1) × 100` over a positive base.
+fn yoy(now: Option<f64>, base: Option<f64>) -> Reading<f64> {
+    match (now, base) {
+        (Some(now), Some(base)) if base > 0.0 => Ok((now / base - 1.0) * 100.0),
+        (Some(_), Some(_)) => Err(Cause::BaseNotPositive),
+        _ => Err(Cause::InputMissing),
+    }
+}
+
+/// `earn_growth` of one name at `as_of` / `cutoff_ns` (module doc).
+pub fn earn_growth(rows: &[&PeriodRow], as_of: i32, cutoff_ns: i64) -> EarnGrowth {
+    let Some(now) = pick_period(rows, as_of, cutoff_ns, &flow_period, None) else {
+        return EarnGrowth {
+            period: None,
+            as_of: None,
+            oi_yoy_pct: Err(Cause::NoStatement),
+            rev_yoy_pct: Err(Cause::NoStatement),
+            turnaround: Err(Cause::NoStatement),
+        };
+    };
+    let period = Some((now.fiscal_year, now.quarter));
+    let base = pick_period(
+        rows,
+        as_of,
+        cutoff_ns,
+        &flow_period,
+        Some((now.fiscal_year - 1, now.quarter)),
+    );
+    let missing = |cause: Cause| EarnGrowth {
+        period,
+        as_of: Some(now.available_date),
+        oi_yoy_pct: Err(cause),
+        rev_yoy_pct: Err(cause),
+        turnaround: Err(cause),
+    };
+    let Some(base) = base else {
+        return missing(Cause::PeriodBaseMissing);
+    };
+    if base.currency() != now.currency() {
+        return missing(Cause::CurrencyChange);
+    }
+    let (op_now, op_base) = (
+        now.field("operating_profit"),
+        base.field("operating_profit"),
+    );
+    EarnGrowth {
+        period,
+        as_of: Some(now.available_date),
+        oi_yoy_pct: yoy(op_now, op_base),
+        rev_yoy_pct: yoy(now.field("revenue"), base.field("revenue")),
+        turnaround: match (op_now, op_base) {
+            (Some(now), Some(base)) => Ok(base <= 0.0 && now > 0.0),
+            _ => Err(Cause::InputMissing),
+        },
+    }
+}
+
+// ── earn_surprise ───────────────────────────────────────────────────────────
+
+/// `earn_surprise`'s readings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Surprise {
+    /// `(actual − estimate) / |estimate| × 100`.
+    pub surprise_pct: Reading<f64>,
+    /// The quarter's end (`Date32`).
+    pub period_end: Option<i32>,
+    /// The day the read was received (`Date32`, UTC).
+    pub as_of: Option<i32>,
+}
+
+/// `earn_surprise` of one name from its `consensus.v1` rows (module doc): of each quarter's EPS
+/// `ACTUAL` and `ESTIMATE`, the value received last by `cutoff_ns` and observed by `as_of`.
+pub fn earn_surprise(rows: &[&ConsensusRow], as_of: i32, cutoff_ns: i64) -> Surprise {
+    use std::collections::BTreeMap;
+    // period end → stat → (received, value)
+    let mut held: BTreeMap<i32, BTreeMap<&str, (i64, f64)>> = BTreeMap::new();
+    for row in rows {
+        if row.kind != Kind::Surprise
+            || row.metric != "eps"
+            || row.available_at_ns > cutoff_ns
+            || row.observed_on > as_of
+        {
+            continue;
+        }
+        let (Some(end), Some(value)) = (row.period_end, row.value.filter(|v| v.is_finite())) else {
+            continue;
+        };
+        if !matches!(row.stat.as_str(), "ACTUAL" | "ESTIMATE") {
+            continue;
+        }
+        let slot = held.entry(end).or_default();
+        if slot
+            .get(row.stat.as_str())
+            .is_none_or(|(at, _)| row.available_at_ns >= *at)
+        {
+            slot.insert(row.stat.as_str(), (row.available_at_ns, value));
+        }
+    }
+    let newest = held
+        .iter()
+        .rev()
+        .find_map(|(end, stats)| Some((*end, stats.get("ACTUAL")?, stats.get("ESTIMATE")?)));
+    let Some((end, actual, estimate)) = newest else {
+        return Surprise {
+            surprise_pct: Err(Cause::NoSurpriseRow),
+            period_end: None,
+            as_of: None,
+        };
+    };
+    let received = actual.0.max(estimate.0);
+    let day = received.div_euclid(86_400_000_000_000);
+    let as_of_day = i32::try_from(day).ok();
+    let surprise_pct = if end < as_of - SURPRISE_STALE_DAYS {
+        Err(Cause::SurpriseStale)
+    } else if estimate.1 == 0.0 {
+        Err(Cause::EstimateZero)
+    } else {
+        Ok((actual.1 - estimate.1) / estimate.1.abs() * 100.0)
+    };
+    Surprise {
+        surprise_pct,
+        period_end: Some(end),
+        as_of: as_of_day,
+    }
+}
+
+// ── filing feeds: catalyst · treasury · adverse ─────────────────────────────
+
+/// One filing as the story reads it: its receipt day and its category severity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Classified {
+    /// Receipt day (`Date32`).
+    pub day: i32,
+    /// `stock_strategy::disclosure::classify` severity.
+    pub severity: i16,
+}
+
+/// How far back a feed is complete: `Ok(day)` = from that day through the session.
+pub type FeedCoverage = Result<i32, Cause>;
+
+/// Whether a feed decides "none" over a window starting `from`.
+fn none_decided(coverage: FeedCoverage, from: i32) -> Reading<()> {
+    match coverage {
+        Ok(since) if since <= from => Ok(()),
+        Ok(_) => Err(Cause::WindowShort),
+        Err(cause) => Err(cause),
+    }
+}
+
+/// `catalyst_filing`'s readings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Catalyst {
+    /// The strongest positive filing's severity; 0 = none in a covered window.
+    pub severity: Reading<i64>,
+    /// Its age in sessions (0 = the session).
+    pub age: Option<i64>,
+    /// Positive filings in the window.
+    pub count: Option<i64>,
+    /// Its receipt day.
+    pub as_of: Option<i32>,
+}
+
+/// `catalyst_filing` over `filings` and the last [`CATALYST_SESSIONS`] market sessions
+/// (`sessions`, ascending, the judged one last).
+pub fn catalyst(filings: &[Classified], coverage: FeedCoverage, sessions: &[i32]) -> Catalyst {
+    let empty = |cause: Cause| Catalyst {
+        severity: Err(cause),
+        age: None,
+        count: None,
+        as_of: None,
+    };
+    if sessions.len() < CATALYST_SESSIONS {
+        return empty(Cause::SessionsShort);
+    }
+    let window = &sessions[sessions.len() - CATALYST_SESSIONS..];
+    let (from, to) = (window[0], window[CATALYST_SESSIONS - 1]);
+    let n = CATALYST_SESSIONS as i64;
+    // Age: the sessions of the window on or after the filing's day, less one.
+    let age_of = |day: i32| window.iter().filter(|s| **s >= day).count() as i64 - 1;
+    let positive: Vec<(i64, i64, i32)> = filings
+        .iter()
+        .filter(|f| f.severity > 0 && (from..=to).contains(&f.day))
+        .map(|f| (i64::from(f.severity), age_of(f.day), f.day))
+        .collect();
+    let best = positive
+        .iter()
+        .copied()
+        .max_by_key(|(severity, age, day)| (severity * (n - age), *day));
+    match best {
+        Some((severity, age, day)) => Catalyst {
+            severity: Ok(severity),
+            age: Some(age),
+            count: Some(positive.len() as i64),
+            as_of: Some(day),
+        },
+        None => match none_decided(coverage, from) {
+            Ok(()) => Catalyst {
+                severity: Ok(0),
+                age: None,
+                count: Some(0),
+                as_of: Some(to),
+            },
+            Err(cause) => empty(cause),
+        },
+    }
+}
+
+/// `insider_treasury`'s treasury leg: a direct acquisition decision received in the last
+/// [`TREASURY_DAYS`] days (`days` = its receipt days); `(reading, its day)`.
+pub fn treasury_buy(
+    days: &[i32],
+    coverage: FeedCoverage,
+    as_of: i32,
+) -> (Reading<bool>, Option<i32>) {
+    let from = as_of - TREASURY_DAYS;
+    let latest = days
+        .iter()
+        .copied()
+        .filter(|d| (from..=as_of).contains(d))
+        .max();
+    match latest {
+        Some(day) => (Ok(true), Some(day)),
+        None => (none_decided(coverage, from).map(|()| false), Some(as_of)),
+    }
+}
+
+/// `adverse_clear`'s readings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AdverseClear {
+    /// 1 = no warn-or-worse filing in the window.
+    pub clear: Reading<bool>,
+    /// The worst severity seen (when not clear).
+    pub worst: Option<i64>,
+    /// Calendar days since the latest warn-or-worse filing (when not clear).
+    pub days: Option<i64>,
+    /// The latest such filing's day, or the session when clear.
+    pub as_of: Option<i32>,
+}
+
+/// `adverse_clear` over `filings` at `as_of`.
+pub fn adverse_clear(filings: &[Classified], coverage: FeedCoverage, as_of: i32) -> AdverseClear {
+    let from = as_of - ADVERSE_DAYS;
+    let warns: Vec<&Classified> = filings
+        .iter()
+        .filter(|f| f.severity <= WARN_THRESHOLD && (from..=as_of).contains(&f.day))
+        .collect();
+    let worst = warns.iter().map(|f| i64::from(f.severity)).min();
+    let latest = warns.iter().map(|f| f.day).max();
+    match latest {
+        Some(day) => AdverseClear {
+            clear: Ok(false),
+            worst,
+            days: Some(i64::from(as_of - day)),
+            as_of: Some(day),
+        },
+        None => AdverseClear {
+            clear: none_decided(coverage, from).map(|()| true),
+            worst: None,
+            days: None,
+            as_of: Some(as_of),
+        },
+    }
+}
+
+// ── news_surge ──────────────────────────────────────────────────────────────
+
+/// Whether the reads of one name cover the news window at `as_of` (module doc): `reads` =
+/// `(read day, the earliest publication day the read asked — None for a newest-first search)`, each
+/// a complete read received by the cutoff. `Ok(the newest read day)`.
+pub fn news_coverage(reads: &[(i32, Option<i32>)], as_of: i32) -> Reading<i32> {
+    let mut spans: Vec<(i32, i32)> = reads
+        .iter()
+        .filter(|(day, _)| *day <= as_of)
+        .map(|(day, from)| (from.unwrap_or(*day - NEWS_MAX_GAP_DAYS).min(*day), *day))
+        .collect();
+    let Some(newest) = spans.iter().map(|(_, day)| *day).max() else {
+        return Err(Cause::NotInCoverage);
+    };
+    if newest < as_of - 1 {
+        return Err(Cause::ReadStale);
+    }
+    let start = as_of - NEWS_RECENT_DAYS - NEWS_BASE_DAYS + 1;
+    spans.sort_unstable();
+    if spans[0].0 > start {
+        return Err(Cause::HistoryShort);
+    }
+    // The union of the spans must reach from `start` to the newest read without a hole.
+    let mut reach = start - 1;
+    for (from, to) in spans {
+        if from > reach + 1 && from > start {
+            return Err(Cause::ReadGap);
+        }
+        reach = reach.max(to);
+    }
+    Ok(newest)
+}
+
+/// `news_surge`'s readings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct News {
+    /// Items published in the last [`NEWS_RECENT_DAYS`] days.
+    pub count_3d: Reading<i64>,
+    /// Items published in the [`NEWS_BASE_DAYS`] days before them.
+    pub count_60d: Reading<i64>,
+    /// `(count_3d / 3) / (count_60d / 60)`.
+    pub ratio: Reading<f64>,
+    /// The newest read day.
+    pub as_of: Option<i32>,
+}
+
+/// `news_surge` of one name: `published` = its items' local publication days (each item once),
+/// `coverage` = [`news_coverage`].
+pub fn news_surge(published: &[i32], coverage: Reading<i32>, as_of: i32) -> News {
+    let newest = match coverage {
+        Ok(day) => day,
+        Err(cause) => {
+            return News {
+                count_3d: Err(cause),
+                count_60d: Err(cause),
+                ratio: Err(cause),
+                as_of: None,
+            };
+        }
+    };
+    let recent_from = as_of - NEWS_RECENT_DAYS + 1;
+    let base_from = recent_from - NEWS_BASE_DAYS;
+    let count =
+        |lo: i32, hi: i32| published.iter().filter(|d| (lo..=hi).contains(*d)).count() as i64;
+    let recent = count(recent_from, as_of);
+    let base = count(base_from, recent_from - 1);
+    let ratio = if base > 0 {
+        Ok((recent as f64 / f64::from(NEWS_RECENT_DAYS))
+            / (base as f64 / f64::from(NEWS_BASE_DAYS)))
+    } else {
+        Err(Cause::BaseZero)
+    };
+    News {
+        count_3d: Ok(recent),
+        count_60d: Ok(base),
+        ratio,
+        as_of: Some(newest),
+    }
+}
+
+// ── theme_lead ──────────────────────────────────────────────────────────────
+
+/// A basket's return: the members' returns weighted by their weight, when the known members carry
+/// at least [`THEME_MIN_KNOWN_WEIGHT`] of the basket's weight (`(weight_bp, return)` per member).
+pub fn basket_return(members: &[(i64, Option<f64>)]) -> Option<f64> {
+    let total: i64 = members.iter().map(|(w, _)| (*w).max(0)).sum();
+    let known: Vec<(f64, f64)> = members
+        .iter()
+        .filter_map(|(w, r)| r.filter(|r| r.is_finite()).map(|r| ((*w).max(0) as f64, r)))
+        .collect();
+    let known_weight: f64 = known.iter().map(|(w, _)| w).sum();
+    if total <= 0 || known_weight < THEME_MIN_KNOWN_WEIGHT * total as f64 || known_weight <= 0.0 {
+        return None;
+    }
+    Some(known.iter().map(|(w, r)| w * r).sum::<f64>() / known_weight)
+}
+
+/// `theme_lead`'s readings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThemeLead {
+    /// Themes holding it whose basket return is known.
+    pub themes: i64,
+    /// The share of the market's themes (with a known return) above its best theme.
+    pub top_pct: Reading<f64>,
+    /// That theme's basket return, percent.
+    pub ret20_pct: Option<f64>,
+    /// Its weight in that theme, basis points.
+    pub weight_bp: Option<i64>,
+}
+
+/// `theme_lead` of one name: `memberships` = `(theme index, its weight_bp)`, `returns` = every
+/// theme's basket return of the market (index = theme).
+pub fn theme_lead(memberships: &[(usize, i64)], returns: &[Option<f64>]) -> ThemeLead {
+    let known: Vec<f64> = returns.iter().copied().flatten().collect();
+    let n = known.len() as f64;
+    let mut best: Option<(f64, f64, i64)> = None;
+    let mut themes = 0i64;
+    for (theme, weight) in memberships {
+        let Some(ret) = returns.get(*theme).copied().flatten() else {
+            continue;
+        };
+        themes += 1;
+        let above = known.iter().filter(|r| **r > ret).count() as f64;
+        let top = above / n;
+        let better = best.is_none_or(|(held, _, held_weight)| match top.total_cmp(&held) {
+            std::cmp::Ordering::Less => true,
+            std::cmp::Ordering::Equal => *weight > held_weight,
+            std::cmp::Ordering::Greater => false,
+        });
+        if better {
+            best = Some((top, ret, *weight));
+        }
+    }
+    match best {
+        Some((top, ret, weight)) => ThemeLead {
+            themes,
+            top_pct: Ok(top),
+            ret20_pct: Some(ret * 100.0),
+            weight_bp: Some(weight),
+        },
+        None => ThemeLead {
+            themes: 0,
+            top_pct: Err(if memberships.is_empty() {
+                Cause::NotInTheme
+            } else {
+                Cause::BasketReturnUnknown
+            }),
+            ret20_pct: None,
+            weight_bp: None,
+        },
+    }
+}
+
+// ── smart_money_flow ────────────────────────────────────────────────────────
+
+/// `smart_money_flow`'s KR flow readings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SmartMoney {
+    /// The last [`FLOW_SHORT`] sessions' net ÷ ADV, percent.
+    pub net5_adv_pct: Reading<f64>,
+    /// The last [`FLOW_LONG`] sessions' net ÷ ADV, percent.
+    pub net20_adv_pct: Reading<f64>,
+    /// Consecutive sessions of a positive net, ending at the newest.
+    pub streak: Reading<i64>,
+}
+
+/// KR `smart_money_flow` from `nets` (foreign + institution net KRW per session, oldest first, the
+/// last [`FLOW_LONG`] sessions; `Err` = not known for it) and `adv` (the 20-session mean traded
+/// value, KRW).
+pub fn smart_money(nets: &[Reading<f64>], adv: Option<f64>) -> SmartMoney {
+    let sum_last = |k: usize| -> Reading<f64> {
+        if nets.len() < k {
+            return Err(Cause::FlowSessionNotCovered);
+        }
+        let mut sum = 0.0;
+        for net in &nets[nets.len() - k..] {
+            sum += (*net)?;
+        }
+        let adv = adv
+            .filter(|a| a.is_finite() && *a > 0.0)
+            .ok_or(Cause::AdvUnknown)?;
+        Ok(sum / adv * 100.0)
+    };
+    let streak = if nets.len() < FLOW_LONG {
+        Err(Cause::FlowSessionNotCovered)
+    } else {
+        let mut run = 0i64;
+        let mut out = Ok(0);
+        for net in nets.iter().rev() {
+            match net {
+                Ok(v) if *v > 0.0 => run += 1,
+                Ok(_) => {
+                    out = Ok(run);
+                    break;
+                }
+                Err(cause) => {
+                    out = Err(*cause);
+                    break;
+                }
+            }
+            out = Ok(run);
+        }
+        out
+    };
+    SmartMoney {
+        net5_adv_pct: sum_last(FLOW_SHORT),
+        net20_adv_pct: sum_last(FLOW_LONG),
+        streak,
+    }
+}
+
+/// The up/down volume ratio over the last [`UD_BARS`] bars: the volume of the bars that closed up
+/// over the bar before ÷ that of the bars that closed down (`close` and `volume` aligned, oldest
+/// first, at least `UD_BARS + 1` bars, no cut inside — the caller's check).
+pub fn ud_ratio(close: &[f64], volume: &[f64]) -> Reading<f64> {
+    if close.len() < UD_BARS + 1 || volume.len() != close.len() {
+        return Err(Cause::D1HistoryShort);
+    }
+    let start = close.len() - UD_BARS;
+    let (mut up, mut down) = (0.0, 0.0);
+    for i in start..close.len() {
+        let (now, before, vol) = (close[i], close[i - 1], volume[i]);
+        if !(now.is_finite() && before.is_finite() && vol.is_finite()) {
+            return Err(Cause::InputMissing);
+        }
+        if now > before {
+            up += vol;
+        } else if now < before {
+            down += vol;
+        }
+    }
+    if down > 0.0 {
+        Ok(up / down)
+    } else {
+        Err(Cause::NoDownVolume)
+    }
+}
+
+// ── quality ─────────────────────────────────────────────────────────────────
+
+/// §3-2a cash quality of the newest annual statement: operating cash flow > 0 ∧ operating profit
+/// > 0 (a known non-positive leg decides).
+pub fn cash_quality(latest: Option<&AnnualFacts>) -> Reading<bool> {
+    let Some(a) = latest else {
+        return Err(Cause::NoStatement);
+    };
+    kand(
+        a.operating_cash_flow.map(|v| v > 0.0),
+        a.operating_profit.map(|v| v > 0.0),
+    )
+    .ok_or(Cause::InputMissing)
+}
+
+/// Earnings yield = annual EPS ÷ the session close, the statement in the price's `currency`.
+pub fn earnings_yield(
+    latest: Option<&AnnualFacts>,
+    close: Option<f64>,
+    currency: &str,
+) -> Reading<f64> {
+    let Some(a) = latest else {
+        return Err(Cause::NoStatement);
+    };
+    if a.currency != currency {
+        return Err(Cause::CurrencyChange);
+    }
+    match (a.eps, close.filter(|c| c.is_finite() && *c > 0.0)) {
+        (Some(eps), Some(close)) if eps.is_finite() => Ok(eps / close),
+        (_, None) => Err(Cause::NoBar),
+        _ => Err(Cause::InputMissing),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use stock_lake::analysis_schema::PERIOD_NUMBER_COLUMNS;
+
+    use super::*;
+    use crate::time::parse_date;
+
+    fn day(text: &str) -> i32 {
+        parse_date(text).expect("a date")
+    }
+
+    fn quarter_row(year: i32, q: i32, available: &str, op: f64, revenue: f64) -> PeriodRow {
+        let mut values = vec![None; PERIOD_NUMBER_COLUMNS.len()];
+        for (name, value) in [("operating_profit", op), ("revenue", revenue)] {
+            let at = PERIOD_NUMBER_COLUMNS
+                .iter()
+                .position(|c| *c == name)
+                .expect("a period column");
+            values[at] = Some(value);
+        }
+        PeriodRow {
+            instrument_id: "AAPL".into(),
+            market: "US".into(),
+            period: format!("{year} {q}Q"),
+            period_type: "QUARTERLY".into(),
+            fiscal_year: year,
+            fiscal_quarter: Some(q),
+            statement_scope: "CONSOLIDATED".into(),
+            currency: "USD".into(),
+            unit: 1,
+            income_basis: Some("QUARTER_3M".into()),
+            cash_flow_basis: Some("QUARTER_3M".into()),
+            flow_receipt: None,
+            cash_flow_derivation: None,
+            coverage: 1.0,
+            proxy_fields: Vec::new(),
+            numbers: values,
+            source_id: "sec_edgar_companyfacts".into(),
+            source_revision: format!("sec:{year}{q}"),
+            available_date: Some(day(available)),
+            ingested_at_ns: 0,
+            quality: "HEALTHY".into(),
+            revision: 0,
+        }
+    }
+
+    fn surprise_row(end: &str, stat: &str, value: f64, observed: &str, at_ns: i64) -> ConsensusRow {
+        ConsensusRow {
+            instrument_id: "AAPL".into(),
+            market: "US".into(),
+            kind: Kind::Surprise,
+            period_kind: Some("FQ".into()),
+            period_end: Some(day(end)),
+            metric: "eps".into(),
+            stat: stat.into(),
+            firm: None,
+            value: Some(value),
+            text: None,
+            observed_on: day(observed),
+            available_at_ns: at_ns,
+            source_id: "finnhub_earnings".into(),
+            source_revision: "finnhub:test".into(),
+            currency: Some("USD".into()),
+            rule_version: "consensus.test".into(),
+            computed_at_ns: at_ns,
+        }
+    }
+
+    const DAY_NS: i64 = 86_400_000_000_000;
+
+    /// The cause table and the enum agree; the field list holds every documented field once.
+    #[test]
+    fn the_story_tables_agree() {
+        let mut codes: Vec<i64> = STORY_CAUSES.iter().map(|(c, _)| *c).collect();
+        codes.sort_unstable();
+        codes.dedup();
+        assert_eq!(codes.len(), STORY_CAUSES.len());
+        for cause in Cause::ALL {
+            assert_eq!(Cause::from_code(cause.code()), Some(cause));
+        }
+        let mut fields: Vec<&str> = STORY_FIELDS.to_vec();
+        fields.sort_unstable();
+        fields.dedup();
+        assert_eq!(fields.len(), STORY_FIELDS.len());
+        assert!(STORY_FIELDS.iter().all(|f| !f.contains("__")));
+    }
+
+    /// Every input reads only what was received by the session: a later statement, a later
+    /// consensus read, a later filing or news item does not move a past reading.
+    #[test]
+    fn story_inputs_are_pit() {
+        // earn_growth: the Q2 report is read from its receipt day, not before.
+        let q2_25 = quarter_row(2025, 2, "2025-08-01", 100.0, 1_000.0);
+        let q2_26 = quarter_row(2026, 2, "2026-07-31", 150.0, 1_200.0);
+        let q1_26 = quarter_row(2026, 1, "2026-05-01", 90.0, 1_100.0);
+        let q1_25 = quarter_row(2025, 1, "2025-05-02", 60.0, 1_000.0);
+        let rows = vec![&q1_25, &q2_25, &q1_26, &q2_26];
+        let before = earn_growth(&rows, day("2026-07-30"), i64::MAX);
+        assert_eq!(before.period, Some((2026, 1)));
+        assert!((before.oi_yoy_pct.expect("known") - 50.0).abs() < 1e-9);
+        let after = earn_growth(&rows, day("2026-07-31"), i64::MAX);
+        assert_eq!(after.period, Some((2026, 2)));
+        assert_eq!(after.as_of, Some(day("2026-07-31")));
+        assert!((after.oi_yoy_pct.expect("known") - 50.0).abs() < 1e-9);
+        assert!((after.rev_yoy_pct.expect("known") - 20.0).abs() < 1e-9);
+        assert_eq!(after.turnaround, Ok(false));
+        // A loss a year before: the YoY is not defined, the turnaround decides.
+        let loss = quarter_row(2025, 2, "2025-08-01", -10.0, 1_000.0);
+        let turned = earn_growth(&[&loss, &q2_26], day("2026-08-01"), i64::MAX);
+        assert_eq!(turned.oi_yoy_pct, Err(Cause::BaseNotPositive));
+        assert_eq!(turned.turnaround, Ok(true));
+        // earn_surprise: a read received after the cutoff is not seen.
+        let at = day("2026-08-02") as i64 * DAY_NS;
+        let actual = surprise_row("2026-06-30", "ACTUAL", 1.10, "2026-08-02", at);
+        let estimate = surprise_row("2026-06-30", "ESTIMATE", 1.00, "2026-08-02", at);
+        let old_a = surprise_row("2026-03-31", "ACTUAL", 0.90, "2026-05-02", at - 92 * DAY_NS);
+        let old_e = surprise_row(
+            "2026-03-31",
+            "ESTIMATE",
+            1.00,
+            "2026-05-02",
+            at - 92 * DAY_NS,
+        );
+        let rows = vec![&actual, &estimate, &old_a, &old_e];
+        let seen = earn_surprise(&rows, day("2026-08-03"), at);
+        assert_eq!(seen.period_end, Some(day("2026-06-30")));
+        assert!((seen.surprise_pct.expect("known") - 10.0).abs() < 1e-9);
+        let earlier = earn_surprise(&rows, day("2026-08-01"), at - DAY_NS);
+        assert_eq!(earlier.period_end, Some(day("2026-03-31")));
+        assert!((earlier.surprise_pct.expect("known") + 10.0).abs() < 1e-9);
+        // The filing feeds: a filing after the session is outside every window.
+        let sessions: Vec<i32> = [
+            "2026-10-12",
+            "2026-10-13",
+            "2026-10-14",
+            "2026-10-15",
+            "2026-10-16",
+        ]
+        .iter()
+        .copied()
+        .map(day)
+        .collect();
+        let future = [Classified {
+            day: day("2026-10-19"),
+            severity: 30,
+        }];
+        let c = catalyst(&future, Ok(day("2026-07-01")), &sessions);
+        assert_eq!((c.severity, c.count), (Ok(0), Some(0)));
+        let (t, _) = treasury_buy(
+            &[day("2026-10-19")],
+            Ok(day("2026-07-01")),
+            day("2026-10-16"),
+        );
+        assert_eq!(t, Ok(false));
+        let a = adverse_clear(
+            &[Classified {
+                day: day("2026-10-19"),
+                severity: -50,
+            }],
+            Ok(day("2026-01-01")),
+            day("2026-10-16"),
+        );
+        assert_eq!(a.clear, Ok(true));
+        // news: an item published after the session is not counted.
+        let reads: Vec<(i32, Option<i32>)> =
+            (0..70).map(|k| (day("2026-10-16") - k, None)).collect();
+        let cover = news_coverage(&reads, day("2026-10-16"));
+        assert_eq!(cover, Ok(day("2026-10-16")));
+        let n = news_surge(
+            &[day("2026-10-16"), day("2026-10-17")],
+            cover,
+            day("2026-10-16"),
+        );
+        assert_eq!(n.count_3d, Ok(1));
+    }
+
+    #[test]
+    fn catalyst_takes_the_strongest_decayed_filing_and_a_partial_feed_states_only_what_it_saw() {
+        let sessions: Vec<i32> = [
+            "2026-10-12",
+            "2026-10-13",
+            "2026-10-14",
+            "2026-10-15",
+            "2026-10-16",
+        ]
+        .iter()
+        .copied()
+        .map(day)
+        .collect();
+        let filings = [
+            Classified {
+                day: day("2026-10-12"),
+                severity: 30,
+            },
+            Classified {
+                day: day("2026-10-16"),
+                severity: 20,
+            },
+            Classified {
+                day: day("2026-10-15"),
+                severity: -40,
+            },
+        ];
+        // 30 × (5 − 4) / 5 = 6 < 20 × (5 − 0) / 5 = 20: the contract today wins.
+        let c = catalyst(&filings, Err(Cause::SourceNotActive), &sessions);
+        assert_eq!(
+            (c.severity, c.age, c.count, c.as_of),
+            (Ok(20), Some(0), Some(2), Some(day("2026-10-16")))
+        );
+        let none = catalyst(&[], Ok(day("2026-10-01")), &sessions);
+        assert_eq!((none.severity, none.count), (Ok(0), Some(0)));
+        let short = catalyst(&[], Ok(day("2026-10-14")), &sessions);
+        assert_eq!(short.severity, Err(Cause::WindowShort));
+        let inactive = catalyst(&[], Err(Cause::SourceNotActive), &sessions);
+        assert_eq!(inactive.severity, Err(Cause::SourceNotActive));
+    }
+
+    #[test]
+    fn news_counts_and_coverage() {
+        let as_of = day("2026-10-16");
+        // Daily reads for 70 days: covered.
+        let daily: Vec<(i32, Option<i32>)> = (0..70).map(|k| (as_of - k, None)).collect();
+        assert_eq!(news_coverage(&daily, as_of), Ok(as_of));
+        // A five-day hole inside the window.
+        let holed: Vec<(i32, Option<i32>)> = daily
+            .iter()
+            .copied()
+            .filter(|(d, _)| !(as_of - 30..=as_of - 25).contains(d))
+            .collect();
+        assert_eq!(news_coverage(&holed, as_of), Err(Cause::ReadGap));
+        // Reads only for the last 20 days.
+        let short: Vec<(i32, Option<i32>)> = (0..20).map(|k| (as_of - k, None)).collect();
+        assert_eq!(news_coverage(&short, as_of), Err(Cause::HistoryShort));
+        // The newest read three days old.
+        let stale: Vec<(i32, Option<i32>)> = (3..70).map(|k| (as_of - k, None)).collect();
+        assert_eq!(news_coverage(&stale, as_of), Err(Cause::ReadStale));
+        assert_eq!(news_coverage(&[], as_of), Err(Cause::NotInCoverage));
+        // A US read asks a window: one read of the last 70 days covers it.
+        assert_eq!(
+            news_coverage(&[(as_of, Some(as_of - 70))], as_of),
+            Ok(as_of)
+        );
+        // 6 items in 3 days over 30 in the 60 before: (6 / 3) / (30 / 60) = 4.
+        let mut published: Vec<i32> =
+            vec![as_of, as_of, as_of - 1, as_of - 1, as_of - 2, as_of - 2];
+        published.extend((3..63).step_by(2).map(|k| as_of - k));
+        let n = news_surge(&published, Ok(as_of), as_of);
+        assert_eq!((n.count_3d, n.count_60d), (Ok(6), Ok(30)));
+        assert!((n.ratio.expect("known") - 4.0).abs() < 1e-9);
+        let quiet = news_surge(&[as_of], Ok(as_of), as_of);
+        assert_eq!(
+            (quiet.count_60d, quiet.ratio),
+            (Ok(0), Err(Cause::BaseZero))
+        );
+    }
+
+    #[test]
+    fn theme_rank_and_basket_return() {
+        // Half the weight known: the basket is read.
+        assert_eq!(basket_return(&[(500, Some(0.10)), (500, None)]), Some(0.10));
+        assert_eq!(basket_return(&[(400, Some(0.10)), (600, None)]), None);
+        let returns = [Some(0.20), Some(0.05), None, Some(-0.03)];
+        let lead = theme_lead(&[(1, 300), (0, 120)], &returns);
+        assert_eq!(lead.themes, 2);
+        assert_eq!(lead.top_pct, Ok(0.0));
+        assert!((lead.ret20_pct.expect("known") - 20.0).abs() < 1e-9);
+        assert_eq!(lead.weight_bp, Some(120));
+        let low = theme_lead(&[(3, 50)], &returns);
+        assert!((low.top_pct.expect("known") - 2.0 / 3.0).abs() < 1e-9);
+        assert_eq!(theme_lead(&[], &returns).top_pct, Err(Cause::NotInTheme));
+        assert_eq!(
+            theme_lead(&[(2, 10)], &returns).top_pct,
+            Err(Cause::BasketReturnUnknown)
+        );
+    }
+
+    #[test]
+    fn smart_money_and_ud_ratio() {
+        let mut nets: Vec<Reading<f64>> = vec![Ok(-1.0); 15];
+        nets.extend([Ok(2.0), Ok(3.0), Ok(-1.0), Ok(4.0), Ok(5.0)]);
+        let s = smart_money(&nets, Some(100.0));
+        assert!((s.net5_adv_pct.expect("known") - 13.0).abs() < 1e-9);
+        assert!((s.net20_adv_pct.expect("known") - (13.0 - 15.0)).abs() < 1e-9);
+        assert_eq!(s.streak, Ok(2));
+        let mut holed = nets.clone();
+        holed[19] = Err(Cause::FlowNotIngested);
+        let h = smart_money(&holed, Some(100.0));
+        assert_eq!(h.net5_adv_pct, Err(Cause::FlowNotIngested));
+        assert_eq!(h.streak, Err(Cause::FlowNotIngested));
+        assert_eq!(
+            smart_money(&nets, None).net5_adv_pct,
+            Err(Cause::AdvUnknown)
+        );
+        // 51 closes rising on even bars: up volume 2 × 25, down volume 1 × 25.
+        let close: Vec<f64> = (0..=UD_BARS)
+            .map(|i| if i % 2 == 0 { 10.0 } else { 9.0 })
+            .collect();
+        let volume: Vec<f64> = (0..=UD_BARS)
+            .map(|i| if i % 2 == 0 { 2.0 } else { 1.0 })
+            .collect();
+        assert!((ud_ratio(&close, &volume).expect("known") - 2.0).abs() < 1e-9);
+        assert_eq!(
+            ud_ratio(&close[1..], &volume[1..]),
+            Err(Cause::D1HistoryShort)
+        );
+        let flat = vec![10.0; UD_BARS + 1];
+        assert_eq!(ud_ratio(&flat, &volume), Err(Cause::NoDownVolume));
+    }
+
+    #[test]
+    fn quality_legs() {
+        let a = AnnualFacts {
+            fiscal_year: 2025,
+            available_date: day("2026-03-15"),
+            currency: "KRW".into(),
+            revenue: Some(100.0),
+            operating_profit: Some(10.0),
+            operating_cash_flow: None,
+            revenue_yoy_pct: None,
+            eps: Some(500.0),
+        };
+        assert_eq!(cash_quality(Some(&a)), Err(Cause::InputMissing));
+        let loss = AnnualFacts {
+            operating_profit: Some(-1.0),
+            ..a.clone()
+        };
+        assert_eq!(cash_quality(Some(&loss)), Ok(false));
+        assert_eq!(earnings_yield(Some(&a), Some(10_000.0), "KRW"), Ok(0.05));
+        assert_eq!(
+            earnings_yield(Some(&a), Some(10.0), "USD"),
+            Err(Cause::CurrencyChange)
+        );
+        assert_eq!(earnings_yield(Some(&a), None, "KRW"), Err(Cause::NoBar));
+    }
+}
