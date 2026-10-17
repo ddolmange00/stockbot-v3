@@ -391,6 +391,22 @@ args = { detail = "text?" }
 legacy = true
 
 [[reason]]
+code = "LARGE_PRINT_ROW"
+ko = "대량체결 행 쓰기 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+
+[[reason]]
+code = "INVESTOR_INTRADAY_ROW"
+ko = "장중 투자자 수급 행 쓰기 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+
+[[reason]]
 code = "CREDIT_BALANCE_ROW"
 ko = "신용잔고 행 쓰기 오류"
 kind = "fault"

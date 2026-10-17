@@ -238,7 +238,7 @@ describe('화면 계산 — 값을 만들지 않는다', () => {
 
   it('발견 태그: 가족별로 묶고(레지스트리 가족 순서) · 판정 못 한 태그는 따로 · 지지 합류는 수 그대로', () => {
     const tags: CandidateTags = {
-      status: 'TAGGED', rule: 'candidate-tags.2026-10-13.1', screened_at: null, as_of_bar: null, why: null, cause: null,
+      status: 'TAGGED', rule: 'candidate-tags.2026-10-18.1', screened_at: null, as_of_bar: null, why: null, cause: null,
       present: [
         { tag: 'SCREENER_SEPA_STAGE2', family: 'screener' },
         { tag: 'TREND_TEMPLATE_PASS', family: 'trend_template' },

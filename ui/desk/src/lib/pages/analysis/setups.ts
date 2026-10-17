@@ -25,7 +25,7 @@ export interface SetupLineDraw {
   from: { index: number; level: number };
   to: { index: number; level: number };
   extend: boolean;
-  /** 선 끝 이름표(E/X/H 만 — 나머지 선은 이름표 없이). */
+  /** 선 끝 이름표(E/X/H 와 피보나치 F — 나머지 선은 이름표 없이). */
   label: string | null;
 }
 
@@ -72,7 +72,8 @@ export function setupName(item: Pick<SetupItem, 'setup' | 'timing'>): string {
   return `${say('setup', item.setup, item.setup)}(${say('setupTiming', item.timing, item.timing)})`;
 }
 
-const LINE_TAG: Partial<Record<SetupLineRole, string>> = { ENTRY: 'E', INVALIDATION: 'X', HARD_STOP: 'H' };
+// FIB = C7 의 되돌림 레벨(서버가 그린 0.5·0.786 — 비율 이름은 서버가 싣지 않아 화면도 붙이지 않음, 0.618 은 진입선 E).
+const LINE_TAG: Partial<Record<SetupLineRole, string>> = { ENTRY: 'E', INVALIDATION: 'X', HARD_STOP: 'H', FIB: 'F' };
 
 /** 보이는 봉 안에 양 끝이 있는 선·상자·피벗만 — 창 밖으로 잘린 것은 그리지 않는다(서버 `start_clipped` 는 범례가 말한다). */
 export function setupDraws(ov: SetupOverlay | null | undefined, bars: readonly Bar[]): SetupDraws {

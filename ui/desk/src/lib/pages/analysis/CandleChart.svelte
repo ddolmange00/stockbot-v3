@@ -676,13 +676,13 @@
       sd.lines.map((l) => {
         const dim = dimmed(l.item, setupFocus);
         const runner = l.role === 'ENTRY' && l.item.runner !== null;
-        const base = l.role === 'HARD_STOP' ? c.warn : runner ? c.accent : l.role === 'ENTRY' ? c.ink : l.role === 'MA' ? c.ink3 : c.ink2;
+        const base = l.role === 'HARD_STOP' ? c.warn : runner ? c.accent : l.role === 'ENTRY' ? c.ink : l.role === 'MA' || l.role === 'FIB' ? c.ink3 : c.ink2;
         return {
           from: l.from,
           to: l.to,
           extend: l.extend && !dim,
           color: alpha(base, dim ? 0.35 : l.role === 'ENTRY' ? 0.9 : 0.7),
-          dashed: l.role === 'INVALIDATION' || l.role === 'HARD_STOP' || l.role === 'MA',
+          dashed: l.role === 'INVALIDATION' || l.role === 'HARD_STOP' || l.role === 'MA' || l.role === 'FIB',
           width: l.role === 'ENTRY' ? (focused(l.item, setupFocus) ? 2 : 1.5) : 1,
           label: dim ? null : l.label,
           ink: alpha(base, 0.85),
