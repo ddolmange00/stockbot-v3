@@ -13,6 +13,8 @@
 
 ## 3. T2 · T4 리드 직속 작업 기록
 - (배정 뒤 여기에 단위·worktree·커밋·병합 해시를 적는다)
+- 10-18 06:0x **T2.1 I1-A** → 리드 coder(Opus) 배정, `C:\t\6e-i1a` wk/6e-i1a. 결정: 'link down' 별도 규칙 없음 — 링크 열림 + room None = room 0 보류(R:9561-9564), execd 부재 중 쌓인 프레임은 실거래 execd 사전검사가 받을 때 다시 거름(근거 file:line 은 커밋 메시지) → manage 시험 하나로 고정. 할 일 = LiveRoom struct 개명(E0428) · 러너+실거래 링크 리그 시험 · rooms() 회귀 · 22fbed432 시험 · 레지스트리 문구. STAGE-BOUNDARIES:199 문구는 리드가 본 트리에 반영.
+- 세션 배정 메시지 10-18 06:0x: b0 = T1.0 설계 · f1 = T3.0 설계(+T4.4 원천 사실 확인) · 82 = T5.1 판정표·T5.2 판단 문서 3개·T5.5 확인·T5.4 원장 초안.
 
 ## 4. 병합 기록 (wk/33-tonight-base)
 - (머리 이동마다 한 줄: 해시 · 무엇 · lake KNOWN/NO_ROW_RULES 수)
