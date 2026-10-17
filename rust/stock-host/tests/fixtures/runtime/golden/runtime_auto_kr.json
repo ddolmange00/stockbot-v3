@@ -767,8 +767,8 @@
         {
           "execution": {
             "blank_reason": null,
-            "expected_generation": 8,
-            "generation": 8,
+            "expected_generation": 9,
+            "generation": 9,
             "status": "OK"
           },
           "markets": [
@@ -777,8 +777,8 @@
           ],
           "runtime": {
             "blank_reason": null,
-            "expected_generation": 25,
-            "generation": 25,
+            "expected_generation": 27,
+            "generation": 27,
             "status": "OK"
           },
           "state_dir": "<state>"

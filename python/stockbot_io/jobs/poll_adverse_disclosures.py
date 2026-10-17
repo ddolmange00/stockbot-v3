@@ -30,13 +30,18 @@ US poll reads every **core** target each run — the claims that hold risk or ar
 missed. ``near_rotation`` in the summary says which slice.
 
 **US receipts** (SB-54, lead 46 2026-10-13; the runner's 8-K no-news window reads them, c2): a filer
-without an 8-K leaves no ``events`` row, so "none" and "not read" looked the same. Every filer read
-whose response normalised commits one ``sec_fetch_receipts.v1`` row per instrument its CIK window (else
-its ticker) covers at the fetch: ``fetched_at_ns`` (the response), ``recent_from_ns`` (the oldest
+without an 8-K leaves no ``events`` row, so "none" and "not read" looked the same. A filer read whose
+response normalised commits one ``sec_fetch_receipts.v1`` row for the one instrument the events
+normaliser's own resolve (``SecEventsProvider._resolve``: CIK window, the filer's tickers picking the
+class) names at the fetch, and only when every filing of the read landed on that instrument: no
+unresolved filing, none resolved elsewhere (a share-class filer the tickers do not split, a reused
+ticker) — else a receipt would say "read, no 8-K" for an instrument whose 8-K went nowhere (c2). Its
+columns: ``fetched_at_ns`` (the response), ``recent_from_ns`` (the oldest
 ``acceptanceDateTime`` in ``filings.recent`` — the unit the runner places an 8-K by),
 ``recent_count``, ``recent_truncated`` (``filings.files`` pages left unread), ``since_date`` and
 ``source`` (``poll``, or ``backfill`` for a ``--universe``/``--us-since`` run), partitioned by the
-fetch's New York day. A filer the read or the normaliser failed for has no receipt: not read.
+fetch's New York day. A filer the read or the normaliser failed for has no receipt: not read. Filings
+filed before ``since_date`` are not written to ``events``, so a receipt covers no day before it.
 
 **KR** — DART ``list.json`` for the KST date, filing types ``I`` (거래소공시: 감사의견·횡령/배임·상장폐지·
 부도·거래정지·조회공시·단일판매ㆍ공급계약) and ``B`` (주요사항보고: 감자·유상증자·회생·자기주식취득·무상증자 …) —
@@ -126,7 +131,7 @@ from ..providers.kr.dart_client import PAGE_COUNT, DartClient, yyyymmdd
 from ..providers.symbols import resolve_many
 from ..providers.us import sec_listing_notice
 from ..providers.us.sec_client import SUBMISSIONS_URL, SecClient
-from ..providers.us.sec_events import SecEventsProvider, filing_records
+from ..providers.us.sec_events import NormalizedEvents, SecEventsProvider, filing_records
 from ._open_commit import commit_partition
 from .ingest_acc_inputs import LINK_SOURCE, issuer_links
 
@@ -415,6 +420,7 @@ def accepted_ns(text: Any) -> int | None:
 def receipt_rows(
     provider: SecEventsProvider,
     body: Mapping[str, Any],
+    report: NormalizedEvents,
     tickers: Sequence[str],
     *,
     symbol_master: str,
@@ -422,41 +428,45 @@ def receipt_rows(
     since: str,
     source: str,
 ) -> tuple[list[dict[str, Any]], str | None]:
-    """The ``sec_fetch_receipts.v1`` rows of one filer read (module doc, "US receipts"), without
-    ``ingested_at_ns`` (the commit sets it); the second item says why there are none."""
+    """The ``sec_fetch_receipts.v1`` row of one filer read (module doc, "US receipts") — at most one, for
+    the instrument every filing of ``report`` landed on — without ``ingested_at_ns`` (the commit sets
+    it); the second item says why there is none."""
+    if report.unresolved_rows:
+        return [], f"{report.unresolved_rows} filing(s) resolved to no instrument"
     filings = body.get("filings") if isinstance(body, Mapping) else None
     recent = (filings or {}).get("recent") or {}
     count = len(recent.get("accessionNumber") or [])
     accepted = [ns for ns in map(accepted_ns, recent.get("acceptanceDateTime") or []) if ns is not None]
     if count and len(accepted) != count:
         return [], "acceptanceDateTime unreadable for some filings"
-    ids = list(provider._by_cik(fetched_at_ns))  # the provider's own CIK-window lookup
-    if not ids:
-        verdicts = stockcore.symbol_resolve(
-            symbol_master, "US", list(tickers), provider=provider.provider_id, at_ns=fetched_at_ns
-        )
-        ids = [v["instrument_id"] for v in verdicts if v.get("status") == "RESOLVED"]
-    if not ids:
-        return [], "no instrument resolved for the filer"
-    ticker = sorted(tickers)[0]
-    rows = []
-    for instrument_id in sorted(set(ids)):
-        rows.append({
-            "receipt_id": f"US:{instrument_id}:{fetched_at_ns}",
-            "market": "US",
-            "instrument_id": instrument_id,
-            "ticker": ticker,
-            "cik": int(provider.cik),
-            "fetched_at_ns": fetched_at_ns,
-            "recent_from_ns": min(accepted) if accepted else None,
-            "recent_count": count,
-            "recent_truncated": bool((filings or {}).get("files")),
-            "since_date": since,
-            "source": source,
-            "source_id": provider.provider_id,
-            "available_at_ns": fetched_at_ns,
-        })
-    return rows, None
+    names = body.get("tickers") if isinstance(body, Mapping) else None
+    # The events normaliser's own resolve, at the fetch (the filer's tickers, as it reads them).
+    instrument_id = provider._resolve(list(names or []), fetched_at_ns, NormalizedEvents())
+    if instrument_id is None:
+        return [], "no single instrument for the filer at the fetch"
+    elsewhere = sorted({row["instrument_id"] for row in report.rows} - {instrument_id})
+    if elsewhere:
+        return [], f"filings resolved to {'/'.join(elsewhere)}, not {instrument_id}"
+    verdicts = stockcore.symbol_resolve(
+        symbol_master, "US", sorted(tickers), provider=provider.provider_id, at_ns=fetched_at_ns
+    )
+    named = [v.get("symbol") for v in verdicts if v.get("instrument_id") == instrument_id]
+    ticker = next((str(name) for name in named if name), sorted(tickers)[0])
+    return [{
+        "receipt_id": f"US:{instrument_id}:{fetched_at_ns}",
+        "market": "US",
+        "instrument_id": instrument_id,
+        "ticker": ticker,
+        "cik": int(provider.cik),
+        "fetched_at_ns": fetched_at_ns,
+        "recent_from_ns": min(accepted) if accepted else None,
+        "recent_count": count,
+        "recent_truncated": bool((filings or {}).get("files")),
+        "since_date": since,
+        "source": source,
+        "source_id": provider.provider_id,
+        "available_at_ns": fetched_at_ns,
+    }], None
 
 
 def commit_receipts(lake: Path, rows: list[dict[str, Any]], args, now_ns) -> list[dict[str, Any]]:
@@ -551,7 +561,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--api-key-env", default="DART_API_KEY")
     parser.add_argument("--user-agent-env", default="SEC_USER_AGENT")
     parser.add_argument("--daily-cap", type=int, default=None)
-    parser.add_argument("--us-since-days", type=int, default=3)
+    # The runner's 8-K no-news window reaches back to a pullback start weeks ago and needs receipts
+    # whose since_date is no later (SB-54, c2): the runner's POLL_HISTORY_DAYS. SEC calls are the same
+    # (one submissions read per filer, since only filters it); the re-offered rows are a union.
+    parser.add_argument("--us-since-days", type=int, default=100)
     parser.add_argument(
         "--us-near-per-run",
         type=int,
@@ -751,7 +764,7 @@ def main(
                     # SB-54: what this read covered, only for a response that normalised.
                     try:
                         receipts, why = receipt_rows(
-                            provider, raw.payloads[0].body, tickers,
+                            provider, raw.payloads[0].body, report, tickers,
                             symbol_master=args.symbol_master, fetched_at_ns=fetched_at_ns,
                             since=since, source=receipt_source,
                         )

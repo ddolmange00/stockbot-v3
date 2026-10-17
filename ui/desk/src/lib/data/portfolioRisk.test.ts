@@ -1,0 +1,63 @@
+/** `ui.portfolio_risk.v1` 가드(DESK-1018 C3) — 견본 두 시장, 사유 문장, 정사각 아닌 상관 격자 거부, 주소. */
+import { describe, expect, it } from 'vitest';
+import { ContractError } from './contracts';
+import type { PortfolioRiskData } from './portfolioRisk';
+import { parseRuntimeDetail, runtimePath } from './runtime';
+import { fixtureRuntime } from '../fixtures/index';
+
+type Loose = { data: Record<string, unknown> } & Record<string, unknown>;
+
+function raw(market: 'KR' | 'US'): Loose {
+  return structuredClone(fixtureRuntime('a', { kind: 'portfolioRisk', market })) as Loose;
+}
+function data(r: unknown): PortfolioRiskData {
+  return parseRuntimeDetail('portfolioRisk', r).data as PortfolioRiskData;
+}
+
+describe('ui.portfolio_risk.v1', () => {
+  it('국장 견본 — 보유 · 오늘 다 판 종목 · 빠진 종목, 오늘 손익은 체결 단위 값 그대로', () => {
+    const d = data(raw('KR'));
+    expect(d.account_id).toBe('SHADOW-KR');
+    expect(d.summary.portfolio_beta).toBe(1.145);
+    expect(d.summary.day_gross).toBe(49500);
+    expect(d.sectors.map((s) => s.weight_bp)).toEqual([8283, 1717]);
+    const held = d.holdings.filter((h) => h.held);
+    expect(held.map((h) => h.symbol)).toEqual(['005930', '000660', '035420']);
+    // 비중 합 = 10,000 bp(서버 반올림 그대로).
+    expect(held.reduce((s, h) => s + (h.held ? (h.weight_bp ?? 0) : 0), 0)).toBe(10000);
+    const sold = d.holdings.find((h) => !h.held)!;
+    expect(sold.day).toMatchObject({ realized: 13000, unrealized: 0, sold: 10, base_close: 97000 });
+    const hynix = held[1];
+    expect(hynix.held && hynix.day).toMatchObject({ prev_qty: 3, bought: 2, unrealized: 19500, session: '2026-10-16', base_session: '2026-10-15' });
+    expect(d.excluded).toHaveLength(1);
+    expect(d.correlation.matrix[0][1]).toBe(0.74);
+  });
+
+  it('미장 견본 — 계좌 없음: 값은 null, 사유 객체는 문장으로(0 으로 바꾸지 않음)', () => {
+    const d = data(raw('US'));
+    expect(d.account_id).toBeNull();
+    expect(d.account_blank_reason).toContain('계좌 없음');
+    expect(d.summary.portfolio_beta).toBeNull();
+    expect(d.summary.portfolio_beta_blank_reason).toContain('베타를 낸 보유가 없음');
+    expect(d.summary.day_gross).toBeNull();
+    expect(d.summary.day_gross_blank_reason).toContain('오늘 체결도 없음');
+    expect(d.correlation.codes).toEqual([]);
+  });
+
+  it('상관 격자가 정사각이 아니면 계약 불일치', () => {
+    const r = raw('KR');
+    const corr = r.data.correlation as { matrix: unknown[][] };
+    corr.matrix[2] = [0.38, 0.29];
+    expect(() => data(r)).toThrow(ContractError);
+  });
+
+  it('held 가 참 · 거짓이 아니면 계약 불일치', () => {
+    const r = raw('KR');
+    (r.data.holdings as Record<string, unknown>[])[0].held = null;
+    expect(() => data(r)).toThrow(ContractError);
+  });
+
+  it('주소', () => {
+    expect(runtimePath({ kind: 'portfolioRisk', market: 'US' })).toBe('/api/v1/runtime/portfolio-risk?market=US');
+  });
+});

@@ -21,7 +21,7 @@ pub const CATALOGUE: &str = include_str!("../../../strategies/judge/catalogue.to
 pub const COMPOSE: &str = include_str!("../../../strategies/judge/compose.toml");
 
 /// The table documents, by machine id.
-pub const DOCUMENTS: [(&str, &str); 15] = [
+pub const DOCUMENTS: [(&str, &str); 14] = [
     (
         Arbitration::ID,
         include_str!("../../../strategies/judge/arbitration.toml"),
@@ -186,7 +186,7 @@ impl TableSet {
         TableSet::load(&stock_reasons::Registry)
     }
 
-    fn tables(&self) -> [Loaded<'_>; 15] {
+    fn tables(&self) -> [Loaded<'_>; 14] {
         [
             loaded(&self.arbitration),
             loaded(&self.candidate),
@@ -230,7 +230,7 @@ impl TableSet {
         let mut out = BTreeMap::new();
         out.insert("catalogue", self.catalogue.hash().to_owned());
         out.insert("compose", self.compose.version().to_owned());
-        let hashes: [(&'static str, &TableHash); 15] = [
+        let hashes: [(&'static str, &TableHash); 14] = [
             (Arbitration::ID, self.arbitration.hash()),
             (Candidate::ID, self.candidate.hash()),
             (Entry::ID, self.entry.hash()),

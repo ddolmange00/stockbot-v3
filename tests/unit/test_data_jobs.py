@@ -612,7 +612,6 @@ def test_symbol_features_daily_kr_status_reads_the_status_dictionary_too():
     ("phase", "env_values", "expected_names", "expected_flags"),
     [
         ("us_trackers", None, [], []),
-        ("us_cboe", None, [], []),
         ("kr_kofia", {"CUSTOMS_API_KEY": "portal", "KIS_APP_KEY": "main", "TOSS_KEY": "t"},
          ["CUSTOMS_API_KEY"], ["--api-key-env", "CUSTOMS_API_KEY"]),
         ("kr_ksd_slb", {"DATA_GO_KR_API_KEY": "portal", "CUSTOMS_API_KEY": "old", "KRX_OPENAPI_KEY": "k"},
@@ -1736,7 +1735,7 @@ def test_runner_inputs_sec_filings_us_reads_the_universe(in_process, monkeypatch
     assert sorted(environ) == ["SEC_USER_AGENT"]
     assert argv[:2] == ["--market", "US"]
     assert argv[argv.index("--universe") + 1] == "US_LIQUIDITY_FLOOR@2026-10-06.json"
-    assert "--hot-demand" not in argv and argv[argv.index("--us-since-days") + 1] == "3"
+    assert "--hot-demand" not in argv and argv[argv.index("--us-since-days") + 1] == "100"
     assert argv[-1] == "--commit"
     calls.clear()
     assert module.main(

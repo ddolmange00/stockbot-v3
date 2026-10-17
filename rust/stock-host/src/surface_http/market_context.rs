@@ -91,14 +91,27 @@ const SERIES_FEATURES: [&str; 9] = [
 ];
 const NS_PER_MINUTE: i64 = 60_000_000_000;
 /// Feature families the lake keeps under `MKT:<M>` that no screen reads, left out of
-/// `latest` (delivery only — every row still counts in the market's `health` and
-/// `as_of`, and the response says how many were left out and why). The CFTC
+/// `latest` (`prefix`, why, whether the rows still count in the market's `health` and
+/// `as_of`); the response says how many were left out and why. The CFTC
 /// commitments-of-traders positions (`cot_*`, ~4,300 US rows) were 90% of the
-/// response (1.4 MB against the 1 MB single-response budget, `plan/UI.md` §11).
-const LATEST_OMITTED: [(&str, &str); 1] = [(
-    "cot_",
-    "CFTC 미결제 포지션(주간) — 화면 소비자 없음, 응답 크기 예산 때문에 latest 에서 뺌 · health·as_of 계산에는 그대로 들어감",
-)];
+/// response (1.4 MB against the 1 MB single-response budget, `plan/UI.md` §11) — delivery
+/// only, they still count. The Cboe rows (`cboe_*`, `open_data us_cboe`) are retired: Cboe's
+/// terms forbid storing its data in a retrieval system (f1 2026-10-18,
+/// `docs/research/2026-10-18-free-source-terms.md`), VIX moves to KIS (`us_idx_vix_*`), and
+/// the rows kept until the owner decides on them are not read — nor counted, or a stopped
+/// collector would leave the US health PARTIAL for good.
+const LATEST_OMITTED: [(&str, &str, bool); 2] = [
+    (
+        "cot_",
+        "CFTC 미결제 포지션(주간) — 화면 소비자 없음, 응답 크기 예산 때문에 latest 에서 뺌 · health·as_of 계산에는 그대로 들어감",
+        true,
+    ),
+    (
+        "cboe_",
+        "Cboe 지수·풋콜 — 약관이 저장을 금지해 수집을 멈춤(VIX 는 KIS 해외지수로), 남은 행은 삭제 결정 전 보관만 · health·as_of 에 넣지 않음",
+        false,
+    ),
+];
 /// The collector's trading-day verdict for the KST date of its `ts_ns` (1 open, 0 closed).
 const KR_OPEN_DAY: &str = "kr_mkt_open_day";
 /// KRX regular session in KST minutes of the day: continuous matching opens to the
@@ -528,15 +541,17 @@ fn market_block(market: MarketId, read: &MarketRead, now_ns: i64) -> Value {
     for (feature_id, row) in &read.latest {
         let (stale, market_closed, rule, minutes) =
             age_verdict(market, feature_id, row.ts_ns, now_ns, &read.closed);
-        if counts_for_health(feature_id) {
-            health_count += 1;
-            stale_count += usize::from(stale);
-        }
-        as_of_ns = Some(as_of_ns.map_or(row.available_at_ns, |at| at.max(row.available_at_ns)));
-        if let Some(slot) = LATEST_OMITTED
+        let left_out = LATEST_OMITTED
             .iter()
-            .position(|(prefix, _)| feature_id.starts_with(prefix))
-        {
+            .position(|(prefix, ..)| feature_id.starts_with(prefix));
+        if left_out.is_none_or(|slot| LATEST_OMITTED[slot].2) {
+            if counts_for_health(feature_id) {
+                health_count += 1;
+                stale_count += usize::from(stale);
+            }
+            as_of_ns = Some(as_of_ns.map_or(row.available_at_ns, |at| at.max(row.available_at_ns)));
+        }
+        if let Some(slot) = left_out {
             omitted[slot] += 1;
             continue;
         }
@@ -606,7 +621,7 @@ fn market_block(market: MarketId, read: &MarketRead, now_ns: i64) -> Value {
             .iter()
             .zip(omitted)
             .filter(|(_, count)| *count > 0)
-            .map(|((prefix, reason), count)| json!({ "prefix": prefix, "count": count, "reason": reason }))
+            .map(|((prefix, reason, _), count)| json!({ "prefix": prefix, "count": count, "reason": reason }))
             .collect::<Vec<_>>(),
         "series": Value::Object(series),
     })

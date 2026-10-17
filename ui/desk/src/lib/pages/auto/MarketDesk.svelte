@@ -28,6 +28,8 @@
   import RiskBudgetBar from './RiskBudgetBar.svelte';
   import RunnerObservations from './RunnerObservations.svelte';
   import Section from './Section.svelte';
+  import ScenarioBoard from './ScenarioBoard.svelte';
+  import Segmented from '../../widgets/Segmented.svelte';
   import ThesisView from './ThesisView.svelte';
   import { gateCell } from './gates';
   import { GatesNow } from './gatesNow.svelte';
@@ -58,6 +60,26 @@
     void gatesBeat;
     gates.load(market);
   });
+
+  // Z4 보기 — 표(대기 후보) · 보드(DESK-1018 C7: 열린 로트 + 시나리오 후보를 한 줄 가격 사다리로). 브라우저마다 기억(편의 상태).
+  type Z4View = 'table' | 'board';
+  const Z4_KEY = 'ddolx.auto.z4View';
+  function loadZ4(): Z4View {
+    try {
+      return localStorage.getItem(Z4_KEY) === 'board' ? 'board' : 'table';
+    } catch {
+      return 'table';
+    }
+  }
+  let z4View = $state<Z4View>(loadZ4());
+  function pickZ4(v: Z4View) {
+    z4View = v;
+    try {
+      localStorage.setItem(Z4_KEY, v);
+    } catch {
+      /* 보기 설정만 — 저장 못 해도 화면은 그대로 */
+    }
+  }
 
   const TIMELINE_FILTERS = ['ALL', 'CANDIDATE', 'NO_TRADE', 'FILL'] as const;
   const TIMELINE_LABEL: Record<(typeof TIMELINE_FILTERS)[number], string> = { ALL: '전부', CANDIDATE: '후보 상태', NO_TRADE: '미진입', FILL: '체결' };
@@ -242,9 +264,12 @@
         </div>
 
         <!-- Z4 대기 목록 -->
-        <div class="z4">
-          <Section id="{market}-z4" title="대기 목록" meta={d.waiting ? { tone: 'muted', text: `시나리오 준비 ${d.waiting.length}건 · 만료 이른 순` } : null}>
-            {#if d.waiting}
+        <div class="z4" class:wide={z4View === 'board'}>
+          <Section id="{market}-z4" title={z4View === 'board' ? '시나리오 보드' : '대기 목록'} meta={z4View === 'table' && d.waiting ? { tone: 'muted', text: `시나리오 준비 ${d.waiting.length}건 · 만료 이른 순` } : null}>
+            <div class="z4view"><Segmented label="대기 목록 보기" options={[{ id: 'table', label: '표' }, { id: 'board', label: '보드' }]} value={z4View} onchange={(v) => pickZ4(v as Z4View)} /></div>
+            {#if z4View === 'board'}
+              <ScenarioBoard {market} trigger={topic.env?.snapshot_id ?? ''} {short} />
+            {:else if d.waiting}
               {#if d.waiting.length === 0}
                 <p class="blank">시나리오가 붙은 대기 후보 없음</p>
               {:else}
@@ -560,6 +585,15 @@
   .z4,
   .z8 {
     grid-column: span 5;
+  }
+
+  /* 보드는 한 줄 가격 사다리라 전체 폭을 쓴다. */
+  .z4.wide {
+    grid-column: span 12;
+  }
+
+  .z4view {
+    margin-bottom: 8px;
   }
 
   .z5 {

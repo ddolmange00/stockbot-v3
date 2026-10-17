@@ -181,6 +181,7 @@ export type Domain =
   | 'judgeAtom'
   | 'judgeTruth'
   | 'judgeRungKind'
+  | 'rungStatus'
   // §22 운영 명령(단계 8)
   | 'humanCommand'
   | 'commandPhase'
@@ -2289,6 +2290,15 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     PYRAMID: '불타기',
     MAIN: '본진입',
   },
+  /** 사다리 다리 상태(stock_position RungStatus — 시나리오 보드 다리 표지). */
+  rungStatus: {
+    PLANNED: '계획만(주문 전)',
+    WORKING: '주문 걸림',
+    CANCEL_PENDING: '취소 요청 — 브로커 답 대기',
+    FILLED: '체결',
+    REAPED: '취소 확인 — 남은 수량 풀림',
+    DISCARDED: '주문 전에 폐기(가격이 관통 · 다른 길로 해소 · 시나리오 끝)',
+  },
   /** 심볼 마스터가 적은 종목 종류(`stock_symbol::InstrumentClass` — 종목분석 머리 `instrument_class`, plan/UI.md §26.0). */
   instrumentClass: {
     STOCK: '주식',
@@ -2324,7 +2334,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     'zone.support': '존 — 돌파한 띠',
     'zone.resist': '존 — 저항 띠',
     'zone.add': '존 — 추가 매수',
-    'zone.tp': '존 — 강한 거부 익절',
     ladder: '사다리(다리 · 본진입 · 불타기)',
     'ladder.rearm': '사다리 재무장',
     extended: '연장 세션 이탈',
@@ -2353,8 +2362,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     'zone.add.None': '대기 중인 추가 매수 없음',
     'zone.add.PendingBreakout': '돌파의 추가 매수 대기',
     'zone.add.PendingRetest': '재시험의 추가 매수 대기',
-    'zone.tp.None': '대기 중인 익절 없음',
-    'zone.tp.Pending': '강한 거부의 익절 대기 — 나갈 때까지 봉마다, 종가가 평단으로 내려오면 끝',
     'invalid.Watching': '감시 중 — 걸린 조건은 기록된 코드',
     'ladder.Ladder': '사다리',
     'ladder.Planned': '계획(주문 전)',
