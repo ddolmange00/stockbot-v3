@@ -97,6 +97,7 @@
 | T4.4 | 새 수집기: 시간대 수급(KIS TR 조사) · 대량체결 · 호가 잔량 변화 시계열 · 테마 바스켓(테마 ETF 편입, US N-PORT/ETF 보유·KR ETF PDF) · 매크로 노출 · 옵션 원천 조사(유료면 정민님 승인) | lake 데이터셋·행 규칙 · 수집 시험 | 대기 |
 | T4.5 | 스토리 점수 입력 특징(실적 성장·서프라이즈·중요 공시·뉴스 급증·테마/섹터 주도·기관/외국인 매집) — 특징 층 열 | 특징 레지스트리 · as-of 시험 | 대기 |
 | T4.6 | 닫힌 종목 처리: M1 수집 'unsupported' → 폐지 분류 · US 유니버스 판본의 닫힌 종목 | 시험 · exit 4 상시화 해소 | 대기 |
+| T4.7 | af 이월 확인(`docs/research/handoff-20261018/af-carryover/`): E2-1 P1 d1_session unknown/superseded_gaps 가 refuse_session 으로 가는지 · E-X1 US MISSING 3,827 · SB-43 lake 실행(move real·rebackfill)이 실제로 돌았는지 | 코드·lake 판독으로 닫거나 수정 단위로 | 대기 |
 
 ### T5 정리·문서·골든 (medium 세션)
 | 단위 | 내용 | 인수 기준 | 상태 |
