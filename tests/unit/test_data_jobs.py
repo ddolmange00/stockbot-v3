@@ -813,6 +813,44 @@ def test_finnhub_job_runs_the_pass_then_earnings_then_consensus_before_the_deadl
     assert calls == []
 
 
+def test_kr_company_news_job_runs_the_pass_outside_the_kr_session(tmp_path):
+    """company_analysis KR port (lead 6e 2026-10-15): the scope (when the runner pairs are given), then
+    ``stock-surface kr-company-news`` with the producer env file and the next 08:25 KST as its deadline; a run
+    started inside the KR session reads nothing (the analysis lake takes no writes in it)."""
+    from datetime import UTC, datetime
+
+    module = _load("kr_company_news")
+    surface = tmp_path / "surface.exe"
+    surface.write_text("", encoding="utf-8")
+    calls: list[list[str]] = []
+
+    def step(command, kind, log):
+        calls.append(list(command))
+        return 0
+
+    producer = str(tmp_path / "producer.env")
+    base = ["--producer-env-file", producer, "--data-root", str(tmp_path / "data"),
+            "--surface-bin", str(surface)]  # fmt: skip
+    at = datetime(2026, 10, 15, 7, 10, tzinfo=UTC)  # 2026-10-15 16:10 KST
+    next_open = datetime(2026, 10, 15, 23, 25, tzinfo=UTC)  # 2026-10-16 08:25 KST
+    deadline = str(int(next_open.timestamp()) * 1_000_000_000)
+    paired = [*base, "--runtime-state", "S", "--shadow-config", "C"]
+    assert module.main(paired, clock=lambda: at, step=step) == 0
+    assert [c[1] for c in calls] == ["interest-symbols", "kr-company-news"]
+    news = calls[1]
+    assert news[news.index("--deadline-ns") + 1] == deadline
+    assert news[news.index("--producer-env-file") + 1] == producer
+    assert news[news.index("--symbols-file") + 1].endswith("scope_KR.txt")
+    calls.clear()
+    assert module.main(base, clock=lambda: at, step=step) == 0
+    assert [c[1] for c in calls] == ["kr-company-news"]
+    assert "--symbols-file" not in calls[0]
+    calls.clear()
+    session = datetime(2026, 10, 15, 1, 0, tzinfo=UTC)  # 10:00 KST
+    assert module.main(base, clock=lambda: session, step=step) == 0
+    assert calls == []
+
+
 def test_open_data_13f_and_ftd_run_the_rust_producers(in_process):
     """us_13f / us_ftd = ``stock-filings sec-13f`` / ``sec-ftd`` (lead 6e 2026-10-15) as us_nport: their
     window/half flags as given, the User-Agent in the child's environment only, the exit code the phase's."""

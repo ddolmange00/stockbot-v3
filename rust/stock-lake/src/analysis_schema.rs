@@ -41,7 +41,7 @@
 //! | `sec_13f_holdings` | `sec_13f_holdings.v1` | CUSIP · accession (as its window) | `market=US/window=<start>_<end>/bucket=<NN>` (CUSIP hash, `stock_analysis::sec_13f::bucket_of`) |
 //! | `sec_ftd_balances` | `sec_ftd_balances.v1` | settlement day · CUSIP · symbol (the file replaced whole per release) | `market=US/half=<YYYYMM><a\|b>` |
 //! | `us_official_records` | `us_official_records.v1` | ticker · record id (records and reads merged per run; a record keeps its first receipt) | `market=US/source=<ctgov\|openfda\|usaspending>` |
-//! | `company_news` | `company_news.v1` | ticker · item key (items and reads merged per pass; an item keeps its first receipt) | `market=US/month=<YYYY-MM>` |
+//! | `company_news` | `company_news.v1` | ticker · item key (items and reads merged per pass; an item keeps its first receipt) | `market=<US\|KR>/month=<YYYY-MM>/bucket=<NN>` (the statements' bucket of the ticker) |
 //! | `dart_filings` | `dart_filings.v1` | row key (filings and reads merged per run; a filing keeps its first receipt) | `market=KR/month=<YYYY-MM>` (the receipt day's) |
 
 use arrow::datatypes::{DataType, Field, Schema};
@@ -148,8 +148,9 @@ pub const SEC_13F_HOLDINGS_V1: &str = "sec_13f_holdings.v1";
 pub const SEC_FTD_BALANCES_DATASET: &str = "sec_ftd_balances";
 /// First contract of [`SEC_FTD_BALANCES_DATASET`].
 pub const SEC_FTD_BALANCES_V1: &str = "sec_ftd_balances.v1";
-/// The US company news the company analysis reads (`stock_analysis::company_news`, company_analysis
-/// US port 2026-10-15): Finnhub `/company-news` items and the reads that listed them.
+/// The company news the company analysis reads (`stock_analysis::company_news`, company_analysis
+/// port 2026-10-15): the US Finnhub `/company-news` items, the KR Naver search's raw items, and the
+/// reads that listed them.
 pub const COMPANY_NEWS_DATASET: &str = "company_news";
 /// First contract of [`COMPANY_NEWS_DATASET`].
 pub const COMPANY_NEWS_V1: &str = "company_news.v1";
@@ -1178,16 +1179,21 @@ pub fn dart_filings_schema_v1() -> Schema {
     ])
 }
 
-/// `company_news.v1` — the US company news (`stock_analysis::company_news`): partition
-/// `market=US/month=<YYYY-MM>`, rows ordered by instrument.
+/// `company_news.v1` — the company news (`stock_analysis::company_news`): partition
+/// `market=<US|KR>/month=<YYYY-MM>/bucket=<NN>` (the statements' bucket of the ticker), rows
+/// ordered by instrument.
 ///
-/// * `row_kind` `ITEM` — one news item a Finnhub `/company-news` read listed: `published_at_ns`,
-///   `headline`, `source`, `url`, `summary`, `category`, `related` as stated; `item_key` =
-///   `finnhub_news_<24 hex>` (the retired Python's evidence revision). `READ` — one per ticker and
-///   New York read day (`item_key` = `read|<YYYY-MM-DD>`): `status` `OK` · `EMPTY` ·
-///   `FAILED:<code>`, the window asked, the items listed.
-/// * `instrument_id` = the US symbol master's permanent id at the read (null on a
-///   `FAILED:UNRESOLVED` read); `ticker` the symbol asked. Commit key = (`ticker`, `item_key`).
+/// * `row_kind` `ITEM` — US: one news item a Finnhub `/company-news` read listed:
+///   `published_at_ns`, `headline`, `source`, `url`, `summary`, `category`, `related` as stated;
+///   `item_key` = `finnhub_news_<24 hex>` (the retired Python's evidence revision). KR: one raw item
+///   of a Naver news search: `headline` = the title as sent, `summary` = the description,
+///   `url` = `originallink` else `link`, `published_at_ns` = the `pubDate`; `item_key` =
+///   `naver_<24 hex>` (a collection identity). `READ` — one per ticker and read day (New York ·
+///   Seoul; `item_key` = `read|<YYYY-MM-DD>`): `status` `OK` · `EMPTY` · `FAILED:<code>`, the
+///   window asked (US), the items listed.
+/// * `name_queried` = the company name a KR search asked (null on US rows); `instrument_id` = the
+///   symbol master's permanent id at the read (null on a `FAILED:UNRESOLVED` read); `ticker` the
+///   symbol asked. Commit key = (`ticker`, `item_key`).
 /// * `available_at_ns` = the first receipt that listed the row (kept on merge), `last_seen_ns`
 ///   the latest; `collected_at_ns` the pass that collected it.
 pub fn company_news_schema_v1() -> Schema {
@@ -1196,6 +1202,7 @@ pub fn company_news_schema_v1() -> Schema {
         utf8("row_kind", false),
         utf8("instrument_id", true),
         utf8("ticker", false),
+        utf8("name_queried", true),
         utf8("item_key", false),
         Field::new("provider_id", DataType::Int64, true),
         Field::new("published_at_ns", DataType::Int64, true),

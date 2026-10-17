@@ -1934,7 +1934,12 @@ fn finnhub_pass(mut args: impl Iterator<Item = String>) -> ExitCode {
     let mut held_by = std::collections::BTreeMap::new();
     for read in Read::ALL {
         let days = if read == Read::News {
-            stock_analysis::company_news::read_days(&lake, &months).map_err(|e| e.to_string())
+            stock_analysis::company_news::read_days(
+                &lake,
+                stock_analysis::company_news::US,
+                &months,
+            )
+            .map_err(|e| e.to_string())
         } else {
             held(&lake, read)
         };

@@ -211,6 +211,7 @@ mod tests {
             row_kind: kind.into(),
             instrument_id: Some("US-1".into()),
             ticker: "AAPL".into(),
+            name_queried: None,
             item_key: key.into(),
             provider_id: Some(at / 1_000_000_000),
             published_at_ns: published,
