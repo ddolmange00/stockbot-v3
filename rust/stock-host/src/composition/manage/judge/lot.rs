@@ -235,13 +235,14 @@ impl LotCtx<'_> {
         Ok(stop.scale() == self.lot.state.avg_price().scale() && i128::from(stop.raw()) >= line)
     }
 
-    /// The protected zone taken and not used ([`super::super::ProtectedZone`]).
+    /// The protected zone taken and open — neither used nor failed
+    /// ([`super::super::ProtectedZone`]).
     fn protected_zone(&self) -> Option<(Price, Price, i64)> {
         self.lot
             .memory
             .protected_zone
             .as_ref()
-            .filter(|zone| !zone.used)
+            .filter(|zone| zone.open())
             .map(|zone| (zone.lo, zone.hi, zone.at_ns))
     }
 
@@ -298,16 +299,7 @@ impl LotCtx<'_> {
     /// The entry's cushion `X − H`: the zone's, else the entry structure low less the initial
     /// stop (`invalid_step`'s).
     pub(super) fn cushion(&self) -> Option<i64> {
-        let lot = self.lot;
-        match (
-            lot.memory.zone.as_ref(),
-            lot.memory.entry_structure_lo,
-            lot.state.initial_stop(),
-        ) {
-            (Some(zone), _, _) => Some(zone.cushion),
-            (None, Some(x), Some(h)) => Some(x.raw().saturating_sub(h.raw()).max(0)),
-            _ => None,
-        }
+        super::super::entry_cushion(self.lot)
     }
 
     /// The band the zone's resistance rows judge (`zone::judged_band`).

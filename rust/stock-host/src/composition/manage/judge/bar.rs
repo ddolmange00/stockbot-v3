@@ -680,7 +680,8 @@ pub(in crate::composition::manage) fn bar_tick(
         && let Some(playbook) = lot_playbook(lot, &rule)
     {
         let atr = ladder.and_then(|(facts, _)| facts.daily_atr);
-        observe_protected_zone(lot, view, playbook, close, atr, now);
+        let buffer = i64::from(buffer_bps.unwrap_or(0));
+        observe_protected_zone(lot, view, playbook, close, (atr, buffer), now);
     }
 
     // ── the machines ──

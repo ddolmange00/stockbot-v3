@@ -89,21 +89,21 @@ pub(super) fn level(name: &str, c: &LotCtx<'_>, row: &FeatureRow<'_>) -> Option<
     }
 }
 
-/// FLOW-1018 §1-6: the support-confirmed raise — the zone breakout's `X′` over the protected
-/// zone's low (`max(X, ⌊zone low × (1 − b)⌋)`, `zone::x_prime_of`) less the entry's cushion;
-/// none without a zone taken and not used, a bar, a cushion, or at or under zero.
+/// FLOW-1018 §1-6: the support-confirmed raise (`manage::protected_raise` — the zone breakout's
+/// `X′` over the protected zone's low less the entry's cushion, the package's `X` buffer); none
+/// without an open zone (`ProtectedZone::open`), a cushion, or at or under zero.
 pub(super) fn protected_zone_level(c: &LotCtx<'_>) -> Option<Price> {
     let zone = c
         .lot
         .memory
         .protected_zone
         .as_ref()
-        .filter(|zone| !zone.used)?;
-    let x_prime = super::zone::x_prime_of(c.lot, zone.lo, c.bar?).ok()?;
-    let level = x_prime.raw().checked_sub(c.cushion()?)?;
-    (level > 0)
-        .then(|| Price::new(level, x_prime.scale()).ok())
-        .flatten()
+        .filter(|zone| zone.open())?;
+    let buffer = c
+        .package
+        .invalidation
+        .map_or(0, |policy| i64::from(policy.buffer_bps));
+    super::super::protected_raise(c.lot, zone, buffer)
 }
 
 /// PB-BRK B2's raise (`invalid::brk_b2`): the breakout band's floor `pivot − ⌈ATR ×

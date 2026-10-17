@@ -6558,7 +6558,9 @@ struct ZoneBand {
 /// FLOW-1018 §1-6 (정민님 2026-10-18 #6): a held playbook lot's protected zone — the band whose
 /// dip and M5 reclaim (the feature layer's `m5_reclaim_protected`) raise the stop to its low less
 /// the entry's cushion (the pm table's `b1s_*` rows, [`observe_protected_zone`]). Once that raise
-/// went the zone is `used` and the next is looked for over it.
+/// went — or the stop in force reached it first — the zone is `used` and the next is looked for
+/// over it; a zone a close broke under its floor first is `failed` and the next is looked for over
+/// the average.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct ProtectedZone {
     lo: Price,
@@ -6569,6 +6571,23 @@ struct ProtectedZone {
     source: String,
     #[serde(default, skip_serializing_if = "is_false")]
     used: bool,
+    /// A bar closed under `lo × (1 − b)` while the zone was open: the M5 reclaim's own
+    /// invalidation (`confirm::reclaim`), so it can no longer confirm.
+    #[serde(default, skip_serializing_if = "is_false")]
+    failed: bool,
+}
+
+impl ProtectedZone {
+    /// Neither used nor failed: the zone the `b1s_*` rows read.
+    fn open(&self) -> bool {
+        !self.used && !self.failed
+    }
+}
+
+/// `close < lo × (1 − b)`: under a band's floor (`confirm::reclaim`'s invalidation line).
+fn under_floor(close: Price, lo: Price, buffer_bps: i64) -> bool {
+    lo.scale() == close.scale()
+        && i128::from(close.raw()) * 10_000 < i128::from(lo.raw()) * i128::from(10_000 - buffer_bps)
 }
 
 /// The capability of the zone machine's band (af's confluence of structure levels).
@@ -6669,31 +6688,82 @@ fn note_unjudged_cause(
     }
 }
 
-/// Freezes a PB-BRK lot's breakout bar at the first decision after its fill (lead 46 C2
-/// review 3), while the M1 lane still holds it ([`breakout_bar`]). Once frozen it is kept.
-/// Not held for want of any M1 bar up to the fill, it says so ([`note_unjudged`],
-/// `BREAKOUT_BAR`): no failed-breakout judgement for that lot.
+/// `max(X, ⌊lo × (1 − b)⌋)`: a band's low as the lot's support line — the zone breakout's `X′`
+/// (`judge::zone`) and the support-confirmed raise's floor ([`protected_raise`]). `None` when it
+/// overflows or prices off the band's scale.
+fn x_over_band(lot: &ManagedLot, lo: Price, buffer_bps: i64) -> Option<Price> {
+    let x_now = lot.memory.entry_structure_lo.map_or(i64::MIN, |x| x.raw());
+    let x_band =
+        i64::try_from(i128::from(lo.raw()) * i128::from(10_000 - buffer_bps) / 10_000).ok()?;
+    Price::new(x_now.max(x_band), lo.scale()).ok()
+}
+
+/// The entry's cushion `X − H`: the zone's, else the entry structure low less the initial stop
+/// (`invalid_step`'s).
+fn entry_cushion(lot: &ManagedLot) -> Option<i64> {
+    match (
+        lot.memory.zone.as_ref(),
+        lot.memory.entry_structure_lo,
+        lot.state.initial_stop(),
+    ) {
+        (Some(zone), _, _) => Some(zone.cushion),
+        (None, Some(x), Some(h)) => Some(x.raw().saturating_sub(h.raw()).max(0)),
+        _ => None,
+    }
+}
+
+/// FLOW-1018 §1-6: the support-confirmed raise of `zone` — [`x_over_band`] of its low less the
+/// entry's cushion ([`entry_cushion`]); `None` at or under zero.
+fn protected_raise(lot: &ManagedLot, zone: &ProtectedZone, buffer_bps: i64) -> Option<Price> {
+    let floor = x_over_band(lot, zone.lo, buffer_bps)?;
+    let level = floor.raw().checked_sub(entry_cushion(lot)?)?;
+    (level > 0)
+        .then(|| Price::new(level, floor.scale()).ok())
+        .flatten()
+}
+
 /// FLOW-1018 §1-6 (정민님 2026-10-18 #6, [`ProtectedZone`]): on an actionable bar of a held
-/// playbook lot, the zone whose dip and M5 reclaim may raise its stop. A zone taken and not yet
-/// used stays. Else the lot takes the next: a breakout-kin lot (PB-BRK · PB-BRK-PB · PB-RET ·
+/// playbook lot, the zone whose dip and M5 reclaim may raise its stop. An open zone is first
+/// retired when the stop in force already reached its raise (another raise got there first:
+/// `used`) or the bar closed under its floor (`failed`, the reclaim's invalidation); an open zone
+/// left stays. Else the lot takes the next: a breakout-kin lot (PB-BRK · PB-BRK-PB · PB-RET ·
 /// PB-EVT) first its breakout band — the frozen pivot ± ⌈D1 ATR × `BRK_PB_BAND_ATR_PPM`⌉,
 /// PB-BRK-PB's band — and then, as every lot does, the nearest `STRUCTURE.CONFLUENCE` support
-/// band under the close, published after the fill, whose low is over the average and over the
-/// last used zone's high. None found: nothing (the rows read no zone).
+/// band published after the fill whose low is over the average (over the last zone's high when
+/// that one was used) and whose floor the close is not under. None found: nothing (the rows read
+/// no zone).
 pub(super) fn observe_protected_zone(
     lot: &mut ManagedLot,
     view: &TruthView,
     playbook: stock_strategy::playbook::Playbook,
     close: Price,
-    daily_atr: Option<Price>,
+    (daily_atr, buffer_bps): (Option<Price>, i64),
     now: i64,
 ) {
     use stock_strategy::playbook::Playbook;
+    let retire = lot
+        .memory
+        .protected_zone
+        .as_ref()
+        .filter(|zone| zone.open())
+        .map(|zone| {
+            let passed = match (protected_raise(lot, zone, buffer_bps), lot.state.stop()) {
+                (Some(level), Some(stop)) => {
+                    level.scale() == stop.scale() && stop.raw() >= level.raw()
+                }
+                _ => false,
+            };
+            (passed, under_floor(close, zone.lo, buffer_bps))
+        });
+    if let (Some((passed, broken)), Some(zone)) = (retire, lot.memory.protected_zone.as_mut()) {
+        zone.used = passed;
+        zone.failed = !passed && broken;
+    }
     if lot
         .memory
         .protected_zone
         .as_ref()
-        .is_some_and(|zone| !zone.used)
+        .is_some_and(ProtectedZone::open)
     {
         return;
     }
@@ -6705,19 +6775,20 @@ pub(super) fn observe_protected_zone(
     if average.scale() != scale {
         return;
     }
-    let over = lot
-        .memory
-        .protected_zone
-        .as_ref()
-        .map_or(average.raw(), |zone| zone.hi.raw().max(average.raw()));
+    let over = match lot.memory.protected_zone.as_ref() {
+        Some(zone) if zone.used => zone.hi.raw().max(average.raw()),
+        _ => average.raw(),
+    };
     let breakout_kin = matches!(
         playbook,
         Playbook::Brk | Playbook::BrkPb | Playbook::Ret | Playbook::Evt
     );
     let first_breakout = (lot.memory.protected_zone.is_none() && breakout_kin)
         .then(|| breakout_band(lot, daily_atr, scale))
-        .flatten();
-    let found = first_breakout.or_else(|| support_band_over(view, first, now, over, close));
+        .flatten()
+        .filter(|(lo, _, _)| !under_floor(close, *lo, buffer_bps));
+    let found =
+        first_breakout.or_else(|| support_band_over(view, (first, now), over, close, buffer_bps));
     if let Some((lo, hi, source)) = found {
         lot.memory.protected_zone = Some(ProtectedZone {
             lo,
@@ -6725,6 +6796,7 @@ pub(super) fn observe_protected_zone(
             at_ns: now,
             source: source.to_owned(),
             used: false,
+            failed: false,
         });
     }
 }
@@ -6755,13 +6827,15 @@ fn breakout_band(
 }
 
 /// The nearest `STRUCTURE.CONFLUENCE` support band (`sup1`…`sup5`, nearest first) of a fact
-/// published after the fill whose low is over `over` and whose high is under the close.
+/// published after the fill whose low is over `over` and whose floor (`lo × (1 − b)`) the close
+/// is not under — the price may already sit in it: its dip and reclaim are
+/// `m5_reclaim_protected`'s to see, from when the zone is taken.
 fn support_band_over(
     view: &TruthView,
-    first: i64,
-    now: i64,
+    (first, now): (i64, i64),
     over: i64,
     close: Price,
+    buffer_bps: i64,
 ) -> Option<(Price, Price, &'static str)> {
     let fact = zone_fact(view, first, now)?;
     (1_u8..=5).find_map(|k| {
@@ -6772,14 +6846,15 @@ fn support_band_over(
                 .and_then(|value| value.normalize_to(close.scale()).ok())
         };
         let (lo, hi) = (edge("lo")?, edge("hi")?);
-        (lo.raw() > over && lo.raw() < hi.raw() && hi.raw() < close.raw()).then_some((
-            lo,
-            hi,
-            "SUPPORT_BAND",
-        ))
+        let held = lo.raw() > over && lo.raw() < hi.raw() && !under_floor(close, lo, buffer_bps);
+        held.then_some((lo, hi, "SUPPORT_BAND"))
     })
 }
 
+/// Freezes a PB-BRK lot's breakout bar at the first decision after its fill (lead 46 C2
+/// review 3), while the M1 lane still holds it ([`breakout_bar`]). Once frozen it is kept.
+/// Not held for want of any M1 bar up to the fill, it says so ([`note_unjudged`],
+/// `BREAKOUT_BAR`): no failed-breakout judgement for that lot.
 fn freeze_breakout(lot: &mut ManagedLot, bars: &BarStore, scale: u8, now: i64) {
     let (Some(mark), Some(first)) = (lot.memory.breakout, lot.memory.first_fill_ns) else {
         return;

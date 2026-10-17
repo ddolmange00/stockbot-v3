@@ -16,69 +16,70 @@ use stock_judge::{
 };
 use stock_strategy::eval::{Column, ColumnInput};
 
-/// | atom | 0 V4 | 1 V4 | 2 V4 | 3 PULL | 4 V4 (no ⑥.5) |
-/// |---|---|---|---|---|---|
-/// | playbook_lot | F | F | F | T | F |
-/// | reverse_signal_fires | T | F | F | F | F |
-/// | structure_raise_ready | T | T | F | F | F |
-/// | breakeven_raise_ready | F | T | F | F | F |
-/// | pyramid_enabled | T | T | T | T | F |
-/// | sleeve_swing | T | T | T | T | T |
-/// | adds_lt_max | T | T | T | T | T |
-/// | stop_ge_avg | T | T | F | T | T |
-/// | new_high_close_and_mark, overheat_known, add_qty_ge_1, projected_stop_lt_mark | T | T | T | T | T |
-/// | d1_close / overheat_line (overheat_clear) | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 |
-/// | pb_risk_defined, protected_zone_frozen, m5_reclaim_protected, zone_raise_gt_stop, zone_raise_ge_true_be | F | F | F | T | F |
-/// | trigger_close / protected_zone_hi (trigger_close_gt_zone_hi) | — | — | — | 105 / 102 | — |
-/// | pb_add_pullback_high_break, adds_lt_pb_max | F | F | F | T | F |
-/// | pullback_high_broken | — | — | — | T | — |
-/// | tick_rvol / rvol_min | — | — | — | 2 / 1 | — |
+/// | atom | 0 V4 | 1 V4 | 2 V4 | 3 PULL | 4 V4 (no ⑥.5) | 5 PULL |
+/// |---|---|---|---|---|---|---|
+/// | playbook_lot | F | F | F | T | F | T |
+/// | reverse_signal_fires | T | F | F | F | F | F |
+/// | structure_raise_ready | T | T | F | F | F | F |
+/// | breakeven_raise_ready | F | T | F | F | F | F |
+/// | pyramid_enabled | T | T | T | T | F | F |
+/// | sleeve_swing | T | T | T | T | T | T |
+/// | adds_lt_max | T | T | T | T | T | T |
+/// | stop_ge_avg | T | T | F | T | T | F |
+/// | new_high_close_and_mark, overheat_known, add_qty_ge_1, projected_stop_lt_mark | T | T | T | T | T | T |
+/// | d1_close / overheat_line (overheat_clear) | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 |
+/// | pb_risk_defined, protected_zone_frozen, m5_reclaim_protected, zone_raise_gt_stop | F | F | F | T | F | T |
+/// | zone_raise_ge_true_be | F | F | F | T | F | F |
+/// | trigger_close / protected_zone_hi (trigger_close_gt_zone_hi) | — | — | — | 105 / 102 | — | 103 / 101 |
+/// | pb_add_pullback_high_break, adds_lt_pb_max | F | F | F | T | F | F |
+/// | pullback_high_broken | — | — | — | T | — | — |
+/// | tick_rvol / rvol_min | — | — | — | 2 / 1 | — | — |
 fn tick() -> (Vec<Subject<Pm>>, MatrixInput) {
-    let subjects = (0..5)
+    let subjects = (0..6)
         .map(|_| Subject {
             state: PmState::Live,
             event: Some("bar".to_owned()),
         })
         .collect();
-    let all = "TTTTT";
+    let all = "TTTTTT";
     let columns = ColumnInput::new(
-        5,
+        6,
         [
-            ("playbook_lot", pattern("FFFTF")),
-            ("reverse_signal_fires", pattern("TFFFF")),
-            ("structure_raise_ready", pattern("TTFFF")),
-            ("breakeven_raise_ready", pattern("FTFFF")),
-            ("pyramid_enabled", pattern("TTTTF")),
+            ("playbook_lot", pattern("FFFTFT")),
+            ("reverse_signal_fires", pattern("TFFFFF")),
+            ("structure_raise_ready", pattern("TTFFFF")),
+            ("breakeven_raise_ready", pattern("FTFFFF")),
+            ("pyramid_enabled", pattern("TTTTFF")),
             ("sleeve_swing", pattern(all)),
             ("adds_lt_max", pattern(all)),
-            ("stop_ge_avg", pattern("TTFTT")),
+            ("stop_ge_avg", pattern("TTFTTF")),
             ("new_high_close_and_mark", pattern(all)),
             ("overheat_known", pattern(all)),
-            ("d1_close", Column::Number(vec![num(100); 5])),
-            ("overheat_line", Column::Number(vec![num(110); 5])),
+            ("d1_close", Column::Number(vec![num(100); 6])),
+            ("overheat_line", Column::Number(vec![num(110); 6])),
             ("add_qty_ge_1", pattern(all)),
             ("projected_stop_lt_mark", pattern(all)),
-            ("pb_risk_defined", pattern("FFFTF")),
-            ("protected_zone_frozen", pattern("FFFTF")),
-            ("m5_reclaim_protected", pattern("FFFTF")),
-            ("zone_raise_gt_stop", pattern("FFFTF")),
-            ("zone_raise_ge_true_be", pattern("FFFTF")),
+            ("pb_risk_defined", pattern("FFFTFT")),
+            ("protected_zone_frozen", pattern("FFFTFT")),
+            ("m5_reclaim_protected", pattern("FFFTFT")),
+            ("zone_raise_gt_stop", pattern("FFFTFT")),
+            ("zone_raise_ge_true_be", pattern("FFFTFF")),
             (
                 "trigger_close",
-                Column::Number(vec![None, None, None, num(105), None]),
+                Column::Number(vec![None, None, None, num(105), None, num(103)]),
             ),
             (
                 "protected_zone_hi",
-                Column::Number(vec![None, None, None, num(102), None]),
+                Column::Number(vec![None, None, None, num(102), None, num(101)]),
             ),
-            ("pb_add_pullback_high_break", pattern("FFFTF")),
-            ("pullback_high_broken", pattern("---T-")),
-            ("adds_lt_pb_max", pattern("FFFTF")),
+            ("pb_add_pullback_high_break", pattern("FFFTFF")),
+            ("pullback_high_broken", pattern("---T--")),
+            ("adds_lt_pb_max", pattern("FFFTFF")),
             (
                 "tick_rvol",
-                Column::Number(vec![None, None, None, num(2), None]),
+                Column::Number(vec![None, None, None, num(2), None, None]),
             ),
-            ("rvol_min", Column::Number(vec![num(1); 5])),
+            ("rvol_min", Column::Number(vec![num(1); 6])),
         ],
     )
     .expect("columns");
@@ -128,6 +129,9 @@ fn the_pm_table_follows_the_traced_subjects() {
     //    is the bar scheduler's hold, not a pm row).
     assert!(independent_rows(&out[4]).is_empty());
     assert_eq!(chain_row(&out[4]), "default");
+    // 5: a PM-PULL lot whose support-confirmed level is under the average plus the round trip:
+    // the structural raise, never the true break-even (the two rows exclude each other).
+    assert_eq!(independent_rows(&out[5]), ["b1s_struct"]);
 }
 
 fn price(raw: i64) -> Price {
