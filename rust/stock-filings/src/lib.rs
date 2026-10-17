@@ -26,6 +26,8 @@
 //! not overwritten (`features.v1` keeps the first receipt). A producer reads the clock only in its
 //! binary; the library functions take `now_ns`.
 
+#![recursion_limit = "256"]
+
 pub mod dart_business;
 pub mod dart_dilution;
 pub mod dart_filings;
