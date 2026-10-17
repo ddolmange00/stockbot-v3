@@ -10,8 +10,9 @@
 //!   it (`current` mark, `distance` to entry / stop / target — generation 10);
 //! * a lot row = a `position_state` row not `CLOSED` ([`super::position_row`]): its average,
 //!   the line X, the stop in force H (and the first one), the quantity and whether it is held,
-//!   the zone machine's support / watched band and touch, its ladder as the reducer stores it
-//!   (`state_json.ladder`, published as the position read publishes it), and its valuation
+//!   the zone machine's support / watched band and touch, its ladder legs read through the
+//!   reducer's own type (`PositionState::ladder` — kind, planned price and quantity, status,
+//!   plan generation), and its valuation
 //!   (mark, unrealized net, R).
 //!
 //! Rows: lots first (newest update first), then candidates in the Z4 order (expiry soonest,
@@ -52,6 +53,24 @@ fn pick(from: &Value, keys: &[(&str, &str)]) -> Value {
         }
     }
     Value::Object(out)
+}
+
+/// The lot's ladder legs (empty: a lot without a ladder), through the reducer's accessors.
+fn legs_of(state: &stock_position::state::PositionState) -> Vec<Value> {
+    state
+        .ladder()
+        .rungs()
+        .iter()
+        .map(|r| {
+            json!({
+                "kind": r.kind().code(),
+                "price": read::fixed(r.trigger_price()),
+                "qty": read::fixed(r.planned_qty()),
+                "status": r.status().code(),
+                "generation": r.generation(),
+            })
+        })
+        .collect()
 }
 
 /// A `levels` block with a reason beside each price the owner left empty (the owner's own reason
@@ -119,7 +138,7 @@ fn candidate_line(row: &Value) -> Value {
     line
 }
 
-fn lot_line(row: &Value, ladder: &Value) -> Value {
+fn lot_line(row: &Value, legs: Vec<Value>) -> Value {
     let zone = &row["zone"];
     let mut line = json!({
         "kind": "LOT",
@@ -147,13 +166,12 @@ fn lot_line(row: &Value, ladder: &Value) -> Value {
         } else {
             Value::Null
         },
-        "ladder": ladder,
+        "legs": legs,
     });
     let zone_why = row["zone_blank_reason"].clone();
     blank::reason_nulls(&mut line, |key: &str| match key {
         "zone" if !zone_why.is_null() => zone_why.clone(),
         "zone" => blank::not_applicable("존 기계 기록 없음"),
-        "ladder" => blank::not_applicable("사다리 없는 로트(로트 상태에 사다리 칸이 비었음)"),
         "current" => {
             blank::unjudgeable("러너 표시 평가의 기준가 없음", "러너 표시 평가", "값 없음")
         }
@@ -221,8 +239,7 @@ pub fn read(
             }
             let mut row = position_row(&p, &opened.instruments, names);
             display::decorate_position(&mut row, shown);
-            let ladder = p.state_raw.get("ladder").cloned().unwrap_or(Value::Null);
-            lots.push((p.updated_at_ns, lot_line(&row, &ladder)));
+            lots.push((p.updated_at_ns, lot_line(&row, legs_of(&p.state))));
         }
         tx.finish().map_err(sql_refused)?;
     }
@@ -282,7 +299,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lot_line_carries_the_owners_reasons_and_its_ladder() {
+    fn a_lot_line_carries_the_owners_reasons_and_its_legs() {
         let row = json!({
             "position_id": "acct:lot1", "account_id": "acct", "instrument_id": "KR_005930",
             "symbol": "005930", "name": "삼성전자", "strategy": "S04", "phase": "OPEN", "held": true,
@@ -291,8 +308,10 @@ mod tests {
             "valuation": {"mark": {"price": "72400"}, "unrealized_net": "24000", "r_multiple_bp": 6000},
             "zone": null, "zone_blank_reason": "존 기계가 이 로트를 기록하지 않음",
         });
-        let ladder = json!({"rungs": [{"price": "69000"}]});
-        let line = lot_line(&row, &ladder);
+        let legs = vec![
+            json!({"kind": "LADDER", "price": "69000", "qty": "5", "status": "PLANNED", "generation": 0}),
+        ];
+        let line = lot_line(&row, legs);
         assert_eq!(line["levels"]["e"], "70000");
         // The owner's own reason is carried, not replaced.
         assert_eq!(
@@ -303,10 +322,10 @@ mod tests {
             line["zone_blank_reason"],
             "존 기계가 이 로트를 기록하지 않음"
         );
-        assert_eq!(line["ladder"]["rungs"][0]["price"], "69000");
+        assert_eq!(line["legs"][0]["price"], "69000");
         assert_eq!(line["current"]["price"], "72400");
         assert_eq!(line["valuation"]["r_multiple_bp"], 6000);
-        let none = lot_line(&row, &Value::Null);
-        assert_eq!(none["ladder_blank_reason"]["code"], "NOT_APPLICABLE");
+        // No ladder = no legs (an empty list, not a blank).
+        assert_eq!(lot_line(&row, Vec::new())["legs"], json!([]));
     }
 }
