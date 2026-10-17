@@ -3856,7 +3856,6 @@ impl ManageMemory {
             last: zone.last.as_ref().map(ZoneBand::view),
             m5_close_over_hi: zone.m5_close_over_hi,
             touched: zone.touched,
-            take_profit: zone.take_profit,
             noted: zone.noted.as_deref(),
             revision_link: zone.revision_link.as_deref(),
         })
@@ -3886,8 +3885,6 @@ pub struct ZoneView<'a> {
     pub m5_close_over_hi: Option<bool>,
     /// The watched band was touched since its watch began (a rejection needs it, lead 6e D1).
     pub touched: bool,
-    /// A strong band's rejection took the profit and its sell has not gone out yet.
-    pub take_profit: bool,
     /// The last zone event recorded without an act, and why (`ZONE_REJECT_BEFORE_START`).
     pub noted: Option<&'a str>,
     /// The lot's latest zone revision link (`SCENARIO_REVISION`); `None` while the lot is on its
@@ -6433,10 +6430,6 @@ struct ZoneMemory {
     /// its low (lead 6e D1 2026-10-14, 정민님 "저항선 닿고 하락"): a rejection needs it first.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     touched: bool,
-    /// A strong band's rejection took the profit and its sell has not gone out yet (a gate held
-    /// it): asked again at each decision while the close stays over the lot's average.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    take_profit: bool,
     /// The last zone event recorded without an act, and why (lead 6e D2: before the machine
     /// starts — every leg filled or a band broken — a rejection is recorded only).
     #[serde(default, skip_serializing_if = "Option::is_none")]

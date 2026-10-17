@@ -98,7 +98,6 @@ fn a_playbook_lot_with_its_zone_invalidation_and_ladder_comes_back_equal() {
             "pending_add": "PM_ADD_ZONE_BREAKOUT",
             "adds_at_pending": 1,
             "last_m15_end_ns": 940,
-            "take_profit": true,
             "noted": "ZONE_REJECT_BEFORE_START",
             "revision_link": "zone:sc@2@900"
         },
@@ -128,7 +127,10 @@ fn a_playbook_lot_with_its_zone_invalidation_and_ladder_comes_back_equal() {
     assert_eq!(state("zone.resist"), "Touched");
     assert_eq!(state("zone.support"), "Retested");
     assert_eq!(state("zone.add"), "PendingBreakout");
-    assert_eq!(state("zone.tp"), "Pending");
+    assert!(
+        !memory.machines.contains_key("zone.tp"),
+        "zone.tp is retired"
+    );
     assert_eq!(state("invalid"), "Watching");
     assert_eq!(state("ladder.rearm"), "OffKill");
     assert_eq!(state("exit"), "Holding");
@@ -148,6 +150,14 @@ fn a_playbook_lot_with_its_zone_invalidation_and_ladder_comes_back_equal() {
         })
     );
     assert_eq!(to_manage_memory(&memory, &rest).expect("rebuilds"), old);
+
+    // FLOW-1018 §1-7(g): an older document's waiting take-profit (zone.tp, retired) is read and
+    // dropped - the same memory, rebuilt without it.
+    let mut waiting = old.clone();
+    waiting["zone"]["take_profit"] = json!(true);
+    let (dropped, rest) = from_manage_memory(&waiting).expect("converts");
+    assert_eq!(dropped, memory);
+    assert_eq!(to_manage_memory(&dropped, &rest).expect("rebuilds"), old);
 }
 
 /// D3 (cb2c6bad0): a zone breakout's holding revision whose new legs wait (`zone.revise`) is

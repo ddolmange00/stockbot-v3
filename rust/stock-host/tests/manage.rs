@@ -8259,22 +8259,21 @@ fn a_fall_that_never_touched_the_band_is_no_rejection() {
     assert!(zone.watch.is_some(), "still watched");
     assert_eq!(zone.last, None, "no zone event");
     let record = zone_record(&h, &lot);
-    for key in ["touched", "take_profit", "noted"] {
+    for key in ["touched", "noted"] {
         assert!(record.get(key).is_none(), "{key}: {record}");
     }
 }
 
-/// TRADING-PIPELINE §12-1 rejection of a weak band, touched first (lead 6e D1): the stop goes to
-/// the latest confirmed M15 swing low since the fill, the raise's PM link saying
-/// `PM_ZONE_REJECT`. FLOW-1018 §1-6: no 1 R break-even any more — bar 1's high 1,620 (1.2 R)
-/// raises nothing; bar 2's 1,820 (3.2 R) switches PM-BRK to its D1 EMA10 (1,500, over `H`
-/// 1,400) — that switch needs no break-even — and past it the swing low does not trail. The band
-/// 1,860–1,880 (strength 2.0) is watched from bar 3's close 1,856 and touched by bar 4's high
-/// 1,866; bar 5's low 1,790 is confirmed by bars 6 and 7 while the closes stay over 1,860 × (1 −
-/// 50 bp) = 1,850.7 — the stop stays at 1,500 — and bar 8 closes at 1,845, under it: the
-/// rejection, the stop to 1,790.
+/// TRADING-PIPELINE §12-1 rejection of a weak band, touched first (lead 6e D1), recorded only —
+/// FLOW-1018 §1-7(g): no M15 trail raise any more (G-7: before a true break-even the stop moves
+/// on structure). FLOW-1018 §1-6: no 1 R break-even either — bar 1's high 1,620 (1.2 R) raises
+/// nothing; bar 2's 1,820 (3.2 R) switches PM-BRK to its D1 EMA10 (1,500, over `H` 1,400) — that
+/// switch needs no break-even — and past it the swing low does not trail. The band 1,860–1,880
+/// (strength 2.0) is watched from bar 3's close 1,856 and touched by bar 4's high 1,866; bars 5–7
+/// close over 1,860 × (1 − 50 bp) = 1,850.7, and bar 8 closes at 1,845, under it: the rejection —
+/// its record (`ZONE_REJECT`, weak), the watch ended, the stop still 1,500.
 #[test]
-fn a_touched_weak_band_that_rejects_raises_the_stop_to_the_m15_swing_low() {
+fn a_touched_weak_band_that_rejects_is_recorded_without_a_raise() {
     let (mut h, lot) = zone_lot(&[]);
     let band = ZoneFact {
         lo: 1_860,
@@ -8320,25 +8319,17 @@ fn a_touched_weak_band_that_rejects_raises_the_stop_to_the_m15_swing_low() {
     assert_eq!(zone_record(&h, &lot)["touched"].as_bool(), Some(true));
 
     let reject = h.bar_with(zone_bar(8, [1_858, 1_860, 1_835, 1_845], band));
+    assert!(plans(&reject).is_empty(), "{:?}", reject.outputs);
     assert!(
-        plans(&reject).is_empty(),
-        "a raise sends no order: {:?}",
-        reject.outputs
+        raises(&reject).is_empty(),
+        "no trail raise: {:?}",
+        raises(&reject)
     );
-    assert_eq!(
-        raises(&reject),
-        vec![(Rule::StructureBreakeven.code(), 1_790)]
-    );
-    let link = raise_link(&reject);
-    for (label, value) in [
-        ("pm_reason_pm_zone_reject", 1),
-        ("pm_level", 1_790),
-        ("zone_lo", 1_860),
-        ("zone_hi", 1_880),
-    ] {
-        assert_eq!(link_number(link, label), Some(value), "{label}");
+    let link = zone_record_link(&reject, "ZONE_REJECT");
+    for (label, value) in [("zone_strong", 0), ("zone_lo", 1_860), ("zone_hi", 1_880)] {
+        assert_eq!(link_number(&link, label), Some(value), "{label}");
     }
-    assert_eq!(h.state(&lot).stop(), Some(price(1_790)));
+    assert_eq!(h.state(&lot).stop(), Some(price(1_500)));
     let zone = h.lot(&lot).memory().zone().expect("zone");
     assert_eq!(zone.watch, None, "the watch ended");
     assert_eq!(zone.last.map(|last| last.lo), Some(price(1_860)));
@@ -8347,11 +8338,10 @@ fn a_touched_weak_band_that_rejects_raises_the_stop_to_the_m15_swing_low() {
 
 /// Lead 6e D2 (TRADING-PIPELINE §12-1): before the machine starts — a ladder leg still planned,
 /// no band broken — a touched rejection is recorded only (`ZONE_REJECT_BEFORE_START`): the watch
-/// ends, nothing is sold and the stop stays. The lot holds a leg at 1,460; bar 3's low 1,505 is
-/// confirmed by bars 4 and 5 (a started machine would raise a weak band's rejection to it), bar
-/// 5 closes at 1,555 — watched — and bar 6 touches 1,566 and closes at 1,545, under 1,552.2 and
-/// over the 1,500 average (a started machine would sell the lot on a strong band's). Weak or
-/// strong, the leg stays planned.
+/// ends, nothing is sold and the stop stays. The lot holds a leg at 1,460; bar 5 closes at 1,555
+/// — watched — and bar 6 touches 1,566 and closes at 1,545, under 1,552.2 and over the 1,500
+/// average (a started machine records `ZONE_REJECT` instead — FLOW-1018 §1-7(g): no sell, no
+/// raise either way). Weak or strong, the leg stays planned.
 #[test]
 fn a_rejection_before_the_machine_starts_is_recorded_only() {
     for strength in [WEAK_ZONE_MILLI, STRONG_ZONE_MILLI] {
@@ -8403,7 +8393,6 @@ fn a_rejection_before_the_machine_starts_is_recorded_only() {
             Some("ZONE_REJECT_BEFORE_START"),
             "{record}"
         );
-        assert!(record.get("take_profit").is_none(), "{record}");
         assert!(record.get("touched").is_none(), "{record}");
         let legs: Vec<_> = h
             .state(&lot)
@@ -8421,69 +8410,30 @@ fn a_rejection_before_the_machine_starts_is_recorded_only() {
     }
 }
 
-/// Lead 6e A3 (정민님 §19 ①, 2026-10-13 "강도 중·대 위 저항 존"): a strong band (5.0 ≥ 4.159) that
-/// rejects the price over the lot's average takes the whole lot's profit, `PM_TP_ZONE_REJECT`.
-/// Held by a gate (the broker's truth not fresh), the take-profit is kept and asked again at
-/// the next decision while the close stays over the average — and goes out there; a close at
-/// the average gives it up, and a close back over it later sells nothing.
+/// FLOW-1018 §1-7(g) (정민님 2026-10-18 #7, changing 10-13 §19 ① 'a strong band's rejection takes
+/// the whole profit'): a strong band (5.0 ≥ 4.159) that rejects the price over the lot's average
+/// sells nothing — a fall back from the band TP1 stands on is the TP1 line's, and a strong band
+/// under TP1 is held through. Bar 1 watches the band (1,555); bar 2 touches it (1,566) and closes
+/// at 1,545 — under 1,552.2, over the 1,500 average: the rejection is recorded (`ZONE_REJECT`,
+/// strong), nothing planned, held or raised, the lot still whole on its stop.
 #[test]
-fn a_strong_rejection_over_the_average_takes_the_profit_even_after_a_gate_held_it() {
+fn a_strong_rejection_over_the_average_is_recorded_and_sells_nothing() {
     let band = resistance(Some(STRONG_ZONE_MILLI));
-    // Bar 1 watches the band (1,555); bar 2 touches it (1,566) and closes at 1,545 — under
-    // 1,552.2, over the 1,500 average — while the broker's truth is not fresh.
-    let held_take_profit = |h: &mut Harness, lot: &Lot| {
-        let watch = h.bar_with(zone_bar(1, [1_500, 1_557, 1_500, 1_555], band));
-        assert!(plans(&watch).is_empty(), "{:?}", watch.outputs);
-        h.instrument(INSTRUMENT).truth_fresh = false;
-        let reject = h.bar_with(zone_bar(2, [1_555, 1_566, 1_540, 1_545], band));
-        assert!(plans(&reject).is_empty(), "{:?}", reject.outputs);
-        assert_eq!(
-            held(&reject),
-            vec![(
-                lot.position_id.clone(),
-                Cause::ZoneRejectTakeProfit,
-                HoldReason::TruthNotFresh
-            )]
-        );
-        assert_eq!(zone_record(h, lot)["take_profit"].as_bool(), Some(true));
-        h.instrument(INSTRUMENT).truth_fresh = true;
-    };
-
-    // Asked again on fresh truth, the close 1,540 still over the average: the whole lot goes.
     let (mut h, lot) = zone_lot(&[]);
-    held_take_profit(&mut h, &lot);
-    let again = h.bar_with(zone_bar(3, [1_545, 1_550, 1_535, 1_540], band));
-    let (cause, plan) = only_plan(&again);
-    assert_eq!(cause, Cause::ZoneRejectTakeProfit);
-    let (purpose, qty, _) = sell(&plan);
-    assert_eq!((purpose, qty), (Purpose::Exit, 100));
-    assert_eq!(
-        intent_of(&plan),
-        format!(
-            "pm:{}:PM_TP_ZONE_REJECT:{}",
-            lot.lot_id,
-            h.open_at(0, 0) + 4 * BAR + NS
-        )
-    );
-    assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
-
-    // Given up at a close at the average; a close back over it later sells nothing.
-    let (mut h, lot) = zone_lot(&[]);
-    held_take_profit(&mut h, &lot);
-    for (index, ohlc) in [
-        (3, [1_545, 1_548, 1_495, 1_500]),
-        (4, [1_500, 1_535, 1_498, 1_530]),
-    ] {
-        let bar = h.bar_with(zone_bar(index, ohlc, band));
-        assert!(
-            plans(&bar).is_empty() && !decided(&bar, Cause::ZoneRejectTakeProfit),
-            "given up, not held: bar {index}: {:?}",
-            bar.outputs
-        );
-    }
-    assert!(zone_record(&h, &lot).get("take_profit").is_none());
+    let watch = h.bar_with(zone_bar(1, [1_500, 1_557, 1_500, 1_555], band));
+    assert!(plans(&watch).is_empty(), "{:?}", watch.outputs);
+    let reject = h.bar_with(zone_bar(2, [1_555, 1_566, 1_540, 1_545], band));
+    assert!(plans(&reject).is_empty(), "{:?}", reject.outputs);
+    assert!(held(&reject).is_empty(), "{:?}", reject.outputs);
+    assert!(raises(&reject).is_empty(), "{:?}", raises(&reject));
+    let link = zone_record_link(&reject, "ZONE_REJECT");
+    assert_eq!(link_number(&link, "zone_strong"), Some(1));
     assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
     assert_eq!(h.state(&lot).qty(), shares(100));
+    assert_eq!(h.state(&lot).stop(), Some(price(1_400)));
+    let zone = h.lot(&lot).memory().zone().expect("zone");
+    assert_eq!(zone.watch, None, "the watch ended");
+    assert_eq!(zone.last.map(|last| last.lo), Some(price(1_560)));
 }
 
 /// TRADING-PIPELINE §12-1 breakout (lead 6e A2): bar 2's M15 close 1,585 over the watched band's

@@ -1116,7 +1116,6 @@ fn scenario_now(map: &mut Map<String, Value>, position: &Position, held: bool) {
         "pending_add": zone.pending_add,
         "m5_close_over_hi": zone.m5_close_over_hi,
         "touched": zone.touched,
-        "take_profit": zone.take_profit,
         "noted": zone.noted,
         "revision_link": zone.revision_link,
     });

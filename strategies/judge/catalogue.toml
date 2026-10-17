@@ -2268,9 +2268,6 @@ name = "mom_day_low"
 name = "protected_zone_lo_less_cushion"
 
 [[level]]
-name = "m15_swing_low_since_fill"
-
-[[level]]
 name = "x_prime"
 
 [[level]]
