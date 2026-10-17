@@ -702,6 +702,8 @@ pub struct Pipeline {
     /// Per instrument, the second of prints still open, and the closed flow rows
     /// (`crate::flow`, SB-64).
     flow_seconds: crate::flow::FlowSeconds,
+    /// The session's large prints waiting for a commit (`crate::large_prints`, DESK-1018 §5.2).
+    large_prints: crate::large_prints::LargePrints,
     dedup: DedupStore,
     sequence: SeqTracker,
     pending: Vec<PendingBar>,
@@ -750,6 +752,7 @@ impl Pipeline {
             prints: BTreeMap::new(),
             quote_seconds: QuoteSeconds::default(),
             flow_seconds: crate::flow::FlowSeconds::default(),
+            large_prints: crate::large_prints::LargePrints::default(),
             pending: Vec::new(),
             pending_since_ns: None,
             last_now_ns: None,
@@ -1130,6 +1133,21 @@ impl Pipeline {
                         stock_provider::kis::frame::TradeSide::PreOpen => None,
                     };
                     let pit = frame.pit();
+                    self.large_prints.observe(
+                        trade.instrument_id().as_str(),
+                        trade.market(),
+                        crate::flow::SIDE_CCLD_DVSN,
+                        crate::large_prints::Print {
+                            occurred_at_ns: trade.occurred_at_ns(),
+                            price_raw: frame.price().raw(),
+                            price_scale: frame.price().scale(),
+                            qty: frame.trade_volume().raw(),
+                            buy,
+                            available_at_ns: pit.available_at_ns(),
+                            ingested_at_ns: pit.ingested_at_ns(),
+                        },
+                        now_ns,
+                    );
                     self.flow_seconds.observe(
                         trade.instrument_id().as_str(),
                         trade.market(),
@@ -1193,6 +1211,21 @@ impl Pipeline {
                         volume,
                     );
                     let pit = frame.pit();
+                    self.large_prints.observe(
+                        trade.instrument_id().as_str(),
+                        trade.market(),
+                        crate::flow::SIDE_BIVL_ASVL_DELTA,
+                        crate::large_prints::Print {
+                            occurred_at_ns: trade.occurred_at_ns(),
+                            price_raw: frame.price().raw(),
+                            price_scale: frame.price().scale(),
+                            qty: volume,
+                            buy,
+                            available_at_ns: pit.available_at_ns(),
+                            ingested_at_ns: pit.ingested_at_ns(),
+                        },
+                        now_ns,
+                    );
                     self.flow_seconds.observe(
                         trade.instrument_id().as_str(),
                         trade.market(),
@@ -1665,6 +1698,38 @@ impl Pipeline {
     pub fn record_commit(&mut self, rows: usize) {
         self.counters.rows_committed = self.counters.rows_committed.saturating_add(rows as u64);
         self.counters.generations_committed = self.counters.generations_committed.saturating_add(1);
+    }
+
+    /// The session's large prints as commit units (`crate::large_prints`, DESK-1018 §5.2), on
+    /// the flow's batch rule.
+    pub fn take_ready_large(
+        &mut self,
+        now_ns: i64,
+        force: bool,
+    ) -> Result<Vec<crate::large_prints::LargePrintCommitUnit>, StreamError> {
+        let now_ns = self.monotonic(now_ns);
+        let pending = self.large_prints.pending();
+        if pending == 0 {
+            return Ok(Vec::new());
+        }
+        let aged = self
+            .large_prints
+            .pending_since_ns()
+            .is_some_and(|since| now_ns.saturating_sub(since) >= self.config.batch_interval_ns);
+        if !force && !aged && pending < self.config.batch_rows {
+            return Ok(Vec::new());
+        }
+        let trade_tr = match self.config.session.market() {
+            MarketId::Kr => TRADE_TR_ID,
+            MarketId::Us => OVERSEAS_TRADE_TR_ID,
+        };
+        crate::large_prints::large_print_commit_units(
+            self.large_prints.take(),
+            &self.config.session,
+            self.config.bucket_count,
+            self.config.id_scheme(),
+            trade_tr,
+        )
     }
 
     /// The closed per-second trade-flow rows as commit units (`crate::flow`, SB-64), on the

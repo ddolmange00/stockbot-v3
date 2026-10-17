@@ -826,7 +826,7 @@ fn the_discovery_site_is_resolved_before_every_other_site() {
 #[test]
 fn every_discovery_rule_is_registered_at_its_exact_pin() {
     let rule = DiscoveryRule::D1BreakoutDetectorsV1;
-    assert_eq!(DiscoveryRule::ALL.len(), 12);
+    assert_eq!(DiscoveryRule::ALL.len(), 15);
     assert_eq!(DiscoveryRule::ALL[0], rule);
     assert_eq!(rule.id(), "D1_BREAKOUT_DETECTORS_V1");
     assert_eq!(rule.version(), policy::BUILTIN_VERSION);
@@ -898,6 +898,33 @@ fn every_discovery_rule_is_registered_at_its_exact_pin() {
         rule.required_capabilities(),
         [CapabilityId("OHLCV.M1".to_owned())]
     );
+
+    // FLOW-1018 §1-2 (rule scan-setups.2026-10-18.8): three setup rules after the momentum rule.
+    let new_ids: Vec<&str> = DiscoveryRule::ALL[12..]
+        .iter()
+        .map(|rule| rule.id())
+        .collect();
+    assert_eq!(
+        new_ids,
+        [
+            "D1_SETUPS_STRUCTURE_PULLBACK_V1",
+            "D1_SETUPS_EARLY_UPTREND_V1",
+            "D1_SETUPS_ADVERSE_ABSORB_V1",
+        ]
+    );
+    for rule in &DiscoveryRule::ALL[12..] {
+        assert_eq!(rule.kind(), DiscoveryKind::Setups, "{}", rule.id());
+        assert_eq!(rule.structural_scope(), None, "a scope per pair");
+        assert_eq!(rule.horizon(), Horizon::Days);
+        assert_eq!(rule.detection_tf(), Timeframe::D1);
+        assert_eq!(
+            rule.required_capabilities(),
+            [
+                CapabilityId("OHLCV.D1".to_owned()),
+                CapabilityId("STRUCTURE.SETUPS".to_owned()),
+            ]
+        );
+    }
     assert_eq!(
         rule.entry_archetype(),
         Some(stock_strategy::registry::policy::EntryArchetype::Breakout)

@@ -640,12 +640,16 @@ fn the_symbol_master_dataset_is_registered() {
             "quotes",
             // `stock_stream::flow`: per-second trade flow beside the quotes (SB-64).
             "trade_flow",
+            // `stock_stream::large_prints`: the socket's large prints (DESK-1018 §5.2).
+            "trade_prints_large",
             // `stock_stream::vi`: the polled KRX VI state (STRATEGY.md §5-1 X-3).
             "vi_state",
             // `stock_stream::ranks`: the polled KRX ranking lists (STR-32 §3 PB-MOM).
             "rank_snap",
             // `stock_stream::sector_index`: the polled KIS industry indexes (SB-64).
             "sector_index_snap",
+            // `stock_stream::investor_intraday`: the polled KR intraday investor flow (DESK-1018 §5.1).
+            "investor_intraday",
             // `stock_stream::credit_balance`: the daily per-stock margin balances (SB-64).
             "credit_balance",
             // `stock_stream::coverage`: what the collector's socket covered (SB-47).
