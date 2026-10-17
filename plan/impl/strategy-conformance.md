@@ -1,5 +1,7 @@
 # strategy-conformance — `STRATEGY.md` 규칙 ↔ Rust 러너 대조표
 
+> **보관(2026-10-18)**: 10-04 기준 대조표(줄 번호 낡음). `plan/impl/TRADING-PIPELINE-CODEMAP.md`(10-13)와 리드 10-18 흐름 판독 `docs/research/2026-10-18-flow-facts.md`이 대신한다.
+
 > 2026-10-04 · 기준 = `wk/strategy-conformance` (s2a-stockbot `ad2f6d68` + 이 작업 커밋). 줄 번호는 이 브랜치 HEAD 기준이며 이후 편집으로 밀릴 수 있다.
 > 권위: 규칙의 의미는 `STRATEGY.md`, 이 표는 그 의미가 Rust 러너(`rust/stock-host` composition · `stock-position` · `stock-strategy` · `stock-data`)의 어디에 있는지와 차이만 적는다. 새 규칙·수치를 만들지 않는다(`plan/impl/README.md` 금지 조항).
 > 범위: 러너가 집행하는 SWING 매매 규칙(§4 시나리오·§5 진입·§5-3/§6 사이징·§7-1 관리·청산·§8 게이트). §2 유니버스 생산·§9 데이터 수집·§11 측정·§12 일과표·§13 회고·§14 실집행(LIVE)은 러너 매매 규칙이 아니라 이 표에서 뺐다(필요한 곳만 비고).

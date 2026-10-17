@@ -1,5 +1,7 @@
 # plan/DAT — 데이터 (사다리 50 DATA PLANE · Capability readiness)
 
+> **보관(2026-10-18)**: 항목 정의(DAT-13·17·22·24 등)는 수집기 docstring 이 인용하는 원천 계약 근거로 유효하다. 열린 항목의 할 일 순서는 `plan/FINAL-FORM.md` T4 가 대신한다.
+
 > 열린 항목만. 닫히면 지우고 `CHANGELOG.md` 한 줄. 레인 태그·사다리 = `PLAN.md`. 설계 원문을 길이 때문에 요약하지 않는다.
 > 판정 기준(IN-0013 §3): `[100·C]` = 공통 truth(봉·달력·신선도·PIT·기업행위) 또는 활성 패키지(S04·ACCUMULATE) required capability. `[R]` = 가설 검증 전 가중 0 인 연구축 — 활성 패키지가 required 로 선언하면 그 시점에 `[100]` 으로 승격.
 

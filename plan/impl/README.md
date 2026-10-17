@@ -1,5 +1,7 @@
 # IMPLEMENTATION GUIDE — PLATFORM-100 구현용 상세 사양
 
+> **보관(2026-10-18)**: 각 IMP 의 Acceptance·순서 절은 PLATFORM-100 틀이다. 실행 계획 = `plan/FINAL-FORM.md`. 권위 순서는 정민님 최신 결정(`docs/research/2026-10-05-owner-decisions.md` 맨 위)과 FINAL-FORM 이 아래 순서보다 우선한다.
+
 > 목적: PLAN/ARCHITECTURE/STRATEGY/IN-0011~0100의 설계를 실제 코드로 옮길 때 구현자가 임의 해석·축약·재설계를 하지 않게 하는 실행 사양이다.
 > 권위: 의미/규칙 충돌 시 STRATEGY.md > ARCHITECTURE.md > PLAN.md > plan/*.md > 이 구현 가이드 순이다. 이 가이드는 정본을 바꾸지 않고 구현 모양을 구체화한다.
 > 금지: 이 파일들을 이유로 새 전략 규칙이나 새 리스크 규칙을 발명하지 않는다.
