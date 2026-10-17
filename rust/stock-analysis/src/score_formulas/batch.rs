@@ -205,7 +205,7 @@ pub fn batch_key(lake: &Path, market: &str) -> Result<Value> {
     let root = lake
         .join(ANALYSIS_DEEP_DATASET)
         .join(format!("market={market}"));
-    let mut names: Vec<String> = match std::fs::read_dir(&root) {
+    let mut names: Vec<String> = match std::fs::read_dir(root) {
         Ok(entries) => entries
             .filter_map(std::result::Result::ok)
             .filter(|entry| entry.path().is_dir())
@@ -248,7 +248,7 @@ fn write_json(path: &Path, value: &Value) -> std::io::Result<()> {
     }
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, document::document_text(value))?;
-    std::fs::rename(&tmp, path)
+    std::fs::rename(tmp, path)
 }
 
 // ── one document ───────────────────────────────────────────────────────────────────────────
@@ -771,7 +771,7 @@ fn prune_dated_logs(dir: &Path, today: NaiveDate, keep_days: i64) {
             .and_then(log_date)
             .is_some_and(|day| day < cutoff);
         if dated && path.is_file() {
-            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(path);
         }
     }
 }
