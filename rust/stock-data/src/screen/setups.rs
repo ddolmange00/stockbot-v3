@@ -42,6 +42,13 @@
 //! `.3` did byte for byte; the zone pairs keep their gates and entries (golden:
 //! the frozen `.3` judge).
 //!
+//! Rule `.8` over `.7` (2026-10-18, `plan/impl/FLOW-1018.md` §1-2, 정민님 10-18 #2): five pairs are
+//! appended (every earlier pair keeps its index) — C7 the Fibonacci 0.618 retracement, C8 the
+//! fair-value gap fill, D4 the trendline support, E5 the early uptrend (CHoCH → first higher low
+//! → break of structure) and F4 the adverse-news absorption reclaim, which alone reads more than
+//! the bars ([`ScanContext`]: the adverse filings and the quality gate; without them it is absent
+//! `EVENTS_UNSTATED`). Their `X` is a structure, never a bare ratio (STRATEGY §4-1).
+//!
 //! Parameters are the originators' or public implementations' defaults (the
 //! design's §2 table); none is tuned here. Prices are the bars' tick values as
 //! `f64` (statistics, never sent as prices).
@@ -59,9 +66,11 @@ use crate::structure::breakout::{
     Detection, MOMENTUM_52W_MIN_BARS, Momentum52wParams, RECTANGLE_BASE_WINDOW, RectangleFacts,
     RectangleState, momentum_52w, momentum_52w_facts, rectangle, rectangle_facts,
 };
+use crate::structure::fvg::{Bias, FairValueGap, chart_gaps};
 use crate::structure::key_levels::{KeyLevelInputs, build_key_levels};
 use crate::structure::level_map::KeyLevels;
 use crate::structure::swings::SwingKind;
+use crate::structure::trendline::{TrendlineParams, TrendlineResult, compute_trendlines};
 use crate::structure::zones::{Zone, ZoneSet, ZoneState, build_zones};
 
 /// The rule version of this module (bump on any change of a definition). `.5` (2026-10-12): the
@@ -74,8 +83,9 @@ use crate::structure::zones::{Zone, ZoneSet, ZoneState, build_zones};
 /// is no setup (every pair — [`Ctx::hit`]); E1's spring low is the lowest low from the
 /// penetration through the judged bar, not only to the recovery ([`spring`]); a swing low is a
 /// pivot of the zigzag over the whole series, never one the window's first bar invents
-/// ([`swing_low_under`], A9's lines alike).
-pub const SETUP_RULE: &str = "scan-setups.2026-10-13.7";
+/// ([`swing_low_under`], A9's lines alike). `.8` (2026-10-18, FLOW-1018 §1-2): C7, C8, D4, E5
+/// and F4 appended (module doc); every earlier pair as `.7`.
+pub const SETUP_RULE: &str = "scan-setups.2026-10-18.8";
 /// Distance (in ATR) under which a line is reachable next session.
 pub const READY_ATR: f64 = 0.5;
 /// The research tracking rule's chase cap over a breakout entry line (O'Neil's buy range, the
@@ -88,6 +98,18 @@ pub const X_BUFFER: f64 = 0.005;
 pub const H_ATR: f64 = 0.5;
 /// Target in R from the fill.
 pub const TARGET_R: f64 = 2.0;
+/// C7: the up-leg `L → Hh` is at least this many ATR long [U] (FLOW-1018 §1-2).
+pub const C7_IMPULSE_ATR: f64 = 3.0;
+/// C7: the entry line's retracement ratio — the golden ratio's reciprocal (Fischer 1993).
+pub const C7_RATIO: f64 = 0.618;
+/// C8: a gap at least this many ATR wide (`structure::fvg` `min_gap_atr`) [U].
+pub const C8_MIN_GAP_ATR: f64 = 0.3;
+/// C8: the gap is confirmed within this many bars of the judged one [U].
+pub const C8_GAP_LOOKBACK: usize = 40;
+/// D4: the latest swing low on the line lies at least this many bars back [U].
+pub const D4_TOUCH_GAP: usize = 3;
+/// F4: the adverse filing became known within this many sessions of the judged one [U].
+pub const F4_EVENT_SESSIONS: usize = 20;
 
 /// Base archetype (the owner's framing).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -204,7 +226,7 @@ pub const OBSERVE_ONLY: [&str; 0] = [];
 /// published facts (`plan/impl/IMP-50-DATA.md` §19) names them by. A new hit site adds its pair
 /// here (`tests::every_emitted_pair_is_listed` checks the source); a new pair is appended, so the
 /// index of every earlier pair stays what its readers hold (rule `.3` appended D3 as the 33rd).
-pub const SETUP_TIMINGS: [(&str, Timing); 33] = [
+pub const SETUP_TIMINGS: [(&str, Timing); 38] = [
     ("A1_52W_HIGH", Timing::LineCross),
     ("A2_BOX_BREAKOUT", Timing::LineCross),
     ("D1_BOX_BOTTOM", Timing::LimitAtLine),
@@ -238,6 +260,11 @@ pub const SETUP_TIMINGS: [(&str, Timing); 33] = [
     ("F2_POST_GAP_PULLBACK", Timing::LimitAtLine),
     ("F3_GAPDOWN_RECLAIM", Timing::AtClose),
     ("D3_DOWNTREND_SUPPORT_LADDER", Timing::LimitAtLine),
+    ("C7_FIB_618_RETRACE", Timing::LimitAtLine),
+    ("C8_FVG_FILL", Timing::LimitAtLine),
+    ("D4_TRENDLINE_SUPPORT", Timing::LimitAtLine),
+    ("E5_EARLY_UPTREND_BOS", Timing::LineCross),
+    ("F4_ADVERSE_ABSORB_RECLAIM", Timing::CloseConfirm),
 ];
 
 /// The published facts' id of one `(setup, timing)`: the lower-cased setup + `_t1`…`_t6`
@@ -254,7 +281,7 @@ pub fn fact_id(setup: &str, timing: Timing) -> String {
 /// hits states, so a reader of the published facts names them without judging bars (the desk's
 /// setups screen, `plan/impl/STR-31-setups.md` §6). `tests::every_hit_states_its_catalog_row`
 /// holds every hit site of the judge to it.
-pub const SETUP_CATALOG: [(&str, Archetype, &str); 31] = [
+pub const SETUP_CATALOG: [(&str, Archetype, &str); 36] = [
     ("A1_52W_HIGH", Archetype::Breakout, "S04"),
     ("A2_BOX_BREAKOUT", Archetype::Breakout, "S04"),
     ("A3_CUP_HANDLE", Archetype::Breakout, "S04"),
@@ -286,6 +313,11 @@ pub const SETUP_CATALOG: [(&str, Archetype, &str); 31] = [
     ("F1_EPISODIC_PIVOT", Archetype::Event, "S08"),
     ("F2_POST_GAP_PULLBACK", Archetype::Event, "S08"),
     ("F3_GAPDOWN_RECLAIM", Archetype::Event, "S07"),
+    ("C7_FIB_618_RETRACE", Archetype::Pullback, "S12"),
+    ("C8_FVG_FILL", Archetype::Pullback, "S12"),
+    ("D4_TRENDLINE_SUPPORT", Archetype::Support, "S12"),
+    ("E5_EARLY_UPTREND_BOS", Archetype::Reversal, "S13"),
+    ("F4_ADVERSE_ABSORB_RECLAIM", Archetype::Event, "S14"),
 ];
 
 /// The [`SETUP_CATALOG`] row of `setup`: its archetype and playbook.
@@ -299,7 +331,7 @@ pub fn catalog(setup: &str) -> Option<(Archetype, &'static str)> {
 /// Each setup's chase cap in basis points of `E`: its package's (`plan/impl/STR-31-setups.md` §2 —
 /// the discovery rule's entry archetype: Breakout 300, Recovery 150, Pullback 100; golden
 /// `golden_setup_packages`). A setup's pairs all sit in one package.
-const SETUP_CHASE_BP: [(&str, u32); 31] = [
+const SETUP_CHASE_BP: [(&str, u32); 36] = [
     ("A1_52W_HIGH", 300),
     ("A2_BOX_BREAKOUT", 300),
     ("A3_CUP_HANDLE", 300),
@@ -331,6 +363,11 @@ const SETUP_CHASE_BP: [(&str, u32); 31] = [
     ("F1_EPISODIC_PIVOT", 300),
     ("F2_POST_GAP_PULLBACK", 300),
     ("F3_GAPDOWN_RECLAIM", 150),
+    ("C7_FIB_618_RETRACE", 100),
+    ("C8_FVG_FILL", 100),
+    ("D4_TRENDLINE_SUPPORT", 100),
+    ("E5_EARLY_UPTREND_BOS", 300),
+    ("F4_ADVERSE_ABSORB_RECLAIM", 150),
 ];
 
 /// The chase cap of `setup` in basis points of its entry line ([`SETUP_TIMINGS`]' setups; `None`
@@ -435,16 +472,19 @@ pub enum LineRole {
     HardStop,
     /// A moving average the setup is judged on: two of its values.
     Ma,
+    /// A Fibonacci retracement level of the leg the setup read (C7: F500, F786).
+    Fib,
 }
 
 impl LineRole {
-    pub const ALL: [LineRole; 6] = [
+    pub const ALL: [LineRole; 7] = [
         LineRole::Upper,
         LineRole::Lower,
         LineRole::Entry,
         LineRole::Invalidation,
         LineRole::HardStop,
         LineRole::Ma,
+        LineRole::Fib,
     ];
 
     pub const fn code(self) -> &'static str {
@@ -455,6 +495,7 @@ impl LineRole {
             LineRole::Invalidation => "INVALIDATION",
             LineRole::HardStop => "HARD_STOP",
             LineRole::Ma => "MA",
+            LineRole::Fib => "FIB",
         }
     }
 }
@@ -549,10 +590,14 @@ pub enum PivotLabel {
     GapDay,
     /// The low of a short window `X` sits on: E3, F3.
     RecentLow,
+    /// The lower high whose close-through was the change of character (E5).
+    Choch,
+    /// The session the adverse filing became known (F4).
+    EventDay,
 }
 
 impl PivotLabel {
-    pub const ALL: [PivotLabel; 24] = [
+    pub const ALL: [PivotLabel; 26] = [
         PivotLabel::High52w,
         PivotLabel::Pivot,
         PivotLabel::BaseLow,
@@ -577,6 +622,8 @@ impl PivotLabel {
         PivotLabel::ReclaimRef,
         PivotLabel::GapDay,
         PivotLabel::RecentLow,
+        PivotLabel::Choch,
+        PivotLabel::EventDay,
     ];
 
     pub const fn code(self) -> &'static str {
@@ -605,6 +652,8 @@ impl PivotLabel {
             PivotLabel::ReclaimRef => "RECLAIM_REF",
             PivotLabel::GapDay => "GAP_DAY",
             PivotLabel::RecentLow => "RECENT_LOW",
+            PivotLabel::Choch => "CHOCH",
+            PivotLabel::EventDay => "EVENT_DAY",
         }
     }
 }
@@ -949,6 +998,24 @@ pub const ABSENT_CAUSES: &[&str] = &[
     "NOT_GREEN_CLOSE",
     "WEAK_RECOVERY",
     "NOT_UNDER_PRIOR_LOW",
+    "NO_IMPULSE",
+    "NO_STRUCTURE_BREAK",
+    "NEW_HIGH_SINCE",
+    "RETRACE_TOO_DEEP",
+    "RETRACE_SHALLOW",
+    "NO_BULL_GAP",
+    "GAP_INVERTED",
+    "TRENDLINE_FLAT",
+    "NO_TRENDLINE",
+    "TOUCH_TOO_RECENT",
+    "NO_DOWN_STRUCTURE",
+    "NO_CHOCH",
+    "NO_HIGHER_LOW",
+    "EVENTS_UNSTATED",
+    "QUALITY_UNSTATED",
+    "QUALITY_FAILED",
+    "NO_ADVERSE_EVENT",
+    "NO_ABSORPTION",
 ];
 
 /// A pair whose structure stood on the judged bar but [`Ctx::hit`] dropped it — the desk's
@@ -1264,8 +1331,39 @@ impl Geo {
 /// [`daily::KRW_MONEY_FLOOR`]); `None` = none stated, and C6 is not judged (rule `.4`, decision
 /// D-5: no guessed conversion).
 pub fn scan(bars: &[Bar], days: &[i32], money_floor: Option<f64>) -> Vec<SetupHit> {
+    scan_in(bars, days, money_floor, &ScanContext::NONE)
+}
+
+/// What the judge reads beyond the bars (rule `.8`, FLOW-1018 §1-5) — F4 alone reads it.
+/// `None` = not supplied: F4 is absent with that cause, never judged on a guess.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScanContext<'a> {
+    /// The session dates (`Date32`) from which each adverse filing of the reduce categories
+    /// (`stock_strategy::disclosure` — capital reduction, unfaithful disclosure, rights issue,
+    /// dilutive bond; SEC 8-K 3.03 / 3.02) is known — the caller's point-in-time reading.
+    pub adverse_days: Option<&'a [i32]>,
+    /// The company passes the quality gate: the junk filter (FLOW-1018 §1-1) and the cash
+    /// quality (operating cash flow and operating profit over zero, STRATEGY §3-2a).
+    pub quality_ok: Option<bool>,
+}
+
+impl ScanContext<'_> {
+    /// Nothing beyond the bars.
+    pub const NONE: ScanContext<'static> = ScanContext {
+        adverse_days: None,
+        quality_ok: None,
+    };
+}
+
+/// [`scan`] with what the judge reads beyond the bars ([`ScanContext`]).
+pub fn scan_in(
+    bars: &[Bar],
+    days: &[i32],
+    money_floor: Option<f64>,
+    extra: &ScanContext,
+) -> Vec<SetupHit> {
     let mut sink = Hits(Vec::new());
-    judge(bars, days, money_floor, false, &mut sink);
+    judge(bars, days, money_floor, extra, false, &mut sink);
     sink.0
 }
 
@@ -1273,7 +1371,17 @@ pub fn scan(bars: &[Bar], days: &[i32], money_floor: Option<f64>) -> Vec<SetupHi
 /// judge's order — what [`scan`] judged and did not emit. Empty when the judge read nothing
 /// (fewer than 60 bars, no ATR) or every structure that stood became a hit.
 pub fn scan_misses(bars: &[Bar], days: &[i32], money_floor: Option<f64>) -> Vec<SetupMiss> {
-    judge(bars, days, money_floor, false, &mut Discard).0
+    scan_misses_in(bars, days, money_floor, &ScanContext::NONE)
+}
+
+/// [`scan_misses`] with what the judge reads beyond the bars ([`ScanContext`]).
+pub fn scan_misses_in(
+    bars: &[Bar],
+    days: &[i32],
+    money_floor: Option<f64>,
+    extra: &ScanContext,
+) -> Vec<SetupMiss> {
+    judge(bars, days, money_floor, extra, false, &mut Discard).0
 }
 
 /// [`scan_misses`] and why every other setup is not there ([`SetupAbsent`], in
@@ -1286,7 +1394,17 @@ pub fn scan_explain(
     days: &[i32],
     money_floor: Option<f64>,
 ) -> (Vec<SetupMiss>, Vec<SetupAbsent>) {
-    judge(bars, days, money_floor, true, &mut Discard)
+    scan_explain_in(bars, days, money_floor, &ScanContext::NONE)
+}
+
+/// [`scan_explain`] with what the judge reads beyond the bars ([`ScanContext`]).
+pub fn scan_explain_in(
+    bars: &[Bar],
+    days: &[i32],
+    money_floor: Option<f64>,
+    extra: &ScanContext,
+) -> (Vec<SetupMiss>, Vec<SetupAbsent>) {
+    judge(bars, days, money_floor, extra, true, &mut Discard)
 }
 
 /// The distinct setup codes of [`SETUP_TIMINGS`], in their order of first appearance.
@@ -1340,6 +1458,11 @@ fn setup_codes() -> Vec<&'static str> {
 /// | E4 | the judged bar / the swing low | — | MA: SMA200; `SWING_LOW` |
 /// | F1, F2 | the judged bar / the gap day | GAP | F2 MA: the EMA; `GAP_DAY` |
 /// | F3 | the judged bar / the 2-bar low | GAP | `RECENT_LOW` |
+/// | C7 | Hh's bar / X's bar (its zone's founding pivot, or L) | — | FIB: F500 and F786 from Hh; `SWING_LOW` (L), `SWING_HIGH` (Hh) |
+/// | C8 | the displacement bar | GAP: the gap to the judged bar | `BREAKOUT` (the displacement close) |
+/// | D4 | the judged bar / the swing low on the line | — | LOWER: the line over its window; `SWING_LOW` |
+/// | E5 | Hc's bar / HL's bar | — | `CHOCH` (LH), `SWING_LOW` (LL, HL), `SWING_HIGH` (Hc) |
+/// | F4 | Hm's bar / X's bar | — | `EVENT_DAY`, `SWING_LOW` (L*, L2), `SWING_HIGH` (Hm) |
 ///
 /// A detector that reports a level but not its bar (A1's 52-week high, A3, E3) is anchored on the
 /// last bar of the window it read whose high (low) equals that level exactly — a bar that printed
@@ -1350,8 +1473,18 @@ pub fn scan_with_geometry(
     days: &[i32],
     money_floor: Option<f64>,
 ) -> Vec<GeometryHit> {
+    scan_with_geometry_in(bars, days, money_floor, &ScanContext::NONE)
+}
+
+/// [`scan_with_geometry`] with what the judge reads beyond the bars ([`ScanContext`]).
+pub fn scan_with_geometry_in(
+    bars: &[Bar],
+    days: &[i32],
+    money_floor: Option<f64>,
+    extra: &ScanContext,
+) -> Vec<GeometryHit> {
     let mut sink = WithGeometry(Vec::new());
-    judge(bars, days, money_floor, false, &mut sink);
+    judge(bars, days, money_floor, extra, false, &mut sink);
     sink.0
 }
 
@@ -1383,6 +1516,7 @@ fn judge<K: Sink>(
     bars: &[Bar],
     days: &[i32],
     money_floor: Option<f64>,
+    extra: &ScanContext,
     explain: bool,
     sink: &mut K,
 ) -> (Vec<SetupMiss>, Vec<SetupAbsent>) {
@@ -2726,6 +2860,413 @@ fn judge<K: Sink>(
                 ),
             }
         });
+    }
+    // ── FLOW-1018 setups (rule `.8`, 2026-10-18 — 정민님 10-18 #2) ──
+    // One pivot rule (the zigzag every setup here reads, over the bars before the judged one).
+    let swings = pyf::detect_swings(&s.b[..t], &SwingParams::default());
+    let active_supports: Vec<&Zone> = supports
+        .iter()
+        .copied()
+        .filter(|z| z.state == ZoneState::Active)
+        .collect();
+    // C7 Fibonacci 0.618 retracement (Fischer 1993, Murphy 1999 — the level `Hh − r (Hh − L)` of
+    // the last completed up-leg; LuxAlgo `fib-retracement` for the anchors): in the pullback
+    // uptrend, the latest confirmed swing is a high Hh over the swing high before it (a structure
+    // break), its leg from the confirmed swing low L between them at least `C7_IMPULSE_ATR` ATR
+    // long, no high over Hh and no close under F786 less the buffer since Hh, the close back at or
+    // under F500 + READY_ATR ATR. E = F618; X = the nearest structure under F618 within the leg —
+    // the highest ACTIVE support zone bottom in [L, F618), else L (STRATEGY §4-1: X is a
+    // structure, never a bare ratio — F786 is drawn, not traded).
+    match swings.as_slice() {
+        [.., ph, l, h] if ph.kind == Kind::High && l.kind == Kind::Low && h.kind == Kind::High => {
+            let up = uptrend(&s, t);
+            let range = h.price - l.price;
+            let fib = |r: f64| h.price - r * range;
+            let (f500, f618, f786) = (fib(0.5), fib(C7_RATIO), fib(0.786));
+            let broke = h.price > ph.price;
+            let long = range >= C7_IMPULSE_ATR * atr;
+            let no_new_high = s.max_h(h.idx + 1, t) <= h.price;
+            let held = (h.idx + 1..=t).all(|i| s.c(i) >= f786 * (1.0 - X_BUFFER));
+            let back = ctx.c <= f500 + READY_ATR * atr;
+            if up && broke && long && no_new_high && held && back {
+                let zone = active_supports
+                    .iter()
+                    .filter(|z| {
+                        let lo = to_f64(z.lo);
+                        lo >= l.price && lo < f618
+                    })
+                    .max_by(|a, b| to_f64(a.lo).total_cmp(&to_f64(b.lo)));
+                let (x, x_at) = zone.map_or((l.price, l.idx), |z| (to_f64(z.lo), z.created_idx));
+                sink.emit(
+                    ctx.hit(
+                        "C7_FIB_618_RETRACE",
+                        A::Pullback,
+                        "S12",
+                        T::LimitAtLine,
+                        f618,
+                        x,
+                        false,
+                    ),
+                    |hit| {
+                        Geo::new(hit, t, h.idx, x_at)
+                            .line(LineRole::Fib, (h.idx, f500), (t, f500))
+                            .line(LineRole::Fib, (h.idx, f786), (t, f786))
+                            .pivot(Some(l.idx), l.price, PivotLabel::SwingLow)
+                            .pivot(Some(h.idx), h.price, PivotLabel::SwingHigh)
+                            .done()
+                    },
+                );
+            } else if ctx.explain {
+                let cause = if up {
+                    first_failed(
+                        &[
+                            (broke, "NO_STRUCTURE_BREAK"),
+                            (long, "NO_IMPULSE"),
+                            (no_new_high, "NEW_HIGH_SINCE"),
+                            (held, "RETRACE_TOO_DEEP"),
+                        ],
+                        "RETRACE_SHALLOW",
+                    )
+                } else {
+                    trend_cause(&s, t, true)
+                };
+                ctx.absent("C7_FIB_618_RETRACE", cause, || {
+                    format!(
+                        "leg L {:.2} (bar {}) to Hh {:.2} (bar {}), {:.2} ATR (need {C7_IMPULSE_ATR}); prior swing high {:.2}; F500 {f500:.2}, F618 {f618:.2}, F786 {f786:.2}; close {:.2}",
+                        l.price,
+                        l.idx,
+                        h.price,
+                        h.idx,
+                        range / atr,
+                        ph.price,
+                        ctx.c
+                    )
+                });
+            }
+        }
+        _ => ctx.absent("C7_FIB_618_RETRACE", "NO_IMPULSE", || {
+            format!(
+                "{} confirmed swings: they do not end with a high, a low and a high (no completed up-leg)",
+                swings.len()
+            )
+        }),
+    }
+    // C8 fair-value gap fill (ICT — Huddleston; `structure::fvg` is the definition and its
+    // completed-bar timing; LuxAlgo `fair-value-gap` for the entry at the consequent encroachment
+    // and the invalidation past the far edge): in the pullback uptrend, the latest bullish gap
+    // confirmed within `C8_GAP_LOOKBACK` bars, at least `C8_MIN_GAP_ATR` ATR wide, not inverted (no
+    // close under its low since), whose displacement bar closed over the confirmed swing high
+    // before it (the significance filter: a gap that broke structure). E = its midpoint, X = its
+    // low.
+    match chart_gaps(bars, 14, C8_MIN_GAP_ATR) {
+        Ok(gaps) => {
+            let up = uptrend(&s, t);
+            let recent: Vec<&FairValueGap> = gaps
+                .iter()
+                .filter(|g| g.direction == Bias::Bull && g.confirmed_idx + C8_GAP_LOOKBACK >= t)
+                .collect();
+            let live: Vec<&FairValueGap> = recent
+                .iter()
+                .copied()
+                .filter(|g| g.invalidated_idx.is_none())
+                .collect();
+            let broke_structure = |g: &FairValueGap| {
+                pyf::detect_swings(&s.b[..g.created_idx], &SwingParams::default())
+                    .iter()
+                    .rev()
+                    .find(|w| w.kind == Kind::High)
+                    .is_some_and(|w| s.c(g.created_idx) > w.price)
+            };
+            let gap = live.iter().rev().copied().find(|g| broke_structure(g));
+            if up && let Some(g) = gap {
+                let (lo, hi) = (to_f64(g.lo), to_f64(g.hi));
+                let ce = (lo + hi) / 2.0;
+                sink.emit(
+                    ctx.hit(
+                        "C8_FVG_FILL",
+                        A::Pullback,
+                        "S12",
+                        T::LimitAtLine,
+                        ce,
+                        lo,
+                        false,
+                    ),
+                    |hit| {
+                        Geo::new(hit, t, g.created_idx, g.created_idx)
+                            .rect(BoxRole::Gap, g.created_idx, t, lo, hi)
+                            .pivot(
+                                Some(g.created_idx),
+                                s.c(g.created_idx),
+                                PivotLabel::Breakout,
+                            )
+                            .done()
+                    },
+                );
+            } else if ctx.explain {
+                let cause = if !up {
+                    trend_cause(&s, t, true)
+                } else if recent.is_empty() {
+                    "NO_BULL_GAP"
+                } else if live.is_empty() {
+                    "GAP_INVERTED"
+                } else {
+                    "NO_STRUCTURE_BREAK"
+                };
+                ctx.absent("C8_FVG_FILL", cause, || {
+                    format!(
+                        "{} bullish gaps of at least {C8_MIN_GAP_ATR} ATR in the last {C8_GAP_LOOKBACK} bars, {} not inverted, none whose displacement close broke the swing high before it; {}",
+                        recent.len(),
+                        live.len(),
+                        trend_detail(&s, t)
+                    )
+                });
+            }
+        }
+        Err(e) => ctx.absent("C8_FVG_FILL", "DETECTOR_ERROR", || {
+            format!("chart_gaps: {e}")
+        }),
+    }
+    // D4 trendline support (Edwards & Magee; `structure::trendline` — same-side pivot pairs, at
+    // least three touches, un-penetrated, the as-of projection one bar on): the rising support line
+    // of the last `lookback_bars` bars, the judged close at or over the line less its touch
+    // tolerance, the latest confirmed swing low on the line (within the tolerance) at least
+    // `D4_TOUCH_GAP` bars back. E = the projection one bar on; X = that swing low.
+    let fit = match wilder_atr(bars, 14) {
+        Ok(Some(a)) => compute_trendlines(bars, bars[t].close(), a, None),
+        Ok(None) => Ok(None),
+        Err(e) => Err(e),
+    };
+    match fit {
+        Ok(Some(TrendlineResult {
+            support_fit: Some(f),
+            ..
+        })) if f.slope > 0.0 => {
+            let p = TrendlineParams::default();
+            let w0 = bars.len() - bars.len().min(p.lookback_bars);
+            let at = |i: usize| f.intercept + f.slope * (i - w0) as f64;
+            let tol = p.touch_tol_atr_mult * atr;
+            let e = to_f64(f.value);
+            let on_line = ctx.c >= at(t) - tol;
+            let pivot = swings
+                .iter()
+                .rev()
+                .find(|w| w.kind == Kind::Low && w.idx >= w0 && (w.price - at(w.idx)).abs() <= tol);
+            let aged = pivot.is_some_and(|w| t - w.idx >= D4_TOUCH_GAP);
+            if on_line
+                && aged
+                && let Some(w) = pivot
+            {
+                sink.emit(
+                    ctx.hit(
+                        "D4_TRENDLINE_SUPPORT",
+                        A::Support,
+                        "S12",
+                        T::LimitAtLine,
+                        e,
+                        w.price,
+                        false,
+                    ),
+                    |hit| {
+                        Geo::new(hit, t, t, w.idx)
+                            .line(LineRole::Lower, (w0, at(w0)), (t, at(t)))
+                            .pivot(Some(w.idx), w.price, PivotLabel::SwingLow)
+                            .done()
+                    },
+                );
+            } else if ctx.explain {
+                let cause = if !on_line {
+                    "CLOSES_OUTSIDE"
+                } else if pivot.is_none() {
+                    "NO_PIVOT"
+                } else {
+                    "TOUCH_TOO_RECENT"
+                };
+                ctx.absent("D4_TRENDLINE_SUPPORT", cause, || {
+                    format!(
+                        "line {:.2} at the judged bar, {e:.2} one bar on, slope {:.4}/bar, {} touches; close {:.2}, tolerance {tol:.2}; last swing low on it {}",
+                        at(t),
+                        f.slope,
+                        f.touches,
+                        ctx.c,
+                        pivot.map_or("none".to_string(), |w| format!(
+                            "{:.2} at bar {} ({} bars back, need {D4_TOUCH_GAP})",
+                            w.price,
+                            w.idx,
+                            t - w.idx
+                        ))
+                    )
+                });
+            }
+        }
+        Ok(Some(r)) => {
+            let cause = if r.support_fit.is_some() {
+                "TRENDLINE_FLAT"
+            } else {
+                "NO_TRENDLINE"
+            };
+            ctx.absent("D4_TRENDLINE_SUPPORT", cause, || {
+                format!(
+                    "support line {}",
+                    r.support_fit.map_or("absent".to_string(), |f| format!(
+                        "slope {:.4}/bar",
+                        f.slope
+                    ))
+                )
+            });
+        }
+        Ok(None) => ctx.absent("D4_TRENDLINE_SUPPORT", "NO_TRENDLINE", || {
+            "no ATR or too few bars for a trendline".to_string()
+        }),
+        Err(e) => ctx.absent("D4_TRENDLINE_SUPPORT", "DETECTOR_ERROR", || {
+            format!("compute_trendlines: {e}")
+        }),
+    }
+    // E5 early uptrend (상승초입 — Weinstein 1988 stage 1 → 2; Dow's trend change; LuxAlgo
+    // `change-of-character`: a lone CHoCH is a warning, the entry is the break of structure after
+    // the first higher low): the confirmed swings end high H0, low L0, high LH, low LL, high Hc,
+    // low HL with LH under H0 and LL under L0 (a down structure), a close over LH between LL and Hc
+    // (the CHoCH, a body close), HL over LL (the first higher low), and no close over Hc since HL.
+    // E = Hc (T2: the break of structure in the new direction), X = HL.
+    match swings.as_slice() {
+        [.., h0, l0, lh, ll, hc, hl]
+            if [h0, lh, hc].iter().all(|w| w.kind == Kind::High)
+                && [l0, ll, hl].iter().all(|w| w.kind == Kind::Low) =>
+        {
+            let down = lh.price < h0.price && ll.price < l0.price;
+            let choch = (ll.idx + 1..=hc.idx).any(|i| s.c(i) > lh.price);
+            let higher_low = hl.price > ll.price;
+            let fresh = (hl.idx + 1..t).all(|i| s.c(i) <= hc.price);
+            if down && choch && higher_low && fresh {
+                sink.emit(
+                    ctx.hit(
+                        "E5_EARLY_UPTREND_BOS",
+                        A::Reversal,
+                        "S13",
+                        T::LineCross,
+                        hc.price,
+                        hl.price,
+                        ctx.c > hc.price,
+                    ),
+                    |hit| {
+                        Geo::new(hit, t, hc.idx, hl.idx)
+                            .pivot(Some(lh.idx), lh.price, PivotLabel::Choch)
+                            .pivot(Some(ll.idx), ll.price, PivotLabel::SwingLow)
+                            .pivot(Some(hc.idx), hc.price, PivotLabel::SwingHigh)
+                            .pivot(Some(hl.idx), hl.price, PivotLabel::SwingLow)
+                            .done()
+                    },
+                );
+            } else if ctx.explain {
+                let cause = first_failed(
+                    &[
+                        (down, "NO_DOWN_STRUCTURE"),
+                        (choch, "NO_CHOCH"),
+                        (higher_low, "NO_HIGHER_LOW"),
+                    ],
+                    "BREAKOUT_NOT_FRESH",
+                );
+                ctx.absent("E5_EARLY_UPTREND_BOS", cause, || {
+                    format!(
+                        "highs H0 {:.2}, LH {:.2}, Hc {:.2}; lows L0 {:.2}, LL {:.2}, HL {:.2}; a close over LH between LL and Hc: {choch}; close {:.2}",
+                        h0.price, lh.price, hc.price, l0.price, ll.price, hl.price, ctx.c
+                    )
+                });
+            }
+        }
+        _ => ctx.absent("E5_EARLY_UPTREND_BOS", "NO_DOWN_STRUCTURE", || {
+            format!(
+                "{} confirmed swings: not six alternating ones ending on a low",
+                swings.len()
+            )
+        }),
+    }
+    // F4 adverse-news absorption reclaim (FLOW-1018 §1-5; Wyckoff's absorption, test and sign of
+    // strength): an adverse filing of the reduce categories known on a session within the last
+    // `F4_EVENT_SESSIONS` sessions (`ScanContext::adverse_days`), a company that passes the quality
+    // gate (`ScanContext::quality_ok` — the junk filter and the cash quality, FLOW §1-1), and after
+    // the event the confirmed swings low L*, high Hm, low L2 with L2 over L* and no close over Hm
+    // since L2. E = Hm (T3: a D1 close over it); X = L* while the stop on it fits the zone setups'
+    // cap, else L2 (rule `.5`, as `zone_x`).
+    match (extra.adverse_days, extra.quality_ok) {
+        (None, _) => ctx.absent("F4_ADVERSE_ABSORB_RECLAIM", "EVENTS_UNSTATED", || {
+            "no adverse filing feed was given to the judge".to_string()
+        }),
+        (Some(_), None) => ctx.absent("F4_ADVERSE_ABSORB_RECLAIM", "QUALITY_UNSTATED", || {
+            "the quality gate (junk filter and cash quality) was not given".to_string()
+        }),
+        (Some(_), Some(false)) => ctx.absent("F4_ADVERSE_ABSORB_RECLAIM", "QUALITY_FAILED", || {
+            "the company fails the quality gate".to_string()
+        }),
+        (Some(adverse), Some(true)) => {
+            let known = adverse.iter().copied().filter(|&d| d <= days[t]).max();
+            let i0 = known.and_then(|d| days.iter().position(|&day| day >= d));
+            let after: Vec<pyf::Swing> = match i0 {
+                Some(i0) if t - i0 <= F4_EVENT_SESSIONS => {
+                    swings.iter().copied().filter(|w| w.idx >= i0).collect()
+                }
+                _ => Vec::new(),
+            };
+            let shaped = after
+                .iter()
+                .position(|w| w.kind == Kind::Low)
+                .and_then(|k| match after.get(k..k + 3) {
+                    Some(&[a, b, c]) if b.kind == Kind::High && c.kind == Kind::Low => {
+                        Some((a, b, c))
+                    }
+                    _ => None,
+                });
+            match shaped {
+                Some((l1, hm, l2))
+                    if l2.price > l1.price && (l2.idx + 1..t).all(|i| s.c(i) <= hm.price) =>
+                {
+                    let cap = f64::from(ZONE_STOP_WIDTH_CAP_PPM) / 1_000_000.0;
+                    let fits = |x: f64| hm.price - (x - H_ATR * atr) <= cap * hm.price;
+                    let (x, x_at) = if fits(l1.price) {
+                        (l1.price, l1.idx)
+                    } else {
+                        (l2.price, l2.idx)
+                    };
+                    let event_at = i0.unwrap_or(l1.idx);
+                    sink.emit(
+                        ctx.hit(
+                            "F4_ADVERSE_ABSORB_RECLAIM",
+                            A::Event,
+                            "S14",
+                            T::CloseConfirm,
+                            hm.price,
+                            x,
+                            ctx.c >= hm.price,
+                        ),
+                        |hit| {
+                            Geo::new(hit, t, hm.idx, x_at)
+                                .pivot(Some(event_at), s.c(event_at), PivotLabel::EventDay)
+                                .pivot(Some(l1.idx), l1.price, PivotLabel::SwingLow)
+                                .pivot(Some(hm.idx), hm.price, PivotLabel::SwingHigh)
+                                .pivot(Some(l2.idx), l2.price, PivotLabel::SwingLow)
+                                .done()
+                        },
+                    );
+                }
+                _ if ctx.explain => {
+                    let cause = match (i0, shaped) {
+                        (None, _) => "NO_ADVERSE_EVENT",
+                        (Some(i0), _) if t - i0 > F4_EVENT_SESSIONS => "NO_ADVERSE_EVENT",
+                        (_, None) => "NO_ABSORPTION",
+                        (_, Some((l1, _, l2))) if l2.price <= l1.price => "NO_HIGHER_LOW",
+                        _ => "BREAKOUT_NOT_FRESH",
+                    };
+                    ctx.absent("F4_ADVERSE_ABSORB_RECLAIM", cause, || {
+                        format!(
+                            "latest adverse filing known on day {}; event bar {}; {} confirmed swings after it (need a low, a high and a higher low within {F4_EVENT_SESSIONS} sessions)",
+                            known.map_or("none".to_string(), |d| d.to_string()),
+                            i0.map_or("none".to_string(), |i| i.to_string()),
+                            after.len()
+                        )
+                    });
+                }
+                _ => {}
+            }
+        }
     }
     ctx.into_explained()
 }
@@ -4359,5 +4900,299 @@ mod tests {
         labels.sort_unstable();
         labels.dedup();
         assert_eq!(labels.len(), PivotLabel::ALL.len());
+    }
+
+    // ── rule `.8` (FLOW-1018 §1-2): the owner's 10-18 setups ──
+
+    /// Bars through `knots` `(bar, close)`: closes linear between the knots, each bar opening at
+    /// the close before it, its high and low 0.3 % over and under its body.
+    fn path_rows(knots: &[(usize, f64)]) -> Vec<(f64, f64, f64, f64, f64)> {
+        let last = knots.last().expect("knots").0;
+        let mut closes = vec![0.0; last + 1];
+        for w in knots.windows(2) {
+            let ((i0, c0), (i1, c1)) = (w[0], w[1]);
+            for (i, close) in closes.iter_mut().enumerate().take(i1 + 1).skip(i0) {
+                *close = c0 + (c1 - c0) * (i - i0) as f64 / (i1 - i0) as f64;
+            }
+        }
+        let mut rows = Vec::with_capacity(closes.len());
+        let mut open = closes[0];
+        for &close in &closes {
+            rows.push((
+                open,
+                open.max(close) * 1.003,
+                open.min(close) * 0.997,
+                close,
+                1.0e6,
+            ));
+            open = close;
+        }
+        rows
+    }
+
+    fn hit_of<'h>(hits: &'h [GeometryHit], setup: &str) -> Option<&'h GeometryHit> {
+        hits.iter().find(|g| g.hit.setup == setup)
+    }
+
+    fn cause_of(absent: &[SetupAbsent], setup: &str) -> Option<&'static str> {
+        absent.iter().find(|a| a.setup == setup).map(|a| a.cause)
+    }
+
+    fn pivot_prices(g: &SetupGeometry, label: PivotLabel) -> Vec<f64> {
+        g.pivots
+            .iter()
+            .filter(|p| p.label == label)
+            .map(|p| p.price)
+            .collect()
+    }
+
+    /// Rule `.8`: the five pairs are appended after D3 — every earlier pair keeps its index (the
+    /// lake's columns and the runner's facts are keyed on them).
+    #[test]
+    fn the_10_18_pairs_are_appended_after_d3() {
+        assert_eq!(
+            SETUP_TIMINGS[32],
+            ("D3_DOWNTREND_SUPPORT_LADDER", Timing::LimitAtLine)
+        );
+        assert_eq!(
+            SETUP_TIMINGS[33..],
+            [
+                ("C7_FIB_618_RETRACE", Timing::LimitAtLine),
+                ("C8_FVG_FILL", Timing::LimitAtLine),
+                ("D4_TRENDLINE_SUPPORT", Timing::LimitAtLine),
+                ("E5_EARLY_UPTREND_BOS", Timing::LineCross),
+                ("F4_ADVERSE_ABSORB_RECLAIM", Timing::CloseConfirm),
+            ]
+        );
+        assert_eq!(
+            fact_id("E5_EARLY_UPTREND_BOS", Timing::LineCross),
+            "e5_early_uptrend_bos_t2"
+        );
+        assert_eq!(
+            catalog("C7_FIB_618_RETRACE"),
+            Some((Archetype::Pullback, "S12"))
+        );
+        assert_eq!(
+            catalog("F4_ADVERSE_ABSORB_RECLAIM"),
+            Some((Archetype::Event, "S14"))
+        );
+    }
+
+    /// C7: an up-leg L → Hh that broke the swing high before it, pulled back to F500 — E is the
+    /// leg's 0.618 retracement and X a structure under it within the leg (never F786, a ratio).
+    #[test]
+    fn c7_fib_e_is_618_x_is_the_structure_below() {
+        let rows = path_rows(&[
+            (0, 50.0),
+            (180, 95.0),
+            (189, 100.0),
+            (199, 94.0),
+            (214, 130.0),
+            (229, 112.0),
+        ]);
+        let (bars, days) = bars_of(&rows);
+        let hits = scan_with_geometry(&bars, &days, None);
+        let g = hit_of(&hits, "C7_FIB_618_RETRACE").expect("a C7 setup");
+        let low = pivot_prices(&g.geometry, PivotLabel::SwingLow)[0];
+        let high = pivot_prices(&g.geometry, PivotLabel::SwingHigh)[0];
+        let f618 = high - C7_RATIO * (high - low);
+        let f786 = high - 0.786 * (high - low);
+        assert!((g.hit.entry - f618).abs() < 1e-9, "E = F618");
+        assert!(
+            g.hit.invalidation >= low && g.hit.invalidation < g.hit.entry,
+            "X is a structure in [L, F618)"
+        );
+        assert!(
+            g.geometry
+                .lines
+                .iter()
+                .any(|l| l.role == LineRole::Fib && (l.from.level - f786).abs() < 1e-9),
+            "F786 is drawn"
+        );
+        assert_eq!(g.hit.timing, Timing::LimitAtLine);
+    }
+
+    /// C7: a leg whose high stayed under the swing high before it broke no structure.
+    #[test]
+    fn c7_needs_a_structure_break() {
+        let rows = path_rows(&[
+            (0, 50.0),
+            (180, 95.0),
+            (189, 110.0),
+            (199, 94.0),
+            (214, 106.0),
+            (229, 100.0),
+        ]);
+        let (bars, days) = bars_of(&rows);
+        let (_, absent) = scan_explain(&bars, &days, None);
+        assert_eq!(
+            cause_of(&absent, "C7_FIB_618_RETRACE"),
+            Some("NO_STRUCTURE_BREAK")
+        );
+    }
+
+    /// C8: a bullish gap whose displacement close broke the swing high before it, revisited —
+    /// E is the gap's midpoint, X its low.
+    #[test]
+    fn c8_fvg_entry_is_the_midpoint_x_the_low() {
+        let mut rows = path_rows(&[(0, 50.0), (200, 100.0), (208, 94.0), (214, 95.0)]);
+        rows.push((95.0, 96.0, 94.8, 95.8, 1.0e6));
+        rows.push((95.8, 104.5, 95.7, 104.0, 3.0e6));
+        rows.push((104.0, 106.0, 99.0, 105.0, 1.5e6));
+        let tail = path_rows(&[(0, 105.0), (12, 98.0)]);
+        rows.extend(tail.into_iter().skip(1));
+        let (bars, days) = bars_of(&rows);
+        let hits = scan_with_geometry(&bars, &days, None);
+        let g = hit_of(&hits, "C8_FVG_FILL").expect("a C8 setup");
+        assert!(
+            (g.hit.invalidation - 96.0).abs() < 1e-9,
+            "X = the gap's low"
+        );
+        assert!((g.hit.entry - 97.5).abs() < 1e-9, "E = the gap's midpoint");
+        assert!(g.geometry.boxes.iter().any(|b| b.role == BoxRole::Gap));
+    }
+
+    /// C8: a gap closed through (inverted) is no setup.
+    #[test]
+    fn c8_an_inverted_gap_is_no_setup() {
+        let mut rows = path_rows(&[(0, 50.0), (200, 100.0), (208, 94.0), (214, 95.0)]);
+        rows.push((95.0, 96.0, 94.8, 95.8, 1.0e6));
+        rows.push((95.8, 104.5, 95.7, 104.0, 3.0e6));
+        rows.push((104.0, 106.0, 99.0, 105.0, 1.5e6));
+        let tail = path_rows(&[(0, 105.0), (12, 95.0)]);
+        rows.extend(tail.into_iter().skip(1));
+        let (bars, days) = bars_of(&rows);
+        assert!(hit_of(&scan_with_geometry(&bars, &days, None), "C8_FVG_FILL").is_none());
+    }
+
+    /// D4: a rising line through five lows, revisited — E is the kernel's projection one bar on,
+    /// X the latest swing low on the line.
+    #[test]
+    fn d4_trendline_e_is_the_projection_x_the_last_touch() {
+        let line = |i: usize| 80.0 + 0.1 * i as f64;
+        let mut knots = vec![(0, 100.0)];
+        for p in [60_usize, 80, 100, 120, 140] {
+            knots.push((p, line(p) + 0.3));
+            knots.push((p + 10, line(p + 10) * 1.08));
+        }
+        knots.push((160, line(160) + 0.3));
+        let mut rows = path_rows(&knots);
+        for p in [60_usize, 80, 100, 120, 140] {
+            rows[p].2 = line(p);
+        }
+        let (bars, days) = bars_of(&rows);
+        let atr = wilder_atr(&bars, 14).expect("atr").expect("an atr");
+        let fit = compute_trendlines(&bars, bars[160].close(), atr, None)
+            .expect("trendlines")
+            .and_then(|r| r.support_fit)
+            .expect("a support line");
+        let hits = scan_with_geometry(&bars, &days, None);
+        let g = hit_of(&hits, "D4_TRENDLINE_SUPPORT").expect("a D4 setup");
+        assert!(
+            (g.hit.entry - to_f64(fit.value)).abs() < 1e-9,
+            "E = the projection"
+        );
+        assert!(
+            (g.hit.invalidation - line(140)).abs() < 0.02,
+            "X = the swing low at bar 140"
+        );
+    }
+
+    /// E5: a down structure, the change of character, the first higher low — E is the CHoCH leg's
+    /// high (the break of structure to come), X the higher low.
+    #[test]
+    fn e5_fires_on_the_break_after_the_first_higher_low() {
+        let rows = path_rows(&[
+            (0, 100.0),
+            (10, 120.0),
+            (20, 105.0),
+            (30, 115.0),
+            (40, 95.0),
+            (50, 118.0),
+            (60, 108.0),
+            (70, 117.0),
+        ]);
+        let (bars, days) = bars_of(&rows);
+        let hits = scan_with_geometry(&bars, &days, None);
+        let g = hit_of(&hits, "E5_EARLY_UPTREND_BOS").expect("an E5 setup");
+        let highs = pivot_prices(&g.geometry, PivotLabel::SwingHigh);
+        let lows = pivot_prices(&g.geometry, PivotLabel::SwingLow);
+        assert_eq!(highs, [g.hit.entry], "E = Hc");
+        assert_eq!(lows.last(), Some(&g.hit.invalidation), "X = HL");
+        assert_eq!(pivot_prices(&g.geometry, PivotLabel::Choch).len(), 1);
+        assert_eq!(g.hit.timing, Timing::LineCross);
+    }
+
+    /// E5: a lone change of character with no higher low after it is a warning, not a setup.
+    #[test]
+    fn e5_a_choch_alone_is_not_a_setup() {
+        let rows = path_rows(&[
+            (0, 100.0),
+            (10, 120.0),
+            (20, 105.0),
+            (30, 115.0),
+            (40, 95.0),
+            (50, 118.0),
+            (60, 93.0),
+            (70, 99.0),
+        ]);
+        let (bars, days) = bars_of(&rows);
+        let (_, absent) = scan_explain(&bars, &days, None);
+        assert!(
+            hit_of(
+                &scan_with_geometry(&bars, &days, None),
+                "E5_EARLY_UPTREND_BOS"
+            )
+            .is_none()
+        );
+        assert!(cause_of(&absent, "E5_EARLY_UPTREND_BOS").is_some());
+    }
+
+    /// F4 reads the adverse filings and the quality gate (`ScanContext`): without them it is
+    /// absent with the cause; with them, after the event a low, a high and a higher low — E is
+    /// that high and X the post-news low unless the stop on it is wider than the cap (then the
+    /// higher low).
+    #[test]
+    fn f4_needs_the_event_and_the_quality_then_the_absorption() {
+        let rows = path_rows(&[
+            (0, 50.0),
+            (150, 100.0),
+            (158, 85.0),
+            (162, 93.0),
+            (165, 88.0),
+            (170, 92.8),
+        ]);
+        let (bars, days) = bars_of(&rows);
+        let (_, absent) = scan_explain(&bars, &days, None);
+        assert_eq!(
+            cause_of(&absent, "F4_ADVERSE_ABSORB_RECLAIM"),
+            Some("EVENTS_UNSTATED")
+        );
+        let event = [days[151]];
+        let failed = ScanContext {
+            adverse_days: Some(&event),
+            quality_ok: Some(false),
+        };
+        let (_, absent) = scan_explain_in(&bars, &days, None, &failed);
+        assert_eq!(
+            cause_of(&absent, "F4_ADVERSE_ABSORB_RECLAIM"),
+            Some("QUALITY_FAILED")
+        );
+        let good = ScanContext {
+            adverse_days: Some(&event),
+            quality_ok: Some(true),
+        };
+        let hits = scan_with_geometry_in(&bars, &days, None, &good);
+        let g = hit_of(&hits, "F4_ADVERSE_ABSORB_RECLAIM").expect("an F4 setup");
+        let lows = pivot_prices(&g.geometry, PivotLabel::SwingLow);
+        let highs = pivot_prices(&g.geometry, PivotLabel::SwingHigh);
+        assert_eq!(highs, [g.hit.entry], "E = the high between the lows");
+        assert!(
+            lows.contains(&g.hit.invalidation),
+            "X is one of the two lows"
+        );
+        assert!(lows[1] > lows[0], "a higher low");
+        assert_eq!(pivot_prices(&g.geometry, PivotLabel::EventDay).len(), 1);
+        assert_eq!(scan_in(&bars, &days, None, &good).len(), hits.len());
     }
 }

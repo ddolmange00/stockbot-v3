@@ -42,7 +42,7 @@ use stock_strategy::registry::policy::{
 
 /// The contract's table (`plan/impl/STR-31-setups.md` §2), rule by rule, in
 /// its order.
-const TABLE: [(&str, &[(&str, Timing)]); 8] = [
+const TABLE: [(&str, &[(&str, Timing)]); 11] = [
     (
         "D1_SETUPS_BREAKOUT_V1",
         &[
@@ -98,6 +98,23 @@ const TABLE: [(&str, &[(&str, Timing)]); 8] = [
     (
         "D1_SETUPS_EVENT_V1",
         &[("F1_EPISODIC_PIVOT", T1), ("F2_POST_GAP_PULLBACK", T4)],
+    ),
+    // FLOW-1018 §1-2 (rule scan-setups.2026-10-18.8): one rule per new package.
+    (
+        "D1_SETUPS_STRUCTURE_PULLBACK_V1",
+        &[
+            ("C7_FIB_618_RETRACE", T4),
+            ("C8_FVG_FILL", T4),
+            ("D4_TRENDLINE_SUPPORT", T4),
+        ],
+    ),
+    (
+        "D1_SETUPS_EARLY_UPTREND_V1",
+        &[("E5_EARLY_UPTREND_BOS", T2)],
+    ),
+    (
+        "D1_SETUPS_ADVERSE_ABSORB_V1",
+        &[("F4_ADVERSE_ABSORB_RECLAIM", T3)],
     ),
 ];
 
@@ -298,7 +315,7 @@ fn incompatible(source: &str) -> (String, String, String, String) {
 #[test]
 fn eight_rules_partition_the_33_pairs() {
     let rules = v1_rules();
-    assert_eq!(rules.len(), 8);
+    assert_eq!(rules.len(), 11);
     for (rule, (id, pairs)) in rules.iter().zip(TABLE) {
         assert_eq!(rule.id(), id);
         assert_eq!(rule.pairs(), pairs, "{id}");
@@ -312,7 +329,7 @@ fn eight_rules_partition_the_33_pairs() {
             );
         }
     }
-    assert_eq!(owner.len(), 33);
+    assert_eq!(owner.len(), 38);
     for pair in SETUP_TIMINGS {
         assert!(owner.contains_key(&pair), "{pair:?} has no rule");
     }
@@ -359,14 +376,14 @@ fn the_v2_rules_drop_the_adverse_pairs_and_the_deployed_set_owns_31() {
         .into_iter()
         .filter(|rule| !rule.id().ends_with("_V1") || !replaced.contains(rule.id()))
         .collect();
-    assert_eq!(active.len(), 8);
+    assert_eq!(active.len(), 11);
     let mut owner: BTreeMap<(&str, Timing), &str> = BTreeMap::new();
     for rule in &active {
         for &pair in rule.pairs() {
             assert!(owner.insert(pair, rule.id()).is_none(), "{pair:?} twice");
         }
     }
-    assert_eq!(owner.len(), 31);
+    assert_eq!(owner.len(), 36);
     let dropped: BTreeSet<(&str, Timing)> = V2_DROPS.iter().map(|(_, _, pair)| *pair).collect();
     for pair in SETUP_TIMINGS {
         assert_eq!(
@@ -385,7 +402,7 @@ fn d3_and_c5_are_rule_3s() {
         SETUP_TIMINGS.contains(&D3),
         "stock-data lists D3_DOWNTREND_SUPPORT_LADDER on T4"
     );
-    assert_eq!(SETUP_TIMINGS.len(), 33);
+    assert_eq!(SETUP_TIMINGS.len(), 38, "rule .8 appends five pairs");
     assert!(
         !OBSERVE_ONLY.contains(&"C5_H2_PULLBACK"),
         "C5_H2_PULLBACK leaves observe-only"
@@ -687,6 +704,9 @@ fn entry_archetypes_follow_the_contract_table() {
         (DiscoveryRule::D1SetupsEventV1, Breakout, 300),
         (DiscoveryRule::D1SetupsBreakoutV2, Breakout, 300),
         (DiscoveryRule::D1SetupsSpringV2, Recovery, 150),
+        (DiscoveryRule::D1SetupsStructurePullbackV1, Pullback, 100),
+        (DiscoveryRule::D1SetupsEarlyUptrendV1, Breakout, 300),
+        (DiscoveryRule::D1SetupsAdverseAbsorbV1, Recovery, 150),
     ] {
         assert_eq!(rule.entry_archetype(), Some(archetype), "{}", rule.id());
         assert_eq!(archetype.cap_bp(), cap_bp);

@@ -821,11 +821,15 @@ pub fn plan_invalidation_ladder(
 
 /// The `(setup, timing)` pairs whose entry is the setup ladder
 /// ([`plan_setup_ladder`], `plan/impl/STR-31-setups.md` §4 "Ladders for C4,
-/// D2, D3"). Every other setup pair enters in one tranche.
-pub const SETUP_LADDER_PAIRS: [(&str, Timing); 3] = [
+/// D2, D3"; `plan/impl/FLOW-1018.md` §1-2 adds the resting structure pullbacks C7, C8 and D4).
+/// Every other setup pair enters in one tranche.
+pub const SETUP_LADDER_PAIRS: [(&str, Timing); 6] = [
     ("C4_SUPPORT_ZONE", Timing::LimitAtLine),
     ("D2_CONFLUENCE_ZONE", Timing::LimitAtLine),
     ("D3_DOWNTREND_SUPPORT_LADDER", Timing::LimitAtLine),
+    ("C7_FIB_618_RETRACE", Timing::LimitAtLine),
+    ("C8_FVG_FILL", Timing::LimitAtLine),
+    ("D4_TRENDLINE_SUPPORT", Timing::LimitAtLine),
 ];
 
 /// The setup ladder's prices (module doc, "The setup ladder"): `E`, then
