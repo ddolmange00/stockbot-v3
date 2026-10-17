@@ -89,7 +89,7 @@ export function gradeKeyText(key: string, rows: readonly RunnerCandidateRow[]): 
 export function gradeCell(g: CandidateGrade | null): { text: string; tip: string; mark: boolean } {
   if (g === null) return { text: '', tip: '이 응답에 등급 문서 칸이 없음 — 서버 갱신 전 응답', mark: true };
   if (g.kind === 'graded') {
-    const hit = g.axes_hit.map((a) => say('axis', a, a)).join(' · ') || '없음';
+    const hit = g.axes_hit.map((a) => say('axis', a, a)).join(' · ') || '0개';
     const parts = [`§3-3 등급 ${g.grade} — 적중 축 ${hit}`];
     if (g.a_reachable) parts.push('판정 못 한 축이 A 로 올릴 수 있음');
     if (g.blank_reason) parts.push(g.blank_reason);

@@ -219,7 +219,9 @@
   <p class="note dim">
     {#if asOf}오늘 등락 = 장중 스윕 {asOf} · {/if}{#if layout.left_out > 0}넓이 값이 없어 빠진 종목 {layout.left_out}개 · {/if}{#if size === 'turnover' && intraday?.turnover_blank_reason}{intraday.turnover_blank_reason} · {/if}섹터 머리 누름 = 확대 · 두 번 누름 = 종목분석
   </p>
-  <div class="field" bind:this={host} role="application" aria-label="시장 지도 트리맵" tabindex="0" onkeydown={onkeydown}>
+  <!-- 그림(캔버스)이지만 Esc 로 확대를 되돌린다 — 포커스와 키 처리가 필요하다(LineChart 와 같은 예외). -->
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+  <div class="field" bind:this={host} role="img" aria-label="시장 지도 트리맵" tabindex="0" onkeydown={onkeydown}>
     <canvas bind:this={canvas} style:width="{box.w}px" style:height="{box.h}px" onmousemove={onmove} onmouseleave={() => (hover = null)} onclick={onclick} ondblclick={ondblclick}></canvas>
     {#if hover && tipText}
       <div class="tip" style:left="{Math.min(hover.x + 12, Math.max(0, box.w - 280))}px" style:top="{hover.y + 14}px">{tipText}</div>

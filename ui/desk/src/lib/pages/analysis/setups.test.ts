@@ -52,7 +52,7 @@ describe('범례 · 이름', () => {
     expect(setupLegend(a2)).toBe(
       '박스 돌파(장중 진입선 돌파) · 성립 중 — 마지막 봉까지 셋업 유지 · E 277,000 X 268,000 H 263,500 · 진입선까지 0.17 ATR · 형성 2026-08-28 · 러너 보유 후보 · 진입 감시',
     );
-    expect(setupLegend(c4)).toContain('지지존 분할 매수(진입선 지정가 대기) · 러너 관문 제외 · 지정 종목 · 무효 — 대기 중 무효선 아래 마감 또는 하드 손절 닿음');
+    expect(setupLegend(c4)).toContain('지지존 분할 매수(진입선 지정가 대기) · 러너 관문 제외 · 거래소 지정 종목 · 무효 — 대기 중 무효선 아래 마감 또는 하드 손절 닿음');
     expect(setupLegend(c4)).toContain('형성 2026-08-27(시작은 창 밖)');
     expect(setupName(a7)).toBe('55일 채널 돌파(장중 진입선 돌파)');
     expect(itemKey(a7)).toBe('A7_DONCHIAN_55_T2');
@@ -83,7 +83,7 @@ describe('범례 · 이름', () => {
 
   it('러너 관문 — 제외는 러너 사유 코드(용어집)와 원문, 통과·판정 없음은 그 말, 결과가 없으면 까닭만', () => {
     const [a2, c4, a7] = ov().items!;
-    expect(excludedLabel(c4.eligibility, c4.runner_gate, 'setupEligibilityShort')).toBe('러너 관문 제외 · 지정 종목');
+    expect(excludedLabel(c4.eligibility, c4.runner_gate, 'setupEligibilityShort')).toBe('러너 관문 제외 · 거래소 지정 종목');
     expect(excludedLabel(a2.eligibility, a2.runner_gate, 'setupEligibilityShort')).toBeNull();
     // 관문 결과 없이 표지만 온 서버(어긋남) — 표지 말 그대로
     expect(excludedLabel(['RUNNER_GATE_EXCLUDED'], null, 'setupEligibilityShort')).toBe('러너 관문 제외');

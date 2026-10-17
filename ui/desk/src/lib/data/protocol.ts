@@ -38,7 +38,7 @@ import type {
   SectorGraphEnvelope,
 } from './atlas';
 import type { RotationEnvelope, RotationRequest } from './atlasRotation';
-import type { SectorFlowEnvelope } from './nport';
+import type { NportSectorFlowEnvelope } from './nport';
 import type { AtlasIntradayEnvelope } from './atlasIntraday';
 import type { MarketContextEnvelope } from './market_context';
 import type { MarketSessionEnvelope } from './marketSession';
@@ -330,7 +330,7 @@ export type FieldOutcome = { kind: 'ready'; env: FieldMembersEnvelope } | { kind
 /** §21.3 부모 대비 상대 추세 회전 한 번(단계 들어갈 때 요청). */
 export type RotationOutcome = { kind: 'ready'; env: RotationEnvelope } | { kind: 'error'; error: FetchError };
 /** §26.4 · 26.5 펀드 · ETF 분기 섹터 포지셔닝(N-PORT) 한 번 — 계산해 둔 표를 읽는다(축을 고를 때 · 섹터 상세를 열 때). */
-export type FundPositioningOutcome = { kind: 'ready'; env: SectorFlowEnvelope } | { kind: 'error'; error: FetchError };
+export type FundPositioningOutcome = { kind: 'ready'; env: NportSectorFlowEnvelope } | { kind: 'error'; error: FetchError };
 
 /** FIXTURE 변형(개발 빌드 전용) — Rust 골든 now_a · now_b. */
 export type FixtureVariant = 'a' | 'b';

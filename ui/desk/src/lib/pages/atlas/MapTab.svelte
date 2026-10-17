@@ -56,7 +56,7 @@
   <FlowMap />
 {:else if gState.env?.data && gState.env.data.market === market}
   <TreemapView doc={gState.env.data} intraday={iState.env?.data ?? null} />
-{:else if gState.error}
+{:else if gState.kind === 'error'}
   <ErrorState error={gState.error} retryAt={gState.retryAt} pending={false} />
 {:else}
   <SkLines lines={8} />
