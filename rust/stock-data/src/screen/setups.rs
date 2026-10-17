@@ -1008,6 +1008,8 @@ pub const ABSENT_CAUSES: &[&str] = &[
     "TRENDLINE_FLAT",
     "NO_TRENDLINE",
     "TOUCH_TOO_RECENT",
+    "TRENDLINE_BROKEN",
+    "NO_LINE_PIVOT",
     "NO_DOWN_STRUCTURE",
     "NO_CHOCH",
     "NO_HIGHER_LOW",
@@ -3075,9 +3077,9 @@ fn judge<K: Sink>(
                 );
             } else if ctx.explain {
                 let cause = if !on_line {
-                    "CLOSES_OUTSIDE"
+                    "TRENDLINE_BROKEN"
                 } else if pivot.is_none() {
-                    "NO_PIVOT"
+                    "NO_LINE_PIVOT"
                 } else {
                     "TOUCH_TOO_RECENT"
                 };
