@@ -68,6 +68,7 @@ pub mod relations_lake;
 pub mod report;
 pub mod risk_factors;
 pub mod scan_setups;
+pub mod score_formulas;
 pub mod scores;
 pub mod screen_inputs;
 pub mod sec_13f;
