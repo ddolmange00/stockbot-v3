@@ -1,0 +1,76 @@
+# FLOW-1018 §1-7 (정민님 2026-10-18 #7; lead T1.7 decision 10-18: one lot, the TP1 guard - the lot
+# split is dropped): a playbook lot's TP1. TP1 and TP2 are drawn once, at the first bar after the
+# fill, by the host (stock_strategy::playbook::tp1::locate over the scenario's entry line E, the D1
+# ATR frozen at entry, the STRUCTURE.CONFLUENCE resistance bands and the confirmed D1 swing highs),
+# which moves the machine Unset -> Set (Waived when they cannot be drawn). TP1 sells nothing: the
+# first actionable print at or over it guards half the shares at TP1 - ceil(0.3 D) (guard.set ->
+# the reducer's Tp1GuardSet) and withdraws the legs still planned or resting; the guarded half
+# leaves at that line (exit x3g) or at TP2 (the host's take-profit watch); the rest stays on
+# structure (the support-confirmed break-even, the zone breakout's X', the core invalidation).
+#
+# States: Unset - Set - Deferred - Guarded | Waived. Event: mark (a print).
+# A touch while a sale or a buy of the lot works never disappears (lead requirement 2): it is
+# recorded with its cause (PM_TP1_GUARD_DEFERRED, the host names it) and the legs are withdrawn so
+# the buy side clears; the guard is set on the first print nothing blocks it any more, wherever the
+# price is then (the touch happened). Fewer than two shares: no guard, structure only (Waived).
+
+[table]
+machine = "pm.tp1"
+version = "pm.tp1.2026-10-18.1"
+events = ["mark"]
+
+[[row]]
+id = "t0"
+state = ["Unset", "Guarded", "Waived"]
+event = "mark"
+when = "TRUE"
+
+[[row]]
+id = "t1waive"
+state = ["Set"]
+event = "mark"
+when = "mark_actionable AND mark_ge_tp1 AND NOT lot_qty_ge_2"
+next = "Waived"
+do = ["record(PM_TP1_WAIVED_QTY)"]
+code = "PM_TP1_WAIVED_QTY"
+
+[[row]]
+id = "t1defer"
+state = ["Set"]
+event = "mark"
+when = "mark_actionable AND mark_ge_tp1 AND tp1_guard_blocked"
+next = "Deferred"
+do = ["record(PM_TP1_GUARD_DEFERRED)", "withdraw_legs(PM_TP1_LEGS_WITHDRAWN)"]
+code = "PM_TP1_GUARD_DEFERRED"
+
+[[row]]
+id = "t1guard"
+state = ["Set"]
+event = "mark"
+when = "mark_actionable AND mark_ge_tp1 AND NOT tp1_guard_blocked"
+next = "Guarded"
+do = ["guard.set(tp1_guard_line)", "withdraw_legs(PM_TP1_LEGS_WITHDRAWN)"]
+code = "PM_TP1_GUARD_SET"
+
+[[row]]
+id = "d1waive"
+state = ["Deferred"]
+event = "mark"
+when = "NOT lot_qty_ge_2"
+next = "Waived"
+do = ["record(PM_TP1_WAIVED_QTY)"]
+code = "PM_TP1_WAIVED_QTY"
+
+[[row]]
+id = "d1guard"
+state = ["Deferred"]
+event = "mark"
+when = "NOT tp1_guard_blocked"
+next = "Guarded"
+do = ["guard.set(tp1_guard_line)"]
+code = "PM_TP1_GUARD_SET"
+
+[[row]]
+id = "default"
+event = "mark"
+when = "TRUE"

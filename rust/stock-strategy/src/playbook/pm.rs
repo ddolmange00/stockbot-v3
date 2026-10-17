@@ -78,8 +78,9 @@ use stock_domain::numeric::Price;
 
 use super::Playbook;
 
-/// Rule version of this module (bump on any change of a variant's numbers).
-pub const PM_RULE: &str = "playbook-pm.2026-10-18.1";
+/// Rule version of this module (bump on any change of a variant's numbers). `.2026-10-18.2`
+/// (FLOW-1018 §1-7): the TP1 guard's numbers ([`super::tp1`]) are this rule's too.
+pub const PM_RULE: &str = "playbook-pm.2026-10-18.2";
 
 /// A management variant (module doc table).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

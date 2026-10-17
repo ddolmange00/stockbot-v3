@@ -25,6 +25,17 @@ family = "protective"
 legacy = true
 
 [[reason]]
+code = "TP1_GUARD_STOP"
+ko = "TP1 guard 선 이탈 — guard 몫(절반)만 보호 매도"
+detail = "FLOW-1018 §1-7: TP1 첫 닿음에 지킨 절반이 TP1 − 0.3·ATR 아래로 되돌아옴(x3g) — 나머지는 로트 손절·구조"
+kind = "decision"
+severity = "warn"
+measure = ["exit_attribution"]
+family = "protective"
+same_as = "pm:TP1_GUARD_STOP"
+name_exempt = "보호 매도 원인 철자(composition::manage Cause::Tp1GuardStop) — 형제 PROTECTIVE_STOP 과 같은 이름 규칙"
+
+[[reason]]
 code = "PROTECTIVE_STOP"
 ko = "손절선 이탈 — 보호 매도"
 kind = "decision"

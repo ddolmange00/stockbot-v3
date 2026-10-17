@@ -223,3 +223,23 @@ machine!(
         Requested,
     ]
 );
+
+machine!(
+    /// FLOW-1018 §1-7 (정민님 2026-10-18 #7; lead T1.7 decision: one lot, the TP1 guard): a
+    /// playbook lot's TP1 — its lines drawn once at the first bar after the fill (the host), its
+    /// guard set at the first actionable print at or over TP1.
+    Tp1, Tp1State, "pm.tp1",
+    [
+        /// No TP lines drawn yet.
+        Unset,
+        /// TP1 and TP2 drawn, TP1 not reached.
+        Set,
+        /// TP1 reached while a sale or a buy of the lot worked: the guard waits (recorded with
+        /// its cause) and is set on the first print it no longer works.
+        Deferred,
+        /// The guard set (the reducer's `Tp1GuardSet`).
+        Guarded,
+        /// No guard: TP1 reached with fewer than two shares, or the lines could not be drawn.
+        Waived,
+    ]
+);
