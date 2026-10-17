@@ -97,7 +97,7 @@
 | 단위 | 내용 | 인수 기준 | 상태 |
 |---|---|---|---|
 | T4.1 | company_analysis US 남은 6구획(disclosures·governance·capital_quality·equity_supply·segment_facts·sector_official) + KR 조립기(84 KR 전용 이식, DART 회사 개요 등) | 계약 골든 · 8f 노트의 설치 줄 | 대기 |
-| T4.2 | 점수 이식 정리: P2 공식 + P1 metric_evaluations·pyjson, 배치는 현재 analysis_scores.py 기준 재작성, lib.rs 등록, fixture 를 겹친 문서로 재생성, score_symbols 정합, Python 삭제 | 패리티 시험 · 작업 전환 줄 | 구현(리드 coder, `C:	f-t4s` wk/ff-t4s — P2 파일 5a-brief 에서 복사) |
+| T4.2 | 점수 이식 정리: P2 공식 + P1 metric_evaluations·pyjson, 배치는 현재 analysis_scores.py 기준 재작성, lib.rs 등록, fixture 를 겹친 문서로 재생성, score_symbols 정합, Python 삭제 | 패리티 시험 · 작업 전환 줄 | 병합(d04c65781·2014631f7·f65ef4e46·c23303a96 → 통합 40779188f; pyjson 대신 py_compat::Dumps, Python 3모듈 삭제) · T4.2b 진행(요청 경로 동료 요약 열 지향 저장 — 미장 요청당 ~560 MB 읽기 제거 · 섹션별·중첩 영수증 계약 이식 · 낡은 참조) |
 | T4.3 | 84 미병합 2 병합 · 8f `sec_filings.v1` 스키마 + 수집기 · lake KNOWN/NO_ROW_RULES 재계산(`count_lake2.py`) | 병합 · 수 일치 | 대기 |
 | T4.4 | 새 수집기: 시간대 수급(KIS TR 조사) · 대량체결 · 호가 잔량 변화 시계열 · 테마 바스켓(테마 ETF 편입, US N-PORT/ETF 보유·KR ETF PDF) · 매크로 노출 · 옵션 원천 조사(유료면 정민님 승인) | lake 데이터셋·행 규칙 · 수집 시험 | 대기 |
 | T4.5 | 스토리 점수 입력 특징(실적 성장·서프라이즈·중요 공시·뉴스 급증·테마/섹터 주도·기관/외국인 매집) — 특징 층 열 | 특징 레지스트리 · as-of 시험 | 대기 |
