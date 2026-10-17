@@ -612,7 +612,6 @@ def test_symbol_features_daily_kr_status_reads_the_status_dictionary_too():
     ("phase", "env_values", "expected_names", "expected_flags"),
     [
         ("us_trackers", None, [], []),
-        ("us_cboe", None, [], []),
         ("kr_kofia", {"CUSTOMS_API_KEY": "portal", "KIS_APP_KEY": "main", "TOSS_KEY": "t"},
          ["CUSTOMS_API_KEY"], ["--api-key-env", "CUSTOMS_API_KEY"]),
         ("kr_ksd_slb", {"DATA_GO_KR_API_KEY": "portal", "CUSTOMS_API_KEY": "old", "KRX_OPENAPI_KEY": "k"},

@@ -71,6 +71,7 @@ import { parseObservations, type ObservationsEnvelope } from './observations';
 import { parseRuntimeGates, type GatesEnvelope } from './runtimeGates';
 import { parseRuntimeMeasure, type RuntimeMeasureEnvelope } from './runtimeMeasure';
 import { parsePortfolioRisk, type PortfolioRiskEnvelope } from './portfolioRisk';
+import { parseScenarioBoard, type ScenarioBoardEnvelope } from './scenarioBoard';
 import { parseEntryArms, type EntryArmsBlock } from './entryArms';
 
 export const RUNTIME_SCHEMA = {
@@ -96,6 +97,8 @@ export const RUNTIME_SCHEMA = {
   measure: 'ui.runtime_measure.v1',
   /** DESK-1018 C3 포트 위험(섹터 노출 · 베타 · 상관 · 오늘 손익 — 요청 때 읽음, `portfolioRisk.ts`). */
   portfolioRisk: 'ui.portfolio_risk.v1',
+  /** DESK-1018 C7 시나리오 보드(열린 시나리오·로트 전부 — 요청 때 읽음, `scenarioBoard.ts`). */
+  scenarioBoard: 'ui.scenario_board.v1',
 } as const;
 
 export const MARKETS = ['KR', 'US'] as const;
@@ -792,7 +795,7 @@ export function parseThesis(value: unknown, path: string): Thesis | null {
   };
 }
 
-function parseZoneBand(value: unknown, path: string): ZoneBand | null {
+export function parseZoneBand(value: unknown, path: string): ZoneBand | null {
   return nullableObj(value, path, (o, p) => ({
     lo: decimal(has(o, 'lo', p), `${p}.lo`),
     hi: decimal(has(o, 'hi', p), `${p}.hi`),
@@ -1998,7 +2001,8 @@ export type RuntimeRequest =
   | { kind: 'observations'; market: RuntimeMarket }
   | { kind: 'gates'; market: RuntimeMarket }
   | { kind: 'measure'; market: RuntimeMarket }
-  | { kind: 'portfolioRisk'; market: RuntimeMarket };
+  | { kind: 'portfolioRisk'; market: RuntimeMarket }
+  | { kind: 'scenarioBoard'; market: RuntimeMarket };
 
 export function runtimePath(req: RuntimeRequest): string {
   switch (req.kind) {
@@ -2032,6 +2036,8 @@ export function runtimePath(req: RuntimeRequest): string {
       return `/api/v1/runtime/measure?${new URLSearchParams({ market: req.market })}`;
     case 'portfolioRisk':
       return `/api/v1/runtime/portfolio-risk?${new URLSearchParams({ market: req.market })}`;
+    case 'scenarioBoard':
+      return `/api/v1/runtime/scenario-board?${new URLSearchParams({ market: req.market })}`;
   }
 }
 
@@ -2047,7 +2053,8 @@ export type RuntimeDetailEnvelope =
   | ObservationsEnvelope
   | GatesEnvelope
   | RuntimeMeasureEnvelope
-  | PortfolioRiskEnvelope;
+  | PortfolioRiskEnvelope
+  | ScenarioBoardEnvelope;
 
 export function parseRuntimeDetail(kind: RuntimeRequest['kind'], raw: unknown): RuntimeDetailEnvelope {
   switch (kind) {
@@ -2075,6 +2082,8 @@ export function parseRuntimeDetail(kind: RuntimeRequest['kind'], raw: unknown): 
       return parseRuntimeMeasure(raw);
     case 'portfolioRisk':
       return parsePortfolioRisk(raw);
+    case 'scenarioBoard':
+      return parseScenarioBoard(raw);
   }
 }
 

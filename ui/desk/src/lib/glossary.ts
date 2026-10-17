@@ -181,6 +181,7 @@ export type Domain =
   | 'judgeAtom'
   | 'judgeTruth'
   | 'judgeRungKind'
+  | 'rungStatus'
   // §22 운영 명령(단계 8)
   | 'humanCommand'
   | 'commandPhase'
@@ -2288,6 +2289,15 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     LADDER: '사다리 다리',
     PYRAMID: '불타기',
     MAIN: '본진입',
+  },
+  /** 사다리 다리 상태(stock_position RungStatus — 시나리오 보드 다리 표지). */
+  rungStatus: {
+    PLANNED: '계획만(주문 전)',
+    WORKING: '주문 걸림',
+    CANCEL_PENDING: '취소 요청 — 브로커 답 대기',
+    FILLED: '체결',
+    REAPED: '취소 확인 — 남은 수량 풀림',
+    DISCARDED: '주문 전에 폐기(가격이 관통 · 다른 길로 해소 · 시나리오 끝)',
   },
   /** 심볼 마스터가 적은 종목 종류(`stock_symbol::InstrumentClass` — 종목분석 머리 `instrument_class`, plan/UI.md §26.0). */
   instrumentClass: {

@@ -1,0 +1,177 @@
+/**
+ * `ui.scenario_board.v1` — DESK-1018 §3.6 C7: 시장 하나의 열린 시나리오와 열린 로트 전부를 한 번에(러너 진실 `runtime.sqlite`).
+ * 생산자 = `stock-surface` `GET /api/v1/runtime/scenario-board?market=KR|US`(요청 때 판독 — `surface_http/runtime/scenario_board.rs`).
+ *
+ * 규칙
+ * - 가격 · 상태 · 거리 · 만료는 서버 값 그대로. 화면은 한 줄 가격 사다리에 놓을 뿐이고 조건 판정 · 등급을 만들지 않는다.
+ * - 값이 없으면 null + `<칸>_blank_reason`. 다음 조건 한 줄 · TP1 절반 손절선은 생산자가 없어 서버 `gaps` 에만 있다(화면에 없음).
+ */
+import { boolOrNull, has, intOrNull, list, num, obj, oneOf, opt, parseEnvelope, str, strOrNull, timeOrNull, type Envelope, type Obj } from './guard';
+import { decimal, decimalOrNull, parseZoneBand, type ZoneBand } from './runtime';
+import { parseDistance, parseMark, type DistanceBlock, type MarkBlock } from './valuation';
+
+export const SCENARIO_BOARD_SCHEMA = 'ui.scenario_board.v1';
+
+const MARKETS = ['KR', 'US'] as const;
+
+/** 한 줄의 가격 — E · X · H · 목표(후보) / 평단 · X · 걸린 손절 · 최초 손절(로트). */
+export interface BoardLevels {
+  e: string | null;
+  x: string | null;
+  h: string | null;
+  target: string | null;
+  h_initial: string | null;
+  /** 칸 → 서버 사유(값이 없는 칸만). */
+  why: Readonly<Record<string, string>>;
+}
+
+export interface BoardLeg {
+  kind: string;
+  price: string;
+  qty: string;
+  status: string;
+  generation: number;
+}
+
+interface BoardCommon {
+  id: string;
+  instrument_id: string;
+  symbol: string | null;
+  name: string | null;
+  strategy_id: string | null;
+  state: string | null;
+  levels: BoardLevels;
+  current: MarkBlock | null;
+}
+
+export interface BoardCandidate extends BoardCommon {
+  kind: 'CANDIDATE';
+  structural_scope: string | null;
+  distance: DistanceBlock | null;
+  wait_label: string | null;
+  expiry_at: string | null;
+  last_why_not: string | null;
+}
+
+export interface BoardLot extends BoardCommon {
+  kind: 'LOT';
+  account_id: string;
+  held: boolean | null;
+  qty: string | null;
+  unrealized_net: string | null;
+  r_multiple_bp: number | null;
+  zone: { support: ZoneBand | null; watch: ZoneBand | null; touched: boolean | null; rev: number | null } | null;
+  zone_blank_reason: string | null;
+  legs: BoardLeg[];
+}
+
+export type BoardRow = BoardCandidate | BoardLot;
+
+export interface ScenarioBoardData {
+  market: 'KR' | 'US';
+  rows: BoardRow[];
+  lot_count: number;
+  candidate_count: number;
+  order: string;
+  gaps: { field: string; reason: string }[];
+  row_defects: { table: string; key: string; reason: string }[];
+  blank_reason: string | null;
+}
+
+export type ScenarioBoardEnvelope = Envelope<typeof SCENARIO_BOARD_SCHEMA, ScenarioBoardData>;
+
+function levels(value: unknown, path: string): BoardLevels {
+  const o = obj(value, path);
+  const why: Record<string, string> = {};
+  for (const [k, v] of Object.entries(o)) {
+    if (k.endsWith('_blank_reason') && typeof v === 'string') why[k.slice(0, -'_blank_reason'.length)] = v;
+  }
+  const price = (key: string) => decimalOrNull(opt(o, key) ?? null, `${path}.${key}`);
+  return { e: price('e'), x: price('x'), h: price('h'), target: price('target'), h_initial: price('h_initial'), why };
+}
+
+function common(o: Obj, path: string): BoardCommon {
+  return {
+    id: str(has(o, 'id', path), `${path}.id`),
+    instrument_id: str(has(o, 'instrument_id', path), `${path}.instrument_id`),
+    symbol: strOrNull(has(o, 'symbol', path), `${path}.symbol`),
+    name: strOrNull(has(o, 'name', path), `${path}.name`),
+    strategy_id: strOrNull(has(o, 'strategy_id', path), `${path}.strategy_id`),
+    state: strOrNull(has(o, 'state', path), `${path}.state`),
+    levels: levels(has(o, 'levels', path), `${path}.levels`),
+    current: parseMark(has(o, 'current', path), `${path}.current`),
+  };
+}
+
+function row(value: unknown, path: string): BoardRow {
+  const o = obj(value, path);
+  const kind = oneOf(has(o, 'kind', path), `${path}.kind`, ['CANDIDATE', 'LOT'] as const);
+  if (kind === 'CANDIDATE') {
+    return {
+      ...common(o, path),
+      kind,
+      structural_scope: strOrNull(has(o, 'structural_scope', path), `${path}.structural_scope`),
+      distance: parseDistance(has(o, 'distance', path), `${path}.distance`),
+      wait_label: strOrNull(has(o, 'wait_label', path), `${path}.wait_label`),
+      expiry_at: timeOrNull(has(o, 'expiry_at', path), `${path}.expiry_at`),
+      last_why_not: strOrNull(has(o, 'last_why_not', path), `${path}.last_why_not`),
+    };
+  }
+  const val = obj(has(o, 'valuation', path), `${path}.valuation`);
+  const zone = has(o, 'zone', path);
+  const zp = `${path}.zone`;
+  return {
+    ...common(o, path),
+    kind,
+    account_id: str(has(o, 'account_id', path), `${path}.account_id`),
+    held: boolOrNull(has(o, 'held', path), `${path}.held`),
+    qty: decimalOrNull(has(o, 'qty', path), `${path}.qty`),
+    unrealized_net: decimalOrNull(opt(val, 'unrealized_net') ?? null, `${path}.valuation.unrealized_net`),
+    r_multiple_bp: intOrNull(opt(val, 'r_multiple_bp') ?? null, `${path}.valuation.r_multiple_bp`),
+    zone:
+      zone === null
+        ? null
+        : (() => {
+            const z = obj(zone, zp);
+            return {
+              support: parseZoneBand(opt(z, 'support') ?? null, `${zp}.support`),
+              watch: parseZoneBand(opt(z, 'watch') ?? null, `${zp}.watch`),
+              touched: boolOrNull(opt(z, 'touched') ?? null, `${zp}.touched`),
+              rev: intOrNull(opt(z, 'rev') ?? null, `${zp}.rev`),
+            };
+          })(),
+    zone_blank_reason: strOrNull(opt(o, 'zone_blank_reason') ?? null, `${path}.zone_blank_reason`),
+    legs: list(has(o, 'legs', path), `${path}.legs`, (v, p) => {
+      const l = obj(v, p);
+      return {
+        kind: str(has(l, 'kind', p), `${p}.kind`),
+        price: decimal(has(l, 'price', p), `${p}.price`),
+        qty: decimal(has(l, 'qty', p), `${p}.qty`),
+        status: str(has(l, 'status', p), `${p}.status`),
+        generation: num(has(l, 'generation', p), `${p}.generation`),
+      };
+    }),
+  };
+}
+
+export function parseScenarioBoard(raw: unknown): ScenarioBoardEnvelope {
+  return parseEnvelope(raw, SCENARIO_BOARD_SCHEMA, (value, path) => {
+    const o = obj(value, path);
+    return {
+      market: oneOf(has(o, 'market', path), `${path}.market`, MARKETS),
+      rows: list(has(o, 'rows', path), `${path}.rows`, row),
+      lot_count: num(has(o, 'lot_count', path), `${path}.lot_count`),
+      candidate_count: num(has(o, 'candidate_count', path), `${path}.candidate_count`),
+      order: str(has(o, 'order', path), `${path}.order`),
+      gaps: list(has(o, 'gaps', path), `${path}.gaps`, (v, p) => {
+        const g = obj(v, p);
+        return { field: str(has(g, 'field', p), `${p}.field`), reason: str(has(g, 'reason', p), `${p}.reason`) };
+      }),
+      row_defects: list(has(o, 'row_defects', path), `${path}.row_defects`, (v, p) => {
+        const r = obj(v, p);
+        return { table: str(has(r, 'table', p), `${p}.table`), key: str(has(r, 'key', p), `${p}.key`), reason: str(has(r, 'reason', p), `${p}.reason`) };
+      }),
+      blank_reason: strOrNull(has(o, 'blank_reason', path), `${path}.blank_reason`),
+    };
+  });
+}
