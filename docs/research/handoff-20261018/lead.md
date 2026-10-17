@@ -29,6 +29,7 @@
 ## 5. 열린 질문 · 정민님께 올릴 것
 - G1: T1.0·T3.0 설계 요약(특히 TP1 거리 상한·TP1 뒤 손절·사이징 등급 값·잡주 규칙 목록).
 - 설치 때: STATUS '결정 대기'.
+- **정민님께 올릴 것(데이터 약관, 10-18 f1 판독 a77a8564c)**: 이미 설치된 `open_data us_cboe`(Cboe VIX 계열·P/C 아카이브)가 Cboe 약관('전자 검색 시스템에 저장 금지 — 사전 서면 동의')에 걸림 → 리드 결정 = 대체 원천(KIS 해외지수 등) 생기면 설치 때 끄고 대체. **이미 쌓인 Cboe 출처 데이터 삭제 여부 = 정민님 결정**(그 전엔 새 코드가 안 읽음). FRED 도 약관(p) 저장 금지라 새 수집 철회(연준 H.10·EIA 로 대체).
 - 10-18 07:4x **T4.2 점수 이식** → 리드 coder(Opus), `C:\t\ff-t4s` wk/ff-t4s(e34e69bda). 5a-brief 의 P2 미추적 파일(score_formulas.rs·score_formulas/·scores_parity.rs·fixtures/scores)을 복사(내용 동일 확인) — 이 coder 가 커밋하면 5a-brief 쪽 미추적 사본은 지움. 5a-brief 에 남는 미커밋 = 8f 의 sec_filings.v1 스키마(T4.3).
 - 10-18 07:4x 맥 = 리드 관리: f1 요청으로 wk/ff-t3 f31d8e198 check·test 실행 중(`~/orca/mac-slots/run-t3a.sh`, wt-n27·target-n27 재사용 — mac-run.sh 의 pgrep "cargo|rustc" 가 ollama-mcp PATH 의 .cargo 에 걸려 MAC_BUSY 오탐이라 정확한 프로세스 이름 검사판). reasons.v1.json 재생성은 G4 한 번.
 - 10-18 08:0x **d732dc039** · 맥 check(wk/ff-t3 f31d8e198)가 찾은 통합 결함 2 수정: stock-analysis consensus.rs·sec_facts.rs·statements/mod.rs 의 arrow `Array` 트레이트 import 누락(E0599 ×6 — stock-analysis 를 쓰는 모든 crate 가 컴파일 안 되던 상태) · golden_manifest 가 analysis_universe.v4·instrument_reference.v3(RPT-FYE 7d1d32dce)를 모름. 이어서 통합 전체 `cargo check --workspace --all-targets --keep-going` 맥 실행(run-int1.sh, wt-n27·target-n27).
