@@ -690,6 +690,12 @@ owner = "8f"
 note = "kernel confirm::reclaim over the protected zone on M5 (M1 rolled) since it was taken, latched; INPUT_MISSING{bars_m1} without M1"
 
 [[predicate]]
+name = "m5_reclaim_protected_failed"
+unknown = "skip"
+owner = "8f"
+note = "kernel confirm::reclaim over the protected zone invalidated: after the touch an M5 close under the zone's floor (low x (1 - b)) before any confirmation - the pm row b1f retires the zone (FLOW-1018 §1-6)"
+
+[[predicate]]
 name = "trigger_close_gt_zone_hi"
 definition = "trigger_close > protected_zone_hi"
 unknown = "skip"

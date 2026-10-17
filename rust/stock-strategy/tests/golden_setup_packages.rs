@@ -96,6 +96,15 @@ const PACKAGES: [(&str, &str, DiscoveryRule, Timeframe, &str); 8] = [
 /// The versions decision c superseded (contract v1.14): still shipped and
 /// compiled — replays and what they opened keep them; a deployment hands them
 /// over (`stockctl packages handover`).
+/// FLOW-1018 §1-2's discovery rules (C7 · C8 · D4 structure pullbacks, E5 the early uptrend,
+/// F4 the adverse-news absorption): their packages S12–S14 come with the V6 package step, until
+/// then the rules alone.
+const PACKAGELESS: [DiscoveryRule; 3] = [
+    DiscoveryRule::D1SetupsStructurePullbackV1,
+    DiscoveryRule::D1SetupsEarlyUptrendV1,
+    DiscoveryRule::D1SetupsAdverseAbsorbV1,
+];
+
 const SUPERSEDED: [(&str, &str, DiscoveryRule, Timeframe, &str); 5] = [
     (
         "S04_SWING_BREAKOUT",
@@ -351,19 +360,30 @@ fn the_eight_setup_packages_compile() {
 
 /// The setup kernel's proximity bound (from rule `scan-setups.2026-10-11.4`,
 /// `stock_data::screen::setups::chase_cap_bp`) is each pair's package's chase
-/// cap — its discovery rule's entry archetype (§2) — over the 33 pairs the
-/// deployed and the superseded packages discover, so a candidate is READY
-/// exactly up to the cap its order is placed under; the deployed set
-/// discovers 31 of them (decision c: A4 and E2 out).
+/// cap — its discovery rule's entry archetype (§2) — over the 38 pairs the
+/// deployed and the superseded packages and FLOW-1018 §1-2's three rules
+/// discover, so a candidate is READY exactly up to the cap its order is placed
+/// under; the deployed set discovers 31 of them (decision c: A4 and E2 out),
+/// the three rules the other 5 ([`PACKAGELESS`]).
 #[test]
 fn every_setup_pairs_proximity_cap_is_its_package_s() {
     let mut active = 0;
     for (_, _, rule, _, _) in PACKAGES {
         active += rule.pairs().len();
     }
-    assert_eq!(active, stock_data::screen::setups::SETUP_TIMINGS.len() - 2);
+    let packageless: usize = PACKAGELESS.iter().map(|rule| rule.pairs().len()).sum();
+    assert_eq!(packageless, 5, "C7 · C8 · D4 · E5 · F4");
+    assert_eq!(
+        active + packageless,
+        stock_data::screen::setups::SETUP_TIMINGS.len() - 2
+    );
     let mut seen = std::collections::BTreeSet::new();
-    for (id, _, rule, _, _) in PACKAGES.into_iter().chain(SUPERSEDED) {
+    let ruled = PACKAGES
+        .into_iter()
+        .chain(SUPERSEDED)
+        .map(|(id, _, rule, _, _)| (id, rule))
+        .chain(PACKAGELESS.map(|rule| (rule.id(), rule)));
+    for (id, rule) in ruled {
         let cap = rule.entry_archetype().map(EntryArchetype::cap_bp);
         assert!(cap.is_some(), "{id}: a setup rule names its archetype");
         for &(setup, timing) in rule.pairs() {
@@ -608,8 +628,8 @@ fn an_entry_hold_the_profile_turns_on_must_be_read_by_the_entry_guard() {
 }
 
 /// S04 1.4.0 is untouched by the setup registrations: compiled against the
-/// builtin registries and against the same registries less the ten setup
-/// rules (eight V1, decision c's two V2), the setup factory and
+/// builtin registries and against the same registries less the thirteen setup
+/// rules (eight V1, decision c's two V2, FLOW-1018 §1-2's three), the setup factory and
 /// `STRUCTURE.SETUPS` — the registries as they were before them — it is the
 /// same package, fingerprint and package hash included; it still pins the
 /// breakout rule and V2, under the breakout scope. (The compiler's later stages — expansion, units, freeze,
@@ -624,8 +644,8 @@ fn s04_1_4_0_is_unchanged() {
         .retain(|(id, _), _| !id.starts_with("D1_SETUPS_") && id != SETUP_SCENARIO_FACTORY);
     assert_eq!(
         before - policies.specs.len(),
-        11,
-        "8 V1 rules, 2 V2 rules and the factory"
+        14,
+        "8 V1 rules, 2 V2 rules, FLOW-1018's 3 and the factory"
     );
     let mut capabilities = capability::builtin();
     assert!(
