@@ -12,14 +12,70 @@ from stockbot.analysis.horizon_scoring import (
     build_horizon_decision_scores,
 )
 from stockbot.shared.contracts.company_analysis import (
+    DerivedMetrics,
     DisclosureFact,
+    DrawdownFromHigh,
     FilingDigest,
     FilingFinding,
     InvestorFlowRow,
     InvestorFlowSeries,
+    PiotroskiSnapshot,
+    TechnicalSnapshot,
+    ValuationSnapshot,
 )
 from stockbot.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
-from tests.unit.test_investment_sleeves import _rich_analysis
+from tests.unit.test_company_analysis import _analysis
+
+
+# The rich analysis the retired investment-sleeve tests built (their module is gone with
+# `investment_sleeves.py`; the sleeves are Rust `score_formulas::sleeves` now).
+def _rich_analysis():
+    base = _analysis()
+    annual = replace(
+        base.financial_periods[0], revenue_yoy_pct=25.0, gross_margin_pct=40.0,
+    )
+    tech = TechnicalSnapshot(
+        as_of=base.pit_cutoff, price=100.0,
+        bar_revision=base.market_snapshot.bar_revision, bar_count=260,
+        sma60=80.0, rsi14=40.0,
+    )
+    valuation = ValuationSnapshot(
+        as_of=base.pit_cutoff, price=100.0,
+        price_revision=base.market_snapshot.bar_revision,
+        fundamentals_revision=annual.source_revision,
+        eps=10.0, per=10.0, pbr=1.2, pbr_source="self",
+    )
+    derived_revision = "derived:sleeve:test"
+    derived = DerivedMetrics(
+        as_of=base.pit_cutoff, source_revision=derived_revision,
+        bar_revision=base.market_snapshot.bar_revision,
+        drawdown=DrawdownFromHigh(
+            lookback_bars=750, window_start_date="2023-07-01",
+            window_end_date="2026-07-29", price=100.0, peak_close=140.0,
+            peak_close_date="2025-01-02", peak_high=150.0,
+            peak_high_date="2025-01-02", drawdown_from_close_pct=-28.57,
+            drawdown_from_high_pct=-33.33,
+        ),
+        preferred_spread=None, market_cap=None,
+        blank_reasons=(("preferred_spread", "not_available"), ("market_cap", "not_available")),
+    )
+    evidence = replace(
+        base.evidence,
+        sections=(*base.evidence.sections, SourceEvidence(
+            section="derived_metrics", source="test", revision=derived_revision,
+            member_revisions=(derived_revision, base.market_snapshot.bar_revision),
+            as_of=base.pit_cutoff, health=EvidenceHealth.LIVE,
+        )),
+    )
+    return replace(
+        base, evidence=evidence, financial_periods=(annual,), technicals=tech,
+        valuation=valuation, derived_metrics=derived,
+        piotroski=PiotroskiSnapshot(
+            f_score=8, coverage=9, source="test",
+            fundamentals_revision=annual.source_revision,
+            current_period="2025FY", prior_period="2024FY",
+        ),
+    )
 
 
 def _context(*, price: float, trade_value: float = 30_000_000_000.0) -> dict:

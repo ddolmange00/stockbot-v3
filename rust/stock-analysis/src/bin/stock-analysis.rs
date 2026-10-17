@@ -33,6 +33,16 @@
 //! stock-analysis convert-charts  --data-root <data>               (observe/chart_series by_id revisions + latest pointers → chart_series / chart_latest)
 //! stock-analysis verify-charts   --data-root <data>               (every old chart file in the lake byte for byte, pointers named; exit 2 if not)
 //! stock-analysis convert-scores --market KR|US --data-root <data> (observe/company_analysis_scores → analysis_scores)
+//! stock-analysis scores --markets KR,US --data-root <data> [--mode dry-run|commit] [--force]
+//!                        [--symbols A,B,...] [--lake-root <analysis>]
+//!                        (the company_analysis_scores.v1 documents - horizon scores, sleeves, metric
+//!                        verdicts, financial comparison - of every stored analysis laid over stage 1,
+//!                        score_formulas::batch, the retired analysis_scores.py; --symbols = only those
+//!                        instruments, the request path's call, one `outcome <M>:<S> <written|skipped|
+//!                        failed|write_error>` line each; commit writes analysis_scores (+ history) and
+//!                        the batch key state/analysis_scores/<M>.batch_key.json, the batch logs to
+//!                        state/logs/analysis_scores/; exit 0 done, 3 a document, bucket or stage-1
+//!                        read failed, 4 a lake write failed - the data jobs' codes)
 //! stock-analysis verify-scores  --market KR|US --data-root <data> (every old score file in the lake; exit 2 if not)
 //!
 //! stock-analysis screen-inputs --market KR|US --data-root <data> [--as-of YYYY-MM-DD]
@@ -194,6 +204,12 @@ struct Args {
     symbols_file: Option<PathBuf>,
     /// `company-us`: store a document whose sections are not all assembled (tests only).
     allow_partial: bool,
+    /// `scores`: `--markets KR,US` (default both; `--market M` also names one).
+    markets: Option<Vec<String>>,
+    /// `scores`: `--symbols A,B` - only those instruments (on request).
+    symbols: Option<Vec<String>>,
+    /// `scores`: ignore the batch key and the per-document skip.
+    force: bool,
 }
 
 impl Args {
@@ -226,7 +242,9 @@ fn usage() -> ExitCode {
          stock-analysis capture --market KR|US --data-root <dir> --as-of YYYY-MM-DD (the session) \
          [--runtime-state <dir>]... [--mode dry-run|commit] [--json <file>] [--lake-root <dir>]\n       \
          stock-analysis core-screen --market US --data-root <dir> [--top-n 50] [--print-top 20] \
-         [--skip-forward] [--lake-root <dir>]"
+         [--skip-forward] [--lake-root <dir>]\n       \
+         stock-analysis scores --markets KR,US --data-root <dir> [--mode dry-run|commit] [--force] \
+         [--symbols A,B,...] [--lake-root <dir>]"
     );
     ExitCode::from(1)
 }
@@ -267,6 +285,9 @@ fn parse() -> Option<Args> {
         skip_forward: false,
         symbols_file: None,
         allow_partial: false,
+        markets: None,
+        symbols: None,
+        force: false,
     };
     while let Some(flag) = it.next() {
         if flag == "--skip-forward" {
@@ -275,6 +296,10 @@ fn parse() -> Option<Args> {
         }
         if flag == "--allow-partial" {
             args.allow_partial = true;
+            continue;
+        }
+        if flag == "--force" {
+            args.force = true;
             continue;
         }
         let value = it.next()?;
@@ -324,15 +349,33 @@ fn parse() -> Option<Args> {
             "--top-n" => args.top_n = value.parse().ok().filter(|n: &usize| *n >= 1)?,
             "--print-top" => args.print_top = value.parse().ok()?,
             "--symbols-file" => args.symbols_file = Some(PathBuf::from(value)),
+            "--markets" => args.markets = Some(list(&value, true)).filter(|m| !m.is_empty()),
+            "--symbols" => args.symbols = Some(list(&value, false)).filter(|s| !s.is_empty()),
             _ => return None,
         }
     }
     // The provider cache and the chart sets are not per market.
     let market_free = matches!(
         args.command.as_str(),
-        "convert-cache" | "verify-cache" | "convert-charts" | "verify-charts"
+        "convert-cache" | "verify-cache" | "convert-charts" | "verify-charts" | "scores"
     );
     (market_free || matches!(args.market.as_str(), "KR" | "US")).then_some(args)
+}
+
+/// A comma-separated list, each item trimmed (upper-cased for markets), empty items dropped.
+fn list(value: &str, upper: bool) -> Vec<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(|item| {
+            if upper {
+                item.to_ascii_uppercase()
+            } else {
+                item.to_string()
+            }
+        })
+        .collect()
 }
 
 fn now_ns() -> i64 {
@@ -2740,6 +2783,7 @@ fn main() -> ExitCode {
         "relations" => relations(&args),
         "segments" => segments(&args),
         "company-us" => company_us(&args),
+        "scores" => scores(&args),
         _ => return usage(),
     };
     if let Some(peak) = peak_memory_mib() {
@@ -2857,4 +2901,70 @@ fn company_us(args: &Args) -> Result<(), (u8, String)> {
         return Err((3, format!("company-us: {failed} documents failed")));
     }
     Ok(())
+}
+
+/// `scores` (module doc): the score documents of every stored analysis of the markets, or of
+/// `--symbols` (`score_formulas::batch`). The batch run with `--mode commit` keeps its job log
+/// (`state/logs/analysis_scores/<KR|US|ALL>-<date>.log`); a dry run and an on-request run print.
+fn scores(args: &Args) -> Result<(), (u8, String)> {
+    use stock_analysis::score_formulas::batch::{self, JobLog, Layer, Options};
+    let markets: Vec<String> = match &args.markets {
+        Some(markets) => markets.clone(),
+        None if !args.market.is_empty() => vec![args.market.clone()],
+        None => vec!["KR".to_string(), "US".to_string()],
+    };
+    if markets.iter().any(|m| !matches!(m.as_str(), "KR" | "US")) {
+        return Err((1, format!("scores --markets {}: KR, US", markets.join(","))));
+    }
+    let commit = args.mode == "commit";
+    let now = now_ns();
+    let started = Instant::now();
+    let job_log = if commit && args.symbols.is_none() {
+        let label = if markets.len() > 1 {
+            "ALL"
+        } else {
+            markets[0].as_str()
+        };
+        JobLog::open(&args.data_root, label, now)
+    } else {
+        JobLog::print_only()
+    };
+    let options = Options {
+        data_root: args.data_root.clone(),
+        lake: args.lake(),
+        markets,
+        symbols: args.symbols.clone(),
+        commit,
+        force: args.force,
+        now_ns: now,
+    };
+    let report = batch::run(&options, &Layer::load, &mut |line: &str| job_log.line(line));
+    for (market, symbol, outcome) in &report.outcomes {
+        println!("outcome {market}:{symbol} {}", outcome.as_str());
+    }
+    log(&format!(
+        "scores {} mode={} written={} skipped={} failed={} write_failed={} ({:.2}s)",
+        options.markets.join(","),
+        args.mode,
+        report.written,
+        report.skipped,
+        report.failed,
+        report.write_failed,
+        started.elapsed().as_secs_f64()
+    ));
+    match report.exit_code() {
+        0 => Ok(()),
+        code => Err((
+            code,
+            format!(
+                "scores: {} failed{}",
+                report.failed,
+                if report.write_failed {
+                    ", a lake write failed"
+                } else {
+                    ""
+                }
+            ),
+        )),
+    }
 }

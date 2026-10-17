@@ -897,6 +897,7 @@ note = "the legs all done or a band already broken (D2)"
 [[predicate]]
 name = "sell_working"
 unknown = "skip"
+under_not = "judgment state the host always has (its work book: a sell of the lot's account and instrument is live, Work::sell_working; the zone rows run on the bar, where the bar's facts are set): never unknown"
 owner = "de"
 
 [[predicate]]
