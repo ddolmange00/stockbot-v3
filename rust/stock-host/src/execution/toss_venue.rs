@@ -1900,8 +1900,9 @@ pub struct TossLiveVenue {
     gap: BTreeSet<String>,
     /// Orders handed to an operator.
     manual: BTreeMap<String, String>,
-    /// Operator lines that hold nothing ([`LiveVenueStatus::operator_notices`]).
-    notices: Vec<String>,
+    /// Operator lines that hold nothing ([`LiveVenueStatus::operator_notices`]),
+    /// one per key ([`TossLiveVenue::notice`]), oldest first.
+    notices: Vec<(String, String)>,
     /// Faults of the venue's own bookkeeping by kind.
     faults: BTreeMap<String, String>,
     /// The last cash observation the driver published.
@@ -2002,6 +2003,13 @@ pub struct TossLiveVenue {
     /// on the lots' basis — cancelled, an operator told — with the ledger
     /// action that waits to reach the lots, when one does.
     rebase_blocked: BTreeMap<String, backup::RebaseBlock>,
+    /// When this process first saw each lot open (its `lot_key`, handed in
+    /// with shares): a lot seen before a ledger share action began existed
+    /// then, so the runtime owes it the action (it re-bases a lot whose first
+    /// fill precedes the boundary) — what a backup placed with no row standing
+    /// is held against (T2.2 item 1, `backup::stale_lots`). Never pruned: a
+    /// lot a read leaves out for a moment keeps its first sighting.
+    lot_seen: BTreeMap<String, i64>,
 }
 
 impl std::fmt::Debug for TossLiveVenue {
@@ -2109,6 +2117,7 @@ impl TossLiveVenue {
             ledger_actions: BTreeMap::new(),
             ledger_seen: BTreeMap::new(),
             rebase_blocked: BTreeMap::new(),
+            lot_seen: BTreeMap::new(),
         })
     }
 
@@ -2392,6 +2401,24 @@ impl TossLiveVenue {
             .or_insert_with(|| reason.to_string());
     }
 
+    /// Withdraws the escalation `intent` once what raised it is observed
+    /// resolved (T2.2 item 3) — only while the reason it keeps is of `code`
+    /// (`<code>: …`): a key several conditions share keeps another's reason,
+    /// and an event an operator must see (`BACKUP_STOP_VANISHED`, an order's
+    /// own escalation) is never withdrawn here. An escalation left standing
+    /// holds `LIVE_ENABLE` back ([`LiveOnBlocker::ReconcileOpen`]) until a
+    /// restart.
+    fn resolve(&mut self, intent: &str, code: &str) {
+        let kept = self.manual.get(intent).is_some_and(|reason| {
+            reason
+                .strip_prefix(code)
+                .is_some_and(|rest| rest.starts_with(':'))
+        });
+        if kept {
+            self.manual.remove(intent);
+        }
+    }
+
     /// Notes `intent_id`'s plan origin before it is driven (finding 7): its
     /// `confirmHighValueOrder` follows it ([`confirm_high_value`]). The driver
     /// notes it from the booked plan ([`order_origin`]).
@@ -2409,16 +2436,24 @@ impl TossLiveVenue {
         self.faults.remove(kind);
     }
 
-    /// States `line` for an operator once ([`LiveVenueStatus::operator_notices`]):
-    /// it holds nothing, unlike [`TossLiveVenue::escalate`].
-    pub fn notice(&mut self, line: String) {
-        if self.notices.contains(&line) {
-            return;
+    /// States `line` for an operator ([`LiveVenueStatus::operator_notices`]):
+    /// it holds nothing, unlike [`TossLiveVenue::escalate`]. One line per
+    /// `key` — the notice's code and what it is of (`<code>:<symbol>`, …),
+    /// never its free text (T2.2 item 4): a line stated again under a known
+    /// key takes the old one's place, so a reason whose detail changes from
+    /// one sync to the next (an error's text) never pushes the other notices
+    /// out of the `MAX_OPERATOR_NOTICES` kept. Returns whether `key` is new
+    /// (a key pushed out with its line is new again).
+    pub fn notice(&mut self, key: &str, line: String) -> bool {
+        if let Some(held) = self.notices.iter_mut().find(|held| held.0 == key) {
+            held.1 = line;
+            return false;
         }
-        self.notices.push(line);
+        self.notices.push((key.to_string(), line));
         if self.notices.len() > MAX_OPERATOR_NOTICES {
             self.notices.remove(0);
         }
+        true
     }
 
     /// States when the runtime last renewed the take-profit lease, as execd
@@ -3431,7 +3466,7 @@ impl TossLiveVenue {
             account_truth: Some(truth),
             backup_stops: self.backups.values().cloned().collect(),
             backup_outcomes: self.backup_outcomes.clone(),
-            operator_notices: self.notices.clone(),
+            operator_notices: self.notices.iter().map(|(_, line)| line.clone()).collect(),
             working_buys: self.working_buys_of(book),
             working_touch_orders: self.working_touch_orders_of(book),
             backup_restore_pending: self.backup_restore_waits(),
@@ -4363,14 +4398,17 @@ impl TossLiveVenue {
             .collect();
         for (intent, instrument, since) in past {
             self.sell_withheld.remove(&intent);
-            self.notice(format!(
-                "{PROTECTIVE_SELL_WITHHELD}: SELL {intent} on {instrument} was withheld {} s \
-                 behind the account's BUY cancels - past the chain's {} s resend window it \
-                 settles NOT_SENT and the runtime plans the exit again; check the broker's \
-                 BUYs on the symbol",
-                now_ns.saturating_sub(since) / 1_000_000_000,
-                window / 1_000_000_000
-            ));
+            self.notice(
+                &format!("{PROTECTIVE_SELL_WITHHELD}:{intent}"),
+                format!(
+                    "{PROTECTIVE_SELL_WITHHELD}: SELL {intent} on {instrument} was withheld {} s \
+                     behind the account's BUY cancels - past the chain's {} s resend window it \
+                     settles NOT_SENT and the runtime plans the exit again; check the broker's \
+                     BUYs on the symbol",
+                    now_ns.saturating_sub(since) / 1_000_000_000,
+                    window / 1_000_000_000
+                ),
+            );
         }
     }
 
@@ -4522,17 +4560,20 @@ impl TossLiveVenue {
             {
                 self.tp_leased.insert(intent.clone(), cancel_order_id);
                 if !draining {
-                    self.notice(format!(
-                        "{TP_LEASE_EXPIRED}: the take-profit touch order {intent} \
-                         (toss:{order_id}) on {instrument} was cancelled - the runtime has not \
-                         renewed its lease for {} s, past its {} s lease (no tick of \
-                         management's steered: its link down, its ticks refused or its frames \
-                         held), so nobody steers its line; the backup stop takes its shares back \
-                         at the next sync, and management sends it again on the next touch once \
-                         it steers again",
-                        quiet_ns.unwrap_or(0) / 1_000_000_000,
-                        TP_LEASE_NS / 1_000_000_000
-                    ));
+                    self.notice(
+                        &format!("{TP_LEASE_EXPIRED}:{intent}"),
+                        format!(
+                            "{TP_LEASE_EXPIRED}: the take-profit touch order {intent} \
+                             (toss:{order_id}) on {instrument} was cancelled - the runtime has \
+                             not renewed its lease for {} s, past its {} s lease (no tick of \
+                             management's steered: its link down, its ticks refused or its \
+                             frames held), so nobody steers its line; the backup stop takes its \
+                             shares back at the next sync, and management sends it again on the \
+                             next touch once it steers again",
+                            quiet_ns.unwrap_or(0) / 1_000_000_000,
+                            TP_LEASE_NS / 1_000_000_000
+                        ),
+                    );
                 }
             }
             self.ask_order(&order_id, now_ns);
