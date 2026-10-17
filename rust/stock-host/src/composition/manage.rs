@@ -6914,7 +6914,6 @@ impl Judge {
     }
 
     fn new(
-        gates: &ManageGates,
         account: &AccountGates,
         lot: &ManagedLot,
         session: Option<SessionState>,
@@ -11924,7 +11923,7 @@ fn human_stop_raise(
         );
     }
     let account = gates_of(gates, lot)?;
-    let judge = Judge::new(gates, account, lot, session, now, calendar);
+    let judge = Judge::new(account, lot, session, now, calendar);
     let ordering = work.key(
         PriorityClass::Position,
         0,
@@ -12195,7 +12194,7 @@ fn human_add(
             );
         }
     }
-    let judge = Judge::new(gates, account, lot, session, now, calendar);
+    let judge = Judge::new(account, lot, session, now, calendar);
     let decision = Decision {
         cause: Cause::HumanAdd,
         actor: ActionActor::Human,
