@@ -496,6 +496,10 @@ fn schema_versions_resolve_to_arrow_schemas() {
         let mut expected_versions = vec![format!("{dataset}.v1"), format!("{dataset}.v2")];
         if dataset == "analysis_universe" {
             expected_versions.push(format!("{dataset}.v3"));
+            expected_versions.push(format!("{dataset}.v4"));
+        }
+        if dataset == "instrument_reference" {
+            expected_versions.push(format!("{dataset}.v3"));
         }
         assert_eq!(versions, expected_versions);
         let v1 = schema::expected_schema(dataset, versions[0]).expect("legacy");
@@ -516,6 +520,18 @@ fn schema_versions_resolve_to_arrow_schemas() {
                     .iter()
                     .all(|f| f.is_nullable())
             );
+            // v4 (RPT-FYE 7d1d32dce): + fiscal_month Int32, nullable.
+            let v4 = schema::expected_schema(dataset, versions[3]).expect("fiscal-month schema");
+            assert_eq!(&v4.fields()[..v3.fields().len()], v3.fields().as_ref());
+            assert_eq!(v4.fields().len(), v3.fields().len() + 1);
+            assert!(v4.fields()[v3.fields().len()].is_nullable());
+        }
+        if dataset == "instrument_reference" {
+            // v3 (RPT-FYE 7d1d32dce): + fiscal_month Int32, nullable.
+            let v3 = schema::expected_schema(dataset, versions[2]).expect("fiscal-month schema");
+            assert_eq!(&v3.fields()[..v2.fields().len()], v2.fields().as_ref());
+            assert_eq!(v3.fields().len(), v2.fields().len() + 1);
+            assert!(v3.fields()[v2.fields().len()].is_nullable());
         }
     }
 

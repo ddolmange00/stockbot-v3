@@ -36,7 +36,9 @@ pub mod us;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-use arrow::array::{BooleanArray, Date32Array, Float64Array, Int32Array, Int64Array, StringArray};
+use arrow::array::{
+    Array, BooleanArray, Date32Array, Float64Array, Int32Array, Int64Array, StringArray,
+};
 use arrow::record_batch::RecordBatch;
 use stock_lake::analysis_schema::{STATEMENTS_DATASET, STATEMENTS_V1, statements_schema_v1};
 
