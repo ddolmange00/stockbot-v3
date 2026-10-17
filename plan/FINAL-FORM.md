@@ -52,7 +52,7 @@
 ### T1 매매 의미
 | 단위 | 내용 | 인수 기준 | 상태 |
 |---|---|---|---|
-| T1.0 | 설계 문서 `plan/impl/FLOW-1018.md`: T1.1–T1.10 각 규칙·적용 셋업·상수([U] 표지)·판단 표 위치(gate/pm/exit/ladder/zone toml 행)·패키지 버전·시험 이름·KR/US | 리드 결정(정민님 위임 10-18 06:25) → 정민님께 결과 보고 | 설계 |
+| T1.0 | 설계 문서 `plan/impl/FLOW-1018.md`: T1.1–T1.10 각 규칙·적용 셋업·상수([U] 표지)·판단 표 위치(gate/pm/exit/ladder/zone toml 행)·패키지 버전·시험 이름·KR/US | 리드 결정(정민님 위임 10-18 06:25) → 정민님께 결과 보고 | 설계 끝(FLOW-1018 2049dc569, 리드 결정 10-18 06:30 — §G 권고 채택) · 구현 `C:	f-t1` wk/ff-t1 |
 | T1.1 | 잡주 하드 거르개 KR/US(질 기준 — 재무 악화·자본잠식·희석 반복·지정 이력·감사·최대주주 변동·유동성/추세 붕괴; 소형 성장주 통과, 중·대형 열화주 걸림) | 거르개 규칙 id·거부 사유 코드(레지스트리 등록)·KR/US 시험 · 선정력 측정 스크립트(무작위 대비) | 대기 |
 | T1.2 | 새 셋업: 피보 0.618 되돌림 반등 · FVG 채우기 · 추세선 지지 반등 · 상승초입(1차 출처 조사 → 정의서 → 패키지) · 모멘텀 축적 보강 | 셋업 정의서(출처) · `STRUCTURE.SETUPS` 쌍 · 패키지 toml · 발견·시나리오 시험 · 10-11 원칙(Shadow·모의 즉시 매매) | 대기 |
 | T1.3 | 스토리 점수(데이터 항목 × 맥락별 가중 표) + 결합 점수 w_story·S + w_pb·P ≤ 1 + 세 목록 수명(관심/워치/후보, 승급·탈락 규칙) | 가중 표(근거 열) · 점수 시험 · 후보 등록부 상태 전이 시험 · 데스크 계약(T3.7) | 대기 |
@@ -100,6 +100,7 @@
 | T4.7 | af 이월 확인(`docs/research/handoff-20261018/af-carryover/`): E2-1 P1 d1_session unknown/superseded_gaps 가 refuse_session 으로 가는지 · E-X1 US MISSING 3,827 · SB-43 lake 실행(move real·rebackfill)이 실제로 돌았는지 — 판독 = stockbot-v3-82(f4a0d0922, t5.md §T4.7): E2-1 = 590c95123 로 고쳐짐(미설치), unknown/superseded 두 갈래 시험 없음 → 시험 1건 · E-X1 = 데이터 그대로·처리 코드 미설치(설치로 해소) · SB-43 = 기초 보정만 돔, 종가 단일가 이동·재백필 안 돎 → T4.9 | E2-1 갈래 시험 추가 | 판독 끝 · 시험 대기 |
 | T4.8 | 밸류 fixture 조립 절차: `SB6_NATIVE_VALUATION_FIXTURE_DIR` 는 %TEMP% 에 파일 4개만 내보내고 `valuation_input_cases.json`({"documents":[…]}) 조립 스크립트가 저장소에 없음(마지막 갱신 10-03, T5.3 목록 P1) → 조립 스크립트 또는 절차 문서 | G4 골든 단계에서 재현 가능 | 준비 끝(조립 스크립트 초안·절차 = T5.3 P1, G4 에서 실행) |
 | T4.9 | SB-43 설치 때 데이터 단계: KR 분봉 종가 단일가 이동(`move_closing_auction.py`) + 재백필 — 날짜 목록을 다시 만든다(af 의 plan.json·run.ps1 은 10-18 정리로 사라짐), 범위 = 08-20 ~ **설치일**(15:32 라벨 수정 576b4304 가 설치 전이라 그 뒤 분봉도 대상일 수 있음 — 행 판독으로 확정) | 날짜 목록 생성 스크립트 + 실행 명령을 6e-lead §3 설치 데이터 단계에 추가 | 준비 끝(설치 단계에서 실행) |
+| T4.10 | T1 이 요청한 입력(FLOW-1018 §F): 잡주 원천 활성화(dart_filings.v1 KR 제목 450일 · sec_facts.v1 US dei 주식수 · 8-K 24개월 백필 · `SEC_8K_ITEMS` 5.01 매핑 · US SIC) · `scrin_junk` 집합 생산(screen-inputs) · 특징 열(sup_above_avg_*·protected_zone_reclaimed·pullback_since_last_add_or_tp1·wide_up_bars_3·price_near_upper_limit·held_*_setup·adverse_reduce_filing·스토리 9항목) · US 공모 증자(424B·S-3) 분류 · 셋업 사실 lake 판 올림(setup_facts.v2) | 특징 레지스트리·as-of 시험 · KNOWN/NO_ROW_RULES · 활성화 전 해당 J 규칙 = 판정 불가 | 대기 |
 
 ### T5 정리·문서·골든 (medium 세션)
 | 단위 | 내용 | 인수 기준 | 상태 |
