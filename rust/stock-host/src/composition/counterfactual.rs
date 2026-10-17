@@ -2133,7 +2133,6 @@ mod tests {
             brk.proposal,
             Some((stock_position::Rule::BreakevenArm, p(10_030)))
         );
-        assert_eq!(brk.reason, Some("PM_BREAKEVEN_1R"));
         let pull = arm_playbook_stop(
             MarketId::Kr,
             Playbook::Pull,

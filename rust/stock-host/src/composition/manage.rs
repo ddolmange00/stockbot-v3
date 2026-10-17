@@ -641,12 +641,11 @@ use stock_position::policies::forecast::{
 use stock_position::policies::ladder::{LadderAddFacts, LadderFacts, LadderParams};
 use stock_position::policies::pyramid::PyramidParams;
 use stock_position::{
-    BrokerTruth, EntryOpen, ExitReason, FillId, ForecastLean, HoldPolicy, KillState,
-    LadderQuantities, LadderRung, LadderStage, OrderId, PlannedLadder, PolicyContext,
-    PositionError, PositionEvent, PositionIntent, PositionPhase, PositionPolicy, PositionState,
-    PromotionGate, Purpose, Ratio, ReasonCode, ReconciledOrder, Reservation, ReservationClass,
-    Rule, RungId, RungKind, RungStatus, Side, Sleeve, StrategyParams, Tp1Anchor, Transition,
-    reduce_position,
+    BrokerTruth, EntryOpen, FillId, ForecastLean, HoldPolicy, KillState, LadderQuantities,
+    LadderRung, LadderStage, OrderId, PlannedLadder, PolicyContext, PositionError, PositionEvent,
+    PositionIntent, PositionPhase, PositionPolicy, PositionState, PromotionGate, Purpose, Ratio,
+    ReasonCode, ReconciledOrder, Reservation, ReservationClass, Rule, RungId, RungKind, RungStatus,
+    Side, Sleeve, StrategyParams, Tp1Anchor, Transition, reduce_position,
 };
 use stock_provider::orchestrator::health::worse_of;
 use stock_runtime::config::digest;
@@ -1019,7 +1018,7 @@ pub enum HoldReason {
 
 impl HoldReason {
     /// Every reason, in declaration order.
-    pub const ALL: [HoldReason; 37] = [
+    pub const ALL: [HoldReason; 38] = [
         HoldReason::DataNotActionable,
         HoldReason::TruthNotFresh,
         HoldReason::ExitWorking,
