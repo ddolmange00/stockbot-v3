@@ -70,6 +70,7 @@ import { parseHoldingEvents, type HoldingEventsEnvelope } from './holdingEvents'
 import { parseObservations, type ObservationsEnvelope } from './observations';
 import { parseRuntimeGates, type GatesEnvelope } from './runtimeGates';
 import { parseRuntimeMeasure, type RuntimeMeasureEnvelope } from './runtimeMeasure';
+import { parsePortfolioRisk, type PortfolioRiskEnvelope } from './portfolioRisk';
 import { parseEntryArms, type EntryArmsBlock } from './entryArms';
 
 export const RUNTIME_SCHEMA = {
@@ -93,6 +94,8 @@ export const RUNTIME_SCHEMA = {
   gates: 'ui.runtime_gates.v1',
   /** TRADING-PIPELINE §16 목표 측정(주 10–30 % · 큰 수익 몫 · R · 재보정 잠금 · 용량 — 요청 때 읽음, `runtimeMeasure.ts`). */
   measure: 'ui.runtime_measure.v1',
+  /** DESK-1018 C3 포트 위험(섹터 노출 · 베타 · 상관 · 오늘 손익 — 요청 때 읽음, `portfolioRisk.ts`). */
+  portfolioRisk: 'ui.portfolio_risk.v1',
 } as const;
 
 export const MARKETS = ['KR', 'US'] as const;
@@ -498,8 +501,6 @@ export interface PositionZone {
   m5_close_over_hi: boolean | null;
   /** 지켜보는 띠에 그 지켜보기가 시작된 뒤 닿았는가(거부 판정은 닿아야 한다, de A5). 옛 서버 = null(칸 없음). */
   touched: boolean | null;
-  /** 강한 띠의 거부로 익절했고 그 매도가 아직 나가지 않았다. 옛 서버 = null. */
-  take_profit: boolean | null;
   /** 행동 없이 기록만 한 마지막 존 사건의 코드(`zoneNoted` 사전) — 없으면 null + 서버 사유. */
   noted: string | null;
   noted_blank_reason: string | null;
@@ -818,7 +819,6 @@ function parsePositionZone(value: unknown, path: string): PositionZone | null {
     pending_add_blank_reason: strOrNull(opt(o, 'pending_add_blank_reason'), `${p}.pending_add_blank_reason`),
     m5_close_over_hi: boolOrNull(opt(o, 'm5_close_over_hi'), `${p}.m5_close_over_hi`),
     touched: boolOrNull(opt(o, 'touched'), `${p}.touched`),
-    take_profit: boolOrNull(opt(o, 'take_profit'), `${p}.take_profit`),
     noted: strOrNull(opt(o, 'noted'), `${p}.noted`),
     noted_blank_reason: strOrNull(opt(o, 'noted_blank_reason'), `${p}.noted_blank_reason`),
     revision_link: strOrNull(opt(o, 'revision_link'), `${p}.revision_link`),
@@ -1997,7 +1997,8 @@ export type RuntimeRequest =
   | { kind: 'holdingEvents'; market: RuntimeMarket }
   | { kind: 'observations'; market: RuntimeMarket }
   | { kind: 'gates'; market: RuntimeMarket }
-  | { kind: 'measure'; market: RuntimeMarket };
+  | { kind: 'measure'; market: RuntimeMarket }
+  | { kind: 'portfolioRisk'; market: RuntimeMarket };
 
 export function runtimePath(req: RuntimeRequest): string {
   switch (req.kind) {
@@ -2029,6 +2030,8 @@ export function runtimePath(req: RuntimeRequest): string {
       return `/api/v1/runtime/gates?${new URLSearchParams({ market: req.market })}`;
     case 'measure':
       return `/api/v1/runtime/measure?${new URLSearchParams({ market: req.market })}`;
+    case 'portfolioRisk':
+      return `/api/v1/runtime/portfolio-risk?${new URLSearchParams({ market: req.market })}`;
   }
 }
 
@@ -2043,7 +2046,8 @@ export type RuntimeDetailEnvelope =
   | HoldingEventsEnvelope
   | ObservationsEnvelope
   | GatesEnvelope
-  | RuntimeMeasureEnvelope;
+  | RuntimeMeasureEnvelope
+  | PortfolioRiskEnvelope;
 
 export function parseRuntimeDetail(kind: RuntimeRequest['kind'], raw: unknown): RuntimeDetailEnvelope {
   switch (kind) {
@@ -2069,6 +2073,8 @@ export function parseRuntimeDetail(kind: RuntimeRequest['kind'], raw: unknown): 
       return parseRuntimeGates(raw);
     case 'measure':
       return parseRuntimeMeasure(raw);
+    case 'portfolioRisk':
+      return parsePortfolioRisk(raw);
   }
 }
 
