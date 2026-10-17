@@ -105,6 +105,23 @@
       "symbol": "005930",
       "terminal_reason": null
     },
+    "candidate_grade": {
+      "blank_reason": null,
+      "cause": {
+        "args": {},
+        "code": "DESK_CANDIDATE_SCREEN_ABSENT",
+        "owner": "desk"
+      },
+      "grade": null
+    },
+    "capital_rank": {
+      "package": null,
+      "rank": null,
+      "rank_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "셋업 후보가 아님 — 자본 순위는 셋업 패키지의 쌍마다 정해짐"
+      }
+    },
     "decision_evidence": {
       "cap": 300,
       "gaps": [
@@ -865,6 +882,20 @@
     "score_card_blank_reason": {
       "code": "NOT_APPLICABLE",
       "text": "점수 카드를 실은 자본 결정 없음 — 아직 자본 결정 전이거나 플레이북 점수를 매기지 않는 결정"
+    },
+    "tags": {
+      "as_of_bar": null,
+      "cause": {
+        "args": {},
+        "code": "DESK_TAGS_NOT_RECORDED",
+        "owner": "desk"
+      },
+      "present": null,
+      "rule": null,
+      "screened_at": null,
+      "status": null,
+      "undecided": null,
+      "why": null
     },
     "tape_links": [
       {

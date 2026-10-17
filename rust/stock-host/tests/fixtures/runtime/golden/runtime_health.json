@@ -17,23 +17,23 @@
       {
         "blank_reason": null,
         "db": "runtime.sqlite",
-        "expected_generation": 25,
-        "generation": 25,
+        "expected_generation": 27,
+        "generation": 27,
         "state_dir": "<state>",
         "status": "OK"
       },
       {
         "blank_reason": null,
         "db": "execution.sqlite",
-        "expected_generation": 8,
-        "generation": 8,
+        "expected_generation": 9,
+        "generation": 9,
         "state_dir": "<state>",
         "status": "OK"
       },
       {
         "blank_reason": "운영 명령 기록 없음 — 아직 만들어지지 않음(자동매매 시작 전)",
         "db": "human.sqlite",
-        "expected_generation": 3,
+        "expected_generation": 4,
         "generation": null,
         "state_dir": "<state>",
         "status": "MISSING"
@@ -85,8 +85,8 @@
         {
           "execution": {
             "blank_reason": null,
-            "expected_generation": 8,
-            "generation": 8,
+            "expected_generation": 9,
+            "generation": 9,
             "status": "OK"
           },
           "markets": [
@@ -95,8 +95,8 @@
           ],
           "runtime": {
             "blank_reason": null,
-            "expected_generation": 25,
-            "generation": 25,
+            "expected_generation": 27,
+            "generation": 27,
             "status": "OK"
           },
           "state_dir": "<state>"

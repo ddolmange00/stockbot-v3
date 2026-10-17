@@ -10806,10 +10806,15 @@ impl Runner {
                     detail,
                     intent_id,
                 } => {
+                    // `code` is the reason registry's text form (`CODE` or `CODE{name=value,…}`,
+                    // e.g. `UNKNOWN_PASSED{row=…,atom=…,cause=…}`); the record's reason is the
+                    // code alone (`manage_hold_record.reason`: 1–64 of A–Z, 0–9, `_`) and its
+                    // arguments go in the detail object as `args`.
+                    let (reason, args) = Self::registry_parts(&code);
                     match self.hold_record(
                         &position_id,
                         cause,
-                        &code,
+                        reason,
                         detail.as_deref(),
                         &HoldEvidence {
                             intent_id,
@@ -10818,7 +10823,14 @@ impl Runner {
                         at.decision_at_ns(),
                         gathered,
                     ) {
-                        Some(record) => gathered.holds.push(record),
+                        Some(mut record) => {
+                            if !args.is_empty()
+                                && let Some(object) = record.detail.as_object_mut()
+                            {
+                                object.insert("args".to_owned(), args.into());
+                            }
+                            gathered.holds.push(record);
+                        }
                         None => report.refuse(
                             "manage.recorded",
                             "HOLD_LOT_UNKNOWN",
@@ -14289,6 +14301,22 @@ impl Runner {
             human_waits: std::mem::take(&mut gathered.human_waits),
             judge_view: std::mem::take(&mut gathered.judge_view),
         })
+    }
+
+    /// A code in the reason registry's text form (`CODE` or `CODE{name=value,…}`, the form
+    /// nests no braces) as the code and its arguments by name — what a recorded code's
+    /// `manage_hold_record` row keeps as its reason and its detail's `args`.
+    fn registry_parts(text: &str) -> (&str, serde_json::Map<String, serde_json::Value>) {
+        let Some((code, body)) = text.split_once('{') else {
+            return (text, serde_json::Map::new());
+        };
+        let args = body
+            .trim_end_matches('}')
+            .split(',')
+            .filter_map(|pair| pair.split_once('='))
+            .map(|(name, value)| (name.to_owned(), serde_json::Value::from(value)))
+            .collect();
+        (code, args)
     }
 
     /// A management hold as its `manage_hold_record` row: the lot's account,

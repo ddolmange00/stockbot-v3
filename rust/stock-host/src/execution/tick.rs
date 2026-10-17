@@ -137,7 +137,8 @@ pub struct HoldRecord {
     /// `manage::HoldReason::code`.
     pub reason: String,
     /// An object: `text` (management's sentence), and where they apply
-    /// `leg`, `intent_id`, `currency` and `amounts` (decimal strings).
+    /// `leg`, `intent_id`, `currency` and `amounts` (decimal strings), and a
+    /// recorded code's arguments `args` (its registry text form's `name=value`s).
     pub detail: serde_json::Value,
 }
 
