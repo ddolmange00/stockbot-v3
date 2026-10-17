@@ -735,13 +735,16 @@ fn on_tp1_guard_set(
             "must be a whole number of shares in [1, held - 1]",
         ));
     }
+    // A line at or under the lot's stop is kept as it is: the guarded shares' stop is the higher
+    // of the two (the lot's stop protects every share), and the guard still names the part TP2
+    // takes.
     if line.scale() != state.avg_price().scale() {
         return Err(PositionError::ScaleMismatch("tp1_guard.line"));
     }
-    if state.stop().is_none_or(|stop| line.raw() <= stop.raw()) {
+    if state.stop().is_none() {
         return Err(PositionError::invalid_field(
-            "tp1_guard.line",
-            "must be over the lot's stop",
+            "tp1_guard",
+            "a lot without a stop has nothing to guard",
         ));
     }
     let guard = Tp1Guard::new(qty, line, None)?;

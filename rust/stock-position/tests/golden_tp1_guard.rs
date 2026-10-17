@@ -199,19 +199,18 @@ fn the_guard_is_set_on_an_open_lot_and_a_lot_without_one_keeps_its_bytes() {
     assert_eq!(back, t.next);
 }
 
-/// Refused: a quantity outside [1, held − 1], a line not over the stop or off the grid, no link,
-/// a guard already set, a sale working (the lot not `OPEN`).
+/// Refused: a quantity outside [1, held − 1], a line off the grid, no link, a guard already set,
+/// a sale working (the lot not `OPEN`). A line under the stop is kept — the guarded shares' stop
+/// is then the lot's (the higher of the two).
 #[test]
 fn the_guard_is_refused_outside_its_terms() {
     let lot = held();
-    for (qty, line, why) in [
-        (0, 10_600, "no shares"),
-        (100, 10_600, "every share"),
-        (50, 9_500, "at the stop"),
-        (50, 9_400, "under the stop"),
-    ] {
-        assert!(step(&lot, guard_set(3, qty, line)).is_err(), "{why}");
+    for (qty, why) in [(0, "no shares"), (100, "every share")] {
+        assert!(step(&lot, guard_set(3, qty, 10_600)).is_err(), "{why}");
     }
+    let under = apply(&lot, guard_set(3, 50, 9_400));
+    assert_eq!(guard_of(&under), Some((50, 9_400, None)));
+    assert_eq!(under.stop(), Some(price(9_500)));
     let off_grid = PositionEvent::Tp1GuardSet {
         ordering: key(3),
         qty: shares(50),

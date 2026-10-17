@@ -359,7 +359,8 @@ pub enum PositionEvent {
     /// guarded at `line` (`TP1 − ⌈0.3·D⌉`, [`crate::Tp1Guard`]). Refused on a lot that is closed,
     /// recovering or not `OPEN` (a sale works), while a buy of it works (its entry or a leg — the
     /// quantity would still move), with a guard already set, a quantity outside `[1, held − 1]`,
-    /// a line off the lot's price grid or not over its stop, or no link.
+    /// a line off the lot's price grid, no stop, or no link. A line at or under the stop is kept:
+    /// the guarded shares' stop is the higher of the two.
     Tp1GuardSet {
         /// Causal order.
         ordering: OrderingKey,
