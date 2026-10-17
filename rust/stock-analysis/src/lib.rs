@@ -72,6 +72,7 @@ pub mod scan_setups;
 pub mod score_formulas;
 pub mod scores;
 pub mod screen_inputs;
+pub mod screen_sources;
 pub mod sec_13f;
 pub mod sec_facts;
 pub mod sec_ftd;
