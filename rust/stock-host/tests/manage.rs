@@ -9338,7 +9338,7 @@ fn a_persons_add_is_a_pyramid_rung_of_their_shares_and_raises_the_lots_1r() {
 
     let (batch, again) = h.human_add(&person_add(&lot, 20, 1_560), at + 2 * NS);
     assert!(plans(&batch).is_empty());
-    assert_eq!(refused_add(again).0, "ADD_REFUSED", "one add at a time");
+    assert_eq!(refused_add(again).0, "ADD_LIVE", "one add at a time");
     assert_eq!(
         h.state(&lot).initial_risk_1r(),
         won(18_000),
