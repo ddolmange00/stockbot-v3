@@ -256,6 +256,34 @@ fn unread_families_leave_latest_but_still_count() {
     );
 }
 
+/// The retired Cboe rows (`cboe_*` — Cboe's terms forbid storing its data, f1 2026-10-18) leave
+/// `latest` and count in neither the health nor `as_of`: a stopped collector's old rows never
+/// turn the US health PARTIAL.
+#[test]
+fn retired_cboe_rows_leave_latest_and_do_not_count() {
+    let repo = Repo::new("retired");
+    let fresh = NOW_NS - HOUR;
+    let old = NOW_NS - 3 * 24 * HOUR; // past the 36-hour US age rule
+    commit(
+        &repo,
+        MarketId::Us,
+        &[
+            row(MarketId::Us, "us_mkt_fear_greed_cnn", fresh, 45.0),
+            row(MarketId::Us, "cboe_vix_close", old, 18.5),
+            row(MarketId::Us, "cboe_vvix_vvix", old, 92.0),
+        ],
+        0,
+    );
+    let data = built(&repo, NOW_NS);
+    let us = &data["markets"]["US"];
+    let latest = us["latest"].as_object().unwrap();
+    assert_eq!(latest.keys().collect::<Vec<_>>(), ["us_mkt_fear_greed_cnn"]);
+    assert_eq!(us["latest_omitted"][0]["prefix"], "cboe_");
+    assert_eq!(us["latest_omitted"][0]["count"], 2);
+    // Only the fresh CNN value counts: LIVE, where counting the stale Cboe rows said PARTIAL.
+    assert_eq!(us["state"]["health"], "LIVE");
+}
+
 #[test]
 fn kr_values_follow_the_sessions_the_collector_judged() {
     let repo = Repo::new("session");
