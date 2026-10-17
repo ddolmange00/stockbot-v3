@@ -4607,8 +4607,8 @@ fn a_decision_one_lots_books_refuse_freezes_that_lot_and_the_other_still_exits()
             .item
             .ordering()
             .engine_delivery_seq,
-        issued + 3,
-        "B's clock, its price, its decision: A's refused one took no number"
+        issued + 4,
+        "B's clock, its price, its exit request, its decision: A's refused one took no number"
     );
     assert_frozen(&breach, &a, Cause::Lattice);
     assert_eq!(
