@@ -98,14 +98,14 @@
 |---|---|---|---|
 | T4.1 | company_analysis US 남은 6구획(disclosures·governance·capital_quality·equity_supply·segment_facts·sector_official) + KR 조립기(84 KR 전용 이식, DART 회사 개요 등) | 계약 골든 · 8f 노트의 설치 줄 | 대기 |
 | T4.2 | 점수 이식 정리: P2 공식 + P1 metric_evaluations·pyjson, 배치는 현재 analysis_scores.py 기준 재작성, lib.rs 등록, fixture 를 겹친 문서로 재생성, score_symbols 정합, Python 삭제 | 패리티 시험 · 작업 전환 줄 | 병합(d04c65781·2014631f7·f65ef4e46·c23303a96 → 통합 40779188f; pyjson 대신 py_compat::Dumps, Python 3모듈 삭제) · T4.2b 진행(요청 경로 동료 요약 열 지향 저장 — 미장 요청당 ~560 MB 읽기 제거 · 섹션별·중첩 영수증 계약 이식 · 낡은 참조) |
-| T4.3 | 84 미병합 2 병합 · 8f `sec_filings.v1` 스키마 + 수집기 · lake KNOWN/NO_ROW_RULES 재계산(`count_lake2.py`) | 병합 · 수 일치 | 대기 |
+| T4.3 | 84 미병합 2 병합 · 8f `sec_filings.v1` 스키마 + 수집기 · lake KNOWN/NO_ROW_RULES 재계산(`count_lake2.py`) | 병합 · 수 일치 | 진행(리드 coder wk/ff-t4src — sec_filings.v1·수집기; 84 미병합 2 는 a99062857 에서 이미 병합) |
 | T4.4 | 새 수집기: 시간대 수급(KIS TR 조사) · 대량체결 · 호가 잔량 변화 시계열 · 테마 바스켓(테마 ETF 편입, US N-PORT/ETF 보유·KR ETF PDF) · 매크로 노출 · 옵션 원천 조사(유료면 정민님 승인) | lake 데이터셋·행 규칙 · 수집 시험 | 대기 |
-| T4.5 | 스토리 점수 입력 특징(실적 성장·서프라이즈·중요 공시·뉴스 급증·테마/섹터 주도·기관/외국인 매집) — 특징 층 열 | 특징 레지스트리 · as-of 시험 | 대기 |
+| T4.5 | 스토리 점수 입력 특징(실적 성장·서프라이즈·중요 공시·뉴스 급증·테마/섹터 주도·기관/외국인 매집) — 특징 층 열 | 특징 레지스트리 · as-of 시험 | 진행(리드 coder wk/ff-t4scr — 스토리 9항목 원재료 입력, 정규화·가중 = b0 T1.3) |
 | T4.6 | 닫힌 종목 처리: M1 수집 'unsupported' → 폐지 분류 · US 유니버스 판본의 닫힌 종목 | 시험 · exit 4 상시화 해소 | 대기 |
 | T4.7 | af 이월 확인(`docs/research/handoff-20261018/af-carryover/`): E2-1 P1 d1_session unknown/superseded_gaps 가 refuse_session 으로 가는지 · E-X1 US MISSING 3,827 · SB-43 lake 실행(move real·rebackfill)이 실제로 돌았는지 — 판독 = stockbot-v3-82(f4a0d0922, t5.md §T4.7): E2-1 = 590c95123 로 고쳐짐(미설치), unknown/superseded 두 갈래 시험 없음 → 시험 1건 · E-X1 = 데이터 그대로·처리 코드 미설치(설치로 해소) · SB-43 = 기초 보정만 돔, 종가 단일가 이동·재백필 안 돎 → T4.9 | E2-1 갈래 시험 추가 | 판독 끝 · 시험 대기 |
 | T4.8 | 밸류 fixture 조립 절차: `SB6_NATIVE_VALUATION_FIXTURE_DIR` 는 %TEMP% 에 파일 4개만 내보내고 `valuation_input_cases.json`({"documents":[…]}) 조립 스크립트가 저장소에 없음(마지막 갱신 10-03, T5.3 목록 P1) → 조립 스크립트 또는 절차 문서 | G4 골든 단계에서 재현 가능 | 준비 끝(조립 스크립트 초안·절차 = T5.3 P1, G4 에서 실행) |
 | T4.9 | SB-43 설치 때 데이터 단계: KR 분봉 종가 단일가 이동(`move_closing_auction.py`) + 재백필 — 날짜 목록을 다시 만든다(af 의 plan.json·run.ps1 은 10-18 정리로 사라짐), 범위 = 08-20 ~ **설치일**(15:32 라벨 수정 576b4304 가 설치 전이라 그 뒤 분봉도 대상일 수 있음 — 행 판독으로 확정) | 날짜 목록 생성 스크립트 + 실행 명령을 6e-lead §3 설치 데이터 단계에 추가 | 준비 끝(설치 단계에서 실행) |
-| T4.10 | T1 이 요청한 입력(FLOW-1018 §F): 잡주 원천 활성화(dart_filings.v1 KR 제목 450일 · sec_facts.v1 US dei 주식수 · 8-K 24개월 백필 · `SEC_8K_ITEMS` 5.01 매핑 · US SIC) · `scrin_junk` 집합 생산(screen-inputs) · 스토리 입력 9항목(판단 행과 짝인 특징 열 — protected_zone_reclaimed·held_*·pullback_since_last_add_or_tp1·wide_up_bars_3·price_near_upper_limit·adverse_reduce_filing — 은 T1 이 직접, 리드 승인 10-18) · US 공모 증자(424B·S-3) 분류 · 셋업 사실 lake 판 올림(setup_facts.v2) | 특징 레지스트리·as-of 시험 · KNOWN/NO_ROW_RULES · 활성화 전 해당 J 규칙 = 판정 불가 | 대기 |
+| T4.10 | T1 이 요청한 입력(FLOW-1018 §F): 잡주 원천 활성화(dart_filings.v1 KR 제목 450일 · sec_facts.v1 US dei 주식수 · 8-K 24개월 백필 · `SEC_8K_ITEMS` 5.01 매핑 · US SIC) · `scrin_junk` 집합 생산(screen-inputs) · 스토리 입력 9항목(판단 행과 짝인 특징 열 — protected_zone_reclaimed·held_*·pullback_since_last_add_or_tp1·wide_up_bars_3·price_near_upper_limit·adverse_reduce_filing — 은 T1 이 직접, 리드 승인 10-18) · US 공모 증자(424B·S-3) 분류 · 셋업 사실 lake 판 올림(setup_facts.v2) | 특징 레지스트리·as-of 시험 · KNOWN/NO_ROW_RULES · 활성화 전 해당 J 규칙 = 판정 불가 | 진행(원천 = wk/ff-t4src · scrin_junk·setup_facts.v2 = wk/ff-t4scr · 판단 행 짝 열 = b0) |
 
 ### T5 정리·문서·골든 (medium 세션)
 | 단위 | 내용 | 인수 기준 | 상태 |
