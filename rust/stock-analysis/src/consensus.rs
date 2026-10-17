@@ -36,7 +36,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-use arrow::array::{Date32Array, Float64Array, Int64Array, StringArray};
+use arrow::array::{Array, Date32Array, Float64Array, Int64Array, StringArray};
 use arrow::record_batch::RecordBatch;
 use serde_json::Value;
 use stock_lake::analysis_schema::{CONSENSUS_DATASET, CONSENSUS_V1, consensus_schema_v1};
