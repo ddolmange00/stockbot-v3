@@ -31,7 +31,7 @@ import {
   type RelationsRequest,
 } from './atlas';
 import { parseRotation, rotationPath, type RotationRequest } from './atlasRotation';
-import { parseSectorFlow, sectorFlowPath } from './nport';
+import { parseNportSectorFlow, sectorFlowPath } from './nport';
 import { parseMarketContext } from './market_context';
 import { parseMarketSession } from './marketSession';
 import { parseRuntimeAccount, parseRuntimeAuto, parseRuntimeDetail, parseRuntimeHealth, runtimePath, type RuntimeRequest } from './runtime';
@@ -993,7 +993,7 @@ async function fundPositioning(id: number, market: 'KR' | 'US'): Promise<void> {
     reply({ kind: 'error', error: { kind: 'not_found', status: null, message: `${FIXTURE_NO_GOLDEN} — N-PORT 섹터 경로 골든 전(8f)`, path, retrying: false } });
     return;
   }
-  const got = await fetchOnce(path, parseSectorFlow, null);
+  const got = await fetchOnce(path, parseNportSectorFlow, null);
   if (got.kind === 'ready') reply({ kind: 'ready', env: got.value });
   else if (got.kind === 'error') reply({ kind: 'error', error: got.error });
 }

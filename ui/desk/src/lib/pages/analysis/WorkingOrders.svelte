@@ -286,17 +286,6 @@
     margin-right: 2px;
   }
 
-  .tb {
-    font: inherit;
-    font-size: var(--fs-12);
-    border: 0;
-    background: transparent;
-    color: var(--ink2);
-    cursor: pointer;
-    padding: 0;
-    justify-self: start;
-  }
-
   .acts button {
     font: inherit;
     font-size: var(--fs-12);
