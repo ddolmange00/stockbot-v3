@@ -416,6 +416,7 @@ describe('ui.company_report.v1 — 예시 문서(KR: R2/R3 입력 결측, US: �
     // C 등급(이해관계 출처) 근거와 그것만 인용한 문장 — 인용 문형이 없으면 ATTRIBUTION.
     rep.evidence['NEWS-SHORT-REPORT'] = {
       label: '공매도 리서치 주장',
+      value: '회계 처리 의혹 제기',
       display: '회계 처리 의혹 제기',
       unit: 'text',
       grade: 'C',

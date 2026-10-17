@@ -2154,7 +2154,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     risk_sizing: '위험 기준 수량 계산',
     scenario_has_stop: '시나리오에 손절가 있음',
     disclosure_blocked: '진입 차단 공시(90일 안)',
-    disclosure_unknown: '공시 차단 여부 모름',
+    disclosure_unknown: '공시 차단 창을 판정하지 못함(공시 스냅샷 없음 · 비상장 · 피드 기간 부족)',
     paper_not_tradable: '모의 계좌 거래 목록에 없음',
     ca_unresolved: '보유 로트 자본 변동 미해결',
     replay_mode: '재생 모드',
@@ -2191,9 +2191,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     vi_active: '변동성 완화 장치 발동 중',
     vi_recent: '변동성 완화 장치 해제 60초 안',
     vi_clear: '변동성 완화 장치 없음',
-    vi_unknown: '변동성 완화 장치 상태 모름',
+    vi_unknown: '변동성 완화 장치 상태를 확인하지 못함(원천 없음 · 관측 없음 · 낡음 · 읽기 실패)',
     designation_blocked: '거래소 강한 지정(진입 차단)',
-    designation_unknown: '종목 지정 상태 모름',
+    designation_unknown: '종목 지정 상태를 판정하지 못함(관측을 읽지 못함 · 원천 없음 · 세션 시작 뒤 응답 없음)',
     designation_unobserved: '종목 지정 관측 없음',
     vi_unobserved: '변동성 완화 장치 관측 없음',
     market_fresh: '시장 사건이 최근',
@@ -2281,7 +2281,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   judgeTruth: {
     T: '참',
     F: '거짓',
-    U: '모름',
+    U: '판정 불가(입력 없음)',
   },
   /** 사다리 다리 종류(stock_position RungKind). */
   judgeRungKind: {

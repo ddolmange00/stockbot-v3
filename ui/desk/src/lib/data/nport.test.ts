@@ -3,7 +3,7 @@
  * 데스크 봉투에 싸서 읽는다(경로의 Rust 골든이 생기면 그것으로 바꾼다). 계약이 어긋나면(값과 없음이 함께 · 모르는 상태) 짐작하지 않고 멈춘다.
  */
 import { describe, expect, it } from 'vitest';
-import { exactValue, isMissing, parseFundView, parseOverlap, parseSectorFlow, parseStockHolders } from './nport';
+import { exactValue, isMissing, parseFundView, parseNportSectorFlow, parseOverlap, parseStockHolders } from './nport';
 import { pctText, ratioPctText, sharesText, signedSharesText, usdText } from '../pages/analysis/nportView';
 
 const wrap = (schema: string, data: unknown) => ({
@@ -172,7 +172,7 @@ describe('N-PORT 가드(plan/UI.md §26)', () => {
   });
 
   it('섹터 흐름 — 첫 분기의 없음 · 진행 중 분기 · 이끈 종목', () => {
-    const s = parseSectorFlow(wrap('ui.nport_sector_flow.v1', sector)).data;
+    const s = parseNportSectorFlow(wrap('ui.nport_sector_flow.v1', sector)).data;
     expect(s.quarters.map((q) => q.in_progress)).toEqual([false, true]);
     const [q1, q2] = s.sectors[0].points;
     expect(q1.share_change.missing).toBe('NO_PREVIOUS_QUARTER');
@@ -184,14 +184,14 @@ describe('N-PORT 가드(plan/UI.md §26)', () => {
 
     // 계산이 아직 없으면 까닭과 빈 목록.
     const none = { ...sector, computed: null, taxonomy: null, quarters: [], sectors: [], unmapped: [], missing: { missing: 'NO_SECTOR_COMPUTATION', detail: 'none knowable' } };
-    const n = parseSectorFlow(wrap('ui.nport_sector_flow.v1', none)).data;
+    const n = parseNportSectorFlow(wrap('ui.nport_sector_flow.v1', none)).data;
     expect(n.missing?.missing).toBe('NO_SECTOR_COMPUTATION');
     expect(n.computed).toBeNull();
 
     // 계열의 점이 분기와 어긋나면(한 분기 빠짐) 멈춘다 — 화면이 맞춰 끼우지 않는다.
     const short = structuredClone(sector);
     short.sectors[0].points = short.sectors[0].points.slice(1);
-    expect(() => parseSectorFlow(wrap('ui.nport_sector_flow.v1', short))).toThrow();
+    expect(() => parseNportSectorFlow(wrap('ui.nport_sector_flow.v1', short))).toThrow();
   });
 
   it('2^53 을 넘는 정확한 수는 정수 문자열로도 읽는다(소수 9–12 자리 원문 — 8f 10-15)', () => {

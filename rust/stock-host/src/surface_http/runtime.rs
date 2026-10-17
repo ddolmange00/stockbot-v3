@@ -35,6 +35,7 @@ pub mod live_book;
 pub mod measure;
 pub mod observations;
 pub mod paper;
+pub mod portfolio_risk;
 pub mod read;
 pub mod review;
 pub mod truth;

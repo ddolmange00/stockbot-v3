@@ -580,9 +580,9 @@ function parseSectorFlowData(value: unknown, path: string): SectorFlowData {
   };
 }
 
-export type SectorFlowEnvelope = Envelope<typeof NPORT_SCHEMA.sector, SectorFlowData>;
+export type NportSectorFlowEnvelope = Envelope<typeof NPORT_SCHEMA.sector, SectorFlowData>;
 
-export function parseSectorFlow(raw: unknown): SectorFlowEnvelope {
+export function parseNportSectorFlow(raw: unknown): NportSectorFlowEnvelope {
   return parseEnvelope(raw, NPORT_SCHEMA.sector, parseSectorFlowData);
 }
 
