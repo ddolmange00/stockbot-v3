@@ -78,7 +78,7 @@
 | T2.4 | `state\live-execd` 초기화 뒤 OFF 계좌 보호 매도 ApprovalMissing 해소 · ORPHAN 해제 경로 | 시험 · 리허설 항목 | 대기 |
 | T2.5 | 매도 주문 하나 규칙(익절 지정가 ↔ 손절 근처 즉시 체결 지정가 교체, 매도 가능 수량 충돌 방지) — 관리·venue·사람 명령 | 시험 · 보호 매도 확실성 불변식 | 대기 |
 | T2.6 | 시장가 제거(사람 명령·미리보기 계약) · % 수량 서버 계산 | 계약 시험 · 데스크 계약(T3.1) | 대기 |
-| T2.7 | wk/af-e41fix·wk/af-sb54 판단·병합 | 병합 | 대기 |
+| T2.7 | wk/af-e41fix·wk/af-sb54 판단·병합 | 병합 | 병합(리드 — 2672c19c5·e97194035; Python 판정은 G4 휠로) |
 | T2.8 | 8차 A 감사(브리프 `C:\Users\ddolm\.claude\jobs\3b6636ec\tmp\audit8a-brief.md`, PIN = 모든 트랙 병합 뒤 머리) → 수정 | 독립 safety-auditor 1회 · 지적 닫힘 | 대기 |
 
 ### T3 데스크 (high 세션)
