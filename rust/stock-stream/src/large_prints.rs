@@ -19,7 +19,8 @@
 //!
 //! * `FLOOR` — the amount is at least [`floor_of`] its market: KR ₩100,000,000, US $200,000; or
 //! * `RELATIVE` — the instrument has [`RELATIVE_MIN_PRINTS`] or more prints this session in this
-//!   process, and the amount is at least [`RELATIVE_MULTIPLE`] × their mean amount so far.
+//!   process, and the amount is at least [`RELATIVE_MULTIPLE`] × their mean amount so far (every
+//!   print before it counts in the mean, the ones that were not large too).
 //!
 //! The relative half is a session-so-far mean, not the 20-session mean DESK-1018 §5.2 first named:
 //! the socket keeps no print history across sessions (`trade_flow` is not yet in the installed
@@ -789,7 +790,7 @@ mod tests {
             );
         }
         assert_eq!(large.pending(), 0);
-        // ₩99,999 < 10 × ₩10,000; ₩100,000 = 10 ×.
+        // ₩99,000 < 10 × the mean ₩10,000: not large — and it joins the mean (now ₩10,442 over 201).
         large.observe(
             "123456",
             MarketId::Kr,
@@ -802,12 +803,23 @@ mod tests {
             "123456",
             MarketId::Kr,
             crate::flow::SIDE_CCLD_DVSN,
-            print(1_000, 100, 901),
+            print(1_000, 104, 901),
             901,
         );
+        // ₩104,000 < 10 × ₩10,442 = ₩104,420: the sub-threshold print raised the bar.
+        assert_eq!(large.pending(), 0);
+        large.observe(
+            "123456",
+            MarketId::Kr,
+            crate::flow::SIDE_CCLD_DVSN,
+            print(1_000, 120, 902),
+            902,
+        );
+        // Mean now ₩2,203,000 / 202 = ₩10,905 → bar ₩109,050; ₩120,000 clears it.
         let rows = large.take();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].rule, "RELATIVE");
+        assert_eq!(rows[0].session_prints, 203);
     }
 
     #[test]
