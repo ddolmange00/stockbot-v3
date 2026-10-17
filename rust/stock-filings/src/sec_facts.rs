@@ -302,7 +302,7 @@ impl Throttle {
                     }
                     _ => None,
                 }
-                .map_or(Err(()), Ok)
+                .ok_or(())
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(f64::NEG_INFINITY),
             Err(_) => Err(()),

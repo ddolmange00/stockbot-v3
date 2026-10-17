@@ -88,10 +88,7 @@ pub struct Quarter {
 pub fn quarters(from: NaiveDate, today: NaiveDate) -> Vec<Quarter> {
     let mut out = Vec::new();
     let (mut year, mut q) = (from.year(), (from.month() - 1) / 3);
-    loop {
-        let Some(start) = NaiveDate::from_ymd_opt(year, q * 3 + 1, 1) else {
-            break;
-        };
+    while let Some(start) = NaiveDate::from_ymd_opt(year, q * 3 + 1, 1) {
         if start > today {
             break;
         }

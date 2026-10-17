@@ -272,7 +272,7 @@ mod tests {
         let ten = rows
             .iter()
             .filter(|r| r.feature_id == FEATURE_ID)
-            .last()
+            .next_back()
             .unwrap();
         assert_eq!(ten.instrument_id, "MKT:US");
         assert_eq!(
