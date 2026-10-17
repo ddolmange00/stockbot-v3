@@ -49,6 +49,11 @@
 
 ## 4. 단위표 (상태 열만 갱신)
 
+### T0 리드 · 통합 컴파일
+| 단위 | 내용 | 인수 기준 | 상태 |
+|---|---|---|---|
+| T0.1 | 통합 컴파일 정리(맥 `cargo check --workspace --all-targets` → clippy -D warnings → test --no-run, stock-py 는 Windows) — 전담 리드 coder `C:	f-fix` wk/ff-fix, 수정 커밋마다 리드가 통합에 병합 | 맥 check·clippy·test 컴파일 0 오류 · 매매 의미 변경 0 | 진행(1·2회 리드 직접: d732dc039·6b6d553f9 — stock-analysis Array import·stock-judge State 'static·KR statements 시험·nport json! 한도·report_layout 수명·golden_manifest 판) |
+
 ### T1 매매 의미
 | 단위 | 내용 | 인수 기준 | 상태 |
 |---|---|---|---|
