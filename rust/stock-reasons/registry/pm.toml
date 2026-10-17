@@ -159,6 +159,14 @@ severity = "notice"
 measure = ["pm_events"]
 
 [[reason]]
+code = "PM_PROTECTED_ZONE_FAILED"
+ko = "지킬 존 실패 — 되찾기 전에 M5 종가가 존 바닥 아래, 다음 존을 평단 위에서 다시 찾음"
+detail = "FLOW-1018 §1-6: confirm::reclaim 무효화(존 하단 x (1 - b) 아래 종가) — 그 존은 확정될 수 없으므로 은퇴(failed)"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+
+[[reason]]
 code = "PM_STRUCTURE_SUPPORT_CONFIRMED"
 ko = "지지 확인 — 지킬 존 하단 아래로 손절 상향(아직 본절 아래, 구조 상향)"
 detail = "FLOW-1018 §1-6: 지지 확인 상향이 평단 + 왕복 비용에 못 미침 — 본절이 아니라 구조 상향"

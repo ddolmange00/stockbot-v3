@@ -6558,8 +6558,8 @@ struct ZoneBand {
 /// dip and M5 reclaim (the feature layer's `m5_reclaim_protected`) raise the stop to its low less
 /// the entry's cushion (the pm table's `b1s_*` rows, [`observe_protected_zone`]). Once that raise
 /// went — or the stop in force reached it first — the zone is `used` and the next is looked for
-/// over it; a zone a close broke under its floor first is `failed` and the next is looked for over
-/// the average.
+/// over it; a zone whose reclaim cannot confirm any more is `failed` and the next is looked for
+/// over the average.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct ProtectedZone {
     lo: Price,
@@ -6570,8 +6570,10 @@ struct ProtectedZone {
     source: String,
     #[serde(default, skip_serializing_if = "is_false")]
     used: bool,
-    /// A bar closed under `lo × (1 − b)` while the zone was open: the M5 reclaim's own
-    /// invalidation (`confirm::reclaim`), so it can no longer confirm.
+    /// Retired failed: the M5 reclaim invalidated before it confirmed — the feature's own
+    /// `confirm::reclaim` verdict, the pm row `b1f` (bar.rs) — or, after a confirmation the raise
+    /// did not yet act on, a trigger bar closed under `lo × (1 − b)` ([`observe_protected_zone`]:
+    /// the confirmed zone broke down).
     #[serde(default, skip_serializing_if = "is_false")]
     failed: bool,
 }
@@ -6724,8 +6726,8 @@ fn protected_raise(lot: &ManagedLot, zone: &ProtectedZone, buffer_bps: i64) -> O
 /// FLOW-1018 §1-6 (정민님 2026-10-18 #6, [`ProtectedZone`]): on an actionable bar of a held
 /// playbook lot, the zone whose dip and M5 reclaim may raise its stop. An open zone is first
 /// retired when the stop in force already reached its raise (another raise got there first:
-/// `used`) or the bar closed under its floor (`failed`, the reclaim's invalidation); an open zone
-/// left stays. Else the lot takes the next: a breakout-kin lot (PB-BRK · PB-BRK-PB · PB-RET ·
+/// `used`) or the trigger bar closed under its floor (`failed` — a confirmed zone broke down; the
+/// invalidation before a confirmation is the pm row `b1f`'s, bar.rs); an open zone left stays. Else the lot takes the next: a breakout-kin lot (PB-BRK · PB-BRK-PB · PB-RET ·
 /// PB-EVT) first its breakout band — the frozen pivot ± ⌈D1 ATR × `BRK_PB_BAND_ATR_PPM`⌉,
 /// PB-BRK-PB's band — and then, as every lot does, the nearest `STRUCTURE.CONFLUENCE` support
 /// band published after the fill whose low is over the average (over the last zone's high when

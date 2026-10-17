@@ -86,6 +86,17 @@ when = "playbook_lot AND pb_risk_defined AND protected_zone_frozen AND m5_reclai
 do = ["raise_stop(protected_zone_lo_less_cushion)", "emit(pm_reason)"]
 code = "STRUCTURE_BREAKEVEN"
 
+# The protected zone's reclaim invalidated - an M5 close under its floor before any confirmation
+# (the feature's own confirm::reclaim verdict): it can never confirm, so the host retires it as
+# failed (bar.rs) and looks for the next zone over the average on the next bar.
+[[row]]
+id = "b1f"
+independent = true
+event = "bar"
+when = "playbook_lot AND protected_zone_frozen AND m5_reclaim_protected_failed"
+do = ["emit(protected_zone_failed)"]
+code = "PM_PROTECTED_ZONE_FAILED"
+
 [[row]]
 id = "b2"
 independent = true

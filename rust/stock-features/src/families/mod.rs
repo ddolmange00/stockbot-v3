@@ -255,6 +255,7 @@ pub(crate) fn make(name: &str, ctx: &Ctx<'_>, subjects: &[Subject]) -> Option<Ve
         "m15_high_since_judged" => zone::m15_high_since_judged,
         "m5_reclaim_band" => zone::m5_reclaim_band,
         "m5_reclaim_protected" => zone::m5_reclaim_protected,
+        "m5_reclaim_protected_failed" => zone::m5_reclaim_protected_failed,
         _ => return None,
     };
     Some(
