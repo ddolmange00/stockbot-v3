@@ -2858,17 +2858,18 @@ fn the_runner_values_its_own_book_at_the_mark_and_publishes_it() {
     let scenario = row("SCENARIO", candidate().as_str());
     assert_eq!(scenario["entry"]["distance"], "-5");
     assert_eq!(scenario["entry"]["distance_bp"], -5);
-    // The S04 candidate's §3-3 grade (`derive_grade.rs`), restated: 200 daily
-    // bars are short of the template's and the RS score's 252 and of the
-    // engine layer's 253, and one instrument is no cross-section — said so,
-    // the open axes undecided, never a fabricated A.
+    // The S04 candidate's §3-3 grade (`derive_grade.rs`), restated: 215 daily
+    // bars — the boot's 200 of history and the lake's 15 September sessions
+    // before today — are short of the template's and the RS score's 252 and of
+    // the engine layer's 253, and one instrument is no cross-section — said
+    // so, the open axes undecided, never a fabricated A.
     let grade = &scenario["candidate_grade"];
     assert_eq!(grade["rule"], "s04_candidate_grade.v4", "{scenario}");
     assert_eq!(grade["screen"]["trend_template"], Value::Null);
     // Its blank says why, in the registry's words (the desk writes no sentence of its own).
     assert_eq!(
         grade["screen"]["trend_template_blank_reason"],
-        "SCAN_SCREEN_HISTORY_SHORT{have=200,need=252}",
+        "SCAN_SCREEN_HISTORY_SHORT{have=215,need=252}",
         "{grade}"
     );
     assert_eq!(grade["screen"]["rs"]["state"], "NO_MAP");

@@ -24,11 +24,12 @@ use stock_domain::quality::Quality;
 use stock_strategy::accumulate::thesis::{Disclosure, block_category};
 use stock_strategy::accumulate::{DecisionDay, Feed, Input};
 use stock_strategy::disclosure::{
-    CORPORATE_ACTION_UNFOLLOWED, DELISTING_MERGER, EXIT_CATEGORIES, EntryGate, ExitTrigger,
-    FREEZE_CATEGORIES, FreezeTrigger, LISTING_READING_DELISTING, MERGER_HALT, PolledFiling,
-    SEC_8K_ITEMS, classify, classify_8k, entry_gate, entry_gate_polled, exit_trigger,
-    exit_trigger_polled, freeze_trigger, freeze_trigger_polled, listing_reading_suffix,
-    merger_cause,
+    CONTROL_CHANGE, CORPORATE_ACTION_UNFOLLOWED, DELISTING_MERGER, EXIT_CATEGORIES, EntryGate,
+    ExitTrigger, FREEZE_CATEGORIES, FreezeTrigger, LISTING_READING_DELISTING, MERGER_HALT,
+    PolledFiling, SEC_8K_ITEMS, SEC_OFFERING_FORMS, SEC_OFFERING_NOT_COUNTED, SecOffering,
+    categories_8k, classify, classify_8k, classify_offering, entry_gate, entry_gate_polled,
+    exit_trigger, exit_trigger_polled, freeze_trigger, freeze_trigger_polled,
+    listing_reading_suffix, merger_cause, sec_offering,
 };
 
 const FIXTURE: &str = include_str!("fixtures/disclosure_parity.json");
@@ -806,4 +807,61 @@ fn an_8k_reads_as_the_kr_category_of_its_event() {
         ),
         ExitTrigger::Exit(_)
     ));
+}
+
+/// 8-K Item 5.01 is a record category: no severity, the primary only when no scored item is
+/// named (a 1.01 catalyst stays the catalyst), and every item's category is counted by
+/// `categories_8k`. The SEC offering forms read as 유상증자 (`rights_issue`) with their kind; the
+/// notes' pricing supplements, resales, automatic shelves and amendments do not (FLOW-1018 §1-1
+/// J3 · J6, §1-5 G-5).
+#[test]
+fn the_control_change_is_recorded_and_offerings_read_as_rights_issues() {
+    let control = classify("8-K:5.01,9.01");
+    assert_eq!(control.category, CONTROL_CHANGE);
+    assert_eq!(control.severity, 0);
+    assert!(!control.blocks_entry() && !control.warns());
+    assert!(!control.exits() && !control.freezes());
+    // A scored item stays the primary: the catalyst is not hidden by the record.
+    let both = classify("8-K:1.01,5.01");
+    assert_eq!(both.category, "major_contract");
+    assert!(both.severity > 0);
+    assert_eq!(classify("8-K:5.01,3.02").category, "rights_issue");
+    // A counter reads every item, each once, in item order.
+    assert_eq!(
+        categories_8k("8-K:3.02,4.02,5.01,9.01"),
+        Some(vec!["rights_issue", "audit_rejection", CONTROL_CHANGE])
+    );
+    assert_eq!(categories_8k("8-K/A:3.02,3.02"), Some(vec!["rights_issue"]));
+    assert_eq!(categories_8k("8-K:2.02,9.01"), Some(Vec::new()));
+    assert_eq!(
+        categories_8k("8-K:3.01,9.01 [3.01:TRANSFER]"),
+        Some(Vec::new())
+    );
+    assert_eq!(
+        categories_8k("8-K:3.01 [3.01:DELISTING_DEFICIENCY]"),
+        Some(vec!["delisting"])
+    );
+    assert_eq!(categories_8k("10-Q:"), None);
+    // The offering forms: 유상증자's severity and freeze, never an exit.
+    for (form, kind, _) in SEC_OFFERING_FORMS {
+        let reading = classify(&format!("{form}:"));
+        assert_eq!(reading.category, "rights_issue", "{form}");
+        assert!(
+            reading.warns() && reading.freezes() && !reading.exits(),
+            "{form}"
+        );
+        assert_eq!(sec_offering(form), Some(kind), "{form}");
+    }
+    assert_eq!(sec_offering("424B5:"), Some(SecOffering::Prospectus));
+    assert_eq!(sec_offering("S-3"), Some(SecOffering::Registration));
+    for form in SEC_OFFERING_NOT_COUNTED {
+        assert_eq!(sec_offering(form), None, "{form}");
+        assert_eq!(classify(&format!("{form}:")).category, "neutral", "{form}");
+    }
+    // A KR title is never a form name: the KR table reads it.
+    assert_eq!(classify_offering("주요사항보고서(유상증자결정)"), None);
+    assert_eq!(
+        classify("주요사항보고서(유상증자결정)").category,
+        "rights_issue"
+    );
 }

@@ -51,7 +51,6 @@ SOURCE_KIS = "KIS"
 SOURCE_KRX = "KRX"
 SOURCE_ECOS = "ECOS"
 SOURCE_CNN = "CNN"
-SOURCE_CBOE = "Cboe"
 SOURCE_CFTC = "CFTC"
 SOURCE_DART = "DART"
 SOURCE_KOFIA = "KOFIA"
@@ -59,7 +58,7 @@ SOURCE_MASSIVE = "Massive"
 SOURCE_DERIVED = "derived"
 SOURCE_RUNNER = "runner"
 SOURCES: frozenset[str] = frozenset({
-    SOURCE_KIS, SOURCE_KRX, SOURCE_ECOS, SOURCE_CNN, SOURCE_CBOE, SOURCE_CFTC, SOURCE_DART,
+    SOURCE_KIS, SOURCE_KRX, SOURCE_ECOS, SOURCE_CNN, SOURCE_CFTC, SOURCE_DART,
     SOURCE_KOFIA, SOURCE_MASSIVE, SOURCE_DERIVED, SOURCE_RUNNER,
 })
 
@@ -282,10 +281,6 @@ _US: tuple[DataAxis, ...] = (
         "scan.us_kis_observe", STAGE_SCAN, _MARKET_CONTEXT, "STOCK Data market_context US kis_obs",
         (_DESK,), FRESH_SESSION, SOURCE_KIS, "US", Evidence(EV_MARKET_FEATURE, ("us_idx_",)),
         note="관측 전용(DAT-24, 매매 가중 0)",
-    ),
-    DataAxis(
-        "scan.us_volatility_indices", STAGE_SCAN, "scripts/ops/data_jobs/open_data.py", "STOCK Data open_data us_cboe",
-        (_DESK,), FRESH_SESSION, SOURCE_CBOE, "US", Evidence(EV_MARKET_FEATURE, ("cboe_",)),
     ),
     DataAxis(
         "scan.us_cot", STAGE_SCAN, "scripts/ops/data_jobs/open_data.py", "STOCK Data open_data us_cot",

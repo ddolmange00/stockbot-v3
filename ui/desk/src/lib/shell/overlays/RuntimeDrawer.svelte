@@ -276,7 +276,6 @@
         <div><dt>존 기계(개정 {z.rev})</dt><dd class="tnum">X {z.x !== null ? decimalText(z.x) : '—'} · 계획 H {z.h !== null ? decimalText(z.h) : '—'}</dd></div>
         <div><dt>지지(마지막 돌파 띠)</dt><dd class="tnum" use:tip={z.support?.id ? `띠 id ${z.support.id}` : null}>{z.support ? bandText(z.support) : (z.support_blank_reason ?? '—')}</dd></div>
         <div><dt>지켜보는 띠</dt><dd class="tnum">{z.watch ? bandText(z.watch) : (z.watch_blank_reason ?? '—')}{z.watch && z.touched !== null ? (z.touched ? ' · 닿음 — 거부 판정 가능' : ' · 아직 안 닿음') : ''}</dd></div>
-        {#if z.take_profit}<div><dt>익절 대기</dt><dd>강한 띠 거부로 익절 — 매도 아직 안 나감</dd></div>{/if}
         {#if z.pending_add}<div><dt>요청한 불타기</dt><dd><Term domain="zoneAdd" code={z.pending_add} /></dd></div>{/if}
         <div><dt>기록만 한 존 사건</dt><dd>{#if z.noted}<Term domain="zoneNoted" code={z.noted} />{:else}<span class="dim">{z.noted_blank_reason ?? '—'}</span>{/if}</dd></div>
         <div><dt>보유 중 개정</dt><dd class="tnum">{#if z.revision_link}링크 {z.revision_link}{:else}<span class="dim">{z.revision_link_blank_reason ?? '—'}</span>{/if}</dd></div>

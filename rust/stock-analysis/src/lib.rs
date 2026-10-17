@@ -75,6 +75,7 @@ pub mod screen_inputs;
 pub mod screen_sources;
 pub mod sec_13f;
 pub mod sec_facts;
+pub mod sec_filings;
 pub mod sec_ftd;
 pub mod segments_kr;
 pub mod segments_lake;

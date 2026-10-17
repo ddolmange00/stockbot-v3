@@ -152,7 +152,7 @@ export function parseJudgeRow(value: unknown, path: string): JudgeRow {
 }
 
 /** 한 대상의 기계 순서 — 관리 → 청산 · 무효화 → 존 → 사다리 → 연장 세션 → 동결, 그 밖은 이름순. */
-export const MACHINE_ORDER = ['pm', 'exit', 'invalid', 'zone.support', 'zone.resist', 'zone.add', 'zone.tp', 'ladder', 'ladder.rearm', 'extended', 'gate.freeze'];
+export const MACHINE_ORDER = ['pm', 'exit', 'invalid', 'zone.support', 'zone.resist', 'zone.add', 'ladder', 'ladder.rearm', 'extended', 'gate.freeze'];
 
 export interface JudgeGroup {
   key: string;

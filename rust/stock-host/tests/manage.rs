@@ -4607,8 +4607,8 @@ fn a_decision_one_lots_books_refuse_freezes_that_lot_and_the_other_still_exits()
             .item
             .ordering()
             .engine_delivery_seq,
-        issued + 3,
-        "B's clock, its price, its decision: A's refused one took no number"
+        issued + 4,
+        "B's clock, its price, its exit request, its decision: A's refused one took no number"
     );
     assert_frozen(&breach, &a, Cause::Lattice);
     assert_eq!(
@@ -4948,7 +4948,8 @@ fn a11_unread() -> DisclosureSource {
 }
 
 /// `lot`'s instrument's filings at `at` (`disclosure.rs` `disclosure_source`): the 300 s poll saw
-/// a rights issue that day (an exit category) a minute before; no snapshot is admissible.
+/// a bankruptcy (부도) that day — one of the §7-1c ⑤ exit categories — a minute before; no
+/// snapshot is admissible. (A rights issue only freezes new legs since 51f87cd4 / 7a7952495.)
 fn adverse(h: &Harness, lot: &Lot, at: i64) -> (String, DisclosureSource) {
     let date =
         stock_data::calendar::local_datetime(at, stock_data::calendar::market_tz(h.venue.market))
@@ -4960,7 +4961,7 @@ fn adverse(h: &Harness, lot: &Lot, at: i64) -> (String, DisclosureSource) {
             polled: vec![stock_strategy::disclosure::PolledFiling {
                 date,
                 filing: "20260921000777".to_owned(),
-                title: "주요사항보고서(유상증자결정)".to_owned(),
+                title: "부도발생".to_owned(),
                 available_at_ns: at - MINUTE,
             }],
         },
@@ -5383,12 +5384,15 @@ fn every_entry_gate_holds_an_add_and_a_protective_exit_is_never_held_by_them() {
         vec![(cause, HoldReason::StaleEscalation)]
     );
     h.market_age = 0;
-    // No book: the add's quote cannot be judged.
+    // No book: the add's quote cannot be judged (g15p). The runner's book and the layer's quote
+    // are one preflight quote, so none is on record either (4f662043d: the quote's one source).
     h.instrument(INSTRUMENT).book = None;
+    h.instrument(INSTRUMENT).quote = QuoteState::Absent;
     assert_eq!(
         hold_of(&next(&mut h)),
         vec![(cause, HoldReason::QuoteUnusable)]
     );
+    h.instrument(INSTRUMENT).quote = QuoteState::Usable;
     // A spread wider than 50 bp of the mid holds nothing (정민님 결정 h: the
     // add's link records it): the add goes on to the capital base, unknown.
     h.instrument(INSTRUMENT).book = Some(book(1_600, 1_700));
@@ -9334,7 +9338,7 @@ fn a_persons_add_is_a_pyramid_rung_of_their_shares_and_raises_the_lots_1r() {
 
     let (batch, again) = h.human_add(&person_add(&lot, 20, 1_560), at + 2 * NS);
     assert!(plans(&batch).is_empty());
-    assert_eq!(refused_add(again).0, "ADD_REFUSED", "one add at a time");
+    assert_eq!(refused_add(again).0, "ADD_LIVE", "one add at a time");
     assert_eq!(
         h.state(&lot).initial_risk_1r(),
         won(18_000),
@@ -9889,7 +9893,9 @@ fn a_breach_cancels_a_persons_timed_sell_first_and_its_command_stays_answered() 
     };
     let batch = h.protect(&request, at);
     let (cause, plan) = only_plan(&batch);
-    assert_eq!(cause, Cause::HumanProtect);
+    // 30 of the lot's 100: a person's command for part of the lot reduces it (`protect_cause`,
+    // exit x9p).
+    assert_eq!(cause, Cause::HumanReduce);
     assert_eq!(plan.tif, TimeInForce::Opg);
     let timed = intent_of(&plan);
     h.submit(&timed, at + NS);
@@ -9923,7 +9929,7 @@ fn a_breach_cancels_a_persons_timed_sell_first_and_its_command_stays_answered() 
     assert!(
         plans(&again)
             .iter()
-            .all(|(_, cause, _)| *cause != Cause::HumanProtect),
+            .all(|(_, cause, _)| *cause != Cause::HumanReduce),
         "the open handoff sends nothing again: {:?}",
         plans(&again)
     );

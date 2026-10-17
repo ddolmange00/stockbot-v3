@@ -63,10 +63,6 @@ impl Transport for Scripted {
         self.calls
             .borrow_mut()
             .push(("GET".into(), url.to_string()));
-        if url.contains("finance.yahoo.com") {
-            return ok(&json!({"chart": {"result": [{"meta": {
-                "regularMarketPrice": 1387.84, "regularMarketTime": 946_684_800_i64}}]}}));
-        }
         assert!(
             headers
                 .iter()
@@ -162,14 +158,7 @@ fn two_cycles_commit_the_python_rows_and_run_the_follow_up() {
         credentials.client_secret.clone(),
     );
     let store = Store::open(&paths.store()).unwrap();
-    let mut service = Service::new(
-        store,
-        client,
-        transport.clone(),
-        &credentials,
-        1,
-        paths.clone(),
-    );
+    let mut service = Service::new(store, client, &credentials, 1, paths.clone());
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -184,7 +173,7 @@ fn two_cycles_commit_the_python_rows_and_run_the_follow_up() {
     assert_eq!((follow.reviews_updated, follow.analysis_jobs), (3, 3));
     assert_eq!(
         follow.capital["status"], "FX_UNUSABLE",
-        "the scripted rate is from 2000: stale"
+        "no USD/KRW source (the Yahoo read is gone): no rate, no KRW NAV"
     );
     assert_eq!(
         first.snapshot_id.as_deref(),
@@ -211,8 +200,7 @@ fn two_cycles_commit_the_python_rows_and_run_the_follow_up() {
                         || url.contains("/api/v1/orders?status=")
                         || url.contains("/api/v1/sellable-quantity?symbol=")
                         || url.contains("/api/v1/commissions")
-                        || url.contains("/api/v1/price-limits?symbol=")
-                        || url.contains("finance.yahoo.com"))),
+                        || url.contains("/api/v1/price-limits?symbol="))),
             "{method} {url}"
         );
     }
@@ -370,14 +358,7 @@ TOSS_CLIENT_SECRET=secret
         credentials.client_secret.clone(),
     );
     let store = Store::open(&paths.store()).unwrap();
-    let mut service = Service::new(
-        store,
-        client,
-        transport.clone(),
-        &credentials,
-        1,
-        paths.clone(),
-    );
+    let mut service = Service::new(store, client, &credentials, 1, paths.clone());
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

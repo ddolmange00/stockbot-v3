@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import krDoc from '../../../data/__fixtures__/company_report.example.kr.json';
 import { parseCompanyReportData } from '../../../data/companyReport';
 import { LAYOUT_REVISION } from '../../../data/companyReportLayout';
+import { ONE_SHOT_RETRIES } from '../../../data/protocol';
 import { ReportDataTracker, sectionValues } from './reportData.svelte';
 import { partsEmpty, tableParts } from './sectionTables';
 
@@ -119,19 +120,28 @@ describe('ReportDataTracker', () => {
     expect(t.slot('KR', '005930', 'valuation')).toBeNull();
   });
 
-  it('실패는 서버 코드·문장 그대로 · [다시 시도]가 다시 묻는다', async () => {
-    let calls = 0;
-    vi.stubGlobal('fetch', async () => {
-      calls++;
-      return new Response(JSON.stringify({ error_code: 'REPORT_DATA_UNAVAILABLE', error: '분석 lake 를 읽지 못함' }), { status: 503 });
-    });
-    const t = new ReportDataTracker();
-    t.need('KR', '005930', 'calendar');
-    await vi.waitFor(() => expect(t.slot('KR', '005930', 'calendar')?.status).toBe('failed'));
-    const slot = t.slot('KR', '005930', 'calendar');
-    expect(slot?.status === 'failed' && slot.error.code).toBe('REPORT_DATA_UNAVAILABLE');
-    expect(slot?.status === 'failed' && slot.error.message).toBe('분석 lake 를 읽지 못함');
-    t.retry('KR', '005930', 'calendar');
-    await vi.waitFor(() => expect(calls).toBe(2));
+  it('실패는 서버 코드·문장 그대로(GET 자동 재시도 뒤) · [다시 시도]가 다시 묻는다', async () => {
+    // http.ts: GET 은 5xx 를 ONE_SHOT_RETRIES 번 지수 백오프(1 s · 2 s, ±20 %)로 다시 묻고 그 뒤 실패를 그대로 — 시계를 앞당겨 기다린다.
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      vi.stubGlobal('fetch', async () => {
+        calls++;
+        return new Response(JSON.stringify({ error_code: 'REPORT_DATA_UNAVAILABLE', error: '분석 lake 를 읽지 못함' }), { status: 503 });
+      });
+      const t = new ReportDataTracker();
+      t.need('KR', '005930', 'calendar');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(calls).toBe(1 + ONE_SHOT_RETRIES);
+      const slot = t.slot('KR', '005930', 'calendar');
+      expect(slot?.status).toBe('failed');
+      expect(slot?.status === 'failed' && slot.error.code).toBe('REPORT_DATA_UNAVAILABLE');
+      expect(slot?.status === 'failed' && slot.error.message).toBe('분석 lake 를 읽지 못함');
+      t.retry('KR', '005930', 'calendar');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(calls).toBe(2 * (1 + ONE_SHOT_RETRIES));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

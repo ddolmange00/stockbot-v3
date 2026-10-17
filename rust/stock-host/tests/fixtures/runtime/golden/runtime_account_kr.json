@@ -113,14 +113,23 @@
         "instrument_id": "KR:005930",
         "name": "삼성전자",
         "opened_at": "2023-11-14T22:13:20.000000Z",
+        "origin": "AUTO",
+        "origin_blank_reason": null,
         "package_version": "1.0.0",
         "position_id": "KR-ACCT-1:lot-kr-1",
         "qty": "30",
         "scenario_id": "scn-W01",
         "scenario_revision": 3,
         "state_revision": 1,
+        "stop": "950",
+        "stop_blank_reason": null,
         "strategy": "W01",
         "symbol": "005930",
+        "tp_line": null,
+        "tp_line_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "익절선 없음 — 사람이 정하지 않았거나 해제함"
+        },
         "updated_at": "2023-11-14T22:13:20.000000Z",
         "valuation": {
           "blank_reason": null,
@@ -185,8 +194,8 @@
         {
           "execution": {
             "blank_reason": null,
-            "expected_generation": 8,
-            "generation": 8,
+            "expected_generation": 9,
+            "generation": 9,
             "status": "OK"
           },
           "markets": [
@@ -195,8 +204,8 @@
           ],
           "runtime": {
             "blank_reason": null,
-            "expected_generation": 25,
-            "generation": 25,
+            "expected_generation": 27,
+            "generation": 27,
             "status": "OK"
           },
           "state_dir": "<state>"

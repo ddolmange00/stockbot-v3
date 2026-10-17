@@ -146,7 +146,7 @@ fn credentials(options: &Options) -> Result<env::Credentials, String> {
     env::load(env_file, salt_file)
 }
 
-type LiveService = Service<ReqwestTransport, ReqwestTransport>;
+type LiveService = Service<ReqwestTransport>;
 
 fn build(options: &Options) -> Result<LiveService, String> {
     let credentials = credentials(options)?;
@@ -155,7 +155,6 @@ fn build(options: &Options) -> Result<LiveService, String> {
     };
     let store = Store::open(&paths.store()).map_err(|e| e.to_string())?;
     let toss = ReqwestTransport::new(options.timeout, None)?;
-    let yahoo = ReqwestTransport::new(Duration::from_millis(2_500), Some("Mozilla/5.0"))?;
     // The one shared token of the client id (lead decision 2026-10-14).
     let token_cache_dir = options.token_cache_dir.clone().unwrap_or_else(|| {
         options
@@ -172,7 +171,6 @@ fn build(options: &Options) -> Result<LiveService, String> {
     Ok(Service::new(
         store,
         client,
-        yahoo,
         &credentials,
         options.account_seq,
         paths,

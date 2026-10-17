@@ -90,7 +90,7 @@ class FakeProbe:
         ids = ("kr_mkt_kospi", "kr_mkt_kospi_last", "kr_opt_k200_put_call", "kr_rate_ktb",
                "kr_mkt_fear_greed_kospi_daily", "kr_pgm_x", "kofia_credit_x", "us_breadth_member_count",
                "kr_breadth_all_member_count_close",
-               "us_mkt_fear_greed_cnn", "us_idx_x", "cboe_vix", "cot_x")
+               "us_mkt_fear_greed_cnn", "us_idx_x", "cot_x")
         return {fid: {d for d in self.days if start <= d <= end} for fid in ids}
 
     def instrument_set_days(self, market, set_name, start, end):

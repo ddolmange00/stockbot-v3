@@ -372,14 +372,17 @@ def kr_sessions(market: str, start: date, end: date) -> list[tuple[date, int]]:
     return [(d, kr_close(d)) for d in KR_DAYS if start <= d <= end]
 
 
-def krx_client(seen: list[str], *, empty: set[str] = frozenset()) -> httpx.Client:
+def krx_client(
+    seen: list[str], *, empty: set[str] = frozenset(), empty_kosdaq: set[str] = frozenset()
+) -> httpx.Client:
     """basDd 마다 KOSPI 두 종목·KOSDAQ 한 종목(두 보드가 함께 답한다 — 한 보드만 빈 날은 커버리지 없는 부분 적재,
-    review E4-1). `empty` 에 든 날짜는 두 보드 모두 0행(미발행)."""
+    review E4-1). `empty` 에 든 날짜는 두 보드 모두 0행(미발행), `empty_kosdaq` 은 KOSDAQ 보드만 0행."""
 
     def handler(request: httpx.Request) -> httpx.Response:
         bas_dd = request.url.params["basDd"]
         seen.append(bas_dd)
-        if bas_dd in empty:
+        kosdaq = request.url.path.endswith("ksq_bydd_trd")
+        if bas_dd in empty or (kosdaq and bas_dd in empty_kosdaq):
             return httpx.Response(200, json={"OutBlock_1": []})
         codes = ("005930", "000660") if request.url.path.endswith("stk_bydd_trd") else ("035720",)
         rows = [
@@ -459,6 +462,35 @@ def test_daily_entry_point_fills_missing_sessions_once(tmp_path: Path) -> None:
         encoding="utf-8"
     )
     assert "이미 있다" in log and "fictional-krx-key" not in log
+
+
+def test_a_session_one_board_left_empty_is_taken_again_by_the_next_run(tmp_path: Path) -> None:
+    """Review E4-1: a KOSDAQ board that answered nothing leaves the KOSPI rows committed without the
+    day's coverage marker (exit 4). The next run must read that day as not collected and take it
+    again, whole — the rows alone used to make it "already there" for good."""
+    lake_root = tmp_path / "canonical"
+    env = {"KRX_TEST_KEY": "k"}
+    seen: list[str] = []
+
+    def run(**empty: set[str]) -> int:
+        with krx_client(seen, **empty) as client:
+            return ingest_daily.main(
+                kr_argv(tmp_path), client=client, now_ns=Clock(KR_NOW), environ=env, sessions=kr_sessions
+            )
+
+    def held(day: str) -> set[str]:
+        open_ns = session_open_ns("KR", day)
+        rows = stockcore.lake_read_bars(str(lake_root), "KR", "D1", day)["rows"]
+        return {r["instrument_id"] for r in rows if r["ts_ns"] == open_ns}
+
+    assert run(empty_kosdaq={"20260922"}) == EXIT_PARTIAL
+    assert held("2026-09-22") == {"005930", "000660"}
+    seen.clear()
+    assert run() == 0
+    assert set(seen) == {"20260922"}, "only the partial day is taken again"
+    assert held("2026-09-22") == {"005930", "000660", "035720"}
+    seen.clear()
+    assert run() == 0 and seen == [], "covered now"
 
 
 def test_the_newest_session_not_yet_published_is_exit_5_until_the_next_morning(

@@ -77,7 +77,8 @@
 //! the item titles are the SEC's Form 8-K (sec.gov/files/form8-k.pdf, SEC 873 (02-25), read
 //! 2026-10-14) — so the A11 block, the ⑤ exit, the freeze and the catalyst read 8-Ks with the
 //! one table. Several items: the most negative (as the KR primary). An 8-K with none of them is
-//! neutral; another form (10-K, 10-Q, 4) is read as a KR title would be (nothing matches).
+//! neutral; an offering form is `rights_issue` ("SEC offering forms", below); another form
+//! (10-K, 10-Q, 4) is read as a KR title would be (nothing matches).
 //! Not mapped, no 8-K item states them: 횡령·배임 (a press release or Item 8.01 at most) and
 //! 거래정지 (an exchange halt is no filing). Item 3.01 covers both a continued-listing
 //! deficiency or delisting notice and a voluntary transfer of the listing (another exchange — no
@@ -95,6 +96,28 @@
 //! — it blocks new risk (severity [`BLOCK_THRESHOLD`]) with its cause named and never exits a
 //! lot (a good holding is not sold at market on a transfer). A 3.03 (a reverse split among them)
 //! only freezes, as 감자.
+//!
+//! Item 5.01 (a change in control of the registrant — the KR 최대주주변경's twin) is a **record
+//! category** ([`CONTROL_CHANGE`], [`RECORD_CATEGORIES`]; FLOW-1018 §1-1 J6): no severity, so it
+//! never blocks, warns, freezes or exits, and it is an 8-K's primary only when no scored item is
+//! named — an 8-K of 1.01 and 5.01 stays the 1.01 catalyst. A counter of 8-K events (the junk
+//! filter's J3 · J5 · J6) reads every item's category with [`categories_8k`], where the one
+//! primary would hide a second item.
+//!
+//! # SEC offering forms — 공모 증자 (FLOW-1018 §1-5 G-5, §1-1 J3)
+//!
+//! A US company raises equity by registering securities and selling them under a prospectus; the
+//! KR 유상증자's twin. [`SEC_OFFERING_FORMS`] (`[U]`) reads these forms as `rights_issue` (the same
+//! severity, the warn two's freeze) with their [`SecOffering`] kind: a registration (S-1, S-3,
+//! F-1, F-3 — the capacity to issue) or a prospectus of an offering being sold (424B1, 424B3,
+//! 424B4, 424B5). Deliberately not read ([`SEC_OFFERING_NOT_COUNTED`]): 424B2 (the pricing
+//! supplement of shelf notes — a large bank files thousands of structured notes a year, no equity),
+//! 424B7 (a resale by selling holders — the company issues nothing; the dilution was the private
+//! sale's 8-K 3.02), 424B8 (a late 424 of any kind), an automatic shelf (S-3ASR, F-3ASR — a
+//! well-known seasoned issuer, no distress sign), the amendments and upsizes of a registration (one
+//! offering, not another) and the other registrations (S-4 a business combination, S-8 employee
+//! plans). The form is read from the SEC spelling (`424B5:` — the events' and `sec_filings`' form
+//! before `:`); the KR table never matches a form name.
 //!
 //! # Merger causes (lead 08 2026-10-14)
 //!
@@ -294,7 +317,8 @@ pub fn listing_reading_suffix(reading: &str) -> String {
 /// | 3.03 | Material Modification to Rights of Security Holders | `capital_reduction` (감자·주식병합 — a reverse split is filed here) |
 /// | 3.02 | Unregistered Sales of Equity Securities | `rights_issue` (유상증자 — dilution) |
 /// | 1.01 | Entry into a Material Definitive Agreement | `major_contract` (단일판매·공급계약) |
-pub const SEC_8K_ITEMS: [(&str, &str, &str); 6] = [
+/// | 5.01 | Changes in Control of Registrant | [`CONTROL_CHANGE`] (최대주주변경 — 기록만, 심각도 없음) |
+pub const SEC_8K_ITEMS: [(&str, &str, &str); 7] = [
     ("4.02", "audit_rejection", "8-K Item 4.02"),
     ("1.03", "bankruptcy", "8-K Item 1.03"),
     (
@@ -305,61 +329,100 @@ pub const SEC_8K_ITEMS: [(&str, &str, &str); 6] = [
     ("3.03", "capital_reduction", "8-K Item 3.03"),
     ("3.02", "rights_issue", "8-K Item 3.02"),
     ("1.01", "major_contract", "8-K Item 1.01"),
+    ("5.01", CONTROL_CHANGE, "8-K Item 5.01 (기록: 지배권 변경)"),
 ];
 
-/// The [`Classification`] of an SEC 8-K form-items text (`8-K:1.03,9.01`, `8-K/A:4.02`, with a
-/// 3.01 reading `8-K:3.01,9.01 [3.01:DELISTING]`), or `None` when `text` is no 8-K (module doc,
-/// "SEC Form 8-K").
-pub fn classify_8k(text: &str) -> Option<Classification> {
+/// A change in control of the registrant (8-K Item 5.01 — the KR 최대주주변경's twin; FLOW-1018
+/// §1-1 J6): a record category (module doc, "SEC Form 8-K").
+pub const CONTROL_CHANGE: &str = "control_change";
+
+/// The categories that carry no severity (module doc, "SEC Form 8-K"): recorded and counted,
+/// never scored — an 8-K's primary only when no scored item is named.
+pub const RECORD_CATEGORIES: [&str; 1] = [CONTROL_CHANGE];
+
+/// The severity of a category: [`CATEGORIES`]'; [`LISTING_NOTICE_UNJUDGED`]'s is
+/// [`BLOCK_THRESHOLD`]; a record category's (and an unknown one's) `0`.
+fn severity_of(category: &str) -> i16 {
+    if category == LISTING_NOTICE_UNJUDGED {
+        return BLOCK_THRESHOLD;
+    }
+    CATEGORIES
+        .iter()
+        .find(|(name, _, _)| *name == category)
+        .map_or(0, |(_, severity, _)| *severity)
+}
+
+/// The items and the 3.01 reading of an SEC 8-K form-items text, or `None` when `text` is no 8-K.
+fn parse_8k(text: &str) -> Option<(&str, Option<&str>)> {
     let (head, reading) = match text.split_once(" [3.01:") {
         Some((head, rest)) => (head, rest.strip_suffix(']')),
         None => (text, None),
     };
     let (form, items) = head.split_once(':').unwrap_or((head, ""));
-    if !matches!(form.trim(), "8-K" | "8-K/A") {
-        return None;
-    }
-    let severity_of = |category: &str| {
-        if category == LISTING_NOTICE_UNJUDGED {
-            return BLOCK_THRESHOLD;
-        }
-        CATEGORIES
+    matches!(form.trim(), "8-K" | "8-K/A").then_some((items, reading))
+}
+
+/// What one 8-K item reads as — `(category, severity, matched keyword)` — with the 3.01 reading of
+/// the filing's text applied (module doc); `None` when the item maps to nothing.
+fn item_category(item: &str, reading: Option<&str>) -> Option<(&'static str, i16, &'static str)> {
+    match (item, reading) {
+        // The 3.01 reading of the filing's text decides it (module doc).
+        ("3.01", Some(LISTING_READING_TRANSFER)) => None,
+        ("3.01", Some(LISTING_READING_DEFICIENCY)) => Some((
+            "delisting",
+            severity_of("delisting"),
+            "8-K Item 3.01 (본문: 상장 기준 미달·상폐 통지)",
+        )),
+        ("3.01", Some(LISTING_READING_DELISTING)) => Some((
+            "delisting",
+            severity_of("delisting"),
+            "8-K Item 3.01 (본문: 상장폐지)",
+        )),
+        ("3.01", Some(LISTING_READING_CASH_OUT)) => Some((
+            DELISTING_MERGER,
+            DELISTING_MERGER_SEVERITY,
+            "8-K Item 3.01 (본문: 현금 합병·공개매수 상장폐지)",
+        )),
+        ("3.01", Some(LISTING_READING_CONVERSION)) => Some((
+            CORPORATE_ACTION_UNFOLLOWED,
+            MERGER_BLOCK_SEVERITY,
+            "8-K Item 3.01 (본문: 다른 주식으로 전환되는 상장폐지)",
+        )),
+        _ => SEC_8K_ITEMS
             .iter()
-            .find(|(name, _, _)| *name == category)
-            .map_or(0, |(_, severity, _)| *severity)
-    };
+            .find(|(number, _, _)| *number == item)
+            .map(|(_, category, keyword)| (*category, severity_of(category), *keyword)),
+    }
+}
+
+/// Every category the items of an SEC 8-K form-items text name, in item order, each once — the
+/// 3.01 reading applied as [`classify_8k`] applies it, a record category included — or `None` when
+/// `text` is no 8-K (module doc, "SEC Form 8-K"). What a counter of 8-K events reads: an 8-K of
+/// 3.02 and 4.02 counts as dilution and as an audit event, where its primary is the audit alone.
+pub fn categories_8k(text: &str) -> Option<Vec<&'static str>> {
+    let (items, reading) = parse_8k(text)?;
+    let mut out: Vec<&'static str> = Vec::new();
+    for item in items.split(',').map(str::trim) {
+        if let Some((category, _, _)) = item_category(item, reading)
+            && !out.contains(&category)
+        {
+            out.push(category);
+        }
+    }
+    Some(out)
+}
+
+/// The [`Classification`] of an SEC 8-K form-items text (`8-K:1.03,9.01`, `8-K/A:4.02`, with a
+/// 3.01 reading `8-K:3.01,9.01 [3.01:DELISTING]`), or `None` when `text` is no 8-K (module doc,
+/// "SEC Form 8-K"): the most negative scored item; a record category only when no scored item is
+/// named.
+pub fn classify_8k(text: &str) -> Option<Classification> {
+    let (items, reading) = parse_8k(text)?;
     let primary = items
         .split(',')
         .map(str::trim)
-        .filter_map(|item| match (item, reading) {
-            // The 3.01 reading of the filing's text decides it (module doc).
-            ("3.01", Some(LISTING_READING_TRANSFER)) => None,
-            ("3.01", Some(LISTING_READING_DEFICIENCY)) => Some((
-                "delisting",
-                severity_of("delisting"),
-                "8-K Item 3.01 (본문: 상장 기준 미달·상폐 통지)",
-            )),
-            ("3.01", Some(LISTING_READING_DELISTING)) => Some((
-                "delisting",
-                severity_of("delisting"),
-                "8-K Item 3.01 (본문: 상장폐지)",
-            )),
-            ("3.01", Some(LISTING_READING_CASH_OUT)) => Some((
-                DELISTING_MERGER,
-                DELISTING_MERGER_SEVERITY,
-                "8-K Item 3.01 (본문: 현금 합병·공개매수 상장폐지)",
-            )),
-            ("3.01", Some(LISTING_READING_CONVERSION)) => Some((
-                CORPORATE_ACTION_UNFOLLOWED,
-                MERGER_BLOCK_SEVERITY,
-                "8-K Item 3.01 (본문: 다른 주식으로 전환되는 상장폐지)",
-            )),
-            _ => SEC_8K_ITEMS
-                .iter()
-                .find(|(number, _, _)| *number == item)
-                .map(|(_, category, keyword)| (*category, severity_of(category), *keyword)),
-        })
-        .min_by_key(|(_, severity, _)| *severity);
+        .filter_map(|item| item_category(item, reading))
+        .min_by_key(|(category, severity, _)| (RECORD_CATEGORIES.contains(category), *severity));
     Some(match primary {
         Some((category, severity, matched_keyword)) => Classification {
             category,
@@ -373,6 +436,109 @@ pub fn classify_8k(text: &str) -> Option<Classification> {
             matched_keyword: "",
             reversed: false,
         },
+    })
+}
+
+/// What a US offering form is (module doc, "SEC offering forms").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SecOffering {
+    /// A registration of securities to sell (S-1, S-3, F-1, F-3 — no automatic shelf): the
+    /// capacity to issue.
+    Registration,
+    /// The prospectus of an offering being sold (424B1, 424B3, 424B4, 424B5).
+    Prospectus,
+}
+
+impl SecOffering {
+    /// Its code (`REGISTRATION` · `PROSPECTUS`).
+    pub fn code(self) -> &'static str {
+        match self {
+            SecOffering::Registration => "REGISTRATION",
+            SecOffering::Prospectus => "PROSPECTUS",
+        }
+    }
+}
+
+/// SEC forms read as `rights_issue` (유상증자 — module doc, "SEC offering forms") `[U]`: `(form,
+/// kind, the matched keyword shown)`.
+pub const SEC_OFFERING_FORMS: [(&str, SecOffering, &str); 8] = [
+    (
+        "S-1",
+        SecOffering::Registration,
+        "SEC S-1 (증권 등록 — 공모 증자)",
+    ),
+    (
+        "S-3",
+        SecOffering::Registration,
+        "SEC S-3 (일괄 등록 — 공모 증자 여력)",
+    ),
+    (
+        "F-1",
+        SecOffering::Registration,
+        "SEC F-1 (외국 발행인 증권 등록 — 공모 증자)",
+    ),
+    (
+        "F-3",
+        SecOffering::Registration,
+        "SEC F-3 (외국 발행인 일괄 등록 — 공모 증자 여력)",
+    ),
+    (
+        "424B1",
+        SecOffering::Prospectus,
+        "SEC 424B1 (공모 증자 투자설명서)",
+    ),
+    (
+        "424B3",
+        SecOffering::Prospectus,
+        "SEC 424B3 (공모 증자 투자설명서)",
+    ),
+    (
+        "424B4",
+        SecOffering::Prospectus,
+        "SEC 424B4 (공모 증자 확정 투자설명서)",
+    ),
+    (
+        "424B5",
+        SecOffering::Prospectus,
+        "SEC 424B5 (일괄 등록 발행 투자설명서)",
+    ),
+];
+
+/// Offering-family SEC forms deliberately not read as an offering (module doc, "SEC offering
+/// forms").
+pub const SEC_OFFERING_NOT_COUNTED: [&str; 16] = [
+    "424B2", "424B7", "424B8", "S-3ASR", "F-3ASR", "S-1/A", "S-3/A", "F-1/A", "F-3/A", "S-1MEF",
+    "S-3MEF", "F-1MEF", "F-3MEF", "POS AM", "S-4", "S-8",
+];
+
+/// The form of an SEC form text (`424B5:`, `S-3`) — the part before `:`, trimmed.
+fn sec_form(text: &str) -> &str {
+    text.split_once(':').map_or(text, |(form, _)| form).trim()
+}
+
+/// The offering kind of an SEC form text (`424B5:` — the SEC events' and `sec_filings`' spelling,
+/// the items after `:` not read), or `None` when the form is no counted offering (module doc,
+/// "SEC offering forms").
+pub fn sec_offering(text: &str) -> Option<SecOffering> {
+    let form = sec_form(text);
+    SEC_OFFERING_FORMS
+        .iter()
+        .find(|(name, _, _)| *name == form)
+        .map(|(_, kind, _)| *kind)
+}
+
+/// The [`Classification`] of an SEC offering form text (`rights_issue`), or `None` when `text` is
+/// no counted offering form (module doc, "SEC offering forms").
+pub fn classify_offering(text: &str) -> Option<Classification> {
+    let form = sec_form(text);
+    let &(_, _, matched_keyword) = SEC_OFFERING_FORMS
+        .iter()
+        .find(|(name, _, _)| *name == form)?;
+    Some(Classification {
+        category: "rights_issue",
+        severity: severity_of("rights_issue"),
+        matched_keyword,
+        reversed: false,
     })
 }
 
@@ -443,10 +609,14 @@ impl Classification {
     }
 }
 
-/// `classify_disclosure(title)` (module doc).
+/// `classify_disclosure(title)` (module doc): an SEC 8-K's items ([`classify_8k`]) or offering form
+/// ([`classify_offering`]) first, else the KR title table.
 pub fn classify(title: &str) -> Classification {
     let text = title.trim();
     if let Some(classification) = classify_8k(text) {
+        return classification;
+    }
+    if let Some(classification) = classify_offering(text) {
         return classification;
     }
     let mut primary: Option<(&'static str, i16, &'static str)> = None;

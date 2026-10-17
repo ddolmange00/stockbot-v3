@@ -15,7 +15,6 @@
 | ``us_shint`` | ``stock-filings finra-shint`` (Rust): FINRA public settlement-date files, last 45 days | — | daily 07:45 KST |
 | ``us_official`` | ``stock-filings official-records`` (Rust): ClinicalTrials.gov · openFDA · USAspending records of the US company-analysis coverage, a week apart per ticker and source | ``SEC_USER_AGENT`` * (the User-Agent) | daily 06:40 KST |
 | ``us_regsho`` | ``stock-filings finra-regsho`` (Rust): FINRA Reg SHO consolidated NMS daily files, the weekdays of the last 14 New York days | — | daily 08:10 KST (the evening's file posted; before the KR session) |
-| ``us_cboe`` | ``cboe`` index history + P/C archive, last 10 days | — | Tue-Sat 07:50 KST |
 | ``us_treasury`` | ``stock-filings treasury-yields`` (Rust): the U.S. Treasury daily par yield curve CSV of the current year, 13 tenors 1 Mo–30 Yr → ``features`` ``MKT:US`` ``us_rate_ust_<tenor>`` | — | Tue-Sat 07:20 KST (the curve is posted after the New York close) |
 | ``us_macro`` | ``stock-filings public-macro`` (Rust): public-domain Fed H.10 dollar indices and EUR/JPY/CNY/KRW, EIA WTI and Brent spot → ``features`` ``MKT:US`` ``us_macro_*`` (FRED is not used: its terms forbid storing its content) | — | daily 07:25 KST |
 | ``us_av_est`` | ``av_estimates`` holdings → the runner's US interest → watchlist → US universe, minus symbols fetched within ``--fresh-days`` | ``ALPHA_VANTAGE_API_KEY`` * | daily 09:40 KST (after the 00:00 UTC budget reset) |
@@ -23,6 +22,7 @@
 | ``us_nport`` | ``stock-filings sec-nport`` (Rust): latest quarter on the SEC list + not-yet-received earlier ones (ledger), or ``--period`` | ``SEC_USER_AGENT`` * | registered: Sun 05:00 KST weekly |
 | ``us_13f`` | ``stock-filings sec-13f`` (Rust): the ``--windows`` newest Form 13F filing windows on the SEC list the analysis lake lacks | ``SEC_USER_AGENT`` * | Sun 05:30 KST weekly (a window is published quarterly) |
 | ``us_ftd`` | ``stock-filings sec-ftd`` (Rust): the ``--halves`` newest fails-to-deliver half months on the SEC list the analysis lake lacks | ``SEC_USER_AGENT`` * | Sun 06:30 KST weekly (published twice a month) |
+| ``us_filings`` | ``stock-filings sec-filings`` (Rust): every US filer's SEC submissions → analysis ``sec_filings.v1`` (every filing, all forms) + ``sec_filers.v1`` (the read: SIC, coverage) — the filers with a filing in the last ten days' daily form index since their last read, never read (the first run = the 24-month backfill, ≈ 5,900 filers), not yet held back 731 days, or read a week ago; stops itself 5 min before its ``FILINGS_PHASES`` timeout | ``SEC_USER_AGENT`` * | Tue-Sat 19:10 KST (the New York day's daily index is posted; before ``STOCK Data screen_inputs US``) |
 | ``us_relations`` | ``sampoq_sc`` then ``hp_tnic3`` then ``hp_vtnic10`` | ``SEC_USER_AGENT`` (for a ``--gvkey-map`` with CIKs) | 5th of each month 04:00 KST |
 | ``kr_filings`` | ``stock-filings dart-filings`` (Rust): the KR filings list — OpenDART ``list.json`` of every listed company, all filing types, a receipt day and class at a time, the last 450 Seoul days not yet read whole and settled (the first run = the backfill, ≈ 2,000 calls) | ``DART_API_KEY`` * | daily 19:40 KST |
 | ``kr_kofia`` | ``kofia`` credit + market funds, last 7 days | ``DATA_GO_KR_API_KEY`` or ``CUSTOMS_API_KEY`` * (same portal key, separate 15094809 application) | weekdays 08:05 KST |
@@ -85,6 +85,7 @@ import argparse
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -110,7 +111,6 @@ PHASES: dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] = {
     "us_shint": (("finra_shint",), (), "open_data-us_shint"),
     "us_regsho": (("finra_regsho",), (), "open_data-us_regsho"),
     "us_official": (("official_records",), ("SEC_USER_AGENT",), "open_data-us_official"),
-    "us_cboe": (("cboe",), (), "open_data-us_cboe"),
     "us_treasury": (("treasury",), (), "open_data-us_treasury"),
     "us_macro": (("public_macro",), (), "open_data-us_macro"),
     "us_av_est": (("av_estimates",), ("ALPHA_VANTAGE_API_KEY",), "kr_events-US"),
@@ -118,6 +118,7 @@ PHASES: dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] = {
     "us_nport": (("sec_nport",), ("SEC_USER_AGENT",), "open_data-us_nport"),
     "us_13f": (("sec_13f",), ("SEC_USER_AGENT",), "open_data-us_13f"),
     "us_ftd": (("sec_ftd",), ("SEC_USER_AGENT",), "open_data-us_ftd"),
+    "us_filings": (("sec_filings",), ("SEC_USER_AGENT",), "open_data-us_filings"),
     "us_relations": (
         ("sampoq_sc", "hp_tnic3", "hp_vtnic10"),
         ("SEC_USER_AGENT",),
@@ -139,11 +140,14 @@ REQUIRED: dict[str, tuple[tuple[str, ...], ...]] = {
     "us_official": (("SEC_USER_AGENT",),),
     "us_13f": (("SEC_USER_AGENT",),),
     "us_ftd": (("SEC_USER_AGENT",),),
+    "us_filings": (("SEC_USER_AGENT",),),
     "kr_filings": (("DART_API_KEY",),),
     "kr_kofia": (("DATA_GO_KR_API_KEY", "CUSTOMS_API_KEY"),),
     "kr_ksd_slb": (("DATA_GO_KR_API_KEY", "CUSTOMS_API_KEY"),),
 }
 LOCK_WAIT_S = 900.0
+#: How long before its timeout a self-stopping producer (``us_filings``) is told to stop.
+FILINGS_MARGIN_S = 300.0
 DEFAULT_AV_CAP = 20
 #: us_nport's producer (Rust) and how long a run may take (up to 5 quarters of ~460 MB zips).
 DEFAULT_FILINGS_BIN = r"C:\stock\bin\stock-filings.exe"
@@ -153,6 +157,9 @@ FILINGS_PHASES: dict[str, tuple[str, float]] = {
     "us_nport": ("sec-nport", NPORT_TIMEOUT_S),
     "us_13f": ("sec-13f", 7200.0),
     "us_ftd": ("sec-ftd", 1800.0),
+    # The US filings list (FINAL-FORM T4.3, FLOW-1018 §1-1): the first run reads ≈ 5,900 submissions and the older
+    # pages of the heavy filers (the 24-month backfill, ≈ 1 h at SEC's pace); a daily run ≈ 2,000 requests.
+    "us_filings": ("sec-filings", 5400.0),
     # FINRA (company_analysis US port, 8f 2026-10-15): four ~3 MB settlement files · ten small daily files.
     "us_shint": ("finra-shint", 900.0),
     "us_regsho": ("finra-regsho", 900.0),
@@ -316,6 +323,11 @@ def filings_argv(args: argparse.Namespace) -> list[str]:
         argv += ["--windows", str(args.windows)]
     if args.phase == "us_ftd" and args.halves is not None:
         argv += ["--halves", str(args.halves)]
+    if args.phase == "us_filings":
+        # The producer stops itself (and commits what it read) before the job's timeout kills it.
+        _, timeout_s = FILINGS_PHASES[args.phase]
+        deadline = time.time_ns() + int((timeout_s - FILINGS_MARGIN_S) * 1_000_000_000)
+        argv += ["--deadline-ns", str(deadline)]
     if args.dry_run:
         argv.append("--dry-run")
     return argv

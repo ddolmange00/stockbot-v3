@@ -88,7 +88,7 @@ pub(super) const EMPTY_LADDER_FACTS: LadderFacts = LadderFacts {
 };
 
 /// The level functions a bar's raise may name.
-const BAR_LEVELS: [&str; 11] = [
+const BAR_LEVELS: [&str; 10] = [
     "breakeven",
     "protected_zone_lo_less_cushion",
     "hl_less_cushion",

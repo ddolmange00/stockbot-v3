@@ -1,7 +1,7 @@
-"""DAT-24 US 오픈 원천(관측 전용) — market-trackers 덤프 · CFTC COT · FINRA 공매도 잔고 · Cboe · Alpha Vantage 추정치.
+"""DAT-24 US 오픈 원천(관측 전용) — market-trackers 덤프 · CFTC COT · FINRA 공매도 잔고 · Alpha Vantage 추정치.
 
 오프라인(`httpx.MockTransport`, symbol master = `stockcore.symbol_resolve` 바꿔 끼우기). 모의 응답의 칸 이름은 각 원천의 공개
-스키마(파이프라인 zod · CFTC 공개 행 · FINRA 메타데이터 · Cboe CSV 머리)를 따른다. 보는 것 = 원천별 ``available_at`` 규칙 ·
+스키마(파이프라인 zod · CFTC 공개 행 · FINRA 메타데이터)를 따른다. 보는 것 = 원천별 ``available_at`` 규칙 ·
 0 과 결측 구분 · 재수집 멱등(재관측) · 내용이 바뀌면 다음 revision · 판정 못 한 종목은 행 없음 + manifest.
 """
 
@@ -304,52 +304,6 @@ def test_cftc_cot_uses_the_row_update_time_and_keeps_blanks_missing(tmp_path):
     )
 
 
-# ── Cboe ─────────────────────────────────────────────────────────────────
-
-
-def test_cboe_history_and_put_call_archive(tmp_path):
-    vix = "DATE,OPEN,HIGH,LOW,CLOSE\n09/01/2026,15.0,16.0,14.0,15.5\n10/01/2026,16.1,17,15.5,16.5\n10/02/2026,,17,15,16.0\n"
-    pc = ("Cboe Volume and Put/Call Ratio data is provided for informational purposes only.,,,,\n"
-          "Cboe PUT/CALL RATIO,,,,\nDATE,CALL,PUT,TOTAL,P/C Ratio\n10/01/2026,1000,900,1900,0.90\n")  # fmt: skip
-    router = Router({
-        "cdn.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv": vix,
-        "cdn.cboe.com/resources/options/volume_and_call_put_ratios/totalpc.csv": pc,
-    })  # fmt: skip
-    assert (
-        run(
-            tmp_path,
-            router,
-            "--source",
-            "cboe",
-            "--indices",
-            "VIX,NOPE",
-            "--pc-files",
-            "totalpc",
-            now=RUN,
-        )
-        == 0
-    )
-    got = {
-        (r["feature_id"], r["ts_ns"]): r
-        for r in rows(tmp_path, "features", "market=US/scope=MARKET/period=2026-10")
-    }
-    day1 = ns(datetime(2026, 10, 1, 9, 30, tzinfo=NY))
-    assert got[("cboe_vix_close", day1)]["value"] == 16.5
-    assert (
-        got[("cboe_vix_open", ns(datetime(2026, 10, 2, 9, 30, tzinfo=NY)))]["quality"] == "MISSING"
-    )
-    assert got[("cboe_pc_totalpc_call", day1)]["value_raw"] == 1000
-    assert got[("cboe_pc_totalpc_p_c_ratio", day1)]["value"] == 0.9
-    assert all(r["available_at_ns"] == RUN for r in got.values())
-    # 기본 창(10일) 밖의 9/1 은 행이 아니다(매일 수백 개 월 파티션을 다시 읽지 않게).
-    assert generation(tmp_path, "features", "market=US/scope=MARKET/period=2026-09") is None
-    assert any(
-        "cboe_nope_" in line and "HTTP 404" in line
-        for m in manifests(tmp_path)
-        for line in m["skipped"]
-    )
-
-
 # ── Alpha Vantage ────────────────────────────────────────────────────────
 
 
@@ -507,9 +461,9 @@ def test_av_envelope_classification():
 def test_job_refusals(tmp_path, capsys):
     from stockbot_io.jobs import ingest_open_data as job
 
-    assert job.main(["--source", "cboe", "--canonical-root", str(tmp_path / "x"), "--features-root",
+    assert job.main(["--source", "cftc_cot", "--canonical-root", str(tmp_path / "x"), "--features-root",
                      str(tmp_path / "lake" / "features"), "--state-dir", str(tmp_path)]) == 3  # fmt: skip
-    assert job.main(["--source", "cboe", "--canonical-root", str(tmp_path / "lake" / "canonical"),
+    assert job.main(["--source", "cftc_cot", "--canonical-root", str(tmp_path / "lake" / "canonical"),
                      "--features-root", str(tmp_path / "lake" / "features"), "--state-dir", str(tmp_path),
                      "--commit"]) == 2  # fmt: skip
     assert "--symbol-master" in capsys.readouterr().err

@@ -47,6 +47,8 @@ import runtimeHoldingEventsKrStopped from '../../../../../rust/stock-host/tests/
 import runtimeHoldingEventsUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_holding_events_us.json';
 import { RUNTIME_OBSERVATIONS } from './runtimeObservations';
 import { RUNTIME_GATES } from './runtimeGates';
+import { PORTFOLIO_RISK } from './portfolioRisk';
+import { SCENARIO_BOARD } from './scenarioBoard';
 import { SETUP_SCREEN } from './setups';
 import type { DetailRequest } from '../data/scenarioRequest';
 import safetyRunnerRust from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/safety_runner_rust.json';
@@ -338,6 +340,16 @@ export function fixtureRuntime(_variant: FixtureVariant, req: RuntimeRequest): u
       return req.market === 'KR'
         ? wrap('ui.runtime_measure.v1', 'f1a0c3e5b7d91f05', runtimeMeasureKr as Golden)
         : wrap('ui.runtime_measure.v1', 'f1a0c3e5b7d91f06', runtimeMeasureUs as Golden);
+    // DESK-1018 C3 포트 위험 — 손으로 쓴 견본(`portfolioRisk.ts`): 국장 = 보유 3 · 오늘 다 판 1 · 평가 전 1, 미장 = 계좌 없음.
+    case 'portfolioRisk':
+      return req.market === 'KR'
+        ? wrap('ui.portfolio_risk.v1', 'f1a0c3e5b7d91f07', PORTFOLIO_RISK.kr as unknown as Golden)
+        : wrap('ui.portfolio_risk.v1', 'f1a0c3e5b7d91f08', PORTFOLIO_RISK.us as unknown as Golden);
+    // DESK-1018 C7 시나리오 보드 — 손으로 쓴 견본(`scenarioBoard.ts`): 국장 = 로트 2 · 후보 3, 미장 = 열린 것 없음.
+    case 'scenarioBoard':
+      return req.market === 'KR'
+        ? wrap('ui.scenario_board.v1', 'f1a0c3e5b7d91f09', SCENARIO_BOARD.kr as unknown as Golden)
+        : wrap('ui.scenario_board.v1', 'f1a0c3e5b7d91f0a', SCENARIO_BOARD.us as unknown as Golden);
   }
 }
 

@@ -370,7 +370,8 @@ fn fundamentals_merge<'py>(
 /// `ingest_daily.py` `day_states`: `days` = `[(date_iso, the session's regular open ts_ns)]`;
 /// `expected` = the explicit universe; `benchmark` = `(instrument_id, source_id, scope)`. Returns
 /// `[(present, missing, bench_present)]` in `days` order. Each month partition is read once, in Rust;
-/// an uncommitted one is `(False, [], False)` for its days. As in the original, a quarantined file is
+/// an uncommitted one is `(False, [], False)` for its days. A day a stock source collected without
+/// its `coverage:` marker is not present (`scan::DayState::present`, review E4-1). As in the original, a quarantined file is
 /// not a refusal here — the job's commit path refuses it. A row counts for the session its label
 /// falls on in the market's zone, whatever the label (`scan::day_states`).
 #[pyfunction]
@@ -408,6 +409,7 @@ fn bars_day_states(
         }
         let read = read_partition(py, root_path, &partition)?;
         let coverage = bar_coverage_of(&read.source_revisions).map_err(kernel_err)?;
+        let collected = scan::provider_collections(&read.source_revisions);
         let mut rows: Vec<ScanRow<'_>> = Vec::new();
         for batch in &read.batches {
             let instrument = typed::<StringArray>(batch, "instrument_id")?;
@@ -433,6 +435,7 @@ fn bars_day_states(
         let states = scan::day_states(
             &rows,
             &coverage,
+            &collected,
             &wanted,
             expected.as_deref(),
             bench,
