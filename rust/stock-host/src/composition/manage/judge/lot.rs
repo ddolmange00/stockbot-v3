@@ -312,6 +312,9 @@ impl LotCtx<'_> {
 /// lot not `OPEN` (a sale works), its entry or a leg working, an unknown buy — named for the
 /// deferral's record; `None` when nothing does.
 pub(super) fn tp1_guard_blocker(lot: &ManagedLot) -> Option<&'static str> {
+    if lot.state.stop().is_none() {
+        return Some("NO_STOP");
+    }
     if lot.state.phase() != PositionPhase::Open {
         return Some("SALE_WORKING");
     }
@@ -960,6 +963,9 @@ impl FeatureSubject for LotCtx<'_> {
                 },
                 decision_price: self.price,
                 trigger_tf: Some(self.package.trigger_tf),
+                // The bar a bar decision is of (`trigger_close` reads that bar only); none on a
+                // print, a clock or a command.
+                event_bar_end_ns: self.bar.map(|bar| bar.event_bar_end_ns),
                 ..SubjectAnchors::default()
             },
             params: subject_params,

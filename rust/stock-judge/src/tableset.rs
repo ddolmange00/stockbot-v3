@@ -21,7 +21,7 @@ pub const CATALOGUE: &str = include_str!("../../../strategies/judge/catalogue.to
 pub const COMPOSE: &str = include_str!("../../../strategies/judge/compose.toml");
 
 /// The table documents, by machine id.
-pub const DOCUMENTS: [(&str, &str); 14] = [
+pub const DOCUMENTS: [(&str, &str); 15] = [
     (
         Arbitration::ID,
         include_str!("../../../strategies/judge/arbitration.toml"),

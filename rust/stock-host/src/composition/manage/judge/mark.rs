@@ -64,10 +64,12 @@ pub(in crate::composition::manage) fn mark_tick(
     };
     if holding {
         if lot.memory.contradicted {
+            defer_tp1_touch(work, lot, mark, "LOT_CONTRADICTED")?;
             hold(work, lot, Cause::Lattice, HoldReason::LotContradiction);
             return Ok(());
         }
         if lot.state.phase() == PositionPhase::UnknownRecovery {
+            defer_tp1_touch(work, lot, mark, "UNKNOWN_RECOVERY")?;
             hold(work, lot, Cause::Lattice, HoldReason::UnknownRecovery);
             return Ok(());
         }
@@ -268,6 +270,11 @@ pub(in crate::composition::manage) fn mark_tick(
         }
         return Ok(());
     };
+    // FLOW-1018 §1-7 (G2 audit MED-2): an exit chose this print — a touch of TP1 on it is not
+    // lost: deferred, recorded, its guard set on the first print nothing blocks it.
+    if holding && !suspected {
+        defer_tp1_touch(work, lot, mark, "EXIT_DECIDED")?;
+    }
     let code = planned
         .code
         .as_deref()
@@ -375,6 +382,12 @@ fn tp1_tick(
     if !matches!(before, Tp1State::Set | Tp1State::Deferred) {
         return Ok(());
     }
+    // G2 audit LOW-1: the reducer holds a guard the machine's state has not caught up with (the
+    // sidecar and the position are two writes): the machine follows the guard.
+    if lot.state.tp1_guard().is_some() {
+        set_tp1_state(lot, Tp1State::Guarded);
+        return Ok(());
+    }
     let judgment = work.judgment;
     let judge = Judge::new(account, lot, mark.session, now, calendar).at_price(mark.price);
     let decided = {
@@ -438,8 +451,19 @@ fn tp1_tick(
     for action in &decision.actions {
         match action.verb {
             Verb::GuardSet => {
-                let line = super::levels::tp1_guard_line(lot)
-                    .ok_or(ManageError::Internal("a TP1 guard without its line"))?;
+                // G2 audit MED-1(b): a line that cannot be priced waives the guard — recorded,
+                // never an error that would freeze the lot's protection.
+                let Some(line) = super::levels::tp1_guard_line(lot) else {
+                    record(
+                        work,
+                        lot,
+                        Tp1Mark::LineUnknown,
+                        "the TP1 guard's line cannot be priced (TP1 less 0.3 D at or under zero)"
+                            .to_owned(),
+                    );
+                    next = Tp1State::Waived;
+                    break;
+                };
                 let qty = stock_domain::numeric::Qty::new(lot.state.qty().raw() / 2, 0)?;
                 let link = format!(
                     "pm:{}:{}:{now}",
@@ -531,5 +555,41 @@ fn tp1_tick(
     if next != before {
         set_tp1_state(lot, next);
     }
+    Ok(())
+}
+
+/// FLOW-1018 §1-7 (G2 audit MED-2, lead requirement 2): a print at or over TP1 the `pm.tp1`
+/// machine does not judge — the lot frozen, in unknown recovery, or an exit chose the print —
+/// still counts as the touch: a lot whose lines are drawn and whose guard is not set yet (`Set`)
+/// is deferred with why (`PM_TP1_GUARD_DEFERRED`), its guard set on the first print nothing blocks
+/// it, wherever the price is then. An unactionable print touches nothing.
+fn defer_tp1_touch(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    mark: &Mark<'_>,
+    why: &str,
+) -> Result<(), ManageError> {
+    use stock_strategy::playbook::tp1::Tp1Mark;
+    if tp1_state(lot)? != Tp1State::Set || !actionable(mark.fact.quality) {
+        return Ok(());
+    }
+    let Some(tp1) = lot.memory.tp.as_ref().and_then(|tp| tp.tp1) else {
+        return Ok(());
+    };
+    if tp1.scale() != mark.price.scale() || mark.price.raw() < tp1.raw() {
+        return Ok(());
+    }
+    set_tp1_state(lot, Tp1State::Deferred);
+    work.output(ManageOutput::Recorded {
+        position_id: lot.position_id.clone(),
+        cause: Cause::Tp1(Tp1Mark::Deferred),
+        code: Tp1Mark::Deferred.code().to_owned(),
+        detail: Some(format!(
+            "TP1 {} touched at {} while {why}",
+            tp1.raw(),
+            mark.price.raw()
+        )),
+        intent_id: None,
+    });
     Ok(())
 }

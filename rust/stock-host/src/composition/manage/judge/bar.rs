@@ -130,6 +130,9 @@ pub(in crate::composition::manage) struct BarFacts {
     pub(super) playbook: Option<PlaybookFacts>,
     /// What the zone machine reads of the bar's lanes (default where it does not run).
     pub(super) zone: ZoneLanes,
+    /// The end of the trigger timeframe's bar the decision is of, UTC ns: the feature layer's
+    /// `trigger_close` reads that bar only (`SubjectAnchors::event_bar_end_ns`).
+    pub(super) event_bar_end_ns: i64,
 }
 
 /// A price on the lot's scale: rescaled when no digit is lost, else rounded to its nearest
@@ -608,7 +611,7 @@ pub(in crate::composition::manage) fn bar_tick(
         && is_playbook
         && buffer_bps.is_some();
     let zone_lanes = match (zone_on, package.ladder, first_fill) {
-        (true, Some(spec), Some(first)) => ZoneLanes {
+        (true, Some(_), Some(_)) => ZoneLanes {
             buffer_bps,
             ..zone_lanes(input, lot, scale, now)
         },
@@ -625,6 +628,7 @@ pub(in crate::composition::manage) fn bar_tick(
                 .is_some_and(|spec| lot_rule(&spec, lot).is_some()),
         playbook,
         zone: zone_lanes,
+        event_bar_end_ns: bar.provenance.occurred_at_ns,
     };
 
     // ── stage 1: the zone machine ──

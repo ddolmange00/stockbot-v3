@@ -2188,7 +2188,10 @@ pub enum ManageOutput {
         position_id: String,
         /// The decision it is of.
         cause: Cause,
-        /// The reason registry's code.
+        /// The reason registry's text form — `CODE`, or `CODE{name=value,…}` with its arguments
+        /// (`UNKNOWN_PASSED{row=…}`, `LADDER_REVISE_WAIT_<why>{revision_link=…}`): the runner
+        /// keeps the code alone as the record's reason and the arguments in its detail's `args`
+        /// (`Runner::registry_parts`).
         code: String,
         /// What it names: the gate's row and each unknown atom with its cause.
         detail: Option<String>,
@@ -8084,8 +8087,13 @@ fn back_off(work: &mut Work<'_>, lot: &mut ManagedLot, intent_id: &str, refusal:
     let Some(ticket) = lot.memory.exits.get(intent_id) else {
         return;
     };
+    // FLOW-1018 §1-7 (G2 audit LOW-3): the TP1 guard's partial sale is no lot-wide protective
+    // sell — its refusal holds back neither the lot's own stop (x3) nor its next print.
     if ticket.purpose != Purpose::ProtectiveExit
-        || matches!(ticket.cause, Cause::HumanProtect | Cause::HumanReduce)
+        || matches!(
+            ticket.cause,
+            Cause::HumanProtect | Cause::HumanReduce | Cause::Tp1GuardStop
+        )
     {
         return;
     }
@@ -10373,6 +10381,16 @@ impl ManageMemory {
         }
         for ticket in memory.exits.values_mut() {
             ticket.limit = some(ticket.limit)?;
+        }
+        // FLOW-1018 §1-6 / §1-7: the protected zone and the TP lines on the new basis, as the
+        // reducer re-bases the TP1 guard's line — never a TP2 order at the old price.
+        if let Some(zone) = memory.protected_zone.as_mut() {
+            zone.lo = one(zone.lo)?;
+            zone.hi = one(zone.hi)?;
+        }
+        if let Some(tp) = memory.tp.as_mut() {
+            tp.tp1 = some(tp.tp1)?;
+            tp.tp2 = some(tp.tp2)?;
         }
         Ok(memory)
     }

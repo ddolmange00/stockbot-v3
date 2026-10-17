@@ -208,17 +208,6 @@ fn reap_working_buys(
     Ok((next, intents))
 }
 
-/// A full exit in force is the protective action, so no `PM_PROTECTION`
-/// deadline survives it — whoever emitted the exit.
-///
-/// [`on_exit_requested`] and the clock's own fallback always cleared the
-/// deadline with the exit they sent. The policy's ③ did not: a policy may not
-/// touch the deadline at all ([`check_policy_scope`]), and nothing cleared it
-/// on the policy's behalf, so the clock then found it armed and sent a second
-/// full exit on top of the first. One rule at the end of every transition
-/// covers every way into `EXITING` — the policy, a reconciliation, a human —
-/// and a breach tick that arrives while the exit is working can no longer arm
-/// a deadline the clock would answer with another exit.
 /// FLOW-1018 §1-7: the TP1 guard after an event ([`Tp1Guard`]) — the shares its bound sale sold
 /// leave it (counted on the order's own `filled`, a named fill or a reconciliation alike); any
 /// other change of the lot's quantity takes the structural shares first, so it keeps
@@ -252,6 +241,17 @@ fn settle_guard(prev: &PositionState, next: PositionState) -> Result<PositionSta
     Ok(next.with_tp1_guard(Some(guard)))
 }
 
+/// A full exit in force is the protective action, so no `PM_PROTECTION`
+/// deadline survives it — whoever emitted the exit.
+///
+/// [`on_exit_requested`] and the clock's own fallback always cleared the
+/// deadline with the exit they sent. The policy's ③ did not: a policy may not
+/// touch the deadline at all ([`check_policy_scope`]), and nothing cleared it
+/// on the policy's behalf, so the clock then found it armed and sent a second
+/// full exit on top of the first. One rule at the end of every transition
+/// covers every way into `EXITING` — the policy, a reconciliation, a human —
+/// and a breach tick that arrives while the exit is working can no longer arm
+/// a deadline the clock would answer with another exit.
 fn settle_protection(next: PositionState) -> PositionState {
     if next.phase() == PositionPhase::Exiting && next.protection_due_ns().is_some() {
         next.with_protection_due(None)
