@@ -8449,11 +8449,10 @@ fn fact_step(
             }
         }
         OrderEvent::ReconcileResolved {
-            counted_fill_ids, ..
+            counted_fill_ids: Some(counted),
+            ..
         } => {
-            if let Some(counted) = counted_fill_ids {
-                track.reconciled_fills = counted.iter().cloned().collect();
-            }
+            track.reconciled_fills = counted.iter().cloned().collect();
             // A resolution that finds the order open again leaves `cancel_sent` as it was
             // (safety audit #6 HIGH-1, lead 6e 10-15): a cancel whose answer was lost keeps its
             // attempt open in the runtime, and execd re-drives it itself (`PENDING_CANCEL`,

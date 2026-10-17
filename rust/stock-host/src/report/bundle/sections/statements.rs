@@ -29,6 +29,10 @@ use crate::report::bundle::{Builder, Num, cause, row, table};
 
 const INPUTS: [&str; 2] = ["statements", "financials_annual"];
 
+/// A computed row's reading of one period: the value with its instant and how it was
+/// computed, or why not.
+type Compute<'a> = dyn Fn(&PeriodRow) -> Result<(At, &'static str), Cause> + 'a;
+
 /// A value and the instant it became available.
 #[derive(Clone, Copy, Debug)]
 struct At {
@@ -352,7 +356,7 @@ pub(super) fn fill(b: &mut Builder, s: &Sources, periods: &[PeriodRow]) {
                         label: &str,
                         cell_unit: Unit,
                         decimals: u32,
-                        f: &dyn Fn(&PeriodRow) -> Result<(At, &'static str), Cause>|
+                        f: &Compute<'_>|
      -> Row {
         let cells = list
             .iter()

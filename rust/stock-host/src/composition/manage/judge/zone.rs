@@ -274,8 +274,7 @@ pub(super) fn zone_stage(
         let unread = support_judged
             .atoms
             .causes("m5_reclaim_band", 0)
-            .iter()
-            .any(|cause| *cause == empty);
+            .contains(&empty);
         note_unjudged(lot, "ZONE_RETEST", unread, now);
     }
 
