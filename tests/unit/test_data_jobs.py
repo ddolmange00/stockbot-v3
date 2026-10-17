@@ -1736,7 +1736,7 @@ def test_runner_inputs_sec_filings_us_reads_the_universe(in_process, monkeypatch
     assert sorted(environ) == ["SEC_USER_AGENT"]
     assert argv[:2] == ["--market", "US"]
     assert argv[argv.index("--universe") + 1] == "US_LIQUIDITY_FLOOR@2026-10-06.json"
-    assert "--hot-demand" not in argv and argv[argv.index("--us-since-days") + 1] == "3"
+    assert "--hot-demand" not in argv and argv[argv.index("--us-since-days") + 1] == "100"
     assert argv[-1] == "--commit"
     calls.clear()
     assert module.main(
