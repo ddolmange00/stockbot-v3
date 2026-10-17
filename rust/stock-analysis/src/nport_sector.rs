@@ -350,7 +350,7 @@ pub fn plan(filings: &[Filing], as_of_ns: i64, max_quarters: i32) -> Plan {
         return plan;
     };
     let first = latest - max_quarters + 1;
-    let mut sorted: Vec<((&str, i32), (&str, &str))> = chosen
+    let mut sorted: Vec<_> = chosen
         .into_iter()
         .filter(|((_, q), _)| *q >= first)
         .collect();

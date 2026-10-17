@@ -287,7 +287,8 @@ fn kept_kis_opinions_give_targets() {
         {"stck_bsop_date": "2026", "mbcr_name": "C증권", "invt_opnn": "매수", "first_seen_at_ns": 10}
     ]});
     let rows = super::kis::rows(&record, "005930", "opinions_005930", 9);
-    let read: Vec<(i32, &str, Option<f64>, Option<&str>, i64)> = rows
+    type Read<'r> = (i32, &'r str, Option<f64>, Option<&'r str>, i64);
+    let read: Vec<Read<'_>> = rows
         .iter()
         .map(|row| {
             (
@@ -336,7 +337,8 @@ fn kis_estimate_snapshots_give_the_marked_years() {
     .map(|(k, v)| (k.to_owned(), v))
     .collect();
     let rows = super::kis_estimates::rows(&cells, "000120", 50, "kr_est@50", 9);
-    let read: Vec<(&str, Option<i32>, Option<f64>, i32, &str)> = rows
+    type Read<'r> = (&'r str, Option<i32>, Option<f64>, i32, &'r str);
+    let read: Vec<Read<'_>> = rows
         .iter()
         .map(|row| {
             (

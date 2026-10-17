@@ -214,13 +214,12 @@ pub fn fiscal_quarter(end: NaiveDate, fye: u32) -> i32 {
     4 - i32::try_from((nearest % 12) / 3).unwrap_or(0)
 }
 
+/// Per period (start, end): the index of the tag that states it and its facts ([`merged`]).
+type Merged<'a> = BTreeMap<(Option<i32>, i32), (usize, Vec<&'a FactRow>)>;
+
 /// Of each period (start, end), the facts of the first of `tags` that states it.
-fn merged<'a>(
-    facts: &[&'a FactRow],
-    tags: &[&str],
-    unit: &str,
-) -> BTreeMap<(Option<i32>, i32), (usize, Vec<&'a FactRow>)> {
-    let mut out: BTreeMap<(Option<i32>, i32), (usize, Vec<&'a FactRow>)> = BTreeMap::new();
+fn merged<'a>(facts: &[&'a FactRow], tags: &[&str], unit: &str) -> Merged<'a> {
+    let mut out: Merged<'a> = BTreeMap::new();
     for fact in facts {
         if fact.unit != unit {
             continue;

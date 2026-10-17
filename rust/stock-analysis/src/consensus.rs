@@ -785,11 +785,12 @@ pub mod kis_estimates {
     }
 }
 
+/// Per (permanent id, receipt instant), the receipt and the cells ([`kr_est_snapshots`]).
+type KrEstSnapshots = BTreeMap<(String, i64), (i64, BTreeMap<String, f64>)>;
+
 /// The `kr_est` snapshots of the features lake `features` (`<data>/lake/features`): per
 /// (permanent id, receipt instant), the receipt and the cells [`kis_estimates::rows`] reads.
-fn kr_est_snapshots(
-    features: &Path,
-) -> Result<BTreeMap<(String, i64), (i64, BTreeMap<String, f64>)>> {
+fn kr_est_snapshots(features: &Path) -> Result<KrEstSnapshots> {
     let dataset = stock_domain::lake::FEATURES_DATASET;
     let set = format!("market=KR/scope=INSTRUMENT/set={}", kis_estimates::SET);
     let base = features.join(dataset).join(&set);

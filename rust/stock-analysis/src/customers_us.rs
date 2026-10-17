@@ -968,10 +968,11 @@ fn years_in(s: &str) -> Vec<i32> {
             i += 1;
         }
         let run = &s[start..i];
-        if run.len() == 4 && (run.starts_with("19") || run.starts_with("20")) {
-            if let Ok(year) = run.parse() {
-                out.push(year);
-            }
+        if run.len() == 4
+            && (run.starts_with("19") || run.starts_with("20"))
+            && let Ok(year) = run.parse()
+        {
+            out.push(year);
         }
     }
     out
