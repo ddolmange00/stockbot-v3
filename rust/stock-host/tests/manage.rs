@@ -4948,7 +4948,8 @@ fn a11_unread() -> DisclosureSource {
 }
 
 /// `lot`'s instrument's filings at `at` (`disclosure.rs` `disclosure_source`): the 300 s poll saw
-/// a rights issue that day (an exit category) a minute before; no snapshot is admissible.
+/// a bankruptcy (부도) that day — one of the §7-1c ⑤ exit categories — a minute before; no
+/// snapshot is admissible. (A rights issue only freezes new legs since 51f87cd4 / 7a7952495.)
 fn adverse(h: &Harness, lot: &Lot, at: i64) -> (String, DisclosureSource) {
     let date =
         stock_data::calendar::local_datetime(at, stock_data::calendar::market_tz(h.venue.market))
@@ -4960,7 +4961,7 @@ fn adverse(h: &Harness, lot: &Lot, at: i64) -> (String, DisclosureSource) {
             polled: vec![stock_strategy::disclosure::PolledFiling {
                 date,
                 filing: "20260921000777".to_owned(),
-                title: "주요사항보고서(유상증자결정)".to_owned(),
+                title: "부도발생".to_owned(),
                 available_at_ns: at - MINUTE,
             }],
         },
