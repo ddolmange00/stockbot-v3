@@ -692,7 +692,7 @@ pub(in crate::composition::manage) fn bar_tick(
         observe_tp_lines(
             work,
             lot,
-            view,
+            (view, &mut read),
             input.bars,
             (spec.pivot_bars, close.scale()),
             now,

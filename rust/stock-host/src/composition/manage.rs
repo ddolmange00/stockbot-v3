@@ -6676,7 +6676,7 @@ fn is_zero_u32(value: &u32) -> bool {
 pub(super) fn observe_tp_lines(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
-    view: &TruthView,
+    (view, read): (&TruthView, &mut Vec<EventId>),
     bars: &BarStore,
     (pivot_bars, scale): (usize, u8),
     now: i64,
@@ -6702,12 +6702,21 @@ pub(super) fn observe_tp_lines(
         );
         return Ok(());
     };
-    let bands: Vec<ResistanceBand> = view
+    let fact = view
         .facts
         .get(&CapabilityId(STRUCTURE_CONFLUENCE.to_owned()))
         .filter(|fact| {
             actionable(fact.quality) && fact.occurred_at_ns <= now && fact.available_at_ns <= now
-        })
+        });
+    // CODEMAP A5: the fact the lines read joins the bar's read set (the replay fingerprint binds
+    // it) and their record.
+    let fact_id = fact.map(fact_event_id).transpose().map_err(tape_error)?;
+    if let Some(id) = &fact_id
+        && !read.contains(id)
+    {
+        read.push(id.clone());
+    }
+    let bands: Vec<ResistanceBand> = fact
         .map(|fact| {
             (1_u8..=5)
                 .filter_map(|k| {
@@ -6772,13 +6781,16 @@ pub(super) fn observe_tp_lines(
         cause: Cause::Tp1(Tp1Mark::Set),
         code: Tp1Mark::Set.code().to_owned(),
         detail: Some(format!(
-            "tp1 {} ({}), tp2 {} ({}), E {}, D {}",
+            "tp1 {} ({}), tp2 {} ({}), E {}, D {}, bands {}",
             one.line.raw(),
             one.basis.spelling(),
             two.line.raw(),
             two.basis.spelling(),
             base.raw(),
-            d.raw()
+            d.raw(),
+            fact_id
+                .as_ref()
+                .map_or_else(|| "none".to_owned(), ToString::to_string)
         )),
         intent_id: None,
     });
@@ -7860,6 +7872,32 @@ fn emit_exit(
         ));
     }
     let sell = &Sell { qty, ..*sell };
+    // FLOW-1018 §1-7: the guarded shares' own sale is bound to the guard once it is registered,
+    // so it goes only when it can be — the guard there, no other sale bound to it, no more
+    // shares than it holds — decided before anything is registered: a sale that could not be
+    // bound is held, never left registered and unsent.
+    if matches!(decision.cause, Cause::Tp1GuardStop | Cause::Tp2TakeProfit) {
+        let unbindable = match lot.state.tp1_guard() {
+            None => Some("the lot has no TP1 guard"),
+            Some(guard) if guard.order().is_some() => {
+                Some("another sale of the guarded shares works")
+            }
+            Some(guard) if sell.qty.raw() > guard.qty().raw() => {
+                Some("the sale asks more shares than the TP1 guard holds")
+            }
+            Some(_) => None,
+        };
+        if let Some(why) = unbindable {
+            hold_with(
+                work,
+                lot,
+                decision.cause,
+                HoldReason::ExitWorking,
+                Some(why.into()),
+            );
+            return Ok(());
+        }
+    }
 
     let mut numeric = vec![observation("qty", sell.qty)?];
     let band = band_of(decision, lot);
