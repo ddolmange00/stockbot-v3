@@ -78,10 +78,8 @@ _JOB_IMPORTS = {
 _JOB_LOADERS = {
     "company_analysis": "module.load_analyze_stock()",
     "owner_requests": "_common.load_worker_slots()",
-    # the batch job's producer wiring and the scorer it reuses
-    "analysis_requests": (
-        "import company_analysis, analysis_scores; company_analysis.load_analyze_stock()"
-    ),
+    # the batch job's producer wiring (the scorer is the Rust stock-analysis, its own process)
+    "analysis_requests": "import company_analysis; company_analysis.load_analyze_stock()",
     "data_completeness": (
         "s = importlib.util.spec_from_file_location('rdc', _common.REPO / 'scripts' / "
         "'run_data_completeness.py'); m = importlib.util.module_from_spec(s); "
@@ -1495,25 +1493,55 @@ def test_analysis_requests_answer_one_request_and_score_that_instrument(in_proce
         return analyze
 
     fetched: list[tuple[str, str]] = []
-    assert module.main(argv, now_fn=lambda: _NOW, analyzer_for=analyzer_for,
+    scored: list[tuple[str, str]] = []
+
+    def score(market: str, symbol: str) -> str:   # the Rust scorer's outcome word
+        scored.append((market, symbol))
+        return "written"
+
+    assert module.main(argv, now_fn=lambda: _NOW, analyzer_for=analyzer_for, score_for=score,
                        ownership_for=lambda market, symbol: fetched.append((market, symbol))) == _common.EXIT_OK
     assert built == ["US"]
     assert fetched == [("US", "NVDA")]  # the answered instrument's ownership filings (RPT-N5)
+    assert scored == [("US", "NVDA")]   # that one instrument's scores, after its analysis
     rows = _rows(module, state)
     assert rows[nvda][:2] == ("DONE", None) and rows[nvda][2] == "analysis-us-nvda-1"
     assert rows[nvda][3] == _us(_NOW) and rows[nvda][4] == _us(_NOW)
     assert rows[old][0] == "EXPIRED"                              # never started within 72 h
-    # The batch scorer's own functions scored that one instrument (metric evaluations included).
-    from stockbot.shared.analysis_lake import score_documents
-    from stockbot.shared.paths import analysis_lake_dir
-
-    scores = json.loads(score_documents(analysis_lake_dir(observe), "US")["NVDA"])
-    assert scores["symbol"] == "NVDA" and "metric_evaluations" in scores
     assert _worker(module, state)[1] is None                       # nothing in progress now
     log = next((state / "logs" / "analysis_requests").glob("*.log")).read_text(encoding="utf-8")
     assert "US:NVDA done" in log and "US:NVDA scores written" in log
     # Where the request's time went: the analysis with its sections, then the scores.
     assert "US:NVDA time analyze " in log and "(sections at once: price_bars 2.5s)" in log and " · scores " in log
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the stand-in binary is a .cmd script")
+def test_analysis_requests_score_through_the_rust_scorer(tmp_path):
+    """``score_instrument`` runs ``stock-analysis scores --symbols`` for the one instrument over the
+    analysis lake the producer stored it in, keeps its lines in this job's log and answers with the
+    word of its ``outcome`` line; no binary or no outcome line is a failure, never an exception."""
+    module = _load("analysis_requests")
+    from stockbot.shared.paths import analysis_lake_dir
+
+    data_root = tmp_path / "data"
+    fake = tmp_path / "bin" / "stock-analysis.cmd"
+    fake.parent.mkdir(parents=True)
+    fake.write_text("@echo off\r\necho ARGS %*\r\necho outcome KR:005930 written\r\nexit /b 0\r\n",
+                    encoding="ascii")
+    lines: list[str] = []
+    assert module.score_instrument(fake, data_root, "KR", "005930", lines.append) == "written"
+    args_line = next(line for line in lines if "ARGS" in line)
+    lake = analysis_lake_dir(data_root / "observe")
+    assert (f"ARGS scores --markets KR --symbols 005930 --data-root {data_root} --lake-root {lake} "
+            "--mode commit") in args_line
+    assert not any("outcome" in line for line in lines)   # the outcome is the answer, not a log line
+
+    silent = tmp_path / "bin" / "silent.cmd"
+    silent.write_text("@echo off\r\nexit /b 3\r\n", encoding="ascii")
+    assert module.score_instrument(silent, data_root, "KR", "005930", lines.append) == "failed (exit 3)"
+    missing = tmp_path / "bin" / "stock-analysis.exe"
+    assert module.score_instrument(missing, data_root, "KR", "005930", lines.append).startswith(
+        "failed (no scorer")
 
 
 def test_analysis_requests_record_the_failure_reason_once(in_process):

@@ -4,6 +4,13 @@
     C:\\stock\\venv-dev\\Scripts\\python.exe -X utf8 rust/stock-analysis/tests/fixtures/scores/gen_expected.py [--refresh-real]
 
 Run from the worktree root (the script puts the root on ``sys.path``; no env file, no network).
+
+**Frozen since the port (2026-10-18).** ``investment_sleeves.py``, ``metric_evaluations.py``,
+``analysis_scores.py`` and ``tests/unit/test_investment_sleeves.py`` (the ``_rich_analysis`` builder
+this script imports) are deleted after commit ``2014631f7``; ``horizon_scoring.py`` and
+``financial_comparison.py`` stay. To regenerate, run this script in a worktree checked out at
+``2014631f7`` (with a ``stockcore`` that has ``analysis_merged`` on ``PYTHONPATH`` for
+``--refresh-real``) and copy the fixtures back.
 Each case is one ``company_analysis.v1`` document; the script parses it the way
 ``scripts/ops/data_jobs/analysis_scores.py`` ``score_document`` does (``parse_company_analysis``) and
 calls the three unchanged Python functions with that function's arguments — the decision cutoff is
