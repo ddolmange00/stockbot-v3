@@ -13,7 +13,7 @@
 | ``market_funds`` | KR | ``FHKST649100C0`` 국내 증시자금 종합(금융투자협회 자료, 단위 억원 — 예제 문서) | 하나 | ``kr_fund_`` |
 | ``futures_daily`` | KR | ``FHKIF03020100`` 지수선물 기간별(일) | ``--futures-code`` 가 준 종목(기본 없음) | ``kr_fut_<코드>_`` |
 | ``fx_daily`` | KR | ``FHKST03030100`` 해외 지수·환율 기간별(일, ``X`` 환율) | 기본 ``FX@KRW`` | ``kr_fx_<코드>_`` |
-| ``overseas_index`` | US | ``FHKST03030100`` (``N`` 해외지수) | 기본 ``.DJI`` · ``COMP`` · ``SPX`` | ``us_idx_<코드>_`` |
+| ``overseas_index`` | US | ``FHKST03030100`` (``N`` 해외지수) | 기본 ``.DJI`` · ``COMP`` · ``SPX`` · ``VIX`` | ``us_idx_<코드>_`` |
 
 기본 코드(해외지수·환율)는 KIS 해외 마스터의 표기로 보이는 값이고 실호출 전이다 — 틀린 코드는 그 계열만 실패 사유로
 남고 다른 계열은 계속한다.
@@ -103,7 +103,9 @@ OVERSEAS_DAILY = ("/uapi/overseas-price/v1/quotations/inquire-daily-chartprice",
 
 #: 프로그램매매 종합 — 시장구분(``FID_MRKT_CLS_CODE``) → feature id 안의 이름.
 PROGRAM_BOARDS = {"K": "kospi", "Q": "kosdaq"}
-DEFAULT_OVERSEAS_INDICES = (".DJI", "COMP", "SPX")
+#: ``VIX`` = KIS 해외지수 마스터(frgn_code.mst) ``PVIX`` 행 — Cboe 원천(``open_data us_cboe``)은 약관이 저장을 금지해
+#: 이 계열로 옮긴다(f1 2026-10-18). VIX 기간 구조(VIX9D·VIX3M 등) · VVIX · SKEW 는 마스터에 없어 대체가 없다.
+DEFAULT_OVERSEAS_INDICES = (".DJI", "COMP", "SPX", "VIX")
 DEFAULT_FX = ("FX@KRW",)
 
 #: 행 날짜를 담는 칸(앞의 것부터 — 실호출 전이라 TR 마다 하나로 못 박지 않는다).

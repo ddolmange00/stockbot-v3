@@ -239,6 +239,13 @@ def test_the_call_budget_stops_paging_and_says_so() -> None:
     assert {row["feature_id"].split("_")[2] for row in report.rows} == {"kospi"}
 
 
+def test_the_us_default_indices_carry_vix_from_the_kis_master() -> None:
+    # Cboe 원천은 약관이 저장을 금지해 VIX 를 KIS 해외지수(마스터 PVIX)로 옮김(f1 2026-10-18).
+    series = {s.label: s for s in obs.series_of("overseas_index")}
+    assert series["overseas:N:VIX"].prefix == "us_idx_vix_"
+    assert series["overseas:N:VIX"].params("20260901", "20260930")["FID_INPUT_ISCD"] == "VIX"
+
+
 def test_futures_without_a_code_calls_nothing() -> None:
     handler = Kis()
     report = report_of(handler, "futures_daily", KR_RUN, "2026-09-30")
