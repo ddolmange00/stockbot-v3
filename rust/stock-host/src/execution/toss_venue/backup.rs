@@ -86,8 +86,83 @@ pub const BACKUP_STOP_UNCOVERED: &str = "BACKUP_STOP_UNCOVERED";
 /// conditional of our kind this venue cannot prove its own is a
 /// [`BACKUP_STOP_FOREIGN`] notice, never this.
 pub const BACKUP_STOP_DUPLICATE: &str = "BACKUP_STOP_DUPLICATE";
+/// The prefix of an operator notice for a backup stop replaced across a
+/// capital action (8th audit part B): its trigger stood on the price basis
+/// before the action, and it was cancelled and placed again on the lots' basis
+/// — before the ex-date's session, since the runtime re-bases its lots at the
+/// ex-date's market-local midnight. It blocks nothing.
+pub const BACKUP_STOP_REBASED: &str = "BACKUP_STOP_REBASED";
+/// The prefix of the escalation for a backup stop whose trigger cannot be put
+/// on the lots' price basis (8th audit part B): the lots of the symbol state
+/// two factors for one action, the re-based trigger is not a price, or the
+/// ledger states a share action begun since the backup was placed that no lot
+/// of the symbol carries (the runtime did not apply it — its lots' stops are
+/// on the old basis). The backup is cancelled and none is placed while it
+/// holds: a wrong backup sells the whole position at the next open, none
+/// leaves the runtime's own stop to protect the lot.
+pub const BACKUP_STOP_REBASE_UNKNOWN: &str = "BACKUP_STOP_REBASE_UNKNOWN";
+/// The prefix of an operator notice for an instrument whose ledger of share
+/// actions did not read: its backup stop is judged from the lots' own
+/// rebases alone. It blocks nothing.
+pub const BACKUP_STOP_REBASE_UNCHECKED: &str = "BACKUP_STOP_REBASE_UNCHECKED";
+/// How long after this venue first sees a ledger share action begun its lots
+/// may still not carry it before a backup stop placed before the action is
+/// held off ([`BACKUP_STOP_REBASE_UNKNOWN`]): the runtime re-bases its lots at
+/// its next tick once the ledger states the action, and the lots reach the
+/// venue at the next protection read (`live_config::LIVE_PROTECTION_READ_NS`,
+/// 5 s). An ex-date's action begins at its market-local midnight, hours before
+/// any session. `[U]` prior: one minute.
+pub const REBASE_APPLY_GRACE_NS: i64 = 60 * 1_000_000_000;
+/// The spelling of a capital action the runtime derived from the broker's
+/// holding while the ledger stated no factor (`composition::manage`'s
+/// `BROKER_QTY_SUFFIX`): `<identity>:BROKER_QTY` — the lot carries the action.
+const DERIVED_ACTION_SUFFIX: &str = ":BROKER_QTY";
 /// Most superseded conditionals remembered per symbol.
 const MAX_SUPERSEDED: usize = 8;
+
+/// A symbol whose backup stop is held off ([`BACKUP_STOP_REBASE_UNKNOWN`]).
+#[derive(Clone, Debug)]
+pub(super) struct RebaseBlock {
+    /// The ledger action that waits to reach the lots, when that is why: the
+    /// block lifts once a lot of the symbol carries it. `None`: judged again at
+    /// every sync.
+    action: Option<String>,
+}
+
+/// What the capital actions of a symbol's lots ask of its standing backup
+/// stop (8th audit part B).
+enum Rebase {
+    /// On the lots' basis: kept as it is.
+    Keep,
+    /// Not judged this sync — a ledger action inside its grace, or lots that
+    /// cannot be sized yet: kept as it is, nothing written for the symbol,
+    /// its basis not recorded.
+    Defer,
+    /// On an older basis: cancelled and placed again at `trigger`, on the
+    /// lots' basis.
+    Replace { trigger: Price, why: String },
+    /// The lots' basis cannot be established for it.
+    Block { action: Option<String>, why: String },
+}
+
+/// Whether `basis` carries the ledger action `identity` (applied from the
+/// ledger, or derived from the broker's holding).
+fn carries(basis: &BTreeMap<String, LotRebase>, identity: &str) -> bool {
+    basis.keys().any(|action| {
+        action == identity
+            || action
+                .strip_suffix(DERIVED_ACTION_SUFFIX)
+                .is_some_and(|derived| derived == identity)
+    })
+}
+
+/// The price factors of `basis`, by action.
+fn factors(basis: &BTreeMap<String, LotRebase>) -> BTreeMap<String, stock_position::QtyFactor> {
+    basis
+        .iter()
+        .map(|(action, rebase)| (action.clone(), rebase.price_factor))
+        .collect()
+}
 
 impl BackupState {
     /// The ledger spelling.
@@ -591,9 +666,28 @@ impl TossLiveVenue {
                 .get(symbol)
                 .is_some_and(|want| want.as_ref().is_some_and(|want| want.holds_sell))
         });
+        // A block, or a written basis, outlives no lot of its symbol.
+        self.rebase_blocked
+            .retain(|symbol, _| wanted.contains_key(symbol));
+        let held_symbols: BTreeSet<String> = self.backups.keys().cloned().collect();
+        self.backup_basis
+            .retain(|symbol, _| held_symbols.contains(symbol));
         for symbol in symbols {
             if writes >= MAX_BACKUP_WRITES_PER_SYNC {
                 break;
+            }
+            // 8th audit part B: the lots' capital actions put the standing
+            // backup on their basis — or hold it off — before anything else is
+            // decided for the symbol (a replace is two writes, made together:
+            // the window between the cancel and the create is the one call).
+            if wanted.contains_key(&symbol) {
+                let want = wanted.get(&symbol).cloned().flatten();
+                if let Some(made) =
+                    self.sync_rebase(&symbol, lots, want.as_ref(), ledger, now_ns, &mut outcomes)
+                {
+                    writes += made;
+                    continue;
+                }
             }
             // Lots that could not be sized — or whose shares the broker's
             // holdings do not show while nothing of ours sells them (safety
@@ -711,6 +805,12 @@ impl TossLiveVenue {
                     }
                     writes += 1;
                     self.create_backup(&symbol, &want, ledger, now_ns, &mut outcomes);
+                    // 8th audit part B: the basis its trigger is on.
+                    if self.backups.contains_key(&symbol)
+                        && let Ok(basis) = self.lots_basis(lots, &symbol)
+                    {
+                        self.backup_basis.insert(symbol.clone(), factors(&basis));
+                    }
                 }
             }
         }
@@ -738,6 +838,362 @@ impl TossLiveVenue {
             self.tp_restore.remove(&symbol);
         }
         outcomes
+    }
+
+    /// States the lake ledger's share actions of `instrument` whose boundary
+    /// has begun (`share_actions::ShareActionBook::begun`, read by the driver
+    /// before every sync), or why they did not read (8th audit part B): a
+    /// standing backup stop placed before one that no lot of the symbol
+    /// carries is cancelled and escalated ([`BACKUP_STOP_REBASE_UNKNOWN`]). A
+    /// ledger that does not read cancels nothing — there is no evidence of an
+    /// action — and says so once ([`BACKUP_STOP_REBASE_UNCHECKED`]).
+    pub fn note_ledger_actions(
+        &mut self,
+        instrument: &str,
+        actions: Result<Vec<LedgerAction>, String>,
+        now_ns: i64,
+    ) {
+        match &actions {
+            Ok(begun) => {
+                for action in begun {
+                    self.ledger_seen
+                        .entry(action.identity.clone())
+                        .or_insert(now_ns);
+                }
+            }
+            Err(why) => self.notice(format!(
+                "{BACKUP_STOP_REBASE_UNCHECKED}: the ledger of share actions did not read for \
+                 {instrument} ({why}) - its backup stop is judged from the lots' own rebases \
+                 alone"
+            )),
+        }
+        self.ledger_actions.insert(instrument.to_string(), actions);
+    }
+
+    /// The capital actions the lots of `symbol` carry, by action — or why
+    /// they cannot be read as one basis: two lots stating different factors
+    /// for one action.
+    fn lots_basis(
+        &self,
+        lots: &[LiveLotProtection],
+        symbol: &str,
+    ) -> Result<BTreeMap<String, LotRebase>, String> {
+        let mut basis: BTreeMap<String, LotRebase> = BTreeMap::new();
+        for lot in lots.iter().filter(|lot| {
+            lot.qty.raw() > 0
+                && self
+                    .symbol_of_instrument(lot.instrument.as_str())
+                    .is_some_and(|held| held.eq_ignore_ascii_case(symbol))
+        }) {
+            for rebase in &lot.rebases {
+                match basis.get(&rebase.action_id) {
+                    Some(held) if held.price_factor != rebase.price_factor => {
+                        return Err(format!(
+                            "the lots of {symbol} state two price factors for {} ({}:{} and \
+                             {}:{})",
+                            rebase.action_id,
+                            held.price_factor.num(),
+                            held.price_factor.den(),
+                            rebase.price_factor.num(),
+                            rebase.price_factor.den()
+                        ));
+                    }
+                    Some(_) => {}
+                    None => {
+                        basis.insert(rebase.action_id.clone(), rebase.clone());
+                    }
+                }
+            }
+        }
+        Ok(basis)
+    }
+
+    /// What `basis` — the capital actions the lots carry now — asks of the
+    /// standing backup `row` (8th audit part B):
+    ///
+    /// * the ledger states a share action begun since `row` was last written
+    ///   that no lot carries: the runtime did not apply it, and the lots' stops
+    ///   (so any trigger from them) are on the old basis — **block**;
+    /// * the basis `row`'s trigger was written on is known (this process wrote
+    ///   it): the step since is the product of every new action's price factor
+    ///   and every corrected one's `new / old` — the step
+    ///   `stock_position::check_invariants` applies to the lot's stop; none —
+    ///   **keep**;
+    /// * a row seated from the ledger: an action whose ex-date began after the
+    ///   row was last written is in the step for certain (the runtime re-bases
+    ///   at that midnight, never before); one that began before is ambiguous
+    ///   (written before or after the venue learned of it), and the trigger is
+    ///   then re-placed from the lots' own stops if it stands above theirs —
+    ///   no escalation: the lots' stops are on their basis, so their trigger
+    ///   is right;
+    /// * otherwise **replace**: the trigger divided by the step, rounded down
+    ///   and onto the tick grid (never above the stop it backs — the reducer
+    ///   rounds the stop up), then raise-only against the lots' own trigger on
+    ///   the new basis.
+    fn judge_rebase(
+        &self,
+        row: &BackupStop,
+        basis: &BTreeMap<String, LotRebase>,
+        want: Option<&Wanted>,
+        now_ns: i64,
+    ) -> Rebase {
+        if let Some(Ok(actions)) = self.ledger_actions.get(&row.instrument) {
+            for action in actions {
+                if action.boundary_ns <= now_ns
+                    && row.sent_at_ns < action.boundary_ns
+                    && !carries(basis, &action.identity)
+                {
+                    // The runtime re-bases at its next tick once the ledger
+                    // states the action, and the lots reach the venue at the
+                    // next protection read: a grace from when the venue first
+                    // saw it begun, the backup kept as it is meanwhile (no
+                    // session trades across an ex-date's midnight).
+                    let seen = self
+                        .ledger_seen
+                        .get(&action.identity)
+                        .copied()
+                        .unwrap_or(now_ns);
+                    if now_ns.saturating_sub(seen) <= REBASE_APPLY_GRACE_NS {
+                        return Rebase::Defer;
+                    }
+                    return Rebase::Block {
+                        action: Some(action.identity.clone()),
+                        why: format!(
+                            "the ledger states the share action {} begun at {} ns, after the \
+                             backup stop of {} was placed, and no lot of the symbol carries it {} \
+                             s after this venue saw it - the lots' stops are on the old basis",
+                            action.identity,
+                            action.boundary_ns,
+                            row.symbol,
+                            REBASE_APPLY_GRACE_NS / 1_000_000_000
+                        ),
+                    };
+                }
+            }
+        }
+        let mut step = stock_position::QtyFactor::ONE;
+        let mut ambiguous = false;
+        let stepped = match self.backup_basis.get(&row.symbol) {
+            Some(written) => basis.iter().try_for_each(|(action, rebase)| {
+                step = match written.get(action) {
+                    None => step.then(rebase.price_factor)?,
+                    Some(before) if *before != rebase.price_factor => {
+                        step.then(rebase.price_factor.over(*before)?)?
+                    }
+                    Some(_) => step,
+                };
+                Ok::<(), stock_position::PositionError>(())
+            }),
+            None => basis.values().try_for_each(|rebase| {
+                match crate::execution::share_actions::midnight_of(
+                    self.config.market,
+                    rebase.ex_date,
+                ) {
+                    Some((_, boundary)) if boundary > row.sent_at_ns => {
+                        step = step.then(rebase.price_factor)?;
+                    }
+                    _ => ambiguous = true,
+                }
+                Ok::<(), stock_position::PositionError>(())
+            }),
+        };
+        let rebased = stepped
+            .and_then(|()| step.price(row.trigger, RoundMode::Down))
+            .map_err(|error| error.to_string())
+            .and_then(|price| {
+                stock_data::tick::round_to_market_tick(self.config.market, price, RoundMode::Down)
+                    .map_err(|error| error.to_string())
+            });
+        let rebased = match rebased {
+            Ok(price) if price.raw() > 0 => price,
+            Ok(_) => {
+                return Rebase::Block {
+                    action: None,
+                    why: format!(
+                        "the backup stop of {}'s trigger re-based by the capital actions is not \
+                         a positive price",
+                        row.symbol
+                    ),
+                };
+            }
+            Err(why) => {
+                return Rebase::Block {
+                    action: None,
+                    why: format!(
+                        "the backup stop of {}'s trigger cannot be re-based: {why}",
+                        row.symbol
+                    ),
+                };
+            }
+        };
+        let fresh = want.map(|want| want.trigger);
+        let above = |price: Price| {
+            fresh.is_none_or(|fresh| fresh.scale() != price.scale() || price.raw() > fresh.raw())
+        };
+        let actions = basis.keys().cloned().collect::<Vec<_>>().join(", ");
+        if ambiguous {
+            // Judged against the lots' own trigger only once the lots can be
+            // sized (a boot before the holdings answer is not a reason to
+            // cancel a backup that may be right).
+            let Some(fresh) = fresh else {
+                return Rebase::Defer;
+            };
+            if above(rebased) {
+                return Rebase::Replace {
+                    trigger: fresh,
+                    why: format!(
+                        "seated from the ledger, its trigger {} may stand on the basis before \
+                         {actions} and is above the lots' own - placed again from the lots' stops",
+                        TossDec::of_fixed(row.trigger).to_text()
+                    ),
+                };
+            }
+        }
+        if step == stock_position::QtyFactor::ONE {
+            return Rebase::Keep;
+        }
+        let trigger = match fresh {
+            Some(fresh) if !above(rebased) => fresh,
+            _ => rebased,
+        };
+        Rebase::Replace {
+            trigger,
+            why: format!(
+                "its trigger {} stood on the basis before {actions} (price step {}:{}) - re-based \
+                 to {}, raise-only against the lots' own on the new basis",
+                TossDec::of_fixed(row.trigger).to_text(),
+                step.num(),
+                step.den(),
+                TossDec::of_fixed(rebased).to_text()
+            ),
+        }
+    }
+
+    /// The capital actions of `symbol` put its standing backup stop on the
+    /// lots' basis before anything else is decided for it (8th audit part
+    /// B): `Some(writes)` when they decided this sync's step for the symbol —
+    /// a replace, a block, or a symbol held off — `None` when the usual
+    /// judgment goes on (the backup stands on the lots' basis, or none stands
+    /// and what is placed next is placed from the lots' own stops).
+    fn sync_rebase(
+        &mut self,
+        symbol: &str,
+        lots: &[LiveLotProtection],
+        want: Option<&Wanted>,
+        ledger: &mut dyn BackupLedger,
+        now_ns: i64,
+        outcomes: &mut Vec<BackupOutcome>,
+    ) -> Option<usize> {
+        let basis = match self.lots_basis(lots, symbol) {
+            Ok(basis) => basis,
+            Err(why) => {
+                return Some(self.block_backup(symbol, None, &why, ledger, now_ns, outcomes));
+            }
+        };
+        if let Some(block) = self.rebase_blocked.get(symbol) {
+            let lifted = block
+                .action
+                .as_deref()
+                .is_none_or(|identity| carries(&basis, identity));
+            if !lifted {
+                return Some(0);
+            }
+            self.rebase_blocked.remove(symbol);
+        }
+        let row = self.backups.get(symbol).cloned()?;
+        if row.state != BackupState::Watching {
+            return None;
+        }
+        match self.judge_rebase(&row, &basis, want, now_ns) {
+            Rebase::Keep => {
+                self.backup_basis
+                    .insert(symbol.to_string(), factors(&basis));
+                None
+            }
+            // Nothing written while its basis is in question.
+            Rebase::Defer => Some(0),
+            Rebase::Replace { trigger, why } => Some(
+                self.replace_backup(row, want, trigger, &basis, &why, ledger, now_ns, outcomes),
+            ),
+            Rebase::Block { action, why } => {
+                Some(self.block_backup(symbol, action, &why, ledger, now_ns, outcomes))
+            }
+        }
+    }
+
+    /// Cancels `row` and places it again at `trigger` and the lots' shares,
+    /// on `basis` ([`BACKUP_STOP_REBASED`]) — never a modify: Toss may have
+    /// adjusted the conditional on its own, and a modify would restate it
+    /// from the wrong side. A cancel that does not take places nothing this
+    /// sync; lots that cannot be sized now leave none (a wrong backup is worse
+    /// than none, and the next sync places it from the lots). Returns the
+    /// writes made.
+    #[allow(clippy::too_many_arguments)]
+    fn replace_backup(
+        &mut self,
+        row: BackupStop,
+        want: Option<&Wanted>,
+        trigger: Price,
+        basis: &BTreeMap<String, LotRebase>,
+        why: &str,
+        ledger: &mut dyn BackupLedger,
+        now_ns: i64,
+        outcomes: &mut Vec<BackupOutcome>,
+    ) -> usize {
+        let symbol = row.symbol.clone();
+        self.notice(format!(
+            "{BACKUP_STOP_REBASED}: the backup stop of {symbol} is replaced - {why}"
+        ));
+        self.cancel_backup(row, ledger, now_ns, outcomes);
+        if self.backups.contains_key(&symbol) {
+            return 1;
+        }
+        self.backup_basis.remove(&symbol);
+        let Some(want) = want.filter(|want| want.qty.raw() > 0) else {
+            return 1;
+        };
+        let mut rebased = want.clone();
+        rebased.trigger = trigger;
+        self.create_backup(&symbol, &rebased, ledger, now_ns, outcomes);
+        if self.backups.contains_key(&symbol) {
+            self.backup_basis.insert(symbol, factors(basis));
+        }
+        2
+    }
+
+    /// Holds `symbol`'s backup stop off ([`BACKUP_STOP_REBASE_UNKNOWN`]): the
+    /// standing one is cancelled, an operator told once, and none is placed
+    /// while the block holds — until a lot of the symbol carries `action`, or,
+    /// without one, until a sync establishes the basis. Returns the writes
+    /// made.
+    fn block_backup(
+        &mut self,
+        symbol: &str,
+        action: Option<String>,
+        why: &str,
+        ledger: &mut dyn BackupLedger,
+        now_ns: i64,
+        outcomes: &mut Vec<BackupOutcome>,
+    ) -> usize {
+        self.escalate(
+            &format!("backup-rebase:{symbol}"),
+            &format!(
+                "{BACKUP_STOP_REBASE_UNKNOWN}: {why} - the backup stop of {symbol} is cancelled \
+                 and none is placed until its trigger can be put on the lots' basis; the \
+                 runtime's own stop still protects the lots"
+            ),
+        );
+        self.rebase_blocked
+            .insert(symbol.to_string(), RebaseBlock { action });
+        self.backup_basis.remove(symbol);
+        match self.backups.get(symbol).cloned() {
+            Some(row) if row.state == BackupState::Watching => {
+                self.cancel_backup(row, ledger, now_ns, outcomes);
+                1
+            }
+            Some(row) => usize::from(self.settle_unknown(row, ledger, now_ns, outcomes)),
+            None => 0,
+        }
     }
 
     /// Each symbol whose backup stop waits to be placed again after a cancel

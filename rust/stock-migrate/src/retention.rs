@@ -896,6 +896,13 @@ pub fn preflight(
 
     check_plan_binding(request, &mut failures);
 
+    // Every path is judged before any is joined onto a root (8th audit part B): one that
+    // could leave its root is refused, and its source and target are not looked at.
+    let escaping = check_paths(plan);
+    let refused: BTreeSet<&str> = escaping
+        .iter()
+        .map(|failure| failure.path.as_str())
+        .collect();
     let mut targets: BTreeMap<String, String> = BTreeMap::new();
     for rule in &plan.rules {
         if !KNOWN_RULES.contains(&rule.rule_id.as_str()) {
@@ -913,16 +920,79 @@ pub fn preflight(
             });
         }
         for candidate in &rule.candidates {
-            if done.contains(&candidate.path) {
+            if done.contains(&candidate.path) || refused.contains(candidate.path.as_str()) {
                 continue;
             }
             check_source(request, rule, candidate, &mut failures)?;
             check_target(request, rule, candidate, &mut targets, &mut failures);
         }
     }
+    failures.extend(escaping);
     failures
         .sort_by(|a, b| (&a.rule_id, &a.path, &a.reason).cmp(&(&b.rule_id, &b.path, &b.reason)));
     Ok(failures)
+}
+
+/// Why `value`, a plan path relative to its root (`/`-separated), could leave that
+/// root once joined onto it; `None` when it cannot (8th audit part B, LOW). The plan is
+/// the operator's document, bound by digest to the journal, and a resume reloads it —
+/// so its paths are judged as untrusted text before any is joined: empty, a `\`
+/// separator, a leading `/` (absolute), an empty, `.` or `..` segment, or a segment with
+/// `:` (a drive, as in `C:`, or an alternate data stream) is refused.
+///
+/// `stock_lake::layout::check_relative` is not used: it also refuses the lake's own
+/// generation directories (`gen-*`), which retention legitimately names.
+fn relative_path_refusal(value: &str) -> Option<String> {
+    if value.is_empty() {
+        return Some("is empty".to_string());
+    }
+    if value.contains('\\') {
+        return Some("uses '\\'; a plan path is '/'-separated".to_string());
+    }
+    if value.starts_with('/') {
+        return Some("is absolute".to_string());
+    }
+    for segment in value.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return Some(format!(
+                "has the segment {segment:?}; a plan path stays under its root"
+            ));
+        }
+        if segment.contains(':') {
+            return Some(format!(
+                "has the segment {segment:?}, a drive or a stream; a plan path stays under its \
+                 root"
+            ));
+        }
+    }
+    None
+}
+
+/// Every candidate path and archive target of `plan` that could leave its root
+/// ([`relative_path_refusal`]), as preflight failures naming the candidate.
+fn check_paths(plan: &RetentionPlan) -> Vec<PreflightFailure> {
+    let mut failures = Vec::new();
+    for rule in &plan.rules {
+        for candidate in &rule.candidates {
+            if let Some(reason) = relative_path_refusal(&candidate.path) {
+                failures.push(PreflightFailure {
+                    rule_id: rule.rule_id.clone(),
+                    path: candidate.path.clone(),
+                    reason: format!("the candidate path {reason}"),
+                });
+            }
+            if let Some(target) = candidate.archive_target.as_deref()
+                && let Some(reason) = relative_path_refusal(target)
+            {
+                failures.push(PreflightFailure {
+                    rule_id: rule.rule_id.clone(),
+                    path: candidate.path.clone(),
+                    reason: format!("the archive target {target:?} {reason}"),
+                });
+            }
+        }
+    }
+    failures
 }
 
 fn check_source(
@@ -1241,6 +1311,14 @@ pub fn resume_apply_with(
             }
             JournalEvent::Begin(_) | JournalEvent::Complete(_) => {}
         }
+    }
+    // Settling a candidate joins its path onto a root: every path is judged first
+    // (8th audit part B), as the preflight below judges it again.
+    let escaping = check_paths(&plan);
+    if !escaping.is_empty() {
+        return Err(MigrateError::PreflightFailed {
+            failures: escaping.iter().map(ToString::to_string).collect(),
+        });
     }
     // A candidate that was announced but never confirmed is the only genuinely
     // unknown state; settle it from the filesystem before anything is checked.

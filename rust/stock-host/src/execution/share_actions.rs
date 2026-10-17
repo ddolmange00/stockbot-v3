@@ -152,6 +152,55 @@ impl ShareActionBook {
         instrument: &str,
         now_ns: i64,
     ) -> Result<Vec<KnownAction>, ShareActionsError> {
+        self.load(market)?;
+        let (_, ledger) = &self.held[market.code()];
+        Ok(share_actions_settled(
+            ledger,
+            market,
+            instrument,
+            now_ns,
+            self.settlements.get(account),
+        )?
+        .known)
+    }
+
+    /// The share actions of `instrument` that `account`'s holding has begun at `now_ns`
+    /// — with a factor or without one — as `(identity, boundary_ns)`, oldest first: what
+    /// the live venue holds its lots' applied rebases against before a backup stop
+    /// stands across one (8th audit part B, `toss_venue::LedgerAction`).
+    pub(crate) fn begun(
+        &mut self,
+        account: &str,
+        market: MarketId,
+        instrument: &str,
+        now_ns: i64,
+    ) -> Result<Vec<(String, i64)>, ShareActionsError> {
+        self.load(market)?;
+        let (_, ledger) = &self.held[market.code()];
+        let actions = share_actions_settled(
+            ledger,
+            market,
+            instrument,
+            now_ns,
+            self.settlements.get(account),
+        )?;
+        let mut begun: Vec<(String, i64)> = actions
+            .known
+            .into_iter()
+            .map(|action| (action.identity, action.share.boundary_ns))
+            .chain(
+                actions
+                    .unresolved
+                    .into_iter()
+                    .map(|action| (action.identity, action.boundary_ns)),
+            )
+            .collect();
+        begun.sort_by_key(|(_, boundary)| *boundary);
+        Ok(begun)
+    }
+
+    /// Reads `market`'s ledger again when its committed generations moved.
+    fn load(&mut self, market: MarketId) -> Result<(), ShareActionsError> {
         let key = price_basis::ledger_key(&self.root, market)
             .map_err(|e| ShareActionsError::Ledger(e.to_string()))?;
         let stale = self
@@ -163,15 +212,7 @@ impl ShareActionBook {
                 .map_err(|e| ShareActionsError::Ledger(e.to_string()))?;
             self.held.insert(market.code(), (key, ledger));
         }
-        let (_, ledger) = &self.held[market.code()];
-        Ok(share_actions_settled(
-            ledger,
-            market,
-            instrument,
-            now_ns,
-            self.settlements.get(account),
-        )?
-        .known)
+        Ok(())
     }
 }
 

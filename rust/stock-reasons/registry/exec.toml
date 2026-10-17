@@ -1643,6 +1643,36 @@ args = { detail = "text?" }
 name_exempt = "실거래 집행 쪽 철자(리드 실거래 수정 986ddd24d · 564e3ade6, 안전 감사 3) — 형제 VENUE_* · BACKUP_STOP_* · LIVE_* 와 같은 이름 규칙"
 
 [[reason]]
+code = "BACKUP_STOP_REBASED"
+ko = "자본 변동(분할 등)으로 예비 손절을 새 가격 기준으로 다시 걸었음"
+detail = "러너가 로트를 새 가격 기준으로 옮기면(권리락일 자정, 장 열리기 전) 거래처가 예비 손절의 발동가를 같은 비율로 옮기고(내림, 호가 단위), 로트의 손절 기준과 견줘 낮추지 않은 채 취소하고 다시 건다 — 정정이 아니라 다시 걸기, 증권사가 스스로 조정했을 수 있어서. 아무것도 막지 않는다"
+kind = "record"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(안전 감사 8차 B wk/6e-livex) — 형제 VENUE_* · BACKUP_STOP_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "BACKUP_STOP_REBASE_UNKNOWN"
+ko = "예비 손절의 발동가를 새 가격 기준에 맞출 수 없어 취소하고 걸지 않음 — 운영자 확인"
+detail = "같은 종목 로트들이 한 자본 변동에 다른 비율을 적었거나, 옮긴 발동가가 가격이 아니거나, 원장에 시작된 자본 변동을 1분이 지나도 어느 로트도 반영하지 않았다(러너가 적용하지 못함 — 로트의 손절이 옛 기준). 잘못 걸린 예비 손절은 재상장 시가에 포지션 전부를 시장가로 판다 — 없는 편이 낫다. 러너 자신의 손절은 그대로 돈다. 로트가 그 변동을 반영하면 새 기준으로 다시 건다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(안전 감사 8차 B wk/6e-livex) — 형제 VENUE_* · BACKUP_STOP_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "BACKUP_STOP_REBASE_UNCHECKED"
+ko = "자본 변동 원장을 읽지 못해 예비 손절을 로트의 기준만으로 판단함"
+detail = "레이크의 자본 변동 원장을 읽지 못했다 — 로트가 반영한 변동만으로 예비 손절의 가격 기준을 판단한다. 원장이 없다는 이유로 손절을 취소하지는 않는다. 아무것도 막지 않는다"
+kind = "record"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(안전 감사 8차 B wk/6e-livex) — 형제 VENUE_* · BACKUP_STOP_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
 code = "LIVE_CREDENTIAL_BINDING_LOST"
 ko = "켜기 승인이 어느 인증 정보에 묶였는지 기록이 없어 꺼진 것으로 읽음 — 끄고 다시 켜야 함"
 detail = "이 실거래 집행이 인증 정보를 열기 전에 준 켜기라 묶인 인증 정보가 남지 않았다 — 끄기 · 켜기로 다시 승인하기 전까지 꺼진 것으로 읽는다"
