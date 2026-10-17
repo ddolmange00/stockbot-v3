@@ -109,6 +109,7 @@ stock-host(`STOCK_HOST_UPDATE_GOLDEN`): `surface_analysis` · `surface_analysis_
 | B12 | 리드 통합 수정 int5 → 통합 193222e44 · 리드 | catalogue `m5_reclaim_band`(zone.resist r7/r8)·`rvol_session_ge_min` under_not 근거 + `check_x_model` 이 발견 규칙 없는 패키지(HUMAN_MANUAL)의 공장 0 허용 → `cargo test -p stock-host`(전체) · `cargo test -p stock-strategy`(전체) — int6 회차 진행 중 |
 | B13 | 리드 통합 수정 int6 · 리드 | ① 7b16151af(진입 계획 공급자의 보유 로트 질문 3) → `cargo test -p stock-host --test plan` · `--test deploy` · `--test manage` · `--test runner`(각 바이너리 전체) ② 55f559528 → `cargo test -p stock-strategy --test golden_eval_lanes` · `cargo test -p stock-judge --test judge_tables` ③ 811fbda1b → `cargo test -p stock-judge --test tables_ladder` — int7 회차 진행 중 |
 | B14 | T1.7 slice 1(b0 9b6949167 → 통합 1b8709c2e) · 리드 | `cargo test -p stock-judge`(tables_zone · table_set · migrate · tables_invalid 포함 crate 전체) · `cargo test -p stock-host --test manage a_touched_weak_band` · `… a_strong_rejection_over_the_average` · `… a_rejection_before_the_machine_starts`(이름 필터) — 골든 = H8 손 편집 대조 |
+| B15 | T2.7 병합 e97194035(af-e41fix 957c5dde5 · af-sb54 8ca77aaea) · 리드 | **G4 릴리스 휠을 PYTHONPATH 로** `C:\stock\venv-dev\Scripts\python.exe -m pytest tests/unit/test_stockbot_io_daily_ingest.py tests/unit/test_data_jobs.py tests/unit/test_stockbot_io_adverse_disclosure_poll.py --basetemp <짧은 경로>`. venv-dev 설치 휠로는 지금 24개 실패(병합 전과 같은 수) — `stockcore.bars_snapshot_commit`·`merge_snapshot_commit` 없음(통합 Python 이 미빌드 바인딩을 부름) + company_analysis 작업 exit 2 등. G4 휠로 남는 실패만 진짜 — **휠 탓으로 넘기지 말고 그때 원인 판독**(메모 wheel-blamed-test-failure) |
 
 (B1·B2 의 이름은 이름 필터(부분 일치) — 그 문자열을 담은 시험이 모두 돎. 정확한 시험 이름은 coder 보고를 그대로 옮김.)
 
@@ -117,6 +118,7 @@ stock-host(`STOCK_HOST_UPDATE_GOLDEN`): `surface_analysis` · `surface_analysis_
 | # | 점검 | 명령 | 합격 |
 |---|---|---|---|
 | P1 | 판단 표 property 5·10·11 오프라인 거울(Rust 부팅 검증기는 첫 위반 하나만 보고 → 전부 한 번에 보려는 사전 점검. 정본은 Rust 검증기) | 통합 트리 루트에서 `C:\stock\venv-dev\Scripts\python.exe -X utf8 scripts\ops\judge_props.py .` | **0 findings**. 하나라도 나오면 그 표의 주인 트랙에 돌려줌 |
+| P2 | 전체 Python 단위 시험 판정 — **한 번, 통합 머리 기준, G4 릴리스 휠(stockcore)로**(빌드 직후, cargo 시험과 같은 회차) | `$env:PYTHONPATH = '<릴리스 휠을 푼 경로>;python;.'` 뒤 `C:\stock\venv-dev\Scripts\python.exe -m pytest tests/unit -qq --basetemp <짧은 경로>`(저장소 `.venv` 금지) | 실패 0 이 목표. 남는 실패는 줄마다 원인 판독 → 주인 트랙. venv-dev 설치 휠(10-12 판) 결과는 판정에 쓰지 않음 |
 
 - `judge_props.py` = 통합 194045bca `scripts/ops/judge_props.py`(리드 커밋). `C:\t\6e-lead-tools` 사본은 임시 — 쓰지 않음.
 - 정적 점검 정본 목록은 FINAL-FORM §5 G4(정적 점검 `mr` 스크립트·`cargo fmt --all`). 이 절은 T5 가 넘겨받은 항목만 모은다.
