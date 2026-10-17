@@ -107,6 +107,7 @@ stock-host(`STOCK_HOST_UPDATE_GOLDEN`): `surface_analysis` · `surface_analysis_
 | B10 | T4.2 점수 공식 Rust(wk/ff-t4s → 통합 40779188f) · 리드 | `cargo test -p stock-analysis --test scores_parity --test scores_metric_evaluations --test scores_contract --test scores_batch` · `cargo test -p stock-analysis --lib score_formulas` · `cargo clippy -p stock-analysis -p stock-py --all-targets -- -D warnings` · stock-py 휠 재빌드(`analysis_merged` → `read::lay_over`) — 픽스처는 §2 A3. T4.2b(동료 요약 열 지향 저장·남은 계약 이식) 줄은 그 커밋 때 추가 |
 | B11 | 리드 통합 수정 int4 · 리드 | ① 4743d690b(catalogue `sell_working` under_not — 없으면 stock-host 모든 패키지 적재가 property 10 으로 거부) → stock-host `--test plan` · `deploy` · `manage` · `runner` · `invalidation_model` · `starter_ladder` · `us_sec_disclosure` 전체(int5 회차) ② 3493151da(stock-reasons 사유 인자 선언 순서, toml preserve_order 는 build-dependency 만) → `cargo test -p stock-reasons --test text_form` · `cargo test -p stock-features --lib families::zone::tests::the_first_resistance_band_is_read_as_the_zone_machine_reads_it -- --exact` · R1 생성은 이 수정 뒤 · Cargo.lock 무변화 확인 |
 | B12 | 리드 통합 수정 int5 → 통합 193222e44 · 리드 | catalogue `m5_reclaim_band`(zone.resist r7/r8)·`rvol_session_ge_min` under_not 근거 + `check_x_model` 이 발견 규칙 없는 패키지(HUMAN_MANUAL)의 공장 0 허용 → `cargo test -p stock-host`(전체) · `cargo test -p stock-strategy`(전체) — int6 회차 진행 중 |
+| B13 | 리드 통합 수정 int6 · 리드 | ① 7b16151af(진입 계획 공급자의 보유 로트 질문 3) → `cargo test -p stock-host --test plan` · `--test deploy` · `--test manage` · `--test runner`(각 바이너리 전체) ② 55f559528 → `cargo test -p stock-strategy --test golden_eval_lanes` · `cargo test -p stock-judge --test judge_tables` ③ 811fbda1b → `cargo test -p stock-judge --test tables_ladder` — int7 회차 진행 중 |
 
 (B1·B2 의 이름은 이름 필터(부분 일치) — 그 문자열을 담은 시험이 모두 돎. 정확한 시험 이름은 coder 보고를 그대로 옮김.)
 
@@ -114,7 +115,7 @@ stock-host(`STOCK_HOST_UPDATE_GOLDEN`): `surface_analysis` · `surface_analysis_
 
 | # | 점검 | 명령 | 합격 |
 |---|---|---|---|
-| P1 | 판단 표 property 5·10·11 오프라인 거울(Rust 부팅 검증기는 첫 위반 하나만 보고 → 전부 한 번에 보려는 사전 점검. 정본은 Rust 검증기) | `C:\stock\venv-dev\Scripts\python.exe -X utf8 C:\t\6e-lead-tools\judge_props.py <통합 트리 루트>` | **0 findings**. 하나라도 나오면 그 표의 주인 트랙에 돌려줌 |
+| P1 | 판단 표 property 5·10·11 오프라인 거울(Rust 부팅 검증기는 첫 위반 하나만 보고 → 전부 한 번에 보려는 사전 점검. 정본은 Rust 검증기) | 통합 트리 루트에서 `C:\stock\venv-dev\Scripts\python.exe -X utf8 scripts\ops\judge_props.py .` | **0 findings**. 하나라도 나오면 그 표의 주인 트랙에 돌려줌 |
 
-- `judge_props.py` 는 저장소 밖(`C:\t\6e-lead-tools`, 리드 도구)이다. 정리·세션 초기화 때 사라지지 않게 할지(예: `scripts/ops/` 로 커밋)는 리드 판단.
+- `judge_props.py` = 통합 194045bca `scripts/ops/judge_props.py`(리드 커밋). `C:\t\6e-lead-tools` 사본은 임시 — 쓰지 않음.
 - 정적 점검 정본 목록은 FINAL-FORM §5 G4(정적 점검 `mr` 스크립트·`cargo fmt --all`). 이 절은 T5 가 넘겨받은 항목만 모은다.
