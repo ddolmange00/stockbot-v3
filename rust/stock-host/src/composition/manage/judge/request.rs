@@ -154,6 +154,13 @@ pub(in crate::composition::manage) struct RequestCtx<'a> {
     /// The refusal a running protective backoff still holds a sell back for
     /// (`backoff_holds`, read before the gate: it drops a backoff whose context changed).
     pub(super) backoff: Option<String>,
+    /// The frames the live link still takes of the call (`Work::live_room`, §9-5) when the lot's
+    /// account's frames travel it; `None` for any other account.
+    pub(super) live_room: Option<u64>,
+    /// The frames the request sends if it passes (the gate's count, §9-5): its order — none when
+    /// it binds to the working exit or waits behind a working sell — and, for a protective sell
+    /// behind one, the cancels it asks first with that order; 0 off the live link.
+    pub(super) frames: u64,
     /// The request.
     pub(super) request: Request,
 }
@@ -322,7 +329,11 @@ impl Family for RequestCtx<'_> {
             }),
             // ── the account and the instrument ──
             "draining" => truth(|c, _| Ok(c.draining)),
-            "account_frames_held" => truth(|c, _| Ok(c.account.frames_held.is_some())),
+            // §9-5 (8th audit I1-A): a live account's request whose frames the live link's room
+            // left this tick cannot take.
+            "account_frames_held" => {
+                truth(|c, _| Ok(c.live_room.is_some_and(|room| room < c.frames)))
+            }
             "new_risk_blocked" => truth(|c, _| Ok(c.account.new_risk_block.is_some())),
             "replay_mode" | "unquoted_adds" => truth(|c, _| Ok(c.account.unquoted_adds)),
             "warn_freeze" => truth(|c, _| Ok(c.instrument.warn_freeze)),

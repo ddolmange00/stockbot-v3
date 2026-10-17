@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-use arrow::array::{Date32Array, Float64Array, Int32Array, Int64Array, StringArray};
+use arrow::array::{Array, Date32Array, Float64Array, Int32Array, Int64Array, StringArray};
 use arrow::record_batch::RecordBatch;
 use serde_json::Value;
 use stock_lake::analysis_schema::{SEC_FACTS_DATASET, SEC_FACTS_V1, sec_facts_schema_v1};

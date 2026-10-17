@@ -966,17 +966,19 @@ pub enum HoldReason {
     /// breach, recorded at each such refusal.
     #[serde(rename = "PROTECTIVE_SELL_GATE_BREACH")]
     ProtectiveSellGateBreach,
-    /// §9-5 (lead 6e 10-14, gate g4l): the account's frames travel the live execd's link and
-    /// its outbox takes none now ([`AccountGates::frames_held`]) — every request that would send
-    /// a frame, a protective sell included, is held: the frame could not be delivered, and one
-    /// sent would refuse the whole tick, every other account's with it. A breach still arms
-    /// the protection deadline and the sell goes on the first tick with room; the deadline's
-    /// sell still held is escalated, once. The broker-side backup stop (§9-4) stands
-    /// meanwhile, less the shares a person's resting sell holds. A cancel — a kill's or a drain's reap of a resting buy included — is a frame
-    /// too, and is held alike by the cancels' flush ([`ManageRuntime::hold_frames`], audit #3
-    /// MED-3): still wanted, recorded once, sent on the first call after the link has room.
-    /// Not held here: a link with room for fewer frames than the tick sends (transient: the
-    /// bound is 64 unacknowledged frames).
+    /// §9-5 (lead 6e 10-14, gate g4l; 8th audit I1-A, 10-15): the account's frames travel the
+    /// live execd's link and what its outbox still takes this tick
+    /// ([`ManageRuntime::set_live_room`]: its room less the frames the tick already gathered) is
+    /// less than the request sends — its order, and a protective sell's cancels of the resting
+    /// reduces it asks first. Every such
+    /// request, a protective sell included, is held: one frame past the room would refuse the
+    /// whole tick, every other account's with it. A breach still arms the protection deadline
+    /// and the sell goes on the first tick with room; the deadline's sell still held is
+    /// escalated, once. The broker-side backup stop (§9-4) stands meanwhile, less the shares a
+    /// person's resting sell holds. A cancel — a kill's or a drain's reap of a resting buy, an
+    /// exit's withdrawal of a working one included — is a frame too, and takes the same room at
+    /// the call's end ([`flush_cancels`], audit #3 MED-3): one that does not fit stays wanted,
+    /// recorded once, sent on the first call with room.
     #[serde(rename = "LIVE_OUTBOX_FULL")]
     LiveOutboxFull,
     /// Audit #5 HIGH-3 (lead 6e 10-15, gate `g17d`): the protective sell is still held behind a
@@ -1526,6 +1528,19 @@ pub struct ManageGates {
     pub accounts: BTreeMap<String, AccountGates>,
 }
 
+/// The live link's frame budget the runner states before a call (§9-5, gate g4l;
+/// [`ManageRuntime::set_live_room`]) — not `live_add_room`'s `LiveRoom`, what a live account's
+/// declared caps leave an add.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LiveFrameRoom {
+    /// The accounts whose frames travel the live link: the live accounts while it is open
+    /// (`DurableExecution::link_for_account`).
+    pub accounts: BTreeSet<String>,
+    /// The frames its outbox still takes: its room less every live frame the tick gathered so
+    /// far.
+    pub frames: u64,
+}
+
 /// One account's side of the gates, as the runner reads it.
 #[derive(Clone, Debug)]
 pub struct AccountGates {
@@ -1586,10 +1601,6 @@ pub struct AccountGates {
     /// stated, and arms the protection deadline the next regular session
     /// answers.
     pub extended_orders: bool,
-    /// Why the account's frames are held now (§9-5, gate g4l): a live account while the live
-    /// execd's outbox takes no frame — every request that would send one is held
-    /// ([`HoldReason::LiveOutboxFull`]); `None` = its frames go.
-    pub frames_held: Option<String>,
     /// A live account's declared order caps as the tick found them
     /// ([`super::plan::LiveCaps`]): every add is held to them ([`live_add_room`]); `None` for
     /// every other account.
@@ -1973,7 +1984,7 @@ pub struct HumanCancelMark {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HumanCancelOutcome {
     /// Asked, marked as the command's: it goes at the end of the call when the venue holds
-    /// the order and the account's frames are not held ([`ManageRuntime::hold_frames`]).
+    /// the order and the account's link has room for it ([`ManageRuntime::set_live_room`]).
     Asked,
     /// The system already withdraws the order — its own cancel wanted, or an attempt in
     /// flight it did not ask (execd's): the code of why (`CANCEL_IN_FLIGHT` for the latter).
@@ -4058,10 +4069,10 @@ pub struct ManageRuntime {
     /// doc, "Pyramiding"); not part of a snapshot — a restored runtime starts
     /// a new tick.
     tick_cash: Option<TickCash>,
-    /// The accounts whose frames the runner holds now, and why (§9-5, gate g4l;
-    /// [`ManageRuntime::hold_frames`]): the cancels of their lots wait. Not part of a snapshot —
-    /// the runner states it at every tick.
-    frames_held: BTreeMap<String, String>,
+    /// The live link's frame budget (§9-5, gate g4l; [`ManageRuntime::set_live_room`]): what
+    /// each call may still send of the live accounts' frames — every call takes what it sends
+    /// from it. Not part of a snapshot — the runner states it at every tick.
+    live_room: Option<LiveFrameRoom>,
     /// What the effector kept of each lot's decisions — each machine's last decision and its
     /// waits (`judge_view`, design §14-2 G13; view.rs, "Last decision and waits"), by position
     /// id. Not part of a snapshot nor of the lots: the display's, so a wait that moves writes
@@ -4100,21 +4111,37 @@ impl ManageRuntime {
             judgment: judge::Judgment::boot()?,
             book: Book::default(),
             tick_cash: None,
-            frames_held: BTreeMap::new(),
+            live_room: None,
             traces: BTreeMap::new(),
         })
     }
 
-    /// The accounts whose frames are held from now on, and why (§9-5, gate g4l: a live account
-    /// while the live execd's outbox takes no frame), replacing any earlier statement — as
-    /// [`AccountGates::frames_held`] holds their requests, this holds their cancels (audit #3
-    /// MED-3). A cancel is a frame: one sent on a full link would refuse the whole tick, every
-    /// other account's with it. Each such cancel stays wanted, its lot held `LIVE_OUTBOX_FULL`
-    /// once, and goes at the end of the first call after the account is no longer named; the
-    /// lots' own state moves as it would (a kill is applied, its latch set). The runner states
-    /// it at the start of every tick, before any call of that tick.
-    pub fn hold_frames(&mut self, held: impl IntoIterator<Item = (String, String)>) {
-        self.frames_held = held.into_iter().collect();
+    /// The live link's frame budget from now on (§9-5, gate g4l; 8th audit I1-A, lead 6e 10-15),
+    /// replacing any earlier statement: the accounts whose frames travel the live link and what
+    /// its outbox still takes. `None` = no live link is open — every account's frames travel the
+    /// primary, and nothing is held for the live link's room.
+    ///
+    /// The live execd's outbox admits at most 64 unacknowledged frames, and a tick that carries
+    /// one frame past them is refused whole (`commit_tick`'s backpressure check), every other
+    /// account's exits with it. So every frame a call sends of a live account — a plan
+    /// ([`emit_exit`], [`emit_add`]) or a cancel ([`flush_cancels`]) — takes one of the room, and
+    /// what does not fit waits: a request whose frames the room cannot take — its order, and
+    /// for a protective sell the cancels it asks first — is held `LIVE_OUTBOX_FULL` (gate g4l,
+    /// the breach still arming the deadline), a cancel stays wanted and goes on the first call
+    /// with room. The lots' own state moves as it would (a kill is applied, its latch set). Each
+    /// call leaves what it did not take for the next, so the calls of one tick share the room.
+    ///
+    /// The runner states it before every call of a tick that can send a frame: the live
+    /// outbox's room less every live frame the tick gathered so far — management's own, a
+    /// person's and the planner's (the runner's `Rooms::live`) — so a call never plans into the
+    /// room a frame gathered outside management took.
+    pub fn set_live_room(&mut self, live: Option<LiveFrameRoom>) {
+        self.live_room = live;
+    }
+
+    /// The live link's frame budget as the last call left it ([`ManageRuntime::set_live_room`]).
+    pub fn live_room(&self) -> Option<&LiveFrameRoom> {
+        self.live_room.as_ref()
     }
 
     /// Rebuilds a runtime from a [`ManageSnapshot`] (module doc, "Restart").
@@ -4421,7 +4448,8 @@ impl ManageRuntime {
         seq: &mut u64,
         at: Pit4,
     ) -> Result<ManageBatch, ManageError> {
-        self.run(seq, Some(at.decision_at_ns()), |work| {
+        // No cancel goes at an opening (`run_call`): the entry's frame is the room's already.
+        self.run_call(seq, Some(at.decision_at_ns()), false, |work| {
             open_lot(work, opening, calendar, at)
         })
     }
@@ -5425,10 +5453,29 @@ impl ManageRuntime {
     /// read once per tick), so the buys an earlier call of the instant reserved
     /// are deducted before a later call's (`TickCash`). A call with no instant
     /// (`on_execution`) sends no buy.
+    ///
+    /// The live link's room ([`ManageRuntime::set_live_room`]) is the call's to take from: what
+    /// it sent of the live accounts' frames is gone from it for the next call, unless the runner
+    /// states it again.
     fn run(
         &mut self,
         seq: &mut u64,
         at_ns: Option<i64>,
+        call: impl FnOnce(&mut Work<'_>) -> Result<(), ManageError>,
+    ) -> Result<ManageBatch, ManageError> {
+        self.run_call(seq, at_ns, true, call)
+    }
+
+    /// [`ManageRuntime::run`]; `flush` = the call ends by sending the cancels it can
+    /// ([`flush_cancels`]). Opening a lot ([`ManageRuntime::open_entry`]) wants no cancel and sends
+    /// none: the lot's entry is the planner's or the person's frame, taken from the room before
+    /// the call, so a cancel an earlier call left waiting for the live link's room must not take
+    /// that frame at the opening — it goes at the end of the next call that decides.
+    fn run_call(
+        &mut self,
+        seq: &mut u64,
+        at_ns: Option<i64>,
+        flush: bool,
         call: impl FnOnce(&mut Work<'_>) -> Result<(), ManageError>,
     ) -> Result<ManageBatch, ManageError> {
         if *seq < self.book.issued_seq {
@@ -5440,7 +5487,8 @@ impl ManageRuntime {
         let mut work = Work {
             packages: &self.packages,
             judgment: &self.judgment,
-            frames_held: &self.frames_held,
+            live_accounts: self.live_room.as_ref().map(|live| &live.accounts),
+            live_room_left: self.live_room.as_ref().map_or(0, |live| live.frames),
             book: self.book.clone(),
             cursor: *seq,
             batch: ManageBatch::default(),
@@ -5456,16 +5504,22 @@ impl ManageRuntime {
             traces: view::Traces::default(),
         };
         call(&mut work)?;
-        flush_cancels(&mut work);
+        if flush {
+            flush_cancels(&mut work);
+        }
         let Work {
             mut book,
             cursor,
             mut batch,
             cash_spent,
             live_spent,
+            live_room_left,
             traces,
             ..
         } = work;
+        if let Some(live) = self.live_room.as_mut() {
+            live.frames = live_room_left;
+        }
         if let Some(at_ns) = at_ns {
             self.tick_cash = Some(TickCash {
                 at_ns,
@@ -5530,8 +5584,12 @@ pub fn entry_atr(view: &TruthView) -> Option<Fixed> {
 struct Work<'p> {
     packages: &'p BTreeMap<String, PmPackage>,
     judgment: &'p judge::Judgment,
-    /// [`ManageRuntime::hold_frames`]: the accounts whose cancels wait.
-    frames_held: &'p BTreeMap<String, String>,
+    /// The accounts whose frames travel the live link ([`ManageRuntime::set_live_room`]);
+    /// `None` = no live link is open.
+    live_accounts: Option<&'p BTreeSet<String>>,
+    /// The frames the live link still takes of this call: each plan and cancel of a live
+    /// account the call sends takes one ([`Work::take_live_frame`]).
+    live_room_left: u64,
     book: Book,
     cursor: u64,
     batch: ManageBatch,
@@ -5600,6 +5658,28 @@ impl<'p> Work<'p> {
 
     fn output(&mut self, output: ManageOutput) {
         self.batch.outputs.push(output);
+    }
+
+    /// Whether `account`'s frames travel the live link ([`ManageRuntime::set_live_room`]).
+    fn on_live_link(&self, account: &AccountKey) -> bool {
+        self.live_accounts
+            .is_some_and(|live| live.contains(account.account_id()))
+    }
+
+    /// The frames the live link still takes of this call, for an account whose frames travel
+    /// it; `None` for any other account, whose frames this budget does not hold.
+    fn live_room(&self, account: &AccountKey) -> Option<u64> {
+        self.on_live_link(account).then_some(self.live_room_left)
+    }
+
+    /// One frame of `account`'s sent ([`emit_exit`], [`emit_add`]): taken from the live link's
+    /// room when its frames travel the live link. Every caller has held the request the room
+    /// could not take (gate g4l, [`human_add`]) — a frame past it is the commit's backpressure
+    /// refusal to catch.
+    fn take_live_frame(&mut self, account: &AccountKey) {
+        if self.on_live_link(account) {
+            self.live_room_left = self.live_room_left.saturating_sub(1);
+        }
     }
 
     fn link(&mut self, account: &AccountKey, link: TapeLink) {
@@ -6897,22 +6977,34 @@ impl Judge {
 
 // ── cancels ──────────────────────────────────────────────────────────────────
 
+/// Why a live account's frames wait (§9-5, gate g4l): the live link's outbox takes `room` more
+/// this tick, `frames` are needed.
+fn live_outbox_full(room: u64, frames: u64) -> String {
+    format!(
+        "LIVE_OUTBOX_FULL: the live execd's outbox takes {room} more frame(s) this tick, \
+         {frames} needed"
+    )
+}
+
 /// Decides every cancel request of a call once, at its end, from each order's
 /// final state: an order the venue holds (`SUBMITTED`/`ACK`/`PARTIAL`), with a
 /// cancel wanted and no attempt in flight. A cancel decided inside the call
 /// could name an order a later fact of the same call finished, and the host
 /// refuses a whole tick that cancels an order no venue works.
 ///
-/// A cancel of an account whose frames are held ([`ManageRuntime::hold_frames`], §9-5 g4l)
-/// waits, still wanted: its lot is held `LIVE_OUTBOX_FULL` once — under `KILL` for a kill's
-/// reap, `EXECUTION` otherwise: causes no bar's, mark's or clock's step decides, so no step
-/// ends the episode while the cancel waits ([`end_episode`]) — and it goes at the end of the
-/// first call after the hold is lifted, which ends that episode.
+/// A cancel of an account whose frames travel the live link takes one of its room
+/// ([`ManageRuntime::set_live_room`], §9-5 g4l). One the room no longer takes waits, still
+/// wanted: its lot is held `LIVE_OUTBOX_FULL` once — under `KILL` for a kill's reap, `EXECUTION`
+/// otherwise: causes no bar's, mark's or clock's step decides, so no step ends the episode while
+/// the cancel waits ([`end_episode`]) — and it goes at the end of the first call with room,
+/// which ends that episode.
 fn flush_cancels(work: &mut Work<'_>) {
     let mut sent = Vec::new();
     let mut held = Vec::new();
     for lot in work.book.lots.values_mut() {
-        let frames_held = work.frames_held.get(lot.account.account_id());
+        let live = work
+            .live_accounts
+            .is_some_and(|accounts| accounts.contains(lot.account.account_id()));
         let mut sent_any = false;
         let tracks = lot.memory.buys.iter_mut().chain(
             lot.memory
@@ -6925,14 +7017,12 @@ fn flush_cancels(work: &mut Work<'_>) {
                 && !track.cancel_sent
                 && track.at_venue()
             {
-                if let Some(why) = frames_held {
-                    held.push((
-                        lot.position_id.clone(),
-                        intent_id.clone(),
-                        reason,
-                        why.clone(),
-                    ));
-                    continue;
+                if live {
+                    if work.live_room_left == 0 {
+                        held.push((lot.position_id.clone(), intent_id.clone(), reason));
+                        continue;
+                    }
+                    work.live_room_left -= 1;
                 }
                 track.cancel_sent = true;
                 sent_any = true;
@@ -6953,7 +7043,7 @@ fn flush_cancels(work: &mut Work<'_>) {
         }
     }
     work.batch.outputs.extend(sent);
-    for (position_id, intent_id, reason, why) in held {
+    for (position_id, intent_id, reason) in held {
         let Ok(mut lot) = work.take(&position_id) else {
             continue;
         };
@@ -6967,9 +7057,10 @@ fn flush_cancels(work: &mut Work<'_>) {
             cause,
             HoldReason::LiveOutboxFull,
             Some(format!(
-                "the {} cancel of {intent_id} waits: {why} - it goes on the first tick the live \
+                "the {} cancel of {intent_id} waits: {} - it goes on the first tick the live \
                  outbox has room",
-                reason.code()
+                reason.code(),
+                live_outbox_full(0, 1)
             )),
             HoldEvidence {
                 intent_id: Some(intent_id),
@@ -7057,6 +7148,33 @@ fn reap(
     Ok(())
 }
 
+/// A reduce that rests, which a protective sell asks to cancel first ([`cancel_first`]): working,
+/// priced, or timed for an auction (a person's KR `OPG` market sell, audit #5 LOW-4) — never
+/// skipped, or the protective sell waits behind it.
+fn rests(ticket: &ExitTicket) -> bool {
+    ticket.order.working()
+        && ticket.registered == Purpose::Reduce
+        && (ticket.limit.is_some() || ticket.tif != TimeInForce::Day)
+}
+
+/// The cancel frames [`cancel_first`] would send now for a protective sell of `lot` (§9-5, gate
+/// g4l): one for each resting reduce of the account and instrument — `lot` itself (out of the
+/// book) and every other lot — the venue holds with no attempt already sent; one not at the
+/// venue yet sends nothing now.
+fn cancel_first_frames(work: &Work<'_>, lot: &ManagedLot) -> u64 {
+    let others = work.book.lots.values().filter(|other| {
+        other.position_id != lot.position_id
+            && other.account == lot.account
+            && other.instrument() == lot.instrument()
+    });
+    let frames = std::iter::once(lot)
+        .chain(others)
+        .flat_map(|each| each.memory.exits.values())
+        .filter(|ticket| rests(ticket) && !ticket.order.cancel_sent && ticket.order.at_venue())
+        .count();
+    u64::try_from(frames).unwrap_or(u64::MAX)
+}
+
 /// A protective sell held for a sell working (gate `g17p`, `g17d`): every resting `LIMIT` reduce
 /// of the account and instrument — a person's take-profit touch order and priced sell among them —
 /// is asked to cancel, under the row's `reason` (`PROTECT_CANCEL_FIRST`).
@@ -7069,13 +7187,7 @@ fn cancel_first(
         each.memory
             .exits
             .iter()
-            // A reduce that rests: priced, or timed for an auction (a person's KR `OPG` market
-            // sell, audit #5 LOW-4) — never skipped, or the protective sell waits behind it.
-            .filter(|(_, ticket)| {
-                ticket.order.working()
-                    && ticket.registered == Purpose::Reduce
-                    && (ticket.limit.is_some() || ticket.tif != TimeInForce::Day)
-            })
+            .filter(|(_, ticket)| rests(ticket))
             .map(|(id, _)| id.clone())
             .collect()
     }
@@ -7460,6 +7572,8 @@ fn emit_exit(
     work.book.intents.insert(intent_id, lot.position_id.clone());
     work.link(&lot.account, pm);
     work.link(&lot.account, order);
+    // §9-5: the sell's frame, from the live link's room (gate g4l held it when none was left).
+    work.take_live_frame(&lot.account);
     work.output(ManageOutput::Plan {
         position_id: lot.position_id.clone(),
         cause: decision.cause,
@@ -11241,6 +11355,9 @@ fn emit_add(
         work.link(&lot.account, pm);
     }
     work.link(&lot.account, order);
+    // §9-5: the buy's frame, from the live link's room (gate g4l, or a person's add's wait in
+    // `human_add`, held it when none was left).
+    work.take_live_frame(&lot.account);
     work.output(ManageOutput::Plan {
         position_id: lot.position_id.clone(),
         cause: decision.cause,
@@ -12108,6 +12225,20 @@ fn human_add(
             detail: format!(
                 "a person's sell {resting} of {} rests: the add goes once it ends",
                 lot.instrument()
+            ),
+        });
+    }
+    // §9-5 (8th audit I1-A): a person's add passes no gate table, so the live link's room is
+    // read here — none left this tick, it waits, as the runner's door holds the order when its
+    // link took no frame (`OUTBOX_BACKPRESSURE`).
+    if let Some(room) = work.live_room(&lot.account)
+        && room < 1
+    {
+        return Ok(HumanAddOutcome::Waits {
+            code: HoldReason::LiveOutboxFull.code().to_owned(),
+            detail: format!(
+                "{} - the add goes on the first tick the live outbox has room",
+                live_outbox_full(room, 1)
             ),
         });
     }
