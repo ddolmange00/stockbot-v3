@@ -160,10 +160,12 @@ mod tests {
             // Exact ties between two shortest candidates go to the even digit (CPython 3.12
             // `repr`); Rust's `{:e}` rounds every tie up (…0.3 and …5.3 here — it agrees only
             // where the upper candidate is the even one, …4.8).
-            (1778145600000000.25, "1778145600000000.2"),
-            (1125899906842624.75, "1125899906842624.8"),
-            (1125899906842625.25, "1125899906842625.2"),
-            (4503599627370495.5, "4503599627370495.5"),
+            // (Sums of exact literals: a long literal with its exact tail would trip clippy's
+            // excessive_precision, which compares it with Rust's own rounded-up text.)
+            (1_778_145_600_000_000.0 + 0.25, "1778145600000000.2"),
+            (1_125_899_906_842_624.0 + 0.75, "1125899906842624.8"),
+            (1_125_899_906_842_625.0 + 0.25, "1125899906842625.2"),
+            (4_503_599_627_370_495.0 + 0.5, "4503599627370495.5"),
         ] {
             assert_eq!(float_repr(value), text, "{value:?}");
         }
