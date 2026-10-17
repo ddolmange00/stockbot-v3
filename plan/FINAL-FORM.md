@@ -97,8 +97,9 @@
 | T4.4 | 새 수집기: 시간대 수급(KIS TR 조사) · 대량체결 · 호가 잔량 변화 시계열 · 테마 바스켓(테마 ETF 편입, US N-PORT/ETF 보유·KR ETF PDF) · 매크로 노출 · 옵션 원천 조사(유료면 정민님 승인) | lake 데이터셋·행 규칙 · 수집 시험 | 대기 |
 | T4.5 | 스토리 점수 입력 특징(실적 성장·서프라이즈·중요 공시·뉴스 급증·테마/섹터 주도·기관/외국인 매집) — 특징 층 열 | 특징 레지스트리 · as-of 시험 | 대기 |
 | T4.6 | 닫힌 종목 처리: M1 수집 'unsupported' → 폐지 분류 · US 유니버스 판본의 닫힌 종목 | 시험 · exit 4 상시화 해소 | 대기 |
-| T4.7 | af 이월 확인(`docs/research/handoff-20261018/af-carryover/`): E2-1 P1 d1_session unknown/superseded_gaps 가 refuse_session 으로 가는지 · E-X1 US MISSING 3,827 · SB-43 lake 실행(move real·rebackfill)이 실제로 돌았는지 — 판독 = stockbot-v3-82, 수정 = 리드 coder | 코드·lake 판독으로 닫거나 수정 단위로 | 판독 중 |
+| T4.7 | af 이월 확인(`docs/research/handoff-20261018/af-carryover/`): E2-1 P1 d1_session unknown/superseded_gaps 가 refuse_session 으로 가는지 · E-X1 US MISSING 3,827 · SB-43 lake 실행(move real·rebackfill)이 실제로 돌았는지 — 판독 = stockbot-v3-82(f4a0d0922, t5.md §T4.7): E2-1 = 590c95123 로 고쳐짐(미설치), unknown/superseded 두 갈래 시험 없음 → 시험 1건 · E-X1 = 데이터 그대로·처리 코드 미설치(설치로 해소) · SB-43 = 기초 보정만 돔, 종가 단일가 이동·재백필 안 돎 → T4.9 | E2-1 갈래 시험 추가 | 판독 끝 · 시험 대기 |
 | T4.8 | 밸류 fixture 조립 절차: `SB6_NATIVE_VALUATION_FIXTURE_DIR` 는 %TEMP% 에 파일 4개만 내보내고 `valuation_input_cases.json`({"documents":[…]}) 조립 스크립트가 저장소에 없음(마지막 갱신 10-03, T5.3 목록 P1) → 조립 스크립트 또는 절차 문서 | G4 골든 단계에서 재현 가능 | 대기 |
+| T4.9 | SB-43 설치 때 데이터 단계: KR 분봉 종가 단일가 이동(`move_closing_auction.py`) + 재백필 — 날짜 목록을 다시 만든다(af 의 plan.json·run.ps1 은 10-18 정리로 사라짐), 범위 = 08-20 ~ **설치일**(15:32 라벨 수정 576b4304 가 설치 전이라 그 뒤 분봉도 대상일 수 있음 — 행 판독으로 확정) | 날짜 목록 생성 스크립트 + 실행 명령을 6e-lead §3 설치 데이터 단계에 추가 | 대기 |
 
 ### T5 정리·문서·골든 (medium 세션)
 | 단위 | 내용 | 인수 기준 | 상태 |
