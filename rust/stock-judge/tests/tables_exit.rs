@@ -8,7 +8,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::{
-    COMPOSE, EXIT, EXTENDED, Spelled, catalogue, chain_row, independent_rows, num, pattern, truths,
+    COMPOSE, EXIT, EXTENDED, Spelled, catalogue, chain_row, independent_rows, num, pattern,
 };
 use stock_judge::machines::{Exit, ExitState, Extended, ExtendedState};
 use stock_judge::{
