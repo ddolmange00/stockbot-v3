@@ -49,6 +49,7 @@
 pub mod cli;
 pub mod clock;
 pub mod health;
+pub mod kr_company_news;
 pub mod kr_earnings;
 pub mod kr_index;
 pub mod kr_market_news;

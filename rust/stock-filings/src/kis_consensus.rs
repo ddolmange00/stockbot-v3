@@ -1,22 +1,31 @@
 //! `stock-filings kis-consensus` (RPT-N3 — `docs/research/2026-10-14-report-gaps-design.md`
-//! "RPT-N3–N8"): the KR analysts' opinions — KIS `FHKST663300C0` 종목투자의견 (each firm's
-//! opinion and target price, by the day it was issued, a year back) — of every KR instrument,
-//! once a day, for `stock-analysis consensus --market KR`.
+//! "RPT-N3–N8"): the KR analysts' opinions — KIS `FHKST663300C0` 종목투자의견 and
+//! `FHKST663400C0` 증권사별 투자의견 (each firm's opinion and target price, by the day it was
+//! issued, a year back) — of every KR instrument, once a day, for `stock-analysis consensus
+//! --market KR` and the KR company analysis's consensus section.
 //!
+//! * Two calls an instrument, as the Python `fetch_consensus_opinions` (the company_analysis KR
+//!   port, lead 6e 2026-10-15): the opinion TR, then the by-securities TR (`FID_DIV_CLS_CODE=0`),
+//!   folded into one union — the same opinion from both is one row ([`merge`]). The second call
+//!   failing keeps the first's rows and is counted (`bysec_failed`), as the Python keeps its
+//!   primary answer; the first failing reads nothing for the instrument.
 //! * Kept as the union of every opinion row seen, one provider-cache entry per instrument
 //!   (`source=kis`, kind `opinions`, key `opinions_<code>`): each row the response's verbatim plus
 //!   `first_seen_at_ns` — when this system first saw it (the opinion's own day is
-//!   `stck_bsop_date`; this system knew it from its first read). A row is one firm's opinion of
-//!   one day (`stck_bsop_date`, `mbcr_name`, `invt_opnn`, `hts_goal_prc`); a read adds the rows not
-//!   yet kept, so the entry's size follows the opinions, not the reads (a daily copy of the
-//!   year-long answer would grow the cache by tens of megabytes a day).
+//!   `stck_bsop_date`; this system knew it from its first read) — and `source_tr`, the TR that
+//!   first answered it. A row is one firm's opinion of one day: the Python's identity
+//!   (`stck_bsop_date`, `mbcr_name`, `invt_opnn`, the target price as a positive number — 0, empty
+//!   or not a number = none stated); a read adds the rows not yet kept, and a field a kept row
+//!   lacks that the same opinion's newer answer states is filled in (the Python keeps the fuller
+//!   row) without moving its first sighting. So the entry's size follows the opinions, not the
+//!   reads (a daily copy of the year-long answer would grow the cache by tens of megabytes a day).
 //! * What is asked ([`plan`]): every instrument not read on the day (Seoul), never read first,
 //!   then the longest unread.
 //! * The client is the collector's account-less quote client (`stock_stream::rest::KisRest`,
 //!   `KIS_QUOTE_*` first, the token through the shared cache, its own pace). Twenty answers in a
 //!   row failing stops the run (a key, a permission or the TR refusing every call).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use chrono::NaiveDate;
@@ -31,6 +40,12 @@ pub const OPINION_PATH: &str = "/uapi/domestic-stock/v1/quotations/invest-opinio
 pub const OPINION_TR: &str = "FHKST663300C0";
 /// Its screen code.
 pub const OPINION_SCREEN: &str = "16633";
+/// The by-securities opinion TR's path.
+pub const BYSEC_PATH: &str = "/uapi/domestic-stock/v1/quotations/invest-opbysec";
+/// The by-securities opinion TR.
+pub const BYSEC_TR: &str = "FHKST663400C0";
+/// Its screen code.
+pub const BYSEC_SCREEN: &str = "16634";
 /// The days back each read asks.
 pub const LOOKBACK_DAYS: i64 = 365;
 /// Failures in a row that stop the run.
@@ -86,35 +101,77 @@ pub fn held(lake: &Path) -> Result<HashMap<String, Kept>, String> {
     Ok(out)
 }
 
-/// A row's identity: its day, firm, opinion and target.
+/// A row's identity (module doc): its day, firm, opinion and target — the target as the Python's
+/// `_positive` reads it (a positive number, else none stated), so the two TRs' spellings of one
+/// opinion are one row.
 fn identity(row: &Value) -> (String, String, String, String) {
     let text = |name: &str| row[name].as_str().unwrap_or_default().trim().to_owned();
+    let target = text("hts_goal_prc")
+        .replace(',', "")
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| v.to_string())
+        .unwrap_or_default();
     (
         text("stck_bsop_date"),
         text("mbcr_name"),
         text("invt_opnn"),
-        text("hts_goal_prc"),
+        target,
     )
 }
 
-/// `kept` with the rows of `answer` (the response's `output`) it does not hold, each marked
-/// first seen at `received_ns`; and how many were added. In day order (newest first), then firm.
-pub fn merge(kept: Option<&Kept>, answer: &Value, received_ns: i64) -> (Vec<Value>, usize) {
+/// Whether `value` states something (not null, not blank text).
+fn stated(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::String(text) => !text.trim().is_empty(),
+        _ => true,
+    }
+}
+
+/// `kept` with the rows of `answers` (each a response, whose `output`, and the TR that gave it)
+/// it does not hold, each marked first seen at `received_ns` with its TR; a kept row's unstated
+/// field the same opinion's answer states, filled in (module doc); and how many rows were added.
+/// In day order (newest first), then firm.
+pub fn merge(
+    kept: Option<&Kept>,
+    answers: &[(&Value, &str)],
+    received_ns: i64,
+) -> (Vec<Value>, usize) {
     let mut rows: Vec<Value> = kept.map(|k| k.rows.clone()).unwrap_or_default();
-    let mut seen: HashSet<(String, String, String, String)> = rows.iter().map(identity).collect();
+    let mut at: HashMap<(String, String, String, String), usize> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| (identity(row), index))
+        .collect();
     let mut added = 0;
-    for row in answer["output"].as_array().into_iter().flatten() {
-        let Some(fields) = row.as_object() else {
-            continue;
-        };
-        let id = identity(row);
-        if id.0.is_empty() || !seen.insert(id) {
-            continue;
+    for (answer, tr) in answers {
+        for row in answer["output"].as_array().into_iter().flatten() {
+            let Some(fields) = row.as_object() else {
+                continue;
+            };
+            let id = identity(row);
+            if id.0.is_empty() || id.1.is_empty() || id.2.is_empty() {
+                continue;
+            }
+            if let Some(&index) = at.get(&id) {
+                if let Some(held) = rows[index].as_object_mut() {
+                    for (name, value) in fields {
+                        if stated(value) && !held.get(name).is_some_and(stated) {
+                            held.insert(name.clone(), value.clone());
+                        }
+                    }
+                }
+                continue;
+            }
+            let mut kept_row = fields.clone();
+            kept_row.insert("first_seen_at_ns".into(), json!(received_ns));
+            kept_row.insert("source_tr".into(), json!(tr));
+            at.insert(id, rows.len());
+            rows.push(Value::Object(kept_row));
+            added += 1;
         }
-        let mut kept_row = fields.clone();
-        kept_row.insert("first_seen_at_ns".into(), json!(received_ns));
-        rows.push(Value::Object(kept_row));
-        added += 1;
     }
     rows.sort_by(|a, b| {
         let (x, y) = (identity(a), identity(b));
@@ -161,15 +218,18 @@ pub struct Run {
     pub added: usize,
     /// Answers with no opinion row.
     pub empty: usize,
-    /// Failed answers, by the client's code.
+    /// Failed answers of the opinion TR, by the client's code (the instrument not read).
     pub failed: BTreeMap<&'static str, usize>,
+    /// Failed answers of the by-securities TR, by the client's code (the opinion TR's rows kept).
+    pub bysec_failed: BTreeMap<&'static str, usize>,
     /// Why the run stopped early.
     pub stopped: Option<&'static str>,
     /// Codes left for the next run.
     pub left: usize,
 }
 
-/// Reads `codes` (at most `max_calls`) through `api`, merging each answer into its entry.
+/// Reads `codes` (two calls each, at most `max_calls` calls) through `api`, merging each
+/// instrument's answers into its entry.
 ///
 /// # Errors
 ///
@@ -193,7 +253,10 @@ pub async fn run<A: QuoteApi>(
     let mut pending: Vec<CacheRow> = Vec::new();
     let mut failures_in_row = 0;
     let mut reached = 0;
-    for code in codes.iter().take(max_calls) {
+    for code in codes {
+        if run.calls + 2 > max_calls {
+            break;
+        }
         reached += 1;
         run.calls += 1;
         let params = [
@@ -204,7 +267,6 @@ pub async fn run<A: QuoteApi>(
             ("FID_INPUT_DATE_2", to.as_str()),
         ];
         let answer = api.get(OPINION_PATH, OPINION_TR, &params).await;
-        let received = api.now_ns().map_err(|e| e.to_string())?;
         let answer = match answer {
             Ok(answer) => answer,
             Err(error) => {
@@ -218,10 +280,37 @@ pub async fn run<A: QuoteApi>(
             }
         };
         failures_in_row = 0;
-        let (rows, added) = merge(held.get(code), &answer, received);
-        run.empty += usize::from(answer["output"].as_array().is_none_or(Vec::is_empty));
+        run.calls += 1;
+        let bysec_params = [
+            ("FID_COND_MRKT_DIV_CODE", "J"),
+            ("FID_COND_SCR_DIV_CODE", BYSEC_SCREEN),
+            ("FID_INPUT_ISCD", code.as_str()),
+            ("FID_DIV_CLS_CODE", "0"),
+            ("FID_INPUT_DATE_1", from.as_str()),
+            ("FID_INPUT_DATE_2", to.as_str()),
+        ];
+        let bysec = match api.get(BYSEC_PATH, BYSEC_TR, &bysec_params).await {
+            Ok(answer) => Some(answer),
+            Err(error) => {
+                *run.bysec_failed.entry(error.code()).or_default() += 1;
+                None
+            }
+        };
+        let received = api.now_ns().map_err(|e| e.to_string())?;
+        let mut answers: Vec<(&Value, &str)> = vec![(&answer, OPINION_TR)];
+        let mut trs = vec![OPINION_TR];
+        if let Some(bysec) = &bysec {
+            answers.push((bysec, BYSEC_TR));
+            trs.push(BYSEC_TR);
+        }
+        let (rows, added) = merge(held.get(code), &answers, received);
+        run.empty += usize::from(
+            answers
+                .iter()
+                .all(|(one, _)| one["output"].as_array().is_none_or(Vec::is_empty)),
+        );
         run.added += added;
-        let record = json!({"code": code, "tr": OPINION_TR, "rows": rows,
+        let record = json!({"code": code, "trs": trs, "rows": rows,
             "last_read_at_ns": received});
         pending.push(
             entry("kis", &key(code), record.to_string(), WRITER, received)
@@ -264,7 +353,7 @@ mod tests {
     #[test]
     fn a_read_adds_only_new_opinions() {
         let first = json!({"output": [opinion("20261001", "B증권", "90000"), opinion("20260901", "A증권", "85000")]});
-        let (rows, added) = merge(None, &first, 10);
+        let (rows, added) = merge(None, &[(&first, super::OPINION_TR)], 10);
         assert_eq!(added, 2);
         let kept = Kept {
             rows,
@@ -275,7 +364,7 @@ mod tests {
             opinion("20261001", "B증권", "90000"),
             {"stck_bsop_date": "", "mbcr_name": "X"}
         ]});
-        let (rows, added) = merge(Some(&kept), &second, 20);
+        let (rows, added) = merge(Some(&kept), &[(&second, super::OPINION_TR)], 20);
         assert_eq!(added, 1);
         let read: Vec<(&str, &str, i64)> = rows
             .iter()
@@ -295,6 +384,39 @@ mod tests {
                 ("20260901", "A증권", 10)
             ]
         );
+    }
+
+    /// The two TRs' answers fold into one union (the Python `merge_consensus_opinions`): the same
+    /// opinion — its target spelled differently — is one row, kept with the TR that first gave it
+    /// and filled with a field only the other states; an opinion only the second states is added
+    /// with that TR; a row without a firm or an opinion is no row.
+    #[test]
+    fn the_two_trs_fold_into_one_union() {
+        let opinion_tr = json!({"output": [opinion("20261010", "A증권", "90000")]});
+        let mut same = opinion("20261010", "A증권", "90000.00");
+        same["nday_dprt"] = json!("-3.2");
+        let bysec_tr = json!({"output": [
+            same,
+            opinion("20261008", "C증권", "0"),
+            {"stck_bsop_date": "20261009", "mbcr_name": "", "invt_opnn": "매수"}
+        ]});
+        let (rows, added) = merge(
+            None,
+            &[
+                (&opinion_tr, super::OPINION_TR),
+                (&bysec_tr, super::BYSEC_TR),
+            ],
+            30,
+        );
+        assert_eq!(added, 2);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["mbcr_name"], "A증권");
+        assert_eq!(rows[0]["source_tr"], super::OPINION_TR);
+        assert_eq!(rows[0]["hts_goal_prc"], "90000");
+        assert_eq!(rows[0]["nday_dprt"], "-3.2");
+        assert_eq!(rows[1]["mbcr_name"], "C증권");
+        assert_eq!(rows[1]["source_tr"], super::BYSEC_TR);
+        assert_eq!(rows[1]["first_seen_at_ns"], 30);
     }
 
     /// Never read first, then the longest unread; a code read today waits.

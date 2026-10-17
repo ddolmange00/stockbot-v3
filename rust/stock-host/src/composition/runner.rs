@@ -9632,16 +9632,14 @@ impl Runner {
         now_ns: i64,
     ) -> Result<InstrumentFacts> {
         let quote = self.quotes.quote(view.market, instrument, now_ns)?;
-        let vi = self.quotes.vi(view.market, instrument, now_ns);
         let broker_band = self.quotes.broker_limits(view.market, instrument, now_ns);
-        let mut facts = self.facts_with(view, instrument, scale, family, now_ns, quote, vi);
+        let mut facts = self.facts_with(view, instrument, scale, family, now_ns, quote);
         facts.broker_band = broker_band;
         Ok(facts)
     }
 
-    /// [`Runner::instrument_facts`] with the book's answers given: the gate
-    /// preview reads them through its own reader (`gate_preview.rs`).
-    #[allow(clippy::too_many_arguments)]
+    /// [`Runner::instrument_facts`] with the book's answer given: the gate
+    /// preview reads it through its own reader (`gate_preview.rs`).
     fn facts_with(
         &self,
         view: &TruthView,
@@ -9650,7 +9648,6 @@ impl Runner {
         family: Option<Family>,
         now_ns: i64,
         quote: Option<PreflightQuote>,
-        vi: ViState,
     ) -> InstrumentFacts {
         let market = view.market;
         InstrumentFacts {
@@ -9664,12 +9661,10 @@ impl Runner {
                 .ok(),
             last_market_event_ns: self.market_events.get(instrument).copied(),
             quote,
-            vi,
             adv_turnover: self.adv_turnover(market, instrument, scale, now_ns),
             sector: self.sector_of(market, instrument, now_ns),
             family,
             hidden_gem_grade: decided_grade(view),
-            designation: self.designation_gate(market, instrument, now_ns),
             sizing: self.sizing_context(market, instrument, scale, now_ns),
             macro_window: self.macro_dial(market, now_ns),
             price_band: self.price_band(market, instrument, now_ns),
@@ -12132,7 +12127,6 @@ impl Runner {
             Ok(quote) => quote,
             Err(error) => return not("FACTS_UNREADABLE", error.to_string()),
         };
-        let vi = run.quotes.vi(preview_account.market, instrument, now_ns);
         let broker_band = run
             .quotes
             .broker_limits(preview_account.market, instrument, now_ns);
@@ -12141,7 +12135,7 @@ impl Runner {
             .get(instrument)
             .filter(|fact| fact.at.decision_at_ns() <= now_ns)
             .map(|fact| fact.family);
-        let mut facts = self.facts_with(truth, instrument, scale, family, now_ns, quote, vi);
+        let mut facts = self.facts_with(truth, instrument, scale, family, now_ns, quote);
         facts.broker_band = broker_band;
         // The gate table's inputs of the instrument, read as its facts were.
         let market = preview_account.market;

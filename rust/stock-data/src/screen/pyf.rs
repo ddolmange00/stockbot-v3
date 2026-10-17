@@ -349,6 +349,47 @@ pub fn detect_swings(bars: &[Ohlcv], p: &SwingParams) -> Vec<Swing> {
     swings
 }
 
+/// `_nearest_swing_levels` (`build_company_analysis.py`): of the confirmed
+/// pivots ([`detect_swings`], default params), the highest low below `price`
+/// and the lowest high above it — each `None` when that side has none.
+pub fn nearest_swing_levels(bars: &[Ohlcv], price: f64) -> (Option<f64>, Option<f64>) {
+    let swings = detect_swings(bars, &SwingParams::default());
+    let below = swings
+        .iter()
+        .filter(|s| s.kind == Kind::Low && s.price < price)
+        .map(|s| s.price)
+        .reduce(|a, b| if b > a { b } else { a });
+    let above = swings
+        .iter()
+        .filter(|s| s.kind == Kind::High && s.price > price)
+        .map(|s| s.price)
+        .reduce(|a, b| if b < a { b } else { a });
+    (below, above)
+}
+
+/// `bollinger_bands(closes, window, num_std)` (`daily_indicators.py`):
+/// `(lower, mid, upper)` — the trailing `window` mean and `num_std` population
+/// standard deviations around it; `None` on too few or non-finite closes or a
+/// non-finite result.
+pub fn bollinger_bands(closes: &[f64], window: usize, num_std: f64) -> Option<(f64, f64, f64)> {
+    if window < 1 || !num_std.is_finite() || num_std < 0.0 || closes.len() < window {
+        return None;
+    }
+    let tail = &closes[closes.len() - window..];
+    if !tail.iter().all(|c| c.is_finite()) {
+        return None;
+    }
+    let w = window as f64;
+    let mid = py_sum(tail.iter().copied()) / w;
+    let variance = py_sum(tail.iter().map(|c| sq(c - mid))) / w;
+    if !mid.is_finite() || !variance.is_finite() || variance < 0.0 {
+        return None;
+    }
+    let std = variance.sqrt();
+    let (lower, upper) = (mid - num_std * std, mid + num_std * std);
+    (lower.is_finite() && upper.is_finite()).then_some((lower, mid, upper))
+}
+
 /// `contraction_depths`: chronological high → following-low depths.
 pub fn contraction_depths(swings: &[Swing]) -> Vec<f64> {
     let mut out = Vec::new();

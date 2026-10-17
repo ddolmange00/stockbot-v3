@@ -210,26 +210,51 @@ pub fn is_relevant(name: &str, title: &str, description: &str) -> bool {
 }
 
 /// `item.get(key) if isinstance(item.get(key), str) else ""`.
-fn text_of(item: &serde_json::Map<String, Value>, key: &str) -> String {
+pub fn text_of(item: &serde_json::Map<String, Value>, key: &str) -> String {
     item.get(key)
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned()
 }
 
-/// `fetch_naver_news(query, client_id=…, client_secret=…, display=…)`: the relevance-filtered,
-/// dated articles of one search, in the answer's order; `Err` where Python raised (a failed call,
-/// an answer without an item list, an item that is not an object).
+/// An item's `pubDate` as `parse_news_articles` reads it: present, RFC 2822, with a zone — else
+/// `None` (the item is skipped).
+pub fn item_date(item: &serde_json::Map<String, Value>) -> Option<PyDateTime> {
+    let raw_date = item.get("pubDate");
+    if !truthy_opt(raw_date) {
+        return None;
+    }
+    raw_date
+        .and_then(Value::as_str)
+        .and_then(parsedate_to_datetime)
+        .filter(|moment| moment.offset_secs.is_some())
+}
+
+/// An item's URL as `parse_news_articles` reads it: `originallink`, else `link`.
+pub fn item_url(item: &serde_json::Map<String, Value>) -> String {
+    [item.get("originallink"), item.get("link")]
+        .into_iter()
+        .flatten()
+        .find(|value| truthy(value))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The item objects of one Naver news search (`display`, newest first) as Naver sent them, before
+/// any filter — the read [`fetch_naver_news`] filters and the KR company news keeps raw
+/// (`kr_company_news`); `Err` where Python raised (a failed call, an answer without an item list,
+/// an item that is not an object).
 ///
 /// # Errors
 ///
 /// As above, `"<exception>: <detail>"` without any key value.
-pub async fn fetch_naver_news<H: PublicJson>(
+pub async fn fetch_naver_items<H: PublicJson>(
     http: &H,
     query: &str,
     (client_id, client_secret): (&str, &str),
     display: usize,
-) -> Result<Vec<NaverArticle>, String> {
+) -> Result<Vec<serde_json::Map<String, Value>>, String> {
     let display = display.clamp(1, 100).to_string();
     let params = [
         ("query", query),
@@ -254,12 +279,31 @@ pub async fn fetch_naver_news<H: PublicJson>(
             return Err("NaverNewsParseError: items must be list".to_owned());
         }
     };
+    // The relevance filter keeps a non-object item; the parser then fails the search.
+    items
+        .iter()
+        .map(|item| match item {
+            Value::Object(item) => Ok(item.clone()),
+            _ => Err("AttributeError: a Naver item is not an object".to_owned()),
+        })
+        .collect()
+}
+
+/// `fetch_naver_news(query, client_id=…, client_secret=…, display=…)`: the relevance-filtered,
+/// dated articles of one search ([`fetch_naver_items`]), in the answer's order.
+///
+/// # Errors
+///
+/// As [`fetch_naver_items`].
+pub async fn fetch_naver_news<H: PublicJson>(
+    http: &H,
+    query: &str,
+    keys: (&str, &str),
+    display: usize,
+) -> Result<Vec<NaverArticle>, String> {
+    let items = fetch_naver_items(http, query, keys, display).await?;
     let mut articles = Vec::new();
-    for item in items {
-        // The relevance filter keeps a non-object item; the parser then fails the search.
-        let Value::Object(item) = item else {
-            return Err("AttributeError: a Naver item is not an object".to_owned());
-        };
+    for item in &items {
         if !is_relevant(
             query,
             &text_of(item, "title"),
@@ -267,28 +311,13 @@ pub async fn fetch_naver_news<H: PublicJson>(
         ) {
             continue;
         }
-        let raw_date = item.get("pubDate");
-        if !truthy_opt(raw_date) {
-            continue;
-        }
-        let Some(pub_date) = raw_date
-            .and_then(Value::as_str)
-            .and_then(parsedate_to_datetime)
-            .filter(|moment| moment.offset_secs.is_some())
-        else {
+        let Some(pub_date) = item_date(item) else {
             continue;
         };
-        let url = [item.get("originallink"), item.get("link")]
-            .into_iter()
-            .flatten()
-            .find(|value| truthy(value))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
         articles.push(NaverArticle {
             pub_date,
             title: text_of(item, "title"),
-            url,
+            url: item_url(item),
         });
     }
     Ok(articles)

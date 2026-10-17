@@ -470,7 +470,6 @@ use stock_strategy::swing_ladder::{
 use super::manage::{LadderOrigin, PlannedRung, StarterPlan};
 use super::scan::{EntryIntentDraft, read_set_refs};
 use super::setup_priority::{PriorityRow, PriorityStatus, SetupPriorityTable, planner_row};
-use super::vi::ViState;
 use crate::execution::{AllocationCommit, BrokerTruthStamp, CapitalView, ExecutionPlan, KillView};
 
 pub(in crate::composition) mod arbitration;
@@ -912,9 +911,6 @@ pub struct InstrumentFacts {
     pub last_market_event_ns: Option<i64>,
     /// Top of book, when one is known.
     pub quote: Option<PreflightQuote>,
-    /// The instrument's KRX VI state at the instant (`vi.rs`; `STRATEGY.md`
-    /// §5-1 X-3).
-    pub vi: ViState,
     /// Average daily traded value at the account's money scale, when known.
     pub adv_turnover: Option<Money>,
     /// Concentration bucket; `None` = [`UNCLASSIFIED_SECTOR`].
@@ -924,8 +920,6 @@ pub struct InstrumentFacts {
     /// The decided §3-2 grade (`HIDDEN_GEM.GRADE`) at the instant, when one
     /// is; sizes a `TARGET_WEIGHT` tranche.
     pub hidden_gem_grade: Option<Grade>,
-    /// The A16 designation gate at the instant (`runner_inputs.rs`).
-    pub designation: DesignationGate,
     /// The `STRATEGY.md` §5-3 axes' inputs at the instant (module doc,
     /// "Sizing"); [`SizingContext::default`] = none known, every such axis
     /// neutral — and stamped `<axis>_not_ready`.
@@ -2064,7 +2058,8 @@ pub(crate) struct Sized {
     pub(crate) loss: Money,
     /// The ADV cap in shares; `None` = no ADV, not clipped.
     pub(crate) adv_cap_qty: Option<i64>,
-    /// A replay without a quote passed the spread gate unobserved.
+    /// A replay without a quote passed the quote gate unobserved: the gate's `quote_absent` over
+    /// the layer's `quote_state`, stamped as `vi_unobserved` is.
     pub(crate) spread_unobserved: bool,
     /// A replay with no VI recorded passed the X-3 gate unobserved: the gate's
     /// `vi_unobserved` over the layer's `vi_state`, stamped by the gate (`gate::decide`).
@@ -3634,8 +3629,8 @@ fn size_tiered(
         loss: money(qty * risk)?,
         fee_budget,
         adv_cap_qty,
-        spread_unobserved: facts.quote.is_none(),
         // The gate stamps the replay's exemptions its row took (`gate::decide`).
+        spread_unobserved: false,
         vi_unobserved: false,
         designation_unobserved: false,
         ladder: None,
@@ -3824,8 +3819,8 @@ fn size_setup_ladder(
         adv_cap_qty: adv_cap
             .map(|order_cap| i64::try_from(order_cap / line_raw).map_err(internal))
             .transpose()?,
-        spread_unobserved: facts.quote.is_none(),
         // The gate stamps the replay's exemptions its row took (`gate::decide`).
+        spread_unobserved: false,
         vi_unobserved: false,
         designation_unobserved: false,
         ladder: Some(Box::new(LadderSized {
@@ -4028,8 +4023,8 @@ fn size_profile_ladder(
         adv_cap_qty: adv_cap
             .map(|order_cap| i64::try_from(order_cap / line_raw).map_err(internal))
             .transpose()?,
-        spread_unobserved: facts.quote.is_none(),
         // The gate stamps the replay's exemptions its row took (`gate::decide`).
+        spread_unobserved: false,
         vi_unobserved: false,
         designation_unobserved: false,
         ladder: Some(Box::new(LadderSized {
@@ -6029,8 +6024,8 @@ fn size_starter_tiered(
             loss: money(qty * risk)?,
             fee_budget,
             adv_cap_qty,
-            spread_unobserved: facts.quote.is_none(),
             // The gate stamps the replay's exemptions its row took (`gate::decide`).
+            spread_unobserved: false,
             vi_unobserved: false,
             designation_unobserved: false,
             ladder: None,
@@ -6289,8 +6284,8 @@ fn size_starter_x(
             adv_cap_qty: adv_cap
                 .map(|order_cap| i64::try_from(order_cap / limit_raw).map_err(internal))
                 .transpose()?,
-            spread_unobserved: facts.quote.is_none(),
             // The gate stamps the replay's exemptions its row took (`gate::decide`).
+            spread_unobserved: false,
             vi_unobserved: false,
             designation_unobserved: false,
             ladder: None,

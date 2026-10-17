@@ -22,13 +22,21 @@
 //!   `EX-13*`, and the primary's stem with `_`), read too.
 //! * Kept (`tenk_<cik>_<accession>`): `cik`, `accession`, `form`, `filed`, `accepted`
 //!   (`acceptanceDateTime`), `primary_document`, `documents` (name, bytes), `region` (the
-//!   primary's Item 1A, `stock_analysis::risk_factors::item_1a`, or null), `segment_facts`
+//!   primary's Item 1A, `stock_analysis::risk_factors::item_1a`, or null), `business` (the
+//!   primary's Item 1 excerpts the company analysis quotes, `stock_analysis::business_us::excerpts`,
+//!   or null; `business_parser`), `segment_facts`
 //!   (`stock_analysis::segments_us::ixbrl_facts`) and `customer_facts`
 //!   (`stock_analysis::customers_us::concentration_facts`) of the whole set, and when there are
 //!   any, its sentences that state a share of a customer or supplier (`customer_statements`,
 //!   `stock_analysis::customers_us::statements` — the naming reads them) — the cuts only,
-//!   never the documents. A filing with none of the three (a 10-K/A of Part III only) passes to
+//!   never the documents. A filing with none of the four (a 10-K/A of Part III only) passes to
 //!   the next, at most [`MAX_DOCUMENTS`] read.
+//! * The ask also lists the 10-Ks kept for the filer (`kept`: accession, form, acceptance, newest
+//!   first, at most [`KEPT_HISTORY`]) — a company analysis at a past cutoff finds the 10-K it could
+//!   read then.
+//! * A scoped run re-reads a held 10-K whose ask names another `business_parser` (the Item 1 cut
+//!   arrived after it was kept): the analysis coverage's catch-up, one scoped run; a market-wide run
+//!   does not (every filer's 10-K again would be gigabytes).
 //! * A filer of 20-F or 40-F (a foreign private issuer) files no 10-K: `NONE`.
 //! * Caps per run: `max_calls` requests and `max_bytes` received (the index, submissions,
 //!   documents, headers); a filer not reached waits for the next run, a filer the caps cut short
@@ -46,6 +54,7 @@ use stock_analysis::customers_us::{
     PARSER_REVISION as CUSTOMER_FACTS_PARSER, concentration_facts, statements,
 };
 use stock_analysis::provider_cache::{CacheRow, entry, put};
+use stock_analysis::business_us::{PARSER_REVISION as BUSINESS_PARSER, excerpts as business_excerpts};
 use stock_analysis::risk_factors::{TENK_DAYS, item_1a};
 use stock_analysis::segments_us::{PARSER_REVISION as SEGMENT_FACTS_PARSER, ixbrl_facts};
 
@@ -69,6 +78,28 @@ pub const STALE_DAYS: i64 = 180;
 /// A primary document with contexts but fewer facts than this has its statements in another
 /// document of the set.
 pub const EXHIBIT_FACTS: usize = 50;
+
+/// The kept 10-Ks an ask lists (module doc).
+pub const KEPT_HISTORY: usize = 8;
+
+/// `previous`'s kept list with `entry` first (an accession listed once), at most
+/// [`KEPT_HISTORY`].
+pub fn kept_history(previous: Option<&Value>, entry: Option<Value>) -> Value {
+    let mut out: Vec<Value> = Vec::new();
+    for item in entry
+        .into_iter()
+        .chain(previous.and_then(|p| p["kept"].as_array()).into_iter().flatten().cloned())
+    {
+        let accession = item["accession"].as_str().map(str::to_owned);
+        if accession.is_some()
+            && !out.iter().any(|held| held["accession"].as_str() == accession.as_deref())
+        {
+            out.push(item);
+        }
+    }
+    out.truncate(KEPT_HISTORY);
+    Value::Array(out)
+}
 
 /// The cache key of a kept 10-K.
 pub fn key(cik: i64, accession: &str) -> String {
@@ -435,24 +466,38 @@ pub async fn run(
         let mut complete = true;
         if filings.is_empty() {
             run.none += 1;
+            asked["kept"] = kept_history(previous, None);
         }
         for filing in filings.into_iter().take(MAX_DOCUMENTS) {
             let filed = filing.filed.format("%Y-%m-%d").to_string();
             let named = json!({"cik": cik, "day": today.format("%Y-%m-%d").to_string(),
                 "accession": filing.accession, "form": filing.form, "filed": filed,
                 "accepted": filing.accepted});
-            if held.keys.contains(&key(*cik, &filing.accession)) {
+            let same = previous.filter(|p| p["accession"].as_str() == Some(filing.accession.as_str()));
+            let catch_up = scoped
+                && same.is_none_or(|p| p["business_parser"].as_str() != Some(BUSINESS_PARSER));
+            if held.keys.contains(&key(*cik, &filing.accession)) && !catch_up {
                 run.held += 1;
                 asked = named;
                 asked["outcome"] = json!("HELD");
                 // What the ask that kept it counted.
-                if let Some(previous) =
-                    previous.filter(|p| p["accession"].as_str() == Some(filing.accession.as_str()))
-                {
-                    for field in ["item_1a", "segment_facts", "customer_facts", "documents"] {
+                if let Some(previous) = same {
+                    for field in [
+                        "item_1a",
+                        "business",
+                        "business_parser",
+                        "segment_facts",
+                        "customer_facts",
+                        "documents",
+                    ] {
                         asked[field] = previous[field].clone();
                     }
                 }
+                asked["kept"] = kept_history(
+                    previous,
+                    Some(json!({"accession": filing.accession, "form": filing.form,
+                        "accepted": filing.accepted})),
+                );
                 break;
             }
             let folder = filing.accession.replace('-', "");
@@ -523,6 +568,7 @@ pub async fn run(
                 }
             }
             let region = item_1a(&primary);
+            let business = business_excerpts(&primary);
             let segment_facts = ixbrl_facts(&set);
             let customer_facts = concentration_facts(&set);
             // The sentences that may name a tagged share's party (the naming reads them).
@@ -531,23 +577,36 @@ pub async fn run(
             } else {
                 statements(&set)
             };
-            if region.is_none() && segment_facts.is_empty() && customer_facts.is_empty() {
+            if region.is_none()
+                && business.is_none()
+                && segment_facts.is_empty()
+                && customer_facts.is_empty()
+            {
                 // A 10-K/A of Part III only: the next filing.
                 run.no_content += 1;
                 asked = named;
                 asked["outcome"] = json!("NO_CONTENT");
+                asked["kept"] = kept_history(previous, None);
                 continue;
             }
             run.no_item_1a += usize::from(region.is_none());
             asked = named;
             asked["outcome"] = json!("KEPT");
             asked["item_1a"] = json!(region.is_some());
+            asked["business"] = json!(business.is_some());
+            asked["business_parser"] = json!(BUSINESS_PARSER);
+            asked["kept"] = kept_history(
+                previous,
+                Some(json!({"accession": filing.accession, "form": filing.form,
+                    "accepted": filing.accepted})),
+            );
             asked["segment_facts"] = json!(segment_facts.len());
             asked["customer_facts"] = json!(customer_facts.len());
             asked["documents"] = json!(documents);
             let record = json!({"cik": cik, "accession": filing.accession, "form": filing.form,
                 "filed": filed, "accepted": filing.accepted,
                 "primary_document": filing.document, "documents": documents, "region": region,
+                "business": business, "business_parser": BUSINESS_PARSER,
                 "segment_facts": segment_facts, "segment_facts_parser": SEGMENT_FACTS_PARSER,
                 "customer_facts": customer_facts,
                 "customer_statements": customer_statements,

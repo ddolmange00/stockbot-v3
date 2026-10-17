@@ -511,6 +511,24 @@ impl Dumps {
     }
 }
 
+/// [`Dumps`] text as `json.dumps` writes it with its default `ensure_ascii=True`: every non-ASCII
+/// character as `\uXXXX` (lower-case hex, a UTF-16 surrogate pair above U+FFFF). JSON text holds
+/// non-ASCII only inside strings, so escaping the whole text is escaping the strings.
+pub fn ascii_escaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut units = [0_u16; 2];
+    for c in text.chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut units).iter() {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
+    out
+}
+
 // ── float rules ──────────────────────────────────────────────────────────────────────────
 
 /// Python `round(value, ndigits)` for a float: the decimal expansion of the double rounded half to

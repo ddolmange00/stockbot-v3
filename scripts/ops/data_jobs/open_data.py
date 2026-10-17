@@ -13,6 +13,7 @@
 | ``us_trackers`` | ``luxalgo_mt`` all bundles, last 3 ingestion days | — | daily 02:10 KST (dump CI ≈ 15:15 UTC) |
 | ``us_cot`` | ``cftc_cot`` last 4 report weeks | — | Sat 08:20 KST (Fri 15:30 ET release + margin) |
 | ``us_shint`` | ``stock-filings finra-shint`` (Rust): FINRA public settlement-date files, last 45 days | — | daily 07:45 KST |
+| ``us_official`` | ``stock-filings official-records`` (Rust): ClinicalTrials.gov · openFDA · USAspending records of the US company-analysis coverage, a week apart per ticker and source | ``SEC_USER_AGENT`` * (the User-Agent) | daily 06:40 KST |
 | ``us_regsho`` | ``stock-filings finra-regsho`` (Rust): FINRA Reg SHO consolidated NMS daily files, the weekdays of the last 14 New York days | — | daily 08:10 KST (the evening's file posted; before the KR session) |
 | ``us_cboe`` | ``cboe`` index history + P/C archive, last 10 days | — | Tue-Sat 07:50 KST |
 | ``us_av_est`` | ``av_estimates`` holdings → the runner's US interest → watchlist → US universe, minus symbols fetched within ``--fresh-days`` | ``ALPHA_VANTAGE_API_KEY`` * | daily 09:40 KST (after the 00:00 UTC budget reset) |
@@ -21,6 +22,7 @@
 | ``us_13f`` | ``stock-filings sec-13f`` (Rust): the ``--windows`` newest Form 13F filing windows on the SEC list the analysis lake lacks | ``SEC_USER_AGENT`` * | Sun 05:30 KST weekly (a window is published quarterly) |
 | ``us_ftd`` | ``stock-filings sec-ftd`` (Rust): the ``--halves`` newest fails-to-deliver half months on the SEC list the analysis lake lacks | ``SEC_USER_AGENT`` * | Sun 06:30 KST weekly (published twice a month) |
 | ``us_relations`` | ``sampoq_sc`` then ``hp_tnic3`` then ``hp_vtnic10`` | ``SEC_USER_AGENT`` (for a ``--gvkey-map`` with CIKs) | 5th of each month 04:00 KST |
+| ``kr_filings`` | ``stock-filings dart-filings`` (Rust): the KR filings list — OpenDART ``list.json`` of every listed company, all filing types, a receipt day and class at a time, the last 450 Seoul days not yet read whole and settled (the first run = the backfill, ≈ 2,000 calls) | ``DART_API_KEY`` * | daily 19:40 KST |
 | ``kr_kofia`` | ``kofia`` credit + market funds, last 7 days | ``DATA_GO_KR_API_KEY`` or ``CUSTOMS_API_KEY`` * (same portal key, separate 15094809 application) | weekdays 08:05 KST |
 | ``kr_ksd_slb`` | ``ksd_slb`` rank (5 days) + per-ISIN history | ``DATA_GO_KR_API_KEY`` or ``CUSTOMS_API_KEY`` * (15157426 application) · ``KRX_OPENAPI_KEY`` | weekdays 19:50 KST |
 
@@ -105,6 +107,7 @@ PHASES: dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] = {
     "us_cot": (("cftc_cot",), (), "open_data-us_cot"),
     "us_shint": (("finra_shint",), (), "open_data-us_shint"),
     "us_regsho": (("finra_regsho",), (), "open_data-us_regsho"),
+    "us_official": (("official_records",), ("SEC_USER_AGENT",), "open_data-us_official"),
     "us_cboe": (("cboe",), (), "open_data-us_cboe"),
     "us_av_est": (("av_estimates",), ("ALPHA_VANTAGE_API_KEY",), "kr_events-US"),
     "us_fsds": (("sec_fsds",), ("SEC_USER_AGENT",), "open_data-us_fsds"),
@@ -116,6 +119,7 @@ PHASES: dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] = {
         ("SEC_USER_AGENT",),
         "open_data-us_relations",
     ),
+    "kr_filings": (("dart_filings",), ("DART_API_KEY",), "open_data-kr_filings"),
     "kr_kofia": (("kofia",), ("DATA_GO_KR_API_KEY", "CUSTOMS_API_KEY"), "open_data-kr_kofia"),
     "kr_ksd_slb": (
         ("ksd_slb",),
@@ -128,8 +132,10 @@ REQUIRED: dict[str, tuple[tuple[str, ...], ...]] = {
     "us_av_est": (("ALPHA_VANTAGE_API_KEY",),),
     "us_fsds": (("SEC_USER_AGENT",),),
     "us_nport": (("SEC_USER_AGENT",),),
+    "us_official": (("SEC_USER_AGENT",),),
     "us_13f": (("SEC_USER_AGENT",),),
     "us_ftd": (("SEC_USER_AGENT",),),
+    "kr_filings": (("DART_API_KEY",),),
     "kr_kofia": (("DATA_GO_KR_API_KEY", "CUSTOMS_API_KEY"),),
     "kr_ksd_slb": (("DATA_GO_KR_API_KEY", "CUSTOMS_API_KEY"),),
 }
@@ -146,6 +152,11 @@ FILINGS_PHASES: dict[str, tuple[str, float]] = {
     # FINRA (company_analysis US port, 8f 2026-10-15): four ~3 MB settlement files · ten small daily files.
     "us_shint": ("finra-shint", 900.0),
     "us_regsho": ("finra-regsho", 900.0),
+    # The official-sector records (company_analysis US port): ~1 request a second, a week apart per name.
+    "us_official": ("official-records", 1800.0),
+    # The KR filings list (company_analysis KR port, lead 6e 2026-10-15): ≈ 2,000 list pages the first run (the
+    # 450-day backfill, a request each 150 ms plus DART's answer), tens a day after.
+    "kr_filings": ("dart-filings", 3600.0),
 }
 
 

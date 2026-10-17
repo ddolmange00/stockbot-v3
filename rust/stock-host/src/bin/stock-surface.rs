@@ -7,6 +7,9 @@
 //! network market axes into `desk_sections.sqlite` (`stock_host::desk_collect`).
 //! `stock-surface owner-requests --observe-dir <dir> --state-dir <dir> …` — one settlement of the
 //! owner-request ledger (`stock_host::desk_collect::owner_requests`).
+//! `stock-surface kr-company-news --data-root <data> --producer-env-file <env> …` — one daily pass
+//! of the KR coverage's Naver news searches into analysis `company_news.v1`
+//! (`stock_host::desk_collect::kr_company_news`).
 //! `stock-surface interest-symbols --repo-root <repo> --runtime-state <dir> --shadow-config <file>
 //! --market KR|US --out <file>` — the runner's interest in one market as a symbols file
 //! (`stock_host::surface_http::interest`).
@@ -19,6 +22,9 @@ fn main() -> std::process::ExitCode {
     match args.first().map(String::as_str) {
         Some("desk-collect") => {
             return stock_host::desk_collect::cli::main(args.into_iter().skip(1));
+        }
+        Some("kr-company-news") => {
+            return stock_host::desk_collect::kr_company_news::main(args.into_iter().skip(1));
         }
         Some("interest-symbols") => {
             return stock_host::surface_http::interest::main(args.into_iter().skip(1));

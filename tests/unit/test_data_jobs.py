@@ -733,6 +733,46 @@ def test_open_data_regsho_runs_the_rust_producer(in_process):
     assert calls[0][0][1:] == ["finra-regsho", "--data-root", "data", "--dry-run"]
 
 
+def test_open_data_official_runs_the_rust_producer_with_the_user_agent_only(in_process):
+    """us_official = ``stock-filings official-records`` (company_analysis US port, 8f 2026-10-15): SEC_USER_AGENT
+    (the User-Agent) only in the child's environment, never on its command line; without it the phase stops."""
+    module = _load("open_data")
+    agent = "ops-contact x@example.invalid"
+    calls: list = []
+    base = ["--phase", "us_official", "--cwd", str(in_process), "--state-dir", str(in_process / "state"),
+            "--env-file", str(in_process / "missing.env")]  # fmt: skip
+    output = '{"producer": "official-records", "rows": 0}'
+    process = {"SEC_USER_AGENT": agent}
+    assert module.main(base, binary=_binary(calls, output=output), process_env=process) == 0
+    [(argv, env)] = calls
+    assert argv[1:] == ["official-records", "--data-root", "data"]
+    assert env["SEC_USER_AGENT"] == agent and agent not in " ".join(argv)
+    calls.clear()
+    code = module.main(base, binary=_binary(calls, output=output), process_env={})
+    assert code == module.EXIT_USAGE
+    assert calls == []
+
+
+def test_open_data_kr_filings_runs_the_rust_producer_with_the_dart_key_only(in_process):
+    """kr_filings = ``stock-filings dart-filings`` (company_analysis KR port, lead 6e 2026-10-15): DART_API_KEY only
+    in the child's environment, never on its command line; without it the phase stops before any call."""
+    module = _load("open_data")
+    key = "dart-key-value-not-printed"
+    calls: list = []
+    base = ["--phase", "kr_filings", "--cwd", str(in_process), "--state-dir", str(in_process / "state"),
+            "--env-file", str(in_process / "missing.env")]  # fmt: skip
+    output = '{"producer": "dart-filings", "planned": 0}'
+    process = {"DART_API_KEY": key}
+    assert module.main(base, binary=_binary(calls, output=output), process_env=process) == 0
+    [(argv, env)] = calls
+    assert argv[1:] == ["dart-filings", "--data-root", "data"]
+    assert env["DART_API_KEY"] == key and key not in " ".join(argv)
+    calls.clear()
+    code = module.main(base, binary=_binary(calls, output=output), process_env={})
+    assert code == module.EXIT_USAGE
+    assert calls == []
+
+
 def test_finnhub_job_runs_the_pass_then_earnings_then_consensus_before_the_deadline(tmp_path):
     """company_analysis US port (8f 2026-10-15): one daily Finnhub run — the pass (with the interest scope when the
     runner pairs are given), the earnings, then the consensus commit; every read stops at 08:25 KST of the run's Seoul
@@ -770,6 +810,44 @@ def test_finnhub_job_runs_the_pass_then_earnings_then_consensus_before_the_deadl
     calls.clear()
     late = datetime(2026, 10, 14, 23, 30, tzinfo=UTC)  # 08:30 KST
     assert module.main(base, clock=lambda: late, step=step) == 0
+    assert calls == []
+
+
+def test_kr_company_news_job_runs_the_pass_outside_the_kr_session(tmp_path):
+    """company_analysis KR port (lead 6e 2026-10-15): the scope (when the runner pairs are given), then
+    ``stock-surface kr-company-news`` with the producer env file and the next 08:25 KST as its deadline; a run
+    started inside the KR session reads nothing (the analysis lake takes no writes in it)."""
+    from datetime import UTC, datetime
+
+    module = _load("kr_company_news")
+    surface = tmp_path / "surface.exe"
+    surface.write_text("", encoding="utf-8")
+    calls: list[list[str]] = []
+
+    def step(command, kind, log):
+        calls.append(list(command))
+        return 0
+
+    producer = str(tmp_path / "producer.env")
+    base = ["--producer-env-file", producer, "--data-root", str(tmp_path / "data"),
+            "--surface-bin", str(surface)]  # fmt: skip
+    at = datetime(2026, 10, 15, 7, 10, tzinfo=UTC)  # 2026-10-15 16:10 KST
+    next_open = datetime(2026, 10, 15, 23, 25, tzinfo=UTC)  # 2026-10-16 08:25 KST
+    deadline = str(int(next_open.timestamp()) * 1_000_000_000)
+    paired = [*base, "--runtime-state", "S", "--shadow-config", "C"]
+    assert module.main(paired, clock=lambda: at, step=step) == 0
+    assert [c[1] for c in calls] == ["interest-symbols", "kr-company-news"]
+    news = calls[1]
+    assert news[news.index("--deadline-ns") + 1] == deadline
+    assert news[news.index("--producer-env-file") + 1] == producer
+    assert news[news.index("--symbols-file") + 1].endswith("scope_KR.txt")
+    calls.clear()
+    assert module.main(base, clock=lambda: at, step=step) == 0
+    assert [c[1] for c in calls] == ["kr-company-news"]
+    assert "--symbols-file" not in calls[0]
+    calls.clear()
+    session = datetime(2026, 10, 15, 1, 0, tzinfo=UTC)  # 10:00 KST
+    assert module.main(base, clock=lambda: session, step=step) == 0
     assert calls == []
 
 

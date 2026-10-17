@@ -10,8 +10,9 @@
 //! | [`dart_ownership`] | OpenDART `elestock`, `majorstock` (each company's whole history, daily) and `hyslrSttus` (the periodic reports of the last two years) of the KR instruments in scope ([`scope`]; `DART_API_KEY`) | analysis `provider_cache.v1` `source=dart` (`elestock_*`, `majorstock_*`, `largest_*`, `asked_largest_*`) — read by `stock-analysis ownership --market KR` |
 //! | [`dart_statements`] | OpenDART `fnlttSinglAcntAll` and `tesstkAcqsDspsSttus` of the reports the cache lacks (`DART_API_KEY`) | analysis `provider_cache.v1` `source=dart` (`financial_*`, `treasury_*`, `asked_*`) — read by `stock-analysis statements` |
 //! | [`finra_shint`] | FINRA Equity Short Interest: the public settlement-date list and each date's `shrt<YYYYMMDD>.csv` (keyless), the dates of the last 45 days | `features.v1` `market=US/scope=INSTRUMENT/set=us_shint` (the retired Python collector's contract) — read by `stock-analysis screen-inputs` and the company report |
+//! | [`official_records`] | ClinicalTrials.gov studies, openFDA Drugs@FDA applications and USAspending awards of the US company-analysis coverage whose sponsor or recipient is the company (the Python's name match; the sector gate; keyless, `SEC_USER_AGENT` as the User-Agent), a week apart | analysis `us_official_records.v1` `market=US/source=<ctgov\|openfda\|usaspending>` — read by the company analysis |
 //! | [`finra_regsho`] | FINRA Reg SHO daily short-sale volume: the consolidated NMS file `CNMSshvol<YYYYMMDD>.txt` of each weekday of the last 14 New York days (keyless) | `features.v1` `market=US/scope=INSTRUMENT/set=us_regsho` — read by the company report's `short_flow` |
-//! | [`finnhub_pass`] | Finnhub `/calendar/earnings` (daily within 14 days of the next event, else weekly), `/stock/recommendation` (7 days) and `/stock/profile2` (30 days) of the US company-analysis coverage — the stored US analyses and the interest symbols (`FINNHUB_API_KEY`; a never-read ticker spread over the period by its hash; the shared 48-a-minute pace; a deadline) | analysis `provider_cache.v1` `source=finnhub` (`calendar_<ticker>_<day>`, `recommendation_<ticker>_<day>`, `profile_<ticker>_<day>`) — read by `stock-analysis consensus --market US` and the company analysis |
+//! | [`finnhub_pass`] | Finnhub `/company-news` (daily, the last 30 days; the ticker resolved through the US symbol master at the read), `/calendar/earnings` (daily within 14 days of the next event, else weekly), `/stock/recommendation` (7 days) and `/stock/profile2` (30 days) of the US company-analysis coverage — the stored US analyses and the interest symbols (`FINNHUB_API_KEY`; a never-read ticker spread over the period by its hash; the shared 48-a-minute pace; a deadline) | analysis `company_news.v1` `market=US/month=<YYYY-MM>` (items and reads) and `provider_cache.v1` `source=finnhub` (`calendar_<ticker>_<day>`, `recommendation_<ticker>_<day>`, `profile_<ticker>_<day>`) — read by `stock-analysis consensus --market US` and the company analysis |
 //! | [`finnhub_earnings`] | Finnhub `/stock/earnings` of the US instruments (each quarter's EPS against its estimate; `FINNHUB_API_KEY`), a week apart | analysis `provider_cache.v1` `source=finnhub` (`earnings_<ticker>_<day>`) — read by `stock-analysis consensus --market US` |
 //! | [`kis_consensus`] | KIS `FHKST663300C0` 종목투자의견 of every KR instrument once a day, a year back (`KIS_QUOTE_2_*` when set, else `KIS_QUOTE_*`; the shared token cache) | analysis `provider_cache.v1` `source=kis` (`opinions_<code>` — the union of the opinions seen) — read by `stock-analysis consensus --market KR` |
 //! | [`sec_form4`] | SEC Form 4 / 4/A of the US instruments in scope ([`scope`]) of the last two years (the submissions, then each filing's XML; `SEC_USER_AGENT`) | analysis `provider_cache.v1` `source=sec` (`form4_<cik>_<accession>`) — read by `stock-analysis ownership --market US` |
@@ -27,6 +28,7 @@
 
 pub mod dart_business;
 pub mod dart_dilution;
+pub mod dart_filings;
 pub mod dart_ir;
 pub mod dart_ownership;
 pub mod dart_risk;
@@ -41,6 +43,7 @@ pub mod kis_etf_holdings;
 pub mod nport_contributions;
 pub mod nport_quarters;
 pub mod nport_run;
+pub mod official_records;
 pub mod scope;
 pub mod sec_13f;
 pub mod sec_facts;

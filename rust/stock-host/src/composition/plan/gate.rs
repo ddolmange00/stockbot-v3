@@ -415,17 +415,21 @@ const VI_UNOBSERVED: &str = "vi_unobserved";
 /// The replay's designation exemption (`g13ed`): no designation observed at all.
 const DESIGNATION_UNOBSERVED: &str = "designation_unobserved";
 
+/// The replay's quote exemption: no quote at all (`quote_state` `ABSENT`).
+const QUOTE_ABSENT: &str = "quote_absent";
+
 /// A matrix's decisions of one request, what its effector made of them and the exemptions taken.
 type Passed = (Decisions<GateMachine>, Pass, Unobserved);
 
 /// The replay's exemptions a passing row took (lead 6e 10-15, the leftovers' planner side): the
-/// table's own atoms `vi_unobserved` and `designation_unobserved` over the feature layer's
-/// `vi_state` and `designation_state` (`NO_SOURCE` or `NO_OBSERVATION`; outside a replay a row
-/// refuses them, g16e3 / g13ed), which the sized request's link records (`capital_link`) — the
-/// table's head: "the effector writes them". A table that reads no such atom grants no such
-/// exemption: false.
+/// table's own atoms `quote_absent`, `vi_unobserved` and `designation_unobserved` over the
+/// feature layer's `quote_state` (`ABSENT`), `vi_state` and `designation_state` (`NO_SOURCE` or
+/// `NO_OBSERVATION`) — outside a replay a row refuses each, g16e3 / g13ed and the quote's —,
+/// which the sized request's link records (`capital_link`; the table's head: "the effector
+/// writes them"). A table that reads no such atom grants no such exemption: false.
 #[derive(Clone, Copy)]
 struct Unobserved {
+    quote: bool,
     vi: bool,
     designation: bool,
 }
@@ -434,12 +438,14 @@ impl Unobserved {
     fn of(judged: &Judged) -> Unobserved {
         let atom = |predicate| judged.atoms.truth(predicate, 0) == Some(true);
         Unobserved {
+            quote: atom(QUOTE_ABSENT),
             vi: atom(VI_UNOBSERVED),
             designation: atom(DESIGNATION_UNOBSERVED),
         }
     }
 
     fn stamp(self, sized: &mut super::Sized) {
+        sized.spread_unobserved = self.quote;
         sized.vi_unobserved = self.vi;
         sized.designation_unobserved = self.designation;
     }
