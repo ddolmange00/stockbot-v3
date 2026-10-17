@@ -785,6 +785,7 @@ note = "playbook axis capability: BreakoutPullbackReclaim (PM-BRK)"
 name = "rvol_session_ge_min"
 definition = "tick_rvol >= rvol_min"
 unknown = "skip"
+under_not = "read under NOT only by zone.support s1, to step aside on the bar zone.resist r1's breakout fires; r1 reads it positively (unknown = no breakout), so an unknown lets the retest fire exactly when the breakout does not (the tag's one zone event a bar, 5a1f14574)"
 owner = "8f"
 note = "the add triggers' RVOL (rvol_ok): no activity = not ok, as today"
 
@@ -935,6 +936,7 @@ note = "a broken band waits for its retest (zone.support Broken)"
 [[predicate]]
 name = "m5_reclaim_band"
 unknown = "skip+note"
+under_not = "read under NOT only by zone.resist r7 / r8, to start no watch on the bar zone.support s1's retest fires; s1 reads it positively (unknown = no retest, the cause noted), so an unknown lets the watch start exactly when the retest does not (the tag's one zone event a bar, 5a1f14574)"
 owner = "8f"
 note = "kernel confirm::reclaim over the broken band on M5 (M1 rolled), confirmed on the latest bar; ZONE_RETEST:M1_LANE_EMPTY without M1"
 
