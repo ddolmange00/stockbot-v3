@@ -733,6 +733,26 @@ def test_open_data_regsho_runs_the_rust_producer(in_process):
     assert calls[0][0][1:] == ["finra-regsho", "--data-root", "data", "--dry-run"]
 
 
+@pytest.mark.parametrize(
+    ("phase", "command"), [("us_treasury", "treasury-yields"), ("us_fred", "fred-series")]
+)
+def test_open_data_macro_phases_run_the_rust_producer(in_process, phase, command):
+    """us_treasury / us_fred = ``stock-filings treasury-yields`` / ``fred-series`` (DESK-1018 §5.5, f1 2026-10-18):
+    keyless, no names, the data root and the dry run as given, the child's exit code the phase's."""
+    module = _load("open_data")
+    calls: list = []
+    base = ["--phase", phase, "--cwd", str(in_process), "--state-dir", str(in_process / "state")]  # fmt: skip
+    output = '{"producer": "%s"}' % command
+    assert module.main(base, binary=_binary(calls, output=output), process_env={"PATH": "p"}) == 0
+    [(argv, env)] = calls
+    assert argv[1:] == [command, "--data-root", "data"]
+    assert env == {"PATH": "p"}
+    calls.clear()
+    args = [*base, "--dry-run"]
+    assert module.main(args, binary=_binary(calls, code=2, output=output), process_env={}) == 2
+    assert calls[0][0][1:] == [command, "--data-root", "data", "--dry-run"]
+
+
 def test_open_data_official_runs_the_rust_producer_with_the_user_agent_only(in_process):
     """us_official = ``stock-filings official-records`` (company_analysis US port, 8f 2026-10-15): SEC_USER_AGENT
     (the User-Agent) only in the child's environment, never on its command line; without it the phase stops."""

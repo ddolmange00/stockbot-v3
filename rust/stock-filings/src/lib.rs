@@ -2,7 +2,8 @@
 //!
 //! | module | source | dataset |
 //! |---|---|---|
-//! | [`treasury`] | U.S. Treasury Daily Treasury Par Yield Curve Rates (keyless CSV) | `features.v1` `MKT:US` `us_rate_ust_10y` |
+//! | [`treasury`] | U.S. Treasury Daily Treasury Par Yield Curve Rates (keyless CSV), 13 tenors 1 Mo–30 Yr | `features.v1` `MKT:US` `us_rate_ust_<tenor>` (`us_rate_ust_10y` = the report's risk-free rate) |
+//! | [`fred`] | FRED `fredgraph.csv` (keyless): broad dollar index, WTI, Brent, bitcoin, copper | `features.v1` `MKT:US` `us_macro_*` — read by the desk's macro panel |
 //! | [`ir_notices`] ([`dart_ir`]) | OpenDART `document.xml` of the poll's `기업설명회(IR)개최` filings (`DART_API_KEY`) | `events.v1` `market=KR/source=dart_ir` `IR_SCHEDULED` |
 //! | [`dart_dilution`] | OpenDART DS005 bond decisions (from 2015, daily) and the exchange filings (price adjustments, claims) of the live series of the KR instruments in scope ([`scope`]; `DART_API_KEY`) | analysis `provider_cache.v1` `source=dart` (`governance_<corp>_<endpoint>_20150101_latest`, `dilutiondoc_<rcept_no>`) — read by `stock-analysis dilution` |
 //! | [`dart_business`] | OpenDART `list.json` (사업보고서, market-wide, per quarter) and `document.xml` of every KR company's latest 사업보고서 — II. 사업의 내용 2–4, the tagged 영업부문 tables, the cover, the 위험관리 section — and `corpCode.xml` weekly (`DART_API_KEY`) | analysis `provider_cache.v1` `source=dart` (`bizdoc_<rcept_no>`, `riskdoc_<rcept_no>`, `bizlist_<YYYYQn>_<cls>`, `corpcode_latest`) — read by `stock-analysis relations`, `segments` and `risk-factors --market KR` |
@@ -34,6 +35,7 @@ pub mod dart_ownership;
 pub mod dart_risk;
 pub mod dart_statements;
 pub mod finnhub_earnings;
+pub mod fred;
 pub mod finnhub_pass;
 pub mod finra_regsho;
 pub mod finra_shint;
