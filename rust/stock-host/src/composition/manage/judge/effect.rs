@@ -53,8 +53,9 @@ use super::super::{
     AccountGates, AddPrefix, Added, CancelReason, Cause, Decision, HoldEvidence, HoldReason,
     HumanSell, InstrumentGates, IssueContext, LADDER_LEG_PARTIAL, LAST_MINUTE, ManageError,
     ManageGates, ManageOutput, ManagedLot, ShortLeg, Work, absorb, absorb_noting, arms,
-    backoff_holds, cancel_first, emit_add, emit_exit, escalate, exit_backed_off, feed_price, hold,
-    hold_with, human_backed_off, observation, pm_link, reduce, withdrawable,
+    backoff_holds, cancel_first, cancel_first_frames, emit_add, emit_exit, escalate,
+    exit_backed_off, feed_price, hold, hold_with, human_backed_off, live_outbox_full, observation,
+    pm_link, reduce, withdrawable,
 };
 use super::request::{
     AddRequest, RaiseRequest, Request, RequestCtx, SellClass, SellOrigin, SellRequest,
@@ -700,6 +701,35 @@ fn gate(
     let sell_working = work.sell_working(lot);
     let human_sell_resting = work.human_sell_resting(lot);
     let human_buy_working = work.human_buy_working(lot);
+    // §9-5 (8th audit I1-A, gate g4l): a live account's request is held when the live link's room
+    // left this call cannot take the frames it sends if it passes. A sell sends its order — none
+    // when it binds to the exit already working (a person's command on a lot leaving: the
+    // effector's bind, `sell`), nor beside a working sell, where every other sell waits (g17p,
+    // g17d, g17). A protective sell behind a working one asks the resting reduces to cancel
+    // first (g17p, g17d) and its order follows once they are answered: the cancels are counted
+    // with that order, so they go only when the room takes the pair — never half of it. An add
+    // sends its buy, a raise nothing.
+    let live_room = work.live_room(&lot.account);
+    let frames = match &request {
+        _ if live_room.is_none() => 0,
+        Request::Sell(sell) => {
+            let binds = sell.human && lot.state.phase() == PositionPhase::Exiting;
+            if binds {
+                0
+            } else if !sell_working {
+                1
+            } else if sell.class == SellClass::Protective {
+                match cancel_first_frames(work, lot) {
+                    0 => 0,
+                    cancels => cancels.saturating_add(1),
+                }
+            } else {
+                0
+            }
+        }
+        Request::Add(_) => 1,
+        Request::Raise(_) => 0,
+    };
     let subject = Subject {
         state: GateState::Requested,
         event: Some("request".to_owned()),
@@ -721,6 +751,8 @@ fn gate(
             human_sell_resting: human_sell_resting.is_some(),
             human_buy_working: human_buy_working.is_some(),
             backoff: backoff.clone(),
+            live_room,
+            frames,
             request,
         };
         let lanes = LotLanes {
@@ -849,7 +881,7 @@ fn gate(
             detail: if reason == HoldReason::ReissueBackoff {
                 backoff
             } else if reason == HoldReason::LiveOutboxFull {
-                live_outbox_detail(&request, under.account)
+                live_outbox_detail(&request, live_room.unwrap_or(0), frames)
             } else if reason == HoldReason::HumanSellResting {
                 human_sell_resting.map(|resting| {
                     format!(
@@ -885,10 +917,11 @@ fn gate(
 }
 
 /// The escalation of a protective sell the live outbox still holds at its deadline (§9-5,
-/// lead 6e 10-14): the deadline's own sell held says why, once (its cause's episode, `hold`), so
-/// the desk is told rather than the sell waiting silently; a breach held before the deadline is
-/// a plain hold — its price arms the deadline.
-fn live_outbox_detail(request: &Request, account: &AccountGates) -> Option<String> {
+/// lead 6e 10-14): the deadline's own sell held says why — the room the live link had left,
+/// `room`, and the `frames` the sell needed — once (its cause's episode, `hold`), so the desk is
+/// told rather than the sell waiting silently; a breach held before the deadline is a plain hold
+/// — its price arms the deadline.
+fn live_outbox_detail(request: &Request, room: u64, frames: u64) -> Option<String> {
     match request {
         Request::Sell(SellRequest {
             origin: SellOrigin::Fallback,
@@ -898,7 +931,7 @@ fn live_outbox_detail(request: &Request, account: &AccountGates) -> Option<Strin
             "the protection deadline passed with the protective sell held: {} - it goes on the \
              first tick the live outbox has room; the broker-side backup stop stands, less the \
              shares a person's resting sell holds",
-            account.frames_held.as_deref().unwrap_or("LIVE_OUTBOX_FULL")
+            live_outbox_full(room, frames)
         )),
         _ => None,
     }

@@ -7259,6 +7259,17 @@ impl QuoteSource for MovingBook {
 /// stop line [`PERSON_STOP`], no playbook, open until `expires_at_ns` — its receipt and its
 /// handoff as [`person_order_command`] records them.
 fn person_entry_tp(rig: &Rig, command: &str, tp_line: Option<i64>, expires_at_ns: i64) {
+    person_entry_tp_on(rig, ACCOUNT, command, tp_line, expires_at_ns);
+}
+
+/// [`person_entry_tp`] on `account`: the handoff, its receipt and its row all name it.
+fn person_entry_tp_on(
+    rig: &Rig,
+    account: &str,
+    command: &str,
+    tp_line: Option<i64>,
+    expires_at_ns: i64,
+) {
     use stock_runtime::human::{HumanHandoff, HumanOrder, HumanOrderType, HumanTif};
     use stock_surface::{AccountId, CommandId};
 
@@ -7267,7 +7278,7 @@ fn person_entry_tp(rig: &Rig, command: &str, tp_line: Option<i64>, expires_at_ns
         command,
         &HumanHandoff::Entry {
             command_id: CommandId::new(command).expect("command id"),
-            account: AccountId::new(ACCOUNT).expect("account id"),
+            account: AccountId::new(account).expect("account id"),
             instrument_id: INSTRUMENT.to_owned(),
             quantity: fixed(PERSON_SHARES),
             order: HumanOrder {
@@ -7862,5 +7873,457 @@ fn the_planner_buys_no_instrument_a_person_holds() {
         )),
         PERSON_SHARES,
         "the person's lot keeps its shares"
+    );
+}
+
+// ── the live link's room (`plan/impl/STAGE-BOUNDARIES.md` §9-5, 8th audit I1-A) ─────────────
+
+/// The second Toss account the room cases plan beside [`LIVE`].
+const LIVE_TWO: &str = "KR-LIVE-2";
+
+fn live_key_of(account: &str) -> AccountKey {
+    AccountKey::new(account, MarketId::Kr).expect("a live account")
+}
+
+/// The live entry of `account` of the trigger: the Shadow entry's id suffixed with it.
+fn live_entry_of(account: &str) -> String {
+    format!("{}#{account}", shadow_entry())
+}
+
+/// Opens the ledger of each Toss account of `live` before the boot, as the deployment opens
+/// every account it declares.
+fn open_live_ledgers(rig: &mut Rig, live: &[&str]) {
+    for account in live {
+        rig.runtime()
+            .initialize_execution_account(
+                &live_key_of(account),
+                Money::new(OPENING, 0).unwrap(),
+                time(day(8, 50, 0)),
+            )
+            .expect("the live ledger opens");
+    }
+}
+
+/// Each Toss account of `live` admitted after the boot (`Runner::admit_live`), declared live with
+/// its ON terms and read ON — the single-execd world: without the live link their frames go to
+/// the rig's one execd (`DurableExecution::link_of`), which places, fills and acknowledges them.
+fn admit_live_accounts(rig: &mut Rig, live: &[&str]) {
+    let runtime = rig.runtime.as_mut().expect("runtime");
+    let runner = rig.runner.as_mut().expect("runner");
+    for account in live {
+        runner
+            .admit_live(
+                runtime,
+                RunnerLiveAccount {
+                    key: live_key_of(account),
+                    fees: fees(),
+                    order_notional_cap: Money::new(OPENING, 0).unwrap(),
+                    daily_new_risk_cap: Money::new(OPENING, 0).unwrap(),
+                },
+                time(day(8, 55, 0)),
+            )
+            .expect("the live account is admitted");
+    }
+    runtime.declare_live_accounts(live.iter().map(|account| (*account).to_owned()));
+    runtime.declare_live_on(
+        live.iter()
+            .map(|account| ((*account).to_owned(), live_declared())),
+    );
+    runtime.read_live_approvals_from(std::sync::Arc::new(ScriptedOn(true)));
+}
+
+/// The broker's answer for `account` at `at`, before a tick: its position of `held` shares with
+/// every order the venue took, and its cash — valid for a minute.
+fn live_truth(rig: &mut Rig, account: &str, held: i64, at: i64) {
+    let orders = rig.mirror();
+    rig.reconcile_account(account, held, orders, at);
+    rig.broker_cash_of(account, "TOSS", Quality::Healthy, OPENING, at);
+}
+
+/// A scripted Toss broker: every send gets `outcome`.
+struct LiveBroker(stock_host::execution::BrokerSubmitOutcome);
+
+impl stock_host::execution::BrokerAdapter for LiveBroker {
+    fn venue(&self) -> stock_execution::BrokerVenue {
+        stock_execution::BrokerVenue::Toss
+    }
+
+    fn admit(
+        &self,
+        _order: &stock_execution::OrderIntent,
+        _purpose: stock_position::Purpose,
+    ) -> std::result::Result<(), stock_host::execution::VenueDeny> {
+        Ok(())
+    }
+
+    fn payload(
+        &mut self,
+        order: &stock_execution::OrderIntent,
+    ) -> std::result::Result<Value, String> {
+        Ok(json!({"path": "/api/v1/orders", "body": {"quantity": order.qty().raw().to_string()}}))
+    }
+
+    fn submit(
+        &mut self,
+        _order: &stock_execution::OrderIntent,
+        _now_ns: i64,
+    ) -> stock_host::execution::BrokerSubmitOutcome {
+        self.0.clone()
+    }
+
+    fn cancel(
+        &mut self,
+        _record: &OrderRecord,
+        _now_ns: i64,
+    ) -> stock_host::execution::BrokerCancelOutcome {
+        stock_host::execution::BrokerCancelOutcome::Answered(Vec::new())
+    }
+}
+
+/// execd sends `account`'s live intent `intent` to a Toss broker that takes it (`ACK`), under the
+/// account's ON, the venue's account at the lots' `revision` (check 12); the frames settle.
+fn drive_live(rig: &mut Rig, account: &str, intent: &str, revision: u64, at: i64) {
+    let approval =
+        stock_execution::ApprovalEvidence::new(true, true, Some("owner")).for_account(account);
+    let mut broker = LiveBroker(stock_host::execution::BrokerSubmitOutcome::Accepted {
+        broker_order_id: stock_position::OrderId::new(format!("toss-{intent}")).unwrap(),
+        msg_cd: String::new(),
+        broker_org_no: None,
+    });
+    let mut view = ScriptAdapter::new(vec![Err("a live order is never simulated".into())]);
+    view.position_revision = revision;
+    rig.execd()
+        .drive_live_execution(
+            intent,
+            &mut view,
+            &mut broker,
+            &approval,
+            time(at),
+            CrashPoint::None,
+        )
+        .expect("driven");
+    rig.pump(at);
+}
+
+/// The Toss venue's notice that `intent` filled `shares` at `price_raw`; the frames settle.
+fn live_fill(rig: &mut Rig, intent: &str, fill: &str, shares: i64, price_raw: i64, at: i64) {
+    rig.execd()
+        .intake_execution(
+            &format!("toss-notice-{fill}"),
+            intent,
+            stock_execution::OrderEvent::Fill {
+                fill_id: FillId::new(format!("toss:{fill}")).unwrap(),
+                qty: qty(shares),
+                price: price(price_raw),
+                fee: Money::new(10, 0).unwrap(),
+            },
+            time(at),
+            CrashPoint::None,
+        )
+        .expect("the live fill");
+    rig.pump(at);
+}
+
+/// 8th audit I1-A: the live link's outbox has room for one frame — 63 of its 64 unacknowledged,
+/// the live execd absent — and the print below the stop breaches two live lots and the Shadow
+/// lot. The tick commits: the first live lot's protective sell takes the last frame, the second's
+/// is held `LIVE_OUTBOX_FULL` — its breach arming the protection deadline, the deadline's own sell
+/// escalated once — and the Shadow lot's exit goes out in the same tick on the primary link. No
+/// live frame past the room reaches the commit, so its backpressure check refuses nothing. The
+/// room the runner last stated to management is the one the commit left, none: management's exit
+/// (`pm:<lot>#<account>:<cause>:<ns>`, no account suffix at its end) is counted on its live
+/// account's link (`Runner::rooms`).
+///
+/// The rig has one execd: the entries are placed and filled through it before the live link opens
+/// (`DurableExecution::link_of`), and the 63 frames are a person's lapsed `NEW_ENTRY`s of a live
+/// account that the runtime hands to the live link (`pump_human`) and no execd acknowledges.
+#[test]
+fn a_live_link_with_room_for_one_frame_holds_the_second_live_sell_and_the_tick_commits() {
+    let lake = lake();
+    let mut rig = Rig::new(&lake.0);
+    open_live_ledgers(&mut rig, &[LIVE, LIVE_TWO]);
+    rig.boot(day(8, 55, 0));
+    admit_live_accounts(&mut rig, &[LIVE, LIVE_TWO]);
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        rig.tick(at);
+    }
+    let before = day(9, 15, 0) + NS / 2;
+    rig.reconcile(0, Vec::new(), before);
+    for account in [LIVE, LIVE_TWO] {
+        live_truth(&mut rig, account, 0, before);
+    }
+    let trigger = rig.tick(trigger_at());
+    let admitted = &trigger
+        .receipt
+        .as_ref()
+        .expect("the trigger committed")
+        .admitted;
+    for entry in [shadow_entry(), live_entry_of(LIVE), live_entry_of(LIVE_TWO)] {
+        assert!(
+            admitted.contains(&entry),
+            "{entry}: {admitted:?}\n{}",
+            explain(&rig)
+        );
+    }
+    rig.pump(trigger_at() + 100 * MS);
+    for (account, at) in [
+        (LIVE, trigger_at() + 200 * MS),
+        (LIVE_TWO, trigger_at() + 400 * MS),
+    ] {
+        let entry = live_entry_of(account);
+        drive_live(&mut rig, account, &entry, 0, at);
+        live_fill(
+            &mut rig,
+            &entry,
+            &format!("F-IN-{account}"),
+            SHARES,
+            10_560,
+            at + 100 * MS,
+        );
+    }
+    rig.drive(
+        &shadow_entry(),
+        &mut ScriptAdapter::filling_at("F-IN", 10_560, 10),
+        trigger_at() + 600 * MS,
+    );
+    rig.tick(day(9, 15, 2));
+    assert_eq!(rig.entry(), Some(EntryState::Active));
+    for account in [LIVE, LIVE_TWO] {
+        let held: Vec<i64> = rig
+            .runner()
+            .manage()
+            .lots()
+            .filter(|each| each.account().account_id() == account)
+            .map(|each| each.state().qty().raw())
+            .collect();
+        assert_eq!(held, [SHARES], "{account}'s lot holds its fill");
+    }
+
+    // The live link opens; 63 frames go out on it that no execd acknowledges.
+    let opened_at = day(9, 16, 0);
+    rig.runtime()
+        .enable_live_link(time(opened_at))
+        .expect("the live link opens");
+    for n in 0..63 {
+        person_entry_on(&rig, LIVE, &format!("cmd_lapsed_{n:02}"), day(9, 0, 0));
+    }
+    for step in 1..=8 {
+        rig.runtime()
+            .tick(time(opened_at + step * MS), Vec::new(), false)
+            .expect("the runtime hands the person's orders on");
+    }
+    assert_eq!(
+        rig.runtime().live_outbox_room().expect("the live room"),
+        Some(1),
+        "63 of the 64 frames unacknowledged"
+    );
+
+    // The breach: one live sell, one held, the Shadow exit — and the tick commits.
+    let breach = rig.tick(day(9, 20, 1));
+    assert!(
+        breach.refused.is_none(),
+        "the tick commits: {:?}",
+        breach.refused
+    );
+    let receipt = breach.receipt.as_ref().expect("the breach committed");
+    let lot = stock_host::composition::plan::entry_lot_id(&candidate(), trigger_at());
+    let exits = |suffix: &str| {
+        let prefix = format!("pm:{lot}{suffix}:");
+        receipt
+            .admitted
+            .iter()
+            .filter(|id| id.starts_with(&prefix))
+            .count()
+    };
+    assert_eq!(
+        (
+            exits(""),
+            exits(&format!("#{LIVE}")),
+            exits(&format!("#{LIVE_TWO}"))
+        ),
+        (1, 1, 0),
+        "the Shadow lot's exit and the first live lot's, none past the live room: {:?}",
+        receipt.admitted
+    );
+    assert_eq!(receipt.admitted.len(), 2, "{:?}", receipt.admitted);
+    assert!(
+        breach
+            .escalations
+            .iter()
+            .all(|escalation| escalation.reason != HoldReason::LiveOutboxFull),
+        "the breach's own hold is a plain one: {:?}",
+        breach.escalations
+    );
+    assert_eq!(
+        rig.count("SELECT count(*) FROM manage_hold_record WHERE reason = 'LIVE_OUTBOX_FULL'"),
+        1,
+        "the second live lot's sell is held once"
+    );
+    let held = rig
+        .runner()
+        .manage()
+        .lots()
+        .find(|each| each.account().account_id() == LIVE_TWO)
+        .map(|each| each.position_id().to_owned())
+        .expect("the second live lot");
+    assert!(
+        rig.runner()
+            .manage()
+            .lot(&held)
+            .and_then(|each| each.state().protection_due_ns())
+            .is_some(),
+        "the held breach arms the protection deadline"
+    );
+    assert_eq!(
+        rig.runtime().live_outbox_room().expect("the live room"),
+        Some(0),
+        "the first live lot's sell took the last frame"
+    );
+    assert_eq!(
+        rig.runner().manage().live_room().map(|room| room.frames),
+        Some(0),
+        "the room last stated to management: the live exit counted on its account's link"
+    );
+
+    // The deadline: the held lot's own sell is held too, and escalated once.
+    let deadline = rig.tick(day(9, 20, 3));
+    assert!(deadline.refused.is_none(), "{:?}", deadline.refused);
+    let escalated: Vec<_> = deadline
+        .escalations
+        .iter()
+        .filter(|escalation| escalation.reason == HoldReason::LiveOutboxFull)
+        .collect();
+    let [escalation] = escalated.as_slice() else {
+        panic!(
+            "one LIVE_OUTBOX_FULL escalation: {:?}",
+            deadline.escalations
+        );
+    };
+    assert_eq!(escalation.position_id, held);
+    assert_eq!(
+        escalation.cause,
+        stock_host::composition::manage::Cause::ProtectionDeadline
+    );
+    assert!(
+        escalation.detail.contains("protection deadline passed")
+            && escalation.detail.contains("takes 0 more frame(s)"),
+        "{escalation:?}"
+    );
+    let after = rig.tick(day(9, 20, 4));
+    assert!(
+        after
+            .escalations
+            .iter()
+            .all(|escalation| escalation.reason != HoldReason::LiveOutboxFull),
+        "escalated once: {:?}",
+        after.escalations
+    );
+}
+
+/// 8th audit I1-A (`Runner::rooms`): a cancel management sends for a live lot is counted on that
+/// lot's account's link — its id, `pm:<lot>#<account>:HUMAN_TP:<ns>`, ends in no account suffix,
+/// which the earlier suffix test missed, so the live room it left was over-stated by one. A
+/// person's `LIMIT` buy on the live account with a take-profit line, placed and filled at 09:05;
+/// at 09:06 the bid at the line sends the touch order, which the venue acknowledges — all through
+/// the rig's one execd before the live link opens (`DurableExecution::link_of`). The live link
+/// then opens, its outbox empty. At 09:08 the bid a tick under the line withdraws the touch
+/// order: the cancel travels the live link (63 of 64 frames left), and the room the runner states
+/// to management after its step is the same 63.
+#[test]
+fn a_management_cancel_of_a_live_lot_is_counted_on_the_live_link() {
+    use stock_host::composition::human::{HUMAN_ORDER_ISSUED, lot_of_entry_intent};
+
+    const TAKING: &str = "cmd_live_person_taking_profit";
+    let lake = lake();
+    let mut rig = Rig::with_human(&lake.0);
+    let bid = Rc::new(Cell::new(PERSON_TP));
+    let mut config = rig.config();
+    config.quotes = Box::new(MovingBook {
+        bid: Rc::clone(&bid),
+    });
+    open_live_ledgers(&mut rig, &[LIVE]);
+    rig.boot_with(config, day(8, 55, 0))
+        .expect("the runner boots");
+    admit_live_accounts(&mut rig, &[LIVE]);
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        rig.tick(at);
+    }
+
+    // 09:05: the person's buy, taking profit at the line, issued and filled whole.
+    let placed_at = day(9, 5, 0);
+    person_entry_tp_on(&rig, LIVE, TAKING, Some(PERSON_TP), day(15, 30, 0));
+    live_truth(&mut rig, LIVE, 0, placed_at - NS / 2);
+    let report = rig.tick(placed_at);
+    let issued = resolved(&rig, TAKING);
+    assert_eq!(
+        (issued.resolution.as_str(), issued.code.as_deref()),
+        ("ISSUED", Some(HUMAN_ORDER_ISSUED)),
+        "{issued:?}\n{report:?}"
+    );
+    rig.pump(placed_at + 100 * MS);
+    drive_live(&mut rig, LIVE, &issued.cause, 0, placed_at + 200 * MS);
+    live_fill(
+        &mut rig,
+        &issued.cause,
+        "F-PERSON-LIVE",
+        PERSON_SHARES,
+        PERSON_LIMIT,
+        placed_at + 300 * MS,
+    );
+    assert_eq!(order_state(&rig, &issued.cause), ["FILLED"]);
+
+    // 09:06: the bid at the line — the touch order, acknowledged at the venue.
+    let rests_at = day(9, 6, 0);
+    live_truth(&mut rig, LIVE, PERSON_SHARES, rests_at - NS / 2);
+    let report = rig.tick(rests_at);
+    let lot = lot_of_entry_intent(&issued.cause).expect("an entry's lot");
+    let tp = format!("pm:{lot}:HUMAN_TP:{rests_at}");
+    assert_eq!(
+        report
+            .receipt
+            .as_ref()
+            .expect("the tick committed")
+            .admitted,
+        [tp.clone()],
+        "{report:?}"
+    );
+    rig.pump(rests_at + 100 * MS);
+    let revision = rig.lot_revision();
+    drive_live(&mut rig, LIVE, &tp, revision, rests_at + 200 * MS);
+    assert_eq!(order_state(&rig, &tp), ["ACK"], "the touch order rests");
+
+    // The live link opens, its outbox empty.
+    rig.runtime()
+        .enable_live_link(time(rests_at + 300 * MS))
+        .expect("the live link opens");
+    assert_eq!(
+        rig.runtime().live_outbox_room().expect("the live room"),
+        Some(64)
+    );
+
+    // 09:08: the bid a tick under the line withdraws the touch order on the live link.
+    bid.set(PERSON_TP - 10);
+    let left_at = day(9, 8, 0);
+    live_truth(&mut rig, LIVE, PERSON_SHARES, left_at - NS / 2);
+    let report = rig.tick(left_at);
+    assert!(report.refused.is_none(), "{:?}", report.refused);
+    assert!(
+        !report.exits_first && !report.catching_up,
+        "a deciding tick: {report:?}"
+    );
+    assert_eq!(
+        report.receipt.as_ref().expect("the tick committed").cancels,
+        [tp.clone()],
+        "the touch order's cancel: {report:?}"
+    );
+    assert_eq!(
+        rig.runtime().live_outbox_room().expect("the live room"),
+        Some(63),
+        "the cancel travels the live link"
+    );
+    assert_eq!(
+        rig.runner().manage().live_room().map(|room| room.frames),
+        Some(63),
+        "the room stated after management's step counts the cancel on the lot's live account"
     );
 }

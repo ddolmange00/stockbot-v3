@@ -1464,7 +1464,7 @@ note = "the host is draining: only protective exits are admitted"
 name = "account_frames_held"
 unknown = "skip"
 owner = "de"
-note = "the account's frames are held: a live account while the live execd's outbox takes no frame (AccountGates::frames_held, STAGE-BOUNDARIES 9-5); false for an entry, which its link's room holds"
+note = "the account's frames are held: a live account's request whose frames - its order (none when it binds to the working exit or waits behind a working sell), and with it a protective sell's cancels it asks first - the live link's room left this tick cannot take (ManageRuntime::set_live_room, STAGE-BOUNDARIES 9-5, 8th audit I1-A); false for an entry, which its link's room holds"
 
 [[predicate]]
 name = "new_risk_blocked"

@@ -63,6 +63,7 @@ use stock_features::{DisclosureFeed, DisclosureSource, ExtendedMinute, ExtendedT
 use stock_host::composition::extended_tape::{KRX_AFTER, NXT_AFTER};
 use stock_host::composition::manage::ExtendedMark;
 use stock_host::composition::manage::HumanSell;
+use stock_host::composition::manage::LiveFrameRoom;
 use stock_host::composition::manage::{
     AccountGates, CancelReason, CandidateMove, Cause, ENTRY_UNFILLED, EntryOpening, ExecutionFact,
     ForecastContext, HoldEvidence, HoldReason, InstrumentGates, LotSnapshot, ManageBatch,
@@ -487,7 +488,6 @@ impl Harness {
                         unquoted_adds: false,
                         order_capable: true,
                         extended_orders: true,
-                        frames_held: None,
                         live_caps: None,
                     },
                 )]),
@@ -5495,6 +5495,75 @@ fn no_structural_add_without_a_new_high() {
     assert!(plans(&below).is_empty() && held(&below).is_empty());
 }
 
+/// 8th audit part B LOW (de 22fbed432, lead 6e 10-15): a machine add is held to the pair's other
+/// lots, as a person's add and entry are. [`pyramid_lot`]'s lot with a second lot of the same
+/// account and instrument opened beside it, both raised to 1,502 on [`RAISE_BAR`]; at 09:31 a
+/// person raises the second lot's stop to 1,542 under the 1,543 mark — the price the structural
+/// add would buy at. On [`ADD_BAR`] (judged lot by lot, the adding lot first) the add is asked
+/// and held `ADD_REFUSED` naming the second lot, `BELOW_INVALIDATION`: no buy at or under the
+/// line that invalidates another lot of the pair. The second lot's breach of its 1,542 on the
+/// same bar sells it whole — the protective path meets no pair check.
+#[test]
+fn a_machine_add_is_held_to_the_other_lots_of_its_pair() {
+    let (mut h, adding) = ladder_lot("PYR_PAIR_A");
+    let other = h.open(
+        &LADDER,
+        Open {
+            structure_lo: Some(1_450),
+            ..Open::parity("PYR_PAIR_B")
+        },
+    );
+    h.fill_entry(&other);
+    open_gates(&mut h, INSTRUMENT);
+    add_geometry(&mut h);
+    let raise = h.bar(7, 1, RAISE_BAR);
+    assert!(plans(&raise).is_empty(), "{:?}", raise.outputs);
+    for lot in [&adding, &other] {
+        assert_eq!(h.state(lot).stop(), Some(price(1_502)));
+    }
+    let at = h.at(7, "09:31:00");
+    h.mark(INSTRUMENT, at, 1_543);
+    let (_, raised) = h.stop_raise(&other, 1_542, at + NS);
+    assert!(
+        matches!(raised, StopRaiseOutcome::Raised { .. }),
+        "{raised:?}"
+    );
+
+    let add = h.bar(7, 2, ADD_BAR);
+    assert_eq!(
+        held(&add),
+        vec![(
+            adding.position_id.clone(),
+            Cause::Rule(Rule::Pyramid),
+            HoldReason::AddRefused
+        )],
+        "{:?}",
+        add.outputs
+    );
+    let [(reason, detail)] = details(&add).try_into().expect("one hold with its detail");
+    assert_eq!(reason, HoldReason::AddRefused);
+    assert!(
+        detail.starts_with("BELOW_INVALIDATION: ")
+            && detail.contains(&other.position_id)
+            && detail.contains("stop 1542"),
+        "{detail}"
+    );
+    let sold: Vec<_> = plans(&add)
+        .into_iter()
+        .map(|(position, cause, plan)| (position, cause, sell(&plan)))
+        .collect();
+    assert_eq!(
+        sold,
+        vec![(
+            other.position_id.clone(),
+            Cause::Rule(Rule::ProtectiveStop),
+            (Purpose::ProtectiveExit, 100, None)
+        )],
+        "no buy; the other lot's protective sell: {:?}",
+        add.outputs
+    );
+}
+
 /// MUST-FIX 1 (2026-10-04 audit): the calls of one decision instant share the
 /// account's free cash. Two lots' adds on the same bar close, cash for one:
 /// the first goes out, the second holds `CASH_SHORT` — and the third lot's
@@ -8613,19 +8682,26 @@ fn a_zone_breakout_is_a_scenario_revision_on_the_tape_and_replays_to_the_same_li
 /// The live account the §9-5 cases hold the frames of, beside [`ACCOUNT`].
 const LIVE: &str = "KR-LIVE-1";
 
-/// What the runner states of a live account while the live execd's outbox takes no frame.
-fn live_full() -> Option<String> {
-    Some("LIVE_OUTBOX_FULL: the live execd's outbox takes no frame now".to_owned())
+/// What the runner states of the live link while its outbox takes `frames` more this tick
+/// (`ManageRuntime::set_live_room`): `accounts` travel it.
+fn live_room(accounts: &[&str], frames: u64) -> Option<LiveFrameRoom> {
+    Some(LiveFrameRoom {
+        accounts: accounts
+            .iter()
+            .map(|account| (*account).to_owned())
+            .collect(),
+        frames,
+    })
 }
 
-/// §9-5 (lead 6e 10-14, gate g4l): a lot of an account whose frames are held — a live account
-/// while the live execd's outbox takes none. Its protective sell on a breach is held
-/// `LIVE_OUTBOX_FULL` and sends no frame; the breach's price still arms the protection deadline;
-/// the sell goes on the first mark with room.
+/// §9-5 (lead 6e 10-14, gate g4l): a lot of an account whose frames travel the live link while
+/// its outbox takes none. Its protective sell on a breach is held `LIVE_OUTBOX_FULL` and sends
+/// no frame; the breach's price still arms the protection deadline; the sell goes on the first
+/// mark with room.
 #[test]
 fn a_full_live_outbox_holds_the_protective_sell_until_it_has_room() {
     let (mut h, lot) = parity();
-    h.account().frames_held = live_full();
+    h.manage.set_live_room(live_room(&[ACCOUNT], 0));
     let at = h.at(0, "10:00:00");
     let breach = h.mark(INSTRUMENT, at, 1_390);
     assert!(plans(&breach).is_empty(), "no frame on a full link");
@@ -8642,7 +8718,7 @@ fn a_full_live_outbox_holds_the_protective_sell_until_it_has_room() {
         Some(at + NS),
         "the held breach arms the deadline"
     );
-    h.account().frames_held = None;
+    h.manage.set_live_room(None);
     let room = h.mark(INSTRUMENT, at + NS / 2, 1_389);
     assert_eq!(
         sell(&only_plan(&room).1),
@@ -8652,16 +8728,15 @@ fn a_full_live_outbox_holds_the_protective_sell_until_it_has_room() {
 }
 
 /// §9-5 g4l (audit #3 MED-3): a cancel is a frame. A live account's kill withdraws its resting
-/// buy with one; while the account's frames are held (`ManageRuntime::hold_frames`) the cancel
-/// waits, still wanted — no frame to refuse the tick with, the lot held `LIVE_OUTBOX_FULL` under
+/// buy with one; while the live link's outbox takes none (`ManageRuntime::set_live_room`) the
+/// cancel waits, still wanted — no frame to refuse the tick with, the lot held `LIVE_OUTBOX_FULL` under
 /// `KILL` once, the kill applied all the same — and goes, once, at the first call with room.
 #[test]
 fn a_full_live_outbox_holds_the_kills_reap_cancel_until_it_has_room() {
     let mut h = Harness::new(&CANONICAL);
     let resting = h.open(&CANONICAL, Open::parity("RESTING"));
     h.submit(&resting.entry, h.at(0, "09:00:02"));
-    h.manage
-        .hold_frames([(ACCOUNT.to_owned(), live_full().expect("held"))]);
+    h.manage.set_live_room(live_room(&[ACCOUNT], 0));
     let killed = h.kill(h.at(0, "10:00:00"));
     assert!(cancels(&killed).is_empty(), "no frame on a full link");
     assert_eq!(
@@ -8685,7 +8760,7 @@ fn a_full_live_outbox_holds_the_kills_reap_cancel_until_it_has_room() {
     let still = h.clock(h.at(0, "10:00:01"));
     assert!(cancels(&still).is_empty(), "still held");
     assert!(!full(&still), "held once: {:?}", still.outputs);
-    h.manage.hold_frames(std::iter::empty());
+    h.manage.set_live_room(None);
     let room = h.clock(h.at(0, "10:00:02"));
     assert_eq!(
         cancels(&room),
@@ -8704,7 +8779,7 @@ fn a_full_live_outbox_holds_the_kills_reap_cancel_until_it_has_room() {
 #[test]
 fn a_protective_sell_the_live_outbox_holds_past_its_deadline_is_escalated() {
     let (mut h, lot) = parity();
-    h.account().frames_held = live_full();
+    h.manage.set_live_room(live_room(&[ACCOUNT], 0));
     let at = h.at(0, "10:00:00");
     h.mark(INSTRUMENT, at, 1_390);
     assert_eq!(h.state(&lot).protection_due_ns(), Some(at + NS));
@@ -8743,7 +8818,7 @@ fn a_protective_sell_the_live_outbox_holds_past_its_deadline_is_escalated() {
         "escalated once: {:?}",
         again.outputs
     );
-    h.account().frames_held = None;
+    h.manage.set_live_room(None);
     let room = h.clock(at + 3 * NS);
     let (cause, plan) = only_plan(&room);
     assert_eq!(cause, Cause::ProtectionDeadline);
@@ -8753,16 +8828,17 @@ fn a_protective_sell_the_live_outbox_holds_past_its_deadline_is_escalated() {
 /// §9-5 (lead 6e 10-14): a full live outbox holds the live account's frames alone. On one mark
 /// the Shadow account's lot sells and the live account's lot of the same instrument is held, so
 /// the tick the runner commits carries the Shadow sell and no live frame to refuse it with.
+///
+/// Room 0 is also what the runner states of an open live link whose outbox room reads none
+/// (`Runner::rooms`, 8th audit I1-A): no separate rule holds a live account whose execd is down
+/// or absent — while its link has room its frames queue in the outbox, and the live execd's
+/// preflight judges each one when it is delivered (`drive_live`, at the drive's instant).
 #[test]
 fn a_full_live_outbox_never_holds_another_accounts_sell() {
     let (mut h, shadow) = parity();
     let live = h.open_in(LIVE, &CANONICAL, Open::parity("LIVE"));
     h.fill_entry(&live);
-    h.gates
-        .accounts
-        .get_mut(LIVE)
-        .expect("the live account's gates")
-        .frames_held = live_full();
+    h.manage.set_live_room(live_room(&[LIVE], 0));
     let at = h.at(0, "10:00:00");
     let breach = h.mark(INSTRUMENT, at, 1_390);
     let sold: Vec<(String, Purpose)> = plans(&breach)
@@ -8781,6 +8857,226 @@ fn a_full_live_outbox_never_holds_another_accounts_sell() {
             Cause::Rule(Rule::ProtectiveStop),
             HoldReason::LiveOutboxFull
         )]
+    );
+}
+
+/// §9-5 g4l (8th audit I1-A): a protective sell behind a person's resting reduce asks the
+/// reduce's cancel first (g17p) — with the sell it makes way for, two frames. A live link with
+/// room for one holds the request whole, `LIVE_OUTBOX_FULL`: no cancel, no sell, no half of the
+/// pair, the breach still arming the deadline and the room untouched. With room for both, the
+/// cancel goes and the sell waits for its answer (`EXIT_WORKING`), the room down by the one
+/// frame sent.
+#[test]
+fn a_live_room_short_of_a_cancel_first_pair_holds_the_protective_sell_whole() {
+    let (mut h, lot) = parity();
+    let (_, resting) = resting_reduce(&mut h, &lot, h.at(0, "09:30:00"));
+    h.manage.set_live_room(live_room(&[ACCOUNT], 1));
+    let at = h.at(0, "10:00:00");
+    let breach = h.mark(INSTRUMENT, at, 1_390);
+    assert!(plans(&breach).is_empty(), "no sell");
+    assert!(
+        cancels(&breach).is_empty(),
+        "no cancel without the room for the sell it makes way for"
+    );
+    assert_eq!(
+        held(&breach),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::ProtectiveStop),
+            HoldReason::LiveOutboxFull
+        )]
+    );
+    assert_eq!(
+        h.state(&lot).protection_due_ns(),
+        Some(at + NS),
+        "the held breach arms the deadline"
+    );
+    assert_eq!(
+        h.manage.live_room().map(|live| live.frames),
+        Some(1),
+        "nothing taken"
+    );
+
+    h.manage.set_live_room(live_room(&[ACCOUNT], 2));
+    let room = h.mark(INSTRUMENT, at + NS / 2, 1_389);
+    assert!(
+        plans(&room).is_empty(),
+        "the sell waits for the cancel's answer"
+    );
+    assert_eq!(
+        cancels(&room),
+        vec![(resting.clone(), CancelReason::ProtectCancelFirst)]
+    );
+    assert_eq!(
+        held(&room),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::ProtectiveStop),
+            HoldReason::ExitWorking
+        )]
+    );
+    assert_eq!(
+        h.manage.live_room().map(|live| live.frames),
+        Some(1),
+        "the cancel took one frame"
+    );
+}
+
+/// §9-5 g4l (8th audit I1-A, the runner's tick as management's calls): the live link's room is
+/// shared by every call of a tick — what one call sends is gone for the next. With room for one
+/// frame (63 of 64 unacknowledged), a live lot's breach on one instrument sells; the other live
+/// lot's breach, on another instrument in the next call, is held `LIVE_OUTBOX_FULL` — its breach
+/// arming the deadline, the deadline's own sell escalated once — while the Shadow lot of that
+/// instrument sells in the same call: the Shadow account's frames are not the live link's, so
+/// the tick carries no frame past the live room to be refused with. The held sell goes on the
+/// first call with room.
+#[test]
+fn the_live_room_is_shared_by_a_ticks_calls_and_holds_no_shadow_sell() {
+    let mut h = Harness::new(&CANONICAL);
+    let first = h.open_in(LIVE, &CANONICAL, Open::parity("LIVE_A"));
+    let second = h.open_in(
+        LIVE,
+        &CANONICAL,
+        Open {
+            instrument: OTHER,
+            ..Open::parity("LIVE_B")
+        },
+    );
+    let shadow = h.open(
+        &CANONICAL,
+        Open {
+            instrument: OTHER,
+            ..Open::parity("SHADOW")
+        },
+    );
+    h.fill_entry(&first);
+    h.fill_entry(&second);
+    h.fill_entry(&shadow);
+    h.manage.set_live_room(live_room(&[LIVE], 1));
+    let at = h.at(0, "10:00:00");
+    let sold = |batch: &ManageBatch| -> Vec<(String, Purpose)> {
+        plans(batch)
+            .into_iter()
+            .map(|(position, _, plan)| (position, sell(&plan).0))
+            .collect()
+    };
+
+    let one = h.mark(INSTRUMENT, at, 1_390);
+    assert_eq!(
+        sold(&one),
+        [(first.position_id.clone(), Purpose::ProtectiveExit)],
+        "the first live breach takes the last frame"
+    );
+    assert_eq!(
+        h.manage.live_room().map(|live| live.frames),
+        Some(0),
+        "gone for the next call"
+    );
+
+    let two = h.mark(OTHER, at, 1_390);
+    assert_eq!(
+        sold(&two),
+        [(shadow.position_id.clone(), Purpose::ProtectiveExit)],
+        "the Shadow lot sells in the same call"
+    );
+    assert_eq!(
+        held(&two),
+        vec![(
+            second.position_id.clone(),
+            Cause::Rule(Rule::ProtectiveStop),
+            HoldReason::LiveOutboxFull
+        )]
+    );
+    assert_eq!(
+        h.state(&second).protection_due_ns(),
+        Some(at + NS),
+        "the held breach arms the deadline"
+    );
+
+    let escalations = |batch: &ManageBatch| -> Vec<String> {
+        batch
+            .outputs
+            .iter()
+            .filter_map(|output| match output {
+                ManageOutput::Held {
+                    position_id,
+                    cause: Cause::ProtectionDeadline,
+                    reason: HoldReason::LiveOutboxFull,
+                    detail: Some(detail),
+                    ..
+                } if *position_id == second.position_id => Some(detail.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let deadline = h.clock(at + NS + 1);
+    let escalated = escalations(&deadline);
+    assert_eq!(escalated.len(), 1, "{:?}", deadline.outputs);
+    assert!(
+        escalated[0].contains("protection deadline passed")
+            && escalated[0].contains("LIVE_OUTBOX_FULL")
+            && escalated[0].contains("takes 0 more frame(s)"),
+        "{}",
+        escalated[0]
+    );
+    let again = h.clock(at + 2 * NS);
+    assert!(escalations(&again).is_empty(), "escalated once");
+    assert!(
+        !plans(&again)
+            .iter()
+            .any(|(position, _, _)| *position == second.position_id),
+        "still held"
+    );
+
+    h.manage.set_live_room(live_room(&[LIVE], 1));
+    let room = h.clock(at + 3 * NS);
+    let went: Vec<(Cause, Purpose)> = plans(&room)
+        .into_iter()
+        .filter(|(position, _, _)| *position == second.position_id)
+        .map(|(_, cause, plan)| (cause, sell(&plan).0))
+        .collect();
+    assert_eq!(
+        went,
+        [(Cause::ProtectionDeadline, Purpose::ProtectiveExit)],
+        "the first call with room"
+    );
+}
+
+/// §9-5 (8th audit I1-A): a person's add passes no gate table, so management reads the live
+/// link's room for it itself — none left, it waits `LIVE_OUTBOX_FULL` (its TTL permitting, as the
+/// runner's door holds an order whose link took no frame), nothing sent and the 1R as it was;
+/// with room for its frame it goes, and the room is down by one.
+#[test]
+fn a_persons_add_waits_for_the_live_links_room() {
+    let (mut h, lot) = parity();
+    open_gates(&mut h, INSTRUMENT);
+    let at = h.at(0, "10:00:00");
+    h.mark(INSTRUMENT, at, 1_560);
+    h.manage.set_live_room(live_room(&[ACCOUNT], 0));
+    let (batch, outcome) = h.human_add(&person_add(&lot, 50, 1_560), at + NS);
+    assert!(plans(&batch).is_empty(), "nothing sent");
+    let HumanAddOutcome::Waits { code, detail } = outcome else {
+        panic!("the add waits for the live link's room");
+    };
+    assert_eq!(code, "LIVE_OUTBOX_FULL");
+    assert!(detail.contains("takes 0 more frame(s)"), "{detail}");
+    assert_eq!(
+        h.state(&lot).initial_risk_1r(),
+        won(10_000),
+        "nothing raised"
+    );
+
+    h.manage.set_live_room(live_room(&[ACCOUNT], 1));
+    let (batch, outcome) = h.human_add(&person_add(&lot, 50, 1_560), at + 2 * NS);
+    sent_add(outcome);
+    assert_eq!(
+        order_of(&only_plan(&batch).1),
+        (Side::Buy, 50, Some(1_560), Purpose::Add)
+    );
+    assert_eq!(
+        h.manage.live_room().map(|live| live.frames),
+        Some(0),
+        "the add took its frame"
     );
 }
 
