@@ -452,7 +452,7 @@ pub fn pnl_sample(snapshot: &StoredSnapshot) -> Option<(String, Value)> {
 pub struct UsdKrw {
     /// The rate.
     pub rate: PyDec,
-    /// `market_time_utc`, when Yahoo gave one.
+    /// The source's as-of instant (RFC 3339 UTC), when it gave one.
     pub as_of: Option<String>,
 }
 
