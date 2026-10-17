@@ -4,10 +4,10 @@
 //! stock-filings treasury-yields --data-root <data> [--years 2026,2025] [--dry-run]
 //!     (U.S. Treasury daily par yield curve, 13 tenors 1 Mo–30 Yr -> features.v1 MKT:US
 //!      us_rate_ust_<tenor>; default the current UTC year; one keyless call per year)
-//! stock-filings fred-series --data-root <data> [--dry-run]
-//!     (FRED keyless series of the desk's macro panel — broad dollar, WTI, Brent, bitcoin,
-//!      copper — -> features.v1 MKT:US us_macro_*; one call per series, the whole history, a
-//!      series that fails is reported and the others still commit)
+//! stock-filings public-macro --data-root <data> [--dry-run]
+//!     (public-domain macro series of the desk's macro panel — Fed H.10 dollar indices and
+//!      EUR/JPY/CNY/KRW, EIA WTI and Brent spot — -> features.v1 MKT:US us_macro_*; one call per
+//!      source, a source that fails is reported and the others still commit)
 //! stock-filings finra-shint --data-root <data> [--days 45] [--dry-run]
 //!     (FINRA Equity Short Interest: the settlement dates of the public list within --days, each
 //!      date's public file -> features.v1 market=US/scope=INSTRUMENT/set=us_shint, the symbols
@@ -167,7 +167,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 const USAGE: &str = "stock-filings treasury-yields --data-root <data> [--years 2026,2025] \
-                     [--dry-run] | stock-filings fred-series --data-root <data> [--dry-run] | stock-filings finra-shint --data-root <data> [--days 45] \
+                     [--dry-run] | stock-filings public-macro --data-root <data> [--dry-run] | stock-filings finra-shint --data-root <data> [--days 45] \
                      [--dry-run] | stock-filings finra-regsho --data-root <data> [--days 14] \
                      [--dry-run] | stock-filings official-records --data-root <data> \
                      [--env-file <env>] [--symbols-file <file>] [--max-calls 900] \
@@ -221,7 +221,7 @@ fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("treasury-yields") => treasury_yields(args),
-        Some("fred-series") => fred_series(args),
+        Some("public-macro") => public_macro(args),
         Some("finra-shint") => finra(args, false),
         Some("official-records") => official_records(args),
         Some("finra-regsho") => finra(args, true),
@@ -653,9 +653,9 @@ fn treasury_yields(mut args: impl Iterator<Item = String>) -> ExitCode {
     }
 }
 
-/// `fred-series` (module doc): every series of `stock_filings::fred::SERIES`; exit 0 when all
-/// read and committed, 2 when a series failed (the others committed), 3 on a lake error.
-fn fred_series(mut args: impl Iterator<Item = String>) -> ExitCode {
+/// `public-macro` (module doc): every source of `stock_filings::public_macro`; exit 0 when all
+/// read and committed, 2 when a source failed (the others committed), 3 on a lake error.
+fn public_macro(mut args: impl Iterator<Item = String>) -> ExitCode {
     let (mut data_root, mut dry_run) = (None::<PathBuf>, false);
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -675,10 +675,13 @@ fn fred_series(mut args: impl Iterator<Item = String>) -> ExitCode {
         Ok(runtime) => runtime,
         Err(code) => return code,
     };
-    let results = match runtime.block_on(stock_filings::fred::fetch()) {
+    let results = match runtime.block_on(stock_filings::public_macro::fetch()) {
         Ok(results) => results,
         Err(why) => {
-            println!("{}", serde_json::json!({"producer": "fred-series", "error": why}));
+            println!(
+                "{}",
+                serde_json::json!({"producer": "public-macro", "error": why})
+            );
             return ExitCode::from(2);
         }
     };
@@ -690,36 +693,40 @@ fn fred_series(mut args: impl Iterator<Item = String>) -> ExitCode {
         match result {
             Ok(values) => {
                 series_json.push(serde_json::json!({
-                    "series": series, "values": values.len(),
+                    "source": series, "values": values.len(),
                     "last": values.last().map(|(d, _, v)| format!("{d} {v}")),
                 }));
                 observations.extend(values);
             }
             Err(why) => {
                 failed = true;
-                series_json.push(serde_json::json!({"series": series, "error": why}));
+                series_json.push(serde_json::json!({"source": series, "error": why}));
             }
         }
     }
     let features_root = data_root.join("lake").join("features");
-    match stock_filings::fred::commit(&features_root, &observations, received, dry_run) {
+    match stock_filings::public_macro::commit(&features_root, &observations, received, dry_run) {
         Ok(writes) => {
             println!(
                 "{}",
                 serde_json::json!({
-                    "producer": "fred-series", "series": series_json, "dry_run": dry_run,
+                    "producer": "public-macro", "sources": series_json, "dry_run": dry_run,
                     "partitions": writes.iter().map(|w| serde_json::json!({
                         "partition": w.partition, "added": w.added, "reobserved": w.reobserved,
                         "conflicts": w.conflicts, "generation": w.generation,
                     })).collect::<Vec<_>>(),
                 })
             );
-            if failed { ExitCode::from(2) } else { ExitCode::SUCCESS }
+            if failed {
+                ExitCode::from(2)
+            } else {
+                ExitCode::SUCCESS
+            }
         }
         Err(why) => {
             println!(
                 "{}",
-                serde_json::json!({"producer": "fred-series", "series": series_json, "lake_error": why})
+                serde_json::json!({"producer": "public-macro", "sources": series_json, "lake_error": why})
             );
             ExitCode::from(3)
         }

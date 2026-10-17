@@ -2,8 +2,8 @@
 //! §1, lead 46 2026-10-14) and the desk's macro panel (`plan/impl/DESK-1018.md` §5.5, f1 2026-10-18)
 //! — the U.S. Treasury's Daily Treasury Par Yield Curve Rates, the primary source, keyless — into
 //! `features.v1` `MKT:US` `us_rate_ust_<tenor>` (`STAT`, percent), one feature per tenor of
-//! [`TENORS`]. `us_rate_ust_10y` keeps its id (the company report reads it). FRED `DGS10` /
-//! `DGS2` republish the same series and are the stated fallback only.
+//! [`TENORS`]. `us_rate_ust_10y` keeps its id (the company report reads it). FRED republishes the same
+//! series but is not used (its terms forbid storing its content, `crate::public_macro`).
 //!
 //! The source: one CSV per calendar year,
 //! `https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/<YYYY>/all?type=daily_treasury_yield_curve&field_tdr_date_value=<YYYY>&page&_format=csv`

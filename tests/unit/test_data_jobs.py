@@ -734,10 +734,10 @@ def test_open_data_regsho_runs_the_rust_producer(in_process):
 
 
 @pytest.mark.parametrize(
-    ("phase", "command"), [("us_treasury", "treasury-yields"), ("us_fred", "fred-series")]
+    ("phase", "command"), [("us_treasury", "treasury-yields"), ("us_macro", "public-macro")]
 )
 def test_open_data_macro_phases_run_the_rust_producer(in_process, phase, command):
-    """us_treasury / us_fred = ``stock-filings treasury-yields`` / ``fred-series`` (DESK-1018 §5.5, f1 2026-10-18):
+    """us_treasury / us_macro = ``stock-filings treasury-yields`` / ``public-macro`` (DESK-1018 §5.5, f1 2026-10-18):
     keyless, no names, the data root and the dry run as given, the child's exit code the phase's."""
     module = _load("open_data")
     calls: list = []

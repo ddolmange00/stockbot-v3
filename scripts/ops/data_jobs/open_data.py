@@ -17,7 +17,7 @@
 | ``us_regsho`` | ``stock-filings finra-regsho`` (Rust): FINRA Reg SHO consolidated NMS daily files, the weekdays of the last 14 New York days | — | daily 08:10 KST (the evening's file posted; before the KR session) |
 | ``us_cboe`` | ``cboe`` index history + P/C archive, last 10 days | — | Tue-Sat 07:50 KST |
 | ``us_treasury`` | ``stock-filings treasury-yields`` (Rust): the U.S. Treasury daily par yield curve CSV of the current year, 13 tenors 1 Mo–30 Yr → ``features`` ``MKT:US`` ``us_rate_ust_<tenor>`` | — | Tue-Sat 07:20 KST (the curve is posted after the New York close) |
-| ``us_fred`` | ``stock-filings fred-series`` (Rust): FRED keyless ``fredgraph.csv`` — broad dollar, WTI, Brent, bitcoin, copper → ``features`` ``MKT:US`` ``us_macro_*`` | — | daily 07:25 KST |
+| ``us_macro`` | ``stock-filings public-macro`` (Rust): public-domain Fed H.10 dollar indices and EUR/JPY/CNY/KRW, EIA WTI and Brent spot → ``features`` ``MKT:US`` ``us_macro_*`` (FRED is not used: its terms forbid storing its content) | — | daily 07:25 KST |
 | ``us_av_est`` | ``av_estimates`` holdings → the runner's US interest → watchlist → US universe, minus symbols fetched within ``--fresh-days`` | ``ALPHA_VANTAGE_API_KEY`` * | daily 09:40 KST (after the 00:00 UTC budget reset) |
 | ``us_fsds`` | ``sec_fsds`` latest quarter on the SEC list + not-yet-received earlier ones (ledger), or ``--period`` | ``SEC_USER_AGENT`` * | 10th of each month 03:30 KST |
 | ``us_nport`` | ``stock-filings sec-nport`` (Rust): latest quarter on the SEC list + not-yet-received earlier ones (ledger), or ``--period`` | ``SEC_USER_AGENT`` * | registered: Sun 05:00 KST weekly |
@@ -112,7 +112,7 @@ PHASES: dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] = {
     "us_official": (("official_records",), ("SEC_USER_AGENT",), "open_data-us_official"),
     "us_cboe": (("cboe",), (), "open_data-us_cboe"),
     "us_treasury": (("treasury",), (), "open_data-us_treasury"),
-    "us_fred": (("fred",), (), "open_data-us_fred"),
+    "us_macro": (("public_macro",), (), "open_data-us_macro"),
     "us_av_est": (("av_estimates",), ("ALPHA_VANTAGE_API_KEY",), "kr_events-US"),
     "us_fsds": (("sec_fsds",), ("SEC_USER_AGENT",), "open_data-us_fsds"),
     "us_nport": (("sec_nport",), ("SEC_USER_AGENT",), "open_data-us_nport"),
@@ -161,9 +161,9 @@ FILINGS_PHASES: dict[str, tuple[str, float]] = {
     # The KR filings list (company_analysis KR port, lead 6e 2026-10-15): ≈ 2,000 list pages the first run (the
     # 450-day backfill, a request each 150 ms plus DART's answer), tens a day after.
     "kr_filings": ("dart-filings", 3600.0),
-    # The desk's macro panel (f1 2026-10-18, DESK-1018 §5.5): one Treasury CSV of the year · five small FRED CSVs.
+    # The desk's macro panel (f1 2026-10-18, DESK-1018 §5.5): one Treasury CSV of the year · two H.10 CSVs and two EIA pages.
     "us_treasury": ("treasury-yields", 300.0),
-    "us_fred": ("fred-series", 600.0),
+    "us_macro": ("public-macro", 600.0),
 }
 
 
