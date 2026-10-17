@@ -384,6 +384,10 @@ impl DurableExecution {
                 attempt: *attempt,
             })?);
         }
+        // The live link's is a backstop (8th audit I1-A): the runner holds every live frame
+        // management, a person's order and the planner would send past its room (gate g4l,
+        // `ManageRuntime::set_live_room`, the runner's `Rooms`), so a live refusal here is a
+        // defect of that budget — never a full live link's ordinary state.
         for link in [Link::Primary, Link::Live] {
             let count = links.iter().filter(|held| **held == link).count();
             if link == Link::Live && count == 0 {
