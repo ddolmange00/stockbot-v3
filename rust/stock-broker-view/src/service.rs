@@ -261,11 +261,10 @@ impl Paths {
 }
 
 /// The service state.
-pub struct Service<T: Transport, F: Transport> {
+pub struct Service<T: Transport> {
     /// The store (the only writer).
     pub store: Store,
     client: TossClient<T>,
-    fx: F,
     salt: Vec<u8>,
     account_seq: i64,
     paths: Paths,
@@ -347,13 +346,11 @@ fn attempt_doc(
     doc
 }
 
-impl<T: Transport, F: Transport> Service<T, F> {
-    /// A service over `store`, reading Toss through `client` and USD/KRW
-    /// through `fx`.
+impl<T: Transport> Service<T> {
+    /// A service over `store`, reading Toss through `client`.
     pub fn new(
         store: Store,
         client: TossClient<T>,
-        fx: F,
         credentials: &Credentials,
         account_seq: i64,
         paths: Paths,
@@ -361,7 +358,6 @@ impl<T: Transport, F: Transport> Service<T, F> {
         Service {
             store,
             client,
-            fx,
             salt: credentials.salt.bytes().to_vec(),
             account_seq,
             paths,
@@ -878,12 +874,11 @@ impl<T: Transport, F: Transport> Service<T, F> {
     /// or a withdrawal, permanently (the legacy consumer raised and skipped the
     /// whole follow-up there). The cash sample itself is still recorded.
     async fn record_capital(&mut self, stored: &StoredSnapshot, orders_read: bool) -> Value {
-        // USD cash or a USD holding (capital_snapshot.v2 counts it at the rate).
-        let fx: Option<UsdKrw> = if ledger::needs_usdkrw(stored) {
-            crate::fx::read_usdkrw(&self.fx).await
-        } else {
-            None
-        };
+        // USD cash or a USD holding is counted at a USD/KRW rate (capital_snapshot.v2). The
+        // Yahoo `KRW=X` read is gone (its terms forbid automated collection, lead 2026-10-18);
+        // until the broker's own rate is read (Toss `getExchangeRate`, lead decision 1) there
+        // is no rate: the snapshot says `FX_UNUSABLE` and makes no KRW NAV, never a made-up one.
+        let fx: Option<UsdKrw> = None;
         let Some(capital) = ledger::capital_snapshot(stored, fx.as_ref()) else {
             return json!({"status": "FAILED", "failure_kind": "ValueError"});
         };
