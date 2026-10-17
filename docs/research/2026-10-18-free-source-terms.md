@@ -219,3 +219,7 @@ The rates page itself offers "Download CSV" at `/resource-center/data-chart-cent
 - If the series are needed, the public-domain FRED series (EIA WTI, FRB H.10 broad dollar) are better taken from their government origin (EIA, federalreserve.gov) than from FRED. FRED's own terms bar storing anything from it. The origin sites' terms were not checked in this pass.
 - Coinbase BTC via FRED and Cboe VIX/VVIX CSVs need the owner's written permission or license for stored, automated use.
 - iShares, ARK and Invesco holdings are barred for automated collection under their own terms. SSGA and Global X are gray. VanEck permits personal electronic storage, subject to the 25-second crawl delay.
+
+## Addendum 2026-10-18 (every host the repo calls)
+
+The full pass over every external host the code tree calls automatically (50 sources, same method and verdict rule, saved pages kept with the research run) is `2026-10-18-source-terms-addendum.md`. New FORBIDDEN as called: Yahoo (ToS §2 item 4 sub-item 9), Naver news search API (storage and AI input) and article pages, Nasdaq.com screener, nasdaqtrader.com symbol files beyond one personal copy, FINRA CDN files (the Query API with a free Public credential is allowed), ForexFactory feed, Bybit and PublicNode (strict reading), Tiingo on the Starter plan, KRX index site; FRED has a new caller (desk_collect us_market_brief).
