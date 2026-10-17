@@ -4254,9 +4254,12 @@ impl ManageRuntime {
 
     /// What a person's buy of `instrument` on `account` at `price` meets of the lots the pair holds
     /// (audit #5 MED-2 as the owner corrected it, 10-15): `PROTECTION_DUE` while a held lot's
-    /// breach arms its protection — no buy into an armed breach — and `BELOW_INVALIDATION` at or
-    /// under a held lot's stop, with what exactly; `None` when the pair holds no share or the
-    /// price is above every held lot's stop. Below the average is the person's to choose.
+    /// breach arms its protection — no buy into an armed breach —, `LOT_EXITING` while a held lot
+    /// is leaving (its full exit in force, or an exit by the average or a starter's exit decided —
+    /// [`ManageRuntime::lot_leaving`]'s notion; lead 6e 10-18) and `BELOW_INVALIDATION` at or
+    /// under a held lot's stop, with what exactly (`pair_buy_refusal_of`); `None` when the pair
+    /// holds no share or the price is above every held lot's stop and none is leaving. Below the
+    /// average is the person's to choose.
     pub fn pair_buy_refusal(
         &self,
         account: &AccountKey,
@@ -4275,26 +4278,10 @@ impl ManageRuntime {
     /// Why the lot `position_id` is leaving (audit #5 MED-1): `LOT_CLOSED`, `LOT_EXITING`,
     /// `PROTECTION_DUE` (its stop breached, the protective sell due) or `SCENARIO_EXIT` (an exit by
     /// the average, or a starter's exit, decided); `None` for a lot that holds on, or none
-    /// management holds. A person's correction does not buy an entry's remainder beside one.
+    /// management holds. A person's correction does not buy an entry's remainder beside one
+    /// (`leaving_of`; a person's buy of the pair is held to it too, `pair_buy_refusal_of`).
     pub fn lot_leaving(&self, position_id: &str) -> Option<&'static str> {
-        let lot = self.book.lots.get(position_id)?;
-        if lot.state.phase().is_terminal() {
-            Some("LOT_CLOSED")
-        } else if lot.state.phase() == PositionPhase::Exiting {
-            Some("LOT_EXITING")
-        } else if lot.state.protection_due_ns().is_some() {
-            Some("PROTECTION_DUE")
-        } else if lot.memory.x_exit.is_some()
-            || lot
-                .memory
-                .ladder
-                .as_ref()
-                .is_some_and(|ladder| ladder.exit_wanted)
-        {
-            Some("SCENARIO_EXIT")
-        } else {
-            None
-        }
+        leaving_of(self.book.lots.get(position_id)?)
     }
 
     /// What management knows of the order `intent_id`'s cancel (§9-3 U8); `None` for an order
@@ -12108,10 +12095,59 @@ fn holds_share(lot: &ManagedLot) -> bool {
     !lot.state.phase().is_terminal() && lot.state.qty().raw() > 0
 }
 
+/// Why `lot` is leaving ([`ManageRuntime::lot_leaving`], audit #5 MED-1): `LOT_CLOSED`,
+/// `LOT_EXITING` (its full exit in force — a working protective sell, a discretionary exit),
+/// `PROTECTION_DUE` (its stop breached, the protective sell due) or `SCENARIO_EXIT` (an exit by
+/// the average, or a starter's exit, decided); `None` for a lot that holds on.
+fn leaving_of(lot: &ManagedLot) -> Option<&'static str> {
+    if lot.state.phase().is_terminal() {
+        Some("LOT_CLOSED")
+    } else if lot.state.phase() == PositionPhase::Exiting {
+        Some("LOT_EXITING")
+    } else if lot.state.protection_due_ns().is_some() {
+        Some("PROTECTION_DUE")
+    } else if lot.memory.x_exit.is_some()
+        || lot
+            .memory
+            .ladder
+            .as_ref()
+            .is_some_and(|ladder| ladder.exit_wanted)
+    {
+        Some("SCENARIO_EXIT")
+    } else {
+        None
+    }
+}
+
+/// What `lot`'s leaving `why` ([`leaving_of`]) stands on, as a code for a refusal's detail: the
+/// cause of its working full exit (`LOT_EXITING`), or of its decided exit by the average
+/// (`SCENARIO_EXIT`) — `why` itself when neither is on record (a starter's exit wanted, or a full
+/// exit the books hold that no ticket of the lot names).
+fn leaving_cause(lot: &ManagedLot, why: &'static str) -> &'static str {
+    match why {
+        "LOT_EXITING" => lot
+            .memory
+            .exits
+            .values()
+            .find(|ticket| {
+                ticket.order.working()
+                    && matches!(ticket.registered, Purpose::ProtectiveExit | Purpose::Exit)
+            })
+            .map_or(why, |ticket| ticket.cause.code()),
+        _ => lot.memory.x_exit.map_or(why, Cause::code),
+    }
+}
+
 /// What a person's buy at `price` meets of `pair` — lots of one account and instrument
-/// ([`ManageRuntime::pair_buy_refusal`]): `PROTECTION_DUE` while a held lot's breach arms its
-/// protection, `BELOW_INVALIDATION` at or under a held lot's stop; `None` when none holds a share
-/// or the price is above every held lot's stop.
+/// ([`ManageRuntime::pair_buy_refusal`]; a machine's add and planned leg read it too, held
+/// `ADD_REFUSED` with the code, `emit_add`), per held lot in turn: `PROTECTION_DUE` while its
+/// breach arms its protection; `LOT_EXITING` while it is leaving ([`leaving_of`]: its full exit
+/// in force, or an exit by the average or a starter's exit decided), naming the lot and its
+/// exit's cause — the reducer clears a breach's deadline the moment its protective sell goes
+/// (`settle_protection`), so the deadline alone left a buy free beside the working sell, and
+/// Toss refuses a buy beside a resting sell (gate `g17h`) (lead 6e 10-18); `BELOW_INVALIDATION`
+/// at or under its stop. `None` when none holds a share, none is leaving and the price is above
+/// every held lot's stop.
 fn pair_buy_refusal_of<'a>(
     pair: impl Iterator<Item = &'a ManagedLot>,
     price: Price,
@@ -12124,6 +12160,18 @@ fn pair_buy_refusal_of<'a>(
                 format!(
                     "{}'s stop was breached: its protection is due at {due}, no buy beside it",
                     lot.position_id
+                ),
+            ));
+        }
+        if let Some(why) =
+            leaving_of(lot).filter(|why| matches!(*why, "LOT_EXITING" | "SCENARIO_EXIT"))
+        {
+            return Some((
+                "LOT_EXITING",
+                format!(
+                    "{} is leaving ({}): no buy beside it",
+                    lot.position_id,
+                    leaving_cause(lot, why)
                 ),
             ));
         }

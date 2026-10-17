@@ -10485,9 +10485,10 @@ fn a_take_profits_touch_order_is_withdrawn_while_no_bid_is_known() {
 
 /// Safety audit #6 MED-3 (lead 6e 10-15): a person's add is held to every lot of its pair, as
 /// their entry is — at or under another lot's stop it is refused `BELOW_INVALIDATION` naming that
-/// lot, and beside another lot's armed breach `PROTECTION_DUE`; nothing is sent. A market add is
-/// read at its ask as well as its ceiling (safety audit #7 F4): a ceiling above the stop does not
-/// let an ask at it through.
+/// lot, and beside another lot that is leaving — here its breach's protective sell working, which
+/// the reducer keeps no deadline beside (`settle_protection`) — `LOT_EXITING` naming that lot and
+/// the sell's cause (lead 6e 10-18); nothing is sent. A market add is read at its ask as well as
+/// its ceiling (safety audit #7 F4): a ceiling above the stop does not let an ask at it through.
 #[test]
 fn a_persons_add_is_held_to_the_other_lots_of_its_pair() {
     let mut h = Harness::new(&CANONICAL);
@@ -10528,14 +10529,66 @@ fn a_persons_add_is_held_to_the_other_lots_of_its_pair() {
         "{detail}"
     );
 
-    // A's stop breached: its protection due, no buy of the pair beside it.
-    h.mark(INSTRUMENT, at + 3 * NS, 1_475);
-    assert!(h.state(&a).protection_due_ns().is_some());
+    // A's stop breached: its protective sell goes at once and A is leaving (a full exit in
+    // force keeps no deadline) — no buy of the pair beside it.
+    let breach = h.mark(INSTRUMENT, at + 3 * NS, 1_475);
+    assert_eq!(only_plan(&breach).0, Cause::Rule(Rule::ProtectiveStop));
+    assert_eq!(h.state(&a).phase(), PositionPhase::Exiting);
+    assert_eq!(h.state(&a).protection_due_ns(), None);
     let (batch, refused) = h.human_add(&person_add(&b, 50, 1_490), at + 4 * NS);
     assert!(plans(&batch).is_empty(), "nothing bought");
     let (code, detail) = refused_add(refused);
-    assert_eq!(code, "PROTECTION_DUE");
-    assert!(detail.contains(&a.position_id), "{detail}");
+    assert_eq!(code, "LOT_EXITING");
+    assert!(
+        detail.contains(&a.position_id) && detail.contains("PROTECTIVE_STOP"),
+        "{detail}"
+    );
+}
+
+/// Lead 6e 10-18 (`pair_buy_refusal_of`, `LOT_EXITING`): a person's add beside a lot of its pair
+/// whose protective sell works is refused `LOT_EXITING`, naming that lot and the sell's cause, and
+/// nothing is sent; the sell filled and that lot closed, the same add goes.
+#[test]
+fn a_persons_add_beside_a_pair_lot_whose_protective_sell_works_goes_once_that_lot_closes() {
+    let mut h = Harness::new(&CANONICAL);
+    let a = h.open(&CANONICAL, Open::parity("LEAVE_A"));
+    let b = h.open(&CANONICAL, Open::parity("LEAVE_B"));
+    h.fill_entry(&a);
+    h.fill_entry(&b);
+    open_gates(&mut h, INSTRUMENT);
+    let at = h.at(0, "10:00:00");
+    h.mark(INSTRUMENT, at, 1_490);
+    let (_, raised) = h.stop_raise(&a, 1_480, at + NS);
+    assert!(
+        matches!(raised, StopRaiseOutcome::Raised { .. }),
+        "{raised:?}"
+    );
+    // 1,475 breaches A's 1,480, not B's 1,400: A's protective sell goes at once.
+    let breach = h.mark(INSTRUMENT, at + 2 * NS, 1_475);
+    let (cause, plan) = only_plan(&breach);
+    assert_eq!(cause, Cause::Rule(Rule::ProtectiveStop));
+    assert_eq!(h.state(&a).phase(), PositionPhase::Exiting);
+    let sell = intent_of(&plan);
+
+    let (batch, refused) = h.human_add(&person_add(&b, 50, 1_490), at + 3 * NS);
+    assert!(plans(&batch).is_empty(), "nothing bought beside the sell");
+    let (code, detail) = refused_add(refused);
+    assert_eq!(code, "LOT_EXITING");
+    assert!(
+        detail.contains(&a.position_id) && detail.contains("PROTECTIVE_STOP"),
+        "{detail}"
+    );
+
+    // The sell fills: A closes, and the same add of B goes.
+    let t = at + 4 * NS;
+    h.submit(&sell, t);
+    h.fill(&sell, "fill-leave-a", 100, 1_475, t);
+    assert!(h.state(&a).phase().is_terminal(), "A closed");
+    let (batch, sent) = h.human_add(&person_add(&b, 50, 1_490), at + 5 * NS);
+    let intent = sent_add(sent);
+    let (cause, plan) = only_plan(&batch);
+    assert_eq!(cause, Cause::HumanAdd);
+    assert_eq!(intent_of(&plan), intent);
 }
 
 /// Safety audit #6 LOW-1 (lead 6e 10-15): a protective sell waiting behind a take-profit's touch
