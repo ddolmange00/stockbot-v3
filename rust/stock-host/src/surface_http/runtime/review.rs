@@ -663,7 +663,10 @@ pub(super) fn ledger(
 }
 
 /// `fill_id → price` of the account's lot events.
-fn fill_prices(conn: &Connection, account_id: &str) -> rusqlite::Result<BTreeMap<String, String>> {
+pub(super) fn fill_prices(
+    conn: &Connection,
+    account_id: &str,
+) -> rusqlite::Result<BTreeMap<String, String>> {
     let mut stmt = conn.prepare(
         "SELECT fill_id, price_raw, price_scale FROM execution_lot_events WHERE account_id = ?1",
     )?;
