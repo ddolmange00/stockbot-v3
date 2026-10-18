@@ -890,7 +890,7 @@ fn the_lifecycle_tables_are_part_of_the_runtime_file_and_reopen_unchanged() {
     // still applied whole, in place, right before them.
     assert!(
         sqlite::RUNTIME_DDL.ends_with(&format!(
-            "{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
+            "{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
             sqlite::LIFECYCLE_DDL,
             sqlite::VALUATION_DDL,
             sqlite::IPC_RETENTION_DDL,
@@ -907,7 +907,8 @@ fn the_lifecycle_tables_are_part_of_the_runtime_file_and_reopen_unchanged() {
             sqlite::RUNNER_CONFLUENCE_DDL,
             sqlite::KILL_SCOPES_DDL,
             sqlite::CANDIDATE_SCENARIO_HISTORY_DDL,
-            sqlite::JUDGE_VIEW_DDL
+            sqlite::JUDGE_VIEW_DDL,
+            sqlite::RUNNER_CANDIDATE_LISTS_DDL
         )),
         "the lifecycle DDL is followed only by the generation-10 valuation, \
          generation-11 IPC retention, generation-12 truth checkpoint, \
@@ -915,7 +916,8 @@ fn the_lifecycle_tables_are_part_of_the_runtime_file_and_reopen_unchanged() {
          generation-15 candidate tag and generation-17 runner fact and \
          candidate supersession, generation-18 research attempt and \
          generation-19 management hold, generation-20 NAV point, generation-21 lot action, generation-23 runner confluence, generation-24 \
-         scoped kill, generation-25 candidate scenario history and generation-26 judge view DDL"
+         scoped kill, generation-25 candidate scenario history, generation-26 judge view and \
+         generation-28 runner candidate list DDL"
     );
     let scratch = Scratch::new("schema");
     let objects = |writer: &WriterConnection| -> Vec<(String, String)> {

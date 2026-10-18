@@ -1244,7 +1244,8 @@ fn retention_upgrade_preserves_pending_evidence_and_uses_a_bounded_seek() {
         let (previous, version) = match writer {
             WriterId::StockRuntime => (
                 sqlite::RUNTIME_DDL
-                    .strip_suffix(sqlite::JUDGE_VIEW_DDL)
+                    .strip_suffix(sqlite::RUNNER_CANDIDATE_LISTS_DDL)
+                    .and_then(|ddl| ddl.strip_suffix(sqlite::JUDGE_VIEW_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::CANDIDATE_SCENARIO_HISTORY_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::KILL_SCOPES_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::RUNNER_CONFLUENCE_DDL))
@@ -1347,7 +1348,8 @@ fn receipt_retention_upgrade_keeps_every_receipt_and_uses_a_bounded_seek() {
         let (previous, version) = match writer {
             WriterId::StockRuntime => (
                 sqlite::RUNTIME_DDL
-                    .strip_suffix(sqlite::JUDGE_VIEW_DDL)
+                    .strip_suffix(sqlite::RUNNER_CANDIDATE_LISTS_DDL)
+                    .and_then(|ddl| ddl.strip_suffix(sqlite::JUDGE_VIEW_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::CANDIDATE_SCENARIO_HISTORY_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::KILL_SCOPES_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::RUNNER_CONFLUENCE_DDL))
