@@ -35,7 +35,7 @@ use stock_data::edge::events::CensorReason;
 use stock_data::edge::segments::{DEFAULT_GAP_DAYS, Segment, series_segments};
 use stock_data::screen::patterns::daily;
 use stock_data::screen::pyf::{Ohlcv, ohlcv_of};
-use stock_data::screen::setups::{self, SETUP_RULE, SetupHit, Track};
+use stock_data::screen::setups::{self, SETUP_RULE, ScanContext, SetupHit, Track};
 use stock_data::structure::breakout::{momentum_52w_facts, rectangle_facts};
 use stock_domain::market::MarketId;
 use stock_lake::daily_values::{DailyValue, DailyValueBook};
@@ -387,6 +387,130 @@ pub struct ScanParams {
     /// What the floors compare: the proxy (the research measurement) or the official traded value
     /// (the published setup facts, `setup_facts`).
     pub floor_basis: FloorBasis,
+    /// What the judge reads beyond the bars ([`ScanFeeds`], FLOW-1018 §1-5 — F4); `None` (the
+    /// research runs) = F4 absent with `EVENTS_UNSTATED`.
+    pub feeds: Option<Arc<ScanFeeds>>,
+}
+
+/// What the judge reads beyond the bars (`setups::ScanContext`, rule `.8` — F4 alone reads it),
+/// per instrument: the receipt days of its filings of the reduce categories
+/// (`stock_strategy::disclosure::REDUCE_CATEGORIES` — 감자 · 불성실공시 · 유증 · CB/BW, an SEC 8-K
+/// 3.02 / 3.03 and a counted offering form read as them) and how far back its feed is complete, and
+/// the quality gate.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScanFeeds {
+    /// Ticker → the receipt days (`Date32`, ascending) of its reduce-category filings known by the
+    /// run's cutoff — the judge counts one from the first session on or after its day.
+    pub adverse: HashMap<String, Vec<i32>>,
+    /// Ticker → the day its adverse feed is complete from (KR the DART list's, the market's; US
+    /// its filer's read); absent = not collected.
+    pub adverse_since: HashMap<String, i32>,
+    /// Ticker → the quality gate (the junk filter passed and the cash quality, FLOW-1018 §1-1);
+    /// absent = not stated, F4 absent with `QUALITY_UNSTATED` — the first filter's judgement
+    /// (T1.1) states it.
+    pub quality: HashMap<String, bool>,
+}
+
+impl ScanFeeds {
+    /// The judge's context for `id` at the last session of `days` ([`f4_context`]).
+    pub fn context<'a>(&'a self, id: &str, days: &[i32]) -> ScanContext<'a> {
+        f4_context(
+            self.adverse.get(id).map(Vec::as_slice),
+            self.adverse_since.get(id).copied(),
+            self.quality.get(id).copied(),
+            days,
+        )
+    }
+}
+
+/// F4's context at the last session of `days` (`setups::ScanContext`, the lake's and the
+/// runner's one reading): the instrument's adverse days (`adverse`, receipt days `Date32`) when
+/// its feed is complete (`since`) over the F4 window — the [`setups::F4_EVENT_SESSIONS`]
+/// sessions before the judged one; a feed that cannot show the window is not "no filing"
+/// (`EVENTS_UNSTATED`) — and its quality gate as stated.
+pub fn f4_context<'a>(
+    adverse: Option<&'a [i32]>,
+    since: Option<i32>,
+    quality: Option<bool>,
+    days: &[i32],
+) -> ScanContext<'a> {
+    let from = days
+        .len()
+        .checked_sub(1 + setups::F4_EVENT_SESSIONS)
+        .map_or(days.first().copied(), |i| days.get(i).copied());
+    let covered = matches!((since, from), (Some(since), Some(from)) if since <= from);
+    ScanContext {
+        adverse_days: covered.then(|| adverse.unwrap_or(&[])),
+        quality_ok: quality,
+    }
+}
+
+/// The F4 feeds of `market` for the instruments `ids` as of `clock` (module doc of
+/// [`ScanFeeds`]): KR the DART list's titles, complete since the list's first complete day; US
+/// the SEC filings list's 8-Ks and counted offering forms, each ticker's filer read deciding its
+/// window. A source not collected leaves every instrument uncovered. The quality gate is not
+/// stated here (T1.1).
+///
+/// # Errors
+///
+/// An unreadable partition or bucket.
+pub fn adverse_feeds<'a>(
+    analysis: &Path,
+    market: MarketId,
+    ids: impl Iterator<Item = &'a str>,
+    clock: crate::screen_inputs::Clock,
+) -> Result<ScanFeeds> {
+    use stock_strategy::disclosure::{classify, classify_offering};
+    // The F4 window is 20 sessions: 45 calendar days hold it with holidays to spare.
+    let from_day = clock.as_of - 45;
+    let mut feeds = ScanFeeds::default();
+    match market {
+        MarketId::Kr => {
+            let Some(dart) = crate::screen_sources::read_dart(analysis, clock, from_day)? else {
+                return Ok(feeds);
+            };
+            for id in ids {
+                let mut days: Vec<i32> = dart
+                    .by_ticker
+                    .get(id)
+                    .into_iter()
+                    .flatten()
+                    .filter(|filing| classify(&filing.title).reduces())
+                    .map(|filing| filing.day)
+                    .collect();
+                days.sort_unstable();
+                days.dedup();
+                if let Some(since) = dart.since {
+                    feeds.adverse_since.insert(id.to_owned(), since);
+                }
+                feeds.adverse.insert(id.to_owned(), days);
+            }
+        }
+        MarketId::Us => {
+            let Some(book) = crate::screen_sources::read_sec(analysis, clock, from_day)? else {
+                return Ok(feeds);
+            };
+            for id in ids {
+                let cik = book.cik_of.get(id).copied();
+                let mut days: Vec<i32> = book
+                    .of(cik, from_day)
+                    .filter(|filing| {
+                        classify_offering(&filing.text)
+                            .unwrap_or_else(|| classify(&filing.text))
+                            .reduces()
+                    })
+                    .map(|filing| filing.day)
+                    .collect();
+                days.sort_unstable();
+                days.dedup();
+                if let Ok(since) = book.window(cik, from_day, clock.cutoff_ns) {
+                    feeds.adverse_since.insert(id.to_owned(), since);
+                }
+                feeds.adverse.insert(id.to_owned(), days);
+            }
+        }
+    }
+    Ok(feeds)
 }
 
 /// One setup of one instrument at one judged session, with its path.
@@ -817,7 +941,13 @@ fn one(
             fwd,
             baseline,
         });
-        let hits = setups::scan(window, &days[from..=t], money_floor);
+        // FLOW-1018 §1-5: F4 reads the instrument's adverse filings and its quality gate.
+        let judged_days = &days[from..=t];
+        let context = params
+            .feeds
+            .as_deref()
+            .map_or(ScanContext::NONE, |feeds| feeds.context(id, judged_days));
+        let hits = setups::scan_in(window, judged_days, money_floor, &context);
         // C6's surge-day low: the detector the judge read, on the same window and floor (read
         // only when C6 holds).
         let surge_low = hits
@@ -1602,5 +1732,25 @@ mod tests {
             read(&unofficial, i64::MAX).not_ready_code().as_deref(),
             Some("TURNOVER_NOT_OFFICIAL:3/20")
         );
+    }
+
+    /// FLOW-1018 §1-5: F4 reads an instrument's adverse days only where its feed is complete over
+    /// the 20 sessions before the judged one; elsewhere the feed is unstated, never "no filing".
+    /// The quality gate is stated or not.
+    #[test]
+    fn the_f4_context_reads_a_feed_only_where_it_covers_the_window() {
+        let days: Vec<i32> = (100..130).collect();
+        let feeds = ScanFeeds {
+            adverse: HashMap::from([("A".to_owned(), vec![120]), ("B".to_owned(), Vec::new())]),
+            adverse_since: HashMap::from([("A".to_owned(), 90), ("B".to_owned(), 110)]),
+            quality: HashMap::from([("A".to_owned(), true)]),
+        };
+        let a = feeds.context("A", &days);
+        assert_eq!(a.adverse_days, Some(&[120][..]));
+        assert_eq!(a.quality_ok, Some(true));
+        // The window's first session is day 109: B's feed starts after it.
+        assert_eq!(feeds.context("B", &days).adverse_days, None);
+        assert_eq!(feeds.context("C", &days).adverse_days, None);
+        assert_eq!(feeds.context("C", &days).quality_ok, None);
     }
 }

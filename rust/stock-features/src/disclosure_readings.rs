@@ -15,8 +15,14 @@
 //! No filing of the decision day held is a `0` only where a receipt states the day's list read
 //! whole (KR a DART day-list receipt of that day, the US an SEC fetch on that US day) — else
 //! `DISCLOSURE_DAY_UNREAD`, never a zero.
+//!
+//! # F4's adverse filings
+//!
+//! [`adverse_reduce_days`] (FLOW-1018 §1-5): the receipt days of an instrument's filings of the
+//! reduce categories usable at the instant, over the same source, for the setups judge's F4
+//! (`stock_analysis::scan_setups::f4_context`, the lake's reading of the same filings).
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
 use stock_domain::market::MarketId;
 use stock_strategy::accumulate::thesis::Disclosure;
@@ -30,6 +36,61 @@ use crate::sources::{DisclosureFeed, DisclosureSource, ListReceipt, SecReceipt};
 
 /// The source a US hit or a clear reading names: the SEC events and their fetch receipts.
 pub const SEC_SOURCE: &str = "sec_8k_events";
+
+/// FLOW-1018 §1-5 — F4's adverse filings of one instrument ([`adverse_reduce_days`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AdverseDays {
+    /// The receipt days (`Date32`, ascending, once each) of its filings of the reduce categories
+    /// (`stock_strategy::disclosure::REDUCE_CATEGORIES`) usable at the instant: a date feed's by
+    /// its date, a polled one by the market-local day it was first seen.
+    pub days: Vec<i32>,
+    /// The day the date feed is complete from (`Date32`); `None` = no date feed (KR no admissible
+    /// snapshot, the US no knowable SEC fetch receipt) — no window can be shown without a filing.
+    pub since: Option<i32>,
+}
+
+/// `day` as Arrow `Date32` (days since 1970-01-01), the setups judge's session days.
+fn date32(day: NaiveDate) -> i32 {
+    day.num_days_from_ce() - 719_163
+}
+
+/// F4's adverse filings of `source`'s instrument in `market` at `at_ns` (module doc, "F4's
+/// adverse filings"): the source the gate reads (`Sources::set_disclosures`) — KR the admissible
+/// snapshot's list and the polled filings, the US the 8-Ks complete over the filer's knowable
+/// SEC fetch receipts. An offering form reaches it only when the runner supplies it (its SEC
+/// events are the 8-Ks: a 3.02 / 3.03 reads as 유증 / 감자).
+pub fn adverse_reduce_days(source: &DisclosureSource, market: MarketId, at_ns: i64) -> AdverseDays {
+    let tz = market_tz(market);
+    let feed = match &source.feed {
+        DisclosureFeed::Snapshot { feed, .. } => std::borrow::Cow::Borrowed(feed),
+        DisclosureFeed::NoSnapshot(why) => std::borrow::Cow::Owned(Input::Missing(why.clone())),
+        DisclosureFeed::SecReceipts(receipts) => std::borrow::Cow::Owned(
+            crate::families::disclosure::us_feed(&source.polled, receipts, at_ns),
+        ),
+    };
+    let mut days: Vec<i32> = source
+        .polled
+        .iter()
+        .filter(|filing| filing.available_at_ns <= at_ns)
+        .filter(|filing| disclosure::classify(&filing.title).reduces())
+        .map(|filing| date32(local_datetime(filing.available_at_ns, tz).date_naive()))
+        .collect();
+    let since = match feed.as_ref() {
+        Input::Present(feed) => {
+            days.extend(
+                feed.records
+                    .iter()
+                    .filter(|record: &&Disclosure| disclosure::classify(&record.title).reduces())
+                    .map(|record| date32(record.date)),
+            );
+            Some(date32(feed.complete_from))
+        }
+        Input::Missing(_) | Input::Unsupported(_) => None,
+    };
+    days.sort_unstable();
+    days.dedup();
+    AdverseDays { days, since }
+}
 
 /// The decision day of `at_ns` in `market` (the host's `disclosure::decision_day`): its local date
 /// and the calendar's open day before it; `None` when the calendar cannot place it.
@@ -476,7 +537,84 @@ pub fn no_news_window_reading(
 
 #[cfg(test)]
 mod tests {
-    use super::{DecisionDay, NaiveDate, NewsWindow, SecReceipt, material_8k, us_news_window};
+    use super::{
+        AdverseDays, DecisionDay, NaiveDate, NewsWindow, SecReceipt, adverse_reduce_days, date32,
+        material_8k, us_news_window,
+    };
+
+    /// FLOW-1018 §1-5: F4's adverse filings of a KR source — the snapshot's reduce-category titles
+    /// by their date and a polled one by the day it was first seen, the exit's and the neutral
+    /// titles left out — complete from the snapshot's first day; without a snapshot the poll's
+    /// days stand and no coverage is stated.
+    #[test]
+    fn the_adverse_days_are_the_reduce_filings_of_the_source() {
+        use stock_domain::market::MarketId;
+        use stock_domain::quality::Quality;
+        use stock_strategy::accumulate::thesis::Disclosure;
+        use stock_strategy::accumulate::{Feed, Input};
+        use stock_strategy::disclosure::PolledFiling;
+
+        use crate::sources::{DisclosureFeed, DisclosureSource};
+
+        let date = |m: u32, d: u32| NaiveDate::from_ymd_opt(2026, m, d).expect("a date");
+        let record = |d: u32, title: &str| Disclosure {
+            date: date(10, d),
+            title: title.to_owned(),
+            filing: format!("R{d}"),
+        };
+        // 2026-10-16 10:00 Seoul = 01:00 UTC.
+        let seen = date(10, 16)
+            .and_hms_opt(1, 0, 0)
+            .expect("an instant")
+            .and_utc()
+            .timestamp_nanos_opt()
+            .expect("ns");
+        let polled = vec![PolledFiling {
+            date: date(10, 16),
+            filing: "P1".to_owned(),
+            title: "주요사항보고서(전환사채권발행결정)".to_owned(),
+            available_at_ns: seen,
+        }];
+        let snapshot = DisclosureSource {
+            feed: DisclosureFeed::Snapshot {
+                id: "acc-1".to_owned(),
+                feed: Input::Present(Feed {
+                    complete_from: date(9, 1),
+                    complete_through: date(10, 15),
+                    records: vec![
+                        record(6, "주요사항보고서(유상증자결정)"),
+                        record(7, "횡령·배임혐의발생"),
+                        record(8, "단일판매ㆍ공급계약체결"),
+                    ],
+                    quality: Quality::Healthy,
+                }),
+            },
+            polled: polled.clone(),
+        };
+        assert_eq!(
+            adverse_reduce_days(&snapshot, MarketId::Kr, seen),
+            AdverseDays {
+                days: vec![date32(date(10, 6)), date32(date(10, 16))],
+                since: Some(date32(date(9, 1))),
+            }
+        );
+        // Before the poll saw it, the polled filing is not usable.
+        assert_eq!(
+            adverse_reduce_days(&snapshot, MarketId::Kr, seen - 1).days,
+            [date32(date(10, 6))]
+        );
+        let unsnapshotted = DisclosureSource {
+            feed: DisclosureFeed::NoSnapshot("no snapshot".to_owned()),
+            polled,
+        };
+        assert_eq!(
+            adverse_reduce_days(&unsnapshotted, MarketId::Kr, seen),
+            AdverseDays {
+                days: vec![date32(date(10, 16))],
+                since: None,
+            }
+        );
+    }
 
     /// SB-54: an 8-K is material by its items, its sign not judged; exhibits, votes and the like
     /// are not; a bare 8-K or an unknown item errs toward news; other forms are not 8-Ks.

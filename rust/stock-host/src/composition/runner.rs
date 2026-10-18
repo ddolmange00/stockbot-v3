@@ -6766,6 +6766,36 @@ impl Runner {
                 derivation.set_event_source(MarketId::Us, None);
             }
         }
+        // FLOW-1018 §1-5: F4's adverse filings for the setups judge, over the disclosure source
+        // the gate reads (KR the admissible snapshot's list and the poll, the US the 8-Ks over the
+        // filer's SEC fetch receipts).
+        if let Some(derivation) = self.derivation.as_ref() {
+            let book = Some(derivation.acc_inputs());
+            let mut adverse = Vec::new();
+            for market in [MarketId::Kr, MarketId::Us] {
+                for id in derivation.instrument_ids(market) {
+                    let source = disclosure::disclosure_source(
+                        book,
+                        self.polled_of(market, &id, now.unix_ns),
+                        &self.receipts_of(market, &id, now.unix_ns),
+                        market,
+                        &id,
+                        now.unix_ns,
+                    );
+                    let days = stock_features::disclosure_readings::adverse_reduce_days(
+                        &source,
+                        market,
+                        now.unix_ns,
+                    );
+                    adverse.push((id, days));
+                }
+            }
+            if let Some(derivation) = self.derivation.as_mut() {
+                for (id, days) in adverse {
+                    derivation.set_adverse_days(&id, days);
+                }
+            }
+        }
         // Reads only the partitions whose generation moved, from the runner's
         // window (`daily_values.rs`, "The runner's window").
         let composition = &self.composition;
