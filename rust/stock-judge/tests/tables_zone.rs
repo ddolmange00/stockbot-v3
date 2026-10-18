@@ -279,40 +279,49 @@ fn the_add_and_retest_follow_the_traced_subjects() {
             state: AddState::PendingBreakout,
             event: bar(),
         },
+        Subject {
+            state: AddState::PendingBreakout,
+            event: bar(),
+        },
     ];
     let tick = input(
-        4,
+        5,
         vec![
-            ("adds_taken_since_pending", pattern("FFFF")),
+            ("adds_taken_since_pending", pattern("FFFFF")),
             (
                 "trigger_close",
-                numbers(&[Some(105), Some(99), Some(105), Some(105)]),
+                numbers(&[Some(105), Some(99), Some(105), Some(105), Some(105)]),
             ),
-            ("support_band_lo", numbers(&[Some(100); 4])),
+            ("support_band_lo", numbers(&[Some(100); 5])),
             // A person's lot (subject 3, lead 10-18): the system adds no risk to it.
-            ("human_manual_lot", pattern("FFFT")),
+            ("human_manual_lot", pattern("FFFTF")),
+            // FLOW-1018 §1-7 '구현 10-18 — 프로필': the zone's adds are a swing lot's — a day lot
+            // (subject 4, everything else as subject 0) never pyramids.
+            ("profile_swing", pattern("TTTTF")),
             // FLOW-1018 §1-7 pyramid guard: past TP1 (not subject 2), a pullback since, the D1
             // close 100 under the overheat line 110, clear of the upper limit, room over the stop,
             // an add that keeps the average under the stop.
-            ("tp1_guard_or_waived", pattern("TTFT")),
-            ("pullback_since_last_add_or_tp1", pattern("TTTT")),
-            ("overheat_known", pattern("TTTT")),
-            ("d1_close", numbers(&[Some(100); 4])),
-            ("overheat_line", numbers(&[Some(110); 4])),
-            ("price_clear_of_upper_limit", pattern("TTTT")),
-            ("room_over_stop", pattern("TTTT")),
-            ("add_keeps_average_under_stop", pattern("TTTT")),
+            ("tp1_guard_or_waived", pattern("TTFTT")),
+            ("pullback_since_last_add_or_tp1", pattern("TTTTT")),
+            ("overheat_known", pattern("TTTTT")),
+            ("d1_close", numbers(&[Some(100); 5])),
+            ("overheat_line", numbers(&[Some(110); 5])),
+            ("price_clear_of_upper_limit", pattern("TTTTT")),
+            ("room_over_stop", pattern("TTTTT")),
+            ("add_keeps_average_under_stop", pattern("TTTTT")),
         ],
     );
     let atoms = AtomMatrix::build(&catalogue, &tick, &add.predicates()).expect("atoms");
     let out = decide_batch(&add, &subjects, &atoms).expect("decided");
     // 105 > 100 → still pending, asks with the guard held; 99 under the support low → cleared;
     // 105 > 100 before TP1 → still pending, asks nothing until the guard holds; a person's lot
-    // with the guard held → still pending, never asks.
+    // with the guard held → still pending, never asks; a day lot with the guard held → still
+    // pending, never asks (no pyramid on the day profile).
     assert_eq!(chain_row(&out[0]), "a2b");
     assert_eq!(chain_row(&out[1]), "a1");
     assert_eq!(chain_row(&out[2]), "default");
     assert_eq!(chain_row(&out[3]), "default");
+    assert_eq!(chain_row(&out[4]), "default", "a day lot never pyramids");
 
     let support = Table::<Support>::load(SUPPORT, &catalogue, &Spelled).expect("support");
     let subjects = vec![
