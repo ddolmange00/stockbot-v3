@@ -15,7 +15,7 @@
 
 [table]
 machine = "exit"
-version = "exit.2026-10-18.4"
+version = "exit.2026-10-19.1"
 params = ["anticipatory_rvol_min"]
 events = ["bar", "mark", "ext", "clock", "close_window", "disclosure", "human", "d1_settled", "candidate_closed"]
 
@@ -224,12 +224,15 @@ code = "EXIT_DAY_SURGE_PART"
 # lot, once per filing - the feature layer leaves out the filings the lot has trimmed on, the
 # effector names the filing as trimmed once its sale registers (or a third rounds to no share,
 # recorded ADVERSE_REDUCE_QTY_ZERO). Discretionary: the gate's reduce class, not the protective
-# chain; an x1 on the same filing tick is ranked first (compose).
+# chain; an x1 on the same filing tick is ranked first (compose). A person's cancel of it - or of
+# a take-profit sale - holds it for the session (person_take_profit_held, G3 8th safety recheck
+# LOW-MED 5, lead 10-19); a sale that ended with nothing sold otherwise is asked again behind its
+# wait (the gate's g18).
 
 [[row]]
 id = "x1r"
 event = "disclosure"
-when = "adverse_reduce_filing AND lot_holds_shares AND NOT lot_exiting_or_terminal"
+when = "adverse_reduce_filing AND lot_holds_shares AND NOT lot_exiting_or_terminal AND NOT person_take_profit_held"
 do = ["sell.part(THIRD, ADVERSE)"]
 code = "ADVERSE_REDUCE"
 

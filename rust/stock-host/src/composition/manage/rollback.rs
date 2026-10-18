@@ -20,6 +20,7 @@
 //! | a working sell's cause `EXIT_BAND_REJECT_TAKE_PROFIT` · `PM_TP1_LINE_SELL` | `EXIT_BY_AVG_TAKE_PROFIT` (the old build's whole-lot take-profit) | its cause's name |
 //! | a working sell's cause `EXIT_BAND_UNCLEAR_HALF` · `EXIT_DAY_SURGE_PART` | `PM_TP2_TAKE_PROFIT` (the old build's partial take-profit) | its cause's name |
 //! | a recorded hold or a re-issue of a profile cause · a discretionary refusal's wait keyed by one | cleared | a hold's dedup mark, a wait's timer (transient) |
+//! | a frozen lot's freeze instant (`contradicted_at_ns`) · a sell's `frozen` mark (G3 8th safety recheck MED 1 and 3) | absent | nothing the old build reads: it holds a frozen lot's every decision until a reconciliation, as it did |
 //!
 //! Then the document is scanned: any value the profile unit introduced left anywhere — a
 //! profile, band, exit or TP1 code, a field, a state — refuses the lot
@@ -201,7 +202,14 @@ pub fn rollback_sidecar(stored: &Value) -> Result<SidecarRollback, SidecarRefusa
         "Waived".clone_into(&mut tp.state);
         changes.push("TP1 Lined -> Waived (the raised stop stays the reducer's)".to_owned());
     }
+    if memory.contradicted_at_ns.take().is_some() {
+        changes.push("the freeze's instant dropped".to_owned());
+    }
     for (intent, ticket) in &mut memory.exits {
+        if ticket.frozen {
+            ticket.frozen = false;
+            changes.push(format!("working sell {intent}: its frozen mark dropped"));
+        }
         if let Some(old) = old_sell_cause(ticket.cause) {
             changes.push(format!(
                 "working sell {intent}: cause {} -> {}",

@@ -475,6 +475,7 @@ impl Harness {
                         untradable: std::collections::BTreeSet::new(),
                         capital_actions: BTreeMap::new(),
                         sell_ceilings: BTreeMap::new(),
+                        frozen_ledger_only: BTreeMap::new(),
                         corporate_watch: BTreeMap::new(),
                         account_revision: ACCOUNT_REVISION,
                         money_scale: 0,
@@ -4480,7 +4481,8 @@ fn a_lot_whose_books_contradict_the_broker_sells_only_protectively_until_a_consi
 
 /// G3 8th audit A-1 F-A (lead 10-19): a frozen lot's protective sell asks for no more than the
 /// broker's holding (`AccountGates::sell_ceilings`, the runner's for a contradicted lot) — 60 of
-/// the books' 100 — and one the broker holds none of is held `LOT_CONTRADICTION`, never sent.
+/// the books' 100 — and one the broker holds none of is held `LOT_CONTRADICTION` by the gate's
+/// `g7c` before `g7` reads the same zero as a capital action's (safety recheck LOW 4), never sent.
 #[test]
 fn a_frozen_lots_stop_sells_no_more_than_the_broker_holds() {
     for (broker, want) in [(60, Some(60)), (0, None)] {
@@ -4498,16 +4500,102 @@ fn a_frozen_lots_stop_sells_no_more_than_the_broker_holds() {
             }
             None => {
                 assert!(plans(&breach).is_empty(), "{:?}", breach.outputs);
-                assert!(
-                    details(&breach).iter().any(|(reason, detail)| {
-                        *reason == HoldReason::LotContradiction && detail.contains("holds none")
-                    }),
+                assert_eq!(
+                    held(&breach),
+                    vec![(
+                        lot.position_id.clone(),
+                        Cause::Rule(Rule::ProtectiveStop),
+                        HoldReason::LotContradiction
+                    )],
                     "{:?}",
                     breach.outputs
                 );
             }
         }
     }
+}
+
+/// G3 8th safety recheck MED 3 (lead 10-19): a frozen lot whose broker answer cannot cap its sale
+/// (none observed since the freeze and still valid — the runner's `frozen_ledger_only`) sells at
+/// the ledger and records why, `GATE_FROZEN_SELL_LEDGER_ONLY`.
+#[test]
+fn a_frozen_lots_sale_capped_at_the_ledger_alone_says_why() {
+    let (mut h, lot) = parity();
+    let t = h.at(0, "10:00:00");
+    contradicted(&mut h, &lot, t);
+    let lot_id = h.lot(&lot).lot_id().as_str().to_owned();
+    h.account()
+        .frozen_ledger_only
+        .insert(lot_id, "the broker's answer lapsed at 1 (now 2)".to_owned());
+    let breach = h.mark(INSTRUMENT, t + NS, 1_390);
+    let (cause, plan) = only_plan(&breach);
+    assert_eq!(cause, Cause::Rule(Rule::ProtectiveStop));
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+    let recorded: Vec<&str> = breach
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Recorded {
+                code,
+                detail: Some(detail),
+                ..
+            } if code == "GATE_FROZEN_SELL_LEDGER_ONLY" => Some(detail.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        recorded,
+        vec!["100 shares at the ledger's 100: the broker's answer lapsed at 1 (now 2)"],
+        "{:?}",
+        breach.outputs
+    );
+}
+
+/// G3 8th safety recheck MED 1 (lead 10-19): a frozen lot's protective sell that ends with nothing
+/// sold — refused by the venue — is taken at once, not held back for the reconciliation: the lot
+/// is not left `EXITING` on it, the end is escalated `LOT_CONTRADICTION`, and the lot's protection
+/// decides again once the protective sell's wait is over. Its fills would still wait.
+#[test]
+fn a_frozen_lots_protective_sell_that_ends_unsold_is_taken_at_once() {
+    let (mut h, lot) = parity();
+    let t = h.at(0, "10:00:00");
+    contradicted(&mut h, &lot, t);
+    let breach = h.mark(INSTRUMENT, t + NS, 1_390);
+    let first = intent_of(&only_plan(&breach).1);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
+    h.submit(&first, t + NS + 1);
+    let held_back = h.lot(&lot).memory().deferred().len();
+    assert_eq!(held_back, 3, "its submission waits for the truth");
+    let refused = deny_as(&mut h, &first, "HALTED", t + 2 * NS);
+    assert_eq!(
+        h.lot(&lot).memory().deferred().len(),
+        held_back,
+        "the refusal is taken, not held back"
+    );
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+    assert!(h.lot(&lot).memory().contradicted(), "still frozen");
+    assert!(
+        details(&refused).iter().any(|(reason, detail)| {
+            *reason == HoldReason::LotContradiction
+                && detail.contains(&first)
+                && detail.contains("ended with nothing sold (PREFLIGHT_DENIED)")
+        }),
+        "{:?}",
+        refused.outputs
+    );
+    let soon = h.mark(INSTRUMENT, t + 2 * NS + NS / 2, 1_389);
+    assert!(plans(&soon).is_empty(), "inside the protective sell's wait");
+    let again = h.mark(INSTRUMENT, t + 4 * NS, 1_388);
+    let (cause, plan) = only_plan(&again);
+    assert!(
+        matches!(
+            cause,
+            Cause::Rule(Rule::ProtectiveStop) | Cause::ProtectionDeadline
+        ),
+        "{cause:?}"
+    );
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+    assert_ne!(intent_of(&plan), first, "a new sell");
 }
 
 /// G3 8th audit A-1 F-A (lead 10-19): a deadline armed before the books were contradicted still
@@ -4638,10 +4726,20 @@ fn a_decision_one_lots_books_refuse_is_that_lots_fault_and_the_other_still_exits
     );
     assert_eq!(h.state(&a), &before, "A's books as they were");
     h.assert_tape();
-    // A's books refuse its next decision too: stated again, none refuses the call.
+    // A's books refuse its next decision too, and none refuses the call: inside the minute the
+    // repeat is counted, not stated (G3 8th safety recheck LOW 6) ...
     let again = h.mark(INSTRUMENT, t + NS, 1_380);
     assert!(plans(&again).is_empty());
-    assert_faulted(&again, &a, Cause::Lattice);
+    assert!(held(&again).is_empty(), "{:?}", again.outputs);
+    // ... and a minute after the first it is stated with its count.
+    let minute = h.mark(INSTRUMENT, t + 61 * NS, 1_380);
+    assert!(plans(&minute).is_empty());
+    assert_faulted(&minute, &a, Cause::Lattice);
+    let (_, detail) = &details(&minute)[0];
+    assert!(
+        detail.ends_with("(3 faults of this decision in a row, stated at most once a minute)"),
+        "{detail}"
+    );
 }
 
 /// `AGENTS.md` §2 (blocking one lot never blocks another's protection): a
@@ -4695,10 +4793,10 @@ fn one_lots_price_grid_is_that_lots_fault_and_the_other_still_exits() {
     );
     assert_eq!(h.state(&a), &before, "A's books as they were");
     h.assert_tape();
-    // A's next decision faults the same way: stated again, none refuses the call.
+    // A's next decision faults the same way, none refuses the call: counted inside the minute.
     let again = h.mark(INSTRUMENT, t + NS, 1_380);
     assert!(plans(&again).is_empty());
-    assert_faulted(&again, &a, Cause::Lattice);
+    assert!(held(&again).is_empty(), "{:?}", again.outputs);
     // Not frozen (G3 8th audit A-1 F-A): once B's exit has filled, a print on A's own grid under
     // its stop sells A protectively, the whole lot.
     let b_exit = intent_of(&all[0].2);
@@ -5235,6 +5333,53 @@ fn a_refused_reduce_filings_third_is_sold_again_after_its_wait() {
     assert_eq!(cause, Cause::AdverseReduce);
     assert_eq!(sell(&plan), (Purpose::Reduce, 33, None));
     assert_ne!(intent_of(&plan), first, "a new sell");
+}
+
+/// G3 8th safety recheck LOW-MED 5 (lead 10-19): a reduce filing's third a person cancelled is
+/// not asked again — the person chose not to sell that part; one cancelled with nothing sold
+/// otherwise (here an attempt execd saw, answered) is asked again only after its cause's wait,
+/// never at once on the next poll.
+#[test]
+fn a_cancelled_reduce_filings_third_is_asked_again_only_when_no_person_cancelled_it() {
+    for person in [true, false] {
+        let (mut h, lot) = parity();
+        let at = h.at(0, "10:00:00");
+        let rights = ("20260921000888", "주요사항보고서(유상증자결정)");
+        let filings = polled_filings(&h, &lot, at, &[rights]);
+        let (cause, plan) = only_plan(&h.disclose(&filings, at));
+        assert_eq!(cause, Cause::AdverseReduce);
+        let first = intent_of(&plan);
+        h.submit(&first, at + 1);
+        if person {
+            let (_, asked) = h.human_cancel("cmd-cancel-reduce", &first, false, at + 2);
+            assert_eq!(asked, HumanCancelOutcome::Asked);
+        }
+        let facts = [
+            h.fact(&first, OrderEvent::CancelRequested, at + 3),
+            h.fact(
+                &first,
+                OrderEvent::CancelAck {
+                    cancelled_qty: shares(33),
+                },
+                at + 3,
+            ),
+        ];
+        h.exec(&facts);
+        assert_eq!(h.state(&lot).qty(), shares(100), "nothing sold");
+        let soon = h.disclose(&filings, at + 4);
+        assert!(
+            !decided(&soon, Cause::AdverseReduce),
+            "person {person}: {:?}",
+            soon.outputs
+        );
+        let later = h.disclose(&filings, at + 4 + 2 * NS);
+        assert_eq!(
+            decided(&later, Cause::AdverseReduce),
+            !person,
+            "person {person}: {:?}",
+            later.outputs
+        );
+    }
 }
 
 /// G3 8th audit A-2 N-3 (lead 10-19): on a venue that refuses the pair's buy beside its sell

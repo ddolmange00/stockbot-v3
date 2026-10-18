@@ -183,7 +183,9 @@ pub(super) struct PersonHold {
     pub(super) at_ns: i64,
 }
 
-/// The sales a person's cancel holds for the session ([`ProfileMemory::person_hold`]).
+/// The sales a person's cancel holds for the session ([`ProfileMemory::person_hold`]): the
+/// system's take-profit sales and (G3 8th safety recheck LOW-MED 5, lead 10-19) its reduce
+/// filing's third (x1r) — a person who cancelled one is not sent it again that session.
 pub(super) const fn person_holds(cause: Cause) -> bool {
     matches!(
         cause,
@@ -191,6 +193,7 @@ pub(super) const fn person_holds(cause: Cause) -> bool {
             | Cause::BandRejectTakeProfit
             | Cause::BandUnclearHalf
             | Cause::DaySurgePart
+            | Cause::AdverseReduce
     )
 }
 

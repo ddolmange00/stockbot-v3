@@ -44,7 +44,7 @@
 
 [table]
 machine = "gate"
-version = "gate.2026-10-19.3"
+version = "gate.2026-10-19.4"
 events = ["request", "entry_rejected"]
 params = ["market_stale_ns"]
 classes = ["class_protective", "class_discretionary", "class_reduce", "class_raise", "class_add", "class_pyramid", "class_entry", "class_starter"]
@@ -238,6 +238,17 @@ do = ["hold(DATA_NOT_ACTIONABLE)"]
 code = "DATA_NOT_ACTIONABLE"
 
 # ── 7 shares not delivered (I4: before the working sell) ─────────────────────
+# A frozen lot's protective sell the broker holds none of (G3 8th safety recheck LOW 4, lead
+# 10-19): its books contradicted, not a capital action pending - held LOT_CONTRADICTION before
+# g7 reads the same zero ceiling. g7 itself keeps no NOT contradicted: a frozen lot's sell with a
+# capital action's zero ceiling still waits for the shares.
+
+[[row]]
+id = "g7c"
+event = "request"
+when = "class_protective AND contradicted AND sell_ceiling_zero AND NOT request_binds_exit"
+do = ["hold(LOT_CONTRADICTION)"]
+code = "LOT_CONTRADICTION"
 
 [[row]]
 id = "g7"

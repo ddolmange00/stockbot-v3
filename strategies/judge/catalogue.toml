@@ -1503,7 +1503,7 @@ name = "person_take_profit_held"
 unknown = "skip"
 under_not = "judgment state the host always has (the lot's profile memory): never unknown"
 owner = "de"
-note = "lead decision 10-18: a person cancelled one of the system's take-profit sales (the TP1 line's, a band rejection's, the unclear half, the surge's third) in this market-local session - those sales wait until the next"
+note = "lead decision 10-18: a person cancelled one of the system's take-profit sales (the TP1 line's, a band rejection's, the unclear half, the surge's third) or (G3 8th safety recheck, lead 10-19) its reduce filing's third in this market-local session - those sales wait until the next"
 
 [[predicate]]
 name = "ca_suspect_active"
@@ -1769,7 +1769,7 @@ note = "the bar or print the decision read is of actionable quality"
 name = "sell_ceiling_zero"
 unknown = "skip"
 owner = "de"
-note = "the lot's sell ceiling is at or under zero: shares a provisional capital action brings are not delivered yet (LIVE-12)"
+note = "the lot's sell ceiling is at or under zero: shares a provisional capital action brings are not delivered yet (LIVE-12), or - for a lot frozen on a contradiction - the broker holds none of the shares beyond the pair's other lots (G3 8th F-A; gate g7c holds that one LOT_CONTRADICTION)"
 
 [[predicate]]
 name = "draining"
