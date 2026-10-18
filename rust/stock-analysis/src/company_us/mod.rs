@@ -23,14 +23,18 @@
 //! * The store is [`crate::deep::put`] — the same call the Python store reaches.
 
 pub mod business;
+pub mod companyfacts;
 pub mod consensus;
 pub mod earnings;
 pub mod fundamentals;
+pub mod governance;
 pub mod identity;
 pub mod news;
 pub mod ownership;
 pub mod price;
 pub mod research;
+pub mod schedule13;
+pub mod sec_list;
 pub mod sector_official;
 pub mod short;
 
@@ -712,13 +716,22 @@ pub fn assemble_with(
         "us_research",
         "sec+finnhub+us_official_research_bundle",
     );
-    let pending = |section: &'static str| Evidence::unsupported(section, NOT_ASSEMBLED);
+    // Form 4 (sec_filings + the kept XML), 13D/G, the capital observations of sec_facts.
+    let (governance_evidence, governance_payload) = settle(
+        match &cik_fail {
+            None => governance::load(lakes, request, cik),
+            Some(fail) => Err(fail.clone()),
+        },
+        "governance",
+        governance::SOURCE,
+    );
+    let unassembled = |section: &'static str| Evidence::unsupported(section, NOT_ASSEMBLED);
     let draft = Draft {
         sections: vec![
             identity_evidence,
             business_evidence,
             funds.evidence,
-            pending("disclosures"),
+            unassembled("disclosures"),
             prices.price_evidence,
             news_evidence,
             Evidence::unsupported("ownership", NO_SUPPLY),
@@ -727,7 +740,7 @@ pub fn assemble_with(
             Evidence::unsupported("investor_flow", NO_INVESTOR_FLOW),
             flow_evidence,
             prices.derived_evidence,
-            pending("governance"),
+            governance_evidence,
             Evidence::unsupported("credit_balance", NO_CREDIT_BALANCE),
             inst_evidence,
             earnings_evidence,
@@ -752,7 +765,7 @@ pub fn assemble_with(
         derived_metrics: prices.derived_metrics,
         piotroski: funds.piotroski,
         piotroski_blank: funds.piotroski_blank,
-        governance: None,
+        governance: governance_payload,
         credit_balance: None,
         institutional_ownership: inst_payload,
         upcoming_earnings: earnings_payload,
@@ -951,7 +964,10 @@ mod tests {
         );
         d.governance = Some(PyValue::Dict(gov));
         let done = finish(&request, d).expect("finish");
-        assert_eq!(done.not_assembled, ["disclosures", "governance.major_holders"]);
+        assert_eq!(
+            done.not_assembled,
+            ["disclosures", "governance.major_holders"]
+        );
         assert!(is_pending(NOT_ASSEMBLED) && !is_pending("no source"));
     }
 

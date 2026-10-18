@@ -171,6 +171,8 @@ fn a_form_4_reads_its_owner_and_non_derivative_transactions() {
             owners: vec![Owner {
                 name: "DOE JOHN".to_owned(),
                 roles: vec!["Chief Executive Officer".to_owned()],
+                officer_title: Some("Chief Executive Officer".to_owned()),
+                ten_percent_owner: false,
             }],
             transactions: vec![
                 Transaction {
@@ -257,10 +259,14 @@ fn a_form_4_resolves_entities_and_reads_only_transactions() {
             Owner {
                 name: "SMITH & SONS LLC".to_owned(),
                 roles: vec!["10% Owner".to_owned()],
+                officer_title: None,
+                ten_percent_owner: true,
             },
             Owner {
                 name: "SMITH JANE".to_owned(),
                 roles: vec!["Director".to_owned(), "Trustee & agent".to_owned()],
+                officer_title: None,
+                ten_percent_owner: false,
             },
         ]
     );

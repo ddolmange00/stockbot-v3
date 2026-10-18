@@ -485,9 +485,7 @@ pub fn load(
         .map(|key| match *key {
             "fails_to_deliver" => fails_to_deliver(lakes, request),
             "fund_holdings" => fund_holdings(lakes, request),
-            "sector_official" => {
-                super::sector_official::component(lakes, request, inputs.identity)
-            }
+            "sector_official" => super::sector_official::component(lakes, request, inputs.identity),
             "earnings_history" => earnings_history
                 .take()
                 .unwrap_or_else(|| Component::unavailable("earnings_history", NOT_ASSEMBLED, false)),
