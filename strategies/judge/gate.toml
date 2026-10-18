@@ -467,7 +467,9 @@ code = "INSTRUMENT_TAKEN"
 # FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 10-18 '재매수 대기'): a swing lot that took its whole
 # profit on a strong band's rejection, its stock graded S or A, leaves a watch of 5 sessions: an
 # entry of the instrument then is the rebuy - only a support entry whose E is under the exit's
-# price; the watch ends when its support closes broken or the entry's card grades the stock under A.
+# price (G2 strategy audit M2: a support setup's - a T4 limit at a support line; any other entry
+# under the exit is held too); the watch ends when its support closes broken or the entry's card
+# grades the stock under A.
 [[row]]
 id = "g12r"
 event = "request"

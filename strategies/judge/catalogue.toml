@@ -2410,7 +2410,7 @@ note = "FLOW-1018 §1-7 '프로필': an accumulation ladder (T-III) whose card's
 name = "entry_rebuy_above_exit"
 unknown = "skip"
 owner = "de"
-note = "FLOW-1018 §1-7 '프로필': the instrument is in a rebuy watch (a swing lot's take-profit at a strong band's rejection) and the entry's E is not under the exit's price (GATE_REBUY_ABOVE_EXIT)"
+note = "FLOW-1018 §1-7 '프로필': the instrument is in a rebuy watch (a swing lot's take-profit at a strong band's rejection) and the entry's E is not under the exit's price, or the entry is no support setup's (G2 strategy audit M2: a T4 limit at a support line - 지지 셋업 아님) (GATE_REBUY_ABOVE_EXIT)"
 
 [[predicate]]
 name = "add_junk_now"
