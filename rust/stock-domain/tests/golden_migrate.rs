@@ -2941,7 +2941,7 @@ fn execution_generation_8_to_9_admits_the_live_venue_and_carries_every_row() {
     let row = |state: &str, id: &str| {
         format!(
             "INSERT INTO toss_backup_stops VALUES ('KR-LIVE-1', '005930', 'KR:005930', '{state}', \
-             {id}, 'sb0123456789abcdef0123456789abcdef', 10, 0, 970, 0, '2026-11-13', 1, 1)"
+             {id}, 'sb0123456789abcdef0123456789abcdef01', 10, 0, 970, 0, '2026-11-13', 1, 1)"
         )
     };
     migrated
