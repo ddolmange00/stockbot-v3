@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
-use stock_migrate::us_daily::{Day, Evidence, derive};
+use stock_migrate::us_daily::{Basis, Day, Evidence, Report, Withdrawal, derive, kis_listed};
 use stock_symbol::class::InstrumentClass;
 use stock_symbol::event::{Alias, EventKind, ListingEvent, NewListingEvent};
 use stock_symbol::id::CanonicalId;
@@ -369,4 +369,92 @@ fn a_cik_with_two_new_tickers_is_not_paired() {
         None,
         "closed, not left open"
     );
+}
+
+/// T4.12 — Massive is stopped: a listing gone from the roster and the directory closes on its first
+/// absent day when a withdrawal filing of its CIK (accepted by the judging instant) or the KIS master's
+/// absence says so; with neither, one absent census day stays pending.
+#[test]
+fn an_sec_withdrawal_or_the_kis_masters_absence_is_positive_evidence_for_a_gone_listing() {
+    let base = || {
+        let mut day = day();
+        day.delisted.clear();
+        day.directory = ["SKYD", "LUMN", "AAPL", "NEWCO"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        day
+    };
+    let qrvo = |report: &Report| {
+        report
+            .items
+            .iter()
+            .find(|i| i.ticker == "QRVO")
+            .map(|i| (i.basis, i.evidence.clone(), i.effective.clone()))
+    };
+    let (_, report) = derive(&base(), &master()).unwrap();
+    assert_eq!(qrvo(&report), None);
+    assert!(
+        report
+            .pending_absence
+            .iter()
+            .any(|l| l.starts_with("QRVO ")),
+        "{:?}",
+        report.pending_absence
+    );
+
+    let mut day = base();
+    day.sec_withdrawn.insert(
+        "0001604778".into(),
+        Withdrawal {
+            form: "25-NSE".into(),
+            accession: "0001193125-26-400001".into(),
+            filed: d("2026-10-06"),
+            knowable_ns: et("2026-10-06") + 3_600_000_000_000,
+        },
+    );
+    let (_, report) = derive(&day, &master()).unwrap();
+    assert_eq!(
+        qrvo(&report),
+        Some((
+            Basis::Filing,
+            "sec:25-NSE:0001193125-26-400001".to_string(),
+            "2026-10-07".to_string()
+        ))
+    );
+
+    let mut day = base();
+    day.kis_listed = Some(
+        ["SKYD", "LUMN", "AAPL", "NEWCO", "PSKY"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+    );
+    let (_, report) = derive(&day, &master()).unwrap();
+    assert_eq!(
+        qrvo(&report),
+        Some((
+            Basis::KisAbsent,
+            "kis-absent:2026-10-07".to_string(),
+            "2026-10-07".to_string()
+        ))
+    );
+}
+
+/// A KIS master read counts for the judged day only when it was read by then, within a day and a half.
+#[test]
+fn the_kis_master_read_counts_only_for_its_own_day() {
+    let dir = std::env::temp_dir().join(format!("us-daily-kis-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("symbol_dictionary.json");
+    std::fs::write(
+        &path,
+        r#"{"markets": {"US": {"status": "OK", "fetched_at_utc": "2026-10-07T22:40:01Z", "rows": {"BRK/B": [], "AAPL": []}}}}"#,
+    )
+    .unwrap();
+    let listed = kis_listed(&path, et("2026-10-08")).unwrap();
+    assert!(listed.contains("BRK.B") && listed.contains("AAPL"));
+    assert!(kis_listed(&path, et("2026-10-07")).is_err());
+    assert!(kis_listed(&path, et("2026-10-10")).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
 }

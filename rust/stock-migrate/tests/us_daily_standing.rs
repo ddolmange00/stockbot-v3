@@ -265,6 +265,8 @@ fn fixture(tag: &str) -> Fixture {
     let options = StandingOptions {
         archive,
         lists_dir: Some(base.path().join("lists")),
+        analysis_lake: None,
+        kis_dictionary: None,
         lake_root: lake.clone(),
         daily_dir: base.path().join("daily"),
         universe_dir: universe,
@@ -553,6 +555,8 @@ fn a_kept_copy_of_another_date_leaves_the_day_without_a_directory() {
         day: Some(d("2026-10-07")),
         inactive: None,
         evidence: None,
+        analysis_lake: None,
+        kis_dictionary: None,
         lake_root: f.lake.clone(),
         apply: false,
         daily_dir: None,
