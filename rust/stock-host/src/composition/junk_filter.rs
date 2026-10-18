@@ -649,7 +649,7 @@ mod tests {
         assert_eq!((few.unjudged_ppm, few.state), (200_000, "OK"));
         assert_eq!(
             few.detail(),
-            "judged=5 junk=1 pass=2 pass_partial=1 unjudged=1 unjudged_ppm=200000              causes=JUNK_RUN_NOT_READ:1"
+            "judged=5 junk=1 pass=2 pass_partial=1 unjudged=1 unjudged_ppm=200000 causes=JUNK_RUN_NOT_READ:1"
         );
         let stale = health(
             MarketId::Us,

@@ -1824,6 +1824,65 @@ fn the_first_print_of_a_session_measures_it_against_its_regular_inputs() {
     assert!(activity.values.contains_key("tick_rvol"));
 }
 
+/// G2 strategy audit M4 (lead 10-18: the key namespace pinned end to end): the time-of-day
+/// profiles a held lot's strong-band confirmation reads are the ones the derivation set with its
+/// instrument's session inputs (`ensure_session_inputs`, keyed by the views' instrument id) — the
+/// lot's instrument id is the same id, so the held lot reads them (thirty sessions of minutes
+/// before the session: twenty profiles on the session's share count), never
+/// `TOD_PROFILES_NOT_SET`; the session and its regular open come with them.
+#[test]
+fn a_held_lot_reads_the_time_of_day_profiles_its_views_set() {
+    let minutes = lake();
+    let sessions: Vec<NaiveDate> = open_days()
+        .range(..date("2026-09-22"))
+        .rev()
+        .take(30)
+        .copied()
+        .collect();
+    // The lake of `the_first_print_of_a_session_measures_it_against_its_regular_inputs`.
+    let cohort = regular_history::kr_cohort(500, 10);
+    let days: Vec<(NaiveDate, Vec<regular_history::Day>)> = sessions
+        .iter()
+        .map(|session| {
+            let mut rows = cohort.clone();
+            rows.push((INSTRUMENT.to_owned(), 10_000, DAILY_VOLUME));
+            rows.push((OTHER.to_owned(), 10_000, DAILY_VOLUME));
+            (*session, rows)
+        })
+        .collect();
+    regular_history::commit_sessions(&minutes.0, MarketId::Kr, &days);
+    let analysis = minutes.0.join("analysis");
+    std::fs::create_dir_all(&analysis).expect("analysis lake");
+    let ids: Vec<&str> = cohort.iter().map(|(id, _, _)| id.as_str()).collect();
+    kr_status::board_caps(
+        &analysis,
+        &ids,
+        date("2026-08-01"),
+        2e11,
+        kst(date("2026-08-01"), 18, 0, 0),
+    );
+    let mut rig = Rig::new(&minutes.0);
+    morning(&mut rig, Restarts::None);
+    let runner = rig.runner();
+    let held: Vec<String> = runner
+        .manage()
+        .lots()
+        .map(|lot| lot.instrument().to_owned())
+        .collect();
+    assert_eq!(held, [INSTRUMENT], "the entry's lot is held");
+    let tod = runner
+        .held_tod_profiles(MarketId::Kr, &held[0], day(9, 15, 2))
+        .expect("a session day");
+    assert_eq!(
+        (tod.session, tod.open_ns),
+        (date("2026-09-22"), day(9, 0, 0))
+    );
+    match &tod.profiles {
+        Ok(profiles) => assert_eq!(profiles.len(), 20, "the baseline's sessions"),
+        Err(why) => panic!("the held lot's id finds no profiles the views set: {why}"),
+    }
+}
+
 /// Restart = continuous across a re-collect (`regular_sessions.rs`, "As of
 /// the open"): a past day re-committed after the session opened — a
 /// `--revise` backfill of 2026-09-21 at 09:02:30 — is not the session's. The

@@ -2759,7 +2759,7 @@ pub struct Runner {
     /// FLOW-1018 §1-1 (G2 strategy audit M11): the junk filter's day census per market — by
     /// (market code, session), each judged instrument's latest class
     /// (`junk_filter::census_class`); the two newest sessions of a market kept.
-    junk_census: BTreeMap<(&'static str, NaiveDate), (MarketId, BTreeMap<String, &'static str>)>,
+    junk_census: JunkCensus,
     /// STR-31 v1.15-b: the instruments whose T4 entry hold the latest scan of
     /// their view found pressed (`Scan::entry_hold_pressed`) — the next
     /// management step's `InstrumentGates::entry_hold`.
@@ -10457,8 +10457,10 @@ impl Runner {
     /// ([`Derivation::tod_profiles`], set with the session's inputs from `regular_sessions.rs`
     /// `tod_profiles_on` — one source with the intraday setups), with the session's regular open;
     /// `TOD_PROFILES_NOT_SET` when the derivation holds none for it. `None` on a day the calendar
-    /// has no session.
-    fn held_tod_profiles(
+    /// has no session. Public for the end-to-end test that pins the key namespace (lead 10-18: the
+    /// held lot's instrument id is the views' — `tests/runner.rs`
+    /// `a_held_lot_reads_the_time_of_day_profiles_its_views_set`).
+    pub fn held_tod_profiles(
         &self,
         market: MarketId,
         instrument: &str,
@@ -12128,17 +12130,21 @@ impl Runner {
             // triggers and starters then share one snapshot (A7).
             // A person's entries placed this tick reserve before the planner's (§9-3).
             let view = spent(&spent(&read.view, &gathered.exits)?, &gathered.entries)?;
-            let mut facts = PlanMarket::default();
-            // FLOW-1018 §1-7 '구현 10-18 — 프로필': the account's rebuy watches in force — an entry
-            // of the instrument whose E is not under the exit's price is held (`g12r`).
-            facts.rebuy = self.manage.rebuy_gates(&account, &self.bars, now_ns);
-            // FLOW-1018 §1-1 (T1.1, lead 10-18): the drafts' instruments the junk filter holds
-            // for now — a candidate that turned junk after its discovery does not enter (`g12j`).
-            facts.junk = self.junk_holds(
-                market,
-                mine.iter().map(|draft| draft.candidate_id.instrument_id()),
-                now_ns,
-            );
+            let mut facts = PlanMarket {
+                // FLOW-1018 §1-7 '구현 10-18 — 프로필': the account's rebuy watches in force — an
+                // entry of the instrument whose E is not under the exit's price, or no support
+                // setup's, is held (`g12r`).
+                rebuy: self.manage.rebuy_gates(&account, &self.bars, now_ns),
+                // FLOW-1018 §1-1 (T1.1, lead 10-18): the drafts' instruments the junk filter
+                // holds for now — a candidate that turned junk after its discovery does not enter
+                // (`g12j`).
+                junk: self.junk_holds(
+                    market,
+                    mine.iter().map(|draft| draft.candidate_id.instrument_id()),
+                    now_ns,
+                ),
+                ..PlanMarket::default()
+            };
             // The gate table's inputs (`plan::GateInput::sources`): the account's, then
             // each instrument's, read where its facts are.
             let mut sources = Sources::default();
@@ -15749,6 +15755,11 @@ fn open_daily_previous(
 
 /// [`TickReport::watch_excluded`]'s code: a watch claim the §2 gate refused (lead 08 2026-10-14).
 pub const WATCH_UNIVERSE_EXCLUDED: &str = "WATCH_UNIVERSE_EXCLUDED";
+
+/// The junk filter's day census (G2 strategy audit M11, [`Runner::fold_junk_census`]): by
+/// (market code, session), the market and each judged instrument's latest class
+/// (`junk_filter::census_class`).
+type JunkCensus = BTreeMap<(&'static str, NaiveDate), (MarketId, BTreeMap<String, &'static str>)>;
 
 /// One instrument's §2 verdict for the watch list ([`Runner::judge_watch`]).
 #[derive(Clone, Debug)]

@@ -451,7 +451,24 @@ fn a_held_lots_add_of_a_stock_turned_junk_holds() {
             event: Some("request".to_owned()),
         })
         .collect::<Vec<_>>();
+    let all = |code: &str| codes(&[Some(code), Some(code), Some(code), Some(code)]);
     let columns = vec![
+        // Held open lots in a session whose every earlier gate passes: an add of a lot not open
+        // is held earlier (g2o, EXIT_WORKING), one outside its window (g5a) or on stale truth
+        // (g11) too — the order is the table's, the junk hold comes after them.
+        ("lot_open_or_reducing", pattern("TTTT")),
+        ("session_regular", pattern("TTTT")),
+        ("session_known", pattern("TTTT")),
+        ("add_window_open", pattern("TTTT")),
+        ("manage_window", pattern("TTTT")),
+        ("matching_window", pattern("TTTT")),
+        ("decision_data_actionable", pattern("TTTT")),
+        ("market_event_age_ns", Column::Number(vec![num(1); 4])),
+        ("market_stale_ns", Column::Number(vec![num(900); 4])),
+        ("truth_state", all("MATCHED")),
+        ("quote_state", all("USABLE")),
+        ("vi_state", all("CLEAR")),
+        ("disclosure_gate", all("CLEAR")),
         ("class_add", pattern("TTFF")),
         ("class_pyramid", pattern("FFFF")),
         ("class_raise", pattern("FFTF")),
@@ -469,8 +486,8 @@ fn a_held_lots_add_of_a_stock_turned_junk_holds() {
     let out = decide_batch(&gate, &subjects, &atoms).expect("decided");
     assert_eq!(chain_row(&out[0]), "g12ja");
     assert_eq!(decision_actions(&out[0]), ["Hold(NEW_RISK_BLOCKED)"]);
-    for i in 1..4 {
-        assert_ne!(chain_row(&out[i]), "g12ja", "subject {i}");
+    for (i, decided) in out.iter().enumerate().skip(1) {
+        assert_ne!(chain_row(decided), "g12ja", "subject {i}");
     }
 }
 
