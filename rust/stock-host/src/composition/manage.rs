@@ -4166,6 +4166,36 @@ impl ManageMemory {
         self.ticket.as_ref()
     }
 
+    /// The lot's market (the desk's ticket read prices its break-even on its tick grid).
+    pub const fn market(&self) -> MarketId {
+        self.market
+    }
+
+    /// The cancel management asked of a buy of the lot, and why (owner ticket design 2026-10-19:
+    /// the desk's leg state — `WITHDRAWN_BELOW_STOP` — reads it); `None` = none asked.
+    pub fn buy_cancel_reason(&self, intent_id: &str) -> Option<CancelReason> {
+        self.buys
+            .get(intent_id)
+            .and_then(|track| track.cancel_wanted)
+    }
+
+    /// A person's take-profit touch order working on the lot (`HUMAN_TP`): its intent id and the
+    /// limit it rests at — the line of the person's that rests (owner ticket design 2026-10-19).
+    pub fn take_profit_working(&self) -> Option<(&str, Option<Price>)> {
+        self.exits
+            .iter()
+            .find(|(_, ticket)| ticket.cause == Cause::HumanTp && ticket.order.working())
+            .map(|(intent, ticket)| (intent.as_str(), ticket.limit))
+    }
+
+    /// A sell of the lot working under `cause` (owner ticket design 2026-10-19: a higher stop
+    /// line's sale, the lot's protective exit).
+    pub fn selling(&self, cause: Cause) -> bool {
+        self.exits
+            .values()
+            .any(|ticket| ticket.cause == cause && ticket.order.working())
+    }
+
     /// The lot's TP1 / TP2 lines and the `pm.tp1` state (FLOW-1018 §1-7) — read only; `None` before
     /// the lines are observed (the first actionable bar after the fill).
     pub fn tp_lines(&self) -> Option<TpLinesView<'_>> {
@@ -11985,6 +12015,36 @@ impl ManageMemory {
             memory.human_tp = opt(tp.line).map(|line| HumanTp { line, ..tp.clone() });
             if memory.human_tp.is_none() {
                 dropped.push("human_tp");
+            }
+        }
+        // Owner ticket design 2026-10-19: a person's ticket lines — their prices moved as every
+        // price here, their shares by the action's factor (the lines then fit the lot's shares,
+        // `stop_lines_in_force`) — or dropped and named: the lot's stop holds every share.
+        if let Some(ticket) = &self.ticket {
+            let moved = |line: &TicketLine| -> Option<TicketLine> {
+                let (kept, _) = step.shares(line.qty.raw()).ok()?;
+                Some(TicketLine {
+                    price: opt(line.price)?,
+                    qty: Qty::new(kept, line.qty.scale()).ok()?,
+                })
+            };
+            let stops: Option<Vec<TicketLine>> = ticket.stops.iter().map(moved).collect();
+            let tps: Option<Vec<TicketLine>> = ticket.tps.iter().map(moved).collect();
+            let invalidation = match ticket.invalidation {
+                Some(line) => opt(line).map(Some),
+                None => Some(None),
+            };
+            memory.ticket = match (stops, tps, invalidation) {
+                (Some(stops), Some(tps), Some(invalidation)) => Some(TicketLines {
+                    stops,
+                    tps,
+                    invalidation,
+                    legs: ticket.legs.clone(),
+                }),
+                _ => None,
+            };
+            if memory.ticket.is_none() {
+                dropped.push("ticket");
             }
         }
         // FLOW-1018 §1-7 '프로필' (G2 safety audit 2 MED 2): the strong band's episode, floor and

@@ -840,3 +840,14 @@ kind = "refuse"
 severity = "info"
 measure = ["pm_events"]
 name_exempt = "PyramidRefusal 닫힌 어휘 철자 — 형제 absorb_add_at_or_under_stop 과 같은 소문자(FLOW-1018 §1-7 프로필)"
+
+[[reason]]
+code = "EXIT_HUMAN_STOP_LINE"
+ko = "사람의 위쪽 손절선 이탈 — 그 선의 수량만 보호 매도"
+detail = "로트 손절(가장 낮은 선)보다 위에 둔 사람의 손절선에 가격이 닿으면 닿은 선들의 수량만 판다 — 나머지는 아래 선과 로트 손절이 지킨다"
+kind = "decision"
+severity = "warn"
+measure = ["pm_events"]
+family = "protective"
+same_as = "exit:EXIT_HUMAN_STOP_LINE"
+name_exempt = "청산 기계 원인 철자(composition::manage Cause::HumanStopLine, 주문표 설계 2026-10-19) — 형제 TP1_GUARD_STOP 과 같이 두 주인"

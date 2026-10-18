@@ -196,15 +196,21 @@ pub fn nearer_stop(guarded: bool, stop: Option<Price>, guard: Option<Price>) -> 
     }
 }
 
-/// Whether the price came to one of `lot`'s planned legs (owner ticket design 2026-10-19): `bid`
-/// within [`LEG_ARMING_BAND_BP`] above a planned ladder leg over the lot's stop, or under it — the
-/// leg would rest or go now, and the pair's one side at a time is the leg's.
+/// Whether the price came to one of the person's planned legs of `lot` (owner ticket design
+/// 2026-10-19, `TicketLines::legs`): `bid` within [`LEG_ARMING_BAND_BP`] above it over the lot's
+/// stop, or under it — the leg would rest or go now, and the pair's one side at a time is the
+/// person's leg's. The system's own legs never take a person's sell away (gate `g17h`: they wait
+/// for it).
 fn leg_near(lot: &ManagedLot, bid: Price) -> bool {
     let stop = lot.state.stop().map_or(0, |stop| stop.raw());
+    let Some(ticket) = lot.memory.ticket() else {
+        return false;
+    };
     lot.state.ladder().rungs().iter().any(|rung| {
         let trigger = rung.trigger_price();
         rung.kind() == RungKind::Ladder
             && rung.status() == RungStatus::Planned
+            && ticket.legs.contains_key(rung.id().as_str())
             && trigger.scale() == bid.scale()
             && trigger.raw() > stop
             && i128::from(bid.raw()) * i128::from(BP)

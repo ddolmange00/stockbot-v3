@@ -21,6 +21,9 @@
 //! | a working sell's cause `EXIT_BAND_UNCLEAR_HALF` · `EXIT_DAY_SURGE_PART` | `PM_TP2_TAKE_PROFIT` (the old build's partial take-profit) | its cause's name |
 //! | a recorded hold or a re-issue of a profile cause · a discretionary refusal's wait keyed by one | cleared | a hold's dedup mark, a wait's timer (transient) |
 //! | a frozen lot's freeze instant (`contradicted_at_ns`) · a sell's `frozen` mark (G3 8th safety recheck MED 1 and 3) | absent | nothing the old build reads: it holds a frozen lot's every decision until a reconciliation, as it did |
+//! | a person's ticket (`ticket`, owner ticket design 2026-10-19) | absent | the higher stop lines (the lot keeps its stop — the lowest line — for every share), the take-profit lines beyond the nearest (the single line, `human_tp`, stays at the nearest, for every share), the invalidation line, which planned legs are the person's |
+//! | a working sell's cause `EXIT_HUMAN_STOP_LINE` (a higher stop line's sale) | `HUMAN_REDUCE` (the old build's person's protective partial sale) | its cause's name |
+//! | a cancel reason `LADDER_LEG_WITHDRAWN_BELOW_STOP` · `LADDER_HUMAN_TP_YIELDS_TO_LEG` | `PYRAMID_WITHDRAWS_PLAN` · `HUMAN_TP_UNTOUCHED` | its reason's name |
 //!
 //! Then the document is scanned: any value the profile unit introduced left anywhere — a
 //! profile, band, exit or TP1 code, a field, a state — refuses the lot
@@ -43,8 +46,15 @@ pub const SIDECAR_NOTHING_TO_ROLL_BACK: &str = "NOTHING_TO_ROLL_BACK";
 /// A value the profile unit introduced is left after the changes: the lot is refused.
 pub const SIDECAR_ROLLBACK_LEFTOVER: &str = "SIDECAR_ROLLBACK_LEFTOVER";
 
-/// The memory fields the profile unit added.
-const FIELDS: [&str; 5] = ["profile", "band", "day_surge", "day_climax", "rebuy"];
+/// The memory fields the profile unit added, and the ticket's (owner ticket design 2026-10-19).
+const FIELDS: [&str; 6] = [
+    "profile",
+    "band",
+    "day_surge",
+    "day_climax",
+    "rebuy",
+    "ticket",
+];
 /// The machine states it added: the exit machine's and the TP1 machine's.
 const STATES: [&str; 2] = ["BandRejected", "Lined"];
 
@@ -67,10 +77,15 @@ fn new_codes() -> BTreeSet<&'static str> {
     codes.insert(Tp1Mark::LineSellRetry.code());
     codes.insert(CancelReason::DayProfileWithdrawsLegs.code());
     codes.insert(CancelReason::PartSaleWithdrawsBuy.code());
+    codes.insert(CancelReason::LegWithdrawnBelowStop.code());
+    codes.insert(CancelReason::HumanTpYieldsToLeg.code());
     for cause in [
         Cause::BandRejectTakeProfit,
         Cause::BandUnclearHalf,
         Cause::DaySurgePart,
+        Cause::HumanStopLine,
+        Cause::LegWithdrawnBelowStop,
+        Cause::LegWithdrawnByPerson,
     ] {
         codes.insert(cause.code());
     }
@@ -86,6 +101,9 @@ fn is_new(cause: Cause) -> bool {
             | Cause::BandRejectTakeProfit
             | Cause::BandUnclearHalf
             | Cause::DaySurgePart
+            | Cause::HumanStopLine
+            | Cause::LegWithdrawnBelowStop
+            | Cause::LegWithdrawnByPerson
     )
 }
 
@@ -96,6 +114,20 @@ fn old_sell_cause(cause: Cause) -> Option<Cause> {
             Some(Cause::ExitByAvgTakeProfit)
         }
         Cause::BandUnclearHalf | Cause::DaySurgePart => Some(Cause::Tp2TakeProfit),
+        Cause::HumanStopLine => Some(Cause::HumanReduce),
+        _ => None,
+    }
+}
+
+/// The old build's cancel reason of a new `reason`; `None` = one it knows.
+fn old_cancel_reason(reason: Option<CancelReason>) -> Option<CancelReason> {
+    match reason? {
+        // G2 strategy audit M7 · G3 8th audit A-2 N-3 · the ticket's legs under a raised stop: the
+        // old build's withdrawal of the plan (the same cancel, its reason's name).
+        CancelReason::DayProfileWithdrawsLegs
+        | CancelReason::PartSaleWithdrawsBuy
+        | CancelReason::LegWithdrawnBelowStop => Some(CancelReason::PyramidWithdrawsPlan),
+        CancelReason::HumanTpYieldsToLeg => Some(CancelReason::HumanTpUntouched),
         _ => None,
     }
 }
@@ -205,6 +237,13 @@ pub fn rollback_sidecar(stored: &Value) -> Result<SidecarRollback, SidecarRefusa
     if memory.contradicted_at_ns.take().is_some() {
         changes.push("the freeze's instant dropped".to_owned());
     }
+    if memory.ticket.take().is_some() {
+        changes.push(
+            "ticket dropped (the higher stop lines, the take-profit lines beyond the nearest, the \
+             invalidation line): the lot's stop - its lowest line - holds every share"
+                .to_owned(),
+        );
+    }
     for (intent, ticket) in &mut memory.exits {
         if ticket.frozen {
             ticket.frozen = false;
@@ -228,14 +267,7 @@ pub fn rollback_sidecar(stored: &Value) -> Result<SidecarRollback, SidecarRefusa
             .map(|(intent, ticket)| (intent, &mut ticket.order)),
     ) {
         // G3 8th audit A-2 N-3: a buy withdrawn before a partial sale, the same old name.
-        let old = CancelReason::PyramidWithdrawsPlan;
-        let unit = |reason: Option<CancelReason>| {
-            matches!(
-                reason,
-                Some(CancelReason::DayProfileWithdrawsLegs | CancelReason::PartSaleWithdrawsBuy)
-            )
-        };
-        if unit(track.cancel_wanted) {
+        if let Some(old) = old_cancel_reason(track.cancel_wanted) {
             changes.push(format!(
                 "order {intent}: cancel reason {} -> {}",
                 track.cancel_wanted.map_or("-", CancelReason::code),
@@ -244,7 +276,7 @@ pub fn rollback_sidecar(stored: &Value) -> Result<SidecarRollback, SidecarRefusa
             track.cancel_wanted = Some(old);
         }
         if let Some(mark) = track.human.as_mut()
-            && unit(mark.system)
+            && let Some(old) = old_cancel_reason(mark.system)
         {
             mark.system = Some(old);
             changes.push(format!(

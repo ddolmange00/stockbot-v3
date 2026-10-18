@@ -1141,7 +1141,8 @@ fn ticket_of(
     }
     if ask.playbook.is_some() && stops.len() > 1 {
         return Err(unplaceable(
-            "EXEC_PLAYBOOK_ONE_STOP_LINE: a playbook lot keeps one stop line — its zone machine              raises it",
+            "EXEC_PLAYBOOK_ONE_STOP_LINE: a playbook lot keeps one stop line — its zone machine \
+             raises it",
         ));
     }
     let highest = stops.first().map_or(ask.stop_line, |line| line.price);
@@ -1159,7 +1160,8 @@ fn ticket_of(
         on_grid(line.price, "take-profit line")?;
         if !shares(line) || line.price.raw() <= limit.raw() {
             return Err(unplaceable(format!(
-                "TP_NOT_ABOVE_ENTRY: the take-profit line {} is above the order's limit {}, in                  whole shares",
+                "TP_NOT_ABOVE_ENTRY: the take-profit line {} is above the order's limit {}, in \
+                 whole shares",
                 decimal(line.price),
                 decimal(limit)
             )));
@@ -1169,7 +1171,8 @@ fn ticket_of(
         && (line.scale() != scale || line.raw() >= limit.raw() || line.raw() <= ask.stop_line.raw())
     {
         return Err(unplaceable(format!(
-            "EXEC_INVALIDATION_OUT_OF_RANGE: the invalidation line {} is below the first leg {}              and above the lowest stop line {}",
+            "EXEC_INVALIDATION_OUT_OF_RANGE: the invalidation line {} is below the first leg {} \
+             and above the lowest stop line {}",
             decimal(line),
             decimal(limit),
             decimal(ask.stop_line)

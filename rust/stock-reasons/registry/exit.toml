@@ -237,3 +237,4 @@ kind = "decision"
 severity = "warn"
 measure = ["exit_attribution"]
 family = "protective"
+same_as = "pm:EXIT_HUMAN_STOP_LINE"
