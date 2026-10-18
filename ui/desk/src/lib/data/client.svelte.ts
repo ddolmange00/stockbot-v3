@@ -10,6 +10,7 @@ import type { AtlasIntradayEnvelope } from './atlasIntraday';
 import type { AlertFeedEnvelope } from './alertFeed';
 import type { FieldRequest, KnowledgeEnvelope, MarketMapEnvelope, RelationsRequest, ReportLibraryEnvelope, SectorGraphEnvelope, SectorTreeEnvelope } from './atlas';
 import type { MarketContextEnvelope } from './market_context';
+import type { MacroPanelEnvelope } from './macroPanel';
 import type { MarketSessionEnvelope } from './marketSession';
 import type {
   AutomationEnvelope,
@@ -76,6 +77,7 @@ class DeskData {
   sessionReports = $state.raw<TopicState<SessionReportIndexEnvelope>>(IDLE);
   /** DAT-22 시장 맥락(브리핑 주제). */
   marketContext = $state.raw<TopicState<MarketContextEnvelope>>(IDLE);
+  macroPanel = $state.raw<TopicState<MacroPanelEnvelope>>(IDLE);
   /** §16 러너 원천 — 자동매매·계좌·시스템 페이지가 열려 있는 동안 갱신(떠나도 마지막 값은 남는다). */
   runtimeAutoKr = $state.raw<TopicState<RuntimeAutoEnvelope>>(IDLE);
   runtimeAutoUs = $state.raw<TopicState<RuntimeAutoEnvelope>>(IDLE);
@@ -189,6 +191,9 @@ function handle(message: FromWorker): void {
       break;
     case 'marketContext':
       desk.marketContext = mergeTopic(desk.marketContext, message.state);
+      break;
+    case 'macroPanel':
+      desk.macroPanel = mergeTopic(desk.macroPanel, message.state);
       break;
     case 'runtimeAutoKr':
       desk.runtimeAutoKr = mergeTopic(desk.runtimeAutoKr, message.state);
@@ -388,6 +393,7 @@ function workerFailed(reason: string): void {
   desk.candidates = { kind: 'error', env: desk.candidates.env, error, at, retryAt: null };
   desk.sessionReports = { kind: 'error', env: desk.sessionReports.env, error, at, retryAt: null };
   desk.marketContext = { kind: 'error', env: desk.marketContext.env, error, at, retryAt: null };
+  desk.macroPanel = { kind: 'error', env: desk.macroPanel.env, error, at, retryAt: null };
   desk.runtimeAutoKr = { kind: 'error', env: desk.runtimeAutoKr.env, error, at, retryAt: null };
   desk.runtimeAutoUs = { kind: 'error', env: desk.runtimeAutoUs.env, error, at, retryAt: null };
   desk.runtimeAccountKr = { kind: 'error', env: desk.runtimeAccountKr.env, error, at, retryAt: null };

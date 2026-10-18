@@ -25,6 +25,7 @@
   import { calendarInterp, calendarTitle, kstHm, withUnit } from './calendar';
   import { calendarFocus } from './calendarFocus.svelte';
   import { monthDiff } from './month';
+  import MacroPanel from './MacroPanel.svelte';
   import Region from './Region.svelte';
   import RowDefects from './RowDefects.svelte';
   import TopicBody from './TopicBody.svelte';
@@ -148,6 +149,9 @@
   }
 
 </script>
+
+<!-- DESK-1018 §3.5 C5 — 매크로 패널은 캘린더 위 구획(UI.md §3 "지수·선물·환율·변동성 = 브리핑"). -->
+<MacroPanel />
 
 <div class="cal">
   <section aria-labelledby="cal-month" class="month">

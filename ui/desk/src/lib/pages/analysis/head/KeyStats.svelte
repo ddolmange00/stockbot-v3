@@ -9,6 +9,7 @@
    * 값이 없는 칸은 흐린 짧은 말 + 툴팁 사유(0·"—"로 채우지 않는다). 목표가는 싣지 않는다(가격 판단처럼 읽힌다 — 실적 절의 컨센서스).
    */
   import type { ChartData, FlowBody, OverviewBody, PeriodKey } from '../../../data/instrument';
+  import { sharesText, type FlowIntradayData } from '../../../data/flowIntraday';
   import type { LiveQuote } from '../../../data/live';
   import { tip } from '../../../shell/tooltip.svelte';
   import { field, metricValueText, numberText, priceText } from '../view';
@@ -19,6 +20,7 @@
     daily,
     flow = null,
     live = null,
+    intraday = null,
   }: {
     market: 'KR' | 'US';
     body: OverviewBody | null;
@@ -27,6 +29,8 @@
     /** 수급 본문(국장만 받는다) — 투자자 일별 금액. */
     flow?: FlowBody | null;
     live?: LiveQuote | null;
+    /** 장중 수급(DESK-1018 C6 `ui.instrument_flow_intraday.v1`) — 요약 한 줄(서버 값 그대로). */
+    intraday?: FlowIntradayData | null;
   } = $props();
 
   const evals = $derived(body?.metric_evaluations ?? null);
@@ -142,6 +146,21 @@
     {:else}
       <div class="st"><span class="k">투자자</span><span class="none" use:tip={flow?.investor_blank_reason ?? gapOf('investor_today')}>값 없음</span></div>
     {/if}
+  {/if}
+
+  {#if intraday}
+    {@const sm = intraday.summary}
+    <div class="st" use:tip={`장중 수급 — ${intraday.investor.date ?? intraday.strength.date ?? '세션 기록 없음'}${intraday.in_session ? ' · 정규장' : ' · 정규장 밖(마지막 세션 기록)'}`}>
+      <span class="k">장중</span>
+      {#if market === 'KR'}
+        <span class="k">외국계</span><b class="tnum" class:up={(sm.foreign_member_net_qty ?? 0) > 0} class:down={(sm.foreign_member_net_qty ?? 0) < 0} use:tip={sm.reasons.foreign_member_net_qty}>{sharesText(sm.foreign_member_net_qty)}</b>
+        <span class="k">프로그램</span><b class="tnum" class:up={(sm.program_net_qty ?? 0) > 0} class:down={(sm.program_net_qty ?? 0) < 0} use:tip={sm.reasons.program_net_qty}>{sharesText(sm.program_net_qty)}</b>
+        <span class="k">체결강도</span><b class="tnum" use:tip={sm.reasons.cttr_last}>{sm.cttr_last ?? '—'}</b>
+      {:else}
+        <span class="k">매수 주도</span><b class="tnum" use:tip={sm.reasons.buy_ratio_session ?? '매수·매도 누적 체결량 증분(방향 미검증)'}>{sm.buy_ratio_session === null ? '—' : `${(Number(sm.buy_ratio_session) * 100).toFixed(1)}%`}</b>
+      {/if}
+      <span class="k">대량</span><b class="tnum" class:up={(sm.large_net ?? 0) > 0} class:down={(sm.large_net ?? 0) < 0} use:tip={sm.reasons.large_net}>{sm.large_net === null ? '—' : `${sm.large_buy ?? 0}−${sm.large_sell ?? 0}`}</b>
+    </div>
   {/if}
 
   <div class="st">
