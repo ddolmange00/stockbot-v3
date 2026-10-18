@@ -62,7 +62,8 @@ interface Common {
   latest_news: NewsLine | null;
   next_event: NextEvent | null;
   latest_alert: LatestAlert | null;
-  flags: Flag[];
+  /** 종목 표지 — 서버가 null + 사유로 보내면 null 그대로(`why.flags`, 표지 없는 정상 종목으로 바꾸지 않음 — G2-T3 M3). */
+  flags: Flag[] | null;
 }
 
 export interface ListRow extends Common {
@@ -101,7 +102,8 @@ export interface InterestRow extends Common {
   rank: number;
   note: string | null;
   added_at: string | null;
-  on: (typeof BOT_ON)[number][];
+  /** 이 종목이 봇의 어느 목록에 있는가 — 서버가 null + 사유로 보내면 null 그대로(`why.on`, '봇 목록 밖'으로 바꾸지 않음). */
+  on: (typeof BOT_ON)[number][] | null;
   why: Readonly<Record<string, string>>;
 }
 
@@ -162,8 +164,8 @@ function alert(value: unknown, p: string): LatestAlert | null {
   };
 }
 
-function flags(value: unknown, p: string): Flag[] {
-  if (value === null || value === undefined) return [];
+function flags(value: unknown, p: string): Flag[] | null {
+  if (value === null || value === undefined) return null;
   return list(value, p, (x, xp) => {
     const o = obj(x, xp);
     return { code: str(has(o, 'code', xp), `${xp}.code`), text: str(has(o, 'text', xp), `${xp}.text`) };
@@ -248,7 +250,7 @@ function interestRow(value: unknown, p: string): InterestRow {
     rank: num(has(o, 'rank', p), `${p}.rank`),
     note: strOrNull(opt(o, 'note'), `${p}.note`),
     added_at: strOrNull(opt(o, 'added_at'), `${p}.added_at`),
-    on: opt(o, 'on') === null ? [] : list(opt(o, 'on'), `${p}.on`, (x, xp) => oneOf(x, xp, BOT_ON)),
+    on: opt(o, 'on') === null ? null : list(opt(o, 'on'), `${p}.on`, (x, xp) => oneOf(x, xp, BOT_ON)),
     ...common(o, p),
     why: reasons(o),
   };
