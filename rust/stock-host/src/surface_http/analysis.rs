@@ -33,6 +33,7 @@ pub mod chart;
 mod class;
 mod company_macro;
 mod financials;
+pub mod flow_intraday;
 pub mod nport;
 pub mod observed_tags;
 pub mod order_preview;
@@ -84,6 +85,8 @@ pub struct InstrumentReads {
     /// The collector's state directory, whose `live_view.v2.sqlite` holds the
     /// live view's minutes (the first `--runtime-state`).
     live_state: Option<PathBuf>,
+    /// The intraday flow panel's decoded partitions ([`flow_intraday::FlowCache`]).
+    flow: Arc<flow_intraday::FlowCache>,
 }
 
 impl InstrumentReads {
@@ -94,6 +97,7 @@ impl InstrumentReads {
             index: Arc::new(chart::D1Index::default()),
             intraday: Arc::new(chart::IntradayCache::default()),
             live_state: None,
+            flow: Arc::new(flow_intraday::FlowCache::default()),
         }
     }
 
@@ -266,6 +270,11 @@ impl InstrumentReads {
     /// The intraday partition cache.
     pub fn intraday(&self) -> &Arc<chart::IntradayCache> {
         &self.intraday
+    }
+
+    /// The intraday flow panel's partition cache.
+    pub fn flow_cache(&self) -> &flow_intraday::FlowCache {
+        &self.flow
     }
 
     /// Warms the month index of both markets in the background (`serve`
