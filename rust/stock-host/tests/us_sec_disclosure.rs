@@ -558,6 +558,7 @@ fn held_us_lot() -> Held {
                 position_revisions: BTreeMap::from([(lot_id.clone(), POSITION_REVISION)]),
                 ledger_qty: BTreeMap::new(),
                 sell_ceilings: BTreeMap::new(),
+                frozen_ledger_only: BTreeMap::new(),
                 corporate_watch: BTreeMap::new(),
                 instruments: BTreeMap::from([(
                     TICKER.to_owned(),

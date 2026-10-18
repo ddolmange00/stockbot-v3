@@ -266,7 +266,6 @@ pub(in crate::composition::manage) fn close_tick(
             stop: lot.state.stop(),
             level: &no_level,
             align: &as_is,
-            filter_each: true,
         },
     )?;
     let under = Under {

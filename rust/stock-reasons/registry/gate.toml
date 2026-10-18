@@ -146,12 +146,28 @@ legacy = true
 
 [[reason]]
 code = "LOT_CONTRADICTION"
-ko = "장부가 받을 수 없는 체결 · 결정 — 보유분 동결, 대조 전까지 보호까지 보류"
-detail = "리듀서 거부나 닫힌 보유분의 수량 변동이다. 구간마다 한 번 올린다"
+ko = "장부가 받을 수 없는 체결 — 보유분 동결, 대조 전까지 보호 매도만 감(장부·브로커 중 적은 수량)"
+detail = "브로커 사실이 장부와 어긋났다(리듀서가 그 체결을 거부, 닫힌 보유분의 수량 변동). 신규 위험·재량 매도·추가는 대조 전까지 보류. 구간마다 한 번 올린다. 동결 중 낸 보호 매도가 한 주도 못 팔고 끝나면(거절·사전검사 거부·취소) 그때마다 올리고 보호 판단을 다시 한다. 브로커가 이 보유분 몫을 하나도 갖고 있지 않으면 보호 매도도 보류"
 kind = "wait"
 severity = "critical"
 measure = ["pm_events", "ops_alert"]
 legacy = true
+
+[[reason]]
+code = "GATE_DECISION_FAULT"
+ko = "보유분 결정 중 내부 오류 — 장부가 그 결정을 거부해 결정만 버림, 동결하지 않음(보호 매도는 다음 판단에 그대로)"
+detail = "리듀서가 결정을 거부했거나 패키지 계약 밖의 결정이다. 보유분·결정 원인마다 처음 한 번 올리고, 같은 오류가 이어지면 1분에 한 번까지 누적 횟수와 함께 올린다(숨기지 않음)"
+kind = "wait"
+severity = "critical"
+measure = ["pm_events", "ops_alert"]
+
+[[reason]]
+code = "GATE_FROZEN_SELL_LEDGER_ONLY"
+ko = "동결된 보유분의 보호 매도 수량을 장부로만 제한 — 동결 뒤 관측된 유효한 브로커 보유가 없음"
+detail = "브로커 보유 진술이 동결 시각보다 이르거나, 유효 시간이 지났거나, 대조 중이라 수량 상한을 장부 원장으로만 정했다는 기록"
+kind = "record"
+severity = "notice"
+measure = ["pm_events"]
 
 [[reason]]
 code = "NEW_RISK_BLOCKED"

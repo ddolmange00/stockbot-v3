@@ -2082,8 +2082,13 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             loop_stage(&mut telemetry, "loop.runner_tick", tick_started);
             // Safety audit #7 F3: how the tick ended is what the live
             // take-profit lease is renewed on — the next pings carry it, and
-            // a refused or failed tick, or held live frames, renew nothing.
-            host.note_runner_tick(matches!(&ticked, Ok(report) if report.refused.is_none()))?;
+            // a refused or failed tick, or held live frames, renew nothing; nor
+            // does a tick whose live account's management call was refused
+            // (G3 8th audit A-1 F-C).
+            host.note_runner_tick(matches!(
+                &ticked,
+                Ok(report) if report.refused.is_none() && !report.live_manage_refused
+            ))?;
             match ticked {
                 Ok(report) => {
                     if let Some((sampler, _, _)) = telemetry.as_mut() {

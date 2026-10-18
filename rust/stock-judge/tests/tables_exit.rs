@@ -201,7 +201,6 @@ fn a_reduce_filing_sells_a_third_and_an_exit_filing_wins_the_tick() {
         stop: None,
         level: &no_level,
         align: &as_is,
-        filter_each: true,
     };
     let sell = |i: usize| {
         let machines = [MachineDecisions::of(&out[i], ExitState::Holding)];

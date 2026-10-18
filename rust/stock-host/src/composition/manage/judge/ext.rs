@@ -200,7 +200,6 @@ pub(in crate::composition::manage) fn ext_tick(
             stop,
             level: &no_level,
             align: &as_is,
-            filter_each: true,
         },
     )?;
 

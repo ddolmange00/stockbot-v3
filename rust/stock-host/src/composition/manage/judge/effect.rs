@@ -55,7 +55,7 @@ use super::super::{
     ManageGates, ManageOutput, ManagedLot, ShortLeg, Work, absorb, absorb_noting, arms,
     backoff_holds, cancel_first, cancel_first_frames, emit_add, emit_exit, escalate,
     exit_backed_off, feed_price, hold, hold_with, human_backed_off, live_outbox_full, observation,
-    pm_link, reduce, withdrawable,
+    pm_link, protection_overdue, reduce, withdraw_system_buys, withdrawable,
 };
 use super::request::{
     AddRequest, RaiseRequest, Request, RequestCtx, SellClass, SellOrigin, SellRequest,
@@ -270,10 +270,16 @@ pub(super) fn sell(
     let armed = lot.state.protection_due_ns().is_some();
     // A person's command its own refused sell holds — that command only, and inside its wait it
     // lifts no park of the lot's (lead 6e 10-15, L1 · L2: `human_back_off`); the system's
-    // discretionary exit, its cause's refused sell (`exit_back_off`).
+    // discretionary exit and its partial sale (G3 8th audit A-2 N-1), its cause's refused sell
+    // (`exit_back_off`).
     let own = match &sell.issuer {
         Issuer::Human(command, _) => human_backed_off(lot, command, under.now),
-        Issuer::Machine | Issuer::Filing(_) if sell.request.class == SellClass::Discretionary => {
+        Issuer::Machine | Issuer::Filing(_)
+            if matches!(
+                sell.request.class,
+                SellClass::Discretionary | SellClass::Reduce
+            ) =>
+        {
             exit_backed_off(lot, sell.request.cause, under.now)
         }
         Issuer::Machine | Issuer::Filing(_) | Issuer::HumanTp(_) => None,
@@ -300,7 +306,9 @@ pub(super) fn sell(
             ..
         } => {
             if let Some(first) = first {
-                cancel_first(work, lot, first)?;
+                // G3 8th audit A-2 이월 1: past the deadline (g17d) the system's MARKET partial
+                // sale is asked to cancel too.
+                cancel_first(work, lot, first, reason == HoldReason::ProtectionOverdue)?;
             }
             // A protective sell waiting on a working one keeps the pair's take-profit touch
             // order from going back in front of it (safety audit #6 LOW-1, `take_profit`).
@@ -759,7 +767,8 @@ fn gate(
             } else if !sell_working {
                 1
             } else if sell.class == SellClass::Protective {
-                match cancel_first_frames(work, lot) {
+                let overdue = protection_overdue(lot, under.now);
+                match cancel_first_frames(work, lot, overdue) {
                     0 => 0,
                     cancels => cancels.saturating_add(1),
                 }
@@ -1130,6 +1139,11 @@ fn exit(
             },
         )?;
     } else if let Some(qty) = sell.request.qty {
+        // G3 8th audit A-2 N-3 (lead 10-19): a venue that cancels the pair's system buys under a
+        // partial sale (Toss) — the lot withdraws them first, named.
+        if under.account.opposite_buy_refused && qty.raw() < lot.state.qty().raw() {
+            withdraw_system_buys(work, lot, CancelReason::PartSaleWithdrawsBuy)?;
+        }
         emit_exit(
             work,
             lot,

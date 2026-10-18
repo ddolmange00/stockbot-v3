@@ -725,6 +725,7 @@ impl Lot {
                     untradable: BTreeSet::new(),
                     capital_actions: BTreeMap::new(),
                     sell_ceilings: BTreeMap::new(),
+                    frozen_ledger_only: BTreeMap::new(),
                     corporate_watch: BTreeMap::new(),
                     account_revision: REVISION,
                     money_scale: 0,

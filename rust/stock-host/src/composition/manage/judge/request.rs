@@ -199,7 +199,9 @@ impl RequestCtx<'_> {
 }
 
 /// Whether `sell` decides on the print it read: the stop breach, the closing judgement's retry,
-/// the early exits of a bar. A deadline, a command, a filing, a scenario's end read none.
+/// the early exits of a bar, and (G3 8th audit A-2 N-2, lead 10-19) the profile's take-profits
+/// decided on a print or a bar — the TP1 line's whole-lot sale, a band rejection's, the unclear
+/// half, the surge's third. A deadline, a command, a filing, a scenario's end read none.
 fn reads_print(sell: &SellRequest) -> bool {
     sell.origin == SellOrigin::Decided
         && matches!(
@@ -212,6 +214,10 @@ fn reads_print(sell: &SellRequest) -> bool {
                 | Cause::ZoneRejectTakeProfit
                 | Cause::AfterHoursBreach
                 | Cause::Tp1GuardStop
+                | Cause::Tp1(stock_strategy::playbook::tp1::Tp1Mark::LineSell)
+                | Cause::BandRejectTakeProfit
+                | Cause::BandUnclearHalf
+                | Cause::DaySurgePart
         )
 }
 

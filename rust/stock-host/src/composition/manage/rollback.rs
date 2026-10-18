@@ -20,6 +20,7 @@
 //! | a working sell's cause `EXIT_BAND_REJECT_TAKE_PROFIT` · `PM_TP1_LINE_SELL` | `EXIT_BY_AVG_TAKE_PROFIT` (the old build's whole-lot take-profit) | its cause's name |
 //! | a working sell's cause `EXIT_BAND_UNCLEAR_HALF` · `EXIT_DAY_SURGE_PART` | `PM_TP2_TAKE_PROFIT` (the old build's partial take-profit) | its cause's name |
 //! | a recorded hold or a re-issue of a profile cause · a discretionary refusal's wait keyed by one | cleared | a hold's dedup mark, a wait's timer (transient) |
+//! | a frozen lot's freeze instant (`contradicted_at_ns`) · a sell's `frozen` mark (G3 8th safety recheck MED 1 and 3) | absent | nothing the old build reads: it holds a frozen lot's every decision until a reconciliation, as it did |
 //!
 //! Then the document is scanned: any value the profile unit introduced left anywhere — a
 //! profile, band, exit or TP1 code, a field, a state — refuses the lot
@@ -33,7 +34,7 @@ use stock_strategy::playbook::profile::ProfileMark;
 use stock_strategy::playbook::tp1::Tp1Mark;
 
 use super::sidecar::SidecarRefusal;
-use super::{CancelReason, Cause, ManageMemory};
+use super::{CancelReason, Cause, HoldReason, ManageMemory};
 
 /// `ROLLED_BACK`: the document to store is [`SidecarRollback::document`].
 pub const SIDECAR_ROLLED_BACK: &str = "ROLLED_BACK";
@@ -65,6 +66,7 @@ fn new_codes() -> BTreeSet<&'static str> {
     codes.insert(Tp1Mark::LineSell.code());
     codes.insert(Tp1Mark::LineSellRetry.code());
     codes.insert(CancelReason::DayProfileWithdrawsLegs.code());
+    codes.insert(CancelReason::PartSaleWithdrawsBuy.code());
     for cause in [
         Cause::BandRejectTakeProfit,
         Cause::BandUnclearHalf,
@@ -200,7 +202,14 @@ pub fn rollback_sidecar(stored: &Value) -> Result<SidecarRollback, SidecarRefusa
         "Waived".clone_into(&mut tp.state);
         changes.push("TP1 Lined -> Waived (the raised stop stays the reducer's)".to_owned());
     }
+    if memory.contradicted_at_ns.take().is_some() {
+        changes.push("the freeze's instant dropped".to_owned());
+    }
     for (intent, ticket) in &mut memory.exits {
+        if ticket.frozen {
+            ticket.frozen = false;
+            changes.push(format!("working sell {intent}: its frozen mark dropped"));
+        }
         if let Some(old) = old_sell_cause(ticket.cause) {
             changes.push(format!(
                 "working sell {intent}: cause {} -> {}",
@@ -218,17 +227,24 @@ pub fn rollback_sidecar(stored: &Value) -> Result<SidecarRollback, SidecarRefusa
             .iter_mut()
             .map(|(intent, ticket)| (intent, &mut ticket.order)),
     ) {
+        // G3 8th audit A-2 N-3: a buy withdrawn before a partial sale, the same old name.
         let old = CancelReason::PyramidWithdrawsPlan;
-        if track.cancel_wanted == Some(CancelReason::DayProfileWithdrawsLegs) {
-            track.cancel_wanted = Some(old);
+        let unit = |reason: Option<CancelReason>| {
+            matches!(
+                reason,
+                Some(CancelReason::DayProfileWithdrawsLegs | CancelReason::PartSaleWithdrawsBuy)
+            )
+        };
+        if unit(track.cancel_wanted) {
             changes.push(format!(
                 "order {intent}: cancel reason {} -> {}",
-                CancelReason::DayProfileWithdrawsLegs.code(),
+                track.cancel_wanted.map_or("-", CancelReason::code),
                 old.code()
             ));
+            track.cancel_wanted = Some(old);
         }
         if let Some(mark) = track.human.as_mut()
-            && mark.system == Some(CancelReason::DayProfileWithdrawsLegs)
+            && unit(mark.system)
         {
             mark.system = Some(old);
             changes.push(format!(
@@ -258,6 +274,14 @@ pub fn rollback_sidecar(stored: &Value) -> Result<SidecarRollback, SidecarRefusa
     if memory.last_hold.is_some_and(|hold| is_new(hold.cause)) {
         memory.last_hold = None;
         changes.push("a recorded hold of a profile cause cleared".to_owned());
+    }
+    // G3 8th audit A-1 F-A: the internal fault's hold reason is the unit's.
+    if memory
+        .last_hold
+        .is_some_and(|hold| hold.reason == HoldReason::DecisionFault)
+    {
+        memory.last_hold = None;
+        changes.push("a recorded GATE_DECISION_FAULT hold cleared".to_owned());
     }
     if memory
         .reissue

@@ -1566,6 +1566,11 @@ pub struct TickReport {
     pub commit_digest: Option<String>,
     /// The host refused the tick (`HostError::Contract`): nothing was written.
     pub refused: Option<&'static str>,
+    /// G3 8th audit A-1 F-C (lead 10-19): a management call of a live (real-money) account was
+    /// refused this tick (`manage.*`, the caller's error) — management did not steer that
+    /// account's orders, so the tick numbers no steered tick (`HostService::note_runner_tick`:
+    /// the take-profit touch order's lease is not renewed on it).
+    pub live_manage_refused: bool,
     /// Runs sealed.
     pub sealed: Vec<SealedRun>,
     /// Trials registered.
@@ -1732,6 +1737,7 @@ impl TickReport {
             unowned: Vec::new(),
             skipped: Vec::new(),
             refusals: Vec::new(),
+            live_manage_refused: false,
             receipt: None,
             commit_digest: None,
             refused: None,
@@ -9173,20 +9179,31 @@ impl Runner {
         // armed breach; below the average is theirs to choose. Each stop is read at the lowest
         // price the buy takes (safety audit #7 F4, lead 6e 10-15): a market buy's ask under its
         // ceiling, a `LIMIT`'s limit or — the pair holding a share — the fresh ask under it (a
-        // marketable limit fills at the ask). No fresh ask, the limit alone: a `LIMIT` entry
-        // never waits for a quote.
+        // marketable limit fills at the ask). On a held pair a `LIMIT` entry with no fresh ask
+        // waits for one, its TTL permitting, as an add does (G3 8th audit A-1 F-B, lead 10-19: a
+        // stale ask would let the limit alone pass a buy under a held lot's invalidation); on a
+        // pair it does not hold, the limit alone — it never waits for a quote.
         let mut lowest = if entry.reservation.raw() < entry.plan.reservation_price.raw() {
             entry.reservation
         } else {
             entry.plan.reservation_price
         };
-        if limit.is_some()
-            && self.manage.pair_holds(&read.key, instrument_id)
-            && let Ok(ask) = self.human_ask(read, instrument_id, now_ns, report)
-            && let Ok(ask) = ask.normalize_to(lowest.scale())
-            && ask.raw() < lowest.raw()
-        {
-            lowest = ask;
+        if limit.is_some() && self.manage.pair_holds(&read.key, instrument_id) {
+            match self.human_ask(read, instrument_id, now_ns, report) {
+                Ok(ask) => {
+                    if let Ok(ask) = ask.normalize_to(lowest.scale())
+                        && ask.raw() < lowest.raw()
+                    {
+                        lowest = ask;
+                    }
+                }
+                Err(cause) => {
+                    return Ok(Placing::Waits(HumanRefusal::new(
+                        HUMAN_QUOTE_UNUSABLE,
+                        cause,
+                    )));
+                }
+            }
         }
         if let Some((code, why)) = self
             .manage
@@ -14157,7 +14174,15 @@ impl Runner {
                 self.seq = seq;
                 self.absorb(batch, account, at, gathered, report);
             }
-            Err(error) => report.refuse(stage, error.code(), &error),
+            Err(error) => {
+                if self
+                    .account(account)
+                    .is_some_and(|held| held.mode.is_real_money())
+                {
+                    report.live_manage_refused = true;
+                }
+                report.refuse(stage, error.code(), &error);
+            }
         }
     }
 
@@ -14529,37 +14554,74 @@ impl Runner {
             // A provisional capital action whose shares the broker has not delivered
             // (observed since its ex-date): a sell asks for no more than the broker
             // holds. The holding is the account's; one lot per pair is what holds it.
-            let sell_ceilings: BTreeMap<String, Qty> = self
+            // G3 8th audit A-1 F-A (lead 10-19): a frozen lot (its books contradicted) sells
+            // only protectively, and no more than the broker's latest holding either. Safety
+            // recheck MED 2 and 3: that holding less the pair's other open lots' ledgers
+            // (another lot's shares are not this one's to sell), and only from an answer
+            // observed since the freeze and still valid; without one, the ledger alone, said.
+            let mut sell_ceilings: BTreeMap<String, Qty> = BTreeMap::new();
+            let mut frozen_ledger_only: BTreeMap<String, String> = BTreeMap::new();
+            for lot in self
                 .manage
                 .lots()
                 .filter(|lot| lot.account().account_id() == account)
-                .filter_map(|lot| {
-                    let newest = lot
-                        .state()
+            {
+                let instrument = lot.state().instrument_id();
+                let stamp = read
+                    .view
+                    .broker_truth
+                    .as_ref()
+                    .and_then(|truth| truth.get(instrument.as_str()));
+                let provisional = stamp.and_then(|stamp| {
+                    lot.state()
                         .rebases()
                         .iter()
                         .filter(|r| r.status == stock_position::RebaseStatus::Provisional)
                         .map(|r| r.ex_date)
-                        .max()?;
-                    let (_, boundary) =
-                        crate::execution::share_actions::midnight_of(market, newest)?;
-                    let stamp = read
-                        .view
-                        .broker_truth
-                        .as_ref()?
-                        .get(lot.state().instrument_id().as_str())?;
-                    let broker = stamp
-                        .position_qty
-                        .filter(|_| stamp.observed_at_ns >= boundary)?;
-                    if broker >= lot.state().qty().raw() {
-                        return None;
+                        .max()
+                        .and_then(|newest| {
+                            crate::execution::share_actions::midnight_of(market, newest)
+                        })
+                        .and_then(|(_, boundary)| {
+                            stamp
+                                .position_qty
+                                .filter(|_| stamp.observed_at_ns >= boundary)
+                        })
+                });
+                let frozen = if lot.memory().contradicted() {
+                    let others: i64 = read
+                        .lots
+                        .iter()
+                        .filter(|other| {
+                            other.instrument_id == *instrument && other.lot_id != *lot.lot_id()
+                        })
+                        .map(|other| other.qty.raw())
+                        .sum();
+                    match frozen_sell_ceiling(
+                        stamp,
+                        others,
+                        lot.memory().contradicted_at_ns(),
+                        now_ns,
+                    ) {
+                        Ok(available) => Some(available),
+                        Err(why) => {
+                            frozen_ledger_only.insert(lot.lot_id().as_str().to_owned(), why);
+                            None
+                        }
                     }
-                    Some((
-                        lot.lot_id().as_str().to_owned(),
-                        Qty::new(broker.max(0), 0).ok()?,
-                    ))
-                })
-                .collect();
+                } else {
+                    None
+                };
+                let Some(broker) = provisional.into_iter().chain(frozen).min() else {
+                    continue;
+                };
+                if broker >= lot.state().qty().raw() {
+                    continue;
+                }
+                if let Ok(ceiling) = Qty::new(broker.max(0), 0) {
+                    sell_ceilings.insert(lot.lot_id().as_str().to_owned(), ceiling);
+                }
+            }
             // LIVE-12 3b: what this session's prices are judged against for a capital
             // action a held lot has not taken — the instrument's stored close of the
             // prior session and the broker's last answer; none for a lot re-based since
@@ -14673,6 +14735,7 @@ impl Runner {
                         .map(|lot| (lot.lot_id.as_str().to_owned(), lot.qty))
                         .collect(),
                     sell_ceilings,
+                    frozen_ledger_only,
                     corporate_watch,
                     instruments,
                     sources,
@@ -16453,6 +16516,108 @@ fn decided_grade(view: &TruthView) -> Option<stock_strategy::accumulate::Grade> 
         "B" => Some(Grade::B),
         "C" => Some(Grade::C),
         _ => None,
+    }
+}
+
+/// G3 8th safety recheck MED 2 and 3 (lead 10-19): the most a frozen lot's sell may ask for —
+/// the broker's holding of the pair less `others`, the pair's other open lots' ledgers (never
+/// below zero) — from `stamp` only when it was observed since the freeze began (`frozen_at_ns`,
+/// [`ManageMemory::contradicted_at_ns`]), is still valid at `now_ns`, states a holding and is not
+/// being reconciled (`RECOVERING`: an execution event moved the pair since). Otherwise why the
+/// ledger alone caps it. Shadow answers a pair every 5 s, each valid 15 s (`execution::driver`
+/// `RECONCILE_INTERVAL_NS`, `RECONCILE_VALIDITY_NS`), and every execution event of the pair
+/// sets it `RECOVERING` until the next answer.
+///
+/// [`ManageMemory::contradicted_at_ns`]: super::manage::ManageMemory::contradicted_at_ns
+fn frozen_sell_ceiling(
+    stamp: Option<&crate::execution::BrokerTruthStamp>,
+    others: i64,
+    frozen_at_ns: Option<i64>,
+    now_ns: i64,
+) -> std::result::Result<i64, String> {
+    let Some(stamp) = stamp else {
+        return Err("no broker answer for the pair".to_owned());
+    };
+    let Some(frozen_at) = frozen_at_ns else {
+        return Err("the freeze's instant is not on record (frozen before it was kept)".to_owned());
+    };
+    if stamp.observed_at_ns < frozen_at {
+        return Err(format!(
+            "the broker's answer was observed at {}, before the freeze at {frozen_at}",
+            stamp.observed_at_ns
+        ));
+    }
+    if stamp.valid_until_ns < now_ns {
+        return Err(format!(
+            "the broker's answer lapsed at {} (now {now_ns})",
+            stamp.valid_until_ns
+        ));
+    }
+    if stamp.state == "RECOVERING" {
+        return Err("the pair is being reconciled after an execution event".to_owned());
+    }
+    let Some(held) = stamp.position_qty else {
+        return Err("the broker's answer states no whole-share holding".to_owned());
+    };
+    Ok(held.saturating_sub(others).max(0))
+}
+
+#[cfg(test)]
+mod frozen_ceiling {
+    use super::frozen_sell_ceiling;
+    use crate::execution::BrokerTruthStamp;
+
+    fn stamp(state: &str, observed: i64, valid: i64, qty: Option<i64>) -> BrokerTruthStamp {
+        BrokerTruthStamp {
+            state: state.to_owned(),
+            observed_at_ns: observed,
+            valid_until_ns: valid,
+            position_qty: qty,
+        }
+    }
+
+    /// MED 2: the pair's other lots' shares are not the frozen lot's to sell.
+    #[test]
+    fn the_brokers_holding_less_the_other_lots_caps_a_frozen_lot() {
+        let held = stamp("DIVERGED_UNKNOWN", 20, 40, Some(100));
+        assert_eq!(frozen_sell_ceiling(Some(&held), 70, Some(10), 30), Ok(30));
+        assert_eq!(frozen_sell_ceiling(Some(&held), 0, Some(10), 30), Ok(100));
+        assert_eq!(frozen_sell_ceiling(Some(&held), 120, Some(10), 30), Ok(0));
+    }
+
+    /// MED 3: an answer from before the freeze, a lapsed one, one being reconciled, none, one
+    /// without a holding, or a freeze whose instant is not kept caps nothing — the ledger alone.
+    #[test]
+    fn only_an_answer_since_the_freeze_and_still_valid_caps_a_frozen_lot() {
+        let cases = [
+            (
+                Some(stamp("MATCHED", 5, 40, Some(60))),
+                Some(10),
+                "before the freeze",
+            ),
+            (Some(stamp("MATCHED", 20, 25, Some(60))), Some(10), "lapsed"),
+            (
+                Some(stamp("RECOVERING", 20, 40, Some(60))),
+                Some(10),
+                "reconciled",
+            ),
+            (
+                Some(stamp("MATCHED", 20, 40, None)),
+                Some(10),
+                "no whole-share",
+            ),
+            (None, Some(10), "no broker answer"),
+            (
+                Some(stamp("MATCHED", 20, 40, Some(60))),
+                None,
+                "not on record",
+            ),
+        ];
+        for (held, frozen_at, why) in cases {
+            let refused =
+                frozen_sell_ceiling(held.as_ref(), 0, frozen_at, 30).expect_err("the ledger alone");
+            assert!(refused.contains(why), "{refused}");
+        }
     }
 }
 

@@ -1,8 +1,9 @@
 //! The kill switch for one lot (preservation map C10.1 `kill_step`): the re-arm latch of an
 //! X-model lot goes off for good when a kill engages (ladder.rearm k1 — a resumption is a new
 //! decision, never the release; the first latch kept), then the effector: the reducer's own latch
-//! (`Kill`) and the cancels it asks for, the lot frozen alone when its books refuse the event; a
-//! frozen lot's working buys still stop — their cancel needs no book, only the venue's record of
+//! (`Kill`) and the cancels it asks for, escalated `GATE_DECISION_FAULT` when its books refuse the
+//! event (G3 8th audit A-1 F-A: not frozen); a frozen lot's working buys, and those of a lot whose
+//! books refused the latch, still stop — their cancel needs no book, only the venue's record of
 //! each order. Exits are untouched, and no block of new risk may stop one (property 13).
 
 use stock_domain::quality::Quality;
@@ -78,7 +79,10 @@ pub(in crate::composition::manage) fn kill_tick(
             set_rearm_state(lot, decision.next);
         }
     }
-    // The effector: the reducer's latch and its cancels.
+    // The effector: the reducer's latch and its cancels. A latch the books refused (an internal
+    // fault, G3 8th audit A-1 F-A: escalated, the lot not frozen) leaves the working buys to the
+    // cancels below, as a frozen lot's.
+    let mut latched = false;
     if !lot.memory.contradicted {
         contained(work, lot, Cause::Kill, what, |work, lot| {
             let ordering = work.key(PriorityClass::Safety, 0, format!("kill:{engaged}@{now}"))?;
@@ -88,14 +92,16 @@ pub(in crate::composition::manage) fn kill_tick(
                 Quality::Healthy,
                 &HoldPolicy,
             )?;
-            reap(work, lot, &transition, reason)
+            reap(work, lot, &transition, reason)?;
+            latched = true;
+            Ok(())
         })?;
     }
     // No new legs under a kill: a holding revision's waiting ones are dropped (D3).
     if engaged {
         super::zone::drop_revise(work, lot, "KILL");
     }
-    if engaged && lot.memory.contradicted {
+    if engaged && (lot.memory.contradicted || !latched) {
         let working: Vec<String> = lot
             .memory
             .buys

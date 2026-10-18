@@ -141,7 +141,7 @@
 //! | the host guard fenced the writer ([`ManageGates::writer_fenced`], the host's verdict passed in) | `on_bar`, `on_mark`, `on_clock` and `on_protect` refuse as a whole (`WRITER_FENCED`); `on_execution`, `on_kill` and `open_entry` take no gates — the host refuses the commit of what they return | ← | ← | ← |
 //! | outside the manage window (KR `REGULAR` + `CLOSE_AUCTION` = 09:00–15:40, US `REGULAR`) | `SESSION_CLOSED` | ← | ← | ← |
 //! | outside matching (KR after the closing auction ends at 15:30) | `SESSION_CLOSED`, the breach arms nothing; a deadline already armed stays pending for the next open | `SESSION_CLOSED` | `SESSION_CLOSED` | passes |
-//! | lot frozen on a `LOT_CONTRADICTION` ("Contradictions") | `LOT_CONTRADICTION`, nothing evaluated, no deadline armed — a human's lot | ← | ← | ← |
+//! | lot frozen on a `LOT_CONTRADICTION` ("Contradictions") | `LOT_CONTRADICTION` but a protective sell (its stop on a print, a person's protective command, the deadline), at the lesser of the ledger's and the broker's shares beyond the pair's other lots (an answer since the freeze, still valid) | ← | ← | ← |
 //! | lot in `UNKNOWN_RECOVERY` | `UNKNOWN_RECOVERY`, lattice not evaluated | ← | ← | ← |
 //! | lot `EXITING` | lattice not evaluated, nothing recorded | ← | ← | ← |
 //! | bar or mark quality not `HEALTHY`/`DEGRADED` | `DATA_NOT_ACTIONABLE`; a `STALE` breach arms the deadline, `CONFLICTED`/`UNSUPPORTED`/`MISSING` data arms nothing | ← | ← | ← |
@@ -281,14 +281,28 @@
 //! protective exit. The lot, the lots its decision touched (the account's
 //! other lots of the instrument, whose resting take-profits a protective
 //! decision asks to cancel) and the call's outputs, links and sequence stay as
-//! they were before it; a fact's applied cursor moves past it; the lot is
-//! frozen and escalated `LOT_CONTRADICTION` once, with the fact or the
-//! decision and the refusal as detail; and every other lot proceeds — its
-//! decisions, protective ones first of all, come out of the same call. A
-//! frozen lot's books take nothing but truth: later facts are held back as
-//! for unknown truth, and every decision about it is held — protection
-//! included, because a lot whose books this module cannot trust is a human's
-//! to resolve, not this module's to sell. A kill still asks its working buys
+//! they were before it; a fact's applied cursor moves past it; and every other
+//! lot proceeds — its decisions, protective ones first of all, come out of the
+//! same call. A decision its own books refused is an internal fault (G3 8th
+//! audit A-1 F-A, lead 10-19): escalated `GATE_DECISION_FAULT`, the decision dropped, the lot
+//! not frozen — its protection is never held by it. The first fault of a lot's decision is
+//! stated, a repeat at most once a minute with its count (safety recheck LOW 6): a fault that
+//! repeats never ends its episode, so it is never silenced, nor stated on every tick.
+//! A fact the books could not take — the broker contradicting them — freezes
+//! the lot, escalated `LOT_CONTRADICTION` once, with the fact and the refusal
+//! as detail. A frozen lot's books take nothing but truth: later facts are
+//! held back as for unknown truth, and every decision about it is held but a
+//! protective sell (F-A, lead 10-19 — Shadow and paper accounts keep no backup
+//! stop at the broker): the stop on a print, a person's protective command and
+//! the protection deadline still sell, at no more than the durable ledger and
+//! the broker's holding less the pair's other lots' ledgers, from an answer observed since
+//! the freeze and still valid (`AccountGates::sell_ceilings`, safety recheck MED 2 and 3) —
+//! without one the ledger alone, recorded `GATE_FROZEN_SELL_LEDGER_ONLY`; a broker holding
+//! none of it holds the sale `LOT_CONTRADICTION` (gate `g7c`, LOW 4). Such a sale's end with
+//! nothing sold — refused, denied, cancelled — is not held back (MED 1), nor that of a
+//! protective or whole-lot sale sent before the freeze (narrow recheck B): applied at once and
+//! escalated `LOT_CONTRADICTION`, so the lot leaves `EXITING` and its protection decides
+//! again. A kill still asks its working buys
 //! to cancel, in the call that froze the lot too; the reducer's latch follows
 //! once the freeze lifts. A reconciliation its books take — or, for a closed
 //! lot, one that states its own record — lifts the freeze and applies what was
@@ -886,13 +900,22 @@ pub enum HoldReason {
     /// Recorded once per episode.
     #[serde(rename = "RECONCILE_UNREPRESENTABLE")]
     ReconcileUnrepresentable,
-    /// Escalation: an execution fact or a decision the lot's books cannot take
-    /// — a reducer refusal, shares moving after the lot closed. The lot is
-    /// frozen, every decision about it held — protection included — until a
-    /// reconciliation states truth its books agree with (module doc,
-    /// "Contradictions"). Recorded once per episode.
+    /// Escalation: an execution fact the lot's books cannot take — the broker
+    /// contradicting them: a reducer refusal of it, shares moving after the lot
+    /// closed. The lot is frozen, every decision about it held but a protective
+    /// sell (G3 8th audit A-1 F-A, lead 10-19 — at the lesser of the ledger's
+    /// and the broker's shares) until a reconciliation states truth its books
+    /// agree with (module doc, "Contradictions"). Recorded once per episode.
     #[serde(rename = "LOT_CONTRADICTION")]
     LotContradiction,
+    /// Escalation (G3 8th audit A-1 F-A, lead 10-19): a decision the lot's own
+    /// books refused — an internal fault (a reducer refusal of the decision, a
+    /// contract the package cannot produce, a price off its grid). The decision
+    /// is dropped and the lot is not frozen: its next decisions, protective ones
+    /// first, go on. Recorded the first time, then at most once a minute with its count while
+    /// it repeats (a repeating fault never ends its episode; G3 8th safety recheck LOW 6).
+    #[serde(rename = "GATE_DECISION_FAULT")]
+    DecisionFault,
     /// A planned add (`STRATEGY.md` §5-2 main entry or ladder leg) is new risk
     /// and the account or the instrument refuses new risk now: the kill
     /// switch, a pause, clock health, a drain, the A11 disclosure gate. A
@@ -1028,7 +1051,7 @@ pub enum HoldReason {
 
 impl HoldReason {
     /// Every reason, in declaration order.
-    pub const ALL: [HoldReason; 38] = [
+    pub const ALL: [HoldReason; 39] = [
         HoldReason::DataNotActionable,
         HoldReason::TruthNotFresh,
         HoldReason::ExitWorking,
@@ -1046,6 +1069,7 @@ impl HoldReason {
         HoldReason::ReissueBackoff,
         HoldReason::ReconcileUnrepresentable,
         HoldReason::LotContradiction,
+        HoldReason::DecisionFault,
         HoldReason::NewRiskBlocked,
         HoldReason::CashShort,
         HoldReason::AddLive,
@@ -1089,6 +1113,7 @@ impl HoldReason {
             HoldReason::ReissueBackoff => "REISSUE_BACKOFF",
             HoldReason::ReconcileUnrepresentable => "RECONCILE_UNREPRESENTABLE",
             HoldReason::LotContradiction => "LOT_CONTRADICTION",
+            HoldReason::DecisionFault => "GATE_DECISION_FAULT",
             HoldReason::NewRiskBlocked => "NEW_RISK_BLOCKED",
             HoldReason::CashShort => "CASH_SHORT",
             HoldReason::AddLive => "ADD_LIVE",
@@ -1520,11 +1545,17 @@ pub enum CancelReason {
     /// (the planned ones written off); the shares filled stay, managed as a day lot.
     #[serde(rename = "LADDER_DAY_PROFILE_WITHDRAWS_LEGS")]
     DayProfileWithdrawsLegs,
+    /// G3 8th audit A-2 N-3 (lead 10-19): a partial sale on a venue that refuses the pair's buy
+    /// beside its sell (Toss — it would cancel them itself, unnamed): the system's working buys of
+    /// the pair — ladder legs, the main entry, adds, an entry's remainder — are withdrawn first,
+    /// named; a person's buys stay (the venue refuses the sale beside them).
+    #[serde(rename = "LADDER_PART_SALE_WITHDRAWS_BUY")]
+    PartSaleWithdrawsBuy,
 }
 
 impl CancelReason {
     /// Every reason, for the code a table row names.
-    pub const ALL: [CancelReason; 27] = [
+    pub const ALL: [CancelReason; 28] = [
         CancelReason::KillRestingBuy,
         CancelReason::DrainRestingBuy,
         CancelReason::ExitWithdrawsBuy,
@@ -1552,6 +1583,7 @@ impl CancelReason {
         CancelReason::HumanTpNearStop,
         CancelReason::Tp2NearStop,
         CancelReason::DayProfileWithdrawsLegs,
+        CancelReason::PartSaleWithdrawsBuy,
     ];
 
     /// Stable contract string: the `CancelRequest::reason` the runner sends.
@@ -1584,6 +1616,7 @@ impl CancelReason {
             CancelReason::HumanTpNearStop => "HUMAN_TP_NEAR_STOP",
             CancelReason::Tp2NearStop => "TP2_NEAR_STOP",
             CancelReason::DayProfileWithdrawsLegs => "LADDER_DAY_PROFILE_WITHDRAWS_LEGS",
+            CancelReason::PartSaleWithdrawsBuy => "LADDER_PART_SALE_WITHDRAWS_BUY",
         }
     }
 }
@@ -1645,8 +1678,15 @@ pub struct AccountGates {
     pub ledger_qty: BTreeMap<String, Qty>,
     /// Lot id -> the most a sell may ask for while a capital action of the lot is
     /// provisional and the broker holds fewer shares than it expects (`plan/LIVE.md`
-    /// LIVE-12): the broker's holding. Absent = no ceiling beyond the ledger.
+    /// LIVE-12): the broker's holding. Absent = no ceiling beyond the ledger. For a lot frozen
+    /// on a contradiction (G3 8th F-A, safety recheck MED 2 and 3), also the broker's holding
+    /// less the pair's other open lots' ledgers — from an answer observed since the freeze and
+    /// still valid only.
     pub sell_ceilings: BTreeMap<String, Qty>,
+    /// Lot id -> why a frozen lot's sell is capped at its ledger alone: no broker holding
+    /// observed since the freeze and still valid (G3 8th safety recheck MED 3, lead 10-19). A
+    /// protective sell it decides records `GATE_FROZEN_SELL_LEDGER_ONLY` with it.
+    pub frozen_ledger_only: BTreeMap<String, String>,
     /// Lot id -> what a price of this session is judged against for a capital action
     /// the lot has not taken (`plan/LIVE.md` LIVE-12 3b): absent for a lot already
     /// re-based since its prior close, or one without a prior close.
@@ -3063,6 +3103,13 @@ struct ExitTicket {
     /// when any of it has changed.
     issued: IssueContext,
     order: OrderTrack,
+    /// G3 8th safety recheck MED 1 (lead 10-19): issued while the lot's books were frozen on a
+    /// `LOT_CONTRADICTION` — a protective sell, the one decision a frozen lot makes. Its end with
+    /// nothing sold (refused, denied, cancelled) is applied at once instead of waiting for the
+    /// reconciliation ([`feed`]), so the lot is not left `EXITING` on a sale that never works.
+    /// Absent when not, so every ticket written before it reads and writes as it did.
+    #[serde(default, skip_serializing_if = "is_false")]
+    frozen: bool,
 }
 
 /// A ticket's time in force when its document names none.
@@ -3388,6 +3435,12 @@ pub struct ManageMemory {
     /// could not take an execution fact, and only a reconciliation they agree
     /// with lifts it.
     contradicted: bool,
+    /// G3 8th safety recheck MED 3 (lead 10-19): when the freeze began — the instant of the fact
+    /// the books could not take. A broker holding observed before it does not cap the frozen
+    /// lot's protective sell (the runner's `sell_ceilings`). Absent while not frozen, and for a
+    /// lot frozen before it was kept (its sale is capped at the ledger alone).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    contradicted_at_ns: Option<i64>,
     closed: bool,
     /// A capital action of the lot was refused and escalated (LIVE-12); cleared when
     /// one applies. Absent = false, so a lot no action reached keeps its bytes.
@@ -3977,6 +4030,12 @@ impl ManageMemory {
         self.contradicted
     }
 
+    /// When the lot's freeze began (`contradicted`): the instant of the fact its books could not
+    /// take; `None` while not frozen, or for a freeze from before it was kept.
+    pub const fn contradicted_at_ns(&self) -> Option<i64> {
+        self.contradicted_at_ns
+    }
+
     /// The stop an add re-anchored the lot's management R to, once it
     /// pyramided (module doc, "Pyramiding").
     pub const fn risk_anchor(&self) -> Option<Price> {
@@ -4296,7 +4355,24 @@ pub struct ManageRuntime {
     /// id. Not part of a snapshot nor of the lots: the display's, so a wait that moves writes
     /// no sidecar; a restarted runtime is seeded from what the runner last committed.
     traces: BTreeMap<String, LotTraces>,
+    /// The internal faults of each lot's decisions in a row, by position id and decision cause
+    /// (G3 8th safety recheck LOW 6, [`contained`]): how many, and when one was last stated. Not
+    /// part of a snapshot — a restarted runtime states the next one at once.
+    faults: BTreeMap<(String, &'static str), FaultTally>,
 }
+
+/// One lot's internal faults of one decision cause in a row ([`ManageRuntime::faults`]).
+#[derive(Clone, Copy, Debug, Default)]
+struct FaultTally {
+    /// Faults in a row.
+    count: u64,
+    /// When one was last stated (`GATE_DECISION_FAULT`); `None` = not yet.
+    stated_at_ns: Option<i64>,
+}
+
+/// How often a fault that repeats is stated again, with its count (G3 8th safety recheck LOW 6):
+/// at most once a minute.
+const FAULT_RESTATE_NS: i64 = 60 * 1_000_000_000;
 
 /// Cash each account's buys reserved at one decision instant, notional plus
 /// fee budget — what durable admission deducts before the next buy of the
@@ -4331,6 +4407,7 @@ impl ManageRuntime {
             tick_cash: None,
             live_room: None,
             traces: BTreeMap::new(),
+            faults: BTreeMap::new(),
         })
     }
 
@@ -5785,6 +5862,8 @@ impl ManageRuntime {
             },
             held: BTreeSet::new(),
             traces: view::Traces::default(),
+            at_ns,
+            faults: self.faults.clone(),
         };
         call(&mut work)?;
         if flush {
@@ -5798,8 +5877,10 @@ impl ManageRuntime {
             live_spent,
             live_room_left,
             traces,
+            faults,
             ..
         } = work;
+        self.faults = faults;
         if let Some(live) = self.live_room.as_mut() {
             live.frames = live_room_left;
         }
@@ -5889,6 +5970,10 @@ struct Work<'p> {
     held: BTreeSet<String>,
     /// What the call's decisions traced, kept once it succeeds ([`ManageRuntime::traces`]).
     traces: view::Traces,
+    /// The call's decision instant; `None` for a call that decides nothing (execution facts).
+    at_ns: Option<i64>,
+    /// [`ManageRuntime::faults`], kept once the call succeeds.
+    faults: BTreeMap<(String, &'static str), FaultTally>,
 }
 
 impl<'p> Work<'p> {
@@ -6053,8 +6138,14 @@ impl<'p> Work<'p> {
                         |order| order.order_id().as_str().to_owned(),
                     )
                 });
+            // A person's lot is its pin's (G3 8th safety recheck LOW 6, one test with
+            // `withdraw_system_buys` and the judgment's `human_manual_lot`): every lot a person
+            // opens is pinned to `HUMAN_MANUAL` (`composition::human`), a pin that never moves,
+            // where the sidecar's `origin` reads `AUTO` for a lot written before it was kept.
             add.or_else(|| {
-                (each.memory.origin == LotOrigin::Human)
+                each.state
+                    .pin()
+                    .is_human_manual()
                     .then(|| each.state.entry())
                     .flatten()
                     .filter(|entry| entry.status().is_open())
@@ -7321,6 +7412,67 @@ fn withdraw_legs(
     Ok(())
 }
 
+/// G3 8th audit A-2 N-3 (lead 10-19): before a partial sale on a venue that refuses the pair's
+/// buy beside its sell (`AccountGates::opposite_buy_refused` — Toss cancels the system's buys
+/// itself, unnamed), the pair's working system buys — every lot of the account and instrument:
+/// ladder legs, the main entry, adds, an entry's remainder; never a person's add nor a person's
+/// lot's — are asked to cancel under `reason`; one already asked is not asked again.
+fn withdraw_system_buys(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    reason: CancelReason,
+) -> Result<(), ManageError> {
+    fn system_buys(each: &ManagedLot) -> Vec<String> {
+        if each.state.pin().is_human_manual() {
+            return Vec::new();
+        }
+        let mut buys: Vec<String> = each
+            .state
+            .ladder()
+            .rungs()
+            .iter()
+            .filter(|rung| rung.status().is_open() && rung.human_risk().is_none())
+            .filter_map(|rung| {
+                rung.order()
+                    .map(|order| order.order_id().as_str().to_owned())
+            })
+            .collect();
+        if let Some(entry) = each.state.entry().filter(|entry| entry.status().is_open()) {
+            buys.push(entry.order_id().as_str().to_owned());
+        }
+        buys.retain(|intent| {
+            each.memory
+                .buys
+                .get(intent)
+                .is_none_or(|track| track.cancel_wanted.is_none() && !track.cancel_sent)
+        });
+        buys
+    }
+    for intent in system_buys(lot) {
+        want_cancel(work, lot, &intent, reason)?;
+    }
+    let others: Vec<String> = work
+        .book
+        .lots
+        .values()
+        .filter(|other| {
+            other.position_id != lot.position_id
+                && other.account == lot.account
+                && other.instrument() == lot.instrument()
+                && !system_buys(other).is_empty()
+        })
+        .map(|other| other.position_id.clone())
+        .collect();
+    for id in others {
+        let mut other = work.take(&id)?;
+        for intent in system_buys(&other) {
+            want_cancel(work, &mut other, &intent, reason)?;
+        }
+        work.put(other);
+    }
+    Ok(())
+}
+
 /// The completed bars `(bar, end)` of `instrument`'s `tf` lane a decision at `now` may read,
 /// on the lane's price `scale`.
 pub(in crate::composition) fn readable_bars(
@@ -8009,11 +8161,30 @@ fn rests(ticket: &ExitTicket) -> bool {
         && (ticket.limit.is_some() || ticket.tif != TimeInForce::Day)
 }
 
+/// The system's partial sale sent `MARKET` and still working (G3 8th audit A-2 이월 1, lead
+/// 10-19): a reduce filing's third, a band's unclear half, a surge's third ([`system_reduce`]) —
+/// never a person's order. A protective sell past its deadline behind it (gate `g17d`) asks it to
+/// cancel first too; once its cancel is answered the protective sell goes whole.
+fn system_market_reduce(ticket: &ExitTicket) -> bool {
+    ticket.order.working()
+        && ticket.registered == Purpose::Reduce
+        && ticket.limit.is_none()
+        && ticket.tif == TimeInForce::Day
+        && system_reduce(ticket.cause)
+}
+
+/// The sells [`cancel_first`] asks to cancel: every resting reduce ([`rests`]), and — past the
+/// protection deadline (`overdue`, gate `g17d`) — the system's working `MARKET` partial sale too
+/// ([`system_market_reduce`]).
+fn cancels_first(ticket: &ExitTicket, overdue: bool) -> bool {
+    rests(ticket) || (overdue && system_market_reduce(ticket))
+}
+
 /// The cancel frames [`cancel_first`] would send now for a protective sell of `lot` (§9-5, gate
-/// g4l): one for each resting reduce of the account and instrument — `lot` itself (out of the
-/// book) and every other lot — the venue holds with no attempt already sent; one not at the
-/// venue yet sends nothing now.
-fn cancel_first_frames(work: &Work<'_>, lot: &ManagedLot) -> u64 {
+/// g4l): one for each sell of the account and instrument it asks to cancel ([`cancels_first`]) —
+/// `lot` itself (out of the book) and every other lot — the venue holds with no attempt already
+/// sent; one not at the venue yet sends nothing now.
+fn cancel_first_frames(work: &Work<'_>, lot: &ManagedLot, overdue: bool) -> u64 {
     let others = work.book.lots.values().filter(|other| {
         other.position_id != lot.position_id
             && other.account == lot.account
@@ -8022,27 +8193,32 @@ fn cancel_first_frames(work: &Work<'_>, lot: &ManagedLot) -> u64 {
     let frames = std::iter::once(lot)
         .chain(others)
         .flat_map(|each| each.memory.exits.values())
-        .filter(|ticket| rests(ticket) && !ticket.order.cancel_sent && ticket.order.at_venue())
+        .filter(|ticket| {
+            cancels_first(ticket, overdue) && !ticket.order.cancel_sent && ticket.order.at_venue()
+        })
         .count();
     u64::try_from(frames).unwrap_or(u64::MAX)
 }
 
 /// A protective sell held for a sell working (gate `g17p`, `g17d`): every resting `LIMIT` reduce
 /// of the account and instrument — a person's take-profit touch order and priced sell among them —
-/// is asked to cancel, under the row's `reason` (`PROTECT_CANCEL_FIRST`).
+/// and, past the protection deadline (`overdue`, `g17d` — G3 8th audit A-2 이월 1), the system's
+/// working `MARKET` partial sale is asked to cancel, under the row's `reason`
+/// (`PROTECT_CANCEL_FIRST`).
 fn cancel_first(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
     reason: CancelReason,
+    overdue: bool,
 ) -> Result<(), ManageError> {
-    fn resting(each: &ManagedLot) -> Vec<String> {
+    let resting = |each: &ManagedLot| -> Vec<String> {
         each.memory
             .exits
             .iter()
-            .filter(|(_, ticket)| rests(ticket))
+            .filter(|(_, ticket)| cancels_first(ticket, overdue))
             .map(|(id, _)| id.clone())
             .collect()
-    }
+    };
     for id in resting(lot) {
         want_cancel(work, lot, &id, reason)?;
     }
@@ -8295,13 +8471,19 @@ fn emit_exit(
         .get(lot.lot_id.as_str())
         .map_or(i64::MAX, |ceiling| ceiling.raw());
     if ledger > 0 && ceiling <= 0 {
-        hold_with(
-            work,
-            lot,
-            decision.cause,
-            HoldReason::CorporateActionPending,
-            Some("the broker has not delivered the shares the capital action expects".into()),
-        );
+        // G3 8th audit A-1 F-A: a frozen lot's protective sell, the broker holding none of it.
+        let (reason, detail) = if lot.memory.contradicted {
+            (
+                HoldReason::LotContradiction,
+                "the broker holds none of the shares the frozen books state",
+            )
+        } else {
+            (
+                HoldReason::CorporateActionPending,
+                "the broker has not delivered the shares the capital action expects",
+            )
+        };
+        hold_with(work, lot, decision.cause, reason, Some(detail.into()));
         return Ok(());
     }
     let qty = Qty::new(sell.qty.raw().min(ledger).min(ceiling), sell.qty.scale())?;
@@ -8463,6 +8645,7 @@ fn emit_exit(
             tif: sell.tif,
             issued: decision.context,
             order: OrderTrack::issued(),
+            frozen: lot.memory.contradicted,
         },
     );
     work.book.intents.insert(intent_id, lot.position_id.clone());
@@ -8475,8 +8658,26 @@ fn emit_exit(
         cause: decision.cause,
         plan: Box::new(plan),
     });
+    // G3 8th safety recheck MED 3: a frozen lot's sale capped at its ledger alone says why.
+    if lot.memory.contradicted
+        && let Some(why) = decision.account.frozen_ledger_only.get(lot.lot_id.as_str())
+    {
+        work.output(ManageOutput::Recorded {
+            position_id: lot.position_id.clone(),
+            cause: decision.cause,
+            code: FROZEN_SELL_LEDGER_ONLY.to_owned(),
+            detail: Some(format!(
+                "{} shares at the ledger's {ledger}: {why}",
+                sell.qty.raw()
+            )),
+            intent_id: Some(decision.id(lot)),
+        });
+    }
     Ok(())
 }
+
+/// The record of a frozen lot's sale capped at its ledger alone (G3 8th safety recheck MED 3).
+pub const FROZEN_SELL_LEDGER_ONLY: &str = "GATE_FROZEN_SELL_LEDGER_ONLY";
 
 /// The refusal a running re-issue backoff still holds a protective sell back
 /// for (module doc, "Re-issue backoff"). A backoff whose refusal may no longer
@@ -8755,9 +8956,10 @@ fn human_backed_off(lot: &ManagedLot, command: &str, now: i64) -> Option<String>
         .map(|refused| refused.refusal.clone())
 }
 
-/// The system's discretionary exit `intent_id` (a full `EXIT` of a non-protective cause) was
-/// refused at `at_ns` (module doc, "Re-issue backoff"; lead 6e 10-15): its cause waits on its
-/// own — [`REISSUE_BACKOFF_BASE_MS`] doubled per refusal of its sells in a row that day, never
+/// The system's discretionary exit `intent_id` (a full `EXIT` of a non-protective cause), or its
+/// partial sale ([`system_reduce`]: a reduce filing's third, a band's unclear half, a day surge's
+/// third — G3 8th audit A-2 N-1, lead 10-19), was refused at `at_ns` (module doc, "Re-issue
+/// backoff"; lead 6e 10-15): its cause waits on its own — [`REISSUE_BACKOFF_BASE_MS`] doubled per refusal of its sells in a row that day, never
 /// above [`REISSUE_BACKOFF_CAP_MS`]; one the same exit would meet again ([`NON_RETRYABLE`])
 /// until the lot's shares change. The episode is escalated once (`REISSUE_BACKOFF`): at once
 /// when a `BUY` a person placed holds it (`OPPOSITE_BUY_KEPT` — a person cancels it, or the
@@ -8772,7 +8974,9 @@ fn exit_back_off(
     let Some(ticket) = lot.memory.exits.get(intent_id) else {
         return;
     };
-    if ticket.purpose != Purpose::Exit {
+    if ticket.purpose != Purpose::Exit
+        && !(ticket.purpose == Purpose::Reduce && system_reduce(ticket.cause))
+    {
         return;
     }
     let cause = ticket.cause;
@@ -8829,6 +9033,20 @@ fn exit_back_off(
             )),
         );
     }
+}
+
+/// What a system partial sale the venue cancelled with nothing sold waits out (G3 8th safety
+/// recheck LOW-MED 5, [`exit_back_off`]): no venue code — the cancel itself, in words.
+const UNSOLD_CANCEL: &str = "the venue ended the sale with nothing sold";
+
+/// The system's own partial sales — the reduce class's (G3 8th audit A-2 N-1): a reduce filing's
+/// third (x1r), a strong band's unclear half (x12), a day surge's third (x13). A person's reduce,
+/// their take-profit's touch order and TP2's are not the system's: each waits on its own rule.
+pub(super) const fn system_reduce(cause: Cause) -> bool {
+    matches!(
+        cause,
+        Cause::AdverseReduce | Cause::BandUnclearHalf | Cause::DaySurgePart
+    )
 }
 
 /// The refusal a sell of the system's discretionary `cause` still waits out on `lot` at `now`
@@ -9217,6 +9435,7 @@ fn open_lot(
         ledger_behind: false,
         reconcile_stuck: false,
         contradicted: false,
+        contradicted_at_ns: None,
         closed: false,
         ca_refused: false,
         ca_suspect_since: None,
@@ -9509,6 +9728,7 @@ fn closed_fact(
     if record == Some(stated) {
         if lot.memory.contradicted {
             lot.memory.contradicted = false;
+            lot.memory.contradicted_at_ns = None;
             replay_deferred(work, lot)?;
         }
         return Ok(());
@@ -9532,6 +9752,11 @@ struct Checkpoint {
     outputs: usize,
     links: usize,
     cursor: u64,
+    /// G3 8th safety recheck LOW 6: what the step took of the call's live-link room and of the
+    /// cash and new-risk room its adds reserve — given back with the outputs it truncates.
+    live_room_left: u64,
+    cash_spent: BTreeMap<String, i64>,
+    live_spent: BTreeMap<String, i128>,
 }
 
 impl Checkpoint {
@@ -9543,6 +9768,9 @@ impl Checkpoint {
             outputs: work.batch.outputs.len(),
             links: work.batch.links.len(),
             cursor: work.cursor,
+            live_room_left: work.live_room_left,
+            cash_spent: work.cash_spent.clone(),
+            live_spent: work.live_spent.clone(),
         }
     }
 
@@ -9574,6 +9802,9 @@ impl Checkpoint {
         work.batch.links.truncate(self.links);
         work.batch.link_accounts.truncate(self.links);
         work.cursor = self.cursor;
+        work.live_room_left = self.live_room_left;
+        work.cash_spent = self.cash_spent;
+        work.live_spent = self.live_spent;
         // An order the failed step indexed that the restored lot does not
         // know would make every later fact of it a defect.
         let position_id = lot.position_id.clone();
@@ -9610,10 +9841,13 @@ fn isolated(
 /// One lot's part of a decision call, with its failure kept to this lot
 /// (module doc, "Contradictions"): when the lot's books refuse the decision,
 /// the lot, the lots it touched and the call's outputs, links and sequence
-/// are as they were before it ([`Checkpoint::decision`]), and the lot is
-/// frozen on a `LOT_CONTRADICTION` under `cause`, once per episode, with
-/// `what` and the refusal as detail. A refusal that is the caller's
-/// ([`ManageError::is_callers`]) refuses the call.
+/// are as they were before it ([`Checkpoint::decision`]), and it is escalated
+/// `GATE_DECISION_FAULT` under `cause` — the first time, then at most once a minute with
+/// the count ([`FaultTally`]) — with `what` and
+/// the refusal as detail — an internal fault, never a freeze (G3 8th audit A-1
+/// F-A, lead 10-19): the lot's next decisions, its protection first, go on.
+/// A refusal that is the caller's ([`ManageError::is_callers`]) refuses the
+/// call.
 fn contained(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
@@ -9628,18 +9862,45 @@ fn contained(
             if !work.held.contains(&lot.position_id) {
                 end_episode(lot, cause);
             }
+            if !work.faults.is_empty() {
+                work.faults.remove(&(lot.position_id.clone(), cause.code()));
+            }
             Ok(())
         }
         Err(error) if !error.is_callers() => {
             checkpoint.restore(work, lot);
-            escalate(
-                work,
-                &lot.position_id,
-                &mut lot.memory.contradicted,
-                cause,
-                HoldReason::LotContradiction,
-                format!("{what}: {error}"),
-            );
+            // A fault that repeats never reaches the `Ok` that ends its episode, so the hold's
+            // once-an-episode record would silence it for good; stating it on every tick would
+            // flood the desk (G3 8th safety recheck LOW 6, lead 10-19): the first is stated, a
+            // repeat at most once a minute with its count — never hidden.
+            let at = work.at_ns;
+            let tally = work
+                .faults
+                .entry((lot.position_id.clone(), cause.code()))
+                .or_default();
+            tally.count = tally.count.saturating_add(1);
+            let due = match (tally.stated_at_ns, at) {
+                (Some(last), Some(now)) => now.saturating_sub(last) >= FAULT_RESTATE_NS,
+                _ => true,
+            };
+            if due {
+                tally.stated_at_ns = at.or(tally.stated_at_ns);
+            }
+            let count = tally.count;
+            if due {
+                lot.memory.last_hold = None;
+                let detail = if count == 1 {
+                    format!("{what}: {error}")
+                } else {
+                    format!(
+                        "{what}: {error} ({count} faults of this decision in a row, stated at \
+                         most once a minute)"
+                    )
+                };
+                hold_with(work, lot, cause, HoldReason::DecisionFault, Some(detail));
+            } else {
+                work.held.insert(lot.position_id.clone());
+            }
             Ok(())
         }
         result => result,
@@ -9666,6 +9927,9 @@ fn end_episode(lot: &mut ManagedLot, step: Cause) {
 /// Freezes the lot on a fact its books cannot take (module doc,
 /// "Contradictions"): recorded once per episode, with the fact and why.
 fn contradiction(work: &mut Work<'_>, lot: &mut ManagedLot, fact: &ExecutionFact, why: &str) {
+    if !lot.memory.contradicted {
+        lot.memory.contradicted_at_ns = Some(fact.occurred_at_ns);
+    }
     let detail = format!(
         "{} of {} ({}): {why}",
         event_name(&fact.event),
@@ -9772,8 +10036,10 @@ fn feed(
     lot: &mut ManagedLot,
     fact: &ExecutionFact,
 ) -> Result<(), ManageError> {
+    let unsold = frozen_sale_ended_unsold(lot, fact)?;
     if (lot.state.phase() == PositionPhase::UnknownRecovery || lot.memory.contradicted)
         && !matches!(fact.event, OrderEvent::ReconcileResolved { .. })
+        && !unsold
     {
         lot.memory.deferred.push(fact.clone());
         return Ok(());
@@ -9782,7 +10048,60 @@ fn feed(
     let pyramided_before = pyramided(&lot.state);
     translate(work, lot, fact, buy)?;
     note_risk_anchor(lot, pyramided_before);
-    settle(work, lot, fact)
+    settle(work, lot, fact)?;
+    if unsold {
+        let cause = lot
+            .memory
+            .exits
+            .get(&fact.intent_id)
+            .map_or(Cause::Execution, |ticket| ticket.cause);
+        work.output(ManageOutput::Held {
+            position_id: lot.position_id.clone(),
+            cause,
+            reason: HoldReason::LotContradiction,
+            detail: Some(format!(
+                "the sell {} of the frozen lot ended with nothing sold ({}): the lot is not \
+                 exiting on it, and its protection decides again",
+                fact.intent_id,
+                event_name(&fact.event)
+            )),
+            evidence: HoldEvidence::default(),
+        });
+    }
+    Ok(())
+}
+
+/// G3 8th safety recheck MED 1 (lead 10-19): whether `fact` ends, with nothing sold, a sell the
+/// lot's frozen books issued ([`ExitTicket::frozen`]) — or (narrow recheck B) a protective or
+/// whole-lot sell sent before the freeze — refused by the venue, denied by preflight, or
+/// cancelled, while the lot is frozen and its broker truth is not unknown: no fill in the fact,
+/// none held back for that order, none in the reducer's record of it. Applied at once (the books
+/// registered that sale, so they take its end), it returns the lot from `EXITING` and its
+/// protection decides again; held back until a reconciliation — which never comes for an order
+/// already sealed — the lot would stay `EXITING` on a sale that never works.
+fn frozen_sale_ended_unsold(lot: &ManagedLot, fact: &ExecutionFact) -> Result<bool, ManageError> {
+    if !lot.memory.contradicted
+        || lot.state.phase() == PositionPhase::UnknownRecovery
+        || !matches!(
+            fact.event,
+            OrderEvent::Rejected { .. }
+                | OrderEvent::PreflightDenied { .. }
+                | OrderEvent::CancelAck { .. }
+        )
+        || fact.cumulative_filled.raw() != 0
+        || !lot.memory.exits.get(&fact.intent_id).is_some_and(|ticket| {
+            ticket.frozen
+                || ticket.purpose == Purpose::ProtectiveExit
+                || matches!(ticket.registered, Purpose::Exit | Purpose::ProtectiveExit)
+        })
+    {
+        return Ok(false);
+    }
+    let held_fill = lot.memory.deferred.iter().any(|held| {
+        held.intent_id == fact.intent_id && matches!(held.event, OrderEvent::Fill { .. })
+    });
+    let recorded = order_record(lot, &fact.intent_id)?.map_or(0, |(filled, _, _)| filled.raw());
+    Ok(!held_fill && recorded == 0)
 }
 
 /// Applies, in arrival order, the facts held back while the lot's broker truth
@@ -10038,6 +10357,7 @@ fn reconcile(
     // does not.
     if applied {
         lot.memory.contradicted = false;
+        lot.memory.contradicted_at_ns = None;
     }
     replay_deferred(work, lot)
 }
@@ -10110,6 +10430,138 @@ fn note_fills(lot: &mut ManagedLot, fact: &ExecutionFact) {
     }
 }
 
+/// G3 8th audit A-2 N-1(a) (lead 10-19): a system partial sale (`system_reduce`) whose order
+/// ended with no share sold — refused by preflight or the venue, or cancelled — is not taken: its
+/// once-a-lot mark goes back (a band's unclear half due again, a surge's third untaken, a reduce
+/// filing not trimmed on), so the next judgement asks it again behind its cause's backoff
+/// (`exit_back_off`, gate `g18`). One that sold a share stays taken — the larger of the reducer's
+/// record of the order and the fact's figure ([`sold_shares`]; G3 8th safety recheck LOW-MED 5,
+/// narrow recheck D, lead 10-19).
+///
+/// Never restored (the same recheck): a sale a person cancelled — their `ORDER_CANCEL`, or one at
+/// the broker (`person`, [`broker_side_cancel`]) — the person chose not to sell that part; nor
+/// one the system withdrew for a protective sell (`PROTECT_CANCEL_FIRST`, gate `g17` / `g17d`) —
+/// the lot is leaving. Returns whether the mark went back.
+fn restore_part(
+    lot: &mut ManagedLot,
+    fact: &ExecutionFact,
+    person: bool,
+) -> Result<bool, ManageError> {
+    if lot.state.qty().raw() <= 0 || person {
+        return Ok(false);
+    }
+    let Some(ticket) = lot
+        .memory
+        .exits
+        .get(&fact.intent_id)
+        .filter(|ticket| system_reduce(ticket.cause))
+    else {
+        return Ok(false);
+    };
+    let cause = ticket.cause;
+    let persons_cancel = ticket
+        .order
+        .human
+        .as_ref()
+        .is_some_and(|mark| !mark.refused);
+    let withdrawn = ticket.order.cancel_wanted == Some(CancelReason::ProtectCancelFirst);
+    let sold = sold_shares(lot, fact)?;
+    if persons_cancel || withdrawn || sold != 0 {
+        return Ok(false);
+    }
+    match cause {
+        Cause::BandUnclearHalf => {
+            if let Some(band) = lot.memory.band.as_mut() {
+                band.half_taken = false;
+                band.half_due = true;
+            }
+        }
+        Cause::DaySurgePart => {
+            if let Some(surge) = lot.memory.day_surge.as_mut() {
+                surge.part_taken = false;
+            }
+        }
+        Cause::AdverseReduce => {
+            let trimmed: Vec<String> = lot
+                .memory
+                .adverse_trims
+                .iter()
+                .filter(|(_, trim)| trim.intent == fact.intent_id)
+                .map(|(filing, _)| filing.clone())
+                .collect();
+            for filing in trimmed {
+                lot.memory.adverse_trims.remove(&filing);
+                lot.memory
+                    .adverse_reduced
+                    .retain(|reduced| *reduced != filing);
+            }
+        }
+        _ => {}
+    }
+    Ok(true)
+}
+
+/// G3 8th audit A-2 이월 3 (lead 10-19): a `CANCEL_ACK` of the system's take-profit sale
+/// (`profile::person_holds`) no cancel of this runtime asked — no cancel wanted or sent, no
+/// person's mark — and that came before the session's end (an expiry is no one's cancel): a
+/// person cancelled it at the broker, their HTS. It holds those sales for the session as their
+/// `ORDER_CANCEL` does (`profile::note_person_cancel`, command `BROKER_SIDE:<order>`). The facts
+/// cannot tell an HTS cancel from the venue's own; a cancel the venue states for itself (a
+/// limit-band reset) is held for the session too — the stop and protection are untouched.
+/// Returns whether it read the cancel as a person's — the cancel's own facts, whatever the lot
+/// keeps (G3 8th narrow recheck A, lead 10-19): a lot without profile memory (a package that is
+/// no playbook, a person's lot without one) has no session hold to keep, so it records
+/// `PM_PERSON_CANCELLED_SALE` instead — the part is neither sold again nor dropped unsaid.
+fn broker_side_cancel(work: &mut Work<'_>, lot: &mut ManagedLot, fact: &ExecutionFact) -> bool {
+    let Some(ticket) = lot.memory.exits.get(&fact.intent_id) else {
+        return false;
+    };
+    let ours = ticket.order.cancel_wanted.is_some()
+        || ticket.order.cancel_sent
+        || ticket.order.human.is_some();
+    if ours || !profile::person_holds(ticket.cause) || lot.state.qty().raw() <= 0 {
+        return false;
+    }
+    // A `DAY` order's expiry comes at or after the session's completion; an early-close day's
+    // expiry before the standard completion holds only a session already over.
+    let local = stock_data::calendar::local_minute(fact.occurred_at_ns, market_tz(lot.market()));
+    if local >= stock_data::calendar::session_complete_minute(lot.market(), false) {
+        return false;
+    }
+    let cause = ticket.cause;
+    let order = fact
+        .order_id
+        .as_ref()
+        .map_or_else(|| fact.intent_id.clone(), |order| order.as_str().to_owned());
+    let command = format!("BROKER_SIDE:{order}");
+    if !profile::note_person_cancel(work, lot, (cause, &command), fact.occurred_at_ns) {
+        work.output(ManageOutput::Recorded {
+            position_id: lot.position_id.clone(),
+            cause,
+            code: PERSON_CANCELLED_SALE.to_owned(),
+            detail: Some(format!(
+                "a person cancelled the {} sale at the broker ({command}): the lot keeps no \
+                 profile memory to hold the session on, so the part is not sold again; the stop \
+                 and the protective sales stand",
+                cause.code()
+            )),
+            intent_id: Some(fact.intent_id.clone()),
+        });
+    }
+    true
+}
+
+/// The record of a person's cancel at the broker of a lot that keeps no profile memory (G3 8th
+/// narrow recheck A, [`broker_side_cancel`]).
+pub const PERSON_CANCELLED_SALE: &str = "PM_PERSON_CANCELLED_SALE";
+
+/// The shares the sell `fact` ends has sold: the larger of the reducer's record of the order and
+/// the fact's own cumulative fill (G3 8th narrow recheck D, lead 10-19).
+fn sold_shares(lot: &ManagedLot, fact: &ExecutionFact) -> Result<i64, ManageError> {
+    let recorded = order_record(lot, &fact.intent_id)?.map_or(0, |(filled, _, _)| filled.raw());
+    Ok(recorded.max(fact.cumulative_filled.raw()))
+}
+
 /// A sell the broker, or preflight before it, will not work any further: the
 /// order's cumulative cancelled quantity returns to the lot.
 fn exit_cancelled(
@@ -10136,6 +10588,43 @@ fn exit_cancelled(
         Quality::Healthy,
         &HoldPolicy,
     )?;
+    // G3 8th audit A-2 (lead 10-19) 이월 3: a cancel of the system's take-profit sale nobody here
+    // asked for — a person's at the broker (their HTS), never the runtime's nor a session's end —
+    // holds those sales for the session as a person's ORDER_CANCEL does.
+    let person =
+        matches!(fact.event, OrderEvent::CancelAck { .. }) && broker_side_cancel(work, lot, fact);
+    // G3 8th audit A-2 N-1(a): a system partial sale that sold nothing is not taken.
+    let restored = restore_part(lot, fact, person)?;
+    // G3 8th safety recheck LOW-MED 5: one the venue cancelled with nothing sold (a `DAY`
+    // order's end, the venue's own cancel) is asked again behind its cause's wait as a refused one
+    // is — never at once on the next print, round after round.
+    if restored && matches!(fact.event, OrderEvent::CancelAck { .. }) {
+        exit_back_off(
+            work,
+            lot,
+            &fact.intent_id,
+            UNSOLD_CANCEL,
+            fact.occurred_at_ns,
+        );
+    }
+    // G3 8th narrow recheck C (lead 10-19): a protective sell the venue ended with nothing sold by
+    // itself — no cancel asked here or sent, no person's mark — waits the protective re-issue
+    // backoff as a refused one does (`back_off`), never re-issued at once round after round.
+    let unasked = lot.memory.exits.get(&fact.intent_id).is_some_and(|ticket| {
+        ticket.order.cancel_wanted.is_none()
+            && !ticket.order.cancel_sent
+            && ticket.order.human.is_none()
+    });
+    if matches!(fact.event, OrderEvent::CancelAck { .. }) && unasked && sold_shares(lot, fact)? == 0
+    {
+        back_off(
+            work,
+            lot,
+            &fact.intent_id,
+            UNSOLD_CANCEL,
+            fact.occurred_at_ns,
+        );
+    }
     // Shares this sell was to sell are unsold: a human command it answered is
     // unanswered again, and is acted on when the runner presents it next —
     // unless a cancel this module asked took the sell: the person's own cancel or

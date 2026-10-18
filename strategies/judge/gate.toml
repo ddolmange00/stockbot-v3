@@ -44,7 +44,7 @@
 
 [table]
 machine = "gate"
-version = "gate.2026-10-19.1"
+version = "gate.2026-10-19.4"
 events = ["request", "entry_rejected"]
 params = ["market_stale_ns"]
 classes = ["class_protective", "class_discretionary", "class_reduce", "class_raise", "class_add", "class_pyramid", "class_entry", "class_starter"]
@@ -125,10 +125,13 @@ code = "STARTER_INELIGIBLE"
 
 # ── 1-2 the lot's books (M1: first, every class) ────────────────────────────────
 
+# A frozen lot (its books contradicted by the broker) holds every request but a protective sell
+# (G3 8th audit A-1 F-A, lead 10-19): its stop, a person's protective command and the deadline
+# go, at no more than the ledger's and the broker's shares (emit_exit, the sell ceiling).
 [[row]]
 id = "g1"
 event = "request"
-when = "contradicted"
+when = "contradicted AND NOT class_protective"
 do = ["hold(LOT_CONTRADICTION)"]
 code = "LOT_CONTRADICTION"
 
@@ -235,6 +238,17 @@ do = ["hold(DATA_NOT_ACTIONABLE)"]
 code = "DATA_NOT_ACTIONABLE"
 
 # ── 7 shares not delivered (I4: before the working sell) ─────────────────────
+# A frozen lot's protective sell the broker holds none of (G3 8th safety recheck LOW 4, lead
+# 10-19): its books contradicted, not a capital action pending - held LOT_CONTRADICTION before
+# g7 reads the same zero ceiling. g7 itself keeps no NOT contradicted: a frozen lot's sell with a
+# capital action's zero ceiling still waits for the shares.
+
+[[row]]
+id = "g7c"
+event = "request"
+when = "class_protective AND contradicted AND sell_ceiling_zero AND NOT request_binds_exit"
+do = ["hold(LOT_CONTRADICTION)"]
+code = "LOT_CONTRADICTION"
 
 [[row]]
 id = "g7"
@@ -747,14 +761,16 @@ when = "class_add AND human_sell_resting"
 do = ["hold(HUMAN_SELL_RESTING)"]
 code = "HUMAN_SELL_RESTING"
 
-# The system's discretionary exit beside a person's buy of the pair (lead decision 10, safety
-# audit #7 F6): only the system's protective exit cancels a person's buy - a discretionary exit
-# would reap it with the lot's working buys, and the venue refuses a sell beside one it must not
-# cancel (OPPOSITE_BUY_KEPT). Held, never sent, until the buy ends; a protective exit passes.
+# The system's discretionary exit or reduce beside a person's buy of the pair (lead decision 10,
+# safety audit #7 F6; G3 8th audit A-2 N-1: the reduce class too - the system's partial sales, a
+# person's take-profit touch order): only the system's protective exit cancels a person's buy -
+# a discretionary or reduce sell would reap it with the lot's working buys, and the venue refuses
+# a sell beside one it must not cancel (OPPOSITE_BUY_KEPT). Held, never sent, until the buy ends;
+# a protective exit passes.
 [[row]]
 id = "g17b"
 event = "request"
-when = "class_discretionary AND human_buy_working"
+when = "(class_discretionary OR class_reduce) AND human_buy_working"
 do = ["hold(HUMAN_BUY_WORKING)"]
 code = "HUMAN_BUY_WORKING"
 
@@ -783,11 +799,12 @@ code = "EXIT_WORKING"
 # ── 18 the re-issue backoff (P · D) ───────────────────────────────────────────
 
 # A protective sell waits out the lot's backoff, a person's command its own refused sell's; a
-# discretionary exit its cause's refused sell's (lead 6e 10-15), which holds no protective one.
+# discretionary exit its cause's refused sell's (lead 6e 10-15), which holds no protective one; the
+# system's partial sale (a reduce) its cause's too (G3 8th audit A-2 N-1).
 [[row]]
 id = "g18"
 event = "request"
-when = "(class_protective OR class_discretionary) AND reissue_backoff_holds AND NOT request_binds_exit"
+when = "(class_protective OR class_discretionary OR class_reduce) AND reissue_backoff_holds AND NOT request_binds_exit"
 do = ["hold(REISSUE_BACKOFF)"]
 code = "REISSUE_BACKOFF"
 
