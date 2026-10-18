@@ -13,9 +13,57 @@ import { parseBrokerCash, type BrokerCash } from '../auto/paper';
 
 export const ORDER_PREVIEW_SCHEMA = 'ui.order_preview.v2';
 
-/** 수량을 묻는 기준(`qty_basis`) — 서버가 받는 셋. `RISK_R` 은 위험 단위(1R)가 서버에 생길 때까지 서버가 거부한다(보내지 않음). */
-export const QTY_BASES = ['SHARES', 'AMOUNT', 'CASH_PCT'] as const;
+/**
+ * 수량을 묻는 기준(`qty_basis`). `RISK_R`(f67950068)은 미리보기에만 — 서버 주문 문은 받지 않으므로 창은 미리보기가 정한 주 수를
+ * `SHARES` 로 보낸다(`DOOR_BASES`).
+ */
+export const QTY_BASES = ['SHARES', 'AMOUNT', 'CASH_PCT', 'RISK_R'] as const;
 export type QtyBasis = (typeof QTY_BASES)[number];
+/** 서버 주문 문이 받는 기준. */
+export const DOOR_BASES = ['SHARES', 'AMOUNT', 'CASH_PCT'] as const;
+export type DoorBasis = (typeof DOOR_BASES)[number];
+
+/** R 배수의 상한(bp, 10 R — 서버 `R_BP_MAX`). */
+export const R_BP_MAX = 100000;
+
+/** 1R 비율 블록(서버 `symbol_plan::risk_rate_json`) — 창이 쓰는 칸만. 기준 이름(`basis_label`)은 진입의 실제 위험이 아님을 말한다. */
+export interface RiskRate {
+  policy_id: string | null;
+  policy_kind: string | null;
+  policy_name: string | null;
+  rate_ppm: number | null;
+  rate_bp: number | null;
+  basis_label: string | null;
+  basis_text: string | null;
+}
+
+/** R 기준 수량의 근거(`sizing.risk_r`, RISK_R 일 때만) — 값마다 없으면 그 사유. */
+export interface RiskR {
+  r_bp: number;
+  /** R 배수 글(`5000` → `0.5`) — 서버 글 그대로. */
+  r_multiple: string;
+  /** 1R = NAV × 사람 주문 패키지 비율(등급 단계 · 섹터 역할 미적용 — 서버가 false 로 말함). */
+  r_unit: { amount: string; currency: string; package: string; rate: RiskRate; grade_step_applied: boolean; sector_role_applied: boolean } | null;
+  r_unit_blank_reason: string | null;
+  /** 러너가 게시한 계좌 자본 기준 — 유효 기간이 없어 게시 시각(`as_of`)을 그대로 보인다. */
+  nav: { amount: string; currency: string; source: string; basis: string | null; as_of: string | null; at_cost: number } | null;
+  nav_blank_reason: string | null;
+  stop_line: string | null;
+  stop_line_blank_reason: string | null;
+  /** 지정가 − 손절선(1주당 손실). */
+  stop_distance: string | null;
+  stop_distance_blank_reason: string | null;
+  /** R × 1R — 손절까지 허용 손실. */
+  loss_budget: string | null;
+  loss_budget_blank_reason: string | null;
+  /** 정한 주 수의 손절까지 손실(수수료 · 세금 미포함 — `fee_in_loss: false`). */
+  loss_at_stop: string | null;
+  loss_at_stop_blank_reason: string | null;
+  loss_at_stop_r_bp: number | null;
+  loss_at_stop_nav_bp: number | null;
+  fee_in_loss: boolean;
+  formula: string;
+}
 
 /** 슬라이더 눈금(bp) — 서버 `sizing.steps` 가 없을 때(가용을 못 읽음) 눈금 자리만 그리는 값. 서버 `STEPS_BP` 와 같은 넷. */
 export const STEP_MARKS_BP = [1000, 2500, 5000, 10000] as const;
@@ -131,6 +179,10 @@ export interface Deviation {
 /** 수량(`sizing`, C1 — 서버가 주 수를 정한다). 값마다 없으면 그 사유. */
 export interface Sizing {
   basis: QtyBasis | null;
+  /** RISK_R: 물은 R 배수(bp). 다른 기준이면 null. */
+  r_bp: number | null;
+  risk_r: RiskR | null;
+  risk_r_blank_reason: string | null;
   basis_blank_reason: string | null;
   pct_bp: number | null;
   amount: string | null;
@@ -268,6 +320,9 @@ function parseSizing(value: unknown, path: string): Sizing {
   const deviation = has(o, 'deviation', path);
   return {
     basis: oneOfOrNull(has(o, 'basis', path), `${path}.basis`, QTY_BASES),
+    r_bp: numOrNull(opt(o, 'r_bp'), `${path}.r_bp`),
+    risk_r: parseRiskR(opt(o, 'risk_r'), `${path}.risk_r`),
+    risk_r_blank_reason: why(o, 'risk_r', path),
     basis_blank_reason: why(o, 'basis', path),
     pct_bp: numOrNull(has(o, 'pct_bp', path), `${path}.pct_bp`),
     amount: decimalOrNull(has(o, 'amount', path), `${path}.amount`),
@@ -320,6 +375,80 @@ function parseSizing(value: unknown, path: string): Sizing {
     deviation_blank_reason: why(o, 'deviation', path),
     sized_at: strOrNull(has(o, 'sized_at', path), `${path}.sized_at`),
   };
+}
+
+function parseRiskR(value: unknown, path: string): RiskR | null {
+  if (value === null) return null;
+  const o = obj(value, path);
+  const unit = has(o, 'r_unit', path);
+  const nav = has(o, 'nav', path);
+  const fee = has(o, 'fee_in_loss', path);
+  if (typeof fee !== 'boolean') fail(`${path}.fee_in_loss`, '불리언', fee);
+  return {
+    r_bp: num(has(o, 'r_bp', path), `${path}.r_bp`),
+    r_multiple: str(has(o, 'r_multiple', path), `${path}.r_multiple`),
+    r_unit:
+      unit === null
+        ? null
+        : (() => {
+            const u = obj(unit, `${path}.r_unit`);
+            const up = `${path}.r_unit`;
+            const r = obj(has(u, 'rate', up), `${up}.rate`);
+            const rp = `${up}.rate`;
+            return {
+              amount: decimal(has(u, 'amount', up), `${up}.amount`),
+              currency: str(has(u, 'currency', up), `${up}.currency`),
+              package: str(has(u, 'package', up), `${up}.package`),
+              rate: {
+                policy_id: strOrNull(opt(r, 'policy_id'), `${rp}.policy_id`),
+                policy_kind: strOrNull(opt(r, 'policy_kind'), `${rp}.policy_kind`),
+                policy_name: strOrNull(opt(r, 'policy_name'), `${rp}.policy_name`),
+                rate_ppm: numOrNull(opt(r, 'rate_ppm'), `${rp}.rate_ppm`),
+                rate_bp: numOrNull(opt(r, 'rate_bp'), `${rp}.rate_bp`),
+                basis_label: strOrNull(opt(r, 'basis_label'), `${rp}.basis_label`),
+                basis_text: strOrNull(opt(r, 'basis_text'), `${rp}.basis_text`),
+              },
+              grade_step_applied: boolOrNull(has(u, 'grade_step_applied', up), `${up}.grade_step_applied`) === true,
+              sector_role_applied: boolOrNull(has(u, 'sector_role_applied', up), `${up}.sector_role_applied`) === true,
+            };
+          })(),
+    r_unit_blank_reason: why(o, 'r_unit', path),
+    nav:
+      nav === null
+        ? null
+        : (() => {
+            const n = obj(nav, `${path}.nav`);
+            const np = `${path}.nav`;
+            return {
+              amount: decimal(has(n, 'amount', np), `${np}.amount`),
+              currency: str(has(n, 'currency', np), `${np}.currency`),
+              source: str(has(n, 'source', np), `${np}.source`),
+              basis: strOrNull(has(n, 'basis', np), `${np}.basis`),
+              as_of: strOrNull(has(n, 'as_of', np), `${np}.as_of`),
+              at_cost: num(has(n, 'at_cost', np), `${np}.at_cost`),
+            };
+          })(),
+    nav_blank_reason: why(o, 'nav', path),
+    stop_line: decimalOrNull(has(o, 'stop_line', path), `${path}.stop_line`),
+    stop_line_blank_reason: why(o, 'stop_line', path),
+    stop_distance: decimalOrNull(has(o, 'stop_distance', path), `${path}.stop_distance`),
+    stop_distance_blank_reason: why(o, 'stop_distance', path),
+    loss_budget: decimalOrNull(has(o, 'loss_budget', path), `${path}.loss_budget`),
+    loss_budget_blank_reason: why(o, 'loss_budget', path),
+    loss_at_stop: decimalOrNull(has(o, 'loss_at_stop', path), `${path}.loss_at_stop`),
+    loss_at_stop_blank_reason: why(o, 'loss_at_stop', path),
+    loss_at_stop_r_bp: numOrNull(has(o, 'loss_at_stop_r_bp', path), `${path}.loss_at_stop_r_bp`),
+    loss_at_stop_nav_bp: numOrNull(has(o, 'loss_at_stop_nav_bp', path), `${path}.loss_at_stop_nav_bp`),
+    fee_in_loss: fee,
+    formula: str(has(o, 'formula', path), `${path}.formula`),
+  };
+}
+
+/** R 배수 bp → 글(`5000` → `0.5R`) — 서버 bp 의 단위만 바꾼다(정수 산술). */
+export function rText(rBp: number): string {
+  const whole = Math.trunc(rBp / 10000);
+  const frac = String(Math.abs(rBp % 10000)).padStart(4, '0').replace(/0+$/, '');
+  return `${rBp < 0 ? '−' : ''}${Math.abs(whole)}${frac ? `.${frac}` : ''}R`;
 }
 
 function parseDeviation(value: unknown, path: string): Deviation {
@@ -470,6 +599,8 @@ export interface OrderPreviewQuery {
   pct_bp?: number | null;
   /** AMOUNT: 계좌 통화 금액(10진 문자열). */
   amount?: string | null;
+  /** RISK_R: R 배수, bp(1R = 10000, 1–100000). 손절선은 `stop_line`(플레이북 존과 같은 인자). */
+  r_bp?: number | null;
   /** 매도: 파는 로트(`<계좌>:<로트>`) — 서버가 그 로트의 매도 가능 수량을 가용으로 쓴다. 매수에는 싣지 않는다(서버 거부). */
   position_id?: string | null;
   /** 플레이북 매수(PB_PULL · PB_BRK)와 그 손절선 — 서버가 존과 무효선 X 를 미리 본다. */
@@ -492,6 +623,11 @@ export function orderPreviewPath(q: OrderPreviewQuery): string {
   if (basis === 'CASH_PCT' && q.pct_bp !== null && q.pct_bp !== undefined && q.pct_bp >= 1) {
     p.set('qty_basis', 'CASH_PCT');
     p.set('pct_bp', String(Math.min(10000, Math.round(q.pct_bp))));
+  }
+  // RISK_R 은 매수만(서버 DESK_RISK_R_BUY_ONLY) — qty · pct_bp · amount 와 함께 보내지 않는다.
+  if (basis === 'RISK_R' && q.side === 'BUY' && q.r_bp !== null && q.r_bp !== undefined && Number.isInteger(q.r_bp) && q.r_bp >= 1 && q.r_bp <= R_BP_MAX) {
+    p.set('qty_basis', 'RISK_R');
+    p.set('r_bp', String(q.r_bp));
   }
   if (q.side === 'SELL' && q.position_id) p.set('position_id', q.position_id);
   return `/api/v1/instrument/order-preview?${p}`;

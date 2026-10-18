@@ -12,6 +12,8 @@ import {
   needsAmountConfirm,
   priceString,
   reduceWhy,
+  rBpOf,
+  R_TEXT_WHY,
   restingSellNote,
   SELL_ALL_HINT,
   SEND_CONFIRM_DEVIATION,
@@ -169,6 +171,35 @@ describe('전부 매도 = 청산, 줄이기 = 일부(리드 10-18 · sell_slot 4
     expect(reduceWhy({ ...reduce, qty: '30', sellAll: true }, '30')).toBeNull();
     expect(reduceWhy({ ...reduce, basis: 'AMOUNT', amount: '99999999' }, '30')).toBeNull();
     expect(reduceWhy({ ...buy, qty: '30' }, '30')).toBeNull();
+  });
+});
+
+describe('R 기준 수량(RISK_R — 주문 문은 받지 않아 미리보기의 주 수를 SHARES 로)', () => {
+  const r: Draft = { ...buy, basis: 'RISK_R', rText: '0.5', qty: '' };
+  it('미리보기가 정한 주 수를 qty(SHARES)로 싣고 qty_basis · r_bp 는 싣지 않는다', () => {
+    const got = fieldsOf({ ...r, riskQty: '20' }, 'SHADOW', 'KR-005930', false);
+    expect(got.ok && got.kind).toBe('NEW_ENTRY');
+    expect(got.ok && got.fields.qty).toBe('20');
+    expect(got.ok && ('qty_basis' in got.fields || 'r_bp' in got.fields || 'pct_bp' in got.fields)).toBe(false);
+    const add = fieldsOf({ ...r, add: true, riskQty: '4' }, 'SHADOW', null, false);
+    expect(add).toEqual({ ok: true, kind: 'ADD', fields: { qty: '4', order_type: 'LIMIT', tif: 'DAY', limit_price: '71200' } });
+  });
+  it('서버 주 수가 없거나 · R 형식이 틀리거나 · 매도면 보내지 않는다', () => {
+    expect(fieldsOf({ ...r, riskQty: null }, 'SHADOW', 'KR-005930', false).ok).toBe(false);
+    expect(fieldsOf({ ...r, riskQty: '0' }, 'SHADOW', 'KR-005930', false).ok).toBe(false);
+    expect(fieldsOf({ ...r, rText: '0', riskQty: '20' }, 'SHADOW', 'KR-005930', false)).toEqual({ ok: false, why: R_TEXT_WHY });
+    expect(fieldsOf({ ...r, side: 'SELL', riskQty: '20' }, 'SHADOW', null, false).ok).toBe(false);
+  });
+  it('R 배수 글 → bp(정수 산술, 반올림 없음), 1–100000 밖은 null', () => {
+    expect(rBpOf('0.5')).toBe(5000);
+    expect(rBpOf('1.25')).toBe(12500);
+    expect(rBpOf('10')).toBe(100000);
+    expect(rBpOf('0.0001')).toBe(1);
+    expect(rBpOf('10.0001')).toBeNull();
+    expect(rBpOf('0')).toBeNull();
+    expect(rBpOf('0.12345')).toBeNull();
+    expect(rBpOf('-1')).toBeNull();
+    expect(rBpOf('')).toBeNull();
   });
 });
 

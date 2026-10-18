@@ -32,6 +32,8 @@ class OrderDraftStore {
   amount = $state('');
   /** 가용 %(bp) — 슬라이더 · 눈금 단추. */
   pctBp = $state<number | null>(null);
+  /** R 배수(매수만, RISK_R) — 미리보기에만 묻고, 주문은 서버가 정한 주 수로. */
+  rText = $state('');
   limit = $state('');
   /**
    * 지정가를 아직 사람이 고치지 않았다 — 실시간 최우선 호가(매수 = 매도 1호가, 매도 = 매수 1호가)가 오면 그 값으로 한 번 채운다.
@@ -69,6 +71,7 @@ class OrderDraftStore {
       qty: this.qty,
       amount: this.amount,
       pctBp: this.pctBp,
+      rText: this.rText,
       limit: this.limit,
       stop: this.stop,
       tp: this.tp,
@@ -113,6 +116,7 @@ class OrderDraftStore {
       this.qty = '';
       this.amount = '';
       this.pctBp = null;
+      this.rText = '';
       this.tp = '';
       this.tif = 'DAY';
       this.sellAll = false;
@@ -165,7 +169,15 @@ class OrderDraftStore {
       this.basis = 'SHARES';
       this.pctBp = null;
       this.amount = '';
+      this.rText = '';
     }
+  }
+
+  /** R 배수 칸을 직접 침(매수만) — 기준 = R(% 모드가 풀린다). 주 수는 서버 미리보기가 정한다. */
+  typeR(text: string): void {
+    this.basis = 'RISK_R';
+    this.rText = text;
+    this.pctBp = null;
   }
 
   /** 주 칸을 직접 침 — 기준 = 주(% 모드가 풀린다). */

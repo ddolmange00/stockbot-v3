@@ -36,6 +36,13 @@ export interface Draft {
   amount: string;
   /** CASH_PCT: 가용(매수 = 주문 가능 현금, 매도 = 매도 가능 수량)의 몫, bp 1–10000. */
   pctBp: number | null;
+  /** RISK_R(매수만): R 배수 글(`0.5`) — 서버에는 bp 로(`rBpOf`). */
+  rText?: string;
+  /**
+   * RISK_R: 지금 칸에 대한 서버 미리보기의 주 수(`sizing.qty`) — 서버 주문 문은 RISK_R 을 받지 않으므로 이 주 수를 SHARES 로 보낸다.
+   * 창이 미리보기 답을 넣는다(화면은 주 수를 계산하지 않는다).
+   */
+  riskQty?: string | null;
   limit: string;
   stop: string;
   tp: string;
@@ -90,6 +97,19 @@ export function amountOk(market: Market, text: string): boolean {
   return re.test(t) && Number(t) > 0;
 }
 
+/** R 배수 칸의 규칙(서버 `r_bp`: 정수 1–100000, 1R = 10000). */
+export const R_TEXT_WHY = 'R 배수 — 0보다 크고 10R 이하, 소수 넷째 자리까지(예: 0.5)';
+
+/**
+ * R 배수 글 → bp(`0.5` → 5000, `1.25` → 12500) — 단위 변환만(정수 산술, 반올림하지 않음). 형식 밖 · 0 · 10R 초과는 null.
+ */
+export function rBpOf(text: string): number | null {
+  const m = /^(\d+)(?:\.(\d{1,4}))?$/.exec(text.trim());
+  if (!m) return null;
+  const bp = Number(m[1]) * 10000 + Number((m[2] ?? '').padEnd(4, '0'));
+  return Number.isSafeInteger(bp) && bp >= 1 && bp <= 100000 ? bp : null;
+}
+
 /** 차트에 그릴 선 — 지정가, 손절 · 익절(매수). 형식이 맞지 않는 칸은 선을 긋지 않는다. */
 export function linesOf(d: Draft): OrderLine[] {
   const out: OrderLine[] = [];
@@ -124,6 +144,14 @@ export const SEND_CONFIRM_DEVIATION = false;
  * % 일 때는 `qty` 를 싣지 않는다(서버 입구가 거부, 주 수는 서버가 받는 순간 정함).
  */
 function quantityOf(d: Draft, sell: boolean): { ok: true; fields: OrderFields } | { ok: false; why: string } {
+  if (d.basis === 'RISK_R') {
+    // 서버 주문 문은 RISK_R 을 거부한다(f67950068) — 미리보기가 R 로 정한 주 수를 SHARES 로 보낸다.
+    if (sell) return { ok: false, why: 'R 기준 수량은 매수에만 — 매도는 주 · 금액 · 매도 가능 수량 비율' };
+    if (rBpOf(d.rText ?? '') === null) return { ok: false, why: R_TEXT_WHY };
+    const q = d.riskQty ?? null;
+    if (q === null || !/^\d+$/.test(q) || Number(q) <= 0) return { ok: false, why: 'R 로 정한 주 수를 서버가 아직 주지 않음 — 미리보기의 사유를 본다' };
+    return { ok: true, fields: { qty: q } };
+  }
   if (d.basis === 'AMOUNT') {
     if (!amountOk(d.market, d.amount)) return { ok: false, why: d.market === 'KR' ? '금액 — 0보다 큰 원 단위 정수' : '금액 — 0보다 큰 수, 소수 넷째 자리까지' };
     return { ok: true, fields: { qty_basis: 'AMOUNT', amount: d.amount.trim() } };
