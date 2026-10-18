@@ -1453,6 +1453,10 @@ pub struct ScoreCard {
     pub playbook_score_ppm: Option<u32>,
     /// The story card beside it ([`score_combined`]); `None` for a card scored without one.
     pub story: Option<super::story::StoryCard>,
+    /// The stock grade's own story card on the same readings ([`super::story::grade_story`], G2
+    /// strategy audit M5 — the grade is independent of the candidate's context); `None` beside no
+    /// story.
+    pub grade_story: Option<super::story::StoryCard>,
 }
 
 impl ScoreCard {
@@ -1608,7 +1612,14 @@ pub fn score_in(
 ) -> Option<ScoreCard> {
     let rows = table_in(playbook, regime)?;
     let weighed = weigh(rows, inputs, states, &[]);
-    Some(card_of(playbook, rows, inputs, states, weighed, None))
+    Some(card_of(
+        playbook,
+        rows,
+        inputs,
+        states,
+        weighed,
+        (None, None),
+    ))
 }
 
 /// `(id, raw)` readings of a card's rows: `None` = the producer does not know.
@@ -1631,6 +1642,7 @@ pub fn score_combined(
         story_inputs,
         story_states,
     );
+    let grade_story = super::story::grade_story(story_inputs, story_states);
     let elsewhere: Vec<(&str, &'static str)> = MOVED_ROWS
         .iter()
         .filter(|(_, item)| story.in_force() && story.known(item))
@@ -1643,19 +1655,22 @@ pub fn score_combined(
         inputs,
         states,
         weighed,
-        Some(story),
+        (Some(story), Some(grade_story)),
     ))
 }
 
-/// The card of a weighed playbook table, `story` beside it: `C` when the story is in force, `P`
-/// otherwise.
+/// The card of a weighed playbook table, `story` beside it (and the stock grade's card): `C` when
+/// the story is in force, `P` otherwise.
 fn card_of(
     playbook: Playbook,
     rows: &[Indicator],
     inputs: &[(&str, Option<f64>)],
     states: &[(&str, &'static str, u32)],
     weighed: Weighed,
-    story: Option<super::story::StoryCard>,
+    (story, grade_story): (
+        Option<super::story::StoryCard>,
+        Option<super::story::StoryCard>,
+    ),
 ) -> ScoreCard {
     let Weighed {
         per_indicator,
@@ -1695,6 +1710,7 @@ fn card_of(
         unrecognized,
         playbook_score_ppm,
         story,
+        grade_story,
     }
 }
 

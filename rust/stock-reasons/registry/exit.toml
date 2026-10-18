@@ -201,3 +201,28 @@ severity = "info"
 measure = ["exit_attribution"]
 family = "superseded"
 args = { code = "reason" }
+
+# FLOW-1018 §1-7 '구현 10-18 — 프로필'(정민님 2026-10-18): 강한 띠 판단과 단타 급등의 재량 익절 — 보호 사슬 밖.
+
+[[reason]]
+code = "EXIT_BAND_REJECT_TAKE_PROFIT"
+ko = "강한 띠 거부 확인 — 로트 전량 익절(평단 + 왕복 비용 위), 나갈 때까지 매 가격에 다시 시도"
+detail = "단타·스윙 모두. 스윙은 종목 등급이 S·A 면 재매수 대기를 남긴다. 사람 보유분은 팔지 않는다"
+kind = "decision"
+severity = "notice"
+measure = ["exit_attribution"]
+
+[[reason]]
+code = "EXIT_BAND_UNCLEAR_HALF"
+ko = "강한 띠 애매(스윙) — 절반 익절, 나머지 절반은 트레일(로트에 한 번)"
+detail = "TP1 guard 가 서 있으면 guard 몫을 판다(TP2 자동 절반 매도를 대신함), 아니면 보유의 절반"
+kind = "decision"
+severity = "notice"
+measure = ["exit_attribution"]
+
+[[reason]]
+code = "EXIT_DAY_SURGE_PART"
+ko = "단타 급등 — 본절을 세운 뒤 보유의 3분의 1 익절(로트에 한 번)"
+kind = "decision"
+severity = "notice"
+measure = ["exit_attribution"]

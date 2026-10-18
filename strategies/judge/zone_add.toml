@@ -7,11 +7,12 @@
 # the stop, at least one share that keeps the new average at or under the stop - the size then held
 # to that cap by `propose_playbook_add`): it stays pending until the guard holds, never asked and
 # dropped at the sizing. A person's lot (HUMAN_MANUAL, lead 10-18) gets no zone add: the system
-# adds no risk to it.
+# adds no risk to it. FLOW-1018 §1-7 '구현 10-18 — 프로필': nor a day lot (단타 = 불타기 없음) — the
+# zone's add is a swing lot's.
 
 [table]
 machine = "zone.add"
-version = "zone.add.2026-10-18.2"
+version = "zone.add.2026-10-18.3"
 events = ["bar"]
 
 [[row]]
@@ -25,7 +26,7 @@ next = "None"
 id = "a2b"
 state = ["PendingBreakout"]
 event = "bar"
-when = "NOT human_manual_lot AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND add_keeps_average_under_stop"
+when = "NOT human_manual_lot AND profile_swing AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND add_keeps_average_under_stop"
 do = ["ask_add(PM_ADD_ZONE_BREAKOUT)"]
 code = "PM_ADD_ZONE_BREAKOUT"
 
@@ -33,7 +34,7 @@ code = "PM_ADD_ZONE_BREAKOUT"
 id = "a2r"
 state = ["PendingRetest"]
 event = "bar"
-when = "NOT human_manual_lot AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND add_keeps_average_under_stop"
+when = "NOT human_manual_lot AND profile_swing AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND add_keeps_average_under_stop"
 do = ["ask_add(PM_ADD_ZONE_RETEST)"]
 code = "PM_ADD_ZONE_RETEST"
 

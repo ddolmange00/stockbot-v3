@@ -15,7 +15,7 @@
 //! | `schema_version` | [`ABI_VERSION`] |
 //! | `strategy_id`, `strategy_version` | `[identity]` |
 //! | `feature_contract_version` | [`crate::freeze::feature_revision`] |
-//! | `scenario_factory_version` | `scenario.policy_version` + every pinned scenario policy (+ the playbook, trigger-table and score rule versions for a package pinning `SETUP_SCENARIO_FACTORY_V2`) |
+//! | `scenario_factory_version` | `scenario.policy_version` + every pinned scenario policy (+ the playbook, trigger-table, score and story rule versions for a package pinning `SETUP_SCENARIO_FACTORY_V2`) |
 //! | `pm_policy_version` | `position_policy.version` + the pinned management policy + a digest of its expanded parameters (+ `playbook::pm::PM_RULE` for a playbook package) |
 //! | `capital_policy_compatibility` | capital kind + every pinned sizing policy |
 //! | `execution_semantics_version` | `execution_requirements.version` |
@@ -171,6 +171,9 @@ fn scenario_factory_version(ir: &NormalizedStrategyIr) -> String {
             crate::playbook::PLAYBOOK_RULE,
             stock_data::structure::playbook_entry::PLAYBOOK_ENTRY_RULE,
             crate::playbook::score::SCORE_RULE,
+            // FLOW-1018 §1-3: the score a playbook decision reads is C = w·S + (1 − w)·P — the
+            // story's items, anchors and weights are part of it (10-18: the news item's change).
+            crate::playbook::story::STORY_RULE,
         ] {
             token.push('+');
             token.push_str(rule);

@@ -440,6 +440,9 @@ struct Harness {
     /// The filings a test stated for an instrument ([`Harness::disclose`]): its A11 input from
     /// then on; every other instrument's window reads clear ([`Harness::sync_sources`]).
     disclosures: BTreeMap<String, DisclosureSource>,
+    /// The story runs a test states by instrument (FLOW-1018 §1-7 '프로필': a held lot's stock
+    /// grade reads it) — handed in every account's sources ([`Harness::sync_sources`]).
+    stories: BTreeMap<String, stock_features::sources::StoryRun>,
 }
 
 impl Harness {
@@ -480,6 +483,7 @@ impl Harness {
                         instruments: BTreeMap::new(),
                         new_risk_block: None,
                         add_blocks: BTreeMap::new(),
+                        junk_blocks: BTreeMap::new(),
                         freeze_filings: BTreeMap::new(),
                         cash_available: None,
                         buy_commission: None,
@@ -501,6 +505,7 @@ impl Harness {
             take_profit: None,
             opening_actor: ActionActor::Auto,
             disclosures: BTreeMap::new(),
+            stories: BTreeMap::new(),
         }
     }
 
@@ -1034,6 +1039,13 @@ impl Harness {
     /// else a window read clear; the quote age limit and the market's sessions.
     fn sync_sources(&mut self, now: i64) {
         entry_gate::sync_manage_sources(&mut self.gates, self.venue.market, now, &self.disclosures);
+        for account in self.gates.accounts.values_mut() {
+            for (instrument, run) in &self.stories {
+                account
+                    .sources
+                    .set_story(self.venue.market, instrument, Ok(run.clone()));
+            }
+        }
     }
 
     fn bar(&mut self, day: u32, index: i64, ohlc: [i64; 4]) -> ManageBatch {
@@ -8633,11 +8645,13 @@ fn a_fall_that_never_touched_the_band_is_no_rejection() {
 /// TRADING-PIPELINE §12-1 rejection of a weak band, touched first (lead 6e D1), recorded only —
 /// FLOW-1018 §1-7(g): no M15 trail raise any more (G-7: before a true break-even the stop moves
 /// on structure). FLOW-1018 §1-6: no 1 R break-even either — bar 1's high 1,620 (1.2 R) raises
-/// nothing; bar 2's 1,820 (3.2 R) switches PM-BRK to its D1 EMA10 (1,500, over `H` 1,400) — that
-/// switch needs no break-even — and past it the swing low does not trail. The band 1,860–1,880
-/// (strength 2.0) is watched from bar 3's close 1,856 and touched by bar 4's high 1,866; bars 5–7
-/// close over 1,860 × (1 − 50 bp) = 1,850.7, and bar 8 closes at 1,845, under it: the rejection —
-/// its record (`ZONE_REJECT`, weak), the watch ended, the stop still 1,500.
+/// nothing; FLOW-1018 §1-7 '구현 10-18 — 프로필': nor bar 2's 1,820 (3.2 R) — no live row switches
+/// to a D1 average any more (the ungraded lot is swing: its trail is the D1 higher low after TP1 or
+/// a true break-even) — and the swing low does not trail. The band 1,860–1,880 (strength 2.0, a
+/// weak band: no strong-band judgment) is watched from bar 3's close 1,856 and touched by bar 4's
+/// high 1,866; bars 5–7 close over 1,860 × (1 − 50 bp) = 1,850.7, and bar 8 closes at 1,845, under
+/// it: the rejection — its record (`ZONE_REJECT`, weak), the watch ended, the stop still `H`
+/// 1,400.
 #[test]
 fn a_touched_weak_band_that_rejects_is_recorded_without_a_raise() {
     let (mut h, lot) = zone_lot(&[]);
@@ -8653,11 +8667,11 @@ fn a_touched_weak_band_that_rejects_is_recorded_without_a_raise() {
         "no 1 R break-even: {:?}",
         raises(&first)
     );
-    let switch = h.bar_with(zone_bar(2, [1_610, 1_820, 1_605, 1_810], band));
-    assert_eq!(
-        raises(&switch),
-        vec![(Rule::StructureBreakeven.code(), 1_500)],
-        "3.2 R: the D1 EMA10"
+    let run = h.bar_with(zone_bar(2, [1_610, 1_820, 1_605, 1_810], band));
+    assert!(
+        raises(&run).is_empty(),
+        "3.2 R: no D1 average switch: {:?}",
+        raises(&run)
     );
     for (index, ohlc) in [
         (3, [1_810, 1_858, 1_805, 1_856]),
@@ -8677,7 +8691,7 @@ fn a_touched_weak_band_that_rejects_is_recorded_without_a_raise() {
     }
     assert_eq!(
         h.state(&lot).stop(),
-        Some(price(1_500)),
+        Some(price(1_400)),
         "no swing trail past 3 R"
     );
     let watching = h.lot(&lot).memory().zone().and_then(|zone| zone.watch);
@@ -8695,7 +8709,7 @@ fn a_touched_weak_band_that_rejects_is_recorded_without_a_raise() {
     for (label, value) in [("zone_strong", 0), ("zone_lo", 1_860), ("zone_hi", 1_880)] {
         assert_eq!(link_number(&link, label), Some(value), "{label}");
     }
-    assert_eq!(h.state(&lot).stop(), Some(price(1_500)));
+    assert_eq!(h.state(&lot).stop(), Some(price(1_400)));
     let zone = h.lot(&lot).memory().zone().expect("zone");
     assert_eq!(zone.watch, None, "the watch ended");
     assert_eq!(zone.last.map(|last| last.lo), Some(price(1_860)));
@@ -8800,6 +8814,91 @@ fn a_strong_rejection_over_the_average_is_recorded_and_sells_nothing() {
     let zone = h.lot(&lot).memory().zone().expect("zone");
     assert_eq!(zone.watch, None, "the watch ended");
     assert_eq!(zone.last.map(|last| last.lo), Some(price(1_560)));
+}
+
+/// G2 strategy audit M7 (lead 10-18): a playbook lot set ungraded (no story run handed:
+/// `STORY_NOT_SUPPLIED`) is undecided — managed swing, its ladder leg kept. The first story run
+/// that grades the stock B (the grade's own table: growth +10 % · surprise +20 % · no filing · no
+/// theme · three good headlines — S = 0.34 / 0.80 = 0.425) decides it day, once
+/// (`PM_PROFILE_DECIDED`), and the leg not filled is withdrawn — planned, so written off
+/// (`DISCARDED`); the shares filled stay and are managed as a day lot. A later run changes
+/// nothing but the grade (no second decision).
+#[test]
+fn an_undecided_lot_decided_day_withdraws_its_ladder_legs() {
+    use stock_features::sources::StoryRun;
+    let (mut h, lot) = zone_lot(&[(1_460, 50)]);
+    let band = resistance(Some(WEAK_ZONE_MILLI));
+    h.bar_with(zone_bar(1, [1_512, 1_530, 1_510, 1_525], band));
+    let facts = h.lot(&lot).memory().profile_facts();
+    let profile = &facts["profile"];
+    assert_eq!(profile["profile"], "SWING", "{profile}");
+    assert_eq!(profile["undecided"], true, "{profile}");
+    assert_eq!(profile["grade_cause"], "STORY_NOT_SUPPLIED", "{profile}");
+    let legs = |h: &Harness| -> Vec<stock_position::RungStatus> {
+        h.state(&lot)
+            .ladder()
+            .rungs()
+            .iter()
+            .filter(|rung| rung.kind() == stock_position::RungKind::Ladder)
+            .map(|rung| rung.status())
+            .collect()
+    };
+    assert_eq!(legs(&h), [stock_position::RungStatus::Planned]);
+
+    let run = |session: NaiveDate| StoryRun {
+        session,
+        columns: BTreeMap::from([
+            ("eg_oi_yoy_pct".to_owned(), Ok(10.0)),
+            ("es_surprise_pct".to_owned(), Ok(20.0)),
+            ("cf_count".to_owned(), Ok(0.0)),
+            ("tl_themes".to_owned(), Ok(0.0)),
+            (
+                "ns_tone_rule".to_owned(),
+                Ok(stock_strategy::playbook::story::NEWS_TONE_RULE_CODE as f64),
+            ),
+            ("ns_good_3d".to_owned(), Ok(3.0)),
+            ("ns_bad_3d".to_owned(), Ok(0.0)),
+        ]),
+    };
+    // The session before day 0 (Monday 09-21): Friday 09-18.
+    let friday = NaiveDate::from_ymd_opt(2026, 9, 18).expect("date");
+    h.stories.insert(INSTRUMENT.to_owned(), run(friday));
+    let decided = h.bar_with(zone_bar(2, [1_525, 1_532, 1_515, 1_520], band));
+    let codes: Vec<String> = decided
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Recorded { code, .. } => Some(code.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        codes.iter().any(|code| code == "PM_PROFILE_DECIDED"),
+        "{codes:?}"
+    );
+    let facts = h.lot(&lot).memory().profile_facts();
+    let profile = &facts["profile"];
+    assert_eq!(profile["profile"], "DAY", "{profile}");
+    assert_eq!(profile["grade"], "B", "{profile}");
+    assert!(profile.get("undecided").is_none(), "{profile}");
+    assert!(profile.get("legs_due").is_none(), "taken: {profile}");
+    assert_eq!(legs(&h), [stock_position::RungStatus::Discarded]);
+    assert_eq!(h.state(&lot).qty(), shares(100), "the shares filled stay");
+
+    // A newer run: a grade, no second decision.
+    h.stories.insert(
+        INSTRUMENT.to_owned(),
+        run(NaiveDate::from_ymd_opt(2026, 9, 21).expect("date")),
+    );
+    let later = h.bar_with(zone_bar(3, [1_520, 1_528, 1_512, 1_518], band));
+    assert!(
+        later.outputs.iter().all(|output| !matches!(
+            output,
+            ManageOutput::Recorded { code, .. } if code == "PM_PROFILE_DECIDED"
+        )),
+        "{:?}",
+        later.outputs
+    );
 }
 
 /// TRADING-PIPELINE §12-1 breakout (lead 6e A2): bar 2's M15 close 1,585 over the watched band's

@@ -37,6 +37,7 @@
 use stock_data::screen::setups::Timing;
 
 pub mod pm;
+pub mod profile;
 pub mod score;
 pub mod story;
 pub mod tp1;

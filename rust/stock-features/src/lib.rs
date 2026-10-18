@@ -73,11 +73,12 @@ pub use plan::plan;
 pub use score_supply::{ScoreSupply, score_supply};
 pub use sources::{
     BookDepth, BookFlow, DesignationSource, DisclosureFeed, DisclosureSource, ExtendedMinute,
-    ExtendedTape, FactSnapshot, FeatureAnswer, HeldBar, IndexLane, InvestorCell, InvestorFlow,
-    KrFlows, ListReceipt, MarginBalances, MarginPoint, QuoteObservation, RankLine, RankState,
-    RankUnknown, RankView, RsInputs, SecReceipt, SectorIndexBook, SectorIndexRow, SectorIndexState,
-    SectorIndexes, SectorPeers, SectorPick, SessionActivity, SessionFlow, Sources, TodBaseline,
-    TruthStamp, ViObservation, ViObserved, ViSource,
+    ExtendedTape, FactSnapshot, FeatureAnswer, FlowMinute, HeldBar, IndexLane, InvestorCell,
+    InvestorFlow, KrFlows, ListReceipt, MarginBalances, MarginPoint, MinuteFlow, QuoteObservation,
+    RankLine, RankState, RankUnknown, RankView, RsInputs, SecReceipt, SectorIndexBook,
+    SectorIndexRow, SectorIndexState, SectorIndexes, SectorPeers, SectorPick, SessionActivity,
+    SessionFlow, Sources, TodBaseline, TodProfiles, TruthStamp, ViObservation, ViObserved,
+    ViSource,
 };
 pub use supply::{
     AsOf, DesignationExplanation, DisclosureExplanation, FeatureError, FeatureLayer,

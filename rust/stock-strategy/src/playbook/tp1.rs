@@ -1,12 +1,15 @@
 //! Where a playbook lot's TP1 and TP2 lie (`plan/impl/FLOW-1018.md` §1-7, 정민님 2026-10-18 #7
 //! → 06:2x; its numbers are [`super::pm::PM_RULE`]'s — a change of them bumps that rule).
 //!
-//! TP1 sells nothing: the first actionable mark at or over it splits the lot (the host's `tp1`
-//! machine, the reducer's `LotSplit`) — half with its stop at the TP1 line
-//! ([`split_line`], `TP1 − ⌈0.3·D⌉`), the rest kept on structure — and the half's take-profit is
-//! TP2. Both are drawn once, at the first fill, from the scenario's entry line `E` and the D1 ATR
-//! frozen at entry `D` (G-1: ATR units — R units go absurdly far on a laddered lot):
-//! TP1 = [`locate`]`(E)`, TP2 = [`locate`]`(TP1)`.
+//! TP1 sells nothing: the first actionable mark at or over it sets the TP1 line ([`split_line`],
+//! `TP1 − ⌈0.3·D⌉`) by the lot's profile (`super::profile`, FLOW-1018 §1-7 '구현 10-18 — 프로필') —
+//! a swing lot guards half its shares there (the host's `pm.tp1` machine, the reducer's TP1
+//! guard), the rest kept on structure; a day lot raises the whole lot's stop to it. TP2 is drawn
+//! and recorded, never sold by itself: every strong band over the lot, TP1's and TP2's included,
+//! is the strong-band judgment's (`super::profile::judge_band`). Both lines are drawn once, at the
+//! first fill, from the scenario's entry line `E` and the D1 ATR frozen at entry `D` (G-1: ATR
+//! units — R units go absurdly far on a laddered lot): TP1 = [`locate`]`(E)`, TP2 =
+//! [`locate`]`(TP1)`.
 //!
 //! [`locate`] from a base:
 //! 1. the nearest `STRUCTURE.CONFLUENCE` resistance band whose strength is the zone machine's
@@ -174,11 +177,19 @@ pub enum Tp1Mark {
     LegsWithdrawn,
     /// The lot down to its guarded shares: the guard's line their stop (`PM_TP1_GUARD_COVERS_LOT`).
     CoversLot,
+    /// FLOW-1018 §1-7 '구현 10-18 — 프로필': a day lot's TP1 touched — the whole lot's stop raised
+    /// to the TP1 line `TP1 − ⌈0.3·D⌉` (`PM_TP1_LINE_SET`, every share; the swing profile's guard
+    /// takes half).
+    LineSet,
+    /// G2 audits 10-18 (safety LOW 5 · strategy H2): the TP1 line could not be the stop — the
+    /// price is at or under it already (a raise never goes at or over the price) — so the whole
+    /// lot is sold as the take-profit the touch earned (`PM_TP1_LINE_SELL`).
+    LineSell,
 }
 
 impl Tp1Mark {
     /// Every record.
-    pub const ALL: [Tp1Mark; 7] = [
+    pub const ALL: [Tp1Mark; 9] = [
         Tp1Mark::Set,
         Tp1Mark::LineUnknown,
         Tp1Mark::GuardSet,
@@ -186,6 +197,8 @@ impl Tp1Mark {
         Tp1Mark::WaivedQty,
         Tp1Mark::LegsWithdrawn,
         Tp1Mark::CoversLot,
+        Tp1Mark::LineSet,
+        Tp1Mark::LineSell,
     ];
 
     /// The reason registry's code (owner `pm`).
@@ -199,6 +212,8 @@ impl Tp1Mark {
             Tp1Mark::WaivedQty => "PM_TP1_WAIVED_QTY",
             Tp1Mark::LegsWithdrawn => "PM_TP1_LEGS_WITHDRAWN",
             Tp1Mark::CoversLot => "PM_TP1_GUARD_COVERS_LOT",
+            Tp1Mark::LineSet => "PM_TP1_LINE_SET",
+            Tp1Mark::LineSell => "PM_TP1_LINE_SELL",
         }
     }
 

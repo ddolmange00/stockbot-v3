@@ -451,3 +451,134 @@ fn the_binary_prints_one_json_line_and_exits_one_unless_ok() {
         assert_eq!(lines[0]["reason"], "USAGE", "{args:?}");
     }
 }
+
+// ── rollback-memory (safety audit 2 HIGH 1, lead decision 10-18 (a)) ─────────────────────────
+
+fn price(raw: i64) -> Value {
+    json!({ "raw": raw, "scale": 0 })
+}
+
+/// `flat` (an older document, the profile unit's fields at its top level) as the profile build
+/// stores it: the judgment layer's shape, `legacy` = what the install kept.
+fn stored_by_the_profile_build(flat: &Value, legacy: &Value) -> Value {
+    let (judge, rest) = stock_judge::migrate::from_manage_memory(flat).expect("splits");
+    let mut doc = rest;
+    doc["judge"] = serde_json::to_value(&judge).expect("judge");
+    doc["legacy"] = legacy.clone();
+    doc
+}
+
+/// `rollback-memory`: a lot the profile build left with its profile, band episode, surge, rebuy
+/// watch and a band rejection's decided take-profit rolls back to exactly the document the build
+/// before it wrote for that lot (the old fixture through today's conversion) — the decided
+/// take-profit named as lost; a day lot's `Lined` TP1 becomes `Waived`; a lot without the unit's
+/// state is `NOTHING_TO_ROLL_BACK`; `--check` writes nothing, the write commits once, a second
+/// run writes nothing; a profile code left where no rule takes it out refuses the lot.
+#[test]
+fn rollback_takes_the_profile_units_state_out_to_the_build_before() {
+    use stock_host::composition::manage::{SIDECAR_ROLLBACK_LEFTOVER, rollback_sidecar};
+    use stock_host::lots::{Conversion, ROLLBACK_MEMORY_VERB, render_as, rollback_memory};
+
+    let old = older("i-r", LadderStage::InitialRisk);
+    // The build before the profile unit: the old fixture read and written by today's binary.
+    let memory: ManageMemory = serde_json::from_value(old.clone()).expect("reads");
+    let before = serde_json::to_value(&memory).expect("writes");
+    assert!(before.get("judge").is_some() && before["legacy"] == old);
+
+    let mut flat = old.clone();
+    flat["x_exit"] = json!("EXIT_BAND_REJECT_TAKE_PROFIT");
+    flat["profile"] = json!({
+        "profile": "SWING", "family": "BREAKOUT", "grade": "A", "story_ppm": 612_000,
+        "story_session": 20_261_016, "source": "FIRST_BAR", "set_at_ns": 200
+    });
+    flat["band"] =
+        json!({ "last_judged_end_ns": 900, "passed": [price(10_400)], "reject_due": true });
+    flat["day_surge"] = json!({
+        "at_ns": 300, "close": price(11_000), "prior_close": price(10_000), "atr": price(400)
+    });
+    // G2 strategy audit L2: a day lot's intraday climax latch goes with the unit's state too.
+    flat["day_climax"] = json!({
+        "bar_end_ns": 800, "low": price(10_700), "atr": price(60), "volume": 9_000,
+        "expected": 2_500, "basis": "TOD_RVOL", "at_ns": 800
+    });
+    flat["rebuy"] = json!({
+        "exit_price": price(10_900), "exit_day": 20_261_016, "until_day": 20_261_023,
+        "grade": "A", "band_lo": price(11_000), "band_hi": price(11_200), "armed_at_ns": 900
+    });
+    let profiled = stored_by_the_profile_build(&flat, &old);
+    assert_eq!(
+        profiled["judge"]["machines"]["exit"]["state"],
+        "BandRejected"
+    );
+
+    let rolled = rollback_sidecar(&profiled).expect("rolls back");
+    assert_eq!(rolled.outcome, "ROLLED_BACK");
+    assert_eq!(
+        rolled.document.as_ref(),
+        Some(&before),
+        "exactly the build before's document of the lot"
+    );
+    assert!(
+        rolled
+            .changes
+            .iter()
+            .any(|change| change.contains("decided whole-lot take-profit is lost")),
+        "{:?}",
+        rolled.changes
+    );
+    assert!(
+        rolled
+            .changes
+            .iter()
+            .any(|change| change.starts_with("day_climax dropped")),
+        "{:?}",
+        rolled.changes
+    );
+
+    let mut lined = old.clone();
+    lined["tp"] = json!({ "state": "Lined", "tp1": price(11_000), "tp2": price(12_000) });
+    let lined = stored_by_the_profile_build(&lined, &old);
+    assert_eq!(lined["judge"]["machines"]["pm.tp1"]["state"], "Lined");
+    let waived = rollback_sidecar(&lined).expect("rolls back");
+    let document = waived.document.expect("a document");
+    assert_eq!(document["judge"]["machines"]["pm.tp1"]["state"], "Waived");
+    serde_json::from_value::<ManageMemory>(document).expect("reads back");
+
+    assert_eq!(
+        rollback_sidecar(&before).expect("reads").outcome,
+        "NOTHING_TO_ROLL_BACK"
+    );
+
+    let mut stray = profiled.clone();
+    stray["last_mutation_link"] = json!("PM_PROFILE_SET");
+    let refused = rollback_sidecar(&stray).expect_err("a leftover");
+    assert_eq!(
+        refused.code, SIDECAR_ROLLBACK_LEFTOVER,
+        "{}",
+        refused.detail
+    );
+
+    let state = State::booted("rollback");
+    state.lot("KR-1:lot-a", &profiled);
+    state.lot("KR-1:lot-b", &before);
+    let rows = state.rows();
+    let checked = rollback_memory(&state.db(), true, Some(T0 + 5), &At(T0 + 9)).expect("check");
+    let outcomes: Vec<&str> = checked
+        .lots
+        .iter()
+        .map(|lot| lot.outcome.as_str())
+        .collect();
+    assert_eq!(outcomes, ["ROLLED_BACK", "NOTHING_TO_ROLL_BACK"]);
+    assert_eq!(state.rows(), rows, "--check writes nothing");
+    let written = rollback_memory(&state.db(), false, Some(T0 + 5), &At(T0 + 9)).expect("write");
+    assert_eq!(written.written, 1);
+    assert_eq!(state.lease_pid(), 0, "the lease is released again");
+    let after = state.rows();
+    assert_eq!((after[0].1, after[0].2, &after[0].3), (2, T0 + 5, &before));
+    let line: Value =
+        serde_json::from_str(&render_as(Conversion::Rollback, &Ok(written)).expect("line"))
+            .expect("one JSON line");
+    assert_eq!(line["verb"], ROLLBACK_MEMORY_VERB);
+    let again = rollback_memory(&state.db(), false, None, &At(T0 + 20)).expect("again");
+    assert_eq!(again.written, 0, "idempotent");
+}

@@ -231,6 +231,8 @@ fn runner_plan(source: &str, version: &str, data: &Value, nav: i64) -> StarterBa
             },
         )]),
         held_sectors: BTreeMap::new(),
+        rebuy: BTreeMap::new(),
+        junk: BTreeMap::new(),
     };
     let account = PlanAccount {
         account: AccountKey::new(ACCOUNT, MarketId::Kr).expect("account"),

@@ -49,6 +49,9 @@ fn the_tp1_table_loads_and_its_rows_are_ranked() {
 /// | 4 | Deferred | T | 100 / 108 | T | F | d1guard → Guarded (the touch happened) |
 /// | 5 | Deferred | T | 110 / 108 | T | T | default (still blocked) |
 /// | 6 | Guarded | T | 110 / 108 | T | F | t0 |
+/// | 7 | Set, a day lot | T | 110 / 108 | T | T | t1line → Lined (FLOW-1018 §1-7 '프로필': every share's stop to the line) |
+/// | 8 | Deferred, a day lot | T | 100 / 108 | T | F | d1line → Lined |
+/// | 9 | Lined | T | 110 / 108 | T | F | t0 |
 #[test]
 fn the_tp1_table_follows_the_traced_prints() {
     let catalogue = catalogue();
@@ -61,12 +64,15 @@ fn the_tp1_table_follows_the_traced_prints() {
         mark(Tp1State::Deferred),
         mark(Tp1State::Deferred),
         mark(Tp1State::Guarded),
+        mark(Tp1State::Set),
+        mark(Tp1State::Deferred),
+        mark(Tp1State::Lined),
     ];
     let input = MatrixInput {
         columns: ColumnInput::new(
-            7,
+            10,
             [
-                ("mark_actionable", pattern("TTTTTTT")),
+                ("mark_actionable", pattern("TTTTTTTTTT")),
                 (
                     "mark_raw",
                     Column::Number(vec![
@@ -77,11 +83,15 @@ fn the_tp1_table_follows_the_traced_prints() {
                         num(100),
                         num(110),
                         num(110),
+                        num(110),
+                        num(100),
+                        num(110),
                     ]),
                 ),
-                ("tp1_line", Column::Number(vec![num(108); 7])),
-                ("lot_qty_ge_2", pattern("TTFTTTT")),
-                ("tp1_guard_blocked", pattern("FTFFFTF")),
+                ("tp1_line", Column::Number(vec![num(108); 10])),
+                ("lot_qty_ge_2", pattern("TTFTTTTTTT")),
+                ("tp1_guard_blocked", pattern("FTFFFTFTFF")),
+                ("profile_day", pattern("FFFFFFFTTT")),
             ],
         )
         .expect("columns"),
@@ -93,7 +103,8 @@ fn the_tp1_table_follows_the_traced_prints() {
     assert_eq!(
         rows,
         [
-            "t1guard", "t1defer", "t1waive", "default", "d1guard", "default", "t0"
+            "t1guard", "t1defer", "t1waive", "default", "d1guard", "default", "t0", "t1line",
+            "d1line", "t0"
         ]
     );
     let next = |i: usize| match &out[i].chain {
@@ -104,6 +115,23 @@ fn the_tp1_table_follows_the_traced_prints() {
     assert_eq!(next(1), Some(Tp1State::Deferred));
     assert_eq!(next(2), Some(Tp1State::Waived));
     assert_eq!(next(4), Some(Tp1State::Guarded));
+    assert_eq!(next(7), Some(Tp1State::Lined));
+    assert_eq!(next(8), Some(Tp1State::Lined));
+    if let Outcome::Decided(decision) = &out[7].chain {
+        let verbs: Vec<(Verb, Vec<String>)> = decision
+            .actions
+            .iter()
+            .map(|action| (action.verb, action.args.clone()))
+            .collect();
+        assert_eq!(
+            verbs,
+            [
+                (Verb::RaiseStop, vec!["tp1_guard_line".to_owned()]),
+                (Verb::WithdrawLegs, vec!["PM_TP1_LEGS_WITHDRAWN".to_owned()]),
+            ],
+            "a day lot's TP1 sells nothing either: every share's stop to the line"
+        );
+    }
     if let Outcome::Decided(decision) = &out[0].chain {
         let verbs: Vec<(Verb, Vec<String>)> = decision
             .actions

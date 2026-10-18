@@ -28,6 +28,7 @@ use stock_strategy::playbook::pm::{
     AddTrigger, Invalidation, MovingAverage, PYRAMID_ROOM_ATR_PPM, PYRAMID_UPPER_LIMIT_BPS,
     PmVariant,
 };
+use stock_strategy::playbook::profile::TradeProfile;
 
 use super::super::{
     BreakoutBar, BreakoutMark, Cause, EXT_BREACH_ATR_PPM, Grid, InstrumentGates, ManagedLot,
@@ -280,10 +281,16 @@ impl LotCtx<'_> {
             .then(|| (i128::from(high_water.raw()) - i128::from(average.raw())) * 1_000_000 / risk)
     }
 
+    /// FLOW-1018 §1-7 '구현 10-18 — 프로필': the lot's management profile (`manage/profile.rs`; none
+    /// before its first actionable bar, and for every lot that is no playbook lot).
+    pub(super) fn profile(&self) -> Option<TradeProfile> {
+        super::super::profile::lot_profile(self.lot)
+    }
+
     /// The average plus the round trip a true break-even keeps (FLOW-1018 §1-6; the playbook
     /// variant's cost, rounded down as its old break-even level was); `None` for a lot that is
     /// no playbook lot on this bar.
-    fn true_breakeven_line(&self) -> Cell<Option<i128>> {
+    pub(super) fn true_breakeven_line(&self) -> Cell<Option<i128>> {
         let Some(playbook) = self.bar()?.playbook.as_ref() else {
             return Ok(None);
         };
@@ -617,11 +624,13 @@ impl Family for LotCtx<'_> {
             "lot_qty_ge_2" => truth(|c, _| Ok(c.lot.state.qty().raw() >= 2)),
             "tp1_guard_blocked" => truth(|c, _| Ok(tp1_guard_blocker(c.lot).is_some())),
             // ── FLOW-1018 §1-7: the pyramid guard ('안전할 때만') ──
-            // 1: after TP1 — the guard set, or waived (fewer than two shares, no lines) with a
-            //    true break-even.
+            // 1: after TP1 — the guard set, the day line set (G2 strategy audit M8: `Lined` is
+            //    after TP1 too — a lot promoted to swing then reads its overheat and pyramid rows;
+            //    a day lot still adds nothing, its rows' `profile_swing`), or waived (fewer than
+            //    two shares, no lines) with a true break-even.
             "tp1_guard_or_waived" => truth(|c, _| {
                 Ok(match c.lot.memory.tp.as_ref().map(|tp| tp.state.as_str()) {
-                    Some("Guarded") => true,
+                    Some("Guarded" | "Lined") => true,
                     Some("Waived") => c.true_breakeven_done()?,
                     _ => false,
                 })
@@ -672,6 +681,63 @@ impl Family for LotCtx<'_> {
             }),
             // A person's lot (HUMAN_MANUAL, lead 10-18): the system adds no risk to it.
             "human_manual_lot" => truth(|c, _| Ok(c.human_manual())),
+            // ── FLOW-1018 §1-7 '구현 10-18 — 프로필' (manage/profile.rs) ──
+            "profile_day" => truth(|c, _| Ok(c.profile() == Some(TradeProfile::Day))),
+            "profile_swing" => truth(|c, _| Ok(c.profile() == Some(TradeProfile::Swing))),
+            // A day lot's trail runs from TP1 (its whole stop at the line), its surge, or — no TP
+            // lines to touch — a true break-even.
+            "day_trail_started" => truth(|c, _| {
+                let state = c.lot.memory.tp.as_ref().map(|tp| tp.state.as_str());
+                Ok(match state {
+                    Some("Lined") => true,
+                    _ if c.lot.memory.day_surge.is_some() => true,
+                    Some("Waived") => c.true_breakeven_done()?,
+                    _ => false,
+                })
+            }),
+            "d1_higher_low_known" => truth(|c, _| Ok(super::levels::swing_trail(c).is_some())),
+            "day_structure_over_be" => truth(|c, row| {
+                let (Some(low), Some(line)) =
+                    (row.number("trail_swing_low"), c.true_breakeven_line()?)
+                else {
+                    return Ok(false);
+                };
+                Ok(low.scale() == c.lot.state.avg_price().scale() && i128::from(low.raw()) >= line)
+            }),
+            "day_surge_seen" => truth(|c, _| Ok(c.lot.memory.day_surge.is_some())),
+            // G2 strategy audit L2: a day lot's intraday climax latched (pm `b10d`).
+            "day_climax_seen" => truth(|c, _| Ok(c.lot.memory.day_climax.is_some())),
+            // The surge's third: once, and only once its break-even stands (raise first, then the
+            // part — the tick's sell would drop the tick's raise).
+            "day_surge_part_due" => truth(|c, _| {
+                let due = c
+                    .lot
+                    .memory
+                    .day_surge
+                    .as_ref()
+                    .is_some_and(|surge| !surge.part_taken);
+                Ok(due && c.true_breakeven_done()?)
+            }),
+            "band_breakout_floor_known" => {
+                truth(|c, _| Ok(super::levels::band_floor(c.lot).is_some()))
+            }
+            "band_reject_due" => truth(|c, _| {
+                Ok(c.lot
+                    .memory
+                    .band
+                    .as_ref()
+                    .is_some_and(|band| band.reject_due))
+            }),
+            // G2 safety audit 2 LOW 3: never once the guard's stop sold the guard's shares (the
+            // half) — the host settles it taken (`profile::settle_half_by_guard`).
+            "band_half_due" => truth(|c, _| {
+                Ok(c.lot
+                    .memory
+                    .band
+                    .as_ref()
+                    .is_some_and(|band| band.half_due && !band.half_taken)
+                    && !super::super::profile::half_sold_by_guard(c.lot))
+            }),
             // ── FLOW-1018 §1-5 rule 4: the absorption add (lead 10-18 decision B) ──
             // The filing the lot last trimmed on: its trim done, at least one share sold.
             "adverse_trim_filled" => truth(|c, _| Ok(c.absorb_sold().is_some_and(|sold| sold > 0))),

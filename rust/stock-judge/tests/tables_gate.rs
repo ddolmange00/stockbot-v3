@@ -374,6 +374,123 @@ fn a_score_refusal_releases_its_trigger_watch_below_threshold() {
     assert_eq!(decision_actions(&out[2]), ["Record(CAPITAL_DENY)"]);
 }
 
+/// FLOW-1018 §1-1 (T1.1, lead 10-18 — "잡주 거르개를 못 넘으면 등급 무관 진입 없음"): a trigger
+/// and a starter of an instrument the junk filter holds for now are refused at g12j
+/// (`JUNK_ENTRY_BLOCKED`, the junk owner's code), whatever the score; an entry the filter does
+/// not hold for (a pass, or a filter not judged — the host states false) goes on to its other
+/// gates.
+#[test]
+fn an_entry_of_a_stock_turned_junk_is_refused() {
+    let catalogue = catalogue();
+    let gate = Table::<Gate>::load(GATE, &catalogue, &Spelled).expect("gate");
+    let subjects = (0..3)
+        .map(|_| Subject {
+            state: GateState::Requested,
+            event: Some("request".to_owned()),
+        })
+        .collect::<Vec<_>>();
+    let all = |code: &str| codes(&[Some(code), Some(code), Some(code)]);
+    let columns = vec![
+        ("class_entry", pattern("TTT")),
+        ("class_starter", pattern("FTF")),
+        ("in_starter_band", pattern("FTF")),
+        ("session_regular", pattern("TTT")),
+        ("session_known", pattern("TTT")),
+        ("add_window_open", pattern("TTT")),
+        ("market_event_age_ns", Column::Number(vec![num(1); 3])),
+        ("market_stale_ns", Column::Number(vec![num(900); 3])),
+        ("risk_sizing", pattern("TTT")),
+        ("scenario_has_stop", pattern("TTT")),
+        ("truth_state", all("MATCHED")),
+        ("quote_state", all("USABLE")),
+        ("vi_state", all("CLEAR")),
+        ("disclosure_gate", all("CLEAR")),
+        ("instrument_held", pattern("FFF")),
+        ("instrument_working", pattern("FFF")),
+        ("instrument_claimed_earlier", pattern("FFF")),
+        ("entry_rebuy_above_exit", pattern("FFF")),
+        ("entry_junk_now", pattern("TTF")),
+        ("entry_score_coverage_low", pattern("FFF")),
+        ("entry_score_below_threshold", pattern("FFF")),
+        ("entry_size_capital_deny", pattern("TTT")),
+    ];
+    let input = MatrixInput {
+        columns: ColumnInput::new(3, columns).expect("columns"),
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &gate.predicates()).expect("atoms");
+    let out = decide_batch(&gate, &subjects, &atoms).expect("decided");
+    for i in [0, 1] {
+        assert_eq!(chain_row(&out[i]), "g12j", "subject {i}");
+        assert_eq!(decision_actions(&out[i]), ["Record(JUNK_ENTRY_BLOCKED)"]);
+        assert_eq!(next(&out[i]), Some(GateState::Requested));
+    }
+    assert_ne!(
+        chain_row(&out[2]),
+        "g12j",
+        "a stock the filter does not hold for"
+    );
+    assert!(
+        !decision_actions(&out[2]).contains(&"Record(JUNK_ENTRY_BLOCKED)".to_owned()),
+        "{:?}",
+        decision_actions(&out[2])
+    );
+}
+
+/// FLOW-1018 §1-1 (G2 strategy audit H3, lead 10-18): a held lot of an instrument a junk rule
+/// holds for now adds nothing — every add request (main entry, ladder leg, pyramid) holds at
+/// g12ja (`JUNK_ENTRY_BLOCKED`, `hold(NEW_RISK_BLOCKED)`); without the hold it goes on; a raise
+/// and a sell never read it.
+#[test]
+fn a_held_lots_add_of_a_stock_turned_junk_holds() {
+    let catalogue = catalogue();
+    let gate = Table::<Gate>::load(GATE, &catalogue, &Spelled).expect("gate");
+    let subjects = (0..4)
+        .map(|_| Subject {
+            state: GateState::Requested,
+            event: Some("request".to_owned()),
+        })
+        .collect::<Vec<_>>();
+    let all = |code: &str| codes(&[Some(code), Some(code), Some(code), Some(code)]);
+    let columns = vec![
+        // Held open lots in a session whose every earlier gate passes: an add of a lot not open
+        // is held earlier (g2o, EXIT_WORKING), one outside its window (g5a) or on stale truth
+        // (g11) too — the order is the table's, the junk hold comes after them.
+        ("lot_open_or_reducing", pattern("TTTT")),
+        ("session_regular", pattern("TTTT")),
+        ("session_known", pattern("TTTT")),
+        ("add_window_open", pattern("TTTT")),
+        ("manage_window", pattern("TTTT")),
+        ("matching_window", pattern("TTTT")),
+        ("decision_data_actionable", pattern("TTTT")),
+        ("market_event_age_ns", Column::Number(vec![num(1); 4])),
+        ("market_stale_ns", Column::Number(vec![num(900); 4])),
+        ("truth_state", all("MATCHED")),
+        ("quote_state", all("USABLE")),
+        ("vi_state", all("CLEAR")),
+        ("disclosure_gate", all("CLEAR")),
+        ("class_add", pattern("TTFF")),
+        ("class_pyramid", pattern("FFFF")),
+        ("class_raise", pattern("FFTF")),
+        ("class_discretionary", pattern("FFFT")),
+        ("class_protective", pattern("FFFF")),
+        ("class_reduce", pattern("FFFF")),
+        ("class_entry", pattern("FFFF")),
+        ("add_junk_now", pattern("TFTT")),
+    ];
+    let input = MatrixInput {
+        columns: ColumnInput::new(4, columns).expect("columns"),
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &gate.predicates()).expect("atoms");
+    let out = decide_batch(&gate, &subjects, &atoms).expect("decided");
+    assert_eq!(chain_row(&out[0]), "g12ja");
+    assert_eq!(decision_actions(&out[0]), ["Hold(NEW_RISK_BLOCKED)"]);
+    for (i, decided) in out.iter().enumerate().skip(1) {
+        assert_ne!(chain_row(decided), "g12ja", "subject {i}");
+    }
+}
+
 /// The draft's standing first (plan.rs standing, gate 1; plan_starters 1-2):
 ///
 /// | # | request | state | facts | row |

@@ -67,6 +67,14 @@
 //! of — and only when that run judged the session asked, else unknown (a stale
 //! or missing run is never "no rule"). Weight 0: its one consumer is the
 //! candidate tag pass; no gate, grade, rank or size reads it.
+//!
+//! # The junk filter's run
+//!
+//! The `scrin_junk` set (`plan/impl/FLOW-1018.md` §1-1, `stock-analysis screen-inputs` family
+//! `junk`, KR and US) is read the same way, all its `JUNK_FIELDS`: [`LakeInputs::junk_run`]
+//! answers the latest run knowable at the instant, whole — every row of the producer instant its
+//! `session` row is of — each rule's verdict, cause and as-of. Whether the run judges the session
+//! a discovery asks about is the filter's (`junk_filter.rs`), which the §2 gates' callers apply.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -75,6 +83,7 @@ use arrow::array::{Array, Int64Array, RecordBatch, StringArray, UInt32Array};
 use chrono::{Datelike, NaiveDate};
 use serde_json::Value;
 use stock_analysis::ingest::read_committed;
+use stock_analysis::junk::{Cause as JunkCause, JUNK_FIELDS, RULES as JUNK_RULES, SET_JUNK};
 use stock_analysis::selection::{D3F_DD_BOUND, SET_SELECT};
 use stock_analysis::story_inputs::{Cause as StoryCause, SET_STORY, STORY_FIELDS};
 use stock_data::calendar::{local_datetime, market_tz};
@@ -220,6 +229,18 @@ fn select_feature(field: &str) -> String {
 /// `scrin_story__<field>` (FLOW-1018 §1-3, KR and US).
 fn story_feature(field: &str) -> String {
     format!("{SET_STORY}__{field}")
+}
+
+/// `scrin_junk__<field>` (FLOW-1018 §1-1, KR and US).
+fn junk_feature(field: &str) -> String {
+    format!("{SET_JUNK}__{field}")
+}
+
+/// A `YYYYMMDD` row value as its date.
+fn yyyymmdd_date(value: Option<f64>) -> Option<NaiveDate> {
+    value
+        .filter(|v| v.fract() == 0.0)
+        .and_then(|v| NaiveDate::parse_from_str(&format!("{}", v as i64), "%Y%m%d").ok())
 }
 
 /// Where a story run starts ([`LakeInputs::story_run`]).
@@ -706,8 +727,10 @@ impl LakeInputs {
             sets.insert(SET_SELECT);
             sets.extend(FLOW_SETS);
         }
-        // FLOW-1018 §1-3: the story's measured inputs, both markets.
+        // FLOW-1018 §1-3: the story's measured inputs, both markets; §1-1: the junk filter's
+        // verdicts, both markets.
         sets.insert(SET_STORY);
+        sets.insert(SET_JUNK);
         let wanted: BTreeSet<String> = SCREEN_TAGS
             .iter()
             .filter(|(_, _, _, adopted)| adopted.contains(&market))
@@ -731,6 +754,7 @@ impl LakeInputs {
                     .flatten(),
             )
             .chain(STORY_FIELDS.iter().map(|field| story_feature(field)))
+            .chain(JUNK_FIELDS.iter().map(|field| junk_feature(field)))
             .collect();
         let mut changed = false;
         let mut problems = Vec::new();
@@ -1602,6 +1626,103 @@ impl LakeInputs {
         self.story_anchor(market, ticker, at_ns)
             .ok()
             .map(|anchor| anchor.session)
+    }
+
+    /// FLOW-1018 §1-1 (T1.1): the junk filter's run of `ticker` in `market` knowable at `at_ns`
+    /// (module doc, "The junk filter's run") — the latest, whole: its session, its rule version
+    /// and each rule's verdict (`j<n>`: 1 holds, 0 not, `MISSING` not judged), cause (`j<n>_cause`
+    /// by name, `stock_analysis::junk::JUNK_CAUSES`) and as-of. A rule the run has no row of is not
+    /// judged with `ROW_ABSENT`; a cause row absent `CAUSE_NOT_IN_RUN`, one the table does not
+    /// know `CAUSE_UNREADABLE`; a verdict not 1/0 `VALUE_NOT_A_FLAG`. No run is `(code, words)`:
+    /// `FEATURES_NO_LAKE`, `SYMBOL_UNRESOLVED`, `JUNK_NOT_KNOWABLE`, `JUNK_SESSION_UNREADABLE`.
+    pub fn junk_run(
+        &self,
+        market: MarketId,
+        ticker: &str,
+        at_ns: i64,
+    ) -> std::result::Result<super::junk_filter::JunkRun, (&'static str, String)> {
+        use super::junk_filter::{JunkRule, JunkRun};
+        if self.features.is_none() {
+            return Err(("FEATURES_NO_LAKE", "no features lake named".to_owned()));
+        }
+        let Some(id) = self.master_id(market, ticker, at_ns) else {
+            return Err((
+                "SYMBOL_UNRESOLVED",
+                format!(
+                    "the {} symbol master does not resolve {ticker}",
+                    market.code()
+                ),
+            ));
+        };
+        let not_knowable = || {
+            (
+                "JUNK_NOT_KNOWABLE",
+                format!("no junk run of {ticker} knowable at {at_ns}"),
+            )
+        };
+        let fields = self
+            .markets
+            .get(market.code())
+            .and_then(|held| held.features.get(&id))
+            .ok_or_else(not_knowable)?;
+        let knowable = |field: &str| -> Vec<Observation> {
+            fields
+                .get(&junk_feature(field))
+                .map(|list| {
+                    list.iter()
+                        .filter(|o| o.knowable_ns <= at_ns)
+                        .copied()
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let anchor = knowable(JUNK_FIELDS[0])
+            .into_iter()
+            .max_by_key(|o| (o.ts_ns, o.knowable_ns))
+            .ok_or_else(not_knowable)?;
+        let session = yyyymmdd_date(anchor.value).ok_or_else(|| {
+            (
+                "JUNK_SESSION_UNREADABLE",
+                format!("the junk run's session {:?} is no YYYYMMDD", anchor.value),
+            )
+        })?;
+        // The run's own rows: the same producer instant, admitted with it.
+        let of_run = |field: &str| -> Option<Option<f64>> {
+            knowable(field)
+                .into_iter()
+                .find(|o| o.ts_ns == anchor.ts_ns && o.knowable_ns == anchor.knowable_ns)
+                .map(|o| o.value)
+        };
+        let cause_of = |field: &str| -> String {
+            match of_run(&format!("{field}_cause")).flatten() {
+                None => "CAUSE_NOT_IN_RUN".to_owned(),
+                Some(code) if code.fract() == 0.0 => JunkCause::from_code(code as i64)
+                    .map_or_else(|| "CAUSE_UNREADABLE".to_owned(), |c| c.name().to_owned()),
+                Some(_) => "CAUSE_UNREADABLE".to_owned(),
+            }
+        };
+        let rules: [JunkRule; 8] = std::array::from_fn(|i| {
+            let field = JUNK_RULES[i].0;
+            let as_of = yyyymmdd_date(of_run(&format!("{field}_as_of")).flatten());
+            let (hit, cause) = match of_run(field) {
+                None => (None, "ROW_ABSENT".to_owned()),
+                Some(None) => (None, cause_of(field)),
+                Some(Some(value)) => match flag(Some(value)) {
+                    Some(hit) => (Some(hit), cause_of(field)),
+                    None => (None, "VALUE_NOT_A_FLAG".to_owned()),
+                },
+            };
+            JunkRule { hit, cause, as_of }
+        });
+        let rule = of_run(JUNK_FIELDS[1])
+            .flatten()
+            .filter(|v| v.fract() == 0.0)
+            .map(|v| v as i64);
+        Ok(JunkRun {
+            session,
+            rule,
+            rules,
+        })
     }
 
     /// Where `ticker`'s story run knowable at `at_ns` starts ([`LakeInputs::story_run`]): its

@@ -358,6 +358,8 @@ impl Starter {
             market: PlanMarket {
                 instruments: BTreeMap::from([(INSTRUMENT.to_owned(), facts(at))]),
                 held_sectors: BTreeMap::new(),
+                rebuy: BTreeMap::new(),
+                junk: BTreeMap::new(),
             },
             started: BTreeSet::new(),
             disclosure: None,
@@ -800,6 +802,7 @@ impl Lot {
                     )]),
                     new_risk_block: None,
                     add_blocks: BTreeMap::new(),
+                    junk_blocks: BTreeMap::new(),
                     freeze_filings: BTreeMap::new(),
                     cash_available: Some(money(NAV - 1_110_277)),
                     buy_commission: Some(Fixed::new(15, 5).expect("rate")),
@@ -2115,6 +2118,8 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
     starter.market = PlanMarket {
         instruments: BTreeMap::from([(INSTRUMENT.to_owned(), facts(at))]),
         held_sectors: BTreeMap::new(),
+        rebuy: BTreeMap::new(),
+        junk: BTreeMap::new(),
     };
     starter.account = PlanAccount::from_view(&view, &starter.market).expect("account");
     let (batch, seq) = starter.run();
@@ -2201,6 +2206,7 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
                 )]),
                 new_risk_block: None,
                 add_blocks: BTreeMap::new(),
+                junk_blocks: BTreeMap::new(),
                 freeze_filings: BTreeMap::new(),
                 cash_available: Some(view.cash_available),
                 buy_commission: Some(Fixed::new(15, 5).expect("rate")),

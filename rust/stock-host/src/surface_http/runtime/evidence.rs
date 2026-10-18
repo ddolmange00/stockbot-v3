@@ -131,6 +131,15 @@ const CATEGORIES: [(&str, &[&str]); 12] = [
             "pm_invalid_brk_b2",
             "pm_invalid_rev_r2",
             "pm_invalid_mom_m2",
+            // FLOW-1018 §1-7 '구현 10-18 — 프로필': the day break-evens, the swing D1 trail, a
+            // swing lot's band-breakout floor and the day TP1 line.
+            "pm_breakeven_day_structure",
+            "pm_breakeven_day_surge",
+            "pm_swing_low_d1",
+            "pm_band_breakout_floor",
+            "pm_tp1_line_set",
+            // G2 strategy audit L2: the day intraday climax tighten.
+            "pm_day_climax_tighten",
         ],
     ),
     // What triggered a playbook lot's add (`composition/manage.rs` `pm_add_<trigger>`, CODEMAP

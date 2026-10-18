@@ -347,6 +347,11 @@ impl Family for RequestCtx<'_> {
             "ca_unresolved" => {
                 truth(|c, _| Ok(c.account.capital_actions.contains_key(c.lot.instrument())))
             }
+            // FLOW-1018 §1-1 (G2 strategy audit H3): a junk rule holds for the lot's instrument
+            // now — its every new buy holds (g12ja); a filter not judged is false.
+            "add_junk_now" => {
+                truth(|c, _| Ok(c.account.junk_blocks.contains_key(c.lot.instrument())))
+            }
             // ── a pyramid add's (pyramid_gate, pyramid_size, cash_short, withdraw_plan) ──
             "add_live" => truth(|c, _| {
                 Ok(c.pyramid().is_some()
@@ -379,6 +384,9 @@ impl Family for RequestCtx<'_> {
             | "draft_expired"
             | "draft_stale"
             | "entry_hold_window_open"
+            | "entry_junk_now"
+            | "entry_ladder_story_weak"
+            | "entry_rebuy_above_exit"
             | "entry_score_below_threshold"
             | "entry_score_coverage_low"
             | "entry_size_capital_deny"

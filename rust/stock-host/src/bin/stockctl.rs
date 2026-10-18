@@ -23,6 +23,7 @@
 //! stockctl deploy init <operator.toml> --stage   the same, into <output_dir>/staged (promoted by the restart)
 //! stockctl deploy promote <output_dir> --run-id <id>   swap the staged set in (between the stop and the boot)
 //! stockctl lots migrate-memory --runtime <runtime.sqlite> [--check] [--at-ns <ns>]
+//! stockctl lots rollback-memory --runtime <runtime.sqlite> [--check] [--at-ns <ns>]
 //! ```
 //!
 //! `deploy init` (`stock_host::deploy`) takes no state directory: it renders the
@@ -83,6 +84,11 @@
 //! It refuses a `runtime.sqlite` not at this build's generation, leaves a row already
 //! converted as it is, and `--at-ns` pins the conversion instant. It prints one JSON
 //! line (`{"verb":"lots.migrate-memory","ok":…}`) and exits 1 unless `ok`.
+//!
+//! `lots rollback-memory` takes the profile unit's state back out of every sidecar
+//! (`composition::manage::rollback_sidecar`) before a binary-only rollback to the build before
+//! it — the same arguments, rules and line (`"verb":"lots.rollback-memory"`, each row's
+//! `changes`).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -128,7 +134,8 @@ const USAGE: &str = "usage:
   stockctl packages rollback <state-dir> --to-revision <n> --expected-revision <n>
   stockctl deploy init <operator.toml> [--at <RFC 3339>] [--stage]
   stockctl deploy promote <output_dir> --run-id <id>
-  stockctl lots migrate-memory --runtime <runtime.sqlite> [--check] [--at-ns <ns>]";
+  stockctl lots migrate-memory --runtime <runtime.sqlite> [--check] [--at-ns <ns>]
+  stockctl lots rollback-memory --runtime <runtime.sqlite> [--check] [--at-ns <ns>]";
 
 /// The operator verbs that carry a `HumanCommand`. Each one names the command
 /// the ledger will record and what `stockctl` must observe before it can say
@@ -912,19 +919,29 @@ fn deploy_command(input: impl Iterator<Item = String>) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `stockctl lots migrate-memory --runtime <runtime.sqlite> [--check] [--at-ns <ns>]`
-/// (`stock_host::lots`): exactly one JSON line per outcome, a refused command line
-/// included, and exit 1 unless `ok`.
+/// `stockctl lots migrate-memory | rollback-memory --runtime <runtime.sqlite> [--check]
+/// [--at-ns <ns>]` (`stock_host::lots`): exactly one JSON line per outcome, a refused command
+/// line included, and exit 1 unless `ok`.
 fn lots_command(mut input: impl Iterator<Item = String>) -> Result<ExitCode> {
+    use stock_host::lots::Conversion;
     let verb = input.next().unwrap_or_default();
-    let outcome = if verb == "migrate-memory" {
-        lots_migrate_memory(input)
-    } else {
-        Err(stock_host::lots::LotsError::Usage(format!(
-            "unknown lots verb `{verb}`\n{USAGE}"
-        )))
+    let (kind, outcome) = match verb.as_str() {
+        "migrate-memory" => (
+            Conversion::Migrate,
+            lots_convert(Conversion::Migrate, input),
+        ),
+        "rollback-memory" => (
+            Conversion::Rollback,
+            lots_convert(Conversion::Rollback, input),
+        ),
+        _ => (
+            Conversion::Migrate,
+            Err(stock_host::lots::LotsError::Usage(format!(
+                "unknown lots verb `{verb}`\n{USAGE}"
+            ))),
+        ),
     };
-    println!("{}", stock_host::lots::render(&outcome)?);
+    println!("{}", stock_host::lots::render_as(kind, &outcome)?);
     Ok(if outcome.is_ok() {
         ExitCode::SUCCESS
     } else {
@@ -932,8 +949,10 @@ fn lots_command(mut input: impl Iterator<Item = String>) -> Result<ExitCode> {
     })
 }
 
-/// The arguments of `lots migrate-memory`, each at most once, then the conversion.
-fn lots_migrate_memory(
+/// The arguments of `lots migrate-memory` / `rollback-memory`, each at most once, then `kind`'s
+/// conversion.
+fn lots_convert(
+    kind: stock_host::lots::Conversion,
     mut words: impl Iterator<Item = String>,
 ) -> std::result::Result<stock_host::lots::MigrateMemoryReport, stock_host::lots::LotsError> {
     use stock_host::lots::LotsError;
@@ -967,7 +986,14 @@ fn lots_migrate_memory(
     }
     let runtime =
         runtime.ok_or_else(|| LotsError::Usage(format!("`--runtime` is required\n{USAGE}")))?;
-    stock_host::lots::migrate_memory(&runtime, check, at_ns, &SystemClock)
+    match kind {
+        stock_host::lots::Conversion::Migrate => {
+            stock_host::lots::migrate_memory(&runtime, check, at_ns, &SystemClock)
+        }
+        stock_host::lots::Conversion::Rollback => {
+            stock_host::lots::rollback_memory(&runtime, check, at_ns, &SystemClock)
+        }
+    }
 }
 
 /// Hands every argument through to `verify_platform_100` and returns its code.

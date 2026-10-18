@@ -996,6 +996,16 @@ args = { marker = "text?" }
 legacy = true
 
 [[reason]]
+code = "WATCH_STORY_WEAK"
+same_as = "candidate:WATCH_STORY_WEAK"
+name_exempt = "관찰 목록 표지 — WATCH_BELOW_THRESHOLD 의 형제 철자(후보의 why_not 접두로 읽힘, 두 소유가 같은 코드)"
+ko = "종목 등급 B·C 의 모아가기 쌍 — 진입하지 않고 관찰 목록에 남아 다음 트리거에 다시 판정"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+args = { marker = "text?" }
+
+[[reason]]
 code = "PLAN_GATE_DEFECT"
 ko = "결함 — 진입 관문 표의 결정을 계획기가 적용하지 못해 그 초안 · 후보만 거부"
 detail = "특징 층이 설명하지 않은 상태 칸 기록 · 확인 낱말이 없는 행에서 판정 못 함 · 모르는 효과 · 다른 행이 이름 붙인 수량 거부 · 판정 행렬을 만들지 못함. 세션 걸쇠 아래 후보는 트리거를 이 표지로 놓아주고, 거래처 거부 걸쇠는 보고만 한다. 시장 사유가 아니라 관문의 결함이다(미진입 사유는 안전 거부)"
@@ -1050,3 +1060,34 @@ severity = "critical"
 measure = ["pm_events", "ops_alert"]
 family = "protective"
 name_exempt = "판단 층 관문 표 g17d 의 보류 철자(de 감사 #5 HIGH-3 · 리드 10-15) — 형제 보류 코드와 같은 이름 규칙"
+
+# FLOW-1018 §1-7 '구현 10-18 — 프로필'(정민님 2026-10-18): 재매수 대기 창의 진입 · 약한 종목 모아가기.
+
+[[reason]]
+code = "JUNK_ENTRY_BLOCKED"
+same_as = "junk:JUNK_ENTRY_BLOCKED"
+ko = "잡주 거르개에 걸린 종목 — 등급과 상관없이 진입하지 않음"
+detail = "발견 뒤 새 판정 실행에서 잡주 규칙이 성립한 후보. 어느 규칙인지는 상세. 판정하지 못한 거르개는 막지 않는다"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+name_exempt = "잡주 거르개 소유(junk) 사유를 관문 행 g12j 가 그대로 기록 — 철자는 junk 소유의 것(same_as)"
+
+[[reason]]
+code = "GATE_REBUY_ABOVE_EXIT"
+ko = "재매수 대기 중 — 익절가보다 아래의 지지 셋업 진입만 다시 산다(이 진입은 익절가 이상이거나 지지 셋업이 아님)"
+detail = "강한 띠 거부로 전량 익절한 스윙 보유분이 남긴 5거래일 관찰. 지지 셋업 = 지지선에 거는 지정가 진입(돌파 리테스트·지지 존·피보·FVG·추세선). 지지 종가 이탈·기간 끝·등급이 A 밑이면 끝난다"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+
+[[reason]]
+code = "GATE_LADDER_STORY_WEAK"
+ko = "약한 종목 모아가기 — 스토리 등급 B·C 의 분할 사다리는 진입하지 않음(관찰 목록에 남음)"
+detail = "등급을 못 매긴 종목(스토리 미달)은 막지 않는다"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }

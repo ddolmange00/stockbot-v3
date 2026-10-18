@@ -86,11 +86,9 @@ pub(super) enum Issuer {
     /// An adverse filing, by its id (DART `rcept_no`).
     Filing(String),
     /// A person's take-profit line, touched (§9-3, audit #5 HIGH-2, `take_profit`): the lot's
-    /// whole quantity as one `LIMIT` `DAY` reduce at the line, actor `HUMAN`.
+    /// whole quantity as one `LIMIT` `DAY` reduce at the line, actor `HUMAN`. (TP2's touch order is
+    /// retired — FLOW-1018 §1-7 '구현 10-18 — 프로필': the strong-band judgment takes TP2's profit.)
     HumanTp(Price),
-    /// FLOW-1018 §1-7: TP2, touched (`take_profit`): the TP1 guard's shares as one `LIMIT` `DAY`
-    /// reduce at the line, actor `AUTO` — bound to the guard (`emit_exit`).
-    Tp2(Price),
 }
 
 /// A sell compose chose, with what it read.
@@ -278,7 +276,7 @@ pub(super) fn sell(
         Issuer::Machine | Issuer::Filing(_) if sell.request.class == SellClass::Discretionary => {
             exit_backed_off(lot, sell.request.cause, under.now)
         }
-        Issuer::Machine | Issuer::Filing(_) | Issuer::HumanTp(_) | Issuer::Tp2(_) => None,
+        Issuer::Machine | Issuer::Filing(_) | Issuer::HumanTp(_) => None,
     };
     let backoff = if own.is_none() && sell.request.class == SellClass::Protective {
         backoff_holds(lot, &under.context, under.now, sell.request.human)
@@ -342,6 +340,13 @@ pub(super) fn sell(
     }
 }
 
+/// A raise refused because its stop is at or over the price (`raise`): the record's code.
+pub(super) const RAISE_AT_OR_OVER_PRICE: &str = "PM_RAISE_AT_OR_OVER_PRICE";
+
+/// The episode mark of [`RAISE_AT_OR_OVER_PRICE`] in the lot's `unjudged` map: recorded once
+/// until a raise goes through.
+const RAISE_OVER_PRICE_KEY: &str = "RAISE:AT_OR_OVER_PRICE";
+
 /// Judges `raise` through the gate table and moves the stop when it passes; `true` = moved.
 pub(super) fn raise(
     work: &mut Work<'_>,
@@ -350,6 +355,35 @@ pub(super) fn raise(
     raise: &Raise,
     under: &Under<'_>,
 ) -> Result<bool, ManageError> {
+    // G2 audits 10-18 (strategy H2 · safety LOW 5), every raise path: a stop is never raised at
+    // or over the price the decision read (the latest print, or the judged bar's close) — the
+    // protective sell would be due at once, under its own line. Not raised; recorded once per
+    // episode (`PM_RAISE_AT_OR_OVER_PRICE`, the episode's mark kept in the lot's `unjudged`
+    // map), asked again on the next decision.
+    let over =
+        raise.to.scale() == raise.price.price.scale() && raise.to.raw() >= raise.price.price.raw();
+    if over {
+        let fresh = lot
+            .memory
+            .unjudged
+            .insert(RAISE_OVER_PRICE_KEY.to_owned(), under.now)
+            .is_none();
+        if fresh {
+            work.output(ManageOutput::Recorded {
+                position_id: lot.position_id.clone(),
+                cause: raise.cause,
+                code: RAISE_AT_OR_OVER_PRICE.to_owned(),
+                detail: Some(format!(
+                    "the stop {} is at or over the price {} the decision read: not raised",
+                    raise.to.raw(),
+                    raise.price.price.raw()
+                )),
+                intent_id: None,
+            });
+        }
+        return Ok(false);
+    }
+    lot.memory.unjudged.remove(RAISE_OVER_PRICE_KEY);
     let matching = under.matching_ok;
     let armed = lot.state.protection_due_ns().is_some();
     let price = Some(raise.price);
@@ -597,6 +631,9 @@ pub(super) fn add_details(
         for row in ["g13w", "g13p", "g13k"] {
             details.push((row, why.clone()));
         }
+    }
+    if let Some(rule) = account.junk_blocks.get(lot.instrument()) {
+        details.push(("g12ja", format!("JUNK_ENTRY_BLOCKED: {rule}")));
     }
     details
 }
@@ -1026,7 +1063,7 @@ fn exit(
         lot.memory.protect_waiting_ns = None;
     }
     let (actor, class) = match sell.issuer {
-        Issuer::Machine | Issuer::Tp2(_) => (ActionActor::Auto, PriorityClass::Position),
+        Issuer::Machine => (ActionActor::Auto, PriorityClass::Position),
         Issuer::HumanTp(_) => (ActionActor::Human, PriorityClass::Position),
         Issuer::Human(..) => (ActionActor::Human, PriorityClass::Safety),
         Issuer::Filing(_) => (ActionActor::Auto, PriorityClass::Safety),
@@ -1044,7 +1081,7 @@ fn exit(
     let answered_by = decision.id(lot);
     let now = under.now;
     let stable_id = match &sell.issuer {
-        Issuer::Machine | Issuer::HumanTp(_) | Issuer::Tp2(_) => {
+        Issuer::Machine | Issuer::HumanTp(_) => {
             format!("{}:{}:{now}", cause.code(), lot.lot_id.as_str())
         }
         Issuer::Human(command, _) => format!("protect:{command}"),
@@ -1052,30 +1089,9 @@ fn exit(
     };
     let priced = match &sell.issuer {
         Issuer::Human(_, priced) => priced.filter(HumanSell::rests),
-        Issuer::Machine | Issuer::Filing(_) | Issuer::HumanTp(_) | Issuer::Tp2(_) => None,
+        Issuer::Machine | Issuer::Filing(_) | Issuer::HumanTp(_) => None,
     };
-    if let Issuer::Tp2(line) = &sell.issuer {
-        // FLOW-1018 §1-7: TP2 touched — the guarded shares at the line for the day, withdrawn when
-        // the bid leaves it (`take_profit`); a protective decision cancels it first.
-        let guarded = lot
-            .state
-            .tp1_guard()
-            .ok_or(ManageError::Internal("a TP2 sale without the TP1 guard"))?
-            .qty();
-        emit_exit(
-            work,
-            lot,
-            &decision,
-            &super::super::Sell {
-                qty: guarded,
-                limit: Some(*line),
-                purpose: Purpose::Reduce,
-                registered: Purpose::Reduce,
-                stop_to: None,
-                tif: TimeInForce::Day,
-            },
-        )?;
-    } else if let Issuer::HumanTp(line) = &sell.issuer {
+    if let Issuer::HumanTp(line) = &sell.issuer {
         // A person's take-profit line touched (§9-3, audit #5 HIGH-2): the lot's whole quantity
         // at the line for the day — withdrawn when the bid leaves the line (`take_profit`), and a
         // protective decision cancels it first (`cancel_first`).

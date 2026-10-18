@@ -907,10 +907,12 @@ pub struct RunnerCandidateListDoc {
     /// `PREVIEW` (scored on what is known without a trigger) or `TRIGGER` (its trigger's card) —
     /// the runner writes `PREVIEW` only: no trigger card is kept for a row to state.
     pub score_basis: String,
-    /// The §1-1 screen: `PASS` or `UNJUDGED` (a FAIL never lists) — `UNJUDGED` until the screen's
-    /// verdict is produced (T1.1).
+    /// The §1-1 screen: `PASS` or `UNJUDGED` (a FAIL never lists — the junk filter's holding rule
+    /// takes the row off both lists, T1.1).
     pub first_filter: String,
-    /// Why the screen is unjudged; `None` on `PASS`.
+    /// Why the screen is unjudged (`LISTS_FIRST_FILTER_UNJUDGED{why=…}`); on `PASS`, `None` when
+    /// every rule was judged, else how many were not (`LISTS_FIRST_FILTER_PARTIAL{unjudged=<n>}`,
+    /// G2 strategy audit M10).
     pub first_filter_reason: Option<String>,
     /// Its scenario `(id, revision)`.
     pub scenario_id: String,
@@ -1000,8 +1002,13 @@ impl RunnerCandidateListDoc {
         }
         match (self.first_filter.as_str(), &self.first_filter_reason) {
             ("PASS", None) => {}
+            ("PASS", Some(reason)) if reason.starts_with("LISTS_FIRST_FILTER_PARTIAL") => {}
             ("UNJUDGED", Some(reason)) if !reason.is_empty() => {}
-            _ => return Err("runner_candidate_lists: PASS, or UNJUDGED with why"),
+            _ => {
+                return Err(
+                    "runner_candidate_lists: PASS (naming the rules not judged), or UNJUDGED with why",
+                );
+            }
         }
         if !(one_of(self.c_ppm.as_ref(), self.c_blank_reason.as_ref())
             && one_of(self.p_ppm.as_ref(), self.p_blank_reason.as_ref())

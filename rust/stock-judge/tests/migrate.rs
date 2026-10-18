@@ -316,3 +316,62 @@ fn an_unorderable_extended_breach_is_the_extended_machines_state() {
     );
     assert_eq!(to_manage_memory(&memory, &rest).expect("rebuilt"), quiet);
 }
+
+/// FLOW-1018 §1-7 '구현 10-18 — 프로필': a lot whose strong band's rejection decided its whole
+/// take-profit is the exit machine's BandRejected, and its profile, band judgment, surge, intraday
+/// climax (G2 strategy audit L2) and rebuy watch are the pm machine's values — each split and
+/// rebuilt equal.
+#[test]
+fn a_profiled_lot_with_its_band_rejection_comes_back_equal() {
+    let old = merged(json!({
+        "stage": "INITIAL_RISK",
+        "first_fill_ns": 100,
+        "x_exit": "EXIT_BAND_REJECT_TAKE_PROFIT",
+        "profile": {
+            "profile": "SWING",
+            "family": "BREAKOUT",
+            "grade": "A",
+            "story_ppm": 612_000,
+            "story_session": 20_261_016,
+            "source": "FIRST_BAR",
+            "set_at_ns": 200
+        },
+        "band": {
+            "last_judged_end_ns": 900,
+            "passed": [price(10_400)],
+            "reject_due": true
+        },
+        "day_surge": {
+            "at_ns": 300,
+            "close": price(11_000),
+            "prior_close": price(10_000),
+            "atr": price(400)
+        },
+        "day_climax": {
+            "bar_end_ns": 800,
+            "low": price(10_700),
+            "atr": price(60),
+            "volume": 9_000,
+            "expected": 2_500,
+            "basis": "TOD_RVOL",
+            "at_ns": 800
+        },
+        "rebuy": {
+            "exit_price": price(10_900),
+            "exit_day": 20_261_016,
+            "until_day": 20_261_023,
+            "grade": "A",
+            "band_lo": price(11_000),
+            "band_hi": price(11_200),
+            "armed_at_ns": 900
+        }
+    }));
+    let (memory, rest) = from_manage_memory(&old).expect("converts");
+    assert_eq!(memory.machines["exit"].state, "BandRejected");
+    let pm = &memory.machines["pm"];
+    for key in ["profile", "band", "day_surge", "day_climax", "rebuy"] {
+        assert!(pm.values.contains_key(key), "{key}");
+    }
+    assert_eq!(rest, host_fields());
+    assert_eq!(to_manage_memory(&memory, &rest).expect("rebuilds"), old);
+}

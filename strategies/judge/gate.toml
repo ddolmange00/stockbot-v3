@@ -5,7 +5,8 @@
 # order; the class predicates say which apply. The first true row stops the request: a manage
 # request is held (hold - today's HoldReason); an entry request is refused (record - today's
 # no-trade condition code, the trigger released by the effector with that code unless the row
-# names its own release - a score refusal's WATCH_BELOW_THRESHOLD, H9; a starter's refusal is
+# names its own release - a score refusal's WATCH_BELOW_THRESHOLD, H9; a weak story's accumulation
+# pair's WATCH_STORY_WEAK, G2 strategy audit L6; a starter's refusal is
 # written STARTER_REFUSED(<code>) as plan_starters does). A draft that no longer stands is
 # skipped first (row 0: its code, no no-trade row; a registered intent only marks the candidate
 # ordered, g0r - the effector). A row left undecided by a hold atom (truth unread, the market
@@ -43,7 +44,7 @@
 
 [table]
 machine = "gate"
-version = "gate.2026-10-18.1"
+version = "gate.2026-10-18.5"
 events = ["request", "entry_rejected"]
 params = ["market_stale_ns"]
 classes = ["class_protective", "class_discretionary", "class_reduce", "class_raise", "class_add", "class_pyramid", "class_entry", "class_starter"]
@@ -464,6 +465,32 @@ next = "Requested"
 do = ["record(INSTRUMENT_TAKEN)"]
 code = "INSTRUMENT_TAKEN"
 
+# FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 10-18 '재매수 대기'): a swing lot that took its whole
+# profit on a strong band's rejection, its stock graded S or A, leaves a watch of 5 sessions: an
+# entry of the instrument then is the rebuy - only a support entry whose E is under the exit's
+# price (G2 strategy audit M2: a support setup's - a T4 limit at a support line; any other entry
+# under the exit is held too); the watch ends when its support closes broken or the entry's card
+# grades the stock under A.
+[[row]]
+id = "g12r"
+event = "request"
+when = "class_entry AND entry_rebuy_above_exit"
+next = "Requested"
+do = ["record(GATE_REBUY_ABOVE_EXIT)"]
+code = "GATE_REBUY_ABOVE_EXIT"
+
+# FLOW-1018 §1-1 (T1.1; lead 10-18 - 정민님 "잡주 거르개를 못 넘으면 등급 무관 진입 없음"): the
+# discovery gates keep a junk instrument from becoming a candidate; a candidate whose stock turned
+# junk after its discovery (a later run found a rule holding) does not enter either. A filter not
+# judged holds nothing. The code is the junk owner's (same_as).
+[[row]]
+id = "g12j"
+event = "request"
+when = "class_entry AND entry_junk_now"
+next = "Requested"
+do = ["record(JUNK_ENTRY_BLOCKED)"]
+code = "JUNK_ENTRY_BLOCKED"
+
 [[row]]
 id = "g12c"
 event = "request"
@@ -525,6 +552,17 @@ event = "request"
 when = "class_add AND ca_unresolved"
 do = ["hold(NEW_RISK_BLOCKED)"]
 code = "CORPORATE_ACTION_UNRESOLVED"
+
+# FLOW-1018 §1-1 (G2 strategy audit H3, lead 10-18 - "잡주 거르개를 못 넘으면 등급 무관 진입 없음",
+# every new risk): a held lot of an instrument a junk rule holds for now adds nothing - its main
+# entry, ladder legs, pyramid, zone and absorption adds hold here (the entry's own is g12j). Its
+# management - stop raises, protective and discretionary sells - never reads it.
+[[row]]
+id = "g12ja"
+event = "request"
+when = "class_add AND add_junk_now"
+do = ["hold(NEW_RISK_BLOCKED)"]
+code = "JUNK_ENTRY_BLOCKED"
 
 [[row]]
 id = "g13ea"
@@ -809,6 +847,20 @@ when = "class_entry AND NOT class_starter AND entry_score_below_threshold"
 next = "Requested"
 do = ["record(SCORE_BELOW_THRESHOLD)", "candidate.release_trigger(WATCH_BELOW_THRESHOLD)"]
 code = "SCORE_BELOW_THRESHOLD"
+
+# FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 10-18 '약한 종목 모아가기 진입 안 함'): an accumulation
+# pair - one whose definition is the split (D3; G2 strategy audit H1: the setup's identity, not a
+# ladder the package lays) - of a stock its card's story grades B or C does not enter - it stays
+# on the watch list, judged again at its next trigger - under its own mark, WATCH_STORY_WEAK (G2
+# strategy audit L6: not the score threshold's). A pullback's laddered pair at B or C enters
+# once without its ladder (the planner's ladder_waived). An ungraded stock is not refused.
+[[row]]
+id = "g19c3"
+event = "request"
+when = "class_entry AND NOT class_starter AND entry_ladder_story_weak"
+next = "Requested"
+do = ["record(GATE_LADDER_STORY_WEAK)", "candidate.release_trigger(WATCH_STORY_WEAK)"]
+code = "GATE_LADDER_STORY_WEAK"
 
 [[row]]
 id = "g19e1"

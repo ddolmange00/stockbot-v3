@@ -313,6 +313,32 @@ impl QuoteSource for LakeQuotes {
         instrument: &str,
         at_ns: i64,
     ) -> Result<Option<SessionFlow>> {
+        Ok(self
+            .flow_rows(market, instrument, at_ns)?
+            .and_then(|rows| session_flow(rows, instrument, at_ns)))
+    }
+
+    fn minute_flow(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        at_ns: i64,
+    ) -> Result<Option<stock_features::MinuteFlow>> {
+        Ok(self
+            .flow_rows(market, instrument, at_ns)?
+            .and_then(|rows| minute_flow(rows, instrument, at_ns)))
+    }
+}
+
+impl LakeQuotes {
+    /// Today's committed `trade_flow` rows of `instrument`'s partition (the generation `CURRENT`
+    /// names, read again only when it moved); `None` when nothing is committed.
+    fn flow_rows(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        at_ns: i64,
+    ) -> Result<Option<&[stock_stream::flow::FlowRow]>> {
         if instrument.trim().is_empty() {
             return Err(HostError::Contract("a flow names its instrument"));
         }
@@ -356,13 +382,66 @@ impl QuoteSource for LakeQuotes {
             self.flows
                 .insert(partition.clone(), (committed.generation, committed.rows));
         }
-        let rows = self
-            .flows
-            .get(&partition)
-            .map(|(_, rows)| rows.as_slice())
-            .unwrap_or(&[]);
-        Ok(session_flow(rows, instrument, at_ns))
+        Ok(Some(
+            self.flows
+                .get(&partition)
+                .map(|(_, rows)| rows.as_slice())
+                .unwrap_or(&[]),
+        ))
     }
+}
+
+/// FLOW-1018 §1-7 '구현 10-18 — 프로필': `instrument`'s trade flow of the day by minute among
+/// `rows` (one day's partition) at `at_ns` — of each second the highest revision received by then
+/// (as [`session_flow`]), summed into its minute, a minute with a row not on the print's own
+/// aggressor code marked approximate (G2 safety audit 2 LOW 9); the newest row's side source.
+/// `None` without such a row.
+pub(crate) fn minute_flow(
+    rows: &[stock_stream::flow::FlowRow],
+    instrument: &str,
+    at_ns: i64,
+) -> Option<stock_features::MinuteFlow> {
+    const MINUTE: i64 = 60_000_000_000;
+    let mut best: BTreeMap<i64, &stock_stream::flow::FlowRow> = BTreeMap::new();
+    for row in rows
+        .iter()
+        .filter(|row| row.instrument_id == instrument && row.pit_available_at_ns <= at_ns)
+    {
+        if best
+            .get(&row.ts_ns)
+            .is_none_or(|kept| kept.revision < row.revision)
+        {
+            best.insert(row.ts_ns, row);
+        }
+    }
+    let last = best.values().next_back()?;
+    let side_source = if last.side_source == stock_stream::flow::SIDE_BIVL_ASVL_DELTA {
+        stock_stream::flow::SIDE_BIVL_ASVL_DELTA
+    } else {
+        stock_stream::flow::SIDE_CCLD_DVSN
+    };
+    let mut minutes: BTreeMap<i64, stock_features::FlowMinute> = BTreeMap::new();
+    for row in best.values() {
+        let start_ns = row.ts_ns.div_euclid(MINUTE) * MINUTE;
+        let minute = minutes
+            .entry(start_ns)
+            .or_insert(stock_features::FlowMinute {
+                start_ns,
+                buy: 0,
+                sell: 0,
+                other: 0,
+                approximate: false,
+            });
+        minute.buy = minute.buy.saturating_add(row.buy_volume);
+        minute.sell = minute.sell.saturating_add(row.sell_volume);
+        minute.other = minute.other.saturating_add(row.other_volume);
+        // G2 safety audit 2 LOW 9: a row not on the print's own aggressor code marks its minute.
+        minute.approximate |= row.side_source != stock_stream::flow::SIDE_CCLD_DVSN;
+    }
+    Some(stock_features::MinuteFlow {
+        minutes: minutes.into_values().collect(),
+        side_source,
+    })
 }
 
 /// `SESSION.FLOW` (SB-64, keys agreed with c2 2026-10-13): an instrument's trade flow of the

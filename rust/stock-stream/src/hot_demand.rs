@@ -136,8 +136,9 @@ pub struct HotDemandEntry {
     pub proximity_cause: Option<String>,
     /// A [`DemandReason::SetupWatch`] claim's source (B v1, lead 46 2026-10-13): `D1_WATCH` — a
     /// WATCH pair of the judged day within 1.5 ATR of its entry (`STRUCTURE.SETUPS`
-    /// `watch__<id>__*`) — or `RANK_SURGE` — a name on the ranking lists with a setup pair. Absent
-    /// for every other claim.
+    /// `watch__<id>__*`) — `RANK_SURGE` — a name on the ranking lists with a setup pair — or
+    /// `REBUY_WATCH` — the instrument of a rebuy watch in force (FLOW-1018 §1-7). Absent for every
+    /// other claim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch_source: Option<String>,
 }

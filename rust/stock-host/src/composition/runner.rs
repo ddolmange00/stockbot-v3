@@ -428,6 +428,7 @@ use super::forecast_inputs::{
 };
 use super::gate_preview::{GatePreview, PREVIEW_MAX_PER_RUN, PreviewOutcome};
 use super::hot_set::CandidateHints;
+use super::junk_filter;
 use super::lake_daily::{LakeDailySource, RefusedRow};
 use super::lake_intraday::{self, IntradayHistory};
 use super::lake_tail::{LakeTailSource, TailPin, TailTape};
@@ -1218,6 +1219,19 @@ pub trait QuoteSource {
         Ok(None)
     }
 
+    /// `instrument`'s trade flow of the day by minute as of `at_ns` (`quotes.rs`
+    /// [`super::quotes::minute_flow`], FLOW-1018 §1-7 '프로필': a strong band's CVD confirmation):
+    /// `None` without a flow row; a source that keeps none answers `None`.
+    fn minute_flow(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        at_ns: i64,
+    ) -> Result<Option<stock_features::MinuteFlow>> {
+        let _ = (market, instrument, at_ns);
+        Ok(None)
+    }
+
     /// The VI state of `instrument` as of `at_ns` (`vi.rs`, "The answer").
     /// Never an error: what cannot be read is unknown, and new risk holds.
     fn vi(&mut self, market: MarketId, instrument: &str, at_ns: i64) -> ViState {
@@ -1623,6 +1637,15 @@ pub struct TickReport {
     /// `detail` `TURNOVER_MEAN_N:<n>`; lead 46 2026-10-13 — a new listing is
     /// judged on fewer than 20; observation `UNIVERSE_ADMITTED`).
     pub universe_admitted: Vec<UniverseExclusion>,
+    /// FLOW-1018 §1-1 (G2 strategy audit M11): the junk filter's verdicts of this tick at the
+    /// discoveries' and the watch list's gates — `(market, session, instrument, class)`
+    /// (`junk_filter::census_class`) — folded into the runner's day census after the commit
+    /// ([`Runner::fold_junk_census`]); emptied there.
+    pub junk_judged: Vec<(MarketId, NaiveDate, String, &'static str)>,
+    /// The day health of each market whose junk census moved this tick (M11; observation
+    /// `JUNK_HEALTH`): the run's state — `OK` or the leading cause when half the verdicts judged
+    /// no rule — and the counts.
+    pub junk_health: Vec<super::junk_filter::JunkHealth>,
     /// The late judgments this tick found (`latency.rs`, observation `JUDGE_LAG`).
     pub judge_lags: Vec<super::latency::JudgeLag>,
     /// The committed entries' three instants (`latency.rs`, observation `ENTRY_LATENCY`).
@@ -1727,6 +1750,8 @@ impl TickReport {
             lane_faults: Vec::new(),
             lane_faults_dropped: 0,
             universe_admitted: Vec::new(),
+            junk_judged: Vec::new(),
+            junk_health: Vec::new(),
             judge_lags: Vec::new(),
             entry_latencies: Vec::new(),
             x1_floors: Vec::new(),
@@ -2727,6 +2752,14 @@ pub struct Runner {
     /// `STRUCTURE.SETUPS` day that names one (`discovery::view_watch`): the `SETUP_WATCH` demand's
     /// `D1_WATCH` source ([`Runner::watch_claims`]). A cache, as `setup_lines`.
     setup_watch: BTreeMap<String, f64>,
+    /// FLOW-1018 §1-7 '프로필' (G2 strategy audit M1): the instruments of the rebuy watches in
+    /// force at the latest [`Runner::judge_watch`] (`ManageRuntime::rebuy_watched`), with the
+    /// lot's market — the `SETUP_WATCH` demand's `REBUY_WATCH` source.
+    rebuy_watch: BTreeMap<String, MarketId>,
+    /// FLOW-1018 §1-1 (G2 strategy audit M11): the junk filter's day census per market — by
+    /// (market code, session), each judged instrument's latest class
+    /// (`junk_filter::census_class`); the two newest sessions of a market kept.
+    junk_census: JunkCensus,
     /// STR-31 v1.15-b: the instruments whose T4 entry hold the latest scan of
     /// their view found pressed (`Scan::entry_hold_pressed`) — the next
     /// management step's `InstrumentGates::entry_hold`.
@@ -4331,6 +4364,8 @@ impl Runner {
             view_atr: BTreeMap::new(),
             setup_lines: BTreeMap::new(),
             setup_watch: BTreeMap::new(),
+            rebuy_watch: BTreeMap::new(),
+            junk_census: BTreeMap::new(),
             entry_holds: BTreeSet::new(),
             band_statements: BTreeMap::new(),
             human_claims: BTreeMap::new(),
@@ -6621,6 +6656,9 @@ impl Runner {
         let (faults, dropped) = self.composition.take_lane_faults();
         report.lane_faults = lane_fault_notes(faults);
         report.lane_faults_dropped = dropped;
+        // G2 strategy audit M11: the junk filter's day census and the health it moved.
+        let judged = std::mem::take(&mut report.junk_judged);
+        report.junk_health = self.fold_junk_census(judged);
         stage_mark(clock, &mut stage_from, &mut report, "tick.commit")?;
         // ⑧½ the gate preview (`gate_preview.rs`): after the commit, which
         // cannot see it; a refused commit restored the scan — none then.
@@ -6687,6 +6725,70 @@ impl Runner {
                 .insert(market.code().to_string(), today);
         }
         Ok(())
+    }
+
+    /// FLOW-1018 §1-1 (T1.1, lead 10-18): the instruments of `instruments` a junk rule holds for
+    /// at `at_ns` (`junk_filter::judge_at` on `market`'s latest completed session), with the
+    /// first holding rule and the detail — the planner's `PlanMarket::junk` (`g12j`: no entry,
+    /// whatever the grade). A filter not judged, or no completed session, holds nothing.
+    fn junk_holds<'a>(
+        &self,
+        market: MarketId,
+        instruments: impl Iterator<Item = &'a str>,
+        at_ns: i64,
+    ) -> BTreeMap<String, super::plan::JunkHold> {
+        let calendar = self.composition.boot.calendar(market);
+        let Some(session) = completed_session(calendar, at_ns) else {
+            return BTreeMap::new();
+        };
+        instruments
+            .filter_map(|instrument| {
+                junk_filter::judge_at(
+                    &self.lake_inputs,
+                    market,
+                    instrument,
+                    (session, calendar),
+                    at_ns,
+                )
+                .exclusion()
+                .map(|(rule, detail)| {
+                    (
+                        instrument.to_owned(),
+                        super::plan::JunkHold { rule, detail },
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// FLOW-1018 §1-5 ② (T1.1): `instrument`'s F4 quality gate at `at_ns`
+    /// (`stock_analysis::scan_setups::f4_quality`) — the junk filter on the latest completed
+    /// session (`junk_filter::judge_at`: passed = its run read, a rule judged and none holding)
+    /// and the cash quality of the story run (`q_cash_quality`) of that session or the one
+    /// before (the junk filter's run rule, the same statements); `None` = not stated.
+    fn f4_quality(&self, market: MarketId, instrument: &str, at_ns: i64) -> Option<bool> {
+        let calendar = self.composition.boot.calendar(market);
+        let session = completed_session(calendar, at_ns)?;
+        let junk = junk_filter::judge_at(
+            &self.lake_inputs,
+            market,
+            instrument,
+            (session, calendar),
+            at_ns,
+        )
+        .passed();
+        let oldest = super::liquidity_floor::previous_session(calendar, session).unwrap_or(session);
+        let cash = self
+            .lake_inputs
+            .story_run(market, instrument, at_ns)
+            .ok()
+            .filter(|run| run.session >= oldest)
+            .and_then(|run| match run.columns.get("q_cash_quality") {
+                Some(Ok(1.0)) => Some(true),
+                Some(Ok(0.0)) => Some(false),
+                _ => None,
+            });
+        stock_analysis::scan_setups::f4_quality(junk, cash)
     }
 
     fn probe_daily(&mut self, now: Time, report: &mut TickReport) {
@@ -6796,12 +6898,14 @@ impl Runner {
                         market,
                         now.unix_ns,
                     );
-                    adverse.push((id, days));
+                    let quality = self.f4_quality(market, &id, now.unix_ns);
+                    adverse.push((id, days, quality));
                 }
             }
             if let Some(derivation) = self.derivation.as_mut() {
-                for (id, days) in adverse {
+                for (id, days, quality) in adverse {
                     derivation.set_adverse_days(&id, days);
+                    derivation.set_f4_quality(&id, quality);
                 }
             }
         }
@@ -7578,9 +7682,11 @@ impl Runner {
     /// The `SETUP_WATCH` claims (`hot_set.rs`, "The watch list"; B v1): every instrument whose
     /// latest judged day names a WATCH pair (`D1_WATCH`, its nearest distance), and every member
     /// of the ranking lists with a setup pair — a candidate-shaped one (distance 0) or a WATCH one
-    /// (`RANK_SURGE`). An instrument no view placed on a market is not claimed, nor one the §2
-    /// gate did not admit on its latest session ([`Runner::judge_watch`]): it can never become a
-    /// candidate, so it takes no slot (lead 08 2026-10-14).
+    /// (`RANK_SURGE`), and every instrument of a rebuy watch in force (`REBUY_WATCH`, distance 0;
+    /// G2 strategy audit M1). An instrument no view placed on a market is not claimed (a rebuy
+    /// watch's is its lot's), nor one the §2 gate did not admit on its latest session
+    /// ([`Runner::judge_watch`]): it can never become a candidate, so it takes no slot (lead 08
+    /// 2026-10-14).
     pub fn watch_claims(&self) -> Vec<super::hot_set::WatchClaim> {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let milli = |d_atr: f64| (d_atr * 1_000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32;
@@ -7627,11 +7733,26 @@ impl Runner {
                 );
             }
         }
+        // G2 strategy audit M1 (lead 10-18): a rebuy watch keeps its instrument read for the
+        // watch's sessions — the nearest claim (distance 0), so the watch list's K never crowds it
+        // out and a support setup's intraday judgement and trigger reach it.
+        for (instrument, market) in &self.rebuy_watch {
+            claims.insert(
+                instrument.clone(),
+                super::hot_set::WatchClaim {
+                    market: *market,
+                    instrument_id: instrument.clone(),
+                    distance_atr_milli: 0,
+                    source: "REBUY_WATCH",
+                },
+            );
+        }
         keep_admitted(claims.into_values().collect(), &self.watch_gate)
     }
 
     /// The §2 verdict of every instrument the watch list would claim (lead 08 2026-10-14;
-    /// [`Runner::watch_claims`]): the `SETUP_WATCH` names and the ranking lists' members, each
+    /// [`Runner::watch_claims`]): the `SETUP_WATCH` names, the ranking lists' members and the
+    /// rebuy watches' instruments (read from the management runtime here, G2 audit M1), each
     /// judged by the discoveries' own gates (`gate_kr_discoveries`, `gate_us_discoveries`) on the
     /// latest session completed at `at_ns` — once per session, kept while claimable — and a
     /// refusal reported once ([`TickReport::watch_excluded`]). The gate is the one floor: the KR
@@ -7654,6 +7775,11 @@ impl Runner {
                 }
             }
         }
+        // G2 strategy audit M1: the rebuy watches in force now ([`Runner::watch_claims`]).
+        self.rebuy_watch = self.manage.rebuy_watched(&self.bars, at_ns);
+        for (instrument, market) in &self.rebuy_watch {
+            wanted.insert(instrument.clone(), (*market, "REBUY_WATCH"));
+        }
         let composition = &self.composition;
         let (sources, markets, derivation) =
             (&self.sources, &self.markets, self.derivation.as_ref());
@@ -7661,13 +7787,15 @@ impl Runner {
         let universe_gate = &mut self.universe_gate;
         // The KR cross-section the floor reads, built once and only when a KR name is judged.
         let mut kr_universe: Option<Vec<&str>> = None;
+        // G2 strategy audit M11: the junk verdicts of this pass, for the day census.
+        let mut junk_judged: Vec<(MarketId, NaiveDate, String, &'static str)> = Vec::new();
         let refused = watch_gate_pass(
             &mut self.watch_gate,
             wanted,
             |market| completed_session(composition.boot.calendar(market), at_ns),
             |instrument, market, session| {
                 let calendar = composition.boot.calendar(market);
-                match market {
+                let floors = match market {
                     MarketId::Kr => {
                         let universe = kr_universe.get_or_insert_with(|| {
                             universe_of(sources, markets, derivation, MarketId::Kr)
@@ -7699,11 +7827,65 @@ impl Runner {
                             Some(code) => Err((code, us_universe_gate::detail(&reading, session))),
                         }
                     }
-                }
+                };
+                // FLOW-1018 §1-1 (T1.1): the junk filter, once the floors admit it.
+                floors.and_then(|()| {
+                    let junk =
+                        junk_filter::judge_at(lake, market, instrument, (session, calendar), at_ns);
+                    junk_judged.push((
+                        market,
+                        session,
+                        instrument.to_owned(),
+                        junk_filter::census_class(&junk),
+                    ));
+                    junk.exclusion().map_or(Ok(()), Err)
+                })
             },
         );
         report.watch_excluded.extend(refused);
+        report.junk_judged.extend(junk_judged);
         self.floors_set.extend(self.universe_gate.take_computed());
+    }
+
+    /// FLOW-1018 §1-1 (G2 strategy audit M11): folds a tick's junk verdicts into the day census —
+    /// each instrument's latest class per (market, session), the two newest sessions of a market
+    /// kept — and answers the health of every (market, session) whose census moved
+    /// (`junk_filter::health`; observation `JUNK_HEALTH`).
+    fn fold_junk_census(
+        &mut self,
+        judged: Vec<(MarketId, NaiveDate, String, &'static str)>,
+    ) -> Vec<junk_filter::JunkHealth> {
+        let mut moved: BTreeSet<(&'static str, NaiveDate)> = BTreeSet::new();
+        for (market, session, instrument, class) in judged {
+            let key = (market.code(), session);
+            let (_, day) = self
+                .junk_census
+                .entry(key)
+                .or_insert_with(|| (market, BTreeMap::new()));
+            if day.insert(instrument, class) != Some(class) {
+                moved.insert(key);
+            }
+        }
+        for market in [MarketId::Kr, MarketId::Us] {
+            let sessions: Vec<NaiveDate> = self
+                .junk_census
+                .keys()
+                .filter(|(code, _)| *code == market.code())
+                .map(|(_, session)| *session)
+                .collect();
+            for old in sessions.iter().rev().skip(2) {
+                self.junk_census.remove(&(market.code(), *old));
+                moved.remove(&(market.code(), *old));
+            }
+        }
+        moved
+            .into_iter()
+            .filter_map(|key| {
+                self.junk_census
+                    .get(&key)
+                    .map(|(market, day)| junk_filter::health(*market, key.1, day.values().copied()))
+            })
+            .collect()
     }
 
     /// What the HOT demand states of `record` beside its tier
@@ -10111,25 +10293,55 @@ impl Runner {
                 now_ns,
             );
             let id = record.id().as_str().to_owned();
+            // FLOW-1018 §1-1 / §1-3 (T1.1): the instrument's first-filter screen now — a holding
+            // junk rule takes the row off both lists (display only: the candidate keeps its life).
+            let screen = || {
+                let calendar = self.composition.boot.calendar(market);
+                completed_session(calendar, now_ns).map_or_else(
+                    || Ok(super::candidate_lists::first_filter_unplaced()),
+                    |completed| {
+                        super::candidate_lists::first_filter(&junk_filter::judge_at(
+                            &self.lake_inputs,
+                            market,
+                            instrument,
+                            (completed, calendar),
+                            now_ns,
+                        ))
+                    },
+                )
+            };
             match (
                 place(record, session, now_ns),
                 record.scenario(),
                 record.entry(),
             ) {
-                (Ok((list, why)), Some(scenario), Some(entry)) => pass.members.push(Member {
-                    scores: self.list_previews.get(&id).map_or_else(
-                        || ListScores::blank(PREVIEW_NOT_COMPUTED),
-                        |held| held.scores.clone(),
-                    ),
-                    candidate_id: id,
-                    instrument_id: instrument.to_owned(),
-                    market: market.code().to_owned(),
-                    strategy_id: record.id().strategy_id().to_owned(),
-                    list,
-                    why,
-                    entry_state: entry_code(entry),
-                    scenario: (scenario.scenario_id().to_owned(), scenario.revision()),
-                }),
+                (Ok((list, why)), Some(scenario), Some(entry)) => match screen() {
+                    Ok(first_filter) => pass.members.push(Member {
+                        scores: self.list_previews.get(&id).map_or_else(
+                            || ListScores::blank(PREVIEW_NOT_COMPUTED),
+                            |held| held.scores.clone(),
+                        ),
+                        candidate_id: id,
+                        instrument_id: instrument.to_owned(),
+                        market: market.code().to_owned(),
+                        strategy_id: record.id().strategy_id().to_owned(),
+                        list,
+                        why,
+                        entry_state: entry_code(entry),
+                        scenario: (scenario.scenario_id().to_owned(), scenario.revision()),
+                        first_filter,
+                    }),
+                    Err(reason) => {
+                        pass.off.insert(
+                            id,
+                            Off {
+                                instrument_id: instrument.to_owned(),
+                                market: market.code().to_owned(),
+                                reason,
+                            },
+                        );
+                    }
+                },
                 (Ok(_), _, _) => {
                     pass.off.insert(
                         id,
@@ -10237,6 +10449,39 @@ impl Runner {
             cutoff_ns: cutoff,
             elapsed_ns: elapsed,
             past,
+        })
+    }
+
+    /// FLOW-1018 §1-7 '프로필' (G2 strategy audit M4): the past sessions' cumulative profiles of a
+    /// held `instrument` for the session of `now_ns` as the derivation holds them
+    /// ([`Derivation::tod_profiles`], set with the session's inputs from `regular_sessions.rs`
+    /// `tod_profiles_on` — one source with the intraday setups), with the session's regular open;
+    /// `TOD_PROFILES_NOT_SET` when the derivation holds none for it. `None` on a day the calendar
+    /// has no session. Public for the end-to-end test that pins the key namespace (lead 10-18: the
+    /// held lot's instrument id is the views' — `tests/runner.rs`
+    /// `a_held_lot_reads_the_time_of_day_profiles_its_views_set`).
+    pub fn held_tod_profiles(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        now_ns: i64,
+    ) -> Option<stock_features::TodProfiles> {
+        let session = local_datetime(now_ns, market_tz(market)).date_naive();
+        let open_ns =
+            liquidity_floor::session_cutoff(self.composition.boot.calendar(market), session)?;
+        let profiles = match self
+            .derivation
+            .as_ref()
+            .and_then(|derivation| derivation.tod_profiles(instrument, session))
+        {
+            Some(Ok(profiles)) => Ok(profiles.iter().map(|profile| profile.to_vec()).collect()),
+            Some(Err(why)) => Err(why.clone()),
+            None => Err("TOD_PROFILES_NOT_SET".to_owned()),
+        };
+        Some(stock_features::TodProfiles {
+            session,
+            open_ns,
+            profiles,
         })
     }
 
@@ -11429,12 +11674,39 @@ impl Runner {
                 .judge(&inputs, &instrument, session, at_ns)
             {
                 Ok(sessions) => {
+                    // FLOW-1018 §1-1 (T1.1): the junk filter, once the floors admit it.
+                    let junk = junk_filter::judge_at(
+                        inputs.lake,
+                        MarketId::Kr,
+                        &instrument,
+                        (session, inputs.calendar),
+                        at_ns,
+                    );
+                    report.junk_judged.push((
+                        MarketId::Kr,
+                        session,
+                        instrument.clone(),
+                        junk_filter::census_class(&junk),
+                    ));
+                    if let Some((code, detail)) = junk.exclusion() {
+                        report.universe_excluded.push(UniverseExclusion {
+                            instrument,
+                            strategy,
+                            session,
+                            code,
+                            detail,
+                        });
+                        continue;
+                    }
                     report.universe_admitted.push(UniverseExclusion {
                         instrument,
                         strategy: strategy.clone(),
                         session,
                         code: "TURNOVER_MEAN_N",
-                        detail: format!("TURNOVER_MEAN_N:{sessions}"),
+                        detail: junk_filter::admitted_detail(
+                            format!("TURNOVER_MEAN_N:{sessions}"),
+                            &junk,
+                        ),
                     });
                     kept.push((signal, strategy));
                 }
@@ -11502,13 +11774,40 @@ impl Runner {
             );
             match us_universe_gate::exclusion_code(reading.verdict) {
                 None => {
+                    // FLOW-1018 §1-1 (T1.1): the junk filter, once the floors admit it.
+                    let junk = junk_filter::judge_at(
+                        &self.lake_inputs,
+                        MarketId::Us,
+                        &instrument,
+                        (session, calendar),
+                        at_ns,
+                    );
+                    report.junk_judged.push((
+                        MarketId::Us,
+                        session,
+                        instrument.clone(),
+                        junk_filter::census_class(&junk),
+                    ));
+                    if let Some((code, detail)) = junk.exclusion() {
+                        report.universe_excluded.push(UniverseExclusion {
+                            instrument,
+                            strategy,
+                            session,
+                            code,
+                            detail,
+                        });
+                        continue;
+                    }
                     // Judged on the mean of `n` sessions, as KR states it.
                     report.universe_admitted.push(UniverseExclusion {
                         instrument,
                         strategy: strategy.clone(),
                         session,
                         code: "TURNOVER_MEAN_N",
-                        detail: format!("TURNOVER_MEAN_N:{}", reading.known_sessions()),
+                        detail: junk_filter::admitted_detail(
+                            format!("TURNOVER_MEAN_N:{}", reading.known_sessions()),
+                            &junk,
+                        ),
                     });
                     kept.push((signal, strategy));
                 }
@@ -11831,7 +12130,21 @@ impl Runner {
             // triggers and starters then share one snapshot (A7).
             // A person's entries placed this tick reserve before the planner's (§9-3).
             let view = spent(&spent(&read.view, &gathered.exits)?, &gathered.entries)?;
-            let mut facts = PlanMarket::default();
+            let mut facts = PlanMarket {
+                // FLOW-1018 §1-7 '구현 10-18 — 프로필': the account's rebuy watches in force — an
+                // entry of the instrument whose E is not under the exit's price, or no support
+                // setup's, is held (`g12r`).
+                rebuy: self.manage.rebuy_gates(&account, &self.bars, now_ns),
+                // FLOW-1018 §1-1 (T1.1, lead 10-18): the drafts' instruments the junk filter
+                // holds for now — a candidate that turned junk after its discovery does not enter
+                // (`g12j`).
+                junk: self.junk_holds(
+                    market,
+                    mine.iter().map(|draft| draft.candidate_id.instrument_id()),
+                    now_ns,
+                ),
+                ..PlanMarket::default()
+            };
             // The gate table's inputs (`plan::GateInput::sources`): the account's, then
             // each instrument's, read where its facts are.
             let mut sources = Sources::default();
@@ -12111,7 +12424,8 @@ impl Runner {
                     // 정민님 §19 ④ (2026-10-13): a card refused under the threshold, or with
                     // no score, stays on the watch list for its scenario's life — its row
                     // releases it under WATCH_BELOW_THRESHOLD (the why_not marker, the gate
-                    // table's g19c*), rescored at every later trigger, promoted when it
+                    // table's g19c1/g19c2; a weak story's accumulation pair, g19c3, under its own
+                    // WATCH_STORY_WEAK), rescored at every later trigger, promoted when it
                     // clears (the planner's `watch_promoted_on_rescore`), dropped with its
                     // scenario (`watch:DROPPED`).
                     CandidateDirective::ReleaseTrigger {
@@ -12534,6 +12848,16 @@ impl Runner {
         let market = PlanMarket {
             instruments: BTreeMap::from([(instrument.to_owned(), facts)]),
             held_sectors: BTreeMap::new(),
+            // G2 safety audit 2 LOW 10: the instrument's rebuy watch in force on the preview's
+            // account, as the tick's planner reads it (`g12r`) — the preview says the hold too.
+            rebuy: self
+                .manage
+                .rebuy_gates(&preview_account.account, &self.bars, now_ns)
+                .into_iter()
+                .filter(|(held, _)| held == instrument)
+                .collect(),
+            // The instrument's own: the junk filter now (`g12j`), as the tick reads it.
+            junk: self.junk_holds(market, std::iter::once(instrument), now_ns),
         };
         let held;
         let planned = if view.deployed_by_instrument.contains_key(instrument) {
@@ -13956,6 +14280,13 @@ impl Runner {
             let held = self.held_instruments(read);
             let mut instruments = BTreeMap::new();
             let mut add_blocks = BTreeMap::new();
+            // FLOW-1018 §1-1 (G2 strategy audit H3, lead 10-18): the held instruments a junk rule
+            // holds for now — every new buy of their lots holds (g12ja), management does not.
+            let junk_blocks: BTreeMap<String, String> = self
+                .junk_holds(market, held.iter().map(String::as_str), now_ns)
+                .into_iter()
+                .map(|(instrument, hold)| (instrument, format!("{}: {}", hold.rule, hold.detail)))
+                .collect();
             let mut untradable = BTreeSet::new();
             let mut capital_actions = BTreeMap::new();
             let mut sources = Sources::default();
@@ -13974,6 +14305,22 @@ impl Runner {
                     (quote, vi, polled.clone()),
                     now_ns,
                 );
+                // FLOW-1018 §1-7 '구현 10-18 — 프로필': the held lot's story run (its stock grade and
+                // the promotion read it, as an entry's card does) and its trade flow by minute (a
+                // strong band's CVD confirmation) — a flow read that fails is handed as its error,
+                // never as no flow, and holds nothing else of the lot.
+                self.story_source(&mut sources, market, &instrument, now_ns);
+                let flow = self
+                    .quotes
+                    .minute_flow(market, &instrument, now_ns)
+                    .map_err(|error| error.to_string());
+                sources.set_minute_flow(market, &instrument, flow);
+                // G2 strategy audit M4: today's past-session profiles the derivation holds for the
+                // instrument (its intraday setups' time-of-day RVOL) — a strong band's volume
+                // confirmation on an intraday lane is the time-of-day one; none set is said so.
+                if let Some(tod) = self.held_tod_profiles(market, &instrument, now_ns) {
+                    sources.set_tod_profiles(market, &instrument, tod);
+                }
                 for &(_, day) in receipt_days.iter().filter(|(of, _)| *of == market) {
                     let newest_bar_end = self
                         .bars
@@ -14293,6 +14640,7 @@ impl Runner {
                     capital_actions,
                     new_risk_block,
                     add_blocks,
+                    junk_blocks,
                     freeze_filings: self
                         .manage
                         .lots()
@@ -15407,6 +15755,11 @@ fn open_daily_previous(
 
 /// [`TickReport::watch_excluded`]'s code: a watch claim the §2 gate refused (lead 08 2026-10-14).
 pub const WATCH_UNIVERSE_EXCLUDED: &str = "WATCH_UNIVERSE_EXCLUDED";
+
+/// The junk filter's day census (G2 strategy audit M11, [`Runner::fold_junk_census`]): by
+/// (market code, session), the market and each judged instrument's latest class
+/// (`junk_filter::census_class`).
+type JunkCensus = BTreeMap<(&'static str, NaiveDate), (MarketId, BTreeMap<String, &'static str>)>;
 
 /// One instrument's §2 verdict for the watch list ([`Runner::judge_watch`]).
 #[derive(Clone, Debug)]

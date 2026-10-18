@@ -142,7 +142,9 @@ fn the_index_context_replaces_the_sector_rows_in_place() {
 fn the_story_items_read_a_fresh_run_only() {
     use stock_features::score_inputs::Missing;
     use stock_features::sources::StoryRun;
-    use stock_strategy::playbook::story::{ADVERSE_CLEAR, ITEMS, NEWS_SURGE, QUALITY};
+    use stock_strategy::playbook::story::{
+        ADVERSE_CLEAR, ITEMS, NEWS_TONE, NEWS_TONE_RULE_CODE, QUALITY,
+    };
 
     let causes_all = |sources: &Sources, cause: &str| {
         let story = score_supply(sources, &subject(), NOW).inputs.story;
@@ -172,7 +174,11 @@ fn the_story_items_read_a_fresh_run_only() {
     let run = |session: &str| StoryRun {
         session: chrono::NaiveDate::parse_from_str(session, "%Y-%m-%d").expect("date"),
         columns: BTreeMap::from([
-            ("ns_ratio".to_owned(), Ok(2.5)),
+            ("ns_tone_rule".to_owned(), Ok(NEWS_TONE_RULE_CODE as f64)),
+            ("ns_good_3d".to_owned(), Ok(3.0)),
+            ("ns_bad_3d".to_owned(), Ok(0.0)),
+            ("ns_good_60d".to_owned(), Ok(10.0)),
+            ("ns_bad_60d".to_owned(), Ok(0.0)),
             ("ac_clear".to_owned(), Ok(1.0)),
             ("q_cash_quality".to_owned(), Err("NO_STATEMENT".to_owned())),
         ]),
@@ -181,7 +187,8 @@ fn the_story_items_read_a_fresh_run_only() {
     causes_all(&sources, "STORY_RUN_STALE");
     sources.set_story(MarketId::Us, "NASDAQ:AAPL", Ok(run("2026-10-12")));
     let story = score_supply(&sources, &subject(), NOW).inputs.story;
-    assert!(story.inputs.contains(&(NEWS_SURGE, Some(2.5))));
+    // 3 good headlines, no bad, in three days: +3 (G2 strategy audit M9: no 60-day base).
+    assert!(story.inputs.contains(&(NEWS_TONE, Some(3.0))));
     assert!(story.inputs.contains(&(ADVERSE_CLEAR, Some(1.0))));
     assert!(story.causes.contains(&(QUALITY, "NO_STATEMENT".to_owned())));
     assert!(

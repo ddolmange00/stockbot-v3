@@ -533,7 +533,7 @@ note = "FLOW-1018 §1-7: the lot holds two shares or more (a guard of half is on
 name = "tp1_guard_or_waived"
 unknown = "skip"
 owner = "de"
-note = "FLOW-1018 §1-7 pyramid guard 1: the TP1 guard set (pm.tp1 Guarded), or waived with a true break-even"
+note = "FLOW-1018 §1-7 pyramid guard 1: the TP1 guard set (pm.tp1 Guarded), the day line set (Lined - G2 strategy audit M8: after TP1 too, a promoted lot's overheat and pyramid rows read it; a day lot's rows need profile_swing), or waived with a true break-even"
 
 [[predicate]]
 name = "pullback_since_last_add_or_tp1"
@@ -939,6 +939,76 @@ name = "mom_day_low_known"
 unknown = "skip"
 owner = "de"
 note = "the frozen PB-MOM first-session structure low (A10), on the lot's scale"
+
+# ── FLOW-1018 §1-7 '구현 10-18 — 프로필' (host composition/manage/profile.rs) ──────────────────────
+
+[[predicate]]
+name = "profile_day"
+unknown = "skip"
+under_not = "judgment state the host always has (the lot's profile, set at its first actionable bar; none yet = not a day lot - a TP1 touch before it is the swing guard's, today's): never unknown"
+owner = "de"
+note = "the lot's management profile is day (단타): the family x stock grade table, an F4 lot, an accumulation ladder whose grade fell under A by its fill"
+
+[[predicate]]
+name = "profile_swing"
+unknown = "skip"
+under_not = "judgment state the host always has (the lot's profile): never unknown"
+owner = "de"
+note = "the lot's management profile is swing (스윙): S or A, an ungraded stock, a person's lot, a day lot promoted"
+
+[[predicate]]
+name = "day_trail_started"
+unknown = "skip"
+owner = "de"
+note = "a day lot's trail runs: its TP1 reached (pm.tp1 Lined), its surge latched, or its TP lines waived with a true break-even"
+
+[[predicate]]
+name = "d1_higher_low_known"
+unknown = "skip"
+owner = "de"
+note = "the D1 confirmed higher low since the fill and the D1 ATR14 price (ladder_facts' daily_higher_low, daily_atr): the swing trail's level"
+
+[[predicate]]
+name = "day_structure_over_be"
+unknown = "skip"
+owner = "de"
+note = "the trail lane's confirmed swing low (8f's trail_swing_low) at or over the average plus the round trip: the day profile's fast break-even"
+
+[[predicate]]
+name = "day_surge_seen"
+unknown = "skip"
+owner = "de"
+note = "a day lot's surge latched (a completed trigger close 2 x D1 ATR14 over the prior D1 close, once a lot)"
+
+[[predicate]]
+name = "day_climax_seen"
+unknown = "skip"
+owner = "de"
+note = "G2 strategy audit L2: a day lot's intraday climax latched - a completed M15 bar of range 2 M15 ATR14 or more on 3 x its time-of-day volume or more, closing over the average (the latest; pm b10d raises to its low)"
+
+[[predicate]]
+name = "day_surge_part_due"
+unknown = "skip"
+owner = "de"
+note = "the surge's third not taken yet and a true break-even stands: exit x13 (break-even first, then the part)"
+
+[[predicate]]
+name = "band_breakout_floor_known"
+unknown = "skip"
+owner = "de"
+note = "a swing lot broke out of a strong band, confirmed: the floor just under it prices (pm b9_band, raise-only)"
+
+[[predicate]]
+name = "band_reject_due"
+unknown = "skip"
+owner = "de"
+note = "a strong band's confirmed rejection closed at or over the average plus the round trip: the whole lot's take-profit (exit x11); never on a person's lot"
+
+[[predicate]]
+name = "band_half_due"
+unknown = "skip"
+owner = "de"
+note = "a swing lot's first unclear verdict at a strong band asked its half, not registered yet (exit x12, once a lot)"
 
 [[predicate]]
 name = "pb_add_pullback_high_break"
@@ -2337,6 +2407,30 @@ owner = "de"
 note = "the entry's score is under its rule's threshold (below_threshold: SCORE_BELOW_THRESHOLD)"
 
 [[predicate]]
+name = "entry_ladder_story_weak"
+unknown = "skip"
+owner = "de"
+note = "FLOW-1018 §1-7 '프로필': an accumulation ladder (T-III) whose card's story grades the stock B or C - no entry (GATE_LADDER_STORY_WEAK); ungraded is not refused"
+
+[[predicate]]
+name = "entry_rebuy_above_exit"
+unknown = "skip"
+owner = "de"
+note = "FLOW-1018 §1-7 '프로필': the instrument is in a rebuy watch (a swing lot's take-profit at a strong band's rejection) and the entry's E is not under the exit's price, or the entry is no support setup's (G2 strategy audit M2: a T4 limit at a support line - 지지 셋업 아님) (GATE_REBUY_ABOVE_EXIT)"
+
+[[predicate]]
+name = "add_junk_now"
+unknown = "skip"
+owner = "de"
+note = "FLOW-1018 §1-1 (G2 strategy audit H3, lead 10-18): a junk rule holds for a held lot's instrument now (the runner's AccountGates::junk_blocks) - every new buy of the lot holds (g12ja: main entry, ladder leg, pyramid, zone and absorption adds); a filter not judged is false"
+
+[[predicate]]
+name = "entry_junk_now"
+unknown = "skip"
+owner = "de"
+note = "FLOW-1018 §1-1 (T1.1, lead 10-18): a junk rule holds for the entry's instrument now (junk_filter on the latest completed session) - a candidate that turned junk after its discovery (JUNK_ENTRY_BLOCKED); a filter not judged is false (never a pass, never a block)"
+
+[[predicate]]
 name = "compose_attach"
 definition = "compose_outcome == 'ATTACH'"
 unknown = "skip"
@@ -2454,6 +2548,22 @@ name = "absorb_x_less_cushion"
 
 [[level]]
 name = "overheat_tighten_level"
+
+# FLOW-1018 §1-7 '프로필': the swing trail (the D1 confirmed higher low less ceil(0.3 D1 ATR)), the day
+# profile's break-even (the average plus the round trip, up on the tick grid), a swing breakout's
+# floor (floor(band lo x (1 - b)) less the entry's cushion).
+[[level]]
+name = "d1_hl_less_cushion"
+
+[[level]]
+name = "true_breakeven"
+
+[[level]]
+name = "band_floor_less_cushion"
+
+[[level]]
+name = "day_climax_low"
+note = "G2 strategy audit L2: the low of the day lot's latest intraday climax bar (pm b10d)"
 
 [[level]]
 name = "x_prime"

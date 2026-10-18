@@ -1957,6 +1957,54 @@ fn a_watched_candidate_is_noted_on_its_rescore_and_dropped_on_expiry() {
     );
 }
 
+/// G2 strategy audit L6: a weak story's accumulation pair (`g19c3`) is released under its own mark,
+/// `WATCH_STORY_WEAK` — on the watch list as a score refusal is, the mark kept through a wait
+/// (`WATCH_STORY_WEAK:<wait>`, never the score threshold's), the next fire noted as a rescore.
+#[test]
+fn a_weak_storys_watch_keeps_its_own_mark() {
+    let (mut world, id, _) = ready_world(&s04_only(RuntimeState::Active), WARMUP, far);
+    let ingested = world.ingest(breakout_bar(WARMUP + 1));
+    let (view, at) = &ingested[0];
+    let fired = world
+        .scan
+        .on_view(view, &world.bars, &mut world.seq, *at)
+        .expect("scanned");
+    arm_and_trigger(&fired, &id);
+    world
+        .scan
+        .release_trigger(&id, "WATCH_STORY_WEAK", *at)
+        .expect("released");
+    let quiet = world.deliver(arming_bar(WARMUP + 2));
+    assert!(
+        quiet
+            .iter()
+            .all(|output| !matches!(output, ScanOutput::EntryIntent(_))),
+        "{quiet:?}"
+    );
+    let marker = world
+        .scan
+        .candidates()
+        .get(&id)
+        .and_then(|record| record.last_why_not().map(str::to_owned));
+    assert!(
+        marker
+            .as_deref()
+            .is_some_and(|marker| marker.starts_with("WATCH_STORY_WEAK:")),
+        "{marker:?}"
+    );
+    let again = world.deliver(breakout_bar(WARMUP + 3));
+    let draft = again
+        .iter()
+        .find(|output| matches!(output, ScanOutput::EntryIntent(_)))
+        .map(entry_intent)
+        .unwrap_or_else(|| panic!("the watched candidate fires again: {again:?}"));
+    assert!(
+        draft.notes.contains(&("watch_promoted_on_rescore", 1)),
+        "{:?}",
+        draft.notes
+    );
+}
+
 /// An `ORDER_PENDING` candidate survives a restore with its order intent: the
 /// restored scan leaves it alone past the expiry exactly as the running one
 /// does, and execution's `mark_active` finds it where it was.
