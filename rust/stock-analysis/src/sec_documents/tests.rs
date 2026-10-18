@@ -432,3 +432,114 @@ fn rows_append_once_and_a_filing_names_what_it_lacks() {
         serde_json::from_str(r#"{"form":"10-Q","kept":["q.htm"]}"#).expect("defaults");
     assert!(legacy.complete("q.htm", "10-Q") && legacy.missing.is_empty());
 }
+
+/// The segment-facts reader (T4.1-C `load_with`): a held primary comes back whole — not cut at the
+/// exhibit cap — as its decoded text and the sha256 of the bytes SEC served; a listed filing whose
+/// primary is not held is `None` with its cause kept (the record's, else not fetched).
+#[test]
+fn the_segment_reader_hands_whole_primaries_and_keeps_why_not() {
+    use crate::company_us::segment_facts::{Document, Filing};
+    let lake = temp_lake();
+    let cik = 320_193;
+    let mut quarterly = filing(
+        "0000320193-26-000005",
+        "10-Q",
+        Some("2026-01-30T21:31:00Z"),
+        "aapl-20251227.htm",
+    );
+    quarterly.cik = cik;
+    // A primary longer than the exhibit cap, with an invalid byte.
+    let mut bytes = "x".repeat(EXHIBIT_CHARS + 10).into_bytes();
+    bytes.push(0xff);
+    let row = document_row(
+        &quarterly,
+        Role::Primary,
+        "aapl-20251227.htm",
+        Some("10-Q"),
+        &bytes,
+        5,
+    )
+    .expect("a row");
+    assert!(!row.truncated);
+    put(&lake.0, vec![row], 10).expect("put");
+    let mut record = FilerRecord {
+        cik,
+        read_at_ns: 10,
+        rule_version: RULE_VERSION.to_owned(),
+        outcome: "PARTIAL".to_owned(),
+        filings: BTreeMap::new(),
+    };
+    record.filings.insert(
+        "0000320193-25-000079".to_owned(),
+        FilingRecord {
+            form: "10-K".to_owned(),
+            missing: BTreeMap::from([("aapl-20250927.htm".to_owned(), CAUSE_TOO_LARGE.to_owned())]),
+            ..FilingRecord::default()
+        },
+    );
+    crate::provider_cache::put(
+        &lake.0,
+        vec![
+            crate::provider_cache::entry(
+                RECORD_SOURCE,
+                &record_key(cik),
+                serde_json::to_string(&record).expect("json"),
+                "test",
+                10,
+            )
+            .expect("an entry"),
+        ],
+        10,
+    )
+    .expect("the record");
+    let listed = |accession: &str, filed: &str, document: &str| Filing {
+        accession: accession.to_owned(),
+        form: "10-Q".to_owned(),
+        filed_date: filed.to_owned(),
+        accepted_at: format!("{filed}T21:31:00+00:00"),
+        archive_url: archive_url(cik, accession, document),
+    };
+    let mut reader = PrimaryReader::new(&lake.0);
+    let held = reader
+        .segment_document(
+            cik,
+            &listed("0000320193-26-000005", "2026-01-30", "aapl-20251227.htm"),
+        )
+        .expect("held");
+    assert_eq!(held, Document::from_bytes(&bytes));
+    assert_eq!(held.text.chars().count(), EXHIBIT_CHARS + 11);
+    assert!(
+        reader
+            .segment_document(
+                cik,
+                &listed("0000320193-25-000079", "2025-10-31", "aapl-20250927.htm")
+            )
+            .is_none()
+    );
+    assert!(
+        reader
+            .segment_document(
+                cik,
+                &listed("0000320193-25-000071", "2025-08-01", "aapl-20250628.htm")
+            )
+            .is_none()
+    );
+    assert!(
+        reader
+            .segment_document(cik, &listed("0000320193-25-000070", "bad", "a.htm"))
+            .is_none()
+    );
+    let causes: Vec<(&str, &str)> = reader
+        .missing
+        .iter()
+        .map(|m| (m.accession.as_str(), m.cause.as_str()))
+        .collect();
+    assert_eq!(
+        causes,
+        [
+            ("0000320193-25-000079", CAUSE_TOO_LARGE),
+            ("0000320193-25-000071", CAUSE_NOT_FETCHED),
+            ("0000320193-25-000070", CAUSE_FILING_DATE),
+        ]
+    );
+}

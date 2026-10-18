@@ -115,6 +115,11 @@ pub const CAUSE_HTTP_PREFIX: &str = "SEC_DOCUMENT_HTTP_";
 pub const CAUSE_TRANSPORT: &str = "SEC_DOCUMENT_TRANSPORT";
 /// The filing's index page is not held, so which exhibits it declares is unknown.
 pub const CAUSE_INDEX_NOT_HELD: &str = "SEC_INDEX_NOT_HELD";
+/// The documents' partition (or the fetcher's record) could not be read (the reader names the lake
+/// error after it).
+pub const CAUSE_UNREADABLE: &str = "SEC_DOCUMENTS_UNREADABLE";
+/// The filing's day is not `YYYY-MM-DD`, so its partition is unknown.
+pub const CAUSE_FILING_DATE: &str = "SEC_FILING_DATE_UNREADABLE";
 
 /// The documents' table as the append path sees it.
 pub const SPEC: DocSpec = DocSpec {
@@ -1024,6 +1029,147 @@ pub fn filings_as_of(
         list,
         record,
     })
+}
+
+// ── the primary-document reader of one assembly ─────────────────────────────
+
+/// A primary document asked for that the dataset does not hold.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Missed {
+    /// The filer.
+    pub cik: i64,
+    /// The filing.
+    pub accession: String,
+    /// The primary document's file name.
+    pub document: String,
+    /// Why ([`CAUSE_NOT_FETCHED`], the fetcher's recorded cause, [`CAUSE_UNREADABLE`],
+    /// [`CAUSE_FILING_DATE`]).
+    pub cause: String,
+}
+
+/// The primary documents of listed filings for one assembly: each filer's year partition and its
+/// fetcher record read once, kept while the reader lives. A primary is whole (never cut — the
+/// exhibit cap is for `EX-99` only), its `content` the bytes decoded with `String::from_utf8_lossy`
+/// and its `source_sha256` the sha256 of the bytes SEC served. A document not held is `None` and
+/// its cause is kept in [`PrimaryReader::missing`].
+#[derive(Debug)]
+pub struct PrimaryReader<'a> {
+    lake: &'a Path,
+    documents: HashMap<(i64, i32), Vec<SecDocument>>,
+    records: HashMap<i64, Option<FilerRecord>>,
+    /// The documents asked for and not held, in the order asked.
+    pub missing: Vec<Missed>,
+}
+
+impl<'a> PrimaryReader<'a> {
+    /// A reader of the analysis lake `lake`.
+    pub fn new(lake: &'a Path) -> PrimaryReader<'a> {
+        PrimaryReader {
+            lake,
+            documents: HashMap::new(),
+            records: HashMap::new(),
+            missing: Vec::new(),
+        }
+    }
+
+    /// The fetcher's cause for `cik`'s file `document` of `accession` (its record read once).
+    fn cause(&mut self, cik: i64, accession: &str, document: &str) -> String {
+        if !self.records.contains_key(&cik) {
+            match read_records(self.lake, &[cik]) {
+                Ok(mut records) => {
+                    self.records.insert(cik, records.remove(&cik));
+                }
+                Err(error) => return format!("{CAUSE_UNREADABLE}: {error}"),
+            }
+        }
+        self.records
+            .get(&cik)
+            .and_then(Option::as_ref)
+            .and_then(|record| record.filings.get(accession))
+            .and_then(|filing| filing.missing.get(document))
+            .cloned()
+            .unwrap_or_else(|| CAUSE_NOT_FETCHED.to_owned())
+    }
+
+    fn miss(&mut self, cik: i64, accession: &str, document: &str, cause: String) {
+        self.missing.push(Missed {
+            cik,
+            accession: accession.to_owned(),
+            document: document.to_owned(),
+            cause,
+        });
+    }
+
+    /// The primary document `document` of `cik`'s filing `accession` filed in `year`; `None` when
+    /// not held (the cause in [`PrimaryReader::missing`]).
+    pub fn primary(
+        &mut self,
+        cik: i64,
+        accession: &str,
+        document: &str,
+        year: i32,
+    ) -> Option<&SecDocument> {
+        let key = (cik, year);
+        if !self.documents.contains_key(&key) {
+            match read_filer_years(self.lake, cik, [year]) {
+                Ok(docs) => {
+                    self.documents.insert(key, docs);
+                }
+                Err(error) => {
+                    self.miss(
+                        cik,
+                        accession,
+                        document,
+                        format!("{CAUSE_UNREADABLE}: {error}"),
+                    );
+                    return None;
+                }
+            }
+        }
+        let at = self.documents.get(&key).and_then(|docs| {
+            docs.iter().position(|d| {
+                d.accession == accession && d.document == document && d.role == Role::Primary
+            })
+        });
+        match at {
+            Some(i) => self.documents.get(&key).map(|docs| &docs[i]),
+            None => {
+                let cause = self.cause(cik, accession, document);
+                self.miss(cik, accession, document, cause);
+                None
+            }
+        }
+    }
+
+    /// The reader `company_us::segment_facts::load_with` takes (T4.1-C): `(cik, filing)` → the
+    /// filing's primary document (the archive URL's last segment, the partition of its filing
+    /// day's year) as its text and the sha256 of the bytes SEC served; `None` = not held, the
+    /// cause in [`PrimaryReader::missing`] — the Python's failed fetch.
+    pub fn segment_document(
+        &mut self,
+        cik: i64,
+        filing: &crate::company_us::segment_facts::Filing,
+    ) -> Option<crate::company_us::segment_facts::Document> {
+        let document = filing.archive_url.rsplit('/').next().unwrap_or_default();
+        let Some(year) = filing
+            .filed_date
+            .get(..4)
+            .and_then(|y| y.parse::<i32>().ok())
+        else {
+            self.miss(
+                cik,
+                &filing.accession,
+                document,
+                CAUSE_FILING_DATE.to_owned(),
+            );
+            return None;
+        };
+        let held = self.primary(cik, &filing.accession, document, year)?;
+        Some(crate::company_us::segment_facts::Document {
+            text: held.content.clone(),
+            sha256: held.source_sha256.clone(),
+        })
+    }
 }
 
 #[cfg(test)]
