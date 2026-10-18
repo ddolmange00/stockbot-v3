@@ -1,11 +1,11 @@
 {
   "schema_version": "company_analysis.v1",
-  "analysis_id": "analysis_3ac2941767c938b44b438d1d",
+  "analysis_id": "analysis_5bff2759621a31bbcb5eeb05",
   "revision": "company_analysis:stock_analysis.company_us.v1",
   "pit_cutoff": "2026-10-15T07:21:03.123456+00:00",
   "evidence": {
     "schema_version": "instrument_evidence.v1",
-    "evidence_set_id": "evidence_dafa1340bacfc1399295d94f",
+    "evidence_set_id": "evidence_c2339ece96c03ce3bc9873b4",
     "symbol": "AAPL",
     "market": "US",
     "pit_cutoff": "2026-10-15T07:21:03.123456+00:00",
@@ -63,17 +63,17 @@
       {
         "source": "lake_bars(d1_capital_adjusted+m1_regular)",
         "section": "price_bars",
-        "revision": "us_market_ba5fddaf5e007fbdba173555",
+        "revision": "us_market_51b055aa33b7b794bfbb72b0",
         "as_of": "2026-10-15T07:21:03.123456+00:00",
         "health": "LIVE",
         "coverage": 1.0,
         "blank_reason": "가격 기준: lake 일봉 자본조정(분할·병합) — 배당 미조정(옛 KIS MODP=1 문서와 지표 값 다름)",
         "member_revisions": [
-          "bars_79b3c591757d6eaa3c39158e",
-          "bars_167b4083887556b81dbfcb62",
+          "bars_155290239cbd241ae638068e",
+          "bars_4426d13ad7faefe5dbea39f2",
           "session_bounds_cee9a47498f91912a46860dd",
-          "daily_basis_cf38a83713e85f61c14df6c6",
-          "us_quote_a1d887ca0e53135f4f0a23ce"
+          "daily_basis_a89c96df7714cc5b3652d048",
+          "us_quote_5a3f40ac04fcefb731566d66"
         ]
       },
       {
@@ -142,14 +142,14 @@
       {
         "source": "derived_from_pinned_bars",
         "section": "derived_metrics",
-        "revision": "us_derived_423ae1566e32857e3651355e",
+        "revision": "us_derived_038cddca83484d4857194324",
         "as_of": "2026-10-15T07:21:03.123456+00:00",
         "health": "LIVE",
         "coverage": 1.0,
         "blank_reason": "market_cap: 미장 시총은 USD 라 KRW 표준 블록(MarketCapStanding)에 넣지 않는다 — 값은 identity.market_cap_usd, NASDAQ 동일 산업 순위는 surface context.peers에 표시한다.; preferred_spread: 우선주 괴리는 한국 시장 구조 지표라 미장에 해당 없음.",
         "member_revisions": [
-          "us_derived_423ae1566e32857e3651355e",
-          "bars_167b4083887556b81dbfcb62"
+          "us_derived_038cddca83484d4857194324",
+          "bars_4426d13ad7faefe5dbea39f2"
         ]
       },
       {
@@ -198,7 +198,7 @@
       {
         "source": "sec+finnhub+us_official_research_bundle",
         "section": "us_research",
-        "revision": "us_research_da42a737b5a14ba574c2f4ce",
+        "revision": "us_research_c9a0e1d74cec426dfb3350bb",
         "as_of": "2026-10-15T07:21:03.123456+00:00",
         "health": "LIVE",
         "coverage": 0.8571428571428571,
@@ -207,7 +207,7 @@
           "sec_capital_6f2d96d067e4ab825b2551e9",
           "sec_supply_17c1828d68033f5e5e12821d",
           "sec_segment_v2_0675d0ec6dc2d2759b3b46f9",
-          "earnings_history_4459194dcc989ebcf6aae0da",
+          "earnings_history_7b45c4bb6ee1d8557ed1469e",
           "sec_ftd:0123456789abcdef01234567",
           "nport_contributions:2026-06-30@1791389601000000000"
         ]
@@ -449,9 +449,9 @@
     }
   ],
   "market_snapshot": {
-    "price": 191.6757516453642,
+    "price": 191.68,
     "price_as_of": "2026-10-15T07:21:03.123456+00:00",
-    "bar_revision": "bars_167b4083887556b81dbfcb62",
+    "bar_revision": "bars_4426d13ad7faefe5dbea39f2",
     "foreign_net_buy_krw": null,
     "institution_net_buy_krw": null,
     "intraday_bar_revision": null,
@@ -468,13 +468,13 @@
     "price_status": "CLOSE",
     "price_source": "lake_d1_completed_close",
     "provider_asof": "2026-10-14T20:00:00+00:00",
-    "regular_close": 191.6757516453642,
+    "regular_close": 191.68,
     "daily_basis": {
       "schema_version": "daily_analysis_basis.v1",
       "market": "US",
       "cutoff": "2026-10-15T07:21:03.123456+00:00",
-      "source_bar_revision": "bars_79b3c591757d6eaa3c39158e",
-      "completed_bar_revision": "bars_167b4083887556b81dbfcb62",
+      "source_bar_revision": "bars_155290239cbd241ae638068e",
+      "completed_bar_revision": "bars_4426d13ad7faefe5dbea39f2",
       "calendar_revision": "session_bounds_cee9a47498f91912a46860dd",
       "calendar_source": "stock_data_calendar_us_rules:nyse_holidays+early_close_1300_et",
       "completed_through": "2026-10-14",
@@ -484,7 +484,7 @@
       "status": "READY",
       "blank_reason": null
     },
-    "completed_close": 191.6757516453642
+    "completed_close": 191.68
   },
   "supply_snapshot": null,
   "short_interest": {
@@ -579,44 +579,44 @@
   "valuation": null,
   "technicals": {
     "as_of": "2026-10-15T07:21:03.123456+00:00",
-    "price": 191.6757516453642,
-    "bar_revision": "bars_167b4083887556b81dbfcb62",
+    "price": 191.68,
+    "bar_revision": "bars_4426d13ad7faefe5dbea39f2",
     "bar_count": 300,
-    "atr14": 3.6124934270788143,
-    "rsi14": 80.77052108927889,
-    "sma5": 192.72980966922992,
-    "sma20": 189.24947519265143,
-    "sma60": 169.81361569961825,
-    "sma120": 168.57422306022812,
-    "sma240": 165.40701949180118,
-    "bb_lower": 180.01779429319487,
-    "bb_mid": 189.24947519265143,
-    "bb_upper": 198.481156092108,
-    "high_252": 195.91436668068772,
-    "low_252": 132.4518168978512,
-    "prior_high": 194.07575164536416,
-    "prior_low": 189.5757516453642,
+    "atr14": 3.612322552616913,
+    "rsi14": 80.81292077295558,
+    "sma5": 192.732,
+    "sma20": 189.249,
+    "sma60": 169.81300000000002,
+    "sma120": 168.57383333333334,
+    "sma240": 165.40679166666666,
+    "bb_lower": 180.0173481434794,
+    "bb_mid": 189.249,
+    "bb_upper": 198.48065185652058,
+    "high_252": 195.90999999999997,
+    "low_252": 132.45,
+    "prior_high": 194.07999999999998,
+    "prior_low": 189.58,
     "supply_bucket": "LIGHT",
-    "supply_zone_lo": 191.86050291191606,
-    "supply_zone_hi": 195.47299633899488,
-    "supply_zone_strength": 0.0653366534087124,
-    "vp_poc": 151.2199518572794,
-    "vp_vah": 184.63551605775842,
-    "vp_val": 143.09184164635207,
+    "supply_zone_lo": 191.85635446032833,
+    "supply_zone_hi": 195.46867701294525,
+    "supply_zone_strength": 0.06544194141197301,
+    "vp_poc": 151.21772574338806,
+    "vp_vah": 184.6317093550945,
+    "vp_val": 143.09,
     "swing_support": 148.9,
     "swing_resistance": null,
-    "beta": -1.7604142713857438,
+    "beta": -1.7607510226618168,
     "beta_window_days": 60,
     "beta_sample": 60,
     "beta_benchmark": "S&P500(SPY)",
-    "realized_vol_annual_pct": 11.914293511810946,
-    "residual_vol_annual_pct": 7.316153445904053,
+    "realized_vol_annual_pct": 11.914735694860463,
+    "residual_vol_annual_pct": 7.314865598754918,
     "daily_basis": {
       "schema_version": "daily_analysis_basis.v1",
       "market": "US",
       "cutoff": "2026-10-15T07:21:03.123456+00:00",
-      "source_bar_revision": "bars_79b3c591757d6eaa3c39158e",
-      "completed_bar_revision": "bars_167b4083887556b81dbfcb62",
+      "source_bar_revision": "bars_155290239cbd241ae638068e",
+      "completed_bar_revision": "bars_4426d13ad7faefe5dbea39f2",
       "calendar_revision": "session_bounds_cee9a47498f91912a46860dd",
       "calendar_source": "stock_data_calendar_us_rules:nyse_holidays+early_close_1300_et",
       "completed_through": "2026-10-14",
@@ -707,19 +707,19 @@
   },
   "derived_metrics": {
     "as_of": "2026-10-15T07:21:03.123456+00:00",
-    "source_revision": "us_derived_423ae1566e32857e3651355e",
-    "bar_revision": "bars_167b4083887556b81dbfcb62",
+    "source_revision": "us_derived_038cddca83484d4857194324",
+    "bar_revision": "bars_4426d13ad7faefe5dbea39f2",
     "drawdown": {
       "lookback_bars": 300,
       "window_start_date": "2025-08-06",
       "window_end_date": "2026-10-14",
-      "price": 191.6757516453642,
-      "peak_close": 193.51436668068774,
+      "price": 191.68,
+      "peak_close": 193.51,
       "peak_close_date": "2026-10-07",
-      "peak_high": 195.91436668068772,
+      "peak_high": 195.90999999999997,
       "peak_high_date": "2026-10-07",
-      "drawdown_from_close_pct": 0.9501181058858539,
-      "drawdown_from_high_pct": 2.163503936509091,
+      "drawdown_from_close_pct": 0.9456875613663296,
+      "drawdown_from_high_pct": 2.15915471389922,
       "peak_scope": "LOOKBACK_WINDOW"
     },
     "preferred_spread": null,
@@ -967,7 +967,7 @@
   },
   "us_research": {
     "observed_at": "2026-10-15T07:21:03.123456+00:00",
-    "source_revision": "us_research_da42a737b5a14ba574c2f4ce",
+    "source_revision": "us_research_c9a0e1d74cec426dfb3350bb",
     "components": [
       {
         "key": "capital_quality",
@@ -2339,7 +2339,7 @@
         "cadence": "quarterly",
         "health": "LIVE",
         "as_of": "2026-10-15T07:21:03.123456+00:00",
-        "revision": "earnings_history_4459194dcc989ebcf6aae0da",
+        "revision": "earnings_history_7b45c4bb6ee1d8557ed1469e",
         "records": [
           {
             "record_id": "earnings:AAPL:2026-07-30",
@@ -2381,19 +2381,19 @@
               {
                 "key": "reaction_1d_pct",
                 "label": "발표 후 1거래일",
-                "value": -0.9735829216163894,
+                "value": -0.9729064039408986,
                 "unit": "%"
               },
               {
                 "key": "reaction_5d_pct",
                 "label": "발표 후 5거래일",
-                "value": -4.334843821403334,
+                "value": -4.334975369458127,
                 "unit": "%"
               },
               {
                 "key": "reaction_20d_pct",
                 "label": "발표 후 20거래일",
-                "value": -4.5568388667789,
+                "value": -4.556650246305427,
                 "unit": "%"
               },
               {
@@ -2404,7 +2404,7 @@
               {
                 "key": "bar_revision",
                 "label": "가격봉 revision",
-                "value": "bars_167b4083887556b81dbfcb62"
+                "value": "bars_4426d13ad7faefe5dbea39f2"
               }
             ],
             "note": "BMO는 발표일 직전 종가, AMC/시각불명은 발표일 종가를 기준으로 이후 완료 일봉 반응을 계산했습니다."
@@ -2437,19 +2437,19 @@
               {
                 "key": "reaction_1d_pct",
                 "label": "발표 후 1거래일",
-                "value": -0.5423626282364591,
+                "value": -0.5484460694698323,
                 "unit": "%"
               },
               {
                 "key": "reaction_5d_pct",
                 "label": "발표 후 5거래일",
-                "value": -1.673269276384004,
+                "value": -1.6791929040557818,
                 "unit": "%"
               },
               {
                 "key": "reaction_20d_pct",
                 "label": "발표 후 20거래일",
-                "value": 8.562957670983028,
+                "value": 8.558467059381147,
                 "unit": "%"
               },
               {
@@ -2460,7 +2460,7 @@
               {
                 "key": "bar_revision",
                 "label": "가격봉 revision",
-                "value": "bars_167b4083887556b81dbfcb62"
+                "value": "bars_4426d13ad7faefe5dbea39f2"
               }
             ],
             "note": "BMO는 발표일 직전 종가, AMC/시각불명은 발표일 종가를 기준으로 이후 완료 일봉 반응을 계산했습니다."
@@ -2493,19 +2493,19 @@
               {
                 "key": "reaction_1d_pct",
                 "label": "발표 후 1거래일",
-                "value": 0.12215229271477224,
+                "value": 0.12170675830469602,
                 "unit": "%"
               },
               {
                 "key": "reaction_5d_pct",
                 "label": "발표 후 5거래일",
-                "value": 1.76805930291013,
+                "value": 1.7683276059564657,
                 "unit": "%"
               },
               {
                 "key": "reaction_20d_pct",
                 "label": "발표 후 20거래일",
-                "value": 19.031311470600244,
+                "value": 19.029209621993104,
                 "unit": "%"
               },
               {
@@ -2516,7 +2516,7 @@
               {
                 "key": "bar_revision",
                 "label": "가격봉 revision",
-                "value": "bars_167b4083887556b81dbfcb62"
+                "value": "bars_4426d13ad7faefe5dbea39f2"
               }
             ],
             "note": "BMO는 발표일 직전 종가, AMC/시각불명은 발표일 종가를 기준으로 이후 완료 일봉 반응을 계산했습니다."

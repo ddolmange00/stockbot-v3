@@ -11,6 +11,8 @@
       "reason_max_chars": 500,
       "ttl_ms": 60000
     },
+    "order_accounts": [],
+    "order_accounts_blank_reason": "배포 설정에 주문 계좌가 없음 — 러너 명령 통로가 받는 계좌가 시장 · 모의 · 실거래 선언에 없음",
     "pipe": {
       "accounts": [
         "KR-SHADOW-1",
@@ -40,6 +42,11 @@
           "text": "이 서버가 이 명령의 전달 실패를 받지 않음 — 도어 오류 없음"
         },
         "expected_revision": 0,
+        "handoff": null,
+        "handoff_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "러너에 넘긴 주문이 없음 — 주문 명령이 아니거나(제동 · 켜기 · 끄기) 아직 러너에 전달 전"
+        },
         "in_flight": false,
         "kind": "KILL_ACTIVATE",
         "ledger": {

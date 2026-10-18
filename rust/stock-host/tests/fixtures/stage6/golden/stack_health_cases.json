@@ -51,6 +51,66 @@
       ]
     ]
   },
+  "live_execd_unavailable": {
+    "http": 200,
+    "ok": true,
+    "rows": [
+      [
+        "stockctl.json",
+        "SERVING"
+      ],
+      [
+        "stock-runtime.json",
+        "RUNNING"
+      ],
+      [
+        "stock-execd.json",
+        "RUNNING"
+      ],
+      [
+        "stock-surface.json",
+        "STARTING"
+      ],
+      [
+        "stock-stream.json",
+        "IDLE"
+      ],
+      [
+        "stock-execd-live.json",
+        "UNAVAILABLE"
+      ]
+    ]
+  },
+  "live_execd_unavailable_runtime_draining": {
+    "http": 503,
+    "ok": false,
+    "rows": [
+      [
+        "stockctl.json",
+        "SERVING"
+      ],
+      [
+        "stock-runtime.json",
+        "DRAINING"
+      ],
+      [
+        "stock-execd.json",
+        "RUNNING"
+      ],
+      [
+        "stock-surface.json",
+        "STARTING"
+      ],
+      [
+        "stock-stream.json",
+        "IDLE"
+      ],
+      [
+        "stock-execd-live.json",
+        "UNAVAILABLE"
+      ]
+    ]
+  },
   "runtime_draining": {
     "http": 503,
     "ok": false,

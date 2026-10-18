@@ -29,38 +29,28 @@
               "prior_week_low",
               "prior_week_close",
               "gap_down_2026-10-12_upper",
-              "D1:zone#10"
-            ],
-            "hi": 1743000,
-            "kinds": "PRIOR_HIGH+GAP_EDGE+MA+MA+PRIOR_LOW+PRIOR_CLOSE+GAP_EDGE+ZONE",
-            "lo": 1653000,
-            "state": "BROKEN",
-            "strength": 17.715,
-            "tfs": "D1"
-          },
-          {
-            "evidence": [
+              "D1:zone#10",
               "W1:SMA10",
               "W1:SMA30",
-              "D1:EMA10",
-              "D1:EMA21"
+              "D1:EMA10"
             ],
-            "hi": 1749962,
-            "kinds": "MA+MA+MA+MA",
-            "lo": 1715000,
-            "state": "UNTESTED",
-            "strength": 7.0,
+            "hi": 1743000,
+            "kinds": "PRIOR_HIGH+GAP_EDGE+MA+MA+PRIOR_LOW+PRIOR_CLOSE+GAP_EDGE+ZONE+MA+MA+MA",
+            "lo": 1653000,
+            "state": "BROKEN",
+            "strength": 23.215,
             "tfs": "W1+D1"
           },
           {
             "evidence": [
+              "D1:EMA21",
               "prior_month_close"
             ],
             "hi": 1776000,
-            "kinds": "PRIOR_CLOSE",
-            "lo": 1776000,
+            "kinds": "MA+PRIOR_CLOSE",
+            "lo": 1749962,
             "state": "UNTESTED",
-            "strength": 1.159,
+            "strength": 2.659,
             "tfs": "D1"
           },
           {
@@ -346,38 +336,28 @@
               "prior_week_low",
               "prior_week_close",
               "gap_down_2026-10-12_upper",
-              "D1:zone#10"
-            ],
-            "hi": 1743000,
-            "kinds": "PRIOR_HIGH+GAP_EDGE+MA+MA+PRIOR_LOW+PRIOR_CLOSE+GAP_EDGE+ZONE",
-            "lo": 1653000,
-            "state": "BROKEN",
-            "strength": 17.715,
-            "tfs": "D1"
-          },
-          {
-            "evidence": [
+              "D1:zone#10",
               "W1:SMA10",
               "W1:SMA30",
-              "D1:EMA10",
-              "D1:EMA21"
+              "D1:EMA10"
             ],
-            "hi": 1749962,
-            "kinds": "MA+MA+MA+MA",
-            "lo": 1715000,
-            "state": "UNTESTED",
-            "strength": 7.0,
+            "hi": 1743000,
+            "kinds": "PRIOR_HIGH+GAP_EDGE+MA+MA+PRIOR_LOW+PRIOR_CLOSE+GAP_EDGE+ZONE+MA+MA+MA",
+            "lo": 1653000,
+            "state": "BROKEN",
+            "strength": 23.215,
             "tfs": "W1+D1"
           },
           {
             "evidence": [
+              "D1:EMA21",
               "prior_month_close"
             ],
             "hi": 1776000,
-            "kinds": "PRIOR_CLOSE",
-            "lo": 1776000,
+            "kinds": "MA+PRIOR_CLOSE",
+            "lo": 1749962,
             "state": "UNTESTED",
-            "strength": 1.159,
+            "strength": 2.659,
             "tfs": "D1"
           },
           {
@@ -676,39 +656,29 @@
           {
             "evidence": [
               "H1:zone#0",
-              "D1:zone#10"
-            ],
-            "hi": 1743000,
-            "kinds": "ZONE+ZONE",
-            "lo": 1686000,
-            "state": "BROKEN",
-            "strength": 9.859,
-            "tfs": "D1+H1"
-          },
-          {
-            "evidence": [
+              "D1:zone#10",
               "W1:SMA10",
               "W1:SMA30",
-              "D1:EMA10"
+              "D1:EMA10",
+              "H1:zone#2"
             ],
-            "hi": 1737105,
-            "kinds": "MA+MA+MA",
-            "lo": 1715000,
-            "state": "UNTESTED",
-            "strength": 5.5,
-            "tfs": "W1+D1"
+            "hi": 1747090,
+            "kinds": "ZONE+ZONE+MA+MA+MA+ZONE",
+            "lo": 1686000,
+            "state": "BROKEN",
+            "strength": 20.382,
+            "tfs": "W1+D1+H1"
           },
           {
             "evidence": [
-              "H1:zone#2",
               "D1:EMA21"
             ],
             "hi": 1749962,
-            "kinds": "ZONE+MA",
-            "lo": 1741000,
-            "state": "BROKEN",
-            "strength": 6.523,
-            "tfs": "D1+H1"
+            "kinds": "MA",
+            "lo": 1749962,
+            "state": "UNTESTED",
+            "strength": 1.5,
+            "tfs": "D1"
           },
           {
             "evidence": [
@@ -1008,40 +978,30 @@
               "prior_week_close",
               "gap_down_2026-10-12_upper",
               "H1:zone#0",
-              "D1:zone#10"
-            ],
-            "hi": 1743000,
-            "kinds": "PRIOR_HIGH+GAP_EDGE+MA+MA+PRIOR_LOW+PRIOR_CLOSE+GAP_EDGE+ZONE+ZONE",
-            "lo": 1653000,
-            "state": "BROKEN",
-            "strength": 20.642,
-            "tfs": "D1+H1"
-          },
-          {
-            "evidence": [
+              "D1:zone#10",
               "W1:SMA10",
               "W1:SMA30",
               "D1:EMA10",
-              "H1:zone#2",
-              "D1:EMA21"
+              "H1:zone#2"
             ],
-            "hi": 1749962,
-            "kinds": "MA+MA+MA+ZONE+MA",
-            "lo": 1715000,
+            "hi": 1747090,
+            "kinds": "PRIOR_HIGH+GAP_EDGE+MA+MA+PRIOR_LOW+PRIOR_CLOSE+GAP_EDGE+ZONE+ZONE+MA+MA+MA+ZONE",
+            "lo": 1653000,
             "state": "BROKEN",
-            "strength": 12.023,
+            "strength": 31.165,
             "tfs": "W1+D1+H1"
           },
           {
             "evidence": [
+              "D1:EMA21",
               "H1:zone#1",
               "prior_month_close"
             ],
             "hi": 1785000,
-            "kinds": "ZONE+PRIOR_CLOSE",
-            "lo": 1770000,
+            "kinds": "MA+ZONE+PRIOR_CLOSE",
+            "lo": 1749962,
             "state": "TESTED",
-            "strength": 4.689,
+            "strength": 6.189,
             "tfs": "D1+H1"
           },
           {
@@ -1447,27 +1407,17 @@
           },
           {
             "evidence": [
-              "D1:zone#8"
-            ],
-            "hi": 209000,
-            "kinds": "ZONE",
-            "lo": 206430,
-            "state": "BROKEN",
-            "strength": 4.573,
-            "tfs": "D1"
-          },
-          {
-            "evidence": [
               "gap_up_2026-04-06_lower",
               "D1:zone#11",
               "W1:zone#6",
-              "gap_up_2026-04-06_upper"
+              "gap_up_2026-04-06_upper",
+              "D1:zone#8"
             ],
-            "hi": 208856,
-            "kinds": "GAP_EDGE+ZONE+ZONE+GAP_EDGE",
+            "hi": 209000,
+            "kinds": "GAP_EDGE+ZONE+ZONE+GAP_EDGE+ZONE",
             "lo": 187200,
             "state": "UNTESTED",
-            "strength": 12.16,
+            "strength": 16.733,
             "tfs": "W1+D1"
           },
           {
@@ -1532,26 +1482,16 @@
           },
           {
             "evidence": [
+              "D1:zone#5",
+              "W1:zone#1",
               "D1:zone#4",
               "D1:zone#2"
             ],
             "hi": 112400,
-            "kinds": "ZONE+ZONE",
-            "lo": 109200,
-            "state": "BROKEN",
-            "strength": 2.798,
-            "tfs": "D1"
-          },
-          {
-            "evidence": [
-              "D1:zone#5",
-              "W1:zone#1"
-            ],
-            "hi": 112400,
-            "kinds": "ZONE+ZONE",
+            "kinds": "ZONE+ZONE+ZONE+ZONE",
             "lo": 102700,
             "state": "UNTESTED",
-            "strength": 4.922,
+            "strength": 7.72,
             "tfs": "W1+D1"
           },
           {
@@ -1744,27 +1684,17 @@
           },
           {
             "evidence": [
-              "D1:zone#8"
-            ],
-            "hi": 209000,
-            "kinds": "ZONE",
-            "lo": 206430,
-            "state": "BROKEN",
-            "strength": 4.573,
-            "tfs": "D1"
-          },
-          {
-            "evidence": [
               "gap_up_2026-04-06_lower",
               "D1:zone#11",
               "W1:zone#6",
-              "gap_up_2026-04-06_upper"
+              "gap_up_2026-04-06_upper",
+              "D1:zone#8"
             ],
-            "hi": 208856,
-            "kinds": "GAP_EDGE+ZONE+ZONE+GAP_EDGE",
+            "hi": 209000,
+            "kinds": "GAP_EDGE+ZONE+ZONE+GAP_EDGE+ZONE",
             "lo": 187200,
             "state": "UNTESTED",
-            "strength": 12.16,
+            "strength": 16.733,
             "tfs": "W1+D1"
           },
           {
@@ -1829,26 +1759,16 @@
           },
           {
             "evidence": [
+              "D1:zone#5",
+              "W1:zone#1",
               "D1:zone#4",
               "D1:zone#2"
             ],
             "hi": 112400,
-            "kinds": "ZONE+ZONE",
-            "lo": 109200,
-            "state": "BROKEN",
-            "strength": 2.798,
-            "tfs": "D1"
-          },
-          {
-            "evidence": [
-              "D1:zone#5",
-              "W1:zone#1"
-            ],
-            "hi": 112400,
-            "kinds": "ZONE+ZONE",
+            "kinds": "ZONE+ZONE+ZONE+ZONE",
             "lo": 102700,
             "state": "UNTESTED",
-            "strength": 4.922,
+            "strength": 7.72,
             "tfs": "W1+D1"
           },
           {
@@ -1913,18 +1833,29 @@
         "inside": [
           {
             "evidence": [
-              "prior_day_close",
-              "H1:zone#2"
+              "prior_day_low",
+              "prior_day_close"
             ],
-            "hi": 252258,
-            "kinds": "PRIOR_CLOSE+ZONE",
-            "lo": 250500,
-            "state": "BROKEN",
-            "strength": 4.386,
-            "tfs": "D1+H1"
+            "hi": 250500,
+            "kinds": "PRIOR_LOW+PRIOR_CLOSE",
+            "lo": 249500,
+            "state": "UNTESTED",
+            "strength": 3.0,
+            "tfs": "D1"
           }
         ],
         "resistances_nearest": [
+          {
+            "evidence": [
+              "H1:zone#2"
+            ],
+            "hi": 252258,
+            "kinds": "ZONE",
+            "lo": 251500,
+            "state": "BROKEN",
+            "strength": 3.186,
+            "tfs": "H1"
+          },
           {
             "evidence": [
               "D1:SMA150",
@@ -2043,28 +1974,17 @@
         "supports_nearest": [
           {
             "evidence": [
-              "H1:zone#0",
-              "prior_day_low"
-            ],
-            "hi": 249500,
-            "kinds": "ZONE+PRIOR_LOW",
-            "lo": 247500,
-            "state": "UNTESTED",
-            "strength": 3.985,
-            "tfs": "D1+H1"
-          },
-          {
-            "evidence": [
               "prior_month_low",
               "gap_up_2026-07-31_upper",
-              "D1:zone#12"
+              "D1:zone#12",
+              "H1:zone#0"
             ],
             "hi": 249157,
-            "kinds": "PRIOR_LOW+GAP_EDGE+ZONE",
+            "kinds": "PRIOR_LOW+GAP_EDGE+ZONE+ZONE",
             "lo": 243000,
             "state": "UNTESTED",
-            "strength": 8.115,
-            "tfs": "D1"
+            "strength": 10.3,
+            "tfs": "D1+H1"
           },
           {
             "evidence": [
@@ -2092,27 +2012,17 @@
           },
           {
             "evidence": [
-              "D1:zone#8"
-            ],
-            "hi": 209000,
-            "kinds": "ZONE",
-            "lo": 206430,
-            "state": "BROKEN",
-            "strength": 4.573,
-            "tfs": "D1"
-          },
-          {
-            "evidence": [
               "gap_up_2026-04-06_lower",
               "D1:zone#11",
               "W1:zone#6",
-              "gap_up_2026-04-06_upper"
+              "gap_up_2026-04-06_upper",
+              "D1:zone#8"
             ],
-            "hi": 208856,
-            "kinds": "GAP_EDGE+ZONE+ZONE+GAP_EDGE",
+            "hi": 209000,
+            "kinds": "GAP_EDGE+ZONE+ZONE+GAP_EDGE+ZONE",
             "lo": 187200,
             "state": "UNTESTED",
-            "strength": 12.16,
+            "strength": 16.733,
             "tfs": "W1+D1"
           },
           {
@@ -2177,26 +2087,16 @@
           },
           {
             "evidence": [
+              "D1:zone#5",
+              "W1:zone#1",
               "D1:zone#4",
               "D1:zone#2"
             ],
             "hi": 112400,
-            "kinds": "ZONE+ZONE",
-            "lo": 109200,
-            "state": "BROKEN",
-            "strength": 2.798,
-            "tfs": "D1"
-          },
-          {
-            "evidence": [
-              "D1:zone#5",
-              "W1:zone#1"
-            ],
-            "hi": 112400,
-            "kinds": "ZONE+ZONE",
+            "kinds": "ZONE+ZONE+ZONE+ZONE",
             "lo": 102700,
             "state": "UNTESTED",
-            "strength": 4.922,
+            "strength": 7.72,
             "tfs": "W1+D1"
           },
           {
@@ -2398,27 +2298,17 @@
           },
           {
             "evidence": [
-              "D1:zone#8"
-            ],
-            "hi": 209000,
-            "kinds": "ZONE",
-            "lo": 206430,
-            "state": "BROKEN",
-            "strength": 4.573,
-            "tfs": "D1"
-          },
-          {
-            "evidence": [
               "gap_up_2026-04-06_lower",
               "D1:zone#11",
               "W1:zone#6",
-              "gap_up_2026-04-06_upper"
+              "gap_up_2026-04-06_upper",
+              "D1:zone#8"
             ],
-            "hi": 208856,
-            "kinds": "GAP_EDGE+ZONE+ZONE+GAP_EDGE",
+            "hi": 209000,
+            "kinds": "GAP_EDGE+ZONE+ZONE+GAP_EDGE+ZONE",
             "lo": 187200,
             "state": "UNTESTED",
-            "strength": 12.16,
+            "strength": 16.733,
             "tfs": "W1+D1"
           },
           {
@@ -2483,26 +2373,16 @@
           },
           {
             "evidence": [
+              "D1:zone#5",
+              "W1:zone#1",
               "D1:zone#4",
               "D1:zone#2"
             ],
             "hi": 112400,
-            "kinds": "ZONE+ZONE",
-            "lo": 109200,
-            "state": "BROKEN",
-            "strength": 2.798,
-            "tfs": "D1"
-          },
-          {
-            "evidence": [
-              "D1:zone#5",
-              "W1:zone#1"
-            ],
-            "hi": 112400,
-            "kinds": "ZONE+ZONE",
+            "kinds": "ZONE+ZONE+ZONE+ZONE",
             "lo": 102700,
             "state": "UNTESTED",
-            "strength": 4.922,
+            "strength": 7.72,
             "tfs": "W1+D1"
           },
           {
@@ -2574,32 +2454,31 @@
         "inside": [
           {
             "evidence": [
-              "D1:EMA21",
               "prior_day_low",
               "prior_day_close",
               "prior_week_low",
-              "D1:EMA10"
+              "D1:EMA10",
+              "D1:zone#13",
+              "prior_month_high"
             ],
-            "hi": 117366,
-            "kinds": "MA+PRIOR_LOW+PRIOR_CLOSE+PRIOR_LOW+MA",
-            "lo": 113802,
-            "state": "UNTESTED",
-            "strength": 7.79,
+            "hi": 119193,
+            "kinds": "PRIOR_LOW+PRIOR_CLOSE+PRIOR_LOW+MA+ZONE+PRIOR_HIGH",
+            "lo": 115200,
+            "state": "TESTED",
+            "strength": 15.229,
             "tfs": "D1"
           }
         ],
         "resistances_nearest": [
           {
             "evidence": [
-              "D1:zone#13",
-              "prior_month_high",
               "D1:zone#2"
             ],
             "hi": 122737,
-            "kinds": "ZONE+PRIOR_HIGH+ZONE",
-            "lo": 117476,
+            "kinds": "ZONE",
+            "lo": 120969,
             "state": "TESTED",
-            "strength": 11.021,
+            "strength": 2.082,
             "tfs": "D1"
           },
           {
@@ -2658,25 +2537,15 @@
             "evidence": [
               "D1:zone#4",
               "W1:zone#2",
-              "W1:zone#4"
-            ],
-            "hi": 186024,
-            "kinds": "ZONE+ZONE+ZONE",
-            "lo": 175106,
-            "state": "TESTED",
-            "strength": 17.056,
-            "tfs": "W1+D1"
-          },
-          {
-            "evidence": [
+              "W1:zone#4",
               "D1:zone#6"
             ],
             "hi": 186024,
-            "kinds": "ZONE",
-            "lo": 181543,
+            "kinds": "ZONE+ZONE+ZONE+ZONE",
+            "lo": 175106,
             "state": "TESTED",
-            "strength": 3.736,
-            "tfs": "D1"
+            "strength": 20.792,
+            "tfs": "W1+D1"
           },
           {
             "evidence": [
@@ -2734,13 +2603,14 @@
               "D1:SMA50",
               "prior_month_close",
               "W1:SMA10",
-              "D1:zone#1"
+              "D1:zone#1",
+              "D1:EMA21"
             ],
             "hi": 113884,
-            "kinds": "ZONE+ZONE+MA+PRIOR_CLOSE+MA+ZONE",
+            "kinds": "ZONE+ZONE+MA+PRIOR_CLOSE+MA+ZONE+MA",
             "lo": 107776,
             "state": "TESTED",
-            "strength": 15.184,
+            "strength": 16.684,
             "tfs": "W1+D1"
           },
           {
@@ -2774,32 +2644,31 @@
         "inside": [
           {
             "evidence": [
-              "D1:EMA21",
               "prior_day_low",
               "prior_day_close",
               "prior_week_low",
-              "D1:EMA10"
+              "D1:EMA10",
+              "D1:zone#13",
+              "prior_month_high"
             ],
-            "hi": 117366,
-            "kinds": "MA+PRIOR_LOW+PRIOR_CLOSE+PRIOR_LOW+MA",
-            "lo": 113802,
-            "state": "UNTESTED",
-            "strength": 7.79,
+            "hi": 119193,
+            "kinds": "PRIOR_LOW+PRIOR_CLOSE+PRIOR_LOW+MA+ZONE+PRIOR_HIGH",
+            "lo": 115200,
+            "state": "TESTED",
+            "strength": 15.229,
             "tfs": "D1"
           }
         ],
         "resistances_nearest": [
           {
             "evidence": [
-              "D1:zone#13",
-              "prior_month_high",
               "D1:zone#2"
             ],
             "hi": 122737,
-            "kinds": "ZONE+PRIOR_HIGH+ZONE",
-            "lo": 117476,
+            "kinds": "ZONE",
+            "lo": 120969,
             "state": "TESTED",
-            "strength": 11.021,
+            "strength": 2.082,
             "tfs": "D1"
           },
           {
@@ -2858,25 +2727,15 @@
             "evidence": [
               "D1:zone#4",
               "W1:zone#2",
-              "W1:zone#4"
-            ],
-            "hi": 186024,
-            "kinds": "ZONE+ZONE+ZONE",
-            "lo": 175106,
-            "state": "TESTED",
-            "strength": 17.056,
-            "tfs": "W1+D1"
-          },
-          {
-            "evidence": [
+              "W1:zone#4",
               "D1:zone#6"
             ],
             "hi": 186024,
-            "kinds": "ZONE",
-            "lo": 181543,
+            "kinds": "ZONE+ZONE+ZONE+ZONE",
+            "lo": 175106,
             "state": "TESTED",
-            "strength": 3.736,
-            "tfs": "D1"
+            "strength": 20.792,
+            "tfs": "W1+D1"
           },
           {
             "evidence": [
@@ -2934,13 +2793,14 @@
               "D1:SMA50",
               "prior_month_close",
               "W1:SMA10",
-              "D1:zone#1"
+              "D1:zone#1",
+              "D1:EMA21"
             ],
             "hi": 113884,
-            "kinds": "ZONE+ZONE+MA+PRIOR_CLOSE+MA+ZONE",
+            "kinds": "ZONE+ZONE+MA+PRIOR_CLOSE+MA+ZONE+MA",
             "lo": 107776,
             "state": "TESTED",
-            "strength": 15.184,
+            "strength": 16.684,
             "tfs": "W1+D1"
           },
           {
@@ -2980,27 +2840,27 @@
               "prior_day_close",
               "prior_week_low",
               "D1:EMA10",
-              "D1:zone#13"
+              "D1:zone#13",
+              "prior_month_high"
             ],
             "hi": 119193,
-            "kinds": "PRIOR_LOW+PRIOR_CLOSE+PRIOR_LOW+MA+ZONE",
+            "kinds": "PRIOR_LOW+PRIOR_CLOSE+PRIOR_LOW+MA+ZONE+PRIOR_HIGH",
             "lo": 115200,
             "state": "TESTED",
-            "strength": 13.49,
+            "strength": 15.229,
             "tfs": "D1"
           }
         ],
         "resistances_nearest": [
           {
             "evidence": [
-              "prior_month_high",
               "D1:zone#2"
             ],
             "hi": 122737,
-            "kinds": "PRIOR_HIGH+ZONE",
-            "lo": 118898,
+            "kinds": "ZONE",
+            "lo": 120969,
             "state": "TESTED",
-            "strength": 3.821,
+            "strength": 2.082,
             "tfs": "D1"
           },
           {
@@ -3060,25 +2920,15 @@
             "evidence": [
               "D1:zone#4",
               "W1:zone#2",
-              "W1:zone#4"
-            ],
-            "hi": 186024,
-            "kinds": "ZONE+ZONE+ZONE",
-            "lo": 175106,
-            "state": "TESTED",
-            "strength": 17.056,
-            "tfs": "W1+D1"
-          },
-          {
-            "evidence": [
+              "W1:zone#4",
               "D1:zone#6"
             ],
             "hi": 186024,
-            "kinds": "ZONE",
-            "lo": 181543,
+            "kinds": "ZONE+ZONE+ZONE+ZONE",
+            "lo": 175106,
             "state": "TESTED",
-            "strength": 3.736,
-            "tfs": "D1"
+            "strength": 20.792,
+            "tfs": "W1+D1"
           },
           {
             "evidence": [
@@ -3131,41 +2981,31 @@
         "supports_nearest": [
           {
             "evidence": [
-              "D1:SMA50",
-              "prior_month_close",
               "W1:SMA10",
-              "D1:zone#1"
-            ],
-            "hi": 113884,
-            "kinds": "MA+PRIOR_CLOSE+MA+ZONE",
-            "lo": 108983,
-            "state": "TESTED",
-            "strength": 6.481,
-            "tfs": "W1+D1"
-          },
-          {
-            "evidence": [
+              "D1:zone#1",
               "H1:zone#3",
               "D1:EMA21"
             ],
-            "hi": 113802,
-            "kinds": "ZONE+MA",
-            "lo": 112410,
+            "hi": 113884,
+            "kinds": "MA+ZONE+ZONE+MA",
+            "lo": 111115,
             "state": "FLIPPED",
-            "strength": 6.386,
-            "tfs": "D1+H1"
+            "strength": 10.208,
+            "tfs": "W1+D1+H1"
           },
           {
             "evidence": [
               "H1:zone#2",
               "D1:zone#3",
-              "W1:zone#1"
+              "W1:zone#1",
+              "D1:SMA50",
+              "prior_month_close"
             ],
             "hi": 109449,
-            "kinds": "ZONE+ZONE+ZONE",
+            "kinds": "ZONE+ZONE+ZONE+MA+PRIOR_CLOSE",
             "lo": 107200,
             "state": "FLIPPED",
-            "strength": 12.837,
+            "strength": 15.496,
             "tfs": "W1+D1+H1"
           },
           {
@@ -3299,25 +3139,15 @@
             "evidence": [
               "D1:zone#4",
               "W1:zone#2",
-              "W1:zone#4"
-            ],
-            "hi": 186024,
-            "kinds": "ZONE+ZONE+ZONE",
-            "lo": 175106,
-            "state": "TESTED",
-            "strength": 17.056,
-            "tfs": "W1+D1"
-          },
-          {
-            "evidence": [
+              "W1:zone#4",
               "D1:zone#6"
             ],
             "hi": 186024,
-            "kinds": "ZONE",
-            "lo": 181543,
+            "kinds": "ZONE+ZONE+ZONE+ZONE",
+            "lo": 175106,
             "state": "TESTED",
-            "strength": 3.736,
-            "tfs": "D1"
+            "strength": 20.792,
+            "tfs": "W1+D1"
           },
           {
             "evidence": [
@@ -3430,26 +3260,16 @@
               "D1:EMA10",
               "prior_week_close",
               "prior_day_low",
-              "D1:zone#10"
-            ],
-            "hi": 3442729,
-            "kinds": "MA+PRIOR_CLOSE+PRIOR_LOW+ZONE",
-            "lo": 3365035,
-            "state": "TESTED",
-            "strength": 13.38,
-            "tfs": "D1"
-          },
-          {
-            "evidence": [
+              "D1:zone#10",
               "prior_day_close",
               "prior_week_high",
               "prior_day_high"
             ],
-            "hi": 3426300,
-            "kinds": "PRIOR_CLOSE+PRIOR_HIGH+PRIOR_HIGH",
-            "lo": 3409200,
-            "state": "UNTESTED",
-            "strength": 4.79,
+            "hi": 3442729,
+            "kinds": "MA+PRIOR_CLOSE+PRIOR_LOW+ZONE+PRIOR_CLOSE+PRIOR_HIGH+PRIOR_HIGH",
+            "lo": 3365035,
+            "state": "TESTED",
+            "strength": 18.169,
             "tfs": "D1"
           }
         ],
@@ -3615,26 +3435,16 @@
               "D1:EMA10",
               "prior_week_close",
               "prior_day_low",
-              "D1:zone#10"
-            ],
-            "hi": 3442729,
-            "kinds": "MA+PRIOR_CLOSE+PRIOR_LOW+ZONE",
-            "lo": 3365035,
-            "state": "TESTED",
-            "strength": 13.38,
-            "tfs": "D1"
-          },
-          {
-            "evidence": [
+              "D1:zone#10",
               "prior_day_close",
               "prior_week_high",
               "prior_day_high"
             ],
-            "hi": 3426300,
-            "kinds": "PRIOR_CLOSE+PRIOR_HIGH+PRIOR_HIGH",
-            "lo": 3409200,
-            "state": "UNTESTED",
-            "strength": 4.79,
+            "hi": 3442729,
+            "kinds": "MA+PRIOR_CLOSE+PRIOR_LOW+ZONE+PRIOR_CLOSE+PRIOR_HIGH+PRIOR_HIGH",
+            "lo": 3365035,
+            "state": "TESTED",
+            "strength": 18.169,
             "tfs": "D1"
           }
         ],
@@ -3803,17 +3613,7 @@
               "prior_week_close",
               "H1:zone#3",
               "prior_day_low",
-              "D1:zone#10"
-            ],
-            "hi": 3442729,
-            "kinds": "MA+PRIOR_CLOSE+ZONE+PRIOR_LOW+ZONE",
-            "lo": 3365035,
-            "state": "TESTED",
-            "strength": 19.324,
-            "tfs": "D1+H1"
-          },
-          {
-            "evidence": [
+              "D1:zone#10",
               "H1:zone#0",
               "prior_day_close",
               "prior_week_high",
@@ -3823,10 +3623,10 @@
               "high_all_time"
             ],
             "hi": 3453400,
-            "kinds": "ZONE+PRIOR_CLOSE+PRIOR_HIGH+PRIOR_HIGH+PRIOR_HIGH+HIGH_52W+HIGH_ALL_TIME",
-            "lo": 3404350,
+            "kinds": "MA+PRIOR_CLOSE+ZONE+PRIOR_LOW+ZONE+ZONE+PRIOR_CLOSE+PRIOR_HIGH+PRIOR_HIGH+PRIOR_HIGH+HIGH_52W+HIGH_ALL_TIME",
+            "lo": 3365035,
             "state": "TESTED",
-            "strength": 15.716,
+            "strength": 35.04,
             "tfs": "D1+H1"
           }
         ],
@@ -3859,25 +3659,15 @@
           },
           {
             "evidence": [
+              "H1:zone#4",
+              "D1:zone#12",
               "H1:zone#2"
             ],
             "hi": 3295800,
-            "kinds": "ZONE",
-            "lo": 3287000,
-            "state": "TESTED",
-            "strength": 3.66,
-            "tfs": "H1"
-          },
-          {
-            "evidence": [
-              "H1:zone#4",
-              "D1:zone#12"
-            ],
-            "hi": 3290684,
-            "kinds": "ZONE+ZONE",
+            "kinds": "ZONE+ZONE+ZONE",
             "lo": 3258100,
-            "state": "UNTESTED",
-            "strength": 7.768,
+            "state": "TESTED",
+            "strength": 11.429,
             "tfs": "D1+H1"
           },
           {
@@ -4009,21 +3799,7 @@
         "inside": [
           {
             "evidence": [
-              "D1:EMA10",
-              "prior_week_close",
-              "H1:zone#3",
-              "prior_day_low",
-              "D1:zone#10"
-            ],
-            "hi": 3442729,
-            "kinds": "MA+PRIOR_CLOSE+ZONE+PRIOR_LOW+ZONE",
-            "lo": 3365035,
-            "state": "TESTED",
-            "strength": 19.324,
-            "tfs": "D1+H1"
-          },
-          {
-            "evidence": [
+              "D1:zone#10",
               "H1:zone#0",
               "prior_day_close",
               "prior_week_high",
@@ -4033,10 +3809,10 @@
               "high_all_time"
             ],
             "hi": 3453400,
-            "kinds": "ZONE+PRIOR_CLOSE+PRIOR_HIGH+PRIOR_HIGH+PRIOR_HIGH+HIGH_52W+HIGH_ALL_TIME",
-            "lo": 3404350,
+            "kinds": "ZONE+ZONE+PRIOR_CLOSE+PRIOR_HIGH+PRIOR_HIGH+PRIOR_HIGH+HIGH_52W+HIGH_ALL_TIME",
+            "lo": 3394372,
             "state": "TESTED",
-            "strength": 15.716,
+            "strength": 24.602,
             "tfs": "D1+H1"
           }
         ],
@@ -4044,28 +3820,31 @@
         "supports_nearest": [
           {
             "evidence": [
-              "prior_month_close",
-              "D1:EMA21",
-              "H1:zone#1"
+              "H1:zone#1",
+              "D1:EMA10",
+              "prior_week_close",
+              "H1:zone#3",
+              "prior_day_low"
             ],
-            "hi": 3353348,
-            "kinds": "PRIOR_CLOSE+MA+ZONE",
-            "lo": 3330200,
+            "hi": 3383900,
+            "kinds": "ZONE+MA+PRIOR_CLOSE+ZONE+PRIOR_LOW",
+            "lo": 3343000,
             "state": "TESTED",
-            "strength": 7.769,
+            "strength": 15.561,
             "tfs": "D1+H1"
           },
           {
             "evidence": [
-              "H1:zone#2",
               "prior_week_low",
-              "H1:zone#5"
+              "H1:zone#5",
+              "prior_month_close",
+              "D1:EMA21"
             ],
-            "hi": 3334759,
-            "kinds": "ZONE+PRIOR_LOW+ZONE",
-            "lo": 3287000,
-            "state": "TESTED",
-            "strength": 9.219,
+            "hi": 3337488,
+            "kinds": "PRIOR_LOW+ZONE+PRIOR_CLOSE+MA",
+            "lo": 3306200,
+            "state": "UNTESTED",
+            "strength": 8.205,
             "tfs": "D1+H1"
           },
           {
@@ -4073,13 +3852,14 @@
               "D1:SMA50",
               "W1:SMA10",
               "H1:zone#4",
-              "D1:zone#12"
+              "D1:zone#12",
+              "H1:zone#2"
             ],
-            "hi": 3290684,
-            "kinds": "MA+MA+ZONE+ZONE",
+            "hi": 3295800,
+            "kinds": "MA+MA+ZONE+ZONE+ZONE",
             "lo": 3230179,
-            "state": "UNTESTED",
-            "strength": 11.268,
+            "state": "TESTED",
+            "strength": 14.929,
             "tfs": "W1+D1+H1"
           },
           {
@@ -4215,41 +3995,21 @@
               "prior_day_high",
               "prior_week_close",
               "D1:zone#3",
-              "W1:zone#2"
+              "W1:zone#2",
+              "prior_month_high",
+              "prior_week_high",
+              "D1:SMA200",
+              "D1:zone#9"
             ],
             "hi": 4043500,
-            "kinds": "PRIOR_LOW+PRIOR_CLOSE+MA+GAP_EDGE+PRIOR_HIGH+PRIOR_CLOSE+ZONE+ZONE",
+            "kinds": "PRIOR_LOW+PRIOR_CLOSE+MA+GAP_EDGE+PRIOR_HIGH+PRIOR_CLOSE+ZONE+ZONE+PRIOR_HIGH+PRIOR_HIGH+MA+ZONE",
             "lo": 3775800,
             "state": "FLIPPED",
-            "strength": 20.399,
+            "strength": 32.142,
             "tfs": "W1+D1"
           }
         ],
         "resistances_nearest": [
-          {
-            "evidence": [
-              "prior_month_high",
-              "prior_week_high",
-              "D1:SMA200"
-            ],
-            "hi": 3900662,
-            "kinds": "PRIOR_HIGH+PRIOR_HIGH+MA",
-            "lo": 3868300,
-            "state": "UNTESTED",
-            "strength": 5.008,
-            "tfs": "D1"
-          },
-          {
-            "evidence": [
-              "D1:zone#9"
-            ],
-            "hi": 4018414,
-            "kinds": "ZONE",
-            "lo": 3936300,
-            "state": "BROKEN",
-            "strength": 6.735,
-            "tfs": "D1"
-          },
           {
             "evidence": [
               "D1:zone#2"
@@ -4382,41 +4142,21 @@
               "prior_day_high",
               "prior_week_close",
               "D1:zone#3",
-              "W1:zone#2"
+              "W1:zone#2",
+              "prior_month_high",
+              "prior_week_high",
+              "D1:SMA200",
+              "D1:zone#9"
             ],
             "hi": 4043500,
-            "kinds": "PRIOR_LOW+PRIOR_CLOSE+MA+GAP_EDGE+PRIOR_HIGH+PRIOR_CLOSE+ZONE+ZONE",
+            "kinds": "PRIOR_LOW+PRIOR_CLOSE+MA+GAP_EDGE+PRIOR_HIGH+PRIOR_CLOSE+ZONE+ZONE+PRIOR_HIGH+PRIOR_HIGH+MA+ZONE",
             "lo": 3775800,
             "state": "FLIPPED",
-            "strength": 20.399,
+            "strength": 32.142,
             "tfs": "W1+D1"
           }
         ],
         "resistances_nearest": [
-          {
-            "evidence": [
-              "prior_month_high",
-              "prior_week_high",
-              "D1:SMA200"
-            ],
-            "hi": 3900662,
-            "kinds": "PRIOR_HIGH+PRIOR_HIGH+MA",
-            "lo": 3868300,
-            "state": "UNTESTED",
-            "strength": 5.008,
-            "tfs": "D1"
-          },
-          {
-            "evidence": [
-              "D1:zone#9"
-            ],
-            "hi": 4018414,
-            "kinds": "ZONE",
-            "lo": 3936300,
-            "state": "BROKEN",
-            "strength": 6.735,
-            "tfs": "D1"
-          },
           {
             "evidence": [
               "D1:zone#2"
@@ -4568,39 +4308,19 @@
               "prior_day_high",
               "prior_week_close",
               "D1:zone#3",
-              "W1:zone#2"
-            ],
-            "hi": 4043500,
-            "kinds": "GAP_EDGE+ZONE+PRIOR_HIGH+PRIOR_CLOSE+ZONE+ZONE",
-            "lo": 3797100,
-            "state": "FLIPPED",
-            "strength": 20.229,
-            "tfs": "W1+D1+H1"
-          },
-          {
-            "evidence": [
+              "W1:zone#2",
               "prior_month_high",
               "H1:zone#4",
               "prior_week_high",
-              "D1:SMA200"
-            ],
-            "hi": 3900662,
-            "kinds": "PRIOR_HIGH+ZONE+PRIOR_HIGH+MA",
-            "lo": 3868300,
-            "state": "UNTESTED",
-            "strength": 8.75,
-            "tfs": "D1+H1"
-          },
-          {
-            "evidence": [
+              "D1:SMA200",
               "D1:zone#9"
             ],
-            "hi": 4018414,
-            "kinds": "ZONE",
-            "lo": 3936300,
-            "state": "BROKEN",
-            "strength": 6.735,
-            "tfs": "D1"
+            "hi": 4043500,
+            "kinds": "GAP_EDGE+ZONE+PRIOR_HIGH+PRIOR_CLOSE+ZONE+ZONE+PRIOR_HIGH+ZONE+PRIOR_HIGH+MA+ZONE",
+            "lo": 3797100,
+            "state": "FLIPPED",
+            "strength": 35.714,
+            "tfs": "W1+D1+H1"
           },
           {
             "evidence": [
@@ -4684,26 +4404,16 @@
           },
           {
             "evidence": [
+              "D1:zone#7",
+              "prior_month_low",
               "H1:zone#2"
             ],
             "hi": 3475241,
-            "kinds": "ZONE",
-            "lo": 3458800,
-            "state": "UNTESTED",
-            "strength": 2.943,
-            "tfs": "H1"
-          },
-          {
-            "evidence": [
-              "D1:zone#7",
-              "prior_month_low"
-            ],
-            "hi": 3458800,
-            "kinds": "ZONE+PRIOR_LOW",
+            "kinds": "ZONE+PRIOR_LOW+ZONE",
             "lo": 3372400,
             "state": "TESTED",
-            "strength": 6.674,
-            "tfs": "D1"
+            "strength": 9.617,
+            "tfs": "D1+H1"
           },
           {
             "evidence": [
@@ -4736,25 +4446,6 @@
         "inside": [
           {
             "evidence": [
-              "prior_day_low",
-              "prior_day_close",
-              "D1:SMA150",
-              "gap_up_2026-10-09_upper",
-              "H1:zone#1",
-              "prior_day_high",
-              "prior_week_close",
-              "D1:zone#3",
-              "W1:zone#2"
-            ],
-            "hi": 4043500,
-            "kinds": "PRIOR_LOW+PRIOR_CLOSE+MA+GAP_EDGE+ZONE+PRIOR_HIGH+PRIOR_CLOSE+ZONE+ZONE",
-            "lo": 3775800,
-            "state": "FLIPPED",
-            "strength": 24.729,
-            "tfs": "W1+D1+H1"
-          },
-          {
-            "evidence": [
               "D1:zone#8",
               "prior_week_low",
               "H1:zone#3",
@@ -4762,41 +4453,40 @@
               "H1:zone#0",
               "D1:EMA10",
               "gap_up_2026-10-09_lower",
-              "W1:SMA30"
+              "W1:SMA30",
+              "prior_day_low",
+              "prior_day_close",
+              "D1:SMA150"
             ],
             "hi": 3781699,
-            "kinds": "ZONE+PRIOR_LOW+ZONE+MA+ZONE+MA+GAP_EDGE+MA",
+            "kinds": "ZONE+PRIOR_LOW+ZONE+MA+ZONE+MA+GAP_EDGE+MA+PRIOR_LOW+PRIOR_CLOSE+MA",
             "lo": 3640200,
             "state": "TESTED",
-            "strength": 22.879,
+            "strength": 27.379,
             "tfs": "W1+D1+H1"
           }
         ],
         "resistances_nearest": [
           {
             "evidence": [
+              "gap_up_2026-10-09_upper",
+              "H1:zone#1",
+              "prior_day_high",
+              "prior_week_close",
+              "D1:zone#3",
+              "W1:zone#2",
               "prior_month_high",
               "H1:zone#4",
               "prior_week_high",
-              "D1:SMA200"
-            ],
-            "hi": 3900662,
-            "kinds": "PRIOR_HIGH+ZONE+PRIOR_HIGH+MA",
-            "lo": 3868300,
-            "state": "UNTESTED",
-            "strength": 8.75,
-            "tfs": "D1+H1"
-          },
-          {
-            "evidence": [
+              "D1:SMA200",
               "D1:zone#9"
             ],
-            "hi": 4018414,
-            "kinds": "ZONE",
-            "lo": 3936300,
-            "state": "BROKEN",
-            "strength": 6.735,
-            "tfs": "D1"
+            "hi": 4043500,
+            "kinds": "GAP_EDGE+ZONE+PRIOR_HIGH+PRIOR_CLOSE+ZONE+ZONE+PRIOR_HIGH+ZONE+PRIOR_HIGH+MA+ZONE",
+            "lo": 3797100,
+            "state": "FLIPPED",
+            "strength": 35.714,
+            "tfs": "W1+D1+H1"
           },
           {
             "evidence": [
