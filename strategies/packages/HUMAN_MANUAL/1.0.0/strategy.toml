@@ -3,8 +3,10 @@
 # the runner opens its lots from a NEW_ENTRY command (candidate <instr>:HUMAN_MANUAL@1.0.0:CMD-<id>:DAYS:1,
 # its lot id always with the #account suffix, so no scan candidate moves) and manages them by SWING_PM_V4 —
 # the person's stop line is H, raised only; breakeven, trail and protective exits. A playbook the person
-# chose (PB_PULL / PB_BRK) runs that playbook's zone machine (the host's id-keyed grant). Kept ACTIVE in
-# every release set: a lot pinned to it holds its version in the set (packages.rs membership gates).
+# chose (PB_PULL / PB_BRK) only manages the lot (the host's id-keyed grant: its raises, trail and
+# protective exits); the system adds no risk to it - no pyramid, zone or absorption add - and every add
+# is the person's own command (lead 2026-10-18). Kept ACTIVE in every release set: a lot pinned to it
+# holds its version in the set (packages.rs membership gates).
 
 [identity]
 strategy_id = "HUMAN_MANUAL"

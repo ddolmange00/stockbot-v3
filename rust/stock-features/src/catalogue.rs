@@ -655,6 +655,14 @@ pub const CATALOGUE: &[ColumnSpec] = &[
         "FLOW-1018 §1-8: the held lot's instrument's judged STRUCTURE.SETUPS names a breakout-family pair (A* · E5 · B1 · B2) that fired, its E over the lot's average and its X over the lot's stop",
     ),
     col(
+        "held_absorb_fired",
+        Bool,
+        Kernel,
+        "structure_setups",
+        &[],
+        "FLOW-1018 §1-5 rule 4: the held lot's instrument's judged STRUCTURE.SETUPS names F4_ADVERSE_ABSORB_RECLAIM fired - the absorption reclaim confirmed (its quality gate the judge's)",
+    ),
+    col(
         "adverse_reduce_filing",
         Bool,
         Kernel,

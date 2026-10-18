@@ -14040,6 +14040,16 @@ impl Runner {
                     capital_actions,
                     new_risk_block,
                     add_blocks,
+                    freeze_filings: self
+                        .manage
+                        .lots()
+                        .filter(|lot| lot.account().account_id() == account)
+                        .filter_map(|lot| {
+                            self.lot_freezes
+                                .get(lot.position_id())
+                                .map(|freeze| (lot.position_id().to_owned(), freeze.filing.clone()))
+                        })
+                        .collect(),
                     cash_available: Some(read.view.cash_available),
                     buy_commission: Some(buy_commission),
                     capital_base: exposure

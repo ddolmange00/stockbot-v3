@@ -755,6 +755,21 @@ pub struct LadderRung {
     /// buy or bought — `limit − stop` at its request ([`PositionState::human_budget_delta`]).
     /// `None` for every system rung.
     human_risk: Option<Price>,
+    /// FLOW-1018 §1-5: an absorption add ([`crate::PositionEvent::AbsorbAddRequested`]) — the
+    /// filing it answers and the stop's floor it was asked over ([`AbsorbMark`]); `None` for every
+    /// other rung.
+    absorb: Option<AbsorbMark>,
+}
+
+/// What an absorption add's rung keeps of its grant (FLOW-1018 §1-5): the filing it answers and
+/// the reclaim's floor the stop stood at or over when it was asked — the safety block's lines.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AbsorbMark {
+    /// The reduce filing.
+    pub filing: String,
+    /// The reclaim's floor.
+    pub floor: Price,
 }
 
 /// Untrusted shape of [`LadderRung`]; only reachable through `TryFrom`.
@@ -775,6 +790,10 @@ struct LadderRungWire {
     /// stored before it reads and writes byte for byte as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     human_risk: Option<Price>,
+    /// An absorption add's mark; left out for every other rung, so every rung stored before it
+    /// reads and writes byte for byte as it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    absorb: Option<AbsorbMark>,
 }
 
 /// Whether a rung belongs to the plan frozen when its lot opened (generation 0).
@@ -794,6 +813,7 @@ impl From<LadderRung> for LadderRungWire {
             order: rung.order,
             generation: rung.generation,
             human_risk: rung.human_risk,
+            absorb: rung.absorb,
         }
     }
 }
@@ -811,7 +831,8 @@ impl TryFrom<LadderRungWire> for LadderRung {
             wire.order,
         )?
         .in_generation(wire.generation)
-        .with_human_risk(wire.human_risk))
+        .with_human_risk(wire.human_risk)
+        .with_absorb(wire.absorb))
     }
 }
 
@@ -897,6 +918,7 @@ impl LadderRung {
             order: None,
             generation: 0,
             human_risk: None,
+            absorb: None,
         })
     }
 
@@ -925,6 +947,16 @@ impl LadderRung {
     /// The same rung carrying a person's add's per-share raise (`None`: a system rung).
     pub(crate) fn with_human_risk(self, human_risk: Option<Price>) -> LadderRung {
         LadderRung { human_risk, ..self }
+    }
+
+    /// An absorption add's mark (FLOW-1018 §1-5); `None` for every other rung.
+    pub const fn absorb(&self) -> Option<&AbsorbMark> {
+        self.absorb.as_ref()
+    }
+
+    /// The same rung carrying an absorption add's mark.
+    pub(crate) fn with_absorb(self, absorb: Option<AbsorbMark>) -> LadderRung {
+        LadderRung { absorb, ..self }
     }
 
     /// Ladder or pyramid.
@@ -1723,9 +1755,16 @@ impl PlannedLadder {
         // leg" the next one halves. A person's add (`human_risk`) is none of the
         // system's: its price and size are the person's, within the 1R they raised
         // and above the stop (lead 6e 10-15).
+        // An absorption add (`absorb`) is none of the pyramid's chain either: it buys back a trim
+        // under the average (FLOW-1018 §1-5), by its own block.
         let pyramid: Vec<&LadderRung> = rungs
             .iter()
-            .filter(|r| r.kind == RungKind::Pyramid && r.counts_as_add() && r.human_risk.is_none())
+            .filter(|r| {
+                r.kind == RungKind::Pyramid
+                    && r.counts_as_add()
+                    && r.human_risk.is_none()
+                    && r.absorb.is_none()
+            })
             .collect();
         if pyramid.len() > MAX_PYRAMID_ADDS {
             return Err(PositionError::invalid_field(
@@ -2133,9 +2172,21 @@ impl LadderRung {
                 "a rung's re-based trigger is not a positive price",
             ));
         }
+        // An absorption add's floor moves with the stop it bounds (rounded up, as the stop).
+        let absorb = self
+            .absorb
+            .as_ref()
+            .map(|mark| -> Result<AbsorbMark, PositionError> {
+                Ok(AbsorbMark {
+                    filing: mark.filing.clone(),
+                    floor: factor.price(mark.floor, RoundMode::Up)?,
+                })
+            })
+            .transpose()?;
         if self.status != RungStatus::Planned {
             return Ok(LadderRung {
                 trigger_price,
+                absorb,
                 ..self.clone()
             });
         }
@@ -2144,12 +2195,14 @@ impl LadderRung {
             LadderRung {
                 trigger_price,
                 planned_qty: Qty::new(planned, 0)?,
+                absorb,
                 ..self.clone()
             }
         } else {
             LadderRung {
                 trigger_price,
                 status: RungStatus::Discarded,
+                absorb,
                 ..self.clone()
             }
         })
@@ -2909,9 +2962,12 @@ impl PositionState {
                     if rung.counts_as_add() && rung.human_risk().is_none() {
                         adds_taken = adds_taken.saturating_add(1);
                     }
+                    // An absorption add bought back trimmed shares: no leg the next system add
+                    // halves.
                     if let Some(order) = rung.order()
                         && rung.filled_qty() > 0
                         && rung.human_risk().is_none()
+                        && rung.absorb().is_none()
                     {
                         last_add_qty = Some(current(order.order_id(), rung.filled_qty()));
                     }
@@ -3232,6 +3288,21 @@ impl PositionState {
         self.rebases
             .iter()
             .any(|rebase| rebase.prior_orders.contains(order_id))
+    }
+
+    /// FLOW-1018 §1-5 rule 4: the shares this lot's sell order `order_id` sold, on today's basis
+    /// (an order is in the shares of its own day, LIVE-12 — [`PositionState::order_basis_factor`]),
+    /// and whether it is done — nothing of it left working; `None` for an order this lot did not
+    /// sell with.
+    pub fn sold_now(&self, order_id: &OrderId) -> Option<(Qty, bool)> {
+        let exit = self.exit_orders.get(order_id)?;
+        let filled = exit.filled().raw();
+        let sold = self
+            .order_basis_factor(order_id)
+            .and_then(|factor| factor.shares(filled))
+            .map_or(filled, |(kept, _)| kept);
+        let done = exit.filled().raw().saturating_add(exit.cancelled().raw()) >= exit.qty().raw();
+        Some((Qty::new(sold, 0).ok()?, done))
     }
 
     /// The share factor from `order_id`'s basis to the lot's current one: the product

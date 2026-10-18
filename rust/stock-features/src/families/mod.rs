@@ -212,6 +212,7 @@ pub(crate) fn make(name: &str, ctx: &Ctx<'_>, subjects: &[Subject]) -> Option<Ve
         "disclosure_freeze" => disclosure::disclosure_freeze,
         "adverse_reduce_filing" => disclosure::adverse_reduce_filing,
         "held_brk_setup_fired" => discovery::held_brk_setup_fired,
+        "held_absorb_fired" => discovery::held_absorb_fired,
         "breakout_detector" => discovery::breakout_detector,
         "setup_pair_live" => discovery::setup_pair_live,
         "in_starter_band" => starter::in_starter_band,

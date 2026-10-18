@@ -127,6 +127,7 @@ const CATEGORIES: [(&str, &[&str]); 12] = [
             "pm_zone_reject",
             "pm_mom_day_low",
             "pm_overheat_tighten",
+            "pm_absorb_floor",
             "pm_invalid_brk_b2",
             "pm_invalid_rev_r2",
             "pm_invalid_mom_m2",
@@ -144,6 +145,7 @@ const CATEGORIES: [(&str, &[&str]); 12] = [
             "zone_breakout",
             "zone_retest",
             "held_breakout_setup",
+            "absorb_reclaim",
         ],
     ),
     // A held lot's zone event record (`composition/manage.rs` `ZoneMark`, CODEMAP A5).
@@ -1099,7 +1101,8 @@ mod tests {
         // CODEMAP A5: every add trigger reads as a `pm_add` category (its `PM_ADD_` once), a zone
         // event as a `zone_event`, a holding revision's kind as a `revision`.
         use stock_strategy::playbook::pm::{
-            AddTrigger, HELD_BREAKOUT_ADD_CODE, ZONE_ADD_BREAKOUT_CODE, ZONE_ADD_RETEST_CODE,
+            ABSORB_ADD_CODE, AddTrigger, HELD_BREAKOUT_ADD_CODE, ZONE_ADD_BREAKOUT_CODE,
+            ZONE_ADD_RETEST_CODE,
         };
         for code in [
             AddTrigger::PullbackHighBreak.code(),
@@ -1108,6 +1111,7 @@ mod tests {
             ZONE_ADD_BREAKOUT_CODE,
             ZONE_ADD_RETEST_CODE,
             HELD_BREAKOUT_ADD_CODE,
+            ABSORB_ADD_CODE,
         ] {
             let trigger = code.strip_prefix("PM_ADD_").expect("an add code");
             let json = number_json(&number(

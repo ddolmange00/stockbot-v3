@@ -231,6 +231,37 @@ measure = ["pm_events"]
 legacy = true
 
 [[reason]]
+code = "PM_ADD_ABSORB_RECLAIM"
+ko = "흡수 반등 추가 요청 — 축소로 판 주식 이하, 손절 위·동결 1R 안, 공시당 한 번(즉흥 물타기의 반대)"
+detail = "FLOW-1018 §1-5 규칙 4: 축소 체결 ∧ F4 흡수 반등 발화 — 손절을 반등 바닥으로 먼저 올린 뒤"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+
+[[reason]]
+code = "PM_ABSORB_FLOOR"
+ko = "흡수 반등 추가 전 손절을 반등 바닥(F4 의 X − 쿠션)으로 올림 — 올리기만"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+
+[[reason]]
+code = "absorb_add_at_or_under_stop"
+ko = "흡수 반등 추가 거절 — 가격이 지금 손절 이하"
+kind = "refuse"
+severity = "info"
+measure = ["pm_events"]
+name_exempt = "PyramidRefusal 닫힌 어휘 철자 — 형제 pyramid_near_stop 과 같은 소문자(FLOW-1018 §1-5)"
+
+[[reason]]
+code = "absorb_add_over_initial_r"
+ko = "흡수 반등 추가 거절 — 판 주식 안에서도 열린 위험이 동결 1R 을 넘거나 1주도 못 삼"
+kind = "refuse"
+severity = "info"
+measure = ["pm_events"]
+name_exempt = "PyramidRefusal 닫힌 어휘 철자 — 형제 pyramid_lifts_average_over_stop 과 같은 소문자(FLOW-1018 §1-5)"
+
+[[reason]]
 code = "PM_ADD_HELD_BREAKOUT_SETUP"
 ko = "보유 종목의 돌파 계열 셋업 재발화 — 불타기 요청(불타기 가드 그대로)"
 detail = "FLOW-1018 §1-8: STRUCTURE.SETUPS 의 A*·E5·B1·B2 쌍이 발화하고 E > 평단 ∧ X > 손절"

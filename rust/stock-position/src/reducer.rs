@@ -309,6 +309,14 @@ fn apply_mechanical(
             order_id,
             ..
         } => on_human_add_requested(state, rung_id, *limit, *qty, order_id),
+        PositionEvent::AbsorbAddRequested {
+            rung_id,
+            limit,
+            qty,
+            order_id,
+            grant,
+            ..
+        } => on_absorb_add_requested(state, rung_id, (*limit, *qty), order_id, grant),
         PositionEvent::CancelRequested { order_id, .. } => {
             on_cancel_requested(state, order_id, ReapTrigger::PlanInvalidated)
         }
@@ -1671,6 +1679,159 @@ fn on_human_add_requested(
             .with_initial_risk_1r(budget),
         vec![intent],
         ReasonCode::TrancheAdded,
+    ))
+}
+
+/// An absorption add ([`PositionEvent::AbsorbAddRequested`], FLOW-1018 §1-5): every new-risk
+/// refusal of an add, then its own lines — its price over the stop in force
+/// ([`Invariant::BelowInvalidation`]), the stop at or over the grant's floor, at most the shares
+/// the trim sold, and the add's whole fill keeping the lot's open risk within the frozen 1R
+/// ([`Invariant::RiskBudgetFixed`]). Its rung carries the grant's filing and floor
+/// ([`crate::AbsorbMark`]) for the safety block; the 1R does not move.
+fn on_absorb_add_requested(
+    state: &PositionState,
+    rung_id: &RungId,
+    (limit, qty): (Price, Qty),
+    order_id: &OrderId,
+    grant: &crate::AbsorbGrant,
+) -> Result<Mechanical, PositionError> {
+    refuse_if_closed(state)?;
+    refuse_if_unknown(state)?;
+    refuse_if_unknown_buy(state)?;
+    if state.kill() == KillState::Engaged {
+        return Err(PositionError::InvariantViolated(
+            Invariant::KillNewRiskBlocked,
+        ));
+    }
+    if state.phase() == PositionPhase::Exiting {
+        return Err(PositionError::InvariantViolated(
+            Invariant::ExitNewRiskBlocked,
+        ));
+    }
+    refuse_known_order_id(state, order_id)?;
+    if state.sleeve() != Sleeve::Swing {
+        return Err(PositionError::invalid_field(
+            "absorb_add.sleeve",
+            "only a SWING lot takes an add",
+        ));
+    }
+    let stop = state.stop().ok_or_else(|| {
+        PositionError::invalid_field(
+            "absorb_add.stop",
+            "an add is held to a stop the lot must have",
+        )
+    })?;
+    whole_shares_positive("absorb_add.qty", qty)?;
+    if limit.scale() != state.avg_price().scale() || grant.floor.scale() != limit.scale() {
+        return Err(PositionError::ScaleMismatch("absorb_add.limit"));
+    }
+    if state.qty().raw() <= 0 {
+        return Err(PositionError::invalid_field(
+            "absorb_add.held",
+            "a lot holding no share takes no add",
+        ));
+    }
+    let book = state.pyramid_book().ok_or_else(|| {
+        PositionError::invalid_field(
+            "absorb_add.base",
+            "a lot opened by its fill has no order recording its base",
+        )
+    })?;
+    if book.plan_live {
+        return Err(PositionError::UnplannedAdd(
+            "the plan's entry, main entry and ladder legs are finished before an add".to_owned(),
+        ));
+    }
+    if book.add_live {
+        return Err(PositionError::UnplannedAdd(
+            "an add is still live; one add at a time".to_owned(),
+        ));
+    }
+    if book.adds_taken as usize >= crate::state::MAX_PYRAMID_ADDS {
+        return Err(PositionError::UnplannedAdd(
+            "three adds already (STRATEGY.md §7-1 최대 3회)".to_owned(),
+        ));
+    }
+    if stop.raw() >= limit.raw() {
+        return Err(PositionError::InvariantViolated(
+            Invariant::BelowInvalidation,
+        ));
+    }
+    // The stop is raised to the reclaim's floor first, never lowered to make room (AGENTS §2).
+    if stop.raw() < grant.floor.raw() {
+        return Err(PositionError::invalid_field(
+            "absorb_add.floor",
+            "the stop stands under the reclaim's floor: it is raised there before the add",
+        ));
+    }
+    // Its cap: what the trim sold, on today's basis, the trim done.
+    let (sold, done) = state.sold_now(&grant.trim).ok_or_else(|| {
+        PositionError::invalid_field("absorb_add.trim", "the grant names no sell of this lot")
+    })?;
+    if !done {
+        return Err(PositionError::invalid_field(
+            "absorb_add.trim",
+            "the trim still works: the add waits for it to end",
+        ));
+    }
+    if qty.raw() > sold.raw() {
+        return Err(PositionError::invalid_field(
+            "absorb_add.qty",
+            "an absorption add buys back at most the shares the trim sold",
+        ));
+    }
+    // Once a filing: no other absorption add of it live or bought.
+    if state.ladder().rungs().iter().any(|rung| {
+        rung.counts_as_add()
+            && rung
+                .absorb()
+                .is_some_and(|mark| mark.filing == grant.filing)
+    }) {
+        return Err(PositionError::UnplannedAdd(
+            "an absorption add already answered this filing".to_owned(),
+        ));
+    }
+    // The whole fill at the limit: the open risk `cost' − stop × qty'` within the frozen 1R.
+    let new_qty = state
+        .qty()
+        .raw()
+        .checked_add(qty.raw())
+        .ok_or(PositionError::Overflow("absorb_add.new_qty"))?;
+    let add_cost = checked_mul_qty_price("absorb_add.add_cost", qty, limit)?;
+    let new_cost = state
+        .cost_basis()
+        .raw()
+        .checked_add(add_cost.raw())
+        .ok_or(PositionError::Overflow("absorb_add.new_cost"))?;
+    let floor_value = i128::from(stop.raw()) * i128::from(new_qty);
+    if i128::from(new_cost) - floor_value > i128::from(state.initial_risk_1r().raw()) {
+        return Err(PositionError::InvariantViolated(Invariant::RiskBudgetFixed));
+    }
+    let rung = LadderRung::new(rung_id.clone(), RungKind::Pyramid, limit, qty)?
+        .with_absorb(Some(crate::AbsorbMark {
+            filing: grant.filing.clone(),
+            floor: grant.floor,
+        }))
+        .with_order(
+            OrderProgress::submitted(order_id.clone(), qty)?,
+            RungStatus::Working,
+        );
+    let ladder = state.ladder().appended(rung)?;
+    let reservation = state
+        .reservation()
+        .extended_for_order(qty)?
+        .armed_for_submission()?;
+    let intent = PositionIntent::order(
+        Side::Buy,
+        qty,
+        Some(limit),
+        Purpose::Add,
+        Some(rung_id.clone()),
+    )?;
+    Ok((
+        state.with_ladder(ladder).with_reservation(reservation),
+        vec![intent],
+        ReasonCode::AbsorbAdded,
     ))
 }
 

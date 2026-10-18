@@ -151,6 +151,15 @@ family = "ladder"
 name_exempt = "stock-position ReasonCode 닫힌 어휘 — 형제 코드(RUNG_REARMED 등)와 같은 철자"
 
 [[reason]]
+code = "ABSORB_ADDED"
+ko = "흡수 반등 추가 — 축소로 판 주식 이하를 손절 위에서 다시 삼(1R 동결, 공시당 한 번)"
+detail = "FLOW-1018 §1-5: F4 흡수 반등 확인 뒤, 손절 ≥ 반등 바닥, 열린 위험 ≤ 동결 1R — 즉흥 물타기의 반대"
+kind = "record"
+severity = "notice"
+measure = ["pm_events"]
+name_exempt = "reducer ReasonCode 철자 — 형제 TP1_GUARD_SET · TRANCHE_ADDED 와 같은 이름 규칙"
+
+[[reason]]
 code = "TP1_GUARD_SET"
 ko = "TP1 첫 닿음 — 물량 절반의 손절선을 TP1 − 0.3·ATR 에(TP1 guard, 매도 없음)"
 detail = "FLOW-1018 §1-7: 한 로트 안의 두 번째 손절선 — 그 절반은 선 아래로 되돌아오면 보호 매도, 나머지는 로트 손절·구조 관리"

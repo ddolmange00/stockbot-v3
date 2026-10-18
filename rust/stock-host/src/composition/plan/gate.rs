@@ -342,6 +342,7 @@ impl Family for EntryCtx<'_> {
             | "pyramid_size_notional_cap"
             | "pyramid_sizing_refused"
             | "pyramid_cash_short"
+            | "absorb_add_request"
             | "plan_rungs_open" => truth(|_, _| Ok(false)),
             _ => None,
         }

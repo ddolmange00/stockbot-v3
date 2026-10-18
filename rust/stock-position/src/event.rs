@@ -123,6 +123,21 @@ impl BrokerTruth {
     }
 }
 
+/// What an absorption add answers ([`PositionEvent::AbsorbAddRequested`], FLOW-1018 §1-5): the
+/// reduce filing the lot trimmed a third on, the sell order of that trim — the reducer reads the
+/// shares it sold on today's basis (the most the add buys back, never more than the lot held
+/// before the filing) and that it is done — and the absorption reclaim's floor, the stop's lowest
+/// place when the add is asked.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct AbsorbGrant {
+    /// The filing (its receipt or accession number).
+    pub filing: String,
+    /// The trim of `filing`: this lot's sell order.
+    pub trim: OrderId,
+    /// The reclaim's floor: the F4 setup's invalidation less the cushion, on the tick grid.
+    pub floor: Price,
+}
+
 /// Everything that can move a position.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum PositionEvent {
@@ -319,6 +334,31 @@ pub enum PositionEvent {
         /// Idempotent order id the runtime assigns (`IMP-CODE-RULES` §7).
         order_id: OrderId,
     },
+    /// FLOW-1018 §1-5 (G-10, lead 10-18): the absorption add — a playbook lot that trimmed a
+    /// third on a reduce filing, and whose instrument's absorption reclaim (F4) fired since, buys
+    /// back at most the shares the trim sold, its order already sent. The one system add allowed
+    /// under the average, by its own invariant block, never by a pyramid's or a person's: its
+    /// price over the stop in force ([`crate::Invariant::BelowInvalidation`]), the stop already
+    /// at or over the reclaim's floor (raised to it, never lowered to make room — `AGENTS.md`
+    /// §2), at most the trim's sold shares, and the 1R frozen: the add's whole fill keeps the
+    /// lot's open risk within it ([`crate::Invariant::RiskBudgetFixed`]). Every new-risk
+    /// refusal of an add applies (a kill, a full exit in force, an unknown buy or recovery, one
+    /// add at a time, the plan finished first, three adds). A structure confirmed, a risk cap,
+    /// once a filing: the opposite of an impulsive average-down.
+    AbsorbAddRequested {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// The new rung's id; unique in the plan.
+        rung_id: RungId,
+        /// The order's limit (the decision price).
+        limit: Price,
+        /// Shares the order is sent for.
+        qty: Qty,
+        /// Idempotent order id the runtime assigns (`IMP-CODE-RULES` §7).
+        order_id: OrderId,
+        /// What the add answers ([`AbsorbGrant`]).
+        grant: AbsorbGrant,
+    },
     /// A `PLANNED` rung is written off before any order was sent for it
     /// ([`crate::RungStatus::Discarded`]). Nothing is cancelled or released:
     /// the rung held a conditional claim only.
@@ -478,6 +518,7 @@ impl PositionEvent {
             | PositionEvent::AddRequested { ordering, .. }
             | PositionEvent::PyramidRequested { ordering, .. }
             | PositionEvent::HumanAddRequested { ordering, .. }
+            | PositionEvent::AbsorbAddRequested { ordering, .. }
             | PositionEvent::RungDiscarded { ordering, .. }
             | PositionEvent::RungRearmed { ordering, .. }
             | PositionEvent::LadderRevised { ordering, .. }
@@ -508,6 +549,7 @@ impl PositionEvent {
             PositionEvent::AddRequested { .. } => "ADD_REQUESTED",
             PositionEvent::PyramidRequested { .. } => "PYRAMID_REQUESTED",
             PositionEvent::HumanAddRequested { .. } => "HUMAN_ADD_REQUESTED",
+            PositionEvent::AbsorbAddRequested { .. } => "ABSORB_ADD_REQUESTED",
             PositionEvent::RungDiscarded { .. } => "RUNG_DISCARDED",
             PositionEvent::RungRearmed { .. } => "RUNG_REARMED",
             PositionEvent::LadderRevised { .. } => "LADDER_REVISED",

@@ -305,6 +305,38 @@ pub fn average_cap(inputs: &PyramidInputs) -> Result<i64, PositionError> {
     i64::try_from(room / step).map_err(|_| PositionError::Overflow("pyramid.average_cap"))
 }
 
+/// FLOW-1018 §1-5 (lead 10-18): the absorption add's shares at `inputs.mark` over the stop in
+/// force — at most `sold` (the trim's sold shares: it buys back, never past the lot before the
+/// filing) and at most what keeps the lot's open risk `cost' − stop × qty'` within the frozen 1R,
+/// `⌊(1R − (cost − stop × held)) ÷ (mark − stop)⌋`; 0 when the mark is not over the stop or no
+/// room is left.
+///
+/// # Errors
+///
+/// Scale mismatches and arithmetic overflow.
+pub fn absorb_add_qty(inputs: &PyramidInputs, sold: i64) -> Result<i64, PositionError> {
+    let scale = inputs.mark.scale();
+    if inputs.current_stop.scale() != scale
+        || inputs.cost_basis.scale() != scale
+        || inputs.risk_1r.scale() != scale
+    {
+        return Err(PositionError::ScaleMismatch("pyramid.absorb_add_qty"));
+    }
+    let stop = i128::from(inputs.current_stop.raw());
+    let step = i128::from(inputs.mark.raw()) - stop;
+    if step <= 0 || sold <= 0 {
+        return Ok(0);
+    }
+    let open =
+        (i128::from(inputs.cost_basis.raw()) - stop * i128::from(inputs.qty_open.raw())).max(0);
+    let room = i128::from(inputs.risk_1r.raw()) - open;
+    if room <= 0 {
+        return Ok(0);
+    }
+    i64::try_from((room / step).min(i128::from(sold)))
+        .map_err(|_| PositionError::Overflow("pyramid.absorb_add_qty"))
+}
+
 /// §7-1b's size and stop check, shared by both adds: the previous leg × the size ratio, at
 /// least one share, and the stop the add brings under its price.
 ///
@@ -473,6 +505,19 @@ mod tests {
             adds_taken: 0,
             lean: None,
         }
+    }
+
+    /// FLOW-1018 §1-5: the absorption add's shares — 100 held at cost 1,000,000 (average
+    /// 10,000), 1R 50,000; the stop 9,600 under the 9,800 price leaves `1,000,000 − 960,000 =
+    /// 40,000` open, room 10,000 at 200 a share: 50, held to the trim's 33; none at the stop, none
+    /// when the open risk is past the 1R.
+    #[test]
+    fn the_absorption_add_buys_back_within_the_trim_and_the_1r() {
+        assert_eq!(absorb_add_qty(&add_inputs(9_600, 9_800), 33).unwrap(), 33);
+        assert_eq!(absorb_add_qty(&add_inputs(9_600, 9_800), 100).unwrap(), 50);
+        assert_eq!(absorb_add_qty(&add_inputs(9_800, 9_800), 33).unwrap(), 0);
+        assert_eq!(absorb_add_qty(&add_inputs(9_000, 9_800), 33).unwrap(), 0);
+        assert_eq!(absorb_add_qty(&add_inputs(9_600, 9_800), 0).unwrap(), 0);
     }
 
     fn add_facts(close: i64) -> LadderAddFacts {
