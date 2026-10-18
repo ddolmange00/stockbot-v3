@@ -10894,6 +10894,26 @@ impl ManageMemory {
                 dropped.push("human_tp");
             }
         }
+        // FLOW-1018 §1-7 '프로필' (G2 safety audit 2 MED 2): the strong band's episode, floor and
+        // passed lows, the surge's prices, the rebuy watch's — moved, or dropped and named.
+        if let Some(band) = &self.band {
+            memory.band = band.rebased(&opt);
+            if memory.band.is_none() {
+                dropped.push("band");
+            }
+        }
+        if let Some(surge) = &self.day_surge {
+            memory.day_surge = surge.rebased(&opt);
+            if memory.day_surge.is_none() {
+                dropped.push("day_surge");
+            }
+        }
+        if let Some(rebuy) = &self.rebuy {
+            memory.rebuy = rebuy.rebased(&opt);
+            if memory.rebuy.is_none() {
+                dropped.push("rebuy");
+            }
+        }
         Ok((memory, dropped))
     }
 }

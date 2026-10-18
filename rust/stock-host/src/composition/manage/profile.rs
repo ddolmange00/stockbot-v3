@@ -79,9 +79,25 @@ use stock_stream::facts::NormalizedFact;
 
 use super::{
     BarStore, CapabilityId, Cause, ManageError, ManageOutput, ManagedLot, STRUCTURE_CONFLUENCE,
-    TruthView, Work, ZONE_TP_MIN_STRENGTH_MILLI, actionable, entry_cushion, fact_event_id,
-    readable_bars, tape_error,
+    TruthView, Work, ZONE_TP_MIN_STRENGTH_MILLI, actionable, before_rebase, entry_cushion,
+    fact_event_id, readable_bars, tape_error,
 };
+
+/// The lot's readable `tf` bars on its basis (G2 safety audit 2 MED 2): [`readable_bars`] less
+/// every bar that ended before the lot's latest capital action took effect — a judged bar, the
+/// prior close and the volume history never mix the old basis with the new.
+fn lot_lane(
+    lot: &ManagedLot,
+    bars: &BarStore,
+    tf: Timeframe,
+    scale: u8,
+    now: i64,
+) -> Vec<(Bar, i64)> {
+    readable_bars(bars, lot.instrument(), tf, scale, now)
+        .into_iter()
+        .filter(|(_, end)| !before_rebase(lot, *end))
+        .collect()
+}
 
 /// A held playbook lot's profile (module doc).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,6 +258,55 @@ pub(super) struct SurgeMemory {
     pub(super) part_taken: bool,
 }
 
+impl BandMemory {
+    /// Every price re-based by `opt` (G2 safety audit 2 MED 2): the watched band, the passed
+    /// lows, the breakout floor; the last judged bar (display) is dropped — its volume and close
+    /// are the old basis's. `None` when a price cannot be priced on the new basis.
+    pub(super) fn rebased(&self, opt: &dyn Fn(Price) -> Option<Price>) -> Option<BandMemory> {
+        let watch = match &self.watch {
+            Some(watch) => Some(BandWatch {
+                lo: opt(watch.lo)?,
+                hi: opt(watch.hi)?,
+                ..watch.clone()
+            }),
+            None => None,
+        };
+        let passed = self
+            .passed
+            .iter()
+            .map(|low| opt(*low))
+            .collect::<Option<Vec<_>>>()?;
+        let breakout_floor = match self.breakout_floor {
+            Some(floor) => Some(opt(floor)?),
+            None => None,
+        };
+        Some(BandMemory {
+            watch,
+            last: None,
+            passed,
+            breakout_floor,
+            ..self.clone()
+        })
+    }
+}
+
+impl SurgeMemory {
+    /// Every price re-based by `opt` (the closes, the base, the ATR); `None` when one cannot be.
+    pub(super) fn rebased(&self, opt: &dyn Fn(Price) -> Option<Price>) -> Option<SurgeMemory> {
+        let base = match self.base {
+            Some(base) => Some(opt(base)?),
+            None => None,
+        };
+        Some(SurgeMemory {
+            close: opt(self.close)?,
+            prior_close: opt(self.prior_close)?,
+            base,
+            atr: opt(self.atr)?,
+            ..self.clone()
+        })
+    }
+}
+
 /// The rebuy watch a swing lot leaves at a rejection's take-profit (module doc).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -272,6 +337,26 @@ pub(super) struct RebuyWatch {
     pub(super) band_hi: Price,
     /// When the watch was left, UTC ns.
     pub(super) armed_at_ns: i64,
+}
+
+impl RebuyWatch {
+    /// Every price re-based by `opt` (G2 safety audit 2 MED 2): the exit's, the support's, the
+    /// floor, the band's; `None` when one cannot be.
+    pub(super) fn rebased(&self, opt: &dyn Fn(Price) -> Option<Price>) -> Option<RebuyWatch> {
+        let option = |price: Option<Price>| match price {
+            Some(price) => opt(price).map(Some),
+            None => Some(None),
+        };
+        Some(RebuyWatch {
+            exit_price: opt(self.exit_price)?,
+            support_lo: option(self.support_lo)?,
+            support_hi: option(self.support_hi)?,
+            floor: option(self.floor)?,
+            band_lo: opt(self.band_lo)?,
+            band_hi: opt(self.band_hi)?,
+            ..self.clone()
+        })
+    }
 }
 
 /// `YYYYMMDD` of a date.
@@ -445,7 +530,7 @@ pub(super) fn observe_profile(
 fn prior_d1_close(lot: &ManagedLot, bars: &BarStore, scale: u8, now: i64) -> Option<Price> {
     let tz = market_tz(lot.market());
     let today = local_datetime(now, tz).date_naive();
-    readable_bars(bars, lot.instrument(), Timeframe::D1, scale, now)
+    lot_lane(lot, bars, Timeframe::D1, scale, now)
         .iter()
         .rev()
         .find(|(_, end)| local_datetime(*end, tz).date_naive() < today)
@@ -516,7 +601,7 @@ fn judgment_tf(
     match profile {
         TradeProfile::Day => Timeframe::M15,
         TradeProfile::Swing => {
-            let h1 = readable_bars(bars, lot.instrument(), Timeframe::H1, scale, now)
+            let h1 = lot_lane(lot, bars, Timeframe::H1, scale, now)
                 .iter()
                 .any(|(_, end)| *end > first);
             if h1 { Timeframe::H1 } else { Timeframe::D1 }
@@ -656,7 +741,7 @@ pub(super) fn observe_band(
             .map_err(|_| ManageError::Internal("a band watch of no timeframe"))?,
         None => judgment_tf(lot, profile, bars, (scale, first, now)),
     };
-    let lane = readable_bars(bars, lot.instrument(), tf, scale, now);
+    let lane = lot_lane(lot, bars, tf, scale, now);
     let Some(((bar, end), before)) = lane.split_last() else {
         return Ok(());
     };
@@ -1025,12 +1110,11 @@ pub(super) fn rebuy_gate(
         return None;
     }
     if let Some(floor) = watch.floor {
-        let closes: Vec<Price> =
-            readable_bars(bars, lot.instrument(), Timeframe::D1, floor.scale(), now)
-                .into_iter()
-                .filter(|(_, end)| day_of(local_datetime(*end, tz).date_naive()) > watch.exit_day)
-                .map(|(bar, _)| bar.close())
-                .collect();
+        let closes: Vec<Price> = lot_lane(lot, bars, Timeframe::D1, floor.scale(), now)
+            .into_iter()
+            .filter(|(_, end)| day_of(local_datetime(*end, tz).date_naive()) > watch.exit_day)
+            .map(|(bar, _)| bar.close())
+            .collect();
         if rebuy_support_broken(&closes, floor) {
             return None;
         }
@@ -1041,4 +1125,105 @@ pub(super) fn rebuy_gate(
         until_day: watch.until_day,
         lot_id: lot.lot_id.as_str().to_owned(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(raw: i64) -> Price {
+        Price::new(raw, 0).expect("price")
+    }
+
+    /// G2 safety audit 2 MED 2: a capital action moves every price the profile memories hold —
+    /// a 1:2 split halves them, a 5:1 consolidation multiplies them by five — the band's watch,
+    /// passed lows and floor, the surge's closes, base and ATR, the rebuy watch's prices; the
+    /// band's last judged bar (the old basis's volume and close) is dropped; a price the new
+    /// basis cannot carry drops the memory (the caller names it).
+    #[test]
+    fn the_profile_memories_move_with_a_split_and_a_consolidation() {
+        let band = BandMemory {
+            watch: Some(BandWatch {
+                lo: p(10_000),
+                hi: p(10_400),
+                strength_milli: 5_000,
+                id: Some("res1".to_owned()),
+                tf: "M15".to_owned(),
+                touched_end_ns: 9,
+                unclear: false,
+            }),
+            last_judged_end_ns: Some(9),
+            last: Some(BandJudged {
+                verdict: "UNCLEAR".to_owned(),
+                tf: "M15".to_owned(),
+                basis: Some("VOLUME".to_owned()),
+                why: None,
+                bar_end_ns: 9,
+                close: p(10_200),
+                lo: p(10_000),
+                hi: p(10_400),
+                volume: 1_000,
+                volume_mean: Some(900),
+                cvd_delta: None,
+            }),
+            passed: vec![p(9_000)],
+            breakout_floor: Some(p(9_800)),
+            ..BandMemory::default()
+        };
+        let surge = SurgeMemory {
+            at_ns: 5,
+            close: p(12_000),
+            prior_close: p(10_000),
+            base: Some(p(10_000)),
+            atr: p(400),
+            part_taken: false,
+        };
+        let rebuy = RebuyWatch {
+            exit_price: p(10_800),
+            exit_day: 20_261_016,
+            until_day: 20_261_023,
+            support_lo: Some(p(9_600)),
+            support_hi: Some(p(9_900)),
+            support_source: Some("SUPPORT_BAND".to_owned()),
+            floor: Some(p(9_500)),
+            grade: "A".to_owned(),
+            band_lo: p(11_000),
+            band_hi: p(11_200),
+            armed_at_ns: 7,
+        };
+        let split = |price: Price| Price::new(price.raw() / 2, price.scale()).ok();
+        let merge = |price: Price| Price::new(price.raw() * 5, price.scale()).ok();
+        let halved = band.rebased(&split).expect("halved");
+        let watch = halved.watch.as_ref().expect("the watch");
+        assert_eq!((watch.lo, watch.hi), (p(5_000), p(5_200)));
+        assert_eq!(
+            (halved.passed.clone(), halved.breakout_floor),
+            (vec![p(4_500)], Some(p(4_900)))
+        );
+        assert_eq!(halved.last, None, "the old basis's last bar is dropped");
+        assert_eq!(halved.last_judged_end_ns, Some(9));
+        let five = band.rebased(&merge).expect("consolidated");
+        assert_eq!(five.breakout_floor, Some(p(49_000)));
+        let surge_half = surge.rebased(&split).expect("halved");
+        assert_eq!(
+            (
+                surge_half.close,
+                surge_half.prior_close,
+                surge_half.base,
+                surge_half.atr
+            ),
+            (p(6_000), p(5_000), Some(p(5_000)), p(200))
+        );
+        assert_eq!(surge.rebased(&merge).expect("five").atr, p(2_000));
+        let rebuy_half = rebuy.rebased(&split).expect("halved");
+        assert_eq!(
+            (rebuy_half.exit_price, rebuy_half.floor, rebuy_half.band_hi),
+            (p(5_400), Some(p(4_750)), p(5_600))
+        );
+        assert_eq!(rebuy.rebased(&merge).expect("five").exit_price, p(54_000));
+        let refuse = |_: Price| None;
+        assert_eq!(band.rebased(&refuse), None);
+        assert_eq!(surge.rebased(&refuse), None);
+        assert_eq!(rebuy.rebased(&refuse), None);
+    }
 }
