@@ -116,9 +116,9 @@ The constraints come from three places:
 - `B` = `bars_view_panel(stage)`: the rebuilt raw lane on the same ledger. The current US `corporate_actions`, `break_verdicts` and `symbol_master` generations are copied byte for byte into the stage root first, and their generations are recorded.
 - `A*`, `B*` = `bars_daily_panel`: the stored closes behind each view.
 
-Read in symbol chunks (default 400, stopping if free memory falls below 2.5 GB). A chunk the binding refuses is retried one symbol at a time, and the refused symbol becomes `VIEW_REFUSED`.
+Read in symbol chunks (`--parity-chunk`, default 200: four panels of 200 lanes × ~2,545 sessions held as Python lists at once), stopping if free memory falls below 2.5 GB. `A` is read over the whole lane to `T`, because readers see the whole lane and the seam metric needs the bar after the rebuilt span. `B` is read over its own span. A chunk the binding refuses is retried one symbol at a time, and the refused symbol becomes `VIEW_REFUSED`.
 
-**Shared sessions** `S` = sessions where `A`'s bar source is `yfinance_adjusted_history` and `B` has a bar. For consecutive `d[k-1]`, `d[k]` in `S`:
+**Shared sessions** `S` = sessions where `A`'s bar source is `yfinance_adjusted_history` and `B` has a bar. A session KIS states as no trade has no bar in either view (rule 6 drops volume-0 rows), so the panel's `d1_sessions.no_trade` list of the stage read is used instead: those sessions count as covered and are reported as `no_trade_covered`. For consecutive `d[k-1]`, `d[k]` in `S`:
 
 ```
 rA = A(k)/A(k-1)    rB = B(k)/B(k-1)    s = rB / rA
@@ -131,9 +131,9 @@ tol = 0.002 + 1e-4 * (1/A*(k-1) + 1/A*(k) + 1/B*(k-1) + 1/B*(k))   # 0.2 % + two
 |---|---|---|
 | agree | `abs(log s) <= log(1 + tol)` | — |
 | `BAR_VALUE` | a run of up to 3 disagreeing steps whose product agrees, so one or two bars differ and the level returns | yes, when there are more than `max(3, 0.2 % of shared)` such sessions |
-| `YAHOO_DIVIDEND` | no multiplier step on either side (`mA`, `mB` within 1e-5), `0.94 <= s < 1 - tol`. Yahoo carries a dividend factor the ledger cannot undo. | no (listed): `B` is the policy basis |
+| `YAHOO_DIVIDEND` | no multiplier step on either side (`mA`, `mB` within 1e-5), `0.955 <= s < 1 - tol` (a quarterly dividend up to 4.5 %). Yahoo carries a dividend factor the ledger cannot undo. | no (listed): `B` is the policy basis |
 | `DIVIDEND_UNDO_RESIDUE` | `mA` steps, `mB` does not, `abs(s - 1) <= 0.06`. The view undid a ledger dividend from Yahoo that Yahoo stated differently, or never applied (JBIO 10-11). | no (listed) |
-| `LEDGER_GAP` | no multiplier step, `s` outside `[0.94, 1 + tol]`, and `1/s` within 1 % of a simple ratio other than 1 (p:1 or 1:q up to 1,000, or p:q both up to 20). Yahoo adjusted a capital action the ledger does not hold. | **FAIL**. `1/s` = the split factor hint, goes to `confirm` |
+| `LEDGER_GAP` | no multiplier step, `abs(log s) >= -log 0.955`, and `1/s` within 1 % of a simple ratio other than 1 (p:1 or 1:q up to 1,000, or p:q both up to 25; 21:20 is a 5 % stock dividend). Yahoo adjusted a capital action the ledger does not hold. | **FAIL**. `1/s` = the split factor hint, goes to `confirm` |
 | `CAPITAL_FACTOR_MISMATCH` | `mB` steps (a ledger capital factor on the raw lane) and the returns still disagree | **FAIL** |
 | `DISAGREE` | anything else: a small step up with no ledger action, a non-simple large step, or a dividend undo over 6 % | **FAIL** |
 
@@ -148,12 +148,12 @@ A capital action inside the shared range moves only `mB`: on `A` the view undoes
   - Only `PASS` lanes are ever committed.
   - The summary is `CLEAN` when no lane is `FAIL` or `VIEW_REFUSED`. `INSUFFICIENT` and `NOT_FETCHED` lanes are not failures of the rebuild: they are listed and stay as they are.
 - **Trading-input change** per lane, reported, not a gate:
-  - `level_change_window`: the largest `abs(q(d)/q(last) - 1)` over shared sessions inside the runner window (the last 756 XNYS sessions before `T`), with `q = B/A`. This is how far readers' back-adjusted prices move.
+  - `level_change_window`: the largest `abs(q(d) * k - 1)` over shared sessions inside the runner window (the last 756 XNYS sessions before `T`), with `q = B/A` and `k` = the view multiplier of `A`'s first bar after the rebuilt span when that bar is raw (exact when no action falls on that session; `k = 1` when nothing follows). This is how far readers' back-adjusted prices move. When the next bar is another migrated source (`kis_us_daily_history`), actions inside that stretch are unknown to this comparison and the metric is not given.
   - `level_change_all`: the same over every shared session.
   - `turnover_gained`: sessions that gain a traded value (`DEGRADED` to `HEALTHY` rows, which `healthy_fact` gates read).
   - `volume_ratio_median` of `B` over `A`.
   - Cuts and pending flags added or removed in `B`'s span.
-  - `seam_now` vs `seam_after`: the return across the lane's current Yahoo-to-raw seam, now, against raw-to-raw after the switch. Audit 2026-10-11 found the seam breaks the view introduces at Yahoo seams; the switch removes them.
+  - `seam_now` vs `seam_raw`: the view return across the lane's current Yahoo-to-raw seam, against the stored raw-to-raw return the switched lane will have there (before any factor at the seam session). The 2026-10-11 seam audit found breaks the view introduces at Yahoo seams; the switch removes them.
 - **Outputs** under `data/state/us_d1_rebuild/parity/<T>/`:
   - `lanes.parquet`, one row per planned instrument;
   - `steps.parquet`, one row per disagreeing step, with the stored closes `confirm` needs;
@@ -161,12 +161,16 @@ A capital action inside the shared range moves only `mB`: on `A` the view undoes
 
 ## 7. The gated switch
 
-`commit --parity <dir>` refuses, exit 1 with nothing written, unless:
+`commit` (newest parity directory, or `--parity-dir`) refuses, exit 1 with nothing written, unless:
 - `summary.json` names the current rule version and the stage digest of the stage lake it will read;
 - the live `corporate_actions`, `break_verdicts` and `symbol_master` US generations equal the ones parity read. A ledger commit in between means parity runs again (about half an hour);
 - the summary is `CLEAN`, or `--only-passed` is given. Either way only `PASS` lanes are written, and every other lane stays as read today.
 
-Every row is rechecked against the live Yahoo-top set at commit time. A key that changed since parity is skipped and counted. The commit is not part of the fetch task: it is a separate install step that runs after the lead has read the summary.
+Every row is rechecked against the live Yahoo-top set at commit time. A key that changed since parity is skipped and counted. The commit is not part of the fetch task: it is a separate install step that runs after the lead has read the summary. `--dry-run` plans each partition through the same Rust call with `write=False` and records corrections, carried rows, MISSING markers, coverage days and changed keys per month, without writing.
+
+Two consequences:
+- **Carried keys.** Merge rule 2 compares `open`…`close`, `volume`, `turnover` and `quality`. Where KIS gives no `tamt` on an old row (so `DEGRADED`, no turnover, like Yahoo) and prices and volume match, the row is a re-observation, not a correction. The key keeps Yahoo `r0` as its value, with source `yfinance_adjusted_history`, while equal in value. Each partition reports `carried`, and such keys stay Yahoo-top by source.
+- **Rule 7 is per partition.** A MISSING marker removes a Yahoo row only where the same partition holds a raw correction of that lane. A month in which KIS returns no row at all for a lane leaves its Yahoo rows read; the commit counts those.
 
 ## 8. Call budget
 
@@ -182,8 +186,8 @@ Every row is rechecked against the live Yahoo-top set at commit time. A key that
 1. The release wheel must hold `bars_snapshot_commit`. The parity also needs `bars_view_panel` and `bars_daily_panel`, which the installed wheel already has.
 2. One-off task A, `scripts\ops\bin\oneoff-rebuild-us-d1.cmd`, in this order: `probe` (exit 6 stops) → `plan` → `fetch` (two keys) → `stage` → `parity` → `confirm`. Every step stops the task on a failure exit. Remove the task when it ends.
 3. The lead reads `parity/<T>/summary.json`. If `confirm` wrote candidates: `python -m stockbot_io.jobs.commit_fact_check_actions --market US --csv <confirm csv> --lake-root data\lake\canonical`, dry-run first, then `--apply` after review. Then rerun `stage`, `parity` and `confirm`. `fetch` resumes and calls nothing new.
-4. One-off task B, `scripts\ops\bin\oneoff-rebuild-us-d1-switch.cmd`, runs `commit --only-passed` against the newest parity directory, needs no keys, and runs outside the US session.
-5. Check: rerun `parity` and expect 0 shared sessions for committed lanes, because their keys are no longer Yahoo-top. A desk chart of one switched dividend payer and one split name should show the series continuous across the old seam.
+4. One-off task B, `scripts\ops\bin\oneoff-rebuild-us-d1-switch.cmd`, runs `commit --only-passed` against the newest parity directory, needs no keys, and runs outside the US session: first with no argument (`--dry-run`, read the per-month counts in the log), then with `write`.
+5. Check: rerun `plan` and `parity`. Committed lanes should have no Yahoo-top keys left except the `carried` ones. A desk chart of one switched dividend payer and one split name should show the series continuous across the old seam.
 6. Clean up: `fetch/` and `stage/` once the owner has seen the switch. The lake holds the rows, and the lineage holds the page digests.
 
 ## 10. Unknown until the key run
@@ -196,3 +200,15 @@ Every row is rechecked against the live Yahoo-top set at commit time. A key that
 - What `MODP=1` adjusts (splits only, or dividends too).
 - KIS history across ticker changes (the history of a reused ticker). `IDENTITY_CHANGE` verdicts apply to both lanes alike.
 - The share of lanes the ledger gap fails. It is expected to be large among small caps (massive_ca alone shows 660 reverse-split names in two years).
+- Whether a second key file exists. `KIS_QUOTE_2_*` is the SB-42 namespace. When the names are absent, `fetch` uses slot 1 alone and says so in the log.
+- Tickers reused across securities can resolve to different ledger ids for `A` (lane end 2026-10) and `B` (stage lane end). That shows as a FAIL: the right direction, but its cause is identity, not KIS.
+
+## 11. Verification in this unit
+
+- No Rust changed, so there are no cargo lines.
+- Windows, `C:\stock\venv-dev`, offline:
+  - `tests/unit/test_d1_rebuild_parity.py`: the rule on synthetic lanes.
+  - `tests/unit/test_rebuild_us_d1.py`: probe → plan → fetch (two keys, and slot 1 alone) → stage → parity through the installed `bars_view_panel` → gate refusals → commit → reader view and PIT → confirm, plus `plan_month`, `copy_current` and `fetch_range`.
+  - Without `bars_snapshot_commit` in the installed wheel, the commit test runs through `bars_snapshot` + `lake_commit_bars` (the same Rust merge). On the release wheel it runs the real call.
+  - `tests/unit/test_pykrx_containment.py`.
+- Regression on the provider's other users (`test_backfill_us_daily`, `test_backfill_us_values`, `test_d1_session_key_writers`, `test_lake_key_reads`, `test_stockbot_io_benchmarks`, `test_stockbot_io_benchmark_backfill`): 24 failed / 17 passed / 2 skipped with this unit's provider, and the same with HEAD's. All 24 failures are bindings missing from the installed wheel (`bars_benchmark_view`, `bars_snapshot_commit`, `lake_rows_key_set`, `rows_snapshot_commit`).
