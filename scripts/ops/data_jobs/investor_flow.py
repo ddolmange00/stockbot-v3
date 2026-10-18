@@ -275,8 +275,25 @@ def _us_universe(
     return out
 
 
-def _screener_sectors(data_root: Path, now: datetime) -> tuple[dict[str, str] | None, str | None, str | None]:
+def _screener_sectors(
+    data_root: Path, now: datetime, open_reference: bool = False
+) -> tuple[dict[str, str] | None, str | None, str | None]:
     from stockbot.markets.us.sources.us_sector_provider import load_us_sectors
+
+    if open_reference:  # T4.12: the day's SEC SIC sectors (analysis_universe --us-reference open)
+        from zoneinfo import ZoneInfo
+
+        from stockbot.markets.us.sources.us_open_reference import (
+            OPEN_CACHE_FILE,
+            load_open_us_sectors,
+        )
+
+        today = now.astimezone(ZoneInfo("America/New_York")).strftime("%Y%m%d")
+        try:
+            sector_map = load_open_us_sectors(data_root / "us" / "observe" / "universe", today_yyyymmdd=today)
+        except Exception as exc:
+            return None, None, f"SEC SIC 섹터 당일 캐시 없음({OPEN_CACHE_FILE}) — 섹터별 합 생략({type(exc).__name__})"
+        return {s: r.sector for s, r in sector_map.rows.items() if r.sector}, f"{OPEN_CACHE_FILE}(당일 캐시)", None
 
     def no_new_call(url: str) -> str:
         raise OSError("당일 스크리너 캐시 없음 — 새 콜 금지")
@@ -342,6 +359,7 @@ def run_us(
     data_root: Path, fetch_all: Callable[[str], Mapping[str, Any]], now: datetime,
     settle_minutes: int, log: Callable[[str], None],
     runner_universe: Callable[[], tuple[str | None, list[str]]] = rd.runner_universe_us,
+    open_reference: bool = False,
 ) -> int:
     sessions = rd.completed_sessions("US", now, settle_minutes=settle_minutes)
     if not sessions:
@@ -360,7 +378,7 @@ def run_us(
     if not rows:
         log(f"FINRA {trade_date} 행 없음 — 아직 게시 전일 수 있다")
         return rd.EXIT_SOURCE
-    sectors, sector_source, sector_reason = _screener_sectors(data_root, now)
+    sectors, sector_source, sector_reason = _screener_sectors(data_root, now, open_reference)
     held = rd.held_symbols(data_root)
     log(held.describe())
     document = build_us_document(rows, trade_date, _us_universe(data_root, runner_universe, held), sectors, sector_source, sector_reason, now)
@@ -381,6 +399,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--symbols", default="", help="추가 종목(쉼표)")
     parser.add_argument("--max-symbols", type=int, default=1000, help="종목 상한(계좌 종목 먼저 · 넘친 수는 로그)")
     parser.add_argument("--settle-minutes", type=int, default=150)
+    parser.add_argument(
+        "--us-reference", choices=("nasdaq", "open"), default="nasdaq",
+        help="미장 섹터별 합의 섹터: nasdaq = NASDAQ 스크리너 당일 캐시(기본) · open = SEC SIC 당일 캐시"
+        "(us_open_reference.json, T4.12 — 전환 설치 단계에서)",
+    )
     return parser
 
 
@@ -415,7 +438,8 @@ def _run(
             from stockbot.markets.us.sources.finra_short import FinraShortClient
 
             finra_fetch = FinraShortClient().fetch_regsho_all
-        return run_us(data_root, finra_fetch, moment, args.settle_minutes, log, runner_universe)
+        return run_us(data_root, finra_fetch, moment, args.settle_minutes, log, runner_universe,
+                      open_reference=args.us_reference == "open")
     if client is None:
         if not args.env_file or not Path(args.env_file).is_file():
             log(f"시세 키 파일이 없다({args.env_file or '지정 없음'}) — KIS_QUOTE_* 없이는 국장 수급을 받지 못한다")

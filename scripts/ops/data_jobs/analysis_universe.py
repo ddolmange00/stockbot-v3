@@ -522,6 +522,9 @@ def open_reference_rows(
     caps = uo.cap_readings(universe, session, closes, counts, cik_of=cik_of, names=names) if session else {}
     rows = uo.sector_reference_rows(sectors, as_of_date=today_et.isoformat(), ingested_at_ns=ingested_at_ns)
     rows += uo.cap_reference_rows(caps, ingested_at_ns=ingested_at_ns)
+    # The screener cache's readers (investor_flow, us_market_daily) read the day's values here.
+    uo.write_open_cache(data_root / "us" / "observe" / "universe", sectors, caps,
+                        fetched_date=today_et.strftime("%Y%m%d"), session=session, written_at=now)
     tally: Counter[str] = Counter()
     for reading in sectors.values():
         tally["open_sector_known" if reading.sector else f"open_sector_unknown_{(reading.cause or '?').split(':')[0].lower()}"] += 1

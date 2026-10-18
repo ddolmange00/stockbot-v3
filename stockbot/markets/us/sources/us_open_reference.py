@@ -1171,6 +1171,77 @@ def build_open_etp_master(listings: Iterable[KisListing], *, source_date: str, f
     )
 
 
+# ── the screener-shaped day cache (``--us-reference open``) ─────────────────────────────────
+
+#: Beside ``nasdaq_screener.json`` in ``<US observe>/universe``: the day's SEC SIC sectors and caps for the
+#: readers of the screener cache (``investor_flow``, ``us_market_daily``) — overwritten each run, never
+#: accumulated; the lake rows are the record.
+OPEN_CACHE_FILE = "us_open_reference.json"
+OPEN_CACHE_SCHEMA = "us_open_reference_cache.v1"
+
+
+def write_open_cache(
+    universe_dir: Path,
+    sectors: Mapping[str, SectorReading],
+    caps: Mapping[str, CapReading],
+    *,
+    fetched_date: str,
+    session: str | None,
+    written_at: datetime,
+) -> Path:
+    """Write the day cache (``fetched_date`` = ``YYYYMMDD``, the US/Eastern day of the run); every row
+    carries its sector and cap or their causes."""
+    from stockbot.shared.utils.atomic_json import write_json
+
+    rows = []
+    for symbol in sorted(set(sectors) | set(caps)):
+        sector, cap = sectors.get(symbol), caps.get(symbol)
+        rows.append({
+            "symbol": symbol,
+            "sector": (sector.sector if sector else None) or "",
+            "industry": (sector.sic_description if sector else None) or "",
+            "sic": sector.sic if sector else None,
+            "sector_cause": sector.cause if sector else CAUSE_FILER_NOT_READ,
+            "marketCap": cap.market_cap_usd if cap else None,
+            "cap_cause": cap.cause if cap else None,
+        })
+    path = universe_dir / OPEN_CACHE_FILE
+    universe_dir.mkdir(parents=True, exist_ok=True)
+    write_json(path, {
+        "schema": OPEN_CACHE_SCHEMA, "source": f"{SRC_SECTOR}+{SRC_CAP}", "fetched_date": fetched_date,
+        "cap_session": session, "written_at_utc": written_at.astimezone(UTC).isoformat(), "rows": rows,
+    })
+    return path
+
+
+def load_open_us_sectors(cache_dir: Path, *, today_yyyymmdd: str | None = None) -> Any:
+    """The day cache as ``us_sector_provider.UsSectorMap`` (the screener cache's readers take it unchanged);
+    no network. A cache of another day, or none, raises :class:`OpenReferenceError` (a ``ValueError``)."""
+    from stockbot.markets.us.sources.us_sector_provider import UsSectorMap, UsSectorRow
+
+    path = cache_dir / OPEN_CACHE_FILE
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise OpenReferenceError(f"{path}: {exc}") from exc
+    if not isinstance(doc, dict) or doc.get("schema") != OPEN_CACHE_SCHEMA:
+        raise OpenReferenceError(f"{path}: schema is not {OPEN_CACHE_SCHEMA}")
+    if today_yyyymmdd is not None and str(doc.get("fetched_date")) != today_yyyymmdd:
+        raise OpenReferenceError(f"{path}: the cache is of {doc.get('fetched_date')}, not {today_yyyymmdd}")
+    rows = {}
+    for row in doc.get("rows") or []:
+        cap = row.get("marketCap")
+        cap = float(cap) if isinstance(cap, (int, float)) and not isinstance(cap, bool) and cap > 0 else None
+        symbol = str(row.get("symbol") or "").upper()
+        if symbol:
+            rows[symbol] = UsSectorRow(symbol=symbol, sector=str(row.get("sector") or ""), market_cap_usd=cap,
+                                       industry=str(row.get("industry") or ""))
+    with_sector = sum(1 for r in rows.values() if r.sector)
+    counts = {"fetched": len(rows), "parsed": len(rows), "with_sector": with_sector, "blank_sector": len(rows) - with_sector,
+              "with_cap": sum(1 for r in rows.values() if r.market_cap_usd is not None), "source": doc.get("source")}
+    return UsSectorMap(rows=rows, counts=counts)
+
+
 # ── delisting evidence (the P4 mirror) ──────────────────────────────────────────────────────
 
 #: ``stock_migrate::us_daily::WITHDRAWAL_FORMS`` — the forms that end a listing.
@@ -1229,6 +1300,7 @@ def cik_lookup(cik_map: Mapping[str, Any], symbols: Iterable[str]) -> dict[str, 
 
 
 __all__ = [
+    "OPEN_CACHE_FILE",
     "SRC_CAP",
     "SRC_SECTOR",
     "WITHDRAWAL_FORMS",
@@ -1259,6 +1331,7 @@ __all__ = [
     "latest_filer_reads",
     "latest_session",
     "liveness",
+    "load_open_us_sectors",
     "load_sic_table",
     "market_sessions",
     "non_common_kind",
@@ -1271,4 +1344,5 @@ __all__ = [
     "split_after",
     "wavg_from_compact_docs",
     "wavg_from_rows",
+    "write_open_cache",
 ]

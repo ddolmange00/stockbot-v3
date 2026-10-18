@@ -180,3 +180,21 @@ def test_a_kis_built_master_is_staged_under_its_own_source_id(us_root: Path, mon
     finally:
         conn.close()
     assert sources == {"kis_overseas_master"}
+
+
+def test_the_open_run_leaves_a_day_cache_the_screener_cache_readers_take(us_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from stockbot.markets.us.sources import us_open_reference as uo
+
+    monkeypatch.setattr(us_sector_provider, "load_us_sectors", lambda **_: pytest.fail("no screener"))
+    assert analysis_universe.main(["--market", "US", "--data-root", str(us_root), "--no-compute", "--no-network",
+                                   "--us-reference", "open"], now=NOW) == 0
+    universe = us_root / "us" / "observe" / "universe"
+    loaded = uo.load_open_us_sectors(universe, today_yyyymmdd="20261017")
+    assert loaded.rows["AAA"].sector == "Technology" and loaded.rows["AAA"].market_cap_usd == pytest.approx(1.25e10)
+    assert loaded.rows["BBB"].sector == "" and loaded.rows["BBB"].market_cap_usd is None
+    assert loaded.counts["source"] == "sec_sic_sector+sec_shares_kis_close"
+    with pytest.raises(ValueError, match="not 20261018"):
+        uo.load_open_us_sectors(universe, today_yyyymmdd="20261018")
+    investor_flow = _load("investor_flow")
+    sectors, source, reason = investor_flow._screener_sectors(us_root, NOW, open_reference=True)
+    assert (sectors, source, reason) == ({"AAA": "Technology"}, "us_open_reference.json(당일 캐시)", None)
