@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """KIS 국내 일봉/분봉 read-only probe — 이력 확장 전 미확인 3건을 실측으로 닫는다.
 
-배경: 분석 경로(`trade/application/produce_kr_company_analysis.py`)가 일봉을 1콜(180일)만
+배경: 당시 분석 경로(구 Python 생산자, 2026-10-18 Rust `stock-analysis company-kr` 로 대체)가 일봉을 1콜(180일)만
 받아 실물 ChartSeries 가 정확히 100봉에서 잘려 있다(data/observe/chart_series/*.json).
 100 이라는 딱 떨어지는 수는 "요청 기간"이 아니라 "TR 레코드 캡"을 시사하지만, 캡·페이징·정렬은
 추정 대상이 아니라 실측 대상이다(원칙 A).

@@ -87,6 +87,8 @@ pub struct InstrumentReads {
     live_state: Option<PathBuf>,
     /// The intraday flow panel's decoded partitions ([`flow_intraday::FlowCache`]).
     flow: Arc<flow_intraday::FlowCache>,
+    /// The chart CVD pane's session deltas ([`chart::cvd::DeltaCache`]).
+    deltas: Arc<chart::cvd::DeltaCache>,
 }
 
 impl InstrumentReads {
@@ -98,6 +100,7 @@ impl InstrumentReads {
             intraday: Arc::new(chart::IntradayCache::default()),
             live_state: None,
             flow: Arc::new(flow_intraday::FlowCache::default()),
+            deltas: Arc::new(chart::cvd::DeltaCache::default()),
         }
     }
 
@@ -275,6 +278,16 @@ impl InstrumentReads {
     /// The intraday flow panel's partition cache.
     pub fn flow_cache(&self) -> &flow_intraday::FlowCache {
         &self.flow
+    }
+
+    /// The collector's state directory (the first `--runtime-state`), if the server was given one.
+    pub fn live_state(&self) -> Option<&Path> {
+        self.live_state.as_deref()
+    }
+
+    /// The chart CVD pane's session-delta cache.
+    pub(crate) fn deltas(&self) -> &chart::cvd::DeltaCache {
+        &self.deltas
     }
 
     /// Warms the month index of both markets in the background (`serve`
@@ -498,6 +511,7 @@ async fn chart_route(
                 ext,
                 before,
                 avwap_anchor,
+                Some(&flow_intraday::flow_lake(store)),
             )
             .map(|answer| chart::setups::join_runner(answer, store.runtime_config(), &inst))
         },

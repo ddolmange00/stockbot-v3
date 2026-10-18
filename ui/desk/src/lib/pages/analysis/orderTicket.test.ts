@@ -247,7 +247,6 @@ describe('호가 한 칸(서버 tick.prev · tick.next 그대로)', () => {
     expect(sameDecimal('412.58', '412.5')).toBe(false);
   });
 });
-});
 
 describe('추가 매수(ADD, §9-3)', () => {
   const add: Draft = { ...buy, add: true, limit: '72000', qty: '5' };

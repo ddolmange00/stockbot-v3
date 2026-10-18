@@ -1,0 +1,120 @@
+/** `ui.lists.v1` 가드(DESK-1018 §3.7 C9) — 세 목록, 공통 칸, 사유 문장, 이동, 옛 판(null + 사유), 종목 묶기 · 오늘 빠짐. */
+import { describe, expect, it } from 'vitest';
+import { bySymbol, droppedToday, parseLists } from './lists';
+
+const why = (text: string, code = 'NOT_READY') => ({ code, text });
+
+function row(candidate: string, symbol: string, list: 'WATCH' | 'CANDIDATE', extra: Record<string, unknown> = {}) {
+  return {
+    candidate_id: candidate,
+    instrument_id: symbol,
+    symbol,
+    name: symbol === '005930' ? '삼성전자' : 'SK하이닉스',
+    strategy_id: 'kr_swing_v1',
+    list,
+    entry_state: list === 'WATCH' ? 'WATCH' : 'ARMED',
+    score_basis: 'PREVIEW',
+    first_filter: 'UNJUDGED',
+    first_filter_blank_reason: why('첫 거르개 판정을 아직 내지 않음'),
+    scenario_id: `sc-${candidate}`,
+    scenario_revision: 1,
+    playbook: 'PB_PULL',
+    grade: 'A',
+    c_ppm: null,
+    c_ppm_blank_reason: { code: 'NOT_READY', text: '미리보기 점수를 아직 계산하지 않음', cause: { owner: 'lists', code: 'LISTS_PREVIEW_NOT_COMPUTED', args: {} } },
+    p_ppm: 720_000,
+    s_ppm: 550_000,
+    coverage_s_ppm: 800_000,
+    story_context: 'BREAKOUT',
+    arm_distance_atr_ppm: null,
+    arm_distance_atr_ppm_blank_reason: why('진입 커널이 무장선 거리를 아직 내지 않음'),
+    entry: '71000',
+    structure_floor: '69000',
+    stop: '68500',
+    entry_distance_bp: 140,
+    stop_distance_bp: -350,
+    expires_at: '2026-10-23T06:30:00.000000Z',
+    since: '2026-10-16T00:30:00.000000Z',
+    published_at: '2026-10-16T05:00:00.000000Z',
+    latest_alert: { kind: 'CANDIDATE_ARMED', tier: 3, tier_code: 'CANDIDATE', at: '2026-10-16T00:40:00.000000Z', muted: false },
+    flags: [{ code: 'INVEST_CAUTION', text: '투자주의', blocks: false, observed_at: '2026-10-15' }],
+    quote: { price: '70000', change_pct: 1.25, as_of: '2026-10-16T05:00:00.000000Z', source: { code: 'KIS_SWEEP', text: 'KIS 종목 시세 스윕(지도 시세 수집)' } },
+    latest_news: { kind: 'DISCLOSURE', at: '2026-10-16T00:10:00.000000Z', title: '주요사항보고서', id: 'd-1' },
+    next_event: { date: '2026-10-29', kind: 'EARNINGS', title: '3분기 실적', basis: 'CALENDAR', estimated: true },
+    ...extra,
+  };
+}
+
+function envelope(data: Record<string, unknown>) {
+  return { schema: 'ui.lists.v1', snapshot_id: 'f1a0c3e5b7d92001', generated_at: '2026-10-16T05:00:01.000000Z', source: { kind: 'RUNTIME', files: [] }, data };
+}
+
+const base = {
+  market: 'KR',
+  as_of: '2026-10-16T05:00:00.000000Z',
+  interest: {
+    ledger: { status: 'OK', blank_reason: null },
+    items: [
+      {
+        symbol: '000660', name: 'SK하이닉스', rank: 1, note: '눌림 대기', added_at: '2026-10-10T01:00:00.000000Z', changed_at: '2026-10-10T01:00:00.000000Z',
+        on: ['WATCH', 'HELD'], row_defects: 0, latest_alert: null, latest_alert_blank_reason: why('이 종목의 최근 알림 없음', 'NOT_APPLICABLE'),
+        flags: [], quote: null, quote_blank_reason: why('시세 스윕에 이 종목 행 없음 · 러너 기준가도 없음'),
+        latest_news: null, latest_news_blank_reason: why('최근 공시 없음', 'NOT_APPLICABLE'), next_event: null, next_event_blank_reason: why('예정 실적일 없음', 'NOT_APPLICABLE'),
+      },
+    ],
+  },
+  watch: { count: 1, items: [row('c-2', '000660', 'WATCH')], blank_reason: null },
+  candidate: { count: 2, items: [row('c-1', '005930', 'CANDIDATE'), row('c-3', '005930', 'CANDIDATE', { strategy_id: 'kr_box_v1' })], blank_reason: null },
+  moves: [
+    { at: '2026-10-16T03:00:00.000000Z', candidate_id: 'c-9', instrument_id: '035720', symbol: '035720', name: '카카오', kind: 'DROPPED', from_list: 'WATCH', to_list: 'NONE', reason: { code: 'LISTS_CANDIDATE_CLOSED', text: '후보가 닫혀 목록에서 빠짐 — 진입 전 논지 무효', args: { terminal: 'THESIS_INVALIDATED' } } },
+    { at: '2026-10-16T01:00:00.000000Z', candidate_id: 'c-1', instrument_id: '005930', symbol: '005930', name: '삼성전자', kind: 'PROMOTED', from_list: 'WATCH', to_list: 'CANDIDATE', reason: { code: 'LISTS_ARMED_IN_SESSION', text: '오늘 세션에 무장', args: {} } },
+  ],
+  order: '들어온 때 최근 순',
+  sources: [{ name: 'runtime.sqlite', status: 'OK', blank_reason: null }],
+  gaps: [{ field: 'first_filter', code: 'SCREEN_NOT_PRODUCED', reason: '첫 거르개 판정 전' }],
+  row_defects: [],
+};
+
+describe('ui.lists.v1', () => {
+  it('세 목록과 공통 칸 — 점수 · 거리 · 시세 · 공시 · 일정 · 알림 · 지정 표지는 서버 값, 빈 칸은 서버 문장', () => {
+    const d = parseLists(envelope(structuredClone(base))).data;
+    expect(d.watch.items?.map((r) => r.symbol)).toEqual(['000660']);
+    const c = d.candidate.items![0];
+    expect([c.p_ppm, c.c_ppm, c.entry, c.structure_floor, c.stop, c.entry_distance_bp]).toEqual([720_000, null, '71000', '69000', '68500', 140]);
+    expect(c.why.c_ppm).toContain('미리보기 점수');
+    expect(c.quote).toEqual({ price: '70000', change_pct: 1.25, as_of: '2026-10-16T05:00:00.000000Z', source: 'KIS 종목 시세 스윕(지도 시세 수집)' });
+    expect(c.latest_alert).toEqual({ kind: 'CANDIDATE_ARMED', tier: 'CANDIDATE', at: '2026-10-16T00:40:00.000000Z', muted: false });
+    expect(c.flags).toEqual([{ code: 'INVEST_CAUTION', text: '투자주의' }]);
+    expect(c.next_event?.kind).toBe('EARNINGS');
+    const i = d.interest.items![0];
+    expect([i.rank, i.on, i.quote]).toEqual([1, ['WATCH', 'HELD'], null]);
+    expect(i.why.quote).toContain('시세 스윕');
+    expect(d.moves?.[0].reason).toBe('후보가 닫혀 목록에서 빠짐 — 진입 전 논지 무효');
+  });
+
+  it('같은 종목 두 패키지는 한 묶음 · 오늘 이 목록에서 빠진 것만(가장 새 이동)', () => {
+    const d = parseLists(envelope(structuredClone(base))).data;
+    expect(bySymbol(d.candidate.items!).map((g) => [g.symbol, g.rows.length])).toEqual([['005930', 2]]);
+    expect(droppedToday(d.moves!, 'WATCH', d.watch.items!).map((m) => m.candidate_id)).toEqual(['c-9']);
+    // 승급해 후보로 간 c-1 은 워치에서 '빠짐'이 아니라 후보 목록에 있다.
+    expect(droppedToday(d.moves!, 'WATCH', [...d.watch.items!, ...d.candidate.items!]).map((m) => m.candidate_id)).toEqual(['c-9']);
+  });
+
+  it('옛 판 런타임 DB — 목록 · 이동 · 관심 행이 null 과 그 까닭(빈 목록으로 그리지 않음), 모르는 목록 이름은 거부', () => {
+    const old = {
+      ...structuredClone(base),
+      interest: { ledger: { status: 'OK', blank_reason: null }, items: null, items_blank_reason: why('옛 판(세대 27) — 목록 표가 없음') },
+      watch: { count: null, items: null, blank_reason: why('옛 판(세대 27) — 목록 표가 없음') },
+      candidate: { count: null, items: null, blank_reason: why('옛 판(세대 27) — 목록 표가 없음') },
+      moves: null,
+      moves_blank_reason: why('옛 판(세대 27) — 이동 기록 표가 없음'),
+    };
+    const d = parseLists(envelope(old)).data;
+    expect([d.watch.items, d.candidate.items, d.moves, d.interest.items]).toEqual([null, null, null, null]);
+    expect(d.watch.blank_reason).toContain('옛 판');
+    expect(d.moves_blank_reason).toContain('이동 기록');
+    const bad = structuredClone(base);
+    (bad.watch.items[0] as Record<string, unknown>).list = 'FAVORITE';
+    expect(() => parseLists(envelope(bad))).toThrow();
+  });
+});

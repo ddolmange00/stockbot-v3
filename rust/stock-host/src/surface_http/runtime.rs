@@ -8,6 +8,7 @@
 //! | `ui.runtime_health.v1` | `/api/v1/runtime/system` | every tick |
 //! | `ui.runtime_holding_events.v1` | `/api/v1/runtime/holding-events?market=` | request time ([`holding_events`]) |
 //! | `ui.alert_feed.v1` | `/api/v1/runtime/alert-feed?market=` | request time ([`alert_feed`] — the desk alert centre's state transitions, DESK-1018 C4) |
+//! | `ui.lists.v1` | `/api/v1/lists?market=` | request time ([`lists`] — the owner's interest list, the runner's watch and candidate lists and today's moves between them in one read, DESK-1018 C9) |
 //! | `ui.runtime_observations.v1` | `/api/v1/runtime/observations?market=[&days=]` | request time ([`observations`] — the runner's tick-only observations, `runner_observations.v1`) |
 //! | `ui.runtime_gates.v1` | `/api/v1/runtime/gates?market=` | request time ([`gates`] — the runner's gate preview now, `GATE_PREVIEW` rows of `runner_observations.v1`) |
 //! | `ui.runtime_paper.v1` · `ui.runtime_venue_compare.v1` · `ui.runtime_paper_accounts.v1` | `/api/v1/runtime/paper?market=&account=` · `/api/v1/runtime/venue-compare?market=&account=` · `/api/v1/runtime/paper-accounts` | request time ([`paper`]) |
@@ -32,6 +33,7 @@ pub mod evidence;
 pub mod gate;
 pub mod gates;
 pub mod holding_events;
+pub mod lists;
 pub mod live;
 pub mod live_book;
 pub mod measure;
@@ -1392,7 +1394,9 @@ fn reason_position(row: &mut Value, position: &Position, memory_error: Option<&S
                 "TP1 · TP2 선 그리기 전 — 체결 뒤 첫 판정 봉 전이거나 플레이북 로트가 아님",
             ),
             Some(error) => blank::unjudgeable(
-                format!("러너 관리 기록(sidecar)을 ManageMemory 로 읽지 못함 — TP 선을 읽지 못함: {error}"),
+                format!(
+                    "러너 관리 기록(sidecar)을 ManageMemory 로 읽지 못함 — TP 선을 읽지 못함: {error}"
+                ),
                 "runtime.sqlite position_state sidecar_json",
                 "형식 오류",
             ),
@@ -1949,18 +1953,10 @@ pub(super) fn market_candidates<'r>(
 }
 
 /// The runner's own interest in `market` (lead 6e 2026-10-14: interest is read only from the
-/// runner's statements): the instruments it holds (`open_positions` with a quantity — the
-/// `deploy.rs` held rule, oldest first), then its open candidates, each venue symbol once — what a company's dated events on the desk pick (the briefing's
-/// calendar). A stopped runner's last statement is what its database holds.
-pub(super) fn interest_symbols(read: &RuntimeRead, market: &str) -> Vec<String> {
-    let (mut held, open) = interest_parts(read, market);
-    held.extend(open);
-    held
-}
-
-/// [`interest_symbols`]' two parts: the held venue symbols (oldest first) and the open
-/// candidates' that are not held, each symbol once — the one rule the desk's calendar and the
-/// `interest-symbols` command (`super::interest`) both read.
+/// runner's statements), in two parts: the held venue symbols (`open_positions` with a quantity —
+/// the `deploy.rs` held rule, oldest first) and the open candidates' that are not held, each
+/// symbol once — the one rule the desk's calendar and the `interest-symbols` command
+/// (`super::interest`) both read. A stopped runner's last statement is what its database holds.
 pub(super) fn interest_parts(read: &RuntimeRead, market: &str) -> (Vec<String>, Vec<String>) {
     let held_ids = read
         .deployments
@@ -1980,6 +1976,33 @@ pub(super) fn interest_parts(read: &RuntimeRead, market: &str) -> (Vec<String>, 
     let held = venue_symbols(read, market, held_ids, &[]);
     let open = venue_symbols(read, market, open_ids, &held);
     (held, open)
+}
+
+/// The runner's own lists in `market` (generation 28, `runner_candidate_lists` as the poll read
+/// them — `RuntimeFacts::lists`): the watch list's venue symbols and today's candidate list's, each
+/// in candidate order and each symbol once per list (two packages may list one instrument) — the
+/// calendar's `WATCH` / `CANDIDATE` filters ([`super::calendar_lists`]) read this; the request-time
+/// lists model ([`lists`]) reads the same table through the same reader
+/// (`read::candidate_list_rows`).
+pub(super) fn list_parts(read: &RuntimeRead, market: &str) -> (Vec<String>, Vec<String>) {
+    let docs: Vec<&stock_strategy::runner_facts::RunnerCandidateListDoc> = read
+        .deployments
+        .iter()
+        .filter_map(|d| d.facts.as_ref())
+        .flat_map(|facts| facts.lists.iter())
+        .filter(|doc| doc.market == market)
+        .collect();
+    let of = |list: &str| {
+        venue_symbols(
+            read,
+            market,
+            docs.iter()
+                .filter(|doc| doc.list == list)
+                .map(|doc| doc.instrument_id.as_str()),
+            &[],
+        )
+    };
+    (of("WATCH"), of("CANDIDATE"))
 }
 
 /// The venue symbols of `ids` in `market`, in order, each once and none of `known`.

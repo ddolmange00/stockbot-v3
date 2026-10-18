@@ -5689,3 +5689,292 @@ fn own_statistics_start_at_the_identity_change_a_verdict_names() {
         );
     }
 }
+
+/// One `session_deltas.v1` row of 005930 for `day` (the chart CVD's daily source): `(buy, sell,
+/// other)`, the bars' volume a measured row is compared with, the quality.
+struct DeltaSpec {
+    day: &'static str,
+    measured: bool,
+    volumes: (i64, i64, i64),
+    bars_volume: i64,
+    quality: &'static str,
+}
+
+/// Commits `specs` into 005930's 2026 year × bucket partition of `session_deltas`.
+fn install_session_deltas(lake: &Path, specs: &[DeltaSpec]) {
+    use stock_domain::canonical::{SessionDeltaRow, session_delta_id, session_deltas_batch};
+    use stock_lake::commit::{CommitRequest, commit_partition};
+    let ids: Vec<String> = specs
+        .iter()
+        .map(|s| {
+            let method = if s.measured {
+                "MEASURED_FLOW"
+            } else {
+                "APPROX_BARS"
+            };
+            session_delta_id("KR", "005930", s.day, method, 0)
+        })
+        .collect();
+    let rows: Vec<SessionDeltaRow<'_>> = specs
+        .iter()
+        .zip(&ids)
+        .map(|(s, id)| {
+            let (buy, sell, other) = s.volumes;
+            let net = buy - sell;
+            let day = NaiveDate::parse_from_str(s.day, "%Y-%m-%d").unwrap();
+            let session = i32::try_from(
+                day.signed_duration_since(NaiveDate::from_ymd_opt(1970, 1, 1).unwrap())
+                    .num_days(),
+            )
+            .unwrap();
+            SessionDeltaRow {
+                delta_id: id,
+                market: "KR",
+                instrument_id: "005930",
+                id_scheme: "TICKER",
+                session_date: session,
+                method: if s.measured {
+                    "MEASURED_FLOW"
+                } else {
+                    "APPROX_BARS"
+                },
+                resolution: if s.measured { "S1" } else { "M1" },
+                side_source: if s.measured {
+                    "CCLD_DVSN"
+                } else {
+                    "BAR_POLARITY"
+                },
+                buy_volume: buy,
+                sell_volume: sell,
+                other_volume: other,
+                path_high: net.max(0),
+                path_low: net.min(0),
+                units: 3,
+                bars_volume: s.bars_volume,
+                first_unit_ns: local(s.day, 9, 0, 9),
+                last_unit_ns: local(s.day, 15, 30, 9),
+                rule: "volume-delta.2026-10-18.1",
+                source_id: if s.measured { "trade_flow" } else { "lake_m1" },
+                source_revision: "fixture",
+                available_at_ns: local(s.day, 20, 0, 9),
+                ingested_at_ns: local(s.day, 20, 0, 9),
+                quality: s.quality,
+                revision: 0,
+                supersedes: None,
+            }
+        })
+        .collect();
+    let batch = session_deltas_batch(&rows).unwrap();
+    let partition = stock_domain::lake::session_deltas_partition_segment("KR", "2026", "005930");
+    commit_partition(&CommitRequest {
+        root: lake,
+        dataset: "session_deltas",
+        partition: &partition,
+        batches: &[batch],
+        schema_version: stock_lake::schema::SESSION_DELTAS_V1,
+        key_columns: &["delta_id"],
+        expected_prev: 0,
+        writer_id: "fixture-analysis",
+        source_revisions: &[],
+        heartbeat_rows: None,
+    })
+    .unwrap();
+}
+
+/// The daily CVD reads the stored session deltas (the owner's 10-18 pane): a measured session
+/// whose coverage is in the band is measured, one below it is approximate and says why, a session
+/// with no row has no value and the sum starts again after it, a DEGRADED source says so, the
+/// month restarts the sum.
+#[test]
+fn the_daily_cvd_reads_the_stored_session_deltas() {
+    let repo = legacy_repo::LegacyRepo::empty("analysis-cvd-daily");
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    // Sessions 2026-03-02 .. 2026-03-06 (Mon–Fri).
+    install_series(&lake, kr_series("005930", 5, 99));
+    let spec = |day, measured, volumes, bars_volume, quality| DeltaSpec {
+        day,
+        measured,
+        volumes,
+        bars_volume,
+        quality,
+    };
+    install_session_deltas(
+        &lake,
+        &[
+            spec("2026-03-02", false, (600, 300, 100), 1_000, "HEALTHY"),
+            // Covered whole: measured wins over the bars' polarity.
+            spec("2026-03-03", false, (700, 200, 0), 900, "HEALTHY"),
+            spec("2026-03-03", true, (500, 400, 0), 900, "HEALTHY"),
+            // The socket caught 15 % of the minutes' volume: approximate, and why.
+            spec("2026-03-04", false, (200, 800, 0), 1_000, "HEALTHY"),
+            spec("2026-03-04", true, (100, 50, 0), 1_000, "HEALTHY"),
+            // 2026-03-05: no row.
+            spec("2026-03-06", false, (400, 100, 0), 500, "DEGRADED"),
+        ],
+    );
+    let reads = analysis::InstrumentReads::new(root);
+    warm(&reads, root);
+    let (data, _) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::D1, 10, false).unwrap();
+    let cvd = &data["overlays"]["cvd"];
+    assert_eq!(cvd["period"], "MONTH", "{cvd:#}");
+    assert_eq!(
+        cvd["basis"],
+        json!(["APPROX", "MEASURED", "APPROX", null, "APPROX"])
+    );
+    assert_eq!(cvd["delta"], json!([300, 100, -600, null, 300]));
+    assert_eq!(
+        cvd["cvd"],
+        json!([
+            [0, 300, 0, 300],
+            [300, 400, 300, 400],
+            [400, 400, -200, -200],
+            null,
+            [0, 300, 0, 300]
+        ])
+    );
+    assert_eq!(cvd["fresh"], json!([true, false, false, false, true]));
+    assert_eq!(
+        cvd["coverage_ppm"],
+        json!([null, 1_000_000, 150_000, null, null])
+    );
+    assert_eq!(
+        cvd["quality"],
+        json!(["HEALTHY", "HEALTHY", "HEALTHY", null, "DEGRADED"])
+    );
+    let causes: Vec<Value> = cvd["spans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["cause"].clone())
+        .collect();
+    assert_eq!(
+        causes,
+        [
+            Value::Null,
+            Value::Null,
+            json!("FLOW_PARTIAL"),
+            json!("NO_LOWER_TIMEFRAME"),
+            Value::Null
+        ]
+    );
+    assert!(
+        stock_host::surface_http::blank::reasonless_nulls(cvd).is_empty(),
+        "{cvd:#}"
+    );
+}
+
+/// The intraday CVD is measured per bar where the collector's seconds cover the bar's volume
+/// (98–102 %), approximate where they cover only part of it or none, with why; the session starts
+/// the sum at 0.
+#[test]
+fn the_intraday_cvd_measures_a_bar_the_socket_carried_whole() {
+    use stock_host::surface_http::analysis::flow_intraday::FlowLake;
+    use stock_stream::flow::{FlowCommitUnit, FlowRow, FlowWriter, SIDE_CCLD_DVSN};
+    let repo = legacy_repo::LegacyRepo::empty("analysis-cvd-minute");
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    let bar = |minute: u32| {
+        let mut row = kr_row(
+            "005930",
+            "2026-09-02",
+            70_000 + i64::from(minute) * 100,
+            100,
+        );
+        row.ts_ns = local("2026-09-02", 9, minute, 9);
+        row
+    };
+    commit(
+        &lake,
+        "market=KR/tf=M1/date=2026-09-02/bucket=03",
+        vec![bar(0), bar(1), bar(2)],
+    );
+    let second = |minute: u32, s: i64, buy: i64, sell: i64| {
+        let ts = local("2026-09-02", 9, minute, 9) + s * NS;
+        FlowRow {
+            instrument_id: "005930".to_string(),
+            market: "KR".to_string(),
+            ts_ns: ts,
+            buy_volume: buy,
+            sell_volume: sell,
+            other_volume: 0,
+            trades: 1,
+            cttr: None,
+            side_source: SIDE_CCLD_DVSN.to_string(),
+            pit_available_at_ns: ts,
+            ingested_at_ns: ts,
+            source_id: "fixture".to_string(),
+            revision: 0,
+        }
+    };
+    let partition = stock_stream::quotes::quotes_partition(
+        stock_domain::market::MarketId::Kr,
+        "2026-09-02",
+        "005930",
+        16,
+    )
+    .unwrap();
+    FlowWriter::new(&lake, "fixture-analysis")
+        .commit(&FlowCommitUnit {
+            partition,
+            // 09:00 whole (60 + 40 = the bar's 100), 09:01 half (50 of 100), 09:02 none.
+            rows: vec![
+                second(0, 5, 60, 0),
+                second(0, 30, 0, 40),
+                second(1, 10, 50, 0),
+            ],
+            source_revisions: vec!["fixture".to_string()],
+        })
+        .unwrap();
+    let reads = analysis::InstrumentReads::new(root);
+    let flow = FlowLake {
+        root: lake.clone(),
+        buckets: 16,
+        basis: "DEFAULT",
+        note: None,
+    };
+    let (data, _) = chart::read_tf_page_anchored(
+        &reads,
+        &kr_samsung(),
+        chart::Tf::M1,
+        100,
+        false,
+        None,
+        None,
+        Some(&flow),
+    )
+    .unwrap();
+    let cvd = &data["overlays"]["cvd"];
+    assert_eq!(cvd["period"], "SESSION", "{cvd:#}");
+    assert_eq!(cvd["basis"], json!(["MEASURED", "APPROX", "APPROX"]));
+    assert_eq!(cvd["resolution"], json!(["S1", "M1", "M1"]));
+    assert_eq!(cvd["delta"], json!([20, 100, 100]));
+    assert_eq!(
+        cvd["cvd"],
+        json!([[0, 60, 0, 20], [20, 120, 20, 120], [120, 220, 120, 220]])
+    );
+    assert_eq!(cvd["fresh"], json!([true, false, false]));
+    assert_eq!(cvd["coverage_ppm"], json!([1_000_000, 500_000, null]));
+    let causes: Vec<Value> = cvd["spans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["cause"].clone())
+        .collect();
+    assert_eq!(
+        causes,
+        [Value::Null, json!("FLOW_PARTIAL"), json!("NOT_STREAMED")]
+    );
+    // Without the collector's lake: approximate only, and said so.
+    let (bare, _) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::M1, 100, false).unwrap();
+    assert_eq!(
+        bare["overlays"]["cvd"]["basis"],
+        json!(["APPROX", "APPROX", "APPROX"])
+    );
+    assert_eq!(
+        bare["overlays"]["cvd"]["spans"][0]["cause"],
+        "NO_FLOW_SOURCE"
+    );
+}

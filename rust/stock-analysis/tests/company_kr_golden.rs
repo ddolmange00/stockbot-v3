@@ -19,10 +19,12 @@ use stock_analysis::company_kr::issuer::Filer;
 use stock_analysis::company_kr::price::{self, Inputs, Peers, PreferredLane, ShareBlock};
 use stock_analysis::company_kr::short::{self, BalanceDay};
 use stock_analysis::company_kr::{
-    Draft, Evidence, NOT_ASSEMBLED, Request, business, consensus, finish, fundamentals,
+    Draft, Evidence, Request, business, consensus, finish, fundamentals, news,
 };
+use stock_analysis::company_news::NewsRow;
 use stock_analysis::company_us::price::{DayBar, SessionCalendar};
 use stock_analysis::py_compat::{PyDict, PyValue};
+use stock_analysis::screen_sources::StoredNewsDay;
 use stock_analysis::staging::PeriodRow;
 use stock_data::screen::pyf::Ohlcv;
 
@@ -167,8 +169,180 @@ fn credit_row(deal: i32, balance: f64) -> Stored {
     }
 }
 
+/// A `company_news.v1` KR row of 005930 received at `at`.
+fn news_row(kind: &str, key: &str, at: i64, published: Option<i64>, headline: &str) -> NewsRow {
+    NewsRow {
+        market: "KR".into(),
+        row_kind: kind.into(),
+        instrument_id: Some("KR-005930".into()),
+        ticker: "005930".into(),
+        name_queried: Some("삼성전자".into()),
+        item_key: key.into(),
+        provider_id: None,
+        published_at_ns: published,
+        headline: (!headline.is_empty()).then(|| headline.to_string()),
+        source: None,
+        url: Some(format!("https://news.example.com/{key}")),
+        summary: None,
+        category: None,
+        related: None,
+        window_from: None,
+        window_to: None,
+        items: None,
+        status: (kind == "READ").then(|| "OK".to_string()),
+        available_at_ns: at,
+        last_seen_ns: at,
+        source_id: stock_analysis::company_news::NAVER_SOURCE_ID.into(),
+        source_revision: stock_analysis::company_news::NAVER_SOURCE_REVISION.into(),
+        collected_at_ns: at,
+    }
+}
+
+/// The news section: 67 stored days (two headlines a day, one 호재) and the last three days'
+/// held items — 수주(호재) · 급락(악재) · 유상증자 결정(악재) — read the day of the cutoff.
+fn news_section(request: &Request) -> stock_analysis::company_us::Loaded {
+    const DAY: i64 = 86_400_000_000_000;
+    let as_of = day("2026-08-20");
+    // Seoul noon of a day (UTC ns).
+    let noon = |d: i32| i64::from(d) * DAY + 3 * 3_600_000_000_000;
+    let mut stored: BTreeMap<i32, StoredNewsDay> = BTreeMap::new();
+    for d in (as_of - 70)..(as_of - 3) {
+        stored.insert(
+            d,
+            StoredNewsDay {
+                items: Some(2),
+                good: Some(1),
+                bad: Some(0),
+                neutral: Some(1),
+                tone_rule: Some(stock_analysis::news_tone::RULE_CODE),
+            },
+        );
+    }
+    let read = |d: i32| {
+        news_row(
+            "READ",
+            &format!("read|{}", stock_analysis::time::date_label(d)),
+            noon(d),
+            None,
+            "",
+        )
+    };
+    let mut rows = vec![read(as_of - 2), read(as_of - 1), read(as_of)];
+    rows[0].window_from = Some(as_of - 5);
+    for (key, d, headline) in [
+        (
+            "naver_0001",
+            as_of - 3,
+            "삼성전자, 美 빅테크와 <b>공급계약</b> 체결",
+        ),
+        ("naver_0002", as_of - 2, "삼성전자 주가 급락…외국인 매도"),
+        ("naver_0003", as_of - 1, "삼성전자 계열사 유상증자 결정"),
+    ] {
+        rows.push(news_row("ITEM", key, noon(d) + 1, Some(noon(d)), headline));
+    }
+    news::from_parts(request, "005930", &rows, &stored).expect("news")
+}
+
+/// The disclosures section: four filings of the window — a supply contract whose original is kept
+/// (the live DRGEM original), a rights issue whose original is not kept yet, a routine report and
+/// a 거래정지 merged with its structured default event — and the audit opinion's own row.
+fn disclosures_section(request: &Request) -> (Vec<PyValue>, Evidence) {
+    use stock_analysis::company_kr::disclosures::{
+        self, AUDIT_ENDPOINT, Originals, Record, Structured, StructuredFact,
+    };
+    let record = |receipt: &str, title: &str| Record {
+        report_nm: title.into(),
+        rcept_dt: receipt[..8].into(),
+        rcept_no: receipt.into(),
+    };
+    let records = vec![
+        record("20260812000012", "단일판매ㆍ공급계약체결(자율공시)"),
+        record("20260803000003", "주요사항보고서(유상증자결정)"),
+        record("20260814000014", "분기보고서 (2026.06)"),
+        record("20260810000010", "주권매매거래정지"),
+    ];
+    let original = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/dart_supply_contract_drgem.html"),
+    )
+    .expect("the DRGEM original");
+    let mut originals = Originals::default();
+    originals
+        .documents
+        .insert("20260812000012".into(), original);
+    originals
+        .documents
+        .insert("20260814000014".into(), String::new());
+    let fact = |endpoint: &str,
+                receipt: &str,
+                category: &str,
+                title: &str,
+                risk: &str,
+                severity: i64,
+                block: bool,
+                summary: &str,
+                items: &[&str]| StructuredFact {
+        endpoint: endpoint.into(),
+        receipt_no: receipt.into(),
+        filed_date: receipt[..8].into(),
+        category: category.into(),
+        title: title.into(),
+        risk_level: risk.into(),
+        severity,
+        block_entry: block,
+        summary: summary.into(),
+        filing_items: items.iter().map(|s| (*s).to_string()).collect(),
+    };
+    let structured = Structured {
+        facts: vec![
+            fact(
+                "dfOcr",
+                "20260810000010",
+                "default_occurrence",
+                "채무불이행 발생",
+                "CRITICAL",
+                -95,
+                true,
+                "내용: 원리금 미지급 / 금액: 1,000,000,000",
+                &[
+                    "structured_endpoint:dfOcr",
+                    "deterministic_block:default_occurrence",
+                ],
+            ),
+            fact(
+                AUDIT_ENDPOINT,
+                "20260310000784",
+                "audit_opinion",
+                "사업보고서 (2025.12) 감사의견",
+                "INFO",
+                0,
+                false,
+                "감사의견: 적정 / 감사인: 삼정회계법인",
+                &[
+                    "structured_endpoint:accnutAdtorNmNdAdtOpinion",
+                    "audit_opinion:적정",
+                ],
+            ),
+        ],
+        statuses: vec![
+            (AUDIT_ENDPOINT.into(), "OK".into()),
+            ("dfOcr".into(), "OK".into()),
+            ("ctrcvsBgrq".into(), "NO_DATA".into()),
+            ("bsnSp".into(), "NO_DATA".into()),
+            ("dsRsOcr".into(), "NO_DATA".into()),
+        ],
+        errors: Vec::new(),
+    };
+    disclosures::assemble(
+        request,
+        &records,
+        Some("전기·전자"),
+        &originals,
+        Some(&structured),
+    )
+}
+
 fn draft(request: &Request) -> Draft {
-    let pending = |s: &'static str| Evidence::unsupported(s, NOT_ASSEMBLED);
     let filer = Filer {
         corp_code: "00126380".into(),
         code: "005930".into(),
@@ -357,7 +531,7 @@ fn draft(request: &Request) -> Draft {
     ];
     let consensus = consensus::from_rows(request, &opinions).expect("consensus");
     // governance: the filer's insider and 5 % answers and its DS005 decisions
-    let insiders = vec![
+    let insiders = [
         json!({"rcept_no": "20260810000321", "rcept_dt": "2026-08-10", "repror": "홍길동",
             "isu_exctv_rgist_at": "등기임원", "isu_exctv_ofcps": "사내이사", "isu_main_shrholdr": "-",
             "sp_stock_lmp_cnt": "10,000", "sp_stock_lmp_irds_cnt": "2,000", "sp_stock_lmp_rate": "0.00",
@@ -366,7 +540,7 @@ fn draft(request: &Request) -> Draft {
     .iter()
     .filter_map(governance::insider)
     .collect();
-    let holders = vec![
+    let holders = [
         json!({"rcept_no": "20260701000111", "rcept_dt": "2026-07-01", "repror": "국민연금공단",
             "report_tp": "일반", "stkqy": "430,000,000", "stkqy_irds": "-5,000,000", "stkrt": "7.21",
             "stkrt_irds": "-0.08", "ctr_stkqy": "0", "ctr_stkrt": "0.00", "report_resn": "보유주식등의 수 변동"}),
@@ -407,14 +581,16 @@ fn draft(request: &Request) -> Draft {
         &business::sentences(region),
         None,
     );
+    let news = news_section(request);
+    let disclosed = disclosures_section(request);
     Draft {
         sections: vec![
             id.evidence,
             business.evidence,
             funds.evidence,
-            pending("disclosures"),
+            disclosed.1,
             prices.price_evidence,
-            pending("news"),
+            news.evidence,
             supply.evidence,
             short_interest.evidence,
             consensus.evidence,
@@ -427,11 +603,12 @@ fn draft(request: &Request) -> Draft {
         identity: id.payload,
         business_facts: business.payload.as_list().expect("facts").to_vec(),
         financial_periods: funds.periods,
-        disclosures: Vec::new(),
+        disclosures: disclosed.0,
         market_snapshot: prices.market_snapshot,
         supply_snapshot: Some(supply.payload),
         short_interest: Some(short_interest.payload),
         news: Vec::new(),
+        news_activity: Some(news.payload),
         technicals: prices.technicals,
         consensus: Some(consensus.payload),
         investor_flow: Some(investor.payload),
@@ -487,9 +664,9 @@ fn the_document_of_a_fixed_draft_is_the_golden() {
         "005930.benchmark.json",
         &format!("{}\n", serde_json::to_string_pretty(&closes).expect("json")),
     );
-    assert_eq!(
-        done.not_assembled,
-        vec!["disclosures".to_string(), "news".to_string()]
+    assert!(
+        done.not_assembled.is_empty(),
+        "every KR section is assembled"
     );
     let healthy = |section: &str| {
         done.health
@@ -500,7 +677,9 @@ fn the_document_of_a_fixed_draft_is_the_golden() {
         "identity",
         "business",
         "fundamentals",
+        "disclosures",
         "price_bars",
+        "news",
         "ownership",
         "short",
         "consensus",

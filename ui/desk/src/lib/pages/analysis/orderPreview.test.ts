@@ -241,7 +241,7 @@ describe('주문 미리보기(ui.order_preview.v2 — 지정가만)', () => {
 
   it('서버 칸을 그대로 옮기고 빈 칸은 그 사유 문장', () => {
     const got = parseOrderPreview(envelope(data)).data;
-    expect(got.tick).toEqual({ size: '100', aligned: true, down: '70000', up: '70000' });
+    expect(got.tick).toEqual({ size: '100', aligned: true, down: '70000', up: '70000', prev: null, prev_blank_reason: null, next: null, next_blank_reason: null });
     expect(got.band).toBeNull();
     expect(got.band_blank_reason).toBe('직전 개장일 완료 일봉 없음');
     expect(got.fee?.amount).toBe('74');
@@ -256,7 +256,7 @@ describe('주문 미리보기(ui.order_preview.v2 — 지정가만)', () => {
     expect(trimDecimal('412.5800')).toBe('412.58');
     expect(trimDecimal('72100')).toBe('72100');
     expect(trimDecimal('1.0000')).toBe('1');
-    const base = { ticks_capped: false, needs_confirm: true, observed_at: null, confirm_at: { bp: 300, ticks: 10 } };
+    const base = { ticks_capped: false, needs_confirm: true, aggressive: null, note: null, observed_at: null, confirm_at: { bp: 300, ticks: 10 } };
     expect(deviationText({ ...base, bp: 350, ticks: 25, basis: 'BEST_ASK', quote: '70000' })).toBe('매도 1호가 70000보다 3.5% · 25틱 위');
     expect(deviationText({ ...base, bp: -350, ticks: 25, basis: 'BEST_ASK', quote: '70000' })).toBe('매도 1호가 70000보다 3.5% · 25틱 아래');
     // 매도는 양수 bp = 매수 1호가 아래(바로 체결 쪽).
@@ -402,6 +402,23 @@ describe('5be401b54 — 호가 한 칸 · 기본 가격 · 확인 요구 · 손�
     expect(r?.fee_in_loss).toBe(true);
     expect(r?.nav).toMatchObject({ age_ms: 4000, stale: false, stale_after_ms: 30000 });
     expect(r?.stale_cause).toBeNull();
+  });
+  it('risk — 추가 매수는 추가 뒤 로트 전체(scope · lot 서버 값 그대로, 부호 있는 NAV 대비), 신규는 ORDER 와 lot null + 사유, 옛 서버는 null', () => {
+    const lot = { position_id: 'p-1', held_qty: '10', held_cost: '700000', held_avg_price: '70000', held_entry_fee: '105', add_qty: '5', add_entry_fee: '54', qty_after: '15' };
+    const add = parseOrderPreview(envelope({ ...data, risk: { ...risk, scope: 'LOT_AFTER_ADD', lot, loss_at_stop: '-9800', loss_at_stop_nav_bp: -4 } })).data.risk;
+    expect(add?.scope).toBe('LOT_AFTER_ADD');
+    expect(add?.lot).toMatchObject({ held_qty: '10', add_qty: '5', qty_after: '15', held_entry_fee: '105' });
+    expect(add?.loss_at_stop_nav_bp).toBe(-4);
+    const unread = parseOrderPreview(
+      envelope({ ...data, risk: { ...risk, scope: 'LOT_AFTER_ADD', lot: { ...lot, held_entry_fee: null, held_entry_fee_blank_reason: { code: 'UNJUDGEABLE', text: '로트 원장에서 진입 수수료를 읽지 못함', cause: 'DESK_LOT_ENTRY_FEE_UNREAD' } } } }),
+    ).data.risk;
+    expect(unread?.lot?.held_entry_fee).toBeNull();
+    expect(unread?.lot?.held_entry_fee_blank_reason).toContain('진입 수수료');
+    const fresh = parseOrderPreview(envelope({ ...data, risk: { ...risk, scope: 'ORDER', lot: null, lot_blank_reason: { code: 'NOT_APPLICABLE', text: '신규 진입 — 이 주문 수량만' } } })).data.risk;
+    expect([fresh?.scope, fresh?.lot]).toEqual(['ORDER', null]);
+    expect(fresh?.lot_blank_reason).toContain('신규 진입');
+    expect(parseOrderPreview(envelope({ ...data, risk })).data.risk?.scope).toBeNull();
+    expect(() => parseOrderPreview(envelope({ ...data, risk: { ...risk, scope: 'WHOLE_BOOK' } }))).toThrow();
   });
   it('risk — 지난 NAV 는 stale 과 그 까닭(객체 그대로 온다), 매도 = null 과 사유', () => {
     const stale = { ...risk, nav: { ...nav, age_ms: 31000, stale: true }, stale: true, stale_cause: { code: 'STALE', cause: 'NAV_STALE', text: '러너 계좌 평가(NAV)가 31초 전 게시' } };

@@ -40,6 +40,7 @@
 //! | `GET /api/v1/runtime/setup-performance?market=KR\|US[&period=]` | `ui.setup_performance.v1` — search-formula selection power first (a contract gap until a measured artifact exists), then the fills ledger by account and entry path ([`super::runtime::setup_performance`], DESK-1018 C8) |
 //! | `GET /api/v1/runtime/portfolio-risk?market=KR\|US[&account=]` | `ui.portfolio_risk.v1` — the account's holdings as one book: sector exposure, portfolio beta and beta-adjusted exposure, pairwise correlation, and today's P&L per fill (the brokers' 일간 손익), read on request (same `account=` rule; [`super::runtime::portfolio_risk`], DESK-1018 C3) |
 //! | `GET /api/v1/runtime/alert-feed?market=KR\|US` | `ui.alert_feed.v1` — the desk alert centre: the market's state transitions of the last seven days derived from the runner's stores and the lake's filing lists (protective sells, holding events, candidate moves, interest filings), ×N folded and in four tiers, read on request and polled by the desk shell — no `/ws/v1` topic ([`super::runtime::alert_feed`], DESK-1018 C4) |
+//! | `GET /api/v1/lists?market=KR\|US` | `ui.lists.v1` — the desk's three lists in one read: the owner's interest list (the desk ledger, its state), the runner's watch and today's candidate lists (`runner_candidate_lists` generation 28: scores and the registry's reasons, the scenario's E / X / H, the distance to entry and stop, the expiry), today's moves between them, and per symbol the alert centre's latest alert, the KRX designation, the quote, the newest filing and the next earnings date, read on request ([`super::runtime::lists`], DESK-1018 C9) |
 //! | `GET /api/v1/runtime/paper?market=KR\|US&account=` | `ui.runtime_paper.v1` — a paper (모의투자) account's venue status, broker cash, unknown orders, reconcile divergence and contest conditions, read on request (blank `422`, unknown `404`; [`super::runtime::paper`]) |
 //! | `GET /api/v1/runtime/venue-compare?market=KR\|US&account=` | `ui.runtime_venue_compare.v1` — the market's Shadow account beside the named paper account, read on request (same `account=` rule) |
 //! | `GET /api/v1/runtime/live-book?account=` | `ui.runtime_live_book.v1` — one declared live account's book: holdings by lot (each lot's economic book and whether a person acted on an auto lot) beside Toss's position, the live execd's orders and fills beside Toss's row of each order (status, filled, commission, tax), its unresolved reconcile rows, the backup stops and their outcomes, the runner's realized and unrealized P&L at the declared fee schedule; agreement per holding and order, never one side picked, read on request ([`super::runtime::live_book`]) |
@@ -196,6 +197,7 @@ pub fn router(state: AppState) -> Router {
             get(runtime_scenario_board),
         )
         .route("/api/v1/runtime/alert-feed", get(runtime_alert_feed))
+        .route("/api/v1/lists", get(lists_model))
         .route("/api/v1/runtime/paper", get(runtime_paper))
         .route("/api/v1/runtime/venue-compare", get(runtime_venue_compare))
         .route(
@@ -1433,6 +1435,22 @@ async fn runtime_alert_feed(
         headers,
         runtime::alert_feed::ALERT_FEED,
         |store, pairs, now| runtime::alert_feed::read(store, last(pairs, "market"), now),
+    )
+    .await
+}
+
+/// `ui.lists.v1` ([`runtime::lists`], DESK-1018 C9).
+async fn lists_model(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    runtime_read_with(
+        state,
+        query,
+        headers,
+        runtime::lists::LISTS_MODEL,
+        |store, pairs, now| runtime::lists::read(store, last(pairs, "market"), now),
     )
     .await
 }

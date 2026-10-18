@@ -137,6 +137,7 @@ describe('그리기 보조(판정 없음)', () => {
       'FILING_LISTED',
       'FILING_ACCEPTED',
       'SCHEDULE_DAY',
+      'LIST_PUBLISHED',
     ]) {
       expect(term('alertAtBasis', basis)?.known, basis).toBe(true);
     }

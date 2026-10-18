@@ -245,12 +245,14 @@ const s = (o: Obj, k: string, p: string) => str(has(o, k, p), `${p}.${k}`);
 const sn = (o: Obj, k: string, p: string) => strOrNull(has(o, k, p), `${p}.${k}`);
 const sub = (o: Obj, k: string, p: string) => obj(has(o, k, p), `${p}.${k}`);
 
-function parsePath(value: unknown, p: string): EntryPath {
+/** 진입 경로(서버 `path`) — 셋업 성과판(`setupPerformance.ts`)과 같은 모양. */
+export function parsePath(value: unknown, p: string): EntryPath {
   const o = obj(value, p);
   return { kind: oneOf(has(o, 'kind', p), `${p}.kind`, PATH_KINDS), code: s(o, 'code', p), basis: s(o, 'basis', p), blank_reason: sn(o, 'blank_reason', p) };
 }
 
-function parseVerdict(value: unknown, p: string): Verdict {
+/** 판정 한 줄(서버 `verdicts[]`) — 셋업 성과판과 같은 모양. */
+export function parseVerdict(value: unknown, p: string): Verdict {
   const o = obj(value, p);
   return {
     code: s(o, 'code', p),
@@ -275,6 +277,65 @@ function parseSpread(o: Obj, p: string): Spread {
   return { n: n(o, 'n', p), median_bp: bp(o, 'median_bp', p), p25_bp: bp(o, 'p25_bp', p), p75_bp: bp(o, 'p75_bp', p) };
 }
 
+/** 원장 성과(서버 `performance` — 리뷰 귀속 커널의 한 묶음) — 셋업 성과판과 같은 모양. */
+export function parsePerformance(value: unknown, pp: string): Performance {
+  const pf = obj(value, pp);
+  const ex = sub(pf, 'excluded', pp);
+  const hold = sub(pf, 'holding', pp);
+  return {
+    closed: n(pf, 'closed', pp),
+    eligible: n(pf, 'eligible', pp),
+    excluded: { HUMAN: n(ex, 'HUMAN', pp), UNKNOWN: n(ex, 'UNKNOWN', pp) },
+    wins: n(pf, 'wins', pp),
+    losses: n(pf, 'losses', pp),
+    breakeven: n(pf, 'breakeven', pp),
+    win_rate_bp: bp(pf, 'win_rate_bp', pp),
+    r: nullableObj(has(pf, 'r', pp), `${pp}.r`, (r, rp) => ({
+      n: n(r, 'n', rp),
+      mean_bp: bp(r, 'mean_bp', rp),
+      median_bp: bp(r, 'median_bp', rp),
+      avg_win_bp: bp(r, 'avg_win_bp', rp),
+      avg_loss_bp: bp(r, 'avg_loss_bp', rp),
+      profit_factor_bp: bp(r, 'profit_factor_bp', rp),
+      profit_factor_blank_reason: sn(r, 'profit_factor_blank_reason', rp),
+      max_drawdown_bp: bp(r, 'max_drawdown_bp', rp),
+    })),
+    r_blank_reason: sn(pf, 'r_blank_reason', pp),
+    money: list(has(pf, 'money', pp), `${pp}.money`, (x, xp) => {
+      const mo = obj(x, xp);
+      return {
+        currency: s(mo, 'currency', xp),
+        trades: n(mo, 'trades', xp),
+        net: s(mo, 'net', xp),
+        fees: s(mo, 'fees', xp),
+        gross_before_fees: s(mo, 'gross_before_fees', xp),
+        gross_profit: s(mo, 'gross_profit', xp),
+        gross_loss: s(mo, 'gross_loss', xp),
+        profit_factor_bp: bp(mo, 'profit_factor_bp', xp),
+        profit_factor_blank_reason: sn(mo, 'profit_factor_blank_reason', xp),
+        max_drawdown: s(mo, 'max_drawdown', xp),
+        slippage: sn(mo, 'slippage', xp),
+        basis: s(mo, 'basis', xp),
+      };
+    }),
+    holding: { n: n(hold, 'n', pp), median_sessions: bp(hold, 'median_sessions', pp), max_sessions: bp(hold, 'max_sessions', pp) },
+    evidence_label: s(pf, 'evidence_label', pp),
+  };
+}
+
+/** 일봉 원천 한 줄(서버 `bars[]`) — 셋업 성과판과 같은 모양. */
+export function parseBarSource(b: unknown, bp_: string): AttributionData['bars'][number] {
+  const x = obj(b, bp_);
+  return {
+    market: oneOf(has(x, 'market', bp_), `${bp_}.market`, MARKETS),
+    status: oneOf(has(x, 'status', bp_), `${bp_}.status`, BAR_STATUSES),
+    instruments: n(x, 'instruments', bp_),
+    with_bars: n(x, 'with_bars', bp_),
+    missing: list(has(x, 'missing', bp_), `${bp_}.missing`, (m, mp) => str(m, mp)),
+    blank_reason: sn(x, 'blank_reason', bp_),
+  };
+}
+
 function parseGroup(value: unknown, p: string): AttrGroup {
   const o = obj(value, p);
   const market = has(o, 'market', p);
@@ -283,10 +344,6 @@ function parseGroup(value: unknown, p: string): AttrGroup {
   const conv = sub(f, 'conversion', fp);
   const nt = sub(o, 'no_trade', p);
   const ntp = `${p}.no_trade`;
-  const pf = sub(o, 'performance', p);
-  const pp = `${p}.performance`;
-  const ex = sub(pf, 'excluded', pp);
-  const hold = sub(pf, 'holding', pp);
   const m = sub(o, 'management', p);
   const mp = `${p}.management`;
   const cap = sub(m, 'capture', mp);
@@ -325,45 +382,7 @@ function parseGroup(value: unknown, p: string): AttrGroup {
       avoided: parseTally(sub(nt, 'avoided', ntp), `${ntp}.avoided`),
       basis: s(nt, 'basis', ntp),
     },
-    performance: {
-      closed: n(pf, 'closed', pp),
-      eligible: n(pf, 'eligible', pp),
-      excluded: { HUMAN: n(ex, 'HUMAN', pp), UNKNOWN: n(ex, 'UNKNOWN', pp) },
-      wins: n(pf, 'wins', pp),
-      losses: n(pf, 'losses', pp),
-      breakeven: n(pf, 'breakeven', pp),
-      win_rate_bp: bp(pf, 'win_rate_bp', pp),
-      r: nullableObj(has(pf, 'r', pp), `${pp}.r`, (r, rp) => ({
-        n: n(r, 'n', rp),
-        mean_bp: bp(r, 'mean_bp', rp),
-        median_bp: bp(r, 'median_bp', rp),
-        avg_win_bp: bp(r, 'avg_win_bp', rp),
-        avg_loss_bp: bp(r, 'avg_loss_bp', rp),
-        profit_factor_bp: bp(r, 'profit_factor_bp', rp),
-        profit_factor_blank_reason: sn(r, 'profit_factor_blank_reason', rp),
-        max_drawdown_bp: bp(r, 'max_drawdown_bp', rp),
-      })),
-      r_blank_reason: sn(pf, 'r_blank_reason', pp),
-      money: list(has(pf, 'money', pp), `${pp}.money`, (x, xp) => {
-        const mo = obj(x, xp);
-        return {
-          currency: s(mo, 'currency', xp),
-          trades: n(mo, 'trades', xp),
-          net: s(mo, 'net', xp),
-          fees: s(mo, 'fees', xp),
-          gross_before_fees: s(mo, 'gross_before_fees', xp),
-          gross_profit: s(mo, 'gross_profit', xp),
-          gross_loss: s(mo, 'gross_loss', xp),
-          profit_factor_bp: bp(mo, 'profit_factor_bp', xp),
-          profit_factor_blank_reason: sn(mo, 'profit_factor_blank_reason', xp),
-          max_drawdown: s(mo, 'max_drawdown', xp),
-          slippage: sn(mo, 'slippage', xp),
-          basis: s(mo, 'basis', xp),
-        };
-      }),
-      holding: { n: n(hold, 'n', pp), median_sessions: bp(hold, 'median_sessions', pp), max_sessions: bp(hold, 'max_sessions', pp) },
-      evidence_label: s(pf, 'evidence_label', pp),
-    },
+    performance: parsePerformance(has(o, 'performance', p), `${p}.performance`),
     management: {
       unit: s(m, 'unit', mp),
       exits: list(has(m, 'exits', mp), `${mp}.exits`, (x, xp) => {
@@ -518,17 +537,7 @@ export function parseAttributionData(value: unknown, path: string): AttributionD
     trades: lenientList(has(o, 'trades', path), `${path}.trades`, parseTrade, defects, looseId('position_id')),
     trades_total_count: n(o, 'trades_total_count', path),
     trades_truncated: has(o, 'trades_truncated', path) === true,
-    bars: list(has(o, 'bars', path), `${path}.bars`, (b, bp_) => {
-      const x = obj(b, bp_);
-      return {
-        market: oneOf(has(x, 'market', bp_), `${bp_}.market`, MARKETS),
-        status: oneOf(has(x, 'status', bp_), `${bp_}.status`, BAR_STATUSES),
-        instruments: n(x, 'instruments', bp_),
-        with_bars: n(x, 'with_bars', bp_),
-        missing: list(has(x, 'missing', bp_), `${bp_}.missing`, (m, mp) => str(m, mp)),
-        blank_reason: sn(x, 'blank_reason', bp_),
-      };
-    }),
+    bars: list(has(o, 'bars', path), `${path}.bars`, parseBarSource),
     gaps: list(has(o, 'gaps', path), `${path}.gaps`, (g, gp) => {
       const x = obj(g, gp);
       return { field: s(x, 'field', gp), reason: s(x, 'reason', gp) };

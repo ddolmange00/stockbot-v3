@@ -23,7 +23,7 @@ from stockbot.analysis.refill_company_technicals import (
 )
 from stockbot.shared.contracts.company_analysis import TECHNICALS_REFILL_MARK, MarketSnapshot
 from stockbot.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
-from tests.unit.test_analyze_stock_script import _long_series
+from tests.unit._daily_bars import _long_series
 from tests.unit.test_produce_company_analysis import _IdentityLoader
 
 _PIT = "2026-07-30T00:00:00+00:00"

@@ -1,8 +1,10 @@
 //! `stock-analysis company-us` — the US company analysis document (`company_analysis.v1`) assembled
 //! from lake datasets (lead 6e 2026-10-15: C order, B end state; the contract map
-//! `docs/research/2026-10-15-company-analysis-v1-contract-map.md`) instead of the Python producer
-//! (`stockbot/markets/us/analysis/produce_us_company_analysis.py`), which calls the providers on every
-//! analysis.
+//! `docs/research/2026-10-15-company-analysis-v1-contract-map.md`). It replaced the Python
+//! producer (`stockbot/markets/us/analysis/produce_us_company_analysis.py`, deleted with T4.1-B
+//! step 6), which called the providers on every analysis; the data jobs
+//! `scripts/ops/data_jobs/company_analysis.py` (the batch) and `analysis_requests.py` (a desk
+//! request) run it after their SEC pre-fetch and close the analysis jobs from its `--json` receipt.
 //!
 //! * One document = the Python contract (`stockbot/shared/contracts/company_analysis.py`
 //!   `CompanyAnalysis.to_dict()`): the same keys in the same order, the same evidence sections in
@@ -18,8 +20,8 @@
 //!   the providers' current answers).
 //! * A section this assembler cannot fill yet is UNSUPPORTED with the reason
 //!   [`NOT_ASSEMBLED`] and named in [`Assembled::not_assembled`]; [`write`] refuses such a document
-//!   unless asked for a partial one (the Python producer keeps writing until every section is
-//!   filled — no half-empty Rust document replaces it).
+//!   unless asked for a partial one (no half-empty document replaces a stored one — the analysis
+//!   job fails with the names instead). Every section is assembled since T4.1-B.
 //! * The store is [`crate::deep::put`] — the same call the Python store reaches.
 
 pub mod business;
@@ -35,6 +37,7 @@ pub mod identity;
 pub mod news;
 pub mod ownership;
 pub mod price;
+pub mod receipt;
 pub mod research;
 pub mod sec_list;
 pub mod sector_official;
@@ -381,6 +384,8 @@ pub struct Draft {
     pub short_interest: Option<PyValue>,
     /// `news`.
     pub news: Vec<PyValue>,
+    /// `news_activity` (written right after `news` when present; [`crate::news_activity`]).
+    pub news_activity: Option<PyValue>,
     /// `technicals`.
     pub technicals: Option<PyValue>,
     /// `consensus`.
@@ -530,6 +535,9 @@ pub fn finish(request: &Request, draft: Draft) -> Result<Assembled> {
     content.set("supply_snapshot", opt(draft.supply_snapshot.clone()));
     content.set("short_interest", opt(draft.short_interest.clone()));
     content.set("news", list(draft.news.clone()));
+    if let Some(activity) = &draft.news_activity {
+        content.set("news_activity", activity.clone());
+    }
     content.set("valuation", PyValue::Null);
     content.set("technicals", opt(draft.technicals.clone()));
     content.set("consensus", opt(draft.consensus.clone()));
@@ -700,7 +708,7 @@ pub fn assemble_with(
         Some(fail) => Err(fail.clone()),
     };
     let (business_evidence, business_payload) = settle(business, "business", business::SOURCE);
-    let (news_evidence, news_items) = news::load(lakes, request);
+    let (news_evidence, news_items, news_activity) = news::load(lakes, request);
     let (consensus_evidence, consensus_payload) =
         settle(consensus::load(lakes, request), "consensus", consensus::SOURCE);
     // One calendar read: the upcoming event and the earnings history.
@@ -787,6 +795,7 @@ pub fn assemble_with(
         supply_snapshot: None,
         short_interest: short_payload,
         news: news_items,
+        news_activity,
         technicals: prices.technicals,
         consensus: consensus_payload,
         investor_flow: None,
@@ -812,7 +821,7 @@ pub enum Written {
     Added,
     /// The same `analysis_id` is already stored.
     Unchanged,
-    /// Not stored: sections not assembled (the Python producer still writes).
+    /// Not stored: sections not assembled (the analysis job fails with their names).
     Partial(Vec<String>),
 }
 
@@ -917,6 +926,7 @@ mod tests {
             supply_snapshot: None,
             short_interest: None,
             news: Vec::new(),
+            news_activity: None,
             technicals: None,
             consensus: None,
             investor_flow: None,

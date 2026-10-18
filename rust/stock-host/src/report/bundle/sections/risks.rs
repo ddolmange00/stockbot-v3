@@ -48,6 +48,79 @@ fn effect(c: &Classification) -> String {
     parts.join(" · ")
 }
 
+/// The layout's most rows of `risk_disclosures` (`stock_analysis::report::layout`).
+const RISK_DISCLOSURE_ROWS: usize = 20;
+
+/// `GOOD` · `BAD` · `NEUTRAL` in words.
+fn tone_word(code: &str) -> &'static str {
+    match code {
+        "GOOD" => "호재",
+        "BAD" => "악재",
+        _ => "중립",
+    }
+}
+
+/// The row of the recent days' headline tone counts of `activity` (`news_activity`), when they are
+/// stated; `false` when not (the counts could not be read — `blank_reason` says why).
+fn news_tone_row(
+    b: &mut Builder,
+    activity: &serde_json::Map<String, Value>,
+    rows: &mut Vec<stock_analysis::report::contract::Row>,
+) -> bool {
+    let count = |key: &str| activity.get(key).and_then(Value::as_i64);
+    let (Some(items), Some(good), Some(bad), Some(neutral)) = (
+        count("recent_items"),
+        count("recent_good"),
+        count("recent_bad"),
+        count("recent_neutral"),
+    ) else {
+        return false;
+    };
+    let text = |key: &str| {
+        activity
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
+    let Some(when) = filed_instant_ns(text("as_of")) else {
+        return false;
+    };
+    let days = count("recent_days").unwrap_or_default();
+    let source = format!("news_tone {}", text("tone_rule"));
+    let summary =
+        format!("최근 {days}일 뉴스 제목 {items}건 — 호재 {good} · 악재 {bad} · 중립 {neutral}");
+    let cell = |b: &mut Builder, col: &str, label: &str, value: &str, unit: Unit| {
+        b.text(
+            format!("NEWS-TONE-{}", col.to_ascii_uppercase()),
+            "news",
+            label.to_owned(),
+            value,
+            unit,
+            Grade::B,
+            source.clone(),
+            None,
+            when,
+        )
+        .ok_or_else(|| cause("NOT_STATED", format!("{label} 없음")))
+    };
+    let end = text("window_end");
+    let cells = vec![
+        cell(b, "filed_on", "뉴스 어조 창 끝", end, Unit::Date),
+        cell(b, "title", "뉴스 제목 어조 수", &summary, Unit::Text),
+        cell(
+            b,
+            "category",
+            "뉴스 어조 판정",
+            tone_word(text("tone")),
+            Unit::Text,
+        ),
+        Err(cause("NOT_APPLICABLE", "뉴스 — 공시 커널이 읽지 않음")),
+        Err(cause("NOT_APPLICABLE", "뉴스 — 공시 커널이 읽지 않음")),
+    ];
+    rows.push(row("news_tone", &summary, cells));
+    true
+}
+
 /// A producer silent this long has stopped: its schedule (KR and US, `plan/UI.md` semantic table)
 /// never leaves a weekend or a one-market holiday this long without a run.
 const DIGEST_IDLE_AFTER_NS: i64 = 72 * 3_600 * 1_000_000_000;
@@ -458,7 +531,34 @@ pub(super) fn fill(b: &mut Builder, s: &Sources) {
     let not_a_filing = || -> Result<String, Cause> {
         Err(cause("NOT_APPLICABLE", "뉴스 — 공시 커널이 읽지 않음"))
     };
-    for (i, n) in news.iter().take(6).enumerate() {
+    // The headline tone the analysis stated (news_activity, `stock_analysis::news_tone`): each kept
+    // item's tone by its key — a US fact's `source_revision` is its item key.
+    let activity = doc.get("news_activity").and_then(Value::as_object);
+    let tones: std::collections::BTreeMap<&str, (&str, Vec<&str>)> = activity
+        .and_then(|a| a.get("items"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|item| {
+            let terms = item
+                .get("terms")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            (str_of(item, "id"), (str_of(item, "tone"), terms))
+        })
+        .collect();
+    let rule = activity
+        .and_then(|a| a.get("tone_rule"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    // The recent days' tone counts first: KR's only news in the document (the Naver terms K1 keep
+    // no article in it), US's ahead of its titles; the titles take what the layout's rows leave.
+    let summarised = activity.is_some_and(|a| news_tone_row(b, a, &mut rows));
+    let room = RISK_DISCLOSURE_ROWS.saturating_sub(rows.len()).min(6);
+    for (i, n) in news.iter().take(room).enumerate() {
         let published = str_of(n, "published_at");
         let Some(when) = filed_instant_ns(published) else {
             continue;
@@ -492,14 +592,52 @@ pub(super) fn fill(b: &mut Builder, s: &Sources) {
                 when,
             )
             .ok_or_else(|| cause("NOT_STATED", "뉴스 날짜 없음"));
+        let tone = match tones.get(str_of(n, "source_revision")) {
+            Some((code, terms)) => {
+                let word = tone_word(code);
+                let label = if terms.is_empty() {
+                    word.to_owned()
+                } else {
+                    format!("{word} ({})", terms.join(" · "))
+                };
+                b.text(
+                    id("category"),
+                    "news",
+                    "뉴스 제목 어조".into(),
+                    &label,
+                    Unit::Text,
+                    Grade::B,
+                    format!("news_tone {rule}"),
+                    None,
+                    when,
+                )
+                .ok_or_else(|| cause("NOT_STATED", "뉴스 제목 어조 없음"))
+            }
+            // A document before the tone (no news_activity): no reading, as before.
+            None if activity.is_none() => not_a_filing(),
+            None => Err(cause(
+                "NOT_STATED",
+                "저장 분석의 news_activity 항목 목록에 없는 기사",
+            )),
+        };
         rows.push(row(
             &format!("news{i}"),
             str_of(n, "title"),
-            vec![date, title, not_a_filing(), not_a_filing(), not_a_filing()],
+            vec![date, title, tone, not_a_filing(), not_a_filing()],
         ));
     }
-    if news.is_empty() {
+    if news.is_empty() && activity.is_none() {
         b.missing("news", "NEWS_EMPTY", "저장 분석에 뉴스가 없음");
+    } else if !summarised && news.is_empty() {
+        let why = activity
+            .and_then(|a| a.get("blank_reason"))
+            .and_then(Value::as_str)
+            .unwrap_or("news_activity 의 최근 창 수 없음");
+        b.missing(
+            "news",
+            "REPORT_NEWS_TONE_NOT_COUNTED",
+            format!("최근 뉴스 제목 어조 수를 셀 수 없음 — {why}"),
+        );
     } else {
         b.ok("news");
     }
@@ -517,8 +655,8 @@ pub(super) fn fill(b: &mut Builder, s: &Sources) {
         ],
         rows,
         Some(
-            "공시 = A(1차), 뉴스 제목 = B(2차). 분류·효과 = 공시 제목에 대한 공시 커널의 읽기. 로컬 모델 요약은 \
-             맥락(L)으로만 — 인용 근거 아님"
+            "공시 = A(1차), 뉴스 제목 = B(2차). 분류·효과 = 공시 제목에 대한 공시 커널의 읽기, 뉴스의 분류 = 제목 \
+             어조 사전(호재 · 악재 · 중립, 코드 규칙)의 읽기. 로컬 모델 요약은 맥락(L)으로만 — 인용 근거 아님"
                 .into(),
         ),
     ));

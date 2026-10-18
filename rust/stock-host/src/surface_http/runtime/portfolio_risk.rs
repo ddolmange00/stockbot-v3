@@ -233,7 +233,7 @@ pub fn day_pnl(
 }
 
 /// The exchange-local midnight of `day` in `market`, ns.
-fn midnight_ns(day: NaiveDate, market: MarketId) -> Option<i64> {
+pub(super) fn midnight_ns(day: NaiveDate, market: MarketId) -> Option<i64> {
     day.and_hms_opt(0, 0, 0)
         .and_then(|local| market_tz(market).from_local_datetime(&local).earliest())
         .and_then(|at| at.timestamp_nanos_opt())
@@ -380,7 +380,7 @@ impl Live<'_> {
 }
 
 /// Why the store gives nothing: `ERROR` when its file is unreadable, else `NOT_READY`.
-fn store_blank(sweep: &SweepSnapshot) -> Option<Value> {
+pub(super) fn store_blank(sweep: &SweepSnapshot) -> Option<Value> {
     let why = sweep.blank.as_ref()?;
     let unreadable = sweep
         .file

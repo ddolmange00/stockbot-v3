@@ -135,7 +135,7 @@ def _prune_runtime_logs(
 # ChartSeries 는 두 벌로 영속된다: latest 포인터(``<MKT>_<sym>_<interval>.json`` — 종목×시간축당 1개라
 # 상한 있음)와 **불변 revision 사본**(``by_id/bars_<24hex>.json``). 봉이 하나만 늘어도 새 id 가 생기므로
 # by_id 는 상한이 없다 — 2026-08-17 실측 7,137파일 445MB(약 9일치 = 55MB/일 증가). 어떤 retention 도 이
-# 디렉토리를 보지 않았다(produce_kr_company_analysis 의 분봉 심도 예산 주석이 "retention 대상이 아니다"라고
+# 디렉토리를 보지 않았다(구 KR 분석 생산자의 분봉 심도 예산 주석이 "retention 대상이 아니다"라고
 # 자가 각인할 정도로 알려진 구멍).
 #
 # 삭제는 **확정 미참조 ∧ 임계 초과** 를 동시에 만족할 때만 한다. 네 가드가 서로 다른 실패를 막는다:

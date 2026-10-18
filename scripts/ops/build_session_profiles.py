@@ -51,7 +51,7 @@ import sqlite3
 import sys
 import time
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -132,7 +132,7 @@ def lake_m1_days(lake_root: Path, market: str, start: str, end: str) -> list[str
 def lake_m1_sessions(
     lake_root: Path, market: str, day: str, only: set[str] | None
 ) -> tuple[dict[str, dict[str, Any]], str]:
-    """그날 종목 → 봉 열(ts·OHLC·volume·scale), 그리고 원천 표기(세대 포함)."""
+    """그날 종목 → 봉 열(ts·OHLC·volume·scale·그 봉들의 품질 ``qualities``), 그리고 원천 표기(세대 포함)."""
     part = lake_root / "bars" / f"market={market}" / "tf=M1" / f"date={day}"
     gen = (part / "CURRENT").read_text().strip()
     cols = [
@@ -146,7 +146,7 @@ def lake_m1_sessions(
         "volume",
         "price_scale",
     ]
-    t = pq.read_table(part / f"gen-{gen}", columns=cols)
+    t = pq.read_table(part / f"gen-{gen}", columns=[*cols, "quality"])
     if only:
         t = t.filter(pc.is_in(t["instrument_id"], value_set=pa.array(sorted(only))))
     if t.num_rows == 0:
@@ -163,6 +163,7 @@ def lake_m1_sessions(
     starts = np.flatnonzero(np.append(True, inst[1:] != inst[:-1]))
     ends = np.append(starts[1:], len(inst))
     arrays = {c: t[c].to_numpy() for c in cols[1:]}
+    qualities = t["quality"].to_numpy(zero_copy_only=False)
     out: dict[str, dict[str, Any]] = {}
     for a, b in zip(starts, ends, strict=True):
         scale = set(arrays["price_scale"][a:b].tolist())
@@ -177,6 +178,7 @@ def lake_m1_sessions(
             "close": arrays["close"][a:b].tolist(),
             "volume": arrays["volume"][a:b].tolist(),
             "scale": scale.pop(),
+            "qualities": sorted(set(qualities[a:b].tolist())),
         }
     return out, f"bars/market={market}/tf=M1/date={day}@gen-{gen}"
 
@@ -261,8 +263,19 @@ def profile_of(market: str, bar_source: str, cols: dict[str, Any]) -> dict[str, 
     )  # fmt: skip
 
 
+def row_quality(qualities: Iterable[str] | None, *, folded: bool = False) -> str:
+    """행 품질 = 입력 봉 품질 중 가장 나쁜 것(AGENTS §3 — 원천이 낮은데 파생 행이 HEALTHY 면 정상 둔갑): 모든 봉이 HEALTHY
+    일 때만 HEALTHY, 하나라도 아니면 DEGRADED(세션 파생 데이터셋의 두 값 — `volume_profiles` · `session_deltas`). 크레온 5분봉
+    (``folded``)은 KRX 장전 · 장후 시간외 종가 체결을 첫 봉 · 마지막 봉에 접어 넣으므로(af SB-43c, 거래대금 대조) 그 두 봉이
+    정규장 것이 아니다 — DEGRADED."""
+    if folded:
+        return "DEGRADED"
+    seen = set(qualities or ())
+    return "HEALTHY" if seen == {"HEALTHY"} else "DEGRADED"
+
+
 def row_of(market: str, ticker: str, day: str, bar_source: str, source_id: str, source_revision: str,
-           prof: dict[str, Any], now: int) -> dict[str, Any]:  # fmt: skip
+           prof: dict[str, Any], now: int, quality: str) -> dict[str, Any]:  # fmt: skip
     return {
         "profile_id": "",  # set by the merge (market:ticker:session:r<revision>)
         "market": market,
@@ -282,7 +295,7 @@ def row_of(market: str, ticker: str, day: str, bar_source: str, source_id: str, 
         "source_revision": source_revision,
         "available_at_ns": now,
         "ingested_at_ns": now,
-        "quality": "HEALTHY",
+        "quality": quality,
         "revision": 0,
         "supersedes": None,
     }
@@ -436,7 +449,8 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
                     continue
                 part = stockcore.canonical_partition(DATASET, day, market=market)
                 by_partition[part].append(
-                    row_of(market, ticker, day, "M1", "lake_m1", lineage, prof, now)
+                    row_of(market, ticker, day, "M1", "lake_m1", lineage, prof, now,
+                           row_quality(cols.get("qualities")))  # fmt: skip
                 )
                 sessions += 1
     else:
@@ -451,7 +465,8 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
                     if prof is None:
                         continue
                     part = stockcore.canonical_partition(DATASET, day, market=market)
-                    by_partition[part].append(row_of(market, ticker, day, "M5", "creon_kr_5m", source, prof, now))
+                    by_partition[part].append(row_of(market, ticker, day, "M5", "creon_kr_5m", source, prof, now,
+                                                     row_quality(None, folded=True)))  # fmt: skip
                     sessions += 1
             code = commit_all(lake_root, state_dir, market, by_partition, args, now_ns, report)
             by_partition.clear()

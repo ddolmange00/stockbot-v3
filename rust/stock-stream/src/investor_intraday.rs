@@ -952,9 +952,9 @@ impl InvestorTargets {
 /// Each instrument once. Past the cap the later groups go first, the interest list from its lowest
 /// rank; every left-out name is counted ([`InvestorTargets::cut_reason`]).
 ///
-/// The collector does not pass an interest list yet: it reads the runtime state directory and the
-/// lake only, and the list is the desk's ledger below the desk's `--repo-root`
-/// (`stock-host` `surface_http::interest_list`) — no channel between the two carries it.
+/// The collector passes the KR list of the desk's copy in the runtime state directory
+/// (`crate::live::interest`, lead decision 2026-10-18) and publishes what joined and what the cap
+/// left out ([`InvestorInterestView`]).
 pub fn targets_with_interest(
     tape: &[TapeTarget],
     interest: &[String],
@@ -992,6 +992,24 @@ pub fn targets_with_interest(
         runner_left_out,
         observed_left_out: observed.len().saturating_sub(room),
     }
+}
+
+/// The owner's interest list as the investor poll takes it (the collector's health).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct InvestorInterestView {
+    /// `READ` (the desk's copy read) · `ABSENT` (the desk has not written one — no list) ·
+    /// `UNREADABLE` (the last readable list is followed, `error` says why).
+    pub copy: &'static str,
+    /// When the desk wrote the copy read.
+    pub produced_at_ns: Option<i64>,
+    /// KR symbols on the list.
+    pub listed: u64,
+    /// Of them, the ones that were not already a runner claim (the last plan).
+    pub asked: u64,
+    /// What the cap left out, as one sentence ([`InvestorTargets::cut_reason`]); `None` = nothing.
+    pub cut: Option<String>,
+    /// Why the copy did not read.
+    pub error: Option<String>,
 }
 
 // ── the poll ─────────────────────────────────────────────────────────────────

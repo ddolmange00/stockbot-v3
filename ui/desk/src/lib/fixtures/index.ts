@@ -51,6 +51,7 @@ import { RUNTIME_OBSERVATIONS } from './runtimeObservations';
 import { RUNTIME_GATES } from './runtimeGates';
 import { PORTFOLIO_RISK } from './portfolioRisk';
 import { SCENARIO_BOARD } from './scenarioBoard';
+import { SETUP_PERFORMANCE } from './setupPerformance';
 import { MACRO_PANEL, MACRO_PANEL_NOW } from './macroPanel';
 import { SETUP_SCREEN } from './setups';
 import type { DetailRequest } from '../data/scenarioRequest';
@@ -361,6 +362,11 @@ export function fixtureRuntime(_variant: FixtureVariant, req: RuntimeRequest): u
       return req.market === 'KR'
         ? wrap('ui.scenario_board.v1', 'f1a0c3e5b7d91f09', SCENARIO_BOARD.kr as unknown as Golden)
         : wrap('ui.scenario_board.v1', 'f1a0c3e5b7d91f0a', SCENARIO_BOARD.us as unknown as Golden);
+    // DESK-1018 C8 셋업 성과판 — 손으로 쓴 견본(`setupPerformance.ts`): 국장 = Shadow 계좌 하나(셋업 쌍 · 검출기 행), 미장 = 계좌 없음.
+    case 'setupPerformance':
+      return req.market === 'KR'
+        ? wrap('ui.setup_performance.v1', 'f1a0c3e5b7d91f0b', SETUP_PERFORMANCE.kr as unknown as Golden)
+        : wrap('ui.setup_performance.v1', 'f1a0c3e5b7d91f0c', SETUP_PERFORMANCE.us as unknown as Golden);
   }
 }
 

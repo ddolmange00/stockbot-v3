@@ -60,6 +60,8 @@
     onretry,
     onlevel,
     onmark,
+    anchor = null,
+    onanchor,
   }: {
     env: ChartEnvelope | null;
     error: FetchError | null;
@@ -82,6 +84,10 @@
     onretry: () => void;
     onlevel?: (key: string | null) => void;
     onmark?: (id: string) => void;
+    /** 앵커드 VWAP 의 고른 봉(그 봉의 `row_ts`, 유닉스 초) — 부모가 서버 요청 `avwap_anchor` 로 싣는다. */
+    anchor?: number | null;
+    /** 봉을 골랐거나(그 봉 `row_ts`) 지웠을 때(null) — 주는 부모만 [앵커 고르기]가 생긴다. */
+    onanchor?: (ts: number | null) => void;
   } = $props();
 
   const TF_LABEL: Record<string, string> = { D1: '일봉', M5: '5분', M1: '1분', W1: '주봉', MN1: '월봉' };
@@ -125,7 +131,7 @@
     try {
       // 빈 쪽(서버가 아직 해독하지 않은 날만 읽고 멈춤)이면 커서를 따라 몇 번 더.
       for (let tries = 0; tries < 5; tries += 1) {
-        const outcome = await requestInstrument({ kind: 'chart', market: d.market, symbol: d.symbol, tf: d.tf as ChartTf, ext: chartPrefs.ext, before: cursor });
+        const outcome = await requestInstrument({ kind: 'chart', market: d.market, symbol: d.symbol, tf: d.tf as ChartTf, ext: chartPrefs.ext, before: cursor, ...(anchor !== null ? { avwapAnchor: anchor } : {}) });
         if (key !== resetKey) return;
         if (outcome.kind !== 'ready') {
           olderError = `지난 ${unit}을 받지 못함 — ${outcome.error.message}`;
@@ -216,6 +222,20 @@
   const TV_INTERVAL: Record<string, string> = { D1: 'D', W1: 'W', MN1: 'M', M5: '5', M1: '1' };
 
   let indicatorsOpen = $state(false);
+  /** 앵커 고르기 — 켜져 있으면 차트에서 누른 봉이 앵커드 VWAP 의 앵커가 된다. */
+  let picking = $state(false);
+  let pickNote = $state<string | null>(null);
+  /** 누른 봉(차트 봉 번호) → 그 봉의 서버 `row_ts`. 실시간으로 덧붙인 봉은 서버가 아직 모르는 봉이라 고르지 않는다. */
+  function pickAnchor(index: number) {
+    const ts = data?.row_ts?.[index];
+    if (ts === undefined) {
+      pickNote = '실시간으로 덧붙인 봉은 앵커로 고를 수 없음 — 받은 봉을 누르세요';
+      return;
+    }
+    picking = false;
+    pickNote = null;
+    onanchor?.(ts);
+  }
   let tfOpen = $state(false);
   /** 범례 눈 단추로 잠깐 숨긴 겹침(이 화면만) — 지우기(×)는 설정에서 끈다. */
   let hidden = $state<ReadonlySet<OverlayKey>>(new Set());
@@ -263,6 +283,9 @@
         return ov.rsi ? null : '이 응답에 RSI 없음(옛 서버)';
       case 'macd':
         return ov.macd ? null : '이 응답에 MACD 없음(옛 서버)';
+      case 'cvd':
+        // 값이 없어도 창은 띄운다(정민님 10-18 "안 뜨는 경우 없게") — 까닭은 창 이름표에 서버 문장으로.
+        return ov.cvd ? null : '이 응답에 CVD 없음(옛 서버)';
       case 'profile':
         return ov.volume_profile?.bins ? null : (ov.volume_profile?.blank_reason ?? '매물대 분포 없음');
       case 'swings':
@@ -407,12 +430,19 @@
       {#if intraday && !tvMode}
         <button type="button" class="tb" class:on={chartPrefs.ext} aria-pressed={chartPrefs.ext} use:tip={'프리·애프터·주간거래 분봉(지난 거래일 = 분봉 백필, 오늘 = 수집기 REST 테이프·이 종목을 보는 동안 받은 것 — 러너 판단에는 들어가지 않는다)'} onclick={toggleExt}>장외 포함</button>
       {/if}
+      {#if onanchor && !tvMode && show.avwap}
+        <button type="button" class="tb" class:on={picking} aria-pressed={picking} use:tip={'켠 뒤 차트의 봉을 누르면 그 봉부터의 앵커드 VWAP 을 서버가 그린다(일봉 · 분봉)'} onclick={() => ((picking = !picking), (pickNote = null))}>앵커 고르기</button>
+        {#if anchor !== null}
+          <button type="button" class="tb" use:tip={'고른 앵커를 지운다'} onclick={() => onanchor?.(null)}>앵커 지우기</button>
+        {/if}
+      {/if}
       {#if budget && !tvMode}
         <button type="button" class="tb" class:on={chartPrefs.reading} aria-pressed={chartPrefs.reading} use:tip={'켜면 지표 창에서 고른 겹침 · 계획 자리 · 참고 레벨(거래 집중 · 가치 영역 · 매물대 · 전일 고저)을 더해 그린다. 끄면 봉 · 거래량 · 20·60일선 · 가장 가까운 지지·저항 · 봇 레벨만.'} onclick={() => setReading(!chartPrefs.reading)}>차트 읽기</button>
       {/if}
       <span class="grow"></span>
       {#if pending}<LoadingNote label={TF_LABEL[tf] ?? null} {since} />{/if}
       {#if olderBusy}<span class="older">지난 {pageUnit(data.tf)} 받는 중</span>{/if}
+      {#if pickNote}<span class="older">{pickNote}</span>{:else if picking}<span class="older">앵커로 쓸 봉을 누르세요</span>{/if}
       {#if data.market === 'US'}
         <div class="seg" role="group" aria-label="차트 원천">
           <button type="button" class="tb" class:on={!tvMode} aria-pressed={!tvMode} onclick={() => setView('ours')}>우리 차트</button>
@@ -470,6 +500,8 @@
         onolder={data.has_older === true ? loadOlder : undefined}
         orderLines={orderDraft.linesFor(data.market, data.symbol)}
         onorderline={(key, price) => orderDraft.drag(key, price)}
+        {picking}
+        onpick={pickAnchor}
       >
         {#snippet legend(index)}
           {#each legendRows(ov, enabled, index, MA_UNIT[data.tf] ?? '봉', focusKey) as row (row.key)}

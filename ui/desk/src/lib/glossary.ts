@@ -341,6 +341,7 @@ export type Domain =
   | 'orderPriceSource'
   | 'orderStopSource'
   | 'orderQtySource'
+  | 'orderRiskScope'
   | 'macroItem'
   | 'macroSection'
   | 'macroSource'
@@ -3595,6 +3596,10 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     CANDIDATE_ARMED: '후보 진입 무장',
     CANDIDATE_DROPPED: '후보 탈락',
     SCENARIO_REVISED: '시나리오 개정',
+    LIST_WATCH_ADDED: '워치에 오름',
+    LIST_PROMOTED: '오늘 후보로 승급',
+    LIST_DEMOTED: '워치로 돌아감',
+    LIST_DROPPED: '목록에서 빠짐',
     FILING: '공시',
     NEAR_STOP: '손절선 근처',
     NEAR_STOP_CLEARED: '손절선 근처 벗어남',
@@ -3626,6 +3631,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     FILING_ACCEPTED: 'SEC 접수 시각',
     SCHEDULE_DAY: '예정일 전날 0시(시장 현지)',
     BID_OBSERVED: '매수 1호가 관측 시각',
+    LIST_PUBLISHED: '러너 목록 게시 시각(1분마다 — 결정보다 최대 1분 늦음)',
   },
   /** 알림 센터가 읽는 원천(서버 `sources[].name`). */
   alertSource: {
@@ -3641,6 +3647,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     sell_slots: '매도 자리(손절선 · 매수 1호가)',
     alert_mutes: '알림 끄기 기록',
     interest_list: '관심 목록',
+    candidate_lists: '러너 목록 이동(워치 · 후보)',
   },
   /** 알림 원천 상태(서버 `sources[].status` — 실적 일정은 보유 일정 축의 상태를 그대로). */
   alertSourceStatus: {
@@ -3713,6 +3720,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   orderStopSource: { STOP_LINE: '신규 진입의 손절선', LOT_STRUCTURAL_STOP: '이 로트의 지금 손절(러너 장부)' },
   /** 손실 계산 수량의 출처(`risk.qty_source`). */
   orderQtySource: { QTY: '적은 수량', SIZING: '수량 기준으로 서버가 정함' },
+  /** 손절까지 손실이 세는 것(`risk.scope`, 정민님 10-18 ③). */
+  orderRiskScope: { ORDER: '이 주문', LOT_AFTER_ADD: '추가 뒤 로트 전체' },
   /** DESK-1018 C5 매크로 패널 칸(서버 `ui.macro_panel.v1` `cells[].id` — 수집기 feature id · lane id). */
   macroItem: {
     kr_rate_ktb_3y: '국고 3년',

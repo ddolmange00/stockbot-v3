@@ -33,9 +33,7 @@ Rust 서비스(stockctl 자식) 밖에서 돌리는 Python one-shot·배치·진
 
 ## 분석·요청 처리
 
-| 파일 | 용도 | 실행 시점 |
-|---|---|---|
-| `analyze_stock.py` | 종목 1건 durable 분석(KR/US) 생성 | `scripts/ops/data_jobs/company_analysis.py`·`analysis_requests.py` 가 부름 · 수동 |
+이 폴더에는 분석 스크립트가 없다. 종목 분석 = `scripts/ops/data_jobs/company_analysis.py`·`analysis_requests.py` → Rust `stock-analysis company-kr`/`company-us`(1건 수동 분석 `analyze_stock.py` 는 T4.1-KR 2026-10-18 삭제).
 
 ## 데이터 수집·백필
 
@@ -97,7 +95,7 @@ Rust 서비스(stockctl 자식) 밖에서 돌리는 Python one-shot·배치·진
 
 ## 계약·불변식
 
-- 주문 능력 0: 어떤 스크립트도 주문을 내지 않는다. KIS 를 쓰는 것은 read-only probe와 `analyze_stock` 계열이며 `env/trade.env` + `TraderEnvGuard.check` 를 거친다.
+- 주문 능력 0: 어떤 스크립트도 주문을 내지 않는다. KIS 를 쓰는 것은 read-only probe 이며 `env/trade.env` + `TraderEnvGuard.check` 를 거친다.
 - probe는 1회성 read-only다 — 상태 원장을 쓰지 않는다.
 - 러너 기동/정지는 Rust `stockctl` 소유다(예약작업 "STOCK Rust runner" · `C:\stock\bin\stack-watchdog.ps1`).
 - 비밀 값은 출력하지 않는다(`audit_env_contract`는 키 이름만 검사).

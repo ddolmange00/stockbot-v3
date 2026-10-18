@@ -12,7 +12,7 @@
 //! The rules are the Python originals', one [`Spec`] each (`_open_commit.py` `merge_*_rows`,
 //! `normalize/relations.py` `merge_relations`): a logical key, the columns whose equality makes a
 //! re-observation, the incoming order, the gates (a later revision already known → `held`; a coarser
-//! bar source → `coarser`), whether a new row's revision is reset, the immutable row id and the final
+//! bar source or resolution → `coarser`), whether a new row's revision is reset, the immutable row id and the final
 //! sort. Equality is the Arrow encoding's (the lake's `batch_to_rows` ↔ `rows_to_batch` round trip
 //! the Python compared through), except `daily_values`' value, compared as an exact decimal.
 
@@ -68,6 +68,8 @@ enum IdKind {
     SourceMarketInstrumentSession,
     /// `market:instrument:session:r<revision>` (volume profiles, break verdicts).
     VolumeProfile,
+    /// `market:instrument:session:method:r<revision>` (session deltas).
+    SessionDelta,
     /// `src:fact:<sha256 of the identity json>`.
     Fundamentals,
     /// `src:<sha256(source_edge_id)[:24]>:<revision>` — recomputed for a restatement only.
@@ -86,8 +88,9 @@ struct Spec {
     /// A row known at a later `available_at_ns` is not restated by an earlier one (`Some(true)` =
     /// a missing clock reads as 0).
     held: Option<bool>,
-    /// `volume_profiles`: a coarser `bar_source` never restates a finer one.
-    coarser: bool,
+    /// The column whose coarser value never restates a finer one ([`rank_of`]): `volume_profiles`
+    /// `bar_source`, `session_deltas` `resolution`.
+    coarser: Option<&'static str>,
     /// A different row of the same key is refused, not restated (receipts).
     refuse_restatement: bool,
     id: IdKind,
@@ -128,7 +131,7 @@ fn spec_of(dataset: &str) -> PyResult<Spec> {
             ]),
             reset_new: false,
             held: None,
-            coarser: false,
+            coarser: None,
             refuse_restatement: false,
             id: IdKind::Relations,
             id_column: "edge_id",
@@ -148,7 +151,7 @@ fn spec_of(dataset: &str) -> PyResult<Spec> {
             compare: Compare::Columns(&["value_raw", "value_scale", "currency"]),
             reset_new: false,
             held: Some(true),
-            coarser: false,
+            coarser: None,
             refuse_restatement: false,
             id: IdKind::Fundamentals,
             id_column: "fact_id",
@@ -172,7 +175,7 @@ fn spec_of(dataset: &str) -> PyResult<Spec> {
             compare: Compare::DailyValue(&["volume", "basis", "currency"]),
             reset_new: true,
             held: Some(false),
-            coarser: false,
+            coarser: None,
             refuse_restatement: false,
             id: IdKind::DailyValue,
             id_column: "value_id",
@@ -184,7 +187,7 @@ fn spec_of(dataset: &str) -> PyResult<Spec> {
             compare: Compare::InvestorFlow,
             reset_new: true,
             held: Some(false),
-            coarser: false,
+            coarser: None,
             refuse_restatement: false,
             id: IdKind::SourceMarketInstrumentSession,
             id_column: "flow_id",
@@ -207,11 +210,42 @@ fn spec_of(dataset: &str) -> PyResult<Spec> {
             ]),
             reset_new: true,
             held: Some(false),
-            coarser: true,
+            coarser: Some("bar_source"),
             refuse_restatement: false,
             id: IdKind::VolumeProfile,
             id_column: "profile_id",
             sort: &["instrument_id", "session_date", "revision"],
+        },
+        // `merge_session_delta_rows`: one delta per ticker, session and method; the values are every
+        // column but the ids, the clocks and `source_revision`. A coarser bar resolution (`M5`) never
+        // restates a finer one (`M1`); a measured row (`S1`) only ever meets measured rows (the method
+        // is in the key).
+        "session_deltas" => Spec {
+            logical: &["market", "instrument_id", "session_date", "method"],
+            order: Order::AvailableInstrumentSession,
+            compare: Compare::Columns(&[
+                "resolution",
+                "side_source",
+                "buy_volume",
+                "sell_volume",
+                "other_volume",
+                "path_high",
+                "path_low",
+                "units",
+                "bars_volume",
+                "first_unit_ns",
+                "last_unit_ns",
+                "rule",
+                "source_id",
+                "quality",
+            ]),
+            reset_new: true,
+            held: Some(false),
+            coarser: Some("resolution"),
+            refuse_restatement: false,
+            id: IdKind::SessionDelta,
+            id_column: "delta_id",
+            sort: &["instrument_id", "session_date", "method", "revision"],
         },
         "regular_session_values" => Spec {
             logical: &["source_id", "market", "instrument_id", "session_date"],
@@ -229,7 +263,7 @@ fn spec_of(dataset: &str) -> PyResult<Spec> {
             ]),
             reset_new: true,
             held: Some(false),
-            coarser: false,
+            coarser: None,
             refuse_restatement: false,
             id: IdKind::SourceMarketInstrumentSession,
             id_column: "row_id",
@@ -259,7 +293,7 @@ fn spec_of(dataset: &str) -> PyResult<Spec> {
             ]),
             reset_new: false,
             held: None,
-            coarser: false,
+            coarser: None,
             refuse_restatement: false,
             id: IdKind::VolumeProfile,
             id_column: "verdict_id",
@@ -271,7 +305,7 @@ fn spec_of(dataset: &str) -> PyResult<Spec> {
             compare: Compare::WholeRow,
             reset_new: false,
             held: None,
-            coarser: false,
+            coarser: None,
             refuse_restatement: true,
             id: IdKind::Own,
             id_column: "receipt_id",
@@ -280,8 +314,8 @@ fn spec_of(dataset: &str) -> PyResult<Spec> {
         other => {
             return Err(PyValueError::new_err(format!(
                 "rows_snapshot_commit 은 {other} 의 병합 규칙을 갖지 않는다 (relations|fundamentals|\
-                 daily_values|investor_flows|volume_profiles|regular_session_values|break_verdicts|\
-                 sec_fetch_receipts|dart_list_receipts)"
+                 daily_values|investor_flows|volume_profiles|session_deltas|regular_session_values|\
+                 break_verdicts|sec_fetch_receipts|dart_list_receipts)"
             )));
         }
     };
@@ -388,12 +422,15 @@ struct Prev {
     rank: Option<u8>,
 }
 
+/// The fineness of a bar source or resolution: `M5` < `M1` < `S1` (a measured `S1` row never meets
+/// a bar row — the method is in the `session_deltas` key — but it ranks without an error).
 fn rank_of(source: &str) -> PyResult<u8> {
     match source {
         "M5" => Ok(0),
         "M1" => Ok(1),
+        "S1" => Ok(2),
         other => Err(PyValueError::new_err(format!(
-            "bar_source {other:?} 은 M5|M1 밖이다"
+            "봉 원천·해상도 {other:?} 은 M5|M1|S1 밖이다"
         ))),
     }
 }
@@ -547,10 +584,10 @@ pub(crate) fn rows_snapshot_commit(
             .and_then(|a| (!a.is_null(i)).then(|| a.value(i)))
     };
     let source_rank = |batch: &RecordBatch| -> PyResult<Vec<u8>> {
-        if !spec.coarser {
+        let Some(rank_column) = spec.coarser else {
             return Ok(Vec::new());
-        }
-        let sources = as_utf8(batch, "bar_source")?;
+        };
+        let sources = as_utf8(batch, rank_column)?;
         (0..batch.num_rows())
             .map(|i| rank_of(sources.value(i)))
             .collect()
@@ -618,7 +655,7 @@ pub(crate) fn rows_snapshot_commit(
                     text(row, spec.id_column)?
                 )));
             }
-            if spec.coarser && rank_inc[j] < p.rank.unwrap_or(0) {
+            if spec.coarser.is_some() && rank_inc[j] < p.rank.unwrap_or(0) {
                 coarser += 1;
                 continue;
             }
@@ -663,6 +700,14 @@ pub(crate) fn rows_snapshot_commit(
                 text(row, "market")?,
                 text(row, "instrument_id")?,
                 text(row, "session_date")?,
+                text(row, "revision")?
+            ),
+            IdKind::SessionDelta => format!(
+                "{}:{}:{}:{}:r{}",
+                text(row, "market")?,
+                text(row, "instrument_id")?,
+                text(row, "session_date")?,
+                text(row, "method")?,
                 text(row, "revision")?
             ),
             IdKind::Fundamentals => fundamentals_fact_id(py, row)?,
@@ -888,11 +933,20 @@ fn notes_of(
                 ));
             }
         }
-        "daily_values" | "investor_flows" | "volume_profiles" | "regular_session_values" => {
+        "daily_values"
+        | "investor_flows"
+        | "volume_profiles"
+        | "session_deltas"
+        | "regular_session_values" => {
             let (what, kind, late) = match dataset {
                 "daily_values" => ("재관측 세션 값", "나중 수신의 다른 값", "더 이른 관측이"),
                 "investor_flows" => ("재관측 세션 수급", "나중 수신의 다른 값", "더 이른 관측이"),
                 "volume_profiles" => ("재관측 매물대", "나중 수신의 다른 값", "더 이른 관측이"),
+                "session_deltas" => (
+                    "재관측 세션 거래량 차",
+                    "나중 수신의 다른 값",
+                    "더 이른 관측이",
+                ),
                 _ => (
                     "재관측 정규장 하루",
                     "나중 작성의 다른 값",
@@ -911,8 +965,13 @@ fn notes_of(
                 notes.push(format!("정정 revision {revised}건({kind})"));
             }
             if coarser > 0 {
+                let fact = if dataset == "session_deltas" {
+                    "거래량 차"
+                } else {
+                    "매물대"
+                };
                 notes.push(format!(
-                    "더 굵은 봉(M5)이 이미 있는 M1 매물대를 정정하려 함 {coarser}건 — 쓰지 않음"
+                    "더 굵은 봉(M5)이 이미 있는 M1 {fact}를 정정하려 함 {coarser}건 — 쓰지 않음"
                 ));
             }
             if held > 0 {

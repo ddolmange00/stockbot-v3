@@ -1,6 +1,6 @@
 /**
  * 주소 규칙 — plan/UI.md §3.
- *   /brief(/calendar|/events|/reports) · /auto/kr|us|portfolio|review · /discover/candidates|watch|screener
+ *   /brief(/calendar|/events|/reports) · /auto/kr|us|portfolio|review · /discover/candidates|botwatch|watch|screener|setups
  *   /analysis/:market/:symbol/:절(13 + 요약 · 차트 크게, 옛 탭 주소는 절로 넘김) · /account(/fills|/plan) · /system/status|data|requests|logs
  *   /atlas/map|graph|knowledge|library · 흐름 지도 진입 /atlas/map/:market(/:섹터 이름) — 시장 KR|US, 이름은 브리핑 섹터(§5.7.2)
  * 종목분석의 시장은 종목 데이터(검색 결과의 analysis_market)가 정한다 — 라우터는 받은 값을 그대로 쓴다.

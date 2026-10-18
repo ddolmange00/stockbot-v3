@@ -1,0 +1,202 @@
+<script lang="ts">
+  /**
+   * 관심 서브탭(정민님 손 — C10 원장, DESK-1018 §3.7, `ui.lists.v1` 의 `interest`). 표 = 순서 · 종목(지정 표지 · 최근 알림) · 메모 ·
+   * 현재가 · 오늘 % · 최신 공시 · 뉴스 한 줄 · 다음 일정 · 봇 좌표(그 종목이 봇의 워치 · 후보 · 보유인지 — 서버 `on[]`).
+   * 넣기는 종목분석 머리의 ♥ · 종목 검색, 순서 · 메모는 [관심 편집] 서랍(같은 원장 명령). 원장을 못 읽으면 목록을 "없음"으로 그리지 않고
+   * 서버 사유를 적는다. 관심은 주문을 내지 않는다(알림 ④ · 수집 대상).
+   */
+  import type { InterestRow } from '../../data/lists';
+  import { exposeLive } from '../../data/client.svelte';
+  import { kstStamp, pct } from '../../format';
+  import { say } from '../../glossary';
+  import { analysisPath } from '../../nav';
+  import { now } from '../../now.svelte';
+  import { router } from '../../router.svelte';
+  import { interestList as il } from '../../shell/interest.svelte';
+  import { overlays } from '../../shell/overlay.svelte';
+  import { tip } from '../../shell/tooltip.svelte';
+  import SkLines from '../../widgets/skeleton/SkLines.svelte';
+  import Segmented from '../../widgets/Segmented.svelte';
+  import Section from '../auto/Section.svelte';
+  import { priceText } from '../analysis/view';
+  import { listsQuery } from './listsQuery.svelte';
+  import { discoverState as st } from './state.svelte';
+
+  $effect(() => listsQuery.follow(st.market));
+  // 넣기 · 빼기는 원장 명령 문(토큰은 관심 목록 GET 이 준다).
+  $effect(() => {
+    void il.load();
+  });
+
+  const d = $derived(listsQuery.env[st.market]?.data ?? null);
+  const items = $derived(d?.interest.items ?? []);
+  /** 관심 행을 서버가 싣지 못한 까닭(원장은 읽었으나 행을 꾸리지 못함) — null 이면 행이 있다. */
+  const itemsWhy = $derived(d && d.interest.items === null ? (d.interest.items_blank_reason ?? '관심 행을 꾸리지 못함 — 서버가 사유를 싣지 않음') : null);
+  const ON_LABEL: Readonly<Record<string, string>> = { WATCH: '워치', CANDIDATE: '후보', HELD: '보유' };
+  const stamp = (iso: string | null) => (iso ? kstStamp(iso, now.minute) : '—');
+
+  $effect(() => {
+    if (!items.length) return;
+    return exposeLive('LIST', items.map((r) => ({ market: st.market, symbol: r.symbol })));
+  });
+
+  let busy = $state<string | null>(null);
+  async function remove(r: InterestRow) {
+    busy = r.symbol;
+    await il.send({ command: 'INTEREST_REMOVE', market: st.market, symbol: r.symbol });
+    busy = null;
+    void listsQuery.load(st.market);
+  }
+</script>
+
+<div class="bar">
+  <Segmented
+    label="시장"
+    options={[
+      { id: 'KR', label: '국장' },
+      { id: 'US', label: '미장' },
+    ]}
+    value={st.market}
+    onchange={(id) => (st.market = id as 'KR' | 'US')}
+  />
+  <button type="button" class="tb" onclick={(e) => overlays.open('drawer', { type: 'interest', market: st.market, symbol: null }, { returnFocus: e.currentTarget as HTMLElement })}>관심 편집</button>
+  {#if il.note}<span class="warn">{il.note}</span>{/if}
+</div>
+
+{#if listsQuery.error[st.market] && !d}
+  <p class="warn">목록을 받지 못함 — {listsQuery.error[st.market]}</p>
+{:else if !d}
+  <SkLines lines={8} />
+{:else}
+  <Section id="ls-interest" title="관심" meta={{ tone: d.interest.ledger.status === 'UNREADABLE' ? 'warn' : 'muted', text: d.interest.ledger.status === 'UNREADABLE' ? '관심 기록을 읽지 못함' : `${items.length}종목` }}>
+    {#if d.interest.ledger.status === 'UNREADABLE'}
+      <p class="warn">관심 기록을 읽지 못해 목록을 그리지 않음 — {d.interest.ledger.blank_reason ?? '서버가 사유를 싣지 않음'}</p>
+    {:else if itemsWhy}
+      <p class="warn">{itemsWhy}</p>
+    {:else if items.length === 0}
+      <p class="blank">{d.interest.ledger.blank_reason ?? '관심에 넣은 종목 없음 — 종목분석 머리의 ♥ 로 넣는다'}</p>
+    {:else}
+      <div class="tbl" role="table" aria-label="관심 목록">
+        <div class="tr head" role="row">
+          <span class="num" role="columnheader">순서</span>
+          <span role="columnheader">종목</span>
+          <span class="num" role="columnheader">현재가 · 오늘</span>
+          <span role="columnheader">최신 공시 · 뉴스</span>
+          <span role="columnheader">다음 일정</span>
+          <span role="columnheader">봇 좌표</span>
+          <span role="columnheader"></span>
+        </div>
+        {#each items as r (r.symbol)}
+          <div class="tr" role="row">
+            <span class="num tnum" role="cell">{r.rank}</span>
+            <span role="cell" class="who">
+              <button type="button" class="link" onclick={() => router.navigate(analysisPath(st.market, r.symbol))}>{r.name ?? r.symbol}</button>
+              <span class="dim">{r.symbol}</span>
+              {#each r.flags as f (f.code)}<span class="flag">{f.text}</span>{/each}
+              {#if r.latest_alert}<span class="alert" class:muted={r.latest_alert.muted} use:tip={`${stamp(r.latest_alert.at)}${r.latest_alert.muted ? ' · 끈 알림' : ''}`}>● {say('alertKind', r.latest_alert.kind, '알림')}</span>{/if}
+              {#if r.note}<span class="note">{r.note}</span>{/if}
+            </span>
+            <span class="num tnum" role="cell" use:tip={r.why.quote ?? null}>
+              {#if r.quote}{priceText(r.quote.price)} <span class:up={(r.quote.change_pct ?? 0) > 0} class:down={(r.quote.change_pct ?? 0) < 0}>{r.quote.change_pct === null ? '' : pct(r.quote.change_pct)}</span>{:else}—{/if}
+            </span>
+            <span role="cell" use:tip={r.latest_news ? stamp(r.latest_news.at) : (r.why.latest_news ?? null)}>{r.latest_news?.title ?? '—'}</span>
+            <span role="cell" use:tip={r.why.next_event ?? null}>{r.next_event ? `${r.next_event.date} ${say('calendarKind', r.next_event.kind, r.next_event.title ?? r.next_event.kind)}` : '—'}</span>
+            <span role="cell">{r.on.length ? r.on.map((o) => ON_LABEL[o] ?? o).join(' · ') : '봇 목록 밖'}</span>
+            <span role="cell"><button type="button" class="tb" disabled={busy === r.symbol} onclick={() => remove(r)}>빼기</button></span>
+          </div>
+        {/each}
+      </div>
+    {/if}
+  </Section>
+{/if}
+
+<style>
+  .bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    align-items: center;
+    padding: 4px 0 8px;
+  }
+
+  .tbl {
+    display: grid;
+  }
+
+  .tr {
+    display: grid;
+    grid-template-columns: 3rem minmax(12rem, 2fr) minmax(7rem, 1fr) minmax(12rem, 2fr) minmax(8rem, 1.2fr) minmax(6rem, 1fr) 4rem;
+    gap: 8px;
+    align-items: baseline;
+    padding: 6px 0;
+    border-bottom: 1px solid var(--line);
+    font-size: var(--fs-13);
+  }
+
+  .tr.head {
+    color: var(--ink3);
+    font-size: var(--fs-12);
+  }
+
+  .who {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 8px;
+    align-items: baseline;
+  }
+
+  .num {
+    text-align: right;
+  }
+
+  .dim,
+  .blank,
+  .note,
+  .alert {
+    color: var(--ink3);
+    font-size: var(--fs-12);
+  }
+
+  .alert.muted {
+    opacity: 0.6;
+  }
+
+  .flag,
+  .warn {
+    color: var(--warn, var(--ink2));
+    font-size: var(--fs-12);
+  }
+
+  .link {
+    all: unset;
+    cursor: pointer;
+    font-weight: 600;
+  }
+
+  .link:focus-visible {
+    outline: 2px solid var(--accent);
+  }
+
+  .tb {
+    font: inherit;
+    font-size: var(--fs-12);
+  }
+
+  .up {
+    color: var(--up);
+  }
+
+  .down {
+    color: var(--down);
+  }
+
+  @media (max-width: 720px) {
+    .tr {
+      grid-template-columns: 2rem 1fr 1fr;
+    }
+
+    .tr.head {
+      display: none;
+    }
+  }
+</style>

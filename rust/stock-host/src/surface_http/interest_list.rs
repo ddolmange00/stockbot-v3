@@ -15,8 +15,11 @@
 //! Interest is a collection target and the first list layer (display, alerts) — nothing else. It
 //! creates no candidate, names no account, order, position or mode, never reaches `human.sqlite`,
 //! the command kernel, `stock-human` or the runtime's pipe, and the runner never reads it. Its
-//! readers: this route, the alert feed's ④ symbols ([`super::runtime::alert_feed`]) and the
-//! collection scope `stock-surface interest-symbols` ([`super::interest`]).
+//! readers: this route, the alert feed's ④ symbols ([`super::runtime::alert_feed`]), the
+//! collection scope `stock-surface interest-symbols` ([`super::interest`]) and the collector's
+//! intraday investor poll, through the copy this server writes into the runtime state directory
+//! ([`publish_copy`] — `stock_stream::live::interest`, lead decision 2026-10-18 (가)) after every
+//! command and when `serve` starts.
 //!
 //! # The ledger — one SQLite file, one writer
 //!
@@ -739,6 +742,36 @@ fn write(root: &Path, command: &Command, actor: &str, now_ns: i64) -> Result<(),
     apply(&mut conn, command, actor, now_ns)
 }
 
+// ── the collector's copy ────────────────────────────────────────────────────
+
+/// Writes the ledger's active lists, in the owner's order, to the collector's copy below
+/// `state_dir` (`stock_stream::live::interest::DeskInterestCopy`). A ledger that does not read
+/// writes nothing — the collector keeps the last readable list (an unreadable ledger must never
+/// empty the collection targets) — and is `Ok(false)`; no ledger file is an empty list.
+pub fn publish_copy(root: &Path, state_dir: &Path, now_ns: i64) -> Result<bool, String> {
+    use stock_stream::live::interest::{DESK_INTEREST_SCHEMA, DeskInterestCopy};
+    let active = match read(root) {
+        Ledger::Missing => Vec::new(),
+        Ledger::Read { active, .. } => active,
+        Ledger::Unreadable(_) => return Ok(false),
+    };
+    let list = |market: &str| -> Vec<String> {
+        let mut of: Vec<&Entry> = active.iter().filter(|e| e.market == market).collect();
+        of.sort_by_key(|e| e.rank);
+        of.into_iter().map(|e| e.symbol.clone()).collect()
+    };
+    DeskInterestCopy {
+        schema: DESK_INTEREST_SCHEMA.to_string(),
+        produced_at_ns: now_ns,
+        producer: "stock-surface serve".to_string(),
+        kr: list("KR"),
+        us: list("US"),
+    }
+    .write(state_dir)
+    .map(|()| true)
+    .map_err(|error| format!("{}: {error}", state_dir.display()))
+}
+
 // ── the model ───────────────────────────────────────────────────────────────
 
 /// `ui.interest_list.v1`'s `data` and its source file over the ledger below `root` (`token` = the
@@ -1046,10 +1079,20 @@ async fn post_route(State(state): State<AppState>, request: Request) -> Response
     }
     let answer = command.answer();
     let root = state.store.repo_root().to_path_buf();
+    let state_dir = state.store.instrument().live_state().map(Path::to_path_buf);
     let written = super::blocking::writes()
         .run("interest_write", move || {
             let now_ns = now_us().saturating_mul(1_000);
-            write(&root, &command, &actor, now_ns)
+            let done = write(&root, &command, &actor, now_ns);
+            // The collector's copy follows the ledger; a failed copy leaves the command written
+            // (the next command or `serve` start writes it again).
+            if done.is_ok()
+                && let Some(dir) = &state_dir
+                && let Err(why) = publish_copy(&root, dir, now_ns)
+            {
+                eprintln!("interest list: collector copy not written — {why}");
+            }
+            done
         })
         .await;
     match written {
@@ -1304,6 +1347,39 @@ mod tests {
             active[0].note.as_deref(),
             Some(format!("n{}", ROW_CAP + 9).as_str())
         );
+    }
+
+    #[test]
+    fn the_collector_copy_follows_the_ledger_in_order_and_an_unreadable_ledger_leaves_it() {
+        use stock_stream::live::interest::DeskInterestCopy;
+        let dir = std::env::temp_dir().join(format!("interest-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state = dir.join("runtime");
+        std::fs::create_dir_all(dir.join("data/state")).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        // No ledger yet: an empty list, written.
+        assert_eq!(publish_copy(&dir, &state, NOW), Ok(true));
+        let empty = DeskInterestCopy::read(&state).unwrap().unwrap();
+        assert!(empty.kr.is_empty() && empty.us.is_empty());
+        for (at, symbol) in ["005930", "000660", "035720"].into_iter().enumerate() {
+            write(&dir, &add(symbol), "S-1-5-21-1", NOW + at as i64).unwrap();
+        }
+        write(
+            &dir,
+            &reorder(&["035720", "005930", "000660"]),
+            "S-1-5-21-1",
+            NOW + 9,
+        )
+        .unwrap();
+        assert_eq!(publish_copy(&dir, &state, NOW + 10), Ok(true));
+        let copy = DeskInterestCopy::read(&state).unwrap().unwrap();
+        assert_eq!(copy.kr, ["035720", "005930", "000660"]);
+        assert_eq!(copy.produced_at_ns, NOW + 10);
+        // A ledger that does not read writes nothing: the collector keeps the last list.
+        std::fs::write(dir.join(DB_FILE), b"not a database").unwrap();
+        assert_eq!(publish_copy(&dir, &state, NOW + 20), Ok(false));
+        assert_eq!(DeskInterestCopy::read(&state).unwrap().unwrap(), copy);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

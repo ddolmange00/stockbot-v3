@@ -15,6 +15,15 @@ rem Then the session profiles of the latest sessions (volume_profiles.v1, af 202
 rem E2 window and the anchored VWAPs' session sums read them. An unchanged session is re-observed, not written.
 call C:\stock\bin\py-module.cmd scripts.ops.build_session_profiles --market KR --lake-root data\lake\canonical --state-dir data\state --last-sessions 3
 set PROFILES=!ERRORLEVEL!
+rem Then the session volume deltas of the latest sessions (session_deltas.v1, owner decision 2026-10-18): the desk
+rem chart's CVD pane reads them. Approximate from those minutes, then measured from the collector's per-second trade
+rem flow (compared with the same minutes). An unchanged session is re-observed, not written.
+call C:\stock\bin\py-module.cmd scripts.ops.build_session_deltas --market KR --lake-root C:/Users/ddolm/orca/stockbot-v3/data/lake/canonical --state-dir C:/Users/ddolm/orca/stockbot-v3/data/state --last-sessions 3
+set DELTAS=!ERRORLEVEL!
+call C:\stock\bin\py-module.cmd scripts.ops.build_session_deltas --market KR --lake-root C:/Users/ddolm/orca/stockbot-v3/data/lake/canonical --state-dir C:/Users/ddolm/orca/stockbot-v3/data/state --source trade_flow --last-sessions 3
+set FLOW=!ERRORLEVEL!
 if !MINUTES! NEQ 0 exit /b !MINUTES!
 if !REGULAR! NEQ 0 exit /b !REGULAR!
-exit /b !PROFILES!
+if !PROFILES! NEQ 0 exit /b !PROFILES!
+if !DELTAS! NEQ 0 exit /b !DELTAS!
+exit /b !FLOW!
