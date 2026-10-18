@@ -9,7 +9,9 @@ owner 2026-07-19: "지수·뉴스 띡띡 나열이 아니라 왜/어디에/무�
 
 - **입력 = surface_snapshot.json 그대로**(러너 자신이 export 한 사실 — 대시보드가 보는 것과 동일
   원천 = 거울 정합·해석이 화면에 없는 사실을 참조할 수 없음): market_context(레짐·posture)·
-  us_market(지수·섹터·뉴스)·국장 시장 영향 뉴스·news_digest(봇 실참조 종목 뉴스)·candidates 상위.
+  us_market(지수·섹터·뉴스)·저장 종목분석 뉴스(네이버 유래 제외)·candidates 상위. 네이버 검색 결과(스캔
+  news_digest·국장 시장 뉴스·KR 종목분석 뉴스)는 AI 입력 금지(네이버 API 약관 검색 2.3, K1)라 넣지 않는다 —
+  빈 국장 뉴스 해석은 ``kr_news_blank_reason`` 에 그 사유를 남긴다.
 - **LLM = Advisor only**(architecture.md): 해석·설명문 생성만. 매매 결정 무접촉(집행 게이트 아님).
   출력은 JSON 스키마 검증 + **입력에 없는 헤드라인 발명 차단**(news_note 는 입력 헤드라인과 매칭될
   때만 채택 — 환각 뉴스 드롭). illegal 출력 = 전체 드롭 + 로그(부분 신뢰 금지).
@@ -56,7 +58,18 @@ _MAX_FIELD = 700                # 필드당 클램프(폭주 방지)
 _MAX_NOTES = 5                  # 입력·출력 다이어트(로컬 LLM 생성 시간 실측 보정 — 뉴스 상위 5)
 _MAX_KR_NOTES = 8               # 종목 3 + 시장 3 + 저장 종목분석 2의 균형 풀
 _LIVE_REFRESH_MIN_SEC = 15 * 60  # live timestamp만 바뀐 경우 GPU 독점 방지; scan/지식 변경은 즉시
-_BRIEF_CONTRACT_REVISION = "desk-explain-market-news-v5"
+_BRIEF_CONTRACT_REVISION = "desk-explain-market-news-v6"
+#: Why the KR news pool holds no Naver row (module doc; the brief's ``kr_news_blank_reason``).
+NAVER_NEWS_EXCLUDED = (
+    "네이버 검색 결과(스캔 종목 뉴스·국장 시장 뉴스·KR 종목분석 뉴스)는 AI 입력 금지 — 네이버 API 약관 검색 2.3, "
+    "입력에서 뺌"
+)
+
+
+def _naver_found(market: object, source: object) -> bool:
+    """A row a Naver search found: KR news (all of it comes from Naver News Search here) or a
+    source that names Naver."""
+    return market == "KR" or "naver" in str(source or "").lower()
 
 _SYSTEM_PROMPT = """당신은 증권사 데스크의 시장 해석 애널리스트다. 아래 JSON 의 '사실'만 사용해
 한국 주식 데이트레이딩 데스크용 해석을 쓴다. 규칙(위반 시 출력 폐기):
@@ -108,41 +121,13 @@ def _facts_from_snapshot(snap: dict[str, Any]) -> dict[str, Any] | None:
         and re.fullmatch(r"00(?:0[5-9]|1\d|2\d|30)", str(row.get("code") or ""))
     ]
     sector_rows.sort(key=lambda row: float(row["change_pct"]), reverse=True)
-    # Candidate provenance is the highest-authority pool because the bot actually consumed it.
-    # Add latest persisted CompanyAnalysis news so watchlist/report articles can also receive an
-    # Advisor interpretation.  Every added row still carries its stored title/symbol/timestamp;
-    # the output schema below enum-binds titles, so this does not loosen hallucination guards.
+    # KR news is not an input (NAVER API terms 2.3, source-terms addendum K1, 2026-10-18): the scan's
+    # news_digest, the KR market feed (kr_market_news) and the KR company-analysis news all come from
+    # Naver News Search, whose results may not be fed to AI. The other stored company-analysis news
+    # (US: Finnhub) stays in the pool; the reason is in the facts so the brief can say why the KR
+    # side has none.
     kr_news: list[dict[str, Any]] = []
     seen_news: set[tuple[str, str]] = set()
-    for row in (cand.get("news_digest") or []):
-        if not isinstance(row, dict) or not row.get("title"):
-            continue
-        key = (str(row.get("symbol") or ""), str(row["title"]))
-        if key in seen_news:
-            continue
-        seen_news.add(key)
-        kr_news.append({
-            "symbol": key[0], "title": key[1], "tags": row.get("tags") or [],
-            "published_at": row.get("published_at"), "basis": "SCAN_REFERENCED",
-        })
-        if len(kr_news) >= 3:
-            break
-    market_news = [
-        row for row in (snap.get("kr_market_news") or {}).get("rows") or []
-        if isinstance(row, dict) and row.get("title")
-    ]
-    market_news.sort(key=lambda row: str(row.get("published_at") or ""), reverse=True)
-    for row in market_news:
-        key = ("", str(row["title"]))
-        if key in seen_news:
-            continue
-        seen_news.add(key)
-        kr_news.append({
-            "symbol": "", "title": key[1], "tags": [str(row.get("topic") or "MARKET")],
-            "published_at": row.get("published_at"), "basis": "KR_MARKET_FEED",
-        })
-        if len(kr_news) >= 6:
-            break
     analysis_news: list[dict[str, Any]] = []
     for item in (snap.get("company_analysis") or {}).get("items") or []:
         if not isinstance(item, dict):
@@ -150,14 +135,17 @@ def _facts_from_snapshot(snap: dict[str, Any]) -> dict[str, Any] | None:
         symbol = str(item.get("symbol") or "")
         full = item.get("full") if isinstance(item.get("full"), dict) else {}
         for row in full.get("news") or []:
-            if isinstance(row, dict) and row.get("title"):
-                analysis_news.append({
-                    "symbol": symbol,
-                    "title": str(row["title"]),
-                    "tags": [],
-                    "published_at": row.get("published_at"),
-                    "basis": "COMPANY_ANALYSIS",
-                })
+            if not isinstance(row, dict) or not row.get("title"):
+                continue
+            if _naver_found(item.get("market"), row.get("source")):
+                continue
+            analysis_news.append({
+                "symbol": symbol,
+                "title": str(row["title"]),
+                "tags": [],
+                "published_at": row.get("published_at"),
+                "basis": "COMPANY_ANALYSIS",
+            })
     analysis_news.sort(key=lambda row: str(row.get("published_at") or ""), reverse=True)
     for row in analysis_news:
         key = (row["symbol"], row["title"])
@@ -237,6 +225,7 @@ def _facts_from_snapshot(snap: dict[str, Any]) -> dict[str, Any] | None:
             ),
         },
         "국장_뉴스": kr_news[:_MAX_KR_NOTES],
+        "국장_뉴스_제외": NAVER_NEWS_EXCLUDED,
         "국장_섹터명단": [
             str(r.get("sector")) for r in (snap.get("sector_rs") or {}).get("sectors") or []
             if isinstance(r, dict) and r.get("sector")
@@ -341,8 +330,7 @@ def _fingerprint(snap: dict[str, Any], kst_date: str) -> str:
         f"{(snap.get('stock_ownership_radar') or {}).get('as_of')}|"
         f"{flow.get('status')}:{flow.get('data_date')}:{flow.get('price_date')}:{flow.get('flow_date')}|"
         f"{(kr.get('index') or {}).get('basis')}:{(kr.get('index') or {}).get('data_date')}|"
-        f"{(snap.get('tokenized_markets') or {}).get('as_of')}|"
-        f"{(snap.get('kr_market_news') or {}).get('generated_at_utc')}"
+        f"{(snap.get('tokenized_markets') or {}).get('as_of')}"
     )
 
 
@@ -368,7 +356,6 @@ def _structural_fingerprint(
         f"{(kr.get('index') or {}).get('basis')}:{(kr.get('index') or {}).get('data_date')}|"
         f"{(snap.get('stock_ownership_radar') or {}).get('as_of')}|"
         f"{(snap.get('tokenized_markets') or {}).get('as_of')}|{analysis_news_key}|{knowledge_key}"
-        f"|{(snap.get('kr_market_news') or {}).get('generated_at_utc')}"
     )
 
 
@@ -663,6 +650,7 @@ def _validate(raw: Any, facts: dict[str, Any]) -> dict[str, Any] | None:
         "us_impact_on_kr": us_impact,
         "news_notes": notes,
         "kr_news_notes": kr_notes,
+        "kr_news_blank_reason": None if kr_notes else NAVER_NEWS_EXCLUDED,
         "caveats": _clip(raw.get("caveats")),
         "ownership_summary": _guard_context_summary(
             _clip(raw.get("ownership_summary")), facts.get("큰손_지분_관측") or [],

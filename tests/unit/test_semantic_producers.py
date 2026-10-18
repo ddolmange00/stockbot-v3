@@ -346,6 +346,10 @@ def _news_state(state: Path) -> None:
             {"headline": "Fed holds rates, signals patience", "source": "CNBC", "ts_epoch": 1790200000,
              "url": "https://finnhub.io/api/news?id=abc"},
             {"headline": "Chipmakers rally", "source": "X", "ts_epoch": 1790190000, "url": "http://example.com/chips"},
+            {"headline": "Treasury yield outlook", "source": "X", "ts_epoch": 1790180000,
+             "url": "https://news.example.com/a2"},
+            {"headline": "Blocked story", "source": "X", "ts_epoch": 1790170000,
+             "url": "https://blocked.example.org/x"},
         ]}), encoding="utf-8")
     master = {"markets": {"KOSPI": {"005930": ["삼성전자", "ST"]}}}
     (state / "kis_sector_master.json").write_text(json.dumps(master, ensure_ascii=False), encoding="utf-8")
@@ -388,30 +392,53 @@ def test_news_bodies_policy_memo_importance_and_first_seen(tmp_path):
                       allowlist_path=_allowlist(tmp_path / "allow.json"), now=NOW, llm=UP,
                       http_get=_http(calls), chat_fn=schema_chat(), company_analysis_days=0)
     items = result.record["items"]
-    a1 = items["https://news.example.com/a1"]
-    assert a1["body"]["status"] == "COLLECTED" and a1["body"]["extraction"] == "BODY_CONTAINER_ID"
-    assert "광고 영역" not in json.dumps(a1)  # the article element, not the page chrome
-    assert a1["importance"]["rule"] == "WATCHLIST_MENTION"
-    assert a1["symbols"] == [{"code": "005930", "market": "KR"}]
-    assert a1["digest"]["status"] == "PRODUCED" and a1["facts"]
-    assert a1["first_seen_at_utc"] == NOW.isoformat()
-    a2 = items["https://news.example.com/a2"]
-    assert a2["body"]["status"] == "REFUSED" and a2["body"]["code"] == "ROBOTS_DISALLOW"
-    assert a2["importance"]["rule"] == "POLICY_TOPIC"
-    assert items["https://blocked.example.org/x"]["body"]["code"] == "HOST_NOT_ALLOWED"
     fed = items["https://finnhub.io/api/news?id=abc"]
     assert fed["body"]["status"] == "COLLECTED" and fed["body"]["final_url"].startswith("https://www.cnbc.com/")
+    assert fed["importance"]["rule"] == "POLICY_TERM_IN_TITLE"
+    assert fed["digest"]["status"] == "PRODUCED" and fed["facts"]
+    assert fed["first_seen_at_utc"] == NOW.isoformat()
+    a2 = items["https://news.example.com/a2"]
+    assert a2["body"]["status"] == "REFUSED" and a2["body"]["code"] == "ROBOTS_DISALLOW"
+    assert items["https://blocked.example.org/x"]["body"]["code"] == "HOST_NOT_ALLOWED"
     assert items["http://example.com/chips"]["body"]["code"] == "NOT_HTTPS"
     assert not any("blocked.example.org" in url for url in calls)  # refused before any request
+    # K1: the KR market feed (Naver News Search) is present but never read — no KR row, no fetch.
+    assert not any(item["market"] == "KR" for item in items.values())
+    assert not any(url.startswith("https://news.example.com/a1") for url in calls)
+    assert result.record["inputs"]["kr_market_news"]["status"] == "EXCLUDED_TERMS"
+    assert result.record["inputs"]["kr_market_news"]["reason"] == news.NAVER_EXCLUDED_REASON
     # A later run keeps the first-seen instant and reads bodies from the cache.
     later = datetime(2026, 9, 23, 4, 0, tzinfo=UTC)
     calls2: list = []
     again = news.run(classify_fn=CLASSIFY, state_dir=state, us_state_dir=tmp_path / "us", observe_dir=observe,
                      allowlist_path=tmp_path / "allow.json", now=later, llm=DOWN,
                      http_get=_http(calls2), chat_fn=_down_chat, company_analysis_days=0)
-    a1b = again.record["items"]["https://news.example.com/a1"]
-    assert a1b["first_seen_at_utc"] == NOW.isoformat() and a1b["body"]["status"] == "CACHED"
-    assert a1b["digest"]["status"] == "UNAVAILABLE" and a1b["digest"]["summary"] is None
+    fed_b = again.record["items"]["https://finnhub.io/api/news?id=abc"]
+    assert fed_b["first_seen_at_utc"] == NOW.isoformat() and fed_b["body"]["status"] == "CACHED"
+    assert fed_b["digest"]["status"] == "UNAVAILABLE" and fed_b["digest"]["summary"] is None
+
+
+def test_news_leaves_out_company_rows_a_naver_search_found(monkeypatch, tmp_path):
+    """K1 (Naver API terms 2.3): the company-analysis rows a Naver search found (every KR row, and
+    any row whose source names Naver) are not fed to the memo; US rows are."""
+    from stockbot.analysis.semantic import disclosures as disclosure_module
+
+    analyses = [
+        ("KR", "005930", {"news": [{"title": "합성 KR 제목", "url": "https://news.example.com/kr1",
+                                    "published_at": "2026-09-23T08:00:00+09:00",
+                                    "source": "naver_news_search"}]}),
+        ("US", "NVDA", {"news": [
+            {"title": "Synthetic US headline", "url": "https://finnhub.io/api/news?id=us1",
+             "published_at": "2026-09-23T01:00:00+00:00", "source": "Yahoo"},
+            {"title": "Synthetic relay", "url": "https://news.example.com/us-naver",
+             "published_at": "2026-09-23T01:00:00+00:00", "source": "Naver News Search"}]}),
+    ]
+    monkeypatch.setattr(disclosure_module, "_recent_analyses", lambda _observe, _since: iter(analyses))
+    articles, files, excluded = news._company_news(tmp_path, NOW, 3)
+    assert files == 2 and excluded == 2
+    assert [article.url for article in articles] == ["https://finnhub.io/api/news?id=us1"]
+    assert news.is_naver_found("KR", None) and news.is_naver_found("US", "Naver News Search")
+    assert not news.is_naver_found("US", "Yahoo")
 
 
 def test_fetch_policy_refuses_undeclared_redirect_targets(tmp_path):

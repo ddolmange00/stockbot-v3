@@ -2,14 +2,21 @@
 
 Input (read-only):
 
-* KR market news ``<state>/kr_market_news.json`` (Naver News Search API rows — publisher links),
 * US market news ``<state>/us_market_brief.json`` ``news`` (Finnhub/Google News rows),
-* the news of recently written company analyses (the analysis lake, ``CompanyAnalysisStore``),
+* the news of recently written company analyses (the analysis lake, ``CompanyAnalysisStore``) —
+  their non-Naver rows only,
 * the active watchlists (``<state>/watchlist.json``, ``<us-state>/watchlist.json``) with names from
   the universe masters (for the "names a watchlist instrument" rule),
 * ``config/news_body_sources.json`` (the reviewed host allowlist).
 
 (People/institution posts and their market attribution are ``semantic.figures``.)
+
+Naver search results are not an input (NAVER API terms 2.3, K1 in
+``docs/research/2026-10-18-source-terms-addendum.md``: search data and anything derived from it
+may not be fed to AI, and may be cached at most 21 days). The KR market feed
+(``kr_market_news.json``, Naver News Search) is not read and the company-analysis rows a Naver
+search found (``source`` naming Naver, and every KR row — KR news here is Naver-discovered) are
+left out; ``inputs`` states both with the rule (``EXCLUDED_TERMS`` · ``naver_rows_excluded``).
 
 Per article (keyed by the producer's URL, exactly as the feed wrote it):
 
@@ -142,19 +149,16 @@ class Article:
     origin: list[str] = field(default_factory=list)
 
 
-def _kr_news(raw: Mapping[str, Any]) -> list[Article]:
-    out: list[Article] = []
-    for row in raw.get("rows") or []:
-        if not isinstance(row, Mapping) or not isinstance(row.get("title"), str):
-            continue
-        url = str(row.get("url") or "").strip()
-        if not url:
-            continue
-        out.append(Article(url, str(row.get("market") or "KR"), row["title"].strip(),
-                           str(row.get("published_at") or "") or None,
-                           str(row.get("source") or "") or None,
-                           str(row.get("topic") or "") or None, ["KR_MARKET_NEWS"]))
-    return out
+#: Why the Naver-found rows are not read (module doc) — shown in ``inputs``.
+NAVER_EXCLUDED_REASON = (
+    "네이버 검색 결과는 AI 입력 금지(네이버 API 약관 검색 2.3) — 국장 시장 뉴스·네이버로 찾은 종목 뉴스는 읽지 않음"
+)
+
+
+def is_naver_found(market: str | None, source: str | None) -> bool:
+    """A row a Naver search found: its source names Naver, or it is KR news (every KR news row in
+    this project comes from Naver News Search)."""
+    return market == "KR" or "naver" in str(source or "").lower()
 
 
 def _us_news(raw: Mapping[str, Any]) -> list[Article]:
@@ -176,18 +180,24 @@ def _us_news(raw: Mapping[str, Any]) -> list[Article]:
     return out
 
 
-def _company_news(observe_dir: Path, now: datetime, days: int) -> tuple[list[Article], int]:
+def _company_news(observe_dir: Path, now: datetime, days: int) -> tuple[list[Article], int, int]:
+    """(articles, analysis files read, Naver-found rows left out — :func:`is_naver_found`)."""
     if days <= 0:
-        return [], 0
+        return [], 0, 0
     from stockbot.analysis.semantic.disclosures import _recent_analyses
 
     since = (now - timedelta(days=COMPANY_ANALYSIS_NEWS_DAYS)).isoformat()
     out: list[Article] = []
     files = 0
+    excluded = 0
     for market, _symbol, raw in _recent_analyses(observe_dir, now - timedelta(days=days)):
         files += 1
         for row in raw.get("news") or []:
             if not isinstance(row, Mapping):
+                continue
+            source = str(row.get("source") or "") or None
+            if is_naver_found(market, source):
+                excluded += 1
                 continue
             url = str(row.get("url") or "").strip()
             published = str(row.get("published_at") or "") or None
@@ -195,8 +205,8 @@ def _company_news(observe_dir: Path, now: datetime, days: int) -> tuple[list[Art
                 continue
             out.append(Article(url, market if market in {"KR", "US"} else None,
                                str(row.get("title") or "").strip(), published,
-                               str(row.get("source") or "") or None, None, ["COMPANY_ANALYSIS"]))
-    return out, files
+                               source, None, ["COMPANY_ANALYSIS"]))
+    return out, files, excluded
 
 
 def _short_us_name(name: str) -> str:
@@ -288,10 +298,12 @@ def run(
     policy = SourcePolicy.load(allowlist_path)
     robots = RobotsCache(out_dir / "cache" / "robots", http_get, clock=lambda: now_utc.timestamp())
 
-    inputs: dict[str, Any] = {}
+    inputs: dict[str, Any] = {
+        # Not read (module doc): the KR market feed is Naver News Search.
+        "kr_market_news": {"status": "EXCLUDED_TERMS", "rows": 0, "reason": NAVER_EXCLUDED_REASON},
+    }
     articles: dict[str, Article] = {}
     for name, path, parse, schema_key, schema in (
-        ("kr_market_news", state_dir / "kr_market_news.json", _kr_news, "schema", "kr_market_news.v1"),
         ("us_market_brief", state_dir / "us_market_brief.json", _us_news, None, None),
     ):
         raw = read_json_or_none(path)
@@ -307,10 +319,13 @@ def run(
                 articles[article.url] = article
             elif article.origin[0] not in existing.origin:
                 existing.origin.append(article.origin[0])
-    company, files = _company_news(observe_dir, now_utc, company_analysis_days)
+    company, files, naver_excluded = _company_news(observe_dir, now_utc, company_analysis_days)
     inputs["company_analysis"] = {"status": "READ" if files else "NONE_RECENT",
                                   "files": files, "rows": len(company),
-                                  "window_days": company_analysis_days}
+                                  "window_days": company_analysis_days,
+                                  "naver_rows_excluded": naver_excluded}
+    if naver_excluded:
+        inputs["company_analysis"]["naver_rows_reason"] = NAVER_EXCLUDED_REASON
     for article in company:
         existing = articles.get(article.url)
         if existing is None:
@@ -482,10 +497,12 @@ def run(
 
 
 __all__ = [
+    "NAVER_EXCLUDED_REASON",
     "OUTPUT_FILENAME",
     "SCHEMA",
     "article_body",
     "body_text",
+    "is_naver_found",
     "load_watch",
     "run",
 ]

@@ -4,8 +4,9 @@ Owner 2026-09-27: "세션요약이 통합이랑 국장,미장이 똑같으면 �
 미장 전용으로 시장을 읽고 브리핑이 특화되어야지, 장중,장전,장마감 각각 에서."
 
 * **Market** ``KR`` reads the KR market (KOSPI/KOSDAQ/VKOSPI/breadth from the lake, KR sector strength
-  and sector investor flows, KR market news, KR watchlist disclosures, the KR calendar, the KR Rust
-  runner); overnight US is only an *input* section. ``US`` reads the US market (index ETFs, breadth,
+  and sector investor flows, KR watchlist disclosures, the KR calendar, the KR Rust runner); overnight
+  US is only an *input* section. KR market news is not an input: the feed is Naver News Search, whose
+  terms bar feeding search results to AI (NAVER API terms 2.3, source-terms addendum K1, 2026-10-18). ``US`` reads the US market (index ETFs, breadth,
   sectors, US macro calendar and earnings, US news, SEC filings, the US runner); the Asian session is only
   an input. (CNN fear-greed left 2026-10-18 — its terms do not explicitly permit our automated use,
   source-terms addendum C5; the stored lake rows stay, owner decision.) ``ALL`` (통합) reads both sides to explain the links between them.
@@ -56,7 +57,7 @@ from stockbot.shared.utils.text_hygiene import injection_reason
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = "session_brief.v1"
-PROMPT_REVISION = "session-brief-v1"
+PROMPT_REVISION = "session-brief-v2"
 BRIEFS_DIRNAME = "session_briefs"
 MARKETS = ("KR", "US", "ALL")
 PHASES = ("PRE", "INTRADAY", "CLOSE")
@@ -225,7 +226,6 @@ def _plan(ctx: Context) -> list[InputRead]:
             inputs.read_kr_index(own, r, now, f),
             inputs.read_kr_sectors(own, r, now),
             inputs.read_kr_sector_flow(own, r, now),
-            inputs.read_kr_news(own, r, now, start),
             inputs.read_disclosures("KR", own, r, now, start),
             inputs.read_kr_calendar(days, r, now),
             inputs.read_runner("KR", own, r, now, start),
@@ -307,7 +307,7 @@ def _kr_index_or_gap(need: Need | None, roots: Roots, now: int, f: FeatureRows, 
 _FOCUS = {
     ("KR", "PRE"): "장전 브리핑이다. 밤사이 미장 결과(역할 INPUT 구획 — 입력일 뿐 주제가 아니다)가 오늘 국장에 줄 수 있는 "
                    "함의, 전일 국장 종가·업종 강도·업종별 수급, 오늘 국장 일정과 공시, 국장 러너의 오늘 준비 상태를 읽는다.",
-    ("KR", "INTRADAY"): "장중 브리핑이다. 개장 이후 국장 지수·변동성·업종·수급의 흐름과 창 안의 뉴스·공시, 국장 러너의 "
+    ("KR", "INTRADAY"): "장중 브리핑이다. 개장 이후 국장 지수·변동성·업종·수급의 흐름과 창 안의 공시, 국장 러너의 "
                         "발견·종결 사건을 읽는다. 실시간 값이 없으면 없다고 말한다.",
     ("KR", "CLOSE"): "장마감 브리핑이다. 오늘 국장 세션의 결과(무엇이 움직였고, 입력 사실로 확인되는 범위의 이유), 국장 러너의 "
                      "결정, 다음 세션으로 넘길 것(다음 거래일 일정 포함)을 읽는다.",
