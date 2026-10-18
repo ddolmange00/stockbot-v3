@@ -197,6 +197,110 @@ fn in_session(state: Option<&str>) -> bool {
     crate::surface_http::atlas::intraday::in_session(state)
 }
 
+/// Where the collector's intraday datasets are: its lake and bucket count as the deployment names
+/// them (the runner's own book source, `runtime::measure::quotes_lake`) — `basis`
+/// `SHADOW_CONFIG` — or, without a deployment, the repository's default (`DEFAULT`, and `note`
+/// says so). Read by this panel and the chart's CVD (`chart::cvd`).
+pub struct FlowLake {
+    /// The lake root.
+    pub root: std::path::PathBuf,
+    /// Hash buckets of the intraday partitions.
+    pub buckets: u16,
+    /// `SHADOW_CONFIG` or `DEFAULT`.
+    pub basis: &'static str,
+    /// Why the default was assumed.
+    pub note: Option<String>,
+}
+
+/// [`FlowLake`] of the deployment `store` serves.
+pub(crate) fn flow_lake(store: &Store) -> FlowLake {
+    match crate::surface_http::runtime::measure::quotes_lake(store.runtime_config()) {
+        Ok((root, buckets)) => FlowLake {
+            root,
+            buckets,
+            basis: "SHADOW_CONFIG",
+            note: None,
+        },
+        Err(gap) => FlowLake {
+            root: store.instrument().root().join(LAKE_REL),
+            buckets: INTRADAY_DEFAULT_BUCKETS,
+            basis: "DEFAULT",
+            note: Some(format!(
+                "{} — 저장소 기본 lake({LAKE_REL})와 기본 버킷 {INTRADAY_DEFAULT_BUCKETS} 을 가정",
+                gap.detail
+            )),
+        },
+    }
+}
+
+/// The committed `trade_flow` rows of one partition (the [`FlowCache`] entry of its generation).
+fn flow_partition(
+    lake: &Path,
+    cache: &FlowCache,
+    partition: &str,
+    generation: u64,
+) -> Result<Option<Arc<Vec<FlowRow>>>, String> {
+    let root = lake.to_path_buf();
+    cached(
+        cache,
+        |held| &mut held.flow,
+        partition,
+        generation,
+        || {
+            let committed =
+                read_committed_flow(&root, partition).map_err(|error| error.to_string())?;
+            let Some(committed) = committed else {
+                return Ok(None);
+            };
+            if !committed.quarantined.is_empty() {
+                return Err(format!(
+                    "검증되지 않은 파일 — {}",
+                    committed.quarantined.join("; ")
+                ));
+            }
+            Ok(Some(committed.rows))
+        },
+    )
+}
+
+/// Of each second of `symbol` on the market-local `date`, the `trade_flow` row of the highest
+/// revision received by `now_ns`, oldest first — `Ok(None)` when the date has no committed
+/// partition for the symbol's bucket. Shares the panel's [`FlowCache`].
+pub(crate) fn flow_seconds(
+    lake: &FlowLake,
+    cache: &FlowCache,
+    market: MarketId,
+    symbol: &str,
+    date: &str,
+    now_ns: i64,
+) -> Result<Option<Vec<FlowRow>>, String> {
+    let partition =
+        quotes_partition(market, date, symbol, lake.buckets).map_err(|error| error.to_string())?;
+    let dir = layout::partition_dir(&lake.root, TRADE_FLOW_DATASET, &partition)
+        .map_err(|error| format!("trade_flow {partition}: {error}"))?;
+    let generation = match layout::read_current(&dir) {
+        Ok(Some(generation)) => generation,
+        Ok(None) => return Ok(None),
+        Err(error) => return Err(format!("trade_flow {partition}: CURRENT {error}")),
+    };
+    let Some(rows) = flow_partition(&lake.root, cache, &partition, generation)? else {
+        return Ok(None);
+    };
+    let mut best: BTreeMap<i64, &FlowRow> = BTreeMap::new();
+    for row in rows
+        .iter()
+        .filter(|row| row.instrument_id == symbol && row.pit_available_at_ns <= now_ns)
+    {
+        if best
+            .get(&row.ts_ns)
+            .is_none_or(|kept| kept.revision < row.revision)
+        {
+            best.insert(row.ts_ns, row);
+        }
+    }
+    Ok(Some(best.into_values().cloned().collect()))
+}
+
 /// `GET /api/v1/instrument/flow-intraday` (module doc).
 pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
     let now_ns = now_us.saturating_mul(1_000);
@@ -205,21 +309,12 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
     } else {
         MarketId::Kr
     };
-    // The collector's lake and bucket count as the deployment names them (the runner's own book
-    // source, `runtime::measure::quotes_lake`); without a deployment, the repository's default.
-    let (lake, buckets, lake_basis, lake_note) =
-        match crate::surface_http::runtime::measure::quotes_lake(store.runtime_config()) {
-            Ok((root, buckets)) => (root, buckets, "SHADOW_CONFIG", None),
-            Err(gap) => (
-                store.instrument().root().join(LAKE_REL),
-                INTRADAY_DEFAULT_BUCKETS,
-                "DEFAULT",
-                Some(format!(
-                    "{} — 저장소 기본 lake({LAKE_REL})와 기본 버킷 {INTRADAY_DEFAULT_BUCKETS} 을 가정",
-                    gap.detail
-                )),
-            ),
-        };
+    let FlowLake {
+        root: lake,
+        buckets,
+        basis: lake_basis,
+        note: lake_note,
+    } = flow_lake(store);
     let cache = store.instrument().flow_cache();
     let today = local_datetime(now_ns, market_tz(market)).date_naive();
     let state = session_state(store, inst.market, now_ns);
@@ -562,28 +657,7 @@ fn strength_block(ctx: &Ctx<'_>) -> Value {
         }
         Err(why) => return lake_error("trade_flow", &why),
     };
-    let lake = ctx.lake.to_path_buf();
-    let rows = cached(
-        ctx.cache,
-        |held| &mut held.flow,
-        &partition,
-        generation,
-        || {
-            let committed =
-                read_committed_flow(&lake, &partition).map_err(|error| error.to_string())?;
-            let Some(committed) = committed else {
-                return Ok(None);
-            };
-            if !committed.quarantined.is_empty() {
-                return Err(format!(
-                    "검증되지 않은 파일 — {}",
-                    committed.quarantined.join("; ")
-                ));
-            }
-            Ok(Some(committed.rows))
-        },
-    );
-    let rows = match rows {
+    let rows = match flow_partition(ctx.lake, ctx.cache, &partition, generation) {
         Ok(Some(rows)) => rows,
         Ok(None) => return absent("trade_flow 구획이 읽는 사이 사라짐".to_string()),
         Err(why) => return lake_error("trade_flow", &why),
