@@ -156,6 +156,11 @@ describe('시스템(ui.data_health.v1 · ui.log_tail.v1) — 생산자 골든', 
     expect(jf?.markets.KR?.causes[0].count).toBe(30);
     expect(jf?.markets.US).toBeNull();
     expect(jf?.blank_reasons.US).toContain('최근 7일');
+    // 상태 코드 없는 기록은 경고도 정상도 아님 — 서버 state UNSTATED · warning false 그대로(화면은 '상태 없음').
+    const unstated = structuredClone(env);
+    unstated.data.junk_filter.markets.KR.state = 'UNSTATED';
+    unstated.data.junk_filter.markets.KR.warning = false;
+    expect(parseDataHealth(unstated).data.junk_filter?.markets.KR?.state).toBe('UNSTATED');
     const bad = structuredClone(env);
     bad.data.junk_filter.markets.KR.warning = 'yes';
     expect(contractPath(() => parseDataHealth(bad))).toBe('$.data.junk_filter.markets.KR.warning');

@@ -357,7 +357,8 @@
             <p class="sm-line">
               <span>{WORD[m]}</span>
               {#if h}
-                <b class:warn={h.warning}>{h.warning ? '주의' : '정상'}</b>
+                <!-- 상태 코드 없는 기록(UNSTATED)은 정상이 아니다 — '상태 없음'(G2-T3 L8). -->
+                <b class:warn={h.warning}>{h.state === 'UNSTATED' ? '상태 없음' : h.warning ? '주의' : '정상'}</b>
                 <span class="tnum" use:tip={h.causes.length ? h.causes.map((c) => `${c.words} ${c.count}`).join(' · ') : null}>{h.sentence}</span>
               {:else}
                 <span class="blank">{jf.blank_reasons[m] ?? '기록 없음'}</span>
