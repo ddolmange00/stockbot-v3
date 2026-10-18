@@ -625,6 +625,9 @@ fn entry(section: &NormalizedEntry) -> wire::Entry {
         // lowers to the same bytes as before (STR-32 WP2).
         price_tf: section.price_tf.map(|tf| tf.code().to_owned()),
         confirm_tf: section.confirm_tf.map(|tf| tf.code().to_owned()),
+        // FLOW-1018 §1-9: absent on the wire when absent in the IR, as above.
+        t4_hold: section.t4_hold.map(|hold| hold.code().to_owned()),
+        t4_hold_zone_atr_ppm: section.t4_hold_zone_atr_ppm,
     }
 }
 

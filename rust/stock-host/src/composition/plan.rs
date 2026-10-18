@@ -4094,11 +4094,22 @@ fn size_tiered(
         .and_then(|setup| setup.profile)
         .filter(|_| !waived)
     {
-        // A flat rate's profile carries its own L (`ladder_profile_loss_pct`); the type table's
-        // is T-III's — every leg filled, at `H` (FLOW-1018 §1-4).
-        let loss_ppm = match budget {
-            RiskBudget::Flat(_) => tiered(card, profile.loss_ppm()),
-            RiskBudget::SetupTypeTiers => risk_ppm,
+        // A flat rate's profile carries its own L (`ladder_profile_loss_pct`, `SWING_PM_V5`); the
+        // type table's is T-III's — every leg filled, at `H` (FLOW-1018 §1-4). A `SWING_PM_V6`
+        // shape states no L of its own: on a flat rate it has none (the compiler refuses the
+        // pairing — never a default filled in here).
+        let loss_ppm = match (budget, profile.loss_ppm()) {
+            (RiskBudget::Flat(_), Some(loss_ppm)) => tiered(card, loss_ppm),
+            (RiskBudget::Flat(_), None) => {
+                return Ok(Err(entry.refusal(
+                    Gate::Size,
+                    NoTradeReason::SafetyDeny,
+                    "UNSUPPORTED_RISK_BUDGET: a SWING_PM_V6 profile's planned loss is the setup \
+                     type table's (SETUP_TYPE_RISK_TIERS_V1); a flat rate states none"
+                        .to_owned(),
+                )));
+            }
+            (RiskBudget::SetupTypeTiers, _) => risk_ppm,
         };
         return size_profile_ladder(
             entry,

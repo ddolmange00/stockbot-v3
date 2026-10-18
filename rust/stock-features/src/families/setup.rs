@@ -27,9 +27,10 @@
 //!   trigger lane since the session's open or ready, for a resting limit (another timing is
 //!   false) whether or not the hold acts: the scan's `hold_verdict` computes it either way, and a
 //!   pressure on a fire the hold does not hold back is the `SETUP_PRESS` note (de, 2026-10-14).
-//!   Whether the hold acts (the governing profile's `entry_hold = ON`) and the RVOL floor are the
-//!   definition's. The zone is `(X − H)·zone / cushion` (`params::ZONE_PPM`: the governing
-//!   profile's, 10⁶ outside one); a package without the ladder grammar states none — its input
+//!   Whether the hold acts (the package's `entry.t4_hold = ON` on a T4 pair, FLOW-1018 §1-9, or a
+//!   `SWING_PM_V5` profile's `entry_hold = ON`) and the RVOL floor are the definition's. The zone
+//!   is `(X − H)·zone / cushion` (`params::ZONE_PPM`: the governing hold's, 10⁶ where none
+//!   governs); a package without the ladder grammar states none — its input
 //!   missing, as the scan gives no verdict there.
 //! * `setup_x_broken` — `setup_entry::x_broken` on the trigger lane since ready and D1. An M1 lane
 //!   reads as the M15 lane, then the M1 bars after its last.

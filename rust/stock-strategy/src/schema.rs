@@ -31,6 +31,7 @@ use crate::ir::{
     RawDataContract, RawDiscovery, RawEntry, RawIdentity, RawInvalidation, RawPackage, RawScenario,
     RawUnknownPolicy,
 };
+use crate::policy_params::EntryHold;
 
 /// The ten required top-level sections, in schema order.
 pub const SECTIONS: [&str; 10] = [
@@ -108,6 +109,8 @@ pub const ENTRY_KEYS: &[&str] = &[
     "eligible_families",
     "price_tf",
     "confirm_tf",
+    "t4_hold",
+    "t4_hold_zone_atr",
 ];
 /// `capital_policy` is a tagged `oneOf`; each branch declares its own keys.
 pub const CAPITAL_RISK_BASED_KEYS: &[&str] = &[
@@ -322,7 +325,46 @@ fn entry(table: &toml::Table) -> Result<RawEntry, CompileError> {
         eligible_families,
         price_tf: optional_enum(table, SECTION, "price_tf", Timeframe::from_code)?,
         confirm_tf: optional_enum(table, SECTION, "confirm_tf", Timeframe::from_code)?,
+        t4_hold: optional_hold(table, SECTION)?,
+        t4_hold_zone_atr_ppm: hold_zone(table, SECTION)?,
     })
+}
+
+/// `entry.t4_hold` (FLOW-1018 §1-9): `ON` or `OBSERVE`.
+fn optional_hold(table: &toml::Table, section: &str) -> Result<Option<EntryHold>, CompileError> {
+    const FIELD: &str = "t4_hold";
+    let Some(value) = table.get(FIELD) else {
+        return Ok(None);
+    };
+    let code = value
+        .as_str()
+        .ok_or_else(|| invalid_value(section, FIELD.to_owned(), value, "type = string"))?;
+    EntryHold::from_code(code)
+        .map(Some)
+        .ok_or_else(|| CompileError::InvalidEnum {
+            field: join(section, FIELD),
+            value: code.to_owned(),
+        })
+}
+
+/// `entry.t4_hold_zone_atr` (FLOW-1018 §1-9): an ATR multiple, `0 < v <= 10`, read exactly as
+/// ppm (`policy_params` "Exact values").
+fn hold_zone(table: &toml::Table, section: &str) -> Result<Option<u32>, CompileError> {
+    const FIELD: &str = "t4_hold_zone_atr";
+    let Some(value) = table.get(FIELD) else {
+        return Ok(None);
+    };
+    let ppm = crate::policy_params::exact_ppm(value)
+        .map_err(|constraint| invalid_value(section, FIELD.to_owned(), value, constraint))?;
+    if ppm == 0 || ppm > crate::policy_params::MAX_ATR_PPM {
+        return Err(invalid_value(
+            section,
+            FIELD.to_owned(),
+            value,
+            "0 < value <= 10",
+        ));
+    }
+    Ok(Some(ppm))
 }
 
 fn capital_policy(table: &toml::Table) -> Result<RawCapitalPolicy, CompileError> {

@@ -598,6 +598,7 @@ fn the_builtin_library_declares_one_kind_and_tier_per_id() {
             ("SWING_PM_V3", "POSITION", "1.0.0", "A"),
             ("SWING_PM_V4", "POSITION", "1.0.0", "A"),
             ("SWING_PM_V5", "POSITION", "1.0.0", "A"),
+            ("SWING_PM_V6", "POSITION", "1.0.0", "A"),
             ("SWING_SCENARIO_FACTORY_V1", "SCENARIO", "1.0.0", "A"),
             ("SWING_SCENARIO_FACTORY_V2", "SCENARIO", "1.0.0", "A"),
             ("SWING_STARTER_LADDER_V1", "TRANCHE", "1.0.0", "A"),

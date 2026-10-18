@@ -55,8 +55,8 @@ pub mod params {
     /// The package's hard-stop cushion in ATR, ppm (`hard_stop_cushion_atr_ppm`): the scenario's
     /// ATR is `(X − H)·10⁶ / cushion`.
     pub const CUSHION_PPM: &str = "cushion_ppm";
-    /// The governing ladder profile's hold zone in ATR, ppm (`hold_zone_atr_ppm`; 10⁶ outside a
-    /// profile).
+    /// The governing T4 hold's zone in ATR, ppm — the package's `entry.t4_hold_zone_atr`
+    /// (FLOW-1018 §1-9) or a `SWING_PM_V5` profile's `hold_zone_atr_ppm`; 10⁶ where none governs.
     pub const ZONE_PPM: &str = "zone_ppm";
     /// The run of lower closes a T4 pressure bar ends (`anticipatory_confirm_bars`).
     pub const FALLING_CLOSES: &str = "falling_closes";

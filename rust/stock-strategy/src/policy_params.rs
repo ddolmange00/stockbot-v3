@@ -197,12 +197,23 @@
 //! §4-1 model and its exit order is [`ExitPriority::StructureLadder`], as
 //! `SWING_PM_V4`.
 //!
+//! # [`PositionGrammar::SwingLadderShape`] (`plan/impl/FLOW-1018.md` §1-9, the V6 package round)
+//!
+//! `SWING_PM_V6` — `SWING_PM_V5` with the profile reduced to its **shape**: `ladder_profile_pairs`,
+//! `_markets`, `_amount_weights`, `_stop_width_cap_pct`, `_notional_cap_pct`, `_min_leg_gap_atr`
+//! and `_leg_ttl_sessions` as `SWING_PM_V5` reads them. Its planned loss is the setup type table's
+//! (T-III, `SETUP_TYPE_RISK_TIERS_V1` — FLOW-1018 §1-4): a `SWING_PM_V6` package pins that risk
+//! budget ([`CompileError::PolicyIncompatible`] on `capital_policy.risk_budget_policy_ref`
+//! otherwise). Its T4 entry hold is the package's `[entry] t4_hold` (every T4 pair of the
+//! package, both markets — one owner, `ir::NormalizedEntry::t4_hold`), not the profile's. The
+//! `SWING_PM_V5` keys stay readable for the versions published under them.
+//!
 //! # Compatibility (stage 6)
 //!
 //! | position grammar | capital kind | stop coordinate | exit grammar |
 //! |---|---|---|---|
 //! | [`PositionGrammar::Swing`], [`PositionGrammar::SwingV2`], [`PositionGrammar::SwingV3`] | `RISK_BASED` | declared | [`ExitPriority::StructureFirst`] |
-//! | [`PositionGrammar::SwingLadder`], [`PositionGrammar::SwingLadderProfile`] | `RISK_BASED` | declared | [`ExitPriority::StructureLadder`] |
+//! | [`PositionGrammar::SwingLadder`], [`PositionGrammar::SwingLadderProfile`], [`PositionGrammar::SwingLadderShape`] | `RISK_BASED` | declared | [`ExitPriority::StructureLadder`] |
 //! | [`PositionGrammar::Accumulate`] | `TARGET_WEIGHT` | `NONE` | [`ExitPriority::Accumulate`] |
 //!
 //! Any other pairing is [`CompileError::PolicyIncompatible`]: swing
@@ -283,8 +294,9 @@ const MAX_STOP_WIDTH_CAP_PPM: u32 = 200_000;
 
 /// Ceiling of every R multiple: 10 R (module doc, `[U]` prior).
 const MAX_R_PPM: u32 = 10 * PPM;
-/// Ceiling of every ATR multiple: 10 ATR (module doc, `[U]` prior).
-const MAX_ATR_PPM: u32 = 10 * PPM;
+/// Ceiling of every ATR multiple: 10 ATR (module doc, `[U]` prior) — `entry.t4_hold_zone_atr`'s
+/// too (`schema.rs`).
+pub(crate) const MAX_ATR_PPM: u32 = 10 * PPM;
 /// `structure_stop_below` ceiling: the §6 SWING stop-width cap, 8 %.
 const MAX_STOP_BELOW_PPM: u32 = 80_000;
 /// `time_stop_stall_bars` ceiling (`[U]` prior).
@@ -479,9 +491,46 @@ const SWING_LADDER_PROFILE_KEYS: [&str; 30] = [
     "ladder_profile_hold_zone_atr",
 ];
 
-/// The key whose presence names [`PositionGrammar::SwingLadderProfile`] in an
-/// IR body: no `SWING_PM_V4` body carries it.
+/// The `SWING_PM_V6` keys, in reading order: every `SWING_PM_V4` key, then the
+/// profile's shape (module doc, [`PositionGrammar::SwingLadderShape`]).
+const SWING_LADDER_SHAPE_KEYS: [&str; 27] = [
+    "stop_rule",
+    "reverse_signal_min_mfe_r",
+    "reverse_signal_min_axes",
+    "pyramid_max_adds",
+    "pyramid_size_ratio",
+    "focus_band_atr",
+    "anticipatory_observation_tf",
+    "anticipatory_confirm_bars",
+    "anticipatory_rvol_min",
+    "hard_stop_cushion_atr",
+    "invalidation_confirm_tf",
+    "invalidation_confirm_bars",
+    "invalidation_confirm_buffer_bps",
+    "stop_width_cap_pct",
+    "ladder_pivot_bars",
+    "ladder_cushion_atr",
+    "ladder_intraday_tf",
+    "ladder_breakeven_fallback_mfe_r",
+    "ladder_breakeven_cost_bps",
+    "pyramid_overheat_atr",
+    "ladder_profile_pairs",
+    "ladder_profile_markets",
+    "ladder_profile_amount_weights",
+    "ladder_profile_stop_width_cap_pct",
+    "ladder_profile_notional_cap_pct",
+    "ladder_profile_min_leg_gap_atr",
+    "ladder_profile_leg_ttl_sessions",
+];
+
+/// The key whose presence names a ladder profile ([`PositionGrammar::SwingLadderProfile`] or
+/// [`PositionGrammar::SwingLadderShape`]) in an IR body: no `SWING_PM_V4` body carries it.
 const SWING_LADDER_PROFILE_MARKER: &str = "ladder_profile_pairs";
+
+/// The key whose presence, beside [`SWING_LADDER_PROFILE_MARKER`], names
+/// [`PositionGrammar::SwingLadderProfile`]: a `SWING_PM_V6` body never carries it (its planned
+/// loss is the setup type table's).
+const SWING_LADDER_PROFILE_V5_MARKER: &str = "ladder_profile_loss_pct";
 
 /// Most pairs one ladder profile governs.
 pub const MAX_PROFILE_PAIRS: usize = 12;
@@ -558,6 +607,9 @@ pub enum PositionGrammar {
     /// `SwingLadder` with one ladder profile for some setup pairs
     /// (`SWING_PM_V5`, module doc).
     SwingLadderProfile,
+    /// `SwingLadder` with one ladder profile's shape — the planned loss the setup type table's,
+    /// the T4 entry hold the package entry's (`SWING_PM_V6`, module doc).
+    SwingLadderShape,
     /// `STRATEGY.md` §7-2 (`ACC_PM_V1`).
     Accumulate,
 }
@@ -571,6 +623,7 @@ impl PositionGrammar {
             Self::SwingV3 => "SWING_PM_V3",
             Self::SwingLadder => "SWING_PM_V4",
             Self::SwingLadderProfile => "SWING_PM_V5",
+            Self::SwingLadderShape => "SWING_PM_V6",
             Self::Accumulate => "ACCUMULATE_PM",
         }
     }
@@ -583,6 +636,7 @@ impl PositionGrammar {
             Self::SwingV3 => &SWING_V3_KEYS,
             Self::SwingLadder => &SWING_LADDER_KEYS,
             Self::SwingLadderProfile => &SWING_LADDER_PROFILE_KEYS,
+            Self::SwingLadderShape => &SWING_LADDER_SHAPE_KEYS,
             Self::Accumulate => &ACC_KEYS,
         }
     }
@@ -594,7 +648,7 @@ impl PositionGrammar {
             Self::Swing | Self::SwingV2 | Self::SwingV3 => {
                 ("RISK_BASED", true, ExitPriority::StructureFirst)
             }
-            Self::SwingLadder | Self::SwingLadderProfile => {
+            Self::SwingLadder | Self::SwingLadderProfile | Self::SwingLadderShape => {
                 ("RISK_BASED", true, ExitPriority::StructureLadder)
             }
             Self::Accumulate => ("TARGET_WEIGHT", false, ExitPriority::Accumulate),
@@ -1341,9 +1395,10 @@ impl SwingLadderParams {
     }
 }
 
-/// The `SWING_PM_V5` ladder profile (module doc,
-/// [`PositionGrammar::SwingLadderProfile`]), read exactly: every field is in
-/// its range, the pairs are [`SETUP_TIMINGS`] pairs, each once.
+/// A ladder profile (module doc), read exactly: every field is in its range, the pairs are
+/// [`SETUP_TIMINGS`] pairs, each once — the `SWING_PM_V5` profile
+/// ([`PositionGrammar::SwingLadderProfile`]) with its own planned loss and T4 entry hold, or the
+/// `SWING_PM_V6` shape ([`PositionGrammar::SwingLadderShape`]) without them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LadderProfile {
     pairs: [Option<(&'static str, Timing)>; MAX_PROFILE_PAIRS],
@@ -1351,32 +1406,50 @@ pub struct LadderProfile {
     us: bool,
     weights: [u32; MAX_PROFILE_LEGS],
     legs: u8,
-    loss_ppm: u32,
     stop_width_cap_ppm: u32,
     notional_cap_ppm: u32,
     min_leg_gap_atr_ppm: u32,
     leg_ttl_sessions: u32,
+    /// The `SWING_PM_V5` profile's own keys; `None` = the `SWING_PM_V6` shape.
+    v5: Option<ProfileV5>,
+}
+
+/// The keys only a `SWING_PM_V5` profile owns: its planned loss and its T4 entry hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ProfileV5 {
+    loss_ppm: u32,
     entry_hold: EntryHold,
     hold_zone_atr_ppm: u32,
 }
 
-/// What the T4 entry hold does on a profile's pairs
-/// (`plan/impl/STR-31-setups.md` v1.15-b §4 'T4 entry hold').
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// What the T4 entry hold does (`plan/impl/STR-31-setups.md` v1.15-b §4 'T4 entry hold'): on a
+/// `SWING_PM_V5` profile's pairs, or — the package's `[entry] t4_hold`, FLOW-1018 §1-9 — on every
+/// T4 pair of the package.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum EntryHold {
-    /// A held verdict keeps leg 1 from being sent.
+    /// A held verdict keeps the fire back (a profile's leg 1 is not sent).
+    #[serde(rename = "ON")]
     On,
     /// The verdict is recorded only.
+    #[serde(rename = "OBSERVE")]
     Observe,
 }
 
 impl EntryHold {
+    /// Both values.
+    pub const ALL: [EntryHold; 2] = [EntryHold::On, EntryHold::Observe];
+
     /// The authoring spelling.
     pub const fn code(self) -> &'static str {
         match self {
             Self::On => "ON",
             Self::Observe => "OBSERVE",
         }
+    }
+
+    /// The value `code` spells, if any.
+    pub fn from_code(code: &str) -> Option<EntryHold> {
+        Self::ALL.into_iter().find(|hold| hold.code() == code)
     }
 }
 
@@ -1407,10 +1480,14 @@ impl LadderProfile {
         &self.weights[..usize::from(self.legs)]
     }
 
-    /// Planned loss L at `H` with every leg filled at plan, as ppm of the
-    /// sizing base.
-    pub const fn loss_ppm(&self) -> u32 {
-        self.loss_ppm
+    /// Planned loss L at `H` with every leg filled at plan, as ppm of the sizing base — the
+    /// `SWING_PM_V5` profile's own; `None` for the `SWING_PM_V6` shape, whose L is the setup type
+    /// table's (T-III, FLOW-1018 §1-4).
+    pub const fn loss_ppm(&self) -> Option<u32> {
+        match &self.v5 {
+            Some(v5) => Some(v5.loss_ppm),
+            None => None,
+        }
     }
 
     /// The pair's `STOP_TOO_WIDE` cap: the widest `anchor − H`, as ppm of the
@@ -1434,17 +1511,30 @@ impl LadderProfile {
         self.leg_ttl_sessions
     }
 
-    /// What the T4 entry hold does on the governed pairs.
-    pub const fn entry_hold(&self) -> EntryHold {
-        self.entry_hold
+    /// What the T4 entry hold does on the governed pairs — the `SWING_PM_V5` profile's own;
+    /// `None` for the `SWING_PM_V6` shape (the package's `[entry] t4_hold` owns it).
+    pub const fn entry_hold(&self) -> Option<EntryHold> {
+        match &self.v5 {
+            Some(v5) => Some(v5.entry_hold),
+            None => None,
+        }
     }
 
-    /// The hold's approach zone above `E`, in D1 ATR, as ppm.
-    pub const fn hold_zone_atr_ppm(&self) -> u32 {
-        self.hold_zone_atr_ppm
+    /// The hold's approach zone above `E`, in D1 ATR, as ppm — the `SWING_PM_V5` profile's own;
+    /// `None` for the `SWING_PM_V6` shape.
+    pub const fn hold_zone_atr_ppm(&self) -> Option<u32> {
+        match &self.v5 {
+            Some(v5) => Some(v5.hold_zone_atr_ppm),
+            None => None,
+        }
     }
 
-    fn pairs_text(&self) -> [(&'static str, String); 10] {
+    /// Whether this is the `SWING_PM_V6` shape (no planned loss or entry hold of its own).
+    pub const fn is_shape(&self) -> bool {
+        self.v5.is_none()
+    }
+
+    fn pairs_text(&self) -> Vec<(&'static str, String)> {
         let n = |value: u32| value.to_string();
         let pairs: Vec<String> = self
             .pairs()
@@ -1462,11 +1552,16 @@ impl LadderProfile {
             .iter()
             .map(|w| w.to_string())
             .collect();
-        [
+        // The grammar's reading order (SWING_LADDER_PROFILE_KEYS · SWING_LADDER_SHAPE_KEYS).
+        let mut text = vec![
             ("ladder_profile_pairs", pairs.join(",")),
             ("ladder_profile_markets", markets.join(",")),
             ("ladder_profile_amount_weights", weights.join(",")),
-            ("ladder_profile_loss_pct", n(self.loss_ppm)),
+        ];
+        if let Some(v5) = &self.v5 {
+            text.push(("ladder_profile_loss_pct", n(v5.loss_ppm)));
+        }
+        text.extend([
             (
                 "ladder_profile_stop_width_cap_pct",
                 n(self.stop_width_cap_ppm),
@@ -1477,12 +1572,14 @@ impl LadderProfile {
                 n(self.min_leg_gap_atr_ppm),
             ),
             ("ladder_profile_leg_ttl_sessions", n(self.leg_ttl_sessions)),
-            (
-                "ladder_profile_entry_hold",
-                self.entry_hold.code().to_owned(),
-            ),
-            ("ladder_profile_hold_zone_atr", n(self.hold_zone_atr_ppm)),
-        ]
+        ]);
+        if let Some(v5) = &self.v5 {
+            text.extend([
+                ("ladder_profile_entry_hold", v5.entry_hold.code().to_owned()),
+                ("ladder_profile_hold_zone_atr", n(v5.hold_zone_atr_ppm)),
+            ]);
+        }
+        text
     }
 }
 
@@ -1595,8 +1692,11 @@ impl PositionPolicyParams {
     pub const fn grammar(&self) -> PositionGrammar {
         match self {
             Self::Swing(params) => params.grammar(),
-            Self::Ladder(params) if params.profile.is_some() => PositionGrammar::SwingLadderProfile,
-            Self::Ladder(_) => PositionGrammar::SwingLadder,
+            Self::Ladder(params) => match &params.profile {
+                Some(profile) if profile.is_shape() => PositionGrammar::SwingLadderShape,
+                Some(_) => PositionGrammar::SwingLadderProfile,
+                None => PositionGrammar::SwingLadder,
+            },
             Self::Accumulate(_) => PositionGrammar::Accumulate,
         }
     }
@@ -1707,8 +1807,15 @@ pub fn position_policy_params(
             (StopRule::NoStop.code(), PositionGrammar::Accumulate),
         ],
     )?;
-    if grammar == PositionGrammar::Swing && body.table.contains_key(SWING_LADDER_PROFILE_MARKER) {
+    if grammar == PositionGrammar::Swing
+        && body.table.contains_key(SWING_LADDER_PROFILE_MARKER)
+        && body.table.contains_key(SWING_LADDER_PROFILE_V5_MARKER)
+    {
         grammar = PositionGrammar::SwingLadderProfile;
+    } else if grammar == PositionGrammar::Swing
+        && body.table.contains_key(SWING_LADDER_PROFILE_MARKER)
+    {
+        grammar = PositionGrammar::SwingLadderShape;
     } else if grammar == PositionGrammar::Swing && body.table.contains_key(SWING_LADDER_MARKER) {
         grammar = PositionGrammar::SwingLadder;
     } else if grammar == PositionGrammar::Swing && body.table.contains_key(SWING_V3_MARKER) {
@@ -1734,27 +1841,84 @@ pub const ENTRY_HOLD_UNREAD_PUBLISHED: [(&str, &str); 2] = [
     ("S09_VALUE_PULLBACK_BUY", "1.1.0"),
 ];
 
-/// A ladder profile whose T4 entry hold is `ON` (STR-31 v1.15-b) holds leg 1 only when the
-/// entry guard reads it — `can_trigger` carries `NOT setup_hold` — and its session RVOL is
-/// declared (`SESSION.ACTIVITY`, without which every verdict is `setup_hold_unjudged`).
-/// Otherwise the profile says a fire is held and the package fires it: refused, save the
-/// versions already published ([`ENTRY_HOLD_UNREAD_PUBLISHED`]).
+/// The T4 entry hold's owner and reading (STR-31 v1.15-b; FLOW-1018 §1-9):
+///
+/// * the package's `[entry] t4_hold` holds every T4 pair of the package in both markets — it needs
+///   the ladder grammar's cushion and closes (`SWING_PM_V4` or `SWING_PM_V6`; a `SWING_PM_V5`
+///   profile owns its own hold, so the two never meet) and a T4 entry opportunity;
+/// * a `SWING_PM_V6` profile's planned loss is the setup type table's: the package pins
+///   `SETUP_TYPE_RISK_TIERS_V1`;
+/// * a hold that is `ON` — the entry's or a `SWING_PM_V5` profile's — keeps a fire back only when
+///   the entry guard reads it (`can_trigger` carries `NOT setup_hold`) and its session RVOL is
+///   declared (`SESSION.ACTIVITY`, without which every verdict is `setup_hold_unjudged`). Otherwise
+///   the package says a fire is held and fires it: refused, save the versions already published
+///   ([`ENTRY_HOLD_UNREAD_PUBLISHED`]).
 fn check_entry_hold(
     package: &ResolvedPackage,
     position_pin: &PolicyRef,
     params: &PositionPolicyParams,
 ) -> Result<(), CompileError> {
-    let PositionPolicyParams::Ladder(ladder) = params else {
-        return Ok(());
+    let raw = &package.raw;
+    let incompatible = |axis: &str, expected: &str, actual: String| {
+        Err(CompileError::PolicyIncompatible {
+            position: position_pin.pin(),
+            axis: axis.to_owned(),
+            expected: expected.to_owned(),
+            actual,
+        })
     };
-    if ladder
-        .profile()
-        .is_none_or(|profile| profile.entry_hold() != EntryHold::On)
-    {
+    let grammar = params.grammar();
+    if grammar == PositionGrammar::SwingLadderShape {
+        let budget = match &raw.capital_policy {
+            RawCapitalPolicy::RiskBased {
+                risk_budget_policy_ref,
+                ..
+            } => risk_budget_policy_ref.as_str(),
+            _ => NONE_SENTINEL,
+        };
+        if budget != crate::registry::policy::SETUP_TYPE_RISK_TIERS {
+            return incompatible(
+                "capital_policy.risk_budget_policy_ref",
+                crate::registry::policy::SETUP_TYPE_RISK_TIERS,
+                budget.to_owned(),
+            );
+        }
+    }
+    let entry_hold = raw.entry.t4_hold;
+    if let Some(hold) = entry_hold {
+        if !matches!(
+            grammar,
+            PositionGrammar::SwingLadder | PositionGrammar::SwingLadderShape
+        ) {
+            return incompatible(
+                "entry.t4_hold",
+                "a SWING_PM_V4 or SWING_PM_V6 package (a SWING_PM_V5 profile owns its own hold)",
+                format!("{} ({})", position_pin.pin(), hold.code()),
+            );
+        }
+        let t4 = raw
+            .scenario
+            .entry_opportunities
+            .iter()
+            .flatten()
+            .any(|code| code == Timing::LimitAtLine.code());
+        if !t4 {
+            return incompatible(
+                "entry.t4_hold",
+                "a package with a T4_LIMIT_AT_LINE entry opportunity",
+                format!("{:?}", raw.scenario.entry_opportunities),
+            );
+        }
+    }
+    let on = entry_hold == Some(EntryHold::On)
+        || params.ladder_profile().and_then(LadderProfile::entry_hold) == Some(EntryHold::On);
+    if !on {
         return Ok(());
     }
-    let raw = &package.raw;
-    let identity = (raw.identity.strategy_id.as_str(), raw.identity.version.as_str());
+    let identity = (
+        raw.identity.strategy_id.as_str(),
+        raw.identity.version.as_str(),
+    );
     if ENTRY_HOLD_UNREAD_PUBLISHED.contains(&identity) {
         return Ok(());
     }
@@ -1776,18 +1940,19 @@ fn check_entry_hold(
     if reads && declared {
         return Ok(());
     }
-    Err(CompileError::PolicyIncompatible {
-        position: position_pin.pin(),
-        axis: "ladder_profile_entry_hold".to_owned(),
-        expected: "ON read by the entry guard: can_trigger with NOT setup_hold, SESSION.ACTIVITY \
-                   declared"
-            .to_owned(),
-        actual: format!(
+    incompatible(
+        if entry_hold.is_some() {
+            "entry.t4_hold"
+        } else {
+            "ladder_profile_entry_hold"
+        },
+        "ON read by the entry guard: can_trigger with NOT setup_hold, SESSION.ACTIVITY declared",
+        format!(
             "can_trigger {:?}, SESSION.ACTIVITY {}",
             raw.entry.can_trigger,
             if declared { "declared" } else { "not declared" }
         ),
-    })
+    )
 }
 
 fn check_observation_tf(
@@ -2073,6 +2238,7 @@ fn check_x_model(package: &ResolvedPackage, grammar: PositionGrammar) -> Result<
         PositionGrammar::SwingV3
             | PositionGrammar::SwingLadder
             | PositionGrammar::SwingLadderProfile
+            | PositionGrammar::SwingLadderShape
     );
     let pinned = |path: &str| {
         package
@@ -2161,9 +2327,12 @@ fn read_position(
         PositionGrammar::Swing => read_swing(body, false, false).map(PositionPolicyParams::Swing),
         PositionGrammar::SwingV2 => read_swing(body, true, false).map(PositionPolicyParams::Swing),
         PositionGrammar::SwingV3 => read_swing(body, true, true).map(PositionPolicyParams::Swing),
-        PositionGrammar::SwingLadder => read_ladder(body, false).map(PositionPolicyParams::Ladder),
+        PositionGrammar::SwingLadder => read_ladder(body, None).map(PositionPolicyParams::Ladder),
         PositionGrammar::SwingLadderProfile => {
-            read_ladder(body, true).map(PositionPolicyParams::Ladder)
+            read_ladder(body, Some(true)).map(PositionPolicyParams::Ladder)
+        }
+        PositionGrammar::SwingLadderShape => {
+            read_ladder(body, Some(false)).map(PositionPolicyParams::Ladder)
         }
         PositionGrammar::Accumulate => read_accumulate(body).map(PositionPolicyParams::Accumulate),
     }
@@ -2293,7 +2462,9 @@ fn read_swing_v3(body: &Body<'_>) -> Result<SwingV3Params, CompileError> {
     })
 }
 
-fn read_ladder(body: &Body<'_>, profile: bool) -> Result<SwingLadderParams, CompileError> {
+/// A `SWING_PM_V4` body (`profile` = `None`), or one with a ladder profile — the `SWING_PM_V5`
+/// one (`Some(true)`, its own loss and entry hold) or the `SWING_PM_V6` shape (`Some(false)`).
+fn read_ladder(body: &Body<'_>, profile: Option<bool>) -> Result<SwingLadderParams, CompileError> {
     let positive_r = Span::open_low(0, MAX_R_PPM);
     let positive_atr = Span::open_low(0, MAX_ATR_PPM);
     let axes_key = "reverse_signal_min_axes";
@@ -2338,29 +2509,46 @@ fn read_ladder(body: &Body<'_>, profile: bool) -> Result<SwingLadderParams, Comp
         breakeven_fallback_mfe_r_ppm: body.ppm("ladder_breakeven_fallback_mfe_r", positive_r)?,
         breakeven_cost_bps: body.count("ladder_breakeven_cost_bps", 0, MAX_BREAKEVEN_COST_BPS)?,
         pyramid_overheat_atr_ppm: body.ppm("pyramid_overheat_atr", positive_atr)?,
-        profile: if profile {
-            Some(read_profile(body)?)
-        } else {
-            None
+        profile: match profile {
+            Some(v5) => Some(read_profile(body, v5)?),
+            None => None,
         },
     })
 }
 
-/// The `SWING_PM_V5` profile keys (module doc).
-fn read_profile(body: &Body<'_>) -> Result<LadderProfile, CompileError> {
+/// The profile keys (module doc): the `SWING_PM_V5` profile's (`v5`) or the `SWING_PM_V6`
+/// shape's.
+fn read_profile(body: &Body<'_>, v5: bool) -> Result<LadderProfile, CompileError> {
     let pairs = body.profile_pairs("ladder_profile_pairs")?;
     let (kr, us) = body.markets("ladder_profile_markets")?;
     let (weights, legs) = body.weights("ladder_profile_amount_weights")?;
+    let own = if v5 {
+        Some(ProfileV5 {
+            loss_ppm: body.percent(
+                "ladder_profile_loss_pct",
+                Span::open_low(0, MAX_PROFILE_LOSS_PPM),
+            )?,
+            entry_hold: body.code(
+                "ladder_profile_entry_hold",
+                &[
+                    (EntryHold::On.code(), EntryHold::On),
+                    (EntryHold::Observe.code(), EntryHold::Observe),
+                ],
+            )?,
+            hold_zone_atr_ppm: body.ppm(
+                "ladder_profile_hold_zone_atr",
+                Span::open_low(0, MAX_ATR_PPM),
+            )?,
+        })
+    } else {
+        None
+    };
     Ok(LadderProfile {
         pairs,
         kr,
         us,
         weights,
         legs,
-        loss_ppm: body.percent(
-            "ladder_profile_loss_pct",
-            Span::open_low(0, MAX_PROFILE_LOSS_PPM),
-        )?,
         stop_width_cap_ppm: body.percent(
             "ladder_profile_stop_width_cap_pct",
             Span::open_low(0, MAX_PROFILE_STOP_WIDTH_PPM),
@@ -2374,17 +2562,7 @@ fn read_profile(body: &Body<'_>) -> Result<LadderProfile, CompileError> {
             Span::closed(0, MAX_ATR_PPM),
         )?,
         leg_ttl_sessions: body.count("ladder_profile_leg_ttl_sessions", 1, MAX_PROFILE_LEG_TTL)?,
-        entry_hold: body.code(
-            "ladder_profile_entry_hold",
-            &[
-                (EntryHold::On.code(), EntryHold::On),
-                (EntryHold::Observe.code(), EntryHold::Observe),
-            ],
-        )?,
-        hold_zone_atr_ppm: body.ppm(
-            "ladder_profile_hold_zone_atr",
-            Span::open_low(0, MAX_ATR_PPM),
-        )?,
+        v5: own,
     })
 }
 
@@ -2784,6 +2962,19 @@ fn exact_scaled(value: &toml::Value, digits: u32) -> Result<u32, NumberFault> {
         toml::Value::Float(_) => Err(NumberFault::NotFinite),
         _ => Err(NumberFault::NotNumber),
     }
+}
+
+/// A TOML number as an exact count of millionths of one (module doc, "Exact values") — the
+/// schema's reading of a dimensionless value outside the open sections (`entry.t4_hold_zone_atr`,
+/// FLOW-1018 §1-9); `Err` names the constraint it breaks.
+pub(crate) fn exact_ppm(value: &toml::Value) -> Result<u32, &'static str> {
+    exact_scaled(value, PPM_DIGITS).map_err(|fault| match fault {
+        NumberFault::NotNumber => "type = number",
+        NumberFault::NotFinite => "finite",
+        NumberFault::Negative => "not negative",
+        NumberFault::TooFine => "at most 6 decimal places",
+        NumberFault::TooLarge => "at most 4294.967295",
+    })
 }
 
 /// Reads a finite float's `Display` spelling — digits and at most one point,

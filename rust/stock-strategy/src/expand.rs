@@ -371,6 +371,14 @@ fn expand_entry(package: &ResolvedPackage) -> Result<NormalizedEntry, CompileErr
         )
     })?;
     check_entry_timeframes(trigger_tf, raw.price_tf, raw.confirm_tf)?;
+    // FLOW-1018 §1-9: the T4 entry hold and its approach zone are one declaration — the zone is
+    // a `[U]` package key, never a default filled in here.
+    if raw.t4_hold.is_some() != raw.t4_hold_zone_atr_ppm.is_some() {
+        return Err(CompileError::DefaultExpansionAmbiguous(
+            "entry.t4_hold and entry.t4_hold_zone_atr are declared together or not at all"
+                .to_string(),
+        ));
+    }
     Ok(NormalizedEntry {
         can_arm: required_text("entry.can_arm", &raw.can_arm)?,
         can_trigger: required_text("entry.can_trigger", &raw.can_trigger)?,
@@ -379,6 +387,8 @@ fn expand_entry(package: &ResolvedPackage) -> Result<NormalizedEntry, CompileErr
         eligible_families,
         price_tf: raw.price_tf,
         confirm_tf: raw.confirm_tf,
+        t4_hold: raw.t4_hold,
+        t4_hold_zone_atr_ppm: raw.t4_hold_zone_atr_ppm,
     })
 }
 

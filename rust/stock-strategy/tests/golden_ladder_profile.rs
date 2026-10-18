@@ -82,13 +82,13 @@ fn s03s_1_1_0_declares_the_c3_profile() {
     assert!(old.ladder_profile().is_none());
     let profile = new.ladder_profile().expect("the profile");
     assert_eq!(profile.amount_weights(), &[1, 2, 2]);
-    assert_eq!(profile.loss_ppm(), 40_000, "4 % of the base");
+    assert_eq!(profile.loss_ppm(), Some(40_000), "4 % of the base");
     assert_eq!(profile.stop_width_cap_ppm(), 300_000, "30 % of E");
     assert_eq!(profile.notional_cap_ppm(), 300_000, "30 % of the base");
     assert_eq!(profile.min_leg_gap_atr_ppm(), 500_000);
     assert_eq!(profile.leg_ttl_sessions(), 20);
-    assert_eq!(profile.entry_hold(), EntryHold::On);
-    assert_eq!(profile.hold_zone_atr_ppm(), 1_000_000);
+    assert_eq!(profile.entry_hold(), Some(EntryHold::On));
+    assert_eq!(profile.hold_zone_atr_ppm(), Some(1_000_000));
     assert_eq!(
         profile.pairs().collect::<Vec<_>>(),
         vec![(C3, Timing::LimitAtLine)]

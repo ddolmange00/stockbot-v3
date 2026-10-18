@@ -426,6 +426,11 @@ fn every_builtin_position_and_exit_definition_carries_its_grammar() {
                 "SWING_PM_V5",
                 PolicyGrammar::Position(PositionGrammar::SwingLadderProfile)
             ),
+            // FLOW-1018 §1-9 (the V6 package round): V5 with the profile's shape only.
+            (
+                "SWING_PM_V6",
+                PolicyGrammar::Position(PositionGrammar::SwingLadderShape)
+            ),
         ]
     );
 }

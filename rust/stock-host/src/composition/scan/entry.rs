@@ -60,7 +60,7 @@ use stock_strategy::eval::{EntryDecision, EvalError, InputSlot, Value, Verdict, 
 use stock_strategy::ir::{NormalizedCapabilityRequirement, NormalizedStrategyIr};
 use stock_strategy::lifecycle::{CandidateRecord, ScenarioFactory};
 use stock_strategy::playbook::{self, Playbook};
-use stock_strategy::policy_params::{EntryHold, PositionPolicyParams};
+use stock_strategy::policy_params::{EntryHold, PositionPolicyParams, SwingLadderParams};
 use stock_strategy::registry::capability::CapabilityId;
 use stock_strategy::registry::policy::{DiscoveryKind, DiscoveryRule};
 
@@ -254,15 +254,13 @@ pub(super) fn subject(
         );
     }
     if let Some(PositionPolicyParams::Ladder(ladder)) = &position {
-        // The governing profile's zone, 1 ATR outside one (hold_verdict).
-        let profile = pair.zip(timing).and_then(|((setup, _), timing)| {
-            ladder
-                .profile()
-                .filter(|profile| profile.governs(setup, timing, market))
-        });
+        // The governing T4 hold's zone, 1 ATR outside one (hold_verdict).
+        let hold = pair
+            .zip(timing)
+            .and_then(|((setup, _), timing)| t4_hold(ir, ladder, (setup, timing), market));
         values.insert(
             params::ZONE_PPM,
-            profile.map_or(1_000_000, |profile| i64::from(profile.hold_zone_atr_ppm())),
+            hold.map_or(1_000_000, |(_, zone)| i64::from(zone)),
         );
         values.insert(
             params::FALLING_CLOSES,
@@ -331,9 +329,29 @@ pub(super) struct Hold {
     /// The pressure is judged for the candidate: what a fire notes (`SETUP_PRESS`,
     /// `SETUP_HOLD_UNJUDGED`).
     judged: bool,
-    /// A ladder profile with `entry_hold = ON` governs the pair in the view's market: the
-    /// pressure holds the fire back (`entry_hold_acts`); else it is only noted.
+    /// A T4 hold that is `ON` governs the pair in the view's market ([`t4_hold`]): the pressure
+    /// holds the fire back (`entry_hold_acts`); else it is only noted.
     acts: bool,
+}
+
+/// The T4 entry hold governing `(setup, timing)` in `market` under the package `ir` and its
+/// ladder body, with its approach zone above `E` (ppm of D1 ATR): the package's `[entry]
+/// t4_hold` on every T4 pair in both markets (FLOW-1018 §1-9, '좋은 자리 대기'), else a
+/// `SWING_PM_V5` profile's own hold on the pairs it governs; `None` = no hold governs the pair
+/// (the pressure is only noted). The compiler lets only one of the two be declared.
+fn t4_hold(
+    ir: &NormalizedStrategyIr,
+    ladder: &SwingLadderParams,
+    (setup, timing): (&str, Timing),
+    market: MarketId,
+) -> Option<(EntryHold, u32)> {
+    if let (Some(hold), Some(zone)) = (ir.entry.t4_hold, ir.entry.t4_hold_zone_atr_ppm) {
+        return (timing == Timing::LimitAtLine).then_some((hold, zone));
+    }
+    let profile = ladder
+        .profile()
+        .filter(|profile| profile.governs(setup, timing, market))?;
+    Some((profile.entry_hold()?, profile.hold_zone_atr_ppm()?))
 }
 
 fn hold_of(package: &Package, record: &CandidateRecord, market: MarketId) -> Hold {
@@ -365,10 +383,8 @@ fn hold_of(package: &Package, record: &CandidateRecord, market: MarketId) -> Hol
     {
         return Hold::default();
     }
-    let acts = ladder
-        .profile()
-        .filter(|profile| profile.governs(setup, timing, market))
-        .is_some_and(|profile| profile.entry_hold() == EntryHold::On);
+    let acts = t4_hold(&package.ir, &ladder, (setup, timing), market)
+        .is_some_and(|(hold, _)| hold == EntryHold::On);
     Hold { judged: true, acts }
 }
 

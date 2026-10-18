@@ -17,6 +17,7 @@ use stock_domain::feature::FeatureValueKind;
 use stock_domain::package::PackageManifest;
 use stock_domain::scenario::{Horizon, InvalidationKind};
 
+use crate::policy_params::EntryHold;
 use crate::registry::capability::{CapabilityId, CapabilityRegistry};
 use crate::registry::policy::{PolicyRef, PolicyRegistry, PolicySpec};
 
@@ -138,6 +139,14 @@ pub struct RawEntry {
     /// STR-32 WP2: the confirmation kernels' timeframe (absent = none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm_tf: Option<Timeframe>,
+    /// FLOW-1018 §1-9: the T4 entry hold on every T4 pair of the package (absent = none; a
+    /// `SWING_PM_V5` profile may hold its own pairs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t4_hold: Option<EntryHold>,
+    /// FLOW-1018 §1-9: the hold's approach zone above `E`, in D1 ATR, as ppm (declared with
+    /// `t4_hold`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t4_hold_zone_atr_ppm: Option<u32>,
 }
 
 /// Schema wire shape only. This is not a second domain capital policy:
@@ -297,6 +306,15 @@ pub struct NormalizedEntry {
     /// WP3); absent = none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm_tf: Option<Timeframe>,
+    /// FLOW-1018 §1-9 ('좋은 자리 대기'): the T4 entry hold (`setup_hold`, STR-31 v1.15-b) on
+    /// every T4 pair of the package, both markets — `ON` keeps a pressed fire back, `OBSERVE`
+    /// records it; absent = none (a `SWING_PM_V5` profile may hold its own pairs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t4_hold: Option<EntryHold>,
+    /// FLOW-1018 §1-9: the hold's approach zone above `E`, in D1 ATR, as ppm — present exactly
+    /// when `t4_hold` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t4_hold_zone_atr_ppm: Option<u32>,
 }
 
 impl NormalizedEntry {

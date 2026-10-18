@@ -129,6 +129,10 @@ message Entry {
   optional string price_tf = 6;
   // STR-32 WP2: the confirmation kernels' timeframe; absent = none declared.
   optional string confirm_tf = 7;
+  // FLOW-1018 §1-9: the T4 entry hold on every T4 pair (`ON` / `OBSERVE`); absent = none.
+  optional string t4_hold = 8;
+  // FLOW-1018 §1-9: the hold's approach zone above E, D1 ATR in ppm; present with t4_hold.
+  optional uint32 t4_hold_zone_atr_ppm = 9;
 }
 
 // `[capital_policy] kind = "RISK_BASED"`.
