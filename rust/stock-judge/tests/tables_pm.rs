@@ -388,7 +388,8 @@ fn the_absorption_add_follows_the_filled_trim_and_the_reclaim() {
 
 /// FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 2026-10-18): the profile's rows — the day lot's own
 /// trail (PB-MOM's from the entry, the others' from TP1 or the surge), its fast break-even and its
-/// surge's break-even; the swing lot's D1 trail after TP1 (none before TP1 or a true break-even) and
+/// surge's break-even, its intraday climax's low (G2 strategy audit L2); the swing lot's D1 trail
+/// after TP1 only (none before TP1, a true break-even alone included — G2 strategy audit L1) and
 /// its strong band's floor; a day lot's add refused by its profile, the swing lot's asked.
 ///
 /// | atom | 0 day MOM | 1 day | 2 day | 3 swing | 4 swing | 5 day add | 6 swing add |
@@ -401,7 +402,8 @@ fn the_absorption_add_follows_the_filled_trim_and_the_reclaim() {
 /// | day_trail_started | F | T | F | — | — | — | — |
 /// | day_structure_over_be | F | T | F | — | — | — | — |
 /// | day_surge_seen | F | F | T | — | — | — | — |
-/// | tp1_guard_or_waived · true_breakeven_done | — | — | — | T · F | F · F | T · — | T · — |
+/// | day_climax_seen | F | F | T | — | — | — | — |
+/// | tp1_guard_or_waived · true_breakeven_done | — | — | — | T · F | F · T | T · — | T · — |
 /// | d1_higher_low_known | — | — | — | T | T | — | — |
 /// | band_breakout_floor_known | — | — | — | T | F | — | — |
 /// | the pullback-high add and the pyramid guard | — | — | — | — | — | T | T |
@@ -430,8 +432,9 @@ fn the_profile_rows_follow_the_traced_subjects() {
             ("day_trail_started", pattern("FTF----")),
             ("day_structure_over_be", pattern("FTF----")),
             ("day_surge_seen", pattern("FFT----")),
+            ("day_climax_seen", pattern("FFT----")),
             ("tp1_guard_or_waived", pattern("---TFTT")),
-            ("true_breakeven_done", pattern("---FF--")),
+            ("true_breakeven_done", pattern("---FT--")),
             ("d1_higher_low_known", pattern("---TT--")),
             ("band_breakout_floor_known", pattern("---TF--")),
             ("pyramid_enabled", pattern(adds)),
@@ -477,11 +480,13 @@ fn the_profile_rows_follow_the_traced_subjects() {
     // 1: a day lot past TP1 - the trail lane's swing low, and the fast break-even (its confirmed
     // low over the average plus the round trip).
     assert_eq!(independent_rows(&out[1]), ["b3d", "b8be"]);
-    // 2: a day lot that surged - the break-even first (its third is the exit table's).
-    assert_eq!(independent_rows(&out[2]), ["b8s"]);
+    // 2: a day lot that surged - the break-even first (its third is the exit table's) - and
+    // whose intraday climax latched: the climax bar's low (L2).
+    assert_eq!(independent_rows(&out[2]), ["b8s", "b10d"]);
     // 3: a swing lot past TP1 - the D1 higher-low trail, and a strong band broken out of.
     assert_eq!(independent_rows(&out[3]), ["b3s", "b9_band"]);
-    // 4: a swing lot before TP1 and a true break-even - no trail (support and structure only).
+    // 4: a swing lot before TP1 with a true break-even - no trail (L1: TP1 only; support and
+    // structure meanwhile).
     assert!(independent_rows(&out[4]).is_empty());
     // 5: a day lot whose pullback-high add fires - no add, the profile named.
     assert!(independent_rows(&out[5]).is_empty());

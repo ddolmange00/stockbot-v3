@@ -981,6 +981,12 @@ owner = "de"
 note = "a day lot's surge latched (a completed trigger close 2 x D1 ATR14 over the prior D1 close, once a lot)"
 
 [[predicate]]
+name = "day_climax_seen"
+unknown = "skip"
+owner = "de"
+note = "G2 strategy audit L2: a day lot's intraday climax latched - a completed M15 bar of range 2 M15 ATR14 or more on 3 x its time-of-day volume or more, closing over the average (the latest; pm b10d raises to its low)"
+
+[[predicate]]
 name = "day_surge_part_due"
 unknown = "skip"
 owner = "de"
@@ -2554,6 +2560,10 @@ name = "true_breakeven"
 
 [[level]]
 name = "band_floor_less_cushion"
+
+[[level]]
+name = "day_climax_low"
+note = "G2 strategy audit L2: the low of the day lot's latest intraday climax bar (pm b10d)"
 
 [[level]]
 name = "x_prime"

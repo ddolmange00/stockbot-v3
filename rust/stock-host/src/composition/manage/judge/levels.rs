@@ -31,6 +31,14 @@ pub(super) fn level(name: &str, c: &LotCtx<'_>, row: &FeatureRow<'_>) -> Option<
         "d1_hl_less_cushion" => swing_trail(c),
         "true_breakeven" => true_breakeven_level(c),
         "band_floor_less_cushion" => band_floor(c.lot),
+        // G2 strategy audit L2: the low of the day lot's latest intraday climax bar.
+        "day_climax_low" => c
+            .lot
+            .memory
+            .day_climax
+            .as_ref()
+            .map(|climax| climax.low)
+            .filter(|low| low.scale() == scale),
         // V4 stage 2: the daily higher low less its cushion in D1 ATR.
         "hl_less_cushion" => {
             let facts = c.bar?.ladder.unwrap_or(EMPTY_LADDER_FACTS);

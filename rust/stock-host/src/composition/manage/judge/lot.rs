@@ -705,6 +705,8 @@ impl Family for LotCtx<'_> {
                 Ok(low.scale() == c.lot.state.avg_price().scale() && i128::from(low.raw()) >= line)
             }),
             "day_surge_seen" => truth(|c, _| Ok(c.lot.memory.day_surge.is_some())),
+            // G2 strategy audit L2: a day lot's intraday climax latched (pm `b10d`).
+            "day_climax_seen" => truth(|c, _| Ok(c.lot.memory.day_climax.is_some())),
             // The surge's third: once, and only once its break-even stands (raise first, then the
             // part — the tick's sell would drop the tick's raise).
             "day_surge_part_due" => truth(|c, _| {

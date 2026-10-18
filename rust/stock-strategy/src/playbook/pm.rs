@@ -320,6 +320,10 @@ pub const SWING_LOW_D1_CODE: &str = "PM_SWING_LOW_D1";
 /// FLOW-1018 §1-7 '프로필' (swing): a strong band broken out of, confirmed — the stop to just under
 /// the band (pm `b9_band`).
 pub const BAND_BREAKOUT_FLOOR_CODE: &str = "PM_BAND_BREAKOUT_FLOOR";
+/// FLOW-1018 §1-7 '프로필' (day, G2 strategy audit L2): the intraday climax — a completed M15 bar
+/// of range at least 2 M15 ATR on at least 3 × its time-of-day volume, closing over the average —
+/// raises the stop to that bar's low (pm `b10d`, `super::profile::day_climax`).
+pub const DAY_CLIMAX_CODE: &str = "PM_DAY_CLIMAX_TIGHTEN";
 /// FLOW-1018 §1-7 '프로필' (day): TP1 touched — the whole lot's stop to the TP1 line (`pm.tp1`
 /// `t1line`, [`super::tp1::Tp1Mark::LineSet`]'s code).
 pub const TP1_LINE_CODE: &str = "PM_TP1_LINE_SET";
@@ -458,7 +462,7 @@ pub const NEXT_SUPPORT_LINK: &str = "SCENARIO_NEXT_SUPPORT";
 /// zone machine's (the desk's evidence reader lists them as the categories of `pm_reason`,
 /// `stock-host` `surface_http/runtime/evidence.rs`). `PM_BREAKEVEN_1R` and `PM_BREAKEVEN` stay
 /// for the rows rule `.4` and before wrote (no raise records them from rule `2026-10-18.1` on).
-pub const RECORD_CODES: [&str; 22] = [
+pub const RECORD_CODES: [&str; 23] = [
     "PM_BREAKEVEN_1R",
     "PM_BREAKEVEN",
     BREAKEVEN_SUPPORT_CONFIRMED_CODE,
@@ -481,6 +485,7 @@ pub const RECORD_CODES: [&str; 22] = [
     SWING_LOW_D1_CODE,
     BAND_BREAKOUT_FLOOR_CODE,
     TP1_LINE_CODE,
+    DAY_CLIMAX_CODE,
 ];
 
 /// The decision record's code for a raise of `params` for `reason` (lead 46, 2026-10-13: the desk

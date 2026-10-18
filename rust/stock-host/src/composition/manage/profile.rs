@@ -58,6 +58,14 @@
 //! `b8s`), then a third is taken (exit `x13`, once the break-even stands), and the M15 trail
 //! starts (pm `b3d` — the climax tighten).
 //!
+//! # The climax ([`observe_climax`])
+//!
+//! G2 strategy audit L2 (lead 10-18, [U]): a day lot's latest completed M15 bar after the fill
+//! whose range is at least 2 × the M15 ATR14 of the bars before it, on at least 3 × its
+//! time-of-day expected volume (the derivation's profiles, as the band's confirmation reads them;
+//! else the bar mean, the cause recorded), closing over the average, is latched (`day_climax`,
+//! `PM_DAY_CLIMAX`): pm `b10d` raises the stop to its low — raise-only, never at or over the price.
+//!
 //! # The rebuy watch ([`RebuyWatch`], [`rebuy_gate`])
 //!
 //! Left on the lot at a swing rejection's take-profit when the stock is graded S or A: the exit's
@@ -75,15 +83,15 @@ use serde::{Deserialize, Serialize};
 use stock_data::bar::Bar;
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
 use stock_domain::arrow_schema::Timeframe;
-use stock_domain::numeric::Price;
+use stock_domain::numeric::{Price, RoundMode};
 use stock_features::Sources;
 use stock_runtime::event::EventId;
 use stock_strategy::playbook::Playbook;
 use stock_strategy::playbook::profile::{
     ACCUMULATION_PAIRS, ADVERSE_ABSORB_PAIR, BAND_PASSED_TICKS, BandConfirm, BandEdges,
     BandVerdict, EVENT_BREAKOUT_PAIR, Graded, ProfileMark, REBUY_WATCH_SESSIONS, SetupFamily,
-    StockGrade, TradeProfile, band_inside_tp1_reach, band_window_bars, cvd_delta, day_surge,
-    grade_of, judge_band, lot_profile_of, promotes, rebuy_support_broken, surge_base,
+    StockGrade, TradeProfile, band_inside_tp1_reach, band_window_bars, cvd_delta, day_climax,
+    day_surge, grade_of, judge_band, lot_profile_of, promotes, rebuy_support_broken, surge_base,
     tod_volume_confirm, volume_confirm,
 };
 use stock_stream::facts::NormalizedFact;
@@ -325,6 +333,40 @@ impl SurgeMemory {
             close: opt(self.close)?,
             prior_close: opt(self.prior_close)?,
             base,
+            atr: opt(self.atr)?,
+            ..self.clone()
+        })
+    }
+}
+
+/// A day lot's latest intraday climax (module doc, "The climax"; G2 strategy audit L2): the pm row
+/// `b10d` raises the stop to its low.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ClimaxMemory {
+    /// The climax M15 bar's end, UTC ns.
+    pub(super) bar_end_ns: i64,
+    /// Its low: the stop's level.
+    pub(super) low: Price,
+    /// The M15 ATR14 before it.
+    pub(super) atr: Price,
+    /// Its volume.
+    pub(super) volume: i64,
+    /// The volume it was compared against: its time-of-day expected volume (`TOD_RVOL`) or the
+    /// bar mean (`VOLUME`).
+    pub(super) expected: i64,
+    /// `TOD_RVOL` or `VOLUME`.
+    pub(super) basis: String,
+    /// When it was latched, UTC ns.
+    pub(super) at_ns: i64,
+}
+
+impl ClimaxMemory {
+    /// Its prices re-based by `opt` (G2 safety audit 2 MED 2: the low, the ATR); `None` when one
+    /// cannot be.
+    pub(super) fn rebased(&self, opt: &dyn Fn(Price) -> Option<Price>) -> Option<ClimaxMemory> {
+        Some(ClimaxMemory {
+            low: opt(self.low)?,
             atr: opt(self.atr)?,
             ..self.clone()
         })
@@ -610,6 +652,105 @@ pub(super) fn observe_surge(
             base.raw(),
             prior.raw(),
             atr.raw()
+        ),
+    );
+}
+
+/// The ATR14 periods the climax reads on the M15 lane (the D1 ATR's period).
+const CLIMAX_ATR_PERIOD: usize = 14;
+
+/// The day profile's intraday climax (module doc, "The climax"; G2 strategy audit L2): the latest
+/// completed M15 bar after the fill — its range against the M15 ATR14 of the bars before it, its
+/// volume against its time-of-day expected volume (else the bar mean, the cause recorded), its
+/// close against the average ([`day_climax`]) — latched as the lot's latest climax, recorded once a
+/// bar; pm `b10d` raises the stop to its low. Read from `sources` (the time-of-day profiles).
+pub(super) fn observe_climax(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    bars: &BarStore,
+    sources: &Sources,
+    now: i64,
+) {
+    if lot_profile(lot) != Some(TradeProfile::Day) || lot.state.pin().is_human_manual() {
+        return;
+    }
+    let Some(first) = lot.memory.first_fill_ns else {
+        return;
+    };
+    let average = lot.state.avg_price();
+    let lane = lot_lane(lot, bars, Timeframe::M15, average.scale(), now);
+    let Some(((bar, end), before)) = lane.split_last() else {
+        return;
+    };
+    let (bar, end) = (*bar, *end);
+    if bar.ts_ns() < first
+        || lot
+            .memory
+            .day_climax
+            .as_ref()
+            .is_some_and(|climax| climax.bar_end_ns >= end)
+    {
+        return;
+    }
+    let prior: Vec<Bar> = before.iter().map(|(bar, _)| *bar).collect();
+    let Some(atr) = stock_data::indicators::wilder_atr(&prior, CLIMAX_ATR_PERIOD)
+        .ok()
+        .flatten()
+        .and_then(|atr| atr.to_price_delta(RoundMode::Up).ok())
+    else {
+        return;
+    };
+    // The volume it is held to: its time of day's, else the bar mean with the cause.
+    let volumes: Vec<i64> = before.iter().map(|(bar, _)| bar.volume()).collect();
+    let (expected, basis, why) = match tod_expected(lot, sources, (bar.ts_ns(), end)) {
+        Ok(expected) => match tod_volume_confirm(bar.volume(), &expected) {
+            BandConfirm::TodVolume { expected, .. } => (Some(expected), "TOD_RVOL", None),
+            other => (
+                volume_confirm(bar.volume(), &volumes).baseline(),
+                "VOLUME",
+                match other {
+                    BandConfirm::Unknown(cause) => Some(cause),
+                    _ => None,
+                },
+            ),
+        },
+        Err(cause) => (
+            volume_confirm(bar.volume(), &volumes).baseline(),
+            "VOLUME",
+            Some(cause),
+        ),
+    };
+    let Some(expected) = expected else {
+        return;
+    };
+    if !day_climax(&bar, atr, expected, average) {
+        return;
+    }
+    lot.memory.day_climax = Some(ClimaxMemory {
+        bar_end_ns: end,
+        low: bar.low(),
+        atr,
+        volume: bar.volume(),
+        expected,
+        basis: basis.to_owned(),
+        at_ns: now,
+    });
+    record(
+        work,
+        lot,
+        ProfileMark::DayClimax,
+        format!(
+            "M15 bar ending {end}: range {}-{} over 2 x M15 ATR {}, volume {} over 3 x {} ({basis}{}), \
+             close {} over the average {} — the stop to its low {} (raise-only)",
+            bar.low().raw(),
+            bar.high().raw(),
+            atr.raw(),
+            bar.volume(),
+            expected,
+            why.map_or_else(String::new, |why| format!(": {why}")),
+            bar.close().raw(),
+            average.raw(),
+            bar.low().raw()
         ),
     );
 }

@@ -37,8 +37,8 @@
 //! |---|---|---|
 //! | break-even | fast: the trail lane's confirmed low over the average plus the round trip · a surge ([`day_surge`], 2 × D1 ATR over the prior close) | late: the support-confirmed raise only (no intraday or 1.5 R fallback) |
 //! | at TP1 | the whole lot's stop to `TP1 − ⌈0.3·D⌉` (a line, every share) | the TP1 guard (half at `TP1 − ⌈0.3·D⌉`), the rest on structure |
-//! | trail | the trail lane's confirmed swing low (M15; PB-MOM's M3) after TP1 or the surge | the D1 confirmed higher low less ⌈0.3 D1 ATR⌉ ([`SWING_TRAIL_CUSHION_ATR_PPM`]) after TP1 or a true break-even |
-//! | climax | the surge: a third taken ([`DAY_SURGE_PART`]) and the M15 trail started | the D1 overheat tighten |
+//! | trail | the trail lane's confirmed swing low (M15; PB-MOM's M3) after TP1 or the surge | the D1 confirmed higher low less ⌈0.3 D1 ATR⌉ ([`SWING_TRAIL_CUSHION_ATR_PPM`]) after TP1 only (G2 strategy audit L1: a true break-even alone does not start it) |
+//! | climax | the surge: a third taken ([`DAY_SURGE_PART`]) and the M15 trail started · the intraday climax ([`day_climax`], G2 strategy audit L2): a completed M15 bar of range ≥ 2 M15 ATR on ≥ 3 × its time's volume closing over the average — the stop to its low, raise-only [U] | the D1 overheat tighten |
 //! | pyramid | none | while the stop is at or over the average (the pyramid guard) |
 //!
 //! # A strong resistance band ([`judge_band`])
@@ -91,6 +91,32 @@ pub const DAY_SURGE_ATR_PPM: u32 = 2_000_000;
 
 /// The share the day profile's surge takes (`sell.part(THIRD, TAKE_PROFIT)` — "본절 + 일부") [U].
 pub const DAY_SURGE_PART: &str = "THIRD";
+
+/// The day profile's intraday climax (G2 strategy audit L2, lead 10-18): a completed M15 bar whose
+/// range is at least this share of the M15 ATR14 before it, ppm (2.0) [U] …
+pub const DAY_CLIMAX_RANGE_ATR_PPM: u32 = 2_000_000;
+
+/// … on at least this multiple of its time-of-day expected volume, ppm (3.0) [U].
+pub const DAY_CLIMAX_VOLUME_PPM: u32 = 3_000_000;
+
+/// The day profile's intraday climax ([`DAY_CLIMAX_RANGE_ATR_PPM`], [`DAY_CLIMAX_VOLUME_PPM`]):
+/// the completed M15 `bar`'s range at least 2 × the M15 ATR14 `atr` before it, its volume at
+/// least 3 × `expected` (its time-of-day expected volume — the caller's, else the bar mean with
+/// its cause), its close over the lot's `average` — the stop then goes to the bar's low (pm
+/// `b10d`, raise-only, never at or over the price). `false` off one scale or without a positive
+/// ATR or expected volume.
+#[must_use]
+pub fn day_climax(bar: &Bar, atr: Price, expected: i64, average: Price) -> bool {
+    let scale = bar.price_scale();
+    if atr.scale() != scale || average.scale() != scale || atr.raw() <= 0 || expected <= 0 {
+        return false;
+    }
+    let range = i128::from(bar.high().raw()) - i128::from(bar.low().raw());
+    range * 1_000_000 >= i128::from(atr.raw()) * i128::from(DAY_CLIMAX_RANGE_ATR_PPM)
+        && i128::from(bar.volume()) * 1_000_000
+            >= i128::from(expected) * i128::from(DAY_CLIMAX_VOLUME_PPM)
+        && bar.close().raw() > average.raw()
+}
 
 /// The swing trail's cushion under the D1 confirmed higher low, D1 ATR14 ppm (0.3, STRATEGY §7-1
 /// step 2's cushion) [U].
@@ -182,11 +208,14 @@ pub enum ProfileMark {
     /// the guard's shares — the half — first: the rest is not halved again (G2 safety audit 2
     /// LOW 3, `PM_BAND_HALF_BY_GUARD`).
     HalfByGuard,
+    /// A day lot's intraday climax latched — the stop to its low (G2 strategy audit L2,
+    /// `PM_DAY_CLIMAX`; the raise itself is `PM_DAY_CLIMAX_TIGHTEN`).
+    DayClimax,
 }
 
 impl ProfileMark {
     /// Every record.
-    pub const ALL: [ProfileMark; 12] = [
+    pub const ALL: [ProfileMark; 13] = [
         ProfileMark::Set,
         ProfileMark::Promoted,
         ProfileMark::BandTouched,
@@ -199,6 +228,7 @@ impl ProfileMark {
         ProfileMark::RebuyWatchNotSet,
         ProfileMark::PartQtyZero,
         ProfileMark::HalfByGuard,
+        ProfileMark::DayClimax,
     ];
 
     /// The reason registry's code (owner `pm`).
@@ -217,6 +247,7 @@ impl ProfileMark {
             ProfileMark::RebuyWatchNotSet => "PM_REBUY_WATCH_NOT_SET",
             ProfileMark::PartQtyZero => "PM_PART_QTY_ZERO",
             ProfileMark::HalfByGuard => "PM_BAND_HALF_BY_GUARD",
+            ProfileMark::DayClimax => "PM_DAY_CLIMAX",
         }
     }
 
@@ -916,6 +947,27 @@ mod tests {
         assert!(!day_surge(p(12_000), base, p(1_000)));
         assert!(day_surge(p(13_000), base, p(1_000)));
         assert_eq!(surge_base(p(10_000), p(9_000)), p(10_000));
+    }
+
+    /// G2 strategy audit L2: a range of 2 M15 ATR on 3 × its time's volume, closing over the
+    /// average — each condition alone is not a climax.
+    #[test]
+    fn the_day_climax_is_range_volume_and_a_close_over_the_average() {
+        let wide = bar(10_150, 10_500, 10_100, 10_400, 3_000);
+        assert!(day_climax(&wide, p(200), 1_000, p(10_000)));
+        assert!(
+            !day_climax(&wide, p(201), 1_000, p(10_000)),
+            "range 400 < 2 x 201"
+        );
+        assert!(
+            !day_climax(&wide, p(200), 1_001, p(10_000)),
+            "volume 3,000 < 3 x 1,001"
+        );
+        assert!(
+            !day_climax(&wide, p(200), 1_000, p(10_400)),
+            "close not over the average"
+        );
+        assert!(!day_climax(&wide, p(0), 1_000, p(10_000)));
     }
 
     #[test]

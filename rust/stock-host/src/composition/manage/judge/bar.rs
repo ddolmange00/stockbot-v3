@@ -89,7 +89,7 @@ pub(super) const EMPTY_LADDER_FACTS: LadderFacts = LadderFacts {
 };
 
 /// The level functions a bar's raise may name.
-const BAR_LEVELS: [&str; 14] = [
+const BAR_LEVELS: [&str; 15] = [
     "breakeven",
     "protected_zone_lo_less_cushion",
     "hl_less_cushion",
@@ -104,6 +104,7 @@ const BAR_LEVELS: [&str; 14] = [
     "d1_hl_less_cushion",
     "true_breakeven",
     "band_floor_less_cushion",
+    "day_climax_low",
 ];
 
 /// A playbook lot's variant on a bar (the pm table's `pb_*` rows, `pm::raise`).
@@ -832,6 +833,7 @@ pub(in crate::composition::manage) fn bar_tick(
             now,
         )?;
         profile::observe_surge(work, lot, input.bars, (close, atr, bar.bar.ts_ns()), now);
+        profile::observe_climax(work, lot, input.bars, &account.sources, now);
         profile::observe_band(
             work,
             lot,
@@ -1105,6 +1107,8 @@ pub(in crate::composition::manage) fn bar_tick(
                         playbook_pm::DAY_BREAKEVEN_STRUCTURE_CODE
                     }),
                     Some("band_floor_less_cushion") => Some(playbook_pm::BAND_BREAKOUT_FLOOR_CODE),
+                    // G2 strategy audit L2: the day lot's intraday climax bar's low.
+                    Some("day_climax_low") => Some(playbook_pm::DAY_CLIMAX_CODE),
                     _ => None,
                 }
             };

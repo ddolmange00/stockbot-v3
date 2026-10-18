@@ -14,7 +14,7 @@
 //!
 //! | the profile unit's | becomes | what is lost |
 //! |---|---|---|
-//! | `profile` · `band` · `day_surge` · `rebuy` | absent | the profile, the band's episode, the surge latch, the rebuy watch — the old build manages the lot by its V5/V6-less rules |
+//! | `profile` · `band` · `day_surge` · `day_climax` · `rebuy` | absent | the profile, the band's episode, the surge latch, the intraday climax latch (G2 L2), the rebuy watch — the old build manages the lot by its V5/V6-less rules |
 //! | the exit machine's `BandRejected` (`x_exit` = `EXIT_BAND_REJECT_TAKE_PROFIT`) | `Holding` | the decided whole-lot take-profit (named in the report) |
 //! | the TP1 machine's `Lined` (a day lot's every share's stop on the TP1 line) | `Waived` | nothing: the raised stop is the reducer's state, which stays |
 //! | a working sell's cause `EXIT_BAND_REJECT_TAKE_PROFIT` · `PM_TP1_LINE_SELL` | `EXIT_BY_AVG_TAKE_PROFIT` (the old build's whole-lot take-profit) | its cause's name |
@@ -43,7 +43,7 @@ pub const SIDECAR_NOTHING_TO_ROLL_BACK: &str = "NOTHING_TO_ROLL_BACK";
 pub const SIDECAR_ROLLBACK_LEFTOVER: &str = "SIDECAR_ROLLBACK_LEFTOVER";
 
 /// The memory fields the profile unit added.
-const FIELDS: [&str; 4] = ["profile", "band", "day_surge", "rebuy"];
+const FIELDS: [&str; 5] = ["profile", "band", "day_surge", "day_climax", "rebuy"];
 /// The machine states it added: the exit machine's and the TP1 machine's.
 const STATES: [&str; 2] = ["BandRejected", "Lined"];
 
@@ -179,6 +179,9 @@ pub fn rollback_sidecar(stored: &Value) -> Result<SidecarRollback, SidecarRefusa
     }
     if memory.day_surge.take().is_some() {
         changes.push("day_surge dropped".to_owned());
+    }
+    if memory.day_climax.take().is_some() {
+        changes.push("day_climax dropped (the intraday climax latch)".to_owned());
     }
     if memory.rebuy.take().is_some() {
         changes.push("rebuy dropped (the rebuy watch)".to_owned());

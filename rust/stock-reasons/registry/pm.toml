@@ -758,6 +758,22 @@ measure = ["pm_events"]
 args = { detail = "text?" }
 
 [[reason]]
+code = "PM_DAY_CLIMAX"
+ko = "단타 장중 과열 봉 — 15분봉 범위가 15분봉 ATR 의 2배 이상, 거래량이 그 시간대 기대의 3배 이상, 종가가 평단 위"
+detail = "손절을 그 봉 저점으로 올림(올림만, 현재가 이상으로는 안 올림). 가장 최근 과열 봉을 기억한다"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
+code = "PM_DAY_CLIMAX_TIGHTEN"
+ko = "단타 장중 과열 봉 — 손절을 그 봉 저점으로 올림"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+
+[[reason]]
 code = "pyramid_day_profile"
 ko = "불타기 거절 — 단타 프로필(단타는 불타기 없음)"
 kind = "refuse"

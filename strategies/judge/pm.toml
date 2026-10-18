@@ -19,7 +19,8 @@
 #
 # A raise's tape cause is its row code (the lattice rule); the variant's reason
 # (PM_BREAKEVEN_SUPPORT_CONFIRMED, PM_STRUCTURE_SUPPORT_CONFIRMED, PM_SWING_LOW_M3/M15, PM_SWING_LOW_D1,
-# PM_BREAKEVEN_DAY_STRUCTURE, PM_BREAKEVEN_DAY_SURGE, PM_BAND_BREAKOUT_FLOOR, PM_MOM_DAY_LOW) is the
+# PM_BREAKEVEN_DAY_STRUCTURE, PM_BREAKEVEN_DAY_SURGE, PM_BAND_BREAKOUT_FLOOR, PM_DAY_CLIMAX_TIGHTEN,
+# PM_MOM_DAY_LOW) is the
 # level function's,
 # emitted as pm_reason by the effector.
 
@@ -28,15 +29,16 @@
 # set at its first actionable bar from its setup family x stock grade, day -> swing promotion one
 # way). Day: break-even fast (b8be: the trail lane's confirmed low over the average plus the round
 # trip; b8s: the surge), the trail lane's swing low after TP1 or the surge (b3d - the climax
-# tighten), PB-MOM's own trail from the entry (b3m), no adds. Swing: break-even on support only
-# (b1s_*), the D1 confirmed higher low after TP1 or a true break-even (b3s), the D1 overheat
+# tighten), the intraday climax bar's low (b10d - G2 strategy audit L2), PB-MOM's own trail from
+# the entry (b3m), no adds. Swing: break-even on support only (b1s_*), the D1 confirmed higher low
+# after TP1 only (b3s - G2 strategy audit L1: a true break-even alone does not start it), the D1 overheat
 # tighten (b6_heat), a strong band broken out of (b9_band), adds under the pyramid guard. The D1
 # average switch (old b2) and the M15 trail after a true break-even (old b3) are retired: one trail
 # a profile. Both profiles: the support-confirmed raise (b1s_*) and PB-MOM's day low (b4).
 
 [table]
 machine = "pm"
-version = "pm.2026-10-18.5"
+version = "pm.2026-10-18.6"
 params = ["rvol_min"]
 events = ["bar"]
 
@@ -132,13 +134,14 @@ when = "playbook_lot AND pb_risk_defined AND profile_day AND legs_done AND day_t
 do = ["raise_stop(trail_swing_low)", "emit(pm_reason)"]
 code = "STRUCTURE_BREAKEVEN"
 
-# Swing: after TP1 (the guard set, or waived) or a true break-even, the D1 confirmed higher low
-# less ceil(0.3 D1 ATR) (STRATEGY §7-1 step 2) - the day's noise never trails a swing.
+# Swing: after TP1 (the guard set, or waived), the D1 confirmed higher low less ceil(0.3 D1 ATR)
+# (STRATEGY §7-1 step 2) - the day's noise never trails a swing. G2 strategy audit L1 (lead
+# 10-18): TP1 only - a true break-even before TP1 keeps the lot on its support and structure.
 [[row]]
 id = "b3s"
 independent = true
 event = "bar"
-when = "playbook_lot AND pb_risk_defined AND profile_swing AND legs_done AND (tp1_guard_or_waived OR true_breakeven_done) AND d1_higher_low_known"
+when = "playbook_lot AND pb_risk_defined AND profile_swing AND legs_done AND tp1_guard_or_waived AND d1_higher_low_known"
 do = ["raise_stop(d1_hl_less_cushion)", "emit(pm_reason)"]
 code = "STRUCTURE_BREAKEVEN"
 
@@ -163,6 +166,18 @@ event = "bar"
 when = "playbook_lot AND pb_risk_defined AND profile_day AND day_surge_seen"
 do = ["raise_stop(true_breakeven)", "emit(pm_reason)"]
 code = "BREAKEVEN_ARM"
+
+# Day: the intraday climax (G2 strategy audit L2, lead 10-18 [U]) - a completed M15 bar of range
+# 2 M15 ATR14 or more on 3 x its time-of-day volume or more, closing over the average, latched by
+# the host (profile.rs observe_climax, the latest one) - the stop to that bar's low, raise-only
+# (never at or over the price: effect::raise).
+[[row]]
+id = "b10d"
+independent = true
+event = "bar"
+when = "playbook_lot AND pb_risk_defined AND profile_day AND day_climax_seen"
+do = ["raise_stop(day_climax_low)", "emit(pm_reason)"]
+code = "STRUCTURE_BREAKEVEN"
 
 [[row]]
 id = "b4"

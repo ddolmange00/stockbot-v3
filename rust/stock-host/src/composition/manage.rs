@@ -3508,6 +3508,10 @@ pub struct ManageMemory {
     /// surges.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     day_surge: Option<profile::SurgeMemory>,
+    /// FLOW-1018 §1-7 '프로필' (G2 strategy audit L2): a day lot's latest intraday climax
+    /// ([`profile::ClimaxMemory`]) — pm `b10d` raises the stop to its low; absent until one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    day_climax: Option<profile::ClimaxMemory>,
     /// FLOW-1018 §1-7 '프로필': the rebuy watch a swing lot leaves at a strong band's rejection
     /// ([`profile::RebuyWatch`]), in force once the lot is closed; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3816,13 +3820,15 @@ impl ManageMemory {
     }
 
     /// FLOW-1018 §1-7 '구현 10-18 — 프로필': the lot's management profile, strong-band judgment,
-    /// day surge and rebuy watch as the sidecar keeps them (`manage/profile.rs`: `profile`,
-    /// `band`, `day_surge`, `rebuy`) — read only, for the desk; each `null` while absent.
+    /// day surge, intraday climax (G2 L2) and rebuy watch as the sidecar keeps them
+    /// (`manage/profile.rs`: `profile`, `band`, `day_surge`, `day_climax`, `rebuy`) — read only,
+    /// for the desk; each `null` while absent.
     pub fn profile_facts(&self) -> serde_json::Value {
         serde_json::json!({
             "profile": self.profile,
             "band": self.band,
             "day_surge": self.day_surge,
+            "day_climax": self.day_climax,
             "rebuy": self.rebuy,
         })
     }
@@ -9205,6 +9211,7 @@ fn open_lot(
         profile: None,
         band: None,
         day_surge: None,
+        day_climax: None,
         rebuy: None,
         // A lot opened in the judgment layer's shape has no older document (design §12-1 C).
         legacy: None,
@@ -10919,6 +10926,12 @@ impl ManageMemory {
             memory.day_surge = surge.rebased(&opt);
             if memory.day_surge.is_none() {
                 dropped.push("day_surge");
+            }
+        }
+        if let Some(climax) = &self.day_climax {
+            memory.day_climax = climax.rebased(&opt);
+            if memory.day_climax.is_none() {
+                dropped.push("day_climax");
             }
         }
         if let Some(rebuy) = &self.rebuy {

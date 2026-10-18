@@ -138,6 +138,8 @@ const CATEGORIES: [(&str, &[&str]); 12] = [
             "pm_swing_low_d1",
             "pm_band_breakout_floor",
             "pm_tp1_line_set",
+            // G2 strategy audit L2: the day intraday climax tighten.
+            "pm_day_climax_tighten",
         ],
     ),
     // What triggered a playbook lot's add (`composition/manage.rs` `pm_add_<trigger>`, CODEMAP
