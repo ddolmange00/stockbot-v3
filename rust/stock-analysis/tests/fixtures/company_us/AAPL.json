@@ -1,11 +1,11 @@
 {
   "schema_version": "company_analysis.v1",
-  "analysis_id": "analysis_0c02805c03961abe25bd4a90",
+  "analysis_id": "analysis_219549ca250a5d442b29a889",
   "revision": "company_analysis:stock_analysis.company_us.v1",
   "pit_cutoff": "2026-10-15T07:21:03.123456+00:00",
   "evidence": {
     "schema_version": "instrument_evidence.v1",
-    "evidence_set_id": "evidence_6d8f076b8b7fb45fe99d7078",
+    "evidence_set_id": "evidence_dc9c7692941146432f96faa2",
     "symbol": "AAPL",
     "market": "US",
     "pit_cutoff": "2026-10-15T07:21:03.123456+00:00",
@@ -48,10 +48,17 @@
         ]
       },
       {
-        "source": "disclosures_provider",
+        "source": "sec_submissions+filing_documents",
         "section": "disclosures",
-        "health": "UNSUPPORTED",
-        "blank_reason": "Rust 조립기가 아직 이 구획을 채우지 않음 — 원천 수집·이식 진행 중(계약 대응표 §3)"
+        "revision": "sec_disclosures_manifest_da0525b7cb759e520df817af",
+        "as_of": "2026-10-15T07:21:03.123456+00:00",
+        "health": "LIVE",
+        "coverage": 1.0,
+        "blank_reason": "SEC 공시 2건 중 본문 읽음 1건 · 읽기 한도 밖 1건은 제목·항목만.",
+        "member_revisions": [
+          "sec:filing:0000320193-25-000077:8ed20afc260fa0f9",
+          "sec:filing:0000320193-26-000013"
+        ]
       },
       {
         "source": "lake_bars(d1_capital_adjusted+m1_regular)",
@@ -144,10 +151,16 @@
         ]
       },
       {
-        "source": "governance_provider",
+        "source": "sec_governance",
         "section": "governance",
-        "health": "UNSUPPORTED",
-        "blank_reason": "Rust 조립기가 아직 이 구획을 채우지 않음 — 원천 수집·이식 진행 중(계약 대응표 §3)"
+        "revision": "sec_governance_f2d00a54257c5efed3f9c56b",
+        "as_of": "2026-10-15T07:21:03.123456+00:00",
+        "health": "LIVE",
+        "coverage": 1.0,
+        "blank_reason": "treasury_events: 자사주 매입 실적은 SEC 분기 집계로 따로 표시 · 이사회 매입 승인 공시는 아직 수집하지 않음.; dilution_events: 주당이익 분모 희석은 따로 표시 · 전환사채·워런트·RSU 전량 잠재 희석은 공시 주석 원문 없이 계산하지 않음.",
+        "member_revisions": [
+          "sec_governance_f2d00a54257c5efed3f9c56b"
+        ]
       },
       {
         "source": "credit_balance_provider",
@@ -183,12 +196,14 @@
       {
         "source": "sec+finnhub+us_official_research_bundle",
         "section": "us_research",
-        "revision": "us_research_f6b6a42c18558e3244826363",
+        "revision": "us_research_ebe3d5c648bb95ae0f69d683",
         "as_of": "2026-10-15T07:21:03.123456+00:00",
         "health": "LIVE",
-        "coverage": 0.42857142857142855,
-        "blank_reason": "미사용 component: 자본배분·이익의 질, 희석·주식 공급 파이프라인, 사업부·지역·제품 공시, 섹터 공식 데이터",
+        "coverage": 0.7142857142857143,
+        "blank_reason": "미사용 component: 사업부·지역·제품 공시, 섹터 공식 데이터",
         "member_revisions": [
+          "sec_capital_6f2d96d067e4ab825b2551e9",
+          "sec_supply_17c1828d68033f5e5e12821d",
           "earnings_history_4459194dcc989ebcf6aae0da",
           "sec_ftd:0123456789abcdef01234567",
           "nport_contributions:2026-06-30@1791389601000000000"
@@ -351,7 +366,85 @@
       "net_debt": null
     }
   ],
-  "disclosures": [],
+  "disclosures": [
+    {
+      "receipt_no": "0000320193-25-000077",
+      "title": "8-K · 2.02 영업실적 및 재무상태 · 9.01 재무제표·첨부자료",
+      "filed_at": "2025-10-30T20:30:28+00:00",
+      "risk_level": "INFO",
+      "source_revision": "sec:filing:0000320193-25-000077:8ed20afc260fa0f9",
+      "form_type": "8-K",
+      "filing_items": [
+        "2.02",
+        "9.01"
+      ],
+      "source_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000077/aapl-20251030.htm",
+      "summary_line": "[F-000077-9fa9ca3b2e] Apple reported quarterly revenue of $102.5 billion. The Company's cash and cash equivalents and marketable securities provide ample liquidity. | [F-000077-cb632e2b1b] SEC submissions metadata에 8-K Item 9.01 (재무제표·첨부자료)가 기재됨. 이 근거는 Item 존재만 증명하며 본문 내용·금액·방향은 증명하지 않음. | [F-000077-a5e674743d] SEC submissions metadata에 8-K Item 2.02 (영업실적 및 재무상태)가 기재됨. 이 근거는 Item 존재만 증명하며 본문 내용·금액·방향은 증명하지 않음.",
+      "document_status": "PARSED",
+      "analysis_lenses": [
+        "유동성·계속기업·현금 runway",
+        "희석(ATM·shelf·워런트·전환증권·역분할)",
+        "상장유지·거래정지·감사인·내부통제",
+        "계약의 금액·지급방향·마일스톤·해지권·IP",
+        "특수관계자·우발채무·소송",
+        "실적·가이던스·비GAAP 조정",
+        "첨부 exhibit 원문·재무표"
+      ],
+      "findings": [
+        {
+          "finding_id": "F-000077-9fa9ca3b2e",
+          "category": "liquidity",
+          "importance": "HIGH",
+          "text": "Apple reported quarterly revenue of $102.5 billion. The Company's cash and cash equivalents and marketable securities provide ample liquidity.",
+          "evidence_basis": "BODY",
+          "source_locator": "section:[EXHIBIT a8-kex991q4202509272025.htm]|block:6",
+          "confirmation_status": "UNKNOWN",
+          "impact_direction": "UNKNOWN",
+          "extraction_revision": "filing_semantics.v2",
+          "source_fingerprint": "8ed20afc260fa0f96821433b55e7d13fc156b7f410618dc195b753fe37f6f314"
+        },
+        {
+          "finding_id": "F-000077-cb632e2b1b",
+          "category": "sec_8k_item",
+          "importance": "INFO",
+          "text": "SEC submissions metadata에 8-K Item 9.01 (재무제표·첨부자료)가 기재됨. 이 근거는 Item 존재만 증명하며 본문 내용·금액·방향은 증명하지 않음.",
+          "filing_item": "9.01",
+          "evidence_basis": "METADATA",
+          "confirmation_status": "REFERENCE",
+          "impact_direction": "UNKNOWN",
+          "extraction_revision": "sec_item_metadata.v1"
+        },
+        {
+          "finding_id": "F-000077-a5e674743d",
+          "category": "sec_8k_item",
+          "importance": "INFO",
+          "text": "SEC submissions metadata에 8-K Item 2.02 (영업실적 및 재무상태)가 기재됨. 이 근거는 Item 존재만 증명하며 본문 내용·금액·방향은 증명하지 않음.",
+          "filing_item": "2.02",
+          "evidence_basis": "METADATA",
+          "confirmation_status": "REFERENCE",
+          "impact_direction": "UNKNOWN",
+          "extraction_revision": "sec_item_metadata.v1"
+        }
+      ]
+    },
+    {
+      "receipt_no": "0000320193-26-000013",
+      "title": "10-Q · 분기보고서",
+      "filed_at": "2026-05-01T20:01:33+00:00",
+      "risk_level": "INFO",
+      "source_revision": "sec:filing:0000320193-26-000013",
+      "form_type": "10-Q",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000013/aapl-20260328.htm",
+      "document_status": "NOT_REQUESTED",
+      "analysis_lenses": [
+        "유동성·계속기업·현금 runway",
+        "희석(ATM·shelf·워런트·전환증권·역분할)",
+        "상장유지·거래정지·감사인·내부통제",
+        "계약의 금액·지급방향·마일스톤·해지권·IP",
+        "특수관계자·우발채무·소송"
+      ]
+    }
+  ],
   "market_snapshot": {
     "price": 191.6757516453642,
     "price_as_of": "2026-10-15T07:21:03.123456+00:00",
@@ -629,7 +722,144 @@
     "component_reasons": [],
     "prior_fundamentals_revision": "sec:320193:2024:FY:filed=2026-01-30"
   },
-  "governance": null,
+  "governance": {
+    "as_of": "2026-10-15T07:21:03.123456+00:00",
+    "source_revision": "sec_governance_f2d00a54257c5efed3f9c56b",
+    "insider_trades": [
+      {
+        "filed_date": "2026-10-03",
+        "receipt_no": "0000320193-26-000101",
+        "reporter": "COOK TIMOTHY D",
+        "officer_role": "Chief Executive Officer",
+        "registration": null,
+        "major_shareholder": null,
+        "shares_after": 3280295.0,
+        "shares_change": -129963.0,
+        "ownership_pct": null,
+        "ownership_change_pct": null,
+        "transaction_date": "2026-10-01",
+        "transaction_code": "S",
+        "transaction_price": 255.12,
+        "security_title": "Common Stock",
+        "ownership_nature": "DIRECT",
+        "derivative": false
+      }
+    ],
+    "major_holders": [
+      {
+        "filed_date": "2026-02-12",
+        "receipt_no": "0000102909-26-000477",
+        "reporter": "THE VANGUARD GROUP, INC.",
+        "report_type": "SCHEDULE 13G",
+        "shares": 1393940000.0,
+        "shares_change": null,
+        "holding_pct": 9.36,
+        "holding_pct_change": null,
+        "contract_shares": null,
+        "contract_pct": null,
+        "reason": null,
+        "event_date": "2025-12-31",
+        "issuer_cik": 320193,
+        "cusip": "037833100",
+        "security_title": "Common Stock",
+        "previous_accession": null,
+        "rule": null,
+        "sole_voting_power": 0.0,
+        "shared_voting_power": 19500000.0,
+        "sole_dispositive_power": 1325000000.0,
+        "shared_dispositive_power": 68940000.0
+      }
+    ],
+    "treasury_events": [],
+    "dilution_events": [],
+    "repurchase_periods": [
+      {
+        "period_start": "2025-12-28",
+        "period_end": "2026-03-28",
+        "filed_date": "2026-05-01",
+        "accession_number": "0000320193-26-000013",
+        "amount": 24000000000.0,
+        "shares": null,
+        "currency": "USD",
+        "amount_tag": "PaymentsForRepurchaseOfCommonStock",
+        "shares_tag": null
+      },
+      {
+        "period_start": "2024-09-29",
+        "period_end": "2025-09-27",
+        "filed_date": "2025-10-31",
+        "accession_number": "0000320193-25-000079",
+        "amount": 90700000000.0,
+        "shares": null,
+        "currency": "USD",
+        "amount_tag": "PaymentsForRepurchaseOfCommonStock",
+        "shares_tag": null
+      },
+      {
+        "period_start": "2023-10-01",
+        "period_end": "2024-09-28",
+        "filed_date": "2024-11-01",
+        "accession_number": "0000320193-24-000123",
+        "amount": 94900000000.0,
+        "shares": null,
+        "currency": "USD",
+        "amount_tag": "PaymentsForRepurchaseOfCommonStock",
+        "shares_tag": null
+      }
+    ],
+    "dilution_proxies": [
+      {
+        "period_start": "2025-12-28",
+        "period_end": "2026-03-28",
+        "filed_date": "2026-05-01",
+        "accession_number": "0000320193-26-000013",
+        "basic_weighted_average_shares": 14800000000.0,
+        "diluted_weighted_average_shares": 14840000000.0,
+        "incremental_dilutive_shares": 40000000.0,
+        "dilution_pct": 0.2702702702702703,
+        "antidilutive_excluded_shares": null
+      },
+      {
+        "period_start": "2024-09-29",
+        "period_end": "2025-09-27",
+        "filed_date": "2025-10-31",
+        "accession_number": "0000320193-25-000079",
+        "basic_weighted_average_shares": 14950000000.0,
+        "diluted_weighted_average_shares": 15000000000.0,
+        "incremental_dilutive_shares": 50000000.0,
+        "dilution_pct": 0.33444816053511706,
+        "antidilutive_excluded_shares": null
+      },
+      {
+        "period_start": "2023-10-01",
+        "period_end": "2024-09-28",
+        "filed_date": "2024-11-01",
+        "accession_number": "0000320193-24-000123",
+        "basic_weighted_average_shares": 15340000000.0,
+        "diluted_weighted_average_shares": 15410000000.0,
+        "incremental_dilutive_shares": 70000000.0,
+        "dilution_pct": 0.45632333767926986,
+        "antidilutive_excluded_shares": null
+      }
+    ],
+    "window_start": "2025-10-15",
+    "window_end": "2026-10-15",
+    "sources": [
+      "sec_form4",
+      "sec_schedule13",
+      "sec_companyfacts_capital"
+    ],
+    "blank_reasons": [
+      [
+        "treasury_events",
+        "자사주 매입 실적은 SEC 분기 집계로 따로 표시 · 이사회 매입 승인 공시는 아직 수집하지 않음."
+      ],
+      [
+        "dilution_events",
+        "주당이익 분모 희석은 따로 표시 · 전환사채·워런트·RSU 전량 잠재 희석은 공시 주석 원문 없이 계산하지 않음."
+      ]
+    ]
+  },
   "credit_balance": null,
   "institutional_ownership": {
     "cadence": "QUARTERLY",
@@ -672,31 +902,268 @@
   },
   "us_research": {
     "observed_at": "2026-10-15T07:21:03.123456+00:00",
-    "source_revision": "us_research_f6b6a42c18558e3244826363",
+    "source_revision": "us_research_ebe3d5c648bb95ae0f69d683",
     "components": [
       {
         "key": "capital_quality",
         "label": "자본배분·이익의 질",
         "source": "SEC EDGAR companyfacts",
         "cadence": "10-Q / 10-K",
-        "health": "UNSUPPORTED",
-        "as_of": null,
-        "revision": null,
-        "records": [],
-        "blank_reason": "Rust 조립기가 아직 이 구획을 채우지 않음 — 원천 수집·이식 진행 중(계약 대응표 §3)",
-        "coverage": null
+        "health": "LIVE",
+        "as_of": "2026-10-15T07:21:03.123456+00:00",
+        "revision": "sec_capital_6f2d96d067e4ab825b2551e9",
+        "records": [
+          {
+            "record_id": "capital:320193:2025-09-27:ANNUAL",
+            "kind": "ANNUAL",
+            "title": "2025FY 자본배분·현금전환",
+            "period": "2025-09-27",
+            "source_url": "https://data.sec.gov/api/xbrl/companyfacts/CIK0000320193.json",
+            "metrics": [
+              {
+                "key": "operating_cash_flow",
+                "label": "영업현금흐름",
+                "value": 123200000000.00002,
+                "unit": "USD"
+              },
+              {
+                "key": "net_income",
+                "label": "순이익",
+                "value": 112000000000.0,
+                "unit": "USD"
+              },
+              {
+                "key": "rd",
+                "label": "R&D",
+                "value": 34500000000.0,
+                "unit": "USD"
+              },
+              {
+                "key": "capex",
+                "label": "설비투자",
+                "value": 12700000000.0,
+                "unit": "USD"
+              },
+              {
+                "key": "repurchases",
+                "label": "자사주 매입",
+                "value": 90700000000.0,
+                "unit": "USD"
+              },
+              {
+                "key": "diluted_shares",
+                "label": "희석 가중평균 주식수",
+                "value": 15000000000.0,
+                "unit": "shares"
+              },
+              {
+                "key": "rd_to_revenue_pct",
+                "label": "R&D/매출",
+                "value": 8.29326923076923,
+                "unit": "%"
+              },
+              {
+                "key": "capex_to_revenue_pct",
+                "label": "CapEx/매출",
+                "value": 3.0528846153846154,
+                "unit": "%"
+              },
+              {
+                "key": "repurchases_to_revenue_pct",
+                "label": "자사주매입/매출",
+                "value": 21.802884615384617,
+                "unit": "%"
+              },
+              {
+                "key": "cash_conversion_pct",
+                "label": "영업현금/순이익",
+                "value": 110.00000000000001,
+                "unit": "%"
+              }
+            ],
+            "note": "손익 basis=ANNUAL, 현금흐름 basis=ANNUAL"
+          },
+          {
+            "record_id": "capital:320193:2024-09-28:ANNUAL",
+            "kind": "ANNUAL",
+            "title": "2024FY 자본배분·현금전환",
+            "period": "2024-09-28",
+            "source_url": "https://data.sec.gov/api/xbrl/companyfacts/CIK0000320193.json",
+            "metrics": [
+              {
+                "key": "operating_cash_flow",
+                "label": "영업현금흐름",
+                "value": 103070000000.00002,
+                "unit": "USD"
+              },
+              {
+                "key": "net_income",
+                "label": "순이익",
+                "value": 93700000000.0,
+                "unit": "USD"
+              },
+              {
+                "key": "rd",
+                "label": "R&D",
+                "value": 31400000000.0,
+                "unit": "USD"
+              },
+              {
+                "key": "capex",
+                "label": "설비투자",
+                "value": 9400000000.0,
+                "unit": "USD"
+              },
+              {
+                "key": "repurchases",
+                "label": "자사주 매입",
+                "value": 94900000000.0,
+                "unit": "USD"
+              },
+              {
+                "key": "diluted_shares",
+                "label": "희석 가중평균 주식수",
+                "value": 15410000000.0,
+                "unit": "shares"
+              },
+              {
+                "key": "rd_to_revenue_pct",
+                "label": "R&D/매출",
+                "value": 8.0306905370844,
+                "unit": "%"
+              },
+              {
+                "key": "capex_to_revenue_pct",
+                "label": "CapEx/매출",
+                "value": 2.4040920716112533,
+                "unit": "%"
+              },
+              {
+                "key": "repurchases_to_revenue_pct",
+                "label": "자사주매입/매출",
+                "value": 24.271099744245525,
+                "unit": "%"
+              },
+              {
+                "key": "cash_conversion_pct",
+                "label": "영업현금/순이익",
+                "value": 110.00000000000001,
+                "unit": "%"
+              }
+            ],
+            "note": "손익 basis=ANNUAL, 현금흐름 basis=ANNUAL"
+          },
+          {
+            "record_id": "capital:320193:2026-03-28:QUARTERLY",
+            "kind": "QUARTERLY",
+            "title": "2026Q2 자본배분·현금전환",
+            "period": "2026-03-28",
+            "source_url": "https://data.sec.gov/api/xbrl/companyfacts/CIK0000320193.json",
+            "metrics": [
+              {
+                "key": "operating_cash_flow",
+                "label": "영업현금흐름",
+                "value": 25740000000.000004,
+                "unit": "USD"
+              },
+              {
+                "key": "net_income",
+                "label": "순이익",
+                "value": 23400000000.0,
+                "unit": "USD"
+              },
+              {
+                "key": "rd",
+                "label": "R&D",
+                "value": 8900000000.0,
+                "unit": "USD"
+              },
+              {
+                "key": "capex",
+                "label": "설비투자",
+                "value": 3100000000.0,
+                "unit": "USD"
+              },
+              {
+                "key": "repurchases",
+                "label": "자사주 매입",
+                "value": 24000000000.0,
+                "unit": "USD"
+              },
+              {
+                "key": "diluted_shares",
+                "label": "희석 가중평균 주식수",
+                "value": 14840000000.0,
+                "unit": "shares"
+              },
+              {
+                "key": "rd_to_revenue_pct",
+                "label": "R&D/매출",
+                "value": 9.46808510638298,
+                "unit": "%"
+              },
+              {
+                "key": "capex_to_revenue_pct",
+                "label": "CapEx/매출",
+                "value": 3.2978723404255317,
+                "unit": "%"
+              },
+              {
+                "key": "repurchases_to_revenue_pct",
+                "label": "자사주매입/매출",
+                "value": 25.53191489361702,
+                "unit": "%"
+              },
+              {
+                "key": "cash_conversion_pct",
+                "label": "영업현금/순이익",
+                "value": 110.00000000000001,
+                "unit": "%"
+              }
+            ],
+            "note": "손익 basis=QUARTER_3M, 현금흐름 basis=QUARTER_3M"
+          }
+        ],
+        "blank_reason": null,
+        "coverage": 0.75
       },
       {
         "key": "equity_supply",
         "label": "희석·주식 공급 파이프라인",
-        "source": "SEC filings",
+        "source": "SEC submissions + filing documents",
         "cadence": "event-driven",
-        "health": "UNSUPPORTED",
-        "as_of": null,
-        "revision": null,
-        "records": [],
-        "blank_reason": "Rust 조립기가 아직 이 구획을 채우지 않음 — 원천 수집·이식 진행 중(계약 대응표 §3)",
-        "coverage": null
+        "health": "LIVE",
+        "as_of": "2026-10-15T07:21:03.123456+00:00",
+        "revision": "sec_supply_17c1828d68033f5e5e12821d",
+        "records": [
+          {
+            "record_id": "supply:0001193125-26-200001",
+            "kind": "ATM_OFFERING",
+            "title": "424B5 · 2026-05-04",
+            "period": "2026-05-04",
+            "source_url": "https://www.sec.gov/Archives/edgar/data/320193/000119312526200001/d424b5.htm",
+            "metrics": [
+              {
+                "key": "form",
+                "label": "양식",
+                "value": "424B5"
+              },
+              {
+                "key": "accepted_at",
+                "label": "SEC 접수",
+                "value": "2026-05-04T21:15:07+00:00"
+              },
+              {
+                "key": "atm_text_present",
+                "label": "ATM 문구",
+                "value": "present"
+              }
+            ],
+            "note": "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다."
+          }
+        ],
+        "blank_reason": null,
+        "coverage": 1.0
       },
       {
         "key": "segment_facts",
@@ -952,7 +1419,7 @@
         "as_of": null,
         "revision": null,
         "records": [],
-        "blank_reason": "Rust 조립기가 아직 이 구획을 채우지 않음 — 원천 수집·이식 진행 중(계약 대응표 §3)",
+        "blank_reason": "현재 산업은 ClinicalTrials/openFDA/USAspending 적용 게이트 대상이 아닙니다.",
         "coverage": null
       },
       {
@@ -1031,9 +1498,7 @@
     ]
   },
   "missing_capabilities": [
-    "disclosures",
     "investor_flow",
-    "governance",
     "credit_balance"
   ]
 }
