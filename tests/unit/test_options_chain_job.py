@@ -359,3 +359,24 @@ def test_a_dry_run_counts_its_calls_but_does_not_move_the_cursor(tmp_path):
     assert any(
         "TDD_CLSPRC (unconfirmed)" in line for line in lines
     )  # the field census is logged once
+
+
+def test_a_backfill_whose_sessions_are_all_held_finishes_without_a_call(tmp_path):
+    job = _job()
+    fake = Fake()
+    code = job.run(
+        _args(tmp_path),
+        [].append,
+        fetch=fake.fetch,
+        commit=fake.commit,
+        held=lambda _iso: {d.isoformat() for d in SESSIONS},
+        partition_of=lambda iso: f"period={iso[:7]}",
+        calendar=_calendar,
+        now_ns=lambda: MORNING,
+        sleep=lambda _s: None,
+    )
+    assert code == job.EXIT_OK and fake.calls == []
+    cursor = json.loads(
+        (tmp_path / "state" / "options_chain" / "krx_backfill.json").read_text(encoding="utf-8")
+    )
+    assert cursor["next_session"] is None

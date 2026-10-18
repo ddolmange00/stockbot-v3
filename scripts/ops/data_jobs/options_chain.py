@@ -247,6 +247,13 @@ def run(
             f"[{JOB}] backfill {cursor.first_session}..{cursor.next_session}: {len(pending)} sessions left, "
             f"{len(pending) - len(targets)} already in the lake"
         )
+        if not targets:
+            # Every session left is in the lake already: the backfill is done (no call made).
+            cursor.next_session = None
+            if not args.dry_run:
+                cursor.save(cursor_path, now_ns())
+            log(f"[{JOB}] backfill done — every session left is in the lake ({cursor_path})")
+            return EXIT_OK
     work = Run(log, commit, partition_of)
     census_logged = False
     code = EXIT_OK
