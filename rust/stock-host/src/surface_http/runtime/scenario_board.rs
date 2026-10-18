@@ -249,7 +249,7 @@ pub fn read(
         }
         tx.finish().map_err(sql_refused)?;
     }
-    lots.sort_by(|a, b| b.0.cmp(&a.0));
+    lots.sort_by_key(|lot| std::cmp::Reverse(lot.0));
     candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     let (lot_count, candidate_count) = (lots.len(), candidates.len());
     let rows: Vec<Value> = lots
