@@ -33,6 +33,7 @@
 
 use std::collections::BTreeMap;
 
+use rusqlite::{Connection, params};
 use serde_json::{Map, Value, json};
 use stock_runtime::tape::NumericObservation;
 
@@ -840,6 +841,78 @@ pub fn insert_last_raise(map: &mut Map<String, Value>, rows: &[TapeRow], cut: bo
     }
 }
 
+/// The capital-action records a person must see (T1.7, `ManageMemory::rebased`): their
+/// take-profit line moved to the new basis or gone (`HUMAN_TP_REBASED`), and the management
+/// memories that could not be priced on it (`PM_REBASE_MEMORY_DROPPED`).
+pub const REBASE_NOTE_CODES: [&str; 2] = ["HUMAN_TP_REBASED", "PM_REBASE_MEMORY_DROPPED"];
+
+/// The newest rebase notes a row carries — a lot meets few capital actions.
+const REBASE_NOTES_CAP: i64 = 20;
+
+/// `rebase_notes` of a position row: the lot's [`REBASE_NOTE_CODES`] records in
+/// `manage_hold_record`, newest first, `{code, decided_at, text}` — `text` is the sentence
+/// management stated (`detail_json.text`: the action id, the line before and after, or what was
+/// dropped). An empty list = none recorded; a read that fails is `null` and why.
+pub fn insert_rebase_notes(map: &mut Map<String, Value>, conn: &Connection, position_id: &str) {
+    let read = || -> rusqlite::Result<Vec<Value>> {
+        let mut statement = conn.prepare(
+            "SELECT reason, decided_at_ns, detail_json FROM manage_hold_record \
+             WHERE position_id = ?1 AND reason IN (?2, ?3) \
+             ORDER BY decided_at_ns DESC, ordinal DESC LIMIT ?4",
+        )?;
+        let rows = statement.query_map(
+            params![
+                position_id,
+                REBASE_NOTE_CODES[0],
+                REBASE_NOTE_CODES[1],
+                REBASE_NOTES_CAP
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )?;
+        rows.map(|row| {
+            row.map(|(code, at, detail)| {
+                let text = serde_json::from_str::<Value>(&detail)
+                    .ok()
+                    .and_then(|detail| detail["text"].as_str().map(str::to_owned));
+                let mut note =
+                    json!({"code": code, "decided_at": at_value(Some(at)), "text": text});
+                blank::reason_nulls(&mut note, |_| {
+                    blank::unjudgeable(
+                        "관리 기록에 문장(detail_json.text)이 없음",
+                        "runtime.sqlite manage_hold_record detail_json",
+                        "칸 없음",
+                    )
+                });
+                note
+            })
+        })
+        .collect()
+    };
+    match read() {
+        Ok(notes) => {
+            map.insert("rebase_notes".into(), Value::Array(notes));
+        }
+        Err(error) => {
+            map.insert("rebase_notes".into(), Value::Null);
+            map.insert(
+                "rebase_notes_blank_reason".into(),
+                blank::error(
+                    "로트의 관리 기록을 읽지 못함 — 자본 행위 재기준 알림을 읽지 못함",
+                    "runtime.sqlite manage_hold_record",
+                    &error.to_string(),
+                    None,
+                ),
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use stock_runtime::tape::StepItem;
@@ -848,6 +921,44 @@ mod tests {
 
     fn number(label: &str, raw: i128, scale: u8) -> NumericObservation {
         NumericObservation::new(label, raw, scale).unwrap()
+    }
+
+    #[test]
+    fn rebase_notes_are_the_lots_capital_action_records_newest_first() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE manage_hold_record (position_id TEXT, decided_at_ns INTEGER, \
+             ordinal INTEGER, cause TEXT, reason TEXT, detail_json TEXT);
+             INSERT INTO manage_hold_record VALUES
+              ('P1', 2000, 0, 'HUMAN_TP', 'HUMAN_TP_REBASED',
+               '{\"text\": \"CA-1: the take-profit line 50000 moved to 10000 on the new basis\"}'),
+              ('P1', 2000, 1, 'LATTICE', 'PM_REBASE_MEMORY_DROPPED', '{}'),
+              ('P1', 1000, 0, 'HUMAN_ADD', 'RISK_BUDGET_SETTLED', '{\"text\": \"x\"}'),
+              ('P2', 3000, 0, 'HUMAN_TP', 'HUMAN_TP_REBASED', '{\"text\": \"other lot\"}');",
+        )
+        .unwrap();
+        let mut map = Map::new();
+        insert_rebase_notes(&mut map, &conn, "P1");
+        let notes = map["rebase_notes"].as_array().unwrap();
+        assert_eq!(notes.len(), 2, "another reason and another lot stay out");
+        assert_eq!(notes[0]["code"], "PM_REBASE_MEMORY_DROPPED");
+        assert_eq!(notes[0]["text"], Value::Null);
+        assert!(notes[0]["text_blank_reason"].is_object());
+        assert_eq!(notes[1]["code"], "HUMAN_TP_REBASED");
+        assert!(
+            notes[1]["text"]
+                .as_str()
+                .unwrap()
+                .contains("moved to 10000")
+        );
+        let mut none = Map::new();
+        insert_rebase_notes(&mut none, &conn, "P3");
+        assert_eq!(none["rebase_notes"], json!([]));
+        let empty = Connection::open_in_memory().unwrap();
+        let mut failed = Map::new();
+        insert_rebase_notes(&mut failed, &empty, "P1");
+        assert_eq!(failed["rebase_notes"], Value::Null);
+        assert!(failed["rebase_notes_blank_reason"].is_object());
     }
 
     #[test]

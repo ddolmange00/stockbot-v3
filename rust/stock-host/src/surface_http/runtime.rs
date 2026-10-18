@@ -1342,6 +1342,24 @@ fn reason_candidate(row: &mut Value, candidate: &Candidate, families_given: bool
 fn reason_position(row: &mut Value, position: &Position, memory_error: Option<&String>) {
     let state = &position.state;
     let name_why = row["blank_reason"].as_str().map(str::to_string);
+    if let Some(guard) = row.get_mut("tp1_guard").filter(|g| g.is_object()) {
+        blank::reason_nulls(guard, |key| match key {
+            "order" => blank::not_applicable(
+                "guard 몫의 보호 매도 없음 — guard 선 이탈 전(이탈하면 TP1_GUARD_STOP)",
+            ),
+            _ => column_blank(key, "runtime.sqlite position_state tp1_guard"),
+        });
+    }
+    if let Some(lines) = row.get_mut("tp_lines").filter(|l| l.is_object()) {
+        let machine = lines["state"].as_str().unwrap_or_default().to_owned();
+        blank::reason_nulls(lines, |key| match key {
+            "tp1" | "tp2" | "tp1_basis" | "tp2_basis" => blank::not_applicable(format!(
+                "TP1 기계 {machine} — 이 선을 그리지 못함(진입선 E 또는 진입 때 D1 ATR 없음, \
+                 PM_TP1_LINE_UNKNOWN): guard 없이 구조 관리만"
+            )),
+            _ => column_blank(key, "runtime.sqlite position_state sidecar_json tp"),
+        });
+    }
     blank::reason_nulls(row, |key| match key {
         "symbol" | "name" => name_blank(name_why.as_deref()),
         "mark" => blank::not_ready(
@@ -4070,6 +4088,8 @@ pub fn position(
             // playbook card its entry was sized by.
             evidence::insert_last_raise(map, &tree, cut);
             evidence::insert_score_card(map, &tree, cut);
+            // T1.7: a capital action moved the person's take-profit line or dropped a memory.
+            evidence::insert_rebase_notes(map, conn, &position.position_id);
         }
         let market = opened.instruments.market(&position.instrument_id);
         return Ok((

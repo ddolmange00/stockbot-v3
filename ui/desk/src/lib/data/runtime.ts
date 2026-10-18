@@ -427,6 +427,18 @@ export interface PositionRow {
   cost_basis: string;
   stop: string | null;
   initial_stop: string | null;
+  /** FLOW-1018 §1-7 TP1 guard(리듀서) — 절반 몫의 손절선. TP1 전 · Waived · Deferred = null + 사유. 옛 서버 = null(사유도 없음). */
+  tp1_guard: Tp1Guard | null;
+  tp1_guard_blank_reason: string | null;
+  /** 러너가 얼린 TP1 · TP2 선과 `pm.tp1` 상태(ManageMemory::tp_lines) — 체결 뒤 첫 판정 봉 전 = null + 사유. */
+  tp_lines: TpLines | null;
+  tp_lines_blank_reason: string | null;
+  /**
+   * T1.7 자본 행위 재기준 알림(manage_hold_record, 최신 먼저) — 사람의 익절선이 새 기준가로 옮겨졌거나 지워짐(`HUMAN_TP_REBASED`) ·
+   * 값을 못 매겨 지운 관리 기억(`PM_REBASE_MEMORY_DROPPED`). 요청형 모델(P-03 · 포트폴리오)만 — 그 밖 · 옛 서버 = null.
+   */
+  rebase_notes: RebaseNote[] | null;
+  rebase_notes_blank_reason: string | null;
   /** 로트가 진입 때 얼린 무효선 X(종가 기준) — 옛 서버·X 를 얼리지 않은 로트는 null(사유 = `x_blank_reason`). */
   x: string | null;
   x_blank_reason: string | null;
@@ -846,6 +858,76 @@ function parseLastRaise(value: unknown, path: string): LastRaise | null {
   }));
 }
 
+export interface RebaseNote {
+  code: string;
+  decided_at: string | null;
+  /** 관리가 남긴 문장(행위 id · 옮기기 전후 가격 · 지운 기억) — 없으면 null + 사유. */
+  text: string | null;
+  text_blank_reason: string | null;
+}
+
+function parseRebaseNote(value: unknown, path: string): RebaseNote {
+  const o = obj(value, path);
+  return {
+    code: str(has(o, 'code', path), `${path}.code`),
+    decided_at: timeOrNull(has(o, 'decided_at', path), `${path}.decided_at`),
+    text: strOrNull(has(o, 'text', path), `${path}.text`),
+    text_blank_reason: strOrNull(opt(o, 'text_blank_reason') ?? null, `${path}.text_blank_reason`),
+  };
+}
+
+/** TP1 guard — 절반 몫(`qty`)의 손절선(`line`)과 그 몫의 보호 매도(`order`, 이탈 전 = null + 사유). */
+export interface Tp1Guard {
+  qty: string;
+  line: string;
+  order: string | null;
+  order_blank_reason: string | null;
+}
+
+/** TP1 · TP2 선(서버 값 그대로). 선을 못 그렸으면(Waived) 가격 · 근거가 null + 사유(`why`). */
+export interface TpLines {
+  /** `pm.tp1` 상태 철자(Set · Deferred · Guarded · Waived) — 말은 용어집 judgeState `pm.tp1.<상태>`. */
+  state: string;
+  tp1: string | null;
+  tp2: string | null;
+  tp1_basis: string | null;
+  tp2_basis: string | null;
+  /** `PM_TP1_GUARD_COVERS_LOT` — 다른 매도로 보유가 guard 수량 이하, guard 선이 남은 전부의 손절. */
+  covers_lot: boolean;
+  why: Readonly<Record<string, string>>;
+}
+
+export function parseTp1Guard(value: unknown, path: string): Tp1Guard | null {
+  if (value === undefined || value === null) return null;
+  const o = obj(value, path);
+  return {
+    qty: decimal(has(o, 'qty', path), `${path}.qty`),
+    line: decimal(has(o, 'line', path), `${path}.line`),
+    order: strOrNull(has(o, 'order', path), `${path}.order`),
+    order_blank_reason: strOrNull(opt(o, 'order_blank_reason') ?? null, `${path}.order_blank_reason`),
+  };
+}
+
+export function parseTpLines(value: unknown, path: string): TpLines | null {
+  if (value === undefined || value === null) return null;
+  const o = obj(value, path);
+  const why: Record<string, string> = {};
+  for (const [k, v] of Object.entries(o)) {
+    if (k.endsWith('_blank_reason') && typeof v === 'string') why[k.slice(0, -'_blank_reason'.length)] = v;
+  }
+  const covers = boolOrNull(has(o, 'covers_lot', path), `${path}.covers_lot`);
+  if (covers === null) fail(`${path}.covers_lot`, 'boolean', covers);
+  return {
+    state: str(has(o, 'state', path), `${path}.state`),
+    tp1: decimalOrNull(has(o, 'tp1', path), `${path}.tp1`),
+    tp2: decimalOrNull(has(o, 'tp2', path), `${path}.tp2`),
+    tp1_basis: strOrNull(has(o, 'tp1_basis', path), `${path}.tp1_basis`),
+    tp2_basis: strOrNull(has(o, 'tp2_basis', path), `${path}.tp2_basis`),
+    covers_lot: covers,
+    why,
+  };
+}
+
 export function parsePositionRow(value: unknown, path: string): PositionRow {
   const o = obj(value, path);
   return {
@@ -865,6 +947,15 @@ export function parsePositionRow(value: unknown, path: string): PositionRow {
     cost_basis: decimal(has(o, 'cost_basis', path), `${path}.cost_basis`),
     stop: decimalOrNull(has(o, 'stop', path), `${path}.stop`),
     initial_stop: decimalOrNull(has(o, 'initial_stop', path), `${path}.initial_stop`),
+    tp1_guard: parseTp1Guard(opt(o, 'tp1_guard'), `${path}.tp1_guard`),
+    tp1_guard_blank_reason: strOrNull(opt(o, 'tp1_guard_blank_reason') ?? null, `${path}.tp1_guard_blank_reason`),
+    tp_lines: parseTpLines(opt(o, 'tp_lines'), `${path}.tp_lines`),
+    tp_lines_blank_reason: strOrNull(opt(o, 'tp_lines_blank_reason') ?? null, `${path}.tp_lines_blank_reason`),
+    rebase_notes: (() => {
+      const v = opt(o, 'rebase_notes');
+      return v === undefined || v === null ? null : list(v, `${path}.rebase_notes`, parseRebaseNote);
+    })(),
+    rebase_notes_blank_reason: strOrNull(opt(o, 'rebase_notes_blank_reason') ?? null, `${path}.rebase_notes_blank_reason`),
     x: decimalOrNull(opt(o, 'x'), `${path}.x`),
     x_blank_reason: strOrNull(opt(o, 'x_blank_reason'), `${path}.x_blank_reason`),
     held: boolOrNull(opt(o, 'held'), `${path}.held`),
