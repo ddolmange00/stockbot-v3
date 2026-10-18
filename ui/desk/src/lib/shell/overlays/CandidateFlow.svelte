@@ -44,7 +44,7 @@
 {:else if !body}
   <p class="dim">{flow.state.env.data.blank_reason ?? '분석 정본에 수급 절이 없음 — 서버가 사유를 싣지 않음'}</p>
 {:else}
-  <FlowDays daily={body.investor_daily} blank={body.investor_blank_reason} href={router.href(analysisPath(market, symbol, 'market'))} />
+  <FlowDays daily={body.investor_daily} blank={body.investor_blank_reason} href={router.href(analysisPath(market, symbol, 'ownership'))} />
 {/if}
 
 <style>

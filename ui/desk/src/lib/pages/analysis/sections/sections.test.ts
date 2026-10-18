@@ -14,13 +14,25 @@ describe('펀드 종목의 절', () => {
     for (const other of ['ETN', 'STOCK', 'REIT', 'INVESTMENT_COMPANY', null]) expect(fundClassOf(other)).toBeNull();
   });
 
-  it('접는 절 = 실적 · 재무제표 · 사업 · 밸류에이션 · 희석·오버행', () => {
-    expect(SECTION_DEFS.filter((d) => d.company).map((d) => d.id)).toEqual(['earnings', 'statements', 'business', 'valuation', 'dilution']);
+  it('접는 것 = 실적 · 재무제표 · 밸류에이션 · 사업 · 희석·오버행(절 전체 = 실적·밸류 · 사업, 수급·주주는 희석 부분만)', () => {
+    expect(SECTION_DEFS.filter((d) => d.company).map((d) => d.id)).toEqual(['fundamentals', 'business']);
+    const parts = SECTION_DEFS.flatMap((d) => d.parts.filter((p) => p.company).map((p) => p.report));
+    expect(parts).toEqual(['earnings', 'statements', 'valuation', 'business', 'dilution']);
   });
 
-  it('ETF 구성 절은 펀드에만, 투자 요약 바로 다음', () => {
-    expect(sectionsFor(true).map((d) => d.id).slice(0, 3)).toEqual(['cover', 'fund', 'bot']);
-    expect(sectionsFor(false).some((d) => d.id === 'fund')).toBe(false);
+  it('목차 = 6 절(2026-10-19 변경 1) — 펀드는 사업 자리에 ETF 구성, 근거는 목차 밖', () => {
+    expect(sectionsFor(false).map((d) => d.label)).toEqual(['요약', '봇 판단', '실적·밸류', '사업', '수급·주주', '공시·뉴스·일정']);
+    expect(sectionsFor(true).map((d) => d.id)).toEqual(['summary', 'bot', 'fundamentals', 'fund', 'ownership', 'news']);
+    expect(SECTION_DEFS.find((d) => d.id === 'evidence')?.hidden).toBe(true);
+  });
+
+  it('합친 절은 옛 절 needs 의 합을 받고, 옛 리포트 절 id 를 하나도 잃지 않는다', () => {
+    const reports = SECTION_DEFS.flatMap((d) => d.parts.map((p) => p.report));
+    expect([...reports].sort()).toEqual(['business', 'calendar', 'cover', 'dilution', 'earnings', 'market', 'risks', 'shareholder', 'statements', 'valuation']);
+    const needs = (id: string) => [...(SECTION_DEFS.find((d) => d.id === id)?.needs ?? [])].sort();
+    expect(needs('fundamentals')).toEqual(['consensus', 'financials', 'report']);
+    expect(needs('ownership')).toEqual(['flow', 'nport', 'relations', 'report']);
+    expect(needs('news')).toEqual(['consensus', 'news', 'report']);
   });
 
   it('머리 응답의 종류와 그 사유를 그대로 읽는다(사유 객체는 문장으로)', () => {

@@ -65,24 +65,19 @@ export const PAGES: readonly PageDef[] = [
     key: '4',
     label: '종목분석',
     short: '분석',
-    // 2026-10-14 개편(D1·D2 승인): 탭이 아니라 한 문서의 절 — 순서 = 기업 리포트 절 순서에 봇 판단·공시·근거를 끼운 것.
-    // 주소의 마지막 칸은 그 절로 스크롤할 자리다. `chart` 는 절이 아니라 차트 작업면(전체 화면)을 연다.
+    // 2026-10-14 개편(D1·D2 승인): 탭이 아니라 한 문서의 절. 2026-10-19 정민님 변경 1 — 16 → 6 절(pages/analysis/sections/sections.ts).
+    // 주소의 마지막 칸은 그 절로 스크롤할 자리다. `overview` = 맨 위(종목 머리), `evidence` = 맨 아래 접힌 근거(목차 밖),
+    // `chart` 는 절이 아니라 차트 작업면(전체 화면 — 차트의 크게 단추)을 연다.
     tabs: [
-      { id: 'overview', label: '요약' },
-      { id: 'cover', label: '투자 요약' },
-      // 펀드(ETF · ETP)에만 있는 절(plan/UI.md §26.3) — 그 밖의 종목은 목차에 없고, 이 주소로 오면 옮길 절이 없어 머리에 머문다.
-      { id: 'fund', label: 'ETF 구성' },
+      { id: 'overview', label: '종목 머리' },
+      { id: 'summary', label: '요약' },
       { id: 'bot', label: '봇 판단' },
-      { id: 'earnings', label: '실적' },
-      { id: 'statements', label: '재무제표' },
+      { id: 'fundamentals', label: '실적·밸류' },
       { id: 'business', label: '사업' },
-      { id: 'valuation', label: '밸류에이션' },
-      { id: 'shareholder', label: '주주·지배구조' },
-      { id: 'dilution', label: '희석' },
-      { id: 'market', label: '수급·시장' },
-      { id: 'calendar', label: '일정' },
-      { id: 'risks', label: '리스크' },
-      { id: 'news', label: '공시·뉴스' },
+      // 펀드(ETF · ETP)에만 있는 절(plan/UI.md §26.3) — 사업 자리에. 그 밖의 종목은 목차에 없고, 이 주소로 오면 옮길 절이 없어 머리에 머문다.
+      { id: 'fund', label: 'ETF 구성' },
+      { id: 'ownership', label: '수급·주주' },
+      { id: 'news', label: '공시·뉴스·일정' },
       { id: 'evidence', label: '근거' },
       { id: 'chart', label: '차트 크게' },
     ],
@@ -145,14 +140,23 @@ export function analysisPath(market: string, symbol: string, tab = 'overview'): 
 }
 
 /**
- * 2026-10-14 전 종목분석 탭 주소 → 지금 절. 옛 링크·저장된 마지막 주소·북마크가 그대로 열리게(라우터가 이 표로 넘긴다).
- * 컨센서스는 실적 절 안, 관계·섹터는 사업 절 안으로 옮겼다(명세 전수 대응표).
+ * 옛 종목분석 주소 → 지금 절. 옛 링크·저장된 마지막 주소·북마크가 그 내용을 든 절로 열리게(라우터가 이 표로 한 번에 넘긴다).
+ * 2026-10-19 16 절 → 6 절(정민님 변경 1) · 2026-10-14 전 탭(컨센서스는 실적 안, 관계·섹터는 사업 안 — 명세 전수 대응표).
  */
 export const LEGACY_ANALYSIS_TAB: Readonly<Record<string, string>> = {
+  cover: 'summary',
+  earnings: 'fundamentals',
+  statements: 'fundamentals',
+  valuation: 'fundamentals',
+  shareholder: 'ownership',
+  dilution: 'ownership',
+  market: 'ownership',
+  calendar: 'news',
+  risks: 'news',
   scenarios: 'bot',
-  financials: 'earnings',
-  flow: 'market',
-  consensus: 'earnings',
+  financials: 'fundamentals',
+  flow: 'ownership',
+  consensus: 'fundamentals',
   relations: 'business',
 };
 
