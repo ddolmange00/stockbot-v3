@@ -12,7 +12,9 @@
 -- The lists hold one snapshot at a time, as runner_structure_confluence: a publication replaces
 -- the whole set in one transaction (DELETE then INSERT), so a candidate that left both lists
 -- disappears rather than aging in place; UPDATE is refused. One row per candidate (two packages
--- may watch one instrument; the desk groups them). A watch row is scored on what is known without
+-- may watch one instrument; the desk groups them). The candidate list is the session's: an entry
+-- the entry machine left ARMED from an earlier session (it disarms only on a later scan) is back on
+-- the watch list, so a watch row's entry is WATCH or such an ARMED. A watch row is scored on what is known without
 -- a trigger (`PREVIEW`); a candidate row on its trigger's card once the planner judged it
 -- (`TRIGGER`). `first_filter` is the §1-1 screen's verdict: a FAIL never lists, UNJUDGED lists and
 -- says so (until the screen is judged, every row is UNJUDGED — never hidden, never a pass).
@@ -38,7 +40,7 @@ CREATE TABLE IF NOT EXISTS runner_candidate_lists (
   since_ns         INTEGER NOT NULL CHECK (since_ns >= 0),
   published_at_ns  INTEGER NOT NULL CHECK (published_at_ns >= since_ns),
   list_json        TEXT    NOT NULL CHECK (json_valid(list_json)),
-  CHECK (list = 'CANDIDATE' OR (entry_state = 'WATCH' AND score_basis = 'PREVIEW')),
+  CHECK (list = 'CANDIDATE' OR (entry_state IN ('WATCH', 'ARMED') AND score_basis = 'PREVIEW')),
   CHECK ('runner_candidate_lists.v1' IS json_extract(list_json, '$.schema')),
   CHECK (candidate_id IS json_extract(list_json, '$.candidate_id')),
   CHECK (instrument_id IS json_extract(list_json, '$.instrument_id')),

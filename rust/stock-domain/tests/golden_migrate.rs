@@ -3903,7 +3903,8 @@ fn runtime_generation_26_to_27_admits_the_live_link_and_carries_every_frame() {
 /// Generation 27 → 28 adds the runner's watch and candidate lists and their events
 /// (`plan/impl/FLOW-1018.md` §1-3, T1.3b): additive, both empty, every older row carried; the
 /// step re-runs as a no-op. A list row is one per candidate, its keys mirrored from its document,
-/// a watch row's entry WATCH and scored PREVIEW, never updated (a publication replaces the set);
+/// a watch row's entry WATCH (or ARMED from an earlier session) and scored PREVIEW, never updated
+/// (a publication replaces the set);
 /// an event names a legal move with its reason and is never updated or deleted.
 #[test]
 fn runtime_generation_27_to_28_adds_the_candidate_lists_empty() {
@@ -3959,9 +3960,10 @@ fn runtime_generation_27_to_28_adds_the_candidate_lists_empty() {
         list("c-1", "WATCH", "WATCH", "PREVIEW").is_err(),
         "one row per candidate"
     );
+    list("c-9", "WATCH", "ARMED", "PREVIEW").expect("an entry armed in an earlier session");
     assert!(
-        list("c-4", "WATCH", "ARMED", "PREVIEW").is_err(),
-        "a watch row's entry is WATCH"
+        list("c-4", "WATCH", "TRIGGERED", "PREVIEW").is_err(),
+        "a watch row's entry is WATCH or ARMED"
     );
     assert!(
         list("c-5", "WATCH", "WATCH", "TRIGGER").is_err(),
