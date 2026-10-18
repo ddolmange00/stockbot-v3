@@ -133,6 +133,11 @@ pub const KIS_KR_MINUTE_HISTORY_SOURCE_ID: &str = "kis_domestic_minute_history";
 pub const KIS_US_DAILY_SOURCE_ID: &str = "kis_overseas_dailyprice";
 /// `source_id` of the KRX daily bars (`stockbot_io` `providers/kr/krx_daily.py`).
 pub const KRX_DAILY_SOURCE_ID: &str = "krx_openapi";
+/// Source family of the KIS KR daily bars the migrated chart series carry
+/// (`kis_daily@membership=<date>_daily_history`, `stock-migrate` `bars.rs`).
+pub const KIS_KR_DAILY_SOURCE_FAMILY: &str = "kis_daily";
+/// `source_id` of the migrated KRX daily chart series (`stock-migrate` `bars.rs`).
+pub const KRX_DAILY_HISTORY_SOURCE_ID: &str = "krx_daily_history";
 
 /// What a bar's `volume` (and `turnover`) counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -176,8 +181,27 @@ pub struct SourceVolumeBasis {
     pub evidence: &'static str,
 }
 
-/// Every stated basis (module doc). A pair not listed has none.
-pub const VOLUME_BASES: [SourceVolumeBasis; 9] = [
+/// Every stated basis (module doc). A pair not listed has none; a `source_id` is matched by its
+/// family — the text before an `@` (a membership or variant suffix), the whole id when it has none.
+///
+/// The two migrated KR daily series below were measured against the minutes the way
+/// `krx_openapi` itself measures (2026-10-19, f1 for lead 10-19, read-only, lake `bars` KR D1
+/// highest revision per source × the same ticker-day's `bars_minute_volume`; no ticker-day holds
+/// two sources, so no direct pairing with `krx_openapi`). Share of rows within ±0.5 %:
+///
+/// | source | before 2026-09-14 vs Σ regular | from it vs Σ regular + after |
+/// |---|---|---|
+/// | `krx_openapi` (stated) | 0.720 (2,730) | 0.880 (5,032) |
+/// | `kis_daily@membership=…` | 0.690 (5,512) | 0.912 (4,136) |
+/// | `krx_daily_history` | 0.748 (151) | — |
+/// | `krx_kis_fallback_daily_history` | 0.653 (360), p95 +47 % | — |
+/// | `kis_daily_history` | 0.977 (44) | 0.857 (14), p95 +13,299 % |
+///
+/// `kis_daily` and `krx_daily_history` count what `krx_openapi` counts (regular session before
+/// the KRX after-market, regular + after-market from it, deviations alike) — `KRX_ONLY`. The
+/// fallback series' tail (+47 % at p95, likely another division's prints in some rows) and the
+/// `kis_daily_history` sample (58 rows, two far off) are not one basis: not stated.
+pub const VOLUME_BASES: [SourceVolumeBasis; 11] = [
     SourceVolumeBasis {
         market: MarketId::Us,
         source_id: KIS_WS_SOURCE_ID,
@@ -235,13 +259,29 @@ pub const VOLUME_BASES: [SourceVolumeBasis; 9] = [
         evidence: "2026-10-05 (lead): the KRX official day — regular session, auctions and, \
                    since 2026-09-14, the after-market; no NXT print",
     },
+    SourceVolumeBasis {
+        market: MarketId::Kr,
+        source_id: KIS_KR_DAILY_SOURCE_FAMILY,
+        basis: VolumeBasis::KrxOnly,
+        evidence: "2026-10-19 (f1): vs the minutes as krx_openapi, ±0.5 % 0.690 / 0.912 (doc table)",
+    },
+    SourceVolumeBasis {
+        market: MarketId::Kr,
+        source_id: KRX_DAILY_HISTORY_SOURCE_ID,
+        basis: VolumeBasis::KrxOnly,
+        evidence: "2026-10-19 (f1): vs the regular minutes ±0.5 % 0.748 (krx_openapi 0.720)",
+    },
 ];
 
-/// The stated volume basis of `source_id` rows of `market`; `None` = not stated.
+/// The stated volume basis of `source_id` rows of `market` (matched by family — [`VOLUME_BASES`]);
+/// `None` = not stated.
 pub fn volume_basis(market: MarketId, source_id: &str) -> Option<VolumeBasis> {
+    let family = source_id
+        .split_once('@')
+        .map_or(source_id, |(family, _)| family);
     VOLUME_BASES
         .iter()
-        .find(|entry| entry.market == market && entry.source_id == source_id)
+        .find(|entry| entry.market == market && entry.source_id == family)
         .map(|entry| entry.basis)
 }
 
@@ -1376,6 +1416,21 @@ mod tests {
         );
         assert_eq!(volume_basis(MarketId::Us, KRX_DAILY_SOURCE_ID), None);
         assert_eq!(volume_basis(MarketId::Us, "finra_cnms"), None);
+        // The migrated KR daily series measured as krx_openapi (VOLUME_BASES doc), by family.
+        assert_eq!(
+            volume_basis(MarketId::Kr, "kis_daily@membership=20260918_daily_history"),
+            Some(VolumeBasis::KrxOnly)
+        );
+        assert_eq!(
+            volume_basis(MarketId::Kr, KRX_DAILY_HISTORY_SOURCE_ID),
+            Some(VolumeBasis::KrxOnly)
+        );
+        assert_eq!(
+            volume_basis(MarketId::Kr, "krx_kis_fallback_daily_history"),
+            None
+        );
+        assert_eq!(volume_basis(MarketId::Kr, "kis_daily_history"), None);
+        assert_eq!(volume_basis(MarketId::Us, "kis_daily@membership=x"), None);
         assert_eq!(kis_kr_division_basis("J"), Some(VolumeBasis::KrxOnly));
         assert_eq!(kis_kr_division_basis("UN"), Some(VolumeBasis::KrxAndNxt));
         assert_eq!(kis_kr_division_basis("NX"), Some(VolumeBasis::NxtOnly));
