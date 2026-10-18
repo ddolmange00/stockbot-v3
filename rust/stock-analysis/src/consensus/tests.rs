@@ -138,7 +138,9 @@ impl Drop for TempDir {
     }
 }
 
-/// A bucket commits and reads back by instrument; a row stated twice in one response is kept once.
+/// A bucket commits and reads back by instrument; a row stated twice in one response is kept once,
+/// while the fiscal year's and the fiscal quarter's estimates of one day (both end 2026-12-31) are
+/// each kept; an estimate's absent firm is stated in the `row_key`, never a NULL key column.
 #[test]
 fn a_bucket_commits_and_reads_back() {
     let nanos = std::time::SystemTime::now()
@@ -153,6 +155,13 @@ fn a_bucket_commits_and_reads_back() {
     commit(&tmp.0, "US", bucket, made).expect("commit");
     let back = read(&tmp.0, "US", "TEST").expect("read").expect("rows");
     assert_eq!(back.len(), rows().len());
+    assert_eq!(
+        back.iter()
+            .filter(|row| row.period_kind.as_deref() == Some("FQ"))
+            .count(),
+        2,
+        "the quarter's average and analysts beside the year's of the same day"
+    );
     assert_eq!(
         read(&tmp.0, "US", "OTHER").expect("read").map(|r| r.len()),
         {
