@@ -1280,7 +1280,29 @@ def test_company_analysis_refreshes_the_current_population_within_the_daily_budg
     assert "candidates_file" not in text
 
 
+def _us_steps(batches: list[list[str]], fetched: list[tuple[list[str], int]] | None = None):
+    """Stand-ins for the US batch's two steps: the pre-fetch records its names, the assembler its
+    names and writes a receipt that stores every document (``company-us --json`` rows)."""
+
+    def prefetch(symbols_file: Path, names: int) -> int:
+        if fetched is not None:
+            fetched.append((symbols_file.read_text(encoding="utf-8").split(), names))
+        return 0
+
+    def assemble(symbols_file: Path, receipt: Path) -> int:
+        symbols = symbols_file.read_text(encoding="utf-8").split()
+        batches.append(symbols)
+        rows = [{"symbol": s, "analysis_id": f"analysis_{s.lower()}", "evidence_set_id": f"evidence_{s.lower()}",
+                 "analysis_revision": "company_analysis:stock_analysis.company_us.v1",
+                 "pit_cutoff": "2026-09-28T14:00:01+00:00", "written": "added"} for s in symbols]  # fmt: skip
+        receipt.write_text(json.dumps({"mode": "commit", "documents": rows, "failed": 0}), encoding="utf-8")
+        return 0
+
+    return prefetch, assemble
+
+
 def test_company_analysis_respects_the_batch_limit(in_process):
+    from stockbot.analysis.analyze_symbol_jobs import AnalyzeSymbolJobStatus, AnalyzeSymbolJobStore
     from stockbot.shared.paths import watchlist_path
     from stockbot.shared.watchlist import WatchlistCurationStore, add_registration
 
@@ -1294,12 +1316,18 @@ def test_company_analysis_respects_the_batch_limit(in_process):
         "DATA_STATE_DIR": str(state), "DATA_OBSERVE_DIR": str(in_process / "observe"),
         "US_DATA_STATE_DIR": str(state), "US_DATA_OBSERVE_DIR": str(in_process / "us_observe"),
     })
-    ran: list[str] = []
+    batches: list[list[str]] = []
+    fetched: list[tuple[list[str], int]] = []
+    prefetch, assemble = _us_steps(batches, fetched)
     code = module.main(
         ["--market", "US", "--cwd", str(in_process), "--env-file", str(env), "--limit", "2"],
-        now=datetime(2026, 9, 28, 14, 0, tzinfo=UTC), runner=ran.append,
+        now=datetime(2026, 9, 28, 14, 0, tzinfo=UTC), prefetch=prefetch, assemble=assemble,
     )
-    assert code == 0 and len(ran) == 2
+    # One batch of --limit names: pre-fetched, then assembled, each job closed from its row.
+    assert code == 0 and [len(b) for b in batches] == [2] and fetched == [(batches[0], 2)]
+    job = AnalyzeSymbolJobStore(state).load(module.request_id_for("US", batches[0][0], "2026-09-28"))
+    assert job is not None and job.status is AnalyzeSymbolJobStatus.SUCCEEDED
+    assert job.analysis_revision == "company_analysis:stock_analysis.company_us.v1"
 
 
 def test_company_analysis_sec_refill_reruns_only_non_sec_financials(in_process):
@@ -1307,34 +1335,191 @@ def test_company_analysis_sec_refill_reruns_only_non_sec_financials(in_process):
     state, observe = in_process / "state", in_process / "observe"
     now = datetime(2026, 9, 28, 14, 0, tzinfo=UTC)
 
-    def stored(symbol: str, source: str | None, age_h: int) -> None:
+    def stored(symbol: str, source: str | None, age_h: int, blank: str | None = None) -> None:
         from tests.unit._analysis_lake import store_raw_analysis
 
-        sections = [{"section": "fundamentals", "source": source}] if source else []
+        section = {"section": "fundamentals", "source": source}
+        if blank:
+            section["blank_reason"] = blank
+        sections = [section] if source else []
         store_raw_analysis(
             observe, "US", symbol, {"evidence": {"sections": sections}},
             pit_cutoff=(now - timedelta(hours=age_h)).isoformat(),
         )
 
+    lake_sec = "lake_fundamental_periods(sec_edgar_companyfacts)"
     stored("AAPL", "sec_edgar_companyfacts", 90)
+    stored("ORCL", lake_sec, 95)  # the Rust assembler's SEC periods: SEC
     stored("GRAL", "finnhub_basic_financials", 50)
     stored("BRUN", "fundamentals_provider", 20)  # fresh, still not SEC
     stored("GEMI", "finnhub_basic_financials", 70)
+    stored("DELL", lake_sec, 60, blank="fundamentals provider failed (LakeReadError)")  # read nothing
     stored("RY", "finnhub_basic_financials", 1)  # produced after the fix: a real gap, not a re-run
     env = _env_file(in_process / "trade.env", {
         "DATA_STATE_DIR": str(state), "DATA_OBSERVE_DIR": str(observe),
         "US_DATA_STATE_DIR": str(state), "US_DATA_OBSERVE_DIR": str(in_process / "us_observe"),
     })
-    ran: list[str] = []
+    batches: list[list[str]] = []
+    prefetch, assemble = _us_steps(batches)
     argv = ["--market", "US", "--cwd", str(in_process), "--env-file", str(env), "--limit", "5"]
-    assert module.main(argv, now=now, runner=ran.append) == 0
-    assert ran == []  # without the flag nothing stored is re-run
-    assert module.main([*argv, "--sec-refill-before", "2026-09-28"], now=now, runner=ran.append) == 0
-    assert ran == [
-        "data-analyze-us-GEMI-20260928",
-        "data-analyze-us-GRAL-20260928",
-        "data-analyze-us-BRUN-20260928",
+    assert module.main(argv, now=now, prefetch=prefetch, assemble=assemble) == 0
+    assert batches == []  # without the flag nothing stored is re-run
+    assert module.main([*argv, "--sec-refill-before", "2026-09-28"], now=now,
+                       prefetch=prefetch, assemble=assemble) == 0
+    assert batches == [["GEMI", "DELL", "GRAL", "BRUN"]]
+
+
+def _us_jobs(module, state: Path, now: datetime, symbols: tuple[str, ...]) -> dict[str, str]:
+    from stockbot.analysis.analyze_symbol_jobs import submit_analyze_symbol
+
+    day = now.date().isoformat()
+    return {
+        symbol: submit_analyze_symbol(
+            state, symbol=symbol, fallback_name=symbol, actor="data_jobs", market="US",
+            request_id=module.request_id_for("US", symbol, day), requested_at=now.isoformat(),
+        ).request_id
+        for symbol in symbols
+    }
+
+
+def test_company_analysis_us_batch_closes_each_job_from_the_assembler_receipt(tmp_path):
+    """T4.1-B: one pre-fetch and one ``company-us`` run for the batch's names (a name asked twice is
+    assembled once and answers both jobs); stored rows → SUCCEEDED with the document's identity, every
+    other answer → FAILED with that answer; a partial pre-fetch is not a failure."""
+    from stockbot.analysis.analyze_symbol_jobs import (
+        AnalyzeSymbolJobStatus,
+        AnalyzeSymbolJobStore,
+        submit_analyze_symbol,
+    )
+    from stockbot.shared.paths import surface_snapshot_path
+
+    module = _load("company_analysis")
+    state, observe = tmp_path / "state", tmp_path / "observe"
+    now = datetime(2026, 10, 18, 13, 0, tzinfo=UTC)
+    ids = _us_jobs(module, state, now, ("AAPL", "MSFT", "NVDA", "TSLA", "META"))
+    desk = submit_analyze_symbol(state, symbol="aapl", fallback_name="Apple", actor="desk", market="US",
+                                 requested_at=now.isoformat()).request_id  # fmt: skip
+    store = AnalyzeSymbolJobStore(state)
+    seen: dict[str, object] = {}
+    stale = state / "company_analysis" / "us_batch.receipt.json"
+    stale.parent.mkdir(parents=True)
+    stale.write_text(json.dumps({"documents": [{"symbol": "META", "written": "added", "analysis_id": "old",
+                                                "analysis_revision": "r", "evidence_set_id": "e"}]}),
+                     encoding="utf-8")  # fmt: skip
+
+    def prefetch(symbols_file: Path, names: int) -> int:
+        seen["fetch"] = (symbols_file.read_text(encoding="utf-8"), names)
+        assert store.load(ids["AAPL"]).status is AnalyzeSymbolJobStatus.RUNNING  # started before the fetch
+        return 3  # partial: sec-documents stopped at its deadline
+
+    def assemble(symbols_file: Path, receipt: Path) -> int:
+        seen["assemble"] = symbols_file.read_text(encoding="utf-8")
+        assert not receipt.exists()  # an earlier run's receipt never closes today's jobs
+        ident = {"analysis_revision": "company_analysis:stock_analysis.company_us.v1",
+                 "pit_cutoff": "2026-10-18T13:00:05+00:00"}  # fmt: skip
+        rows = [
+            {"symbol": "AAPL", "analysis_id": "analysis_a", "evidence_set_id": "evidence_a", **ident,
+             "written": "added", "not_assembled": []},
+            {"symbol": "MSFT", "analysis_id": "analysis_m", "evidence_set_id": "evidence_m", **ident,
+             "written": "unchanged"},
+            {"symbol": "NVDA", "analysis_id": "analysis_n", "evidence_set_id": "evidence_n", **ident,
+             "written": "not stored: not assembled us_research.capital_quality"},
+            {"symbol": "TSLA", "error": "invalid lake data: sec_facts"},
+        ]  # META: no row  # fmt: skip
+        receipt.write_text(json.dumps({"mode": "commit", "documents": rows, "failed": 1}), encoding="utf-8")
+        return 3
+
+    lines: list[str] = []
+    batch = module.run_us_batch(
+        [desk, *ids.values()], store=store, state_dir=state, observe_dir=observe, prefetch=prefetch,
+        assemble=assemble, log=lines.append, clock=lambda: now,
+    )
+    assert batch == module.UsBatch(succeeded=3, failed=3, prefetch_exit=3, assemble_exit=3)
+    assert not batch.prefetch_failed
+    assert seen["fetch"] == ("AAPL\nMSFT\nNVDA\nTSLA\nMETA\n", 5)
+    assert seen["assemble"] == "AAPL\nMSFT\nNVDA\nTSLA\nMETA\n"
+    for request_id, analysis_id in ((desk, "analysis_a"), (ids["AAPL"], "analysis_a"), (ids["MSFT"], "analysis_m")):
+        job = store.load(request_id)
+        assert job.status is AnalyzeSymbolJobStatus.SUCCEEDED and job.analysis_id == analysis_id
+        assert job.analysis_revision == "company_analysis:stock_analysis.company_us.v1"
+        assert job.evidence_set_id.startswith("evidence_")
+        assert job.surface_snapshot == str(surface_snapshot_path(observe))
+    details = {s: store.load(ids[s]).detail for s in ("NVDA", "TSLA", "META")}
+    assert details == {
+        "NVDA": "ANALYSIS_FAILED: company-us not stored: not assembled us_research.capital_quality",
+        "TSLA": "ANALYSIS_FAILED: company-us invalid lake data: sec_facts",
+        "META": "ANALYSIS_FAILED: company-us no receipt row",
+    }
+    assert all(store.load(ids[s]).status is AnalyzeSymbolJobStatus.FAILED for s in details)
+
+
+def test_company_analysis_us_batch_without_a_receipt_fails_every_job_with_the_exit(tmp_path):
+    from stockbot.analysis.analyze_symbol_jobs import AnalyzeSymbolJobStatus, AnalyzeSymbolJobStore
+
+    module = _load("company_analysis")
+    state = tmp_path / "state"
+    now = datetime(2026, 10, 18, 13, 0, tzinfo=UTC)
+    ids = _us_jobs(module, state, now, ("AAPL", "MSFT"))
+    store = AnalyzeSymbolJobStore(state)
+    lines: list[str] = []
+    batch = module.run_us_batch(
+        list(ids.values()), store=store, state_dir=state, observe_dir=tmp_path / "observe",
+        prefetch=lambda _f, _n: 2, assemble=lambda _f, _r: 1, log=lines.append, clock=lambda: now,
+    )
+    assert batch == module.UsBatch(succeeded=0, failed=2, prefetch_exit=2, assemble_exit=1)
+    assert batch.prefetch_failed  # the pre-fetch did not run: said, and the job exit is 2
+    assert any("pre-fetch did not run through (exit 2)" in line for line in lines)
+    for request_id in ids.values():
+        job = store.load(request_id)
+        assert job.status is AnalyzeSymbolJobStatus.FAILED
+        assert job.detail == "ANALYSIS_FAILED: company-us wrote no receipt (exit 1)"
+    # Terminal jobs are not started again: nothing to assemble, no step runs.
+    def never(*_args):
+        raise AssertionError("a step ran for terminal jobs")
+
+    again = module.run_us_batch(list(ids.values()), store=store, state_dir=state, observe_dir=tmp_path / "observe",
+                                prefetch=never, assemble=never, log=lines.append, clock=lambda: now)  # fmt: skip
+    assert again == module.UsBatch(succeeded=0, failed=2, prefetch_exit=None, assemble_exit=None)
+
+
+def test_company_analysis_us_steps_run_the_ownership_prefetch_then_the_assembler(tmp_path, monkeypatch):
+    """The live US steps: ``ownership.py --symbols-file … --fetch-only`` (env file, data root, the
+    collector, a call budget per name; its lines stay in the ownership log), then ``stock-analysis
+    company-us`` over the analysis lake the desk reads, committing, receipt at ``--json``, no cutoff
+    argument (the assembler's own now, after the fetch)."""
+    from stockbot.shared.paths import analysis_lake_dir
+
+    module = _load("company_analysis")
+    calls: list[list[str]] = []
+
+    def fake_run(command, **kwargs):
+        calls.append(list(command))
+        assert kwargs["timeout"] in (module.US_PREFETCH_TIMEOUT_SECONDS, module.US_ASSEMBLE_TIMEOUT_SECONDS)
+        return subprocess.CompletedProcess(command, 0, stdout="company-us 2 documents, 0 failed\n", stderr="")
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    args = module.build_parser().parse_args([
+        "--market", "US", "--env-file", "env/x.env", "--compute-bin", "bin/stock-analysis.exe",
+        "--filings-bin", "bin/stock-filings.exe",
+    ])
+    data_root, observe = tmp_path / "data", tmp_path / "data" / "observe"
+    lines: list[str] = []
+    prefetch, assemble = module.live_us_steps(args, data_root=data_root, observe_dir=observe, log=lines.append)
+    batch_file, receipt = tmp_path / "us_batch.txt", tmp_path / "us_batch.receipt.json"
+    assert prefetch(batch_file, 2) == 0 and assemble(batch_file, receipt) == 0
+    assert calls[0][1:] == [
+        str(module.OWNERSHIP_JOB), "--market", "US", "--symbols-file", str(batch_file), "--fetch-only",
+        "--env-file", "env/x.env", "--data-root", str(data_root), "--filings-bin", "bin/stock-filings.exe",
+        "--max-calls", str(2 * module.US_PREFETCH_CALLS_PER_NAME),
     ]
+    assert calls[1] == [
+        "bin/stock-analysis.exe", "company-us", "--market", "US", "--symbols-file", str(batch_file),
+        "--data-root", str(data_root), "--lake-root", str(analysis_lake_dir(observe)), "--mode", "commit",
+        "--json", str(receipt),
+    ]
+    assert "--as-of-ns" not in calls[1]
+    assert not any("2 documents" in line and "pre-fetch" in line for line in lines)  # pre-fetch not echoed
+    assert any(line.endswith("US company-us: company-us 2 documents, 0 failed") for line in lines)
 
 
 def test_company_analysis_technicals_refill_fills_stored_analyses_without_any_run(in_process):
@@ -1605,8 +1790,8 @@ def test_analysis_requests_record_the_failure_reason_once(in_process):
     us = _desk_request(module, state, "US", "INTC", _NOW - timedelta(minutes=1))
 
     def analyzer_for(market: str):
-        if market == "US":   # no account-less quote credential: nothing runs, the reason stays
-            raise module.Unavailable("시세 조회 자격증명(계좌 없는 KIS_QUOTE)이 설정되지 않음")
+        if market == "US":   # no assembler installed: nothing runs, the reason stays
+            raise module.Unavailable("미장 분석 조립기(stock-analysis)가 설치되지 않음")
 
         def analyze(market: str, symbol: str, now: datetime) -> str:
             raise RuntimeError("provider down")
@@ -1619,9 +1804,51 @@ def test_analysis_requests_record_the_failure_reason_once(in_process):
     assert fetched == []  # a failed request fetches nothing
     rows = _rows(module, state)
     assert rows[kr][:2] == ("FAILED", "원천 조회·저장 중 멈춤(RuntimeError)")
-    assert rows[us][:2] == ("FAILED", "시세 조회 자격증명(계좌 없는 KIS_QUOTE)이 설정되지 않음")
+    assert rows[us][:2] == ("FAILED", "미장 분석 조립기(stock-analysis)가 설치되지 않음")
     # Terminal: the next run has nothing to do (no retry storm).
     assert module.main(argv, now_fn=lambda: _NOW, analyzer_for=analyzer_for) == _common.EXIT_OK
+
+
+def test_analysis_requests_us_runs_the_prefetch_then_the_assembler_for_one_name(tmp_path, monkeypatch):
+    """T4.1-B: a US request = the batch job's two steps for that name — ``ownership.py --symbol <S>
+    --fetch-only``, then ``stock-analysis company-us --symbol <S>``; the receipt row's analysis id is the
+    answer, any other row is the request's reason; no assembler installed = Unavailable."""
+    from stockbot.shared.utils.env_loader import Settings
+
+    module = _load("analysis_requests")
+    rows: dict[str, dict] = {}
+    calls: list[list[str]] = []
+
+    def fake_run(command, **_kwargs):
+        calls.append(list(command))
+        if command[1] == "company-us":
+            symbol = command[command.index("--symbol") + 1]
+            receipt = Path(command[command.index("--json") + 1])
+            receipt.write_text(json.dumps({"documents": [rows[symbol]]}), encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    lines: list[str] = []
+    data = tmp_path / "data"
+    analyze = module.us_analyzer(compute_bin="bin/stock-analysis.exe", env_file="env/x.env", data_root=data,
+                                 observe_dir=data / "observe", state_dir=data / "state", log=lines.append)  # fmt: skip
+    rows["NVDA"] = {"symbol": "NVDA", "analysis_id": "analysis_n", "analysis_revision": "r",
+                    "evidence_set_id": "e", "written": "added"}  # fmt: skip
+    assert analyze("US", "NVDA", _NOW) == "analysis_n"
+    assert calls[0][2:] == ["--market", "US", "--symbol", "NVDA", "--fetch-only", "--env-file", "env/x.env",
+                            "--data-root", str(data), "--filings-bin", r"C:\stock\bin\stock-filings.exe",
+                            "--max-calls", "300"]  # fmt: skip
+    assert calls[1][:6] == ["bin/stock-analysis.exe", "company-us", "--market", "US", "--symbol", "NVDA"]
+    rows["INTC"] = {"symbol": "INTC", "written": "refused: company-us INTC: the store refused the document (x)"}
+    with pytest.raises(module.AnalysisNotStored) as refused:
+        analyze("US", "INTC", _NOW)
+    assert refused.value.desk_reason == (
+        "미장 분석 문서를 저장하지 못함 — company-us refused: company-us INTC: the store refused the document (x)"
+    )
+    build = module.live_analyzer_for(Settings({}, source="test"), None, lines.append,
+                                     compute_bin=tmp_path / "absent.exe", env_file="env/x.env")  # fmt: skip
+    with pytest.raises(module.Unavailable, match="조립기"):
+        build("US")
 
 
 def test_analysis_requests_watch_mode_imports_the_producer_while_it_waits(in_process, monkeypatch):

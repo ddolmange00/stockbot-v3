@@ -26,14 +26,15 @@ holding the lock ends silently (that run drains the queue). ``--watch-seconds N`
 ``--poll-seconds`` for N seconds before ending, so a request is picked up within seconds instead of at
 the next scheduled start; the analysis itself (tens of seconds per instrument) dominates either way.
 
-Results — :func:`write_deep_sections`: today the analysis producer the batch job runs
-(``scripts/analyze_stock.py`` ``analyze_once`` KR = the account-less ``KIS_QUOTE_*`` client + DART,
-``analyze_us_once`` US = the KIS overseas quote TRs + SEC/Finnhub via
-``produce_us_company_analysis``, through ``company_analysis.live_clients``), which stores the
-instrument page's analysis, then that one instrument's ``company_analysis_scores`` (the batch job's
-own code, the Rust ``stock-analysis scores --symbols``: :func:`score_instrument`). No new analysis
-logic. The producer stores the analysis in the analysis
-lake (``analysis_deep.v1`` through ``CompanyAnalysisStore``), where the desk reads it.
+Results — :func:`write_deep_sections`: the analysis the batch job makes — KR = ``scripts/analyze_stock.py``
+``analyze_once`` (the account-less ``KIS_QUOTE_*`` client + DART, through
+``company_analysis.live_clients``); US = the batch job's two US steps for one name (T4.1-B,
+:func:`us_analyzer`): the SEC pre-fetch ``ownership.py --symbol <S> --fetch-only``, then the Rust
+assembler ``stock-analysis company-us --symbol <S> --mode commit --json …`` whose receipt row gives
+the analysis id (not stored → the request FAILED with the assembler's answer) — then that one
+instrument's ``company_analysis_scores`` (the batch job's own code, the Rust ``stock-analysis scores
+--symbols``: :func:`score_instrument`). No new analysis logic. Both store the analysis in the
+analysis lake (``analysis_deep.v1``), where the desk reads it.
 
 No trading authority: no order, no account, no runtime database; the trading names of the credential
 file never enter the process (``_common.producer_settings``).
@@ -148,7 +149,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--compute-bin",
         default=DEFAULT_COMPUTE_BIN,
-        help="the scorer, stock-analysis (scores --symbols after each answered request)",
+        help="stock-analysis: the scorer (scores --symbols after each answered request) and the US "
+             "assembler (company-us)",
     )
     return parser
 
@@ -362,13 +364,71 @@ def stage_times(analyzed: float, sections: dict[str, float], scored: float) -> s
     return f"analyze {analyzed:.1f}s" + (f" (sections at once: {parts})" if parts else "") + f" · scores {scored:.1f}s"
 
 
-def live_analyzer_for(settings: Any, missing: str | None, log: JobLog):
-    """``market -> analyze(market, symbol, now) -> analysis_id``: the batch producer through the
-    batch job's clients (``company_analysis.live_clients``), built once per market per run."""
+class AnalysisNotStored(Exception):
+    """The US assembler did not store the document — its answer, as the request's reason."""
+
+    def __init__(self, desk_reason: str) -> None:
+        super().__init__(desk_reason)
+        self.desk_reason = desk_reason
+
+
+def us_analyzer(
+    *, compute_bin: str | Path, env_file: str | Path, data_root: Path, observe_dir: Path,
+    state_dir: Path, log: JobLog,
+) -> Callable[[str, str, datetime], str]:
+    """US (module doc): the batch job's two steps for one name — ``company_analysis``'s commands,
+    receipt reader and outcome rule, so a desk request and the batch store the same document."""
+    import company_analysis as batch  # the batch job, same folder
+
+    def analyze(market: str, symbol: str, now: datetime) -> str:
+        target = ["--symbol", symbol]
+        fetched = batch.run_step(
+            batch.us_prefetch_command(target, names=1, env_file=env_file, data_root=data_root,
+                                      filings_bin=batch.DEFAULT_FILINGS_BIN),
+            label=f"[{JOB}] US:{symbol} pre-fetch (ownership.py --fetch-only)",
+            timeout=OWNERSHIP_TIMEOUT_SECONDS, log=log, echo=False,
+        )
+        if fetched not in batch.PREFETCH_OK:
+            log(f"[{JOB}] US:{symbol} pre-fetch did not run through (exit {fetched}) — assembling from the lakes")
+        work = Path(state_dir) / JOB
+        work.mkdir(parents=True, exist_ok=True)
+        receipt = work / "us_request.receipt.json"
+        receipt.unlink(missing_ok=True)
+        assembled = batch.run_step(
+            batch.us_assemble_command(compute_bin, target, data_root=data_root,
+                                      observe_dir=observe_dir, receipt=receipt),
+            label=f"[{JOB}] US:{symbol} company-us", timeout=batch.US_ASSEMBLE_TIMEOUT_SECONDS, log=log,
+        )
+        rows, why = batch.read_us_receipt(receipt)
+        identity, reason = (None, f"{why} (exit {assembled})") if why else batch.us_outcome(rows.get(symbol))
+        if identity is None:
+            raise AnalysisNotStored(f"미장 분석 문서를 저장하지 못함 — company-us {reason}"[:300])
+        return identity["analysis_id"]
+
+    return analyze
+
+
+def live_analyzer_for(
+    settings: Any, missing: str | None, log: JobLog, *, compute_bin: str | Path = DEFAULT_COMPUTE_BIN,
+    env_file: str | Path | None = None,
+):
+    """``market -> analyze(market, symbol, now) -> analysis_id``: KR = the batch producer through the
+    batch job's clients (``company_analysis.live_clients``), US = :func:`us_analyzer`; built once
+    per market per run."""
 
     def build(market: str):
         if missing:
             raise Unavailable("분석에 필요한 설정 파일이 없음")
+        if market == "US":
+            if not Path(compute_bin).is_file():
+                raise Unavailable("미장 분석 조립기(stock-analysis)가 설치되지 않음")
+            from stockbot.shared.paths import resolve_observe_dir, resolve_state_dir
+
+            observe_dir = Path(resolve_observe_dir(settings))
+            return us_analyzer(
+                compute_bin=compute_bin, env_file=env_file or "", data_root=observe_dir.parent,
+                observe_dir=observe_dir, state_dir=Path(resolve_state_dir(settings)), log=log,
+            )
         import company_analysis  # the batch job, same folder — its producer wiring as is
 
         try:
@@ -380,19 +440,13 @@ def live_analyzer_for(settings: Any, missing: str | None, log: JobLog):
         analyze_stock = clients["analyze"]
 
         def analyze(market: str, symbol: str, now: datetime) -> str:
-            if market == "US":
-                receipt = analyze_stock.analyze_us_once(
-                    settings, symbol=symbol, fallback_name=symbol,
-                    quote_client=clients["quote_client"], now=now, project_surface=False,
-                )
-            else:
-                receipt = analyze_stock.analyze_once(
-                    settings, symbol=symbol, fallback_name=symbol,
-                    quote_client=clients["quote_client"],
-                    dart_get_bytes=clients["dart_get_bytes"],
-                    dart_get_json=clients["dart_get_json"], now=now, project_surface=False,
-                    report_discovery_fn=clients["report_discovery_fn"],
-                )
+            receipt = analyze_stock.analyze_once(
+                settings, symbol=symbol, fallback_name=symbol,
+                quote_client=clients["quote_client"],
+                dart_get_bytes=clients["dart_get_bytes"],
+                dart_get_json=clients["dart_get_json"], now=now, project_surface=False,
+                report_discovery_fn=clients["report_discovery_fn"],
+            )
             return str(receipt["analysis_id"])
 
         return analyze
@@ -484,7 +538,9 @@ def _run(args, conn, settings, missing, state_dir, data_root, clock, analyzer_fo
         sleep(max(args.poll_seconds, 0.2))
         waiting = poll()
 
-    build = analyzer_for or live_analyzer_for(settings, missing, log)
+    build = analyzer_for or live_analyzer_for(
+        settings, missing, log, compute_bin=args.compute_bin, env_file=args.env_file,
+    )
     analyzers: dict[str, Any] = {}
 
     def answer(request: Request) -> bool:

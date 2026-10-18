@@ -172,7 +172,7 @@ def main(
         log(f"scope: 호출자 목록 {symbols_file} {names}종목")
     else:
         if not args.runtime_state or not args.shadow_config:
-            log("--runtime-state 와 --shadow-config 가 필요하다(또는 --symbol)")
+            log("--runtime-state 와 --shadow-config 가 필요하다(또는 --symbol · --symbols-file)")
             return rd.EXIT_USAGE
         symbols_file = scope_dir / f"scope_{args.market}.txt"
         command = [args.surface_bin, "interest-symbols", "--repo-root", args.repo_root,
