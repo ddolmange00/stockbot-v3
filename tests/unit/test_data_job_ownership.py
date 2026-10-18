@@ -48,16 +48,15 @@ def test_a_scheduled_run_reads_the_scope_then_fetches_then_produces(job):
     code = module.main([*argv, "--market", "KR", "--runtime-state", "S1", "--runtime-state", "S2",
                         "--shadow-config", "C1"], stored_symbols=lambda _root, _market: [])  # fmt: skip
     assert code == module.rd.EXIT_OK
-    assert [c[1] for c in calls] == ["interest-symbols", "dart-ownership", "dart-dilution", "dart-risk", "ownership",
-                                     "dilution", "risk-factors"]  # fmt: skip
+    assert [c[1] for c in calls] == ["interest-symbols", "dart-ownership", "dart-company", "dart-dilution",
+                                     "dart-risk", "ownership", "dilution", "risk-factors"]  # fmt: skip
     scope = str(tmp_path / "data" / "state" / "ownership" / "scope_KR.txt")
     assert calls[0][calls[0].index("--out") + 1] == scope
     assert calls[0].count("--runtime-state") == 2 and "C1" in calls[0]
-    assert calls[1][calls[1].index("--symbols-file") + 1] == scope
-    assert calls[2][calls[2].index("--symbols-file") + 1] == scope
-    assert calls[3][calls[3].index("--symbols-file") + 1] == scope
-    assert calls[4][-4:] == ["--data-root", str(tmp_path / "data"), "--mode", "commit"]
-    assert calls[6][:4] == [calls[6][0], "risk-factors", "--market", "KR"]
+    for fetch in calls[1:5]:
+        assert fetch[fetch.index("--symbols-file") + 1] == scope
+    assert calls[5][-4:] == ["--data-root", str(tmp_path / "data"), "--mode", "commit"]
+    assert calls[7][:4] == [calls[7][0], "risk-factors", "--market", "KR"]
 
 
 def test_the_scope_adds_the_stored_analyses(job, monkeypatch):
@@ -130,8 +129,8 @@ def test_a_partial_kr_fetch_still_produces_every_ledger(job):
     module, calls, codes, argv, _tmp = job
     codes["dart-dilution"] = 2
     assert module.main([*argv, "--market", "KR", "--symbol", "005930"]) == module.rd.EXIT_PARTIAL
-    assert [c[1] for c in calls] == ["dart-ownership", "dart-dilution", "dart-risk", "ownership", "dilution",
-                                     "risk-factors"]  # fmt: skip
+    assert [c[1] for c in calls] == ["dart-ownership", "dart-company", "dart-dilution", "dart-risk", "ownership",
+                                     "dilution", "risk-factors"]  # fmt: skip
 
 
 def test_an_answered_request_runs_the_ownership_job_for_its_symbol(tmp_path, monkeypatch):

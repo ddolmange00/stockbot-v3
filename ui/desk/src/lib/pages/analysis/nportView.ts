@@ -2,7 +2,8 @@
  * 펀드 · ETF 보유(N-PORT) 화면의 글자(plan/UI.md §26.0) — 서버 값의 자리만 옮긴다(새 수 · 판정 없음).
  * - 0–1 비율(`Measured<number>`)은 ×100 해 % 로, `*_pct`(이미 퍼센트, `Exact`)는 그대로 % 로 — 두 단위를 섞지 않는다.
  * - 달러는 값 하나마다 배율($T · $B · $M), 주식 수는 정수 + 주.
- * - 없는 값은 '—' 이고 까닭은 사유 사전(nport 소유)의 말 + 서버 설명(툴팁).
+ * - 없는 값은 '—' 이고 까닭은 사유 사전(nport 소유)의 말 + 서버 설명(툴팁). null 칸의 `<칸>_blank_reason`(서버 문장 — 응답 입구에서
+ *   코드는 빠지고 문장만 남는다)도 그 '—' 의 툴팁.
  */
 import { fixed, moneyScale } from './report/cellNumber';
 import { say } from '../../glossary';
@@ -55,6 +56,12 @@ export function missingWhy(m: Pick<Missing, 'missing' | 'detail'> | null | undef
   if (!m) return null;
   const v = conditionView(m.missing, ['nport']);
   return { text: v.known ? v.text : '사유 사전에 없는 빈 원인', tip: [m.detail, `원 코드 ${m.missing}`].join(' · ') };
+}
+
+/** 툴팁 글자 — 비지 않은 조각만 ' · ' 로 잇는다(서버의 빈 칸 사유 문장 등), 없으면 null. */
+export function tipOf(...parts: (string | null | undefined)[]): string | null {
+  const kept = parts.filter((p): p is string => typeof p === 'string' && p.trim() !== '');
+  return kept.length ? kept.join(' · ') : null;
 }
 
 /** 칸의 없는 까닭(Measured 가 값이면 null). */

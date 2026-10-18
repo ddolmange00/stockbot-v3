@@ -35,6 +35,13 @@
 //! * `READ` rows: one per ticker and Seoul read day — `OK` · `EMPTY` · `FAILED:<code>`
 //!   (`FAILED:UNRESOLVED` = the KR symbol master did not resolve the ticker, `FAILED:NO_NAME` = no
 //!   company name to search; Naver not asked) — with `name_queried` and the items listed.
+//! * **21 days** (Naver Search API terms K1 — no lasting storage; lead 2026-10-18): a KR item
+//!   published more than [`KR_KEEP_DAYS`] days before the pass is never stored ([`commit`] drops
+//!   it), and [`prune`] rewrites the KR partitions without the items published more than that
+//!   before its clock (a partition left with no row is reported, not emptied — the lake refuses an
+//!   empty commit). An item published within the window cannot have been stored longer than it.
+//!   No document holds an item's text: the company analysis reads counts only (`scrin_news`), the
+//!   desk reads the titles from here at view time.
 //!
 //! # Both
 //!
@@ -90,6 +97,18 @@ pub const UNRESOLVED: &str = "FAILED:UNRESOLVED";
 pub const NO_NAME: &str = "FAILED:NO_NAME";
 /// The lake key.
 pub const KEY_COLUMNS: [&str; 2] = ["ticker", "item_key"];
+/// Days a KR (Naver) item is kept after its publication (module doc).
+pub const KR_KEEP_DAYS: i64 = 21;
+const DAY_NS: i64 = 86_400_000_000_000;
+
+/// Whether `row` is a KR item published more than [`KR_KEEP_DAYS`] days before `at_ns`.
+pub fn kr_expired(row: &NewsRow, at_ns: i64) -> bool {
+    row.market == KR
+        && !row.is_read()
+        && row
+            .published_at_ns
+            .is_none_or(|p| p < at_ns - KR_KEEP_DAYS * DAY_NS)
+}
 
 /// One `company_news.v1` row (module doc).
 #[derive(Clone, Debug, PartialEq)]
@@ -600,7 +619,11 @@ pub fn merge(held: Vec<NewsRow>, fresh: Vec<NewsRow>) -> Vec<NewsRow> {
 /// refuses; the lake refused a commit (the partitions before it stay committed).
 pub fn commit(lake: &Path, fresh: Vec<NewsRow>) -> Result<Vec<CommitReport>> {
     let mut by_partition: BTreeMap<(String, String, u32), Vec<NewsRow>> = BTreeMap::new();
-    for row in fresh {
+    // A KR item already past the 21-day window at its pass is never stored (module doc).
+    for row in fresh
+        .into_iter()
+        .filter(|r| !kr_expired(r, r.collected_at_ns))
+    {
         let key = (row.market.clone(), row.month()?, row.bucket());
         by_partition.entry(key).or_default().push(row);
     }
@@ -623,6 +646,90 @@ pub fn commit(lake: &Path, fresh: Vec<NewsRow>) -> Result<Vec<CommitReport>> {
         )?);
     }
     Ok(out)
+}
+
+/// What [`prune`] found or did.
+#[derive(Clone, Debug, Default)]
+pub struct PruneReport {
+    /// KR partitions read.
+    pub partitions: usize,
+    /// Items past the window found.
+    pub expired: usize,
+    /// Partitions rewritten without them (`write`) or to rewrite (dry run).
+    pub rewritten: Vec<String>,
+    /// Partitions whose every row is past the window: the lake refuses an empty commit, so they
+    /// are reported for the lead (retire or gc), not emptied.
+    pub would_empty: Vec<String>,
+    /// The commits made.
+    pub commits: Vec<CommitReport>,
+}
+
+/// The KR months the lake holds (`market=KR/month=<YYYY-MM>` directories).
+fn kr_months(lake: &Path) -> Result<Vec<String>> {
+    let dir =
+        stock_lake::layout::partition_dir(lake, COMPANY_NEWS_DATASET, &format!("market={KR}"))?;
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut out: Vec<String> = stock_lake::layout::list_dir(&dir)?
+        .into_iter()
+        .filter(|(_, is_dir)| *is_dir)
+        .filter_map(|(name, _)| name.strip_prefix("month=").map(str::to_string))
+        .collect();
+    out.sort();
+    Ok(out)
+}
+
+/// Rewrites every KR partition without its items published more than [`KR_KEEP_DAYS`] days before
+/// `now_ns` (module doc) when `write`, else only counts them. Read rows stay (counts and the name
+/// asked, no article text).
+///
+/// # Errors
+///
+/// A partition that cannot be read; a row the contract refuses; the lake refused a commit (the
+/// partitions before it stay committed).
+pub fn prune(lake: &Path, now_ns: i64, write: bool) -> Result<PruneReport> {
+    let mut report = PruneReport::default();
+    for month in kr_months(lake)? {
+        for bucket in 0..BUCKETS {
+            let rows = read_partition(lake, KR, &month, bucket)?;
+            if rows.is_empty() {
+                continue;
+            }
+            report.partitions += 1;
+            let before = rows.len();
+            let kept: Vec<NewsRow> = rows
+                .into_iter()
+                .filter(|r| !kr_expired(r, now_ns))
+                .collect();
+            let expired = before - kept.len();
+            if expired == 0 {
+                continue;
+            }
+            report.expired += expired;
+            let name = partition(KR, &month, bucket);
+            if kept.is_empty() {
+                report.would_empty.push(name);
+                continue;
+            }
+            report.rewritten.push(name.clone());
+            if write {
+                report.commits.push(commit_one(
+                    lake,
+                    COMPANY_NEWS_DATASET,
+                    COMPANY_NEWS_V1,
+                    &name,
+                    batch(&kept)?,
+                    &KEY_COLUMNS,
+                    &[
+                        format!("source:{NAVER_SOURCE_ID}:{NAVER_SOURCE_REVISION}"),
+                        format!("prune:kr_keep_days={KR_KEEP_DAYS}"),
+                    ],
+                )?);
+            }
+        }
+    }
+    Ok(report)
 }
 
 /// Each `market` ticker's last read day among `months`' partitions (its read rows).
@@ -831,6 +938,42 @@ mod tests {
             partition(KR, "2026-10", read.bucket()),
             format!("market=KR/month=2026-10/bucket={:02}", bucket_of("005930"))
         );
+    }
+
+    /// A KR item past the 21-day window is expired at a clock; a read row and a US item never are.
+    #[test]
+    fn a_kr_item_expires_21_days_after_its_publication() {
+        let row = naver_item(
+            "005930",
+            "KR-000000335",
+            "삼성전자",
+            "Thu, 15 Oct 2026 09:10:00 +0900",
+            1_792_023_000_000_000_000,
+            "t",
+            "d",
+            "u",
+            10,
+            9,
+        );
+        let day_ns = 86_400_000_000_000;
+        let published = row.published_at_ns.expect("published");
+        assert!(!kr_expired(&row, published + 21 * day_ns));
+        assert!(kr_expired(&row, published + 21 * day_ns + 1));
+        let read = naver_read_row(
+            "005930",
+            None,
+            None,
+            day("2026-10-15"),
+            None,
+            NO_NAME,
+            10,
+            9,
+        );
+        assert!(!kr_expired(&read, published + 400 * day_ns));
+        let entry = json!({"category": "company", "datetime": 1_791_990_000, "headline": "h",
+            "id": 7, "related": "AAPL", "source": "Yahoo", "summary": "s", "url": "u"});
+        let us = item(&entry, "AAPL", "US-000000015", 10, 9).unwrap();
+        assert!(!kr_expired(&us, published + 400 * day_ns));
     }
 
     /// A batch round-trips every column.

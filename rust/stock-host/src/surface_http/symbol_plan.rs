@@ -2036,7 +2036,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
     } else if matches!(plan_model(input.ir), PlanModel::XModel(_)) {
         gaps.push(gap(
             "x_plan",
-            "무효화 모델 계획의 비중·계획 평단은 기준 계좌(1R = 순자산 0.5%, 종목당 한도 30%, 곱수 중립)로 잰 값 — 실제 수량은 러너 1R·호가·거래대금 1% 한도로 정하고 1주 미만 칸은 빠진다",
+            "무효화 모델 계획의 비중·계획 평단은 기준 계좌(1R = 순자산 × 패키지 1R 비율(등급 B 기준), 종목당 한도 30%, 곱수 중립)로 잰 값 — 실제 수량은 러너 1R·호가·거래대금 1% 한도로 정하고 1주 미만 칸은 빠진다",
         ));
     }
     let mut package = package_facts(input);
@@ -2167,11 +2167,9 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
     if !pin_matches(input) {
         gaps.push(gap(
             "coordinates",
-            &format!(
-                "러너 후보는 판본 {}에 고정 — 그 판본 패키지를 읽지 못해 판본 {} 규칙으로 다시 계산한 좌표를 싣는다",
-                input.runner.pinned_version().unwrap_or("—"),
-                input.ir.identity.version
-            ),
+            // G1 (lead 10-18): no version number in a sentence — the two are
+            // `package.pinned_version` and `package.version`.
+            "러너 후보는 다른 판본에 고정 — 그 판본 패키지를 읽지 못해 이 계획의 판본 규칙으로 다시 계산한 좌표를 싣는다(두 판본은 package 칸)",
         ));
     }
     let s04_status = str_of(&s04, "status").unwrap_or("NOT_READY");
@@ -2515,7 +2513,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
             .is_some_and(|c| c.source == "RUNNER_CANDIDATE");
         blank::reason_nulls(&mut stop, |key: &str| match key {
             "atr_floor_widened" if x_model => blank::not_applicable(
-                "하드 손절 H = 무효화선 X − 쿠션 — 1.0 ATR 최소 폭 넓힘은 V1 손절(BASE_LOW) 규칙에만",
+                "하드 손절 H = 무효화선 X − 쿠션 — 1.0 ATR 최소 폭 넓힘은 베이스 저점 기준 손절(V1) 규칙에만",
             ),
             "floor" if x_model => blank::unjudgeable(
                 "시나리오에 무효화선 X 가 없음 — 러너는 X 없는 계획을 세우지 않음",
@@ -2767,7 +2765,13 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
     }
     blank::reason_nulls(&mut out, |key: &str| match key {
         "invalidation_model" => blank::not_applicable(format!(
-            "무효화 모델(X·H 계획)은 X_MODEL 판본에만 — 이 판본의 계획 모델은 {plan_model_code}"
+            "무효화 모델(X·H 계획)은 무효화 모델 판본에만 — 이 판본의 계획 모델은 {}",
+            match plan_model_code.as_str() {
+                "STARTER_LADDER" => "스타터 사다리",
+                "ONE_TRANCHE" => "1트랜치",
+                SETUP_LADDER => "러너 셋업 사다리",
+                _ => "package.plan_model 칸",
+            }
         )),
         _ => missing_value(key, "종목 계획"),
     });
@@ -2815,7 +2819,7 @@ fn setup_wait_value(
                 .find(|z| z.lo.raw() > close.raw())
                 .map(|z| format!("{}~{}", money(market, z.lo), money(market, z.hi)))
         });
-        let (absent_status, code, why) = input.runner.absent();
+        let (absent_status, _, why) = input.runner.absent();
         let text = format!(
             "기다리는 자리: 러너 셋업 시나리오 없음 — {why}{}",
             resistance.map_or(String::new(), |words| format!(
@@ -2836,13 +2840,13 @@ fn setup_wait_value(
                 if absent_status == "NOT_READY" =>
             {
                 blank::unjudgeable(
-                    format!("러너 원천을 읽지 못함({code}) — {why}"),
+                    format!("러너 원천을 읽지 못함 — {why}"),
                     "러너 상태 DB(runtime.sqlite)",
                     "읽지 못함",
                 )
             }
             "trigger" | "arm_price" | "chase_limit" | "chase_cap_bp" | "distance_bp" | "zone" => {
-                blank::not_applicable(format!("러너 셋업 시나리오 없음({code}) — {why}"))
+                blank::not_applicable(format!("러너 셋업 시나리오 없음 — {why}"))
             }
             _ => missing_value(key, "계획 wait"),
         });
@@ -3069,12 +3073,11 @@ fn reason_now(now: &mut Value, runner: &RunnerView, family_code: Option<&str>) {
                 None,
                 "",
             ),
-            "state" if runner_record => blank::not_applicable(format!(
-                "러너 셋업 시나리오 없음({code}) — 트리거 대비 상태 없음"
-            )),
-            "state" => blank::not_applicable(format!(
-                "요청 평가에 시나리오 없음({code}) — 트리거 대비 상태 없음"
-            )),
+            // The code is `status_reason.code` — a sentence names none (G1).
+            "state" if runner_record => {
+                blank::not_applicable("러너 셋업 시나리오 없음 — 트리거 대비 상태 없음")
+            }
+            "state" => blank::not_applicable("요청 평가에 시나리오 없음 — 트리거 대비 상태 없음"),
             "detection" if code == "NO_LIVE_DETECTION" => {
                 blank::not_applicable("최근 5거래일 안 돌파 검출 없음 — 검출 블록 없음")
             }
@@ -3277,7 +3280,6 @@ fn wait_value(
             "conditions": [], "detectors": detectors, "nearest_resistance": resistance,
             "text": text,
         });
-        let code = str_of(&s04["verdict"], "code").unwrap_or("REASON_NOT_RECORDED");
         blank::reason_nulls(&mut out, |key: &str| match key {
             "nearest_resistance" if zone_set.is_none() => blank::unjudgeable(
                 "지지·저항 존 커널이 이 일봉으로 존을 만들지 못함",
@@ -3286,9 +3288,9 @@ fn wait_value(
             ),
             "nearest_resistance" => blank::not_applicable("마지막 종가 위에 저항 존 없음"),
             "trigger" | "arm_price" | "chase_limit" | "chase_cap_bp" | "distance_bp" | "zone" => {
-                blank::not_applicable(format!(
-                    "시나리오 없음({code}) — 트리거·무장가·추격 상한·트리거 존은 돌파 검출로 시나리오가 서야 정해짐"
-                ))
+                blank::not_applicable(
+                    "시나리오 없음 — 트리거·무장가·추격 상한·트리거 존은 돌파 검출로 시나리오가 서야 정해짐",
+                )
             }
             _ => missing_value(key, "계획 wait"),
         });
@@ -3981,7 +3983,7 @@ fn x_ladder_value(
             ),
         ];
         let text = format!(
-            "진입(판본 {version}, 무효화 모델): {} (스타터·2·3차: {})",
+            "진입(무효화 모델): {} (스타터·2·3차: {})",
             ladder_words(market, &rows, st, c.entry.scale(), false),
             str_of(&refusal, "text").unwrap_or("—")
         );
@@ -4161,7 +4163,7 @@ fn x_ladder_value(
         _ => missing_value(key, "무효화 모델 계획"),
     });
     let text = format!(
-        "진입(판본 {version}, 무효화 모델): {} · {x_text}{}",
+        "진입(무효화 모델): {} · {x_text}{}",
         ladder_words(market, &rows, st, c.entry.scale(), true),
         if st.eligible {
             String::new()
@@ -4343,7 +4345,7 @@ fn v1_ladder_value(
             "if_active": null,
             "share_rule": V1_SHARE_RULE,
             "split_example": split_quantities(10),
-            "text": format!("진입(판본 {version}): {full_text}"),
+            "text": format!("진입(스타터 사다리 판본): {full_text}"),
             "blank_reason": null,
         });
         blank::reason_nulls(&mut out, |key: &str| match key {
@@ -4386,13 +4388,13 @@ fn v1_ladder_value(
             "share_rule": V1_SHARE_RULE,
             "split_example": split_quantities(10),
             "text": format!(
-                "진입: 지금 판본 {version}은 1트랜치(트리거에서 1R 한 번) · {STARTER_LADDER_WORDS} 활성 시 {full_text}"
+                "진입: 지금 판본(1트랜치)은 트리거에서 1R 한 번 · 사다리 판본이 켜지면({STARTER_LADDER_WORDS}) {full_text}"
             ),
             "blank_reason": null,
         });
         blank::reason_nulls(&mut out, |key: &str| match key {
             "starter" | "refusal" => blank::not_applicable(format!(
-                "지금 판본 {version}은 1트랜치 — 스타터·사다리와 그 거부는 '활성 시' 열({STARTER_LADDER_WORDS})에"
+                "지금 판본(1트랜치)에는 스타터·사다리가 없음 — 사다리 판본이 켜질 때의 스타터·사다리와 그 거부는 '활성 시' 열({STARTER_LADDER_WORDS})에"
             )),
             _ => missing_value(key, "진입 사다리(1트랜치)"),
         });
@@ -5008,10 +5010,9 @@ fn against_value(
     {
         push(
             "PIN_NOT_ACTIVE",
-            format!(
-                "러너 후보는 판본 {}에 고정 — 활성 판본 {active}이 아니라 러너는 이 후보로 진입하지 않음(이 계획은 그 판본 규칙)",
-                input.ir.identity.version
-            ),
+            // G1: the versions are `package.pinned_version` / `package.active_version`.
+            "러너 후보는 지금 활성 판본이 아닌 판본에 고정 — 러너는 이 후보로 진입하지 않음(이 계획은 그 고정 판본의 규칙, 두 판본은 package 칸)"
+                .to_string(),
         );
     }
     if x_model["weakening"]["state"] == "RECORDED" {

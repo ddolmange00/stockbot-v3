@@ -838,7 +838,7 @@ pub fn chain(cik: i64, window: &[&FilingRow], rows: &[Schedule13Row]) -> Chained
         .filter(|holder| holder.holding.issuer_cik == Some(cik))
         .collect();
     // Python's `sorted(..., reverse=True)` on the filing day keeps the insertion order of a tie.
-    holders.sort_by(|a, b| b.filing_date.cmp(&a.filing_date));
+    holders.sort_by_key(|h| std::cmp::Reverse(h.filing_date));
     not_read.reverse();
     unreadable.reverse();
     other.reverse();

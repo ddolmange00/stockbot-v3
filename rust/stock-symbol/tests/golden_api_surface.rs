@@ -180,6 +180,21 @@ fn the_public_function_surface_is_pinned() {
                 "reason",
             ],
         ),
+        // The listing state as known at an instant (T4.6, 2026-10-18): a read of the ledger,
+        // no id is issued here.
+        (
+            "state.rs",
+            vec![
+                "code",
+                "is_closed",
+                "window",
+                "evidence",
+                "reason",
+                "ends_listing",
+                "listings_known_at",
+                "state",
+            ],
+        ),
         ("venue.rs", vec!["market", "from_universe_code"]),
     ]);
 

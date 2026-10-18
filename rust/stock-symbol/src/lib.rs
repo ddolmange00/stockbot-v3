@@ -112,6 +112,7 @@ pub mod event;
 pub mod id;
 pub mod master;
 pub mod resolver;
+pub mod state;
 pub mod venue;
 
 pub use class::{CLASS_NAMESPACE, InstrumentClass};
@@ -120,6 +121,7 @@ pub use event::{Alias, EventKind, ListingEvent, ListingEventWire, NewListingEven
 pub use id::CanonicalId;
 pub use master::{Listing, Mint, SymbolMaster};
 pub use resolver::{Resolution, ResolveQuery, Resolver};
+pub use state::{Evidence, KnownListings, ListingState, Successor, Window};
 pub use venue::{IssuerScheme, SecurityScheme, Venue};
 
 /// Prefix of the lineage entry that says how a generation spells its ids.

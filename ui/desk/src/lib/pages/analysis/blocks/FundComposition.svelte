@@ -15,7 +15,7 @@
   import ContractGap from '../../../widgets/state/ContractGap.svelte';
   import ErrorState from '../../../widgets/state/ErrorState.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
-  import { measuredWhy, missingWhy, nsStamp, pctText, sharesText, statusTone, statusWord, usdText } from '../nportView';
+  import { measuredWhy, missingWhy, nsStamp, pctText, sharesText, statusTone, statusWord, tipOf, usdText } from '../nportView';
   import FundOverlap from './FundOverlap.svelte';
 
   let {
@@ -50,13 +50,19 @@
     const prev = h.weight_pct_previous ? pctText(h.weight_pct_previous) : '없음';
     return `${prev} → ${exactValue(h.weight_pct) === null ? '없음' : pctText(h.weight_pct)}`;
   }
+
+  /** 비중 변화의 '없음' 쪽 까닭(직전 없음 · 지금 없음 — 서버 문장). */
+  function weightChangeWhy(h: FundHolding): string | null {
+    return tipOf(h.weight_pct_previous_blank_reason, h.weight_pct_blank_reason);
+  }
 </script>
 
 {#snippet holdingName(h: FundHolding)}
   {#if h.ticker}
     <a href={router.href(analysisPath(market, h.ticker))}>{h.issuer_name ?? h.ticker}</a> <span class="mono dim">{h.ticker}</span>
   {:else}
-    <span use:tip={h.key}>{h.issuer_name ?? '이름 없는 발행사'}</span>
+    <!-- 티커 없는 까닭: 주식 아닌 자산(채권 …)과 식별자 미해석은 서버가 다른 문장으로 준다. -->
+    <span use:tip={tipOf(h.key, h.ticker_blank_reason, h.issuer_name_blank_reason)}>{h.issuer_name ?? '이름 없는 발행사'}</span>
   {/if}
 {/snippet}
 
@@ -78,11 +84,11 @@
       {@const naWhy = measuredWhy(na)}
       <p class="line">
         <b>{d.holder_name ?? d.ticker ?? symbol}</b>
-        <span class="dim" use:tip={`제출 ${r.filing_date ?? '날짜 없음'} · 공개 ${nsStamp(r.available_at_ns)} · 접수번호 ${r.accession}`}>{r.report_date} 보고</span>
+        <span class="dim" use:tip={`제출 ${r.filing_date ?? r.filing_date_blank_reason ?? '날짜 없음'} · 공개 ${nsStamp(r.available_at_ns)} · 접수번호 ${r.accession}`}>{r.report_date} 보고</span>
         · 순자산 {#if na.value}{usdText({ raw: na.value.raw, scale: na.value.scale, n: 1 })}{:else}<span class="dim" use:tip={naWhy?.tip ?? null}>—</span>{/if}
         · 보유 {d.holdings_n.toLocaleString('ko-KR')}종목
         · 상위 {d.top.length} 비중 합 <b>{pctText(d.top_weight_sum_pct)}</b>
-        {#if d.previous_report}<span class="dim"> · 직전 보고 {d.previous_report.report_date}</span>{/if}
+        {#if d.previous_report}<span class="dim"> · 직전 보고 {d.previous_report.report_date}</span>{:else}<span class="dim" use:tip={d.previous_report_blank_reason}> · 직전 보고 없음</span>{/if}
       </p>
       <p class="line">
         직전 보고 대비 —
@@ -99,12 +105,12 @@
               {@const tone = statusTone(h.status)}
               <tr>
                 <td class="who">{@render holdingName(h)}</td>
-                <td class="num tnum"><b>{pctText(h.weight_pct)}</b></td>
-                <td class="num tnum dim">{h.weight_pct_previous ? pctText(h.weight_pct_previous) : '—'}</td>
+                <td class="num tnum" use:tip={h.weight_pct_blank_reason}><b>{pctText(h.weight_pct)}</b></td>
+                <td class="num tnum dim" use:tip={h.weight_pct_previous_blank_reason}>{h.weight_pct_previous ? pctText(h.weight_pct_previous) : '—'}</td>
                 <td class:up={tone === 'up'} class:down={tone === 'down'}>{statusWord(h.status)}</td>
                 <td class="num tnum">{usdText(h.value_usd)}</td>
                 <td class="num tnum">{holdText(h)}</td>
-                <td class="dim" use:tip={h.asset_cat}>{h.asset_cat ? say('nportAssetCat', h.asset_cat, '분류 사전에 없음') : '—'}</td>
+                <td class="dim" use:tip={h.asset_cat ?? h.asset_cat_blank_reason}>{h.asset_cat ? say('nportAssetCat', h.asset_cat, '분류 사전에 없음') : '—'}</td>
               </tr>
             {/each}
           </tbody>
@@ -118,7 +124,7 @@
             {@const tone = statusTone(h.status)}
             <li>
               {@render holdingName(h)}
-              <span class="tnum">{weightChange(h)}</span>
+              <span class="tnum" use:tip={weightChangeWhy(h)}>{weightChange(h)}</span>
               <span class:up={tone === 'up'} class:down={tone === 'down'}>{statusWord(h.status)}</span>
             </li>
           {/each}

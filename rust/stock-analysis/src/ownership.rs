@@ -574,6 +574,11 @@ pub mod form4 {
         pub name: String,
         /// Director · officer (its title) · 10 % owner · other (its text), as stated.
         pub roles: Vec<String>,
+        /// `officerTitle` as stated, whatever the officer flag (`None` when empty) — the company
+        /// analysis's insider row reads it (`parse_form4_xml`'s `officer_role`).
+        pub officer_title: Option<String>,
+        /// `isTenPercentOwner` set.
+        pub ten_percent_owner: bool,
     }
 
     /// A non-derivative transaction.
@@ -695,6 +700,10 @@ pub mod form4 {
                         },
                         [.., "reportingOwner"] => {
                             if let Some(owner) = filing.owners.last_mut() {
+                                owner.officer_title = (!title.is_empty()).then(|| title.clone());
+                                owner.ten_percent_owner = flags
+                                    .iter()
+                                    .any(|(field, on)| *on && field == "isTenPercentOwner");
                                 for (field, on) in &flags {
                                     if !on {
                                         continue;

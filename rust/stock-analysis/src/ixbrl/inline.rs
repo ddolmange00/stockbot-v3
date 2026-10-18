@@ -11,13 +11,13 @@
 //!   and everything opened after it.
 //! * Text goes to every open fact (an `ix:exclude` hides it) and to the open capture (an explicit
 //!   member, a period date, the entity identifier, a unit measure).
-//! * Tag and attribute names compare lower case (Python `casefold` of the parser's `lower`;
-//!   SEC names are ASCII — module assumption of [`super::html`]).
+//! * Tag and attribute names compare as Python compares them: [`casefold`] of the parser's
+//!   lower case (`ſcale` is `scale`, `xbrli:ſtartDate` a start date).
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use super::html::{Handled, Handler, Raised, parse};
+use super::html::{Handled, Handler, Raised, casefold, parse};
 use crate::py_compat::py_strip;
 
 /// The inline XBRL namespaces (`_INLINE_NAMESPACES`).
@@ -167,7 +167,7 @@ struct Reader {
 fn attribute_map(attrs: &[(String, Option<String>)]) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::with_capacity(attrs.len());
     for (key, value) in attrs {
-        let key = key.to_lowercase();
+        let key = casefold(key);
         let value = value.clone().unwrap_or_default();
         match out.iter_mut().find(|(k, _)| *k == key) {
             Some(slot) => slot.1 = value,
@@ -192,7 +192,7 @@ impl Handler for Reader {
         line: usize,
         column: usize,
     ) -> Handled {
-        let name = tag.to_lowercase();
+        let name = casefold(tag);
         let attributes = attribute_map(attrs);
         let parent = self.stack.last().map(|(_, scope)| scope.clone());
         let declared: Vec<(&str, &str)> = attrs
@@ -323,7 +323,7 @@ impl Handler for Reader {
     }
 
     fn end(&mut self, tag: &str) -> Handled {
-        let name = tag.to_lowercase();
+        let name = casefold(tag);
         if let Some(index) = self.stack.iter().rposition(|(open, _)| *open == name) {
             self.stack.truncate(index);
         }
@@ -337,8 +337,7 @@ impl Handler for Reader {
                 && let Some(unit) = self.unit.as_mut()
             {
                 let measure = match value.split_once(':') {
-                    Some((prefix, local)) => match self.scan.namespaces.get(&prefix.to_lowercase())
-                    {
+                    Some((prefix, local)) => match self.scan.namespaces.get(&casefold(prefix)) {
                         Some(uri) if !uri.is_empty() => format!("{{{uri}}}{local}"),
                         _ => value.clone(),
                     },

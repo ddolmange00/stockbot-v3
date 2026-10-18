@@ -1448,6 +1448,104 @@ fn symbol_issuer_instruments(
     Ok(out.unbind())
 }
 
+/// `(provider 심볼, 시각)` 마다 **`known_at_ns` 에 알려진** 원장이 말하는 상장 상태 (T4.6, 2026-10-18).
+///
+/// 반환 = `queries` **순서 그대로**의 리스트, 각 항목 =
+/// `{"symbol", "at_ns", "state", "instrument_id", "venue", "valid_from_ns", "valid_to_ns",
+/// "evidence", "successors", "candidates", "reason"}`.
+///
+/// * `state` = `OPEN` · `CLOSED` · `CONTINUED`(같은 종목이 다른 티커로 이어진다 — 개명) ·
+///   `ENDED_UNSTATED`(창이 끝났지만 닫힘을 말하는 사건이 없다 — 이력 가져오기의 끝) · `AMBIGUOUS` · `UNKNOWN`
+///   (`stock_symbol::state::ListingState`). `CLOSED`·`CONTINUED` 만 "원장이 닫혔다고 말한다"이다.
+/// * `evidence` = 끝난 창을 낸 사건 `{"kind", "event_id", "revision", "source_id", "source_revision",
+///   "occurred_at_ns", "available_at_ns", "ingested_at_ns"}`, 없으면 `None`.
+/// * `successors` = `CONTINUED` 의 `[[symbol, venue, valid_from_ns], ...]`, `candidates` = `AMBIGUOUS` 의 id 들.
+///
+/// 사건은 `available_at_ns` 와 `ingested_at_ns` 가 둘 다 `known_at_ns` 이하일 때만 센다 — 그때 없던 닫힘을
+/// 과거 판단에 섞지 않는다. 판정은 오류가 아니라 값이다(`symbol_resolve` 와 같은 규칙). 커밋된 원장이 없으면
+/// `RuntimeError` — 호출자는 "닫힘을 판정하지 못했다"로 다뤄야 하고, 열린 것으로 읽으면 안 된다.
+#[pyfunction]
+#[pyo3(signature = (root, market, queries, *, provider, known_at_ns))]
+fn symbol_listing_states(
+    py: Python<'_>,
+    root: &str,
+    market: &str,
+    queries: Vec<(String, i64)>,
+    provider: &str,
+    known_at_ns: i64,
+) -> PyResult<Py<PyList>> {
+    let market = MarketId::from_code(market).map_err(arg_err)?;
+    let root_path = Path::new(root);
+    let master = py
+        .detach(|| stock_symbol::arrow_io::load_committed_cached(root_path, market))
+        .map_err(|err| PyRuntimeError::new_err(err.to_string()))?;
+    if master.events().is_empty() {
+        return Err(PyRuntimeError::new_err(format!(
+            "{root} 에 {} symbol master 가 커밋돼 있지 않다 — \
+             `stock-migrate symbols bootstrap --apply` 먼저",
+            market.code()
+        )));
+    }
+    let known = master.listings_known_at(provider, known_at_ns);
+    let out = PyList::empty(py);
+    for (symbol, at_ns) in &queries {
+        let state = known.state(symbol, *at_ns);
+        let item = PyDict::new(py);
+        item.set_item("symbol", symbol.as_str())?;
+        item.set_item("at_ns", *at_ns)?;
+        item.set_item("state", state.code())?;
+        let window = state.window();
+        item.set_item(
+            "instrument_id",
+            window.map(|w| w.instrument.as_str().to_string()),
+        )?;
+        item.set_item("venue", window.map(|w| w.venue.clone()))?;
+        item.set_item("valid_from_ns", window.map(|w| w.valid_from_ns))?;
+        item.set_item("valid_to_ns", window.and_then(|w| w.valid_to_ns))?;
+        match state.evidence() {
+            Some(evidence) => {
+                let entry = PyDict::new(py);
+                entry.set_item("kind", evidence.kind.code())?;
+                entry.set_item("event_id", evidence.event_id.as_str())?;
+                entry.set_item("revision", evidence.revision)?;
+                entry.set_item("source_id", evidence.source_id.as_str())?;
+                entry.set_item("source_revision", evidence.source_revision.as_str())?;
+                entry.set_item("occurred_at_ns", evidence.occurred_at_ns)?;
+                entry.set_item("available_at_ns", evidence.available_at_ns)?;
+                entry.set_item("ingested_at_ns", evidence.ingested_at_ns)?;
+                item.set_item("evidence", entry)?;
+            }
+            None => item.set_item("evidence", py.None())?,
+        }
+        let successors = PyList::empty(py);
+        let candidates = PyList::empty(py);
+        match &state {
+            stock_symbol::ListingState::Continued {
+                successors: next, ..
+            } => {
+                for successor in next {
+                    successors.append((
+                        successor.symbol.as_str(),
+                        successor.venue.as_str(),
+                        successor.valid_from_ns,
+                    ))?;
+                }
+            }
+            stock_symbol::ListingState::Ambiguous { instruments } => {
+                for instrument in instruments {
+                    candidates.append(instrument.as_str())?;
+                }
+            }
+            _ => {}
+        }
+        item.set_item("successors", successors)?;
+        item.set_item("candidates", candidates)?;
+        item.set_item("reason", state.reason(provider, symbol, *at_ns))?;
+        out.append(item)?;
+    }
+    Ok(out.unbind())
+}
+
 // ── canonical source 데이터셋 (S8 E-5c) ────────────────────────────────────
 
 /// `fundamentals`·`events`·`corporate_actions`·`relations` 결속: dataset → (schema 버전, 파티션 안 유일 키).
@@ -2776,5 +2874,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(record_capsule, m)?)?;
     m.add_function(wrap_pyfunction!(symbol_resolve, m)?)?;
     m.add_function(wrap_pyfunction!(symbol_issuer_instruments, m)?)?;
+    m.add_function(wrap_pyfunction!(symbol_listing_states, m)?)?;
     Ok(())
 }

@@ -15,12 +15,18 @@ use stock_analysis::company_us::earnings::{self, CalendarRead};
 use stock_analysis::company_us::price::{self, DayBar, UsCalendar};
 use stock_analysis::consensus::{ConsensusRow, Kind};
 use stock_data::screen::pyf::Ohlcv;
+use stock_analysis::company_us::companyfacts::{CAPITAL_TAGS, Facts, not_kept};
 use stock_analysis::company_us::research::{self, Component, nport_component_of};
+use stock_analysis::company_us::sec_list::Filing;
 use stock_analysis::company_us::short::{ShortInterestInputs, flow_from, interest_from};
 use stock_analysis::company_us::{
     Draft, Evidence, NO_CREDIT_BALANCE, NO_INVESTOR_FLOW, NO_SUPPLY, NOT_ASSEMBLED, Request,
-    finish, identity,
+    capital_quality, disclosures, equity_supply, finish, governance, identity, sector_official,
 };
+use stock_analysis::filing_findings::Company;
+use stock_analysis::sec_facts::FactRow;
+use stock_analysis::sec_filings::WindowRead;
+use stock_analysis::sec_schedule13;
 use stock_analysis::compute::piotroski_inputs;
 use stock_analysis::py_compat::PyValue;
 use stock_analysis::sec_13f::{FilingRow, HoldingRow, build};
@@ -157,8 +163,122 @@ fn rec_row(period: &str, metric: &str, value: f64) -> ConsensusRow {
     }
 }
 
+/// A filing of AAPL's list (`sec_filings.v1` as `sec_list` reads it).
+fn sec_filing(
+    accession: &str,
+    form: &str,
+    filed: &str,
+    accepted: &str,
+    items: &[&str],
+    document: &str,
+) -> Filing {
+    let accepted_ns = chrono::DateTime::parse_from_rfc3339(accepted)
+        .expect("an instant")
+        .timestamp_nanos_opt()
+        .expect("in range");
+    Filing {
+        accession: accession.into(),
+        form: form.into(),
+        filed_date: filed.into(),
+        filing_day: day(filed),
+        accepted_ns,
+        accepted_at: stock_analysis::py_compat::isoformat_utc(accepted_ns),
+        report_date: None,
+        primary_document: document.into(),
+        items: items.iter().map(|s| (*s).to_string()).collect(),
+        archive_url: format!(
+            "https://www.sec.gov/Archives/edgar/data/320193/{}/{document}",
+            accession.replace('-', "")
+        ),
+    }
+}
+
+/// A `sec_facts.v1` fact of AAPL.
+fn sec_fact(
+    tag: &str,
+    unit: &str,
+    start: &str,
+    end: &str,
+    value: f64,
+    filed: &str,
+    accn: &str,
+) -> FactRow {
+    FactRow {
+        instrument_id: "AAPL".into(),
+        cik: 320_193,
+        taxonomy: "us-gaap".into(),
+        tag: tag.into(),
+        unit: unit.into(),
+        start: Some(day(start)),
+        end: day(end),
+        value,
+        fy: None,
+        fp: None,
+        form: "10-K".into(),
+        filed: day(filed),
+        accn: accn.into(),
+        frame: None,
+        fetched_at_ns: 0,
+    }
+}
+
+/// AAPL's companyfacts of the fixed draft: the fiscal calendar (net income), R&D, capex,
+/// buybacks, the EPS denominators.
+fn facts_rows() -> Vec<FactRow> {
+    let (fy25, fy24, q2) = (
+        ("2024-09-29", "2025-09-27", "2025-10-31", "0000320193-25-000079"),
+        ("2023-10-01", "2024-09-28", "2024-11-01", "0000320193-24-000123"),
+        ("2025-12-28", "2026-03-28", "2026-05-01", "0000320193-26-000013"),
+    );
+    let mut rows = Vec::new();
+    for ((start, end, filed, accn), ni, rd, capex, buyback, basic, diluted) in [
+        (fy25, 112.0e9, 34.5e9, 12.7e9, 90.7e9, 14.95e9, 15.0e9),
+        (fy24, 93.7e9, 31.4e9, 9.4e9, 94.9e9, 15.34e9, 15.41e9),
+        (q2, 23.4e9, 8.9e9, 3.1e9, 24.0e9, 14.8e9, 14.84e9),
+    ] {
+        for (tag, unit, value) in [
+            ("NetIncomeLoss", "USD", ni),
+            ("ResearchAndDevelopmentExpense", "USD", rd),
+            ("PaymentsToAcquirePropertyPlantAndEquipment", "USD", capex),
+            ("PaymentsForRepurchaseOfCommonStock", "USD", buyback),
+            ("WeightedAverageNumberOfSharesOutstandingBasic", "shares", basic),
+            ("WeightedAverageNumberOfDilutedSharesOutstanding", "shares", diluted),
+        ] {
+            rows.push(sec_fact(tag, unit, start, end, value, filed, accn));
+        }
+    }
+    rows
+}
+
+/// A Form 4 of AAPL: the CEO's open-market sale and a grant (the grant is not an insider row).
+const FORM4_XML: &str = r#"<?xml version="1.0"?><ownershipDocument>
+<reportingOwner><reportingOwnerId><rptOwnerName>COOK TIMOTHY D</rptOwnerName></reportingOwnerId>
+<reportingOwnerRelationship><isDirector>1</isDirector><isOfficer>1</isOfficer><officerTitle>Chief Executive Officer</officerTitle></reportingOwnerRelationship></reportingOwner>
+<nonDerivativeTable>
+<nonDerivativeTransaction><securityTitle><value>Common Stock</value></securityTitle><transactionDate><value>2026-10-01</value></transactionDate>
+<transactionCoding><transactionCode>S</transactionCode></transactionCoding>
+<transactionAmounts><transactionShares><value>129963</value></transactionShares><transactionPricePerShare><value>255.12</value></transactionPricePerShare>
+<transactionAcquiredDisposedCode><value>D</value></transactionAcquiredDisposedCode></transactionAmounts>
+<postTransactionAmounts><sharesOwnedFollowingTransaction><value>3280295</value></sharesOwnedFollowingTransaction></postTransactionAmounts>
+<ownershipNature><directOrIndirectOwnership><value>D</value></directOrIndirectOwnership></ownershipNature></nonDerivativeTransaction>
+<nonDerivativeTransaction><securityTitle><value>Common Stock</value></securityTitle><transactionDate><value>2026-10-01</value></transactionDate>
+<transactionCoding><transactionCode>M</transactionCode></transactionCoding>
+<transactionAmounts><transactionShares><value>200000</value></transactionShares><transactionAcquiredDisposedCode><value>A</value></transactionAcquiredDisposedCode></transactionAmounts>
+<ownershipNature><directOrIndirectOwnership><value>D</value></directOrIndirectOwnership></ownershipNature></nonDerivativeTransaction>
+</nonDerivativeTable></ownershipDocument>"#;
+
+/// A structured Schedule 13G whose subject is AAPL.
+const SCHEDULE_13G_XML: &str = r#"<?xml version="1.0"?><edgarSubmission xmlns="http://www.sec.gov/edgar/schedule13g">
+<formData><coverPageHeader><securitiesClassTitle>Common Stock</securitiesClassTitle>
+<eventDateRequiresFilingThisStatement>12/31/2025</eventDateRequiresFilingThisStatement>
+<issuerInfo><issuerCik>0000320193</issuerCik><issuerCusip>037833100</issuerCusip></issuerInfo></coverPageHeader>
+<coverPageHeaderReportingPersonDetails><reportingPersonName>THE VANGUARD GROUP, INC.</reportingPersonName>
+<reportingPersonBeneficiallyOwnedAggregateNumberOfShares>1393940000</reportingPersonBeneficiallyOwnedAggregateNumberOfShares>
+<classPercent>9.36</classPercent><soleVotingPower>0</soleVotingPower><sharedVotingPower>19500000</sharedVotingPower>
+<soleDispositivePower>1325000000</soleDispositivePower><sharedDispositivePower>68940000</sharedDispositivePower>
+</coverPageHeaderReportingPersonDetails></formData></edgarSubmission>"#;
+
 fn draft(request: &Request) -> Draft {
-    let pending = |s: &'static str| Evidence::unsupported(s, NOT_ASSEMBLED);
     // price_bars, market_snapshot, technicals, derived_metrics (no M1 in the lake)
     let (bars, bench) = price_inputs();
     let mut no_minutes =
@@ -363,22 +483,123 @@ fn draft(request: &Request) -> Draft {
         prices.pinned.as_ref().map(|(id, bars)| (id.as_str(), bars.as_slice())),
     );
     assert_eq!(history.health, "LIVE");
+    // capital_quality, equity_supply, sector_official (segment_facts: T4.1-C)
+    let facts = Facts::of_rows(&facts_rows(), "AAPL", request.cutoff_ns).expect("facts");
+    let capital = capital_quality::from_facts(request, &facts, &periods);
+    let shelf = sec_filing(
+        "0001193125-26-200001",
+        "424B5",
+        "2026-05-04",
+        "2026-05-04T21:15:07.000Z",
+        &[],
+        "d424b5.htm",
+    );
+    let fresh = WindowRead::Read {
+        read_at_ns: request.cutoff_ns - 86_400_000_000_000,
+    };
+    let shelf_text = "<html><body><p>Apple Inc. may offer and sell shares of its common stock from time to \
+                      time through an at-the-market offering program.</p></body></html>";
+    let supply = equity_supply::from_filings(request, 320_193, &[(&shelf, Ok(shelf_text))], &fresh);
+    let official = sector_official::from_rows(
+        request,
+        Some("Technology"),
+        Some("Computer Manufacturing"),
+        &[],
+    );
     let components: Vec<Component> = research::KEYS
         .iter()
         .map(|key| match *key {
             "fails_to_deliver" => ftd.clone(),
             "fund_holdings" => nport.clone(),
             "earnings_history" => history.clone(),
+            "capital_quality" => capital.clone(),
+            "equity_supply" => supply.clone(),
+            "sector_official" => official.clone(),
             other => Component::unavailable(other, NOT_ASSEMBLED, false),
         })
         .collect();
     let us_research = research::section(request, components).expect("research");
+    // governance: a Form 4 the cache keeps, a 13G, the capital observations
+    let form4 = sec_filing(
+        "0000320193-26-000101",
+        "4",
+        "2026-10-03",
+        "2026-10-03T22:31:05.000Z",
+        &[],
+        "wk-form4_1759530000.xml",
+    );
+    // The 13G as T4.1-A parses it (`sec_schedule13::parse`) and chains it.
+    let (status, holding) = sec_schedule13::parse(SCHEDULE_13G_XML);
+    assert_eq!(status, sec_schedule13::Status::Parsed);
+    let holder = sec_schedule13::Holder {
+        accession: "0000102909-26-000477".into(),
+        form: "SCHEDULE 13G".into(),
+        filing_date: day("2026-02-12"),
+        available_at_ns: 1_770_930_000_000_000_000,
+        reporter: holding.reporter.clone().expect("reporter"),
+        holding,
+    };
+    let governance = governance::section(
+        request,
+        &governance::Sources {
+            cik: 320_193,
+            form4_list: fresh.clone(),
+            form4: vec![(form4, governance::Xml::Kept(FORM4_XML.into()))],
+            holders: governance::Holders {
+                chained: sec_schedule13::Chained {
+                    holders: vec![holder],
+                    ..sec_schedule13::Chained::default()
+                },
+                window: 1,
+                list: fresh.clone(),
+                causes: Vec::new(),
+            },
+            facts: Some(facts),
+        },
+    );
+    // disclosures: an 8-K read with its EX-99, a 10-Q past the read budget
+    let eight_k = sec_filing(
+        "0000320193-25-000077",
+        "8-K",
+        "2025-10-30",
+        "2025-10-30T20:30:28.000Z",
+        &["2.02", "9.01"],
+        "aapl-20251030.htm",
+    );
+    let ten_q = sec_filing(
+        "0000320193-26-000013",
+        "10-Q",
+        "2026-05-01",
+        "2026-05-01T20:01:33.000Z",
+        &[],
+        "aapl-20260328.htm",
+    );
+    // The 8-K's text as `FilingDocuments::combined` joins it: the primary, then its EX-99.
+    let release = "<html><body><p>Item 2.02 Results of Operations and Financial Condition</p>\
+                   <p>On October 30, 2025, Apple Inc. issued a press release regarding its financial results for its \
+                   fourth fiscal quarter ended September 27, 2025.</p>\
+                   <p>Item 9.01 Financial Statements and Exhibits</p><p>Exhibit 99.1 Press release issued by Apple Inc. \
+                   on October 30, 2025.</p></body></html>\n\
+                   <h6>[EXHIBIT a8-kex991q4202509272025.htm]</h6>\n\
+                   <html><body><p>Apple reported quarterly revenue of $102.5 billion. The Company's cash and cash \
+                   equivalents and marketable securities provide ample liquidity.</p><table><tr><td>Net sales</td>\
+                   <td>$102,466</td></tr></table></body></html>";
+    let reads = vec![
+        (&eight_k, disclosures::Read::Parsed(release.into())),
+        (&ten_q, disclosures::Read::Status("NOT_REQUESTED")),
+    ];
+    let company = Company {
+        sector: Some("Technology"),
+        industry: Some("Computer Manufacturing"),
+        market_cap_usd: Some(3_512_000_000_000.0),
+    };
+    let disclosed = disclosures::section(request, &reads, &company, &[], &fresh);
     Draft {
         sections: vec![
             identity_evidence,
             business.evidence,
             fundamentals,
-            pending("disclosures"),
+            disclosed.evidence,
             prices.price_evidence,
             news_evidence,
             Evidence::unsupported("ownership", NO_SUPPLY),
@@ -387,7 +608,7 @@ fn draft(request: &Request) -> Draft {
             Evidence::unsupported("investor_flow", NO_INVESTOR_FLOW),
             flow.evidence,
             prices.derived_evidence,
-            pending("governance"),
+            governance.evidence,
             Evidence::unsupported("credit_balance", NO_CREDIT_BALANCE),
             inst,
             upcoming.evidence,
@@ -396,7 +617,7 @@ fn draft(request: &Request) -> Draft {
         identity,
         business_facts: business.payload.as_list().expect("facts").to_vec(),
         financial_periods: periods,
-        disclosures: Vec::new(),
+        disclosures: disclosed.payload.as_list().expect("rows").to_vec(),
         market_snapshot: prices.market_snapshot,
         supply_snapshot: None,
         short_interest: Some(short.payload),
@@ -408,7 +629,7 @@ fn draft(request: &Request) -> Draft {
         derived_metrics: prices.derived_metrics,
         piotroski,
         piotroski_blank: None,
-        governance: None,
+        governance: Some(governance.payload),
         credit_balance: None,
         institutional_ownership: Some(inst_payload),
         upcoming_earnings: Some(upcoming.payload),
@@ -454,7 +675,14 @@ fn the_document_of_a_fixed_draft_is_the_golden() {
         &format!("{}\n", serde_json::to_string_pretty(&closes).expect("json")),
     );
     assert!(!done.not_assembled.contains(&"price_bars".to_string()));
-    assert!(done.not_assembled.contains(&"disclosures".to_string()));
+    assert!(!done.not_assembled.contains(&"disclosures".to_string()));
+    assert!(!done.not_assembled.contains(&"governance.major_holders".to_string()));
+    assert!(!done.not_assembled.contains(&"us_research.equity_supply".to_string()));
+    assert!(!done.not_assembled.contains(&"us_research.sector_official".to_string()));
+    // Until sec_facts keeps the EPS-denominator and repurchase-share tags (T4.1-A), governance and
+    // capital_quality say they are pending.
+    let tags_waiting = !not_kept(&CAPITAL_TAGS).is_empty();
+    assert_eq!(done.not_assembled.contains(&"governance".to_string()), tags_waiting);
     assert!(!done.not_assembled.contains(&"business".to_string()));
     assert!(!done.not_assembled.contains(&"news".to_string()));
     assert!(!done.not_assembled.contains(&"us_research.earnings_history".to_string()));

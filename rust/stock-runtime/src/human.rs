@@ -1073,9 +1073,14 @@ fn tp_line(
 
 /// `ORDER_MODIFY` (§9-3): a new total above what has filled and/or a new limit price of a
 /// `LIMIT` order, at the order's scales — and something must change — with the popup's amount
-/// confirmation of the corrected amount (`confirm_high_value`, lead 6e 10-15).
+/// confirmation of the corrected amount (`confirm_high_value`, lead 6e 10-15). A `MARKET` order
+/// is not corrected at all (T2.6, lead): a correction is a cancel and a new order of the same
+/// type, so it would make a new `MARKET` order — the person cancels it and places a limit.
 fn modify(request: &HumanRequest, order: &OrderControl) -> Result<HumanEffect, &'static str> {
     only_keys(request, &["qty", "limit_price", "confirm_high_value"])?;
+    if order.order_type == HumanOrderType::Market {
+        return Err("a MARKET order is not corrected since T2.6: cancel it and place a limit");
+    }
     let quantity = amount(request, "qty")?;
     if order.take_profit && quantity.is_some() {
         return Err(

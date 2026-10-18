@@ -456,8 +456,9 @@ const AUDIT_LABELS: [&str; 8] = [
 ];
 
 /// `_assess_evidence(category, text, evidence_basis=...)`: (category, confirmation, direction,
-/// adverse risk). Absence of proof stays `UNKNOWN`.
-fn assess_evidence(
+/// adverse risk). Absence of proof stays `UNKNOWN`. The extraction half
+/// (`crate::filing_findings::build_filing_findings`) assesses each finding with it.
+pub fn assess_evidence(
     category: &str,
     text: &str,
     evidence_basis: Option<&str>,

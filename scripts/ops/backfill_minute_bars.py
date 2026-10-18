@@ -57,10 +57,40 @@ US = 종목마다 최신부터 거슬러 연장 시간 포함 하루 ≈ 8쪽(``
 **구조적으로 분봉이 없는 날(리드 2026-10-07)** — 그 세션의 일봉 보드가 lake 에 있을 때만(그날 일봉 종목 ≥
 :data:`BOARD_MIN_INSTRUMENTS`; 국장 일봉은 다음 날 아침에 들어오므로 저녁 정기 실행의 그날은 판정하지 않고 지금처럼
 부른다) 그날 일봉으로 판정해 부르지 않는다: 일봉이 없거나 거래량 0 이면 그 종목의 첫 일봉(창 앞
-:data:`LISTING_LOOKBACK_DAYS` 일부터) 전 = ``structural_prelisting``(상장 전), 그 밖 = ``structural_no_trade``(거래정지·
-무거래). 둘은 요약에 따로 세고 종료코드를 바꾸지 않는다. 일봉 거래량 > 0 인데 분봉을 끝까지 받지 못한 날 =
-``incomplete``(진짜 결손) — 이것만 종료코드 4 다. 2026-10-07 실측: 1,500종목 × 30세션의 불완전 557 이 모두 상장 전·거래정지·
+:data:`LISTING_LOOKBACK_DAYS` 일부터) 전 = ``structural_prelisting``(상장 전), 그 밖에 일봉이 거래량 0 봉이거나
+``NO_TRADE`` 를 말하면 = ``structural_no_trade``(거래정지·무거래), 일봉이 봉도 ``NO_TRADE`` 도 말하지 않으면(국장 = KRX 보드
+전체가 그 종목을 싣지 않은 날 — 상장폐지·정리매매 끝·상장 정지, `stockcore.bars_day_states` 의 ``missing``) =
+``structural_off_board``(T4.6 2026-10-18: 10-07 196490 · 10-12 005030·472230·473050 · 10-13 469900 · 10-15 005110 이
+그 꼴 — 그날부터 보드에 없다, 전에는 거래정지와 한 칸이었다).
+셋은 요약에 따로 세고 종료코드를 바꾸지 않는다. 일봉 거래량 > 0 인데 분봉을 끝까지 받지 못한 날 =
+``incomplete``(진짜 결손) — 종료코드 4 다. 2026-10-07 실측: 1,500종목 × 30세션의 불완전 557 이 모두 상장 전·거래정지·
 무거래였다(진짜 결손 0).
+
+**닫힌 종목(T4.6, 2026-10-18)** — 고른 목록(월 판본 유니버스 등)은 그 뒤 닫힌 종목을 담고 있다(@2026-10-06 판본의
+QRVO·BLFS·WBD·PSKY·CCO). 그래서 고른 종목 × 창의 세션마다 커밋된 symbol master(``--symbol-master``, 기본 = ``--lake-root``)를
+**이 실행 시작 시각에 알려진 대로**(사건의 ``available_at``·``ingested_at`` ≤ 시작, `stockcore.symbol_listing_states`)
+그 세션 마감 직전 시각에 묻는다. ``CLOSED``(폐지 사건으로 닫힘 — SEC 8-K·Form 25·명부 이틀 부재·KRX 보드 등장 원장)와
+``CONTINUED``(같은 종목이 다른 티커로 이어짐 — PSKY → SKYD)는 부르지 않고 ``closed`` 로 세며 근거(사건 종류·원천·
+``available_at``)를 ``closed_evidence`` 에 남긴다 — 종료코드를 바꾸지 않는다. 후속 티커는 부르지 않는다(유니버스가 고른 것은
+옛 티커다 — 판본의 몫). 명부(``us_universe_master.json``)에 KIS 거래소가 없는 종목은 창의 모든 세션이 닫혔으면
+``closed`` 이고, 닫히지 않은 세션마다 원장이 ``OPEN`` 이며 그 상장소의 KIS 코드가 하나로 정해지면(명부와 같은 표
+`stockbot_io.universe.kis_excd_of_master_venue` — TXSE = ``AMS``, BATS·ARCA 는 실측 확인 종목만) **원장의 상장소로
+부른다**(``master_venues`` — 명부 필터가 바뀌어 빠졌거나 명부의 상장소 표기가 표 밖인데 원장은 상장소를 아는 종목;
+2026-10-08 TCBI NAS→TXSE 이전 날의 ``unsupported`` 가 그 꼴이었다). 그 밖은 지금처럼
+``unsupported``(종료코드 4)이고 원장의 말(``ENDED_UNSTATED`` · ``UNKNOWN`` · 코드 없는 상장소 · 창 안에서 코드가 갈림 …)을
+``unsupported_states`` 에 남긴다. 원장을 읽지 못하면 아무것도 닫혔다고 하지 않고 원장의 상장소로도 부르지 않는다(로그 +
+요약 ``listing_states``) — 모름을 열림이나 닫힘으로 바꾸지 않는다.
+
+**판정 보류(T4.6, 2026-10-18)** — 그날 일봉 보드가 아직 lake 에 없는데(국장 저녁 정기 실행 — 보드는 다음 날 08:15)
+원천이 그날 행을 하나도 주지 않은 종목·날(``SOURCE_EMPTY``·``SOURCE_NO_ROWS_FOR_DAY``, 결손 장부의 ``SOURCE_PENDING_RECHECK``)은
+거래정지인지 결손인지 아직 판정할 수 없다. 그것은 ``incomplete`` 가 아니라 ``pending_judgement`` 로 세고 종료코드를
+바꾸지 않으며, 장부에 ``deferred`` 로 적어 다음 거래일 09:35 재확인(``--recheck-incomplete``, `bin/minute-kr-recheck.cmd`)이
+보드로 판정한다: 거래정지·보드 밖·상장 전 = 장부 원인 ``STRUCTURAL_*``(종료코드 0) · 닫힌 종목 = ``LISTING_CLOSED`` ·
+끝까지 받음 = ``SOURCE_LATE_FILL`` · 그날 거래했는데 아직 없음 = ``SOURCE_PERMANENT_GAP``(``incomplete``, 종료코드 4).
+재확인 시각이 지났는데 어느 실행도 판정하지 않은 보류 항목은 그 뒤 첫 실행이 ``RECHECK_MISSED`` 로 닫고 한 번 종료코드
+4 로 드러낸다(``recheck_missed``) — 재확인이 돌지 않아도 결손이 숨지 않는다. ``PAGE_LIMIT`` 처럼 수집 쪽 사유, 보드가 있는
+날의 결손은 보류하지 않는다(그날 바로 4). 2026-10-07~16 저녁 실측: 결손 22 종목·날(하루 2~5)이 모두 다음 날 보드에서
+``NO_TRADE``(16) 이거나 보드 밖(6)이었다.
 
 **원주가 대조(SB-43, 리드 2026-10-13)** — KIS 분봉 이력(``FHKST03010230``)에는 수정/원주가 선택이 없어서, 나중에
 분할·병합이 있었던 종목의 지난 날을 받으면 받는 시점 기준 수정가가 온다(2026-10-05 백필: 004920 08-21 9,240 vs KRX 924).
@@ -71,9 +101,11 @@ US = 종목마다 최신부터 거슬러 연장 시간 포함 하루 ≈ 8쪽(``
 `scripts/ops/repair_minute_basis.py`.
 
 잠금 = ``<state-dir>/backfill_minute.<M>.lock``. 로그 = ``<state-dir>/logs/backfill_minute/<M>-<실행일>.log``.
-종료코드: 0 = 고른 종목·날을 모두 받았거나 이미 있거나 구조적으로 없다 · 2 = provider(처음 연속 실패 = 자격·네트워크) ·
-3 = lake · 4 = 남은 종목·날(호출 실패·반쪽 하루·판정 못 한 날의 거래 없음·깊이 밖이라 장전/장후를 끝까지 못 받음 —
-그날 장후가 아직 끝나지 않은 것은 남은 것이 아니라 다음 실행의 몫이다) · 1 = 사용법·달력·잠금·자격 파일.
+종료코드: 0 = 고른 종목·날을 모두 받았거나 이미 있거나 구조적으로 없거나(상장 전·거래정지·보드 밖) 원장이 닫혔다고
+말하거나 다음 재확인으로 판정을 미뤘다 · 2 = provider(처음 연속 실패 = 자격·네트워크) · 3 = lake · 4 = 진짜 이상만 —
+남은 종목·날(호출 실패·반쪽 하루·거래한 날의 분봉 없음·깊이 밖이라 장전/장후를 끝까지 못 받음 — 그날 장후가 아직
+끝나지 않은 것은 남은 것이 아니라 다음 실행의 몫이다)·원주가 대조 실패·명부에도 원장에도 쓸 수 있는 거래소가 없는
+종목·판정 시각이 지나도록 판정되지 않은 보류 · 1 = 사용법·달력·잠금·자격 파일.
 판단 권한 0. 예약 작업을 등록하지 않는다.
 """
 
@@ -131,6 +163,7 @@ from stockbot_io.providers.kis_minute import (  # noqa: E402
 )
 from stockbot_io.universe import (  # noqa: E402
     UniverseError,
+    kis_excd_of_master_venue,
     load_benchmarks,
     load_reference_etfs,
     resolve_universe_path,
@@ -149,6 +182,10 @@ _SEVERITY = {EXIT_LAKE: 3, EXIT_PROVIDER: 2, EXIT_PARTIAL: 1, EXIT_OK: 0}
 ABORT_AFTER_FAILURES = 5
 #: 원주가 대조의 기준 일봉 원천(SB-43) — 시장별. US 는 원주가 일봉 원천이 정해지지 않아 대조하지 않는다([U]).
 RAW_DAILY_SOURCES = {"KR": frozenset({"krx_openapi"})}
+#: 원장이 "그 세션에 이 티커는 상장돼 있지 않다"고 말하는 상태(`stock_symbol::state::ListingState::is_closed`).
+CLOSED_STATES = frozenset({"CLOSED", "CONTINUED"})
+#: symbol master 에 분봉 원천의 티커를 묻는 provider id(KIS 명명 — 원장의 listing 창이 이 provider 다).
+SYMBOL_PROVIDER = "kis"
 
 
 def raw_daily_refs(lake_root: Path, market: str, day: date) -> dict[str, tuple[int, int, int, int]]:
@@ -240,6 +277,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-extended",
         action="store_true",
         help="장전·장후 분봉(bars_ext)을 받지도 쓰지도 않는다(정규장만)",
+    )
+    parser.add_argument(
+        "--symbol-master",
+        default=None,
+        help="닫힌 종목을 묻는 symbol master 의 lake 루트(생략 = --lake-root)",
+    )
+    parser.add_argument(
+        "--symbol-provider",
+        default=SYMBOL_PROVIDER,
+        help=f"symbol master 의 listing provider id(기본 {SYMBOL_PROVIDER})",
     )
     add_gc_arguments(parser)
     return parser
@@ -373,6 +420,10 @@ class DailyPresence:
         self.first: dict[str, date] = {}
         #: (종목, 날) → 일봉 거래량.
         self.volume: dict[tuple[str, date], int] = {}
+        #: 보드가 있는 날, 일봉이 봉도 ``NO_TRADE`` 도 말하지 않은 (종목, 날) — `stockcore.bars_day_states` 의 ``missing``.
+        self.unstated: set[tuple[str, date]] = set()
+        #: 그 진술을 읽지 못한 사유(읽었으면 None) — 못 읽으면 보드 밖을 거래정지와 가르지 않는다.
+        self.unstated_error: str | None = None
         if panel is None:
             return
         count: dict[date, int] = {}
@@ -386,22 +437,58 @@ class DailyPresence:
         self.board = {day for day, n in count.items() if n >= BOARD_MIN_INSTRUMENTS}
 
     def structural(self, symbol: str, day: date) -> str | None:
-        """``structural_prelisting`` · ``structural_no_trade`` · ``None``(보드가 없어 판정 못 함, 또는 거래한 날)."""
+        """``structural_prelisting`` · ``structural_no_trade`` · ``structural_off_board`` · ``None``(보드가 없어 판정
+        못 함, 또는 거래한 날)."""
         if day not in self.board or self.volume.get((symbol, day), 0) > 0:
             return None
         first = self.first.get(symbol)
         if first is not None and day < first:
             return "structural_prelisting"
+        if (symbol, day) not in self.volume and (symbol, day) in self.unstated:
+            return "structural_off_board"
         return "structural_no_trade"
 
 
-def daily_presence(lake_root: Path, market: str, window: Sequence[date]) -> DailyPresence:
-    """창(과 그 앞 :data:`LISTING_LOOKBACK_DAYS`)의 일봉 — 읽지 못하면 아무것도 판정하지 않는다(지금처럼 부른다)."""
+#: :meth:`DailyPresence.structural` 의 세 갈래 → 결손 장부의 원인 코드(보류한 날을 보드가 판정했을 때).
+STRUCTURAL_CAUSES = {
+    "structural_prelisting": "STRUCTURAL_PRELISTING",
+    "structural_no_trade": "STRUCTURAL_NO_TRADE",
+    "structural_off_board": "STRUCTURAL_OFF_BOARD",
+}
+
+
+def daily_presence(
+    lake_root: Path,
+    market: str,
+    window: Sequence[date],
+    symbols: Sequence[str] = (),
+    labels: Mapping[date, int] | None = None,
+) -> DailyPresence:
+    """창(과 그 앞 :data:`LISTING_LOOKBACK_DAYS`)의 일봉 — 읽지 못하면 아무것도 판정하지 않는다(지금처럼 부른다).
+
+    보드가 있는 날의 ``symbols`` 중 일봉이 봉도 ``NO_TRADE`` 도 말하지 않은 종목은 `stockcore.bars_day_states`
+    (``expected`` = ``symbols``)가 Rust 에서 월 파티션을 한 번씩 읽어 준다. `labels` = 날 → 그날 봉 시각 표지(키가 아니다 —
+    ``scan::day_states`` 는 행의 현지 날로 센다)."""
     start = window[0] - timedelta(days=LISTING_LOOKBACK_DAYS)
     panel = call_kernel(
         stockcore.bars_daily_panel, str(lake_root), market, start.isoformat(), window[-1].isoformat()
     )
-    return DailyPresence(panel)
+    presence = DailyPresence(panel)
+    days = [day for day in window if day in presence.board]
+    if not days or not symbols:
+        return presence
+    try:
+        states = stockcore.bars_day_states(
+            str(lake_root), market, [(day.isoformat(), int((labels or {}).get(day, 0))) for day in days],
+            expected=sorted(set(symbols)),
+        )  # fmt: skip
+    except (RuntimeError, ValueError) as exc:
+        presence.unstated_error = f"{type(exc).__name__}: {exc}"
+        return presence
+    for day, (present, missing, _bench) in zip(days, states, strict=True):
+        if present:
+            presence.unstated.update((str(symbol), day) for symbol in missing)
+    return presence
 
 
 def held_symbols(lake_root: Path, market: str, day: date) -> set[str]:
@@ -415,6 +502,13 @@ def held_symbols(lake_root: Path, market: str, day: date) -> set[str]:
 CAUSE_PENDING = "SOURCE_PENDING_RECHECK"
 CAUSE_LATE_FILL = "SOURCE_LATE_FILL"
 CAUSE_PERMANENT = "SOURCE_PERMANENT_GAP"
+#: 보류(``deferred``)한 날을 원장이 닫혔다고 말해 판정한 원인(T4.6) — 보드가 판정한 것은 :data:`STRUCTURAL_CAUSES`.
+CAUSE_CLOSED = "LISTING_CLOSED"
+#: 보류한 날의 재확인 시각이 지났는데 어느 실행도 판정하지 않았다(T4.6) — 그 뒤 첫 실행이 닫고 한 번 4 로 드러낸다.
+CAUSE_MISSED = "RECHECK_MISSED"
+#: 보드가 오기 전이라 판정을 미룰 수 있는 원천 사유 — 원천이 그날 행을 하나도 주지 않았다(거래정지의 꼴이기도 하다).
+#: ``PAGE_LIMIT``(쪽 상한)·``NOT_REACHED_OPEN`` 은 수집 쪽 사유라 미루지 않는다.
+DEFERRABLE_REASONS = frozenset({"SOURCE_EMPTY", "SOURCE_NO_ROWS_FOR_DAY"})
 #: 다음 거래일의 이 현지 시각 뒤에도 결손이면 영구로 본다.
 RECHECK_AT = (9, 35)
 #: 판정이 끝난 항목을 장부에 두는 날수.
@@ -456,6 +550,35 @@ class IncompleteLedger:
             entry["cause"], entry["resolved_at_ns"] = CAUSE_PERMANENT, at_ns
         return str(entry["cause"])
 
+    def defer(self, symbol: str, day: date) -> None:
+        """이번 실행이 이 판정 전 항목을 결손으로 세지 않고 재확인에 맡겼다(모듈 문서 "판정 보류")."""
+        self.entries[f"{symbol}:{day.isoformat()}"]["deferred"] = True
+
+    def judge(self, symbol: str, day: date, cause: str, at_ns: int, detail: str) -> bool:
+        """판정 전 항목을 분봉 호출 없이 판정한다(보드 = :data:`STRUCTURAL_CAUSES` · 원장 = :data:`CAUSE_CLOSED`).
+        판정 전 항목이 없으면 아무것도 하지 않고 `False`."""
+        entry = self.entries.get(f"{symbol}:{day.isoformat()}")
+        if entry is None or entry["cause"] != CAUSE_PENDING:
+            return False
+        entry["runs"].append([at_ns, cause])
+        entry["cause"], entry["resolved_at_ns"], entry["judged_by"] = cause, at_ns, detail
+        return True
+
+    def close_missed(self, now_ns: int, due_ns: Callable[[date], int]) -> list[str]:
+        """재확인 시각(`due_ns(날)`)이 지났는데 아직 판정 전인 **보류** 항목을 :data:`CAUSE_MISSED` 로 닫고 그 키를 돌려준다.
+
+        보류하지 않은 판정 전 항목(그 실행이 이미 결손으로 세어 4 를 낸 것)은 그대로 둔다 — 다시 세면 같은 결손이 날마다 4 가
+        된다."""
+        missed: list[str] = []
+        for key, entry in sorted(self.entries.items()):
+            if entry["cause"] != CAUSE_PENDING or not entry.get("deferred"):
+                continue
+            if now_ns >= due_ns(date.fromisoformat(key.rsplit(":", 1)[1])):
+                entry["runs"].append([now_ns, CAUSE_MISSED])
+                entry["cause"], entry["resolved_at_ns"] = CAUSE_MISSED, now_ns
+                missed.append(key)
+        return missed
+
     def save(self, now_ns: int) -> None:
         keep_from = now_ns - LEDGER_KEEP_DAYS * 86_400 * 1_000_000_000
         self.entries = {
@@ -465,6 +588,45 @@ class IncompleteLedger:
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps({"entries": self.entries}, ensure_ascii=False, indent=1), encoding="utf-8")
         os.replace(tmp, self.path)
+
+
+def listing_states(
+    master_root: Path,
+    market: str,
+    symbols: Sequence[str],
+    window: Sequence[date],
+    instants: Mapping[date, int],
+    provider: str,
+    known_at_ns: int,
+) -> dict[tuple[str, date], dict[str, Any]]:
+    """`(종목, 날)` → 그 세션 `instants[날]` 의 원장 판정, `known_at_ns` 에 알려진 대로(모듈 문서 "닫힌 종목").
+
+    판정 규칙은 Rust 다(`stock_symbol::state`, `stockcore.symbol_listing_states`) — 여기서는 묻고 짝지을 뿐이다.
+    원장을 읽지 못하면 `RuntimeError`/`ValueError` 를 그대로 올린다(호출자는 아무것도 닫혔다고 하지 않는다)."""
+    keys = [(symbol, day) for symbol in symbols for day in window]
+    if not keys:
+        return {}
+    verdicts = stockcore.symbol_listing_states(
+        str(master_root), market, [(symbol, int(instants[day])) for symbol, day in keys],
+        provider=provider, known_at_ns=int(known_at_ns),
+    )  # fmt: skip
+    return dict(zip(keys, verdicts, strict=True))
+
+
+def closed_summary(verdict: Mapping[str, Any]) -> dict[str, Any]:
+    """요약의 ``closed_evidence`` 한 종목 — 상태·창·닫은 사건의 원천과 `available_at`(PIT)."""
+    evidence = verdict.get("evidence") or {}
+    return {
+        "state": verdict["state"],
+        "instrument_id": verdict.get("instrument_id"),
+        "venue": verdict.get("venue"),
+        "valid_to_ns": verdict.get("valid_to_ns"),
+        "kind": evidence.get("kind"),
+        "source_id": evidence.get("source_id"),
+        "source_revision": evidence.get("source_revision"),
+        "available_at_ns": evidence.get("available_at_ns"),
+        "successors": [f"{item[0]}@{item[1]}" for item in verdict.get("successors") or []],
+    }
 
 
 def recheck_ns(market: str, day: date, calendar) -> int:
@@ -602,6 +764,7 @@ def main(
         return EXIT_PARTIAL if unsupported else EXIT_OK
 
     venues: dict[str, str] = {}
+    no_venue: list[str] = []
     if market == "US":
         roster_path = Path(args.roster) if args.roster else state_dir / "us_universe_master.json"
         try:
@@ -622,12 +785,103 @@ def main(
                 venues.setdefault(etf.instrument_id, etf.kis_excd)
         no_venue = [s for s in picked if s not in venues]
         picked = [s for s in picked if s in venues]
-        if no_venue:
+
+    # 닫힌 종목(모듈 문서) — 원장을 이 실행 시작에 알려진 대로, 그 세션 마감 직전 시각에 묻는다.
+    window_days = set(window)
+    instants = {day: close_ns - 1 for day, close_ns in sessions(market, window[0], window[-1]) if day in window_days}
+    master_root = Path(args.symbol_master) if args.symbol_master else lake_root
+    listing: dict[tuple[str, date], dict[str, Any]] = {}
+    listing_read = "READ"
+    try:
+        listing = listing_states(
+            master_root, market, [*picked, *no_venue], window, instants, args.symbol_provider, started
+        )
+    except (RuntimeError, ValueError) as exc:
+        listing_read = f"UNREAD: {type(exc).__name__}: {exc}"
+        log(
+            f"[backfill_minute] symbol master 를 읽지 못했다 — 닫힌 종목을 판정하지 않는다"
+            f"(거래소 없는 종목은 unsupported): {exc}"
+        )
+    closed: list[str] = []
+    closed_evidence: dict[str, dict[str, Any]] = {}
+    unsupported_states: dict[str, str] = {}
+
+    def closed_at(symbol: str, day: date) -> dict[str, Any] | None:
+        verdict = listing.get((symbol, day))
+        return verdict if verdict is not None and verdict["state"] in CLOSED_STATES else None
+
+    def note_closed(symbol: str, day: date, verdict: Mapping[str, Any]) -> None:
+        closed.append(f"{symbol}:{day}")
+        closed_evidence[symbol] = closed_summary(verdict)  # 창은 오름차순 — 마지막 세션의 판정이 남는다
+        evidence = verdict.get("evidence") or {}
+        ledger.judge(
+            symbol, day, CAUSE_CLOSED, started, f"{verdict['state']} {evidence.get('kind')} {evidence.get('source_revision')}"
+        )  # fmt: skip
+
+    #: 명부에 KIS 거래소가 없어 원장의 상장소로 부르는 종목 → {venue, excd, instrument_id}(모듈 문서 "원장의 상장소").
+    master_venues: dict[str, dict[str, Any]] = {}
+
+    def venue_of_master(symbol: str, days: Sequence[date]) -> tuple[dict[str, Any] | None, str]:
+        """닫히지 않은 세션마다 원장이 ``OPEN`` 이고 그 상장소의 KIS 코드가 하나로 정해지면 그것, 아니면 사유."""
+        placed: set[tuple[str, str]] = set()
+        instrument = None
+        for day in days:
+            verdict = listing.get((symbol, day))
+            if verdict is None:
+                return None, f"원장 판정 없음({listing_read})"
+            if verdict["state"] != "OPEN":
+                return None, str(verdict["reason"])
+            venue = str(verdict.get("venue") or "")
+            excd = kis_excd_of_master_venue(venue, symbol)
+            if excd is None:
+                return None, (
+                    f"원장은 {day} 에 {venue or '상장소 없음'} 상장이라는데 그 상장소의 KIS 거래소 코드를 정하지 않는다"
+                    f"(추측 금지) — {verdict['reason']}"
+                )
+            placed.add((venue, excd))
+            instrument = verdict.get("instrument_id")
+        codes = sorted({excd for _, excd in placed})
+        if len(codes) != 1:
+            return None, f"창 안에서 원장의 상장소가 KIS 코드 {codes} 로 갈린다({sorted(placed)}) — 한 거래소로 부르지 않는다"
+        return {"venue": "+".join(sorted(v for v, _ in placed)), "excd": codes[0], "instrument_id": instrument}, ""
+
+    if no_venue:
+        closed_names: dict[str, str] = {}
+        for symbol in no_venue:
+            closed_days = [(day, v) for day in window if (v := closed_at(symbol, day)) is not None]
+            if len(closed_days) == len(window):
+                for day, verdict in closed_days:
+                    note_closed(symbol, day, verdict)
+                closed_names[symbol] = str(closed_days[-1][1].get("reason"))
+                continue
+            placed, why = venue_of_master(symbol, [day for day in window if closed_at(symbol, day) is None])
+            if placed is not None:
+                # 원장이 말하는 상장소로 부른다(닫힌 세션은 아래 고리가 closed 로 센다).
+                venues[symbol] = placed["excd"]
+                master_venues[symbol] = placed
+                picked.append(symbol)
+                continue
+            unsupported_states[symbol] = why
+            unsupported.append(symbol)
+        if closed_names:
+            log(
+                "[backfill_minute] 원장이 닫혔다고 말하는 종목(부르지 않음): "
+                + json.dumps(closed_names, ensure_ascii=False)
+            )
+        if master_venues:
+            log(
+                "[backfill_minute] 명부에 KIS 거래소가 없어 원장의 상장소로 부른다: "
+                + json.dumps({s: f"{v['venue']}→{v['excd']} ({v['instrument_id']})" for s, v in master_venues.items()},
+                             ensure_ascii=False)
+            )  # fmt: skip
+        missing_venue = [s for s in no_venue if s not in closed_names and s not in master_venues]
+        if missing_venue:
             log(
                 "[backfill_minute] KIS 거래소를 정하지 못한 종목(부르지 않음): "
-                + json.dumps({s: named_by.get(s, []) for s in no_venue}, ensure_ascii=False)
+                + json.dumps({s: named_by.get(s, []) for s in missing_venue}, ensure_ascii=False)
+                + " — 원장: "
+                + json.dumps({s: unsupported_states[s] for s in missing_venue}, ensure_ascii=False)
             )
-        unsupported.extend(no_venue)
 
     try:
         held = {day: held_symbols(lake_root, market, day) for day in window}
@@ -636,7 +890,7 @@ def main(
         log(f"[backfill_minute] lake 를 읽지 못했다: {exc}")
         return EXIT_LAKE
     try:
-        presence = daily_presence(lake_root, market, window)
+        presence = daily_presence(lake_root, market, window, picked, instants)
     except (RuntimeError, ValueError) as exc:
         presence = DailyPresence(None)
         log(f"[backfill_minute] 일봉을 읽지 못했다 — 구조적 판정 없이 지금처럼 부른다: {exc}")
@@ -644,6 +898,11 @@ def main(
         f"[backfill_minute] 일봉 보드가 있는 세션 {sum(1 for d in window if d in presence.board)}/{len(window)}"
         " (없는 세션은 판정하지 않고 부른다)"
     )
+    if presence.unstated_error is not None:
+        log(
+            "[backfill_minute] 일봉 진술(봉·NO_TRADE)을 읽지 못했다 — 보드 밖을 거래정지와 가르지 않는다"
+            f"(둘 다 structural_no_trade): {presence.unstated_error}"
+        )
 
     owns_client = client is None
     http_client = client if client is not None else httpx.Client()
@@ -665,7 +924,9 @@ def main(
     incomplete_ext: list[str] = []
     basis_mismatches: list[str] = []
     raw_refs: dict[date, dict[str, tuple[int, int, int, int]]] = {}
-    structural: dict[str, list[str]] = {"structural_prelisting": [], "structural_no_trade": []}
+    structural: dict[str, list[str]] = {kind: [] for kind in STRUCTURAL_CAUSES}
+    #: 보드가 오기 전이라 재확인에 맡긴 결손 "<종목>:<날>:<원천 사유>"(모듈 문서 "판정 보류").
+    pending_judgement: list[str] = []
     ext_not_over: list[str] = []
     empty: list[str] = []
     failures = 0
@@ -837,9 +1098,17 @@ def main(
                 want_regular &= recheck.get(symbol, set())
                 want_ext &= recheck.get(symbol, set())
             for day in sorted(want_regular | want_ext):
+                # 원장이 닫혔다고 말하는 세션이 먼저다(그 사건이 근거), 그 다음이 보드의 진술.
+                verdict = closed_at(symbol, day)
+                if verdict is not None:
+                    note_closed(symbol, day, verdict)
+                    want_regular.discard(day)
+                    want_ext.discard(day)
+                    continue
                 kind = presence.structural(symbol, day)
                 if kind is not None:
                     structural[kind].append(f"{symbol}:{day}")
+                    ledger.judge(symbol, day, STRUCTURAL_CAUSES[kind], started, "D1 board")
                     want_regular.discard(day)
                     want_ext.discard(day)
             todo = sorted(want_regular | want_ext)
@@ -866,6 +1135,7 @@ def main(
                 continue
             any_success = True
             for day, result in got.items():
+                cause = None
                 if day in want_regular:
                     cause = ledger.observe(
                         symbol, day, result.complete, result.incomplete_reason, now_ns(), recheck_ns(market, day, sessions)
@@ -873,7 +1143,16 @@ def main(
                     if cause is not None:
                         causes.setdefault(cause, []).append(f"{symbol}:{day}:{result.incomplete_reason or 'COMPLETE'}")
                 if not result.complete:
-                    incomplete.append(f"{symbol}:{day}")
+                    # 보드가 오기 전, 원천이 그날 행을 하나도 주지 않은 판정 전 결손 = 판정 보류(모듈 문서).
+                    if (
+                        cause == CAUSE_PENDING
+                        and day not in presence.board
+                        and result.incomplete_reason in DEFERRABLE_REASONS
+                    ):
+                        ledger.defer(symbol, day)
+                        pending_judgement.append(f"{symbol}:{day}:{result.incomplete_reason}")
+                    else:
+                        incomplete.append(f"{symbol}:{day}")
                     continue
                 write_regular = day in want_regular and bool(result.rows)
                 write_ext = day in want_ext and result.extended_complete
@@ -907,7 +1186,16 @@ def main(
     if stop is not None and stop != "lake":
         results.append(EXIT_PROVIDER)
         log(f"[backfill_minute] 멈춤 — {stop}")
-    if left or incomplete or incomplete_ext or empty or unsupported or basis_mismatches:
+    # 재확인 시각이 지나도록 아무도 판정하지 않은 보류 — 한 번 드러내고 닫는다(모듈 문서 "판정 보류").
+    missed = ledger.close_missed(now_ns(), lambda day: recheck_ns(market, day, sessions))
+    if missed:
+        log(f"[backfill_minute] 재확인 시각이 지났는데 판정되지 않은 보류 {len(missed)}: {missed[:10]}")
+    if pending_judgement:
+        log(
+            f"[backfill_minute] 판정 보류 {len(pending_judgement)}(그날 일봉 보드 전 — 다음 거래일 09:35 재확인): "
+            f"{pending_judgement[:10]}"
+        )
+    if left or incomplete or incomplete_ext or empty or unsupported or basis_mismatches or missed:
         results.append(EXIT_PARTIAL)
     worst = max([EXIT_OK, *results], key=lambda code: _SEVERITY.get(code, 3))
     summary = {
@@ -916,10 +1204,20 @@ def main(
         "left": left[:10],
         "incomplete": len(incomplete),
         "incomplete_first": incomplete[:5],
+        "pending_judgement": len(pending_judgement),
+        "pending_judgement_first": pending_judgement[:5],
+        "recheck_missed": len(missed),
+        "recheck_missed_first": missed[:5],
         "structural_prelisting": len(structural["structural_prelisting"]),
         "structural_prelisting_first": structural["structural_prelisting"][:5],
         "structural_no_trade": len(structural["structural_no_trade"]),
         "structural_no_trade_first": structural["structural_no_trade"][:5],
+        "structural_off_board": len(structural["structural_off_board"]),
+        "structural_off_board_first": structural["structural_off_board"][:5],
+        "closed": len(closed),
+        "closed_first": closed[:5],
+        "closed_evidence": dict(sorted(closed_evidence.items())[:50]),
+        "listing_states": listing_read,
         "incomplete_extended": len(incomplete_ext),
         "incomplete_extended_first": incomplete_ext[:5],
         "extended_not_over": len(ext_not_over),
@@ -929,6 +1227,8 @@ def main(
         "basis_mismatch_first": basis_mismatches[:5],
         "unsupported": unsupported,
         "unsupported_sources": {s: named_by.get(s, []) for s in unsupported},
+        "unsupported_states": unsupported_states,
+        "master_venues": master_venues,
         "token_issued": kis.issued_token,
         "incomplete_causes": {cause: len(items) for cause, items in sorted(causes.items())},
         "incomplete_causes_first": {cause: items[:5] for cause, items in sorted(causes.items())},

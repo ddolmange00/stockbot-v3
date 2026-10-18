@@ -29,6 +29,7 @@
     signedSharesText,
     statusTone,
     statusWord,
+    tipOf,
     usdText,
   } from '../nportView';
 
@@ -83,7 +84,7 @@
       {@const s = d.summary}
       <dl class="sum">
         <div class="row">
-          <dt>보유 펀드 · ETF{#if s.report_dates}<span class="d"> {s.report_dates.from} ~ {s.report_dates.to} 보고</span>{/if}</dt>
+          <dt>보유 펀드 · ETF{#if s.report_dates}<span class="d"> {s.report_dates.from} ~ {s.report_dates.to} 보고</span>{:else if s.report_dates_blank_reason}<span class="d"> — {s.report_dates_blank_reason}</span>{/if}</dt>
           <dd>
             <span><b>{s.holders.toLocaleString('ko-KR')}곳</b></span>
             <span use:tip={`숫자였던 보유 행 ${s.shares.n.toLocaleString('ko-KR')}개의 합`}>{sharesText(s.shares)}</span>
@@ -147,15 +148,16 @@
                   {#if f.ticker}
                     <a href={router.href(analysisPath(market, f.ticker))}>{f.holder_name ?? f.ticker}</a> <span class="mono dim">{f.ticker}</span>
                   {:else}
-                    <span use:tip={f.holder_key}>{f.holder_name ?? '이름 없는 시리즈'}</span>
+                    <span use:tip={tipOf(f.holder_key, f.ticker_blank_reason, f.holder_name_blank_reason)}>{f.holder_name ?? '이름 없는 시리즈'}</span>
                   {/if}
                 </td>
-                <td class:up={tone === 'up'} class:down={tone === 'down'} use:tip={f.status === 'FIRST_SEEN' ? '레이크에 이 펀드의 직전 보고가 없음 — 새로 산 것과 다르다' : null}>{statusWord(f.status)}</td>
-                <td class="num tnum">{f.current ? sharesText(f.current.shares) : '—'}</td>
-                <td class="num tnum" class:up={(exactValue(f.shares_change) ?? 0) > 0} class:down={(exactValue(f.shares_change) ?? 0) < 0}>{f.shares_change ? signedSharesText(f.shares_change) : '—'}</td>
+                <!-- 새로(직전 보고에 없던 보유)와 처음 보임(직전 보고 없음)은 서버가 다른 문장으로 준다. -->
+                <td class:up={tone === 'up'} class:down={tone === 'down'} use:tip={f.previous_blank_reason}>{statusWord(f.status)}</td>
+                <td class="num tnum" use:tip={f.current_blank_reason}>{f.current ? sharesText(f.current.shares) : '—'}</td>
+                <td class="num tnum" class:up={(exactValue(f.shares_change) ?? 0) > 0} class:down={(exactValue(f.shares_change) ?? 0) < 0} use:tip={f.shares_change_blank_reason}>{f.shares_change ? signedSharesText(f.shares_change) : '—'}</td>
                 <td class="num tnum" use:tip={pctWhy?.tip ?? null}>{ratioPctText(f.pct_of_outstanding)}</td>
                 <td class="num tnum" use:tip={wWhy ? `${wWhy.text} · ${wWhy.tip}` : null}>{ratioPctText(f.weight_in_fund)}</td>
-                <td class="tnum dim" use:tip={pos ? `제출 ${pos.filing_date ?? '날짜 없음'} · 공개 ${nsStamp(pos.available_at_ns)} · 접수번호 ${pos.accession}${f.previous && f.current ? ` · 직전 보고 ${f.previous.report_date}` : ''}` : null}>{pos?.report_date ?? '—'}</td>
+                <td class="tnum dim" use:tip={pos ? `제출 ${pos.filing_date ?? pos.filing_date_blank_reason ?? '날짜 없음'} · 공개 ${nsStamp(pos.available_at_ns)} · 접수번호 ${pos.accession}${f.previous && f.current ? ` · 직전 보고 ${f.previous.report_date}` : ''}` : null}>{pos?.report_date ?? '—'}</td>
               </tr>
             {/each}
           </tbody>

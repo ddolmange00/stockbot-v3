@@ -166,6 +166,78 @@ impl UsCalendar {
     }
 }
 
+// ── the market a price section is of (company_kr shares these kernels) ─────────────────────
+
+/// A market's regular sessions as the completed-bar receipt, the integrity count and the price
+/// read them — [`UsCalendar`] (NYSE rules) or the KR calendar of `crate::company_kr`.
+pub trait SessionCalendar {
+    /// Whether `date` is a trading day.
+    fn trading(&mut self, date: NaiveDate) -> bool;
+
+    /// The regular session of `day` (`Date32`) as UTC ns `(open, close)`; `None` = no session.
+    fn bounds(&mut self, day: i32) -> Option<(i64, i64)>;
+
+    /// The calendar named in the receipt (`calendar_source`; ASCII — it enters a digest).
+    fn source(&self) -> String;
+
+    /// The newest session that had closed by `cutoff_ns`, at most two weeks back: `(day, open,
+    /// close)`.
+    fn last_completed(&mut self, cutoff_ns: i64, from_day: i32) -> Option<(i32, i64, i64)> {
+        (from_day - 14..=from_day).rev().find_map(|day| {
+            self.bounds(day)
+                .filter(|(_, close)| *close <= cutoff_ns)
+                .map(|(open, close)| (day, open, close))
+        })
+    }
+}
+
+impl SessionCalendar for UsCalendar {
+    fn trading(&mut self, date: NaiveDate) -> bool {
+        UsCalendar::trading(self, date)
+    }
+
+    fn bounds(&mut self, day: i32) -> Option<(i64, i64)> {
+        UsCalendar::bounds(self, day)
+    }
+
+    fn source(&self) -> String {
+        CALENDAR_SOURCE.to_string()
+    }
+}
+
+/// What a market's price section states of its venue: the market code, the exchange zone and
+/// the series labels (`build_chart_series` / `completed_daily_series`).
+#[derive(Clone, Copy, Debug)]
+pub struct Venue {
+    /// `US` · `KR`.
+    pub market: &'static str,
+    /// The exchange time zone.
+    pub tz: chrono_tz::Tz,
+    /// Its IANA name (the series' `timezone`).
+    pub timezone: &'static str,
+    /// The raw series' session label.
+    pub session_raw: &'static str,
+    /// The completed series' session label (`{market}_COMPLETED_REGULAR`).
+    pub session_completed: &'static str,
+    /// The series' source label (the basis, stated).
+    pub daily_source: &'static str,
+}
+
+/// The US venue (this module's constants).
+pub const US_VENUE: Venue = Venue {
+    market: "US",
+    tz: New_York,
+    timezone: "America/New_York",
+    session_raw: SESSION_RAW,
+    session_completed: SESSION_COMPLETED,
+    daily_source: DAILY_SOURCE,
+};
+
+/// The cutoff's calendar day at the venue (`Date32`; `i32::MIN` when it has none).
+pub fn local_day(venue: &Venue, cutoff_ns: i64) -> i32 {
+    crate::time::session_date(venue.tz, cutoff_ns).map_or(i32::MIN, date32)
+}
+
 /// `expected_us_display_session`: `DAY` inside the KIS daytime venue (10:00–16:00 KST on a US
 /// trading day), else the ET phase's name (`PRE` · `REGULAR` · `AFTER` · `CLOSED`).
 pub fn expected_session(calendar: &mut UsCalendar, cutoff_ns: i64) -> String {
@@ -207,7 +279,12 @@ pub struct DailyBook {
 impl DailyBook {
     /// The benchmark's closes by session.
     pub fn benchmark(&self) -> BTreeMap<i32, f64> {
-        match self.lanes.get(BENCHMARK) {
+        self.closes(BENCHMARK)
+    }
+
+    /// Lane `id`'s closes by session (empty when the book has no bars of it).
+    pub fn closes(&self, id: &str) -> BTreeMap<i32, f64> {
+        match self.lanes.get(id) {
             Some(Ok(bars)) => bars.iter().map(|b| (b.day, b.ohlcv.close)).collect(),
             _ => BTreeMap::new(),
         }
@@ -221,20 +298,53 @@ impl DailyBook {
 ///
 /// The panel or its corporate-action basis cannot be read.
 pub fn read_daily_book(canonical: &Path, symbols: &[String], cutoff_ns: i64) -> Result<DailyBook> {
-    let end_day = crate::time::session_date(New_York, cutoff_ns)
-        .ok_or_else(|| invalid("company-us: the cutoff has no New York day"))?;
-    let start = end_day - chrono::Duration::days(HISTORY_DAYS);
-    let mut wanted: HashSet<String> = symbols.iter().cloned().collect();
-    wanted.insert(BENCHMARK.to_string());
-    let read = read_daily_panel(
+    read_daily_book_in(
         canonical,
         MarketId::Us,
+        &US_VENUE,
+        symbols,
+        &[BENCHMARK],
+        cutoff_ns,
+        MAX_BARS,
+    )
+}
+
+/// [`read_daily_book`] of any market: the D1 view bars of `symbols` and the `lanes` beside them
+/// (benchmarks) as known at `cutoff_ns`, sessions up to the cutoff's day at `venue`, at most
+/// `max_bars` each.
+///
+/// # Errors
+///
+/// The panel or its corporate-action basis cannot be read.
+pub fn read_daily_book_in(
+    canonical: &Path,
+    market: MarketId,
+    venue: &Venue,
+    symbols: &[String],
+    lanes: &[&str],
+    cutoff_ns: i64,
+    max_bars: usize,
+) -> Result<DailyBook> {
+    let end_day = crate::time::session_date(venue.tz, cutoff_ns).ok_or_else(|| {
+        invalid(format!(
+            "company {}: the cutoff has no {} day",
+            venue.market, venue.timezone
+        ))
+    })?;
+    let start = end_day - chrono::Duration::days(HISTORY_DAYS);
+    let mut wanted: HashSet<String> = symbols.iter().cloned().collect();
+    for lane in lanes {
+        wanted.insert((*lane).to_string());
+    }
+    let read = read_daily_panel(
+        canonical,
+        market,
         start,
         end_day,
         Some(wanted.clone()),
         Some(cutoff_ns),
     )?;
-    let (views, refused) = view_series(canonical, MarketId::Us, &read, cutoff_ns)?;
+    let (views, refused) = view_series(canonical, market, &read, cutoff_ns)?;
     let mut book = DailyBook {
         cutoff_ns,
         ..DailyBook::default()
@@ -249,7 +359,7 @@ pub fn read_daily_book(canonical: &Path, symbols: &[String], cutoff_ns: i64) -> 
             continue;
         };
         let from = view.cuts.iter().next_back().copied();
-        let mut bars = Vec::with_capacity(view.days.len().min(MAX_BARS));
+        let mut bars = Vec::with_capacity(view.days.len().min(max_bars));
         let mut dropped = 0_usize;
         for (i, day) in view.days.iter().enumerate() {
             if from.is_some_and(|cut| *day < cut) || *day > end_day {
@@ -271,8 +381,8 @@ pub fn read_daily_book(canonical: &Path, symbols: &[String], cutoff_ns: i64) -> 
                 dropped += 1;
             }
         }
-        if bars.len() > MAX_BARS {
-            bars.drain(..bars.len() - MAX_BARS);
+        if bars.len() > max_bars {
+            bars.drain(..bars.len() - max_bars);
         }
         if dropped > 0 {
             book.dropped.insert(id.clone(), dropped);
@@ -321,7 +431,22 @@ pub fn last_minute(
     day: i32,
     bounds: (i64, i64),
 ) -> Result<Option<(f64, i64)>> {
-    let base = format!("market={}/tf=M1/date={}", super::MARKET, date_label(day));
+    last_minute_in(canonical, super::MARKET, request, day, bounds)
+}
+
+/// [`last_minute`] in `market`'s M1 partitions (`market=<M>/tf=M1/date=<day>`).
+///
+/// # Errors
+///
+/// A partition that cannot be read or did not verify.
+pub fn last_minute_in(
+    canonical: &Path,
+    market: &str,
+    request: &Request,
+    day: i32,
+    bounds: (i64, i64),
+) -> Result<Option<(f64, i64)>> {
+    let base = format!("market={market}/tf=M1/date={}", date_label(day));
     let mut reads = Vec::new();
     for (dataset, rank) in MINUTE_DATASETS {
         for partition in minute_partitions(canonical, dataset, &base)? {
@@ -412,14 +537,25 @@ pub fn series(
     gap_count: Option<i64>,
     bars: &[DayBar],
 ) -> (String, String) {
+    series_in(&US_VENUE, request, session, gap_count, bars)
+}
+
+/// [`series`] of `venue`'s market (its code, zone and source label).
+pub fn series_in(
+    venue: &Venue,
+    request: &Request,
+    session: &str,
+    gap_count: Option<i64>,
+    bars: &[DayBar],
+) -> (String, String) {
     let mut content = PyDict::new();
     content.set("symbol", request.symbol.as_str());
-    content.set("market", super::MARKET);
+    content.set("market", venue.market);
     content.set("interval", "1d");
     content.set("adjusted", true);
-    content.set("timezone", "America/New_York");
+    content.set("timezone", venue.timezone);
     content.set("session", session);
-    content.set("source", DAILY_SOURCE);
+    content.set("source", venue.daily_source);
     content.set("as_of", request.pit_cutoff.as_str());
     content.set("gap_count", gap_count.map_or(PyValue::Null, PyValue::Int));
     content.set("bars", PyValue::List(bars.iter().map(bar_dict).collect()));
@@ -434,9 +570,12 @@ pub fn series(
     (id, text)
 }
 
-/// NYSE sessions between the first and last bar and how many bars sit on one: `(gap_count,
-/// coverage)` (`daily_series_integrity`).
-pub fn integrity(calendar: &mut UsCalendar, bars: &[DayBar]) -> (Option<i64>, Option<f64>) {
+/// The calendar's sessions between the first and last bar and how many bars sit on one:
+/// `(gap_count, coverage)` (`daily_series_integrity`).
+pub fn integrity<C: SessionCalendar + ?Sized>(
+    calendar: &mut C,
+    bars: &[DayBar],
+) -> (Option<i64>, Option<f64>) {
     let (Some(first), Some(last)) = (bars.first(), bars.last()) else {
         return (None, None);
     };
@@ -486,7 +625,20 @@ pub fn complete(
     raw_id: &str,
     gap_count: Option<i64>,
 ) -> Completed {
-    let local_day = date_label(request.et_day());
+    complete_in(&US_VENUE, request, calendar, raw, raw_id, gap_count)
+}
+
+/// [`complete`] at `venue` over `calendar` (its sessions and its `calendar_source`).
+pub fn complete_in<C: SessionCalendar + ?Sized>(
+    venue: &Venue,
+    request: &Request,
+    calendar: &mut C,
+    raw: &[DayBar],
+    raw_id: &str,
+    gap_count: Option<i64>,
+) -> Completed {
+    let cutoff_day = date_label(local_day(venue, request.cutoff_ns));
+    let calendar_source = calendar.source();
     let mut included: Vec<DayBar> = Vec::new();
     let mut excluded: Vec<(String, &'static str)> = Vec::new();
     let mut witnesses: Vec<PyValue> = Vec::new();
@@ -508,7 +660,7 @@ pub fn complete(
                     PyValue::Int(close),
                 ]));
                 if request.cutoff_ns < open {
-                    let reason = if date == local_day {
+                    let reason = if date == cutoff_day {
                         "PRE_SESSION"
                     } else {
                         "FUTURE"
@@ -530,12 +682,19 @@ pub fn complete(
         non_finite_null: false,
     }
     .text(&PyValue::List(vec![
-        PyValue::from(CALENDAR_SOURCE),
+        PyValue::from(calendar_source.as_str()),
         PyValue::List(witnesses),
     ]));
     let calendar_revision = revision("session_bounds_", &witness_text);
-    let series = (!included.is_empty())
-        .then(|| series(request, SESSION_COMPLETED, gap_count, &included));
+    let series = (!included.is_empty()).then(|| {
+        series_in(
+            venue,
+            request,
+            venue.session_completed,
+            gap_count,
+            &included,
+        )
+    });
     let corrupt = excluded.iter().any(|(_, r)| *r == "CLOSED_SESSION");
     let ready = series.is_some();
     let status = match (ready, corrupt) {
@@ -551,7 +710,7 @@ pub fn complete(
     let text = |v: Option<String>| v.map_or(PyValue::Null, PyValue::Str);
     let mut basis = PyDict::new();
     basis.set("schema_version", "daily_analysis_basis.v1");
-    basis.set("market", super::MARKET);
+    basis.set("market", venue.market);
     basis.set("cutoff", request.pit_cutoff.as_str());
     basis.set("source_bar_revision", raw_id);
     basis.set(
@@ -559,7 +718,7 @@ pub fn complete(
         text(series.as_ref().map(|(id, _)| id.clone())),
     );
     basis.set("calendar_revision", calendar_revision.as_str());
-    basis.set("calendar_source", CALENDAR_SOURCE);
+    basis.set("calendar_source", calendar_source.as_str());
     basis.set(
         "completed_through",
         text(ready.then(|| included.last().map(DayBar::date)).flatten()),
@@ -627,7 +786,19 @@ pub fn quote(
     completed_at_ns: Option<i64>,
     minute: &mut dyn FnMut(i32, (i64, i64)) -> Option<(f64, i64)>,
 ) -> Option<Quote> {
-    let today = request.et_day();
+    quote_in(&US_VENUE, request, calendar, completed, completed_at_ns, minute)
+}
+
+/// [`quote`] at `venue` over `calendar`.
+pub fn quote_in<C: SessionCalendar + ?Sized>(
+    venue: &Venue,
+    request: &Request,
+    calendar: &mut C,
+    completed: &[DayBar],
+    completed_at_ns: Option<i64>,
+    minute: &mut dyn FnMut(i32, (i64, i64)) -> Option<(f64, i64)>,
+) -> Option<Quote> {
+    let today = local_day(venue, request.cutoff_ns);
     let forming = calendar
         .bounds(today)
         .filter(|(open, close)| *open <= request.cutoff_ns && request.cutoff_ns < *close);
@@ -1005,6 +1176,19 @@ pub fn technicals(
     price: f64,
     request: &Request,
 ) -> Option<PyValue> {
+    technicals_in(&US_VENUE, completed, bench, BENCHMARK_LABEL, price, request)
+}
+
+/// [`technicals`] at `venue`, the beta against `bench` (closes by session) named
+/// `benchmark_label`.
+pub fn technicals_in(
+    venue: &Venue,
+    completed: &Completed,
+    bench: &BTreeMap<i32, f64>,
+    benchmark_label: &str,
+    price: f64,
+    request: &Request,
+) -> Option<PyValue> {
     let (id, _) = completed.series.as_ref()?;
     let bars = &completed.bars;
     if bars.is_empty() {
@@ -1025,8 +1209,8 @@ pub fn technicals(
     };
     let supply = atr.and_then(|a| overhead_supply_zone(&series, price, a));
     let area = atr.and_then(|a| value_area(&series, price, a));
-    // `_prior_session_bar`: the newest bar dated before the cutoff's New York day.
-    let today = request.et_day();
+    // `_prior_session_bar`: the newest bar dated before the cutoff's local day.
+    let today = local_day(venue, request.cutoff_ns);
     let prior = bars.iter().rev().find(|b| b.day < today);
     let (support, resistance) = nearest_swing_levels(&series, price);
     // `attach_market_risk`: the stock's bars joined with the benchmark's closes on the date.
@@ -1090,7 +1274,7 @@ pub fn technicals(
     );
     d.set(
         "beta_benchmark",
-        risk.map_or(PyValue::Null, |_| PyValue::from(BENCHMARK_LABEL)),
+        risk.map_or(PyValue::Null, |_| PyValue::from(benchmark_label)),
     );
     d.set(
         "realized_vol_annual_pct",

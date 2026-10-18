@@ -1,9 +1,14 @@
 //! `stock-filings official-records` (company_analysis US port, 8f handover 2026-10-15): the
-//! official-sector records of the US company-analysis coverage — ClinicalTrials.gov studies,
-//! openFDA Drugs@FDA applications and USAspending federal awards whose sponsor or recipient is the
-//! company — into analysis `us_official_records.v1` (`stock_analysis::us_official_records`), a
-//! port of `stockbot/markets/us/sources/official_sector_data.py` so the analysis reads the lake
-//! instead of calling the three APIs live.
+//! official-sector records of the US company-analysis coverage — ClinicalTrials.gov studies and
+//! openFDA Drugs@FDA applications whose sponsor is the company — into analysis
+//! `us_official_records.v1` (`stock_analysis::us_official_records`), a port of
+//! `stockbot/markets/us/sources/official_sector_data.py` so the analysis reads the lake instead of
+//! calling the APIs live.
+//!
+//! * USAspending is not asked (lead T4.1 2026-10-18 — its terms are unclear: the D&B
+//!   systematic-access clause, `docs/research/2026-10-18-source-terms-addendum.md` B7). The rows
+//!   an earlier run stored stay in their partition; the analysis states the federal-awards part
+//!   `USASPENDING_TERMS_STOPPED` and shows none of them.
 //!
 //! * The coverage: the stored US analyses and the interest symbols (`--symbols-file`), as
 //!   `finnhub-pass`. Each ticker's name, sector and industry: the assembler's own rule,
@@ -11,19 +16,18 @@
 //!   the run's New York day (`reference_rows_months`) as known at the run's start — the stage-1
 //!   source order per column (8f 2026-10-15) — so the gate and the name are what the document
 //!   states.
-//! * The gate (the Python's words, a substring of `"<sector> <industry>"` case-folded):
-//!   [`HEALTH_WORDS`] → ClinicalTrials.gov and openFDA; [`FEDERAL_WORDS`] → USAspending; both possible;
-//!   neither = nothing read (the reader states the section unsupported).
+//! * The gate (the Python's words, a substring of `"<sector> <industry>"` case-folded —
+//!   `stock_analysis::us_official_records::gates`, the one the analysis reads): [`HEALTH_WORDS`] →
+//!   ClinicalTrials.gov and openFDA; [`FEDERAL_WORDS`] opened USAspending, read no more; otherwise
+//!   nothing read (the reader states the section unsupported).
 //! * The match: the Python's `_normalized_name` and `_same_entity` exactly ([`normalized_name`],
 //!   [`same_entity`]) — the normalized names equal, or one the other plus qualifier words; there is
 //!   no CIK or ticker link.
 //! * The reads (keyless; `User-Agent` = `SEC_USER_AGENT` by name — the contact inside it, never
 //!   printed): [`CT_URL`] `query.spons=<normalized name>&pageSize=20`; [`FDA_URL`]
-//!   `search=sponsor_name:"<NORMALIZED NAME>"&limit=20` (404 = none, as the Python);
-//!   [`SPENDING_URL`] POST, the Python's body (awards A–D of the read day − 730 days … the read day,
-//!   20 rows). A response that is not the shape, or another status, is a `FAILED:<code>` read — a
-//!   ClinicalTrials.gov 403 (its TLS check answered the Python's httpx so) is `FAILED:HTTP_403`,
-//!   never "no trials".
+//!   `search=sponsor_name:"<NORMALIZED NAME>"&limit=20` (404 = none, as the Python). A response
+//!   that is not the shape, or another status, is a `FAILED:<code>` read — a ClinicalTrials.gov 403
+//!   (its TLS check answered the Python's httpx so) is `FAILED:HTTP_403`, never "no trials".
 //! * Due: a (ticker, source) read again once [`EVERY_DAYS`] have passed since its last read; the
 //!   oldest due first. One request start every [`SPACING`]; none past `--deadline-ns`.
 //! * The ticker resolves through the US symbol master at the read (provider `kis`); an unresolved
@@ -37,62 +41,20 @@ use serde_json::{Value, json};
 use stock_analysis::company_us::identity::resolve;
 use stock_analysis::staging::ReferenceRow;
 use stock_analysis::us_official_records::{
-    self as records, CTGOV, EMPTY, OK, OPENFDA, OfficialRow, READ, RECORD, UNRESOLVED, USASPENDING,
+    self as records, CTGOV, EMPTY, OK, OPENFDA, OfficialRow, READ, RECORD, UNRESOLVED,
 };
+pub use stock_analysis::us_official_records::{FEDERAL_WORDS, HEALTH_WORDS, casefold};
 
 /// ClinicalTrials.gov studies.
 pub const CT_URL: &str = "https://clinicaltrials.gov/api/v2/studies";
 /// openFDA Drugs@FDA.
 pub const FDA_URL: &str = "https://api.fda.gov/drug/drugsfda.json";
-/// USAspending award search.
-pub const SPENDING_URL: &str = "https://api.usaspending.gov/api/v2/search/spending_by_award/";
-/// The health gate.
-pub const HEALTH_WORDS: [&str; 7] = [
-    "health",
-    "biotech",
-    "biotechnology",
-    "pharma",
-    "pharmaceutical",
-    "therapeutic",
-    "medical",
-];
-/// The federal gate.
-pub const FEDERAL_WORDS: [&str; 6] = [
-    "aerospace",
-    "defense",
-    "defence",
-    "industrial",
-    "government",
-    "contractor",
-];
 /// A (ticker, source) is read again after this many days.
 pub const EVERY_DAYS: i64 = 7;
-/// USAspending's window before the read day.
-pub const SPENDING_DAYS: i64 = 730;
 /// One request start per this.
 pub const SPACING: Duration = Duration::from_millis(1_000);
 /// One response's limit.
 pub const TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Python's `str.casefold` for what a company name holds: lower case, with the folds that turn a
-/// character into ASCII letters (`ß` → `ss`, `ſ` → `s`, the `ﬀ`–`ﬆ` ligatures).
-pub fn casefold(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            'ß' | 'ẞ' => out.push_str("ss"),
-            'ſ' => out.push('s'),
-            'ﬀ' => out.push_str("ff"),
-            'ﬁ' => out.push_str("fi"),
-            'ﬂ' => out.push_str("fl"),
-            'ﬃ' => out.push_str("ffi"),
-            'ﬄ' => out.push_str("ffl"),
-            'ﬅ' | 'ﬆ' => out.push_str("st"),
-            other => out.extend(other.to_lowercase()),
-        }
-    }
-    out
-}
 
 /// The Python's `_normalized_name`: case-folded, every run of non-`[a-z0-9]` a space; trailing
 /// security words (`stock`, `common`, `class A` …) then trailing company suffixes (`inc`, `corp` …)
@@ -226,21 +188,16 @@ pub fn identities(
         .collect()
 }
 
-/// The sources an identity's gate opens (module doc), in read order.
+/// The sources an identity's gate opens (module doc), in read order: the health gate's two; the
+/// federal gate opens none (USAspending is not asked).
 pub fn gate(identity: &Identity) -> Vec<&'static str> {
-    let descriptor = casefold(&format!(
-        "{} {}",
-        identity.sector.as_deref().unwrap_or_default(),
-        identity.industry.as_deref().unwrap_or_default()
-    ));
-    let mut out = Vec::new();
-    if HEALTH_WORDS.iter().any(|word| descriptor.contains(word)) {
-        out.extend([CTGOV, OPENFDA]);
+    let (health, _federal) =
+        records::gates(identity.sector.as_deref(), identity.industry.as_deref());
+    if health {
+        vec![CTGOV, OPENFDA]
+    } else {
+        Vec::new()
     }
-    if FEDERAL_WORDS.iter().any(|word| descriptor.contains(word)) {
-        out.push(USASPENDING);
-    }
-    out
 }
 
 /// The tickers with a due read and their due sources, the oldest due first (never read first).
@@ -281,7 +238,6 @@ pub fn plan(
 pub fn query_text(source: &str, name: &str) -> String {
     match source {
         OPENFDA => normalized_name(name).to_uppercase(),
-        USASPENDING => name.to_owned(),
         _ => normalized_name(name),
     }
 }
@@ -291,7 +247,7 @@ pub fn endpoint(source: &str) -> &'static str {
     match source {
         CTGOV => "clinicaltrials.gov:/api/v2/studies",
         OPENFDA => "api.fda.gov:/drug/drugsfda.json",
-        _ => "api.usaspending.gov:/api/v2/search/spending_by_award/",
+        _ => "unknown",
     }
 }
 
@@ -486,78 +442,6 @@ pub fn fda_records(payload: &Value, read: &Read<'_>) -> Result<Vec<OfficialRow>,
     Ok(out)
 }
 
-/// The Python's USAspending request body for `name` over `from` … `to`.
-pub fn spending_body(name: &str, from: NaiveDate, to: NaiveDate) -> Value {
-    json!({
-        "filters": {
-            "time_period": [{"start_date": from.format("%Y-%m-%d").to_string(),
-                             "end_date": to.format("%Y-%m-%d").to_string()}],
-            "recipient_search_text": [name],
-            "award_type_codes": ["A", "B", "C", "D"],
-        },
-        "fields": ["Award ID", "Recipient Name", "Award Amount", "Start Date", "End Date",
-                   "Awarding Agency", "Description"],
-        "page": 1, "limit": 20, "subawards": false,
-    })
-}
-
-/// The records of a USAspending answer (the Python's `_usaspending`).
-///
-/// # Errors
-///
-/// The answer has no `results` list.
-pub fn spending_records(
-    payload: &Value,
-    read: &Read<'_>,
-) -> Result<Vec<OfficialRow>, &'static str> {
-    let results = payload["results"].as_array().ok_or("SHAPE")?;
-    let mut out = Vec::new();
-    for item in results {
-        let Some(recipient) = item["Recipient Name"].as_str() else {
-            continue;
-        };
-        if !same_entity(read.name, recipient) {
-            continue;
-        }
-        let award = match &item["Award ID"] {
-            Value::String(text) => text.trim().to_owned(),
-            Value::Null => String::new(),
-            other => other.to_string(),
-        };
-        let start: String = item["Start Date"]
-            .as_str()
-            .unwrap_or_default()
-            .trim()
-            .chars()
-            .take(10)
-            .collect();
-        if award.is_empty() || start.chars().count() != 10 {
-            continue;
-        }
-        let Some(period) = day_of(&start, "%Y-%m-%d") else {
-            continue;
-        };
-        let description = match &item["Description"] {
-            Value::String(text) if !text.is_empty() => text.clone(),
-            Value::Null | Value::String(_) | Value::Bool(false) => award.clone(),
-            other => other.to_string(),
-        };
-        out.push(OfficialRow {
-            title: Some(description.chars().take(240).collect()),
-            period: Some(period),
-            source_url: Some(format!("https://www.usaspending.gov/award/{award}")),
-            sponsor: Some(recipient.to_owned()),
-            award_amount: item["Award Amount"].as_f64().filter(|v| v.is_finite()),
-            agency: item["Awarding Agency"]
-                .as_str()
-                .filter(|t| !t.is_empty())
-                .map(str::to_owned),
-            ..read.record(format!("usaspending:{award}"), "FEDERAL_AWARD")
-        });
-    }
-    Ok(out)
-}
-
 /// What [`run`] did.
 #[derive(Clone, Debug, Default)]
 pub struct Run {
@@ -579,13 +463,7 @@ pub struct Run {
     pub rows: Vec<OfficialRow>,
 }
 
-async fn ask(
-    client: &reqwest::Client,
-    source: &str,
-    query: &str,
-    name: &str,
-    today: NaiveDate,
-) -> Result<Value, String> {
+async fn ask(client: &reqwest::Client, source: &str, query: &str) -> Result<Value, String> {
     let request = match source {
         CTGOV => client
             .get(CT_URL)
@@ -601,11 +479,7 @@ async fn ask(
                 .get(FDA_URL)
                 .query(&[("search", search.as_str()), ("limit", "20")])
         }
-        _ => client.post(SPENDING_URL).json(&spending_body(
-            name,
-            today - chrono::Duration::days(SPENDING_DAYS),
-            today,
-        )),
+        _ => return Err("FAILED:UNKNOWN_SOURCE".to_owned()),
     };
     let response = request.send().await.map_err(|e| {
         if e.is_timeout() {
@@ -655,17 +529,9 @@ pub async fn run(
                     status: &str,
                     items: Option<i64>,
                     received: i64| {
-        let window = (source == USASPENDING).then(|| {
-            (
-                stock_analysis::time::date32(today - chrono::Duration::days(SPENDING_DAYS)),
-                stock_analysis::time::date32(today),
-            )
-        });
         OfficialRow {
             status: Some(status.to_owned()),
             items,
-            query_from: window.map(|(from, _)| from),
-            query_to: window.map(|(_, to)| to),
             ..records::blank(
                 source,
                 READ,
@@ -721,7 +587,7 @@ pub async fn run(
             attempted += 1;
             run.calls += 1;
             let query = query_text(source, &identity.name);
-            let answer = ask(client, source, &query, &identity.name, today).await;
+            let answer = ask(client, source, &query).await;
             let received = now_ns();
             let read = Read {
                 source,
@@ -735,7 +601,7 @@ pub async fn run(
                 match source {
                     CTGOV => ct_records(&payload, &read),
                     OPENFDA => fda_records(&payload, &read),
-                    _ => spending_records(&payload, &read),
+                    _ => Err("UNKNOWN_SOURCE"),
                 }
                 .map_err(|why| format!("FAILED:{why}"))
             });
@@ -913,7 +779,8 @@ mod tests {
         assert!(!same_entity("", "Amgen"));
     }
 
-    /// The gate opens by the Python's words; both gates can open.
+    /// The health gate opens ClinicalTrials.gov and openFDA by the Python's words; the federal gate
+    /// opens nothing (USAspending is not asked).
     #[test]
     fn the_gate_reads_sector_and_industry() {
         let identity = |sector: &str, industry: &str| Identity {
@@ -925,14 +792,11 @@ mod tests {
             gate(&identity("Health Care", "Biotechnology")),
             [CTGOV, OPENFDA]
         );
-        assert_eq!(
-            gate(&identity("Industrials", "Aerospace & Defense")),
-            [USASPENDING]
-        );
+        assert!(gate(&identity("Industrials", "Aerospace & Defense")).is_empty());
         assert!(gate(&identity("Technology", "Software")).is_empty());
         assert_eq!(
             gate(&identity("Health Care", "Government Services")),
-            [CTGOV, OPENFDA, USASPENDING]
+            [CTGOV, OPENFDA]
         );
     }
 
@@ -1007,28 +871,8 @@ mod tests {
         assert_eq!(rows[0].name_queried, "ACME");
     }
 
-    /// An award of the company: amount, agency, a description cut to 240 characters.
-    #[test]
-    fn awards_become_records() {
-        let payload = json!({"results": [
-            {"Award ID": "W911", "Recipient Name": "ACME CORP", "Award Amount": 1250000.5,
-             "Start Date": "2025-11-02", "Awarding Agency": "Department of Defense",
-             "Description": "x".repeat(300)}
-        ]});
-        let rows = spending_records(&payload, &read(USASPENDING, "Acme Corp")).unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].award_amount, Some(1_250_000.5));
-        assert_eq!(rows[0].title.as_deref().map(str::len), Some(240));
-        assert_eq!(rows[0].name_queried, "Acme Corp");
-        let body = spending_body("Acme Corp", day("2024-10-15"), day("2026-10-15"));
-        assert_eq!(
-            body["filters"]["time_period"][0]["start_date"],
-            "2024-10-15"
-        );
-        assert_eq!(body["limit"], 20);
-    }
-
-    /// A due source a week after its last read; never read first.
+    /// A due source a week after its last read; never read first; a federal-only ticker is not
+    /// planned (USAspending is not asked).
     #[test]
     fn the_plan_reads_weekly_oldest_first() {
         let identities = HashMap::from([
@@ -1064,10 +908,12 @@ mod tests {
         let tickers: Vec<String> = ["BIO", "DEF", "SW", "NONE"].map(str::to_owned).to_vec();
         assert_eq!(
             plan(&tickers, &identities, &held, day("2026-10-15")),
-            [
-                ("DEF".to_owned(), vec![USASPENDING]),
-                ("BIO".to_owned(), vec![OPENFDA]),
-            ]
+            [("BIO".to_owned(), vec![OPENFDA])]
+        );
+        let fresh = HashMap::new();
+        assert_eq!(
+            plan(&tickers, &identities, &fresh, day("2026-10-15")),
+            [("BIO".to_owned(), vec![CTGOV, OPENFDA])]
         );
     }
 }

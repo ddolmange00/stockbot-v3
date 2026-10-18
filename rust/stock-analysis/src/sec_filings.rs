@@ -56,10 +56,15 @@ pub const BUCKETS: u32 = 64;
 pub const SOURCE_ID: &str = "sec_submissions";
 /// The SEC industry code of blank-check companies (SPACs — FLOW-1018 §1-1 J8).
 pub const SIC_BLANK_CHECK: &str = "6770";
+/// `stock-filings sec-filings` reads a filer again once its last read is this many days old — the
+/// list job's own rule (its `STALE_DAYS` is this constant) and the root of [`MAX_READ_LAG_NS`].
+pub const REREAD_DAYS: i64 = 7;
 /// A filer whose latest read by the cutoff is older than this is stale for a window
-/// ([`window_read`]) `[U]`: `stock-filings sec-filings` reads every filer at least weekly
-/// (`STALE_DAYS` 7) and the next day after a new filing, so a day over a week is a missed read.
-pub const MAX_READ_LAG_NS: i64 = 8 * 86_400 * 1_000_000_000;
+/// ([`window_read`]) `[U]`: the list job reads every filer again after [`REREAD_DAYS`] and the next
+/// day after a new filing, runs once a day, so a read older than [`REREAD_DAYS`] and one more day
+/// is a missed read. Measured from the reader's cutoff (the latest read made by it), never from the
+/// wall clock: a past cutoff is judged by what was known then.
+pub const MAX_READ_LAG_NS: i64 = (REREAD_DAYS + 1) * 86_400 * 1_000_000_000;
 /// No read of the filer by the cutoff (`sec_filers`).
 pub const CAUSE_NOT_READ: &str = "SEC_FILER_NOT_READ";
 /// The filer's list was not read back to the window's start.

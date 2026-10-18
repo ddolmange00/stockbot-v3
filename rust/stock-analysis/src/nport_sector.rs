@@ -51,7 +51,10 @@ use crate::ingest::read_committed;
 use crate::nport::{
     DecimalSum, Filing, coverage_gaps, latest_filings, quarter_partitions, read_filings,
 };
-use crate::nport_models::{CoverageGap, Exact, Measured, Missing, Tickers, lag_sentence};
+use crate::nport_models::{
+    BlankReason, CoverageGap, Exact, Measured, Missing, Tickers, blank_if, lag_sentence,
+    no_ticker_reason,
+};
 use crate::table::{Cell, Table, column, opt_bool, opt_date, opt_f64, opt_i32, opt_i64, opt_str};
 use crate::time::{date_label, date32};
 
@@ -397,6 +400,9 @@ pub struct Driver {
     pub instrument_id: String,
     /// Its display ticker.
     pub ticker: Option<String>,
+    /// Why `ticker` is `null` (the symbol master states no US ticker for it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ticker_blank_reason: Option<BlankReason>,
     /// Σ (shares Q − shares Q−1) × price over the panel (USD).
     pub flow_usd: f64,
     /// Σ (shares Q − shares Q−1) over the panel.
@@ -539,6 +545,7 @@ impl Flows {
                 slot.drivers.push(Driver {
                     instrument_id: instrument.to_string(),
                     ticker: ticker.map(str::to_string),
+                    ticker_blank_reason: blank_if(ticker.as_ref(), no_ticker_reason),
                     flow_usd: flow,
                     shares_change: change,
                 });
@@ -1276,12 +1283,18 @@ pub struct SectorFlow {
     pub as_of_ns: i64,
     /// The computation read.
     pub computed: Option<Computed>,
+    /// Why `computed` is `null` (`missing`'s cause).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub computed_blank_reason: Option<BlankReason>,
     /// The lag in words.
     pub lag: String,
     /// The data sets whose parts the computation's lake did not hold.
     pub coverage_gaps: Vec<CoverageGap>,
     /// The taxonomy.
     pub taxonomy: Option<TaxonomyRef>,
+    /// Why `taxonomy` is `null` (`missing`'s cause).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taxonomy_blank_reason: Option<BlankReason>,
     /// [`PRICE_BASIS`].
     pub price_basis: &'static str,
     /// [`PRICE_BASIS_TEXT`].
@@ -1315,9 +1328,11 @@ pub fn sector_flow(rows: &[FlowRow], as_of_ns: i64) -> SectorFlow {
         market: "US",
         as_of_ns,
         computed: None,
+        computed_blank_reason: None,
         lag: lag_sentence(None, 0, as_of_ns),
         coverage_gaps: Vec::new(),
         taxonomy: None,
+        taxonomy_blank_reason: None,
         price_basis: PRICE_BASIS,
         price_basis_text: PRICE_BASIS_TEXT,
         quarters: Vec::new(),
@@ -1326,10 +1341,14 @@ pub fn sector_flow(rows: &[FlowRow], as_of_ns: i64) -> SectorFlow {
         missing: None,
     };
     let Some(first) = rows.first() else {
-        flow.missing = Some(Missing::new(
+        let missing = Missing::new(
             "NO_SECTOR_COMPUTATION",
             "no N-PORT sector computation is knowable as of the instant",
-        ));
+        );
+        let why = BlankReason::of_missing(&missing);
+        flow.computed_blank_reason = Some(why.clone());
+        flow.taxonomy_blank_reason = Some(why);
+        flow.missing = Some(missing);
         return flow;
     };
     flow.computed = Some(Computed {
@@ -1381,6 +1400,7 @@ pub fn sector_flow(rows: &[FlowRow], as_of_ns: i64) -> SectorFlow {
             .push(Driver {
                 instrument_id: instrument.to_string(),
                 ticker: r.ticker.clone(),
+                ticker_blank_reason: blank_if(r.ticker.as_ref(), no_ticker_reason),
                 flow_usd: r.flow_usd.unwrap_or(0.0),
                 shares_change: r.shares_change.unwrap_or(0.0),
             });
@@ -1761,6 +1781,7 @@ mod tests {
             [Driver {
                 instrument_id: "US-X".to_string(),
                 ticker: Some("X".to_string()),
+                ticker_blank_reason: None,
                 flow_usd: -3.125,
                 shares_change: 0.0,
             }]
@@ -1781,6 +1802,9 @@ mod tests {
             Some("2026-10-07")
         );
         let none = sector_flow(&[], 5);
+        assert!(none.computed.is_none() && none.computed_blank_reason.is_some());
+        assert!(none.taxonomy.is_none() && none.taxonomy_blank_reason.is_some());
+        assert_eq!(view.computed_blank_reason, None);
         assert_eq!(
             none.missing.map(|m| m.missing),
             Some("NO_SECTOR_COMPUTATION")

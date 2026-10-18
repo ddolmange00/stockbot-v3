@@ -13,6 +13,7 @@
    같은 깊이). 저장 분석을 못 읽으면 원인을 남기고 관심 범위만 받으며 실행은 부분(종료 4)이다.
    요청 한 종목(``--symbol``)이면 그 종목 하나를 ``scope_<M>_request.txt`` 에 쓰고 이 단계를 건너뛴다.
 2. 받기: ``stock-filings dart-ownership``(KR: elestock·majorstock 하루 한 번, hyslrSttus 2년) 다음
+   ``dart-company``(KR: OpenDART 회사 개황 company.json — 없거나 30 일 넘은 회사만, company_analysis KR 신원) 다음
    ``dart-dilution``(KR: 사채 발행결정 2015 부터 · 살아 있는 회차의 조정·청구 공시) 다음
    ``dart-risk``(KR: 1년 안 최신 증권신고서의 투자위험요소, 없으면 최신 사업보고서의 위험관리 및 파생거래) ·
    ``sec-form4``(US: Form 4 2년, 없는 제출만) 다음 ``sec-10k``(US: 최신 10-K 의 Item 1A) 다음
@@ -47,7 +48,7 @@ DEFAULT_FILINGS_BIN = r"C:\stock\bin\stock-filings.exe"
 DEFAULT_COMPUTE_BIN = r"C:\stock\bin\stock-analysis.exe"
 #: 시장 → 받기 하위 명령(차례대로).
 FETCH = {
-    "KR": ("dart-ownership", "dart-dilution", "dart-risk"),
+    "KR": ("dart-ownership", "dart-company", "dart-dilution", "dart-risk"),
     "US": ("sec-form4", "sec-10k", "sec-documents"),
 }
 #: 스스로 멈출 시각(``--deadline-ns``)을 받는 받기 명령 — 받기 단계 시간 상한 5분 전

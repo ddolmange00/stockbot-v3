@@ -912,6 +912,13 @@ kind = "refuse"
 severity = "info"
 
 [[reason]]
+code = "DESK_ORDER_MODIFY_NOT_LIMIT"
+ko = "걸린 지정가 주문만 정정함 — 시장가 주문이나 종류를 확인할 수 없는 주문은 취소한 뒤 새 지정가로"
+detail = "정정은 취소 후 같은 종류의 재주문이라 시장가 주문을 정정하면 새 시장가 주문이 나간다(사람 주문은 지정가만, 정민님 2026-10-18 결정 8). 이 러너가 그 주문을 갖고 있지 않아 종류를 확인할 수 없을 때도 받지 않는다"
+kind = "refuse"
+severity = "info"
+
+[[reason]]
 code = "DESK_TP_RESTS"
 ko = "익절 주문이 걸려 있음 — 매수 1호가가 거는 구간 안"
 detail = "거는 구간의 기준(진입 때 일봉 ATR 또는 닿을 때만)과 아래 끝이 함께 적힌다"
@@ -1023,6 +1030,15 @@ kind = "data_gap"
 severity = "notice"
 measure = ["data_health"]
 name_exempt = "주문 미리보기 R 기준 수량(T3.1) 철자 — 데스크 계약 C1(DESK-1018 §4.1 risk)이 이 이름을 쓴다"
+
+[[reason]]
+code = "NAV_STALE"
+ko = "계좌 NAV(러너 자본 기준)가 지난 값이라 R 로 수량을 정하지 않음"
+detail = "러너는 계좌 평가를 5초마다 게시한다 — 30초(여섯 번) 넘게 새 게시가 없으면 러너가 멈췄거나 게시가 끊긴 것으로 보고, 손절까지 손실의 NAV · 1R 대비 값에는 지난 값 표시를 붙인다"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+name_exempt = "주문 미리보기 R 기준 수량(T3.1) 철자 — 형제 NAV_UNKNOWN 과 같은 이름 규칙(데스크 계약 C1, DESK-1018 §4.1 risk)"
 
 [[reason]]
 code = "DESK_RISK_R_BUY_ONLY"

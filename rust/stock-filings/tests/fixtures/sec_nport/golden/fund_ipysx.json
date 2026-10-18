@@ -48,6 +48,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "Frontier Communications Holdings Llc",
       "key": "cusip:35908MAD2",
       "shares": {
@@ -57,6 +61,10 @@
       },
       "status": "EXITED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -68,6 +76,10 @@
         "raw": null,
         "scale": 0
       },
+      "weight_pct_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "최신 보고에 없는 보유 — 빠짐(직전 보고에는 있었음)"
+      },
       "weight_pct_previous": {
         "n": 1,
         "raw": 1473637486213,
@@ -77,6 +89,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "PARAMOUNT GLOBAL",
       "key": "cusip:925524AX8",
       "shares": {
@@ -86,6 +102,10 @@
       },
       "status": "NEW",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -97,11 +117,19 @@
         "raw": 1257557921279,
         "scale": 12
       },
-      "weight_pct_previous": null
+      "weight_pct_previous": null,
+      "weight_pct_previous_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "직전 보고에 없던 보유"
+      }
     },
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "LEVEL 3 FINANCING INC",
       "key": "cusip:527298CR2",
       "shares": {
@@ -111,6 +139,10 @@
       },
       "status": "NEW",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -122,11 +154,19 @@
         "raw": 1002308520606,
         "scale": 12
       },
-      "weight_pct_previous": null
+      "weight_pct_previous": null,
+      "weight_pct_previous_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "직전 보고에 없던 보유"
+      }
     },
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "EQUIPMENTSHARE.COM INC",
       "key": "cusip:29450YAC3",
       "shares": {
@@ -136,6 +176,10 @@
       },
       "status": "NEW",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -147,11 +191,19 @@
         "raw": 975001857532,
         "scale": 12
       },
-      "weight_pct_previous": null
+      "weight_pct_previous": null,
+      "weight_pct_previous_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "직전 보고에 없던 보유"
+      }
     },
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "Royal Caribbean Group",
       "key": "cusip:780153BK7",
       "shares": {
@@ -161,6 +213,10 @@
       },
       "status": "EXITED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -172,6 +228,10 @@
         "raw": null,
         "scale": 0
       },
+      "weight_pct_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "최신 보고에 없는 보유 — 빠짐(직전 보고에는 있었음)"
+      },
       "weight_pct_previous": {
         "n": 1,
         "raw": 781120295555,
@@ -181,6 +241,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "Equipmentshare Com Inc.",
       "key": "cusip:29450YAB5",
       "shares": {
@@ -190,6 +254,10 @@
       },
       "status": "EXITED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -201,6 +269,10 @@
         "raw": null,
         "scale": 0
       },
+      "weight_pct_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "최신 보고에 없는 보유 — 빠짐(직전 보고에는 있었음)"
+      },
       "weight_pct_previous": {
         "n": 1,
         "raw": 779377213791,
@@ -210,6 +282,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "WORTHINGTON STEEL INC",
       "key": "cusip:982104AA9",
       "shares": {
@@ -219,6 +295,10 @@
       },
       "status": "NEW",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -230,11 +310,19 @@
         "raw": 768447234379,
         "scale": 12
       },
-      "weight_pct_previous": null
+      "weight_pct_previous": null,
+      "weight_pct_previous_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "직전 보고에 없던 보유"
+      }
     },
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "GOODYEAR TIRE & RUBBER COMPANY",
       "key": "cusip:382550BT7",
       "shares": {
@@ -244,6 +332,10 @@
       },
       "status": "NEW",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -255,11 +347,19 @@
         "raw": 758041475088,
         "scale": 12
       },
-      "weight_pct_previous": null
+      "weight_pct_previous": null,
+      "weight_pct_previous_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "직전 보고에 없던 보유"
+      }
     },
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "WHIRLPOOL CORP",
       "key": "cusip:963320BG0",
       "shares": {
@@ -269,6 +369,10 @@
       },
       "status": "NEW",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -280,11 +384,19 @@
         "raw": 749523408336,
         "scale": 12
       },
-      "weight_pct_previous": null
+      "weight_pct_previous": null,
+      "weight_pct_previous_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "직전 보고에 없던 보유"
+      }
     },
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "MERIDIAN ARC HOLDCO LLC",
       "key": "cusip:58990CAA1",
       "shares": {
@@ -294,6 +406,10 @@
       },
       "status": "NEW",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -305,11 +421,19 @@
         "raw": 748372620536,
         "scale": 12
       },
-      "weight_pct_previous": null
+      "weight_pct_previous": null,
+      "weight_pct_previous_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "직전 보고에 없던 보유"
+      }
     },
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "VENTURE GLOBAL LNG INC",
       "key": "cusip:92332YAH4",
       "shares": {
@@ -319,6 +443,10 @@
       },
       "status": "NEW",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -330,11 +458,19 @@
         "raw": 742284917609,
         "scale": 12
       },
-      "weight_pct_previous": null
+      "weight_pct_previous": null,
+      "weight_pct_previous_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "직전 보고에 없던 보유"
+      }
     },
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "Insulet Corporation",
       "key": "cusip:45784PAL5",
       "shares": {
@@ -344,6 +480,10 @@
       },
       "status": "EXITED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -355,6 +495,10 @@
         "raw": null,
         "scale": 0
       },
+      "weight_pct_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "최신 보고에 없는 보유 — 빠짐(직전 보고에는 있었음)"
+      },
       "weight_pct_previous": {
         "n": 1,
         "raw": 737063334588,
@@ -364,6 +508,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "Goodyear Tire & Rubber Co. The",
       "key": "cusip:382550BS9",
       "shares": {
@@ -373,6 +521,10 @@
       },
       "status": "EXITED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -384,6 +536,10 @@
         "raw": null,
         "scale": 0
       },
+      "weight_pct_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "최신 보고에 없는 보유 — 빠짐(직전 보고에는 있었음)"
+      },
       "weight_pct_previous": {
         "n": 1,
         "raw": 736242666926,
@@ -393,6 +549,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "COREWEAVE INC",
       "key": "cusip:21873SAC2",
       "shares": {
@@ -402,6 +562,10 @@
       },
       "status": "NEW",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -413,11 +577,19 @@
         "raw": 720884144833,
         "scale": 12
       },
-      "weight_pct_previous": null
+      "weight_pct_previous": null,
+      "weight_pct_previous_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "직전 보고에 없던 보유"
+      }
     },
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "Venture Global Plaquemines Lng LLC",
       "key": "cusip:922966AD8",
       "shares": {
@@ -427,6 +599,10 @@
       },
       "status": "EXITED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -438,6 +614,10 @@
         "raw": null,
         "scale": 0
       },
+      "weight_pct_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "최신 보고에 없는 보유 — 빠짐(직전 보고에는 있었음)"
+      },
       "weight_pct_previous": {
         "n": 1,
         "raw": 651831596734,
@@ -447,6 +627,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "Carnival Corporation",
       "key": "cusip:143658CA8",
       "shares": {
@@ -456,6 +640,10 @@
       },
       "status": "EXITED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -467,6 +655,10 @@
         "raw": null,
         "scale": 0
       },
+      "weight_pct_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "최신 보고에 없는 보유 — 빠짐(직전 보고에는 있었음)"
+      },
       "weight_pct_previous": {
         "n": 1,
         "raw": 517055457386,
@@ -476,6 +668,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "PIONEER OPCO LLC",
       "key": "cusip:72382NAA4",
       "shares": {
@@ -485,6 +681,10 @@
       },
       "status": "NEW",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -496,11 +696,19 @@
         "raw": 510124809352,
         "scale": 12
       },
-      "weight_pct_previous": null
+      "weight_pct_previous": null,
+      "weight_pct_previous_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "직전 보고에 없던 보유"
+      }
     },
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "GRANITE CONSTRUCTION INC",
       "key": "cusip:387328AG2",
       "shares": {
@@ -510,6 +718,10 @@
       },
       "status": "NEW",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -521,11 +733,19 @@
         "raw": 505466210564,
         "scale": 12
       },
-      "weight_pct_previous": null
+      "weight_pct_previous": null,
+      "weight_pct_previous_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "직전 보고에 없던 보유"
+      }
     },
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "GAIA PURCHASER INC",
       "key": "cusip:36276MAA0",
       "shares": {
@@ -535,6 +755,10 @@
       },
       "status": "NEW",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -546,11 +770,19 @@
         "raw": 50348807388,
         "scale": 11
       },
-      "weight_pct_previous": null
+      "weight_pct_previous": null,
+      "weight_pct_previous_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "직전 보고에 없던 보유"
+      }
     },
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "SOLARIS ENERGY INFRASTRUCTURE LLC",
       "key": "cusip:83419YAA4",
       "shares": {
@@ -560,6 +792,10 @@
       },
       "status": "NEW",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -571,11 +807,19 @@
         "raw": 501655597844,
         "scale": 12
       },
-      "weight_pct_previous": null
+      "weight_pct_previous": null,
+      "weight_pct_previous_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "직전 보고에 없던 보유"
+      }
     },
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "Station Casinos LLC",
       "key": "cusip:857691AJ8",
       "shares": {
@@ -585,6 +829,10 @@
       },
       "status": "EXITED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -596,6 +844,10 @@
         "raw": null,
         "scale": 0
       },
+      "weight_pct_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "최신 보고에 없는 보유 — 빠짐(직전 보고에는 있었음)"
+      },
       "weight_pct_previous": {
         "n": 1,
         "raw": 499518069755,
@@ -605,6 +857,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "DELEK LOGISTICS PARTNERS LP / DELEK LOGISTICS FINANCE CORP",
       "key": "cusip:24665FAG7",
       "shares": {
@@ -614,6 +870,10 @@
       },
       "status": "NEW",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -625,11 +885,19 @@
         "raw": 498616677801,
         "scale": 12
       },
-      "weight_pct_previous": null
+      "weight_pct_previous": null,
+      "weight_pct_previous_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "직전 보고에 없던 보유"
+      }
     },
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "EQUIPMENTSHARE.COM INC",
       "key": "cusip:29450YAD1",
       "shares": {
@@ -639,6 +907,10 @@
       },
       "status": "NEW",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -650,11 +922,19 @@
         "raw": 489410054449,
         "scale": 12
       },
-      "weight_pct_previous": null
+      "weight_pct_previous": null,
+      "weight_pct_previous_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "직전 보고에 없던 보유"
+      }
     },
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "PENN ENTERTAINMENT INC",
       "key": "cusip:707569AY5",
       "shares": {
@@ -664,6 +944,10 @@
       },
       "status": "NEW",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -675,7 +959,11 @@
         "raw": 487459352703,
         "scale": 12
       },
-      "weight_pct_previous": null
+      "weight_pct_previous": null,
+      "weight_pct_previous_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "직전 보고에 없던 보유"
+      }
     }
   ],
   "previous_report": {
@@ -737,6 +1025,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "IRON MOUNTAIN INC (REIT)",
       "key": "cusip:46284VAQ4",
       "shares": {
@@ -746,6 +1038,10 @@
       },
       "status": "UNCHANGED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -766,6 +1062,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "ONEMAIN FINANCE CORP",
       "key": "cusip:682691AK6",
       "shares": {
@@ -775,6 +1075,10 @@
       },
       "status": "UNCHANGED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -795,6 +1099,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "BOMBARDIER INC",
       "key": "cusip:097751CD1",
       "shares": {
@@ -804,6 +1112,10 @@
       },
       "status": "UNCHANGED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -824,6 +1136,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "NRG ENERGY INC",
       "key": "cusip:629377CX8",
       "shares": {
@@ -833,6 +1149,10 @@
       },
       "status": "ADDED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -853,6 +1173,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "GEN DIGITAL INC",
       "key": "cusip:668771AM0",
       "shares": {
@@ -862,6 +1186,10 @@
       },
       "status": "UNCHANGED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -882,6 +1210,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "CRC INSURANCE GROUP LLC",
       "key": "cusip:69867RAA5",
       "shares": {
@@ -891,6 +1223,10 @@
       },
       "status": "UNCHANGED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -911,6 +1247,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "FORTRESS TRANSPORTATION AND INFRASTRUCTURE INVESTORS LLC",
       "key": "cusip:34960PAE1",
       "shares": {
@@ -920,6 +1260,10 @@
       },
       "status": "CUT",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -940,6 +1284,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "OAK-EAGLE ACQUIRECO INC",
       "key": "cusip:67124CAB9",
       "shares": {
@@ -949,6 +1297,10 @@
       },
       "status": "ADDED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -969,6 +1321,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "PARAMOUNT GLOBAL",
       "key": "cusip:925524AX8",
       "shares": {
@@ -978,6 +1334,10 @@
       },
       "status": "NEW",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -989,11 +1349,19 @@
         "raw": 1257557921279,
         "scale": 12
       },
-      "weight_pct_previous": null
+      "weight_pct_previous": null,
+      "weight_pct_previous_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "직전 보고에 없던 보유"
+      }
     },
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "SIRIUS XM RADIO LLC",
       "key": "cusip:82966BAA3",
       "shares": {
@@ -1003,6 +1371,10 @@
       },
       "status": "UNCHANGED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -1023,6 +1395,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "TRANSDIGM INC",
       "key": "cusip:893647CB1",
       "shares": {
@@ -1032,6 +1408,10 @@
       },
       "status": "ADDED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -1052,6 +1432,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "TALEN ENERGY SUPPLY LLC",
       "key": "cusip:87422VAN8",
       "shares": {
@@ -1061,6 +1445,10 @@
       },
       "status": "UNCHANGED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -1081,6 +1469,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "NCL CORP LTD",
       "key": "cusip:62886HBR1",
       "shares": {
@@ -1090,6 +1482,10 @@
       },
       "status": "ADDED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -1110,6 +1506,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "AMERICAN AXLE & MANUFACTURING INC",
       "key": "cusip:02406PBD1",
       "shares": {
@@ -1119,6 +1519,10 @@
       },
       "status": "ADDED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -1139,6 +1543,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "LIGHT AND WONDER INTERNATIONAL INC",
       "key": "cusip:531968AA3",
       "shares": {
@@ -1148,6 +1556,10 @@
       },
       "status": "UNCHANGED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -1168,6 +1580,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "CLEVELAND-CLIFFS INC",
       "key": "cusip:18589GAA3",
       "shares": {
@@ -1177,6 +1593,10 @@
       },
       "status": "UNCHANGED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -1197,6 +1617,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "POST HOLDINGS INC",
       "key": "cusip:737446AV6",
       "shares": {
@@ -1206,6 +1630,10 @@
       },
       "status": "UNCHANGED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -1226,6 +1654,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "HERC HOLDINGS INC",
       "key": "cusip:42704LAG9",
       "shares": {
@@ -1235,6 +1667,10 @@
       },
       "status": "UNCHANGED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -1255,6 +1691,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "XPO INC",
       "key": "cusip:98379KAB8",
       "shares": {
@@ -1264,6 +1704,10 @@
       },
       "status": "UNCHANGED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -1284,6 +1728,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "VMED O2 UK FINANCING I PLC",
       "key": "cusip:92858RAD2",
       "shares": {
@@ -1293,6 +1741,10 @@
       },
       "status": "CUT",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -1313,6 +1765,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "ADIENT GLOBAL HOLDINGS LTD",
       "key": "cusip:00687YAD7",
       "shares": {
@@ -1322,6 +1778,10 @@
       },
       "status": "UNCHANGED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -1342,6 +1802,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "DAVITA INC",
       "key": "cusip:23918KAY4",
       "shares": {
@@ -1351,6 +1815,10 @@
       },
       "status": "UNCHANGED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -1371,6 +1839,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "TRANSDIGM INC",
       "key": "cusip:893647CA3",
       "shares": {
@@ -1380,6 +1852,10 @@
       },
       "status": "UNCHANGED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
@@ -1400,6 +1876,10 @@
     {
       "asset_cat": "DBT",
       "instrument_id": null,
+      "instrument_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "issuer_name": "AXON ENTERPRISE INC",
       "key": "cusip:05464CAD3",
       "shares": {
@@ -1409,6 +1889,10 @@
       },
       "status": "UNCHANGED",
       "ticker": null,
+      "ticker_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"
+      },
       "unit": "PA",
       "value_usd": {
         "n": 1,
