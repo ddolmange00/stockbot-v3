@@ -4451,6 +4451,11 @@ impl TossLiveVenue {
         )
         .date_naive();
         let key = format!("{BACKUP_BLOCKS_BUY}:{symbol}:{session}");
+        // Once a session: the first refusal's line stands (a notice stated again under its key
+        // would take the later one's place).
+        if self.notices.iter().any(|(held, _)| *held == key) {
+            return;
+        }
         let line = format!(
             "{BACKUP_BLOCKS_BUY}: Toss refused the BUY {} of {} on {symbol} ({}) as \
              opposite-pending-order-exists while no SELL of ours works there and this venue's \
