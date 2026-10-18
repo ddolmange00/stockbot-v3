@@ -180,8 +180,6 @@ pub struct SubjectAnchors {
     pub first_fill_ns: Option<i64>,
     /// The lot's entry session.
     pub entry_date: Option<NaiveDate>,
-    /// The lot's stop now.
-    pub stop: Option<Price>,
     /// The lot's average price.
     pub avg_price: Option<Price>,
     /// The scenario's `E` at the entry (`InvalidMemory.level`: PB-RET's level, PB-REV's range low).
@@ -207,11 +205,8 @@ pub struct SubjectAnchors {
     pub pyramid_since_ns: Option<i64>,
     /// The end of the last M15 bar the zone machine judged, UTC ns.
     pub last_judged_m15_end_ns: Option<i64>,
-    /// The ATR the scenario's cushion fixed: `cushion × 10⁶ ÷ hard_stop_cushion_atr_ppm`
-    /// (plan.rs `chase_anchor`) — not the live D1 ATR14.
-    pub scenario_atr: Option<Price>,
     /// The entry's cushion `X − H`, raw at the price's scale (the zone machine's, else the entry
-    /// structure low less the initial stop) — distinct from [`SubjectAnchors::scenario_atr`].
+    /// structure low less the initial stop).
     pub cushion: Option<i64>,
     /// PB-MOM: the low of the M1 bar the entry filled in, as frozen (`None` before it is — the
     /// `fill_bar_low` column is the value now).
@@ -222,8 +217,6 @@ pub struct SubjectAnchors {
     /// The price the decision event carries (`mark`, `mark_raw`, `mark_actionable`) — one per
     /// event, so the host states it per subject.
     pub decision_price: Option<DecisionPrice>,
-    /// The setup rule the scenario stands on.
-    pub rule: Option<String>,
     /// The scenario's confirmation timeframe.
     pub confirm_tf: Option<Timeframe>,
     /// The scenario's trigger timeframe.

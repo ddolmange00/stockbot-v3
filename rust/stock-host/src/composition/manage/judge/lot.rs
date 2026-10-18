@@ -991,7 +991,6 @@ impl FeatureSubject for LotCtx<'_> {
             anchors: SubjectAnchors {
                 first_fill_ns: lot.memory.first_fill_ns,
                 entry_date: lot.memory.entry_date,
-                stop: lot.state.stop(),
                 avg_price: Some(lot.state.avg_price()),
                 x: lot.memory.entry_structure_lo,
                 h: lot.state.initial_stop(),
