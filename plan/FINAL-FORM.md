@@ -79,7 +79,7 @@
 | T2.5 | 매도 주문 하나 규칙(익절 지정가 ↔ 손절 근처 즉시 체결 지정가 교체, 매도 가능 수량 충돌 방지) — 관리·venue·사람 명령 | 시험 · 보호 매도 확실성 불변식 | 병합(659c0ef8d — 보호 매도 호가 면제 LIMIT·사람 가격 매도 = 보호 경로·TP_ARM/NEAR_STOP_DISARM·ui.sell_slot.v1; 맥 int19) |
 | T2.6 | 시장가 제거(사람 명령·미리보기 계약) · % 수량 서버 계산 | 계약 시험 · 데스크 계약(T3.1) | 병합(460914425 — 지정가만·% 수량 서버 계산·ui.order_preview.v2; 데스크 = T3.1 동시 설치) |
 | T2.7 | wk/af-e41fix·wk/af-sb54 판단·병합 | 병합 | 병합(리드 — 2672c19c5·e97194035; Python 판정은 G4 휠로) |
-| T2.8 | 8차 A 감사(브리프 `C:\Users\ddolm\.claude\jobs\3b6636ec\tmp\audit8a-brief.md`, PIN = 모든 트랙 병합 뒤 머리) → 수정 | 독립 safety-auditor 1회 · 지적 닫힘 | 대기 |
+| T2.8 | 8차 A 감사(브리프 `C:\Users\ddolm\.claude\jobs\3b6636ec\tmp\audit8a-brief.md`, PIN = 모든 트랙 병합 뒤 머리) → 수정 | 독립 safety-auditor 1회 · 지적 닫힘 | 끝(8차 A-1·A-2 + 10-19 좁은 재검수 — 이중 매도·과매도 경로 0, 지적 A–D 수정 d4596af92 → 통합 37ab195c2; live-ON 차단 0) |
 
 ### T3 데스크 (high 세션)
 | 단위 | 내용 | 인수 기준 | 상태 |
