@@ -74,6 +74,18 @@
 //! Every weight, split and anchor is **[U] — preregistered initial values**, recalibrated on the
 //! Shadow forward n ≥ 100 per playbook (§0-2; §4-0-5 caps a step by confidence). Changing any of
 //! them is a new [`SCORE_RULE`] and a new package version (§11 trial).
+//!
+//! # The combined score (rule `.9`, `plan/impl/FLOW-1018.md` §1-3)
+//!
+//! A card is the playbook score `P` of these tables and the story score `S`
+//! ([`super::story`]: the information that is not the price, weighed per context by the same
+//! arithmetic — [`weigh`], the one scorer). [`score_combined`]: `C = w·S + (1 − w)·P`, `w` the
+//! context's story weight, when the story is in force (its coverage ≥ 0.5 and it has a score);
+//! else `C = P` (an item no producer states yet never hides in the grade). `C` is the card's
+//! `score_ppm`: the grade, the risk tier, the entry threshold and the capital order read it; `P`
+//! stays as [`ScoreCard::playbook_score_ppm`]. A playbook row the story counts — [`MOVED_ROWS`]:
+//! `no_news_window` as `adverse_clear` — leaves `P` only while the story is in force and its item
+//! known ([`IndicatorStatus::CountedInStory`]): one signal is counted in one place.
 
 use std::cmp::Ordering;
 
@@ -82,7 +94,7 @@ use crate::policy_params::PPM;
 
 /// Rule version of this module (bump on any change of a table, anchor,
 /// boundary or tier).
-pub const SCORE_RULE: &str = "playbook_score.2026-10-13.8";
+pub const SCORE_RULE: &str = "playbook_score.2026-10-18.9";
 
 /// Grade boundaries in ppm of score [U].
 pub const GRADE_A_MIN_PPM: u32 = 750_000;
@@ -196,7 +208,7 @@ pub struct Indicator {
     pub norm: Norm,
 }
 
-const fn row(
+pub(crate) const fn row(
     group: &'static str,
     id: &'static str,
     weight_ppm: u32,
@@ -1386,6 +1398,9 @@ pub enum IndicatorStatus {
     /// `f` the state means (`next_resistance_r` with no band above:
     /// `NO_BAND_ABOVE`, f = 1). No raw value is made up for it.
     Stated(&'static str),
+    /// A playbook row the story score counts while it is in force — its story item's id
+    /// ([`MOVED_ROWS`]): out of both sums of `P`, never zero (rule `.9`).
+    CountedInStory(&'static str),
 }
 
 /// One scored row of a [`ScoreCard`].
@@ -1434,6 +1449,10 @@ pub struct ScoreCard {
     /// Supplied ids no row of this table reads (wiring typos surface here),
     /// sorted and deduplicated.
     pub unrecognized: Vec<String>,
+    /// The playbook score `P`, ppm (rule `.9`): `score_ppm` itself unless the story is in force.
+    pub playbook_score_ppm: Option<u32>,
+    /// The story card beside it ([`score_combined`]); `None` for a card scored without one.
+    pub story: Option<super::story::StoryCard>,
 }
 
 impl ScoreCard {
@@ -1494,20 +1513,49 @@ pub fn score_with_states(
     score_in(playbook, None, inputs, states)
 }
 
-/// [`score_with_states`] on the table of `regime` ([`table_in`]).
-pub fn score_in(
-    playbook: Playbook,
-    regime: Option<RegimeBucket>,
+/// The playbook rows the story score counts (rule `.9`, FLOW-1018 §1-3 — lead 10-18): `(playbook
+/// row, story item)`. Such a row leaves `P` while the story is in force and its item is known.
+/// `catalyst_today` is not one: the story's `catalyst_filing` is another measure (five sessions,
+/// decayed), so it stays in `P`.
+pub const MOVED_ROWS: [(&str, &str); 1] = [(NO_NEWS_WINDOW, super::story::ADVERSE_CLEAR)];
+
+/// What [`weigh`] made of a table.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Weighed {
+    /// One reading per row, in table order.
+    pub(crate) per_indicator: Vec<IndicatorReading>,
+    /// `⌊Σ w·f / Σ w⌋` over the known rows, ppm; `None` when none is known.
+    pub(crate) score_ppm: Option<u32>,
+    /// Known weight ÷ all weight, ppm (a row counted elsewhere is in neither).
+    pub(crate) coverage_ppm: u32,
+}
+
+/// The one scorer (module doc, "Arithmetic"): `rows` read on `inputs` and `states`, a row of
+/// `elsewhere` (`(row, the story item counting it)`) out of both sums. The playbook card's and the
+/// story card's.
+pub(crate) fn weigh(
+    rows: &[Indicator],
     inputs: &[(&str, Option<f64>)],
     states: &[(&str, &'static str, u32)],
-) -> Option<ScoreCard> {
-    let rows = table_in(playbook, regime)?;
-
+    elsewhere: &[(&str, &'static str)],
+) -> Weighed {
     let mut per_indicator = Vec::with_capacity(rows.len());
     let mut weight_all: u64 = 0;
     let mut weight_known: u64 = 0;
     let mut weighted_f: u64 = 0;
     for indicator in rows {
+        if let Some((_, item)) = elsewhere.iter().find(|(row, _)| *row == indicator.id) {
+            per_indicator.push(IndicatorReading {
+                group: indicator.group,
+                id: indicator.id,
+                raw: None,
+                f_ppm: None,
+                f: None,
+                weight_ppm: indicator.weight_ppm,
+                status: IndicatorStatus::CountedInStory(item),
+            });
+            continue;
+        }
         weight_all += u64::from(indicator.weight_ppm);
         let mut supplied = inputs.iter().filter(|(id, _)| *id == indicator.id);
         let state = states.iter().find(|(id, _, _)| *id == indicator.id);
@@ -1544,6 +1592,77 @@ pub fn score_in(
     let coverage_ppm = (weight_known * u64::from(PPM))
         .checked_div(weight_all)
         .map_or(0, |quotient| quotient as u32);
+    Weighed {
+        per_indicator,
+        score_ppm,
+        coverage_ppm,
+    }
+}
+
+/// [`score_with_states`] on the table of `regime` ([`table_in`]).
+pub fn score_in(
+    playbook: Playbook,
+    regime: Option<RegimeBucket>,
+    inputs: &[(&str, Option<f64>)],
+    states: &[(&str, &'static str, u32)],
+) -> Option<ScoreCard> {
+    let rows = table_in(playbook, regime)?;
+    let weighed = weigh(rows, inputs, states, &[]);
+    Some(card_of(playbook, rows, inputs, states, weighed, None))
+}
+
+/// [`score_in`] with the story score beside it (module doc, "The combined score"): the card's
+/// `score_ppm` is `C`. `story_inputs` and `story_states` are the context's items
+/// ([`super::story::readings`]). `None` when the playbook has no table (PB-EVT).
+pub fn score_combined(
+    playbook: Playbook,
+    regime: Option<RegimeBucket>,
+    (inputs, states): (&[(&str, Option<f64>)], &[(&str, &'static str, u32)]),
+    (story_inputs, story_states): (&[(&str, Option<f64>)], &[(&str, &'static str, u32)]),
+) -> Option<ScoreCard> {
+    let rows = table_in(playbook, regime)?;
+    let story = super::story::story(
+        super::story::StoryContext::of(playbook),
+        story_inputs,
+        story_states,
+    );
+    let elsewhere: Vec<(&str, &'static str)> = MOVED_ROWS
+        .iter()
+        .filter(|(_, item)| story.in_force() && story.known(item))
+        .map(|(row, item)| (*row, *item))
+        .collect();
+    let weighed = weigh(rows, inputs, states, &elsewhere);
+    Some(card_of(
+        playbook,
+        rows,
+        inputs,
+        states,
+        weighed,
+        Some(story),
+    ))
+}
+
+/// The card of a weighed playbook table, `story` beside it: `C` when the story is in force, `P`
+/// otherwise.
+fn card_of(
+    playbook: Playbook,
+    rows: &[Indicator],
+    inputs: &[(&str, Option<f64>)],
+    states: &[(&str, &'static str, u32)],
+    weighed: Weighed,
+    story: Option<super::story::StoryCard>,
+) -> ScoreCard {
+    let Weighed {
+        per_indicator,
+        score_ppm: playbook_score_ppm,
+        coverage_ppm,
+    } = weighed;
+    let score_ppm = match (&story, playbook_score_ppm) {
+        (Some(story), Some(p)) if story.in_force() => story
+            .score_ppm
+            .map_or(Some(p), |s| Some(story.combine(s, p))),
+        _ => playbook_score_ppm,
+    };
     let coverage_low = coverage_ppm < COVERAGE_CAP_PPM;
     let grade = score_ppm.map_or(Grade::D, Grade::of_score_ppm);
 
@@ -1557,7 +1676,7 @@ pub fn score_in(
     unrecognized.sort();
     unrecognized.dedup();
 
-    Some(ScoreCard {
+    ScoreCard {
         rule: SCORE_RULE,
         playbook,
         per_indicator,
@@ -1569,9 +1688,11 @@ pub fn score_in(
         coverage_low,
         risk_tier_ppm: grade.tier_ppm(),
         unrecognized,
-    })
+        playbook_score_ppm,
+        story,
+    }
 }
 
-fn ppm_fraction(ppm: u32) -> f64 {
+pub(crate) fn ppm_fraction(ppm: u32) -> f64 {
     f64::from(ppm) / f64::from(PPM)
 }

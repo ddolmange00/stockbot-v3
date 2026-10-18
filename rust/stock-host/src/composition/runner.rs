@@ -9921,6 +9921,18 @@ impl Runner {
             sources.set_tod_baseline(market, instrument, baseline);
         }
         self.rs_sources(sources, market, instrument, now_ns);
+        // FLOW-1018 §1-3: the story's measured inputs (the instrument's latest `scrin_story` run).
+        sources.set_story(
+            market,
+            instrument,
+            self.lake_inputs
+                .story_run(market, instrument, now_ns)
+                .map_err(|(code, detail)| stock_features::score_inputs::Missing {
+                    code,
+                    value: 1,
+                    detail,
+                }),
+        );
     }
 
     /// `instrument`'s sector RS sources: its 3-month RS inputs ([`Runner::rs_inputs`]) and —

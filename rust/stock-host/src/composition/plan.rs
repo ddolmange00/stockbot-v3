@@ -4530,6 +4530,8 @@ struct PlaybookCard {
     /// Every record row (`score::RECORD_ROWS`, SB-64), in its order: the runner's reading, or
     /// why there is none (`NO_PRODUCER` when nobody stated it).
     records: Vec<(&'static str, u8, StatedRecord)>,
+    /// `(item, cause)` of every story item the supply did not know (FLOW-1018 §1-3).
+    story_causes: Vec<(&'static str, String)>,
 }
 
 /// A record row's reading: the value, or `(cause, number)`.
@@ -4570,6 +4572,7 @@ impl PlaybookCard {
             hold_basis: supply.hold_basis.filter(|_| reads_hold),
             sector_stamps: supply.sector_stamps,
             records,
+            story_causes: supply.inputs.story.causes,
         }
     }
 }
@@ -4613,6 +4616,7 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
         hold_basis,
         sector_stamps,
         records,
+        story_causes,
     } = card;
     // Lead 46 (owner decision 12): what the sector rows read and the sector's regime, recorded.
     for (label, value, scale) in sector_stamps {
@@ -4765,6 +4769,16 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
             continue;
         }
         let (cause, number) = match reading.status {
+            // Rule .9: a row the story counts while it is in force (`no_news_window` as
+            // `adverse_clear`) is out of P — not missing.
+            IndicatorStatus::CountedInStory(item) => {
+                evidence.push((
+                    format!("score_counted_in_story_{}__{item}", reading.id).into(),
+                    1,
+                    0,
+                ));
+                continue;
+            }
             IndicatorStatus::NotSupplied => ("NO_PRODUCER", 1),
             IndicatorStatus::NonFinite => ("NON_FINITE", 1),
             IndicatorStatus::Duplicate => ("DUPLICATE", 1),
@@ -4783,6 +4797,77 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
             i128::from(number),
             0,
         ));
+    }
+    story_record(card, story_causes, evidence);
+}
+
+/// FLOW-1018 §1-3: the card's story on its capital link — the context (`story_context_<code>`), the
+/// rule (`story_rule_<yyyymmdd>_<rev>`), `P` (`playbook_score_ppm`; `score_ppm` is `C`), `S`
+/// (`story_score_ppm`), its coverage (`story_coverage_ppm`) and `story_coverage_low` = 1 when it is
+/// not in force (`C = P`), its weight (`story_w_ppm`), each known item's `story_f_<item>` (and
+/// `story_state_<item>__<code>` for one known as a state), and each unknown item's
+/// `story_missing_<item>__<CAUSE>` = 1 — the producer's cause, never a bare unknown.
+fn story_record(
+    card: &ScoreCard,
+    causes: &[(&'static str, String)],
+    evidence: &mut Vec<(Cow<'static, str>, i128, u8)>,
+) {
+    let Some(story) = &card.story else {
+        return;
+    };
+    evidence.push((
+        format!(
+            "story_context_{}",
+            story.context.code().to_ascii_lowercase()
+        )
+        .into(),
+        1,
+        0,
+    ));
+    if let Some(label) = story
+        .rule
+        .strip_prefix("story.")
+        .and_then(|rest| rest.rsplit_once('.'))
+        .map(|(date, rev)| format!("story_rule_{}_{rev}", date.replace('-', "")))
+    {
+        evidence.push((label.into(), 1, 0));
+    }
+    if let Some(p) = card.playbook_score_ppm {
+        evidence.push(("playbook_score_ppm".into(), i128::from(p), 6));
+    }
+    if let Some(s) = story.score_ppm {
+        evidence.push(("story_score_ppm".into(), i128::from(s), 6));
+    }
+    evidence.push((
+        "story_coverage_ppm".into(),
+        i128::from(story.coverage_ppm),
+        6,
+    ));
+    if !story.in_force() {
+        evidence.push(("story_coverage_low".into(), 1, 0));
+    }
+    evidence.push((
+        "story_w_ppm".into(),
+        i128::from(story.context.w_story_ppm()),
+        6,
+    ));
+    for item in &story.per_item {
+        if let Some(f_ppm) = item.f_ppm {
+            evidence.push((format!("story_f_{}", item.id).into(), i128::from(f_ppm), 6));
+            if let IndicatorStatus::Stated(code) = item.status {
+                evidence.push((format!("story_state_{}__{code}", item.id).into(), 1, 0));
+            }
+            continue;
+        }
+        let cause = match item.status {
+            IndicatorStatus::NonFinite => "NON_FINITE".to_owned(),
+            IndicatorStatus::Duplicate => "DUPLICATE".to_owned(),
+            _ => causes
+                .iter()
+                .find(|(id, _)| *id == item.id)
+                .map_or_else(|| "NO_PRODUCER".to_owned(), |(_, cause)| cause.clone()),
+        };
+        evidence.push((format!("story_missing_{}__{cause}", item.id).into(), 1, 0));
     }
 }
 
