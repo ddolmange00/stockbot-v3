@@ -264,7 +264,7 @@ SEC 는 합계 초당 10 이하·403/429 정지 공유, DART 키 하루 20,000 �
 
 | # | 결정·손 | 근거 |
 |---|---|---|
-| 1 | **열린 Shadow lot 4 처리**(§0-1 가·나·다) | 이 런북 §0-1 (새) |
+| 1 | ~~열린 Shadow lot 4 처리~~ → 해결: `-FreshState` 로 옛 Shadow 상태 삭제(정민님 10-19) — 남은 손 = 설치 전 킬·일시정지 상태 확인(걸려 있으면 d 가 거부) | §0-1 |
 | 2 | 릴리스 커밋 병합·본 트리 반영 · 설치 실행 · 예약 작업 등록/변경 · 의존성(yfinance 제거·pyarrow) | AGENTS §2, ST:11, 6E:153·163 |
 | 3 | Shadow 재가동(`-ShadowStart` = 정민님 Shadow 승인) · 모의 키 날 | DPS:125, AGENTS §2 |
 | 4 | `[[live]]` 선언(시드·주문당 상한·일 신규 위험 상한, US scale 4) · 실거래·모의 격리 Windows 계정(비밀번호는 schtasks 창) · 모의 run-as 여부(안 지으면 모의 venue = PAPER_IDENTITY_MISMATCH 로 꺼짐 — 대회 영향) · ON(계좌별 LIVE_ENABLE) | ST:11, 6E:48·69·82·85·86·218 |
@@ -284,8 +284,8 @@ SEC 는 합계 초당 10 이하·403/429 정지 공유, DART 키 하루 20,000 �
 ## 10. Shadow·모의 기동 [관리자][정민님]
 
 관리자 PowerShell 에서(비승격 stockctl start 는 봉인 불일치로 3.7 s 거부 — 메모 shadow-start-admin-required).
-10-1. step o 까지: `powershell -NoProfile -ExecutionPolicy Bypass -Command "& '<ps1>' -Step b,c,g,o -StopDesk -ShadowStart -Stamp 20261019a -WheelVenvs 'C:\stock\venv-desk','C:\stock\venv-dev' -PackageSet '<13개>'"` — o = 등록·supersede·activate + 러너 없는 첫 부팅(stockctl.first-boot.toml)이 DB 를 이주(21→28·8→9). 첫 부팅 정지 걸림 함정(execd 브로커 증거 대기, 메모 first-boot-stop-hangs-execd) 주의. §0-1 이 안 풀렸으면 여기서 멈춤.
-10-2. **lot 메모리 변환(DPS 가 하지 않음 — 확인함)**: `C:\stock\bin\stockctl.exe lots migrate-memory --runtime C:\stock\state\runtime.sqlite --check` → 보고 4 lot 확인 → `--check` 없이(한 트랜잭션, 왕복 불일치면 전체 거부, legacy 보관, lot 별 JSON 보관) [data/: state]. 새 빌드 부팅은 옛 모양 사이드카를 거부(6E:60·213).
+10-1. step o 까지: `powershell -NoProfile -ExecutionPolicy Bypass -Command "& '<ps1>' -Step b,c,g,o -StopDesk -ShadowStart -Stamp 20261019a -WheelVenvs 'C:\stock\venv-desk','C:\stock\venv-dev' -PackageSet '<13개>'"` — o = 등록·activate + 러너 없는 첫 부팅(stockctl.first-boot.toml)이 **빈 상태에서 runtime 28·execution 9 를 새로 만듦**(FreshState 뒤 — 이주 아님, 열린 lot·후보 0 이라 supersede·관문 대상 없음). 첫 부팅 정지 걸림 함정(execd 브로커 증거 대기, 메모 first-boot-stop-hangs-execd) 주의 · execd `--shared-state` 가 runtime.sqlite 생기기 전에 떠도 되는지 여기서 확인.
+10-2. ~~lot 메모리 변환~~ — FreshState 로 대상 lot 0, 하지 않음(`stockctl lots migrate-memory` 는 코드에 그대로 남음 — 다음에 보유를 이어받는 설치 때 씀).
 10-3. 나머지: `-Step h,i,j,k,m,n,l -StopDesk -ShadowStart`(같은 -Stamp). h = SERVING 까지 · i = desk_sections·desk_collect 작업 · j = 데스크 · k = watchdog · m = 입력 작업 · n = 로그온 러너 줄.
 10-4. 모의: `[[paper]]` + env 사본이 있으면 venue 열림, 없으면 DISABLED PAPER_ENV_MISSING(Shadow 는 돎). 모의 1종목 점검 도구 = 설치 커밋에서 빌드한 `kis-paper-one-name`(모의 호스트 고정·키 미출력).
 
