@@ -29,8 +29,8 @@ describe('ui.alert_feed.v1 가드', () => {
     const d = parseAlertFeed(raw('alertFeedKr')).data;
     expect(d.market).toBe('KR');
     expect(d.fold_window_sec).toBe(600);
-    // ④ 둘 = 열린 후보 000660 의 공시(끔) · 관심 목록(C10)만으로 들어온 035720 의 공시 — 골든 다음 생성 회차부터.
-    expect(d.groups.map((g) => g.tier)).toEqual([1, 1, 2, 2, 2, 3, 3, 4, 4]);
+    // ② 에 보유 005930 뉴스 판정(첫 판정 악재) · ④ 셋 = 열린 후보 000660 의 공시(끔) · 관심 목록(C10)만으로 들어온 035720 의 공시와 뉴스 판정(중립 → 악재).
+    expect(d.groups.map((g) => g.tier)).toEqual([1, 1, 2, 2, 2, 2, 3, 3, 4, 4, 4]);
     const fills = d.groups.find((g) => g.kind === 'PROTECTIVE_SELL_FILLED');
     expect(fills?.count).toBeGreaterThanOrEqual(2);
     const at = fills?.members.map((m) => m.at ?? '') ?? [];

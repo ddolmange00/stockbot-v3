@@ -1455,12 +1455,20 @@ pub fn kr_news_view(
     now_ns: i64,
 ) -> Result<Vec<Map<String, Value>>, String> {
     use stock_analysis::company_news::{ITEM, KR, kr_expired, read_instrument};
-    let wanted: std::collections::HashMap<&str, &Value> = map
+    // An analysis made before the headline verdicts lists no items: which headlines it counted is
+    // not known — never "no news".
+    let Some(listed) = map
         .get("news_activity")
         .and_then(|a| a.get("items"))
         .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    else {
+        return Err(
+            "이 분석에는 기사별 판정 목록이 없음(호재 · 악재 판정 전에 만든 분석) — 다시 분석하면 제목이 보임"
+                .into(),
+        );
+    };
+    let wanted: std::collections::HashMap<&str, &Value> = listed
+        .iter()
         .filter_map(|item| Some((item.get("id")?.as_str()?, item)))
         .collect();
     if wanted.is_empty() {
@@ -1511,6 +1519,12 @@ pub fn kr_news_view(
             item.get("terms").cloned().unwrap_or_else(|| json!([])),
         );
         out.push(m);
+    }
+    if out.is_empty() {
+        return Err(format!(
+            "이 분석이 판정한 기사 {}건의 제목이 최근 21일 수집분에 없음 — 21일이 지나 지웠거나(네이버 약관) 아직 수집 전",
+            wanted.len()
+        ));
     }
     Ok(out)
 }
@@ -2292,7 +2306,7 @@ pub fn body_joined(
             let mut d = doc.block("disclosures", "disclosures");
             let mut n = doc.block("news", "news");
             if let Some(why) = view_why {
-                n["blank_reason"] = json!(format!("기사 제목을 21일 창에서 읽지 못함 — {why}"));
+                n["blank_reason"] = json!(why);
             } else if extras.news_view.is_some() && n["note"].is_null() {
                 n["note"] = json!(
                     "제목은 볼 때 최근 21일 수집분에서 읽음 — 분석에는 기사를 남기지 않음(네이버 약관), 호재 · 악재 수는 위 판정 줄"

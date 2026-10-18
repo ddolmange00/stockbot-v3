@@ -90,20 +90,23 @@ describe('§19 골든 — 국장·미장 같은 깊이', () => {
     expect(dart.at).toBeNull();
     expect(dart.filed_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(us.data.content.body.disclosures.items[0].at).toMatch(/Z$/);
-    // 뉴스는 기사 본문을 모으지 않아 해석이 없고 사유가 있다.
-    const news = kr.data.content.body.news.items[0];
+    // 뉴스는 기사 본문을 모으지 않아 해석이 없고 사유가 있다(미장 — 분석이 기사 행을 지님).
+    const news = us.data.content.body.news.items[0];
     expect(news.interpretation).toBeNull();
     expect(news.blank_reason).toContain('기사 본문 미수집');
+    // 국장은 분석에 기사를 남기지 않음(네이버 약관) — 판정 목록이 없는 옛 분석은 '없음'이 아니라 사유.
+    expect(kr.data.content.body.news.items).toEqual([]);
+    expect(kr.data.content.body.news.blank_reason).toContain('기사별 판정 목록이 없음');
   });
 
   it('뉴스 판정(news_activity)과 제목별 판정은 서버 값 그대로, 옛 서버(키 없음)는 null, 모르는 판정 어휘는 그 행만 결함으로', () => {
-    const env = golden({ kind: 'overview', market: 'KR', symbol: '005930', section: 'news' }) as {
-      data: { content: { body: { news: { items: Record<string, unknown>[] }; news_activity?: unknown } } };
+    const env = golden({ kind: 'overview', market: 'US', symbol: 'NVDA', section: 'news' }) as {
+      data: { body: { news: { items: Record<string, unknown>[] }; news_activity?: unknown } };
     };
     // 옛 서버 = 키 없음(골든이 새 서버로 다시 떠져도 같은 경우를 만든다).
     const before = structuredClone(env);
-    delete before.data.content.body.news_activity;
-    for (const row of before.data.content.body.news.items) {
+    delete before.data.body.news_activity;
+    for (const row of before.data.body.news.items) {
       delete row.tone;
       delete row.tone_terms;
     }
@@ -112,9 +115,9 @@ describe('§19 골든 — 국장·미장 같은 깊이', () => {
     expect(old.data.content.body.news_activity).toBeNull();
     expect(old.data.content.body.news.items[0].tone).toBeUndefined();
 
-    env.data.content.body.news.items[0].tone = 'BAD';
-    env.data.content.body.news.items[0].tone_terms = ['유상증자'];
-    env.data.content.body.news_activity = {
+    env.data.body.news.items[0].tone = 'BAD';
+    env.data.body.news.items[0].tone_terms = ['유상증자'];
+    env.data.body.news_activity = {
       value: {
         tone: 'BAD', tone_rule: 'news-tone.2026-10-18.1', as_of: '2026-10-18T06:00:00Z',
         window_start: '2026-09-28', window_end: '2026-10-17', recent_days: 5, base_days: 15,
@@ -137,7 +140,7 @@ describe('§19 골든 — 국장·미장 같은 깊이', () => {
 
     // 판정 못 낸 구획은 값 null + 사유.
     const blank = structuredClone(env);
-    blank.data.content.body.news_activity = {
+    blank.data.body.news_activity = {
       value: null, evidence_section: 'news', health: null, as_of: null, note: null, blank_reason: '최근 뉴스 수집분 없음',
     };
     const b = parseOverview(blank);
@@ -145,11 +148,11 @@ describe('§19 골든 — 국장·미장 같은 깊이', () => {
     expect(b.data.content.body.news_activity).toBeNull();
     expect(b.data.content.body.news_activity_blank_reason).toBe('최근 뉴스 수집분 없음');
 
-    const rows = env.data.content.body.news.items.length;
-    env.data.content.body.news.items[0].tone = 'BULLISH';
-    env.data.content.body.news_activity = { ...(env.data.content.body.news_activity as object), value: { tone: 'BULLISH' } };
+    const rows = env.data.body.news.items.length;
+    env.data.body.news.items[0].tone = 'BULLISH';
+    env.data.body.news_activity = { ...(env.data.body.news_activity as object), value: { tone: 'BULLISH' } };
     expect(() => parseOverview(structuredClone(env))).toThrow(ContractError);
-    delete env.data.content.body.news_activity;
+    delete env.data.body.news_activity;
     const bad = parseOverview(env);
     if (bad.data.content?.section !== 'news') throw new Error('news');
     expect(bad.data.content.body.news.items).toHaveLength(rows - 1);
