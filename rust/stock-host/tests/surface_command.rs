@@ -1966,6 +1966,26 @@ async fn a_persons_cancel_and_correction_are_risk_increases_on_their_order_accou
         (with_payload.status, with_payload.code().as_str()),
         (422, "DESK_PAYLOAD_NOT_ACCEPTED")
     );
+    // T2.6 follow-up (lead): a correction is of a working LIMIT order of this runtime only — one
+    // whose type the door cannot read (no such order here) is refused before the pipe, its
+    // distance confirmation notwithstanding.
+    let not_limit = post(
+        addr,
+        &token,
+        &order(
+            "desk-ord-00000006",
+            "ORDER_MODIFY",
+            revision,
+            Some(json!({"limit_price": "70100", "confirm_deviation": true})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        (not_limit.status, not_limit.code().as_str()),
+        (409, "DESK_ORDER_MODIFY_NOT_LIMIT"),
+        "{}",
+        String::from_utf8_lossy(&not_limit.body)
+    );
     assert_eq!(fx.door.calls.load(Ordering::SeqCst), 0, "nothing sent yet");
     let sent = post(
         addr,
@@ -2025,9 +2045,12 @@ fn order_revision(envelope: &Value, account: &str) -> u64 {
         .unwrap()
 }
 
+/// A new entry's fields with the window's second confirmation of its distance from the market
+/// (`confirm_deviation`, lead T2.6 follow-up item 2): this fixture serves no quote, so a limit
+/// without it cannot be measured and is refused.
 fn entry_payload() -> Value {
     json!({"instrument_id": "005930", "side": "BUY", "order_type": "LIMIT", "qty": "10",
-        "limit_price": "71200", "tif": "DAY", "stop_line": "68000"})
+        "limit_price": "71200", "tif": "DAY", "stop_line": "68000", "confirm_deviation": true})
 }
 
 /// lead 10-15: a person's new entry and add are risk increases on their order
@@ -2174,6 +2197,38 @@ async fn a_persons_entry_and_add_are_risk_increases_on_their_order_account() {
         (not_sized.status, not_sized.code().as_str()),
         (409, "CASH_UNKNOWN")
     );
+    // Lead T2.6 follow-up item 2: a limit whose distance from the best ask the door cannot
+    // measure (no quote of the instrument here) goes only with the window's confirmation — not
+    // `false`, not absent.
+    for (id, confirm) in [
+        ("desk-ent-00000009", Some(false)),
+        ("desk-ent-00000010", None),
+    ] {
+        let mut unconfirmed = entry_payload();
+        match confirm {
+            Some(flag) => unconfirmed["confirm_deviation"] = json!(flag),
+            None => {
+                unconfirmed
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("confirm_deviation");
+            }
+        }
+        let refused = post(addr, &token, &entry(id, revision, unconfirmed)).await;
+        assert_eq!(
+            (refused.status, refused.code().as_str()),
+            (409, "DESK_ORDER_CONFIRM_REQUIRED"),
+            "{id}: {}",
+            String::from_utf8_lossy(&refused.body)
+        );
+        assert!(
+            refused.json()["error"]
+                .as_str()
+                .unwrap()
+                .contains("confirm_deviation"),
+            "{id}"
+        );
+    }
     assert_eq!(fx.door.calls.load(Ordering::SeqCst), 0, "nothing sent yet");
     let sent = post(
         addr,
@@ -2283,7 +2338,7 @@ async fn a_persons_reduce_and_exit_pass_a_kill_a_moved_revision_and_the_health()
             "desk-sel-00000008",
             "REDUCE",
             Some(json!({"order_type": "LIMIT", "limit_price": "70000",
-                        "qty_basis": "CASH_PCT", "pct_bp": 5000})),
+                        "qty_basis": "CASH_PCT", "pct_bp": 5000, "confirm_deviation": true})),
         ),
     )
     .await;
@@ -2301,6 +2356,25 @@ async fn a_persons_reduce_and_exit_pass_a_kill_a_moved_revision_and_the_health()
         (exit_qty.status, exit_qty.code().as_str()),
         (422, "DESK_ORDER_FIELD_INVALID")
     );
+    // Lead T2.6 follow-up item 2: a sale's limit is measured against the best bid the same way —
+    // a lot the book does not hold (no instrument, no quote) cannot be measured, so it goes only
+    // with the window's confirmation; nothing else about a protective sale changes.
+    let unconfirmed = post(
+        addr,
+        &token,
+        &sell(
+            "desk-sel-00000009",
+            "EXIT",
+            Some(json!({"order_type": "LIMIT", "limit_price": "69900", "tif": "DAY"})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        (unconfirmed.status, unconfirmed.code().as_str()),
+        (409, "DESK_ORDER_CONFIRM_REQUIRED"),
+        "{}",
+        String::from_utf8_lossy(&unconfirmed.body)
+    );
     assert_eq!(
         fx.door.calls.load(Ordering::SeqCst),
         calls,
@@ -2310,12 +2384,18 @@ async fn a_persons_reduce_and_exit_pass_a_kill_a_moved_revision_and_the_health()
         (
             "desk-sel-00000004",
             "REDUCE",
-            Some(json!({"qty": "3", "order_type": "LIMIT", "limit_price": "70000"})),
+            Some(
+                json!({"qty": "3", "order_type": "LIMIT", "limit_price": "70000",
+                        "confirm_deviation": true}),
+            ),
         ),
         (
             "desk-sel-00000005",
             "EXIT",
-            Some(json!({"order_type": "LIMIT", "limit_price": "69900", "tif": "DAY"})),
+            Some(
+                json!({"order_type": "LIMIT", "limit_price": "69900", "tif": "DAY",
+                        "confirm_deviation": true}),
+            ),
         ),
     ] {
         let sent = post(addr, &token, &sell(id, kind, payload)).await;

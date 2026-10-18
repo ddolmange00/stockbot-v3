@@ -6,27 +6,34 @@
   import type { ConsensusBody } from '../../../data/instrument';
   import { say } from '../../../glossary';
   import XbrlDimensionFacts from '../XbrlDimensionFacts.svelte';
+  import { tip } from '../../../shell/tooltip.svelte';
+  import { onlyStopped, splitResearchReason } from './usResearch';
 
   let { body, market }: { body: ConsensusBody; market: 'KR' | 'US' } = $props();
 
   type Row = Record<string, unknown>;
   const asObj = (v: unknown): Row | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Row) : null);
   const rowsOf = (v: unknown): Row[] => (Array.isArray(v) ? v.filter((r): r is Row => typeof r === 'object' && r !== null) : []);
-  const research = $derived(rowsOf(asObj(body.us_research.value)?.components));
+  // 약관으로 멈춘 원천(USAspending)만 남은 구성은 화면에서 빼고, 섞인 사유에서는 그 부분을 툴팁 근거로만(리드 10-18).
+  const research = $derived(
+    rowsOf(asObj(body.us_research.value)?.components)
+      .map((r) => ({ r, why: splitResearchReason(typeof r.blank_reason === 'string' ? r.blank_reason : null) }))
+      .filter(({ r, why }) => !onlyStopped(why, r.records)),
+  );
 </script>
 
 {#if research.length}
   <ul class="ops">
-        {#each research as r, i (String(r.key ?? i))}
-          <li>
+        {#each research as { r, why }, i (String(r.key ?? i))}
+          <li use:tip={why.stopped.length ? why.stopped.join(' · ') : null}>
             <span class="who">{r.label ?? r.key}</span>
             <span class="dim">{say('researchHealth', String(r.health ?? ''), String(r.health ?? '—'))}</span>
             {#if Array.isArray(r.records) && r.records.length}<span class="tnum">{r.records.length}건</span>{/if}
-            {#if typeof r.blank_reason === 'string'}<span class="dim why">{r.blank_reason}</span>{/if}
+            {#if why.shown}<span class="dim why">{why.shown}</span>{/if}
           </li>
         {/each}
       </ul>
-      {#each research.filter((row) => row.key === 'segment_facts') as component, i (i)}
+      {#each research.map(({ r }) => r).filter((row) => row.key === 'segment_facts') as component, i (i)}
         {#if Array.isArray(component.records)}<XbrlDimensionFacts value={component.records} />{/if}
       {/each}
 {:else if market === 'US'}

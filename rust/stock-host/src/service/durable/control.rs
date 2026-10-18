@@ -177,8 +177,9 @@ fn order(
 /// cancel of it is in flight (an attempt the venue has not refused,
 /// `DurableExecution::working_orders`' rule), whether its plan is a person's
 /// (`ActionActor::Human` on every intent), its time in force. `None` for an id this
-/// runtime holds no order of.
-pub(super) fn order_of(
+/// runtime holds no order of. The desk's order door reads it too (read-only), to refuse a
+/// correction of an order that is no `LIMIT` one before it is sent.
+pub(crate) fn order_of(
     conn: &Connection,
     id: &str,
 ) -> std::result::Result<Option<HumanOrderRow>, DomainError> {

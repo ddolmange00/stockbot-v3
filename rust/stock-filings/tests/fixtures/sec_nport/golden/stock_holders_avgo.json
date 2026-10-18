@@ -72,7 +72,15 @@
         "missing": "SHARES_OUTSTANDING_UNKNOWN"
       },
       "previous": null,
+      "previous_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "레이크에 이 펀드의 직전 보고 없음 — 처음 보임(직전 보고에 없던 새 보유와 다름)"
+      },
       "shares_change": null,
+      "shares_change_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "레이크에 이 펀드의 직전 보고 없음 — 처음 보임(직전 보고에 없던 새 보유와 다름)"
+      },
       "status": "FIRST_SEEN",
       "ticker": "SOXL",
       "weight_in_fund": {
@@ -105,7 +113,15 @@
         "missing": "SHARES_OUTSTANDING_UNKNOWN"
       },
       "previous": null,
+      "previous_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "레이크에 이 펀드의 직전 보고 없음 — 처음 보임(직전 보고에 없던 새 보유와 다름)"
+      },
       "shares_change": null,
+      "shares_change_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "레이크에 이 펀드의 직전 보고 없음 — 처음 보임(직전 보고에 없던 새 보유와 다름)"
+      },
       "status": "FIRST_SEEN",
       "ticker": "NDXKX",
       "weight_in_fund": {
@@ -138,7 +154,15 @@
         "missing": "SHARES_OUTSTANDING_UNKNOWN"
       },
       "previous": null,
+      "previous_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "레이크에 이 펀드의 직전 보고 없음 — 처음 보임(직전 보고에 없던 새 보유와 다름)"
+      },
       "shares_change": null,
+      "shares_change_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "레이크에 이 펀드의 직전 보고 없음 — 처음 보임(직전 보고에 없던 새 보유와 다름)"
+      },
       "status": "FIRST_SEEN",
       "ticker": "DGAGX",
       "weight_in_fund": {
@@ -171,7 +195,15 @@
         "missing": "SHARES_OUTSTANDING_UNKNOWN"
       },
       "previous": null,
+      "previous_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "레이크에 이 펀드의 직전 보고 없음 — 처음 보임(직전 보고에 없던 새 보유와 다름)"
+      },
       "shares_change": null,
+      "shares_change_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "레이크에 이 펀드의 직전 보고 없음 — 처음 보임(직전 보고에 없던 새 보유와 다름)"
+      },
       "status": "FIRST_SEEN",
       "ticker": "STXD",
       "weight_in_fund": {
@@ -204,7 +236,15 @@
         "missing": "SHARES_OUTSTANDING_UNKNOWN"
       },
       "previous": null,
+      "previous_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "레이크에 이 펀드의 직전 보고 없음 — 처음 보임(직전 보고에 없던 새 보유와 다름)"
+      },
       "shares_change": null,
+      "shares_change_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "레이크에 이 펀드의 직전 보고 없음 — 처음 보임(직전 보고에 없던 새 보유와 다름)"
+      },
       "status": "FIRST_SEEN",
       "ticker": "KYLD",
       "weight_in_fund": {
@@ -237,7 +277,15 @@
         "missing": "SHARES_OUTSTANDING_UNKNOWN"
       },
       "previous": null,
+      "previous_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "레이크에 이 펀드의 직전 보고 없음 — 처음 보임(직전 보고에 없던 새 보유와 다름)"
+      },
       "shares_change": null,
+      "shares_change_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "레이크에 이 펀드의 직전 보고 없음 — 처음 보임(직전 보고에 없던 새 보유와 다름)"
+      },
       "status": "FIRST_SEEN",
       "ticker": "IASMX",
       "weight_in_fund": {

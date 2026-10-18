@@ -99,7 +99,9 @@ use stock_surface::{
 };
 
 use super::analysis::order_preview::sizing::{self, Basis};
-use super::analysis::order_preview::{DESK_ORDER_MARKET_REMOVED, basis_of, capacity};
+use super::analysis::order_preview::{
+    DESK_ORDER_MARKET_REMOVED, basis_of, capacity, collector_quote, reservation,
+};
 use super::blank;
 use super::command_handoff::HandoffReader;
 use super::envelope::{Effort, Published, SourceFile};
@@ -110,6 +112,7 @@ use super::server::{AppState, json_error, respond};
 use crate::human::{HumanSubmission, read_recent, read_record};
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::rfc3339_micros;
+use stock_runtime::human::{HumanOrderType, HumanSide, OrderControl};
 
 /// `GET /api/v1/commands`.
 pub const MODEL: &str = "ui.human_command.v1";
@@ -135,6 +138,14 @@ pub const REASONS_FILE: &str = "desk_command_reasons.jsonl";
 pub const HISTORY: usize = 20;
 /// The id prefix of a desk command (stockctl's are `stockctl-…`).
 pub const ID_PREFIX: &str = "desk-";
+/// A person's limit that crosses the market's best quote by the window's threshold, or whose
+/// distance from it cannot be measured, sent without the window's second confirmation
+/// (`confirm_deviation`, lead T2.6 follow-up item 2) — `check_limit`.
+pub const DESK_ORDER_CONFIRM_REQUIRED: &str = "DESK_ORDER_CONFIRM_REQUIRED";
+/// An `ORDER_MODIFY` of an order that is no working `LIMIT` order of this runtime — a `MARKET`
+/// one, or one whose type the door cannot read (lead T2.6 follow-up: a correction is a cancel and
+/// a new order of the same type, so it must never make a new `MARKET` order) — `check_limit`.
+pub const DESK_ORDER_MODIFY_NOT_LIMIT: &str = "DESK_ORDER_MODIFY_NOT_LIMIT";
 /// How long one `stock-human` run may take before it is stopped.
 #[cfg(windows)]
 const DOOR_TIMEOUT: Duration = Duration::from_secs(30);
@@ -2077,6 +2088,15 @@ struct OrderAsk {
     /// price places.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     amount: Option<String>,
+    /// NEW_ENTRY · ADD · REDUCE · EXIT · ORDER_MODIFY: the window's second confirmation of a limit
+    /// far from the market (lead T2.6 follow-up item 2) — only `true` counts; `false` or absent is
+    /// no confirmation. The door measures the limit against the filling side's best quote at
+    /// acceptance with the preview's own function ([`check_limit`]) and refuses
+    /// [`DESK_ORDER_CONFIRM_REQUIRED`] when it needs one — or cannot be measured — and this is not
+    /// `true`. The reason journal keeps it; the ledger's payload does not carry it (the runtime
+    /// takes no such key).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    confirm_deviation: Option<bool>,
 }
 
 /// The playbooks a human entry may name (§9-3): the pullback and the breakout
@@ -2105,6 +2125,7 @@ impl OrderAsk {
             ("qty_basis", self.qty_basis.is_some()),
             ("pct_bp", self.pct_bp.is_some()),
             ("amount", self.amount.is_some()),
+            ("confirm_deviation", self.confirm_deviation.is_some()),
         ]
         .into_iter()
         .filter_map(|(key, here)| here.then_some(key))
@@ -2133,6 +2154,7 @@ fn order_fields(kind: &str) -> &'static [&'static str] {
             "qty_basis",
             "pct_bp",
             "amount",
+            "confirm_deviation",
         ],
         "ADD" => &[
             "order_type",
@@ -2143,6 +2165,7 @@ fn order_fields(kind: &str) -> &'static [&'static str] {
             "qty_basis",
             "pct_bp",
             "amount",
+            "confirm_deviation",
         ],
         "REDUCE" => &[
             "qty",
@@ -2153,11 +2176,23 @@ fn order_fields(kind: &str) -> &'static [&'static str] {
             "qty_basis",
             "pct_bp",
             "amount",
+            "confirm_deviation",
         ],
-        "EXIT" => &["order_type", "limit_price", "tif", "confirm_high_value"],
-        // A correction's own amount confirmation (lead 10-15): the person confirmed the original
-        // amount, not the new one.
-        "ORDER_MODIFY" => &["qty", "limit_price", "confirm_high_value"],
+        "EXIT" => &[
+            "order_type",
+            "limit_price",
+            "tif",
+            "confirm_high_value",
+            "confirm_deviation",
+        ],
+        // A correction's own amount and distance confirmations (lead 10-15, T2.6 follow-up): the
+        // person confirmed the original order, not the corrected one.
+        "ORDER_MODIFY" => &[
+            "qty",
+            "limit_price",
+            "confirm_high_value",
+            "confirm_deviation",
+        ],
         "STOP_RAISE" => &["stop"],
         // Absent retires the line; nothing else is taken.
         "TP_LINE" => &["tp"],
@@ -2183,6 +2218,7 @@ fn field_label(key: &str) -> &'static str {
         "qty_basis" => "수량 기준",
         "pct_bp" => "비율",
         "amount" => "금액",
+        "confirm_deviation" => "호가 거리 확인",
         _ => "주문 칸",
     }
 }
@@ -2534,7 +2570,7 @@ fn sized_order(
         ));
     }
     let fee_at = fees.as_ref().map(|fees| {
-        move |qty: i64| -> Result<Fixed, String> {
+        move |side: stock_position::Side, price: Fixed, qty: i64| -> Result<Fixed, String> {
             let qty = Fixed::new(qty, QTY_SCALE).map_err(|error| error.to_string())?;
             fees.fill_fee(side, price, qty)
                 .map_err(|error| error.to_string())
@@ -2682,6 +2718,200 @@ fn lot_revision(state_dir: &Path, position_id: &str) -> Result<Option<u64>, Stri
     .map_err(|error| error.to_string())?
     .map(|revision| u64::try_from(revision).map_err(|_| format!("음수 state_revision {revision}")))
     .transpose()
+}
+
+/// The instrument of lot `position_id` as the runtime holds it (`open_positions`, the row the
+/// runtime reads for a `POSITION` target): `Ok(None)` when it holds no such lot, `Err` when the
+/// file does not read.
+fn lot_instrument(state_dir: &Path, position_id: &str) -> Result<Option<String>, String> {
+    use rusqlite::OptionalExtension;
+    let (db, conn) = read::open_checked(
+        state_dir,
+        read::RUNTIME_DB,
+        stock_domain::sqlite::RUNTIME_SCHEMA_VERSION,
+    );
+    let conn = conn.ok_or_else(|| {
+        db.reason
+            .clone()
+            .unwrap_or_else(|| "runtime.sqlite 를 열지 못함".to_string())
+    })?;
+    conn.query_row(
+        "SELECT instrument_id FROM open_positions WHERE position_id = ?1",
+        [position_id],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()
+    .map_err(|error| error.to_string())
+}
+
+/// The order an `ORDER_MODIFY` corrects, as the runtime reads it when it evaluates the command
+/// (`service::durable::control::order_of`): only a `LIMIT` order of this runtime is corrected —
+/// a `MARKET` one, or an id the runtime holds no order of (its type unread), is
+/// [`DESK_ORDER_MODIFY_NOT_LIMIT`]; a runtime that does not read is `RUNTIME_UNREADABLE`, never a
+/// guessed type.
+fn modified_order(config: &CommandConfig, intent_id: &str) -> Result<OrderControl, Refused> {
+    let unreadable = |why: String| {
+        Refused(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "RUNTIME_UNREADABLE",
+            format!(
+                "러너 장부(runtime.sqlite)를 읽지 못해 정정할 주문의 종류를 확인할 수 없음 — {why}"
+            ),
+        )
+    };
+    let (db, conn) = read::open_checked(
+        &config.state_dir,
+        read::RUNTIME_DB,
+        stock_domain::sqlite::RUNTIME_SCHEMA_VERSION,
+    );
+    let conn = conn.ok_or_else(|| {
+        unreadable(
+            db.reason
+                .clone()
+                .unwrap_or_else(|| "runtime.sqlite 를 열지 못함".to_string()),
+        )
+    })?;
+    let row = crate::service::durable::control::order_of(&conn, intent_id)
+        .map_err(|error| unreadable(error.to_string()))?;
+    let not_limit = |why: String| Refused(StatusCode::CONFLICT, DESK_ORDER_MODIFY_NOT_LIMIT, why);
+    let Some(row) = row else {
+        return Err(not_limit(format!(
+            "이 러너가 주문 {intent_id} 를 갖고 있지 않아 지정가 주문인지 확인할 수 없음 — 정정하지 않음(취소한 뒤 새 지정가로)"
+        )));
+    };
+    if row.order.order_type == HumanOrderType::Market {
+        return Err(not_limit(
+            "시장가 주문은 정정하지 않음 — 정정은 취소 뒤 같은 종류의 새 주문이라 시장가를 다시 내게 됨: 취소한 뒤 새 지정가로"
+                .to_string(),
+        ));
+    }
+    Ok(row.order)
+}
+
+/// How far a person's limit `price` stands from the filling side's best quote of `instrument` —
+/// a `BUY`'s best ask, a `SELL`'s best bid — read by the door now: the collector's quote held to
+/// the deployment's quote tolerance (`order_preview::{collector_quote, reservation}`) and the
+/// preview's own [`sizing::deviation`], so the window's `needs_confirm` and the door's agree.
+/// `Err` = why it cannot be measured.
+fn limit_deviation(
+    store: &Store,
+    config: &CommandConfig,
+    market: MarketId,
+    side: stock_position::Side,
+    instrument: &str,
+    price: Fixed,
+    now_ns: i64,
+) -> Result<(sizing::Deviation, Fixed, &'static str), String> {
+    let symbol = read::InstrumentMap::load_cached(&store.runtime_config().shadow_configs)
+        .symbol(instrument)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("배포 설정이 종목 {instrument} 의 거래소 심볼을 잇지 않음"))?;
+    let (shadow, _) = super::outlook::shadow(store.runtime_config())
+        .map_err(|why| format!("배포 설정을 읽지 못해 호가 허용 시간을 정하지 못함 — {why}"))?;
+    let best = collector_quote(&config.state_dir, market, &symbol)
+        .map_err(|why| format!("수집기 실시간 호가를 읽지 못함 — {why}"))?;
+    let (side_quote, what) = match side {
+        stock_position::Side::Buy => (best.ask, "매도 1호가"),
+        stock_position::Side::Sell => (best.bid, "매수 1호가"),
+    };
+    let (quote, _) =
+        reservation(side_quote, now_ns, shadow.quote_max_age_ns(), what).map_err(|(_, why)| why)?;
+    let found = sizing::deviation(market, side, price, quote)
+        .map_err(|why| format!("호가와의 거리를 셀 수 없음 — {why}"))?;
+    Ok((found, quote, what))
+}
+
+/// The door's checks of a person's limit against the market (lead T2.6 follow-up item 2), at
+/// acceptance — a failed or absent preview never becomes an unconfirmed acceptance:
+///
+/// * an `ORDER_MODIFY` corrects a `LIMIT` order of this runtime only ([`modified_order`]);
+/// * a limit — a `NEW_ENTRY`'s or an `ADD`'s `BUY` against the best ask, a `REDUCE`'s or an
+///   `EXIT`'s `SELL` against the best bid, a correction's new limit against its order's filling
+///   side — that crosses the quote by the window's threshold (`needs_confirm`: 300 bp or 10
+///   ticks on the aggressive side; a resting limit never), or whose distance cannot be measured,
+///   is [`DESK_ORDER_CONFIRM_REQUIRED`] unless the body carries `confirm_deviation: true`. A
+///   correction of the quantity alone moves no price and is not measured.
+fn check_limit(
+    store: &Store,
+    config: &CommandConfig,
+    asked: &Asked,
+    entries: &BTreeMap<String, PayloadValue>,
+    market: &str,
+    now_ns: i64,
+) -> Result<(), Refused> {
+    use stock_position::Side;
+    let kind = asked.kind.as_str();
+    if !matches!(
+        kind,
+        "NEW_ENTRY" | "ADD" | "REDUCE" | "EXIT" | "ORDER_MODIFY"
+    ) {
+        return Ok(());
+    }
+    let order = if kind == "ORDER_MODIFY" {
+        Some(modified_order(config, &asked.target.id)?)
+    } else {
+        None
+    };
+    let Some(PayloadValue::Amount(price)) = entries.get("limit_price") else {
+        return Ok(());
+    };
+    if asked.payload.as_ref().and_then(|p| p.confirm_deviation) == Some(true) {
+        return Ok(());
+    }
+    let lot = || match lot_instrument(&config.state_dir, &asked.target.id) {
+        Ok(Some(instrument)) => Ok(instrument),
+        Ok(None) => Err(format!(
+            "러너 장부에 로트 {} 가 없어 종목을 찾지 못함",
+            asked.target.id
+        )),
+        Err(why) => Err(format!(
+            "러너 장부를 읽지 못해 로트의 종목을 찾지 못함 — {why}"
+        )),
+    };
+    let (side, instrument) = match (&order, kind) {
+        (Some(order), _) => (
+            match order.side {
+                HumanSide::Buy => Side::Buy,
+                HumanSide::Sell => Side::Sell,
+            },
+            Ok(order.instrument_id.clone()),
+        ),
+        (None, "NEW_ENTRY") => (
+            Side::Buy,
+            match entries.get("instrument_id") {
+                Some(PayloadValue::Text(id)) => Ok(id.clone()),
+                _ => Err("신규 진입에 종목이 없음".to_string()),
+            },
+        ),
+        (None, "ADD") => (Side::Buy, lot()),
+        _ => (Side::Sell, lot()),
+    };
+    let market_id = MarketId::from_code(market)
+        .map_err(|_| unprocessable("TARGET_REFUSED", format!("시장 {market} 은 KR·US 가 아님")))?;
+    let again = "두 번째 확인(confirm_deviation: true)을 실어 다시 보낸다";
+    match instrument.and_then(|instrument| {
+        limit_deviation(store, config, market_id, side, &instrument, *price, now_ns)
+    }) {
+        Ok((found, _, _)) if !found.needs_confirm => Ok(()),
+        Ok((found, quote, what)) => Err(Refused(
+            StatusCode::CONFLICT,
+            DESK_ORDER_CONFIRM_REQUIRED,
+            format!(
+                "지정가 {} 가 {what} {} 에서 바로 체결되는 쪽으로 {}bp · {}틱 벗어남(문턱 {}bp 또는 {}틱) — {again}",
+                read::fixed(*price),
+                read::fixed(quote),
+                found.bp,
+                found.ticks,
+                sizing::DEVIATION_CONFIRM_BP,
+                sizing::DEVIATION_CONFIRM_TICKS
+            ),
+        )),
+        Err(why) => Err(Refused(
+            StatusCode::CONFLICT,
+            DESK_ORDER_CONFIRM_REQUIRED,
+            format!("지정가와 최우선 호가의 거리를 잴 수 없음 — {why}: {again}"),
+        )),
+    }
 }
 
 /// Whether the command is a protective sell (`REDUCE`, `EXIT` — the runtime's protective
@@ -3298,6 +3528,12 @@ impl Gate {
                 ));
             }
         }
+        // T2.6 follow-up item 2: a limit far from the market on the side that fills at once —
+        // or one the door cannot measure — goes only with the window's second confirmation; a
+        // correction is of a working limit order only.
+        if let Some(market) = market {
+            check_limit(store, config, &asked, &entries, market, now_ns)?;
+        }
         // T2.6: a percentage or an amount is sized now, on the capacity at this instant; the
         // line keeps what was sized and on what.
         let sized = match (basis, market) {
@@ -3610,6 +3846,58 @@ mod tests {
 
     fn ask(fields: Value) -> OrderAsk {
         serde_json::from_value(fields).unwrap()
+    }
+
+    /// T2.6 follow-up item 2: `confirm_deviation` rides on the five order kinds as the window's
+    /// second confirmation — the door reads it, the ledger never carries it (the runtime takes no
+    /// such key) — and no other kind takes it; it changes nothing a correction must change.
+    #[test]
+    fn the_deviation_confirmation_is_the_doors_never_the_ledgers() {
+        let entry = json!({"instrument_id": "KR:005930", "side": "BUY", "order_type": "LIMIT",
+            "qty": "10", "limit_price": "71200", "tif": "DAY", "stop_line": "68000",
+            "confirm_deviation": true});
+        let payload = order_payload("NEW_ENTRY", "KR", Some(&ask(entry))).unwrap();
+        assert_eq!(payload.get("confirm_deviation"), None);
+        assert_eq!(
+            payload.get("limit_price"),
+            Some(&PayloadValue::Amount(Fixed::new(71_200, 0).unwrap()))
+        );
+        for (kind, fields) in [
+            (
+                "ADD",
+                json!({"order_type": "LIMIT", "qty": "3", "limit_price": "72000", "tif": "DAY",
+                       "confirm_deviation": false}),
+            ),
+            (
+                "REDUCE",
+                json!({"qty": "3", "order_type": "LIMIT", "limit_price": "70000",
+                       "confirm_deviation": true}),
+            ),
+            (
+                "EXIT",
+                json!({"order_type": "LIMIT", "limit_price": "69900", "confirm_deviation": true}),
+            ),
+            (
+                "ORDER_MODIFY",
+                json!({"limit_price": "70100", "confirm_deviation": true}),
+            ),
+        ] {
+            let payload = order_payload(kind, "KR", Some(&ask(fields))).unwrap();
+            assert_eq!(payload.get("confirm_deviation"), None, "{kind}");
+        }
+        assert_eq!(
+            refused(
+                "STOP_RAISE",
+                "KR",
+                json!({"stop": "68000", "confirm_deviation": true})
+            ),
+            "DESK_ORDER_FIELD_INVALID"
+        );
+        assert_eq!(
+            refused("ORDER_MODIFY", "KR", json!({"confirm_deviation": true})),
+            "DESK_ORDER_FIELD_MISSING",
+            "a correction changes the quantity or the limit price"
+        );
     }
 
     fn refused(kind: &str, market: &str, fields: Value) -> &'static str {

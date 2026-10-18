@@ -2178,6 +2178,66 @@ fn a_new_entry_is_handed_to_the_runner_as_asked_and_moves_no_control_row() {
     );
 }
 
+/// T2.6 (lead): an `ORDER_MODIFY` of a person's working `MARKET` order is refused whatever it
+/// corrects — a correction is a cancel and a new order of the same type, so it would place a new
+/// `MARKET` order; the same correction of a `LIMIT` order is a `Modify` handoff.
+#[test]
+fn a_market_order_is_never_corrected() {
+    use stock_runtime::human::{HumanSide, OrderControl};
+
+    let target = EntityRef::new(EntityKind::Order, EntityId::new("buy:CMD-1").unwrap()).unwrap();
+    let control = |order_type: HumanOrderType, limit_price: Option<i64>| OrderControl {
+        intent_id: "buy:CMD-1".to_owned(),
+        account: AccountId::new("KR").unwrap(),
+        instrument_id: "KR:005930".to_owned(),
+        position_id: "KR:lot".to_owned(),
+        side: HumanSide::Buy,
+        order_type,
+        limit_price: limit_price.map(|raw| Fixed::new(raw, 0).unwrap()),
+        quantity: Fixed::new(10, 0).unwrap(),
+        filled: Fixed::new(0, 0).unwrap(),
+        working: true,
+        human: true,
+        take_profit: false,
+    };
+    let judged = |id: &str, order: &OrderControl, entries: &[(&str, PayloadValue)]| {
+        let temp = Temp::new();
+        let mut surface = temp.surface(1);
+        let req = order_command(
+            id,
+            HumanCommandKind::RiskIncreasing(RiskIncreasing::OrderModify),
+            target.clone(),
+            0,
+            entries,
+        );
+        persist(&mut surface, &req);
+        let req = dispatch(&mut surface, &req, 3);
+        stock_runtime::human::evaluate(&req, &auth(), now(4).unix_ns, 0, None, Some(order), None)
+            .unwrap()
+            .result
+    };
+    let market = control(HumanOrderType::Market, None);
+    for (id, entries) in [
+        ("market-qty", vec![("qty", amount(5))]),
+        ("market-price", vec![("limit_price", amount(70_000))]),
+    ] {
+        let refused = judged(id, &market, &entries).unwrap_err();
+        assert_eq!(refused.reason(), RejectReason::RuntimeRefused, "{id}");
+        assert!(
+            refused.detail().contains("MARKET order is not corrected"),
+            "{id}: {}",
+            refused.detail()
+        );
+    }
+    let limit = control(HumanOrderType::Limit, Some(71_000));
+    let Ok(HumanEffect::Handoff(HumanHandoff::Modify { quantity, .. })) =
+        judged("limit-qty", &limit, &[("qty", amount(5))])
+    else {
+        panic!("a LIMIT order's correction is a Modify handoff");
+    };
+    assert_eq!(quantity, Some(Fixed::new(5, 0).unwrap()));
+}
+
 /// §9-3: an `ADD` on an open lot is an `Add` handoff for its quantity and order; `REDUCE` and
 /// `EXIT` carry the person's order fields on their protective handoff — a `LIMIT` reduce its
 /// price, an `EXIT` at the opening auction its time in force — and without them are the

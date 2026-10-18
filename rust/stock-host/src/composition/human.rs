@@ -41,6 +41,8 @@
 //! invalidation by its own choice, never by its package (`manage::lot_rule`): a PB-BRK lot's
 //! breakout pivot is `E`, and so is its core invalidation's level.
 
+use std::sync::Arc;
+
 use rusqlite::Connection;
 use stock_data::tick::{is_tick_aligned, round_to_market_tick};
 use stock_domain::candidate::CandidateId;
@@ -463,19 +465,25 @@ pub fn limit_in_band(limit: Price, band: Option<PriceBand>) -> Result<(), HumanR
     Ok(())
 }
 
-/// `HUMAN_MANUAL`'s chase cap as the registry's active set states it, for a reader without the
-/// runner's loaded set (the desk's preview): the active member's registered package, its cap read
-/// once per package ([`chase_cap_ppm`]) — a package is recompiled only when the active one
-/// changes. No active `HUMAN_MANUAL` is [`HUMAN_PACKAGE_NOT_ACTIVE`].
+/// The `HUMAN_MANUAL` package active in a registry, for a reader without the runner's loaded set
+/// (the desk's preview — its chase cap and its 1R both read through this one accessor, lead T2.6
+/// follow-up decision ③): the active member's registered package, verified and compiled under the
+/// production context once per package — recompiled only when the active one changes. No active
+/// `HUMAN_MANUAL` is [`HUMAN_PACKAGE_NOT_ACTIVE`]; a registry or package that does not read is
+/// `REGISTRY_UNREADABLE: …` (both [`HUMAN_ORDER_UNPLACEABLE`]).
 #[derive(Clone, Debug, Default)]
-pub struct ActiveChaseCap {
-    held: Option<(String, u32)>,
+pub struct ActiveHumanPackage {
+    held: Option<(String, Arc<NormalizedStrategyIr>)>,
 }
 
-impl ActiveChaseCap {
-    /// The cap of the `HUMAN_MANUAL` package active in `conn`'s registry (`runtime.sqlite`,
+impl ActiveHumanPackage {
+    /// The IR of the `HUMAN_MANUAL` package active in `conn`'s registry (`runtime.sqlite`,
     /// read-only), compiled under the production context at `now_ns` when it is not the one held.
-    pub fn read(&mut self, conn: &Connection, now_ns: i64) -> Result<u32, HumanRefusal> {
+    pub fn read(
+        &mut self,
+        conn: &Connection,
+        now_ns: i64,
+    ) -> Result<Arc<NormalizedStrategyIr>, HumanRefusal> {
         let storage = |error: stock_domain::error::DomainError| {
             unplaceable(format!("REGISTRY_UNREADABLE: {error}"))
         };
@@ -492,10 +500,10 @@ impl ActiveChaseCap {
                         == Some(RuntimeState::Active)
             })
             .ok_or_else(not_active)?;
-        if let Some((package_id, cap)) = &self.held
+        if let Some((package_id, ir)) = &self.held
             && *package_id == member.package_id
         {
-            return Ok(*cap);
+            return Ok(Arc::clone(ir));
         }
         let record = registry::package_record(conn, &member.package_id)
             .map_err(storage)?
@@ -506,9 +514,26 @@ impl ActiveChaseCap {
             .map_err(|error| unplaceable(format!("REGISTRY_UNREADABLE: {error}")))?;
         let verified = stock_strategy::load_spkg(&record.spkg_pb, &ctx)
             .map_err(|error| unplaceable(format!("REGISTRY_UNREADABLE: {error:?}")))?;
-        let cap = chase_cap_ppm(&verified.compiled.frozen.ir)?;
-        self.held = Some((member.package_id, cap));
-        Ok(cap)
+        let ir = Arc::new(verified.compiled.frozen.ir);
+        self.held = Some((member.package_id, Arc::clone(&ir)));
+        Ok(ir)
+    }
+}
+
+/// `HUMAN_MANUAL`'s chase cap as the registry's active set states it ([`ActiveHumanPackage`] —
+/// the package read once per package, [`chase_cap_ppm`] of its IR). No active `HUMAN_MANUAL` is
+/// [`HUMAN_PACKAGE_NOT_ACTIVE`].
+#[derive(Clone, Debug, Default)]
+pub struct ActiveChaseCap {
+    package: ActiveHumanPackage,
+}
+
+impl ActiveChaseCap {
+    /// The cap of the `HUMAN_MANUAL` package active in `conn`'s registry (`runtime.sqlite`,
+    /// read-only), compiled under the production context at `now_ns` when it is not the one held.
+    pub fn read(&mut self, conn: &Connection, now_ns: i64) -> Result<u32, HumanRefusal> {
+        let ir = self.package.read(conn, now_ns)?;
+        chase_cap_ppm(&ir)
     }
 }
 
