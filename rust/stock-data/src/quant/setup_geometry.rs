@@ -25,6 +25,7 @@ use sha2::{Digest, Sha256};
 use stock_domain::numeric::{Fixed, Price, RoundMode};
 
 use crate::bar::{scale_factor, to_f64};
+use crate::bars_ingest::pyrepr::float_repr;
 use crate::error::KernelError;
 
 /// `i64::MIN` as an exact `f64` (`-2^63`).
@@ -197,11 +198,14 @@ const FP_HEX_LEN: usize = 16;
 /// uses the round-trip-exact shortest representation.
 ///
 /// The Python spelling has to be reproduced exactly, not merely equivalently,
-/// because the bytes are hashed. Rust's `{:e}` supplies the same shortest
-/// round-trip digits, and this function re-lays them out under CPython's rules:
-/// decimal point position `decpt = exp + 1`; exponential form iff
-/// `decpt <= -4 || decpt > 16`; exponent always signed and at least two digits
-/// (`1e-05`, `1e+16`); a trailing `.0` whenever the fixed form has no fraction.
+/// because the bytes are hashed: [`float_repr`] gives CPython's shortest
+/// round-trip digits — an exact tie between two shortest candidates goes to the
+/// even digit, as CPython breaks it (Rust's own `{:e}`, which this used before,
+/// rounds such a tie up — see [`float_repr`]; `64.000030517578125` is one,
+/// `64.00003051757812` in Python) — laid out under CPython's rules: exponential
+/// form iff the decimal point position is `<= -4` or `> 16`; exponent always
+/// signed and at least two digits (`1e-05`, `1e+16`); a trailing `.0` whenever
+/// the fixed form has no fraction.
 ///
 /// `None` and non-finite values both give [`FP_ABSENT`] — a NaN coordinate is
 /// not a coordinate.
@@ -212,68 +216,7 @@ pub fn fp_num(v: Option<f64>) -> String {
     if !f.is_finite() {
         return FP_ABSENT.to_string();
     }
-    python_float_repr(f)
-}
-
-/// CPython `float_repr` layout over Rust's shortest round-trip digits.
-fn python_float_repr(f: f64) -> String {
-    // `{:e}` on a finite f64 always yields `[-]d[.ddd]e[-]dd`; the two `else`
-    // arms below are unreachable, and returning the scientific spelling is a
-    // refusal to `unwrap` rather than a fallback with an opinion.
-    let scientific = format!("{f:e}");
-    let Some((mantissa, exponent)) = scientific.split_once('e') else {
-        return scientific;
-    };
-    let Ok(exp) = exponent.parse::<i32>() else {
-        return scientific;
-    };
-
-    let sign = if mantissa.starts_with('-') { "-" } else { "" };
-    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
-    let decpt = exp + 1;
-
-    if decpt <= -4 || decpt > 16 {
-        let Some(leading) = digits.chars().next() else {
-            return scientific;
-        };
-        let mut out = String::from(sign);
-        out.push(leading);
-        if digits.len() > 1 {
-            out.push('.');
-            out.push_str(&digits[1..]);
-        }
-        out.push('e');
-        out.push(if exp < 0 { '-' } else { '+' });
-        let magnitude = exp.unsigned_abs();
-        if magnitude < 10 {
-            out.push('0');
-        }
-        out.push_str(&magnitude.to_string());
-        return out;
-    }
-
-    let mut out = String::from(sign);
-    if decpt <= 0 {
-        out.push_str("0.");
-        for _ in 0..-decpt {
-            out.push('0');
-        }
-        out.push_str(&digits);
-    } else {
-        let point = decpt as usize;
-        if point >= digits.len() {
-            out.push_str(&digits);
-            for _ in 0..point - digits.len() {
-                out.push('0');
-            }
-            out.push_str(".0");
-        } else {
-            out.push_str(&digits[..point]);
-            out.push('.');
-            out.push_str(&digits[point..]);
-        }
-    }
-    out
+    float_repr(f)
 }
 
 /// Identity fingerprint of one set of plan coordinates (KR scenario record and

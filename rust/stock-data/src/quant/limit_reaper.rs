@@ -28,8 +28,9 @@ use std::cmp::Ordering;
 use stock_domain::numeric::Price;
 
 use crate::bar::to_f64;
+use crate::bars_ingest::pyrepr::float_repr;
 use crate::error::KernelError;
-use crate::quant::candidate_grade::{format_significant, split_scientific};
+use crate::quant::candidate_grade::format_significant;
 
 /// Why a resting limit is being reaped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -339,37 +340,15 @@ fn widen_raw(value: Price, scale: u8) -> Result<i128, KernelError> {
         .ok_or(KernelError::Overflow)
 }
 
-/// Python's `repr()` of a finite float: shortest round-trip, positional while
-/// the decimal exponent is in `-4..16`, scientific with a two-digit exponent
-/// outside it, and always a visible `.0` on an integral value.
+/// Python's `repr()` of a float, as the Python detail's `f"{buffer_pct}"` prints it:
+/// [`float_repr`] — shortest round-trip digits, an exact tie between two shortest
+/// candidates to the even digit as CPython breaks it (Rust's own shortest
+/// formatter rounds that tie up — see [`float_repr`]; `64.000030517578125`, a
+/// buffer this module accepts, is such a tie: `64.00003051757812` in Python),
+/// positional while the decimal exponent is in `-4..16`, scientific with a
+/// two-digit exponent outside it, and always a visible `.0` on an integral value.
 fn format_repr(value: f64) -> String {
-    if value.is_nan() {
-        return "nan".to_string();
-    }
-    if value.is_infinite() {
-        return if value < 0.0 { "-inf" } else { "inf" }.to_string();
-    }
-    if value == 0.0 {
-        return if value.is_sign_negative() {
-            "-0.0"
-        } else {
-            "0.0"
-        }
-        .to_string();
-    }
-    let scientific = format!("{value:e}");
-    let Some((mantissa, exponent)) = split_scientific(&scientific) else {
-        return scientific;
-    };
-    if (-4..16).contains(&exponent) {
-        let mut text = format!("{value}");
-        if !text.contains('.') {
-            text.push_str(".0");
-        }
-        return text;
-    }
-    let sign = if exponent < 0 { '-' } else { '+' };
-    format!("{mantissa}e{sign}{:02}", exponent.unsigned_abs())
+    float_repr(value)
 }
 
 fn require_non_negative_seconds(name: &'static str, value: f64) -> Result<(), KernelError> {
