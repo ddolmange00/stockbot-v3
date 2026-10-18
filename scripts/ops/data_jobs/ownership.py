@@ -53,6 +53,9 @@ FETCH = {
 #: 스스로 멈출 시각(``--deadline-ns``)을 받는 받기 명령 — 받기 단계 시간 상한 5분 전
 #: (받은 것은 남고 다음 실행이 잇는다).
 DEADLINE_FETCH = frozenset({"sec-documents"})
+#: 요청 한 종목(``--symbol``)이면 그 멈춤을 이만큼 뒤로 — 요청 job(``analysis_requests``)의 ownership 시간 상한
+#: 900 s 안에 생산이 돌 몫을 남긴다(못 받은 것은 정기 실행이 잇는다).
+REQUEST_DEADLINE_SECONDS = 240
 #: 시장 → 생산 하위 명령(차례대로) — 정기 실행.
 PRODUCE = {"KR": ("ownership", "dilution", "risk-factors"), "US": ("ownership",)}
 #: 요청 한 종목(``--symbol``)의 생산: US 는 받은 10-K 를 바로 위험요소·부문·거래상대로.
@@ -173,7 +176,8 @@ def main(
         if args.max_calls:
             command += ["--max-calls", str(args.max_calls)]
         if verb in DEADLINE_FETCH:
-            deadline_ns = time.time_ns() + (TIMEOUTS["fetch"] - 300) * 1_000_000_000
+            budget = REQUEST_DEADLINE_SECONDS if args.symbol else TIMEOUTS["fetch"] - 300
+            deadline_ns = time.time_ns() + budget * 1_000_000_000
             command += ["--deadline-ns", str(deadline_ns)]
         fetched = run_step(command, "fetch", log)
         if fetched == 1:
