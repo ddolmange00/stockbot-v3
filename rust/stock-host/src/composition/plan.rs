@@ -155,7 +155,7 @@
 //! `stockbot_setup_priority.v1` table and the account's lots by pair scope).
 //! Within one tick — across ticks the earlier trigger still wins — drafts are
 //! judged and arbitrated in the capital order — by the playbook card's grade, the sector role
-//! of an entry the setup-type table sizes (FLOW-1018 §1-4, [`role`]: a leader or a neutral entry
+//! of an entry the setup-type table sizes (FLOW-1018 §1-4, `role`: a leader or a neutral entry
 //! before a follower), then the score across every draft (`capital_order`), then the entry key
 //! (lead 46 L5: no setup-first class and no table rank in the order; the row is stated on the
 //! capital link). `arbitrate` orders by key
@@ -1442,6 +1442,10 @@ fn basis_evidence(
 pub struct PlanMarket {
     /// Facts of every instrument a draft or a held position names.
     pub instruments: BTreeMap<String, InstrumentFacts>,
+    /// The sector of each instrument the account holds that no draft names (FLOW-1018 §1-4: an
+    /// open lot contends for its sector's role). Read by the role alone — the concentration
+    /// bucket of a held position stays its facts' ([`PlanMarket::sector_of`]).
+    pub held_sectors: BTreeMap<String, SectorId>,
 }
 
 impl PlanMarket {
@@ -2145,9 +2149,9 @@ fn tick_roles(
             .iter()
             .any(|starter| tiers(input.active, &starter.draft.candidate_id))
     });
-    let (account, at) = match (triggers, starters) {
-        (Some(input), _) => (input.account, input.at),
-        (None, Some(input)) => (input.account, input.at),
+    let (account, plan_market, at) = match (triggers, starters) {
+        (Some(input), _) => (input.account, input.market, input.at),
+        (None, Some(input)) => (input.account, input.market, input.at),
         (None, None) => return Ok(role::Roles::new()),
     };
     if !named {
@@ -2186,9 +2190,22 @@ fn tick_roles(
         .snapshot
         .positions()
         .iter()
-        .map(|position| role::OpenLot {
-            sector: position.sector(),
-            rs: rs(position.instrument().as_str()),
+        .map(|position| {
+            let instrument = position.instrument().as_str();
+            // A held position without facts is in the unclassified bucket; its sector for the
+            // role is the runner's (`PlanMarket::held_sectors`).
+            let sector = if position.sector().as_str() == UNCLASSIFIED_SECTOR {
+                plan_market
+                    .held_sectors
+                    .get(instrument)
+                    .unwrap_or(position.sector())
+            } else {
+                position.sector()
+            };
+            role::OpenLot {
+                sector,
+                rs: rs(instrument),
+            }
         })
         .collect();
     Ok(role::assign(&contenders, &open, UNCLASSIFIED_SECTOR))

@@ -230,6 +230,7 @@ fn runner_plan(source: &str, version: &str, data: &Value, nav: i64) -> StarterBa
                 zones: Err("NO_CONFLUENCE_FACT"),
             },
         )]),
+        held_sectors: BTreeMap::new(),
     };
     let account = PlanAccount {
         account: AccountKey::new(ACCOUNT, MarketId::Kr).expect("account"),

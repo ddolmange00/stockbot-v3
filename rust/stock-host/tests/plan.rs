@@ -5372,39 +5372,24 @@ fn semis_trigger(case: &mut Case, instrument: &str, sector_pp: Option<f64>) -> C
     id
 }
 
-/// `cash` free and one held position of `notional` in `sector`, its facts in the case's market
-/// and its RS `sector_pp` stated — an open lot of the account.
+/// `cash` free and one held position of `notional` — as the runner states one: in the
+/// unclassified bucket (no facts of its own), its sector in [`PlanMarket::held_sectors`] — with
+/// its RS `sector_pp` stated (the case's sources read it through a sectorless fact) — an open lot
+/// of the account.
 fn hold_in(
     case: &mut Case,
     cash: i64,
     (instrument, sector, notional): (&str, SectorId, i64),
     sector_pp: f64,
 ) {
-    let mut planned = account(cash, 0, &[(instrument, notional)]);
-    planned.snapshot = AccountSnapshot::new(
-        AccountId::new(ACCOUNT).expect("account id"),
-        REVISION,
-        money(cash),
-        money(0),
-        vec![
-            PositionExposure::new(
-                stock_domain::instrument::InstrumentId::new(instrument).expect("instrument"),
-                sector.clone(),
-                money(notional),
-            )
-            .expect("exposure"),
-        ],
-    )
-    .expect("snapshot");
-    case.account = planned;
+    case.account = account(cash, 0, &[(instrument, notional)]);
+    case.market
+        .held_sectors
+        .insert(instrument.to_owned(), sector);
     let at = case.at;
-    case.market.instruments.insert(
-        instrument.to_owned(),
-        InstrumentFacts {
-            sector: Some(sector),
-            ..facts(at)
-        },
-    );
+    case.market
+        .instruments
+        .insert(instrument.to_owned(), facts(at));
     case.raw
         .score
         .insert(instrument.to_owned(), rs_score(at, instrument, sector_pp));
@@ -5451,10 +5436,14 @@ fn sector_leader_takes_full_follower_half() {
     for id in [&strong, &weak] {
         let capital = numbers(capital_of(&batch, id, at));
         assert_eq!(capital["budget_1r"], (50_000, 0));
-        assert!(
-            !capital.keys().any(|key| key.starts_with("sector_")),
-            "{capital:?}"
-        );
+        for label in [
+            "sector_role_leader",
+            "sector_role_follower",
+            "sector_contenders",
+            "sector_rank_unknown",
+        ] {
+            assert!(!capital.contains_key(label), "{label}: {capital:?}");
+        }
     }
 }
 

@@ -11683,7 +11683,8 @@ impl Runner {
                 continue;
             }
             // FLOW-1018 §1-4: the account's held lots contend for their sectors' roles — each
-            // one's RS read as an entry's (`plan` `tick_roles`).
+            // one's sector and RS read as an entry's (`plan` `tick_roles`). `facts` holds the
+            // drafts' and starters' instruments alone: a held one is none of them.
             let held: Vec<String> = self
                 .manage
                 .lots()
@@ -11695,6 +11696,9 @@ impl Runner {
                 .collect();
             for instrument in &held {
                 self.rs_sources(&mut sources, market, instrument, now_ns);
+                if let Some(sector) = self.sector_of(market, instrument, now_ns) {
+                    facts.held_sectors.insert(instrument.clone(), sector);
+                }
             }
             // The market's part every score supply reads (FEAT-SCORE-READINGS, design §11 ①).
             self.score_market_sources(&mut sources, market, now_ns);
@@ -12297,6 +12301,7 @@ impl Runner {
         };
         let market = PlanMarket {
             instruments: BTreeMap::from([(instrument.to_owned(), facts)]),
+            held_sectors: BTreeMap::new(),
         };
         let held;
         let planned = if view.deployed_by_instrument.contains_key(instrument) {
