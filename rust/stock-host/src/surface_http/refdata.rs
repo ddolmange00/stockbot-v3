@@ -573,6 +573,12 @@ pub struct InstrumentExtras {
     /// this instrument's cells) — kept so a basis ending on an earlier session gets the stats of
     /// that session ([`InstrumentExtras::investor_stats_through`]).
     pub investor_window: Option<(Vec<NaiveDate>, Vec<FlowCell>)>,
+    /// KR headlines read at view time (news tab): the analysis' `news_activity.items` keys found in
+    /// `company_news.v1` KR's 21-day window, as news rows (`title` · `published_at` · `source` ·
+    /// `url` · `source_revision` = the item key) with their `tone` / `tone_terms` — the stored
+    /// document keeps no article (Naver terms K1). `None` = not read (another tab or market);
+    /// `Err` = why the window could not be read.
+    pub news_view: Option<Result<Vec<serde_json::Map<String, serde_json::Value>>, String>>,
     /// The side files read.
     pub files: Vec<SourceFile>,
 }

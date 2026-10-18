@@ -1290,12 +1290,30 @@ pub fn news_items_joined(
     name_why: &Value,
     semantic: Option<&SemanticOverlay>,
 ) -> Vec<Value> {
-    let rows = doc
-        .get("news")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_object)
+    news_rows_joined(
+        doc.get("news")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object),
+        inst,
+        name,
+        name_why,
+        semantic,
+    )
+}
+
+/// The news items of `rows` (the analysis' `news` rows, or the KR headlines read at view time —
+/// [`kr_news_view`]), newest first, every blank cell with its reason; a row's `tone` /
+/// `tone_terms` (the headline's reading, `news_tone`) are carried when the row has them.
+fn news_rows_joined<'r>(
+    rows: impl Iterator<Item = &'r Map<String, Value>>,
+    inst: &Instrument,
+    name: &Value,
+    name_why: &Value,
+    semantic: Option<&SemanticOverlay>,
+) -> Vec<Value> {
+    let rows = rows
         .map(|row| {
             let mut reasons = vec!["기사 본문 미수집 — 제목·링크만".to_string()];
             let published = row.get("published_at").and_then(Value::as_str);
@@ -1414,10 +1432,87 @@ pub fn news_items_joined(
                 }
             });
             reason_joined(&mut item, &importance_why);
+            if let Some(tone) = row.get("tone").filter(|t| t.is_string()) {
+                item["tone"] = tone.clone();
+                item["tone_terms"] = row.get("tone_terms").cloned().unwrap_or_else(|| json!([]));
+            }
             (micros.unwrap_or(i64::MIN), revision, item)
         })
         .collect();
     newest_first(rows)
+}
+
+/// KR headlines at view time (Naver terms K1, `docs/research/2026-10-18-source-terms-addendum.md`:
+/// no lasting storage, no AI input — the analysis keeps only `news_activity`'s tone counts and the
+/// item keys): the analysis' `news_activity.items` (key · tone · terms) looked up in
+/// `company_news.v1` KR's rows of the instrument still inside the 21-day window at `now_ns`
+/// (`stock_analysis::company_news::kr_expired`), newest first — as news rows for
+/// [`news_rows_joined`] (`source_revision` = the item key, so each id is the item's).
+pub fn kr_news_view(
+    root: &Path,
+    inst: &Instrument,
+    map: &Map<String, Value>,
+    now_ns: i64,
+) -> Result<Vec<Map<String, Value>>, String> {
+    use stock_analysis::company_news::{ITEM, KR, kr_expired, read_instrument};
+    let wanted: std::collections::HashMap<&str, &Value> = map
+        .get("news_activity")
+        .and_then(|a| a.get("items"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| Some((item.get("id")?.as_str()?, item)))
+        .collect();
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+    // The UTC months the window's rows can sit in (an item's publication month, a read's receipt).
+    let months: std::collections::BTreeSet<String> = (0..=23)
+        .filter_map(|back| {
+            let at = now_ns.saturating_sub(back * 86_400_000_000_000);
+            chrono::DateTime::<chrono::Utc>::from_timestamp(at.div_euclid(1_000_000_000), 0)
+                .map(|moment| moment.format("%Y-%m").to_string())
+        })
+        .collect();
+    let lake = root.join("data").join(stock_analysis::ANALYSIS_LAKE);
+    let rows = read_instrument(
+        &lake,
+        KR,
+        &inst.symbol,
+        &months.into_iter().collect::<Vec<_>>(),
+    )
+    .map_err(|error| format!("company_news.v1 KR 를 읽지 못함 — {error}"))?;
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for row in rows {
+        if row.row_kind != ITEM || kr_expired(&row, now_ns) || !seen.insert(row.item_key.clone()) {
+            continue;
+        }
+        let Some(item) = wanted.get(row.item_key.as_str()) else {
+            continue;
+        };
+        let mut m = Map::new();
+        m.insert("title".into(), json!(row.headline));
+        m.insert(
+            "published_at".into(),
+            row.published_at_ns
+                .and_then(|ns| rfc3339_micros(ns.div_euclid(1_000)))
+                .map_or(Value::Null, Value::String),
+        );
+        m.insert("source".into(), json!(row.source));
+        m.insert("url".into(), json!(row.url));
+        m.insert("source_revision".into(), json!(row.item_key));
+        m.insert(
+            "tone".into(),
+            item.get("tone").cloned().unwrap_or(Value::Null),
+        );
+        m.insert(
+            "tone_terms".into(),
+            item.get("terms").cloned().unwrap_or_else(|| json!([])),
+        );
+        out.push(m);
+    }
+    Ok(out)
 }
 
 fn identity_json(doc: &Doc<'_>) -> Value {
@@ -2184,9 +2279,26 @@ pub fn body_joined(
         Section::News => {
             let disclosures =
                 disclosure_items_assessed(doc, inst, name, name_why, semantic, &extras.horizon);
-            let news = news_items_joined(doc, inst, name, name_why, semantic);
+            // KR: the stored list is empty by the source's terms (LIST_BLANK) — the headlines are
+            // read at view time from the 21-day window ([`kr_news_view`]).
+            let (news, view_why) = match &extras.news_view {
+                Some(Ok(rows)) => (
+                    news_rows_joined(rows.iter(), inst, name, name_why, semantic),
+                    None,
+                ),
+                Some(Err(why)) => (Vec::new(), Some(why.clone())),
+                None => (news_items_joined(doc, inst, name, name_why, semantic), None),
+            };
             let mut d = doc.block("disclosures", "disclosures");
             let mut n = doc.block("news", "news");
+            if let Some(why) = view_why {
+                n["blank_reason"] = json!(format!("기사 제목을 21일 창에서 읽지 못함 — {why}"));
+            } else if extras.news_view.is_some() {
+                n["view"] = json!(
+                    "제목 = 볼 때 읽은 21일 창(company_news.v1 KR) — 분석 정본에는 기사를 남기지 않음(네이버 약관), 호재 · 악재 수는 news_activity"
+                );
+            }
+            let activity = doc.block("news_activity", "news");
             for (block, items) in [(&mut d, disclosures), (&mut n, news)] {
                 if let Value::Object(map) = block {
                     map.remove("value");
@@ -2194,7 +2306,7 @@ pub fn body_joined(
                     map.insert("items".into(), Value::Array(items));
                 }
             }
-            json!({"disclosures": d, "news": n})
+            json!({"disclosures": d, "news": n, "news_activity": activity})
         }
         Section::Flow => {
             let (_, daily, reason) = analysis_flow(doc, inst, extras);
@@ -2471,7 +2583,16 @@ fn read_with(
             let extras = match section {
                 Section::Overview | Section::News | Section::Flow | Section::Financials => {
                     let mut extras = if matches!(section, Section::Overview | Section::News) {
-                        extras_with_scores(root, inst, map)
+                        let mut extras = extras_with_scores(root, inst, map);
+                        if section == Section::News && inst.market == "KR" {
+                            let now_ns = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .ok()
+                                .and_then(|d| i64::try_from(d.as_nanos()).ok())
+                                .unwrap_or(i64::MAX);
+                            extras.news_view = Some(kr_news_view(root, inst, map, now_ns));
+                        }
+                        extras
                     } else {
                         // The analysis is `analysis_id` (`revision` names the producer version).
                         refdata::instrument_extras(
