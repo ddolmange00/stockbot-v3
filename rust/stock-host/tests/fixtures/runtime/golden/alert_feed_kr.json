@@ -746,6 +746,11 @@
         "status": "MISSING"
       },
       {
+        "blank_reason": "잡주 판정 실행 기록 없음 — 러너가 이 기간에 판정을 세지 않았거나 판정 기록 이전 판 러너",
+        "name": "junk_filter",
+        "status": "MISSING"
+      },
+      {
         "blank_reason": null,
         "name": "earnings_calendar",
         "status": "OK"

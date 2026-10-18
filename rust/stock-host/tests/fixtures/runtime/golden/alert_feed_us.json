@@ -306,6 +306,11 @@
         "status": "MISSING"
       },
       {
+        "blank_reason": "잡주 판정 실행 기록 없음 — 러너가 이 기간에 판정을 세지 않았거나 판정 기록 이전 판 러너",
+        "name": "junk_filter",
+        "status": "MISSING"
+      },
+      {
         "blank_reason": "미장 실적 발표 일정을 받아 오는 곳이 아직 없음",
         "name": "earnings_calendar",
         "status": "NOT_APPLICABLE"
