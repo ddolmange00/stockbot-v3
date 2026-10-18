@@ -5062,6 +5062,172 @@ fn an_adverse_disclosure_exits_the_whole_lot_even_under_kill() {
     h.assert_tape();
 }
 
+/// `lot`'s instrument's filings at `at`: the 300 s poll saw each of `filings` (`(id, title)`) that
+/// day, a minute before; no snapshot is admissible.
+fn polled_filings(
+    h: &Harness,
+    lot: &Lot,
+    at: i64,
+    filings: &[(&str, &str)],
+) -> (String, DisclosureSource) {
+    let date =
+        stock_data::calendar::local_datetime(at, stock_data::calendar::market_tz(h.venue.market))
+            .date_naive();
+    (
+        lot.position_id.clone(),
+        DisclosureSource {
+            feed: DisclosureFeed::NoSnapshot("no acc_inputs.v1 snapshot is admissible".to_owned()),
+            polled: filings
+                .iter()
+                .map(|(filing, title)| stock_strategy::disclosure::PolledFiling {
+                    date,
+                    filing: (*filing).to_owned(),
+                    title: (*title).to_owned(),
+                    available_at_ns: at - MINUTE,
+                })
+                .collect(),
+        },
+    )
+}
+
+/// FLOW-1018 §1-5: a reduce filing (유상증자) since the entry sells a third of the lot — ⌊100 / 3⌋
+/// = 33 as a `MARKET` reduce, `AUTO`, the position class (no safety order), naming the filing —
+/// once: presented again it sells nothing. The trim moves neither the stop nor the 1R. A second
+/// reduce filing (CB) sells a third of the rest, ⌊67 / 3⌋ = 22; the first stays trimmed on across
+/// a restart.
+#[test]
+fn a_reduce_filing_sells_a_third_once_per_filing() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let rights = ("20260921000888", "주요사항보고서(유상증자결정)");
+    let first = polled_filings(&h, &lot, at, &[rights]);
+    let batch = h.disclose(&first, at);
+    let (cause, plan) = only_plan(&batch);
+    assert_eq!(cause, Cause::AdverseReduce);
+    assert_eq!(sell(&plan), (Purpose::Reduce, 33, None));
+    assert_eq!(
+        plan.intents[0]
+            .provenance()
+            .map(|provenance| provenance.actor),
+        Some(ActionActor::Auto)
+    );
+    assert_eq!(
+        intent_of(&plan),
+        format!("pm:{}:ADVERSE_REDUCE:{at}", lot.lot_id)
+    );
+    let pm = pm_link(&batch).expect("pm link");
+    assert_ne!(
+        pm.item.ordering().priority_class,
+        0,
+        "a trim is no safety order"
+    );
+    assert!(
+        pm.market_fact_ids
+            .iter()
+            .any(|fact| fact.as_str() == "disclosure:dart_list_poll:20260921000888"),
+        "the decision names the filing: {:?}",
+        pm.market_fact_ids
+    );
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Reducing);
+    let again = h.disclose(&first, at + NS);
+    assert!(
+        !decided(&again, Cause::AdverseReduce),
+        "trimmed on once: {:?}",
+        again.outputs
+    );
+
+    let intent = intent_of(&plan);
+    let t = h.at(0, "10:00:02");
+    h.submit(&intent, t);
+    h.fill(&intent, "fill-reduce-1", 33, 1_480, t);
+    assert_eq!(h.state(&lot).qty(), shares(67));
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+    assert_eq!(
+        h.state(&lot).stop(),
+        Some(price(1_400)),
+        "a trim raises nothing"
+    );
+
+    h.restart();
+    let later = h.at(0, "11:00:00");
+    let cb = ("20260921000999", "주요사항보고서(전환사채권발행결정)");
+    let second = polled_filings(&h, &lot, later, &[rights, cb]);
+    let batch = h.disclose(&second, later);
+    let (cause, plan) = only_plan(&batch);
+    assert_eq!(cause, Cause::AdverseReduce);
+    assert_eq!(sell(&plan), (Purpose::Reduce, 22, None));
+    assert!(
+        pm_link(&batch)
+            .expect("pm link")
+            .market_fact_ids
+            .iter()
+            .any(|fact| fact.as_str() == "disclosure:dart_list_poll:20260921000999"),
+        "the second filing: {:?}",
+        batch.outputs
+    );
+    h.assert_tape();
+}
+
+/// FLOW-1018 §1-5: a third of a two-share lot is no share — the filing is recorded
+/// (`ADVERSE_REDUCE_QTY_ZERO`) and trimmed on, nothing sold, once.
+#[test]
+fn a_reduce_filing_of_a_lot_under_three_shares_records_only() {
+    let (mut h, lot) = filled(
+        &CANONICAL,
+        Open {
+            qty: 2,
+            ..Open::parity("REDUCE_TWO")
+        },
+    );
+    let at = h.at(0, "10:00:00");
+    let filing = polled_filings(
+        &h,
+        &lot,
+        at,
+        &[("20260921000888", "주요사항보고서(감자결정)")],
+    );
+    let records = |batch: &ManageBatch| -> Vec<String> {
+        batch
+            .outputs
+            .iter()
+            .filter_map(|output| match output {
+                ManageOutput::Recorded { code, .. } => Some(code.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let batch = h.disclose(&filing, at);
+    assert!(plans(&batch).is_empty(), "{:?}", batch.outputs);
+    assert_eq!(records(&batch), ["ADVERSE_REDUCE_QTY_ZERO"]);
+    let again = h.disclose(&filing, at + NS);
+    assert!(
+        plans(&again).is_empty() && records(&again).is_empty(),
+        "{:?}",
+        again.outputs
+    );
+    assert_eq!(h.state(&lot).qty(), shares(2));
+}
+
+/// FLOW-1018 §1-5: an existential filing (부도) beside a reduce filing on the same tick sells the
+/// whole lot — x1, ranked first — never a third.
+#[test]
+fn an_exit_filing_beside_a_reduce_filing_sells_the_whole_lot() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let filings = polled_filings(
+        &h,
+        &lot,
+        at,
+        &[
+            ("20260921000777", "부도발생"),
+            ("20260921000888", "주요사항보고서(유상증자결정)"),
+        ],
+    );
+    let (cause, plan) = only_plan(&h.disclose(&filings, at));
+    assert_eq!(cause, Cause::AdverseDisclosure);
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+}
+
 /// Review C X1: a lot that bought and has closed — here on a §7-1 ⑤ filing,
 /// which invalidates nothing — closes its candidate `LOT_CLOSED` (the
 /// runner's `close_candidate`). Before, the candidate stayed `ACTIVE` for

@@ -14,7 +14,7 @@
 
 [table]
 machine = "exit"
-version = "exit.2026-10-14.1"
+version = "exit.2026-10-18.1"
 params = ["anticipatory_rvol_min"]
 events = ["bar", "mark", "ext", "clock", "close_window", "disclosure", "human", "d1_settled", "candidate_closed"]
 
@@ -164,6 +164,20 @@ event = ["mark", "bar", "close_window"]
 when = "NOT lot_exiting_or_terminal"
 do = ["sell.discretionary(BY_AVG)"]
 code = "EXIT_BY_AVG_TAKE_PROFIT"
+
+# ── a reduce filing's third (FLOW-1018 §1-5) ─────────────────────────────────────
+# 감자·불성실공시·유증·CB/BW since the entry (the existential six are x1's, whole): a third of the
+# lot, once per filing - the feature layer leaves out the filings the lot has trimmed on, the
+# effector names the filing as trimmed once its sale registers (or a third rounds to no share,
+# recorded ADVERSE_REDUCE_QTY_ZERO). Discretionary: the gate's reduce class, not the protective
+# chain; an x1 on the same filing tick is ranked first (compose).
+
+[[row]]
+id = "x1r"
+event = "disclosure"
+when = "adverse_reduce_filing AND lot_holds_shares AND NOT lot_exiting_or_terminal"
+do = ["sell.part(THIRD, ADVERSE)"]
+code = "ADVERSE_REDUCE"
 
 # ── the human's protective command (bound to a working exit by the effector) ───
 

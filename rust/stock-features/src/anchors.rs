@@ -211,6 +211,9 @@ pub struct SubjectAnchors {
     /// scenario's, else its candidate's pair's, PB-MOM for an intraday-momentum lot) — its PM
     /// variant's trail timeframe.
     pub playbook: Option<Playbook>,
+    /// FLOW-1018 §1-5: the filings a held lot has trimmed a third on (the exit machine's), left
+    /// out of `adverse_reduce_filing` — once per filing.
+    pub adverse_reduced: Vec<String>,
 }
 
 /// The price a decision event carries: a trade print's price, a completed bar's close at the worse

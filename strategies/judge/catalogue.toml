@@ -406,6 +406,12 @@ owner = "8f"
 note = "kernel stock_strategy::disclosure::exit_trigger_polled since the lot's entry date"
 
 [[predicate]]
+name = "adverse_reduce_filing"
+unknown = "skip+note"
+owner = "8f"
+note = "FLOW-1018 §1-5: kernel stock_strategy::disclosure::reduce_trigger_polled since the lot's entry date - a 감자·불성실공시·유증·CB/BW filing the lot has not trimmed on (SubjectAnchors::adverse_reduced); an unknown feed never trims"
+
+[[predicate]]
 name = "deadline_passed"
 unknown = "hold"
 owner = "de"

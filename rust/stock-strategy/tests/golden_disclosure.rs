@@ -26,10 +26,11 @@ use stock_strategy::accumulate::{DecisionDay, Feed, Input};
 use stock_strategy::disclosure::{
     CONTROL_CHANGE, CORPORATE_ACTION_UNFOLLOWED, DELISTING_MERGER, EXIT_CATEGORIES, EntryGate,
     ExitTrigger, FREEZE_CATEGORIES, FreezeTrigger, LISTING_READING_DELISTING, MERGER_HALT,
-    PolledFiling, SEC_8K_ITEMS, SEC_OFFERING_FORMS, SEC_OFFERING_NOT_COUNTED, SecOffering,
-    categories_8k, classify, classify_8k, classify_offering, entry_gate, entry_gate_polled,
-    exit_trigger, exit_trigger_polled, freeze_trigger, freeze_trigger_polled,
-    listing_reading_suffix, merger_cause, sec_offering,
+    PolledFiling, REDUCE_CATEGORIES, ReduceTrigger, SEC_8K_ITEMS, SEC_OFFERING_FORMS,
+    SEC_OFFERING_NOT_COUNTED, SecOffering, categories_8k, classify, classify_8k, classify_offering,
+    entry_gate, entry_gate_polled, exit_trigger, exit_trigger_polled, freeze_trigger,
+    freeze_trigger_polled, listing_reading_suffix, merger_cause, reduce_trigger_polled,
+    sec_offering,
 };
 
 const FIXTURE: &str = include_str!("fixtures/disclosure_parity.json");
@@ -500,6 +501,62 @@ fn warn_filing_freezes_adds_but_does_not_exit() {
         freeze_trigger(&missing, monday(), entered),
         FreezeTrigger::Unknown(_)
     ));
+}
+
+/// FLOW-1018 §1-5: a 감자·불성실공시·유증·CB/BW filing since the entry trims a third of the
+/// lot, once per filing — the worst filing the lot has not trimmed on is the verdict, then the
+/// next; an existential filing is the exit's, never a trim; a missing feed never trims. An 8-K
+/// 3.02 (and an offering form) reads as 유증.
+#[test]
+fn a_reduce_filing_trims_once_per_filing() {
+    let entered = Some(day("2026-09-30"));
+    let both = feed(
+        "2026-06-01",
+        "2026-10-02",
+        vec![
+            filing("2026-10-01", "주요사항보고서(전환사채권발행결정)", "CB"),
+            filing("2026-10-02", "불성실공시법인지정", "UNFAITHFUL"),
+            filing("2026-10-02", "주권매매거래정지", "HALT"),
+            filing("2026-09-29", "주요사항보고서(유상증자결정)", "BEFORE"),
+        ],
+    );
+    let reduce =
+        |taken: &[String]| reduce_trigger_polled(&both, &[], monday(), (entered, None), 0, taken);
+    // 불성실공시 (−50) is worse than CB (−40): the first trim's; the halt is the exit's; the
+    // 유증 before the entry was known then.
+    assert!(matches!(reduce(&[]), ReduceTrigger::Reduce(hit) if hit.filing == "UNFAITHFUL"));
+    assert!(matches!(
+        reduce(&["UNFAITHFUL".to_owned()]),
+        ReduceTrigger::Reduce(hit) if hit.filing == "CB"
+    ));
+    assert_eq!(
+        reduce(&["UNFAITHFUL".to_owned(), "CB".to_owned()]),
+        ReduceTrigger::None
+    );
+    // The SEC 8-K 3.02 is 유증; polled, it trims from its first sight.
+    let none = feed("2026-06-01", "2026-10-02", Vec::new());
+    let polls = [PolledFiling {
+        date: day("2026-10-05"),
+        filing: "0000-8K".to_owned(),
+        title: "8-K:3.02,9.01".to_owned(),
+        available_at_ns: 100,
+    }];
+    assert!(matches!(
+        reduce_trigger_polled(&none, &polls, monday(), (entered, None), 100, &[]),
+        ReduceTrigger::Reduce(hit) if hit.filing == "0000-8K"
+    ));
+    assert_eq!(
+        reduce_trigger_polled(&none, &polls, monday(), (entered, None), 99, &[]),
+        ReduceTrigger::None
+    );
+    let missing: Input<Feed<Disclosure>> = Input::Missing("not produced".into());
+    assert!(matches!(
+        reduce_trigger_polled(&missing, &[], monday(), (entered, None), 0, &[]),
+        ReduceTrigger::Unknown(_)
+    ));
+    for category in REDUCE_CATEGORIES {
+        assert!(!EXIT_CATEGORIES.contains(&category), "{category}");
+    }
 }
 
 #[test]

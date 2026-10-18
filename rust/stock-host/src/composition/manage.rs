@@ -1127,6 +1127,9 @@ pub enum Cause {
     /// `STRATEGY.md` §7-1 ⑤ 악재공시 즉시 전량청산: an adverse DART filing
     /// usable since the lot's entry (`disclosure.rs`).
     AdverseDisclosure,
+    /// FLOW-1018 §1-5: a reduce filing (감자·불성실공시·유증·CB/BW) usable since the lot's entry —
+    /// a third of the lot, once per filing, a discretionary reduce (`judge::disclosure_tick`).
+    AdverseReduce,
     /// `STRATEGY.md` §7-1 조기청산 ① 선제손절: [`ANTICIPATORY_CONFIRM_POLLS`]
     /// decisions in a row closed under the frozen structural level, the last
     /// one on an RVOL of at least [`ANTICIPATORY_RVOL_MIN`] (module doc,
@@ -1237,6 +1240,7 @@ impl Cause {
             Cause::HumanStopRaise => "HUMAN_STOP_RAISE",
             Cause::HumanTp => "HUMAN_TP",
             Cause::AdverseDisclosure => "ADVERSE_DISCLOSURE",
+            Cause::AdverseReduce => "ADVERSE_REDUCE",
             Cause::AnticipatoryStop => "ANTICIPATORY_STOP",
             Cause::CloseConfirmBreak => "CLOSE_CONFIRM_BREAK",
             Cause::TargetReached => "TARGET_REACHED",
@@ -1276,6 +1280,7 @@ impl Cause {
             "HUMAN_STOP_RAISE" => Cause::HumanStopRaise,
             "HUMAN_TP" => Cause::HumanTp,
             "ADVERSE_DISCLOSURE" => Cause::AdverseDisclosure,
+            "ADVERSE_REDUCE" => Cause::AdverseReduce,
             "ANTICIPATORY_STOP" => Cause::AnticipatoryStop,
             "CLOSE_CONFIRM_BREAK" => Cause::CloseConfirmBreak,
             "TARGET_REACHED" => Cause::TargetReached,
@@ -3410,6 +3415,11 @@ pub struct ManageMemory {
     /// lot, so every sidecar written before it reads and writes as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tp: Option<TpMemory>,
+    /// FLOW-1018 §1-5: the filings the lot has trimmed a third on (the exit machine's), each named
+    /// once its reduce registered or a third rounded to no share — once per filing. Absent while
+    /// empty, so every sidecar written before it reads and writes as it did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    adverse_reduced: Vec<String>,
     /// CODEMAP A11 (정민님 "모르는 값 금지·원인 명시"): each judgement the M1 lane could not feed —
     /// `<judgement>:M1_LANE_EMPTY` ([`UNJUDGED_M1_LANE_EMPTY`]: the zone retest, the breakout bar,
     /// PB-MOM's M3 trail and day low) — with the instant it was first noticed; cleared when the
@@ -8872,6 +8882,7 @@ fn open_lot(
         mom_day_low: None,
         protected_zone: None,
         tp: None,
+        adverse_reduced: Vec::new(),
         // A lot opened in the judgment layer's shape has no older document (design §12-1 C).
         legacy: None,
         sidecar_contained: false,
@@ -13431,6 +13442,7 @@ mod tests {
                 Cause::HumanStopRaise,
                 Cause::HumanTp,
                 Cause::AdverseDisclosure,
+                Cause::AdverseReduce,
                 Cause::AnticipatoryStop,
                 Cause::CloseConfirmBreak,
                 Cause::TargetReached,

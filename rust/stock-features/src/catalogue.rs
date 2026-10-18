@@ -647,6 +647,14 @@ pub const CATALOGUE: &[ColumnSpec] = &[
         "disclosure::freeze_trigger_polled since the entry date (감자·유증: the lot's new legs freeze)",
     ),
     col(
+        "adverse_reduce_filing",
+        Bool,
+        Kernel,
+        "disclosures",
+        &[],
+        "disclosure::reduce_trigger_polled since the entry date, without the filings the lot trimmed on (FLOW-1018 §1-5: 감자·불성실공시·유증·CB/BW → a third)",
+    ),
+    col(
         "disclosure_gate",
         Code(Some(DISCLOSURE_GATES)),
         State,
