@@ -339,7 +339,7 @@ pub fn readings(market: MarketId, column: impl Fn(&str) -> Result<f64, String>) 
 
     // Earnings growth: a turnaround is f = 1; a fall in revenue caps f at 0.5.
     match (column("eg_turnaround"), column("eg_oi_yoy_pct")) {
-        (Ok(turned), _) if turned == 1.0 => out.states.push((EARN_GROWTH, "TURNAROUND", PPM)),
+        (Ok(1.0), _) => out.states.push((EARN_GROWTH, "TURNAROUND", PPM)),
         (_, Ok(oi)) => match column("eg_rev_yoy_pct") {
             Ok(revenue) if revenue < 0.0 => match EARN_GROWTH_NORM.f_ppm(oi) {
                 Some(f) => {
@@ -357,7 +357,7 @@ pub fn readings(market: MarketId, column: impl Fn(&str) -> Result<f64, String>) 
 
     // A positive filing decays over its sessions; none in a covering feed is a known 0.
     let catalyst = match column("cf_count") {
-        Ok(count) if count == 0.0 => Ok(0.0),
+        Ok(0.0) => Ok(0.0),
         Ok(_) => column("cf_severity").and_then(|severity| {
             column("cf_age").map(|age| {
                 severity * (CATALYST_DECAY_SESSIONS - age).max(0.0) / CATALYST_DECAY_SESSIONS
@@ -371,7 +371,7 @@ pub fn readings(market: MarketId, column: impl Fn(&str) -> Result<f64, String>) 
 
     // Held by no theme is a known 0.
     match column("tl_themes") {
-        Ok(themes) if themes == 0.0 => out.states.push((THEME_LEAD, "NOT_IN_THEME", 0)),
+        Ok(0.0) => out.states.push((THEME_LEAD, "NOT_IN_THEME", 0)),
         _ => out.value(THEME_LEAD, column("tl_top_pct")),
     }
 
@@ -384,7 +384,7 @@ pub fn readings(market: MarketId, column: impl Fn(&str) -> Result<f64, String>) 
 
     // Cash quality: 0.6 + 0.4 × the earnings-yield percentile; none is a known 0.
     let quality = match column("q_cash_quality") {
-        Ok(cash) if cash == 0.0 => Ok(0.0),
+        Ok(0.0) => Ok(0.0),
         Ok(_) => column("q_ey_pctile").map(|percentile| 0.6 + 0.4 * percentile),
         Err(cause) => Err(cause),
     };

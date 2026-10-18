@@ -1611,14 +1611,19 @@ pub fn score_in(
     Some(card_of(playbook, rows, inputs, states, weighed, None))
 }
 
+/// `(id, raw)` readings of a card's rows: `None` = the producer does not know.
+pub type Readings<'a> = &'a [(&'a str, Option<f64>)];
+/// `(id, code, f_ppm)`: a card's rows known as a state.
+pub type States<'a> = &'a [(&'a str, &'static str, u32)];
+
 /// [`score_in`] with the story score beside it (module doc, "The combined score"): the card's
 /// `score_ppm` is `C`. `story_inputs` and `story_states` are the context's items
 /// ([`super::story::readings`]). `None` when the playbook has no table (PB-EVT).
 pub fn score_combined(
     playbook: Playbook,
     regime: Option<RegimeBucket>,
-    (inputs, states): (&[(&str, Option<f64>)], &[(&str, &'static str, u32)]),
-    (story_inputs, story_states): (&[(&str, Option<f64>)], &[(&str, &'static str, u32)]),
+    (inputs, states): (Readings<'_>, States<'_>),
+    (story_inputs, story_states): (Readings<'_>, States<'_>),
 ) -> Option<ScoreCard> {
     let rows = table_in(playbook, regime)?;
     let story = super::story::story(
