@@ -11,10 +11,10 @@
       },
       "HOLDING_EVENT": {
         "cut": 0,
-        "groups": 3,
+        "groups": 4,
         "muted": 0,
         "rank": 2,
-        "rows": 3
+        "rows": 4
       },
       "HOLDING_PROTECTION": {
         "cut": 0,
@@ -25,20 +25,14 @@
       },
       "INTEREST": {
         "cut": 0,
-        "groups": 2,
+        "groups": 3,
         "muted": 1,
         "rank": 4,
-        "rows": 2
+        "rows": 3
       }
     },
     "fold_window_sec": 600,
     "gaps": [
-      {
-        "code": "NEWS_BURST_RULE",
-        "field": "NEWS_BURST",
-        "owed_by": "급증 판정 문턱 [U] 미선언(DESK-1018 §6.1 에 값 없음)",
-        "reason": "뉴스 급증 알림 — 급증으로 볼 기준이 아직 없음"
-      },
       {
         "code": "PRICE_LEVEL_C10",
         "field": "PRICE_LEVEL",
@@ -186,6 +180,64 @@
         "symbol": "005930",
         "tier": 1,
         "tier_code": "HOLDING_PROTECTION"
+      },
+      {
+        "count": 1,
+        "first_at": "2023-11-14T21:13:20.000000Z",
+        "key": "HELD_NEWS_TONE:KR:005930@BAD@2023-11-15",
+        "kind": "HELD_NEWS_TONE",
+        "last_at": "2023-11-14T21:13:20.000000Z",
+        "market": "KR",
+        "members": [
+          {
+            "account_id": null,
+            "account_id_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "계좌 행이 아님 — 후보 · 공시 · 일정"
+            },
+            "at": "2023-11-14T21:13:20.000000Z",
+            "at_basis": "NEWS_READ",
+            "cause": null,
+            "cause_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너 관리 원인 코드가 없는 사건"
+            },
+            "detail": "2023-11-12 ~ 2023-11-14 기사 제목을 정해 둔 말 사전으로 읽은 수(호재가 악재보다 많으면 호재) · 그다음 날 뉴스 수집 기준",
+            "instrument_id": null,
+            "instrument_id_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "종목 기호로 읽은 행(공시 목록 · 실적 일정) — 러너 종목 id 없음"
+            },
+            "key": "HELD_NEWS_TONE:KR:005930:BAD@2023-11-15",
+            "kind": "HELD_NEWS_TONE",
+            "link": {
+              "drawer": "symbol",
+              "id": "005930"
+            },
+            "market": "KR",
+            "name": null,
+            "name_blank_reason": "종목명 사전에 005930 없음",
+            "observed_at": "2023-11-14T21:13:20.000000Z",
+            "source": {
+              "id": "005930:BAD@2023-11-15",
+              "kind": "lake company_news"
+            },
+            "state": "BAD@2023-11-15",
+            "strategy": null,
+            "strategy_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "후보 줄이 아님 — 전략 이름은 후보 알림에만"
+            },
+            "symbol": "005930",
+            "text": "뉴스 악재 — 최근 3일 호재 0 · 악재 1 · 중립 0 · 참고 정보(러너 판단 · 주문과 무관)",
+            "tier": 2,
+            "tier_code": "HOLDING_EVENT"
+          }
+        ],
+        "muted": false,
+        "symbol": "005930",
+        "tier": 2,
+        "tier_code": "HOLDING_EVENT"
       },
       {
         "count": 1,
@@ -483,6 +535,64 @@
       },
       {
         "count": 1,
+        "first_at": "2023-11-14T21:13:20.000000Z",
+        "key": "NEWS_TONE:KR:035720@BAD@2023-11-15",
+        "kind": "NEWS_TONE",
+        "last_at": "2023-11-14T21:13:20.000000Z",
+        "market": "KR",
+        "members": [
+          {
+            "account_id": null,
+            "account_id_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "계좌 행이 아님 — 후보 · 공시 · 일정"
+            },
+            "at": "2023-11-14T21:13:20.000000Z",
+            "at_basis": "NEWS_READ",
+            "cause": null,
+            "cause_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너 관리 원인 코드가 없는 사건"
+            },
+            "detail": "2023-11-12 ~ 2023-11-14 기사 제목을 정해 둔 말 사전으로 읽은 수(호재가 악재보다 많으면 호재) · 그다음 날 뉴스 수집 기준",
+            "instrument_id": null,
+            "instrument_id_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "종목 기호로 읽은 행(공시 목록 · 실적 일정) — 러너 종목 id 없음"
+            },
+            "key": "NEWS_TONE:KR:035720:BAD@2023-11-15",
+            "kind": "NEWS_TONE",
+            "link": {
+              "drawer": "symbol",
+              "id": "035720"
+            },
+            "market": "KR",
+            "name": null,
+            "name_blank_reason": "종목명 사전에 035720 없음",
+            "observed_at": "2023-11-14T21:13:20.000000Z",
+            "source": {
+              "id": "035720:BAD@2023-11-15",
+              "kind": "lake company_news"
+            },
+            "state": "BAD@2023-11-15",
+            "strategy": null,
+            "strategy_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "후보 줄이 아님 — 전략 이름은 후보 알림에만"
+            },
+            "symbol": "035720",
+            "text": "뉴스 중립 → 악재 — 최근 3일 호재 0 · 악재 2 · 중립 1",
+            "tier": 4,
+            "tier_code": "INTEREST"
+          }
+        ],
+        "muted": false,
+        "symbol": "035720",
+        "tier": 4,
+        "tier_code": "INTEREST"
+      },
+      {
+        "count": 1,
         "first_at": "2023-11-14T20:13:20.000000Z",
         "key": "FILING:KR:035720@20231114000789",
         "kind": "FILING",
@@ -658,6 +768,11 @@
       {
         "blank_reason": null,
         "name": "dart_filings",
+        "status": "OK"
+      },
+      {
+        "blank_reason": "최근 뉴스 수집이 없는 종목 1개(000660) — 그 종목의 뉴스 판정 없음",
+        "name": "company_news",
         "status": "OK"
       },
       {

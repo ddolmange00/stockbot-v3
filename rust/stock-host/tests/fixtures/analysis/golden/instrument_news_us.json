@@ -753,6 +753,18 @@
           "text": "값 있는 축 — 근거 구획에 생산자 결손 메모(blank_reason) 없음"
         },
         "total": 4
+      },
+      "news_activity": {
+        "as_of": "2026-09-22T16:54:42.142231Z",
+        "blank_reason": "분석 정본에 값 없음 — 근거 구획은 있으나 사유를 남기지 않음",
+        "evidence_section": "news",
+        "health": "LIVE",
+        "note": null,
+        "note_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "값 없는 축 — 생산자 사유는 이 블록의 blank_reason 칸"
+        },
+        "value": null
       }
     },
     "identity": {

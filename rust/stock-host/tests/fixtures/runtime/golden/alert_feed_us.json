@@ -34,22 +34,10 @@
     "fold_window_sec": 600,
     "gaps": [
       {
-        "code": "NEWS_BURST_RULE",
-        "field": "NEWS_BURST",
-        "owed_by": "급증 판정 문턱 [U] 미선언(DESK-1018 §6.1 에 값 없음)",
-        "reason": "뉴스 급증 알림 — 급증으로 볼 기준이 아직 없음"
-      },
-      {
         "code": "PRICE_LEVEL_C10",
         "field": "PRICE_LEVEL",
         "owed_by": "T3.7 — 관심 종목의 레벨 계약, 완료봉 확인(관심 목록 C10 은 있음)",
         "reason": "가격 레벨 알림 — 관심 종목의 가격 레벨을 정하는 기준이 아직 없음"
-      },
-      {
-        "code": "CANDIDATE_LISTS_T1_3",
-        "field": "candidate_lists",
-        "owed_by": "T1.3 등록부 runner_candidate_lists.v1 병합 뒤 candidate_rows 교체",
-        "reason": "후보 · 워치 변화 — 지금은 러너 후보 기록으로 알림, 세 목록이 생기면 그 변화로"
       },
       {
         "code": "US_EARNINGS_SOURCE",
@@ -304,6 +292,11 @@
       },
       {
         "blank_reason": null,
+        "name": "candidate_lists",
+        "status": "OK"
+      },
+      {
+        "blank_reason": null,
         "name": "runtime_records",
         "status": "OK"
       },
@@ -336,6 +329,11 @@
         "blank_reason": null,
         "name": "sec_filings",
         "status": "OK"
+      },
+      {
+        "blank_reason": "최근 뉴스 수집이 없음 — 뉴스 알림 없음(없는 뉴스가 아님)",
+        "name": "company_news",
+        "status": "MISSING"
       },
       {
         "blank_reason": null,
