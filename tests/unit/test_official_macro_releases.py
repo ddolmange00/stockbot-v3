@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import UTC, datetime
 
@@ -10,7 +11,6 @@ from stockbot.markets.us.sources.official_macro_releases import (
     MacroSourceConfig,
     attach_bls_actuals,
     collect_macro_releases,
-    merge_release_rows,
     parse_bls_calendar,
     parse_bls_calendar_detail,
     parse_bls_series,
@@ -20,45 +20,6 @@ from stockbot.shared.contracts.macro_actual import ACTUAL_RECEIPT_FIELDS
 
 def _calendar(*events: str) -> str:
     return "\r\n".join(("BEGIN:VCALENDAR", *events, "END:VCALENDAR"))
-
-
-def test_official_actual_wins_without_erasing_pre_release_consensus() -> None:
-    merged = merge_release_rows(
-        official=[{
-            "event_id": "US:BLS:CPI:2026-07",
-            "actual": 2.7,
-            "actual_source": "BLS",
-        }],
-        supplemental=[{
-            "event_id": "US:BLS:CPI:2026-07",
-            "survey_consensus": 2.8,
-            "consensus_captured_at_utc": "2026-08-12T11:55:00Z",
-        }],
-        release_time="2026-08-12T12:30:00Z",
-    )
-
-    assert merged[0]["actual"] == 2.7
-    assert merged[0]["survey_consensus"] == 2.8
-    assert merged[0]["quality"] == "OFFICIAL_ACTUAL_SUPPLEMENTAL_CONSENSUS"
-
-
-def test_post_release_forecast_is_rejected() -> None:
-    rows = merge_release_rows(
-        official=[{"event_id": "US:BLS:CPI:2026-07", "actual": 2.7}],
-        supplemental=[{
-            "event_id": "US:BLS:CPI:2026-07",
-            "survey_consensus": 2.7,
-            "consensus_captured_at_utc": "2026-08-12T12:31:00Z",
-        }],
-        release_time="2026-08-12T12:30:00Z",
-    )
-
-    # 값뿐 아니라 증빙 스탬프(수집시각·출처·원문)도 실리지 않는다 — 스탬프가 실리면 저장소 fold 가
-    # 발표 전 유효 캡처의 PIT 증빙을 발표 후 시각으로 덮는다(감사 A4 회귀 락).
-    assert rows[0].get("survey_consensus") is None
-    assert rows[0].get("consensus_captured_at_utc") is None
-    assert rows[0].get("survey_consensus_raw") is None
-    assert rows[0]["consensus_rejected_reason"] == "CAPTURED_AFTER_RELEASE"
 
 
 def test_bls_ics_parser_keeps_only_allowlisted_releases_and_utc_time() -> None:
@@ -179,30 +140,6 @@ def test_schedule_only_capture_cannot_erase_a_published_actual(tmp_path) -> None
     assert known_at_release[0]["received_at_utc"] == "2026-08-12T12:30:21Z"
 
 
-def test_missing_forecast_from_real_collector_cannot_restamp_previous_observation(tmp_path):
-    from stockbot.analysis.macro_interpretation import usable_consensus
-
-    ics = _calendar("BEGIN:VEVENT", "DTSTART:20260812T123000Z",
-        "SUMMARY:Consumer Price Index", "END:VEVENT")
-    store = MacroReleaseStore(tmp_path / "macro.sqlite3")
-    captures = []
-    for minute, forecast in [(0, "0.2%"), (5, "not-reported")]:
-        raw = json.dumps([{"title": "CPI m/m", "country": "USD",
-            "date": "2026-08-12T12:30:00+00:00", "forecast": forecast, "previous": "0.1%"}])
-        rows, receipts = collect_macro_releases(datetime(2026, 8, 12, 12, minute, tzinfo=UTC),
-            MacroSourceConfig(include_supplemental_consensus=True,
-                fetch_text=lambda url, raw=raw: ics if url.endswith("bls.ics") else raw))
-        store.capture(rows, receipts)
-        captures.append(rows[0])
-    event = store.latest(None, None)[0]
-    assert usable_consensus(event) == (.2, None)
-    assert event["consensus_captured_at_utc"] == "2026-08-12T12:00:00Z"
-    assert event["survey_consensus_raw"] == "0.2%"
-    assert captures[1]["consensus_rejected_reason"] == "FORECAST_UNAVAILABLE"
-    assert captures[1]["consensus_rejected_input"]["survey_consensus_raw"] == "not-reported"
-    assert captures[1]["consensus_rejected_input"]["consensus_captured_at_utc"] == "2026-08-12T12:05:00Z"
-
-
 @pytest.mark.parametrize("anchor,capture_field,source_type", [
     ("survey_consensus", "consensus_captured_at_utc", "SURVEY_CONSENSUS"),
     ("model_nowcast", "model_nowcast_captured_at_utc", "MODEL_NOWCAST"),
@@ -253,22 +190,6 @@ def test_null_expectation_keeps_value_and_clock_but_preserves_unapplied_input(tm
     assert [json.loads(row[0]) for row in stored] == [first, absent]
     assert all("fold_policy_version" not in json.loads(row[0]) for row in stored)
     assert current["fold_policy_version"] == "macro-fold.v2.same_capture_measurements"
-
-
-def test_foreign_calendar_without_numeric_expectation_keeps_latest_raw_capture(tmp_path):
-    store = MacroReleaseStore(tmp_path / "macro.sqlite3")
-    for minute, forecast in [(0, "0.3%"), (5, "0.5%")]:
-        raw = json.dumps([{"title": "German CPI m/m", "country": "EUR",
-            "date": "2026-08-12T12:30:00+00:00", "forecast": forecast}])
-        rows, receipts = collect_macro_releases(datetime(2026, 8, 12, 12, minute, tzinfo=UTC),
-            MacroSourceConfig(include_supplemental_consensus=True, supplemental_countries=frozenset({"EUR"}),
-                fetch_text=lambda url, raw=raw: _calendar() if url.endswith("bls.ics") else raw))
-        store.capture(rows, receipts)
-    [current] = store.latest(None, None)
-    assert current["survey_consensus"] is None
-    assert current["survey_consensus_raw"] == "0.5%"
-    assert current["consensus_captured_at_utc"] == "2026-08-12T12:05:00Z"
-    assert current["unapplied_capture_inputs"]["survey_consensus"]["fields"]["survey_consensus_raw"] == "0.5%"
 
 
 def test_row_without_any_event_time_is_excluded_from_a_windowed_read(tmp_path) -> None:
@@ -326,27 +247,58 @@ def test_read_only_macro_store_does_not_initialize_or_modify_a_ledger(tmp_path):
     assert path.read_bytes() == original
 
 
-def test_supplemental_failure_does_not_erase_official_bls_rows() -> None:
-    ics = "\r\n".join((
-        "BEGIN:VCALENDAR", "BEGIN:VEVENT", "DTSTART:20260812T123000Z",
-        "SUMMARY:Consumer Price Index", "END:VEVENT", "END:VCALENDAR",
-    ))
+def test_collection_requests_no_survey_calendar_and_rows_carry_official_quality() -> None:
+    """ForexFactory(FairEconomy) export 는 약관(복제·재배포 금지)으로 2026-10-18 에 멈췄다.
+
+    모든 축을 켜도 그 호스트로 요청이 나가지 않고, 행은 컨센서스 없는 공식 quality 만 갖는다.
+    행 증빙 해시는 설문 스위치를 끈 회차와 같은 문자열(가운데 칸 비움)에서 나온다 — 원장 무회귀.
+    """
+    ics = _calendar(
+        "BEGIN:VEVENT", "DTSTART:20260910T123000Z",
+        "SUMMARY:Consumer Price Index", "END:VEVENT",
+    )
+    model = json.dumps([{"chart": {"subcaption": "2026-8", "_comment": "2026-08-25 00:00"},
+        "dataset": [{"seriesname": "CPI Inflation", "data": [{"value": "0.3"}]}]}])
+    requested: list[str] = []
 
     def fetch(url: str) -> str:
-        if url.endswith("bls.ics"):
-            return ics
-        raise RuntimeError("429")
+        requested.append(url)
+        if "bea.gov" in url:
+            return json.dumps(_BEA_PAYLOAD)
+        return model if "inflationnowcasting" in url else ics
 
     rows, receipts = collect_macro_releases(
-        datetime(2026, 8, 1, tzinfo=UTC),
-        MacroSourceConfig(fetch_text=fetch, include_supplemental_consensus=True),
+        datetime(2026, 9, 5, tzinfo=UTC),
+        MacroSourceConfig(fetch_text=fetch, include_bea_schedule=True, include_model_nowcast=True),
     )
-    assert [row["kind"] for row in rows] == ["CPI"]
-    assert any(
-        receipt.get("source") == "FAIRECONOMY_WEEKLY_EXPORT"
-        and receipt.get("status") == "ERROR"
-        for receipt in receipts
+
+    assert requested and not any("faireconomy" in url or "forexfactory" in url for url in requested)
+    assert not any("FAIRECONOMY" in str(receipt.get("source")) for receipt in receipts)
+    assert {row["schedule_source"] for row in rows} == {"BLS", "BEA"}
+    assert {row["quality"] for row in rows} == {"OFFICIAL_SCHEDULE"}
+    assert all(row.get("survey_consensus") is None and "consensus_source" not in row for row in rows)
+    assert rows == sorted(rows, key=lambda row: (row["scheduled_at_utc"], row["event_id"]))
+    model_hash = hashlib.sha256(model.encode()).hexdigest()
+    expected = hashlib.sha256((
+        f"{hashlib.sha256(ics.encode()).hexdigest()}::"
+        f":{hashlib.sha256(json.dumps(_BEA_PAYLOAD).encode()).hexdigest()}:model:{model_hash}"
+    ).encode()).hexdigest()
+    assert {r["raw_sha256"] for r in receipts if r.get("event_id")} == {expected}
+
+
+def test_released_official_row_carries_the_actual_without_a_consensus() -> None:
+    ics = _calendar(
+        "BEGIN:VEVENT", "DTSTART:20260812T123000Z",
+        "SUMMARY:Consumer Price Index", "END:VEVENT",
     )
+    rows, _receipts = collect_macro_releases(
+        datetime(2026, 8, 26, tzinfo=UTC),
+        MacroSourceConfig(fetch_text=lambda _url: ics,
+                          fetch_json=lambda _url, _payload: _bls_series_payload()),
+    )
+    [row] = rows
+    assert row["actual"] == 0.1 and row["quality"] == "OFFICIAL_CURRENT_SERIES"
+    assert row.get("survey_consensus") is None
 
 
 def test_malformed_bls_calendar_returns_source_error_not_exception() -> None:
@@ -427,79 +379,6 @@ def test_total_drop_is_reported_as_parsed_none_not_ok_zero_rows() -> None:
     assert receipts[0]["parse_stats"]["dropped_counts"] == {"UNKNOWN_TZID": 1}
 
 
-def test_supplemental_only_event_never_claims_the_bls_namespace() -> None:
-    ics = _calendar(
-        "BEGIN:VEVENT",
-        "DTSTART;TZID=US-Eastern:20260812T083000",
-        "SUMMARY:Consumer Price Index for July 2026",
-        "END:VEVENT",
-    )
-    supplemental = json.dumps([
-        {"title": "Consumer Price Index m/m", "country": "USD",
-         "date": "2026-08-12T12:30:00+00:00", "forecast": "2.8%", "previous": "2.7%"},
-        {"title": "Producer Price Index m/m", "country": "USD",
-         "date": "2026-08-14T12:30:00+00:00", "forecast": "0.2%", "previous": "0.1%"},
-    ])
-
-    rows, _receipts = collect_macro_releases(
-        datetime(2026, 8, 1, tzinfo=UTC),
-        MacroSourceConfig(
-            fetch_text=lambda url: ics if url.endswith("bls.ics") else supplemental,
-            include_supplemental_consensus=True,
-        ),
-    )
-
-    by_id = {row["event_id"]: row for row in rows}
-    # BLS 일정이 있는 CPI 만 공식 id 로 합쳐지고, 일정에 없는 PPI 는 보조 네임스페이스로 남는다.
-    # 보조 값은 단위 접미사("%"·"K")를 검증해 수치로 파싱한다 — 문자열이 해석기 _number 에서
-    # 조용히 버려지던 잠복 결함의 회귀 락.  원문은 survey_consensus_raw 로 보존된다.
-    assert by_id["US:BLS:CPI:2026-08-12"]["survey_consensus"] == 2.8
-    assert by_id["US:BLS:CPI:2026-08-12"]["survey_consensus_raw"] == "2.8%"
-    assert by_id["US:BLS:CPI:2026-08-12"]["quality"] == "OFFICIAL_SCHEDULE_SUPPLEMENTAL_CONSENSUS"
-    assert "US:BLS:PPI:2026-08-14" not in by_id
-    ppi = by_id["US:FAIRECONOMY_WEEKLY_EXPORT:PPI:2026-08-14"]
-    assert ppi["quality"] == "SUPPLEMENTAL_CONSENSUS_ONLY"
-    assert ppi["schedule_source"] == "FAIRECONOMY_WEEKLY_EXPORT"
-
-
-def test_supplemental_matches_probed_feed_vocabulary_and_rejects_wrong_units() -> None:
-    """실측(2026-08-26) 피드 어휘 계약 — 축약형 제목 매칭 · 단위 파싱 · 오조인 차단.
-
-    ①"CPI m/m"·"Non-Farm Employment Change" 가 매칭되고 ②"Personal Income m/m"(소득)이 PCE
-    물가로 오조인되지 않으며 ③"Core PPI m/m"는 추적 시계열이 없어 버려지고 ④기대 단위 접미사가
-    아니면 값 추측 없이 버린다."""
-    ics = _calendar(
-        "BEGIN:VEVENT", "DTSTART:20260910T123000Z",
-        "SUMMARY:Consumer Price Index", "END:VEVENT",
-    )
-    supplemental = json.dumps([
-        {"title": "CPI m/m", "country": "USD",
-         "date": "2026-09-10T12:30:00+00:00", "forecast": "0.2%", "previous": "0.3%"},
-        {"title": "Non-Farm Employment Change", "country": "USD",
-         "date": "2026-09-04T12:30:00+00:00", "forecast": "22K", "previous": "-23K"},
-        {"title": "Personal Income m/m", "country": "USD",
-         "date": "2026-09-10T12:30:00+00:00", "forecast": "0.2%"},
-        {"title": "Core PPI m/m", "country": "USD",
-         "date": "2026-09-11T12:30:00+00:00", "forecast": "0.1%"},
-        {"title": "CPI m/m", "country": "USD",
-         "date": "2026-09-10T13:30:00+00:00", "forecast": "620K"},
-    ])
-    rows, _receipts = collect_macro_releases(
-        datetime(2026, 9, 1, tzinfo=UTC),
-        MacroSourceConfig(
-            fetch_text=lambda url: ics if url.endswith("bls.ics") else supplemental,
-            include_supplemental_consensus=True,
-        ),
-    )
-    by_id = {row["event_id"]: row for row in rows}
-    assert by_id["US:BLS:CPI:2026-09-10"]["survey_consensus"] == 0.2
-    nfp = by_id["US:FAIRECONOMY_WEEKLY_EXPORT:NFP:2026-09-04"]
-    assert nfp["survey_consensus"] == 22.0 and nfp["previous_initial"] == -23.0
-    # 오조인·단위 불일치·비추적 시계열은 행 자체가 없다(0 이나 배율 추측으로 강등하지 않는다).
-    assert not any("PCE" in event_id for event_id in by_id)
-    assert not any(":PPI:2026-09-11" in event_id for event_id in by_id)
-
-
 def test_cleveland_nowcast_parses_latest_value_and_attaches_by_reported_period() -> None:
     """모델 나우캐스트(MODEL_NOWCAST)는 설문과 별도 필드로만 부착된다 — 서프라이즈 미사용."""
     from stockbot.markets.us.sources.official_macro_releases import (
@@ -569,67 +448,21 @@ def test_collected_model_capture_survives_the_ledger_and_controls_pre_release_el
     assert before_hash != after_hash
 
 
-def test_supplemental_only_tracked_kind_receives_the_official_actual_after_merge() -> None:
-    """감사 A8 회귀 락 — actual 부착은 merge 뒤 전체 행에 걸린다.
-
-    BLS ICS 에 별도 일정이 없는 CORE_CPI 가 보조 피드로만 등장해도, 같은 공식 시계열
-    (CUSR0000SA0L1E)의 값이 부착돼 '데이터가 있는데 결손' 상태가 되지 않는다."""
-    ics = _calendar(
-        "BEGIN:VEVENT", "DTSTART:20260812T123000Z",
-        "SUMMARY:Consumer Price Index", "END:VEVENT",
-    )
-    supplemental = json.dumps([
-        {"title": "Core CPI m/m", "country": "USD",
-         "date": "2026-08-12T12:30:00+00:00", "forecast": "0.2%"},
-    ])
-    series_payload = {
-        "status": "REQUEST_SUCCEEDED",
-        "Results": {"series": [
-            {"seriesID": "CUSR0000SA0",
-             "data": [{"year": "2026", "period": "M07", "value": "100.5"},
-                      {"year": "2026", "period": "M06", "value": "100.0"}]},
-            {"seriesID": "CUSR0000SA0L1E",
-             "data": [{"year": "2026", "period": "M07", "value": "201.0"},
-                      {"year": "2026", "period": "M06", "value": "200.0"}]},
-        ]},
-    }
-    rows, _receipts = collect_macro_releases(
-        datetime(2026, 8, 20, tzinfo=UTC),
-        MacroSourceConfig(
-            fetch_text=lambda url: ics if url.endswith("bls.ics") else supplemental,
-            fetch_json=lambda url, payload: series_payload,
-            include_supplemental_consensus=True,
-        ),
-    )
-    by_id = {row["event_id"]: row for row in rows}
-    assert by_id["US:BLS:CPI:2026-08-12"]["actual"] == 0.5
-    core = by_id["US:FAIRECONOMY_WEEKLY_EXPORT:CORE_CPI:2026-08-12"]
-    assert core["actual"] == 0.5
-    assert core["actual_series_id"] == "CUSR0000SA0L1E"
-    assert core["actual_basis"] == "CURRENT_OFFICIAL_SERIES"
-
-
 def test_row_source_status_follows_the_actual_source_state() -> None:
-    supplemental = json.dumps([
-        {"title": "Consumer Price Index m/m", "country": "USD",
-         "date": "2026-08-12T12:30:00+00:00", "forecast": "2.8%"},
-    ])
-
     def fetch(url: str) -> str:
         if url.endswith("bls.ics"):
             raise RuntimeError("503")
-        return supplemental
+        return json.dumps(_BEA_PAYLOAD)
 
     rows, receipts = collect_macro_releases(
-        datetime(2026, 8, 1, tzinfo=UTC),
-        MacroSourceConfig(fetch_text=fetch, include_supplemental_consensus=True),
+        datetime(2026, 9, 5, tzinfo=UTC),
+        MacroSourceConfig(fetch_text=fetch, include_bea_schedule=True),
     )
 
     assert [receipt["status"] for receipt in receipts[:2]] == ["ERROR", "OK"]
-    # BLS 가 죽은 회차의 행이 공식 일정·LIVE_OK 를 참칭하지 않는다.
-    assert all(not row["event_id"].startswith("US:BLS:") for row in rows)
-    assert rows[0]["source_status"] == "LIVE_OK"
-    assert rows[0]["quality"] == "SUPPLEMENTAL_CONSENSUS_ONLY"
+    # BLS 가 죽은 회차의 행이 BLS 일정·LIVE_OK 를 참칭하지 않는다.
+    assert rows and all(row["event_id"].startswith("US:BEA:") for row in rows)
+    assert {row["source_status"] for row in rows} == {"LIVE_OK"}
 
 
 def _bls_series_payload() -> dict:
@@ -726,108 +559,9 @@ def test_malformed_bls_actual_payload_degrades_without_erasing_schedule() -> Non
     assert receipt["status"] == "ERROR"
 
 
-# ── W4-P0a: 무료 소스 3건 배선(ForexFactory 다통화 보존 · BEA 발표시각 · ADP 오조인 차단) ────
-# fixture 는 전부 실응답에서 잘라온 것이다:
-#   · ForexFactory 주간 export 실측(2026-08-30 주 · 114행 9통화 · KRW 0행)
-#   · BEA ``release_dates.json`` 실호출(2026-09-05 · 200 · 9,053 B · 지표 31종)
-
-_FF_MULTI_CURRENCY = json.dumps([
-    {"title": "Non-Farm Employment Change", "country": "USD",
-     "date": "2026-09-04T12:30:00+00:00", "forecast": "22K", "previous": "-23K",
-     "impact": "High"},
-    {"title": "ADP Non-Farm Employment Change", "country": "USD",
-     "date": "2026-09-02T12:15:00+00:00", "forecast": "65K", "previous": "104K",
-     "impact": "Medium"},
-    {"title": "German Prelim CPI m/m", "country": "EUR",
-     "date": "2026-08-31T06:29:00+00:00", "forecast": "0.3%", "previous": "0.8%",
-     "impact": "Medium"},
-    {"title": "Manufacturing PMI", "country": "CNY",
-     "date": "2026-08-31T01:30:00+00:00", "forecast": "49.5", "previous": "49.2",
-     "impact": "Low"},
-    {"title": "Retail Sales y/y", "country": "JPY",
-     "date": "2026-08-30T23:50:00+00:00", "forecast": "3.2%", "previous": "0.5%",
-     "impact": "Low"},
-])
-_FF_ICS = "\r\n".join((
-    "BEGIN:VCALENDAR", "BEGIN:VEVENT", "DTSTART:20260904T123000Z",
-    "SUMMARY:Employment Situation for August 2026", "END:VEVENT", "END:VCALENDAR",
-))
-_WIDE_COUNTRIES = frozenset({"USD", "US", "EUR", "JPY", "CNY"})
-
-
-def _ff_collect(*, countries=None, now=datetime(2026, 8, 30, tzinfo=UTC)):
-    config = MacroSourceConfig(
-        fetch_text=lambda url: _FF_ICS if url.endswith("bls.ics") else _FF_MULTI_CURRENCY,
-        include_supplemental_consensus=True,
-        **({"supplemental_countries": countries} if countries is not None else {}),
-    )
-    return collect_macro_releases(now, config)
-
-
-def test_adp_private_estimate_never_becomes_an_nfp_event() -> None:
-    """부분문자열 매칭 누수 회귀 락 — ADP 는 BLS 고용상황이 아니다.
-
-    "adp non-farm employment change" 가 "non-farm employment change" 조각에 걸려
-    ``US:FAIRECONOMY_WEEKLY_EXPORT:NFP:<ADP 날짜>`` 유령 이벤트를 만들던 결함(민간 추정치가
-    공식 지표 kind 를 참칭)의 락이다.  실제 NFP 행은 그대로 살아야 한다.
-    """
-    rows, _receipts = _ff_collect()
-
-    by_id = {row["event_id"]: row for row in rows}
-    assert by_id["US:BLS:NFP:2026-09-04"]["survey_consensus"] == 22.0
-    assert not any("2026-09-02" in event_id for event_id in by_id)
-    assert not any(
-        row["kind"] == "NFP" and row["schedule_source"] == "FAIRECONOMY_WEEKLY_EXPORT"
-        for row in rows
-    )
-
-
-def test_supplemental_defaults_to_us_only_and_preserves_countries_when_widened() -> None:
-    """생산자 다통화 보존은 **config 한 값**이고, 기본값은 기존 동작(US 전용) 그대로다."""
-    default_rows, _ = _ff_collect()
-    assert {row["country"] for row in default_rows} == {"US"}
-
-    widened, receipts = _ff_collect(countries=_WIDE_COUNTRIES)
-    by_id = {row["event_id"]: row for row in widened}
-
-    # 1. 나라별 이름공간 — 같은 kind 가 다른 나라에서 충돌하지 않는다.
-    german = by_id["EUR:FAIRECONOMY_WEEKLY_EXPORT:GERMAN_PRELIM_CPI_M_M:2026-08-31"]
-    assert german["country"] == "EUR" and german["title_raw"] == "German Prelim CPI m/m"
-    # 2. 비-US 행은 추적 kind(CPI)로 승격되지 않는다 — 독일 CPI 는 유로존 CPI 가 아니다.
-    assert not any(row["kind"] == "CPI" for row in widened)
-    # 3. 숫자 컨센서스를 만들지 않는다(단위 미검증) — 원문 문자열만 싣는다.
-    assert german["survey_consensus"] is None and german["survey_consensus_raw"] == "0.3%"
-    assert german["previous_raw"] == "0.8%" and german["importance_raw"] == "Medium"
-    # 4. 지수 단위(PMI)도 숫자로 파싱하지 않는다.
-    pmi = by_id["CNY:FAIRECONOMY_WEEKLY_EXPORT:MANUFACTURING_PMI:2026-08-31"]
-    assert pmi["survey_consensus"] is None and pmi["survey_consensus_raw"] == "49.5"
-    # 5. 미국 행은 넓혀도 그대로다.
-    assert by_id["US:BLS:NFP:2026-09-04"] == {
-        row["event_id"]: row for row in default_rows
-    }["US:BLS:NFP:2026-09-04"]
-    assert any(r.get("source") == "FAIRECONOMY_WEEKLY_EXPORT" for r in receipts)
-
-
-def test_widened_rows_filter_back_to_the_us_collection_and_stay_supplemental() -> None:
-    """생산자 측 두 겹 — 원장이 다통화를 보존해도 US 소비자에게 새 행이 생기지 않는다.
-
-    1. ``filter_rows_by_country`` 를 거친 넓힌 수집은 US 전용 수집과 **같은 이벤트**다.
-    2. 필터를 안 거쳐도 비-US 행은 quality 가 SUPPLEMENTAL* 이라 공식-일정-only 게이트에서 빠진다
-       (브리핑 캘린더·게이트 판독은 Rust ``desk_collect::us_market_brief`` 의 몫이다).
-    """
-    from stockbot.markets.us.sources.official_macro_releases import filter_rows_by_country
-
-    us_only, _ = _ff_collect()
-    widened, _ = _ff_collect(countries=_WIDE_COUNTRIES)
-
-    assert sorted(row["event_id"] for row in filter_rows_by_country(widened)) == sorted(
-        row["event_id"] for row in us_only
-    )
-    assert all(
-        str(row.get("quality") or "").startswith("SUPPLEMENTAL")
-        for row in widened if row["country"] != "US"
-    )
-
+# ── W4-P0a: BEA 발표시각 ────────────────────────────────────────────────────────────────────
+# fixture 는 실응답에서 잘라온 것이다: BEA ``release_dates.json`` 실호출(2026-09-05 · 200 ·
+# 9,053 B · 지표 31종)
 
 _BEA_PAYLOAD = {
     "U.S. International Trade in Goods and Services": {

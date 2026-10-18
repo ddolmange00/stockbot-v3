@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from stockbot.analysis.macro_interpretation import interpret_macro_release
+from stockbot.analysis.macro_interpretation import interpret_macro_release, usable_consensus
 from stockbot.markets.us.sources.macro_reaction_collector import (
     REACTION_POLICY_VERSION,
     REACTION_WINDOWS_MIN,
@@ -136,6 +136,23 @@ def test_unproven_or_post_release_consensus_does_not_create_a_surprise(captured)
         "consensus_captured_at_utc": captured}, {})
     assert out["surprise"] is None and out["what_changed"] == "ACTUAL_WITHOUT_CONSENSUS"
     assert out["consensus_unavailable_reason"]
+
+
+def test_missing_consensus_names_the_absent_survey_source() -> None:
+    """설문 원천(ForexFactory)은 약관으로 2026-10-18 에 멈췄다 — 빈 예상치는 그 사유를 말한다.
+    Rust ``desk_projection::macro_release::usable_consensus`` 와 같은 문장이다."""
+    reason = ("설문 예상치 없음 — 수집하는 설문 원천이 없음"
+              "(ForexFactory 는 약관이 복제·재배포를 금지해 2026-10-18 에 멈춤)")
+    event = {"event_id": "cpi", "kind": "CPI", "actual": 2.7,
+             "released_at_utc": "2026-08-12T12:30:00Z"}
+    assert usable_consensus(event) == (None, reason)
+    assert usable_consensus({**event, "survey_consensus": None}) == (None, reason)
+    out = interpret_macro_release(event, {})
+    assert out["consensus_unavailable_reason"] == reason
+    assert out["surprise"] is None and out["what_changed"] == "ACTUAL_WITHOUT_CONSENSUS"
+    # 다른 사유는 그대로다.
+    assert usable_consensus({**event, "survey_consensus": 2.8}) == (
+        None, "설문 예상치 수집 시각 없음 — 발표 전 값인지 확인 불가")
 
 
 @pytest.mark.parametrize("case,reason", [

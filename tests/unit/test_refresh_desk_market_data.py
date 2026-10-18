@@ -572,10 +572,11 @@ def _macro_config(monkeypatch, subject, settings: Settings, state_dir):
     return seen[0]
 
 
-def test_official_macro_turns_on_bea_release_times_and_multi_currency(
+def test_official_macro_turns_on_bea_release_times_without_a_survey_calendar(
     monkeypatch, tmp_path,
 ) -> None:
-    """W11-A: BEA 발표 시각 ON(owner 승인 · 보수화) + 보조 캘린더 다통화 보존.
+    """W11-A: BEA 발표 시각 ON(owner 승인 · 보수화).  설문 캘린더(ForexFactory) 스위치는 없다 —
+    약관(복제·재배포 금지)으로 2026-10-18 에 멈췄다.
 
     BEA 행은 ``quality=OFFICIAL_SCHEDULE`` 이라 브리핑 이벤트 게이트가 GDP/PCE 날을 이벤트일로
     판정한다 = US 신규 진입 보류·KR 피라미딩 ADD 거부(보수 방향의 **거래 동작 변경**).
@@ -585,8 +586,8 @@ def test_official_macro_turns_on_bea_release_times_and_multi_currency(
 
     config = _macro_config(monkeypatch, subject, Settings({}, "test"), tmp_path)
     assert config.include_bea_schedule is True
-    assert {"EUR", "JPY", "CNY", "KRW"} <= set(config.supplemental_countries)
-    assert {"US", "USD"} <= set(config.supplemental_countries)
+    assert not hasattr(config, "include_supplemental_consensus")
+    assert not hasattr(config, "supplemental_countries")
 
     # 비상 스위치: env 로 되돌릴 수 있다(플래그가 실제로 읽히는지 = 뮤테이션 확인).
     off = _macro_config(

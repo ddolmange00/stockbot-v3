@@ -161,12 +161,6 @@ _SOURCE_CADENCE_SECONDS = {
 #: 2026-10-14: interest is read only from the runner's own statements), at most this many names (the
 #: cap the population had when it was the earnings batch's).
 _STOCK_OWNERSHIP_CAP = 60
-#: 보조 캘린더(ForexFactory weekly export)에서 **원장에 보존할** 국가.  US 외 통화는 국장·미장
-#: 브리핑의 배경 사실(무슨 나라가 무슨 지표를 언제 내나)로만 쓰이며, 추적 kind 승격·숫자 컨센서스·
-#: 서프라이즈 산식에는 구조적으로 들어가지 못한다(``official_macro_releases._foreign_kind``).
-#: KRW 는 실측 0행이지만(2026-08-30 주 114행/9통화) 원천이 내주면 받도록 넣는다 — 없는 것을
-#: 만들지 않고, 생기면 버리지 않는다.
-_SUPPLEMENTAL_COUNTRIES = frozenset({"USD", "US", "EUR", "JPY", "CNY", "KRW"})
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _PUBLIC_FIGURE_STORE_FILENAME = PUBLIC_FIGURE_STORE_FILENAME  # SSOT = stockbot.analysis.public_figure_store
 # 관심종목 뉴스: 사이클(15분)당 조회할 심볼 수와 심볼당 보존 기사 수.  관심종목이 이보다 많으면
@@ -206,15 +200,12 @@ def refresh_official_macro(
     *,
     now: datetime,
 ) -> dict[str, object]:
-    # 보조 컨센서스는 대표님 지시(2026-08-26 — 지표 해석의 예상·서프라이즈 축 가동)로 기본 활성.
-    # PIT 가드(merge_release_rows: 발표 후 수집분 기각)·원문 hash 보존은 provider 가 강제하고,
-    # 소스 실패는 receipt PARTIAL 로 격리된다.  env 로 끌 수 있다(비상 스위치).
+    # 설문 컨센서스 축은 없다 — 하나뿐이던 ForexFactory export 는 약관(복제·재배포 금지)으로
+    # 2026-10-18 에 멈췄다(``official_macro_releases`` 모듈 설명).  소스 실패는 receipt PARTIAL 로
+    # 격리된다.
     config = MacroSourceConfig(
-        include_supplemental_consensus=settings.get_bool(
-            "PUBLIC_MACRO_SUPPLEMENTAL_ENABLED", True
-        ),
         # 모델 나우캐스트(Cleveland Fed · 무키 공개 · 일 1회) — 다음 CPI 계열 발표의 "예상(모델)"
-        # 칸을 설문 수집 주간 전에도 채운다.  설문 컨센서스와 별도 필드이며 서프라이즈 미사용.
+        # 칸을 채운다.  설문 컨센서스와 다른 종류의 숫자라 별도 필드이며 서프라이즈 미사용.
         include_model_nowcast=settings.get_bool("PUBLIC_MACRO_NOWCAST_ENABLED", True),
         # W11-A: BEA 공식 발표 **시각**(GDP·PCE) — owner 승인으로 기본 ON.  FRED releases 는 날짜만
         # 주므로 이 축이 없으면 GDP/PCE 발표일이 이벤트 임박 게이트에 잡히지 않는다.  켜면
@@ -222,11 +213,6 @@ def refresh_official_macro(
         # 보류되고 KR 피라미딩 ADD 가 거부된다 — **보수화 방향의 거래 동작 변경**이며 그것이
         # 승인된 내용이다(취소 스위치 = env ``PUBLIC_MACRO_BEA_SCHEDULE_ENABLED=false``).
         include_bea_schedule=settings.get_bool("PUBLIC_MACRO_BEA_SCHEDULE_ENABLED", True),
-        # W11-A: 보조 캘린더의 **다통화 보존**.  비-US 행은 제목 슬러그만 갖고 추적 kind·숫자
-        # 컨센서스로 승격되지 않으므로(``_foreign_kind``) 미국 서프라이즈 산식에 섞이지 않고,
-        # US 전용 소비자(브리핑 econ_calendar → 이벤트 게이트)는 Rust 브리핑의 US 행 필터
-        # (``desk_collect::us_market_brief::official_macro_rows``)를 반드시 통과한다.
-        supplemental_countries=_SUPPLEMENTAL_COUNTRIES,
     )
     rows, receipts = collect_macro_releases(now, config)
     MacroReleaseStore(Path(state_dir) / _MACRO_STORE_FILENAME).capture(rows, receipts)

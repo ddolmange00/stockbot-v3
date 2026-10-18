@@ -209,6 +209,19 @@ fn store_inputs(expected: &Value) -> (Map<String, Value>, Map<String, Value>) {
     (frozen, observations)
 }
 
+/// `usable_consensus`'s missing-consensus sentence (`desk_projection::macro_release`).
+const CONSENSUS_SOURCE_RETIRED: &str = "설문 예상치 없음 — 수집하는 설문 원천이 없음(ForexFactory 는 약관이 복제·재배포를 금지해 2026-10-18 에 멈춤)";
+
+/// Replaces every string equal to `from` inside `value` with `to`.
+fn replace_text(value: &mut Value, from: &str, to: &str) {
+    match value {
+        Value::String(text) if text == from => *text = to.to_string(),
+        Value::Object(map) => map.values_mut().for_each(|v| replace_text(v, from, to)),
+        Value::Array(items) => items.iter_mut().for_each(|v| replace_text(v, from, to)),
+        _ => {}
+    }
+}
+
 /// Removes `key` from every object inside `value`.
 fn drop_key(value: &mut Value, key: &str) {
     match value {
@@ -252,6 +265,12 @@ fn normalized(name: &str, section: &Value) -> Value {
     // (`desk_projection::macro_release::YAHOO_RETIRED_NOTE`); the frozen reference predates it.
     if matches!(name, "macro_release_analysis" | "public_figure_posts") {
         drop_key(&mut section, "source_note");
+    }
+    // No survey-consensus source is collected since 2026-10-18 (ForexFactory's terms forbid
+    // copying its calendar): the missing-consensus sentence names that; the frozen reference
+    // still says the bare "설문 예상치 없음".
+    if name == "macro_release_analysis" {
+        replace_text(&mut section, "설문 예상치 없음", CONSENSUS_SOURCE_RETIRED);
     }
     if let Some(map) = section.as_object_mut() {
         match name {
