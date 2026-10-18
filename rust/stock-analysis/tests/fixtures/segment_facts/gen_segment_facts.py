@@ -20,14 +20,31 @@ and for component cases ``build_segment_component`` over a stub submissions clie
 document = a fetch that raises), the component's ``to_dict()`` (its sha256, and the dict with each
 record replaced by its id); the filing selection
 (``parse_sec_filings``); ``decode_inline_number`` and ``date.fromisoformat`` on edge inputs; the event
-lists of small markup cases. Every record and component goes through its ``from_dict`` first.
+lists of small markup cases; ``html.unescape`` and ``str.casefold`` on edge inputs. Every record and
+component goes through its ``from_dict`` first.
+
+One rule is run as the Rust producer has it, not as the Python wrote it (lead decision 2026-10-18): a
+currency unit is a measure in ``{http://www.xbrl.org/2003/iso4217}`` exactly — the Python
+``re.fullmatch(r"\\{http://www.xbrl.org/2003/iso4217\\}[A-Z]{3}", …)`` leaves its dots unescaped. The
+extractor runs with that pattern escaped (``exact_iso4217``); a document or component whose output the
+original pattern changes carries ``divergence`` (a component: ``divergences``) =
+``ISO4217_EXACT_NAMESPACE`` with the Python's own output beside it. A second one is applied to the
+component: its failure line names each failed document's cause (``원문 수집/해석 실패 1/4건
+(<accession> <cause>)`` — the Rust reader's cause, here ``SEC_DOCUMENT_NOT_FETCHED`` for a document
+the case does not hold, or ``XBRL_EXTRACT_<class>``); the Python swallowed its fetch errors and stops
+at ``건``. Such a component's ``divergences`` hold ``FAILURE_CAUSES`` with the Python's own
+``blank_reason``.
 
 Writes ``expected.json`` next to this file.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import html
+import inspect
 import json
+import re
 import subprocess
 import sys
 from datetime import date
@@ -38,6 +55,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3].parent
 sys.path.insert(0, str(ROOT))
 
+import stockbot.markets.us.sources.sec_research as sec_research  # noqa: E402
 from stockbot.markets.us.sources.inline_xbrl_numbers import decode_inline_number  # noqa: E402
 from stockbot.markets.us.sources.sec_research import (  # noqa: E402
     build_segment_component,
@@ -47,6 +65,37 @@ from stockbot.markets.us.sources.sec_submissions import SecFiling, parse_sec_fil
 from stockbot.shared.contracts.us_research import UsResearchComponent, UsResearchRecord  # noqa: E402
 
 DOCS = "rust/stock-analysis/tests/fixtures/segment_facts/documents"
+
+PY_ISO4217 = r"\{http://www.xbrl.org/2003/iso4217\}[A-Z]{3}"
+EXACT_ISO4217 = re.escape("{http://www.xbrl.org/2003/iso4217}") + "[A-Z]{3}"
+DIVERGENCE = "ISO4217_EXACT_NAMESPACE"
+FAILURE_CAUSES = "FAILURE_CAUSES"
+NOT_HELD = "SEC_DOCUMENT_NOT_FETCHED"  # the reader's cause of a document it does not hold
+EXTRACT_PREFIX = "XBRL_EXTRACT_"
+# The patch must find the pattern it replaces, or it would silently change nothing.
+assert PY_ISO4217 in inspect.getsource(sec_research.extract_segment_records)
+
+
+class _ExactIso4217:
+    """``re`` for the extractor, its iso4217 pattern escaped."""
+
+    def __getattr__(self, name):
+        return getattr(re, name)
+
+    @staticmethod
+    def fullmatch(pattern, string, flags=0):
+        return re.fullmatch(EXACT_ISO4217 if pattern == PY_ISO4217 else pattern, string, flags)
+
+
+@contextlib.contextmanager
+def exact_iso4217(on: bool = True):
+    held = sec_research.re
+    if on:
+        sec_research.re = _ExactIso4217()
+    try:
+        yield
+    finally:
+        sec_research.re = held
 
 
 def dumps(value) -> str:
@@ -91,6 +140,8 @@ FIXTURES = {
     "fail_short_start.htm": acme(12, "acme-start.htm"),
     "fail_member_scope.htm": acme(13, "acme-scope.htm"),
     "fail_index_error.htm": acme(14, "acme-index.htm"),
+    "named_entities.htm": acme(15, "acme-entities.htm"),
+    "casefold.htm": acme(16, "acme-casefold.htm"),
 }
 REAL = sorted(
     [f"tests/unit/fixtures/sec_301/{name}" for name in (
@@ -136,14 +187,23 @@ def stream(text: str) -> dict:
     return {"events_sha256": hashlib.sha256("\n".join(lines).encode()).hexdigest(), "events": len(lines)}
 
 
-def records(body: bytes, meta: dict) -> dict:
-    try:
-        rows = extract_segment_records(body, sec_filing(meta))
-    except Exception as exc:
-        return {"records": None, "raised": type(exc).__name__}
+def extracted(body: bytes, meta: dict, *, exact: bool) -> dict:
+    with exact_iso4217(exact):
+        try:
+            rows = extract_segment_records(body, sec_filing(meta))
+        except Exception as exc:
+            return {"records": None, "raised": type(exc).__name__}
     for row in rows:
         assert UsResearchRecord.from_dict(row.to_dict()) == row
     return {"records": dumps([row.to_dict() for row in rows]), "raised": None}
+
+
+def records(body: bytes, meta: dict) -> dict:
+    out = extracted(body, meta, exact=True)
+    python = extracted(body, meta, exact=False)
+    if python != out:
+        out["divergence"] = {"rule": DIVERGENCE, "python": python}
+    return out
 
 
 def document_case(path: str, body: bytes, meta: dict) -> dict:
@@ -172,17 +232,43 @@ def component_case(name: str, cik: int, cutoff: str, items: list[tuple[str | Non
             raise OSError("fixture document not held")
         return (ROOT / DOCS / document).read_bytes()
 
-    built = build_segment_component(Submissions([sec_filing(meta) for _, meta in items]), cik=cik,
-                                    pit_cutoff=cutoff, fetch_bytes=fetch)
+    def build(exact: bool):
+        with exact_iso4217(exact):
+            return build_segment_component(Submissions([sec_filing(meta) for _, meta in items]), cik=cik,
+                                           pit_cutoff=cutoff, fetch_bytes=fetch)
+
+    built = build(True)
     assert UsResearchComponent.from_dict(built.to_dict()) == built
     whole = built.to_dict()
+    python = build(False).to_dict()
+    divergences = []
+    if python != whole:
+        divergences.append({"rule": DIVERGENCE,
+                            "python_component_sha256": hashlib.sha256(dumps(python).encode()).hexdigest()})
+    # The second intentional divergence: the failure line names each failed document's cause (the
+    # reader's — here NOT_HELD — or the extractor's exception class); the Python's stops at `건`.
+    causes = []
+    for document, meta in items:
+        if document is None:
+            causes.append(f"{meta['accession_number']} {NOT_HELD}")
+            continue
+        raised = extracted((ROOT / DOCS / document).read_bytes(), meta, exact=True)["raised"]
+        if raised is not None:
+            causes.append(f"{meta['accession_number']} {EXTRACT_PREFIX}{raised}")
+    if causes:
+        line = f"원문 수집/해석 실패 {len(causes)}/{len(items)}건"
+        assert whole["blank_reason"].count(line) == 1, whole["blank_reason"]
+        divergences.append({"rule": FAILURE_CAUSES, "python_blank_reason": whole["blank_reason"]})
+        whole["blank_reason"] = whole["blank_reason"].replace(line, f"{line} ({', '.join(causes)})")
     # The records are the documents' (pinned above); the head keeps the rest readable.
     head = {**whole, "records": [row["record_id"] for row in whole["records"]]}
     return {"name": name, "cik": cik, "pit_cutoff": cutoff,
-            "filings": [{"document": None if document is None else f"{DOCS}/{document}", "filing": meta}
+            "filings": [{"document": None if document is None else f"{DOCS}/{document}", "filing": meta,
+                         **({"cause": NOT_HELD} if document is None else {})}
                         for document, meta in items],
             "component_sha256": hashlib.sha256(dumps(whole).encode()).hexdigest(),
-            "component_head": dumps(head)}
+            "component_head": dumps(head),
+            **({"divergences": divergences} if divergences else {})}
 
 
 def components() -> list[dict]:
@@ -205,6 +291,9 @@ def components() -> list[dict]:
             ("fail_short_start.htm", meta["fail_short_start.htm"])]),
         component_case("apple", 320193, "2026-08-01T00:00:00+00:00", [("workiva_10q.htm", meta["workiva_10q.htm"])]),
         component_case("hasbro", 46080, "2026-03-01T00:00:00+00:00", [("browser_10k.htm", meta["browser_10k.htm"])]),
+        component_case("units_and_entities", ACME, cut, [
+            ("units.htm", meta["units.htm"]), ("named_entities.htm", meta["named_entities.htm"]),
+            ("casefold.htm", meta["casefold.htm"])]),
     ]
 
 
@@ -258,6 +347,17 @@ DECODE = [
 DATES = ["2025-09-27", "20250927", "20250927xy", "2025W396", "2025-W39", "2025W39", "2025-W39-6", "2025-W53",
          "2026-W53", "2025-0927xx", "+025-09-27", "2025-9-27x", "0000-01-01", "2025-02-29", "2024-02-29",
          "2025-13-01", "2025-09-27 ", "2025-W00-1", "2025-W01-8", "2025-W39-", "", "2025"]
+UNESCAPE = [
+    "&amp;&amp &AMP; &ampx &amp;x", "&notit; &notin; &not &noti", "&copy2026 &copy; &COPY", "&mdash;&rsquo;&ldquo;&nbsp;",
+    "&NotEqualTilde; &NegativeThickSpace; &atilde; &Ccaron; &shcy; &lrm;", "&#65;&#x41;&#X41&#65x", "&#0; &#13; &#128; &#129; &#150;",
+    "&#1; &#11; &#127; &#xfdd0; &#xFFFE; &#x1FFFF;", "&#xD800; &#xDFFF; &#1114111; &#1114112; &#99999999999999999999;",
+    "&#; &#x; &#xg; & ; &<b &&amp; &;", "&abcdefghijklmnopqrstuvwxyzabcdefghij;", "&\u00e9t\u00e9; &caf\u00e9", "R&D AT&T S&P 500",
+    "&lt&gt&quot&apos;&apos", "&ThickSpace;&nbsp&nbspx", "&\r\n&\tx", "&frac12;&frac34&sup2;&micro",
+]
+CASEFOLD = [
+    "XBRLI:Context", "\u017fcale", "Stra\u00dfe", "\ufb06", "\u0130nstant", "\u0131", "\u212aelvin", "\u03a3\u03c2\u03c3",
+    "\u1e9e", "\u0149", "\u13f8", "\uab70", "\u00b5", "\u0345", "\ufb00\ufb01\ufb02\ufb03\ufb04", "Gro\u00dfales",
+]
 HTML = [
     "<A Href='x&amp;y' b=c d>t\u00e9<br/>\n  <I x=\"1\">&#160;</I >",
     "<script>a<b></script ><!-- <x> --><![CDATA[<y>]]><p>z",
@@ -266,6 +366,8 @@ HTML = [
     "<!-- open", "<p>a &amp b &lt;c&gt; &#x41;&#65 &nbsp;</p>", "<style>x</style ><p>after",
     "<script>never closed <p>", "<p/x>t", "<x =y>", "<x a='b' / >", "</x y='>'>z", "<!x>w<p>",
     "<![if !supportLists]>\u00b7<![endif]>w", "<![endif]->x", "<p>a\r\nb<q>",
+    "<p title='R&amp;D &copy &ampx'>&notit; &#1;x&#150;</p>", "<x a=&lt;b c=\"&#x41;\">&NegativeThickSpace;",
+    "<P \u017fcale=3 CLASS=a>t</P>", "<xbrli:\u017ftartDate>1</xbrli:\u017ftartDate>",
 ]
 
 
@@ -293,6 +395,8 @@ def main() -> None:
         "documents": documents, "real_documents": real, "components": components(), "selection": selection(),
         "decode_namespaces": NAMESPACES, "decode": decode, "dates": dates,
         "html": [{"text": text, "events": [dumps(event) for event in events_of(text)]} for text in HTML],
+        "unescape": [{"text": text, "out": html.unescape(text)} for text in UNESCAPE],
+        "casefold": [{"text": text, "out": text.casefold(), "lower": text.lower()} for text in CASEFOLD],
     }
     (HERE / "expected.json").write_text(json.dumps(out, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
     print(f"documents {len(documents)} real {len(real)} components {len(out['components'])}")
