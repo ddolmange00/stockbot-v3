@@ -4,7 +4,7 @@
 # discretionary exits; a human command last (the effector binds it to the working exit).
 
 [compose]
-version = "compose.2026-10-18.4"
+version = "compose.2026-10-18.5"
 
 sell = [
   "exit.x1",
@@ -22,6 +22,7 @@ sell = [
   "exit.x7t",
   "exit.x8l",
   "exit.x8t",
+  "exit.x1r",
   "exit.x9f",
   "exit.x9p",
 ]

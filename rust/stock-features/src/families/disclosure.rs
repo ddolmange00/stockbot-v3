@@ -10,6 +10,11 @@
 //!   say (the tag never fired on it).
 //! * `disclosure_freeze` — §4-1 약화 · §7-1c (`freeze_trigger_polled`): a 감자·유증 filing since the
 //!   entry freezes the lot's new legs, by the exit's rules.
+//! * `adverse_reduce_filing` — FLOW-1018 §1-5 (`reduce_trigger_polled`): a 감자·불성실공시·유증·CB/BW
+//!   filing since the entry the lot has not trimmed on (`SubjectAnchors::adverse_reduced`) — a
+//!   third of the lot, once per filing, by the exit's rules. The US offering forms reach it only
+//!   when the runner supplies them (today its SEC events are the 8-Ks: an 8-K 3.02 / 3.03 reads
+//!   as 유증 / 감자).
 //!
 //! The date feed: KR the admissible `acc_inputs.v1` snapshot's list of the instrument; the US its
 //! 8-Ks, complete over what its knowable SEC fetch receipts read ([`us_feed`], the runner's). The
@@ -28,7 +33,9 @@ use stock_domain::market::MarketId;
 use stock_domain::quality::Quality;
 use stock_strategy::accumulate::thesis::Disclosure;
 use stock_strategy::accumulate::{DecisionDay, Feed, Input};
-use stock_strategy::disclosure::{self, EntryGate, ExitTrigger, FreezeTrigger, Hit, PolledFiling};
+use stock_strategy::disclosure::{
+    self, EntryGate, ExitTrigger, FreezeTrigger, Hit, PolledFiling, ReduceTrigger,
+};
 
 use super::{Cell, Ctx, Value, input_state, missing, undefined};
 use crate::anchors::Subject;
@@ -265,6 +272,30 @@ pub(super) fn disclosure_freeze(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> C
     }
 }
 
+/// `adverse_reduce_filing` (module doc).
+pub(super) fn adverse_reduce_filing(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
+    let read = reading(ctx, subject)?;
+    let entered = subject.anchors.entry_date;
+    match disclosure::reduce_trigger_polled(
+        &read.feed,
+        read.polled,
+        read.day,
+        (entered, None),
+        ctx.as_of,
+        &subject.anchors.adverse_reduced,
+    ) {
+        ReduceTrigger::Reduce(hit) => {
+            let source = read.source_of(&hit);
+            note(ctx, i, |explanation| {
+                explanation.reduce = Some((source, hit))
+            });
+            Ok(Value::Bool(true))
+        }
+        ReduceTrigger::None => Ok(Value::Bool(false)),
+        ReduceTrigger::Unknown(_) => Err(read.unknown("adverse_reduce_filing")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::NaiveDate;
@@ -464,6 +495,47 @@ mod tests {
             Some(POLL_SOURCE.to_owned())
         );
         assert!(explained(3).and_then(|e| e.unknown).is_some());
+    }
+
+    /// FLOW-1018 §1-5: the reduce column reads each filing once — the worst the lot has not
+    /// trimmed on (불성실공시 −50 before CB −40), then the next, then none; the exit's filing is
+    /// never a trim.
+    #[test]
+    fn the_reduce_column_reads_each_filing_once() {
+        let mut sources = Sources::default();
+        sessions(&mut sources, MarketId::Kr, 0);
+        sources.set_disclosures(
+            MarketId::Kr,
+            "000001",
+            DisclosureSource {
+                feed: snapshot(&[
+                    (date(4, 5), "전환사채권발행결정", "R1"),
+                    (date(4, 6), "불성실공시법인지정", "R2"),
+                    (date(4, 7), "횡령·배임혐의발생", "X1"),
+                ]),
+                polled: Vec::new(),
+            },
+        );
+        let trimmed = |taken: &[&str]| {
+            let mut subject = entered(MarketId::Kr, "000001");
+            subject.anchors.adverse_reduced = taken.iter().map(|id| (*id).to_owned()).collect();
+            subject
+        };
+        let subjects = [trimmed(&[]), trimmed(&["R2"]), trimmed(&["R1", "R2"])];
+        let supplied = FeatureLayer::new(sources)
+            .supply(&["adverse_reduce_filing"], &subjects, AsOf::at(KR_NOW))
+            .expect("supply");
+        assert_eq!(truths(&supplied, 0, 3), [Ok(true), Ok(true), Ok(false)]);
+        let reduce = |i: usize| {
+            supplied
+                .explanation(i)
+                .and_then(|e| e.disclosure.clone())
+                .and_then(|e| e.reduce)
+                .map(|(source, hit)| (source, hit.filing))
+        };
+        assert_eq!(reduce(0), Some(("acc-1".to_owned(), "R2".to_owned())));
+        assert_eq!(reduce(1), Some(("acc-1".to_owned(), "R1".to_owned())));
+        assert_eq!(reduce(2), None);
     }
 
     /// The US reads its 8-Ks over the window its SEC fetch receipts cover: covered and quiet is

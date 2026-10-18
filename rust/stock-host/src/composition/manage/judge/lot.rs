@@ -1050,6 +1050,8 @@ impl FeatureSubject for LotCtx<'_> {
                     .ladder
                     .and_then(|spec| lot_rule(&spec, lot))
                     .and_then(|rule| lot_playbook(lot, &rule)),
+                // FLOW-1018 §1-5: the filings the lot trimmed on — once per filing.
+                adverse_reduced: lot.memory.adverse_reduced.clone(),
                 ..SubjectAnchors::default()
             },
             params: subject_params,
