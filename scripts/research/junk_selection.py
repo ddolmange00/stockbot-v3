@@ -18,6 +18,10 @@ S1 하네스(`s1_selection.py`)의 사건표를 그대로 쓴다 — 새 하네�
 3. **규칙별**: 규칙마다 1 과 같은 대조(그 규칙 성립 vs 통과).
 4. **덮음**: 연도별 통과 · 잡주 · 판정 불가 비율.
 
+**표본 안(in-sample) 보고**(G2 전략 감사 L8, 리드 10-18): J 문턱(J1 매출 +20 % 면제 · J3 3건/+30 % · J6 2건 · J7 −54.3 % ·
+J8 가격)은 이 사건표가 덮는 기간(2021~2026)과 분리된 표본으로 고정·검증된 적이 없어 DEV·VAL 둘 다 표본 안으로 본다 — 이 보고는
+효과 크기이지 선정력의 독립 증거가 아니다. 표본 밖 확인 = 문턱 고정 뒤의 Shadow 전방 기록. 보고 파일의 `sample` 칸이 같은 말을 한다.
+
 입력이 없으면 쓰지 않고 끝낸다(종료 2) — 어떤 패널이 없는지 이름을 댄다. `data/` 원본은 읽기만 하고, 산출은 `--out` 아래에만 쓴다.
 """
 from __future__ import annotations
@@ -39,6 +43,11 @@ RULES = tuple(f"j{n}" for n in range(1, 9))
 JUNK_RULE_CODE = 2_026_101_801
 OUTCOMES = ("B10", "BATR", "B5", "B20", "K20")
 MIN_CELLS = 20
+# G2 전략 감사 L8 (리드 10-18): 보고마다 같은 말.
+SAMPLE_NOTE = (
+    "IN_SAMPLE: J 문턱은 이 사건표 기간과 분리된 표본으로 고정·검증된 적 없음 — DEV·VAL 모두 표본 안, 효과 크기 보고이지 선정력의 독립 증거가 아님. "
+    "표본 밖 확인 = 문턱 고정 뒤 Shadow 전방 기록"
+)
 
 
 def missing_input(events: Path, panel: Path) -> str | None:
@@ -123,7 +132,13 @@ def report(events: Path, panel_path: Path, out: Path) -> int:
     ev = attach(ev, pq.read_table(panel_path).to_pandas(), pd)
     ctrl = ev[ev["kind"] == "R0V"]
     pairs = ev[ev["kind"] == "PAIR"]
-    result: dict = {"rule": JUNK_RULE_CODE, "events": str(events), "panel": str(panel_path)}
+    result: dict = {
+        "rule": JUNK_RULE_CODE,
+        "events": str(events),
+        "panel": str(panel_path),
+        # G2 전략 감사 L8: 문턱이 이 기간과 분리된 표본으로 검증된 적 없음 — DEV·VAL 모두 표본 안.
+        "sample": SAMPLE_NOTE,
+    }
     # 4. 덮음
     cover = ev.assign(year=ev["decided"] // 10000).groupby(["year", "junk_state"]).size().unstack(fill_value=0)
     result["coverage"] = {int(y): {k: int(v) for k, v in row.items()} for y, row in cover.iterrows()}
@@ -158,6 +173,7 @@ def report(events: Path, panel_path: Path, out: Path) -> int:
     target = out / "junk_selection_KR.json"
     target.write_text(json.dumps(result, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
     print(f"report → {target}")
+    print(SAMPLE_NOTE)
     return 0
 
 
