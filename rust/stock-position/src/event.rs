@@ -124,16 +124,17 @@ impl BrokerTruth {
 }
 
 /// What an absorption add answers ([`PositionEvent::AbsorbAddRequested`], FLOW-1018 §1-5): the
-/// reduce filing the lot trimmed a third on, the shares that trim sold — the most the add buys
-/// back, never more than the lot held before the filing — and the absorption reclaim's floor, the
-/// stop's lowest place when the add is asked.
+/// reduce filing the lot trimmed a third on, the sell order of that trim — the reducer reads the
+/// shares it sold on today's basis (the most the add buys back, never more than the lot held
+/// before the filing) and that it is done — and the absorption reclaim's floor, the stop's lowest
+/// place when the add is asked.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct AbsorbGrant {
     /// The filing (its receipt or accession number).
     pub filing: String,
-    /// The shares the trim of `filing` sold.
-    pub sold: Qty,
-    /// The reclaim's floor: the F4 setup's invalidation less the cushion.
+    /// The trim of `filing`: this lot's sell order.
+    pub trim: OrderId,
+    /// The reclaim's floor: the F4 setup's invalidation less the cushion, on the tick grid.
     pub floor: Price,
 }
 

@@ -13,7 +13,7 @@
 //! | `high_water` `below_streak` `risk_anchor` `entry_structure_lo` `atr_at_entry` `target_at_entry` `entry_date` `first_fill_ns` `sessions_seen` `last_session` `ladder_wait_sessions` `ladder_add_pivot_ns` `last_bar_end_ns` `support_playbook` `focus` `unjudged` `held_setups_noted` `absorb_adds` | `pm` | values |
 //! | `mom_day_low` · `breakout` · `protected_zone` | `pm` | frozen (`mom_day_low`, `breakout_bar`, `protected_zone` — FLOW-1018 §1-6) |
 //! | `x_exit` · `ladder.exit_wanted` | `exit` | state: `EXIT_BY_AVG_STOP_LOSS` → XBrokenLoss, `EXIT_BY_AVG_TAKE_PROFIT` → XBrokenProfit, exit wanted → StarterExitWanted, else Holding |
-//! | `x_confirm` · `x_not_ready` · `adverse_reduced` · `adverse_trims` (FLOW-1018 §1-5: the filings trimmed on, each trim's intent) | `exit` | values |
+//! | `x_confirm` · `x_not_ready` · `adverse_reduced` · `adverse_trims` (FLOW-1018 §1-5: the filings trimmed on, each trim's intent and registration day) | `exit` | values |
 //! | `ext_unorderable` | `extended` | state BreachedUnorderable when true; absent = Quiet (the machine is held only while a breach waits, de 10-15) |
 //! | `zone.{watch, touched}` | `zone.resist` | state Touched / Watching / Idle, args `watch` |
 //! | `zone.{broken, retested}` | `zone.support` | state Retested / Broken / None, args `broken` |

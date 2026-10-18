@@ -143,7 +143,14 @@ pub(in crate::composition::manage) fn pyramid_add(
         notional_cap: refused(HoldReason::NotionalCap),
         sizing_refused: refusal.is_some(),
         cash_short: cash.is_some(),
-        absorb: add.absorb.is_some(),
+        // The warn freeze's one exception: the absorption add of the very filing that freezes
+        // the lot (G2 audit MED 6), or of a lot no filing freezes.
+        absorb: add.absorb.as_ref().is_some_and(|grant| {
+            account
+                .freeze_filings
+                .get(lot.position_id.as_str())
+                .is_none_or(|filing| *filing == grant.filing)
+        }),
     };
     let mut details = add_details(lot, account, under);
     details.push((
@@ -219,6 +226,7 @@ pub(in crate::composition::manage) fn pyramid_add(
         price: None,
         calendar: None,
         now: add.now,
+        freeze_filing: None,
     };
     let sources = lanes_unread(judgment, Ladder::ID, EVENT)?;
     let mut discards = Vec::new();

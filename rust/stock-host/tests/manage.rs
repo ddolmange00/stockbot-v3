@@ -480,6 +480,7 @@ impl Harness {
                         instruments: BTreeMap::new(),
                         new_risk_block: None,
                         add_blocks: BTreeMap::new(),
+                        freeze_filings: BTreeMap::new(),
                         cash_available: None,
                         buy_commission: None,
                         capital_base: None,

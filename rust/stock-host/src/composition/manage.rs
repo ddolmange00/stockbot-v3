@@ -1640,6 +1640,10 @@ pub struct AccountGates {
     /// disclosure gate (`disclosure::entry_gate`) blocked or unknown. Read by
     /// a planned add only.
     pub add_blocks: BTreeMap<String, String>,
+    /// FLOW-1018 §1-5 rule 4 (G2 audit MED 6): each frozen lot's freezing filing, by position
+    /// (the runner's `lot_freezes`) — the absorption add's warn-freeze exception holds only for
+    /// that filing's own add.
+    pub freeze_filings: BTreeMap<String, String>,
     /// Free cash at the account's money scale (`CapitalView::cash_available`)
     /// a planned add reserves against, as read once for the tick; every buy a
     /// call of the same decision instant reserved is deducted before the next
@@ -3427,10 +3431,11 @@ pub struct ManageMemory {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     held_setups_noted: Option<i64>,
     /// FLOW-1018 §1-5: each filing the lot trimmed a third on, with its trim's intent — the
-    /// shares it sold are the reducer's exit order of it (the absorption add's cap). Absent while
-    /// empty, so every sidecar written before it reads and writes as it did.
+    /// shares it sold are the reducer's exit order of it (the absorption add's cap) — and the day
+    /// it registered. Absent while empty, so every sidecar written before it reads and writes as
+    /// it did.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    adverse_trims: BTreeMap<String, String>,
+    adverse_trims: BTreeMap<String, AbsorbTrim>,
     /// FLOW-1018 §1-5 rule 4: each filing whose absorption add went, with its rung — once a
     /// filing. Absent while empty, so every sidecar written before it reads and writes as it did.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -6904,6 +6909,15 @@ fn note_guard_covers(work: &mut Work<'_>, lot: &mut ManagedLot) {
         }),
         intent_id: None,
     });
+}
+
+/// FLOW-1018 §1-5 rule 4: a filing's trim as the lot keeps it — its sell's intent (the reducer's
+/// exit order of it: what it sold, on today's basis, and whether it is done) and the market-local
+/// day it was registered (`YYYYMMDD`: the reclaim answers it only when judged on or after).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct AbsorbTrim {
+    intent: String,
+    day: i64,
 }
 
 /// One pair a held lot's instrument's judged `STRUCTURE.SETUPS` names (FLOW-1018 §1-8): its fact

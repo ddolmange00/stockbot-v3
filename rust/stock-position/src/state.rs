@@ -1755,9 +1755,16 @@ impl PlannedLadder {
         // leg" the next one halves. A person's add (`human_risk`) is none of the
         // system's: its price and size are the person's, within the 1R they raised
         // and above the stop (lead 6e 10-15).
+        // An absorption add (`absorb`) is none of the pyramid's chain either: it buys back a trim
+        // under the average (FLOW-1018 §1-5), by its own block.
         let pyramid: Vec<&LadderRung> = rungs
             .iter()
-            .filter(|r| r.kind == RungKind::Pyramid && r.counts_as_add() && r.human_risk.is_none())
+            .filter(|r| {
+                r.kind == RungKind::Pyramid
+                    && r.counts_as_add()
+                    && r.human_risk.is_none()
+                    && r.absorb.is_none()
+            })
             .collect();
         if pyramid.len() > MAX_PYRAMID_ADDS {
             return Err(PositionError::invalid_field(
@@ -3281,6 +3288,21 @@ impl PositionState {
         self.rebases
             .iter()
             .any(|rebase| rebase.prior_orders.contains(order_id))
+    }
+
+    /// FLOW-1018 §1-5 rule 4: the shares this lot's sell order `order_id` sold, on today's basis
+    /// (an order is in the shares of its own day, LIVE-12 — [`PositionState::order_basis_factor`]),
+    /// and whether it is done — nothing of it left working; `None` for an order this lot did not
+    /// sell with.
+    pub fn sold_now(&self, order_id: &OrderId) -> Option<(Qty, bool)> {
+        let exit = self.exit_orders.get(order_id)?;
+        let filled = exit.filled().raw();
+        let sold = self
+            .order_basis_factor(order_id)
+            .and_then(|factor| factor.shares(filled))
+            .map_or(filled, |(kept, _)| kept);
+        let done = exit.filled().raw().saturating_add(exit.cancelled().raw()) >= exit.qty().raw();
+        Some((Qty::new(sold, 0).ok()?, done))
     }
 
     /// The share factor from `order_id`'s basis to the lot's current one: the product

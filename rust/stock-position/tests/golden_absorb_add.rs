@@ -153,16 +153,16 @@ fn trimmed(stop: i64) -> PositionState {
     state
 }
 
-fn absorb(seq: u64, qty: i64, limit: i64, sold: i64) -> PositionEvent {
+fn absorb(seq: u64, qty: i64, limit: i64) -> PositionEvent {
     PositionEvent::AbsorbAddRequested {
         ordering: key(seq),
-        rung_id: RungId::new("pyramid1").expect("rung id"),
+        rung_id: RungId::new(format!("pyramid{seq}")).expect("rung id"),
         limit: price(limit),
         qty: shares(qty),
         order_id: order(&format!("absorb-{seq}")),
         grant: AbsorbGrant {
             filing: "20261016000123".to_owned(),
-            sold: shares(sold),
+            trim: order("trim"),
             floor: price(9_600),
         },
     }
@@ -176,7 +176,7 @@ fn an_absorption_add_buys_back_under_the_average_within_its_lines() {
     let state = trimmed(9_600);
     assert_eq!(state.qty(), shares(67));
     assert_eq!(state.avg_price(), price(10_000));
-    let t = step(&state, absorb(10, 20, 9_800, 33)).expect("the absorption add goes");
+    let t = step(&state, absorb(10, 20, 9_800)).expect("the absorption add goes");
     assert_eq!(t.reason, ReasonCode::AbsorbAdded);
     let [
         PositionIntent::OrderIntent {
@@ -194,7 +194,7 @@ fn an_absorption_add_buys_back_under_the_average_within_its_lines() {
     let rung = t
         .next
         .ladder()
-        .by_id(&RungId::new("pyramid1").expect("rung id"))
+        .by_id(&RungId::new("pyramid10").expect("rung id"))
         .map(|(_, rung)| rung.clone())
         .expect("the rung");
     let mark = rung.absorb().expect("an absorption add's mark");
@@ -217,19 +217,19 @@ fn an_absorption_add_never_passes_its_lines() {
     let refused =
         |state: &PositionState, event: PositionEvent| step(state, event).expect_err("refused");
     assert!(matches!(
-        refused(&trimmed(9_500), absorb(10, 20, 9_800, 33)),
+        refused(&trimmed(9_500), absorb(10, 20, 9_800)),
         PositionError::InvalidField { .. }
     ));
     assert!(matches!(
-        refused(&trimmed(9_600), absorb(10, 34, 9_800, 33)),
+        refused(&trimmed(9_600), absorb(10, 34, 9_800)),
         PositionError::InvalidField { .. }
     ));
     assert_eq!(
-        refused(&trimmed(9_600), absorb(10, 20, 9_600, 33)),
+        refused(&trimmed(9_600), absorb(10, 20, 9_600)),
         PositionError::InvariantViolated(Invariant::BelowInvalidation)
     );
     assert_eq!(
-        refused(&trimmed(9_600), absorb(10, 33, 10_310, 33)),
+        refused(&trimmed(9_600), absorb(10, 33, 10_310)),
         PositionError::InvariantViolated(Invariant::RiskBudgetFixed)
     );
     let killed = apply(
@@ -240,9 +240,55 @@ fn an_absorption_add_never_passes_its_lines() {
         },
     );
     assert_eq!(
-        refused(&killed, absorb(10, 20, 9_800, 33)),
+        refused(&killed, absorb(10, 20, 9_800)),
         PositionError::InvariantViolated(Invariant::KillNewRiskBlocked)
     );
+}
+
+/// The trim's own order is the cap's source: a trim still working holds the add until it ends;
+/// once a filing — a second absorption add of the same filing is refused after the first bought,
+/// whatever the sidecar says (G2 audit MED 7).
+#[test]
+fn an_absorption_add_waits_for_its_trim_and_answers_its_filing_once() {
+    let working = {
+        let mut state = trimmed(9_600);
+        state = apply(
+            &state,
+            PositionEvent::ExitOrderSubmitted {
+                ordering: key(7),
+                order_id: order("trim-2"),
+                qty: shares(10),
+                purpose: Purpose::Reduce,
+            },
+        );
+        state
+    };
+    let mut grant_on_working = absorb(10, 20, 9_800);
+    if let PositionEvent::AbsorbAddRequested { grant, .. } = &mut grant_on_working {
+        grant.trim = order("trim-2");
+    }
+    assert!(matches!(
+        step(&working, grant_on_working).expect_err("refused"),
+        PositionError::InvalidField { .. }
+    ));
+
+    let added = apply(&trimmed(9_600), absorb(10, 20, 9_800));
+    let bought = apply(
+        &added,
+        PositionEvent::Fill {
+            ordering: key(11),
+            fill_id: FillId::new("f-absorb").expect("fill id"),
+            order_id: order("absorb-10"),
+            side: Side::Buy,
+            qty: shares(20),
+            price: price(9_800),
+        },
+    );
+    assert_eq!(bought.qty(), shares(87));
+    assert!(matches!(
+        step(&bought, absorb(12, 5, 9_800)).expect_err("once a filing"),
+        PositionError::UnplannedAdd(_)
+    ));
 }
 
 /// The pyramid's line is unchanged: a pyramid add under the average is still refused

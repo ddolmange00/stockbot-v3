@@ -192,17 +192,25 @@ impl LotCtx<'_> {
         self.geometry()
     }
 
-    /// FLOW-1018 §1-5 rule 4: the shares the trim of the filing the lot last trimmed on sold — the
-    /// reducer's exit order of it; `None` without a trim whose sale registered.
-    pub(super) fn absorb_sold(&self) -> Option<i64> {
+    /// A person's lot: pinned to `HUMAN_MANUAL` (lead 10-18 — the system adds no risk to it).
+    pub(super) fn human_manual(&self) -> bool {
+        self.lot.state.pin().management_owner_strategy() == crate::composition::human::HUMAN_MANUAL
+    }
+
+    /// FLOW-1018 §1-5 rule 4: the filing the lot last trimmed on, with its trim's record.
+    pub(super) fn absorb_trim(&self) -> Option<(&String, &super::super::AbsorbTrim)> {
         let filing = self.lot.memory.adverse_reduced.last()?;
-        let intent = self.lot.memory.adverse_trims.get(filing)?;
-        let order = stock_position::OrderId::new(intent.clone()).ok()?;
-        self.lot
-            .state
-            .exit_orders()
-            .get(&order)
-            .map(|exit| exit.filled().raw())
+        Some((filing, self.lot.memory.adverse_trims.get(filing)?))
+    }
+
+    /// FLOW-1018 §1-5 rule 4: the shares that trim sold, on today's basis (G2 audit MED 2), once
+    /// it is done — the reducer reads the same (`PositionState::sold_now`); `None` without a trim
+    /// whose sale registered and ended.
+    pub(super) fn absorb_sold(&self) -> Option<i64> {
+        let (_, trim) = self.absorb_trim()?;
+        let order = stock_position::OrderId::new(trim.intent.clone()).ok()?;
+        let (sold, done) = self.lot.state.sold_now(&order)?;
+        done.then_some(sold.raw())
     }
 
     /// FLOW-1018 §1-5 rule 4: the absorption add's shares at the event's price over the stop in
@@ -224,12 +232,15 @@ impl LotCtx<'_> {
     /// FLOW-1018 §1-5 rule 4: what the absorption add answers — the filing the lot last trimmed
     /// on, the shares its trim sold, the reclaim's floor; `None` when one is missing.
     pub(super) fn absorb_grant(&self) -> Option<stock_position::AbsorbGrant> {
-        let filing = self.lot.memory.adverse_reduced.last()?.clone();
-        let sold = self.absorb_sold().filter(|sold| *sold > 0)?;
+        if self.human_manual() {
+            return None;
+        }
+        let (filing, trim) = self.absorb_trim()?;
+        self.absorb_sold().filter(|sold| *sold > 0)?;
         let floor = super::levels::absorb_floor(self)?;
         Some(stock_position::AbsorbGrant {
-            filing,
-            sold: Qty::new(sold, 0).ok()?,
+            filing: filing.clone(),
+            trim: stock_position::OrderId::new(trim.intent.clone()).ok()?,
             floor,
         })
     }
@@ -659,9 +670,18 @@ impl Family for LotCtx<'_> {
                 };
                 Ok(average_cap(&inputs).map_err(|_| bars())? >= 1)
             }),
+            // A person's lot (HUMAN_MANUAL, lead 10-18): the system adds no risk to it.
+            "human_manual_lot" => truth(|c, _| Ok(c.human_manual())),
             // ── FLOW-1018 §1-5 rule 4: the absorption add (lead 10-18 decision B) ──
-            // The filing the lot last trimmed on: its trim sold at least one share.
+            // The filing the lot last trimmed on: its trim done, at least one share sold.
             "adverse_trim_filled" => truth(|c, _| Ok(c.absorb_sold().is_some_and(|sold| sold > 0))),
+            // G2 audit MED 3: the reclaim judged on or after the trim's day.
+            "absorb_reclaim_after_trim" => truth(|c, _| {
+                let Some((_, trim)) = c.absorb_trim() else {
+                    return Ok(false);
+                };
+                Ok(c.bar()?.setups_as_of.is_some_and(|as_of| as_of >= trim.day))
+            }),
             // Once a filing.
             "absorb_add_taken_for_filing" => truth(|c, _| {
                 Ok(c.lot

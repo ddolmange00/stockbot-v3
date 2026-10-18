@@ -1764,10 +1764,31 @@ fn on_absorb_add_requested(
             "the stop stands under the reclaim's floor: it is raised there before the add",
         ));
     }
-    if grant.sold.scale() != qty.scale() || qty.raw() > grant.sold.raw() {
+    // Its cap: what the trim sold, on today's basis, the trim done.
+    let (sold, done) = state.sold_now(&grant.trim).ok_or_else(|| {
+        PositionError::invalid_field("absorb_add.trim", "the grant names no sell of this lot")
+    })?;
+    if !done {
+        return Err(PositionError::invalid_field(
+            "absorb_add.trim",
+            "the trim still works: the add waits for it to end",
+        ));
+    }
+    if qty.raw() > sold.raw() {
         return Err(PositionError::invalid_field(
             "absorb_add.qty",
             "an absorption add buys back at most the shares the trim sold",
+        ));
+    }
+    // Once a filing: no other absorption add of it live or bought.
+    if state.ladder().rungs().iter().any(|rung| {
+        rung.counts_as_add()
+            && rung
+                .absorb()
+                .is_some_and(|mark| mark.filing == grant.filing)
+    }) {
+        return Err(PositionError::UnplannedAdd(
+            "an absorption add already answered this filing".to_owned(),
         ));
     }
     // The whole fill at the limit: the open risk `cost' − stop × qty'` within the frozen 1R.

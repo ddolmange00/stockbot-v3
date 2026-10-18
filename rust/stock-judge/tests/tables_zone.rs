@@ -275,33 +275,44 @@ fn the_add_and_retest_follow_the_traced_subjects() {
             state: AddState::PendingBreakout,
             event: bar(),
         },
+        Subject {
+            state: AddState::PendingBreakout,
+            event: bar(),
+        },
     ];
     let tick = input(
-        3,
+        4,
         vec![
-            ("adds_taken_since_pending", pattern("FFF")),
-            ("trigger_close", numbers(&[Some(105), Some(99), Some(105)])),
-            ("support_band_lo", numbers(&[Some(100); 3])),
+            ("adds_taken_since_pending", pattern("FFFF")),
+            (
+                "trigger_close",
+                numbers(&[Some(105), Some(99), Some(105), Some(105)]),
+            ),
+            ("support_band_lo", numbers(&[Some(100); 4])),
+            // A person's lot (subject 3, lead 10-18): the system adds no risk to it.
+            ("human_manual_lot", pattern("FFFT")),
             // FLOW-1018 §1-7 pyramid guard: past TP1 (not subject 2), a pullback since, the D1
             // close 100 under the overheat line 110, clear of the upper limit, room over the stop,
             // an add that keeps the average under the stop.
-            ("tp1_guard_or_waived", pattern("TTF")),
-            ("pullback_since_last_add_or_tp1", pattern("TTT")),
-            ("overheat_known", pattern("TTT")),
-            ("d1_close", numbers(&[Some(100); 3])),
-            ("overheat_line", numbers(&[Some(110); 3])),
-            ("price_clear_of_upper_limit", pattern("TTT")),
-            ("room_over_stop", pattern("TTT")),
-            ("add_keeps_average_under_stop", pattern("TTT")),
+            ("tp1_guard_or_waived", pattern("TTFT")),
+            ("pullback_since_last_add_or_tp1", pattern("TTTT")),
+            ("overheat_known", pattern("TTTT")),
+            ("d1_close", numbers(&[Some(100); 4])),
+            ("overheat_line", numbers(&[Some(110); 4])),
+            ("price_clear_of_upper_limit", pattern("TTTT")),
+            ("room_over_stop", pattern("TTTT")),
+            ("add_keeps_average_under_stop", pattern("TTTT")),
         ],
     );
     let atoms = AtomMatrix::build(&catalogue, &tick, &add.predicates()).expect("atoms");
     let out = decide_batch(&add, &subjects, &atoms).expect("decided");
     // 105 > 100 → still pending, asks with the guard held; 99 under the support low → cleared;
-    // 105 > 100 before TP1 → still pending, asks nothing until the guard holds.
+    // 105 > 100 before TP1 → still pending, asks nothing until the guard holds; a person's lot
+    // with the guard held → still pending, never asks.
     assert_eq!(chain_row(&out[0]), "a2b");
     assert_eq!(chain_row(&out[1]), "a1");
     assert_eq!(chain_row(&out[2]), "default");
+    assert_eq!(chain_row(&out[3]), "default");
 
     let support = Table::<Support>::load(SUPPORT, &catalogue, &Spelled).expect("support");
     let subjects = vec![

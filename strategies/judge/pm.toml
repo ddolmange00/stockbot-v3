@@ -134,6 +134,8 @@ when = "playbook_lot AND pb_risk_defined AND tp1_guard_or_waived AND overheat_kn
 do = ["raise_stop(overheat_tighten_level)", "emit(pm_reason)"]
 code = "STRUCTURE_BREAKEVEN"
 
+# A person's lot (HUMAN_MANUAL, lead 10-18) gets none of these adds: the playbook they chose
+# manages it, and only their own add command adds risk to it.
 # FLOW-1018 §1-7 pyramid guard ('안전할 때만', every playbook add): after TP1 (the guard set, or
 # waived with a true break-even), a pullback since the guard or the last add (a higher confirmed
 # trail low), not overheated (the V4 definition - the playbook exemption is gone), not near the KR
@@ -143,7 +145,7 @@ code = "STRUCTURE_BREAKEVEN"
 id = "b5_pull"
 independent = true
 event = "bar"
-when = "playbook_lot AND pyramid_enabled AND sleeve_swing AND pb_add_pullback_high_break AND rvol_session_ge_min AND pullback_high_broken AND adds_lt_pb_max AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND stop_ge_avg AND add_keeps_average_under_stop AND add_qty_ge_1 AND projected_stop_lt_mark"
+when = "playbook_lot AND NOT human_manual_lot AND pyramid_enabled AND sleeve_swing AND pb_add_pullback_high_break AND rvol_session_ge_min AND pullback_high_broken AND adds_lt_pb_max AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND stop_ge_avg AND add_keeps_average_under_stop AND add_qty_ge_1 AND projected_stop_lt_mark"
 do = ["ask_add(PM_ADD_PULLBACK_HIGH_BREAK)", "emit(pm_add_trigger)"]
 code = "PYRAMID"
 refusal_codes = { adds_lt_pb_max = "max_adds_reached", stop_ge_avg = "stop_below_average", add_qty_ge_1 = "pyramid_add_qty_below_one", projected_stop_lt_mark = "stop_not_below_price", tp1_guard_or_waived = "pyramid_before_tp1", pullback_since_last_add_or_tp1 = "pyramid_no_pullback", overheat_clear = "overheated", price_clear_of_upper_limit = "pyramid_near_upper_limit", room_over_stop = "pyramid_near_stop", add_keeps_average_under_stop = "pyramid_lifts_average_over_stop" }
@@ -156,7 +158,7 @@ refusal_codes = { adds_lt_pb_max = "max_adds_reached", stop_ge_avg = "stop_below
 id = "b5_held_brk"
 independent = true
 event = "bar"
-when = "playbook_lot AND pyramid_enabled AND sleeve_swing AND held_brk_setup_fired AND adds_lt_pb_max AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND stop_ge_avg AND add_keeps_average_under_stop AND add_qty_ge_1 AND projected_stop_lt_mark"
+when = "playbook_lot AND NOT human_manual_lot AND pyramid_enabled AND sleeve_swing AND held_brk_setup_fired AND adds_lt_pb_max AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND stop_ge_avg AND add_keeps_average_under_stop AND add_qty_ge_1 AND projected_stop_lt_mark"
 do = ["ask_add(PM_ADD_HELD_BREAKOUT_SETUP)", "emit(pm_add_trigger)"]
 code = "PYRAMID"
 refusal_codes = { adds_lt_pb_max = "max_adds_reached", stop_ge_avg = "stop_below_average", add_qty_ge_1 = "pyramid_add_qty_below_one", projected_stop_lt_mark = "stop_not_below_price", tp1_guard_or_waived = "pyramid_before_tp1", pullback_since_last_add_or_tp1 = "pyramid_no_pullback", overheat_clear = "overheated", price_clear_of_upper_limit = "pyramid_near_upper_limit", room_over_stop = "pyramid_near_stop", add_keeps_average_under_stop = "pyramid_lifts_average_over_stop" }
@@ -167,12 +169,13 @@ refusal_codes = { adds_lt_pb_max = "max_adds_reached", stop_ge_avg = "stop_below
 # most the shares the trim sold, bought back over the stop within the frozen 1R, once a filing.
 # The one system add under the average - the reducer's own block (AbsorbAddRequested), not the
 # pyramid's: a structure confirmed, a risk cap, once a filing - the opposite of an impulsive
-# average-down (AGENTS §2). No stop_ge_avg; every other new-risk gate applies.
+# average-down (AGENTS §2). No stop_ge_avg; every other new-risk gate applies. The reclaim answers
+# the trim's filing only when judged on or after the trim's day; never on a person's lot.
 [[row]]
 id = "b7_absorb"
 independent = true
 event = "bar"
-when = "playbook_lot AND held_absorb_fired AND adverse_trim_filled AND NOT absorb_add_taken_for_filing AND adds_lt_pb_max AND absorb_add_price_gt_stop AND absorb_add_within_initial_r"
+when = "playbook_lot AND NOT human_manual_lot AND held_absorb_fired AND absorb_reclaim_after_trim AND adverse_trim_filled AND NOT absorb_add_taken_for_filing AND adds_lt_pb_max AND absorb_add_price_gt_stop AND absorb_add_within_initial_r"
 do = ["raise_stop(absorb_x_less_cushion)", "ask_add(PM_ADD_ABSORB_RECLAIM)", "emit(pm_add_trigger)"]
 code = "PYRAMID"
 refusal_codes = { adds_lt_pb_max = "max_adds_reached", absorb_add_price_gt_stop = "absorb_add_at_or_under_stop", absorb_add_within_initial_r = "absorb_add_over_initial_r" }
@@ -181,7 +184,7 @@ refusal_codes = { adds_lt_pb_max = "max_adds_reached", absorb_add_price_gt_stop 
 id = "b5_mom"
 independent = true
 event = "bar"
-when = "playbook_lot AND pyramid_enabled AND sleeve_swing AND pb_add_new_high_on_volume AND rvol_session_ge_min AND new_high_close AND adds_lt_pb_max AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND stop_ge_avg AND add_keeps_average_under_stop AND add_qty_ge_1 AND projected_stop_lt_mark"
+when = "playbook_lot AND NOT human_manual_lot AND pyramid_enabled AND sleeve_swing AND pb_add_new_high_on_volume AND rvol_session_ge_min AND new_high_close AND adds_lt_pb_max AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND stop_ge_avg AND add_keeps_average_under_stop AND add_qty_ge_1 AND projected_stop_lt_mark"
 do = ["ask_add(PM_ADD_NEW_HIGH_ON_VOLUME)", "emit(pm_add_trigger)"]
 code = "PYRAMID"
 refusal_codes = { adds_lt_pb_max = "max_adds_reached", stop_ge_avg = "stop_below_average", add_qty_ge_1 = "pyramid_add_qty_below_one", projected_stop_lt_mark = "stop_not_below_price", tp1_guard_or_waived = "pyramid_before_tp1", pullback_since_last_add_or_tp1 = "pyramid_no_pullback", overheat_clear = "overheated", price_clear_of_upper_limit = "pyramid_near_upper_limit", room_over_stop = "pyramid_near_stop", add_keeps_average_under_stop = "pyramid_lifts_average_over_stop" }
@@ -190,7 +193,7 @@ refusal_codes = { adds_lt_pb_max = "max_adds_reached", stop_ge_avg = "stop_below
 id = "b5_brk"
 independent = true
 event = "bar"
-when = "playbook_lot AND pyramid_enabled AND sleeve_swing AND pb_add_breakout_pullback_reclaim AND brk_pb_reclaim_ready AND brk_pb_reclaim AND adds_lt_pb_max AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND stop_ge_avg AND add_keeps_average_under_stop AND add_qty_ge_1 AND projected_stop_lt_mark"
+when = "playbook_lot AND NOT human_manual_lot AND pyramid_enabled AND sleeve_swing AND pb_add_breakout_pullback_reclaim AND brk_pb_reclaim_ready AND brk_pb_reclaim AND adds_lt_pb_max AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND stop_ge_avg AND add_keeps_average_under_stop AND add_qty_ge_1 AND projected_stop_lt_mark"
 do = ["ask_add(PM_ADD_BREAKOUT_PULLBACK_RECLAIM)", "emit(pm_add_trigger)"]
 code = "PYRAMID"
 refusal_codes = { adds_lt_pb_max = "max_adds_reached", stop_ge_avg = "stop_below_average", add_qty_ge_1 = "pyramid_add_qty_below_one", projected_stop_lt_mark = "stop_not_below_price", tp1_guard_or_waived = "pyramid_before_tp1", pullback_since_last_add_or_tp1 = "pyramid_no_pullback", overheat_clear = "overheated", price_clear_of_upper_limit = "pyramid_near_upper_limit", room_over_stop = "pyramid_near_stop", add_keeps_average_under_stop = "pyramid_lifts_average_over_stop" }

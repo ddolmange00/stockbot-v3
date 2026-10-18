@@ -412,6 +412,19 @@ owner = "8f"
 note = "FLOW-1018 §1-8: the held lot's instrument's judged STRUCTURE.SETUPS names a fired breakout-family pair (A* · E5 · B1 · B2) whose E is over the lot's average and X over its stop - a re-breakout the pyramid guard may add on; an unjudged or unreadable fact never asks"
 
 [[predicate]]
+name = "human_manual_lot"
+unknown = "skip"
+under_not = "never unknown: the lot's own pin"
+owner = "de"
+note = "a person's lot (pinned to HUMAN_MANUAL, STAGE-BOUNDARIES §9-3): the playbook they chose manages it - raises, trail, protective exits - and the system adds no risk to it; a person's add is their own command (lead 10-18)"
+
+[[predicate]]
+name = "absorb_reclaim_after_trim"
+unknown = "skip"
+owner = "de"
+note = "FLOW-1018 §1-5 rule 4 (G2 audit MED 3): the judged session of the instrument's STRUCTURE.SETUPS is on or after the day the lot's last trim was registered - the reclaim answers that filing, not an earlier one"
+
+[[predicate]]
 name = "held_absorb_fired"
 unknown = "skip"
 owner = "8f"
@@ -421,7 +434,7 @@ note = "FLOW-1018 §1-5 rule 4: the held lot's instrument's judged STRUCTURE.SET
 name = "adverse_trim_filled"
 unknown = "skip"
 owner = "de"
-note = "FLOW-1018 §1-5 rule 4 (lead 10-18): the reduce filing the lot last trimmed on - its trim sold at least one share (the reducer's exit order of it), not merely registered"
+note = "FLOW-1018 §1-5 rule 4 (lead 10-18, G2 audit MED 2): the reduce filing the lot last trimmed on - its trim done (nothing of it working) and at least one share sold, read on today's basis from the reducer's exit order of it, not merely registered"
 
 [[predicate]]
 name = "absorb_add_taken_for_filing"
@@ -447,14 +460,14 @@ name = "absorb_add_request"
 unknown = "skip"
 under_not = "never unknown: the request's own trigger"
 owner = "de"
-note = "FLOW-1018 §1-5 rule 4: the add asked is the absorption add - the one add the warn freeze does not hold (it answers that very filing)"
+note = "FLOW-1018 §1-5 rule 4 (G2 audit MED 6): the add asked is the absorption add of the filing that freezes the lot, or of a lot no filing freezes - the one add the warn freeze does not hold"
 
 [[predicate]]
 name = "rung_is_absorb_add"
 unknown = "skip"
 under_not = "never unknown: the reducer rung's own mark"
 owner = "de"
-note = "FLOW-1018 §1-5 rule 4: the rung is an absorption add (its reducer mark) - the warn freeze does not withdraw it"
+note = "FLOW-1018 §1-5 rule 4 (G2 audit MED 6): the rung is an absorption add (its reducer mark) of the filing that freezes the lot, when the event reads one - the warn freeze does not withdraw it, and withdraws any other"
 
 [[predicate]]
 name = "adverse_reduce_filing"

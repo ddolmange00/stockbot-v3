@@ -65,8 +65,8 @@ use super::super::{
     BarView, Cause, Forecast, Grid, HoldReason, InstrumentGates, Judge, ManageError, ManagedLot,
     PyramidBar, SWING_LOW, SWINGS, Work, actionable, arms, bar_timeframe, before_rebase,
     deadline_passed, exit_forecast, fact_event_id, feed_price, freeze_breakout, gates_of,
-    held_setups, hold, in_invalidation_zone, ladder_facts, lot_playbook, lot_rule, mom_day_low,
-    note_guard_covers, note_session, note_unjudged, note_unjudged_cause, observation,
+    held_setups, hold, hold_with, in_invalidation_zone, ladder_facts, lot_playbook, lot_rule,
+    mom_day_low, note_guard_covers, note_session, note_unjudged, note_unjudged_cause, observation,
     observe_focus, observe_held_setups, observe_protected_zone, observe_tp_lines, readable_bars,
     suspect_unrebased, tape_error, worse_of, zone_fact,
 };
@@ -140,6 +140,9 @@ pub(in crate::composition::manage) struct BarFacts {
     /// FLOW-1018 §1-5 rule 4: the fired absorption reclaim's (F4) invalidation, from the view's
     /// judged `STRUCTURE.SETUPS` — the absorption add's floor less the cushion.
     pub(super) absorb_x: Option<Price>,
+    /// The judged session (`YYYYMMDD`) of the view's `STRUCTURE.SETUPS` (G2 audit MED 3: the
+    /// reclaim answers a trim registered on or before it).
+    pub(super) setups_as_of: Option<i64>,
 }
 
 /// A price on the lot's scale: rescaled when no digit is lost, else rounded to its nearest
@@ -624,6 +627,7 @@ pub(in crate::composition::manage) fn bar_tick(
         },
         _ => ZoneLanes::default(),
     };
+    let held = held_setups(view, scale);
     let facts = BarFacts {
         judgeable: judge.session_ok && actionable(quality),
         x_focus,
@@ -639,12 +643,13 @@ pub(in crate::composition::manage) fn bar_tick(
         prior_d1_low: readable_bars(input.bars, lot.instrument(), Timeframe::D1, scale, now)
             .last()
             .map(|(daily, _)| daily.low()),
-        absorb_x: held_setups(view, scale).and_then(|(_, named)| {
+        absorb_x: held.as_ref().and_then(|(_, named)| {
             named
-                .into_iter()
+                .iter()
                 .find(|pair| pair.fired && pair.setup == "F4_ADVERSE_ABSORB_RECLAIM")
                 .map(|pair| pair.invalidation)
         }),
+        setups_as_of: held.as_ref().map(|(as_of, _)| *as_of),
     };
 
     // ── stage 1: the zone machine ──
@@ -1121,6 +1126,7 @@ pub(in crate::composition::manage) fn bar_tick(
         .args
         .first()
         .is_some_and(|arg| arg == playbook_pm::ABSORB_ADD_CODE);
+    let mut absorb_refused = None;
     let (verdict, absorb) = {
         let ctx = LotCtx {
             lot,
@@ -1167,10 +1173,22 @@ pub(in crate::composition::manage) fn bar_tick(
                     },
                     Some(grant),
                 ),
-                _ => (
-                    PyramidVerdict::Refused(PyramidRefusal::AddQtyBelowOne),
-                    None,
-                ),
+                (_, grant) => {
+                    absorb_refused = Some(if grant.is_none() {
+                        "no grant: the trim is not done or sold nothing, or the reclaim's floor \
+                         is unreadable"
+                            .to_owned()
+                    } else {
+                        format!(
+                            "sized {qty} shares: the trim's sold shares and the frozen 1R over the \
+                             raised stop leave none"
+                        )
+                    });
+                    (
+                        PyramidVerdict::Refused(PyramidRefusal::AddQtyBelowOne),
+                        None,
+                    )
+                }
             }
         } else {
             let verdict = match &facts.playbook {
@@ -1196,11 +1214,12 @@ pub(in crate::composition::manage) fn bar_tick(
     let PyramidVerdict::Add { qty, limit, .. } = verdict else {
         if absorb_asked {
             // Never dropped unsaid: the absorption add the row asked could not be sized here.
-            hold(
+            hold_with(
                 work,
                 lot,
                 Cause::Rule(Rule::Pyramid),
                 HoldReason::AddRefused,
+                absorb_refused.map(|why| format!("{}: {why}", playbook_pm::ABSORB_ADD_CODE)),
             );
         }
         return Ok(());
