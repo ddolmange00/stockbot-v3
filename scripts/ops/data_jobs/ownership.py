@@ -15,7 +15,10 @@
 2. 받기: ``stock-filings dart-ownership``(KR: elestock·majorstock 하루 한 번, hyslrSttus 2년) 다음
    ``dart-dilution``(KR: 사채 발행결정 2015 부터 · 살아 있는 회차의 조정·청구 공시) 다음
    ``dart-risk``(KR: 1년 안 최신 증권신고서의 투자위험요소, 없으면 최신 사업보고서의 위험관리 및 파생거래) ·
-   ``sec-form4``(US: Form 4 2년, 없는 제출만) 다음 ``sec-10k``(US: 최신 10-K 의 Item 1A).
+   ``sec-form4``(US: Form 4 2년, 없는 제출만) 다음 ``sec-10k``(US: 최신 10-K 의 Item 1A) 다음
+   ``sec-documents``(US, T4.1: 회사 분석이 읽는 SEC 원문 — 최근 공시 12건 1차 문서·8-K/6-K 색인과 EX-99 ≤2,
+   공급 양식 18·10-K/10-Q 4·Schedule 13D/G 40, lake ``sec_filings.v1`` 목록에서 한 번씩 → ``sec_documents.v1``·
+   ``sec_schedule13.v1``; 받기 단계 시간 상한 5분 전에 스스로 멈추고 다음 실행이 잇는다).
    키는 env 파일에서 이름으로만 읽힌다(이 job 은 읽지 않는다).
    받기가 중간에 멈춰도(종료 2) 받은 것은 남아 있으므로 생산은 돈다.
 3. 생산: ``stock-analysis ownership --mode commit`` → ``ownership.v1`` · KR 은 ``dilution --mode commit`` → ``dilution.v1`` ·
@@ -43,7 +46,13 @@ DEFAULT_SURFACE_BIN = r"C:\stock\bin\stock-surface.exe"
 DEFAULT_FILINGS_BIN = r"C:\stock\bin\stock-filings.exe"
 DEFAULT_COMPUTE_BIN = r"C:\stock\bin\stock-analysis.exe"
 #: 시장 → 받기 하위 명령(차례대로).
-FETCH = {"KR": ("dart-ownership", "dart-dilution", "dart-risk"), "US": ("sec-form4", "sec-10k")}
+FETCH = {
+    "KR": ("dart-ownership", "dart-dilution", "dart-risk"),
+    "US": ("sec-form4", "sec-10k", "sec-documents"),
+}
+#: 스스로 멈출 시각(``--deadline-ns``)을 받는 받기 명령 — 받기 단계 시간 상한 5분 전
+#: (받은 것은 남고 다음 실행이 잇는다).
+DEADLINE_FETCH = frozenset({"sec-documents"})
 #: 시장 → 생산 하위 명령(차례대로) — 정기 실행.
 PRODUCE = {"KR": ("ownership", "dilution", "risk-factors"), "US": ("ownership",)}
 #: 요청 한 종목(``--symbol``)의 생산: US 는 받은 10-K 를 바로 위험요소·부문·거래상대로.
@@ -163,6 +172,9 @@ def main(
                    "--env-file", args.env_file, "--symbols-file", str(symbols_file)]  # fmt: skip
         if args.max_calls:
             command += ["--max-calls", str(args.max_calls)]
+        if verb in DEADLINE_FETCH:
+            deadline_ns = time.time_ns() + (TIMEOUTS["fetch"] - 300) * 1_000_000_000
+            command += ["--deadline-ns", str(deadline_ns)]
         fetched = run_step(command, "fetch", log)
         if fetched == 1:
             return rd.EXIT_USAGE

@@ -546,17 +546,39 @@ pub async fn run(
                 entry(RECORD_SOURCE, &record_key(cik), text, WRITER, now_ns())
                     .map_err(|e| e.to_string())?,
             );
+            if written.len() >= FLUSH_FILERS {
+                flush(lake, bucket, &mut parsed, &mut written, &mut run, now_ns())?;
+            }
         }
-        sec_schedule13::commit(lake, bucket, parsed, now_ns())
-            .map_err(|e| format!("sec_schedule13 bucket {bucket}: {e}"))?;
-        if !written.is_empty() {
-            run.records += written.len();
-            provider_cache::put(lake, written, now_ns())
-                .map_err(|e| format!("provider_cache put: {e}"))?;
-        }
+        flush(lake, bucket, &mut parsed, &mut written, &mut run, now_ns())?;
     }
     run.left = run.filers - run.reached;
     Ok(run)
+}
+
+/// The filers whose records wait before the bucket's 13D/G rows and their records are written (a
+/// run killed past its deadline loses at most these filers' records — their files stay stored; the
+/// next run asks for them again and the append adds nothing).
+pub const FLUSH_FILERS: usize = 25;
+
+/// Writes one bucket's waiting 13D/G rows, then the waiting records (module doc's order), and
+/// empties both.
+fn flush(
+    lake: &Path,
+    bucket: u32,
+    parsed: &mut Vec<Schedule13Row>,
+    written: &mut Vec<CacheRow>,
+    run: &mut Run,
+    now_ns: i64,
+) -> Result<(), String> {
+    sec_schedule13::commit(lake, bucket, std::mem::take(parsed), now_ns)
+        .map_err(|e| format!("sec_schedule13 bucket {bucket}: {e}"))?;
+    if !written.is_empty() {
+        let rows = std::mem::take(written);
+        run.records += rows.len();
+        provider_cache::put(lake, rows, now_ns).map_err(|e| format!("provider_cache put: {e}"))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

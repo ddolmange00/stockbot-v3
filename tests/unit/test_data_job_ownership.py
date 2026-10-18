@@ -107,7 +107,12 @@ def test_a_requested_symbol_skips_the_scope_and_a_partial_fetch_still_produces(j
     codes["sec-form4"] = 2
     code = module.main([*argv, "--market", "US", "--symbol", " AAPL "])
     assert code == module.rd.EXIT_PARTIAL
-    assert [c[1] for c in calls] == ["sec-form4", "sec-10k", "ownership", "risk-factors", "segments", "relations"]
+    assert [c[1] for c in calls] == ["sec-form4", "sec-10k", "sec-documents", "ownership", "risk-factors",
+                                     "segments", "relations"]  # fmt: skip
+    # sec-documents stops itself before the fetch step's timeout; the other fetchers take no deadline.
+    documents = next(c for c in calls if c[1] == "sec-documents")
+    assert int(documents[documents.index("--deadline-ns") + 1]) > 0
+    assert "--deadline-ns" not in next(c for c in calls if c[1] == "sec-form4")
     request = tmp_path / "data" / "state" / "ownership" / "scope_US_request.txt"
     assert request.read_text(encoding="utf-8") == "AAPL\n"
 
@@ -165,4 +170,5 @@ def test_a_scheduled_us_run_leaves_the_10k_ledgers_to_the_market_wide_job(job):
     code = module.main([*argv, "--market", "US", "--runtime-state", "S", "--shadow-config", "C"],
                        stored_symbols=lambda _root, _market: [])  # fmt: skip
     assert code == module.rd.EXIT_OK
-    assert [c[1] for c in calls] == ["interest-symbols", "sec-form4", "sec-10k", "ownership"]
+    assert [c[1] for c in calls] == ["interest-symbols", "sec-form4", "sec-10k", "sec-documents",
+                                     "ownership"]  # fmt: skip
