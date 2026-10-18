@@ -17,6 +17,8 @@ pub(super) fn exit_state(lot: &ManagedLot) -> ExitState {
     match lot.memory.x_exit {
         Some(Cause::ExitByAvgStopLoss) => ExitState::XBrokenLoss,
         Some(Cause::ExitByAvgTakeProfit) => ExitState::XBrokenProfit,
+        // FLOW-1018 §1-7 '프로필': a strong band's rejection decided the whole lot's take-profit.
+        Some(Cause::BandRejectTakeProfit) => ExitState::BandRejected,
         _ if lot
             .memory
             .ladder
@@ -35,6 +37,7 @@ pub(super) fn set_exit_state(lot: &mut ManagedLot, state: ExitState) {
     lot.memory.x_exit = match state {
         ExitState::XBrokenLoss => Some(Cause::ExitByAvgStopLoss),
         ExitState::XBrokenProfit => Some(Cause::ExitByAvgTakeProfit),
+        ExitState::BandRejected => Some(Cause::BandRejectTakeProfit),
         ExitState::Holding | ExitState::StarterExitWanted => None,
     };
     if let Some(ladder) = lot.memory.ladder.as_mut() {

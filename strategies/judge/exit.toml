@@ -4,7 +4,8 @@
 #
 # States: Holding - XBrokenLoss / XBrokenProfit (the X close confirmed, the decision kept:
 # EXIT_BY_AVG_STOP_LOSS / _TAKE_PROFIT, tried again on each print until it goes) -
-# StarterExitWanted (a starter lot whose candidate was invalidated).
+# StarterExitWanted (a starter lot whose candidate was invalidated) - BandRejected (a strong band's
+# confirmed rejection at a profit: EXIT_BAND_REJECT_TAKE_PROFIT kept until it goes).
 # Events: bar (the trigger timeframe's closed bar), mark (a print), ext (an extended-session
 # observation), clock, close_window (a print of the closing judgement), disclosure, human,
 # d1_settled (the judged day's D1 close became actionable), candidate_closed.
@@ -14,7 +15,7 @@
 
 [table]
 machine = "exit"
-version = "exit.2026-10-18.1"
+version = "exit.2026-10-18.2"
 params = ["anticipatory_rvol_min"]
 events = ["bar", "mark", "ext", "clock", "close_window", "disclosure", "human", "d1_settled", "candidate_closed"]
 
@@ -164,6 +165,50 @@ event = ["mark", "bar", "close_window"]
 when = "NOT lot_exiting_or_terminal"
 do = ["sell.discretionary(BY_AVG)"]
 code = "EXIT_BY_AVG_TAKE_PROFIT"
+
+# ── a strong band's verdict and the day surge (FLOW-1018 §1-7 '구현 10-18 — 프로필') ──────────────
+# The host judges every strong band over the lot (TP1's and TP2's included) on the profile's
+# completed bars (`profile.rs` observe_band: one definition + one confirmation) and latches what a
+# verdict asks: a confirmed rejection closed at or over the average plus the round trip takes the
+# whole lot's profit, day and swing alike (x11, kept decided and tried again on each print until a
+# sell owns the way out: x11r, as EXIT_BY_AVG); a swing lot's first unclear verdict takes half (x12 -
+# the TP1 guard's shares when the guard is set, else floor(q/2); once a lot); a day lot's surge
+# takes a third once its break-even stands (x13; "본절 + 일부"). Discretionary: the gate's
+# discretionary and reduce classes, never the protective chain - the stop (x3, x3g) is ranked
+# first and none of these holds it. A person's lot sells none of them (the host latches none).
+
+[[row]]
+id = "x11"
+state = ["Holding", "StarterExitWanted"]
+event = "bar"
+when = "band_reject_due AND NOT human_manual_lot AND lot_holds_shares AND NOT lot_exiting_or_terminal"
+next = "BandRejected"
+do = ["sell.discretionary(TAKE_PROFIT)"]
+code = "EXIT_BAND_REJECT_TAKE_PROFIT"
+
+[[row]]
+id = "x11r"
+state = ["BandRejected"]
+event = ["mark", "bar"]
+when = "NOT lot_exiting_or_terminal"
+do = ["sell.discretionary(TAKE_PROFIT)"]
+code = "EXIT_BAND_REJECT_TAKE_PROFIT"
+
+[[row]]
+id = "x12"
+independent = true
+event = "bar"
+when = "band_half_due AND NOT human_manual_lot AND lot_qty_ge_2 AND lot_holds_shares AND NOT lot_exiting_or_terminal"
+do = ["sell.part(HALF, TAKE_PROFIT)"]
+code = "EXIT_BAND_UNCLEAR_HALF"
+
+[[row]]
+id = "x13"
+independent = true
+event = "bar"
+when = "day_surge_part_due AND NOT human_manual_lot AND lot_holds_shares AND NOT lot_exiting_or_terminal"
+do = ["sell.part(THIRD, TAKE_PROFIT)"]
+code = "EXIT_DAY_SURGE_PART"
 
 # ── a reduce filing's third (FLOW-1018 §1-5) ─────────────────────────────────────
 # 감자·불성실공시·유증·CB/BW since the entry (the existential six are x1's, whole): a third of the

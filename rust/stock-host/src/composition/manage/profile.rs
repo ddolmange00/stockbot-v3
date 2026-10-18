@@ -1,0 +1,1014 @@
+//! FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 2026-10-18 '익절·관리 = 셋업 × 종목 등급별 두 프로필 +
+//! 강한 저항대 판단'): a held playbook lot's management profile, its strong-band judgment, the day
+//! profile's surge and the rebuy watch a swing lot leaves at a rejection's exit — the host's
+//! observations on an actionable bar, made before the machines read the lot (`judge::bar`); the
+//! rules and the numbers are `stock_strategy::playbook::profile`'s.
+//!
+//! # The profile ([`observe_profile`])
+//!
+//! Set once, at the lot's first actionable bar — the bar that draws its TP lines — from its setup
+//! family (its playbook, its pair, whether a ladder governs it) and its stock grade: the story of
+//! the lot's playbook context on the instrument's `scrin_story` run (`stock_features::score_supply::
+//! held_story`, the entry card's reading). A lot whose TP lines an earlier binary drew takes it on
+//! the first bar this one judges (`LATE`). A person's lot is managed swing, its grade unread
+//! (`HUMAN_LOT`): the playbook they chose manages it, the system takes no profit on it. An ungraded
+//! stock (the story not in force) is swing — the cause kept, no grade made up.
+//!
+//! The grade is judged again once per new story run session: a day lot (not an F4 one) graded S or
+//! A then is promoted to swing for the shares it holds, once, never back (`PM_PROFILE_PROMOTED`);
+//! a swing lot's grade is kept current for its rebuy watch.
+//!
+//! # The strong band ([`observe_band`])
+//!
+//! On each new completed bar of the profile's timeframe (day M15; swing H1, else D1 where no H1
+//! lane is held — the timeframe recorded) a resistance band of the bar's `STRUCTURE.CONFLUENCE`
+//! fact whose strength is the zone machine's "strong" ([`super::ZONE_TP_MIN_STRENGTH_MILLI`]),
+//! whose low is over the lot's average and which the lot has not broken out of, once the bar
+//! reaches it, is frozen and judged on that bar and the next ones
+//! (`stock_strategy::playbook::profile::judge_band`): its confirmation is the bar's measured CVD —
+//! the instrument's `trade_flow.v1` minutes with their own aggressor code (`CCLD_DVSN`) covering at
+//! least half the bar's volume — else its volume against the mean of the 20 bars before it, which
+//! one recorded with why. What each verdict leaves for the rows:
+//!
+//! | verdict | day | swing |
+//! |---|---|---|
+//! | breakout | recorded (the M15 trail goes on) | `breakout_floor` = `⌊lo × (1 − b)⌋ −` the entry's cushion (pm `b9_band`, raise-only) |
+//! | rejection, closed at or over the average plus the round trip | `reject_due` (exit `x11`: the whole lot, `TAKE_PROFIT`) | the same, and a rebuy watch for an S or A stock |
+//! | unclear (first of the episode) | recorded | `half_due` once a lot (exit `x12`: the guard's shares, else ⌊q/2⌋) |
+//!
+//! A person's lot: every verdict recorded, no sale latched (the breakout's floor is a raise —
+//! management — and stands). A rejection under the average plus the round trip takes no profit:
+//! the stop and `X` hold the lot.
+//!
+//! # The surge ([`observe_surge`])
+//!
+//! A day lot whose completed trigger bar closes at least 2 × D1 ATR14 over the prior completed D1
+//! close surged — once a lot (`PM_DAY_SURGE`): the stop goes to the average plus the round trip (pm
+//! `b8s`), then a third is taken (exit `x13`, once the break-even stands), and the M15 trail
+//! starts (pm `b3d` — the climax tighten).
+//!
+//! # The rebuy watch ([`RebuyWatch`], [`rebuy_gate`])
+//!
+//! Left on the lot at a swing rejection's take-profit when the stock is graded S or A: the exit's
+//! price (the rejection bar's close), the support under it (the highest `STRUCTURE.CONFLUENCE`
+//! support band under it, else the lot's protected zone), its floor and the last session of the
+//! watch (the 5th session after the exit's). In force once the lot is closed: the planner holds an
+//! entry of the instrument whose `E` is not under the exit's price (`GATE_REBUY_ABOVE_EXIT`) until
+//! the watch ends — that session passed, a completed D1 close under the support's floor, or the
+//! entry's card grading the stock under A.
+
+use chrono::{Datelike, NaiveDate};
+use serde::{Deserialize, Serialize};
+use stock_data::bar::Bar;
+use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::numeric::Price;
+use stock_features::Sources;
+use stock_runtime::event::EventId;
+use stock_strategy::playbook::Playbook;
+use stock_strategy::playbook::profile::{
+    ADVERSE_ABSORB_PAIR, BandConfirm, BandEdges, BandVerdict, EVENT_BREAKOUT_PAIR, Graded,
+    ProfileMark, REBUY_WATCH_SESSIONS, SetupFamily, StockGrade, TradeProfile, cvd_delta, day_surge,
+    grade_of, judge_band, lot_profile_of, promotes, rebuy_support_broken, volume_confirm,
+};
+use stock_stream::facts::NormalizedFact;
+
+use super::{
+    BarStore, CapabilityId, Cause, ManageError, ManageOutput, ManagedLot, STRUCTURE_CONFLUENCE,
+    TruthView, Work, ZONE_TP_MIN_STRENGTH_MILLI, actionable, entry_cushion, fact_event_id,
+    readable_bars, tape_error,
+};
+
+/// A held playbook lot's profile (module doc).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ProfileMemory {
+    /// `DAY` or `SWING` (`TradeProfile::code`).
+    pub(super) profile: String,
+    /// `BREAKOUT` · `PULLBACK` · `ACCUMULATION` · `ADVERSE_ABSORB` (`SetupFamily::code`).
+    pub(super) family: String,
+    /// `S` … `C` when graded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) grade: Option<String>,
+    /// Why not graded (`STORY_COVERAGE_LOW`, `STORY_NOT_SUPPLIED`, `HUMAN_LOT` …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) grade_cause: Option<String>,
+    /// The story score the grade was cut from, ppm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) story_ppm: Option<u32>,
+    /// The story run's session last judged (`YYYYMMDD`): the grade is judged again on a newer one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) story_session: Option<i64>,
+    /// How it was set: `FIRST_BAR`, `LATE` (a lot whose TP lines an earlier binary drew),
+    /// `HUMAN_LOT`.
+    pub(super) source: String,
+    /// When it was set, UTC ns.
+    pub(super) set_at_ns: i64,
+    /// When a day lot was promoted to swing, UTC ns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) promoted_at_ns: Option<i64>,
+}
+
+impl ProfileMemory {
+    /// The profile.
+    pub(super) fn profile(&self) -> Option<TradeProfile> {
+        TradeProfile::from_code(&self.profile)
+    }
+
+    /// The family.
+    pub(super) fn family(&self) -> Option<SetupFamily> {
+        SetupFamily::from_code(&self.family)
+    }
+
+    /// The grade, when graded.
+    pub(super) fn grade(&self) -> Option<StockGrade> {
+        self.grade.as_deref().and_then(StockGrade::from_code)
+    }
+}
+
+/// The lot's profile when it has one (`None` before its first actionable bar and for every lot
+/// that is no playbook lot).
+pub(super) fn lot_profile(lot: &ManagedLot) -> Option<TradeProfile> {
+    lot.memory.profile.as_ref().and_then(ProfileMemory::profile)
+}
+
+/// One strong band judged (module doc).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BandWatch {
+    /// Its low.
+    pub(super) lo: Price,
+    /// Its high.
+    pub(super) hi: Price,
+    /// Its strength, scale 3.
+    pub(super) strength_milli: i64,
+    /// The fact's id of it (`res<k>_id`), when stated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) id: Option<String>,
+    /// The judgment timeframe (`M15`, `H1`, `D1`).
+    pub(super) tf: String,
+    /// The end of the bar that first reached it, UTC ns.
+    pub(super) touched_end_ns: i64,
+    /// An unclear verdict was recorded for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) unclear: bool,
+}
+
+/// The latest bar judged against a band (module doc): the desk's why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BandJudged {
+    /// `BREAKOUT` · `REJECTION` · `UNCLEAR` · `AWAY`, or `UNJUDGED`.
+    pub(super) verdict: String,
+    /// The judgment timeframe.
+    pub(super) tf: String,
+    /// The confirmation's source (`CVD`, `VOLUME`), when one was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) basis: Option<String>,
+    /// Why the CVD did not confirm it (`CVD_NOT_SUBSCRIBED`, `CVD_COVERAGE_LOW`,
+    /// `CVD_SIDE_APPROXIMATE` …), or why no confirmation was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) why: Option<String>,
+    /// The bar's end, UTC ns.
+    pub(super) bar_end_ns: i64,
+    /// The bar's close.
+    pub(super) close: Price,
+    /// The band's low and high.
+    pub(super) lo: Price,
+    /// The band's high.
+    pub(super) hi: Price,
+    /// The bar's volume.
+    pub(super) volume: i64,
+    /// The mean volume of the bars before it (the volume confirmation).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) volume_mean: Option<i64>,
+    /// The bar's CVD (buy- less sell-initiated volume), when measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) cvd_delta: Option<i64>,
+}
+
+/// A held playbook lot's strong-band judgment (module doc).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BandMemory {
+    /// The band an episode is about, while one is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) watch: Option<BandWatch>,
+    /// The end of the last judgment bar read, UTC ns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) last_judged_end_ns: Option<i64>,
+    /// The latest bar judged against a band.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) last: Option<BandJudged>,
+    /// The lows of the bands broken out of: never judged again as resistance.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) passed: Vec<Price>,
+    /// A swing lot's breakout: the stop to this level (pm `b9_band`, raise-only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) breakout_floor: Option<Price>,
+    /// A rejection at a profit decided the whole lot's take-profit (exit `x11`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) reject_due: bool,
+    /// A swing lot's unclear verdict asked its half (exit `x12`), until the sale registers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) half_due: bool,
+    /// The half taken — once a lot.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) half_taken: bool,
+}
+
+/// A day lot's surge (module doc).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SurgeMemory {
+    /// When it surged, UTC ns.
+    pub(super) at_ns: i64,
+    /// The trigger bar's close.
+    pub(super) close: Price,
+    /// The prior completed D1 close.
+    pub(super) prior_close: Price,
+    /// The D1 ATR14.
+    pub(super) atr: Price,
+    /// Its third taken (or a third rounded to no share).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) part_taken: bool,
+}
+
+/// The rebuy watch a swing lot leaves at a rejection's take-profit (module doc).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RebuyWatch {
+    /// The exit's price: the rejection bar's close.
+    pub(super) exit_price: Price,
+    /// The exit decision's market-local session, `YYYYMMDD`.
+    pub(super) exit_day: i64,
+    /// The watch's last session, `YYYYMMDD` (the [`REBUY_WATCH_SESSIONS`]th after the exit's).
+    pub(super) until_day: i64,
+    /// The support under the exit, when one was found: its low and high.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) support_lo: Option<Price>,
+    /// Its high.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) support_hi: Option<Price>,
+    /// `SUPPORT_BAND` or `PROTECTED_ZONE`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) support_source: Option<String>,
+    /// A completed D1 close under it ends the watch: `⌊lo × (1 − b)⌋`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) floor: Option<Price>,
+    /// The stock's grade at the exit (S or A).
+    pub(super) grade: String,
+    /// The rejected band's low and high.
+    pub(super) band_lo: Price,
+    /// Its high.
+    pub(super) band_hi: Price,
+    /// When the watch was left, UTC ns.
+    pub(super) armed_at_ns: i64,
+}
+
+/// `YYYYMMDD` of a date.
+fn day_of(date: NaiveDate) -> i64 {
+    i64::from(date.year()) * 10_000 + i64::from(date.month()) * 100 + i64::from(date.day())
+}
+
+/// One record of the lot's profile (`Cause::Profile`).
+fn record(work: &mut Work<'_>, lot: &ManagedLot, mark: ProfileMark, detail: String) {
+    work.output(ManageOutput::Recorded {
+        position_id: lot.position_id.clone(),
+        cause: Cause::Profile(mark),
+        code: mark.code().to_owned(),
+        detail: Some(detail),
+        intent_id: None,
+    });
+}
+
+/// The lot's setup family (module doc): its playbook, its pair (only F4 and PB-EVT's F1 decide a
+/// family by the pair), whether a setup or profile ladder governs it.
+fn lot_family(lot: &ManagedLot, playbook: Playbook) -> SetupFamily {
+    let scope = lot.memory.candidate_id.structural_scope();
+    let pair = [ADVERSE_ABSORB_PAIR, EVENT_BREAKOUT_PAIR]
+        .into_iter()
+        .find(|pair| scope.contains(pair));
+    let accumulation = lot
+        .memory
+        .ladder
+        .as_ref()
+        .is_some_and(|ladder| ladder.setup);
+    SetupFamily::of(playbook, pair, accumulation)
+}
+
+/// The grade the instrument's story run gives the lot now, with the run's session.
+fn judged_grade(
+    lot: &ManagedLot,
+    playbook: Playbook,
+    sources: &Sources,
+    calendar: &dyn MarketCalendar,
+    now: i64,
+) -> (Graded, Option<i64>) {
+    let held = stock_features::score_supply::held_story(
+        sources,
+        calendar,
+        lot.market(),
+        lot.instrument(),
+        playbook,
+        now,
+    );
+    (grade_of(&held.card, &held.causes), held.session.map(day_of))
+}
+
+/// The record's words of a grade.
+fn grade_words(graded: &Graded) -> String {
+    match graded {
+        Graded::Grade { grade, story_ppm } => {
+            format!("grade {} (story {story_ppm} ppm)", grade.code())
+        }
+        Graded::Ungraded { cause } => format!("ungraded: {cause}"),
+    }
+}
+
+/// The profile of a held playbook lot of `playbook` (module doc): set once at its first actionable
+/// bar, its grade judged again on a newer story run and a day lot promoted.
+pub(super) fn observe_profile(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    playbook: Playbook,
+    sources: &Sources,
+    calendar: &dyn MarketCalendar,
+    now: i64,
+) {
+    let human = lot.state.pin().is_human_manual();
+    let Some(memory) = lot.memory.profile.clone() else {
+        let family = lot_family(lot, playbook);
+        let (profile, graded, session, source) = if human {
+            (
+                TradeProfile::Swing,
+                Graded::Ungraded {
+                    cause: "HUMAN_LOT".to_owned(),
+                },
+                None,
+                "HUMAN_LOT",
+            )
+        } else {
+            let (graded, session) = judged_grade(lot, playbook, sources, calendar, now);
+            let profile = lot_profile_of(family, graded.grade());
+            let source = if lot.memory.tp.is_some() {
+                "LATE"
+            } else {
+                "FIRST_BAR"
+            };
+            (profile, graded, session, source)
+        };
+        let (grade, grade_cause, story_ppm) = match &graded {
+            Graded::Grade { grade, story_ppm } => {
+                (Some(grade.code().to_owned()), None, Some(*story_ppm))
+            }
+            Graded::Ungraded { cause } => (None, Some(cause.clone()), None),
+        };
+        lot.memory.profile = Some(ProfileMemory {
+            profile: profile.code().to_owned(),
+            family: family.code().to_owned(),
+            grade,
+            grade_cause,
+            story_ppm,
+            story_session: session,
+            source: source.to_owned(),
+            set_at_ns: now,
+            promoted_at_ns: None,
+        });
+        record(
+            work,
+            lot,
+            ProfileMark::Set,
+            format!(
+                "profile {} family {} {} source {source}{}",
+                profile.code(),
+                family.code(),
+                grade_words(&graded),
+                session.map_or_else(String::new, |day| format!(" story run {day}")),
+            ),
+        );
+        return;
+    };
+    if human {
+        return;
+    }
+    let (graded, session) = judged_grade(lot, playbook, sources, calendar, now);
+    // Once per newer story run (a run not read changes nothing: no grade is made up).
+    let Some(session) = session.filter(|day| memory.story_session.is_none_or(|last| *day > last))
+    else {
+        return;
+    };
+    let (Some(profile), Some(family)) = (memory.profile(), memory.family()) else {
+        return;
+    };
+    let promoted = promotes(profile, family, graded.grade());
+    if let Some(kept) = lot.memory.profile.as_mut() {
+        kept.story_session = Some(session);
+        match &graded {
+            Graded::Grade { grade, story_ppm } => {
+                kept.grade = Some(grade.code().to_owned());
+                kept.grade_cause = None;
+                kept.story_ppm = Some(*story_ppm);
+            }
+            Graded::Ungraded { cause } => {
+                kept.grade = None;
+                kept.grade_cause = Some(cause.clone());
+                kept.story_ppm = None;
+            }
+        }
+        if promoted {
+            kept.profile = TradeProfile::Swing.code().to_owned();
+            kept.promoted_at_ns = Some(now);
+        }
+    }
+    if promoted {
+        record(
+            work,
+            lot,
+            ProfileMark::Promoted,
+            format!(
+                "day to swing: family {} {} story run {session} — the shares held",
+                family.code(),
+                grade_words(&graded)
+            ),
+        );
+    }
+}
+
+/// The prior completed D1 close of `instrument` at `now`: the latest readable D1 bar of a session
+/// before `now`'s market-local date.
+fn prior_d1_close(lot: &ManagedLot, bars: &BarStore, scale: u8, now: i64) -> Option<Price> {
+    let tz = market_tz(lot.market());
+    let today = local_datetime(now, tz).date_naive();
+    readable_bars(bars, lot.instrument(), Timeframe::D1, scale, now)
+        .iter()
+        .rev()
+        .find(|(_, end)| local_datetime(*end, tz).date_naive() < today)
+        .map(|(bar, _)| bar.close())
+}
+
+/// The day profile's surge (module doc), judged on the completed trigger bar's `close` with the
+/// D1 ATR14 `atr`: once a lot.
+pub(super) fn observe_surge(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    bars: &BarStore,
+    (close, atr): (Price, Option<Price>),
+    now: i64,
+) {
+    if lot_profile(lot) != Some(TradeProfile::Day) || lot.memory.day_surge.is_some() {
+        return;
+    }
+    let (Some(atr), Some(prior)) = (atr, prior_d1_close(lot, bars, close.scale(), now)) else {
+        return;
+    };
+    if !day_surge(close, prior, atr) {
+        return;
+    }
+    lot.memory.day_surge = Some(SurgeMemory {
+        at_ns: now,
+        close,
+        prior_close: prior,
+        atr,
+        part_taken: false,
+    });
+    record(
+        work,
+        lot,
+        ProfileMark::DaySurge,
+        format!(
+            "close {} over the prior D1 close {} by 2 x D1 ATR {} or more: break-even first, then a \
+             third, and the M15 trail starts",
+            close.raw(),
+            prior.raw(),
+            atr.raw()
+        ),
+    );
+}
+
+/// The judgment timeframe of a lot on `profile` (module doc): day M15; swing H1 when the store
+/// holds an H1 bar after the fill, else D1.
+fn judgment_tf(
+    lot: &ManagedLot,
+    profile: TradeProfile,
+    bars: &BarStore,
+    (scale, first, now): (u8, i64, i64),
+) -> Timeframe {
+    match profile {
+        TradeProfile::Day => Timeframe::M15,
+        TradeProfile::Swing => {
+            let h1 = readable_bars(bars, lot.instrument(), Timeframe::H1, scale, now)
+                .iter()
+                .any(|(_, end)| *end > first);
+            if h1 { Timeframe::H1 } else { Timeframe::D1 }
+        }
+    }
+}
+
+/// The bar's width in ns on an intraday timeframe (the CVD's window); `None` for D1.
+const fn intraday_width_ns(tf: Timeframe) -> Option<i64> {
+    match tf {
+        Timeframe::M15 => Some(15 * 60_000_000_000),
+        Timeframe::H1 => Some(60 * 60_000_000_000),
+        _ => None,
+    }
+}
+
+/// The one confirmation of `bar` (ending `end`, of `tf`) after the bars `prior` (module doc): its
+/// measured CVD, else its volume — with why the CVD did not decide.
+fn confirmation(
+    lot: &ManagedLot,
+    sources: &Sources,
+    (bar, end, tf): (&Bar, i64, Timeframe),
+    prior: &[i64],
+) -> (BandConfirm, Option<String>) {
+    let volume = || volume_confirm(bar.volume(), prior);
+    let Some(width) = intraday_width_ns(tf) else {
+        return (volume(), Some("CVD_D1_NOT_READ".to_owned()));
+    };
+    let why = match sources.minute_flow(lot.market(), lot.instrument()) {
+        None => "CVD_FLOW_NOT_HANDED".to_owned(),
+        Some(Err(error)) => format!("CVD_FLOW_UNREADABLE:{error}"),
+        Some(Ok(None)) => "CVD_NOT_SUBSCRIBED".to_owned(),
+        Some(Ok(Some(flow))) if flow.side_source != stock_stream::flow::SIDE_CCLD_DVSN => {
+            "CVD_SIDE_APPROXIMATE".to_owned()
+        }
+        Some(Ok(Some(flow))) => {
+            let (buy, sell) = flow.window(end - width, end);
+            match cvd_delta(buy, sell, bar.volume()) {
+                Ok(delta) => return (BandConfirm::Cvd { delta }, None),
+                Err(cause) => cause.to_owned(),
+            }
+        }
+    };
+    (volume(), Some(why))
+}
+
+/// The strong resistance bands of the view's `STRUCTURE.CONFLUENCE` fact over the lot's average
+/// that the lot has not broken out of, on the lot's `scale`, lowest first, and the fact.
+fn strong_bands<'v>(
+    lot: &ManagedLot,
+    view: &'v TruthView,
+    scale: u8,
+    now: i64,
+) -> Option<(&'v NormalizedFact, Vec<BandWatch>)> {
+    let fact = view
+        .facts
+        .get(&CapabilityId(STRUCTURE_CONFLUENCE.to_owned()))
+        .filter(|fact| {
+            actionable(fact.quality) && fact.occurred_at_ns <= now && fact.available_at_ns <= now
+        })?;
+    let average = lot.state.avg_price();
+    let passed = lot
+        .memory
+        .band
+        .as_ref()
+        .map(|band| band.passed.clone())
+        .unwrap_or_default();
+    let mut bands: Vec<BandWatch> = (1_u8..=5)
+        .filter_map(|k| {
+            let edge = |field: &str| {
+                fact.values
+                    .get(&format!("res{k}_{field}"))
+                    .copied()
+                    .and_then(|value| value.normalize_to(scale).ok())
+            };
+            let strength_milli = fact
+                .values
+                .get(&format!("res{k}_strength"))
+                .copied()
+                .and_then(|value| value.normalize_to(3).ok())
+                .map(|value| value.raw())?;
+            let (lo, hi) = (edge("lo")?, edge("hi")?);
+            let strong = strength_milli >= ZONE_TP_MIN_STRENGTH_MILLI;
+            let over = average.scale() == scale && lo.raw() > average.raw();
+            let fresh = !passed.iter().any(|low| low == &lo);
+            (strong && over && fresh && lo.raw() < hi.raw()).then(|| BandWatch {
+                lo,
+                hi,
+                strength_milli,
+                id: fact.codes.get(&format!("res{k}_id")).cloned(),
+                tf: String::new(),
+                touched_end_ns: 0,
+                unclear: false,
+            })
+        })
+        .collect();
+    bands.sort_by_key(|band| band.lo.raw());
+    Some((fact, bands))
+}
+
+/// The average plus the round trip (`cost_bps`) — what a take-profit stands at or over.
+fn breakeven_line(lot: &ManagedLot, cost_bps: u32) -> i128 {
+    let average = i128::from(lot.state.avg_price().raw());
+    average + average * i128::from(cost_bps) / 10_000
+}
+
+/// The strong-band judgment of a held playbook lot on its profile's timeframe (module doc): the
+/// band frozen at the first bar that reaches it, each new completed bar judged against it, the
+/// rows' latches set, the records written; the fact read joins the bar's read set.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub(super) fn observe_band(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    (view, read): (&TruthView, &mut Vec<EventId>),
+    bars: &BarStore,
+    sources: &Sources,
+    (buffer_bps, cost_bps): (i64, u32),
+    calendar: &dyn MarketCalendar,
+    now: i64,
+) -> Result<(), ManageError> {
+    let Some(profile) = lot_profile(lot) else {
+        return Ok(());
+    };
+    let Some(first) = lot.memory.first_fill_ns else {
+        return Ok(());
+    };
+    let scale = lot.state.avg_price().scale();
+    let tf = judgment_tf(lot, profile, bars, (scale, first, now));
+    let lane = readable_bars(bars, lot.instrument(), tf, scale, now);
+    let Some(((bar, end), before)) = lane.split_last() else {
+        return Ok(());
+    };
+    let (bar, end) = (*bar, *end);
+    let last = lot
+        .memory
+        .band
+        .as_ref()
+        .and_then(|band| band.last_judged_end_ns);
+    if end <= first || last.is_some_and(|last| end <= last) {
+        return Ok(());
+    }
+    let mut memory = lot.memory.band.clone().unwrap_or_default();
+    memory.last_judged_end_ns = Some(end);
+    // The band: the episode's frozen one, else the lowest strong band the bar reaches.
+    let mut watch = memory.watch.clone();
+    if watch.is_none() {
+        let Some((fact, bands)) = strong_bands(lot, view, scale, now) else {
+            lot.memory.band = Some(memory);
+            return Ok(());
+        };
+        let Some(band) = bands
+            .into_iter()
+            .find(|band| bar.high().raw() >= band.lo.raw())
+        else {
+            lot.memory.band = Some(memory);
+            return Ok(());
+        };
+        let id = fact_event_id(fact).map_err(tape_error)?;
+        if !read.contains(&id) {
+            read.push(id);
+        }
+        let band = BandWatch {
+            tf: tf.code().to_owned(),
+            touched_end_ns: end,
+            ..band
+        };
+        record(
+            work,
+            lot,
+            ProfileMark::BandTouched,
+            format!(
+                "strong band {}-{} (strength {}e-3{}) reached on the {} bar ending {end}",
+                band.lo.raw(),
+                band.hi.raw(),
+                band.strength_milli,
+                band.id
+                    .as_deref()
+                    .map_or_else(String::new, |id| format!(", {id}")),
+                band.tf
+            ),
+        );
+        watch = Some(band);
+    }
+    let Some(mut band) = watch else {
+        lot.memory.band = Some(memory);
+        return Ok(());
+    };
+    let prior: Vec<i64> = before.iter().map(|(bar, _)| bar.volume()).collect();
+    let (confirm, why) = confirmation(lot, sources, (&bar, end, tf), &prior);
+    let edges = BandEdges {
+        lo: band.lo,
+        hi: band.hi,
+    };
+    let verdict = judge_band(&bar, edges, &confirm);
+    let (volume_mean, cvd) = match &confirm {
+        BandConfirm::Volume { mean, .. } => (Some(*mean), None),
+        BandConfirm::Cvd { delta } => (None, Some(*delta)),
+        BandConfirm::Unknown(_) => (None, None),
+    };
+    let why = match &confirm {
+        BandConfirm::Unknown(cause) => {
+            Some(why.map_or_else(|| cause.clone(), |why| format!("{why},{cause}")))
+        }
+        _ => why,
+    };
+    memory.last = Some(BandJudged {
+        verdict: verdict.map_or("UNJUDGED", BandVerdict::code).to_owned(),
+        tf: tf.code().to_owned(),
+        basis: confirm.basis().map(str::to_owned),
+        why: why.clone(),
+        bar_end_ns: end,
+        close: bar.close(),
+        lo: band.lo,
+        hi: band.hi,
+        volume: bar.volume(),
+        volume_mean,
+        cvd_delta: cvd,
+    });
+    let human = lot.state.pin().is_human_manual();
+    let in_profit = i128::from(bar.close().raw()) >= breakeven_line(lot, cost_bps);
+    let words = format!(
+        "band {}-{} on the {} bar ending {end}: close {} volume {}{}{}{}",
+        band.lo.raw(),
+        band.hi.raw(),
+        tf.code(),
+        bar.close().raw(),
+        bar.volume(),
+        volume_mean.map_or_else(String::new, |mean| format!(" mean {mean}")),
+        cvd.map_or_else(String::new, |delta| format!(" cvd {delta}")),
+        why.as_deref()
+            .map_or_else(String::new, |why| format!(" ({why})")),
+    );
+    match verdict {
+        None => {
+            record(work, lot, ProfileMark::BandUnjudged, words);
+            memory.watch = Some(band);
+        }
+        Some(BandVerdict::Away) => {
+            // The episode ends without a verdict: a later reach is a new one.
+            memory.watch = None;
+        }
+        Some(BandVerdict::Breakout) => {
+            memory.passed.push(band.lo);
+            memory.watch = None;
+            let floor = (profile == TradeProfile::Swing)
+                .then(|| band_floor(lot, band.lo, buffer_bps))
+                .flatten();
+            if let Some(floor) = floor {
+                memory.breakout_floor = Some(match memory.breakout_floor {
+                    Some(kept) if kept.raw() >= floor.raw() => kept,
+                    _ => floor,
+                });
+            }
+            record(
+                work,
+                lot,
+                ProfileMark::BandBreakout,
+                format!(
+                    "{words}: settled over the band, confirmed by {}{}",
+                    confirm.basis().unwrap_or("-"),
+                    floor.map_or_else(
+                        || " — the trail goes on".to_owned(),
+                        |floor| format!(" — the stop to just under it, {}", floor.raw())
+                    )
+                ),
+            );
+        }
+        Some(BandVerdict::Rejection) => {
+            memory.watch = None;
+            let take = !human && in_profit;
+            if take {
+                memory.reject_due = true;
+            }
+            record(
+                work,
+                lot,
+                ProfileMark::BandRejected,
+                format!(
+                    "{words}: turned back, confirmed by {}{}",
+                    confirm.basis().unwrap_or("-"),
+                    if human {
+                        " — a person's lot: recorded, no sale"
+                    } else if take {
+                        " — the whole lot takes its profit"
+                    } else {
+                        " — under the average plus the round trip: no take-profit (the stop and X \
+                         hold the lot)"
+                    }
+                ),
+            );
+            if take && profile == TradeProfile::Swing {
+                arm_rebuy(
+                    work,
+                    lot,
+                    view,
+                    (&bar, band.lo, band.hi),
+                    buffer_bps,
+                    calendar,
+                    now,
+                );
+            }
+        }
+        Some(BandVerdict::Unclear) => {
+            if !band.unclear {
+                band.unclear = true;
+                let half = profile == TradeProfile::Swing
+                    && !human
+                    && !memory.half_taken
+                    && lot.state.qty().raw() >= 2
+                    && in_profit;
+                if half {
+                    memory.half_due = true;
+                }
+                record(
+                    work,
+                    lot,
+                    ProfileMark::BandUnclear,
+                    format!(
+                        "{words}: touched, neither confirmed{}",
+                        if half {
+                            " — half the lot takes its profit, the rest trails"
+                        } else {
+                            " — the trail goes on"
+                        }
+                    ),
+                );
+            }
+            memory.watch = Some(band);
+        }
+    }
+    lot.memory.band = Some(memory);
+    Ok(())
+}
+
+/// A swing breakout's floor: `⌊lo × (1 − b)⌋` less the entry's cushion; `None` at or under zero.
+fn band_floor(lot: &ManagedLot, lo: Price, buffer_bps: i64) -> Option<Price> {
+    let under =
+        i64::try_from(i128::from(lo.raw()) * i128::from(10_000 - buffer_bps) / 10_000).ok()?;
+    let level = under.checked_sub(entry_cushion(lot)?)?;
+    (level > 0)
+        .then(|| Price::new(level, lo.scale()).ok())
+        .flatten()
+}
+
+/// The watch's last session: the [`REBUY_WATCH_SESSIONS`]th open session after `day`; `None`
+/// when the calendar does not answer within 30 days.
+fn watch_until(calendar: &dyn MarketCalendar, day: NaiveDate) -> Option<NaiveDate> {
+    let mut sessions = 0;
+    for ahead in 1..=30_u64 {
+        let next = day.checked_add_days(chrono::Days::new(ahead))?;
+        match calendar.is_open_day(next) {
+            Some(true) => {
+                sessions += 1;
+                if sessions == REBUY_WATCH_SESSIONS {
+                    return Some(next);
+                }
+            }
+            Some(false) => {}
+            None => return None,
+        }
+    }
+    None
+}
+
+/// The rebuy watch a swing lot leaves at a rejection's take-profit (module doc): an S or A stock
+/// only, recorded either way.
+fn arm_rebuy(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    view: &TruthView,
+    (bar, band_lo, band_hi): (&Bar, Price, Price),
+    buffer_bps: i64,
+    calendar: &dyn MarketCalendar,
+    now: i64,
+) {
+    let grade = lot.memory.profile.as_ref().and_then(ProfileMemory::grade);
+    let Some(grade) = grade.filter(|grade| grade.strong()) else {
+        let why = lot.memory.profile.as_ref().map_or_else(
+            || "NO_PROFILE".to_owned(),
+            |profile| match (&profile.grade, &profile.grade_cause) {
+                (Some(grade), _) => format!("GRADE_{grade}"),
+                (None, Some(cause)) => format!("UNGRADED:{cause}"),
+                (None, None) => "UNGRADED".to_owned(),
+            },
+        );
+        record(
+            work,
+            lot,
+            ProfileMark::RebuyWatchNotSet,
+            format!("no rebuy watch: the stock is not graded S or A ({why})"),
+        );
+        return;
+    };
+    let close = bar.close();
+    let day = local_datetime(now, market_tz(lot.market())).date_naive();
+    let Some(until) = watch_until(calendar, day) else {
+        record(
+            work,
+            lot,
+            ProfileMark::RebuyWatchNotSet,
+            "no rebuy watch: the calendar does not answer the sessions after the exit".to_owned(),
+        );
+        return;
+    };
+    let support = support_under(lot, view, close, now);
+    let floor = support.and_then(|(lo, _, _)| {
+        i64::try_from(i128::from(lo.raw()) * i128::from(10_000 - buffer_bps) / 10_000)
+            .ok()
+            .and_then(|raw| Price::new(raw, lo.scale()).ok())
+    });
+    lot.memory.rebuy = Some(RebuyWatch {
+        exit_price: close,
+        exit_day: day_of(day),
+        until_day: day_of(until),
+        support_lo: support.map(|(lo, _, _)| lo),
+        support_hi: support.map(|(_, hi, _)| hi),
+        support_source: support.map(|(_, _, source)| source.to_owned()),
+        floor,
+        grade: grade.code().to_owned(),
+        band_lo,
+        band_hi,
+        armed_at_ns: now,
+    });
+    record(
+        work,
+        lot,
+        ProfileMark::RebuyWatchSet,
+        format!(
+            "rebuy watch until {}: only a support entry under the exit {} (grade {}){}",
+            day_of(until),
+            close.raw(),
+            grade.code(),
+            support.map_or_else(
+                || ", no support band found under it".to_owned(),
+                |(lo, hi, source)| format!(", support {}-{} ({source})", lo.raw(), hi.raw())
+            )
+        ),
+    );
+}
+
+/// The support under the exit's `close`: the highest `STRUCTURE.CONFLUENCE` support band whose
+/// high is under it, else the lot's protected zone when its high is under it.
+fn support_under(
+    lot: &ManagedLot,
+    view: &TruthView,
+    close: Price,
+    now: i64,
+) -> Option<(Price, Price, &'static str)> {
+    let scale = close.scale();
+    let band = view
+        .facts
+        .get(&CapabilityId(STRUCTURE_CONFLUENCE.to_owned()))
+        .filter(|fact| {
+            actionable(fact.quality) && fact.occurred_at_ns <= now && fact.available_at_ns <= now
+        })
+        .and_then(|fact| {
+            (1_u8..=5)
+                .filter_map(|k| {
+                    let edge = |field: &str| {
+                        fact.values
+                            .get(&format!("sup{k}_{field}"))
+                            .copied()
+                            .and_then(|value| value.normalize_to(scale).ok())
+                    };
+                    let (lo, hi) = (edge("lo")?, edge("hi")?);
+                    (lo.raw() < hi.raw() && hi.raw() < close.raw()).then_some((lo, hi))
+                })
+                .max_by_key(|(lo, _)| lo.raw())
+        })
+        .map(|(lo, hi)| (lo, hi, "SUPPORT_BAND"));
+    band.or_else(|| {
+        lot.memory
+            .protected_zone
+            .as_ref()
+            .filter(|zone| zone.lo.scale() == scale && zone.hi.raw() < close.raw())
+            .map(|zone| (zone.lo, zone.hi, "PROTECTED_ZONE"))
+    })
+}
+
+/// The rebuy watch in force on a closed `lot` at `now` (module doc): its exit's price and its
+/// last session, unless that session passed or a completed D1 close since the exit's session is
+/// under the support's floor; `None` for an open lot or one that left no watch.
+pub(super) fn rebuy_gate(
+    lot: &ManagedLot,
+    bars: &BarStore,
+    now: i64,
+) -> Option<super::super::plan::RebuyGate> {
+    if !lot.state.phase().is_terminal() {
+        return None;
+    }
+    let watch = lot.memory.rebuy.as_ref()?;
+    let tz = market_tz(lot.market());
+    let today = day_of(local_datetime(now, tz).date_naive());
+    if today > watch.until_day {
+        return None;
+    }
+    if let Some(floor) = watch.floor {
+        let closes: Vec<Price> =
+            readable_bars(bars, lot.instrument(), Timeframe::D1, floor.scale(), now)
+                .into_iter()
+                .filter(|(_, end)| day_of(local_datetime(*end, tz).date_naive()) > watch.exit_day)
+                .map(|(bar, _)| bar.close())
+                .collect();
+        if rebuy_support_broken(&closes, floor) {
+            return None;
+        }
+    }
+    Some(super::super::plan::RebuyGate {
+        exit_price: watch.exit_price,
+        exit_day: watch.exit_day,
+        until_day: watch.until_day,
+        lot_id: lot.lot_id.as_str().to_owned(),
+    })
+}

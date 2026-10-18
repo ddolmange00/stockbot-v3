@@ -67,8 +67,8 @@ use super::super::{
     deadline_passed, exit_forecast, fact_event_id, feed_price, freeze_breakout, gates_of,
     held_setups, hold, hold_with, in_invalidation_zone, ladder_facts, lot_playbook, lot_rule,
     mom_day_low, note_guard_covers, note_session, note_unjudged, note_unjudged_cause, observation,
-    observe_focus, observe_held_setups, observe_protected_zone, observe_tp_lines, readable_bars,
-    suspect_unrebased, tape_error, worse_of, zone_fact,
+    observe_focus, observe_held_setups, observe_protected_zone, observe_tp_lines, profile,
+    readable_bars, suspect_unrebased, tape_error, worse_of, zone_fact,
 };
 use super::close::{CloseFacts, judged_close, record_judged_close};
 use super::effect::{self, Feed, Issuer, Raise, Sell, Under};
@@ -89,11 +89,10 @@ pub(super) const EMPTY_LADDER_FACTS: LadderFacts = LadderFacts {
 };
 
 /// The level functions a bar's raise may name.
-const BAR_LEVELS: [&str; 12] = [
+const BAR_LEVELS: [&str; 14] = [
     "breakeven",
     "protected_zone_lo_less_cushion",
     "hl_less_cushion",
-    "d1_ema_switch",
     "trail_swing_low",
     "mom_day_low",
     "h_prime",
@@ -102,6 +101,9 @@ const BAR_LEVELS: [&str; 12] = [
     "entry_bar_low",
     "overheat_tighten_level",
     "absorb_x_less_cushion",
+    "d1_hl_less_cushion",
+    "true_breakeven",
+    "band_floor_less_cushion",
 ];
 
 /// A playbook lot's variant on a bar (the pm table's `pb_*` rows, `pm::raise`).
@@ -185,6 +187,10 @@ fn bar_sell(
                 _ => ExitReason::ThesisInvalidated,
             },
         ),
+        // FLOW-1018 §1-7 '구현 10-18 — 프로필': a profile's partial take-profit — the reduce
+        // class, never the protective chain (a partial sale registers REDUCE; the reason reads
+        // on a full exit only).
+        Verb::SellPart => (SellClass::Reduce, ExitReason::TakeProfit),
         other => {
             return Err(ManageError::Judgment(format!(
                 "{}: `{}` is not a sell of a bar",
@@ -193,16 +199,20 @@ fn bar_sell(
             )));
         }
     };
-    // FLOW-1018 §1-7: the guard's stop sells the guarded shares, a protective partial sell.
-    let qty = if planned.action.verb == Verb::SellGuard {
-        Some(
+    // FLOW-1018 §1-7: the guard's stop sells the guarded shares, a protective partial sell; a
+    // profile's part its portion ([`part_qty`]).
+    let qty = match planned.action.verb {
+        Verb::SellGuard => Some(
             lot.state
                 .tp1_guard()
                 .ok_or(ManageError::Internal("a guard's sale without its guard"))?
                 .qty(),
-        )
-    } else {
-        None
+        ),
+        Verb::SellPart => Some(stock_domain::numeric::Qty::new(
+            part_qty(lot, word)?,
+            lot.state.qty().scale(),
+        )?),
+        _ => None,
     };
     let deadline = cause == Cause::ProtectionDeadline;
     Ok(Sell {
@@ -232,6 +242,93 @@ fn bar_sell(
         details: Vec::new(),
         issuer: Issuer::Machine,
     })
+}
+
+/// FLOW-1018 §1-7 '구현 10-18 — 프로필': the shares a profile's partial take-profit sells —
+/// `HALF` (a swing lot's unclear verdict at a strong band): the TP1 guard's when the guard is set
+/// (the shares it kept for TP2 — the sale is bound to the guard, `emit_exit`), else ⌊q/2⌋;
+/// `THIRD` (a day lot's surge): ⌊q/3⌋.
+fn part_qty(lot: &ManagedLot, portion: Option<&str>) -> Result<i64, ManageError> {
+    let held = lot.state.qty().raw();
+    match portion {
+        Some("HALF") => Ok(lot
+            .state
+            .tp1_guard()
+            .map_or(held / 2, |guard| guard.qty().raw())),
+        Some("THIRD") => Ok(held / 3),
+        _ => Err(ManageError::Internal("a partial take-profit of no portion")),
+    }
+}
+
+/// FLOW-1018 §1-7 '프로필': marks a profile's partial take-profit of `cause` taken on `lot` — its
+/// sale registered, or a portion that is no share: once a lot.
+fn mark_part_taken(lot: &mut ManagedLot, cause: Cause) {
+    match cause {
+        Cause::BandUnclearHalf => {
+            if let Some(band) = lot.memory.band.as_mut() {
+                band.half_due = false;
+                band.half_taken = true;
+            }
+        }
+        Cause::DaySurgePart => {
+            if let Some(surge) = lot.memory.day_surge.as_mut() {
+                surge.part_taken = true;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// FLOW-1018 §1-7 '프로필': a profile's partial take-profit on a bar (exit `x12`, `x13`): a portion
+/// of no share is recorded and taken, never sent (`PM_PART_QTY_ZERO`); else the reduce goes
+/// through the gate and is taken once its sale registers — a gate that holds it leaves it asked
+/// on the next bar.
+#[allow(clippy::too_many_arguments)]
+fn part_sale(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    planned: &PlannedSell,
+    price: DecisionPrice,
+    swing_low: Option<Price>,
+    read: &[EventId],
+    source_seq: u64,
+    under: &Under<'_>,
+) -> Result<(), ManageError> {
+    use stock_strategy::playbook::profile::ProfileMark;
+    let judgment = work.judgment;
+    let code = planned
+        .code
+        .as_deref()
+        .ok_or(ManageError::Internal("a sell row without its code"))?;
+    let cause = Cause::from_code(code)?;
+    let portion = planned.action.args.first().map(String::as_str);
+    if part_qty(lot, portion)? <= 0 {
+        mark_part_taken(lot, cause);
+        work.output(super::super::ManageOutput::Recorded {
+            position_id: lot.position_id.clone(),
+            cause: Cause::Profile(ProfileMark::PartQtyZero),
+            code: ProfileMark::PartQtyZero.code().to_owned(),
+            detail: Some(format!(
+                "{code}: {} of {} shares is none — taken, nothing sold",
+                portion.unwrap_or("-"),
+                lot.state.qty().raw()
+            )),
+            intent_id: None,
+        });
+        return Ok(());
+    }
+    let sell = bar_sell(lot, planned, price, swing_low, read, source_seq)?;
+    let before: Vec<String> = lot.memory.exits.keys().cloned().collect();
+    effect::sell(work, lot, judgment, &sell, under)?;
+    let registered = lot
+        .memory
+        .exits
+        .iter()
+        .any(|(intent, ticket)| ticket.cause == cause && !before.contains(intent));
+    if registered {
+        mark_part_taken(lot, cause);
+    }
+    Ok(())
 }
 
 /// The lanes the feature layer reads for `lot` on a bar.
@@ -713,6 +810,9 @@ pub(in crate::composition::manage) fn bar_tick(
     {
         let atr = ladder.and_then(|(facts, _)| facts.daily_atr);
         let buffer = i64::from(buffer_bps.unwrap_or(0));
+        // FLOW-1018 §1-7 '구현 10-18 — 프로필': the profile first (set before the TP lines are
+        // drawn: its source reads whether an earlier binary drew them), then its judgments.
+        profile::observe_profile(work, lot, playbook, &account.sources, input.calendar, now);
         observe_protected_zone(lot, view, playbook, close, (atr, buffer), now);
         observe_tp_lines(
             work,
@@ -720,6 +820,17 @@ pub(in crate::composition::manage) fn bar_tick(
             (view, &mut read),
             input.bars,
             (spec.pivot_bars, close.scale()),
+            now,
+        )?;
+        profile::observe_surge(work, lot, input.bars, (close, atr), now);
+        profile::observe_band(
+            work,
+            lot,
+            (view, &mut read),
+            input.bars,
+            &account.sources,
+            (buffer, spec.breakeven_cost_bps),
+            input.calendar,
             now,
         )?;
     }
@@ -909,6 +1020,19 @@ pub(in crate::composition::manage) fn bar_tick(
 
     // ── the sell ──
     if let Some(planned) = &settled.sell {
+        // FLOW-1018 §1-7 '구현 10-18 — 프로필': a profile's partial take-profit (x12, x13).
+        if planned.action.verb == Verb::SellPart {
+            return part_sale(
+                work,
+                lot,
+                planned,
+                price,
+                swing_low,
+                &read,
+                view.delivery_seq,
+                &under,
+            );
+        }
         let sell = bar_sell(lot, planned, price, swing_low, &read, view.delivery_seq)?;
         return effect::sell(work, lot, judgment, &sell, &under).map(|_| ());
     }
@@ -956,11 +1080,6 @@ pub(in crate::composition::manage) fn bar_tick(
                             playbook_pm::STRUCTURE_SUPPORT_CONFIRMED_CODE
                         })
                     }
-                    Some("d1_ema_switch") => Some(playbook_pm::record_code(
-                        RaiseReason::MovingAverage,
-                        &playbook.params,
-                        playbook.trail_tf,
-                    )),
                     Some("trail_swing_low") => Some(playbook_pm::record_code(
                         RaiseReason::SwingLow,
                         &playbook.params,
@@ -969,6 +1088,14 @@ pub(in crate::composition::manage) fn bar_tick(
                     Some("mom_day_low") => Some(playbook_pm::MOM_DAY_LOW_CODE),
                     Some("overheat_tighten_level") => Some(playbook_pm::OVERHEAT_TIGHTEN_CODE),
                     Some("absorb_x_less_cushion") => Some(playbook_pm::ABSORB_FLOOR_CODE),
+                    // FLOW-1018 §1-7 '구현 10-18 — 프로필'.
+                    Some("d1_hl_less_cushion") => Some(playbook_pm::SWING_LOW_D1_CODE),
+                    Some("true_breakeven") => Some(if planned.row.row == "b8s" {
+                        playbook_pm::DAY_BREAKEVEN_SURGE_CODE
+                    } else {
+                        playbook_pm::DAY_BREAKEVEN_STRUCTURE_CODE
+                    }),
+                    Some("band_floor_less_cushion") => Some(playbook_pm::BAND_BREAKOUT_FLOOR_CODE),
                     _ => None,
                 }
             };

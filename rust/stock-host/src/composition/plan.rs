@@ -458,6 +458,9 @@ use stock_strategy::accumulate::tranche::{TRANCHES, TrancheSizing, size_tranche}
 use stock_strategy::ir::{CompiledPackage, NormalizedStrategyIr};
 use stock_strategy::lifecycle::{CandidateRegistry, ScenarioFactory};
 use stock_strategy::playbook::Playbook;
+use stock_strategy::playbook::profile::{
+    ADVERSE_ABSORB_PAIR, EVENT_BREAKOUT_PAIR, Graded, SetupFamily, grade_of, profile_of,
+};
 use stock_strategy::playbook::score::{Grade as ScoreGrade, IndicatorStatus, ScoreCard};
 use stock_strategy::policy_params::{LadderProfile, position_policy_params};
 use stock_strategy::registry::policy::{
@@ -1469,6 +1472,26 @@ pub struct PlanMarket {
     /// open lot contends for its sector's role). Read by the role alone — the concentration
     /// bucket of a held position stays its facts' ([`PlanMarket::sector_of`]).
     pub held_sectors: BTreeMap<String, SectorId>,
+    /// FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 10-18 '재매수 대기'): the rebuy watches in force
+    /// on the account's instruments, by instrument id — a swing lot's whole take-profit at a strong
+    /// band's rejection, its stock graded S or A, closed; an entry of the instrument whose `E` is
+    /// not under the exit's price is held (`GATE_REBUY_ABOVE_EXIT`, [`RebuyGate`]).
+    pub rebuy: BTreeMap<String, RebuyGate>,
+}
+
+/// One rebuy watch in force (FLOW-1018 §1-7 '프로필', [`PlanMarket::rebuy`]; the runner reads it
+/// off the closed lot, `manage/profile.rs` `rebuy_gate`: the watch's last session not passed, its
+/// support not closed broken).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RebuyGate {
+    /// The exit's price (the rejection bar's close), on the lot's price scale.
+    pub exit_price: Price,
+    /// The exit's market-local session, `YYYYMMDD`.
+    pub exit_day: i64,
+    /// The watch's last session, `YYYYMMDD`.
+    pub until_day: i64,
+    /// The closed lot that left it.
+    pub lot_id: String,
 }
 
 impl PlanMarket {
@@ -3737,18 +3760,153 @@ fn size(
     with_card(judged, card).map(|result| {
         result.map(|mut sized| {
             budget.record(setup_type, role, &mut sized.evidence);
+            // FLOW-1018 §1-7 '구현 10-18 — 프로필': the family, the stock grade, the profile.
+            if let Some(card) = card {
+                profile_record(entry, card, &mut sized.evidence);
+            }
             sized
         })
     })
 }
 
-/// Which of the score's rows a card is refused by (`g19c1`, `g19c2`).
+/// Which of the score's rows a card is refused by (`g19c1`, `g19c2`, `g19c3`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ScoreRefusal {
     /// No known row: no score to grade (rule .8).
     CoverageLow,
     /// Scored under the entry threshold.
     BelowThreshold,
+    /// FLOW-1018 §1-7 '구현 10-18 — 프로필': an accumulation ladder of a stock its story grades B
+    /// or C (정민님 10-18 '약한 종목 모아가기 진입 안 함').
+    LadderStoryWeak,
+}
+
+/// FLOW-1018 §1-7 '구현 10-18 — 프로필': the draft's setup family
+/// (`stock_strategy::playbook::profile::SetupFamily::of`) — its card's playbook, its pair (F4 and
+/// PB-EVT's F1 alone decide a family by the pair), whether a ladder governs it (the planner's
+/// [`SetupType::Accumulation`]).
+fn setup_family(entry: &Prepared<'_>, playbook: Playbook) -> SetupFamily {
+    let scope = entry
+        .setup
+        .as_ref()
+        .map_or_else(|| entry.draft.candidate_id.structural_scope(), |setup| setup.scope.as_str());
+    let pair = [ADVERSE_ABSORB_PAIR, EVENT_BREAKOUT_PAIR]
+        .into_iter()
+        .find(|pair| scope.contains(pair));
+    let accumulation = SetupType::of(entry.setup.as_ref()) == SetupType::Accumulation;
+    SetupFamily::of(playbook, pair, accumulation)
+}
+
+/// FLOW-1018 §1-7 '프로필': the stock grade the card's story gives (`grade_of`); no story card is
+/// ungraded (`NO_STORY_CARD`).
+fn entry_grade(card: &PlaybookCard) -> Graded {
+    match &card.card.story {
+        Some(story) => grade_of(story, &card.story_causes),
+        None => Graded::Ungraded {
+            cause: "NO_STORY_CARD".to_owned(),
+        },
+    }
+}
+
+/// FLOW-1018 §1-7 '프로필' (`g19c3`): a card that enters but whose draft is an accumulation ladder
+/// of a stock graded B or C — the profile table's "no entry". Ungraded is not refused.
+fn ladder_story_weak(entry: &Prepared<'_>, full: &PlaybookCard) -> Option<(ScoreRefusal, Refusal)> {
+    let family = setup_family(entry, full.card.playbook);
+    let graded = entry_grade(full);
+    if profile_of(family, graded.grade()).is_some() {
+        return None;
+    }
+    let Graded::Grade { grade, story_ppm } = graded else {
+        return None;
+    };
+    Some((
+        ScoreRefusal::LadderStoryWeak,
+        entry.refusal(
+            Gate::Size,
+            NoTradeReason::CapitalDeny,
+            format!(
+                "GATE_LADDER_STORY_WEAK: {} accumulation ladder of a grade {} stock (story_ppm {story_ppm}, rule {}) - no entry for a weak story's ladder",
+                full.card.playbook.code(),
+                grade.code(),
+                stock_strategy::playbook::pm::PM_RULE,
+            ),
+        ),
+    ))
+}
+
+/// FLOW-1018 §1-7 '프로필': the capital link's profile of an entered card — its setup family
+/// (`setup_family_<code>`), its stock grade (`stock_grade_<s|a|b|c>`, or
+/// `stock_grade_unjudged__<CAUSE>`) and the profile the table gives it
+/// (`trade_profile_<day|swing>`): the profile the lot takes at its first bar, from the story run
+/// then (`manage/profile.rs`).
+fn profile_record(
+    entry: &Prepared<'_>,
+    card: &PlaybookCard,
+    evidence: &mut Vec<(Cow<'static, str>, i128, u8)>,
+) {
+    let family = setup_family(entry, card.card.playbook);
+    evidence.push((
+        format!("setup_family_{}", family.code().to_ascii_lowercase()).into(),
+        1,
+        0,
+    ));
+    let graded = entry_grade(card);
+    match &graded {
+        Graded::Grade { grade, .. } => evidence.push((
+            format!("stock_grade_{}", grade.code().to_ascii_lowercase()).into(),
+            1,
+            0,
+        )),
+        Graded::Ungraded { cause } => {
+            evidence.push((format!("stock_grade_unjudged__{cause}").into(), 1, 0));
+        }
+    }
+    if let Some(profile) = profile_of(family, graded.grade()) {
+        evidence.push((
+            format!("trade_profile_{}", profile.code().to_ascii_lowercase()).into(),
+            1,
+            0,
+        ));
+    }
+}
+
+/// FLOW-1018 §1-7 '프로필' (`g12r`): an entry of an instrument in a rebuy watch
+/// ([`PlanMarket::rebuy`]) whose `E` is not under the exit's price — the watch's rebuy is a
+/// support entry under it; `None` outside a watch, and when the entry's card grades the stock
+/// under A (the watch ended by its grade). `E` on another scale than the exit is held too, said so.
+fn rebuy_refusal(entry: &Prepared<'_>, input: &PlanInput<'_>) -> Option<Refusal> {
+    let watch = input.market.rebuy.get(entry.instrument.as_str())?;
+    if let Some(card) = entry.card.as_ref()
+        && entry_grade(card).grade().is_some_and(|grade| !grade.strong())
+    {
+        return None;
+    }
+    let e = entry.draft.scenario.coordinates().entry();
+    let exit = watch.exit_price;
+    let detail = if e.scale() != exit.scale() {
+        format!(
+            "GATE_REBUY_ABOVE_EXIT: {} rebuy watch of {} (exit {} on {}, until {}): the entry E {} is on another price scale - held",
+            entry.instrument,
+            watch.lot_id,
+            exit.raw(),
+            watch.exit_day,
+            watch.until_day,
+            e.raw()
+        )
+    } else if e.raw() >= exit.raw() {
+        format!(
+            "GATE_REBUY_ABOVE_EXIT: {} rebuy watch of {} (exit {} on {}, until {}): the entry E {} is not under the exit - only a support entry under it rebuys",
+            entry.instrument,
+            watch.lot_id,
+            exit.raw(),
+            watch.exit_day,
+            watch.until_day,
+            e.raw()
+        )
+    } else {
+        return None;
+    };
+    Some(entry.refusal(Gate::Instrument, NoTradeReason::SafetyDeny, detail))
 }
 
 /// STR-32 §0-3 5 (정민님 2026-10-13 05:3x): a card scored under the entry
@@ -3767,7 +3925,8 @@ fn below_threshold(
     let full = card?;
     let card = &full.card;
     if card.enters() {
-        return None;
+        // FLOW-1018 §1-7 '프로필': a card that enters still holds a weak story's ladder (g19c3).
+        return ladder_story_weak(entry, full);
     }
     let mut evidence = Vec::new();
     card_record(full, &mut evidence);
@@ -6286,6 +6445,7 @@ fn size_starter(
     Ok(sized.map(|mut result| {
         if let Some(card) = card {
             card_record(card, &mut result.sized.evidence);
+            profile_record(entry, card, &mut result.sized.evidence);
         }
         starter_record(starter, &mut result.sized.evidence);
         budget.record(setup_type, role, &mut result.sized.evidence);

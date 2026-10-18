@@ -73,7 +73,7 @@ use super::{
     Gate, GateInput, Outcome, PlanError, PlanInput, PlaybookCard, Prepared, Refusal,
     STARTER_INELIGIBLE, STARTER_STALE, ScoreRefusal, Sizing, SkippedDraft, Standing, StarterDraft,
     TRUTH_HOLD_NS, UnusableKind, Usable, account_refusal, below_threshold, held_refusal,
-    scope_refusal, session_refusal, stop_refusal, taken_refusal, working_refusal,
+    rebuy_refusal, scope_refusal, session_refusal, stop_refusal, taken_refusal, working_refusal,
 };
 
 /// The gate table's event of a request.
@@ -289,6 +289,14 @@ impl Family for EntryCtx<'_> {
             "entry_score_below_threshold" => truth(|c, _| {
                 read(c).map(|r| matches!(r.score, Some((ScoreRefusal::BelowThreshold, _))))
             }),
+            // FLOW-1018 §1-7 '구현 10-18 — 프로필': a weak story's ladder (g19c3), a rebuy watch's
+            // entry not under the exit (g12r).
+            "entry_ladder_story_weak" => truth(|c, _| {
+                read(c).map(|r| matches!(r.score, Some((ScoreRefusal::LadderStoryWeak, _))))
+            }),
+            "entry_rebuy_above_exit" => {
+                truth(|c, _| read(c).map(|r| rebuy_refusal(r.entry, r.input).is_some()))
+            }
             "entry_size_safety_deny" => {
                 truth(|c, _| read(c).map(|r| r.sized_out() == Some(NoTradeReason::SafetyDeny)))
             }
@@ -816,9 +824,10 @@ fn payload(code: &str, r: &Read<'_>) -> Option<Refusal> {
             .as_ref()
             .ok()
             .and_then(|usable| stop_refusal(entry, usable)),
-        "SCORE_COVERAGE_LOW" | "SCORE_BELOW_THRESHOLD" => {
+        "SCORE_COVERAGE_LOW" | "SCORE_BELOW_THRESHOLD" | "GATE_LADDER_STORY_WEAK" => {
             r.score.map(|(_, refusal)| refusal.clone())
         }
+        "GATE_REBUY_ABOVE_EXIT" => rebuy_refusal(entry, input),
         "SAFETY_DENY" | "CAPITAL_DENY" | "LIQUIDITY_DENY" | "DATA_NOT_READY" => r.size.cloned(),
         _ => None,
     }

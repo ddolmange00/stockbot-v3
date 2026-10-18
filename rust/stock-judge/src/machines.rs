@@ -45,6 +45,9 @@ machine!(
         XBrokenProfit,
         /// A starter lot whose scenario closed invalidated: its exit wanted until a sell goes.
         StarterExitWanted,
+        /// FLOW-1018 §1-7 '구현 10-18 — 프로필': a strong band's confirmed rejection at a profit:
+        /// the whole lot's take-profit (EXIT_BAND_REJECT_TAKE_PROFIT) kept until it goes.
+        BandRejected,
     ]
 );
 
@@ -241,5 +244,8 @@ machine!(
         Guarded,
         /// No guard: TP1 reached with fewer than two shares, or the lines could not be drawn.
         Waived,
+        /// FLOW-1018 §1-7 '구현 10-18 — 프로필': a day lot's TP1 reached — the whole lot's stop
+        /// raised to the TP1 line (no guard: every share leaves at the line).
+        Lined,
     ]
 );

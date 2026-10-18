@@ -8633,11 +8633,13 @@ fn a_fall_that_never_touched_the_band_is_no_rejection() {
 /// TRADING-PIPELINE §12-1 rejection of a weak band, touched first (lead 6e D1), recorded only —
 /// FLOW-1018 §1-7(g): no M15 trail raise any more (G-7: before a true break-even the stop moves
 /// on structure). FLOW-1018 §1-6: no 1 R break-even either — bar 1's high 1,620 (1.2 R) raises
-/// nothing; bar 2's 1,820 (3.2 R) switches PM-BRK to its D1 EMA10 (1,500, over `H` 1,400) — that
-/// switch needs no break-even — and past it the swing low does not trail. The band 1,860–1,880
-/// (strength 2.0) is watched from bar 3's close 1,856 and touched by bar 4's high 1,866; bars 5–7
-/// close over 1,860 × (1 − 50 bp) = 1,850.7, and bar 8 closes at 1,845, under it: the rejection —
-/// its record (`ZONE_REJECT`, weak), the watch ended, the stop still 1,500.
+/// nothing; FLOW-1018 §1-7 '구현 10-18 — 프로필': nor bar 2's 1,820 (3.2 R) — no live row switches
+/// to a D1 average any more (the ungraded lot is swing: its trail is the D1 higher low after TP1 or
+/// a true break-even) — and the swing low does not trail. The band 1,860–1,880 (strength 2.0, a
+/// weak band: no strong-band judgment) is watched from bar 3's close 1,856 and touched by bar 4's
+/// high 1,866; bars 5–7 close over 1,860 × (1 − 50 bp) = 1,850.7, and bar 8 closes at 1,845, under
+/// it: the rejection — its record (`ZONE_REJECT`, weak), the watch ended, the stop still `H`
+/// 1,400.
 #[test]
 fn a_touched_weak_band_that_rejects_is_recorded_without_a_raise() {
     let (mut h, lot) = zone_lot(&[]);
@@ -8653,11 +8655,11 @@ fn a_touched_weak_band_that_rejects_is_recorded_without_a_raise() {
         "no 1 R break-even: {:?}",
         raises(&first)
     );
-    let switch = h.bar_with(zone_bar(2, [1_610, 1_820, 1_605, 1_810], band));
-    assert_eq!(
-        raises(&switch),
-        vec![(Rule::StructureBreakeven.code(), 1_500)],
-        "3.2 R: the D1 EMA10"
+    let run = h.bar_with(zone_bar(2, [1_610, 1_820, 1_605, 1_810], band));
+    assert!(
+        raises(&run).is_empty(),
+        "3.2 R: no D1 average switch: {:?}",
+        raises(&run)
     );
     for (index, ohlc) in [
         (3, [1_810, 1_858, 1_805, 1_856]),
@@ -8677,7 +8679,7 @@ fn a_touched_weak_band_that_rejects_is_recorded_without_a_raise() {
     }
     assert_eq!(
         h.state(&lot).stop(),
-        Some(price(1_500)),
+        Some(price(1_400)),
         "no swing trail past 3 R"
     );
     let watching = h.lot(&lot).memory().zone().and_then(|zone| zone.watch);
@@ -8695,7 +8697,7 @@ fn a_touched_weak_band_that_rejects_is_recorded_without_a_raise() {
     for (label, value) in [("zone_strong", 0), ("zone_lo", 1_860), ("zone_hi", 1_880)] {
         assert_eq!(link_number(&link, label), Some(value), "{label}");
     }
-    assert_eq!(h.state(&lot).stop(), Some(price(1_500)));
+    assert_eq!(h.state(&lot).stop(), Some(price(1_400)));
     let zone = h.lot(&lot).memory().zone().expect("zone");
     assert_eq!(zone.watch, None, "the watch ended");
     assert_eq!(zone.last.map(|last| last.lo), Some(price(1_860)));

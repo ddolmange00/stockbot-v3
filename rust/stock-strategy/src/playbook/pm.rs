@@ -9,6 +9,16 @@
 //! | [`PmVariant::Brk`] | PB-BRK, PB-BRK-PB, PB-RET, PB-EVT | support-confirmed (host rows) | the latest confirmed M15 swing low, **once break-even is true** | MFE ≥ 3 R: D1 EMA10 | a successful PB-BRK-PB reclaim ([`AddTrigger::BreakoutPullbackReclaim`]) |
 //! | [`PmVariant::Mom`] | PB-MOM | — | the latest confirmed M3 swing low (no break-even wait) | — | a new high on volume ([`AddTrigger::NewHighOnVolume`]) |
 //!
+//! **Rule `.2026-10-18.3` — the profiles** (FLOW-1018 §1-7 '구현 10-18 — 프로필', 정민님 10-18; the
+//! table above is the old rule, [`raise`] its counterfactual arm): a lot's trail, break-even,
+//! climax tighten and pyramid are its profile's ([`super::profile`]) — the day profile trails the
+//! trail lane's confirmed swing low (M15; PB-MOM's own M3, then M15) from TP1 or the surge, breaks
+//! even fast (the lane's confirmed low over the average plus the round trip, or the surge) and adds
+//! nothing; the swing profile breaks even on support only, trails the D1 confirmed higher low less
+//! ⌈0.3 D1 ATR⌉ from TP1 or a true break-even, tightens on the D1 overheat and adds under the
+//! pyramid guard. No live row switches to a D1 average any more. The variant keeps its add trigger,
+//! its trail lane, its core invalidation and PB-MOM's day low.
+//!
 //! **The support-confirmed break-even** (`plan/impl/FLOW-1018.md` §1-6, 정민님 2026-10-18 #6 —
 //! it replaces `MFE ≥ 1 R → average + cost`, which shook normal pullbacks out): the lot's
 //! protected zone — the breakout band for PB-BRK and its kin, the first support band over the
@@ -81,7 +91,12 @@ use super::Playbook;
 /// Rule version of this module (bump on any change of a variant's numbers). `.2026-10-18.2`
 /// (FLOW-1018 §1-7): the TP1 guard's numbers ([`super::tp1`]), the pyramid guard's
 /// ([`PYRAMID_ROOM_ATR_PPM`], [`PYRAMID_UPPER_LIMIT_BPS`]) and the overheat tighten are this rule's too.
-pub const PM_RULE: &str = "playbook-pm.2026-10-18.2";
+/// `.2026-10-18.3` (FLOW-1018 §1-7 '구현 10-18 — 프로필', 정민님 10-18): the day and swing profiles
+/// ([`super::profile`] — the stock grade's cut points, the family × grade table, the surge, the
+/// swing D1 trail, the strong band's verdict, the rebuy watch) are this rule's; the trail is the
+/// profile's (the live rows no longer switch to a D1 average — [`raise`] keeps the switch as the
+/// old rule's counterfactual arm).
+pub const PM_RULE: &str = "playbook-pm.2026-10-18.3";
 
 /// A management variant (module doc table).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -295,6 +310,20 @@ pub const MOM_DAY_LOW_CODE: &str = "PM_MOM_DAY_LOW";
 /// D1 low or the last confirmed intraday low, the higher, less the cushion.
 pub const OVERHEAT_TIGHTEN_CODE: &str = "PM_OVERHEAT_TIGHTEN";
 
+/// FLOW-1018 §1-7 '프로필' (day): the fast break-even — the trail lane's confirmed swing low at or
+/// over the average plus the round trip raises the stop to that line (pm `b8be`).
+pub const DAY_BREAKEVEN_STRUCTURE_CODE: &str = "PM_BREAKEVEN_DAY_STRUCTURE";
+/// FLOW-1018 §1-7 '프로필' (day): the surge's break-even (pm `b8s`, before its third is taken).
+pub const DAY_BREAKEVEN_SURGE_CODE: &str = "PM_BREAKEVEN_DAY_SURGE";
+/// FLOW-1018 §1-7 '프로필' (swing): the D1 confirmed higher low less ⌈0.3 D1 ATR⌉ (pm `b3s`).
+pub const SWING_LOW_D1_CODE: &str = "PM_SWING_LOW_D1";
+/// FLOW-1018 §1-7 '프로필' (swing): a strong band broken out of, confirmed — the stop to just under
+/// the band (pm `b9_band`).
+pub const BAND_BREAKOUT_FLOOR_CODE: &str = "PM_BAND_BREAKOUT_FLOOR";
+/// FLOW-1018 §1-7 '프로필' (day): TP1 touched — the whole lot's stop to the TP1 line (`pm.tp1`
+/// `t1line`, [`super::tp1::Tp1Mark::LineSet`]'s code).
+pub const TP1_LINE_CODE: &str = "PM_TP1_LINE_SET";
+
 /// FLOW-1018 §1-7 pyramid guard 4: a playbook add needs the price at least this far over the
 /// stop, in D1 ATR ppm (1.0 ATR) [U] — no add next to the stop.
 pub const PYRAMID_ROOM_ATR_PPM: i64 = 1_000_000;
@@ -429,7 +458,7 @@ pub const NEXT_SUPPORT_LINK: &str = "SCENARIO_NEXT_SUPPORT";
 /// zone machine's (the desk's evidence reader lists them as the categories of `pm_reason`,
 /// `stock-host` `surface_http/runtime/evidence.rs`). `PM_BREAKEVEN_1R` and `PM_BREAKEVEN` stay
 /// for the rows rule `.4` and before wrote (no raise records them from rule `2026-10-18.1` on).
-pub const RECORD_CODES: [&str; 17] = [
+pub const RECORD_CODES: [&str; 22] = [
     "PM_BREAKEVEN_1R",
     "PM_BREAKEVEN",
     BREAKEVEN_SUPPORT_CONFIRMED_CODE,
@@ -447,6 +476,11 @@ pub const RECORD_CODES: [&str; 17] = [
     Invalidation::BrkB2.code(),
     Invalidation::RevR2.code(),
     Invalidation::MomM2.code(),
+    DAY_BREAKEVEN_STRUCTURE_CODE,
+    DAY_BREAKEVEN_SURGE_CODE,
+    SWING_LOW_D1_CODE,
+    BAND_BREAKOUT_FLOOR_CODE,
+    TP1_LINE_CODE,
 ];
 
 /// The decision record's code for a raise of `params` for `reason` (lead 46, 2026-10-13: the desk

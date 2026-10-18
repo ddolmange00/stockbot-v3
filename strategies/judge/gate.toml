@@ -43,7 +43,7 @@
 
 [table]
 machine = "gate"
-version = "gate.2026-10-18.1"
+version = "gate.2026-10-18.2"
 events = ["request", "entry_rejected"]
 params = ["market_stale_ns"]
 classes = ["class_protective", "class_discretionary", "class_reduce", "class_raise", "class_add", "class_pyramid", "class_entry", "class_starter"]
@@ -464,6 +464,18 @@ next = "Requested"
 do = ["record(INSTRUMENT_TAKEN)"]
 code = "INSTRUMENT_TAKEN"
 
+# FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 10-18 '재매수 대기'): a swing lot that took its whole
+# profit on a strong band's rejection, its stock graded S or A, leaves a watch of 5 sessions: an
+# entry of the instrument then is the rebuy - only a support entry whose E is under the exit's
+# price; the watch ends when its support closes broken or the entry's card grades the stock under A.
+[[row]]
+id = "g12r"
+event = "request"
+when = "class_entry AND entry_rebuy_above_exit"
+next = "Requested"
+do = ["record(GATE_REBUY_ABOVE_EXIT)"]
+code = "GATE_REBUY_ABOVE_EXIT"
+
 [[row]]
 id = "g12c"
 event = "request"
@@ -809,6 +821,17 @@ when = "class_entry AND NOT class_starter AND entry_score_below_threshold"
 next = "Requested"
 do = ["record(SCORE_BELOW_THRESHOLD)", "candidate.release_trigger(WATCH_BELOW_THRESHOLD)"]
 code = "SCORE_BELOW_THRESHOLD"
+
+# FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 10-18 '약한 종목 모아가기 진입 안 함'): an accumulation
+# ladder (T-III) of a stock its card's story grades B or C does not enter - it stays on the watch
+# list, judged again at its next trigger. An ungraded stock (the story not in force) is not refused.
+[[row]]
+id = "g19c3"
+event = "request"
+when = "class_entry AND NOT class_starter AND entry_ladder_story_weak"
+next = "Requested"
+do = ["record(GATE_LADDER_STORY_WEAK)", "candidate.release_trigger(WATCH_BELOW_THRESHOLD)"]
+code = "GATE_LADDER_STORY_WEAK"
 
 [[row]]
 id = "g19e1"

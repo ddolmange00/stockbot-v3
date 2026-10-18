@@ -596,3 +596,152 @@ severity = "notice"
 measure = ["pm_events"]
 args = { detail = "text?" }
 name_exempt = "사람 주문 관리 원인 철자(composition::manage Cause::HumanTp · de U9 6ed0d7416 · 383c359f0 · 리드 10-15) — 형제 HUMAN_ADD · HUMAN_STOP_RAISE 와 같은 이름 규칙"
+
+# FLOW-1018 §1-7 '구현 10-18 — 프로필'(정민님 2026-10-18 익절·관리 = 셋업 × 종목 등급별 두 프로필 + 강한 저항대 판단):
+# 프로필 기록, 단타 본절·TP1 선·급등, 스윙 일봉 트레일·돌파 띠 아래 손절, 강한 띠 판단, 재매수 대기, 단타 불타기 거절.
+
+[[reason]]
+code = "PM_PROFILE_SET"
+ko = "관리 프로필 정함 — 셋업 계열 × 종목 등급(스토리 점수)으로 단타 또는 스윙"
+detail = "첫 체결 뒤 첫 봉에서 한 번. 등급을 못 매기면 그 원인과 함께 스윙(오늘 관리 쪽), 사람 보유분은 스윙(관리만)"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
+code = "PM_PROFILE_PROMOTED"
+ko = "단타 보유 중 종목 등급이 S·A 로 올라 남은 물량을 스윙으로 관리(한 방향, 되돌리지 않음)"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
+code = "PM_TP1_LINE_SET"
+ko = "TP1 닿음(단타) — 로트 전체 손절을 TP1 − 0.3·ATR 로 올림(그 아래로 오면 전량 익절)"
+detail = "스윙은 절반만 그 선에 지킨다(TP1 guard). 올리기만 한다"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
+code = "PM_BREAKEVEN_DAY_STRUCTURE"
+ko = "단타 빠른 본절 — 트레일 봉의 확정 저점이 평단 + 왕복 비용 위라 손절을 그 선으로"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+
+[[reason]]
+code = "PM_BREAKEVEN_DAY_SURGE"
+ko = "단타 급등 본절 — 장중 종가가 전일 종가보다 일봉 ATR 두 배 넘게 올라 손절을 평단 + 왕복 비용으로"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+
+[[reason]]
+code = "PM_SWING_LOW_D1"
+ko = "스윙 일봉 트레일 — 확정된 일봉 높은 저점 아래 0.3 ATR 로 손절 상향"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+
+[[reason]]
+code = "PM_BAND_BREAKOUT_FLOOR"
+ko = "스윙 강한 띠 돌파 확인 — 보유, 손절을 띠 바로 아래로 올림"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+
+[[reason]]
+code = "PM_BAND_TOUCHED"
+ko = "강한 저항 띠에 닿음 — 그 띠의 돌파·거부·애매 판단을 시작(단타 15분봉 · 스윙 1시간봉, 없으면 일봉 완료봉)"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
+code = "PM_BAND_BREAKOUT"
+ko = "강한 띠 돌파 — 띠 위 종가 정착 + 확인(실측 체결 흐름 또는 거래량)"
+detail = "단타는 빠른 트레일을 계속, 스윙은 보유하고 손절을 띠 바로 아래로"
+kind = "record"
+severity = "notice"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
+code = "PM_BAND_REJECT"
+ko = "강한 띠 거부 — 띠 아래 종가 복귀 또는 긴 윗꼬리 + 확인(실측 체결 흐름 약화 또는 거래량 감소)"
+detail = "평단 + 왕복 비용 위면 단타·스윙 모두 전량 익절(스윙은 등급 S·A 면 재매수 대기), 아래면 기록만(손절과 무효화선이 지킴), 사람 보유분은 기록만"
+kind = "record"
+severity = "notice"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
+code = "PM_BAND_UNCLEAR"
+ko = "강한 띠 애매 — 닿았지만 돌파도 거부도 확인되지 않음"
+detail = "단타는 트레일 유지, 스윙은 한 번 절반 익절 + 절반 트레일"
+kind = "record"
+severity = "notice"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
+code = "PM_BAND_UNJUDGED"
+ko = "강한 띠 판단 보류 — 그 봉의 확인 값을 읽을 수 없음(원인 기록, 다음 완료봉에서 다시)"
+kind = "unjudged"
+severity = "notice"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
+code = "PM_DAY_SURGE"
+ko = "단타 급등 — 장중 종가가 전일 종가보다 일봉 ATR 두 배 넘게 위: 본절 먼저, 그 뒤 3분의 1 익절, 15분봉 트레일 시작"
+kind = "record"
+severity = "notice"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
+code = "PM_REBUY_WATCH_SET"
+ko = "재매수 대기 — 익절가보다 아래 지지로 눌리면 같은 진입 규칙으로 다시 산다(5거래일, 등급 S·A 유지 때만)"
+detail = "그 안에 익절가 이상 진입은 막는다. 지지 종가 이탈이나 기간 끝이면 관찰에서 뺀다"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
+code = "PM_REBUY_WATCH_NOT_SET"
+ko = "재매수 대기 없음 — 종목 등급이 S·A 가 아니거나 거래일을 셀 수 없음(원인 기록)"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
+code = "PM_PART_QTY_ZERO"
+ko = "부분 익절(애매 절반 · 급등 3분의 1)이 0주 — 매도 없이 처리됨으로 기록(로트에 한 번)"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
+code = "pyramid_day_profile"
+ko = "불타기 거절 — 단타 프로필(단타는 불타기 없음)"
+kind = "refuse"
+severity = "info"
+measure = ["pm_events"]
+name_exempt = "PyramidRefusal 닫힌 어휘 철자 — 형제 max_adds_reached · overheated 와 같은 소문자(FLOW-1018 §1-7 프로필)"
+
+[[reason]]
+code = "absorb_add_day_profile"
+ko = "흡수 반등 추가 거절 — 단타 프로필(추가는 스윙 보유분만)"
+kind = "refuse"
+severity = "info"
+measure = ["pm_events"]
+name_exempt = "PyramidRefusal 닫힌 어휘 철자 — 형제 absorb_add_at_or_under_stop 과 같은 소문자(FLOW-1018 §1-7 프로필)"

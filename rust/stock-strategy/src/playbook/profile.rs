@@ -102,6 +102,78 @@ pub const CVD_COVERAGE_PPM: u32 = 500_000;
 /// The sessions after the exit's a rebuy watch lasts (정민님 10-18: 5거래일).
 pub const REBUY_WATCH_SESSIONS: u32 = 5;
 
+/// The records of a lot's profile, its strong-band judgment, its surge and the rebuy watch it
+/// leaves (the host's `Cause::Profile`; the reason registry's owner `pm`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProfileMark {
+    /// The profile set (`PM_PROFILE_SET`): the family, the grade or why none, the source.
+    Set,
+    /// Day promoted to swing (`PM_PROFILE_PROMOTED`).
+    Promoted,
+    /// A strong band touched — its judgment opens (`PM_BAND_TOUCHED`).
+    BandTouched,
+    /// A strong band broken out of, confirmed (`PM_BAND_BREAKOUT`).
+    BandBreakout,
+    /// A strong band's rejection, confirmed (`PM_BAND_REJECT`).
+    BandRejected,
+    /// A strong band touched, neither confirmed (`PM_BAND_UNCLEAR`).
+    BandUnclear,
+    /// A touched band's bar with its confirmation unknown (`PM_BAND_UNJUDGED`).
+    BandUnjudged,
+    /// The day profile's surge (`PM_DAY_SURGE`).
+    DaySurge,
+    /// A rebuy watch left at the exit (`PM_REBUY_WATCH_SET`).
+    RebuyWatchSet,
+    /// A rejection's exit that leaves no rebuy watch, and why (`PM_REBUY_WATCH_NOT_SET`).
+    RebuyWatchNotSet,
+    /// A partial take-profit (the unclear half, the surge's third) of no share: taken, nothing
+    /// sold (`PM_PART_QTY_ZERO`).
+    PartQtyZero,
+}
+
+impl ProfileMark {
+    /// Every record.
+    pub const ALL: [ProfileMark; 11] = [
+        ProfileMark::Set,
+        ProfileMark::Promoted,
+        ProfileMark::BandTouched,
+        ProfileMark::BandBreakout,
+        ProfileMark::BandRejected,
+        ProfileMark::BandUnclear,
+        ProfileMark::BandUnjudged,
+        ProfileMark::DaySurge,
+        ProfileMark::RebuyWatchSet,
+        ProfileMark::RebuyWatchNotSet,
+        ProfileMark::PartQtyZero,
+    ];
+
+    /// The reason registry's code (owner `pm`).
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            ProfileMark::Set => "PM_PROFILE_SET",
+            ProfileMark::Promoted => "PM_PROFILE_PROMOTED",
+            ProfileMark::BandTouched => "PM_BAND_TOUCHED",
+            ProfileMark::BandBreakout => "PM_BAND_BREAKOUT",
+            ProfileMark::BandRejected => "PM_BAND_REJECT",
+            ProfileMark::BandUnclear => "PM_BAND_UNCLEAR",
+            ProfileMark::BandUnjudged => "PM_BAND_UNJUDGED",
+            ProfileMark::DaySurge => "PM_DAY_SURGE",
+            ProfileMark::RebuyWatchSet => "PM_REBUY_WATCH_SET",
+            ProfileMark::RebuyWatchNotSet => "PM_REBUY_WATCH_NOT_SET",
+            ProfileMark::PartQtyZero => "PM_PART_QTY_ZERO",
+        }
+    }
+
+    /// The record a code names.
+    #[must_use]
+    pub fn from_code(code: &str) -> Option<ProfileMark> {
+        ProfileMark::ALL
+            .into_iter()
+            .find(|mark| mark.code() == code)
+    }
+}
+
 /// A stock's own grade (module doc).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum StockGrade {

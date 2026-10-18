@@ -672,6 +672,7 @@ use super::{BarStore, CompletedBar, TruthView, bar_timeframe};
 use crate::execution::ExecutionPlan;
 
 pub(in crate::composition) mod judge;
+mod profile;
 mod sidecar;
 mod view;
 
@@ -1231,6 +1232,19 @@ pub enum Cause {
     /// FLOW-1018 §1-7: a TP1 record ([`stock_strategy::playbook::tp1::Tp1Mark`]) — the lines
     /// drawn, the guard set, deferred or waived, the legs withdrawn, the guard covering the lot.
     Tp1(stock_strategy::playbook::tp1::Tp1Mark),
+    /// FLOW-1018 §1-7 '구현 10-18 — 프로필': a profile record
+    /// ([`stock_strategy::playbook::profile::ProfileMark`]) — the profile set or promoted, a strong
+    /// band's judgment, the day surge, the rebuy watch (`profile`).
+    Profile(stock_strategy::playbook::profile::ProfileMark),
+    /// FLOW-1018 §1-7 '프로필': a strong band's confirmed rejection at a profit — the whole lot's
+    /// discretionary take-profit (exit `x11`, kept decided until it goes: `x11r`).
+    BandRejectTakeProfit,
+    /// FLOW-1018 §1-7 '프로필': a swing lot's unclear verdict at a strong band — half the lot's
+    /// take-profit, the TP1 guard's shares when the guard is set (exit `x12`, once a lot).
+    BandUnclearHalf,
+    /// FLOW-1018 §1-7 '프로필': a day lot's surge — a third's take-profit once its break-even stands
+    /// (exit `x13`, once a lot).
+    DaySurgePart,
 }
 
 impl Cause {
@@ -1272,6 +1286,10 @@ impl Cause {
             Cause::Tp1GuardStop => "TP1_GUARD_STOP",
             Cause::Tp2TakeProfit => "PM_TP2_TAKE_PROFIT",
             Cause::Tp1(mark) => mark.code(),
+            Cause::Profile(mark) => mark.code(),
+            Cause::BandRejectTakeProfit => "EXIT_BAND_REJECT_TAKE_PROFIT",
+            Cause::BandUnclearHalf => "EXIT_BAND_UNCLEAR_HALF",
+            Cause::DaySurgePart => "EXIT_DAY_SURGE_PART",
         }
     }
 
@@ -1309,15 +1327,20 @@ impl Cause {
             "AFTER_H_BREACH" => Cause::AfterHoursBreach,
             "TP1_GUARD_STOP" => Cause::Tp1GuardStop,
             "PM_TP2_TAKE_PROFIT" => Cause::Tp2TakeProfit,
+            "EXIT_BAND_REJECT_TAKE_PROFIT" => Cause::BandRejectTakeProfit,
+            "EXIT_BAND_UNCLEAR_HALF" => Cause::BandUnclearHalf,
+            "EXIT_DAY_SURGE_PART" => Cause::DaySurgePart,
             other => match (
                 stock_strategy::playbook::pm::Invalidation::from_code(other),
                 ZoneMark::from_code(other),
                 stock_strategy::playbook::tp1::Tp1Mark::from_code(other),
+                stock_strategy::playbook::profile::ProfileMark::from_code(other),
             ) {
-                (Some(it), _, _) => Cause::PlaybookInvalid(it),
-                (None, Some(mark), _) => Cause::Zone(mark),
-                (None, None, Some(mark)) => Cause::Tp1(mark),
-                (None, None, None) => Cause::Rule(Rule::from_code(other)?),
+                (Some(it), _, _, _) => Cause::PlaybookInvalid(it),
+                (None, Some(mark), _, _) => Cause::Zone(mark),
+                (None, None, Some(mark), _) => Cause::Tp1(mark),
+                (None, None, None, Some(mark)) => Cause::Profile(mark),
+                (None, None, None, None) => Cause::Rule(Rule::from_code(other)?),
             },
         })
     }
@@ -3460,6 +3483,24 @@ pub struct ManageMemory {
     /// filing. Absent while empty, so every sidecar written before it reads and writes as it did.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     absorb_adds: BTreeMap<String, String>,
+    /// FLOW-1018 §1-7 '구현 10-18 — 프로필': a held playbook lot's management profile — day or swing,
+    /// its family and stock grade ([`profile::ProfileMemory`]); set at its first actionable bar,
+    /// absent before and for every other lot, so every sidecar written before it reads and writes
+    /// as it did (an older binary refuses a sidecar that carries it: roll back with none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile: Option<profile::ProfileMemory>,
+    /// FLOW-1018 §1-7 '프로필': the lot's strong-band judgment ([`profile::BandMemory`]); absent
+    /// until its profile's first judgment bar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    band: Option<profile::BandMemory>,
+    /// FLOW-1018 §1-7 '프로필': a day lot's surge ([`profile::SurgeMemory`]); absent until it
+    /// surges.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    day_surge: Option<profile::SurgeMemory>,
+    /// FLOW-1018 §1-7 '프로필': the rebuy watch a swing lot leaves at a strong band's rejection
+    /// ([`profile::RebuyWatch`]), in force once the lot is closed; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rebuy: Option<profile::RebuyWatch>,
     /// CODEMAP A11 (정민님 "모르는 값 금지·원인 명시"): each judgement the M1 lane could not feed —
     /// `<judgement>:M1_LANE_EMPTY` ([`UNJUDGED_M1_LANE_EMPTY`]: the zone retest, the breakout bar,
     /// PB-MOM's M3 trail and day low) — with the instant it was first noticed; cleared when the
@@ -3760,6 +3801,18 @@ impl ManageMemory {
             tp1_basis: tp.tp1_basis.as_deref(),
             tp2_basis: tp.tp2_basis.as_deref(),
             covers_lot: tp.covers_lot,
+        })
+    }
+
+    /// FLOW-1018 §1-7 '구현 10-18 — 프로필': the lot's management profile, strong-band judgment,
+    /// day surge and rebuy watch as the sidecar keeps them (`manage/profile.rs`: `profile`,
+    /// `band`, `day_surge`, `rebuy`) — read only, for the desk; each `null` while absent.
+    pub fn profile_facts(&self) -> serde_json::Value {
+        serde_json::json!({
+            "profile": self.profile,
+            "band": self.band,
+            "day_surge": self.day_surge,
+            "rebuy": self.rebuy,
         })
     }
 
@@ -5370,6 +5423,37 @@ impl ManageRuntime {
             .collect()
     }
 
+    /// FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 10-18 '재매수 대기'): the rebuy watches in force on
+    /// `account_id`'s instruments at `now` (`profile::rebuy_gate`: a closed lot's watch whose last
+    /// session has not passed and whose support no completed D1 close broke), by instrument —
+    /// what the planner's `g12r` reads (`PlanMarket::rebuy`).
+    pub fn rebuy_gates(
+        &self,
+        account_id: &str,
+        bars: &BarStore,
+        now: i64,
+    ) -> BTreeMap<String, super::plan::RebuyGate> {
+        let mut gates: BTreeMap<String, super::plan::RebuyGate> = BTreeMap::new();
+        for lot in self
+            .book
+            .lots
+            .values()
+            .filter(|lot| lot.account.account_id() == account_id)
+        {
+            let Some(gate) = profile::rebuy_gate(lot, bars, now) else {
+                continue;
+            };
+            // Two closed lots of one instrument: the later exit's watch.
+            let later = gates
+                .get(lot.instrument())
+                .is_none_or(|kept| (gate.exit_day, gate.until_day) >= (kept.exit_day, kept.until_day));
+            if later {
+                gates.insert(lot.instrument().to_owned(), gate);
+            }
+        }
+        gates
+    }
+
     /// The account's lots that are not closed, counted by their candidate's
     /// structural scope — a lot opens when its entry plan is committed, so a
     /// working entry order is one already (module doc). The setup pairs'
@@ -6900,6 +6984,15 @@ fn waive_tp(work: &mut Work<'_>, lot: &mut ManagedLot, detail: String, now: i64)
     });
 }
 
+/// FLOW-1018 §1-7: a sale of `cause` sells the TP1 guard's own shares and is bound to the guard
+/// (`emit_exit`): the guard's stop sale, TP2's (an older binary's), and — '구현 10-18 — 프로필' — a
+/// swing lot's unclear half while the guard is set (the shares it kept for TP2; without a guard
+/// the half is ⌊q/2⌋, unbound).
+fn guard_bound(cause: Cause, lot: &ManagedLot) -> bool {
+    matches!(cause, Cause::Tp1GuardStop | Cause::Tp2TakeProfit)
+        || (cause == Cause::BandUnclearHalf && lot.state.tp1_guard().is_some())
+}
+
 /// FLOW-1018 §1-7 (lead requirement 3): the lot is down to its guarded shares — another sale
 /// took the structural ones — so the guard's line is the stop of all it holds: recorded once
 /// (`PM_TP1_GUARD_COVERS_LOT`), for the desk.
@@ -8114,7 +8207,7 @@ fn emit_exit(
     // so it goes only when it can be — the guard there, no other sale bound to it, no more
     // shares than it holds — decided before anything is registered: a sale that could not be
     // bound is held, never left registered and unsent.
-    if matches!(decision.cause, Cause::Tp1GuardStop | Cause::Tp2TakeProfit) {
+    if guard_bound(decision.cause, lot) {
         let unbindable = match lot.state.tp1_guard() {
             None => Some("the lot has no TP1 guard"),
             Some(guard) if guard.order().is_some() => {
@@ -8233,9 +8326,9 @@ fn emit_exit(
         Quality::Healthy,
         &HoldPolicy,
     )?;
-    // FLOW-1018 §1-7: the guarded shares' own sale — their stop sale or TP2 — is bound to the
-    // guard, so its fills, and only its, leave it.
-    if matches!(decision.cause, Cause::Tp1GuardStop | Cause::Tp2TakeProfit) {
+    // FLOW-1018 §1-7: the guarded shares' own sale — their stop sale, TP2, a swing lot's unclear
+    // half while the guard is set — is bound to the guard, so its fills, and only its, leave it.
+    if guard_bound(decision.cause, lot) {
         let ordering = work.key(
             PriorityClass::Execution,
             decision.source_seq,
@@ -9085,6 +9178,10 @@ fn open_lot(
         held_setups_noted: None,
         adverse_trims: BTreeMap::new(),
         absorb_adds: BTreeMap::new(),
+        profile: None,
+        band: None,
+        day_surge: None,
+        rebuy: None,
         // A lot opened in the judgment layer's shape has no older document (design §12-1 C).
         legacy: None,
         sidecar_contained: false,
@@ -13797,10 +13894,14 @@ mod tests {
                 Cause::AfterHoursBreach,
                 Cause::Tp1GuardStop,
                 Cause::Tp2TakeProfit,
+                Cause::BandRejectTakeProfit,
+                Cause::BandUnclearHalf,
+                Cause::DaySurgePart,
             ])
             .chain(stock_strategy::playbook::pm::Invalidation::ALL.map(Cause::PlaybookInvalid))
             .chain(ZoneMark::ALL.map(Cause::Zone))
-            .chain(stock_strategy::playbook::tp1::Tp1Mark::ALL.map(Cause::Tp1));
+            .chain(stock_strategy::playbook::tp1::Tp1Mark::ALL.map(Cause::Tp1))
+            .chain(stock_strategy::playbook::profile::ProfileMark::ALL.map(Cause::Profile));
         for cause in causes {
             assert_eq!(Cause::from_code(cause.code()).expect("parse"), cause);
             let json = serde_json::to_string(&cause).expect("json");

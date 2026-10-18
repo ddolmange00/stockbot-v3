@@ -379,6 +379,8 @@ impl Family for RequestCtx<'_> {
             | "draft_expired"
             | "draft_stale"
             | "entry_hold_window_open"
+            | "entry_ladder_story_weak"
+            | "entry_rebuy_above_exit"
             | "entry_score_below_threshold"
             | "entry_score_coverage_low"
             | "entry_size_capital_deny"

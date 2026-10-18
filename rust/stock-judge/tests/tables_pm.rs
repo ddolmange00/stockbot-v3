@@ -47,6 +47,8 @@ use stock_strategy::eval::{Column, ColumnInput};
 /// | add_keeps_average_under_stop | F | F | F | T | F | F | F | F | T | T | T |
 /// | wide_up_bars_3 | F | F | F | F | F | F | F | F | F | F | F |
 /// | held_brk_setup_fired | F | F | F | F | F | F | F | F | F | T | T |
+/// | profile_swing | F | F | F | T | F | T | T | T | T | T | T |
+/// | profile_day | F | F | F | F | F | F | F | F | F | F | F |
 /// | d1_close / overheat_line | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 | 120 / 110 | 100 / 110 | 100 / 110 | 100 / 110 |
 /// | trigger_close / protected_zone_hi | — | — | — | 105 / 102 | — | 103 / 101 | — / 101 | — | — | — | — |
 /// | tick_rvol / rvol_min | — | — | — | 2 / 1 | — | — | — | — | 2 / 1 | — | — |
@@ -90,6 +92,9 @@ fn tick() -> (Vec<Subject<Pm>>, MatrixInput) {
             ("add_keeps_average_under_stop", pattern("FFFTFFFFTTT")),
             ("wide_up_bars_3", pattern("FFFFFFFFFFF")),
             ("held_brk_setup_fired", pattern("FFFFFFFFFTT")),
+            // FLOW-1018 §1-7 '프로필': every playbook lot here is a swing lot.
+            ("profile_swing", pattern("FFFTFTTTTTT")),
+            ("profile_day", pattern("FFFFFFFFFFF")),
             (
                 "d1_close",
                 Column::Number(vec![
@@ -320,6 +325,8 @@ fn the_absorption_add_follows_the_filled_trim_and_the_reclaim() {
             ("adverse_trim_filled", pattern("TTFTTT-")),
             ("absorb_add_taken_for_filing", pattern("FFFTFF-")),
             ("adds_lt_pb_max", pattern("TTTTTT-")),
+            // FLOW-1018 §1-7 '프로필': the absorption add is a swing lot's.
+            ("profile_swing", pattern("TTTTTT-")),
             ("absorb_add_price_gt_stop", pattern("TTTTTT-")),
             ("absorb_add_within_initial_r", pattern("TFTTTT-")),
             ("pyramid_enabled", pattern(persons)),
@@ -377,4 +384,112 @@ fn the_absorption_add_follows_the_filled_trim_and_the_reclaim() {
         assert!(independent_rows(&out[i]).is_empty(), "{i}");
         assert!(out[i].refusals.is_empty(), "{i}");
     }
+}
+
+/// FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 2026-10-18): the profile's rows — the day lot's own
+/// trail (PB-MOM's from the entry, the others' from TP1 or the surge), its fast break-even and its
+/// surge's break-even; the swing lot's D1 trail after TP1 (none before TP1 or a true break-even) and
+/// its strong band's floor; a day lot's add refused by its profile, the swing lot's asked.
+///
+/// | atom | 0 day MOM | 1 day | 2 day | 3 swing | 4 swing | 5 day add | 6 swing add |
+/// |---|---|---|---|---|---|---|---|
+/// | profile_day | T | T | T | F | F | T | F |
+/// | profile_swing | F | F | F | T | T | F | T |
+/// | pm_variant_mom | T | F | F | F | F | F | F |
+/// | legs_done | T | T | F | T | T | — | — |
+/// | trail_swing_low_known | T | T | F | F | F | — | — |
+/// | day_trail_started | F | T | F | — | — | — | — |
+/// | day_structure_over_be | F | T | F | — | — | — | — |
+/// | day_surge_seen | F | F | T | — | — | — | — |
+/// | tp1_guard_or_waived · true_breakeven_done | — | — | — | T · F | F · F | T · — | T · — |
+/// | d1_higher_low_known | — | — | — | T | T | — | — |
+/// | band_breakout_floor_known | — | — | — | T | F | — | — |
+/// | the pullback-high add and the pyramid guard | — | — | — | — | — | T | T |
+#[test]
+fn the_profile_rows_follow_the_traced_subjects() {
+    let catalogue = catalogue();
+    let table = Table::<Pm>::load(PM, &catalogue, &Spelled).expect("pm");
+    let subjects: Vec<Subject<Pm>> = (0..7)
+        .map(|_| Subject {
+            state: PmState::Live,
+            event: Some("bar".to_owned()),
+        })
+        .collect();
+    let adds = "-----TT";
+    let columns = ColumnInput::new(
+        7,
+        [
+            ("playbook_lot", pattern("TTTTTTT")),
+            ("human_manual_lot", pattern("FFFFFFF")),
+            ("pb_risk_defined", pattern("TTTTTTT")),
+            ("profile_day", pattern("TTTFFTF")),
+            ("profile_swing", pattern("FFFTTFT")),
+            ("pm_variant_mom", pattern("TFFFFFF")),
+            ("legs_done", pattern("TTFTT--")),
+            ("trail_swing_low_known", pattern("TTFFF--")),
+            ("day_trail_started", pattern("FTF----")),
+            ("day_structure_over_be", pattern("FTF----")),
+            ("day_surge_seen", pattern("FFT----")),
+            ("tp1_guard_or_waived", pattern("---TFTT")),
+            ("true_breakeven_done", pattern("---FF--")),
+            ("d1_higher_low_known", pattern("---TT--")),
+            ("band_breakout_floor_known", pattern("---TF--")),
+            ("pyramid_enabled", pattern(adds)),
+            ("sleeve_swing", pattern(adds)),
+            ("pb_add_pullback_high_break", pattern(adds)),
+            ("pullback_high_broken", pattern(adds)),
+            ("adds_lt_pb_max", pattern(adds)),
+            ("pullback_since_last_add_or_tp1", pattern(adds)),
+            ("overheat_known", pattern(adds)),
+            ("price_clear_of_upper_limit", pattern(adds)),
+            ("room_over_stop", pattern(adds)),
+            ("stop_ge_avg", pattern(adds)),
+            ("add_keeps_average_under_stop", pattern(adds)),
+            ("add_qty_ge_1", pattern(adds)),
+            ("projected_stop_lt_mark", pattern(adds)),
+            (
+                "d1_close",
+                Column::Number(vec![None, None, None, None, None, num(100), num(100)]),
+            ),
+            (
+                "overheat_line",
+                Column::Number(vec![None, None, None, None, None, num(110), num(110)]),
+            ),
+            (
+                "tick_rvol",
+                Column::Number(vec![None, None, None, None, None, num(2), num(2)]),
+            ),
+            (
+                "rvol_min",
+                Column::Number(vec![None, None, None, None, None, num(1), num(1)]),
+            ),
+        ],
+    )
+    .expect("columns");
+    let input = MatrixInput {
+        columns,
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &table.predicates()).expect("atoms");
+    let out = decide_batch(&table, &subjects, &atoms).expect("decided");
+    // 0: a day PB-MOM lot - its own trail from the entry, no break-even wait.
+    assert_eq!(independent_rows(&out[0]), ["b3m"]);
+    // 1: a day lot past TP1 - the trail lane's swing low, and the fast break-even (its confirmed
+    // low over the average plus the round trip).
+    assert_eq!(independent_rows(&out[1]), ["b3d", "b8be"]);
+    // 2: a day lot that surged - the break-even first (its third is the exit table's).
+    assert_eq!(independent_rows(&out[2]), ["b8s"]);
+    // 3: a swing lot past TP1 - the D1 higher-low trail, and a strong band broken out of.
+    assert_eq!(independent_rows(&out[3]), ["b3s", "b9_band"]);
+    // 4: a swing lot before TP1 and a true break-even - no trail (support and structure only).
+    assert!(independent_rows(&out[4]).is_empty());
+    // 5: a day lot whose pullback-high add fires - no add, the profile named.
+    assert!(independent_rows(&out[5]).is_empty());
+    assert_eq!(
+        out[5].refusals,
+        [("b5_pull".to_owned(), "pyramid_day_profile".to_owned())]
+    );
+    // 6: the same add on a swing lot - asked.
+    assert_eq!(independent_rows(&out[6]), ["b5_pull"]);
+    assert!(out[6].refusals.is_empty());
 }

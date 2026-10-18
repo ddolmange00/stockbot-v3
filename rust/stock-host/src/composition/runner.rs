@@ -1218,6 +1218,19 @@ pub trait QuoteSource {
         Ok(None)
     }
 
+    /// `instrument`'s trade flow of the day by minute as of `at_ns` (`quotes.rs`
+    /// [`super::quotes::minute_flow`], FLOW-1018 §1-7 '프로필': a strong band's CVD confirmation):
+    /// `None` without a flow row; a source that keeps none answers `None`.
+    fn minute_flow(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        at_ns: i64,
+    ) -> Result<Option<stock_features::MinuteFlow>> {
+        let _ = (market, instrument, at_ns);
+        Ok(None)
+    }
+
     /// The VI state of `instrument` as of `at_ns` (`vi.rs`, "The answer").
     /// Never an error: what cannot be read is unknown, and new risk holds.
     fn vi(&mut self, market: MarketId, instrument: &str, at_ns: i64) -> ViState {
@@ -11832,6 +11845,9 @@ impl Runner {
             // A person's entries placed this tick reserve before the planner's (§9-3).
             let view = spent(&spent(&read.view, &gathered.exits)?, &gathered.entries)?;
             let mut facts = PlanMarket::default();
+            // FLOW-1018 §1-7 '구현 10-18 — 프로필': the account's rebuy watches in force — an entry
+            // of the instrument whose E is not under the exit's price is held (`g12r`).
+            facts.rebuy = self.manage.rebuy_gates(&account, &self.bars, now_ns);
             // The gate table's inputs (`plan::GateInput::sources`): the account's, then
             // each instrument's, read where its facts are.
             let mut sources = Sources::default();
@@ -12534,6 +12550,8 @@ impl Runner {
         let market = PlanMarket {
             instruments: BTreeMap::from([(instrument.to_owned(), facts)]),
             held_sectors: BTreeMap::new(),
+            // The gate preview judges one draft's own gates: the rebuy watches are the tick's.
+            rebuy: BTreeMap::new(),
         };
         let held;
         let planned = if view.deployed_by_instrument.contains_key(instrument) {
@@ -13974,6 +13992,16 @@ impl Runner {
                     (quote, vi, polled.clone()),
                     now_ns,
                 );
+                // FLOW-1018 §1-7 '구현 10-18 — 프로필': the held lot's story run (its stock grade and
+                // the promotion read it, as an entry's card does) and its trade flow by minute (a
+                // strong band's CVD confirmation) — a flow read that fails is handed as its error,
+                // never as no flow, and holds nothing else of the lot.
+                self.story_source(&mut sources, market, &instrument, now_ns);
+                let flow = self
+                    .quotes
+                    .minute_flow(market, &instrument, now_ns)
+                    .map_err(|error| error.to_string());
+                sources.set_minute_flow(market, &instrument, flow);
                 for &(_, day) in receipt_days.iter().filter(|(of, _)| *of == market) {
                     let newest_bar_end = self
                         .bars

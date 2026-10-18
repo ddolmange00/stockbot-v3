@@ -26,6 +26,11 @@ pub(super) fn level(name: &str, c: &LotCtx<'_>, row: &FeatureRow<'_>) -> Option<
         "tp1_guard_line" => tp1_guard_line(c.lot),
         "overheat_tighten_level" => overheat_tighten_level(c),
         "absorb_x_less_cushion" => absorb_floor(c),
+        // FLOW-1018 §1-7 '구현 10-18 — 프로필': the swing trail, the day break-even, a swing
+        // breakout's floor.
+        "d1_hl_less_cushion" => swing_trail(c),
+        "true_breakeven" => true_breakeven_level(c),
+        "band_floor_less_cushion" => band_floor(c.lot),
         // V4 stage 2: the daily higher low less its cushion in D1 ATR.
         "hl_less_cushion" => {
             let facts = c.bar?.ladder.unwrap_or(EMPTY_LADDER_FACTS);
@@ -107,6 +112,40 @@ pub(super) fn protected_zone_level(c: &LotCtx<'_>) -> Option<Price> {
         .invalidation
         .map_or(0, |policy| i64::from(policy.buffer_bps));
     super::super::protected_raise(c.lot, zone, buffer)
+}
+
+/// FLOW-1018 §1-7 '구현 10-18 — 프로필' (swing): the D1 confirmed higher low since the fill less
+/// ⌈0.3 D1 ATR14⌉ (`playbook::profile::swing_trail_level` over the bar's `ladder_facts`); none
+/// without either.
+pub(super) fn swing_trail(c: &LotCtx<'_>) -> Option<Price> {
+    let facts = c.bar?.ladder?;
+    stock_strategy::playbook::profile::swing_trail_level(facts.daily_higher_low?, facts.daily_atr?)
+}
+
+/// FLOW-1018 §1-7 '프로필' (day): the average plus the round trip a true break-even keeps, up on
+/// the market's tick grid — a stop aligned down from it is still at or over the line
+/// (`true_breakeven_done` then holds); none for a lot that is no playbook lot on this bar.
+fn true_breakeven_level(c: &LotCtx<'_>) -> Option<Price> {
+    let line = c.true_breakeven_line().ok()??;
+    let scale = c.lot.state.avg_price().scale();
+    let exact = Price::new(i64::try_from(line).ok()?, scale).ok()?;
+    stock_data::tick::round_to_market_tick(
+        c.lot.market(),
+        exact,
+        stock_domain::numeric::RoundMode::Up,
+    )
+    .ok()
+}
+
+/// FLOW-1018 §1-7 '프로필' (swing): a strong band broken out of, confirmed — the floor just under
+/// it (`manage/profile.rs` `BandMemory::breakout_floor`), on the lot's scale.
+pub(super) fn band_floor(lot: &super::super::ManagedLot) -> Option<Price> {
+    let scale = lot.state.avg_price().scale();
+    lot.memory
+        .band
+        .as_ref()?
+        .breakout_floor
+        .filter(|floor| floor.scale() == scale)
 }
 
 /// FLOW-1018 §1-7: the TP1 guard's line, `TP1 − ⌈0.3·D⌉` (`playbook::tp1::split_line`) over the

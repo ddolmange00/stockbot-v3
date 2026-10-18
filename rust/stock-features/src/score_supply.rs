@@ -175,26 +175,84 @@ fn story_readings(
     instrument: &str,
     now_ns: i64,
 ) -> StoryReadings {
+    story_readings_on(
+        sources,
+        sources.calendar(market),
+        market,
+        instrument,
+        now_ns,
+    )
+    .0
+}
+
+/// [`story_readings`] on `calendar` (`None` = `CALENDAR_NOT_SUPPLIED`), with the session of the
+/// run read (`None` when no run was read).
+fn story_readings_on(
+    sources: &Sources,
+    calendar: Option<&dyn stock_data::calendar::MarketCalendar>,
+    market: stock_domain::market::MarketId,
+    instrument: &str,
+    now_ns: i64,
+) -> (StoryReadings, Option<NaiveDate>) {
     let run = match sources.story(market, instrument) {
-        None => return StoryReadings::unknown("STORY_NOT_SUPPLIED"),
-        Some(Err(why)) => return StoryReadings::unknown(why.code),
+        None => return (StoryReadings::unknown("STORY_NOT_SUPPLIED"), None),
+        Some(Err(why)) => return (StoryReadings::unknown(why.code), None),
         Some(Ok(run)) => run,
     };
-    let Some(calendar) = sources.calendar(market) else {
-        return StoryReadings::unknown("CALENDAR_NOT_SUPPLIED");
+    let Some(calendar) = calendar else {
+        return (StoryReadings::unknown("CALENDAR_NOT_SUPPLIED"), None);
     };
     let Some(day) = decision_day(calendar, market, now_ns) else {
-        return StoryReadings::unknown("CALENDAR_NOT_SUPPLIED");
+        return (StoryReadings::unknown("CALENDAR_NOT_SUPPLIED"), None);
     };
     if run.session < day.previous_session {
-        return StoryReadings::unknown("STORY_RUN_STALE");
+        return (StoryReadings::unknown("STORY_RUN_STALE"), None);
     }
-    story::readings(market, |field| {
+    let readings = story::readings(market, |field| {
         run.columns
             .get(field)
             .cloned()
             .unwrap_or_else(|| Err("ROW_ABSENT".to_owned()))
-    })
+    });
+    (readings, Some(run.session))
+}
+
+/// A held lot's story (FLOW-1018 §1-7 '구현 10-18 — 프로필': its stock grade and the promotion
+/// read it): the card of `playbook`'s context on `instrument`'s handed `scrin_story` run, read as
+/// an entry's card reads it ([`story_readings`]) on the caller's `calendar` — the host's boot
+/// calendar, the management sources holding none — with every unknown item's cause, and the
+/// session of the run read (`None` when none was: not supplied, unreadable, stale).
+pub fn held_story(
+    sources: &Sources,
+    calendar: &dyn stock_data::calendar::MarketCalendar,
+    market: stock_domain::market::MarketId,
+    instrument: &str,
+    playbook: stock_strategy::playbook::Playbook,
+    now_ns: i64,
+) -> HeldStory {
+    let (readings, session) =
+        story_readings_on(sources, Some(calendar), market, instrument, now_ns);
+    let card = story::story(
+        story::StoryContext::of(playbook),
+        &readings.inputs,
+        &readings.states,
+    );
+    HeldStory {
+        card,
+        causes: readings.causes,
+        session,
+    }
+}
+
+/// [`held_story`]'s answer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeldStory {
+    /// The story card in the lot's context.
+    pub card: story::StoryCard,
+    /// `(item, cause)` of every unknown item.
+    pub causes: Vec<(&'static str, String)>,
+    /// The session the run judged, when one was read.
+    pub session: Option<NaiveDate>,
 }
 
 /// FLOW-1018 §1-4 (T1.4): `instrument`'s `rs_3m_vs_sector_pp` at `now_ns` exactly as

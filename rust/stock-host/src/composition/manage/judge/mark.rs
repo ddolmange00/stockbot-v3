@@ -30,10 +30,10 @@ use stock_position::{ExitReason, PositionPhase, Rule};
 use super::super::{
     Cause, Decision, Grid, HoldReason, InstrumentGates, Judge, ManageError, ManageGates,
     ManageOutput, ManagedLot, Mark, Work, actionable, before_rebase, deadline_passed,
-    fact_event_id, gates_of, hold, note_guard_covers, note_session, observe_focus, reduce,
-    suspect_unrebased, tape_error, withdraw_zone_legs,
+    fact_event_id, gates_of, hold, note_guard_covers, note_session, observation, observe_focus,
+    reduce, suspect_unrebased, tape_error, withdraw_zone_legs,
 };
-use super::effect::{self, Feed, Issuer, Sell, Under};
+use super::effect::{self, Feed, Issuer, Raise, Sell, Under};
 use super::lot::LotCtx;
 use super::memory::{
     exit_state, extended_state, set_exit_state, set_extended_state, set_tp1_state, tp1_state,
@@ -262,7 +262,7 @@ pub(in crate::composition::manage) fn mark_tick(
             tp1_tick(
                 work,
                 lot,
-                (package, &instrument, account),
+                (package, &instrument, account, gates),
                 (mark, price),
                 calendar,
                 now,
@@ -368,10 +368,11 @@ pub(in crate::composition::manage) fn mark_tick(
 fn tp1_tick(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
-    (package, instrument, account): (
+    (package, instrument, account, gates): (
         &super::super::PmPackage,
         &InstrumentGates,
         &super::super::AccountGates,
+        &ManageGates,
     ),
     (mark, price): (&Mark<'_>, DecisionPrice),
     calendar: &dyn MarketCalendar,
@@ -513,6 +514,93 @@ fn tp1_tick(
                         );
                         next = Tp1State::Deferred;
                     }
+                }
+            }
+            Verb::RaiseStop => {
+                // FLOW-1018 §1-7 '구현 10-18 — 프로필' (day): every share's stop to the TP1 line,
+                // raise-only, through the gate's raise rows; a line that cannot be priced waives,
+                // a raise the gate holds is deferred and asked again on the next print (d1line).
+                let line = super::levels::tp1_guard_line(lot)
+                    .and_then(|line| stock_position::policies::align_stop(lot.market(), line).ok())
+                    .filter(|line| line.scale() == lot.state.avg_price().scale() && line.raw() > 0);
+                let Some(to) = line else {
+                    record(
+                        work,
+                        lot,
+                        Tp1Mark::LineUnknown,
+                        "the TP1 line cannot be priced (TP1 less 0.3 D at or under zero, or off \
+                         the lot's grid)"
+                            .to_owned(),
+                    );
+                    next = Tp1State::Waived;
+                    break;
+                };
+                let tp1 = lot
+                    .memory
+                    .tp
+                    .as_ref()
+                    .and_then(|tp| tp.tp1)
+                    .map_or(0, |tp1| tp1.raw());
+                if lot.state.stop().is_some_and(|stop| stop.raw() >= to.raw()) {
+                    record(
+                        work,
+                        lot,
+                        Tp1Mark::LineSet,
+                        format!(
+                            "TP1 {tp1} touched at {}: the stop is at or over the line {} already",
+                            mark.price.raw(),
+                            to.raw()
+                        ),
+                    );
+                    continue;
+                }
+                let under = Under {
+                    gates,
+                    account,
+                    instrument,
+                    session: mark.session,
+                    calendar,
+                    now,
+                    manage_ok: judge.session_ok,
+                    matching_ok: judge.matching_ok,
+                    context: judge.context(),
+                };
+                let raise = Raise {
+                    cause: Cause::Tp1(Tp1Mark::LineSet),
+                    to,
+                    price,
+                    structure_low: None,
+                    facts: vec![fact_event_id(mark.fact).map_err(tape_error)?],
+                    source_seq: mark.delivery_seq,
+                    notes: vec![
+                        stock_runtime::tape::NumericObservation::new(
+                            format!("pm_reason_{}", Tp1Mark::LineSet.code().to_ascii_lowercase()),
+                            1,
+                            0,
+                        )
+                        .map_err(tape_error)?,
+                        observation("pm_level", to)?,
+                    ],
+                };
+                if effect::raise(work, lot, judgment, &raise, &under)? {
+                    record(
+                        work,
+                        lot,
+                        Tp1Mark::LineSet,
+                        format!(
+                            "TP1 {tp1} touched at {}: every share's stop to the line {}",
+                            mark.price.raw(),
+                            to.raw()
+                        ),
+                    );
+                } else {
+                    record(
+                        work,
+                        lot,
+                        Tp1Mark::Deferred,
+                        format!("the gate held the TP1 line's raise to {}", to.raw()),
+                    );
+                    next = Tp1State::Deferred;
                 }
             }
             Verb::WithdrawLegs => {

@@ -347,6 +347,48 @@ pub struct SessionFlow {
     pub side_source: &'static str,
 }
 
+/// One minute of an instrument's trade flow (SB-64 `trade_flow.v1`, the per-second rows of the
+/// minute summed, each second's highest revision knowable at the reading's instant).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlowMinute {
+    /// The minute's start, UTC ns.
+    pub start_ns: i64,
+    /// Buy-initiated volume.
+    pub buy: i64,
+    /// Sell-initiated volume.
+    pub sell: i64,
+    /// Volume without a side.
+    pub other: i64,
+}
+
+/// An instrument's trade flow of the session by minute (FLOW-1018 §1-7 '구현 10-18 — 프로필': a
+/// strong band's CVD confirmation reads the judged bar's minutes), oldest first, with how the rows
+/// read the side (`CCLD_DVSN` — the print's own aggressor code — or `BIVL_ASVL_DELTA`, the US
+/// cumulative-step approximation).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MinuteFlow {
+    /// The minutes with a print.
+    pub minutes: Vec<FlowMinute>,
+    /// The newest row's side source.
+    pub side_source: &'static str,
+}
+
+impl MinuteFlow {
+    /// The buy- and sell-initiated volume of the minutes starting in `[start_ns, end_ns)`.
+    #[must_use]
+    pub fn window(&self, start_ns: i64, end_ns: i64) -> (i64, i64) {
+        self.minutes
+            .iter()
+            .filter(|minute| minute.start_ns >= start_ns && minute.start_ns < end_ns)
+            .fold((0_i64, 0_i64), |(buy, sell), minute| {
+                (
+                    buy.saturating_add(minute.buy),
+                    sell.saturating_add(minute.sell),
+                )
+            })
+    }
+}
+
 /// An instrument's book and flow as its readers answered them: `Err` = the reader's error (its
 /// text — the reading's code is the layer's), `Ok(None)` = no row by then.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -626,6 +668,7 @@ pub struct Sources {
     calendars: HashMap<MarketId, CalendarHandle>,
     kr_list_receipts: Option<Arc<Vec<ListReceipt>>>,
     story: HashMap<(MarketId, String), Result<StoryRun, crate::score_inputs::Missing>>,
+    minute_flow: HashMap<(MarketId, String), Result<Option<MinuteFlow>, String>>,
 }
 
 impl Sources {
@@ -810,6 +853,29 @@ impl Sources {
         self.story.insert((market, instrument.to_owned()), run);
     }
 
+    /// The instrument's trade flow of the session by minute (FLOW-1018 §1-7 '프로필'), as the host's
+    /// flow reader answered it: `Ok(None)` = no row committed today, `Err` = the read failed (its
+    /// text); not handed = not read.
+    pub fn set_minute_flow(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        flow: Result<Option<MinuteFlow>, String>,
+    ) {
+        self.minute_flow
+            .insert((market, instrument.to_owned()), flow);
+    }
+
+    /// The instrument's trade flow by minute as handed; `None` = not handed.
+    #[must_use]
+    pub fn minute_flow(
+        &self,
+        market: MarketId,
+        instrument: &str,
+    ) -> Option<&Result<Option<MinuteFlow>, String>> {
+        self.minute_flow.get(&(market, instrument.to_owned()))
+    }
+
     /// The instrument's story run as handed; `None` = not handed.
     pub(crate) fn story(
         &self,
@@ -928,6 +994,7 @@ impl Sources {
                 .unwrap_or_default(),
             kr_list_receipts: self.kr_list_receipts.clone(),
             story: one(&self.story, &key),
+            minute_flow: one(&self.minute_flow, &key),
         }
     }
 

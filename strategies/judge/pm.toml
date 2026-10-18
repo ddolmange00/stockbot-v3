@@ -18,13 +18,25 @@
 # 6e 10-15) - the S04 factory states no target, and the tape code stays readable for old rows.
 #
 # A raise's tape cause is its row code (the lattice rule); the variant's reason
-# (PM_BREAKEVEN_SUPPORT_CONFIRMED, PM_STRUCTURE_SUPPORT_CONFIRMED, PM_SWING_LOW_M3/M15, PM_EMA10/21,
-# PM_MOM_DAY_LOW) is the level function's,
+# (PM_BREAKEVEN_SUPPORT_CONFIRMED, PM_STRUCTURE_SUPPORT_CONFIRMED, PM_SWING_LOW_M3/M15, PM_SWING_LOW_D1,
+# PM_BREAKEVEN_DAY_STRUCTURE, PM_BREAKEVEN_DAY_SURGE, PM_BAND_BREAKOUT_FLOOR, PM_MOM_DAY_LOW) is the
+# level function's,
 # emitted as pm_reason by the effector.
+
+# FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 2026-10-18 '익절·관리 = 셋업 × 종목 등급별 두 프로필'): a
+# playbook lot's break-even, trail, climax tighten and adds are its profile's (host `profile.rs`:
+# set at its first actionable bar from its setup family x stock grade, day -> swing promotion one
+# way). Day: break-even fast (b8be: the trail lane's confirmed low over the average plus the round
+# trip; b8s: the surge), the trail lane's swing low after TP1 or the surge (b3d - the climax
+# tighten), PB-MOM's own trail from the entry (b3m), no adds. Swing: break-even on support only
+# (b1s_*), the D1 confirmed higher low after TP1 or a true break-even (b3s), the D1 overheat
+# tighten (b6_heat), a strong band broken out of (b9_band), adds under the pyramid guard. The D1
+# average switch (old b2) and the M15 trail after a true break-even (old b3) are retired: one trail
+# a profile. Both profiles: the support-confirmed raise (b1s_*) and PB-MOM's day low (b4).
 
 [table]
 machine = "pm"
-version = "pm.2026-10-18.4"
+version = "pm.2026-10-18.5"
 params = ["rvol_min"]
 events = ["bar"]
 
@@ -99,22 +111,58 @@ when = "playbook_lot AND protected_zone_frozen AND m5_reclaim_protected_failed"
 do = ["emit(protected_zone_failed)"]
 code = "PM_PROTECTED_ZONE_FAILED"
 
+# Day: PB-MOM's own trail from the entry - its M3 swing low, M15 after its first session (the
+# variant's lane, no break-even wait).
 [[row]]
-id = "b2"
+id = "b3m"
 independent = true
 event = "bar"
-when = "playbook_lot AND pb_risk_defined AND pb_switched AND switch_ma_known"
-do = ["raise_stop(d1_ema_switch)", "emit(pm_reason)"]
-code = "STRUCTURE_BREAKEVEN"
-
-[[row]]
-id = "b3"
-independent = true
-event = "bar"
-# FLOW-1018 §1-6 rule 7: the swing trail waits for a true break-even (PB-MOM's M3 trail does not).
-when = "playbook_lot AND pb_risk_defined AND NOT pb_switched AND legs_done AND trail_swing_low_known AND (true_breakeven_done OR pm_variant_mom)"
+when = "playbook_lot AND pb_risk_defined AND profile_day AND pm_variant_mom AND legs_done AND trail_swing_low_known"
 do = ["raise_stop(trail_swing_low)", "emit(pm_reason)"]
 code = "STRUCTURE_BREAKEVEN"
+
+# Day: after TP1 (the whole lot's stop at the TP1 line) or the surge, the trail lane's confirmed
+# swing low lifts every share's stop bar by bar - the climax tighten included (정민님 10-18 '그 뒤
+# 15분봉 높은 저점마다 전량 손절선 바짝').
+[[row]]
+id = "b3d"
+independent = true
+event = "bar"
+when = "playbook_lot AND pb_risk_defined AND profile_day AND legs_done AND day_trail_started AND trail_swing_low_known"
+do = ["raise_stop(trail_swing_low)", "emit(pm_reason)"]
+code = "STRUCTURE_BREAKEVEN"
+
+# Swing: after TP1 (the guard set, or waived) or a true break-even, the D1 confirmed higher low
+# less ceil(0.3 D1 ATR) (STRATEGY §7-1 step 2) - the day's noise never trails a swing.
+[[row]]
+id = "b3s"
+independent = true
+event = "bar"
+when = "playbook_lot AND pb_risk_defined AND profile_swing AND legs_done AND (tp1_guard_or_waived OR true_breakeven_done) AND d1_higher_low_known"
+do = ["raise_stop(d1_hl_less_cushion)", "emit(pm_reason)"]
+code = "STRUCTURE_BREAKEVEN"
+
+# Day: the fast break-even - the trail lane's confirmed swing low at or over the average plus the
+# round trip (정민님 10-18 '장중 고점 구조가 평단+비용 위'): the stop to that line. A stop already
+# there is no raise (compose drops it).
+[[row]]
+id = "b8be"
+independent = true
+event = "bar"
+when = "playbook_lot AND pb_risk_defined AND profile_day AND trail_swing_low_known AND day_structure_over_be"
+do = ["raise_stop(true_breakeven)", "emit(pm_reason)"]
+code = "BREAKEVEN_ARM"
+
+# Day: the surge (the completed trigger close 2 x D1 ATR14 or more over the prior D1 close, latched
+# once a lot by the host) - the break-even first; its third is the exit table's (x13) once the
+# break-even stands.
+[[row]]
+id = "b8s"
+independent = true
+event = "bar"
+when = "playbook_lot AND pb_risk_defined AND profile_day AND day_surge_seen"
+do = ["raise_stop(true_breakeven)", "emit(pm_reason)"]
+code = "BREAKEVEN_ARM"
 
 [[row]]
 id = "b4"
@@ -132,12 +180,24 @@ code = "STRUCTURE_BREAKEVEN"
 id = "b6_heat"
 independent = true
 event = "bar"
-when = "playbook_lot AND pb_risk_defined AND tp1_guard_or_waived AND overheat_known AND (d1_overheated OR wide_up_bars_3)"
+when = "playbook_lot AND pb_risk_defined AND profile_swing AND tp1_guard_or_waived AND overheat_known AND (d1_overheated OR wide_up_bars_3)"
 do = ["raise_stop(overheat_tighten_level)", "emit(pm_reason)"]
 code = "STRUCTURE_BREAKEVEN"
 
+# Swing: a strong band broken out of - settled over it and confirmed (host `observe_band`) - holds
+# the lot with the stop just under the band: floor(lo x (1 - b)) less the entry's cushion,
+# raise-only (정민님 10-18 '돌파 → 스윙 = 보유, 손절을 띠 바로 아래로').
+[[row]]
+id = "b9_band"
+independent = true
+event = "bar"
+when = "playbook_lot AND pb_risk_defined AND profile_swing AND band_breakout_floor_known"
+do = ["raise_stop(band_floor_less_cushion)", "emit(pm_reason)"]
+code = "STRUCTURE_BREAKEVEN"
+
 # A person's lot (HUMAN_MANUAL, lead 10-18) gets none of these adds: the playbook they chose
-# manages it, and only their own add command adds risk to it.
+# manages it, and only their own add command adds risk to it. A day lot adds nothing (FLOW-1018
+# §1-7 '프로필': 단타 = 불타기 없음) - the refusal named.
 # FLOW-1018 §1-7 pyramid guard ('안전할 때만', every playbook add): after TP1 (the guard set, or
 # waived with a true break-even), a pullback since the guard or the last add (a higher confirmed
 # trail low), not overheated (the V4 definition - the playbook exemption is gone), not near the KR
@@ -147,10 +207,10 @@ code = "STRUCTURE_BREAKEVEN"
 id = "b5_pull"
 independent = true
 event = "bar"
-when = "playbook_lot AND NOT human_manual_lot AND pyramid_enabled AND sleeve_swing AND pb_add_pullback_high_break AND rvol_session_ge_min AND pullback_high_broken AND adds_lt_pb_max AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND stop_ge_avg AND add_keeps_average_under_stop AND add_qty_ge_1 AND projected_stop_lt_mark"
+when = "playbook_lot AND NOT human_manual_lot AND pyramid_enabled AND sleeve_swing AND pb_add_pullback_high_break AND rvol_session_ge_min AND pullback_high_broken AND profile_swing AND adds_lt_pb_max AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND stop_ge_avg AND add_keeps_average_under_stop AND add_qty_ge_1 AND projected_stop_lt_mark"
 do = ["ask_add(PM_ADD_PULLBACK_HIGH_BREAK)", "emit(pm_add_trigger)"]
 code = "PYRAMID"
-refusal_codes = { adds_lt_pb_max = "max_adds_reached", stop_ge_avg = "stop_below_average", add_qty_ge_1 = "pyramid_add_qty_below_one", projected_stop_lt_mark = "stop_not_below_price", tp1_guard_or_waived = "pyramid_before_tp1", pullback_since_last_add_or_tp1 = "pyramid_no_pullback", overheat_clear = "overheated", price_clear_of_upper_limit = "pyramid_near_upper_limit", room_over_stop = "pyramid_near_stop", add_keeps_average_under_stop = "pyramid_lifts_average_over_stop" }
+refusal_codes = { profile_swing = "pyramid_day_profile", adds_lt_pb_max = "max_adds_reached", stop_ge_avg = "stop_below_average", add_qty_ge_1 = "pyramid_add_qty_below_one", projected_stop_lt_mark = "stop_not_below_price", tp1_guard_or_waived = "pyramid_before_tp1", pullback_since_last_add_or_tp1 = "pyramid_no_pullback", overheat_clear = "overheated", price_clear_of_upper_limit = "pyramid_near_upper_limit", room_over_stop = "pyramid_near_stop", add_keeps_average_under_stop = "pyramid_lifts_average_over_stop" }
 
 # FLOW-1018 §1-8: a held lot's own breakout signal (its instrument's STRUCTURE.SETUPS fires a
 # breakout-family pair over the lot's lines) is the pullback-rebreak's confirmation - an add under
@@ -160,10 +220,10 @@ refusal_codes = { adds_lt_pb_max = "max_adds_reached", stop_ge_avg = "stop_below
 id = "b5_held_brk"
 independent = true
 event = "bar"
-when = "playbook_lot AND NOT human_manual_lot AND pyramid_enabled AND sleeve_swing AND held_brk_setup_fired AND adds_lt_pb_max AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND stop_ge_avg AND add_keeps_average_under_stop AND add_qty_ge_1 AND projected_stop_lt_mark"
+when = "playbook_lot AND NOT human_manual_lot AND pyramid_enabled AND sleeve_swing AND held_brk_setup_fired AND profile_swing AND adds_lt_pb_max AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND stop_ge_avg AND add_keeps_average_under_stop AND add_qty_ge_1 AND projected_stop_lt_mark"
 do = ["ask_add(PM_ADD_HELD_BREAKOUT_SETUP)", "emit(pm_add_trigger)"]
 code = "PYRAMID"
-refusal_codes = { adds_lt_pb_max = "max_adds_reached", stop_ge_avg = "stop_below_average", add_qty_ge_1 = "pyramid_add_qty_below_one", projected_stop_lt_mark = "stop_not_below_price", tp1_guard_or_waived = "pyramid_before_tp1", pullback_since_last_add_or_tp1 = "pyramid_no_pullback", overheat_clear = "overheated", price_clear_of_upper_limit = "pyramid_near_upper_limit", room_over_stop = "pyramid_near_stop", add_keeps_average_under_stop = "pyramid_lifts_average_over_stop" }
+refusal_codes = { profile_swing = "pyramid_day_profile", adds_lt_pb_max = "max_adds_reached", stop_ge_avg = "stop_below_average", add_qty_ge_1 = "pyramid_add_qty_below_one", projected_stop_lt_mark = "stop_not_below_price", tp1_guard_or_waived = "pyramid_before_tp1", pullback_since_last_add_or_tp1 = "pyramid_no_pullback", overheat_clear = "overheated", price_clear_of_upper_limit = "pyramid_near_upper_limit", room_over_stop = "pyramid_near_stop", add_keeps_average_under_stop = "pyramid_lifts_average_over_stop" }
 
 # FLOW-1018 §1-5 rule 4 (G-10, lead 10-18 decision B): the absorption add - a playbook lot whose
 # third was trimmed on a reduce filing (the trim filled) and whose instrument's absorption reclaim
@@ -177,28 +237,28 @@ refusal_codes = { adds_lt_pb_max = "max_adds_reached", stop_ge_avg = "stop_below
 id = "b7_absorb"
 independent = true
 event = "bar"
-when = "playbook_lot AND NOT human_manual_lot AND held_absorb_fired AND absorb_reclaim_after_trim AND adverse_trim_filled AND NOT absorb_add_taken_for_filing AND adds_lt_pb_max AND absorb_add_price_gt_stop AND absorb_add_within_initial_r"
+when = "playbook_lot AND NOT human_manual_lot AND held_absorb_fired AND absorb_reclaim_after_trim AND adverse_trim_filled AND NOT absorb_add_taken_for_filing AND profile_swing AND adds_lt_pb_max AND absorb_add_price_gt_stop AND absorb_add_within_initial_r"
 do = ["raise_stop(absorb_x_less_cushion)", "ask_add(PM_ADD_ABSORB_RECLAIM)", "emit(pm_add_trigger)"]
 code = "PYRAMID"
-refusal_codes = { adds_lt_pb_max = "max_adds_reached", absorb_add_price_gt_stop = "absorb_add_at_or_under_stop", absorb_add_within_initial_r = "absorb_add_over_initial_r" }
+refusal_codes = { profile_swing = "absorb_add_day_profile", adds_lt_pb_max = "max_adds_reached", absorb_add_price_gt_stop = "absorb_add_at_or_under_stop", absorb_add_within_initial_r = "absorb_add_over_initial_r" }
 
 [[row]]
 id = "b5_mom"
 independent = true
 event = "bar"
-when = "playbook_lot AND NOT human_manual_lot AND pyramid_enabled AND sleeve_swing AND pb_add_new_high_on_volume AND rvol_session_ge_min AND new_high_close AND adds_lt_pb_max AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND stop_ge_avg AND add_keeps_average_under_stop AND add_qty_ge_1 AND projected_stop_lt_mark"
+when = "playbook_lot AND NOT human_manual_lot AND pyramid_enabled AND sleeve_swing AND pb_add_new_high_on_volume AND rvol_session_ge_min AND new_high_close AND profile_swing AND adds_lt_pb_max AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND stop_ge_avg AND add_keeps_average_under_stop AND add_qty_ge_1 AND projected_stop_lt_mark"
 do = ["ask_add(PM_ADD_NEW_HIGH_ON_VOLUME)", "emit(pm_add_trigger)"]
 code = "PYRAMID"
-refusal_codes = { adds_lt_pb_max = "max_adds_reached", stop_ge_avg = "stop_below_average", add_qty_ge_1 = "pyramid_add_qty_below_one", projected_stop_lt_mark = "stop_not_below_price", tp1_guard_or_waived = "pyramid_before_tp1", pullback_since_last_add_or_tp1 = "pyramid_no_pullback", overheat_clear = "overheated", price_clear_of_upper_limit = "pyramid_near_upper_limit", room_over_stop = "pyramid_near_stop", add_keeps_average_under_stop = "pyramid_lifts_average_over_stop" }
+refusal_codes = { profile_swing = "pyramid_day_profile", adds_lt_pb_max = "max_adds_reached", stop_ge_avg = "stop_below_average", add_qty_ge_1 = "pyramid_add_qty_below_one", projected_stop_lt_mark = "stop_not_below_price", tp1_guard_or_waived = "pyramid_before_tp1", pullback_since_last_add_or_tp1 = "pyramid_no_pullback", overheat_clear = "overheated", price_clear_of_upper_limit = "pyramid_near_upper_limit", room_over_stop = "pyramid_near_stop", add_keeps_average_under_stop = "pyramid_lifts_average_over_stop" }
 
 [[row]]
 id = "b5_brk"
 independent = true
 event = "bar"
-when = "playbook_lot AND NOT human_manual_lot AND pyramid_enabled AND sleeve_swing AND pb_add_breakout_pullback_reclaim AND brk_pb_reclaim_ready AND brk_pb_reclaim AND adds_lt_pb_max AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND stop_ge_avg AND add_keeps_average_under_stop AND add_qty_ge_1 AND projected_stop_lt_mark"
+when = "playbook_lot AND NOT human_manual_lot AND pyramid_enabled AND sleeve_swing AND pb_add_breakout_pullback_reclaim AND brk_pb_reclaim_ready AND brk_pb_reclaim AND profile_swing AND adds_lt_pb_max AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND stop_ge_avg AND add_keeps_average_under_stop AND add_qty_ge_1 AND projected_stop_lt_mark"
 do = ["ask_add(PM_ADD_BREAKOUT_PULLBACK_RECLAIM)", "emit(pm_add_trigger)"]
 code = "PYRAMID"
-refusal_codes = { adds_lt_pb_max = "max_adds_reached", stop_ge_avg = "stop_below_average", add_qty_ge_1 = "pyramid_add_qty_below_one", projected_stop_lt_mark = "stop_not_below_price", tp1_guard_or_waived = "pyramid_before_tp1", pullback_since_last_add_or_tp1 = "pyramid_no_pullback", overheat_clear = "overheated", price_clear_of_upper_limit = "pyramid_near_upper_limit", room_over_stop = "pyramid_near_stop", add_keeps_average_under_stop = "pyramid_lifts_average_over_stop" }
+refusal_codes = { profile_swing = "pyramid_day_profile", adds_lt_pb_max = "max_adds_reached", stop_ge_avg = "stop_below_average", add_qty_ge_1 = "pyramid_add_qty_below_one", projected_stop_lt_mark = "stop_not_below_price", tp1_guard_or_waived = "pyramid_before_tp1", pullback_since_last_add_or_tp1 = "pyramid_no_pullback", overheat_clear = "overheated", price_clear_of_upper_limit = "pyramid_near_upper_limit", room_over_stop = "pyramid_near_stop", add_keeps_average_under_stop = "pyramid_lifts_average_over_stop" }
 
 [[row]]
 id = "default"
