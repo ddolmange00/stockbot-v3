@@ -42,8 +42,8 @@
       {
         "code": "PRICE_LEVEL_C10",
         "field": "PRICE_LEVEL",
-        "owed_by": "C10 관심 목록 · T3.7 — 관심 종목의 레벨 계약, 완료봉 확인",
-        "reason": "가격 레벨 알림 — 관심 목록이 생기면 켜짐"
+        "owed_by": "T3.7 — 관심 종목의 레벨 계약, 완료봉 확인(관심 목록 C10 은 있음)",
+        "reason": "가격 레벨 알림 — 관심 종목의 가격 레벨을 정하는 기준이 아직 없음"
       },
       {
         "code": "CANDIDATE_LISTS_T1_3",
@@ -320,6 +320,11 @@
       {
         "blank_reason": null,
         "name": "interest_requests",
+        "status": "OK"
+      },
+      {
+        "blank_reason": null,
+        "name": "interest_list",
         "status": "OK"
       },
       {

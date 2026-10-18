@@ -1,0 +1,77 @@
+{
+  "data": {
+    "answer": null,
+    "answer_blank_reason": {
+      "code": "NOT_APPLICABLE",
+      "text": "요청 결과가 아닌 조회"
+    },
+    "counts": {
+      "KR": 2,
+      "US": 1
+    },
+    "csrf_token": "golden-token",
+    "items": [
+      {
+        "actor": "S-1-5-21-0-0-0-1001",
+        "added_at": "2023-11-14T15:13:20.000000Z",
+        "changed_at": "2023-11-14T17:13:20.000000Z",
+        "market": "KR",
+        "name": null,
+        "name_blank_reason": "종목명 사전에 035720 없음",
+        "note": null,
+        "note_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "메모 없음"
+        },
+        "rank": 1,
+        "row_defects": 0,
+        "symbol": "035720"
+      },
+      {
+        "actor": "S-1-5-21-0-0-0-1001",
+        "added_at": "2023-11-14T14:13:20.000000Z",
+        "changed_at": "2023-11-14T19:13:20.000000Z",
+        "market": "KR",
+        "name": null,
+        "name_blank_reason": "종목명 사전에 000660 없음",
+        "note": "HBM 공급",
+        "rank": 2,
+        "row_defects": 0,
+        "symbol": "000660"
+      },
+      {
+        "actor": "S-1-5-21-0-0-0-1001",
+        "added_at": "2023-11-14T16:13:20.000000Z",
+        "changed_at": "2023-11-14T16:13:20.000000Z",
+        "market": "US",
+        "name": null,
+        "name_blank_reason": "종목명 사전에 MSFT 없음",
+        "note": "클라우드 실적",
+        "rank": 1,
+        "row_defects": 0,
+        "symbol": "MSFT"
+      }
+    ],
+    "ledger": {
+      "blank_reason": null,
+      "status": "OK"
+    },
+    "limits": {
+      "active_max": 200,
+      "note_max_chars": 200,
+      "rate_max": 30,
+      "rate_window_ms": 60000,
+      "retain_days": 90,
+      "row_cap": 20000
+    },
+    "row_defects": []
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "desk_interest",
+      "path": "data/state/desk_interest.sqlite",
+      "status": "OK"
+    }
+  ]
+}
