@@ -35,7 +35,7 @@
 //! | | `SCENARIO_REVISED` | `runner_observations.v1` `SCENARIO_V2` rows of a revision (`detail` ` revision=`, `composition/runner.rs` — `candidate_scenario_history` keeps no instant) |
 //! | | `LIST_WATCH_ADDED` · `LIST_PROMOTED` · `LIST_DEMOTED` · `LIST_DROPPED` | the runner's watch / candidate list moves (`runtime.sqlite` `runner_candidate_list_events`, `runner_candidate_list_event.v1`, T1.3b) at the publication that saw them (`at_basis = LIST_PUBLISHED`) — "Decisions and list moves" below |
 //! | ④ `INTEREST` | `FILING` | a rule-read filing (`title_kept` · `sec_kept`) of an open candidate's symbol, one the owner asked about in the analysis / report queues' window (`analysis_request::WINDOW_HOURS`, the `interest-symbols` rule) or one in the owner's interest list (C10, [`super::super::interest_list`]), not held |
-//! | | `NEWS_TONE` | the news verdict of the same symbols moving (호재 · 악재 · 중립 — the headlines' tone counts of the recent days, `stock_analysis::news_tone` rule `news-tone.2026-10-18.1`), from the lake's news list (`company_news.v1`) — "News tone" below |
+//! | | `NEWS_TONE` | the news verdict of the same symbols moving (호재 · 악재 · 중립 — the headlines' tone counts of the recent days, `stock_analysis::news_tone`, its rule `news_tone::RULE`), from the lake's news list (`company_news.v1`) — "News tone" below |
 //!
 //! The owner's interest list (C10, the desk's own ledger) adds its symbols to ④; a ledger that
 //! does not read adds none and says so in the `interest_list` source line.
@@ -55,7 +55,7 @@
 //! # News tone (②④, 정민님 2026-10-18 ② — news by content, not by count)
 //!
 //! A held or ④ symbol's news verdict is the company analysis' own (`news_activity.tone`, the news tab's
-//! line): its headlines read by `stock_analysis::news_tone` (rule `news-tone.2026-10-18.1`; the
+//! line): its headlines read by `stock_analysis::news_tone` (its rule `news_tone::RULE`; the
 //! word lists are a first edition, their precision on labelled headlines not measured `[U]`),
 //! counted over the [`NEWS_RECENT_DAYS`] completed days before the newest complete news read
 //! (`story_inputs::news_tone`'s recent window, its coverage rule — a day no read covered leaves
