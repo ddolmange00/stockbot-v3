@@ -1447,7 +1447,11 @@ fn news_rows_joined<'r>(
 /// item keys): the analysis' `news_activity.items` (key · tone · terms) looked up in
 /// `company_news.v1` KR's rows of the instrument still inside the 21-day window at `now_ns`
 /// (`stock_analysis::company_news::kr_expired`), newest first — as news rows for
-/// [`news_rows_joined`] (`source_revision` = the item key, so each id is the item's).
+/// [`news_rows_joined`] (`source_revision` = the item key, so each id is the item's). Only the
+/// headlines about the company searched are shown (`stock_analysis::news_relevance`, the company
+/// analysis' own rule and listed-name dictionary — [`kr_listed_names`]): an analysis made before
+/// that rule judged every raw item of the name search; the ones left out are counted
+/// (`not_about`), never shown as this company's news.
 pub fn kr_news_view(
     root: &Path,
     inst: &Instrument,
@@ -1490,7 +1494,23 @@ pub fn kr_news_view(
         &months.into_iter().collect::<Vec<_>>(),
     )
     .map_err(|error| format!("최근 21일 뉴스 수집분을 읽지 못함 — {error}"))?;
+    // The analysis' own dictionary; unreadable = the rule's fallback mode (noun particles), said.
+    let fallback = stock_analysis::news_relevance::ListedNames::default();
+    let listed = kr_listed_names(&lake, now_ns);
+    let (names, relevance_fallback) = match &listed {
+        Ok(names) if !names.is_empty() => (names.as_ref(), None),
+        Ok(_) => (
+            &fallback,
+            Some("상장 종목 이름 사전이 비어 있음(instrument_reference KR 행 없음)".to_string()),
+        ),
+        Err(error) => (
+            &fallback,
+            Some(format!("상장 종목 이름 사전을 읽지 못함 — {error}")),
+        ),
+    };
+    let mut relevance = stock_analysis::news_relevance::Relevance::new(names);
     let mut out = Vec::new();
+    let mut not_about = 0;
     let mut seen = std::collections::HashSet::new();
     for row in rows {
         if row.row_kind != ITEM || kr_expired(&row, now_ns) || !seen.insert(row.item_key.clone()) {
@@ -1499,6 +1519,10 @@ pub fn kr_news_view(
         let Some(item) = wanted.get(row.item_key.as_str()) else {
             continue;
         };
+        if !relevance.kept(&row) {
+            not_about += 1;
+            continue;
+        }
         let mut m = Map::new();
         m.insert("title".into(), json!(row.headline));
         m.insert(
@@ -1521,6 +1545,12 @@ pub fn kr_news_view(
         out.push(m);
     }
     if out.is_empty() {
+        if not_about > 0 {
+            return Err(format!(
+                "이 분석이 판정한 기사 {}건 중 최근 21일 수집분에 있는 {not_about}건이 모두 이 회사 기사가 아님(관련도 규칙 — 목록 기사 · 다른 회사 이름) — 다시 분석하면 관련 기사만 판정",
+                wanted.len()
+            ));
+        }
         return Err(format!(
             "이 분석이 판정한 기사 {}건의 제목이 최근 21일 수집분에 없음 — 21일이 지나 지웠거나(네이버 약관) 아직 수집 전",
             wanted.len()
@@ -1529,7 +1559,57 @@ pub fn kr_news_view(
     Ok(crate::surface_http::refdata::KrNewsView {
         rows: out,
         judged: wanted.len(),
+        not_about,
+        relevance_fallback,
     })
+}
+
+/// The listed-name dictionary of `stock_analysis::news_relevance` — the company analysis' own
+/// (`ListedNames::from_references` over the KR `instrument_reference` months of today, KST, by
+/// `now_ns`) — held process-wide for the set of committed partitions it read: a KR news view asks
+/// on every request and those partitions are tens of MB (2026-10: 25 MB).
+fn kr_listed_names(
+    lake: &Path,
+    now_ns: i64,
+) -> Result<std::sync::Arc<stock_analysis::news_relevance::ListedNames>, String> {
+    type Key = (std::path::PathBuf, Vec<(String, Option<u64>)>);
+    type Held = Option<(
+        Key,
+        std::sync::Arc<stock_analysis::news_relevance::ListedNames>,
+    )>;
+    static HELD: std::sync::Mutex<Held> = std::sync::Mutex::new(None);
+    let today = stock_data::calendar::local_datetime(
+        now_ns,
+        stock_data::calendar::market_tz(stock_domain::market::MarketId::Kr),
+    )
+    .date_naive();
+    let day = stock_analysis::time::date32(today);
+    let months = stock_analysis::compute::reference_months(day, day);
+    let dir = lake
+        .join(stock_lake::analysis_schema::INSTRUMENT_REFERENCE_DATASET)
+        .join("market=KR");
+    let mut generations = Vec::new();
+    for month in &months {
+        let generation = stock_lake::layout::read_current(&dir.join(format!("period={month}")))
+            .map_err(|error| format!("instrument_reference KR {month}: {error}"))?;
+        generations.push((month.clone(), generation));
+    }
+    let key = (lake.to_path_buf(), generations);
+    let mut held = HELD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((at, names)) = held.as_ref()
+        && *at == key
+    {
+        return Ok(names.clone());
+    }
+    let rows = stock_analysis::compute::read_references(lake, "KR", &months)
+        .map_err(|error| format!("instrument_reference KR: {error}"))?;
+    let names = std::sync::Arc::new(
+        stock_analysis::news_relevance::ListedNames::from_references(&rows, now_ns),
+    );
+    *held = Some((key, names.clone()));
+    Ok(names)
 }
 
 fn identity_json(doc: &Doc<'_>) -> Value {
@@ -2326,8 +2406,23 @@ pub fn body_joined(
                 } else {
                     String::new()
                 };
+                // Judged headlines left out as not about the company (an analysis older than the
+                // relevance rule), and the rule's fallback mode when the dictionary was not read.
+                let not_about = if view.not_about > 0 {
+                    format!(
+                        "그중 {}건은 이 회사 기사가 아니라 뺌(관련도 규칙 — 목록 기사 · 다른 회사 이름; 이 규칙 전에 만든 분석은 다시 분석하면 관련 기사만 판정) — ",
+                        view.not_about
+                    )
+                } else {
+                    String::new()
+                };
+                let fallback = view
+                    .relevance_fallback
+                    .as_ref()
+                    .map(|why| format!("관련도는 조사 규칙으로만 판정({why}) — "))
+                    .unwrap_or_default();
                 n["note"] = json!(format!(
-                    "{found}제목은 볼 때 최근 21일 수집분에서 읽음 — 분석에는 기사를 남기지 않음(네이버 약관), 호재 · 악재 수는 위 판정 줄"
+                    "{found}{not_about}{fallback}제목은 볼 때 최근 21일 수집분에서 읽음 — 분석에는 기사를 남기지 않음(네이버 약관), 호재 · 악재 수는 위 판정 줄"
                 ));
             }
             let activity = doc.block("news_activity", "news");
@@ -3864,5 +3959,26 @@ fn comparison_reason(part: &str, direction: &str, row: &Map<String, Value>, key:
             ),
         },
         _ => unexplained("지표 비교", key),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The KR news view's listed-name dictionary: a lake without `instrument_reference` KR is an
+    /// empty dictionary (the view then states the rule's fallback mode), and the same committed
+    /// partitions are read once per process.
+    #[test]
+    fn kr_listed_names_are_read_once_per_committed_partitions() {
+        let lake = std::env::temp_dir().join(format!(
+            "stock-host-kr-listed-names-{}-none",
+            std::process::id()
+        ));
+        let now_ns = 1_792_000_000_000_000_000;
+        let first = kr_listed_names(&lake, now_ns).expect("an absent lake reads as no partition");
+        assert!(first.is_empty());
+        let second = kr_listed_names(&lake, now_ns).expect("held");
+        assert!(std::sync::Arc::ptr_eq(&first, &second));
     }
 }
