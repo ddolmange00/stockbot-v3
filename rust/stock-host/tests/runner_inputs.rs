@@ -1271,7 +1271,7 @@ fn a_polled_warn_filing_freezes_the_lot_and_never_exits() {
         SESSION,
         at,
     )];
-    let (source, hit) = memo
+    let (source, hit, others) = memo
         .freeze_trigger(
             "lot-1",
             None,
@@ -1284,6 +1284,7 @@ fn a_polled_warn_filing_freezes_the_lot_and_never_exits() {
         )
         .expect("the 유증 freezes");
     assert_eq!(source, POLL_SOURCE);
+    assert!(others.is_empty(), "one filing freezes: {others:?}");
     assert_eq!(hit.classification.category, "rights_issue");
     let (exit, freeze) = layer_verdicts(
         MarketId::Kr,
