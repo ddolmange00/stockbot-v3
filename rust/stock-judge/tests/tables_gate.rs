@@ -491,6 +491,66 @@ fn a_held_lots_add_of_a_stock_turned_junk_holds() {
     }
 }
 
+/// FLOW-1018 §1-9 (lead 10-18, the g17 Toss line): a held lot's planned buy — a ladder leg, the
+/// main entry — beside its pair's working sell waits for the sell (g17t, `hold(EXIT_WORKING)`)
+/// on a venue that refuses the pair's buy then (Toss, 409); on a venue that takes both it goes on,
+/// and with no sell working nothing holds it.
+///
+/// | # | request | sell working | venue refuses | row |
+/// |---|---|---|---|---|
+/// | 0 | A leg | T | T | g17t: EXIT_WORKING |
+/// | 1 | A leg | T | F | not g17t, not g17 |
+/// | 2 | A leg | F | T | not g17t |
+#[test]
+fn a_planned_buy_beside_a_working_sell_waits_on_a_venue_that_refuses_both() {
+    let catalogue = catalogue();
+    let gate = Table::<Gate>::load(GATE, &catalogue, &Spelled).expect("gate");
+    let subjects = (0..3)
+        .map(|_| Subject {
+            state: GateState::Requested,
+            event: Some("request".to_owned()),
+        })
+        .collect::<Vec<_>>();
+    let all = |code: &str| codes(&[Some(code), Some(code), Some(code)]);
+    let columns = vec![
+        // Held open lots in a session whose every earlier gate passes (as the junk test above).
+        ("lot_open_or_reducing", pattern("TTT")),
+        ("session_regular", pattern("TTT")),
+        ("session_known", pattern("TTT")),
+        ("add_window_open", pattern("TTT")),
+        ("manage_window", pattern("TTT")),
+        ("matching_window", pattern("TTT")),
+        ("decision_data_actionable", pattern("TTT")),
+        ("market_event_age_ns", Column::Number(vec![num(1); 3])),
+        ("market_stale_ns", Column::Number(vec![num(900); 3])),
+        ("truth_state", all("MATCHED")),
+        ("quote_state", all("USABLE")),
+        ("vi_state", all("CLEAR")),
+        ("disclosure_gate", all("CLEAR")),
+        ("class_add", pattern("TTT")),
+        ("class_pyramid", pattern("FFF")),
+        ("class_raise", pattern("FFF")),
+        ("class_discretionary", pattern("FFF")),
+        ("class_protective", pattern("FFF")),
+        ("class_reduce", pattern("FFF")),
+        ("class_entry", pattern("FFF")),
+        ("sell_working", pattern("TTF")),
+        ("venue_refuses_buy_beside_sell", pattern("TFT")),
+    ];
+    let input = MatrixInput {
+        columns: ColumnInput::new(3, columns).expect("columns"),
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &gate.predicates()).expect("atoms");
+    let out = decide_batch(&gate, &subjects, &atoms).expect("decided");
+    assert_eq!(chain_row(&out[0]), "g17t");
+    assert_eq!(decision_actions(&out[0]), ["Hold(EXIT_WORKING)"]);
+    for (i, decided) in out.iter().enumerate().skip(1) {
+        assert_ne!(chain_row(decided), "g17t", "subject {i}");
+        assert_ne!(chain_row(decided), "g17", "subject {i}");
+    }
+}
+
 /// The draft's standing first (plan.rs standing, gate 1; plan_starters 1-2):
 ///
 /// | # | request | state | facts | row |

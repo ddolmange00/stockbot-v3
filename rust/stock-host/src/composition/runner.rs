@@ -14689,6 +14689,9 @@ impl Runner {
                     // ⑦: KIS 모의투자 takes no after-hours order (lead 6e
                     // 2026-10-14); the Shadow venue prices the extended tape.
                     extended_orders: read.is_shadow(),
+                    // FLOW-1018 §1-9: every real-money venue is Toss (`toss_venue::TossLiveVenue`),
+                    // which refuses a buy of a pair beside a working sell of it (409).
+                    opposite_buy_refused: read.mode.is_real_money(),
                     live_caps: read.policy.live_caps.clone(),
                 },
             );

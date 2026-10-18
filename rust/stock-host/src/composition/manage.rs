@@ -1687,6 +1687,11 @@ pub struct AccountGates {
     /// stated, and arms the protection deadline the next regular session
     /// answers.
     pub extended_orders: bool,
+    /// FLOW-1018 §1-9 (lead 10-18): the account's venue refuses a buy of a pair while a sell of
+    /// it works — Toss (`409 opposite-pending-order-exists`), the venue of every live account;
+    /// the Shadow venue and KIS take both. A held lot's planned ladder leg or main entry then
+    /// waits for the sell to end (gate `g17t`) instead of being refused at the venue.
+    pub opposite_buy_refused: bool,
     /// A live account's declared order caps as the tick found them
     /// ([`super::plan::LiveCaps`]): every add is held to them ([`live_add_room`]); `None` for
     /// every other account.

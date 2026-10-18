@@ -44,7 +44,7 @@
 
 [table]
 machine = "gate"
-version = "gate.2026-10-18.5"
+version = "gate.2026-10-19.1"
 events = ["request", "entry_rejected"]
 params = ["market_stale_ns"]
 classes = ["class_protective", "class_discretionary", "class_reduce", "class_raise", "class_add", "class_pyramid", "class_entry", "class_starter"]
@@ -757,6 +757,18 @@ event = "request"
 when = "class_discretionary AND human_buy_working"
 do = ["hold(HUMAN_BUY_WORKING)"]
 code = "HUMAN_BUY_WORKING"
+
+# A planned buy of a held lot - a ladder leg, the main entry - beside its pair's working sell on a
+# venue that refuses the pair's buy then (Toss: 409 opposite-pending-order-exists; every live
+# venue is Toss - FLOW-1018 §1-9, lead 10-18): it waits for the sell to end as the pyramid add
+# does (g17) instead of being refused at the venue; on a venue that takes both (Shadow, KIS) it
+# goes. The sell is never touched for it.
+[[row]]
+id = "g17t"
+event = "request"
+when = "class_add AND NOT class_pyramid AND sell_working AND venue_refuses_buy_beside_sell"
+do = ["hold(EXIT_WORKING)"]
+code = "EXIT_WORKING"
 
 # Any other request waits for the working sell. A person's take-profit touch order works only
 # while the bid touches its line (STAGE-BOUNDARIES §9-3, audit #5 HIGH-2), so nothing waits
