@@ -467,6 +467,12 @@ pub const fn entry_code(state: EntryState) -> &'static str {
 mod tests {
     use super::*;
 
+    /// One expected move: the candidate, the kind, `from>to`, the reason.
+    type Move = (&'static str, &'static str, &'static str, &'static str);
+
+    /// One display pass: its instant, the pass, the moves it makes.
+    type Step = (i64, ListsPass, Vec<Move>);
+
     fn member(id: &str, list: List, why: &'static str) -> Member {
         Member {
             candidate_id: id.to_owned(),
@@ -505,7 +511,7 @@ mod tests {
     #[test]
     fn the_lists_move_on_the_entry_and_the_session_and_say_why() {
         let mut shown = BTreeMap::new();
-        let steps: [(i64, ListsPass, Vec<(&str, &str, &str, &str)>); 5] = [
+        let steps: [Step; 5] = [
             (
                 100,
                 ListsPass {
