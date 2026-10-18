@@ -1223,15 +1223,9 @@ fn sec_form4(args: impl Iterator<Item = String>) -> ExitCode {
         eprintln!("--env-file required; {USAGE}");
         return ExitCode::from(1);
     };
-    // The User-Agent is read by name and goes into the requests only — no line carries it.
-    let Ok(file) = stock_stream::config::EnvFile::read(&env_file) else {
-        return source_error("SEC_ENV_FILE_UNREADABLE");
-    };
-    let Some(user_agent) = file
-        .get("SEC_USER_AGENT")
-        .map(str::trim)
-        .filter(|ua| !ua.is_empty() && !ua.contains(['\r', '\n']))
-    else {
+    // The User-Agent is read by name — the env file's, else this process's, as every other SEC
+    // reader ([`sec_user_agent`]) — and goes into the requests only: no line carries it.
+    let Some(user_agent) = sec_user_agent(Some(&env_file)) else {
         return source_error("SEC_USER_AGENT_MISSING");
     };
     let runtime = match runtime() {
@@ -1248,7 +1242,7 @@ fn sec_form4(args: impl Iterator<Item = String>) -> ExitCode {
     match runtime.block_on(run(
         &lake,
         &client,
-        user_agent,
+        &user_agent,
         &throttle,
         &filers,
         &held,
@@ -1911,15 +1905,9 @@ fn sec_10k(mut args: impl Iterator<Item = String>) -> ExitCode {
         eprintln!("--env-file required; {USAGE}");
         return ExitCode::from(1);
     };
-    // The User-Agent is read by name and goes into the requests only — no line carries it.
-    let Ok(file) = stock_stream::config::EnvFile::read(&env_file) else {
-        return source_error("SEC_ENV_FILE_UNREADABLE");
-    };
-    let Some(user_agent) = file
-        .get("SEC_USER_AGENT")
-        .map(str::trim)
-        .filter(|ua| !ua.is_empty() && !ua.contains(['\r', '\n']))
-    else {
+    // The User-Agent is read by name — the env file's, else this process's, as every other SEC
+    // reader ([`sec_user_agent`]) — and goes into the requests only: no line carries it.
+    let Some(user_agent) = sec_user_agent(Some(&env_file)) else {
         return source_error("SEC_USER_AGENT_MISSING");
     };
     let runtime = match runtime() {
@@ -1936,7 +1924,7 @@ fn sec_10k(mut args: impl Iterator<Item = String>) -> ExitCode {
     match runtime.block_on(run(
         &lake,
         &client,
-        user_agent,
+        &user_agent,
         &throttle,
         &filers,
         !all,
@@ -3695,14 +3683,29 @@ fn sec_documents(mut args: impl Iterator<Item = String>) -> ExitCode {
     }
 }
 
+/// The name the SEC User-Agent is read by.
+const SEC_AGENT_NAME: &str = "SEC_USER_AGENT";
+
 /// The SEC User-Agent: the env file's when it has one, else this process's (a user environment
-/// variable on the desk PC, as the Python open_data wrapper reads it) — never printed.
+/// variable on the desk PC, as the Python open_data wrapper reads it) — never printed. Every SEC
+/// reader takes it here (`sec-form4` and `sec-10k` read the env file alone until 2026-10-19, so a
+/// User-Agent kept in the user environment stopped them with `SEC_USER_AGENT_MISSING`).
 fn sec_user_agent(env_file: Option<&PathBuf>) -> Option<String> {
+    sec_user_agent_from(env_file, |name| std::env::var(name).ok())
+}
+
+/// [`sec_user_agent`] over a given process-environment lookup (the tests' seam). The env file is
+/// read for this one name alone ([`stock_stream::config::EnvFile::read_only`]): no other value of
+/// the file — the data jobs pass `env\trade.env` — is parsed into this process.
+fn sec_user_agent_from(
+    env_file: Option<&PathBuf>,
+    process: impl FnOnce(&str) -> Option<String>,
+) -> Option<String> {
     let from_file = env_file
-        .and_then(|path| stock_stream::config::EnvFile::read(path).ok())
-        .and_then(|file| file.get("SEC_USER_AGENT").map(str::to_string));
+        .and_then(|path| stock_stream::config::EnvFile::read_only(path, &[SEC_AGENT_NAME]).ok())
+        .and_then(|file| file.get(SEC_AGENT_NAME).map(str::to_string));
     from_file
-        .or_else(|| std::env::var("SEC_USER_AGENT").ok())
+        .or_else(|| process(SEC_AGENT_NAME))
         .map(|ua| ua.trim().to_string())
         .filter(|ua| !ua.is_empty() && !ua.contains(['\r', '\n']))
 }
@@ -3880,4 +3883,73 @@ fn sec_ftd(mut args: impl Iterator<Item = String>) -> ExitCode {
         })
     );
     ExitCode::from(report.exit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An env file under the temporary directory, removed when dropped.
+    struct EnvFixture(PathBuf);
+
+    impl EnvFixture {
+        fn new(name: &str, text: &str) -> EnvFixture {
+            let path = std::env::temp_dir().join(format!(
+                "stock-filings-{name}-{}-{}.env",
+                std::process::id(),
+                now_ns()
+            ));
+            std::fs::write(&path, text).expect("write the fixture env file");
+            EnvFixture(path)
+        }
+    }
+
+    impl Drop for EnvFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_user_agent_falls_back_to_the_process_environment() {
+        // The data jobs' env file without the name (the desk PC keeps it in the user environment):
+        // sec-form4 / sec-10k read it from the process, as the other SEC readers do.
+        let env = EnvFixture::new("ua-absent", "DART_API_KEY=k\nKIS_QUOTE_APP_KEY=q\n");
+        let asked = std::cell::RefCell::new(Vec::new());
+        let agent = sec_user_agent_from(Some(&env.0), |name| {
+            asked.borrow_mut().push(name.to_owned());
+            Some("  Stockbot ops ops@example.com ".to_owned())
+        });
+        assert_eq!(agent.as_deref(), Some("Stockbot ops ops@example.com"));
+        assert_eq!(asked.into_inner(), vec![SEC_AGENT_NAME.to_owned()]);
+        // No env file at all, and an env file that cannot be read: the process's too.
+        assert_eq!(
+            sec_user_agent_from(None, |_| Some("A a@example.com".to_owned())).as_deref(),
+            Some("A a@example.com")
+        );
+        let missing = std::env::temp_dir().join("stock-filings-no-such-file.env");
+        assert_eq!(
+            sec_user_agent_from(Some(&missing), |_| Some("B b@example.com".to_owned())).as_deref(),
+            Some("B b@example.com")
+        );
+    }
+
+    #[test]
+    fn the_env_file_user_agent_comes_first_and_a_bad_one_is_refused() {
+        let env = EnvFixture::new("ua-present", "SEC_USER_AGENT=File f@example.com\n");
+        assert_eq!(
+            sec_user_agent_from(Some(&env.0), |_| Some("Process p@example.com".to_owned()))
+                .as_deref(),
+            Some("File f@example.com")
+        );
+        // Neither place has it; a blank value is none.
+        let empty = EnvFixture::new("ua-empty", "DART_API_KEY=k\n");
+        assert_eq!(sec_user_agent_from(Some(&empty.0), |_| None), None);
+        assert_eq!(sec_user_agent_from(None, |_| Some("   ".to_owned())), None);
+        // A line break would split the request header: refused.
+        assert_eq!(
+            sec_user_agent_from(None, |_| Some("A\r\nX: y".to_owned())),
+            None
+        );
+    }
 }
