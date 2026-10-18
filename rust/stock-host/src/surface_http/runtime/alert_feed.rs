@@ -32,12 +32,23 @@
 //! | ③ `CANDIDATE` | `CANDIDATE_ARMED` | the arm link `CANDIDATE_TRANSITION:entry-arm:<candidate>@<ns>` (`composition/scan.rs` "Tape links") |
 //! | | `CANDIDATE_DROPPED` | `candidate_record` closed for `THESIS_INVALIDATED` · `STRUCTURE_LOST` · `HORIZON_EXPIRED` · `EVIDENCE_STALE` · `GRADE_DEMOTED` (`LOT_CLOSED` and `SUPERSEDED` are not drops) |
 //! | | `SCENARIO_REVISED` | `runner_observations.v1` `SCENARIO_V2` rows of a revision (`detail` ` revision=`, `composition/runner.rs` — `candidate_scenario_history` keeps no instant) |
+//! | | `LIST_WATCH_ADDED` · `LIST_PROMOTED` · `LIST_DEMOTED` · `LIST_DROPPED` | the runner's watch / candidate list moves (`runtime.sqlite` `runner_candidate_list_events`, `runner_candidate_list_event.v1`, T1.3b) at the publication that saw them (`at_basis = LIST_PUBLISHED`) — "Decisions and list moves" below |
 //! | ④ `INTEREST` | `FILING` | a rule-read filing (`title_kept` · `sec_kept`) of an open candidate's symbol, one the owner asked about in the analysis / report queues' window (`analysis_request::WINDOW_HOURS`, the `interest-symbols` rule) or one in the owner's interest list (C10, [`super::super::interest_list`]), not held |
 //!
-//! ③ reads the runner's own candidate records until T1.3's registry `runner_candidate_lists.v1`
-//! is merged; its transitions then replace [`candidate_rows`] (the gap `CANDIDATE_LISTS_T1_3`
-//! says so). The owner's interest list (C10, the desk's own ledger) adds its symbols to ④; a ledger
-//! that does not read adds none and says so in the `interest_list` source line.
+//! The owner's interest list (C10, the desk's own ledger) adds its symbols to ④; a ledger that
+//! does not read adds none and says so in the `interest_list` source line.
+//!
+//! # Decisions and list moves (③, lead decision 2026-10-18 (A))
+//!
+//! ③ keeps the runner's decision facts at their decision instant — the arm link, the candidate's
+//! close ([`candidate_rows`]) — and adds the list moves the runner publishes ([`list_move_rows`]):
+//! a candidate put on the watch list, promoted to the candidate list, moved back to watch, or off
+//! both, each at the publication instant that saw it (a publication every minute, so up to a
+//! minute after the decision — `at_basis` says which clock a row is on). A move that *is* a
+//! decision row already shown — a promotion of a candidate whose arm is a row, a drop of one whose
+//! close is a row, within [`FOLD_WINDOW_NS`] — is not a second alert: it is folded into that row
+//! (its `detail` names the move) and counted in the `candidate_lists` source line. A drop because the lot
+//! opened is not a drop (the position's own alerts follow it).
 //!
 //! # Fold, tiers, order
 //!
@@ -199,13 +210,21 @@ pub enum Kind {
     CandidateDropped,
     /// A waiting candidate's scenario was revised.
     ScenarioRevised,
+    /// The runner put a candidate on its watch list.
+    ListWatchAdded,
+    /// The runner promoted a candidate to today's candidate list.
+    ListPromoted,
+    /// The runner moved a candidate back to the watch list.
+    ListDemoted,
+    /// The runner took a candidate off both lists (not a lot opened).
+    ListDropped,
     /// A rule-read filing of an interest symbol.
     Filing,
 }
 
 impl Kind {
     /// Every kind, in tier order.
-    pub const ALL: [Kind; 17] = [
+    pub const ALL: [Kind; 21] = [
         Kind::NearStop,
         Kind::NearStopCleared,
         Kind::ProtectiveSellPlaced,
@@ -222,6 +241,10 @@ impl Kind {
         Kind::CandidateArmed,
         Kind::CandidateDropped,
         Kind::ScenarioRevised,
+        Kind::ListWatchAdded,
+        Kind::ListPromoted,
+        Kind::ListDemoted,
+        Kind::ListDropped,
         Kind::Filing,
     ];
 
@@ -244,6 +267,10 @@ impl Kind {
             Kind::CandidateArmed => "CANDIDATE_ARMED",
             Kind::CandidateDropped => "CANDIDATE_DROPPED",
             Kind::ScenarioRevised => "SCENARIO_REVISED",
+            Kind::ListWatchAdded => "LIST_WATCH_ADDED",
+            Kind::ListPromoted => "LIST_PROMOTED",
+            Kind::ListDemoted => "LIST_DEMOTED",
+            Kind::ListDropped => "LIST_DROPPED",
             Kind::Filing => "FILING",
         }
     }
@@ -264,9 +291,13 @@ impl Kind {
             | Kind::EarningsD1
             | Kind::LotRebased
             | Kind::SellFilled => Tier::HoldingEvent,
-            Kind::CandidateArmed | Kind::CandidateDropped | Kind::ScenarioRevised => {
-                Tier::Candidate
-            }
+            Kind::CandidateArmed
+            | Kind::CandidateDropped
+            | Kind::ScenarioRevised
+            | Kind::ListWatchAdded
+            | Kind::ListPromoted
+            | Kind::ListDemoted
+            | Kind::ListDropped => Tier::Candidate,
             Kind::Filing => Tier::Interest,
         }
     }
@@ -294,6 +325,9 @@ pub const AT_BID_OBSERVED: &str = "BID_OBSERVED";
 pub const AT_FILING_ACCEPTED: &str = "FILING_ACCEPTED";
 /// The start of the day before the scheduled date (market-local).
 pub const AT_SCHEDULE_DAY: &str = "SCHEDULE_DAY";
+/// The runner's list publication that saw the move (every minute — up to a minute after the
+/// decision, `composition/candidate_lists.rs` `LISTS_INTERVAL_NS`).
+pub const AT_LIST_PUBLISHED: &str = "LIST_PUBLISHED";
 
 /// Where a row's drawer is on the desk.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -866,13 +900,14 @@ fn runner_rows(
     }
 
     candidate_rows(&tx, instruments, market, since, &mut out)?;
+    list_move_rows(&tx, instruments, market, since, &mut out)?;
     tx.finish()?;
     out.lines.push(source_line("runtime_records", "OK", None));
     Ok(out)
 }
 
-/// ③ from the runner's candidate records and arm links. When T1.3's registry
-/// (`runner_candidate_lists.v1`) is merged its list transitions replace this read.
+/// ③'s decision rows: the runner's arm links and candidate closes, at their decision instants
+/// (module doc, "Decisions and list moves").
 fn candidate_rows(
     tx: &Connection,
     instruments: &InstrumentMap,
@@ -967,6 +1002,132 @@ fn candidate_rows(
             detail: None,
         });
     }
+    Ok(())
+}
+
+/// Folds a list move into the decision row it is (the arm of a promotion, the close of a drop —
+/// the same candidate within [`FOLD_WINDOW_NS`]): `note` joins that row's `detail`. `false` = no
+/// such row, the move is a row of its own.
+fn fold_into_decision(
+    rows: &mut [Row],
+    kind: Kind,
+    candidate: &str,
+    at_ns: i64,
+    note: &str,
+) -> bool {
+    let twin = match kind {
+        Kind::ListPromoted => Kind::CandidateArmed,
+        Kind::ListDropped => Kind::CandidateDropped,
+        _ => return false,
+    };
+    let Some(decision) = rows.iter_mut().find(|row| {
+        row.kind == twin
+            && row.link == Link::Candidate(candidate.to_string())
+            && (at_ns - row.at_ns).abs() < FOLD_WINDOW_NS
+    }) else {
+        return false;
+    };
+    decision.detail = Some(match decision.detail.take() {
+        Some(before) => format!("{before} · {note}"),
+        None => note.to_string(),
+    });
+    true
+}
+
+/// The kind of a list move (`runner_candidate_list_event.v1` `kind`); `None` = not an alert (a
+/// drop because the lot opened — the position's alerts follow it).
+fn move_kind(kind: &str, reason: &str) -> Option<Kind> {
+    match kind {
+        "WATCH_ADDED" => Some(Kind::ListWatchAdded),
+        "PROMOTED" => Some(Kind::ListPromoted),
+        "DEMOTED" => Some(Kind::ListDemoted),
+        "DROPPED" if reason != "LOT_OPENED" => Some(Kind::ListDropped),
+        _ => None,
+    }
+}
+
+/// ③'s list moves (module doc, "Decisions and list moves"): each move at its publication, its
+/// reason in the registry's words; a promotion or a drop that is a decision row already
+/// ([`candidate_rows`]: the arm, the close of the same candidate within [`FOLD_WINDOW_NS`]) is
+/// folded into that row instead (its `detail` names the move). A table that does not read leaves the moves out
+/// and says so (`candidate_lists` source line) — the decision rows stand.
+fn list_move_rows(
+    tx: &Connection,
+    instruments: &InstrumentMap,
+    market: &str,
+    since: i64,
+    out: &mut RunnerRead,
+) -> rusqlite::Result<()> {
+    let events = match read::candidate_list_events(tx, market, since, &mut out.defects) {
+        Ok(events) => events,
+        Err(error) => {
+            out.lines.push(source_line(
+                "candidate_lists",
+                "UNREADABLE",
+                Some(format!(
+                    "러너 목록 이동 기록(runner_candidate_list_events)을 읽지 못함 — 목록 이동 알림 없음(결정 알림은 그대로): {error}"
+                )),
+            ));
+            return Ok(());
+        }
+    };
+    let mut lookup =
+        tx.prepare("SELECT strategy_id FROM candidate_record WHERE candidate_id = ?1")?;
+    let mut folded = 0usize;
+    for event in events {
+        let Some(kind) = move_kind(&event.kind, &event.reason) else {
+            continue;
+        };
+        let words = match super::lists::lists_reason(&event.reason) {
+            Ok((_, words)) => words,
+            Err(why) => {
+                out.defects.push(read::Defect {
+                    table: "runner_candidate_list_events",
+                    key: format!("{}@{}", event.candidate_id, event.at_ns),
+                    reason: why.clone(),
+                });
+                why
+            }
+        };
+        let note = format!("목록 {} → {} · {words}", event.from_list, event.to_list);
+        if fold_into_decision(&mut out.rows, kind, &event.candidate_id, event.at_ns, &note) {
+            folded += 1;
+            continue;
+        }
+        let strategy = lookup
+            .query_row([&event.candidate_id], |r| r.get::<_, String>(0))
+            .optional()?;
+        let verb = match kind {
+            Kind::ListWatchAdded => "워치에 오름",
+            Kind::ListPromoted => "오늘 후보로 승급",
+            Kind::ListDemoted => "워치로 돌아감",
+            _ => "목록에서 빠짐",
+        };
+        out.rows.push(Row {
+            kind,
+            state: format!("{}:{}@{}", event.candidate_id, event.kind, event.at_ns),
+            symbol: symbol_in(instruments, market, &event.instrument_id).map(str::to_string),
+            instrument_id: Some(event.instrument_id.clone()),
+            account_id: None,
+            at_ns: event.at_ns,
+            at_basis: AT_LIST_PUBLISHED,
+            observed_ns: None,
+            text: format!("{verb} — {words}"),
+            cause: None,
+            source: "runtime.sqlite runner_candidate_list_events",
+            source_id: format!("{}@{}", event.candidate_id, event.at_ns),
+            link: Link::Candidate(event.candidate_id.clone()),
+            strategy,
+            detail: Some(format!("목록 {} → {}", event.from_list, event.to_list)),
+        });
+    }
+    out.lines.push(source_line(
+        "candidate_lists",
+        "OK",
+        (folded > 0).then(|| {
+            format!("결정 알림과 같은 목록 이동 {folded}건은 그 알림에 접음(중복 알림 없음)")
+        }),
+    ));
     Ok(())
 }
 
@@ -1953,12 +2114,6 @@ fn gaps(market: &str, us_earnings: Option<String>) -> Vec<Value> {
             "가격 레벨 알림 — 관심 종목의 가격 레벨을 정하는 기준이 아직 없음",
             "T3.7 — 관심 종목의 레벨 계약, 완료봉 확인(관심 목록 C10 은 있음)",
         ),
-        gap(
-            "candidate_lists",
-            "CANDIDATE_LISTS_T1_3",
-            "후보 · 워치 변화 — 지금은 러너 후보 기록으로 알림, 세 목록이 생기면 그 변화로",
-            "T1.3 등록부 runner_candidate_lists.v1 병합 뒤 candidate_rows 교체",
-        ),
     ];
     if market == "US"
         && let Some(why) = us_earnings
@@ -2475,6 +2630,66 @@ mod tests {
             strategy: None,
             detail: None,
         }
+    }
+
+    /// Lead decision (A): a list move that is a decision row already folds into it (no second
+    /// alert); another move, or one too far from the decision, is a row of its own; a drop because
+    /// the lot opened is no alert.
+    #[test]
+    fn a_list_move_folds_into_its_decision_row() {
+        let mut arm = row(Kind::CandidateArmed, "005930", "arm", 1_000);
+        arm.link = Link::Candidate("c-1".into());
+        let mut rows = vec![arm];
+        let at = 1_000 + 60 * SECOND_NS;
+        assert!(fold_into_decision(
+            &mut rows,
+            Kind::ListPromoted,
+            "c-1",
+            at,
+            "목록 WATCH → CANDIDATE · 오늘 세션에 무장"
+        ));
+        assert_eq!(
+            rows[0].detail.as_deref(),
+            Some("목록 WATCH → CANDIDATE · 오늘 세션에 무장")
+        );
+        // Another candidate, another kind, or past the fold window: its own row.
+        assert!(!fold_into_decision(
+            &mut rows,
+            Kind::ListPromoted,
+            "c-2",
+            at,
+            "x"
+        ));
+        assert!(!fold_into_decision(
+            &mut rows,
+            Kind::ListWatchAdded,
+            "c-1",
+            at,
+            "x"
+        ));
+        assert!(!fold_into_decision(
+            &mut rows,
+            Kind::ListPromoted,
+            "c-1",
+            1_000 + FOLD_WINDOW_NS,
+            "x"
+        ));
+        assert_eq!(move_kind("DROPPED", "LOT_OPENED"), None);
+        assert_eq!(
+            move_kind("DROPPED", "CANDIDATE_GONE"),
+            Some(Kind::ListDropped)
+        );
+        assert_eq!(
+            move_kind("WATCH_ADDED", "ENTRY_WATCH"),
+            Some(Kind::ListWatchAdded)
+        );
+        assert!(
+            Kind::ALL
+                .iter()
+                .filter(|k| k.tier() == Tier::Candidate)
+                .count()
+                == 7
+        );
     }
 
     #[test]

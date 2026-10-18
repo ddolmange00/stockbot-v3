@@ -43,6 +43,10 @@ export const ALERT_KINDS = [
   'CANDIDATE_ARMED',
   'CANDIDATE_DROPPED',
   'SCENARIO_REVISED',
+  'LIST_WATCH_ADDED',
+  'LIST_PROMOTED',
+  'LIST_DEMOTED',
+  'LIST_DROPPED',
   'FILING',
 ] as const;
 export type AlertKind = (typeof ALERT_KINDS)[number];
