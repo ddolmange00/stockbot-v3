@@ -72,10 +72,14 @@ QRVO·BLFS·WBD·PSKY·CCO). 그래서 고른 종목 × 창의 세션마다 커�
 그 세션 마감 직전 시각에 묻는다. ``CLOSED``(폐지 사건으로 닫힘 — SEC 8-K·Form 25·명부 이틀 부재·KRX 보드 등장 원장)와
 ``CONTINUED``(같은 종목이 다른 티커로 이어짐 — PSKY → SKYD)는 부르지 않고 ``closed`` 로 세며 근거(사건 종류·원천·
 ``available_at``)를 ``closed_evidence`` 에 남긴다 — 종료코드를 바꾸지 않는다. 후속 티커는 부르지 않는다(유니버스가 고른 것은
-옛 티커다 — 판본의 몫). KIS 거래소를 정하지 못한 종목은 창의 모든 세션이 닫혔을 때만 ``closed`` 이고, 아니면 지금처럼
-``unsupported``(종료코드 4)이며 그 종목에 대한 원장의 말(``OPEN`` = 원장은 상장이라는데 명부에 없다 · ``ENDED_UNSTATED`` ·
-``UNKNOWN`` …)을 ``unsupported_states`` 에 남긴다. 원장을 읽지 못하면 아무것도 닫혔다고 하지 않는다(로그 + 요약
-``listing_states``) — 모름을 열림이나 닫힘으로 바꾸지 않는다.
+옛 티커다 — 판본의 몫). 명부(``us_universe_master.json``)에 KIS 거래소가 없는 종목은 창의 모든 세션이 닫혔으면
+``closed`` 이고, 닫히지 않은 세션마다 원장이 ``OPEN`` 이며 그 상장소의 KIS 코드가 하나로 정해지면(명부와 같은 표
+`stockbot_io.universe.kis_excd_of_master_venue` — TXSE = ``AMS``, BATS·ARCA 는 실측 확인 종목만) **원장의 상장소로
+부른다**(``master_venues`` — 명부 필터가 바뀌어 빠졌거나 명부의 상장소 표기가 표 밖인데 원장은 상장소를 아는 종목;
+2026-10-08 TCBI NAS→TXSE 이전 날의 ``unsupported`` 가 그 꼴이었다). 그 밖은 지금처럼
+``unsupported``(종료코드 4)이고 원장의 말(``ENDED_UNSTATED`` · ``UNKNOWN`` · 코드 없는 상장소 · 창 안에서 코드가 갈림 …)을
+``unsupported_states`` 에 남긴다. 원장을 읽지 못하면 아무것도 닫혔다고 하지 않고 원장의 상장소로도 부르지 않는다(로그 +
+요약 ``listing_states``) — 모름을 열림이나 닫힘으로 바꾸지 않는다.
 
 **판정 보류(T4.6, 2026-10-18)** — 그날 일봉 보드가 아직 lake 에 없는데(국장 저녁 정기 실행 — 보드는 다음 날 08:15)
 원천이 그날 행을 하나도 주지 않은 종목·날(``SOURCE_EMPTY``·``SOURCE_NO_ROWS_FOR_DAY``, 결손 장부의 ``SOURCE_PENDING_RECHECK``)은
@@ -100,8 +104,8 @@ QRVO·BLFS·WBD·PSKY·CCO). 그래서 고른 종목 × 창의 세션마다 커�
 종료코드: 0 = 고른 종목·날을 모두 받았거나 이미 있거나 구조적으로 없거나(상장 전·거래정지·보드 밖) 원장이 닫혔다고
 말하거나 다음 재확인으로 판정을 미뤘다 · 2 = provider(처음 연속 실패 = 자격·네트워크) · 3 = lake · 4 = 진짜 이상만 —
 남은 종목·날(호출 실패·반쪽 하루·거래한 날의 분봉 없음·깊이 밖이라 장전/장후를 끝까지 못 받음 — 그날 장후가 아직
-끝나지 않은 것은 남은 것이 아니라 다음 실행의 몫이다)·원주가 대조 실패·원장이 닫혔다고 말하지 않는데 거래소를 못
-정한 종목·판정 시각이 지나도록 판정되지 않은 보류 · 1 = 사용법·달력·잠금·자격 파일.
+끝나지 않은 것은 남은 것이 아니라 다음 실행의 몫이다)·원주가 대조 실패·명부에도 원장에도 쓸 수 있는 거래소가 없는
+종목·판정 시각이 지나도록 판정되지 않은 보류 · 1 = 사용법·달력·잠금·자격 파일.
 판단 권한 0. 예약 작업을 등록하지 않는다.
 """
 
@@ -159,6 +163,7 @@ from stockbot_io.providers.kis_minute import (  # noqa: E402
 )
 from stockbot_io.universe import (  # noqa: E402
     UniverseError,
+    kis_excd_of_master_venue,
     load_benchmarks,
     load_reference_etfs,
     resolve_universe_path,
@@ -813,6 +818,33 @@ def main(
             symbol, day, CAUSE_CLOSED, started, f"{verdict['state']} {evidence.get('kind')} {evidence.get('source_revision')}"
         )  # fmt: skip
 
+    #: 명부에 KIS 거래소가 없어 원장의 상장소로 부르는 종목 → {venue, excd, instrument_id}(모듈 문서 "원장의 상장소").
+    master_venues: dict[str, dict[str, Any]] = {}
+
+    def venue_of_master(symbol: str, days: Sequence[date]) -> tuple[dict[str, Any] | None, str]:
+        """닫히지 않은 세션마다 원장이 ``OPEN`` 이고 그 상장소의 KIS 코드가 하나로 정해지면 그것, 아니면 사유."""
+        placed: set[tuple[str, str]] = set()
+        instrument = None
+        for day in days:
+            verdict = listing.get((symbol, day))
+            if verdict is None:
+                return None, f"원장 판정 없음({listing_read})"
+            if verdict["state"] != "OPEN":
+                return None, str(verdict["reason"])
+            venue = str(verdict.get("venue") or "")
+            excd = kis_excd_of_master_venue(venue, symbol)
+            if excd is None:
+                return None, (
+                    f"원장은 {day} 에 {venue or '상장소 없음'} 상장이라는데 그 상장소의 KIS 거래소 코드를 정하지 않는다"
+                    f"(추측 금지) — {verdict['reason']}"
+                )
+            placed.add((venue, excd))
+            instrument = verdict.get("instrument_id")
+        codes = sorted({excd for _, excd in placed})
+        if len(codes) != 1:
+            return None, f"창 안에서 원장의 상장소가 KIS 코드 {codes} 로 갈린다({sorted(placed)}) — 한 거래소로 부르지 않는다"
+        return {"venue": "+".join(sorted(v for v, _ in placed)), "excd": codes[0], "instrument_id": instrument}, ""
+
     if no_venue:
         closed_names: dict[str, str] = {}
         for symbol in no_venue:
@@ -822,16 +854,27 @@ def main(
                     note_closed(symbol, day, verdict)
                 closed_names[symbol] = str(closed_days[-1][1].get("reason"))
                 continue
-            open_day = next(day for day in window if closed_at(symbol, day) is None)
-            said = listing.get((symbol, open_day))
-            unsupported_states[symbol] = str(said["reason"]) if said else f"원장 판정 없음({listing_read})"
+            placed, why = venue_of_master(symbol, [day for day in window if closed_at(symbol, day) is None])
+            if placed is not None:
+                # 원장이 말하는 상장소로 부른다(닫힌 세션은 아래 고리가 closed 로 센다).
+                venues[symbol] = placed["excd"]
+                master_venues[symbol] = placed
+                picked.append(symbol)
+                continue
+            unsupported_states[symbol] = why
             unsupported.append(symbol)
         if closed_names:
             log(
                 "[backfill_minute] 원장이 닫혔다고 말하는 종목(부르지 않음): "
                 + json.dumps(closed_names, ensure_ascii=False)
             )
-        missing_venue = [s for s in no_venue if s not in closed_names]
+        if master_venues:
+            log(
+                "[backfill_minute] 명부에 KIS 거래소가 없어 원장의 상장소로 부른다: "
+                + json.dumps({s: f"{v['venue']}→{v['excd']} ({v['instrument_id']})" for s, v in master_venues.items()},
+                             ensure_ascii=False)
+            )  # fmt: skip
+        missing_venue = [s for s in no_venue if s not in closed_names and s not in master_venues]
         if missing_venue:
             log(
                 "[backfill_minute] KIS 거래소를 정하지 못한 종목(부르지 않음): "
@@ -1185,6 +1228,7 @@ def main(
         "unsupported": unsupported,
         "unsupported_sources": {s: named_by.get(s, []) for s in unsupported},
         "unsupported_states": unsupported_states,
+        "master_venues": master_venues,
         "token_issued": kis.issued_token,
         "incomplete_causes": {cause: len(items) for cause, items in sorted(causes.items())},
         "incomplete_causes_first": {cause: items[:5] for cause, items in sorted(causes.items())},

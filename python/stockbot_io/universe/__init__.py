@@ -428,6 +428,26 @@ US_MASTER_SCHEMA = "us_universe_master.v1"
 #: `data/state/probe_kis_txse/2026-10-09.log`)에서 ET·SUN·SUNC·USAC·DDS 가 AMS 로 10-05 이후 실체결을 주고
 #: NYS 칸은 10-02 가격·거래량 0 으로 멈췄다. 주문 거래소 코드(OVRS_EXCG_CD)는 검증하지 않았다(실거래 전 확인).
 KIS_EXCD_BY_LISTING = {"NASDAQ": "NAS", "NYSE": "NYS", "AMEX": "AMS", "TXSE": "AMS"}
+#: symbol master 의 listing venue 코드(`stock_symbol::Venue`) → 명부 상장소 표기(`Venue::from_universe_code` 의 역) —
+#: 원장이 말하는 상장소도 :data:`KIS_EXCD_BY_LISTING` 한 표로 KIS 코드를 정하려고(T4.6 2026-10-18).
+MASTER_VENUE_LISTING = {
+    "NAS": "NASDAQ", "NYS": "NYSE", "AMS": "AMEX", "ARCA": "ARCA", "BATS": "BATS", "TXSE": "TXSE",
+}  # fmt: skip
+
+
+def kis_excd_of_listing(listing: str, symbol: str) -> str | None:
+    """명부 상장소 표기 → KIS 해외 시세 ``EXCD``. 표 밖의 상장소(BATS·ARCA)는 한 종목씩 실측으로 확인한 것만
+    (`kis_symbols.VERIFIED_VENUES`), 나머지는 `None` — 추측하지 않는다."""
+    from ..providers.us.kis_symbols import VERIFIED_VENUES
+
+    return KIS_EXCD_BY_LISTING.get(listing.strip().upper()) or VERIFIED_VENUES.get(symbol)
+
+
+def kis_excd_of_master_venue(venue: str | None, symbol: str) -> str | None:
+    """symbol master 의 venue 코드(``NAS``·``TXSE`` …) → KIS ``EXCD`` — :func:`kis_excd_of_listing` 와 같은 규칙
+    (TXSE = ``AMS``). 모르는 코드는 `None`."""
+    listing = MASTER_VENUE_LISTING.get(str(venue or "").strip().upper())
+    return None if listing is None else kis_excd_of_listing(listing, symbol)
 
 
 @dataclass(frozen=True)
@@ -444,8 +464,6 @@ def load_us_master_roster(path: Path | str) -> UsMasterRoster:
 
     US 일봉을 쓰는 세 실행(07:00 매일 적재 · 07:15 아틀라스 · 20:20 확정)이 모두 이 판정 하나로 종목을 고른다 —
     한 실행만 다른 목록을 들면 그 실행이 쓴 잠정 봉을 확정 실행이 다시 보지 않는다(2026-10-08 BCAT·WBD·ET·SUN)."""
-    from ..providers.us.kis_symbols import VERIFIED_VENUES
-
     path = Path(path)
     doc = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(doc, dict) or doc.get("schema_version") != US_MASTER_SCHEMA:
@@ -463,7 +481,7 @@ def load_us_master_roster(path: Path | str) -> UsMasterRoster:
             continue
         listing = str(row.get("exchange") or "").strip().upper()
         # 상장소 표 밖(BATS 등)은 실측으로 확인한 종목만(`kis_symbols.VERIFIED_VENUES`) — 추측하지 않는다.
-        excd = KIS_EXCD_BY_LISTING.get(listing) or VERIFIED_VENUES.get(symbol)
+        excd = kis_excd_of_listing(listing, symbol)
         if excd is None:
             unsupported[symbol] = (
                 f"상장소 {listing or '없음'} 의 KIS 거래소 코드를 정하지 않는다(추측 금지)"
@@ -516,6 +534,7 @@ __all__ = [
     "KIS_EXCD_BY_LISTING",
     "KR_INDEX_BOARDS",
     "KR_SECTOR_INDEX_PREFIX",
+    "MASTER_VENUE_LISTING",
     "REFERENCE_ETFS_SCHEMA",
     "REFERENCE_ETF_ROLES",
     "REFERENCE_INDEXES_SCHEMA",
@@ -528,6 +547,8 @@ __all__ = [
     "UniverseError",
     "UniverseMember",
     "UsMasterRoster",
+    "kis_excd_of_listing",
+    "kis_excd_of_master_venue",
     "latest_valid",
     "load_benchmarks",
     "load_reference_etfs",
