@@ -1244,12 +1244,19 @@ fn a_candidate_pinned_to_another_version_keeps_its_own_plan() {
     assert_eq!(data["basis"]["coordinates"], "REQUEST_EVALUATION");
     assert_eq!(data["package"]["plan_model"], "X_MODEL");
     assert_eq!(data["stop"]["basis"], "HARD_STOP");
+    // The gap names the other pin in words; the versions themselves sit only in
+    // the package fields (bb58c71dd, the e2e5b7c4e sentence rule).
     assert!(
         data["gaps"].as_array().unwrap().iter().any(|g| g["field"]
             == "coordinates"
-            && g["reason"].as_str().unwrap().contains("1.1.0")),
+            && !g["reason"].as_str().unwrap().contains("1.1.0")),
         "{:#}",
         data["gaps"]
+    );
+    assert!(
+        data["package"].to_string().contains("1.1.0"),
+        "{:#}",
+        data["package"]
     );
     assert_sentences(&data);
 }
