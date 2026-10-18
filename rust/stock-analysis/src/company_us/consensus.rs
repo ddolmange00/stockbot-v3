@@ -87,7 +87,7 @@ pub fn from_rows(request: &Request, rows: &[crate::consensus::ConsensusRow]) -> 
                     Some(count) => d.set(metric, PyValue::Int((*count).max(0))),
                     None => {
                         absent.push(metric);
-                        d.set(metric, PyValue::None);
+                        d.set(metric, PyValue::Null);
                     }
                 }
             }
@@ -95,7 +95,7 @@ pub fn from_rows(request: &Request, rows: &[crate::consensus::ConsensusRow]) -> 
             d.set(
                 "blank_reason",
                 if absent.is_empty() {
-                    PyValue::None
+                    PyValue::Null
                 } else {
                     PyValue::from(absent_reason(&absent).as_str())
                 },
@@ -261,7 +261,7 @@ mod tests {
                 .as_dict()
                 .and_then(|t| t.get("blank_reason"))
                 .cloned(),
-            Some(PyValue::None)
+            Some(PyValue::Null)
         );
     }
 
@@ -289,14 +289,14 @@ mod tests {
             .and_then(PyValue::as_list)
             .and_then(|t| t[0].as_dict())
             .expect("a month");
-        assert_eq!(trend.get("sell").cloned(), Some(PyValue::None));
-        assert_eq!(trend.get("strong_sell").cloned(), Some(PyValue::None));
+        assert_eq!(trend.get("sell").cloned(), Some(PyValue::Null));
+        assert_eq!(trend.get("strong_sell").cloned(), Some(PyValue::Null));
         assert_eq!(trend.get("hold").cloned(), Some(PyValue::Int(4)));
         assert_eq!(
             trend.get("blank_reason").and_then(PyValue::as_str),
             Some(absent_reason(&["sell", "strong_sell"]).as_str())
         );
-        let notes = format!("{:?}", snap.get("notes"));
+        let notes = loaded.evidence.blank_reason.clone().unwrap_or_default();
         assert!(notes.contains("0 으로 채우지 않고"), "{notes}");
     }
 }
