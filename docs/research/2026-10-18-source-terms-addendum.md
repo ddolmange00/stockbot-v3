@@ -1139,3 +1139,28 @@ Callers are given as file:line in `C:\t\ff-t3` at `4ca7c1045`. Jobs are as defin
 - **Robots files:** ssl.pstatic.net, open.fda.gov, cdn.finra.org, data-dbg.krx.co.kr and openapi.tossinvest.com return 403.
 - **Toss terms PDF:** saved but not parsed; the HTML terms page was read instead.
 - **mods.go.kr** `schedule_<YYYY>.xlsx`: not opened.
+
+## Follow-up 2026-10-18 (f1, lead request): Binance and Hyperliquid API terms
+
+**Hyperliquid (D8, was UNCLEAR - terms unreadable).** The terms page is a single-page app; its text is in the bundle
+`https://app.hyperliquid.xyz/assets/TermsOfUse-BA9TOAx9.js` (read 2026-10-18; "Last updated on June 15, 2026"; Hyperliquid Corp.).
+They govern the website interface ("Interface", app.hyperliquid.xyz). The only automation clause bars abuse, not use:
+
+> "3.1.8 Automated or High-Frequency Abuses. Activity that employs bots, scripts, or other automated methods to interact with the
+> Interface in ways that exceed reasonable usage, bypass rate limits, cause denial-of-service conditions, or disrupt the normal
+> functioning of Hyperliquid or related systems."
+
+No clause on data ownership, storage or redistribution was found; Restricted Persons (1.6) = the United States, Ontario and
+sanctioned jurisdictions (not Korea). The API (`api.hyperliquid.xyz/info`, keyless) is documented with a rate limit (1200 weight
+per minute per IP). Reading: **ALLOWED within the documented rate limit** (the repo's night axis and whale consensus read a few
+calls a minute). Caveat: the terms name the Interface, not the API; nothing narrower was found.
+
+**Binance (D7, was UNCLEAR).** The general Terms of Use grant "a revocable, limited, ... non-transferable license" for personal or
+internal use and bar commercial resale / data-feed products built on Binance market data without written consent (live wording
+re-quoted by secondary sources: https://cryptomarkets.tools/tools/binance-api , https://github.com/Superalgos/Superalgos/issues/1019 ;
+the live page answers automated clients with nothing). The separate "API Key Terms" govern keys, not keyless market data
+(https://cryptomarkets.tools/guides/exchange-api-terms). The developer portal (https://developers.binance.com/en/docs/introduction)
+links only the general terms. The Vision dataset terms (CC BY-NC-SA 4.0, non-commercial) are a different product.
+Reading: **ALLOWED for personal, non-commercial use, no redistribution** (the same footing as Alpha Vantage C3) - the repo reads
+`fapi.binance.com/fapi/v1/premiumIndex` for a personal desk and republishes nothing. Caveats: the entity served was ADGM's;
+the commercial-data clause text was confirmed only through secondary copies.
