@@ -1155,12 +1155,13 @@ sanctioned jurisdictions (not Korea). The API (`api.hyperliquid.xyz/info`, keyle
 per minute per IP). Reading: **ALLOWED within the documented rate limit** (the repo's night axis and whale consensus read a few
 calls a minute). Caveat: the terms name the Interface, not the API; nothing narrower was found.
 
-**Binance (D7, was UNCLEAR).** The general Terms of Use grant "a revocable, limited, ... non-transferable license" for personal or
-internal use and bar commercial resale / data-feed products built on Binance market data without written consent (live wording
-re-quoted by secondary sources: https://cryptomarkets.tools/tools/binance-api , https://github.com/Superalgos/Superalgos/issues/1019 ;
-the live page answers automated clients with nothing). The separate "API Key Terms" govern keys, not keyless market data
-(https://cryptomarkets.tools/guides/exchange-api-terms). The developer portal (https://developers.binance.com/en/docs/introduction)
-links only the general terms. The Vision dataset terms (CC BY-NC-SA 4.0, non-commercial) are a different product.
-Reading: **ALLOWED for personal, non-commercial use, no redistribution** (the same footing as Alpha Vantage C3) - the repo reads
-`fapi.binance.com/fapi/v1/premiumIndex` for a personal desk and republishes nothing. Caveats: the entity served was ADGM's;
-the commercial-data clause text was confirmed only through secondary copies.
+**Binance (D7, was UNCLEAR) - provisional ALLOWED, re-check needed.** Primary text = the Terms of Use PDF read in the first pass
+(section "Binance (USDⓈ-M futures premiumIndex)" above; "Effective Date: 21 July 2026", ADGM Binance Entities): clause 27 licenses
+Binance IP "solely as necessary to allow you to receive the Binance Services for non-commercial personal or internal business
+use", and clause 14.1.2 makes the APIs "subject to separate API terms and our approval". Those separate API terms were still not
+found (2026-10-18 follow-up: www.binance.com/en/terms rendered with moli networkidle shows only the page chrome; the developer
+portal https://developers.binance.com/en/docs/introduction links only the general terms; "API Key Terms" govern keys). Secondary
+copies (https://cryptomarkets.tools/tools/binance-api , https://github.com/Superalgos/Superalgos/issues/1019) quote an older
+commercial-data-feed ban, consistent with clause 27. Reading (lead 2026-10-18): **provisional ALLOWED for personal,
+non-commercial use, no redistribution** (Alpha Vantage's footing) - the repo reads `fapi.binance.com/fapi/v1/premiumIndex` for a
+personal desk and republishes nothing. **원문 미확인(별도 API 약관) — 제27조 원문 기준 잠정 허용, 재확인 필요** (development list).
