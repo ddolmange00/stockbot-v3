@@ -425,10 +425,10 @@ fn slot(
             };
             let resting = classified
                 .iter()
-                .any(|(row, _)| row.order.working && mine(*row));
+                .any(|(row, _)| row.order.working && mine(row));
             let other = classified
                 .iter()
-                .find(|(row, _)| !mine(*row))
+                .find(|(row, _)| !mine(row))
                 .map(|(row, _)| row.order.intent_id.as_str());
             let (status, why) = status_of(&tp, resting, other, bid);
             take_profits.push(take_profit_cell(&tp, status, why));

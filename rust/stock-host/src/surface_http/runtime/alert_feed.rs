@@ -1208,7 +1208,7 @@ fn us_bucket(
                         && known <= now
                         && f.first_seen_ns <= now
                         && (sec_kept(&text) || us_adverse(&text)))
-                    .then(|| UsFiling {
+                    .then_some(UsFiling {
                         cik: f.cik,
                         accession: f.accession,
                         text,
@@ -2012,7 +2012,7 @@ mod tests {
         assert_eq!(revision_of("x_source=ZONE legs=2"), None);
         assert_eq!(plain(12_000_000, 6), "12");
         assert_eq!(plain(712_500, 1), "71250");
-        assert_eq!(plain(71_250_50, 2), "71250.5");
+        assert_eq!(plain(7_125_050, 2), "71250.5");
     }
 
     #[test]
