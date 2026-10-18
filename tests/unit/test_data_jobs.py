@@ -2198,12 +2198,15 @@ def test_analysis_requests_us_runs_the_prefetch_then_the_assembler_for_one_name(
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     lines: list[str] = []
+    stages: list[str] = []
     data = tmp_path / "data"
     analyze = module.assembler_analyzer("US", compute_bin="bin/stock-analysis.exe", env_file="env/x.env", data_root=data,
-                                 observe_dir=data / "observe", state_dir=data / "state", log=lines.append)  # fmt: skip
+                                 observe_dir=data / "observe", state_dir=data / "state", log=lines.append,
+                                 stage=stages.append)  # fmt: skip
     rows["NVDA"] = {"symbol": "NVDA", "analysis_id": "analysis_n", "analysis_revision": "r",
                     "evidence_set_id": "e", "written": "added"}  # fmt: skip
     assert analyze("US", "NVDA", _NOW) == "analysis_n"
+    assert stages == ["사전 수집(ownership.py)", "조립(company-us)"]  # where a run that dies stopped
     assert calls[0][2:] == ["--market", "US", "--symbol", "NVDA", "--fetch-only", "--env-file", "env/x.env",
                             "--data-root", str(data), "--filings-bin", r"C:\stock\bin\stock-filings.exe",
                             "--max-calls", "300"]  # fmt: skip
@@ -2221,6 +2224,81 @@ def test_analysis_requests_us_runs_the_prefetch_then_the_assembler_for_one_name(
                                      compute_bin=tmp_path / "absent.exe", env_file="env/x.env")  # fmt: skip
     with pytest.raises(module.Unavailable, match="조립기"):
         build("US")
+
+
+def test_analysis_requests_close_a_request_whose_runs_die_three_times(in_process):
+    """Lead 2026-10-19: a request whose run dies (kill, reboot, low-memory reaping) is taken again by
+    the next run — at most three runs (the batch job's MAX_ATTEMPTS_PER_DAY); each run's attempt and
+    step are on its RUNNING row (``시도 n/3 · 단계 · 시작``, the desk shows detail only for FAILED);
+    after the third the request is FAILED with the last step, the analyzer is not run again, and the
+    desk sees why."""
+    module = _load("analysis_requests")
+    company = _load("company_analysis")
+    assert module.MAX_ATTEMPTS == company.MAX_ATTEMPTS_PER_DAY == 3
+    state, _observe, argv = _requests_env(in_process)
+    nvda = _desk_request(module, state, "US", "NVDA", _NOW - timedelta(minutes=5))
+    calls: list[str] = []
+
+    def dies(market: str):
+        def analyze(market: str, symbol: str, now: datetime) -> str:
+            calls.append(symbol)
+            raise KeyboardInterrupt  # the process ends here: nothing after it runs
+        return analyze
+
+    started = _NOW.isoformat()
+    for attempt in (1, 2, 3):
+        with pytest.raises(KeyboardInterrupt):
+            module.main(argv, now_fn=lambda: _NOW, analyzer_for=dies)
+        row = _rows(module, state)[nvda]
+        assert row[0] == "RUNNING" and row[1] == f"시도 {attempt}/3 · 분석 · {started}"
+    assert calls == ["NVDA"] * 3
+    fetched: list[tuple[str, str]] = []
+    assert module.main(argv, now_fn=lambda: _NOW, analyzer_for=dies,
+                       ownership_for=lambda market, symbol: fetched.append((market, symbol))) == _common.EXIT_PROVIDER
+    assert calls == ["NVDA"] * 3 and fetched == []  # closed without a fourth run
+    row = _rows(module, state)[nvda]
+    assert row[:2] == ("FAILED", f"같은 요청이 실행을 3번 끝내지 못함 — 마지막 시도: 분석 단계에서 실행 사라짐({started} 시작)")
+    log = next((state / "logs" / "analysis_requests").glob("*.log")).read_text(encoding="utf-8")
+    assert "again — its run died (분석 단계에서 실행 사라짐" in log and "attempt 3/3" in log
+    # Terminal: the next run has nothing to do.
+    assert module.main(argv, now_fn=lambda: _NOW, analyzer_for=dies) == _common.EXIT_OK and len(calls) == 3
+
+
+def test_analysis_requests_a_request_that_died_once_is_answered_and_its_record_cleared(in_process):
+    """One dead run, then the answer: the row is DONE with no detail left; a RUNNING row from before
+    attempts were recorded counts as one attempt."""
+    module = _load("analysis_requests")
+    state, _observe, argv = _requests_env(in_process)
+    aapl = _desk_request(module, state, "US", "AAPL", _NOW - timedelta(minutes=5))
+    old = _desk_request(module, state, "KR", "005930", _NOW - timedelta(minutes=4))
+    conn = module.open_queue(state)
+    conn.execute("UPDATE requests SET state = 'RUNNING', started_at_us = ? WHERE request_id = ?",
+                 (_us(_NOW - timedelta(minutes=3)), old))  # fmt: skip
+    conn.close()
+    seen: list[str] = []
+    first = True
+
+    def analyzer_for(market: str):
+        def analyze(market: str, symbol: str, now: datetime) -> str:
+            nonlocal first
+            seen.append(symbol)
+            if symbol == "AAPL" and first:
+                first = False
+                raise KeyboardInterrupt
+            return f"analysis-{symbol}"
+        return analyze
+
+    with pytest.raises(KeyboardInterrupt):  # 005930 (RUNNING, no record) first, then AAPL dies
+        module.main(argv, now_fn=lambda: _NOW, analyzer_for=analyzer_for)
+    rows = _rows(module, state)
+    assert rows[old][:3] == ("DONE", None, "analysis-005930")
+    assert rows[aapl][:2] == ("RUNNING", f"시도 1/3 · 분석 · {_NOW.isoformat()}")
+    assert module.main(argv, now_fn=lambda: _NOW, analyzer_for=analyzer_for) == _common.EXIT_OK
+    assert _rows(module, state)[aapl][:3] == ("DONE", None, "analysis-AAPL")
+    assert seen == ["005930", "AAPL", "AAPL"]
+    log = next((state / "logs" / "analysis_requests").glob("*.log")).read_text(encoding="utf-8")
+    assert "005930 again — its run died (단계 기록 없음), attempt 2/3" in log
+    assert "AAPL again — its run died (분석 단계에서 실행 사라짐" in log
 
 
 def test_analysis_requests_watch_mode_imports_the_producer_while_it_waits(in_process, monkeypatch):
