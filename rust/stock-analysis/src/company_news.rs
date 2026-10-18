@@ -35,10 +35,12 @@
 //! * `READ` rows: one per ticker and Seoul read day — `OK` · `EMPTY` · `FAILED:<code>`
 //!   (`FAILED:UNRESOLVED` = the KR symbol master did not resolve the ticker, `FAILED:NO_NAME` = no
 //!   company name to search; Naver not asked) — with `name_queried` and the items listed.
-//! * **21 days** (Naver Search API terms K1 — no lasting storage; lead 2026-10-18): a KR item
-//!   published more than [`KR_KEEP_DAYS`] days before the pass is never stored ([`commit`] drops
-//!   it), and [`prune`] rewrites the KR partitions without the items published more than that
-//!   before its clock, retires a partition left with no row under the terms
+//! * **21 days** (Naver Search API terms K1 — no lasting storage; lead 2026-10-18): a KR item is
+//!   judged a job interval ahead ([`kr_due`], [`KR_PRUNE_INTERVAL_NS`] — the daily job's one prune
+//!   a day), so none is held past [`KR_KEEP_DAYS`] days from its publication before the next
+//!   prune: one already due at its pass is never stored ([`commit`] drops it), and [`prune`]
+//!   rewrites the KR partitions without the items due at its clock, retires a partition left with
+//!   no row under the terms
 //!   ([`stock_lake::retire::RetireCause::TermsExpiry`] — read as holding none, [`read_partition`])
 //!   and, the lake's reader grace after its last write, collects in the same run every older
 //!   generation that still held them (module doc of [`prune`]). An item published within the
@@ -109,11 +111,25 @@ pub const NO_NAME: &str = "FAILED:NO_NAME";
 pub const KEY_COLUMNS: [&str; 2] = ["ticker", "item_key"];
 /// Days a KR (Naver) item is kept after its publication (module doc).
 pub const KR_KEEP_DAYS: i64 = 21;
+/// The KR news job's interval: `scripts/ops/data_jobs/kr_company_news.py` runs one Naver pass and
+/// one [`prune`] a Seoul day (its scheduled task, daily 16:10 KST). A KR item is judged this far
+/// ahead ([`kr_due`]), so none is held past [`KR_KEEP_DAYS`] before the next prune (lead
+/// 2026-10-18; the readers' window stays [`kr_expired`] at their cutoff, so a screen may show an
+/// item a day less). The job's schedule and this value change together.
+pub const KR_PRUNE_INTERVAL_NS: i64 = DAY_NS;
 /// The writer of [`prune`]'s retirements.
 pub const PRUNE_WRITER: &str = "prune-news";
 const DAY_NS: i64 = 86_400_000_000_000;
 
-/// Whether `row` is a KR item published more than [`KR_KEEP_DAYS`] days before `at_ns`.
+/// Whether `row` is a KR item that may not be held at `at_ns`: one that would be past
+/// [`KR_KEEP_DAYS`] before the next prune ([`kr_expired`] [`KR_PRUNE_INTERVAL_NS`] ahead) — what
+/// [`commit`] never stores and [`prune`] deletes.
+pub fn kr_due(row: &NewsRow, at_ns: i64) -> bool {
+    kr_expired(row, at_ns.saturating_add(KR_PRUNE_INTERVAL_NS))
+}
+
+/// Whether `row` is a KR item published more than [`KR_KEEP_DAYS`] days before `at_ns` (a reader's
+/// window at its cutoff; the storage rule is [`kr_due`]).
 pub fn kr_expired(row: &NewsRow, at_ns: i64) -> bool {
     row.market == KR
         && !row.is_read()
@@ -704,11 +720,9 @@ pub fn merge(held: Vec<NewsRow>, fresh: Vec<NewsRow>) -> Vec<NewsRow> {
 pub fn commit(lake: &Path, fresh: Vec<NewsRow>) -> Result<Vec<CommitReport>> {
     let mut by_partition: BTreeMap<(String, String, u32), Vec<NewsRow>> = BTreeMap::new();
     let mut retired: HashMap<String, bool> = HashMap::new();
-    // A KR item already past the 21-day window at its pass is never stored (module doc).
-    for row in fresh
-        .into_iter()
-        .filter(|r| !kr_expired(r, r.collected_at_ns))
-    {
+    // A KR item due at its pass (past the 21 days before the next prune) is never stored (module
+    // doc).
+    for row in fresh.into_iter().filter(|r| !kr_due(r, r.collected_at_ns)) {
         let key = (
             row.market.clone(),
             home_month(lake, &row, &mut retired)?,
@@ -781,11 +795,11 @@ fn kr_months(lake: &Path) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// Rewrites every KR partition without its items published more than [`KR_KEEP_DAYS`] days before
-/// `now_ns` (module doc) when `write`, else only counts them. Read rows stay (counts and the name
-/// asked, no article text). `first_stored_after_ns` = the regime's floor (lead 2026-10-18): only an
-/// item first stored at or after it is pruned — the backlog stored before the 21-day rule's install
-/// waits for the owner's decision (⑤).
+/// Rewrites every KR partition without its items due at `now_ns` ([`kr_due`]: past
+/// [`KR_KEEP_DAYS`] days from their publication at `now_ns` + [`KR_PRUNE_INTERVAL_NS`], the next
+/// run's clock — module doc) when `write`, else only counts them; every item stored, whenever it
+/// was (정민님 approved deleting the earlier store, 2026-10-18). Read rows stay (counts and the name
+/// asked, no article text).
 ///
 /// A partition every row of which is past the window — a bucket's items of a month the next
 /// month's reads listed, no read of that bucket falling in the month itself (the collector's
@@ -813,18 +827,14 @@ pub fn prune(
     lake: &Path,
     now_ns: i64,
     write: bool,
-    first_stored_after_ns: Option<i64>,
     settle: &mut dyn FnMut(i64) -> i64,
 ) -> Result<PruneReport> {
     use stock_lake::compaction::DEFAULT_MIN_GRACE_NS;
     use stock_lake::retire::{RetireCause, RetireRequest, retire_partition};
-    let prunable = |r: &NewsRow| {
-        kr_expired(r, now_ns)
-            && first_stored_after_ns.is_none_or(|floor| r.available_at_ns >= floor)
-    };
+    let prunable = |r: &NewsRow| kr_due(r, now_ns);
     let reason = format!(
-        "Naver Search API terms K1: every row an item published more than {KR_KEEP_DAYS} days \
-         before the prune (stock-analysis prune-news)"
+        "Naver Search API terms K1: every row an item past {KR_KEEP_DAYS} days from its \
+         publication before the next prune (stock-analysis prune-news)"
     );
     let mut report = PruneReport::default();
     // (partition, retired) — what the collection visits.
@@ -1159,7 +1169,8 @@ mod tests {
         );
     }
 
-    /// A KR item past the 21-day window is expired at a clock; a read row and a US item never are.
+    /// A KR item past the 21-day window is expired at a clock, due a job interval before (the next
+    /// prune's clock); a read row and a US item never are.
     #[test]
     fn a_kr_item_expires_21_days_after_its_publication() {
         let row = naver_item(
@@ -1178,6 +1189,9 @@ mod tests {
         let published = row.published_at_ns.expect("published");
         assert!(!kr_expired(&row, published + 21 * day_ns));
         assert!(kr_expired(&row, published + 21 * day_ns + 1));
+        assert!(!kr_due(&row, published + 20 * day_ns));
+        assert!(kr_due(&row, published + 20 * day_ns + 1));
+        assert_eq!(KR_PRUNE_INTERVAL_NS, day_ns, "the daily job");
         let read = naver_read_row(
             "005930",
             None,

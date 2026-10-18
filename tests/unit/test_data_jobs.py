@@ -844,34 +844,39 @@ def test_kr_company_news_job_runs_the_pass_outside_the_kr_session(tmp_path):
         return 0
 
     producer = str(tmp_path / "producer.env")
+    compute = tmp_path / "compute.exe"
+    compute.write_text("", encoding="utf-8")
     base = ["--producer-env-file", producer, "--data-root", str(tmp_path / "data"),
-            "--surface-bin", str(surface)]  # fmt: skip
+            "--surface-bin", str(surface), "--compute-bin", str(compute)]  # fmt: skip
     at = datetime(2026, 10, 15, 7, 10, tzinfo=UTC)  # 2026-10-15 16:10 KST
     next_open = datetime(2026, 10, 15, 23, 25, tzinfo=UTC)  # 2026-10-16 08:25 KST
     deadline = str(int(next_open.timestamp()) * 1_000_000_000)
     paired = [*base, "--runtime-state", "S", "--shadow-config", "C"]
     assert module.main(paired, clock=lambda: at, step=step) == 0
-    assert [c[1] for c in calls] == ["interest-symbols", "kr-company-news"]
+    assert [c[1] for c in calls] == ["interest-symbols", "kr-company-news", "prune-news"]
     news = calls[1]
     assert news[news.index("--deadline-ns") + 1] == deadline
     assert news[news.index("--producer-env-file") + 1] == producer
     assert news[news.index("--symbols-file") + 1].endswith("scope_KR.txt")
     calls.clear()
     assert module.main(base, clock=lambda: at, step=step) == 0
-    assert [c[1] for c in calls] == ["kr-company-news"]
+    assert [c[1] for c in calls] == ["kr-company-news", "prune-news"]
     assert "--symbols-file" not in calls[0]
     calls.clear()
     session = datetime(2026, 10, 15, 1, 0, tzinfo=UTC)  # 10:00 KST
     assert module.main(base, clock=lambda: session, step=step) == 0
     assert calls == []
-    # The 21-day prune (Naver terms K1) runs after the pass with the regime's floor.
-    compute = tmp_path / "compute.exe"
-    compute.write_text("", encoding="utf-8")
-    floored = [*base, "--compute-bin", str(compute), "--prune-floor", "2026-10-20"]
-    assert module.main(floored, clock=lambda: at, step=step) == 0
-    assert [c[1] for c in calls] == ["kr-company-news", "prune-news"]
-    assert calls[1][calls[1].index("--first-stored-after") + 1] == "2026-10-20"
-    assert calls[1][calls[1].index("--mode") + 1] == "commit"
+    # The 21-day prune (Naver terms K1) runs after every pass, every stored item judged (no floor).
+    assert module.main(base, clock=lambda: at, step=step) == 0
+    prune = calls[-1]
+    assert prune[1] == "prune-news"
+    assert prune[prune.index("--mode") + 1] == "commit"
+    assert not any(flag.startswith("--first-stored") for flag in prune)
+    # Without the compute binary the prune cannot run: a partial run, never a skipped step.
+    calls.clear()
+    missing = [*base, "--compute-bin", str(tmp_path / "absent.exe")]
+    assert module.main(missing, clock=lambda: at, step=step) == module.rd.EXIT_PARTIAL
+    assert [c[1] for c in calls] == ["kr-company-news"]
 
 
 def test_open_data_13f_and_ftd_run_the_rust_producers(in_process):

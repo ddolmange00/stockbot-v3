@@ -2,14 +2,15 @@
 //! past 21 days; lead 2026-10-18): the expired items leave the current generation, a partition
 //! left with no row is retired under the terms and read as holding none, and in the same run —
 //! the lake's reader grace after the last write — every older generation that held them is
-//! collected; a later item of a retired month is kept in the next month, once.
+//! collected; a later item of a retired month is kept in the next month, once. Every item is judged
+//! a job interval ahead (the next run's clock), whenever it was stored.
 
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Datelike, TimeZone, Utc};
 use stock_analysis::company_news::{
-    ITEM, KR, OK, PRUNE_WRITER, commit, naver_item, naver_read_row, partition, prune,
-    read_instrument, read_partition, terms_retired,
+    ITEM, KR, KR_KEEP_DAYS, KR_PRUNE_INTERVAL_NS, OK, PRUNE_WRITER, commit, naver_item,
+    naver_read_row, partition, prune, read_instrument, read_partition, terms_retired,
 };
 use stock_lake::analysis_schema::COMPANY_NEWS_DATASET;
 use stock_lake::compaction::{DEFAULT_MIN_GRACE_NS, GcRequest, gc_retired};
@@ -170,7 +171,7 @@ fn prune_drops_the_expired_items_and_collects_every_generation_that_held_them_in
         asked.push(until);
         settle(until)
     };
-    let report = prune(lake, wall, true, None, &mut wait).expect("prune");
+    let report = prune(lake, wall, true, &mut wait).expect("prune");
     assert_eq!(report.expired, 1);
     assert_eq!(report.rewritten, vec![name.clone()]);
     assert!(report.retired.is_empty());
@@ -194,7 +195,7 @@ fn prune_drops_the_expired_items_and_collects_every_generation_that_held_them_in
 /// A partition whose every row is past the window — items of a month no read of the bucket fell
 /// in — is retired under the terms (no successor, the reason in the marker), read from then on
 /// as holding none, and collected in the same run, `CURRENT` included: no Naver item is left on
-/// disk. A dry run only names it; a floor after the item's first storage leaves it alone.
+/// disk. A dry run only names it; a run before the item is due leaves it alone.
 #[test]
 fn a_partition_of_expired_items_only_is_retired_under_the_terms_and_collected() {
     let dir = temp("empty");
@@ -214,12 +215,12 @@ fn a_partition_of_expired_items_only_is_retired_under_the_terms_and_collected() 
     .expect("commit");
     let (month, bucket, name) = month_bucket(ticker, published);
 
-    let floored = prune(lake, wall, true, Some(wall), &mut settle).expect("floored");
-    assert_eq!((floored.expired, floored.retired.len()), (0, 0));
+    let early = prune(lake, published + MINUTE_NS, true, &mut settle).expect("not yet due");
+    assert_eq!((early.expired, early.retired.len()), (0, 0));
     // Nothing written: the collection runs at once and finds nothing behind CURRENT.
-    assert!(floored.collected.is_empty() && floored.gc_errors.is_empty());
-    assert!(floored.kept_for_readers.is_empty());
-    let dry = prune(lake, wall, false, None, &mut settle).expect("dry run");
+    assert!(early.collected.is_empty() && early.gc_errors.is_empty());
+    assert!(early.kept_for_readers.is_empty());
+    let dry = prune(lake, wall, false, &mut settle).expect("dry run");
     assert_eq!(dry.retired, vec![name.clone()]);
     assert!(dry.collected_at_ns.is_none() && dry.collected.is_empty());
     assert_eq!(
@@ -229,7 +230,7 @@ fn a_partition_of_expired_items_only_is_retired_under_the_terms_and_collected() 
         1
     );
 
-    let done = prune(lake, wall, true, None, &mut settle).expect("prune");
+    let done = prune(lake, wall, true, &mut settle).expect("prune");
     assert_eq!(done.retired, vec![name.clone()]);
     assert!(done.commits.is_empty());
     assert_eq!(done.collected, vec![(name.clone(), vec![1])]);
@@ -253,7 +254,7 @@ fn a_partition_of_expired_items_only_is_retired_under_the_terms_and_collected() 
     );
     assert!(!stock_lake::layout::current_path(&partition_dir(lake, &name)).exists());
     // Done is done: the next run reads nothing there and writes nothing.
-    let next = prune(lake, wall, true, None, &mut settle).expect("again");
+    let next = prune(lake, wall, true, &mut settle).expect("again");
     assert_eq!(
         (next.partitions, next.expired, next.retired.len()),
         (0, 0, 0)
@@ -369,7 +370,7 @@ fn an_item_of_a_retired_month_is_kept_in_the_next_month_once() {
         )],
     )
     .expect("commit");
-    let done = prune(lake, at(2026, 10, 5), true, None, &mut settle).expect("prune");
+    let done = prune(lake, at(2026, 10, 5), true, &mut settle).expect("prune");
     assert_eq!(done.retired, vec![september.clone()]);
     assert!(terms_retired(lake, &september).expect("marker"));
 
@@ -404,4 +405,50 @@ fn an_item_of_a_retired_month_is_kept_in_the_next_month_once() {
     let refused = item_of(ticker, "SK하이닉스 공시", at(2026, 9, 15), at(2026, 9, 30));
     let err = commit(lake, vec![refused]).expect_err("refused");
     assert!(err.to_string().contains("retired under the terms"), "{err}");
+}
+
+/// The clock runs one job interval ahead ([`KR_PRUNE_INTERVAL_NS`], the daily job): a run deletes
+/// the item that would pass 21 days from its publication before the next run, keeps the one
+/// exactly at that boundary until a run after it; a pass never stores an item already due.
+#[test]
+fn the_prune_judges_a_job_interval_ahead() {
+    let dir = temp("interval");
+    let lake = dir.0.as_path();
+    let ticker = "005930";
+    let published = at(2026, 9, 10);
+    let received = published + MINUTE_NS;
+    let read = naver_read_row(
+        ticker,
+        Some("KR-000000335"),
+        Some("삼성전자"),
+        utc(received).date_naive(),
+        Some(2),
+        OK,
+        received,
+        received,
+    );
+    let stays = item_of(ticker, "삼성전자 수주", published, received);
+    let goes = item_of(ticker, "삼성전자 급락", published - 1, received);
+    commit(lake, vec![read, stays.clone(), goes]).expect("commit");
+    let (month, bucket, _) = month_bucket(ticker, published);
+    let items = || -> Vec<String> {
+        read_partition(lake, KR, &month, bucket)
+            .expect("read")
+            .into_iter()
+            .filter(|r| r.row_kind == ITEM)
+            .map(|r| r.item_key)
+            .collect()
+    };
+    // The run whose next run falls exactly 21 days after `published`.
+    let run = published + KR_KEEP_DAYS * DAY_NS - KR_PRUNE_INTERVAL_NS;
+    let first = prune(lake, run, true, &mut settle).expect("prune");
+    assert_eq!((first.expired, first.retired.len()), (1, 0));
+    assert_eq!(items(), vec![stays.item_key.clone()]);
+    let second = prune(lake, run + 1, true, &mut settle).expect("prune");
+    assert_eq!(second.expired, 1);
+    assert!(items().is_empty(), "the read row stays, no item");
+    // A pass at that clock does not store it again.
+    let again = item_of(ticker, "삼성전자 수주", published, run + 1);
+    assert!(commit(lake, vec![again]).expect("commit").is_empty());
+    assert!(items().is_empty());
 }
