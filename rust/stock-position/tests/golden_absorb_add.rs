@@ -45,6 +45,11 @@ fn order(id: &str) -> OrderId {
 }
 
 fn pin() -> PositionPin {
+    pinned("S04_SWING_BREAKOUT")
+}
+
+/// A pin managed by `owner`.
+fn pinned(owner: &str) -> PositionPin {
     PositionPin::new(
         "S04_SWING_BREAKOUT".to_string(),
         PACKAGE_HASH.to_string(),
@@ -53,7 +58,7 @@ fn pin() -> PositionPin {
         1,
         "4.0.0".to_string(),
         "dec-1".to_string(),
-        "S04_SWING_BREAKOUT".to_string(),
+        owner.to_string(),
     )
     .expect("pin")
 }
@@ -86,8 +91,13 @@ fn apply(state: &PositionState, event: PositionEvent) -> PositionState {
 /// 100 shares bought at 100.00, stop 95.00, 1R 500.00; a reduce filing's trim sold 33 at 97.00;
 /// the price at 98.00; the stop at `stop`.
 fn trimmed(stop: i64) -> PositionState {
+    trimmed_lot(pin(), stop)
+}
+
+/// [`trimmed`] under `pin`.
+fn trimmed_lot(pin: PositionPin, stop: i64) -> PositionState {
     let opened = PositionState::open_entry(EntryOpen {
-        pin: pin(),
+        pin,
         instrument_id: InstrumentId::new("KRX:005930").expect("instrument"),
         order_id: order("entry"),
         qty: shares(100),
@@ -289,6 +299,46 @@ fn an_absorption_add_waits_for_its_trim_and_answers_its_filing_once() {
         step(&bought, absorb(12, 5, 9_800)).expect_err("once a filing"),
         PositionError::UnplannedAdd(_)
     ));
+}
+
+/// A person's lot (lead 10-18): the reducer refuses every system add on it — the absorption add
+/// and a pyramid's, whatever their own lines say — and the person's own add goes.
+#[test]
+fn a_persons_lot_takes_no_system_add() {
+    let person = trimmed_lot(
+        pinned(stock_domain::package::HUMAN_MANUAL_STRATEGY_ID),
+        9_600,
+    );
+    assert!(matches!(
+        step(&person, absorb(10, 20, 9_800)).expect_err("no absorption add"),
+        PositionError::UnplannedAdd(_)
+    ));
+    assert!(matches!(
+        step(
+            &person,
+            PositionEvent::PyramidRequested {
+                ordering: key(10),
+                rung_id: RungId::new("pyramid1").expect("rung id"),
+                limit: price(9_800),
+                qty: shares(20),
+                order_id: order("pyramid-10"),
+            },
+        )
+        .expect_err("no pyramid add"),
+        PositionError::UnplannedAdd(_)
+    ));
+    let t = step(
+        &person,
+        PositionEvent::HumanAddRequested {
+            ordering: key(10),
+            rung_id: RungId::new("human10").expect("rung id"),
+            limit: price(9_800),
+            qty: shares(20),
+            order_id: order("human-10"),
+        },
+    )
+    .expect("the person's own add goes");
+    assert_eq!(t.reason, ReasonCode::TrancheAdded);
 }
 
 /// The pyramid's line is unchanged: a pyramid add under the average is still refused

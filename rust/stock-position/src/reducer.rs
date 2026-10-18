@@ -1466,6 +1466,7 @@ fn on_pyramid_requested(
             Invariant::ExitNewRiskBlocked,
         ));
     }
+    refuse_if_persons_lot(state, "pyramid add")?;
     refuse_known_order_id(state, order_id)?;
     if state.sleeve() != Sleeve::Swing {
         return Err(PositionError::invalid_field(
@@ -1708,6 +1709,7 @@ fn on_absorb_add_requested(
             Invariant::ExitNewRiskBlocked,
         ));
     }
+    refuse_if_persons_lot(state, "absorption add")?;
     refuse_known_order_id(state, order_id)?;
     if state.sleeve() != Sleeve::Swing {
         return Err(PositionError::invalid_field(
@@ -1886,6 +1888,19 @@ fn tick_ceil(grid: Option<MarketId>, price: Price) -> Result<Price, PositionErro
         Some(market) => round_to_market_tick(market, price, RoundMode::Up)
             .map_err(|err| PositionError::invalid_field("stop.tick_ceil", &err.to_string())),
     }
+}
+
+/// Refuses a system add on a person's lot ([`stock_domain::package::PositionPin::is_human_manual`],
+/// lead 2026-10-18): the system adds no risk to it — its adds are the person's own
+/// ([`PositionEvent::HumanAddRequested`]), its playbook only manages it. The host's tables never
+/// ask one; this is the last line.
+fn refuse_if_persons_lot(state: &PositionState, what: &str) -> Result<(), PositionError> {
+    if state.pin().is_human_manual() {
+        return Err(PositionError::UnplannedAdd(format!(
+            "a person's lot takes no system {what}: its adds are the person's own"
+        )));
+    }
+    Ok(())
 }
 
 /// Refuses a broker order id this lot already knows: a rung's, a reduce

@@ -194,7 +194,7 @@ impl LotCtx<'_> {
 
     /// A person's lot: pinned to `HUMAN_MANUAL` (lead 10-18 — the system adds no risk to it).
     pub(super) fn human_manual(&self) -> bool {
-        self.lot.state.pin().management_owner_strategy() == crate::composition::human::HUMAN_MANUAL
+        self.lot.state.pin().is_human_manual()
     }
 
     /// FLOW-1018 §1-5 rule 4: the filing the lot last trimmed on, with its trim's record.

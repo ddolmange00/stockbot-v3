@@ -43,9 +43,9 @@ pub(in crate::composition::manage) fn withdraw_tick(
         price: None,
         calendar: None,
         now,
-        freeze_filing: account
+        freeze_filings: account
             .and_then(|account| account.freeze_filings.get(lot.position_id.as_str()))
-            .map(String::as_str),
+            .map(Vec::as_slice),
     };
     let mut cancels = Vec::new();
     for acted in ladder_on(judgment, &work.traces, lot, scope, EVENT, sources)? {

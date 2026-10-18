@@ -206,6 +206,11 @@ fn required_pin_text(field: &str, value: String) -> Result<String, DomainError> 
     Ok(value)
 }
 
+/// The strategy id of the package every lot a person opens is pinned to
+/// (`plan/impl/STAGE-BOUNDARIES.md` §9-3): such a lot's management owner. The system adds no
+/// risk to it — its adds are the person's own (lead 2026-10-18).
+pub const HUMAN_MANUAL_STRATEGY_ID: &str = "HUMAN_MANUAL";
+
 impl PositionPin {
     /// The one construction path: every axis validated, nothing defaulted.
     ///
@@ -294,6 +299,11 @@ impl PositionPin {
     /// The single strategy allowed to manage this lot.
     pub fn management_owner_strategy(&self) -> &str {
         &self.management_owner_strategy
+    }
+
+    /// A person's lot: managed by [`HUMAN_MANUAL_STRATEGY_ID`].
+    pub fn is_human_manual(&self) -> bool {
+        self.management_owner_strategy == HUMAN_MANUAL_STRATEGY_ID
     }
 
     /// The axes on which `self` and `other` disagree, in
