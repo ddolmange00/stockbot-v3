@@ -67,6 +67,18 @@ kind = "refuse"
 severity = "info"
 measure = ["entry_funnel"]
 
+# ── 발견 뒤 잡주가 된 후보의 진입(관문 g12j, 리드 10-18 — 등급 무관 진입 없음) ──
+
+[[reason]]
+code = "JUNK_ENTRY_BLOCKED"
+same_as = "gate:JUNK_ENTRY_BLOCKED"
+ko = "잡주 거르개에 걸린 종목 — 등급과 상관없이 진입하지 않음"
+detail = "발견 뒤 새 판정 실행에서 잡주 규칙이 성립한 후보. 어느 규칙인지는 상세. 판정하지 못한 거르개는 막지 않는다"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+
 # ── 판정 불가(통과로도 탈락으로도 세지 않음 — 원인 인자 cause = 생산기의 원인 이름) ──
 
 [[reason]]

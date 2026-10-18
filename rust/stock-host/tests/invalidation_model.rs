@@ -379,6 +379,7 @@ impl Starter {
             )]),
             held_sectors: BTreeMap::new(),
             rebuy: BTreeMap::new(),
+            junk: BTreeMap::new(),
         };
         let (account, policy) = (account(), policy());
         let sources = entry_gate::sources(
@@ -600,6 +601,7 @@ fn trigger_plan(stop: i64, target: Option<i64>) -> PlanBatch {
         instruments: BTreeMap::from([(INSTRUMENT.to_owned(), facts(at, Some(book(at))))]),
         held_sectors: BTreeMap::new(),
         rebuy: BTreeMap::new(),
+        junk: BTreeMap::new(),
     };
     let mut seq = 1_000;
     let (account, policy) = (account(), policy());

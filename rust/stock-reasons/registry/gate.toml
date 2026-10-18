@@ -1054,6 +1054,17 @@ name_exempt = "판단 층 관문 표 g17d 의 보류 철자(de 감사 #5 HIGH-3 
 # FLOW-1018 §1-7 '구현 10-18 — 프로필'(정민님 2026-10-18): 재매수 대기 창의 진입 · 약한 종목 모아가기.
 
 [[reason]]
+code = "JUNK_ENTRY_BLOCKED"
+same_as = "junk:JUNK_ENTRY_BLOCKED"
+ko = "잡주 거르개에 걸린 종목 — 등급과 상관없이 진입하지 않음"
+detail = "발견 뒤 새 판정 실행에서 잡주 규칙이 성립한 후보. 어느 규칙인지는 상세. 판정하지 못한 거르개는 막지 않는다"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+name_exempt = "잡주 거르개 소유(junk) 사유를 관문 행 g12j 가 그대로 기록 — 철자는 junk 소유의 것(same_as)"
+
+[[reason]]
 code = "GATE_REBUY_ABOVE_EXIT"
 ko = "재매수 대기 중 — 익절가보다 아래 지지 진입만 다시 산다(이 진입선은 익절가 이상)"
 detail = "강한 띠 거부로 전량 익절한 스윙 보유분이 남긴 5거래일 관찰. 지지 종가 이탈·기간 끝·등급이 A 밑이면 끝난다"

@@ -6703,11 +6703,45 @@ impl Runner {
         Ok(())
     }
 
+    /// FLOW-1018 §1-1 (T1.1, lead 10-18): the instruments of `instruments` a junk rule holds for
+    /// at `at_ns` (`junk_filter::judge_at` on `market`'s latest completed session), with the
+    /// first holding rule and the detail — the planner's `PlanMarket::junk` (`g12j`: no entry,
+    /// whatever the grade). A filter not judged, or no completed session, holds nothing.
+    fn junk_holds<'a>(
+        &self,
+        market: MarketId,
+        instruments: impl Iterator<Item = &'a str>,
+        at_ns: i64,
+    ) -> BTreeMap<String, super::plan::JunkHold> {
+        let calendar = self.composition.boot.calendar(market);
+        let Some(session) = completed_session(calendar, at_ns) else {
+            return BTreeMap::new();
+        };
+        instruments
+            .filter_map(|instrument| {
+                junk_filter::judge_at(
+                    &self.lake_inputs,
+                    market,
+                    instrument,
+                    (session, calendar),
+                    at_ns,
+                )
+                .exclusion()
+                .map(|(rule, detail)| {
+                    (
+                        instrument.to_owned(),
+                        super::plan::JunkHold { rule, detail },
+                    )
+                })
+            })
+            .collect()
+    }
+
     /// FLOW-1018 §1-5 ② (T1.1): `instrument`'s F4 quality gate at `at_ns`
     /// (`stock_analysis::scan_setups::f4_quality`) — the junk filter on the latest completed
-    /// session (`junk_filter::judge_at`: passed = its run read and no rule holds) and the cash
-    /// quality of the story run (`q_cash_quality`) of that session or the one before (the
-    /// junk filter's run rule, the same statements); `None` = not stated.
+    /// session (`junk_filter::judge_at`: passed = its run read, a rule judged and none holding)
+    /// and the cash quality of the story run (`q_cash_quality`) of that session or the one
+    /// before (the junk filter's run rule, the same statements); `None` = not stated.
     fn f4_quality(&self, market: MarketId, instrument: &str, at_ns: i64) -> Option<bool> {
         let calendar = self.composition.boot.calendar(market);
         let session = completed_session(calendar, at_ns)?;
@@ -11959,6 +11993,13 @@ impl Runner {
             // FLOW-1018 §1-7 '구현 10-18 — 프로필': the account's rebuy watches in force — an entry
             // of the instrument whose E is not under the exit's price is held (`g12r`).
             facts.rebuy = self.manage.rebuy_gates(&account, &self.bars, now_ns);
+            // FLOW-1018 §1-1 (T1.1, lead 10-18): the drafts' instruments the junk filter holds
+            // for now — a candidate that turned junk after its discovery does not enter (`g12j`).
+            facts.junk = self.junk_holds(
+                market,
+                mine.iter().map(|draft| draft.candidate_id.instrument_id()),
+                now_ns,
+            );
             // The gate table's inputs (`plan::GateInput::sources`): the account's, then
             // each instrument's, read where its facts are.
             let mut sources = Sources::default();
@@ -12663,6 +12704,8 @@ impl Runner {
             held_sectors: BTreeMap::new(),
             // The gate preview judges one draft's own gates: the rebuy watches are the tick's.
             rebuy: BTreeMap::new(),
+            // The instrument's own: the junk filter now (`g12j`), as the tick reads it.
+            junk: self.junk_holds(market, std::iter::once(instrument), now_ns),
         };
         let held;
         let planned = if view.deployed_by_instrument.contains_key(instrument) {

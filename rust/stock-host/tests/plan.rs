@@ -40,7 +40,7 @@ use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::manage::LadderOrigin;
 use stock_host::composition::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CAPITAL_BASE_AT_COST, CandidateDirective,
-    DesignationGate, GateInput, InstrumentFacts, LiveCaps, MAX_STOP_WIDTH_BP, MacroDial,
+    DesignationGate, GateInput, InstrumentFacts, JunkHold, LiveCaps, MAX_STOP_WIDTH_BP, MacroDial,
     MarkedHolding, PlanAccount, PlanBatch, PlanError, PlanInput, PlanMarket, PlanPolicy,
     SETUP_TYPE_RISK_TIERS_V1, SetupCapital, SizingContext, SkippedDraft, StarterBatch,
     StarterDraft, StarterInput, Statistic, UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id,
@@ -1965,6 +1965,40 @@ fn the_disclosure_hard_gate_refuses_new_risk() {
             .starts_with("DISCLOSURE_BLOCK: trading_halt"),
         "ACCUMULATE is held to the same gate"
     );
+}
+
+/// FLOW-1018 §1-1 (T1.1, lead 10-18 — "잡주 거르개를 못 넘으면 등급 무관 진입 없음"): a candidate
+/// whose stock a junk rule holds for now (`PlanMarket::junk`, the runner's
+/// `junk_filter::judge_at`) is refused `SAFETY_DENY` with the rule (gate g12j,
+/// `JUNK_ENTRY_BLOCKED`); one the filter does not hold for — a pass or a filter not judged,
+/// absent from the facts — plans on.
+#[test]
+fn an_entry_of_a_stock_turned_junk_is_refused() {
+    let at = at_default();
+    let mut case = Case::new(at);
+    let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    case.market.junk.insert(
+        "KRX:005930".to_owned(),
+        JunkHold {
+            rule: "JUNK_DILUTION_REPEAT",
+            detail: "J3 JUNK_DILUTION_REPEAT (DILUTION_FILINGS, as of 2026-10-15) — the run of \
+                     2026-10-16 (rule junk.2026-10-18.1)"
+                .to_owned(),
+        },
+    );
+    let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
+    let condition = row.missing_condition().unwrap_or_default();
+    assert!(
+        condition.starts_with(
+            "JUNK_ENTRY_BLOCKED: KRX:005930 fails the first filter now - JUNK_DILUTION_REPEAT"
+        ),
+        "{condition}"
+    );
+
+    let mut clean = Case::new(at);
+    clean.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    let (batch, _) = clean.run().expect("plans");
+    assert_eq!(batch.plans.len(), 1, "no junk hold: it plans on");
 }
 
 /// `STRATEGY.md` §2 종목 상태 · §5-1 A16: a KRX HARD designation in the

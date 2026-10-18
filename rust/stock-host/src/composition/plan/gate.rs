@@ -73,7 +73,8 @@ use super::{
     Gate, GateInput, Outcome, PlanError, PlanInput, PlaybookCard, Prepared, Refusal,
     STARTER_INELIGIBLE, STARTER_STALE, ScoreRefusal, Sizing, SkippedDraft, Standing, StarterDraft,
     TRUTH_HOLD_NS, UnusableKind, Usable, account_refusal, below_threshold, held_refusal,
-    rebuy_refusal, scope_refusal, session_refusal, stop_refusal, taken_refusal, working_refusal,
+    junk_refusal, rebuy_refusal, scope_refusal, session_refusal, stop_refusal, taken_refusal,
+    working_refusal,
 };
 
 /// The gate table's event of a request.
@@ -296,6 +297,11 @@ impl Family for EntryCtx<'_> {
             }),
             "entry_rebuy_above_exit" => {
                 truth(|c, _| read(c).map(|r| rebuy_refusal(r.entry, r.input).is_some()))
+            }
+            // FLOW-1018 §1-1 (T1.1, lead 10-18): the junk filter holds for the instrument now
+            // (g12j) — a filter not judged is false here.
+            "entry_junk_now" => {
+                truth(|c, _| read(c).map(|r| junk_refusal(r.entry, r.input).is_some()))
             }
             "entry_size_safety_deny" => {
                 truth(|c, _| read(c).map(|r| r.sized_out() == Some(NoTradeReason::SafetyDeny)))
@@ -828,6 +834,7 @@ fn payload(code: &str, r: &Read<'_>) -> Option<Refusal> {
             r.score.map(|(_, refusal)| refusal.clone())
         }
         "GATE_REBUY_ABOVE_EXIT" => rebuy_refusal(entry, input),
+        "JUNK_ENTRY_BLOCKED" => junk_refusal(entry, input),
         "SAFETY_DENY" | "CAPITAL_DENY" | "LIQUIDITY_DENY" | "DATA_NOT_READY" => r.size.cloned(),
         _ => None,
     }

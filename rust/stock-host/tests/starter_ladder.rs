@@ -359,6 +359,7 @@ impl Starter {
                 instruments: BTreeMap::from([(INSTRUMENT.to_owned(), facts(at))]),
                 held_sectors: BTreeMap::new(),
                 rebuy: BTreeMap::new(),
+                junk: BTreeMap::new(),
             },
             started: BTreeSet::new(),
             disclosure: None,
@@ -2117,6 +2118,7 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
         instruments: BTreeMap::from([(INSTRUMENT.to_owned(), facts(at))]),
         held_sectors: BTreeMap::new(),
         rebuy: BTreeMap::new(),
+        junk: BTreeMap::new(),
     };
     starter.account = PlanAccount::from_view(&view, &starter.market).expect("account");
     let (batch, seq) = starter.run();

@@ -1477,6 +1477,21 @@ pub struct PlanMarket {
     /// band's rejection, its stock graded S or A, closed; an entry of the instrument whose `E` is
     /// not under the exit's price is held (`GATE_REBUY_ABOVE_EXIT`, [`RebuyGate`]).
     pub rebuy: BTreeMap<String, RebuyGate>,
+    /// FLOW-1018 §1-1 (T1.1; lead 10-18: "잡주 거르개를 못 넘으면 등급 무관 진입 없음"): the
+    /// drafts' instruments a junk rule now holds for, by instrument id — a candidate whose stock
+    /// turned junk after its discovery does not enter (`JUNK_ENTRY_BLOCKED`, [`JunkHold`]). A
+    /// filter not judged is absent: it holds nothing (never a pass either).
+    pub junk: BTreeMap<String, JunkHold>,
+}
+
+/// One instrument the junk filter holds for now ([`PlanMarket::junk`]; the runner's
+/// `junk_filter::judge_at` on the latest completed session).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JunkHold {
+    /// The first holding rule's code (`JUNK_DILUTION_REPEAT` …).
+    pub rule: &'static str,
+    /// Every holding rule, with its cause and as-of, and the run.
+    pub detail: String,
 }
 
 /// One rebuy watch in force (FLOW-1018 §1-7 '프로필', [`PlanMarket::rebuy`]; the runner reads it
@@ -3786,10 +3801,10 @@ enum ScoreRefusal {
 /// PB-EVT's F1 alone decide a family by the pair), whether a ladder governs it (the planner's
 /// [`SetupType::Accumulation`]).
 fn setup_family(entry: &Prepared<'_>, playbook: Playbook) -> SetupFamily {
-    let scope = entry
-        .setup
-        .as_ref()
-        .map_or_else(|| entry.draft.candidate_id.structural_scope(), |setup| setup.scope.as_str());
+    let scope = entry.setup.as_ref().map_or_else(
+        || entry.draft.candidate_id.structural_scope(),
+        |setup| setup.scope.as_str(),
+    );
     let pair = [ADVERSE_ABSORB_PAIR, EVENT_BREAKOUT_PAIR]
         .into_iter()
         .find(|pair| scope.contains(pair));
@@ -3874,10 +3889,28 @@ fn profile_record(
 /// ([`PlanMarket::rebuy`]) whose `E` is not under the exit's price — the watch's rebuy is a
 /// support entry under it; `None` outside a watch, and when the entry's card grades the stock
 /// under A (the watch ended by its grade). `E` on another scale than the exit is held too, said so.
+/// FLOW-1018 §1-1 (T1.1, lead 10-18): an entry of an instrument the junk filter holds for now
+/// (`JUNK_ENTRY_BLOCKED`) — the candidate's discovery passed the filter, a later run found a rule
+/// holding: no entry, whatever the grade. A filter not judged holds nothing.
+fn junk_refusal(entry: &Prepared<'_>, input: &PlanInput<'_>) -> Option<Refusal> {
+    let hold = input.market.junk.get(entry.instrument.as_str())?;
+    Some(entry.refusal(
+        Gate::Instrument,
+        NoTradeReason::SafetyDeny,
+        format!(
+            "JUNK_ENTRY_BLOCKED: {} fails the first filter now - {} ({}); no entry whatever the \
+             grade",
+            entry.instrument, hold.rule, hold.detail
+        ),
+    ))
+}
+
 fn rebuy_refusal(entry: &Prepared<'_>, input: &PlanInput<'_>) -> Option<Refusal> {
     let watch = input.market.rebuy.get(entry.instrument.as_str())?;
     if let Some(card) = entry.card.as_ref()
-        && entry_grade(card).grade().is_some_and(|grade| !grade.strong())
+        && entry_grade(card)
+            .grade()
+            .is_some_and(|grade| !grade.strong())
     {
         return None;
     }

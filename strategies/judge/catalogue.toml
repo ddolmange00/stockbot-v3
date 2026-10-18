@@ -2413,6 +2413,12 @@ owner = "de"
 note = "FLOW-1018 §1-7 '프로필': the instrument is in a rebuy watch (a swing lot's take-profit at a strong band's rejection) and the entry's E is not under the exit's price (GATE_REBUY_ABOVE_EXIT)"
 
 [[predicate]]
+name = "entry_junk_now"
+unknown = "skip"
+owner = "de"
+note = "FLOW-1018 §1-1 (T1.1, lead 10-18): a junk rule holds for the entry's instrument now (junk_filter on the latest completed session) - a candidate that turned junk after its discovery (JUNK_ENTRY_BLOCKED); a filter not judged is false (never a pass, never a block)"
+
+[[predicate]]
 name = "compose_attach"
 definition = "compose_outcome == 'ATTACH'"
 unknown = "skip"

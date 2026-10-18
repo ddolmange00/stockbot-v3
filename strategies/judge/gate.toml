@@ -43,7 +43,7 @@
 
 [table]
 machine = "gate"
-version = "gate.2026-10-18.2"
+version = "gate.2026-10-18.3"
 events = ["request", "entry_rejected"]
 params = ["market_stale_ns"]
 classes = ["class_protective", "class_discretionary", "class_reduce", "class_raise", "class_add", "class_pyramid", "class_entry", "class_starter"]
@@ -475,6 +475,18 @@ when = "class_entry AND entry_rebuy_above_exit"
 next = "Requested"
 do = ["record(GATE_REBUY_ABOVE_EXIT)"]
 code = "GATE_REBUY_ABOVE_EXIT"
+
+# FLOW-1018 §1-1 (T1.1; lead 10-18 - 정민님 "잡주 거르개를 못 넘으면 등급 무관 진입 없음"): the
+# discovery gates keep a junk instrument from becoming a candidate; a candidate whose stock turned
+# junk after its discovery (a later run found a rule holding) does not enter either. A filter not
+# judged holds nothing. The code is the junk owner's (same_as).
+[[row]]
+id = "g12j"
+event = "request"
+when = "class_entry AND entry_junk_now"
+next = "Requested"
+do = ["record(JUNK_ENTRY_BLOCKED)"]
+code = "JUNK_ENTRY_BLOCKED"
 
 [[row]]
 id = "g12c"
