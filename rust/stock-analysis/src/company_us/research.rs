@@ -444,7 +444,7 @@ pub fn fund_holdings(lakes: super::Lakes<'_>, request: &Request) -> Component {
         Ok(None) => nport_component(
             "UNSUPPORTED",
             Some(format!(
-                "미장 심볼 마스터가 {} 시점의 {} 를 모름 — N-PORT 보유를 연결할 수 없음",
+                "미장 심볼 마스터에 {} 시점의 {} 행 없음 — N-PORT 보유를 연결할 수 없음",
                 request.pit_cutoff, request.symbol
             )),
         ),

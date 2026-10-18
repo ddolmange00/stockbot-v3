@@ -739,7 +739,7 @@ fn read_statements(
         ),
         MarketId::Kr => cause(
             "STATEMENTS_NOT_PRODUCED",
-            "이 종목의 재무 전 계정(statements.v1) 행 없음 — 생산(stock-analysis statements) 전, 또는 DART 캐시에 이 회사 보고서가 없거나 결산월 미상",
+            "이 종목의 재무 전 계정(statements.v1) 행 없음 — 생산(stock-analysis statements) 전, 또는 DART 캐시에 이 회사 보고서가 없거나 결산월 기록 없음",
         ),
     };
     match stock_analysis::statements::read(lake, market.code(), &[symbol]) {
@@ -1260,7 +1260,7 @@ fn read_foreign(root: &Path, symbol: &str, as_of_ns: i64) -> Result<Foreign, Cau
     else {
         return Err(cause(
             "SYMBOL_UNRESOLVED",
-            format!("KR 심볼 마스터가 이 시각의 {symbol} 을 모름"),
+            format!("KR 심볼 마스터에 이 시각의 {symbol} 행 없음"),
         ));
     };
     let features = root.join("data").join("lake").join("features");

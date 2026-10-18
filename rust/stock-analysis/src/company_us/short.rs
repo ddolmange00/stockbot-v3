@@ -144,7 +144,7 @@ fn repr(value: Option<f64>) -> String {
 pub fn interest(lakes: super::Lakes<'_>, request: &Request) -> Outcome {
     let Some(id) = instrument_id(lakes.canonical, &request.symbol, request.cutoff_ns)? else {
         return Err(Fail::Unavailable(format!(
-            "미장 심볼 마스터가 {} 시점의 {} 를 모름 — FINRA short interest 를 연결할 수 없음.",
+            "미장 심볼 마스터에 {} 시점의 {} 행 없음 — FINRA short interest 를 연결할 수 없음.",
             request.pit_cutoff, request.symbol
         )));
     };
@@ -297,7 +297,7 @@ fn us_sessions(day: i32, n: usize) -> Vec<i32> {
 pub fn flow(lakes: super::Lakes<'_>, request: &Request) -> Outcome {
     let Some(id) = instrument_id(lakes.canonical, &request.symbol, request.cutoff_ns)? else {
         return Err(Fail::Unavailable(format!(
-            "미장 심볼 마스터가 {} 시점의 {} 를 모름 — FINRA RegSHO 를 연결할 수 없음.",
+            "미장 심볼 마스터에 {} 시점의 {} 행 없음 — FINRA RegSHO 를 연결할 수 없음.",
             request.pit_cutoff, request.symbol
         )));
     };

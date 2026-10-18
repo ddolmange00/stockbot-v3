@@ -169,7 +169,7 @@ impl Taxonomy {
         self.sectors
             .iter()
             .find(|s| s.id == id)
-            .map_or_else(|| "섹터 미상".to_string(), |s| s.name.clone())
+            .map_or_else(|| "섹터 매핑 없음".to_string(), |s| s.name.clone())
     }
 }
 
@@ -661,7 +661,7 @@ pub fn rows(
         let label = quarter_label(*quarter);
         let flowing = plan.quarters.contains_key(&(quarter - 1)) && plan.panel(*quarter) > 0;
         let name = if sector == UNMAPPED {
-            "섹터 미상".to_string()
+            "섹터 매핑 없음".to_string()
         } else {
             taxonomy.name(sector)
         };
