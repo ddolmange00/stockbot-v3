@@ -5337,11 +5337,12 @@ fn a_refused_reduce_filings_third_is_sold_again_after_its_wait() {
 
 /// G3 8th safety recheck LOW-MED 5 (lead 10-19): a reduce filing's third a person cancelled is
 /// not asked again — the person chose not to sell that part; one cancelled with nothing sold
-/// otherwise (here an attempt execd saw, answered) is asked again only after its cause's wait,
-/// never at once on the next poll.
+/// otherwise is asked again only after its cause's wait, never at once on the next poll: an
+/// attempt execd saw, answered, and a cancel nobody here asked on a lot without profile memory
+/// (no person hold can be recorded there, so it is not read as a person's HTS cancel).
 #[test]
 fn a_cancelled_reduce_filings_third_is_asked_again_only_when_no_person_cancelled_it() {
-    for person in [true, false] {
+    for (person, attempt) in [(true, true), (false, true), (false, false)] {
         let (mut h, lot) = parity();
         let at = h.at(0, "10:00:00");
         let rights = ("20260921000888", "주요사항보고서(유상증자결정)");
@@ -5354,17 +5355,18 @@ fn a_cancelled_reduce_filings_third_is_asked_again_only_when_no_person_cancelled
             let (_, asked) = h.human_cancel("cmd-cancel-reduce", &first, false, at + 2);
             assert_eq!(asked, HumanCancelOutcome::Asked);
         }
-        let facts = [
-            h.fact(&first, OrderEvent::CancelRequested, at + 3),
-            h.fact(
-                &first,
-                OrderEvent::CancelAck {
-                    cancelled_qty: shares(33),
-                },
-                at + 3,
-            ),
-        ];
-        h.exec(&facts);
+        if attempt {
+            let requested = h.fact(&first, OrderEvent::CancelRequested, at + 3);
+            h.exec(&[requested]);
+        }
+        let ack = h.fact(
+            &first,
+            OrderEvent::CancelAck {
+                cancelled_qty: shares(33),
+            },
+            at + 3,
+        );
+        h.exec(&[ack]);
         assert_eq!(h.state(&lot).qty(), shares(100), "nothing sold");
         let soon = h.disclose(&filings, at + 4);
         assert!(

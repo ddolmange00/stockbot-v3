@@ -210,18 +210,19 @@ pub(super) fn person_hold_today(lot: &ManagedLot, now: i64) -> bool {
 
 /// Lead decision 10-18: a person's cancel of `lot`'s system take-profit sale of `cause` holds
 /// those sales for the session — noted once, recorded (`PM_PERSON_CANCELLED_TAKE_PROFIT`).
+/// Returns whether it held them: not for another cause, nor on a lot without profile memory.
 pub(super) fn note_person_cancel(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
     (cause, command_id): (Cause, &str),
     now: i64,
-) {
+) -> bool {
     if !person_holds(cause) {
-        return;
+        return false;
     }
     let session = day_of(local_datetime(now, market_tz(lot.market())).date_naive());
     let Some(profile) = lot.memory.profile.as_mut() else {
-        return;
+        return false;
     };
     profile.person_hold = Some(PersonHold {
         cause: cause.code().to_owned(),
@@ -239,6 +240,7 @@ pub(super) fn note_person_cancel(
             cause.code()
         ),
     );
+    true
 }
 
 impl ProfileMemory {

@@ -10505,7 +10505,8 @@ fn restore_part(
 /// `ORDER_CANCEL` does (`profile::note_person_cancel`, command `BROKER_SIDE:<order>`). The facts
 /// cannot tell an HTS cancel from the venue's own; a cancel the venue states for itself (a
 /// limit-band reset) is held for the session too — the stop and protection are untouched.
-/// Returns whether it read the cancel as a person's.
+/// Returns whether it held them: a lot without profile memory records no person hold, so its
+/// cancel is not read as a person's ([`restore_part`] restores the part behind its wait).
 fn broker_side_cancel(work: &mut Work<'_>, lot: &mut ManagedLot, fact: &ExecutionFact) -> bool {
     let Some(ticket) = lot.memory.exits.get(&fact.intent_id) else {
         return false;
@@ -10532,8 +10533,7 @@ fn broker_side_cancel(work: &mut Work<'_>, lot: &mut ManagedLot, fact: &Executio
         lot,
         (cause, &format!("BROKER_SIDE:{order}")),
         fact.occurred_at_ns,
-    );
-    true
+    )
 }
 
 /// A sell the broker, or preflight before it, will not work any further: the
