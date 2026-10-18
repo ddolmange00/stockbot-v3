@@ -42,8 +42,6 @@ pub struct Subject {
 
 /// The keys of [`Subject::params`]: lowercase snake strings (the constants' names are Rust's).
 pub mod params {
-    use stock_domain::arrow_schema::Timeframe;
-
     /// The package's invalidation buffer in bp (`invalidation.buffer_bps`) — PB-RET P3's
     /// `level × (1 − b)`, the setup kernels' confirmation buffer. The host states 0 for a package
     /// without an invalidation policy (the tag's reading); none stated is the package input
@@ -68,21 +66,6 @@ pub mod params {
     /// The bars each side a fractal swing is confirmed by (the ladder spec's `pivot_bars`): the
     /// trail swing low's.
     pub const PIVOT_BARS: &str = "pivot_bars";
-
-    /// The key of the package's warmup for `timeframe`, in bars (`warmup_<tf>`): a lane holding
-    /// fewer is a warmup. None stated = no warmup.
-    pub const fn warmup_key(timeframe: Timeframe) -> &'static str {
-        match timeframe {
-            Timeframe::S1 => "warmup_s1",
-            Timeframe::M1 => "warmup_m1",
-            Timeframe::M5 => "warmup_m5",
-            Timeframe::M15 => "warmup_m15",
-            Timeframe::M30 => "warmup_m30",
-            Timeframe::H1 => "warmup_h1",
-            Timeframe::D1 => "warmup_d1",
-            Timeframe::W1 => "warmup_w1",
-        }
-    }
 }
 
 /// A candidate's setup as the host resolves it from its package and scenario (the scan's
