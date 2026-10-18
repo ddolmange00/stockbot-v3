@@ -36,8 +36,10 @@ pub const SCORE_HISTORY_SPEC: DocSpec = DocSpec {
     key_columns: &["instrument_id", "document_sha256"],
 };
 
+/// A row of `analysis_scores_history` (crate-visible for the reference repoint of
+/// [`crate::news_purge`], which rewrites receipts' analysis pins and nothing else).
 #[derive(Clone)]
-struct HistoryRow(ScoreRow);
+pub(crate) struct HistoryRow(pub(crate) ScoreRow);
 
 impl DocRow for HistoryRow {
     fn key(&self) -> String {

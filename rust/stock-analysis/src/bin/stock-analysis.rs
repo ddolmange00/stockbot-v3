@@ -59,6 +59,13 @@
 //!                        §1-3 - the theme table is <data-root>/../config/theme_etfs.v1.json)
 //! stock-analysis macro-window --market KR|US --data-root <data> [--as-of-ns N] [--mode dry-run|commit]
 //!                        (STRATEGY section 9 macro event window -> MKT:<M> <m>_mkt_macro_event_window)
+//! stock-analysis purge-naver --market KR|US --data-root <data> --stored-before <RFC3339|now-21d>
+//!                        [--ahead <N>h, at most 24h] [--mode dry-run|commit|gc] [--json <receipt>]
+//!                        [--prior <receipt>]...
+//!                        (terms K1 §2.4, owner 2026-10-18: naver_news_search items out of the
+//!                        Python-era analyses stored before the cut-off, the score pins re-pointed,
+//!                        `gc` collects the superseded generations after the reader window —
+//!                        `news_purge`, retired once no Python-era row holds an item)
 //! stock-analysis core-screen --market US --data-root <data> [--top-n 50] [--print-top 20]
 //!                        [--skip-forward] [--lake-root <analysis>]
 //!                        (the US cross-sectional core screen of the latest completed session:
@@ -281,7 +288,9 @@ fn usage() -> ExitCode {
          stock-analysis core-screen --market US --data-root <dir> [--top-n 50] [--print-top 20] \
          [--skip-forward] [--lake-root <dir>]\n       \
          stock-analysis scores --markets KR,US --data-root <dir> [--mode dry-run|commit] [--force] \
-         [--symbols A,B,...] [--lake-root <dir>] [--as-of-ns N]"
+         [--symbols A,B,...] [--lake-root <dir>] [--as-of-ns N]\n       \
+         stock-analysis purge-naver --market KR|US --data-root <dir> --stored-before <RFC3339|now-21d> \
+         [--ahead <N>h] [--mode dry-run|commit|gc] [--json <receipt>] [--prior <receipt>] [--lake-root <dir>]"
     );
     ExitCode::from(1)
 }
@@ -2825,6 +2834,15 @@ fn setup_events(args: &Args) -> Result<(), (u8, String)> {
 }
 
 fn main() -> ExitCode {
+    // Own flags (`--stored-before`, `--ahead`, `--prior`, `--mode gc`): parsed by the module.
+    if std::env::args().nth(1).as_deref() == Some(stock_analysis::news_purge::COMMAND) {
+        let rest: Vec<String> = std::env::args().skip(2).collect();
+        let code = stock_analysis::news_purge::cli(&rest, now_ns());
+        if let Some(peak) = peak_memory_mib() {
+            log(&format!("peak working set {peak:.1} MiB"));
+        }
+        return ExitCode::from(code);
+    }
     let Some(args) = parse() else {
         return usage();
     };
