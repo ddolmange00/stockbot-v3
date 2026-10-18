@@ -36,14 +36,73 @@ use stock_strategy::runner_facts::{
 /// How often the display pass asks for the lists.
 pub const LISTS_INTERVAL_NS: i64 = 60 * 1_000_000_000;
 
+// The reasons the lists write — every blank reason and every move's reason — are owner `lists`
+// codes of the reason registry (`rust/stock-reasons/registry/lists.toml`), spelled as they
+// register; the desk reads their words there.
+
+/// The registry owner of the lists' reasons.
+pub const REASON_OWNER: &str = "lists";
+
 /// The §1-1 screen's verdict is not produced yet (T1.1): every row `UNJUDGED`, with this reason.
-pub const SCREEN_NOT_PRODUCED: &str = "SCREEN_VERDICT_NOT_PRODUCED";
+pub const SCREEN_NOT_PRODUCED: &str = "LISTS_SCREEN_VERDICT_NOT_PRODUCED";
 
 /// The entry kernel states no distance to the arm line yet.
-pub const ARM_DISTANCE_NOT_STATED: &str = "ARM_DISTANCE_NOT_STATED";
+pub const ARM_DISTANCE_NOT_STATED: &str = "LISTS_ARM_DISTANCE_NOT_STATED";
 
 /// A candidate with no preview computed since it became ready (no view of its instrument came).
-pub const PREVIEW_NOT_COMPUTED: &str = "PREVIEW_NOT_COMPUTED";
+pub const PREVIEW_NOT_COMPUTED: &str = "LISTS_PREVIEW_NOT_COMPUTED";
+
+/// The candidate's package version is not the active one: no preview.
+pub const PACKAGE_VERSION_NOT_ACTIVE: &str = "LISTS_PACKAGE_VERSION_NOT_ACTIVE";
+
+/// The feature layer refused the preview's score supply.
+pub const PREVIEW_SUPPLY_REFUSED: &str = "LISTS_PREVIEW_SUPPLY_REFUSED";
+
+/// The playbook has no score table.
+const NO_SCORE_TABLE: &str = "LISTS_NO_SCORE_TABLE";
+
+/// No row of the score table is known.
+const NO_KNOWN_ROW: &str = "LISTS_NO_KNOWN_ROW";
+
+/// The card was scored without its story.
+const NO_STORY_CARD: &str = "LISTS_NO_STORY_CARD";
+
+/// No story item is known.
+const NO_KNOWN_STORY_ITEM: &str = "LISTS_NO_KNOWN_STORY_ITEM";
+
+/// Watched: the scenario is ready, the entry waits.
+const ENTRY_WATCH: &str = "LISTS_ENTRY_WATCH";
+
+/// Watched again: the session the entry armed in passed.
+const SESSION_PASSED: &str = "LISTS_SESSION_PASSED";
+
+/// Today's candidate: the entry armed in the session now in progress.
+const ARMED_IN_SESSION: &str = "LISTS_ARMED_IN_SESSION";
+
+/// Today's candidate: the entry triggered.
+const ENTRY_TRIGGERED: &str = "LISTS_ENTRY_TRIGGERED";
+
+/// Today's candidate: the entry's order is out.
+const ENTRY_ORDER_PENDING: &str = "LISTS_ENTRY_ORDER_PENDING";
+
+/// Off: the entry filled and the lot is open.
+const LOT_OPENED: &str = "LISTS_LOT_OPENED";
+
+/// Off: the scenario is not ready.
+const NOT_SCENARIO_READY: &str = "LISTS_NOT_SCENARIO_READY";
+
+/// Off: a ready candidate with no entry state (the registry's contract broken).
+const NO_ENTRY: &str = "LISTS_NO_ENTRY";
+
+/// Off: a placed candidate with no scenario (the registry's contract broken).
+pub const NO_SCENARIO: &str = "LISTS_NO_SCENARIO";
+
+/// Off: the candidate closed — `LISTS_CANDIDATE_CLOSED{terminal=<its terminal reason>}`, the
+/// argument a candidate-machine code (`stock_domain::candidate::CandidateTerminalReason`).
+const CANDIDATE_CLOSED: &str = "LISTS_CANDIDATE_CLOSED";
+
+/// Off: the candidate left the registry.
+const CANDIDATE_GONE: &str = "LISTS_CANDIDATE_GONE";
 
 /// The facts of an instrument's view a preview card reads (the tick keeps them, the display pass
 /// computes the card): the regime, breadth, tiers and confluence.
@@ -83,12 +142,12 @@ impl List {
 
 /// Where `record` is (module doc), `session` today's regular session of its market
 /// (`(open, close)`, `None` = no session today) at `now`: the list and why it is on it (the entry
-/// state reached, `ENTRY_WATCH`, `SESSION_PASSED`), or why it is on neither.
+/// state reached, `LISTS_ENTRY_WATCH`, `LISTS_SESSION_PASSED`), or why it is on neither.
 ///
 /// # Errors
 ///
-/// Why the record is on neither list: its terminal reason, `LOT_OPENED`, `NOT_SCENARIO_READY`,
-/// `NO_ENTRY`.
+/// Why the record is on neither list: `LISTS_CANDIDATE_CLOSED{terminal=…}`, `LISTS_LOT_OPENED`,
+/// `LISTS_NOT_SCENARIO_READY`, `LISTS_NO_ENTRY`.
 pub fn place(
     record: &CandidateRecord,
     session: Option<(i64, i64)>,
@@ -96,32 +155,32 @@ pub fn place(
 ) -> Result<(List, &'static str), String> {
     match record.state() {
         CandidateState::Closed => {
-            return Err(record
-                .terminal()
-                .map_or("CLOSED", |(reason, _)| reason.code())
-                .to_owned());
+            return Err(record.terminal().map_or_else(
+                || CANDIDATE_CLOSED.to_owned(),
+                |(reason, _)| format!("{CANDIDATE_CLOSED}{{terminal={}}}", reason.code()),
+            ));
         }
         CandidateState::ScenarioReady => {}
         CandidateState::Discovered | CandidateState::Observing => {
-            return Err("NOT_SCENARIO_READY".to_owned());
+            return Err(NOT_SCENARIO_READY.to_owned());
         }
     }
     match record.entry() {
-        None => Err("NO_ENTRY".to_owned()),
-        Some(EntryState::Active) => Err("LOT_OPENED".to_owned()),
-        Some(EntryState::Triggered) => Ok((List::Candidate, "TRIGGERED")),
-        Some(EntryState::OrderPending) => Ok((List::Candidate, "ORDER_PENDING")),
+        None => Err(NO_ENTRY.to_owned()),
+        Some(EntryState::Active) => Err(LOT_OPENED.to_owned()),
+        Some(EntryState::Triggered) => Ok((List::Candidate, ENTRY_TRIGGERED)),
+        Some(EntryState::OrderPending) => Ok((List::Candidate, ENTRY_ORDER_PENDING)),
         Some(EntryState::Armed) => {
             let today = session.is_some_and(|(open, close)| {
                 now < close && record.last_step_at_ns().is_some_and(|step| step >= open)
             });
             Ok(if today {
-                (List::Candidate, "ARMED")
+                (List::Candidate, ARMED_IN_SESSION)
             } else {
-                (List::Watch, "SESSION_PASSED")
+                (List::Watch, SESSION_PASSED)
             })
         }
-        Some(EntryState::Watch) => Ok((List::Watch, "ENTRY_WATCH")),
+        Some(EntryState::Watch) => Ok((List::Watch, ENTRY_WATCH)),
     }
 }
 
@@ -161,19 +220,19 @@ impl ListScores {
     /// The scores of a preview card; `None` = the playbook has no table (`NO_SCORE_TABLE`).
     pub fn of(card: Option<&ScoreCard>) -> ListScores {
         let Some(card) = card else {
-            return ListScores::blank("NO_SCORE_TABLE");
+            return ListScores::blank(NO_SCORE_TABLE);
         };
         let known = |value: Option<u32>, why: &str| value.ok_or_else(|| why.to_owned());
         let story = card.story.as_ref();
         ListScores {
-            c: known(card.score_ppm, "NO_KNOWN_ROW"),
-            p: known(card.playbook_score_ppm, "NO_KNOWN_ROW"),
+            c: known(card.score_ppm, NO_KNOWN_ROW),
+            p: known(card.playbook_score_ppm, NO_KNOWN_ROW),
             s: story.map_or_else(
-                || Err("NO_STORY_CARD".to_owned()),
-                |story| known(story.score_ppm, "NO_KNOWN_STORY_ITEM"),
+                || Err(NO_STORY_CARD.to_owned()),
+                |story| known(story.score_ppm, NO_KNOWN_STORY_ITEM),
             ),
             coverage_s: story.map_or_else(
-                || Err("NO_STORY_CARD".to_owned()),
+                || Err(NO_STORY_CARD.to_owned()),
                 |story| Ok(story.coverage_ppm),
             ),
             grade: Some(card.grade.code().to_owned()),
@@ -381,7 +440,7 @@ pub fn publish_step(
         let reason = pass
             .off
             .get(id)
-            .map_or("CANDIDATE_GONE", |off| off.reason.as_str());
+            .map_or(CANDIDATE_GONE, |off| off.reason.as_str());
         events.push(event(
             id,
             (before.instrument_id.as_str(), before.market.as_str()),
@@ -450,15 +509,15 @@ mod tests {
             (
                 100,
                 ListsPass {
-                    members: vec![member("c-1", List::Watch, "ENTRY_WATCH")],
+                    members: vec![member("c-1", List::Watch, ENTRY_WATCH)],
                     off: BTreeMap::new(),
                 },
-                vec![("c-1", "WATCH_ADDED", "NONE>WATCH", "ENTRY_WATCH")],
+                vec![("c-1", "WATCH_ADDED", "NONE>WATCH", ENTRY_WATCH)],
             ),
             (
                 200,
                 ListsPass {
-                    members: vec![member("c-1", List::Watch, "ENTRY_WATCH")],
+                    members: vec![member("c-1", List::Watch, ENTRY_WATCH)],
                     off: BTreeMap::new(),
                 },
                 vec![],
@@ -466,18 +525,18 @@ mod tests {
             (
                 300,
                 ListsPass {
-                    members: vec![member("c-1", List::Candidate, "ARMED")],
+                    members: vec![member("c-1", List::Candidate, ARMED_IN_SESSION)],
                     off: BTreeMap::new(),
                 },
-                vec![("c-1", "PROMOTED", "WATCH>CANDIDATE", "ARMED")],
+                vec![("c-1", "PROMOTED", "WATCH>CANDIDATE", ARMED_IN_SESSION)],
             ),
             (
                 400,
                 ListsPass {
-                    members: vec![member("c-1", List::Watch, "SESSION_PASSED")],
+                    members: vec![member("c-1", List::Watch, SESSION_PASSED)],
                     off: BTreeMap::new(),
                 },
-                vec![("c-1", "DEMOTED", "CANDIDATE>WATCH", "SESSION_PASSED")],
+                vec![("c-1", "DEMOTED", "CANDIDATE>WATCH", SESSION_PASSED)],
             ),
             (
                 500,
@@ -488,11 +547,17 @@ mod tests {
                         Off {
                             instrument_id: "KRX:005930".to_owned(),
                             market: "KR".to_owned(),
-                            reason: "THESIS_INVALIDATED".to_owned(),
+                            reason: "LISTS_CANDIDATE_CLOSED{terminal=THESIS_INVALIDATED}"
+                                .to_owned(),
                         },
                     )]),
                 },
-                vec![("c-1", "DROPPED", "WATCH>NONE", "THESIS_INVALIDATED")],
+                vec![(
+                    "c-1",
+                    "DROPPED",
+                    "WATCH>NONE",
+                    "LISTS_CANDIDATE_CLOSED{terminal=THESIS_INVALIDATED}",
+                )],
             ),
         ];
         let mut since = Vec::new();
@@ -526,7 +591,7 @@ mod tests {
     #[test]
     fn a_restart_continues_from_the_published_rows() {
         let pass = ListsPass {
-            members: vec![member("c-1", List::Watch, "ENTRY_WATCH")],
+            members: vec![member("c-1", List::Watch, ENTRY_WATCH)],
             off: BTreeMap::new(),
         };
         let (docs, _, _) = publish_step(&BTreeMap::new(), &pass, 100);
@@ -546,7 +611,7 @@ mod tests {
                 "c-1".to_owned(),
                 "DROPPED".to_owned(),
                 "WATCH>NONE".to_owned(),
-                "CANDIDATE_GONE".to_owned()
+                CANDIDATE_GONE.to_owned()
             )]
         );
         assert!(kept.is_empty());
@@ -594,7 +659,7 @@ mod tests {
         };
         assert_eq!(
             at(&registry, today, 150),
-            Err("NOT_SCENARIO_READY".to_owned())
+            Err(NOT_SCENARIO_READY.to_owned())
         );
         registry
             .advance(&id, CandidateState::Observing, 200)
@@ -624,24 +689,27 @@ mod tests {
         )
         .expect("scenario");
         registry.attach_scenario(&id, scenario, 300).expect("ready");
-        assert_eq!(at(&registry, today, 400), Ok((List::Watch, "ENTRY_WATCH")));
+        assert_eq!(at(&registry, today, 400), Ok((List::Watch, ENTRY_WATCH)));
         registry
             .apply_entry_move(&id, EntryState::Watch, EntryState::Armed, 1_500)
             .expect("armed");
-        assert_eq!(at(&registry, today, 1_600), Ok((List::Candidate, "ARMED")));
+        assert_eq!(
+            at(&registry, today, 1_600),
+            Ok((List::Candidate, ARMED_IN_SESSION))
+        );
         assert_eq!(
             at(&registry, today, CLOSE),
-            Ok((List::Watch, "SESSION_PASSED")),
+            Ok((List::Watch, SESSION_PASSED)),
             "the session closed"
         );
         assert_eq!(
             at(&registry, Some((5_000, 6_000)), 4_900),
-            Ok((List::Watch, "SESSION_PASSED")),
+            Ok((List::Watch, SESSION_PASSED)),
             "the next day, before its open"
         );
         assert_eq!(
             at(&registry, None, 1_600),
-            Ok((List::Watch, "SESSION_PASSED")),
+            Ok((List::Watch, SESSION_PASSED)),
             "no session today"
         );
         registry
@@ -649,14 +717,59 @@ mod tests {
             .expect("triggered");
         assert_eq!(
             at(&registry, None, 1_800),
-            Ok((List::Candidate, "TRIGGERED"))
+            Ok((List::Candidate, ENTRY_TRIGGERED))
         );
         registry
             .close(&id, CandidateTerminalReason::ThesisInvalidated, 1_900)
             .expect("closed");
         assert_eq!(
             at(&registry, today, 1_950),
-            Err("THESIS_INVALIDATED".to_owned())
+            Err(format!("{CANDIDATE_CLOSED}{{terminal=THESIS_INVALIDATED}}"))
         );
+    }
+
+    /// Every reason the lists write is an owner `lists` code of the reason registry
+    /// (`rust/stock-reasons/registry/lists.toml`) in its text form — the desk reads the words
+    /// there, one wording, the producer's — a closed candidate's with its terminal reason.
+    #[test]
+    fn every_reason_the_lists_write_is_registered() {
+        let lists = stock_reasons::Owner::from_id(REASON_OWNER).expect("the lists owner");
+        let mut written: Vec<String> = [
+            SCREEN_NOT_PRODUCED,
+            ARM_DISTANCE_NOT_STATED,
+            PREVIEW_NOT_COMPUTED,
+            PACKAGE_VERSION_NOT_ACTIVE,
+            PREVIEW_SUPPLY_REFUSED,
+            NO_SCORE_TABLE,
+            NO_KNOWN_ROW,
+            NO_STORY_CARD,
+            NO_KNOWN_STORY_ITEM,
+            ENTRY_WATCH,
+            SESSION_PASSED,
+            ARMED_IN_SESSION,
+            ENTRY_TRIGGERED,
+            ENTRY_ORDER_PENDING,
+            LOT_OPENED,
+            NOT_SCENARIO_READY,
+            NO_ENTRY,
+            NO_SCENARIO,
+            CANDIDATE_CLOSED,
+            CANDIDATE_GONE,
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        for terminal in stock_domain::candidate::CandidateTerminalReason::ALL {
+            written.push(format!(
+                "{CANDIDATE_CLOSED}{{terminal={}}}",
+                terminal.code()
+            ));
+        }
+        for text in &written {
+            assert!(
+                stock_reasons::ReasonRef::parse_text(lists, text).is_some(),
+                "{text}"
+            );
+        }
     }
 }

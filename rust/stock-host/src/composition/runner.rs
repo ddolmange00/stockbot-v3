@@ -10054,7 +10054,7 @@ impl Runner {
                         == record.id().strategy_version()
                 });
             let scores = match member {
-                None => ListScores::blank("PACKAGE_VERSION_NOT_ACTIVE"),
+                None => ListScores::blank(super::candidate_lists::PACKAGE_VERSION_NOT_ACTIVE),
                 Some(member) => {
                     let sources = self.preview_sources((*market, facts), instrument, scale, now_ns);
                     match super::plan::preview_card(
@@ -10065,9 +10065,7 @@ impl Runner {
                         now_ns,
                     ) {
                         Ok(card) => ListScores::of(card.as_ref()),
-                        Err(error) => {
-                            ListScores::blank(&format!("PREVIEW_REFUSED:{}", error.code()))
-                        }
+                        Err(_) => ListScores::blank(super::candidate_lists::PREVIEW_SUPPLY_REFUSED),
                     }
                 }
             };
@@ -10138,7 +10136,7 @@ impl Runner {
                         Off {
                             instrument_id: instrument.to_owned(),
                             market: market.code().to_owned(),
-                            reason: "NO_SCENARIO".to_owned(),
+                            reason: super::candidate_lists::NO_SCENARIO.to_owned(),
                         },
                     );
                 }

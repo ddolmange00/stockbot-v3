@@ -1,0 +1,139 @@
+# 러너의 워치 · 후보 목록(runtime.sqlite 세대 28 — plan/impl/FLOW-1018.md §1-3 T1.3b, stock-host composition/candidate_lists.rs)
+# — 목록 행의 빈 칸 사유(c · p · s · coverage_s · arm_distance_atr 의 *_blank_reason, first_filter_reason)와
+# 목록 이동 기록(runner_candidate_list_events)의 reason. 결정은 두 표를 읽지 않는다 — 표시 사실의 말이고, 데스크는 이 문장을 그대로 쓴다.
+[owner]
+id = "lists"
+ko = "워치 · 후보 목록"
+
+# ── 목록에 오르거나 옮긴 까닭(WATCH_ADDED · PROMOTED · DEMOTED) ──
+
+[[reason]]
+code = "LISTS_ENTRY_WATCH"
+ko = "시나리오가 준비되고 진입은 무장 전 — 워치 목록"
+kind = "record"
+severity = "info"
+
+[[reason]]
+code = "LISTS_SESSION_PASSED"
+ko = "진입이 무장된 세션이 지나 워치 목록으로 돌아감"
+detail = "진입은 다음 스캔에서야 무장을 푼다. 오늘 후보 목록은 하루치라 세션이 끝나면 워치로 내린다"
+kind = "record"
+severity = "info"
+
+[[reason]]
+code = "LISTS_ARMED_IN_SESSION"
+ko = "오늘 세션에 진입이 무장됨 — 오늘 후보 목록"
+kind = "record"
+severity = "info"
+
+[[reason]]
+code = "LISTS_ENTRY_TRIGGERED"
+ko = "진입 신호가 발화됨 — 오늘 후보 목록"
+kind = "record"
+severity = "info"
+
+[[reason]]
+code = "LISTS_ENTRY_ORDER_PENDING"
+ko = "진입 주문이 나가 체결을 기다림 — 오늘 후보 목록"
+kind = "record"
+severity = "info"
+
+# ── 목록에서 빠진 까닭(DROPPED) · 오르지 않은 까닭 ──
+
+[[reason]]
+code = "LISTS_LOT_OPENED"
+ko = "진입이 체결돼 포지션이 열림 — 목록에서 빠짐"
+kind = "record"
+severity = "info"
+
+[[reason]]
+code = "LISTS_NOT_SCENARIO_READY"
+ko = "시나리오가 아직 준비되지 않음 — 목록에 오르지 않음"
+kind = "record"
+severity = "info"
+
+[[reason]]
+code = "LISTS_CANDIDATE_CLOSED"
+ko = "후보가 닫혀 목록에서 빠짐"
+detail = "닫힌 까닭은 인자의 후보 기계 종결 사유(시한 만료 · 구조 상실 · 근거 노후 · 논지 무효 · 등급 강등 · 대체 · 포지션 종료)"
+kind = "record"
+severity = "info"
+args = { terminal = "reason?" }
+
+[[reason]]
+code = "LISTS_CANDIDATE_GONE"
+ko = "후보가 레지스트리에서 사라져 목록에서 빠짐"
+detail = "닫힌 뒤 정리된 후보 — 이번 패스에 그 기록이 없다"
+kind = "record"
+severity = "info"
+
+[[reason]]
+code = "LISTS_NO_ENTRY"
+ko = "준비된 후보에 진입 상태가 없음 — 목록에 올리지 않음"
+detail = "후보 레지스트리의 계약이 깨진 상태다(시나리오를 붙이면 진입은 대기로 시작한다)"
+kind = "fault"
+severity = "notice"
+
+[[reason]]
+code = "LISTS_NO_SCENARIO"
+ko = "목록에 놓일 후보에 시나리오가 없음 — 목록에 올리지 않음"
+detail = "후보 레지스트리의 계약이 깨진 상태다(준비된 후보는 시나리오를 가진다)"
+kind = "fault"
+severity = "notice"
+
+# ── 행의 빈 칸 사유 ──
+
+[[reason]]
+code = "LISTS_PREVIEW_NOT_COMPUTED"
+ko = "미리보기 점수를 아직 계산하지 않음 — 부팅 뒤 이 종목의 뷰가 아직 오지 않음"
+kind = "data_gap"
+severity = "info"
+
+[[reason]]
+code = "LISTS_PACKAGE_VERSION_NOT_ACTIVE"
+ko = "후보를 찾은 전략 패키지 판이 지금 활성 판이 아님 — 미리보기 점수를 내지 않음"
+kind = "data_gap"
+severity = "info"
+
+[[reason]]
+code = "LISTS_PREVIEW_SUPPLY_REFUSED"
+ko = "특징 층이 미리보기 점수의 원천 공급을 거절함"
+detail = "다음 일봉 마감 · 스토리 실행 · 시나리오 개정 때 다시 계산한다"
+kind = "fault"
+severity = "notice"
+
+[[reason]]
+code = "LISTS_NO_SCORE_TABLE"
+ko = "이 플레이북에는 점수 표가 없음 — 점수를 내지 않음"
+kind = "data_gap"
+severity = "info"
+
+[[reason]]
+code = "LISTS_NO_KNOWN_ROW"
+ko = "점수 표의 행 가운데 알려진 것이 하나도 없음"
+kind = "data_gap"
+severity = "info"
+
+[[reason]]
+code = "LISTS_NO_STORY_CARD"
+ko = "스토리 없이 매긴 카드 — 스토리 점수와 커버리지를 내지 않음"
+kind = "data_gap"
+severity = "info"
+
+[[reason]]
+code = "LISTS_NO_KNOWN_STORY_ITEM"
+ko = "스토리 항목 가운데 알려진 것이 하나도 없음"
+kind = "data_gap"
+severity = "info"
+
+[[reason]]
+code = "LISTS_SCREEN_VERDICT_NOT_PRODUCED"
+ko = "1차 필터 판정이 아직 생산되지 않음 — 통과로 보지 않고 미판정으로 둠"
+kind = "data_gap"
+severity = "info"
+
+[[reason]]
+code = "LISTS_ARM_DISTANCE_NOT_STATED"
+ko = "진입 커널이 무장선까지의 거리를 아직 내지 않음"
+kind = "data_gap"
+severity = "info"
