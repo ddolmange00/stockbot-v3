@@ -304,6 +304,12 @@ def coverage(
     }
 
 
+def _us_master_default() -> str:
+    from stockbot.markets.us.sources.us_open_reference import us_master_default
+
+    return us_master_default()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="종목명 사전 생산자(국장·미장)")
     parser.add_argument("--markets", default="KR,US")
@@ -313,9 +319,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-legacy-caches", action="store_true", help="검색·업종·밸류·상장지수상품 마스터 갱신 생략"
     )
     parser.add_argument(
-        "--us-master", choices=("nasdaqtrader", "kis"), default="nasdaqtrader",
-        help="미장 검색·상장지수상품 마스터의 원천(T4.12): nasdaqtrader 디렉터리(기본) | KIS 해외 마스터 — 전환은 "
-        "scripts/ops/us_reference_parity.py --gate 통과 뒤 설치 단계에서만",
+        "--us-master", choices=("nasdaqtrader", "kis"), default=_us_master_default(),
+        help="미장 검색·상장지수상품 마스터의 원천(T4.12): nasdaqtrader 디렉터리 | KIS 해외 마스터. 기본 = "
+        "us_open_reference.us_master_default()(US_REFERENCE 를 따른다 — 전환 커밋이 바꾼다)",
     )
     return parser
 

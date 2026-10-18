@@ -198,3 +198,20 @@ def test_the_open_run_leaves_a_day_cache_the_screener_cache_readers_take(us_root
     investor_flow = _load("investor_flow")
     sectors, source, reason = investor_flow._screener_sectors(us_root, NOW, open_reference=True)
     assert (sectors, source, reason) == ({"AAA": "Technology"}, "us_open_reference.json(당일 캐시)", None)
+
+
+def test_the_jobs_defaults_follow_the_one_python_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``us_open_reference.US_REFERENCE`` is the mirror of the Rust switch constants; the switch commit
+    flips it with them, and the jobs' flags default to it (no task argument to change at the switch)."""
+    from stockbot.markets.us.sources import us_open_reference as uo
+
+    assert uo.US_REFERENCE == "nasdaq"  # until the gated switch commit
+    assert analysis_universe.build_parser().parse_args(["--market", "US"]).us_reference == "nasdaq"
+    assert symbol_dictionary.build_parser().parse_args([]).us_master == "nasdaqtrader"
+    assert uo.identity_source() == "nasdaq_symbol_directory+nasdaq_screener"
+    monkeypatch.setattr(uo, "US_REFERENCE", "open")
+    assert analysis_universe.build_parser().parse_args(["--market", "US"]).us_reference == "open"
+    assert symbol_dictionary.build_parser().parse_args([]).us_master == "kis"
+    assert _load("investor_flow").build_parser().parse_args(["--market", "US"]).us_reference == "open"
+    assert _load("us_market_daily").build_parser().parse_args([]).us_reference == "open"
+    assert uo.identity_source() == "kis_overseas_master+sec_sic_sector+sec_shares_kis_close"

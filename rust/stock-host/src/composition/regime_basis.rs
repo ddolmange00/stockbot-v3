@@ -173,8 +173,10 @@ struct KrFile {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UsFile {
-    #[serde(default, rename = "sector_source")]
-    _sector_source: Option<String>,
+    /// The sector labels' source, `<source id>.sector` — must name
+    /// [`super::derive_reference::US_SECTOR_SOURCE`] when stated (T4.12).
+    #[serde(default)]
+    sector_source: Option<String>,
     default_basis: String,
     sectors: BTreeMap<String, String>,
     /// NASDAQ screener sector → the sector index (ETF) lane's id; absent = none declared.
@@ -315,6 +317,17 @@ impl RegimeBasisTable {
                     "markets.KR.boards: board `{board}` names `{basis}`, not a basis of the table"
                 ));
             }
+        }
+        // The sector keys are the labels of the runner's US sector source: a file naming another
+        // source states a basis table for sectors the runner does not read (T4.12).
+        let us_sector_source = format!("{}.sector", super::derive_reference::US_SECTOR_SOURCE.id());
+        if let Some(stated) = &us.sector_source
+            && *stated != us_sector_source
+        {
+            return Err(format!(
+                "markets.US.sector_source `{stated}` is not the runner's US sector source \
+                 `{us_sector_source}` (derive_reference::US_SECTOR_SOURCE)"
+            ));
         }
         if !targets.contains_key(&us.default_basis) {
             return Err(format!(

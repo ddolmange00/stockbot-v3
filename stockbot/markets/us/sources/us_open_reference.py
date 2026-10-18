@@ -68,6 +68,28 @@ from zoneinfo import ZoneInfo
 ET = ZoneInfo("America/New_York")
 NS = 1_000_000_000
 
+#: The US reference switch as the Python jobs read it (T4.12) — the mirror of stock-host
+#: ``derive_reference::US_SECTOR_SOURCE`` / ``US_CAP_SOURCE`` and stock-analysis ``compute::US_CAP_SOURCE``,
+#: flipped by the same switch commit: ``"nasdaq"`` = the NASDAQ screener and the nasdaqtrader directory,
+#: ``"open"`` = this module's sources. The jobs' ``--us-reference`` / ``--us-master`` default to it.
+US_REFERENCE = "nasdaq"
+
+
+def us_reference_is_open() -> bool:
+    return US_REFERENCE == "open"
+
+
+def us_master_default() -> str:
+    """``symbol_dictionary --us-master``'s default under the switch."""
+    return "kis" if us_reference_is_open() else "nasdaqtrader"
+
+
+def identity_source() -> str:
+    """The company analysis identity's evidence source under the switch (the reference rows it names)."""
+    if us_reference_is_open():
+        return "kis_overseas_master+sec_sic_sector+sec_shares_kis_close"
+    return "nasdaq_symbol_directory+nasdaq_screener"
+
 #: ``instrument_reference`` source ids this module's rows carry.
 SRC_SECTOR = "sec_sic_sector"
 SRC_CAP = "sec_shares_kis_close"
@@ -1303,6 +1325,7 @@ __all__ = [
     "OPEN_CACHE_FILE",
     "SRC_CAP",
     "SRC_SECTOR",
+    "US_REFERENCE",
     "WITHDRAWAL_FORMS",
     "CapReading",
     "Close",
@@ -1324,6 +1347,7 @@ __all__ = [
     "cap_readings",
     "cap_reference_rows",
     "cik_lookup",
+    "identity_source",
     "is_depositary",
     "kis_closes",
     "kis_listings_from_dictionary",
@@ -1342,6 +1366,8 @@ __all__ = [
     "sector_readings",
     "sector_reference_rows",
     "split_after",
+    "us_master_default",
+    "us_reference_is_open",
     "wavg_from_compact_docs",
     "wavg_from_rows",
     "write_open_cache",
