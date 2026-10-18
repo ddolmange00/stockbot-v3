@@ -1677,7 +1677,7 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
     // them, and only the box detector stamps one.
     blank::reason_nulls(&mut detection, |key: &str| match key {
         "base_low" => blank::not_applicable(
-            "검출 날 발화한 검출기가 52주 신고가(MOMENTUM_52W)뿐 — 52주 검출은 베이스 저점을 내지 않음(박스 돌파만 박스 하단을 냄)",
+            "검출 날 발화한 검출기가 52주 신고가 돌파뿐 — 52주 검출은 베이스 저점을 내지 않음(박스 돌파만 박스 하단을 냄)",
         ),
         "detected_at" => instant_blank("STRUCTURE.BREAKOUT detected_at_ns"),
         "age_trading_days" => blank::unjudgeable(
@@ -2339,7 +2339,7 @@ fn key_level_blank(field: &str, inputs: &KeyLevelInputs<'_>) -> String {
             "최근 {LIVE_WINDOW}거래일 안 돌파 검출 없음 — 검출기 레벨(돌파선·베이스 저점) 없음"
         ),
         "support" if inputs.detections.iter().all(|d| d.base_low.is_none()) => {
-            "검출이 52주 신고가(MOMENTUM_52W)뿐 — 52주 검출은 베이스 저점을 내지 않음(박스 돌파만 박스 하단을 냄)"
+            "검출이 52주 신고가 돌파뿐 — 52주 검출은 베이스 저점을 내지 않음(박스 돌파만 박스 하단을 냄)"
                 .to_string()
         }
         "prior_high" | "prior_low" | "prior_close" if n_d1 < 2 => {
