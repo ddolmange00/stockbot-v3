@@ -8,10 +8,14 @@
  * - 값 · 변화 · 변화율 · 미니 선 · 낡음 판정은 모두 서버 값이다. 화면은 단위 변환과 그리기만 한다(새 점수 · 등급 없음).
  * - 값이 없으면 null + `<칸>_blank_reason`(응답 입구에서 문장으로). null 을 0 으로 바꾸지 않는다.
  * - 허용된 원천이 없는 항목(Cboe VIX 기간구조 · 구리 · BTC · 금 · CNN · SOX …)은 칸이 아니라 `omitted` 목록으로 온다 — 빈 칸으로 그리지 않는다.
+ * - K200 옵션 구획(`k200_options`, DESK-1018 §5.6 — `surface_http/options_chain.rs`): KRX 일별 월물 정규장의 풋/콜(거래량 · 미결제약정),
+ *   월물별 등가격 내재변동성 · 최대 미결제 행사가, 지수 팝오버(P-08)의 체인 표. 모든 값은 서버 계산이고 `attribution`("한국거래소 통계정보",
+ *   KRX 약관 제10조③)을 이 값을 보이는 화면마다 그린다. 미국 주식옵션은 원천이 유료뿐이라 칸 자체가 없다(정민님 10-18).
  */
 import {
   arr,
   boolOrNull,
+  fail,
   dateOrNull,
   has,
   intOrNull,
@@ -104,11 +108,102 @@ export interface MacroOmitted {
   reason: string;
 }
 
+/** 풋/콜 비율 하나(풋 합 ÷ 콜 합, 서버 계산) — 값 없으면 null + 사유. */
+export interface OptionRatio {
+  value: number | null;
+  value_blank_reason: string | null;
+  put: number;
+  call: number;
+  /** 그 값(거래량·미결제약정)이 비어 더하지 못한 행 수. */
+  rows_without_value: number;
+}
+
+/** 최대 미결제 행사가(한 옆). */
+export interface OptionMaxOi {
+  strike: number | null;
+  strike_blank_reason: string | null;
+  open_interest: number | null;
+}
+
+/** 월물 하나의 사실(서버 계산 — 판정 없음). */
+export interface OptionExpiry {
+  /** 월물 `YYYYMM`. */
+  expiry: string;
+  series: number;
+  atm_strike: number | null;
+  atm_strike_blank_reason: string | null;
+  call_iv: number | null;
+  call_iv_blank_reason: string | null;
+  put_iv: number | null;
+  put_iv_blank_reason: string | null;
+  max_oi_call: OptionMaxOi;
+  max_oi_put: OptionMaxOi;
+  put_call_volume: OptionRatio;
+  put_call_oi: OptionRatio;
+}
+
+/** 체인 표의 한 옆 칸. 그날 KRX 행이 없으면 `listed = false`. */
+export interface OptionSide {
+  listed: boolean;
+  close: number | null;
+  close_blank_reason: string | null;
+  volume: number | null;
+  volume_blank_reason: string | null;
+  open_interest: number | null;
+  open_interest_blank_reason: string | null;
+  iv: number | null;
+  iv_blank_reason: string | null;
+}
+
+export interface OptionChainRow {
+  strike: number;
+  atm: boolean;
+  call: OptionSide;
+  put: OptionSide;
+}
+
+/** 월물 하나의 체인 표(등가격 ± 행사가) — 지수 팝오버(P-08). */
+export interface OptionChain {
+  expiry: string;
+  atm_strike: number | null;
+  atm_strike_blank_reason: string | null;
+  rows: OptionChainRow[];
+  rows_blank_reason: string | null;
+}
+
+/** K200 옵션 구획 — KRX 일별(한국거래소 통계정보). */
+export interface K200Options {
+  source: string;
+  /** 화면에 그대로 그리는 출처 문구(KRX 약관 제10조③). */
+  attribution: string;
+  /** 체인이 말하는 거래일(KST). */
+  session: string | null;
+  session_blank_reason: string | null;
+  available_at: string | null;
+  /** 그날 코스피 200 종가(등가격의 기준). */
+  underlying: number | null;
+  underlying_blank_reason: string | null;
+  scope: string;
+  put_call_volume: OptionRatio | null;
+  put_call_volume_blank_reason: string | null;
+  put_call_oi: OptionRatio | null;
+  put_call_oi_blank_reason: string | null;
+  expiries: OptionExpiry[];
+  chains: OptionChain[];
+  degraded_rows: number;
+  stale: boolean | null;
+  stale_blank_reason: string | null;
+  /** 낡음 판정 규칙(`kr_daily` — 변동성 칸의 K200 풋·콜과 같은 규칙). */
+  stale_rule: string | null;
+}
+
 export interface MacroPanelData {
   sections: MacroSection[];
   curve: { source: string; cadence: string; unit: string; tenors: CurveTenor[] };
   /** 요약 한 줄이 읽는 칸 id(서버 순서). */
   summary: string[];
+  /** K200 옵션 구획(DESK-1018 §5.6). */
+  k200_options: K200Options;
   omitted: MacroOmitted[];
   rules: Record<string, string>;
 }
@@ -177,6 +272,108 @@ function cell(value: unknown, path: string): MacroCell {
   };
 }
 
+function ratio(value: unknown, path: string): OptionRatio {
+  const o = obj(value, path);
+  return {
+    value: numOrNull(has(o, 'value', path), `${path}.value`),
+    value_blank_reason: why(o, 'value', path),
+    put: num(has(o, 'put', path), `${path}.put`),
+    call: num(has(o, 'call', path), `${path}.call`),
+    rows_without_value: num(has(o, 'rows_without_value', path), `${path}.rows_without_value`),
+  };
+}
+
+const ratioOrNull = (value: unknown, path: string): OptionRatio | null => (value === null ? null : ratio(value, path));
+
+function maxOi(value: unknown, path: string): OptionMaxOi {
+  const o = obj(value, path);
+  return {
+    strike: numOrNull(has(o, 'strike', path), `${path}.strike`),
+    strike_blank_reason: why(o, 'strike', path),
+    open_interest: numOrNull(has(o, 'open_interest', path), `${path}.open_interest`),
+  };
+}
+
+function flag(value: unknown, path: string): boolean {
+  const b = boolOrNull(value, path);
+  if (b === null) fail(path, '불리언', value);
+  return b;
+}
+
+function side(value: unknown, path: string): OptionSide {
+  const o = obj(value, path);
+  const cell = (key: 'close' | 'volume' | 'open_interest' | 'iv') => numOrNull(has(o, key, path), `${path}.${key}`);
+  return {
+    listed: flag(has(o, 'listed', path), `${path}.listed`),
+    close: cell('close'),
+    close_blank_reason: why(o, 'close', path),
+    volume: cell('volume'),
+    volume_blank_reason: why(o, 'volume', path),
+    open_interest: cell('open_interest'),
+    open_interest_blank_reason: why(o, 'open_interest', path),
+    iv: cell('iv'),
+    iv_blank_reason: why(o, 'iv', path),
+  };
+}
+
+/** `data.k200_options` — 서버 계산 그대로(화면은 배치·단위 표기만). */
+export function parseK200Options(value: unknown, path: string): K200Options {
+  const o = obj(value, path);
+  return {
+    source: str(has(o, 'source', path), `${path}.source`),
+    attribution: str(has(o, 'attribution', path), `${path}.attribution`),
+    session: dateOrNull(has(o, 'session', path), `${path}.session`),
+    session_blank_reason: why(o, 'session', path),
+    available_at: timeOrNull(has(o, 'available_at', path), `${path}.available_at`),
+    underlying: numOrNull(has(o, 'underlying', path), `${path}.underlying`),
+    underlying_blank_reason: why(o, 'underlying', path),
+    scope: str(has(o, 'scope', path), `${path}.scope`),
+    put_call_volume: ratioOrNull(has(o, 'put_call_volume', path), `${path}.put_call_volume`),
+    put_call_volume_blank_reason: why(o, 'put_call_volume', path),
+    put_call_oi: ratioOrNull(has(o, 'put_call_oi', path), `${path}.put_call_oi`),
+    put_call_oi_blank_reason: why(o, 'put_call_oi', path),
+    expiries: list(has(o, 'expiries', path), `${path}.expiries`, (v, p) => {
+      const e = obj(v, p);
+      return {
+        expiry: str(has(e, 'expiry', p), `${p}.expiry`),
+        series: num(has(e, 'series', p), `${p}.series`),
+        atm_strike: numOrNull(has(e, 'atm_strike', p), `${p}.atm_strike`),
+        atm_strike_blank_reason: why(e, 'atm_strike', p),
+        call_iv: numOrNull(has(e, 'call_iv', p), `${p}.call_iv`),
+        call_iv_blank_reason: why(e, 'call_iv', p),
+        put_iv: numOrNull(has(e, 'put_iv', p), `${p}.put_iv`),
+        put_iv_blank_reason: why(e, 'put_iv', p),
+        max_oi_call: maxOi(has(e, 'max_oi_call', p), `${p}.max_oi_call`),
+        max_oi_put: maxOi(has(e, 'max_oi_put', p), `${p}.max_oi_put`),
+        put_call_volume: ratio(has(e, 'put_call_volume', p), `${p}.put_call_volume`),
+        put_call_oi: ratio(has(e, 'put_call_oi', p), `${p}.put_call_oi`),
+      };
+    }),
+    chains: list(has(o, 'chains', path), `${path}.chains`, (v, p) => {
+      const c = obj(v, p);
+      return {
+        expiry: str(has(c, 'expiry', p), `${p}.expiry`),
+        atm_strike: numOrNull(has(c, 'atm_strike', p), `${p}.atm_strike`),
+        atm_strike_blank_reason: why(c, 'atm_strike', p),
+        rows: list(has(c, 'rows', p), `${p}.rows`, (x, q) => {
+          const r = obj(x, q);
+          return {
+            strike: num(has(r, 'strike', q), `${q}.strike`),
+            atm: flag(has(r, 'atm', q), `${q}.atm`),
+            call: side(has(r, 'call', q), `${q}.call`),
+            put: side(has(r, 'put', q), `${q}.put`),
+          };
+        }),
+        rows_blank_reason: why(c, 'rows', p),
+      };
+    }),
+    degraded_rows: num(has(o, 'degraded_rows', path), `${path}.degraded_rows`),
+    stale: boolOrNull(has(o, 'stale', path), `${path}.stale`),
+    stale_blank_reason: why(o, 'stale', path),
+    stale_rule: strOrNull(has(o, 'stale_rule', path), `${path}.stale_rule`),
+  };
+}
+
 export function parseMacroPanel(raw: unknown): MacroPanelEnvelope {
   return parseEnvelope(raw, MACRO_PANEL_SCHEMA, (value, path) => {
     const o = obj(value, path);
@@ -211,6 +408,7 @@ export function parseMacroPanel(raw: unknown): MacroPanelEnvelope {
         }),
       },
       summary: list(has(o, 'summary', path), `${path}.summary`, (v, p) => str(v, p)),
+      k200_options: parseK200Options(has(o, 'k200_options', path), `${path}.k200_options`),
       omitted: list(has(o, 'omitted', path), `${path}.omitted`, (v, p) => {
         const m = obj(v, p);
         return {
@@ -231,6 +429,11 @@ export function cellsById(data: MacroPanelData): Map<string, MacroCell> {
   const out = new Map<string, MacroCell>();
   for (const s of data.sections) for (const c of s.cells) out.set(c.id, c);
   return out;
+}
+
+/** `YYYYMM` → "2026년 11월물"(다른 모양은 그대로). */
+export function expiryText(expiry: string): string {
+  return /^\d{6}$/.test(expiry) ? `${expiry.slice(0, 4)}년 ${Number(expiry.slice(4))}월물` : expiry;
 }
 
 /** 미니 선의 SVG 경로(배치 기하만 — 값은 서버 점 그대로). 점이 둘 미만이면 null. */

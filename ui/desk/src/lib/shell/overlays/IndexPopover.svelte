@@ -3,6 +3,7 @@
    * 지수 팝오버(P-08) — ui.index_strip.v1 항목 필드를 원문(가공 없는 값)으로 보여 준다.
    * 일봉 종가는 시각(as_of) 대신 거래일(trade_date)을, 야간선물·perp 의 등락은 등락 기준이 있을 때만 싣는다.
    * 당일 분봉 미니 차트·전일 종가·선물 기준가·만기는 §14·§15 조회 모델에 필드가 없어 계약 공백 칸(단계 1 에서도 미연결).
+   * 국장 KOSPI · KOSPI200 야간선물 칸은 아래에 코스피200 옵션 체인 표(DESK-1018 §5.6, `K200Chain` — 한국거래소 통계정보)를 단다.
    */
   import { changeShown } from '../../data/contracts';
   import { desk } from '../../data/client.svelte';
@@ -10,11 +11,15 @@
   import { now } from '../../now.svelte';
   import { say, term } from '../../glossary';
   import ContractGap from '../../widgets/state/ContractGap.svelte';
+  import K200Chain from './K200Chain.svelte';
   import { tip } from '../tooltip.svelte';
   import Popover from '../Popover.svelte';
   import type { OverlayEntry } from '../overlay.svelte';
 
   let { entry, itemKey }: { entry: OverlayEntry; itemKey: string } = $props();
+
+  /** 코스피200 옵션 체인을 다는 칸(코스피200 을 기초로 하거나 그 모지수인 칸). */
+  const K200_ITEMS: ReadonlySet<string> = new Set(['KOSPI', 'KR_NIGHT_FUTURES']);
 
   const item = $derived(desk.indexStrip.env?.data.items.find((i) => i.key === itemKey) ?? null);
   const MARKET: Readonly<Record<string, string>> = { KR: '국장', US: '미장' };
@@ -65,6 +70,7 @@
   {:else}
     <p class="gone">이 지수가 최신 지수 목록에 없습니다.</p>
   {/if}
+  {#if K200_ITEMS.has(itemKey)}<K200Chain />{/if}
   <div class="gaps">
     <ContractGap field="당일 분봉 미니 차트" reason="지수 시계열이 아직 없음" compact />
     <ContractGap field="전일 종가 · 선물 기준가 · 만기" reason="지수 조회에 아직 없는 값" compact />

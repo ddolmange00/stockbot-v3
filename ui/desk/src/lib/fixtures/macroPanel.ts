@@ -2,7 +2,8 @@
  * DESK-1018 C5 `ui.macro_panel.v1` 손 견본 — Rust 골든(`macro_panel_now_a.json`, G4 에서 생산 예정) 전까지 개발 빌드 `?fixtures=` 와
  * vitest 용. 모양은 `surface_http/macro_panel.rs` 의 출력과 같다(칸 · 사유 · 빠진 항목). 값은 견본이지 시세가 아니다.
  * 담은 경우: 일별 값 · 주간 발표(H.10 — 낡지 않음) · 낡은 값(VIX, 36시간 규칙) · 값 없는 칸(K200 풋·콜 — 수집 전) · 2–10 차 ·
- * 스윕 오늘 등락(LIVE) · 스윕 대상 아님(QQQ) · KRIDX lane · 빠진 항목(약관 · 무료 원천 없음 · 미수집 lane).
+ * 스윕 오늘 등락(LIVE) · 스윕 대상 아님(QQQ) · KRIDX lane · 빠진 항목(약관 · 무료 원천 없음 · 미수집 lane) · K200 옵션 구획
+ * (`surface_http/options_chain.rs` 모양 — 두 월물, 등가격 풋 IV 0 = 값 없음, 상장되지 않은 옆, 둘째 월물 체인은 기초자산 없이 가운데 없음).
  */
 const pts = (start: number, step: number, n = 20, from = 1): [string, number][] =>
   Array.from({ length: n }, (_, i) => [`2026-09-${String(from + i).padStart(2, '0')}`, Math.round((start + step * i) * 1000) / 1000]);
@@ -59,6 +60,88 @@ const lane = (id: string, name: string, market: 'KR' | 'US', source: string, clo
   benchmark: { id: market === 'KR' ? 'KOSPI' : 'SPY', date: '2026-10-16' },
   today,
 });
+
+const side = (close: number | null, volume: number | null, oi: number | null, iv: number | null, listed = true) =>
+  listed
+    ? {
+        listed: true,
+        close,
+        volume,
+        open_interest: oi,
+        iv,
+        ...(close === null ? { close_blank_reason: 'KRX 가 빈 칸으로 줌(그날 체결 없음 등)' } : {}),
+        ...(iv === null ? { iv_blank_reason: 'KRX 가 0 으로 줌 — 옵션 가격·변동성의 0 은 값이 아님' } : {}),
+      }
+    : {
+        listed: false,
+        close: null,
+        close_blank_reason: '그날 이 행사가·옆의 KRX 행이 없음(상장되지 않음)',
+        volume: null,
+        volume_blank_reason: '그날 이 행사가·옆의 KRX 행이 없음(상장되지 않음)',
+        open_interest: null,
+        open_interest_blank_reason: '그날 이 행사가·옆의 KRX 행이 없음(상장되지 않음)',
+        iv: null,
+        iv_blank_reason: '그날 이 행사가·옆의 KRX 행이 없음(상장되지 않음)',
+      };
+const ratioOf = (put: number, call: number) => ({ value: Math.round((put / call) * 10000) / 10000, put, call, rows_without_value: 0 });
+
+/** K200 옵션 구획 견본(2026-10-16 세션, 기초자산 746.4). */
+export const K200_OPTIONS = {
+  source: 'KRX_OPENAPI',
+  attribution: '한국거래소 통계정보',
+  session: '2026-10-16',
+  available_at: '2026-10-16T23:20:00.000000Z',
+  underlying: 746.4,
+  scope: 'MONTHLY_REGULAR',
+  put_call_volume: ratioOf(350, 170),
+  put_call_oi: ratioOf(2100, 7000),
+  expiries: [
+    {
+      expiry: '202611',
+      series: 5,
+      atm_strike: 747.5,
+      call_iv: 19.8,
+      put_iv: null,
+      put_iv_blank_reason: 'KRX 가 0 으로 줌 — 옵션 가격·변동성의 0 은 값이 아님',
+      max_oi_call: { strike: 747.5, open_interest: 3000 },
+      max_oi_put: { strike: 745, open_interest: 1200 },
+      put_call_volume: ratioOf(310, 150),
+      put_call_oi: ratioOf(1600, 6900),
+    },
+    {
+      expiry: '202612',
+      series: 2,
+      atm_strike: 745,
+      call_iv: 21,
+      put_iv: 23,
+      max_oi_call: { strike: 745, open_interest: 100 },
+      max_oi_put: { strike: 745, open_interest: 500 },
+      put_call_volume: ratioOf(40, 20),
+      put_call_oi: ratioOf(500, 100),
+    },
+  ],
+  chains: [
+    {
+      expiry: '202611',
+      atm_strike: 747.5,
+      rows: [
+        { strike: 745, atm: false, call: side(2.35, 100, 900, 20.5), put: side(1.2, 300, 1200, 22) },
+        { strike: 747.5, atm: true, call: side(1.4, 50, 3000, 19.8), put: side(1.85, 10, 400, null) },
+        { strike: 750, atm: false, call: side(0.62, 0, 3000, 19.1), put: side(null, null, null, null, false) },
+      ],
+    },
+    {
+      expiry: '202612',
+      atm_strike: null,
+      atm_strike_blank_reason: '기초자산 종가가 없어 등가격을 정할 수 없음 — KRX 지수 응답에 코스피 200 행이 없었음',
+      rows: [],
+      rows_blank_reason: '등가격 행사가가 없어 표의 가운데를 정할 수 없음 — 행사가를 지어내지 않음',
+    },
+  ],
+  degraded_rows: 0,
+  stale: false,
+  stale_rule: 'kr_daily',
+};
 
 const LIVE = { change_pct: 1.24, received_at: '2026-10-19T01:31:05.000000Z', status: 'LIVE', swept_as: 'XLK' };
 const NOT_SWEPT = { change_pct: null, change_pct_blank_reason: '지도 장중 스윕 대상이 아님 — 일봉만(스윕은 지도 종목·업종지수·섹터 SPDR·기준 지수만 묻는다)' };
@@ -134,6 +217,7 @@ export const MACRO_PANEL = {
         [360, 'us_rate_ust_30y', 4.71],
       ].map(([months, id, value]) => ({ id, months, value, date: '2026-10-16', previous: (value as number) + 0.02, change: -0.02, stale: false })),
     },
+    k200_options: K200_OPTIONS,
     summary: ['us_rate_ust_10y', 'us_rate_ust_2s10s', 'us_macro_usd_broad', 'kr_fx_fx_krw_ovrs_nmix_prpr', 'us_idx_vix_ovrs_nmix_prpr', 'kr_mkt_vkospi', 'us_macro_wti'],
     omitted: [
       { code: 'DESK_MACRO_SOURCE_TERMS', items: ['VIX9D', 'VIX3M', 'VIX6M', 'VVIX', 'OVX', 'GVZ'], reason: 'Cboe 지수·풋콜 — 약관이 저장을 금지해 수집을 멈춤(VIX 는 KIS 해외지수로) — VIX 기간구조·VVIX·OVX·GVZ 는 KIS 해외지수 마스터에 없어 대체 원천 없음' },

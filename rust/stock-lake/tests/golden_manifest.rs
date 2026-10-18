@@ -631,6 +631,8 @@ fn the_symbol_master_dataset_is_registered() {
             "volume_profiles",
             // The desk chart's CVD pane: session volume delta per ticker and method (owner 2026-10-18).
             "session_deltas",
+            // DESK-1018 §5.6: the KOSPI200 option chain, daily (KRX) and intraday board (KIS) rows.
+            "options_chain",
             // SB-54: SEC submissions read receipts (canonical source dataset).
             "sec_fetch_receipts",
             // N-PORT filings' parts per issuer ticker and per filing (lead 6e 2026-10-15).

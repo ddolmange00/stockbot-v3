@@ -70,6 +70,20 @@ _VOLUME_FIELD = "ACC_TRDVOL"
 _TURNOVER_FIELD = "ACC_TRDVAL"
 
 
+class KrxAnswerRefused(ProviderError):
+    """KRX 가 **답하고 거절한** 호출 — HTTP 4xx, 또는 HTTP 200 인데 ``OutBlock_1`` 없이 ``respCode``/``respMsg`` 만 온
+    응답. 전송 실패·5xx(서버 쪽 장애)와 가른다: 키 만료·해지·권한 없음은 이쪽으로 오고(KRX 의 인증 오류 코드 값은 저장소에서
+    확인한 적 없음 — 그래서 코드로 거르지 않고 "답한 거절" 전체), 부르는 쪽이 같은 날 다시 부르지 않을 근거가 된다(KRX Open API
+    이용약관 제11조③: 이용 계약이 끝나면 받은 정보를 이용할 수 없다). 메시지는 :class:`ProviderError` 때와 같다."""
+
+    def __init__(self, message: str, *, http_status: int, detail: str | None) -> None:
+        super().__init__(message)
+        #: 응답의 HTTP 상태.
+        self.http_status = http_status
+        #: ``respMsg`` 또는 ``respCode``(HTTP 200 거절), HTTP 4xx 는 None.
+        self.detail = detail
+
+
 def fetch_block(
     client: httpx.Client,
     api_key: str,
@@ -81,7 +95,8 @@ def fetch_block(
     label: str | None = None,
 ) -> RawPayload:
     """KRX Open API 한 번(이 모듈과 시장 맥락 `krx_market_context.py` 가 같이 쓴다) — 헤더 인증, 오류 응답 판정,
-    ``OutBlock_1`` 형식 확인. HTTP·형식 실패는 :class:`ProviderError`. ``label`` = 원문 계보의 endpoint 이름(기본 =
+    ``OutBlock_1`` 형식 확인. HTTP·형식 실패는 :class:`ProviderError`, 그중 KRX 가 답하고 거절한 것(HTTP 4xx ·
+    ``OutBlock_1`` 없는 오류 응답)은 그 하위 :class:`KrxAnswerRefused`. ``label`` = 원문 계보의 endpoint 이름(기본 =
     ``endpoint``)."""
     try:
         response = client.get(
@@ -93,6 +108,12 @@ def fetch_block(
     except httpx.HTTPError as exc:  # 네트워크·타임아웃 — 키는 메시지에 없다
         raise ProviderError(f"{endpoint}: HTTP 전송 실패 ({type(exc).__name__})") from exc
     fetched_at_ns = int(now_ns())
+    if 400 <= response.status_code < 500:
+        raise KrxAnswerRefused(
+            f"{endpoint}: HTTP {response.status_code}",
+            http_status=response.status_code,
+            detail=None,
+        )
     if response.status_code != 200:
         raise ProviderError(f"{endpoint}: HTTP {response.status_code}")
     try:
@@ -104,7 +125,11 @@ def fetch_block(
     if ROWS_KEY not in body:
         # 오류 응답은 respCode/respMsg 만 온다. 빈 목록으로 중화하지 않는다.
         detail = as_text(body.get("respMsg")) or as_text(body.get("respCode")) or "사유 없음"
-        raise ProviderError(f"{endpoint}: {ROWS_KEY} 부재 ({detail})")
+        raise KrxAnswerRefused(
+            f"{endpoint}: {ROWS_KEY} 부재 ({detail})",
+            http_status=response.status_code,
+            detail=detail,
+        )
     require_rows(body[ROWS_KEY], endpoint)
     return RawPayload(
         endpoint=label or endpoint,
@@ -291,6 +316,7 @@ __all__ = [
     "PROVIDER_VERSION",
     "ROWS_KEY",
     "TIMEFRAME",
+    "KrxAnswerRefused",
     "KrxDailyProvider",
     "fetch_block",
 ]

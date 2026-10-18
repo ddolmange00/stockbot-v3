@@ -760,6 +760,8 @@ pub struct Materializer {
     sweep: SweepState,
     /// The macro panel's declared lane lists (DESK-1018 C5).
     macro_lists: macro_panel::Lists,
+    /// The macro panel's KOSPI200 option chain reader (DESK-1018 §5.6, `options_chain.v1`).
+    k200_options: super::options_chain::K200Options,
 }
 
 /// What the materializer remembers of the map sweep between ticks.
@@ -805,6 +807,7 @@ impl Materializer {
             semantic: SemanticReader::new(root),
             sweep: SweepState::default(),
             macro_lists: macro_panel::Lists::new(root),
+            k200_options: super::options_chain::K200Options::new(root),
         }
     }
 
@@ -1172,6 +1175,7 @@ impl Materializer {
         // DESK-1018 C5: the macro panel over the same readers — the lake features, the atlas
         // tree's D1 closes and the map sweep's last snapshot.
         self.macro_lists.refresh(now_us);
+        self.k200_options.refresh(now_us);
         let macro_index = self.atlas.index();
         built.push((
             Model::MacroPanel,
@@ -1185,6 +1189,7 @@ impl Materializer {
                         self.sweep.sessions.1.as_deref(),
                     ),
                     lists: &self.macro_lists,
+                    options: &self.k200_options,
                 },
                 now_us,
             ),

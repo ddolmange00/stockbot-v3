@@ -70,6 +70,9 @@ enum IdKind {
     VolumeProfile,
     /// `market:instrument:session:method:r<revision>` (session deltas).
     SessionDelta,
+    /// `src:series:session:<D or the snapshot ns>:r<revision>` (option chain observations,
+    /// `stock_domain::canonical::options_chain_row_id`).
+    OptionsChain,
     /// `src:fact:<sha256 of the identity json>`.
     Fundamentals,
     /// `src:<sha256(source_edge_id)[:24]>:<revision>` — recomputed for a restatement only.
@@ -247,6 +250,53 @@ fn spec_of(dataset: &str) -> PyResult<Spec> {
             id_column: "delta_id",
             sort: &["instrument_id", "session_date", "method", "revision"],
         },
+        // One observation per source, series, session and snapshot (`NULL` = the daily row); the
+        // values are every column but the ids, the clocks and `source_revision` — a session the
+        // exchange restated (another close, another open interest) is the next revision.
+        "options_chain" => Spec {
+            logical: &[
+                "source_id",
+                "instrument_id",
+                "session_date",
+                "observed_at_ns",
+            ],
+            order: Order::AvailableInstrumentSession,
+            compare: Compare::Columns(&[
+                "exchange_code",
+                "decimal_scale",
+                "close_raw",
+                "open_raw",
+                "high_raw",
+                "low_raw",
+                "bid_raw",
+                "ask_raw",
+                "theoretical_raw",
+                "iv_raw",
+                "delta_raw",
+                "gamma_raw",
+                "vega_raw",
+                "theta_raw",
+                "rho_raw",
+                "underlying_raw",
+                "volume",
+                "open_interest",
+                "open_interest_change",
+                "null_reasons",
+                "quality",
+            ]),
+            reset_new: true,
+            held: Some(false),
+            coarser: None,
+            refuse_restatement: false,
+            id: IdKind::OptionsChain,
+            id_column: "row_id",
+            sort: &[
+                "session_date",
+                "instrument_id",
+                "observed_at_ns",
+                "revision",
+            ],
+        },
         "regular_session_values" => Spec {
             logical: &["source_id", "market", "instrument_id", "session_date"],
             order: Order::AvailableInstrumentSession,
@@ -314,7 +364,7 @@ fn spec_of(dataset: &str) -> PyResult<Spec> {
         other => {
             return Err(PyValueError::new_err(format!(
                 "rows_snapshot_commit 은 {other} 의 병합 규칙을 갖지 않는다 (relations|fundamentals|\
-                 daily_values|investor_flows|volume_profiles|session_deltas|regular_session_values|\
+                 daily_values|investor_flows|volume_profiles|session_deltas|options_chain|regular_session_values|\
                  break_verdicts|sec_fetch_receipts|dart_list_receipts)"
             )));
         }
@@ -710,6 +760,20 @@ pub(crate) fn rows_snapshot_commit(
                 text(row, "method")?,
                 text(row, "revision")?
             ),
+            IdKind::OptionsChain => {
+                let observed = match row.get_item("observed_at_ns")? {
+                    Some(value) if !value.is_none() => value.str()?.to_string(),
+                    _ => "D".to_string(),
+                };
+                format!(
+                    "{}:{}:{}:{}:r{}",
+                    text(row, "source_id")?,
+                    text(row, "instrument_id")?,
+                    text(row, "session_date")?,
+                    observed,
+                    text(row, "revision")?
+                )
+            }
             IdKind::Fundamentals => fundamentals_fact_id(py, row)?,
             IdKind::Relations if restated.is_some() => {
                 let edge = text(row, "source_edge_id")?;
@@ -937,6 +1001,7 @@ fn notes_of(
         | "investor_flows"
         | "volume_profiles"
         | "session_deltas"
+        | "options_chain"
         | "regular_session_values" => {
             let (what, kind, late) = match dataset {
                 "daily_values" => ("재관측 세션 값", "나중 수신의 다른 값", "더 이른 관측이"),
@@ -947,6 +1012,7 @@ fn notes_of(
                     "나중 수신의 다른 값",
                     "더 이른 관측이",
                 ),
+                "options_chain" => ("재관측 옵션 시세", "나중 수신의 다른 값", "더 이른 관측이"),
                 _ => (
                     "재관측 정규장 하루",
                     "나중 작성의 다른 값",

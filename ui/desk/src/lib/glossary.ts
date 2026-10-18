@@ -3820,8 +3820,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     BTC: '비트코인',
     GOLD: '금',
     SOX: '필라델피아 반도체(SOX)',
-    K200_IV_TERM: 'K200 옵션 IV 기간구조',
-    K200_MAX_OI_STRIKE: 'K200 최대 미결제 행사가',
   },
   deskGap: {}, // 정본 = 사유 레지스트리 desk 소유(DESK_MACRO_* · DESK_FLOW_*) — 칸 옆 문장은 서버 `reason` 그대로
   /** DESK-1018 C6 장중 수급 블록 상태(서버 블록 `status`). */
