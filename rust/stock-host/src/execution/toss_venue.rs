@@ -3281,6 +3281,49 @@ impl TossLiveVenue {
         self.published = Some(observation.clone());
     }
 
+    /// T2.4: the shares of `instrument` this venue's own account holds as the
+    /// broker's holdings answer states them, at `scale`, with the answer's
+    /// instant — when that answer was received within `valid_for_ns` of
+    /// `now_ns` (and `cash_max_age_ns`), never from the future, and no send or
+    /// fill of ours on the instrument came after it (the holding may have
+    /// moved since). `None` otherwise: no fresh broker observation.
+    pub fn broker_held(
+        &self,
+        instrument: &InstrumentId,
+        scale: u8,
+        now_ns: i64,
+        valid_for_ns: i64,
+    ) -> Option<(Qty, i64)> {
+        let holdings = self
+            .io
+            .account()
+            .holdings
+            .filter(|holdings| holdings.at_ns <= now_ns)?;
+        let age = now_ns.saturating_sub(holdings.at_ns);
+        if age > valid_for_ns
+            || age > self.config.cash_max_age_ns
+            || self
+                .activity
+                .get(instrument.as_str())
+                .is_some_and(|at| *at >= holdings.at_ns)
+        {
+            return None;
+        }
+        let symbol = self.symbol(instrument).ok()?;
+        let mut held: i128 = 0;
+        for item in holdings
+            .value
+            .iter()
+            .filter(|item| item.symbol.eq_ignore_ascii_case(symbol))
+        {
+            held = held.checked_add(item.quantity.units_at(scale)?)?;
+        }
+        Some((
+            Qty::new(i64::try_from(held).ok()?, scale).ok()?,
+            holdings.at_ns,
+        ))
+    }
+
     /// Broker truth for one pair from the cached holdings, when it can be
     /// stated: no order of the pair works at the broker, and the holdings
     /// answer is fresh and newer than the pair's last send or fill —

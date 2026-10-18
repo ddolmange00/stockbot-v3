@@ -1033,7 +1033,10 @@ impl DurableExecution {
     /// actions, [`Self::live_open`]: what live orders filled, buys less sells —
     /// the carve-out reaches at most that), the one ground on which an order
     /// adding no risk passes check 5 while the account is OFF or its ON does not
-    /// read (`AGENTS.md` §2).
+    /// read (`AGENTS.md` §2) — or, when the pair has no own live fill (a reset
+    /// execd state), the open quantity `approval` already carries: the broker
+    /// holding the driver proved fresh, bounded by the runtime's lots (T2.4,
+    /// `driver::live_holding_evidence`).
     fn preflight_answer(
         &mut self,
         request: &IntentHandoff,
@@ -1063,6 +1066,11 @@ impl DurableExecution {
                     })?;
                     approval.clone().with_live_open_qty(open)
                 }
+                // T2.4: no own live fill of the pair (a reset execd state) —
+                // the holding the driver proved from the venue's fresh broker
+                // answer, bounded by the runtime's lots
+                // (`driver::live_holding_evidence`), when it did; else none.
+                None if approval.live_open_qty().is_some() => approval.clone(),
                 None => approval.clone().with_live_holding(false),
             }
         } else {
@@ -1405,6 +1413,16 @@ impl DurableExecution {
         Ok(self
             .writer
             .read(|conn| chain::fresh(conn, account, instrument, now.unix_ns))?)
+    }
+
+    /// Execd (T2.4): whether a live order of execd's own filled on the pair
+    /// (`chain::live_fills`) — the ground preflight's carve-out takes first; a
+    /// reset execd state holds none.
+    pub fn live_pair_filled(&self, account: &str, instrument: &str) -> Result<bool> {
+        self.owner(ServiceKind::Execd)?;
+        Ok(self
+            .writer
+            .read(|conn| Ok(chain::live_fills(conn, account, instrument)?.is_some()))?)
     }
 
     /// Intents execd still owes a drive, in id order: never submitted
@@ -3347,6 +3365,13 @@ impl crate::service::HostService {
         intent_id: &str,
     ) -> Result<Option<(String, stock_domain::instrument::InstrumentId)>> {
         self.durable.execution_pair(intent_id)
+    }
+
+    /// Execd only (T2.4): whether a live order of execd's own filled on
+    /// `(account, instrument)` — none after a reset of `state\live-execd`.
+    /// Read-only.
+    pub fn live_pair_filled(&self, account: &str, instrument: &str) -> Result<bool> {
+        self.durable.live_pair_filled(account, instrument)
     }
 
     /// Execd only: whether execd's broker truth for `(account, instrument)`

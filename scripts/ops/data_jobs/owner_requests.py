@@ -4,12 +4,18 @@
     C:\\stock\\venv-desk\\Scripts\\python.exe scripts\\ops\\data_jobs\\owner_requests.py [--no-notify]
 
 The owner-request channel lists what only a person can do (re-collect the KRX MDC short-balance
-CSV, confirm the AAII / SPDR terms). ``stock-surface`` reads the ledger as ``owner_requests``
-(``/api/v1/safety`` ``owner_requests``). The analysis worker settled it every minute; this job
-runs the worker's own settlement (``_refresh_owner_requests`` and its three producers — read
-already-persisted verdicts only, no network, no order) once, so the ledger keeps moving after the
-worker stops. A new ACTION/URGENT request is sent once to Telegram when the digest credential file
-is configured (the worker's ``build_owner_request_notifier``), unless ``--no-notify``.
+CSV). ``stock-surface`` reads the ledger as ``owner_requests`` (``/api/v1/safety``
+``owner_requests``). The analysis worker settled it every minute; this job runs the worker's own
+settlement (``_refresh_owner_requests`` and its producer — read already-persisted verdicts only,
+no network, no order) once, so the ledger keeps moving after the worker stops. A new ACTION/URGENT
+request is sent once to Telegram when the digest credential file is configured (the worker's
+``build_owner_request_notifier``), unless ``--no-notify``.
+
+The AAII / SPDR terms producers and their two collection gates went with their collectors (lead
+2026-10-18: commercial sources whose terms do not explicitly permit our automated use are removed —
+docs/research/2026-10-18-source-terms-addendum.md C9 · C10). Their kinds are settled as judged with
+nothing raised, so an old open request resolves on the next run; stored data stays (owner decision).
+The common ``--env-file`` argument is still accepted but no longer read here (it carried the gates).
 
 The short-balance CSV inbox itself (``data/inbox/krx_mdc/short_balance``) is drained by the flows
 producer, not here.
@@ -31,7 +37,6 @@ from _common import (
     add_common_arguments,
     enter_cwd,
     load_worker_slots,
-    producer_settings,
     run_job,
 )
 
@@ -49,10 +54,6 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     enter_cwd(args.cwd)
     worker = load_worker_slots()
-    # The producers read two collection gates (AAII/SPDR) from the credential file; they get the
-    # producer view of it, never the trading names the worker's own loader would have kept.
-    settings, _missing = producer_settings(args.env_file)
-    worker._surface_settings = lambda: settings
     state_dir, _observe_dir, _ledger_dir = worker.worker_dirs()
 
     def body(log: JobLog) -> int:

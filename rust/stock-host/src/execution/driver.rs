@@ -1028,6 +1028,128 @@ pub struct ExecdDriver {
     /// ([`ExecdDriver::set_kill_source`]); its unreadable reason is stated
     /// among each tick's faults.
     kills: Arc<dyn KillSource>,
+    /// The declared paper accounts whose venue execd did not open, with the
+    /// code and reason it is disabled for (T2.3,
+    /// [`ExecdDriver::note_paper_disabled`]): a new order of one is refused by
+    /// that name, never a silent contract error.
+    disabled_papers: BTreeMap<String, (&'static str, String)>,
+}
+
+/// A broker that takes nothing (T2.3 · T2.4): every order it is asked to admit
+/// is refused with `deny`, which the chain records as the order's
+/// `PreflightDenied` before anything could leave — the named refusal of an
+/// order whose venue is not opened, or whose protective carve-out has no
+/// holding evidence. Nothing is ever sent or cancelled through it.
+struct RefusingBroker {
+    venue: stock_execution::BrokerVenue,
+    deny: super::VenueDeny,
+}
+
+impl super::BrokerAdapter for RefusingBroker {
+    fn venue(&self) -> stock_execution::BrokerVenue {
+        self.venue
+    }
+
+    fn admit(
+        &self,
+        _order: &OrderIntent,
+        _purpose: stock_position::Purpose,
+    ) -> std::result::Result<(), super::VenueDeny> {
+        Err(self.deny.clone())
+    }
+
+    fn payload(&mut self, _order: &OrderIntent) -> std::result::Result<Value, String> {
+        Err(self.deny.detail.clone())
+    }
+
+    fn submit(&mut self, _order: &OrderIntent, _now_ns: i64) -> super::BrokerSubmitOutcome {
+        super::BrokerSubmitOutcome::NotSent {
+            reason: self.deny.detail.clone(),
+        }
+    }
+
+    fn cancel(&mut self, _record: &OrderRecord, _now_ns: i64) -> super::BrokerCancelOutcome {
+        super::BrokerCancelOutcome::NotSent {
+            reason: self.deny.detail.clone(),
+        }
+    }
+}
+
+/// T2.4: why a protective sell of a live account whose ON does not hold has no
+/// holding evidence — no fill of execd's own live orders on the pair (a reset
+/// `state\live-execd` keeps none), and no fresh broker holding of the account
+/// bounded by the runtime's protection lots. Refused by this name, an operator
+/// told; the runtime re-issues it after its backoff, and once the venue's
+/// holdings answer is fresh it goes.
+pub const LIVE_HOLDING_UNPROVEN: &str = "LIVE_HOLDING_UNPROVEN";
+
+/// T2.4 (STAGE-BOUNDARIES §9-2: OFF stops new risk, never a held lot's
+/// protection): the approval `order` is driven under when its account's ON does
+/// not hold, from the venue's own broker observation. A sell that adds no risk,
+/// not yet sent, on a pair execd's own live orders never filled
+/// (`own_filled` false — a reset execd state) carries the broker's holding of
+/// the pair as the carve-out's open quantity: the venue's holdings answer
+/// received within `valid_for_ns` of `now_ns` (`TossLiveVenue::broker_held`),
+/// bounded by the runtime's protection lots of the pair (`protection`) —
+/// `min(broker, lots)`. Missing or stale, or nothing held, it is refused
+/// [`LIVE_HOLDING_UNPROVEN`]. Anything else — the ON holding, an order adding
+/// risk, one already sent, a pair whose own fills speak (the chain's
+/// `live_open`) — goes on `approval` unchanged; the kill (check 1) and every
+/// other check judge it as before.
+///
+/// # Errors
+///
+/// The named refusal.
+#[allow(clippy::too_many_arguments)]
+pub fn live_holding_evidence(
+    venue: &TossLiveVenue,
+    protection: Option<&[LiveLotProtection]>,
+    order: &OrderIntent,
+    purpose: stock_position::Purpose,
+    unsent: bool,
+    own_filled: bool,
+    approval: stock_execution::ApprovalEvidence,
+    now_ns: i64,
+    valid_for_ns: i64,
+) -> std::result::Result<stock_execution::ApprovalEvidence, super::VenueDeny> {
+    let adds_risk = order.side() == stock_position::Side::Buy || purpose.is_new_risk();
+    if approval.is_complete() || adds_risk || !unsent || own_filled {
+        return Ok(approval);
+    }
+    let scale = order.qty().scale();
+    let instrument = order.instrument_id();
+    let broker = venue.broker_held(instrument, scale, now_ns, valid_for_ns);
+    let lots: Option<i64> = protection.map(|lots| {
+        lots.iter()
+            .filter(|lot| lot.instrument == *instrument && lot.qty.scale() == scale)
+            .map(|lot| lot.qty.raw())
+            .sum()
+    });
+    match (broker, lots) {
+        (Some((broker, _)), Some(lots)) if broker.raw().min(lots) > 0 => {
+            let held = stock_domain::numeric::Qty::new(broker.raw().min(lots), scale).map_err(
+                |error| super::VenueDeny::new(LIVE_HOLDING_UNPROVEN, error.to_string(), true),
+            )?;
+            Ok(approval.with_live_open_qty(held))
+        }
+        (broker, lots) => Err(super::VenueDeny::new(
+            LIVE_HOLDING_UNPROVEN,
+            format!(
+                "the protective SELL of {} on {} goes while the account is OFF only on a holding \
+                 it proves: execd's own live orders never filled on the pair, the broker's \
+                 holdings answer is {} and the runtime's protection lots hold {} - nothing is \
+                 sent; it goes once the broker answers fresh",
+                order.intent_id(),
+                instrument.as_str(),
+                broker.map_or_else(
+                    || "missing or stale".to_string(),
+                    |(qty, at)| format!("{} share(s) as of {at} ns", qty.raw())
+                ),
+                lots.map_or_else(|| "not read yet".to_string(), |lots| lots.to_string())
+            ),
+            true,
+        )),
+    }
 }
 
 impl ExecdDriver {
@@ -1063,7 +1185,24 @@ impl ExecdDriver {
             isolated: BTreeMap::new(),
             lot_cache: BTreeMap::new(),
             kills: Arc::new(super::NoKillSource),
+            disabled_papers: BTreeMap::new(),
         })
+    }
+
+    /// T2.3: `account` is a declared paper account whose venue execd did not
+    /// open, for `code` (`PaperVenueStatus::disabled`'s): its new orders —
+    /// the runtime's protective sells of a lot it still holds above all — are
+    /// refused with `code` and `detail` ([`RefusingBroker`]), each recorded as
+    /// the order's `PreflightDenied`, so the runtime's re-issue backoff holds
+    /// them and nothing is silent.
+    pub fn note_paper_disabled(&mut self, account: &str, code: &'static str, detail: &str) {
+        self.disabled_papers
+            .insert(account.to_string(), (code, detail.to_string()));
+    }
+
+    /// The paper accounts noted disabled, with their codes and reasons.
+    pub fn disabled_papers(&self) -> &BTreeMap<String, (&'static str, String)> {
+        &self.disabled_papers
     }
 
     /// The accounts isolated because no venue books them, with why (module
@@ -1943,6 +2082,12 @@ impl ExecdDriver {
             Some((_, Some(Route::Live(live)))) => {
                 return self.drive_live_venue(host, now, intent_id, live, report);
             }
+            // T2.3: a declared paper account whose venue is not opened — its
+            // new order refused by the disabled code, by name.
+            Some((account, None)) if self.disabled_papers.contains_key(account) => {
+                let account = account.to_string();
+                return self.drive_disabled_paper(host, now, intent_id, &account, report);
+            }
             // No venue books it: the chain refuses it below (no venue answers
             // it), and the account is isolated for the report.
             Some((account, None)) => self.isolate(account, ISOLATED_NO_VENUE),
@@ -2577,6 +2722,79 @@ impl ExecdDriver {
         Ok(())
     }
 
+    /// T2.3: one order of a declared paper account whose venue execd did not
+    /// open ([`ExecdDriver::note_paper_disabled`]). One not yet sent is
+    /// refused by the venue's disabled code through the chain's own broker
+    /// path ([`RefusingBroker`]: its `PreflightDenied`, the code and reason as
+    /// its JSON, before anything could leave) — the runtime's re-issue backoff
+    /// then holds the next protective sell of the lot, and the venue's status
+    /// states the lot unprotected (`PAPER_HOLDINGS_UNPROTECTED`). One already
+    /// at the broker has no venue here to follow it: the account is isolated,
+    /// as an account no venue books.
+    fn drive_disabled_paper(
+        &mut self,
+        host: &mut HostService,
+        now: Time,
+        intent_id: &str,
+        account: &str,
+        report: &mut DriverReport,
+    ) -> Result<bool, DriverError> {
+        let Some((code, detail)) = self.disabled_papers.get(account).cloned() else {
+            return Ok(true);
+        };
+        let Some(order) = host.execution_order(intent_id)? else {
+            return Ok(true);
+        };
+        report.drives += 1;
+        if !matches!(
+            order.record.state(),
+            OrderState::Intent | OrderState::Preflight
+        ) {
+            self.isolate(account, ISOLATED_NO_VENUE);
+            report.refused.push(DriveRefusal {
+                intent_id: intent_id.to_string(),
+                reason: format!(
+                    "{code}: the paper venue of {account} is not opened - its working order \
+                     has no venue to follow it ({detail})"
+                ),
+            });
+            return Ok(true);
+        }
+        report.intents_driven += 1;
+        let mut refusing = RefusingBroker {
+            venue: stock_execution::BrokerVenue::KisPaper,
+            deny: super::VenueDeny::new(
+                code,
+                format!(
+                    "the paper venue of {account} is DISABLED ({code}: {detail}) - nothing is \
+                     sent; what the account holds is unprotected here until the venue opens"
+                ),
+                !order.handoff.plan.purpose.is_new_risk(),
+            ),
+        };
+        let mut probe = Probe {
+            venues: &mut self.venues,
+            seen: Seen::default(),
+        };
+        let result = host.drive_broker_execution(
+            intent_id,
+            &mut probe,
+            &mut refusing,
+            None,
+            now,
+            CrashPoint::None,
+        );
+        match result {
+            Ok(()) => {}
+            Err(HostError::Contract(reason)) => report.refused.push(DriveRefusal {
+                intent_id: intent_id.to_string(),
+                reason: format!("{code}: {reason}"),
+            }),
+            Err(error) => return Err(error.into()),
+        }
+        Ok(true)
+    }
+
     /// Drives one paper intent through `HostService::drive_broker_execution`:
     /// preflight on the market's Shadow tape and the venue's account answer,
     /// the venue's own authority, one send. The pair is restated once the
@@ -3141,6 +3359,64 @@ impl ExecdDriver {
             report.intents_driven += 1;
         }
         let (approval, _) = self.lives[live].venue.approval_evidence();
+        // T2.4: a protective sell while the ON does not hold, on a pair
+        // execd's own live orders never filled (a reset state), proves its
+        // holding from the venue's fresh broker answer and the runtime's lots
+        // — or is refused by name, before anything could leave.
+        let unsent = matches!(
+            order.record.state(),
+            OrderState::Intent | OrderState::Preflight
+        );
+        let reducing = order.handoff.order.side() == stock_position::Side::Sell
+            && !order.handoff.plan.purpose.is_new_risk();
+        let own_filled = if unsent && reducing && !approval.is_complete() {
+            host.live_pair_filled(&account, order.handoff.order.instrument_id().as_str())?
+        } else {
+            true
+        };
+        let approval = match live_holding_evidence(
+            &self.lives[live].venue,
+            self.lives[live].protection.as_deref(),
+            &order.handoff.order,
+            order.handoff.plan.purpose,
+            unsent,
+            own_filled,
+            approval,
+            now.unix_ns,
+            RECONCILE_VALIDITY_NS,
+        ) {
+            Ok(approval) => approval,
+            Err(deny) => {
+                let mut refusing = RefusingBroker {
+                    venue: stock_execution::BrokerVenue::Toss,
+                    deny,
+                };
+                let mut view = LivePreflight::new(
+                    &self.venues.venues[tape].adapter,
+                    observed,
+                    capability,
+                    lot_size,
+                );
+                let refusal = stock_execution::ApprovalEvidence::none();
+                let result = host.drive_live_execution(
+                    intent_id,
+                    &mut view,
+                    &mut refusing,
+                    &refusal,
+                    now,
+                    CrashPoint::None,
+                );
+                match result {
+                    Ok(()) => {}
+                    Err(HostError::Contract(reason)) => report.refused.push(DriveRefusal {
+                        intent_id: intent_id.to_string(),
+                        reason: format!("{LIVE_HOLDING_UNPROVEN}: {reason}"),
+                    }),
+                    Err(error) => return Err(error.into()),
+                }
+                return Ok(true);
+            }
+        };
         // Finding 7: the order's confirmHighValueOrder follows its plan's
         // origin (`toss_venue::confirm_high_value`), noted before the send.
         self.lives[live]

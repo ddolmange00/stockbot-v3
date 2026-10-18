@@ -3406,6 +3406,12 @@ function Invoke-Rollback {
     #     a row is a broker conditional SELL that stands or may stand - safety audit CRIT-1): they are real-money
     #     records the restored databases would not know. Fail-closed while it cannot be read; an empty one is moved
     #     aside in step 3 - its link session would not match the restored runtime's.
+    #     T2.4 (lead 10-18): this is the one procedure that clears state\live-execd, and toss_backup_stops stays out
+    #     of it - a backup row is never discarded here (refused above while one stands). A state\live-execd lost any
+    #     other way: the live execd's protective SELL while the account is OFF takes the holding from a fresh broker
+    #     answer bounded by the runtime's lots (else LIVE_HOLDING_UNPROVEN, re-issued after the runtime's backoff), and
+    #     a conditional of ours left standing at Toss is BACKUP_STOP_ORPHAN - the operator cancels it in the Toss app
+    #     and the venue places a new one at the next sync (no other command).
     $liveDb = Join-Path $LiveExecdState 'execution.sqlite'
     if (Test-Path -LiteralPath $liveDb) {
         $c = Invoke-Native $VenvPy @($StateDbPy, 'count', '--db', "$liveDb=orders,fills,toss_backup_stops")

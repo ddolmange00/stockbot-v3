@@ -754,3 +754,128 @@ fn off_keeps_the_bare_bound_when_the_share_actions_cannot_be_stated() {
         "{events:?}"
     );
 }
+
+// ── T2.4: OFF after a live execd reset (lead 10-18) ─────────────────────────
+
+/// A lot of 10 the runtime holds whose fills no live order of execd's own booked — what a
+/// reset `state\live-execd` leaves (here the buy a Shadow one, so execd's book holds no
+/// live fill of the pair) — the account then declared live and the broker's 10 matched;
+/// the lot's protective SELL of 10 handed off `LIMITED_LIVE` and driven while the account
+/// is OFF under `approval`: the venue's sends and the order's events.
+fn protect_after_a_reset(approval: &ApprovalEvidence) -> (usize, Vec<String>) {
+    let mut world = World::new();
+    world.initialize(&kr());
+    world.reconcile(ACCOUNT_KR, 0, Vec::new());
+    let revision = world.account_revision(ACCOUNT_KR);
+    let buy = world
+        .submit(plan(
+            "W01",
+            "r-buy",
+            "lot-1",
+            &kr(),
+            Side::Buy,
+            10,
+            Purpose::Add,
+            revision,
+            0,
+            10,
+        ))
+        .unwrap();
+    world.pump();
+    let mut adapter = ScriptAdapter::new(vec![Ok(vec![
+        OrderEvent::Ack,
+        OrderEvent::Fill {
+            fill_id: FillId::new("F-r1").unwrap(),
+            qty: qty(10),
+            price: price(PRICE),
+            fee: money(FEE),
+        },
+    ])]);
+    world.drive(&buy, &mut adapter).unwrap();
+    world.pump();
+    assert_eq!(world.local_qty(), 10);
+    world
+        .runtime()
+        .declare_live_accounts([ACCOUNT_KR.to_string()]);
+    assert!(
+        !world
+            .execd()
+            .live_pair_filled(ACCOUNT_KR, instrument().as_str())
+            .unwrap(),
+        "no live fill of execd's own: the reset state"
+    );
+    let orders = world.mirror();
+    world.reconcile(ACCOUNT_KR, 10, orders);
+    let revision = world.account_revision(ACCOUNT_KR);
+    let sell = world
+        .submit_as(
+            plan(
+                "W01",
+                "r-protect",
+                "lot-1",
+                &kr(),
+                Side::Sell,
+                10,
+                Purpose::ProtectiveExit,
+                revision,
+                0,
+                11,
+            ),
+            ExecutionMode::LimitedLive,
+        )
+        .unwrap();
+    world.pump();
+    let mut broker = TossAccepting {
+        order_id: "toss-order-r",
+        sends: 0,
+    };
+    drive_toss(&mut world, &sell, &mut broker, approval);
+    let db = world.db(K::Execd);
+    let mut stmt = db
+        .prepare("SELECT event_json FROM execution_events WHERE intent_id=?1 ORDER BY causal_seq")
+        .unwrap();
+    let events = stmt
+        .query_map([sell.as_str()], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<Vec<String>, _>>()
+        .unwrap();
+    (broker.sends, events)
+}
+
+/// T2.4: after a reset, the protective SELL goes while the account is OFF on the holding
+/// the driver proved from a fresh broker answer bounded by the runtime's lots
+/// (`driver::live_holding_evidence`: the open quantity the OFF evidence carries) — the
+/// chain keeps that evidence when the pair has no own live fill, and the carve-out passes
+/// it (`LIVE_APPROVAL_RISK_REDUCING_ONLY`).
+#[test]
+fn off_after_a_reset_sells_on_the_holding_a_fresh_broker_answer_proves() {
+    let off = ApprovalEvidence::new(true, false, None)
+        .for_account(ACCOUNT_KR)
+        .with_live_open_qty(qty(10));
+    let (sends, events) = protect_after_a_reset(&off);
+    assert_eq!(
+        sends, 1,
+        "OFF never holds a held lot's protection: {events:?}"
+    );
+    assert!(
+        events.iter().any(|event| event.contains("PreflightPassed")
+            && event.contains("LIVE_APPROVAL_RISK_REDUCING_ONLY")),
+        "{events:?}"
+    );
+}
+
+/// T2.4: after a reset with no holding proved (the driver states none — its broker answer
+/// missing or stale, the order then refused `LIVE_HOLDING_UNPROVEN` before the chain), the
+/// chain alone still refuses the carve-out: nothing is sent while the account is OFF.
+#[test]
+fn off_after_a_reset_sends_nothing_without_a_proved_holding() {
+    let off = ApprovalEvidence::new(true, false, None).for_account(ACCOUNT_KR);
+    let (sends, events) = protect_after_a_reset(&off);
+    assert_eq!(sends, 0, "{events:?}");
+    assert!(
+        events
+            .iter()
+            .any(|event| event.contains("PreflightDenied") && event.contains("APPROVAL_MISSING")),
+        "{events:?}"
+    );
+}

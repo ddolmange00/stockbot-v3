@@ -2,9 +2,11 @@
 
 Since ``desk_sections.v2`` this job does not project screen sections. The Rust desk
 (``stock-host`` ``legacy_import::desk_projection``) reads the durable sources the market-data axes
-write and this store, and builds every section the desk reads itself. The network axes (Yahoo,
-KIS, Bybit, Hyperliquid) and the five-minute market-data axes are collected by Rust
+write and this store, and builds every section the desk reads itself. The network axes (KIS,
+Binance, Hyperliquid) and the five-minute market-data axes are collected by Rust
 (``stock-surface desk-collect``, lead 6e 2026-10-14 — the Python collection path is deleted).
+Yahoo and Bybit are not read (2026-10-18, their terms forbid automated collection): the
+``tokenized_markets`` section, whose only source was Bybit, left the desk.
 What only a Python process can observe is published here as ``observation`` rows:
 
 * ``job_facts`` — the trading mode, the redacted order-gate verdict and the roots this job
@@ -40,15 +42,15 @@ log = get_logger(__name__)
 JOB_FACTS_SCHEMA = "desk_job_facts.v1"
 KR_CALENDAR_SCHEMA = "xkrx_holidays.v1"
 
-#: Sections seeded once from the last legacy export (``origin = LEGACY_FROZEN``).
+#: Sections seeded once from the last legacy export (``origin = LEGACY_FROZEN``). ``candidates``
+#: and ``intake_funnel`` (the retired KR display scan) left with the Rust ``FROZEN`` list
+#: (e99086187, 2026-10-14): the desk no longer imports them, so the seed no longer copies them.
 LEGACY_FROZEN_SECTIONS: tuple[str, ...] = (
     "positions",
     "auto",
     "watchlist",
-    "candidates",
     "sector_rs",
     "market_flow_analysis",
-    "intake_funnel",
     "watchlist_disclosures",
     "external_context_features",
     "benchmark_race",
@@ -73,7 +75,6 @@ PROJECTED_SECTIONS: tuple[str, ...] = (
     "kr_index_live",
     "kr_night_live",
     "fx_live",
-    "tokenized_markets",
     "external_position_consensus",
     "kr_earnings",
     "kr_macro_calendar",

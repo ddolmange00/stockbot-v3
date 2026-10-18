@@ -69,11 +69,13 @@ describe('ui.briefing.v1', () => {
     expect(stateLine(env.data.header.state!, NOW_A).text).toBe('실시간 · export 시각 기준 12:00:00 (1분 전)');
   });
 
-  it('외부 = 네 구획 각자 상태 · 제품 AI 요약', () => {
+  it('외부 = 세 구획 각자 상태 · 제품 AI 요약', () => {
     const x = env.data.external;
     // 맥락 신호(external_context_features)는 구 Python export 동결 구획 — 생산자 퇴역.
-    expect([x.night_products, x.tokenized_markets, x.position_consensus, x.context_signals].map((p) => p.state.health)).toEqual(['LIVE', 'LIVE', 'LIVE', 'RETIRED_PRODUCER']);
+    expect([x.night_products, x.position_consensus, x.context_signals].map((p) => p.state.health)).toEqual(['LIVE', 'LIVE', 'RETIRED_PRODUCER']);
     expect(x.night_products).not.toHaveProperty('gdr');
+    // 토큰화 시장(Bybit 원천, 약관상 퇴출 2026-10-18)은 가드가 읽지 않는다.
+    expect(x).not.toHaveProperty('tokenized_markets');
     expect(x.context_signals.top.length).toBe(6);
     expect(x.products_ai.external_products_summary).toBeTruthy();
   });

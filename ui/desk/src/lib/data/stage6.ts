@@ -1066,7 +1066,8 @@ export interface DataHealthData {
   gaps: Stage6Gap[];
 }
 
-export const SYMBOL_MASTER_RESULTS = ['DRY_RUN', 'APPLIED', 'NO_CHANGE', 'GATE_HOLD'] as const;
+/** `SKIPPED_UNJUDGEABLE` (보고서 v3, 2026-10-18) = 그날 거래소 목록 사본이 다음 날 보관으로 바뀌어 판정할 수 없어 사유와 함께 건너뛴 날. */
+export const SYMBOL_MASTER_RESULTS = ['DRY_RUN', 'APPLIED', 'NO_CHANGE', 'GATE_HOLD', 'SKIPPED_UNJUDGEABLE'] as const;
 export type SymbolMasterResult = (typeof SYMBOL_MASTER_RESULTS)[number];
 
 export interface SymbolMasterItem {
@@ -1096,6 +1097,11 @@ export interface SymbolMasterReport {
   still_listed_delta: number | null;
   disagreements: number;
   unresolved: number;
+  /** 건너뛴 날의 원인 코드와 세부(v3 — 그 밖 = null). */
+  cause: string | null;
+  cause_detail: string | null;
+  /** 마지막 판정 날 뒤로 건너뛴 날들(v3 — 다음 판정 보고서가 이름을 댄다). */
+  skipped_days: { date: string; cause: string; detail: string | null }[];
 }
 
 export interface SymbolMasterDaily {
@@ -1147,6 +1153,12 @@ function parseSymbolMasterReport(value: unknown, p: string): SymbolMasterReport 
     still_listed_delta: numOrNull(opt(o, 'still_listed_delta'), `${p}.still_listed_delta`),
     disagreements: Array.isArray(opt(o, 'disagreements')) ? (opt(o, 'disagreements') as unknown[]).length : 0,
     unresolved: Array.isArray(opt(o, 'unresolved')) ? (opt(o, 'unresolved') as unknown[]).length : 0,
+    cause: strOrNull(opt(o, 'cause') ?? null, `${p}.cause`),
+    cause_detail: strOrNull(opt(o, 'cause_detail') ?? null, `${p}.cause_detail`),
+    skipped_days: list(opt(o, 'skipped_days') ?? [], `${p}.skipped_days`, (v, sp) => {
+      const s = obj(v, sp);
+      return { date: str(has(s, 'date', sp), `${sp}.date`), cause: str(has(s, 'cause', sp), `${sp}.cause`), detail: strOrNull(opt(s, 'detail') ?? null, `${sp}.detail`) };
+    }),
   };
 }
 

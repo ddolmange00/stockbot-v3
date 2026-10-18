@@ -20,6 +20,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, tzinfo
+from html import unescape as html_unescape
 from typing import Any
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -48,8 +49,15 @@ _CLEVELAND_NOWCAST_URL = (
 # (17 U.S.C. §105)이다(조사 W4 §1 ⑥ 행).  파일에 ``file_last_updated`` 가 함께 오므로 수집
 # receipt 에 그대로 싣는다 — 미래 일정이 있어도 파일 자체가 낡았을 수 있다.
 _BEA_RELEASE_DATES_URL = "https://apps.bea.gov/API/signup/release_dates.json"
+# Census 경제지표 발표일정(무키 공개 HTML 목록 — 2026-10-18 실측: 지표·발표일·ET 시각·대상 기간, 행마다
+# ``sorttable_customkey="YYYYMMDDHHMM"`` = 미 동부 현지 일시).  약관 근거 = 미 연방기관 저작물(17 U.S.C. §105, 저작권
+# 없음) · ``www.census.gov/robots.txt`` 가 이 경로를 막지 않음(부록 'official schedule sources').  기본 목록은 최신 연도
+# 달력이라 올해 달력(``-<연도>``)도 함께 읽는다.
+_CENSUS_CALENDAR_URL = "https://www.census.gov/economic-indicators/calendar-listview.html"
+_CENSUS_CALENDAR_YEAR_URL = "https://www.census.gov/economic-indicators/calendar-listview-{year}.html"
+_CENSUS_SOURCE_URL = "https://www.census.gov/economic-indicators/calendar-listview.html"
 _HOST_ALLOWLIST = frozenset({
-    "www.bls.gov", "api.bls.gov", "www.clevelandfed.org", "apps.bea.gov",
+    "www.bls.gov", "api.bls.gov", "www.clevelandfed.org", "apps.bea.gov", "www.census.gov",
 })
 _MAX_RESPONSE_BYTES = 2_000_000
 # 나우캐스트 파일은 2013년부터의 차트 전체라 실측 약 7.6MB — 일 1회 수집 전용의 별도 상한.
@@ -94,6 +102,23 @@ _BEA_TITLE_KINDS: dict[str, str] = {
 }
 # 수집 창(일).  BEA 파일은 2년치를 통째로 주므로 그대로 적재하면 관측 불가한 과거 일정 행이
 # 원장을 채운다 — 지난 30일 + 앞으로 1년만 담고 나머지는 개수로 남긴다.
+# Census 지표명 → 우리 kind.  **정확 일치만**(BEA 와 같은 규칙).  일정 전용 kind 라 이벤트 창 커널(stock-data
+# event_windows 의 EventKind)에는 들어가지 않는다 — 데스크 일정 · 해석에만 쓰인다(거래 동작 변경 없음).  나머지 지표는
+# receipt 에 이름으로 남긴다.
+_CENSUS_TITLE_KINDS: dict[str, str] = {
+    "advance monthly sales for retail and food services": "RETAIL_SALES",
+    "advance report on durable goods--manufacturers' shipments, inventories, and orders": "DURABLE_GOODS",
+    "new residential construction (building permits, housing starts, and housing completions)": "HOUSING_STARTS",
+    "new residential sales": "NEW_HOME_SALES",
+    "u.s. international trade in goods and services": "TRADE_BALANCE",
+}
+_CENSUS_ROW = re.compile(
+    r'<tr[^>]*>\s*<td[^>]*>\s*(?:<a[^>]*>)?(?P<name>[^<]+?)(?:</a>)?\s*</td>\s*'
+    r'<td[^>]*sorttable_customkey="(?P<key>\d{12})"[^>]*>[^<]*</td>\s*'
+    r'<td[^>]*>[^<]*</td>\s*<td[^>]*>(?P<period>[^<]*)</td>',
+    re.S,
+)
+_ET = ZoneInfo("America/New_York")
 _BEA_PAST_WINDOW_DAYS = 30
 _BEA_FUTURE_WINDOW_DAYS = 365
 
@@ -124,6 +149,9 @@ class MacroSourceConfig:
     # 생기고, 그 행을 그대로 먹는 ``us_market_brief.read_us_event_soon`` 이 GDP/PCE 날을 새로
     # 이벤트일로 판정한다(보수 방향이지만 **거래 동작 변경**이라 owner/lead 판정 대상이다).
     include_bea_schedule: bool = False
+    # Census 경제지표 발표일정(소매판매·내구재·주택착공·신규주택판매·무역수지의 **시각**).  일정 전용 kind 라 이벤트 창
+    # 커널에 들어가지 않는다(거래 동작 변경 없음) — 리드 2026-10-18 승인으로 데스크 조정자가 켠다.
+    include_census_schedule: bool = False
     # 모델 나우캐스트(MODEL_NOWCAST)는 설문 컨센서스와 **다른 종류의 숫자**다 — 별도 필드로만
     # 싣고 서프라이즈 계산에 쓰지 않는다(계획 §2: 설문 예상치 명칭 금지).
     include_model_nowcast: bool = False
@@ -355,6 +383,54 @@ def parse_bea_release_dates(payload: object) -> tuple[list[dict[str, Any]], dict
         "untracked_indicators": sorted(untracked),
         "malformed_date_count": malformed,
         "file_last_updated": str(payload.get("file_last_updated") or "") or None,
+    }
+    return ordered, stats
+
+
+
+def parse_census_calendar(text: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Census 경제지표 발표일정 HTML 목록 → (일정 행, 파싱 통계).  네트워크 0 · 순수.
+
+    행 = 지표명 · ``sorttable_customkey``(``YYYYMMDDHHMM`` 미 동부 현지 일시) · 대상 기간.  현지 일시는
+    ``America/New_York`` 으로 UTC 로 바꾼다(서머타임 포함 — 추측 없음).  추적 지표(:data:`_CENSUS_TITLE_KINDS`)만
+    행이 되고 나머지는 이름으로 센다.  창은 BLS·BEA 와 같은 계약으로 **호출자가** 자른다.
+    """
+    rows: dict[str, dict[str, Any]] = {}
+    untracked: set[str] = set()
+    matched = 0
+    malformed = 0
+    for m in _CENSUS_ROW.finditer(text):
+        matched += 1
+        name = re.sub(r"\s+", " ", html_unescape(m.group("name")).strip())
+        kind = _CENSUS_TITLE_KINDS.get(name.lower())
+        if kind is None:
+            untracked.add(name)
+            continue
+        try:
+            local = datetime.strptime(m.group("key"), "%Y%m%d%H%M").replace(tzinfo=_ET)
+        except ValueError:
+            malformed += 1
+            continue
+        event_id = f"US:CENSUS:{kind}:{local.date().isoformat()}"
+        rows[event_id] = {
+            "schema": "macro_release.v1",
+            "event_id": event_id,
+            "kind": kind,
+            "country": "US",
+            "scheduled_at_utc": _zulu(local.astimezone(UTC)),
+            "data_period": re.sub(r"\s+", " ", html_unescape(m.group("period")).strip()) or None,
+            "source_type": "FACT",
+            "schedule_source": "CENSUS",
+            "source_url": _CENSUS_SOURCE_URL,
+            "quality": "OFFICIAL_SCHEDULE",
+        }
+    ordered = sorted(rows.values(), key=lambda row: (row["scheduled_at_utc"], row["event_id"]))
+    stats = {
+        "table_row_count": matched,
+        "tracked_indicator_count": len(_CENSUS_TITLE_KINDS),
+        "row_count": len(ordered),
+        "untracked_indicators": sorted(untracked),
+        "malformed_date_count": malformed,
     }
     return ordered, stats
 
@@ -720,6 +796,50 @@ def collect_macro_releases(
                 "error_type": type(exc).__name__,
                 "row_count": 0,
             })
+    census_hash: str | None = None
+    if config.include_census_schedule:
+        try:
+            pages = [_CENSUS_CALENDAR_URL, _CENSUS_CALENDAR_YEAR_URL.format(year=now.astimezone(_ET).year)]
+            texts = [_bounded_text(fetch(url), config) for url in pages]
+            census_hash = hashlib.sha256("\n".join(texts).encode()).hexdigest()
+            by_id: dict[str, dict[str, Any]] = {}
+            census_stats: dict[str, Any] = {"pages": []}
+            for url, text in zip(pages, texts, strict=True):
+                page_rows, page_stats = parse_census_calendar(text)
+                census_stats["pages"].append({"url": url, **page_stats})
+                for row in page_rows:
+                    by_id.setdefault(row["event_id"], row)
+            window_start = now - timedelta(days=_BEA_PAST_WINDOW_DAYS)
+            window_end = now + timedelta(days=_BEA_FUTURE_WINDOW_DAYS)
+            in_window = [
+                row for row in sorted(by_id.values(), key=lambda r: (r["scheduled_at_utc"], r["event_id"]))
+                if (moment := _instant(row["scheduled_at_utc"])) is not None
+                and window_start <= moment <= window_end
+            ]
+            census_stats["outside_window_count"] = len(by_id) - len(in_window)
+            official.extend(in_window)
+            source_status["CENSUS"] = "OK" if in_window else "PARSED_NONE"
+            receipt = {
+                "source": "CENSUS",
+                "captured_at_utc": captured_at,
+                "status": source_status["CENSUS"],
+                "row_count": len(in_window),
+                "raw_sha256": census_hash,
+                "parse_stats": census_stats,
+            }
+            if not in_window:
+                receipt["reason"] = "NO_TRACKED_CENSUS_INDICATOR" if not by_id else "ALL_ROWS_OUTSIDE_WINDOW"
+            raw_receipts.append(receipt)
+        except Exception as exc:
+            source_status["CENSUS"] = "ERROR"
+            raw_receipts.append({
+                "source": "CENSUS",
+                "captured_at_utc": captured_at,
+                "status": "ERROR",
+                "error_code": "SOURCE_FETCH_OR_PARSE_ERROR",
+                "error_type": type(exc).__name__,
+                "row_count": 0,
+            })
     nowcasts: dict[tuple[str, str], dict[str, Any]] = {}
     nowcast_hash: str | None = None
     if config.include_model_nowcast:
@@ -792,6 +912,7 @@ def collect_macro_releases(
             (
                 f"{raw_hash or ''}::{actual_hash or ''}"
                 + (f":{bea_hash}" if bea_hash else "")
+                + (f":census:{census_hash}" if census_hash else "")
                 + (f":model:{nowcast_hash}" if nowcast_hash else "")
             ).encode()
         ).hexdigest()
@@ -814,5 +935,6 @@ __all__ = [
     "parse_bls_calendar",
     "parse_bls_calendar_detail",
     "parse_bls_series",
+    "parse_census_calendar",
     "parse_cleveland_nowcast_month",
 ]

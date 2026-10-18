@@ -1,0 +1,24 @@
+{
+  "schema": "bok_mpc_meetings.v1",
+  "purpose": "한국은행 금융통화위원회 통화정책방향 결정회의 날짜 — 사람이 손으로 선언한 사실 날짜만(본문·자료 복제 없음). 한국은행 저작권보호방침(https://www.bok.or.kr/portal/main/contents.do?menuNo=200228) 3항: 공공데이터 목록 밖 정보의 자동 이용은 사전 승인 필요 — 그래서 수집기 대신 이 표(리드 2026-10-18, 결정 (b)).",
+  "maintenance": "연 2회(다음 해 회의 일정 공지 때 · 일정 변경 공지 때) 사람이 갱신한다. 마지막 회의 날짜가 지나면 읽는 쪽이 '일정 표 만료' 사유로 비운다 — 날짜를 추측하지 않는다.",
+  "time_note": "공지 페이지에 발표 시각이 없다 — 날짜만 싣는다(시각을 지어내지 않는다).",
+  "source_url": "https://www.bok.or.kr/portal/singl/crncyPolicyDrcMtg/listYear.do?mtgSe=A&menuNo=200755&pYear=2026",
+  "checked_on": "2026-10-18",
+  "meetings": [
+    {"date": "2026-01-15", "weekday": "목"},
+    {"date": "2026-02-26", "weekday": "목"},
+    {"date": "2026-04-10", "weekday": "금"},
+    {"date": "2026-05-28", "weekday": "목"},
+    {"date": "2026-07-16", "weekday": "목"},
+    {"date": "2026-08-27", "weekday": "목"},
+    {"date": "2026-10-22", "weekday": "목"},
+    {"date": "2026-11-26", "weekday": "목"}
+  ],
+  "next_year": {
+    "year": 2027,
+    "status": "NOT_PUBLISHED",
+    "checked_on": "2026-10-18",
+    "source_url": "https://www.bok.or.kr/portal/singl/crncyPolicyDrcMtg/listYear.do?mtgSe=A&menuNo=200755&pYear=2027"
+  }
+}

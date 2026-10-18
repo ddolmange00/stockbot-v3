@@ -5,7 +5,8 @@
 //! universe documents of one US/Eastern day (`archive_us_identity`, the same
 //! filtered `us_universe_master` + `us_etp_master` the bootstrap read — so the
 //! rule is the bootstrap's), with SEC `company_tickers.json` for CIK pairing,
-//! optionally the Massive delisted list for dates, and optionally an evidence
+//! optionally a stored Massive delisted list for dates (no longer fetched:
+//! Massive collection stopped 2026-10-18, lead), and optionally an evidence
 //! file of filing-sourced changes (an 8-K) that wins over every inference.
 //!
 //! For each open window of ticker `T` on venue `V`:
@@ -38,7 +39,16 @@
 //!   glitch must not close a live listing).
 //! * `T` gone today → closed at Massive's `delisted_utc` when it has one, else
 //!   at the first archived day it is absent (marked approx unless the previous
-//!   archived day is the previous weekday). If its CIK names exactly one new
+//!   archived day is the previous weekday). Positive evidence in place of
+//!   Massive's list (stopped 2026-10-18 — T4.12): a withdrawal filing of `T`'s
+//!   CIK (`25`, `25-NSE`, `15-12B`, `15-12G` in the analysis lake's
+//!   `sec_filings`, accepted by the day's judging instant = the archive's newest
+//!   receipt, filed within [`WITHDRAWAL_LOOKBACK_DAYS`]; `--analysis-lake`,
+//!   basis `FILING`, `sec:<form>:<accession>`), else the KIS overseas master's
+//!   read of the day not listing `T` (`--kis-dictionary`, basis `KIS_ABSENT`)
+//!   — each closes on the first absent day without the second day's wait; a
+//!   filing for a `T` the directory still lists is a disagreement, kept open.
+//!   If its CIK names exactly one new
 //!   ticker today (SEC `company_tickers`), that ticker continues the **same
 //!   id** from the same instant (`RENAMED`); several → `UNRESOLVED`, listed.
 //!
@@ -61,9 +71,22 @@
 //! and the run stops there — a held day is resolved by a one-shot
 //! `--apply --approval-file` for that day, never skipped. Every judged day
 //! writes `<daily-dir>/<ET date>.json` (this report), which the desk reads.
+//!
 //! With the one kept nasdaqtrader copy a day written since 2026-10-18 has its
-//! directory only until the next day's archive replaces the copy: a day not
-//! judged (or a hold not resolved) by then stays held at gate ④.
+//! directory only until the next day's archive replaces the copy; a day not
+//! judged by then can never be judged. That is the one cause the standing run
+//! skips a day for (lead 2026-10-18): its report says
+//! [`SKIPPED_UNJUDGEABLE`] with cause [`DIRECTORY_COPY_REPLACED`] and the kept
+//! copy's date, the cursor moves past it, the run goes on, and every later
+//! report names it in `skipped_days` until a later day is judged. A skipped day
+//! is not "the previous archived day": the next day reads the last *judged*
+//! day — its directory count for gate ④, its report's `pending_absence` for
+//! the two-day absence, its SEC tickers for pairing — so an absence across a
+//! skip is counted on judged days only (and marked approx). Everything else
+//! still stops the run as before: a gate hold (a day held at a gate before its
+//! copy moved on stays held, its report kept), an old-layout folder missing a
+//! directory file, a kept copy not of a later day (or none), an unreadable
+//! archive or report, a sha256 mismatch, a missing roster or SEC file.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -84,10 +107,18 @@ use stock_symbol::venue::{IssuerScheme, Venue};
 use crate::error::MigrateError;
 use crate::retention::{ApprovalToken, StandingApproval};
 
-/// Contract name of the report (also each `<daily-dir>/<date>.json`).
-pub const REPORT_SCHEMA: &str = "symbols_us_daily_report.v2";
+/// Contract name of the report (also each `<daily-dir>/<date>.json`). v3 (2026-10-18): `result`
+/// adds [`SKIPPED_UNJUDGEABLE`], with `cause`, `cause_detail` and `skipped_days`; v2 files stay as
+/// they were written.
+pub const REPORT_SCHEMA: &str = "symbols_us_daily_report.v3";
 /// File the report is written to (`--out`).
-pub const REPORT_FILE: &str = "symbols_us_daily_report.v2.json";
+pub const REPORT_FILE: &str = "symbols_us_daily_report.v3.json";
+/// `result` of a day the standing run could not judge and passed over — only for
+/// [`DIRECTORY_COPY_REPLACED`].
+pub const SKIPPED_UNJUDGEABLE: &str = "SKIPPED_UNJUDGEABLE";
+/// Why a day was skipped: its exchange directory lived only in the one kept nasdaqtrader copy, and
+/// a later day's archive replaced that copy (its date is in `cause_detail`).
+pub const DIRECTORY_COPY_REPLACED: &str = "DIRECTORY_COPY_REPLACED";
 /// The standing approval's scope.
 pub const STANDING_SCOPE: &str = "symbols-us-daily";
 /// What gate ③ counts as a close.
@@ -130,7 +161,8 @@ pub struct Evidence {
 pub struct Day {
     /// The US/Eastern date judged.
     pub date: NaiveDate,
-    /// The previous archived date (for exactness), if any.
+    /// The previous judged archived date (for exactness, the two-day absence and gate ④), if any —
+    /// a day the standing run skipped ([`SKIPPED_UNJUDGEABLE`]) is passed over.
     pub previous: Option<NaiveDate>,
     /// Today's listings: ticker → (venue, class).
     pub listed: BTreeMap<String, (Venue, InstrumentClass)>,
@@ -138,8 +170,17 @@ pub struct Day {
     pub cik_today: BTreeMap<String, String>,
     /// The previous day's SEC ticker → CIK.
     pub cik_before: BTreeMap<String, String>,
-    /// Massive delisted list: ticker → first day not traded.
+    /// Massive delisted list: ticker → first day not traded (old archive days; Massive is stopped).
     pub delisted: BTreeMap<String, NaiveDate>,
+    /// SEC listing-withdrawal filings by CIK (10 digits), each accepted by the day's judging
+    /// instant ([`sec_withdrawals`], T4.12 — the allowed source in place of Massive's list).
+    pub sec_withdrawn: BTreeMap<String, Withdrawal>,
+    /// The KIS overseas master's tickers ([`directory_key`] spelling) as of the day; `None` = not
+    /// known for the day ([`kis_listed`]).
+    pub kis_listed: Option<BTreeSet<String>>,
+    /// What [`Day::sec_withdrawn`] and [`Day::kis_listed`] were read from, or why not (the
+    /// report's `withdrawal_sources`).
+    pub withdrawal_sources: Vec<String>,
     /// Filing-sourced changes.
     pub evidence: Vec<Evidence>,
     /// The day's exchange directory symbols ([`directory_key`] spelling); empty = not known
@@ -190,7 +231,8 @@ pub struct Report {
     pub events_sha256: String,
     /// Committed generation, on `--apply`.
     pub generation: Option<u64>,
-    /// `DRY_RUN` | `APPLIED` | `NO_CHANGE` (gates passed, nothing to write) | `GATE_HOLD`.
+    /// `DRY_RUN` | `APPLIED` | `NO_CHANGE` (gates passed, nothing to write) | `GATE_HOLD` |
+    /// [`SKIPPED_UNJUDGEABLE`] (not judged, passed over — see `cause`).
     pub result: &'static str,
     /// Every change, structured (the desk's list; gate ① reads `basis`).
     pub items: Vec<Item>,
@@ -204,18 +246,31 @@ pub struct Report {
     pub approval: Option<String>,
     /// The Massive delisted list read for the day, or why none.
     pub inactive_source: Option<String>,
+    /// The allowed delisting evidence read for the day (SEC withdrawal filings, the KIS master), or
+    /// why none — one line each.
+    pub withdrawal_sources: Vec<String>,
     /// [`CLOSES_DEFINITION`].
     pub closes_definition: &'static str,
+    /// Why the day was not judged — only with [`SKIPPED_UNJUDGEABLE`]: [`DIRECTORY_COPY_REPLACED`].
+    pub cause: Option<&'static str>,
+    /// The cause in words, with `cause` (which day's kept copy replaced the day's directory).
+    pub cause_detail: Option<String>,
+    /// The days skipped since the last judged day before this one, oldest first — a skipped day is
+    /// named in every later report until a later day is judged.
+    pub skipped_days: Vec<SkippedDay>,
 }
 
 /// What one change rests on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Basis {
-    /// A filing in the evidence file (8-K accession).
+    /// A filing: one in the evidence file (8-K accession), or a listing-withdrawal filing of the
+    /// ticker's CIK ([`Day::sec_withdrawn`], `sec:<form>:<accession>`).
     Filing,
     /// Massive's `delisted_utc` for the ticker.
     Massive,
+    /// The KIS overseas master no longer lists the ticker (T4.12).
+    KisAbsent,
     /// The CIK named exactly one new ticker (SEC `company_tickers`).
     CikPair,
     /// Gone from the exchange directory on two consecutive archived days.
@@ -263,6 +318,17 @@ pub struct Gate {
     /// Passed.
     pub ok: bool,
     /// What was checked and found.
+    pub detail: String,
+}
+
+/// A day the standing run passed over ([`SKIPPED_UNJUDGEABLE`]), as later reports name it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SkippedDay {
+    /// The US/Eastern date.
+    pub date: String,
+    /// Its report's `cause`.
+    pub cause: String,
+    /// Its report's `cause_detail`.
     pub detail: String,
 }
 
@@ -366,6 +432,7 @@ pub fn derive(
         dry_run: true,
         result: "DRY_RUN",
         closes_definition: CLOSES_DEFINITION,
+        withdrawal_sources: day.withdrawal_sources.clone(),
         ..Report::default()
     };
     let today = et_midnight(day.date)?;
@@ -606,37 +673,19 @@ pub fn derive(
                         "{ticker} {instrument}: Massive delisted_utc says {d}, the exchange directory still lists it — kept open"
                     ));
                 }
+                let cik = day
+                    .cik_before
+                    .get(ticker)
+                    .or_else(|| day.cik_today.get(ticker));
+                if let Some(w) = cik.and_then(|c| day.sec_withdrawn.get(c)) {
+                    report.disagreements.push(format!(
+                        "{ticker} {instrument}: SEC {} {} filed {}, the exchange directory still lists it — kept open",
+                        w.form, w.accession, w.filed
+                    ));
+                }
                 report.still_listed.push(format!("{ticker} {instrument}"));
             }
             None => {
-                let (at, mark) = match day.delisted.get(ticker) {
-                    Some(d) => (et_midnight(*d)?, format!("massive:{d}")),
-                    None => (
-                        today,
-                        if exact_day {
-                            "day".to_string()
-                        } else {
-                            "approx".to_string()
-                        },
-                    ),
-                };
-                // No positive evidence (Massive date): absence alone closes only after two archived
-                // directory days, dated at the first of them — the previous day's directory (old
-                // archives) or its report's pending_absence says it was absent then too.
-                let census = !day.directory.is_empty();
-                let positive = day.delisted.contains_key(ticker);
-                let absent_before = (!day.previous_directory.is_empty()
-                    && !day.previous_directory.contains(&directory_key(ticker)))
-                    || day
-                        .previous_pending
-                        .contains(&format!("{ticker} {instrument}"));
-                let pending = census && !positive && !absent_before;
-                let (at, mark) = match day.previous {
-                    Some(prev) if census && !positive && absent_before => {
-                        (et_midnight(prev)?, format!("absent:{prev}+{}", day.date))
-                    }
-                    _ => (at, mark),
-                };
                 let cik = day
                     .cik_before
                     .get(ticker)
@@ -652,6 +701,52 @@ pub fn derive(
                             })
                             .map(|l| l.symbol().to_string())
                     });
+                let census = !day.directory.is_empty();
+                let absent_before = (!day.previous_directory.is_empty()
+                    && !day.previous_directory.contains(&directory_key(ticker)))
+                    || day
+                        .previous_pending
+                        .contains(&format!("{ticker} {instrument}"));
+                // The first archived day it was absent: the previous one when that day says so.
+                let first_absent = match day.previous {
+                    Some(prev) if census && absent_before => et_midnight(prev)?,
+                    _ => today,
+                };
+                // Positive evidence closes on the first absent day: Massive's date (old archive
+                // days), else a withdrawal filing of the ticker's CIK accepted by the judging
+                // instant, else the KIS master no longer listing it (T4.12).
+                let withdrawn = cik.as_ref().and_then(|c| day.sec_withdrawn.get(c));
+                let kis_absent = day
+                    .kis_listed
+                    .as_ref()
+                    .is_some_and(|listed| !listed.contains(&directory_key(ticker)));
+                let (at, mark) = match (day.delisted.get(ticker), withdrawn) {
+                    (Some(d), _) => (et_midnight(*d)?, format!("massive:{d}")),
+                    (None, Some(w)) => (first_absent, format!("sec:{}:{}", w.form, w.accession)),
+                    (None, None) if kis_absent => {
+                        (first_absent, format!("kis-absent:{}", day.date))
+                    }
+                    (None, None) => (
+                        today,
+                        if exact_day {
+                            "day".to_string()
+                        } else {
+                            "approx".to_string()
+                        },
+                    ),
+                };
+                // No positive evidence: absence alone closes only after two archived directory
+                // days, dated at the first of them — the previous day's directory (old archives)
+                // or its report's pending_absence says it was absent then too.
+                let positive =
+                    day.delisted.contains_key(ticker) || withdrawn.is_some() || kis_absent;
+                let pending = census && !positive && !absent_before;
+                let (at, mark) = match day.previous {
+                    Some(prev) if census && !positive && absent_before => {
+                        (et_midnight(prev)?, format!("absent:{prev}+{}", day.date))
+                    }
+                    _ => (at, mark),
+                };
                 let candidates: Vec<&String> = cik
                     .as_ref()
                     .map(|c| {
@@ -870,6 +965,10 @@ fn delisted_item(
 ) -> Item {
     let basis = if mark.starts_with("massive:") {
         Basis::Massive
+    } else if mark.starts_with("sec:") {
+        Basis::Filing
+    } else if mark.starts_with("kis-absent:") {
+        Basis::KisAbsent
     } else if mark.starts_with("absent:") {
         Basis::Absent2d
     } else {
@@ -913,7 +1012,8 @@ pub fn gates(
             ok: unbacked.is_empty(),
             detail: if unbacked.is_empty() {
                 format!(
-                    "{closes} closes, each on a filing, a Massive date, a CIK pairing or two absent days"
+                    "{closes} closes, each on a filing, a Massive date, a KIS master absence, a \
+                     CIK pairing or two absent days"
                 )
             } else {
                 format!("no evidence: {}", unbacked.join(", "))
@@ -985,28 +1085,53 @@ pub fn gates(
             "no runner universe file valid on the day".to_string(),
         ),
         Some(members) => {
-            let weak: Vec<String> = closing
+            // A runner-universe name's close needs positive evidence: a filing (the evidence
+            // file's, or a listing-withdrawal filing of its CIK), Massive's date (old archive
+            // days), or the KIS master no longer listing it (T4.12); a CIK pairing counts when
+            // its date rests on one of them.
+            let backed = |i: &&Item| {
+                matches!(i.basis, Basis::Filing | Basis::Massive | Basis::KisAbsent)
+                    || (i.basis == Basis::CikPair
+                        && ["massive:", "sec:", "kis-absent:"]
+                            .iter()
+                            .any(|mark| i.evidence.contains(mark)))
+            };
+            let member_closes: Vec<&Item> = closing
                 .iter()
+                .copied()
                 .filter(|i| members.contains(&directory_key(&i.ticker)))
-                .filter(|i| {
-                    !(matches!(i.basis, Basis::Filing | Basis::Massive)
-                        || (i.basis == Basis::CikPair && i.evidence.contains("massive:")))
-                })
+                .collect();
+            let weak: Vec<String> = member_closes
+                .iter()
+                .filter(|i| !backed(*i))
                 .map(|i| format!("{} {} ({:?})", i.ticker, i.kind, i.basis))
                 .collect();
             if weak.is_empty() {
+                let causes: Vec<String> = member_closes
+                    .iter()
+                    .map(|i| format!("{} {} {}", i.ticker, i.kind, i.evidence))
+                    .collect();
                 (
                     true,
                     format!(
-                        "{} universe members; their closes carry a filing or a Massive date",
-                        members.len()
+                        "{} universe members; their closes carry a filing, a Massive date or a KIS \
+                         master absence{}",
+                        members.len(),
+                        if causes.is_empty() {
+                            String::new()
+                        } else {
+                            format!(": {}", causes.join(", "))
+                        }
                     ),
                 )
             } else {
                 (
                     false,
                     format!(
-                        "universe names closed without a filing or a Massive date: {}",
+                        "universe names closed without a filing, a SEC withdrawal (Form 25 / 15-12), a \
+                         KIS master absence or a Massive date: {} — the standing run reads no evidence \
+                         file (resolve the day with a one-shot --evidence <csv> --apply --approval-file); \
+                         Massive retired 2026-10-18, no new --lists-dir day",
                         weak.join(", ")
                     ),
                 )
@@ -1022,6 +1147,193 @@ pub fn gates(
     out
 }
 
+// ── allowed delisting evidence (T4.12) ──────────────────────────────────────
+
+/// The SEC forms that end a listing — the allowed source in place of Massive's delisted list
+/// (stopped 2026-10-18: unclear terms, a commercial source): the notification of removal from
+/// listing an exchange (`25-NSE`) or an issuer (`25`) files, and the certification of termination
+/// of registration (`15-12B` for an exchange-registered class, `15-12G`). Amendments are not read.
+pub const WITHDRAWAL_FORMS: [&str; 4] = ["25", "25-NSE", "15-12B", "15-12G"];
+/// How far back of the judged day a withdrawal filing is read [U]: a Form 25 takes effect ten days
+/// after it is filed (Rule 12d2-2(d)(1)) and a 15-12B follows the delisting; sixty days spans both
+/// and an archive gap.
+pub const WITHDRAWAL_LOOKBACK_DAYS: i64 = 60;
+/// How long a KIS master read is the day's [U]: the dictionary job reads it once a day.
+pub const KIS_MASTER_MAX_AGE_NS: i64 = 36 * 3_600 * 1_000_000_000;
+/// The analysis lake's SEC filings list (`stock_analysis::sec_filings`, `sec_filings.v1`,
+/// `market=US/bucket=<NN>`, CIK mod 64).
+const SEC_FILINGS_DATASET: &str = "sec_filings";
+const SEC_FILINGS_BUCKETS: u32 = 64;
+
+/// One listing-withdrawal filing of a CIK ([`WITHDRAWAL_FORMS`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Withdrawal {
+    /// The form, as SEC states it.
+    pub form: String,
+    /// The accession number.
+    pub accession: String,
+    /// The filing day.
+    pub filed: NaiveDate,
+    /// When SEC accepted it (else when this system first listed it), UTC ns.
+    pub knowable_ns: i64,
+}
+
+/// Each CIK's (10 digits) latest withdrawal filing knowable at `judged_at_ns` — accepted by then
+/// (`acceptanceDateTime`; a filing SEC states none for, from its first sighting) and filed on or
+/// after `since` — from the analysis lake's `sec_filings` (every bucket). `None` when no bucket is
+/// committed (the filings were not read — not "no filing").
+///
+/// # Errors
+///
+/// A bucket that does not verify, or a column of another type.
+pub fn sec_withdrawals(
+    analysis: &Path,
+    judged_at_ns: i64,
+    since: NaiveDate,
+) -> Result<Option<BTreeMap<String, Withdrawal>>, MigrateError> {
+    use arrow::array::{Array, Date32Array, Int64Array, StringArray};
+    use stock_lake::layout;
+    use stock_lake::reader::{Verify, read_partition};
+
+    let epoch = NaiveDate::from_ymd_opt(1970, 1, 1)
+        .ok_or_else(|| MigrateError::invalid("withdrawals", "the epoch is not a date"))?;
+    let mut out: BTreeMap<String, Withdrawal> = BTreeMap::new();
+    let mut read_any = false;
+    for bucket in 0..SEC_FILINGS_BUCKETS {
+        let partition = format!("market=US/bucket={bucket:02}");
+        let dir = layout::partition_dir(analysis, SEC_FILINGS_DATASET, &partition)?;
+        if layout::read_current(&dir)?.is_none() {
+            continue;
+        }
+        let outcome = read_partition(analysis, SEC_FILINGS_DATASET, &partition, Verify::Sha256)?;
+        if !outcome.quarantined.is_empty() {
+            return Err(MigrateError::invalid(
+                "withdrawals",
+                format!(
+                    "{SEC_FILINGS_DATASET}/{partition}: {} file(s) did not verify — a short list \
+                     would read as no filing",
+                    outcome.quarantined.len()
+                ),
+            ));
+        }
+        read_any = true;
+        for batch in &outcome.batches {
+            let column = |name: &str| {
+                batch.column_by_name(name).ok_or_else(|| {
+                    MigrateError::invalid("withdrawals", format!("{partition}: no column {name}"))
+                })
+            };
+            let kind = |name: &str| {
+                MigrateError::invalid(
+                    "withdrawals",
+                    format!("{partition}: {name} of another type"),
+                )
+            };
+            let cik = column("cik")?
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .ok_or_else(|| kind("cik"))?;
+            let accession = column("accession")?
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .ok_or_else(|| kind("accession"))?;
+            let form = column("form")?
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .ok_or_else(|| kind("form"))?;
+            let filed = column("filing_date")?
+                .as_any()
+                .downcast_ref::<Date32Array>()
+                .ok_or_else(|| kind("filing_date"))?;
+            let accepted = column("accepted_at_ns")?
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .ok_or_else(|| kind("accepted_at_ns"))?;
+            let first_seen = column("first_seen_ns")?
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .ok_or_else(|| kind("first_seen_ns"))?;
+            for row in 0..batch.num_rows() {
+                if !WITHDRAWAL_FORMS.contains(&form.value(row)) {
+                    continue;
+                }
+                let knowable_ns = if accepted.is_null(row) {
+                    first_seen.value(row)
+                } else {
+                    accepted.value(row)
+                };
+                let Some(day) =
+                    epoch.checked_add_signed(chrono::Duration::days(i64::from(filed.value(row))))
+                else {
+                    continue;
+                };
+                if knowable_ns > judged_at_ns || day < since {
+                    continue;
+                }
+                let found = Withdrawal {
+                    form: form.value(row).to_string(),
+                    accession: accession.value(row).to_string(),
+                    filed: day,
+                    knowable_ns,
+                };
+                let key = format!("{:010}", cik.value(row));
+                match out.get(&key) {
+                    Some(held)
+                        if (held.knowable_ns, &held.accession)
+                            >= (knowable_ns, &found.accession) => {}
+                    _ => {
+                        out.insert(key, found);
+                    }
+                }
+            }
+        }
+    }
+    Ok(read_any.then_some(out))
+}
+
+/// The KIS overseas master's US tickers ([`directory_key`] spelling) as the dictionary job read
+/// them (`symbol_dictionary.v1`, its `US` block: stocks and ETPs), when that read is the day's —
+/// fetched by `judged_at_ns` and at most [`KIS_MASTER_MAX_AGE_NS`] before it; `Err(why)` otherwise
+/// (a later read is not the day's: an absence from it is not known at the judged instant).
+pub fn kis_listed(dictionary: &Path, judged_at_ns: i64) -> Result<BTreeSet<String>, String> {
+    let bytes = std::fs::read(dictionary).map_err(|e| format!("{}: {e}", dictionary.display()))?;
+    let doc: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", dictionary.display()))?;
+    let us = doc
+        .get("markets")
+        .and_then(|m| m.get("US"))
+        .ok_or_else(|| format!("{}: no US block", dictionary.display()))?;
+    if us.get("status").and_then(|s| s.as_str()) != Some("OK") {
+        return Err(format!(
+            "{}: the US block is not a fresh read",
+            dictionary.display()
+        ));
+    }
+    let fetched = us
+        .get("fetched_at_utc")
+        .and_then(|s| s.as_str())
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .and_then(|t| t.timestamp_nanos_opt())
+        .ok_or_else(|| format!("{}: no US fetched_at_utc", dictionary.display()))?;
+    if fetched > judged_at_ns || judged_at_ns - fetched > KIS_MASTER_MAX_AGE_NS {
+        return Err(format!(
+            "{}: the KIS master read of {} is not the judged day's",
+            dictionary.display(),
+            us.get("fetched_at_utc")
+                .and_then(|s| s.as_str())
+                .unwrap_or("?")
+        ));
+    }
+    let rows = us
+        .get("rows")
+        .and_then(|r| r.as_object())
+        .ok_or_else(|| format!("{}: no US rows", dictionary.display()))?;
+    if rows.is_empty() {
+        return Err(format!("{}: no US rows", dictionary.display()));
+    }
+    Ok(rows.keys().map(|t| directory_key(t.as_str())).collect())
+}
+
 // ── files ───────────────────────────────────────────────────────────────────
 
 /// What to read and whether to write.
@@ -1035,14 +1347,20 @@ pub struct Options {
     pub inactive: Option<PathBuf>,
     /// Evidence CSV, optional.
     pub evidence: Option<PathBuf>,
+    /// The analysis lake (`sec_filings.v1` — [`sec_withdrawals`]), optional (T4.12).
+    pub analysis_lake: Option<PathBuf>,
+    /// The dictionary job's `symbol_dictionary.json` (the KIS master read — [`kis_listed`]),
+    /// optional (T4.12).
+    pub kis_dictionary: Option<PathBuf>,
     /// Lake root.
     pub lake_root: PathBuf,
     /// Commit.
     pub apply: bool,
     /// Also write the day's report as `<dir>/<ET date>.json` (the standing run's cursor counts an
     /// `APPLIED` / `NO_CHANGE` one — so a one-shot that resolves a held day is seen), and read the
-    /// previous archived day's there (its `pending_absence` is the first day of a two-day absence;
-    /// `None` = no such evidence, an absence stays pending).
+    /// previous judged archived day's there (its `pending_absence` is the first day of a two-day
+    /// absence; a day whose report is [`SKIPPED_UNJUDGEABLE`] is passed over; `None` = no such
+    /// evidence, an absence stays pending).
     pub daily_dir: Option<PathBuf>,
 }
 
@@ -1268,18 +1586,9 @@ fn read_previous_pending(
     let (Some(dir), Some(previous)) = (daily_dir, previous) else {
         return Ok(BTreeSet::new());
     };
-    let path = dir.join(format!("{previous}.json"));
-    if !path.is_file() {
+    let Some(doc) = daily_report(dir, previous)? else {
         return Ok(BTreeSet::new());
-    }
-    let doc = read_json(&path, "daily-dir")?;
-    let date = previous.to_string();
-    if doc.get("date").and_then(|d| d.as_str()) != Some(date.as_str()) {
-        return Err(MigrateError::invalid(
-            "daily-dir",
-            format!("{}: not the report of {previous}", path.display()),
-        ));
-    }
+    };
     Ok(doc
         .get("pending_absence")
         .and_then(|p| p.as_array())
@@ -1287,6 +1596,132 @@ fn read_previous_pending(
         .flatten()
         .filter_map(|p| p.as_str().map(str::to_string))
         .collect())
+}
+
+/// The report `<daily_dir>/<date>.json`, `None` when there is none. Unreadable, or another day's,
+/// is an error — never read as no report.
+fn daily_report(
+    daily_dir: &Path,
+    date: NaiveDate,
+) -> Result<Option<serde_json::Value>, MigrateError> {
+    let path = daily_dir.join(format!("{date}.json"));
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let doc = read_json(&path, "daily-dir")?;
+    let text = date.to_string();
+    if doc.get("date").and_then(|d| d.as_str()) != Some(text.as_str()) {
+        return Err(MigrateError::invalid(
+            "daily-dir",
+            format!("{}: not the report of {date}", path.display()),
+        ));
+    }
+    Ok(Some(doc))
+}
+
+/// The last archived day before `date` that was judged, and the days skipped since it (oldest
+/// first): walking `days` back, a day whose report in `daily_dir` is [`SKIPPED_UNJUDGEABLE`] is
+/// passed over and named; any other report, or none (a day taken in without a report), is the
+/// judged one. Without `daily_dir` nothing is passed over.
+fn judged_before(
+    days: &[NaiveDate],
+    daily_dir: Option<&Path>,
+    date: NaiveDate,
+) -> Result<(Option<NaiveDate>, Vec<SkippedDay>), MigrateError> {
+    let mut skipped = Vec::new();
+    let mut judged = None;
+    for day in days.iter().rev().filter(|d| **d < date) {
+        let report = match daily_dir {
+            Some(dir) => daily_report(dir, *day)?,
+            None => None,
+        };
+        let Some(doc) = report
+            .filter(|r| r.get("result").and_then(|x| x.as_str()) == Some(SKIPPED_UNJUDGEABLE))
+        else {
+            judged = Some(*day);
+            break;
+        };
+        let field = |key: &str| {
+            doc.get(key)
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    MigrateError::invalid(
+                        "daily-dir",
+                        format!("{day}.json: {SKIPPED_UNJUDGEABLE} without its {key}"),
+                    )
+                })
+        };
+        skipped.push(SkippedDay {
+            date: day.to_string(),
+            cause: field("cause")?,
+            detail: field("cause_detail")?,
+        });
+    }
+    skipped.reverse();
+    Ok((judged, skipped))
+}
+
+/// The one cause the standing run skips a day for ([`DIRECTORY_COPY_REPLACED`]): the day's folder
+/// is the new layout (its manifest keeps both directory files `LATEST_ONLY` and the folder holds
+/// neither) and the one kept copy is of a **later** day — its directory is gone for good. Then the
+/// kept copy's date; `None` for any other missing directory (that day is held, as before).
+fn copy_replaced(archive: &Path, date: NaiveDate) -> Result<Option<NaiveDate>, MigrateError> {
+    let folder = archive.join(format!("date={date}"));
+    let manifest = read_json(&folder.join("manifest.json"), "archive")?;
+    let new_layout = DIRECTORY_FILES.iter().all(|name| {
+        manifest_entry(&manifest, "sources", name)
+            .and_then(|e| e.get("kept"))
+            .and_then(|k| k.as_str())
+            == Some("LATEST_ONLY")
+            && !folder.join(format!("{name}.gz")).exists()
+    });
+    let kept_path = archive.join(LATEST_DIR).join("manifest.json");
+    if !new_layout || !kept_path.is_file() {
+        return Ok(None);
+    }
+    let kept = read_json(&kept_path, "archive")?;
+    let kept_date = kept
+        .get("date_et")
+        .and_then(|d| d.as_str())
+        .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+        .ok_or_else(|| {
+            MigrateError::invalid(
+                "archive",
+                format!("{}: no date_et (YYYY-MM-DD)", kept_path.display()),
+            )
+        })?;
+    Ok((kept_date > date).then_some(kept_date))
+}
+
+/// The failed gates of a hold already reported for `date` on a day that was judged (it had its
+/// directory: the report counts `events`), in words; `None` otherwise (no report, another result,
+/// or the no-directory hold).
+fn earlier_hold(daily_dir: &Path, date: NaiveDate) -> Result<Option<String>, MigrateError> {
+    let Some(doc) = daily_report(daily_dir, date)? else {
+        return Ok(None);
+    };
+    if doc.get("result").and_then(|r| r.as_str()) != Some("GATE_HOLD")
+        || doc.pointer("/counts/events").is_none()
+    {
+        return Ok(None);
+    }
+    let failed: Vec<String> = doc
+        .get("gates")
+        .and_then(|g| g.as_array())
+        .into_iter()
+        .flatten()
+        .filter(|g| g.get("ok").and_then(serde_json::Value::as_bool) == Some(false))
+        .map(|g| {
+            format!(
+                "gate {} {}: {}",
+                g.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                g.get("name").and_then(|n| n.as_str()).unwrap_or("?"),
+                g.get("detail").and_then(|n| n.as_str()).unwrap_or("")
+            )
+        })
+        .collect();
+    Ok(Some(failed.join(" | ")))
 }
 
 /// Reads one archived day (and the previous one) into a [`Day`].
@@ -1299,7 +1734,7 @@ pub fn load_day(options: &Options) -> Result<Day, MigrateError> {
             .ok_or_else(|| MigrateError::invalid("archive", "no archived day"))?,
     };
     let folder = options.archive.join(format!("date={date}"));
-    let previous = days.iter().rev().find(|d| **d < date).copied();
+    let (previous, _) = judged_before(&days, options.daily_dir.as_deref(), date)?;
     let read = |name: &str| -> Result<Option<(PathBuf, String)>, MigrateError> {
         let path = folder.join(format!("{name}.gz"));
         if !path.is_file() {
@@ -1433,6 +1868,50 @@ pub fn load_day(options: &Options) -> Result<Day, MigrateError> {
             });
         }
     }
+    // The allowed delisting evidence (T4.12), PIT at the day's judging instant = the archive's
+    // newest receipt (before the ledger floor moves it).
+    let judged_at_ns = day.ingested_at_ns;
+    match &options.analysis_lake {
+        Some(lake) => {
+            let since = day.date - chrono::Duration::days(WITHDRAWAL_LOOKBACK_DAYS);
+            match sec_withdrawals(lake, judged_at_ns, since)? {
+                Some(found) => {
+                    day.withdrawal_sources.push(format!(
+                        "sec_filings {}: {} CIKs with {} accepted by {judged_at_ns} and filed since {since}",
+                        lake.display(),
+                        found.len(),
+                        WITHDRAWAL_FORMS.join("/")
+                    ));
+                    day.sec_withdrawn = found;
+                }
+                None => day.withdrawal_sources.push(format!(
+                    "sec_filings {}: no committed bucket — SEC_FILINGS_NOT_READ, no SEC evidence",
+                    lake.display()
+                )),
+            }
+        }
+        None => day
+            .withdrawal_sources
+            .push("no --analysis-lake — no SEC withdrawal evidence".to_string()),
+    }
+    match &options.kis_dictionary {
+        Some(path) => match kis_listed(path, judged_at_ns) {
+            Ok(listed) => {
+                day.withdrawal_sources.push(format!(
+                    "kis master {}: {} tickers",
+                    path.display(),
+                    listed.len()
+                ));
+                day.kis_listed = Some(listed);
+            }
+            Err(why) => day
+                .withdrawal_sources
+                .push(format!("{why} — no KIS master evidence")),
+        },
+        None => day
+            .withdrawal_sources
+            .push("no --kis-dictionary — no KIS master evidence".to_string()),
+    }
     Ok(day)
 }
 
@@ -1450,6 +1929,12 @@ pub fn run(options: &Options, approval: Option<&ApprovalToken>) -> Result<Report
     let (events, mut report) = derive(&day, &master)?;
     report.generation_before = Some(expected_prev);
     report.inactive_source = options.inactive.as_ref().map(|p| p.display().to_string());
+    report.skipped_days = judged_before(
+        &day_folders(&options.archive),
+        options.daily_dir.as_deref(),
+        day.date,
+    )?
+    .1;
     if !options.apply || events.is_empty() {
         if options.apply {
             report.result = "NO_CHANGE";
@@ -1515,7 +2000,8 @@ pub fn write_daily(report: &Report, dir: Option<&Path>) -> Result<Option<PathBuf
 }
 
 /// The newest archived day the ledger took in: a manifest's `us_identity_archive@<date>` (any
-/// generation, any period) or a daily report whose result is `APPLIED` / `NO_CHANGE`.
+/// generation, any period) or a daily report whose result is `APPLIED` / `NO_CHANGE` — or the newest
+/// day passed over ([`SKIPPED_UNJUDGEABLE`]: not taken in, but the standing run moves past it).
 pub fn last_taken_day(
     lake_root: &Path,
     daily_dir: &Path,
@@ -1566,7 +2052,7 @@ pub fn last_taken_day(
             .ok()
             .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
             .and_then(|v| v.get("result").and_then(|r| r.as_str()).map(str::to_string))
-            .is_some_and(|r| r == "APPLIED" || r == "NO_CHANGE");
+            .is_some_and(|r| r == "APPLIED" || r == "NO_CHANGE" || r == SKIPPED_UNJUDGEABLE);
         if taken {
             see(d);
         }
@@ -1618,8 +2104,14 @@ pub fn universe_on(
 pub struct StandingOptions {
     /// `archive_us_identity --out`.
     pub archive: PathBuf,
-    /// `fetch_us_identity --lists-only` root (`lists/`): day D reads `date=<D>/inactive.parquet`.
+    /// The stored `fetch_us_identity --lists-only` root (`lists/`): day D reads `date=<D>/inactive.parquet`.
+    /// Nothing writes new days since Massive collection stopped (lead 2026-10-18), so a later day has
+    /// no file and is judged without Massive evidence.
     pub lists_dir: Option<PathBuf>,
+    /// The analysis lake: each day's SEC withdrawal filings ([`sec_withdrawals`], T4.12).
+    pub analysis_lake: Option<PathBuf>,
+    /// `symbol_dictionary.json`: the KIS master read, used for a day it is the day's ([`kis_listed`]).
+    pub kis_dictionary: Option<PathBuf>,
     /// Lake root.
     pub lake_root: PathBuf,
     /// Where each day's report goes (and the cursor's second source).
@@ -1631,7 +2123,9 @@ pub struct StandingOptions {
 /// Judges every archived day after the last one taken in, in order. With `approval` a day whose
 /// gates all pass is committed (one generation per day, `NO_CHANGE` when it has no event) and the
 /// run goes on; a held day stops it. Without, the first pending day is judged under `caps` and
-/// reported `DRY_RUN` — nothing is written to the ledger.
+/// reported `DRY_RUN` — nothing is written to the ledger. A day whose directory copy was replaced
+/// ([`DIRECTORY_COPY_REPLACED`]) is reported [`SKIPPED_UNJUDGEABLE`] and passed over, with or
+/// without `approval` (module doc).
 pub fn run_standing(
     options: &StandingOptions,
     approval: Option<&StandingApproval>,
@@ -1648,17 +2142,48 @@ pub fn run_standing(
         )
     })?;
     let mut reports = Vec::new();
-    for date in day_folders(&options.archive)
-        .into_iter()
-        .filter(|d| *d > cursor)
-    {
+    let folders = day_folders(&options.archive);
+    for date in folders.iter().copied().filter(|d| *d > cursor) {
         let inactive = options
             .lists_dir
             .as_ref()
             .map(|l| l.join(format!("date={date}")).join("inactive.parquet"));
         let inactive_present = inactive.as_ref().is_some_and(|p| p.is_file());
+        let (_, skipped_days) = judged_before(&folders, Some(options.daily_dir.as_path()), date)?;
         if day_directory(&options.archive, date)?.is_none() {
             // Gate ④ before anything else: without the census the day cannot be judged.
+            let gone = no_directory(&options.archive, date);
+            let held_before = earlier_hold(&options.daily_dir, date)?;
+            let replaced = match held_before {
+                Some(_) => None,
+                None => copy_replaced(&options.archive, date)?,
+            };
+            if let Some(kept) = replaced {
+                // The one skippable cause: this day can never be judged again.
+                let report = Report {
+                    schema_version: REPORT_SCHEMA,
+                    date: date.to_string(),
+                    dry_run: true,
+                    result: SKIPPED_UNJUDGEABLE,
+                    closes_definition: CLOSES_DEFINITION,
+                    cause: Some(DIRECTORY_COPY_REPLACED),
+                    cause_detail: Some(format!(
+                        "{gone} — {kept}'s archive replaced the copy, so this day can never be judged; passed over"
+                    )),
+                    skipped_days,
+                    ..Report::default()
+                };
+                write_daily(&report, Some(&options.daily_dir))?;
+                reports.push(report);
+                continue;
+            }
+            let keep_earlier = held_before.is_some();
+            let detail = match held_before {
+                Some(failed) => format!(
+                    "{gone}; held at a gate before its copy moved on ({failed}) — a hold is never skipped, its report is kept"
+                ),
+                None => gone,
+            };
             let report = Report {
                 schema_version: REPORT_SCHEMA,
                 date: date.to_string(),
@@ -1669,11 +2194,15 @@ pub fn run_standing(
                     id: 4,
                     name: "archive day complete",
                     ok: false,
-                    detail: no_directory(&options.archive, date),
+                    detail,
                 }],
+                skipped_days,
                 ..Report::default()
             };
-            write_daily(&report, Some(&options.daily_dir))?;
+            // The earlier hold's report says why the day is held: it stays the desk's record.
+            if !keep_earlier {
+                write_daily(&report, Some(&options.daily_dir))?;
+            }
             reports.push(report);
             break;
         }
@@ -1682,6 +2211,8 @@ pub fn run_standing(
             day: Some(date),
             inactive: inactive.clone().filter(|_| inactive_present),
             evidence: None,
+            analysis_lake: options.analysis_lake.clone(),
+            kis_dictionary: options.kis_dictionary.clone(),
             lake_root: options.lake_root.clone(),
             apply: false,
             // Read only (the previous day's report); this run writes the day's report below.
@@ -1694,6 +2225,7 @@ pub fn run_standing(
         let (events, mut report) = derive(&day, &master)?;
         report.generation_before = Some(expected_prev);
         report.approval = approval.map(|a| a.line.clone());
+        report.skipped_days = skipped_days;
         report.inactive_source = Some(match (&inactive, inactive_present) {
             (Some(p), true) => p.display().to_string(),
             (Some(p), false) => format!("missing {} — no Massive evidence this day", p.display()),

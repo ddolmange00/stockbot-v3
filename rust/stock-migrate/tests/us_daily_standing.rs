@@ -1,6 +1,7 @@
 //! `symbols us-daily --standing` (DAT-30 ④) on a scratch lake and archive:
 //! resume after the last day taken in, gates, one generation per day, a held
-//! day writes nothing, a dry run writes nothing to the ledger.
+//! day writes nothing, a dry run writes nothing to the ledger, a day whose
+//! directory copy was replaced is skipped and named, a held day never is.
 
 mod common;
 
@@ -16,7 +17,10 @@ use common::TempRoot;
 use sha2::{Digest, Sha256};
 use stock_domain::market::MarketId;
 use stock_migrate::retention::StandingApproval;
-use stock_migrate::us_daily::{Basis, Caps, Options, StandingOptions, run, run_standing};
+use stock_migrate::us_daily::{
+    Basis, Caps, DIRECTORY_COPY_REPLACED, Options, SKIPPED_UNJUDGEABLE, SkippedDay,
+    StandingOptions, run, run_standing,
+};
 use stock_symbol::arrow_io::{self, CommitLedger};
 use stock_symbol::event::{Alias, EventKind, ListingEvent, NewListingEvent};
 use stock_symbol::id::CanonicalId;
@@ -265,6 +269,8 @@ fn fixture(tag: &str) -> Fixture {
     let options = StandingOptions {
         archive,
         lists_dir: Some(base.path().join("lists")),
+        analysis_lake: None,
+        kis_dictionary: None,
         lake_root: lake.clone(),
         daily_dir: base.path().join("daily"),
         universe_dir: universe,
@@ -522,37 +528,105 @@ fn a_day_is_judged_from_the_kept_copy_of_its_date() {
 }
 
 #[test]
-fn a_kept_copy_of_another_date_leaves_the_day_without_a_directory() {
+fn a_day_whose_kept_copy_was_replaced_is_skipped_and_named_until_a_later_day_is_judged() {
     let f = fixture("standing-kept-moved");
     ordinary_day_kept(&f);
     // The next day's archive replaced the copy before 10-07 was judged.
-    archive_day_kept(
-        &f.options.archive,
-        "2026-10-08",
-        &[("AAPL", "NASDAQ"), ("IBM", "NYSE"), ("NEWCO", "NASDAQ")],
-        &["AAPL", "IBM", "NEWCO"],
-        &[("AAPL", 320193), ("IBM", 51143), ("NEWCO", 777)],
+    let roster = [("AAPL", "NASDAQ"), ("IBM", "NYSE"), ("NEWCO", "NASDAQ")];
+    let directory = ["AAPL", "IBM", "NEWCO"];
+    let ciks = [("AAPL", 320193), ("IBM", 51143), ("NEWCO", 777)];
+    archive_day_kept(&f.options.archive, "2026-10-08", &roster, &directory, &ciks);
+    let approval = standing(50, 20);
+    let reports = run_standing(&f.options, Some(&approval), CAPS).unwrap();
+    assert_eq!(reports.len(), 2, "10-07 skipped, the run went on to 10-08");
+    let skipped = &reports[0];
+    assert_eq!(
+        (skipped.date.as_str(), skipped.result, skipped.cause),
+        (
+            "2026-10-07",
+            SKIPPED_UNJUDGEABLE,
+            Some(DIRECTORY_COPY_REPLACED)
+        )
     );
-    let reports = run_standing(&f.options, Some(&standing(50, 20)), CAPS).unwrap();
-    assert_eq!(reports.len(), 1, "held at 10-07, never skipped");
-    let r = &reports[0];
-    assert_eq!((r.date.as_str(), r.result), ("2026-10-07", "GATE_HOLD"));
-    let g4 = &r.gates[0];
+    let detail = skipped.cause_detail.clone().unwrap();
     assert!(
-        g4.id == 4
-            && !g4.ok
-            && g4
-                .detail
-                .contains("kept nasdaqtrader copy is of 2026-10-08"),
+        detail.contains("kept nasdaqtrader copy is of 2026-10-08"),
+        "{detail}"
+    );
+    assert!(f.options.daily_dir.join("2026-10-07.json").is_file());
+    // 10-08 is judged against the last judged day (10-06), never the skipped one.
+    let next = &reports[1];
+    assert_eq!(
+        (next.date.as_str(), next.result),
+        ("2026-10-08", "APPLIED"),
+        "{:?}",
+        next.gates
+    );
+    assert_eq!(
+        next.skipped_days,
+        vec![SkippedDay {
+            date: "2026-10-07".into(),
+            cause: DIRECTORY_COPY_REPLACED.into(),
+            detail,
+        }]
+    );
+    let g4 = next.gates.iter().find(|g| g.id == 4).unwrap();
+    assert!(
+        g4.ok && g4.detail.starts_with("directory 44 vs 44"),
         "{g4:?}"
     );
-    assert_eq!(generation(&f.lake), 1);
-    // A one-shot for that day is refused the same way.
+    // OLDCO left on 10-07 (unjudged) and is absent on 10-08: one judged day of absence, pending.
+    assert_eq!(next.pending_absence, vec!["OLDCO US-000000003".to_string()]);
+    assert!(
+        next.items
+            .iter()
+            .any(|i| i.kind == "LISTED" && i.ticker == "NEWCO"),
+        "{:?}",
+        next.items
+    );
+    assert_eq!(generation(&f.lake), 2);
+    assert!(
+        run_standing(&f.options, Some(&approval), CAPS)
+            .unwrap()
+            .is_empty(),
+        "the cursor moved past the skipped day"
+    );
+    // 10-09: the second judged day of absence closes OLDCO, dated at the first judged one; the
+    // skipped day is no longer named once a later day was judged.
+    archive_day_kept(&f.options.archive, "2026-10-09", &roster, &directory, &ciks);
+    let third = &run_standing(&f.options, Some(&approval), CAPS).unwrap()[0];
+    assert_eq!(
+        (third.date.as_str(), third.result),
+        ("2026-10-09", "APPLIED"),
+        "{:?}",
+        third.gates
+    );
+    assert!(third.skipped_days.is_empty());
+    let closed = third
+        .items
+        .iter()
+        .find(|i| i.ticker == "OLDCO")
+        .expect("OLDCO closed");
+    assert_eq!(
+        (
+            closed.basis,
+            closed.evidence.as_str(),
+            closed.effective.as_str()
+        ),
+        (
+            Basis::Absent2d,
+            "absent:2026-10-08+2026-10-09",
+            "2026-10-08"
+        )
+    );
+    // A one-shot for the skipped day is refused: it has no directory.
     let one = Options {
         archive: f.options.archive.clone(),
         day: Some(d("2026-10-07")),
         inactive: None,
         evidence: None,
+        analysis_lake: None,
+        kis_dictionary: None,
         lake_root: f.lake.clone(),
         apply: false,
         daily_dir: None,
@@ -563,6 +637,53 @@ fn a_kept_copy_of_another_date_leaves_the_day_without_a_directory() {
             .contains("holds no nasdaqlisted/otherlisted"),
         "{err}"
     );
+}
+
+#[test]
+fn a_day_held_at_a_gate_stays_held_when_its_copy_moves_on() {
+    // 10-07 (kept copy): IBM leaves, its CIK now names IBMX — held at gate ⑤.
+    let f = fixture("standing-kept-held");
+    let roster = [("AAPL", "NASDAQ"), ("IBMX", "NYSE"), ("OLDCO", "NASDAQ")];
+    let directory = ["AAPL", "IBMX", "OLDCO"];
+    let ciks = [("AAPL", 320193), ("IBMX", 51143), ("OLDCO", 999)];
+    archive_day_kept(&f.options.archive, "2026-10-07", &roster, &directory, &ciks);
+    let approval = standing(50, 20);
+    let first = &run_standing(&f.options, Some(&approval), CAPS).unwrap()[0];
+    assert_eq!(first.result, "GATE_HOLD");
+    let g5 = first.gates.iter().find(|g| g.id == 5).unwrap();
+    assert!(
+        !g5.ok && g5.detail.contains("IBM") && g5.detail.contains("Form 25"),
+        "{g5:?}"
+    );
+    // 10-08 replaces the copy: 10-07 can no longer be judged, and is still not skipped.
+    archive_day_kept(&f.options.archive, "2026-10-08", &roster, &directory, &ciks);
+    let reports = run_standing(&f.options, Some(&approval), CAPS).unwrap();
+    assert_eq!(reports.len(), 1, "the run stops at the held day");
+    let r = &reports[0];
+    assert_eq!((r.date.as_str(), r.result), ("2026-10-07", "GATE_HOLD"));
+    assert!(
+        r.gates[0].id == 4
+            && !r.gates[0].ok
+            && r.gates[0].detail.contains("held at a gate before")
+            && r.gates[0].detail.contains("gate 5"),
+        "{:?}",
+        r.gates
+    );
+    // The earlier hold's report stays the record of why the day is held.
+    let kept: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(f.options.daily_dir.join("2026-10-07.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(kept["result"], "GATE_HOLD");
+    assert!(
+        kept["gates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["id"] == 5 && g["ok"] == false),
+        "{kept}"
+    );
+    assert_eq!(generation(&f.lake), 1);
 }
 
 #[test]

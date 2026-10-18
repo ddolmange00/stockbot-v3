@@ -63,6 +63,8 @@ SRC_KIS_VALUE = "kis_value_master"
 SRC_KRX_DAILY = "krx_openapi_daily"
 SRC_DART_CORP = "opendart_corp_code"
 SRC_US_MASTER = "nasdaq_symbol_directory"
+#: The US listing master built from the KIS overseas masters (T4.12, ``symbol_dictionary --us-master kis``).
+SRC_US_KIS_MASTER = "kis_overseas_master"
 SRC_US_SCREENER = "nasdaq_screener"
 SRC_SEC_CIK = "sec_company_tickers"
 SRC_SEC_COMPACT = "sec_facts_compact"
@@ -767,6 +769,7 @@ __all__ = [
     "SRC_SEC_CIK",
     "SRC_SEC_COMPACT",
     "SRC_SEC_FACTS",
+    "SRC_US_KIS_MASTER",
     "SRC_US_MASTER",
     "SRC_US_SCREENER",
     "MultiAccountSlot",

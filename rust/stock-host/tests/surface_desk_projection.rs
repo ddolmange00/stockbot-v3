@@ -44,6 +44,10 @@ const SECTOR_FLOW: &str = "sector_flow";
 /// The USD/KRW axis (memo 2026-10-12 §1.3) — newer than the frozen Python reference, like
 /// `sector_flow` the Rust projection's own.
 const FX_LIVE: &str = "fx_live";
+/// Retired with the Bybit reads (2026-10-18, Bybit's terms of service §6.3(k) bar automated
+/// retrieval): the frozen Python reference still carries the section and its `section_health`
+/// entry; the Rust projection has neither.
+const TOKENIZED_MARKETS: &str = "tokenized_markets";
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/desk_projection")
@@ -246,6 +250,7 @@ fn normalized(name: &str, section: &Value) -> Value {
     {
         map.remove(SECTOR_FLOW);
         map.remove(FX_LIVE);
+        map.remove(TOKENIZED_MARKETS);
     }
     // By design the Rust index states every frozen section `RETIRED_PRODUCER` (its producer is
     // retired), where the Python job restated the seed's health.
@@ -397,10 +402,13 @@ fn every_projected_section_equals_the_python_projection() {
                 .keys()
                 .filter(|name| *name != SECTOR_FLOW && *name != FX_LIVE)
                 .collect::<Vec<_>>(),
-            python.keys().collect::<Vec<_>>(),
+            python
+                .keys()
+                .filter(|name| *name != TOKENIZED_MARKETS)
+                .collect::<Vec<_>>(),
             "{case_name}: section names"
         );
-        for (name, want) in python {
+        for (name, want) in python.iter().filter(|(name, _)| *name != TOKENIZED_MARKETS) {
             let got = normalized(name, &projected[name]);
             let want = normalized(name, want);
             if let Some(difference) = first_difference(name, &got, &want) {
@@ -421,6 +429,8 @@ fn every_projected_section_equals_the_python_projection() {
 ///
 /// `sector_flow` is no longer a frozen section: the export carries the section the projection
 /// built (`sector_flow`, from the live snapshot) in place of the store's stale frozen row.
+/// `tokenized_markets` (retired) is left out of the export and its `section_health`, as the
+/// store path has neither.
 fn python_export(
     expected: &Value,
     case: &str,
@@ -447,11 +457,15 @@ fn python_export(
     }
     document.insert(FX_LIVE.into(), fx_live);
     for (name, section) in expected["cases"][case]["sections"].as_object().unwrap() {
+        if name == TOKENIZED_MARKETS {
+            continue;
+        }
         let mut section = section.clone();
         // The index as the Rust store path states it (frozen = `RETIRED_PRODUCER`, by design).
         if name == "section_health"
             && let Some(map) = section.as_object_mut()
         {
+            map.remove(TOKENIZED_MARKETS);
             for frozen in FROZEN {
                 if let Some(health) = map.get_mut(frozen) {
                     *health = json!(RETIRED_PRODUCER);

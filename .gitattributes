@@ -1,5 +1,4 @@
 # sha256 핀으로 바이트 동일성을 검사하는 fixture — EOL 정규화가 핀을 깨뜨린다(Windows 작업트리 CRLF 혼재 vs 맥 LF checkout).
-tests/fixtures/aaii_sentiment_past_results_2026_09_05.html -text
 # company_analysis_scores/*.json 의 analysis.file_sha256 이 아래 원문 바이트(LF)를 핀한다.
 rust/stock-host/tests/fixtures/analysis/sources/company_analysis/*.json -text
 # DAT-24c 옛 events 배치 lake fixture — stock-lake 가 CURRENT·manifest 바이트를 읽는다(EOL 정규화 금지).

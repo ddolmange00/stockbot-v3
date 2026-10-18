@@ -16,8 +16,6 @@ the provider (``kis_us_rights`` = US).
     python -m stockbot_io.jobs.ingest_kr_events --provider kis_us_rights [--universe <stockbot_universe.v1>] \
         [--back-days 7 --ahead-days 90] --lake-root data/lake/canonical --symbol-master data/lake/canonical \
         --token-cache-dir data/state
-    python -m stockbot_io.jobs.ingest_kr_events --provider massive_ca [--back-days 7 --ahead-days 90] \
-        [--api-key-env POLYGON_API_KEY] --lake-root data/lake/canonical --symbol-master data/lake/canonical
 
 Default is dry-run (manifest per partition to stdout, nothing written). Exit 0 = success/dry-run
 (also a quiet day with no filing), 2 = provider/normalisation failure or nothing resolvable while
@@ -32,11 +30,14 @@ next revision (``supersedes`` = the previous ``event_id``), a DART event whose d
 again is held back (`dart_major_reports.regresses`). Committed rows are never rewritten.
 
 Keys come from the environment variable names only: ``--api-key-env`` (``DART_API_KEY``, only
-``DART_*`` names) for dart_ds005, (``POLYGON_API_KEY``, only ``POLYGON_*``/``MASSIVE_*`` names) for
-massive_ca, ``KIS_QUOTE_*`` for the kis_* providers. The kis_* providers share the runner's quote key,
-so they refuse to run inside the KR or US regular-session window unless ``--allow-market-hours`` and
-pace at 0.15 s. massive_ca (DAT-13, US splits/dividends of every ticker in one date window) paces at
-the free plan's 5 calls/minute.
+``DART_*`` names) for dart_ds005, ``KIS_QUOTE_*`` for the kis_* providers. The kis_* providers share the
+runner's quote key, so they refuse to run inside the KR or US regular-session window unless
+``--allow-market-hours`` and pace at 0.15 s.
+
+No ``massive_ca`` provider (lead 2026-10-18): Massive (formerly Polygon) is a commercial source with no
+explicit permission, so its collection stopped; ``--provider massive_ca`` is an argparse refusal. The
+stored ``events/market=US/source=massive_ca`` rows stay and are still read by
+`stockbot_io.jobs.commit_corporate_actions` (deleting them is the owner's decision).
 
 ``--split-filings`` (dart_ds005) also reads the exchange-filing list (``pblntf_ty=I``) for the stock
 split / consolidation decisions DS005 does not carry (``DART_I:주식분할결정`` events, no detail).
@@ -97,7 +98,6 @@ from ..providers.kis_observe import ZONES, runner_window
 from ..providers.kr import dart_major_reports as dart
 from ..providers.kr import kis_ksd_schedule as ksd
 from ..providers.kr.dart_client import DartClient
-from ..providers.us import massive_corporate_actions as massive
 from ..universe import US_DEFAULT_UNIVERSE, load_universe
 
 DATASET = "events"
@@ -110,19 +110,16 @@ WRITERS = {
     "kis_ksd": "stockbot_io.kis_ksd",
     "kis_vi": "stockbot_io.kis_vi",
     "kis_us_rights": "stockbot_io.kis_us_rights",
-    "massive_ca": "stockbot_io.massive_ca",
 }
 MARKETS = {
     "dart_ds005": "KR",
     "kis_ksd": "KR",
     "kis_vi": "KR",
     "kis_us_rights": "US",
-    "massive_ca": "US",
 }
 #: provider -> (default key variable, allowed name prefixes).
 KEY_NAMES = {
     "dart_ds005": ("DART_API_KEY", ("DART_",)),
-    "massive_ca": ("POLYGON_API_KEY", ("POLYGON_", "MASSIVE_")),
 }
 #: kis_vi 재수집 원장의 UTC 날짜별 호출 상한 기본값 — 날짜 하나 ≤ 19회(+연속조회 쪽), 150 평일 ≈ 2,850.
 VI_LEDGER_DAILY_CAP = 3_000
@@ -178,7 +175,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--api-key-env",
         default=None,
-        help="키 환경변수 이름(dart_ds005 = DART_API_KEY, massive_ca = POLYGON_API_KEY 기본)",
+        help="키 환경변수 이름(dart_ds005 = DART_API_KEY 기본)",
     )
     parser.add_argument(
         "--split-filings",
@@ -359,7 +356,6 @@ def main(
         "kis_ksd": ksd.PROVIDER_VERSION,
         "kis_vi": kis_events.PROVIDER_VERSION,
         "kis_us_rights": kis_events.PROVIDER_VERSION,
-        "massive_ca": massive.PROVIDER_VERSION,
     }[args.provider]
     rows: list[dict[str, Any]] = []
     skipped: list[str] = []
@@ -500,30 +496,6 @@ def main(
                         + json.dumps(report.unresolved_listing, ensure_ascii=False, sort_keys=True)
                     )
                 skipped.append(f"dart_ds005 세부 호출 {source.budget.used}/{source.budget.limit}회")
-            elif args.provider == "massive_ca":
-                start, end = massive.default_window(
-                    date.fromisoformat(date_iso),
-                    back_days=args.back_days,
-                    ahead_days=args.ahead_days,
-                )
-                source = massive.MassiveCorporateActionsProvider(
-                    massive.MassiveClient(
-                        env.get(key_env or "", ""),
-                        http_client,
-                        budget=CallBudget(args.max_calls or massive.DEFAULT_MAX_CALLS),
-                        now_ns=now_ns,
-                        sleep=sleep,
-                    ),
-                    symbol_master=args.symbol_master,
-                    symbol_provider=args.symbol_provider,
-                    start=start,
-                    end=end,
-                )
-                report = source.normalize_report(source.fetch(RawRequest("US", date_iso)))
-                skipped.append(
-                    f"massive_ca 호출 {source.budget.used}/{source.budget.limit}회 · 행 "
-                    + json.dumps(report.counts, ensure_ascii=False, sort_keys=True)
-                )
             elif args.provider in ("kis_vi", "kis_us_rights"):
                 window = None if args.allow_market_hours else runner_window(started)
                 if window is not None:

@@ -3336,6 +3336,45 @@ fn book_holds<'a>(book: impl IntoIterator<Item = BookLine<'a>>, account_id: &str
     net.values().any(|held| *held > 0)
 }
 
+/// T2.3: what execd's own book holds of `account_id`, one line per instrument
+/// it bought more shares of than it sold over its fills —
+/// `<instrument> <shares> share(s) in execd's book` — in instrument order.
+fn book_held<'a>(book: impl IntoIterator<Item = BookLine<'a>>, account_id: &str) -> Vec<String> {
+    let mut net: BTreeMap<&str, i128> = BTreeMap::new();
+    for line in book
+        .into_iter()
+        .filter(|line| line.account_id == account_id)
+    {
+        let held = net.entry(line.instrument).or_default();
+        if line.buy {
+            *held += line.filled;
+        } else {
+            *held -= line.filled;
+        }
+    }
+    net.into_iter()
+        .filter(|(_, held)| *held > 0)
+        .map(|(instrument, held)| format!("{instrument} {held} share(s) in execd's book"))
+        .collect()
+}
+
+/// T2.3: hands the driver every disabled paper venue's code and reason
+/// (`ExecdDriver::note_paper_disabled`), so its new orders are refused by
+/// that name.
+fn note_disabled(driver: &mut ExecdDriver, disabled: &[PaperVenueStatus]) {
+    for status in disabled {
+        if let Some(code) = status.reason_code {
+            // `degraded[0]` is `<code>: <detail>` (`PaperVenueStatus::disabled`).
+            let line = status.degraded.first().map_or("", String::as_str);
+            let detail = line
+                .strip_prefix(code)
+                .and_then(|rest| rest.strip_prefix(": "))
+                .unwrap_or(line);
+            driver.note_paper_disabled(&status.account_id, code, detail);
+        }
+    }
+}
+
 /// What [`ShadowExecd::roll`] did, for one market.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "outcome", rename_all = "SCREAMING_SNAKE_CASE")]
@@ -3402,6 +3441,10 @@ pub struct ShadowExecd {
     /// The declared paper venues not opened, with why (module doc, "Paper
     /// venues"), in declaration order.
     disabled: Vec<PaperVenueStatus>,
+    /// T2.3: what execd's own book held of each disabled paper account when it
+    /// opened (`book_held`) — joined with the runtime's open lots of it in the
+    /// venue's `PAPER_HOLDINGS_UNPROTECTED` entries.
+    disabled_book_held: BTreeMap<String, Vec<String>>,
     /// Which accounts this execd owns (`crate::live_config::ExecdRole`).
     role: crate::live_config::ExecdRole,
     /// The declared live venues a live execd did not open, with why.
@@ -3522,22 +3565,43 @@ impl ShadowExecd {
                 }
             }
         }
-        let disabled = config
+        // T2.3: a disabled venue whose account execd's book still holds states
+        // it unprotected; the runtime's open lots join at each read
+        // (`ShadowExecd::note_disabled_paper_lots`).
+        let disabled_book_held: BTreeMap<String, Vec<String>> = config
+            .paper
+            .iter()
+            .filter(|declared| refused.contains_key(&declared.account_id))
+            .map(|declared| {
+                (
+                    declared.account_id.clone(),
+                    book_held(book.iter().map(BookLine::of), &declared.account_id),
+                )
+            })
+            .collect();
+        let disabled: Vec<PaperVenueStatus> = config
             .paper
             .iter()
             .filter_map(|declared| {
                 refused.get(&declared.account_id).map(|why| {
+                    let held = disabled_book_held
+                        .get(&declared.account_id)
+                        .cloned()
+                        .unwrap_or_default();
                     PaperVenueStatus::disabled(&declared.account_id, why.code, &why.detail)
+                        .unprotected(&held)
                 })
             })
             .collect();
-        let driver = config.with_papers(driver, papers)?;
+        let mut driver = config.with_papers(driver, papers)?;
+        note_disabled(&mut driver, &disabled);
         Ok(ShadowExecd {
             config,
             markets,
             driver,
             demand: None,
             disabled,
+            disabled_book_held,
             role: crate::live_config::ExecdRole::Shadow,
             disabled_live: Vec::new(),
             live_approval: None,
@@ -3591,6 +3655,7 @@ impl ShadowExecd {
             driver,
             demand: None,
             disabled: Vec::new(),
+            disabled_book_held: BTreeMap::new(),
             role: crate::live_config::ExecdRole::Live,
             disabled_live,
             live_approval: Some(Arc::clone(approval)),
@@ -3737,6 +3802,49 @@ impl ShadowExecd {
         statuses
     }
 
+    /// T2.3: the declared paper accounts whose venue execd did not open — the
+    /// accounts whose runtime lots execd's composition reads
+    /// ([`ShadowExecd::note_disabled_paper_lots`]).
+    pub fn disabled_paper_accounts(&self) -> Vec<String> {
+        self.disabled
+            .iter()
+            .map(|status| status.account_id.clone())
+            .collect()
+    }
+
+    /// T2.3: the runtime's open lots of the disabled paper account `account`
+    /// as last read (`live_config::LiveProtectionReader` over its
+    /// `position_state` rows): with what execd's book held of it, its venue's
+    /// status states every one unprotected (`PAPER_HOLDINGS_UNPROTECTED`,
+    /// `PaperVenueStatus::unprotected`) — none held, the list is empty again.
+    /// An account that is not a disabled paper one is left as it is.
+    pub fn note_disabled_paper_lots(
+        &mut self,
+        account: &str,
+        lots: &[crate::execution::toss_venue::LiveLotProtection],
+    ) {
+        let mut held = self
+            .disabled_book_held
+            .get(account)
+            .cloned()
+            .unwrap_or_default();
+        held.extend(lots.iter().filter(|lot| lot.qty.raw() > 0).map(|lot| {
+            format!(
+                "{} lot {} {} share(s) held by the runtime",
+                lot.instrument.as_str(),
+                lot.lot_key,
+                lot.qty.raw()
+            )
+        }));
+        if let Some(status) = self
+            .disabled
+            .iter_mut()
+            .find(|status| status.account_id == account)
+        {
+            *status = status.clone().unprotected(&held);
+        }
+    }
+
     /// At the first call on a later market-local date than a market's venue
     /// session, replaces that venue with one for the session of `now` — the
     /// driver rebuilt with every market's venue, the same accounts, symbols
@@ -3782,6 +3890,8 @@ impl ShadowExecd {
             let protections = self.driver.live_protections();
             let lives = self.driver.take_live_venues();
             let mut driver = self.config.with_lives(driver, lives)?;
+            // T2.3: a disabled paper venue's orders stay refused by its code.
+            note_disabled(&mut driver, &self.disabled);
             // The backup stops' lots move with their venues: no pause in their
             // sync for want of a fresh hand-in.
             for (account, lots) in protections {

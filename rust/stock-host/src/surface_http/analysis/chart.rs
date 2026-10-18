@@ -1965,7 +1965,7 @@ fn overlays(
                 "blank_reason": format!("봉을 커널 입력으로 옮길 수 없음 — {why}"),
             }),
         },
-        "setups": setups::setups_overlay(tf, setups::kernel_input(series, scale, edge.and_then(|e| e.kernel_volume.as_deref())), edge.map(|e| e.days.as_slice()), edge.and_then(|e| stock_analysis::scan_setups::setup_money_floor(e.market)), &setup_cuts, from, scale, &|i| label_at(labels, from, i)),
+        "setups": setups::setups_overlay(tf, setups::kernel_input(series, scale, edge.and_then(|e| e.kernel_volume.as_deref())), edge.map(|e| e.days.as_slice()), edge.and_then(|e| stock_analysis::scan_setups::setup_money_floor(e.market)), edge.and_then(|e| e.f4.as_ref()), &setup_cuts, from, scale, &|i| label_at(labels, from, i)),
         "edge_stats": edge_stats,
         "period_returns": if tf == Tf::D1 { period_returns(series, from, labels) } else {
             json!({"blank_reason": "기간 변화율은 일봉에서(완료 종가)"})
@@ -4552,6 +4552,10 @@ fn read_daily(
                                 market,
                             )
                             .map_err(|e| e.to_string()),
+                        // F4's adverse filings (FLOW-1018 §1-5): the lake's feed as of now.
+                        f4: setups::wall_ns().and_then(|now| {
+                            setups::f4_feed(reads.root(), market, &inst.symbol, now)
+                        }),
                     })
             } else {
                 None

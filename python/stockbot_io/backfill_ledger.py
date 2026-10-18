@@ -1,6 +1,6 @@
 """과거 백필의 호출 예산·진행 원장(``ca_backfill_ledger.v1``) — DAT-13 기업행위 이력.
 
-한 원천(``dart_ds005`` · ``kis_ksd`` · ``massive_ca``)의 백필 하나 = 파일 하나(``data/state/ca_backfill/<원천>.json``).
+한 원천(``dart_ds005`` · ``kis_ksd`` · ``tiingo_actions``)의 백필 하나 = 파일 하나(``data/state/ca_backfill/<원천>.json``).
 두 가지를 기록한다:
 
 * **호출 예산** — UTC 날짜별 사용량. 호출 **전에** 하나를 예약하고 파일에 쓴다(reserve-then-call, Alpha Vantage 원장과 같은
