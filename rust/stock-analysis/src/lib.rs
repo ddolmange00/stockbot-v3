@@ -114,4 +114,7 @@ pub const CANONICAL_LAKE: &str = "lake/canonical";
 /// Writer identity of every commit this crate makes.
 pub const WRITER_ID: &str = "stock_analysis";
 /// Version of the stage-1 computation rules (series break, valuation bases, sources order).
-pub const COMPUTE_RULE_VERSION: &str = "analysis-universe.2026-10-02.4";
+/// `2026-10-19.1`: a KOSDAQ name's beta and volatility read the lake's `KOSDAQ` composite lane as
+/// known at the run (`compute::KR_KOSDAQ_LANE`), not the desk's state file (G2-T4 LOW 7) — the same
+/// inputs may give other values, so the version moves with it (AGENTS §3).
+pub const COMPUTE_RULE_VERSION: &str = "analysis-universe.2026-10-19.1";

@@ -2195,7 +2195,7 @@ fn story_inputs_are_pit() {
     assert_eq!(
         read.columns["ns_good_3d"],
         Err("SOURCE_NOT_ACTIVE".to_owned()),
-        "no analysis lake beside the features lake"
+        "no analysis lake named"
     );
     assert!(
         !read.columns.contains_key("es_cause") && !read.columns.contains_key("session"),
@@ -2207,7 +2207,7 @@ fn story_inputs_are_pit() {
     let unknown = inputs.story_run(MarketId::Kr, "999999", at);
     assert_eq!(unknown.map_err(|(code, _)| code), Err("SYMBOL_UNRESOLVED"));
 
-    // The held KR news of the analysis lake beside the features lake: reads at 07:30 KST each day,
+    // The held KR news of the analysis lake named: reads at 07:30 KST each day,
     // the decision (06:40 on the 7th) reads through the 6th's — the recent window the 3rd..5th.
     use stock_analysis::company_news::{OK, naver_item, naver_read_row};
     let analysis = lake.features.parent().expect("the lake").join("analysis");
@@ -2249,7 +2249,12 @@ fn story_inputs_are_pit() {
     news.push(item("b", "2026-10-04", "삼성전자 급락"));
     news.push(item("c", "2026-10-03", "스페인 축구 소식"));
     stock_analysis::company_news::commit(&analysis, news).expect("news");
-    let inputs = lake.inputs(kst("2026-10-07", 8, 0));
+    let mut inputs =
+        LakeInputs::from_lake(Some(lake.canonical.clone()), Some(lake.features.clone()))
+            .with_analysis_lake(Some(analysis.clone()));
+    inputs
+        .refresh(&[MarketId::Kr, MarketId::Us], kst("2026-10-07", 8, 0))
+        .expect("read");
     let read = inputs.story_run(MarketId::Kr, "005930", at).expect("a run");
     assert_eq!(read.columns["ns_good_3d"], Ok(1.0));
     assert_eq!(read.columns["ns_bad_3d"], Ok(1.0));

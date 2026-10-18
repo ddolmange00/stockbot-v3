@@ -81,8 +81,8 @@
 //! The KR story run carries no `ns_*` row (lead 2026-10-19 (b), Naver Search API terms K1 2.3: a
 //! count or tone derived from a Naver item may not outlive its 21 days — a features row is
 //! append-only and the trials that read it pin it). [`LakeInputs::story_run`] counts them at the
-//! decision instead: the held `company_news.v1` KR rows of the analysis lake
-//! ([`LakeInputs::with_analysis_lake`], else the features lake's sibling `analysis`), read when a
+//! decision instead: the held `company_news.v1` KR rows of the analysis lake named
+//! ([`LakeInputs::with_analysis_lake`], the runner's `derivations.analysis_lake`), read when a
 //! partition's generation moves (`stock_analysis::story_inputs::held_news` — the reads and the items
 //! about the company searched, the KR listed names of `instrument_reference` read once a Seoul
 //! day), each decision's recent window by `stock_analysis::story_inputs::kr_news_tone` — the
@@ -538,8 +538,8 @@ pub struct LakeInputs {
     canonical: Option<PathBuf>,
     /// The features lake (`data/lake/features`); `None` reads no feature.
     features: Option<PathBuf>,
-    /// The analysis lake (`data/lake/analysis`, KR story news); `None` = the features lake's
-    /// sibling `analysis` (module doc, "KR story news").
+    /// The analysis lake (`data/lake/analysis`, KR story news); `None` reads no KR news (module
+    /// doc, "KR story news").
     analysis: Option<PathBuf>,
     markets: BTreeMap<&'static str, MarketInputs>,
     /// The macro schedule, every market's.
@@ -646,14 +646,9 @@ impl LakeInputs {
         self
     }
 
-    /// The analysis lake read: the one named, else the features lake's sibling `analysis`.
+    /// The analysis lake read: the one named, never a guess beside another lake.
     fn analysis_root(&self) -> Option<PathBuf> {
-        self.analysis.clone().or_else(|| {
-            self.features
-                .as_ref()
-                .and_then(|features| features.parent())
-                .map(|lake| lake.join("analysis"))
-        })
+        self.analysis.clone()
     }
 
     /// Whether a features lake is named.
