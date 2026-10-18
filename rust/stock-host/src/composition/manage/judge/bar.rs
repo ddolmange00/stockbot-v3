@@ -62,13 +62,13 @@ use stock_strategy::playbook::pm::{self as playbook_pm, PmParams, RaiseReason, T
 use stock_strategy::registry::capability::CapabilityId;
 
 use super::super::{
-    BarView, Cause, Forecast, Grid, HoldReason, InstrumentGates, Judge, ManageError, ManagedLot,
-    PyramidBar, SWING_LOW, SWINGS, Work, actionable, arms, bar_timeframe, before_rebase,
-    deadline_passed, exit_forecast, fact_event_id, feed_price, freeze_breakout, gates_of,
-    held_setups, hold, hold_with, in_invalidation_zone, ladder_facts, lot_playbook, lot_rule,
-    mom_day_low, note_guard_covers, note_session, note_unjudged, note_unjudged_cause, observation,
-    observe_focus, observe_held_setups, observe_protected_zone, observe_tp_lines, profile,
-    readable_bars, suspect_unrebased, tape_error, worse_of, zone_fact,
+    BarView, CancelReason, Cause, Decision, Forecast, Grid, HoldReason, InstrumentGates, Judge,
+    ManageError, ManagedLot, PyramidBar, SWING_LOW, SWINGS, Work, actionable, arms, bar_timeframe,
+    before_rebase, deadline_passed, exit_forecast, fact_event_id, feed_price, freeze_breakout,
+    gates_of, held_setups, hold, hold_with, in_invalidation_zone, ladder_facts, lot_playbook,
+    lot_rule, mom_day_low, note_guard_covers, note_session, note_unjudged, note_unjudged_cause,
+    observation, observe_focus, observe_held_setups, observe_protected_zone, observe_tp_lines,
+    profile, readable_bars, suspect_unrebased, tape_error, withdraw_legs, worse_of, zone_fact,
 };
 use super::close::{CloseFacts, judged_close, record_judged_close};
 use super::effect::{self, Feed, Issuer, Raise, Sell, Under};
@@ -823,6 +823,22 @@ pub(in crate::composition::manage) fn bar_tick(
         // FLOW-1018 §1-7 '구현 10-18 — 프로필': the profile first (set before the TP lines are
         // drawn: its source reads whether an earlier binary drew them), then its judgments.
         profile::observe_profile(work, lot, playbook, &account.sources, input.calendar, now);
+        // G2 strategy audit M7 (lead 10-18): a lot the first grade decided day withdraws its
+        // ladder legs — the planned written off, the resting cancelled (buys; the one-sale rule
+        // is untouched) — under the decision's record.
+        if profile::legs_withdrawal_due(lot) {
+            let decision = Decision {
+                cause: Cause::Profile(stock_strategy::playbook::profile::ProfileMark::Decided),
+                actor: stock_domain::human::ActionActor::Auto,
+                facts: read.clone(),
+                class: stock_runtime::queue::PriorityClass::Position,
+                source_seq: view.delivery_seq,
+                at_ns: now,
+                account,
+                context: judge.context(),
+            };
+            withdraw_legs(work, lot, &decision, CancelReason::DayProfileWithdrawsLegs)?;
+        }
         observe_protected_zone(lot, view, playbook, close, (atr, buffer), now);
         observe_tp_lines(
             work,

@@ -156,6 +156,11 @@ pub(super) struct ProfileMemory {
     /// When the first grade decided an undecided lot's profile, UTC ns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) decided_at_ns: Option<i64>,
+    /// The first grade decided the lot day while ladder legs were planned or resting (G2
+    /// strategy audit M7, lead 10-18): they are withdrawn on the next bar the lot is not frozen
+    /// ([`legs_withdrawal_due`]), then this clears.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) legs_due: bool,
 }
 
 impl ProfileMemory {
@@ -548,6 +553,7 @@ pub(super) fn observe_profile(
             promoted_at_ns: None,
             undecided,
             decided_at_ns: None,
+            legs_due: false,
         });
         record(
             work,
@@ -638,6 +644,9 @@ fn decide_profile(
         .as_deref()
         .is_some_and(|state| matches!(state, "Guarded" | "Lined" | "Waived"));
     let profile = decided_profile(family, grade, acted);
+    // Lead 10-18 (M7): a lot decided day enters once without its ladder, as an entry of a B or
+    // C pullback does (H1) — its legs not filled are withdrawn; the shares filled stay.
+    let legs = profile == TradeProfile::Day && has_open_legs(lot);
     if let Some(kept) = lot.memory.profile.as_mut() {
         kept.story_session = Some(session);
         if let Graded::Grade { grade, story_ppm } = graded {
@@ -648,16 +657,23 @@ fn decide_profile(
         kept.profile = profile.code().to_owned();
         kept.undecided = false;
         kept.decided_at_ns = Some(now);
+        kept.legs_due = legs;
     }
     record(
         work,
         lot,
         ProfileMark::Decided,
         format!(
-            "decided {} at the first grade: family {} {} story run {session}{}",
+            "decided {} at the first grade: family {} {} story run {session}{}{}",
             profile.code(),
             family.code(),
             grade_words(graded),
+            if legs {
+                " — its ladder legs not filled are withdrawn (one entry without the ladder), the \
+                 shares filled managed as a day lot"
+            } else {
+                ""
+            },
             if profile == table {
                 String::new()
             } else {
@@ -1086,6 +1102,35 @@ fn settle_half_by_guard(work: &mut Work<'_>, lot: &mut ManagedLot) {
             lot.state.qty().raw()
         ),
     );
+}
+
+/// Whether `lot` has a ladder leg planned or resting (M7's withdrawal has something to do).
+fn has_open_legs(lot: &ManagedLot) -> bool {
+    lot.state.ladder().rungs().iter().any(|rung| {
+        rung.kind() == stock_position::RungKind::Ladder
+            && (rung.status() == stock_position::RungStatus::Planned || rung.status().is_open())
+    })
+}
+
+/// G2 strategy audit M7: whether a day decision's ladder withdrawal is due on `lot` now — taken
+/// (cleared) when it is; a lot frozen by a contradiction or recovering an unknown order waits
+/// (as `ladder.discard_unsent` does).
+pub(super) fn legs_withdrawal_due(lot: &mut ManagedLot) -> bool {
+    let due = lot
+        .memory
+        .profile
+        .as_ref()
+        .is_some_and(|profile| profile.legs_due);
+    if !due
+        || lot.memory.contradicted
+        || lot.state.phase() == stock_position::PositionPhase::UnknownRecovery
+    {
+        return false;
+    }
+    if let Some(profile) = lot.memory.profile.as_mut() {
+        profile.legs_due = false;
+    }
+    true
 }
 
 /// The strong-band judgment of a held playbook lot on its profile's timeframe (module doc): the

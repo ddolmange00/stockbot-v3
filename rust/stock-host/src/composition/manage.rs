@@ -1515,11 +1515,16 @@ pub enum CancelReason {
     /// order works — withdrawn, the guard's shares back to the backup stop; TP2 watched again.
     #[serde(rename = "TP2_NEAR_STOP")]
     Tp2NearStop,
+    /// G2 strategy audit M7 (lead 10-18): the first grade decided the lot day — a pullback of a B
+    /// or C stock enters once without its ladder (H1) — so its resting ladder legs are withdrawn
+    /// (the planned ones written off); the shares filled stay, managed as a day lot.
+    #[serde(rename = "LADDER_DAY_PROFILE_WITHDRAWS_LEGS")]
+    DayProfileWithdrawsLegs,
 }
 
 impl CancelReason {
     /// Every reason, for the code a table row names.
-    pub const ALL: [CancelReason; 26] = [
+    pub const ALL: [CancelReason; 27] = [
         CancelReason::KillRestingBuy,
         CancelReason::DrainRestingBuy,
         CancelReason::ExitWithdrawsBuy,
@@ -1546,6 +1551,7 @@ impl CancelReason {
         CancelReason::Tp2Unquoted,
         CancelReason::HumanTpNearStop,
         CancelReason::Tp2NearStop,
+        CancelReason::DayProfileWithdrawsLegs,
     ];
 
     /// Stable contract string: the `CancelRequest::reason` the runner sends.
@@ -1577,6 +1583,7 @@ impl CancelReason {
             CancelReason::Tp2Unquoted => "TP2_UNQUOTED",
             CancelReason::HumanTpNearStop => "HUMAN_TP_NEAR_STOP",
             CancelReason::Tp2NearStop => "TP2_NEAR_STOP",
+            CancelReason::DayProfileWithdrawsLegs => "LADDER_DAY_PROFILE_WITHDRAWS_LEGS",
         }
     }
 }
@@ -7224,6 +7231,19 @@ fn withdraw_zone_legs(
     lot: &mut ManagedLot,
     decision: &Decision<'_>,
 ) -> Result<(), ManageError> {
+    withdraw_legs(work, lot, decision, CancelReason::PyramidWithdrawsPlan)
+}
+
+/// The planned ladder legs written off (one PM link of `decision`'s cause) and the resting ones
+/// asked to cancel for `reason` — [`withdraw_zone_legs`]'s, and a lot the first grade decided
+/// day (G2 strategy audit M7, [`CancelReason::DayProfileWithdrawsLegs`]). Buys only: a sale in
+/// flight is untouched.
+fn withdraw_legs(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    decision: &Decision<'_>,
+    reason: CancelReason,
+) -> Result<(), ManageError> {
     let planned = planned(lot, &[RungKind::Ladder]);
     discard_rungs(work, lot, decision, &planned)?;
     let live: Vec<String> = lot
@@ -7238,7 +7258,7 @@ fn withdraw_zone_legs(
         })
         .collect();
     for intent in &live {
-        want_cancel(work, lot, intent, CancelReason::PyramidWithdrawsPlan)?;
+        want_cancel(work, lot, intent, reason)?;
     }
     Ok(())
 }

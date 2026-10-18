@@ -33,7 +33,7 @@ use stock_strategy::playbook::profile::ProfileMark;
 use stock_strategy::playbook::tp1::Tp1Mark;
 
 use super::sidecar::SidecarRefusal;
-use super::{Cause, ManageMemory};
+use super::{CancelReason, Cause, ManageMemory};
 
 /// `ROLLED_BACK`: the document to store is [`SidecarRollback::document`].
 pub const SIDECAR_ROLLED_BACK: &str = "ROLLED_BACK";
@@ -63,6 +63,7 @@ fn new_codes() -> BTreeSet<&'static str> {
     let mut codes: BTreeSet<&'static str> = ProfileMark::ALL.iter().map(|m| m.code()).collect();
     codes.insert(Tp1Mark::LineSet.code());
     codes.insert(Tp1Mark::LineSell.code());
+    codes.insert(CancelReason::DayProfileWithdrawsLegs.code());
     for cause in [
         Cause::BandRejectTakeProfit,
         Cause::BandUnclearHalf,
@@ -206,6 +207,33 @@ pub fn rollback_sidecar(stored: &Value) -> Result<SidecarRollback, SidecarRefusa
                 old.code()
             ));
             ticket.cause = old;
+        }
+    }
+    // G2 strategy audit M7: a leg's cancel asked for a day decision is the old build's
+    // withdrawal of the plan (the same cancel, its reason's name).
+    for (intent, track) in memory.buys.iter_mut().chain(
+        memory
+            .exits
+            .iter_mut()
+            .map(|(intent, ticket)| (intent, &mut ticket.order)),
+    ) {
+        let old = CancelReason::PyramidWithdrawsPlan;
+        if track.cancel_wanted == Some(CancelReason::DayProfileWithdrawsLegs) {
+            track.cancel_wanted = Some(old);
+            changes.push(format!(
+                "order {intent}: cancel reason {} -> {}",
+                CancelReason::DayProfileWithdrawsLegs.code(),
+                old.code()
+            ));
+        }
+        if let Some(mark) = track.human.as_mut()
+            && mark.system == Some(CancelReason::DayProfileWithdrawsLegs)
+        {
+            mark.system = Some(old);
+            changes.push(format!(
+                "order {intent}: a person's mark's system reason -> {}",
+                old.code()
+            ));
         }
     }
     if memory.last_hold.is_some_and(|hold| is_new(hold.cause)) {
