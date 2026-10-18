@@ -161,7 +161,7 @@ severity = "notice"
 measure = ["data_health"]
 family = "input_state"
 input_state = "STALE"
-args = { input = "input?" }
+args = { input = "input" }
 legacy = true
 
 [[reason]]
@@ -172,7 +172,7 @@ severity = "notice"
 measure = ["data_health"]
 family = "input_state"
 input_state = "PARTIAL"
-args = { input = "input?" }
+args = { input = "input" }
 legacy = true
 
 [[reason]]
