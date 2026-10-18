@@ -3391,11 +3391,17 @@ fn the_setup_priority_table_is_read_from_the_config_never_the_file() {
     assert!(unpinned.setup_priority().is_none());
     assert_eq!(
         read.rows().len(),
-        31 + 28 + 3 + 12 + 6 + 25,
+        31 + 28 + 3 + 12 + 6 + 25 + 31 + 5,
         "the 31 runner pairs (decision c: A4 and E2 out), their 28 rows carried into the STR-32 \
          playbook versions (PREREGISTERED), and the 3 PB-EVT rows of S07 / S08 1.1.0 under the \
-         playbook PM (lead 46 C3 review 3, e5337c5d8), and S04 1.6.0's 12 rows carried into 1.6.1 \n         (STRUCTURE.ZONES optional, lead 46), and S06 / S09 1.1.0's 6 rows carried into 1.2.0 (the T4 entry hold read, re-audit 2026-10-14), \
-         and the 25 rows of S04 1.6.1, S04R 1.1.0, S03S 1.2.0, S07 / S08 / S10 1.1.0 carried into their warmup-60 versions (lead 6e 2026-10-14)"
+         playbook PM (lead 46 C3 review 3, e5337c5d8), and S04 1.6.0's 12 rows carried into 1.6.1 \
+         (STRUCTURE.ZONES optional, lead 46), and S06 / S09 1.1.0's 6 rows carried into 1.2.0 (the \
+         T4 entry hold read, re-audit 2026-10-14), and the 25 rows of S04 1.6.1, S04R 1.1.0, S03S \
+         1.2.0, S07 / S08 / S10 1.1.0 carried into their warmup-60 versions (lead 6e 2026-10-14), \
+         and the V6 package round's 31 rows carried (FLOW-1018 §1-9, T1.9: S03S / S06 / S09 \
+         1.3.0 on SWING_PM_V6, S04R / S08 1.2.0 with the T4 entry hold, S04 1.7.0 and S07 / S10 \
+         1.2.0 on the setup type table) and its 5 new-pair rows (S12 C7 / C8 / D4, S13 E5, S14 F4 \
+         1.0.0, ranked 32-36)"
     );
     let a2 = read
         .row(
