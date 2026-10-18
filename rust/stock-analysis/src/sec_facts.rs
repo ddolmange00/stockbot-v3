@@ -570,6 +570,15 @@ mod tests {
             .find(|row| row.unit == "shares")
             .expect("the diluted shares");
         assert_eq!(shares.value, 15_004_697_000.0);
+        // Each research fact commits under its own non-null row_key.
+        {
+            use arrow::array::Array;
+            let written = batch(&rows).expect("batch");
+            let keys = crate::table::column::<arrow::array::StringArray>(&written, "row_key")
+                .expect("row_key");
+            assert_eq!(keys.null_count(), 0);
+            assert_ne!(keys.value(0), keys.value(1));
+        }
         // 2025-10-31 is Date32 20392; the cutoff 2025-10-31T23:00Z is that day, 2025-11-01 the next.
         let day_ns = |day: i64, hour: i64| (day * 86_400 + hour * 3_600) * 1_000_000_000;
         assert_eq!(shares.filed, 20_392);

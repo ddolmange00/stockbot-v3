@@ -418,4 +418,47 @@ mod tests {
         let distinct: std::collections::BTreeSet<&String> = keys.iter().collect();
         assert_eq!(distinct.len(), keys.len(), "{keys:?}");
     }
+
+    /// Every tag `sec_facts.v1` keeps — the statements' lines, the company analysis's research tags
+    /// (`sec_facts::RESEARCH_TAGS`, T4.1) and the cover page's shares — gives its own key in each
+    /// unit and shape it is filed in (an instant without a start, a period with one), so a filing's
+    /// facts of two tags never share a key.
+    #[test]
+    fn every_kept_sec_fact_tag_has_its_own_row_key() {
+        let mut tags: Vec<(&str, &str)> = crate::statements::us::US_GAAP
+            .iter()
+            .flat_map(|(_, tags)| tags.iter().map(|tag| ("us-gaap", *tag)))
+            .collect();
+        tags.extend(
+            crate::sec_facts::RESEARCH_TAGS
+                .iter()
+                .map(|tag| ("us-gaap", *tag)),
+        );
+        tags.push(("dei", crate::sec_facts::DEI_SHARES));
+        tags.sort_unstable();
+        tags.dedup();
+        let mut keys: Vec<String> = Vec::new();
+        for &(taxonomy, tag) in &tags {
+            for unit in ["USD", "USD/shares", "shares"] {
+                for start in [None, Some("2024-09-29")] {
+                    keys.push(row_key(&[
+                        Some(taxonomy),
+                        Some(tag),
+                        Some(unit),
+                        start,
+                        Some("2025-09-27"),
+                        Some("0000320193-25-000079"),
+                    ]));
+                }
+            }
+        }
+        let distinct: std::collections::BTreeSet<&String> = keys.iter().collect();
+        assert_eq!(distinct.len(), keys.len());
+        assert_eq!(keys.len(), tags.len() * 6);
+        assert!(
+            crate::sec_facts::RESEARCH_TAGS
+                .iter()
+                .all(|tag| tags.contains(&("us-gaap", *tag)))
+        );
+    }
 }
