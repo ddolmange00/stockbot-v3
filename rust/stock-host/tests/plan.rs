@@ -2767,14 +2767,9 @@ fn allocation_order(batch: &PlanBatch) -> Vec<(String, bool)> {
 }
 
 /// An S04 trigger of KRX:005930 and a starter of KRX:000660 on 1 000 000 of
-/// cash, each instrument's score read on its one RS row (`rs`: the trigger's,
-/// the starter's), the starter added before or after the trigger (its entry
-/// key earlier or later): the trigger, the starter and the tick's batches.
-fn contest(
-    at: i64,
-    rs: (f64, f64),
-    starter_first: bool,
-) -> (CandidateId, CandidateId, PlanBatch, StarterBatch) {
+/// cash, the starter added before or after the trigger (its entry key earlier
+/// or later): the trigger, the starter and the tick's batches.
+fn contest(at: i64, starter_first: bool) -> (CandidateId, CandidateId, PlanBatch, StarterBatch) {
     let mut case = starter_case(at);
     case.account = account(1_000_000, 0, &[("KRX:999999", 9_000_000)]);
     let starter = candidate("KRX:000660", "BASE");
@@ -2786,21 +2781,6 @@ fn contest(
     if !starter_first {
         starters.push(case.add_starter(starter.clone()));
     }
-    for (instrument, reading) in [("KRX:005930", rs.0), ("KRX:000660", rs.1)] {
-        let score = entry_gate::ScoreRaw::of(
-            &entry_gate::ScoreAt {
-                market: MarketId::Kr,
-                instrument,
-                at,
-                entry: None,
-                stop: None,
-                playbook: None,
-            },
-            &[(stock_strategy::playbook::score::RS_3M_VS_MARKET_PP, reading)],
-            &[],
-        );
-        case.raw.score.insert(instrument.to_owned(), score);
-    }
     let (plans, starts) = case.together(&starters);
     (trigger, starter, plans, starts)
 }
@@ -2810,16 +2790,21 @@ fn contest(
 /// snapshot (`plan_together`). On one instrument a trigger's request
 /// supersedes the tick's starter (`a0`, `STARTER_SUPERSEDED_BY_TRIGGER`, by
 /// the request's presence); a trigger the gates refused requests nothing and
-/// the starter goes on; on two instruments the cash goes by grade, then score,
-/// whichever side and entry key. A replayed day need not hold these
-/// combinations, so the contract is fixed here.
+/// the starter goes on; on two instruments both sides stand in the one capital
+/// order (grade, score, then the entry key) and one allocation, whichever side
+/// comes first. A replayed day need not hold these combinations, so the
+/// contract is fixed here.
 ///
 /// The book is 10 000 / 10 010, the base 10 000 000 (1R 50 000). The trigger
 /// (`E` 10 000, stop 9 500) requests 62 × 10 300 + 157 = 638 757; the starter
 /// ([`STARTER_GEOMETRY`], at the ask 10 010) ceil(floor(50 000 / 310) / 3) =
 /// 54 × 10 010 + 135 = 540 675. 1 000 000 of cash takes either alone, not
-/// both. The RS row alone is the score (11 → 0.55, 13 → 0.65: grade B both,
-/// the base risk).
+/// both. S04's drafts carry no playbook card (the card is a playbook draft's,
+/// STR-32 §0-2 — [`the_grade_orders_setup_and_other_drafts_alike`]'s breakout
+/// draft with no card, the base grade B), so grade and score tie and the entry
+/// key decides across the sides: the earlier request takes the cash, trigger
+/// or starter. (The cross-side score contest needs a playbook starter — a T2
+/// setup pair's — which no planner fixture builds yet.)
 #[test]
 fn one_ticks_triggers_and_starters_share_one_capital_order() {
     let at = at_default();
@@ -2890,9 +2875,9 @@ fn one_ticks_triggers_and_starters_share_one_capital_order() {
     assert_eq!(allocation.record.grants.len(), 1);
     assert!(plans.defects.is_empty() && starts.defects.is_empty());
 
-    // Two instruments, cash for one. The starter's score over the trigger's, the
-    // starter's entry key the later: the starter takes the cash, the trigger lost to it.
-    let (trigger, starter, plans, starts) = contest(at, (11.0, 13.0), false);
+    // Two instruments, cash for one, the cards equal. The starter's entry key the earlier:
+    // the starter takes the cash, the trigger lost to it.
+    let (trigger, starter, plans, starts) = contest(at, true);
     let [grant] = starts.grants.as_slice() else {
         panic!("one starter granted, got {:?}", starts.skipped);
     };
@@ -2929,9 +2914,9 @@ fn one_ticks_triggers_and_starters_share_one_capital_order() {
     assert!(starts.allocation.is_none());
     assert!(plans.defects.is_empty() && starts.defects.is_empty());
 
-    // The trigger's score over the starter's, the starter's entry key the earlier:
-    // the trigger takes the cash, the starter is refused for it.
-    let (trigger, starter, plans, starts) = contest(at, (13.0, 11.0), true);
+    // The trigger's entry key the earlier: the trigger takes the cash, the starter is
+    // refused for it.
+    let (trigger, starter, plans, starts) = contest(at, false);
     assert_eq!(intents(&plans), [entry_intent_id(&trigger, at)]);
     assert_eq!(plans.directives, vec![ordered(&trigger, at)]);
     assert!(starts.grants.is_empty() && starts.links.is_empty());

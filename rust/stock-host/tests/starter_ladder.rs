@@ -57,9 +57,9 @@ use stock_execution::{AccountKey, FeeSchedule, OrderEvent, PreflightQuote, TimeI
 use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::manage::{
     AccountGates, CancelReason, CandidateMove, Cause, ENTRY_UNFILLED, EntryOpening, ExecutionFact,
-    ForecastContext, HoldReason, InstrumentGates, LadderOrigin, ManageBatch, ManageGates,
-    ManageOutput, ManageRuntime, Mark, QuoteState, StarterPlan, VI_RESUME_HOLD_NS, ViState,
-    ViUnknown,
+    HoldReason, InstrumentGates, LadderOrigin, ManageBatch, ManageGates, ManageOutput,
+    ManageRuntime, Mark, QuoteState, StarterPlan, StopRaiseOutcome, StopRaiseRequest,
+    VI_RESUME_HOLD_NS, ViState, ViUnknown,
 };
 use stock_host::composition::manage::{CorporateFacts, CorporateWatch, LotActionRequest};
 use stock_host::composition::plan::{
@@ -1020,6 +1020,30 @@ impl Lot {
             )
             .expect("on_mark");
         self.take(batch)
+    }
+
+    /// A person's `STOP_RAISE` of the lot to `stop` at `at` (`ManageRuntime::on_human_stop_raise`:
+    /// raise-only, no gate, no session), its batch taken.
+    fn stop_raise(&mut self, stop: i64, at: i64) -> StopRaiseOutcome {
+        self.fresh(at);
+        let request = StopRaiseRequest {
+            command_id: format!("cmd-stop-{stop}"),
+            position_id: self.position_id.clone(),
+            stop: price(stop),
+        };
+        let (batch, outcome) = self
+            .manage
+            .on_human_stop_raise(
+                &request,
+                Some(SessionState::Regular),
+                &self.calendar,
+                &self.gates,
+                &mut self.seq,
+                pit(at),
+            )
+            .expect("on_human_stop_raise");
+        self.take(batch);
+        outcome
     }
 
     /// The market event of the instrument at `at`: the gates of a decision
@@ -2232,249 +2256,6 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
     assert_eq!(after.hard_reserved, money(560_139 + 430_500 + 105));
 }
 
-// ── ⑥.5 pyramiding on a starter lot ──────────────────────────────────────────
-
-/// A bar store holding the fifteen weekdays of September before the lot's
-/// day as a strictly rising daily history (Wilder RSI 100 — momentum +1).
-fn rising_history() -> stock_host::composition::BarStore {
-    let mut bars = stock_host::composition::BarStore::from_capabilities(
-        &stock_strategy::registry::capability::builtin(),
-    )
-    .with_capacity(stock_domain::arrow_schema::Timeframe::M15, 512)
-    .expect("M15 capacity")
-    .with_calendar(std::sync::Arc::new(calendar()))
-    .expect("calendar");
-    let d1 = stock_strategy::registry::capability::CapabilityId("OHLCV.D1".to_owned());
-    let mut day = NaiveDate::from_ymd_opt(2026, 9, 1).expect("date");
-    let mut close = 9_000;
-    while day < NaiveDate::from_ymd_opt(2026, 9, 22).expect("date") {
-        if day.weekday().number_from_monday() <= 5 {
-            let at = FixedOffset::east_opt(9 * 3600)
-                .expect("KST")
-                .from_local_datetime(&day.and_hms_opt(15, 30, 0).expect("time"))
-                .single()
-                .expect("instant")
-                .timestamp_nanos_opt()
-                .expect("in range");
-            let fact = bar_fact("kr-d1", at, [close - 10, close + 10, close - 20, close]);
-            bars.admit(&d1, &fact, at + MINUTE).expect("daily bar");
-            close += 50;
-        }
-        day = day.succ_opt().expect("next day");
-    }
-    bars
-}
-
-fn bar_fact(route: &str, at: i64, ohlc: [i64; 4]) -> NormalizedFact {
-    NormalizedFact {
-        provider: ProviderId::new("KIS_WS").expect("provider"),
-        route: route.into(),
-        instrument: INSTRUMENT.into(),
-        market: MarketId::Kr,
-        occurred_at_ns: at,
-        available_at_ns: at,
-        ingested_at_ns: at,
-        revision: 0,
-        quality: Quality::Healthy,
-        values: BTreeMap::from([
-            ("open".to_owned(), price(ohlc[0])),
-            ("high".to_owned(), price(ohlc[1])),
-            ("low".to_owned(), price(ohlc[2])),
-            ("close".to_owned(), price(ohlc[3])),
-            ("volume".to_owned(), Fixed::new(1_000, 0).expect("volume")),
-        ]),
-        codes: BTreeMap::new(),
-        flags: BTreeMap::new(),
-    }
-}
-
-/// The M15 bar ending at `end`, with a strong session (VWAP 10,000, RVOL 2.5)
-/// when `strong`, through `on_bar` one second after its close.
-fn bar(
-    lot: &mut Lot,
-    bars: &mut stock_host::composition::BarStore,
-    end: i64,
-    ohlc: [i64; 4],
-    strong: bool,
-) -> ManageBatch {
-    use stock_strategy::registry::capability::{CapabilityId, RuntimeCapability};
-    let decision = end + NS;
-    let capability = |id: &CapabilityId| RuntimeCapability {
-        id: id.clone(),
-        quality: Quality::Healthy,
-        observed_at_ns: end,
-        revision: "0".to_owned(),
-        observations: 200,
-    };
-    let m15 = CapabilityId("OHLCV.M15".to_owned());
-    let fact = bar_fact("kr-m15", end, ohlc);
-    bars.admit(&m15, &fact, decision).expect("bar");
-    let mut capabilities = BTreeMap::from([(m15.clone(), capability(&m15))]);
-    let mut facts = BTreeMap::from([(m15, fact)]);
-    if strong {
-        let session = CapabilityId("SESSION.ACTIVITY".to_owned());
-        capabilities.insert(session.clone(), capability(&session));
-        let mut activity = bar_fact("kr-activity", end, [1, 1, 1, 1]);
-        activity.values = BTreeMap::from([
-            ("tick_rvol".to_owned(), Fixed::new(25_000, 4).expect("rvol")),
-            (
-                "session_turnover".to_owned(),
-                Fixed::new(10_000_000, 0).expect("turnover"),
-            ),
-            (
-                "session_volume".to_owned(),
-                Fixed::new(1_000, 0).expect("volume"),
-            ),
-            (
-                "session_start_ns".to_owned(),
-                Fixed::new(kst(9, 0, 0), 0).expect("start"),
-            ),
-        ]);
-        facts.insert(session, activity);
-    }
-    lot.fresh(decision);
-    let view = stock_host::composition::TruthView {
-        market: MarketId::Kr,
-        instrument: INSTRUMENT.to_owned(),
-        delivery_seq: 50,
-        decision_at_ns: decision,
-        session: Some(SessionState::Regular),
-        calendar_revision: "starter-fixture-v1".to_owned(),
-        session_revision: "session-v1".to_owned(),
-        semantic_config_hash: "config".to_owned(),
-        clock_healthy: true,
-        tape: None,
-        capabilities,
-        facts,
-    };
-    let batch = lot
-        .manage
-        .on_bar(
-            &view,
-            bars,
-            &lot.calendar,
-            &lot.gates,
-            &ForecastContext::default(),
-            &mut lot.seq,
-            Pit4::new(end, end, decision, decision).expect("pit4"),
-        )
-        .expect("on_bar");
-    lot.take(batch)
-}
-
-/// The starter (111 at 10,000, stop 9,700, R 300) with its TP1 taken — 27 of
-/// it at 10,300, the stop at break-even — and the gates an entry passes open.
-fn starter_past_tp1(lot: &mut Lot, bars: &mut stock_host::composition::BarStore) {
-    let account = lot.gates.accounts.get_mut(ACCOUNT).expect("account");
-    account.cash_available = Some(money(NAV));
-    account.capital_base = Some(money(NAV));
-    account.per_instrument_cap_ppm = Some(200_000);
-    account
-        .exposure_by_instrument
-        .insert(INSTRUMENT.to_owned(), money(1_110_000));
-    account
-        .instruments
-        .get_mut(INSTRUMENT)
-        .expect("instrument")
-        .book = Some(book(kst(10, 0, 0)));
-    let tp1 = bar(
-        lot,
-        bars,
-        kst(10, 30, 0),
-        [10_200, 10_310, 10_190, 10_300],
-        false,
-    );
-    let plan = buy_or_sell(&tp1);
-    assert_eq!(plan.purpose, Purpose::Reduce, "{:?}", tp1.outputs);
-    assert_eq!(plan.intents[0].qty(), shares(27));
-    let intent = plan.intents[0].intent_id().as_str().to_owned();
-    let at = kst(10, 30, 5);
-    lot.ack(&intent, at);
-    lot.fill(&intent, "f-tp1", 27, 10_300, at);
-    lot.gates
-        .accounts
-        .get_mut(ACCOUNT)
-        .expect("account")
-        .ledger_qty
-        .insert(lot.lot_id.clone(), shares(84));
-    assert_eq!(lot.state().stop(), Some(price(10_000)));
-}
-
-/// §7-1 "피라미딩 arm 시 미체결 사다리 leg 를 먼저 전량 회수": the planned main
-/// entry and both legs are written off, and the add — half the starter's 111
-/// — goes out in the same decision.
-#[test]
-fn an_add_withdraws_the_starter_plan_first() {
-    let mut lot = Lot::starter_filled();
-    let mut bars = rising_history();
-    starter_past_tp1(&mut lot, &mut bars);
-    let add = bar(
-        &mut lot,
-        &mut bars,
-        kst(10, 45, 0),
-        [10_310, 10_405, 10_300, 10_400],
-        true,
-    );
-    assert_eq!(lot.rung("main"), RungStatus::Discarded);
-    assert_eq!(lot.rung("leg2"), RungStatus::Discarded);
-    assert_eq!(lot.rung("leg3"), RungStatus::Discarded);
-    let plan = buy(&add);
-    assert_eq!(plan.purpose, Purpose::Add);
-    assert_eq!(plan.intents[0].side(), Side::Buy);
-    assert_eq!(plan.intents[0].qty(), shares(55));
-    assert_eq!(plan.intents[0].limit(), Some(price(10_400)));
-    assert_eq!(lot.rung("pyramid1"), RungStatus::Working);
-    let at = kst(10, 45, 5);
-    let intent = plan.intents[0].intent_id().as_str().to_owned();
-    lot.ack(&intent, at);
-    lot.fill(&intent, "f-add", 55, 10_400, at);
-    // The plan's frozen 1R (100,000) still bounds the lot: 84 × 10,000 +
-    // 55 × 10,400 = 1,412,000 over 139, the stop at break-even 10,000.
-    assert!(lot.state().planned_risk().expect("risk").raw() <= 100_000);
-}
-
-/// A leg resting at the venue is asked to cancel and the add waits for it.
-#[test]
-fn a_resting_leg_is_withdrawn_before_the_add_and_the_add_waits() {
-    let mut lot = Lot::starter_filled();
-    let leg2 = buy(&lot.mark(9_900, kst(10, 6, 0))).intents[0]
-        .intent_id()
-        .as_str()
-        .to_owned();
-    lot.ack(&leg2, kst(10, 6, 1));
-    let mut bars = rising_history();
-    starter_past_tp1(&mut lot, &mut bars);
-    let waiting = bar(
-        &mut lot,
-        &mut bars,
-        kst(10, 45, 0),
-        [10_310, 10_405, 10_300, 10_400],
-        true,
-    );
-    assert!(
-        waiting
-            .outputs
-            .iter()
-            .all(|output| !matches!(output, ManageOutput::Plan { .. })),
-        "{:?}",
-        waiting.outputs
-    );
-    assert!(waiting.outputs.contains(&ManageOutput::Cancel {
-        position_id: lot.position_id.clone(),
-        intent_id: leg2,
-        reason: CancelReason::PyramidWithdrawsPlan,
-    }));
-    assert_eq!(
-        holds(&waiting),
-        vec![(
-            Cause::Rule(stock_position::Rule::Pyramid),
-            HoldReason::PlanWithdrawing
-        )]
-    );
-    assert_eq!(lot.rung("main"), RungStatus::Discarded);
-    assert_eq!(lot.rung("leg3"), RungStatus::Discarded);
-}
-
 /// STR-27 M7, the older pin: 1.1.0's stop exit leaves the candidate as it
 /// always did — closing the scenario invalidated on an H touch is §4-1's
 /// (`S04_SWING_BREAKOUT@1.3.0`) alone.
@@ -2729,13 +2510,14 @@ fn an_unfilled_setup_ladder_entry_sends_its_candidate_back_to_watch() {
 /// (RAISE_ONLY) is folded `LADDER_UNDER_STOP` the next time the legs are
 /// judged — never sent: the reducer refuses an add at or under the stop, and
 /// that refusal froze the lot (`LOT_CONTRADICTION`), its protective exit
-/// with it. Before the raise the leg waits under a stop below it; TP1 raises
-/// the stop to break-even inside leg2's band (9,850 × 1.01 = 9,948.5); a
-/// print in that band folds both legs, the lot stays free, and a print at
-/// the stop still exits.
+/// with it. Before the raise the leg waits under a stop below it; a person's
+/// `STOP_RAISE` (raise-only, no gate — K3 retired the grid's TP1 that once
+/// raised it) lifts the stop to break-even inside leg2's band (9,850 × 1.01 =
+/// 9,948.5); a print in that band folds both legs, the lot stays free, and a
+/// print at the stop still exits.
 #[test]
 fn a_leg_the_stop_rose_over_is_folded_and_the_lot_still_protects() {
-    // The starter fills at 9,920: R = 220, TP1 at +1R, break-even 9,920.
+    // The starter fills at 9,920: R = 220, break-even 9,920.
     let mut lot = Lot::open();
     let starter = lot.starter.clone();
     let at = kst(10, 0, 1);
@@ -2751,40 +2533,13 @@ fn a_leg_the_stop_rose_over_is_folded_and_the_lot_still_protects() {
     assert_eq!(lot.rung("leg2"), RungStatus::Planned);
     assert_eq!(lot.rung("leg3"), RungStatus::Planned);
 
-    // The raise: TP1 takes its part and moves the stop to break-even.
-    let account = lot.gates.accounts.get_mut(ACCOUNT).expect("account");
-    account.cash_available = Some(money(NAV));
-    account.capital_base = Some(money(NAV));
-    account.per_instrument_cap_ppm = Some(200_000);
-    account
-        .exposure_by_instrument
-        .insert(INSTRUMENT.to_owned(), money(111 * 9_920));
-    account
-        .instruments
-        .get_mut(INSTRUMENT)
-        .expect("instrument")
-        .book = Some(book(kst(10, 0, 0)));
-    let mut bars = rising_history();
-    let tp1 = bar(
-        &mut lot,
-        &mut bars,
-        kst(10, 30, 0),
-        [10_200, 10_310, 10_190, 10_300],
-        false,
+    // The raise: a person's STOP_RAISE to break-even, under the last print 9,960.
+    let raised = lot.stop_raise(9_920, kst(10, 30, 0));
+    assert!(
+        matches!(raised, StopRaiseOutcome::Raised { .. }),
+        "{raised:?}"
     );
-    let plan = buy_or_sell(&tp1);
-    assert_eq!(plan.purpose, Purpose::Reduce, "{:?}", tp1.outputs);
-    let sold = plan.intents[0].qty().raw();
-    let intent = plan.intents[0].intent_id().as_str().to_owned();
-    lot.ack(&intent, kst(10, 30, 5));
-    lot.fill(&intent, "f-tp1", sold, 10_300, kst(10, 30, 5));
-    let held = 111 - sold;
-    lot.gates
-        .accounts
-        .get_mut(ACCOUNT)
-        .expect("account")
-        .ledger_qty
-        .insert(lot.lot_id.clone(), shares(held));
+    let held = 111;
     assert_eq!(lot.state().stop(), Some(price(9_920)), "break-even");
     assert_eq!(
         lot.rung("leg2"),
@@ -2855,63 +2610,25 @@ fn main_trigger(lot: &mut Lot, at: i64) -> ManageBatch {
     lot.take(batch)
 }
 
-/// The sell plan of `batch`, acknowledged and filled whole at `at_price`,
-/// the ledger following it; `None` when `batch` sent none.
-fn fill_sell(lot: &mut Lot, batch: &ManageBatch, at_price: i64, at: i64) -> Option<i64> {
-    let plan = batch.outputs.iter().find_map(|output| match output {
-        ManageOutput::Plan { plan, .. } if plan.intents[0].side() == Side::Sell => {
-            Some(plan.as_ref().clone())
-        }
-        _ => None,
-    })?;
-    let intent = plan.intents[0].intent_id().as_str().to_owned();
-    let sold = plan.intents[0].qty().raw();
-    lot.ack(&intent, at);
-    lot.fill(&intent, &format!("f-{at}"), sold, at_price, at);
-    let held = lot.state().qty().raw();
-    lot.gates
-        .accounts
-        .get_mut(ACCOUNT)
-        .expect("account")
-        .ledger_qty
-        .insert(lot.lot_id.clone(), shares(held));
-    Some(sold)
-}
-
 /// PM 97 (2026-10-11): a main entry the lot's books refuse is held
 /// `ADD_REFUSED` — the trigger released, so the candidate may trigger again —
 /// never a `LOT_CONTRADICTION` freeze that would hold the protection too. The
-/// refusal is the reducer's own: TP1 (break-even 10,000), then TP2 and the
-/// chandelier (high − 3 × ATR 400) lift the stop over the planned main's
-/// 10,500, where the main can buy no positive risk. A later trigger is held
-/// the same way, and a print under the stop still exits.
+/// refusal is the reducer's own: the stop in force is over the planned main's
+/// 10,500, where the main can buy no positive risk — a person's `STOP_RAISE`
+/// to 10,550 under a 10,700 print lifts it there (K3 retired the TP1, TP2 and
+/// chandelier that once did). A later trigger is held the same way, and a
+/// print under the stop still exits.
 #[test]
 fn a_main_entry_the_books_refuse_is_held_and_released_never_frozen() {
     let mut lot = Lot::starter_filled();
-    let mut bars = rising_history();
-    starter_past_tp1(&mut lot, &mut bars);
-    let tp2 = bar(
-        &mut lot,
-        &mut bars,
-        kst(10, 45, 0),
-        [10_400, 11_800, 10_390, 11_750],
-        false,
-    );
-    fill_sell(&mut lot, &tp2, 11_750, kst(10, 45, 5));
-    let trail = bar(
-        &mut lot,
-        &mut bars,
-        kst(11, 0, 0),
-        [11_750, 11_900, 11_700, 11_850],
-        false,
-    );
-    fill_sell(&mut lot, &trail, 11_850, kst(11, 0, 5));
-    let stop = lot.state().stop().expect("a stop").raw();
+    lot.mark(10_700, kst(10, 30, 0));
+    let raised = lot.stop_raise(10_550, kst(10, 30, 1));
     assert!(
-        stop > 10_500,
-        "the trail lifted the stop over the main: {stop} ({:?})",
-        lot.outputs
+        matches!(raised, StopRaiseOutcome::Raised { .. }),
+        "{raised:?}"
     );
+    let stop = lot.state().stop().expect("a stop").raw();
+    assert_eq!(stop, 10_550, "the stop over the main");
     assert_eq!(lot.rung("main"), RungStatus::Planned);
 
     // The first trigger records the hold; the retry is held again, the hold

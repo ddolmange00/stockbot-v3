@@ -6103,42 +6103,37 @@ impl Harness {
     }
 }
 
-/// §7-1 ③ 종가확정 이탈 against the Python (`parity.json` `close_confirm`,
-/// `close_confirm_window_due` + `decide_support_lost(…, 0.5)` at `13dc15eb`):
-/// at 1,450 the threshold is 1,442.75 — a last print of 1,442 in the closing
-/// auction sells the whole lot at market, discretionary, and 1,443 does not.
-/// The window is the closing call auction while orders match: 15:20 opens
-/// it, 15:19:59 is before it; the legacy kept judging after 15:30 on a
-/// counterfactual fill no order could have, which the runner cannot send.
+/// `STRATEGY.md` §7-1 ③ 종가확정 이탈 = the §4-1 X confirmation (51f87cd4a; the judgement of a
+/// lot without the model went with K3, d61bc613e): an X-model lot (`S04_SWING_BREAKOUT@1.3.0`,
+/// [`X_MODEL`]) whose X is 1,450 is judged on the closing call's print against
+/// X × (1 − 50 bp) = 1,442.75 — 1,443 and over hold (the judgement recorded, nothing sold), 1,442
+/// confirms the break and, under the 1,500 average, sells the whole lot at market
+/// `EXIT_BY_AVG_STOP_LOSS`. The window is the closing call auction while orders match: 15:20
+/// opens it, 15:19:59 is before it, 15:30 and after decide nothing but the session's hold (the VI
+/// extension aside, `invalidation_model` `the_closing_judgement_follows_a_vi_extended_close`).
 #[test]
-fn the_close_confirm_break_follows_the_python_in_the_closing_auction() {
-    let fixture: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/forecast_inputs/parity.json"))
-            .expect("fixture");
-    let close = &fixture["close_confirm"];
-    assert_eq!(close["window"], "15:20");
-    assert!((repr(&close["break_buffer_pct"]) - 0.5).abs() < f64::EPSILON);
-    // The judgement at the level the lot froze.
-    let mut judged = 0;
-    for row in close["support_lost"].as_array().expect("rows") {
-        if (repr(&row["support"]) - 1_450.0).abs() > f64::EPSILON {
-            continue;
-        }
-        judged += 1;
-        let last = whole_won(&row["price"]);
+fn an_x_lots_close_break_is_judged_in_the_closing_call_while_orders_match() {
+    for (last, breaks) in [
+        (1_443, false),
+        (1_442, true),
+        (1_450, false),
+        (1_500, false),
+    ] {
         let (mut h, lot) = filled(
-            &CANONICAL,
+            &X_MODEL,
             Open {
                 structure_lo: Some(1_450),
-                ..Open::parity("CLOSE")
+                ..Open::parity("X_CLOSE")
             },
         );
         let at = h.at(0, "15:25:00");
         let traded = h.at(0, "15:19:59");
         let batch = h.close_confirm(at, last, traded);
-        if row["should_reap"].as_bool().expect("bool") {
+        let judged = h.lot(&lot).memory().x_confirm().expect("judged");
+        assert_eq!(judged.broken, breaks, "{last}");
+        if breaks {
             let (cause, plan) = only_plan(&batch);
-            assert_eq!(cause, Cause::CloseConfirmBreak, "{last}");
+            assert_eq!(cause, Cause::ExitByAvgStopLoss, "{last}");
             assert_eq!(sell(&plan), (Purpose::Exit, 100, None));
             assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
             h.assert_tape();
@@ -6146,28 +6141,30 @@ fn the_close_confirm_break_follows_the_python_in_the_closing_auction() {
             assert!(batch.outputs.is_empty(), "{last}: {:?}", batch.outputs);
         }
     }
-    assert_eq!(judged, 4);
-    // The window, on a print that is under the threshold.
-    for instant in close["instants"].as_array().expect("instants") {
-        let hms = instant["kst"].as_str().expect("time");
-        let python = instant["due"].as_bool().expect("due");
+    // The window, on a print under the line.
+    for (hms, opens) in [
+        ("15:19:59", false),
+        ("15:20:00", true),
+        ("15:25:00", true),
+        ("15:29:59", true),
+        ("15:30:00", false),
+        ("15:39:59", false),
+        ("09:00:00", false),
+    ] {
         let (mut h, _lot) = filled(
-            &CANONICAL,
+            &X_MODEL,
             Open {
                 structure_lo: Some(1_450),
-                ..Open::parity("WINDOW")
+                ..Open::parity("X_WINDOW")
             },
         );
         let at = h.at(0, hms);
         let traded = at.min(h.at(0, "15:19:59"));
         let batch = h.close_confirm(at, 1_442, traded);
-        let fired = !plans(&batch).is_empty();
-        let matching = hms < "15:30:00";
-        assert_eq!(fired, python && matching, "{hms}");
-        // Not fired: nothing decided, or — due after the matching ended — held by the session
-        // alone, never by another gate.
+        assert_eq!(!plans(&batch).is_empty(), opens, "{hms}");
+        // Not fired: nothing decided, or held by the session alone, never by another gate.
         assert!(
-            fired
+            opens
                 || held(&batch)
                     .iter()
                     .all(|(_, _, reason)| *reason == HoldReason::SessionClosed),
@@ -6177,21 +6174,23 @@ fn the_close_confirm_break_follows_the_python_in_the_closing_auction() {
     }
 }
 
-/// ③ reads only today's print: yesterday's last trade is not this close.
-/// A held ③ (no fresh truth) is judged again on the next tick of the window,
-/// and the gates of new risk never hold it.
+/// ③ = the X confirmation reads only today's print: yesterday's last trade is not this close, so
+/// a KR lot waits for the next one. A decided `EXIT_BY_AVG` held (no fresh truth) is tried again on
+/// the next tick of the window, and the gates of new risk — the kill, a VI — never hold it (a
+/// discretionary exit, gate `g11` alone). Leaving, the next tick decides nothing more.
 #[test]
-fn the_close_confirm_break_reads_today_and_retries_while_held() {
+fn an_x_lots_close_break_reads_today_and_retries_while_held() {
     let (mut h, lot) = filled(
-        &CANONICAL,
+        &X_MODEL,
         Open {
             structure_lo: Some(1_450),
-            ..Open::parity("CLOSE_DAY")
+            ..Open::parity("X_CLOSE_DAY")
         },
     );
     let yesterday = h.at(0, "15:19:59");
     let stale = h.close_confirm(h.at(1, "15:25:00"), 1_442, yesterday);
     assert!(stale.outputs.is_empty(), "{:?}", stale.outputs);
+    assert_eq!(h.lot(&lot).memory().x_exit(), None);
 
     h.account().new_risk_block = Some("killed".to_owned());
     h.instrument(INSTRUMENT).vi = ViState::Active;
@@ -6202,42 +6201,23 @@ fn the_close_confirm_break_reads_today_and_retries_while_held() {
         held(&held_exit),
         vec![(
             lot.position_id.clone(),
-            Cause::CloseConfirmBreak,
+            Cause::ExitByAvgStopLoss,
             HoldReason::TruthNotFresh
         )]
+    );
+    assert_eq!(
+        h.lot(&lot).memory().x_exit(),
+        Some(Cause::ExitByAvgStopLoss),
+        "decided, held"
     );
     h.instrument(INSTRUMENT).truth_fresh = true;
     let exit = h.close_confirm(h.at(1, "15:21:01"), 1_442, traded);
     let (cause, plan) = only_plan(&exit);
-    assert_eq!(cause, Cause::CloseConfirmBreak);
+    assert_eq!(cause, Cause::ExitByAvgStopLoss);
     assert_eq!(sell(&plan), (Purpose::Exit, 100, None));
     // Leaving: the next tick decides nothing more.
     let again = h.close_confirm(h.at(1, "15:21:02"), 1_442, traded);
     assert!(again.outputs.is_empty(), "{:?}", again.outputs);
-}
-
-/// A lot whose entry has not filled yet withdraws its working entry when its
-/// frozen level breaks at the close (the legacy reaped such a pending order);
-/// nothing is sold.
-#[test]
-fn a_close_confirm_break_withdraws_an_unfilled_entry() {
-    let mut h = Harness::new(&CANONICAL);
-    let lot = h.open(
-        &CANONICAL,
-        Open {
-            structure_lo: Some(1_450),
-            ..Open::parity("CLOSE_PENDING")
-        },
-    );
-    let submitted = h.at(0, "09:00:02");
-    h.submit(&lot.entry, submitted);
-    let traded = h.at(0, "15:19:59");
-    let batch = h.close_confirm(h.at(0, "15:22:00"), 1_440, traded);
-    assert!(plans(&batch).is_empty(), "{:?}", batch.outputs);
-    assert_eq!(
-        cancels(&batch),
-        vec![(lot.entry.clone(), CancelReason::ExitWithdrawsBuy)]
-    );
 }
 
 /// `STRATEGY.md` §6 참여율's denominator (`forecast_inputs::indicator_adv`,
@@ -6372,28 +6352,6 @@ fn a_kr_close_over_the_target_takes_neither_the_us_rung_nor_a_take_profit() {
         "nothing decided: {:?}",
         batch.outputs
     );
-}
-
-/// ③ survives a restart: the restored runtime takes the same exit, under the
-/// same intent id.
-#[test]
-fn a_restored_runtime_takes_the_same_close_confirm_exit() {
-    let decide = |restart: bool| {
-        let (mut h, _lot) = filled(
-            &CANONICAL,
-            Open {
-                structure_lo: Some(1_450),
-                ..Open::parity("CLOSE_RESTART")
-            },
-        );
-        if restart {
-            h.restart();
-        }
-        let (at, traded) = (h.at(0, "15:20:00"), h.at(0, "15:19:59"));
-        let batch = h.close_confirm(at, 1_442, traded);
-        intent_of(&only_plan(&batch).1)
-    };
-    assert_eq!(decide(false), decide(true));
 }
 
 // ── STRATEGY.md §4-1 J · K: SWING_PM_V2 (package-declared ⑥.5, focus, ①) ────
@@ -6698,10 +6656,11 @@ static X_MODEL: LazyLock<VerifiedPackage> = LazyLock::new(|| {
 });
 
 /// STR-27 M8: the VI-extended closing span is §4-1's (`SWING_PM_V3`) alone.
-/// The older pins — 1.0 (`SWING_PM_V1`) and 1.2 (`SWING_PM_V2`) — judge ③ in
-/// the dated window as they always did: at 15:31, after the closing call's
-/// dated completion, a print under the level with the instrument's VI in
-/// force decides nothing. (Before the fix the span judged every lot.)
+/// The older pins — 1.0 (`SWING_PM_V1`) and 1.2 (`SWING_PM_V2`) — have no
+/// closing judgement at all since ③ is the X confirmation (51f87cd4a,
+/// d61bc613e): at 15:31, after the closing call's dated completion, a print
+/// under the level with the instrument's VI in force decides nothing. (Before
+/// the fix the span judged every lot.)
 #[test]
 fn the_vi_extended_close_is_not_judged_for_the_older_pins() {
     for (package, tag) in [(&CANONICAL, "VI_SPAN_V1"), (&V2, "VI_SPAN_V2")] {
@@ -10557,9 +10516,10 @@ fn a_take_profits_touch_order_is_withdrawn_while_no_bid_is_known() {
 
 /// Safety audit #6 MED-3 (lead 6e 10-15): a person's add is held to every lot of its pair, as
 /// their entry is — at or under another lot's stop it is refused `BELOW_INVALIDATION` naming that
-/// lot, and beside another lot's armed breach `PROTECTION_DUE`; nothing is sent. A market add is
-/// read at its ask as well as its ceiling (safety audit #7 F4): a ceiling above the stop does not
-/// let an ask at it through.
+/// lot, and beside another lot that is leaving — here its breach's protective sell working, which
+/// the reducer keeps no deadline beside (`settle_protection`) — `LOT_EXITING` naming that lot and
+/// the sell's cause (lead 6e 10-18); nothing is sent. A market add is read at its ask as well as
+/// its ceiling (safety audit #7 F4): a ceiling above the stop does not let an ask at it through.
 #[test]
 fn a_persons_add_is_held_to_the_other_lots_of_its_pair() {
     let mut h = Harness::new(&CANONICAL);
@@ -10600,14 +10560,66 @@ fn a_persons_add_is_held_to_the_other_lots_of_its_pair() {
         "{detail}"
     );
 
-    // A's stop breached: its protection due, no buy of the pair beside it.
-    h.mark(INSTRUMENT, at + 3 * NS, 1_475);
-    assert!(h.state(&a).protection_due_ns().is_some());
+    // A's stop breached: its protective sell goes at once and A is leaving (a full exit in
+    // force keeps no deadline) — no buy of the pair beside it.
+    let breach = h.mark(INSTRUMENT, at + 3 * NS, 1_475);
+    assert_eq!(only_plan(&breach).0, Cause::Rule(Rule::ProtectiveStop));
+    assert_eq!(h.state(&a).phase(), PositionPhase::Exiting);
+    assert_eq!(h.state(&a).protection_due_ns(), None);
     let (batch, refused) = h.human_add(&person_add(&b, 50, 1_490), at + 4 * NS);
     assert!(plans(&batch).is_empty(), "nothing bought");
     let (code, detail) = refused_add(refused);
-    assert_eq!(code, "PROTECTION_DUE");
-    assert!(detail.contains(&a.position_id), "{detail}");
+    assert_eq!(code, "LOT_EXITING");
+    assert!(
+        detail.contains(&a.position_id) && detail.contains("PROTECTIVE_STOP"),
+        "{detail}"
+    );
+}
+
+/// Lead 6e 10-18 (`pair_buy_refusal_of`, `LOT_EXITING`): a person's add beside a lot of its pair
+/// whose protective sell works is refused `LOT_EXITING`, naming that lot and the sell's cause, and
+/// nothing is sent; the sell filled and that lot closed, the same add goes.
+#[test]
+fn a_persons_add_beside_a_pair_lot_whose_protective_sell_works_goes_once_that_lot_closes() {
+    let mut h = Harness::new(&CANONICAL);
+    let a = h.open(&CANONICAL, Open::parity("LEAVE_A"));
+    let b = h.open(&CANONICAL, Open::parity("LEAVE_B"));
+    h.fill_entry(&a);
+    h.fill_entry(&b);
+    open_gates(&mut h, INSTRUMENT);
+    let at = h.at(0, "10:00:00");
+    h.mark(INSTRUMENT, at, 1_490);
+    let (_, raised) = h.stop_raise(&a, 1_480, at + NS);
+    assert!(
+        matches!(raised, StopRaiseOutcome::Raised { .. }),
+        "{raised:?}"
+    );
+    // 1,475 breaches A's 1,480, not B's 1,400: A's protective sell goes at once.
+    let breach = h.mark(INSTRUMENT, at + 2 * NS, 1_475);
+    let (cause, plan) = only_plan(&breach);
+    assert_eq!(cause, Cause::Rule(Rule::ProtectiveStop));
+    assert_eq!(h.state(&a).phase(), PositionPhase::Exiting);
+    let sell = intent_of(&plan);
+
+    let (batch, refused) = h.human_add(&person_add(&b, 50, 1_490), at + 3 * NS);
+    assert!(plans(&batch).is_empty(), "nothing bought beside the sell");
+    let (code, detail) = refused_add(refused);
+    assert_eq!(code, "LOT_EXITING");
+    assert!(
+        detail.contains(&a.position_id) && detail.contains("PROTECTIVE_STOP"),
+        "{detail}"
+    );
+
+    // The sell fills: A closes, and the same add of B goes.
+    let t = at + 4 * NS;
+    h.submit(&sell, t);
+    h.fill(&sell, "fill-leave-a", 100, 1_475, t);
+    assert!(h.state(&a).phase().is_terminal(), "A closed");
+    let (batch, sent) = h.human_add(&person_add(&b, 50, 1_490), at + 5 * NS);
+    let intent = sent_add(sent);
+    let (cause, plan) = only_plan(&batch);
+    assert_eq!(cause, Cause::HumanAdd);
+    assert_eq!(intent_of(&plan), intent);
 }
 
 /// Safety audit #6 LOW-1 (lead 6e 10-15): a protective sell waiting behind a take-profit's touch
