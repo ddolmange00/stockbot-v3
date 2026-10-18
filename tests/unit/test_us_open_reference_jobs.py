@@ -165,3 +165,18 @@ def test_the_kis_master_replaces_the_directory_documents(tmp_path: Path) -> None
     assert master["counts"]["dropped_warrant"] == 1 and master["counts"]["dropped_unverified"] == 1
     etp = json.loads((tmp_path / "state" / "us_etp_master.json").read_text(encoding="utf-8"))
     assert [(s["symbol"], s["instrument_class"]) for s in etp["symbols"]] == [("SPY", "ETP")]
+
+
+def test_a_kis_built_master_is_staged_under_its_own_source_id(us_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = us_root / "state" / "us_universe_master.json"
+    master = json.loads(path.read_text(encoding="utf-8"))
+    master["source"] = "kis_overseas_master"
+    path.write_text(json.dumps(master), encoding="utf-8")
+    monkeypatch.setattr(us_sector_provider, "load_us_sectors", lambda **_: us_sector_provider.UsSectorMap(rows={}))
+    assert analysis_universe.main(["--market", "US", "--data-root", str(us_root), "--no-compute", "--no-network"], now=NOW) == 0
+    conn = sqlite3.connect(us_root / "state" / "analysis_universe" / "US.sqlite")
+    try:
+        sources = {row[0] for row in conn.execute("SELECT source_id FROM reference_rows WHERE name IS NOT NULL")}
+    finally:
+        conn.close()
+    assert sources == {"kis_overseas_master"}

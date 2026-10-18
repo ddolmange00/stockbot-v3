@@ -178,13 +178,26 @@ struct Row {
     market_cap: Option<f64>,
 }
 
+/// The US sector and industry source (T4.12): the NASDAQ screener (terms C6 forbid automated
+/// capture) until the install step after a clean `scripts/ops/us_reference_parity.py --gate`
+/// flips it to `sec_sic_sector` (SEC SIC × `config/us_sic_sector.v1.json`), with
+/// `stock_host::composition::derive_reference::US_SECTOR_SOURCE`.
+pub const US_SECTOR_SOURCES: &[&str] = &["nasdaq_screener"];
+/// The US market cap source (T4.12): the NASDAQ screener until the same switch flips it to
+/// `sec_shares_kis_close` (SEC count × KIS close), with `derive_reference::US_CAP_SOURCE`.
+pub const US_CAP_SOURCE: &str = "nasdaq_screener";
+/// The US listing master's rows: the KIS-built master's (`--us-master kis`, T4.12) when staged,
+/// else the nasdaqtrader directory's — the job stages one of the two, named by the master's own
+/// `source`.
+pub const US_MASTER_SOURCES: &[&str] = &["kis_overseas_master", "nasdaq_symbol_directory"];
+
 fn source_order(market: &str, column: &str) -> &'static [&'static str] {
     match (market, column) {
         ("KR", "name") => &["kis_sector_master", "kis_value_master", "krx_openapi_daily"],
         ("KR", "sector" | "sector_code" | "board") => &["kis_sector_master"],
         ("KR", "issuer_code") => &["opendart_corp_code"],
-        ("US", "name" | "name_local" | "board") => &["nasdaq_symbol_directory"],
-        ("US", "sector" | "industry") => &["nasdaq_screener"],
+        ("US", "name" | "name_local" | "board") => US_MASTER_SOURCES,
+        ("US", "sector" | "industry") => US_SECTOR_SOURCES,
         ("US", "issuer_code") => &["sec_company_tickers"],
         _ => &[],
     }
@@ -263,10 +276,10 @@ pub(crate) fn resolve_identity(market: &str, rows: &[&ReferenceRow]) -> Identity
             );
         }
     } else {
-        if let Some(row) = latest.get("nasdaq_screener")
+        if let Some(row) = latest.get(US_CAP_SOURCE)
             && let Some(cap) = row.number("market_cap")
         {
-            id.market_cap_ref = Some((cap, "nasdaq_screener".into(), row.as_of_date));
+            id.market_cap_ref = Some((cap, US_CAP_SOURCE.into(), row.as_of_date));
             id.valuation_refs
                 .insert("cap", valuation_inputs::reference(row, "market_cap"));
         }
@@ -1204,7 +1217,7 @@ pub fn compute_with(inputs: &Inputs<'_>, basis: &MarketBasis) -> Result<Output> 
     let identity_sources: &[&str] = if market == "KR" {
         &["kis_sector_master", "krx_openapi_daily"]
     } else {
-        &["nasdaq_symbol_directory"]
+        US_MASTER_SOURCES
     };
     let mut universe: Vec<String> = by_instrument_ref
         .iter()

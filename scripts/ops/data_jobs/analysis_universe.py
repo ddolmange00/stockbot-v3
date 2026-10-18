@@ -566,9 +566,11 @@ def us_collect(
     source_date = str((master or {}).get("source_date") or today_et.strftime("%Y%m%d"))
     universe = [str(r["symbol"]).upper() for r in rows]
     references: list[dict[str, Any]] = []
+    # The master names its own source: the KIS-built one (T4.12) is staged under its id, never the directory's.
+    master_source = ui.SRC_US_KIS_MASTER if (master or {}).get("source") == ui.SRC_US_KIS_MASTER else ui.SRC_US_MASTER
     for r in rows:
         references.append(ui.reference_row(
-            symbol=str(r["symbol"]).upper(), market="US", as_of_date=source_date, source_id=ui.SRC_US_MASTER,
+            symbol=str(r["symbol"]).upper(), market="US", as_of_date=source_date, source_id=master_source,
             values={"name": r.get("name"), "name_local": r.get("name_ko"), "board": r.get("exchange")},
             ingested_at_ns=ingested, available_at_ns=_utc_ns((master or {}).get("fetched_at_utc")),
         ))
