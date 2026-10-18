@@ -410,7 +410,7 @@ fn bid_of(
 ) -> Result<(Price, i64), Value> {
     let max_age_ns = max_age_ns.ok_or_else(|| {
         blank::unjudgeable(
-            "배포 설정을 읽지 못해 호가 허용 시간을 모름 — 매수 1호가를 쓰지 않음",
+            "배포 설정을 읽지 못해 호가 허용 시간이 정해지지 않음 — 매수 1호가를 쓰지 않음",
             "shadow_config.v1 quote_max_age_ns",
             "읽지 못함",
         )
