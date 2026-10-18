@@ -41,7 +41,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 # httpx 는 요청 라인을 INFO 로 찍는데 OpenDART URL 쿼리스트링에 ``crtfc_key`` 가 그대로 들어간다 —
-# 그대로 두면 DART 키가 로그에 남는다(scripts/analyze_stock.py 와 같은 조치).
+# 그대로 두면 DART 키가 로그에 남는다.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 _REPO = Path(__file__).resolve().parent.parent
@@ -228,9 +228,9 @@ def main(argv: list[str] | None = None) -> int:
             return payload
 
         # 종목→corp_code 매핑의 캐시 키는 **오늘(KST)** 이다. 재무 보고서의 point-in-time
-        # 컷오프(``price_asof``)와 다른 축이라 섞으면 안 된다 — 같은 파일을 쓰는 분석 워커
-        # (``scripts/analyze_stock.py``)가 오늘 날짜로 키를 잡으므로, 여기서 다른 키를 쓰면 두
-        # 프로세스가 번갈아 수MB ZIP 을 재다운로드한다(2026-08-04 실측).
+        # 컷오프(``price_asof``)와 다른 축이라 섞으면 안 된다 — 같은 파일을 쓰던 분석 워커
+        # (구 ``scripts/analyze_stock.py``, 2026-10-18 삭제)가 오늘 날짜로 키를 잡아, 다른 키를 쓰면 두
+        # 프로세스가 번갈아 수MB ZIP 을 재다운로드했다(2026-08-04 실측).
         corp_map = load_dart_corp_code_map(
             get_bytes, api_key, cache_dir / "corp_codes.json",
             now.astimezone(_KST).strftime("%Y%m%d"),
@@ -362,7 +362,7 @@ def main(argv: list[str] | None = None) -> int:
         created = [t for t in triggers if t.state == TRIGGER_CREATED]
         print(
             f"분석 자동 트리거: 생성 {len(created)} · 건너뜀 {len(triggers) - len(created)} "
-            f"(소비: .venv/bin/python scripts/analyze_stock.py --next-pending)"
+            f"(소비: scripts/ops/data_jobs/company_analysis.py --market KR 가 대기 요청을 먼저 소화)"
         )
         for trigger in triggers:
             print(f"  {trigger.state:<7} {trigger.symbol} {trigger.name[:10]:<12} {trigger.reason}")

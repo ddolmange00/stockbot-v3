@@ -48,7 +48,7 @@ _TIMEOUT_SEC = 10.0
 _ANNUAL_MAX_YEARS = 3
 # ⚠️ 토큰 전달 = query ``token`` 파라미터(``_default_fetch``). httpx INFO 싱크는 요청 URL 을 찍으므로
 # 그대로 두면 **키가 로그에 남는다** — 이 클라이언트를 쓰는 프로세스는 httpx 로거를 WARNING 으로
-# 낮춰야 한다(scripts/analyze_stock.py 이미 조치 · us_market_brief 소비 경로 동일).
+# 낮춰야 한다(us_market_brief 소비 경로 동일).
 
 # 전일 미장 컨텍스트용 ETF 프록시 (data_apis.md §1 — 지수 직접은 무료 불가·KIS 소관).
 # 라벨은 소비자 표시용 정직 표기(QQQ = 나스닥100 ≠ 나스닥 종합).

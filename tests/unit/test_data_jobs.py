@@ -74,7 +74,7 @@ _JOB_IMPORTS = {
         "stockbot.markets.kr.sources.investor_flows_dataset",
     ),
 }
-#: job -> a loader it runs at call time (analyze_stock / the worker / run_data_completeness)
+#: job -> a loader it runs at call time (the worker / run_data_completeness)
 _JOB_LOADERS = {
     "owner_requests": "_common.load_worker_slots()",
     # the batch job's step helpers (the assemblers and the scorer are their own processes)
@@ -126,7 +126,7 @@ def _env_file(path: Path, values: dict[str, str]) -> Path:
 @pytest.mark.parametrize("job", sorted(_JOB_IMPORTS))
 def test_every_job_loads_under_rust_authority_without_a_retired_module(job, tmp_path):
     """Before this campaign ``surface_export`` imported the retired control-request module at
-    module level, so the surface export, ``analyze_stock`` and the Toss consumer could not even be
+    module level, so the surface export, the analysis script and the Toss consumer could not even be
     imported once the Rust marker existed. Every job and everything it loads must survive it."""
     code = "\n".join([
         "import importlib, importlib.util, sys",
@@ -1791,7 +1791,7 @@ def test_company_analysis_technicals_refill_fills_stored_analyses_without_any_ru
     from stockbot.analysis.chart_series_store import ChartSeriesStore
     from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
     from stockbot.analysis.daily_analysis_basis import completed_daily_series
-    from tests.unit.test_analyze_stock_script import _long_series
+    from tests.unit._daily_bars import _long_series
     from tests.unit.test_refill_company_technicals import _produce
 
     module = _load("company_analysis")
@@ -1823,7 +1823,7 @@ def test_company_analysis_technicals_refill_fills_stored_analyses_without_any_ru
 def test_company_analysis_completed_daily_mode_appends_correction_without_running_producer(in_process):
     from stockbot.analysis.chart_series_store import ChartSeriesStore
     from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
-    from tests.unit.test_analyze_stock_script import _long_series
+    from tests.unit._daily_bars import _long_series
     from tests.unit.test_refill_company_technicals import _produce
 
     module = _load("company_analysis")

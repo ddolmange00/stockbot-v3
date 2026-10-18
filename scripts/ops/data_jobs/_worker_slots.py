@@ -56,7 +56,7 @@ def worker_dirs() -> tuple[Path, Path, Path]:
     그것만 부른다(계약 테스트가 두 경로의 동일성을 잠근다).
 
     observe 만 ``DATA_OBSERVE_DIR`` 인 이유: 편입 근거로 읽는 CompanyAnalysis 의 **writer** 가
-    ``scripts/analyze_stock.py``(``resolve_observe_dir``)라 그 키를 따라가야 같은 파일을 본다.
+    ``scripts/ops/data_jobs/company_analysis.py``(``resolve_observe_dir`` → Rust 조립기)라 그 키를 따라가야 같은 파일을 본다.
     """
     settings = _settings()
     return (

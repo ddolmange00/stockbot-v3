@@ -2,7 +2,8 @@
 //! assembled from the lakes (lead 6e 2026-10-15, KR contract map
 //! `docs/research/2026-10-15-company-analysis-v1-contract-map-kr.md`; lead decisions 2026-10-18)
 //! instead of the Python producer (`stockbot/markets/kr/analysis/produce_kr_company_analysis.py`
-//! and `dart_analysis_loaders.py`), which called DART, KIS and Naver on every analysis.
+//! and most of `dart_analysis_loaders.py`, deleted with the switch), which called DART, KIS and
+//! Naver on every analysis.
 //!
 //! * One document = the Python contract (`stockbot/shared/contracts/company_analysis.py`), the
 //!   same shapes as [`crate::company_us`] (whose [`Evidence`], [`Draft`], [`Request`] and price

@@ -811,7 +811,7 @@ def test_price_levels_stay_none_when_bars_are_insufficient() -> None:
 
 
 def test_prior_day_levels_use_the_market_session_date_not_the_utc_stamp() -> None:
-    """as_of 는 운영 경로에서 UTC(scripts/analyze_stock.py 의 pit_cutoff)로 들어온다.
+    """as_of 는 운영 경로에서 UTC(분석 요청의 pit_cutoff)로 들어온다.
 
     KST 08:30(=전일 23:30 UTC) 조회에서 UTC 날짜를 그대로 세션 날짜로 쓰면 직전 거래일이 하루 더
     과거로 밀린다. 시계열이 선언한 타임존(Asia/Seoul)으로 환산해야 마지막 거래일을 가리킨다.

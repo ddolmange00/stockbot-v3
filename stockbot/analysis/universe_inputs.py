@@ -455,7 +455,7 @@ def cached_full_report(
 ) -> DartFinancialReport | None:
     """구 데스크가 받아 둔 OpenDART 전체 재무제표 캐시만 읽는다(연결 → 별도 순서, 네트워크 0).
 
-    심층 분석(`produce_kr_company_analysis._load_report`)과 같은 항목(분석 lake ``provider_cache`` 의
+    심층 분석(구 Python 생산자 `_load_report`, 지금은 Rust `stock-analysis company-kr`)과 같은 항목(분석 lake ``provider_cache`` 의
     ``financial_*`` 키)·같은 순서·같은 요청키 검증이다. 캐시가 없거나 요청과 다른 보고서면 None —
     받으러 가지 않는다(부족분은 다중회사 주요계정이 채운다).
     """

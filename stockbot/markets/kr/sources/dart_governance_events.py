@@ -566,7 +566,7 @@ def load_governance_events(
 
 # -- 스캔 태그 레인(S12-e) — 같은 DART 소스·같은 캐시로 후보에 거버넌스 사실을 부착 --------------
 #
-# 분석탭(``produce_kr_company_analysis``)이 쓰던 이 4축을 스캔 후보에도 붙인다. 계약 3가지:
+# 분석탭(지금은 Rust 조립기 ``stock-analysis company-kr``)이 쓰던 이 4축을 스캔 후보에도 붙인다. 계약 3가지:
 #
 # (1) **콜 예산**: 스캔의 공시 enrich 는 scout 통과 전 종목을 돈다(실측 2026-09-04 프리마켓 후보
 #   193). 7콜x193 = 1,351콜/스캔은 감당할 수 없다. 그래서 disclosure provider 가 **이미 받아
@@ -582,7 +582,7 @@ def load_governance_events(
 # 측정(day-stratified edge)에서 읽는다. 태그 문자열은 enrich 층이 소유하고 이 모듈은 종류 코드만
 # 낸다(생산자=사실, 태그=신호층 — 기존 ``_POSITIVE_CATEGORY_TAGS`` 규약과 동형).
 
-# 분석 producer(``produce_kr_company_analysis._GOVERNANCE_LOOKBACK_DAYS``)와 같은 조회창.
+# 분석 조립기(``stock-analysis company-kr``, ``company_kr/governance.rs`` ``WINDOW_DAYS``)와 같은 조회창.
 # 같은 값이어야 캐시 파일을 공유한다 — 드리프트는 ``test_dart_governance_events`` 가 잠근다.
 DEFAULT_GOVERNANCE_LOOKBACK_DAYS = 1095
 # 이벤트 신선도 창(영업일). UNMEASURED_PRIOR — 자사주 처분·유증·CB/BW 결정은 결의 후 수 주에

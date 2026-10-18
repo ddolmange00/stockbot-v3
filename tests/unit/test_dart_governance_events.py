@@ -6,6 +6,8 @@ fixture 는 전부 2026-08-02 라이브 probe(``scripts/probe_dart_governance.py
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from stockbot.markets.kr.signals.dart_disclosure import DisclosureRecord
@@ -298,11 +300,12 @@ def _record(report_nm: str, rcept_dt: str) -> DisclosureRecord:
     return DisclosureRecord(report_nm=report_nm, rcept_dt=rcept_dt, rcept_no=f"{rcept_dt}000001")
 
 
-def test_scan_query_window_matches_the_analysis_producer_lookback():
-    """조회창이 어긋나면 캐시 파일이 갈라져 같은 DART 를 두 번 부른다(SSOT 드리프트 락)."""
-    from stockbot.markets.kr.analysis.produce_kr_company_analysis import _GOVERNANCE_LOOKBACK_DAYS
-
-    assert DEFAULT_GOVERNANCE_LOOKBACK_DAYS == _GOVERNANCE_LOOKBACK_DAYS
+def test_scan_query_window_matches_the_analysis_assembler_window():
+    """조회창이 어긋나면 같은 DART 결정을 두 창으로 읽는다(SSOT 드리프트 락) — 분석은 Rust 조립기
+    ``stock-analysis company-kr``(``company_kr/governance.rs`` ``WINDOW_DAYS``)."""
+    source = (Path(__file__).resolve().parents[2] / "rust" / "stock-analysis" / "src" / "company_kr"
+              / "governance.rs").read_text(encoding="utf-8")
+    assert f"pub const WINDOW_DAYS: i32 = {DEFAULT_GOVERNANCE_LOOKBACK_DAYS};" in source
 
 
 def test_title_prefilter_picks_only_the_endpoints_the_titles_indicate():
