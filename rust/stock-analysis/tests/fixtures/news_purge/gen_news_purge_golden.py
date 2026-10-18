@@ -8,8 +8,14 @@ writes them (``json.dumps(..., ensure_ascii=False, indent=2) + "\\n"``, one of t
 line ends of a document imported from an old Windows file), each with its ``analysis_id`` from
 ``stockbot.analysis.build_company_analysis.content_analysis_id`` — the producer's own function —
 and, for the ones in scope, the document the purge must produce: the ``naver_news_search`` items
-removed from ``news``, the marker appended to ``missing_capabilities``, ``analysis_id`` recomputed
-by the same function, LF text. Rust replays it (`tests/news_purge.rs`): a serializer or id-rule
+removed from ``news``, the per-article ids of that source removed from ``evidence`` (the key gone
+when none is left, as ``SourceEvidence.to_dict`` writes it), a KR ``news_activity`` block removed
+(the key gone, as ``CompanyAnalysis.to_dict`` writes an absent one), the marker appended to
+``missing_capabilities`` (``count=<news items>``, and ``fields=<name>.<n>,...`` when more than
+``news`` went), ``analysis_id`` recomputed by the same function, LF text. Two documents are of the
+installed release's kinds: one a Rust KR producer writes (``news_activity`` and its evidence, no
+article) and one the release-base purge already ran over (``news`` empty, its marker, the
+per-article ids still in ``evidence``). Rust replays it (`tests/news_purge.rs`): a serializer or id-rule
 difference on either side fails it. The values exercise what Python's ``json.dumps`` writes that a
 generic serializer would write differently (``1e-05``, ``1e+16``, ``-0.0``, a 30-digit integer,
 escapes, U+2028, key order by code point).
@@ -26,6 +32,8 @@ from stockbot.analysis.build_company_analysis import content_analysis_id
 SOURCE = "naver_news_search"
 RULE = "NAVER_K1_21D"
 AT = "2026-10-18T11:00:00Z"
+#: The release-base purge's earlier pass over document G.
+AT_OLD = "2026-10-18T09:00:00Z"
 OUT = Path(__file__).with_name("news_purge_golden.json")
 
 
@@ -39,15 +47,39 @@ def news_item(symbol: str, n: int, source: str = SOURCE) -> dict:
             "source_revision": f"{prefix}_{digest}"}
 
 
+def kr_activity(symbol: str, pit: str) -> tuple[dict, list[dict]]:
+    """A Rust KR producer's ``news_activity`` (``crate::news_activity``) and its evidence section."""
+    revision = "kr_news_activity_" + hashlib.sha256(symbol.encode()).hexdigest()[:24]
+    item = lambda n, tone, terms: {"id": f"naver_{hashlib.sha256(f'{symbol}{n}'.encode()).hexdigest()[:24]}",  # noqa: E731
+                                   "tone": tone, "terms": terms}
+    activity = {
+        "as_of": pit, "source_revision": revision, "tone_rule": "news_tone.v1",
+        "window_start": "2026-07-08", "window_end": "2026-09-09",
+        "daily_counts": [{"date": "2026-09-08", "items": 2, "good": 1, "bad": 0, "neutral": 1},
+                         {"date": "2026-09-09", "items": 1, "good": None, "bad": None, "neutral": None}],
+        "recent_days": 3, "base_days": 60, "recent_items": 3, "recent_good": 1, "recent_bad": 0,
+        "recent_neutral": 1, "base_items": None, "base_good": None, "base_bad": None, "base_neutral": None,
+        "tone": "GOOD", "blank_reason": "HISTORY_SHORT",
+        "items": [item(1, "GOOD", ["수주"]), item(2, "NEUTRAL", [])],
+        "sources": ["scrin_news", "company_news"],
+    }
+    sections = [{"source": "scrin_news", "section": "news", "revision": revision, "as_of": pit,
+                 "health": "LIVE", "coverage": 0.05, "blank_reason": "합성 — 국장 뉴스 기사는 저장 문서에 두지 않음",
+                 "member_revisions": [revision]}]
+    return activity, sections
+
+
 def document(symbol: str, pit: str, news: list[dict], *, revision: str = "company_analysis:synthetic.v1",
-             missing: tuple[str, ...] = ("consensus",), bogus_id: bool = False) -> dict:
+             missing: tuple[str, ...] = ("consensus",), bogus_id: bool = False,
+             news_activity: dict | None = None, sections: list[dict] | None = None) -> dict:
     naver = [item["source_revision"] for item in news if item["source"] == SOURCE]
     other = [item["source_revision"] for item in news if item["source"] != SOURCE]
-    sections = [{"source": SOURCE, "section": "news", "revision": "naver_news_manifest_" + "0" * 24,
-                 "member_revisions": naver, "as_of": pit, "health": "LIVE", "coverage": 1.0}]
-    if other:
-        sections.append({"source": "synthetic_wire", "section": "news", "revision": "synthetic_wire_manifest",
-                         "member_revisions": other, "as_of": pit, "health": "LIVE", "coverage": 1.0})
+    if sections is None:
+        sections = [{"source": SOURCE, "section": "news", "revision": "naver_news_manifest_" + "0" * 24,
+                     "member_revisions": naver, "as_of": pit, "health": "LIVE", "coverage": 1.0}]
+        if other:
+            sections.append({"source": "synthetic_wire", "section": "news", "revision": "synthetic_wire_manifest",
+                             "member_revisions": other, "as_of": pit, "health": "LIVE", "coverage": 1.0})
     content = {
         "revision": revision,
         "pit_cutoff": pit,
@@ -73,6 +105,12 @@ def document(symbol: str, pit: str, news: list[dict], *, revision: str = "compan
         },
         "missing_capabilities": list(missing),
     }
+    if news_activity is not None:
+        # Where the Rust KR producer sets it: right after `news`.
+        content = dict(
+            pair for key, value in content.items()
+            for pair in ([(key, value), ("news_activity", news_activity)] if key == "news" else [(key, value)])
+        )
     analysis_id = "analysis_" + "f" * 24 if bogus_id else content_analysis_id(content)
     return {"schema_version": "company_analysis.v1", "analysis_id": analysis_id, **content}
 
@@ -82,14 +120,43 @@ def text_of(doc: dict, crlf: bool = False) -> str:
     return text.replace("\n", "\r\n") if crlf else text
 
 
-def purged(doc: dict) -> tuple[dict, int]:
+def readdress(new: dict) -> dict:
+    body = {k: v for k, v in new.items() if k not in ("schema_version", "analysis_id")}
+    new["analysis_id"] = content_analysis_id(body)
+    return new
+
+
+def release_purged(doc: dict, at: str) -> dict:
+    """The release-base purge (wk/k1-purge): `news` items only, the evidence ids left."""
     new = copy.deepcopy(doc)
     items = [item for item in doc["news"] if item.get("source") == SOURCE]
     new["news"] = [item for item in doc["news"] if item.get("source") != SOURCE]
-    new["missing_capabilities"] = [*doc["missing_capabilities"], f"news_purged:{RULE}:count={len(items)}:at={AT}"]
-    body = {k: v for k, v in new.items() if k not in ("schema_version", "analysis_id")}
-    new["analysis_id"] = content_analysis_id(body)
-    return new, len(items)
+    new["missing_capabilities"] = [*doc["missing_capabilities"], f"news_purged:{RULE}:count={len(items)}:at={at}"]
+    return readdress(new)
+
+
+def purged(doc: dict) -> tuple[dict, int, int, int | None]:
+    """This base's purge: `news` items, the source's per-article evidence ids, a KR `news_activity`."""
+    new = copy.deepcopy(doc)
+    items = [item for item in doc["news"] if item.get("source") == SOURCE]
+    new["news"] = [item for item in doc["news"] if item.get("source") != SOURCE]
+    members = 0
+    for section in new["evidence"]["sections"]:
+        if section.get("source") == SOURCE and section.get("member_revisions"):
+            members += len(section["member_revisions"])
+            del section["member_revisions"]
+    activity = None
+    if new["identity"]["market"] == "KR" and new.get("news_activity") is not None:
+        activity = len(new["news_activity"].get("items") or [])
+        del new["news_activity"]
+    if members == 0 and activity is None:
+        marker = f"news_purged:{RULE}:count={len(items)}:at={AT}"
+    else:
+        fields = ([f"news.{len(items)}"] if items else []) + ([f"evidence_members.{members}"] if members else []) + (
+            [f"news_activity.{activity}"] if activity is not None else [])
+        marker = f"news_purged:{RULE}:count={len(items)}:fields={','.join(fields)}:at={AT}"
+    new["missing_capabilities"] = [*doc["missing_capabilities"], marker]
+    return readdress(new), len(items), members, activity
 
 
 def main() -> int:
@@ -107,14 +174,22 @@ def main() -> int:
         ("D", document("900004", "2026-09-01T06:30:00+00:00", [news_item("900004", n) for n in range(5)]), True, True),
         # Its analysis_id is not the content address: refused, never rewritten.
         ("E", document("900005", "2026-08-05T06:30:00+00:00", [news_item("900005", 1)], bogus_id=True), False, True),
+        # What the Rust KR producer stores: no article, the activity block and its evidence.
+        ("F", document("900006", "2026-09-10T06:30:00+00:00", [],
+                       news_activity=kr_activity("900006", "2026-09-10T06:30:00+00:00")[0],
+                       sections=kr_activity("900006", "2026-09-10T06:30:00+00:00")[1]), False, True),
+        # Already purged by the release base: `news` empty, its marker, the evidence ids kept.
+        ("G", release_purged(document("900007", "2026-08-12T06:30:00+00:00",
+                                      [news_item("900007", n) for n in range(2)]), AT_OLD), False, True),
     ]
-    out = {"schema": "news_purge_golden.v1", "rule": RULE, "source": SOURCE, "at": AT, "docs": []}
+    out = {"schema": "news_purge_golden.v2", "rule": RULE, "source": SOURCE, "at": AT, "docs": []}
     for name, doc, crlf, scope in cases:
         entry = {"name": name, "symbol": doc["identity"]["symbol"], "pit_cutoff": doc["pit_cutoff"],
                  "stored_text": text_of(doc, crlf), "analysis_id": doc["analysis_id"], "in_scope": scope}
         if scope and name != "E":
-            new, items = purged(doc)
-            entry.update(expected_text=text_of(new), expected_analysis_id=new["analysis_id"], expected_items=items)
+            new, items, members, activity = purged(doc)
+            entry.update(expected_text=text_of(new), expected_analysis_id=new["analysis_id"], expected_items=items,
+                         expected_members=members, expected_activity=activity)
         out["docs"].append(entry)
     OUT.write_text(json.dumps(out, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
     print(f"wrote {OUT} ({len(out['docs'])} documents)")
