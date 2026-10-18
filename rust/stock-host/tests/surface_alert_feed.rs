@@ -18,8 +18,9 @@
 //!   of the open US candidate `MSFT` (④);
 //! * the lake's news list (`company_news::commit`): two KR reads of `035720` — the first lists a
 //!   중립 headline, the second two 악재 ones — so its news verdict moves 중립 → 악재 at the second
-//!   read (④ `NEWS_TONE`); the open candidate `000660` has no news read (named in the
-//!   `company_news` line, no verdict); US has no news list (`MISSING`);
+//!   read (④ `NEWS_TONE`); one read of the held `005930` listing a 악재 headline — its first
+//!   verdict is 악재 (② `HELD_NEWS_TONE`, information only); the open candidate `000660` has no
+//!   news read (named in the `company_news` line, no verdict); US has no news list (`MISSING`);
 //! * the collector's KR earnings calendar with `005930` tomorrow (② D-1); the runtime's own
 //!   heartbeat.
 //!
@@ -171,7 +172,8 @@ fn shadow_config(dir: &Path) -> PathBuf {
 }
 
 /// The lake's KR news list under `<root>/data/lake/analysis`, through its own writer: 035720 read
-/// on Seoul 2023-11-14 (a 중립 headline of 11-12) and 2023-11-15 (two 악재 headlines of 11-14).
+/// on Seoul 2023-11-14 (a 중립 headline of 11-12) and 2023-11-15 (two 악재 headlines of 11-14); the
+/// held 005930 read once on 2023-11-15 (a 악재 headline of 11-14).
 fn news(root: &Path) {
     use chrono::NaiveDate;
     use stock_analysis::company_news::{self, OK};
@@ -233,6 +235,29 @@ fn news(root: &Path) {
             second,
         ),
         read(15, 2, second),
+        // The held 005930: one read, one 악재 headline (2023-11-14 11:00 Seoul).
+        company_news::naver_item(
+            "005930",
+            "KR:005930",
+            "삼성전자",
+            "Tue, 14 Nov 2023 11:00:00 +0900",
+            BASE_NS - 20 * HOUR - 13 * 60_000_000_000 - 20_000_000_000,
+            "삼성전자 급락…투심 위축",
+            "",
+            "https://news.example/4",
+            second,
+            second,
+        ),
+        company_news::naver_read_row(
+            "005930",
+            Some("KR:005930"),
+            Some("삼성전자"),
+            NaiveDate::from_ymd_opt(2023, 11, 15).unwrap(),
+            Some(1),
+            OK,
+            second,
+            second,
+        ),
     ];
     company_news::commit(&lake, rows).unwrap();
 }
@@ -657,6 +682,7 @@ fn golden_alert_feed_both_markets() {
         ("PROTECTIVE_SELL_PLACED", 1),
         ("TP1_HALF_STOP_SET", 1),
         ("ADVERSE_FILING", 1),
+        ("HELD_NEWS_TONE", 1),
         ("EARNINGS_D1", 1),
         ("CANDIDATE_ARMED", 1),
         ("CANDIDATE_DROPPED", 1),
@@ -717,6 +743,20 @@ fn golden_alert_feed_both_markets() {
     );
     assert_eq!(moved["at_basis"], "NEWS_READ");
     assert_eq!(moved["state"], "BAD@2023-11-15");
+    // The held 005930's first verdict is 악재: ② (information only — the sentence says the runner
+    // does not act on it), never also ④.
+    let held_news = kr["data"]["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["kind"] == "HELD_NEWS_TONE")
+        .unwrap();
+    assert_eq!(held_news["symbol"], "005930");
+    assert_eq!(
+        held_news["members"][0]["text"],
+        "뉴스 악재 — 최근 3일 호재 0 · 악재 1 · 중립 0 · 참고 정보(러너 판단 · 주문과 무관)",
+        "{held_news}"
+    );
     // The harness places no bid (the minimal deployment has no quote tolerance and no collector
     // cache): the near-stop line says why, nothing is near.
     let source = |feed: &Value, name: &str| {

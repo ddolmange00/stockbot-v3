@@ -3590,6 +3590,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     PYRAMID_ADD: '불타기',
     ADVERSE_ACTION: '악재 공시 대응',
     ADVERSE_FILING: '악재 공시',
+    HELD_NEWS_TONE: '보유 종목 뉴스 판정 바뀜(참고 정보 — 러너 판단 · 주문과 무관)',
     EARNINGS_D1: '실적일 하루 전',
     LOT_REBASED: '자본 변동 반영',
     SELL_FILLED: '매도 체결',

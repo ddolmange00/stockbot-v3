@@ -100,8 +100,8 @@ describe('그리기 보조(판정 없음)', () => {
     expect(merged.map((g) => g.tier)).toEqual([...merged.map((g) => g.tier)].sort((a, b) => a - b));
     const totals = tierTotals([kr, us]);
     for (const t of ALERT_TIERS) expect(totals[t], t).toBe(kr.counts[t].groups + us.counts[t].groups);
-    // ④ = 국장 공시 둘 · 국장 뉴스 판정 하나(035720 중립 → 악재) · 미장 공시 하나.
-    expect(totals).toEqual({ HOLDING_PROTECTION: 2, HOLDING_EVENT: 4, CANDIDATE: 4, INTEREST: 4 });
+    // ② 에 보유 005930 뉴스 판정(첫 판정 악재) · ④ = 국장 공시 둘 · 국장 뉴스 판정 하나(035720 중립 → 악재) · 미장 공시 하나.
+    expect(totals).toEqual({ HOLDING_PROTECTION: 2, HOLDING_EVENT: 5, CANDIDATE: 4, INTEREST: 4 });
   });
 
   it('종 숫자 = 마지막으로 본 시각 뒤의 묶음 — 기준점이 없으면 0(부팅 때 울리지 않음)', () => {
@@ -114,7 +114,7 @@ describe('그리기 보조(판정 없음)', () => {
     const seen = before.sort().at(-1) ?? null;
     expect(unseenCount(merged, seen)).toBe(merged.filter((g) => !g.muted && g.last_at !== null && seen !== null && g.last_at > seen).length);
     expect(unseenCount(merged, seen)).toBeGreaterThan(0);
-    expect(merged.filter(notifies).map((g) => g.tier_code)).toEqual(['HOLDING_PROTECTION', 'HOLDING_PROTECTION', 'HOLDING_EVENT', 'HOLDING_EVENT', 'HOLDING_EVENT', 'HOLDING_EVENT']);
+    expect(merged.filter(notifies).map((g) => g.tier_code)).toEqual(['HOLDING_PROTECTION', 'HOLDING_PROTECTION', 'HOLDING_EVENT', 'HOLDING_EVENT', 'HOLDING_EVENT', 'HOLDING_EVENT', 'HOLDING_EVENT']);
   });
 
   it('공백 줄 = 같은 코드는 한 줄(두 시장), 미장만의 것은 미장', () => {
