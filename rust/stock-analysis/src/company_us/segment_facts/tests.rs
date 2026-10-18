@@ -35,10 +35,20 @@ fn decode(
     (value.map(|v| COMPACT.text(&PyValue::Float(v))), reason)
 }
 
+/// (text, scale, sign, format, the value as Python prints it, the reason).
+type DecodeCase = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    Option<&'static str>,
+);
+
 /// `tests/unit/test_sec_research.py`'s cases, the signed zeros and the 28-digit context.
 #[test]
 fn numbers_decode_as_python() {
-    let cases: [(&str, &str, &str, &str, Option<&str>, Option<&str>); 14] = [
+    let cases: [DecodeCase; 14] = [
         (
             "1.234,56",
             "3",

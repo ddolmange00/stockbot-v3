@@ -29,10 +29,17 @@
 //!   most; LIVE (BROKEN when every listed document failed); `coverage` = documents read /
 //!   [`FILING_LIMIT`]; `revision` = `sec_segment_v2_` + sha256 of the CIK, the failures, the
 //!   documents' sha256, each filing's `accession|accepted_at|url` and each record's sorted JSON.
-//! * Assumptions of the port (module doc of [`crate::ixbrl::html`]): names lower-cased with
-//!   `str::to_lowercase` (Python `casefold` differs only outside ASCII), the entity identifier's
-//!   digits ASCII (`str.isdigit` also takes other scripts' digits), a number of more than 28
-//!   significant digits rounded half-even to 28 as Python's default decimal context does.
+//! * Intentional divergence from the Python producer (lead decision 2026-10-18): a currency unit
+//!   is a measure in [`ISO4217_NAMESPACE`] exactly — the rule the Rust contract validator applies.
+//!   The Python `re.fullmatch(r"\{http://www.xbrl.org/2003/iso4217\}[A-Z]{3}", …)` leaves its dots
+//!   unescaped, so it also takes `{http://www-xbrl-org/2003/iso4217}JPY`; here that unit is
+//!   `UNRESOLVED_OR_COMPOUND_UNIT` (`gen_segment_facts.py` runs the Python with the exact rule and
+//!   marks the cases it changes, `ISO4217_EXACT_NAMESPACE`).
+//! * Names, concepts, axes, `nil` and transformation prefixes fold as Python folds them
+//!   ([`crate::ixbrl::html::casefold`] = `str.casefold`).
+//! * Assumptions of the port: the entity identifier's digits ASCII (`str.isdigit` also takes
+//!   other scripts' digits); a number of more than 28 significant digits rounded half-even to 28
+//!   as Python's default decimal context does.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
@@ -41,7 +48,7 @@ use chrono::NaiveDate;
 use regex::Regex;
 use sha2::{Digest, Sha256};
 
-use crate::ixbrl::html::Raised;
+use crate::ixbrl::html::{Raised, casefold};
 use crate::ixbrl::inline::{Context, Fact, Scope, scan};
 use crate::py_compat::{PyDict, PyValue, is_py_space, isoformat_utc};
 use crate::sec_filings::FilingRow;
@@ -96,9 +103,8 @@ static COMMA_LATER: LazyLock<Regex> =
     LazyLock::new(|| re(r"\A[0-9. \x{a0}]*(?:,[0-9 \x{a0}]+)?\z"));
 static PLAIN: LazyLock<Regex> = LazyLock::new(|| re(r"\A[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)\z"));
 static SCALE: LazyLock<Regex> = LazyLock::new(|| re(r"\A[+-]?[0-9]{1,4}\z"));
-/// `\{http://www.xbrl.org/2003/iso4217\}[A-Z]{3}` — the dots are Python's wildcards too.
-static ISO4217: LazyLock<Regex> =
-    LazyLock::new(|| re(r"\A\{http://www.xbrl.org/2003/iso4217\}[A-Z]{3}\z"));
+/// The ISO 4217 namespace, exactly (module doc: the intentional divergence).
+pub const ISO4217_NAMESPACE: &str = "{http://www.xbrl.org/2003/iso4217}";
 
 // ── inputs ──────────────────────────────────────────────────────────────────────────────────
 
@@ -358,9 +364,7 @@ pub fn decode_inline_number(
     let mut text = text.trim_matches(' ').to_string();
     if !format_name.is_empty() {
         let mode = format_name.split_once(':').and_then(|(prefix, local)| {
-            let namespace = namespaces
-                .get(&prefix.to_lowercase())
-                .map_or("", String::as_str);
+            let namespace = namespaces.get(&casefold(prefix)).map_or("", String::as_str);
             transform(namespace, local).map(|dot| (dot, namespace.ends_with("/2015-02-26")))
         });
         let Some((dot, v2015)) = mode else {
@@ -423,7 +427,11 @@ pub fn decode_inline_number(
 
 /// The unit a measure names (`USD`, `shares`, `pure`), when it is one the evidence takes.
 fn resolved_unit(measure: &str) -> Option<String> {
-    let supported = ISO4217.is_match(measure)
+    // The validator's `supported_unit` (`score_formulas::contract::us_research`).
+    let currency = measure
+        .strip_prefix(ISO4217_NAMESPACE)
+        .is_some_and(|code| code.len() == 3 && code.bytes().all(|b| b.is_ascii_uppercase()));
+    let supported = currency
         || matches!(
             measure,
             "{http://www.xbrl.org/2003/instance}shares" | "{http://www.xbrl.org/2003/instance}pure"
@@ -476,7 +484,7 @@ pub fn extract(document: &Document, filing: &Filing) -> std::result::Result<Vec<
     let mut rows: Vec<Row> = Vec::new();
     for fact in facts {
         let concept = fact.attr("name").unwrap_or("");
-        let lowered = concept.to_lowercase();
+        let lowered = casefold(concept);
         if !CONCEPT_WORDS.iter().any(|word| lowered.contains(word)) {
             continue;
         }
@@ -489,7 +497,7 @@ pub fn extract(document: &Document, filing: &Filing) -> std::result::Result<Vec<
             .filter(|axis| !axis.is_empty())
             .collect();
         let on_axis = axes.iter().any(|axis| {
-            let axis = axis.to_lowercase();
+            let axis = casefold(axis);
             AXIS_WORDS.iter().any(|word| axis.contains(word))
         });
         if !on_axis {
@@ -524,7 +532,7 @@ pub fn extract(document: &Document, filing: &Filing) -> std::result::Result<Vec<
             continue;
         }
         let nil = fact.attrs.iter().any(|(key, item)| {
-            key.ends_with(":nil") && matches!(item.to_lowercase().as_str(), "true" | "1")
+            key.ends_with(":nil") && matches!(casefold(item).as_str(), "true" | "1")
         });
         let format = fact.attr("format");
         let (value, decoded_reason) = decode_inline_number(
