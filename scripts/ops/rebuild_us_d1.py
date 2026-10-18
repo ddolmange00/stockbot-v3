@@ -404,7 +404,11 @@ def run_probe(ctx: Context) -> int:
         return EXIT_USAGE
     http = ctx.client or httpx.Client()
     try:
-        kis = ctx.kis(creds[1], http)
+        try:
+            kis = ctx.kis(creds[1], http)
+        except ProviderError as exc:
+            ctx.log(f"probe 자격: {exc}")
+            return EXIT_USAGE
         provider = lane_provider(kis, args.probe_symbol, args.probe_excd, ctx.now_ns)
         started = time.monotonic()
         try:
@@ -629,7 +633,15 @@ def run_fetch(ctx: Context) -> int:
     clients: dict[int, tuple[httpx.Client, KisQuoteClient]] = {}
     for slot, credentials in creds.items():
         http = ctx.client or httpx.Client()
-        clients[slot] = (http, ctx.kis(credentials, http))
+        try:
+            clients[slot] = (http, ctx.kis(credentials, http))
+        except ProviderError as exc:
+            if ctx.client is None:
+                http.close()
+                for owned, _kis in clients.values():
+                    owned.close()
+            ctx.log(f"fetch 자격(슬롯 {slot}): {exc}")
+            return EXIT_USAGE
     ctx.log(f"fetch: 키 슬롯 {sorted(clients)}")
 
     def flush(slot: int) -> None:
@@ -716,7 +728,8 @@ def run_fetch(ctx: Context) -> int:
         1
         for symbol, status in progress.items()
         if status.startswith("ok:")
-        and status.rsplit(":", 1)[-1] > plan["instruments"][symbol]["first"]
+        # 다시 돌린 plan 에서 빠진 종목(이미 전환됨)도 진행에는 남아 있다.
+        and status.rsplit(":", 1)[-1] > (plan["instruments"].get(symbol) or {}).get("first", "~")
     )
     ctx.log(
         "fetch done "
@@ -1064,6 +1077,7 @@ def write_lanes(
             ("instrument_id", pa.string()), ("verdict", pa.string()), ("reasons", pa.string()),
             ("yahoo_sessions", pa.int64()), ("yahoo_in_span", pa.int64()), ("outside_span", pa.int64()),
             ("shared", pa.int64()), ("no_trade_covered", pa.int64()), ("missing", pa.int64()),
+            ("gained_bars", pa.int64()), ("tol_median", pa.float64()),
             ("span_first", pa.string()), ("span_last", pa.string()), ("classes", pa.string()),
             ("bar_value_sessions", pa.int64()), ("level_change_window", pa.float64()),
             ("level_change_all", pa.float64()), ("turnover_gained", pa.int64()),
@@ -1151,7 +1165,11 @@ def run_confirm(ctx: Context) -> int:
     checked = at.strftime("%Y-%m-%dT%H:%MZ")
     today = at.astimezone(TZ).date()
     try:
-        kis = ctx.kis(creds[1], http)
+        try:
+            kis = ctx.kis(creds[1], http)
+        except ProviderError as exc:
+            ctx.log(f"confirm 자격: {exc}")
+            return EXIT_USAGE
         # 뜻 확인: 알려진 분할이 KIS 수정가/원가 비에 그 계수로 보여야 한다.
         symbol, excd, ex, num, den = SEMANTICS_CASE
         provider = lane_provider(kis, symbol, excd, ctx.now_ns)

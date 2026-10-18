@@ -230,3 +230,13 @@ def test_a_break_the_current_lane_already_marks_is_removed_by_the_switch() -> No
                       pending=frozenset({DAYS[30]}))  # fmt: skip
     r = p.compare_lane("PSHG", a_view=a_view, a_stored=a_stored, b_view=b_marked, b_stored=b)
     assert r.verdict == p.FAIL
+
+
+def test_bars_today_read_as_no_trade_are_counted_as_gained() -> None:
+    # A 에서 빠진 세션(Yahoo 행 거래량이 0 으로 반올림돼 규칙 6 이 뺐다)에 B 는 봉이 있다 — 전환 뒤 독자가 얻는 봉.
+    a_days = [d for i, d in enumerate(DAYS) if i != 20]
+    a_close = [c for i, c in enumerate(RAW) if i != 20]
+    r = run(a_close, RAW, a_days=a_days, b_days=DAYS)
+    assert r.verdict == p.PASS and r.gained_bars == 1
+    assert r.tol_median == pytest.approx(p.tolerance(RAW[0], RAW[1], RAW[0], RAW[1]), rel=0.2)
+    assert p.summarize([r])["pass_gained_bars"] == 1

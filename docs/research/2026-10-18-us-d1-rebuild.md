@@ -155,6 +155,8 @@ A capital action inside the shared range moves only `mB`: on `A` the view undoes
   - `level_change_all`: the same over every shared session.
   - `turnover_gained`: sessions that gain a traded value (`DEGRADED` to `HEALTHY` rows, which `healthy_fact` gates read).
   - `volume_ratio_median` of `B` over `A`.
+  - `gained_bars`: sessions in `B`'s span where `B` has a bar and today's view has none. These are mostly Yahoo rows whose split-adjusted volume rounded to 0, which rule 6 reads as no trade (2,618 such rows in 2016-09 alone). The commit replaces those keys too, so readers gain those bars.
+  - `tol_median`: the median step tolerance. A lane of a few-cent prices gets a tolerance of 10 % or more from Yahoo's half cent, so its `PASS` says little. Read the two together.
   - Cuts and pending flags added or removed in `B`'s span.
   - `seam_now` vs `seam_raw`: the view return across the lane's current Yahoo-to-raw seam, against the stored raw-to-raw return the switched lane will have there (before any factor at the seam session). The 2026-10-11 seam audit found breaks the view introduces at Yahoo seams; the switch removes them.
 - **Outputs** under `data/state/us_d1_rebuild/parity/<T>/`:

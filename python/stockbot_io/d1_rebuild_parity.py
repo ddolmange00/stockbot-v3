@@ -144,6 +144,11 @@ class LaneResult:
     shared: int = 0
     no_trade_covered: int = 0
     missing: int = 0
+    #: B 범위 안에서 B 에는 봉이 있고 A 에는 없는 세션 — 지금은 체결 없음으로 읽히는 Yahoo 행(분할 조정으로 반올림된
+    #: 거래량 0, 규칙 6)이 전환 뒤 KIS 봉이 된다. 매매 입력의 변화라 센다.
+    gained_bars: int = 0
+    #: 겹친 걸음의 허용 중앙값 — 크면(원가 몇 센트의 lane) 이 대조가 볼 수 있는 것이 적다.
+    tol_median: float | None = None
     span_first: str | None = None
     span_last: str | None = None
     classes: dict[str, int] = field(default_factory=dict)
@@ -253,6 +258,7 @@ def compare_lane(
     out.shared = len(shared)
     out.no_trade_covered = sum(1 for d in in_span if d not in b_at and d in no_trade)
     out.missing = out.yahoo_in_span - out.shared - out.no_trade_covered
+    out.gained_bars = sum(1 for d in b_view.days if first <= d <= last and d not in a_at)
 
     # 걸음.
     raw_steps: list[tuple[int, float, float, float, float]] = []  # (k, s, mA, mB, tol)
@@ -277,6 +283,8 @@ def compare_lane(
             hint=simple_ratio(1 / s) if cls == LEDGER_GAP else None,
         )  # fmt: skip
 
+    tolerances = [step[4] for step in raw_steps if math.isfinite(step[1])]
+    out.tol_median = median(tolerances) if tolerances else None
     classes: dict[str, int] = {}
     bar_sessions: set[str] = set()
     i = 0
@@ -417,7 +425,7 @@ def summarize(results: Iterable[LaneResult]) -> dict[str, Any]:
     reasons: dict[str, int] = {}
     window: list[float] = []
     whole: list[float] = []
-    shared = missing = outside = turnover = 0
+    shared = missing = outside = turnover = gained = 0
     for r in results:
         verdicts[r.verdict] = verdicts.get(r.verdict, 0) + 1
         for c, n in r.classes.items():
@@ -430,6 +438,7 @@ def summarize(results: Iterable[LaneResult]) -> dict[str, Any]:
         outside += r.outside_span
         if r.verdict == PASS:
             turnover += r.turnover_gained
+            gained += r.gained_bars
             if r.level_change_window is not None:
                 window.append(r.level_change_window)
             if r.level_change_all is not None:
@@ -458,6 +467,7 @@ def summarize(results: Iterable[LaneResult]) -> dict[str, Any]:
         "missing_sessions": missing,
         "outside_span_sessions": outside,
         "pass_turnover_gained": turnover,
+        "pass_gained_bars": gained,
         "pass_level_change_window": quantiles(window),
         "pass_level_change_all": quantiles(whole),
     }

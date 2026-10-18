@@ -379,6 +379,7 @@ def test_parity_fails_the_split_the_ledger_lacks_and_passes_the_clean_lane(world
     lanes = {r["instrument_id"]: r for r in pq.read_table(out / "lanes.parquet").to_pylist()}
     assert lanes["AAA"]["verdict"] == parity_rule.PASS, lanes["AAA"]["reasons"]
     assert lanes["AAA"]["no_trade_covered"] == 1 and lanes["AAA"]["missing"] == 0
+    assert lanes["AAA"]["gained_bars"] == 0 and lanes["AAA"]["tol_median"] < 0.003
     assert lanes["AAA"]["seam_day"] == MAY[0].strftime("%Y%m%d")
     assert lanes["AAA"]["turnover_gained"] == len(DAYS) - 1
     assert lanes["BBB"]["verdict"] == parity_rule.FAIL
