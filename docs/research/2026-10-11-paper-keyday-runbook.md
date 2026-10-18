@@ -135,7 +135,7 @@ buying_power_probe = ["005930", 262_000]
 |---|---|
 | `env_file` | 이 PC 의 env 파일은 전부 저장소 `env/` 에 있다(`deploy.toml` `collector_env_file`·`[broker_view] env_file`), 템플릿도 "env/kis-paper.env 로 복사". `env/*.env` 는 git 제외(`.gitignore:19`). `C:/stock/env/` 는 **없다** |
 | `token_cache_dir` | 서비스 상태 폴더 `C:/stock/state`(`[paths] state_dir`) 아래. 없으면 토큰을 처음 쓸 때 만든다(`rust/stock-broker-kis/src/token.rs:252-253`). `C:/stock/data/` 는 **없다** |
-| `contest_lake_root` | `deploy.toml [paths] lake_root` 와 같은 값 — 대회 목록 파티션 `relations/source=krx_index/period=2026` 이 여기 있다(§5). 예시 값 `C:/stock/data/lake/canonical` 은 **없는 폴더** → 그대로 쓰면 execd·러너가 목록을 못 읽어 모의 신규 위험이 영구 `NOT_READY`(`kis_venue.rs:2549-2555`) |
+| `contest_lake_root` | `deploy.toml [paths] lake_root` 와 같은 값 — 대회 목록 파티션 `relations/source=krx_index/period=2026` 이 여기 있다(§5) — 2026-10-18 KRX 지수 홈페이지 수집기 삭제(약관, 1fb6f5c9e): 이 파티션은 저장분만 읽고 새로 쓰지 않음(KR 지수 편입 일반 = `source=kis_master_index`). 예시 값 `C:/stock/data/lake/canonical` 은 **없는 폴더** → 그대로 쓰면 execd·러너가 목록을 못 읽어 모의 신규 위험이 영구 `NOT_READY`(`kis_venue.rs:2549-2555`) |
 | `approved_by` | 모의 예외 줄과 같은 승인자 |
 | `cost_schedule`·`cost_effective_from` | 대회 비용표 버전 문자열이 코드와 같아야 한다(`kis_venue.rs:252`). 대회 시작 10-12(§5 규정 원문) |
 | 주기 6개 | `operator.example.toml:269-274` 값 그대로(전부 `[U]` 선언값). 모의 REST 초당 1건 — 갱신 한 번 = 2호출 |
