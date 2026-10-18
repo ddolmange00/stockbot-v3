@@ -24,6 +24,8 @@ export interface LatestAlert {
   /** 알림 단계 코드(용어집 `alertTier`). */
   tier: string | null;
   at: string;
+  /** 정민님이 끈 알림(C11 끄기 원장). */
+  muted: boolean;
 }
 
 export interface Flag {
@@ -31,11 +33,12 @@ export interface Flag {
   text: string;
 }
 
-/** 현재가와 오늘 %(서버 — 직전 완료 종가 대비), 그 시각과 원천. */
+/** 현재가와 오늘 %(서버 — 직전 완료 종가 대비), 그 시각과 원천(서버 문장). */
 export interface Quote {
   price: string;
   change_pct: number | null;
   as_of: string | null;
+  /** 원천의 서버 문장(`KIS 종목 시세 스윕` · `러너 기준가`). */
   source: string;
 }
 
@@ -80,6 +83,9 @@ export interface ListRow extends Common {
   story_context: string | null;
   arm_distance_atr_ppm: number | null;
   entry: string | null;
+  /** 무효선 X(구조 바닥). */
+  structure_floor: string | null;
+  /** 하드 손절 H. */
   stop: string | null;
   entry_distance_bp: number | null;
   stop_distance_bp: number | null;
@@ -113,13 +119,25 @@ export interface ListMove {
 export interface ListsData {
   market: (typeof MARKETS)[number];
   as_of: string | null;
-  interest: { ledger: { status: (typeof LEDGER_STATUSES)[number]; blank_reason: string | null }; items: InterestRow[] };
-  watch: { items: ListRow[]; blank_reason: string | null };
-  candidate: { items: ListRow[]; blank_reason: string | null };
-  moves: ListMove[];
+  /** `items` = null 이면 그 까닭(`items_blank_reason`) — "없음"이 아니다. */
+  interest: { ledger: { status: (typeof LEDGER_STATUSES)[number]; blank_reason: string | null }; items: InterestRow[] | null; items_blank_reason: string | null };
+  watch: ListBlock;
+  candidate: ListBlock;
+  /** null = 이동 기록을 읽지 못함(`moves_blank_reason`). */
+  moves: ListMove[] | null;
+  moves_blank_reason: string | null;
+  /** 200건 넘으면 잘린 수. */
+  moves_total_count: number | null;
   gaps: { field: string; reason: string }[];
   row_defects: { table: string; key: string; reason: string }[];
   why: Readonly<Record<string, string>>;
+}
+
+/** 봇 목록 하나 — `items` = null 이면 러너 등록부를 읽지 못함(옛 판 · 원천 없음)이고 `blank_reason` 이 그 까닭. */
+export interface ListBlock {
+  count: number | null;
+  items: ListRow[] | null;
+  blank_reason: string | null;
 }
 
 export type ListsEnvelope = Envelope<typeof LISTS_SCHEMA, ListsData>;
@@ -136,8 +154,12 @@ function reasons(o: Obj): Record<string, string> {
 function alert(value: unknown, p: string): LatestAlert | null {
   if (value === null || value === undefined) return null;
   const o = obj(value, p);
-  const tier = opt(o, 'tier');
-  return { kind: str(has(o, 'kind', p), `${p}.kind`), tier: tier === null ? null : typeof tier === 'number' ? String(tier) : str(tier, `${p}.tier`), at: str(has(o, 'at', p), `${p}.at`) };
+  return {
+    kind: str(has(o, 'kind', p), `${p}.kind`),
+    tier: strOrNull(opt(o, 'tier_code'), `${p}.tier_code`),
+    at: str(has(o, 'at', p), `${p}.at`),
+    muted: opt(o, 'muted') === true,
+  };
 }
 
 function flags(value: unknown, p: string): Flag[] {
@@ -160,7 +182,9 @@ function common(o: Obj, p: string): Common {
         : (() => {
             const x = obj(q, `${p}.quote`);
             const qp = `${p}.quote`;
-            return { price: str(has(x, 'price', qp), `${qp}.price`), change_pct: numOrNull(opt(x, 'change_pct'), `${qp}.change_pct`), as_of: strOrNull(opt(x, 'as_of'), `${qp}.as_of`), source: str(has(x, 'source', qp), `${qp}.source`) };
+            const src = has(x, 'source', qp);
+            const source = typeof src === 'string' ? src : str(has(obj(src, `${qp}.source`), 'text', `${qp}.source`), `${qp}.source.text`);
+            return { price: str(has(x, 'price', qp), `${qp}.price`), change_pct: numOrNull(opt(x, 'change_pct'), `${qp}.change_pct`), as_of: strOrNull(opt(x, 'as_of'), `${qp}.as_of`), source };
           })(),
     latest_news:
       n === null
@@ -205,6 +229,7 @@ function row(value: unknown, p: string): ListRow {
     story_context: sn('story_context'),
     arm_distance_atr_ppm: nn('arm_distance_atr_ppm'),
     entry: sn('entry'),
+    structure_floor: sn('structure_floor'),
     stop: sn('stop'),
     entry_distance_bp: nn('entry_distance_bp'),
     stop_distance_bp: nn('stop_distance_bp'),
@@ -229,10 +254,31 @@ function interestRow(value: unknown, p: string): InterestRow {
   };
 }
 
-function block(o: Obj, key: 'watch' | 'candidate', path: string): { items: ListRow[]; blank_reason: string | null } {
+function block(o: Obj, key: 'watch' | 'candidate', path: string): ListBlock {
   const b = obj(has(o, key, path), `${path}.${key}`);
   const bp = `${path}.${key}`;
-  return { items: list(has(b, 'items', bp), `${bp}.items`, row), blank_reason: strOrNull(opt(b, 'blank_reason'), `${bp}.blank_reason`) };
+  const items = has(b, 'items', bp);
+  return {
+    count: numOrNull(opt(b, 'count'), `${bp}.count`),
+    items: items === null ? null : list(items, `${bp}.items`, row),
+    blank_reason: strOrNull(opt(b, 'blank_reason'), `${bp}.blank_reason`) ?? strOrNull(opt(b, 'items_blank_reason'), `${bp}.items_blank_reason`),
+  };
+}
+
+function move(m: unknown, mp: string): ListMove {
+  const x = obj(m, mp);
+  const r = has(x, 'reason', mp);
+  // 사유는 `{code, text, args}` — 문장만 쓴다(코드는 화면에 쓰지 않음).
+  const reason = typeof r === 'string' ? r : str(has(obj(r, `${mp}.reason`), 'text', `${mp}.reason`), `${mp}.reason.text`);
+  return {
+    at: str(has(x, 'at', mp), `${mp}.at`),
+    candidate_id: str(has(x, 'candidate_id', mp), `${mp}.candidate_id`),
+    symbol: str(has(x, 'symbol', mp), `${mp}.symbol`),
+    name: strOrNull(opt(x, 'name'), `${mp}.name`),
+    from_list: str(has(x, 'from_list', mp), `${mp}.from_list`),
+    to_list: str(has(x, 'to_list', mp), `${mp}.to_list`),
+    reason,
+  };
 }
 
 export function parseLists(raw: unknown): ListsEnvelope {
@@ -249,25 +295,14 @@ export function parseLists(raw: unknown): ListsEnvelope {
           status: oneOf(has(ledger, 'status', `${ip}.ledger`), `${ip}.ledger.status`, LEDGER_STATUSES),
           blank_reason: strOrNull(opt(ledger, 'blank_reason'), `${ip}.ledger.blank_reason`),
         },
-        items: list(has(interest, 'items', ip), `${ip}.items`, interestRow),
+        items: has(interest, 'items', ip) === null ? null : list(has(interest, 'items', ip), `${ip}.items`, interestRow),
+        items_blank_reason: strOrNull(opt(interest, 'items_blank_reason'), `${ip}.items_blank_reason`),
       },
       watch: block(o, 'watch', path),
       candidate: block(o, 'candidate', path),
-      moves: list(has(o, 'moves', path), `${path}.moves`, (m, mp) => {
-        const x = obj(m, mp);
-        const r = has(x, 'reason', mp);
-        // 사유는 `{code, text}` — 문장만 쓴다(코드는 화면에 쓰지 않음).
-        const reason = typeof r === 'string' ? r : str(has(obj(r, `${mp}.reason`), 'text', `${mp}.reason`), `${mp}.reason.text`);
-        return {
-          at: str(has(x, 'at', mp), `${mp}.at`),
-          candidate_id: str(has(x, 'candidate_id', mp), `${mp}.candidate_id`),
-          symbol: str(has(x, 'symbol', mp), `${mp}.symbol`),
-          name: strOrNull(opt(x, 'name'), `${mp}.name`),
-          from_list: str(has(x, 'from_list', mp), `${mp}.from_list`),
-          to_list: str(has(x, 'to_list', mp), `${mp}.to_list`),
-          reason,
-        };
-      }),
+      moves: has(o, 'moves', path) === null ? null : list(has(o, 'moves', path), `${path}.moves`, move),
+      moves_blank_reason: strOrNull(opt(o, 'moves_blank_reason'), `${path}.moves_blank_reason`),
+      moves_total_count: numOrNull(opt(o, 'moves_total_count'), `${path}.moves_total_count`),
       gaps: opt(o, 'gaps') === null ? [] : list(opt(o, 'gaps'), `${path}.gaps`, (g, gp) => {
         const x = obj(g, gp);
         return { field: str(has(x, 'field', gp), `${gp}.field`), reason: str(has(x, 'reason', gp), `${gp}.reason`) };

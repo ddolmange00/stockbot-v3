@@ -30,6 +30,8 @@
 
   const d = $derived(listsQuery.env[st.market]?.data ?? null);
   const items = $derived(d?.interest.items ?? []);
+  /** 관심 행을 서버가 싣지 못한 까닭(원장은 읽었으나 행을 꾸리지 못함) — null 이면 행이 있다. */
+  const itemsWhy = $derived(d && d.interest.items === null ? (d.interest.items_blank_reason ?? '관심 행을 꾸리지 못함 — 서버가 사유를 싣지 않음') : null);
   const ON_LABEL: Readonly<Record<string, string>> = { WATCH: '워치', CANDIDATE: '후보', HELD: '보유' };
   const stamp = (iso: string | null) => (iso ? kstStamp(iso, now.minute) : '—');
 
@@ -69,6 +71,8 @@
   <Section id="ls-interest" title="관심" meta={{ tone: d.interest.ledger.status === 'UNREADABLE' ? 'warn' : 'muted', text: d.interest.ledger.status === 'UNREADABLE' ? '관심 기록을 읽지 못함' : `${items.length}종목` }}>
     {#if d.interest.ledger.status === 'UNREADABLE'}
       <p class="warn">관심 기록을 읽지 못해 목록을 그리지 않음 — {d.interest.ledger.blank_reason ?? '서버가 사유를 싣지 않음'}</p>
+    {:else if itemsWhy}
+      <p class="warn">{itemsWhy}</p>
     {:else if items.length === 0}
       <p class="blank">{d.interest.ledger.blank_reason ?? '관심에 넣은 종목 없음 — 종목분석 머리의 ♥ 로 넣는다'}</p>
     {:else}
@@ -89,7 +93,7 @@
               <button type="button" class="link" onclick={() => router.navigate(analysisPath(st.market, r.symbol))}>{r.name ?? r.symbol}</button>
               <span class="dim">{r.symbol}</span>
               {#each r.flags as f (f.code)}<span class="flag">{f.text}</span>{/each}
-              {#if r.latest_alert}<span class="alert" use:tip={stamp(r.latest_alert.at)}>● {say('alertKind', r.latest_alert.kind, '알림')}</span>{/if}
+              {#if r.latest_alert}<span class="alert" class:muted={r.latest_alert.muted} use:tip={`${stamp(r.latest_alert.at)}${r.latest_alert.muted ? ' · 끈 알림' : ''}`}>● {say('alertKind', r.latest_alert.kind, '알림')}</span>{/if}
               {#if r.note}<span class="note">{r.note}</span>{/if}
             </span>
             <span class="num tnum" role="cell" use:tip={r.why.quote ?? null}>
@@ -151,6 +155,10 @@
   .alert {
     color: var(--ink3);
     font-size: var(--fs-12);
+  }
+
+  .alert.muted {
+    opacity: 0.6;
   }
 
   .flag,

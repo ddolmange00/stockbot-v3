@@ -24,12 +24,12 @@
   const env = $derived(listsQuery.env[st.market]);
   const d = $derived(env?.data ?? null);
   const block = $derived(d ? (kind === 'WATCH' ? d.watch : d.candidate) : null);
-  const dropped = $derived(d && block ? droppedToday(d.moves, kind, block.items) : []);
+  const dropped = $derived(d && block?.items ? droppedToday(d.moves ?? [], kind, block.items) : []);
   const title = $derived(kind === 'WATCH' ? '워치' : '오늘 후보');
 
   // 보이는 종목을 수집기가 오늘 분봉으로 받게 알린다(수요 알림만 — 판정 · 주문과 무관, 관심 탭과 같은 길).
   $effect(() => {
-    const rows = block?.items;
+    const rows = block?.items ?? null;
     if (!rows?.length) return;
     return exposeLive('LIST', rows.map((r) => ({ market: st.market, symbol: r.symbol })));
   });
@@ -55,12 +55,15 @@
 {:else if !d || !block}
   <SkLines lines={8} />
 {:else}
-  <Section id="ls-{kind.toLowerCase()}" title={title} meta={{ tone: 'muted', text: `${block.items.length}행${dropped.length ? ` · 오늘 빠짐 ${dropped.length}` : ''}` }}>
-    {#if block.items.length === 0 && dropped.length === 0}
+  <Section id="ls-{kind.toLowerCase()}" title={title} meta={block.items === null ? { tone: 'warn', text: '러너 목록을 읽지 못함' } : { tone: 'muted', text: `${block.items.length}행${dropped.length ? ` · 오늘 빠짐 ${dropped.length}` : ''}` }}>
+    {#if block.items === null}
+      <p class="warn">{block.blank_reason ?? '러너 목록을 읽지 못함 — 서버가 사유를 싣지 않음'}</p>
+    {:else if block.items.length === 0 && dropped.length === 0}
       <p class="blank">{block.blank_reason ?? `${title}에 오른 종목 없음`}</p>
     {:else}
       <ListTable market={d.market} rows={block.items} {dropped} label="{title} 목록" />
     {/if}
+    {#if d.moves === null}<p class="warn">오늘 빠진 종목을 보이지 못함 — {d.moves_blank_reason ?? '이동 기록을 읽지 못함'}</p>{/if}
     {#if listsQuery.error[st.market]}<p class="warn">새로 받지 못함(지난 답) — {listsQuery.error[st.market]}</p>{/if}
   </Section>
   {#each d.gaps as g (g.field)}<ContractGap field={g.field} reason={g.reason} compact />{/each}
