@@ -18,6 +18,16 @@ and the §19 analysis fixtures (``../analysis/sources/company_analysis``), with:
 
 Deterministic; nothing is fetched and nothing outside a temporary directory and this folder is
 written. The Rust goldens over these files are ``surface_semantic.rs``.
+
+KR news items (K1, 2026-10-18): since the Naver exclusion the news producer reads neither the KR
+market feed nor KR instrument news (NAVER API terms 2.3 — no AI input), so a run with today's
+producer writes US items only. The committed ``news_semantic.json`` keeps KR items as a stored
+pre-exclusion file holds them — the shape the Rust overlay reader still meets until the K1 purge —
+written by the producer of the commit before the exclusion (``476960fb9^``) over the synthetic
+inputs here (the legacy fixture's ``news.example.com`` feed rows and the analysis fixture's
+synthetic news, no real article). Regenerating with today's producer drops them: the KR news cases
+of ``surface_semantic.rs::the_join_carries_the_producers_facts_and_labelled_explanation_only``
+(``a1``/``a2``) then move to US items.
 """
 from __future__ import annotations
 
@@ -155,12 +165,15 @@ def main() -> None:
                 return RawResponse(200, {"content-type": "text/plain"}, b"User-agent: *\nDisallow: /a2\n")
             if url.endswith("/robots.txt"):
                 return RawResponse(404, {}, b"")
-            if url == "https://news.example.com/a1" or url.startswith("https://www.yna.co.kr/"):
+            # The KR instrument news of the analysis fixture is synthetic (``news.example.com/
+            # kr-005930-a..d``, analysis/gen_sources.py synthetic_news): the last one is a login
+            # wall (too short), the others the synthetic KR article body.
+            if url == "https://news.example.com/kr-005930-d":
+                return RawResponse(200, html, "<html><body><p>로그인이 필요합니다.</p></body></html>".encode())
+            if url == "https://news.example.com/a1" or url.startswith("https://news.example.com/kr-005930-"):
                 return RawResponse(200, html, kr_article)
             if url == "https://example.com/fed-holds" or url == cnbc:
                 return RawResponse(200, html, us_article)
-            if url.startswith("https://www.newsis.com/"):
-                return RawResponse(200, html, "<html><body><p>로그인이 필요합니다.</p></body></html>".encode())
             if url.startswith("https://finnhub.io/api/news?id=aca6"):
                 return RawResponse(302, {"Location": cnbc}, b"")
             if url.startswith("https://finnhub.io/api/news"):

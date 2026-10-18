@@ -184,15 +184,15 @@
    {
     "source": "naver_news_search",
     "section": "news",
-    "revision": "naver_news_manifest_d2801223c0a1675dc8978660",
+    "revision": "naver_news_manifest_7c8b3614e925566bd1bf8166",
     "as_of": "2026-09-22T23:17:48.285539+00:00",
     "health": "LIVE",
     "coverage": 1.0,
     "member_revisions": [
-     "naver_news_7992d373ef6ab72d8f500552",
-     "naver_news_e8e156ab6c7ef3e8cd5f7a17",
-     "naver_news_598df52e9d1c92756efa88d5",
-     "naver_news_8ff2c1a5d1e0bff5a1a0436d",
+     "naver_news_03d43bbf949491881ad480da",
+     "naver_news_184241391e94f50f9e805fe2",
+     "naver_news_06cb1f5c73ac2c6840a720fc",
+     "naver_news_5e102887985a613fd7cf6179",
      "naver_news_8b599dabe6fc99afc1b7b714",
      "naver_news_2a3613f7350e54cc9d3f720b",
      "naver_news_3c0226dcb279447dd0f6e049",
@@ -684,32 +684,32 @@
  },
  "news": [
   {
-   "title": "[더벨][이슈 & 보드] 삼성전자 신제윤 의장, 성과급 논란 속 주식 매입 ...",
+   "title": "합성 기사 제목 A — 테스트 픽스처 005930",
    "published_at": "2026-09-23T08:12:00+09:00",
    "source": "naver_news_search",
-   "url": "https://www.thebell.co.kr/free/content/ArticleView.asp?key=202609171736305880107111",
-   "source_revision": "naver_news_7992d373ef6ab72d8f500552"
+   "url": "https://news.example.com/kr-005930-a",
+   "source_revision": "naver_news_03d43bbf949491881ad480da"
   },
   {
-   "title": "키움증권 \" 삼성전자 , HBM·파운드리 중장기 성장성 주목\"",
+   "title": "합성 기사 제목 B — 테스트 픽스처 005930",
    "published_at": "2026-09-23T08:12:00+09:00",
    "source": "naver_news_search",
-   "url": "https://www.cstimes.com/news/articleView.html?idxno=721781",
-   "source_revision": "naver_news_e8e156ab6c7ef3e8cd5f7a17"
+   "url": "https://news.example.com/kr-005930-b",
+   "source_revision": "naver_news_184241391e94f50f9e805fe2"
   },
   {
-   "title": "[마켓뷰] 추석 앞둔 코스피, 미 기술주 강세에 상승세 이어갈까",
+   "title": "합성 기사 제목 C — 테스트 픽스처 005930",
    "published_at": "2026-09-23T08:07:00+09:00",
    "source": "naver_news_search",
-   "url": "https://www.yna.co.kr/view/AKR20260923025100008?input=1195m",
-   "source_revision": "naver_news_598df52e9d1c92756efa88d5"
+   "url": "https://news.example.com/kr-005930-c",
+   "source_revision": "naver_news_06cb1f5c73ac2c6840a720fc"
   },
   {
-   "title": "美 반도체 랠리에 삼전·닉스 프리마켓서 2~3%↑",
+   "title": "합성 기사 제목 D — 테스트 픽스처 005930",
    "published_at": "2026-09-23T08:05:00+09:00",
    "source": "naver_news_search",
-   "url": "https://www.newsis.com/view/NISX20260923_0003801268",
-   "source_revision": "naver_news_8ff2c1a5d1e0bff5a1a0436d"
+   "url": "https://news.example.com/kr-005930-d",
+   "source_revision": "naver_news_5e102887985a613fd7cf6179"
   }
  ],
  "valuation": {

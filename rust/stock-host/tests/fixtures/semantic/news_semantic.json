@@ -40,12 +40,9 @@
       "biz.chosun.com",
       "biz.heraldcorp.com",
       "example.com",
-      "finance.yahoo.com",
-      "n.news.naver.com",
       "news.einfomax.co.kr",
       "news.example.com",
       "news.mt.co.kr",
-      "news.naver.com",
       "news1.kr",
       "view.asiae.co.kr",
       "www.ajunews.com",
@@ -135,14 +132,14 @@
   "counts": {
     "articles": 12,
     "direction_decided": 0,
-    "direction_undecided": 4,
+    "direction_undecided": 6,
     "direction_unavailable": 0,
-    "bodies": 4,
-    "fetched": 5,
-    "refused": 7,
+    "bodies": 6,
+    "fetched": 7,
+    "refused": 5,
     "fetch_failed": 0,
     "too_short": 1,
-    "digests_produced": 4,
+    "digests_produced": 6,
     "digests_cached": 0,
     "digests_unavailable": 0,
     "digests_rejected": 0
@@ -902,10 +899,10 @@
       },
       "direction": null
     },
-    "https://www.cstimes.com/news/articleView.html?idxno=721781": {
-      "url": "https://www.cstimes.com/news/articleView.html?idxno=721781",
+    "https://news.example.com/kr-005930-a": {
+      "url": "https://news.example.com/kr-005930-a",
       "market": "KR",
-      "title": "키움증권 \" 삼성전자 , HBM·파운드리 중장기 성장성 주목\"",
+      "title": "합성 기사 제목 A — 테스트 픽스처 005930",
       "published_at": "2026-09-23T08:12:00+09:00",
       "source_name": "naver_news_search",
       "producer_topic": null,
@@ -925,7 +922,7 @@
               "name": "삼성전자"
             }
           ],
-          "searched": "TITLE"
+          "searched": "TITLE+BODY"
         }
       },
       "symbols": [
@@ -935,80 +932,148 @@
         }
       ],
       "body": {
-        "status": "REFUSED",
-        "reason": "허용 목록 밖 발행처(www.cstimes.com)",
-        "final_url": null,
-        "host": null,
-        "extraction": null,
-        "chars": null,
-        "fetched_at_utc": null,
-        "fingerprint": null,
-        "code": "HOST_NOT_ALLOWED"
-      },
-      "facts": [],
-      "facts_revision": "semantic_facts.v1",
-      "digest": {
-        "status": "NOT_ATTEMPTED",
+        "status": "COLLECTED",
         "reason": null,
-        "model": null,
-        "prompt_revision": null,
-        "created_at_utc": null,
-        "summary": null,
-        "key_points": null,
-        "explanation": null,
-        "source_truncated": null
-      },
-      "direction": null
-    },
-    "https://www.newsis.com/view/NISX20260923_0003801268": {
-      "url": "https://www.newsis.com/view/NISX20260923_0003801268",
-      "market": "KR",
-      "title": "美 반도체 랠리에 삼전·닉스 프리마켓서 2~3%↑",
-      "published_at": "2026-09-23T08:05:00+09:00",
-      "source_name": "naver_news_search",
-      "producer_topic": null,
-      "origin": [
-        "COMPANY_ANALYSIS"
-      ],
-      "first_seen_at_utc": "2026-09-23T02:58:00+00:00",
-      "importance": {
-        "level": "INFO",
-        "rule_version": "news_importance.v1",
-        "rule": "DEFAULT",
-        "basis": {
-          "producer_topic": null
-        }
-      },
-      "symbols": [],
-      "body": {
-        "status": "TOO_SHORT",
-        "reason": "추출한 본문이 0자 — 유료·스크립트 화면으로 보고 해석하지 않음",
-        "final_url": "https://www.newsis.com/view/NISX20260923_0003801268",
-        "host": "www.newsis.com",
-        "extraction": "WHOLE_PAGE",
-        "chars": 0,
+        "final_url": "https://news.example.com/kr-005930-a",
+        "host": "news.example.com",
+        "extraction": "BODY_CONTAINER_ID",
+        "chars": 329,
         "fetched_at_utc": "2026-09-23T02:58:00+00:00",
-        "fingerprint": "e3b0c44298fc1c14"
+        "fingerprint": "58f8025365445d9f"
       },
-      "facts": [],
+      "facts": [
+        {
+          "fact_id": "X-f97c367c92",
+          "kind": "RATIO",
+          "label": null,
+          "text": "1.2%",
+          "value": 1.2,
+          "unit": "PERCENT",
+          "locator": "block:1",
+          "span": [
+            56,
+            60
+          ],
+          "quote": "코스피 지수가 23일 외국인 순매수에 힘입어 2,650선을 회복했다. 이날 코스피는 전 거래일 대비 1.2% 오른 2,653.40에 장을 마쳤다."
+        },
+        {
+          "fact_id": "X-ef7acf8ba7",
+          "kind": "AMOUNT",
+          "label": null,
+          "text": "4,500억원",
+          "value": 450000000000.0,
+          "unit": "KRW",
+          "locator": "block:2",
+          "span": [
+            14,
+            21
+          ],
+          "quote": "외국인은 유가증권시장에서 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했…"
+        },
+        {
+          "fact_id": "X-25cc3467e3",
+          "kind": "AMOUNT",
+          "label": null,
+          "text": "1,200억원",
+          "value": 120000000000.0,
+          "unit": "KRW",
+          "locator": "block:2",
+          "span": [
+            34,
+            41
+          ],
+          "quote": "외국인은 유가증권시장에서 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했다."
+        },
+        {
+          "fact_id": "X-1bbc0f44eb",
+          "kind": "RATIO",
+          "label": null,
+          "text": "2.1%",
+          "value": 2.1,
+          "unit": "PERCENT",
+          "locator": "block:2",
+          "span": [
+            56,
+            60
+          ],
+          "quote": "외국인은 유가증권시장에서 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했다."
+        },
+        {
+          "fact_id": "X-fb5d96603d",
+          "kind": "RATIO",
+          "label": null,
+          "text": "3.4%",
+          "value": 3.4,
+          "unit": "PERCENT",
+          "locator": "block:2",
+          "span": [
+            73,
+            77
+          ],
+          "quote": "… 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했다."
+        },
+        {
+          "fact_id": "X-b5c35a8686",
+          "kind": "AMOUNT",
+          "label": null,
+          "text": "1,350원",
+          "value": 1350.0,
+          "unit": "KRW",
+          "locator": "block:3",
+          "span": [
+            70,
+            76
+          ],
+          "quote": "…준의 금리 동결 기대와 반도체 업황 개선 전망이 투자심리를 지지한 것으로 보고 있다. 다만 원·달러 환율이 1,350원대에서 등락하며 변동성은 여전하다는 지적이 나온다."
+        }
+      ],
       "facts_revision": "semantic_facts.v1",
       "digest": {
-        "status": "NOT_ATTEMPTED",
+        "status": "PRODUCED",
         "reason": null,
-        "model": null,
-        "prompt_revision": null,
-        "created_at_utc": null,
-        "summary": null,
-        "key_points": null,
-        "explanation": null,
-        "source_truncated": null
+        "model": "gemma4:12b",
+        "prompt_revision": "semantic_news.v2",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
+        "key_points": [
+          {
+            "point": "원문에서 확인된 핵심 수치",
+            "fact_ids": [
+              "X-f97c367c92",
+              "X-ef7acf8ba7"
+            ]
+          }
+        ],
+        "explanation": {
+          "label": "AI 해석 — 매매 판단 아님",
+          "risks": [
+            "원문이 밝힌 위험 요인(생성기 고정 응답)"
+          ]
+        },
+        "source_truncated": false
       },
-      "direction": null
+      "direction": {
+        "schema_version": "semantic_direction.v1",
+        "basis_label": "AI 분류 — 매매 판단 아님",
+        "input_fingerprint": "43758cdffbec4f67",
+        "input_basis": "TITLE+AI_SUMMARY",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "status": "UNDECIDED",
+        "label": null,
+        "confidence": 0.55,
+        "probabilities": {
+          "negative": 0.55
+        },
+        "threshold": 0.7,
+        "model": "laya:multilingual",
+        "reason": "확신도 0.55 < 기준 0.70 — 판단 보류",
+        "label_ko": "판단 보류"
+      }
     },
-    "https://www.thebell.co.kr/free/content/ArticleView.asp?key=202609171736305880107111": {
-      "url": "https://www.thebell.co.kr/free/content/ArticleView.asp?key=202609171736305880107111",
+    "https://news.example.com/kr-005930-b": {
+      "url": "https://news.example.com/kr-005930-b",
       "market": "KR",
-      "title": "[더벨][이슈 & 보드] 삼성전자 신제윤 의장, 성과급 논란 속 주식 매입 ...",
+      "title": "합성 기사 제목 B — 테스트 픽스처 005930",
       "published_at": "2026-09-23T08:12:00+09:00",
       "source_name": "naver_news_search",
       "producer_topic": null,
@@ -1028,7 +1093,7 @@
               "name": "삼성전자"
             }
           ],
-          "searched": "TITLE"
+          "searched": "TITLE+BODY"
         }
       },
       "symbols": [
@@ -1038,35 +1103,148 @@
         }
       ],
       "body": {
-        "status": "REFUSED",
-        "reason": "허용 목록 밖 발행처(www.thebell.co.kr)",
-        "final_url": null,
-        "host": null,
-        "extraction": null,
-        "chars": null,
-        "fetched_at_utc": null,
-        "fingerprint": null,
-        "code": "HOST_NOT_ALLOWED"
+        "status": "COLLECTED",
+        "reason": null,
+        "final_url": "https://news.example.com/kr-005930-b",
+        "host": "news.example.com",
+        "extraction": "BODY_CONTAINER_ID",
+        "chars": 329,
+        "fetched_at_utc": "2026-09-23T02:58:00+00:00",
+        "fingerprint": "58f8025365445d9f"
       },
-      "facts": [],
+      "facts": [
+        {
+          "fact_id": "X-ba7a8cd485",
+          "kind": "RATIO",
+          "label": null,
+          "text": "1.2%",
+          "value": 1.2,
+          "unit": "PERCENT",
+          "locator": "block:1",
+          "span": [
+            56,
+            60
+          ],
+          "quote": "코스피 지수가 23일 외국인 순매수에 힘입어 2,650선을 회복했다. 이날 코스피는 전 거래일 대비 1.2% 오른 2,653.40에 장을 마쳤다."
+        },
+        {
+          "fact_id": "X-92989efdd3",
+          "kind": "AMOUNT",
+          "label": null,
+          "text": "4,500억원",
+          "value": 450000000000.0,
+          "unit": "KRW",
+          "locator": "block:2",
+          "span": [
+            14,
+            21
+          ],
+          "quote": "외국인은 유가증권시장에서 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했…"
+        },
+        {
+          "fact_id": "X-17a66d1ddd",
+          "kind": "AMOUNT",
+          "label": null,
+          "text": "1,200억원",
+          "value": 120000000000.0,
+          "unit": "KRW",
+          "locator": "block:2",
+          "span": [
+            34,
+            41
+          ],
+          "quote": "외국인은 유가증권시장에서 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했다."
+        },
+        {
+          "fact_id": "X-2cdef5b434",
+          "kind": "RATIO",
+          "label": null,
+          "text": "2.1%",
+          "value": 2.1,
+          "unit": "PERCENT",
+          "locator": "block:2",
+          "span": [
+            56,
+            60
+          ],
+          "quote": "외국인은 유가증권시장에서 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했다."
+        },
+        {
+          "fact_id": "X-35434a8658",
+          "kind": "RATIO",
+          "label": null,
+          "text": "3.4%",
+          "value": 3.4,
+          "unit": "PERCENT",
+          "locator": "block:2",
+          "span": [
+            73,
+            77
+          ],
+          "quote": "… 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했다."
+        },
+        {
+          "fact_id": "X-75d571f4f2",
+          "kind": "AMOUNT",
+          "label": null,
+          "text": "1,350원",
+          "value": 1350.0,
+          "unit": "KRW",
+          "locator": "block:3",
+          "span": [
+            70,
+            76
+          ],
+          "quote": "…준의 금리 동결 기대와 반도체 업황 개선 전망이 투자심리를 지지한 것으로 보고 있다. 다만 원·달러 환율이 1,350원대에서 등락하며 변동성은 여전하다는 지적이 나온다."
+        }
+      ],
       "facts_revision": "semantic_facts.v1",
       "digest": {
-        "status": "NOT_ATTEMPTED",
+        "status": "PRODUCED",
         "reason": null,
-        "model": null,
-        "prompt_revision": null,
-        "created_at_utc": null,
-        "summary": null,
-        "key_points": null,
-        "explanation": null,
-        "source_truncated": null
+        "model": "gemma4:12b",
+        "prompt_revision": "semantic_news.v2",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
+        "key_points": [
+          {
+            "point": "원문에서 확인된 핵심 수치",
+            "fact_ids": [
+              "X-ba7a8cd485",
+              "X-92989efdd3"
+            ]
+          }
+        ],
+        "explanation": {
+          "label": "AI 해석 — 매매 판단 아님",
+          "risks": [
+            "원문이 밝힌 위험 요인(생성기 고정 응답)"
+          ]
+        },
+        "source_truncated": false
       },
-      "direction": null
+      "direction": {
+        "schema_version": "semantic_direction.v1",
+        "basis_label": "AI 분류 — 매매 판단 아님",
+        "input_fingerprint": "9e85bdf9794b55ef",
+        "input_basis": "TITLE+AI_SUMMARY",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "status": "UNDECIDED",
+        "label": null,
+        "confidence": 0.55,
+        "probabilities": {
+          "negative": 0.55
+        },
+        "threshold": 0.7,
+        "model": "laya:multilingual",
+        "reason": "확신도 0.55 < 기준 0.70 — 판단 보류",
+        "label_ko": "판단 보류"
+      }
     },
-    "https://www.yna.co.kr/view/AKR20260923025100008?input=1195m": {
-      "url": "https://www.yna.co.kr/view/AKR20260923025100008?input=1195m",
+    "https://news.example.com/kr-005930-c": {
+      "url": "https://news.example.com/kr-005930-c",
       "market": "KR",
-      "title": "[마켓뷰] 추석 앞둔 코스피, 미 기술주 강세에 상승세 이어갈까",
+      "title": "합성 기사 제목 C — 테스트 픽스처 005930",
       "published_at": "2026-09-23T08:07:00+09:00",
       "source_name": "naver_news_search",
       "producer_topic": null,
@@ -1098,8 +1276,8 @@
       "body": {
         "status": "COLLECTED",
         "reason": null,
-        "final_url": "https://www.yna.co.kr/view/AKR20260923025100008?input=1195m",
-        "host": "www.yna.co.kr",
+        "final_url": "https://news.example.com/kr-005930-c",
+        "host": "news.example.com",
         "extraction": "BODY_CONTAINER_ID",
         "chars": 329,
         "fetched_at_utc": "2026-09-23T02:58:00+00:00",
@@ -1107,7 +1285,7 @@
       },
       "facts": [
         {
-          "fact_id": "X-ab8e0db0ba",
+          "fact_id": "X-bf6f67fbe0",
           "kind": "RATIO",
           "label": null,
           "text": "1.2%",
@@ -1121,7 +1299,7 @@
           "quote": "코스피 지수가 23일 외국인 순매수에 힘입어 2,650선을 회복했다. 이날 코스피는 전 거래일 대비 1.2% 오른 2,653.40에 장을 마쳤다."
         },
         {
-          "fact_id": "X-ff9ddf7b49",
+          "fact_id": "X-035c8fe0df",
           "kind": "AMOUNT",
           "label": null,
           "text": "4,500억원",
@@ -1135,7 +1313,7 @@
           "quote": "외국인은 유가증권시장에서 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했…"
         },
         {
-          "fact_id": "X-68986a054d",
+          "fact_id": "X-a0166f41ca",
           "kind": "AMOUNT",
           "label": null,
           "text": "1,200억원",
@@ -1149,7 +1327,7 @@
           "quote": "외국인은 유가증권시장에서 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했다."
         },
         {
-          "fact_id": "X-8558ed40e2",
+          "fact_id": "X-e2d3d4e20b",
           "kind": "RATIO",
           "label": null,
           "text": "2.1%",
@@ -1163,7 +1341,7 @@
           "quote": "외국인은 유가증권시장에서 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했다."
         },
         {
-          "fact_id": "X-4d6f40764e",
+          "fact_id": "X-0f0805ba30",
           "kind": "RATIO",
           "label": null,
           "text": "3.4%",
@@ -1177,7 +1355,7 @@
           "quote": "… 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했다."
         },
         {
-          "fact_id": "X-f8811082cc",
+          "fact_id": "X-6fefa8a58b",
           "kind": "AMOUNT",
           "label": null,
           "text": "1,350원",
@@ -1203,8 +1381,8 @@
           {
             "point": "원문에서 확인된 핵심 수치",
             "fact_ids": [
-              "X-ab8e0db0ba",
-              "X-ff9ddf7b49"
+              "X-bf6f67fbe0",
+              "X-035c8fe0df"
             ]
           }
         ],
@@ -1219,7 +1397,7 @@
       "direction": {
         "schema_version": "semantic_direction.v1",
         "basis_label": "AI 분류 — 매매 판단 아님",
-        "input_fingerprint": "5f43a7481c73ae1b",
+        "input_fingerprint": "ca6d352b25fddf49",
         "input_basis": "TITLE+AI_SUMMARY",
         "created_at_utc": "2026-09-23T02:58:00+00:00",
         "status": "UNDECIDED",
@@ -1233,6 +1411,51 @@
         "reason": "확신도 0.55 < 기준 0.70 — 판단 보류",
         "label_ko": "판단 보류"
       }
+    },
+    "https://news.example.com/kr-005930-d": {
+      "url": "https://news.example.com/kr-005930-d",
+      "market": "KR",
+      "title": "합성 기사 제목 D — 테스트 픽스처 005930",
+      "published_at": "2026-09-23T08:05:00+09:00",
+      "source_name": "naver_news_search",
+      "producer_topic": null,
+      "origin": [
+        "COMPANY_ANALYSIS"
+      ],
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00",
+      "importance": {
+        "level": "INFO",
+        "rule_version": "news_importance.v1",
+        "rule": "DEFAULT",
+        "basis": {
+          "producer_topic": null
+        }
+      },
+      "symbols": [],
+      "body": {
+        "status": "TOO_SHORT",
+        "reason": "추출한 본문이 0자 — 유료·스크립트 화면으로 보고 해석하지 않음",
+        "final_url": "https://news.example.com/kr-005930-d",
+        "host": "news.example.com",
+        "extraction": "WHOLE_PAGE",
+        "chars": 0,
+        "fetched_at_utc": "2026-09-23T02:58:00+00:00",
+        "fingerprint": "e3b0c44298fc1c14"
+      },
+      "facts": [],
+      "facts_revision": "semantic_facts.v1",
+      "digest": {
+        "status": "NOT_ATTEMPTED",
+        "reason": null,
+        "model": null,
+        "prompt_revision": null,
+        "created_at_utc": null,
+        "summary": null,
+        "key_points": null,
+        "explanation": null,
+        "source_truncated": null
+      },
+      "direction": null
     }
   },
   "first_seen": {
@@ -1244,9 +1467,9 @@
     "https://finnhub.io/api/news?id=aca6c48f552a9639261e81be80a0412603bfc4bf03ae4c09439c566d0035c8ce": "2026-09-23T02:58:00+00:00",
     "https://news.example.com/a1": "2026-09-23T02:58:00+00:00",
     "https://news.example.com/a2": "2026-09-23T02:58:00+00:00",
-    "https://www.cstimes.com/news/articleView.html?idxno=721781": "2026-09-23T02:58:00+00:00",
-    "https://www.newsis.com/view/NISX20260923_0003801268": "2026-09-23T02:58:00+00:00",
-    "https://www.thebell.co.kr/free/content/ArticleView.asp?key=202609171736305880107111": "2026-09-23T02:58:00+00:00",
-    "https://www.yna.co.kr/view/AKR20260923025100008?input=1195m": "2026-09-23T02:58:00+00:00"
+    "https://news.example.com/kr-005930-a": "2026-09-23T02:58:00+00:00",
+    "https://news.example.com/kr-005930-b": "2026-09-23T02:58:00+00:00",
+    "https://news.example.com/kr-005930-c": "2026-09-23T02:58:00+00:00",
+    "https://news.example.com/kr-005930-d": "2026-09-23T02:58:00+00:00"
   }
 }

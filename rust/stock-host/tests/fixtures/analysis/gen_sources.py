@@ -19,9 +19,22 @@ a receipt date, one with ``findings`` and an ``llm_digest`` (KR), SEC filings
 with findings (US), news, empty and filled evidence sections, the
 ``summary_line``/``analysis_lenses``/``filing_items`` rule fields the models
 must drop.
+
+No real article reaches the fixture (NAVER API terms 2.3/2.4, K1 in
+``docs/research/2026-10-18-source-terms-addendum.md``: Naver search results may
+be cached 21 days at most and may not be copied or redistributed): the kept
+Naver news rows are rewritten by :func:`synthetic_news` — synthetic titles and
+``news.example.com`` URLs, each row's published time kept, its
+``source_revision`` and the news evidence manifest recomputed by the producer's
+rule (``naver_news_<sha256(symbol·published_at·title·url)[:24]>``,
+``naver_news_manifest_<sha256(members)[:24]>``) so the pins still hold. The file
+is written with LF line ends (``.gitattributes``: the scores fixture pins its
+bytes) — after a regeneration ``company_analysis_scores/KR_005930.json``
+``analysis.file_sha256`` must be moved to the new bytes.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -60,6 +73,37 @@ def trim(doc: dict) -> dict:
     research = doc.get("us_research")
     if research and isinstance(research.get("components"), list):
         research["components"] = research["components"][:2]
+    return synthetic_news(doc)
+
+
+def _news_revision(symbol: str, published_at: str, title: str, url: str) -> str:
+    digest = hashlib.sha256(
+        f"{symbol}\x1f{published_at}\x1f{title}\x1f{url}".encode()
+    ).hexdigest()[:24]
+    return f"naver_news_{digest}"
+
+
+def synthetic_news(doc: dict) -> dict:
+    """The Naver news rows as synthetic rows with the same shape and times (module doc)."""
+    symbol = str((doc.get("identity") or {}).get("symbol") or "")
+    renamed: dict[str, str] = {}
+    letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    for index, row in enumerate(doc.get("news") or []):
+        if "naver" not in str(row.get("source") or "").lower():
+            continue
+        tag = letters[index % len(letters)]
+        row["title"] = f"합성 기사 제목 {tag} — 테스트 픽스처 {symbol}"
+        row["url"] = f"https://news.example.com/kr-{symbol}-{tag.lower()}"
+        new = _news_revision(symbol, row["published_at"], row["title"], row["url"])
+        renamed[row["source_revision"]] = new
+        row["source_revision"] = new
+    for section in (doc.get("evidence") or {}).get("sections") or []:
+        if section.get("section") != "news" or not renamed:
+            continue
+        members = [renamed.get(m, m) for m in section.get("member_revisions") or []]
+        section["member_revisions"] = members
+        manifest = hashlib.sha256("\x1f".join(members).encode()).hexdigest()[:24]
+        section["revision"] = f"naver_news_manifest_{manifest}"
     return doc
 
 
@@ -75,8 +119,8 @@ def main() -> None:
             raise SystemExit(f"{name}: no stored analysis in the analysis lake")
         doc = trim(json.loads(text))
         parse_company_analysis(doc)
-        (OUT / f"{name}.json").write_text(
-            json.dumps(doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
+        (OUT / f"{name}.json").write_bytes(
+            (json.dumps(doc, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
         )
 
 

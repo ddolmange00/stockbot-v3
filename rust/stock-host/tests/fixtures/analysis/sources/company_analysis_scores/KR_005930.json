@@ -8,7 +8,7 @@
   "revision": "company_analysis:stock_analyze_once.v1",
   "evidence_set_id": "evidence_d629c61ecfdce373dbf2876d",
   "pit_cutoff": "2026-09-22T23:17:48.285539+00:00",
-  "file_sha256": "e4ee23084977c934729cb5fea86b92cf1b1699b7056dd4e7602129c081300ad0"
+  "file_sha256": "792632bc3affb7213ccd3593c68569f7cab1a7adb2cf1b88ffa8c194d70336c9"
  },
  "decision_cutoff": "2026-09-22T23:17:48.285539+00:00",
  "formula": {
