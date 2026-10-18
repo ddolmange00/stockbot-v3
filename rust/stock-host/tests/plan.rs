@@ -42,9 +42,9 @@ use stock_host::composition::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CAPITAL_BASE_AT_COST, CandidateDirective,
     DesignationGate, GateInput, InstrumentFacts, LiveCaps, MAX_STOP_WIDTH_BP, MacroDial,
     MarkedHolding, PlanAccount, PlanBatch, PlanError, PlanInput, PlanMarket, PlanPolicy,
-    SetupCapital, SizingContext, SkippedDraft, StarterBatch, StarterDraft, StarterInput, Statistic,
-    UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id, plan, plan_together, rank_of,
-    starter_draft, starter_intent_id, takes_starter,
+    SETUP_TYPE_RISK_TIERS_V1, SetupCapital, SizingContext, SkippedDraft, StarterBatch,
+    StarterDraft, StarterInput, Statistic, UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id,
+    plan, plan_together, rank_of, starter_draft, starter_intent_id, takes_starter,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::setup_priority::{PriorityRow, PriorityStatus, SetupPriorityTable};
@@ -5156,4 +5156,174 @@ fn no_new_entry_in_the_sessions_last_minute() {
         "{:?}",
         row.missing_condition()
     );
+}
+
+// ── FLOW-1018 §1-4 (T1.4): the setup-type risk table ─────────────────────────
+
+/// `strategy`'s member on the setup-type risk table: its risk budget swapped for
+/// `SETUP_TYPE_RISK_TIERS_V1`, its tranche and loss policies kept (the V6 packages' switch).
+fn on_tiers(strategy: &str) -> ActiveMember {
+    let CapitalPolicy::RiskBased {
+        tranche_policy_ref,
+        loss_definition_ref,
+        ..
+    } = &package(strategy).compiled.frozen.ir.capital_policy
+    else {
+        panic!("{strategy} is RISK_BASED");
+    };
+    let tiers = CapitalPolicy::risk_based(
+        SETUP_TYPE_RISK_TIERS_V1,
+        tranche_policy_ref,
+        loss_definition_ref,
+    )
+    .expect("the setup-type capital policy");
+    member(strategy, Some(tiers))
+}
+
+/// [`setup_case`] with S04 and S03S both on the setup-type risk table.
+fn tiers_case(at: i64) -> Case {
+    let mut case = setup_case(at);
+    for strategy in [S04, S03S] {
+        case.active
+            .members
+            .insert(strategy.to_string(), on_tiers(strategy));
+    }
+    case
+}
+
+/// FLOW-1018 §1-4 (정민님 10-18 4′ "매집형 작게"): on the setup-type table an immediate entry
+/// takes the most risk and an accumulation ladder the least — the reverse of the flat 0.5 % and
+/// its 4 % profile. One lookup each, on 10 000 000 at grade B:
+///
+/// ```text
+/// S04 trigger, no pair (T-I)  1R 150 000 = 1.5 %   qty ⌊150 000 / 800⌋ = 187   (cap ⌊3 000 000 / 10 300⌋ = 291)
+/// C2 T4 (T-II)                1R 125 000 = 1.25 %  qty ⌊125 000 / 500⌋ = 250   (cap 300)
+/// C4 T4 ladder (T-III)        1R 100 000 = 1.0 %   budget min(100 000, 150 153) = 100 000
+///                                                  q ⌊100 000 / 1 470⌋ = 68 a tranche, 204 in all,
+///                                                  risk 68 × 1 470 = 99 960, notional 68 × 29 370 = 1 997 160
+/// ```
+///
+/// Each capital link states its type and base (`setup_risk_type_<t>` = 1, `setup_risk_base_ppm`).
+#[test]
+fn t1_breakout_gets_more_risk_than_t3_ladder() {
+    let at = at_default();
+
+    let mut case = tiers_case(at);
+    let s04 = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    let batch = case.ok();
+    let capital = numbers(capital_of(&batch, &s04, at));
+    assert_eq!(capital["qty"], (187, 0));
+    assert_eq!(capital["budget_1r"], (150_000, 0));
+    assert_eq!(capital["setup_risk_type_t_i"], (1, 0));
+    assert_eq!(capital["setup_risk_base_ppm"], (15_000, 0));
+
+    let mut case = tiers_case(at);
+    let c2 = case.add_id(
+        setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+        BASE_GEOMETRY,
+    );
+    let batch = case.ok();
+    let capital = numbers(capital_of(&batch, &c2, at));
+    assert_eq!(capital["qty"], (250, 0));
+    assert_eq!(capital["budget_1r"], (125_000, 0));
+    assert_eq!(capital["setup_risk_type_t_ii"], (1, 0));
+    assert_eq!(capital["setup_risk_base_ppm"], (12_500, 0));
+
+    let mut case = tiers_case(at);
+    let c4 = case.add_at_floor(
+        setup_candidate("KRX:005930", "C4_SUPPORT_ZONE", "T4"),
+        Geometry {
+            entry: 10_000,
+            stop: Some(9_300),
+            target: None,
+        },
+        Some(9_500),
+    );
+    let batch = case.ok();
+    assert_eq!(
+        batch.plans[0].intents[0].qty(),
+        Qty::new(68, 0).expect("qty")
+    );
+    let capital = numbers(capital_of(&batch, &c4, at));
+    for (label, raw) in [
+        ("qty", 68),
+        ("budget_1r", 100_000),
+        ("planned_qty", 204),
+        ("planned_risk", 99_960),
+        ("planned_notional", 1_997_160),
+        ("setup_risk_type_t_iii", 1),
+        ("setup_risk_base_ppm", 10_000),
+    ] {
+        assert_eq!(capital[label], (raw, 0), "{label}");
+    }
+
+    // The flat rate's links state no type: nothing changes until a package names the table.
+    let mut case = setup_case(at);
+    let flat = case.add_id(
+        setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+        BASE_GEOMETRY,
+    );
+    let batch = case.ok();
+    let capital = numbers(capital_of(&batch, &flat, at));
+    assert_eq!(capital["budget_1r"], (50_000, 0));
+    assert!(
+        !capital.keys().any(|key| key.starts_with("setup_risk_")),
+        "{capital:?}"
+    );
+}
+
+/// FLOW-1018 §1-4: a T-III profile ladder's planned loss — at `H`, every leg filled at plan — is
+/// the type table's 1.0 % (100 000 on 10 000 000), not the profile's own 4 %
+/// (`ladder_profile_loss_pct`, a flat-rate package's): C3 T4 in S03S 1.1.0's KR profile, `E` 10 000,
+/// `X` 9 500, `H` 9 300. The kernel never passes `L`; at its notional cap 30 % the plan's risk is
+/// still over the old 0.5 % 1R.
+#[test]
+fn ladder_full_fill_loss_is_the_t3_budget() {
+    let at = at_default();
+    let mut case = tiers_case(at);
+    let c3 = case.add_at_floor(
+        setup_candidate("KRX:005930", "C3_SMA50_FIRST_TOUCH", "T4"),
+        Geometry {
+            entry: 10_000,
+            stop: Some(9_300),
+            target: None,
+        },
+        Some(9_500),
+    );
+    let batch = case.ok();
+    let capital = numbers(capital_of(&batch, &c3, at));
+    let (planned, _) = capital["planned_risk"];
+    assert!(
+        planned <= 100_000 && planned > 50_000,
+        "planned risk {planned}"
+    );
+    assert_eq!(
+        capital["budget_1r"],
+        (planned, 0),
+        "the lot's 1R is the plan's loss"
+    );
+    assert_eq!(capital["setup_risk_type_t_iii"], (1, 0));
+    assert_eq!(capital["setup_risk_base_ppm"], (10_000, 0));
+}
+
+/// FLOW-1018 §1-4: the grade steps the type's base once — C2 T4 (T-II) at grade A
+/// ([`BEST_PULL`]) is 12 500 × 1.25 = 15 625 ppm, exact (the flat rate floors 62.5 bp to 62) —
+/// and the notional cap still clips after it: ⌊156 250 / 500⌋ = 312 over ⌊3 000 000 / 10 000⌋ =
+/// 300 → 300; the 1R stays the budget.
+#[test]
+fn the_notional_cap_still_clips_after_the_tier() {
+    let at = at_default();
+    let mut case = tiers_case(at);
+    let c2 = case.add_id(
+        setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+        BASE_GEOMETRY,
+    );
+    case.raw
+        .score
+        .insert("KRX:005930".to_owned(), pull_score(at, BEST_PULL, &[]));
+    let batch = case.ok();
+    let capital = numbers(capital_of(&batch, &c2, at));
+    assert_eq!(capital["qty"], (300, 0));
+    assert_eq!(capital["budget_1r"], (156_250, 0));
+    assert_eq!(capital["setup_risk_type_t_ii"], (1, 0));
 }

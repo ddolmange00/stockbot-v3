@@ -179,7 +179,7 @@
 //! risk        = limit − stop                                          worst fill ⇒ loss ≤ 1R
 //! width       = risk / limit                                          above 8 % refuses
 //! final_mult  = clamp(rr_mult × grade × vol × regime × overheat, 0.25, 2.0)   recorded only
-//! qty         = floor(capital_base × risk_bp / (10_000 × risk))
+//! qty         = floor(capital_base × risk_ppm / (1_000_000 × risk))   risk_ppm = the entry's (RiskBudget::entry_ppm)
 //! qty         = min(qty, floor(floor(ADV × 1 %) / limit))              ADV absent: not clipped, stamped
 //! qty         = min(qty, floor(floor(capital_base × 30 %) / limit))    notional cap
 //! fee_budget  = ceil(qty × limit × commission_rate) + (qty − 1)       every split of the order covered
@@ -258,6 +258,7 @@
 //! | constant | value | source |
 //! |---|---|---|
 //! | risk budget | `NAV_RISK_0P5PCT_V1` = 50 bp | [`RISK_BUDGETS`]; `STRATEGY.md` §6 1R = 0.5 % NAV |
+//! | risk budget by setup type | [`SETUP_TYPE_RISK_TIERS_V1`]: T-I 150 · T-II 125 · T-III 100 bp at grade B, one grade step | [`SetupType`]; `plan/impl/FLOW-1018.md` §1-4 (V6 packages) |
 //! | chase cap | breakout 300 bp · recovery 150 bp · pullback 100 bp | [`ChaseArchetype`]; `STRATEGY.md` §4 추격 금지 |
 //! | stop width | 8 % of the limit | [`MAX_STOP_WIDTH_BP`]; `STRATEGY.md` §6 stop 폭 상한 SWING 8 % (`STOP_TOO_WIDE`) |
 //! | reward/risk | below 1.5 stamped `rr_below_floor` · full 3.0 · between ×0.5, recorded only | `STRATEGY.md` §5-1 `RR_TOO_LOW` → multiplier → record (decision h) |
@@ -488,6 +489,157 @@ pub use super::manage::judge::Judgment;
 /// (`UNSUPPORTED_RISK_BUDGET`).
 pub const RISK_BUDGETS: [(&str, u32); 1] = [("NAV_RISK_0P5PCT_V1", 50)];
 
+/// FLOW-1018 §1-4 (T1.4, 정민님 10-18 4'): the risk table a `RISK_BASED` package may name in place
+/// of a flat rate — one entry's planned loss at `H` is its [`SetupType`]'s base at grade B,
+/// stepped once by its card's grade ([`ScoreCard::apply_tier`]); the sector role joins it in the
+/// capital stage. Registered in `stock_strategy::registry::policy`. Packages name it from the V6
+/// package step: until one does, nothing is sized by it.
+pub const SETUP_TYPE_RISK_TIERS_V1: &str = "SETUP_TYPE_RISK_TIERS_V1";
+
+/// An entry's setup type (FLOW-1018 §1-4): which base of [`SETUP_TYPE_RISK_TIERS_V1`] its planned
+/// loss starts from — one judgement on its pair's ladder and timing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetupType {
+    /// T-I 즉시 반응형: no ladder governs it and its timing is T1 · T2 · T3 · T6 — a breakout,
+    /// an event, a reversal or reclaim — and every draft that is no setup pair (PB-MOM, a
+    /// breakout package; a starter splits such an entry, it does not accumulate).
+    Immediate,
+    /// T-II 지정가 단일 진입: no ladder, timing T4 · T5 — a retest, a signal-bar pullback.
+    LimitSingle,
+    /// T-III 매집형 분할 사다리: a ladder governs the pair — its market's profile, or the setup
+    /// ladder's equal tranches (`SETUP_LADDER_PAIRS`) — its loss counted at `H` with every leg
+    /// filled at plan.
+    Accumulation,
+}
+
+impl SetupType {
+    /// The type of a pair on `timing`, `ladder` = a ladder governs it.
+    pub const fn of_pair(timing: Timing, ladder: bool) -> SetupType {
+        match (ladder, timing) {
+            (true, _) => SetupType::Accumulation,
+            (false, Timing::LimitAtLine | Timing::SignalBar) => SetupType::LimitSingle,
+            (false, _) => SetupType::Immediate,
+        }
+    }
+
+    /// The type of a draft whose setup pair is `setup` (as the planner sizes it: its profile, its
+    /// ladder, its timing — a support scenario's); `None` = no setup pair.
+    fn of(setup: Option<&SetupDraft>) -> SetupType {
+        setup.map_or(SetupType::Immediate, |setup| {
+            SetupType::of_pair(setup.timing, setup.ladder || setup.profile.is_some())
+        })
+    }
+
+    /// The capital link's label: `setup_risk_type_<t_i|t_ii|t_iii>` = 1.
+    pub const fn label(self) -> &'static str {
+        match self {
+            SetupType::Immediate => "setup_risk_type_t_i",
+            SetupType::LimitSingle => "setup_risk_type_t_ii",
+            SetupType::Accumulation => "setup_risk_type_t_iii",
+        }
+    }
+
+    /// The base at grade B, ppm of the capital base [U] (FLOW-1018 §1-4: T-I in Minervini's
+    /// 1.25–2.5 % per trade; the notional cap 30 % is the binding cap of a ~5 % stop).
+    pub const fn base_ppm(self) -> u32 {
+        match self {
+            SetupType::Immediate => 15_000,
+            SetupType::LimitSingle => 12_500,
+            SetupType::Accumulation => 10_000,
+        }
+    }
+}
+
+/// How a `RISK_BASED` package budgets an entry's 1R.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RiskBudget {
+    /// A flat rate, bp of the capital base ([`RISK_BUDGETS`]).
+    Flat(u32),
+    /// [`SETUP_TYPE_RISK_TIERS_V1`].
+    SetupTypeTiers,
+}
+
+impl RiskBudget {
+    /// The budget `reference` names; `None` = no rate here (`UNSUPPORTED_RISK_BUDGET`).
+    fn of(reference: &str) -> Option<RiskBudget> {
+        if reference == SETUP_TYPE_RISK_TIERS_V1 {
+            return Some(RiskBudget::SetupTypeTiers);
+        }
+        RISK_BUDGETS
+            .iter()
+            .find(|(known, _)| *known == reference)
+            .map(|(_, bp)| RiskBudget::Flat(*bp))
+    }
+
+    /// One entry's risk, ppm of the capital base, its card's grade step taken once: a flat rate
+    /// steps in bp as it always has (`⌊bp × tier⌋`, then × 100 — every size to the share as
+    /// before), the type table in ppm (exact: T-I at grade A = 187.5 bp = 18 750 ppm).
+    fn entry_ppm(self, setup_type: SetupType, card: Option<&PlaybookCard>) -> u32 {
+        match self {
+            RiskBudget::Flat(bp) => tiered(card, bp).saturating_mul(100),
+            RiskBudget::SetupTypeTiers => tiered(card, setup_type.base_ppm()),
+        }
+    }
+
+    /// The capital link's record of it: the type table states the entry's type and its base; a
+    /// flat rate adds nothing (its links stay as they were).
+    fn record(self, setup_type: SetupType, evidence: &mut Vec<(Cow<'static, str>, i128, u8)>) {
+        if self == RiskBudget::SetupTypeTiers {
+            evidence.push((setup_type.label().into(), 1, 0));
+            evidence.push((
+                "setup_risk_base_ppm".into(),
+                i128::from(setup_type.base_ppm()),
+                0,
+            ));
+        }
+    }
+}
+
+/// A package's 1R rate for a candidate of `scope` in `market` at grade B, ppm of the capital base
+/// — its flat rate, or its setup type's base ([`SETUP_TYPE_RISK_TIERS_V1`]: the pair's ladder and
+/// timing as its package declares them, no support scenario, no card, no sector role); `None` =
+/// not a `RISK_BASED` package with a rate here. The runner's labels read it.
+pub(in crate::composition) fn risk_rate_ppm(
+    ir: &NormalizedStrategyIr,
+    scope: &str,
+    market: MarketId,
+) -> Option<i64> {
+    let CapitalPolicy::RiskBased {
+        risk_budget_policy_ref,
+        ..
+    } = &ir.capital_policy
+    else {
+        return None;
+    };
+    let setup_type = ir
+        .discovery
+        .policy_ref
+        .as_ref()
+        .and_then(DiscoveryRule::of)
+        .filter(|rule| rule.kind() == DiscoveryKind::Setups)
+        .and_then(|rule| rule.pair_of_scope(scope))
+        .map_or(SetupType::Immediate, |(setup, timing)| {
+            SetupType::of_pair(
+                timing,
+                SETUP_LADDER_PAIRS.contains(&(setup, timing))
+                    || pair_profile(ir, setup, timing, market).is_some(),
+            )
+        });
+    RiskBudget::of(risk_budget_policy_ref)
+        .map(|budget| i64::from(budget.entry_ppm(setup_type, None)))
+}
+
+/// `ppm` of the capital base in bp, as a refusal words it: whole bp bare (`62`), a fraction to
+/// its hundredths (`187.5`, `156.25`).
+fn bp_text(ppm: u32) -> String {
+    let (whole, hundredths) = (ppm / 100, ppm % 100);
+    match hundredths {
+        0 => whole.to_string(),
+        h if h % 10 == 0 => format!("{whole}.{}", h / 10),
+        h => format!("{whole}.{h:02}"),
+    }
+}
+
 /// Accumulation plans a `TARGET_WEIGHT` package may reference:
 /// `EQUAL_12_TRANCHE_V1` (`stock_strategy::registry::policy`; §7-2 "회차 12 =
 /// 목표액 / 12 균등", one per trading week — 대표님 확정 2026-09-27).
@@ -529,10 +681,10 @@ pub const SIZE_MULT_RECORDED_ONLY: &str = "size_mult_recorded_only";
 /// no longer a refusal (정민님 2026-10-13 03:0x).
 pub const RR_BELOW_FLOOR: &str = "rr_below_floor";
 
-/// The 1R budget in money: `capital_base × risk_bp / 10 000`, with no
-/// multiplier (decision h).
-fn risk_budget(base: i128, risk_bp: i128) -> i128 {
-    base * risk_bp / BP
+/// The 1R budget in money: `capital_base × risk_ppm / 10⁶`, with no multiplier (decision h) — a
+/// flat rate's `bp × 100` gives the same money to the unit.
+fn risk_budget(base: i128, risk_ppm: i128) -> i128 {
+    base * risk_ppm / PPM
 }
 
 /// What the §5-3 chain would have scaled the budget by — `final_mult`, stamped
@@ -1739,6 +1891,21 @@ impl LimitRule {
 ///
 /// [`PlanError::Draft`] for a setup package's candidate whose scope is no pair
 /// of its rule, or a pair outside the catalog — the scan never drafts one.
+/// The ladder profile governing `setup` on `timing` in `market` under the package `ir`, with its
+/// `hard_stop_cushion_atr` (ppm); `None` = no profile (or no invalidation model to read the ATR
+/// back from).
+fn pair_profile(
+    ir: &NormalizedStrategyIr,
+    setup: &str,
+    timing: Timing,
+    market: MarketId,
+) -> Option<(LadderProfile, u32)> {
+    let params = position_policy_params(ir).ok()?;
+    let profile = *params.profile_for(setup, timing, market)?;
+    let cushion = params.invalidation_model()?.hard_stop_cushion_atr_ppm();
+    Some((profile, cushion))
+}
+
 fn setup_draft(
     candidate: &CandidateId,
     ir: &NormalizedStrategyIr,
@@ -1783,11 +1950,7 @@ fn setup_draft(
         timing,
         archetype: rule.entry_archetype(),
         ladder: SETUP_LADDER_PAIRS.contains(&(setup, timing)),
-        profile: position_policy_params(ir).ok().and_then(|params| {
-            let profile = *params.profile_for(setup, timing, input.account.account.market())?;
-            let cushion = params.invalidation_model()?.hard_stop_cushion_atr_ppm();
-            Some((profile, cushion))
-        }),
+        profile: pair_profile(ir, setup, timing, input.account.account.market()),
         cushion_ppm: position_policy_params(ir)
             .ok()
             .and_then(|params| {
@@ -1956,8 +2119,8 @@ fn x_model_of(ir: &NormalizedStrategyIr) -> Option<XModel> {
 /// How the package sizes.
 #[derive(Clone, Copy)]
 enum Sizing {
-    /// `RISK_BASED` at this many bp of capital per 1R.
-    Risk { risk_bp: u32 },
+    /// `RISK_BASED` on this budget.
+    Risk { budget: RiskBudget },
     /// `TARGET_WEIGHT` toward this many bp of capital.
     TargetWeight { target_weight_bps: u32 },
 }
@@ -2837,21 +3000,17 @@ fn usability<'a>(
             risk_budget_policy_ref,
             ..
         } => Sizing::Risk {
-            risk_bp: RISK_BUDGETS
-                .iter()
-                .find(|(reference, _)| *reference == risk_budget_policy_ref.as_str())
-                .map(|(_, bp)| *bp)
-                .ok_or_else(|| {
-                    refuse(
-                        UnusableKind::RiskBudget,
-                        NoTradeReason::SafetyDeny,
-                        quality,
-                        format!(
-                            "UNSUPPORTED_RISK_BUDGET: {risk_budget_policy_ref} of {} has no rate here",
-                            candidate.strategy_id()
-                        ),
-                    )
-                })?,
+            budget: RiskBudget::of(risk_budget_policy_ref).ok_or_else(|| {
+                refuse(
+                    UnusableKind::RiskBudget,
+                    NoTradeReason::SafetyDeny,
+                    quality,
+                    format!(
+                        "UNSUPPORTED_RISK_BUDGET: {risk_budget_policy_ref} of {} has no rate here",
+                        candidate.strategy_id()
+                    ),
+                )
+            })?,
         },
         CapitalPolicy::TargetWeight {
             target_weight_bps,
@@ -3194,14 +3353,14 @@ fn trigger_size(
     card: Option<&PlaybookCard>,
 ) -> Judged {
     match usable.sizing {
-        Sizing::Risk { risk_bp } => {
+        Sizing::Risk { budget } => {
             let stop = entry
                 .draft
                 .scenario
                 .coordinates()
                 .stop()
                 .ok_or_else(|| internal("a RISK_BASED draft passed gate 3 without a stop"))?;
-            size(entry, usable, input, base, stop, risk_bp, card)
+            size(entry, usable, input, base, stop, budget, card)
         }
         Sizing::TargetWeight { target_weight_bps } => {
             size_tranche_one(entry, usable, input, base, target_weight_bps)
@@ -3362,18 +3521,26 @@ fn stop_refusal(entry: &Prepared<'_>, usable: &Usable<'_>) -> Option<Refusal> {
 /// `card` is the draft's playbook card: STR-32 §0-2 (정민님 2026-10-13
 /// 03:2x), its grade picks one risk step of the base — A ×1.25 · B ×1 · C
 /// ×0.75 · D ×0.5 — and that is the only thing the score does to the size; a
-/// card under the threshold stopped at the gate table's `g19c*` before.
+/// card under the threshold stopped at the gate table's `g19c*` before. The
+/// base is the package's flat rate, or its setup type's ([`SETUP_TYPE_RISK_TIERS_V1`],
+/// FLOW-1018 §1-4), which the capital link then states.
 fn size(
     entry: &Prepared<'_>,
     usable: &Usable<'_>,
     input: &PlanInput<'_>,
     base: i64,
     stop: Price,
-    risk_bp: u32,
+    budget: RiskBudget,
     card: Option<&PlaybookCard>,
 ) -> Judged {
-    let judged = size_tiered(entry, usable, input, base, stop, risk_bp, card);
-    with_card(judged, card)
+    let setup_type = SetupType::of(entry.setup.as_ref());
+    let judged = size_tiered(entry, usable, input, base, stop, budget, setup_type, card);
+    with_card(judged, card).map(|result| {
+        result.map(|mut sized| {
+            budget.record(setup_type, &mut sized.evidence);
+            sized
+        })
+    })
 }
 
 /// Which of the score's rows a card is refused by (`g19c1`, `g19c2`).
@@ -3450,18 +3617,25 @@ fn below_threshold(
 }
 
 /// [`size`] once the card's tier is known.
+#[allow(clippy::too_many_arguments)]
 fn size_tiered(
     entry: &Prepared<'_>,
     usable: &Usable<'_>,
     input: &PlanInput<'_>,
     base: i64,
     stop: Price,
-    risk_bp: u32,
+    budget: RiskBudget,
+    setup_type: SetupType,
     card: Option<&PlaybookCard>,
 ) -> Judged {
-    let risk_bp = tiered(card, risk_bp);
+    let risk_ppm = budget.entry_ppm(setup_type, card);
     if let Some((profile, cushion_ppm)) = entry.setup.as_ref().and_then(|setup| setup.profile) {
-        let loss_ppm = tiered(card, profile.loss_ppm());
+        // A flat rate's profile carries its own L (`ladder_profile_loss_pct`); the type table's
+        // is T-III's — every leg filled, at `H` (FLOW-1018 §1-4).
+        let loss_ppm = match budget {
+            RiskBudget::Flat(_) => tiered(card, profile.loss_ppm()),
+            RiskBudget::SetupTypeTiers => risk_ppm,
+        };
         return size_profile_ladder(
             entry,
             usable,
@@ -3474,7 +3648,7 @@ fn size_tiered(
         );
     }
     if entry.setup.as_ref().is_some_and(|setup| setup.ladder) {
-        return size_setup_ladder(entry, usable, input, base, stop, risk_bp);
+        return size_setup_ladder(entry, usable, input, base, stop, risk_ppm);
     }
     let refuse = |reason: NoTradeReason, condition: String| {
         Ok(Err(entry.refusal(Gate::Size, reason, condition)))
@@ -3556,12 +3730,15 @@ fn size_tiered(
     };
     let final_mult = recorded_mult(&context, rr_ppm);
     let base = i128::from(base);
-    let risk_bp_wide = i128::from(risk_bp);
-    let mut qty = risk_budget(base, risk_bp_wide) / risk;
+    let risk_ppm_wide = i128::from(risk_ppm);
+    let mut qty = risk_budget(base, risk_ppm_wide) / risk;
     if qty < 1 {
         return refuse(
             NoTradeReason::CapitalDeny,
-            format!("1R {risk_bp} bp of {base} / risk {risk} per share is below one share"),
+            format!(
+                "1R {} bp of {base} / risk {risk} per share is below one share",
+                bp_text(risk_ppm)
+            ),
         );
     }
 
@@ -3620,7 +3797,7 @@ fn size_tiered(
         qty: i64::try_from(qty).map_err(internal)?,
         limit,
         sector,
-        budget_1r: i64::try_from(base * risk_bp_wide / BP).map_err(internal)?,
+        budget_1r: i64::try_from(risk_budget(base, risk_ppm_wide)).map_err(internal)?,
         final_mult_ppm: i64::try_from(final_mult).map_err(internal)?,
         axes: context.numbers,
         evidence: context.evidence,
@@ -3654,7 +3831,7 @@ fn size_setup_ladder(
     input: &PlanInput<'_>,
     base: i64,
     stop: Price,
-    risk_bp: u32,
+    risk_ppm: u32,
 ) -> Judged {
     let refuse = |reason: NoTradeReason, condition: String| {
         Ok(Err(entry.refusal(Gate::Size, reason, condition)))
@@ -3707,7 +3884,7 @@ fn size_setup_ladder(
     }
     let context = context_axes(facts)?;
     // Decision h: the budget is the 1R alone; the chain is recorded.
-    let budget = risk_budget(base, i128::from(risk_bp));
+    let budget = risk_budget(base, i128::from(risk_ppm));
     // STR-32 PB-PULL: the legs the scenario froze on evidence bands, else
     // the setup geometry (`ladder_levels_fallback`).
     let frozen = coordinates.ladder_legs();
@@ -5269,12 +5446,12 @@ fn starter_stage<'a>(
             }),
         };
         let decided = gate::decide(request, gates, |usable, _| match usable.sizing {
-            Sizing::Risk { risk_bp } => {
+            Sizing::Risk { budget } => {
                 let stop =
                     entry.draft.scenario.coordinates().stop().ok_or_else(|| {
                         internal("a RISK_BASED starter passed gate 3 without a stop")
                     })?;
-                match size_starter(entry, starter, usable, &plan_input, base, stop, risk_bp)? {
+                match size_starter(entry, starter, usable, &plan_input, base, stop, budget)? {
                     Ok(mut result) => {
                         let planned = result.sized.qty;
                         match live_clip(entry, result.sized, policy, daily)? {
@@ -5744,14 +5921,16 @@ fn size_starter(
     input: &PlanInput<'_>,
     base: i64,
     stop: Price,
-    risk_bp: u32,
+    budget: RiskBudget,
 ) -> Result<Result<StarterSized, Refusal>, PlanError> {
     // STR-32 §0-2: the playbook grade's risk step, as [`size`]; §0-3: no
-    // entry under the threshold.
+    // entry under the threshold. FLOW-1018 §1-4: a starter splits its pair's entry (a T2
+    // breakout, a breakout package's) — its type is the pair's.
     let card = entry.card.as_ref();
     if let Some((_, refusal)) = below_threshold(entry, card) {
         return Ok(Err(refusal));
     }
+    let setup_type = SetupType::of(entry.setup.as_ref());
     let sized = size_starter_tiered(
         entry,
         starter,
@@ -5759,13 +5938,14 @@ fn size_starter(
         input,
         base,
         stop,
-        tiered(card, risk_bp),
+        budget.entry_ppm(setup_type, card),
     )?;
     Ok(sized.map(|mut result| {
         if let Some(card) = card {
             card_record(card, &mut result.sized.evidence);
         }
         starter_record(starter, &mut result.sized.evidence);
+        budget.record(setup_type, &mut result.sized.evidence);
         result
     }))
 }
@@ -5811,10 +5991,10 @@ fn size_starter_tiered(
     input: &PlanInput<'_>,
     base: i64,
     stop: Price,
-    risk_bp: u32,
+    risk_ppm: u32,
 ) -> Result<Result<StarterSized, Refusal>, PlanError> {
     if let Some(x_model) = usable.x_model {
-        return size_starter_x(entry, starter, usable, input, base, stop, risk_bp, x_model);
+        return size_starter_x(entry, starter, usable, input, base, stop, risk_ppm, x_model);
     }
     let refuse = |reason: NoTradeReason, condition: String| {
         Ok(Err(entry.refusal(Gate::Size, reason, condition)))
@@ -5889,7 +6069,7 @@ fn size_starter_tiered(
     };
     let final_mult = recorded_mult(&context, rr_ppm);
     let base = i128::from(base);
-    let budget = risk_budget(base, i128::from(risk_bp));
+    let budget = risk_budget(base, i128::from(risk_ppm));
     let mut planned = budget / risk;
     if planned < 1 {
         return refuse(
@@ -6095,7 +6275,7 @@ fn size_starter_x(
     input: &PlanInput<'_>,
     base: i64,
     stop: Price,
-    risk_bp: u32,
+    risk_ppm: u32,
     x_model: XModel,
 ) -> Result<Result<StarterSized, Refusal>, PlanError> {
     let refuse = |reason: NoTradeReason, condition: String| {
@@ -6158,7 +6338,7 @@ fn size_starter_x(
     let context = context_axes(facts)?;
     let base = i128::from(base);
     // Decision h: the budget is the 1R alone; the chain is recorded.
-    let budget = risk_budget(base, i128::from(risk_bp));
+    let budget = risk_budget(base, i128::from(risk_ppm));
     let cap = base * i128::from(input.policy.limits.per_instrument_ppm()) / PPM;
     if cap / limit_raw < 1 {
         return refuse_liquidity(

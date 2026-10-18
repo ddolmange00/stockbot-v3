@@ -5839,23 +5839,16 @@ impl Runner {
                         .find_map(|lot| self.manage.swing_params(lot.state().pin().package_hash()))
                 });
             // The planner's notional cap in units of 1R: per-instrument ppm
-            // over the package's risk rate in ppm (20 % ÷ 0.5 % = 40).
-            let notional_cap =
-                member.and_then(|m| match &m.verified.compiled.frozen.ir.capital_policy {
-                    stock_domain::capital::CapitalPolicy::RiskBased {
-                        risk_budget_policy_ref,
-                        ..
-                    } => super::plan::RISK_BUDGETS
-                        .iter()
-                        .find(|(reference, _)| *reference == risk_budget_policy_ref.as_str())
-                        .map(|(_, bp)| {
-                            (
-                                i64::from(account.policy.limits.per_instrument_ppm()),
-                                i64::from(*bp) * 100,
-                            )
-                        }),
-                    _ => None,
-                });
+            // over the package's risk rate in ppm (20 % ÷ 0.5 % = 40) — a setup-type
+            // package's, its pair's type at grade B (`plan::risk_rate_ppm`).
+            let notional_cap = member.and_then(|m| {
+                super::plan::risk_rate_ppm(
+                    &m.verified.compiled.frozen.ir,
+                    record.id.structural_scope(),
+                    market,
+                )
+                .map(|rate| (i64::from(account.policy.limits.per_instrument_ppm()), rate))
+            });
             let Some(scenario) = record.scenario.as_ref() else {
                 continue;
             };
