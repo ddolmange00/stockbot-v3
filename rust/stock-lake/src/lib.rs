@@ -36,7 +36,8 @@
 //! Beside them: [`reader::visit_partition`] reads a partition one batch at a
 //! time with [`reader::read_partition`]'s checks (a reader that must not hold a
 //! whole partition), and [`retire::retire_partition`] closes a partition whose
-//! rows moved to successors — named reads and commits refuse it, listing
+//! rows moved to successors, or were deleted under a source's terms
+//! ([`retire::RetireCause`]) — named reads and commits refuse it, listing
 //! readers skip it ([`retire::is_retired`]), and [`compaction::gc_retired`]
 //! collects it, `CURRENT` included.
 //!
@@ -105,4 +106,6 @@ pub use reader::{
     VisitOutcome, read_generation, read_partition, read_partition_where, visit_partition,
 };
 pub use recover::{RecoveryReport, recover};
-pub use retire::{RETIRED_SCHEMA, RetireRequest, RetiredMarker, is_retired, retire_partition};
+pub use retire::{
+    RETIRED_SCHEMA, RetireCause, RetireRequest, RetiredMarker, is_retired, retire_partition,
+};

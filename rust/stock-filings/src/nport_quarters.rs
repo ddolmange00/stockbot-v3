@@ -47,7 +47,7 @@ use stock_domain::lake::{RelationsPeriod, relations_quarter_segment};
 use stock_lake::commit::{CommitRequest, commit_partition};
 use stock_lake::layout;
 use stock_lake::reader::{Verify, VisitError, read_manifest_at, visit_partition};
-use stock_lake::retire::{RetireRequest, is_retired, retire_partition};
+use stock_lake::retire::{RetireCause, RetireRequest, is_retired, retire_partition};
 use stock_lake::schema::RELATIONS_V1;
 
 use crate::sec_nport::{Quarter, SOURCE_ID, day_of, quarter_name, quarter_of};
@@ -683,6 +683,7 @@ pub fn retire(lake: &Path, now_ns: i64) -> Result<RetireReport, String> {
             partition: &segment,
             generation,
             successors: &successors,
+            cause: RetireCause::Moved,
             writer_id: WRITER,
             reason: "rows moved to filing-quarter partitions with per-year parity \
                      (stock-filings nport-quarters migrate)",

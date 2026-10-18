@@ -1,15 +1,28 @@
 //! Retiring a partition (2026-10-15, lead 6e — the sec_nport year partitions
-//! after their move to filing-quarter partitions).
+//! after their move to filing-quarter partitions; 2026-10-18, lead — the
+//! partitions a source's terms say may no longer be kept).
 //!
 //! A commit cannot empty a partition ([`LakeError::EmptyCommit`]: an empty
 //! generation would read as "the source produced nothing"), so a partition whose
 //! rows moved elsewhere is closed by its own operation: a `RETIRED` marker
 //! ([`RetiredMarker`]) written under the partition lock, only while `CURRENT` is
-//! the generation the caller verified. From then on
+//! the generation the caller verified. Its [`RetireCause`]:
+//!
+//! * [`RetireCause::Moved`] — the rows moved to the successors the marker
+//!   names (at least one): the rule of every retirement, and the only one a
+//!   retirement without a cause can be;
+//! * [`RetireCause::TermsExpiry`] — the rows were deleted because the source's
+//!   terms limit how long they may be kept (the Naver Search API's 21 days,
+//!   `company_news.v1` KR): no successor, and the cause is stated, so no
+//!   partition loses its rows quietly under the other rule.
+//!
+//! From then on
 //!
 //! * a named read ([`crate::reader::read_partition`], `read_partition_where`,
 //!   `read_generation`, `visit_partition`) refuses with
-//!   [`LakeError::Retired`] — the rows are in the successors the marker names;
+//!   [`LakeError::Retired`] — the rows are in the successors the marker names
+//!   (a reader of a dataset whose rows a source's terms expire reads a
+//!   [`RetireCause::TermsExpiry`] partition as holding none, by its own rule);
 //! * a commit (and so a compaction) refuses the same way;
 //! * a reader that lists partitions skips it ([`is_retired`]);
 //! * gc may collect every generation, `CURRENT` included
@@ -30,6 +43,27 @@ use crate::layout::{self, PartitionLock};
 /// The marker's schema.
 pub const RETIRED_SCHEMA: &str = "lake_partition_retired.v1";
 
+/// Why a partition was retired (module doc).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RetireCause {
+    /// Its rows moved to the successors the marker names. A marker without a
+    /// `cause` is this one (the markers written before the cause existed), and
+    /// this one is written without it, so those stay byte for byte.
+    #[default]
+    Moved,
+    /// Its rows were deleted because the source's terms limit how long they may
+    /// be kept; it names no successor.
+    TermsExpiry,
+}
+
+impl RetireCause {
+    /// [`RetireCause::Moved`] — the marker leaves the field out.
+    pub fn is_moved(&self) -> bool {
+        *self == RetireCause::Moved
+    }
+}
+
 /// The `RETIRED` marker.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -48,7 +82,11 @@ pub struct RetiredMarker {
     pub writer_id: String,
     /// Why, in a line.
     pub reason: String,
-    /// The partitions (below the same dataset) its rows went to.
+    /// Why, as a rule ([`RetireCause`]; absent = [`RetireCause::Moved`]).
+    #[serde(default, skip_serializing_if = "RetireCause::is_moved")]
+    pub cause: RetireCause,
+    /// The partitions (below the same dataset) its rows went to (none for
+    /// [`RetireCause::TermsExpiry`]).
     pub successors: Vec<String>,
 }
 
@@ -64,8 +102,11 @@ pub struct RetireRequest<'a> {
     /// The generation the caller verified the move against; `CURRENT` must
     /// still name it.
     pub generation: u64,
-    /// The partitions its rows went to (at least one, none of them itself).
+    /// The partitions its rows went to: at least one, none of them itself, for
+    /// [`RetireCause::Moved`]; none for [`RetireCause::TermsExpiry`].
     pub successors: &'a [String],
+    /// Why, as a rule.
+    pub cause: RetireCause,
     /// Who retires it.
     pub writer_id: &'a str,
     /// Why.
@@ -81,16 +122,30 @@ pub struct RetireRequest<'a> {
 /// * [`LakeError::NotCommitted`] — nothing was ever committed there.
 /// * [`LakeError::GenerationConflict`] — `CURRENT` is not `request.generation`
 ///   (something committed after the caller verified it).
-/// * [`LakeError::Retired`] — retired before, at another generation or towards
-///   other successors.
+/// * [`LakeError::Retired`] — retired before, at another generation, towards
+///   other successors or for another cause.
+/// * [`LakeError::InvalidArgument`] — a [`RetireCause::Moved`] retirement
+///   without successors, a [`RetireCause::TermsExpiry`] one with them, a
+///   successor that is the partition itself, no reason.
 /// * An argument the layout refuses, the lock, or the write.
 pub fn retire_partition(request: &RetireRequest<'_>) -> Result<RetiredMarker, LakeError> {
     layout::check_name("writer_id", request.writer_id)?;
-    if request.successors.is_empty() {
-        return Err(LakeError::InvalidArgument {
-            field: "successors".to_string(),
-            reason: "a retired partition names where its rows went".to_string(),
-        });
+    match request.cause {
+        RetireCause::Moved if request.successors.is_empty() => {
+            return Err(LakeError::InvalidArgument {
+                field: "successors".to_string(),
+                reason: "a retired partition names where its rows went (a deletion under a \
+                         source's terms states that cause)"
+                    .to_string(),
+            });
+        }
+        RetireCause::TermsExpiry if !request.successors.is_empty() => {
+            return Err(LakeError::InvalidArgument {
+                field: "successors".to_string(),
+                reason: "rows deleted under a source's terms went nowhere".to_string(),
+            });
+        }
+        _ => {}
     }
     for successor in request.successors {
         layout::check_relative("successors", successor)?;
@@ -117,12 +172,14 @@ pub fn retire_partition(request: &RetireRequest<'_>) -> Result<RetiredMarker, La
         retired_at_ns: request.now_ns,
         writer_id: request.writer_id.to_string(),
         reason: request.reason.to_string(),
+        cause: request.cause,
         successors: request.successors.to_vec(),
     };
     if let Some(held) = read_marker(&partition_dir)? {
         drop(lock);
         if held.retired_generation == marker.retired_generation
             && held.successors == marker.successors
+            && held.cause == marker.cause
         {
             return Ok(held);
         }

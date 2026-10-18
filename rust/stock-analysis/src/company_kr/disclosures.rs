@@ -1043,7 +1043,7 @@ fn py_text(value: Option<&Value>) -> String {
         Some(Value::Number(n)) => match (n.as_i64(), n.as_f64()) {
             (Some(0), _) => String::new(),
             (Some(i), _) => i.to_string(),
-            (None, Some(f)) if f == 0.0 => String::new(),
+            (None, Some(0.0)) => String::new(),
             (None, Some(f)) => PyValue::Float(f).py_str(),
             _ => n.to_string(),
         },

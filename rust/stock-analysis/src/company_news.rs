@@ -38,12 +38,11 @@
 //! * **21 days** (Naver Search API terms K1 — no lasting storage; lead 2026-10-18): a KR item
 //!   published more than [`KR_KEEP_DAYS`] days before the pass is never stored ([`commit`] drops
 //!   it), and [`prune`] rewrites the KR partitions without the items published more than that
-//!   before its clock and collects the generations they leave behind (the lake's gc at its grace,
-//!   the generation just superseded kept for a reader that holds it — it goes at the partition's
-//!   next commit); a partition left with no row is reported, not emptied — the lake refuses an
-//!   empty commit and a retirement names where rows moved, not that they were deleted (module
-//!   doc of [`prune`]). An item published within the window cannot have been stored longer than
-//!   it.
+//!   before its clock, retires a partition left with no row under the terms
+//!   ([`stock_lake::retire::RetireCause::TermsExpiry`] — read as holding none, [`read_partition`])
+//!   and, the lake's reader grace after its last write, collects in the same run every older
+//!   generation that still held them (module doc of [`prune`]). An item published within the
+//!   window cannot have been stored longer than it.
 //!   No document holds an item's text: the company analysis reads counts only (`scrin_news`), the
 //!   desk reads the titles from here at view time.
 //!
@@ -55,9 +54,16 @@
 //! * Partition `market=<M>/month=<YYYY-MM>/bucket=<NN>` — an item's UTC month of publication, a
 //!   read's UTC month of its receipt, the ticker's [`crate::statements::bucket_of`] bucket, so a
 //!   commit rewrites bounded partitions and a one-stock reader ([`read_instrument`]) reads one
-//!   bucket a month; rows ordered by instrument. A commit merges the fresh rows into each partition
-//!   it touches and writes it whole (an item seen again moves its `last_seen_ns`, so the read months
-//!   are rewritten each pass).
+//!   bucket a month; rows ordered by instrument. An item whose publication month's partition was
+//!   retired under the terms (KR, [`prune`]) is kept in the first later month, up to its receipt
+//!   month, whose partition was not ([`commit`]): the lake takes no commit to a retired
+//!   partition, and an item still inside the window can reach one — a ticker of the bucket first
+//!   read after it (a read's partition, its receipt month, is never retired: read rows do not
+//!   expire). Which month that is never changes for an item: a partition holding an item inside
+//!   the window is not retired, and a retirement is permanent. Every reader reads the months from
+//!   its window's start to its cutoff, so it reads that month too. A commit merges the fresh rows
+//!   into each partition it touches and writes it whole (an item seen again moves its
+//!   `last_seen_ns`, so the read months are rewritten each pass).
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
@@ -70,7 +76,7 @@ use stock_lake::analysis_schema::{COMPANY_NEWS_DATASET, COMPANY_NEWS_V1, company
 
 use crate::compute::{CommitReport, commit_one};
 use crate::docstore::sha256_hex;
-use crate::error::{Result, invalid};
+use crate::error::{AnalysisError, Result, invalid};
 use crate::ingest::read_committed;
 use crate::statements::{BUCKETS, bucket_of};
 use crate::table::{Cell, Table, column, opt_date, opt_i64, opt_str};
@@ -103,6 +109,8 @@ pub const NO_NAME: &str = "FAILED:NO_NAME";
 pub const KEY_COLUMNS: [&str; 2] = ["ticker", "item_key"];
 /// Days a KR (Naver) item is kept after its publication (module doc).
 pub const KR_KEEP_DAYS: i64 = 21;
+/// The writer of [`prune`]'s retirements.
+pub const PRUNE_WRITER: &str = "prune-news";
 const DAY_NS: i64 = 86_400_000_000_000;
 
 /// Whether `row` is a KR item published more than [`KR_KEEP_DAYS`] days before `at_ns`.
@@ -521,25 +529,95 @@ pub fn rows_of(batch: &RecordBatch) -> Result<Vec<NewsRow>> {
         .collect())
 }
 
-/// Every row of one partition (empty when nothing is committed).
+/// Every row of one partition (empty when nothing is committed, or when the partition was
+/// retired under the terms — its rows were deleted, module doc).
 ///
 /// # Errors
 ///
-/// The partition cannot be read or did not verify.
+/// The partition cannot be read or did not verify; it was retired for another cause.
 pub fn read_partition(lake: &Path, market: &str, month: &str, bucket: u32) -> Result<Vec<NewsRow>> {
-    let Some((_, batches)) = read_committed(
-        lake,
-        COMPANY_NEWS_DATASET,
-        &partition(market, month, bucket),
-    )?
-    else {
-        return Ok(Vec::new());
+    Ok(read_held(lake, &partition(market, month, bucket))?
+        .map(|(_, rows)| rows)
+        .unwrap_or_default())
+}
+
+/// The rows of partition `name` and the generation they were read at; `None` when nothing is
+/// committed or the partition was retired under the terms — before the lake's gc collected it
+/// (the named read refuses, the marker says why) and after (no `CURRENT`).
+fn read_held(lake: &Path, name: &str) -> Result<Option<(u64, Vec<NewsRow>)>> {
+    let committed = match read_committed(lake, COMPANY_NEWS_DATASET, name) {
+        Ok(committed) => committed,
+        Err(AnalysisError::Lake(stock_lake::error::LakeError::Retired { .. }))
+            if terms_retired(lake, name)? =>
+        {
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
+    };
+    let Some((generation, batches)) = committed else {
+        return Ok(None);
     };
     let mut out = Vec::new();
     for batch in &batches {
         out.extend(rows_of(batch)?);
     }
-    Ok(out)
+    Ok(Some((generation, out)))
+}
+
+/// Whether partition `name` was retired under the terms
+/// ([`stock_lake::retire::RetireCause::TermsExpiry`]).
+///
+/// # Errors
+///
+/// A marker that cannot be read (never read as "not retired").
+pub fn terms_retired(lake: &Path, name: &str) -> Result<bool> {
+    let dir = stock_lake::layout::partition_dir(lake, COMPANY_NEWS_DATASET, name)?;
+    Ok(stock_lake::retire::read_marker(&dir)?
+        .is_some_and(|m| m.cause == stock_lake::retire::RetireCause::TermsExpiry))
+}
+
+/// The `YYYY-MM` after `month`.
+fn next_month(month: &str) -> Result<String> {
+    NaiveDate::parse_from_str(&format!("{month}-01"), "%Y-%m-%d")
+        .ok()
+        .and_then(|d| d.checked_add_months(chrono::Months::new(1)))
+        .map(|d| d.format("%Y-%m").to_string())
+        .ok_or_else(|| invalid(format!("company_news: no month after {month:?}")))
+}
+
+/// The month `row` is kept in (module doc): a read's receipt month; an item's publication month,
+/// or the first later one up to its receipt month whose partition was not retired under the
+/// terms. `retired` caches the markers read.
+fn home_month(lake: &Path, row: &NewsRow, retired: &mut HashMap<String, bool>) -> Result<String> {
+    let mut month = row.month()?;
+    if row.is_read() {
+        return Ok(month);
+    }
+    let receipt = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(row.available_at_ns)
+        .format("%Y-%m")
+        .to_string();
+    loop {
+        let name = partition(&row.market, &month, row.bucket());
+        let gone = match retired.get(&name) {
+            Some(gone) => *gone,
+            None => {
+                let gone = terms_retired(lake, &name)?;
+                retired.insert(name, gone);
+                gone
+            }
+        };
+        if !gone {
+            return Ok(month);
+        }
+        if month >= receipt {
+            return Err(invalid(format!(
+                "company_news: {} {} — every month from its publication to its receipt \
+                 ({receipt}) was retired under the terms",
+                row.ticker, row.item_key
+            )));
+        }
+        month = next_month(&month)?;
+    }
 }
 
 /// Every row of `market`'s month (every bucket).
@@ -615,20 +693,27 @@ pub fn merge(held: Vec<NewsRow>, fresh: Vec<NewsRow>) -> Vec<NewsRow> {
 }
 
 /// Merges `fresh` into each partition it touches ([`merge`]) and commits them (a partition whose
-/// content did not change writes nothing).
+/// content did not change writes nothing); an item goes to its month by the module doc's rule
+/// (its publication month, unless that partition was retired under the terms).
 ///
 /// # Errors
 ///
-/// An item without a publication instant; a partition that cannot be read; a row the contract
-/// refuses; the lake refused a commit (the partitions before it stay committed).
+/// An item without a publication instant; a partition that cannot be read; an item whose every
+/// month up to its receipt was retired; a row the contract refuses; the lake refused a commit
+/// (the partitions before it stay committed).
 pub fn commit(lake: &Path, fresh: Vec<NewsRow>) -> Result<Vec<CommitReport>> {
     let mut by_partition: BTreeMap<(String, String, u32), Vec<NewsRow>> = BTreeMap::new();
+    let mut retired: HashMap<String, bool> = HashMap::new();
     // A KR item already past the 21-day window at its pass is never stored (module doc).
     for row in fresh
         .into_iter()
         .filter(|r| !kr_expired(r, r.collected_at_ns))
     {
-        let key = (row.market.clone(), row.month()?, row.bucket());
+        let key = (
+            row.market.clone(),
+            home_month(lake, &row, &mut retired)?,
+            row.bucket(),
+        );
         by_partition.entry(key).or_default().push(row);
     }
     let mut out = Vec::new();
@@ -661,19 +746,22 @@ pub struct PruneReport {
     pub expired: usize,
     /// Partitions rewritten without them (`write`) or to rewrite (dry run).
     pub rewritten: Vec<String>,
-    /// Partitions whose every row is past the window — their Naver items stay stored past the
-    /// terms' 21 days until the lake can drop a partition (an empty commit is refused; a
-    /// retirement names where rows moved, these were deleted): reported, not emptied.
-    pub would_empty: Vec<String>,
+    /// Partitions whose every row was past the window, retired under the terms (`write`) or to
+    /// retire (dry run).
+    pub retired: Vec<String>,
     /// The commits made.
     pub commits: Vec<CommitReport>,
-    /// Generations collected after the commits (partition, generations): the older ones that held
-    /// the expired items, past the lake's grace.
+    /// The clock of the collection — the lake's reader grace after the last write (`write`).
+    pub collected_at_ns: Option<i64>,
+    /// Generations collected (partition, generations): every one behind `CURRENT` — the older
+    /// ones that held the expired items, the one this run superseded — and a retired
+    /// partition's, `CURRENT` included.
     pub collected: Vec<(String, Vec<u64>)>,
-    /// The generations kept for a reader that may hold them (the one each commit superseded) —
-    /// they go at the partition's next commit.
-    pub kept_for_readers: Vec<(String, u64)>,
-    /// Partitions whose collection failed (files left, never rows: the next commit collects them).
+    /// Generations left in the reader grace at the collection (partition, generations): only one
+    /// superseded by a commit made meanwhile (a collector pass during the wait) — it holds no item
+    /// past the window that `CURRENT` does not, and the next run collects it.
+    pub kept_for_readers: Vec<(String, Vec<u64>)>,
+    /// Partitions whose collection failed (files left, never rows: the next run collects them).
     pub gc_errors: Vec<(String, String)>,
 }
 
@@ -699,98 +787,166 @@ fn kr_months(lake: &Path) -> Result<Vec<String>> {
 /// item first stored at or after it is pruned — the backlog stored before the 21-day rule's install
 /// waits for the owner's decision (⑤).
 ///
-/// After each commit the partition's older generations — the files that still hold the expired
-/// items — are collected by the lake's gc at its grace ([`stock_lake::compaction::gc`]); the
-/// generation the commit superseded is kept for a reader that resolved it a moment before (the
-/// crate's append rule, [`crate::docstore`]) and goes at the partition's next commit.
+/// A partition every row of which is past the window — a bucket's items of a month the next
+/// month's reads listed, no read of that bucket falling in the month itself (the collector's
+/// first month, a gap in its runs, a ticker first read then) — cannot be rewritten (the lake
+/// refuses an empty commit): it is retired under the terms
+/// ([`stock_lake::retire::RetireCause::TermsExpiry`], no successor, the reason stated in the
+/// marker; lead 2026-10-18), read from then on as holding none ([`read_partition`]), and a later
+/// item of its month goes to the next month ([`commit`]).
 ///
-/// A partition left with no row is reported (`would_empty`), not emptied: the lake refuses an
-/// empty commit, and a retirement ([`stock_lake::retire`]) states that a partition's rows moved to
-/// successors — these were deleted. It arises only where a bucket's items of a month were listed
-/// by the next month's reads and no read of that bucket fell in the month itself (the collector's
-/// first month, a gap in its runs): the read rows otherwise keep each month's partition.
+/// Then, in the same run, every KR partition is collected ([`stock_lake::compaction`]), so no
+/// generation keeps an expired item past the run: `settle` is given the instant the lake's
+/// reader grace ([`stock_lake::compaction::DEFAULT_MIN_GRACE_NS`], the window a read that resolved
+/// `CURRENT` has to open its files in) has passed since the last write, waits for it and returns
+/// the clock; every generation behind `CURRENT` superseded longer than that grace ago goes
+/// (`gc_plan` with the grace measured from the supersession — the one this run superseded
+/// included), and a retired partition's every generation, `CURRENT` included (`gc_retired`, its
+/// grace from the marker). `settle(i64::MIN)` = the clock now (the retirements are stamped with
+/// it). A dry run writes, waits for and collects nothing.
 ///
 /// # Errors
 ///
-/// A partition that cannot be read; a row the contract refuses; the lake refused a commit (the
-/// partitions before it stay committed).
+/// A partition or marker that cannot be read; a row the contract refuses; the lake refused a
+/// commit or a retirement (the partitions before it stay written; nothing is collected).
 pub fn prune(
     lake: &Path,
     now_ns: i64,
     write: bool,
     first_stored_after_ns: Option<i64>,
+    settle: &mut dyn FnMut(i64) -> i64,
 ) -> Result<PruneReport> {
+    use stock_lake::compaction::DEFAULT_MIN_GRACE_NS;
+    use stock_lake::retire::{RetireCause, RetireRequest, retire_partition};
     let prunable = |r: &NewsRow| {
         kr_expired(r, now_ns)
             && first_stored_after_ns.is_none_or(|floor| r.available_at_ns >= floor)
     };
+    let reason = format!(
+        "Naver Search API terms K1: every row an item published more than {KR_KEEP_DAYS} days \
+         before the prune (stock-analysis prune-news)"
+    );
     let mut report = PruneReport::default();
+    // (partition, retired) — what the collection visits.
+    let mut held: Vec<(String, bool)> = Vec::new();
+    let mut last_write: Option<i64> = None;
     for month in kr_months(lake)? {
         for bucket in 0..BUCKETS {
-            let rows = read_partition(lake, KR, &month, bucket)?;
-            if rows.is_empty() {
+            let name = partition(KR, &month, bucket);
+            let Some((generation, rows)) = read_held(lake, &name)? else {
+                // Retired under the terms by an earlier run whose collection did not finish.
+                if terms_retired(lake, &name)? && current_held(lake, &name)? {
+                    held.push((name, true));
+                }
                 continue;
-            }
+            };
             report.partitions += 1;
             let before = rows.len();
             let kept: Vec<NewsRow> = rows.into_iter().filter(|r| !prunable(r)).collect();
             let expired = before - kept.len();
-            if expired == 0 {
-                continue;
-            }
             report.expired += expired;
-            let name = partition(KR, &month, bucket);
-            if kept.is_empty() {
-                report.would_empty.push(name);
+            if expired > 0 && kept.is_empty() {
+                report.retired.push(name.clone());
+                if write {
+                    let at = settle(i64::MIN);
+                    retire_partition(&RetireRequest {
+                        root: lake,
+                        dataset: COMPANY_NEWS_DATASET,
+                        partition: &name,
+                        generation,
+                        successors: &[],
+                        cause: RetireCause::TermsExpiry,
+                        writer_id: PRUNE_WRITER,
+                        reason: &reason,
+                        now_ns: at,
+                    })?;
+                    last_write = Some(settle(i64::MIN));
+                }
+                held.push((name, true));
                 continue;
             }
-            report.rewritten.push(name.clone());
-            if write {
-                let commit = commit_one(
-                    lake,
-                    COMPANY_NEWS_DATASET,
-                    COMPANY_NEWS_V1,
-                    &name,
-                    batch(&kept)?,
-                    &KEY_COLUMNS,
-                    &[
-                        format!("source:{NAVER_SOURCE_ID}:{NAVER_SOURCE_REVISION}"),
-                        format!("prune:kr_keep_days={KR_KEEP_DAYS}"),
-                    ],
-                )?;
-                collect(lake, &name, &commit, now_ns, &mut report);
-                report.commits.push(commit);
+            if expired > 0 {
+                report.rewritten.push(name.clone());
+                if write {
+                    let commit = commit_one(
+                        lake,
+                        COMPANY_NEWS_DATASET,
+                        COMPANY_NEWS_V1,
+                        &name,
+                        batch(&kept)?,
+                        &KEY_COLUMNS,
+                        &[
+                            format!("source:{NAVER_SOURCE_ID}:{NAVER_SOURCE_REVISION}"),
+                            format!("prune:kr_keep_days={KR_KEEP_DAYS}"),
+                        ],
+                    )?;
+                    if commit.written {
+                        last_write = Some(settle(i64::MIN));
+                    }
+                    report.commits.push(commit);
+                }
             }
+            held.push((name, false));
         }
+    }
+    if !write {
+        return Ok(report);
+    }
+    let clock = settle(last_write.map_or(i64::MIN, |at| {
+        at.saturating_add(DEFAULT_MIN_GRACE_NS).saturating_add(1)
+    }));
+    report.collected_at_ns = Some(clock);
+    for (name, retired) in held {
+        collect(lake, &name, retired, clock, &mut report);
     }
     Ok(report)
 }
 
-/// The lake's gc of `name` after its prune commit (module doc of [`prune`]): every older
-/// generation past the grace, the one the commit superseded kept for a reader.
-fn collect(lake: &Path, name: &str, commit: &CommitReport, now_ns: i64, report: &mut PruneReport) {
-    use stock_lake::compaction::{DEFAULT_MIN_GRACE_NS, GcRequest, gc};
-    let superseded: Vec<u64> = (commit.written && commit.generation > 1)
-        .then_some(commit.generation - 1)
-        .into_iter()
-        .collect();
-    if let Some(held) = superseded.first() {
-        report.kept_for_readers.push((name.to_string(), *held));
-    }
-    match gc(&GcRequest {
+/// Whether partition `name` still has a `CURRENT` (a retired one keeps it until its collection).
+fn current_held(lake: &Path, name: &str) -> Result<bool> {
+    let dir = stock_lake::layout::partition_dir(lake, COMPANY_NEWS_DATASET, name)?;
+    Ok(stock_lake::layout::current_path(&dir).is_file())
+}
+
+/// The lake's gc of `name` at `clock` (module doc of [`prune`]): a live partition's every
+/// generation behind `CURRENT` superseded longer than the reader grace ago, a retired one's every
+/// generation.
+fn collect(lake: &Path, name: &str, retired: bool, clock: i64, report: &mut PruneReport) {
+    use stock_lake::compaction::{
+        DEFAULT_MIN_GRACE_NS, GcLimits, GcRequest, gc_plan, gc_retired, tombstone_planned,
+    };
+    let request = GcRequest {
         root: lake,
         dataset: COMPANY_NEWS_DATASET,
         partition: name,
         grace_ns: DEFAULT_MIN_GRACE_NS,
         min_grace_ns: DEFAULT_MIN_GRACE_NS,
         quarantine_grace_ns: crate::docstore::QUARANTINE_GRACE_NS,
-        now_ns,
-        pinned: &superseded,
-    }) {
-        Ok(done) if !done.collected.is_empty() => {
-            report.collected.push((name.to_string(), done.collected));
+        now_ns: clock,
+        pinned: &[],
+    };
+    let done = if retired {
+        gc_retired(&request).map(|done| (done.collected, done.retained_in_grace))
+    } else {
+        let limits = GcLimits {
+            superseded_grace_ns: DEFAULT_MIN_GRACE_NS,
+        };
+        gc_plan(&request, limits).and_then(|plan| {
+            let kept = plan.retained_in_grace;
+            tombstone_planned(&request, &plan.collected)?
+                .finish()
+                .map(|done| (done.collected, kept))
+        })
+    };
+    match done {
+        Ok((collected, kept)) => {
+            if !collected.is_empty() {
+                report.collected.push((name.to_string(), collected));
+            }
+            if !kept.is_empty() {
+                report.kept_for_readers.push((name.to_string(), kept));
+            }
         }
-        Ok(_) => {}
         Err(e) => report.gc_errors.push((name.to_string(), e.to_string())),
     }
 }
