@@ -14,7 +14,7 @@
 
 ## 0. 먼저 풀어야 하는 차단 6 (이 순서대로 결정 → 그다음 §1)
 
-**0-1 → 해결(정민님 10-19 05:xx, owner-decisions e3d3d0b51): Shadow 상태를 지우고 새로 시작 = `deploy-20261006.ps1 -FreshState`(T2 22f0f2f6e, 통합 b1328b994).** runtime.sqlite·execution.sqlite(+ -wal/-shm)·regular_sessions\·runner_observations\·hot_demand.v1.json·paper_*_status.json 을 `C:\stock\backup\fresh-state-<Stamp>\` 로 **이동**(영수증 fresh_state_receipt.json — 크기·sha256·세대·만료 +14일, 삭제는 리드) → 열린 lot 4·후보가 없으므로 step o 관문이 막지 않음, 첫 부팅이 runtime 28·execution 9 를 만듦. 남는 것: legacy_attestation · approvals\ · kis-paper\ · human.sqlite · health\·ops\ · live_view · 설정·잠금. **거부 조건(그대로 둠)**: 킬·종목 킬·일시정지가 걸려 있음(옮기면 승인 없는 킬 해제가 됨) · 모의 보유·걸린 주문(paper-holding.ps1) · state\live-execd 있음 · 이 스탬프의 step h 가 이미 러너를 띄움. 모의 KR-PAPER-1 행 0·KIS 보유 0 확인(10-19 조사). 롤백 = `-Rollback`(영수증 대조 → 옛 상태 통째 복귀, lot 4 포함; human.sqlite 는 복원 안 함). [U] 리허설에서: 빈 상태 첫 부팅 기동 순서(execd --shared-state 가 runtime.sqlite 생성 전에 뜨는지) · 킬 점검 Python 이 실제 DB 에서 도는지 · 실제 세대 읽기. 아래 원래 0-1 내용은 기록용.
+**0-1 → 해결(정민님 10-19 05:2x, owner-decisions c0a7b109e): 옛 Shadow 상태를 지우고 새로 시작 = `deploy-20261006.ps1 -FreshState`(T2 afb66d379, 통합 617be9c2e). 백업 없음 · 옛 상태로 되돌리기 없음.** runtime.sqlite·execution.sqlite(+ -wal/-shm, state·paper-execd)·regular_sessions\·runner_observations\·hot_demand.v1.json·paper_*_status.json 을 **삭제**(영수증 `C:\stock\tmp\deploy-<Stamp>\fresh_state_receipt.json` — 이름·크기·세대·시각만) → 열린 lot 4·후보가 사라지므로 step o 관문이 막지 않음, 첫 부팅이 runtime 28·execution 9 를 만듦. 남는 것: legacy_attestation · approvals\ · kis-paper\ · human.sqlite · health\·ops\ · live_view · 설정·잠금(human.sqlite 등은 step d 의 기존 백업 그대로). **거부 조건(그대로 둠)**: 킬·종목 킬·일시정지가 걸려 있음(지우면 승인 없는 킬 해제가 됨) · 모의 보유·걸린 주문(paper-holding.ps1 — 모의 포지션은 증권사 쪽이라 지워지지 않음) · state\live-execd 있음 · 이 스탬프의 step h 가 이미 러너를 띄움. 모의 KR-PAPER-1 행 0·KIS 보유 0 확인(10-19 조사). `-Rollback` = 영수증이 있으면 아무것도 건드리기 전에 거부('상태 복원 불가 — 새로 설치로'). 첫 부팅 기동 순서(execd --shared-state 가 runtime.sqlite 생성 전에 떠도 되는지)는 설치 o 단계에서 바로 봄. 아래 원래 0-1 내용은 기록용.
 
 **(기록) 0-1 열린 Shadow lot 4 ↔ 패키지 판 교체 관문 — 설치 차단 가능성 높음 [정민님]**
 - 사실(확인함 PIN): `package-set.ps1` 은 설치 집합의 전략이 **배포된 옛 판에 열린 lot 을 가진 채 새 판으로 바뀌면 쓰기 전에 멈춘다**("a lot stays on the version it entered under, so the drain comes first", PKS:534-539 · 문서 PKS:503-512). `stockctl packages` 도 같은 관문(`OpenOwners`, `rust/stock-host/src/packages.rs` 모듈 문서 25-43). '옛 판 NO_NEW + 새 판 ACTIVE 를 한 집합에' 는 **짓지 않았고 정민님 결정 거리**로 적혀 있다(packages.rs:76-80).
@@ -189,6 +189,8 @@ SEC 는 합계 초당 10 이하·403/429 정지 공유, DART 키 하루 20,000 �
 
 ## 6. 재생 비교 P·L(S7) — FF §5-5, 6E:13-19
 
+> **10-19 정민님 방향으로 생략**: Shadow 는 전략 시험 레인이고 상태는 새로 시작(§0-1)이라, 옛 태그와 새 빌드를 녹화 구간에서 맞대는 비교는 하지 않는다 — 새 빌드의 판단 확인은 설치 뒤 Shadow·모의 실가동(§10·§11)이 한다. §5-A(T4.9) 는 이 순서 제약이 없어지므로 설치 뒤 §5-B 와 함께. 아래는 기록용.
+
 조건: 최종 게이트(§3·§4) 통과 · cargo 0 · 여유 ≥ 6 GB · 한 팔씩 · 첫 팔 30분 시험 · Shadow 정지 · §5-A 끝.
 6-1. 태그 exe: `git worktree add --detach C:\t\replay-tag 96f3731d4` → `<B>` 의 `rust/stock-host/tests/shadow_replay.rs` 를 덮어쓰기(커밋 없음) → 그 트리 자기 target 으로 `cargo test --release -p stock-host --test shadow_replay --no-run`. (태그 ≠ 설치본 521799c55 — 비교 기준은 태그, 메모 replay-compare.)
 6-2. P 판(시험 30분 → 전체):
@@ -208,7 +210,7 @@ SEC 는 합계 초당 10 이하·403/429 정지 공유, DART 키 하루 20,000 �
 
 ## 7. 상태 파일 이주 리허설 — 6E:167, 6E:60, 6E:166·223, LD:26
 
-> **10-19 FreshState 로 바뀜**: 7-1·7-2 이주 리허설은 이 설치에서 불필요(이주할 파일 없음 — 첫 부팅이 현재 세대로 만듦; 다만 이주 코드 자체의 회귀 확인용으로 사본 리허설을 한 번 돌릴지는 시간 여유로 판단), 7-3·7-4 는 대상 lot 없음 → 생략. 대신 **`deploy-20261006.ps1 -WhatIf -FreshState -Step d`** 로 옮길 목록·크기·거부 조건을 읽기만 해서 확인. 7-5 롤백 점검표에 추가: FreshState 롤백 = 영수증 status MOVED → RESTORED, `post-deploy-*` 폴더 생김, human.sqlite 복원 안 함. sha256 계산이 4.5 GB × 2 회(d·롤백) — 수십 초~수 분.
+> **10-19 FreshState(삭제)로 §7 전체 생략**: 이주할 파일 없음(첫 부팅이 현재 세대로 만듦), 대상 lot 없음, 옛 상태로 되돌리기 없음(정민님 "구식을 왜 되돌릴라고") — 7-1~7-5 하지 않음. 남는 것은 7-6 의 `-WhatIf` 한 줄(`-FreshState -Step d` 포함 — 지울 목록·크기·거부 조건 읽기만). FreshState 뒤 `-Rollback` 은 거부됨(옛 바이너리는 새 세대를 못 읽음) → 문제는 앞으로 고쳐서 새로 설치. 아래는 기록용.
 
 7-1. 사본 [C:\stock\tmp 쓰기, live 는 읽기만]: 러너 정지 상태에서 `C:\stock\venv-desk\Scripts\python.exe scripts\ops\deploy\state_db.py backup …`(SQLite backup API)로 **지금 상태 파일** 사본(runtime 2.1 GB · execution 2.4 GB — `pre-deploy-*` 는 전부 runtime 10 / execution 5 라 실제 경로를 못 시험, 6E:167). 여유 디스크 ≥ (사본 + 재구성 피크) 확인.
 7-2. 이주: **빌드 트리의 스크립트로** `C:\stock\venv-desk\Scripts\python.exe C:\t\33-int\scripts\ops\deploy\migrate_rehearsal.py --backup <7-1 의 백업 폴더> --work-root C:\stock\tmp --log-dir C:\stock\logs --target-dir C:\t\33-int\rust\target`(스크립트가 자기 `<repo>\rust` 에서 `cargo test --release --locked --offline -p stock-domain --test migrate_rehearsal` 을 돌림 — 본 트리 판을 쓰면 옛 머리를 컴파일; 끝나면 사본 삭제). 기대: **runtime 21 → 28 · execution 8 → 9**(PIN 상수 RUNTIME 28 · EXECUTION 9 · HUMAN 4, 확인함 sqlite.rs:439·493·526). 대조: 재구성된 표(candidate_record·IPC 표·execution 표 재구성 2) 행 수 · `PRAGMA foreign_key_check` 빈 결과 · 트리거 `candidate_supersession_names_the_successor_package` 존재(26→27 단계가 DROP IF EXISTS — 2cb0a57b9) · 시간·디스크 피크 기록. **human.sqlite 3 → 4 는 이 도구 범위 밖**(DATABASES = runtime·execution) → 사본에 새 stock-human 으로 한 번 열어 확인하거나 범위 밖이라고 적음.
@@ -236,7 +238,7 @@ SEC 는 합계 초당 10 이하·403/429 정지 공유, DART 키 하루 20,000 �
    ```
    powershell -NoProfile -ExecutionPolicy Bypass -Command "& '<ps1>' -StopDesk -FreshState -Stamp 20261019a -WheelVenvs 'C:\stock\venv-desk','C:\stock\venv-dev'"
    ```
-   - **-FreshState(정민님 10-19)**: `-StopDesk` 필수(없으면 desk serve 때문에 d 거부) · 단독 수집기·브로커 뷰는 step c 가 끔, 그 밖에 state 를 쓰는 것은 먼저 멈춤 · 킬·일시정지가 걸려 있으면 d 가 거부(설치 전에 해제할지 유지할지 정민님) · d 뒤 `C:\stock\backup\fresh-state-20261019a\fresh_state_receipt.json` 에서 status=MOVED · 항목 8개 안팎 · 세대 runtime 21 / execution 8 확인 · g = 'warm skipped' · o 의 첫 부팅이 runtime 28 / execution 9 생성(이 Shadow 단계부터는 플래그 불필요 — 영수증으로 판별). 만료 = 영수증 expires_on(+14일), 삭제는 리드.
+   - **-FreshState(정민님 10-19)**: `-StopDesk` 필수(없으면 desk serve 때문에 d 거부) · 단독 수집기·브로커 뷰는 step c 가 끔, 그 밖에 state 를 쓰는 것은 먼저 멈춤 · 킬·일시정지가 걸려 있으면 d 가 거부(설치 전에 해제할지 유지할지 정민님) · d 뒤 `C:\stock\tmp\deploy-20261019a\fresh_state_receipt.json` 에서 status=DELETED · 지운 항목·크기 · 세대 runtime 21 / execution 8 확인 · human.sqlite 등 나머지는 `backup\pre-deploy-20261019a`(기존 d 백업 그대로) · g = 'warm skipped' · o 의 첫 부팅이 runtime 28 / execution 9 생성(이 Shadow 단계부터는 플래그 불필요 — 영수증으로 판별). d 가 중간에 끊기면 다시 돌릴 때 영수증 목록만 마저 지우고, DELETED 뒤에는 아무것도 지우지 않음.
    - step p 만 먼저 `-Step p -WhatIf`(전체 읽기 검증) → `-Step p`(6E:84). 격리 계정 작업 등록 = `-RegisterLiveTask`·`-RegisterPaperTask` **[관리자][정민님: 비밀번호를 schtasks 입력창에 직접]**(DPS:303-308).
    - 격리 계정 준비 [정민님][관리자](6E:69·82): `New-LocalUser stock-paper`(비관리자) SID · secpol 일괄 작업 로그온 · env 사본 + `icacls … /setowner *S-1-5-32-544` · `/inheritance:r /grant:r *S-1-5-18:F *S-1-5-32-544:F *<SID>:R` · 실거래 계정 = 비관리자 로컬 계정, 토스 env `icacls <env> /inheritance:r /grant:r *<live_sid>:R SYSTEM:F Administrators:F`, 토큰 캐시 쓰기·runtime 읽기·lake canonical 읽기(없으면 CA_LEDGER_UNREADABLE).
 8-4. **손 복사 · 교체(그 작업이 돌지 않을 때만 — 실행 중 .cmd 교체 금지, 메모 cmd-file-swap)**
