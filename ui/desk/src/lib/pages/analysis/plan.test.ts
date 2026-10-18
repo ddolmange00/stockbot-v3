@@ -25,6 +25,8 @@ describe('PlanBlock', () => {
     const out = html(plan);
     const body = text(out);
     for (const line of plan.summary) expect(body).toContain(line.text);
+    // G1(리드 10-18): 요약 문장에 판본 번호가 없다 — 판본은 사다리 열 제목('지금 판본 x.y.z', 칸 값)에만.
+    for (const line of plan.summary) expect(line.text).not.toMatch(/\d+\.\d+\.\d+/);
     expect(out.indexOf(plan.summary[0].text)).toBeLessThan(out.indexOf('계획 펼쳐 보기'));
     expect(body).toContain('조건부 계획');
     expect(body).toContain('같은 규칙 분석용 계산');
