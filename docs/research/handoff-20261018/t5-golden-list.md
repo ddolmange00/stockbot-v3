@@ -159,8 +159,8 @@ stock-host(`STOCK_HOST_UPDATE_GOLDEN`): `surface_analysis` · `surface_analysis_
 | int13 · 386752c55 | workspace check 0 · stock-data pyrepr·golden_quant_core·golden_quant_trade · clippy stock-data+stock-analysis 통과 · stock-analysis pipeline 통과 · symbol_plan 골든 5 재생성(bed466404) · **stock-host 전체 첫 실행 = 실패 66 / 22 바이너리** | 분류(리드): Windows 전용 ≈ 30 · 골든 ≈ 17 · 확인 필요 ≈ 15 · toss_venue 2 = T2.2 → triage 2차(wk/ff-tri2) 판정, G4 Windows 판정 목록은 그 coder 보고로 받아 여기에 |
 | t2r5 · wk/ff-tri2 → 통합 998379938 | stock-host 전체 **2240 통과 / 41 실패 / 22 ignored** | 41 = **Windows 전용 38**(§10 목록 39 중 `surface_analysis_request` 흔들림 1 은 t2r5 에서 통과) + **b0 하네스 1**(`us_sec_disclosure` `…_trims_a_third`) + **보류 골든 2**(`surface_atlas` `golden_atlas_models_for_both_markets` · `surface_account_system` `golden_data_health_and_log_tail` — atlas 13 파일·data_health, f1 판정 중)(리드 정정 — 처음 전달 '39 + 2' 는 틀림) · clippy Windows 위험 1 = `scenario_board.rs:252` sort_by_key(f1) · 맥 전용 경고 = `stockctl.rs:375` drop(Option<()>) |
 | int14 · a6cbd821f | workspace check 0 · `golden_absorb_add` · `policies::ladder` · stock-judge 전체 · stock-features lib · `theme_baskets` · stock-host manage / us_sec_disclosure(**B25 하네스 수정 통과**) / plan / runner / starter_ladder 전부 통과. **골든 재생성 6 시험(이름 한정)**: surface_atlas `golden_atlas_models_for_both_markets` · surface_account_system `golden_data_health_and_log_tail` · surface_analysis `golden_instrument_models_for_both_markets` + `golden_financial_comparison_for_both_markets` · surface_briefing `briefing_models_match_their_goldens` · surface_semantic `golden_semantic_joins_for_both_markets` → **25 파일 = a93d7ce8f**(LF, 줄바꿈만 바뀐 것 0) → 재실행 surface_atlas·account_system·analysis·briefing·semantic·desk_projection·desk_sections 7 통과. f1 판독 OK(의도대로 — market_map_us `expected_generation` 8→9·25→27 = 픽스처 lake 세대 수, 의미 변화 아님) | t2r5 의 보류 골든 2(atlas·data_health) 해소. 이후 병합: e9f5e9e64(ff-t3 2078ee7fb + bf377f55f — B32) · f941abcad(ff-t1 29c640246 — b0 a/b: 동결 예외 엄격 · reducer 사람 lot 거절) |
-| int15 · f941abcad (진행 중) | 덮는 것 = workspace check + stock-host **외** 전 crate test. stock-host 단계는 **시험 0**: `runner_inputs`·`us_sec_disclosure` 컴파일 실패(b0 29c640246 `freeze_trigger` 3-튜플) · clippy 는 stock-migrate `us_daily.rs:1140` explicit_auto_deref 에서 멈춤 → 리드 수정 1016b3c03 | 결과 오면 이 줄 갱신 |
-| int16 · 1016b3c03 (int15 끝나면 자동 시작) | B28·B30·B31·B32 의 **stock-host 줄 + workspace clippy** 를 덮음 | 결과 오면 이 줄 갱신 |
+| int15 · f941abcad | 덮은 것 = workspace check + stock-host **외** crate test. stock-host 단계는 시험 0(`runner_inputs`·`us_sec_disclosure` 컴파일 실패 — b0 29c640246 `freeze_trigger` 3-튜플; clippy 는 stock-migrate `us_daily.rs:1140` 에서 멈춤 → 리드 1016b3c03). **나머지 crate 실패 20** | triage 3차 wk/ff-tri3(`C:\t\ff-tri3`): stock-domain 이주 6(**runtime 26→27 트리거 `package_record` — 설치 차단급**) · `sec_nport_parity` 6 · stock-analysis 4 · stock-broker-view 2(맥 권한 0600) · stock-reasons 2(= G4 R1 재생성 몫) |
+| int16 · 1016b3c03 | clippy: stock-host 외 **전부 통과** · stock-host 18 = Windows 전용 죽은 코드 16(맥에서만 — 쓰는 함수 전부 `cfg(windows)` 확인) + `type_complexity` 2 → 리드 eb2b4cec4. **G4 Windows clippy 가 최종 판정** · B28·B30·B31·B32 의 stock-host 시험 줄 결과는 이 회차 보고 대기 | 시험 결과 오면 이 줄 갱신 |
 
 ### 시험 정리 기록 (triage — 지운·옮긴 시험과 그 근거)
 
@@ -191,3 +191,16 @@ Windows 게이트에서 무변수로 돌려 통과해야 함. 실패하면 원�
 | stock-host `--test surface_analysis_request` | 1 | macOS TCP 흔들림(t2r5 에선 통과) | `a_foreign_malformed_or_excess_post_writes_nothing`(`surface_analysis_request.rs:591`) |
 
 합 39. 같은 회차에 clippy `-D warnings`(Windows) — `scenario_board.rs:252` sort_by_key 위험(f1) 확인.
+
+## 11. G4 줄 대기 중 단위 (커밋이 오면 §2·§6 에 줄로 — 리드 10-18 배정, 기준 eb2b4cec4)
+
+| 단위 | 가지 · 담당 | 내용 |
+|---|---|---|
+| T4.1-A | wk/ff-t41sec | US SEC 수집 · lake 단독 소유 |
+| T4.1-B | wk/ff-t41us | US 조립 구획 → 작업 전환 · Python 삭제 |
+| T4.1-C | wk/ff-t41seg | segment_facts |
+| T4.1-KR | wk/ff-t41kr | KR 조립기 |
+| C11 | f1 코더 | stock-human 접수 정산(runtime 세대 그대로) |
+| tri3 | wk/ff-tri3 | int15 나머지 crate 실패 20 판정(§8) — 특히 stock-domain 이주 6 = 설치 차단급 |
+
+T4.1 결정(lead.md 10-18 13:xx): USAspending 정지 · 네이버 글 문서 미저장 · KR short_interest = 원인 코드.
