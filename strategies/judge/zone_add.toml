@@ -2,10 +2,13 @@
 # close falls back to the broken band's low; while pending it asks every bar, after the tick's
 # raise (compose).
 # States: None - PendingBreakout - PendingRetest.
+# FLOW-1018 §1-7: the zone's add is a playbook add - held to the pyramid guard (after TP1, a
+# pullback since the guard or the last add, not overheated, not near the upper limit, room over
+# the stop; its size to the average cap): it stays pending until the guard holds.
 
 [table]
 machine = "zone.add"
-version = "zone.add.2026-10-14.1"
+version = "zone.add.2026-10-18.1"
 events = ["bar"]
 
 [[row]]
@@ -19,7 +22,7 @@ next = "None"
 id = "a2b"
 state = ["PendingBreakout"]
 event = "bar"
-when = "TRUE"
+when = "tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop"
 do = ["ask_add(PM_ADD_ZONE_BREAKOUT)"]
 code = "PM_ADD_ZONE_BREAKOUT"
 
@@ -27,7 +30,7 @@ code = "PM_ADD_ZONE_BREAKOUT"
 id = "a2r"
 state = ["PendingRetest"]
 event = "bar"
-when = "TRUE"
+when = "tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop"
 do = ["ask_add(PM_ADD_ZONE_RETEST)"]
 code = "PM_ADD_ZONE_RETEST"
 

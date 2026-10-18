@@ -18,12 +18,15 @@ use stock_judge::columns::{input_missing, input_unsupported};
 use stock_position::policies::LotGeometry;
 use stock_position::policies::giveback::{ReverseSignalInputs, should_reverse_signal_exit};
 use stock_position::policies::ladder::{
-    LadderParams, RaiseInputs, breakeven_stage, sized_add, structure_stage,
+    LadderParams, RaiseInputs, average_cap, breakeven_stage, sized_add_within, structure_stage,
 };
 use stock_position::policies::pyramid::{PyramidInputs, PyramidRefusal, PyramidVerdict};
 use stock_position::{PositionError, PositionPhase, RungKind, RungStatus, Sleeve, StrategyParams};
 use stock_strategy::playbook::Playbook;
-use stock_strategy::playbook::pm::{AddTrigger, Invalidation, MovingAverage, PmVariant};
+use stock_strategy::playbook::pm::{
+    AddTrigger, Invalidation, MovingAverage, PYRAMID_ROOM_ATR_PPM, PYRAMID_UPPER_LIMIT_BPS,
+    PmVariant,
+};
 
 use super::super::{
     BreakoutBar, BreakoutMark, Cause, EXT_BREACH_ATR_PPM, Grid, InstrumentGates, ManagedLot,
@@ -196,7 +199,16 @@ impl LotCtx<'_> {
         let Some(inputs) = self.add_inputs(&geometry)? else {
             return Ok(None);
         };
-        sized_add(&inputs, &params).map(Some).map_err(|_| bars())
+        // FLOW-1018 §1-7 pyramid guard 5: a playbook add is held to the average cap, as
+        // `propose_playbook_add` sizes it.
+        let cap = if self.bar()?.playbook.is_some() {
+            Some(average_cap(&inputs).map_err(|_| bars())?)
+        } else {
+            None
+        };
+        sized_add_within(&inputs, &params, cap)
+            .map(Some)
+            .map_err(|_| bars())
     }
 
     /// A playbook variant's MFE in R as ppm (`pm::raise`): the high water — none yet: the
@@ -550,6 +562,60 @@ impl Family for LotCtx<'_> {
             }),
             "lot_qty_ge_2" => truth(|c, _| Ok(c.lot.state.qty().raw() >= 2)),
             "tp1_guard_blocked" => truth(|c, _| Ok(tp1_guard_blocker(c.lot).is_some())),
+            // ── FLOW-1018 §1-7: the pyramid guard ('안전할 때만') ──
+            // 1: after TP1 — the guard set, or waived (fewer than two shares, no lines) with a
+            //    true break-even.
+            "tp1_guard_or_waived" => truth(|c, _| {
+                Ok(match c.lot.memory.tp.as_ref().map(|tp| tp.state.as_str()) {
+                    Some("Guarded") => true,
+                    Some("Waived") => c.true_breakeven_done()?,
+                    _ => false,
+                })
+            }),
+            // 3: not within PYRAMID_UPPER_LIMIT_BPS under the KR day's upper limit (a US lot has
+            //    none); the band unknown is unknown.
+            "price_clear_of_upper_limit" => truth(|c, _| {
+                if c.lot.market() != MarketId::Kr {
+                    return Ok(true);
+                }
+                let band = c
+                    .instrument
+                    .price_band
+                    .map_err(|_| input_missing("price_band"))?;
+                let price = c.price.ok_or_else(|| input_missing("bars"))?.price;
+                if band.upper.scale() != price.scale() {
+                    return Err(input_unsupported("price_band"));
+                }
+                Ok(i128::from(price.raw()) * 10_000
+                    < i128::from(band.upper.raw()) * i128::from(10_000 - PYRAMID_UPPER_LIMIT_BPS))
+            }),
+            // 4: the price at least PYRAMID_ROOM_ATR_PPM of the D1 ATR over the stop.
+            "room_over_stop" => truth(|c, _| {
+                let atr = c
+                    .bar()?
+                    .ladder
+                    .and_then(|facts| facts.daily_atr)
+                    .ok_or_else(|| input_missing("atr_14"))?;
+                let price = c.price.ok_or_else(|| input_missing("bars"))?.price;
+                let stop = c.lot.state.stop().ok_or_else(|| input_missing("package"))?;
+                if atr.scale() != price.scale() || stop.scale() != price.scale() {
+                    return Err(input_unsupported("atr_14"));
+                }
+                Ok(
+                    (i128::from(price.raw()) - i128::from(stop.raw())) * 1_000_000
+                        >= i128::from(atr.raw()) * i128::from(PYRAMID_ROOM_ATR_PPM),
+                )
+            }),
+            // 5: at least one share keeps the new average at or under the stop (`average_cap`).
+            "add_keeps_average_under_stop" => truth(|c, _| {
+                let Some(geometry) = c.geometry()? else {
+                    return Ok(false);
+                };
+                let Some(inputs) = c.add_inputs(&geometry)? else {
+                    return Ok(false);
+                };
+                Ok(average_cap(&inputs).map_err(|_| bars())? >= 1)
+            }),
             // ── pm: the support-confirmed break-even (FLOW-1018 §1-6) ──
             "protected_zone_frozen" => truth(|c, _| Ok(c.protected_zone().is_some())),
             "zone_raise_gt_stop" => truth(|c, _| {
@@ -908,6 +974,16 @@ impl FeatureSubject for LotCtx<'_> {
                 .invalidation
                 .map_or(0, |policy| i64::from(policy.buffer_bps)),
         );
+        // The ladder's pivot bars: the trail lane's fractal swings (`trail_swing_low`,
+        // `pullback_since_last_add_or_tp1`) — without it every one of them was the package
+        // input missing.
+        if let Some(bars) = self
+            .package
+            .ladder
+            .and_then(|spec| i64::try_from(spec.pivot_bars).ok())
+        {
+            subject_params.insert(params::PIVOT_BARS, bars);
+        }
         Subject {
             market: lot.market(),
             instrument: lot.instrument().to_owned(),
@@ -966,6 +1042,15 @@ impl FeatureSubject for LotCtx<'_> {
                 // The bar a bar decision is of (`trigger_close` reads that bar only); none on a
                 // print, a clock or a command.
                 event_bar_end_ns: self.bar.map(|bar| bar.event_bar_end_ns),
+                // FLOW-1018 §1-7 pyramid guard 2: the next add's pullback counts from here.
+                pyramid_since_ns: lot.memory.tp.as_ref().and_then(|tp| tp.pyramid_since_ns),
+                // The playbook the lot is managed by (`lot_playbook`): its PM variant's trail lane
+                // — without it every trail feature was `FEATURE_UNDEFINED{no_playbook}`.
+                playbook: self
+                    .package
+                    .ladder
+                    .and_then(|spec| lot_rule(&spec, lot))
+                    .and_then(|rule| lot_playbook(lot, &rule)),
                 ..SubjectAnchors::default()
             },
             params: subject_params,
