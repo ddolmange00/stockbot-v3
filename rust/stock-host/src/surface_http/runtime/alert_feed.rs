@@ -26,6 +26,7 @@
 //! | | `PYRAMID_ADD` | PM link `PYRAMID` · `HUMAN_ADD` |
 //! | | `ADVERSE_ACTION` | PM link `ADVERSE_DISCLOSURE` · `ADVERSE_REDUCE` (the runner acted on a filing) |
 //! | | `ADVERSE_FILING` | a held symbol's filing the F4 judge counts as adverse (`stock_strategy::disclosure` `classify` · `classify_offering` `reduces()` — the rule `scan_setups::adverse_feeds` reads), from the lake's DART list (`dart_filings`) / SEC list (`sec_filings`) |
+//! | | `HELD_NEWS_TONE` | a held symbol's news verdict moving — the same verdict and rule as ④ `NEWS_TONE` ("News tone" below), shown for information only: the runner neither reads it nor orders on it (its adverse-filing response is `ADVERSE_ACTION`, the filing judge) |
 //! | | `EARNINGS_D1` | the KR earnings calendar as `ui.runtime_holding_events.v1` joins it (`basis = pattern` only — a statutory deadline is not a date): the day before and the day itself |
 //! | | `LOT_REBASED` | `execution_lot_actions` (a capital action applied to the lot book, LIVE-12) |
 //! | | `SELL_FILLED` | a fill of a PM sell that is not protective (take-profit, reduce, discretionary exit) |
@@ -51,9 +52,9 @@
 //! (its `detail` names the move) and counted in the `candidate_lists` source line. A drop because the lot
 //! opened is not a drop (the position's own alerts follow it).
 //!
-//! # News tone (④, 정민님 2026-10-18 ② — news by content, not by count)
+//! # News tone (②④, 정민님 2026-10-18 ② — news by content, not by count)
 //!
-//! A ④ symbol's news verdict is the company analysis' own (`news_activity.tone`, the news tab's
+//! A held or ④ symbol's news verdict is the company analysis' own (`news_activity.tone`, the news tab's
 //! line): its headlines read by `stock_analysis::news_tone` (rule `news-tone.2026-10-18.1`; the
 //! word lists are a first edition, their precision on labelled headlines not measured `[U]`),
 //! counted over the [`NEWS_RECENT_DAYS`] completed days before the newest complete news read
@@ -63,9 +64,11 @@
 //! is one move of it at the read that made it ([`tone_moves`], `at_basis = NEWS_READ`): the
 //! verdict before → after and the window's counts. The rows read back far enough to know the
 //! verdict at the window's start; a verdict that stays raises nothing, and a symbol's first known
-//! verdict raises a row only when it is not 중립. A held symbol's news is not a row here (② reads
-//! the runner's filing judge, not headlines). Nothing of an article is kept: the row carries
-//! counts and days, no headline (KR Naver terms K1).
+//! verdict raises a row only when it is not 중립. A held symbol's moves are ② `HELD_NEWS_TONE`
+//! (lead 2026-10-18), a ④ symbol's `NEWS_TONE`; a held symbol is never also ④ (one row). The ②
+//! row is information, not a judgement: the runner reads filings through its filing judge, never
+//! headlines, and its sentence says so. Nothing of an article is kept: the row carries counts and
+//! days, no headline (KR Naver terms K1).
 //!
 //! # Fold, tiers, order
 //!
@@ -220,6 +223,8 @@ pub enum Kind {
     AdverseAction,
     /// An adverse filing of a held symbol.
     AdverseFiling,
+    /// A held symbol's news verdict moved (information only — no runner decision reads it).
+    HeldNewsTone,
     /// A held symbol's earnings date is tomorrow (or today).
     EarningsD1,
     /// A capital action re-based the lot book.
@@ -248,7 +253,7 @@ pub enum Kind {
 
 impl Kind {
     /// Every kind, in tier order.
-    pub const ALL: [Kind; 22] = [
+    pub const ALL: [Kind; 23] = [
         Kind::NearStop,
         Kind::NearStopCleared,
         Kind::ProtectiveSellPlaced,
@@ -259,6 +264,7 @@ impl Kind {
         Kind::PyramidAdd,
         Kind::AdverseAction,
         Kind::AdverseFiling,
+        Kind::HeldNewsTone,
         Kind::EarningsD1,
         Kind::LotRebased,
         Kind::SellFilled,
@@ -286,6 +292,7 @@ impl Kind {
             Kind::PyramidAdd => "PYRAMID_ADD",
             Kind::AdverseAction => "ADVERSE_ACTION",
             Kind::AdverseFiling => "ADVERSE_FILING",
+            Kind::HeldNewsTone => "HELD_NEWS_TONE",
             Kind::EarningsD1 => "EARNINGS_D1",
             Kind::LotRebased => "LOT_REBASED",
             Kind::SellFilled => "SELL_FILLED",
@@ -314,6 +321,7 @@ impl Kind {
             | Kind::PyramidAdd
             | Kind::AdverseAction
             | Kind::AdverseFiling
+            | Kind::HeldNewsTone
             | Kind::EarningsD1
             | Kind::LotRebased
             | Kind::SellFilled => Tier::HoldingEvent,
@@ -1790,8 +1798,8 @@ fn news_of(
     )
 }
 
-/// ④ news verdict moves of `watched` not held (module doc, "News tone"), and the `company_news`
-/// source line.
+/// ② news verdict moves of `held` and ④ of `watched` not held (module doc, "News tone"), and the
+/// `company_news` source line.
 fn news_rows(
     root: &Path,
     market: &str,
@@ -1800,7 +1808,17 @@ fn news_rows(
     since: i64,
     now: i64,
 ) -> (Vec<Row>, Value) {
-    let symbols: Vec<&String> = watched.iter().filter(|s| !held.contains(*s)).collect();
+    // A held symbol is ② only.
+    let symbols: Vec<(&String, bool)> = held
+        .iter()
+        .map(|s| (s, true))
+        .chain(
+            watched
+                .iter()
+                .filter(|s| !held.contains(*s))
+                .map(|s| (s, false)),
+        )
+        .collect();
     let mut rows = Vec::new();
     if symbols.is_empty() {
         return (
@@ -1808,7 +1826,7 @@ fn news_rows(
             source_line(
                 "company_news",
                 "NOT_APPLICABLE",
-                Some("후보 · 요청 · 관심 종목이 없음 — 읽을 뉴스 없음".into()),
+                Some("보유 · 후보 · 요청 · 관심 종목이 없음 — 읽을 뉴스 없음".into()),
             ),
         );
     }
@@ -1830,7 +1848,7 @@ fn news_rows(
         |ns: i64| stock_analysis::time::session_date(tz, ns).map(stock_analysis::time::date32);
     let mut broken: Vec<String> = Vec::new();
     let mut unread: Vec<&str> = Vec::new();
-    for symbol in &symbols {
+    for (symbol, is_held) in &symbols {
         let entries = match news_of(&analysis, market, symbol, from, now) {
             Err(why) => {
                 broken.push(format!("{symbol}: {why}"));
@@ -1857,8 +1875,20 @@ fn news_rows(
                 m.tone.code(),
                 stock_analysis::time::date_label(m.read_day)
             );
+            let verdict = match m.before {
+                Some(before) => format!(
+                    "뉴스 {} → {} — {counts}",
+                    tone_word(before),
+                    tone_word(m.tone)
+                ),
+                None => format!("뉴스 {} — {counts}", tone_word(m.tone)),
+            };
             rows.push(Row {
-                kind: Kind::NewsTone,
+                kind: if *is_held {
+                    Kind::HeldNewsTone
+                } else {
+                    Kind::NewsTone
+                },
                 state: state.clone(),
                 instrument_id: None,
                 symbol: Some((*symbol).clone()),
@@ -1866,13 +1896,10 @@ fn news_rows(
                 at_ns: m.at_ns,
                 at_basis: AT_NEWS_READ,
                 observed_ns: Some(m.at_ns),
-                text: match m.before {
-                    Some(before) => format!(
-                        "뉴스 {} → {} — {counts}",
-                        tone_word(before),
-                        tone_word(m.tone)
-                    ),
-                    None => format!("뉴스 {} — {counts}", tone_word(m.tone)),
+                text: if *is_held {
+                    format!("{verdict} · 참고 정보(러너 판단 · 주문과 무관)")
+                } else {
+                    verdict
                 },
                 cause: None,
                 source: "lake company_news",
