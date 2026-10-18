@@ -459,245 +459,28 @@
       },
       "news": {
         "as_of": "2026-09-22T23:17:48.285539Z",
-        "blank_reason": null,
+        "blank_reason": "이 분석에는 기사별 판정 목록이 없음(호재 · 악재 판정 전에 만든 분석) — 다시 분석하면 제목이 보임",
         "evidence_section": "news",
         "health": "LIVE",
-        "items": [
-          {
-            "ai_note": null,
-            "ai_note_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
-            },
-            "at": "2026-09-22T23:12:00.000000Z",
-            "blank_reason": "기사 본문 미수집 — 제목·링크만",
-            "classification": null,
-            "classification_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "기사는 분류(서식·위험 등급)가 없음 — 공시 전용 칸"
-            },
-            "date": "2026-09-23",
-            "id": "NEWS:KR:naver_news_e8e156ab6c7ef3e8cd5f7a17",
-            "importance": null,
-            "importance_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "의미 오버레이 없이 읽은 응답 — 중요도는 의미 생산자(semantic)가 기사마다 선언"
-            },
-            "interpretation": null,
-            "interpretation_blank_reason": {
-              "code": "UNJUDGEABLE",
-              "input": "기사 본문",
-              "quality": "미수집",
-              "text": "기사 본문 미수집 — 원문 기반 해석 없음"
-            },
-            "market": "KR",
-            "provider_text": null,
-            "provider_text_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
-            },
-            "reaction": null,
-            "reaction_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
-            },
-            "seen_at": null,
-            "seen_at_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
-            },
-            "source": {
-              "name": "naver_news_search",
-              "url": "https://www.cstimes.com/news/articleView.html?idxno=721781"
-            },
-            "symbols": [
-              {
-                "code": "005930",
-                "market": "KR",
-                "name": "삼성전자"
-              }
-            ],
-            "title": "키움증권 \" 삼성전자 , HBM·파운드리 중장기 성장성 주목\"",
-            "type": "NEWS"
-          },
-          {
-            "ai_note": null,
-            "ai_note_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
-            },
-            "at": "2026-09-22T23:12:00.000000Z",
-            "blank_reason": "기사 본문 미수집 — 제목·링크만",
-            "classification": null,
-            "classification_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "기사는 분류(서식·위험 등급)가 없음 — 공시 전용 칸"
-            },
-            "date": "2026-09-23",
-            "id": "NEWS:KR:naver_news_7992d373ef6ab72d8f500552",
-            "importance": null,
-            "importance_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "의미 오버레이 없이 읽은 응답 — 중요도는 의미 생산자(semantic)가 기사마다 선언"
-            },
-            "interpretation": null,
-            "interpretation_blank_reason": {
-              "code": "UNJUDGEABLE",
-              "input": "기사 본문",
-              "quality": "미수집",
-              "text": "기사 본문 미수집 — 원문 기반 해석 없음"
-            },
-            "market": "KR",
-            "provider_text": null,
-            "provider_text_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
-            },
-            "reaction": null,
-            "reaction_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
-            },
-            "seen_at": null,
-            "seen_at_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
-            },
-            "source": {
-              "name": "naver_news_search",
-              "url": "https://www.thebell.co.kr/free/content/ArticleView.asp?key=202609171736305880107111"
-            },
-            "symbols": [
-              {
-                "code": "005930",
-                "market": "KR",
-                "name": "삼성전자"
-              }
-            ],
-            "title": "[더벨][이슈 & 보드] 삼성전자 신제윤 의장, 성과급 논란 속 주식 매입 ...",
-            "type": "NEWS"
-          },
-          {
-            "ai_note": null,
-            "ai_note_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
-            },
-            "at": "2026-09-22T23:07:00.000000Z",
-            "blank_reason": "기사 본문 미수집 — 제목·링크만",
-            "classification": null,
-            "classification_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "기사는 분류(서식·위험 등급)가 없음 — 공시 전용 칸"
-            },
-            "date": "2026-09-23",
-            "id": "NEWS:KR:naver_news_598df52e9d1c92756efa88d5",
-            "importance": null,
-            "importance_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "의미 오버레이 없이 읽은 응답 — 중요도는 의미 생산자(semantic)가 기사마다 선언"
-            },
-            "interpretation": null,
-            "interpretation_blank_reason": {
-              "code": "UNJUDGEABLE",
-              "input": "기사 본문",
-              "quality": "미수집",
-              "text": "기사 본문 미수집 — 원문 기반 해석 없음"
-            },
-            "market": "KR",
-            "provider_text": null,
-            "provider_text_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
-            },
-            "reaction": null,
-            "reaction_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
-            },
-            "seen_at": null,
-            "seen_at_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
-            },
-            "source": {
-              "name": "naver_news_search",
-              "url": "https://www.yna.co.kr/view/AKR20260923025100008?input=1195m"
-            },
-            "symbols": [
-              {
-                "code": "005930",
-                "market": "KR",
-                "name": "삼성전자"
-              }
-            ],
-            "title": "[마켓뷰] 추석 앞둔 코스피, 미 기술주 강세에 상승세 이어갈까",
-            "type": "NEWS"
-          },
-          {
-            "ai_note": null,
-            "ai_note_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
-            },
-            "at": "2026-09-22T23:05:00.000000Z",
-            "blank_reason": "기사 본문 미수집 — 제목·링크만",
-            "classification": null,
-            "classification_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "기사는 분류(서식·위험 등급)가 없음 — 공시 전용 칸"
-            },
-            "date": "2026-09-23",
-            "id": "NEWS:KR:naver_news_8ff2c1a5d1e0bff5a1a0436d",
-            "importance": null,
-            "importance_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "의미 오버레이 없이 읽은 응답 — 중요도는 의미 생산자(semantic)가 기사마다 선언"
-            },
-            "interpretation": null,
-            "interpretation_blank_reason": {
-              "code": "UNJUDGEABLE",
-              "input": "기사 본문",
-              "quality": "미수집",
-              "text": "기사 본문 미수집 — 원문 기반 해석 없음"
-            },
-            "market": "KR",
-            "provider_text": null,
-            "provider_text_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
-            },
-            "reaction": null,
-            "reaction_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
-            },
-            "seen_at": null,
-            "seen_at_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
-            },
-            "source": {
-              "name": "naver_news_search",
-              "url": "https://www.newsis.com/view/NISX20260923_0003801268"
-            },
-            "symbols": [
-              {
-                "code": "005930",
-                "market": "KR",
-                "name": "삼성전자"
-              }
-            ],
-            "title": "美 반도체 랠리에 삼전·닉스 프리마켓서 2~3%↑",
-            "type": "NEWS"
-          }
-        ],
+        "items": [],
         "note": null,
         "note_blank_reason": {
           "code": "NOT_APPLICABLE",
           "text": "값 있는 축 — 근거 구획에 생산자 결손 메모(blank_reason) 없음"
         },
-        "total": 4
+        "total": 0
+      },
+      "news_activity": {
+        "as_of": "2026-09-22T23:17:48.285539Z",
+        "blank_reason": "분석 정본에 값 없음 — 근거 구획은 있으나 사유를 남기지 않음",
+        "evidence_section": "news",
+        "health": "LIVE",
+        "note": null,
+        "note_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "값 없는 축 — 생산자 사유는 이 블록의 blank_reason 칸"
+        },
+        "value": null
       }
     },
     "identity": {
