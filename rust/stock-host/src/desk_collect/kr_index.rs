@@ -103,7 +103,7 @@ use stock_domain::market::MarketId;
 use stock_stream::error::StreamError;
 use stock_stream::tape::QuoteApi;
 
-use super::yahoo::finite_text;
+use super::fx::finite_text;
 use super::{DeskContext, PublicJson};
 use crate::legacy_import::desk_projection::pyv::{
     finite, float_value, from_timestamp, isoformat_utc, py_eq, signed_pct,
@@ -294,7 +294,7 @@ fn parse_kosdaq_composite(payload: &Value) -> Vec<Quote> {
 }
 
 /// The exception class Python's `client.query` raised for a failed call (module doc).
-fn kis_error_name(err: &StreamError) -> &'static str {
+pub(super) fn kis_error_name(err: &StreamError) -> &'static str {
     match err {
         StreamError::Rest { reason } if reason.starts_with("token issuance") => "KisAuthError",
         _ => "KisApiError",
