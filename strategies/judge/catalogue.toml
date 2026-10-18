@@ -460,14 +460,14 @@ name = "absorb_add_request"
 unknown = "skip"
 under_not = "never unknown: the request's own trigger"
 owner = "de"
-note = "FLOW-1018 §1-5 rule 4 (G2 audit MED 6): the add asked is the absorption add of the filing that freezes the lot, or of a lot no filing freezes - the one add the warn freeze does not hold"
+note = "FLOW-1018 §1-5 rule 4 (G2 audit MED 6): the add asked is the absorption add of the filing that alone freezes the lot (every freezing filing is its own, lead 10-18), or of a lot no filing freezes - the one add the warn freeze does not hold"
 
 [[predicate]]
 name = "rung_is_absorb_add"
 unknown = "skip"
 under_not = "never unknown: the reducer rung's own mark"
 owner = "de"
-note = "FLOW-1018 §1-5 rule 4 (G2 audit MED 6): the rung is an absorption add (its reducer mark) of the filing that freezes the lot, when the event reads one - the warn freeze does not withdraw it, and withdraws any other"
+note = "FLOW-1018 §1-5 rule 4 (G2 audit MED 6): the rung is an absorption add (its reducer mark) of the filing that alone freezes the lot (every freezing filing is its own, lead 10-18), when the event reads them - the warn freeze does not withdraw it, and withdraws any other"
 
 [[predicate]]
 name = "adverse_reduce_filing"

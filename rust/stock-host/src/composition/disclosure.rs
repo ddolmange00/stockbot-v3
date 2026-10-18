@@ -72,7 +72,7 @@ use stock_domain::market::MarketId;
 use stock_domain::quality::Quality;
 use stock_strategy::accumulate::thesis::Disclosure;
 use stock_strategy::accumulate::{DecisionDay, Feed, Input};
-use stock_strategy::disclosure::{self, EntryGate, FreezeTrigger, Hit, PolledFiling};
+use stock_strategy::disclosure::{self, EntryGate, Hit, PolledFiling};
 
 use super::acc_inputs::AccInputBook;
 use super::derive_acc::walk;
@@ -314,10 +314,11 @@ pub(crate) fn disclosure_source(
 type ExitKey = (Option<String>, NaiveDate, usize);
 
 /// One lot's verdict on what its [`ExitKey`] names: the §7-1c freeze, the source read and the
-/// filing.
+/// filing, and every other filing that freezes the lot too (worst first after it).
 #[derive(Clone, Debug)]
 struct LotVerdicts {
     freeze: Option<(String, Hit)>,
+    others: Vec<String>,
 }
 
 /// The §7-1c verdicts of the open lots, each kept with what it was read on ([`ExitKey`]). A
@@ -331,9 +332,11 @@ pub struct ExitMemo {
 
 impl ExitMemo {
     /// §4-1 약화 · §7-1c for lot `position_id` of `instrument`, entered on `entered`: the source
-    /// read and the 감자·유증 filing that freezes the lot's new legs, or `None` — none since the
-    /// entry, a market without the rule, or input that cannot decide (never freezes). `polled` =
-    /// the poll's filings of the instrument usable at `at_ns` (module doc, "The 300 s poll").
+    /// read and the 감자·유증 filing that freezes the lot's new legs, with every other filing that
+    /// freezes it too (worst first — FLOW-1018 §1-5 rule 4: the absorption add's exception), or
+    /// `None` — none since the entry, a market without the rule, or input that cannot decide
+    /// (never freezes). `polled` = the poll's filings of the instrument usable at `at_ns` (module
+    /// doc, "The 300 s poll").
     #[allow(clippy::too_many_arguments)]
     pub fn freeze_trigger(
         &mut self,
@@ -345,7 +348,7 @@ impl ExitMemo {
         instrument: &str,
         entered: Option<NaiveDate>,
         at_ns: i64,
-    ) -> Option<(String, Hit)> {
+    ) -> Option<(String, Hit, Vec<String>)> {
         self.verdicts(
             position_id,
             book,
@@ -356,7 +359,11 @@ impl ExitMemo {
             entered,
             at_ns,
         )
-        .and_then(|verdicts| verdicts.freeze)
+        .and_then(|verdicts| {
+            verdicts
+                .freeze
+                .map(|(source, hit)| (source, hit, verdicts.others))
+        })
     }
 
     /// One lot's verdict, read again only when its [`ExitKey`] moved.
@@ -403,17 +410,20 @@ impl ExitMemo {
                 &missing
             }
         };
-        let freeze =
-            match disclosure::freeze_trigger_polled(feed, polled, day, entered, None, at_ns) {
-                FreezeTrigger::Freeze(hit) if !applies(market) => {
-                    Some((SEC_SOURCE.to_owned(), hit))
-                }
-                FreezeTrigger::Freeze(hit) => {
-                    Some((source_of(&hit, polled, key.0.as_deref()), hit))
-                }
-                FreezeTrigger::None | FreezeTrigger::Unknown(_) => None,
+        // Every freezing filing, worst first: the first is the freeze verdict's
+        // (`disclosure::freeze_trigger_polled`), the rest bound the absorption add's exception.
+        let mut found =
+            disclosure::freeze_filings_polled(feed, polled, day, entered, None, at_ns).into_iter();
+        let freeze = found.next().map(|hit| {
+            let source = if applies(market) {
+                source_of(&hit, polled, key.0.as_deref())
+            } else {
+                SEC_SOURCE.to_owned()
             };
-        let verdicts = LotVerdicts { freeze };
+            (source, hit)
+        });
+        let others = found.map(|hit| hit.filing).collect();
+        let verdicts = LotVerdicts { freeze, others };
         self.lots
             .insert(position_id.to_owned(), (key, verdicts.clone()));
         Some(verdicts)

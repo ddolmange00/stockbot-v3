@@ -28,9 +28,9 @@ use stock_strategy::disclosure::{
     ExitTrigger, FREEZE_CATEGORIES, FreezeTrigger, LISTING_READING_DELISTING, MERGER_HALT,
     PolledFiling, REDUCE_CATEGORIES, ReduceTrigger, SEC_8K_ITEMS, SEC_OFFERING_FORMS,
     SEC_OFFERING_NOT_COUNTED, SecOffering, categories_8k, classify, classify_8k, classify_offering,
-    entry_gate, entry_gate_polled, exit_trigger, exit_trigger_polled, freeze_trigger,
-    freeze_trigger_polled, listing_reading_suffix, merger_cause, reduce_trigger_polled,
-    sec_offering,
+    entry_gate, entry_gate_polled, exit_trigger, exit_trigger_polled, freeze_filings_polled,
+    freeze_trigger, freeze_trigger_polled, listing_reading_suffix, merger_cause,
+    reduce_trigger_polled, sec_offering,
 };
 
 const FIXTURE: &str = include_str!("fixtures/disclosure_parity.json");
@@ -557,6 +557,49 @@ fn a_reduce_filing_trims_once_per_filing() {
     for category in REDUCE_CATEGORIES {
         assert!(!EXIT_CATEGORIES.contains(&category), "{category}");
     }
+}
+
+/// FLOW-1018 §1-5 rule 4 (lead 10-18): every filing that freezes a lot, worst first — a 유증
+/// the lot trimmed on and a later 감자 both freeze it, so the 유증's absorption add is not spared;
+/// the first is the freeze verdict's; a polled 8-K counts without the date feed; a missing feed
+/// lists none (it never freezes).
+#[test]
+fn every_freezing_filing_is_listed_worst_first() {
+    let entered = Some(day("2026-09-30"));
+    let both = feed(
+        "2026-06-01",
+        "2026-10-02",
+        vec![
+            filing("2026-10-01", "주요사항보고서(유상증자결정)", "RIGHTS"),
+            filing("2026-10-02", "주요사항보고서(감자결정)", "CUT"),
+            filing("2026-10-02", "주요사항보고서(전환사채권발행결정)", "CB"),
+            filing("2026-09-29", "주요사항보고서(유상증자결정)", "BEFORE"),
+        ],
+    );
+    let listed: Vec<String> = freeze_filings_polled(&both, &[], monday(), entered, None, 0)
+        .into_iter()
+        .map(|hit| hit.filing)
+        .collect();
+    // 감자 (−50) before 유증 (−40); the CB reduces but does not freeze; the 유증 before the entry
+    // was known then.
+    assert_eq!(listed, ["CUT", "RIGHTS"]);
+    assert!(matches!(
+        freeze_trigger_polled(&both, &[], monday(), entered, None, 0),
+        FreezeTrigger::Freeze(hit) if hit.filing == listed[0]
+    ));
+    let missing: Input<Feed<Disclosure>> = Input::Missing("not produced".into());
+    let polls = [PolledFiling {
+        date: day("2026-10-05"),
+        filing: "0000-8K".to_owned(),
+        title: "8-K:3.02,9.01".to_owned(),
+        available_at_ns: 100,
+    }];
+    let polled: Vec<String> = freeze_filings_polled(&missing, &polls, monday(), entered, None, 100)
+        .into_iter()
+        .map(|hit| hit.filing)
+        .collect();
+    assert_eq!(polled, ["0000-8K"]);
+    assert!(freeze_filings_polled(&missing, &[], monday(), entered, None, 0).is_empty());
 }
 
 #[test]

@@ -9,7 +9,7 @@
 //! | each machine of the judgment part (`pm`, `exit`, `zone.*`, `invalid`, `ladder.rearm` …) | its state | its arguments | its `values`, `frozen`, `recorded` |
 //! | `ladder` (design appendix D: one row a lot) | the part's (`Ladder`), or `Ladder` for a lot whose only rungs are adds | the part's, and `rungs`: each reducer rung as stored with `state`, the ladder table's spelling of its status | the part's |
 //! | `extended` | `Quiet` / `BreachedUnorderable` (D6, the lot's `ext_unorderable`) | — | — |
-//! | `gate.freeze` (`g13w` holds its adds, `ladder` `w1` withdraws its working rungs) | `Frozen` / `Clear` | the filing: `filing`, `receipt_date`, `title`, `category`, `severity`, `source` | — |
+//! | `gate.freeze` (`g13w` holds its adds, `ladder` `w1` withdraws its working rungs) | `Frozen` / `Clear` | the filing: `filing`, `receipt_date`, `title`, `category`, `severity`, `source`, and `others` (every other filing that freezes it, when any) | — |
 //!
 //! Every row names the hash of the table it is judged by (`gate.freeze`: the gate's).
 //!
@@ -73,6 +73,9 @@ pub struct LotFreeze {
     pub severity: i16,
     /// The source it was read from (`dart_list_poll` or the snapshot).
     pub source: String,
+    /// Every other filing that freezes the lot too, worst first after `filing` (FLOW-1018 §1-5
+    /// rule 4: an absorption add is spared the freeze only when all of them are its own filing).
+    pub others: Vec<String>,
 }
 
 impl LotFreeze {
@@ -87,7 +90,17 @@ impl LotFreeze {
         args.insert("category".to_owned(), Value::from(self.category.clone()));
         args.insert("severity".to_owned(), Value::from(self.severity));
         args.insert("source".to_owned(), Value::from(self.source.clone()));
+        if !self.others.is_empty() {
+            args.insert("others".to_owned(), Value::from(self.others.clone()));
+        }
         args
+    }
+
+    /// Every filing that freezes the lot: `filing`, then `others`.
+    pub fn filings(&self) -> Vec<String> {
+        std::iter::once(self.filing.clone())
+            .chain(self.others.iter().cloned())
+            .collect()
     }
 }
 
