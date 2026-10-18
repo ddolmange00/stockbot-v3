@@ -15,6 +15,16 @@ rem Then the session profiles of the latest sessions (volume_profiles.v1, af 202
 call C:\stock\bin\py-module.cmd scripts.ops.build_session_profiles --market US --lake-root data\lake\canonical --state-dir data\state --last-sessions 3 >> %LOG% 2>&1
 set VP=%ERRORLEVEL%
 echo ==== %DATE% %TIME% us session profiles exit=%VP% >> %LOG%
+rem Then the session volume deltas (session_deltas.v1, owner decision 2026-10-18): approximate from the minutes, then
+rem measured from the collector's per-second trade flow (compared with the same minutes).
+call C:\stock\bin\py-module.cmd scripts.ops.build_session_deltas --market US --lake-root C:/Users/ddolm/orca/stockbot-v3/data/lake/canonical --state-dir C:/Users/ddolm/orca/stockbot-v3/data/state --last-sessions 3 >> %LOG% 2>&1
+set VD=%ERRORLEVEL%
+echo ==== %DATE% %TIME% us session deltas exit=%VD% >> %LOG%
+call C:\stock\bin\py-module.cmd scripts.ops.build_session_deltas --market US --lake-root C:/Users/ddolm/orca/stockbot-v3/data/lake/canonical --state-dir C:/Users/ddolm/orca/stockbot-v3/data/state --source trade_flow --last-sessions 3 >> %LOG% 2>&1
+set VF=%ERRORLEVEL%
+echo ==== %DATE% %TIME% us session deltas measured exit=%VF% >> %LOG%
 rem The job's own code (was exit /b 0, which hid every failure from the task result); the minutes' first.
 if not %RC%==0 exit /b %RC%
-exit /b %VP%
+if not %VP%==0 exit /b %VP%
+if not %VD%==0 exit /b %VD%
+exit /b %VF%
