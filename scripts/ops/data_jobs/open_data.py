@@ -15,7 +15,7 @@
 | ``us_shint`` | ``stock-filings finra-shint`` (Rust): FINRA public settlement-date files, last 45 days | — | daily 07:45 KST |
 | ``us_official`` | ``stock-filings official-records`` (Rust): ClinicalTrials.gov · openFDA · USAspending records of the US company-analysis coverage, a week apart per ticker and source | ``SEC_USER_AGENT`` * (the User-Agent) | daily 06:40 KST |
 | ``us_regsho`` | ``stock-filings finra-regsho`` (Rust): FINRA Reg SHO consolidated NMS daily files, the weekdays of the last 14 New York days | — | daily 08:10 KST (the evening's file posted; before the KR session) |
-| ``us_treasury`` | ``stock-filings treasury-yields`` (Rust): the U.S. Treasury daily par yield curve CSV of the current year, 13 tenors 1 Mo–30 Yr → ``features`` ``MKT:US`` ``us_rate_ust_<tenor>`` | — | Tue-Sat 07:20 KST (the curve is posted after the New York close) |
+| ``us_treasury`` | ``stock-filings treasury-yields`` (Rust): the U.S. Treasury daily par yield curve CSV of the current year, 13 tenors 1 Mo-30 Yr → ``features`` ``MKT:US`` ``us_rate_ust_<tenor>`` | — | Tue-Sat 07:20 KST (the curve is posted after the New York close) |
 | ``us_macro`` | ``stock-filings public-macro`` (Rust): public-domain Fed H.10 dollar indices and EUR/JPY/CNY/KRW, EIA WTI and Brent spot → ``features`` ``MKT:US`` ``us_macro_*`` (FRED is not used: its terms forbid storing its content) | — | daily 07:25 KST |
 | ``us_av_est`` | ``av_estimates`` holdings → the runner's US interest → watchlist → US universe, minus symbols fetched within ``--fresh-days`` | ``ALPHA_VANTAGE_API_KEY`` * | daily 09:40 KST (after the 00:00 UTC budget reset) |
 | ``us_fsds`` | ``sec_fsds`` latest quarter on the SEC list + not-yet-received earlier ones (ledger), or ``--period`` | ``SEC_USER_AGENT`` * | 10th of each month 03:30 KST |
@@ -58,6 +58,10 @@ the same way (no names; ``--data-root``, ``--dry-run``) — the same ``features`
 collector wrote, a job manifest per partition in ``<data-root>/lake/jobs``. ``us_regsho`` runs ``stock-filings
 finra-regsho`` alike: the Reg SHO daily short-sale volume into ``features`` ``us_regsho`` (the market-trackers dump that
 was to carry it as ``us_shvol`` never reached the lake — measured 2026-10-15).
+
+**Both FINRA phases are stopped (lead 2026-10-18)**: FINRA's terms allow its files and API only under an entitled account
+(a free Public account is the owner's decision). The task 'STOCK Data open_data us_shint' is disabled and ``us_regsho`` is
+not registered at install; stored rows keep being read, and the readers say 원천 정지 — 약관, Public 자격 계정 대기.
 
 13F and FTD (lead 6e 2026-10-15): ``us_13f`` / ``us_ftd`` run ``stock-filings sec-13f`` / ``sec-ftd`` the same way into the
 analysis lake (``lake/analysis``: ``sec_13f_filings.v1`` + ``sec_13f_holdings.v1``, ``sec_ftd_balances.v1``), replacing the
