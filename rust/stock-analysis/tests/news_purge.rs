@@ -1130,6 +1130,10 @@ fn the_rust_kr_producer_document_loses_its_news_activity() {
     let text = include_str!("fixtures/company_kr/005930.json").replace("\r\n", "\n");
     let doc: Value = serde_json::from_str(&text).unwrap();
     let id = doc["analysis_id"].as_str().unwrap().to_string();
+    // The block lists the recent and the base window's headlines (the producer's count, not a
+    // number pinned here — the golden is regenerated whenever the producer changes).
+    let listed = doc["news_activity"]["items"].as_array().unwrap().len();
+    assert!(listed > 0);
     let at = ns("2026-10-19T00:00:00Z");
     match news_purge::purge_document(&text, &id, at) {
         Verdict::Purged {
@@ -1138,7 +1142,7 @@ fn the_rust_kr_producer_document_loses_its_news_activity() {
             items,
             parts,
         } => {
-            assert_eq!((items, parts.members, parts.activity), (0, 0, Some(3)));
+            assert_eq!((items, parts.members, parts.activity), (0, 0, Some(listed)));
             let purged: Value = serde_json::from_str(&out).unwrap();
             assert!(purged.get("news_activity").is_none());
             assert_eq!(article_ids(&purged), 0);
@@ -1146,7 +1150,9 @@ fn the_rust_kr_producer_document_loses_its_news_activity() {
                 news_purge::content_analysis_id(&out),
                 Some(analysis_id.clone())
             );
-            assert!(out.contains(":count=0:fields=news_activity.3:at=2026-10-19T00:00:00Z"));
+            assert!(out.contains(&format!(
+                ":count=0:fields=news_activity.{listed}:at=2026-10-19T00:00:00Z"
+            )));
             // The section that pinned the block says it went (its revision kept); everything
             // else as it was.
             let revision = doc["news_activity"]["source_revision"].clone();
