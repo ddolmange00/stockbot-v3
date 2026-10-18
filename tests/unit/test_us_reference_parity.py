@@ -184,3 +184,34 @@ def test_low_free_memory_stops_the_run(tmp_path: Path, monkeypatch: pytest.Monke
 def test_the_report_may_not_be_written_into_the_lake(tmp_path: Path) -> None:
     root = data_root(tmp_path)
     assert parity.main(["--data-root", str(root), "--out", str(root / "lake" / "x.json")], now=NOW) == 1
+
+
+def test_the_delisting_section_shows_each_massive_close_against_the_allowed_evidence(tmp_path: Path) -> None:
+    import gzip
+
+    root = data_root(tmp_path)
+    state = root / "state"
+    folder = state / "us_identity" / "archive" / "date=2026-10-16"
+    folder.mkdir(parents=True)
+    (folder / "manifest.json").write_text(json.dumps({"sources": [{"name": "company_tickers.json",
+                                                                   "received_at_ns": _ns("2026-10-16T22:40:00")}]}), encoding="utf-8")
+    (folder / "company_tickers.json.gz").write_bytes(gzip.compress(json.dumps(
+        {"0": {"cik_str": 1604778, "ticker": "QRVO", "title": "Qorvo"}, "1": {"cik_str": 7, "ticker": "GONE", "title": "Gone"}}).encode()))
+    reports = state / "symbol_master" / "us_daily"
+    reports.mkdir(parents=True)
+    (reports / "2026-10-16.json").write_text(json.dumps({"date": "2026-10-16", "inactive_source": "lists/date=2026-10-16/inactive.parquet",
+        "pending_absence": [], "items": [
+            {"kind": "DELISTED", "ticker": "QRVO", "basis": "MASSIVE", "evidence": "massive:2026-10-15", "closes_window": True},
+            {"kind": "DELISTED", "ticker": "GONE", "basis": "MASSIVE", "evidence": "massive:2026-10-15", "closes_window": True},
+            {"kind": "LISTED", "ticker": "NEWCO", "basis": "ROSTER", "evidence": "roster", "closes_window": False}]}), encoding="utf-8")
+    write_partition(root / "lake" / "analysis" / "sec_filings" / "market=US" / "bucket=02", pa.table({
+        "market": ["US"], "cik": pa.array([1604778], pa.int64()), "accession": ["0001193125-26-400001"], "form": ["25-NSE"],
+        "filing_date": pa.array([_days("2026-10-15")], pa.date32()), "accepted_at_ns": pa.array([_ns("2026-10-15T21:00:00")], pa.int64()),
+        "first_seen_ns": pa.array([_ns("2026-10-16T01:00:00")], pa.int64()),
+    }))
+    out = tmp_path / "parity.json"
+    assert parity.main(["--data-root", str(root), "--out", str(out), "--config-root", str(_REPO)], now=NOW) == 0
+    section = json.loads(out.read_text(encoding="utf-8"))["delisting"]
+    closes = {c["ticker"]: (c["after_sec"], c["after_kis_now"]) for c in section["days"][0]["closes"]}
+    assert closes == {"QRVO": ("SEC_FILING", "ABSENT"), "GONE": ("NO_SEC_FILING", "ABSENT")}
+    assert section["totals"]["massive_closes_after_sec:SEC_FILING"] == 1

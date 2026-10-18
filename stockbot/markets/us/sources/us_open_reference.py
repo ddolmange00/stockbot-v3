@@ -1171,6 +1171,51 @@ def build_open_etp_master(listings: Iterable[KisListing], *, source_date: str, f
     )
 
 
+# ── delisting evidence (the P4 mirror) ──────────────────────────────────────────────────────
+
+#: ``stock_migrate::us_daily::WITHDRAWAL_FORMS`` — the forms that end a listing.
+WITHDRAWAL_FORMS = ("25", "25-NSE", "15-12B", "15-12G")
+#: ``stock_migrate::us_daily::WITHDRAWAL_LOOKBACK_DAYS``.
+WITHDRAWAL_LOOKBACK_DAYS = 60
+FILING_COLUMNS = ("cik", "accession", "form", "filing_date", "accepted_at_ns", "first_seen_ns")
+
+
+@dataclass(frozen=True)
+class Withdrawal:
+    form: str
+    accession: str
+    filed: str  # YYYY-MM-DD
+    knowable_ns: int
+
+
+def sec_withdrawals(analysis_root: Path, judged_at_ns: int, since: date) -> dict[str, Withdrawal] | None:
+    """``stock_migrate::us_daily::sec_withdrawals`` in Python (the parity reads what P4 reads): each CIK's
+    (10 digits) latest withdrawal filing in ``sec_filings.v1`` accepted (else first seen) by
+    ``judged_at_ns`` and filed on or after ``since``; ``None`` when no bucket is committed."""
+    import pyarrow.compute as pc
+
+    out: dict[str, Withdrawal] = {}
+    read_any = False
+    for partition in _buckets(analysis_root / "sec_filings" / "market=US"):
+        table = read_partition(partition, FILING_COLUMNS)
+        if table is None:
+            continue
+        read_any = True
+        rows = table.filter(pc.is_in(table["form"], value_set=_pa_strings(list(WITHDRAWAL_FORMS)))).to_pydict()
+        for i, cik in enumerate(rows["cik"]):
+            accepted = rows["accepted_at_ns"][i]
+            knowable = int(accepted if accepted is not None else rows["first_seen_ns"][i])
+            filed = _date32(rows["filing_date"][i]) or ""
+            if knowable > judged_at_ns or filed < since.isoformat():
+                continue
+            key = f"{int(cik):010d}"
+            found = Withdrawal(rows["form"][i], rows["accession"][i], filed, knowable)
+            held = out.get(key)
+            if held is None or (held.knowable_ns, held.accession) < (knowable, found.accession):
+                out[key] = found
+    return out if read_any else None
+
+
 def cik_lookup(cik_map: Mapping[str, Any], symbols: Iterable[str]) -> dict[str, int]:
     """``symbol → CIK`` through SEC's ``company_tickers`` spelling (``BRK-B`` for ``BRK.B``)."""
     out = {}
@@ -1186,6 +1231,7 @@ def cik_lookup(cik_map: Mapping[str, Any], symbols: Iterable[str]) -> dict[str, 
 __all__ = [
     "SRC_CAP",
     "SRC_SECTOR",
+    "WITHDRAWAL_FORMS",
     "CapReading",
     "Close",
     "ClosePanel",
@@ -1199,6 +1245,7 @@ __all__ = [
     "SharesFact",
     "SicTable",
     "SymbolCloses",
+    "Withdrawal",
     "adr_ratio",
     "build_open_etp_master",
     "build_open_master",
@@ -1218,6 +1265,7 @@ __all__ = [
     "partition_files",
     "read_partition",
     "sec_facts_counts",
+    "sec_withdrawals",
     "sector_readings",
     "sector_reference_rows",
     "split_after",

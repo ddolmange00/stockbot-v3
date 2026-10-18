@@ -342,3 +342,25 @@ def test_the_market_sessions_are_the_well_covered_ones() -> None:
     assert o.market_sessions(closes) == ["2026-10-14", "2026-10-15"]
     assert o.latest_session(closes) == "2026-10-15"
     assert o.latest_session(closes, before="2026-10-15") == "2026-10-14"
+
+
+def test_sec_withdrawals_are_the_latest_listing_end_filing_per_cik_accepted_by_the_instant(tmp_path: Path) -> None:
+    def row(cik, accession, form, filed, accepted):
+        return {"market": "US", "cik": cik, "accession": accession, "form": form, "filing_date": _days(filed),
+                "accepted_at_ns": accepted, "first_seen_ns": _ns("2026-10-17T00:00:00")}
+
+    rows = [
+        row(1604778, "a-1", "25-NSE", "2026-10-06", _ns("2026-10-06T21:00:00")),
+        row(1604778, "a-2", "15-12B", "2026-10-16", _ns("2026-10-16T21:00:00")),  # after the instant
+        row(1604778, "a-3", "8-K", "2026-10-06", _ns("2026-10-06T20:00:00")),  # not a listing end
+        row(2, "b-1", "25", "2026-07-01", _ns("2026-07-01T21:00:00")),  # before the lookback
+        row(3, "c-1", "15-12G", "2026-10-07", None),  # no acceptance: its first sighting (after the instant)
+    ]
+    table = pa.Table.from_pylist(rows, schema=pa.schema([
+        ("market", pa.string()), ("cik", pa.int64()), ("accession", pa.string()), ("form", pa.string()),
+        ("filing_date", pa.date32()), ("accepted_at_ns", pa.int64()), ("first_seen_ns", pa.int64()),
+    ]))
+    write_partition(tmp_path / "sec_filings" / "market=US" / "bucket=18", table)
+    got = o.sec_withdrawals(tmp_path, _ns("2026-10-08T22:40:00"), date(2026, 8, 9))
+    assert got == {"0001604778": o.Withdrawal("25-NSE", "a-1", "2026-10-06", _ns("2026-10-06T21:00:00"))}
+    assert o.sec_withdrawals(tmp_path / "none", 0, date(2026, 1, 1)) is None

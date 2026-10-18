@@ -27,6 +27,9 @@ files; before each read Windows free memory must be ≥ 2.5 GB, else the run sto
    10-17 file carries the 10-15 closes); the count is also compared price-free against the screener's implied
    count (``marketCap`` ÷ ``lastsale``). ``diagnostic_unchecked_wavg`` repeats it with the analysis lake's
    weighted averages taken unchecked — what an unguarded fallback would do; not the producer.
+5. ``delisting`` (informational, not in the verdict) — P4's delisting evidence before (the Massive inactive list,
+   stopped 2026-10-18) and after (SEC Form 25 / 25-NSE / 15-12B / 15-12G of ``sec_filings.v1`` accepted by each
+   day's judging instant, and the KIS master's absence) over the latest daily reports' closes.
 4. ``universe`` — the latest ``state/us_universe/US_LIQUIDITY_FLOOR@*.json`` version replayed: every candidate of
    its evidence judged again with the producer's cap as of its as-of session, knowable at its ``known_at`` (the
    ADV and the listing verdicts are the evidence's own). Before ``sec_facts.v1`` holds reads from that time the
@@ -56,7 +59,7 @@ import sys
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -474,6 +477,87 @@ def universe_section(
     }
 
 
+def _sec_tickers(folder: Path) -> dict[str, str]:
+    """An archive day's SEC ``company_tickers`` as P4 reads it: ledger ticker (``.``) → CIK (10 digits)."""
+    import gzip
+
+    path = folder / "company_tickers.json.gz"
+    if not path.is_file():
+        return {}
+    doc = json.loads(gzip.decompress(path.read_bytes()))
+    return {str(r["ticker"]).replace("-", "."): f"{int(r['cik_str']):010d}"
+            for r in doc.values() if isinstance(r, dict) and r.get("ticker") and isinstance(r.get("cik_str"), int)}
+
+
+def _judged_at(folder: Path) -> int | None:
+    """The day's judging instant as P4 takes it: the archive manifest's newest receipt."""
+    try:
+        manifest = _json(folder / "manifest.json")
+    except (OSError, ValueError):
+        return None
+    received = [int(s["received_at_ns"]) for s in manifest.get("sources") or [] if isinstance(s, dict) and s.get("received_at_ns")]
+    return max(received) if received else None
+
+
+def delisting_section(state: Path, analysis: Path, dictionary: Mapping[str, Any], days: int = 10) -> dict[str, Any]:
+    """P4's delisting evidence before (the Massive inactive list, stopped 2026-10-18) and after (SEC withdrawal
+    filings of ``sec_filings.v1`` accepted by each day's judging instant; the KIS master's absence) over the
+    latest ``days`` daily reports. The KIS read is today's — for past days it is not the day's (P4 would not use
+    it; it is shown as what the master says now)."""
+    from stockbot.markets.us.sources.us_open_reference import kis_listings_from_dictionary
+
+    reports = sorted((state / "symbol_master" / "us_daily").glob("*.json"))[-days:]
+    archive = state / "us_identity" / "archive"
+    us = ((dictionary.get("markets") or {}).get("US") or {}) if isinstance(dictionary, Mapping) else {}
+    kis_now = {x.symbol.replace("/", ".").replace("-", ".") for x in kis_listings_from_dictionary(dictionary)}
+    out_days = []
+    totals: Counter[str] = Counter()
+    sec_read = None
+    for path in reports:
+        report = _json(path)
+        day = str(report.get("date"))
+        folder = archive / f"date={day}"
+        judged = _judged_at(folder)
+        tickers = {**_sec_tickers(folder)}
+        previous = sorted(p for p in archive.glob("date=*") if p.name < f"date={day}")
+        if previous:
+            tickers = {**_sec_tickers(previous[-1]), **tickers}
+        guard(f"sec_filings for {day}")
+        found = o.sec_withdrawals(analysis, judged, date.fromisoformat(day) - timedelta(days=o.WITHDRAWAL_LOOKBACK_DAYS)) if judged else None
+        sec_read = sec_read or found is not None
+        closes = [i for i in report.get("items") or [] if i.get("closes_window")]
+        rows = []
+        for item in closes:
+            ticker = str(item.get("ticker"))
+            basis = str(item.get("basis"))
+            massive = basis == "MASSIVE" or "massive:" in str(item.get("evidence") or "")
+            cik = tickers.get(ticker)
+            filing = (found or {}).get(cik) if cik else None
+            after_sec = "SEC_FILING" if filing else "SEC_FILINGS_NOT_READ" if found is None else "NO_SEC_FILING"
+            after_kis = "LISTED" if ticker in kis_now else "ABSENT"
+            totals[f"before:{basis}"] += 1
+            if massive:
+                totals[f"massive_closes_after_sec:{after_sec}"] += 1
+                totals[f"massive_closes_kis_now:{after_kis}"] += 1
+            rows.append({"ticker": ticker, "kind": item.get("kind"), "basis_before": basis, "evidence_before": item.get("evidence"),
+                         "cik": cik, "sec_filing": filing.__dict__ if filing else None,
+                         "after_sec": after_sec, "after_kis_now": after_kis})
+        out_days.append({"date": day, "judged_at_ns": judged, "inactive_source": report.get("inactive_source"),
+                         "sec_filings_read": found is not None, "withdrawal_ciks": len(found or {}), "closes": rows,
+                         "pending_absence": len(report.get("pending_absence") or [])})
+    lists = sorted((state / "us_identity" / "lists").glob("date=*"))
+    return {
+        "before": {"source": "Massive inactive list (lists/date=<D>/inactive.parquet), stopped 2026-10-18",
+                   "list_days": [p.name.split("=", 1)[1] for p in lists][-days:]},
+        "after": {"sec": "sec_filings.v1 " + ("read" if sec_read else "absent — SEC_FILINGS_NOT_READ (the stock-filings sec-filings backfill has not run)"),
+                  "forms": list(o.WITHDRAWAL_FORMS), "lookback_days": o.WITHDRAWAL_LOOKBACK_DAYS,
+                  "kis": {"fetched_at_utc": us.get("fetched_at_utc"), "listed": len(kis_now),
+                          "note": "today's KIS read: P4 uses a read only for its own day (36 h); for the past days below it is what the master says now"}},
+        "totals": dict(sorted(totals.items())),
+        "days": out_days,
+    }
+
+
 def latest_version(universe_dir: Path) -> tuple[dict[str, Any] | None, list[dict[str, Any]] | None]:
     versions = sorted(universe_dir.glob("US_LIQUIDITY_FLOOR@*.json"))
     if not versions:
@@ -589,6 +673,8 @@ def run(data_root: Path, config_root: Path, now: datetime) -> dict[str, Any]:
             replay = o.cap_readings(candidates_v, str(version["as_of"]), v_closes, v_counts,
                                     cik_of=o.cik_lookup(cik_map, candidates_v), names=names)
         report["universe"] = universe_section(version, evidence, replay, facts_then)
+        # Informational (P4 is not behind the reference switch): Massive stopped 2026-10-18.
+        report["delisting"] = delisting_section(state, analysis, dictionary)
     except LowMemory as exc:
         report["stopped"] = f"LOW_MEMORY: {exc}"
     names_ = ("master", "sector", "cap", "universe")
