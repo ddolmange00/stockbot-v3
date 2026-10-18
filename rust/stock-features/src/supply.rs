@@ -130,6 +130,8 @@ pub struct DisclosureExplanation {
     pub exit: Option<(String, Hit)>,
     /// `disclosure_freeze`: the 감자·유증 filing.
     pub freeze: Option<(String, Hit)>,
+    /// `adverse_reduce_filing`: the reduce filing the lot has not trimmed on (FLOW-1018 §1-5).
+    pub reduce: Option<(String, Hit)>,
 }
 
 /// The instant a supply is as of: every value as the system knew it then (a bar once completed and

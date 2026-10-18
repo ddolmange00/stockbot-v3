@@ -7,7 +7,7 @@
 **종목코드**: 저장소 구 probe(`probe_kis_domestic_futures.py`)는 ``101W09`` 형을 시도해 전 필드
 공백을 받고 "코드 체계 미확정"으로 남겼다. KIS 선물 마스터(``fo_idx_code_mts.mst``) 실측 결과
 권위 코드는 **6자리 ``A01609``** 형이다 — ``A01`` + 연도 끝자리 + 결제월 2자리. 근월물 산출은
-:func:`trade.observe.providers.night_market.near_month_futures_code` 가 SSOT 이며(3·6·9·12월물 ·
+:func:`stockbot.markets.kr.sources.kr_night_futures.near_month_futures_code` 가 SSOT 이며(3·6·9·12월물 ·
 만기 = 둘째 목요일 · 만기일 15:45 롤오버) 이 스크립트는 그 함수를 그대로 부른다(이원화 금지).
 
 **판정** — 응답으로만 판단한다(추측 금지):
@@ -31,7 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from stockbot.markets.kr.sources.kis_quote_feed import build_quote_client
-from stockbot.markets.kr.sources.night_market import (
+from stockbot.markets.kr.sources.kr_night_futures import (
     NIGHT_FUTURES_PATH,
     NIGHT_FUTURES_TR,
     FuturesContract,

@@ -1260,7 +1260,6 @@ fn external(view: &View<'_>, interp: Option<&Section>) -> Value {
         "state": night_state,
         "source": field(night, "source"),
         "tokenized": field(night, "tokenized"),
-        "gdr": field(night, "gdr"),
     });
     reason_section_block(&mut night_products, night, "kr_night_live");
 

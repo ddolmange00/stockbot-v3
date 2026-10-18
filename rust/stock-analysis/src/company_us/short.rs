@@ -167,7 +167,7 @@ pub fn interest(lakes: super::Lakes<'_>, request: &Request) -> Outcome {
         .find(|(_, (position, _, _))| position.is_some_and(|p| p >= 0.0))
     else {
         return Err(Fail::Unavailable(
-            "FINRA consolidated short interest에 PIT 이전 종목 행이 없음(features us_shint — stock-filings finra-shint)."
+            "FINRA consolidated short interest에 PIT 이전 종목 행이 없음(features us_shint — stock-filings finra-shint) — 원천 정지: 약관, Public 자격 계정 대기(수집 작업 정지 2026-10-18 — 자격 없는 FINRA 파일 수집은 약관상 불가)."
                 .to_string(),
         ));
     };
@@ -328,7 +328,7 @@ pub fn flow(lakes: super::Lakes<'_>, request: &Request) -> Outcome {
     });
     let Some((day, short, total, mut facilities)) = found else {
         return Err(Fail::Unavailable(
-            "최근 5개 완료 거래일 FINRA RegSHO에 해당 종목의 PIT 이전 거래 행이 없음(features us_regsho — stock-filings finra-regsho)."
+            "최근 5개 완료 거래일 FINRA RegSHO에 해당 종목의 PIT 이전 거래 행이 없음(features us_regsho — stock-filings finra-regsho) — 원천 정지: 약관, Public 자격 계정 대기(설치 때 수집 작업을 등록하지 않음 2026-10-18 — 자격 없는 FINRA 파일 수집은 약관상 불가)."
                 .to_string(),
         ));
     };

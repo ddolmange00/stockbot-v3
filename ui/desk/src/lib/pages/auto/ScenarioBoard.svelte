@@ -240,6 +240,19 @@
     border-left-style: dashed;
   }
 
+  /* TP1 guard = 절반의 손절(H 와 같은 결, 점선) · TP1·TP2 = 목표와 같은 결 */
+  .mk.guard .tick {
+    border-left-style: dashed;
+  }
+
+  .mk.tp .tick {
+    border-left: 1.5px dashed var(--ink2);
+  }
+
+  .mk.tp .lb {
+    color: var(--ink2);
+  }
+
   .mk.mark .tick {
     top: 12px;
     height: 20px;

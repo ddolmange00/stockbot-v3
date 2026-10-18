@@ -292,6 +292,22 @@ pub const CATALOGUE: &[ColumnSpec] = &[
         "confirm::reclaim of a held playbook lot's protected zone confirmed on any M5 bar since it was taken (FLOW-1018 §1-6)",
     ),
     col(
+        "pullback_since_last_add_or_tp1",
+        Bool,
+        Anchored,
+        "bars_trail",
+        &[],
+        "a higher confirmed trail low since the TP1 guard or the latest add after it (FLOW-1018 §1-7 pyramid guard 2)",
+    ),
+    col(
+        "wide_up_bars_3",
+        Bool,
+        Kernel,
+        "bars_d1",
+        &["atr_14"],
+        "the last three completed D1 bars each wide (range >= 1.5 ATR14) and closed in their top quarter (FLOW-1018 §1-7 overheat)",
+    ),
+    col(
         "m5_reclaim_protected_failed",
         Bool,
         Kernel,
@@ -629,6 +645,14 @@ pub const CATALOGUE: &[ColumnSpec] = &[
         "disclosures",
         &[],
         "disclosure::freeze_trigger_polled since the entry date (감자·유증: the lot's new legs freeze)",
+    ),
+    col(
+        "adverse_reduce_filing",
+        Bool,
+        Kernel,
+        "disclosures",
+        &[],
+        "disclosure::reduce_trigger_polled since the entry date, without the filings the lot trimmed on (FLOW-1018 §1-5: 감자·불성실공시·유증·CB/BW → a third)",
     ),
     col(
         "disclosure_gate",

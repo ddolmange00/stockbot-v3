@@ -1826,7 +1826,7 @@ def owner_requests_path(observe_dir: str | Path | None = None) -> Path:
 def aaii_sentiment_path(observe_dir: str | Path | None = None) -> Path:
     """AAII 개인투자자 심리 설문 주간 관측 파일 경로(``aaii_sentiment.v1``).
 
-    :func:`vix_term_structure_path` 와 같은 자리·같은 규약이다 — 시장 전체(DAY_LEVEL) 관측이라
+    :func:`watch_marks_path` 와 같은 자리 규약이다 — 시장 전체(DAY_LEVEL) 관측이라
     후보 파일이 아니라 이 단일 파일이 SSOT 이고, 생산자 =
     ``trade/observe/providers/aaii_sentiment.py``, 소비자 = 데스크 사실 시트의 시장 소축이다.
     ``observe_dir`` 미지정 시 :data:`DATA_OBSERVE_DIR` 기본.
@@ -1835,12 +1835,3 @@ def aaii_sentiment_path(observe_dir: str | Path | None = None) -> Path:
     return root / "aaii_sentiment.json"
 
 
-def vix_term_structure_path(observe_dir: str | Path | None = None) -> Path:
-    """VIX 기간구조 일 관측 파일 경로(vix_term_structure.v1 — :func:`watch_marks_path` 동형 규약).
-
-    생산자 = ``trade/observe/providers/vix_term_structure.py``(무키 Yahoo caret 지수·일 단위),
-    소비자 = 데스크 트레이더 사실 시트의 시장 소축. DAY_LEVEL 관측이라 후보 파일이 아니라 이
-    단일 파일이 SSOT 이고, ``observe_dir`` 미지정 시 :data:`DATA_OBSERVE_DIR` 기본이다.
-    """
-    root = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
-    return root / "vix_term_structure.json"

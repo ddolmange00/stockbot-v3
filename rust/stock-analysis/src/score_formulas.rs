@@ -13,8 +13,9 @@
 //!
 //! and the job around them (`analysis_scores.py` and its on-request `score_symbols`, retired):
 //! [`contract`] (the `company_analysis.v1` checks a score rests on), [`document`] (the stored
-//! `company_analysis_scores.v1` document and the two formula revisions) and [`batch`] (the
-//! two-pass batch over the analysis lake, the input key, the job log — `stock-analysis scores`).
+//! `company_analysis_scores.v1` document and the two formula revisions), [`batch`] (the
+//! two-pass batch over the analysis lake, the input key, the job log — `stock-analysis scores`) and
+//! [`peers`] (the market's comparison peers kept for the request path).
 //!
 //! Every function takes the analysis document the Python parses with `parse_company_analysis` (the
 //! deep document laid over stage 1, `read::merge_deep`) as JSON and returns the JSON value of the
@@ -49,6 +50,7 @@ pub mod filing_assessment;
 pub mod fin_compare;
 pub mod horizon;
 pub mod metric_evaluations;
+pub mod peers;
 pub mod sleeves;
 
 /// The three blocks `score_document` computes over one merged analysis, with its arguments: the

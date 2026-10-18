@@ -62,10 +62,19 @@
 //! the decision, polled filings included — and a missing feed never freezes:
 //! new risk on input that cannot decide is the A11 gate's to hold.
 //!
+//! # Reduce — FLOW-1018 §1-5 ([`reduce_trigger_polled`])
+//!
+//! A filing of the four [`REDUCE_CATEGORIES`] — 감자, 불성실공시, 유증 (an SEC 8-K 3.02 and an
+//! offering form read as it), CB/BW — trims a third of the held lot (정민님 10-18: 존속 위협형만
+//! 전량, 그 밖 악재는 1/3 축소), once per filing: the caller names the filings it has trimmed on
+//! and the worst filing among the rest is the verdict. It is read by the exit's rules (since the
+//! entry, usable at the decision, polled filings included, a missing feed never fires); the
+//! freeze of 감자·유증 stays as it is beside it.
+//!
 //! The legacy exit list (`stockbot/position/news_invalidation.py`
 //! `_DEFAULT_MALAISE_CATEGORIES`) also names `dilutive_bond` (CB/BW 발행) and
-//! `unfaithful_disclosure` (불성실공시); the canon names neither, and this module
-//! follows the canon. The legacy polls only the current day's filings every
+//! `unfaithful_disclosure` (불성실공시); the canon exits on neither, and this module
+//! follows the canon — both are reduce categories (above). The legacy polls only the current day's filings every
 //! 300 s; a date-only feed is usable from the next session, so the exit fires
 //! at the first decision of the next session at the earliest — unless the
 //! filing was also polled (below).
@@ -568,6 +577,15 @@ pub const EXIT_CATEGORIES: [&str; 6] = [
 /// the lot (module doc, "Freeze").
 pub const FREEZE_CATEGORIES: [&str; 2] = ["capital_reduction", "rights_issue"];
 
+/// FLOW-1018 §1-5: a filing of these trims a third of a held lot, once per filing (module doc,
+/// "Reduce") — the existential [`EXIT_CATEGORIES`] still sell the whole lot.
+pub const REDUCE_CATEGORIES: [&str; 4] = [
+    "capital_reduction",
+    "unfaithful_disclosure",
+    "rights_issue",
+    "dilutive_bond",
+];
+
 /// `category` of a title no keyword matched.
 pub const NEUTRAL: &str = "neutral";
 /// `category` of a title a reversal term neutralised.
@@ -606,6 +624,11 @@ impl Classification {
     /// "Merger causes") — freezes new legs, never exits.
     pub fn freezes(&self) -> bool {
         FREEZE_CATEGORIES.contains(&self.category) || self.category == CORPORATE_ACTION_UNFOLLOWED
+    }
+
+    /// One of the FLOW-1018 §1-5 four: trims a third of a held lot, never exits it.
+    pub fn reduces(&self) -> bool {
+        REDUCE_CATEGORIES.contains(&self.category)
     }
 }
 
@@ -747,6 +770,27 @@ impl FreezeTrigger {
     }
 }
 
+/// The FLOW-1018 §1-5 verdict for a held lot (module doc, "Reduce").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReduceTrigger {
+    /// No reduce filing since the entry the lot has not trimmed on.
+    None,
+    /// Trim a third of the lot on this filing.
+    Reduce(Hit),
+    /// No feed: never trims (why).
+    Unknown(String),
+}
+
+impl ReduceTrigger {
+    fn of(found: Result<Option<Hit>, String>) -> ReduceTrigger {
+        match found {
+            Ok(Some(hit)) => ReduceTrigger::Reduce(hit),
+            Ok(None) => ReduceTrigger::None,
+            Err(why) => ReduceTrigger::Unknown(why),
+        }
+    }
+}
+
 fn feed_of(input: &Input<Feed<Disclosure>>) -> Result<&Feed<Disclosure>, String> {
     match input {
         Input::Present(feed) => Ok(feed),
@@ -816,19 +860,22 @@ pub fn entry_gate(disclosures: &Input<Feed<Disclosure>>, day: DecisionDay) -> En
 }
 
 /// The worst filing of `keep` a lot entered on `entered` reads on `day` in
-/// the date feed (module doc, "Exit"); `Err` = the feed cannot be read. A lot
-/// whose entry date is unknown reads the whole [`BLOCK_WINDOW_DAYS`] window.
+/// the date feed (module doc, "Exit"), leaving out the filings of `taken`; `Err` = the feed
+/// cannot be read. A lot whose entry date is unknown reads the whole [`BLOCK_WINDOW_DAYS`] window.
 fn lot_filing(
     disclosures: &Input<Feed<Disclosure>>,
     day: DecisionDay,
     entered: Option<NaiveDate>,
     keep: fn(&Classification) -> bool,
+    taken: &[String],
 ) -> Result<Option<Hit>, String> {
     let feed = feed_of(disclosures)?;
     let from = entered
         .or_else(|| day.date.checked_sub_days(Days::new(BLOCK_WINDOW_DAYS)))
         .ok_or_else(|| format!("{} 의 창을 셀 수 없음", day.date))?;
-    Ok(worst(hits(feed, from, day, keep)))
+    Ok(worst(
+        hits(feed, from, day, keep).filter(|hit| !taken.contains(&hit.filing)),
+    ))
 }
 
 /// §7-1 ⑤ on `day` for a lot entered on `entered` (module doc, "Exit"). A
@@ -839,7 +886,13 @@ pub fn exit_trigger(
     day: DecisionDay,
     entered: Option<NaiveDate>,
 ) -> ExitTrigger {
-    ExitTrigger::of(lot_filing(disclosures, day, entered, Classification::exits))
+    ExitTrigger::of(lot_filing(
+        disclosures,
+        day,
+        entered,
+        Classification::exits,
+        &[],
+    ))
 }
 
 /// §4-1 약화 · §7-1c on `day` for a lot entered on `entered` (module doc,
@@ -854,6 +907,7 @@ pub fn freeze_trigger(
         day,
         entered,
         Classification::freezes,
+        &[],
     ))
 }
 
@@ -910,15 +964,16 @@ pub fn entry_gate_polled(
 /// The worst filing of `keep` a lot entered on `entered` — at `entered_at_ns`
 /// when the caller knows the entry decision's instant — reads on `day` at
 /// `at_ns` over the date feed and the polled filings (module doc, "Polled
-/// filings"); `Err` = neither the date feed nor a usable poll can decide.
+/// filings"), leaving out the filings of `taken`; `Err` = neither the date feed nor a usable poll
+/// can decide.
 fn lot_filing_polled(
     disclosures: &Input<Feed<Disclosure>>,
     polled: &[PolledFiling],
     day: DecisionDay,
     entered: Option<NaiveDate>,
-    entered_at_ns: Option<i64>,
-    at_ns: i64,
+    (entered_at_ns, at_ns): (Option<i64>, i64),
     keep: fn(&Classification) -> bool,
+    taken: &[String],
 ) -> Result<Option<Hit>, String> {
     let usable = polled.iter().filter(|p| p.available_at_ns <= at_ns);
     // Known when the lot was entered: not news, in either feed.
@@ -938,16 +993,16 @@ fn lot_filing_polled(
                 None => window_from.is_some_and(|from| p.date >= from),
             })
             .map(PolledFiling::hit)
-            .filter(|hit| keep(&hit.classification)),
+            .filter(|hit| keep(&hit.classification) && !taken.contains(&hit.filing)),
     );
     // The date feed, without the filings the poll had seen by the entry.
     let dated = match (disclosures, window_from) {
         (Input::Present(feed), Some(from)) if !known_at_entry.is_empty() => {
             Ok(worst(hits(feed, from, day, keep).filter(|hit| {
-                !known_at_entry.contains(&hit.filing.as_str())
+                !known_at_entry.contains(&hit.filing.as_str()) && !taken.contains(&hit.filing)
             })))
         }
-        _ => lot_filing(disclosures, day, entered, keep),
+        _ => lot_filing(disclosures, day, entered, keep, taken),
     };
     match (dated, polled_hit) {
         (Ok(Some(held)), Some(polled)) => Ok(Some(worse(held, polled))),
@@ -972,9 +1027,9 @@ pub fn exit_trigger_polled(
         polled,
         day,
         entered,
-        entered_at_ns,
-        at_ns,
+        (entered_at_ns, at_ns),
         Classification::exits,
+        &[],
     ))
 }
 
@@ -993,8 +1048,30 @@ pub fn freeze_trigger_polled(
         polled,
         day,
         entered,
-        entered_at_ns,
-        at_ns,
+        (entered_at_ns, at_ns),
         Classification::freezes,
+        &[],
+    ))
+}
+
+/// FLOW-1018 §1-5 on `day` at `at_ns` (module doc, "Reduce"), by the rules of
+/// [`exit_trigger_polled`]: the worst reduce filing since the entry that is not one of `taken`
+/// (the filings the lot has trimmed on).
+pub fn reduce_trigger_polled(
+    disclosures: &Input<Feed<Disclosure>>,
+    polled: &[PolledFiling],
+    day: DecisionDay,
+    (entered, entered_at_ns): (Option<NaiveDate>, Option<i64>),
+    at_ns: i64,
+    taken: &[String],
+) -> ReduceTrigger {
+    ReduceTrigger::of(lot_filing_polled(
+        disclosures,
+        polled,
+        day,
+        entered,
+        (entered_at_ns, at_ns),
+        Classification::reduces,
+        taken,
     ))
 }

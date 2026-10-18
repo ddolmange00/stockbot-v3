@@ -377,6 +377,7 @@ pub const CONTEST_RELATION_KIND: &str = "INDEX_CONSTITUENT";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContestUniverse {
     contest_id: String,
+    base_date: &'static str,
     generation: u64,
     codes: BTreeSet<String>,
 }
@@ -427,6 +428,7 @@ impl ContestUniverse {
         }
         Ok(ContestUniverse {
             contest_id: contest.contest_id.to_string(),
+            base_date: contest.base_date,
             generation,
             codes,
         })
@@ -440,6 +442,11 @@ impl ContestUniverse {
     /// The contest.
     pub fn contest_id(&self) -> &str {
         &self.contest_id
+    }
+
+    /// The base date the contest's rules fix the list at (ISO) — the list's as-of.
+    pub const fn base_date(&self) -> &'static str {
+        self.base_date
     }
 
     /// The lake generation read.

@@ -15,6 +15,12 @@
 간선만 그 응답의 목록으로 본다. 커밋된 행은 고치지 않는다. 계보(``krx_index:<지수>:<기준일>:sha256=<sha>``)는 세대 계보에 쌓인다.
 
 Exit 0 = 성공 · dry-run · no-op, 2 = 원천 실패 또는 건수·형식 계약 위반, 3 = lake 실패. 키 없음(공개 원천).
+
+**실행 금지 — 원천 교체 전(리드 2026-10-18).** 원천 index.krx.co.kr 은 robots ``Disallow: /`` 이고 KRX 법적고지가 사전 동의 없는
+복제·전송·배포를 금지한다(``docs/research/2026-10-18-source-terms-addendum.md`` A5 · K4). 이미 커밋된 대회 목록(2026-09-21 기준
+KOSPI200 201 · KOSDAQ150 150)은 그대로 읽힌다 — 대회 규정이 기준일을 고정하므로 다시 받을 일이 없다. 다음 원천 = KIS 공개 종목
+마스터의 지수 편입 표지(``kospi_code.mst`` KOSPI200 섹터업종 ≠ 0 · ``kosdaq_code.mst`` KOSDAQ150 = Y — 2026-10-18 대조: 저장 목록과
+201/201 · 150/150 일치), 이관 단위에서 바꾼다.
 """
 
 from __future__ import annotations
@@ -63,7 +69,13 @@ MIN_INTERVAL_S = 0.5
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="python -m stockbot_io.jobs.collect_contest_universe")
+    p = argparse.ArgumentParser(
+        prog="python -m stockbot_io.jobs.collect_contest_universe",
+        description=(
+            "실행 금지 — 원천 교체 전: index.krx.co.kr 약관(무단 복제·배포 금지, robots Disallow /). "
+            "커밋된 대회 목록(2026-09-21 기준)은 그대로 읽힌다. 다음 원천 = KIS 종목 마스터 지수 편입 표지."
+        ),
+    )
     p.add_argument("--canonical-root", required=True, help="…/lake/canonical")
     p.add_argument(
         "--symbol-master",

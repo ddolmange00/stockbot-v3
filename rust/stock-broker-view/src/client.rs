@@ -1,10 +1,10 @@
-//! The Toss Securities read client — `GET` on seven paths and the OAuth2
+//! The Toss Securities read client — `GET` on eight paths and the OAuth2
 //! client-credentials `POST`, nothing else
 //! (`stockbot/integrations/toss/read_only_client.py`, then the order window's
 //! limits, lead 2026-10-14).
 //!
 //! Order creation, modification and cancellation are **structurally absent**:
-//! the only request builders are [`TossPath`]'s seven variants (all `GET`) and
+//! the only request builders are [`TossPath`]'s eight variants (all `GET`) and
 //! the token request. `GET /api/v1/orders` is order *history*; the account's
 //! sellable quantity, commissions and a symbol's price limits are reads of what
 //! an order would meet, never an order. Every request is recorded (method,
@@ -61,7 +61,9 @@ use stock_broker_toss::auth::{self, AccessToken, TokenStore};
 use stock_broker_toss::client::{TokenError, TokenIssuer, obtain_token};
 use stock_broker_toss::endpoint::{Operation, RateGroup};
 use stock_broker_toss::error::codes::TOKEN_REJECTED;
-use stock_broker_toss::model::{Commission, PriceLimitResponse, SellableQuantityResponse};
+use stock_broker_toss::model::{
+    Commission, ExchangeRateResponse, PriceLimitResponse, SellableQuantityResponse,
+};
 use stock_broker_toss::secret::SecretString;
 use stock_broker_toss::value::TossDecimal;
 use tokio::time::Instant;
@@ -78,7 +80,7 @@ const TOKEN_PATH: &str = auth::TOKEN_PATH;
 const MAX_RETRIES: u32 = 2;
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
 
-/// The seven readable paths.
+/// The eight readable paths.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TossPath {
     /// `GET /api/v1/accounts` (no account header).
@@ -95,11 +97,14 @@ pub enum TossPath {
     Commissions,
     /// `GET /api/v1/price-limits?symbol=` (no account header) — a symbol's daily limits.
     PriceLimits,
+    /// `GET /api/v1/exchange-rate?baseCurrency=USD&quoteCurrency=KRW` (no account header) —
+    /// the broker's 1-minute display rate, for the capital snapshot's USD.
+    ExchangeRate,
 }
 
 impl TossPath {
     /// Every readable path — the allowlist ([`unauthorized_calls`]).
-    pub const ALL: [TossPath; 7] = [
+    pub const ALL: [TossPath; 8] = [
         TossPath::Accounts,
         TossPath::Holdings,
         TossPath::BuyingPower,
@@ -107,6 +112,7 @@ impl TossPath {
         TossPath::SellableQuantity,
         TossPath::Commissions,
         TossPath::PriceLimits,
+        TossPath::ExchangeRate,
     ];
 
     /// The spec's operation (`stock_broker_toss::endpoint`): its path and its
@@ -120,6 +126,7 @@ impl TossPath {
             TossPath::SellableQuantity => Operation::GetSellableQuantity,
             TossPath::Commissions => Operation::GetCommissions,
             TossPath::PriceLimits => Operation::GetPriceLimit,
+            TossPath::ExchangeRate => Operation::GetExchangeRate,
         }
     }
 
@@ -736,6 +743,26 @@ impl<T: Transport> TossClient<T> {
             .await?;
         result_of(&payload)
     }
+
+    /// `GET /api/v1/exchange-rate?baseCurrency=USD&quoteCurrency=KRW` → the broker's USD/KRW
+    /// display rate now (`validFrom`–`validUntil`, about a minute).
+    ///
+    /// # Errors
+    ///
+    /// [`TossError`]; a response off the schema is `malformed-response`.
+    pub async fn usd_krw(&mut self) -> Result<ExchangeRateResponse, TossError> {
+        let payload = self
+            .get(
+                TossPath::ExchangeRate,
+                None,
+                &[
+                    ("baseCurrency", "USD".to_string()),
+                    ("quoteCurrency", "KRW".to_string()),
+                ],
+            )
+            .await?;
+        result_of(&payload)
+    }
 }
 
 fn retry_after(response: &HttpResponse, attempt: u32) -> Duration {
@@ -810,6 +837,7 @@ mod tests {
                 "/api/v1/sellable-quantity",
                 "/api/v1/commissions",
                 "/api/v1/price-limits",
+                "/api/v1/exchange-rate",
             ]
         );
         for path in TossPath::ALL {
@@ -819,6 +847,7 @@ mod tests {
         assert_eq!(TossPath::SellableQuantity.group(), RateGroup::OrderInfo);
         assert_eq!(TossPath::Commissions.group(), RateGroup::OrderInfo);
         assert_eq!(TossPath::PriceLimits.group(), RateGroup::MarketData);
+        assert_eq!(TossPath::ExchangeRate.group(), RateGroup::MarketInfo);
         assert_eq!(
             TossPath::Accounts.documented_interval(),
             Duration::from_secs(1)

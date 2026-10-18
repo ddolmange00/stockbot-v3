@@ -55,7 +55,7 @@
 //! | [`ManageRuntime::on_kill`] | the account's kill switch | `Kill` |
 //! | [`ManageRuntime::on_protect`] | a human protective command | `ExitRequested`, or a partial protective sell |
 //! | [`ManageRuntime::on_disclosure`] | a §7-1 ⑤ adverse DART filing usable since the lot's entry (`disclosure.rs`) | `ExitRequested{PROTECTIVE}` — protective, `AUTO`, cause `ADVERSE_DISCLOSURE` |
-//! | [`ManageRuntime::on_close_confirm`] | in the KR closing-auction window, the instrument's latest print (module doc, "Early exits"); a US X-model lot's at its judgement instant ("Invalidation model") | `Clock`, `MarketData` under [`HoldPolicy`], then `ExitRequested{THESIS_INVALIDATED}` — discretionary, cause `CLOSE_CONFIRM_BREAK` (an X-model lot's `EXIT_BY_AVG_*`) |
+//! | [`ManageRuntime::on_close_confirm`] | an X-model lot's closing judgement ("Invalidation model"; ③ = the X confirmation, `STRATEGY.md` §7-1, 51f87cd4a — a lot without the model is not judged, d61bc613e): in the KR closing-auction window the instrument's latest print, in the US at its judgement instant | `Clock`, `MarketData` under [`HoldPolicy`], then `ExitRequested{THESIS_INVALIDATED}` / `{TAKE_PROFIT}` — discretionary, cause `EXIT_BY_AVG_STOP_LOSS` / `EXIT_BY_AVG_TAKE_PROFIT` |
 //! | [`ManageRuntime::on_close_unprinted`] | a US X-model lot's judgement instant with no print to judge | nothing to the reducer: the day's `X_CONFIRM_NOT_READY` |
 //! | [`ManageRuntime::on_main_trigger`] | the scan's trigger of a candidate with an open starter lot ("Starter lots") | `AddRequested` of the lot's `MAIN` rung, `RungDiscarded` of its planned legs |
 //! | [`ManageRuntime::on_candidate_closed`] | a starter lot's candidate closed by the scan | `RungDiscarded` of every planned rung; `ExitRequested{THESIS_INVALIDATED}` when invalidated |
@@ -428,14 +428,13 @@
 //! |---|---|---|---|
 //! | US 계획 target 도달 (`TARGET_REACHED`) — **retired** (정민님 10-06 고정 익절 폐지, lead 6e 10-15: no judgment table emits it; the code stays readable on old tape rows) | on a US bar decision whose lattice did not hit the stop (③ first), before everything else it decides | the decidable close ≥ the target; a scenario without one (the S04 factory's `target = NONE`) never | `UsShadowBook._manage_one` step 2 (`last >= target`, filled there at the target; a `MARKET` sell here) |
 //! | ① 선제손절 (`ANTICIPATORY_STOP`) | on a bar decision whose lattice sent nothing but a raise or an add | the decision's own close is the [`ANTICIPATORY_CONFIRM_POLLS`]th or later in a row under the level (`below_streak`, counted as above) ∧ the session's `tick_rvol` — decidable — ≥ [`ANTICIPATORY_RVOL_MIN`]; an unknown RVOL holds | `anticipatory_exit.evaluate_anticipatory_exit` (`AnticipatoryParams` 3 · 1.5) |
-//! | ③ 종가확정 이탈 (`CLOSE_CONFIRM_BREAK`; a `SWING_PM_V3` lot's is the `X` confirmation, "Invalidation model") | every tick of the KR closing-auction window — the dated closing call auction up to its completion, 15:20–15:30 on a regular day, while orders match — on the instrument's latest print of the same trading day ([`ManageRuntime::on_close_confirm`]) | `print < level × (1 − 0.5 %)`, the legacy `decide_support_lost` in `f64` | `close_confirm_break.close_confirm_window_due` + `decide_support_lost(…, CloseConfirmParams.break_buffer_pct)` |
+//! | ③ 종가확정 이탈 = the §4-1 `X` confirmation (`STRATEGY.md` §7-1 "③ 종가확정 이탈(= X 확인)", 51f87cd4a): a `SWING_PM_V3` lot's closing judgement, "Invalidation model" — the judgement of a lot without the model on its structural level by 0.5 % (`CLOSE_CONFIRM_BREAK`) is retired (K3, d61bc613e; the cause stays readable on old tape rows) | every tick of the KR closing-auction window — the dated closing call auction up to its completion, 15:20–15:30 on a regular day, while orders match — on the instrument's latest print of the same trading day ([`ManageRuntime::on_close_confirm`]) | `print < X × (1 − invalidation_confirm_buffer_bps)` ("Invalidation model") | `close_confirm_break.close_confirm_window_due` (the window); the legacy's `decide_support_lost(…, 0.5)` on a structural level is not followed |
 //!
-//! ③ is the legacy's closing judgement on the last continuous-session price
-//! (no trade prints during the KR call auction): its `MARKET` sell goes into
-//! the auction and fills at the close. A lot that holds nothing yet withdraws
-//! its working entry instead — the legacy reaped a pending entry whose frozen
-//! level broke at the close — which no order gate holds. The US has neither a
-//! closing-auction window nor a rule for one in `STRATEGY.md`: ③ is KR only.
+//! ③ judges the last continuous-session price (no trade prints during the KR
+//! call auction): its `MARKET` sell goes into the auction and fills at the
+//! close. A lot that holds nothing yet withdraws its working entry instead,
+//! which no order gate holds. In the US an X-model lot is judged once, at its
+//! judgement instant ("Invalidation model").
 //!
 //! ①'s observation is a closed trigger bar, not the legacy's 5-second KIS
 //! poll: the runner has no polls, and `below_streak` already counts closes for
@@ -1128,6 +1127,9 @@ pub enum Cause {
     /// `STRATEGY.md` §7-1 ⑤ 악재공시 즉시 전량청산: an adverse DART filing
     /// usable since the lot's entry (`disclosure.rs`).
     AdverseDisclosure,
+    /// FLOW-1018 §1-5: a reduce filing (감자·불성실공시·유증·CB/BW) usable since the lot's entry —
+    /// a third of the lot, once per filing, a discretionary reduce (`judge::disclosure_tick`).
+    AdverseReduce,
     /// `STRATEGY.md` §7-1 조기청산 ① 선제손절: [`ANTICIPATORY_CONFIRM_POLLS`]
     /// decisions in a row closed under the frozen structural level, the last
     /// one on an RVOL of at least [`ANTICIPATORY_RVOL_MIN`] (module doc,
@@ -1238,6 +1240,7 @@ impl Cause {
             Cause::HumanStopRaise => "HUMAN_STOP_RAISE",
             Cause::HumanTp => "HUMAN_TP",
             Cause::AdverseDisclosure => "ADVERSE_DISCLOSURE",
+            Cause::AdverseReduce => "ADVERSE_REDUCE",
             Cause::AnticipatoryStop => "ANTICIPATORY_STOP",
             Cause::CloseConfirmBreak => "CLOSE_CONFIRM_BREAK",
             Cause::TargetReached => "TARGET_REACHED",
@@ -1277,6 +1280,7 @@ impl Cause {
             "HUMAN_STOP_RAISE" => Cause::HumanStopRaise,
             "HUMAN_TP" => Cause::HumanTp,
             "ADVERSE_DISCLOSURE" => Cause::AdverseDisclosure,
+            "ADVERSE_REDUCE" => Cause::AdverseReduce,
             "ANTICIPATORY_STOP" => Cause::AnticipatoryStop,
             "CLOSE_CONFIRM_BREAK" => Cause::CloseConfirmBreak,
             "TARGET_REACHED" => Cause::TargetReached,
@@ -3411,6 +3415,11 @@ pub struct ManageMemory {
     /// lot, so every sidecar written before it reads and writes as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tp: Option<TpMemory>,
+    /// FLOW-1018 §1-5: the filings the lot has trimmed a third on (the exit machine's), each named
+    /// once its reduce registered or a third rounded to no share — once per filing. Absent while
+    /// empty, so every sidecar written before it reads and writes as it did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    adverse_reduced: Vec<String>,
     /// CODEMAP A11 (정민님 "모르는 값 금지·원인 명시"): each judgement the M1 lane could not feed —
     /// `<judgement>:M1_LANE_EMPTY` ([`UNJUDGED_M1_LANE_EMPTY`]: the zone retest, the breakout bar,
     /// PB-MOM's M3 trail and day low) — with the instant it was first noticed; cleared when the
@@ -3671,6 +3680,24 @@ const fn is_zero(value: &u32) -> bool {
     *value == 0
 }
 
+/// The lot's TP1 machine as the runner froze it ([`ManageMemory::tp_lines`], FLOW-1018 §1-7) — a
+/// read-only view for the desk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TpLinesView<'a> {
+    /// The `pm.tp1` state's spelling (`Set`, `Deferred`, `Guarded`, `Waived`).
+    pub state: &'a str,
+    /// TP1; `None` when the lines could not be drawn (Waived).
+    pub tp1: Option<Price>,
+    /// TP2 = locate(TP1): the guarded half's take-profit.
+    pub tp2: Option<Price>,
+    /// What TP1 stands on.
+    pub tp1_basis: Option<&'a str>,
+    /// What TP2 stands on.
+    pub tp2_basis: Option<&'a str>,
+    /// `PM_TP1_GUARD_COVERS_LOT` recorded: the lot is down to the guarded shares.
+    pub covers_lot: bool,
+}
+
 impl ManageMemory {
     /// Who opened the lot (§9-3, [`LotOrigin`]).
     pub const fn origin(&self) -> LotOrigin {
@@ -3681,6 +3708,19 @@ impl ManageMemory {
     /// lot without one.
     pub fn human_tp(&self) -> Option<Price> {
         self.human_tp.as_ref().map(|tp| tp.line)
+    }
+
+    /// The lot's TP1 / TP2 lines and the `pm.tp1` state (FLOW-1018 §1-7) — read only; `None` before
+    /// the lines are observed (the first actionable bar after the fill).
+    pub fn tp_lines(&self) -> Option<TpLinesView<'_>> {
+        self.tp.as_ref().map(|tp| TpLinesView {
+            state: &tp.state,
+            tp1: tp.tp1,
+            tp2: tp.tp2,
+            tp1_basis: tp.tp1_basis.as_deref(),
+            tp2_basis: tp.tp2_basis.as_deref(),
+            covers_lot: tp.covers_lot,
+        })
     }
 
     /// Whether the lot is a starter lot (`STRATEGY.md` §5-2): its entry is the
@@ -4290,9 +4330,12 @@ impl ManageRuntime {
 
     /// What a person's buy of `instrument` on `account` at `price` meets of the lots the pair holds
     /// (audit #5 MED-2 as the owner corrected it, 10-15): `PROTECTION_DUE` while a held lot's
-    /// breach arms its protection — no buy into an armed breach — and `BELOW_INVALIDATION` at or
-    /// under a held lot's stop, with what exactly; `None` when the pair holds no share or the
-    /// price is above every held lot's stop. Below the average is the person's to choose.
+    /// breach arms its protection — no buy into an armed breach —, `LOT_EXITING` while a held lot
+    /// is leaving (its full exit in force, or an exit by the average or a starter's exit decided —
+    /// [`ManageRuntime::lot_leaving`]'s notion; lead 6e 10-18) and `BELOW_INVALIDATION` at or
+    /// under a held lot's stop, with what exactly (`pair_buy_refusal_of`); `None` when the pair
+    /// holds no share or the price is above every held lot's stop and none is leaving. Below the
+    /// average is the person's to choose.
     pub fn pair_buy_refusal(
         &self,
         account: &AccountKey,
@@ -4311,26 +4354,10 @@ impl ManageRuntime {
     /// Why the lot `position_id` is leaving (audit #5 MED-1): `LOT_CLOSED`, `LOT_EXITING`,
     /// `PROTECTION_DUE` (its stop breached, the protective sell due) or `SCENARIO_EXIT` (an exit by
     /// the average, or a starter's exit, decided); `None` for a lot that holds on, or none
-    /// management holds. A person's correction does not buy an entry's remainder beside one.
+    /// management holds. A person's correction does not buy an entry's remainder beside one
+    /// (`leaving_of`; a person's buy of the pair is held to it too, `pair_buy_refusal_of`).
     pub fn lot_leaving(&self, position_id: &str) -> Option<&'static str> {
-        let lot = self.book.lots.get(position_id)?;
-        if lot.state.phase().is_terminal() {
-            Some("LOT_CLOSED")
-        } else if lot.state.phase() == PositionPhase::Exiting {
-            Some("LOT_EXITING")
-        } else if lot.state.protection_due_ns().is_some() {
-            Some("PROTECTION_DUE")
-        } else if lot.memory.x_exit.is_some()
-            || lot
-                .memory
-                .ladder
-                .as_ref()
-                .is_some_and(|ladder| ladder.exit_wanted)
-        {
-            Some("SCENARIO_EXIT")
-        } else {
-            None
-        }
+        leaving_of(self.book.lots.get(position_id)?)
     }
 
     /// What management knows of the order `intent_id`'s cancel (§9-3 U8); `None` for an order
@@ -6662,6 +6689,10 @@ struct TpMemory {
     /// `PM_TP1_GUARD_COVERS_LOT` recorded: the lot is down to the guarded shares.
     #[serde(default, skip_serializing_if = "is_false")]
     covers_lot: bool,
+    /// The instant the next add counts its pullback from (`pullback_since_last_add_or_tp1`):
+    /// the guard set, then each add taken after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pyramid_since_ns: Option<i64>,
 }
 
 fn is_zero_u32(value: &u32) -> bool {
@@ -6676,7 +6707,7 @@ fn is_zero_u32(value: &u32) -> bool {
 /// frozen, recorded (`PM_TP1_SET`, the lines and their bases). Without `E` or `D` the lines
 /// cannot be drawn: the machine is waived and that recorded (`PM_TP1_LINE_UNKNOWN`) — the lot
 /// stays on structure. A lot whose lines are drawn is left alone.
-pub(super) fn observe_tp_lines(
+fn observe_tp_lines(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
     (view, read): (&TruthView, &mut Vec<EventId>),
@@ -6702,6 +6733,7 @@ pub(super) fn observe_tp_lines(
             work,
             lot,
             format!("no {missing} on the lot's scale {scale}"),
+            now,
         );
         return Ok(());
     };
@@ -6764,6 +6796,7 @@ pub(super) fn observe_tp_lines(
                 work,
                 lot,
                 format!("the lines could not be located: {error}"),
+                now,
             );
             return Ok(());
         }
@@ -6778,6 +6811,7 @@ pub(super) fn observe_tp_lines(
         tp2_refusals: 0,
         tp2_retry_at_ns: None,
         covers_lot: false,
+        pyramid_since_ns: None,
     });
     work.output(ManageOutput::Recorded {
         position_id: lot.position_id.clone(),
@@ -6802,7 +6836,7 @@ pub(super) fn observe_tp_lines(
 
 /// FLOW-1018 §1-7: a lot whose TP lines cannot be drawn — no guard, structure only — recorded
 /// (`PM_TP1_LINE_UNKNOWN`) with why.
-fn waive_tp(work: &mut Work<'_>, lot: &mut ManagedLot, detail: String) {
+fn waive_tp(work: &mut Work<'_>, lot: &mut ManagedLot, detail: String, now: i64) {
     use stock_strategy::playbook::tp1::Tp1Mark;
     lot.memory.tp = Some(TpMemory {
         state: "Waived".to_owned(),
@@ -6814,6 +6848,8 @@ fn waive_tp(work: &mut Work<'_>, lot: &mut ManagedLot, detail: String) {
         tp2_refusals: 0,
         tp2_retry_at_ns: None,
         covers_lot: false,
+        // A waived lot adds after a pullback from here (and a true break-even).
+        pyramid_since_ns: Some(now),
     });
     work.output(ManageOutput::Recorded {
         position_id: lot.position_id.clone(),
@@ -6827,7 +6863,7 @@ fn waive_tp(work: &mut Work<'_>, lot: &mut ManagedLot, detail: String) {
 /// FLOW-1018 §1-7 (lead requirement 3): the lot is down to its guarded shares — another sale
 /// took the structural ones — so the guard's line is the stop of all it holds: recorded once
 /// (`PM_TP1_GUARD_COVERS_LOT`), for the desk.
-pub(super) fn note_guard_covers(work: &mut Work<'_>, lot: &mut ManagedLot) {
+fn note_guard_covers(work: &mut Work<'_>, lot: &mut ManagedLot) {
     use stock_strategy::playbook::tp1::Tp1Mark;
     let covers = lot
         .state
@@ -8846,6 +8882,7 @@ fn open_lot(
         mom_day_low: None,
         protected_zone: None,
         tp: None,
+        adverse_reduced: Vec::new(),
         // A lot opened in the judgment layer's shape has no older document (design §12-1 C).
         legacy: None,
         sidecar_contained: false,
@@ -10349,6 +10386,100 @@ const SPLIT_SHAPE_MIN_MOVE: f64 = 0.2;
 /// Why adds stay blocked while a capital action is unresolved (`AccountGates::add_blocks`).
 pub const CORPORATE_ACTION_UNRESOLVED: &str = "CORPORATE_ACTION_UNRESOLVED";
 
+/// A present price re-based by `opt`, an absent one kept absent; `None` when it cannot be
+/// priced ([`ManageMemory::rebased`]).
+fn rebased_option(
+    price: Option<Price>,
+    opt: &dyn Fn(Price) -> Option<Price>,
+) -> Option<Option<Price>> {
+    match price {
+        Some(price) => opt(price).map(Some),
+        None => Some(None),
+    }
+}
+
+/// A band re-based by `opt`; `None` when an edge cannot be priced.
+fn rebased_band(band: &ZoneBand, opt: &dyn Fn(Price) -> Option<Price>) -> Option<ZoneBand> {
+    Some(ZoneBand {
+        lo: opt(band.lo)?,
+        hi: opt(band.hi)?,
+        ..band.clone()
+    })
+}
+
+/// A present band re-based, an absent one kept absent.
+fn rebased_band_option(
+    band: Option<&ZoneBand>,
+    opt: &dyn Fn(Price) -> Option<Price>,
+) -> Option<Option<ZoneBand>> {
+    match band {
+        Some(band) => rebased_band(band, opt).map(Some),
+        None => Some(None),
+    }
+}
+
+/// The zone machine's memory re-based: its bands, its cushion (raw at `scale`) and a waiting
+/// holding revision's `E′` / `X′`; `None` when one of them cannot be priced.
+fn rebased_zone(
+    zone: &ZoneMemory,
+    opt: &dyn Fn(Price) -> Option<Price>,
+    scale: u8,
+) -> Option<ZoneMemory> {
+    let cushion = Price::new(zone.cushion, scale).ok().and_then(opt)?.raw();
+    let revise = match &zone.revise {
+        Some(revise) => Some(ZoneRevise {
+            entry: opt(revise.entry)?,
+            x: opt(revise.x)?,
+            ..revise.clone()
+        }),
+        None => None,
+    };
+    Some(ZoneMemory {
+        cushion,
+        watch: rebased_band_option(zone.watch.as_ref(), opt)?,
+        broken: rebased_band_option(zone.broken.as_ref(), opt)?,
+        last: rebased_band_option(zone.last.as_ref(), opt)?,
+        revise,
+        ..zone.clone()
+    })
+}
+
+/// The core invalidation's memory re-based: its level, its frozen entry bar low and gap
+/// midpoint, each held mark's raise; `None` when one cannot be priced.
+fn rebased_invalid(
+    invalid: &InvalidMemory,
+    opt: &dyn Fn(Price) -> Option<Price>,
+) -> Option<InvalidMemory> {
+    let mut held = invalid.held.clone();
+    for mark in &mut held {
+        mark.raise_to = rebased_option(mark.raise_to, opt)?;
+    }
+    Some(InvalidMemory {
+        level: opt(invalid.level)?,
+        entry_bar_low: rebased_option(invalid.entry_bar_low, opt)?,
+        gap_mid: rebased_option(invalid.gap_mid, opt)?,
+        held,
+    })
+}
+
+/// A PB-BRK lot's breakout re-based: its pivot and its breakout bar's low.
+fn rebased_breakout(
+    mark: BreakoutMark,
+    opt: &dyn Fn(Price) -> Option<Price>,
+) -> Option<BreakoutMark> {
+    let bar = match mark.bar {
+        Some(BreakoutBar::Found { low, end_ns }) => Some(BreakoutBar::Found {
+            low: opt(low)?,
+            end_ns,
+        }),
+        other => other,
+    };
+    Some(BreakoutMark {
+        pivot: opt(mark.pivot)?,
+        bar,
+    })
+}
+
 impl ManageMemory {
     /// When this session's prices were first suspected of a capital action the lot has
     /// not taken (LIVE-12 3b); `None` = not suspected.
@@ -10358,8 +10489,17 @@ impl ManageMemory {
 
     /// Every price this memory holds, moved onto a capital action's basis: `step` is
     /// the share factor of a new action or a correction's new / old
-    /// (`PositionState::price_step_from`), a price becoming `price / step`.
-    fn rebased(&self, step: stock_position::QtyFactor) -> Result<ManageMemory, ManageError> {
+    /// (`PositionState::price_step_from`), a price becoming `price / step`; `scale` the lot's
+    /// price scale (the zone's cushion is raw at it). The judgment memories — the zone's bands and
+    /// cushion, the core invalidation's levels, the breakout's pivot and bar low, PB-MOM's frozen
+    /// day low, the protected zone, the TP lines, a person's take-profit line — move the same way;
+    /// one that cannot be priced on the new basis is dropped and named in the second value (the
+    /// caller records it), never an error that would freeze the lot's protective exit.
+    fn rebased(
+        &self,
+        step: stock_position::QtyFactor,
+        scale: u8,
+    ) -> Result<(ManageMemory, Vec<&'static str>), ManageError> {
         let one = |price: Price| -> Result<Price, ManageError> {
             Ok(step.price(price, stock_domain::numeric::RoundMode::Nearest)?)
         };
@@ -10382,17 +10522,69 @@ impl ManageMemory {
         for ticket in memory.exits.values_mut() {
             ticket.limit = some(ticket.limit)?;
         }
-        // FLOW-1018 §1-6 / §1-7: the protected zone and the TP lines on the new basis, as the
-        // reducer re-bases the TP1 guard's line — never a TP2 order at the old price.
-        if let Some(zone) = memory.protected_zone.as_mut() {
-            zone.lo = one(zone.lo)?;
-            zone.hi = one(zone.hi)?;
+        // The judgment memories (doc): each moved whole, or dropped and named.
+        let opt = |price: Price| {
+            step.price(price, stock_domain::numeric::RoundMode::Nearest)
+                .ok()
+        };
+        let mut dropped = Vec::new();
+        if let Some(zone) = &self.zone {
+            memory.zone = rebased_zone(zone, &opt, scale);
+            if memory.zone.is_none() {
+                dropped.push("zone");
+            }
         }
-        if let Some(tp) = memory.tp.as_mut() {
-            tp.tp1 = some(tp.tp1)?;
-            tp.tp2 = some(tp.tp2)?;
+        if let Some(invalid) = &self.invalid {
+            memory.invalid = rebased_invalid(invalid, &opt);
+            if memory.invalid.is_none() {
+                dropped.push("invalid");
+            }
         }
-        Ok(memory)
+        if let Some(mark) = self.breakout {
+            memory.breakout = rebased_breakout(mark, &opt);
+            if memory.breakout.is_none() {
+                dropped.push("breakout");
+            }
+        }
+        if let Some(low) = self.mom_day_low {
+            memory.mom_day_low = opt(low);
+            if memory.mom_day_low.is_none() {
+                dropped.push("mom_day_low");
+            }
+        }
+        // FLOW-1018 §1-6 / §1-7: the protected zone and the TP lines, as the reducer re-bases the
+        // TP1 guard's line — never a TP2 order at the old price.
+        if let Some(zone) = &self.protected_zone {
+            memory.protected_zone = opt(zone.lo)
+                .zip(opt(zone.hi))
+                .map(|(lo, hi)| ProtectedZone {
+                    lo,
+                    hi,
+                    ..zone.clone()
+                });
+            if memory.protected_zone.is_none() {
+                dropped.push("protected_zone");
+            }
+        }
+        if let Some(tp) = &self.tp {
+            memory.tp = rebased_option(tp.tp1, &opt)
+                .zip(rebased_option(tp.tp2, &opt))
+                .map(|(tp1, tp2)| TpMemory {
+                    tp1,
+                    tp2,
+                    ..tp.clone()
+                });
+            if memory.tp.is_none() {
+                dropped.push("tp");
+            }
+        }
+        if let Some(tp) = &self.human_tp {
+            memory.human_tp = opt(tp.line).map(|line| HumanTp { line, ..tp.clone() });
+            if memory.human_tp.is_none() {
+                dropped.push("human_tp");
+            }
+        }
+        Ok((memory, dropped))
     }
 }
 
@@ -10673,7 +10865,45 @@ fn apply_share_action(
         }
     }
     if let Some(step) = trial.state.price_step_from(&lot.state)? {
-        trial.memory = trial.memory.rebased(step)?;
+        let scale = trial.state.avg_price().scale();
+        let line_before = trial.memory.human_tp.as_ref().map(|tp| tp.line);
+        let (memory, dropped) = trial.memory.rebased(step, scale)?;
+        trial.memory = memory;
+        // A person's take-profit line is their command's value: the person is told where it
+        // moved (or that it could not be moved and is gone).
+        if let Some(before) = line_before {
+            let after = trial.memory.human_tp.as_ref().map(|tp| tp.line);
+            work.output(ManageOutput::Recorded {
+                position_id: lot.position_id.clone(),
+                cause: Cause::HumanTp,
+                code: "HUMAN_TP_REBASED".to_owned(),
+                detail: Some(match after {
+                    Some(after) => format!(
+                        "{action_id}: the take-profit line {} moved to {} on the new basis",
+                        before.raw(),
+                        after.raw()
+                    ),
+                    None => format!(
+                        "{action_id}: the take-profit line {} could not be priced on the new \
+                         basis and is gone",
+                        before.raw()
+                    ),
+                }),
+                intent_id: None,
+            });
+        }
+        if !dropped.is_empty() {
+            work.output(ManageOutput::Recorded {
+                position_id: lot.position_id.clone(),
+                cause: Cause::Lattice,
+                code: "PM_REBASE_MEMORY_DROPPED".to_owned(),
+                detail: Some(format!(
+                    "{action_id}: not priced on the new basis, dropped: {}",
+                    dropped.join(", ")
+                )),
+                intent_id: None,
+            });
+        }
     }
     *lot = trial;
     Ok(None)
@@ -12473,10 +12703,59 @@ fn holds_share(lot: &ManagedLot) -> bool {
     !lot.state.phase().is_terminal() && lot.state.qty().raw() > 0
 }
 
+/// Why `lot` is leaving ([`ManageRuntime::lot_leaving`], audit #5 MED-1): `LOT_CLOSED`,
+/// `LOT_EXITING` (its full exit in force — a working protective sell, a discretionary exit),
+/// `PROTECTION_DUE` (its stop breached, the protective sell due) or `SCENARIO_EXIT` (an exit by
+/// the average, or a starter's exit, decided); `None` for a lot that holds on.
+fn leaving_of(lot: &ManagedLot) -> Option<&'static str> {
+    if lot.state.phase().is_terminal() {
+        Some("LOT_CLOSED")
+    } else if lot.state.phase() == PositionPhase::Exiting {
+        Some("LOT_EXITING")
+    } else if lot.state.protection_due_ns().is_some() {
+        Some("PROTECTION_DUE")
+    } else if lot.memory.x_exit.is_some()
+        || lot
+            .memory
+            .ladder
+            .as_ref()
+            .is_some_and(|ladder| ladder.exit_wanted)
+    {
+        Some("SCENARIO_EXIT")
+    } else {
+        None
+    }
+}
+
+/// What `lot`'s leaving `why` ([`leaving_of`]) stands on, as a code for a refusal's detail: the
+/// cause of its working full exit (`LOT_EXITING`), or of its decided exit by the average
+/// (`SCENARIO_EXIT`) — `why` itself when neither is on record (a starter's exit wanted, or a full
+/// exit the books hold that no ticket of the lot names).
+fn leaving_cause(lot: &ManagedLot, why: &'static str) -> &'static str {
+    match why {
+        "LOT_EXITING" => lot
+            .memory
+            .exits
+            .values()
+            .find(|ticket| {
+                ticket.order.working()
+                    && matches!(ticket.registered, Purpose::ProtectiveExit | Purpose::Exit)
+            })
+            .map_or(why, |ticket| ticket.cause.code()),
+        _ => lot.memory.x_exit.map_or(why, Cause::code),
+    }
+}
+
 /// What a person's buy at `price` meets of `pair` — lots of one account and instrument
-/// ([`ManageRuntime::pair_buy_refusal`]): `PROTECTION_DUE` while a held lot's breach arms its
-/// protection, `BELOW_INVALIDATION` at or under a held lot's stop; `None` when none holds a share
-/// or the price is above every held lot's stop.
+/// ([`ManageRuntime::pair_buy_refusal`]; a machine's add and planned leg read it too, held
+/// `ADD_REFUSED` with the code, `emit_add`), per held lot in turn: `PROTECTION_DUE` while its
+/// breach arms its protection; `LOT_EXITING` while it is leaving ([`leaving_of`]: its full exit
+/// in force, or an exit by the average or a starter's exit decided), naming the lot and its
+/// exit's cause — the reducer clears a breach's deadline the moment its protective sell goes
+/// (`settle_protection`), so the deadline alone left a buy free beside the working sell, and
+/// Toss refuses a buy beside a resting sell (gate `g17h`) (lead 6e 10-18); `BELOW_INVALIDATION`
+/// at or under its stop. `None` when none holds a share, none is leaving and the price is above
+/// every held lot's stop.
 fn pair_buy_refusal_of<'a>(
     pair: impl Iterator<Item = &'a ManagedLot>,
     price: Price,
@@ -12489,6 +12768,18 @@ fn pair_buy_refusal_of<'a>(
                 format!(
                     "{}'s stop was breached: its protection is due at {due}, no buy beside it",
                     lot.position_id
+                ),
+            ));
+        }
+        if let Some(why) =
+            leaving_of(lot).filter(|why| matches!(*why, "LOT_EXITING" | "SCENARIO_EXIT"))
+        {
+            return Some((
+                "LOT_EXITING",
+                format!(
+                    "{} is leaving ({}): no buy beside it",
+                    lot.position_id,
+                    leaving_cause(lot, why)
                 ),
             ));
         }
@@ -13151,6 +13442,7 @@ mod tests {
                 Cause::HumanStopRaise,
                 Cause::HumanTp,
                 Cause::AdverseDisclosure,
+                Cause::AdverseReduce,
                 Cause::AnticipatoryStop,
                 Cause::CloseConfirmBreak,
                 Cause::TargetReached,

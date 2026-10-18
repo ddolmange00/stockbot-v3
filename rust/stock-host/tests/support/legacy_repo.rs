@@ -169,7 +169,7 @@ pub fn now_a() -> i64 {
     stock_host::legacy_import::py::parse_iso_text("2026-09-23T03:02:00Z").unwrap()
 }
 
-/// `2026-09-25T00:00:00Z` — the export is stale, VIX past 36 h, the kill switch auto-released.
+/// `2026-09-25T00:00:00Z` — the export is stale, the kill switch auto-released.
 pub fn now_b() -> i64 {
     stock_host::legacy_import::py::parse_iso_text("2026-09-25T00:00:00Z").unwrap()
 }

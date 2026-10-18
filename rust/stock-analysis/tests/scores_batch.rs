@@ -284,7 +284,7 @@ fn a_contract_refusal_is_a_counted_failure_and_a_skipped_market_keeps_it() {
 fn a_stage1_that_moved_fails_the_market_and_leaves_the_key_unwritten() {
     let temp = Temp::new();
     store(&temp.lake(), &analysis("005930", "analysis-a1"), T0);
-    let moved = |_: &Path, _: &str| -> Result<Layer> {
+    let moved = |_: &Path, _: &str, _: Option<&[String]>| -> Result<Layer> {
         Ok(Layer::without_rows(Some("2026-10-14:2:2:2".to_string())))
     };
     let mut lines: Vec<String> = Vec::new();

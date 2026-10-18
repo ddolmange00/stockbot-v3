@@ -25,6 +25,9 @@ net = ["dep:reqwest", "dep:tokio", "dep:stock-broker-toss"]
 [dependencies]
 # The analysis lake (`analysis_deep` · `analysis_scores`) the buy-score freeze reads.
 stock-analysis = { path = "../stock-analysis" }
+# `py::py_float_repr` = `stock_data::bars_ingest::pyrepr::float_repr` (CPython repr, an exact
+# shortest-digit tie to even). Already in the build through stock-analysis; this names the edge.
+stock-data = { path = "../stock-data" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

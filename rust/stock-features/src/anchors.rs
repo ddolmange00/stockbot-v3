@@ -42,8 +42,6 @@ pub struct Subject {
 
 /// The keys of [`Subject::params`]: lowercase snake strings (the constants' names are Rust's).
 pub mod params {
-    use stock_domain::arrow_schema::Timeframe;
-
     /// The package's invalidation buffer in bp (`invalidation.buffer_bps`) — PB-RET P3's
     /// `level × (1 − b)`, the setup kernels' confirmation buffer. The host states 0 for a package
     /// without an invalidation policy (the tag's reading); none stated is the package input
@@ -68,21 +66,6 @@ pub mod params {
     /// The bars each side a fractal swing is confirmed by (the ladder spec's `pivot_bars`): the
     /// trail swing low's.
     pub const PIVOT_BARS: &str = "pivot_bars";
-
-    /// The key of the package's warmup for `timeframe`, in bars (`warmup_<tf>`): a lane holding
-    /// fewer is a warmup. None stated = no warmup.
-    pub const fn warmup_key(timeframe: Timeframe) -> &'static str {
-        match timeframe {
-            Timeframe::S1 => "warmup_s1",
-            Timeframe::M1 => "warmup_m1",
-            Timeframe::M5 => "warmup_m5",
-            Timeframe::M15 => "warmup_m15",
-            Timeframe::M30 => "warmup_m30",
-            Timeframe::H1 => "warmup_h1",
-            Timeframe::D1 => "warmup_d1",
-            Timeframe::W1 => "warmup_w1",
-        }
-    }
 }
 
 /// A candidate's setup as the host resolves it from its package and scenario (the scan's
@@ -180,8 +163,6 @@ pub struct SubjectAnchors {
     pub first_fill_ns: Option<i64>,
     /// The lot's entry session.
     pub entry_date: Option<NaiveDate>,
-    /// The lot's stop now.
-    pub stop: Option<Price>,
     /// The lot's average price.
     pub avg_price: Option<Price>,
     /// The scenario's `E` at the entry (`InvalidMemory.level`: PB-RET's level, PB-REV's range low).
@@ -202,13 +183,13 @@ pub struct SubjectAnchors {
     pub broken_band: Option<BrokenBand>,
     /// A held playbook lot's protected zone, taken and not yet used (FLOW-1018 §1-6).
     pub protected_zone: Option<BrokenBand>,
+    /// FLOW-1018 §1-7: the instant a held playbook lot's next add counts its pullback from — its
+    /// TP1 guard set, or its latest add's fill after that, UTC ns; `None` before the guard.
+    pub pyramid_since_ns: Option<i64>,
     /// The end of the last M15 bar the zone machine judged, UTC ns.
     pub last_judged_m15_end_ns: Option<i64>,
-    /// The ATR the scenario's cushion fixed: `cushion × 10⁶ ÷ hard_stop_cushion_atr_ppm`
-    /// (plan.rs `chase_anchor`) — not the live D1 ATR14.
-    pub scenario_atr: Option<Price>,
     /// The entry's cushion `X − H`, raw at the price's scale (the zone machine's, else the entry
-    /// structure low less the initial stop) — distinct from [`SubjectAnchors::scenario_atr`].
+    /// structure low less the initial stop).
     pub cushion: Option<i64>,
     /// PB-MOM: the low of the M1 bar the entry filled in, as frozen (`None` before it is — the
     /// `fill_bar_low` column is the value now).
@@ -219,8 +200,6 @@ pub struct SubjectAnchors {
     /// The price the decision event carries (`mark`, `mark_raw`, `mark_actionable`) — one per
     /// event, so the host states it per subject.
     pub decision_price: Option<DecisionPrice>,
-    /// The setup rule the scenario stands on.
-    pub rule: Option<String>,
     /// The scenario's confirmation timeframe.
     pub confirm_tf: Option<Timeframe>,
     /// The scenario's trigger timeframe.
@@ -232,6 +211,9 @@ pub struct SubjectAnchors {
     /// scenario's, else its candidate's pair's, PB-MOM for an intraday-momentum lot) — its PM
     /// variant's trail timeframe.
     pub playbook: Option<Playbook>,
+    /// FLOW-1018 §1-5: the filings a held lot has trimmed a third on (the exit machine's), left
+    /// out of `adverse_reduce_filing` — once per filing.
+    pub adverse_reduced: Vec<String>,
 }
 
 /// The price a decision event carries: a trade print's price, a completed bar's close at the worse

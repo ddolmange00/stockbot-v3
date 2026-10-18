@@ -17,8 +17,7 @@ chrono-tz = { workspace = true }
 # which must reproduce the Python sha256 hex byte for byte.
 hex = { workspace = true }
 serde = { workspace = true }
+# serde_json::Number's shortest round-trip digits back pyrepr::float_repr (CPython repr, tie to even).
+serde_json = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
-
-[dev-dependencies]
-serde_json = { workspace = true }

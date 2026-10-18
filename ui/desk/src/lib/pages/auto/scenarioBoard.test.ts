@@ -21,6 +21,15 @@ describe('boardLine', () => {
     expect(watch.from).toBeGreaterThan(pos('mark'));
     expect(watch.to).toBeLessThanOrEqual(1);
     expect(line.marks.find((m) => m.key === 'leg0')!.tip).toContain('3주');
+    // TP1 · TP2 는 현재가 위, 저항 띠 근처 — 서버 가격 자리 그대로.
+    expect(pos('mark')).toBeLessThan(pos('tp1'));
+    expect(pos('tp1')).toBeLessThan(pos('tp2'));
+    expect(line.marks.some((m) => m.key === 'guard')).toBe(false);
+    const guarded = boardLine(rows()[1], word, word)!;
+    const gpos = (key: string) => guarded.marks.find((m) => m.key === key)!.pos;
+    expect(gpos('h')).toBeLessThan(gpos('guard'));
+    expect(gpos('guard')).toBeLessThan(gpos('mark'));
+    expect(guarded.marks.find((m) => m.key === 'guard')!.tip).toContain('15주');
   });
 
   it('후보 — 없는 가격(X · 목표)은 표지가 없다(0 으로 놓지 않음)', () => {

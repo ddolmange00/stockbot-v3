@@ -127,8 +127,6 @@ pub enum SourceId {
     KospiIndexHistory,
     /// `index_history_cache_path("KOSDAQ")` (`/api/indices`).
     KosdaqIndexHistory,
-    /// `vix_term_structure_path()` (`load_term_structure`).
-    VixTermStructure,
     /// `kis_sector_master_cache_path()` (`UniverseReader._load`).
     KisSectorMaster,
     /// `us_universe_master_cache_path()` (`UniverseReader._load_us`).
@@ -150,7 +148,7 @@ pub enum SourceId {
 
 impl SourceId {
     /// Every source, in the order the health model lists them.
-    pub const ALL: [SourceId; 19] = [
+    pub const ALL: [SourceId; 18] = [
         SourceId::SurfaceSnapshot,
         SourceId::KillSwitch,
         SourceId::EntryPause,
@@ -161,7 +159,6 @@ impl SourceId {
         SourceId::OwnerRequests,
         SourceId::KospiIndexHistory,
         SourceId::KosdaqIndexHistory,
-        SourceId::VixTermStructure,
         SourceId::KisSectorMaster,
         SourceId::UsUniverseMaster,
         SourceId::UsShadowBook,
@@ -185,7 +182,6 @@ impl SourceId {
             SourceId::OwnerRequests => "owner_requests",
             SourceId::KospiIndexHistory => "kospi_index_history",
             SourceId::KosdaqIndexHistory => "kosdaq_index_history",
-            SourceId::VixTermStructure => "vix_term_structure",
             SourceId::KisSectorMaster => "kis_sector_master",
             SourceId::UsUniverseMaster => "us_universe_master",
             SourceId::UsShadowBook => "us_shadow_book",
@@ -212,7 +208,6 @@ impl SourceId {
             SourceId::OwnerRequests => "data/observe/owner_requests.json",
             SourceId::KospiIndexHistory => "data/state/kospi_index_history.json",
             SourceId::KosdaqIndexHistory => "data/state/kosdaq_index_history.json",
-            SourceId::VixTermStructure => "data/observe/vix_term_structure.json",
             SourceId::KisSectorMaster => "data/state/kis_sector_master.json",
             SourceId::UsUniverseMaster => "data/state/us_universe_master.json",
             SourceId::UsShadowBook => "data/us/state/us_shadow_book.json",
@@ -587,8 +582,6 @@ pub struct Sources {
     pub kospi_history: Slot<Value>,
     /// `kosdaq_index_history.json`.
     pub kosdaq_history: Slot<Value>,
-    /// `vix_term_structure.json`.
-    pub vix: Slot<Value>,
     /// KR universe index.
     pub kr_master: Slot<Vec<UniverseItem>>,
     /// US universe index.
@@ -661,7 +654,6 @@ impl Importer {
                 owner_requests: Slot::new(SourceId::OwnerRequests),
                 kospi_history: Slot::new(SourceId::KospiIndexHistory),
                 kosdaq_history: Slot::new(SourceId::KosdaqIndexHistory),
-                vix: Slot::new(SourceId::VixTermStructure),
                 kr_master: Slot::new(SourceId::KisSectorMaster),
                 us_master: Slot::new(SourceId::UsUniverseMaster),
                 us_book: Slot::new(SourceId::UsShadowBook),
@@ -742,10 +734,6 @@ impl Importer {
         note(
             SourceId::KosdaqIndexHistory,
             sources.kosdaq_history.poll_file(&root, parse_json),
-        );
-        note(
-            SourceId::VixTermStructure,
-            sources.vix.poll_file(&root, parse_json),
         );
         note(
             SourceId::KisSectorMaster,
@@ -842,7 +830,6 @@ impl Importer {
             SourceId::OwnerRequests => FileState::of(&s.owner_requests),
             SourceId::KospiIndexHistory => FileState::of(&s.kospi_history),
             SourceId::KosdaqIndexHistory => FileState::of(&s.kosdaq_history),
-            SourceId::VixTermStructure => FileState::of(&s.vix),
             SourceId::KisSectorMaster => FileState::of(&s.kr_master),
             SourceId::UsUniverseMaster => FileState::of(&s.us_master),
             SourceId::UsShadowBook => FileState::of(&s.us_book),

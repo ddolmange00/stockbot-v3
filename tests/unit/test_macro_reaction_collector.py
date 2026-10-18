@@ -10,12 +10,13 @@ from datetime import UTC, datetime
 from stockbot.markets.us.sources.macro_reaction_collector import (
     HISTORY_LIMIT_DAYS,
     REACTION_AXES,
+    RETIRED_AXIS_GAP,
     MacroReactionConfig,
     collect_macro_reactions,
     compute_reaction_points,
     parse_binance_klines,
-    parse_yahoo_chart_closes,
 )
+from stockbot.shared.contracts.macro_reaction import MACRO_REACTION_AXES
 
 _RELEASE = "2026-08-12T12:30:00Z"
 _RELEASE_EPOCH = int(datetime(2026, 8, 12, 12, 30, tzinfo=UTC).timestamp())
@@ -67,13 +68,6 @@ def test_nonfinite_computed_return_stays_missing() -> None:
     assert out["points"]["5"] is None and out["point_closes"]["5"] == 1e300
 
 
-def _yahoo_payload(bars: list[tuple[int, float]]) -> dict:
-    return {"chart": {"result": [{
-        "timestamp": [ts for ts, _ in bars],
-        "indicators": {"quote": [{"close": [close for _, close in bars]}]},
-    }], "error": None}}
-
-
 def _binance_payload(bars: list[tuple[int, float]]) -> list[list[object]]:
     return [[ts * 1000, "0", "0", "0", str(close), "0", (ts + 300) * 1000] for ts, close in bars]
 
@@ -102,58 +96,46 @@ def _happy_fetch():
     bars = _bars(
         (_RELEASE_EPOCH - 300, 100.0), (_RELEASE_EPOCH, 101.0), (_RELEASE_EPOCH + 1500, 99.0)
     )
-    return _fetch_for({
-        "query1.finance.yahoo.com": _yahoo_payload(bars),
-        "fapi.binance.com": _binance_payload(bars),
-    })
+    return _fetch_for({"fapi.binance.com": _binance_payload(bars)})
 
 
 def test_invalid_computed_returns_preserve_prices_and_do_not_claim_window_bars_are_missing():
     bars = _bars((_RELEASE_EPOCH - 300, 1e-300), (_RELEASE_EPOCH, 1e300),
         (_RELEASE_EPOCH + 1500, 1e300))
-    fetch = _fetch_for({"query1.finance.yahoo.com": _yahoo_payload(bars),
-        "fapi.binance.com": _binance_payload(bars)})
+    fetch = _fetch_for({"fapi.binance.com": _binance_payload(bars)})
     rows, _receipts = collect_macro_reactions([_event()], _NOW, MacroReactionConfig(fetch_json=fetch))
     row = rows[0]
     assert row["reaction_quality"] == "T30M_MEASUREMENT_INVALID" and row["reactions"] == {}
-    assert row["reaction_baselines"]["NQ"]["point_closes"]["30"] == 1e300
-    assert "유효성" in row["reaction_gaps"]["NQ"] and "봉 없음" not in row["reaction_gaps"]["NQ"]
+    assert row["reaction_baselines"]["BTC"]["point_closes"]["30"] == 1e300
+    assert "유효성" in row["reaction_gaps"]["BTC"] and "봉 없음" not in row["reaction_gaps"]["BTC"]
 
 
-def test_collect_observes_all_axes_and_inverts_the_us2y_proxy_sign() -> None:
-    rows, receipts = collect_macro_reactions(
-        [_event()], _NOW, MacroReactionConfig(fetch_json=_happy_fetch())
-    )
+def test_collect_observes_btc_and_states_the_retired_yahoo_axes() -> None:
+    """US2Y·DXY·NQ 는 Yahoo 5분봉이었다 — 약관 퇴출(2026-10-18) 뒤 새 캡처는 BTC 만 재고, 세 축은 사유가 붙은 gap."""
+    fetch = _happy_fetch()
+    rows, receipts = collect_macro_reactions([_event()], _NOW, MacroReactionConfig(fetch_json=fetch))
     assert len(rows) == 1
     row = rows[0]
     pct_30 = round((99.0 / 100.0 - 1) * 100, 4)
     assert row["reaction_quality"] == "T30M_OBSERVED"
-    assert row["reactions"]["NQ"] == pct_30
-    assert row["reactions"]["BTC"] == pct_30
-    assert row["reactions"]["DXY"] == pct_30
-    # US2Y = ZT=F 가격 %변화 부호반전(수익률 방향 프록시) — 가격 하락은 수익률 상승으로 읽는다.
-    assert row["reactions"]["US2Y"] == round(-pct_30, 4)
-    assert row["reaction_timeline"]["NQ"]["5"] == round((101.0 / 100.0 - 1) * 100, 4)
+    assert row["reactions"] == {"BTC": pct_30}
+    retired = ("US2Y", "DXY", "NQ")
+    assert {axis: row["reaction_gaps"][axis] for axis in retired} == dict.fromkeys(retired, RETIRED_AXIS_GAP)
+    assert row["reaction_timeline"]["BTC"]["5"] == round((101.0 / 100.0 - 1) * 100, 4)
     # 측정 재현 근거(감사 A3): 기준봉·창 봉의 좌표가 값과 함께 저장된다.
-    assert row["reaction_baselines"]["NQ"]["baseline_close"] == 100.0
-    assert row["reaction_baselines"]["NQ"]["baseline_bar_end_epoch"] == _RELEASE_EPOCH
-    assert row["reaction_baselines"]["NQ"]["point_bar_end_epochs"]["30"] == _RELEASE_EPOCH + 1800
+    assert row["reaction_baselines"]["BTC"]["baseline_close"] == 100.0
+    assert row["reaction_baselines"]["BTC"]["baseline_bar_end_epoch"] == _RELEASE_EPOCH
+    assert row["reaction_baselines"]["BTC"]["point_bar_end_epochs"]["30"] == _RELEASE_EPOCH + 1800
+    assert row["reaction_baselines"]["BTC"]["measurement"]["unit"] == "PERCENT"
     assert all(receipt["source_type"] == "DERIVED" for receipt in receipts)
     assert all(len(receipt["raw_sha256"]) == 64 for receipt in receipts)
-    rate = row["reaction_baselines"]["US2Y"]
-    assert rate["point_closes"]["30"] == 99.
-    assert rate["measurement"]["unit"] == "PERCENT"
-    assert rate["measurement"]["measurement_kind"] == "SIGNED_PRICE_RETURN_PROXY"
-    assert rate["measurement"]["sign_multiplier"] == -1
-    assert len(rate["raw_sha256"]) == 64
+    # 네트워크는 Binance 하나 — Yahoo 호스트는 허용 목록에도 호출에도 없다.
+    assert fetch.calls and all("fapi.binance.com" in url for url in fetch.calls)
 
 
 def test_all_axes_empty_payload_is_a_transient_skip_not_a_terminal_capture() -> None:
     """정상 200 빈 페이로드(레이트리밋 형태)가 영구 '봉 없음' 캡처로 박제되던 경로(감사 A2)."""
-    fetch = _fetch_for({
-        "query1.finance.yahoo.com": {"chart": {"result": [{}], "error": None}},
-        "fapi.binance.com": [],
-    })
+    fetch = _fetch_for({"fapi.binance.com": []})
     rows, receipts = collect_macro_reactions(
         [_event()], _NOW, MacroReactionConfig(fetch_json=fetch)
     )
@@ -182,18 +164,14 @@ def test_history_expired_event_is_terminally_marked_instead_of_retrying_forever(
     assert fetch.calls == []  # 네트워크 0 — 구조적 결손은 조회 없이 판정된다
     assert rows[0]["reaction_quality"] == "UNAVAILABLE_HISTORY"
     assert rows[0]["reactions"] == {}
-    assert set(rows[0]["reaction_gaps"]) == {axis for axis, *_ in REACTION_AXES}
+    # 보존창 초과 사유는 재는 축에, 퇴출 사유는 퇴출 축에 — 선언된 축이 모두 사유를 갖는다.
+    assert set(rows[0]["reaction_gaps"]) == {spec.axis for spec in MACRO_REACTION_AXES}
+    assert rows[0]["reaction_gaps"]["NQ"] == RETIRED_AXIS_GAP
     assert receipts[0]["source_type"] == "DERIVED"
 
 
 def test_transient_axis_failure_skips_the_whole_event_this_cycle() -> None:
-    bars = _bars(
-        (_RELEASE_EPOCH - 300, 100.0), (_RELEASE_EPOCH, 101.0), (_RELEASE_EPOCH + 1500, 99.0)
-    )
-    fetch = _fetch_for({
-        "query1.finance.yahoo.com": _yahoo_payload(bars),
-        "fapi.binance.com": RuntimeError("HTTP 502"),
-    })
+    fetch = _fetch_for({"fapi.binance.com": RuntimeError("HTTP 502")})
     rows, receipts = collect_macro_reactions(
         [_event()], _NOW, MacroReactionConfig(fetch_json=fetch)
     )
@@ -230,16 +208,7 @@ def test_per_cycle_cap_bounds_public_endpoint_calls() -> None:
 
 def test_parsers_reject_malformed_payloads_loudly() -> None:
     try:
-        parse_yahoo_chart_closes({"chart": {"result": None, "error": {"code": "Not Found"}}})
-        raise AssertionError("malformed yahoo payload must raise")
-    except ValueError:
-        pass
-    try:
         parse_binance_klines({"code": -1121})
         raise AssertionError("malformed binance payload must raise")
     except ValueError:
         pass
-    # 결측 종가는 조용히 건너뛴다(행 전체를 죽이지 않는다).
-    payload = _yahoo_payload(_bars((_RELEASE_EPOCH, 1.0)))
-    payload["chart"]["result"][0]["indicators"]["quote"][0]["close"] = [None]
-    assert parse_yahoo_chart_closes(payload) == []

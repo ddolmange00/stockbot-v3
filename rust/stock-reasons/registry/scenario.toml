@@ -344,7 +344,8 @@ severity = "warn"
 measure = ["entry_funnel", "ops_alert"]
 family = "input_state"
 input_state = "UNREADABLE"
-args = { input = "input?", detail = "text?" }
+input = "discovery"
+args = { detail = "text?" }
 legacy = true
 
 [[reason]]
@@ -355,7 +356,8 @@ severity = "warn"
 measure = ["entry_funnel", "ops_alert"]
 family = "input_state"
 input_state = "UNREADABLE"
-args = { input = "input?", detail = "text?" }
+input = "structure_setups"
+args = { detail = "text?" }
 legacy = true
 
 [[reason]]
@@ -371,13 +373,13 @@ name_exempt = "같은 뜻의 스캔 코드(scan:SETUP_PAIR_UNKNOWN) 철자 그�
 
 [[reason]]
 code = "ATR_UNREADABLE"
-ko = "일봉 변동폭 특징을 읽지 못함"
+ko = "일봉 변동폭 특징 값이 서지 않음 — 0 이하이거나 유한하지 않음"
+detail = "변동폭 사실은 왔으나 그 값을 변동폭으로 쓸 수 없음(가격 자릿수가 계약 범위 밖인 경우도 이 이름) — 특징 층은 같은 경우를 정의되지 않는 값으로 낸다"
 kind = "data_gap"
 severity = "warn"
 measure = ["entry_funnel", "ops_alert"]
-family = "input_state"
-input_state = "UNREADABLE"
-args = { input = "input?", detail = "text?" }
+family = "feature_quality"
+args = { detail = "text?" }
 legacy = true
 
 [[reason]]
@@ -388,7 +390,8 @@ severity = "warn"
 measure = ["entry_funnel", "ops_alert"]
 family = "input_state"
 input_state = "UNREADABLE"
-args = { input = "input?", detail = "text?" }
+input = "structure_confluence"
+args = { detail = "text?" }
 legacy = true
 
 [[reason]]
@@ -706,13 +709,12 @@ legacy = true
 
 [[reason]]
 code = "FACT_MISSING"
-ko = "시나리오가 선언한 사실이 입력에 없음"
-kind = "data_gap"
+ko = "패키지가 선언한 시나리오 좌표의 값을 공장이 넘기지 않음"
+detail = "패키지가 손절 · 목표 좌표를 선언했는데 시나리오 사실에 그 값이 없음 — 입력 데이터의 상태가 아니라 패키지 선언과 시나리오 공장의 계약 어긋남(좌표 이름은 오류 문구에)"
+kind = "fault"
 severity = "warn"
-measure = ["data_health"]
-family = "input_state"
-input_state = "MISSING"
-args = { input = "input?", detail = "text?" }
+measure = ["ops_alert"]
+args = { detail = "text?" }
 legacy = true
 
 [[reason]]

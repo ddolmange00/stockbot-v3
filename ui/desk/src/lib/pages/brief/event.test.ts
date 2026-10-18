@@ -31,7 +31,7 @@ function reaction(patch: Partial<EventReaction>): EventReaction {
 }
 
 function axis(patch: Partial<ReactionAxis>): ReactionAxis {
-  return { axis: 'DXY', label_ko: null, basis: null, p5: null, p30: null, gap: null, ...patch };
+  return { axis: 'DXY', label_ko: null, basis: null, p5: null, p30: null, gap: null, source_note: null, ...patch };
 }
 
 describe('핵심 변화 칸', () => {
@@ -84,6 +84,9 @@ describe('반응 축 한 줄(§15 — p5·p30 = 변화율 %)', () => {
     const rows = [axis({ axis: 'US2Y', label_ko: '미국 2년물', basis: '수익률 방향 프록시(bp 아님)' }), axis({ axis: 'NQ', basis: null })];
     expect(axisBasisLine(rows)).toBe('미국 2년물: 수익률 방향 프록시(bp 아님)');
     expect(axisBasisLine([])).toBeNull();
+    // 저장 반응의 멈춘 원천(서버 문장)은 축마다 같아도 한 번만.
+    const note = '출처 Yahoo — 약관이 자동 수집을 금지해 멈춤';
+    expect(axisBasisLine([axis({ axis: 'US2Y', label_ko: '미국 2년물', basis: 'b', source_note: note }), axis({ axis: 'DXY', basis: null, source_note: note })])).toBe(`미국 2년물: b · ${note}`);
   });
 });
 

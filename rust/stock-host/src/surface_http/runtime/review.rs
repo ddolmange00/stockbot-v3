@@ -1246,6 +1246,8 @@ pub fn portfolio_for(
                     entry_decision_id: p.state.pin().entry_decision_id(),
                     account_id: &p.account_id,
                 };
+                // T1.7: a capital action moved the person's take-profit line or dropped a memory.
+                super::evidence::insert_rebase_notes(map, &tx, &p.position_id);
                 match read::decision_tree(&tx, anchor) {
                     Ok((tree, cut)) => super::evidence::insert_last_raise(map, &tree, cut),
                     Err(error) => {

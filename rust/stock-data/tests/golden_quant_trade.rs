@@ -909,6 +909,20 @@ fn a_zero_buffer_renders_as_python_repr() {
         ReapTrigger::SupportLost,
         "price 1200.00 < 1219.07 (support 1234.50, buffer 1.25%) (intraday_approx)",
     );
+
+    // `64.000030517578125` lies exactly between two shortest candidates; Python's
+    // `repr` keeps the even one (the detail Python 3.12 wrote for these inputs).
+    let tie = decide_support_lost(
+        Some(fx(10_000, 0)),
+        Some(fx(3_000, 0)),
+        64.0 + 0.000_030_517_578_125,
+    )
+    .expect("valid buffer");
+    assert_reaped(
+        &tie,
+        ReapTrigger::SupportLost,
+        "price 3000.00 < 3600.00 (support 10000.00, buffer 64.00003051757812%) (intraday_approx)",
+    );
 }
 
 /// Missing: an absent or unusable level or price is fail-open — a garbage feed

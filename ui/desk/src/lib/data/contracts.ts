@@ -477,7 +477,10 @@ export type IndexKind = (typeof INDEX_KINDS)[number];
 export const INDEX_STATUSES = ['LIVE', 'STALE', 'CLOSE', 'MISSING'] as const;
 export type IndexStatus = (typeof INDEX_STATUSES)[number];
 
-/** §14 항목 12 — 응답에 모두 있어야 한다(값을 모르면 MISSING + 사유). 보드 A·P-08 은 전부를 쓴다. */
+/**
+ * §14 항목 10 — 응답에 모두 있어야 한다(값을 모르면 MISSING + 사유). 보드 A·P-08 은 전부를 쓴다.
+ * 美 지수 선물(ES=F·NQ=F)은 2026-10-18 에 빠졌다 — 원천이 Yahoo 뿐이었고 약관이 자동 수집을 금지, 허용 무료 원천이 없다.
+ */
 export const INDEX_STRIP_KEYS = [
   'KOSPI',
   'KOSDAQ',
@@ -487,14 +490,12 @@ export const INDEX_STRIP_KEYS = [
   'US_SPY',
   'US_QQQ',
   'US_DIA',
-  'US_ES',
-  'US_NQ',
   'VIX',
   'KR_FEAR_GREED',
 ] as const;
 
-/** 상단 테이프(T3)가 싣는 7개 — 이 순서로. */
-export const TAPE_KEYS = ['KOSPI', 'KOSDAQ', 'KR_NIGHT_FUTURES', 'USDKRW', 'US_ES', 'US_NQ', 'VIX'] as const;
+/** 상단 테이프(T3)가 싣는 7개 — 이 순서로. 美 선물 두 칸 자리는 KIS 실시간 SPY·QQQ(2026-10-18). */
+export const TAPE_KEYS = ['KOSPI', 'KOSDAQ', 'KR_NIGHT_FUTURES', 'USDKRW', 'US_SPY', 'US_QQQ', 'VIX'] as const;
 
 /** 등락 기준(`change_basis`)이 있어야 등락을 싣는 항목 — 야간선물·perp(기준가가 특수하다). */
 const CHANGE_BASIS_KEYS: readonly string[] = ['KR_NIGHT_FUTURES', 'KR200_PERP'];
@@ -570,7 +571,7 @@ export function parseIndexStrip(raw: unknown): IndexStripEnvelope {
       return item;
     });
     for (const key of INDEX_STRIP_KEYS) {
-      if (!keys.has(key)) throw new ContractError(`${p}.items`, `항목 ${key}(§14 항목 12)`, '없음');
+      if (!keys.has(key)) throw new ContractError(`${p}.items`, `항목 ${key}(§14 항목 10)`, '없음');
     }
     return { items, blank_reason: blankReasonOptional(o, p) };
   });

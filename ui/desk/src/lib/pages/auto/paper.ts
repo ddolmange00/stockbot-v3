@@ -244,7 +244,8 @@ export interface SymbolCondition extends Condition {
   traded_codes: string[];
   outside_list: string[];
   unresolved: string[];
-  list: { contest_id: string; generation: number; size: number } | null;
+  /** 대회 종목 목록 — `base_date` = 규정이 고정한 기준일(목록의 as-of, 옛 서버 = null). */
+  list: { contest_id: string; base_date: string | null; generation: number; size: number } | null;
 }
 
 export interface ReturnInput {
@@ -533,6 +534,7 @@ function parseSymbolList(value: unknown, path: string): SymbolCondition['list'] 
   const l = obj(value, path);
   return {
     contest_id: str(has(l, 'contest_id', path), `${path}.contest_id`),
+    base_date: strOrNull(opt(l, 'base_date') ?? null, `${path}.base_date`),
     generation: intOf(has(l, 'generation', path), `${path}.generation`),
     size: intOf(has(l, 'size', path), `${path}.size`),
   };

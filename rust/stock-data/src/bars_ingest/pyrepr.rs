@@ -62,9 +62,44 @@ pub fn str_list_repr<S: AsRef<str>>(items: &[S]) -> String {
     format!("[{}]", inner.join(", "))
 }
 
+/// The shortest round-trip decimal digits of a finite, non-negative `magnitude` and the position
+/// of the decimal point (`0.0123` → `("123", -1)`, `1234.5` → `("12345", 4)`, `0.0` → `("0", 1)`),
+/// as CPython's `repr` chooses them: of the shortest digit strings that read back to the double,
+/// the one nearest its exact value, an exact tie to the **even** last digit.
+///
+/// The digits come from `ryu` (`serde_json`'s float text), which breaks that tie the same way.
+/// Rust's own shortest formatter (`{:e}`) rounds an exact tie up: the double
+/// 1778145600000000.25 has two 17-digit candidates, `…000.2` and `…000.3`; CPython and `ryu`
+/// write `1778145600000000.2`, `format!("{:e}")` gives `1.7781456000000003e15` (2026-10-18: the
+/// `metric_evaluations` digest of a KR market cap differed from the Python one by that digit).
+fn shortest_digits(magnitude: f64) -> (String, i32) {
+    let text = serde_json::Number::from_f64(magnitude).map_or_else(
+        // Not reached: the caller passes finite values only (`from_f64` refuses NaN and ±Inf).
+        || format!("{magnitude:e}"),
+        |number| number.to_string(),
+    );
+    let (mantissa, exponent) = match text.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i32>().unwrap_or(0)),
+        None => (text.as_str(), 0),
+    };
+    let (int_part, frac_part) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let all: String = int_part.chars().chain(frac_part.chars()).collect();
+    let point = i32::try_from(int_part.len()).unwrap_or(i32::MAX) + exponent;
+    let leading = all.chars().take_while(|c| *c == '0').count();
+    let digits = all[leading..].trim_end_matches('0');
+    if digits.is_empty() {
+        return ("0".to_string(), 1);
+    }
+    (
+        digits.to_string(),
+        point - i32::try_from(leading).unwrap_or(i32::MAX),
+    )
+}
+
 /// `repr(float)` — CPython's shortest round-trip text (`float_repr_style == 'short'`): fixed
 /// notation while the decimal point position is in `(-4, 16]`, scientific (`1e+16`, `1.5e-05`)
-/// outside it, `.0` added to an integral fixed value, `nan` / `inf` / `-inf`.
+/// outside it, `.0` added to an integral fixed value, `nan` / `inf` / `-inf`. The digits are
+/// [`shortest_digits`]' (an exact tie to the even digit, as CPython).
 pub fn float_repr(value: f64) -> String {
     if value.is_nan() {
         return "nan".to_string();
@@ -73,12 +108,7 @@ pub fn float_repr(value: f64) -> String {
         return if value > 0.0 { "inf" } else { "-inf" }.to_string();
     }
     let sign = if value.is_sign_negative() { "-" } else { "" };
-    // Rust's `{:e}` is the shortest round-trip digit string too; only the layout differs.
-    let sci = format!("{:e}", value.abs());
-    let (mantissa, exponent) = sci.split_once('e').unwrap_or((sci.as_str(), "0"));
-    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
-    let exponent: i32 = exponent.parse().unwrap_or(0);
-    let decpt = exponent + 1;
+    let (digits, decpt) = shortest_digits(value.abs());
     let body = if decpt <= -4 || decpt > 16 {
         let (first, rest) = digits.split_at(1);
         let fraction = if rest.is_empty() {
@@ -127,6 +157,17 @@ mod tests {
             (5e-324, "5e-324"),
             (1.7976931348623157e308, "1.7976931348623157e+308"),
             (100.0, "100.0"),
+            // Exact ties between two shortest candidates go to the even digit (CPython 3.12
+            // `repr`); Rust's `{:e}` rounds every tie up (…0.3 and …5.3 here — it agrees only
+            // where the upper candidate is the even one, …4.8).
+            // (Sums of exact literals: a long literal with its exact tail would trip clippy's
+            // excessive_precision, which compares it with Rust's own rounded-up text.)
+            (1_778_145_600_000_000.0 + 0.25, "1778145600000000.2"),
+            (1_125_899_906_842_624.0 + 0.75, "1125899906842624.8"),
+            (1_125_899_906_842_625.0 + 0.25, "1125899906842625.2"),
+            (4_503_599_627_370_495.0 + 0.5, "4503599627370495.5"),
+            // A tie at an ordinary magnitude: 64 + 2^-15 (CPython 3.12.10).
+            (64.0 + 0.000_030_517_578_125, "64.00003051757812"),
         ] {
             assert_eq!(float_repr(value), text, "{value:?}");
         }

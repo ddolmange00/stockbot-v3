@@ -47,7 +47,7 @@
 use serde_json::{Map, Value, json};
 use stock_stream::tape::QuoteApi;
 
-use super::yahoo::finite_text;
+use super::fx::finite_text;
 use super::{DeskContext, PublicJson};
 use crate::legacy_import::desk_projection::pyv::{float_value, str_or_empty};
 use crate::legacy_import::py::{py_round, py_strip};

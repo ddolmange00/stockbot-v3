@@ -18,8 +18,12 @@
 //! Rows: lots first (newest update first), then candidates in the Z4 order (expiry soonest,
 //! then id). Every value is the owner's; nothing is computed here but the selection.
 //!
+//! A lot also carries its TP1 guard (`tp1_guard{qty, line, order}` — the guarded half's stop, the
+//! reducer's) and its TP1 / TP2 lines (`tp_lines`, the runner's frozen `pm.tp1` machine) as
+//! `position_row` states them.
+//!
 //! Not on the board yet, said in `gaps`: the next condition's code (T1.6 / T1.7 — the runner
-//! publishes none) and the TP1 half-stop line (`tp1_guard`, after b0's reducer field).
+//! publishes none).
 
 use serde_json::{Value, json};
 
@@ -38,7 +42,6 @@ pub const SCENARIO_BOARD: &str = "ui.scenario_board.v1";
 fn gaps() -> Vec<Value> {
     vec![
         json!({"field": "next_condition", "reason": "다음 조건 한 줄(서버 문장 코드) — 러너가 대기 중인 조건 코드를 게시하지 않음(T1.6·T1.7 계약 뒤)"}),
-        json!({"field": "tp1_guard", "reason": "TP1 절반 손절선 — 로트의 tp1_guard{qty, line} 은 b0 reducer 칸 뒤(T1.7)"}),
     ]
 }
 
@@ -167,6 +170,8 @@ fn lot_line(row: &Value, legs: Vec<Value>) -> Value {
             Value::Null
         },
         "legs": legs,
+        "tp1_guard": row["tp1_guard"],
+        "tp_lines": row["tp_lines"],
     });
     let zone_why = row["zone_blank_reason"].clone();
     blank::reason_nulls(&mut line, |key: &str| match key {
@@ -176,6 +181,7 @@ fn lot_line(row: &Value, legs: Vec<Value>) -> Value {
             blank::unjudgeable("러너 표시 평가의 기준가 없음", "러너 표시 평가", "값 없음")
         }
         "symbol" | "name" => name_reason(row),
+        "tp1_guard" | "tp_lines" => row[format!("{key}_blank_reason")].clone(),
         _ => blank::unjudgeable(
             format!("로트 행에 {key} 없음"),
             "runtime.sqlite position_state",
@@ -307,6 +313,8 @@ mod tests {
             "stop": "67000", "initial_stop": "66000",
             "valuation": {"mark": {"price": "72400"}, "unrealized_net": "24000", "r_multiple_bp": 6000},
             "zone": null, "zone_blank_reason": "존 기계가 이 로트를 기록하지 않음",
+            "tp1_guard": {"qty": "5", "line": "71200", "order": null},
+            "tp_lines": null, "tp_lines_blank_reason": "TP1 · TP2 선 그리기 전",
         });
         let legs = vec![
             json!({"kind": "LADDER", "price": "69000", "qty": "5", "status": "PLANNED", "generation": 0}),
@@ -325,6 +333,9 @@ mod tests {
         assert_eq!(line["legs"][0]["price"], "69000");
         assert_eq!(line["current"]["price"], "72400");
         assert_eq!(line["valuation"]["r_multiple_bp"], 6000);
+        // The guarded half's stop and the TP lines, as position_row states them (and their reasons).
+        assert_eq!(line["tp1_guard"]["line"], "71200");
+        assert_eq!(line["tp_lines_blank_reason"], "TP1 · TP2 선 그리기 전");
         // No ladder = no legs (an empty list, not a blank).
         assert_eq!(lot_line(&row, Vec::new())["legs"], json!([]));
     }

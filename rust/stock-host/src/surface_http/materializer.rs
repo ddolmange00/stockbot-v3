@@ -1005,7 +1005,7 @@ impl Materializer {
                 .with_break_verification(&break_counts);
             let mut built: Vec<(Model, ModelOutput)> = vec![
                 (Model::Safety, models::safety(&ctx)),
-                (Model::IndexStrip, models::index_strip(&ctx)),
+                (Model::IndexStrip, models::index_strip(&ctx, &self.lake)),
                 (Model::Briefing, briefing::briefing(&view)),
                 (Model::SectorFlow, briefing::sector_flow(&view)),
                 (

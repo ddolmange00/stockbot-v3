@@ -25,10 +25,10 @@ import json
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urlencode, urljoin, urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
@@ -37,10 +37,8 @@ from stockbot.analysis.filing_intelligence import (
 )
 from stockbot.markets.kr.calendar.market_session import KR_SESSION_COMPLETE, KST
 from stockbot.markets.us.sources.macro_reaction_collector import (
-    HISTORY_LIMIT_DAYS,
     REACTION_WINDOWS_MIN,
-    compute_reaction_points,
-    parse_yahoo_chart_closes,
+    RETIRED_AXIS_GAP,
 )
 from stockbot.shared.local_llm import (
     DEFAULT_LOCAL_LLM_CONTEXT_TOKENS,
@@ -90,16 +88,10 @@ _SYSTEM_PROMPT = """당신은 검증된 공식 기관 문서(연준 보도자료
 
 ChatFn = Callable[[str, list[dict[str, str]], dict[str, Any]], Mapping[str, Any]]
 FetchText = Callable[[str], str]
-FetchJson = Callable[[str], object]
 
 # ── 확인 자산 반응 ─────────────────────────────────────────────────────────────
 REACTION_SCHEMA_VERSION = "public_figure_reaction.v1"
 FIGURE_REACTION_POLICY_VERSION = "figure-reaction.v1"
-_YAHOO_HOST = "query1.finance.yahoo.com"
-_REACTION_MAX_RESPONSE_BYTES = 2_000_000
-_BAR_INTERVAL_SEC = 300
-_BASELINE_LOOKBACK_SEC = 45 * 60
-_TAIL_MARGIN_SEC = 10 * 60
 # 15분 cadence × 96 ≈ 24시간 — macro_reaction_collector 와 같은 영구 재시도 차단 상한.
 MAX_TRANSIENT_ATTEMPTS = 96
 # 발표 후 첫 KRX 정규장을 찾는 일봉 조회 범위(휴장 연휴를 넉넉히 덮는다).
@@ -110,7 +102,9 @@ _KR_PENDING_LIMIT_DAYS = 7
 # 생기지 않는다(검수 S3-1).
 REACTION_ELIGIBLE_DAYS = 60
 
-# (axis, yahoo symbol, invert_sign, basis, 한글 라벨) — 카드의 확인 자산 칩과 1:1.
+# (axis, yahoo symbol, invert_sign, basis, 한글 라벨) — 카드의 확인 자산 칩과 1:1. 선언으로만 남는다: 네 축 모두
+# Yahoo 5분봉이었고 Yahoo 약관(Terms of Service §4 ⑨)이 자동 수집을 금지해(2026-10-18) 새로 재지 않는다 —
+# 새 기록의 장중 칸은 UNAVAILABLE_SOURCE + 사유(:data:`RETIRED_AXIS_GAP`), 예전에 잰 기록은 그대로 읽힌다.
 INTRADAY_REACTION_AXES: tuple[tuple[str, str, bool, str, str], ...] = (
     ("US2Y", "ZT=F", True,
      "ZT=F 2년물 국채선물 가격 %변화 부호반전 — 수익률 방향 프록시(bp 아님)", "미국 2년물"),
@@ -120,10 +114,14 @@ INTRADAY_REACTION_AXES: tuple[tuple[str, str, bool, str, str], ...] = (
 )
 # "KR 반도체" 칩 — 발표(새벽) 시점 KRX 는 닫혀 있으므로 장중 반응이 아니라 발표 후 첫 완결
 # 정규장 종가의 전일 종가 대비로 관측한다(날조 금지 — 없는 장중 봉을 만들지 않는다).
+# 원천 = 레이크 KR 일봉(``bars/market=KR/tf=D1``, KRX 보드 · KIS — ``KrLakeDailyBars`` 의 기업행동 반영 뷰, 판독 시각
+# 기준 PIT). 예전 Yahoo ``.KS`` 일봉 조회를 대신한다(2026-10-18).
 KR_NEXT_SESSION_SYMBOLS: tuple[tuple[str, str], ...] = (
-    ("005930.KS", "삼성전자"),
-    ("000660.KS", "SK하이닉스"),
+    ("005930", "삼성전자"),
+    ("000660", "SK하이닉스"),
 )
+#: ``(symbol, start YYYYMMDD, end YYYYMMDD) -> [(date ISO, close)]`` oldest first — the KR daily closes reader.
+KrDailyCloses = Callable[[str, str, str], list[tuple[str, float]]]
 
 
 def digest_cache_dir(state_dir: str | Path) -> Path:
@@ -701,39 +699,18 @@ def produce_public_figure_digest(
 
 @dataclass(frozen=True)
 class PostReactionConfig:
-    """Injectable HTTP boundary — 테스트·프로브가 네트워크를 만지지 않게 한다."""
+    """The KR daily closes reader (injectable — tests and probes read no lake) and the per-cycle cap.
 
-    fetch_json: FetchJson | None = None
-    timeout_sec: float = 10.0
-    max_response_bytes: int = _REACTION_MAX_RESPONSE_BYTES
+    ``kr_daily_closes`` 가 없으면 ``lake_root``(레이크 canonical 루트)의 KR 일봉을 판독 시각 기준으로 읽는다.
+    """
+
+    kr_daily_closes: KrDailyCloses | None = None
+    lake_root: Path | None = None
     max_posts_per_cycle: int = 2
 
 
 class _TransientFetchError(RuntimeError):
     """다음 사이클에 재시도해야 할 네트워크/파싱 실패."""
-
-
-def _default_fetch_json(config: PostReactionConfig, url: str) -> object:
-    parsed = urlparse(url)
-    if parsed.scheme != "https" or parsed.hostname != _YAHOO_HOST:
-        raise ValueError("post reaction source URL is not allowlisted")
-    with httpx.Client(timeout=config.timeout_sec, follow_redirects=False) as client:
-        response = client.get(url, headers={"User-Agent": "stockbot-v3 desk research"})
-        response.raise_for_status()
-        body = response.content
-    if len(body) > config.max_response_bytes:
-        raise ValueError("post reaction response exceeds size cap")
-    return json.loads(body)
-
-
-def _yahoo_chart_url(
-    symbol: str, start_epoch: int, end_epoch: int, *, interval: str,
-) -> str:
-    query = urlencode({
-        "interval": interval, "period1": start_epoch, "period2": end_epoch,
-        "includePrePost": "true",
-    })
-    return f"https://{_YAHOO_HOST}/v8/finance/chart/{quote(symbol, safe='')}?{query}"
 
 
 def watch_axis_plan(category: object) -> tuple[tuple[tuple[str, str, bool, str, str], ...], bool]:
@@ -750,71 +727,17 @@ def watch_axis_plan(category: object) -> tuple[tuple[tuple[str, str, bool, str, 
     return (), False
 
 
-def _fetch_bars(
-    fetch: FetchJson, symbol: str, start_epoch: int, end_epoch: int, *, interval: str,
-) -> list[tuple[int, float]]:
-    url = _yahoo_chart_url(symbol, start_epoch, end_epoch, interval=interval)
-    try:
-        payload = fetch(url)
-        return parse_yahoo_chart_closes(payload)
-    except Exception as exc:
-        raise _TransientFetchError(f"{symbol}: {type(exc).__name__}") from exc
+def _lake_kr_daily_closes(lake_root: Path, known_at: datetime) -> KrDailyCloses:
+    """KR completed daily closes from the canonical lake as known at ``known_at`` (no network)."""
+    from stockbot.markets.kr.sources.kr_lake_daily import KrLakeDailyBars
 
+    reader = KrLakeDailyBars(lake_root, known_at_ns=int(known_at.timestamp() * 1_000_000_000))
 
-def _collect_intraday(
-    fetch: FetchJson,
-    axes: tuple[tuple[str, str, bool, str, str], ...],
-    release_epoch: int,
-    captured_at: str,
-) -> dict[str, Any]:
-    observed: dict[str, Any] = {}
-    gaps: dict[str, str] = {}
-    headline_key = str(max(REACTION_WINDOWS_MIN))
-    for axis, symbol, invert, basis, label_ko in axes:
-        bars = _fetch_bars(
-            fetch, symbol,
-            release_epoch - _BASELINE_LOOKBACK_SEC,
-            release_epoch + max(REACTION_WINDOWS_MIN) * 60 + _TAIL_MARGIN_SEC,
-            interval="5m",
-        )
-        computed = compute_reaction_points(bars, release_epoch)
-        if computed is None:
-            gaps[axis] = "응답에 발표 직전 완결 5분봉 없음(빈 페이로드 가능)"
-            continue
-        points = {
-            key: (round(-value, 4) if invert and value is not None else value)
-            for key, value in computed["points"].items()
-        }
-        observed[axis] = {
-            "label_ko": label_ko,
-            "points": points,
-            "basis": basis,
-            "baseline_close": computed["baseline_close"],
-            "baseline_bar_end_epoch": computed["baseline_bar_end_epoch"],
-            # 재현 근거(형제 A3 규율): 어느 봉을 읽었는지 값과 함께 남긴다.
-            "point_bar_end_epochs": computed["point_bar_end_epochs"],
-        }
-        if points.get(headline_key) is None:
-            # 검수 S2-1: 확인 창 결손을 침묵하면 status=OBSERVED 인데 판정은 보류라는
-            # 모순이 화면에 나간다 — 형제 수집기와 같은 문구로 결손을 적는다.
-            gaps[axis] = "확인 창(+30분)을 커버하는 봉 없음"
-    if not observed:
-        raise _TransientFetchError("ALL_AXES_EMPTY_PAYLOAD")
-    has_headline = any(
-        entry["points"].get(headline_key) is not None for entry in observed.values()
-    )
-    status = (
-        "OBSERVED" if has_headline and not gaps
-        else "PARTIAL" if has_headline
-        else "T30M_WINDOW_MISSING"
-    )
-    return {
-        "status": status,
-        "captured_at_utc": captured_at,
-        "axes": observed,
-        "gaps": gaps,
-        "windows_min": list(REACTION_WINDOWS_MIN),
-    }
+    def closes(symbol: str, start: str, end: str) -> list[tuple[str, float]]:
+        bars = reader.history_fetch(start, end, symbol)
+        return [(f"{bar.date[:4]}-{bar.date[4:6]}-{bar.date[6:8]}", float(bar.close)) for bar in bars]
+
+    return closes
 
 
 def _kr_session_complete(bar_date: str, now_utc: datetime) -> bool:
@@ -833,7 +756,7 @@ def _kr_session_close_utc(bar_date: str) -> datetime:
 
 
 def _collect_kr_next_session(
-    fetch: FetchJson,
+    read_closes: KrDailyCloses,
     released: datetime,
     now_utc: datetime,
     captured_at: str,
@@ -846,16 +769,15 @@ def _collect_kr_next_session(
     경계를 개장이 아니라 마감으로 두는 이유: 장중 발표(예: KST 10:00)의 첫 반응 종가는
     바로 그날 세션의 종가다.
     """
-    start_epoch = int(released.timestamp()) - _KR_DAILY_LOOKBACK_DAYS * 86_400
-    end_epoch = int(now_utc.timestamp()) + 86_400
+    start = (released.astimezone(KST) - timedelta(days=_KR_DAILY_LOOKBACK_DAYS)).strftime("%Y%m%d")
+    end = (now_utc.astimezone(KST) + timedelta(days=1)).strftime("%Y%m%d")
     rows: list[dict[str, Any]] = []
     pending: list[str] = []
     for symbol, name in KR_NEXT_SESSION_SYMBOLS:
-        bars = _fetch_bars(fetch, symbol, start_epoch, end_epoch, interval="1d")
-        dated = [
-            (datetime.fromtimestamp(ts, tz=UTC).astimezone(KST).date().isoformat(), close)
-            for ts, close in bars
-        ]
+        try:
+            dated = read_closes(symbol, start, end)
+        except Exception as exc:
+            raise _TransientFetchError(f"{symbol}: {type(exc).__name__}") from exc
         target: tuple[str, float] | None = None
         prior: tuple[str, float] | None = None
         for bar_date, close in dated:
@@ -902,7 +824,7 @@ def _collect_kr_next_session(
         "reason": (
             f"완결 일봉 대기: {', '.join(pending)}" if pending else None
         ),
-        "basis": "발표 후 첫 완결 KRX 정규장 종가 vs 직전 정규장 종가",
+        "basis": "발표 후 첫 완결 KRX 정규장 종가 vs 직전 정규장 종가(레이크 KR 일봉, 기업행동 반영 뷰)",
         # PARTIAL 은 다음 사이클이 마저 채운다(검수 S2-2 — 영구 결손 금지). 상한 초과 시에만 종결.
         "final": not pending or overdue,
     }
@@ -949,8 +871,10 @@ def collect_post_reactions(
     일시 실패는 attempts 로 세고 상한(:data:`MAX_TRANSIENT_ATTEMPTS`)을 넘기면 사유를 단
     terminal 로 종결한다 — 영원 재시도 금지, 조용한 포기도 금지.
     """
-    fetch = config.fetch_json or (lambda url: _default_fetch_json(config, url))
     cutoff = now.astimezone(UTC) if now.tzinfo is not None else now.replace(tzinfo=UTC)
+    read_closes = config.kr_daily_closes or (
+        _lake_kr_daily_closes(config.lake_root, cutoff) if config.lake_root is not None else None
+    )
     captured_at = cutoff.isoformat(timespec="seconds").replace("+00:00", "Z")
     processed = observed = pending = errors = 0
     for post, category in posts_with_category:
@@ -958,7 +882,7 @@ def collect_post_reactions(
             break
         axes, want_kr = watch_axis_plan(category)
         released = _instant(post.get("published_at_utc"))
-        if not axes or released is None:
+        if (not axes and not want_kr) or released is None:
             continue
         try:
             post_id = _safe_post_id(str(post.get("post_id") or ""))
@@ -981,46 +905,21 @@ def collect_post_reactions(
             continue
         processed += 1
         changed = stored is None or not isinstance(stored, dict)
-        release_epoch = int(released.timestamp())
-        window_end = release_epoch + max(REACTION_WINDOWS_MIN) * 60 + _TAIL_MARGIN_SEC
         if needs_intraday:
-            if (cutoff - released).days > HISTORY_LIMIT_DAYS:
-                intraday = {
-                    "status": "UNAVAILABLE_HISTORY",
-                    "captured_at_utc": captured_at,
-                    "reason": (
-                        f"5분봉 보존창({HISTORY_LIMIT_DAYS}일) 초과 — "
-                        f"발표 {(cutoff - released).days}일 경과"
-                    ),
-                }
-                changed = True
-            elif window_end > cutoff.timestamp():
-                pending += 1
-            else:
-                try:
-                    result = _collect_intraday(fetch, axes, release_epoch, captured_at)
-                    result["attempts"] = int(intraday.get("attempts") or 0)
-                    intraday = result
-                    observed += 1
-                    changed = True
-                except _TransientFetchError as exc:
-                    errors += 1
-                    attempts = int(intraday.get("attempts") or 0) + 1
-                    intraday["attempts"] = attempts
-                    intraday["last_error"] = str(exc)[:200]
-                    changed = True
-                    if attempts >= MAX_TRANSIENT_ATTEMPTS:
-                        intraday = {
-                            "status": "UNAVAILABLE_SOURCE",
-                            "captured_at_utc": captured_at,
-                            "reason": (
-                                f"일시 실패 {attempts}회(약 24시간) 초과 — "
-                                f"마지막 오류 {str(exc)[:120]}"
-                            ),
-                        }
+            # 네 장중 축은 원천이 퇴출됐다 — 재지 않고 사유와 함께 한 번 종결한다(조용한 공백 금지).
+            intraday = {
+                "status": "UNAVAILABLE_SOURCE",
+                "captured_at_utc": captured_at,
+                "reason": RETIRED_AXIS_GAP,
+                "axes": {},
+                "gaps": {axis: RETIRED_AXIS_GAP for axis, *_rest in axes},
+            }
+            changed = True
         if needs_kr:
             try:
-                result = _collect_kr_next_session(fetch, released, cutoff, captured_at)
+                if read_closes is None:
+                    raise _TransientFetchError("KR 일봉 판독기 없음 — lake_root 미지정")
+                result = _collect_kr_next_session(read_closes, released, cutoff, captured_at)
                 result["attempts"] = int(kr_section.get("attempts") or 0)
                 if result.get("status") == "PENDING_SESSION":
                     pending += 1
@@ -1157,6 +1056,7 @@ __all__ = [
     "REACTION_ELIGIBLE_DAYS",
     "REACTION_SCHEMA_VERSION",
     "TRANSPORT_REJECT_PREFIX",
+    "KrDailyCloses",
     "PostReactionConfig",
     "collect_post_reactions",
     "digest_cache_dir",

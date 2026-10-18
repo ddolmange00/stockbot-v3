@@ -2,8 +2,8 @@
 
 Fills the ``reactions``/``reaction_quality`` slots that ``macro_release_analysis.v1`` already
 declares but never received a producer for.  For each released event this module reads public
-5-minute bars around the release instant and computes the +5m/+30m percentage change of four
-pre-declared axes.  Windows and axes are fixed **before** looking at any outcome (measurement
+5-minute bars around the release instant and computes the +5m/+30m percentage change of the
+pre-declared axes it still collects (``COLLECTED_REACTION_AXES``: BTC on Binance).  Windows and axes are fixed **before** looking at any outcome (measurement
 contract, not a tunable signal) and the result feeds display/interpretation only — it never
 enters family scores, sizing or order paths.
 
@@ -12,9 +12,10 @@ Honesty contract
 * Baseline = close of the last bar that **completed at or before** the release instant.  A bar
   that spans the release is never the baseline (lookahead) and never a window value before it
   completes.
-* ``US2Y`` has no free intraday yield series (probed 2026-08-26: Yahoo ``2YY=F`` returns 0 bars),
-  so the axis is the **sign-inverted percentage change of ZT=F (2-year note futures price)** — a
-  yield-direction proxy, labelled as such in ``reaction_basis``.  It is not basis points.
+* ``US2Y`` (ZT=F), ``DXY`` (DX-Y.NYB) and ``NQ`` (NQ=F) were Yahoo 5-minute bars. Yahoo's Terms of
+  Service §4 item 9 forbid automated collection (lead 2026-10-18) and no allowed free source serves
+  them, so they are no longer collected; a new capture carries BTC only and each retired axis in
+  ``reaction_gaps`` with that cause. Rows stored before keep their axes (validated as measured).
 * A transient fetch failure skips the event this cycle (retry later).  A structural gap —
   release older than the intraday retention window — is captured once as a terminal row with
   the reason, so the collector does not retry forever and the screen can say why.
@@ -29,11 +30,15 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import quote, urlencode, urlparse
+from urllib.parse import urlencode, urlparse
 
 import httpx
 
-from stockbot.shared.contracts.macro_reaction import MACRO_REACTION_AXES
+from stockbot.shared.contracts.macro_reaction import (
+    COLLECTED_REACTION_AXES,
+    COLLECTED_VENUES,
+    MACRO_REACTION_AXES,
+)
 
 REACTION_POLICY_VERSION = "macro-reaction.v2.measurement_receipt"
 REACTION_WINDOWS_MIN: tuple[int, ...] = (5, 30)
@@ -47,17 +52,26 @@ HISTORY_LIMIT_DAYS = 55
 # of bursting against public endpoints.
 MAX_EVENTS_PER_CYCLE = 8
 
-_YAHOO_HOST = "query1.finance.yahoo.com"
 _BINANCE_HOST = "fapi.binance.com"
-_HOST_ALLOWLIST = frozenset({_YAHOO_HOST, _BINANCE_HOST})
+_HOST_ALLOWLIST = frozenset({_BINANCE_HOST})
 _MAX_RESPONSE_BYTES = 2_000_000
 
 # (axis, venue, symbol, invert_sign, basis label).  Axis names match the interpretation policy
 # (``stockbot.analysis.macro_interpretation._reaction_confirmation``): negative US2Y/DXY and
 # positive NQ/BTC read as risk-on after an easing surprise.
+#: The gap a declared axis whose venue is no longer collected carries in every new capture.
+RETIRED_AXIS_GAP = (
+    "원천 퇴출 — Yahoo 약관(Terms of Service §4 ⑨)이 자동 수집을 금지(2026-10-18), 허용 무료 원천 없음"
+)
+
+
+def _retired_gaps() -> dict[str, str]:
+    return {spec.axis: RETIRED_AXIS_GAP for spec in MACRO_REACTION_AXES if spec.venue not in COLLECTED_VENUES}
+
+
 REACTION_AXES: tuple[tuple[str, str, str, bool, str], ...] = (
     tuple((spec.axis, spec.venue, spec.instrument, spec.sign_multiplier == -1, spec.basis)
-          for spec in MACRO_REACTION_AXES)
+          for spec in COLLECTED_REACTION_AXES)
 )
 
 FetchJson = Callable[[str], object]
@@ -111,37 +125,6 @@ def _finite(value: object) -> float | None:
     except (TypeError, ValueError, OverflowError):
         return None
     return number if number == number and number not in (float("inf"), float("-inf")) else None
-
-
-def parse_yahoo_chart_closes(payload: object) -> list[tuple[int, float]]:
-    """``(bar_start_epoch_sec, close)`` pairs; malformed responses are loud, gaps are skipped."""
-    if not isinstance(payload, Mapping):
-        raise ValueError("yahoo chart payload must be a mapping")
-    chart = payload.get("chart")
-    results = chart.get("result") if isinstance(chart, Mapping) else None
-    if not isinstance(results, list) or not results or not isinstance(results[0], Mapping):
-        error = chart.get("error") if isinstance(chart, Mapping) else None
-        raise ValueError(f"yahoo chart result missing: {error!r}")
-    result = results[0]
-    timestamps = result.get("timestamp")
-    indicators = result.get("indicators")
-    quotes = indicators.get("quote") if isinstance(indicators, Mapping) else None
-    closes = (
-        quotes[0].get("close")
-        if isinstance(quotes, list) and quotes and isinstance(quotes[0], Mapping)
-        else None
-    )
-    if not isinstance(timestamps, list) or not isinstance(closes, list):
-        return []
-    out: list[tuple[int, float]] = []
-    for ts, close in zip(timestamps, closes, strict=False):
-        ts_number = _finite(ts)
-        close_number = _finite(close)
-        if ts_number is None or close_number is None or close_number <= 0:
-            continue
-        out.append((int(ts_number), close_number))
-    out.sort(key=lambda pair: pair[0])
-    return out
 
 
 def parse_binance_klines(payload: object) -> list[tuple[int, float]]:
@@ -212,14 +195,6 @@ def compute_reaction_points(
     }
 
 
-def _yahoo_url(symbol: str, start_epoch: int, end_epoch: int) -> str:
-    query = urlencode({
-        "interval": "5m", "period1": start_epoch, "period2": end_epoch,
-        "includePrePost": "true",
-    })
-    return f"https://{_YAHOO_HOST}/v8/finance/chart/{quote(symbol, safe='')}?{query}"
-
-
 def _binance_url(symbol: str, start_epoch: int, end_epoch: int) -> str:
     query = urlencode({
         "symbol": symbol, "interval": "5m",
@@ -233,15 +208,15 @@ def _axis_bars(
 ) -> tuple[list[tuple[int, float]], str]:
     start = release_epoch - _BASELINE_LOOKBACK_SEC
     end = release_epoch + max(REACTION_WINDOWS_MIN) * 60 + _TAIL_MARGIN_SEC
-    url = _yahoo_url(symbol, start, end) if venue == "YAHOO" else _binance_url(symbol, start, end)
+    if venue != "BINANCE":
+        raise _TransientFetchError(f"{venue}:{symbol}: venue is not collected")
+    url = _binance_url(symbol, start, end)
     try:
         payload = fetch(url)
         raw_hash = hashlib.sha256(
             json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
-        bars = (
-            parse_yahoo_chart_closes(payload) if venue == "YAHOO" else parse_binance_klines(payload)
-        )
+        bars = parse_binance_klines(payload)
     except Exception as exc:
         raise _TransientFetchError(f"{venue}:{symbol}: {type(exc).__name__}") from exc
     return bars, raw_hash
@@ -286,8 +261,11 @@ def collect_macro_reactions(
                 "reactions": {},
                 "reaction_quality": "UNAVAILABLE_HISTORY",
                 "reaction_gaps": {
-                    axis: f"5분봉 보존창({HISTORY_LIMIT_DAYS}일) 초과 — 발표 {age_days}일 경과"
-                    for axis, *_rest in REACTION_AXES
+                    **{
+                        axis: f"5분봉 보존창({HISTORY_LIMIT_DAYS}일) 초과 — 발표 {age_days}일 경과"
+                        for axis, *_rest in REACTION_AXES
+                    },
+                    **_retired_gaps(),
                 },
                 "reaction_windows_min": list(REACTION_WINDOWS_MIN),
                 "reaction_captured_at_utc": captured_at,
@@ -372,6 +350,8 @@ def collect_macro_reactions(
             )
             else "T30M_WINDOW_MISSING"   # +5분만 관측 — 확인 창 봉이 어느 축에도 없음
         )
+        # The quality is of the axes measured; a retired axis is a stated gap, not a failed reading.
+        gaps.update(_retired_gaps())
         rows.append({
             "event_id": event_id,
             "reactions": reactions,
@@ -403,5 +383,4 @@ __all__ = [
     "collect_macro_reactions",
     "compute_reaction_points",
     "parse_binance_klines",
-    "parse_yahoo_chart_closes",
 ]

@@ -3,8 +3,9 @@
  * 여기서 정하는 것은 위치(0–1)와 이름표뿐이다(조건 판정 · 등급 없음). 가격이 둘 미만이면 줄을 그리지 않는다(놓을 축이 없다).
  */
 import type { BoardRow } from '../../data/scenarioBoard';
+import { say } from '../../glossary';
 
-export type MarkKind = 'h' | 'x' | 'e' | 'leg' | 'target' | 'mark';
+export type MarkKind = 'h' | 'x' | 'e' | 'leg' | 'target' | 'mark' | 'guard' | 'tp';
 
 export interface LineMark {
   key: string;
@@ -52,6 +53,13 @@ export function boardLine(row: BoardRow, legWord: (kind: string) => string, stat
     row.legs.forEach((l, i) =>
       raw.push({ key: `leg${i}`, kind: 'leg', label: `${i + 1}`, price: l.price, tip: `${legWord(l.kind)} ${i + 1} · ${l.qty}주 · ${statusWord(l.status)}` }),
     );
+    // FLOW-1018 §1-7: 절반 몫의 손절선(guard)과 TP1 · TP2 — 서버 값 그대로.
+    if (row.tp1_guard) raw.push({ key: 'guard', kind: 'guard', label: 'G', price: row.tp1_guard.line, tip: `TP1 guard — 절반 ${row.tp1_guard.qty}주의 손절선` });
+    const tp = row.tp_lines;
+    if (tp) {
+      raw.push({ key: 'tp1', kind: 'tp', label: 'TP1', price: tp.tp1, tip: `TP1${tp.tp1_basis ? `(${say('tpBasis', tp.tp1_basis, tp.tp1_basis)})` : ''}` });
+      raw.push({ key: 'tp2', kind: 'tp', label: 'TP2', price: tp.tp2, tip: `TP2 — guard 몫의 익절${tp.tp2_basis ? `(${say('tpBasis', tp.tp2_basis, tp.tp2_basis)})` : ''}` });
+    }
   }
   raw.push({ key: 'mark', kind: 'mark', label: '현재', price: row.current?.price ?? null, tip: '러너 기준가' });
   const bandsRaw: { key: 'support' | 'watch'; label: string; lo: number; hi: number; tip: string }[] = [];

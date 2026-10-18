@@ -27,7 +27,7 @@
 //! | trend template · box | `derive_acc.rs` ④ (`chart_condition`) | `accumulate::chart::trend_facts` (the values `trend_template` compares) and `base_box` |
 //! | `BENCHMARK.MA50_MA200` | `derive_acc::market_direction` over the benchmark lane | the same call, same lane |
 //! | `HIDDEN_GEM.GRADE` · `THESIS.INVALIDATION` | `accumulate::evaluate` / `thesis` over the admissible `acc_inputs.v1` snapshot, ④ from `chart_of`, decision day = market-local date and the calendar's previous session | the same calls (`derive_acc::chart_of`, `derive_acc::walk`) |
-//! | horizon scores | `company_analysis_scores.v1` (`analysis_scores.py`) | read through `overview::read` — the page's own read, the analysis-revision gate included |
+//! | horizon scores | `company_analysis_scores.v1` (`stock-analysis scores`) | read through `overview::read` — the page's own read, the analysis-revision gate included |
 //!
 //! # Facts and their digest
 //!

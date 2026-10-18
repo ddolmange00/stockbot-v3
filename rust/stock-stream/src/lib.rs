@@ -82,6 +82,7 @@ pub mod lake_gc;
 pub mod large_prints;
 pub mod live;
 pub mod nxt;
+pub mod overseas_index;
 pub mod pending_book;
 pub mod pipeline;
 pub mod placement;

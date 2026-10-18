@@ -13,9 +13,10 @@ use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use chrono::NaiveDate;
 use common::TempRoot;
+use sha2::{Digest, Sha256};
 use stock_domain::market::MarketId;
 use stock_migrate::retention::StandingApproval;
-use stock_migrate::us_daily::{Basis, Caps, StandingOptions, run_standing};
+use stock_migrate::us_daily::{Basis, Caps, Options, StandingOptions, run, run_standing};
 use stock_symbol::arrow_io::{self, CommitLedger};
 use stock_symbol::event::{Alias, EventKind, ListingEvent, NewListingEvent};
 use stock_symbol::id::CanonicalId;
@@ -42,7 +43,32 @@ fn gz(path: &Path, text: &str) {
 
 const FILLERS: usize = 40;
 
-/// One archived day: roster `(symbol, NASDAQ|NYSE)`, directory symbols (+ 40 fillers), SEC tickers.
+/// A day's directory files: `(name, text, symbol lines)` — `directory` + 40 fillers on Nasdaq.
+fn directory_files(directory: &[&str]) -> Vec<(&'static str, String, usize)> {
+    let mut lines = vec!["Symbol|Security Name|Market Category".to_string()];
+    lines.extend(directory.iter().map(|s| format!("{s}|{s} Inc|Q")));
+    lines.extend((0..FILLERS).map(|i| format!("F{i:02}|Filler {i}|Q")));
+    lines.push("File Creation Time: 1007202608:00|||".to_string());
+    vec![
+        (
+            "nasdaqlisted.txt",
+            lines.join("\n") + "\n",
+            directory.len() + FILLERS,
+        ),
+        (
+            "otherlisted.txt",
+            "ACT Symbol|Security Name|Exchange\nFIX.A|Fixture A|N\nFile Creation Time: 1007202608:00|||\n"
+                .to_string(),
+            1,
+        ),
+    ]
+}
+
+fn sha(text: &str) -> String {
+    hex::encode(Sha256::digest(text.as_bytes()))
+}
+
+/// One archived day as written before 2026-10-18: the directory files in the day folder.
 fn archive_day(
     archive: &Path,
     date: &str,
@@ -50,19 +76,67 @@ fn archive_day(
     directory: &[&str],
     ciks: &[(&str, u64)],
 ) {
+    write_day(archive, date, roster, directory, ciks, false);
+}
+
+/// One archived day as `archive_us_identity` writes it now: the directory files only as the one
+/// kept copy `<archive>/nasdaqtrader/` (replacing the previous day's), the day manifest keeping
+/// their sha256 and symbol count (`LATEST_ONLY`).
+fn archive_day_kept(
+    archive: &Path,
+    date: &str,
+    roster: &[(&str, &str)],
+    directory: &[&str],
+    ciks: &[(&str, u64)],
+) {
+    write_day(archive, date, roster, directory, ciks, true);
+}
+
+/// One archived day: roster `(symbol, NASDAQ|NYSE)`, directory symbols (+ 40 fillers), SEC tickers.
+fn write_day(
+    archive: &Path,
+    date: &str,
+    roster: &[(&str, &str)],
+    directory: &[&str],
+    ciks: &[(&str, u64)],
+    kept: bool,
+) {
     let folder = archive.join(format!("date={date}"));
-    let mut lines = vec!["Symbol|Security Name|Market Category".to_string()];
-    lines.extend(directory.iter().map(|s| format!("{s}|{s} Inc|Q")));
-    lines.extend((0..FILLERS).map(|i| format!("F{i:02}|Filler {i}|Q")));
-    lines.push("File Creation Time: 1007202608:00|||".to_string());
-    gz(
-        &folder.join("nasdaqlisted.txt.gz"),
-        &(lines.join("\n") + "\n"),
-    );
-    gz(
-        &folder.join("otherlisted.txt.gz"),
-        "ACT Symbol|Security Name|Exchange\nFile Creation Time: 1007202608:00|||\n",
-    );
+    let files = directory_files(directory);
+    let mut sources = vec![format!(
+        r#"{{"name": "x", "received_at_ns": {}}}"#,
+        ns(date)
+    )];
+    if kept {
+        let latest = archive.join("nasdaqtrader");
+        if latest.exists() {
+            std::fs::remove_dir_all(&latest).unwrap();
+        }
+        let mut entries = Vec::new();
+        for (name, text, symbols) in &files {
+            gz(&latest.join(format!("{name}.gz")), text);
+            let entry = format!(
+                r#""name": "{name}", "received_at_ns": {}, "bytes": {}, "sha256": "{}", "symbols": {symbols}"#,
+                ns(date),
+                text.len(),
+                sha(text)
+            );
+            entries.push(format!("{{{entry}}}"));
+            sources.push(format!(r#"{{{entry}, "kept": "LATEST_ONLY"}}"#));
+        }
+        std::fs::write(
+            latest.join("manifest.json"),
+            format!(
+                r#"{{"schema": "nasdaqtrader_latest.v1", "date_et": "{date}", "files": [{}]}}"#,
+                entries.join(", ")
+            ),
+        )
+        .unwrap();
+    } else {
+        for (name, text, _) in &files {
+            gz(&folder.join(format!("{name}.gz")), text);
+        }
+    }
     let symbols: Vec<String> = roster
         .iter()
         .map(|(s, x)| format!(r#"{{"symbol": "{s}", "name": "{s} Inc", "name_ko": "", "name_en": "{s}", "exchange": "{x}"}}"#))
@@ -86,7 +160,11 @@ fn archive_day(
     );
     std::fs::write(
         folder.join("manifest.json"),
-        format!(r#"{{"schema": "us_identity_archive.v1", "date_et": "{date}", "sources": [{{"name": "x", "received_at_ns": {}}}], "missing": []}}"#, ns(date)),
+        format!(
+            r#"{{"schema": "us_identity_archive.v{}", "date_et": "{date}", "sources": [{}], "missing": []}}"#,
+            if kept { 2 } else { 1 },
+            sources.join(", ")
+        ),
     )
     .unwrap();
 }
@@ -387,4 +465,168 @@ fn without_a_day_taken_in_the_standing_run_refuses() {
     ordinary_day(&f);
     let err = run_standing(&f.options, None, CAPS).unwrap_err();
     assert!(err.to_string().contains("one-shot"), "{err}");
+}
+
+/// 10-07 as written now: OLDCO gone (Massive delisted 10-07), NEWCO listed; the directory only in
+/// the kept copy.
+fn ordinary_day_kept(f: &Fixture) {
+    archive_day_kept(
+        &f.options.archive,
+        "2026-10-07",
+        &[("AAPL", "NASDAQ"), ("IBM", "NYSE"), ("NEWCO", "NASDAQ")],
+        &["AAPL", "IBM", "NEWCO"],
+        &[("AAPL", 320193), ("IBM", 51143), ("NEWCO", 777)],
+    );
+    inactive(
+        f.options.lists_dir.as_ref().unwrap(),
+        "2026-10-07",
+        &[("OLDCO", "2026-10-07T00:00:00Z")],
+    );
+}
+
+#[test]
+fn a_day_is_judged_from_the_kept_copy_of_its_date() {
+    let f = fixture("standing-kept");
+    ordinary_day_kept(&f);
+    let day = f.options.archive.join("date=2026-10-07");
+    assert!(!day.join("nasdaqlisted.txt.gz").exists());
+    let r = &run_standing(&f.options, None, CAPS).unwrap()[0];
+    assert_eq!((r.date.as_str(), r.result), ("2026-10-07", "DRY_RUN"));
+    assert!(r.gates.iter().all(|g| g.ok), "{:?}", r.gates);
+    // Gate ④ against the old-layout 10-06 folder's files: 3 + 40 + 1 symbol lines on both days.
+    let g4 = r.gates.iter().find(|g| g.id == 4).unwrap();
+    assert!(g4.detail.starts_with("directory 44 vs 44"), "{g4:?}");
+    let kinds: Vec<(&str, &str, Basis)> = r
+        .items
+        .iter()
+        .map(|i| (i.kind, i.ticker.as_str(), i.basis))
+        .collect();
+    assert!(
+        kinds.contains(&("DELISTED", "OLDCO", Basis::Massive)),
+        "{kinds:?}"
+    );
+    assert!(
+        kinds.contains(&("LISTED", "NEWCO", Basis::Roster)),
+        "{kinds:?}"
+    );
+    // A kept copy whose bytes are not the ones the day recorded is refused, not read.
+    gz(
+        &f.options
+            .archive
+            .join("nasdaqtrader")
+            .join("otherlisted.txt.gz"),
+        "ACT Symbol|Security Name|Exchange\nFile Creation Time: 1007202608:00|||\n",
+    );
+    let err = run_standing(&f.options, None, CAPS).unwrap_err();
+    assert!(err.to_string().contains("sha256"), "{err}");
+}
+
+#[test]
+fn a_kept_copy_of_another_date_leaves_the_day_without_a_directory() {
+    let f = fixture("standing-kept-moved");
+    ordinary_day_kept(&f);
+    // The next day's archive replaced the copy before 10-07 was judged.
+    archive_day_kept(
+        &f.options.archive,
+        "2026-10-08",
+        &[("AAPL", "NASDAQ"), ("IBM", "NYSE"), ("NEWCO", "NASDAQ")],
+        &["AAPL", "IBM", "NEWCO"],
+        &[("AAPL", 320193), ("IBM", 51143), ("NEWCO", 777)],
+    );
+    let reports = run_standing(&f.options, Some(&standing(50, 20)), CAPS).unwrap();
+    assert_eq!(reports.len(), 1, "held at 10-07, never skipped");
+    let r = &reports[0];
+    assert_eq!((r.date.as_str(), r.result), ("2026-10-07", "GATE_HOLD"));
+    let g4 = &r.gates[0];
+    assert!(
+        g4.id == 4
+            && !g4.ok
+            && g4
+                .detail
+                .contains("kept nasdaqtrader copy is of 2026-10-08"),
+        "{g4:?}"
+    );
+    assert_eq!(generation(&f.lake), 1);
+    // A one-shot for that day is refused the same way.
+    let one = Options {
+        archive: f.options.archive.clone(),
+        day: Some(d("2026-10-07")),
+        inactive: None,
+        evidence: None,
+        lake_root: f.lake.clone(),
+        apply: false,
+        daily_dir: None,
+    };
+    let err = run(&one, None).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("holds no nasdaqlisted/otherlisted"),
+        "{err}"
+    );
+}
+
+#[test]
+fn an_absence_closes_on_the_second_day_from_the_previous_days_report() {
+    // OLDCO leaves roster and directory on 10-07 with no Massive date and no CIK pairing.
+    let f = fixture("standing-kept-absent");
+    let roster = [("AAPL", "NASDAQ"), ("IBM", "NYSE"), ("NEWCO", "NASDAQ")];
+    let directory = ["AAPL", "IBM", "NEWCO"];
+    let ciks = [("AAPL", 320193), ("IBM", 51143), ("NEWCO", 777)];
+    archive_day_kept(&f.options.archive, "2026-10-07", &roster, &directory, &ciks);
+    let approval = standing(50, 20);
+    let first = &run_standing(&f.options, Some(&approval), CAPS).unwrap()[0];
+    assert_eq!(first.result, "APPLIED", "{:?}", first.gates);
+    assert_eq!(
+        first.pending_absence,
+        vec!["OLDCO US-000000003".to_string()]
+    );
+    assert!(
+        first.items.iter().all(|i| i.ticker != "OLDCO"),
+        "not closed"
+    );
+    // 10-08: still absent; the 10-07 folder no longer has a directory, its report does.
+    archive_day_kept(&f.options.archive, "2026-10-08", &roster, &directory, &ciks);
+    // Without the previous report there is no evidence: still pending (the safe direction).
+    let report_0807 = f.options.daily_dir.join("2026-10-07.json");
+    let aside = f.options.daily_dir.join("aside.json.off");
+    std::fs::rename(&report_0807, &aside).unwrap();
+    let blind = &run_standing(&f.options, None, CAPS).unwrap()[0];
+    assert_eq!(
+        (blind.date.as_str(), blind.result),
+        ("2026-10-08", "DRY_RUN")
+    );
+    assert_eq!(
+        blind.pending_absence,
+        vec!["OLDCO US-000000003".to_string()]
+    );
+    std::fs::rename(&aside, &report_0807).unwrap();
+    let second = &run_standing(&f.options, Some(&approval), CAPS).unwrap()[0];
+    assert_eq!(second.result, "APPLIED", "{:?}", second.gates);
+    assert!(second.pending_absence.is_empty());
+    let closed = second
+        .items
+        .iter()
+        .find(|i| i.ticker == "OLDCO")
+        .expect("OLDCO closed");
+    assert_eq!(
+        (
+            closed.kind,
+            closed.basis,
+            closed.evidence.as_str(),
+            closed.effective.as_str()
+        ),
+        (
+            "DELISTED",
+            Basis::Absent2d,
+            "absent:2026-10-07+2026-10-08",
+            "2026-10-07"
+        )
+    );
+    // Gate ④'s previous count came from the 10-07 manifest (its files went with the kept copy).
+    let g4 = second.gates.iter().find(|g| g.id == 4).unwrap();
+    assert!(
+        g4.ok && g4.detail.starts_with("directory 44 vs 44"),
+        "{g4:?}"
+    );
+    assert_eq!(generation(&f.lake), 3);
 }
