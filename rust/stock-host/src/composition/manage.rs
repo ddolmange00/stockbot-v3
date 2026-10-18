@@ -55,7 +55,7 @@
 //! | [`ManageRuntime::on_kill`] | the account's kill switch | `Kill` |
 //! | [`ManageRuntime::on_protect`] | a human protective command | `ExitRequested`, or a partial protective sell |
 //! | [`ManageRuntime::on_disclosure`] | a §7-1 ⑤ adverse DART filing usable since the lot's entry (`disclosure.rs`) | `ExitRequested{PROTECTIVE}` — protective, `AUTO`, cause `ADVERSE_DISCLOSURE` |
-//! | [`ManageRuntime::on_close_confirm`] | in the KR closing-auction window, the instrument's latest print (module doc, "Early exits"); a US X-model lot's at its judgement instant ("Invalidation model") | `Clock`, `MarketData` under [`HoldPolicy`], then `ExitRequested{THESIS_INVALIDATED}` — discretionary, cause `CLOSE_CONFIRM_BREAK` (an X-model lot's `EXIT_BY_AVG_*`) |
+//! | [`ManageRuntime::on_close_confirm`] | an X-model lot's closing judgement ("Invalidation model"; ③ = the X confirmation, `STRATEGY.md` §7-1, 51f87cd4a — a lot without the model is not judged, d61bc613e): in the KR closing-auction window the instrument's latest print, in the US at its judgement instant | `Clock`, `MarketData` under [`HoldPolicy`], then `ExitRequested{THESIS_INVALIDATED}` / `{TAKE_PROFIT}` — discretionary, cause `EXIT_BY_AVG_STOP_LOSS` / `EXIT_BY_AVG_TAKE_PROFIT` |
 //! | [`ManageRuntime::on_close_unprinted`] | a US X-model lot's judgement instant with no print to judge | nothing to the reducer: the day's `X_CONFIRM_NOT_READY` |
 //! | [`ManageRuntime::on_main_trigger`] | the scan's trigger of a candidate with an open starter lot ("Starter lots") | `AddRequested` of the lot's `MAIN` rung, `RungDiscarded` of its planned legs |
 //! | [`ManageRuntime::on_candidate_closed`] | a starter lot's candidate closed by the scan | `RungDiscarded` of every planned rung; `ExitRequested{THESIS_INVALIDATED}` when invalidated |
@@ -428,14 +428,13 @@
 //! |---|---|---|---|
 //! | US 계획 target 도달 (`TARGET_REACHED`) — **retired** (정민님 10-06 고정 익절 폐지, lead 6e 10-15: no judgment table emits it; the code stays readable on old tape rows) | on a US bar decision whose lattice did not hit the stop (③ first), before everything else it decides | the decidable close ≥ the target; a scenario without one (the S04 factory's `target = NONE`) never | `UsShadowBook._manage_one` step 2 (`last >= target`, filled there at the target; a `MARKET` sell here) |
 //! | ① 선제손절 (`ANTICIPATORY_STOP`) | on a bar decision whose lattice sent nothing but a raise or an add | the decision's own close is the [`ANTICIPATORY_CONFIRM_POLLS`]th or later in a row under the level (`below_streak`, counted as above) ∧ the session's `tick_rvol` — decidable — ≥ [`ANTICIPATORY_RVOL_MIN`]; an unknown RVOL holds | `anticipatory_exit.evaluate_anticipatory_exit` (`AnticipatoryParams` 3 · 1.5) |
-//! | ③ 종가확정 이탈 (`CLOSE_CONFIRM_BREAK`; a `SWING_PM_V3` lot's is the `X` confirmation, "Invalidation model") | every tick of the KR closing-auction window — the dated closing call auction up to its completion, 15:20–15:30 on a regular day, while orders match — on the instrument's latest print of the same trading day ([`ManageRuntime::on_close_confirm`]) | `print < level × (1 − 0.5 %)`, the legacy `decide_support_lost` in `f64` | `close_confirm_break.close_confirm_window_due` + `decide_support_lost(…, CloseConfirmParams.break_buffer_pct)` |
+//! | ③ 종가확정 이탈 = the §4-1 `X` confirmation (`STRATEGY.md` §7-1 "③ 종가확정 이탈(= X 확인)", 51f87cd4a): a `SWING_PM_V3` lot's closing judgement, "Invalidation model" — the judgement of a lot without the model on its structural level by 0.5 % (`CLOSE_CONFIRM_BREAK`) is retired (K3, d61bc613e; the cause stays readable on old tape rows) | every tick of the KR closing-auction window — the dated closing call auction up to its completion, 15:20–15:30 on a regular day, while orders match — on the instrument's latest print of the same trading day ([`ManageRuntime::on_close_confirm`]) | `print < X × (1 − invalidation_confirm_buffer_bps)` ("Invalidation model") | `close_confirm_break.close_confirm_window_due` (the window); the legacy's `decide_support_lost(…, 0.5)` on a structural level is not followed |
 //!
-//! ③ is the legacy's closing judgement on the last continuous-session price
-//! (no trade prints during the KR call auction): its `MARKET` sell goes into
-//! the auction and fills at the close. A lot that holds nothing yet withdraws
-//! its working entry instead — the legacy reaped a pending entry whose frozen
-//! level broke at the close — which no order gate holds. The US has neither a
-//! closing-auction window nor a rule for one in `STRATEGY.md`: ③ is KR only.
+//! ③ judges the last continuous-session price (no trade prints during the KR
+//! call auction): its `MARKET` sell goes into the auction and fills at the
+//! close. A lot that holds nothing yet withdraws its working entry instead,
+//! which no order gate holds. In the US an X-model lot is judged once, at its
+//! judgement instant ("Invalidation model").
 //!
 //! ①'s observation is a closed trigger bar, not the legacy's 5-second KIS
 //! poll: the runner has no polls, and `below_streak` already counts closes for
