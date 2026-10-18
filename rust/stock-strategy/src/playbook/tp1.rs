@@ -185,11 +185,14 @@ pub enum Tp1Mark {
     /// price is at or under it already (a raise never goes at or over the price) — so the whole
     /// lot is sold as the take-profit the touch earned (`PM_TP1_LINE_SELL`).
     LineSell,
+    /// G2 safety audit 2 LOW ⑥: the TP1 line's sale ended with the lot still holding shares —
+    /// asked again (`PM_TP1_LINE_SELL_RETRY`, the day lot's own word).
+    LineSellRetry,
 }
 
 impl Tp1Mark {
     /// Every record.
-    pub const ALL: [Tp1Mark; 9] = [
+    pub const ALL: [Tp1Mark; 10] = [
         Tp1Mark::Set,
         Tp1Mark::LineUnknown,
         Tp1Mark::GuardSet,
@@ -199,6 +202,7 @@ impl Tp1Mark {
         Tp1Mark::CoversLot,
         Tp1Mark::LineSet,
         Tp1Mark::LineSell,
+        Tp1Mark::LineSellRetry,
     ];
 
     /// The reason registry's code (owner `pm`).
@@ -214,6 +218,7 @@ impl Tp1Mark {
             Tp1Mark::CoversLot => "PM_TP1_GUARD_COVERS_LOT",
             Tp1Mark::LineSet => "PM_TP1_LINE_SET",
             Tp1Mark::LineSell => "PM_TP1_LINE_SELL",
+            Tp1Mark::LineSellRetry => "PM_TP1_LINE_SELL_RETRY",
         }
     }
 

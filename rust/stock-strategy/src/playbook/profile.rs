@@ -223,11 +223,14 @@ pub enum ProfileMark {
     /// A rebuy watch ended before its last session because a capital action could not be carried
     /// into it (`PM_REBUY_WATCH_ENDED`).
     RebuyWatchEnded,
+    /// A person cancelled a system take-profit sale: those sales wait until the next session
+    /// (lead decision 10-18, `PM_PERSON_CANCELLED_TAKE_PROFIT`).
+    PersonCancelledTakeProfit,
 }
 
 impl ProfileMark {
     /// Every record.
-    pub const ALL: [ProfileMark; 16] = [
+    pub const ALL: [ProfileMark; 17] = [
         ProfileMark::Set,
         ProfileMark::Promoted,
         ProfileMark::BandTouched,
@@ -244,6 +247,7 @@ impl ProfileMark {
         ProfileMark::Decided,
         ProfileMark::RebuyWatchRebased,
         ProfileMark::RebuyWatchEnded,
+        ProfileMark::PersonCancelledTakeProfit,
     ];
 
     /// The reason registry's code (owner `pm`).
@@ -266,6 +270,7 @@ impl ProfileMark {
             ProfileMark::Decided => "PM_PROFILE_DECIDED",
             ProfileMark::RebuyWatchRebased => "PM_REBUY_WATCH_REBASED",
             ProfileMark::RebuyWatchEnded => "PM_REBUY_WATCH_ENDED",
+            ProfileMark::PersonCancelledTakeProfit => "PM_PERSON_CANCELLED_TAKE_PROFIT",
         }
     }
 

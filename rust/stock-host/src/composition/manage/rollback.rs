@@ -63,6 +63,7 @@ fn new_codes() -> BTreeSet<&'static str> {
     let mut codes: BTreeSet<&'static str> = ProfileMark::ALL.iter().map(|m| m.code()).collect();
     codes.insert(Tp1Mark::LineSet.code());
     codes.insert(Tp1Mark::LineSell.code());
+    codes.insert(Tp1Mark::LineSellRetry.code());
     codes.insert(CancelReason::DayProfileWithdrawsLegs.code());
     for cause in [
         Cause::BandRejectTakeProfit,
@@ -79,7 +80,7 @@ fn is_new(cause: Cause) -> bool {
     matches!(
         cause,
         Cause::Profile(_)
-            | Cause::Tp1(Tp1Mark::LineSet | Tp1Mark::LineSell)
+            | Cause::Tp1(Tp1Mark::LineSet | Tp1Mark::LineSell | Tp1Mark::LineSellRetry)
             | Cause::BandRejectTakeProfit
             | Cause::BandUnclearHalf
             | Cause::DaySurgePart

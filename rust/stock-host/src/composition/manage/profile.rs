@@ -161,6 +161,81 @@ pub(super) struct ProfileMemory {
     /// ([`legs_withdrawal_due`]), then this clears.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) legs_due: bool,
+    /// Lead decision 10-18 (G2 safety recheck): a person cancelled one of the system's
+    /// take-profit sales (the TP1 line's, a band rejection's, the unclear half, the surge's
+    /// third) — none is sent again that session ([`person_hold_today`]); the stop and the
+    /// protective sales are untouched; the next session judges again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) person_hold: Option<PersonHold>,
+}
+
+/// A person's cancel of a system take-profit sale ([`ProfileMemory::person_hold`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PersonHold {
+    /// The cancelled sale's cause code.
+    pub(super) cause: String,
+    /// The market-local session it was cancelled in, `YYYYMMDD`.
+    pub(super) session: i64,
+    /// The person's command.
+    pub(super) command_id: String,
+    /// When, UTC ns.
+    pub(super) at_ns: i64,
+}
+
+/// The sales a person's cancel holds for the session ([`ProfileMemory::person_hold`]).
+pub(super) const fn person_holds(cause: Cause) -> bool {
+    matches!(
+        cause,
+        Cause::Tp1(stock_strategy::playbook::tp1::Tp1Mark::LineSell)
+            | Cause::BandRejectTakeProfit
+            | Cause::BandUnclearHalf
+            | Cause::DaySurgePart
+    )
+}
+
+/// Whether a person's cancel holds `lot`'s system take-profit sales now: cancelled in the
+/// market-local session of `now`.
+pub(super) fn person_hold_today(lot: &ManagedLot, now: i64) -> bool {
+    let today = day_of(local_datetime(now, market_tz(lot.market())).date_naive());
+    lot.memory
+        .profile
+        .as_ref()
+        .and_then(|profile| profile.person_hold.as_ref())
+        .is_some_and(|hold| hold.session == today)
+}
+
+/// Lead decision 10-18: a person's cancel of `lot`'s system take-profit sale of `cause` holds
+/// those sales for the session — noted once, recorded (`PM_PERSON_CANCELLED_TAKE_PROFIT`).
+pub(super) fn note_person_cancel(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    (cause, command_id): (Cause, &str),
+    now: i64,
+) {
+    if !person_holds(cause) {
+        return;
+    }
+    let session = day_of(local_datetime(now, market_tz(lot.market())).date_naive());
+    let Some(profile) = lot.memory.profile.as_mut() else {
+        return;
+    };
+    profile.person_hold = Some(PersonHold {
+        cause: cause.code().to_owned(),
+        session,
+        command_id: command_id.to_owned(),
+        at_ns: now,
+    });
+    record(
+        work,
+        lot,
+        ProfileMark::PersonCancelledTakeProfit,
+        format!(
+            "a person cancelled the {} sale ({command_id}): the system's take-profit sales wait \
+             until the next session ({session} held); the stop and the protective sales stand",
+            cause.code()
+        ),
+    );
 }
 
 impl ProfileMemory {
@@ -480,16 +555,27 @@ pub(super) enum WatchCarry {
 /// carried, or an action of no stated factor inside the watch, ends it (a split left uncarried
 /// would let an entry at half the exit pass as under it, a consolidation would hold every
 /// entry to the end).
+///
+/// `applied`: the actions the lot's position took while it was open (`PositionState::rebases`,
+/// id → revision) — the open lot's memory moved the watch then (`ManageMemory::rebased`), so
+/// one of them at or under that revision is never applied again (G2 safety recheck MED, lead
+/// 10-18: a 1:2 split twice is a quarter); a broker-derived one (`<id>:BROKER_QTY`) covers its
+/// unresolved action.
 pub(super) fn carry_watch(
     watch: &RebuyWatch,
     actions: &crate::execution::share_actions::ShareActions,
+    applied: &std::collections::BTreeMap<String, u32>,
     now: i64,
 ) -> WatchCarry {
     let inside = |boundary: i64| boundary > watch.armed_at_ns && boundary <= now;
     let mut carried = watch.clone();
     let mut notes = Vec::new();
     for action in &actions.known {
-        if !inside(action.share.boundary_ns) {
+        if !inside(action.share.boundary_ns)
+            || applied
+                .get(&action.identity)
+                .is_some_and(|revision| *revision >= action.revision)
+        {
             continue;
         }
         let factor = action.share.factor;
@@ -562,11 +648,10 @@ pub(super) fn carry_watch(
         );
         carried = moved;
     }
-    if let Some(pending) = actions
-        .unresolved
-        .iter()
-        .find(|pending| inside(pending.boundary_ns))
-    {
+    if let Some(pending) = actions.unresolved.iter().find(|pending| {
+        inside(pending.boundary_ns)
+            && !applied.contains_key(&format!("{}{}", pending.identity, super::BROKER_QTY_SUFFIX))
+    }) {
         return WatchCarry::Ended(format!(
             "{} ({}) states no factor ({}): the watch's prices cannot be carried",
             pending.identity, pending.date, pending.status
@@ -600,7 +685,13 @@ pub(super) fn rebuy_across_actions(
     let Some(watch) = lot.memory.rebuy.clone() else {
         return;
     };
-    match carry_watch(&watch, actions, now) {
+    let applied: std::collections::BTreeMap<String, u32> = lot
+        .state
+        .rebases()
+        .iter()
+        .map(|rebase| (rebase.action_id.clone(), rebase.revision))
+        .collect();
+    match carry_watch(&watch, actions, &applied, now) {
         WatchCarry::Same => {}
         WatchCarry::Moved(moved, notes) => {
             lot.memory.rebuy = Some(*moved);
@@ -620,6 +711,36 @@ pub(super) fn rebuy_across_actions(
                 format!("the rebuy watch ends: {why}"),
             );
         }
+    }
+}
+
+/// G2 safety recheck MED (lead 10-18): an open lot's memory moved `watch` by the capital action
+/// `id` at `revision` with `factor` (`ManageMemory::rebased` — the lot's own bars are on the
+/// new basis from the action, `lot_lane`): noted on the watch, so the closed lot's carry never
+/// applies it again ([`carry_watch`]), and its closes counted from `boundary_ns` (the action's
+/// market-local midnight, as the carry's) — one basis however the watch was moved.
+pub(super) fn note_watch_action(
+    watch: &mut RebuyWatch,
+    (id, revision): (&str, u32),
+    factor: stock_position::QtyFactor,
+    boundary_ns: Option<i64>,
+) {
+    let entry = WatchAction {
+        id: id.to_owned(),
+        revision,
+        num: factor.num(),
+        den: factor.den(),
+    };
+    match watch.actions.iter_mut().find(|kept| kept.id == id) {
+        Some(kept) => *kept = entry,
+        None => watch.actions.push(entry),
+    }
+    if let Some(boundary) = boundary_ns {
+        watch.basis_from_ns = Some(
+            watch
+                .basis_from_ns
+                .map_or(boundary, |from| from.max(boundary)),
+        );
     }
 }
 
@@ -757,6 +878,7 @@ pub(super) fn observe_profile(
             undecided,
             decided_at_ns: None,
             legs_due: false,
+            person_hold: None,
         });
         record(
             work,
@@ -1916,7 +2038,8 @@ mod tests {
             known: vec![known("A:2026-10-19:SHARE", 1, 5_000, 2, 1)],
             unresolved: Vec::new(),
         };
-        let WatchCarry::Moved(halved, notes) = carry_watch(&watch(), &split, 9_000) else {
+        let none = std::collections::BTreeMap::new();
+        let WatchCarry::Moved(halved, notes) = carry_watch(&watch(), &split, &none, 9_000) else {
             panic!("carried");
         };
         assert_eq!(
@@ -1932,23 +2055,29 @@ mod tests {
         assert_eq!(halved.actions.len(), 1);
         assert!(notes[0].contains("exit 10800 -> 5400"), "{notes:?}");
         assert_eq!(
-            carry_watch(&halved, &split, 9_500),
+            carry_watch(&halved, &split, &none, 9_500),
             WatchCarry::Same,
             "once"
         );
         // Not inside the watch: before it was left, after now.
-        assert_eq!(carry_watch(&watch(), &split, 4_999), WatchCarry::Same);
+        assert_eq!(
+            carry_watch(&watch(), &split, &none, 4_999),
+            WatchCarry::Same
+        );
         let before = ShareActions {
             known: vec![known("B:2026-10-01:SHARE", 1, 900, 2, 1)],
             unresolved: Vec::new(),
         };
-        assert_eq!(carry_watch(&watch(), &before, 9_000), WatchCarry::Same);
+        assert_eq!(
+            carry_watch(&watch(), &before, &none, 9_000),
+            WatchCarry::Same
+        );
 
         let merge = ShareActions {
             known: vec![known("C:2026-10-19:SHARE", 1, 5_000, 1, 5)],
             unresolved: Vec::new(),
         };
-        let WatchCarry::Moved(five, _) = carry_watch(&watch(), &merge, 9_000) else {
+        let WatchCarry::Moved(five, _) = carry_watch(&watch(), &merge, &none, 9_000) else {
             panic!("carried");
         };
         assert_eq!((five.exit_price, five.floor), (p(54_000), Some(p(47_500))));
@@ -1958,7 +2087,7 @@ mod tests {
             known: vec![known("A:2026-10-19:SHARE", 2, 5_000, 4, 1)],
             unresolved: Vec::new(),
         };
-        let WatchCarry::Moved(quarter, _) = carry_watch(&halved, &corrected, 9_600) else {
+        let WatchCarry::Moved(quarter, _) = carry_watch(&halved, &corrected, &none, 9_600) else {
             panic!("corrected");
         };
         assert_eq!(quarter.exit_price, p(2_700));
@@ -1977,10 +2106,53 @@ mod tests {
                 rows: Vec::new(),
             }],
         };
-        let WatchCarry::Ended(why) = carry_watch(&watch(), &unknown, 9_000) else {
+        let WatchCarry::Ended(why) = carry_watch(&watch(), &unknown, &none, 9_000) else {
             panic!("ended");
         };
         assert!(why.contains("states no factor"), "{why}");
+
+        // G2 safety recheck MED: open → the split → closed → the next tick. The open lot's
+        // memory moved the watch and noted the action; the position took it — neither a
+        // second halving by the note nor by the position's rebase.
+        let open_moved = {
+            let step = stock_position::QtyFactor::new(2, 1).expect("factor");
+            let opt = |price: Price| {
+                step.price(price, stock_domain::numeric::RoundMode::Nearest)
+                    .ok()
+            };
+            let mut moved = watch().rebased(&opt).expect("moved");
+            note_watch_action(&mut moved, ("A:2026-10-19:SHARE", 1), step, Some(5_000));
+            moved
+        };
+        assert_eq!(open_moved.exit_price, p(5_400));
+        assert_eq!(
+            open_moved.basis_from_ns,
+            Some(5_000),
+            "one basis, as the carry's"
+        );
+        assert_eq!(
+            carry_watch(&open_moved, &split, &none, 9_000),
+            WatchCarry::Same,
+            "the note: no second halving"
+        );
+        let taken = std::collections::BTreeMap::from([("A:2026-10-19:SHARE".to_owned(), 1)]);
+        let WatchCarry::Moved(unnoted, _) = carry_watch(&watch(), &split, &none, 9_000) else {
+            panic!("carried");
+        };
+        let mut stripped = (*unnoted).clone();
+        stripped.actions.clear();
+        assert_eq!(
+            carry_watch(&stripped, &split, &taken, 9_000),
+            WatchCarry::Same,
+            "the position's rebase: no second halving"
+        );
+        let derived =
+            std::collections::BTreeMap::from([("D:2026-10-19:SHARE:BROKER_QTY".to_owned(), 0)]);
+        assert_eq!(
+            carry_watch(&watch(), &unknown, &derived, 9_000),
+            WatchCarry::Same,
+            "a broker-derived rebase covers its unresolved action"
+        );
     }
 
     /// G2 safety audit 2 MED 2: a capital action moves every price the profile memories hold —

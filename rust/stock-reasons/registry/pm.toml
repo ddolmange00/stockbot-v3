@@ -645,6 +645,23 @@ measure = ["pm_events", "exit_attribution"]
 args = { detail = "text?" }
 
 [[reason]]
+code = "PM_TP1_LINE_SELL_RETRY"
+ko = "단타 TP1 선 전량 매도가 체결 없이(또는 일부만) 끝남 — 남은 물량으로 다시 판단(선 올림 또는 다시 매도)"
+kind = "record"
+severity = "notice"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
+code = "PM_PERSON_CANCELLED_TAKE_PROFIT"
+ko = "사람이 시스템 익절 매도를 취소함 — 그 세션 동안 시스템 익절 매도를 다시 내지 않음(손절·보호 매도는 그대로)"
+detail = "다음 세션에 조건이 여전하면 다시 판단한다"
+kind = "record"
+severity = "notice"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
 code = "PM_RAISE_AT_OR_OVER_PRICE"
 ko = "손절 올림 보류 — 올릴 선이 현재가 이상"
 detail = "손절은 현재가(최근 체결가 또는 판단 봉 종가) 이상으로 올리지 않는다. 다음 판단에서 다시 본다"
