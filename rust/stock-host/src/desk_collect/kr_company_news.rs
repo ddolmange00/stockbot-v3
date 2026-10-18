@@ -15,9 +15,15 @@
 //!   `stock_analysis::statements::kr::corp_codes`). A ticker without either is a `FAILED:NO_NAME`
 //!   read and Naver is not asked — never another name: the relevance rule is tuned on that name. A
 //!   preferred share has no corp code of its own until the issuer link (KR map §0) is ported.
-//! * The search: [`fetch_naver_items`] (`display=100`, newest first — the desk's Naver read; the
-//!   keys by name from `--producer-env-file`, no value printed). Every item with a dated `pubDate`
-//!   is kept raw; the relevance and date rules are the analysis builder's.
+//! * The search: [`fetch_naver_page`] (`display=100`, newest first — the desk's Naver read; the
+//!   keys by name from `--producer-env-file`, no value printed), paged (`start` 1, 101, … at most
+//!   [`MAX_PAGES`]) until an item is older than the days the read covers (the
+//!   `stock_analysis::story_inputs::NEWS_MAX_GAP_DAYS` days before the read day) or a page comes
+//!   back short (G2-T4 2026-10-19 MED 3: one page of 100 left a large company's earlier days
+//!   under-counted, read as covered). A search stopped before that (`--max-calls`, the deadline,
+//!   the pages, a later page failing) states what it covered: the read's `window_from` = the day
+//!   after its oldest listed item — a day partly listed is never counted. Every item with a dated
+//!   `pubDate` is kept raw; the relevance and date rules are the readers'.
 //! * The ticker resolves through the KR symbol master at the read; an unresolved one is a
 //!   `FAILED:UNRESOLVED` read and Naver is not asked.
 //! * One request every [`SPACING`]; none past `--deadline-ns` or past `--max-calls`; a commit every
@@ -37,11 +43,13 @@ use stock_analysis::compute::CommitReport;
 use stock_stream::public_http::PublicHttp;
 
 use super::PublicJson;
-use super::kr_market_news::{fetch_naver_items, item_date, item_url, text_of};
+use super::kr_market_news::{fetch_naver_page, item_date, item_url, text_of};
 use super::producer::ProducerKeys;
 
 /// Items asked per search (`fetch_naver_news(display=100)`).
 pub const DISPLAY: usize = 100;
+/// Pages of one search at most (Naver's `start` ≤ 1000 at [`DISPLAY`]).
+pub const MAX_PAGES: usize = 10;
 /// One request start per this.
 pub const SPACING: Duration = Duration::from_millis(120);
 /// Tickers read between commits.
@@ -212,23 +220,63 @@ pub async fn run<H: PublicJson>(
             ));
             continue;
         };
-        if run.calls > 0 {
-            tokio::time::sleep(SPACING).await;
+        // The first day the read covers (module doc), Seoul midnight.
+        let window_ns = seoul_midnight_ns(
+            today
+                - chrono::Duration::days(i64::from(
+                    stock_analysis::story_inputs::NEWS_MAX_GAP_DAYS,
+                )),
+        );
+        let mut items: Vec<serde_json::Map<String, Value>> = Vec::new();
+        let mut complete = false;
+        let mut first_failure: Option<String> = None;
+        let mut later_failure: Option<String> = None;
+        for page in 0..MAX_PAGES {
+            if page > 0 && (run.calls >= max_calls || deadline_ns.is_some_and(|d| now_ns() >= d)) {
+                break;
+            }
+            if run.calls > 0 {
+                tokio::time::sleep(SPACING).await;
+            }
+            run.calls += 1;
+            match fetch_naver_page(http, name, keys, DISPLAY, 1 + page * DISPLAY).await {
+                Ok(listed) => {
+                    let short = listed.len() < DISPLAY;
+                    let oldest = listed.iter().filter_map(item_ns).min();
+                    items.extend(listed);
+                    if short || oldest.is_some_and(|ns| ns < window_ns) {
+                        complete = true;
+                        break;
+                    }
+                }
+                Err(why) if page == 0 => {
+                    first_failure = Some(why);
+                    break;
+                }
+                Err(why) => {
+                    later_failure = Some(why);
+                    break;
+                }
+            }
         }
-        run.calls += 1;
-        let answer = fetch_naver_items(http, name, keys, DISPLAY).await;
         let received = now_ns();
+        if let Some(why) = &later_failure {
+            *run.failed.entry(failed_status(why)).or_default() += 1;
+        }
+        let answer = match first_failure {
+            Some(why) => Err(why),
+            None => Ok(items),
+        };
         match answer {
             Ok(items) => {
                 let mut kept = 0_i64;
+                let mut keys_seen: BTreeSet<String> = BTreeSet::new();
+                let mut oldest_ns: Option<i64> = None;
                 for item in &items {
-                    let Some(date) = item_date(item) else {
+                    let Some(published_ns) = item_ns(item) else {
                         continue;
                     };
-                    let Some(published_ns) = date.utc_micros().checked_mul(1_000) else {
-                        continue;
-                    };
-                    pending.push(naver_item(
+                    let row = naver_item(
                         ticker,
                         &instrument,
                         name,
@@ -239,8 +287,12 @@ pub async fn run<H: PublicJson>(
                         &item_url(item),
                         received,
                         collected_ns,
-                    ));
-                    kept += 1;
+                    );
+                    oldest_ns = Some(oldest_ns.map_or(published_ns, |o| o.min(published_ns)));
+                    if keys_seen.insert(row.item_key.clone()) {
+                        kept += 1;
+                    }
+                    pending.push(row);
                 }
                 run.items += usize::try_from(kept).unwrap_or_default();
                 let status = if kept > 0 { OK } else { EMPTY };
@@ -249,7 +301,7 @@ pub async fn run<H: PublicJson>(
                 } else {
                     run.empty += 1;
                 }
-                pending.push(naver_read_row(
+                let mut read = naver_read_row(
                     ticker,
                     Some(&instrument),
                     Some(name),
@@ -258,7 +310,14 @@ pub async fn run<H: PublicJson>(
                     status,
                     received,
                     collected_ns,
-                ));
+                );
+                if !complete {
+                    // What the stopped search covered: the days after its oldest listed item.
+                    let from =
+                        oldest_ns.map_or(today, |ns| seoul_day(ns) + chrono::Duration::days(1));
+                    read.window_from = Some(stock_analysis::time::date32(from.min(today)));
+                }
+                pending.push(read);
             }
             Err(why) => {
                 let status = failed_status(&why);
@@ -306,6 +365,31 @@ fn symbols_of(text: &str) -> Vec<String> {
 
 fn now_ns() -> i64 {
     chrono::Utc::now().timestamp_nanos_opt().unwrap_or(i64::MAX)
+}
+
+/// Seoul's offset (+09:00 without daylight saving since 1988).
+fn seoul() -> chrono::FixedOffset {
+    chrono::FixedOffset::east_opt(9 * 3600).expect("+09:00 is a valid offset")
+}
+
+/// The Seoul day of the UTC instant `ns`.
+fn seoul_day(ns: i64) -> NaiveDate {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(ns)
+        .with_timezone(&seoul())
+        .date_naive()
+}
+
+/// Seoul midnight of `day`, UTC ns.
+fn seoul_midnight_ns(day: NaiveDate) -> i64 {
+    day.and_hms_opt(0, 0, 0)
+        .and_then(|t| t.and_local_timezone(seoul()).single())
+        .and_then(|t| t.timestamp_nanos_opt())
+        .unwrap_or(i64::MIN)
+}
+
+/// An item's publication instant (UTC ns) when its `pubDate` is dated ([`item_date`]).
+fn item_ns(item: &serde_json::Map<String, Value>) -> Option<i64> {
+    item_date(item)?.utc_micros().checked_mul(1_000)
 }
 
 /// `stock-surface kr-company-news` (module doc): exit 0 = done (a `--max-calls` or deadline stop
@@ -582,6 +666,104 @@ mod tests {
                 unknown[0].instrument_id.as_deref()
             ),
             (Some(UNRESOLVED), None)
+        );
+    }
+
+    /// One page of `n` items of `day` (`"Wed, 14 Oct 2026"`), each its own link.
+    fn page(day: &str, n: usize, tag: &str) -> Value {
+        let items: Vec<Value> = (0..n)
+            .map(|k| {
+                serde_json::json!({
+                    "title": format!("삼성전자 {tag}{k}"),
+                    "description": "",
+                    "link": format!("https://n.example/{tag}{k}"),
+                    "pubDate": format!("{day} {:02}:{:02}:00 +0900", 23 - k / 60, 59 - k % 60),
+                })
+            })
+            .collect();
+        serde_json::json!({ "items": items })
+    }
+
+    /// A large company's search pages until an item is older than the days the read covers (the
+    /// three before it); stopped before that (`--max-calls`), the read states what it covered —
+    /// the days after its oldest listed item (G2-T4 MED 3).
+    #[tokio::test]
+    async fn a_search_pages_until_it_reaches_before_the_days_it_covers() {
+        let mut http = FakeHttp::default();
+        http.by_query.insert(
+            format!("{NAVER_NEWS_URL}?query=삼성전자"),
+            Ok(page("Wed, 14 Oct 2026", DISPLAY, "a")),
+        );
+        http.by_query.insert(
+            format!("{NAVER_NEWS_URL}?start=101"),
+            Ok(page("Tue, 13 Oct 2026", DISPLAY, "b")),
+        );
+        http.by_query.insert(
+            format!("{NAVER_NEWS_URL}?start=201"),
+            Ok(page("Sun, 11 Oct 2026", DISPLAY, "c")),
+        );
+        let names = HashMap::from([("005930".to_owned(), "삼성전자".to_owned())]);
+        let plan: Vec<String> = vec!["005930".to_owned()];
+        let resolve = |ticker: &str, _at: i64| Ok::<_, String>(format!("KR-{ticker}"));
+        let months = ["2026-10".to_owned()];
+        let read_of = |lake: &Path| {
+            news::read_instrument(lake, KR, "005930", &months)
+                .expect("rows")
+                .into_iter()
+                .find(|r| r.is_read())
+                .expect("a read")
+        };
+
+        let whole = scratch_dir("kr-company-news-pages");
+        let done = run(
+            &http,
+            &whole,
+            ("id", "secret"),
+            &plan,
+            &names,
+            resolve,
+            10,
+            None,
+            day("2026-10-15"),
+            7,
+            || 1_792_030_000_000_000_000,
+        )
+        .await
+        .expect("a run");
+        assert_eq!((done.calls, done.items), (3, 3 * DISPLAY));
+        let read = read_of(&whole);
+        assert_eq!(read.items, Some(i64::try_from(3 * DISPLAY).expect("count")));
+        assert_eq!(read.window_from, None, "the three days are listed whole");
+
+        let stopped = scratch_dir("kr-company-news-stopped");
+        let done = run(
+            &http,
+            &stopped,
+            ("id", "secret"),
+            &plan,
+            &names,
+            resolve,
+            2,
+            None,
+            day("2026-10-15"),
+            7,
+            || 1_792_030_000_000_000_000,
+        )
+        .await
+        .expect("a run");
+        assert_eq!(done.calls, 2);
+        let read = read_of(&stopped);
+        assert_eq!(
+            read.window_from,
+            Some(stock_analysis::time::date32(day("2026-10-14"))),
+            "the 13th is partly listed: only the 14th is covered"
+        );
+        let calls = http.calls.lock().expect("calls").clone();
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.contains("?start&query&display&sort")),
+            "{calls:?}"
         );
     }
 }

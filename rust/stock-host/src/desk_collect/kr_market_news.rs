@@ -165,15 +165,36 @@ pub fn item_url(item: &serde_json::Map<String, Value>) -> String {
 pub async fn fetch_naver_items<H: PublicJson>(
     http: &H,
     query: &str,
-    (client_id, client_secret): (&str, &str),
+    keys: (&str, &str),
     display: usize,
 ) -> Result<Vec<serde_json::Map<String, Value>>, String> {
+    fetch_naver_page(http, query, keys, display, 1).await
+}
+
+/// [`fetch_naver_items`] from result `start` (1-based, Naver's `start` ≤ 1000; `1` asks no
+/// `start`, the request [`fetch_naver_items`] makes) — the next page of a newest-first search.
+///
+/// # Errors
+///
+/// As [`fetch_naver_items`].
+pub async fn fetch_naver_page<H: PublicJson>(
+    http: &H,
+    query: &str,
+    (client_id, client_secret): (&str, &str),
+    display: usize,
+    start: usize,
+) -> Result<Vec<serde_json::Map<String, Value>>, String> {
     let display = display.clamp(1, 100).to_string();
-    let params = [
+    let start = start.clamp(1, 1000).to_string();
+    let mut params: Vec<(&str, &str)> = Vec::with_capacity(4);
+    if start != "1" {
+        params.push(("start", start.as_str()));
+    }
+    params.extend([
         ("query", query),
         ("display", display.as_str()),
         ("sort", "date"),
-    ];
+    ]);
     let headers = [
         ("X-Naver-Client-Id", client_id),
         ("X-Naver-Client-Secret", client_secret),
