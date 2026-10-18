@@ -16,6 +16,28 @@
 //! | `stops[]` | `STRUCTURE` (the lot's stop, the shares the guard does not hold) and `TP1_HALF` (the guard's line and shares), each with its `near_stop` price — the line the desk's near-stop alert compares the bid with |
 //! | `bid` | the collector's best bid with its instant, held to the deployment's quote tolerance as the runner's gates hold theirs — the band is compared with it here (`estimate: true`: the runner compares its own bid at its own clock call) |
 //!
+//! # A person's whole-lot sale: `REDUCE` 100 % against `EXIT` (lead T2.6 follow-up item 5)
+//!
+//! Management never reads the command's kind: it reads the quantity the runtime handed on
+//! (`protect_cause`, the exit table's `x9f` / `x9p`) — at or over the lot's shares at that moment
+//! it is the full protective sale (`HUMAN_PROTECT`), under them a partial one (`HUMAN_REDUCE`).
+//! Both go as the person's `LIMIT` at their price, through the same one-sell slot (a resting
+//! take-profit cancelled first), as a protective exit at preflight. Where they part:
+//!
+//! * **`EXIT`** — the runtime takes the lot's shares when it evaluates the command
+//!   (`stock_runtime::human`): always the whole lot then, whatever filled since the person
+//!   pressed; the desk sends no quantity.
+//! * **`REDUCE` of 100 %** — the shares are fixed earlier: by the person, or at the door from
+//!   the sellable shares (the lot less the sells of ours that hold shares — a resting
+//!   take-profit's included, so a take-profit holding the whole lot leaves 0 and the door refuses
+//!   `QTY_ZERO_AT_BASIS`). At evaluation: still the lot's whole quantity → the same full sale as
+//!   `EXIT`; the lot grew meanwhile (an add filled) → only those shares (a partial sale); it
+//!   shrank (a take-profit or guard sale filled) → the runtime refuses it (a reduce is bounded by
+//!   the current lot) and the person sends it again.
+//!
+//! So "sell everything" is `EXIT`; `REDUCE` is for a stated part. The model's `sell_all` sentence
+//! says so for the desk.
+//!
 //! The reasons are registered (`desk` owner): `DESK_TP_RESTS` (its order works), `DESK_TP_SLOT_TAKEN`
 //! (another sell of ours holds the slot), `DESK_TP_BID_UNKNOWN`, `DESK_TP_NEAR_STOP`,
 //! `DESK_TP_UNDER_BAND`, `DESK_TP_IN_BAND` (the runner places it at its next clock call; a gate
@@ -590,6 +612,8 @@ pub fn read(config: &RuntimeConfig, pairs: &[(String, String)], now_us: i64) -> 
         )),
         "runtime_source": {"kind": "RUNTIME", "status": status, "blank_reason": why},
         "rule": "매도 주문은 계좌 · 종목마다 한 번에 하나 — 익절 주문은 익절선 − TP_ARM 위에서만 걸고, 손절선 + NEAR_STOP_DISARM 아래에서는 거둔다(주식은 브로커 쪽 백업 손절이 맡고 보호 매도가 우리 주문 뒤에 줄 서지 않음). 손절선에 닿으면 시스템의 보호 청산(시장가)이 걸린 매도를 먼저 취소하고 나간다",
+        "sell_all": "사람의 전량 매도 — 청산은 러너가 명령을 판단하는 순간의 로트 수량 전부를 판다(그 사이 체결이 늘거나 줄어도 그때 로트 전부, 수량을 보내지 않음). 줄이기 100 %는 수량이 먼저 정해진다: 사람이 적거나, 문 앞에서 그 순간의 매도 가능 수량(로트 − 우리 매도가 잡은 주식, 걸린 익절 주문 몫도 빠짐 — 익절 주문이 로트 전부를 잡고 있으면 0주라 거부)으로. 러너가 판단할 때 그 수가 로트 전부면 청산과 같고, 그 사이 로트가 늘었으면 그 수만큼만, 줄었으면 거부된다. 둘 다 사람의 지정가 · 같은 매도 자리(걸린 익절 주문을 먼저 취소) — 전부 팔기는 청산, 일부는 줄이기",
+
         "slots": slots,
         "slots_blank_reason": slots_blank,
         "row_defects": defects.iter().map(|d| json!({"table": d.table, "key": d.key, "reason": d.reason})).collect::<Vec<_>>(),
