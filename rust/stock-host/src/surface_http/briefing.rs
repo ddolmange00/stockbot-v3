@@ -1253,7 +1253,9 @@ fn reason_section_block(block: &mut Value, section: Option<&Section>, name: &str
     });
 }
 
-/// `external` (J) — research only; producer disclaimers and statuses verbatim.
+/// `external` (J) — research only; producer disclaimers and statuses verbatim. No
+/// `tokenized_markets` block since the Bybit reads went (2026-10-18, Bybit's terms of service
+/// §6.3(k); `desk_collect` module doc): it had no other source.
 fn external(view: &View<'_>, interp: Option<&Section>) -> Value {
     let (night, night_state) = view.state("kr_night_live");
     let mut night_products = json!({
@@ -1262,27 +1264,6 @@ fn external(view: &View<'_>, interp: Option<&Section>) -> Value {
         "tokenized": field(night, "tokenized"),
     });
     reason_section_block(&mut night_products, night, "kr_night_live");
-
-    let (tokenized, tokenized_state) = view.state("tokenized_markets");
-    let rows = rows_of(tokenized, "rows");
-    let kr_underlying: Vec<Value> = rows
-        .iter()
-        .filter(|row| row.get("underlying_market").and_then(Value::as_str) == Some("KR"))
-        .map(|row| passthrough(Value::Object((*row).clone())))
-        .collect();
-    let backed_spot: Vec<Value> = rows
-        .iter()
-        .filter(|row| row.get("source_type").and_then(Value::as_str) == Some("BYBIT_XSTOCK_SPOT"))
-        .map(|row| passthrough(Value::Object((*row).clone())))
-        .collect();
-    let mut tokenized_markets = json!({
-        "state": tokenized_state,
-        "source": field(tokenized, "source"),
-        "counts": field(tokenized, "counts"),
-        "kr_underlying": kr_underlying,
-        "backed_spot": backed_spot,
-    });
-    reason_section_block(&mut tokenized_markets, tokenized, "tokenized_markets");
 
     let (consensus, consensus_state) = view.state("external_position_consensus");
     let mut position_consensus = json!({
@@ -1378,7 +1359,6 @@ fn external(view: &View<'_>, interp: Option<&Section>) -> Value {
         // one observation mark reads this, instead of a sentence the screen wrote itself.
         "authority": stock_domain::data_role::DataAuthority::ContextOnly.code(),
         "night_products": night_products,
-        "tokenized_markets": tokenized_markets,
         "position_consensus": position_consensus,
         "context_signals": context_signals,
         "products_ai": products_ai,

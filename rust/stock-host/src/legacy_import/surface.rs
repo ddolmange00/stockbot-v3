@@ -43,8 +43,7 @@
 //!   estimate count, retired with `kr_earnings_calendar.v2` (lead 6e 2026-10-14).
 //! * `watchlist_news` — its rows whole (≈120 KB) and its head, for
 //!   `ui.watchlist.v1`.
-//! * `tokenized_markets.rows` — only KR-underlying and backed-spot rows, with
-//!   the total count; `external_position_consensus.rows` without
+//! * `external_position_consensus.rows` without
 //!   `top_positions`/`recent_trades`, and the symbol lists as counts;
 //!   `external_context_features.rows` reduced to the score columns;
 //!   `auto.lanes` as per-lane item counts (the 13 MB `details` is skipped);
@@ -285,24 +284,6 @@ pub const WATCHLIST_ROW_KEYS: &[&str] = &[
     "change_pct",
 ];
 
-/// The tokenized-product columns kept (`ui.briefing.v1.external`).
-pub const TOKENIZED_ROW_KEYS: &[&str] = &[
-    "source_type",
-    "symbol",
-    "display_name",
-    "product_kind",
-    "shareholder_rights",
-    "underlying_market",
-    "last_price",
-    "mark_price",
-    "underlying_equivalent_price",
-    "change_24h_pct",
-    "quote_coin",
-    "status",
-    "fetched_at_utc",
-    "disclaimer",
-];
-
 /// The external-context columns kept (`ui.briefing.v1.external.context_signals`).
 pub const CONTEXT_ROW_KEYS: &[&str] = &[
     "symbol",
@@ -332,9 +313,6 @@ enum Take {
     PickMap(&'static [&'static str]),
     /// An array of objects without the listed keys.
     Without(&'static [&'static str]),
-    /// `tokenized_markets.rows`: only `underlying_market == "KR"` or
-    /// `source_type == "BYBIT_XSTOCK_SPOT"` rows, picked; all rows counted.
-    TokenizedRows,
     /// `auto.lanes`: `{lane: {count, status}}`.
     LaneCounts,
     /// `market_briefs.kinds`: `{kind: {status, item_count, last_successful_at, last_successful_session_date}}`.
@@ -367,8 +345,7 @@ enum RowKind {
 }
 
 use Take::{
-    BriefKinds, Count, CountObjects, LaneCounts, Ownership, Pick, PickMap, TokenizedRows,
-    Value as Whole, Without,
+    BriefKinds, Count, CountObjects, LaneCounts, Ownership, Pick, PickMap, Value as Whole, Without,
 };
 
 fn spec(name: &str) -> Spec {
@@ -487,16 +464,6 @@ fn spec(name: &str) -> Spec {
                 ("symbol_count", Whole),
                 ("failed_symbols", Count),
                 ("rows", Whole),
-            ],
-            None,
-        ),
-        "tokenized_markets" => (
-            false,
-            &[
-                ("schema", Whole),
-                ("source", Whole),
-                ("counts", Whole),
-                ("rows", TokenizedRows),
             ],
             None,
         ),
@@ -783,7 +750,6 @@ impl<'de> DeserializeSeed<'de> for TakeSeed {
                 .deserialize_any(PickMapVisitor(keys))
                 .map(|value| value.map_or(Taken::Absent, Taken::Value)),
             Without(keys) => deserializer.deserialize_any(RowListVisitor(RowFilter::Without(keys))),
-            TokenizedRows => deserializer.deserialize_any(RowListVisitor(RowFilter::Tokenized)),
             LaneCounts => deserializer
                 .deserialize_any(NamedBlocksVisitor(BlockKind::Lane))
                 .map(|value| value.map_or(Taken::Absent, Taken::Value)),
@@ -845,7 +811,6 @@ impl<'de> Visitor<'de> for CountObjectsVisitor {
 enum RowFilter {
     Pick(&'static [&'static str]),
     Without(&'static [&'static str]),
-    Tokenized,
 }
 
 /// An array of rows reduced by a [`RowFilter`]; non-object elements are dropped
@@ -866,21 +831,10 @@ impl<'de> Visitor<'de> for RowListVisitor {
             let row = match self.0 {
                 RowFilter::Pick(keys) => seq.next_element_seed(ObjectSeed::Pick(keys))?,
                 RowFilter::Without(keys) => seq.next_element_seed(ObjectSeed::Without(keys))?,
-                RowFilter::Tokenized => {
-                    seq.next_element_seed(ObjectSeed::Pick(TOKENIZED_ROW_KEYS))?
-                }
             };
             let Some(row) = row else { break };
             total += 1;
             let Some(row) = row else { continue };
-            if matches!(self.0, RowFilter::Tokenized) {
-                let kr = row.get("underlying_market").and_then(Value::as_str) == Some("KR");
-                let spot =
-                    row.get("source_type").and_then(Value::as_str) == Some("BYBIT_XSTOCK_SPOT");
-                if !(kr || spot) {
-                    continue;
-                }
-            }
             kept.push(Value::Object(row));
         }
         Ok(Taken::Rows {
@@ -1463,13 +1417,8 @@ mod tests {
                                                      "last_successful_at": "2026-09-23T06:30:00+00:00",
                                                      "last_successful_session_date": "2026-09-23"}},
                               "errors": [{"file": "x", "error": "bad"}]},
-            "tokenized_markets": {"status": "OBSERVED", "rows": [
-                {"source_type": "BYBIT_TRADFI_PERP", "underlying_market": "KR", "symbol": "A", "extra": 1},
-                {"source_type": "BYBIT_TRADFI_PERP", "underlying_market": "US", "symbol": "B"},
-                {"source_type": "BYBIT_XSTOCK_SPOT", "underlying_market": null, "symbol": "C"},
-                "junk"]},
             "external_position_consensus": {"registered_symbols": ["a", "b", "c"], "unmapped_symbols": ["a"],
-                "unmapped_reasons": {"a": "NO"}, "rows": [{"symbol": "x", "top_positions": [1], "recent_trades": [2], "wallet_count": 2}]},
+                "unmapped_reasons": {"a": "NO"}, "rows": [{"symbol": "x", "top_positions": [1], "recent_trades": [2], "wallet_count": 2}, "junk"]},
             "stock_ownership_radar": {"status": "OBSERVED", "as_of": "2026-09-22", "registered_symbols": ["005930", "000660"],
                 "rows": [
                     {"symbol": "005930", "name": null, "market": "KR", "derivative_proxy": {"huge": [1, 2]},
@@ -1499,16 +1448,11 @@ mod tests {
         );
         assert_eq!(briefs.errors.object_rows, 1);
         assert_eq!(briefs.get("status"), Some(&json!("VALID")));
-        let tokenized = digest.section("tokenized_markets").unwrap();
-        assert_eq!(tokenized.counts["rows"], 4);
-        assert_eq!(
-            tokenized.fields["rows"],
-            json!([{"source_type": "BYBIT_TRADFI_PERP", "underlying_market": "KR", "symbol": "A"},
-                   {"source_type": "BYBIT_XSTOCK_SPOT", "underlying_market": null, "symbol": "C"}])
-        );
         let consensus = digest.section("external_position_consensus").unwrap();
         assert_eq!(consensus.counts["registered_symbols"], 3);
         assert_eq!(consensus.counts["unmapped_symbols"], 1);
+        // A non-object row is counted, not kept.
+        assert_eq!(consensus.counts["rows"], 2);
         assert_eq!(
             consensus.fields["rows"],
             json!([{"symbol": "x", "wallet_count": 2}])

@@ -34,7 +34,7 @@ use stock_stream::rest::{KisRest, RestConfig};
 use super::store::DeskStore;
 use super::{DeskContext, DeskError};
 
-/// The agent the keyless public reads send (Binance, Bybit, Hyperliquid, the feeds).
+/// The agent the keyless public reads send (Binance, Hyperliquid, the feeds).
 pub const PUBLIC_USER_AGENT: &str = "Mozilla/5.0";
 
 /// The arguments of one run.
