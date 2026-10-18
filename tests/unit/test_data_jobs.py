@@ -59,6 +59,7 @@ _JOB_IMPORTS = {
     ),
     "owner_requests": (),
     "krx_cap_backfill": ("stockbot_io.providers.kr.krx_daily", "stockbot_io.normalize.sessions"),
+    "kr_index_membership": ("stockbot_io.jobs.collect_kr_index_membership",),
     "data_completeness": (),
     "index_cache_revise": (
         "stockbot.markets.kr.market_context.krx_index_history",
