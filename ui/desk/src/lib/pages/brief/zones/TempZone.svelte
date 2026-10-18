@@ -1,14 +1,14 @@
 <script lang="ts">
   /**
-   * A 시장 — ui.index_strip.v1 항목(§14 12개)을 한 줄 호가판으로(2026-09-24 대표님 "한줄로 쭉") — 국장 묶음 | 미장 묶음을 나란히,
+   * A 시장 — ui.index_strip.v1 항목(§14 10개)을 한 줄 호가판으로(2026-09-24 대표님 "한줄로 쭉") — 국장 묶음 | 미장 묶음을 나란히,
    * 묶음 폭은 칸 수에 비례. 박스 없이 가는 세로선으로 종목을 나눈다. 어떤 폭에서도 한 줄 — 칸이 모자라면 줄 안에서만 가로로 민다
    * (세로로 쌓지 않는다 — 2026-09-24 대표님 "한줄로 펼치라는게 세로가 아니잖아").
-   * 현물 아래 파생(2026-09-24 대표님 "선물시세는 현물시세 밑에 들어가는게 맞다"): KOSPI ← KOSPI200 야간선물·perp,
-   * S&P 500 ← ES=F, NASDAQ 100 ← NQ=F. 묶음 표에 없는 항목은 제 칸에 따로 선다(버리지 않는다).
+   * 현물 아래 파생(2026-09-24 대표님 "선물시세는 현물시세 밑에 들어가는게 맞다"): KOSPI ← KOSPI200 야간선물·perp
+   * (美 지수 선물 ES=F·NQ=F 는 2026-10-18 에 빠졌다 — 원천이 Yahoo 뿐, 약관이 자동 수집 금지). 묶음 표에 없는 항목은 제 칸에 따로 선다(버리지 않는다).
    * 시장 줄 끝의 게이지(누르면 마우스 옆 상세 팝오버) — 국장 = KOSPI 공포·탐욕(ui.market_context.v1 서버 산출 — 장중 실시간
    * `kr_mkt_fear_greed_kospi`, 실시간이 아직 없거나 멈춘 뒤면 더 늦은 거래일 종가 `…_daily`, market_context.ts fearGreedOf —
    * 2026-09-24 대표님 "실시간 공탐지수로 해야지 … 낮동안의 실시간으로도"), 그 아래 한 줄에 야간 심리(생산자
-   * KR_FEAR_GREED = 야간선물·perp·美 선물·VIX·GDR 합성, 누르면 P-08), 미장 = CNN 공포·탐욕(`us_mkt_fear_greed_cnn`). 나이·마감
+   * KR_FEAR_GREED = 야간선물·토큰화 perp·VIX 합성, 누르면 P-08), 미장 = CNN 공포·탐욕(`us_mkt_fear_greed_cnn`). 나이·마감
    * 판정은 서버 값 그대로.
    * 국장 시장 수준 값(ui.market_context.v1, DAT-22 — 2026-09-24 대표님 "국장정보만 들어갈거면 … 그냥 시장탭에 두면 되는거
    * 아니야?")도 이 줄에: VKOSPI = 게이지 앞 칸(미장 VIX 자리와 같은 결, 장중 실시간 또는 거래일 종가 + KIS 전일 대비율, 누르면 추이
@@ -51,7 +51,7 @@
   const meta = $derived(strip.env ? generatedLine(strip.env.generated_at, now.ms) : ZONES[ID].model);
 
   /** 파생 → 그 기초 현물(생산자 key). */
-  const UNDER: Readonly<Record<string, string>> = { KR_NIGHT_FUTURES: 'KOSPI', KR200_PERP: 'KOSPI', US_ES: 'US_SPY', US_NQ: 'US_QQQ' };
+  const UNDER: Readonly<Record<string, string>> = { KR_NIGHT_FUTURES: 'KOSPI', KR200_PERP: 'KOSPI' };
   /** 시장 줄 끝 게이지의 생산자 key — 미장은 생산자가 없어 늘 계약 공백. */
   const GAUGE_KEY: Readonly<Record<'KR' | 'US', string>> = { KR: 'KR_FEAR_GREED', US: 'US_FEAR_GREED' };
   /** 시장 줄 끝 게이지 = lake 의 공포·탐욕(DAT-22) — 국장 KOSPI(서버 산출) · 미장 CNN. */
@@ -303,7 +303,7 @@
                 {#if row.market === 'KR' && row.gauge}
                   {@const g = row.gauge}
                   {@const gw = when(g)}
-                  <button type="button" class="night" aria-label={describe(g)} use:tip={['생산자 야간 합성(야간선물·토큰화 perp·美 선물·VIX·GDR 등가 평균)', gw.full, hint(g)].filter(Boolean).join(' · ')} onclick={(e) => open(e, g)}>
+                  <button type="button" class="night" aria-label={describe(g)} use:tip={['생산자 야간 합성(야간선물·토큰화 perp·VIX 등가 평균)', gw.full, hint(g)].filter(Boolean).join(' · ')} onclick={(e) => open(e, g)}>
                     <span class="nl">야간 심리</span>
                     <span class="nv tnum">{g.value !== null ? level(g.value) : '—'}</span>
                     <span class="swhen">{#if gw.tone === 'warn'}<Mark passive tone="warn" reason={gw.full} />{/if}{gw.text}</span>

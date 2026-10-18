@@ -618,7 +618,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   source: {
     kis: 'KIS(한국투자증권)',
     yahoo: 'Yahoo Finance',
-    'yahoo v8 chart (caret index symbols)': 'Yahoo Finance',
     BYBIT_XSTOCK_SPOT: '바이비트 xStock 현물',
     BYBIT_TRADFI_PERP: '바이비트 전통자산 무기한',
     EQUITY_PERPETUAL_PROXY: '주식 무기한 대리',
