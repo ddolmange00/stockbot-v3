@@ -150,6 +150,33 @@
           "instrument_id": "005930",
           "kill": "CLEAR",
           "lot_id": "lot-kr-1",
+          "management": {
+            "band": null,
+            "band_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "강한 저항대 판단 기록 없음 — 아직 닿은 강한 띠가 없음"
+            },
+            "day_climax": null,
+            "day_climax_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "장중 과열 봉 기록 없음 — 단타 로트만"
+            },
+            "day_surge": null,
+            "day_surge_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "급등 기록 없음 — 단타 로트만, 장중 종가가 전일 종가 + 일봉 ATR 두 배를 넘은 적 없음"
+            },
+            "profile": null,
+            "profile_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "관리 프로필 없음 — 첫 판단 봉 전이거나 플레이북 로트가 아님(사람 로트 · 이전 판의 로트)"
+            },
+            "rebuy": null,
+            "rebuy_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "재매수 대기 없음 — 스윙 로트가 강한 띠 거부로 익절한 뒤에만(등급 S · A)"
+            }
+          },
           "mark": null,
           "mark_blank_reason": {
             "code": "NOT_READY",

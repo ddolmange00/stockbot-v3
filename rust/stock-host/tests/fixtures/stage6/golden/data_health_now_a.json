@@ -325,6 +325,25 @@
         }
       }
     },
+    "junk_filter": {
+      "markets": {
+        "KR": null,
+        "KR_blank_reason": {
+          "code": "NOT_READY",
+          "text": "잡주 거르개 판정 건강 기록이 최근 7일에 없음 — 러너가 아직 세지 않았거나 이전 판"
+        },
+        "US": null,
+        "US_blank_reason": {
+          "code": "NOT_READY",
+          "text": "잡주 거르개 판정 건강 기록이 최근 7일에 없음 — 러너가 아직 세지 않았거나 이전 판"
+        }
+      },
+      "source": {
+        "blank_reason": "러너 관측 기록 파일 없음 — 시나리오 개정 알림 없음(기록기가 아직 쓰지 않았거나 이 러너가 아님)",
+        "name": "runner_observations",
+        "status": "MISSING"
+      }
+    },
     "lake": {
       "freshness": null,
       "freshness_blank_reason": "D1 신선도는 러너가 거래 세션 시간 예산으로 판정 — 표면은 거래 달력이 없어 판정하지 않음(러너 서비스의 준비 조건을 볼 것)",

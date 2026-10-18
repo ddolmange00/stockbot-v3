@@ -193,7 +193,7 @@
                   "category": null,
                   "category_blank_reason": {
                     "code": "NOT_APPLICABLE",
-                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason·setup_family·stock_grade·trade_profile 등)에만 있음"
                   },
                   "label": "stop",
                   "raw": "69500",
@@ -246,7 +246,7 @@
                   "category": null,
                   "category_blank_reason": {
                     "code": "NOT_APPLICABLE",
-                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason·setup_family·stock_grade·trade_profile 등)에만 있음"
                   },
                   "label": "qty",
                   "raw": "30",
@@ -272,7 +272,7 @@
                   "category": null,
                   "category_blank_reason": {
                     "code": "NOT_APPLICABLE",
-                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason·setup_family·stock_grade·trade_profile 등)에만 있음"
                   },
                   "label": "limit",
                   "raw": "1050",
@@ -298,7 +298,7 @@
                   "category": null,
                   "category_blank_reason": {
                     "code": "NOT_APPLICABLE",
-                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason·setup_family·stock_grade·trade_profile 등)에만 있음"
                   },
                   "label": "fee_budget",
                   "raw": "320",
@@ -347,7 +347,7 @@
                   "category": null,
                   "category_blank_reason": {
                     "code": "NOT_APPLICABLE",
-                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason·setup_family·stock_grade·trade_profile 등)에만 있음"
                   },
                   "label": "qty",
                   "raw": "30",
@@ -373,7 +373,7 @@
                   "category": null,
                   "category_blank_reason": {
                     "code": "NOT_APPLICABLE",
-                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason·setup_family·stock_grade·trade_profile 등)에만 있음"
                   },
                   "label": "limit",
                   "raw": "1050",
@@ -399,7 +399,7 @@
                   "category": null,
                   "category_blank_reason": {
                     "code": "NOT_APPLICABLE",
-                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason·setup_family·stock_grade·trade_profile 등)에만 있음"
                   },
                   "label": "requested",
                   "raw": "31500",
@@ -425,7 +425,7 @@
                   "category": null,
                   "category_blank_reason": {
                     "code": "NOT_APPLICABLE",
-                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason·setup_family·stock_grade·trade_profile 등)에만 있음"
                   },
                   "label": "granted",
                   "raw": "31500",
@@ -451,7 +451,7 @@
                   "category": null,
                   "category_blank_reason": {
                     "code": "NOT_APPLICABLE",
-                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason·setup_family·stock_grade·trade_profile 등)에만 있음"
                   },
                   "label": "budget_1r",
                   "raw": "75000",
@@ -477,7 +477,7 @@
                   "category": null,
                   "category_blank_reason": {
                     "code": "NOT_APPLICABLE",
-                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason·setup_family·stock_grade·trade_profile 등)에만 있음"
                   },
                   "label": "final_mult",
                   "raw": "1080000",
@@ -503,7 +503,7 @@
                   "category": null,
                   "category_blank_reason": {
                     "code": "NOT_APPLICABLE",
-                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason·setup_family·stock_grade·trade_profile 등)에만 있음"
                   },
                   "label": "vol_mult",
                   "raw": "1200000",
@@ -529,7 +529,7 @@
                   "category": null,
                   "category_blank_reason": {
                     "code": "NOT_APPLICABLE",
-                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason·setup_family·stock_grade·trade_profile 등)에만 있음"
                   },
                   "label": "regime_mult",
                   "raw": "900000",
@@ -555,7 +555,7 @@
                   "category": null,
                   "category_blank_reason": {
                     "code": "NOT_APPLICABLE",
-                    "text": "상태 표지(값 1) — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                    "text": "상태 표지(값 1) — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason·setup_family·stock_grade·trade_profile 등)에만 있음"
                   },
                   "label": "overheat_mult_not_ready",
                   "raw": "1",
@@ -573,7 +573,7 @@
                   "category": null,
                   "category_blank_reason": {
                     "code": "NOT_APPLICABLE",
-                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason·setup_family·stock_grade·trade_profile 등)에만 있음"
                   },
                   "label": "adv_cap_qty",
                   "raw": "4200",
@@ -599,7 +599,7 @@
                   "category": null,
                   "category_blank_reason": {
                     "code": "NOT_APPLICABLE",
-                    "text": "상태 표지(값 1) — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                    "text": "상태 표지(값 1) — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason·setup_family·stock_grade·trade_profile 등)에만 있음"
                   },
                   "label": "spread_unobserved",
                   "raw": "1",
@@ -617,7 +617,7 @@
                   "category": null,
                   "category_blank_reason": {
                     "code": "NOT_APPLICABLE",
-                    "text": "상태 표지(값 1) — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                    "text": "상태 표지(값 1) — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason·setup_family·stock_grade·trade_profile 등)에만 있음"
                   },
                   "label": "vi_unobserved",
                   "raw": "1",
@@ -635,7 +635,7 @@
                   "category": null,
                   "category_blank_reason": {
                     "code": "NOT_APPLICABLE",
-                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason·setup_family·stock_grade·trade_profile 등)에만 있음"
                   },
                   "label": "realized_vol_annual_pct",
                   "raw": "100000",
@@ -679,7 +679,7 @@
                   "category": null,
                   "category_blank_reason": {
                     "code": "NOT_APPLICABLE",
-                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason·setup_family·stock_grade·trade_profile 등)에만 있음"
                   },
                   "label": "macro_mult",
                   "raw": "1000000",
@@ -705,7 +705,7 @@
                   "category": null,
                   "category_blank_reason": {
                     "code": "NOT_APPLICABLE",
-                    "text": "상태 표지(값 1) — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                    "text": "상태 표지(값 1) — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason·setup_family·stock_grade·trade_profile 등)에만 있음"
                   },
                   "label": "designation_unobserved",
                   "raw": "1",
@@ -723,7 +723,7 @@
                   "category": null,
                   "category_blank_reason": {
                     "code": "NOT_APPLICABLE",
-                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason·setup_family·stock_grade·trade_profile 등)에만 있음"
                   },
                   "label": "supports_below",
                   "raw": "0",
@@ -749,7 +749,7 @@
                   "category": null,
                   "category_blank_reason": {
                     "code": "NOT_APPLICABLE",
-                    "text": "상태 표지(값 1) — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                    "text": "상태 표지(값 1) — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason·setup_family·stock_grade·trade_profile 등)에만 있음"
                   },
                   "label": "supports_absent_no_key_levels",
                   "raw": "1",
