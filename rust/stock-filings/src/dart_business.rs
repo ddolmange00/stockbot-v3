@@ -14,7 +14,10 @@
 //!   notices' fetch, archive and decoding), cut ([`cut`]) and kept as `bizdoc_<rcept_no>` —
 //!   `rcept_no`, `report_nm`, `rcept_dt`, `corp_code`, the cover (`corp_name`, `form_code`,
 //!   `period_from`, `period_to`), `business` (II. 사업의 내용 2–4,
-//!   `stock_analysis::relations_kr::business_sections`), `segment_tables` (every file's tagged
+//!   `stock_analysis::relations_kr::business_sections`), `overview` (II-1 사업의 개요,
+//!   `stock_analysis::relations_kr::business_overview` — the company analysis's business facts,
+//!   T4.1-KR; `--refetch-overview` fetches the kept reports written before this cut again, once),
+//!   `segment_tables` (every file's tagged
 //!   segment table groups, `stock_analysis::segments_kr::segment_tables`, with the file's name),
 //!   `decoded`, `document_sha256`, `bytes`; and what it had, small, as `bizcorp_<corp_code>`
 //!   (`stock_analysis::relations_kr::Kept` — what the report says of a company without segment
@@ -36,7 +39,7 @@ use chrono::{Datelike, NaiveDate};
 use serde_json::{Value, json};
 use stock_analysis::docstore;
 use stock_analysis::provider_cache::{CACHE_SPEC, CacheRow, buckets_of, entry, put};
-use stock_analysis::relations_kr::{Kept, business_sections, cover, kept_key};
+use stock_analysis::relations_kr::{Kept, business_overview, business_sections, cover, kept_key};
 use stock_analysis::risk_factors::{
     ANNUAL_DAYS, RISK_MANAGEMENT_TITLE, SECTION_RISK_MANAGEMENT, kr_section,
 };
@@ -196,6 +199,8 @@ pub struct Cut {
     pub cover: Option<stock_analysis::relations_kr::Cover>,
     /// II. 사업의 내용 2–4.
     pub business: Option<String>,
+    /// II. 사업의 내용 1. 사업의 개요 (the company analysis's business facts).
+    pub overview: Option<String>,
     /// The tagged segment groups: (file, markup).
     pub segment_tables: Vec<(String, String)>,
     /// The 위험관리 및 파생거래 section.
@@ -211,6 +216,7 @@ pub fn cut(files: &[(String, String)]) -> Cut {
     Cut {
         cover: main.and_then(|(_, text)| cover(text)),
         business: main.and_then(|(_, text)| business_sections(text)),
+        overview: main.and_then(|(_, text)| business_overview(text)),
         segment_tables: files
             .iter()
             .flat_map(|(name, text)| {
@@ -234,6 +240,9 @@ pub struct Held {
     pub lists: HashMap<String, String>,
     /// When the registry was written, if it was.
     pub registry_written_ns: Option<i64>,
+    /// Kept documents written before the `overview` cut (their record has no `overview` key) —
+    /// read only for `--refetch-overview` ([`held_with`]); each is fetched again and recut.
+    pub without_overview: HashSet<String>,
 }
 
 fn rows(lake: &Path, kind: &str) -> Result<Vec<CacheRow>, String> {
@@ -253,11 +262,29 @@ fn rows(lake: &Path, kind: &str) -> Result<Vec<CacheRow>, String> {
 ///
 /// A partition that cannot be read.
 pub fn held(lake: &Path) -> Result<Held, String> {
+    held_with(lake, false)
+}
+
+/// [`held`], and with `overview_check` the kept documents whose record predates the `overview`
+/// cut (one pass over the documents, a bucket at a time — the one-off re-fetch's plan).
+///
+/// # Errors
+///
+/// A partition that cannot be read.
+pub fn held_with(lake: &Path, overview_check: bool) -> Result<Held, String> {
     let mut held = Held::default();
     // Keys only, a bucket at a time: the documents themselves are hundreds of megabytes.
     for kind in ["bizdoc", "riskdoc"] {
         for row in stock_analysis::provider_cache::entries(lake, "dart", kind) {
             let row = row.map_err(|e| format!("provider_cache {kind}: {e}"))?;
+            if overview_check
+                && kind == "bizdoc"
+                && serde_json::from_str::<Value>(&row.record)
+                    .ok()
+                    .is_some_and(|record| record.get("overview").is_none())
+            {
+                held.without_overview.insert(row.cache_key.clone());
+            }
             held.keys.insert(row.cache_key);
         }
     }
@@ -489,7 +516,8 @@ pub async fn run(
     run.listed = wanted.len();
     let mut reached = 0;
     for (receipt, corp, name, day) in &wanted {
-        if held.keys.contains(&self::key(receipt)) {
+        let doc_key = self::key(receipt);
+        if held.keys.contains(&doc_key) && !held.without_overview.contains(&doc_key) {
             run.held += 1;
             reached += 1;
             continue;
@@ -539,6 +567,7 @@ pub async fn run(
                 "period_from": cover.and_then(|c| c.period_from.clone()),
                 "period_to": cover.map(|c| c.period_to.clone()),
                 "business": pieces.business,
+                "overview": pieces.overview,
                 "segment_tables": pieces.segment_tables.iter()
                     .map(|(file, table)| json!({"file": file, "table": table}))
                     .collect::<Vec<_>>(),
@@ -581,7 +610,21 @@ mod tests {
     use chrono::NaiveDate;
     use serde_json::json;
 
-    use super::{latest_per_company, listed, quarters, registry_rows};
+    use super::{cut, latest_per_company, listed, quarters, registry_rows};
+
+    /// The cut keeps II-1 사업의 개요 apart from sections 2–4 (the company analysis reads the
+    /// overview first).
+    #[test]
+    fn the_overview_is_cut_beside_the_business_sections() {
+        let document = "<SECTION-1><TITLE>II. 사업의 내용</TITLE>\
+            <SECTION-2><TITLE>1. 사업의 개요</TITLE><P>당사는 반도체를 만듭니다.</P></SECTION-2>\
+            <SECTION-2><TITLE>2. 주요 제품 및 서비스</TITLE><P>메모리</P></SECTION-2>\
+            </SECTION-1><SECTION-1><TITLE>III. 재무에 관한 사항</TITLE></SECTION-1>";
+        let pieces = cut(&[("main.xml".to_string(), document.to_string())]);
+        let overview = pieces.overview.expect("overview");
+        assert!(overview.contains("당사는 반도체를 만듭니다.") && !overview.contains("메모리"));
+        assert!(pieces.business.expect("business").contains("메모리"));
+    }
 
     fn day(text: &str) -> NaiveDate {
         NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("a date")
