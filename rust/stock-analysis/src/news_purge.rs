@@ -35,9 +35,14 @@
 //!   the producer contract, the Rust score contract and the desk already carry and show — a new
 //!   top-level key would be dropped by `CompanyAnalysis.to_dict()`, which also makes every derived
 //!   re-save refuse the document as not round-tripping), and `analysis_id` recomputed as the
-//!   producer computes it (`build_company_analysis.content_analysis_id`). Nothing else changes:
-//!   `evidence` keeps each section, its manifest `revision` and its health (the `news` section of
-//!   a Rust KR document still names the removed block's revision — no article in it), the
+//!   producer computes it (`build_company_analysis.content_analysis_id`). The evidence sections
+//!   whose payload went say so (lead 2026-10-19): each section of the source (when its items or
+//!   ids went) and the section that pinned the removed `news_activity` (its `revision` is the
+//!   block's `source_revision`) become `health` `EMPTY` with the purge as their `blank_reason`
+//!   ([`PURGED_ARTICLES`] / [`PURGED_ACTIVITY`] and the purge's Seoul date; the keys in
+//!   `SourceEvidence.to_dict` order) — no longer LIVE over nothing. Each keeps its manifest
+//!   `revision` (a hash over the ids, pointing at no article — lead 2026-10-19) and its coverage
+//!   and `as_of` (what the read covered). Nothing else changes: the
 //!   numbers keep their bytes, the row keeps its cut-off, write clocks and source path, so which
 //!   row is an instrument's current analysis does not move. Before touching a document the purge
 //!   re-emits the original and requires its exact bytes (CRLF of an old import allowed) and its
@@ -157,6 +162,59 @@ pub mod refusal {
 /// The marker a purge appends to `missing_capabilities`.
 pub fn marker(count: usize, at_ns: i64) -> String {
     format!("{MARKER_PREFIX}{RULE}:count={count}:at={}", iso_utc(at_ns))
+}
+
+/// `blank_reason` of a section of the source whose items or per-article ids went (`<date>` = the
+/// purge's Seoul date).
+pub const PURGED_ARTICLES: &str = "기사 목록·기사 id 정리됨 — 네이버 약관상 21일 보관 기한 지남";
+/// `blank_reason` of the section that pinned a removed KR `news_activity`.
+pub const PURGED_ACTIVITY: &str = "기사 판정 기록 정리됨 — 네이버 약관상 21일 보관 기한 지남";
+/// `health` of a section the purge emptied.
+pub const PURGED_HEALTH: &str = "EMPTY";
+
+/// `SourceEvidence.to_dict`'s key order: a key the purge adds goes where Python writes it.
+const SECTION_KEYS: [&str; 10] = [
+    "source",
+    "section",
+    "revision",
+    "as_of",
+    "health",
+    "coverage",
+    "latency_ms",
+    "blank_reason",
+    "error_code",
+    "member_revisions",
+];
+
+/// Sets `key` of an evidence section to `value` — in place, or at its `to_dict` position.
+fn set_section_key(members: &mut Vec<(String, pyjson::Json)>, key: &str, value: pyjson::Json) {
+    if let Some((_, slot)) = members.iter_mut().find(|(k, _)| k == key) {
+        *slot = value;
+        return;
+    }
+    let rank = |k: &str| SECTION_KEYS.iter().position(|known| *known == k);
+    let at = rank(key)
+        .and_then(|mine| {
+            members
+                .iter()
+                .position(|(k, _)| rank(k).is_some_and(|theirs| theirs > mine))
+        })
+        .unwrap_or(members.len());
+    members.insert(at, (key.to_string(), value));
+}
+
+/// The section stated as emptied by the purge on `day`.
+fn mark_section_purged(members: &mut Vec<(String, pyjson::Json)>, reason: &str, day: &str) {
+    set_section_key(
+        members,
+        "health",
+        pyjson::Json::Str(PURGED_HEALTH.to_string()),
+    );
+    set_section_key(
+        members,
+        "blank_reason",
+        pyjson::Json::Str(format!("{reason}({day})")),
+    );
 }
 
 /// The marker of a purge that took `parts`: [`marker`] when only `news` items went, else with
@@ -346,15 +404,30 @@ pub fn purge_document(text: &str, stored_id: &str, at_ns: i64) -> Verdict {
     if let Some(Json::Array(news)) = doc.get_mut("news") {
         news.retain(|item| !is_source_item(item));
     }
-    if parts.members > 0
-        && let Some(Json::Array(sections)) =
-            doc.get_mut("evidence").and_then(|e| e.get_mut("sections"))
+    let activity_revision = parts
+        .activity
+        .and_then(|_| doc.get("news_activity"))
+        .and_then(|block| block.get("source_revision"))
+        .and_then(Json::as_str)
+        .map(str::to_string);
+    let day = crate::time::session_date(chrono_tz::Asia::Seoul, at_ns)
+        .map_or_else(|| iso_utc(at_ns), |d| d.format("%Y-%m-%d").to_string());
+    if let Some(Json::Array(sections)) = doc.get_mut("evidence").and_then(|e| e.get_mut("sections"))
     {
         for section in sections.iter_mut() {
-            if section.get("source").and_then(Json::as_str) == Some(SOURCE)
-                && let Json::Object(members) = section
-            {
+            let of_source = section.get("source").and_then(Json::as_str) == Some(SOURCE);
+            let pinned_activity = activity_revision.is_some()
+                && section.get("revision").and_then(Json::as_str) == activity_revision.as_deref();
+            let Json::Object(members) = section else {
+                continue;
+            };
+            if of_source && parts.members > 0 {
                 members.retain(|(key, _)| key != "member_revisions");
+            }
+            if of_source && (parts.items > 0 || parts.members > 0) {
+                mark_section_purged(members, PURGED_ARTICLES, &day);
+            } else if pinned_activity {
+                mark_section_purged(members, PURGED_ACTIVITY, &day);
             }
         }
     }

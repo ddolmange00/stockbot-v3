@@ -10,7 +10,8 @@ line ends of a document imported from an old Windows file), each with its ``anal
 and, for the ones in scope, the document the purge must produce: the ``naver_news_search`` items
 removed from ``news``, the per-article ids of that source removed from ``evidence`` (the key gone
 when none is left, as ``SourceEvidence.to_dict`` writes it), a KR ``news_activity`` block removed
-(the key gone, as ``CompanyAnalysis.to_dict`` writes an absent one), the marker appended to
+(the key gone, as ``CompanyAnalysis.to_dict`` writes an absent one), the evidence sections whose
+payload went stated as emptied (``health`` ``EMPTY``, the purge as ``blank_reason``), the marker appended to
 ``missing_capabilities`` (``count=<news items>``, and ``fields=<name>.<n>,...`` when more than
 ``news`` went), ``analysis_id`` recomputed by the same function, LF text. Two documents are of the
 installed release's kinds: one a Rust KR producer writes (``news_activity`` and its evidence, no
@@ -32,6 +33,13 @@ from stockbot.analysis.build_company_analysis import content_analysis_id
 SOURCE = "naver_news_search"
 RULE = "NAVER_K1_21D"
 AT = "2026-10-18T11:00:00Z"
+#: The purge's Seoul date of AT (the emptied sections' blank_reason).
+AT_DAY_KST = "2026-10-18"
+PURGED_ARTICLES = "기사 목록·기사 id 정리됨 — 네이버 약관상 21일 보관 기한 지남"
+PURGED_ACTIVITY = "기사 판정 기록 정리됨 — 네이버 약관상 21일 보관 기한 지남"
+#: ``SourceEvidence.to_dict`` key order.
+SECTION_KEYS = ("source", "section", "revision", "as_of", "health", "coverage", "latency_ms",
+                "blank_reason", "error_code", "member_revisions")
 #: The release-base purge's earlier pass over document G.
 AT_OLD = "2026-10-18T09:00:00Z"
 OUT = Path(__file__).with_name("news_purge_golden.json")
@@ -146,9 +154,20 @@ def purged(doc: dict) -> tuple[dict, int, int, int | None]:
             members += len(section["member_revisions"])
             del section["member_revisions"]
     activity = None
+    activity_revision = None
     if new["identity"]["market"] == "KR" and new.get("news_activity") is not None:
         activity = len(new["news_activity"].get("items") or [])
+        activity_revision = new["news_activity"].get("source_revision")
         del new["news_activity"]
+    # The sections whose payload went, stated as emptied (keys in SourceEvidence.to_dict order).
+    sections = []
+    for section in new["evidence"]["sections"]:
+        if section.get("source") == SOURCE and (items or members):
+            section = {**section, "health": "EMPTY", "blank_reason": f"{PURGED_ARTICLES}({AT_DAY_KST})"}
+        elif activity_revision is not None and section.get("revision") == activity_revision:
+            section = {**section, "health": "EMPTY", "blank_reason": f"{PURGED_ACTIVITY}({AT_DAY_KST})"}
+        sections.append({key: section[key] for key in SECTION_KEYS if key in section})
+    new["evidence"]["sections"] = sections
     if members == 0 and activity is None:
         marker = f"news_purged:{RULE}:count={len(items)}:at={AT}"
     else:
