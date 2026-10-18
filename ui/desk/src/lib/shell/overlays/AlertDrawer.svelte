@@ -166,7 +166,7 @@
       {#if requests}<span class="n">조치 요청 열림 {requests.open ?? '—'} · 주의 {requests.attention ?? '—'}</span>{/if}
     </h3>
     {#if requests === null && desk.safety.env === null && desk.safety.kind !== 'error'}
-      <p class="none">조치 요청 불러오는 중(ui.safety.v1)</p>
+      <p class="none">조치 요청 불러오는 중</p>
     {:else if requests === null}
       <Blank reason={safetyBlank ?? (desk.safety.kind === 'error' ? describeError(desk.safety.error) : null)} compact />
     {:else if requests.items.length}
@@ -242,7 +242,8 @@
             {#each list as g (g.key)}{@render groupRow(g)}{/each}
           </ul>
         {:else}
-          <p class="none">최근 {windowDays ?? '—'}일 0건{sources.length ? ' — 위의 읽지 못한 원천은 빠져 있음' : ''}</p>
+          <!-- 조회 실패 시장이 있으면 '0건'이 아님(G2-T3 L1) — 받은 시장만의 수다. -->
+          <p class="none">{errors.length ? `받은 시장에서 최근 ${windowDays ?? '—'}일 이 단계 알림 없음 — ${errors.map((e) => e.market).join(' · ')} 알림은 조회 실패라 셀 수 없음` : `최근 ${windowDays ?? '—'}일 0건${sources.length ? ' — 위의 읽지 못한 원천은 빠져 있음' : ''}`}</p>
         {/if}
         {#if muted.length}
           <button type="button" class="more" aria-expanded={openMuted.has(t)} onclick={() => toggleMuted(t)}>

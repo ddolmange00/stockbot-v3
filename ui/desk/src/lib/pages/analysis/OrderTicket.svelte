@@ -943,7 +943,6 @@
           </div>
         {/if}
         {#if adding}
-          <p class="pr" title="ui.order_preview.v2 risk.lot_budget — T2 가 미리보기에 더함"><span>위험 예산 지금 → 이 주문 뒤</span><b>서버 값 대기</b></p>
           <ContractGap field="주문 창 · 추가 매수의 위험 예산 ₩A → ₩B" reason="ui.order_preview.v2 에 risk.lot_budget 없음 — T3(DESK-1018 §4.1 C1)" />
         {/if}
 

@@ -51,7 +51,7 @@
           <span class="dim">{say('strategy', r.strategy_id, r.strategy_id)} · {say('entryState', r.entry_state, r.entry_state)}</span>
         </span>
         <span class="num tnum" role="cell" use:tip={why(r, 'quote')}>
-          {#if r.quote}{priceText(r.quote.price)} <span class:up={(r.quote.change_pct ?? 0) > 0} class:down={(r.quote.change_pct ?? 0) < 0}>{r.quote.change_pct === null ? '' : pct(r.quote.change_pct)}</span>{:else}—{/if}
+          {#if r.quote}{priceText(r.quote.price)} <span class:up={(r.quote.change_pct ?? 0) > 0} class:down={(r.quote.change_pct ?? 0) < 0}>{#if r.quote.change_pct === null}<span class="dim" use:tip={r.quote.change_pct_blank_reason}>—</span>{:else}{pct(r.quote.change_pct)}{/if}</span>{:else}—{/if}
         </span>
         <span role="cell" use:tip={why(r, 'playbook') ?? why(r, 'grade')}>
           {r.playbook ? say('playbook', r.playbook, r.playbook) : '—'}{r.grade ? ` · ${r.grade}` : ''}{r.story_context ? ` · ${say('storyContext', r.story_context, r.story_context)}` : ''}

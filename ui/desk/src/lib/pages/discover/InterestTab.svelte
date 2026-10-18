@@ -101,7 +101,7 @@
               {#if r.note}<span class="note">{r.note}</span>{/if}
             </span>
             <span class="num tnum" role="cell" use:tip={r.why.quote ?? null}>
-              {#if r.quote}{priceText(r.quote.price)} <span class:up={(r.quote.change_pct ?? 0) > 0} class:down={(r.quote.change_pct ?? 0) < 0}>{r.quote.change_pct === null ? '' : pct(r.quote.change_pct)}</span>{:else}—{/if}
+              {#if r.quote}{priceText(r.quote.price)} <span class:up={(r.quote.change_pct ?? 0) > 0} class:down={(r.quote.change_pct ?? 0) < 0}>{#if r.quote.change_pct === null}<span class="dim" use:tip={r.quote.change_pct_blank_reason}>—</span>{:else}{pct(r.quote.change_pct)}{/if}</span>{:else}—{/if}
             </span>
             <span role="cell" use:tip={r.latest_news ? stamp(r.latest_news.at) : (r.why.latest_news ?? null)}>{r.latest_news?.title ?? '—'}</span>
             <span role="cell" use:tip={r.why.next_event ?? null}>{r.next_event ? `${r.next_event.date} ${say('calendarKind', r.next_event.kind, r.next_event.title ?? r.next_event.kind)}` : '—'}</span>

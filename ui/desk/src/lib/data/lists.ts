@@ -37,6 +37,8 @@ export interface Flag {
 export interface Quote {
   price: string;
   change_pct: number | null;
+  /** 오늘 % 가 없는 까닭(서버 문장, G2-T3 L6) — 값이 있으면 null. */
+  change_pct_blank_reason: string | null;
   as_of: string | null;
   /** 원천의 서버 문장(`KIS 종목 시세 스윕` · `러너 기준가`). */
   source: string;
@@ -186,7 +188,9 @@ function common(o: Obj, p: string): Common {
             const qp = `${p}.quote`;
             const src = has(x, 'source', qp);
             const source = typeof src === 'string' ? src : str(has(obj(src, `${qp}.source`), 'text', `${qp}.source`), `${qp}.source.text`);
-            return { price: str(has(x, 'price', qp), `${qp}.price`), change_pct: numOrNull(opt(x, 'change_pct'), `${qp}.change_pct`), as_of: strOrNull(opt(x, 'as_of'), `${qp}.as_of`), source };
+            const pctWhy = opt(x, 'change_pct_blank_reason');
+            const pctReason = pctWhy === null ? null : typeof pctWhy === 'string' ? pctWhy : strOrNull(opt(obj(pctWhy, `${qp}.change_pct_blank_reason`), 'text'), `${qp}.change_pct_blank_reason.text`);
+            return { price: str(has(x, 'price', qp), `${qp}.price`), change_pct: numOrNull(opt(x, 'change_pct'), `${qp}.change_pct`), change_pct_blank_reason: pctReason, as_of: strOrNull(opt(x, 'as_of'), `${qp}.as_of`), source };
           })(),
     latest_news:
       n === null
