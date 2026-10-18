@@ -86,6 +86,11 @@
 //!                        lakes and <data>/state, <data>/observe as of the cutoff — the KR contract map
 //!                        2026-10-15; the same commit rule and --out as company-us; a class share
 //!                        without its issuer's filings is refused, as the Python producer refused it)
+//!
+//! stock-analysis prune-news --market KR --data-root <data> [--mode dry-run|commit] [--json <file>]
+//!                        (Naver terms K1: the company_news.v1 KR partitions rewritten without the items
+//!                        published more than 21 days ago; read rows kept; a partition every row of which
+//!                        is past the window is reported, not emptied; dry-run counts only)
 //! stock-analysis consensus --market KR|US --data-root <data> [--as-of-ns N] [--mode dry-run|commit]
 //!                        [--json <file>] [--lake-root <analysis>]
 //!                        (RPT-N3: the analysts' consensus of the kept responses -> consensus.v1, one
@@ -2842,6 +2847,7 @@ fn main() -> ExitCode {
         "segments" => segments(&args),
         "company-us" => company_us(&args),
         "company-kr" => company_kr(&args),
+        "prune-news" => prune_news(&args),
         "scores" => scores(&args),
         _ => return usage(),
     };
@@ -3093,6 +3099,35 @@ fn company_kr(args: &Args) -> Result<(), (u8, String)> {
     ));
     if failed > 0 {
         return Err((3, format!("company-kr: {failed} documents failed")));
+    }
+    Ok(())
+}
+
+/// `prune-news` (module doc): the KR company news past the Naver terms' 21 days.
+fn prune_news(args: &Args) -> Result<(), (u8, String)> {
+    if args.market != "KR" {
+        return Err((1, format!("prune-news --market {}: KR", args.market)));
+    }
+    let lake = args.lake();
+    let write = args.mode == "commit";
+    let report = stock_analysis::company_news::prune(&lake, now_ns(), write)
+        .map_err(|e| (2, format!("prune-news: {e}")))?;
+    let written = report.commits.iter().filter(|c| c.written).count();
+    log(&format!(
+        "prune-news KR: {} partitions, {} items past {} days, {} to rewrite ({written} written), {} would empty",
+        report.partitions,
+        report.expired,
+        stock_analysis::company_news::KR_KEEP_DAYS,
+        report.rewritten.len(),
+        report.would_empty.len()
+    ));
+    if let Some(path) = &args.json_out {
+        let doc = serde_json::json!({
+            "mode": args.mode, "partitions": report.partitions, "expired": report.expired,
+            "rewritten": report.rewritten, "would_empty": report.would_empty, "written": written,
+        });
+        let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| (2, e.to_string()))?;
+        std::fs::write(path, bytes).map_err(|e| (2, format!("{}: {e}", path.display())))?;
     }
     Ok(())
 }
