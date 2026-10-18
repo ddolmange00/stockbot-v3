@@ -1321,6 +1321,21 @@ pub struct LiveLotProtection {
     /// standing backup stop's trigger is put on before the next session
     /// (8th audit part B).
     pub rebases: Vec<LotRebase>,
+    /// Its TP1 guard, once set (`stock_position::PositionState::tp1_guard`,
+    /// FLOW-1018 §1-7): what the backup stop follows (`backup::backup_legs`).
+    pub tp1_guard: Option<LotGuard>,
+}
+
+/// A live lot's TP1 guard as the backup stop reads it
+/// (`stock_position::Tp1Guard`): `qty` of its shares — the part TP2 takes —
+/// leave at or under `line`, while the lot's own stop stays the stop of every
+/// share (so the guarded shares' stop is the higher of the two).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LotGuard {
+    /// The guarded shares (whole shares, at most the lot's).
+    pub qty: Qty,
+    /// Their line, on the lot's price basis.
+    pub line: Price,
 }
 
 /// One capital action the runtime applied to a live lot's basis
@@ -3638,6 +3653,10 @@ pub fn live_protection_from_rows(
                                 price_factor: rebase.price_factor,
                             })
                             .collect(),
+                        tp1_guard: state.tp1_guard().map(|guard| LotGuard {
+                            qty: guard.qty(),
+                            line: guard.line(),
+                        }),
                     });
                 }
             }

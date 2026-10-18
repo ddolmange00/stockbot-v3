@@ -1580,6 +1580,7 @@ fn lot(key: &str, shares: i64, stop: i64) -> LiveLotProtection {
         qty: Qty::new(shares, 0).unwrap(),
         stop: Price::new(stop, 0).unwrap(),
         rebases: Vec::new(),
+        tp1_guard: None,
     }
 }
 
@@ -4849,4 +4850,112 @@ fn the_driver_states_the_ledgers_share_actions_to_the_venue_with_the_backup_sync
         unchecked.len() == 1 && unchecked[0].contains(instrument().as_str()),
         "{unchecked:?}"
     );
+}
+
+// ── the backup stop and the TP1 guard: T2.2 item 4 (lead 10-18) ─────────────
+
+/// A lot of `shares` stopped at `stop` whose TP1 guard holds `guarded` of them
+/// at `line`.
+fn guarded_lot(shares: i64, stop: i64, guarded: i64, line: i64) -> LiveLotProtection {
+    LiveLotProtection {
+        tp1_guard: Some(stock_host::execution::toss_venue::LotGuard {
+            qty: Qty::new(guarded, 0).unwrap(),
+            line: Price::new(line, 0).unwrap(),
+        }),
+        ..lot("pos-1", shares, stop)
+    }
+}
+
+/// T2.2 item 4, both modes of the lead's rule: one conditional for the whole
+/// quantity at the lowest stop any share has, or — were Toss to take several
+/// on one symbol — one per line, the guarded shares at the guard's line and
+/// the rest at the lot's stop. Down to the guarded shares, the line is the
+/// stop of all the lot holds; a line at or under the lot's stop leaves the
+/// lot's stop every share's. The venue places one (`PLACED_BACKUP_LINES`).
+#[test]
+fn the_backup_legs_follow_the_tp1_guard_as_one_conditional_or_one_per_line() {
+    use stock_host::execution::toss_venue::backup::{
+        BackupLeg, BackupLines, PLACED_BACKUP_LINES, backup_legs,
+    };
+    let leg = |qty: i64, stop: i64| BackupLeg {
+        qty: Qty::new(qty, 0).unwrap(),
+        stop: Price::new(stop, 0).unwrap(),
+    };
+    assert_eq!(PLACED_BACKUP_LINES, BackupLines::Single);
+    let both = [BackupLines::Single, BackupLines::PerLine];
+    for lines in both {
+        assert_eq!(
+            backup_legs(&lot("pos-1", 100, 10_000), lines),
+            [leg(100, 10_000)],
+            "no guard: {lines:?}"
+        );
+    }
+    let half = guarded_lot(100, 10_000, 50, 12_000);
+    assert_eq!(
+        backup_legs(&half, BackupLines::Single),
+        [leg(100, 10_000)],
+        "the whole quantity at the lowest stop"
+    );
+    assert_eq!(
+        backup_legs(&half, BackupLines::PerLine),
+        [leg(50, 12_000), leg(50, 10_000)],
+        "the guarded shares at the line, the rest at the stop"
+    );
+    for lines in both {
+        assert_eq!(
+            backup_legs(&guarded_lot(50, 10_000, 50, 12_000), lines),
+            [leg(50, 12_000)],
+            "down to the guard: {lines:?}"
+        );
+        assert_eq!(
+            backup_legs(&guarded_lot(100, 12_500, 50, 12_000), lines),
+            [leg(100, 12_500)],
+            "a line under the stop: {lines:?}"
+        );
+    }
+}
+
+/// T2.2 item 4 at the venue (one conditional per symbol): a lot half guarded
+/// above its stop is backed whole at its stop (9,700 under 10,000), never at
+/// the guard's line; once the structural shares are sold and the lot is down
+/// to the guarded 50, the backup is raised to the line's trigger (11,640
+/// under 12,000) for the 50.
+#[test]
+fn the_backup_stop_takes_the_tp1_guards_line_once_the_lot_is_down_to_its_guarded_shares() {
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    venue.seat_backups(Vec::new(), WALL_NS);
+    broker_state(&io, 100, Vec::new(), WALL_NS + 1);
+    let outcomes = venue.sync_backup_stops(
+        &[guarded_lot(100, 10_000, 50, 12_000)],
+        &mut ledger,
+        WALL_NS + 2,
+    );
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Placed { .. }]),
+        "{outcomes:?}"
+    );
+    let placed = io.with(|s| s.conditional_creates[0].clone());
+    assert_eq!(placed.trigger.raw(), 9_700);
+    assert_eq!(placed.quantity.raw(), 100);
+    broker_state(
+        &io,
+        50,
+        vec![conditional_of_ours("cond-1", 100, 9_700)],
+        WALL_NS + 3,
+    );
+    let outcomes = venue.sync_backup_stops(
+        &[guarded_lot(50, 10_000, 50, 12_000)],
+        &mut ledger,
+        WALL_NS + 4,
+    );
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Moved { .. }]),
+        "{outcomes:?}"
+    );
+    let moved = io.with(|s| s.conditional_modifies[0].1.clone());
+    assert_eq!(moved.trigger.raw(), 11_640);
+    assert_eq!(moved.quantity.raw(), 50);
+    assert!(moved.trigger.raw() < 12_000, "under the line it backs");
 }

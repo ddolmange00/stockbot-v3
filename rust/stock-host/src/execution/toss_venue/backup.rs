@@ -120,6 +120,104 @@ const DERIVED_ACTION_SUFFIX: &str = ":BROKER_QTY";
 /// Most superseded conditionals remembered per symbol.
 const MAX_SUPERSEDED: usize = 8;
 
+/// How a lot's backup follows its TP1 guard (FLOW-1018 §1-7, lead T2.2 item 4,
+/// 2026-10-18): the guarded shares' stop is the higher of the guard's line and
+/// the lot's own stop (the lot's stop protects every share,
+/// `stock_position` `on_tp1_guard_set`), the rest's is the lot's stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackupLines {
+    /// One conditional for the whole quantity at the lowest stop any of the
+    /// lot's shares has: the lot's stop while shares stand outside the guard,
+    /// the guarded shares' stop once the lot is down to them. What the venue
+    /// places ([`PLACED_BACKUP_LINES`]).
+    Single,
+    /// One conditional per line, were Toss to take several on one symbol: the
+    /// guarded shares at their stop, the rest at the lot's.
+    PerLine,
+}
+
+/// The lines the venue places: [`BackupLines::Single`]. `[U]` Toss's openapi
+/// (1.2.24, `docs/research/2026-10-14-toss-openapi`) states no per-symbol
+/// limit either way, and the backup ledger holds one conditional per symbol
+/// (`toss_backup_stops` key `(account_id, symbol)`, the orphan / duplicate /
+/// adoption rules of this module); placing [`BackupLines::PerLine`] needs that
+/// key widened to the line (an `execution.sqlite` generation) and those rules
+/// per line — not done here.
+pub const PLACED_BACKUP_LINES: BackupLines = BackupLines::Single;
+
+/// One leg of a lot's backup: `qty` shares whose stop is `stop`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BackupLeg {
+    /// The shares, at the lot's scale.
+    pub qty: Qty,
+    /// Their stop, on the lot's price basis (the trigger is
+    /// [`TossLiveVenue::backup_trigger`] of it).
+    pub stop: Price,
+}
+
+/// The legs of `lot`'s backup under `lines`, the highest stop first (T2.2
+/// item 4). A lot with no guard — or one whose guard does not state its shares
+/// or line at the lot's scales — is one leg at its stop; legs at one stop are
+/// one leg. Empty for a lot with no shares.
+pub fn backup_legs(lot: &LiveLotProtection, lines: BackupLines) -> Vec<BackupLeg> {
+    if lot.qty.raw() <= 0 {
+        return Vec::new();
+    }
+    let structural = BackupLeg {
+        qty: lot.qty,
+        stop: lot.stop,
+    };
+    let Some(guard) = lot.tp1_guard.filter(|guard| {
+        guard.qty.scale() == lot.qty.scale()
+            && guard.line.scale() == lot.stop.scale()
+            && guard.qty.raw() > 0
+    }) else {
+        return vec![structural];
+    };
+    let guarded = guard.qty.raw().min(lot.qty.raw());
+    let guarded_stop = if guard.line.raw() > lot.stop.raw() {
+        guard.line
+    } else {
+        lot.stop
+    };
+    if guarded >= lot.qty.raw() || guarded_stop == lot.stop {
+        // All it holds is guarded, or both parts stop at one price: one leg.
+        return vec![BackupLeg {
+            qty: lot.qty,
+            stop: guarded_stop,
+        }];
+    }
+    match lines {
+        BackupLines::Single => vec![structural],
+        BackupLines::PerLine => {
+            let (Ok(guarded_qty), Ok(rest_qty)) = (
+                Qty::new(guarded, lot.qty.scale()),
+                Qty::new(lot.qty.raw() - guarded, lot.qty.scale()),
+            ) else {
+                return vec![structural];
+            };
+            vec![
+                BackupLeg {
+                    qty: guarded_qty,
+                    stop: guarded_stop,
+                },
+                BackupLeg {
+                    qty: rest_qty,
+                    stop: lot.stop,
+                },
+            ]
+        }
+    }
+}
+
+/// The stop the placed backup takes for `lot` ([`PLACED_BACKUP_LINES`]): its
+/// one leg's.
+fn placed_stop(lot: &LiveLotProtection) -> Price {
+    backup_legs(lot, PLACED_BACKUP_LINES)
+        .first()
+        .map_or(lot.stop, |leg| leg.stop)
+}
+
 /// A symbol whose backup stop is held off ([`BACKUP_STOP_REBASE_UNKNOWN`]).
 #[derive(Clone, Debug)]
 pub(super) struct RebaseBlock {
@@ -437,7 +535,9 @@ impl TossLiveVenue {
             let mut trigger: Option<Price> = None;
             let mut failed = None;
             for lot in &lots {
-                match self.backup_trigger(lot.stop) {
+                // T2.2 item 4: the stop the placed backup takes — the lot's,
+                // or its TP1 guard's line once the lot is down to the guard.
+                match self.backup_trigger(placed_stop(lot)) {
                     Ok(price) => {
                         trigger = Some(match trigger {
                             Some(held)
@@ -1141,15 +1241,18 @@ impl TossLiveVenue {
                 .is_some_and(|held| held.eq_ignore_ascii_case(symbol))
     }
 
-    /// The highest stop of `symbol`'s lots — what no backup trigger stands
-    /// above — or `None` when they state none at one scale.
+    /// The highest stop the placed backup takes from `symbol`'s lots
+    /// ([`placed_stop`]: a lot down to its TP1 guard's shares stops at the
+    /// guard's line when higher) — what no backup trigger stands above — or
+    /// `None` when they state none at one scale.
     fn max_stop(&self, lots: &[LiveLotProtection], symbol: &str) -> Option<Price> {
         let mut highest: Option<Price> = None;
         for lot in lots.iter().filter(|lot| self.of_symbol(lot, symbol)) {
+            let stop = placed_stop(lot);
             highest = match highest {
-                None => Some(lot.stop),
-                Some(held) if held.scale() != lot.stop.scale() => return None,
-                Some(held) if lot.stop.raw() > held.raw() => Some(lot.stop),
+                None => Some(stop),
+                Some(held) if held.scale() != stop.scale() => return None,
+                Some(held) if stop.raw() > held.raw() => Some(stop),
                 Some(held) => Some(held),
             };
         }
