@@ -284,8 +284,8 @@
 //! they were before it; a fact's applied cursor moves past it; and every other
 //! lot proceeds — its decisions, protective ones first of all, come out of the
 //! same call. A decision its own books refused is an internal fault (G3 8th
-//! audit A-1 F-A, lead 10-19): escalated `DECISION_FAULT` once an episode, the
-//! decision dropped, the lot not frozen — its protection is never held by it.
+//! audit A-1 F-A, lead 10-19): escalated `DECISION_FAULT` on every decision it
+//! refuses, the decision dropped, the lot not frozen — its protection is never held by it.
 //! A fact the books could not take — the broker contradicting them — freezes
 //! the lot, escalated `LOT_CONTRADICTION` once, with the fact and the refusal
 //! as detail. A frozen lot's books take nothing but truth: later facts are
@@ -903,7 +903,8 @@ pub enum HoldReason {
     /// books refused — an internal fault (a reducer refusal of the decision, a
     /// contract the package cannot produce, a price off its grid). The decision
     /// is dropped and the lot is not frozen: its next decisions, protective ones
-    /// first, go on. Recorded once per episode.
+    /// first, go on. Recorded on every decision it refuses (a repeating fault never ends
+    /// its episode).
     #[serde(rename = "DECISION_FAULT")]
     DecisionFault,
     /// A planned add (`STRATEGY.md` §5-2 main entry or ladder leg) is new risk
@@ -9738,8 +9739,8 @@ fn isolated(
 /// (module doc, "Contradictions"): when the lot's books refuse the decision,
 /// the lot, the lots it touched and the call's outputs, links and sequence
 /// are as they were before it ([`Checkpoint::decision`]), and it is escalated
-/// `DECISION_FAULT` under `cause`, once per episode, with `what` and the
-/// refusal as detail — an internal fault, never a freeze (G3 8th audit A-1
+/// `DECISION_FAULT` under `cause`, on every decision it refuses, with `what` and
+/// the refusal as detail — an internal fault, never a freeze (G3 8th audit A-1
 /// F-A, lead 10-19): the lot's next decisions, its protection first, go on.
 /// A refusal that is the caller's ([`ManageError::is_callers`]) refuses the
 /// call.
@@ -9761,6 +9762,9 @@ fn contained(
         }
         Err(error) if !error.is_callers() => {
             checkpoint.restore(work, lot);
+            // Every faulting decision is stated: a fault that repeats never reaches the `Ok` that
+            // ends its episode, so the hold's once-an-episode record would silence it for good.
+            lot.memory.last_hold = None;
             hold_with(
                 work,
                 lot,

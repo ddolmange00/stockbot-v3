@@ -4638,10 +4638,10 @@ fn a_decision_one_lots_books_refuse_is_that_lots_fault_and_the_other_still_exits
     );
     assert_eq!(h.state(&a), &before, "A's books as they were");
     h.assert_tape();
-    // A's books refuse its next decision too: escalated once an episode, none refuses the call.
+    // A's books refuse its next decision too: stated again, none refuses the call.
     let again = h.mark(INSTRUMENT, t + NS, 1_380);
     assert!(plans(&again).is_empty());
-    assert!(held(&again).is_empty(), "{:?}", again.outputs);
+    assert_faulted(&again, &a, Cause::Lattice);
 }
 
 /// `AGENTS.md` §2 (blocking one lot never blocks another's protection): a
@@ -4695,10 +4695,10 @@ fn one_lots_price_grid_is_that_lots_fault_and_the_other_still_exits() {
     );
     assert_eq!(h.state(&a), &before, "A's books as they were");
     h.assert_tape();
-    // A's next decision faults the same way: escalated once an episode, none refuses the call.
+    // A's next decision faults the same way: stated again, none refuses the call.
     let again = h.mark(INSTRUMENT, t + NS, 1_380);
     assert!(plans(&again).is_empty());
-    assert!(held(&again).is_empty(), "{:?}", again.outputs);
+    assert_faulted(&again, &a, Cause::Lattice);
     // Not frozen (G3 8th audit A-1 F-A): once B's exit has filled, a print on A's own grid under
     // its stop sells A protectively, the whole lot.
     let b_exit = intent_of(&all[0].2);

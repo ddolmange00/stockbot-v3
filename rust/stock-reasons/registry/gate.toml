@@ -156,7 +156,7 @@ legacy = true
 [[reason]]
 code = "DECISION_FAULT"
 ko = "보유분 결정 중 내부 오류 — 장부가 그 결정을 거부해 결정만 버림, 동결하지 않음(보호 매도는 다음 판단에 그대로)"
-detail = "리듀서가 결정을 거부했거나 패키지 계약 밖의 결정이다. 구간마다 한 번 올린다"
+detail = "리듀서가 결정을 거부했거나 패키지 계약 밖의 결정이다. 거부된 결정마다 올린다(되풀이되는 오류는 구간이 끝나지 않으므로)"
 kind = "wait"
 severity = "critical"
 measure = ["pm_events", "ops_alert"]
