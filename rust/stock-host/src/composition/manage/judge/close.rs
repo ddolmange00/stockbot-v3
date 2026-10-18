@@ -146,7 +146,9 @@ pub(in crate::composition::manage) fn close_tick(
     if !matches!(package.grid, Grid::Swing(_)) {
         return Ok(());
     }
-    let (Some(level), Some(policy)) = (lot.memory.entry_structure_lo, package.invalidation) else {
+    // A person's invalidation line, else the frozen level under the package's model (owner
+    // ticket design 2026-10-19, `x_line`).
+    let Some((level, policy)) = super::super::x_line(lot, package) else {
         return Ok(());
     };
     if let Some(print) = print

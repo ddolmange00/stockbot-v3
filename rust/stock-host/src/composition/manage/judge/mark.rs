@@ -322,7 +322,9 @@ pub(in crate::composition::manage) fn mark_tick(
         }
     };
     let (feed, early) = match cause {
-        Cause::Rule(Rule::ProtectiveStop) | Cause::Tp1GuardStop => (Feed::Once, false),
+        Cause::Rule(Rule::ProtectiveStop) | Cause::Tp1GuardStop | Cause::HumanStopLine => {
+            (Feed::Once, false)
+        }
         Cause::ExitByAvgStopLoss | Cause::ExitByAvgTakeProfit => (Feed::Always, true),
         _ => (Feed::None, false),
     };
@@ -334,16 +336,21 @@ pub(in crate::composition::manage) fn mark_tick(
             mark.delivery_seq,
         ),
     };
-    // FLOW-1018 §1-7: the guard's stop sells the guarded shares, a protective partial sell.
-    let qty = if planned.action.verb == Verb::SellGuard {
-        Some(
+    // FLOW-1018 §1-7: the guard's stop sells the guarded shares, a protective partial sell; a
+    // person's higher stop line (x3h, owner ticket design 2026-10-19) the shares of the lines the
+    // print reached.
+    let qty = match (planned.action.verb, cause) {
+        (Verb::SellGuard, Cause::HumanStopLine) => Some(stock_domain::numeric::Qty::new(
+            super::super::stop_line_sale_qty(&lot.memory, &lot.state, price.price),
+            lot.state.qty().scale(),
+        )?),
+        (Verb::SellGuard, _) => Some(
             lot.state
                 .tp1_guard()
                 .ok_or(ManageError::Internal("a guard's sale without its guard"))?
                 .qty(),
-        )
-    } else {
-        None
+        ),
+        _ => None,
     };
     let sell = Sell {
         request: SellRequest {

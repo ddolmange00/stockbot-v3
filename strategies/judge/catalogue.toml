@@ -37,6 +37,13 @@ type = "number"
 owner = "de"
 
 [[value]]
+name = "human_line"
+kind = "state"
+type = "number"
+owner = "de"
+note = "owner ticket design 2026-10-19: the highest of a person's stop lines in force above the lot's stop, when one stands"
+
+[[value]]
 name = "guard_line"
 kind = "state"
 type = "number"
@@ -499,6 +506,28 @@ definition = "mark_raw <= guard_line"
 unknown = "hold"
 owner = "8f"
 note = "FLOW-1018 §1-7: the print at or under the TP1 guard's line - x3g's breach, the same price and touch as x3's"
+
+[[predicate]]
+name = "human_lines_set"
+unknown = "skip"
+protective_skip_basis = "a lot without a person's line above its stop has no higher line to sell at: its stop protects every share (x3)"
+owner = "de"
+note = "owner ticket design 2026-10-19: a person's stop line in force stands above the lot's stop (the host's human_line_above)"
+
+[[predicate]]
+name = "price_le_human_line_raw"
+definition = "mark_raw <= human_line"
+unknown = "hold"
+owner = "de"
+note = "owner ticket design 2026-10-19: the print at or under the highest of a person's stop lines above the lot's stop - x3h's breach, the same price and touch as x3's"
+
+[[predicate]]
+name = "human_line_selling"
+unknown = "skip"
+under_not = "judgment state the host always has (the lot's exit tickets and their causes): never unknown"
+protective_skip_basis = "a stop line's own sale already works: a second would sell the same shares twice (one sale at a time)"
+owner = "de"
+note = "owner ticket design 2026-10-19: a sale of a person's higher stop lines (EXIT_HUMAN_STOP_LINE) works"
 
 [[predicate]]
 name = "tp1_guard_set"

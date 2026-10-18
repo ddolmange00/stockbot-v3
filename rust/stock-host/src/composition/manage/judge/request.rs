@@ -214,6 +214,7 @@ fn reads_print(sell: &SellRequest) -> bool {
                 | Cause::ZoneRejectTakeProfit
                 | Cause::AfterHoursBreach
                 | Cause::Tp1GuardStop
+                | Cause::HumanStopLine
                 | Cause::Tp1(stock_strategy::playbook::tp1::Tp1Mark::LineSell)
                 | Cause::BandRejectTakeProfit
                 | Cause::BandUnclearHalf
@@ -227,7 +228,10 @@ fn stop_breach(sell: &SellRequest) -> bool {
     sell.origin == SellOrigin::Decided
         && matches!(
             sell.cause,
-            Cause::Rule(Rule::ProtectiveStop) | Cause::AfterHoursBreach | Cause::Tp1GuardStop
+            Cause::Rule(Rule::ProtectiveStop)
+                | Cause::AfterHoursBreach
+                | Cause::Tp1GuardStop
+                | Cause::HumanStopLine
         )
 }
 

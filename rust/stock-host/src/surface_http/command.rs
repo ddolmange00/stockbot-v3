@@ -2109,7 +2109,8 @@ struct OrderAsk {
     /// the order itself — the form of `limit_price` + `qty` with later legs, never beside them
     /// nor beside a basis the door sizes (`qty_basis`, `pct_bp`, `amount`): a leg's shares are
     /// the person's. Prices strictly descending and above the highest stop line are the
-    /// runtime's to judge.
+    /// runtime's to judge. LOT_LINES: the lot's unfilled legs the person keeps, 0–5 — every
+    /// other one is withdrawn (lead decision 2, 10-19).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     legs: Option<Vec<TicketLine>>,
     /// NEW_ENTRY · LOT_LINES: the stop lines, 1–3 — on a new entry the form of `stop_line` for
@@ -2245,7 +2246,7 @@ fn order_fields(kind: &str) -> &'static [&'static str] {
         // Absent retires the line; nothing else is taken.
         "TP_LINE" => &["tp"],
         // Owner ticket design 2026-10-19: the lot's sections, at least one.
-        "LOT_LINES" => &["stop_lines", "tp_lines", "invalidation_line"],
+        "LOT_LINES" => &["stop_lines", "tp_lines", "invalidation_line", "legs"],
         _ => &[],
     }
 }
@@ -2388,7 +2389,7 @@ fn order_entries(
     };
     // Owner ticket design 2026-10-19: legs are the form of `limit_price` + `qty` with later
     // legs — the first leg is the order itself, so every rule of the order reads it as before.
-    if let Some(legs) = ask.legs.clone() {
+    if let Some(legs) = ask.legs.clone().filter(|_| kind != "LOT_LINES") {
         if let Some(beside) = ["qty", "limit_price", "qty_basis", "pct_bp", "amount"]
             .into_iter()
             .find(|key| present.contains(key))
@@ -2598,7 +2599,15 @@ fn ticket_entries(
     let invalid = |why: String| unprocessable(DESK_TICKET_LINES_INVALID, why);
     let lot = kind == "LOT_LINES";
     if let Some(legs) = &ask.legs {
-        put_lines(entries, "legs", "leg", legs, 1, price_scale)?;
+        if lot {
+            // The unfilled legs kept (lead decision 2): every other one is withdrawn.
+            if legs.len() > TICKET_LEGS_MAX {
+                return Err(invalid(format!("남길 매수 다리는 {TICKET_LEGS_MAX}개까지")));
+            }
+            put_lines(entries, "keep_legs", "keep", legs, 0, price_scale)?;
+        } else {
+            put_lines(entries, "legs", "leg", legs, 1, price_scale)?;
+        }
     }
     if let Some(stops) = &ask.stop_lines {
         if ask.stop_line.is_some() {
@@ -2641,11 +2650,15 @@ fn ticket_entries(
             );
         }
     }
-    if lot && ask.stop_lines.is_none() && ask.tp_lines.is_none() && ask.invalidation_line.is_none()
+    if lot
+        && ask.stop_lines.is_none()
+        && ask.tp_lines.is_none()
+        && ask.invalidation_line.is_none()
+        && ask.legs.is_none()
     {
         return Err(unprocessable(
             "DESK_ORDER_FIELD_MISSING",
-            "LOT_LINES 는 손절선들 · 익절선들 · 무효화 선 중 하나는 바꾼다",
+            "LOT_LINES 는 손절선들 · 익절선들 · 무효화 선 · 남길 매수 다리 중 하나는 바꾼다",
         ));
     }
     Ok(())
@@ -4417,6 +4430,22 @@ mod tests {
             "[] removes them"
         );
         assert_eq!(us.get("invalidation_clear"), Some(&PayloadValue::Count(1)));
+        // Lead decision 2: a LOT_LINES keeps the legs it names, from the first.
+        let keep = order_payload(
+            "LOT_LINES",
+            "KR",
+            Some(&ask(json!({"legs": [{"price": "69000", "qty": "10"}]}))),
+        )
+        .unwrap();
+        assert_eq!(keep.get("keep_legs"), Some(&PayloadValue::Count(1)));
+        assert_eq!(keep.get("keep_1_price"), Some(&amount(69_000, 0)));
+        assert_eq!(keep.get("limit_price"), None, "no order of a LOT_LINES");
+        let none = order_payload("LOT_LINES", "KR", Some(&ask(json!({"legs": []})))).unwrap();
+        assert_eq!(
+            none.get("keep_legs"),
+            Some(&PayloadValue::Count(0)),
+            "every leg withdrawn"
+        );
         // An add buys in legs too; a new entry's empty take-profit set is no section.
         let add = order_payload(
             "ADD",

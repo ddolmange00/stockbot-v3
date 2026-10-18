@@ -238,8 +238,11 @@ fn read_handoff(
         "order_blank_reason": order_blank,
     });
     // A lot command applied without an order: its raw `<from>-><to>` as decimals, `-` = no
-    // line (a take-profit set where there was none, or retired — de ad3a37ca5).
+    // line (a take-profit set where there was none, or retired — de ad3a37ca5). A lot's ticket
+    // lines (`EXEC_LINES_SET`, owner ticket design 2026-10-19) state their sections in the cause
+    // itself — the lines before and after, section by section — and move no single price.
     if resolution == "APPLIED"
+        && code.as_deref() != Some("EXEC_LINES_SET")
         && let Some((from, to)) = cause.split_once("->")
     {
         let side = |text: &str| -> Option<Option<i64>> {

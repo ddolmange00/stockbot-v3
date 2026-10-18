@@ -8340,6 +8340,21 @@ impl Runner {
                     };
                     gathered.human.push(resolution);
                 }
+                // A person's ticket lines (owner ticket design 2026-10-19): a brake on the lot —
+                // applied on any tick, its TTL permitting, whole or not at all.
+                HumanHandoff::LotLines {
+                    command_id,
+                    position,
+                    expires_at_ns,
+                    ..
+                } => {
+                    let resolution = if now_ns > *expires_at_ns {
+                        timed_out(command_id.as_str(), position.position_id.clone(), None)
+                    } else {
+                        self.apply_lot_lines(host, reads, read, &handoff, at, gathered, report)?
+                    };
+                    gathered.human.push(resolution);
+                }
                 // A person's cancel (U8): asked on any tick, its TTL permitting.
                 HumanHandoff::Cancel {
                     command_id,
@@ -8708,7 +8723,7 @@ impl Runner {
         Ok(
             match self
                 .manage
-                .on_human_tp_line(&order.position_id, Some(line), &mut seq, at)
+                .on_human_tp_move(&order.position_id, line, &mut seq, at)
             {
                 Ok((batch, outcome)) => {
                     self.seq = seq;
@@ -9055,6 +9070,10 @@ impl Runner {
             order,
             stop_line,
             tp_line,
+            legs,
+            stop_lines,
+            tp_lines,
+            invalidation,
             playbook,
             confirm_high_value,
             expires_at_ns,
@@ -9126,6 +9145,11 @@ impl Runner {
                 "PRICE_SCALE: the take-profit line is no price".to_owned(),
             )));
         };
+        let Ok(invalidation) = invalidation.map(price).transpose() else {
+            return Ok(refused(unplaceable(
+                "PRICE_SCALE: the invalidation line is no price".to_owned(),
+            )));
+        };
         // A market buy's reservation: the best ask the gates read. A `LIMIT` buy reserves on
         // its limit and reads none.
         let ask = if limit.is_some() {
@@ -9156,6 +9180,10 @@ impl Runner {
             tif: human::time_in_force(order.tif),
             stop_line: stop,
             tp_line,
+            legs,
+            stop_lines,
+            tp_lines,
+            invalidation,
             playbook: *playbook,
             confirm_high_value: *confirm_high_value,
             expires_at_ns: *expires_at_ns,
@@ -9228,15 +9256,25 @@ impl Runner {
                 }
             }
         }
-        if let Some((code, why)) = self
-            .manage
-            .pair_buy_refusal(&read.key, instrument_id, lowest)
-        {
-            return Ok(refused(if code == human::BELOW_INVALIDATION {
-                HumanRefusal::new(human::BELOW_INVALIDATION, why)
-            } else {
-                unplaceable(format!("{code}: {why}"))
-            }));
+        // Owner ticket design 2026-10-19: the ticket's lowest leg too, above every held lot's
+        // highest stop line.
+        let lowest_leg = legs
+            .last()
+            .map(|leg| price(leg.price))
+            .transpose()
+            .ok()
+            .flatten();
+        for buys_at in std::iter::once(lowest).chain(lowest_leg) {
+            if let Some((code, why)) =
+                self.manage
+                    .pair_buy_refusal(&read.key, instrument_id, buys_at)
+            {
+                return Ok(refused(if code == human::BELOW_INVALIDATION {
+                    HumanRefusal::new(human::BELOW_INVALIDATION, why)
+                } else {
+                    unplaceable(format!("{code}: {why}"))
+                }));
+            }
         }
         let reserved = i128::from(entry.plan.reservation_price.raw()) * i128::from(qty.raw())
             + i128::from(entry.plan.fee_budget.raw());
@@ -9301,9 +9339,10 @@ impl Runner {
                 plan: &entry.plan,
                 draft: &entry.draft,
                 atr: decided.and_then(entry_atr),
-                starter: None,
+                starter: entry.starter.as_ref(),
                 playbook: entry.playbook,
                 take_profit: entry.take_profit,
+                ticket: entry.ticket.as_ref(),
             },
             self.composition.boot.calendar(market),
             &mut seq,
@@ -9432,6 +9471,109 @@ impl Runner {
                 HumanResolutionKind::Refused,
                 format!("{code}: {detail}"),
                 HUMAN_STOP_REFUSED,
+            ),
+        })
+    }
+
+    /// A person's `LOT_LINES` of a held lot on `read`'s account (owner ticket design 2026-10-19,
+    /// lead 10-19): the sections management applies whole or refuses
+    /// ([`super::manage::ManageRuntime::on_human_lot_lines`], on the tick's gates) — `APPLIED`
+    /// `EXEC_LINES_SET`, cause the lines before and after, or `REFUSED` `EXEC_LINES_REFUSED`,
+    /// cause `<code>: <what exactly>`. A brake: no new-risk gate, no session holds it.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_lot_lines(
+        &mut self,
+        host: &HostService,
+        reads: &[AccountRead],
+        read: &AccountRead,
+        handoff: &stock_runtime::human::HumanHandoff,
+        at: Pit4,
+        gathered: &mut Gathered,
+        report: &mut TickReport,
+    ) -> Result<HumanResolution> {
+        use super::manage::{LotLinesOutcome, LotLinesRequest, TicketLine};
+        use stock_runtime::human::{HumanHandoff, HumanLine, InvalidationEdit};
+        const SET: &str = "EXEC_LINES_SET";
+        const REFUSED: &str = "EXEC_LINES_REFUSED";
+        let HumanHandoff::LotLines {
+            command_id,
+            position,
+            stop_lines,
+            tp_lines,
+            invalidation,
+            keep_legs,
+            ..
+        } = handoff
+        else {
+            return Err(HostError::Contract("apply_lot_lines applies a LOT_LINES"));
+        };
+        let now_ns = at.decision_at_ns();
+        let market = read.key.market();
+        let account = read.key.account_id().to_owned();
+        let resolved =
+            |resolution: HumanResolutionKind, cause: String, code: &str| HumanResolution {
+                command_id: command_id.as_str().to_owned(),
+                position_id: position.position_id.clone(),
+                resolution,
+                cause,
+                code: Some(code.to_owned()),
+            };
+        let lines = |lines: &[HumanLine]| -> Vec<TicketLine> {
+            lines
+                .iter()
+                .map(|line| TicketLine {
+                    price: line.price,
+                    qty: line.qty,
+                })
+                .collect()
+        };
+        let request = LotLinesRequest {
+            command_id: command_id.as_str().to_owned(),
+            position_id: position.position_id.clone(),
+            stops: stop_lines.as_deref().map(lines),
+            tps: tp_lines.as_deref().map(lines),
+            invalidation: invalidation.map(|edit| match edit {
+                InvalidationEdit::Set(line) => Some(line),
+                InvalidationEdit::Clear => None,
+            }),
+            keep_legs: keep_legs.as_deref().map(lines),
+        };
+        let gates = self.gates(host, reads, now_ns)?;
+        let session = self
+            .composition
+            .boot
+            .calendar(market)
+            .session_state(now_ns)
+            .ok();
+        let mut seq = self.seq;
+        let result = self.manage.on_human_lot_lines(
+            &request,
+            session,
+            self.composition.boot.calendar(market),
+            &gates,
+            &mut seq,
+            at,
+        );
+        let (batch, outcome) = match result {
+            Ok(decided) => decided,
+            Err(error) => {
+                return Ok(resolved(
+                    HumanResolutionKind::Refused,
+                    format!("{}: {error}", error.code()),
+                    REFUSED,
+                ));
+            }
+        };
+        self.seq = seq;
+        self.absorb(batch, &account, at, gathered, report);
+        Ok(match outcome {
+            LotLinesOutcome::Applied { detail } => {
+                resolved(HumanResolutionKind::Applied, detail, SET)
+            }
+            LotLinesOutcome::Refused { code, detail } => resolved(
+                HumanResolutionKind::Refused,
+                format!("{code}: {detail}"),
+                REFUSED,
             ),
         })
     }
@@ -9583,6 +9725,7 @@ impl Runner {
             position,
             quantity,
             order,
+            legs,
             confirm_high_value,
             ..
         } = handoff
@@ -9727,6 +9870,14 @@ impl Runner {
             reservation,
             tif,
             confirm_high_value: *confirm_high_value,
+            // Owner ticket design 2026-10-19: its later legs, as management lays them.
+            legs: legs
+                .iter()
+                .map(|leg| super::manage::TicketLine {
+                    price: leg.price,
+                    qty: leg.qty,
+                })
+                .collect(),
             mark: quote.bid(),
             evidence,
         };
@@ -12558,6 +12709,7 @@ impl Runner {
                         starter: batch.setup_ladders.get(&intent_id),
                         playbook: None,
                         take_profit: None,
+                        ticket: None,
                     },
                     self.composition.boot.calendar(market),
                     &mut seq,
@@ -13055,6 +13207,7 @@ impl Runner {
                     starter: batch.setup_ladders.get(&intent_id),
                     playbook: None,
                     take_profit: None,
+                    ticket: None,
                 },
                 self.composition.boot.calendar(market),
                 &mut seq,
@@ -13631,6 +13784,7 @@ impl Runner {
                     starter: Some(&grant.starter),
                     playbook: None,
                     take_profit: None,
+                    ticket: None,
                 },
                 self.composition.boot.calendar(market),
                 &mut seq,

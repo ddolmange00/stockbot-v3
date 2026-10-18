@@ -212,6 +212,12 @@ fn bar_sell(
     // FLOW-1018 §1-7: the guard's stop sells the guarded shares, a protective partial sell; a
     // profile's part its portion ([`part_qty`]).
     let qty = match planned.action.verb {
+        // Owner ticket design 2026-10-19: a person's higher stop line (x3h) — the shares of the
+        // lines the bar's price reached.
+        Verb::SellGuard if cause == Cause::HumanStopLine => Some(stock_domain::numeric::Qty::new(
+            super::super::stop_line_sale_qty(&lot.memory, &lot.state, price.price),
+            lot.state.qty().scale(),
+        )?),
         Verb::SellGuard => Some(
             lot.state
                 .tp1_guard()

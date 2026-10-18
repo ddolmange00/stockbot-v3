@@ -556,6 +556,11 @@ pub enum HumanHandoff {
         /// The invalidation line set or cleared; absent = unchanged.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         invalidation: Option<InvalidationEdit>,
+        /// The lot's unfilled legs the person keeps (lead decision 2, 10-19): every other one is
+        /// withdrawn; absent = unchanged. A kept leg names one of the lot's own — a `LOT_LINES`
+        /// lays none (an `ADD` does).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_legs: Option<Vec<HumanLine>>,
         /// Command expiry (ns): not applied by then, never applied.
         expires_at_ns: i64,
     },
@@ -1231,6 +1236,20 @@ const LEG_KEYS: [&str; 8] = [
     "leg_5_qty",
 ];
 
+/// Ledger keys of the unfilled legs a `LOT_LINES` keeps, price then shares, 1 to [`MAX_LEGS`].
+const KEEP_KEYS: [&str; 10] = [
+    "keep_1_price",
+    "keep_1_qty",
+    "keep_2_price",
+    "keep_2_qty",
+    "keep_3_price",
+    "keep_3_qty",
+    "keep_4_price",
+    "keep_4_qty",
+    "keep_5_price",
+    "keep_5_qty",
+];
+
 /// Ledger keys of a ticket's stop lines, price then shares, lines 1 to [`MAX_STOP_LINES`].
 const STOP_KEYS: [&str; 6] = [
     "stop_1_price",
@@ -1487,9 +1506,11 @@ fn lot_lines(
         "tp_lines",
         "invalidation",
         "invalidation_clear",
+        "keep_legs",
     ];
     keys.extend(STOP_KEYS);
     keys.extend(TP_KEYS);
+    keys.extend(KEEP_KEYS);
     only_keys(request, &keys)?;
     let qty_scale = position.quantity.scale();
     let stop_lines = section(
@@ -1513,12 +1534,16 @@ fn lot_lines(
         (Some(line), None) => Some(InvalidationEdit::Set(line)),
         (None, Some(1)) => Some(InvalidationEdit::Clear),
         _ => {
-            return Err("an invalidation line is set to a price or cleared (the count 1), not both");
+            return Err(
+                "an invalidation line is set to a price or cleared (the count 1), not both",
+            );
         }
     };
-    if stop_lines.is_none() && tp_lines.is_none() && invalidation.is_none() {
+    let keep_legs = section(request, "keep_legs", &KEEP_KEYS, 0, MAX_LEGS, qty_scale)?;
+    if stop_lines.is_none() && tp_lines.is_none() && invalidation.is_none() && keep_legs.is_none() {
         return Err(
-            "a LOT_LINES command changes its stop lines, take-profit lines or invalidation line",
+            "a LOT_LINES command changes its stop lines, take-profit lines, invalidation line or \
+             legs",
         );
     }
     let command = &request.command;
@@ -1529,6 +1554,7 @@ fn lot_lines(
         stop_lines,
         tp_lines,
         invalidation,
+        keep_legs,
         expires_at_ns: command.expires_at_ns(),
     }))
 }

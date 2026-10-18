@@ -395,6 +395,22 @@ pub enum PositionEvent {
         /// The new legs, highest first.
         legs: Vec<RevisedLeg>,
     },
+    /// A person's `ADD` in legs (owner ticket design 2026-10-19): its legs after the first —
+    /// strictly descending, each above the stop in force
+    /// ([`crate::Invariant::BelowInvalidation`]) — join the plan as its next generation of
+    /// `PLANNED` ladder legs of the person's shares, each carrying its own per-share risk at the
+    /// stop ([`crate::LadderRung::human_risk`]), and the 1R rises by that risk, `Σ qty × (price −
+    /// stop)` — owner-decision 9's raise for an add that is planned rather than sent; a leg that
+    /// ends unbought gives its risk back and one re-armed takes it again. It sends nothing: each
+    /// leg is taken later by `AddRequested`, as any planned leg. Refused as new risk is — a lot
+    /// closed, recovering or leaving, an unknown buy, the kill latch — and while the plan's own
+    /// ladder legs or main entry are planned or live (one plan at a time).
+    HumanLegsPlanned {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// The legs, highest first.
+        legs: Vec<RevisedLeg>,
+    },
     /// FLOW-1018 §1-7: the lot's price first reached TP1 — `qty` of its shares (half) are
     /// guarded at `line` (`TP1 − ⌈0.3·D⌉`, [`crate::Tp1Guard`]). Refused on a lot that is closed,
     /// recovering or not `OPEN` (a sale works), while a buy of it works (its entry or a leg — the
@@ -522,6 +538,7 @@ impl PositionEvent {
             | PositionEvent::RungDiscarded { ordering, .. }
             | PositionEvent::RungRearmed { ordering, .. }
             | PositionEvent::LadderRevised { ordering, .. }
+            | PositionEvent::HumanLegsPlanned { ordering, .. }
             | PositionEvent::Tp1GuardSet { ordering, .. }
             | PositionEvent::Tp1GuardOrder { ordering, .. }
             | PositionEvent::CancelRequested { ordering, .. }
@@ -553,6 +570,7 @@ impl PositionEvent {
             PositionEvent::RungDiscarded { .. } => "RUNG_DISCARDED",
             PositionEvent::RungRearmed { .. } => "RUNG_REARMED",
             PositionEvent::LadderRevised { .. } => "LADDER_REVISED",
+            PositionEvent::HumanLegsPlanned { .. } => "HUMAN_LEGS_PLANNED",
             PositionEvent::Tp1GuardSet { .. } => "TP1_GUARD_SET",
             PositionEvent::Tp1GuardOrder { .. } => "TP1_GUARD_ORDER",
             PositionEvent::CancelRequested { .. } => "CANCEL_REQUESTED",

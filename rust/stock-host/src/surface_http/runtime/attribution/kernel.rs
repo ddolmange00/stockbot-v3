@@ -551,7 +551,8 @@ pub fn classify(
         Some("EXIT_BY_AVG_TAKE_PROFIT") => ExitClass::ExitByAvgTakeProfit,
         Some("TIME_STOP") => ExitClass::TimeStop,
         Some("HOLDING_LIMIT") => ExitClass::HoldingLimit,
-        Some("HUMAN_PROTECT" | "HUMAN_REDUCE") => ExitClass::Human,
+        // Owner ticket design 2026-10-19: a person's higher stop line sold its shares (exit x3h).
+        Some("HUMAN_PROTECT" | "HUMAN_REDUCE" | "EXIT_HUMAN_STOP_LINE") => ExitClass::Human,
         _ => ExitClass::Unknown,
     }
 }

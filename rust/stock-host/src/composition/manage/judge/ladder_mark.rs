@@ -202,6 +202,13 @@ pub(in crate::composition::manage) fn ladder_mark_tick(
         context: judge.context(),
     };
     let details = add_details(lot, account, &under);
+    // Owner ticket design 2026-10-19: a person's leg goes as theirs, with its command's amount
+    // confirmation.
+    let person = lot.state.ladder().rung(index).and_then(|rung| {
+        lot.memory
+            .ticket()
+            .and_then(|ticket| ticket.legs.get(rung.id().as_str()).copied())
+    });
     let added = effect::add(
         work,
         lot,
@@ -218,6 +225,7 @@ pub(in crate::composition::manage) fn ladder_mark_tick(
             facts: leg.facts.clone(),
             source_seq: leg.source_seq,
             details,
+            person,
         },
         &under,
     )?;

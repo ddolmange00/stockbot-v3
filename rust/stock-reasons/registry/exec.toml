@@ -2141,3 +2141,30 @@ kind = "record"
 severity = "info"
 measure = ["pm_events"]
 args = { detail = "text?" }
+
+[[reason]]
+code = "EXEC_TP_UNDER_STOP"
+ko = "익절선이 가장 높은 손절선 위가 아님 — 받지 않음"
+detail = "익절선은 지정가 매도로 걸리므로 그 로트의 가장 높은 손절선보다 위에 둔다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+
+[[reason]]
+code = "EXEC_LINES_REFUSED"
+ko = "사람의 주문표 선 바꾸기를 적용하지 않음"
+detail = "원인 칸이 그 까닭 — 손절을 낮춤 · 수량 합이 다름 · 호가 단위 · 플레이북 로트 · 매도 진행 중 · 로트 없음 등. 묶음 전체를 받지 않았고 로트는 그대로다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+
+[[reason]]
+code = "EXEC_LEG_UNKNOWN"
+ko = "남길 매수 다리가 그 로트의 아직 안 산 다리가 아님 — 받지 않음"
+detail = "선 바꾸기는 다리를 남기거나 거둘 뿐 새로 놓지 않는다 — 새 다리는 추가 매수로 놓는다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }

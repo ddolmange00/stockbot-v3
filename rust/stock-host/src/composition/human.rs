@@ -57,9 +57,9 @@ use stock_domain::sqlite::registry;
 use stock_execution::{
     AccountKey, FeeSchedule, IntentId, LotId, PriceBand, StrategyId, StrategyIntent, TimeInForce,
 };
-use stock_position::{Purpose, Side};
+use stock_position::{Purpose, RungKind, Side};
 use stock_runtime::event::{EventId, EventPayloadKind};
-use stock_runtime::human::HumanPlaybook;
+use stock_runtime::human::{HumanLine, HumanPlaybook};
 use stock_runtime::tape::{NumericObservation, StepItem, StepKind, TapeLink};
 use stock_strategy::ir::{CompiledPackage, NormalizedStrategyIr, RuntimeState};
 use stock_strategy::playbook::Playbook;
@@ -68,6 +68,7 @@ use stock_strategy::registry::store;
 use stock_strategy::runner_facts::{PlaybookZone, RunnerConfluenceDoc};
 use stock_stream::facts::NormalizedFact;
 
+use super::manage::{LadderOrigin, PlannedRung, StarterPlan, TicketLine, TicketLines};
 use super::plan::{entry_intent_id, entry_lot_id, fee_budget};
 use super::scan::{DraftSource, EntryIntentDraft, draft_from};
 use super::truth::TruthView;
@@ -702,6 +703,17 @@ pub struct EntryAsk<'a> {
     pub stop_line: Price,
     /// The person's take-profit line (`HUMAN_TP`, §9-3 U9); `None` = none.
     pub tp_line: Option<Price>,
+    /// The ticket's legs after the first (owner ticket design 2026-10-19): the lot's planned
+    /// rungs, each a `LIMIT` `BUY` of its shares at its price.
+    pub legs: &'a [HumanLine],
+    /// Every stop line, highest first, the lowest [`EntryAsk::stop_line`]; empty = that one line
+    /// for every share.
+    pub stop_lines: &'a [HumanLine],
+    /// The take-profit lines, lowest first; empty = [`EntryAsk::tp_line`] for every share, or
+    /// none.
+    pub tp_lines: &'a [HumanLine],
+    /// The close-confirmed invalidation line; `None` = none.
+    pub invalidation: Option<Price>,
     /// The playbook the person chose; `None` = the non-playbook management.
     pub playbook: Option<HumanPlaybook>,
     /// The popup's second amount confirmation.
@@ -763,6 +775,14 @@ pub struct HumanEntry {
     pub playbook: Option<Playbook>,
     /// The person's take-profit line: the lot's (`EntryOpening::take_profit`).
     pub take_profit: Option<Price>,
+    /// The ticket's legs after the first as the lot's plan (`EntryOpening::starter`, owner
+    /// ticket design 2026-10-19): the 1R of every leg filled and stopped at the lowest stop
+    /// line, the legs `PLANNED` ladder rungs of the person's shares ([`LadderOrigin::Person`]);
+    /// `None` for an order alone.
+    pub starter: Option<StarterPlan>,
+    /// The ticket's lines and legs as the lot keeps them (`EntryOpening::ticket`); `None` for a
+    /// single-line entry with no legs and no invalidation line.
+    pub ticket: Option<TicketLines>,
 }
 
 /// The entry `ask` opens for `terms`' account, keyed from `seq` (the engine sequence): its draft,
@@ -884,6 +904,7 @@ pub fn entry(
         }
         None => None,
     };
+    let (starter, ticket) = ticket_of(ask, terms, market, limit)?;
     let version = ir.identity.version.as_str();
     let candidate = candidate_id(ask.instrument, version, ask.command_id)?;
     let coordinates = ScenarioCoordinates::new(
@@ -1041,9 +1062,163 @@ pub fn entry(
             ceiling,
             playbook: ask.playbook.map(strategy_playbook),
             take_profit: ask.tp_line,
+            starter,
+            ticket,
         },
         cursor,
     ))
+}
+
+/// A ticket's legs and lines as the runner places them (owner ticket design 2026-10-19, lead
+/// 10-19): each later leg a resting `LIMIT` at the order's price scale, on the market's tick grid
+/// inside the session's limits, strictly below the leg before it; every leg above the highest
+/// stop line ([`BELOW_INVALIDATION`], `AGENTS.md` §2's line), the lowest line the lot's stop; the
+/// take-profit lines on the grid above the first leg; the invalidation line below the first leg
+/// and above the lowest stop line; one stop line for a playbook lot. The plan's 1R is every leg
+/// filled at its price and stopped at the lowest line (`RiskBudgetFixed`); the legs are the lot's
+/// planned rungs of the person's shares. `(None, None)` for an order alone on one line.
+fn ticket_of(
+    ask: &EntryAsk<'_>,
+    terms: &EntryTerms<'_>,
+    market: MarketId,
+    limit: Price,
+) -> Result<(Option<StarterPlan>, Option<TicketLines>), HumanRefusal> {
+    let scale = limit.scale();
+    let on_grid = |price: Price, what: &str| -> Result<(), HumanRefusal> {
+        if price.scale() != scale {
+            return Err(unplaceable(format!(
+                "PRICE_SCALE: the {what} {} is at scale {}, the order's prices at {scale}",
+                decimal(price),
+                price.scale()
+            )));
+        }
+        if !is_tick_aligned(market, price)
+            .map_err(|error| unplaceable(format!("EXEC_LINE_OFF_TICK: {error}")))?
+        {
+            return Err(unplaceable(format!(
+                "EXEC_LINE_OFF_TICK: the {what} {} is off the {} tick grid",
+                decimal(price),
+                market.code()
+            )));
+        }
+        Ok(())
+    };
+    let shares = |line: &HumanLine| line.qty.scale() == 0 && line.qty.raw() > 0;
+    let mut above = limit;
+    for leg in ask.legs {
+        on_grid(leg.price, "leg")?;
+        if !shares(leg) {
+            return Err(unplaceable("QUANTITY: a leg buys whole shares above zero"));
+        }
+        if leg.price.raw() >= above.raw() {
+            return Err(unplaceable(format!(
+                "EXEC_LEGS_NOT_DESCENDING: the leg {} is not below the leg before it {}",
+                decimal(leg.price),
+                decimal(above)
+            )));
+        }
+        limit_in_band(leg.price, terms.price_band)?;
+        above = leg.price;
+    }
+    let lowest_leg = above;
+    let stops = ask.stop_lines;
+    if let Some(lowest) = stops.last()
+        && lowest.price != ask.stop_line
+    {
+        return Err(unplaceable(format!(
+            "TICKET: the lowest stop line {} is not the entry's stop line {}",
+            decimal(lowest.price),
+            decimal(ask.stop_line)
+        )));
+    }
+    if stops
+        .iter()
+        .any(|line| line.price.scale() != scale || !shares(line))
+    {
+        return Err(unplaceable(
+            "PRICE_SCALE: a stop line is at the order's price scale, in whole shares",
+        ));
+    }
+    if ask.playbook.is_some() && stops.len() > 1 {
+        return Err(unplaceable(
+            "EXEC_PLAYBOOK_ONE_STOP_LINE: a playbook lot keeps one stop line — its zone machine              raises it",
+        ));
+    }
+    let highest = stops.first().map_or(ask.stop_line, |line| line.price);
+    if lowest_leg.raw() <= highest.raw() {
+        return Err(HumanRefusal::new(
+            BELOW_INVALIDATION,
+            format!(
+                "the leg {} is not above the highest stop line {} - the line that invalidates it",
+                decimal(lowest_leg),
+                decimal(highest)
+            ),
+        ));
+    }
+    for line in ask.tp_lines {
+        on_grid(line.price, "take-profit line")?;
+        if !shares(line) || line.price.raw() <= limit.raw() {
+            return Err(unplaceable(format!(
+                "TP_NOT_ABOVE_ENTRY: the take-profit line {} is above the order's limit {}, in                  whole shares",
+                decimal(line.price),
+                decimal(limit)
+            )));
+        }
+    }
+    if let Some(line) = ask.invalidation
+        && (line.scale() != scale || line.raw() >= limit.raw() || line.raw() <= ask.stop_line.raw())
+    {
+        return Err(unplaceable(format!(
+            "EXEC_INVALIDATION_OUT_OF_RANGE: the invalidation line {} is below the first leg {}              and above the lowest stop line {}",
+            decimal(line),
+            decimal(limit),
+            decimal(ask.stop_line)
+        )));
+    }
+    let overflow = || unplaceable("RISK_OVERFLOW: the ticket's 1R does not fit");
+    let starter = if ask.legs.is_empty() {
+        None
+    } else {
+        let risk = |price: Price, qty: Qty| {
+            i128::from(price.raw() - ask.stop_line.raw()) * i128::from(qty.raw())
+        };
+        let budget = ask.legs.iter().fold(risk(limit, ask.quantity), |sum, leg| {
+            sum + risk(leg.price, leg.qty)
+        });
+        let budget = i64::try_from(budget).map_err(|_| overflow())?;
+        Some(StarterPlan {
+            budget_1r: Money::new(budget, scale).map_err(|_| overflow())?,
+            rungs: ask
+                .legs
+                .iter()
+                .enumerate()
+                .map(|(index, leg)| PlannedRung {
+                    id: format!("leg{}", index + 2),
+                    kind: RungKind::Ladder,
+                    price: leg.price,
+                    qty: leg.qty,
+                })
+                .collect(),
+            origin: LadderOrigin::Person,
+        })
+    };
+    let line = |line: &HumanLine| TicketLine {
+        price: line.price,
+        qty: line.qty,
+    };
+    let ticket = (!ask.legs.is_empty()
+        || !stops.is_empty()
+        || !ask.tp_lines.is_empty()
+        || ask.invalidation.is_some())
+    .then(|| TicketLines {
+        stops: stops.iter().map(line).collect(),
+        tps: ask.tp_lines.iter().map(line).collect(),
+        invalidation: ask.invalidation,
+        legs: (0..ask.legs.len())
+            .map(|index| (format!("leg{}", index + 2), ask.confirm_high_value))
+            .collect(),
+    });
+    Ok((starter, ticket))
 }
 
 /// `price` as a decimal (`66000`, `150.0300`): a cause a person reads.

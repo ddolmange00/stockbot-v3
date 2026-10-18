@@ -136,6 +136,10 @@ pub(super) struct Add<'d> {
     /// The detail a hold of the gate records, by the gate row that held it (the block an add
     /// block names: `add_gate`'s text).
     pub(super) details: Vec<(&'static str, String)>,
+    /// A person's leg (owner ticket design 2026-10-19, `TicketLines::legs`): `Some` with the
+    /// amount confirmation its command carried — its order goes as the person's (actor `HUMAN`)
+    /// carrying it; `None` for the system's.
+    pub(super) person: Option<bool>,
 }
 
 /// A raise compose chose.
@@ -511,13 +515,24 @@ pub(super) fn add(
     }
     let decision = Decision {
         cause: add.request.cause,
-        actor: ActionActor::Auto,
+        actor: if add.person.is_some() {
+            ActionActor::Human
+        } else {
+            ActionActor::Auto
+        },
         facts: add.facts,
         class: PriorityClass::Position,
         source_seq: add.source_seq,
         at_ns: under.now,
         account: under.account,
         context: under.context,
+    };
+    let terms = match add.person {
+        Some(high_value) => super::super::OrderTerms {
+            tif: super::super::OrderTerms::MACHINE.tif,
+            high_value,
+        },
+        None => super::super::OrderTerms::MACHINE,
     };
     emit_add(
         work,
@@ -527,7 +542,7 @@ pub(super) fn add(
         add.prefix,
         add.intent_id,
         add.evidence,
-        super::super::OrderTerms::MACHINE,
+        terms,
     )
 }
 

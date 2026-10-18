@@ -327,6 +327,7 @@ fn apply_mechanical(
             legs,
             ..
         } => on_ladder_revised(state, scenario_revision_link, legs),
+        PositionEvent::HumanLegsPlanned { legs, .. } => on_human_legs_planned(state, legs),
         PositionEvent::ExitRequested { reason, .. } => on_exit_requested(state, *reason),
         PositionEvent::Tp1GuardSet {
             qty, line, link, ..
@@ -1963,6 +1964,8 @@ fn on_rung_discarded(
             rung.status()
         )));
     }
+    // A person's planned leg (owner ticket design 2026-10-19) gives the risk it raised back: the
+    // 1R's settlement after every event (`human_budget_delta`).
     let ladder = state
         .ladder()
         .replace(tranche_idx, rung.with_status(RungStatus::Discarded))?;
@@ -2010,19 +2013,122 @@ fn on_rung_rearmed(state: &PositionState, tranche_idx: usize) -> Result<Mechanic
             rung.filled_qty()
         )));
     }
-    // A leg a revision laid stays in its generation (D3).
+    // A leg a revision laid stays in its generation (D3); a person's leg keeps its per-share
+    // raise and takes its risk again — the 1R's settlement after every event
+    // (`human_budget_delta`, owner ticket design 2026-10-19).
     let fresh = LadderRung::new(
         rung.id().clone(),
         rung.kind(),
         rung.trigger_price(),
         rung.planned_qty(),
     )?
-    .in_generation(rung.generation());
+    .in_generation(rung.generation())
+    .with_human_risk(rung.human_risk());
     let ladder = state.ladder().replace(tranche_idx, fresh)?;
     Ok((
         state.with_ladder(ladder),
         Vec::new(),
         ReasonCode::RungRearmed,
+    ))
+}
+
+/// Plans a person's `ADD` legs ([`PositionEvent::HumanLegsPlanned`], owner ticket design
+/// 2026-10-19): `legs` join the plan as its next generation of `PLANNED` ladder legs of the
+/// person's shares ([`crate::LadderQuantities::DeclaredRising`]), each carrying its per-share risk
+/// at the stop in force ([`LadderRung::human_risk`]), and the 1R rises by their risk - `Σ qty ×
+/// (price − stop)`, owner-decision 9. Nothing is sent.
+///
+/// Refused as new risk is: on a lot closed, recovering or not open or reducing, under an unknown
+/// buy or the kill latch; while a ladder leg or the main entry of the plan is planned or live
+/// (one plan at a time); for no leg, a lot without a stop, and a leg at or under the stop
+/// ([`Invariant::BelowInvalidation`]).
+fn on_human_legs_planned(
+    state: &PositionState,
+    legs: &[RevisedLeg],
+) -> Result<Mechanical, PositionError> {
+    refuse_if_closed(state)?;
+    refuse_if_unknown(state)?;
+    refuse_if_unknown_buy(state)?;
+    if state.kill() == KillState::Engaged {
+        return Err(PositionError::InvariantViolated(
+            Invariant::KillNewRiskBlocked,
+        ));
+    }
+    if !matches!(state.phase(), PositionPhase::Open | PositionPhase::Reducing) {
+        return Err(PositionError::UnplannedAdd(format!(
+            "a {} lot plans no person's leg",
+            state.phase()
+        )));
+    }
+    if legs.is_empty() {
+        return Err(PositionError::invalid_field(
+            "human_legs.legs",
+            "a person's legs are at least one",
+        ));
+    }
+    if let Some(live) = state.ladder().rungs().iter().find(|rung| {
+        matches!(rung.kind(), RungKind::Ladder | RungKind::Main)
+            && matches!(
+                rung.status(),
+                RungStatus::Planned | RungStatus::Working | RungStatus::CancelPending
+            )
+    }) {
+        return Err(PositionError::UnplannedAdd(format!(
+            "rung {} is {}: a person's legs are planned once the plan's are finished",
+            live.id(),
+            live.status()
+        )));
+    }
+    let stop = state.stop().ok_or_else(|| {
+        PositionError::invalid_field(
+            "human_legs.stop",
+            "a person's legs are held to a stop the lot must have",
+        )
+    })?;
+    let budget = state.initial_risk_1r();
+    if budget.scale() != stop.scale() {
+        return Err(PositionError::ScaleMismatch("human_legs.budget"));
+    }
+    let mut raised = budget.raw();
+    let mut rungs = Vec::with_capacity(legs.len());
+    for leg in legs {
+        whole_shares_positive("human_legs.qty", leg.planned_qty)?;
+        if leg.trigger_price.scale() != stop.scale() {
+            return Err(PositionError::ScaleMismatch("human_legs.trigger_price"));
+        }
+        let per_share = leg
+            .trigger_price
+            .raw()
+            .checked_sub(stop.raw())
+            .ok_or(PositionError::Overflow("human_legs.per_share"))?;
+        if per_share <= 0 {
+            return Err(PositionError::InvariantViolated(
+                Invariant::BelowInvalidation,
+            ));
+        }
+        raised = leg
+            .planned_qty
+            .raw()
+            .checked_mul(per_share)
+            .and_then(|risk| raised.checked_add(risk))
+            .ok_or(PositionError::Overflow("human_legs.budget"))?;
+        rungs.push(
+            LadderRung::new(
+                leg.id.clone(),
+                RungKind::Ladder,
+                leg.trigger_price,
+                leg.planned_qty,
+            )?
+            .with_human_risk(Some(Price::new(per_share, stop.scale())?)),
+        );
+    }
+    let ladder = state.ladder().with_person_legs(rungs)?;
+    Ok((
+        state
+            .with_ladder(ladder)
+            .with_initial_risk_1r(Money::new(raised, budget.scale())?),
+        Vec::new(),
+        ReasonCode::LadderRevised,
     ))
 }
 
@@ -2072,6 +2178,18 @@ fn on_ladder_revised(
             "ladder leg {} is {}: a revision lays its legs once the working ones end",
             live.id(),
             live.status()
+        )));
+    }
+    // A person's planned legs are theirs (owner ticket design 2026-10-19): no revision writes
+    // them off.
+    if let Some(person) = state.ladder().rungs().iter().find(|rung| {
+        rung.kind() == RungKind::Ladder
+            && rung.status() == RungStatus::Planned
+            && rung.human_risk().is_some()
+    }) {
+        return Err(PositionError::UnplannedAdd(format!(
+            "ladder leg {} is a person's: a revision lays no legs over them",
+            person.id()
         )));
     }
     let Some(stop) = state.stop() else {

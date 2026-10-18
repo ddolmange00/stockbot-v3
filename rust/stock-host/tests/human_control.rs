@@ -2882,6 +2882,21 @@ fn lot_lines_are_one_batch_handed_to_the_runner_at_a_moved_revision() {
     assert_eq!(count(&runtime_db, "human_execution_handoffs"), 2);
     assert_eq!(count(&runtime_db, "human_account_control"), 0);
 
+    // Lead decision 2 (10-19): the legs kept, alone a section.
+    let keep = lot_lines(
+        "keep",
+        1,
+        &[
+            ("keep_legs", PayloadValue::Count(1)),
+            ("keep_1_price", amount(95)),
+            ("keep_1_qty", amount(3)),
+        ],
+    );
+    let receipt = applied(&mut surface, &mut runtime, &keep, 4);
+    let Ok(HumanEffect::Handoff(HumanHandoff::LotLines { keep_legs, .. })) = &receipt.result else {
+        panic!("a LotLines handoff: {receipt:?}");
+    };
+    assert_eq!(*keep_legs, Some(vec![line(95, 3)]));
     for (id, entries) in [
         ("nothing", Vec::new()),
         ("no-stop-line", vec![("stop_lines", PayloadValue::Count(0))]),
@@ -2905,7 +2920,7 @@ fn lot_lines_are_one_batch_handed_to_the_runner_at_a_moved_revision() {
     }
     assert_eq!(
         count(&runtime_db, "human_execution_handoffs"),
-        2,
-        "nothing more handed off"
+        3,
+        "the legs kept is the third; nothing more handed off"
     );
 }

@@ -157,11 +157,11 @@ impl RungCtx<'_> {
         let (Some(rung), Some(ladder)) = (self.leg(), lot.memory.ladder.as_ref()) else {
             return Ok(false);
         };
+        // Over the highest stop line in force (owner ticket design 2026-10-19): a leg a person's
+        // raised line reached is never laid again.
         if rung.status() != RungStatus::Reaped
             || rung.filled_qty() != 0
-            || lot
-                .state
-                .stop()
+            || super::super::highest_stop_line(&lot.memory, &lot.state)
                 .is_some_and(|stop| rung.trigger_price().raw() <= stop.raw())
         {
             return Ok(false);

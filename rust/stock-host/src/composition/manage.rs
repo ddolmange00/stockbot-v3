@@ -654,11 +654,12 @@ use stock_position::policies::forecast::{
 use stock_position::policies::ladder::{LadderAddFacts, LadderFacts, LadderParams};
 use stock_position::policies::pyramid::PyramidParams;
 use stock_position::{
-    BrokerTruth, EntryOpen, FillId, ForecastLean, HoldPolicy, KillState, LadderQuantities,
-    LadderRung, LadderStage, OrderId, PlannedLadder, PolicyContext, PositionError, PositionEvent,
-    PositionIntent, PositionPhase, PositionPolicy, PositionState, PromotionGate, Purpose, Ratio,
-    ReasonCode, ReconciledOrder, Reservation, ReservationClass, Rule, RungId, RungKind, RungStatus,
-    Side, Sleeve, StrategyParams, Tp1Anchor, Transition, reduce_position,
+    BrokerTruth, EntryOpen, EntryOrder, FillId, ForecastLean, HoldPolicy, KillState,
+    LadderQuantities, LadderRung, LadderStage, OrderId, PlannedLadder, PolicyContext,
+    PositionError, PositionEvent, PositionIntent, PositionPhase, PositionPolicy, PositionState,
+    PromotionGate, Purpose, Ratio, ReasonCode, ReconciledOrder, Reservation, ReservationClass,
+    RevisedLeg, Rule, RungId, RungKind, RungStatus, Side, Sleeve, StrategyParams, Tp1Anchor,
+    Transition, reduce_position,
 };
 use stock_provider::orchestrator::health::worse_of;
 use stock_runtime::config::digest;
@@ -1256,6 +1257,17 @@ pub enum Cause {
     /// FLOW-1018 §1-7: the TP1 guard's stop — the guarded shares sold at or under its line
     /// (exit `x3g`, a protective partial sell).
     Tp1GuardStop,
+    /// Owner ticket design 2026-10-19: a person's higher stop line — the shares of every line of
+    /// theirs above the lot's stop that a print reached, sold at or under it (exit `x3h`, a
+    /// protective partial sell, [`stop_line_sale_qty`]).
+    HumanStopLine,
+    /// Owner ticket design 2026-10-19: the lot's unfilled legs at or under the highest stop line
+    /// a person raised, withdrawn — a planned one written off, a working one asked to cancel:
+    /// they would buy under a stop.
+    LegWithdrawnBelowStop,
+    /// Lead decision 2 (10-19): the lot's unfilled legs a person's `LOT_LINES` did not keep,
+    /// withdrawn — a planned one written off, a working one asked to cancel (`HUMAN_CANCEL`).
+    LegWithdrawnByPerson,
     /// FLOW-1018 §1-7: TP2 touched — the guarded shares as one `LIMIT` `DAY` reduce at the line
     /// (`judge::take_profit`).
     Tp2TakeProfit,
@@ -1314,6 +1326,9 @@ impl Cause {
             Cause::AfterHoursBreach => "AFTER_H_BREACH",
             Cause::Zone(mark) => mark.code(),
             Cause::Tp1GuardStop => "TP1_GUARD_STOP",
+            Cause::HumanStopLine => "EXIT_HUMAN_STOP_LINE",
+            Cause::LegWithdrawnBelowStop => "LADDER_LEG_WITHDRAWN_BELOW_STOP",
+            Cause::LegWithdrawnByPerson => "LADDER_LEG_WITHDRAWN_BY_PERSON",
             Cause::Tp2TakeProfit => "PM_TP2_TAKE_PROFIT",
             Cause::Tp1(mark) => mark.code(),
             Cause::Profile(mark) => mark.code(),
@@ -1356,6 +1371,9 @@ impl Cause {
             "PM_TP_ZONE_REJECT" => Cause::ZoneRejectTakeProfit,
             "AFTER_H_BREACH" => Cause::AfterHoursBreach,
             "TP1_GUARD_STOP" => Cause::Tp1GuardStop,
+            "EXIT_HUMAN_STOP_LINE" => Cause::HumanStopLine,
+            "LADDER_LEG_WITHDRAWN_BELOW_STOP" => Cause::LegWithdrawnBelowStop,
+            "LADDER_LEG_WITHDRAWN_BY_PERSON" => Cause::LegWithdrawnByPerson,
             "PM_TP2_TAKE_PROFIT" => Cause::Tp2TakeProfit,
             "EXIT_BAND_REJECT_TAKE_PROFIT" => Cause::BandRejectTakeProfit,
             "EXIT_BAND_UNCLEAR_HALF" => Cause::BandUnclearHalf,
@@ -1551,11 +1569,21 @@ pub enum CancelReason {
     /// named; a person's buys stay (the venue refuses the sale beside them).
     #[serde(rename = "LADDER_PART_SALE_WITHDRAWS_BUY")]
     PartSaleWithdrawsBuy,
+    /// Owner ticket design 2026-10-19: a person raised a stop line to or over a working leg of
+    /// their lot (or its entry's remainder): it is withdrawn — it would buy under a stop — and
+    /// never re-armed.
+    #[serde(rename = "LADDER_LEG_WITHDRAWN_BELOW_STOP")]
+    LegWithdrawnBelowStop,
+    /// Owner ticket design 2026-10-19: a person's resting take-profit yields to their lot's leg
+    /// the price came to — one side of the pair at a time (a buy is held beside a person's
+    /// resting sell, gate `g17h`): withdrawn, and placed again once the leg is done.
+    #[serde(rename = "LADDER_HUMAN_TP_YIELDS_TO_LEG")]
+    HumanTpYieldsToLeg,
 }
 
 impl CancelReason {
     /// Every reason, for the code a table row names.
-    pub const ALL: [CancelReason; 28] = [
+    pub const ALL: [CancelReason; 30] = [
         CancelReason::KillRestingBuy,
         CancelReason::DrainRestingBuy,
         CancelReason::ExitWithdrawsBuy,
@@ -1584,6 +1612,8 @@ impl CancelReason {
         CancelReason::Tp2NearStop,
         CancelReason::DayProfileWithdrawsLegs,
         CancelReason::PartSaleWithdrawsBuy,
+        CancelReason::LegWithdrawnBelowStop,
+        CancelReason::HumanTpYieldsToLeg,
     ];
 
     /// Stable contract string: the `CancelRequest::reason` the runner sends.
@@ -1617,6 +1647,8 @@ impl CancelReason {
             CancelReason::Tp2NearStop => "TP2_NEAR_STOP",
             CancelReason::DayProfileWithdrawsLegs => "LADDER_DAY_PROFILE_WITHDRAWS_LEGS",
             CancelReason::PartSaleWithdrawsBuy => "LADDER_PART_SALE_WITHDRAWS_BUY",
+            CancelReason::LegWithdrawnBelowStop => "LADDER_LEG_WITHDRAWN_BELOW_STOP",
+            CancelReason::HumanTpYieldsToLeg => "LADDER_HUMAN_TP_YIELDS_TO_LEG",
         }
     }
 }
@@ -1858,6 +1890,10 @@ pub struct EntryOpening<'a> {
     /// `TP_LINE` ([`ManageRuntime::on_human_tp_line`]); a machine's lot has no fixed
     /// take-profit (10-06).
     pub take_profit: Option<Price>,
+    /// A person's ticket (owner ticket design 2026-10-19, `composition::human::entry`): their stop
+    /// lines (the lowest the scenario's stop), take-profit lines, invalidation line and the
+    /// plan's rungs that are theirs. `None` for every other entry.
+    pub ticket: Option<&'a TicketLines>,
 }
 
 /// A lot's plan beyond its entry: the frozen 1R of the whole plan — not the
@@ -1897,12 +1933,22 @@ pub enum LadderOrigin {
         /// Trading days a leg lives after the entry's (leg 1's) fill.
         leg_ttl_sessions: u32,
     },
+    /// A person's ticket (owner ticket design 2026-10-19): the entry is their first leg, the
+    /// legs below theirs at their prices and shares (the plan frozen
+    /// [`LadderQuantities::DeclaredRising`]: the quantities are the person's), the 1R every leg
+    /// filled and stopped at the lowest stop line. No main entry; the legs follow the ladder's
+    /// band and re-arm rules and live until they fill, a stop line rises to them, the lot closes
+    /// or the person withdraws them.
+    Person,
 }
 
 impl LadderOrigin {
-    /// The lot's entry is its candidate's own (a setup ladder or a profile).
+    /// The lot's entry is its own first tranche (a setup ladder, a profile, a person's ticket).
     const fn is_setup(self) -> bool {
-        matches!(self, LadderOrigin::Setup | LadderOrigin::Profile { .. })
+        matches!(
+            self,
+            LadderOrigin::Setup | LadderOrigin::Profile { .. } | LadderOrigin::Person
+        )
     }
 }
 
@@ -2037,6 +2083,11 @@ pub struct HumanAddRequest {
     pub tif: TimeInForce,
     /// The popup's second amount confirmation, carried on the intent.
     pub confirm_high_value: bool,
+    /// The add's legs after the first (owner ticket design 2026-10-19): each strictly below the
+    /// one before it, above the lot's highest stop line, on the market's tick grid — planned on
+    /// the lot once the first is sent (`HumanLegsPlanned`), taken by the ladder as any planned
+    /// leg. Empty = the order alone.
+    pub legs: Vec<TicketLine>,
     /// The instrument's fresh bid at the tick, at the lot's price scale (audit #4 MED-1,
     /// 10-15): fed to the lot as its mark before the add is judged, so "in profit" (no 물타기,
     /// `AGENTS.md` §2) is the market's price now — what the lot would sell at — never a mark an
@@ -2096,6 +2147,49 @@ pub enum StopRaiseOutcome {
     /// Not raised, the lot untouched: why, as a code — `LOT_UNKNOWN`, `LOT_NOT_OPEN`,
     /// `LOT_CONTRADICTION`, `PRICE_SCALE`, `STOP_NOT_POSITIVE`, `STOP_NOT_ABOVE` (raise-only),
     /// or the books' refusal (`STOP_REFUSED`) — and what exactly.
+    Refused {
+        /// The code.
+        code: String,
+        /// What exactly.
+        detail: String,
+    },
+}
+
+/// A person's `LOT_LINES` of a held lot as the runner presents its handoff (owner ticket design
+/// 2026-10-19, lead 10-19): the sections it replaces — absent is unchanged — taken whole or not
+/// at all ([`ManageRuntime::on_human_lot_lines`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LotLinesRequest {
+    /// The command.
+    pub command_id: String,
+    /// `<account>:<lot>`.
+    pub position_id: String,
+    /// The new stop lines, highest first; `None` = unchanged.
+    pub stops: Option<Vec<TicketLine>>,
+    /// The new take-profit lines, lowest first (empty = none); `None` = unchanged.
+    pub tps: Option<Vec<TicketLine>>,
+    /// The invalidation line set (`Some(Some)`) or cleared (`Some(None)`); `None` = unchanged.
+    pub invalidation: Option<Option<Price>>,
+    /// The lot's unfilled legs of the person's kept, by price and shares (lead decision 2,
+    /// 10-19): every other one is withdrawn — a planned one written off, a working one asked to
+    /// cancel; `None` = unchanged. A kept leg names one of the lot's (`EXEC_LEG_UNKNOWN`).
+    pub keep_legs: Option<Vec<TicketLine>>,
+}
+
+/// What became of a person's `LOT_LINES` ([`ManageRuntime::on_human_lot_lines`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LotLinesOutcome {
+    /// Applied: the lines before and after, as a cause reads them.
+    Applied {
+        /// `<before> -> <after>`, section by section.
+        detail: String,
+    },
+    /// Not applied, the lot untouched: why, as a code — `LOT_UNKNOWN`, `LOT_NOT_OPEN`,
+    /// `LOT_CONTRADICTION`, `LOT_EXITING`, `PRICE_SCALE`, `SELL_WORKING` (a stop line's own sale
+    /// works), `STOP_REFUSED` (the books'), `EXEC_LINE_QTY_MISMATCH`, `EXEC_STOP_LINE_LOWERED`,
+    /// `EXEC_PLAYBOOK_ONE_STOP_LINE`, `EXEC_TP_QTY_OVER`, `EXEC_TP_UNDER_STOP`,
+    /// `EXEC_LINE_OFF_TICK`, `EXEC_INVALIDATION_OUT_OF_RANGE`, `EXEC_LINES_UNCHANGED` — and what
+    /// exactly.
     Refused {
         /// The code.
         code: String,
@@ -3612,6 +3706,11 @@ pub struct ManageMemory {
     /// lot, so every sidecar written before it reads and writes as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     human_tp: Option<HumanTp>,
+    /// A person's ticket lines on the lot (owner ticket design 2026-10-19, [`TicketLines`]);
+    /// absent for every other lot, so every sidecar written before it reads and writes as it
+    /// did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ticket: Option<TicketLines>,
     /// Who opened the lot ([`LotOrigin`], §9-3): `"origin": "HUMAN"` for a person's; absent
     /// for the system's, so every sidecar written before it reads and writes as it did.
     #[serde(default, skip_serializing_if = "LotOrigin::is_auto")]
@@ -3697,6 +3796,176 @@ struct HumanTp {
     /// [`REISSUE_BACKOFF_CAP_MS`]) — the line is never locked by it. Absent while none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     retry_at_ns: Option<i64>,
+}
+
+/// One line of a person's ticket on their lot (owner ticket design 2026-10-19): a price and the
+/// shares at it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TicketLine {
+    /// The line's price, at the lot's price scale.
+    pub price: Price,
+    /// The shares at it, whole.
+    pub qty: Qty,
+}
+
+/// A person's ticket on their lot (owner ticket design 2026-10-19, lead 10-19): what management
+/// keeps beside the reducer of the lines the person drew and the legs that are theirs.
+///
+/// * **Stop lines** — highest first; the lowest is the lot's stop (the reducer's: the 1R, x3's
+///   whole-lot sale, `BELOW_INVALIDATION`). The lines in force ([`stop_lines_in_force`]) are
+///   these lifted to the lot's stop where it rose above them and their shares fitted to the
+///   lot's line quantity ([`line_qty`]) — the lowest line giving or taking the difference — and
+///   a print at or under a higher line sells its shares (exit `x3h`, a protective partial sell).
+///   Empty: the lot's stop for every share.
+/// * **Take-profit lines** — lowest first, their shares at most the lot's.
+/// * **The invalidation line** — judged on the close (the §4-1 machinery).
+/// * **Legs** — the plan's rungs that are the person's (a ticket's legs, an add's legs), by rung
+///   id: sent as the person's orders, each carrying its command's amount confirmation.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TicketLines {
+    /// The stop lines as the person set them, highest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stops: Vec<TicketLine>,
+    /// The take-profit lines, lowest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tps: Vec<TicketLine>,
+    /// The close-confirmed invalidation line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invalidation: Option<Price>,
+    /// The plan's rungs that are the person's, by rung id, each with the amount confirmation
+    /// (`confirm_high_value`) of the command that laid it — carried by its order when it goes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub legs: BTreeMap<String, bool>,
+}
+
+/// The shares a lot's stop lines cover (owner ticket design 2026-10-19): what it holds and every
+/// buy still to come — the entry's live remainder, its planned legs and the live remainder of
+/// its working ones.
+pub fn line_qty(state: &PositionState) -> i64 {
+    let mut total = state
+        .qty()
+        .raw()
+        .saturating_add(state.entry().map_or(0, EntryOrder::open_qty));
+    for rung in state.ladder().rungs() {
+        total = total.saturating_add(match rung.status() {
+            RungStatus::Planned => rung.planned_qty().raw(),
+            RungStatus::Working | RungStatus::CancelPending => rung.open_qty(),
+            RungStatus::Filled | RungStatus::Reaped | RungStatus::Discarded => 0,
+        });
+    }
+    total
+}
+
+/// `lines` with their shares brought to `total`, the last (lowest) line taking the difference
+/// first: growing it, or cutting it — and the one above it once it has none left.
+fn fit_lines(mut lines: Vec<TicketLine>, total: i64) -> Vec<TicketLine> {
+    let sum = lines
+        .iter()
+        .fold(0_i64, |sum, line| sum.saturating_add(line.qty.raw()));
+    if sum < total {
+        if let Some(last) = lines.last_mut()
+            && let Ok(qty) = Qty::new(last.qty.raw().saturating_add(total - sum), last.qty.scale())
+        {
+            last.qty = qty;
+        }
+        return lines;
+    }
+    let mut cut = sum - total;
+    while cut > 0 {
+        let Some(last) = lines.last_mut() else {
+            break;
+        };
+        if last.qty.raw() > cut {
+            if let Ok(qty) = Qty::new(last.qty.raw() - cut, last.qty.scale()) {
+                last.qty = qty;
+            }
+            break;
+        }
+        cut -= last.qty.raw();
+        lines.pop();
+    }
+    lines
+}
+
+/// A lot's stop lines in force, highest first (owner ticket design 2026-10-19, [`TicketLines`]):
+/// the person's lines lifted to the lot's stop where it rose above them (a stop only rises — the
+/// system's raises carry the lines with them), their shares fitted to the lot's line quantity
+/// ([`line_qty`]); the lot's stop for every share when it keeps no lines; none without a stop or
+/// a share to cover.
+pub fn stop_lines_in_force(memory: &ManageMemory, state: &PositionState) -> Vec<TicketLine> {
+    let Some(stop) = state.stop() else {
+        return Vec::new();
+    };
+    let total = line_qty(state);
+    if total <= 0 {
+        return Vec::new();
+    }
+    let stated = memory
+        .ticket
+        .as_ref()
+        .map_or(&[][..], |ticket| ticket.stops.as_slice());
+    if stated.is_empty() {
+        return Qty::new(total, 0)
+            .map(|qty| vec![TicketLine { price: stop, qty }])
+            .unwrap_or_default();
+    }
+    let lifted = stated
+        .iter()
+        .map(|line| TicketLine {
+            price: if line.price.scale() == stop.scale() && line.price.raw() < stop.raw() {
+                stop
+            } else {
+                line.price
+            },
+            qty: line.qty,
+        })
+        .collect();
+    fit_lines(lifted, total)
+}
+
+/// The highest stop line in force (owner ticket design 2026-10-19): what every buy of the lot is
+/// held above (`BELOW_INVALIDATION`) and what a raised line withdraws the legs at or under; the
+/// lot's stop when it keeps no lines.
+pub fn highest_stop_line(memory: &ManageMemory, state: &PositionState) -> Option<Price> {
+    stop_lines_in_force(memory, state)
+        .first()
+        .map(|line| line.price)
+        .or_else(|| state.stop())
+}
+
+/// A person's highest stop line in force strictly above the lot's stop (exit `x3h`'s breach line,
+/// owner ticket design 2026-10-19); `None` for a lot that keeps no lines or whose lines all sit at
+/// its stop (x3's).
+pub(in crate::composition::manage) fn human_line_above(lot: &ManagedLot) -> Option<Price> {
+    let stop = lot.state.stop()?;
+    lot.memory
+        .ticket
+        .as_ref()
+        .filter(|ticket| !ticket.stops.is_empty())?;
+    stop_lines_in_force(&lot.memory, &lot.state)
+        .first()
+        .map(|line| line.price)
+        .filter(|line| line.scale() == stop.scale() && line.raw() > stop.raw())
+}
+
+/// The shares a print at `price` sells of a person's higher stop lines (exit `x3h`, owner ticket
+/// design 2026-10-19): every line in force strictly above the lot's stop at or over the print, at
+/// most what the lot holds; 0 when none is breached.
+pub fn stop_line_sale_qty(memory: &ManageMemory, state: &PositionState, price: Price) -> i64 {
+    let Some(stop) = state.stop() else {
+        return 0;
+    };
+    let breached = stop_lines_in_force(memory, state)
+        .iter()
+        .filter(|line| {
+            line.price.scale() == price.scale()
+                && line.price.raw() > stop.raw()
+                && price.raw() <= line.price.raw()
+        })
+        .fold(0_i64, |sum, line| sum.saturating_add(line.qty.raw()));
+    breached.min(state.qty().raw())
 }
 
 /// What a playbook lot's core invalidation keeps (§19 ⑨, [`invalid_step`]): the scenario's `E`
@@ -3889,6 +4158,12 @@ impl ManageMemory {
     /// lot without one.
     pub fn human_tp(&self) -> Option<Price> {
         self.human_tp.as_ref().map(|tp| tp.line)
+    }
+
+    /// A person's ticket lines on the lot (owner ticket design 2026-10-19); `None` for a lot
+    /// without one.
+    pub const fn ticket(&self) -> Option<&TicketLines> {
+        self.ticket.as_ref()
     }
 
     /// The lot's TP1 / TP2 lines and the `pm.tp1` state (FLOW-1018 §1-7) — read only; `None` before
@@ -4621,13 +4896,51 @@ impl ManageRuntime {
         let mut outcome = None;
         let batch = self.run(seq, Some(at.decision_at_ns()), |work| {
             let mut lot = work.take(position_id)?;
-            let result = human_tp_line(work, &mut lot, line);
+            let result = human_tp_line(work, &mut lot, line, false);
             work.put(lot);
             outcome = Some(result?);
             Ok(())
         })?;
         let outcome = outcome.ok_or(ManageError::Internal(
             "a person's take-profit line decided nothing",
+        ))?;
+        Ok((batch, outcome))
+    }
+
+    /// A person's correction of their take-profit's touch order to `line` (`ORDER_MODIFY`, §9-3;
+    /// owner ticket design 2026-10-19): the nearest of their take-profit lines moves to it — the
+    /// one the order rests at; the others stay. On a lot with the single line, the line moves, as
+    /// [`ManageRuntime::on_human_tp_line`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`ManageRuntime::on_human_tp_line`].
+    pub fn on_human_tp_move(
+        &mut self,
+        position_id: &str,
+        line: Price,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<(ManageBatch, TpLineOutcome), ManageError> {
+        if !self.book.lots.contains_key(position_id) {
+            return Ok((
+                ManageBatch::default(),
+                TpLineOutcome::Refused {
+                    code: "LOT_UNKNOWN".to_owned(),
+                    detail: format!("{position_id} is no lot management holds"),
+                },
+            ));
+        }
+        let mut outcome = None;
+        let batch = self.run(seq, Some(at.decision_at_ns()), |work| {
+            let mut lot = work.take(position_id)?;
+            let result = human_tp_line(work, &mut lot, Some(line), true);
+            work.put(lot);
+            outcome = Some(result?);
+            Ok(())
+        })?;
+        let outcome = outcome.ok_or(ManageError::Internal(
+            "a person's take-profit correction decided nothing",
         ))?;
         Ok((batch, outcome))
     }
@@ -5286,6 +5599,57 @@ impl ManageRuntime {
         Ok((batch, outcome))
     }
 
+    /// A person's `LOT_LINES` of a held lot (owner ticket design 2026-10-19, lead 10-19): the
+    /// sections it replaces, judged whole against the lot as it is — every share's stop only
+    /// rises, the stop lines' shares are the lot's line quantity, the take-profit lines' at most
+    /// that, above the highest stop line on the tick grid, the invalidation line above the lowest
+    /// stop line, one stop line on a playbook lot — then applied together: the lot's stop raised
+    /// to the lowest line, the lines kept, every unfilled leg at or under the highest line
+    /// withdrawn, a take-profit touch order of the old lines asked to cancel. A brake: no new-risk
+    /// gate, no session holds it.
+    ///
+    /// # Errors
+    ///
+    /// A fenced writer, a calendar of another market, a lot whose books refuse a raise they
+    /// should take, a sequence past its end.
+    pub fn on_human_lot_lines(
+        &mut self,
+        request: &LotLinesRequest,
+        session: Option<SessionState>,
+        calendar: &dyn MarketCalendar,
+        gates: &ManageGates,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<(ManageBatch, LotLinesOutcome), ManageError> {
+        if gates.writer_fenced {
+            return Err(ManageError::WriterFenced);
+        }
+        if !self.book.lots.contains_key(&request.position_id) {
+            return Ok((
+                ManageBatch::default(),
+                LotLinesOutcome::Refused {
+                    code: "LOT_UNKNOWN".to_owned(),
+                    detail: format!("{} is no lot management holds", request.position_id),
+                },
+            ));
+        }
+        let now = at.decision_at_ns();
+        let mut outcome = None;
+        let batch = self.run(seq, Some(now), |work| {
+            let mut lot = work.take(&request.position_id)?;
+            let result = same_market(calendar, lot.market()).and_then(|()| {
+                human_lot_lines(work, &mut lot, request, session, calendar, gates, now)
+            });
+            work.put(lot);
+            outcome = Some(result?);
+            Ok(())
+        })?;
+        let outcome = outcome.ok_or(ManageError::Internal(
+            "a person's lot lines decided nothing",
+        ))?;
+        Ok((batch, outcome))
+    }
+
     /// `STRATEGY.md` §7-1 ⑤ 악재공시 즉시 전량청산 (module doc, "Calls"): each lot of
     /// `account_id` that holds shares and is not already leaving is judged on its instrument's
     /// filings as the account's sources hold them (`AccountGates::sources`; `judge::disclosure`,
@@ -5506,7 +5870,12 @@ impl ManageRuntime {
                 self.book.lots.get(id).is_some_and(|lot| {
                     !lot.state.phase().is_terminal()
                         && lot.state.phase() != PositionPhase::Exiting
-                        && lot.memory.entry_structure_lo.is_some()
+                        && (lot.memory.entry_structure_lo.is_some()
+                            || lot
+                                .memory
+                                .ticket
+                                .as_ref()
+                                .is_some_and(|ticket| ticket.invalidation.is_some()))
                 })
             })
             .collect()
@@ -8729,7 +9098,7 @@ fn back_off(work: &mut Work<'_>, lot: &mut ManagedLot, intent_id: &str, refusal:
     if ticket.purpose != Purpose::ProtectiveExit
         || matches!(
             ticket.cause,
-            Cause::HumanProtect | Cause::HumanReduce | Cause::Tp1GuardStop
+            Cause::HumanProtect | Cause::HumanReduce | Cause::Tp1GuardStop | Cause::HumanStopLine
         )
     {
         return;
@@ -9285,6 +9654,32 @@ fn open_lot(
             "a take-profit line is at the entry's scale and above its limit",
         ));
     }
+    // Owner ticket design 2026-10-19: a ticket is a person's lot's (its entry's actor), its
+    // lowest stop line the scenario's stop.
+    if let Some(ticket) = opening.ticket {
+        if provenance.actor != ActionActor::Human {
+            return Err(refuse(
+                "a ticket is a person's lot's (its entry's actor HUMAN)",
+            ));
+        }
+        if ticket
+            .stops
+            .last()
+            .is_some_and(|lowest| Some(lowest.price) != draft.scenario.coordinates().stop())
+        {
+            return Err(refuse("a ticket's lowest stop line is the scenario's stop"));
+        }
+        if ticket
+            .tps
+            .iter()
+            .any(|line| line.price.scale() != limit.scale() || line.price.raw() <= limit.raw())
+            || (opening.take_profit.is_some() && !ticket.tps.is_empty())
+        {
+            return Err(refuse(
+                "a ticket's take-profit lines are at the entry's scale above its limit, one form",
+            ));
+        }
+    }
     let coordinates = draft.scenario.coordinates();
     let stop = coordinates
         .stop()
@@ -9350,7 +9745,9 @@ fn open_lot(
                 )?);
             }
             let quantities = match starter.origin {
-                LadderOrigin::Profile { .. } => LadderQuantities::DeclaredRising,
+                LadderOrigin::Profile { .. } | LadderOrigin::Person => {
+                    LadderQuantities::DeclaredRising
+                }
                 LadderOrigin::Starter | LadderOrigin::Setup => LadderQuantities::NonIncreasing,
             };
             (
@@ -9443,7 +9840,7 @@ fn open_lot(
             setup: starter.origin.is_setup(),
             profile_leg_ttl_sessions: match starter.origin {
                 LadderOrigin::Profile { leg_ttl_sessions } => Some(leg_ttl_sessions),
-                LadderOrigin::Starter | LadderOrigin::Setup => None,
+                LadderOrigin::Starter | LadderOrigin::Setup | LadderOrigin::Person => None,
             },
             // §4-1: an X-model lot keeps its legs to the scenario's Horizon.
             horizon_ns: package.invalidation.map(|_| coordinates.expiry_at_ns()),
@@ -9522,12 +9919,22 @@ fn open_lot(
         } else {
             LotOrigin::Auto
         },
-        human_tp: opening.take_profit.map(|line| HumanTp {
-            line,
-            refused_on: None,
-            refusals: 0,
-            retry_at_ns: None,
-        }),
+        // A ticket's take-profit lines: the single line's record follows the nearest (owner
+        // ticket design 2026-10-19, `tps_sold`).
+        human_tp: opening
+            .take_profit
+            .or_else(|| {
+                opening
+                    .ticket
+                    .and_then(|ticket| ticket.tps.first().map(|line| line.price))
+            })
+            .map(|line| HumanTp {
+                line,
+                refused_on: None,
+                refusals: 0,
+                retry_at_ns: None,
+            }),
+        ticket: opening.ticket.cloned(),
     };
     work.book.intents.insert(intent_id, position_id.clone());
     work.put(ManagedLot {
@@ -10788,7 +11195,106 @@ fn apply_fill(
     lot.memory.protect_refused.clear();
     lot.memory.exit_refused.clear();
     note_fills(lot, fact);
+    // Owner ticket design 2026-10-19: a higher stop line's sale takes its shares off the lines,
+    // the highest first — the lines it sold.
+    if fact.side == Side::Sell
+        && lot
+            .memory
+            .exits
+            .get(&fact.intent_id)
+            .is_some_and(|ticket| ticket.cause == Cause::HumanStopLine)
+    {
+        lines_sold(lot, qty.raw());
+    }
+    if fact.side == Side::Sell
+        && lot
+            .memory
+            .exits
+            .get(&fact.intent_id)
+            .is_some_and(|ticket| ticket.cause == Cause::HumanTp)
+    {
+        tps_sold(lot, qty.raw());
+    }
     fill_links(work, lot, fact, fill_id, qty, price)
+}
+
+/// `sold` shares of a person's take-profit lines sold at the nearest (owner ticket design
+/// 2026-10-19): taken off the nearest line first, a line left with none removed — the single
+/// line's record then follows the next nearest, refusals and all cleared, or goes with the last.
+/// A lot with the single line keeps it (its touch order sells the lot).
+fn tps_sold(lot: &mut ManagedLot, sold: i64) {
+    let Some(ticket) = lot
+        .memory
+        .ticket
+        .as_mut()
+        .filter(|ticket| !ticket.tps.is_empty())
+    else {
+        return;
+    };
+    let mut left = sold;
+    while left > 0 {
+        let Some(first) = ticket.tps.first_mut() else {
+            break;
+        };
+        if first.qty.raw() > left {
+            if let Ok(qty) = Qty::new(first.qty.raw() - left, first.qty.scale()) {
+                first.qty = qty;
+            }
+            break;
+        }
+        left -= first.qty.raw();
+        ticket.tps.remove(0);
+    }
+    let next = ticket.tps.first().map(|line| line.price);
+    match next {
+        Some(line) if lot.memory.human_tp.as_ref().map(|tp| tp.line) != Some(line) => {
+            lot.memory.human_tp = Some(HumanTp {
+                line,
+                refused_on: None,
+                refusals: 0,
+                retry_at_ns: None,
+            });
+        }
+        Some(_) => {}
+        None => lot.memory.human_tp = None,
+    }
+}
+
+/// The shares a person's take-profit touch order asks (owner ticket design 2026-10-19): the
+/// nearest line's, at most what the lot holds — every share with the single line.
+pub(in crate::composition::manage) fn tp_touch_qty(lot: &ManagedLot) -> Qty {
+    let held = lot.state.qty();
+    match lot
+        .memory
+        .ticket
+        .as_ref()
+        .and_then(|ticket| ticket.tps.first())
+    {
+        Some(line) if line.qty.scale() == held.scale() && line.qty.raw() < held.raw() => line.qty,
+        _ => held,
+    }
+}
+
+/// `sold` shares of a person's higher stop lines sold (exit `x3h`): taken off their stated lines,
+/// the highest first, a line left with none removed (owner ticket design 2026-10-19).
+fn lines_sold(lot: &mut ManagedLot, sold: i64) {
+    let Some(ticket) = lot.memory.ticket.as_mut() else {
+        return;
+    };
+    let mut left = sold;
+    while left > 0 {
+        let Some(first) = ticket.stops.first_mut() else {
+            break;
+        };
+        if first.qty.raw() > left {
+            if let Ok(qty) = Qty::new(first.qty.raw() - left, first.qty.scale()) {
+                first.qty = qty;
+            }
+            break;
+        }
+        left -= first.qty.raw();
+        ticket.stops.remove(0);
+    }
 }
 
 /// `FILL` → `POSITION_MUTATION` for one applied fill.
@@ -13459,6 +13965,7 @@ fn human_tp_line(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
     line: Option<Price>,
+    nearest: bool,
 ) -> Result<TpLineOutcome, ManageError> {
     let refused = |code: &str, detail: String| {
         Ok(TpLineOutcome::Refused {
@@ -13484,6 +13991,10 @@ fn human_tp_line(
             );
         };
         lot.memory.human_tp = None;
+        // Owner ticket design 2026-10-19: retiring the line retires the lines.
+        if let Some(ticket) = lot.memory.ticket.as_mut() {
+            ticket.tps.clear();
+        }
         if let Some(intent) = touching {
             want_cancel(work, lot, &intent, CancelReason::HumanTpRetired)?;
         }
@@ -13515,15 +14026,42 @@ fn human_tp_line(
             ),
         );
     }
-    if from == Some(line) {
+    // Owner ticket design 2026-10-19: a correction of the touch order moves the nearest of the
+    // person's lines (`nearest`); a `TP_LINE` makes the one line every share's again.
+    let lines = lot
+        .memory
+        .ticket
+        .as_ref()
+        .map_or(0, |ticket| ticket.tps.len());
+    if from == Some(line) && (nearest || lines == 0) {
         return refused(
             "TP_UNCHANGED",
             format!("the line is {} already", line.raw()),
         );
     }
+    let mirrored = match lot.memory.ticket.as_mut() {
+        Some(ticket) if !ticket.tps.is_empty() && nearest => {
+            if ticket.tps.iter().skip(1).any(|other| other.price == line) {
+                return refused(
+                    "TP_UNCHANGED",
+                    format!("a take-profit line stands at {} already", line.raw()),
+                );
+            }
+            if let Some(first) = ticket.tps.first_mut() {
+                first.price = line;
+            }
+            ticket.tps.sort_by(|a, b| a.price.raw().cmp(&b.price.raw()));
+            ticket.tps.first().map_or(line, |first| first.price)
+        }
+        Some(ticket) => {
+            ticket.tps.clear();
+            line
+        }
+        None => line,
+    };
     // A new line may be placeable in the session that refused the old one's touch order.
     lot.memory.human_tp = Some(HumanTp {
-        line,
+        line: mirrored,
         refused_on: None,
         refusals: 0,
         retry_at_ns: None,
@@ -13694,7 +14232,506 @@ fn human_stop_raise(
         context: judge.context(),
     };
     absorb_noting(work, lot, &decision, &transition, Vec::new())?;
+    // Owner ticket design 2026-10-19: every person's line under the stop rises to it, and the
+    // unfilled legs at or under the highest line in force are withdrawn.
+    if let Some(ticket) = lot.memory.ticket.as_mut() {
+        for line in &mut ticket.stops {
+            if line.price.scale() == stop.scale() && line.price.raw() < stop.raw() {
+                line.price = stop;
+            }
+        }
+    }
+    withdraw_legs_under(work, lot, &decision)?;
     Ok(StopRaiseOutcome::Raised { from })
+}
+
+/// Whether `new` raises or keeps every share's stop of `old` (owner ticket design 2026-10-19,
+/// lead contract: raise-only per share): both highest first over the same shares, the k-th
+/// highest share's stop under `new` at or over its stop under `old`, for every k — so moving
+/// shares from a higher line to a lower one lowers them and is refused, while splitting a line
+/// upwards or raising one is not.
+fn raises_every_share(new: &[TicketLine], old: &[TicketLine]) -> bool {
+    let mut news = new.iter();
+    let mut olds = old.iter();
+    let (mut n, mut o) = (news.next(), olds.next());
+    let (mut left_n, mut left_o) = (
+        n.map_or(0, |line| line.qty.raw()),
+        o.map_or(0, |line| line.qty.raw()),
+    );
+    while let (Some(new_line), Some(old_line)) = (n, o) {
+        if new_line.price.raw() < old_line.price.raw() {
+            return false;
+        }
+        let step = left_n.min(left_o);
+        left_n -= step;
+        left_o -= step;
+        if left_n <= 0 {
+            n = news.next();
+            left_n = n.map_or(0, |line| line.qty.raw());
+        }
+        if left_o <= 0 {
+            o = olds.next();
+            left_o = o.map_or(0, |line| line.qty.raw());
+        }
+    }
+    true
+}
+
+/// Lines as a cause reads them: `price×qty` highest or nearest first, `-` for none.
+fn lines_text(lines: &[TicketLine]) -> String {
+    if lines.is_empty() {
+        return "-".to_owned();
+    }
+    lines
+        .iter()
+        .map(|line| format!("{}x{}", line.price.raw(), line.qty.raw()))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The lot's unfilled legs at or under its highest stop line in force withdrawn (owner ticket
+/// design 2026-10-19): a planned leg written off, a working leg — a ladder leg or a person's add
+/// — asked to cancel, and the entry's live remainder too: each would buy under a stop. Under
+/// `decision` (the raise's), cause `LADDER_LEG_WITHDRAWN_BELOW_STOP`; never re-armed.
+fn withdraw_legs_under(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    decision: &Decision<'_>,
+) -> Result<(), ManageError> {
+    let Some(highest) = highest_stop_line(&lot.memory, &lot.state) else {
+        return Ok(());
+    };
+    let under = |price: Price| price.scale() == highest.scale() && price.raw() <= highest.raw();
+    let mut planned = Vec::new();
+    let mut working = Vec::new();
+    for (index, rung) in lot.state.ladder().rungs().iter().enumerate() {
+        if !under(rung.trigger_price()) {
+            continue;
+        }
+        match rung.status() {
+            RungStatus::Planned => planned.push(index),
+            RungStatus::Working => {
+                if let Some(order) = rung.order() {
+                    working.push(order.order_id().as_str().to_owned());
+                }
+            }
+            RungStatus::CancelPending
+            | RungStatus::Filled
+            | RungStatus::Reaped
+            | RungStatus::Discarded => {}
+        }
+    }
+    if let Some(entry) = lot
+        .state
+        .entry()
+        .filter(|entry| entry.status() == RungStatus::Working && under(entry.limit_price()))
+    {
+        working.push(entry.order_id().as_str().to_owned());
+    }
+    for intent in &working {
+        want_cancel(work, lot, intent, CancelReason::LegWithdrawnBelowStop)?;
+    }
+    discard_rungs(
+        work,
+        lot,
+        &recaused(decision, Cause::LegWithdrawnBelowStop),
+        &planned,
+    )
+}
+
+/// The close-confirmed line `lot` is judged on and its model (module doc, "Invalidation model";
+/// owner ticket design 2026-10-19): a person's invalidation line — one close under it, no buffer
+/// — else the frozen structure level under its package's model; `None` = not judged on the close.
+pub(in crate::composition::manage) fn x_line(
+    lot: &ManagedLot,
+    package: &PmPackage,
+) -> Option<(Price, InvalidationPolicy)> {
+    if let Some(line) = lot
+        .memory
+        .ticket
+        .as_ref()
+        .and_then(|ticket| ticket.invalidation)
+    {
+        return Some((line, PERSON_X_POLICY));
+    }
+    Some((lot.memory.entry_structure_lo?, package.invalidation?))
+}
+
+/// A person's invalidation line's model (owner ticket design 2026-10-19): the first close under
+/// the line confirms the break, no buffer.
+const PERSON_X_POLICY: InvalidationPolicy = InvalidationPolicy {
+    confirm_bars: 1,
+    buffer_bps: 0,
+};
+
+/// [`ManageRuntime::on_human_lot_lines`] on the lot.
+#[allow(clippy::too_many_lines)]
+fn human_lot_lines(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    request: &LotLinesRequest,
+    session: Option<SessionState>,
+    calendar: &dyn MarketCalendar,
+    gates: &ManageGates,
+    now: i64,
+) -> Result<LotLinesOutcome, ManageError> {
+    let refused = |code: &str, detail: String| {
+        Ok(LotLinesOutcome::Refused {
+            code: code.to_owned(),
+            detail,
+        })
+    };
+    let lot_id = lot.lot_id.as_str().to_owned();
+    if !matches!(
+        lot.state.phase(),
+        PositionPhase::Open | PositionPhase::Reducing
+    ) {
+        return refused(
+            "LOT_NOT_OPEN",
+            format!("{lot_id} is {}", lot.state.phase().code()),
+        );
+    }
+    if lot.memory.contradicted {
+        return refused(
+            HoldReason::LotContradiction.code(),
+            format!("{lot_id}'s books are frozen on a fact they could not take"),
+        );
+    }
+    if let Some(cause) = lot.memory.x_exit {
+        return refused(
+            "LOT_EXITING",
+            format!("{lot_id} is leaving ({})", cause.code()),
+        );
+    }
+    let Some(stop) = lot.state.stop() else {
+        return refused("LOT_NOT_OPEN", format!("{lot_id} keeps no stop"));
+    };
+    let scale = lot.state.avg_price().scale();
+    let qty_scale = lot.state.qty().scale();
+    // ── the legs kept (lead decision 2): every other unfilled leg of the person's goes ──
+    let mut dropped: Vec<(usize, Option<String>, i64)> = Vec::new();
+    if let Some(keep) = &request.keep_legs {
+        let persons = lot
+            .memory
+            .ticket
+            .as_ref()
+            .map(|ticket| ticket.legs.clone())
+            .unwrap_or_default();
+        let mut kept = vec![false; keep.len()];
+        for (index, rung) in lot.state.ladder().rungs().iter().enumerate() {
+            let unfilled = match rung.status() {
+                RungStatus::Planned => rung.planned_qty().raw(),
+                RungStatus::Working => rung.open_qty(),
+                _ => continue,
+            };
+            if rung.kind() != RungKind::Ladder || !persons.contains_key(rung.id().as_str()) {
+                continue;
+            }
+            let matched = keep.iter().enumerate().find(|(at, line)| {
+                !kept[*at] && line.price == rung.trigger_price() && line.qty == rung.planned_qty()
+            });
+            match matched {
+                Some((at, _)) => kept[at] = true,
+                None => dropped.push((
+                    index,
+                    rung.order()
+                        .map(|order| order.order_id().as_str().to_owned()),
+                    unfilled,
+                )),
+            }
+        }
+        if let Some(stray) = keep.iter().zip(&kept).find(|(_, kept)| !**kept) {
+            return refused(
+                "EXEC_LEG_UNKNOWN",
+                format!(
+                    "{}x{} is none of {lot_id}'s unfilled legs: a LOT_LINES keeps legs, an ADD \
+                     lays them",
+                    stray.0.price.raw(),
+                    stray.0.qty.raw()
+                ),
+            );
+        }
+    }
+    let total = line_qty(&lot.state)
+        - dropped
+            .iter()
+            .fold(0_i64, |sum, (_, _, unfilled)| sum.saturating_add(*unfilled));
+    let stated = stop_lines_in_force(&lot.memory, &lot.state);
+    let stated_total = stated
+        .iter()
+        .fold(0_i64, |sum, line| sum.saturating_add(line.qty.raw()));
+    // The lines in force over the shares the kept legs leave (the lowest line gives way first).
+    let current = if stated_total == total {
+        stated
+    } else {
+        fit_lines(stated, total)
+    };
+    let off_scale = |lines: &[TicketLine]| {
+        lines
+            .iter()
+            .any(|line| line.price.scale() != scale || line.qty.scale() != qty_scale)
+    };
+    // ── the stop lines ──
+    let stops = match &request.stops {
+        None => current.clone(),
+        Some(lines) => {
+            let mut lines = lines.clone();
+            lines.sort_by(|a, b| b.price.raw().cmp(&a.price.raw()));
+            if off_scale(&lines) {
+                return refused(
+                    "PRICE_SCALE",
+                    format!("the stop lines are at the lot's price scale {scale}, in its shares"),
+                );
+            }
+            let sum = lines
+                .iter()
+                .fold(0_i64, |sum, line| sum.saturating_add(line.qty.raw()));
+            if sum != total {
+                return refused(
+                    "EXEC_LINE_QTY_MISMATCH",
+                    format!(
+                        "the stop lines cover {sum} shares, {lot_id} {total} (held and still to buy)"
+                    ),
+                );
+            }
+            if lines.len() > 1
+                && (lot.memory.invalid.is_some() || lot.memory.support_playbook.is_some())
+            {
+                return refused(
+                    "EXEC_PLAYBOOK_ONE_STOP_LINE",
+                    format!("{lot_id} is a playbook lot: its zone machine raises its one stop"),
+                );
+            }
+            if lot
+                .memory
+                .exits
+                .values()
+                .any(|ticket| ticket.cause == Cause::HumanStopLine && ticket.order.working())
+            {
+                return refused(
+                    "SELL_WORKING",
+                    format!("a stop line's sale of {lot_id} works: its lines change once it ends"),
+                );
+            }
+            if !raises_every_share(&lines, &current) {
+                return refused(
+                    "EXEC_STOP_LINE_LOWERED",
+                    format!(
+                        "{} would lower a share's stop under {}: a stop only rises",
+                        lines_text(&lines),
+                        lines_text(&current)
+                    ),
+                );
+            }
+            lines
+        }
+    };
+    let highest = stops.first().map_or(stop, |line| line.price);
+    let lowest = stops.last().map_or(stop, |line| line.price);
+    // ── the take-profit lines ──
+    if let Some(tps) = &request.tps {
+        if off_scale(tps) {
+            return refused(
+                "PRICE_SCALE",
+                format!(
+                    "the take-profit lines are at the lot's price scale {scale}, in its shares"
+                ),
+            );
+        }
+        let sum = tps
+            .iter()
+            .fold(0_i64, |sum, line| sum.saturating_add(line.qty.raw()));
+        if sum > total {
+            return refused(
+                "EXEC_TP_QTY_OVER",
+                format!("the take-profit lines sell {sum} shares, {lot_id} covers {total}"),
+            );
+        }
+        for line in tps {
+            if line.price.raw() <= highest.raw() {
+                return refused(
+                    "EXEC_TP_UNDER_STOP",
+                    format!(
+                        "the take-profit line {} is not above the highest stop line {}",
+                        line.price.raw(),
+                        highest.raw()
+                    ),
+                );
+            }
+            if !stock_data::tick::is_tick_aligned(lot.market(), line.price).unwrap_or(false) {
+                return refused(
+                    "EXEC_LINE_OFF_TICK",
+                    format!(
+                        "the take-profit line {} is off the {} tick grid",
+                        line.price.raw(),
+                        lot.market().code()
+                    ),
+                );
+            }
+        }
+    }
+    // ── the invalidation line ──
+    if let Some(Some(line)) = request.invalidation
+        && (line.scale() != scale || line.raw() <= lowest.raw())
+    {
+        return refused(
+            "EXEC_INVALIDATION_OUT_OF_RANGE",
+            format!(
+                "the invalidation line {} is above the lowest stop line {}, at scale {scale}",
+                line.raw(),
+                lowest.raw()
+            ),
+        );
+    }
+    let before = lot.memory.ticket.clone().unwrap_or_default();
+    let tps_before: Vec<TicketLine> = if before.tps.is_empty() {
+        lot.memory
+            .human_tp
+            .as_ref()
+            .and_then(|tp| {
+                Qty::new(lot.state.qty().raw(), qty_scale)
+                    .ok()
+                    .map(|qty| TicketLine {
+                        price: tp.line,
+                        qty,
+                    })
+            })
+            .into_iter()
+            .collect()
+    } else {
+        before.tps.clone()
+    };
+    let stops_changed = request.stops.is_some() && stops != current;
+    let legs_changed = !dropped.is_empty();
+    let tps_changed = request.tps.as_ref().is_some_and(|tps| *tps != tps_before);
+    let x_changed = request
+        .invalidation
+        .is_some_and(|line| line != before.invalidation);
+    if !stops_changed && !tps_changed && !x_changed && !legs_changed {
+        return refused(
+            "EXEC_LINES_UNCHANGED",
+            format!("{lot_id}'s lines are these already"),
+        );
+    }
+    // ── applied, together ──
+    let account = gates_of(gates, lot)?;
+    let judge = Judge::new(account, lot, session, now, calendar);
+    let decision = Decision {
+        cause: Cause::HumanStopRaise,
+        actor: ActionActor::Human,
+        facts: vec![EventId::new(format!("human:{}", request.command_id)).map_err(tape_error)?],
+        class: PriorityClass::Position,
+        source_seq: 0,
+        at_ns: now,
+        account,
+        context: judge.context(),
+    };
+    let mut detail = Vec::new();
+    if legs_changed {
+        let mut planned = Vec::new();
+        for (index, intent, _) in &dropped {
+            match intent {
+                Some(intent) => want_cancel(work, lot, intent, CancelReason::HumanCancel)?,
+                None => planned.push(*index),
+            }
+        }
+        detail.push(format!("legs -{}", dropped.len()));
+        discard_rungs(
+            work,
+            lot,
+            &recaused(&decision, Cause::LegWithdrawnByPerson),
+            &planned,
+        )?;
+    }
+    if stops_changed {
+        if lowest.raw() > stop.raw() {
+            let ordering = work.key(
+                PriorityClass::Position,
+                0,
+                format!("stop:{lot_id}:{now}:{}", request.command_id),
+            )?;
+            let transition = match reduce(
+                lot,
+                &PositionEvent::StopUpdateRequested {
+                    ordering,
+                    new_stop: lowest,
+                },
+                Quality::Healthy,
+                &HoldPolicy,
+            ) {
+                Ok(transition) => transition,
+                Err(ManageError::Position(error)) => {
+                    return refused("STOP_REFUSED", error.to_string());
+                }
+                Err(error) => return Err(error),
+            };
+            absorb_noting(work, lot, &decision, &transition, Vec::new())?;
+        }
+        detail.push(format!(
+            "stops {}->{}",
+            lines_text(&current),
+            lines_text(&stops)
+        ));
+        lot.memory
+            .ticket
+            .get_or_insert_with(TicketLines::default)
+            .stops = stops;
+    }
+    if let Some(tps) = request.tps.as_ref().filter(|_| tps_changed) {
+        detail.push(format!(
+            "tps {}->{}",
+            lines_text(&tps_before),
+            lines_text(tps)
+        ));
+        // The lines replace the single line; the nearest is the one a touch order rests at — the
+        // single line's record follows it (its touch order's refusals), and the touch order at
+        // the old ones goes.
+        lot.memory.human_tp = tps.first().map(|line| HumanTp {
+            line: line.price,
+            refused_on: None,
+            refusals: 0,
+            retry_at_ns: None,
+        });
+        lot.memory
+            .ticket
+            .get_or_insert_with(TicketLines::default)
+            .tps = tps.clone();
+        let touching: Vec<String> = lot
+            .memory
+            .exits
+            .iter()
+            .filter(|(_, ticket)| ticket.cause == Cause::HumanTp && ticket.order.working())
+            .map(|(intent, _)| intent.clone())
+            .collect();
+        for intent in touching {
+            want_cancel(work, lot, &intent, CancelReason::HumanTpMoved)?;
+        }
+    }
+    if let Some(line) = request.invalidation.filter(|_| x_changed) {
+        detail.push(format!(
+            "x {}->{}",
+            before
+                .invalidation
+                .map_or_else(|| "-".to_owned(), |x| x.raw().to_string()),
+            line.map_or_else(|| "-".to_owned(), |x| x.raw().to_string())
+        ));
+        lot.memory
+            .ticket
+            .get_or_insert_with(TicketLines::default)
+            .invalidation = line;
+        // A new or cleared line starts its close run again.
+        lot.memory.x_confirm = None;
+    }
+    withdraw_legs_under(work, lot, &decision)?;
+    let detail = detail.join(" ");
+    work.output(ManageOutput::Recorded {
+        position_id: lot.position_id.clone(),
+        cause: Cause::HumanStopRaise,
+        code: "EXEC_LINES_SET".to_owned(),
+        detail: Some(detail.clone()),
+        intent_id: None,
+    });
+    Ok(LotLinesOutcome::Applied { detail })
 }
 
 /// Whether `lot` holds a share: not closed, its quantity above zero.
@@ -13782,7 +14819,9 @@ fn pair_buy_refusal_of<'a>(
                 ),
             ));
         }
-        if let Some(stop) = lot.state.stop()
+        // Owner ticket design 2026-10-19: above its highest stop line in force (its stop when it
+        // keeps no lines).
+        if let Some(stop) = highest_stop_line(&lot.memory, &lot.state)
             && price.raw() <= stop.raw()
         {
             return Some((
@@ -13995,8 +15034,10 @@ fn human_add(
         );
     }
     // `AGENTS.md` §2's line (owner 10-15): below the average is the person's to choose, at or
-    // under the stop — the line that invalidates the lot — never.
-    if let Some(stop) = lot.state.stop()
+    // under the stop — the line that invalidates the lot — never; with a person's lines, at or
+    // under the highest of them (owner ticket design 2026-10-19).
+    let highest = highest_stop_line(&lot.memory, &lot.state);
+    if let Some(stop) = highest
         && lowest.raw() <= stop.raw()
     {
         return refused(
@@ -14008,6 +15049,91 @@ fn human_add(
                 stop.raw()
             ),
         );
+    }
+    // Owner ticket design 2026-10-19: the add's later legs — each strictly below the one before
+    // it, at the lot's price scale on its market's tick grid, in whole shares, above the highest
+    // stop line — and the books' own dry run of laying them, before the first goes.
+    let mut above = request.limit;
+    for leg in &request.legs {
+        if leg.price.scale() != request.limit.scale()
+            || leg.qty.scale() != request.quantity.scale()
+            || leg.qty.raw() <= 0
+        {
+            return refused(
+                "PRICE_SCALE",
+                "an add's legs are at its limit's scale, in its whole shares".to_owned(),
+            );
+        }
+        if leg.price.raw() >= above.raw() {
+            return refused(
+                "EXEC_LEGS_NOT_DESCENDING",
+                format!(
+                    "the leg {} is not below the leg before it {}",
+                    leg.price.raw(),
+                    above.raw()
+                ),
+            );
+        }
+        if !stock_data::tick::is_tick_aligned(lot.market(), leg.price).unwrap_or(false) {
+            return refused(
+                "EXEC_LINE_OFF_TICK",
+                format!(
+                    "the leg {} is off the {} tick grid",
+                    leg.price.raw(),
+                    lot.market().code()
+                ),
+            );
+        }
+        if let Some(stop) = highest
+            && leg.price.raw() <= stop.raw()
+        {
+            return refused(
+                "BELOW_INVALIDATION",
+                format!(
+                    "the leg {} is not above {lot_id}'s highest stop line {} - the line that \
+                     invalidates it",
+                    leg.price.raw(),
+                    stop.raw()
+                ),
+            );
+        }
+        above = leg.price;
+    }
+    let first_rung = format!(
+        "pyramid{}",
+        lot.state
+            .ladder()
+            .rungs()
+            .iter()
+            .filter(|rung| rung.kind() == RungKind::Pyramid)
+            .count()
+            + 1
+    );
+    let person_legs: Vec<RevisedLeg> = request
+        .legs
+        .iter()
+        .enumerate()
+        .map(|(index, leg)| {
+            Ok(RevisedLeg {
+                id: RungId::new(format!("{first_rung}-leg{}", index + 2))?,
+                trigger_price: leg.price,
+                planned_qty: leg.qty,
+            })
+        })
+        .collect::<Result<_, PositionError>>()?;
+    if !person_legs.is_empty() {
+        let dry = PositionEvent::HumanLegsPlanned {
+            ordering: work.key(
+                PriorityClass::Position,
+                0,
+                format!("legs-dry:{lot_id}:{}", request.command_id),
+            )?,
+            legs: person_legs.clone(),
+        };
+        let context = protection_context(Quality::Healthy, lot.market())?;
+        if let Err(error) = reduce_position(&lot.state, &dry, &context, &HoldPolicy) {
+            return refused(HoldReason::AddRefused.code(), error.to_string());
+        }
     }
     // A live account's caps: the person's shares fit whole or the add is refused — never cut.
     let spent = work
@@ -14049,16 +15175,7 @@ fn human_add(
         account,
         context: judge.context(),
     };
-    let rung = RungId::new(format!(
-        "pyramid{}",
-        lot.state
-            .ladder()
-            .rungs()
-            .iter()
-            .filter(|rung| rung.kind() == RungKind::Pyramid)
-            .count()
-            + 1
-    ))?;
+    let rung = RungId::new(first_rung)?;
     // §9-3 (audit #5 HIGH-2): a person's sell resting on the pair — theirs, never cancelled for
     // the add — makes it wait, its TTL permitting (Toss refuses a buy beside it).
     if let Some(resting) = work.human_sell_resting(lot) {
@@ -14095,6 +15212,11 @@ fn human_add(
         lot.state.initial_risk_1r(),
     )?);
     evidence.push(observation("risk_budget_to", budget)?);
+    // Owner ticket design 2026-10-19: the legs it lays after it, on its link.
+    for (leg, laid) in request.legs.iter().zip(&person_legs) {
+        evidence.push(observation(&format!("{}_price", laid.id), leg.price)?);
+        evidence.push(observation(&format!("{}_qty", laid.id), leg.qty)?);
+    }
     match emit_add(
         work,
         lot,
@@ -14112,13 +15234,49 @@ fn human_add(
             high_value: request.confirm_high_value,
         },
     )? {
-        Added::Sent(intent) => Ok(HumanAddOutcome::Sent(intent)),
+        Added::Sent(intent) => {
+            plan_person_legs(work, lot, request, person_legs)?;
+            Ok(HumanAddOutcome::Sent(intent))
+        }
         Added::Held(reason, detail, _) => refused(reason.code(), detail.unwrap_or_default()),
         Added::NoBudget => refused(
             HoldReason::AddRefused.code(),
             "the lot's 1R has no share left for it".to_owned(),
         ),
     }
+}
+
+/// An add's later legs laid on its lot once its first went (owner ticket design 2026-10-19,
+/// `HumanLegsPlanned`): `PLANNED` ladder legs of the person's shares, the 1R raised by their risk
+/// at the stop, each kept as the person's with the command's amount confirmation
+/// ([`TicketLines::legs`]). The dry run before the first leg went passed, so a refusal here is a
+/// defect: the call fails whole.
+fn plan_person_legs(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    request: &HumanAddRequest,
+    legs: Vec<RevisedLeg>,
+) -> Result<(), ManageError> {
+    if legs.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<String> = legs.iter().map(|leg| leg.id.to_string()).collect();
+    let ordering = work.key(
+        PriorityClass::Position,
+        0,
+        format!("legs:{}:{}", lot.lot_id.as_str(), request.command_id),
+    )?;
+    reduce(
+        lot,
+        &PositionEvent::HumanLegsPlanned { ordering, legs },
+        Quality::Healthy,
+        &HoldPolicy,
+    )?;
+    let ticket = lot.memory.ticket.get_or_insert_with(TicketLines::default);
+    for id in ids {
+        ticket.legs.insert(id, request.confirm_high_value);
+    }
+    Ok(())
 }
 
 /// A human command for the lot's whole quantity or more protects it; one for
@@ -14608,6 +15766,9 @@ mod tests {
                 Cause::ZoneRejectTakeProfit,
                 Cause::AfterHoursBreach,
                 Cause::Tp1GuardStop,
+                Cause::HumanStopLine,
+                Cause::LegWithdrawnBelowStop,
+                Cause::LegWithdrawnByPerson,
                 Cause::Tp2TakeProfit,
                 Cause::BandRejectTakeProfit,
                 Cause::BandUnclearHalf,

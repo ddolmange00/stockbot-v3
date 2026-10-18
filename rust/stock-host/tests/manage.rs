@@ -773,6 +773,7 @@ impl Harness {
                 starter,
                 playbook: None,
                 take_profit: self.take_profit.take().map(price),
+                ticket: None,
             },
             &self.calendar,
             &mut self.seq,
@@ -10155,6 +10156,7 @@ fn person_add(lot: &Lot, qty: i64, limit: i64) -> HumanAddRequest {
         reservation: price(limit),
         tif: TimeInForce::Day,
         confirm_high_value: false,
+        legs: Vec::new(),
         mark: price(limit),
         evidence: Vec::new(),
     }
