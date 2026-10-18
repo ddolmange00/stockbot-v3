@@ -283,7 +283,8 @@ fn the_add_and_retest_follow_the_traced_subjects() {
             ("trigger_close", numbers(&[Some(105), Some(99), Some(105)])),
             ("support_band_lo", numbers(&[Some(100); 3])),
             // FLOW-1018 §1-7 pyramid guard: past TP1 (not subject 2), a pullback since, the D1
-            // close 100 under the overheat line 110, clear of the upper limit, room over the stop.
+            // close 100 under the overheat line 110, clear of the upper limit, room over the stop,
+            // an add that keeps the average under the stop.
             ("tp1_guard_or_waived", pattern("TTF")),
             ("pullback_since_last_add_or_tp1", pattern("TTT")),
             ("overheat_known", pattern("TTT")),
@@ -291,6 +292,7 @@ fn the_add_and_retest_follow_the_traced_subjects() {
             ("overheat_line", numbers(&[Some(110); 3])),
             ("price_clear_of_upper_limit", pattern("TTT")),
             ("room_over_stop", pattern("TTT")),
+            ("add_keeps_average_under_stop", pattern("TTT")),
         ],
     );
     let atoms = AtomMatrix::build(&catalogue, &tick, &add.predicates()).expect("atoms");
