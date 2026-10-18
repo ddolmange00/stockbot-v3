@@ -1037,6 +1037,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     S12_STRUCTURE_PULLBACK: '구조 눌림(S12)',
     S13_EARLY_UPTREND: '상승 초입(S13)',
     S14_ADVERSE_ABSORB: '악재 소화 반등(S14)',
+    S11: '장중 모멘텀(S11)',
+    S11_INTRADAY_MOMENTUM: '장중 모멘텀(S11)',
+    HUMAN_MANUAL: '사람 주문(수동 로트)',
   },
   /** 셋업 상태(차트 겹침 — 형성 뒤 5세션까지). 버킷은 setupBucket, 러너 연결은 setupRunner. */
   setupState: {
@@ -1350,6 +1353,17 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     trade_profile: '관리 프로필',
     stock_grade_story_ppm: '종목 등급의 스토리 점수',
     ladder_waived_day_entry: '단타 진입 — 분할 사다리 없이 한 번에',
+    // V6(T1.9) — 셋업 유형별 위험 · 섹터 역할 · 프로필 사다리.
+    setup_risk_type: '셋업 위험 유형',
+    setup_risk_base_ppm: '셋업 유형 기본 위험률',
+    sector_role: '섹터 역할',
+    sector_contenders: '같은 섹터 경쟁 후보 수',
+    sector_rank_unknown: '섹터 역할 판정 못 함(위험 ×1.0)',
+    sector_rank: '섹터 순위',
+    ladder_profile_loss: '사다리 손절 때 잃는 금액(T-III 기본 × 등급)',
+    ladder_profile_unit: '사다리 한 칸 금액',
+    ladder_notional_capped: '사다리 금액 상한에 걸림',
+    ladder_order_capped: '사다리 주문 상한에 걸림',
     overheat_mult: '과열 곱수',
     macro_mult: '매크로 일정 곱수',
     adv_cap_qty: '평균 거래대금 상한 수량',
@@ -1410,6 +1424,11 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   tapeReason: {
     UNREADABLE: '현재가 아래 레벨을 읽지 못함',
     STORY_COVERAGE_LOW: '스토리 항목을 아는 비율이 낮음',
+    NOT_RANKED: '탐침이 순위를 매기지 않음(실제 판정에서만 통과)',
+    JUDGED_ALONE: '혼자 판정 — 겨룰 후보 없음',
+    SECTOR_UNKNOWN: '섹터 분류 없음',
+    RS_NOT_FINITE: '상대강도가 유한한 수가 아님',
+    PEER_RS_UNKNOWN: '같은 섹터 후보의 상대강도를 모아 볼 수 없음',
     STORY_NO_KNOWN_ITEM: '아는 스토리 항목 없음',
     STORY_NOT_SUPPLIED: '스토리 입력을 받지 않음',
     STORY_RUN_STALE: '스토리 계산 회차가 오래됨',
@@ -1446,6 +1465,12 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     PM_BAND_BREAKOUT_FLOOR: '스윙 강한 저항대 돌파 확인 — 손절을 띠 바로 아래로',
     PM_TP1_LINE_SET: 'TP1 닿음(단타) — 로트 전체 손절을 TP1 바로 아래로(그 아래로 오면 전량 익절)',
     PM_DAY_CLIMAX_TIGHTEN: '단타 장중 과열 봉 — 손절을 그 봉 저점으로',
+    // 진입 자본 링크의 위험 유형 · 섹터 역할(V6 — setup_risk_type_<t_i|t_ii|t_iii> · sector_role_<leader|follower>).
+    T_I: 'T-I 즉시 진입',
+    T_II: 'T-II 지정가 한 번',
+    T_III: 'T-III 분할 모아가기',
+    LEADER: '섹터 선도(위험 ×1.0)',
+    FOLLOWER: '섹터 추종(위험 ×0.5)',
     // 진입 자본 링크의 프로필 표지(setup_family_<계열> · stock_grade_<등급> · trade_profile_<프로필>).
     BREAKOUT: '돌파',
     PULLBACK: '눌림',
@@ -4074,6 +4099,8 @@ export interface Term {
  */
 const FALLBACK: Partial<Record<Domain, readonly Domain[]>> = {
   tag: ['signal', 'engineVote', 'strategy', 'family', 'axis'],
+  // 러너 전략 id = 패키지 이름(S03S_… · S12_STRUCTURE_PULLBACK …) — 패키지 사전에서.
+  strategy: ['setupPlaybook'],
 };
 
 /** `코드:꼬리` 의 꼬리를 옮길 사전 — 경보 꼬리는 구획 이름(`FALLBACK_IN_USE:watchlist` → "… · 관심종목"). */

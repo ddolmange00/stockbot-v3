@@ -25,6 +25,19 @@ describe('term · say', () => {
     expect(codeTip(term('alert', 'FALLBACK_IN_USE:watchlist'))).toBe('원 코드 FALLBACK_IN_USE:watchlist');
   });
 
+  it('러너 전략 id = 패키지 이름 — 새 패키지(S12 · S13 · S14)도 이름으로, 원 코드 보존', () => {
+    for (const [code, word] of [
+      ['S12_STRUCTURE_PULLBACK', '구조 눌림(S12)'],
+      ['S13_EARLY_UPTREND', '상승 초입(S13)'],
+      ['S14_ADVERSE_ABSORB', '악재 소화 반등(S14)'],
+      ['S06_SWING_TREND_FOLLOW', '스윙 추세 추종(S06)'],
+    ] as const) {
+      expect(term('strategy', code)).toEqual({ text: word, code, known: true });
+    }
+    // 원래의 전략 사전이 먼저.
+    expect(say('strategy', 'S04_SWING_BREAKOUT')).toBe('S04 스윙 돌파');
+  });
+
   it('null·빈 값 = 호출자의 공백 글자', () => {
     expect(term('status', null)).toBeNull();
     expect(say('status', '', '상태 미상')).toBe('상태 미상');

@@ -84,7 +84,7 @@
           {/if}
           {#if s.exits && s.exits.grammar === 'SWING_LADDER'}
             <span class="dim small"
-              >(보유 기간·고정 익절 없음 · 손절선은 올리기만 — {s.exits.ladder_intraday_tf} 확정 저점이 평단 위면 본절 · {s.exits.ladder_breakeven_fallback_mfe_r}R 수익이면 본절(평단 + {Number(s.exits.ladder_breakeven_cost_bps) / 100}%) · 일봉 높은 저점 − {s.exits.ladder_cushion_atr} ATR · 불타기 = 손절선이 평단 위이고 높은 저점 뒤 직전 고점을 넘을 때 직전 매수의 {Math.round(Number(s.exits.pyramid_size_ratio) * 100)}%, 최대 {s.exits.pyramid_max_adds}회)</span
+              >(보유 기간·고정 익절 없음 · 손절선은 올리기만 — {s.exits.ladder_intraday_tf} 확정 저점이 평단 위면 본절 · {s.exits.ladder_breakeven_fallback_mfe_r}R 수익이면 본절(평단 + {Number(s.exits.breakeven_cost_bps ?? s.exits.ladder_breakeven_cost_bps) / 100}%{s.exits.breakeven_cost_basis === 'MARKET_ROUND_TRIP' ? ' — 시장 왕복 비용, 플레이북 관리' : ''}) · 일봉 높은 저점 − {s.exits.ladder_cushion_atr} ATR · 불타기 = 손절선이 평단 위이고 높은 저점 뒤 직전 고점을 넘을 때 직전 매수의 {Math.round(Number(s.exits.pyramid_size_ratio) * 100)}%, 최대 {s.exits.pyramid_max_adds}회)</span
             >
           {/if}
         </dd>

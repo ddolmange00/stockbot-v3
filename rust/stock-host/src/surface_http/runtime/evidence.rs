@@ -70,7 +70,7 @@ const SECTOR_INDEX_VALUES: [&str; 1] = ["vs_sma200_pct"];
 /// "Sizing": `regime_<state>`), and why a playbook lot's stop was raised
 /// (`composition/manage.rs` STR-32 WP6: `pm_reason_<code>`, the codes of
 /// `stock_strategy::playbook::pm::RECORD_CODES` lower-cased).
-const CATEGORIES: [(&str, &[&str]); 15] = [
+const CATEGORIES: [(&str, &[&str]); 17] = [
     ("regime", &["bull", "sideways", "bear"]),
     // The index `rs_3m_vs_market_pp` was read against (`composition/plan.rs`, SB-56): the
     // benchmarks file's market and board benchmarks, lower-cased.
@@ -174,6 +174,10 @@ const CATEGORIES: [(&str, &[&str]); 15] = [
     ),
     ("stock_grade", &["s", "a", "b", "c"]),
     ("trade_profile", &["day", "swing"]),
+    // V6 (T1.9, `composition/plan.rs` `RiskBudget::record`): the entry's setup risk type on the
+    // type-tiered table, and its sector role (`plan/role.rs`).
+    ("setup_risk_type", &["t_i", "t_ii", "t_iii"]),
+    ("sector_role", &["leader", "follower"]),
 ];
 
 /// The infix of a subject the runner could not judge, with why (`<subject>_unjudged__<CAUSE>`,
@@ -1285,6 +1289,8 @@ mod tests {
             number("trade_profile_day", 1, 0),
             number("stock_grade_unjudged__STORY_COVERAGE_LOW", 1, 0),
             number("stock_grade_story_ppm", 612_000, 6),
+            number("setup_risk_type_t_iii", 1, 0),
+            number("sector_role_follower", 1, 0),
         ];
         let family = mark(&numbers[0]).unwrap();
         assert_eq!(
@@ -1299,6 +1305,15 @@ mod tests {
             ("stock_grade", Some("ABSENT"), Some("STORY_COVERAGE_LOW"))
         );
         assert_eq!(mark(&numbers[4]), None);
+        // V6: the setup risk type and the sector role are categories.
+        assert_eq!(mark(&numbers[5]).unwrap().category, Some("t_iii"));
+        assert_eq!(
+            (
+                mark(&numbers[6]).unwrap().subject,
+                mark(&numbers[6]).unwrap().category
+            ),
+            ("sector_role", Some("follower"))
+        );
         let index = number_json(&number("rs_benchmark_kosdaq", 1, 0));
         assert_eq!(index["subject"], "rs_benchmark");
         assert_eq!(index["category"], "KOSDAQ");

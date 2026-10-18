@@ -1516,7 +1516,7 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
         "gates": [],
         "levels": null,
         "entry_rules": entry_rules(ir),
-        "exits": exits(ir),
+        "exits": exits(ir, market),
         "sizing": sizing(ir, market),
         "gaps": [],
     });
@@ -2412,8 +2412,13 @@ fn entry_rules(ir: &NormalizedStrategyIr) -> Value {
     value
 }
 
-/// The position policy's exits, as the package pins them.
-fn exits(ir: &NormalizedStrategyIr) -> Value {
+/// The position policy's exits, as the package pins them — and, for a lot the playbook PM manages
+/// (`stock_strategy::playbook::playbook_pm`), the break-even cost it actually keeps: the market's
+/// round trip (`pm::round_trip_cost_bps`, KR 30 · US 60 bp — the market's fact, not the
+/// package's), the package's `ladder_breakeven_cost_bps` being the ladder stages' of a lot no
+/// playbook manages.
+fn exits(ir: &NormalizedStrategyIr, market: MarketId) -> Value {
+    let playbook = stock_strategy::playbook::playbook_pm(ir);
     let ppm = |value: u32| f64::from(value) / 1_000_000.0;
     let params = stock_strategy::position_policy_params(ir);
     let mut value = match &params {
@@ -2443,6 +2448,12 @@ fn exits(ir: &NormalizedStrategyIr) -> Value {
             "ladder_intraday_tf": p.intraday_tf().code(),
             "ladder_breakeven_fallback_mfe_r": ppm(p.breakeven_fallback_mfe_r_ppm()),
             "ladder_breakeven_cost_bps": p.breakeven_cost_bps(),
+            "breakeven_cost_bps": if playbook {
+                stock_strategy::playbook::pm::round_trip_cost_bps(market)
+            } else {
+                p.breakeven_cost_bps()
+            },
+            "breakeven_cost_basis": if playbook { "MARKET_ROUND_TRIP" } else { "PACKAGE_LADDER" },
             "pyramid_max_adds": p.pyramid_max_adds(),
             "pyramid_size_ratio": ppm(p.pyramid_size_ratio_ppm()),
             "pyramid_overheat_atr": ppm(p.pyramid_overheat_atr_ppm()),
