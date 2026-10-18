@@ -1,10 +1,8 @@
 -- data/state/runtime.sqlite (runner display facts)  --  single writer = stock-runtime
 -- Generation 28 (plan/impl/FLOW-1018.md §1-3, T1.3b, lead 10-18): the runner's watch and
 -- candidate lists — display facts derived mechanically from the scan's candidate registry and the
--- entry machine, never a new judgement: a candidate SCENARIO_READY whose entry is WATCH is on the
--- watch list; one whose entry is ARMED, TRIGGERED or ORDER_PENDING this session (or, before the
--- open, whose last close is in its arm band) is on the candidate list — each row with its scores
--- (`stock_strategy::runner_facts::RunnerCandidateListDoc`, `runner_candidate_lists.v1`) — and the
+-- entry machine, never a new judgement — each row with its scores
+-- (`stock_strategy::runner_facts::RunnerCandidateListDoc`, `runner_candidate_lists.v1`), and the
 -- append-only record of every move on and off them (`runner_candidate_list_event.v1`). Published
 -- beside the decisions and never read back by them, as runner_facts.sql's; the desk shows them
 -- under its own interest list (C10: a desk-owned ledger, not this file).
@@ -12,16 +10,25 @@
 -- The lists hold one snapshot at a time, as runner_structure_confluence: a publication replaces
 -- the whole set in one transaction (DELETE then INSERT), so a candidate that left both lists
 -- disappears rather than aging in place; UPDATE is refused. One row per candidate (two packages
--- may watch one instrument; the desk groups them). A watch row is scored on what is known without
--- a trigger (`PREVIEW`); a candidate row on its trigger's card once the planner judged it
--- (`TRIGGER`). `first_filter` is the §1-1 screen's verdict: a FAIL never lists, UNJUDGED lists and
--- says so (until the screen is judged, every row is UNJUDGED — never hidden, never a pass).
+-- may watch one instrument; the desk groups them).
+--
+-- What the runner writes (stock-host `composition/candidate_lists.rs`): a candidate
+-- SCENARIO_READY whose entry is WATCH is on the watch list, and so is one whose entry the entry
+-- machine left ARMED from an earlier session (it disarms only on a later scan; the candidate list
+-- is the session's); one whose entry is TRIGGERED or ORDER_PENDING, or ARMED in the session now in
+-- progress, is on the candidate list. Every row is scored on what is known without a trigger
+-- (`PREVIEW`), its `first_filter` UNJUDGED with why (the §1-1 screen is not produced yet, T1.1)
+-- and its arm distance blank with why (the entry kernel states none yet). What the table admits
+-- beyond that is not written yet: a candidate row scored on its trigger's card (`TRIGGER` — no
+-- trigger card is kept for a row to state), `first_filter` PASS (a FAIL never lists), and a
+-- candidate listed before the open because its last close is in its arm band (that needs the
+-- entry kernel's distance to the arm line).
 --
 -- The events are the lists' own record (FLOW §1-3 "전이 기록"): a table, not the decision tape — a
 -- display transition no decision reads gets no tape step (lead 10-18). Append-only: UPDATE and
 -- DELETE are refused. Each event names its move (`from_list` → `to_list`, `NONE` = on neither
--- list) and why (`reason`: the entry state reached, `SESSION_END`, the candidate's terminal reason,
--- `LOT_OPENED`, `FIRST_FILTER_FAILED`).
+-- list) and why (`reason`: the entry state reached, `ENTRY_WATCH`, `SESSION_PASSED`, the
+-- candidate's terminal reason, `LOT_OPENED`, `NOT_SCENARIO_READY`, `NO_ENTRY`, `CANDIDATE_GONE`).
 --
 -- The JSON columns are the authority; the columns beside them are the keys a reader selects on,
 -- each CHECKed against the field it mirrors with `IS`.
@@ -38,7 +45,7 @@ CREATE TABLE IF NOT EXISTS runner_candidate_lists (
   since_ns         INTEGER NOT NULL CHECK (since_ns >= 0),
   published_at_ns  INTEGER NOT NULL CHECK (published_at_ns >= since_ns),
   list_json        TEXT    NOT NULL CHECK (json_valid(list_json)),
-  CHECK (list = 'CANDIDATE' OR (entry_state = 'WATCH' AND score_basis = 'PREVIEW')),
+  CHECK (list = 'CANDIDATE' OR (entry_state IN ('WATCH', 'ARMED') AND score_basis = 'PREVIEW')),
   CHECK ('runner_candidate_lists.v1' IS json_extract(list_json, '$.schema')),
   CHECK (candidate_id IS json_extract(list_json, '$.candidate_id')),
   CHECK (instrument_id IS json_extract(list_json, '$.instrument_id')),

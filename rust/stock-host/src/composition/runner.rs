@@ -436,7 +436,8 @@ use super::manage::{
     AccountGates, CandidateMove, Cause, EntryOpening, ExecutionFact, ExtendedMark, FocusNote,
     HoldEvidence, HoldReason, InstrumentGates, LiveFrameRoom, LotFreeze, LotSnapshot, ManageBatch,
     ManageError, ManageGates, ManageOutput, ManageRuntime, ManageSnapshot, Mark, ProtectRequest,
-    QuoteState, ViState, ViUnknown, entry_atr, in_close_confirm_span, readable_bars,
+    QuoteState, ViState, ViUnknown, entry_atr, in_close_confirm_span, last_readable_end,
+    readable_bars,
 };
 use super::plan::gate::{PLAN_GATE_DEFECT, entry_rejected, refused_this_session};
 use super::plan::{
@@ -2668,6 +2669,16 @@ pub struct Runner {
     /// The §7-1c warn freeze the latest gates read of each open lot, by position id
     /// ([`Runner::gates`]): its `gate.freeze` row. Not carried: every tick reads it again.
     lot_freezes: BTreeMap<String, LotFreeze>,
+    /// FLOW-1018 §1-3 (T1.3b): each watched candidate's preview scores (`plan::preview_card`), by
+    /// candidate, with what they were computed on — computed again only when that moves
+    /// ([`super::candidate_lists::ListPreview`]). Display values: not carried, refilled by the
+    /// views after a restart.
+    list_previews: BTreeMap<String, super::candidate_lists::ListPreview>,
+    /// FLOW-1018 §1-3 (T1.3b): the preview facts ([`super::candidate_lists::PREVIEW_FACTS`]) of
+    /// the latest view of each instrument with a ready candidate, with its market, by instrument
+    /// — what the display pass computes the previews on, so no card is computed on the decision
+    /// path ([`Runner::note_list_views`]).
+    list_view_facts: BTreeMap<String, (MarketId, Sources)>,
     execution_cursor: u64,
     runs: BTreeMap<String, RunState>,
     /// The latest Family per instrument, mirrored from what the scan took.
@@ -4300,6 +4311,8 @@ impl Runner {
             position_versions: position_versions(&state),
             judge_views: judge_views_of(&state),
             lot_freezes: BTreeMap::new(),
+            list_previews: BTreeMap::new(),
+            list_view_facts: BTreeMap::new(),
             execution_cursor,
             runs: BTreeMap::new(),
             families: families_of(&state),
@@ -6377,6 +6390,9 @@ impl Runner {
                 }
                 Err(error) => report.refuse("scan.on_views", error.code(), &error),
             }
+            // FLOW-1018 §1-3: what the watched candidates' previews read of the views (display
+            // only; the display pass computes them).
+            self.note_list_views(&decided);
             // Owed at the next deciding tick: the instruments whose
             // candidates turned `OBSERVING` now.
             turned_observing = self.observing_instruments(Some(at.decision_at_ns()));
@@ -9921,7 +9937,12 @@ impl Runner {
             sources.set_tod_baseline(market, instrument, baseline);
         }
         self.rs_sources(sources, market, instrument, now_ns);
-        // FLOW-1018 §1-3: the story's measured inputs (the instrument's latest `scrin_story` run).
+        self.story_source(sources, market, instrument, now_ns);
+    }
+
+    /// FLOW-1018 §1-3: `instrument`'s story inputs — its latest `scrin_story` run, or why there is
+    /// none ([`super::runner_inputs::LakeInputs::story_run`]).
+    fn story_source(&self, sources: &mut Sources, market: MarketId, instrument: &str, now_ns: i64) {
         sources.set_story(
             market,
             instrument,
@@ -9933,6 +9954,207 @@ impl Runner {
                     detail,
                 }),
         );
+    }
+
+    /// FLOW-1018 §1-3 (T1.3b): the preview facts of `views` — each instrument's with a ready
+    /// candidate, as its latest view states them — kept for the display pass: four facts cloned, no
+    /// card computed on the decision path.
+    fn note_list_views(&mut self, views: &[TruthView]) {
+        for view in views {
+            let ready = self
+                .scan
+                .candidates()
+                .open_for_instrument(&view.instrument)
+                .iter()
+                .any(|record| {
+                    record.state() == stock_domain::candidate::CandidateState::ScenarioReady
+                });
+            if ready {
+                let mut facts = Sources::default();
+                super::score_sources::set_view_facts(
+                    &mut facts,
+                    view,
+                    &super::candidate_lists::PREVIEW_FACTS,
+                );
+                self.list_view_facts
+                    .insert(view.instrument.clone(), (view.market, facts));
+            }
+        }
+    }
+
+    /// FLOW-1018 §1-3 (T1.3b): what a watched candidate's preview card reads of `instrument` in
+    /// `market` at `now_ns` — its latest view's preview facts (`facts`), the daily lane, the KR
+    /// flows, the RS and sector pick, the story and the market's part — and no intraday lane, so
+    /// the card's intraday and draft rows are unknown and leave both sums (`C_preview`: what is
+    /// known without a trigger).
+    fn preview_sources(
+        &self,
+        (market, facts): (MarketId, &Sources),
+        instrument: &str,
+        scale: u8,
+        now_ns: i64,
+    ) -> Sources {
+        let mut sources = facts.clone();
+        sources.set_bars(
+            market,
+            instrument,
+            Timeframe::D1,
+            readable_bars(&self.bars, instrument, Timeframe::D1, scale, now_ns),
+        );
+        if market == MarketId::Kr {
+            sources.set_kr_flows(
+                market,
+                instrument,
+                self.kr_flow.flows(instrument, &self.lake_inputs, now_ns),
+            );
+        }
+        self.rs_sources(&mut sources, market, instrument, now_ns);
+        self.story_source(&mut sources, market, instrument, now_ns);
+        self.score_market_sources(&mut sources, market, now_ns);
+        sources
+    }
+
+    /// FLOW-1018 §1-3 (T1.3b): the preview scores of the scan's ready candidates, each on its
+    /// instrument's latest view's facts ([`Runner::note_list_views`]; one no view of has come for
+    /// yet waits for one) and computed again only when its scenario's revision, its last completed
+    /// `D1` bar or its story run's session moved. A closed candidate's leave, and so do the facts
+    /// of an instrument with no candidate open.
+    fn refresh_list_previews(&mut self, now_ns: i64) {
+        use super::candidate_lists::{ListPreview, ListScores};
+        let mut fresh = Vec::new();
+        for record in self.scan.candidates().iter() {
+            if record.state() != stock_domain::candidate::CandidateState::ScenarioReady {
+                continue;
+            }
+            let Some(scenario) = record.scenario() else {
+                continue;
+            };
+            let instrument = record.id().instrument_id();
+            let Some((market, facts)) = self.list_view_facts.get(instrument) else {
+                continue;
+            };
+            let scale = scenario.coordinates().entry().scale();
+            let d1_end = last_readable_end(&self.bars, instrument, Timeframe::D1, scale, now_ns)
+                .unwrap_or(0);
+            let story = self.lake_inputs.story_session(*market, instrument, now_ns);
+            let key = (scenario.revision(), d1_end, story);
+            if self
+                .list_previews
+                .get(record.id().as_str())
+                .is_some_and(|held| held.key == key)
+            {
+                continue;
+            }
+            let member = self
+                .active
+                .members
+                .get(record.id().strategy_id())
+                .filter(|member| {
+                    member.verified.compiled.frozen.ir.identity.version
+                        == record.id().strategy_version()
+                });
+            let scores = match member {
+                None => ListScores::blank("PACKAGE_VERSION_NOT_ACTIVE"),
+                Some(member) => {
+                    let sources = self.preview_sources((*market, facts), instrument, scale, now_ns);
+                    match super::plan::preview_card(
+                        record,
+                        &member.verified.compiled.frozen.ir,
+                        *market,
+                        &sources,
+                        now_ns,
+                    ) {
+                        Ok(card) => ListScores::of(card.as_ref()),
+                        Err(error) => {
+                            ListScores::blank(&format!("PREVIEW_REFUSED:{}", error.code()))
+                        }
+                    }
+                }
+            };
+            fresh.push((record.id().as_str().to_owned(), ListPreview { key, scores }));
+        }
+        self.list_previews.extend(fresh);
+        let (open, instruments): (BTreeSet<String>, BTreeSet<String>) = self
+            .scan
+            .candidates()
+            .iter()
+            .filter(|record| record.is_open())
+            .map(|record| {
+                (
+                    record.id().as_str().to_owned(),
+                    record.id().instrument_id().to_owned(),
+                )
+            })
+            .unzip();
+        self.list_previews.retain(|id, _| open.contains(id));
+        self.list_view_facts
+            .retain(|instrument, _| instruments.contains(instrument));
+    }
+
+    /// FLOW-1018 §1-3 (T1.3b): the watch and candidate lists at `now_ns` — every candidate of the
+    /// scan's registry placed by [`super::candidate_lists::place`] on its market's session today,
+    /// each listed one with its preview scores, refreshed first where they moved
+    /// (`Runner::refresh_list_previews`) — for the display pass to publish. Nothing here
+    /// decides, and no decision reads it.
+    pub fn candidate_lists(&mut self, now_ns: i64) -> super::candidate_lists::ListsPass {
+        use super::candidate_lists::{
+            ListScores, ListsPass, Member, Off, PREVIEW_NOT_COMPUTED, entry_code, place,
+        };
+        self.refresh_list_previews(now_ns);
+        let mut pass = ListsPass::default();
+        for record in self.scan.candidates().iter() {
+            let instrument = record.id().instrument_id();
+            let Some(market) = self.display_market(instrument) else {
+                continue;
+            };
+            let session = stock_features::sector_context::today_bounds(
+                self.composition.boot.calendar(market),
+                market,
+                now_ns,
+            );
+            let id = record.id().as_str().to_owned();
+            match (
+                place(record, session, now_ns),
+                record.scenario(),
+                record.entry(),
+            ) {
+                (Ok((list, why)), Some(scenario), Some(entry)) => pass.members.push(Member {
+                    scores: self.list_previews.get(&id).map_or_else(
+                        || ListScores::blank(PREVIEW_NOT_COMPUTED),
+                        |held| held.scores.clone(),
+                    ),
+                    candidate_id: id,
+                    instrument_id: instrument.to_owned(),
+                    market: market.code().to_owned(),
+                    strategy_id: record.id().strategy_id().to_owned(),
+                    list,
+                    why,
+                    entry_state: entry_code(entry),
+                    scenario: (scenario.scenario_id().to_owned(), scenario.revision()),
+                }),
+                (Ok(_), _, _) => {
+                    pass.off.insert(
+                        id,
+                        Off {
+                            instrument_id: instrument.to_owned(),
+                            market: market.code().to_owned(),
+                            reason: "NO_SCENARIO".to_owned(),
+                        },
+                    );
+                }
+                (Err(reason), _, _) => {
+                    pass.off.insert(
+                        id,
+                        Off {
+                            instrument_id: instrument.to_owned(),
+                            market: market.code().to_owned(),
+                            reason,
+                        },
+                    );
+                }
+            }
+        }
+        pass
     }
 
     /// `instrument`'s sector RS sources: its 3-month RS inputs ([`Runner::rs_inputs`]) and —

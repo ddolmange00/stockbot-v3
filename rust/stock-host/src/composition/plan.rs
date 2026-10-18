@@ -4450,8 +4450,64 @@ fn card_of(
     now: i64,
 ) -> Result<Option<PlaybookCard>, PlanError> {
     let candidate = &draft.candidate_id;
-    let market = input.account.account.market();
-    let coordinates = draft.scenario.coordinates();
+    // The candidate's detection: its record's creation (`after_breakout_now`); none without the
+    // record, which keeps a PB-BRK pair on its own table.
+    let detected_ns = input
+        .candidates
+        .get(candidate)
+        .map(|record| record.created().occurred_at_ns());
+    card_on(
+        (candidate, draft.scenario.coordinates(), detected_ns),
+        ir,
+        input.account.account.market(),
+        sources,
+        now,
+    )
+}
+
+/// FLOW-1018 §1-3 (T1.3b): a watched candidate's card before any trigger (`C_preview`) — the
+/// card a draft of it would get ([`card_on`]: its scenario's `E` and `H`, its detection), read
+/// from `sources` as the caller hands them: the runner's preview hands no intraday lane, so those
+/// rows are unknown and leave both sums (the score's own rule — no second scorer). `None` for a
+/// record with no scenario or a playbook with no table.
+///
+/// # Errors
+///
+/// [`PlanError::Internal`] when the feature layer refuses the supply.
+pub(in crate::composition) fn preview_card(
+    record: &stock_strategy::lifecycle::CandidateRecord,
+    ir: &NormalizedStrategyIr,
+    market: MarketId,
+    sources: &Sources,
+    now: i64,
+) -> Result<Option<ScoreCard>, PlanError> {
+    let Some(scenario) = record.scenario() else {
+        return Ok(None);
+    };
+    let detected_ns = Some(record.created().occurred_at_ns());
+    Ok(card_on(
+        (record.id(), scenario.coordinates(), detected_ns),
+        ir,
+        market,
+        sources,
+        now,
+    )?
+    .map(|card| card.card))
+}
+
+/// The card of `candidate` on `coordinates`, detected at `detected_ns` ([`card_of`],
+/// [`preview_card`]).
+fn card_on(
+    (candidate, coordinates, detected_ns): (
+        &CandidateId,
+        &stock_domain::scenario::ScenarioCoordinates,
+        Option<i64>,
+    ),
+    ir: &NormalizedStrategyIr,
+    market: MarketId,
+    sources: &Sources,
+    now: i64,
+) -> Result<Option<PlaybookCard>, PlanError> {
     let sources = sources.subset(market, candidate.instrument_id());
     let mut subject = Subject {
         market,
@@ -4462,12 +4518,7 @@ fn card_of(
             // `H`: the room to the next resistance in R, the half-width the zone at `E` is
             // looked for in (`E` without one).
             h: coordinates.stop(),
-            // The candidate's detection: its record's creation (`after_breakout_now`); none
-            // without the record, which keeps a PB-BRK pair on its own table.
-            detected_ns: input
-                .candidates
-                .get(candidate)
-                .map(|record| record.created().occurred_at_ns()),
+            detected_ns,
             ..SubjectAnchors::default()
         },
         params: BTreeMap::new(),

@@ -3,6 +3,7 @@
 pub mod acc_inputs;
 mod bars;
 mod boot;
+pub mod candidate_lists;
 pub mod candidate_tags;
 pub mod counterfactual;
 pub mod daily_values;

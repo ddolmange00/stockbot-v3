@@ -7130,14 +7130,33 @@ pub(in crate::composition) fn readable_bars(
     now: i64,
 ) -> Vec<(Bar, i64)> {
     bars.completed(instrument, tf)
-        .filter(|bar| {
-            bar.provenance.occurred_at_ns <= now
-                && bar.provenance.available_at_ns <= now
-                && actionable(bar.provenance.quality)
-                && bar.bar.price_scale() == scale
-        })
+        .filter(|bar| readable(bar, scale, now))
         .map(|bar| (*bar.bar, bar.provenance.occurred_at_ns))
         .collect()
+}
+
+/// The end of the last of `instrument`'s `tf` bars [`readable_bars`] gives, without gathering
+/// them — what a cache keyed on the lane's last completed bar reads.
+pub(in crate::composition) fn last_readable_end(
+    bars: &BarStore,
+    instrument: &str,
+    tf: Timeframe,
+    scale: u8,
+    now: i64,
+) -> Option<i64> {
+    bars.completed(instrument, tf)
+        .filter(|bar| readable(bar, scale, now))
+        .map(|bar| bar.provenance.occurred_at_ns)
+        .last()
+}
+
+/// A completed bar a decision at `now` may read on the lane's price `scale`: closed and admitted
+/// by then, actionable, on that scale.
+fn readable(bar: &CompletedBar<'_>, scale: u8, now: i64) -> bool {
+    bar.provenance.occurred_at_ns <= now
+        && bar.provenance.available_at_ns <= now
+        && actionable(bar.provenance.quality)
+        && bar.bar.price_scale() == scale
 }
 
 /// The cause a judgement reading the M1 lane records when the lane holds nothing it could read

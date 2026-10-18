@@ -1257,6 +1257,26 @@ impl HostService {
             .share_actions_begun(account, market, instrument, now.unix_ns)
     }
 
+    /// Replaces the runner's watch and candidate lists and appends their moves (generation 28,
+    /// FLOW-1018 §1-3); no decision reads them.
+    pub fn publish_candidate_lists(
+        &mut self,
+        lists: &[stock_strategy::runner_facts::RunnerCandidateListDoc],
+        events: &[stock_strategy::runner_facts::RunnerCandidateListEventDoc],
+    ) -> Result<()> {
+        let result = self.durable.publish_candidate_lists(lists, events);
+        self.storage_result(result)
+    }
+
+    /// The lists the runner last published — a restarted display pass's start (display
+    /// continuity only).
+    pub fn published_candidate_lists(
+        &mut self,
+    ) -> Result<Vec<stock_strategy::runner_facts::RunnerCandidateListDoc>> {
+        let result = self.durable.published_candidate_lists();
+        self.storage_result(result)
+    }
+
     pub fn publish_runner_facts(
         &mut self,
         sections: &[&crate::composition::runner_facts::SectionPublication],
