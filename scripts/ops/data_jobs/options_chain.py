@@ -78,6 +78,7 @@ from _common import (
 )
 from stockbot_io.providers.base import ProviderError, RawPayload
 from stockbot_io.providers.kr import krx_option_chain as chain
+from stockbot_io.providers.kr.krx_call_ledger import KrxDailyLimitReached
 from stockbot_io.providers.kr.krx_daily import KrxAnswerRefused
 
 JOB = "options_chain"
@@ -310,7 +311,8 @@ def run(
             )
             code = EXIT_KEY_REFUSED
             break
-        except chain.BudgetSpent as exc:
+        except (chain.BudgetSpent, KrxDailyLimitReached) as exc:
+            # The job's own budget, or the key's day across every job (G2-T4 2): stop, keep the cursor.
             log(f"[{JOB}] {exc}")
             code = EXIT_BUDGET
             break
