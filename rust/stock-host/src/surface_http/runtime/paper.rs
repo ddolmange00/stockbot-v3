@@ -264,6 +264,8 @@ pub enum ContestList<'a> {
     Ready {
         contains: &'a dyn Fn(&str) -> bool,
         contest_id: String,
+        /// The base date the rules fix the list at — its as-of.
+        base_date: String,
         generation: u64,
         size: usize,
     },
@@ -387,6 +389,7 @@ pub fn contest_progress(
         ContestList::Ready {
             contains,
             contest_id,
+            base_date,
             generation,
             size,
         } => {
@@ -420,7 +423,9 @@ pub fn contest_progress(
                 "traded_codes": on_list.iter().collect::<Vec<_>>(),
                 "outside_list": off_list.iter().collect::<Vec<_>>(),
                 "unresolved": unresolved.iter().collect::<Vec<_>>(),
-                "list": {"contest_id": contest_id, "generation": generation, "size": size},
+                // The list is the rules' fixed base date's; its collector is stopped (index.krx.co.kr
+                // terms, lead 2026-10-18) and the rules never move the date.
+                "list": {"contest_id": contest_id, "base_date": base_date, "generation": generation, "size": size},
                 "definition": "대회 종목 목록 안 종목 중 체결이 있는 종목 수",
             })
         }
@@ -1440,6 +1445,7 @@ pub fn paper_for(
                             ContestList::Ready {
                                 contains: &contains,
                                 contest_id: universe.contest_id().to_string(),
+                                base_date: universe.base_date().to_string(),
                                 generation: universe.generation(),
                                 size: universe.len(),
                             }
@@ -2463,6 +2469,7 @@ mod tests {
             ContestList::Ready {
                 contains: &contains,
                 contest_id: "hantoo_mtb_2026".into(),
+                base_date: "2026-09-21".into(),
                 generation: 3,
                 size: 3,
             },

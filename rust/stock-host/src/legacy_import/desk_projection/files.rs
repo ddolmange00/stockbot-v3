@@ -675,7 +675,7 @@ pub fn merge_us_market(daily: Value, live: Map<String, Value>) -> Value {
         return Value::Object(live);
     };
     let mut values: Vec<Option<Value>> = vec![merged.get("fetched_at_utc").cloned()];
-    for key in ["futures_live", "index_live", "sectors_live"] {
+    for key in ["index_live", "sectors_live"] {
         if let Some(block) = live.get(key).and_then(Value::as_object) {
             values.push(block.get("fetched_at_utc").cloned());
         }

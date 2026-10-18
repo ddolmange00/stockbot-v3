@@ -2,7 +2,7 @@
 """KIS 국내 지수선물(코스피200·코스닥150) 시세 가용성 probe (read-only).
 ⚠️ 역사 probe — 2026-08-02 확정: 아래 `101W09` 계열 후보는 전부 오염(포털 예시 문자열)이었고
 권위 코드 = 마스터 6자리 `A01`+연도끝자리+결제월(예 A01609, 야간은 FID_COND_MRKT_DIV_CODE=CM).
-현행 probe = scripts/probe_kis_night_futures.py · 배선 = trade/observe/providers/night_market.py.
+현행 probe = scripts/probe_kis_night_futures.py · 배선 = stockbot/markets/kr/sources/kr_night_futures.py(근월물 · 파서).
 
 
 **목적**(owner 2026-07-22): *"장마감해도 코스피 선물이나 코스닥 선물로 실시간 확인할 수 있잖아"*.

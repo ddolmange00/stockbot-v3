@@ -29,10 +29,15 @@ use stock_host::legacy_import::desk_sections::REL_PATH;
 use stock_host::legacy_import::py::parse_iso_text;
 use stock_host::legacy_import::{Importer, SourceId, SourceStatus};
 use stock_host::surface_http::briefing::{self, NameIndex, View};
+use stock_host::surface_http::market_context::LakeFeatures;
 use stock_host::surface_http::models::{self, Context, ModelOutput};
 
 /// The Python reference's default envelope `source`.
 const PYTHON_SOURCE: &str = "stockbot.surface.desk_sections";
+/// The Python night axis' source, from when it read Yahoo (the frozen reference's spelling).
+const PYTHON_NIGHT_SOURCE: &str = "binance+hyperliquid+yahoo+kis";
+/// The collector's night axis source since the Yahoo reads went (`desk_collect::night`).
+const NIGHT_SOURCE: &str = "binance+hyperliquid+kis";
 /// The section projected from the live producer since it left `FROZEN` (no Python projection).
 const SECTOR_FLOW: &str = "sector_flow";
 /// The USD/KRW axis (memo 2026-10-12 §1.3) — newer than the frozen Python reference, like
@@ -227,6 +232,24 @@ fn normalized(name: &str, section: &Value) -> Value {
             }
         }
     }
+    // Retired with the Yahoo reads (2026-10-18, Yahoo's Terms of Service §4 item 9): the US index
+    // futures axis and the Samsung GDR list, which the frozen Python reference still carries; an
+    // unobserved night axis is the collector's blank (`desk_collect::night::kr_night_blank`),
+    // whose source no longer names Yahoo.
+    if let Some(map) = section.as_object_mut() {
+        match name {
+            "us_market" => {
+                map.remove("futures_live");
+            }
+            "kr_night_live" => {
+                map.remove("gdr");
+                if map.get("source").and_then(Value::as_str) == Some(PYTHON_NIGHT_SOURCE) {
+                    map.insert("source".into(), json!(NIGHT_SOURCE));
+                }
+            }
+            _ => {}
+        }
+    }
     if let Some(map) = section.as_object_mut() {
         if map
             .get("source")
@@ -418,12 +441,15 @@ fn models_of(importer: &Importer, now_us: i64) -> Vec<(&'static str, Value)> {
     let s = &importer.sources;
     let names = NameIndex::build(&s.kr_master.outcome, &s.us_master.outcome);
     let view = View::new(&ctx, &names);
+    // No lake under the fixture root (never refreshed): the same VIX and USD/KRW fallback blanks
+    // on both paths.
+    let lake = LakeFeatures::new(importer.root());
     let data = |output: ModelOutput| output.data;
     // The runner's KR interest (the materializer reads it from the runner's statements).
     let kr_interest = ["005930", "252990"].map(String::from);
     vec![
         ("safety", data(models::safety(&ctx))),
-        ("index_strip", data(models::index_strip(&ctx))),
+        ("index_strip", data(models::index_strip(&ctx, &lake))),
         ("briefing", data(briefing::briefing(&view))),
         ("sector_flow", data(briefing::sector_flow(&view))),
         ("calendar", data(briefing::calendar(&view, &kr_interest))),

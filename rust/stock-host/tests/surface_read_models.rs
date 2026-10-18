@@ -20,6 +20,7 @@ use stock_host::legacy_import::universe::{self, UniverseItem};
 use stock_host::legacy_import::{Changed, Importer, Outcome, SourceId};
 use stock_host::surface_http::briefing::{self, NameIndex, View};
 use stock_host::surface_http::envelope::SourceFile;
+use stock_host::surface_http::market_context::LakeFeatures;
 use stock_host::surface_http::models::{self, Context, HealthFacts, ModelOutput};
 
 fn python() -> Value {
@@ -79,7 +80,10 @@ fn model_golden(name: &str, output: &ModelOutput) {
 
 fn built_with(importer: &Importer, now: i64, process: &FixedProcess) -> (ModelOutput, ModelOutput) {
     let ctx = Context::new(importer, process, now);
-    (models::safety(&ctx), models::index_strip(&ctx))
+    // The fixture root has no lake (never refreshed): VIX and the USD/KRW fallback say so. The
+    // lake-backed items are `surface_market_context.rs`'s.
+    let lake = LakeFeatures::new(importer.root());
+    (models::safety(&ctx), models::index_strip(&ctx, &lake))
 }
 
 fn built(importer: &Importer, now: i64) -> (ModelOutput, ModelOutput) {
@@ -204,7 +208,7 @@ fn freshness_and_alerts_match_python_at_both_clocks_and_offline() {
 }
 
 #[test]
-fn owner_vix_controls_and_watchdog_match_python() {
+fn owner_controls_and_watchdog_match_python() {
     let expected = python();
     let repo = LegacyRepo::full("rules-parity");
     let importer = imported(&repo);
@@ -236,21 +240,9 @@ fn owner_vix_controls_and_watchdog_match_python() {
         .collect();
     assert_eq!(items, python_items);
 
+    // The VIX term-structure parity (`expected["vix"]`) retired with the file's producer
+    // (2026-10-18): VIX is the lake's KIS daily close.
     for (tag, now) in [("A", now_a()), ("B", now_b())] {
-        let facts = rules::vix_facts(&s.vix.outcome, now);
-        let python_vix = &expected["vix"][tag];
-        assert_eq!(
-            json!(facts.status),
-            python_vix["status"],
-            "vix status {tag}"
-        );
-        assert_eq!(json!(facts.vix), python_vix["vix"], "vix value {tag}");
-        assert_eq!(json!(facts.as_of), python_vix["as_of"], "vix as_of {tag}");
-        assert_eq!(
-            json!(facts.blank_reason),
-            python_vix["blank_reason"],
-            "vix blank_reason {tag}"
-        );
         let controls = &expected["controls"][tag];
         assert_eq!(
             json!(rules::kill_active(&s.kill_switch.outcome, now)),
@@ -513,19 +505,45 @@ fn index_strip_items_follow_the_documented_rules() {
     assert_eq!(item(&strip, "KR200_PERP")["status"], "MISSING");
     assert_eq!(item(&strip, "USDKRW")["value"], 1350.5);
     assert_eq!(item(&strip, "USDKRW")["status"], "LIVE");
+    // `fx_live` states no market time: the instant is the fetch, and the row says so.
+    assert_eq!(
+        item(&strip, "USDKRW")["as_of"],
+        "2026-09-23T02:58:10.000000Z"
+    );
+    assert!(reason(item(&strip, "USDKRW")).contains("기준시각은 수집 시각(원천 시세 시각 아님)"));
     assert_eq!(item(&strip, "US_QQQ")["value"], 430);
     assert_eq!(item(&strip, "US_SPY")["session"], Value::Null);
     assert_eq!(item(&strip, "US_DIA")["status"], "MISSING");
+    // The US index futures went with the Yahoo reads (2026-10-18), even where the export
+    // still carries `us_market.futures_live`.
+    let keys: Vec<&str> = strip.data["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["key"].as_str())
+        .collect();
     assert_eq!(
-        item(&strip, "US_ES")["as_of"],
-        "2026-09-23T02:57:00.000000Z"
+        keys,
+        [
+            "KOSPI",
+            "KOSDAQ",
+            "KR_NIGHT_FUTURES",
+            "KR200_PERP",
+            "USDKRW",
+            "US_SPY",
+            "US_QQQ",
+            "US_DIA",
+            "VIX",
+            "KR_FEAR_GREED"
+        ]
     );
-    assert_eq!(item(&strip, "US_ES")["session"], Value::Null);
-    assert_eq!(item(&strip, "US_NQ")["status"], "MISSING");
+    // VIX is the lake's daily close; this root has no lake.
     let vix = item(&strip, "VIX");
-    assert_eq!(vix["value"], 14.21);
-    assert_eq!(vix["change_pct"], -4.44);
-    assert_eq!(vix["status"], "LIVE");
+    assert_eq!(vix["status"], "MISSING");
+    assert_eq!(
+        reason(vix),
+        "VIX 일봉 없음(lake 에 US 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
+    );
     assert_eq!(item(&strip, "KR_FEAR_GREED")["value"], 55.5);
     // Two days later every live value is STALE; a close stays a close (CLOSE before STALE).
     let (_, later) = built(&importer, now_b());
@@ -536,13 +554,6 @@ fn index_strip_items_follow_the_documented_rules() {
         "stale values stay visible"
     );
     assert_eq!(item(&later, "KR_NIGHT_FUTURES")["status"], "CLOSE");
-    assert_eq!(item(&later, "VIX")["status"], "STALE");
-    // §15: the published sentence names the observation's KST time, not its age.
-    assert!(
-        reason(item(&later, "VIX"))
-            .contains("관측 2026-09-23 05:15:01 KST — 36시간 기준 초과(현재 상태로 읽지 말 것).")
-    );
-    assert!(!reason(item(&later, "VIX")).contains("시간 전"));
 }
 
 // ------------------------------------------------------ adopted findings
@@ -827,7 +838,6 @@ fn corrupt_files_are_unreadable_and_fail_safe() {
     repo.write(SourceId::OwnerRequests, "[1, 2]");
     repo.write(SourceId::KisSectorMaster, "{");
     repo.write(SourceId::UsUniverseMaster, "[]");
-    repo.write(SourceId::VixTermStructure, "{\"levels\": [");
     repo.write(SourceId::RunnerWatchdogStamp, "[\"not an object\"]");
     repo.write(
         SourceId::RunnerWatchdogLedger,
@@ -866,9 +876,10 @@ fn corrupt_files_are_unreadable_and_fail_safe() {
     let kospi = item(&strip, "KOSPI");
     assert_eq!(kospi["status"], "MISSING");
     assert!(reason(kospi).contains("지수 캐시 손상"));
+    // VIX reads no repository file any more (the lake's daily close): nothing here can damage it.
     let vix = item(&strip, "VIX");
     assert_eq!(vix["status"], "MISSING");
-    assert!(reason(vix).starts_with("변동성 기간구조 파일 손상"));
+    assert!(reason(vix).starts_with("VIX 일봉 없음("));
     let result = universe::search(
         &importer.sources.kr_master.outcome,
         &importer.sources.us_master.outcome,

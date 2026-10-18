@@ -12,7 +12,7 @@
 //! | section | source |
 //! |---|---|
 //! | `kr_market_news`, `watchlist_news`, `kr_earnings`, `kr_macro_calendar`, `open_gap_forecast` | their `data/state` JSON cache ([`files`]) |
-//! | `us_market` | `us_market_brief.json` + the `us_futures`/`us_realtime` observations |
+//! | `us_market` | `us_market_brief.json` + the `us_realtime` observation (the `us_futures` axis went with Yahoo, 2026-10-18) |
 //! | `macro_release_analysis` | `macro_releases.sqlite3` ([`macro_release`]) |
 //! | `public_figure_posts` | `public_figure_posts.sqlite3` + `public_figure_digest_cache/` ([`figures`]) |
 //! | `market_flows`, `briefing_session` | `market_context_fallback.json` + `sector_flow` + the frozen sector RS section |
@@ -58,6 +58,8 @@ use super::py::{kst_date, py_str, py_strip, truthy};
 use super::reports::{self, Catalog, HeadCache};
 use super::surface::Section;
 use super::{FileMeta, Outcome};
+use crate::desk_collect::fx::fx_blank;
+use crate::desk_collect::night::kr_night_blank;
 
 /// One cache-backed section: key, file, projection, and whether it is minute-keyed.
 type CacheSection = (
@@ -377,10 +379,6 @@ impl Projector {
             .cloned()
             .unwrap_or_default();
         let mut us_live = Map::new();
-        us_live.insert(
-            "futures_live".into(),
-            observed("us_futures").unwrap_or_else(|| not_requested(NO_NETWORK)),
-        );
         for key in ["index_live", "sectors_live"] {
             us_live.insert(
                 key.into(),
@@ -407,6 +405,8 @@ impl Projector {
                 json!({"status": "NOT_REQUESTED", "index": blank, "kosdaq": blank, "sectors": blank})
             }),
         );
+        // An axis the job never observed is the collector's own blank (`desk_collect`), so the
+        // projection cannot drift from what the collector writes.
         out.insert(
             "kr_night_live".into(),
             observed("kr_night_live")
@@ -591,28 +591,6 @@ fn listing(dir: &Path) -> Vec<(String, Option<FileMeta>)> {
 fn not_requested(reason: &str) -> Value {
     json!({"status": "NOT_REQUESTED", "rows": [], "fetched_at_utc": null, "source": null,
            "blank_reason": reason})
-}
-
-/// `live_axes._kr_night_blank(reason, status=...)`.
-fn kr_night_blank(reason: &str, status: &str) -> Value {
-    json!({
-        "schema": "kr_night_live.v1", "status": status, "tokenized": [], "gdr": [],
-        "night_futures": {"blank_reason": reason}, "index_perp": null,
-        "fear_greed": {"score": null, "label": "판정불가", "available_count": 0,
-                       "component_count": 0, "components": [], "blank_reason": reason},
-        "usdkrw": null, "usdkrw_blank_reason": reason,
-        "source": "binance+hyperliquid+yahoo+kis", "fetched_at_utc": null, "as_of": null,
-        "blank_reason": reason,
-    })
-}
-
-/// `live_axes._fx_blank(reason, status=...)`.
-fn fx_blank(reason: &str, status: &str) -> Value {
-    json!({
-        "schema": "fx_live.v1", "status": status, "symbol": "KRW=X", "usdkrw": null,
-        "prev_close": null, "change": null, "change_pct": null, "market_time_utc": null,
-        "fetched_at_utc": null, "source": "yahoo:KRW=X", "blank_reason": reason,
-    })
 }
 
 /// `live_axes._tokenized_markets_blank(reason, status=...)`.

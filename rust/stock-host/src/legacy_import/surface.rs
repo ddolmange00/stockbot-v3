@@ -26,8 +26,12 @@
 //! * `producer_roots` — `state_layer_anomaly`, `state_dir_resolved`.
 //! * `kr_index_live` — the `index` and `kosdaq` blocks.
 //! * `kr_night_live` — `night_futures`, `index_perp`, `fear_greed`, `usdkrw`,
-//!   `usdkrw_blank_reason`, `tokenized`, `gdr`, its five time keys and `source`.
-//! * `us_market` — `index_live`, `futures_live`, `quotes`, `sectors`,
+//!   `usdkrw_blank_reason`, `tokenized`, its five time keys and `source` (no
+//!   Samsung GDR since the Yahoo reads went, 2026-10-18).
+//! * `fx_live` — the rate, its previous close and change, `market_time_utc` with
+//!   `market_time_blank_reason`, the source's newest `bar_date`/`bar_time` as
+//!   written, `fetched_at_utc` and `source`.
+//! * `us_market` — `index_live`, `quotes`, `sectors`,
 //!   `sectors_live`, `econ_calendar`, `earnings`, `news`, `kst_date` and its
 //!   timestamps.
 //! * `kr_earnings.by_symbol` — the calendar columns per symbol (`EARNINGS_ROW_KEYS`), for the
@@ -416,7 +420,6 @@ fn spec(name: &str) -> Spec {
                 ("usdkrw", Whole),
                 ("usdkrw_blank_reason", Whole),
                 ("tokenized", Whole),
-                ("gdr", Whole),
                 ("market_data_at_utc", Whole),
                 ("observed_at_utc", Whole),
                 ("fetched_at_utc", Whole),
@@ -436,6 +439,9 @@ fn spec(name: &str) -> Spec {
                 ("change", Whole),
                 ("change_pct", Whole),
                 ("market_time_utc", Whole),
+                ("market_time_blank_reason", Whole),
+                ("bar_date", Whole),
+                ("bar_time", Whole),
                 ("fetched_at_utc", Whole),
                 ("source", Whole),
             ],
@@ -446,7 +452,6 @@ fn spec(name: &str) -> Spec {
             &[
                 ("schema_version", Whole),
                 ("index_live", Whole),
-                ("futures_live", Whole),
                 ("quotes", Whole),
                 ("sectors", Whole),
                 ("sectors_live", Whole),

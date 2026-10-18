@@ -356,23 +356,6 @@ pub fn parse_iso_text(text: &str) -> Option<i64> {
     local_us.checked_sub(offset_us.unwrap_or(0))
 }
 
-/// `vix_term_structure._parse_iso`: `str(value or "")`, every `Z` replaced,
-/// naive = UTC.
-pub fn parse_iso_vix(value: Option<&Value>) -> Option<i64> {
-    let text = if truthy_opt(value) {
-        py_str(value?)
-    } else {
-        String::new()
-    };
-    let text = py_strip(&text);
-    if text.is_empty() {
-        return None;
-    }
-    let replaced = text.replace('Z', "+00:00");
-    let (local_us, offset_us) = fromisoformat(&replaced)?;
-    local_us.checked_sub(offset_us.unwrap_or(0))
-}
-
 const MICROS_PER_SECOND: i64 = 1_000_000;
 
 /// The subset of Python 3.12 `datetime.fromisoformat` every producer writes:
