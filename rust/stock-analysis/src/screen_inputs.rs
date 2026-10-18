@@ -16,6 +16,14 @@
 //! | `scrin_select` (KR) | `rule_a_reason` · `rule_b_reason` — only when the rule is `MISSING`: [`SELECT_MISSING_REASONS`] (1 `outside_population` · 2 `no_annual_statement` · 3 `financial_input_missing` · 4 `no_score`) | QTY | same |
 //! | `scrin_select` (KR) | `near_high` · `trend_tpl` · `adv20_research` · `cash_quality` · `earn_yield` · `pctile_a` · `pctile_b` | STAT | same |
 //! | `scrin_select` (KR) | `dd756` (STAT) · `op_profit_pos` (1/0) · `d3f_hit` (1/0) — the D3 filter, observation only (SB-16, `docs/research/2026-10-12-d3-filter-forward/PREREGISTRATION.md`) | STAT/QTY | canonical lake KR `D1` view over [`D3F_LOOKBACK_DAYS`] (a read of its own) + the same annual statement |
+//! | `scrin_junk` (KR · US) | `session` · `rule` · `j1`…`j8` (1/0, `MISSING` = unjudged) · `j<n>_cause` · `j<n>_as_of` — the junk hard filter's eight rules ([`crate::junk`], FLOW-1018 §1-1, rule [`crate::junk::JUNK_RULE`]) | QTY | D1 view ([`crate::screen_sources::read_daily`]) · `fundamental_periods` · KR: DS005 events · `dart_filings.v1` · `kr_status` · `instrument_reference` · US: `sec_filings.v1` + `sec_filers.v1` · `sec_facts.v1` dei · the 8-K events' 3.01 readings · both `corporate_actions` |
+//! | `scrin_story` (KR · US) | `session` · `rule` · the nine story items' measured inputs and their `<component>_cause` ([`crate::story_inputs`], FLOW-1018 §1-3, rule [`crate::story_inputs::STORY_RULE`]) | QTY/STAT | the same + `company_news.v1` · `consensus.v1` · `investor_flows.v1` · `ownership.v1` (US Form 4) · theme baskets ([`crate::theme_baskets`]) |
+//! | `scrin_news` (KR) | `items` — one row per instrument × day (`ts_ns` = the day's Seoul start, not the run): the Naver items published that day as this run held them, written once per day ([`crate::screen_sources::SET_NEWS`]); the story's KR `news_surge` reads only these counts (the Naver Search API terms: no item kept past 21 days, none to an AI) | QTY | `company_news.v1` KR items of the last 21 days |
+//!
+//! The `junk` and `story` families' report: `decided` counts a `scrin_junk` rule as
+//! (holds, passes) and a `scrin_story` component as (names fully known, 0); `unknown` counts a junk
+//! rule by its record code (`JUNK_J3_UNJUDGED:WINDOW_SHORT`) and a story component by its cause —
+//! the per-market unjudged share FLOW-1018 §1-1 reports daily.
 //!
 //! A tag value is `1` (the screen's `Present`) or `0` (`Absent`, decided on enough
 //! data); a row with quality `MISSING` and no value is `Unknown` — the producer looked
@@ -79,7 +87,9 @@ use crate::time::{date_label, date32, day_start_ns, market_tz, session_date};
 
 /// Rule version of this producer (sources, clocks, row layout).
 /// `2026-10-12.1`: `scrin_select` adds the D3 filter fields (`dd756` · `op_profit_pos` · `d3f_hit`, SB-16).
-pub const SCREEN_INPUTS_RULE: &str = "screen-inputs.2026-10-12.1";
+/// `2026-10-18.1`: the `junk` (`scrin_junk`, T4.10) and `story` (`scrin_story`, T4.5) families, KR
+/// and US; the other sets' rows are unchanged.
+pub const SCREEN_INPUTS_RULE: &str = "screen-inputs.2026-10-18.1";
 /// Writer identity.
 pub const WRITER_ID: &str = "stock_analysis.screen_inputs";
 /// Fundamentals set.
@@ -920,6 +930,1294 @@ pub fn us_short_rows(
     Ok(rows)
 }
 
+// ── junk · story (FLOW-1018 §1-1 · §1-3) ────────────────────────────────────
+
+/// The symbol-master naming the theme funds resolve under (the runner's
+/// `runner_inputs::SYMBOL_PROVIDER`).
+pub const THEME_FUND_PROVIDER: &str = "kis";
+/// J3 KR: the DS005 kinds of a dilutive decision (rights, rights + bonus, CB, BW, EB — a bonus
+/// issue alone is not one).
+pub const DILUTIVE_ENDPOINTS: [&str; 5] = [
+    "piicDecsn",
+    "pifricDecsn",
+    "cvbdIsDecsn",
+    "bdwtIsDecsn",
+    "exbdIsDecsn",
+];
+/// `insider_treasury`: the DS005 kind of a direct treasury-share acquisition decision (a trust
+/// contract is `tsstkAqTrctrCnsDecsn`, not read).
+pub const TREASURY_ENDPOINT: &str = "tsstkAqDecsn";
+/// [`TREASURY_ENDPOINT`] as the list `KrEvents::of` reads.
+pub const TREASURY_ENDPOINTS: [&str; 1] = [TREASURY_ENDPOINT];
+/// `insider_treasury`: the words of a stated purpose (`aq_pp`) that make an acquisition an
+/// employee compensation, not a buyback (STRATEGY §3-2 ③).
+pub const COMPENSATION_PURPOSE: [&str; 6] = [
+    "임직원",
+    "상여",
+    "보상",
+    "스톡옵션",
+    "주식매수선택권",
+    "우리사주",
+];
+
+/// One instrument's rows of a `junk` / `story` set.
+struct SetRows<'a> {
+    id: &'a str,
+    set: &'static str,
+    version: &'static str,
+    clock: Clock,
+    rows: &'a mut Vec<OwnedFeature>,
+}
+
+impl SetRows<'_> {
+    fn push(&mut self, mut row: OwnedFeature) {
+        row.feature_version = self.version;
+        self.rows.push(row);
+    }
+
+    fn fid(&self, name: &str) -> String {
+        format!("{}__{name}", self.set)
+    }
+
+    fn qty(&mut self, name: &str, value: i64) {
+        let row = OwnedFeature::qty(
+            self.id,
+            self.clock.cutoff_ns,
+            self.fid(name),
+            value,
+            self.clock.now_ns,
+            "HEALTHY",
+        );
+        self.push(row);
+    }
+
+    fn missing(&mut self, name: &str, kind: &'static str) {
+        let row = OwnedFeature::missing(
+            self.id,
+            self.clock.cutoff_ns,
+            self.fid(name),
+            kind,
+            self.clock.now_ns,
+        );
+        self.push(row);
+    }
+
+    /// A `YYYYMMDD` row, when there is a day.
+    fn day(&mut self, name: &str, day: Option<i32>) {
+        if let Some(value) = day.and_then(crate::screen_sources::yyyymmdd) {
+            self.qty(name, value);
+        }
+    }
+
+    /// A `STAT` reading; a missing one keeps its cause in `first`.
+    fn stat(
+        &mut self,
+        name: &str,
+        value: crate::story_inputs::Reading<f64>,
+        first: &mut Option<crate::story_inputs::Cause>,
+    ) {
+        match value {
+            Ok(v) if v.is_finite() => {
+                let row = OwnedFeature::stat(
+                    self.id,
+                    self.clock.cutoff_ns,
+                    self.fid(name),
+                    v,
+                    self.clock.now_ns,
+                    "HEALTHY",
+                );
+                self.push(row);
+            }
+            Ok(_) => {
+                self.missing(name, "STAT");
+                first.get_or_insert(crate::story_inputs::Cause::InputMissing);
+            }
+            Err(cause) => {
+                self.missing(name, "STAT");
+                first.get_or_insert(cause);
+            }
+        }
+    }
+
+    /// A `QTY` reading; a missing one keeps its cause in `first`.
+    fn count(
+        &mut self,
+        name: &str,
+        value: crate::story_inputs::Reading<i64>,
+        first: &mut Option<crate::story_inputs::Cause>,
+    ) {
+        match value {
+            Ok(v) => self.qty(name, v),
+            Err(cause) => {
+                self.missing(name, "QTY");
+                first.get_or_insert(cause);
+            }
+        }
+    }
+
+    /// A 1/0 reading.
+    fn flag(
+        &mut self,
+        name: &str,
+        value: crate::story_inputs::Reading<bool>,
+        first: &mut Option<crate::story_inputs::Cause>,
+    ) {
+        self.count(name, value.map(i64::from), first);
+    }
+
+    /// A story component's `<component>_cause` row when one of its values is missing, counted in
+    /// the report either way.
+    fn cause(
+        &mut self,
+        report: &mut Report,
+        component: &str,
+        first: Option<crate::story_inputs::Cause>,
+    ) {
+        let feature = self.fid(component);
+        match first {
+            Some(cause) => {
+                self.qty(&format!("{component}_cause"), cause.code());
+                *report
+                    .unknown
+                    .entry(feature)
+                    .or_default()
+                    .entry(cause.name().to_string())
+                    .or_default() += 1;
+            }
+            None => report.decided.entry(feature).or_default().0 += 1,
+        }
+    }
+
+    /// The `scrin_junk` rows of the eight verdicts, counted in the report.
+    fn junk(
+        &mut self,
+        report: &mut Report,
+        session_key: i64,
+        verdicts: &[crate::junk::Verdict; 8],
+    ) {
+        use crate::junk::{JUNK_RULE_CODE, RULES, unjudged_code};
+        self.qty("session", session_key);
+        self.qty("rule", JUNK_RULE_CODE);
+        for (n, ((field, _), verdict)) in RULES.iter().zip(verdicts).enumerate() {
+            let feature = self.fid(field);
+            match verdict.hit {
+                Some(hit) => {
+                    self.qty(field, i64::from(hit));
+                    let slot = report.decided.entry(feature).or_default();
+                    if hit {
+                        slot.0 += 1;
+                    } else {
+                        slot.1 += 1;
+                    }
+                }
+                None => {
+                    self.missing(field, "QTY");
+                    *report
+                        .unknown
+                        .entry(feature)
+                        .or_default()
+                        .entry(unjudged_code(n + 1, verdict.cause))
+                        .or_default() += 1;
+                }
+            }
+            self.qty(&format!("{field}_cause"), verdict.cause.code());
+            self.day(&format!("{field}_as_of"), verdict.as_of);
+        }
+    }
+}
+
+/// The windows the junk rules read (`Date32`, each from its first day through the as-of date).
+#[derive(Clone, Copy, Debug)]
+struct Windows {
+    j3: i32,
+    j4: i32,
+    j5: i32,
+    j6: i32,
+    shares: i32,
+}
+
+/// What one instrument brings to the two families.
+struct Facts<'a> {
+    ticker: &'a str,
+    id: &'a str,
+    lane: &'a crate::screen_sources::Lane,
+    latest: Option<&'a crate::junk::AnnualFacts>,
+    prior: Option<&'a crate::junk::AnnualFacts>,
+    balance: Option<&'a crate::junk::Balance>,
+    periods: &'a [&'a PeriodRow],
+    /// Earnings yield and its percentile in the market.
+    earn_yield: crate::story_inputs::Reading<f64>,
+    ey_pctile: Option<f64>,
+}
+
+/// The theme baskets as the story reads them: every theme's basket return (index = theme) and
+/// each ticker's memberships `(theme, weight_bp)`.
+type ThemeBook = (Vec<Option<f64>>, HashMap<String, Vec<(usize, i64)>>);
+
+/// The market's sources for the two families ([`crate::screen_sources`]).
+struct Inputs {
+    market: MarketId,
+    as_of: i32,
+    session: i32,
+    sessions: Vec<i32>,
+    windows: Windows,
+    events: Option<crate::screen_sources::KrEvents>,
+    dart: Option<crate::screen_sources::DartTitles>,
+    status: Option<crate::screen_sources::StatusHistory>,
+    actions: HashMap<String, Vec<i32>>,
+    reference: crate::screen_sources::Reference,
+    news: Option<crate::screen_sources::NewsBook>,
+    surprises: Option<HashMap<String, Vec<crate::consensus::ConsensusRow>>>,
+    /// KR house estimates by ticker and the first receipt of any (`None` = not collected).
+    kr_estimates: Option<crate::screen_sources::ConsensusBook>,
+    flows: Option<crate::screen_sources::FlowNets>,
+    /// US filings and filer reads (`None` = not collected).
+    sec: Option<crate::screen_sources::SecBook>,
+    /// US 8-K 3.01 readings: accession → reading.
+    readings_301: HashMap<String, String>,
+    /// US dei share counts by ticker (`None` = not collected).
+    dei: Option<crate::screen_sources::DeiCounts>,
+    /// US Form 4 trades by ticker, the scope (`None` = not collected).
+    form4: Option<crate::screen_sources::Form4Trades>,
+    /// KR news daily counts already committed: symbol-master id → day → items.
+    news_counts: HashMap<String, BTreeMap<i32, i64>>,
+    themes: std::result::Result<ThemeBook, crate::story_inputs::Cause>,
+    theme_as_of: Option<i32>,
+    cutoff_ns: i64,
+}
+
+impl Inputs {
+    fn kr(&self) -> bool {
+        self.market == MarketId::Kr
+    }
+
+    /// A junk feed's coverage from the DART list (KR).
+    fn dart_coverage(&self) -> crate::junk::Coverage {
+        use crate::junk::{Cause, Coverage};
+        match &self.dart {
+            None => Coverage::Unjudged(Cause::SourceNotActive),
+            Some(dart) => dart
+                .since
+                .map_or(Coverage::Unjudged(Cause::WindowShort), Coverage::Since),
+        }
+    }
+
+    /// The DART list titles of `ticker` that `keep` admits, as a junk feed.
+    fn dart_feed(&self, ticker: &str, keep: &dyn Fn(&str) -> bool) -> crate::junk::Feed {
+        crate::junk::Feed {
+            coverage: self.dart_coverage(),
+            days: self
+                .dart
+                .iter()
+                .flat_map(|d| d.by_ticker.get(ticker))
+                .flatten()
+                .filter(|f| keep(f.title.as_str()))
+                .map(|f| f.day)
+                .collect(),
+        }
+    }
+
+    /// The filer of a US ticker (its latest `sec_filers` read's tickers).
+    fn cik(&self, ticker: &str) -> Option<i64> {
+        self.sec
+            .as_ref()
+            .and_then(|b| b.cik_of.get(ticker).copied())
+    }
+
+    /// A US junk feed of `ticker`'s filings from `from` that `keep` admits, covered as the filer's
+    /// read covers it (`sec_filings::window_read`).
+    fn sec_feed(
+        &self,
+        ticker: &str,
+        from: i32,
+        keep: &dyn Fn(&crate::screen_sources::SecFiling) -> bool,
+    ) -> crate::junk::Feed {
+        use crate::junk::{Cause, Coverage, Feed, sec_window_cause};
+        let Some(book) = &self.sec else {
+            return Feed {
+                coverage: Coverage::Unjudged(Cause::SourceNotActive),
+                days: Vec::new(),
+            };
+        };
+        let cik = self.cik(ticker);
+        Feed {
+            coverage: match book.window(cik, from, self.cutoff_ns) {
+                Ok(day) => Coverage::Since(day),
+                Err(cause) => Coverage::Unjudged(sec_window_cause(cause)),
+            },
+            days: book
+                .of(cik, from)
+                .filter(|f| keep(f))
+                .map(|f| f.day)
+                .collect(),
+        }
+    }
+
+    /// The dei share count of `ticker` over `months` ([`crate::screen_sources::dei_change`]).
+    fn dei_shares(&self, ticker: &str, months: u32) -> crate::junk::Shares {
+        match &self.dei {
+            None => crate::junk::Shares::Unjudged(crate::junk::Cause::SourceNotActive),
+            Some(map) => crate::screen_sources::dei_change(
+                map.get(ticker).map(Vec::as_slice),
+                self.as_of,
+                months,
+            ),
+        }
+    }
+
+    /// J4 US: an 8-K 3.01 in the window read (the 8-K events' `item_301`) as a deficiency or
+    /// delisting notice holds; a 3.01 not read leaves the rule unjudged (`LISTING_NOTICE_UNREAD`)
+    /// unless another holds; none over a covered window passes.
+    fn j4_us(&self, ticker: &str, from: i32) -> crate::junk::Verdict {
+        use crate::junk::{Cause, Coverage, Verdict};
+        use stock_strategy::disclosure::{categories_8k, listing_reading_suffix};
+        let feed = self.sec_feed(ticker, from, &|_| false);
+        let mut hit: Option<i32> = None;
+        let mut unread = false;
+        if let Some(book) = &self.sec {
+            for filing in book.of(self.cik(ticker), from) {
+                let names_301 = filing
+                    .text
+                    .split_once(':')
+                    .is_some_and(|(_, items)| items.split(',').any(|i| i.trim() == "3.01"));
+                if !names_301 {
+                    continue;
+                }
+                match self.readings_301.get(&filing.accession) {
+                    None => unread = true,
+                    Some(reading) => {
+                        let text = format!("{}{}", filing.text, listing_reading_suffix(reading));
+                        if categories_8k(&text).is_some_and(|c| c.contains(&"delisting")) {
+                            hit = Some(hit.map_or(filing.day, |d: i32| d.max(filing.day)));
+                        }
+                    }
+                }
+            }
+        }
+        match (hit, feed.coverage) {
+            (Some(day), _) => Verdict::holds(Cause::DesignationFiling, Some(day)),
+            (None, Coverage::Unjudged(cause)) => Verdict::unjudged(cause, None),
+            (None, Coverage::Since(_)) if unread => {
+                Verdict::unjudged(Cause::ListingNoticeUnread, Some(self.as_of))
+            }
+            (None, Coverage::Since(_)) => Verdict::passes(Cause::UnderThreshold, Some(self.as_of)),
+        }
+    }
+
+    /// J8 US: the SIC code of the filer's latest read.
+    fn sic(&self, ticker: &str) -> crate::junk::Sic {
+        use crate::junk::{Cause, Sic};
+        let Some(book) = &self.sec else {
+            return Sic::Unjudged(Cause::SourceNotActive);
+        };
+        match self.cik(ticker).and_then(|cik| book.latest.get(&cik)) {
+            None => Sic::Unjudged(Cause::SecFilerNotRead),
+            Some(read) => read
+                .sic
+                .as_deref()
+                .and_then(|code| code.trim().parse::<u32>().ok())
+                .map_or(Sic::Unjudged(Cause::SicNotStated), Sic::Known),
+        }
+    }
+
+    /// The eight junk verdicts of one instrument.
+    fn junk(&self, f: &Facts<'_>) -> [crate::junk::Verdict; 8] {
+        use crate::junk::{
+            self, Cause, Coverage, Feed, J3_KR_SHARES_GROWTH, J3_MIN_FILINGS, J3_US_SHARES_YOY,
+            J6_KR_MIN_FILINGS, Sic, count_in_window, either_leg, either_source, shares_leg,
+        };
+        let w = self.windows;
+        let to = self.as_of;
+        let action_days: &[i32] = self
+            .actions
+            .get(f.id)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let (j3, j4, j5, j6) = if self.kr() {
+            let shares = self.reference.shares_change(f.ticker, w.shares, to);
+            let events = self.events.as_ref();
+            let days: Vec<i32> = events
+                .into_iter()
+                .flat_map(|e| e.of(f.id, &DILUTIVE_ENDPOINTS))
+                .map(|e| e.day)
+                .collect();
+            let since = DILUTIVE_ENDPOINTS
+                .iter()
+                .map(|endpoint| events.and_then(|e| e.since(endpoint)))
+                .try_fold(i32::MIN, |held, since| since.map(|s| held.max(s)));
+            let count = count_in_window(
+                &Feed {
+                    coverage: since
+                        .map_or(Coverage::Unjudged(Cause::SourceNotActive), Coverage::Since),
+                    days,
+                },
+                w.j3,
+                to,
+                J3_MIN_FILINGS,
+                Cause::DilutionFilings,
+            );
+            let j3 = either_leg(count, shares_leg(shares, action_days, J3_KR_SHARES_GROWTH));
+            let observed = Feed {
+                coverage: self
+                    .status
+                    .as_ref()
+                    .and_then(|s| s.since)
+                    .map_or(Coverage::Unjudged(Cause::SourceNotActive), Coverage::Since),
+                days: self
+                    .status
+                    .as_ref()
+                    .and_then(|s| s.designated.get(f.id))
+                    .cloned()
+                    .unwrap_or_default(),
+            };
+            let j4 = either_source(
+                count_in_window(&observed, w.j4, to, 1, Cause::DesignationObserved),
+                count_in_window(
+                    &self.dart_feed(f.ticker, &crate::screen_sources::designation_title),
+                    w.j4,
+                    to,
+                    1,
+                    Cause::DesignationFiling,
+                ),
+            );
+            let audit = |title: &str| {
+                let c = stock_strategy::disclosure::classify(title);
+                c.category == "audit_rejection" && !c.reversed
+            };
+            let j5 = count_in_window(
+                &self.dart_feed(f.ticker, &audit),
+                w.j5,
+                to,
+                1,
+                Cause::AuditFiling,
+            );
+            let j6 = count_in_window(
+                &self.dart_feed(f.ticker, &crate::screen_sources::control_change_title),
+                w.j6,
+                to,
+                J6_KR_MIN_FILINGS,
+                Cause::ControlChanges,
+            );
+            (j3, j4, j5, j6)
+        } else {
+            // US (lead decision 10-18): dei shares +20 % a year, or 3+ offerings / 8-K 3.02 in 24
+            // months with dei shares +10 % over them (`junk::j3_us`).
+            use stock_strategy::disclosure::{CONTROL_CHANGE, categories_8k, sec_offering};
+            let has = |f: &crate::screen_sources::SecFiling, category: &str| {
+                categories_8k(&f.text).is_some_and(|c| c.iter().any(|named| *named == category))
+            };
+            let dilutive = |f: &crate::screen_sources::SecFiling| {
+                sec_offering(&f.text).is_some() || has(f, "rights_issue")
+            };
+            let count = count_in_window(
+                &self.sec_feed(f.ticker, w.j3, &dilutive),
+                w.j3,
+                to,
+                J3_MIN_FILINGS,
+                Cause::DilutionFilings,
+            );
+            let j3 = junk::j3_us(
+                shares_leg(
+                    self.dei_shares(f.ticker, junk::J3_US_SHARES_MONTHS),
+                    action_days,
+                    J3_US_SHARES_YOY,
+                ),
+                count,
+                shares_leg(
+                    self.dei_shares(f.ticker, junk::J3_WINDOW_MONTHS),
+                    action_days,
+                    junk::J3_US_OFFERING_SHARES_GROWTH,
+                ),
+            );
+            let audit = |f: &crate::screen_sources::SecFiling| has(f, "audit_rejection");
+            let control = |f: &crate::screen_sources::SecFiling| has(f, CONTROL_CHANGE);
+            (
+                j3,
+                self.j4_us(f.ticker, w.j4),
+                count_in_window(
+                    &self.sec_feed(f.ticker, w.j5, &audit),
+                    w.j5,
+                    to,
+                    1,
+                    Cause::AuditFiling,
+                ),
+                count_in_window(
+                    &self.sec_feed(f.ticker, w.j6, &control),
+                    w.j6,
+                    to,
+                    junk::J6_US_MIN_FILINGS,
+                    Cause::ControlChanges,
+                ),
+            )
+        };
+        [
+            junk::j1(f.latest, f.prior),
+            junk::j2(self.market, f.balance, f.latest),
+            j3,
+            j4,
+            j5,
+            j6,
+            junk::j7(f.lane.drawdown, self.session, f.latest, f.prior),
+            junk::j8(
+                self.market,
+                f.lane.last,
+                self.reference
+                    .names
+                    .get(f.ticker)
+                    .map(String::as_str)
+                    .or_else(|| self.filer_name(f.ticker)),
+                if self.kr() {
+                    Sic::Unjudged(Cause::SourceNotActive)
+                } else {
+                    self.sic(f.ticker)
+                },
+            ),
+        ]
+    }
+
+    /// The filer's name of a US ticker (its latest read).
+    fn filer_name(&self, ticker: &str) -> Option<&str> {
+        let book = self.sec.as_ref()?;
+        book.latest.get(&self.cik(ticker)?)?.name.as_deref()
+    }
+
+    /// The US filings of one instrument the story reads, from `from`: a positive and a negative
+    /// entry per filing where it has one (8-K 1.01 `major_contract` +20 for the catalyst; the
+    /// primary classification or a counted offering for the adverse filings).
+    fn us_filings(&self, ticker: &str, from: i32) -> Vec<crate::story_inputs::Classified> {
+        use stock_strategy::disclosure::{categories_8k, classify, classify_offering};
+        let Some(book) = &self.sec else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for filing in book.of(self.cik(ticker), from) {
+            if categories_8k(&filing.text).is_some_and(|c| c.contains(&"major_contract")) {
+                out.push(crate::story_inputs::Classified {
+                    day: filing.day,
+                    severity: 20,
+                });
+            }
+            let severity = classify_offering(&filing.text)
+                .map_or_else(|| classify(&filing.text).severity, |c| c.severity);
+            if severity < 0 {
+                out.push(crate::story_inputs::Classified {
+                    day: filing.day,
+                    severity,
+                });
+            }
+        }
+        out
+    }
+
+    /// The KR filings of one instrument the story reads: the DART list's and the DS005
+    /// decisions, each receipt once.
+    fn kr_filings(&self, ticker: &str, id: &str) -> Vec<crate::story_inputs::Classified> {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut out = Vec::new();
+        let dart = self
+            .dart
+            .iter()
+            .flat_map(|d| d.by_ticker.get(ticker))
+            .flatten();
+        let events = self.events.iter().flat_map(|e| e.by_id.get(id)).flatten();
+        for filing in dart.chain(events) {
+            if seen.insert(filing.receipt.as_str()) {
+                out.push(crate::story_inputs::Classified {
+                    day: filing.day,
+                    severity: filing.severity(),
+                });
+            }
+        }
+        out
+    }
+
+    /// The story feeds' coverage: the DART list's (KR), else not collected.
+    fn story_coverage(&self) -> crate::story_inputs::FeedCoverage {
+        use crate::story_inputs::Cause;
+        match &self.dart {
+            None => Err(Cause::SourceNotActive),
+            Some(dart) => dart.since.ok_or(Cause::WindowShort),
+        }
+    }
+
+    /// The `scrin_story` rows of one instrument (module doc of [`crate::story_inputs`]).
+    fn story(
+        &self,
+        f: &Facts<'_>,
+        e: &mut SetRows<'_>,
+        report: &mut Report,
+        session_key: i64,
+        news_rows: &mut Vec<OwnedFeature>,
+    ) {
+        use crate::story_inputs::{self as story, Cause, FLOW_LONG, Surprise};
+        e.qty("session", session_key);
+        e.qty("rule", story::STORY_RULE_CODE);
+        // earn_growth
+        let eg = story::earn_growth(f.periods, self.as_of, self.cutoff_ns);
+        let mut first = None;
+        e.stat("eg_oi_yoy_pct", eg.oi_yoy_pct, &mut first);
+        e.stat("eg_rev_yoy_pct", eg.rev_yoy_pct, &mut first);
+        e.flag("eg_turnaround", eg.turnaround, &mut first);
+        if let Some((year, quarter)) = eg.period {
+            e.qty("eg_period", i64::from(year) * 10 + i64::from(quarter));
+        }
+        e.day("eg_as_of", eg.as_of);
+        e.cause(report, "eg", first);
+        // earn_surprise
+        let none = |cause: Cause| Surprise {
+            surprise_pct: Err(cause),
+            period_end: None,
+            as_of: None,
+        };
+        let es = match (&self.surprises, self.kr()) {
+            (_, true) => {
+                let (rows, since): (Vec<&crate::consensus::ConsensusRow>, Option<i64>) =
+                    match &self.kr_estimates {
+                        None => (Vec::new(), None),
+                        Some((map, since)) => (
+                            map.get(f.ticker)
+                                .map(|rows| rows.iter().collect())
+                                .unwrap_or_default(),
+                            *since,
+                        ),
+                    };
+                story::kr_surprise(&rows, f.latest, since, self.as_of, self.cutoff_ns)
+            }
+            (None, false) => none(Cause::SourceNotActive),
+            (Some(map), false) => {
+                let rows: Vec<&crate::consensus::ConsensusRow> = map
+                    .get(f.ticker)
+                    .map(|rows| rows.iter().collect())
+                    .unwrap_or_default();
+                story::earn_surprise(&rows, self.as_of, self.cutoff_ns)
+            }
+        };
+        let mut first = None;
+        e.stat("es_surprise_pct", es.surprise_pct, &mut first);
+        e.day("es_period_end", es.period_end);
+        e.day("es_as_of", es.as_of);
+        e.cause(report, "es", first);
+        // catalyst_filing · adverse_clear: one KR filing list.
+        let reach = self.as_of - story::ADVERSE_DAYS;
+        let (filings, coverage) = if self.kr() {
+            (self.kr_filings(f.ticker, f.id), self.story_coverage())
+        } else {
+            let coverage = match &self.sec {
+                None => Err(Cause::SourceNotActive),
+                Some(book) => book
+                    .window(self.cik(f.ticker), reach, self.cutoff_ns)
+                    .map_err(story::sec_window_cause),
+            };
+            (self.us_filings(f.ticker, reach), coverage)
+        };
+        let cf = story::catalyst(&filings, coverage, &self.sessions);
+        let mut first = None;
+        e.count("cf_severity", cf.severity, &mut first);
+        if let Some(age) = cf.age {
+            e.qty("cf_age", age);
+        }
+        if let Some(count) = cf.count {
+            e.qty("cf_count", count);
+        }
+        e.day("cf_as_of", cf.as_of);
+        e.cause(report, "cf", first);
+        // news_surge: KR from the daily counts only (the Naver terms), US from the items.
+        let news = match &self.news {
+            Some(book) if book.rows > 0 || !self.news_counts.is_empty() => {
+                let empty = crate::screen_sources::TickerNews::default();
+                let own = book.by_ticker.get(f.ticker).unwrap_or(&empty);
+                let newest = own
+                    .reads
+                    .iter()
+                    .map(|(day, _)| *day)
+                    .filter(|day| *day <= self.as_of)
+                    .max();
+                let covered = story::covered_days(&own.reads, self.as_of);
+                if self.kr() {
+                    let floor = self.as_of - (crate::screen_sources::NAVER_ITEM_DAYS - 1);
+                    let recent: BTreeSet<i32> = covered.range(floor..).copied().collect();
+                    let fresh = story::day_counts(&own.published, &recent);
+                    let mut counts = self.news_counts.get(f.id).cloned().unwrap_or_default();
+                    for (day, items) in fresh {
+                        if let std::collections::btree_map::Entry::Vacant(slot) = counts.entry(day)
+                        {
+                            slot.insert(items);
+                            news_rows.push(day_count_row(f.id, day, items, e.clock));
+                        }
+                    }
+                    story::news_surge(&counts, newest, self.as_of)
+                } else {
+                    story::news_surge(
+                        &story::day_counts(&own.published, &covered),
+                        newest,
+                        self.as_of,
+                    )
+                }
+            }
+            _ => story::News {
+                count_3d: Err(Cause::SourceNotActive),
+                count_60d: Err(Cause::SourceNotActive),
+                ratio: Err(Cause::SourceNotActive),
+                as_of: None,
+            },
+        };
+        let mut first = None;
+        e.count("ns_count_3d", news.count_3d, &mut first);
+        e.count("ns_count_60d", news.count_60d, &mut first);
+        e.stat("ns_ratio", news.ratio, &mut first);
+        e.day("ns_as_of", news.as_of);
+        e.cause(report, "ns", first);
+        // theme_lead
+        let mut first = None;
+        match &self.themes {
+            Ok((returns, memberships)) => {
+                let own: &[(usize, i64)] = memberships
+                    .get(f.ticker)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                let lead = story::theme_lead(own, returns);
+                e.qty("tl_themes", lead.themes);
+                e.stat("tl_top_pct", lead.top_pct, &mut first);
+                if let Some(ret) = lead.ret20_pct {
+                    e.stat("tl_theme_ret20_pct", Ok(ret), &mut first);
+                }
+                if let Some(weight) = lead.weight_bp {
+                    e.qty("tl_weight_bp", weight);
+                }
+            }
+            Err(cause) => {
+                e.missing("tl_themes", "QTY");
+                e.stat("tl_top_pct", Err(*cause), &mut first);
+            }
+        }
+        e.day("tl_as_of", self.theme_as_of);
+        e.cause(report, "tl", first);
+        // smart_money_flow
+        let mut first = None;
+        if self.kr() {
+            let unknown = |cause: Cause| vec![Err(cause); FLOW_LONG];
+            let nets = match &self.flows {
+                Some(map) => map
+                    .get(f.ticker)
+                    .cloned()
+                    .unwrap_or_else(|| unknown(Cause::FlowNotIngested)),
+                None => unknown(Cause::SourceNotActive),
+            };
+            let sm = story::smart_money(&nets, f.lane.adv20);
+            e.stat("sm_net5_adv_pct", sm.net5_adv_pct, &mut first);
+            e.stat("sm_net20_adv_pct", sm.net20_adv_pct, &mut first);
+            e.count("sm_streak", sm.streak, &mut first);
+            e.day("sm_flow_as_of", self.sessions.last().copied());
+        } else {
+            // 13F quarterly holdings: `sec_13f_holdings.v1` holds nothing yet.
+            e.stat("sm_13f_change_pct", Err(Cause::SourceNotActive), &mut first);
+        }
+        e.cause(report, "sm_flow", first);
+        let mut first = None;
+        e.stat("sm_ud_ratio50", f.lane.ud50, &mut first);
+        e.cause(report, "sm_ud", first);
+        // quality
+        let mut first = None;
+        e.flag("q_cash_quality", story::cash_quality(f.latest), &mut first);
+        e.cause(report, "q_cash", first);
+        let mut first = None;
+        e.stat("q_earn_yield", f.earn_yield, &mut first);
+        let pctile = match (f.ey_pctile, f.earn_yield) {
+            (Some(p), _) => Ok(p),
+            (None, Err(cause)) => Err(cause),
+            (None, Ok(_)) => Err(Cause::InputMissing),
+        };
+        e.stat("q_ey_pctile", pctile, &mut first);
+        e.day("q_as_of", f.latest.map(|a| a.available_date));
+        e.cause(report, "q_ey", first);
+        // insider_treasury
+        let mut first = None;
+        let (treasury, day) = if self.kr() {
+            let events = self.events.as_ref();
+            let days: Vec<i32> = events
+                .into_iter()
+                .flat_map(|ev| ev.of(f.id, &TREASURY_ENDPOINTS))
+                .filter(|filing| {
+                    !filing
+                        .purpose
+                        .as_deref()
+                        .is_some_and(|p| COMPENSATION_PURPOSE.iter().any(|w| p.contains(w)))
+                })
+                .map(|filing| filing.day)
+                .collect();
+            let coverage = events
+                .and_then(|ev| ev.since(TREASURY_ENDPOINT))
+                .ok_or(Cause::SourceNotActive);
+            story::treasury_buy(&days, coverage, self.as_of)
+        } else {
+            (Err(Cause::NoMarketWideSource), None)
+        };
+        e.flag("it_treasury_60d", treasury, &mut first);
+        e.day("it_as_of", day);
+        e.cause(report, "it_treasury", first);
+        let mut first = None;
+        let insider = if self.kr() {
+            Err(Cause::InsiderKindUnsplit)
+        } else {
+            match &self.form4 {
+                None => Err(Cause::SourceNotActive),
+                Some(map) => story::insider_net(map.get(f.ticker).map(Vec::as_slice), self.as_of),
+            }
+        };
+        e.stat("it_insider_net", insider, &mut first);
+        e.cause(report, "it_insider", first);
+        // adverse_clear (the same filing list and coverage as the catalyst).
+        let ac = story::adverse_clear(&filings, coverage, self.as_of);
+        let mut first = None;
+        e.flag("ac_clear", ac.clear, &mut first);
+        if let Some(worst) = ac.worst {
+            e.qty("ac_worst", worst);
+        }
+        if let Some(days) = ac.days {
+            e.qty("ac_days", days);
+        }
+        e.day("ac_as_of", ac.as_of);
+        e.cause(report, "ac", first);
+    }
+}
+
+/// One `scrin_news` row (KR): `id`'s items published on `day`, `ts_ns` = the day's Seoul start,
+/// available from the run (`crate::screen_sources::SET_NEWS`).
+fn day_count_row(id: &str, day: i32, items: i64, clock: Clock) -> OwnedFeature {
+    let ts_ns = market_tz("KR")
+        .ok()
+        .and_then(|tz| day_start_ns(tz, day))
+        .unwrap_or(clock.cutoff_ns);
+    OwnedFeature::qty(
+        id,
+        ts_ns,
+        crate::screen_sources::NEWS_ITEMS.to_string(),
+        items,
+        clock.now_ns,
+        "HEALTHY",
+    )
+}
+
+/// The theme baskets of `market` as of the run ([`crate::theme_baskets::read`]): every theme's
+/// 20-session basket return over the lanes read, each ticker's memberships, and the baskets'
+/// newest as-of day; `SOURCE_NOT_ACTIVE` when no declared fund of the market could be read.
+fn theme_book(
+    roots: &Roots,
+    market: MarketId,
+    clock: Clock,
+    daily: &crate::screen_sources::Daily,
+    report: &mut Report,
+) -> (
+    std::result::Result<ThemeBook, crate::story_inputs::Cause>,
+    Option<i32>,
+) {
+    use crate::theme_baskets::{self as tb, Sources};
+    let etp = roots.state.join("kr_etp_master.json");
+    let at = clock.cutoff_ns;
+    let ticker_of = move |master: &stock_symbol::SymbolMaster, id: &str| {
+        tb::ticker_at(master, id, MarketId::Us, at)
+    };
+    let set = tb::read(
+        Sources {
+            table: &roots.theme_table,
+            etp_master: &etp,
+            analysis: &roots.analysis,
+            canonical: &roots.canonical,
+        },
+        Some(clock.as_of),
+        at,
+        THEME_FUND_PROVIDER,
+        &ticker_of,
+    );
+    let code = market.code();
+    let declared = set.receipts.iter().filter(|r| r.market == code).count();
+    let read = set
+        .receipts
+        .iter()
+        .filter(|r| r.market == code && r.status == "OK")
+        .count();
+    report.notes.push(format!(
+        "story themes {code}: {} themes · {read} of {declared} declared funds read{}",
+        set.themes.len(),
+        set.blank
+            .as_deref()
+            .map(|b| format!(" — {b}"))
+            .unwrap_or_default()
+    ));
+    if set.blank.is_some() || !set.read_any(code) {
+        return (Err(crate::story_inputs::Cause::SourceNotActive), None);
+    }
+    let mut returns = Vec::with_capacity(set.themes.len());
+    let mut memberships: HashMap<String, Vec<(usize, i64)>> = HashMap::new();
+    let mut as_of: Option<i32> = None;
+    for (t, theme) in set.themes.iter().enumerate() {
+        let part = theme.part(code);
+        let members: Vec<(i64, Option<f64>)> = part
+            .members
+            .iter()
+            .map(|m| (m.weight_bp, daily.lanes.get(&m.code).and_then(|l| l.ret20)))
+            .collect();
+        returns.push(crate::story_inputs::basket_return(&members));
+        for m in &part.members {
+            memberships
+                .entry(m.code.clone())
+                .or_default()
+                .push((t, m.weight_bp));
+        }
+        if let Some(day) = part
+            .as_of
+            .as_deref()
+            .and_then(|d| crate::time::parse_date(d).ok())
+        {
+            as_of = Some(as_of.map_or(day, |held| held.max(day)));
+        }
+    }
+    (Ok((returns, memberships)), as_of)
+}
+
+/// The `scrin_junk` and `scrin_story` rows of every lane of `market` at the session (the
+/// families' module docs), with the lineage lines of the inputs read.
+///
+/// # Errors
+///
+/// An unreadable input.
+fn junk_story_rows(
+    roots: &Roots,
+    market: MarketId,
+    clock: Clock,
+    periods: &[PeriodRow],
+    families: Families,
+    resolve: &dyn Fn(&str, i64) -> Option<String>,
+    report: &mut Report,
+) -> Result<(Vec<OwnedFeature>, Vec<String>)> {
+    use crate::junk::{self, AnnualFacts, Balance, annual_pair, latest_balance};
+    use crate::screen_sources as src;
+    use crate::story_inputs as story;
+    let code = market.code();
+    let kr = market == MarketId::Kr;
+    let mut lineage = Vec::new();
+    let Some(daily) = src::read_daily(&roots.canonical, market, clock)? else {
+        report.notes.push(format!(
+            "junk/story {code}: no market session on or before the as-of date — no rows"
+        ));
+        return Ok((Vec::new(), lineage));
+    };
+    lineage.push(format!(
+        "input:canonical/bars/market={code}/tf=D1:view:{}d",
+        src::LONG_READ_DAYS
+    ));
+    report.notes.push(format!(
+        "junk/story {code}: session {} · lanes {} · view refused {} · dd756 second read {} lanes ({} decided)",
+        date_label(daily.session),
+        daily.lanes.len(),
+        daily.refused,
+        daily.second_read.0,
+        daily.second_read.1
+    ));
+    let as_of = clock.as_of;
+    let window = |months: u32| {
+        junk::months_before(as_of, months).ok_or_else(|| invalid("a window out of the calendar"))
+    };
+    let windows = Windows {
+        j3: window(junk::J3_WINDOW_MONTHS)?,
+        j4: window(junk::J4_WINDOW_MONTHS)?,
+        j5: window(junk::J5_WINDOW_MONTHS)?,
+        j6: window(junk::J6_WINDOW_MONTHS)?,
+        shares: window(if kr {
+            junk::J3_WINDOW_MONTHS
+        } else {
+            junk::J3_US_SHARES_MONTHS
+        })?,
+    };
+    let reach = windows.j3.min(windows.j5).min(windows.j6);
+    let events = if kr {
+        let events = src::read_kr_events(&roots.canonical, clock, reach)?;
+        lineage.push(format!(
+            "input:canonical/events/market=KR/source={}",
+            src::DS005_SOURCE
+        ));
+        report.notes.push(format!(
+            "junk/story KR: DS005 rows {} · corporate-action kinds since {} · other kinds since {}",
+            events.rows,
+            events.since_ca.map_or("none".to_string(), date_label),
+            events.since_all.map_or("none".to_string(), date_label)
+        ));
+        Some(events)
+    } else {
+        None
+    };
+    let dart = if kr {
+        let dart = src::read_dart(&roots.analysis, clock, reach)?;
+        lineage.push("input:analysis/dart_filings/market=KR".to_string());
+        report.notes.push(match &dart {
+            None => "junk/story KR: dart_filings.v1 not collected (SOURCE_NOT_ACTIVE)".to_string(),
+            Some(d) => format!(
+                "junk/story KR: dart_filings.v1 months {} · complete since {}",
+                d.months_read,
+                d.since.map_or("none".to_string(), date_label)
+            ),
+        });
+        dart
+    } else {
+        None
+    };
+    let status = if kr && families.junk {
+        let status = src::read_kr_status(&roots.features, clock, windows.j4)?;
+        lineage.push("input:features/kr_status".to_string());
+        report.notes.push(format!(
+            "junk KR: kr_status observed since {} · {} instruments designated in the window",
+            status.since.map_or("none".to_string(), date_label),
+            status.designated.len()
+        ));
+        Some(status)
+    } else {
+        None
+    };
+    let (actions, reference) = if families.junk {
+        lineage.push(format!("input:canonical/corporate_actions/market={code}"));
+        lineage.push(format!("input:analysis/instrument_reference/market={code}"));
+        let reference = src::read_reference(&roots.analysis, market, clock, windows.shares)?;
+        report.notes.push(format!(
+            "junk {code}: listed shares of {} names from {} · names {}",
+            reference.shares.len(),
+            reference.first_month.as_deref().unwrap_or("none"),
+            reference.names.len()
+        ));
+        (
+            src::share_action_days(&roots.canonical, market, clock.cutoff_ns)?,
+            reference,
+        )
+    } else {
+        (HashMap::new(), src::Reference::default())
+    };
+    let news = if families.story {
+        let news = src::read_news(&roots.analysis, market, clock)?;
+        lineage.push(format!("input:analysis/company_news/market={code}"));
+        report.notes.push(format!(
+            "story {code}: company_news rows {} · tickers {}",
+            news.rows,
+            news.by_ticker.len()
+        ));
+        Some(news)
+    } else {
+        None
+    };
+    let surprises = if families.story && !kr {
+        let surprises = src::read_consensus(&roots.analysis, market, &src::is_surprise)?;
+        lineage.push("input:analysis/consensus/market=US".to_string());
+        report.notes.push(match &surprises {
+            None => "story US: consensus.v1 not collected (SOURCE_NOT_ACTIVE)".to_string(),
+            Some((map, _)) => format!("story US: consensus surprises of {} tickers", map.len()),
+        });
+        surprises.map(|(map, _)| map)
+    } else {
+        None
+    };
+    let kr_estimates = if families.story && kr {
+        let estimates = src::read_consensus(&roots.analysis, market, &src::is_kr_estimate)?;
+        lineage.push("input:analysis/consensus/market=KR:kis_estimate_perform".to_string());
+        report.notes.push(match &estimates {
+            None => "story KR: consensus.v1 not collected (SOURCE_NOT_ACTIVE)".to_string(),
+            Some((map, since)) => format!(
+                "story KR: house EPS estimates of {} tickers, first received {}",
+                map.len(),
+                since.map_or("never".to_string(), crate::time::iso_utc)
+            ),
+        });
+        estimates
+    } else {
+        None
+    };
+    let sec = if kr {
+        None
+    } else {
+        let sec = src::read_sec(&roots.analysis, clock, reach)?;
+        lineage.push("input:analysis/sec_filings+sec_filers/market=US".to_string());
+        report.notes.push(match &sec {
+            None => "junk/story US: sec_filings.v1 not collected (SOURCE_NOT_ACTIVE)".to_string(),
+            Some(book) => format!(
+                "junk/story US: sec filers read {} · tickers {} · filers with kept filings {}",
+                book.latest.len(),
+                book.cik_of.len(),
+                book.filings.len()
+            ),
+        });
+        sec
+    };
+    let readings_301 = if !kr && families.junk {
+        lineage.push("input:canonical/events/market=US/source=sec_edgar:item_301".to_string());
+        src::read_301_readings(&roots.canonical, clock, windows.j4)?
+    } else {
+        HashMap::new()
+    };
+    let dei = if !kr && families.junk {
+        let dei = src::read_dei(&roots.analysis, clock.cutoff_ns)?;
+        lineage.push("input:analysis/sec_facts/market=US:dei".to_string());
+        report.notes.push(match &dei {
+            None => "junk US: sec_facts.v1 not collected (dei SOURCE_NOT_ACTIVE)".to_string(),
+            Some(map) => format!("junk US: dei share counts of {} tickers", map.len()),
+        });
+        dei
+    } else {
+        None
+    };
+    let form4 = if !kr && families.story {
+        let form4 = src::read_form4(&roots.analysis, clock)?;
+        lineage.push("input:analysis/ownership/market=US:form4".to_string());
+        report.notes.push(match &form4 {
+            None => "story US: ownership.v1 not collected (SOURCE_NOT_ACTIVE)".to_string(),
+            Some(map) => format!("story US: Form 4 scope {} tickers", map.len()),
+        });
+        form4
+    } else {
+        None
+    };
+    let news_counts = if kr && families.story {
+        let counts = src::read_news_counts(&roots.features, clock)?;
+        lineage.push(format!("input:features/{}", src::SET_NEWS));
+        report.notes.push(format!(
+            "story KR: news daily counts held for {} instruments",
+            counts.len()
+        ));
+        counts
+    } else {
+        HashMap::new()
+    };
+    let flows = if families.story && kr {
+        let flows = src::read_flows(
+            &roots.canonical,
+            src::flow_sessions(&daily.sessions),
+            clock.cutoff_ns,
+        )?;
+        lineage.push("input:canonical/investor_flows/market=KR:live".to_string());
+        report.notes.push(match &flows {
+            None => "story KR: investor_flows.v1 holds no month of the window (SOURCE_NOT_ACTIVE)"
+                .to_string(),
+            Some(map) => format!("story KR: investor flows of {} tickers", map.len()),
+        });
+        flows
+    } else {
+        None
+    };
+    let (themes, theme_as_of) = if families.story {
+        lineage.push("input:theme_etf_set.v1+kr_etf_holdings+relations/sec_nport".to_string());
+        theme_book(roots, market, clock, &daily, report)
+    } else {
+        (Err(story::Cause::SourceNotActive), None)
+    };
+    // Each lane's statements once, then the market's earnings-yield percentiles.
+    let mut by_ticker: HashMap<&str, Vec<&PeriodRow>> = HashMap::new();
+    for row in periods {
+        by_ticker
+            .entry(row.instrument_id.as_str())
+            .or_default()
+            .push(row);
+    }
+    let empty: Vec<&PeriodRow> = Vec::new();
+    let statements: Vec<(Option<AnnualFacts>, Option<AnnualFacts>, Option<Balance>)> = daily
+        .lanes
+        .keys()
+        .map(|ticker| {
+            let own = by_ticker.get(ticker.as_str()).unwrap_or(&empty);
+            let (latest, prior) = annual_pair(own, as_of, clock.cutoff_ns);
+            (latest, prior, latest_balance(own, as_of, clock.cutoff_ns))
+        })
+        .collect();
+    let currency = if kr { "KRW" } else { "USD" };
+    let earn_yields: Vec<story::Reading<f64>> = daily
+        .lanes
+        .values()
+        .zip(&statements)
+        .map(|(lane, (latest, _, _))| {
+            let close = lane
+                .last
+                .filter(|(day, _)| *day == daily.session)
+                .map(|(_, close)| close);
+            story::earnings_yield(latest.as_ref(), close, currency)
+        })
+        .collect();
+    let pctiles = crate::selection::pct_rank(
+        &earn_yields.iter().map(|r| r.ok()).collect::<Vec<_>>(),
+        true,
+    );
+    let session_key =
+        src::yyyymmdd(daily.session).ok_or_else(|| invalid("the session out of the calendar"))?;
+    let inputs = Inputs {
+        market,
+        as_of,
+        session: daily.session,
+        sessions: daily.sessions.clone(),
+        windows,
+        events,
+        dart,
+        status,
+        actions,
+        reference,
+        news,
+        surprises,
+        kr_estimates,
+        flows,
+        sec,
+        readings_301,
+        dei,
+        form4,
+        news_counts,
+        themes,
+        theme_as_of,
+        cutoff_ns: clock.cutoff_ns,
+    };
+    let mut rows = Vec::new();
+    let mut news_rows = Vec::new();
+    for (k, (ticker, lane)) in daily.lanes.iter().enumerate() {
+        let Some(id) = resolve(ticker, clock.cutoff_ns) else {
+            report.unresolved.insert(ticker.clone());
+            continue;
+        };
+        let (latest, prior, balance) = &statements[k];
+        let facts = Facts {
+            ticker,
+            id: &id,
+            lane,
+            latest: latest.as_ref(),
+            prior: prior.as_ref(),
+            balance: balance.as_ref(),
+            periods: by_ticker.get(ticker.as_str()).unwrap_or(&empty),
+            earn_yield: earn_yields[k],
+            ey_pctile: pctiles[k],
+        };
+        if families.junk {
+            let verdicts = inputs.junk(&facts);
+            SetRows {
+                id: &id,
+                set: junk::SET_JUNK,
+                version: junk::FEATURE_VERSION,
+                clock,
+                rows: &mut rows,
+            }
+            .junk(report, session_key, &verdicts);
+        }
+        if families.story {
+            let mut e = SetRows {
+                id: &id,
+                set: story::SET_STORY,
+                version: story::FEATURE_VERSION,
+                clock,
+                rows: &mut rows,
+            };
+            inputs.story(&facts, &mut e, report, session_key, &mut news_rows);
+        }
+    }
+    if !news_rows.is_empty() {
+        report.notes.push(format!(
+            "story KR: {} news daily counts written ({})",
+            news_rows.len(),
+            crate::screen_sources::SET_NEWS
+        ));
+    }
+    rows.extend(news_rows);
+    Ok((rows, lineage))
+}
+
 // ── run ─────────────────────────────────────────────────────────────────────
 
 /// Where the inputs and the output live.
@@ -933,6 +2231,9 @@ pub struct Roots {
     pub features: PathBuf,
     /// `<data>/state`.
     pub state: PathBuf,
+    /// The theme table (`config/theme_etfs.v1.json` below the repository root,
+    /// [`crate::theme_baskets::THEME_CONFIG`]) the `story` family's `theme_lead` reads.
+    pub theme_table: PathBuf,
 }
 
 /// Which families to produce.
@@ -946,6 +2247,10 @@ pub struct Families {
     pub short: bool,
     /// `scrin_select` (KR only, [`crate::selection`]).
     pub select: bool,
+    /// `scrin_junk` ([`crate::junk`]).
+    pub junk: bool,
+    /// `scrin_story` ([`crate::story_inputs`]).
+    pub story: bool,
 }
 
 /// Why a `scrin_select` rule is `MISSING`, as the `rule_a_reason` / `rule_b_reason` code, in the
@@ -1210,7 +2515,11 @@ pub fn run(
             clock.cutoff_ns
         ),
     ];
-    if families.fund || (families.select && market_id == MarketId::Kr) {
+    if families.fund
+        || (families.select && market_id == MarketId::Kr)
+        || families.junk
+        || families.story
+    {
         let periods = read_periods(&roots.analysis, market)?;
         lineage.push(format!(
             "input:analysis/fundamental_periods/market={market}"
@@ -1221,6 +2530,24 @@ pub fn run(
         if families.select && market_id == MarketId::Kr {
             lineage.push("input:canonical/bars/market=KR/tf=D1:view".to_string());
             rows.extend(select_rows(roots, &periods, clock, resolve, &mut report)?);
+        }
+        if families.junk || families.story {
+            lineage.push(format!(
+                "rule:{} rule:{}",
+                crate::junk::JUNK_RULE,
+                crate::story_inputs::STORY_RULE
+            ));
+            let (more, inputs) = junk_story_rows(
+                roots,
+                market_id,
+                clock,
+                &periods,
+                families,
+                resolve,
+                &mut report,
+            )?;
+            rows.extend(more);
+            lineage.extend(inputs);
         }
     }
     if families.flow && market_id == MarketId::Kr {
