@@ -363,7 +363,10 @@ fn revision_of(detail: &str) -> Option<&str> {
 /// A numeric label of a tape item (`item_json.numeric[]`), as a plain decimal.
 fn numeric_label(item: &Value, label: &str) -> Option<String> {
     item["numeric"].as_array()?.iter().find_map(|n| {
-        (n["label"].as_str()? == label).then(|| plain(n["raw"].as_i64()?, n["scale"].as_i64()?))
+        if n["label"].as_str()? != label {
+            return None;
+        }
+        Some(plain(n["raw"].as_i64()?, n["scale"].as_i64()?))
     })
 }
 
