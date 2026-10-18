@@ -1,5 +1,5 @@
 /**
- * `ui.alert_feed.v1` 가드와 그리기 보조 — 견본(`fixtures/alertFeed.ts`)을 봉투에 싸서 계약 가드에 통과시키고, 두 시장 합치기 · 종 숫자 ·
+ * `ui.alert_feed.v1` 가드와 그리기 보조 — 생산자 골든(`rust/stock-host/tests/fixtures/runtime/golden/alert_feed_kr|us.json`)을 봉투에 싸서 계약 가드에 통과시키고, 두 시장 합치기 · 종 숫자 ·
  * 원인 줄 · 공백 줄이 서버 값만으로 정해지는지 본다.
  */
 import { describe, expect, it } from 'vitest';

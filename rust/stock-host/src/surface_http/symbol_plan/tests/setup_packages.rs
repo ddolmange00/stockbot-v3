@@ -568,10 +568,24 @@ fn the_setup_type_rate_is_the_runners_on_the_pair() {
     assert_eq!(on_pair["structural_scope"], S04_SCOPE);
     assert_eq!(on_pair["basis"], RISK_RATE_BASIS);
     assert_eq!(on_pair["basis_label"], "기준(등급 B · 역할 전)");
-    assert_eq!(on_pair["setup_risk_type"], Value::Null);
+    // The type is the planner's own judgement (`plan::risk_rate`), its base the rate.
+    let found = crate::composition::plan::risk_rate(&tiers, S04_SCOPE, MarketId::Kr).unwrap();
+    let setup_type = found.setup_type.expect("the tier policy states the type");
+    assert_eq!(setup_type.base_ppm(), u32::try_from(expected).unwrap());
+    assert_eq!(on_pair["setup_risk_type"], setup_type_words(setup_type).0);
     assert_eq!(
-        on_pair["setup_risk_type_blank_reason"]["code"],
-        "UNJUDGEABLE"
+        on_pair["setup_risk_type_name"],
+        setup_type_words(setup_type).1
+    );
+    assert_eq!(on_pair["setup_risk_type_label"], setup_type.label());
+    assert_eq!(on_flat["setup_risk_type"], Value::Null);
+    assert_eq!(
+        on_flat["setup_risk_type_blank_reason"]["code"],
+        "NOT_APPLICABLE"
+    );
+    assert_eq!(
+        on_flat["setup_risk_type_blank_reason"]["text"],
+        "평평 정책 — 유형 없음"
     );
     assert_eq!(
         on_pair["known_policies"],
