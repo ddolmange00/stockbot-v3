@@ -1208,17 +1208,17 @@
       "news": {
         "counts": {
           "articles": 12,
-          "bodies": 4,
+          "bodies": 6,
           "digests_cached": 0,
-          "digests_produced": 4,
+          "digests_produced": 6,
           "digests_rejected": 0,
           "digests_unavailable": 0,
           "direction_decided": 0,
           "direction_unavailable": 0,
-          "direction_undecided": 4,
+          "direction_undecided": 6,
           "fetch_failed": 0,
-          "fetched": 5,
-          "refused": 7,
+          "fetched": 7,
+          "refused": 5,
           "too_short": 1
         },
         "generated_at": "2026-09-23T02:58:00.000000Z",

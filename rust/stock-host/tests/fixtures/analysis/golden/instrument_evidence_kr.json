@@ -218,10 +218,10 @@
           "coverage": 1.0,
           "health": "LIVE",
           "member_revisions": [
-            "naver_news_7992d373ef6ab72d8f500552",
-            "naver_news_e8e156ab6c7ef3e8cd5f7a17",
-            "naver_news_598df52e9d1c92756efa88d5",
-            "naver_news_8ff2c1a5d1e0bff5a1a0436d",
+            "naver_news_03d43bbf949491881ad480da",
+            "naver_news_184241391e94f50f9e805fe2",
+            "naver_news_06cb1f5c73ac2c6840a720fc",
+            "naver_news_5e102887985a613fd7cf6179",
             "naver_news_8b599dabe6fc99afc1b7b714",
             "naver_news_2a3613f7350e54cc9d3f720b",
             "naver_news_3c0226dcb279447dd0f6e049",
@@ -239,7 +239,7 @@
             "naver_news_07da84ebbf9721503e395551",
             "naver_news_a3f6de0809cc449da9f06975"
           ],
-          "revision": "naver_news_manifest_d2801223c0a1675dc8978660",
+          "revision": "naver_news_manifest_7c8b3614e925566bd1bf8166",
           "section": "news",
           "source": "naver_news_search"
         },
