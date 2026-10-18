@@ -198,7 +198,7 @@ pub(crate) fn market_snapshot(raw: &Value) -> Py<Market<'_>> {
     let doc = object(Some(raw), "market_snapshot must be an object")?;
     static EMPTY: std::sync::LazyLock<Map<String, Value>> = std::sync::LazyLock::new(Map::new);
     let pins: &Map<String, Value> = match doc.get("intraday_bar_revisions") {
-        None | Some(Value::Null) => &*EMPTY,
+        None | Some(Value::Null) => &EMPTY,
         Some(Value::Object(pins)) => pins,
         Some(_) => return Err(ca("intraday_bar_revisions must be an object")),
     };
