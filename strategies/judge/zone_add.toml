@@ -4,7 +4,9 @@
 # States: None - PendingBreakout - PendingRetest.
 # FLOW-1018 §1-7: the zone's add is a playbook add - held to the pyramid guard (after TP1, a
 # pullback since the guard or the last add, not overheated, not near the upper limit, room over
-# the stop; its size to the average cap): it stays pending until the guard holds.
+# the stop, at least one share that keeps the new average at or under the stop - the size then held
+# to that cap by `propose_playbook_add`): it stays pending until the guard holds, never asked and
+# dropped at the sizing.
 
 [table]
 machine = "zone.add"
@@ -22,7 +24,7 @@ next = "None"
 id = "a2b"
 state = ["PendingBreakout"]
 event = "bar"
-when = "tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop"
+when = "tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND add_keeps_average_under_stop"
 do = ["ask_add(PM_ADD_ZONE_BREAKOUT)"]
 code = "PM_ADD_ZONE_BREAKOUT"
 
@@ -30,7 +32,7 @@ code = "PM_ADD_ZONE_BREAKOUT"
 id = "a2r"
 state = ["PendingRetest"]
 event = "bar"
-when = "tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop"
+when = "tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND add_keeps_average_under_stop"
 do = ["ask_add(PM_ADD_ZONE_RETEST)"]
 code = "PM_ADD_ZONE_RETEST"
 

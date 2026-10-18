@@ -151,7 +151,7 @@ severity = "warn"
 measure = ["data_health"]
 family = "input_state"
 input_state = "STALE"
-args = { input = "input?" }
+input = "bars_d1"
 legacy = true
 
 [[reason]]
@@ -210,7 +210,8 @@ severity = "notice"
 measure = ["data_health"]
 family = "input_state"
 input_state = "PARTIAL"
-args = { input = "input?", have = "u64?", want = "u64?" }
+input = "bars_m1"
+args = { have = "u64?", want = "u64?" }
 legacy = true
 
 [[reason]]

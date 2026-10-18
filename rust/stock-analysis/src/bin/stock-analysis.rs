@@ -34,15 +34,20 @@
 //! stock-analysis verify-charts   --data-root <data>               (every old chart file in the lake byte for byte, pointers named; exit 2 if not)
 //! stock-analysis convert-scores --market KR|US --data-root <data> (observe/company_analysis_scores → analysis_scores)
 //! stock-analysis scores --markets KR,US --data-root <data> [--mode dry-run|commit] [--force]
-//!                        [--symbols A,B,...] [--lake-root <analysis>]
+//!                        [--symbols A,B,...] [--lake-root <analysis>] [--as-of-ns N]
 //!                        (the company_analysis_scores.v1 documents - horizon scores, sleeves, metric
 //!                        verdicts, financial comparison - of every stored analysis laid over stage 1,
 //!                        score_formulas::batch, the retired analysis_scores.py; --symbols = only those
 //!                        instruments, the request path's call, one `outcome <M>:<S> <written|skipped|
-//!                        failed|write_error>` line each; commit writes analysis_scores (+ history) and
-//!                        the batch key state/analysis_scores/<M>.batch_key.json, the batch logs to
+//!                        failed|write_error>` line each, scored against the market's peers kept at
+//!                        state/analysis_scores/<M>.peers.parquet - score_formulas::peers, refreshed
+//!                        by the buckets that moved, read whole when stage 1 moved; commit writes
+//!                        analysis_scores (+ history), the kept peers and (batch) the batch key
+//!                        state/analysis_scores/<M>.batch_key.json, the batch logs to
 //!                        state/logs/analysis_scores/; exit 0 done, 3 a document, bucket or stage-1
-//!                        read failed, 4 a lake write failed - the data jobs' codes)
+//!                        read failed, 4 a lake write failed - the data jobs' codes; --as-of-ns =
+//!                        the run's clock, each document's generated_at_utc - the fixture generator
+//!                        rust/stock-host/tests/fixtures/refdata/gen_refdata.py pins it)
 //! stock-analysis verify-scores  --market KR|US --data-root <data> (every old score file in the lake; exit 2 if not)
 //!
 //! stock-analysis screen-inputs --market KR|US --data-root <data> [--as-of YYYY-MM-DD]
@@ -246,7 +251,7 @@ fn usage() -> ExitCode {
          stock-analysis core-screen --market US --data-root <dir> [--top-n 50] [--print-top 20] \
          [--skip-forward] [--lake-root <dir>]\n       \
          stock-analysis scores --markets KR,US --data-root <dir> [--mode dry-run|commit] [--force] \
-         [--symbols A,B,...] [--lake-root <dir>]"
+         [--symbols A,B,...] [--lake-root <dir>] [--as-of-ns N]"
     );
     ExitCode::from(1)
 }
@@ -2460,6 +2465,7 @@ fn scan_setups_market(args: &Args) -> Result<(), (u8, String)> {
             .map(str::to_owned)
             .collect(),
         floor_basis: scan_setups::FloorBasis::Proxy,
+        feeds: None,
     };
     let t = Instant::now();
     let run = scan_setups::run(market, &bars, &basis, &params, args.threads)
@@ -2516,6 +2522,27 @@ fn setup_facts(args: &Args) -> Result<(), (u8, String)> {
     log(&format!("daily values: {value_partitions:?}"));
     // Owner decision ③ (2026-10-06): KR ₩1bn · US $10m (`setup_facts::facts_floor`).
     let floor = args.min_turnover.unwrap_or(sf::facts_floor(market_id));
+    // FLOW-1018 §1-5: F4's adverse filings as of the run (KR the DART list, US the SEC filings
+    // list); the quality gate is the first filter's (T1.1), not stated yet.
+    let clock = stock_analysis::screen_inputs::Clock::new(market, None, now)
+        .map_err(|e| (2, format!("clock: {e}")))?;
+    let feeds = scan_setups::adverse_feeds(
+        &args.data_root.join("lake").join("analysis"),
+        market_id,
+        bars.series.keys().map(String::as_str),
+        clock,
+    )
+    .map_err(|e| (2, format!("adverse feeds: {e}")))?;
+    log(&format!(
+        "adverse feeds: instruments {} · covered {} · with a reduce filing {}",
+        feeds.adverse.len(),
+        feeds.adverse_since.len(),
+        feeds
+            .adverse
+            .values()
+            .filter(|days| !days.is_empty())
+            .count()
+    ));
     let params = scan_setups::ScanParams {
         offsets: vec![0],
         horizon: 0,
@@ -2531,6 +2558,7 @@ fn setup_facts(args: &Args) -> Result<(), (u8, String)> {
             values: std::sync::Arc::new(values),
             cutoff_ns: now,
         },
+        feeds: Some(std::sync::Arc::new(feeds)),
     };
     let run = scan_setups::run(market, &bars, &basis, &params, args.threads)
         .map_err(|e| (2, e.to_string()))?;
@@ -2544,6 +2572,11 @@ fn setup_facts(args: &Args) -> Result<(), (u8, String)> {
         format!("input:lake/canonical/bars/market={market}/tf=D1"),
         format!("input:lake/canonical/daily_values/market={market}"),
         format!("floor_basis:{}", sf::TURNOVER_BASIS),
+        match market_id {
+            stock_domain::market::MarketId::Kr => "input:analysis/dart_filings/market=KR",
+            stock_domain::market::MarketId::Us => "input:analysis/sec_filings+sec_filers/market=US",
+        }
+        .to_owned(),
     ];
     let dry_run = args.mode != "commit";
     report.writes = sf::publish(
@@ -2658,6 +2691,7 @@ fn setup_events(args: &Args) -> Result<(), (u8, String)> {
             .map(str::to_owned)
             .collect(),
         floor_basis: scan_setups::FloorBasis::Proxy,
+        feeds: None,
     };
     let run = scan_setups::run(market, &bars, &basis, &params, args.threads)
         .map_err(|e| (2, e.to_string()))?;
@@ -2931,7 +2965,7 @@ fn scores(args: &Args) -> Result<(), (u8, String)> {
         return Err((1, format!("scores --markets {}: KR, US", markets.join(","))));
     }
     let commit = args.mode == "commit";
-    let now = now_ns();
+    let now = args.as_of_ns.unwrap_or_else(now_ns);
     let started = Instant::now();
     let job_log = if commit && args.symbols.is_none() {
         let label = if markets.len() > 1 {

@@ -991,7 +991,6 @@ impl FeatureSubject for LotCtx<'_> {
             anchors: SubjectAnchors {
                 first_fill_ns: lot.memory.first_fill_ns,
                 entry_date: lot.memory.entry_date,
-                stop: lot.state.stop(),
                 avg_price: Some(lot.state.avg_price()),
                 x: lot.memory.entry_structure_lo,
                 h: lot.state.initial_stop(),
@@ -1051,6 +1050,8 @@ impl FeatureSubject for LotCtx<'_> {
                     .ladder
                     .and_then(|spec| lot_rule(&spec, lot))
                     .and_then(|rule| lot_playbook(lot, &rule)),
+                // FLOW-1018 §1-5: the filings the lot trimmed on — once per filing.
+                adverse_reduced: lot.memory.adverse_reduced.clone(),
                 ..SubjectAnchors::default()
             },
             params: subject_params,

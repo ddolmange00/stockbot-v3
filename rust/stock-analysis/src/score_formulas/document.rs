@@ -25,7 +25,10 @@ pub const SCHEMA: &str = "company_analysis_scores.v1";
 /// What the formula revision fingerprints. Bump the date/serial when a rule of `horizon`,
 /// `filing_assessment`, `sleeves` or `metric_evaluations` (or the `evaluate` engine) changes what
 /// a document holds: the next batch then recomputes every document (the batch key and the
-/// per-document skip compare it).
+/// per-document skip compare it). Also when the laying over stage 1 changes
+/// (`read::lay_over` / `merge_deep` / `deep_alone`): the kept peers ([`super::peers`]) are
+/// summaries of laid texts and are read again only when this revision, the stage-1 key or a
+/// bucket moves.
 pub const FORMULA_LABEL: &str = "score-formulas.rust.2026-10-18.1";
 /// What the financial-comparison revision fingerprints (bump it when `fin_compare` changes).
 pub const FINANCIAL_COMPARISON_LABEL: &str = "financial-comparison.rust.2026-10-18.1";

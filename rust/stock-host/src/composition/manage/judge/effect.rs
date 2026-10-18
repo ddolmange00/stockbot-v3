@@ -1010,8 +1010,9 @@ fn bind(lot: &mut ManagedLot, command: &str) {
 }
 
 /// The sell goes: the deadline's through the clock (the reducer's own fallback, `fallback_in`),
-/// a human command's partial one as a protective sell registered `REDUCE`, every other a full
-/// exit with its reason. A human command is answered by the sell it issued — or, for a lot with
+/// a human command's partial one as a protective sell registered `REDUCE`, a reduce filing's
+/// third (FLOW-1018 §1-5, the reduce class) as a `MARKET` reduce, every other a full exit with
+/// its reason. A human command is answered by the sell it issued — or, for a lot with
 /// no share, by the withdrawal alone (module doc).
 fn exit(
     work: &mut Work<'_>,
@@ -1120,7 +1121,13 @@ fn exit(
             &super::super::Sell {
                 qty,
                 limit: None,
-                purpose: Purpose::ProtectiveExit,
+                // A person's partial command is protective; the system's reduce class (a reduce
+                // filing's third) is a trim, never a protective order.
+                purpose: if sell.request.class == SellClass::Reduce {
+                    Purpose::Reduce
+                } else {
+                    Purpose::ProtectiveExit
+                },
                 registered: Purpose::Reduce,
                 stop_to: None,
                 tif: TimeInForce::Day,

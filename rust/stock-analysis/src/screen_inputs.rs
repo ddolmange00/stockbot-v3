@@ -1404,7 +1404,7 @@ impl Inputs {
             // months with dei shares +10 % over them (`junk::j3_us`).
             use stock_strategy::disclosure::{CONTROL_CHANGE, categories_8k, sec_offering};
             let has = |f: &crate::screen_sources::SecFiling, category: &str| {
-                categories_8k(&f.text).is_some_and(|c| c.iter().any(|named| *named == category))
+                categories_8k(&f.text).is_some_and(|c| c.contains(&category))
             };
             let dilutive = |f: &crate::screen_sources::SecFiling| {
                 sec_offering(&f.text).is_some() || has(f, "rights_issue")

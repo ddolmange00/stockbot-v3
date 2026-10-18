@@ -7,7 +7,7 @@
 //! the other's cause where the other has none (the lowest input's cause rises, design §8).
 
 mod breakout;
-mod disclosure;
+pub(crate) mod disclosure;
 mod discovery;
 mod extended;
 mod held;
@@ -210,6 +210,7 @@ pub(crate) fn make(name: &str, ctx: &Ctx<'_>, subjects: &[Subject]) -> Option<Ve
         "disclosure_gate" => disclosure::disclosure_gate,
         "adverse_disclosure" => disclosure::adverse_disclosure,
         "disclosure_freeze" => disclosure::disclosure_freeze,
+        "adverse_reduce_filing" => disclosure::adverse_reduce_filing,
         "breakout_detector" => discovery::breakout_detector,
         "setup_pair_live" => discovery::setup_pair_live,
         "in_starter_band" => starter::in_starter_band,

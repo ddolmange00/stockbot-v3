@@ -616,6 +616,7 @@ impl Fixture {
                 )),
                 cutoff_ns: i64::MAX,
             },
+            feeds: None,
         };
         // The run's basis as of the runner's decision instant: the same rows,
         // every bar a raw print.

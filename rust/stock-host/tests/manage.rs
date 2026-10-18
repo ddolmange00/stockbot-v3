@@ -5062,6 +5062,172 @@ fn an_adverse_disclosure_exits_the_whole_lot_even_under_kill() {
     h.assert_tape();
 }
 
+/// `lot`'s instrument's filings at `at`: the 300 s poll saw each of `filings` (`(id, title)`) that
+/// day, a minute before; no snapshot is admissible.
+fn polled_filings(
+    h: &Harness,
+    lot: &Lot,
+    at: i64,
+    filings: &[(&str, &str)],
+) -> (String, DisclosureSource) {
+    let date =
+        stock_data::calendar::local_datetime(at, stock_data::calendar::market_tz(h.venue.market))
+            .date_naive();
+    (
+        lot.position_id.clone(),
+        DisclosureSource {
+            feed: DisclosureFeed::NoSnapshot("no acc_inputs.v1 snapshot is admissible".to_owned()),
+            polled: filings
+                .iter()
+                .map(|(filing, title)| stock_strategy::disclosure::PolledFiling {
+                    date,
+                    filing: (*filing).to_owned(),
+                    title: (*title).to_owned(),
+                    available_at_ns: at - MINUTE,
+                })
+                .collect(),
+        },
+    )
+}
+
+/// FLOW-1018 §1-5: a reduce filing (유상증자) since the entry sells a third of the lot — ⌊100 / 3⌋
+/// = 33 as a `MARKET` reduce, `AUTO`, the position class (no safety order), naming the filing —
+/// once: presented again it sells nothing. The trim moves neither the stop nor the 1R. A second
+/// reduce filing (CB) sells a third of the rest, ⌊67 / 3⌋ = 22; the first stays trimmed on across
+/// a restart.
+#[test]
+fn a_reduce_filing_sells_a_third_once_per_filing() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let rights = ("20260921000888", "주요사항보고서(유상증자결정)");
+    let first = polled_filings(&h, &lot, at, &[rights]);
+    let batch = h.disclose(&first, at);
+    let (cause, plan) = only_plan(&batch);
+    assert_eq!(cause, Cause::AdverseReduce);
+    assert_eq!(sell(&plan), (Purpose::Reduce, 33, None));
+    assert_eq!(
+        plan.intents[0]
+            .provenance()
+            .map(|provenance| provenance.actor),
+        Some(ActionActor::Auto)
+    );
+    assert_eq!(
+        intent_of(&plan),
+        format!("pm:{}:ADVERSE_REDUCE:{at}", lot.lot_id)
+    );
+    let pm = pm_link(&batch).expect("pm link");
+    assert_ne!(
+        pm.item.ordering().priority_class,
+        0,
+        "a trim is no safety order"
+    );
+    assert!(
+        pm.market_fact_ids
+            .iter()
+            .any(|fact| fact.as_str() == "disclosure:dart_list_poll:20260921000888"),
+        "the decision names the filing: {:?}",
+        pm.market_fact_ids
+    );
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Reducing);
+    let again = h.disclose(&first, at + NS);
+    assert!(
+        !decided(&again, Cause::AdverseReduce),
+        "trimmed on once: {:?}",
+        again.outputs
+    );
+
+    let intent = intent_of(&plan);
+    let t = h.at(0, "10:00:02");
+    h.submit(&intent, t);
+    h.fill(&intent, "fill-reduce-1", 33, 1_480, t);
+    assert_eq!(h.state(&lot).qty(), shares(67));
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+    assert_eq!(
+        h.state(&lot).stop(),
+        Some(price(1_400)),
+        "a trim raises nothing"
+    );
+
+    h.restart();
+    let later = h.at(0, "11:00:00");
+    let cb = ("20260921000999", "주요사항보고서(전환사채권발행결정)");
+    let second = polled_filings(&h, &lot, later, &[rights, cb]);
+    let batch = h.disclose(&second, later);
+    let (cause, plan) = only_plan(&batch);
+    assert_eq!(cause, Cause::AdverseReduce);
+    assert_eq!(sell(&plan), (Purpose::Reduce, 22, None));
+    assert!(
+        pm_link(&batch)
+            .expect("pm link")
+            .market_fact_ids
+            .iter()
+            .any(|fact| fact.as_str() == "disclosure:dart_list_poll:20260921000999"),
+        "the second filing: {:?}",
+        batch.outputs
+    );
+    h.assert_tape();
+}
+
+/// FLOW-1018 §1-5: a third of a two-share lot is no share — the filing is recorded
+/// (`ADVERSE_REDUCE_QTY_ZERO`) and trimmed on, nothing sold, once.
+#[test]
+fn a_reduce_filing_of_a_lot_under_three_shares_records_only() {
+    let (mut h, lot) = filled(
+        &CANONICAL,
+        Open {
+            qty: 2,
+            ..Open::parity("REDUCE_TWO")
+        },
+    );
+    let at = h.at(0, "10:00:00");
+    let filing = polled_filings(
+        &h,
+        &lot,
+        at,
+        &[("20260921000888", "주요사항보고서(감자결정)")],
+    );
+    let records = |batch: &ManageBatch| -> Vec<String> {
+        batch
+            .outputs
+            .iter()
+            .filter_map(|output| match output {
+                ManageOutput::Recorded { code, .. } => Some(code.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let batch = h.disclose(&filing, at);
+    assert!(plans(&batch).is_empty(), "{:?}", batch.outputs);
+    assert_eq!(records(&batch), ["ADVERSE_REDUCE_QTY_ZERO"]);
+    let again = h.disclose(&filing, at + NS);
+    assert!(
+        plans(&again).is_empty() && records(&again).is_empty(),
+        "{:?}",
+        again.outputs
+    );
+    assert_eq!(h.state(&lot).qty(), shares(2));
+}
+
+/// FLOW-1018 §1-5: an existential filing (부도) beside a reduce filing on the same tick sells the
+/// whole lot — x1, ranked first — never a third.
+#[test]
+fn an_exit_filing_beside_a_reduce_filing_sells_the_whole_lot() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let filings = polled_filings(
+        &h,
+        &lot,
+        at,
+        &[
+            ("20260921000777", "부도발생"),
+            ("20260921000888", "주요사항보고서(유상증자결정)"),
+        ],
+    );
+    let (cause, plan) = only_plan(&h.disclose(&filings, at));
+    assert_eq!(cause, Cause::AdverseDisclosure);
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+}
+
 /// Review C X1: a lot that bought and has closed — here on a §7-1 ⑤ filing,
 /// which invalidates nothing — closes its candidate `LOT_CLOSED` (the
 /// runner's `close_candidate`). Before, the candidate stayed `ACTIVE` for
@@ -5445,6 +5611,162 @@ fn every_entry_gate_holds_an_add_and_a_protective_exit_is_never_held_by_them() {
     let (cause, plan) = only_plan(&breach);
     assert_eq!(cause, Cause::Rule(Rule::ProtectiveStop));
     assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+}
+
+/// [`pyramid_lot`]'s lot opened as a setup ladder's (`LadderOrigin::Setup`): `legs`
+/// (`(price, shares)`) planned under its entry, the plan's 1R the entry's 100 × (1,500 − 1,400)
+/// and each leg's shares down to the 1,400 stop. `arm` is a print of day 0 before the geometry —
+/// a leg rests once a print comes within 1 % above it — and the higher low's raise is then taken
+/// on [`RAISE_BAR`] as in [`pyramid_lot`] (a bar reads no print, so no leg under the raised stop is
+/// written off before the add's bar).
+fn pyramid_lot_with_legs(
+    tag: &'static str,
+    legs: &[(i64, i64)],
+    arm: Option<i64>,
+) -> (Harness, Lot, Option<String>) {
+    use stock_host::composition::manage::{LadderOrigin, PlannedRung, StarterPlan};
+    let mut h = Harness::new(&LADDER);
+    let mut risk: i64 = 100 * (1_500 - 1_400);
+    for (at, qty) in legs {
+        risk += qty * (at - 1_400);
+    }
+    let plan = StarterPlan {
+        budget_1r: Money::new(risk, 0).expect("1R"),
+        rungs: legs
+            .iter()
+            .enumerate()
+            .map(|(index, &(at, qty))| PlannedRung {
+                id: format!("leg{}", index + 2),
+                kind: stock_position::RungKind::Ladder,
+                price: price(at),
+                qty: shares(qty),
+            })
+            .collect(),
+        origin: LadderOrigin::Setup,
+    };
+    let open = Open {
+        structure_lo: Some(1_450),
+        ..Open::parity(tag)
+    };
+    let lot = h
+        .try_open_planned(&LADDER, open, Some(&plan))
+        .expect("open_entry");
+    h.fill_entry(&lot);
+    h.bars = ladder_bars();
+    open_gates(&mut h, INSTRUMENT);
+    let rested = arm.map(|last| {
+        let at = h.at(0, "10:05:00");
+        let batch = h.mark(INSTRUMENT, at, last);
+        let (_, _, plan) = plans(&batch)
+            .into_iter()
+            .find(|(_, _, plan)| plan.intents[0].side() == Side::Buy)
+            .unwrap_or_else(|| panic!("a leg rests: {:?}", batch.outputs));
+        plan.intents[0].intent_id().as_str().to_owned()
+    });
+    add_geometry(&mut h);
+    let raise = h.bar(7, 1, RAISE_BAR);
+    assert_eq!(rung(&raise), Some(Rule::StructureBreakeven));
+    assert_eq!(h.state(&lot).stop(), Some(price(1_502)));
+    (h, lot, rested)
+}
+
+/// The status of `lot`'s rung `id`.
+fn rung_status(h: &Harness, lot: &Lot, id: &str) -> stock_position::RungStatus {
+    h.state(lot)
+        .ladder()
+        .rungs()
+        .iter()
+        .find(|rung| rung.id().as_str() == id)
+        .unwrap_or_else(|| panic!("rung {id}"))
+        .status()
+}
+
+/// An armed add withdraws the plan first (ladder `pyramid_armed` p1, preservation map C.8
+/// `withdraw_plan`): a setup ladder's lot whose legs are still planned (1,480 × 50, 1,460 × 50 —
+/// no print came near them) asks the V4 add on the bar closing 1,542 over the 1,535 swing high.
+/// A planned leg holds no order, so the plan is not "open" (g19w passes): the legs are written off
+/// on that tick (`LADDER_DISCARD`, nothing released — a planned leg held no claim) and the add
+/// goes out on the same tick, ⌊0.5 × 100⌋ = 50 at the close.
+#[test]
+fn an_armed_add_writes_off_the_planned_legs_and_goes_on_the_same_tick() {
+    let (mut h, lot, _) = pyramid_lot_with_legs("PYR_PLAN", &[(1_480, 50), (1_460, 50)], None);
+    assert_eq!(
+        rung_status(&h, &lot, "leg2"),
+        stock_position::RungStatus::Planned
+    );
+    let add = h.bar(7, 2, ADD_BAR);
+    for leg in ["leg2", "leg3"] {
+        assert_eq!(
+            rung_status(&h, &lot, leg),
+            stock_position::RungStatus::Discarded,
+            "{leg}: {:?}",
+            add.outputs
+        );
+    }
+    let (cause, plan) = only_plan(&add);
+    assert_eq!(cause, Cause::Rule(Rule::Pyramid));
+    assert_eq!(order_of(&plan), (Side::Buy, 50, Some(1_542), Purpose::Add));
+    assert!(held(&add).is_empty(), "{:?}", add.outputs);
+    h.assert_tape();
+}
+
+/// The same with a leg resting (a print of 1,485 on day 0, within 1 % above leg2's 1,480): the
+/// plan is open, so the add's bar holds it `PLAN_WITHDRAWING` (g19w) and asks the resting leg to
+/// cancel (p2, `PYRAMID_WITHDRAWS_PLAN`), the planned leg3 written off (p1). The venue's cancel
+/// reaps the leg; the next bar closing over the swing high (1,544 — the higher low unused while
+/// the add was held) sends the add, 50 at its close.
+#[test]
+fn an_armed_add_waits_for_a_resting_leg_to_cancel() {
+    let (mut h, lot, leg) =
+        pyramid_lot_with_legs("PYR_LEG", &[(1_480, 50), (1_460, 50)], Some(1_485));
+    let leg = leg.expect("leg2 rests");
+    assert_eq!(
+        rung_status(&h, &lot, "leg2"),
+        stock_position::RungStatus::Working
+    );
+    let at = h.at(0, "10:05:01");
+    h.submit(&leg, at);
+
+    let add = h.bar(7, 2, ADD_BAR);
+    assert!(plans(&add).is_empty(), "held: {:?}", add.outputs);
+    assert_eq!(
+        held(&add)
+            .into_iter()
+            .map(|(_, cause, reason)| (cause, reason))
+            .collect::<Vec<_>>(),
+        vec![(Cause::Rule(Rule::Pyramid), HoldReason::PlanWithdrawing)]
+    );
+    assert_eq!(
+        cancels(&add),
+        vec![(leg.clone(), CancelReason::PyramidWithdrawsPlan)]
+    );
+    assert_eq!(
+        rung_status(&h, &lot, "leg3"),
+        stock_position::RungStatus::Discarded
+    );
+
+    let at = h.at(7, "09:40:00");
+    let facts = [
+        h.fact(&leg, OrderEvent::CancelRequested, at),
+        h.fact(
+            &leg,
+            OrderEvent::CancelAck {
+                cancelled_qty: shares(50),
+            },
+            at,
+        ),
+    ];
+    h.exec(&facts);
+    assert_eq!(
+        rung_status(&h, &lot, "leg2"),
+        stock_position::RungStatus::Reaped
+    );
+
+    let next = h.bar(7, 3, [1_542, 1_546, 1_541, 1_544]);
+    let (cause, plan) = only_plan(&next);
+    assert_eq!(cause, Cause::Rule(Rule::Pyramid));
+    assert_eq!(order_of(&plan), (Side::Buy, 50, Some(1_544), Purpose::Add));
+    h.assert_tape();
 }
 
 /// One add at a time (g19l): a person's add still working holds the structural add the higher

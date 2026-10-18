@@ -432,7 +432,6 @@ impl FeatureSubject for RequestCtx<'_> {
             session: None,
             anchors: SubjectAnchors {
                 first_fill_ns: self.lot.memory.first_fill_ns,
-                stop: self.lot.state.stop(),
                 avg_price: Some(self.lot.state.avg_price()),
                 decision_price: self.price,
                 ..SubjectAnchors::default()

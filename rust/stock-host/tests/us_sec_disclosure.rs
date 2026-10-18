@@ -805,13 +805,13 @@ fn a_us_8k_bankruptcy_in_the_lake_sells_the_held_lot_whole_from_its_admission() 
 }
 
 /// §4-1 약화 · §7-1c in the US: an 8-K item 3.02 (unregistered equity sale — 유증) of the held
-/// instrument freezes the lot's new legs under `sec_8k_events` and never exits it: the
-/// account's lots judged on it (`on_disclosure`) plan no sell and the lot keeps its shares. A
-/// 3.02 does not block
-/// new risk by itself; without a fetch receipt the A11 reading is unknown, which holds the adds
-/// as well.
+/// instrument freezes the lot's new legs under `sec_8k_events` and never exits it — and, as a KR
+/// 유증 (FLOW-1018 §1-5, KR/US one table), trims a third: the account's lots judged on it
+/// (`on_disclosure`) plan one `MARKET` reduce of ⌊100 / 3⌋ = 33, once per filing. A 3.02 does not
+/// block new risk by itself; without a fetch receipt the A11 reading is unknown, which holds the
+/// adds as well.
 #[test]
-fn a_us_8k_unregistered_equity_sale_freezes_the_held_lot_and_never_sells_it() {
+fn a_us_8k_unregistered_equity_sale_freezes_the_held_lot_and_trims_a_third() {
     const DILUTION: &str = "0000320193-26-000202";
     let accepted = et(FILED, "10:05:00");
     let fetched = accepted + 20 * NS;
@@ -841,13 +841,28 @@ fn a_us_8k_unregistered_equity_sale_freezes_the_held_lot_and_never_sells_it() {
     assert_eq!(hit.classification.category, "rights_issue");
     held.refresh(at, None);
     let batch = held.disclose(&filings, at);
+    let trims: Vec<(Cause, Purpose, i64)> = batch
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Plan { cause, plan, .. } => {
+                Some((*cause, plan.purpose, plan.intents[0].qty().raw()))
+            }
+            _ => None,
+        })
+        .collect();
     assert_eq!(
-        Held::plans(&batch),
-        0,
-        "a warn filing never sells the lot: {:?}",
+        trims,
+        [(Cause::AdverseReduce, Purpose::Reduce, SHARES / 3)],
+        "a third, never the lot: {:?}",
         batch.outputs
     );
-    assert_eq!(held.phase(), PositionPhase::Open);
+    assert_eq!(held.phase(), PositionPhase::Reducing);
+    assert_eq!(
+        Held::plans(&held.disclose(&filings, at + NS)),
+        0,
+        "once per filing"
+    );
     match disclosure::entry_gate(
         None,
         &filings,

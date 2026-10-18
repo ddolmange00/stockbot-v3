@@ -6,9 +6,11 @@
 //!   expectations were generated — passes;
 //! * every case of `tests/fixtures/contract/contract_cases.json` (an edit of one of those inputs and
 //!   what the Python said of it, written by `tests/fixtures/contract/gen_contract_cases.py`) gives the
-//!   same outcome: accepted, or refused — with the same message when the Python refusal was a
-//!   `CompanyAnalysisContractError` (a `ValueError` / `TypeError` from a nested `from_dict` is
-//!   compared as a refusal only).
+//!   same outcome: accepted, or refused with the same exception class (`check_class`; an
+//!   `AttributeError` / `KeyError` is a `TypeError` there) and — for a
+//!   `CompanyAnalysisContractError` or a `ValueError` — the same message (a `TypeError`'s own text
+//!   is not compared). The cases edit every section's rules and the nested receipts, at least one
+//!   document per rule.
 
 use std::path::{Path, PathBuf};
 
@@ -104,26 +106,35 @@ fn every_document_the_python_parsed_passes() {
 fn the_contract_refuses_what_the_python_refuses() {
     let golden = read(&fixtures().join("contract").join("contract_cases.json"));
     let cases = golden["cases"].as_array().expect("cases");
-    assert!(cases.len() >= 60, "fixture shrank: {} cases", cases.len());
+    assert!(cases.len() >= 900, "fixture shrank: {} cases", cases.len());
     let mut differences: Vec<String> = Vec::new();
     for case in cases {
         let name = case["name"].as_str().unwrap_or("?");
         let mut doc = input_of(case["base"].as_str().expect("base"));
         apply(&mut doc, case["edits"].as_array().expect("edits"));
-        let got = contract::check(&doc);
+        let got = contract::check_class(&doc);
         let refusal = &case["refusal"];
         match (refusal.is_null(), &got) {
             (true, Ok(())) => {}
-            (true, Err(why)) => {
-                differences.push(format!("{name}: Python accepts, Rust refused: {why}"))
-            }
+            (true, Err((class, why))) => differences.push(format!(
+                "{name}: Python accepts, Rust refused ({class}): {why}"
+            )),
             (false, Ok(())) => differences.push(format!(
                 "{name}: Python refused ({}), Rust accepted",
                 refusal["message"]
             )),
-            (false, Err(why)) => {
+            (false, Err((class, why))) => {
                 let message = refusal["message"].as_str().unwrap_or_default();
-                if refusal["type"] == "CompanyAnalysisContractError" && why != message {
+                let python = refusal["type"].as_str().unwrap_or_default();
+                let expected = match python {
+                    "AttributeError" | "KeyError" => "TypeError",
+                    other => other,
+                };
+                if *class != expected {
+                    differences.push(format!(
+                        "{name}: Python {python} '{message}', Rust {class} '{why}'"
+                    ));
+                } else if expected != "TypeError" && why != message {
                     differences.push(format!("{name}: Python '{message}', Rust '{why}'"));
                 }
             }

@@ -183,7 +183,8 @@ impl ComposeOrder {
                     Verb::SellProtective
                     | Verb::SellDiscretionary
                     | Verb::SellReduce
-                    | Verb::SellGuard => (&self.sells, "sell"),
+                    | Verb::SellGuard
+                    | Verb::SellPart => (&self.sells, "sell"),
                     Verb::RaiseStop => (&self.raises, "raise"),
                     Verb::AskAdd => (&self.adds, "add"),
                     _ => continue,
@@ -436,7 +437,11 @@ pub fn settle(
         for action in &row.actions {
             if matches!(
                 action.verb,
-                Verb::SellProtective | Verb::SellDiscretionary | Verb::SellReduce | Verb::SellGuard
+                Verb::SellProtective
+                    | Verb::SellDiscretionary
+                    | Verb::SellReduce
+                    | Verb::SellGuard
+                    | Verb::SellPart
             ) {
                 let rank = rank(&order.sells, &row.row, "sell")?;
                 sells.push((rank, row, action));
@@ -543,6 +548,7 @@ pub fn settle(
                 | Verb::SellDiscretionary
                 | Verb::SellReduce
                 | Verb::SellGuard
+                | Verb::SellPart
                 | Verb::RaiseStop => {}
                 Verb::AskAdd => {
                     if sell.is_none() {

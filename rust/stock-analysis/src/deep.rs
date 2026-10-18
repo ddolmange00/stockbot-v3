@@ -555,10 +555,46 @@ pub fn latest_in_bucket(
     market: &str,
     bucket: u32,
 ) -> Result<BTreeMap<String, DeepRow>> {
+    Ok(latest_in_bucket_at(lake, market, bucket)?.1)
+}
+
+/// [`latest_in_bucket`] and the committed generation its rows were read at (`None` = nothing
+/// committed in the bucket) — what a reader that keeps a summary of the bucket records as the
+/// summary's ground.
+pub fn latest_in_bucket_at(
+    lake: &Path,
+    market: &str,
+    bucket: u32,
+) -> Result<(Option<u64>, BTreeMap<String, DeepRow>)> {
     check_bucket(bucket)?;
+    let (generation, rows) = read_bucket(lake, market, bucket)?;
     let mut out = BTreeMap::new();
-    fold_latest(&mut out, read_bucket(lake, market, bucket)?.1);
-    Ok(out)
+    fold_latest(&mut out, rows);
+    Ok((generation, out))
+}
+
+/// The committed generation of bucket `bucket` of `market` (`None` = nothing committed): its
+/// `CURRENT` pointer, no row read.
+pub fn bucket_generation(lake: &Path, market: &str, bucket: u32) -> Result<Option<u64>> {
+    check_market(market)?;
+    check_bucket(bucket)?;
+    let dir = layout::partition_dir(lake, DEEP_SPEC.dataset, &deep_partition(market, bucket))?;
+    Ok(layout::read_current(&dir)?)
+}
+
+/// The rows of `latest` (one bucket's [`latest_in_bucket_at`]) that [`latest_of`] keeps for
+/// `symbols`, matched as [`get`] matches one — the same rows: [`latest_of`] filters a bucket's rows
+/// by instrument and folds them by instrument, and every row of one instrument passes the filter or
+/// none does.
+pub fn latest_matching(
+    latest: &BTreeMap<String, DeepRow>,
+    symbols: &[String],
+) -> BTreeMap<String, DeepRow> {
+    latest
+        .iter()
+        .filter(|(_, row)| symbols.iter().any(|symbol| same_symbol(row, symbol)))
+        .map(|(id, row)| (id.clone(), row.clone()))
+        .collect()
 }
 
 /// The current analysis of each of `symbols` (matched as [`get`] matches one), by instrument —
