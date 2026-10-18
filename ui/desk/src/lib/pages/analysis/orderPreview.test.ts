@@ -241,7 +241,7 @@ describe('주문 미리보기(ui.order_preview.v2 — 지정가만)', () => {
 
   it('서버 칸을 그대로 옮기고 빈 칸은 그 사유 문장', () => {
     const got = parseOrderPreview(envelope(data)).data;
-    expect(got.tick).toEqual({ size: '100', aligned: true, down: '70000', up: '70000' });
+    expect(got.tick).toEqual({ size: '100', aligned: true, down: '70000', up: '70000', prev: null, prev_blank_reason: null, next: null, next_blank_reason: null });
     expect(got.band).toBeNull();
     expect(got.band_blank_reason).toBe('직전 개장일 완료 일봉 없음');
     expect(got.fee?.amount).toBe('74');
@@ -256,7 +256,7 @@ describe('주문 미리보기(ui.order_preview.v2 — 지정가만)', () => {
     expect(trimDecimal('412.5800')).toBe('412.58');
     expect(trimDecimal('72100')).toBe('72100');
     expect(trimDecimal('1.0000')).toBe('1');
-    const base = { ticks_capped: false, needs_confirm: true, observed_at: null, confirm_at: { bp: 300, ticks: 10 } };
+    const base = { ticks_capped: false, needs_confirm: true, aggressive: null, note: null, observed_at: null, confirm_at: { bp: 300, ticks: 10 } };
     expect(deviationText({ ...base, bp: 350, ticks: 25, basis: 'BEST_ASK', quote: '70000' })).toBe('매도 1호가 70000보다 3.5% · 25틱 위');
     expect(deviationText({ ...base, bp: -350, ticks: 25, basis: 'BEST_ASK', quote: '70000' })).toBe('매도 1호가 70000보다 3.5% · 25틱 아래');
     // 매도는 양수 bp = 매수 1호가 아래(바로 체결 쪽).

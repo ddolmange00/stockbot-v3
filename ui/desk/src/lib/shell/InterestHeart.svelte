@@ -17,7 +17,7 @@
     il.data === null
       ? (il.note ?? '관심 목록 불러오는 중')
       : inList === null
-        ? `관심 목록 기록을 읽지 못해 있는지 모름 — ${il.data.ledger.blank_reason ?? ''}`
+        ? `관심 목록 기록을 읽지 못해 있는지 확인 못 함 — ${il.data.ledger.blank_reason ?? ''}`
         : item
           ? `관심 ${item.rank}번째${item.note ? ` · ${item.note}` : ''} — 누르면 뺌`
           : '관심에 넣기 — 알림 ④ 와 수집 대상에 들어감(주문 없음)',
