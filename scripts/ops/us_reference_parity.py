@@ -36,7 +36,9 @@ files; before each read Windows free memory must be ≥ 2.5 GB, else the run sto
    replay states the inputs' absence, not the source's quality.
 
 Verdict ``CLEAN`` only when every section passes (thresholds [U], the lead's to confirm):
-* master: no unexplained difference and no listing the directory calls a fund or BDC admitted;
+* master: no unexplained difference, no listing the directory calls a fund or BDC admitted, and the closed-end
+  fund signals (``sec_filers`` SIC 6726, ``sec_filings`` fund-only forms — lead D1) read: every exclusion is
+  counted by its signal (``closed_end_fund_excluded``);
 * sector: the SIC table is ``REVIEWED`` and a sector is known for ≥ :data:`SECTOR_MIN_COVERAGE` of the master;
 * cap: ≥ :data:`CAP_MIN_WITHIN` of the listings both sides know are within :data:`CAP_TOLERANCE`, the producer
   unknown for ≤ :data:`CAP_MAX_NEW_UNKNOWN` of those the screener knows;
@@ -250,13 +252,13 @@ def match_session(
 
 def master_section(
     old_doc: Mapping[str, Any], dictionary: Mapping[str, Any], cik_map: Mapping[str, int],
-    directory: Mapping[str, tuple[str, str]], live: o.Liveness, now: datetime,
+    directory: Mapping[str, tuple[str, str]], live: o.Liveness, now: datetime, funds: o.FundSignals,
 ) -> dict[str, Any]:
     listings = o.kis_listings_from_dictionary(dictionary)
     kis = {x.symbol: x for x in listings}
     listed = frozenset(kis)
     as_of = str(((dictionary.get("markets") or {}).get("US") or {}).get("as_of") or "").replace("-", "")
-    built = o.build_open_master(listings, source_date=as_of, fetched_at=now, cik_map=cik_map, live=live)
+    built = o.build_open_master(listings, source_date=as_of, fetched_at=now, cik_map=cik_map, live=live, funds=funds)
     new = {s["symbol"]: s for s in built.document["symbols"]}
     old = {s["symbol"]: s for s in old_doc.get("symbols") or []}
     causes: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -266,6 +268,8 @@ def master_section(
             cause = "ABSENT_FROM_KIS"
         elif item.security_type == "3":
             cause = "KIS_CLASSIFIES_ETP"
+        elif symbol in built.causes:  # D1: a closed-end fund or BDC, by its signal
+            cause = built.causes[symbol]
         else:
             kind = o.non_common_kind(symbol, item.name_en, venue=item.venue, listed=listed)
             if kind is None:
@@ -300,6 +304,14 @@ def master_section(
         len(v) for k, v in causes.items()
         if k.startswith("new_only:OLD_DIRECTORY_DESCRIPTOR:") and not k.endswith(":none")
     )
+    # D1 (lead 2026-10-18): closed-end funds and BDCs leave the stock universe; the SEC signals must
+    # have been read, or a fund they would name is still in.
+    fund_blockers = []
+    if not funds.filers_read:
+        fund_blockers.append(f"{o.CAUSE_CEF} signals: sec_filers.v1 not read (SIC {o.CEF_SIC})")
+    if not funds.filings_read:
+        fund_blockers.append(f"{o.CAUSE_CEF} signals: sec_filings.v1 not read ({'/'.join(o.CEF_FORMS)})")
+    excluded = Counter(cause.split(":", 1)[1] if ":" in cause else cause for cause in built.causes.values())
     return {
         "old": {"source": old_doc.get("source"), "filter_revision": old_doc.get("filter_revision"),
                 "source_date": old_doc.get("source_date"), "count": len(old)},
@@ -311,7 +323,10 @@ def master_section(
         "exchange_unexplained": unexplained,
         "unexplained": len(unexplained),
         "descriptor_admitted": admitted,
-        "passes": not unexplained and admitted == 0,
+        "closed_end_fund_excluded": {"count": sum(excluded.values()), "by_signal": dict(excluded.most_common()),
+                                     "sec_filers_read": funds.filers_read, "sec_filings_read": funds.filings_read},
+        "blockers": fund_blockers + ([f"{admitted} listings the directory names as funds are admitted"] if admitted else []),
+        "passes": not unexplained and admitted == 0 and not fund_blockers,
     }
 
 
@@ -620,7 +635,9 @@ def run(data_root: Path, config_root: Path, now: datetime) -> dict[str, Any]:
         guard("canonical bars")
         closes = o.kis_closes(canonical, now_ns)
         live = o.liveness(closes, cik_map)
-        report["master"] = master_section(old_doc, dictionary, cik_map, old_directory(universe_dir), live, now)
+        guard("sec_filers / sec_filings for the closed-end fund signals")
+        funds = o.fund_signals(analysis, now_ns)
+        report["master"] = master_section(old_doc, dictionary, cik_map, old_directory(universe_dir), live, now, funds)
 
         guard("sec_filers")
         filers = o.latest_filer_reads(analysis, now_ns)

@@ -122,7 +122,7 @@ def test_a_sector_is_the_filers_latest_read_by_the_cutoff_and_unknown_with_a_cau
         ("RITM.F", "RITHM CAPITAL CORP 8.75 SER F FIXED-RATE RST CUM PF STK", "NYSE", "preferred"),
         ("ELC", "ENTERGY LOUISIANA LLC 4.875% BDS 01/09/66 USD25", "NYSE", "debt"),
         ("GJS", "STRATS TR GOLDMAN SACHS GROUP SECS PRF 15/02/2033 2006-2 STR", "NYSE", "structured"),
-        ("BXSL", "BLACKSTONE SECD LENDING FD", "NYSE", "fund"),
+        ("BXSL", "BLACKSTONE SECD LENDING FD", "NYSE", "closed_end_fund"),
         ("NOVTU", "NOVANTA INC TANGIBLE EQUITY UNIT(01/11/2028)", "NASDAQ", "unit"),
         ("PRFX", "PRF TECHS LTD", "NASDAQ", None),
         ("PFBC", "PREFERRED BK LOS ANGELES CALIFORNIA", "NASDAQ", None),
@@ -364,3 +364,41 @@ def test_sec_withdrawals_are_the_latest_listing_end_filing_per_cik_accepted_by_t
     got = o.sec_withdrawals(tmp_path, _ns("2026-10-08T22:40:00"), date(2026, 8, 9))
     assert got == {"0001604778": o.Withdrawal("25-NSE", "a-1", "2026-10-06", _ns("2026-10-06T21:00:00"))}
     assert o.sec_withdrawals(tmp_path / "none", 0, date(2026, 1, 1)) is None
+
+
+def test_closed_end_funds_and_bdcs_leave_the_master_by_their_sec_signal(tmp_path: Path) -> None:
+    """Lead D1: SIC 6726 of the filer's latest read, or a filing only a registered closed-end fund or a BDC
+    files (N-2, N-54A, N-CSR ...), drops the listing with CLOSED_END_FUND_EXCLUDED and the signal."""
+    write_partition(tmp_path / "sec_filers" / "market=US" / "bucket=01", pa.table({
+        "market": ["US"] * 2, "cik": pa.array([1, 2], pa.int64()), "read_at_ns": pa.array([10, 10], pa.int64()),
+        "name": ["Ares Capital", "Apple"], "sic": ["6726", "3571"], "sic_description": ["x", "y"],
+        "tickers": [["ARCC"], ["AAPL"]], "exchanges": [["Nasdaq"], ["Nasdaq"]],
+    }))
+    write_partition(tmp_path / "sec_filings" / "market=US" / "bucket=03", pa.Table.from_pylist([
+        {"market": "US", "cik": 3, "accession": "p-1", "form": "N-2", "filing_date": _days("2026-03-02"),
+         "accepted_at_ns": 20, "first_seen_ns": 20},
+        {"market": "US", "cik": 2, "accession": "q-1", "form": "10-Q", "filing_date": _days("2026-08-01"),
+         "accepted_at_ns": 20, "first_seen_ns": 20},
+        {"market": "US", "cik": 4, "accession": "r-1", "form": "N-CSR", "filing_date": _days("2026-09-01"),
+         "accepted_at_ns": 99, "first_seen_ns": 99},  # after the cutoff
+    ], schema=pa.schema([("market", pa.string()), ("cik", pa.int64()), ("accession", pa.string()),
+                         ("form", pa.string()), ("filing_date", pa.date32()), ("accepted_at_ns", pa.int64()),
+                         ("first_seen_ns", pa.int64())])))
+    funds = o.fund_signals(tmp_path, 50)
+    assert (funds.filers_read, funds.filings_read) == (True, True)
+    assert funds.by_cik == {1: "SIC_6726", 3: "FORM_N-2"}
+    built = o.build_open_master(
+        [_listing("ARCC", "ARES CAPITAL CORP"), _listing("PSEC", "PROSPECT CAPITAL CORPORATION"),
+         _listing("AAPL", "APPLE INC"), _listing("BXSL", "BLACKSTONE SECD LENDING FD", venue="NYSE"),
+         _listing("LATE", "LATE CEF INC")],
+        source_date="20261017", fetched_at=datetime(2026, 10, 17, tzinfo=UTC),
+        cik_map={"ARCC": 1, "AAPL": 2, "PSEC": 3, "LATE": 4}, funds=funds,
+    )
+    assert [s["symbol"] for s in built.document["symbols"]] == ["AAPL", "LATE"]
+    assert built.causes == {"ARCC": "CLOSED_END_FUND_EXCLUDED:SIC_6726", "PSEC": "CLOSED_END_FUND_EXCLUDED:FORM_N-2",
+                            "BXSL": "CLOSED_END_FUND_EXCLUDED:KIS_NAME_FUND"}
+    counts = built.document["counts"]
+    assert counts["dropped_closed_end_fund"] == 3
+    assert (counts["closed_end_fund_sec_filers_read"], counts["closed_end_fund_sec_filings_read"]) == (1, 1)
+    unread = o.fund_signals(tmp_path / "none", 50)
+    assert (unread.filers_read, unread.filings_read, dict(unread.by_cik)) == (False, False, {})

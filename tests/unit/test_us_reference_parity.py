@@ -94,6 +94,12 @@ def data_root(tmp: Path, *, sec_facts: bool = True) -> Path:
         "sic": [v[2] for v in LISTINGS.values()], "sic_description": ["a", "b", "c"],
         "tickers": [[s] for s in LISTINGS], "exchanges": [["Nasdaq"]] * 3,
     }))
+    # The filings list read (the closed-end fund signals' forms; none of these files one).
+    write_partition(analysis / "sec_filings" / "market=US" / "bucket=00", pa.table({
+        "market": ["US"], "cik": pa.array([1], pa.int64()), "accession": ["q-1"], "form": ["10-Q"],
+        "filing_date": pa.array([_days("2026-08-01")], pa.date32()), "accepted_at_ns": pa.array([_ns("2026-08-01T20:00:00")], pa.int64()),
+        "first_seen_ns": pa.array([_ns("2026-10-01T00:00:00")], pa.int64()),
+    }))
     if sec_facts:
         write_partition(analysis / "sec_facts" / "market=US" / "bucket=00", pa.table({
             "instrument_id": list(LISTINGS), "cik": pa.array([v[1] for v in LISTINGS.values()], pa.int64()),
@@ -220,3 +226,28 @@ def test_the_delisting_section_shows_each_massive_close_against_the_allowed_evid
     closes = {c["ticker"]: (c["after_sec"], c["after_kis_now"]) for c in section["days"][0]["closes"]}
     assert closes == {"QRVO": ("SEC_FILING", "ABSENT"), "GONE": ("NO_SEC_FILING", "ABSENT")}
     assert section["totals"]["massive_closes_after_sec:SEC_FILING"] == 1
+
+
+def test_a_bdc_the_directory_names_is_excluded_by_its_sic_and_counted_by_the_master_check(tmp_path: Path) -> None:
+    root = data_root(tmp_path)
+    state = root / "state"
+    # ARCC: in KIS as a stock, in the directory as a closed-end fund; its filer's SIC is 6726.
+    dictionary = json.loads((state / "symbol_dictionary.json").read_text(encoding="utf-8"))
+    dictionary["markets"]["US"]["rows"]["ARCC"] = ["", "ARES CAPITAL CORP", "NASDAQ", "STOCK"]
+    (state / "symbol_dictionary.json").write_text(json.dumps(dictionary), encoding="utf-8")
+    cik = json.loads((state / "us_cik_map.json").read_text(encoding="utf-8"))
+    cik["map"]["ARCC"] = 1287750
+    (state / "us_cik_map.json").write_text(json.dumps(cik), encoding="utf-8")
+    listed = root / "us" / "observe" / "universe" / "nasdaqlisted.txt"
+    listed.write_text(listed.read_text(encoding="utf-8").replace(
+        "File Creation Time", "ARCC|Ares Capital Corporation - Closed End Fund|Q|N|N|100|N|N\nFile Creation Time"), encoding="utf-8")
+    write_partition(root / "lake" / "analysis" / "sec_filers" / "market=US" / "bucket=06", pa.table({
+        "market": ["US"], "cik": pa.array([1287750], pa.int64()), "read_at_ns": pa.array([_ns("2026-10-10T00:00:00")], pa.int64()),
+        "name": ["ARES CAPITAL CORP"], "sic": ["6726"], "sic_description": ["x"], "tickers": [["ARCC"]], "exchanges": [["Nasdaq"]],
+    }))
+    out = tmp_path / "parity.json"
+    assert parity.main(["--data-root", str(root), "--out", str(out), "--config-root", str(reviewed_config(tmp_path)), "--gate"], now=NOW) == 0
+    master = json.loads(out.read_text(encoding="utf-8"))["master"]
+    assert master["closed_end_fund_excluded"] == {"count": 1, "by_signal": {"SIC_6726": 1}, "sec_filers_read": True,
+                                                  "sec_filings_read": True}
+    assert master["descriptor_admitted"] == 0 and master["passes"]

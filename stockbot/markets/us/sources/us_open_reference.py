@@ -1041,6 +1041,17 @@ _KIND_RES: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 _FUND_RE = re.compile(r"\bFUNDS?\b|\bFD\b")
 
+#: A closed-end fund or BDC is not a stock of the universe (lead D1, 2026-10-18): dropped as
+#: ``dropped_closed_end_fund`` with the cause ``CLOSED_END_FUND_EXCLUDED:<signal>`` — a KIS name that
+#: says FUND (``KIS_NAME_FUND``; KIS's own type 3 already takes most listed funds as ETP), SEC SIC 6726
+#: of the filer's latest ``sec_filers`` read (``SIC_6726``), or a filing only a registered closed-end
+#: fund or a BDC files, in ``sec_filings`` (``FORM_<form>``: its registration N-2 and the BDC election
+#: N-54A, their amendments, a registered fund's N-CSR / N-CSRS shareholder reports and N-CEN census).
+CEF_KIND = "closed_end_fund"
+CAUSE_CEF = "CLOSED_END_FUND_EXCLUDED"
+CEF_SIC = "6726"
+CEF_FORMS = ("N-2", "N-2/A", "N-2ASR", "POS 8C", "N-54A", "N-54C", "N-CSR", "N-CSRS", "N-CEN")
+
 
 def non_common_kind(
     symbol: str, name: str, *, venue: str = "", listed: set[str] | frozenset[str] = frozenset()
@@ -1058,7 +1069,7 @@ def non_common_kind(
     if venue == "NASDAQ" and len(symbol) == 5 and symbol.isalpha() and symbol[-1] in _NASDAQ_FIFTH and symbol[:4] in listed:
         return _NASDAQ_FIFTH[symbol[-1]]
     if _FUND_RE.search(text):
-        return "fund"
+        return CEF_KIND
     equity_units = bool(_EQUITY_UNIT_RE.search(text))
     for kind, pattern in _KIND_RES:
         if depositary and kind not in ("warrant", "when_issued"):
@@ -1103,10 +1114,45 @@ def liveness(closes: Mapping[str, Mapping[str, Close]] | ClosePanel, sec_tickers
 
 @dataclass
 class OpenMaster:
-    """The KIS-built master: its document and every drop with the listing it dropped."""
+    """The KIS-built master: its document, every drop with the listing it dropped, and each closed-end
+    fund's cause (``CLOSED_END_FUND_EXCLUDED:<signal>``)."""
 
     document: dict[str, Any]
     dropped: dict[str, list[str]] = field(default_factory=dict)
+    causes: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class FundSignals:
+    """The SEC signals of a closed-end fund or BDC by CIK (:data:`CEF_SIC`, :data:`CEF_FORMS`), and
+    whether each dataset was read at all (unread = the signal is unknown, not absent)."""
+
+    by_cik: Mapping[int, str]
+    filers_read: bool
+    filings_read: bool
+
+    def of(self, symbols: Iterable[str], cik_of: Mapping[str, int]) -> dict[str, str]:
+        out = {}
+        for symbol in symbols:
+            cik = cik_of.get(symbol)
+            if cik is not None and cik in self.by_cik:
+                out[symbol] = self.by_cik[cik]
+        return out
+
+
+def fund_signals(analysis_root: Path, cutoff_ns: int) -> FundSignals:
+    """Each CIK's closed-end fund / BDC signal knowable at ``cutoff_ns``: SIC 6726 of its latest
+    ``sec_filers`` read, else its latest :data:`CEF_FORMS` filing in ``sec_filings``."""
+    filers_root = analysis_root / "sec_filers" / "market=US"
+    filers_read = any(partition_files(p) for p in _buckets(filers_root))
+    by_cik: dict[int, str] = {}
+    forms = _latest_forms(analysis_root, CEF_FORMS, cutoff_ns, None)
+    for key, filing in (forms or {}).items():
+        by_cik[int(key)] = f"FORM_{filing.form}"
+    for cik, read in latest_filer_reads(analysis_root, cutoff_ns).items():
+        if (read.sic or "").strip() == CEF_SIC:
+            by_cik[cik] = f"SIC_{CEF_SIC}"
+    return FundSignals(by_cik=by_cik, filers_read=filers_read, filings_read=forms is not None)
 
 
 def build_open_master(
@@ -1116,18 +1162,24 @@ def build_open_master(
     fetched_at: datetime,
     cik_map: Mapping[str, int] | None = None,
     live: Liveness | None = None,
+    funds: FundSignals | None = None,
 ) -> OpenMaster:
     """``us_universe_master.v1`` from the KIS masters (same keys as ``nasdaq_universe``'s — the
-    readers in Rust refuse unknown keys): security type 2, :func:`non_common_kind` dropped, then
-    with ``live`` the stale and unverified listings (:class:`Liveness`), each counted. ``name`` =
+    readers in Rust refuse unknown keys): security type 2, :func:`non_common_kind` dropped, the
+    closed-end funds and BDCs (``funds``' SEC signals, the KIS name — :data:`CAUSE_CEF`), then with
+    ``live`` the stale and unverified listings (:class:`Liveness`), each counted; ``counts`` states
+    whether the SEC signals were read (``closed_end_fund_sec_filers_read`` /
+    ``closed_end_fund_sec_filings_read``, 0 = not — a fund they would name is still in). ``name`` =
     the KIS English name (the directory's ``Security Name`` is not reproduced); the exchange = the
     KIS venue file."""
     counts: dict[str, int] = defaultdict(int)
     dropped: dict[str, list[str]] = defaultdict(list)
+    causes: dict[str, str] = {}
     kept: list[KisListing] = []
     seen: set[str] = set()
     items = sorted(listings, key=lambda x: x.symbol)
     listed = frozenset(x.symbol for x in items)
+    sec_fund = funds.of(listed, cik_lookup(cik_map or {}, listed)) if funds is not None else {}
     for item in items:
         counts["raw"] += 1
         if item.security_type != "2":
@@ -1137,6 +1189,11 @@ def build_open_master(
             counts["dropped_duplicate"] += 1
             continue
         kind = non_common_kind(item.symbol, item.name_en, venue=item.venue, listed=listed)
+        if kind == CEF_KIND:
+            causes[item.symbol] = f"{CAUSE_CEF}:KIS_NAME_FUND"
+        elif kind is None and item.symbol in sec_fund:
+            kind = CEF_KIND
+            causes[item.symbol] = f"{CAUSE_CEF}:{sec_fund[item.symbol]}"
         if kind is None and live is not None:
             kind = live.verdict(item.symbol)
         if kind is not None:
@@ -1146,6 +1203,8 @@ def build_open_master(
         seen.add(item.symbol)
         kept.append(item)
     counts["kept"] = len(kept)
+    counts["closed_end_fund_sec_filers_read"] = int(bool(funds and funds.filers_read))
+    counts["closed_end_fund_sec_filings_read"] = int(bool(funds and funds.filings_read))
     if cik_map is not None:
         counts["with_cik"] = sum(1 for k in kept if cik_map.get(k.symbol.replace(".", "-")) is not None)
     matched = sum(1 for k in kept if k.name_ko)
@@ -1173,7 +1232,7 @@ def build_open_master(
             for k in kept
         ],
     }
-    return OpenMaster(document=document, dropped={k: sorted(v) for k, v in dropped.items()})
+    return OpenMaster(document=document, dropped={k: sorted(v) for k, v in dropped.items()}, causes=causes)
 
 
 def build_open_etp_master(listings: Iterable[KisListing], *, source_date: str, fetched_at: datetime) -> dict[str, Any]:
@@ -1285,6 +1344,15 @@ def sec_withdrawals(analysis_root: Path, judged_at_ns: int, since: date) -> dict
     """``stock_migrate::us_daily::sec_withdrawals`` in Python (the parity reads what P4 reads): each CIK's
     (10 digits) latest withdrawal filing in ``sec_filings.v1`` accepted (else first seen) by
     ``judged_at_ns`` and filed on or after ``since``; ``None`` when no bucket is committed."""
+    return _latest_forms(analysis_root, WITHDRAWAL_FORMS, judged_at_ns, since)
+
+
+def _latest_forms(
+    analysis_root: Path, forms: Sequence[str], judged_at_ns: int, since: date | None
+) -> dict[str, Withdrawal] | None:
+    """Each CIK's (10 digits) latest filing of ``forms`` in ``sec_filings.v1`` knowable by
+    ``judged_at_ns`` (accepted, else first seen) and filed on or after ``since`` (``None`` = any day
+    the list holds); ``None`` when no bucket is committed."""
     import pyarrow.compute as pc
 
     out: dict[str, Withdrawal] = {}
@@ -1294,12 +1362,12 @@ def sec_withdrawals(analysis_root: Path, judged_at_ns: int, since: date) -> dict
         if table is None:
             continue
         read_any = True
-        rows = table.filter(pc.is_in(table["form"], value_set=_pa_strings(list(WITHDRAWAL_FORMS)))).to_pydict()
+        rows = table.filter(pc.is_in(table["form"], value_set=_pa_strings(list(forms)))).to_pydict()
         for i, cik in enumerate(rows["cik"]):
             accepted = rows["accepted_at_ns"][i]
             knowable = int(accepted if accepted is not None else rows["first_seen_ns"][i])
             filed = _date32(rows["filing_date"][i]) or ""
-            if knowable > judged_at_ns or filed < since.isoformat():
+            if knowable > judged_at_ns or (since is not None and filed < since.isoformat()):
                 continue
             key = f"{int(cik):010d}"
             found = Withdrawal(rows["form"][i], rows["accession"][i], filed, knowable)
@@ -1322,6 +1390,7 @@ def cik_lookup(cik_map: Mapping[str, Any], symbols: Iterable[str]) -> dict[str, 
 
 
 __all__ = [
+    "CAUSE_CEF",
     "OPEN_CACHE_FILE",
     "SRC_CAP",
     "SRC_SECTOR",
@@ -1331,6 +1400,7 @@ __all__ = [
     "Close",
     "ClosePanel",
     "FilerRead",
+    "FundSignals",
     "KisListing",
     "Liveness",
     "OpenMaster",
@@ -1347,6 +1417,7 @@ __all__ = [
     "cap_readings",
     "cap_reference_rows",
     "cik_lookup",
+    "fund_signals",
     "identity_source",
     "is_depositary",
     "kis_closes",

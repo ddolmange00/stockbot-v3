@@ -192,8 +192,10 @@ def _refresh_us_kis(deps: Deps, data_root: Path, now: datetime, log: Callable[[s
         raise ValueError("us_cik_map.json 없음 — SEC 티커 없이는 상장 확인(unverified) 규칙을 적용할 수 없다")
     now_ns = int(now.timestamp() * 1_000_000_000)
     live = uo.liveness(uo.kis_closes(data_root / "lake" / "canonical", now_ns), cik_map)
+    funds = uo.fund_signals(data_root / "lake" / "analysis", now_ns)  # D1: closed-end funds and BDCs out
     source_date = rd.local_date("US", now).replace("-", "")
-    built = uo.build_open_master(listings, source_date=source_date, fetched_at=now, cik_map=cik_map, live=live)
+    built = uo.build_open_master(listings, source_date=source_date, fetched_at=now, cik_map=cik_map, live=live,
+                                 funds=funds)
     write_json(state / "us_universe_master.json", built.document)
     log(f"미장 검색 마스터(KIS) {len(built.document['symbols'])} 종목 · {built.document['counts']}")
     etp = uo.build_open_etp_master(listings, source_date=source_date, fetched_at=now)
