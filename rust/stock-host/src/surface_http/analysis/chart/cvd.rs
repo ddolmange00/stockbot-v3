@@ -221,14 +221,28 @@ fn wire(bars: &[BarCvd], restart: &[bool], from: usize, period: &'static str) ->
     })
 }
 
+/// One run of served bars `from..=to` that are the same thing: `basis` and `resolution`; `cause`
+/// = the closed code of its note; `blank_reason` = why the bars have no value, or
+/// `measured_blank_reason` = why approximate bars are not measured.
 fn span(from: usize, to: usize, bar: &BarCvd) -> Value {
-    json!({
+    let mut value = json!({
         "from": from,
         "to": to,
         "basis": bar.basis,
         "resolution": bar.resolution,
-        "note": bar.note.as_ref().map(|n| json!({"code": n.code, "reason": n.reason})),
-    })
+    });
+    if let Some(note) = &bar.note {
+        value["cause"] = json!(note.code);
+        let key = if bar.delta.is_none() {
+            "blank_reason"
+        } else {
+            "measured_blank_reason"
+        };
+        value[key] = note.reason.clone();
+    } else if bar.delta.is_none() {
+        value["blank_reason"] = blank::not_applicable("이 봉의 델타 없음");
+    }
+    value
 }
 
 // ── intraday ────────────────────────────────────────────────────────────────
@@ -971,7 +985,8 @@ mod tests {
         assert_eq!(value["basis"], json!(["APPROX", "MEASURED", null]));
         let spans = value["spans"].as_array().unwrap();
         assert_eq!(spans.len(), 3);
-        assert_eq!(spans[2]["note"]["code"], "BEFORE_PRICE_BASIS_CUT");
+        assert_eq!(spans[2]["cause"], "BEFORE_PRICE_BASIS_CUT");
+        assert_eq!(blank::reasonless_nulls(&value), Vec::<String>::new());
         assert_eq!(
             value["counts"],
             json!({"measured": 1, "approx": 1, "blank": 1})
