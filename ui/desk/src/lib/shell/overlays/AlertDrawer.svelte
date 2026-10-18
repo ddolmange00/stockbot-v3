@@ -64,7 +64,26 @@
 
   function who(row: AlertRow): string {
     const parts = [row.name, row.symbol].filter((v): v is string => v !== null);
-    return parts.length ? parts.join(' ') : (row.instrument_id ?? row.state);
+    return parts.length ? parts.join(' ') : `종목 기호 없음 — ${reasonText(row.why.symbol ?? null)}`;
+  }
+
+  /** 원인 코드의 사전 — 후보 탈락 = 후보 종료 사유, 시나리오 개정 = 플레이북, 그 밖 = 관리 원인(사유 레지스트리). */
+  function causeDomain(row: AlertRow): 'terminal' | 'playbook' | 'alertCause' {
+    if (row.kind === 'CANDIDATE_DROPPED') return 'terminal';
+    if (row.kind === 'SCENARIO_REVISED') return 'playbook';
+    return 'alertCause';
+  }
+
+  /** 줄의 근거(툴팁만) — 시각 근거 · 계좌 · 원천 · 러너 원문. 화면 줄에는 원 id · 코드를 싣지 않는다. */
+  function evidence(row: AlertRow): string {
+    return [
+      say('alertAtBasis', row.at_basis),
+      row.account_id ? `계좌 ${row.account_id}` : null,
+      `원천 ${row.source.kind} ${row.source.id}`,
+      row.detail ? `러너 기록 ${row.detail}` : null,
+    ]
+      .filter((v): v is string => v !== null)
+      .join(' · ');
   }
 
   function inTier(tier: AlertTier): AlertGroup[] {
@@ -108,13 +127,17 @@
       <ul>
         {#each requests.items as r, i (`${r.id ?? '#'}:${i}`)}
           <li class="row">
-            <button type="button" class="hit" onclick={() => overlays.open('drawer', { type: 'caution', focus: 'requests' })}>
+            <button
+              type="button"
+              class="hit"
+              onclick={() => overlays.open('drawer', { type: 'caution', focus: 'requests' })}
+              use:tip={r.id ? `원 코드 ${r.id}` : null}
+            >
               <span class="t">
                 {#if r.severity}<span class="sev"><Term domain="severity" code={r.severity} /></span>{/if}
                 <span>{r.title ?? `제목 없음 — ${reasonText(requests.blank_reason)}`}</span>
                 {#if r.since}<span class="at tnum">{kstStamp(r.since, now.ms)} 부터</span>{/if}
               </span>
-              <span class="d mono">{r.id ?? 'id 없음'}</span>
             </button>
           </li>
         {/each}
@@ -158,7 +181,7 @@
           {TIER_MARK[t]} {say('alertTier', t)}
           <span class="n">{list.length}</span>
           {#if (t === 'CANDIDATE' || t === 'INTEREST') && muteGap}
-            <span class="mute" use:tip={muteGap.reason}>끄기 · C11 — T2.6 병합 뒤</span>
+            <span class="mute" use:tip={`${muteGap.reason} · 근거 ${muteGap.owed_by} · 코드 ${muteGap.code}`}>종목별 끄기 아직 없음</span>
           {/if}
         </h3>
         {#if list.length}
@@ -166,18 +189,18 @@
             {#each list as g (g.key)}
               {@const head = g.members[0]}
               <li class="row">
-                <button type="button" class="hit" disabled={head.link.id === null} onclick={(ev) => go(head, ev)}>
+                <button type="button" class="hit" disabled={head.link.id === null} onclick={(ev) => go(head, ev)} use:tip={evidence(head)}>
                   <span class="t">
                     <span class="kind"><Term domain="alertKind" code={g.kind} /></span>
                     <span class="who">{who(head)}</span>
                     <span class="mk">{g.market === 'KR' ? '국장' : '미장'}</span>
                     {#if g.count > 1}<span class="fold tnum">×{g.count}</span>{/if}
-                    <span class="at tnum" use:tip={say('alertAtBasis', head.at_basis)}>{when(g.last_at, head.why.at)}</span>
+                    <span class="at tnum">{when(g.last_at, head.why.at)}</span>
                   </span>
                   <span class="d">
                     {head.text}
-                    {#if head.cause}· <Term domain={t === 'CANDIDATE' ? 'terminal' : 'alertCause'} code={head.cause} />{/if}
-                    {#if head.account_id}· <span class="mono">{head.account_id}</span>{/if}
+                    {#if head.strategy}· <Term domain="strategy" code={head.strategy} />{/if}
+                    {#if head.cause}· <Term domain={causeDomain(head)} code={head.cause} />{/if}
                   </span>
                 </button>
                 {#if g.count > 1}
@@ -188,7 +211,7 @@
                     <ul class="members">
                       {#each g.members as m (m.key)}
                         <li>
-                          <button type="button" class="hit sub" disabled={m.link.id === null} onclick={(ev) => go(m, ev)}>
+                          <button type="button" class="hit sub" disabled={m.link.id === null} onclick={(ev) => go(m, ev)} use:tip={evidence(m)}>
                             <span class="at tnum">{when(m.at, m.why.at)}</span>
                             <span class="d">{m.text}</span>
                           </button>
@@ -211,9 +234,8 @@
         <h3>아직 없는 알림</h3>
         <ul>
           {#each gaps as g (g.code)}
-            <li class="row">
-              <span class="t"><Term domain="alertGap" code={g.code} /><span class="mk">{g.markets.map((m) => (m === 'KR' ? '국장' : '미장')).join(' · ')}</span></span>
-              <span class="d">{g.reason}</span>
+            <li class="row" use:tip={`근거 ${g.owed_by} · 코드 ${g.code}`}>
+              <span class="t">{g.reason}<span class="mk">{g.markets.map((m) => (m === 'KR' ? '국장' : '미장')).join(' · ')}</span></span>
             </li>
           {/each}
         </ul>
@@ -361,11 +383,6 @@
     font-size: var(--fs-13);
     color: var(--ink2);
     overflow-wrap: anywhere;
-  }
-
-  .mono {
-    font-family: var(--f-mono);
-    font-size: 0.92em;
   }
 
   .more {

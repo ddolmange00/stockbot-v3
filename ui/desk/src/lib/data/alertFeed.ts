@@ -62,6 +62,10 @@ export interface AlertRow {
   observed_at: string | null;
   text: string;
   cause: string | null;
+  /** 후보 줄의 러너 전략(화면은 용어집 이름으로). */
+  strategy: string | null;
+  /** 러너가 남긴 원문(근거 — 툴팁에만, 줄 글이 아님). */
+  detail: string | null;
   source: { kind: string; id: string };
   link: { drawer: AlertDrawer; id: string | null };
   /** 칸 → 서버 사유(값이 없는 칸만). */
@@ -99,7 +103,10 @@ export interface AlertSource {
 export interface AlertGap {
   field: string;
   code: string;
+  /** 화면 문장(무엇이 없고 무엇이 생기면 켜지는지 — 개발 참조 없음). */
   reason: string;
+  /** 개발 참조(트랙 · 규칙) — 툴팁 근거에만. */
+  owed_by: string;
 }
 
 export interface AlertFeedData {
@@ -149,6 +156,8 @@ function row(value: unknown, path: string): AlertRow {
     observed_at: timeOrNull(has(o, 'observed_at', path), `${path}.observed_at`),
     text: str(has(o, 'text', path), `${path}.text`),
     cause: strOrNull(has(o, 'cause', path), `${path}.cause`),
+    strategy: strOrNull(has(o, 'strategy', path), `${path}.strategy`),
+    detail: strOrNull(has(o, 'detail', path), `${path}.detail`),
     source: { kind: str(has(source, 'kind', path), `${path}.source.kind`), id: str(has(source, 'id', path), `${path}.source.id`) },
     link: {
       drawer: oneOf(has(link, 'drawer', `${path}.link`), `${path}.link.drawer`, ALERT_DRAWERS),
@@ -207,7 +216,12 @@ export function parseAlertFeed(raw: unknown): AlertFeedEnvelope {
       }),
       gaps: list(has(o, 'gaps', path), `${path}.gaps`, (v, p) => {
         const g = obj(v, p);
-        return { field: str(has(g, 'field', p), `${p}.field`), code: str(has(g, 'code', p), `${p}.code`), reason: str(has(g, 'reason', p), `${p}.reason`) };
+        return {
+          field: str(has(g, 'field', p), `${p}.field`),
+          code: str(has(g, 'code', p), `${p}.code`),
+          reason: str(has(g, 'reason', p), `${p}.reason`),
+          owed_by: str(has(g, 'owed_by', p), `${p}.owed_by`),
+        };
       }),
       row_defects: list(has(o, 'row_defects', path), `${path}.row_defects`, (v, p) => {
         const r = obj(v, p);

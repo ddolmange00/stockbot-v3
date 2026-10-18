@@ -55,6 +55,9 @@
 //!   for an interest symbol before C10).
 //! * US earnings D-1 — no US earnings calendar producer (the holding-events axis' own cause).
 //!
+//! Each gap is `{field, code, reason, owed_by}`: `reason` is the owner's sentence (what is missing
+//! and what turns it on, no track names), `owed_by` the development reference for the tooltip.
+//!
 //! The owner requests (`owner_requests.v1`) and the system annunciator are not rows here: the desk
 //! draws them from `ui.safety.v1`, their one reader.
 //!
@@ -73,7 +76,10 @@ use stock_data::calendar::{local_datetime, market_tz};
 
 use super::display::HEARTBEAT_STALE_AFTER_NS;
 use super::read::{self, InstrumentMap};
-use super::{Answer, NANOS_PER_MICRO, at_ns, check_market, local_date, market_id, named, open_all};
+use super::{
+    Answer, NANOS_PER_MICRO, RuntimeConfig, at_ns, check_market, local_date, market_id, named,
+    open_all,
+};
 use crate::runner_observations::{self, Observation};
 use crate::surface_http::blank;
 use crate::surface_http::briefing::NameIndex;
@@ -292,6 +298,10 @@ struct Row {
     source: &'static str,
     source_id: String,
     link: Link,
+    /// The runner strategy a candidate row is about (the desk names it).
+    strategy: Option<String>,
+    /// The runner's own words kept beside the sentence (shown as evidence, not as the line).
+    detail: Option<String>,
 }
 
 impl Row {
@@ -363,7 +373,10 @@ fn revision_of(detail: &str) -> Option<&str> {
 /// A numeric label of a tape item (`item_json.numeric[]`), as a plain decimal.
 fn numeric_label(item: &Value, label: &str) -> Option<String> {
     item["numeric"].as_array()?.iter().find_map(|n| {
-        (n["label"].as_str()? == label).then(|| plain(n["raw"].as_i64()?, n["scale"].as_i64()?))
+        if n["label"].as_str()? != label {
+            return None;
+        }
+        Some(plain(n["raw"].as_i64()?, n["scale"].as_i64()?))
     })
 }
 
@@ -519,14 +532,17 @@ fn runner_rows(
     let tx = runtime.unchecked_transaction()?;
     let heartbeat = read::heartbeat(&tx)?;
     let serving = match &heartbeat {
-        None => Some("runtime_heartbeat 행 없음 — Shadow 러너가 이 폴더에서 기동된 적 없음 · 새 사건이 생기지 않음".to_string()),
+        None => Some(
+            "러너 가동 신호가 없음 — 이 폴더에서 러너가 기동된 적 없음 · 새 사건이 생기지 않음"
+                .to_string(),
+        ),
         Some(h) if now_ns.saturating_sub(h.sent_at_ns) > HEARTBEAT_STALE_AFTER_NS => Some(format!(
-            "러너 heartbeat 가 {} 이후 멈춤 — 러너 미가동, 그 뒤로 새 사건이 생기지 않음(지난 사건은 아래에 그대로)",
+            "러너 가동 신호가 {} 이후 멈춤 — 러너 미가동, 그 뒤로 새 사건이 생기지 않음(지난 사건은 아래에 그대로)",
             super::at_text(h.sent_at_ns)
         )),
-        Some(h) if h.phase == "STOPPED" => Some(
-            "러너가 STOPPED 단계를 게시함 — 러너 미가동, 새 사건이 생기지 않음".to_string(),
-        ),
+        Some(h) if h.phase == "STOPPED" => {
+            Some("러너가 정지 단계를 알림 — 러너 미가동, 새 사건이 생기지 않음".to_string())
+        }
         Some(_) => None,
     };
     out.lines.push(source_line(
@@ -571,7 +587,7 @@ fn runner_rows(
             "execution_orders",
             "UNREADABLE",
             Some(format!(
-                "{} 를 열지 못함 — 보호 매도·체결 알림 없음(아래 envelope 의 execution_db 사유)",
+                "주문 · 체결 원장({})을 열지 못함 — 보호 매도 · 체결 알림 없음",
                 read::EXECUTION_DB
             )),
         )),
@@ -641,6 +657,8 @@ fn runner_rows(
                     source_id: order.order_id.clone(),
                     link: position_of(&order.account_id, lot)
                         .map_or(Link::Symbol, |(id, _)| Link::Position(id.clone())),
+                    strategy: None,
+                    detail: None,
                 });
             }
             for (fill_id, order_id, qty, price, occurred, ingested) in &fills {
@@ -685,6 +703,8 @@ fn runner_rows(
                     source_id: fill_id.clone(),
                     link: position_of(&order.account_id, lot)
                         .map_or(Link::Symbol, |(id, _)| Link::Position(id.clone())),
+                    strategy: None,
+                    detail: None,
                 });
             }
             out.lines.push(source_line("execution_orders", "OK", None));
@@ -755,6 +775,8 @@ fn runner_rows(
             source: "runtime.sqlite decision_tape_link",
             source_id: item_id.clone(),
             link: Link::Position(position_id.clone()),
+            strategy: None,
+            detail: None,
         });
     }
 
@@ -795,6 +817,8 @@ fn runner_rows(
                 source: "runtime.sqlite execution_lot_actions",
                 source_id: format!("{action_id}#{revision}"),
                 link: Link::Symbol,
+                strategy: None,
+                detail: None,
             });
         }
     }
@@ -854,11 +878,13 @@ fn candidate_rows(
             at_ns: at,
             at_basis: AT_CANDIDATE_DECISION,
             observed_ns: None,
-            text: format!("진입 무장 — 조건이 맞아 방아쇠만 남음 · 전략 {strategy}"),
+            text: "진입 무장 — 조건이 맞아 방아쇠만 남음".to_string(),
             cause: None,
             source: "runtime.sqlite decision_tape_link",
             source_id: item_id.clone(),
             link: Link::Candidate(candidate.to_string()),
+            strategy: Some(strategy),
+            detail: None,
         });
     }
     let mut stmt = tx.prepare(
@@ -890,11 +916,13 @@ fn candidate_rows(
             at_ns: ended,
             at_basis: AT_CANDIDATE_CLOSED,
             observed_ns: None,
-            text: format!("후보 탈락 · 전략 {strategy}"),
+            text: "후보 탈락".to_string(),
             cause: Some(reason),
             source: "runtime.sqlite candidate_record",
             source_id: candidate.clone(),
             link: Link::Candidate(candidate),
+            strategy: Some(strategy),
+            detail: None,
         });
     }
     Ok(())
@@ -1244,6 +1272,8 @@ fn filing_rows(
         },
         source_id: state,
         link: Link::Symbol,
+        strategy: None,
+        detail: None,
     };
     let line = match market {
         "KR" => match kr_filings(&analysis, since, now) {
@@ -1379,20 +1409,15 @@ fn filing_rows(
 /// ② `EARNINGS_D1` from the holding-events read's earnings axis (KR `basis = pattern` rows whose
 /// date is tomorrow or today, market-local), the `sources` line, and the US gap's cause.
 fn earnings_rows(
-    store: &Store,
+    config: &RuntimeConfig,
     names: &NameIndex,
+    root: &Path,
     market: &str,
     now_us: i64,
     now_ns: i64,
 ) -> (Vec<Row>, Value, Option<String>) {
     let mut rows = Vec::new();
-    let read = super::holding_events::holding_events(
-        store.runtime_config(),
-        names,
-        store.instrument().root(),
-        Some(market),
-        now_us,
-    );
+    let read = super::holding_events::holding_events(config, names, root, Some(market), now_us);
     let data = match read {
         Ok((data, _)) => data,
         Err(refused) => {
@@ -1414,7 +1439,11 @@ fn earnings_rows(
     if market == "US" {
         return (
             rows,
-            source_line("earnings_calendar", "NOT_APPLICABLE", reason.clone()),
+            source_line(
+                "earnings_calendar",
+                "NOT_APPLICABLE",
+                Some("미장 실적 발표 일정을 받아 오는 곳이 아직 없음".to_string()),
+            ),
             Some(reason.unwrap_or_else(|| "미장 실적 발표 일정 생산자 없음".to_string())),
         );
     }
@@ -1461,6 +1490,8 @@ fn earnings_rows(
                 source: "data/state kr_earnings_calendar",
                 source_id: format!("{symbol}@{date}"),
                 link: Link::Symbol,
+                strategy: None,
+                detail: None,
             });
         }
     }
@@ -1479,22 +1510,51 @@ fn earnings_rows(
 
 /// What the feed does not carry yet, and who owes it.
 fn gaps(market: &str, us_earnings: Option<String>) -> Vec<Value> {
+    // `reason` is what the owner reads on screen (plain words: what is missing, what turns it
+    // on); `owed_by` is the development reference — the track and the rule — shown only as
+    // evidence in the tooltip with the code.
+    let gap = |field: &str, code: &str, reason: &str, owed_by: &str| json!({"field": field, "code": code, "reason": reason, "owed_by": owed_by});
     let mut out = vec![
-        json!({"field": "NEAR_STOP", "code": "NEAR_STOP_T2_5",
-               "reason": "① 손절선 근처 — 거리는 T2.5 의 보호 지정가 전환 거리와 같은 값이어야 함(같은 값 두 곳 금지), T2.5 병합 뒤"}),
-        json!({"field": "mute", "code": "MUTE_C11_T2_6",
-               "reason": "종목 × 단계 끄기(③④) — 비매매 명령 C11, 명령 원장(T2.6) 병합 뒤"}),
-        json!({"field": "NEWS_BURST", "code": "NEWS_BURST_RULE",
-               "reason": "④ 뉴스 급증 — 급증 판정 규칙(문턱)이 선언되지 않음"}),
-        json!({"field": "PRICE_LEVEL", "code": "PRICE_LEVEL_C10",
-               "reason": "④ 가격 레벨 도달(완료봉) — 관심 종목의 레벨을 정하는 계약 없음(관심 목록 C10 · T3.7 뒤)"}),
-        json!({"field": "candidate_lists", "code": "CANDIDATE_LISTS_T1_3",
-               "reason": "③ 후보·워치 전이는 지금 러너 후보 기록에서 읽음 — T1.3 등록부(runner_candidate_lists.v1) 병합 뒤 그 전이로 바꿈"}),
+        gap(
+            "NEAR_STOP",
+            "NEAR_STOP_T2_5",
+            "손절선 근처 알림 — 보호 매도로 바꾸는 거리가 정해지면 켜짐",
+            "T2.5 보호 지정가 전환 거리 · 같은 값 두 곳 금지(DESK-1018 §6.1)",
+        ),
+        gap(
+            "mute",
+            "MUTE_C11_T2_6",
+            "종목별 끄기 — 끄기 명령을 기록할 자리가 생기면 켜짐(후보 · 관심 종목만, 보유 알림은 끌 수 없음)",
+            "C11 비매매 명령 ALERT_MUTE · ALERT_UNMUTE — 사람 명령 원장(human.sqlite)의 적용 경로 결정 대기",
+        ),
+        gap(
+            "NEWS_BURST",
+            "NEWS_BURST_RULE",
+            "뉴스 급증 알림 — 급증으로 볼 기준이 아직 없음",
+            "급증 판정 문턱 [U] 미선언(DESK-1018 §6.1 에 값 없음)",
+        ),
+        gap(
+            "PRICE_LEVEL",
+            "PRICE_LEVEL_C10",
+            "가격 레벨 알림 — 관심 목록이 생기면 켜짐",
+            "C10 관심 목록 · T3.7 — 관심 종목의 레벨 계약, 완료봉 확인",
+        ),
+        gap(
+            "candidate_lists",
+            "CANDIDATE_LISTS_T1_3",
+            "후보 · 워치 변화 — 지금은 러너 후보 기록으로 알림, 세 목록이 생기면 그 변화로",
+            "T1.3 등록부 runner_candidate_lists.v1 병합 뒤 candidate_rows 교체",
+        ),
     ];
     if market == "US"
         && let Some(why) = us_earnings
     {
-        out.push(json!({"field": "EARNINGS_D1", "code": "US_EARNINGS_SOURCE", "reason": why}));
+        out.push(gap(
+            "EARNINGS_D1",
+            "US_EARNINGS_SOURCE",
+            "미장 실적일 알림 — 미장 실적 발표 일정을 받아 오는 곳이 아직 없음",
+            &format!("보유 일정 실적 축: {why}"),
+        ));
     }
     out
 }
@@ -1615,6 +1675,8 @@ fn row_json(row: &Row, market: &str, names: &NameIndex) -> Value {
         "observed_at": row.observed_ns.and_then(at_ns),
         "text": row.text,
         "cause": row.cause,
+        "strategy": row.strategy,
+        "detail": row.detail,
         "source": {"kind": row.source, "id": row.source_id},
         "link": link,
     });
@@ -1646,6 +1708,8 @@ fn row_json(row: &Row, market: &str, names: &NameIndex) -> Value {
             "범위 밖",
         ),
         "cause" => blank::not_applicable("러너 관리 원인 코드가 없는 사건"),
+        "strategy" => blank::not_applicable("후보 줄이 아님 — 전략 이름은 후보 알림에만"),
+        "detail" => blank::not_applicable("러너가 따로 남긴 말이 없는 사건"),
         _ => blank::not_applicable("이 알림 종류에 없는 칸"),
     });
     out
@@ -1653,13 +1717,28 @@ fn row_json(row: &Row, market: &str, names: &NameIndex) -> Value {
 
 /// `ui.alert_feed.v1` of `market` at `now_us` (module doc).
 pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
+    let names = store.names();
+    feed(
+        store.runtime_config(),
+        &names,
+        store.instrument().root(),
+        market,
+        now_us,
+    )
+}
+
+/// [`read`] over the deployments `config`, the name index and the repository `root` the
+/// collectors write under (`data/state`, `data/lake/analysis`, the request queues).
+pub fn feed(
+    config: &RuntimeConfig,
+    names: &NameIndex,
+    root: &Path,
+    market: Option<&str>,
+    now_us: i64,
+) -> Answer {
     let market = check_market(market)?;
     let now_ns = now_us.saturating_mul(NANOS_PER_MICRO);
     let since = now_ns.saturating_sub(WINDOW_NS);
-    let config = store.runtime_config();
-    let names = store.names();
-    let names: &NameIndex = &names;
-    let root = store.instrument().root();
     let mut rows: Vec<Row> = Vec::new();
     let mut sources: Vec<Value> = Vec::new();
     let mut files: Vec<SourceFile> = Vec::new();
@@ -1749,16 +1828,14 @@ pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
                 at_ns: note.at_ns,
                 at_basis: AT_RUNNER_TICK,
                 observed_ns: None,
-                text: format!(
-                    "시나리오 개정 · 개정 {revision}{} — {detail}",
-                    note.code
-                        .as_deref()
-                        .map_or(String::new(), |c| format!(" · {c}"))
-                ),
-                cause: None,
+                text: format!("시나리오 개정 — {revision}번째 판"),
+                // The playbook code and the factory's own words: evidence, not the line.
+                cause: note.code.clone(),
                 source: "runner_observations.v1",
                 source_id: format!("{candidate}#{revision}"),
                 link: Link::Candidate(candidate),
+                strategy: None,
+                detail: Some(detail),
             });
         }
     } else {
@@ -1772,7 +1849,7 @@ pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
         blank_reason = Some(why);
     }
 
-    let (earnings, line, us_earnings) = earnings_rows(store, names, market, now_us, now_ns);
+    let (earnings, line, us_earnings) = earnings_rows(config, names, root, market, now_us, now_ns);
     rows.extend(earnings);
     sources.push(line);
 
@@ -1906,6 +1983,8 @@ mod tests {
             source: "test",
             source_id: state.to_string(),
             link: Link::Symbol,
+            strategy: None,
+            detail: None,
         }
     }
 
