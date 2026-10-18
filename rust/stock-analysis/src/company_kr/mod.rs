@@ -135,6 +135,9 @@ pub struct Batch {
     pub flows: std::result::Result<stock_lake::investor_flows::FlowWindow, String>,
     /// The filers' symbol-master ids by code (the DS005 events' key).
     pub filer_ids: HashMap<String, String>,
+    /// The KR listed names the news relevance reads ([`crate::news_relevance`]; empty = the
+    /// reference rows could not be read — fallback mode).
+    pub listed_names: crate::news_relevance::ListedNames,
     /// The filers' DS005 decisions of the governance window by master id, or why they could not
     /// be read ([`governance::read_decisions`]).
     pub decisions: std::result::Result<HashMap<String, Vec<governance::Decision>>, String>,
@@ -212,6 +215,13 @@ pub fn prepare(lakes: Lakes<'_>, symbols: &[String], cutoff_ns: i64) -> Batch {
         peers,
         flows: Err("not read".to_string()),
         filer_ids: HashMap::new(),
+        listed_names: match &references {
+            Ok(by) => crate::news_relevance::ListedNames::from_references(
+                by.values().flatten(),
+                cutoff_ns,
+            ),
+            Err(_) => crate::news_relevance::ListedNames::default(),
+        },
         decisions: Ok(HashMap::new()),
         histories: HashMap::new(),
         opinions: consensus::read_batch(lakes.analysis, &symbols)
@@ -531,8 +541,11 @@ pub fn assemble_with(lakes: Lakes<'_>, request: &Request, batch: &Batch) -> Resu
         "business",
         business::SOURCE,
     );
-    let (news_evidence, news_activity) =
-        settle(news::load(lakes, request, &filer), "news", news::SOURCE);
+    let (news_evidence, news_activity) = settle(
+        news::load(lakes, request, &filer, &batch.listed_names),
+        "news",
+        news::SOURCE,
+    );
     // The disclosures read with the KIS sector of the identity (the Python's sector focus).
     let sector = id
         .payload

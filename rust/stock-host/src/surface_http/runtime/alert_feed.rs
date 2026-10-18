@@ -1939,11 +1939,21 @@ fn news_of(
                 &months.into_iter().collect::<Vec<_>>(),
             )
             .map_err(|e| e.to_string())?;
+            // KR: only the items about the company searched (`stock_analysis::news_relevance`,
+            // the company news' rule; no listed-name dictionary here — its fallback mode).
+            let names = stock_analysis::news_relevance::ListedNames::default();
+            let mut relevance = (lang == stock_analysis::news_tone::Lang::Ko)
+                .then(|| stock_analysis::news_relevance::Relevance::new(&names));
             Ok(Some(Arc::new(
                 rows.iter()
                     .filter_map(|row| {
-                        let entry =
-                            stock_analysis::screen_sources::news_entry(row, tz, lang, i64::MAX)?;
+                        let entry = stock_analysis::screen_sources::news_entry(
+                            row,
+                            tz,
+                            lang,
+                            i64::MAX,
+                            relevance.as_mut(),
+                        )?;
                         Some((row.available_at_ns, row.published_at_ns, entry))
                     })
                     .collect(),

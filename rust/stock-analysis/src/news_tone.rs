@@ -43,10 +43,11 @@ use stock_strategy::disclosure::{
 
 use crate::py_compat::is_py_space;
 
-/// The rule (word lists and reading) version.
-pub const RULE: &str = "news-tone.2026-10-18.1";
+/// The rule (word lists and reading) version — and of the counts made with it: `2026-10-19.1`, a
+/// KR count holds only the items about the company searched ([`crate::news_relevance`], G2-T4).
+pub const RULE: &str = "news-tone.2026-10-19.1";
 /// [`RULE`] as a number (`YYYYMMDDnn`), the stored rows' `tone_rule`.
-pub const RULE_CODE: i64 = 2_026_101_801;
+pub const RULE_CODE: i64 = 2_026_101_901;
 
 /// A headline's tone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

@@ -22,9 +22,11 @@
 //!
 //! # KR (Naver)
 //!
-//! * `ITEM` rows are the search's raw items — no relevance filter here: the company analysis's
-//!   news builder applies the retired Python's relevance and date rules over them, so the rule
-//!   stays in one place and is reproducible at any cutoff. Kept as Naver sent them: `headline` =
+//! * `ITEM` rows are the search's raw items — no relevance filter here: every reader applies the
+//!   retired Python's relevance rule over them when it reads ([`crate::news_relevance`] through
+//!   [`crate::screen_sources::news_entry`] — the screen, the company analysis, the desk's alert
+//!   feed), so the rule stays in one place and is reproducible at any cutoff. Kept as Naver sent
+//!   them: `headline` =
 //!   the title with its `<b>` highlights and entities, `summary` = the description, `url` =
 //!   `originallink`, else `link` (the Python's rule), `published_at_ns` = the `pubDate` (an item
 //!   without a parseable dated `pubDate` is no item, as the Python skipped it). `name_queried` =

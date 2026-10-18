@@ -81,39 +81,6 @@ pub const KR_MARKET_NEWS_TOPICS: [(&str, &str, &[&str]); 10] = [
     ),
 ];
 
-/// `news_velocity._PARTICLE_SUFFIXES`: the noun particles a name may carry and still be the name.
-const PARTICLE_SUFFIXES: [&str; 25] = [
-    "는", "은", "이", "가", "을", "를", "의", "와", "과", "도", "만", "로", "에", "랑", "에서",
-    "에게", "으로", "부터", "까지", "마저", "조차", "라며", "라는", "이라", "처럼",
-];
-/// `news_velocity._ENUM_SEPARATORS`.
-const ENUM_SEPARATORS: [char; 3] = ['·', ',', '、'];
-/// `news_velocity._FINANCIAL_CONTEXT_KEYWORDS`.
-const FINANCIAL_CONTEXT_KEYWORDS: [&str; 22] = [
-    "주가",
-    "급등",
-    "급락",
-    "상한가",
-    "하한가",
-    "신고가",
-    "거래량",
-    "공시",
-    "실적",
-    "영업이익",
-    "순이익",
-    "매출",
-    "수주",
-    "공급계약",
-    "유상증자",
-    "무상증자",
-    "자사주",
-    "배당",
-    "지분",
-    "합병",
-    "목표가",
-    "투자의견",
-];
-
 /// One parsed search result (`NewsArticleRow`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct NaverArticle {
@@ -142,85 +109,17 @@ fn clean_text(raw: &str) -> String {
     html_unescape(&out)
 }
 
-/// `news_velocity._is_token_char`: a Hangul syllable or `str.isalnum()`.
-fn is_token_char(ch: char) -> bool {
-    ('가'..='힣').contains(&ch) || ch.is_alphanumeric()
-}
-
-/// `text.find(name, start)` over code points.
-fn find_from(text: &[char], name: &[char], start: usize) -> Option<usize> {
-    if name.is_empty() || name.len() > text.len() {
-        return None;
-    }
-    (start..=text.len() - name.len()).find(|at| text[*at..*at + name.len()] == *name)
-}
-
-/// `news_velocity._mention_indices` without a dictionary (the particle rule): where `name` stands
-/// as a token, alone or followed by a particle.
-fn mention_indices(text: &[char], name: &[char]) -> Vec<usize> {
-    let mut out = Vec::new();
-    let mut start = 0;
-    while let Some(at) = find_from(text, name, start) {
-        start = at + 1;
-        if at > 0 && is_token_char(text[at - 1]) {
-            continue;
-        }
-        let end = at + name.len();
-        let mut stop = end;
-        while stop < text.len() && is_token_char(text[stop]) {
-            stop += 1;
-        }
-        if stop > end {
-            let suffix: String = text[end..stop].iter().collect();
-            if !PARTICLE_SUFFIXES.contains(&suffix.as_str()) {
-                continue;
-            }
-        }
-        out.push(at);
-    }
-    out
-}
-
-/// `news_velocity._is_enumeration_mention`: every mention sits in a list (a separator before or
-/// after, or ` 등` after).
-fn is_enumeration_mention(text: &[char], name: &[char]) -> bool {
-    let indices = mention_indices(text, name);
-    if indices.is_empty() {
-        return false;
-    }
-    indices.iter().all(|at| {
-        let before = at.checked_sub(1).map(|i| text[i]);
-        let after = &text[at + name.len()..];
-        let enum_before = before.is_some_and(|ch| ENUM_SEPARATORS.contains(&ch));
-        let enum_after = after.first().is_some_and(|ch| ENUM_SEPARATORS.contains(ch))
-            || after.starts_with(&[' ', '등']);
-        enum_before || enum_after
-    })
-}
-
-/// `news_velocity.explain_relevance(name, title, description)[0]` (no dictionary).
+/// `news_velocity.explain_relevance(name, title, description)[0]` without the listed-company
+/// dictionary — the one rule of `stock_analysis::news_relevance` (G2-T4 2026-10-19: the company
+/// news reads it too), over this module's cleaning (its `html.unescape`).
 pub fn is_relevant(name: &str, title: &str, description: &str) -> bool {
-    let name = py_strip(name);
-    if name.is_empty() {
-        return true;
-    }
-    let name: Vec<char> = name.chars().collect();
-    let title_c = clean_text(title);
-    let title_chars: Vec<char> = title_c.chars().collect();
-    if !mention_indices(&title_chars, &name).is_empty() {
-        return true;
-    }
-    let desc_c = clean_text(description);
-    let desc_chars: Vec<char> = desc_c.chars().collect();
-    if mention_indices(&desc_chars, &name).is_empty() {
-        return false;
-    }
-    if is_enumeration_mention(&desc_chars, &name) {
-        return false;
-    }
-    FINANCIAL_CONTEXT_KEYWORDS
-        .iter()
-        .any(|keyword| title_c.contains(keyword) || desc_c.contains(keyword))
+    stock_analysis::news_relevance::explain_clean(
+        name,
+        &clean_text(title),
+        &clean_text(description),
+        &[],
+    )
+    .kept()
 }
 
 /// `item.get(key) if isinstance(item.get(key), str) else ""`.

@@ -265,7 +265,7 @@ def _news_activity(**overrides: object) -> NewsActivity:
     values: dict[str, object] = {
         "as_of": "2026-07-30T00:00:00+00:00",
         "source_revision": "news:005930:20260730",
-        "tone_rule": "news-tone.2026-10-18.1",
+        "tone_rule": "news-tone.2026-10-19.1",
         "window_start": "2026-05-28",
         "window_end": "2026-07-29",
         "daily_counts": (

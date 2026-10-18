@@ -242,7 +242,10 @@ fn news_section(request: &Request) -> stock_analysis::company_us::Loaded {
     ] {
         rows.push(news_row("ITEM", key, noon(d) + 1, Some(noon(d)), headline));
     }
-    news::from_parts(request, "005930", &rows).expect("news")
+    let names = stock_analysis::news_relevance::ListedNames::from_names(
+        ["삼성전자", "삼성전자우", "SK하이닉스"].map(str::to_string),
+    );
+    news::from_parts(request, "005930", &rows, &names).expect("news")
 }
 
 /// The disclosures section: four filings of the window — a supply contract whose original is kept

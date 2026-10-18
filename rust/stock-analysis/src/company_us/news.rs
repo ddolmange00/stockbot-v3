@@ -66,6 +66,7 @@ pub fn activity(request: &Request, rows: &[NewsRow]) -> crate::news_activity::Ac
             chrono_tz::America::New_York,
             Lang::En,
             request.cutoff_ns,
+            None,
         ) {
             own.push(entry);
         }

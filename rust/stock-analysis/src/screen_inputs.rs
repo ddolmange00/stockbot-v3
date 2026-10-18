@@ -1986,8 +1986,27 @@ fn junk_story_rows(
     } else {
         (HashMap::new(), src::Reference::default())
     };
+    // KR: the listed names of the relevance dictionary (the junk family's reference read, else
+    // one of its own).
+    let listed = if families.story && kr {
+        let names: Vec<String> = if families.junk {
+            reference.names.values().cloned().collect()
+        } else {
+            src::read_reference(&roots.analysis, market, clock, windows.shares)?
+                .names
+                .into_values()
+                .collect()
+        };
+        report.notes.push(format!(
+            "story KR: news relevance dictionary of {} listed names",
+            names.len()
+        ));
+        crate::news_relevance::ListedNames::from_names(names)
+    } else {
+        crate::news_relevance::ListedNames::default()
+    };
     let news = if families.story {
-        let news = src::read_news(&roots.analysis, market, clock)?;
+        let news = src::read_news(&roots.analysis, market, clock, &listed)?;
         lineage.push(format!("input:analysis/company_news/market={code}"));
         report.notes.push(format!(
             "story {code}: company_news rows {} · tickers {}",

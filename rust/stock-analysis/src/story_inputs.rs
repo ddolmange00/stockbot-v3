@@ -48,10 +48,11 @@ pub const SET_STORY: &str = "scrin_story";
 /// table's news item, reads the tone since `story.2026-10-18.2`). `2026-10-19.1`: the 60-day tone
 /// fields retired (`ns_good_60d` · `ns_bad_60d` · `ns_neutral_60d` — no reader since G2 strategy M9),
 /// the base window [`NEWS_BASE_DAYS`] inside the whole held days, KR counted from the held items only
-/// (no `scrin_news` store).
-pub const STORY_RULE: &str = "story-inputs.2026-10-19.1";
+/// (no `scrin_news` store). `2026-10-19.2`: a KR item counts only when it is about the company
+/// searched ([`crate::news_relevance`] — the retired Python's filter; news tone rule `2026-10-19.1`).
+pub const STORY_RULE: &str = "story-inputs.2026-10-19.2";
 /// [`STORY_RULE`] as the `rule` row's number.
-pub const STORY_RULE_CODE: i64 = 2_026_101_901;
+pub const STORY_RULE_CODE: i64 = 2_026_101_902;
 /// `feature_version` of every row of the set.
 pub const FEATURE_VERSION: &str = "1.0.0";
 

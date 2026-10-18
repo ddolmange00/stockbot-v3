@@ -815,12 +815,14 @@ pub enum NewsEntry {
 
 /// What `row` adds at `cutoff_ns` — the screen's and the company analysis's one rule: a row
 /// received by the cutoff; a read when complete (`OK` · `EMPTY`), an item when published by the
-/// cutoff (its `tz` day, its headline read in `lang`); nothing else.
+/// cutoff (its `tz` day, its headline read in `lang`) and, under `relevance` (KR), about the
+/// company its search asked ([`crate::news_relevance`]); nothing else.
 pub fn news_entry(
     row: &crate::company_news::NewsRow,
     tz: chrono_tz::Tz,
     lang: crate::news_tone::Lang,
     cutoff_ns: i64,
+    relevance: Option<&mut crate::news_relevance::Relevance<'_>>,
 ) -> Option<NewsEntry> {
     if row.available_at_ns > cutoff_ns {
         return None;
@@ -844,6 +846,9 @@ pub fn news_entry(
         .filter(|ns| *ns <= cutoff_ns)
         .and_then(|ns| session_date(tz, ns))
         .map(date32)?;
+    if relevance.is_some_and(|rule| !rule.kept(row)) {
+        return None;
+    }
     Some(NewsEntry::Item {
         day,
         tone: crate::news_tone::tone(lang, row.headline.as_deref().unwrap_or_default()),
@@ -859,12 +864,18 @@ pub struct NewsBook {
     pub rows: usize,
 }
 
-/// The `company_news.v1` rows of `market` covering the news window at the as-of date.
+/// The `company_news.v1` rows of `market` covering the news window at the as-of date — KR items
+/// only when about the company searched, by the listed `names` ([`crate::news_relevance`]).
 ///
 /// # Errors
 ///
 /// An unreadable partition.
-pub fn read_news(analysis: &Path, market: MarketId, clock: Clock) -> Result<NewsBook> {
+pub fn read_news(
+    analysis: &Path,
+    market: MarketId,
+    clock: Clock,
+    names: &crate::news_relevance::ListedNames,
+) -> Result<NewsBook> {
     use crate::story_inputs::{NEWS_BASE_DAYS, NEWS_MAX_GAP_DAYS, NEWS_RECENT_DAYS};
     let tz = market_tz(market.code())?;
     let lang = crate::news_tone::Lang::of_market(market.code())
@@ -877,10 +888,12 @@ pub fn read_news(analysis: &Path, market: MarketId, clock: Clock) -> Result<News
             months.insert(month_of(ns)?);
         }
     }
+    let mut relevance =
+        (market == MarketId::Kr).then(|| crate::news_relevance::Relevance::new(names));
     for month in months {
         for row in crate::company_news::read_market_month(analysis, market.code(), &month)? {
             out.rows += 1;
-            if let Some(entry) = news_entry(&row, tz, lang, clock.cutoff_ns) {
+            if let Some(entry) = news_entry(&row, tz, lang, clock.cutoff_ns, relevance.as_mut()) {
                 out.by_ticker.entry(row.ticker).or_default().push(entry);
             }
         }
