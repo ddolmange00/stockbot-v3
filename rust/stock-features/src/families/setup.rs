@@ -24,7 +24,9 @@
 //!   setup kernel's) held the fire back for the chase cap (`chase_exceeded`). The timing kernel
 //!   records none.
 //! * `setup_hold_pressure` — the T4 entry hold's pressure (`setup_entry::hold_pressure`) on the
-//!   trigger lane since the session's open or ready, for a resting limit (another timing is
+//!   trigger lane — a lane finer than M15 on the completed M15 lane, its run in those bars
+//!   (`setup_entry::hold_lane`: the window is time, FLOW-1018 §1-9) — since the session's open
+//!   or ready, for a resting limit (another timing is
 //!   false) whether or not the hold acts: the scan's `hold_verdict` computes it either way, and a
 //!   pressure on a fire the hold does not hold back is the `SETUP_PRESS` note (de, 2026-10-14).
 //!   Whether the hold acts (the package's `entry.t4_hold = ON` on a T4 pair, FLOW-1018 §1-9, or a
@@ -467,7 +469,20 @@ fn hold_pressure(ctx: &Ctx<'_>, subject: &Subject) -> Result<Value, Gap> {
         .ok()
         .and_then(|raw| Price::new(raw, scenario.invalidation.scale()).ok())
         .ok_or(Gap::Undefined("zone_out_of_range"))?;
-    let lane = lane_bars(ctx, subject, trigger_tf(subject)?)?;
+    // FLOW-1018 §1-9 (lead 10-19): the window is time — a trigger lane finer than the hold bar
+    // is judged on the completed M15 lane, its run in those bars (`setup_entry::hold_lane`).
+    let trigger = trigger_tf(subject)?;
+    let minutes = fixed_width_ns(trigger)
+        .and_then(|ns| u32::try_from(ns / 60_000_000_000).ok())
+        .filter(|minutes| *minutes > 0)
+        .ok_or(Gap::Undefined("hold_lane_not_intraday"))?;
+    let (width, falling) = setup_entry::hold_lane(minutes, falling);
+    let lane_tf = if width == minutes {
+        trigger
+    } else {
+        Timeframe::M15
+    };
+    let lane = lane_bars(ctx, subject, lane_tf)?;
     let bars: Vec<Bar> = match session_position(ctx, subject, scenario.ready_at_ns)? {
         Some(session) => {
             let from = session.open_ns.max(scenario.ready_at_ns);
@@ -846,6 +861,35 @@ mod tests {
                 Err("INPUT_MISSING{input=package}".to_owned())
             ]
         );
+    }
+
+    /// FLOW-1018 §1-9 (lead 10-19): the hold's window is time — an M1 package's run of 45 closes
+    /// (45 minutes) is judged as three closes on the completed M15 lane: three falling M15 closes
+    /// press it; an M1 lane's own falling closes do not stand in for the M15 lane it lacks.
+    #[test]
+    fn an_m1_packages_hold_reads_the_m15_lane_for_the_same_minutes() {
+        let closes = [10_400, 10_300, 10_200, 10_100];
+        let mut sources = market(&["000001", "000002"]);
+        sources.set_bars(
+            MarketId::Kr,
+            "000001",
+            Timeframe::M15,
+            today(15 * MIN, &closes),
+        );
+        sources.set_bars(MarketId::Kr, "000002", Timeframe::M1, today(MIN, &closes));
+        let m1 = |instrument: &str| {
+            let mut subject = candidate(instrument, pull_limit());
+            subject.anchors.trigger_tf = Some(Timeframe::M1);
+            subject
+                .params
+                .extend([(params::ZONE_PPM, 1_000_000), (params::FALLING_CLOSES, 45)]);
+            subject
+        };
+        let subjects = [m1("000001"), m1("000002")];
+        let supplied = supply(sources, &["setup_hold_pressure"], &subjects);
+        let got = truths(&supplied, "setup_hold_pressure", 2);
+        assert_eq!(got[0], Ok(true), "{got:?}");
+        assert!(got[1].is_err(), "{got:?}");
     }
 
     /// A D1 close under X less the buffer since ready breaks X; a trigger lane that does not reach

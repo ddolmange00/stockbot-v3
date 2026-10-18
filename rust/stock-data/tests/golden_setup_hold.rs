@@ -54,7 +54,22 @@ fn held(bars: &[Bar]) -> bool {
 
 #[test]
 fn the_rule_is_versioned() {
-    assert_eq!(SETUP_HOLD_RULE, "setup-hold.2026-10-12.1");
+    assert_eq!(SETUP_HOLD_RULE, "setup-hold.2026-10-19.1");
+}
+
+/// FLOW-1018 §1-9 (lead 10-19): the hold's window is time — 45 minutes is three 15-minute closes
+/// on an M15, M5 or M1 trigger lane alike, a coarser lane keeps its own bars, a run shorter than
+/// one hold bar is one close.
+#[test]
+fn the_hold_window_is_time_not_a_bar_count() {
+    use stock_data::structure::setup_entry::{HOLD_BAR_MINUTES, hold_lane};
+    assert_eq!(HOLD_BAR_MINUTES, 15);
+    assert_eq!(hold_lane(15, 3), (15, 3));
+    assert_eq!(hold_lane(1, 45), (15, 3));
+    assert_eq!(hold_lane(5, 9), (15, 3));
+    assert_eq!(hold_lane(30, 3), (30, 3));
+    assert_eq!(hold_lane(1, 10), (15, 1));
+    assert_eq!(hold_lane(1, 0), (15, 1));
 }
 
 /// Three falling closes after the first bar, the last inside E + zone and
