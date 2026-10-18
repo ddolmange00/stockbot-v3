@@ -73,7 +73,7 @@ use tokio::sync::{mpsc, watch};
 use crate::config::SessionSpec;
 use crate::error::StreamError;
 use crate::quotes::quotes_partition;
-use crate::tape::{QuoteApi, TAPE_SOURCE_ID, TapeEvent, regular_hours};
+use crate::tape::{QuoteApi, TAPE_SOURCE_ID, TapeClass, TapeEvent, TapeTarget, regular_hours};
 
 /// The commit key of `investor_intraday.v1`.
 pub const INVESTOR_INTRADAY_COMMIT_KEY: [&str; 5] =
@@ -880,6 +880,120 @@ impl InvestorIntradayWriter {
     }
 }
 
+// ── the targets with the owner's interest list ─────────────────────────────
+
+/// The investor poll's targets once the owner's interest list (C10) joins the tape's, and what the
+/// cap left out — every cut counted, never a silent drop ([`targets_with_interest`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InvestorTargets {
+    /// At most the cap: the runner's claims, then the interest list, then the observed-only names.
+    pub targets: Vec<String>,
+    /// Interest symbols that were not already a runner claim (each once).
+    pub interest_asked: usize,
+    /// Interest symbols the cap left out, in the owner's order (the lowest ranks).
+    pub interest_cut: Vec<String>,
+    /// Runner claims (held lots, working orders, entries, candidates) past the cap.
+    pub runner_left_out: usize,
+    /// Observed-only tape targets (an `OBSERVING` candidate, a desk claim) past the cap.
+    pub observed_left_out: usize,
+}
+
+impl InvestorTargets {
+    /// Interest symbols named in [`InvestorTargets::cut_reason`] at most.
+    pub const NAMED_MAX: usize = 10;
+
+    /// What the cap left out as one sentence — `None` when nothing was.
+    pub fn cut_reason(&self, cap: usize) -> Option<String> {
+        let mut parts = Vec::new();
+        if !self.interest_cut.is_empty() {
+            let named: Vec<&str> = self
+                .interest_cut
+                .iter()
+                .take(Self::NAMED_MAX)
+                .map(String::as_str)
+                .collect();
+            let more = self.interest_cut.len().saturating_sub(Self::NAMED_MAX);
+            parts.push(format!(
+                "관심 종목 {}개는 상한 {cap}종목 밖 — 관심 순서 뒤쪽부터 뺌: {}{}",
+                self.interest_cut.len(),
+                named.join(", "),
+                if more > 0 {
+                    format!(" 외 {more}개")
+                } else {
+                    String::new()
+                }
+            ));
+        }
+        if self.runner_left_out > 0 {
+            parts.push(format!(
+                "러너 대상(보유 · 주문 · 후보) {}개가 상한 {cap}종목 밖",
+                self.runner_left_out
+            ));
+        }
+        if self.observed_left_out > 0 {
+            parts.push(format!(
+                "관측만 하는 종목(관측 후보 · 화면 요청) {}개가 상한 {cap}종목 밖",
+                self.observed_left_out
+            ));
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+}
+
+/// The investor poll's targets from the tape's KR targets and the owner's interest list in its
+/// rank order (`interest`, KR six-character codes — the tape's KR `instrument_id`), at most `cap`
+/// ([`MAX_TARGETS`]):
+///
+/// 1. the tape's runner claims ([`TapeClass::Held`], [`TapeClass::Imminent`],
+///    [`TapeClass::Candidate`]) in the tape's order;
+/// 2. the interest symbols not among them, in the owner's order;
+/// 3. the tape's observed-only targets ([`TapeClass::Observed`]) not among the above.
+///
+/// Each instrument once. Past the cap the later groups go first, the interest list from its lowest
+/// rank; every left-out name is counted ([`InvestorTargets::cut_reason`]).
+///
+/// The collector does not pass an interest list yet: it reads the runtime state directory and the
+/// lake only, and the list is the desk's ledger below the desk's `--repo-root`
+/// (`stock-host` `surface_http::interest_list`) — no channel between the two carries it.
+pub fn targets_with_interest(
+    tape: &[TapeTarget],
+    interest: &[String],
+    cap: usize,
+) -> InvestorTargets {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let runner: Vec<&str> = tape
+        .iter()
+        .filter(|t| TapeClass::of(t) != TapeClass::Observed)
+        .map(|t| t.instrument_id.as_str())
+        .filter(|id| seen.insert(*id))
+        .collect();
+    let listed: Vec<&str> = interest
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && seen.insert(*s))
+        .collect();
+    let observed: Vec<&str> = tape
+        .iter()
+        .filter(|t| TapeClass::of(t) == TapeClass::Observed)
+        .map(|t| t.instrument_id.as_str())
+        .filter(|id| seen.insert(*id))
+        .collect();
+    let mut targets: Vec<String> = runner.iter().take(cap).map(|s| (*s).to_string()).collect();
+    let runner_left_out = runner.len().saturating_sub(cap);
+    let room = cap.saturating_sub(targets.len());
+    targets.extend(listed.iter().take(room).map(|s| (*s).to_string()));
+    let interest_cut: Vec<String> = listed.iter().skip(room).map(|s| (*s).to_string()).collect();
+    let room = cap.saturating_sub(targets.len());
+    targets.extend(observed.iter().take(room).map(|s| (*s).to_string()));
+    InvestorTargets {
+        targets,
+        interest_asked: listed.len(),
+        interest_cut,
+        runner_left_out,
+        observed_left_out: observed.len().saturating_sub(room),
+    }
+}
+
 // ── the poll ─────────────────────────────────────────────────────────────────
 
 /// The investor poll's health, as the collector publishes it.
@@ -1219,6 +1333,75 @@ mod tests {
         assert_eq!(
             InvestorSource::from_code("PROGRAM"),
             Some(InvestorSource::Program)
+        );
+    }
+
+    fn target(code: &str, held: bool, observed: bool) -> TapeTarget {
+        TapeTarget {
+            instrument_id: code.to_string(),
+            us_venue: None,
+            ws_held: false,
+            book_due: !observed,
+            held_due: held,
+            imminent: false,
+        }
+    }
+
+    fn codes(range: std::ops::Range<usize>) -> Vec<String> {
+        range.map(|i| format!("{i:06}")).collect()
+    }
+
+    #[test]
+    fn interest_fills_the_room_after_the_runner_and_is_cut_from_its_lowest_rank() {
+        // 50 runner claims (one held), 5 observed-only, 15 interest symbols of which one is
+        // already a runner claim and one is observed (it moves up into the interest group).
+        let mut tape: Vec<TapeTarget> = codes(0..50)
+            .iter()
+            .enumerate()
+            .map(|(i, c)| target(c, i == 0, false))
+            .collect();
+        tape.extend(codes(100..105).iter().map(|c| target(c, false, true)));
+        let mut interest = vec!["000007".to_string(), "000100".to_string()];
+        interest.extend(codes(200..213));
+        let picked = targets_with_interest(&tape, &interest, MAX_TARGETS);
+        assert_eq!(picked.targets.len(), MAX_TARGETS);
+        assert_eq!(picked.targets[..50], codes(0..50)[..]);
+        // The room of 10: 000100 (observed, now interest) and the first nine interest-only codes.
+        assert_eq!(picked.targets[50], "000100");
+        assert_eq!(picked.targets[51..], codes(200..209)[..]);
+        assert_eq!(picked.interest_asked, 14);
+        assert_eq!(picked.interest_cut, codes(209..213));
+        assert_eq!(picked.runner_left_out, 0);
+        // 000101..000104: observed-only, no room left.
+        assert_eq!(picked.observed_left_out, 4);
+        let why = picked.cut_reason(MAX_TARGETS).expect("a cut is stated");
+        assert!(why.contains("관심 종목 4개"), "{why}");
+        assert!(why.contains("000209, 000210, 000211, 000212"), "{why}");
+        assert!(why.contains("관측만 하는 종목"), "{why}");
+    }
+
+    #[test]
+    fn under_the_cap_nothing_is_cut_and_the_runner_is_never_pushed_out() {
+        let tape: Vec<TapeTarget> = codes(0..3)
+            .iter()
+            .map(|c| target(c, false, false))
+            .collect();
+        let picked = targets_with_interest(&tape, &codes(10..12), MAX_TARGETS);
+        assert_eq!(picked.targets, [codes(0..3), codes(10..12)].concat());
+        assert_eq!(picked.cut_reason(MAX_TARGETS), None);
+        // A full tape of runner claims: every interest symbol is cut, and said so.
+        let full: Vec<TapeTarget> = codes(0..70)
+            .iter()
+            .map(|c| target(c, false, false))
+            .collect();
+        let picked = targets_with_interest(&full, &codes(100..103), MAX_TARGETS);
+        assert_eq!(picked.targets, codes(0..60));
+        assert_eq!(picked.runner_left_out, 10);
+        assert_eq!(picked.interest_cut, codes(100..103));
+        let why = picked.cut_reason(MAX_TARGETS).expect("stated");
+        assert!(
+            why.contains("러너 대상") && why.contains("관심 종목 3개"),
+            "{why}"
         );
     }
 }

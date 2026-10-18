@@ -274,6 +274,13 @@
       }
       case 'range':
         return ov.range_52w && ov.range_52w.high !== null ? null : (ov.range_52w?.blank_reason ?? '252세션 범위 없음');
+      case 'vwap':
+      case 'vwapBands':
+        if (!ov.vwap) return '이 응답에 세션 VWAP 없음(옛 서버)';
+        return ov.vwap.session ? null : (ov.vwap.session_blank_reason ?? '세션 VWAP 값 없음');
+      case 'avwap':
+        if (!ov.avwap.length) return '이 응답에 앵커드 VWAP 없음(옛 서버)';
+        return ov.avwap.some((a) => a.series) ? null : (ov.avwap.find((a) => a.series_blank_reason)?.series_blank_reason ?? '앵커드 VWAP 값 없음');
       case 'structure':
       case 'orderBlocks':
       case 'fvg': {

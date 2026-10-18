@@ -196,7 +196,7 @@ fn lake_bars(
 
 // ── the request ─────────────────────────────────────────────────────────────
 
-fn markets_of(market: Option<&str>) -> Result<(&'static str, Vec<MarketId>), Refused> {
+pub(super) fn markets_of(market: Option<&str>) -> Result<(&'static str, Vec<MarketId>), Refused> {
     match market {
         Some("KR") => Ok(("KR", vec![MarketId::Kr])),
         Some("US") => Ok(("US", vec![MarketId::Us])),
@@ -208,7 +208,7 @@ fn markets_of(market: Option<&str>) -> Result<(&'static str, Vec<MarketId>), Ref
     }
 }
 
-fn period_of(period: Option<&str>) -> Result<&'static str, Refused> {
+pub(super) fn period_of(period: Option<&str>) -> Result<&'static str, Refused> {
     let code = period.unwrap_or("ALL");
     PERIODS.into_iter().find(|p| *p == code).ok_or_else(|| {
         Refused::Invalid(
@@ -218,7 +218,7 @@ fn period_of(period: Option<&str>) -> Result<&'static str, Refused> {
     })
 }
 
-fn window(code: &'static str, markets: &[MarketId], now_ns: i64) -> Period {
+pub(super) fn window(code: &'static str, markets: &[MarketId], now_ns: i64) -> Period {
     let mut from = BTreeMap::new();
     let mut to = BTreeMap::new();
     for market in markets {
@@ -239,7 +239,7 @@ fn window(code: &'static str, markets: &[MarketId], now_ns: i64) -> Period {
 }
 
 /// The earliest UTC instant the window can include (a day of slack for zones).
-fn window_start_ns(period: &Period) -> i64 {
+pub(super) fn window_start_ns(period: &Period) -> i64 {
     period
         .from
         .values()
@@ -311,12 +311,14 @@ fn gaps() -> Vec<Value> {
     ]
 }
 
-/// One market's ledger read into kernel inputs.
-struct MarketRead {
-    trades: Vec<TradeInput>,
-    candidates: Vec<(CandidateInput, Option<i64>)>,
-    no_trades: Vec<(NoTradeInput, String)>,
-    account: Value,
+/// One account's ledger read into kernel inputs.
+pub(super) struct MarketRead {
+    pub(super) trades: Vec<TradeInput>,
+    /// Each candidate with its discovery instant when its S04 detector is recomputed.
+    pub(super) candidates: Vec<(CandidateInput, Option<i64>)>,
+    /// Each refusal with its candidate id.
+    pub(super) no_trades: Vec<(NoTradeInput, String)>,
+    pub(super) account: Value,
 }
 
 fn fixed_of(conn: &Connection, account_id: &str) -> rusqlite::Result<BTreeMap<String, Fixed>> {
@@ -450,17 +452,31 @@ fn read_market(
 ) -> Result<MarketRead, Refused> {
     let code = market.code();
     let found = review::home(opened, code)?;
-    let home = match found {
-        Ok(home) => home,
-        Err(reason) => {
-            return Ok(MarketRead {
-                trades: Vec::new(),
-                candidates: Vec::new(),
-                no_trades: Vec::new(),
-                account: json!({"market": code, "account_id": null, "currency": null, "blank_reason": reason}),
-            });
-        }
-    };
+    match found {
+        Ok(home) => read_account(opened, &home, market, names, since_ns, defects),
+        Err(reason) => Ok(MarketRead {
+            trades: Vec::new(),
+            candidates: Vec::new(),
+            no_trades: Vec::new(),
+            account: json!({"market": code, "account_id": null, "currency": null, "blank_reason": reason}),
+        }),
+    }
+}
+
+/// One account's ledger, candidates and refusals of `market` read into kernel inputs: the
+/// market's default account for this model ([`read_market`]), every account of the market for
+/// the setup board ([`super::setup_performance`]). Candidates and refusals are the deployment's
+/// (the runner's records carry no account): the ones a lot of this account came from and those of
+/// the window.
+pub(super) fn read_account(
+    opened: &super::Opened,
+    home: &review::Home<'_>,
+    market: MarketId,
+    names: &NameIndex,
+    since_ns: i64,
+    defects: &mut Vec<Defect>,
+) -> Result<MarketRead, Refused> {
+    let code = market.code();
     let account = &home.account;
     let tx = home.runtime.unchecked_transaction().map_err(sql_refused)?;
     let (lots, _) = review::ledger(&tx, &account.account_id, defects).map_err(sql_refused)?;
@@ -691,9 +707,95 @@ pub fn attribution_with(
         accounts.push(read.account);
     }
 
+    let Resolved {
+        bars,
+        bar_rows,
+        candidates,
+        refusals,
+    } = resolve(&markets, source, now_ns, &mut trades, candidates, refusals);
+
+    let built = kernel::build(
+        &markets,
+        scope == "ALL",
+        &period,
+        &trades,
+        &candidates,
+        &refusals,
+        &bars,
+    );
+    let no_account = accounts.iter().all(|a| a["account_id"].is_null());
+    let blank = no_account.then(|| {
+        accounts
+            .iter()
+            .filter_map(|a| a["blank_reason"].as_str())
+            .collect::<Vec<_>>()
+            .join("; ")
+    });
+    let files: Vec<SourceFile> = opened.files;
+    let mut data = json!({
+        "market": scope,
+        "period": {
+            "code": period_code,
+            "dates": markets.iter().map(|m| window_row(&period, *m)).collect::<Vec<_>>(),
+            "basis": PERIOD_BASIS,
+        },
+        "rules": {
+            "attribution": kernel::ATTRIBUTION_RULE,
+            "verdict": kernel::VERDICT_RULE,
+            "post_exit_sessions": kernel::POST_EXIT_SESSIONS,
+            "path_basis": kernel::PATH_BASIS,
+            "r_basis": R_BASIS,
+            "gates": kernel::VERDICT_TABLE.iter().map(|r| json!({"code": r.code, "sample": r.sample, "required": r.required, "threshold_bp": r.threshold_bp})).collect::<Vec<_>>(),
+        },
+        "accounts": accounts,
+        "totals": built.totals,
+        "groups": built.groups,
+        "combined": built.combined,
+        "trades": built.trades,
+        "trades_total_count": built.trades_total,
+        "trades_truncated": built.trades_total > kernel::TRADE_CAP,
+        "bars": bar_rows,
+        "gaps": gaps(),
+        "row_defects": review::defects_json(&defects),
+        "blank_reason": blank,
+    });
+    reason_head(&mut data, scope);
+    Ok((data, files))
+}
+
+/// `period.basis`: which date of a row the window holds.
+pub(super) const PERIOD_BASIS: &str =
+    "시장 현지 날짜 — 거래는 청산일, 후보는 발견일, 미진입은 결정일";
+/// `rules.r_basis`: what a net R is.
+pub(super) const R_BASIS: &str =
+    "순 R = 실현 손익(수수료·세금 차감) ÷ 진입 때 고정한 1R · 경로 R = 가격 차 ÷ 주당 위험";
+
+/// What [`resolve`] establishes for the roll-ups.
+pub(super) struct Resolved {
+    /// The completed daily bars of the closed lots' and the S04 candidates' instruments.
+    pub(super) bars: kernel::Bars,
+    /// `bars[]`: per market, how many instruments were wanted and read.
+    pub(super) bar_rows: Vec<Value>,
+    /// The candidates with their entry path.
+    pub(super) candidates: Vec<CandidateInput>,
+    /// The refusals with their candidate's entry path.
+    pub(super) refusals: Vec<NoTradeInput>,
+}
+
+/// The bars the roll-ups read (the closed lots' instruments and the S04 candidates', from
+/// `source`) and every entry path: the detector of each S04 candidate recomputed on those bars,
+/// then each lot's and refusal's path = its candidate's.
+pub(super) fn resolve(
+    markets: &[MarketId],
+    source: &dyn BarSource,
+    now_ns: i64,
+    trades: &mut [TradeInput],
+    mut candidates: Vec<(CandidateInput, Option<i64>)>,
+    refusals: Vec<(NoTradeInput, String)>,
+) -> Resolved {
     // Bars: the closed lots' instruments and the S04 candidates'.
     let mut wanted: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
-    for (m, i) in kernel::instruments_of(&trades) {
+    for (m, i) in kernel::instruments_of(trades) {
         wanted.entry(m).or_default().insert(i);
     }
     for (c, occurred) in &candidates {
@@ -709,7 +811,7 @@ pub fn attribution_with(
     let mut bars: kernel::Bars = BTreeMap::new();
     let mut bar_rows = Vec::new();
     let mut loaded: BTreeMap<&'static str, MarketBars> = BTreeMap::new();
-    for m in &markets {
+    for m in markets {
         let set = wanted.remove(m.code()).unwrap_or_default();
         let got = source.load(*m, &set, now_ns);
         let with = set.iter().filter(|i| got.bars.contains_key(*i)).count();
@@ -756,7 +858,7 @@ pub fn attribution_with(
         .iter()
         .map(|(c, _)| (c.candidate_id.as_str(), &c.path))
         .collect();
-    for t in &mut trades {
+    for t in trades.iter_mut() {
         if let Some(path) = t.candidate_id.as_deref().and_then(|id| paths.get(id)) {
             t.path = (*path).clone();
         }
@@ -771,59 +873,17 @@ pub fn attribution_with(
         })
         .collect();
     let candidates: Vec<CandidateInput> = candidates.into_iter().map(|(c, _)| c).collect();
-
-    let built = kernel::build(
-        &markets,
-        scope == "ALL",
-        &period,
-        &trades,
-        &candidates,
-        &refusals,
-        &bars,
-    );
-    let no_account = accounts.iter().all(|a| a["account_id"].is_null());
-    let blank = no_account.then(|| {
-        accounts
-            .iter()
-            .filter_map(|a| a["blank_reason"].as_str())
-            .collect::<Vec<_>>()
-            .join("; ")
-    });
-    let files: Vec<SourceFile> = opened.files;
-    let mut data = json!({
-        "market": scope,
-        "period": {
-            "code": period_code,
-            "dates": markets.iter().map(|m| window_row(&period, *m)).collect::<Vec<_>>(),
-            "basis": "시장 현지 날짜 — 거래는 청산일, 후보는 발견일, 미진입은 결정일",
-        },
-        "rules": {
-            "attribution": kernel::ATTRIBUTION_RULE,
-            "verdict": kernel::VERDICT_RULE,
-            "post_exit_sessions": kernel::POST_EXIT_SESSIONS,
-            "path_basis": kernel::PATH_BASIS,
-            "r_basis": "순 R = 실현 손익(수수료·세금 차감) ÷ 진입 때 고정한 1R · 경로 R = 가격 차 ÷ 주당 위험",
-            "gates": kernel::VERDICT_TABLE.iter().map(|r| json!({"code": r.code, "sample": r.sample, "required": r.required, "threshold_bp": r.threshold_bp})).collect::<Vec<_>>(),
-        },
-        "accounts": accounts,
-        "totals": built.totals,
-        "groups": built.groups,
-        "combined": built.combined,
-        "trades": built.trades,
-        "trades_total_count": built.trades_total,
-        "trades_truncated": built.trades_total > kernel::TRADE_CAP,
-        "bars": bar_rows,
-        "gaps": gaps(),
-        "row_defects": review::defects_json(&defects),
-        "blank_reason": blank,
-    });
-    reason_head(&mut data, scope);
-    Ok((data, files))
+    Resolved {
+        bars,
+        bar_rows,
+        candidates,
+        refusals,
+    }
 }
 
 /// One market's reporting window (`period.dates[]`), its blank cell reasoned: the period
 /// `ALL` has no first date ([`window`]).
-fn window_row(period: &Period, market: MarketId) -> Value {
+pub(super) fn window_row(period: &Period, market: MarketId) -> Value {
     let mut row = json!({
         "market": market.code(),
         "from": period.from.get(market.code()).copied().flatten().map(|d| d.to_string()),

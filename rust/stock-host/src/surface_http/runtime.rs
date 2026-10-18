@@ -41,6 +41,7 @@ pub mod portfolio_risk;
 pub mod read;
 pub mod review;
 pub mod scenario_board;
+pub mod setup_performance;
 pub mod truth;
 
 use std::collections::{BTreeMap, BTreeSet};

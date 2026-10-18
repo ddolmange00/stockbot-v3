@@ -15,6 +15,8 @@ export type OverlayContent =
   | { type: 'safety' }
   /** DESK-1018 §3.4 알림 센터 드로어 — 상단 바 종(ui.alert_feed.v1 두 시장). */
   | { type: 'alerts' }
+  /** C10 관심 목록 드로어(ui.interest_list.v1) — 종목분석 머리 · 알림 센터 ④ 에서 연다. 연 종목(있으면)을 맨 위에. */
+  | { type: 'interest'; market: 'KR' | 'US' | null; symbol: string | null }
   | { type: 'index'; key: string }
   | { type: 'more' }
   /** P-06 이벤트 모달 — 사건(ui.event_radar.v1 항목) 또는 일정(ui.calendar.v1 행)의 id. */
@@ -69,6 +71,8 @@ export function drawerKey(content: OverlayContent): string | null {
       return 'safety';
     case 'alerts':
       return 'alerts';
+    case 'interest':
+      return content.market && content.symbol ? `interest:${content.market}:${content.symbol}` : 'interest';
     case 'runtimeCandidate':
       return `rc:${content.id}`;
     case 'runtimePosition':
@@ -94,6 +98,13 @@ export function contentFromDrawerKey(key: string): OverlayContent | null {
   if (key === 'caution:requests') return { type: 'caution', focus: 'requests' };
   if (key === 'safety') return { type: 'safety' };
   if (key === 'alerts') return { type: 'alerts' };
+  if (key === 'interest') return { type: 'interest', market: null, symbol: null };
+  if (key.startsWith('interest:')) {
+    const parts = marketAndRest(key.slice(9));
+    if (!parts || (parts[0] !== 'KR' && parts[0] !== 'US')) return null;
+    const market = parts[0];
+    return { type: 'interest', market, symbol: parts[1] };
+  }
   if (key.startsWith('sym:')) {
     const parts = marketAndRest(key.slice(4));
     return parts ? { type: 'symbol', market: parts[0], code: parts[1] } : null;

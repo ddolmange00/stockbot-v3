@@ -4,7 +4,7 @@
 //! | route | model | source |
 //! |---|---|---|
 //! | `GET /api/v1/instrument?market=&symbol=&section=` | `ui.instrument_overview.v1` | `LEGACY_IMPORT` — the stored analysis in the analysis lake (`analysis_deep.v1`, `data/lake/analysis/analysis_deep/market=<M>/bucket=<NN>`) over its stage-1 row ([`overview`]) |
-//! | `GET /api/v1/instrument/chart?market=&symbol=[&tf=D1\|M5\|M1][&limit=][&ext=0\|1][&before=]` | `ui.instrument_chart.v1` | `LEGACY_IMPORT` — committed `D1` (or intraday `M5` · `M1`) bars of `data/lake/canonical`, intraday merged with the collector's live cache (every session labelled; `ext=1` = extended sessions too), with the drawn overlays ([`chart`]); a daily-grain answer (`D1` · `W1` · `MN1`) is the lane's DAT-13 back-adjusted view as of the request (`price_basis` `BACK_ADJUSTED` / `RAW_NO_ACTION` / `UNREADABLE` + reason, `factor_revision`, `applied_actions[]`, `cuts[]` — additive fields of v1, absent on older servers; `basis` stays the bar completeness); an intraday answer is on the same view, each session's minutes by that session's factor (`cuts[].row_ts` = the first minute after a cut); every answer pages back through the stored history (intraday: every stored day; daily grains: every stored month, each page a slice of the one view of the whole lane, the same `factor_revision`): `before=<Unix s>` = the `limit` bars starting before it, `row_ts[]` / `has_older` / `older_cursor` (the next `before`) / `before` — additive too |
+//! | `GET /api/v1/instrument/chart?market=&symbol=[&tf=D1\|M5\|M1][&limit=][&ext=0\|1][&before=][&avwap_anchor=]` | `ui.instrument_chart.v1` | `LEGACY_IMPORT` — committed `D1` (or intraday `M5` · `M1`) bars of `data/lake/canonical`, intraday merged with the collector's live cache (every session labelled; `ext=1` = extended sessions too), with the drawn overlays ([`chart`]); a daily-grain answer (`D1` · `W1` · `MN1`) is the lane's DAT-13 back-adjusted view as of the request (`price_basis` `BACK_ADJUSTED` / `RAW_NO_ACTION` / `UNREADABLE` + reason, `factor_revision`, `applied_actions[]`, `cuts[]` — additive fields of v1, absent on older servers; `basis` stays the bar completeness); an intraday answer is on the same view, each session's minutes by that session's factor (`cuts[].row_ts` = the first minute after a cut); every answer pages back through the stored history (intraday: every stored day; daily grains: every stored month, each page a slice of the one view of the whole lane, the same `factor_revision`): `before=<Unix s>` = the `limit` bars starting before it, `row_ts[]` / `has_older` / `older_cursor` (the next `before`) / `before` — additive too |
 //! | `GET /api/v1/runtime/instrument?market=&symbol=` | `ui.runtime_instrument.v1` | `RUNTIME` — the Rust Shadow runner's facts for the instrument ([`bot`]) |
 //! | `GET /api/v1/runtime/sell-slots?market=[&symbol=]` | `ui.sell_slot.v1` | `RUNTIME` — per account and instrument the one sell slot: the sell of ours resting there, the take-profit lines with their rest band and why each rests or is held off, the stop lines with their near-stop price ([`sell_slot`], T2.5) |
 //! | `GET /api/v1/instrument/quick?market=&symbol=` | `ui.symbol_quick.v1` | `COMPOSITE` — the three above, cut to the P-01 drawer ([`quick`]) |
@@ -489,8 +489,17 @@ async fn chart_route(
             let limit = chart::parse_limit(last(pairs, "limit"))?;
             let ext = chart::check_ext(last(pairs, "ext"))?;
             let before = chart::parse_before(last(pairs, "before"))?;
-            chart::read_tf_page(store.instrument(), &inst, tf, limit, ext, before)
-                .map(|answer| chart::setups::join_runner(answer, store.runtime_config(), &inst))
+            let avwap_anchor = chart::parse_avwap_anchor(last(pairs, "avwap_anchor"))?;
+            chart::read_tf_page_anchored(
+                store.instrument(),
+                &inst,
+                tf,
+                limit,
+                ext,
+                before,
+                avwap_anchor,
+            )
+            .map(|answer| chart::setups::join_runner(answer, store.runtime_config(), &inst))
         },
     )
     .await

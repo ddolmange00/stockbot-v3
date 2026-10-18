@@ -48,6 +48,7 @@ pub mod layout;
 pub mod library;
 pub mod logos;
 pub mod rotation;
+pub mod sector_rotation;
 pub mod sources;
 pub mod supply;
 pub mod taxonomy;

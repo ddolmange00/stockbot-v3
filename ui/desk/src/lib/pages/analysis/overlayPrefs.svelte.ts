@@ -11,6 +11,7 @@ const KEY = 'analysis.overlays';
  * 시장구조(구조 표식·오더블록·FVG, DAT-25 관측 전용)는 기본 꺼짐.
  * 2026-10-04: 지수 이동평균(기본 꺼짐 — 단순 이동평균이 기본)과 차트 패턴(관측 전용, 기본 켜짐)을 더했다.
  * 2026-10-11 STR-31 §6: 셋업(러너가 매매하는 셋업의 기하)을 더해 기본 켬, 차트 패턴은 기본 끔(매매 규칙 아님).
+ * 2026-10-18 DESK-1018 §3.6: 세션 VWAP · 그 ±1σ/±2σ 띠 · 앵커드 VWAP(서버 값) — 기본 끔.
  */
 const DEFAULT: Required<OverlayShow> = {
   ma: true,
@@ -27,10 +28,13 @@ const DEFAULT: Required<OverlayShow> = {
   setups: true,
   rsi: true,
   macd: true,
+  vwap: false,
+  vwapBands: false,
+  avwap: false,
 };
 
 /** 나중에 생긴 토글 — 옛 저장값에는 없다. */
-const LATER = ['zones', 'structure', 'orderBlocks', 'fvg', 'ema', 'patterns', 'rsi', 'macd', 'setups'] as const;
+const LATER = ['zones', 'structure', 'orderBlocks', 'fvg', 'ema', 'patterns', 'rsi', 'macd', 'setups', 'vwap', 'vwapBands', 'avwap'] as const;
 type Later = (typeof LATER)[number];
 type Saved = Omit<Required<OverlayShow>, Later> & Partial<Pick<Required<OverlayShow>, Later>>;
 

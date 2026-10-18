@@ -1,0 +1,564 @@
+//! The calendar's list filter (`plan/impl/DESK-1018.md` §3.6 이벤트 캘린더, C9 list membership
+//! join): `GET /api/v1/calendar?lists=HELD[,INTEREST…]` answers `ui.calendar.v1` with only the
+//! instrument rows of the named lists — the screen never decides who is in a list.
+//!
+//! # Where membership is decided
+//!
+//! When the importer builds `ui.calendar.v1` ([`calendar`]), every row gets `lists`:
+//!
+//! * an instrument row (`kind = EARNINGS` — US earnings dates, the KR periodic-report dates of
+//!   `kr_earnings_calendar.v2`) lists each list its `(market, code)` is in, possibly none;
+//! * a market-wide row (`kind = MACRO` — indicator releases, central-bank dates) has no symbol:
+//!   `lists = null` with `NOT_APPLICABLE`, and a list filter keeps it (it concerns every holding).
+//!
+//! | list | members | state |
+//! |---|---|---|
+//! | `HELD` | the runner's holdings — every deployment's `open_positions` with a quantity, venue symbols, oldest first ([`super::runtime::interest_parts`], the rule the calendar's KR rows and `stock-surface interest-symbols` read) | `READY`, or `NOT_READY` while a deployment's `runtime.sqlite` is not read / no `--runtime-state` |
+//! | `CANDIDATE` · `WATCH` | T1.3b's registry lists `runner_candidate_lists.v1` — not merged | `CONTRACT_GAP` (said in plain words, never hidden) |
+//! | `INTEREST` | the owner's interest list — the desk ledger's active symbols (`data/state/desk_interest.sqlite`, [`super::interest_list::read`], C10), read through [`interest_members`] | `READY` (no ledger file = nothing added = an empty list), `NOT_READY` when the ledger does not read |
+//!
+//! The KR rows the calendar carries are the held symbols, then the runner's open candidates
+//! (the rule before this filter), then the interest list's KR symbols — so an interest symbol's
+//! next report date is in the body once the ledger is read.
+//!
+//! The filter ([`filtered`]) reads the published body (one parse of ~100 KB), keeps the
+//! market-wide rows and the instrument rows of the lists asked that are `READY`, says in
+//! `lists.filter` which were asked, applied and not available (with why), and is answered as its
+//! own snapshot (`ETag` = its content). Without `lists=` the published body is served as it is.
+//!
+//! Ex-dividend dates are not calendar rows: the holdings' ex-dates are `ui.runtime_holding_events.v1`
+//! `axes.ex_dividend` (the corporate-action ledger, read on request for what is held); the
+//! calendar says so in `lists.gaps` (`EX_DIVIDEND_HELD_ONLY`) and the desk shows that axis beside
+//! the `HELD` filter.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use super::blank;
+use super::briefing::{self, View};
+use super::envelope::{Effort, Published, SourceFile};
+use super::interest_list::Ledger;
+use super::models::ModelOutput;
+use super::runtime::{RuntimeRead, interest_parts};
+use crate::legacy_import::{SourceId, SourceStatus};
+
+/// The list codes a request may name, in the filter bar's order.
+pub const LISTS: [&str; 4] = ["HELD", "CANDIDATE", "WATCH", "INTEREST"];
+
+/// The rule sentence (`lists.rule`).
+pub const RULE: &str = "목록 거르개 = 서버 인자 lists=(HELD·CANDIDATE·WATCH·INTEREST, 쉼표로 여럿). 종목 일정(실적·정기보고 기한)은 고른 목록 중 준비된 목록에 든 종목만 남기고, 종목이 없는 시장 전체 일정(지표 발표·통화정책 일정)은 그대로 남김. 목록 소속은 서버가 정함";
+
+/// What the screen says for the two lists T1.3b owes.
+const LISTS_GAP: &str = "세 목록이 생기면 켜짐";
+
+/// The owner's interest list by market, in the owner's order — the one read of it here, through
+/// the ledger's own reader ([`super::interest_list::read`] below `root`, C10): no ledger file is
+/// an empty list (nothing was ever added); a ledger that does not read is why. A ledger row that
+/// does not read never takes a symbol out (the reader's rule). The materializer passes this into
+/// [`Members::of`].
+pub fn interest_members(root: &Path) -> Result<BTreeMap<String, Vec<String>>, String> {
+    match super::interest_list::read(root) {
+        Ledger::Missing => Ok(BTreeMap::new()),
+        ledger @ Ledger::Read { .. } => Ok(["KR", "US"]
+            .into_iter()
+            .map(|market| (market.to_string(), ledger.symbols(market)))
+            .collect()),
+        Ledger::Unreadable(why) => Err(format!("관심 목록 원장을 읽지 못함 — {why}")),
+    }
+}
+
+/// Each list's members, decided once per calendar build.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Members {
+    /// `HELD` by market, or why the holdings are not known whole.
+    held: BTreeMap<&'static str, Vec<String>>,
+    held_blank: Option<String>,
+    /// The runner's open candidates by market (the KR rows' existing rule only — not a list).
+    open: BTreeMap<&'static str, Vec<String>>,
+    /// `INTEREST` by market, or why not.
+    interest: Result<BTreeMap<String, Vec<String>>, String>,
+}
+
+impl Members {
+    /// The members as `read` (the importer tick's runner read) and the interest list state them.
+    pub fn of(
+        read: &RuntimeRead,
+        interest: Result<BTreeMap<String, Vec<String>>, String>,
+    ) -> Members {
+        let mut held = BTreeMap::new();
+        let mut open = BTreeMap::new();
+        for market in ["KR", "US"] {
+            let (h, o) = interest_parts(read, market);
+            held.insert(market, h);
+            open.insert(market, o);
+        }
+        let unread: Vec<String> = read
+            .deployments
+            .iter()
+            .filter(|d| d.facts.is_none())
+            .map(|d| {
+                format!(
+                    "{} — {}",
+                    d.state_dir.display(),
+                    d.runtime
+                        .reason
+                        .as_deref()
+                        .unwrap_or("러너 기록을 읽지 못함")
+                )
+            })
+            .collect();
+        let held_blank = if !read.config.configured() {
+            Some("러너 상태 폴더(--runtime-state) 미지정 — 보유를 읽을 곳이 없음".to_string())
+        } else if !unread.is_empty() {
+            Some(format!(
+                "러너 보유를 다 읽지 못함(빈 보유로 보지 않음) — {}",
+                unread.join("; ")
+            ))
+        } else {
+            None
+        };
+        Members {
+            held,
+            held_blank,
+            open,
+            interest,
+        }
+    }
+
+    /// The KR symbols whose next periodic report the calendar carries: held, open candidates,
+    /// then the interest list's — each once, in that order.
+    pub fn kr_rows(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let interest = self
+            .interest
+            .as_ref()
+            .ok()
+            .and_then(|by| by.get("KR"))
+            .into_iter()
+            .flatten();
+        let held = self.held.get("KR").into_iter().flatten();
+        let open = self.open.get("KR").into_iter().flatten();
+        for symbol in held.chain(open).chain(interest) {
+            if !out.contains(symbol) {
+                out.push(symbol.clone());
+            }
+        }
+        out
+    }
+
+    /// The lists `(market, code)` is in (only lists that are read).
+    fn lists_of(&self, market: &str, code: &str) -> Vec<&'static str> {
+        let has =
+            |by: Option<&Vec<String>>| by.is_some_and(|symbols| symbols.iter().any(|s| s == code));
+        let mut out = Vec::new();
+        if self.held_blank.is_none() && has(self.held.get(market)) {
+            out.push("HELD");
+        }
+        if let Ok(by) = &self.interest
+            && has(by.get(market))
+        {
+            out.push("INTEREST");
+        }
+        out
+    }
+
+    /// `lists.available[]`: each list's state, count and source.
+    fn available(&self) -> Vec<Value> {
+        let count = |by: &BTreeMap<&str, Vec<String>>| by.values().map(Vec::len).sum::<usize>();
+        let mut held = json!({
+            "list": "HELD",
+            "status": if self.held_blank.is_some() { "NOT_READY" } else { "READY" },
+            "count": self.held_blank.is_none().then(|| count(&self.held)),
+            "by_market": self.held_blank.is_none().then(|| json!({
+                "KR": self.held.get("KR").map_or(0, Vec::len),
+                "US": self.held.get("US").map_or(0, Vec::len),
+            })),
+            "source": "러너 보유 — 모든 배포·계좌의 open_positions(수량 있음)",
+        });
+        let why = self.held_blank.clone().unwrap_or_default();
+        blank::reason_nulls(&mut held, |_key: &str| {
+            blank::not_ready(why.clone(), None, None, "")
+        });
+        let gap = |list: &str, owed: &str| {
+            let mut row = json!({
+                "list": list,
+                "status": "CONTRACT_GAP",
+                "count": null,
+                "by_market": null,
+                "source": owed,
+                "reason": LISTS_GAP,
+            });
+            blank::reason_nulls(&mut row, |_key: &str| {
+                blank::not_ready(format!("{LISTS_GAP} — {owed}"), None, None, "")
+            });
+            row
+        };
+        let mut interest = match &self.interest {
+            Ok(by) => json!({
+                "list": "INTEREST",
+                "status": "READY",
+                "count": by.values().map(Vec::len).sum::<usize>(),
+                "by_market": {
+                    "KR": by.get("KR").map_or(0, Vec::len),
+                    "US": by.get("US").map_or(0, Vec::len),
+                },
+                "source": "데스크 관심 목록(ui.interest_list.v1)",
+            }),
+            Err(_) => json!({
+                "list": "INTEREST",
+                "status": "NOT_READY",
+                "count": null,
+                "by_market": null,
+                "source": "데스크 관심 목록(ui.interest_list.v1)",
+            }),
+        };
+        let interest_why = self.interest.as_ref().err().cloned().unwrap_or_default();
+        blank::reason_nulls(&mut interest, |_key: &str| {
+            blank::not_ready(interest_why.clone(), None, None, "")
+        });
+        vec![
+            held,
+            gap(
+                "CANDIDATE",
+                "T1.3b 후보·워치 등록부(runner_candidate_lists.v1) 병합 전",
+            ),
+            gap(
+                "WATCH",
+                "T1.3b 후보·워치 등록부(runner_candidate_lists.v1) 병합 전",
+            ),
+            interest,
+        ]
+    }
+}
+
+/// `lists.gaps[]`: what the filter cannot show yet.
+fn gaps() -> Vec<Value> {
+    vec![json!({
+        "field": "ex_dividend",
+        "code": "EX_DIVIDEND_HELD_ONLY",
+        "reason": "배당락일 — 보유 종목만(보유 일정의 배당락 축), 관심·전체 목록의 배당락은 아직 달력에 없음",
+        "owed_by": "배당 원장(lake corporate_actions DIVIDEND)을 달력 행으로 읽는 생산자 없음 — ui.runtime_holding_events.v1 axes.ex_dividend 가 보유만 읽음",
+    })]
+}
+
+/// Why a market-wide row has no list.
+fn market_wide() -> Value {
+    blank::not_applicable(
+        "시장 전체 일정(종목 없음) — 목록 소속 없음, 목록 거르개에서도 그대로 남김",
+    )
+}
+
+/// `ui.calendar.v1` with each row's lists ([`briefing::calendar`] over [`Members::kr_rows`]).
+pub fn calendar(view: &View<'_>, members: &Members) -> ModelOutput {
+    let mut out = briefing::calendar(view, &members.kr_rows());
+    annotate(&mut out.data, members);
+    out
+}
+
+/// Puts `lists` on every row and the `lists` block on the data.
+pub fn annotate(data: &mut Value, members: &Members) {
+    if let Some(rows) = data.get_mut("rows").and_then(Value::as_array_mut) {
+        for row in rows {
+            let instrument = row["kind"] == "EARNINGS";
+            let lists = match (instrument, row["market"].as_str(), row["code"].as_str()) {
+                (true, Some(market), Some(code)) => json!(members.lists_of(market, code)),
+                _ => Value::Null,
+            };
+            if let Value::Object(map) = row {
+                if lists.is_null() {
+                    map.insert("lists_blank_reason".into(), market_wide());
+                }
+                map.insert("lists".into(), lists);
+            }
+        }
+    }
+    if let Value::Object(map) = data {
+        map.insert(
+            "lists".into(),
+            json!({
+                "rule": RULE,
+                "available": members.available(),
+                "gaps": gaps(),
+                "filter": null,
+                "filter_blank_reason": blank::not_applicable("전체 — lists= 인자 없이 받은 달력(거르지 않음)"),
+            }),
+        );
+    }
+}
+
+/// `lists=` as list codes (each once, in [`LISTS`] order), or why it is refused.
+pub fn parse_lists(raw: &str) -> Result<Vec<&'static str>, String> {
+    let mut asked: Vec<&'static str> = Vec::new();
+    for part in raw.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let Some(code) = LISTS.iter().find(|l| l.eq_ignore_ascii_case(part)) else {
+            return Err(format!(
+                "lists 는 {} 중에서 쉼표로 — {part} 없음",
+                LISTS.join("·")
+            ));
+        };
+        if !asked.contains(code) {
+            asked.push(*code);
+        }
+    }
+    if asked.is_empty() {
+        return Err(format!(
+            "lists 가 비어 있음 — {} 중 하나 이상",
+            LISTS.join("·")
+        ));
+    }
+    asked.sort_by_key(|code| LISTS.iter().position(|l| l == code));
+    Ok(asked)
+}
+
+/// Keeps the market-wide rows and the instrument rows in one of `applied`; returns the counts
+/// `(instrument rows kept, market-wide rows kept, instrument rows left out)`.
+pub fn filter_rows(data: &mut Value, applied: &[&str]) -> (usize, usize, usize) {
+    let (mut kept, mut wide, mut out) = (0, 0, 0);
+    if let Some(rows) = data.get_mut("rows").and_then(Value::as_array_mut) {
+        rows.retain(|row| match row.get("lists").and_then(Value::as_array) {
+            None => {
+                wide += 1;
+                true
+            }
+            Some(lists) => {
+                let keep = lists
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|l| applied.contains(&l));
+                if keep {
+                    kept += 1;
+                } else {
+                    out += 1;
+                }
+                keep
+            }
+        });
+    }
+    (kept, wide, out)
+}
+
+/// The published calendar narrowed to `asked` (`lists=`): the rows ([`filter_rows`]) and
+/// `lists.filter{asked, applied, unavailable[], kept, market_wide, left_out}`.
+pub fn narrow(data: &mut Value, asked: &[&'static str]) {
+    let states: BTreeMap<String, (String, Value)> = data["lists"]["available"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let list = row["list"].as_str()?.to_string();
+            let status = row["status"].as_str().unwrap_or("NOT_READY").to_string();
+            let why = row
+                .get("count_blank_reason")
+                .cloned()
+                .or_else(|| row.get("reason").cloned())
+                .unwrap_or(Value::Null);
+            Some((list, (status, why)))
+        })
+        .collect();
+    let applied: Vec<&str> = asked
+        .iter()
+        .copied()
+        .filter(|l| states.get(*l).is_some_and(|(s, _)| s == "READY"))
+        .collect();
+    let unavailable: Vec<Value> = asked
+        .iter()
+        .filter(|l| !applied.contains(l))
+        .map(|l| {
+            let (status, why) = states
+                .get(*l)
+                .cloned()
+                .unwrap_or_else(|| ("NOT_READY".into(), json!("이 달력에 목록 상태가 없음")));
+            json!({"list": l, "status": status, "blank_reason": why})
+        })
+        .collect();
+    let (kept, wide, left_out) = filter_rows(data, &applied);
+    let filter = json!({
+        "asked": asked,
+        "applied": applied,
+        "unavailable": unavailable,
+        "kept": kept,
+        "market_wide": wide,
+        "left_out": left_out,
+    });
+    if let Some(lists) = data.get_mut("lists").and_then(Value::as_object_mut) {
+        lists.remove("filter_blank_reason");
+        lists.insert("filter".into(), filter);
+    }
+}
+
+/// A `source.files[]` entry of a published body read back (names are the importer's
+/// [`SourceId`] names and the semantic overlay's).
+fn file_of(value: &Value) -> Option<SourceFile> {
+    let name = value["name"].as_str()?;
+    let name: &'static str = SourceId::ALL
+        .iter()
+        .map(|id| id.name())
+        .chain(["calendar_semantic"])
+        .find(|known| *known == name)
+        .unwrap_or("calendar_source");
+    let status = match value["status"].as_str()? {
+        "OK" => SourceStatus::Ok,
+        "MISSING" => SourceStatus::Missing,
+        "STALE" => SourceStatus::Stale,
+        _ => SourceStatus::Unreadable,
+    };
+    Some(SourceFile {
+        name,
+        path: value["path"].as_str().unwrap_or_default().to_string(),
+        mtime: value["mtime"].as_str().map(str::to_string),
+        status,
+        blank_reason: value["blank_reason"].as_str().map(str::to_string),
+    })
+}
+
+/// `GET /api/v1/calendar?lists=…`: the published calendar narrowed to the lists, as its own
+/// snapshot; `Err((code, message))` = `422` for a malformed `lists`, `503` when the published body
+/// does not read back (`CALENDAR_UNREADABLE`).
+pub fn filtered(
+    published: &Published,
+    raw: &str,
+    now_us: i64,
+) -> Result<Published, (&'static str, String)> {
+    let asked = parse_lists(raw).map_err(|why| ("INVALID_LISTS", why))?;
+    let envelope: Value = serde_json::from_slice(&published.body).map_err(|e| {
+        (
+            "CALENDAR_UNREADABLE",
+            format!("게시된 달력을 다시 읽지 못함 — {e}"),
+        )
+    })?;
+    let files: Vec<SourceFile> = envelope["source"]["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(file_of)
+        .collect();
+    let mut data = envelope.get("data").cloned().unwrap_or(Value::Null);
+    if !data.is_object() || data.get("lists").is_none() {
+        return Err((
+            "CALENDAR_UNREADABLE",
+            "게시된 달력에 목록 소속(lists)이 아직 없음 — 다음 달력 빌드 뒤".into(),
+        ));
+    }
+    narrow(&mut data, &asked);
+    Ok(Published::build(
+        briefing::CALENDAR,
+        &data,
+        &files,
+        now_us,
+        String::new(),
+        Effort::Dynamic,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn members(interest: Result<BTreeMap<String, Vec<String>>, String>) -> Members {
+        Members {
+            held: BTreeMap::from([("KR", vec!["005930".into()]), ("US", vec!["NVDA".into()])]),
+            held_blank: None,
+            open: BTreeMap::from([("KR", vec!["000660".into()]), ("US", Vec::new())]),
+            interest,
+        }
+    }
+
+    fn body() -> Value {
+        json!({
+            "today_kst": "2026-10-18",
+            "rows": [
+                {"id": "US:ECON:CPI", "kind": "MACRO", "market": "US", "code": "CPI"},
+                {"id": "KR:EARN:005930", "kind": "EARNINGS", "market": "KR", "code": "005930"},
+                {"id": "KR:EARN:000660", "kind": "EARNINGS", "market": "KR", "code": "000660"},
+                {"id": "US:EARN:NVDA", "kind": "EARNINGS", "market": "US", "code": "NVDA"},
+                {"id": "US:EARN:AAPL", "kind": "EARNINGS", "market": "US", "code": "AAPL"},
+            ],
+        })
+    }
+
+    #[test]
+    fn the_kr_rows_are_held_then_open_then_interest_each_once() {
+        let m = members(Ok(BTreeMap::from([(
+            "KR".to_string(),
+            vec!["035420".to_string(), "005930".to_string()],
+        )])));
+        assert_eq!(m.kr_rows(), vec!["005930", "000660", "035420"]);
+    }
+
+    #[test]
+    fn rows_carry_their_lists_and_a_market_row_says_why_it_has_none() {
+        let m = members(Ok(BTreeMap::from([(
+            "US".to_string(),
+            vec!["AAPL".to_string()],
+        )])));
+        let mut data = body();
+        annotate(&mut data, &m);
+        let rows = data["rows"].as_array().unwrap();
+        assert!(rows[0]["lists"].is_null());
+        assert_eq!(rows[0]["lists_blank_reason"]["code"], "NOT_APPLICABLE");
+        assert_eq!(rows[1]["lists"], json!(["HELD"]));
+        // An open candidate is in no list (T1.3b's lists are not merged).
+        assert_eq!(rows[2]["lists"], json!([]));
+        assert_eq!(rows[4]["lists"], json!(["INTEREST"]));
+        let available = data["lists"]["available"].as_array().unwrap();
+        let states: Vec<&str> = available
+            .iter()
+            .filter_map(|r| r["status"].as_str())
+            .collect();
+        assert_eq!(states, ["READY", "CONTRACT_GAP", "CONTRACT_GAP", "READY"]);
+        assert!(
+            blank::reasonless_nulls(&data).is_empty(),
+            "{:?}",
+            blank::reasonless_nulls(&data)
+        );
+    }
+
+    #[test]
+    fn the_filter_keeps_market_rows_and_the_ready_lists_only() {
+        let m = members(Err("관심 목록 판독기 연결 전".into()));
+        let mut data = body();
+        annotate(&mut data, &m);
+        narrow(&mut data, &["HELD", "WATCH", "INTEREST"]);
+        let ids: Vec<&str> = data["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["id"].as_str())
+            .collect();
+        assert_eq!(ids, ["US:ECON:CPI", "KR:EARN:005930", "US:EARN:NVDA"]);
+        let filter = &data["lists"]["filter"];
+        assert_eq!(filter["applied"], json!(["HELD"]));
+        assert_eq!(filter["unavailable"].as_array().unwrap().len(), 2);
+        assert_eq!(filter["left_out"], 2);
+        assert!(data["lists"].get("filter_blank_reason").is_none());
+        assert!(
+            blank::reasonless_nulls(&data).is_empty(),
+            "{:?}",
+            blank::reasonless_nulls(&data)
+        );
+    }
+
+    #[test]
+    fn lists_are_named_codes_only() {
+        assert_eq!(
+            parse_lists("interest,held,HELD").unwrap(),
+            vec!["HELD", "INTEREST"]
+        );
+        assert!(parse_lists("").is_err());
+        assert!(parse_lists("HELD,FAVOURITES").is_err());
+    }
+
+    #[test]
+    fn unread_holdings_are_no_list_not_an_empty_one() {
+        let mut m = members(Err("x".into()));
+        m.held_blank = Some("러너 상태 폴더 미지정".into());
+        let mut data = body();
+        annotate(&mut data, &m);
+        assert_eq!(data["rows"][1]["lists"], json!([]));
+        assert_eq!(data["lists"]["available"][0]["status"], "NOT_READY");
+        assert!(data["lists"]["available"][0]["count"].is_null());
+        assert!(blank::reasonless_nulls(&data).is_empty());
+    }
+}

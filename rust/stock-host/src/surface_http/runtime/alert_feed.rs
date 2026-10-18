@@ -32,12 +32,12 @@
 //! | ③ `CANDIDATE` | `CANDIDATE_ARMED` | the arm link `CANDIDATE_TRANSITION:entry-arm:<candidate>@<ns>` (`composition/scan.rs` "Tape links") |
 //! | | `CANDIDATE_DROPPED` | `candidate_record` closed for `THESIS_INVALIDATED` · `STRUCTURE_LOST` · `HORIZON_EXPIRED` · `EVIDENCE_STALE` · `GRADE_DEMOTED` (`LOT_CLOSED` and `SUPERSEDED` are not drops) |
 //! | | `SCENARIO_REVISED` | `runner_observations.v1` `SCENARIO_V2` rows of a revision (`detail` ` revision=`, `composition/runner.rs` — `candidate_scenario_history` keeps no instant) |
-//! | ④ `INTEREST` | `FILING` | a rule-read filing (`title_kept` · `sec_kept`) of an open candidate's symbol or one the owner asked about in the analysis / report queues' window (`analysis_request::WINDOW_HOURS`, the `interest-symbols` rule), not held |
+//! | ④ `INTEREST` | `FILING` | a rule-read filing (`title_kept` · `sec_kept`) of an open candidate's symbol, one the owner asked about in the analysis / report queues' window (`analysis_request::WINDOW_HOURS`, the `interest-symbols` rule) or one in the owner's interest list (C10, [`super::super::interest_list`]), not held |
 //!
 //! ③ reads the runner's own candidate records until T1.3's registry `runner_candidate_lists.v1`
 //! is merged; its transitions then replace [`candidate_rows`] (the gap `CANDIDATE_LISTS_T1_3`
-//! says so). The owner's interest list (C10) does not exist yet; ④ uses the interest the desk can
-//! state today.
+//! says so). The owner's interest list (C10, the desk's own ledger) adds its symbols to ④; a ledger
+//! that does not read adds none and says so in the `interest_list` source line.
 //!
 //! # Fold, tiers, order
 //!
@@ -65,7 +65,7 @@
 //! # Not here, by dependency (`gaps`)
 //!
 //! * ④ news bursts (no declared burst rule) and price levels on completed bars (no level contract
-//!   for an interest symbol before C10).
+//!   for an interest symbol yet — the list exists, its levels do not).
 //! * US earnings D-1 — no US earnings calendar producer (the holding-events axis' own cause).
 //!
 //! Each gap is `{field, code, reason, owed_by}`: `reason` is the owner's sentence (what is missing
@@ -1286,7 +1286,7 @@ fn filing_rows(
             source_line(
                 list_name,
                 "NOT_APPLICABLE",
-                Some("보유 · 후보 · 요청 종목이 없음 — 읽을 공시 없음".into()),
+                Some("보유 · 후보 · 요청 · 관심 종목이 없음 — 읽을 공시 없음".into()),
             ),
         );
     }
@@ -1811,8 +1811,8 @@ fn gaps(market: &str, us_earnings: Option<String>) -> Vec<Value> {
         gap(
             "PRICE_LEVEL",
             "PRICE_LEVEL_C10",
-            "가격 레벨 알림 — 관심 목록이 생기면 켜짐",
-            "C10 관심 목록 · T3.7 — 관심 종목의 레벨 계약, 완료봉 확인",
+            "가격 레벨 알림 — 관심 종목의 가격 레벨을 정하는 기준이 아직 없음",
+            "T3.7 — 관심 종목의 레벨 계약, 완료봉 확인(관심 목록 C10 은 있음)",
         ),
         gap(
             "candidate_lists",
@@ -2153,6 +2153,40 @@ pub fn feed(
             )),
         )
     });
+    // C10: the owner's interest list — its symbols of this market, not held, are ④ symbols. A
+    // ledger that does not read adds none and says so; a row that does not read is a defect (the
+    // list keeps what its readable rows say).
+    match super::super::interest_list::read(root) {
+        super::super::interest_list::Ledger::Missing => {
+            sources.push(source_line("interest_list", "OK", None));
+        }
+        super::super::interest_list::Ledger::Read {
+            active,
+            defects: skipped,
+        } => {
+            watched.extend(
+                active
+                    .into_iter()
+                    .filter(|e| e.market == market && !held.contains(&e.symbol))
+                    .map(|e| e.symbol),
+            );
+            sources.push(source_line("interest_list", "OK", None));
+            for d in skipped {
+                defects.push(read::Defect {
+                    table: "interest_rows",
+                    key: d.seq.to_string(),
+                    reason: format!("{} — 관심 목록은 읽은 줄로 정함", d.reason),
+                });
+            }
+        }
+        super::super::interest_list::Ledger::Unreadable(why) => sources.push(source_line(
+            "interest_list",
+            "UNREADABLE",
+            Some(format!(
+                "관심 목록 기록을 읽지 못함 — 관심 종목의 공시 알림 빠짐 · {why}"
+            )),
+        )),
+    }
     let (near, line) = near_stop_rows(config, market, now_us, now_ns, since);
     rows.extend(near);
     sources.push(line);

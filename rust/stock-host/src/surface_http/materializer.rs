@@ -1023,7 +1023,13 @@ impl Materializer {
                 (
                     Model::Calendar,
                     if steady_due {
-                        briefing::calendar(&view, &runtime::interest_symbols(&runtime_read, "KR"))
+                        super::calendar_lists::calendar(
+                            &view,
+                            &super::calendar_lists::Members::of(
+                                &runtime_read,
+                                super::calendar_lists::interest_members(&self.root),
+                            ),
+                        )
                     } else {
                         steady_kept(Model::Calendar)
                     },

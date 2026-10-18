@@ -11,7 +11,7 @@
 //! | `GET /api/v1/sector-flow` | `ui.sector_flow.v1` |
 //! | `GET /api/v1/market-context` | `ui.market_context.v1` |
 //! | `GET /api/v1/macro-panel` | `ui.macro_panel.v1` — the briefing's macro panel: rates and the Treasury curve, USD/KRW and the Fed H.10 dollar and currencies, VIX · VKOSPI · the K200 put/call ratio, WTI · Brent, QQQ and the sector SPDRs, the KR industry indexes; each cell value, change, twenty-point line, source, as-of, cadence and age, the items with no allowed source listed in `omitted` — materialized each tick from the market-context reader, the atlas tree's D1 closes and the map sweep, `/ws/v1` topic `macro_panel` ([`super::macro_panel`], DESK-1018 C5) |
-//! | `GET /api/v1/calendar` | `ui.calendar.v1` |
+//! | `GET /api/v1/calendar[?lists=HELD,INTEREST,…]` | `ui.calendar.v1` — with `lists=` the published calendar narrowed to those lists as its own snapshot ([`super::calendar_lists`], DESK-1018 C9; malformed `422`, unreadable `503`) |
 //! | `GET /api/v1/market-session` | `ui.market_session.v1` — both markets' session from the boot calendars, computed on request ([`super::market_session`]) |
 //! | `GET /api/v1/events` | `ui.event_radar.v1` |
 //! | `GET /api/v1/automation/summary` | `ui.automation.v1` |
@@ -37,6 +37,7 @@
 //! | `GET /api/v1/runtime/review?market=KR\|US[&account=]` | `ui.runtime_review.v1` (plan/UI.md §18), read on request (same `account=` rule) |
 //! | `GET /api/v1/runtime/measure?market=KR\|US[&account=]` | `ui.runtime_measure.v1` — the §16 goal measurements (weekly return against the 10–30 % band, the largest winners' share, R by week and axis, the locked recalibration cells, the capacity record; [`super::runtime::measure`]), read on request (same `account=` rule) |
 //! | `GET /api/v1/runtime/scenario-board?market=KR\|US` | `ui.scenario_board.v1` — every open scenario and open lot of the market's Shadow deployments in one read: E/X/H/target, mark and distance, entry state, wait label and expiry for a scenario; average, X, the stop in force, zone and ladder for a lot (DESK-1018 C7, [`super::runtime::scenario_board`]) |
+//! | `GET /api/v1/runtime/setup-performance?market=KR\|US[&period=]` | `ui.setup_performance.v1` — search-formula selection power first (a contract gap until a measured artifact exists), then the fills ledger by account and entry path ([`super::runtime::setup_performance`], DESK-1018 C8) |
 //! | `GET /api/v1/runtime/portfolio-risk?market=KR\|US[&account=]` | `ui.portfolio_risk.v1` — the account's holdings as one book: sector exposure, portfolio beta and beta-adjusted exposure, pairwise correlation, and today's P&L per fill (the brokers' 일간 손익), read on request (same `account=` rule; [`super::runtime::portfolio_risk`], DESK-1018 C3) |
 //! | `GET /api/v1/runtime/alert-feed?market=KR\|US` | `ui.alert_feed.v1` — the desk alert centre: the market's state transitions of the last seven days derived from the runner's stores and the lake's filing lists (protective sells, holding events, candidate moves, interest filings), ×N folded and in four tiers, read on request and polled by the desk shell — no `/ws/v1` topic ([`super::runtime::alert_feed`], DESK-1018 C4) |
 //! | `GET /api/v1/runtime/paper?market=KR\|US&account=` | `ui.runtime_paper.v1` — a paper (모의투자) account's venue status, broker cash, unknown orders, reconcile divergence and contest conditions, read on request (blank `422`, unknown `404`; [`super::runtime::paper`]) |
@@ -55,6 +56,7 @@
 //! | `GET /api/v1/atlas/relations?market=&code=[&depth=1\|2]` | `ui.relationship_graph.v1`, built per request from the importer's atlas index; unknown instrument `404` |
 //! | `GET /api/v1/atlas/sectors` | `ui.sector_tree.v1` (plan/UI.md §21.1) |
 //! | `GET /api/v1/atlas/field?market=&id=[&offset=&limit=]` | `ui.field_members.v1` (§21.1), built per request; unknown field `404` |
+//! | `GET /api/v1/atlas/sector-rotation?market=[&days=]` | `ui.sector_rotation.v1` — sectors × the last sessions against the market ([`atlas::sector_rotation`], DESK-1018 C9′) |
 //! | `GET /api/v1/atlas/rotation?market=&parent=[&days=&limit=]` | `ui.rs_rotation.v1` (§21.3), built from the tree's closes on the first request and kept per atlas index ([`atlas::rotation::Cache`]); unknown sector/field `404` |
 //! | `GET /api/v1/atlas/knowledge` | `ui.knowledge.v1` |
 //! | `GET /api/v1/atlas/library` | `ui.report_library.v1` |
@@ -182,6 +184,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/runtime/review", get(runtime_review))
         .route("/api/v1/runtime/measure", get(runtime_measure))
         .route(
+            "/api/v1/runtime/setup-performance",
+            get(runtime_setup_performance),
+        )
+        .route(
             "/api/v1/runtime/portfolio-risk",
             get(runtime_portfolio_risk),
         )
@@ -218,6 +224,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/atlas/sectors", get(atlas_sectors))
         .route("/api/v1/atlas/field", get(atlas_field))
         .route("/api/v1/atlas/rotation", get(atlas_rotation))
+        .route("/api/v1/atlas/sector-rotation", get(atlas_sector_rotation))
         .route("/api/v1/atlas/knowledge", get(atlas_knowledge))
         .route("/api/v1/atlas/library", get(atlas_library))
         .route("/api/v1/atlas/graph", get(atlas_graph))
@@ -232,6 +239,7 @@ pub fn router(state: AppState) -> Router {
         .merge(super::symbol_plan::routes())
         .merge(super::command::routes())
         .merge(super::alert_mute::routes())
+        .merge(super::interest_list::routes())
         .fallback(fallback)
         .layer(middleware::from_fn_with_state(reading, note_request))
         .layer(middleware::from_fn(loopback_host))
@@ -488,8 +496,26 @@ async fn instrument_flow_intraday(
     .await
 }
 
-async fn calendar(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    respond(&state.store.model(Model::Calendar), &headers)
+async fn calendar(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    let pairs = match query_pairs(query) {
+        Ok(pairs) => pairs,
+        Err(refusal) => return refusal.response(),
+    };
+    let published = state.store.model(Model::Calendar);
+    let Some(raw) = last(&pairs, "lists") else {
+        return respond(&published, &headers);
+    };
+    match super::calendar_lists::filtered(&published, raw, now_us()) {
+        Ok(narrowed) => respond(&narrowed, &headers),
+        Err((code @ "INVALID_LISTS", message)) => {
+            json_error(StatusCode::UNPROCESSABLE_ENTITY, code, &message)
+        }
+        Err((code, message)) => json_error(StatusCode::SERVICE_UNAVAILABLE, code, &message),
+    }
 }
 
 async fn events(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -887,6 +913,42 @@ async fn atlas_field(
         Ok((data, files)) => respond(
             &Published::build(
                 atlas::FIELD_MEMBERS,
+                &data,
+                &files,
+                now_us(),
+                String::new(),
+                Effort::Dynamic,
+            ),
+            &headers,
+        ),
+        Err(atlas::Refused::Invalid(code, message)) => {
+            json_error(StatusCode::UNPROCESSABLE_ENTITY, code, &message)
+        }
+        Err(atlas::Refused::NotFound(message)) => {
+            json_error(StatusCode::NOT_FOUND, "ATLAS_NOT_FOUND", &message)
+        }
+    }
+}
+
+/// `ui.sector_rotation.v1` ([`atlas::sector_rotation`], DESK-1018 C9′): kept per atlas index.
+async fn atlas_sector_rotation(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    let pairs = match query_pairs(query) {
+        Ok(pairs) => pairs,
+        Err(refusal) => return refusal.response(),
+    };
+    let index = state.store.atlas();
+    match atlas::sector_rotation::sector_rotation(
+        &index,
+        last(&pairs, "market"),
+        last(&pairs, "days"),
+    ) {
+        Ok((data, files)) => respond(
+            &Published::build(
+                atlas::sector_rotation::SECTOR_ROTATION,
                 &data,
                 &files,
                 now_us(),
@@ -1312,6 +1374,30 @@ async fn runtime_scenario_board(
         runtime::scenario_board::SCENARIO_BOARD,
         |config, names, pairs, now| {
             runtime::scenario_board::read(config, names, last(pairs, "market"), now)
+        },
+    )
+    .await
+}
+
+/// `ui.setup_performance.v1` ([`runtime::setup_performance`], DESK-1018 C8).
+async fn runtime_setup_performance(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    runtime_read(
+        state,
+        query,
+        headers,
+        runtime::setup_performance::SETUP_PERFORMANCE,
+        |config, names, pairs, now| {
+            runtime::setup_performance::setup_performance(
+                config,
+                names,
+                last(pairs, "market"),
+                last(pairs, "period"),
+                now,
+            )
         },
     )
     .await

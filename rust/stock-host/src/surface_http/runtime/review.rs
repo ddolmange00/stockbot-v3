@@ -369,6 +369,43 @@ fn venue_of(
     })
 }
 
+/// Every account of `market` across the deployments, each with the deployment holding it and
+/// what its stored facts say it trades through ([`venue_of`] — the rule [`home_for`] picks the
+/// default account by): the setup board's accounts (`ui.setup_performance.v1`, Shadow · paper ·
+/// live apart).
+pub(super) fn homes<'o>(
+    opened: &'o Opened,
+    market: &str,
+) -> Result<Vec<(Home<'o>, &'static str)>, Refused> {
+    let mut out = Vec::new();
+    for (_, runtime, execution) in &opened.deployments {
+        let Some(conn) = runtime else { continue };
+        let accounts = accounts_of(conn, market).map_err(sql_refused)?;
+        let siblings = accounts
+            .iter()
+            .filter(|a| opened.instruments.paper_decl(&a.account_id).is_none())
+            .count();
+        for account in accounts {
+            let kind = venue_of(
+                conn,
+                execution.as_ref(),
+                &account,
+                siblings,
+                opened.instruments.paper_decl(&account.account_id),
+            )?;
+            out.push((
+                Home {
+                    runtime: conn,
+                    execution: execution.as_ref(),
+                    account,
+                },
+                kind,
+            ));
+        }
+    }
+    Ok(out)
+}
+
 /// The account a model shows and the deployment holding it, or why there is
 /// none — the default-account rule of the account models
 /// (`RuntimeRead::select_account`): `named` (the request's `account=`) is

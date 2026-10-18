@@ -21,6 +21,8 @@ function overlays(ts: number[]): ChartOverlays {
     macd: null,
     change_pct: v,
     volume_profile: null,
+    vwap: null,
+    avwap: [],
     swings: null,
     range_52w: null,
     period_returns: null,
