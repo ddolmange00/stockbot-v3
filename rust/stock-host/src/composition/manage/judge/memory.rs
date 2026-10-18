@@ -3,13 +3,14 @@
 //! the sidecar is still the `ManageMemory` document; when the last slice lands these accessors
 //! read and write `JudgeMemory` (`stock_judge::migrate`) instead, and nothing else changes.
 
+use stock_judge::Machine;
 use stock_judge::machines::{
-    ExitState, ExtendedState, LadderRearmState, ScenarioState, ZoneAddState, ZoneResistState,
-    ZoneSupportState, ZoneTpState,
+    ExitState, ExtendedState, LadderRearmState, ScenarioState, Tp1, Tp1State, ZoneAddState,
+    ZoneResistState, ZoneSupportState,
 };
 use stock_strategy::playbook::pm::ZONE_ADD_RETEST_CODE;
 
-use super::super::{Cause, ManagedLot, RearmOff};
+use super::super::{Cause, ManageError, ManagedLot, RearmOff};
 
 /// The exit machine's state (map §L: `x_exit`, `ladder.exit_wanted`).
 pub(super) fn exit_state(lot: &ManagedLot) -> ExitState {
@@ -110,17 +111,26 @@ pub(super) fn zone_add_state(lot: &ManagedLot) -> ZoneAddState {
     }
 }
 
-/// A strong rejection's take-profit waiting (`zone.take_profit`).
-pub(super) fn zone_tp_state(lot: &ManagedLot) -> ZoneTpState {
-    if lot
-        .memory
-        .zone
-        .as_ref()
-        .is_some_and(|zone| zone.take_profit)
-    {
-        ZoneTpState::Pending
-    } else {
-        ZoneTpState::None
+/// FLOW-1018 §1-7: the TP1 machine's state — `Unset` until the lot's TP lines are drawn
+/// (`TpMemory::state` after).
+pub(super) fn tp1_state(lot: &ManagedLot) -> Result<Tp1State, ManageError> {
+    let Some(tp) = lot.memory.tp.as_ref() else {
+        return Ok(Tp1State::Unset);
+    };
+    Tp1::states()
+        .iter()
+        .find(|(name, _)| *name == tp.state)
+        .map(|(_, state)| *state)
+        .ok_or(ManageError::Internal("the TP memory names no pm.tp1 state"))
+}
+
+/// Writes the TP1 machine's state to a lot whose TP lines are drawn.
+pub(super) fn set_tp1_state(lot: &mut ManagedLot, state: Tp1State) {
+    if let (Some(tp), Some((name, _))) = (
+        lot.memory.tp.as_mut(),
+        Tp1::states().iter().find(|(_, each)| *each == state),
+    ) {
+        (*name).clone_into(&mut tp.state);
     }
 }
 

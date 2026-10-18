@@ -53,6 +53,10 @@
 //! `candidate-tags.2026-10-13.1` — one step for both, a meaning group apart from `.5`'s rows
 //! (`stock-analysis` `tag_edge`: a row of another tag rule loses its setup-family tags). The tags stay
 //! weight 0 here; the setup packages trade on the `STRUCTURE.SETUPS` fact, not on this record.
+//! Rule `scan-setups.2026-10-18.8` (`plan/impl/FLOW-1018.md` §1-2) appends five pairs (C7, C8, D4,
+//! E5, F4): one fired and one shaped tag each more (67 → 77), hence `candidate-tags.2026-10-18.1`
+//! — the 33 older pairs keep `.7`'s meaning, but a row of the earlier rule never judged the five,
+//! so the two are not pooled.
 //!
 //! # Selection quality (weight 0)
 //!
@@ -158,8 +162,9 @@ pub const CANDIDATE_TAGS_SCHEMA: &str = "candidate_tags.v1";
 /// `2026-10-12.1`: the D3 filter tags (module doc, "D3 filter") — no existing tag changes meaning,
 /// so the setup tags keep the meaning of `2026-10-11.2` ([`setup_meaning`]).
 /// `2026-10-13.1`: rules `scan-setups.2026-10-13.6` and `.7` — the same tags, the A3 bases and
-/// review A's A1-1..3 definitions (module doc, "Scan setups").
-pub const CANDIDATE_TAGS_RULE: &str = "candidate-tags.2026-10-13.1";
+/// review A's A1-1..3 definitions (module doc, "Scan setups"). `2026-10-18.1`: rule
+/// `scan-setups.2026-10-18.8` — five pairs' tags appended (module doc, "Scan setups").
+pub const CANDIDATE_TAGS_RULE: &str = "candidate-tags.2026-10-18.1";
 
 /// The setup-rule meaning the setup tags of a candidate-tags `rule` carry — two rules with the same
 /// meaning record the same setup tags, so a measurement may pool their rows (`tag_edge`
@@ -177,6 +182,8 @@ pub fn setup_meaning(rule: &str) -> Option<&'static str> {
         // `.6`/`.7` (the A3 bases, review A A1-1..3) change what the setup tags mean: never pooled
         // with the rules above.
         "candidate-tags.2026-10-13.1" => Some("scan-setups.2026-10-13.7"),
+        // `.8` appends five pairs: the older rows never judged them, so no pooling.
+        "candidate-tags.2026-10-18.1" => Some("scan-setups.2026-10-18.8"),
         _ => None,
     }
 }

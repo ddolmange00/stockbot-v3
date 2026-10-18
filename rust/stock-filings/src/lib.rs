@@ -2,7 +2,8 @@
 //!
 //! | module | source | dataset |
 //! |---|---|---|
-//! | [`treasury`] | U.S. Treasury Daily Treasury Par Yield Curve Rates (keyless CSV) | `features.v1` `MKT:US` `us_rate_ust_10y` |
+//! | [`treasury`] | U.S. Treasury Daily Treasury Par Yield Curve Rates (keyless CSV), 13 tenors 1 Mo–30 Yr | `features.v1` `MKT:US` `us_rate_ust_<tenor>` (`us_rate_ust_10y` = the report's risk-free rate) |
+//! | [`public_macro`] | Fed H.10 (dollar indices, EUR/JPY/CNY/KRW) and EIA spot (WTI, Brent) — public domain, keyless | `features.v1` `MKT:US` `us_macro_*` — read by the desk's macro panel |
 //! | [`ir_notices`] ([`dart_ir`]) | OpenDART `document.xml` of the poll's `기업설명회(IR)개최` filings (`DART_API_KEY`) | `events.v1` `market=KR/source=dart_ir` `IR_SCHEDULED` |
 //! | [`dart_dilution`] | OpenDART DS005 bond decisions (from 2015, daily) and the exchange filings (price adjustments, claims) of the live series of the KR instruments in scope ([`scope`]; `DART_API_KEY`) | analysis `provider_cache.v1` `source=dart` (`governance_<corp>_<endpoint>_20150101_latest`, `dilutiondoc_<rcept_no>`) — read by `stock-analysis dilution` |
 //! | [`dart_business`] | OpenDART `list.json` (사업보고서, market-wide, per quarter) and `document.xml` of every KR company's latest 사업보고서 — II. 사업의 내용 2–4, the tagged 영업부문 tables, the cover, the 위험관리 section — and `corpCode.xml` weekly (`DART_API_KEY`) | analysis `provider_cache.v1` `source=dart` (`bizdoc_<rcept_no>`, `riskdoc_<rcept_no>`, `bizlist_<YYYYQn>_<cls>`, `corpcode_latest`) — read by `stock-analysis relations`, `segments` and `risk-factors --market KR` |
@@ -19,12 +20,15 @@
 //! | [`sec_tenk`] | SEC submissions and the latest 10-K's (or 10-K/A's) primary document of the US instruments in scope ([`scope`]), its Item 1A alone (`SEC_USER_AGENT`) | analysis `provider_cache.v1` `source=sec` (`tenk_<cik>_<accession>`) — read by `stock-analysis risk-factors --market US` |
 //! | [`sec_nport`] | SEC Form N-PORT data sets, one per calendar quarter of filings (`SEC_USER_AGENT`; the published list and the received-quarter ledger) | `relations.v1` `source=sec_nport/period=<filing quarter>` (fund/ETF → holding `STAKE` edges) |
 //! | [`sec_facts`] | SEC XBRL `companyfacts` of the US filers with a new periodic report, never read or stale (the daily form index; `SEC_USER_AGENT`) | analysis `sec_facts.v1` (+ `provider_cache.v1` `source=sec` `asked_*`) — read by `stock-analysis statements --market US` |
+//! | [`sec_filings`] | SEC submissions of every US filer (each instrument's CIK): the recent filings and, until the window (24 months) is held, the older pages; the filers with a new filing in the daily form index, never read, shallow or a week old (`SEC_USER_AGENT`; the shared SEC pace) | analysis `sec_filings.v1` and `sec_filers.v1` `market=US/bucket=<NN>` — read by the junk filter (`stock-analysis screen-inputs`) and the company analysis |
 //! | [`sec_13f`] | SEC Form 13F data sets, one per filing window (`SEC_USER_AGENT`; the published list) | analysis `sec_13f_filings.v1` `market=US/window=<start>_<end>` and `sec_13f_holdings.v1` `…/bucket=<NN>` — read by `stock_analysis::sec_13f::ownership` (`stockcore.sec_13f_ownership`) |
 //! | [`sec_ftd`] | SEC fails-to-deliver files, one per half month (`SEC_USER_AGENT`; the published list) | analysis `sec_ftd_balances.v1` `market=US/half=<YYYYMM><a\|b>` — read by `stock_analysis::sec_ftd::symbol_balances` (`stockcore.sec_ftd_symbol`) |
 //!
 //! Every value keeps its receipt as `available_at` (point in time); a value a source restates is
 //! not overwritten (`features.v1` keeps the first receipt). A producer reads the clock only in its
 //! binary; the library functions take `now_ns`.
+
+#![recursion_limit = "256"]
 
 pub mod dart_business;
 pub mod dart_dilution;
@@ -44,9 +48,11 @@ pub mod nport_contributions;
 pub mod nport_quarters;
 pub mod nport_run;
 pub mod official_records;
+pub mod public_macro;
 pub mod scope;
 pub mod sec_13f;
 pub mod sec_facts;
+pub mod sec_filings;
 pub mod sec_form4;
 pub mod sec_ftd;
 pub mod sec_nport;

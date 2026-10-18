@@ -60,7 +60,7 @@ use stock_execution::{AccountKey, FeeSchedule, OrderEvent, PreflightQuote};
 use stock_host::composition::manage::{
     AccountGates, CancelReason, CandidateMove, Cause, EntryOpening, ExecutionFact, ForecastContext,
     HoldReason, InstrumentGates, ManageBatch, ManageGates, ManageOutput, ManageRuntime, Mark,
-    QuoteState, StarterPlan, ViState, x_broken,
+    QuoteState, StarterPlan, StopRaiseOutcome, StopRaiseRequest, ViState, x_broken,
 };
 use stock_host::composition::plan::{
     GateInput, InstrumentFacts, MacroDial, PlanAccount, PlanBatch, PlanInput, PlanMarket,
@@ -750,7 +750,6 @@ impl Lot {
                     unquoted_adds: false,
                     order_capable: true,
                     extended_orders: true,
-                    frames_held: None,
                     live_caps: None,
                 },
             )]),
@@ -889,6 +888,30 @@ impl Lot {
             at,
         );
         self.exec(vec![fact])
+    }
+
+    /// A person's `STOP_RAISE` of the lot to `stop` at `at` (`ManageRuntime::on_human_stop_raise`:
+    /// raise-only, no gate, no session), its batch taken.
+    fn stop_raise(&mut self, stop: i64, at: i64) -> StopRaiseOutcome {
+        self.fresh(at);
+        let request = StopRaiseRequest {
+            command_id: format!("cmd-stop-{stop}"),
+            position_id: self.position_id.clone(),
+            stop: price(stop),
+        };
+        let (batch, outcome) = self
+            .manage
+            .on_human_stop_raise(
+                &request,
+                Some(SessionState::Regular),
+                &self.calendar,
+                &self.gates,
+                &mut self.seq,
+                pit(at),
+            )
+            .expect("on_human_stop_raise");
+        self.take(batch);
+        outcome
     }
 
     /// The venue ends an order unfilled (a `DAY` expiry): no cancel was asked
@@ -1305,8 +1328,9 @@ fn an_unfilled_day_leg_is_re_armed_the_next_session_with_x_unchanged() {
 /// PM 97 (2026-10-11): a leg the stop in force rose over stays reaped — the
 /// next session never re-arms it (`LADDER_REARM`), and a print inside its old
 /// band, over the stop, sends nothing: re-armed, it could only be folded
-/// `LADDER_UNDER_STOP`. The rise is §7-1's break-even arm on the day's last
-/// bar (MFE 320 ≥ 0.75R of 400) — over leg 2's 9,950.
+/// `LADDER_UNDER_STOP`. The rise is a person's `STOP_RAISE` after the day's
+/// close (K3 and the owner's 10-06 rules retired the 0.75R break-even arm that
+/// once raised it): 9,960, over leg 2's 9,950 and under the day's last print.
 #[test]
 fn a_leg_the_stop_rose_over_is_never_re_armed() {
     let mut lot = Lot::starter_filled();
@@ -1317,12 +1341,10 @@ fn a_leg_the_stop_rose_over_is_never_re_armed() {
     lot.ack(&first, kst(10, 6, 1));
     lot.expire(&first, kst(15, 30, 0));
     assert_eq!(lot.rung("leg2"), RungStatus::Reaped);
-    let mut bars = store();
-    bar(
-        &mut lot,
-        &mut bars,
-        kst(15, 30, 0),
-        [10_000, 10_320, 9_990, 10_300],
+    let raised = lot.stop_raise(9_960, kst(15, 31, 0));
+    assert!(
+        matches!(raised, StopRaiseOutcome::Raised { .. }),
+        "{raised:?}"
     );
     let stop = lot.state().stop().expect("a stop").raw();
     assert!(
@@ -1592,18 +1614,9 @@ fn store() -> stock_host::composition::BarStore {
     .expect("calendar")
 }
 
-/// The M15 bar ending at `end`, through `on_bar` a second after its close.
-fn bar(
-    lot: &mut Lot,
-    bars: &mut stock_host::composition::BarStore,
-    end: i64,
-    ohlc: [i64; 4],
-) -> ManageBatch {
-    bar_with(lot, bars, end, ohlc, None)
-}
-
-/// [`bar`] with the session's activity: `(tick_rvol × 10⁴, session turnover)`
-/// over 1,000 shares — the VWAP is the turnover / 1,000.
+/// The M15 bar ending at `end`, through `on_bar` a second after its close, with the session's
+/// activity: `(tick_rvol × 10⁴, session turnover)` over 1,000 shares — the VWAP is the turnover /
+/// 1,000.
 fn bar_with(
     lot: &mut Lot,
     bars: &mut stock_host::composition::BarStore,
@@ -1694,46 +1707,6 @@ fn bar_full(
         )
         .expect("on_bar");
     lot.take(batch)
-}
-
-/// §4-1 ⑤: a flat lot (MFE 20 < 0.5R = 200) seen in six sessions —
-/// `bars_held` 5, the time-stop's 5 — is cut only when no leg waits: with
-/// both legs planned the five sessions after the entry's are waiting sessions
-/// and the time-stop counts none of them; the lot whose plan had no leg (the
-/// starter's third, 45 shares, and a planned main entry — not a leg) is cut
-/// on the sixth session.
-#[test]
-fn the_time_stop_does_not_count_while_legs_wait() {
-    let days = [22, 23, 24, 25, 28, 29];
-    let run = |lot: &mut Lot| {
-        let mut bars = store();
-        let mut last = ManageBatch::default();
-        for day in days {
-            last = bar(
-                lot,
-                &mut bars,
-                kst_on(day, 10, 30, 0),
-                [10_000, 10_020, 10_000, 10_010],
-            );
-        }
-        last
-    };
-    let mut laddered = Lot::starter_filled();
-    let last = run(&mut laddered);
-    assert_eq!(laddered.memory().sessions_seen(), 6);
-    assert_eq!(laddered.memory().ladder_wait_sessions(), 5);
-    assert_eq!(sells(&last), 0, "{:?}", last.outputs);
-    assert_eq!(laddered.state().phase(), PositionPhase::Open);
-
-    let mut single = Starter::new();
-    single.supports = Vec::new();
-    let mut lot = Lot::starter_filled_at(&single, 10_000);
-    let last = run(&mut lot);
-    assert_eq!(lot.memory().ladder_wait_sessions(), 0);
-    let (cause, plan) = one_plan(&last);
-    assert_eq!(cause, Cause::Rule(stock_position::Rule::TimeStop));
-    assert_eq!(plan.intents[0].side(), Side::Sell);
-    assert_eq!(plan.intents[0].qty(), shares(45));
 }
 
 // ── STR-27 fixes (safety audit M1–M8, §4-1 close timing) ───────────────────

@@ -82,7 +82,7 @@ struct ReasonRow {
     #[serde(default)]
     input: Option<String>,
     #[serde(default)]
-    args: BTreeMap<String, String>,
+    args: Args,
     #[serde(default)]
     aliases: Vec<String>,
     #[serde(default)]
@@ -243,6 +243,13 @@ fn main() {
             item.code
         );
         assert!(
+            item.site
+                .as_deref()
+                .is_none_or(|site| !site.trim().is_empty()),
+            "_out_of_scope.toml {}: site 가 비어 있음",
+            item.code
+        );
+        assert!(
             out_codes.insert(item.code.as_str()),
             "_out_of_scope.toml {}: 중복",
             item.code
@@ -261,10 +268,10 @@ fn main() {
         "_inputs.toml: input id 중복"
     );
     for f in &families.family {
-        check_ko(&f.ko, "_families.toml", &f.id, &BTreeMap::new());
+        check_ko(&f.ko, "_families.toml", &f.id, &Args::default());
     }
     for i in &inputs.input {
-        check_ko(&i.ko, "_inputs.toml", &i.id, &BTreeMap::new());
+        check_ko(&i.ko, "_inputs.toml", &i.id, &Args::default());
     }
     // Every source an input names has a screen name, and every named source feeds an input.
     let source_ids: BTreeSet<&str> = inputs.source.iter().map(|s| s.id.as_str()).collect();
@@ -274,7 +281,7 @@ fn main() {
         "_inputs.toml: source id 중복"
     );
     for s in &inputs.source {
-        check_ko(&s.ko, "_inputs.toml", &s.id, &BTreeMap::new());
+        check_ko(&s.ko, "_inputs.toml", &s.id, &Args::default());
         assert!(
             inputs.input.iter().any(|i| i.source.contains(&s.id)),
             "_inputs.toml: 원천 {} 을 쓰는 입력이 없음",
@@ -307,7 +314,7 @@ fn main() {
             valid_owner(&file.owner.id),
             "{name}.toml: owner id 형식(소문자·숫자·밑줄, 점으로 단계)"
         );
-        check_ko(&file.owner.ko, &name, "[owner]", &BTreeMap::new());
+        check_ko(&file.owner.ko, &name, "[owner]", &Args::default());
         owners.push(file);
     }
     assert!(!owners.is_empty(), "registry: 소유 파일이 하나도 없음");
@@ -360,7 +367,7 @@ fn main() {
                     "{at}: measure {m} 는 어휘 밖({MEASURES:?})"
                 );
             }
-            for (name, ty) in &r.args {
+            for (name, ty) in r.args.iter() {
                 assert!(valid_arg_name(name), "{at}: 인자 이름 {name}");
                 assert!(
                     valid_arg_type(ty),
@@ -529,8 +536,44 @@ fn valid_arg_type(ty: &str) -> bool {
     ARG_TYPES.contains(&t)
 }
 
+/// A row's arguments in the order the row declares them: `Entry::args` keeps that order and
+/// `Display for ReasonRef` writes the text form in it (`CODE{input=…,have=…}`). `toml`'s
+/// `preserve_order` keeps the document order up to here; a map would sort the names.
+#[derive(Default)]
+struct Args(Vec<(String, String)>);
+
+impl Args {
+    fn iter(&self) -> std::slice::Iter<'_, (String, String)> {
+        self.0.iter()
+    }
+
+    fn contains_key(&self, name: &str) -> bool {
+        self.0.iter().any(|(n, _)| n == name)
+    }
+}
+
+impl<'de> Deserialize<'de> for Args {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visit;
+        impl<'de> serde::de::Visitor<'de> for Visit {
+            type Value = Args;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a table of argument name = type")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Args, A::Error> {
+                let mut args = Vec::new();
+                while let Some((name, ty)) = map.next_entry::<String, String>()? {
+                    args.push((name, ty));
+                }
+                Ok(Args(args))
+            }
+        }
+        deserializer.deserialize_map(Visit)
+    }
+}
+
 /// `ko` — one line, Hangul, no code-looking token, placeholders only from `args`.
-fn check_ko(ko: &str, file: &str, code: &str, args: &BTreeMap<String, String>) {
+fn check_ko(ko: &str, file: &str, code: &str, args: &Args) {
     assert!(!ko.trim().is_empty(), "{file}.toml {code}: ko 가 비어 있음");
     assert!(!ko.contains('\n'), "{file}.toml {code}: ko 는 한 줄");
     assert!(
@@ -547,7 +590,7 @@ const VAGUE: [&str; 5] = ["모름", "알 수 없음", "미상", "사유 미제�
 
 /// Text shown on screen: no `SCREAMING_SNAKE` token, no blanket-unknown word, every
 /// `{placeholder}` an argument.
-fn check_text(text: &str, file: &str, code: &str, args: &BTreeMap<String, String>) {
+fn check_text(text: &str, file: &str, code: &str, args: &Args) {
     for word in VAGUE {
         assert!(
             !text.contains(word),

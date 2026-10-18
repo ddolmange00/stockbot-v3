@@ -64,11 +64,13 @@ function kr(): Record<string, unknown> {
           blank_reason: null,
         },
       ],
-      stock_columns: ['code', 'change_bp', 'price', 'received_at_ms'],
+      stock_columns: ['code', 'change_bp', 'price', 'received_at_ms', 'turnover'],
       price_scale: 0,
+      turnover_unit: 'KRW',
+      turnover_blank_reason: null,
       stocks: [
-        ['000660', 210, 182000, 1791853481000],
-        ['005930', -125, 61200, 1791853481000],
+        ['000660', 210, 182000, 1791853481000, 412000000000],
+        ['005930', -125, 61200, 1791853481000, null],
       ],
       gaps: [],
     },
@@ -81,7 +83,8 @@ describe('ui.atlas_intraday.v1 가드', () => {
     expect(env.data.status).toBe('LIVE');
     expect(env.data.sectors[0].tail?.points).toHaveLength(2);
     expect(env.data.sectors[0].source).toEqual({ kind: 'FIELDS', fund: null });
-    expect(env.data.stocks[1]).toEqual({ code: '005930', change_bp: -125, price: 61200, received_at_ms: 1791853481000 });
+    expect(env.data.stocks[1]).toEqual({ code: '005930', change_bp: -125, price: 61200, received_at_ms: 1791853481000, turnover: null });
+    expect(env.data.stocks[0].turnover).toBe(412000000000);
     expect(env.data.fields[0].movers.up[0].name).toBe('SK하이닉스');
     expect(env.data.source.stock.last_cycle?.rate_limited).toBe(1);
   });
@@ -97,7 +100,7 @@ describe('ui.atlas_intraday.v1 가드', () => {
 
   it('종목 열 순서가 계약과 다르면 계약 불일치', () => {
     const raw = kr();
-    (raw.data as Record<string, unknown>).stock_columns = ['code', 'price', 'change_bp', 'received_at_ms'];
+    (raw.data as Record<string, unknown>).stock_columns = ['code', 'price', 'change_bp', 'received_at_ms', 'turnover'];
     expect(() => parseAtlasIntraday(raw)).toThrow(ContractError);
   });
 

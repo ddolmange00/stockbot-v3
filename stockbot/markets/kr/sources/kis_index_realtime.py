@@ -15,7 +15,7 @@ owner 2026-07-22: *"krx가 하고있는거 kis로 대체할수있는거 전부 �
 params ``{FID_COND_MRKT_DIV_CODE: F, FID_INPUT_ISCD: 101W09}`` → rt_cd=0 이나 ``output1``(선물 본체)
 공백 — **원인은 코드 오염이었다(2026-08-02 실측 확정)**: 권위 코드는 마스터 6자리 ``A01``+연도끝자리+
 결제월(예 ``A01609``)이며 그 형식이면 output1 31필드가 전부 온다(주간 ``F``·야간 ``CM`` 공용 —
-`trade/observe/providers/night_market.py`·`scripts/probe_kis_night_futures.py` 참조).
+`stockbot/markets/kr/sources/kr_night_futures.py`·`scripts/probe_kis_night_futures.py` 참조).
 **지수는 output2/output3 dict 로 온다**:
 ```
 output2 = {bstp_cls_code: 0001, hts_kor_isnm: 종합,     bstp_nmix_prpr: 6747.95,

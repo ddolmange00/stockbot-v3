@@ -5,11 +5,11 @@
 //!
 //! | playbook | pairs (STR-32 §2) | factory variant |
 //! |---|---|---|
-//! | `PB-PULL` swing pullback, laddered | C1 · C2 ×2 · C3 · C4 · C5 · C6 · D1 · D2 · D3 · E3 T3·T6 · E4 | [`Variant::Pull`] |
-//! | `PB-BRK` base breakout (VCP included) | A1 · A2 · A3 ×4 · A4 · A5 T2·T3 · A6 · A7 · A8 · A9 | [`Variant::Brk`] |
+//! | `PB-PULL` swing pullback, laddered | C1 · C2 ×2 · C3 · C4 · C5 · C6 · D1 · D2 · D3 · E3 T3·T6 · E4 · C7 · C8 · D4 | [`Variant::Pull`] |
+//! | `PB-BRK` base breakout (VCP included) | A1 · A2 · A3 ×4 · A4 · A5 T2·T3 · A6 · A7 · A8 · A9 · E5 | [`Variant::Brk`] |
 //! | `PB-BRK-PB` pullback after a breakout | the `PB-BRK` pairs, once the D1 close confirmed the breakout | [`Variant::BrkPb`] |
 //! | `PB-RET` retest | B1 · B2 | [`Variant::Ret`] |
-//! | `PB-REV` reversal | E1 (S10) · E2 | [`Variant::Rev`] |
+//! | `PB-REV` reversal | E1 (S10) · E2 · F4 | [`Variant::Rev`] |
 //! | `PB-EVT` event | F1 T1 · F2 T4 · F3 T6 | none — `SETUP_SCENARIO_FACTORY_V1` as before |
 //! | `PB-MOM` intraday momentum | no setup pair: the intraday discovery rule (`INTRADAY_MOMENTUM_V1`, STR-32 §3) | [`Variant::Mom`] |
 //!
@@ -19,6 +19,12 @@
 //! over a broken low) is a reversal, `PB-REV`. `D3_DOWNTREND_SUPPORT_LADDER`
 //! is listed under both `PB-PULL` and `PB-REV` in §2; it is a resting support
 //! ladder (T4), so it is `PB-PULL` here.
+//!
+//! Rule `playbook.2026-10-18.1` (`plan/impl/FLOW-1018.md` §1-2): the five pairs of setup rule
+//! `scan-setups.2026-10-18.8` — C7 (Fibonacci 0.618), C8 (fair-value gap) and D4 (trendline) are
+//! resting pullback ladders, `PB-PULL`; E5 (the early uptrend's break of structure, a line cross)
+//! is `PB-BRK`; F4 (the adverse-news absorption reclaim, a close back over the absorption's high)
+//! is `PB-REV`.
 //!
 //! The playbook is a property of the pair alone: [`of_pair`] reads no market
 //! state. `PB-BRK-PB` is not a pair's first playbook — the same breakout pair
@@ -32,9 +38,10 @@ use stock_data::screen::setups::Timing;
 
 pub mod pm;
 pub mod score;
+pub mod tp1;
 
 /// Rule version of this module (bump on any change of the table).
-pub const PLAYBOOK_RULE: &str = "playbook.2026-10-13.1";
+pub const PLAYBOOK_RULE: &str = "playbook.2026-10-18.1";
 
 /// A playbook of STR-32 §2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -191,7 +198,10 @@ pub fn of_pair(setup: &str, timing: Timing) -> Option<Playbook> {
         | "D2_CONFLUENCE_ZONE"
         | "D3_DOWNTREND_SUPPORT_LADDER"
         | "E3_CRR_RECLAIM"
-        | "E4_RSI2_OVERSOLD" => Playbook::Pull,
+        | "E4_RSI2_OVERSOLD"
+        | "C7_FIB_618_RETRACE"
+        | "C8_FVG_FILL"
+        | "D4_TRENDLINE_SUPPORT" => Playbook::Pull,
         "A1_52W_HIGH"
         | "A2_BOX_BREAKOUT"
         | "A3_CUP_HANDLE"
@@ -203,9 +213,10 @@ pub fn of_pair(setup: &str, timing: Timing) -> Option<Playbook> {
         | "A6_DONCHIAN_20"
         | "A7_DONCHIAN_55"
         | "A8_STAGE2_WEEKLY"
-        | "A9_CONVERGING_LINES" => Playbook::Brk,
+        | "A9_CONVERGING_LINES"
+        | "E5_EARLY_UPTREND_BOS" => Playbook::Brk,
         "B1_PIVOT_RETEST" | "B2_FLIP_RETEST" => Playbook::Ret,
-        "E1_SPRING" | "E2_FAILED_BREAKDOWN" => Playbook::Rev,
+        "E1_SPRING" | "E2_FAILED_BREAKDOWN" | "F4_ADVERSE_ABSORB_RECLAIM" => Playbook::Rev,
         "F1_EPISODIC_PIVOT" | "F2_POST_GAP_PULLBACK" | "F3_GAPDOWN_RECLAIM" => Playbook::Evt,
         _ => return None,
     };

@@ -50,7 +50,11 @@ def usable_consensus(event: Mapping[str, Any]) -> tuple[float | None, str | None
     """An expectation must have its own observed capture strictly before the release."""
     consensus = _number(event.get("survey_consensus"))
     if consensus is None:
-        return None, "설문 예상치 없음"
+        # 2026-10-18 부터 설문 원천을 수집하지 않는다(official_macro_releases 모듈 설명).
+        return None, (
+            "설문 예상치 없음 — 수집하는 설문 원천이 없음"
+            "(ForexFactory 는 약관이 복제·재배포를 금지해 2026-10-18 에 멈춤)"
+        )
     captured = _instant(event.get("consensus_captured_at_utc"))
     released = _instant(event.get("released_at_utc") or event.get("scheduled_at_utc"))
     if captured is None:

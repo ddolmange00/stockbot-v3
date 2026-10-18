@@ -27,9 +27,9 @@
 
 | US 1종 | `us_scout.py` | 미장 스카우트 신호(미장 core 스크린은 2026-10-14 Rust `stock-analysis core-screen` 으로 이관 · 미장 표시 스캔 `us_scan`·장중 증거 `us_intraday`·후보 파일 `us_candidate_writer` 는 STR-25 S4 에서 삭제) |
 
-## ranking/ — 점수 통합·랭킹 (10)
+## ranking/ — 점수 통합·랭킹 (9)
 
-`candidate_ranker.py`(`rank`·`compute_candidate_grade`), `playbook_score.py`(`score_playbook`·`ScoreAxis`), `factor_normalize.py`, `swing_score.py`, `screeners.py`(`matches_swing_quality`·`matches_sepa_stage2` 등 검색식), `approach_router.py`(`classify_approach`), `core_screen.py`(core 편입 스크린), `investment_sleeves.py`, `quality_reversal_cohort.py`, `sector_peers.py`
+`candidate_ranker.py`(`rank`·`compute_candidate_grade`), `playbook_score.py`(`score_playbook`·`ScoreAxis`), `factor_normalize.py`, `swing_score.py`, `screeners.py`(`matches_swing_quality`·`matches_sepa_stage2` 등 검색식), `approach_router.py`(`classify_approach`), `core_screen.py`(core 편입 스크린), `quality_reversal_cohort.py`, `sector_peers.py` (투자 슬리브 분류 `investment_sleeves.py` 는 점수 작업과 함께 Rust `stock_analysis::score_formulas::sleeves` 로 이관·삭제 — `stock-analysis scores`, 2026-10-18)
 
 ### 플레이북별 채점 (STR-17, 2026-09-15)
 

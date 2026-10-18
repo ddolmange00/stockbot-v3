@@ -12,9 +12,9 @@ LLM 해석(세션 브리핑·전망 해설·공시/뉴스 다이제스트)을 �
 - 출력: `CompanyAnalysis`·`ChartSeries` 정본(분석 lake), 세션 브리핑·전망 해설·해석 브리핑, 데스크 수집 원천
 - 소비자: `scripts/ops/data_jobs/*`(company_analysis·analysis_requests·analysis_universe·market_brief·outlook_summaries·desk_sections 등) · `scripts/analyze_stock.py` · Rust 데스크(파일·lake 직독)
 
-## 모듈 (48)
+## 모듈 (47)
 
-- **분석 정본·요청 (11)**: `produce_company_analysis.py`(섹션 조립 진입점), `build_company_analysis.py`, `company_analysis_store.py`(`CompanyAnalysisStore` — 분석 lake `analysis_deep.v1`, revision 누적), `analyze_symbol_jobs.py`(`submit_analyze_symbol` — 요청·영수증), `daily_analysis_basis.py`, `daily_history_reuse.py`, `refill_company_technicals.py`·`restore_sec_dimension_contexts.py`(정본 보정 자식 revision), `universe_inputs.py`(전 종목 1단 분석 입력), `horizon_scoring.py`, `metric_evaluations.py`
+- **분석 정본·요청 (10)**: `produce_company_analysis.py`(섹션 조립 진입점), `build_company_analysis.py`, `company_analysis_store.py`(`CompanyAnalysisStore` — 분석 lake `analysis_deep.v1`, revision 누적), `analyze_symbol_jobs.py`(`submit_analyze_symbol` — 요청·영수증), `daily_analysis_basis.py`, `daily_history_reuse.py`, `refill_company_technicals.py`·`restore_sec_dimension_contexts.py`(정본 보정 자식 revision), `universe_inputs.py`(전 종목 1단 분석 입력), `horizon_scoring.py` (지표 판정 `metric_evaluations.py` 는 점수 작업과 함께 Rust `stock_analysis::score_formulas::metric_evaluations` 로 이관·삭제 — `stock-analysis scores`, 2026-10-18)
 - **리서치 축 (6)**: `company_macro_context.py`, `company_candidate_review.py`, `business_comparison.py`, `financial_comparison.py`, `macro_economic_reading.py`, `macro_labor_context.py`
 - **차트 (2)**: `build_chart_series.py`, `chart_series_store.py` (시세 폴 루프 `quote_poll.py` 는 STR-25 S3 에서 삭제 — 현재가는 Rust `stock-stream` `quotes.v1`, 미장 표시 세션 판정은 `markets/us/calendar/us_session.expected_us_display_session`)
 - **공시·리포트·지식 (11)**: `filing_digest.py`(`produce_filing_digest`), `filing_intelligence.py`(`build_filing_findings`·`deterministic_filing_gate`), `broker_report_intake.py`(PDF 인박스 — 네트워크 0), `discover_broker_reports.py`, `news_analysis_loaders.py`, `knowledge_base.py`(`register_knowledge`·`search_knowledge`), `knowledge_index.py`(임베딩 하이브리드 랭크), `knowledge_history.py`, `knowledge_publication.py`, `analysis_artifact_history.py`, `strategy_extraction.py`·`strategy_catalog_match.py`(추출 후보 ↔ 카탈로그 키 대조, 구 `strategies/catalog_match.py`)

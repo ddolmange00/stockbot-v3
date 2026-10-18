@@ -24,6 +24,8 @@ enum Args {
     OneOf(&'static [&'static str]),
     /// One of a closed set of words, or a registered reason code.
     OneOfOrCode(&'static [&'static str]),
+    /// Two words, one of each closed set: `first, second`.
+    Pair(&'static [&'static str], &'static [&'static str]),
     /// One observation name: lower-case identifier.
     Observation,
     /// A machine and one of its states, `machine, State` (checked against the loaded table set:
@@ -44,6 +46,13 @@ pub enum Verb {
     SellDiscretionary,
     /// A protective partial sell of the commanded quantity (a human reduce command).
     SellReduce,
+    /// FLOW-1018 §1-7: a protective partial sell of the TP1 guard's shares at or under its line.
+    SellGuard,
+    /// FLOW-1018 §0-4 / §1-5: a discretionary partial sell of a portion of the lot, for a reason —
+    /// `sell.part(THIRD, ADVERSE)`, a third on a reduce filing — outside the protective chain.
+    SellPart,
+    /// FLOW-1018 §1-7: set the TP1 guard — half the lot's shares guarded at a level.
+    GuardSet,
     /// Ask for an add: a structural, ladder-leg or main entry, or a playbook trigger code.
     AskAdd,
     /// Withdraw the lot's planned and resting legs, with the cause.
@@ -87,12 +96,15 @@ pub enum Verb {
 
 impl Verb {
     /// Every verb.
-    pub const ALL: [Verb; 23] = [
+    pub const ALL: [Verb; 26] = [
         Verb::RaiseStop,
         Verb::SetX,
         Verb::SellProtective,
         Verb::SellDiscretionary,
         Verb::SellReduce,
+        Verb::SellGuard,
+        Verb::SellPart,
+        Verb::GuardSet,
         Verb::AskAdd,
         Verb::WithdrawLegs,
         Verb::DiscardRung,
@@ -121,6 +133,9 @@ impl Verb {
             Verb::SellProtective => "sell.protective",
             Verb::SellDiscretionary => "sell.discretionary",
             Verb::SellReduce => "sell.reduce",
+            Verb::SellGuard => "sell.guard",
+            Verb::SellPart => "sell.part",
+            Verb::GuardSet => "guard.set",
             Verb::AskAdd => "ask_add",
             Verb::WithdrawLegs => "withdraw_legs",
             Verb::DiscardRung => "discard_rung",
@@ -144,9 +159,12 @@ impl Verb {
 
     const fn args(self) -> Args {
         match self {
-            Verb::RaiseStop | Verb::SetX | Verb::Freeze | Verb::LadderRevise => Args::Level,
+            Verb::RaiseStop | Verb::SetX | Verb::Freeze | Verb::LadderRevise | Verb::GuardSet => {
+                Args::Level
+            }
             Verb::SellProtective
             | Verb::SellReduce
+            | Verb::SellGuard
             | Verb::RearmRung
             | Verb::ArmDeadline
             | Verb::CandidateInvalidate
@@ -154,6 +172,7 @@ impl Verb {
             Verb::SellDiscretionary => {
                 Args::OneOf(&["TAKE_PROFIT", "THESIS_INVALIDATED", "EXIT", "BY_AVG"])
             }
+            Verb::SellPart => Args::Pair(&["THIRD"], &["ADVERSE"]),
             Verb::AskAdd => Args::OneOfOrCode(&["STRUCTURAL", "LEG", "MAIN"]),
             Verb::WithdrawLegs
             | Verb::DiscardRung
@@ -256,6 +275,12 @@ impl Action {
                     require_code(codes, owner, &word)?;
                 }
             }
+            Args::Pair(firsts, seconds) => match args.as_slice() {
+                [first, second]
+                    if firsts.contains(&first.as_str()) && seconds.contains(&second.as_str()) => {}
+                [_, _] => return Err(refuse("an argument is not one of the verb's words")),
+                _ => return Err(refuse("takes two arguments")),
+            },
             Args::Observation => {
                 let name = one(&args)?;
                 let lower = name

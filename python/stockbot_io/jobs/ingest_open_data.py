@@ -10,7 +10,6 @@
 | ``luxalgo_mt`` | LuxAlgo market-trackers-data daily deltas (Form 3/4/5, 13F, congress, Fed, FDA, trials, contracts, grants, lobbying, Reg SHO short volume, wiki pageviews, COT) | events · features |
 | ``cftc_cot`` | CFTC legacy futures-only COT (public Socrata) | features ``MKT:US`` |
 | ``sec_fsds`` | SEC Financial Statement (and Notes) data sets, as filed (no ``--period``: quarters from the SEC list + ledger) | fundamentals |
-| ``cboe`` | Cboe index history CSVs (VIX family) + put/call archive | features ``MKT:US`` |
 | ``av_estimates`` | Alpha Vantage EARNINGS_ESTIMATES (needs the budget-ledger adapter → run through data_jobs) | events |
 | ``hp_tnic3`` · ``hp_vtnic10`` | Hoberg-Phillips TNIC-3 / Fresard-Hoberg-Phillips VTNIC 10% | relations |
 | ``sampoq_sc`` | Sampoq 10-K supply-chain graph (CC BY 4.0) | relations |
@@ -63,7 +62,6 @@ SOURCES = (
     "luxalgo_mt",
     "cftc_cot",
     "sec_fsds",
-    "cboe",
     "av_estimates",
     "hp_tnic3",
     "hp_vtnic10",
@@ -132,12 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--symbols", default=None, help="추가·우선 종목(쉼표, 순서 = 우선순위)")
     p.add_argument("--keep-cache", action="store_true")
-    p.add_argument(
-        "--since-days", type=int, default=None, help="cboe: 이 날수 안의 날짜만(기본 10)"
-    )
-    p.add_argument("--backfill", action="store_true", help="cboe·kofia: 전 구간")
-    p.add_argument("--indices", default=None, help="cboe 지수(쉼표)")
-    p.add_argument("--pc-files", default=None, help="cboe P/C 파일(쉼표)")
+    p.add_argument("--backfill", action="store_true", help="kofia: 전 구간")
     p.add_argument("--min-year", type=int, default=None, help="hp_*: 이 해부터(기본 = 마지막 해만)")
     p.add_argument("--resolved-only", action="store_true")
     p.add_argument(
@@ -228,22 +221,6 @@ def build_source(
         from ..providers.us.cftc_cot import DEFAULT_WEEKS, CftcCotSource
 
         return CftcCotSource(http, weeks=args.weeks or DEFAULT_WEEKS, now_ns=now_ns)
-    if name == "cboe":
-        from ..providers.us.cboe_history import (
-            DEFAULT_INDICES,
-            DEFAULT_PC,
-            DEFAULT_SINCE_DAYS,
-            CboeHistorySource,
-        )
-
-        since = None if args.backfill else (args.since_days or DEFAULT_SINCE_DAYS)
-        return CboeHistorySource(
-            http,
-            indices=_csv(args.indices) or DEFAULT_INDICES,
-            pc_files=_csv(args.pc_files) or DEFAULT_PC,
-            since_days=since,
-            now_ns=now_ns,
-        )
     if name == "av_estimates":
         from ..providers.us.av_estimates import DEFAULT_FRESH_DAYS, AvEstimatesSource
 

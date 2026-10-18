@@ -52,7 +52,7 @@ describe('범례 · 이름', () => {
     expect(setupLegend(a2)).toBe(
       '박스 돌파(장중 진입선 돌파) · 성립 중 — 마지막 봉까지 셋업 유지 · E 277,000 X 268,000 H 263,500 · 진입선까지 0.17 ATR · 형성 2026-08-28 · 러너 보유 후보 · 진입 감시',
     );
-    expect(setupLegend(c4)).toContain('지지존 분할 매수(진입선 지정가 대기) · 러너 관문 제외 · 지정 종목 · 무효 — 대기 중 무효선 아래 마감 또는 하드 손절 닿음');
+    expect(setupLegend(c4)).toContain('지지존 분할 매수(진입선 지정가 대기) · 러너 관문 제외 · 거래소 지정 종목 · 무효 — 대기 중 무효선 아래 마감 또는 하드 손절 닿음');
     expect(setupLegend(c4)).toContain('형성 2026-08-27(시작은 창 밖)');
     expect(setupName(a7)).toBe('55일 채널 돌파(장중 진입선 돌파)');
     expect(itemKey(a7)).toBe('A7_DONCHIAN_55_T2');
@@ -83,7 +83,7 @@ describe('범례 · 이름', () => {
 
   it('러너 관문 — 제외는 러너 사유 코드(용어집)와 원문, 통과·판정 없음은 그 말, 결과가 없으면 까닭만', () => {
     const [a2, c4, a7] = ov().items!;
-    expect(excludedLabel(c4.eligibility, c4.runner_gate, 'setupEligibilityShort')).toBe('러너 관문 제외 · 지정 종목');
+    expect(excludedLabel(c4.eligibility, c4.runner_gate, 'setupEligibilityShort')).toBe('러너 관문 제외 · 거래소 지정 종목');
     expect(excludedLabel(a2.eligibility, a2.runner_gate, 'setupEligibilityShort')).toBeNull();
     // 관문 결과 없이 표지만 온 서버(어긋남) — 표지 말 그대로
     expect(excludedLabel(['RUNNER_GATE_EXCLUDED'], null, 'setupEligibilityShort')).toBe('러너 관문 제외');
@@ -123,10 +123,25 @@ describe('범례 · 이름', () => {
 });
 
 describe('용어집 — 서버 코드마다 화면 말', () => {
-  it('피벗 이름표 24종(scan-setups .3 PivotLabel) 모두 옮긴다, 모르는 코드는 그대로', () => {
+  it('피벗 이름표 26종(scan-setups .8 PivotLabel) 모두 옮긴다, 모르는 코드는 그대로', () => {
     expect(SETUP_PIVOT_LABELS.filter((c) => !term('setupPivot', c)?.known)).toEqual([]);
     const d = setupDraws({ ...ov(), items: [{ ...ov().items![1], pivots: [{ at: '2026-08-27', price: 269000, label: 'NEW_LABEL' }] }] }, bars);
     expect(d.pivots[0].label).toBe('NEW_LABEL');
+  });
+
+  it('T1.2 새 셋업(scan-setups .8): C7 피보나치 선은 F 이름표(비율은 붙이지 않음) · CHoCH · 악재 날 피벗 · 셋업 이름', () => {
+    const raw = structuredClone(SETUP_OVERLAY_KR) as { items: Array<Record<string, unknown>> };
+    const c4 = raw.items[1] as { lines: Array<Record<string, unknown>>; pivots: Array<Record<string, unknown>> };
+    c4.lines.push({ role: 'FIB', from: { at: '2026-08-27', level: 271500 }, to: { at: '2026-08-31', level: 271500 }, extend: false });
+    c4.pivots.push({ at: '2026-08-28', price: 270500, label: 'CHOCH' }, { at: '2026-08-31', price: 269500, label: 'EVENT_DAY' });
+    const parsed = parseSetupOverlay(raw, 'ov')!;
+    const d = setupDraws(parsed, bars);
+    const fib = d.lines.find((l) => l.role === 'FIB')!;
+    expect(fib.label).toBe('F 271,500');
+    expect(d.pivots.map((p) => p.label)).toEqual(expect.arrayContaining(['성격 변화(CHoCH) — 종가로 넘은 직전 낮은 고점', '악재 공시가 알려진 날']));
+    expect(setupName({ setup: 'C7_FIB_618_RETRACE', timing: 'T4_LIMIT_AT_LINE' })).toBe('피보나치 0.618 되돌림 반등(진입선 지정가 대기)');
+    expect(term('setup', 'F4_ADVERSE_ABSORB_RECLAIM')?.known).toBe(true);
+    expect(term('setupRole', 'FIB')?.known).toBe(true);
   });
 });
 

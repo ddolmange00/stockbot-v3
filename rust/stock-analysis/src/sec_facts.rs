@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-use arrow::array::{Date32Array, Float64Array, Int32Array, Int64Array, StringArray};
+use arrow::array::{Array, Date32Array, Float64Array, Int32Array, Int64Array, StringArray};
 use arrow::record_batch::RecordBatch;
 use serde_json::Value;
 use stock_lake::analysis_schema::{SEC_FACTS_DATASET, SEC_FACTS_V1, sec_facts_schema_v1};
@@ -134,8 +134,8 @@ pub fn parse(
         ..Parsed::default()
     };
     // (taxonomy, tag, unit, start, end, accn) → the entry, first kept.
-    let mut seen: BTreeMap<(String, String, String, Option<i32>, i32, String), FactRow> =
-        BTreeMap::new();
+    type Key = (String, String, String, Option<i32>, i32, String);
+    let mut seen: BTreeMap<Key, FactRow> = BTreeMap::new();
     for (taxonomy, concepts) in facts {
         let Some(concepts) = concepts.as_object() else {
             continue;

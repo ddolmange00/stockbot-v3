@@ -43,6 +43,8 @@
 //! | `us_official_records` | `us_official_records.v1` | ticker · record id (records and reads merged per run; a record keeps its first receipt) | `market=US/source=<ctgov\|openfda\|usaspending>` |
 //! | `company_news` | `company_news.v1` | ticker · item key (items and reads merged per pass; an item keeps its first receipt) | `market=<US\|KR>/month=<YYYY-MM>/bucket=<NN>` (the statements' bucket of the ticker) |
 //! | `dart_filings` | `dart_filings.v1` | row key (filings and reads merged per run; a filing keeps its first receipt) | `market=KR/month=<YYYY-MM>` (the receipt day's) |
+//! | `sec_filings` | `sec_filings.v1` | CIK · accession (listings merged per run; a filing keeps its first sighting) | `market=US/bucket=<NN>` (CIK mod 64) |
+//! | `sec_filers` | `sec_filers.v1` | CIK · read instant (one row per submissions read, never replaced) | `market=US/bucket=<NN>` (CIK mod 64, as `sec_filings`) |
 
 use arrow::datatypes::{DataType, Field, Schema};
 use std::sync::Arc;
@@ -165,6 +167,18 @@ pub const US_OFFICIAL_RECORDS_V1: &str = "us_official_records.v1";
 pub const DART_FILINGS_DATASET: &str = "dart_filings";
 /// First contract of [`DART_FILINGS_DATASET`].
 pub const DART_FILINGS_V1: &str = "dart_filings.v1";
+/// The SEC filings each US filer's submissions list (`stock_analysis::sec_filings`, company_analysis
+/// US port 2026-10-15, FINAL-FORM T4.3): one row per filer × accession — which filings exist,
+/// accepted when. The US twin of [`DART_FILINGS_DATASET`].
+pub const SEC_FILINGS_DATASET: &str = "sec_filings";
+/// First contract of [`SEC_FILINGS_DATASET`].
+pub const SEC_FILINGS_V1: &str = "sec_filings.v1";
+/// Who each US filer is as its submissions state it at a read (the SEC industry code among it) and
+/// how far its filings list in [`SEC_FILINGS_DATASET`] was read (`stock_analysis::sec_filings`,
+/// FINAL-FORM T4.10): one row per filer × read.
+pub const SEC_FILERS_DATASET: &str = "sec_filers";
+/// First contract of [`SEC_FILERS_DATASET`].
+pub const SEC_FILERS_V1: &str = "sec_filers.v1";
 /// Deep (per-request) analyses, one row per instrument and analysis revision.
 pub const ANALYSIS_DEEP_DATASET: &str = "analysis_deep";
 /// First contract of [`ANALYSIS_DEEP_DATASET`].
@@ -1179,6 +1193,84 @@ pub fn dart_filings_schema_v1() -> Schema {
     ])
 }
 
+/// `sec_filings.v1` — the filings SEC's submissions answer lists for a filer (its `filings.recent`
+/// block and the older pages read, `stock-filings sec-filings`, `stock_analysis::sec_filings`):
+/// partition `market=US/bucket=<NN>` (CIK mod 64), rows ordered by CIK then acceptance.
+///
+/// * One row per CIK × accession, every form, as stated: `form` (trimmed, upper case),
+///   `filing_date`, `report_date`, `accepted_at_ns` (`acceptanceDateTime` read as UTC, the way the
+///   Python readers read it; null when not stated), `primary_document` (as stated, a rendering
+///   folder included), its description, the 8-K `items` (as stated), `size`, the XBRL flags.
+/// * Commit key = (`cik`, `accession`); a later listing replaces the stated fields and moves
+///   `last_seen_ns`, `first_seen_ns` (the first run that listed it) is kept — a filing never
+///   leaves (a reader at an instant takes the rows accepted by it).
+/// * `source_id` = `sec_submissions`; `collected_at_ns` the run that last wrote the row.
+/// * How far a filer's list was read — so "no filing" is told from "not read" — is
+///   [`sec_filers_schema_v1`]'s.
+pub fn sec_filings_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("market", false),
+        Field::new("cik", DataType::Int64, false),
+        utf8("accession", false),
+        utf8("form", false),
+        Field::new("filing_date", DataType::Date32, false),
+        Field::new("report_date", DataType::Date32, true),
+        Field::new("accepted_at_ns", DataType::Int64, true),
+        utf8("primary_document", true),
+        utf8("primary_doc_description", true),
+        utf8("items", true),
+        Field::new("size", DataType::Int64, true),
+        Field::new("is_xbrl", DataType::Boolean, true),
+        Field::new("is_inline_xbrl", DataType::Boolean, true),
+        Field::new("first_seen_ns", DataType::Int64, false),
+        Field::new("last_seen_ns", DataType::Int64, false),
+        utf8("source_id", false),
+        Field::new("collected_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `sec_filers.v1` — one submissions read of a US filer (`stock-filings sec-filings`,
+/// `stock_analysis::sec_filings`): partition `market=US/bucket=<NN>` (CIK mod 64, as
+/// [`sec_filings_schema_v1`]), rows ordered by CIK then read.
+///
+/// * The filer as the answer states it at the read: `name`, `sic` and `sic_description` (the SEC's
+///   Standard Industrial Classification — `6770` = blank checks), `entity_type`, `category` (the
+///   filer status), `fiscal_year_end` (`MMDD`), `state_of_incorporation`, `tickers` and `exchanges`
+///   (as listed, blanks dropped). A field the answer leaves blank is null. Point in time: known
+///   from `read_at_ns` — a reader at an instant takes the latest read by then; before the filer's
+///   first read nothing is known of it (no value is back-dated to its filings).
+/// * Coverage — what `sec_filings` holds of the filer's list after the read: `covered_from` = the
+///   earliest filing day from which every filing SEC listed by `read_at_ns` is held (the recent
+///   block and the older pages read, joined to the previous read's coverage when they meet; null
+///   when none is established — the filer has no filing, or the read met an entry it could not
+///   keep); `history_complete` = no older page is left unread (the whole list is held). `recent_count`, `pages` (the older pages the answer names) and `pages_read`
+///   say how it was read.
+/// * Commit key = (`cik`, `read_at_ns`); a read is never replaced.
+/// * `source_id` = `sec_submissions`; `collected_at_ns` the run.
+pub fn sec_filers_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("market", false),
+        Field::new("cik", DataType::Int64, false),
+        Field::new("read_at_ns", DataType::Int64, false),
+        utf8("name", true),
+        utf8("sic", true),
+        utf8("sic_description", true),
+        utf8("entity_type", true),
+        utf8("category", true),
+        utf8("fiscal_year_end", true),
+        utf8("state_of_incorporation", true),
+        list("tickers", DataType::Utf8),
+        list("exchanges", DataType::Utf8),
+        Field::new("recent_count", DataType::Int64, false),
+        Field::new("pages", DataType::Int64, false),
+        Field::new("pages_read", DataType::Int64, false),
+        Field::new("covered_from", DataType::Date32, true),
+        Field::new("history_complete", DataType::Boolean, false),
+        utf8("source_id", false),
+        Field::new("collected_at_ns", DataType::Int64, false),
+    ])
+}
+
 /// `company_news.v1` — the company news (`stock_analysis::company_news`): partition
 /// `market=<US|KR>/month=<YYYY-MM>/bucket=<NN>` (the statements' bucket of the ticker), rows
 /// ordered by instrument.
@@ -1276,7 +1368,8 @@ pub fn filing_digests_schema_v1() -> Schema {
 }
 
 /// `analysis_scores.v1` — the stored `company_analysis_scores.v1` document of one instrument
-/// (`scripts/ops/data_jobs/analysis_scores.py`), partition `market=<M>/bucket=<NN>` (the
+/// (the score job `stock-analysis scores`, `stock_analysis::score_formulas::batch`; the Python
+/// `analysis_scores.py` it replaced is retired), partition `market=<M>/bucket=<NN>` (the
 /// `analysis_deep` symbol bucket). One row per instrument, replaced when the producer writes it
 /// again; `analysis_id` and `formula_revision` are what the document rests on.
 pub fn analysis_scores_schema_v1() -> Schema {

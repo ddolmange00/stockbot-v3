@@ -53,8 +53,9 @@ use super::super::{
     AccountGates, AddPrefix, Added, CancelReason, Cause, Decision, HoldEvidence, HoldReason,
     HumanSell, InstrumentGates, IssueContext, LADDER_LEG_PARTIAL, LAST_MINUTE, ManageError,
     ManageGates, ManageOutput, ManagedLot, ShortLeg, Work, absorb, absorb_noting, arms,
-    backoff_holds, cancel_first, emit_add, emit_exit, escalate, exit_backed_off, feed_price, hold,
-    hold_with, human_backed_off, observation, pm_link, reduce, withdrawable,
+    backoff_holds, cancel_first, cancel_first_frames, emit_add, emit_exit, escalate,
+    exit_backed_off, feed_price, hold, hold_with, human_backed_off, live_outbox_full, observation,
+    pm_link, reduce, withdrawable,
 };
 use super::request::{
     AddRequest, RaiseRequest, Request, RequestCtx, SellClass, SellOrigin, SellRequest,
@@ -87,6 +88,9 @@ pub(super) enum Issuer {
     /// A person's take-profit line, touched (§9-3, audit #5 HIGH-2, `take_profit`): the lot's
     /// whole quantity as one `LIMIT` `DAY` reduce at the line, actor `HUMAN`.
     HumanTp(Price),
+    /// FLOW-1018 §1-7: TP2, touched (`take_profit`): the TP1 guard's shares as one `LIMIT` `DAY`
+    /// reduce at the line, actor `AUTO` — bound to the guard (`emit_exit`).
+    Tp2(Price),
 }
 
 /// A sell compose chose, with what it read.
@@ -274,7 +278,7 @@ pub(super) fn sell(
         Issuer::Machine | Issuer::Filing(_) if sell.request.class == SellClass::Discretionary => {
             exit_backed_off(lot, sell.request.cause, under.now)
         }
-        Issuer::Machine | Issuer::Filing(_) | Issuer::HumanTp(_) => None,
+        Issuer::Machine | Issuer::Filing(_) | Issuer::HumanTp(_) | Issuer::Tp2(_) => None,
     };
     let backoff = if own.is_none() && sell.request.class == SellClass::Protective {
         backoff_holds(lot, &under.context, under.now, sell.request.human)
@@ -700,6 +704,35 @@ fn gate(
     let sell_working = work.sell_working(lot);
     let human_sell_resting = work.human_sell_resting(lot);
     let human_buy_working = work.human_buy_working(lot);
+    // §9-5 (8th audit I1-A, gate g4l): a live account's request is held when the live link's room
+    // left this call cannot take the frames it sends if it passes. A sell sends its order — none
+    // when it binds to the exit already working (a person's command on a lot leaving: the
+    // effector's bind, `sell`), nor beside a working sell, where every other sell waits (g17p,
+    // g17d, g17). A protective sell behind a working one asks the resting reduces to cancel
+    // first (g17p, g17d) and its order follows once they are answered: the cancels are counted
+    // with that order, so they go only when the room takes the pair — never half of it. An add
+    // sends its buy, a raise nothing.
+    let live_room = work.live_room(&lot.account);
+    let frames = match &request {
+        _ if live_room.is_none() => 0,
+        Request::Sell(sell) => {
+            let binds = sell.human && lot.state.phase() == PositionPhase::Exiting;
+            if binds {
+                0
+            } else if !sell_working {
+                1
+            } else if sell.class == SellClass::Protective {
+                match cancel_first_frames(work, lot) {
+                    0 => 0,
+                    cancels => cancels.saturating_add(1),
+                }
+            } else {
+                0
+            }
+        }
+        Request::Add(_) => 1,
+        Request::Raise(_) => 0,
+    };
     let subject = Subject {
         state: GateState::Requested,
         event: Some("request".to_owned()),
@@ -721,6 +754,8 @@ fn gate(
             human_sell_resting: human_sell_resting.is_some(),
             human_buy_working: human_buy_working.is_some(),
             backoff: backoff.clone(),
+            live_room,
+            frames,
             request,
         };
         let lanes = LotLanes {
@@ -849,7 +884,7 @@ fn gate(
             detail: if reason == HoldReason::ReissueBackoff {
                 backoff
             } else if reason == HoldReason::LiveOutboxFull {
-                live_outbox_detail(&request, under.account)
+                live_outbox_detail(&request, live_room.unwrap_or(0), frames)
             } else if reason == HoldReason::HumanSellResting {
                 human_sell_resting.map(|resting| {
                     format!(
@@ -885,10 +920,11 @@ fn gate(
 }
 
 /// The escalation of a protective sell the live outbox still holds at its deadline (§9-5,
-/// lead 6e 10-14): the deadline's own sell held says why, once (its cause's episode, `hold`), so
-/// the desk is told rather than the sell waiting silently; a breach held before the deadline is
-/// a plain hold — its price arms the deadline.
-fn live_outbox_detail(request: &Request, account: &AccountGates) -> Option<String> {
+/// lead 6e 10-14): the deadline's own sell held says why — the room the live link had left,
+/// `room`, and the `frames` the sell needed — once (its cause's episode, `hold`), so the desk is
+/// told rather than the sell waiting silently; a breach held before the deadline is a plain hold
+/// — its price arms the deadline.
+fn live_outbox_detail(request: &Request, room: u64, frames: u64) -> Option<String> {
     match request {
         Request::Sell(SellRequest {
             origin: SellOrigin::Fallback,
@@ -898,7 +934,7 @@ fn live_outbox_detail(request: &Request, account: &AccountGates) -> Option<Strin
             "the protection deadline passed with the protective sell held: {} - it goes on the \
              first tick the live outbox has room; the broker-side backup stop stands, less the \
              shares a person's resting sell holds",
-            account.frames_held.as_deref().unwrap_or("LIVE_OUTBOX_FULL")
+            live_outbox_full(room, frames)
         )),
         _ => None,
     }
@@ -974,8 +1010,9 @@ fn bind(lot: &mut ManagedLot, command: &str) {
 }
 
 /// The sell goes: the deadline's through the clock (the reducer's own fallback, `fallback_in`),
-/// a human command's partial one as a protective sell registered `REDUCE`, every other a full
-/// exit with its reason. A human command is answered by the sell it issued — or, for a lot with
+/// a human command's partial one as a protective sell registered `REDUCE`, a reduce filing's
+/// third (FLOW-1018 §1-5, the reduce class) as a `MARKET` reduce, every other a full exit with
+/// its reason. A human command is answered by the sell it issued — or, for a lot with
 /// no share, by the withdrawal alone (module doc).
 fn exit(
     work: &mut Work<'_>,
@@ -989,7 +1026,7 @@ fn exit(
         lot.memory.protect_waiting_ns = None;
     }
     let (actor, class) = match sell.issuer {
-        Issuer::Machine => (ActionActor::Auto, PriorityClass::Position),
+        Issuer::Machine | Issuer::Tp2(_) => (ActionActor::Auto, PriorityClass::Position),
         Issuer::HumanTp(_) => (ActionActor::Human, PriorityClass::Position),
         Issuer::Human(..) => (ActionActor::Human, PriorityClass::Safety),
         Issuer::Filing(_) => (ActionActor::Auto, PriorityClass::Safety),
@@ -1007,7 +1044,7 @@ fn exit(
     let answered_by = decision.id(lot);
     let now = under.now;
     let stable_id = match &sell.issuer {
-        Issuer::Machine | Issuer::HumanTp(_) => {
+        Issuer::Machine | Issuer::HumanTp(_) | Issuer::Tp2(_) => {
             format!("{}:{}:{now}", cause.code(), lot.lot_id.as_str())
         }
         Issuer::Human(command, _) => format!("protect:{command}"),
@@ -1015,9 +1052,30 @@ fn exit(
     };
     let priced = match &sell.issuer {
         Issuer::Human(_, priced) => priced.filter(HumanSell::rests),
-        Issuer::Machine | Issuer::Filing(_) | Issuer::HumanTp(_) => None,
+        Issuer::Machine | Issuer::Filing(_) | Issuer::HumanTp(_) | Issuer::Tp2(_) => None,
     };
-    if let Issuer::HumanTp(line) = &sell.issuer {
+    if let Issuer::Tp2(line) = &sell.issuer {
+        // FLOW-1018 §1-7: TP2 touched — the guarded shares at the line for the day, withdrawn when
+        // the bid leaves it (`take_profit`); a protective decision cancels it first.
+        let guarded = lot
+            .state
+            .tp1_guard()
+            .ok_or(ManageError::Internal("a TP2 sale without the TP1 guard"))?
+            .qty();
+        emit_exit(
+            work,
+            lot,
+            &decision,
+            &super::super::Sell {
+                qty: guarded,
+                limit: Some(*line),
+                purpose: Purpose::Reduce,
+                registered: Purpose::Reduce,
+                stop_to: None,
+                tif: TimeInForce::Day,
+            },
+        )?;
+    } else if let Issuer::HumanTp(line) = &sell.issuer {
         // A person's take-profit line touched (§9-3, audit #5 HIGH-2): the lot's whole quantity
         // at the line for the day — withdrawn when the bid leaves the line (`take_profit`), and a
         // protective decision cancels it first (`cancel_first`).
@@ -1063,7 +1121,13 @@ fn exit(
             &super::super::Sell {
                 qty,
                 limit: None,
-                purpose: Purpose::ProtectiveExit,
+                // A person's partial command is protective; the system's reduce class (a reduce
+                // filing's third) is a trim, never a protective order.
+                purpose: if sell.request.class == SellClass::Reduce {
+                    Purpose::Reduce
+                } else {
+                    Purpose::ProtectiveExit
+                },
                 registered: Purpose::Reduce,
                 stop_to: None,
                 tif: TimeInForce::Day,

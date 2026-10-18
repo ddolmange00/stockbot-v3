@@ -198,7 +198,7 @@
       {#if sv && sv.status === 'OK' && sv.totals}
         <p class="unit-note tnum" use:tip={sv.basis ?? ''}>
           별도 축(수급 아님) — FINRA 장외 공매도 거래량 비중 {sv.totals.short_ratio === null ? '—' : `${(sv.totals.short_ratio * 100).toFixed(1)}%`}
-          · {sv.trade_date ?? '—'} · {sv.totals.symbols ?? '—'}종목{#if sv.sectors === null && sv.sectors_blank_reason} · 섹터별 없음({sv.sectors_blank_reason}){/if}
+          · {sv.trade_date ?? '—'} · {sv.totals.symbols ?? '—'}종목{#if sv.sectors === null && sv.sectors_blank_reason} · 섹터별 없음({sv.sectors_blank_reason}){/if}{#if sv.source_stopped} · <span use:tip={sv.source_stopped}>원천 정지 — 약관, Public 자격 계정 대기</span>{/if}
         </p>
       {:else if sv}
         <p class="unit-note">별도 축 FINRA 공매도 거래량 — {sv.blank_reason ?? sv.status}</p>

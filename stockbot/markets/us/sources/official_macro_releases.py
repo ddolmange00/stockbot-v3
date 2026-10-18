@@ -1,7 +1,15 @@
-"""Official-first macro schedules and point-in-time forecast merging.
+"""Official macro schedules (BLS ICS, BEA release dates), BLS actuals and model nowcasts.
 
 The parser boundary is intentionally pure.  Network collection is bounded, host-allowlisted and
 injectable so tests and read-only probes never need credentials or persistent production paths.
+
+설문 예상치(survey consensus)는 수집하지 않는다.  하나뿐이던 원천 ForexFactory 주간 export
+(``https://nfs.faireconomy.media/ff_calendar_thisweek.json``)는 약관
+(https://www.forexfactory.com/notices, 2026-10-18 확인)이 "calendar schedules and specs" 를
+포함한 FEI 저작물의 복제·재배포를 사전 서면 동의 없이 금지해 2026-10-18 에 멈췄다.  그래서 새
+행에는 ``survey_consensus`` 가 없고, 해석은 예상치 부재를 그 이유와 함께 드러낸다
+(``macro_interpretation.usable_consensus``).  원장에 남은 ``FAIRECONOMY_WEEKLY_EXPORT`` 행은 과거
+기록으로 그대로 읽힌다.
 """
 
 from __future__ import annotations
@@ -27,7 +35,6 @@ SOURCE_TYPES = frozenset({
 
 _BLS_ICS_URL = "https://www.bls.gov/schedule/news_release/bls.ics"
 _BLS_API_URL = "https://api.bls.gov/publicAPI/v1/timeseries/data/"
-_FAIRECONOMY_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 # Cleveland Fed 인플레이션 나우캐스트(무키 공개 — 2026-08-26 실측: 페이지 차트가 이 JSON 을 직접
 # 읽는다).  월간(MoM) 차트 파일 하나가 데이터월별 차트 목록이고 마지막 원소가 진행 중인 달이다.
 _CLEVELAND_NOWCAST_URL = (
@@ -42,8 +49,7 @@ _CLEVELAND_NOWCAST_URL = (
 # receipt 에 그대로 싣는다 — 미래 일정이 있어도 파일 자체가 낡았을 수 있다.
 _BEA_RELEASE_DATES_URL = "https://apps.bea.gov/API/signup/release_dates.json"
 _HOST_ALLOWLIST = frozenset({
-    "www.bls.gov", "api.bls.gov", "nfs.faireconomy.media", "www.clevelandfed.org",
-    "apps.bea.gov",
+    "www.bls.gov", "api.bls.gov", "www.clevelandfed.org", "apps.bea.gov",
 })
 _MAX_RESPONSE_BYTES = 2_000_000
 # 나우캐스트 파일은 2013년부터의 차트 전체라 실측 약 7.6MB — 일 1회 수집 전용의 별도 상한.
@@ -78,11 +84,8 @@ _TZID_TO_IANA = {
     "GMT": "UTC",
     "ETC/UTC": "UTC",
 }
-_SUPPLEMENTAL_SOURCE = "FAIRECONOMY_WEEKLY_EXPORT"
-# 이 export 의 country 필드는 통화코드("USD")다.  우리 행의 country 는 국가("US")이므로 두 표기를
-# 한 집합으로 다룬다(소비 측 필터 SSOT = :func:`filter_rows_by_country`).
-_US_COUNTRY_CODES = frozenset({"USD", "US"})
-# BEA 지표명 → 우리 kind.  **정확 일치만** 등재한다(부분문자열 금지 — 위 ADP 누수와 같은 유형).
+# BEA 지표명 → 우리 kind.  **정확 일치만** 등재한다(부분문자열 금지 — 같은 조각을 품은 다른
+# 지표가 이 kind 로 둔갑한다).
 # 실측 31 지표 중 우리 kind 어휘(_TITLE_KINDS)에 이미 있는 둘만 매핑하고 나머지는 receipt 에
 # 개수로 남긴다(새 kind 를 지어내면 소비자·측정 계약이 모르는 이름이 원장에 들어간다).
 _BEA_TITLE_KINDS: dict[str, str] = {
@@ -93,57 +96,6 @@ _BEA_TITLE_KINDS: dict[str, str] = {
 # 원장을 채운다 — 지난 30일 + 앞으로 1년만 담고 나머지는 개수로 남긴다.
 _BEA_PAST_WINDOW_DAYS = 30
 _BEA_FUTURE_WINDOW_DAYS = 365
-# 보조 캘린더 제목 → kind.  실측(2026-08-26, 원문 probe): 이 export 의 제목 어휘는 BLS 보도자료
-# 제목("Consumer Price Index")이 아니라 "CPI m/m"·"Non-Farm Employment Change" 축약형이라
-# ``_TITLE_KINDS`` 부분문자열로는 0건 매칭된다.  또한 일반 조각("personal income")을 그대로 쓰면
-# "Personal Income m/m"(소득 증가율)이 PCE **물가**의 컨센서스로 오조인된다 — 그래서 보조 소스는
-# 아래 **정확 제목 allowlist** 로만 매칭하고, 목록 밖 제목은 전부 버린다(추측 조인 금지).
-# 우리 BLS actual 산식과 같은 축(MoM SA · NFP 천명 변화)만 등재한다.
-_SUPPLEMENTAL_TITLE_KINDS: tuple[tuple[str, str], ...] = (
-    # 축약형(실측 어휘)과 풀네임 표기를 함께 둔다.  core 가 비-core 조각을 먼저 소비하도록
-    # 긴 조각이 앞이다.  근원 PPI 는 추적 시계열이 없어 명시적으로 차단한다.
-    # ⚠️ ADP 는 **민간 추정치**이고 BLS 고용상황(NFP)과 다른 숫자·다른 발표일이다(실측 2026-08-30
-    # 주 export: "ADP Non-Farm Employment Change" 와 "Non-Farm Employment Change" 가 각각 1행).
-    # 부분문자열 매칭이라 ADP 행이 NFP 로 분류돼 **BLS 일정에 없는 유령 NFP 이벤트**
-    # (``US:FAIRECONOMY_WEEKLY_EXPORT:NFP:<ADP 날짜>``)를 만들었다 — 위 "추측 조인 금지" 규칙의
-    # 실제 누수라 명시 차단한다(더 긴 조각이 앞이어야 하므로 NFP 조각보다 위).
-    ("adp non-farm employment change", "__SKIP__"),
-    ("core consumer price index m/m", "CORE_CPI"),
-    ("consumer price index m/m", "CPI"),
-    ("core cpi m/m", "CORE_CPI"),
-    ("cpi m/m", "CPI"),
-    ("core producer price index m/m", "__SKIP__"),
-    ("producer price index m/m", "PPI"),
-    ("core ppi m/m", "__SKIP__"),
-    ("ppi m/m", "PPI"),
-    ("non-farm employment change", "NFP"),
-)
-# kind 별 기대 단위 접미사.  값은 "0.2%"·"22K" 문자열로 오며, 접미사가 기대와 다르면 그 값은
-# 단위를 알 수 없으므로 버린다(0 이나 배율 추측으로 강등하지 않는다).  NFP 의 "K" = 천 명 단위
-# 그대로이므로 숫자만 남긴다(BLS actual 단위 "천명"과 동일 축).
-_SUPPLEMENTAL_UNIT_SUFFIX: dict[str, str] = {
-    "CPI": "%", "CORE_CPI": "%", "PPI": "%", "NFP": "K",
-}
-
-
-def _supplemental_kind(title: object) -> str | None:
-    normalized = re.sub(r"\s+", " ", str(title or "").strip().lower())
-    for fragment, kind in _SUPPLEMENTAL_TITLE_KINDS:
-        if fragment in normalized:
-            return None if kind == "__SKIP__" else kind
-    return None
-
-
-def _supplemental_value(kind: str, raw: object) -> float | None:
-    text = str(raw or "").strip()
-    suffix = _SUPPLEMENTAL_UNIT_SUFFIX.get(kind)
-    if not text or suffix is None or not text.upper().endswith(suffix.upper()):
-        return None
-    try:
-        value = float(text[: -len(suffix)])
-    except ValueError:
-        return None
-    return value if value == value and value not in (float("inf"), float("-inf")) else None
 
 FetchText = Callable[[str], str]
 FetchJson = Callable[[str, Mapping[str, Any]], object]
@@ -162,20 +114,12 @@ _BLS_ACTUAL_SERIES: dict[str, tuple[str, str, str]] = {
 class MacroSourceConfig:
     """Collection switches and injectable HTTP boundary.
 
-    BLS schedule is official and enabled by default.  The supplemental calendar defaults to on at
-    the desk coordinator (owner 지시 2026-08-26 — 예상·서프라이즈 축 가동) but stays a switch:
-    it is undocumented, PIT-guarded at merge time, and must never masquerade as an official
-    actual-value source.
+    BLS schedule is official and enabled by default; BEA schedule and the model nowcast are
+    switches.  There is no survey-consensus switch: no such source is collected (module docstring).
     """
 
     fetch_text: FetchText | None = None
     fetch_json: FetchJson | None = None
-    include_supplemental_consensus: bool = False
-    # 보조 export 에서 보존할 국가(기본 = 미국만 = 기존 동작 그대로).  넓히면 비-US 행이 원장에
-    # 들어오고, **US 전용 소비자**(미장 브리핑 econ_calendar → 이벤트 게이트)는 반드시
-    # :func:`filter_rows_by_country` 를 거쳐야 한다.  기본값을 US 로 둔 이유 = 그 소비 측 필터가
-    # 아직 배선되지 않았기 때문이고, 원천의 성질(9통화 114행)이 US 라서가 아니다.
-    supplemental_countries: frozenset[str] = _US_COUNTRY_CODES
     # BEA 공식 발표일정(GDP·PCE 의 **시각**).  기본 OFF: 켜면 원장에 새 OFFICIAL_SCHEDULE 행이
     # 생기고, 그 행을 그대로 먹는 ``us_market_brief.read_us_event_soon`` 이 GDP/PCE 날을 새로
     # 이벤트일로 판정한다(보수 방향이지만 **거래 동작 변경**이라 owner/lead 판정 대상이다).
@@ -415,107 +359,6 @@ def parse_bea_release_dates(payload: object) -> tuple[list[dict[str, Any]], dict
     return ordered, stats
 
 
-def _foreign_kind(title: object) -> str | None:
-    """비-US 행의 kind = **제목 슬러그**(추적 kind 로 승격하지 않는다).
-
-    같은 응답의 비-US 행을 ``_SUPPLEMENTAL_TITLE_KINDS`` 로 매칭하면 "German Prelim CPI m/m" 이
-    유로존 ``CPI`` 로 둔갑한다(실측 2026-08-30 주: EUR 매칭 3건이 전부 독일·이탈리아 국가 항목).
-    우리 CPI/PPI/NFP 는 **미국 시계열의 kind** 이므로 다른 나라 항목을 그 이름에 넣지 않는다 —
-    비-US 행은 제목 그대로의 슬러그를 갖고, 서프라이즈 계산에 쓰이는 숫자 필드도 갖지 않는다.
-    """
-    normalized = re.sub(r"[^a-z0-9]+", "_", str(title or "").strip().lower()).strip("_")
-    return normalized.upper()[:48] or None
-
-
-def _supplemental_rows(
-    payload: object,
-    *,
-    captured_at_utc: str,
-    countries: frozenset[str] = _US_COUNTRY_CODES,
-) -> list[dict[str, Any]]:
-    """주간 export → 보조 행.  ``countries`` 밖의 통화는 **여기서** 버린다(기본 = US 만).
-
-    ⚠️ 이 필터는 소비 측 정책이지 원천의 성질이 아니다: 응답은 실측 114행 9통화이고 US 는 27행뿐
-    (KRW 는 0행)이다.  비-US 를 보존하려면 ``countries`` 를 넓히고 소비자가
-    :func:`filter_rows_by_country` 로 자기 축만 고른다.  비-US 행은 위 :func:`_foreign_kind` 대로
-    **추적 kind 로 승격되지 않고 숫자 컨센서스도 갖지 않는다**(원문 문자열만) — 미국 서프라이즈
-    산식에 다른 나라 단위가 새는 경로를 구조적으로 막는다.
-    """
-    if not isinstance(payload, list):
-        return []
-    rows: list[dict[str, Any]] = []
-    for item in payload:
-        if not isinstance(item, Mapping):
-            continue
-        raw_country = str(item.get("country") or "").upper()
-        if raw_country not in countries:
-            continue
-        raw_time = _instant(item.get("date") or item.get("scheduled_at_utc"))
-        if raw_time is None:
-            continue
-        is_us = raw_country in _US_COUNTRY_CODES
-        title = item.get("title") or item.get("name")
-        kind = _supplemental_kind(title) if is_us else _foreign_kind(title)
-        if kind is None:
-            continue
-        forecast = _supplemental_value(kind, item.get("forecast")) if is_us else None
-        previous = _supplemental_value(kind, item.get("previous")) if is_us else None
-        forecast_raw = str(item.get("forecast") or "").strip() or None
-        previous_raw = str(item.get("previous") or "").strip() or None
-        if is_us:
-            # 미국 행은 **단위가 검증된 숫자**가 하나라도 있어야 컨센서스 축으로 의미가 있다.
-            if forecast is None and previous is None:
-                continue
-        elif not (forecast_raw or previous_raw):
-            # 비-US 행은 숫자를 만들지 않으므로 원문 문자열이 하나도 없으면 실릴 내용이 없다.
-            continue
-        # 국가는 행의 신원이다 — 나라마다 event_id 이름공간을 나눠 같은 kind 가 충돌하지 않게 한다.
-        country = "US" if is_us else raw_country
-        date = raw_time.date().isoformat()
-        row = {
-            # Own identity stays in the supplemental namespace; ``join_event_id`` only *enriches* an
-            # official BLS row when that row exists.  A supplemental-only event never borrows the
-            # BLS id and therefore never looks like an official schedule downstream.
-            "event_id": f"{country}:{_SUPPLEMENTAL_SOURCE}:{kind}:{date}",
-            "kind": kind,
-            "country": country,
-            "scheduled_at_utc": _zulu(raw_time),
-            "survey_consensus": forecast,
-            "survey_consensus_raw": forecast_raw,
-            "previous_initial": previous,
-            "consensus_captured_at_utc": captured_at_utc,
-            "source_type": "SURVEY_CONSENSUS",
-            "schedule_source": _SUPPLEMENTAL_SOURCE,
-            "consensus_source": _SUPPLEMENTAL_SOURCE,
-        }
-        if is_us:
-            row["join_event_id"] = f"US:BLS:{kind}:{date}"
-        else:
-            # 비-US 는 붙일 공식 일정이 없다(BLS = 미국 기관).  숫자 대신 원문과 중요도만 싣는다.
-            row["previous_raw"] = previous_raw
-            row["importance_raw"] = str(item.get("impact") or "").strip() or None
-            row["title_raw"] = str(title or "").strip() or None
-        rows.append(row)
-    return rows
-
-
-def filter_rows_by_country(
-    rows: Iterable[Mapping[str, Any]], countries: Iterable[str] = ("US",),
-) -> list[dict[str, Any]]:
-    """소비 측 국가 필터(SSOT).  US 전용 소비자(이벤트 게이트·미장 브리핑 캘린더)가 쓴다.
-
-    생산자가 다통화를 보존하더라도 **각 소비자는 자기 시장 축만** 읽어야 한다 — 그 판정을 각
-    소비자가 문자열 비교로 재구현하면 곧 어긋난다(``"USD"`` vs ``"US"``).  여기 한 곳에서만 한다.
-    """
-    allowed = {str(code).upper() for code in countries}
-    if allowed & _US_COUNTRY_CODES:
-        allowed |= _US_COUNTRY_CODES   # "US" 와 "USD" 는 같은 축의 두 표기다
-    return [
-        dict(row) for row in rows
-        if isinstance(row, Mapping) and str(row.get("country") or "").upper() in allowed
-    ]
-
-
 # Cleveland Fed 월간 차트의 시리즈명 → 우리 kind.  PCE 계열은 BEA 축이라 actual 시계열이 아직
 # 없지만 나우캐스트 자체는 유효한 관측이므로 함께 파싱해 두되, 부착은 일정 행이 있는 kind 에만
 # 일어난다(없는 이벤트를 만들지 않는다).
@@ -596,96 +439,6 @@ def attach_model_nowcasts(
                 row["model_nowcast_raw_sha256"] = raw_sha256
         out.append(row)
     return out
-
-
-def merge_release_rows(
-    official: Iterable[Mapping[str, Any]],
-    supplemental: Iterable[Mapping[str, Any]],
-    *,
-    release_time: str | None = None,
-) -> list[dict[str, Any]]:
-    by_id = {str(row["event_id"]): dict(row) for row in official}
-    shared_release = _instant(release_time)
-    supplemental_only: set[str] = set()
-    for source in supplemental:
-        row = dict(source)
-        own_id = str(row.get("event_id") or "").strip()
-        join_id = str(row.get("join_event_id") or "").strip() or own_id
-        if not join_id:
-            continue
-        target = by_id.get(join_id)
-        if target is None:
-            standalone_id = own_id or join_id
-            target = by_id.setdefault(standalone_id, {
-                "schema": "macro_release.v1",
-                "event_id": standalone_id,
-                "kind": row.get("kind"),
-                "country": row.get("country") or "US",
-                "scheduled_at_utc": row.get("scheduled_at_utc"),
-                "actual": None,
-                "schedule_source": row.get("schedule_source") or _SUPPLEMENTAL_SOURCE,
-                "source_type": "SURVEY_CONSENSUS",
-                # 비-US 행이 싣는 원문 서술 필드(제목·직전값·중요도).  **있을 때만** 실어서 기존
-                # US 보조 행의 payload 를 한 바이트도 바꾸지 않는다(원장 스냅샷 무회귀).
-                **{
-                    key: row[key]
-                    for key in ("title_raw", "previous_raw", "importance_raw")
-                    if row.get(key) is not None
-                },
-            })
-            supplemental_only.add(str(target["event_id"]))
-        captured_text = str(row.get("consensus_captured_at_utc") or "").strip()
-        captured = _instant(captured_text)
-        release = shared_release or _instant(
-            target.get("released_at_utc") or target.get("scheduled_at_utc")
-        )
-        value = row.get("survey_consensus")
-        valid_value = isinstance(value, (int, float)) and not isinstance(value, bool) and value == value and value not in (float("inf"), float("-inf"))
-        valid_forecast = valid_value and captured is not None and (release is None or captured < release)
-        if valid_forecast:
-            target["survey_consensus"] = row.get("survey_consensus")
-            target["survey_consensus_raw"] = row.get("survey_consensus_raw")
-            target["consensus_captured_at_utc"] = captured_text or None
-            target["consensus_source"] = row.get("consensus_source")
-        else:
-            # 발표 후 수집분은 값뿐 아니라 **증빙 스탬프도** 싣지 않는다.  스탬프를 실으면 저장소
-            # fold(최신 non-None 우선)가 발표 전 유효 캡처의 수집시각을 발표 후 시각으로 덮어,
-            # 정당한 서프라이즈가 look-ahead 오염처럼 읽힌다(감사 A4).  키 자체를 비워 두면
-            # fold 가 이전 유효 캡처를 그대로 보존한다.
-            target["consensus_rejected_reason"] = (
-                "CAPTURE_TIME_MISSING" if captured is None else "CAPTURED_AFTER_RELEASE"
-                if release is not None and captured >= release else "FORECAST_UNAVAILABLE"
-            )
-            target["consensus_rejected_input"] = {
-                "reason": target["consensus_rejected_reason"],
-                **{key: row.get(key) for key in ("survey_consensus", "survey_consensus_raw",
-                                               "consensus_captured_at_utc", "consensus_source")},
-            }
-            if str(target.get("country") or "US").upper() not in _US_COUNTRY_CODES:
-                # Foreign calendars retain text, never a US numeric forecast.
-                target.update(survey_consensus=None, survey_consensus_raw=row.get("survey_consensus_raw"),
-                              consensus_captured_at_utc=captured_text or None, consensus_source=row.get("consensus_source"))
-        if target.get("previous_initial") is None and row.get("previous_initial") is not None:
-            target["previous_initial"] = row.get("previous_initial")
-    for row in by_id.values():
-        has_actual = row.get("actual") is not None
-        has_consensus = row.get("survey_consensus") is not None
-        if str(row.get("event_id")) in supplemental_only:
-            # No official schedule backs this row, so it must not claim an OFFICIAL_* quality.
-            row["quality"] = (
-                "SUPPLEMENTAL_CONSENSUS_ONLY" if has_consensus else "SUPPLEMENTAL_ONLY"
-            )
-        elif has_actual and has_consensus:
-            row["quality"] = "OFFICIAL_ACTUAL_SUPPLEMENTAL_CONSENSUS"
-        elif has_actual:
-            row.setdefault("quality", "OFFICIAL_ONLY")
-        elif has_consensus:
-            row["quality"] = "OFFICIAL_SCHEDULE_SUPPLEMENTAL_CONSENSUS"
-        else:
-            row.setdefault("quality", "OFFICIAL_SCHEDULE")
-    return sorted(
-        by_id.values(), key=lambda row: (str(row.get("scheduled_at_utc") or ""), row["event_id"])
-    )
 
 
 def _response_cap(config: MacroSourceConfig, url: str) -> int:
@@ -821,7 +574,8 @@ def attach_bls_actuals(
                 "actual_basis": "CURRENT_OFFICIAL_SERIES",
                 "actual_previous_current_series": _derived_actual(kind, _previous_month(period), series),
                 "actual_previous_period": _previous_month(period),
-                # merge 뒤에 불릴 수 있으므로(감사 A8) 컨센서스 표식을 지우지 않고 결합한다.
+                # 원장에서 읽은 행엔 과거 컨센서스가 있을 수 있으므로(감사 A8) 표식을 지우지 않고
+                # 결합한다.
                 "quality": (
                     "OFFICIAL_CURRENT_SERIES_SUPPLEMENTAL_CONSENSUS"
                     if row.get("survey_consensus") is not None
@@ -933,38 +687,6 @@ def collect_macro_releases(
                 "error_type": type(exc).__name__,
                 "row_count": 0,
             })
-    supplemental: list[dict[str, Any]] = []
-    supplemental_hash: str | None = None
-    if config.include_supplemental_consensus:
-        try:
-            raw = _bounded_text(fetch(_FAIRECONOMY_URL), config)
-            supplemental_hash = hashlib.sha256(raw.encode()).hexdigest()
-            supplemental = _supplemental_rows(
-                json.loads(raw),
-                captured_at_utc=captured_at,
-                countries=config.supplemental_countries,
-            )
-            source_status[_SUPPLEMENTAL_SOURCE] = "OK" if supplemental else "PARSED_NONE"
-            receipt = {
-                "source": _SUPPLEMENTAL_SOURCE,
-                "captured_at_utc": captured_at,
-                "status": source_status[_SUPPLEMENTAL_SOURCE],
-                "row_count": len(supplemental),
-                "raw_sha256": supplemental_hash,
-            }
-            if not supplemental:
-                receipt["reason"] = "NO_TRACKED_US_ROWS"
-            raw_receipts.append(receipt)
-        except Exception as exc:
-            source_status[_SUPPLEMENTAL_SOURCE] = "ERROR"
-            raw_receipts.append({
-                "source": _SUPPLEMENTAL_SOURCE,
-                "captured_at_utc": captured_at,
-                "status": "ERROR",
-                "error_code": "SOURCE_FETCH_OR_PARSE_ERROR",
-                "error_type": type(exc).__name__,
-                "row_count": 0,
-            })
     actual_hash: str | None = None
     parsed_actuals: dict[str, dict[str, float]] | None = None
     # An injected text fetcher denotes a hermetic test/source boundary.  Do not unexpectedly escape
@@ -1026,11 +748,23 @@ def collect_macro_releases(
                 "error_type": type(exc).__name__,
                 "row_count": 0,
             })
-    rows = merge_release_rows(official, supplemental)
+    # 공식 일정 행만 남는다(설문 원천 없음).  같은 event_id 는 나중 행이 이기고(구 merge 와 같다),
+    # BEA 행이 BLS 뒤에 붙으므로 시각순으로 다시 세운다.  quality 는 컨센서스 없는 공식 행의 값 —
+    # 파서가 이미 OFFICIAL_SCHEDULE 을 주고, 실제치가 붙으면 아래 attach_bls_actuals 가
+    # OFFICIAL_CURRENT_SERIES 로 바꾼다.
+    by_id: dict[str, dict[str, Any]] = {}
+    for source in official:
+        row = dict(source)
+        row.setdefault(
+            "quality", "OFFICIAL_ONLY" if row.get("actual") is not None else "OFFICIAL_SCHEDULE"
+        )
+        by_id[str(row["event_id"])] = row
+    rows = sorted(
+        by_id.values(), key=lambda row: (str(row.get("scheduled_at_utc") or ""), row["event_id"])
+    )
     if parsed_actuals is not None:
-        # 감사 A8: actual 부착은 merge **뒤** 전체 행에 건다 — 보조 전용으로 등장한 추적 kind
-        # (예: CORE_CPI)도 같은 공식 시계열 값을 받아야 한다.  부착 조건(발표 시각 경과·시계열
-        # 존재)은 attach_bls_actuals 가 그대로 강제한다.
+        # actual 부착은 정렬된 전체 일정 행에 건다.  부착 조건(발표 시각 경과·시계열 존재)은
+        # attach_bls_actuals 가 그대로 강제한다.
         rows = attach_bls_actuals(rows, parsed_actuals, now=now)
         actual_count = sum(row.get("actual") is not None for row in rows)
         raw_receipts.append({
@@ -1052,10 +786,11 @@ def collect_macro_releases(
             else f"SOURCE_{status}" if status
             else "SOURCE_UNKNOWN"
         )
-        # 활성 추가 원천도 행의 증빙에 포함한다. 두 축이 꺼져 있으면 구 문자열은 동일하다.
+        # 활성 추가 원천도 행의 증빙에 포함한다.  가운데 빈 칸 = 2026-10-18 에 멈춘 설문 캘린더의
+        # 자리다 — 비워 둔 채 두어야 그 스위치를 끈 회차와 같은 해시가 나온다(원장 무회귀).
         evidence_hash = hashlib.sha256(
             (
-                f"{raw_hash or ''}:{supplemental_hash or ''}:{actual_hash or ''}"
+                f"{raw_hash or ''}::{actual_hash or ''}"
                 + (f":{bea_hash}" if bea_hash else "")
                 + (f":model:{nowcast_hash}" if nowcast_hash else "")
             ).encode()
@@ -1075,8 +810,6 @@ __all__ = [
     "attach_bls_actuals",
     "attach_model_nowcasts",
     "collect_macro_releases",
-    "filter_rows_by_country",
-    "merge_release_rows",
     "parse_bea_release_dates",
     "parse_bls_calendar",
     "parse_bls_calendar_detail",

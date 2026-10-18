@@ -560,15 +560,18 @@ fn the_builtin_library_declares_one_kind_and_tier_per_id() {
             ("ACC_PM_V1", "POSITION", "1.0.0", "B"),
             ("ACC_SCENARIO_FACTORY_V1", "SCENARIO", "1.0.0", "B"),
             ("D1_BREAKOUT_DETECTORS_V1", "DISCOVERY", "1.0.0", "A"),
+            ("D1_SETUPS_ADVERSE_ABSORB_V1", "DISCOVERY", "1.0.0", "A"),
             // STR-31: the eight setup discovery rules, and decision c's two V2.
             ("D1_SETUPS_BREAKOUT_V1", "DISCOVERY", "1.0.0", "A"),
             ("D1_SETUPS_BREAKOUT_V2", "DISCOVERY", "1.0.0", "A"),
+            ("D1_SETUPS_EARLY_UPTREND_V1", "DISCOVERY", "1.0.0", "A"),
             ("D1_SETUPS_EVENT_V1", "DISCOVERY", "1.0.0", "A"),
             ("D1_SETUPS_GAP_FILL_V1", "DISCOVERY", "1.0.0", "A"),
             ("D1_SETUPS_PULLBACK_V1", "DISCOVERY", "1.0.0", "A"),
             ("D1_SETUPS_RETEST_V1", "DISCOVERY", "1.0.0", "A"),
             ("D1_SETUPS_SPRING_V1", "DISCOVERY", "1.0.0", "A"),
             ("D1_SETUPS_SPRING_V2", "DISCOVERY", "1.0.0", "A"),
+            ("D1_SETUPS_STRUCTURE_PULLBACK_V1", "DISCOVERY", "1.0.0", "A"),
             ("D1_SETUPS_TREND_V1", "DISCOVERY", "1.0.0", "A"),
             ("D1_SETUPS_VALUE_V1", "DISCOVERY", "1.0.0", "A"),
             ("EQUAL_12_TRANCHE_V1", "ACCUMULATION_PLAN", "1.0.0", "B"),
@@ -826,7 +829,7 @@ fn the_discovery_site_is_resolved_before_every_other_site() {
 #[test]
 fn every_discovery_rule_is_registered_at_its_exact_pin() {
     let rule = DiscoveryRule::D1BreakoutDetectorsV1;
-    assert_eq!(DiscoveryRule::ALL.len(), 12);
+    assert_eq!(DiscoveryRule::ALL.len(), 15);
     assert_eq!(DiscoveryRule::ALL[0], rule);
     assert_eq!(rule.id(), "D1_BREAKOUT_DETECTORS_V1");
     assert_eq!(rule.version(), policy::BUILTIN_VERSION);
@@ -898,6 +901,33 @@ fn every_discovery_rule_is_registered_at_its_exact_pin() {
         rule.required_capabilities(),
         [CapabilityId("OHLCV.M1".to_owned())]
     );
+
+    // FLOW-1018 §1-2 (rule scan-setups.2026-10-18.8): three setup rules after the momentum rule.
+    let new_ids: Vec<&str> = DiscoveryRule::ALL[12..]
+        .iter()
+        .map(|rule| rule.id())
+        .collect();
+    assert_eq!(
+        new_ids,
+        [
+            "D1_SETUPS_STRUCTURE_PULLBACK_V1",
+            "D1_SETUPS_EARLY_UPTREND_V1",
+            "D1_SETUPS_ADVERSE_ABSORB_V1",
+        ]
+    );
+    for rule in &DiscoveryRule::ALL[12..] {
+        assert_eq!(rule.kind(), DiscoveryKind::Setups, "{}", rule.id());
+        assert_eq!(rule.structural_scope(), None, "a scope per pair");
+        assert_eq!(rule.horizon(), Horizon::Days);
+        assert_eq!(rule.detection_tf(), Timeframe::D1);
+        assert_eq!(
+            rule.required_capabilities(),
+            [
+                CapabilityId("OHLCV.D1".to_owned()),
+                CapabilityId("STRUCTURE.SETUPS".to_owned()),
+            ]
+        );
+    }
     assert_eq!(
         rule.entry_archetype(),
         Some(stock_strategy::registry::policy::EntryArchetype::Breakout)
@@ -989,12 +1019,13 @@ fn a_rule_scope_and_horizon_form_a_candidate_identity() {
             every_scope.push((scope, family(rule)));
         }
     }
-    // The breakout scope, the intraday momentum scope (STR-32 PB-MOM) and the 33 pair scopes,
+    // The breakout scope, the intraday momentum scope (STR-32 PB-MOM) and the 38 pair scopes
+    // (scan-setups .8: C7 · C8 · D4 · E5 · F4 appended, FLOW-1018 §1-2),
     // each in one family.
     let mut family_of: BTreeMap<&str, &str> = BTreeMap::new();
     for (scope, family) in &every_scope {
         let held = family_of.entry(scope.as_str()).or_insert(*family);
         assert_eq!(*held, *family, "{scope} in two families");
     }
-    assert_eq!(family_of.len(), 1 + 1 + 33);
+    assert_eq!(family_of.len(), 1 + 1 + 38);
 }

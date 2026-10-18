@@ -151,6 +151,30 @@ measure = ["pm_events"]
 legacy = true
 
 [[reason]]
+code = "PM_BREAKEVEN_SUPPORT_CONFIRMED"
+ko = "지지 확인 — 지킬 존 하단 아래로 손절 상향(평단 + 왕복 비용 이상, 진짜 본절)"
+detail = "FLOW-1018 §1-6: 지킬 존을 되눌렀다가 M5 로 되찾고 종가가 존 위 — 손절 = max(X, 존 하단 x (1 - b)) - 쿠션"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+
+[[reason]]
+code = "PM_PROTECTED_ZONE_FAILED"
+ko = "지킬 존 실패 — 되찾기 전에 M5 종가가 존 바닥 아래, 다음 존을 평단 위에서 다시 찾음"
+detail = "FLOW-1018 §1-6: confirm::reclaim 무효화(존 하단 x (1 - b) 아래 종가) — 그 존은 확정될 수 없으므로 은퇴(failed)"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+
+[[reason]]
+code = "PM_STRUCTURE_SUPPORT_CONFIRMED"
+ko = "지지 확인 — 지킬 존 하단 아래로 손절 상향(아직 본절 아래, 구조 상향)"
+detail = "FLOW-1018 §1-6: 지지 확인 상향이 평단 + 왕복 비용에 못 미침 — 본절이 아니라 구조 상향"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+
+[[reason]]
 code = "PM_SWING_LOW"
 ko = "스윙 저점으로 손절 상향"
 kind = "decision"
@@ -377,6 +401,143 @@ severity = "notice"
 measure = ["pm_events"]
 args = { detail = "text?" }
 name_exempt = "사람 주문 관리 원인 철자(composition::manage Cause::HumanStopRaise · de 1522a87af) — 형제 HUMAN_ADD · HUMAN_PROTECT 와 같은 이름 규칙"
+
+[[reason]]
+code = "TP1_GUARD_STOP"
+ko = "TP1 guard 선 이탈 — guard 몫(절반)만 보호 매도"
+detail = "FLOW-1018 §1-7: TP1 첫 닿음에 지킨 절반이 TP1 − 0.3·ATR 아래로 되돌아옴 — 나머지는 로트 손절·구조"
+kind = "decision"
+severity = "warn"
+measure = ["pm_events"]
+family = "protective"
+same_as = "exit:TP1_GUARD_STOP"
+name_exempt = "보호 매도 원인 철자(composition::manage Cause::Tp1GuardStop) — 형제 PROTECTIVE_STOP 과 같은 이름 규칙"
+
+[[reason]]
+code = "PM_TP2_TAKE_PROFIT"
+ko = "TP2 닿음 — guard 몫(TP1 쪽 절반)만 그 가격에 지정가 매도"
+detail = "FLOW-1018 §1-7: 매수 1호가가 TP2 에 닿을 때만 걸고, 내려가면 거둠(증권사에 걸어 두지 않음 — 백업 손절을 줄이지 않음)"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
+code = "PM_TP1_SET"
+ko = "TP1·TP2 그림 — 첫 체결 뒤 첫 봉에서 한 번(진입선 E·진입 때 D1 ATR·저항 띠·D1 스윙 고점)"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+
+[[reason]]
+code = "PM_TP1_LINE_UNKNOWN"
+ko = "TP1 을 그릴 수 없음 — 진입선 E 또는 진입 때 D1 ATR 이 없음, guard 없이 구조 관리만"
+kind = "record"
+severity = "notice"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
+code = "PM_TP1_GUARD_SET"
+ko = "TP1 닿음 — 팔지 않고 절반의 손절선을 TP1 − 0.3·ATR 에(TP1 guard)"
+detail = "FLOW-1018 §1-7: 그 절반은 선 아래로 되돌아오면 보호 매도, TP2 에 닿으면 익절 · 나머지 절반은 구조 관리"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+
+[[reason]]
+code = "PM_TP1_GUARD_DEFERRED"
+ko = "TP1 닿음 — 매도·매수가 작동 중이라 guard 를 다음 틱으로 미룸(사유 기록, 다시 시도)"
+kind = "record"
+severity = "notice"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
+code = "PM_TP1_WAIVED_QTY"
+ko = "TP1 닿음 — 보유 2주 미만이라 guard 없음(구조 관리만)"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+
+[[reason]]
+code = "PM_TP1_LEGS_WITHDRAWN"
+ko = "TP1 닿음 — 아직 안 산 사다리 다리 회수"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+
+[[reason]]
+code = "PM_TP1_GUARD_COVERS_LOT"
+ko = "다른 매도로 보유가 guard 수량 이하 — guard 선이 남은 전부의 손절(사실상 손절 올림)"
+detail = "FLOW-1018 §1-7: 사람 축소·악재 1/3 축소는 구조 몫부터 가져감"
+kind = "record"
+severity = "notice"
+measure = ["pm_events"]
+
+[[reason]]
+code = "pyramid_before_tp1"
+ko = "불타기 거절 — TP1 전(guard 가 아직 없음, 또는 guard 없이 진짜 본절 전)"
+kind = "refuse"
+severity = "info"
+measure = ["pm_events"]
+name_exempt = "PyramidRefusal 닫힌 어휘 철자 — 형제 max_adds_reached · overheated 와 같은 소문자(FLOW-1018 §1-7)"
+
+[[reason]]
+code = "pyramid_no_pullback"
+ko = "불타기 거절 — TP1·직전 추가 뒤 눌림(트레일 TF 확정 저점 상승)이 아직 없음"
+kind = "refuse"
+severity = "info"
+measure = ["pm_events"]
+name_exempt = "PyramidRefusal 닫힌 어휘 철자 — 형제 max_adds_reached · overheated 와 같은 소문자(FLOW-1018 §1-7)"
+
+[[reason]]
+code = "pyramid_near_upper_limit"
+ko = "불타기 거절 — 상한가 5 % 이내(KR)"
+kind = "refuse"
+severity = "info"
+measure = ["pm_events"]
+name_exempt = "PyramidRefusal 닫힌 어휘 철자 — 형제 max_adds_reached · overheated 와 같은 소문자(FLOW-1018 §1-7)"
+
+[[reason]]
+code = "pyramid_near_stop"
+ko = "불타기 거절 — 손절에서 1.0 ATR 안(본절 근처)"
+kind = "refuse"
+severity = "info"
+measure = ["pm_events"]
+name_exempt = "PyramidRefusal 닫힌 어휘 철자 — 형제 max_adds_reached · overheated 와 같은 소문자(FLOW-1018 §1-7)"
+
+[[reason]]
+code = "pyramid_lifts_average_over_stop"
+ko = "불타기 거절 — 한 주만 사도 새 평단이 손절 위(추가 뒤 손절 ≥ 평단)"
+kind = "refuse"
+severity = "info"
+measure = ["pm_events"]
+name_exempt = "PyramidRefusal 닫힌 어휘 철자 — 형제 max_adds_reached · overheated 와 같은 소문자(FLOW-1018 §1-7)"
+
+[[reason]]
+code = "PM_OVERHEAT_TIGHTEN"
+ko = "과열 조임 — TP1 뒤 과열(종가 > EMA20 + 3 ATR 또는 넓은 양봉 셋)이라 손절을 직전 일봉 저가·장중 확정 저점 아래로"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+
+[[reason]]
+code = "HUMAN_TP_REBASED"
+ko = "자본 행위로 사람의 익절선을 새 기준가로 옮김(또는 값을 못 매겨 지움) — 사람에게 알림"
+kind = "record"
+severity = "notice"
+measure = ["pm_events"]
+args = { detail = "text?" }
+name_exempt = "사람 주문 관리 원인 철자(composition::manage Cause::HumanTp) — 형제 HUMAN_TP 와 같은 이름 규칙"
+
+[[reason]]
+code = "PM_REBASE_MEMORY_DROPPED"
+ko = "자본 행위 뒤 새 기준가로 값을 못 매긴 관리 기억을 지움(존 띠·무효화·돌파 피벗 등) — 어느 것인지 기록"
+kind = "record"
+severity = "warn"
+measure = ["pm_events"]
+args = { detail = "text?" }
 
 [[reason]]
 code = "HUMAN_TP"

@@ -211,7 +211,7 @@
           <SectorFundPanel market="US" sectorId={atlas} />
         {:else}
           <h3>펀드 · ETF 분기 포지셔닝</h3>
-          <p class="dim">{us ? (textField(us.row, 'atlas_sector_blank_reason') ?? '이 섹터 ETF 의 아틀라스 섹터를 서버가 적지 않음') : '이 섹터 ETF 행이 없어 아틀라스 섹터를 모름'}</p>
+          <p class="dim">{us ? (textField(us.row, 'atlas_sector_blank_reason') ?? '이 섹터 ETF 의 아틀라스 섹터를 서버가 적지 않음') : '이 섹터 ETF 행이 응답에 없어 아틀라스 섹터를 정하지 못함'}</p>
         {/if}
       {:else}
         <SectorFundPanel market="KR" sectorId={sector} />

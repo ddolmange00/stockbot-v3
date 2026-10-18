@@ -50,7 +50,7 @@ pub(in crate::composition::manage) fn human_tick(
     let judgment = work.judgment;
     let package = work.package(lot)?;
     let account = gates_of(gates, lot)?;
-    let judge = Judge::new(gates, account, lot, session, now, calendar);
+    let judge = Judge::new(account, lot, session, now, calendar);
     let instrument = account
         .instruments
         .get(lot.instrument())

@@ -78,10 +78,8 @@ _JOB_IMPORTS = {
 _JOB_LOADERS = {
     "company_analysis": "module.load_analyze_stock()",
     "owner_requests": "_common.load_worker_slots()",
-    # the batch job's producer wiring and the scorer it reuses
-    "analysis_requests": (
-        "import company_analysis, analysis_scores; company_analysis.load_analyze_stock()"
-    ),
+    # the batch job's producer wiring (the scorer is the Rust stock-analysis, its own process)
+    "analysis_requests": "import company_analysis; company_analysis.load_analyze_stock()",
     "data_completeness": (
         "s = importlib.util.spec_from_file_location('rdc', _common.REPO / 'scripts' / "
         "'run_data_completeness.py'); m = importlib.util.module_from_spec(s); "
@@ -614,7 +612,6 @@ def test_symbol_features_daily_kr_status_reads_the_status_dictionary_too():
     ("phase", "env_values", "expected_names", "expected_flags"),
     [
         ("us_trackers", None, [], []),
-        ("us_cboe", None, [], []),
         ("kr_kofia", {"CUSTOMS_API_KEY": "portal", "KIS_APP_KEY": "main", "TOSS_KEY": "t"},
          ["CUSTOMS_API_KEY"], ["--api-key-env", "CUSTOMS_API_KEY"]),
         ("kr_ksd_slb", {"DATA_GO_KR_API_KEY": "portal", "CUSTOMS_API_KEY": "old", "KRX_OPENAPI_KEY": "k"},
@@ -731,6 +728,26 @@ def test_open_data_regsho_runs_the_rust_producer(in_process):
     args = [*base, "--dry-run"]
     assert module.main(args, binary=_binary(calls, code=3, output=output), process_env={}) == 3
     assert calls[0][0][1:] == ["finra-regsho", "--data-root", "data", "--dry-run"]
+
+
+@pytest.mark.parametrize(
+    ("phase", "command"), [("us_treasury", "treasury-yields"), ("us_macro", "public-macro")]
+)
+def test_open_data_macro_phases_run_the_rust_producer(in_process, phase, command):
+    """us_treasury / us_macro = ``stock-filings treasury-yields`` / ``public-macro`` (DESK-1018 §5.5, f1 2026-10-18):
+    keyless, no names, the data root and the dry run as given, the child's exit code the phase's."""
+    module = _load("open_data")
+    calls: list = []
+    base = ["--phase", phase, "--cwd", str(in_process), "--state-dir", str(in_process / "state")]  # fmt: skip
+    output = '{"producer": "%s"}' % command
+    assert module.main(base, binary=_binary(calls, output=output), process_env={"PATH": "p"}) == 0
+    [(argv, env)] = calls
+    assert argv[1:] == [command, "--data-root", "data"]
+    assert env == {"PATH": "p"}
+    calls.clear()
+    args = [*base, "--dry-run"]
+    assert module.main(args, binary=_binary(calls, code=2, output=output), process_env={}) == 2
+    assert calls[0][0][1:] == [command, "--data-root", "data", "--dry-run"]
 
 
 def test_open_data_official_runs_the_rust_producer_with_the_user_agent_only(in_process):
@@ -871,6 +888,33 @@ def test_open_data_13f_and_ftd_run_the_rust_producers(in_process):
         assert argv[argv.index(flag) + 1] == "2" and argv[-1] == "--dry-run"
     text = "".join(log.read_text(encoding="utf-8") for log in (in_process / "state" / "logs" / "open_data").glob("*.log"))
     assert "sec-13f exit=0" in text and "sec-ftd exit=2" in text and agent not in text
+
+
+def test_open_data_us_filings_runs_the_rust_producer_with_its_own_deadline(in_process):
+    """us_filings = ``stock-filings sec-filings`` (FINAL-FORM T4.3, FLOW-1018 §1-1): the User-Agent in the child's
+    environment only, a ``--deadline-ns`` the job's timeout less the margin away (the producer stops and commits what it
+    read before the job is killed); without the User-Agent the phase stops before any call."""
+    import time
+
+    module = _load("open_data")
+    agent = "ops-contact x@example.invalid"
+    calls: list = []
+    base = ["--phase", "us_filings", "--cwd", str(in_process), "--state-dir", str(in_process / "state"),
+            "--env-file", str(in_process / "missing.env")]  # fmt: skip
+    output = '{"producer": "sec-filings", "planned": 0}'
+    before = time.time_ns()
+    assert module.main(base, binary=_binary(calls, output=output), process_env={"SEC_USER_AGENT": agent}) == 0
+    after = time.time_ns()
+    [(argv, env)] = calls
+    assert argv[1:4] == ["sec-filings", "--data-root", "data"]
+    _, timeout_s = module.FILINGS_PHASES["us_filings"]
+    window = int((timeout_s - module.FILINGS_MARGIN_S) * 1_000_000_000)
+    deadline = int(argv[argv.index("--deadline-ns") + 1])
+    assert before + window <= deadline <= after + window
+    assert env["SEC_USER_AGENT"] == agent and agent not in " ".join(argv)
+    calls.clear()
+    assert module.main(base, binary=_binary(calls, output=output), process_env={}) == module.EXIT_USAGE
+    assert calls == []
 
 
 def test_open_data_takes_a_name_the_file_lacks_from_the_process_environment(in_process):
@@ -1495,25 +1539,55 @@ def test_analysis_requests_answer_one_request_and_score_that_instrument(in_proce
         return analyze
 
     fetched: list[tuple[str, str]] = []
-    assert module.main(argv, now_fn=lambda: _NOW, analyzer_for=analyzer_for,
+    scored: list[tuple[str, str]] = []
+
+    def score(market: str, symbol: str) -> str:   # the Rust scorer's outcome word
+        scored.append((market, symbol))
+        return "written"
+
+    assert module.main(argv, now_fn=lambda: _NOW, analyzer_for=analyzer_for, score_for=score,
                        ownership_for=lambda market, symbol: fetched.append((market, symbol))) == _common.EXIT_OK
     assert built == ["US"]
     assert fetched == [("US", "NVDA")]  # the answered instrument's ownership filings (RPT-N5)
+    assert scored == [("US", "NVDA")]   # that one instrument's scores, after its analysis
     rows = _rows(module, state)
     assert rows[nvda][:2] == ("DONE", None) and rows[nvda][2] == "analysis-us-nvda-1"
     assert rows[nvda][3] == _us(_NOW) and rows[nvda][4] == _us(_NOW)
     assert rows[old][0] == "EXPIRED"                              # never started within 72 h
-    # The batch scorer's own functions scored that one instrument (metric evaluations included).
-    from stockbot.shared.analysis_lake import score_documents
-    from stockbot.shared.paths import analysis_lake_dir
-
-    scores = json.loads(score_documents(analysis_lake_dir(observe), "US")["NVDA"])
-    assert scores["symbol"] == "NVDA" and "metric_evaluations" in scores
     assert _worker(module, state)[1] is None                       # nothing in progress now
     log = next((state / "logs" / "analysis_requests").glob("*.log")).read_text(encoding="utf-8")
     assert "US:NVDA done" in log and "US:NVDA scores written" in log
     # Where the request's time went: the analysis with its sections, then the scores.
     assert "US:NVDA time analyze " in log and "(sections at once: price_bars 2.5s)" in log and " · scores " in log
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the stand-in binary is a .cmd script")
+def test_analysis_requests_score_through_the_rust_scorer(tmp_path):
+    """``score_instrument`` runs ``stock-analysis scores --symbols`` for the one instrument over the
+    analysis lake the producer stored it in, keeps its lines in this job's log and answers with the
+    word of its ``outcome`` line; no binary or no outcome line is a failure, never an exception."""
+    module = _load("analysis_requests")
+    from stockbot.shared.paths import analysis_lake_dir
+
+    data_root = tmp_path / "data"
+    fake = tmp_path / "bin" / "stock-analysis.cmd"
+    fake.parent.mkdir(parents=True)
+    fake.write_text("@echo off\r\necho ARGS %*\r\necho outcome KR:005930 written\r\nexit /b 0\r\n",
+                    encoding="ascii")
+    lines: list[str] = []
+    assert module.score_instrument(fake, data_root, "KR", "005930", lines.append) == "written"
+    args_line = next(line for line in lines if "ARGS" in line)
+    lake = analysis_lake_dir(data_root / "observe")
+    assert (f"ARGS scores --markets KR --symbols 005930 --data-root {data_root} --lake-root {lake} "
+            "--mode commit") in args_line
+    assert not any("outcome" in line for line in lines)   # the outcome is the answer, not a log line
+
+    silent = tmp_path / "bin" / "silent.cmd"
+    silent.write_text("@echo off\r\nexit /b 3\r\n", encoding="ascii")
+    assert module.score_instrument(silent, data_root, "KR", "005930", lines.append) == "failed (exit 3)"
+    missing = tmp_path / "bin" / "stock-analysis.exe"
+    assert module.score_instrument(missing, data_root, "KR", "005930", lines.append).startswith(
+        "failed (no scorer")
 
 
 def test_analysis_requests_record_the_failure_reason_once(in_process):
@@ -1688,7 +1762,7 @@ def test_runner_inputs_sec_filings_us_reads_the_universe(in_process, monkeypatch
     assert sorted(environ) == ["SEC_USER_AGENT"]
     assert argv[:2] == ["--market", "US"]
     assert argv[argv.index("--universe") + 1] == "US_LIQUIDITY_FLOOR@2026-10-06.json"
-    assert "--hot-demand" not in argv and argv[argv.index("--us-since-days") + 1] == "3"
+    assert "--hot-demand" not in argv and argv[argv.index("--us-since-days") + 1] == "100"
     assert argv[-1] == "--commit"
     calls.clear()
     assert module.main(

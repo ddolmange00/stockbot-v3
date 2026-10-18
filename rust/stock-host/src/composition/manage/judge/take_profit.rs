@@ -24,8 +24,18 @@
 //! the pair working (Toss refuses a sell beside one), its touch order refused this session for
 //! what would refuse it again, or refused for what clears by itself within its doubling wait
 //! (audit #6 LOW-3, the protective re-issue's), the line outside the session's daily limits.
+//!
+//! **TP2** (`plan/impl/FLOW-1018.md` §1-7, lead T1.7 decision: one lot, the TP1 guard) is watched
+//! the same way once the lot's guard is set (`pm.tp1` `Guarded`): a usable bid at or over TP2
+//! sends the guard's shares — not the lot's — as one `LIMIT` `DAY` reduce at TP2, actor `AUTO`,
+//! cause `PM_TP2_TAKE_PROFIT`, bound to the guard (`emit_exit`: its fills leave the guard, a
+//! partial one leaves the rest guarded); withdrawn when the bid leaves TP2 (`TP2_UNTOUCHED`) or is
+//! unknown (`TP2_UNQUOTED`). TP2 and the guard's stop are one sale of the same shares — whichever
+//! comes first; one sale at a time (a working sell, a person's take-profit order among them,
+//! holds TP2). Its refusals are kept as a person's line keeps them (`TpMemory`).
 
 use stock_data::calendar::{MarketCalendar, SessionState};
+use stock_domain::numeric::{Price, Qty};
 use stock_position::{ExitReason, PositionPhase};
 use stock_runtime::event::EventId;
 
@@ -36,7 +46,86 @@ use super::super::{
 use super::effect::{self, Feed, Issuer, Sell, Under};
 use super::request::{SellClass, SellOrigin, SellRequest};
 
-/// The clock's watch of `lot`'s take-profit line at `now` (module doc).
+/// Which line the watch is of (module doc).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Watched {
+    /// A person's take-profit line: the lot's shares, actor `HUMAN`.
+    Person,
+    /// TP2: the TP1 guard's shares, actor `AUTO`.
+    Tp2,
+}
+
+impl Watched {
+    const fn cause(self) -> Cause {
+        match self {
+            Watched::Person => Cause::HumanTp,
+            Watched::Tp2 => Cause::Tp2TakeProfit,
+        }
+    }
+
+    const fn untouched(self) -> CancelReason {
+        match self {
+            Watched::Person => CancelReason::HumanTpUntouched,
+            Watched::Tp2 => CancelReason::Tp2Untouched,
+        }
+    }
+
+    const fn unquoted(self) -> CancelReason {
+        match self {
+            Watched::Person => CancelReason::HumanTpUnquoted,
+            Watched::Tp2 => CancelReason::Tp2Unquoted,
+        }
+    }
+
+    /// The line, while it is watched: a person's set line; TP2 once the guard is set.
+    fn line(self, lot: &ManagedLot) -> Option<Price> {
+        match self {
+            Watched::Person => lot.memory.human_tp.as_ref().map(|tp| tp.line),
+            Watched::Tp2 => lot
+                .memory
+                .tp
+                .as_ref()
+                .filter(|tp| tp.state == "Guarded" && lot.state.tp1_guard().is_some())
+                .and_then(|tp| tp.tp2),
+        }
+    }
+
+    /// Its touch order's wait: refused this session (`refused_on`), or not before `retry_at`.
+    fn waits(self, lot: &ManagedLot, date: chrono::NaiveDate, now: i64) -> bool {
+        match self {
+            Watched::Person => lot.memory.human_tp.as_ref().is_some_and(|tp| {
+                tp.refused_on == Some(date) || tp.retry_at_ns.is_some_and(|at| now < at)
+            }),
+            Watched::Tp2 => lot.memory.tp.as_ref().is_some_and(|tp| {
+                tp.tp2_refused_on == Some(date) || tp.tp2_retry_at_ns.is_some_and(|at| now < at)
+            }),
+        }
+    }
+
+    /// The touch order's shares: the lot's whole quantity, or the guard's.
+    fn qty(self, lot: &ManagedLot) -> Option<Qty> {
+        match self {
+            Watched::Person => Some(lot.state.qty()),
+            Watched::Tp2 => lot.state.tp1_guard().map(|guard| guard.qty()),
+        }
+    }
+
+    const fn issuer(self, line: Price) -> Issuer {
+        match self {
+            Watched::Person => Issuer::HumanTp(line),
+            Watched::Tp2 => Issuer::Tp2(line),
+        }
+    }
+
+    const fn tag(self) -> &'static str {
+        match self {
+            Watched::Person => "human_tp",
+            Watched::Tp2 => "tp2",
+        }
+    }
+}
+
+/// The clock's watch of `lot`'s take-profit lines at `now` — a person's, then TP2 (module doc).
 pub(in crate::composition::manage) fn tp_watch_tick(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
@@ -45,7 +134,19 @@ pub(in crate::composition::manage) fn tp_watch_tick(
     now: i64,
     calendar: &dyn MarketCalendar,
 ) -> Result<(), ManageError> {
-    let Some(line) = lot.memory.human_tp.as_ref().map(|tp| tp.line) else {
+    watch(work, lot, gates, (session, now, calendar), Watched::Person)?;
+    watch(work, lot, gates, (session, now, calendar), Watched::Tp2)
+}
+
+/// One line's watch (module doc).
+fn watch(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    gates: &ManageGates,
+    (session, now, calendar): (Option<SessionState>, i64, &dyn MarketCalendar),
+    watched: Watched,
+) -> Result<(), ManageError> {
+    let Some(line) = watched.line(lot) else {
         return Ok(());
     };
     let account = gates_of(gates, lot)?;
@@ -62,13 +163,13 @@ pub(in crate::composition::manage) fn tp_watch_tick(
         .memory
         .exits
         .iter()
-        .find(|(_, ticket)| ticket.cause == Cause::HumanTp && ticket.order.working())
+        .find(|(_, ticket)| ticket.cause == watched.cause() && ticket.order.working())
         .map(|(intent, _)| intent.clone());
     if let Some(intent) = touching {
         match bid {
-            None => want_cancel(work, lot, &intent, CancelReason::HumanTpUnquoted)?,
+            None => want_cancel(work, lot, &intent, watched.unquoted())?,
             Some(bid) if bid.raw() < line.raw() => {
-                want_cancel(work, lot, &intent, CancelReason::HumanTpUntouched)?;
+                want_cancel(work, lot, &intent, watched.untouched())?;
             }
             Some(_) => {}
         }
@@ -82,12 +183,6 @@ pub(in crate::composition::manage) fn tp_watch_tick(
         || lot.memory.contradicted
         || lot.memory.x_exit.is_some()
         || work.protection_waiting(lot, now)
-        || lot
-            .memory
-            .human_tp
-            .as_ref()
-            .and_then(|tp| tp.retry_at_ns)
-            .is_some_and(|at| now < at)
         || lot.state.qty().raw() <= 0
         || !matches!(
             lot.state.phase(),
@@ -102,16 +197,14 @@ pub(in crate::composition::manage) fn tp_watch_tick(
     {
         return Ok(());
     }
-    let judge = Judge::new(gates, account, lot, session, now, calendar);
+    let judge = Judge::new(account, lot, session, now, calendar);
     let context = judge.context();
-    if lot
-        .memory
-        .human_tp
-        .as_ref()
-        .is_some_and(|tp| tp.refused_on == Some(context.date))
-    {
+    if watched.waits(lot, context.date, now) {
         return Ok(());
     }
+    let Some(qty) = watched.qty(lot) else {
+        return Ok(());
+    };
     if let Ok(band) = instrument.price_band
         && band.upper.scale() == line.scale()
         && (line.raw() > band.upper.raw() || line.raw() < band.lower.raw())
@@ -131,12 +224,13 @@ pub(in crate::composition::manage) fn tp_watch_tick(
     };
     let sell = Sell {
         request: SellRequest {
-            cause: Cause::HumanTp,
+            cause: watched.cause(),
             class: SellClass::Reduce,
             human: false,
-            // The whole lot, stated: a durable ledger behind it waits at `g20r` and escalates at
-            // `g20x` instead of reaching the sell (safety audit #6 MED-1).
-            qty: Some(lot.state.qty()),
+            // The shares, stated (the lot's, or the guard's): a durable ledger behind them waits
+            // at `g20r` and escalates at `g20x` instead of reaching the sell (safety audit #6
+            // MED-1).
+            qty: Some(qty),
             origin: SellOrigin::Decided,
         },
         reason: ExitReason::TakeProfit,
@@ -145,11 +239,12 @@ pub(in crate::composition::manage) fn tp_watch_tick(
         price: None,
         structure_low: None,
         facts: vec![
-            EventId::new(format!("human_tp:{}@{now}", lot.lot_id.as_str())).map_err(tape_error)?,
+            EventId::new(format!("{}:{}@{now}", watched.tag(), lot.lot_id.as_str()))
+                .map_err(tape_error)?,
         ],
         source_seq: 0,
         details: Vec::new(),
-        issuer: Issuer::HumanTp(line),
+        issuer: watched.issuer(line),
     };
     let judgment = work.judgment;
     effect::sell(work, lot, judgment, &sell, &under).map(|_| ())

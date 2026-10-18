@@ -4,11 +4,11 @@
  * 계산해 둔 표 그대로 — 화면은 고르고 놓을 뿐이다. 국장은 원천(ETF 보유의 섹터 노출 · 투자자별 순매수 섹터 합)이 들어오기 전 묻지 않는다.
  */
 import { requestFundPositioning } from './client.svelte';
-import type { SectorFlowEnvelope } from './nport';
+import type { NportSectorFlowEnvelope } from './nport';
 import type { FetchError } from './protocol';
 
 export interface FundPositioningSlot {
-  env: SectorFlowEnvelope | null;
+  env: NportSectorFlowEnvelope | null;
   error: FetchError | null;
   pending: boolean;
   since: number | null;

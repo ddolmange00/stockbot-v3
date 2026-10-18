@@ -37,6 +37,27 @@ type = "number"
 owner = "de"
 
 [[value]]
+name = "guard_line"
+kind = "state"
+type = "number"
+owner = "de"
+note = "FLOW-1018 §1-7: the TP1 guard's line (the reducer's PositionState.tp1_guard), when set"
+
+[[value]]
+name = "tp1_line"
+kind = "state"
+type = "number"
+owner = "de"
+note = "FLOW-1018 §1-7: the lot's TP1, drawn at the first bar after the fill (playbook::tp1::locate)"
+
+[[value]]
+name = "tp2_line"
+kind = "state"
+type = "number"
+owner = "de"
+note = "FLOW-1018 §1-7: the lot's TP2 = locate(TP1) - the guarded half's take-profit (the host's watch)"
+
+[[value]]
 name = "avg_price"
 kind = "state"
 type = "number"
@@ -385,6 +406,12 @@ owner = "8f"
 note = "kernel stock_strategy::disclosure::exit_trigger_polled since the lot's entry date"
 
 [[predicate]]
+name = "adverse_reduce_filing"
+unknown = "skip+note"
+owner = "8f"
+note = "FLOW-1018 §1-5: kernel stock_strategy::disclosure::reduce_trigger_polled since the lot's entry date - a 감자·불성실공시·유증·CB/BW filing the lot has not trimmed on (SubjectAnchors::adverse_reduced); an unknown feed never trims"
+
+[[predicate]]
 name = "deadline_passed"
 unknown = "hold"
 owner = "de"
@@ -401,6 +428,92 @@ name = "price_le_stop_raw"
 definition = "mark_raw <= stop"
 unknown = "hold"
 owner = "8f"
+
+[[predicate]]
+name = "price_le_guard_line_raw"
+definition = "mark_raw <= guard_line"
+unknown = "hold"
+owner = "8f"
+note = "FLOW-1018 §1-7: the print at or under the TP1 guard's line - x3g's breach, the same price and touch as x3's"
+
+[[predicate]]
+name = "tp1_guard_set"
+unknown = "skip"
+protective_skip_basis = "a lot without a TP1 guard has no guarded part: its stop protects every share (x3)"
+owner = "de"
+note = "FLOW-1018 §1-7: the reducer holds a TP1 guard for the lot"
+
+[[predicate]]
+name = "tp1_guard_stop_selling"
+unknown = "skip"
+under_not = "judgment state the host always has (the guard's bound sale and its ticket's cause): never unknown"
+protective_skip_basis = "the guarded shares' own stop sale already works: a second would sell the same shares twice (one sale at a time)"
+owner = "de"
+note = "FLOW-1018 §1-7: the sale bound to the TP1 guard is its stop sale (TP1_GUARD_STOP) and works"
+
+[[predicate]]
+name = "mark_ge_tp1"
+definition = "mark_raw >= tp1_line"
+unknown = "skip"
+owner = "8f"
+note = "FLOW-1018 §1-7: the print at or over the lot's TP1"
+
+[[predicate]]
+name = "lot_qty_ge_2"
+unknown = "skip"
+under_not = "judgment state the host always has (the lot's quantity): never unknown"
+owner = "de"
+note = "FLOW-1018 §1-7: the lot holds two shares or more (a guard of half is one share at least)"
+
+[[predicate]]
+name = "tp1_guard_or_waived"
+unknown = "skip"
+owner = "de"
+note = "FLOW-1018 §1-7 pyramid guard 1: the TP1 guard set (pm.tp1 Guarded), or waived with a true break-even"
+
+[[predicate]]
+name = "pullback_since_last_add_or_tp1"
+unknown = "skip"
+owner = "8f"
+note = "FLOW-1018 §1-7 pyramid guard 2: a higher confirmed trail low since the TP1 guard or the latest add after it"
+
+[[predicate]]
+name = "price_clear_of_upper_limit"
+unknown = "skip"
+owner = "de"
+note = "FLOW-1018 §1-7 pyramid guard 3: the price not within 5 % under the KR day's upper limit (true for a US lot)"
+
+[[predicate]]
+name = "room_over_stop"
+unknown = "skip"
+owner = "de"
+note = "FLOW-1018 §1-7 pyramid guard 4: the price at least 1.0 D1 ATR over the stop"
+
+[[predicate]]
+name = "add_keeps_average_under_stop"
+unknown = "skip"
+owner = "de"
+note = "FLOW-1018 §1-7 pyramid guard 5: one share or more keeps the new average at or under the stop (average_cap)"
+
+[[predicate]]
+name = "wide_up_bars_3"
+unknown = "skip"
+owner = "8f"
+note = "FLOW-1018 §1-7 overheat: the last three completed D1 bars wide (range >= 1.5 ATR14) and closed in their top quarter"
+
+[[predicate]]
+name = "d1_overheated"
+definition = "d1_close > overheat_line"
+unknown = "skip"
+owner = "de"
+note = "FLOW-1018 §1-7 overheat tighten: the D1 close over the overheat line (overheat_clear's complement, read positively)"
+
+[[predicate]]
+name = "tp1_guard_blocked"
+unknown = "skip"
+under_not = "judgment state the host always has (the lot's phase and orders, as the reducer reads them): never unknown"
+owner = "de"
+note = "FLOW-1018 §1-7: the reducer would refuse Tp1GuardSet - the lot not OPEN (a sale works), its entry or a leg working, or an unknown buy"
 
 [[predicate]]
 name = "mark_actionable"
@@ -670,18 +783,69 @@ unknown = "skip"
 owner = "de"
 note = "a hard stop H on the lot's scale below the average (playbook_risk)"
 
+[[value]]
+name = "protected_zone_hi"
+kind = "state"
+type = "number"
+owner = "de"
+note = "FLOW-1018 §1-6: the held playbook lot's protected zone's high (manage.rs ProtectedZone), taken and not used"
+
 [[predicate]]
-name = "pb_breakeven_armed"
+name = "protected_zone_frozen"
 unknown = "skip"
 owner = "de"
-note = "MFE >= the variant's breakeven_r and (no wait for all legs, or all legs filled) - pm::raise"
+note = "FLOW-1018 §1-6: a protected zone taken and not used (observe_protected_zone)"
+
+[[predicate]]
+name = "m5_reclaim_protected"
+unknown = "skip+note"
+owner = "8f"
+note = "kernel confirm::reclaim over the protected zone on M5 (M1 rolled) since it was taken, latched; INPUT_MISSING{bars_m1} without M1"
+
+[[predicate]]
+name = "m5_reclaim_protected_failed"
+unknown = "skip"
+owner = "8f"
+note = "kernel confirm::reclaim over the protected zone invalidated: after the touch an M5 close under the zone's floor (low x (1 - b)) before any confirmation - the pm row b1f retires the zone (FLOW-1018 §1-6)"
+
+[[predicate]]
+name = "trigger_close_gt_zone_hi"
+definition = "trigger_close > protected_zone_hi"
+unknown = "skip"
+owner = "de"
+note = "the trigger close back over the protected zone (the bounce's close over it, 정민님 #6)"
+
+[[predicate]]
+name = "zone_raise_gt_stop"
+unknown = "skip"
+owner = "de"
+note = "the support-confirmed level (protected_zone_lo_less_cushion) over the stop in force"
+
+[[predicate]]
+name = "zone_raise_ge_true_be"
+unknown = "skip"
+under_not = "judgment state the host always has (the level and the average plus the round trip; an unpriced level makes zone_raise_gt_stop false first): never unknown"
+owner = "de"
+note = "the support-confirmed level at or over the average plus the round trip - a true break-even"
+
+[[predicate]]
+name = "true_breakeven_done"
+unknown = "skip"
+owner = "de"
+note = "FLOW-1018 §1-6: the stop in force at or over the average plus the round trip (the playbook variant's cost)"
+
+[[predicate]]
+name = "pm_variant_mom"
+unknown = "skip"
+owner = "de"
+note = "playbook axis capability: the lot's variant is PM-MOM (its M3 trail waits for no break-even)"
 
 [[predicate]]
 name = "pb_switched"
 unknown = "skip"
 under_not = "judgment state the host always has (the variant's switch from the lot's memory: its high water and legs): never unknown"
 owner = "de"
-note = "the variant switches to its D1 moving average: switch_r reached, or break-even armed when the variant has no switch_r - pm::raise"
+note = "the variant switches to its D1 moving average: switch_r reached, or (no switch_r) a true break-even - pm::raise, FLOW-1018 §1-6"
 
 [[predicate]]
 name = "switch_ma_known"
@@ -734,6 +898,7 @@ note = "playbook axis capability: BreakoutPullbackReclaim (PM-BRK)"
 name = "rvol_session_ge_min"
 definition = "tick_rvol >= rvol_min"
 unknown = "skip"
+under_not = "read under NOT only by zone.support s1, to step aside on the bar zone.resist r1's breakout fires; r1 reads it positively (unknown = no breakout), so an unknown lets the retest fire exactly when the breakout does not (the tag's one zone event a bar, 5a1f14574)"
 owner = "8f"
 note = "the add triggers' RVOL (rvol_ok): no activity = not ok, as today"
 
@@ -846,6 +1011,7 @@ note = "the legs all done or a band already broken (D2)"
 [[predicate]]
 name = "sell_working"
 unknown = "skip"
+under_not = "judgment state the host always has (its work book: a sell of the lot's account and instrument is live, Work::sell_working; the zone rows run on the bar, where the bar's facts are set): never unknown"
 owner = "de"
 
 [[predicate]]
@@ -883,6 +1049,7 @@ note = "a broken band waits for its retest (zone.support Broken)"
 [[predicate]]
 name = "m5_reclaim_band"
 unknown = "skip+note"
+under_not = "read under NOT only by zone.resist r7 / r8, to start no watch on the bar zone.support s1's retest fires; s1 reads it positively (unknown = no retest, the cause noted), so an unknown lets the watch start exactly when the retest does not (the tag's one zone event a bar, 5a1f14574)"
 owner = "8f"
 note = "kernel confirm::reclaim over the broken band on M5 (M1 rolled), confirmed on the latest bar; ZONE_RETEST:M1_LANE_EMPTY without M1"
 
@@ -1464,7 +1631,7 @@ note = "the host is draining: only protective exits are admitted"
 name = "account_frames_held"
 unknown = "skip"
 owner = "de"
-note = "the account's frames are held: a live account while the live execd's outbox takes no frame (AccountGates::frames_held, STAGE-BOUNDARIES 9-5); false for an entry, which its link's room holds"
+note = "the account's frames are held: a live account's request whose frames - its order (none when it binds to the working exit or waits behind a working sell), and with it a protective sell's cancels it asks first - the live link's room left this tick cannot take (ManageRuntime::set_live_room, STAGE-BOUNDARIES 9-5, 8th audit I1-A); false for an entry, which its link's room holds"
 
 [[predicate]]
 name = "new_risk_blocked"
@@ -2209,8 +2376,17 @@ note = "8f's ema10_d1 or ema21_d1, by the variant's switch_ma"
 [[level]]
 name = "mom_day_low"
 
+# FLOW-1018 §1-6: the support-confirmed raise (levels.rs protected_zone_level).
 [[level]]
-name = "m15_swing_low_since_fill"
+name = "protected_zone_lo_less_cushion"
+
+# FLOW-1018 §1-7: the TP1 guard's line, TP1 - ceil(0.3 D) (playbook::tp1::split_line).
+[[level]]
+name = "tp1_guard_line"
+
+# FLOW-1018 §1-7: the overheat tighten (levels.rs overheat_tighten_level).
+[[level]]
+name = "overheat_tighten_level"
 
 [[level]]
 name = "x_prime"

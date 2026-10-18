@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """국장 시가 갭 모델이 필요로 하는 **데이터 시계열** 생산자 — 모델은 만들지 않는다.
 
-    python scripts/ops/data_jobs/open_gap_series.py --phase capture   # 국장 개장 전(08:40 KST)
     python scripts/ops/data_jobs/open_gap_series.py --phase label     # 국장 장마감·일봉 적재 뒤(19:00 KST)
 
 배경: 시가 갭 예측 계약(`stockbot/analysis/open_gap_forecast.py` · `open_gap_forecast.v1`)은 입력
@@ -13,12 +12,11 @@
 
 이 작업이 하는 일:
 
-* ``capture`` — 국장 거래일 **개장 전에만**(개장 시각 이후면 거부) 입력 원값을 그 시각에 남긴다:
-  Yahoo v8 chart meta(`night_market.fetch_yahoo_quotes` — 저장소의 Yahoo 조회 한 곳) 의 현재가·전일종가·
-  등락%·거래소 최종 체결시각(`market_time_utc`) + 잡은 시각. 입력 이름 → 원천 심볼:
-  KORU→``KORU`` · NQ→``NQ=F`` · SPX→``^GSPC`` · USD_KRW→``KRW=X`` · SMSN→``SMSN.IL``(`night_market` GDR 표).
-  HYNX 는 저장소에 검증된 원천 심볼이 없어 ``excluded: 원천 미정``(짓지 않는다).
-  → ``<data-root>/learning/open_gap/KR_features.jsonl`` 에 한 줄(같은 세션은 한 번만 — 두 번째는 건너뜀).
+* ``capture`` — **접음(2026-10-18, f1 판단 · 리드 위임)**: 입력 원값이 모두 Yahoo v8 chart 였고 Yahoo 약관
+  (Terms of Service §4 ⑨)이 자동 수집을 금지한다. 다섯 입력 중 둘(NQ 선물 · 삼성 GDR)은 허용 무료 원천이 없고, 시가
+  갭 모델은 승인된 것이 없으며(데스크는 정직한 공백) 원장을 읽는 소비자도 없다 — 입력을 허용 원천(KIS 해외지수·
+  해외가 · 환율 분봉)으로 바꾸면 특성 정의가 달라져 표본은 어차피 처음부터 다시 쌓인다. 그래서 모델 명세를 세울 때
+  입력과 함께 다시 설계한다. 이미 쌓인 ``KR_features.jsonl``(그 전 캡처)은 지우지 않고 ``label`` 이 계속 읽는다.
 * ``label`` — 캡처된 세션마다 목표값(그 세션 코스피 시가 ÷ 직전 세션 종가 - 1, %)을 lake 의 완료 일봉
   (`KOSPI` 기준지수 D1 — `ingest_daily` 가 적재, 가장 높은 revision)에서 붙이고, 같은 원장에서 최근 250 세션의
   목표값 이력(`target_history`)을 함께 낸다. → ``<data-root>/learning/open_gap/KR_series.json``
@@ -51,77 +49,18 @@ SCHEMA = "open_gap_series.v1"
 REQUIRED_SESSIONS = 60
 HISTORY_SESSIONS = 250
 BENCHMARK_ID = "KOSPI"
-#: 계약 입력 이름 → (원천 심볼 | None, 원천 설명).
-INPUTS: dict[str, tuple[str | None, str]] = {
+#: The inputs the folded capture stored (contract name → (source symbol | None, what it was)) — a record of
+#: what the ledger's rows hold, not a fetch list: no capture runs any more (module doc).
+STORED_CAPTURE_INPUTS: dict[str, tuple[str | None, str]] = {
     "KORU": ("KORU", "Direxion Daily MSCI South Korea Bull 3X(미장 ETF) — Yahoo chart meta"),
     "NQ": ("NQ=F", "나스닥100 E-mini 선물 연결물 — Yahoo chart meta"),
     "SPX": ("^GSPC", "S&P 500 지수 — Yahoo chart meta"),
-    "USD_KRW": ("KRW=X", "USD/KRW — Yahoo chart meta(night_market.USDKRW_YAHOO_SYMBOL)"),
-    "SMSN": ("SMSN.IL", "삼성전자 GDR(런던) — night_market GDR 표"),
-    "HYNX": (None, "SK하이닉스 해외 대용 — 저장소에 검증된 원천 심볼 없음"),
+    "USD_KRW": ("KRW=X", "USD/KRW — Yahoo chart meta"),
+    "SMSN": ("SMSN.IL", "삼성전자 GDR(런던) — Yahoo chart meta"),
+    "HYNX": (None, "SK하이닉스 해외 대용 — 원천 심볼 없음(캡처하지 않음)"),
 }
-
-
-def capture(
-    data_root: Path, now: datetime, fetch: Callable[[tuple[tuple[str, str], ...]], list[Mapping[str, Any]]],
-    log: Callable[[str], None],
-) -> int:
-    import exchange_calendars as xc
-
-    calendar = xc.get_calendar("XKRX")
-    today = now.astimezone(ZoneInfo("Asia/Seoul")).date().isoformat()
-    if not calendar.is_session(today):
-        log(f"{today} 은 국장 거래일이 아니다 — 캡처 안 함")
-        return rd.EXIT_OK
-    session_open = calendar.session_open(today).to_pydatetime()
-    if now >= session_open:
-        log(f"개장({session_open.isoformat()}) 이후 — 캡처 거부(개장 뒤 값은 개장 전 입력이 아니다)")
-        return rd.EXIT_USAGE
-    ledger = data_root / "learning" / "open_gap" / "KR_features.jsonl"
-    if ledger.exists():
-        for line in ledger.read_text(encoding="utf-8").splitlines():
-            try:
-                if json.loads(line).get("session_date") == today:
-                    log(f"{today} 은 이미 캡처됨 — 건너뜀")
-                    return rd.EXIT_OK
-            except ValueError:
-                continue
-    wanted = tuple((symbol, name) for name, (symbol, _desc) in INPUTS.items() if symbol)
-    try:
-        rows = {str(r.get("symbol")): r for r in fetch(wanted)}
-    except Exception as exc:
-        log(f"원천 조회 실패 {type(exc).__name__}: {str(exc)[:160]}")
-        return rd.EXIT_SOURCE
-    inputs: dict[str, Any] = {}
-    excluded: dict[str, str] = {}
-    for name, (symbol, desc) in INPUTS.items():
-        if symbol is None:
-            excluded[name] = f"원천 미정 — {desc}"
-            continue
-        row = rows.get(symbol)
-        if row is None:
-            excluded[name] = f"조회 결과 없음({symbol})"
-            continue
-        inputs[name] = {
-            "source_symbol": symbol,
-            "current": row.get("current"),
-            "prev_close": row.get("prev_close"),
-            "change_pct": row.get("change_pct"),
-            "market_time_utc": row.get("market_time_utc"),
-        }
-    entry = {
-        "session_date": today,
-        "captured_at_utc": rd.utc_iso(now),
-        "session_open_utc": rd.utc_iso(session_open),
-        "source": "Yahoo v8 chart meta(stockbot.markets.kr.sources.night_market.fetch_yahoo_quotes)",
-        "inputs": inputs,
-        "excluded": excluded,
-    }
-    ledger.parent.mkdir(parents=True, exist_ok=True)
-    with open(ledger, "a", encoding="utf-8") as handle:
-        handle.write(json.dumps(entry, ensure_ascii=False, allow_nan=False) + "\n")
-    log(f"캡처 {today} 입력 {sorted(inputs)} 제외 {sorted(excluded)}")
-    return rd.EXIT_OK if inputs else rd.EXIT_SOURCE
+#: Why no capture runs (the label says it beside the stored inputs).
+CAPTURE_FOLDED = "캡처 접음(2026-10-18) — 입력이 모두 Yahoo 였고 약관이 자동 수집을 금지, 입력은 모델 명세 때 다시 설계"
 
 
 def kospi_daily(lake_root: Path, months: list[str], read_bars: Callable[..., Mapping[str, Any]]) -> dict[str, tuple[float, float]]:
@@ -211,7 +150,11 @@ def label(
         "market": "KR",
         "generated_at_utc": rd.utc_iso(now),
         "target_definition": "그 세션 KOSPI 시가 ÷ 직전 세션 KOSPI 종가 - 1(%) — lake 완료 일봉(기준지수 KOSPI, 가장 높은 revision)",
-        "inputs_contract": {name: {"source_symbol": symbol, "source": desc} for name, (symbol, desc) in INPUTS.items()},
+        "inputs_contract": {
+            name: {"source_symbol": symbol, "source": desc} for name, (symbol, desc) in STORED_CAPTURE_INPUTS.items()
+        },
+        "capture_status": "FOLDED",
+        "capture_blank_reason": CAPTURE_FOLDED,
         "required_sessions": REQUIRED_SESSIONS,
         "complete_sessions": complete,
         "status": "READY_FOR_VALIDATION" if complete >= REQUIRED_SESSIONS else "COLLECTING",
@@ -232,7 +175,7 @@ def label(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="국장 시가 갭 시계열(모델 없음)")
-    parser.add_argument("--phase", required=True, choices=("capture", "label"))
+    parser.add_argument("--phase", required=True, choices=("label",))
     parser.add_argument("--data-root", default=str(rd.default_data_root()))
     parser.add_argument("--lake-root", default=None, help="기본 = <data-root>/lake/canonical")
     return parser
@@ -242,19 +185,12 @@ def main(
     argv: list[str] | None = None,
     *,
     now: datetime | None = None,
-    fetch: Callable[..., list[Mapping[str, Any]]] | None = None,
     read_bars: Callable[..., Mapping[str, Any]] | None = None,
 ) -> int:
     args = build_parser().parse_args(argv)
     data_root = Path(args.data_root)
     moment = now or datetime.now(UTC)
     log = rd.JobLog(data_root, JOB, "KR", moment)
-    if args.phase == "capture":
-        if fetch is None:
-            from stockbot.markets.kr.sources.night_market import fetch_yahoo_quotes
-
-            fetch = fetch_yahoo_quotes
-        return capture(data_root, moment, fetch, log)
     if read_bars is None:
         import stockcore
 

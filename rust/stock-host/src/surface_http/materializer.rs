@@ -478,7 +478,7 @@ impl Store {
     /// The repository root (`data/` below it) — a reader that opens a file on request (the order
     /// preview's broker view store).
     pub fn repo_root(&self) -> &std::path::Path {
-        &self.root
+        self.instrument.root()
     }
 
     fn new(poll: Duration, runtime: RuntimeConfig, root: &Path) -> Store {
@@ -1005,7 +1005,7 @@ impl Materializer {
                 .with_break_verification(&break_counts);
             let mut built: Vec<(Model, ModelOutput)> = vec![
                 (Model::Safety, models::safety(&ctx)),
-                (Model::IndexStrip, models::index_strip(&ctx)),
+                (Model::IndexStrip, models::index_strip(&ctx, &self.lake)),
                 (Model::Briefing, briefing::briefing(&view)),
                 (Model::SectorFlow, briefing::sector_flow(&view)),
                 (

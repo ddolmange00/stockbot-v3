@@ -19,6 +19,7 @@ from stockbot.analysis.public_figure_digest import (
     reaction_cache_path,
     watch_axis_plan,
 )
+from stockbot.markets.us.sources.macro_reaction_collector import RETIRED_AXIS_GAP
 
 _POST_ID = "b" * 64
 _RELEASE = datetime(2026, 8, 20, 18, 0, 0, tzinfo=UTC)
@@ -279,39 +280,17 @@ def test_produce_digest_rejects_truncated_prompt(tmp_path) -> None:
 
 
 # ── 확인 자산 반응 ─────────────────────────────────────────────────────────────
+# 장중 네 축(US2Y·DXY·NQ·USDKRW)은 Yahoo 5분봉이었다 — 약관 퇴출(2026-10-18) 뒤로는 재지 않고 사유와 함께 한 번
+# 종결한다. KR 다음 정규장은 레이크 KR 일봉(KrLakeDailyBars)을 읽는다 — 여기서는 판독기를 주입한다.
 
-def _yahoo_intraday(closes: dict[int, float]) -> dict:
-    stamps = sorted(closes)
-    return {"chart": {"result": [{
-        "timestamp": stamps,
-        "indicators": {"quote": [{"close": [closes[ts] for ts in stamps]}]},
-    }]}}
+_KR_CLOSES = [("2026-08-20", 100.0), ("2026-08-21", 102.0)]
 
 
-def _intraday_payload() -> dict:
-    # 발표 직전 완결봉(17:55 시작, 18:00 종료) = 기준 100 · +5분 봉 101 · +30분 봉 99.
-    return _yahoo_intraday({
-        _RELEASE_EPOCH - 600: 90.0,
-        _RELEASE_EPOCH - 300: 100.0,
-        _RELEASE_EPOCH: 101.0,
-        _RELEASE_EPOCH + 25 * 60: 99.0,
-    })
-
-
-def _kr_daily_payload() -> dict:
-    # 발표(KST 8/21 03:00) 직전 정규장 8/20 종가 100 → 발표 후 첫 정규장 8/21 종가 102.
-    kst_0820_open = int(datetime.fromisoformat("2026-08-20T09:00:00+09:00").timestamp())
-    kst_0821_open = int(datetime.fromisoformat("2026-08-21T09:00:00+09:00").timestamp())
-    return _yahoo_intraday({kst_0820_open: 100.0, kst_0821_open: 102.0})
-
-
-def _fake_fetch(calls: list[str]):
-    def fetch(url: str) -> object:
-        calls.append(url)
-        if "interval=1d" in url:
-            return _kr_daily_payload()
-        return _intraday_payload()
-    return fetch
+def _reader(calls: list[tuple[str, str, str]], closes_by_symbol: dict[str, list[tuple[str, float]]] | None = None):
+    def read(symbol: str, start: str, end: str) -> list[tuple[str, float]]:
+        calls.append((symbol, start, end))
+        return list((closes_by_symbol or {}).get(symbol, _KR_CLOSES))
+    return read
 
 
 def test_watch_axis_plan_matches_declared_watch_assets() -> None:
@@ -323,68 +302,59 @@ def test_watch_axis_plan_matches_declared_watch_assets() -> None:
     assert watch_axis_plan("SUPERVISION_ENFORCEMENT") == ((), False)
 
 
-def test_collect_reactions_pending_window_is_honest(tmp_path) -> None:
-    calls: list[str] = []
-    now = _RELEASE  # 발표 직후 — +30분 창이 아직 열려 있다
-    receipt = collect_post_reactions(
-        [(_post(), "MONETARY_POLICY")], now, tmp_path,
-        PostReactionConfig(fetch_json=_fake_fetch(calls)),
-    )
-    record = json.loads(reaction_cache_path(tmp_path, _POST_ID).read_text(encoding="utf-8"))
-    assert record["intraday"]["status"] == "PENDING_WINDOW"
-    assert receipt["pending_sections"] >= 1
-    # 장중 창 대기 중에는 장중 축 호출이 없다(KR 일봉 확인만 허용).
-    assert all("interval=1d" in url for url in calls)
-
-
-def test_collect_reactions_observes_intraday_and_kr_next_session(tmp_path) -> None:
-    calls: list[str] = []
-    now = datetime(2026, 8, 24, 0, 0, 0, tzinfo=UTC)  # 창 종료 + 8/21 정규장 완결 이후
+def test_the_retired_intraday_axes_close_once_with_their_cause(tmp_path) -> None:
+    calls: list[tuple[str, str, str]] = []
+    now = _RELEASE  # 발표 직후 — 예전에는 +30분 창을 기다렸지만 이제 잴 원천이 없다
     collect_post_reactions(
-        [(_post(), "MONETARY_POLICY")], now, tmp_path,
-        PostReactionConfig(fetch_json=_fake_fetch(calls)),
+        [(_post(), "MONETARY_POLICY")], now, tmp_path, PostReactionConfig(kr_daily_closes=_reader(calls)),
     )
     record = json.loads(reaction_cache_path(tmp_path, _POST_ID).read_text(encoding="utf-8"))
     intraday = record["intraday"]
-    assert intraday["status"] == "OBSERVED"
-    # DXY(비반전): +30분 = 99/100-1 = -1% · US2Y 는 가격 %변화의 부호반전 = +1%.
-    assert intraday["axes"]["DXY"]["points"]["30"] == -1.0
-    assert intraday["axes"]["US2Y"]["points"]["30"] == 1.0
+    assert intraday["status"] == "UNAVAILABLE_SOURCE"
+    assert intraday["reason"] == RETIRED_AXIS_GAP
+    assert intraday["gaps"] == dict.fromkeys(("US2Y", "DXY", "NQ", "USDKRW"), RETIRED_AXIS_GAP)
+    # KR 다음 정규장은 아직 완결 전 — 대기(판독기는 KR 축만 부른다).
+    assert record["kr_next_session"]["status"] == "PENDING_SESSION"
+    assert {symbol for symbol, *_ in calls} == {"005930", "000660"}
+
+
+def test_kr_next_session_reads_the_lake_and_then_stays_terminal(tmp_path) -> None:
+    calls: list[tuple[str, str, str]] = []
+    now = datetime(2026, 8, 24, 0, 0, 0, tzinfo=UTC)  # 8/21 정규장 완결 이후
+    collect_post_reactions(
+        [(_post(), "MONETARY_POLICY")], now, tmp_path, PostReactionConfig(kr_daily_closes=_reader(calls)),
+    )
+    record = json.loads(reaction_cache_path(tmp_path, _POST_ID).read_text(encoding="utf-8"))
     kr = record["kr_next_session"]
     assert kr["status"] == "OBSERVED"
-    assert {row["symbol"] for row in kr["rows"]} == {"005930.KS", "000660.KS"}
+    assert {row["symbol"] for row in kr["rows"]} == {"005930", "000660"}
     assert kr["rows"][0]["data_date"] == "2026-08-21"
     assert kr["rows"][0]["change_pct"] == 2.0
-    # 완결 캡처 후 재실행은 아무 호출도 하지 않는다(terminal).
+    assert "레이크 KR 일봉" in kr["basis"]
+    # 판독 창 = 발표(KST) 15일 전 ~ 지금(KST) 다음 날, YYYYMMDD.
+    assert calls[0][1] == "20260806" and calls[0][2] == "20260825"
+    # 두 칸 모두 종결 — 재실행은 아무것도 읽지 않는다.
     calls.clear()
     collect_post_reactions(
-        [(_post(), "MONETARY_POLICY")], now, tmp_path,
-        PostReactionConfig(fetch_json=_fake_fetch(calls)),
+        [(_post(), "MONETARY_POLICY")], now, tmp_path, PostReactionConfig(kr_daily_closes=_reader(calls)),
     )
     assert calls == []
 
 
 def test_kr_next_session_never_uses_a_session_closed_before_the_release(tmp_path) -> None:
-    """검수 S1-1: 발표가 KST 저녁(정규장 마감 후)이면 같은 날짜 세션은 반응이 아니라 기준이다.
-
-    날짜 문자열 비교로 고르면 발표 **전에** 이미 마감된 세션 종가가 "발표 후 반응"으로
-    산출된다(역-lookahead)."""
-    calls: list[str] = []
+    """검수 S1-1: 발표가 KST 저녁(정규장 마감 후)이면 같은 날짜 세션은 반응이 아니라 기준이다."""
+    calls: list[tuple[str, str, str]] = []
     # 발표 = 2026-08-20T13:00:00Z → KST 8/20 22:00 (그날 정규장은 이미 06:30Z 에 마감).
     post = _post(published_at_utc="2026-08-20T13:00:00Z")
     now = datetime(2026, 8, 20, 14, 0, 0, tzinfo=UTC)
     collect_post_reactions(
-        [(post, "MONETARY_POLICY")], now, tmp_path,
-        PostReactionConfig(fetch_json=_fake_fetch(calls)),
+        [(post, "MONETARY_POLICY")], now, tmp_path, PostReactionConfig(kr_daily_closes=_reader(calls)),
     )
     record = json.loads(reaction_cache_path(tmp_path, _POST_ID).read_text(encoding="utf-8"))
-    # 8/20 봉(발표 전 마감)·8/21 봉(발표 후지만 완결 이전) 뿐 — 반응은 아직 없어야 한다.
     assert record["kr_next_session"]["status"] == "PENDING_SESSION"
-    # 다음 날 8/21 세션이 완결된 뒤에는 8/21 이 target, 8/20 이 기준이 된다.
     later = datetime(2026, 8, 22, 0, 0, 0, tzinfo=UTC)
     collect_post_reactions(
-        [(post, "MONETARY_POLICY")], later, tmp_path,
-        PostReactionConfig(fetch_json=_fake_fetch(calls)),
+        [(post, "MONETARY_POLICY")], later, tmp_path, PostReactionConfig(kr_daily_closes=_reader(calls)),
     )
     record = json.loads(reaction_cache_path(tmp_path, _POST_ID).read_text(encoding="utf-8"))
     rows = record["kr_next_session"]["rows"]
@@ -394,76 +364,48 @@ def test_kr_next_session_never_uses_a_session_closed_before_the_release(tmp_path
 
 def test_kr_partial_capture_is_not_terminal_and_fills_next_cycle(tmp_path) -> None:
     """검수 S2-2: 한 심볼만 완결봉을 얻은 PARTIAL 은 다음 사이클이 마저 채운다(영구 결손 금지)."""
-    hynix_empty = {"chart": {"result": [{"timestamp": [], "indicators": {"quote": [{"close": []}]}}]}}
-    state = {"hynix_broken": True}
-
-    def fetch(url: str) -> object:
-        if "interval=1d" in url and "000660.KS" in url and state["hynix_broken"]:
-            return hynix_empty
-        if "interval=1d" in url:
-            return _kr_daily_payload()
-        return _intraday_payload()
-
+    calls: list[tuple[str, str, str]] = []
     now = datetime(2026, 8, 24, 0, 0, 0, tzinfo=UTC)
     collect_post_reactions(
-        [(_post(), "MONETARY_POLICY")], now, tmp_path, PostReactionConfig(fetch_json=fetch),
+        [(_post(), "MONETARY_POLICY")], now, tmp_path,
+        PostReactionConfig(kr_daily_closes=_reader(calls, {"005930": _KR_CLOSES, "000660": []})),
     )
     record = json.loads(reaction_cache_path(tmp_path, _POST_ID).read_text(encoding="utf-8"))
     kr = record["kr_next_session"]
     assert kr["status"] == "PARTIAL" and "SK하이닉스" in str(kr["reason"])
-    state["hynix_broken"] = False
     collect_post_reactions(
-        [(_post(), "MONETARY_POLICY")], now, tmp_path, PostReactionConfig(fetch_json=fetch),
+        [(_post(), "MONETARY_POLICY")], now, tmp_path, PostReactionConfig(kr_daily_closes=_reader(calls)),
     )
     record = json.loads(reaction_cache_path(tmp_path, _POST_ID).read_text(encoding="utf-8"))
     kr = record["kr_next_session"]
     assert kr["status"] == "OBSERVED"
-    assert {row["symbol"] for row in kr["rows"]} == {"005930.KS", "000660.KS"}
+    assert {row["symbol"] for row in kr["rows"]} == {"005930", "000660"}
 
 
-def test_missing_headline_bar_is_a_recorded_gap_not_a_clean_observation(tmp_path) -> None:
-    """검수 S2-1: 한 축의 +30분 봉 결손은 gaps 에 남아 status 가 OBSERVED 로 위장하지 않는다."""
-    # DXY 만 +30분 커버 봉이 없는 페이로드(기준·+5분 봉만 존재).
-    thin = _yahoo_intraday({
-        _RELEASE_EPOCH - 300: 100.0,
-        _RELEASE_EPOCH: 101.0,
-    })
-
-    def fetch(url: str) -> object:
-        if "interval=1d" in url:
-            return _kr_daily_payload()
-        if "DX-Y.NYB" in url:
-            return thin
-        return _intraday_payload()
-
-    now = datetime(2026, 8, 24, 0, 0, 0, tzinfo=UTC)
-    collect_post_reactions(
-        [(_post(), "MONETARY_POLICY")], now, tmp_path, PostReactionConfig(fetch_json=fetch),
-    )
-    record = json.loads(reaction_cache_path(tmp_path, _POST_ID).read_text(encoding="utf-8"))
-    intraday = record["intraday"]
-    assert intraday["status"] == "PARTIAL"
-    assert "확인 창(+30분)" in intraday["gaps"]["DXY"]
-    # 판정은 판정 축 결손을 보류로 정직 표기한다.
-    reading = interpret_post_reactions("MONETARY_POLICY", record)
-    assert reading["confirmation"] == "INCOMPLETE"
-
-
-def test_collect_reactions_transient_failure_counts_attempts(tmp_path) -> None:
-    def boom(url: str) -> object:
-        raise OSError("rate limited")
+def test_a_failing_kr_read_counts_attempts(tmp_path) -> None:
+    def boom(symbol: str, start: str, end: str) -> list[tuple[str, float]]:
+        raise OSError("lake unreadable")
 
     now = datetime(2026, 8, 24, 0, 0, 0, tzinfo=UTC)
     for expected in (1, 2):
         collect_post_reactions(
-            [(_post(), "MONETARY_POLICY")], now, tmp_path,
-            PostReactionConfig(fetch_json=boom),
+            [(_post(), "MONETARY_POLICY")], now, tmp_path, PostReactionConfig(kr_daily_closes=boom),
         )
-        record = json.loads(
-            reaction_cache_path(tmp_path, _POST_ID).read_text(encoding="utf-8")
-        )
-        assert record["intraday"]["attempts"] == expected
-        assert record["intraday"].get("status") != "OBSERVED"
+        record = json.loads(reaction_cache_path(tmp_path, _POST_ID).read_text(encoding="utf-8"))
+        assert record["kr_next_session"]["attempts"] == expected
+        assert record["kr_next_session"].get("status") != "OBSERVED"
+
+
+def test_a_fed_update_has_no_kr_axis_and_its_intraday_closes_with_the_cause(tmp_path) -> None:
+    calls: list[tuple[str, str, str]] = []
+    collect_post_reactions(
+        [(_post(), "OFFICIAL_FED_UPDATE")], datetime(2026, 8, 24, tzinfo=UTC), tmp_path,
+        PostReactionConfig(kr_daily_closes=_reader(calls)),
+    )
+    record = json.loads(reaction_cache_path(tmp_path, _POST_ID).read_text(encoding="utf-8"))
+    assert record["kr_next_session"]["status"] == "NOT_APPLICABLE"
+    assert record["intraday"]["gaps"] == dict.fromkeys(("US2Y", "DXY"), RETIRED_AXIS_GAP)
+    assert calls == []
 
 
 # ── 결정적 판정 ────────────────────────────────────────────────────────────────

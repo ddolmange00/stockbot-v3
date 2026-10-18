@@ -18,10 +18,10 @@ use stock_broker_toss::error::{SubmitFate, TossError, codes, decode_result, erro
 use stock_broker_toss::model::{
     Account, BuyingPowerResponse, Commission, ConditionalOrderCreateResponse,
     ConditionalOrderDetailResponse, ConditionalOrderResponse, ConditionalOrderType,
-    HoldingsOverview, MarketCountry, Order, OrderEventKind, OrderOperationResponse, OrderResponse,
-    OrderStatus, OrderType, OrderbookResponse, PaginatedConditionalOrderResponse,
-    PaginatedOrderResponse, PriceLimitResponse, PriceResponse, SellableQuantityResponse, Side,
-    TimeInForce, single_brokerage_account,
+    ExchangeRateResponse, HoldingsOverview, MarketCountry, Order, OrderEventKind,
+    OrderOperationResponse, OrderResponse, OrderStatus, OrderType, OrderbookResponse,
+    PaginatedConditionalOrderResponse, PaginatedOrderResponse, PriceLimitResponse, PriceResponse,
+    RateChangeType, SellableQuantityResponse, Side, TimeInForce, single_brokerage_account,
 };
 use stock_broker_toss::pacing::RateHeaders;
 use stock_broker_toss::realtime::{
@@ -214,6 +214,13 @@ fn every_success_example_decodes_and_re_encodes_unchanged() {
         None,
         "US: no price limit"
     );
+    let rates: HashMap<String, ExchangeRateResponse> = round_trip_all("get_exchange_rate");
+    let up = get(&rates, "usdToKrwUp");
+    assert_eq!(
+        (up.mid_rate.to_string().as_str(), up.rate_change_type),
+        ("1375", RateChangeType::Up)
+    );
+    assert_eq!(get(&rates, "usdToKrwDown").basis_point.to_string(), "-19.6");
     let prices: HashMap<String, Vec<PriceResponse>> = round_trip_all("get_prices");
     assert_eq!(get(&prices, "usStock")[0].last_price.to_string(), "185.70");
     let books: HashMap<String, OrderbookResponse> = round_trip_all("get_orderbook");
@@ -263,7 +270,7 @@ fn rate_of(entry: &Value) -> RateHeaders {
     RateHeaders::from_lookup(|name| headers.get(name).map(String::as_str))
 }
 
-const ALL_FIXTURES: [&str; 19] = [
+const ALL_FIXTURES: [&str; 20] = [
     "issue_oauth2_token",
     "get_accounts",
     "get_holdings",
@@ -283,6 +290,7 @@ const ALL_FIXTURES: [&str; 19] = [
     "get_price_limit",
     "get_prices",
     "get_orderbook",
+    "get_exchange_rate",
 ];
 
 #[test]

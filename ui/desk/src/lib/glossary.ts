@@ -181,6 +181,8 @@ export type Domain =
   | 'judgeAtom'
   | 'judgeTruth'
   | 'judgeRungKind'
+  | 'rungStatus'
+  | 'tpBasis'
   // §22 운영 명령(단계 8)
   | 'humanCommand'
   | 'commandPhase'
@@ -617,7 +619,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   source: {
     kis: 'KIS(한국투자증권)',
     yahoo: 'Yahoo Finance',
-    'yahoo v8 chart (caret index symbols)': 'Yahoo Finance',
     BYBIT_XSTOCK_SPOT: '바이비트 xStock 현물',
     BYBIT_TRADFI_PERP: '바이비트 전통자산 무기한',
     EQUITY_PERPETUAL_PROXY: '주식 무기한 대리',
@@ -928,6 +929,12 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     F1_EPISODIC_PIVOT: '에피소딕 피벗',
     F2_POST_GAP_PULLBACK: '갭 뒤 첫 이평 되돌림',
     F3_GAPDOWN_RECLAIM: '갭다운 리클레임',
+    // T1.2 (FLOW-1018 §1-2, stock-data screen/setups.rs rule .8 — 2026-10-18).
+    C7_FIB_618_RETRACE: '피보나치 0.618 되돌림 반등',
+    C8_FVG_FILL: '공정가치 갭(FVG) 채우기',
+    D4_TRENDLINE_SUPPORT: '상승 추세선 지지 반등',
+    E5_EARLY_UPTREND_BOS: '상승 초입 — 성격 변화 뒤 첫 높은 저점, 구조 돌파',
+    F4_ADVERSE_ABSORB_RECLAIM: '악재 소화 반등 — 품질 통과 회사의 악재 뒤 되찾기',
   },
   /** 셋업 진입 타이밍(STR-31 §4 — 짧은·긴 표기 모두). 러너가 어떻게 들어가는지를 한 문장으로. */
   setupTiming: {
@@ -970,6 +977,12 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     S10_WYCKOFF_SPRING: '와이코프 스프링(S10)',
     S07_EVENT_GAP_FILL: '이벤트 갭 메우기(S07)',
     S08_EVENT_CONTINUATION: '이벤트 연속(S08)',
+    S12: '구조 눌림(S12)',
+    S13: '상승 초입(S13)',
+    S14: '악재 소화 반등(S14)',
+    S12_STRUCTURE_PULLBACK: '구조 눌림(S12)',
+    S13_EARLY_UPTREND: '상승 초입(S13)',
+    S14_ADVERSE_ABSORB: '악재 소화 반등(S14)',
   },
   /** 셋업 상태(차트 겹침 — 형성 뒤 5세션까지). 버킷은 setupBucket, 러너 연결은 setupRunner. */
   setupState: {
@@ -996,6 +1009,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     INVALIDATION: '무효선 X(종가 기준)',
     HARD_STOP: '하드 손절 H(장중 즉시)',
     MA: '이동평균',
+    FIB: '피보나치 되돌림 레벨',
     BASE: '베이스',
     BOX: '박스',
     FLAG: '플래그',
@@ -1084,6 +1098,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     RECLAIM_REF: '되찾은 스윙 저점',
     GAP_DAY: '갭 날 저가',
     RECENT_LOW: '최근 저점',
+    CHOCH: '성격 변화(CHoCH) — 종가로 넘은 직전 낮은 고점',
+    EVENT_DAY: '악재 공시가 알려진 날',
   },
   /** 러너 관측(`ui.runtime_observations.v1` kind — 정합 4). */
   runnerObs: {
@@ -1344,6 +1360,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     BEAR: '하락',
     PM_BREAKEVEN_1R: '1R 도달 — 본절(왕복 비용 포함)',
     PM_BREAKEVEN: '본절(왕복 비용 포함)',
+    PM_BREAKEVEN_SUPPORT_CONFIRMED: '지지 확인 — 지킬 존 하단 아래로 손절 상향(평단 + 왕복 비용 이상, 진짜 본절)',
+    PM_STRUCTURE_SUPPORT_CONFIRMED: '지지 확인 — 지킬 존 하단 아래로 손절 상향(아직 본절 아래, 구조 상향)',
     PM_SWING_LOW_M3: '3분봉 스윙 저점',
     PM_SWING_LOW_M15: '15분봉 스윙 저점',
     PM_EMA10: '일봉 EMA10',
@@ -1354,6 +1372,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     PM_INVALID_BRK_B2: '돌파 후속 없음 — 3거래일 안 피벗 + 1 ATR 위 종가 없이 피벗 아래 종가, 돌파 띠 하단으로 손절 상향',
     PM_INVALID_REV_R2: '스프링 시험 실패 — 3거래일 안 박스 하단 위 종가 없음, 스프링 저점으로 손절 상향',
     PM_INVALID_MOM_M2: '모멘텀 상실 — 15분봉 종가가 세션 VWAP 아래 ∧ RVOL 1.0 미만, 진입 봉 저가로 손절 상향',
+    PM_MOM_DAY_LOW: '모멘텀 보유분 — 그날 저가로 손절 상향',
+    PM_OVERHEAT_TIGHTEN: '과열 조임 — TP1 뒤 과열(종가 > EMA20 + 3 ATR 또는 넓은 양봉 셋)이라 손절을 직전 일봉 저가·장중 확정 저점 아래로',
     KOSPI: '코스피 지수',
     KOSDAQ: '코스닥 지수',
     SPY: 'SPY(S&P 500)',
@@ -1986,7 +2006,14 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     add_qty_ge_1: '추가 수량 1주 이상',
     projected_stop_lt_mark: '추가 뒤 손절 < 현재가',
     pb_risk_defined: '평단 아래 고정 손절 H 있음',
-    pb_breakeven_armed: '플레이북 본절 무장',
+    // T1.6 지지 확인 본절(FLOW-1018 §1-6, 2026-10-18 — 옛 'MFE 1R → 본절' 무장 원자 pb_breakeven_armed 는 삭제됨).
+    protected_zone_frozen: '지킬 존 잡힘(아직 쓰지 않음)',
+    m5_reclaim_protected: '5분봉이 지킬 존을 되찾음(잡은 뒤)',
+    trigger_close_gt_zone_hi: '발동 종가가 지킬 존 상단 위',
+    zone_raise_gt_stop: '지지 확인 손절 수준이 지금 손절보다 위',
+    zone_raise_ge_true_be: '지지 확인 손절 수준이 평단 + 왕복 비용 이상(진짜 본절)',
+    true_breakeven_done: '진짜 본절 완료 — 손절이 평단 + 왕복 비용 이상',
+    pm_variant_mom: '모멘텀 관리 방식(PM-MOM, 본절을 기다리지 않는 3분봉 트레일)',
     pb_switched: '플레이북 이평 손절로 전환',
     switch_ma_known: '전환 이평 계산 가능',
     legs_done: '사다리 다리 모두 끝남',
@@ -2130,7 +2157,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     risk_sizing: '위험 기준 수량 계산',
     scenario_has_stop: '시나리오에 손절가 있음',
     disclosure_blocked: '진입 차단 공시(90일 안)',
-    disclosure_unknown: '공시 차단 여부 모름',
+    disclosure_unknown: '공시 차단 창을 판정하지 못함(공시 스냅샷 없음 · 비상장 · 피드 기간 부족)',
     paper_not_tradable: '모의 계좌 거래 목록에 없음',
     ca_unresolved: '보유 로트 자본 변동 미해결',
     replay_mode: '재생 모드',
@@ -2167,9 +2194,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     vi_active: '변동성 완화 장치 발동 중',
     vi_recent: '변동성 완화 장치 해제 60초 안',
     vi_clear: '변동성 완화 장치 없음',
-    vi_unknown: '변동성 완화 장치 상태 모름',
+    vi_unknown: '변동성 완화 장치 상태를 확인하지 못함(원천 없음 · 관측 없음 · 낡음 · 읽기 실패)',
     designation_blocked: '거래소 강한 지정(진입 차단)',
-    designation_unknown: '종목 지정 상태 모름',
+    designation_unknown: '종목 지정 상태를 판정하지 못함(관측을 읽지 못함 · 원천 없음 · 세션 시작 뒤 응답 없음)',
     designation_unobserved: '종목 지정 관측 없음',
     vi_unobserved: '변동성 완화 장치 관측 없음',
     market_fresh: '시장 사건이 최근',
@@ -2220,6 +2247,25 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     arb_instrument_concentration: '배분 — 종목 집중 한도',
     arb_sector_concentration: '배분 — 섹터 집중 한도',
     arb_denied: '배분 거부',
+    // FLOW-1018 §1-7 TP1 guard(한 로트 · 절반 보호)
+    mark_ge_tp1: '현재가 ≥ TP1',
+    lot_qty_ge_2: '보유 2주 이상(절반 guard 가 1주 이상)',
+    tp1_guard_blocked: 'TP1 guard 를 지금 걸 수 없음(로트가 열림 상태 아님 · 진입·다리 작동 · 모르는 매수)',
+    tp1_guard_set: 'TP1 guard 걸림(절반의 손절선)',
+    price_le_guard_line_raw: '원 체결가 ≤ TP1 guard 선',
+    tp1_guard_stop_selling: 'TP1 guard 몫의 보호 매도 작동 중',
+    // 불타기 다섯 관문(거절 코드 pyramid_*)
+    tp1_guard_or_waived: 'TP1 guard 걸림, 또는 guard 없이 진짜 본절',
+    pullback_since_last_add_or_tp1: 'TP1·직전 추가 뒤 눌림(트레일 확정 저점 상승)',
+    price_clear_of_upper_limit: '상한가 5 % 밖(KR · US 로트는 늘 참)',
+    room_over_stop: '현재가가 손절보다 일봉 ATR 1.0 이상 위',
+    add_keeps_average_under_stop: '1주 이상 사도 새 평단 ≤ 손절',
+    // 과열 조임(pm b6_heat)
+    wide_up_bars_3: '최근 확정 일봉 셋 모두 넓은 양봉(범위 ≥ 1.5 ATR14 · 상단 4분의 1 마감)',
+    d1_overheated: '일봉 종가 > 과열선(EMA20 + 3 ATR)',
+    // 그 밖
+    m5_reclaim_protected_failed: '지킬 존 재탈환 실패(닿은 뒤 확인 전 5분봉 종가가 존 하단 × (1 − b) 아래)',
+    human_buy_working: '사람의 매수 주문 작동 중(같은 계좌 · 종목)',
   },
   /** N-PORT 보유 잔고의 단위(Form N-PORT C.2 units). */
   nportUnit: {
@@ -2257,13 +2303,29 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   judgeTruth: {
     T: '참',
     F: '거짓',
-    U: '모름',
+    U: '판정 불가(입력 없음)',
   },
   /** 사다리 다리 종류(stock_position RungKind). */
   judgeRungKind: {
     LADDER: '사다리 다리',
     PYRAMID: '불타기',
     MAIN: '본진입',
+  },
+  /** TP1 · TP2 선의 근거(stock_strategy playbook::tp1 Basis::spelling — 보유 행 tp_lines.tp1_basis · tp2_basis). */
+  tpBasis: {
+    STRONG_BAND: '가까운 강한 저항 띠',
+    BAND: '저항 띠(강도 무관)',
+    SWING_HIGH: '최근 확정 일봉 스윙 고점',
+    ATR_CAP: '기준가 + 3 ATR 상한',
+  },
+  /** 사다리 다리 상태(stock_position RungStatus — 시나리오 보드 다리 표지). */
+  rungStatus: {
+    PLANNED: '계획만(주문 전)',
+    WORKING: '주문 걸림',
+    CANCEL_PENDING: '취소 요청 — 브로커 답 대기',
+    FILLED: '체결',
+    REAPED: '취소 확인 — 남은 수량 풀림',
+    DISCARDED: '주문 전에 폐기(가격이 관통 · 다른 길로 해소 · 시나리오 끝)',
   },
   /** 심볼 마스터가 적은 종목 종류(`stock_symbol::InstrumentClass` — 종목분석 머리 `instrument_class`, plan/UI.md §26.0). */
   instrumentClass: {
@@ -2295,12 +2357,12 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   /** G13 판단 층의 기계(stock-judge machines · 러너 manage/view.rs) — 이름만, 뜻은 러너 표. */
   judgeMachine: {
     pm: '관리(손절 · 본절 · 추적)',
+    'pm.tp1': 'TP1 guard(절반 보호 · TP2)',
     exit: '청산 판단',
     invalid: '핵심 무효화 감시',
     'zone.support': '존 — 돌파한 띠',
     'zone.resist': '존 — 저항 띠',
     'zone.add': '존 — 추가 매수',
-    'zone.tp': '존 — 강한 거부 익절',
     ladder: '사다리(다리 · 본진입 · 불타기)',
     'ladder.rearm': '사다리 재무장',
     extended: '연장 세션 이탈',
@@ -2314,6 +2376,11 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   /** G13 기계 상태(`<기계>.<상태>` — 러너 표의 철자, 뜻은 stock-judge machines.rs 의 설명 그대로). */
   judgeState: {
     'pm.Live': '관리 중',
+    'pm.tp1.Unset': 'TP1·TP2 아직 안 그림 — 첫 체결 뒤 첫 봉에서 한 번',
+    'pm.tp1.Set': 'TP1·TP2 그림 — TP1 닿기를 기다림',
+    'pm.tp1.Deferred': 'TP1 닿음 — 매도·매수가 작동 중이라 guard 를 미룸(막힘이 풀리는 첫 틱에 건다)',
+    'pm.tp1.Guarded': 'guard 걸림 — 절반은 guard 선 또는 TP2 에서, 나머지는 구조 관리',
+    'pm.tp1.Waived': 'guard 없음 — 선을 못 그렸거나 보유 2주 미만, 구조 관리만',
     'exit.Holding': '보유 — 청산 결정 없음',
     'exit.XBrokenLoss': '무효선 X 를 평단 아래 종가로 이탈 — 손절 청산이 나갈 때까지 유지',
     'exit.XBrokenProfit': '무효선 X 를 평단 이상 종가로 이탈 — 익절 청산이 나갈 때까지 유지',
@@ -2329,8 +2396,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     'zone.add.None': '대기 중인 추가 매수 없음',
     'zone.add.PendingBreakout': '돌파의 추가 매수 대기',
     'zone.add.PendingRetest': '재시험의 추가 매수 대기',
-    'zone.tp.None': '대기 중인 익절 없음',
-    'zone.tp.Pending': '강한 거부의 익절 대기 — 나갈 때까지 봉마다, 종가가 평단으로 내려오면 끝',
     'invalid.Watching': '감시 중 — 걸린 조건은 기록된 코드',
     'ladder.Ladder': '사다리',
     'ladder.Planned': '계획(주문 전)',

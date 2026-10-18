@@ -394,7 +394,8 @@ fn what_a_rungs_rows_wait_for_is_the_matrix_read_by_branch() {
             ("mark_before_rebase", falses()),
             ("x_exit_decided", falses()),
             ("ca_suspect_active", falses()),
-            ("ladder_lot", falses()),
+            // a ladder lot's rungs: l2n (NOT ladder_lot) would end the other two chains
+            ("ladder_lot", pattern("TTT")),
             ("held_entry_withdrawal", falses()),
             ("contradicted", falses()),
             ("lot_open_or_reducing", pattern("TTT")),

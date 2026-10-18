@@ -62,7 +62,6 @@ providers/open_data.py       오픈 원천 공통 — 수집 결과(Collected)·
 providers/us/market_trackers.py  LuxAlgo market-trackers-data(CC0) 일별 덤프 → events·features(DAT-24 US ①)
 providers/us/cftc_cot.py     CFTC COT legacy futures-only(공개 Socrata) → MKT:US features
 providers/us/sec_fsds.py     SEC Financial Statement (and Notes) Data Sets → fundamentals.v1(as-filed, accepted 순간)
-providers/us/cboe_history.py Cboe 지수 히스토리·P/C 아카이브 CSV → MKT:US features
 providers/us/av_estimates.py Alpha Vantage EARNINGS_ESTIMATES → events(스냅샷 revision 이력, 기존 예산 원장 주입)
 providers/us/relations_sources.py  Hoberg-Phillips TNIC-3·VTNIC 10% · Sampoq 10-K 공급망 → relations.v1
 providers/kr/datagokr.py     data.go.kr 게이트웨이 응답(JSON·XML·오류 봉투·서비스키 정규화)
@@ -309,7 +308,6 @@ python -m stockbot_io.jobs.ingest_open_data --source <원천> --canonical-root d
 | ``cftc_cot`` | ``MKT:US`` ``cot_<계약>_<칸>`` | Socrata ``:updated_at``(없으면 수신) | 이력(보고일) — 최근 4주 | 없음 |
 | ``sec_fsds`` | fundamentals ``sec_fsds`` | ``sub.accepted``(미 동부 → UTC, EXACT) | 분기 데이터셋 — 정정판 다른 값 = revision. ``--period`` 생략 = SEC 데이터셋 페이지의 최근 게시 분기 + ``--backfill-quarters``(기본 8) 안의 원장(``<state>/open_data/sec_quarters/sec_fsds.json``)에 없는 분기, 끝났지만 목록에 없는 분기 = 사유(미게시, 종료코드 0) | ``SEC_USER_AGENT`` |
 | ``finra_shint`` | features ``us_shint`` | — | Rust ``stock-filings finra-shint`` 로 옮김(company_analysis US 이관, 2026-10-15) — 같은 행 계약, ``open_data --phase us_shint`` | 없음 |
-| ``cboe`` | ``MKT:US`` ``cboe_<지수>_*``·``cboe_pc_<파일>_*`` | 수신 | 이력 CSV — 기본 최근 10일만 행, ``--backfill`` 전 구간 | 없음 |
 | ``av_estimates`` | events ``EARNINGS_ESTIMATE_SNAPSHOT`` | 수신 | 스냅샷 — 내용이 바뀌면 다음 revision. 무료 = 하루 25회(문서) + 응답 본문의 초당 1회 문구(첫 실행) → 호출 2초 간격 · 초당 문구 = 5·20초 쉬고 같은 종목 다시 · 일 한도 문구 = 그 UTC 날 멈춤(기록) · 진행 기록(``<state>/open_data/av_estimates/progress.json``)으로 ``--fresh-days``(기본 7) 안에 받은 종목을 건너뛰어 다음 실행이 이어 감 | ``ALPHA_VANTAGE_API_KEY`` + 기존 예산 원장(래퍼) |
 | ``hp_tnic3``·``hp_vtnic10`` | relations | zip ``Last-Modified``(없으면 수신) | 연 단위 — 기본 마지막 해, ``--min-year``(한 번 읽으며 해마다 임시 파일). 자료 항목 = readme 아닌 가장 큰 표 파일 · VTNIC = Deflate64 → ``inflate64`` | 없음(gvkey 판정은 ``--gvkey-map`` 운영자 크로스워크) |
 | ``sampoq_sc`` (CC BY 4.0) | relations | max(``collected_at``, 스냅샷 ``Last-Modified``) | 월 스냅샷. 노드 판정 = Sampoq 티커 → 그 CIK 의 SEC 티커(``company_tickers_exchange.json``), 제출일(정오 ET) 기준 먼저 · 없으면 받은 순간 기준(attrs ``src_resolution``·``dst_resolution`` = ``<심볼>@FILING\|RECEIPT``) | 없음(CIK 보조 판정은 ``SEC_USER_AGENT``) |

@@ -225,7 +225,8 @@ fn seed_lake(world: &Value, canonical: &Path) {
             }
         }
         let n = rows.len();
-        let col = |pick: fn(&(String, i64, i64, i64, i64, i64, i64)) -> i64| -> ArrayRef {
+        type Row = (String, i64, i64, i64, i64, i64, i64);
+        let col = |pick: fn(&Row) -> i64| -> ArrayRef {
             Arc::new(Int64Array::from_iter_values(rows.iter().map(pick)))
         };
         let columns: Vec<ArrayRef> = vec![

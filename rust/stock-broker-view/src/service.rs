@@ -261,11 +261,10 @@ impl Paths {
 }
 
 /// The service state.
-pub struct Service<T: Transport, F: Transport> {
+pub struct Service<T: Transport> {
     /// The store (the only writer).
     pub store: Store,
     client: TossClient<T>,
-    fx: F,
     salt: Vec<u8>,
     account_seq: i64,
     paths: Paths,
@@ -347,13 +346,11 @@ fn attempt_doc(
     doc
 }
 
-impl<T: Transport, F: Transport> Service<T, F> {
-    /// A service over `store`, reading Toss through `client` and USD/KRW
-    /// through `fx`.
+impl<T: Transport> Service<T> {
+    /// A service over `store`, reading Toss through `client`.
     pub fn new(
         store: Store,
         client: TossClient<T>,
-        fx: F,
         credentials: &Credentials,
         account_seq: i64,
         paths: Paths,
@@ -361,7 +358,6 @@ impl<T: Transport, F: Transport> Service<T, F> {
         Service {
             store,
             client,
-            fx,
             salt: credentials.salt.bytes().to_vec(),
             account_seq,
             paths,
@@ -878,9 +874,19 @@ impl<T: Transport, F: Transport> Service<T, F> {
     /// or a withdrawal, permanently (the legacy consumer raised and skipped the
     /// whole follow-up there). The cash sample itself is still recorded.
     async fn record_capital(&mut self, stored: &StoredSnapshot, orders_read: bool) -> Value {
-        // USD cash or a USD holding (capital_snapshot.v2 counts it at the rate).
+        // USD cash or a USD holding is counted at the broker's own USD/KRW (capital_snapshot.v2):
+        // Toss `getExchangeRate`'s 매매기준율 `midRate` (the inter-bank mid, as the old Yahoo mark
+        // was; `rate` is the buy rate) as of `validFrom` (lead decision 1, 2026-10-18 — the Yahoo
+        // `KRW=X` read is gone, its terms forbid automated collection). No answer = no rate: the
+        // snapshot says `FX_UNUSABLE` and makes no KRW NAV, never a made-up or kept one.
         let fx: Option<UsdKrw> = if ledger::needs_usdkrw(stored) {
-            crate::fx::read_usdkrw(&self.fx).await
+            self.client.usd_krw().await.ok().and_then(|r| {
+                Some(UsdKrw {
+                    rate: crate::pydec::PyDec::parse(&r.mid_rate.to_string())?,
+                    as_of: crate::py::fromisoformat_utc(&r.valid_from)
+                        .and_then(|(at_us, _)| isoformat_utc(at_us)),
+                })
+            })
         } else {
             None
         };

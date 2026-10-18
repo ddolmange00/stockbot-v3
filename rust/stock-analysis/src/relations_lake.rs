@@ -145,7 +145,8 @@ pub fn commit(
             ..EdgeWrite::default()
         };
         // (edge, revision, edge id, supersedes, attrs digest)
-        let mut rows: Vec<(&RelationDraft, u32, String, Option<String>, [u8; 32])> = Vec::new();
+        type Row<'d> = (&'d RelationDraft, u32, String, Option<String>, [u8; 32]);
+        let mut rows: Vec<Row<'_>> = Vec::new();
         for edge in incoming {
             let digest: [u8; 32] = Sha256::digest(edge.attrs_json.as_bytes()).into();
             let content = Content {

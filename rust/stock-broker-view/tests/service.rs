@@ -63,10 +63,6 @@ impl Transport for Scripted {
         self.calls
             .borrow_mut()
             .push(("GET".into(), url.to_string()));
-        if url.contains("finance.yahoo.com") {
-            return ok(&json!({"chart": {"result": [{"meta": {
-                "regularMarketPrice": 1387.84, "regularMarketTime": 946_684_800_i64}}]}}));
-        }
         assert!(
             headers
                 .iter()
@@ -109,6 +105,18 @@ impl Transport for Scripted {
                     "the sellable quantity is the account's"
                 );
                 ok(&json!({"result": {"sellableQuantity": "7"}}))
+            }
+            // The spec's example (`usdToKrwUp`) — its window is March 2026: stale against the fixture's run.
+            "/api/v1/exchange-rate?baseCurrency=USD&quoteCurrency=KRW" => {
+                assert!(
+                    !headers.iter().any(|(k, _)| *k == "X-Tossinvest-Account"),
+                    "the exchange rate is not the account's"
+                );
+                ok(
+                    &json!({"result": {"baseCurrency": "USD", "quoteCurrency": "KRW", "rate": "1380.5",
+                    "midRate": "1375", "basisPoint": "40", "rateChangeType": "UP",
+                    "validFrom": "2026-03-25T09:30:00+09:00", "validUntil": "2026-03-25T09:31:00+09:00"}}),
+                )
             }
             "/api/v1/price-limits?symbol=AAPL" => ok(&json!({"result": {
                 "timestamp": "2026-10-14T09:00:00-04:00", "upperLimitPrice": null,
@@ -162,14 +170,7 @@ fn two_cycles_commit_the_python_rows_and_run_the_follow_up() {
         credentials.client_secret.clone(),
     );
     let store = Store::open(&paths.store()).unwrap();
-    let mut service = Service::new(
-        store,
-        client,
-        transport.clone(),
-        &credentials,
-        1,
-        paths.clone(),
-    );
+    let mut service = Service::new(store, client, &credentials, 1, paths.clone());
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -184,7 +185,7 @@ fn two_cycles_commit_the_python_rows_and_run_the_follow_up() {
     assert_eq!((follow.reviews_updated, follow.analysis_jobs), (3, 3));
     assert_eq!(
         follow.capital["status"], "FX_UNUSABLE",
-        "the scripted rate is from 2000: stale"
+        "the broker's rate is from March (the spec example): stale, no KRW NAV"
     );
     assert_eq!(
         first.snapshot_id.as_deref(),
@@ -212,7 +213,8 @@ fn two_cycles_commit_the_python_rows_and_run_the_follow_up() {
                         || url.contains("/api/v1/sellable-quantity?symbol=")
                         || url.contains("/api/v1/commissions")
                         || url.contains("/api/v1/price-limits?symbol=")
-                        || url.contains("finance.yahoo.com"))),
+                        || url
+                            .contains("/api/v1/exchange-rate?baseCurrency=USD&quoteCurrency=KRW"))),
             "{method} {url}"
         );
     }
@@ -370,14 +372,7 @@ TOSS_CLIENT_SECRET=secret
         credentials.client_secret.clone(),
     );
     let store = Store::open(&paths.store()).unwrap();
-    let mut service = Service::new(
-        store,
-        client,
-        transport.clone(),
-        &credentials,
-        1,
-        paths.clone(),
-    );
+    let mut service = Service::new(store, client, &credentials, 1, paths.clone());
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

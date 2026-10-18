@@ -210,6 +210,7 @@ pub(crate) fn make(name: &str, ctx: &Ctx<'_>, subjects: &[Subject]) -> Option<Ve
         "disclosure_gate" => disclosure::disclosure_gate,
         "adverse_disclosure" => disclosure::adverse_disclosure,
         "disclosure_freeze" => disclosure::disclosure_freeze,
+        "adverse_reduce_filing" => disclosure::adverse_reduce_filing,
         "breakout_detector" => discovery::breakout_detector,
         "setup_pair_live" => discovery::setup_pair_live,
         "in_starter_band" => starter::in_starter_band,
@@ -254,6 +255,10 @@ pub(crate) fn make(name: &str, ctx: &Ctx<'_>, subjects: &[Subject]) -> Option<Ve
         "res1_id" => zone::res1_id,
         "m15_high_since_judged" => zone::m15_high_since_judged,
         "m5_reclaim_band" => zone::m5_reclaim_band,
+        "m5_reclaim_protected" => zone::m5_reclaim_protected,
+        "m5_reclaim_protected_failed" => zone::m5_reclaim_protected_failed,
+        "pullback_since_last_add_or_tp1" => held::pullback_since_last_add_or_tp1,
+        "wide_up_bars_3" => held::wide_up_bars_3,
         _ => return None,
     };
     Some(

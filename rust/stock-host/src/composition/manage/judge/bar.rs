@@ -27,10 +27,9 @@
 //!
 //! # Stage 2
 //!
-//! The exit, pm and invalid machines on the moved lot; a weak zone rejection's record once the
-//! variant's raises are priced; compose over them and the zone's four sub-machines (the zone's
-//! own effects are stage 1's); the core invalidation's records and withdrawals, unless the bar's
-//! sell is the zone's take-profit (lead 10-14 Q4).
+//! The exit, pm and invalid machines on the moved lot; compose over them and the zone's three
+//! sub-machines (the zone's own effects are stage 1's); the core invalidation's records and
+//! withdrawals.
 //!
 //! # After compose
 //!
@@ -66,9 +65,10 @@ use super::super::{
     BarView, Cause, Forecast, Grid, HoldReason, InstrumentGates, Judge, ManageError, ManagedLot,
     PyramidBar, SWING_LOW, SWINGS, Work, actionable, arms, bar_timeframe, before_rebase,
     deadline_passed, exit_forecast, fact_event_id, feed_price, freeze_breakout, gates_of, hold,
-    in_invalidation_zone, ladder_facts, lot_playbook, lot_rule, mom_day_low, note_session,
-    note_unjudged, note_unjudged_cause, observation, observe_focus, readable_bars,
-    suspect_unrebased, tape_error, worse_of, zone_fact,
+    in_invalidation_zone, ladder_facts, lot_playbook, lot_rule, mom_day_low, note_guard_covers,
+    note_session, note_unjudged, note_unjudged_cause, observation, observe_focus,
+    observe_protected_zone, observe_tp_lines, readable_bars, suspect_unrebased, tape_error,
+    worse_of, zone_fact,
 };
 use super::close::{CloseFacts, judged_close, record_judged_close};
 use super::effect::{self, Feed, Issuer, Raise, Sell, Under};
@@ -76,7 +76,7 @@ use super::levels::level;
 use super::lot::LotCtx;
 use super::memory::{exit_state, set_exit_state};
 use super::request::{SellClass, SellOrigin, SellRequest};
-use super::zone::{ZoneLanes, ZoneRead, finish_weak, lay_revised, zone_lanes, zone_stage};
+use super::zone::{ZoneLanes, ZoneRead, lay_revised, zone_lanes, zone_stage};
 use super::{LotLanes, decide_lot, lot_sources, matrix};
 
 /// The V4 structure when none is known (`walk_ladder`'s default).
@@ -89,24 +89,26 @@ pub(super) const EMPTY_LADDER_FACTS: LadderFacts = LadderFacts {
 };
 
 /// The level functions a bar's raise may name.
-const BAR_LEVELS: [&str; 10] = [
+const BAR_LEVELS: [&str; 11] = [
     "breakeven",
+    "protected_zone_lo_less_cushion",
     "hl_less_cushion",
     "d1_ema_switch",
     "trail_swing_low",
     "mom_day_low",
     "h_prime",
-    "m15_swing_low_since_fill",
     "brk_b2_raise",
     "rev_r2_raise",
     "entry_bar_low",
+    "overheat_tighten_level",
 ];
 
 /// A playbook lot's variant on a bar (the pm table's `pb_*` rows, `pm::raise`).
 pub(in crate::composition::manage) struct PlaybookFacts {
     /// The variant's numbers (`pm::params`).
     pub(super) params: PmParams,
-    /// The round trip break-even keeps, in bp (`ladder_breakeven_cost_bps`).
+    /// The round trip a true break-even keeps, in bp (`ladder_breakeven_cost_bps`; FLOW-1018
+    /// §1-6 — the support-confirmed raise at or over the average plus it).
     pub(super) breakeven_cost_bps: u32,
     /// The trail's timeframe this bar (PB-MOM's after its first session).
     pub(super) trail_tf: TrailTf,
@@ -129,6 +131,11 @@ pub(in crate::composition::manage) struct BarFacts {
     pub(super) playbook: Option<PlaybookFacts>,
     /// What the zone machine reads of the bar's lanes (default where it does not run).
     pub(super) zone: ZoneLanes,
+    /// The end of the trigger timeframe's bar the decision is of, UTC ns: the feature layer's
+    /// `trigger_close` reads that bar only (`SubjectAnchors::event_bar_end_ns`).
+    pub(super) event_bar_end_ns: i64,
+    /// The latest completed D1 bar's low (FLOW-1018 §1-7 overheat tighten's level).
+    pub(super) prior_d1_low: Option<Price>,
 }
 
 /// A price on the lot's scale: rescaled when no digit is lost, else rounded to its nearest
@@ -162,7 +169,7 @@ fn bar_sell(
     let cause = Cause::from_code(code)?;
     let word = planned.action.args.first().map(String::as_str);
     let (class, reason) = match planned.action.verb {
-        Verb::SellProtective => (SellClass::Protective, ExitReason::Protective),
+        Verb::SellProtective | Verb::SellGuard => (SellClass::Protective, ExitReason::Protective),
         Verb::SellDiscretionary => (
             SellClass::Discretionary,
             match word {
@@ -179,13 +186,24 @@ fn bar_sell(
             )));
         }
     };
+    // FLOW-1018 §1-7: the guard's stop sells the guarded shares, a protective partial sell.
+    let qty = if planned.action.verb == Verb::SellGuard {
+        Some(
+            lot.state
+                .tp1_guard()
+                .ok_or(ManageError::Internal("a guard's sale without its guard"))?
+                .qty(),
+        )
+    } else {
+        None
+    };
     let deadline = cause == Cause::ProtectionDeadline;
     Ok(Sell {
         request: SellRequest {
             cause,
             class,
             human: false,
-            qty: None,
+            qty,
             origin: if deadline {
                 SellOrigin::Fallback
             } else {
@@ -194,12 +212,8 @@ fn bar_sell(
         },
         reason,
         feed: if deadline { Feed::None } else { Feed::Always },
-        // The early exits (map C.1 `early_exit`): the failed breakout, the anticipatory stop,
-        // a strong zone rejection's take-profit.
-        early: matches!(
-            cause,
-            Cause::FailedBreakout | Cause::AnticipatoryStop | Cause::ZoneRejectTakeProfit
-        ),
+        // The early exits (map C.1 `early_exit`): the failed breakout, the anticipatory stop.
+        early: matches!(cause, Cause::FailedBreakout | Cause::AnticipatoryStop),
         price: Some(price),
         structure_low: swing_low,
         facts: if deadline {
@@ -287,7 +301,7 @@ pub(in crate::composition::manage) fn bar_tick(
     }
     let now = input.at.decision_at_ns();
     let account = gates_of(input.gates, lot)?;
-    let judge = Judge::new(input.gates, account, lot, view.session, now, input.calendar);
+    let judge = Judge::new(account, lot, view.session, now, input.calendar);
     if lot.memory.contradicted {
         hold(work, lot, Cause::Lattice, HoldReason::LotContradiction);
         return Ok(());
@@ -600,10 +614,9 @@ pub(in crate::composition::manage) fn bar_tick(
         && is_playbook
         && buffer_bps.is_some();
     let zone_lanes = match (zone_on, package.ladder, first_fill) {
-        (true, Some(spec), Some(first)) => ZoneLanes {
-            sell_working: work.sell_working(lot),
+        (true, Some(_), Some(_)) => ZoneLanes {
             buffer_bps,
-            ..zone_lanes(input, lot, spec.pivot_bars, first, scale, now)
+            ..zone_lanes(input, lot, scale, now)
         },
         _ => ZoneLanes::default(),
     };
@@ -618,6 +631,10 @@ pub(in crate::composition::manage) fn bar_tick(
                 .is_some_and(|spec| lot_rule(&spec, lot).is_some()),
         playbook,
         zone: zone_lanes,
+        event_bar_end_ns: bar.provenance.occurred_at_ns,
+        prior_d1_low: readable_bars(input.bars, lot.instrument(), Timeframe::D1, scale, now)
+            .last()
+            .map(|(daily, _)| daily.low()),
     };
 
     // ── stage 1: the zone machine ──
@@ -672,6 +689,26 @@ pub(in crate::composition::manage) fn bar_tick(
     if actionable(quality) {
         freeze_breakout(lot, input.bars, close.scale(), now);
     }
+    // FLOW-1018 §1-6: a playbook lot's protected zone, taken or kept; §1-7: its TP lines, drawn
+    // once (manage.rs).
+    if actionable(quality)
+        && let Some(spec) = package.ladder
+        && let Some(rule) = lot_rule(&spec, lot)
+        && let Some(playbook) = lot_playbook(lot, &rule)
+    {
+        let atr = ladder.and_then(|(facts, _)| facts.daily_atr);
+        let buffer = i64::from(buffer_bps.unwrap_or(0));
+        observe_protected_zone(lot, view, playbook, close, (atr, buffer), now);
+        observe_tp_lines(
+            work,
+            lot,
+            (view, &mut read),
+            input.bars,
+            (spec.pivot_bars, close.scale()),
+            now,
+        )?;
+    }
+    note_guard_covers(work, lot);
 
     // ── the machines ──
     let exit_before = exit_state(lot);
@@ -783,32 +820,7 @@ pub(in crate::composition::manage) fn bar_tick(
         }
         None => Default::default(),
     };
-    if let Some(mut stage) = zone {
-        // A weak rejection's revision and record, against the PM variant's own raise this bar
-        // (lead 10-14: subsumed / under the stop measured).
-        if let Some(weak) = stage.weak.take() {
-            let variant = machines
-                .iter()
-                .filter(|machine| machine.machine == Pm::ID)
-                .flat_map(|machine| machine.decided.iter())
-                .flat_map(|decided| decided.actions.iter())
-                .filter(|action| action.verb == Verb::RaiseStop)
-                .filter_map(|action| action.args.first())
-                .filter_map(|name| priced(name.as_str()))
-                .max_by_key(|level| level.raw());
-            finish_weak(
-                work,
-                lot,
-                weak,
-                (facts.zone.trail, variant),
-                (&judge, account),
-                ZoneRead {
-                    read: &read,
-                    now,
-                    source_seq: view.delivery_seq,
-                },
-            )?;
-        }
+    if let Some(stage) = zone {
         machines.extend(stage.machines);
     }
     let settled = settle(
@@ -833,6 +845,22 @@ pub(in crate::composition::manage) fn bar_tick(
             "{row}: `{}` is not acted on a bar",
             action.verb.spelling()
         )));
+    }
+    // FLOW-1018 §1-6: the protected zone's reclaim invalidated (pm `b1f`, the feature's own
+    // `confirm::reclaim` verdict) — retired as failed; the next zone is looked for on the next bar.
+    let zone_failed = machines
+        .iter()
+        .filter(|machine| machine.machine == Pm::ID)
+        .flat_map(|machine| machine.decided.iter())
+        .any(|decided| decided.row.row == "b1f");
+    if zone_failed
+        && let Some(zone) = lot
+            .memory
+            .protected_zone
+            .as_mut()
+            .filter(|zone| zone.open())
+    {
+        zone.failed = true;
     }
     // The core invalidation's records and withdrawals, before the bar's sell as invalid_step's
     // were — none on a bar whose sell is the zone's take-profit (lead 10-14 Q4).
@@ -901,11 +929,14 @@ pub(in crate::composition::manage) fn bar_tick(
                 Some(code)
             } else {
                 match raise_level(&machines, &planned.row) {
-                    Some("breakeven") => Some(playbook_pm::record_code(
-                        RaiseReason::Breakeven,
-                        &playbook.params,
-                        playbook.trail_tf,
-                    )),
+                    // FLOW-1018 §1-6: the support-confirmed raise — a true break-even or not.
+                    Some("protected_zone_lo_less_cushion") => {
+                        Some(if planned.row.row == "b1s_true" {
+                            playbook_pm::BREAKEVEN_SUPPORT_CONFIRMED_CODE
+                        } else {
+                            playbook_pm::STRUCTURE_SUPPORT_CONFIRMED_CODE
+                        })
+                    }
                     Some("d1_ema_switch") => Some(playbook_pm::record_code(
                         RaiseReason::MovingAverage,
                         &playbook.params,
@@ -917,6 +948,7 @@ pub(in crate::composition::manage) fn bar_tick(
                         playbook.trail_tf,
                     )),
                     Some("mom_day_low") => Some(playbook_pm::MOM_DAY_LOW_CODE),
+                    Some("overheat_tighten_level") => Some(playbook_pm::OVERHEAT_TIGHTEN_CODE),
                     _ => None,
                 }
             };
@@ -971,6 +1003,13 @@ pub(in crate::composition::manage) fn bar_tick(
             return Ok(());
         }
         raised = true;
+        // FLOW-1018 §1-6: a support-confirmed raise uses its zone; the next is looked for over it.
+        if planned.row.machine == Pm::ID
+            && planned.row.row.starts_with("b1s_")
+            && let Some(zone) = lot.memory.protected_zone.as_mut()
+        {
+            zone.used = true;
+        }
     }
 
     // ── the add ──
@@ -1140,6 +1179,10 @@ pub(in crate::composition::manage) fn bar_tick(
         && lot.state.pyramid_book().map(|book| book.adds_taken) > adds_before
     {
         lot.memory.ladder_add_pivot_ns = higher_low_end;
+        // FLOW-1018 §1-7 pyramid guard 2: the next add counts its pullback from this one.
+        if let Some(tp) = lot.memory.tp.as_mut() {
+            tp.pyramid_since_ns = Some(now);
+        }
     }
     Ok(())
 }

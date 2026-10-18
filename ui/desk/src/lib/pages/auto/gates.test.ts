@@ -15,7 +15,7 @@ describe('게이트 미리보기 화면 말', () => {
     expect(conditionCode(refused)).toBe('TRUTH_MISSING');
     expect(gateShort(refused)).toBe('종목 게이트 · 안전 거부 · 브로커 대조 기록 없음');
     expect(gateShort(pass)).toBe('통과 · 33주(중재 전)');
-    expect(gateShort(not)).toBe('미리보기 안 됨 · 이 러너 프로세스의 대기 판단 아직 없음(재기동 뒤 다음 판단까지)');
+    expect(gateShort(not)).toBe('미리보기 안 됨 · 이 러너 프로세스의 대기 판단이 아직 없음 — 재기동 뒤 다음 판단까지');
     // 조건에 코드가 없으면(세션 문장 등) 게이트·사유만.
     expect(gateShort({ ...refused, codes: ['GATE_3', 'SAFETY_DENY'], condition: 'session CLOSED: new risk only in REGULAR' })).toBe('종목 게이트 · 안전 거부');
   });

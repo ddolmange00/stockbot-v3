@@ -29,7 +29,8 @@
   import { router } from '../../router.svelte';
   import ValueView from '../../pages/brief/ValueView.svelte';
   import { bpText, rText } from '../../data/valuation';
-  import { bandText, decimalText, distanceCell, markCell, raiseCell, scenarioCell, untilText } from '../../pages/auto/view';
+  import { bandText, decimalText, distanceCell, markCell, raiseCell, scenarioCell, tpCell, untilText } from '../../pages/auto/view';
+  import { reasonByCode } from '../../reasons.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Condition from '../../widgets/Condition.svelte';
   import Term from '../../widgets/Term.svelte';
@@ -252,6 +253,7 @@
     {@const p = position.position}
     {@const raise = raiseCell(p)}
     {@const sc = scenarioCell(p)}
+    {@const tc = tpCell(p)}
     <header class="head">
       <p class="nm">{nameOf(p)} {#if p.symbol}<span class="mono dim">{p.symbol}</span>{/if}</p>
       <p class="sub"><Term domain="positionPhase" code={p.phase} /> · <Term domain="sleeve" code={p.sleeve} /> · 관리 전략 {p.strategy} · 패키지 {p.package_version} · KILL <Term domain="killState" code={p.kill} /></p>
@@ -271,12 +273,13 @@
       <div><dt>관리 기준가</dt><dd class="tnum">{p.mark ? decimalText(p.mark) : '—'}</dd></div>
       <div><dt>손절 최초 → 현재</dt><dd class="tnum">{p.initial_stop ? decimalText(p.initial_stop) : '—'} → {p.stop ? decimalText(p.stop) : '—'}</dd></div>
       {#if raise}<div><dt>최근 손절 상향</dt><dd use:tip={raise.tip}>{raise.text}</dd></div>{/if}
+      <!-- FLOW-1018 §1-7: 절반 몫의 손절선(guard)과 TP1 · TP2 — 서버 값 그대로, 없으면 서버 사유. -->
+      <div><dt>TP1 guard · TP 선</dt><dd class="tnum">{#if tc}<span use:tip={tc.tip}>{tc.text}</span>{:else}<span class="dim">{p.tp_lines_blank_reason ?? p.tp1_guard_blank_reason ?? '—'}</span>{/if}</dd></div>
       {#if p.zone}
         {@const z = p.zone}
         <div><dt>존 기계(개정 {z.rev})</dt><dd class="tnum">X {z.x !== null ? decimalText(z.x) : '—'} · 계획 H {z.h !== null ? decimalText(z.h) : '—'}</dd></div>
         <div><dt>지지(마지막 돌파 띠)</dt><dd class="tnum" use:tip={z.support?.id ? `띠 id ${z.support.id}` : null}>{z.support ? bandText(z.support) : (z.support_blank_reason ?? '—')}</dd></div>
         <div><dt>지켜보는 띠</dt><dd class="tnum">{z.watch ? bandText(z.watch) : (z.watch_blank_reason ?? '—')}{z.watch && z.touched !== null ? (z.touched ? ' · 닿음 — 거부 판정 가능' : ' · 아직 안 닿음') : ''}</dd></div>
-        {#if z.take_profit}<div><dt>익절 대기</dt><dd>강한 띠 거부로 익절 — 매도 아직 안 나감</dd></div>{/if}
         {#if z.pending_add}<div><dt>요청한 불타기</dt><dd><Term domain="zoneAdd" code={z.pending_add} /></dd></div>{/if}
         <div><dt>기록만 한 존 사건</dt><dd>{#if z.noted}<Term domain="zoneNoted" code={z.noted} />{:else}<span class="dim">{z.noted_blank_reason ?? '—'}</span>{/if}</dd></div>
         <div><dt>보유 중 개정</dt><dd class="tnum">{#if z.revision_link}링크 {z.revision_link}{:else}<span class="dim">{z.revision_link_blank_reason ?? '—'}</span>{/if}</dd></div>
@@ -304,6 +307,17 @@
             · {a.qty_before !== null ? decimalText(a.qty_before) : '—'} → {a.expected_qty !== null ? decimalText(a.expected_qty) : '—'}주{a.fraction_rem ? ` · 단주 대금 원가 ${a.removed_cost !== null ? decimalText(a.removed_cost) : '—'}` : ''}{a.corrections ? ` · 정정 ${a.corrections}회` : ''}
             <span class="mono dim" use:tip={`원장 개정 ${a.revision}`}>{a.action_id}</span>
           </li>
+        {/each}
+      </ul>
+    {/if}
+    {#if p.rebase_notes === null}
+      {#if p.rebase_notes_blank_reason}<p class="dim">재기준 알림 — {p.rebase_notes_blank_reason}</p>{/if}
+    {:else if p.rebase_notes.length}
+      <!-- T1.7: 자본 행위가 사람의 익절선을 옮기거나 관리 기억을 지웠다는 알림(러너 기록 그대로 — 말은 사유 사전). -->
+      <h3>재기준 알림 {p.rebase_notes.length}</h3>
+      <ul class="rows">
+        {#each p.rebase_notes as n, i (i)}
+          <li>{stamp(n.decided_at)} · {reasonByCode(n.code, ['pm'])?.ko ?? n.code}{#if n.text} · <span class="mono dim">{n.text}</span>{:else if n.text_blank_reason}<span class="dim"> · {n.text_blank_reason}</span>{/if}</li>
         {/each}
       </ul>
     {/if}

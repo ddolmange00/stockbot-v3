@@ -15,14 +15,14 @@
   import { partsEmpty, tableParts } from './sectionTables';
 
   let {
-    slot,
+    values,
     sectionId,
     market,
     liveTables = [],
     onretry,
   }: {
     /** 이 절의 조회 상태(아직 묻지 않았으면 null). */
-    slot: ValuesSlot | null;
+    values: ValuesSlot | null;
     sectionId: string;
     market: 'KR' | 'US';
     /** 라이브 구획이 이미 그리는 표 id — 여기서는 그리지 않는다. */
@@ -30,16 +30,16 @@
     onretry: () => void;
   } = $props();
 
-  const view = $derived(slot?.status === 'ready' ? sectionValues(slot.data, sectionId) : null);
+  const view = $derived(values?.status === 'ready' ? sectionValues(values.data, sectionId) : null);
   const parts = $derived(view ? tableParts(sectionId, view.tableIds, view.tables, view.inputs, liveTables) : null);
   const digest = $derived(view?.digest ? digestLine(view.digest) : null);
 </script>
 
-{#if slot?.status === 'loading'}
-  <div class="sv"><LoadingNote label="지금 값" verb="계산 중" since={slot.since} /></div>
-{:else if slot?.status === 'failed'}
+{#if values?.status === 'loading'}
+  <div class="sv"><LoadingNote label="지금 값" verb="계산 중" since={values.since} /></div>
+{:else if values?.status === 'failed'}
   <p class="sv err">
-    <span use:tip={`원 코드 ${slot.error.code}`}>지금 값을 받지 못함 — {slot.error.message}</span>
+    <span use:tip={`원 코드 ${values.error.code}`}>지금 값을 받지 못함 — {values.error.message}</span>
     <button type="button" class="act" onclick={onretry}>다시 시도</button>
   </p>
 {:else if view && parts && (!partsEmpty(parts) || digest)}

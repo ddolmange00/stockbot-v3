@@ -102,6 +102,9 @@ export function axisLine(a: ReactionAxis): string {
 /** 반응 축 근거 한 줄 — "label_ko: basis" 를 잇는다(근거가 없는 축은 뺀다). 없으면 null. */
 export function axisBasisLine(rows: readonly ReactionAxis[]): string | null {
   const parts = rows.filter((a) => a.basis).map((a) => `${a.label_ko ?? a.axis}: ${a.basis}`);
+  // 저장 반응의 멈춘 원천(서버 문장) — 축마다 같으면 한 번만.
+  const notes = [...new Set(rows.map((a) => a.source_note).filter((n): n is string => !!n))];
+  parts.push(...notes);
   return parts.length ? parts.join(' · ') : null;
 }
 

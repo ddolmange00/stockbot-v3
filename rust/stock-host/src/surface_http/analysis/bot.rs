@@ -219,7 +219,7 @@ fn judge_json(row: &JudgeViewRow) -> Value {
             if let Some(last) = rung.get_mut("last").and_then(Value::as_object_mut)
                 && let Some(ns) = last.get("at_ns").and_then(Value::as_i64)
             {
-                last.insert("at".into(), Value::String(at(ns)));
+                last.insert("at".into(), at(ns).map_or(Value::Null, Value::String));
             }
         }
     }
@@ -376,26 +376,24 @@ fn scenario_cards(open: &[&Candidate], rows: &BTreeMap<String, Value>) -> Vec<Va
         .collect()
 }
 
-/// Why a timeline cell is blank: a candidate state row carries no no-trade reasons, a no-trade
-/// row no candidate state or strategy (those are the candidate rows of the same id); a cell the
-/// projected row left empty keeps that row's own reason.
-fn timeline_reason(kind: &str, source: &Value, key: &str) -> Value {
+/// Why a timeline cell is blank: a candidate state row carries no no-trade reasons (those are the
+/// no-trade records, `no_trades`, shown once — DESK-1018 §3.4); a cell the projected row left empty
+/// keeps that row's own reason.
+fn timeline_reason(source: &Value, key: &str) -> Value {
     let given = &source[format!("{key}_blank_reason")];
-    match (kind, key) {
-        ("CANDIDATE", "reasons") => {
-            blank::not_applicable("후보 상태 행 — 미진입 사유(reasons)는 미진입(NO_TRADE) 행에만")
+    match key {
+        "reasons" => {
+            blank::not_applicable("후보 상태 행 — 미진입 사유는 미진입 기록(no_trades) 한 곳에만")
         }
-        ("NO_TRADE", "state" | "strategy_id") => blank::not_applicable(
-            "미진입 결정 행 — 후보 상태·전략은 같은 후보 id 의 후보 상태 행에",
-        ),
         _ if !given.is_null() => given.clone(),
         _ => unexplained("러너 타임라인", key),
     }
 }
 
-/// Timeline rows: each state the runner stamped on a candidate, and each
-/// no-trade decision — newest first.
-fn timeline(candidates: &[Value], no_trades: &[Value]) -> Vec<Value> {
+/// Timeline rows: each state the runner stamped on a candidate — newest first. The no-trade
+/// decisions are not repeated here: they are the record `no_trades` (DESK-1018 §3.4 — the desk drew
+/// every no-trade row twice, once in this timeline and once in its no-trade list).
+fn timeline(candidates: &[Value]) -> Vec<Value> {
     let mut rows: Vec<(String, Value)> = Vec::new();
     for c in candidates {
         let base = |at: &Value, state: &str, terminal: &Value| {
@@ -405,7 +403,7 @@ fn timeline(candidates: &[Value], no_trades: &[Value]) -> Vec<Value> {
                     "strategy_id": c["strategy_id"], "state": state,
                     "terminal_reason": terminal, "reasons": null,
                 });
-                blank::reason_nulls(&mut row, |key| timeline_reason("CANDIDATE", c, key));
+                blank::reason_nulls(&mut row, |key| timeline_reason(c, key));
                 (at.to_string(), row)
             })
         };
@@ -413,17 +411,6 @@ fn timeline(candidates: &[Value], no_trades: &[Value]) -> Vec<Value> {
         rows.extend(base(&c["observing_at"], "OBSERVING", &Value::Null));
         rows.extend(base(&c["ready_at"], "SCENARIO_READY", &Value::Null));
         rows.extend(base(&c["ended_at"], "CLOSED", &c["terminal_reason"]));
-    }
-    for r in no_trades {
-        if let Some(at) = r["decided_at"].as_str() {
-            let mut row = json!({
-                "at": at, "kind": "NO_TRADE", "candidate_id": r["candidate_id"],
-                "strategy_id": null, "state": null, "terminal_reason": null,
-                "reasons": r["reasons"],
-            });
-            blank::reason_nulls(&mut row, |key| timeline_reason("NO_TRADE", r, key));
-            rows.push((at.to_string(), row));
-        }
     }
     // RFC 3339 UTC with fixed width sorts as text.
     rows.sort_by(|a, b| b.0.cmp(&a.0));
@@ -738,7 +725,7 @@ pub(crate) fn read_detailed(
             "closed_positions": closed_positions,
             "judge": judge,
             "judge_blank_reason": judge_blank,
-            "timeline": timeline(&all_rows, &no_trade_rows),
+            "timeline": timeline(&all_rows),
             "gaps": gaps(),
             "row_defects": held.defects.iter().map(|d| json!({"table": d.table, "key": d.key, "reason": d.reason})).collect::<Vec<_>>(),
     });

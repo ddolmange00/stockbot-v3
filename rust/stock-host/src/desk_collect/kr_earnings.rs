@@ -192,8 +192,9 @@ mod tests {
     use super::*;
     use chrono::NaiveDate;
     use stock_analysis::ingest::ingest_periods;
-    use stock_analysis::staging::{PERIOD_NUMBER_COLUMNS, PeriodRow};
+    use stock_analysis::staging::PeriodRow;
     use stock_analysis::time::date32;
+    use stock_lake::analysis_schema::PERIOD_NUMBER_COLUMNS;
 
     /// A KR annual period filed on `filed` (the stage-1 row shape, `tests/pipeline.rs` `annual`).
     fn annual(symbol: &str, year: i32, filed: NaiveDate) -> PeriodRow {

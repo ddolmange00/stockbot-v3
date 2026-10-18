@@ -11,7 +11,7 @@ use crate::compose::{ComposeOrder, check_sets, machine_states};
 use crate::error::JudgeError;
 use crate::machines::{
     Arbitration, Candidate, Entry, Exit, Extended, Gate, Invalid, Ladder, LadderRearm, Pm,
-    Scenario, ZoneAdd, ZoneResist, ZoneSupport, ZoneTp,
+    Scenario, Tp1, ZoneAdd, ZoneResist, ZoneSupport,
 };
 use crate::table::{Machine, Table, TableHash};
 
@@ -67,6 +67,7 @@ pub const DOCUMENTS: [(&str, &str); 15] = [
         ZoneAdd::ID,
         include_str!("../../../strategies/judge/zone_add.toml"),
     ),
+    (Tp1::ID, include_str!("../../../strategies/judge/tp1.toml")),
     (
         ZoneResist::ID,
         include_str!("../../../strategies/judge/zone_resist.toml"),
@@ -74,10 +75,6 @@ pub const DOCUMENTS: [(&str, &str); 15] = [
     (
         ZoneSupport::ID,
         include_str!("../../../strategies/judge/zone_support.toml"),
-    ),
-    (
-        ZoneTp::ID,
-        include_str!("../../../strategies/judge/zone_tp.toml"),
     ),
 ];
 
@@ -110,14 +107,14 @@ pub struct TableSet {
     pub pm: Table<Pm>,
     /// `scenario`.
     pub scenario: Table<Scenario>,
+    /// `pm.tp1` (FLOW-1018 §1-7).
+    pub tp1: Table<Tp1>,
     /// `zone.add`.
     pub zone_add: Table<ZoneAdd>,
     /// `zone.resist`.
     pub zone_resist: Table<ZoneResist>,
     /// `zone.support`.
     pub zone_support: Table<ZoneSupport>,
-    /// `zone.tp`.
-    pub zone_tp: Table<ZoneTp>,
 }
 
 fn document(id: &str) -> Result<&'static str, JudgeError> {
@@ -172,10 +169,10 @@ impl TableSet {
             ladder_rearm: load(&catalogue, codes)?,
             pm: load(&catalogue, codes)?,
             scenario: load(&catalogue, codes)?,
+            tp1: load(&catalogue, codes)?,
             zone_add: load(&catalogue, codes)?,
             zone_resist: load(&catalogue, codes)?,
             zone_support: load(&catalogue, codes)?,
-            zone_tp: load(&catalogue, codes)?,
             catalogue,
             compose,
         };
@@ -202,10 +199,10 @@ impl TableSet {
             loaded(&self.ladder_rearm),
             loaded(&self.pm),
             loaded(&self.scenario),
+            loaded(&self.tp1),
             loaded(&self.zone_add),
             loaded(&self.zone_resist),
             loaded(&self.zone_support),
-            loaded(&self.zone_tp),
         ]
     }
 
@@ -245,10 +242,10 @@ impl TableSet {
             (LadderRearm::ID, self.ladder_rearm.hash()),
             (Pm::ID, self.pm.hash()),
             (Scenario::ID, self.scenario.hash()),
+            (Tp1::ID, self.tp1.hash()),
             (ZoneAdd::ID, self.zone_add.hash()),
             (ZoneResist::ID, self.zone_resist.hash()),
             (ZoneSupport::ID, self.zone_support.hash()),
-            (ZoneTp::ID, self.zone_tp.hash()),
         ];
         for (machine, hash) in hashes {
             out.insert(machine, hash.0.clone());

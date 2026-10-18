@@ -163,14 +163,19 @@ when = "class_add AND unknown_buy"
 do = ["hold(UNKNOWN_BUY)"]
 code = "UNKNOWN_BUY"
 
-# ── 4l the live link (§9-5, lead 6e 10-14): a live account's frames while the live execd's
-# outbox takes none - every request that sends one is held, a protective sell too (the frame
-# could not be delivered; one sent would refuse the whole tick, every account's). A breach still
-# arms the deadline (rule 11's feed) and the sell goes on the first tick with room; the deadline's
-# sell still held is escalated once. Known residuals: a working buy's reap cancel is no gate
-# request and still refuses the tick on a full link; a link with room for fewer frames than the
-# tick sends refuses that tick (transient, the bound is 64). An entry is held to its link's room
-# by the planner (OUTBOX_BACKPRESSURE). A raise sends no frame. ─────────────────────────────
+# ── 4l the live link (§9-5, lead 6e 10-14; 8th audit I1-A, 10-15): a live account's request
+# whose frames the live link's room cannot take is held, a protective sell too - one frame past
+# the room refuses the whole tick, every account's, the Shadow and paper exits with it. The room is
+# shared by the tick: the live execd's outbox room (64 unacknowledged frames) less every live
+# frame the tick already gathered - management's sells, adds and cancels, a person's orders, the
+# planner's entries (manage set_live_room, the runner's Rooms). A request's frames: its order -
+# none when it binds to the working exit or waits behind a working sell (g17) - and for a
+# protective sell behind one the cancels it asks first with that order (g17p, g17d). A breach
+# still arms the deadline (rule 11's feed) and the sell goes on the first tick with room; the
+# deadline's sell still held is escalated once. A cancel no request carries (a kill's or an exit's
+# reap, a person's) takes the same room at the call's end and waits, still wanted, when it does
+# not fit. An entry is held to its link's room by the planner (OUTBOX_BACKPRESSURE), a person's
+# order by the runner's door. A raise sends no frame. ─────────────────────────────────────────
 
 [[row]]
 id = "g4l"

@@ -24,11 +24,13 @@ use stock_domain::quality::Quality;
 use stock_strategy::accumulate::thesis::{Disclosure, block_category};
 use stock_strategy::accumulate::{DecisionDay, Feed, Input};
 use stock_strategy::disclosure::{
-    CORPORATE_ACTION_UNFOLLOWED, DELISTING_MERGER, EXIT_CATEGORIES, EntryGate, ExitTrigger,
-    FREEZE_CATEGORIES, FreezeTrigger, LISTING_READING_DELISTING, MERGER_HALT, PolledFiling,
-    SEC_8K_ITEMS, classify, classify_8k, entry_gate, entry_gate_polled, exit_trigger,
-    exit_trigger_polled, freeze_trigger, freeze_trigger_polled, listing_reading_suffix,
-    merger_cause,
+    CONTROL_CHANGE, CORPORATE_ACTION_UNFOLLOWED, DELISTING_MERGER, EXIT_CATEGORIES, EntryGate,
+    ExitTrigger, FREEZE_CATEGORIES, FreezeTrigger, LISTING_READING_DELISTING, MERGER_HALT,
+    PolledFiling, REDUCE_CATEGORIES, ReduceTrigger, SEC_8K_ITEMS, SEC_OFFERING_FORMS,
+    SEC_OFFERING_NOT_COUNTED, SecOffering, categories_8k, classify, classify_8k, classify_offering,
+    entry_gate, entry_gate_polled, exit_trigger, exit_trigger_polled, freeze_trigger,
+    freeze_trigger_polled, listing_reading_suffix, merger_cause, reduce_trigger_polled,
+    sec_offering,
 };
 
 const FIXTURE: &str = include_str!("fixtures/disclosure_parity.json");
@@ -501,6 +503,62 @@ fn warn_filing_freezes_adds_but_does_not_exit() {
     ));
 }
 
+/// FLOW-1018 §1-5: a 감자·불성실공시·유증·CB/BW filing since the entry trims a third of the
+/// lot, once per filing — the worst filing the lot has not trimmed on is the verdict, then the
+/// next; an existential filing is the exit's, never a trim; a missing feed never trims. An 8-K
+/// 3.02 (and an offering form) reads as 유증.
+#[test]
+fn a_reduce_filing_trims_once_per_filing() {
+    let entered = Some(day("2026-09-30"));
+    let both = feed(
+        "2026-06-01",
+        "2026-10-02",
+        vec![
+            filing("2026-10-01", "주요사항보고서(전환사채권발행결정)", "CB"),
+            filing("2026-10-02", "불성실공시법인지정", "UNFAITHFUL"),
+            filing("2026-10-02", "주권매매거래정지", "HALT"),
+            filing("2026-09-29", "주요사항보고서(유상증자결정)", "BEFORE"),
+        ],
+    );
+    let reduce =
+        |taken: &[String]| reduce_trigger_polled(&both, &[], monday(), (entered, None), 0, taken);
+    // 불성실공시 (−50) is worse than CB (−40): the first trim's; the halt is the exit's; the
+    // 유증 before the entry was known then.
+    assert!(matches!(reduce(&[]), ReduceTrigger::Reduce(hit) if hit.filing == "UNFAITHFUL"));
+    assert!(matches!(
+        reduce(&["UNFAITHFUL".to_owned()]),
+        ReduceTrigger::Reduce(hit) if hit.filing == "CB"
+    ));
+    assert_eq!(
+        reduce(&["UNFAITHFUL".to_owned(), "CB".to_owned()]),
+        ReduceTrigger::None
+    );
+    // The SEC 8-K 3.02 is 유증; polled, it trims from its first sight.
+    let none = feed("2026-06-01", "2026-10-02", Vec::new());
+    let polls = [PolledFiling {
+        date: day("2026-10-05"),
+        filing: "0000-8K".to_owned(),
+        title: "8-K:3.02,9.01".to_owned(),
+        available_at_ns: 100,
+    }];
+    assert!(matches!(
+        reduce_trigger_polled(&none, &polls, monday(), (entered, None), 100, &[]),
+        ReduceTrigger::Reduce(hit) if hit.filing == "0000-8K"
+    ));
+    assert_eq!(
+        reduce_trigger_polled(&none, &polls, monday(), (entered, None), 99, &[]),
+        ReduceTrigger::None
+    );
+    let missing: Input<Feed<Disclosure>> = Input::Missing("not produced".into());
+    assert!(matches!(
+        reduce_trigger_polled(&missing, &[], monday(), (entered, None), 0, &[]),
+        ReduceTrigger::Unknown(_)
+    ));
+    for category in REDUCE_CATEGORIES {
+        assert!(!EXIT_CATEGORIES.contains(&category), "{category}");
+    }
+}
+
 #[test]
 fn a_held_lot_stays_on_what_was_known_at_entry_and_on_the_legacy_extras() {
     let entered = Some(day("2026-09-30"));
@@ -806,4 +864,61 @@ fn an_8k_reads_as_the_kr_category_of_its_event() {
         ),
         ExitTrigger::Exit(_)
     ));
+}
+
+/// 8-K Item 5.01 is a record category: no severity, the primary only when no scored item is
+/// named (a 1.01 catalyst stays the catalyst), and every item's category is counted by
+/// `categories_8k`. The SEC offering forms read as 유상증자 (`rights_issue`) with their kind; the
+/// notes' pricing supplements, resales, automatic shelves and amendments do not (FLOW-1018 §1-1
+/// J3 · J6, §1-5 G-5).
+#[test]
+fn the_control_change_is_recorded_and_offerings_read_as_rights_issues() {
+    let control = classify("8-K:5.01,9.01");
+    assert_eq!(control.category, CONTROL_CHANGE);
+    assert_eq!(control.severity, 0);
+    assert!(!control.blocks_entry() && !control.warns());
+    assert!(!control.exits() && !control.freezes());
+    // A scored item stays the primary: the catalyst is not hidden by the record.
+    let both = classify("8-K:1.01,5.01");
+    assert_eq!(both.category, "major_contract");
+    assert!(both.severity > 0);
+    assert_eq!(classify("8-K:5.01,3.02").category, "rights_issue");
+    // A counter reads every item, each once, in item order.
+    assert_eq!(
+        categories_8k("8-K:3.02,4.02,5.01,9.01"),
+        Some(vec!["rights_issue", "audit_rejection", CONTROL_CHANGE])
+    );
+    assert_eq!(categories_8k("8-K/A:3.02,3.02"), Some(vec!["rights_issue"]));
+    assert_eq!(categories_8k("8-K:2.02,9.01"), Some(Vec::new()));
+    assert_eq!(
+        categories_8k("8-K:3.01,9.01 [3.01:TRANSFER]"),
+        Some(Vec::new())
+    );
+    assert_eq!(
+        categories_8k("8-K:3.01 [3.01:DELISTING_DEFICIENCY]"),
+        Some(vec!["delisting"])
+    );
+    assert_eq!(categories_8k("10-Q:"), None);
+    // The offering forms: 유상증자's severity and freeze, never an exit.
+    for (form, kind, _) in SEC_OFFERING_FORMS {
+        let reading = classify(&format!("{form}:"));
+        assert_eq!(reading.category, "rights_issue", "{form}");
+        assert!(
+            reading.warns() && reading.freezes() && !reading.exits(),
+            "{form}"
+        );
+        assert_eq!(sec_offering(form), Some(kind), "{form}");
+    }
+    assert_eq!(sec_offering("424B5:"), Some(SecOffering::Prospectus));
+    assert_eq!(sec_offering("S-3"), Some(SecOffering::Registration));
+    for form in SEC_OFFERING_NOT_COUNTED {
+        assert_eq!(sec_offering(form), None, "{form}");
+        assert_eq!(classify(&format!("{form}:")).category, "neutral", "{form}");
+    }
+    // A KR title is never a form name: the KR table reads it.
+    assert_eq!(classify_offering("주요사항보고서(유상증자결정)"), None);
+    assert_eq!(
+        classify("주요사항보고서(유상증자결정)").category,
+        "rights_issue"
+    );
 }

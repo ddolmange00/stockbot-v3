@@ -496,6 +496,10 @@ fn schema_versions_resolve_to_arrow_schemas() {
         let mut expected_versions = vec![format!("{dataset}.v1"), format!("{dataset}.v2")];
         if dataset == "analysis_universe" {
             expected_versions.push(format!("{dataset}.v3"));
+            expected_versions.push(format!("{dataset}.v4"));
+        }
+        if dataset == "instrument_reference" {
+            expected_versions.push(format!("{dataset}.v3"));
         }
         assert_eq!(versions, expected_versions);
         let v1 = schema::expected_schema(dataset, versions[0]).expect("legacy");
@@ -516,6 +520,18 @@ fn schema_versions_resolve_to_arrow_schemas() {
                     .iter()
                     .all(|f| f.is_nullable())
             );
+            // v4 (RPT-FYE 7d1d32dce): + fiscal_month Int32, nullable.
+            let v4 = schema::expected_schema(dataset, versions[3]).expect("fiscal-month schema");
+            assert_eq!(&v4.fields()[..v3.fields().len()], v3.fields().as_ref());
+            assert_eq!(v4.fields().len(), v3.fields().len() + 1);
+            assert!(v4.fields()[v3.fields().len()].is_nullable());
+        }
+        if dataset == "instrument_reference" {
+            // v3 (RPT-FYE 7d1d32dce): + fiscal_month Int32, nullable.
+            let v3 = schema::expected_schema(dataset, versions[2]).expect("fiscal-month schema");
+            assert_eq!(&v3.fields()[..v2.fields().len()], v2.fields().as_ref());
+            assert_eq!(v3.fields().len(), v2.fields().len() + 1);
+            assert!(v3.fields()[v2.fields().len()].is_nullable());
         }
     }
 
@@ -624,12 +640,16 @@ fn the_symbol_master_dataset_is_registered() {
             "quotes",
             // `stock_stream::flow`: per-second trade flow beside the quotes (SB-64).
             "trade_flow",
+            // `stock_stream::large_prints`: the socket's large prints (DESK-1018 §5.2).
+            "trade_prints_large",
             // `stock_stream::vi`: the polled KRX VI state (STRATEGY.md §5-1 X-3).
             "vi_state",
             // `stock_stream::ranks`: the polled KRX ranking lists (STR-32 §3 PB-MOM).
             "rank_snap",
             // `stock_stream::sector_index`: the polled KIS industry indexes (SB-64).
             "sector_index_snap",
+            // `stock_stream::investor_intraday`: the polled KR intraday investor flow (DESK-1018 §5.1).
+            "investor_intraday",
             // `stock_stream::credit_balance`: the daily per-stock margin balances (SB-64).
             "credit_balance",
             // `stock_stream::coverage`: what the collector's socket covered (SB-47).
@@ -692,7 +712,10 @@ fn the_symbol_master_dataset_is_registered() {
             // The US official-sector records (ClinicalTrials.gov, openFDA, USAspending).
             "us_official_records",
             // The KR filings list (OpenDART list.json filings and reads).
-            "dart_filings"
+            "dart_filings",
+            // The US filings list (SEC submissions) and the filer reads (industry code, coverage).
+            "sec_filings",
+            "sec_filers"
         ]
     );
     schema::check_schema_version("symbol_master", schema::SYMBOL_MASTER_V1)

@@ -18,18 +18,21 @@ use stock_judge::columns::{input_missing, input_unsupported};
 use stock_position::policies::LotGeometry;
 use stock_position::policies::giveback::{ReverseSignalInputs, should_reverse_signal_exit};
 use stock_position::policies::ladder::{
-    LadderParams, RaiseInputs, breakeven_stage, sized_add, structure_stage,
+    LadderParams, RaiseInputs, average_cap, breakeven_stage, sized_add_within, structure_stage,
 };
 use stock_position::policies::pyramid::{PyramidInputs, PyramidRefusal, PyramidVerdict};
 use stock_position::{PositionError, PositionPhase, RungKind, RungStatus, Sleeve, StrategyParams};
 use stock_strategy::playbook::Playbook;
-use stock_strategy::playbook::pm::{AddTrigger, Invalidation, MovingAverage};
+use stock_strategy::playbook::pm::{
+    AddTrigger, Invalidation, MovingAverage, PYRAMID_ROOM_ATR_PPM, PYRAMID_UPPER_LIMIT_BPS,
+    PmVariant,
+};
 
 use super::super::{
-    BreakoutBar, BreakoutMark, EXT_BREACH_ATR_PPM, Grid, InstrumentGates, ManagedLot, PmPackage,
-    ProtectRequest, ZONE_APPROACH_ATR_PPM, ZONE_TP_MIN_STRENGTH_MILLI, ZoneBand, ZoneMemory,
-    before_rebase, deadline_passed, fixed_statistic, ladder_legs_done, lot_playbook, lot_rule,
-    playbook_risk, x_judged_on,
+    BreakoutBar, BreakoutMark, Cause, EXT_BREACH_ATR_PPM, Grid, InstrumentGates, ManagedLot,
+    PmPackage, ProtectRequest, ZONE_APPROACH_ATR_PPM, ZONE_TP_MIN_STRENGTH_MILLI, ZoneBand,
+    ZoneMemory, before_rebase, deadline_passed, fixed_statistic, ladder_legs_done, lot_playbook,
+    lot_rule, playbook_risk, x_judged_on,
 };
 use super::bar::{BarFacts, EMPTY_LADDER_FACTS};
 use super::close::CloseFacts;
@@ -196,7 +199,16 @@ impl LotCtx<'_> {
         let Some(inputs) = self.add_inputs(&geometry)? else {
             return Ok(None);
         };
-        sized_add(&inputs, &params).map(Some).map_err(|_| bars())
+        // FLOW-1018 §1-7 pyramid guard 5: a playbook add is held to the average cap, as
+        // `propose_playbook_add` sizes it.
+        let cap = if self.bar()?.playbook.is_some() {
+            Some(average_cap(&inputs).map_err(|_| bars())?)
+        } else {
+            None
+        };
+        sized_add_within(&inputs, &params, cap)
+            .map(Some)
+            .map_err(|_| bars())
     }
 
     /// A playbook variant's MFE in R as ppm (`pm::raise`): the high water — none yet: the
@@ -214,19 +226,36 @@ impl LotCtx<'_> {
             .then(|| (i128::from(high_water.raw()) - i128::from(average.raw())) * 1_000_000 / risk)
     }
 
-    /// `pm::raise`'s break-even step armed.
-    fn pb_breakeven_armed(&self) -> Cell<bool> {
+    /// The average plus the round trip a true break-even keeps (FLOW-1018 §1-6; the playbook
+    /// variant's cost, rounded down as its old break-even level was); `None` for a lot that is
+    /// no playbook lot on this bar.
+    fn true_breakeven_line(&self) -> Cell<Option<i128>> {
         let Some(playbook) = self.bar()?.playbook.as_ref() else {
+            return Ok(None);
+        };
+        let average = i128::from(self.lot.state.avg_price().raw());
+        Ok(Some(
+            average + average * i128::from(playbook.breakeven_cost_bps) / 10_000,
+        ))
+    }
+
+    /// The stop in force at or over the average plus the round trip — a true break-even.
+    fn true_breakeven_done(&self) -> Cell<bool> {
+        let (Some(line), Some(stop)) = (self.true_breakeven_line()?, self.lot.state.stop()) else {
             return Ok(false);
         };
-        let Some(mfe) = self.playbook_mfe_ppm() else {
-            return Ok(false);
-        };
-        let params = &playbook.params;
-        Ok(params.breakeven_r_ppm.is_some_and(|r| {
-            mfe >= i128::from(r)
-                && (!params.breakeven_after_all_legs || ladder_legs_done(&self.lot.state))
-        }))
+        Ok(stop.scale() == self.lot.state.avg_price().scale() && i128::from(stop.raw()) >= line)
+    }
+
+    /// The protected zone taken and open — neither used nor failed
+    /// ([`super::super::ProtectedZone`]).
+    fn protected_zone(&self) -> Option<(Price, Price, i64)> {
+        self.lot
+            .memory
+            .protected_zone
+            .as_ref()
+            .filter(|zone| zone.open())
+            .map(|zone| (zone.lo, zone.hi, zone.at_ns))
     }
 
     /// The pyramid book's adds taken.
@@ -282,22 +311,53 @@ impl LotCtx<'_> {
     /// The entry's cushion `X − H`: the zone's, else the entry structure low less the initial
     /// stop (`invalid_step`'s).
     pub(super) fn cushion(&self) -> Option<i64> {
-        let lot = self.lot;
-        match (
-            lot.memory.zone.as_ref(),
-            lot.memory.entry_structure_lo,
-            lot.state.initial_stop(),
-        ) {
-            (Some(zone), _, _) => Some(zone.cushion),
-            (None, Some(x), Some(h)) => Some(x.raw().saturating_sub(h.raw()).max(0)),
-            _ => None,
-        }
+        super::super::entry_cushion(self.lot)
     }
 
     /// The band the zone's resistance rows judge (`zone::judged_band`).
     fn band(&self, row: &FeatureRow<'_>) -> Cell<ZoneBand> {
         judged_band(self.lot, row).ok_or_else(|| input_missing("structure_confluence"))
     }
+}
+
+/// FLOW-1018 §1-7: what would make the reducer refuse the TP1 guard now (`Tp1GuardSet`) — the
+/// lot not `OPEN` (a sale works), its entry or a leg working, an unknown buy — named for the
+/// deferral's record; `None` when nothing does.
+pub(super) fn tp1_guard_blocker(lot: &ManagedLot) -> Option<&'static str> {
+    if lot.state.stop().is_none() {
+        return Some("NO_STOP");
+    }
+    if lot.state.phase() != PositionPhase::Open {
+        return Some("SALE_WORKING");
+    }
+    if lot
+        .state
+        .entry()
+        .is_some_and(|entry| entry.status().is_open())
+    {
+        return Some("ENTRY_WORKING");
+    }
+    if lot
+        .state
+        .ladder()
+        .rungs()
+        .iter()
+        .any(|rung| rung.status().is_open())
+    {
+        return Some("LEG_WORKING");
+    }
+    if lot.state.has_unknown_buy() {
+        return Some("BUY_UNKNOWN");
+    }
+    if lot
+        .state
+        .exit_orders()
+        .values()
+        .any(|sale| sale.outstanding_raw() > 0)
+    {
+        return Some("SALE_WORKING");
+    }
+    None
 }
 
 impl Family for LotCtx<'_> {
@@ -488,7 +548,101 @@ impl Family for LotCtx<'_> {
             "pb_risk_defined" => truth(|c, _| {
                 Ok(playbook_risk(c.lot.state.initial_stop(), c.lot.state.avg_price()).is_some())
             }),
-            "pb_breakeven_armed" => truth(|c, _| c.pb_breakeven_armed()),
+            // ── FLOW-1018 §1-7: the TP1 guard ──
+            "tp1_guard_set" => truth(|c, _| Ok(c.lot.state.tp1_guard().is_some())),
+            "tp1_guard_stop_selling" => truth(|c, _| {
+                Ok(c.lot
+                    .state
+                    .tp1_guard()
+                    .and_then(|guard| guard.order())
+                    .and_then(|order| c.lot.memory.exits.get(order.as_str()))
+                    .is_some_and(|ticket| {
+                        ticket.cause == Cause::Tp1GuardStop && ticket.order.working()
+                    }))
+            }),
+            "lot_qty_ge_2" => truth(|c, _| Ok(c.lot.state.qty().raw() >= 2)),
+            "tp1_guard_blocked" => truth(|c, _| Ok(tp1_guard_blocker(c.lot).is_some())),
+            // ── FLOW-1018 §1-7: the pyramid guard ('안전할 때만') ──
+            // 1: after TP1 — the guard set, or waived (fewer than two shares, no lines) with a
+            //    true break-even.
+            "tp1_guard_or_waived" => truth(|c, _| {
+                Ok(match c.lot.memory.tp.as_ref().map(|tp| tp.state.as_str()) {
+                    Some("Guarded") => true,
+                    Some("Waived") => c.true_breakeven_done()?,
+                    _ => false,
+                })
+            }),
+            // 3: not within PYRAMID_UPPER_LIMIT_BPS under the KR day's upper limit (a US lot has
+            //    none); the band unknown is unknown.
+            "price_clear_of_upper_limit" => truth(|c, _| {
+                if c.lot.market() != MarketId::Kr {
+                    return Ok(true);
+                }
+                let band = c
+                    .instrument
+                    .price_band
+                    .map_err(|_| input_missing("price_band"))?;
+                let price = c.price.ok_or_else(|| input_missing("bars"))?.price;
+                if band.upper.scale() != price.scale() {
+                    return Err(input_unsupported("price_band"));
+                }
+                Ok(i128::from(price.raw()) * 10_000
+                    < i128::from(band.upper.raw()) * i128::from(10_000 - PYRAMID_UPPER_LIMIT_BPS))
+            }),
+            // 4: the price at least PYRAMID_ROOM_ATR_PPM of the D1 ATR over the stop.
+            "room_over_stop" => truth(|c, _| {
+                let atr = c
+                    .bar()?
+                    .ladder
+                    .and_then(|facts| facts.daily_atr)
+                    .ok_or_else(|| input_missing("atr_14"))?;
+                let price = c.price.ok_or_else(|| input_missing("bars"))?.price;
+                let stop = c.lot.state.stop().ok_or_else(|| input_missing("package"))?;
+                if atr.scale() != price.scale() || stop.scale() != price.scale() {
+                    return Err(input_unsupported("atr_14"));
+                }
+                Ok(
+                    (i128::from(price.raw()) - i128::from(stop.raw())) * 1_000_000
+                        >= i128::from(atr.raw()) * i128::from(PYRAMID_ROOM_ATR_PPM),
+                )
+            }),
+            // 5: at least one share keeps the new average at or under the stop (`average_cap`).
+            "add_keeps_average_under_stop" => truth(|c, _| {
+                let Some(geometry) = c.geometry()? else {
+                    return Ok(false);
+                };
+                let Some(inputs) = c.add_inputs(&geometry)? else {
+                    return Ok(false);
+                };
+                Ok(average_cap(&inputs).map_err(|_| bars())? >= 1)
+            }),
+            // ── pm: the support-confirmed break-even (FLOW-1018 §1-6) ──
+            "protected_zone_frozen" => truth(|c, _| Ok(c.protected_zone().is_some())),
+            "zone_raise_gt_stop" => truth(|c, _| {
+                let (Some(level), Some(stop)) =
+                    (super::levels::protected_zone_level(c), c.lot.state.stop())
+                else {
+                    return Ok(false);
+                };
+                Ok(level.scale() == stop.scale() && level.raw() > stop.raw())
+            }),
+            "zone_raise_ge_true_be" => truth(|c, _| {
+                let (Some(level), Some(line)) = (
+                    super::levels::protected_zone_level(c),
+                    c.true_breakeven_line()?,
+                ) else {
+                    return Ok(false);
+                };
+                Ok(level.scale() == c.lot.state.avg_price().scale()
+                    && i128::from(level.raw()) >= line)
+            }),
+            "true_breakeven_done" => truth(|c, _| c.true_breakeven_done()),
+            "pm_variant_mom" => truth(|c, _| {
+                Ok(c.bar()?
+                    .playbook
+                    .as_ref()
+                    .is_some_and(|playbook| playbook.params.variant == PmVariant::Mom))
+            }),
             "pb_switched" => truth(|c, _| {
                 let Some(playbook) = c.bar()?.playbook.as_ref() else {
                     return Ok(false);
@@ -499,7 +653,7 @@ impl Family for LotCtx<'_> {
                 }
                 match params.switch_r_ppm {
                     Some(r) => Ok(c.playbook_mfe_ppm().is_some_and(|mfe| mfe >= i128::from(r))),
-                    None => c.pb_breakeven_armed(),
+                    None => c.true_breakeven_done(),
                 }
             }),
             "switch_ma_known" => truth(|c, row| {
@@ -658,7 +812,6 @@ impl Family for LotCtx<'_> {
             "adds_taken_since_pending" => {
                 truth(|c, _| Ok(c.adds_taken().unwrap_or(0) != c.zone()?.adds_at_pending))
             }
-            "sell_working" => truth(|c, _| Ok(c.bar()?.zone.sell_working)),
             "adds_lt_pb_max" => truth(|c, _| {
                 let Some(playbook) = c.bar()?.playbook.as_ref() else {
                     return Ok(false);
@@ -683,6 +836,28 @@ impl Family for LotCtx<'_> {
                 c.lot.state.stop().ok_or_else(|| input_missing("package"))
             })),
             "avg_price" => Some(StateArm::Number(|c, _| Ok(c.lot.state.avg_price()))),
+            // FLOW-1018 §1-7: the TP1 guard's line (the reducer's) and the lot's TP1.
+            "guard_line" => Some(StateArm::Number(|c, _| {
+                c.lot
+                    .state
+                    .tp1_guard()
+                    .map(|guard| guard.line())
+                    .ok_or_else(|| input_missing("tp1_guard"))
+            })),
+            "tp1_line" => Some(StateArm::Number(|c, _| {
+                c.lot
+                    .memory
+                    .tp
+                    .as_ref()
+                    .and_then(|tp| tp.tp1)
+                    .ok_or_else(|| input_missing("tp_lines"))
+            })),
+            // FLOW-1018 §1-6: the protected zone's high (the trigger close back over it).
+            "protected_zone_hi" => Some(StateArm::Number(|c, _| {
+                c.protected_zone()
+                    .map(|(_, hi, _)| hi)
+                    .ok_or_else(|| input_missing("structure_confluence"))
+            })),
             // 정민님 결정 ⑦: stop − ⌈0.3 · ATR at entry⌉ (a breach needs the full buffer).
             "ext_breach_line" => Some(StateArm::Number(|c, _| {
                 let stop = c.lot.state.stop().ok_or_else(|| input_missing("package"))?;
@@ -799,6 +974,16 @@ impl FeatureSubject for LotCtx<'_> {
                 .invalidation
                 .map_or(0, |policy| i64::from(policy.buffer_bps)),
         );
+        // The ladder's pivot bars: the trail lane's fractal swings (`trail_swing_low`,
+        // `pullback_since_last_add_or_tp1`) — without it every one of them was the package
+        // input missing.
+        if let Some(bars) = self
+            .package
+            .ladder
+            .and_then(|spec| i64::try_from(spec.pivot_bars).ok())
+        {
+            subject_params.insert(params::PIVOT_BARS, bars);
+        }
         Subject {
             market: lot.market(),
             instrument: lot.instrument().to_owned(),
@@ -806,7 +991,6 @@ impl FeatureSubject for LotCtx<'_> {
             anchors: SubjectAnchors {
                 first_fill_ns: lot.memory.first_fill_ns,
                 entry_date: lot.memory.entry_date,
-                stop: lot.state.stop(),
                 avg_price: Some(lot.state.avg_price()),
                 x: lot.memory.entry_structure_lo,
                 h: lot.state.initial_stop(),
@@ -821,6 +1005,11 @@ impl FeatureSubject for LotCtx<'_> {
                         hi: band.hi,
                         at_ns: band.at_ns,
                     }),
+                protected_zone: self.protected_zone().map(|(lo, hi, at_ns)| BrokenBand {
+                    lo,
+                    hi,
+                    at_ns,
+                }),
                 last_judged_m15_end_ns: lot
                     .memory
                     .zone
@@ -849,6 +1038,20 @@ impl FeatureSubject for LotCtx<'_> {
                 },
                 decision_price: self.price,
                 trigger_tf: Some(self.package.trigger_tf),
+                // The bar a bar decision is of (`trigger_close` reads that bar only); none on a
+                // print, a clock or a command.
+                event_bar_end_ns: self.bar.map(|bar| bar.event_bar_end_ns),
+                // FLOW-1018 §1-7 pyramid guard 2: the next add's pullback counts from here.
+                pyramid_since_ns: lot.memory.tp.as_ref().and_then(|tp| tp.pyramid_since_ns),
+                // The playbook the lot is managed by (`lot_playbook`): its PM variant's trail lane
+                // — without it every trail feature was `FEATURE_UNDEFINED{no_playbook}`.
+                playbook: self
+                    .package
+                    .ladder
+                    .and_then(|spec| lot_rule(&spec, lot))
+                    .and_then(|rule| lot_playbook(lot, &rule)),
+                // FLOW-1018 §1-5: the filings the lot trimmed on — once per filing.
+                adverse_reduced: lot.memory.adverse_reduced.clone(),
                 ..SubjectAnchors::default()
             },
             params: subject_params,

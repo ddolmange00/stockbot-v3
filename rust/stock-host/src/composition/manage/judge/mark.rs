@@ -22,19 +22,22 @@ use stock_data::calendar::MarketCalendar;
 use stock_domain::numeric::Price;
 use stock_domain::time::Pit4;
 use stock_features::DecisionPrice;
-use stock_judge::machines::{Exit, Extended, ExtendedState};
+use stock_judge::machines::{Exit, Extended, ExtendedState, Tp1, Tp1State};
 use stock_judge::{Machine, MachineDecisions, Outcome, RaiseContext, Subject, Verb, settle};
 use stock_position::policies::focus::Observation;
 use stock_position::{ExitReason, PositionPhase, Rule};
 
 use super::super::{
-    Cause, Grid, HoldReason, InstrumentGates, Judge, ManageError, ManageGates, ManageOutput,
-    ManagedLot, Mark, Work, actionable, before_rebase, deadline_passed, fact_event_id, gates_of,
-    hold, note_session, observe_focus, suspect_unrebased, tape_error,
+    Cause, Decision, Grid, HoldReason, InstrumentGates, Judge, ManageError, ManageGates,
+    ManageOutput, ManagedLot, Mark, Work, actionable, before_rebase, deadline_passed,
+    fact_event_id, gates_of, hold, note_guard_covers, note_session, observe_focus, reduce,
+    suspect_unrebased, tape_error, withdraw_zone_legs,
 };
 use super::effect::{self, Feed, Issuer, Sell, Under};
 use super::lot::LotCtx;
-use super::memory::{exit_state, extended_state, set_exit_state, set_extended_state};
+use super::memory::{
+    exit_state, extended_state, set_exit_state, set_extended_state, set_tp1_state, tp1_state,
+};
 use super::request::{SellClass, SellOrigin, SellRequest};
 use super::{LotLanes, decide_lot, hold_unjudged, lot_sources, matrix};
 
@@ -61,10 +64,12 @@ pub(in crate::composition::manage) fn mark_tick(
     };
     if holding {
         if lot.memory.contradicted {
+            defer_tp1_touch(work, lot, mark, "LOT_CONTRADICTED")?;
             hold(work, lot, Cause::Lattice, HoldReason::LotContradiction);
             return Ok(());
         }
         if lot.state.phase() == PositionPhase::UnknownRecovery {
+            defer_tp1_touch(work, lot, mark, "UNKNOWN_RECOVERY")?;
             hold(work, lot, Cause::Lattice, HoldReason::UnknownRecovery);
             return Ok(());
         }
@@ -84,7 +89,10 @@ pub(in crate::composition::manage) fn mark_tick(
     if before_rebase(lot, mark.fact.occurred_at_ns) {
         return Ok(());
     }
-    let judge = Judge::new(gates, account, lot, mark.session, now, calendar).at_price(mark.price);
+    if holding {
+        note_guard_covers(work, lot);
+    }
+    let judge = Judge::new(account, lot, mark.session, now, calendar).at_price(mark.price);
     let mut suspected = false;
     if holding && let Some(params) = swing {
         suspected = suspect_unrebased(work, lot, account, mark.price, now);
@@ -249,8 +257,24 @@ pub(in crate::composition::manage) fn mark_tick(
         }
     }
     let Some(planned) = settled.sell else {
+        // FLOW-1018 §1-7: no exit on the print — the TP1 machine's turn.
+        if holding && !suspected {
+            tp1_tick(
+                work,
+                lot,
+                (package, &instrument, account),
+                (mark, price),
+                calendar,
+                now,
+            )?;
+        }
         return Ok(());
     };
+    // FLOW-1018 §1-7 (G2 audit MED-2): an exit chose this print — a touch of TP1 on it is not
+    // lost: deferred, recorded, its guard set on the first print nothing blocks it.
+    if holding && !suspected {
+        defer_tp1_touch(work, lot, mark, "EXIT_DECIDED")?;
+    }
     let code = planned
         .code
         .as_deref()
@@ -258,7 +282,7 @@ pub(in crate::composition::manage) fn mark_tick(
     let cause = Cause::from_code(code)?;
     let reason_word = planned.action.args.first().map(String::as_str);
     let (class, reason) = match planned.action.verb {
-        Verb::SellProtective => (SellClass::Protective, ExitReason::Protective),
+        Verb::SellProtective | Verb::SellGuard => (SellClass::Protective, ExitReason::Protective),
         Verb::SellDiscretionary => (
             SellClass::Discretionary,
             match reason_word {
@@ -276,7 +300,7 @@ pub(in crate::composition::manage) fn mark_tick(
         }
     };
     let (feed, early) = match cause {
-        Cause::Rule(Rule::ProtectiveStop) => (Feed::Once, false),
+        Cause::Rule(Rule::ProtectiveStop) | Cause::Tp1GuardStop => (Feed::Once, false),
         Cause::ExitByAvgStopLoss | Cause::ExitByAvgTakeProfit => (Feed::Always, true),
         _ => (Feed::None, false),
     };
@@ -288,12 +312,23 @@ pub(in crate::composition::manage) fn mark_tick(
             mark.delivery_seq,
         ),
     };
+    // FLOW-1018 §1-7: the guard's stop sells the guarded shares, a protective partial sell.
+    let qty = if planned.action.verb == Verb::SellGuard {
+        Some(
+            lot.state
+                .tp1_guard()
+                .ok_or(ManageError::Internal("a guard's sale without its guard"))?
+                .qty(),
+        )
+    } else {
+        None
+    };
     let sell = Sell {
         request: SellRequest {
             cause,
             class,
             human: false,
-            qty: None,
+            qty,
             origin: if cause == Cause::ProtectionDeadline {
                 SellOrigin::Fallback
             } else {
@@ -322,4 +357,246 @@ pub(in crate::composition::manage) fn mark_tick(
         context: judge.context(),
     };
     effect::sell(work, lot, judgment, &sell, &under).map(|_| ())
+}
+
+/// FLOW-1018 §1-7: the `pm.tp1` machine on a print of a held playbook lot whose TP lines are
+/// drawn and whose guard is not set yet (`Set`, `Deferred`): the touch sets the guard — half the
+/// shares, at `TP1 − ⌈0.3·D⌉` (the reducer's `Tp1GuardSet`) — and withdraws the legs; a touch
+/// while a sale or a buy works is recorded with what blocks it and retried on each print; fewer
+/// than two shares waives it. A refusal of the reducer is recorded as a deferral, never dropped.
+#[allow(clippy::too_many_lines)]
+fn tp1_tick(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    (package, instrument, account): (
+        &super::super::PmPackage,
+        &InstrumentGates,
+        &super::super::AccountGates,
+    ),
+    (mark, price): (&Mark<'_>, DecisionPrice),
+    calendar: &dyn MarketCalendar,
+    now: i64,
+) -> Result<(), ManageError> {
+    use stock_strategy::playbook::tp1::Tp1Mark;
+    let before = tp1_state(lot)?;
+    if !matches!(before, Tp1State::Set | Tp1State::Deferred) {
+        return Ok(());
+    }
+    // G2 audit LOW-1: the reducer holds a guard the machine's state has not caught up with (the
+    // sidecar and the position are two writes): the machine follows the guard.
+    if lot.state.tp1_guard().is_some() {
+        set_tp1_state(lot, Tp1State::Guarded);
+        return Ok(());
+    }
+    let judgment = work.judgment;
+    let judge = Judge::new(account, lot, mark.session, now, calendar).at_price(mark.price);
+    let decided = {
+        let ctx = LotCtx {
+            lot,
+            package,
+            instrument,
+            price: Some(price),
+            suspected: false,
+            bar: None,
+            close: None,
+            ext: None,
+            command: None,
+            invalidated: None,
+            kill: None,
+            now,
+        };
+        let lanes = LotLanes {
+            lot,
+            view: None,
+            bars: None,
+            trigger_tf: package.trigger_tf,
+            sources: &account.sources,
+            extended: None,
+        };
+        let sources = lot_sources(judgment, Tp1::ID, "mark", &lanes, calendar, now)?;
+        let judged = matrix(
+            judgment,
+            Tp1::ID,
+            "mark",
+            std::slice::from_ref(&ctx),
+            sources,
+            now,
+        )?;
+        decide_lot(
+            &work.traces,
+            lot,
+            &judgment.set().tp1,
+            Subject {
+                state: before,
+                event: Some("mark".to_owned()),
+            },
+            &judged.atoms,
+            now,
+        )?
+    };
+    hold_unjudged(work, lot, Cause::Lattice, &decided);
+    let Outcome::Decided(decision) = &decided.chain else {
+        return Ok(());
+    };
+    fn record(work: &mut Work<'_>, lot: &ManagedLot, mark: Tp1Mark, detail: String) {
+        work.output(ManageOutput::Recorded {
+            position_id: lot.position_id.clone(),
+            cause: Cause::Tp1(mark),
+            code: mark.code().to_owned(),
+            detail: Some(detail),
+            intent_id: None,
+        });
+    }
+    let mut next = decision.next;
+    for action in &decision.actions {
+        match action.verb {
+            Verb::GuardSet => {
+                // G2 audit MED-1(b): a line that cannot be priced waives the guard — recorded,
+                // never an error that would freeze the lot's protection.
+                let Some(line) = super::levels::tp1_guard_line(lot) else {
+                    record(
+                        work,
+                        lot,
+                        Tp1Mark::LineUnknown,
+                        "the TP1 guard's line cannot be priced (TP1 less 0.3 D at or under zero)"
+                            .to_owned(),
+                    );
+                    next = Tp1State::Waived;
+                    break;
+                };
+                let qty = stock_domain::numeric::Qty::new(lot.state.qty().raw() / 2, 0)?;
+                let link = format!(
+                    "pm:{}:{}:{now}",
+                    lot.lot_id.as_str(),
+                    Tp1Mark::GuardSet.code()
+                );
+                let ordering = work.key(
+                    stock_runtime::queue::PriorityClass::Position,
+                    mark.delivery_seq,
+                    format!("tp1_guard_set:{}:{now}", lot.lot_id.as_str()),
+                )?;
+                let event = stock_position::PositionEvent::Tp1GuardSet {
+                    ordering,
+                    qty,
+                    line,
+                    link,
+                };
+                match reduce(
+                    lot,
+                    &event,
+                    stock_domain::quality::Quality::Healthy,
+                    &stock_position::HoldPolicy,
+                ) {
+                    Ok(_) => record(
+                        work,
+                        lot,
+                        Tp1Mark::GuardSet,
+                        format!(
+                            "{} of {} shares guarded at {} (TP1 {})",
+                            qty.raw(),
+                            lot.state.qty().raw(),
+                            line.raw(),
+                            lot.memory
+                                .tp
+                                .as_ref()
+                                .and_then(|tp| tp.tp1)
+                                .map_or(0, |tp1| tp1.raw())
+                        ),
+                    ),
+                    Err(refused) => {
+                        // Lead requirement 2: never a silent skip — the touch waits, recorded.
+                        record(
+                            work,
+                            lot,
+                            Tp1Mark::Deferred,
+                            format!("the reducer refused the guard: {refused}"),
+                        );
+                        next = Tp1State::Deferred;
+                    }
+                }
+            }
+            Verb::WithdrawLegs => {
+                let decision = Decision {
+                    cause: Cause::Tp1(Tp1Mark::LegsWithdrawn),
+                    actor: stock_domain::human::ActionActor::Auto,
+                    facts: vec![fact_event_id(mark.fact).map_err(tape_error)?],
+                    class: stock_runtime::queue::PriorityClass::Position,
+                    source_seq: mark.delivery_seq,
+                    at_ns: now,
+                    account,
+                    context: judge.context(),
+                };
+                withdraw_zone_legs(work, lot, &decision)?;
+            }
+            Verb::Record => {
+                let code = action.args.first().map(String::as_str).unwrap_or_default();
+                let mark_of = Tp1Mark::from_code(code).ok_or_else(|| {
+                    ManageError::Judgment(format!("pm.tp1: `{code}` is no TP1 record"))
+                })?;
+                let detail = match mark_of {
+                    Tp1Mark::Deferred => format!(
+                        "TP1 touched at {} while {}",
+                        mark.price.raw(),
+                        super::lot::tp1_guard_blocker(lot).unwrap_or("NOTHING")
+                    ),
+                    _ => format!("TP1 touched at {}", mark.price.raw()),
+                };
+                record(work, lot, mark_of, detail);
+            }
+            other => {
+                return Err(ManageError::Judgment(format!(
+                    "pm.tp1.{}: `{}` is not acted on a print",
+                    decision.row,
+                    other.spelling()
+                )));
+            }
+        }
+    }
+    if next != before {
+        set_tp1_state(lot, next);
+        // FLOW-1018 §1-7 pyramid guard 2: a lot guarded or waived counts its first add's
+        // pullback from here.
+        if matches!(next, Tp1State::Guarded | Tp1State::Waived)
+            && let Some(tp) = lot.memory.tp.as_mut()
+        {
+            tp.pyramid_since_ns = Some(now);
+        }
+    }
+    Ok(())
+}
+
+/// FLOW-1018 §1-7 (G2 audit MED-2, lead requirement 2): a print at or over TP1 the `pm.tp1`
+/// machine does not judge — the lot frozen, in unknown recovery, or an exit chose the print —
+/// still counts as the touch: a lot whose lines are drawn and whose guard is not set yet (`Set`)
+/// is deferred with why (`PM_TP1_GUARD_DEFERRED`), its guard set on the first print nothing blocks
+/// it, wherever the price is then. An unactionable print touches nothing.
+fn defer_tp1_touch(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    mark: &Mark<'_>,
+    why: &str,
+) -> Result<(), ManageError> {
+    use stock_strategy::playbook::tp1::Tp1Mark;
+    if tp1_state(lot)? != Tp1State::Set || !actionable(mark.fact.quality) {
+        return Ok(());
+    }
+    let Some(tp1) = lot.memory.tp.as_ref().and_then(|tp| tp.tp1) else {
+        return Ok(());
+    };
+    if tp1.scale() != mark.price.scale() || mark.price.raw() < tp1.raw() {
+        return Ok(());
+    }
+    set_tp1_state(lot, Tp1State::Deferred);
+    work.output(ManageOutput::Recorded {
+        position_id: lot.position_id.clone(),
+        cause: Cause::Tp1(Tp1Mark::Deferred),
+        code: Tp1Mark::Deferred.code().to_owned(),
+        detail: Some(format!(
+            "TP1 {} touched at {} while {why}",
+            tp1.raw(),
+            mark.price.raw()
+        )),
+        intent_id: None,
+    });
+    Ok(())
 }

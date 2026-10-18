@@ -50,6 +50,10 @@
 //! The market's `health` counts the values that should be current: the pre-open
 //! expectations (bound to their window), the collector's day verdicts and the
 //! optional per-day fear-greed components are left out of it.
+//!
+//! The same reader also keeps the last two daily closes of VIX and USD/KRW (`STRIP_DAILY`) for
+//! the index strip (`ui.index_strip.v1`, [`LakeFeatures::daily_closes`]); they are not part of
+//! this model's response.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -89,16 +93,33 @@ const SERIES_FEATURES: [&str; 9] = [
     "kr_breadth_kospi_high52w_close",
     "kr_breadth_kospi_low52w_close",
 ];
+/// Daily closes the index strip reads ([`LakeFeatures::daily_closes`]): VIX (`overseas_index`
+/// `N`/`VIX`) and USD/KRW (`fx_daily` `X`/`FX@KRW`), both KIS `FHKST03030100` through
+/// `kis_observe`. Kept apart from [`SERIES_FEATURES`] so `ui.market_context.v1` does not change.
+const STRIP_DAILY: [&str; 2] = ["us_idx_vix_ovrs_nmix_prpr", "kr_fx_fx_krw_ovrs_nmix_prpr"];
 const NS_PER_MINUTE: i64 = 60_000_000_000;
 /// Feature families the lake keeps under `MKT:<M>` that no screen reads, left out of
-/// `latest` (delivery only — every row still counts in the market's `health` and
-/// `as_of`, and the response says how many were left out and why). The CFTC
+/// `latest` (`prefix`, why, whether the rows still count in the market's `health` and
+/// `as_of`); the response says how many were left out and why. The CFTC
 /// commitments-of-traders positions (`cot_*`, ~4,300 US rows) were 90% of the
-/// response (1.4 MB against the 1 MB single-response budget, `plan/UI.md` §11).
-const LATEST_OMITTED: [(&str, &str); 1] = [(
-    "cot_",
-    "CFTC 미결제 포지션(주간) — 화면 소비자 없음, 응답 크기 예산 때문에 latest 에서 뺌 · health·as_of 계산에는 그대로 들어감",
-)];
+/// response (1.4 MB against the 1 MB single-response budget, `plan/UI.md` §11) — delivery
+/// only, they still count. The Cboe rows (`cboe_*`, `open_data us_cboe`) are retired: Cboe's
+/// terms forbid storing its data in a retrieval system (f1 2026-10-18,
+/// `docs/research/2026-10-18-free-source-terms.md`), VIX moves to KIS (`us_idx_vix_*`), and
+/// the rows kept until the owner decides on them are not read — nor counted, or a stopped
+/// collector would leave the US health PARTIAL for good.
+const LATEST_OMITTED: [(&str, &str, bool); 2] = [
+    (
+        "cot_",
+        "CFTC 미결제 포지션(주간) — 화면 소비자 없음, 응답 크기 예산 때문에 latest 에서 뺌 · health·as_of 계산에는 그대로 들어감",
+        true,
+    ),
+    (
+        "cboe_",
+        "Cboe 지수·풋콜 — 약관이 저장을 금지해 수집을 멈춤(VIX 는 KIS 해외지수로), 남은 행은 삭제 결정 전 보관만 · health·as_of 에 넣지 않음",
+        false,
+    ),
+];
 /// The collector's trading-day verdict for the KST date of its `ts_ns` (1 open, 0 closed).
 const KR_OPEN_DAY: &str = "kr_mkt_open_day";
 /// KRX regular session in KST minutes of the day: continuous matching opens to the
@@ -282,6 +303,38 @@ impl Row {
     }
 }
 
+/// One daily close of a market feature: `ts_ns` is that session's open label (`kis_observe` —
+/// the trade date is its market-local date), `value` the row's number.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DailyPoint {
+    /// The session's open label, ns since the Unix epoch.
+    pub ts_ns: i64,
+    /// The close.
+    pub value: f64,
+}
+
+/// The served points of each feature: one per instant — the highest version, then its earliest
+/// receipt — and none when that one has no value (an older version does not show through);
+/// oldest first, the last `keep`.
+fn served(
+    features: BTreeMap<&'static str, Vec<&Row>>,
+    keep: usize,
+) -> BTreeMap<&'static str, Vec<Row>> {
+    features
+        .into_iter()
+        .map(|(name, mut points)| {
+            points.sort_by_key(|row| (row.ts_ns, Reverse(row.version), row.available_at_ns));
+            points.dedup_by_key(|row| row.ts_ns);
+            points.retain(|row| row.number().is_some());
+            let start = points.len().saturating_sub(keep);
+            (
+                name,
+                points[start..].iter().map(|row| (*row).clone()).collect(),
+            )
+        })
+        .collect()
+}
+
 /// A partition's rows at the generation they were read at.
 #[derive(Debug)]
 struct Cached {
@@ -299,6 +352,8 @@ struct MarketRead {
     latest: BTreeMap<String, Row>,
     /// The served points of each series feature, oldest first, one per instant.
     series: BTreeMap<&'static str, Vec<Row>>,
+    /// The last two points of each [`STRIP_DAILY`] feature, by the series rule, oldest first.
+    daily: BTreeMap<&'static str, Vec<Row>>,
     /// KST dates the collector judged closed (`kr_mkt_open_day` = 0).
     closed: BTreeSet<NaiveDate>,
     partitions: usize,
@@ -309,6 +364,7 @@ impl MarketRead {
     fn rebuild<'a>(&mut self, rows: impl Iterator<Item = &'a Row>) {
         let mut latest: BTreeMap<&str, &Row> = BTreeMap::new();
         let mut series: BTreeMap<&'static str, Vec<&Row>> = BTreeMap::new();
+        let mut daily: BTreeMap<&'static str, Vec<&Row>> = BTreeMap::new();
         let mut closed = BTreeSet::new();
         for row in rows {
             let slot = latest.entry(row.feature_id.as_str()).or_insert(row);
@@ -320,6 +376,9 @@ impl MarketRead {
             if let Some(&name) = SERIES_FEATURES.iter().find(|&&name| name == row.feature_id) {
                 series.entry(name).or_default().push(row);
             }
+            if let Some(&name) = STRIP_DAILY.iter().find(|&&name| name == row.feature_id) {
+                daily.entry(name).or_default().push(row);
+            }
             if row.feature_id == KR_OPEN_DAY && row.value_raw == Some(0) {
                 closed.insert(kst(row.ts_ns).date_naive());
             }
@@ -328,21 +387,8 @@ impl MarketRead {
             .into_iter()
             .map(|(id, row)| (id.to_string(), row.clone()))
             .collect();
-        self.series = series
-            .into_iter()
-            .map(|(name, mut points)| {
-                // One point per instant: the highest version, then its earliest receipt —
-                // and none when that one has no value (an older version does not show through).
-                points.sort_by_key(|row| (row.ts_ns, Reverse(row.version), row.available_at_ns));
-                points.dedup_by_key(|row| row.ts_ns);
-                points.retain(|row| row.number().is_some());
-                let start = points.len().saturating_sub(SERIES_POINTS);
-                (
-                    name,
-                    points[start..].iter().map(|row| (*row).clone()).collect(),
-                )
-            })
-            .collect();
+        self.series = served(series, SERIES_POINTS);
+        self.daily = served(daily, 2);
         self.closed = closed;
     }
 }
@@ -429,6 +475,72 @@ impl LakeFeatures {
             read.problems = problems;
         }
         self.cache.retain(|partition, _| seen.contains(partition));
+    }
+
+    /// The latest daily close of a `STRIP_DAILY` feature of `market` and the one before it, by
+    /// the series rule (one point per instant, the highest version then its earliest receipt, a
+    /// value present); `None` when the lake holds no such point (why:
+    /// [`LakeFeatures::market_blank`], else the feature was never written).
+    pub fn daily_closes(
+        &self,
+        market: MarketId,
+        feature_id: &str,
+    ) -> Option<(DailyPoint, Option<DailyPoint>)> {
+        let points = self.markets.get(market.code())?.daily.get(feature_id)?;
+        let point = |row: &Row| {
+            row.number().map(|value| DailyPoint {
+                ts_ns: row.ts_ns,
+                value,
+            })
+        };
+        let (last, before) = points.split_last()?;
+        Some((point(last)?, before.last().and_then(point)))
+    }
+
+    /// Whether a [`LakeFeatures::daily_closes`] point at `ts_ns` is stale at `now_ns` by the rule
+    /// `ui.market_context.v1` gives the same feature (`age_verdict`, with the KST dates the
+    /// collector judged closed): `(stale, stale_rule, stale_after_minutes)` — the strip's daily
+    /// closes and the market page cannot disagree about one value.
+    pub fn daily_age(
+        &self,
+        market: MarketId,
+        feature_id: &str,
+        ts_ns: i64,
+        now_ns: i64,
+    ) -> (bool, &'static str, Option<i64>) {
+        let empty = BTreeSet::new();
+        let closed = self
+            .markets
+            .get(market.code())
+            .map_or(&empty, |read| &read.closed);
+        let (stale, _, rule, minutes) = age_verdict(market, feature_id, ts_ns, now_ns, closed);
+        (stale, rule, minutes)
+    }
+
+    /// Why `market` has nothing to read: a partition this reader could not read, or no partition
+    /// at all (never written, or not refreshed yet); `None` once some partition was read cleanly.
+    pub fn market_blank(&self, market: MarketId) -> Option<String> {
+        let empty = MarketRead::default();
+        let read = self.markets.get(market.code()).unwrap_or(&empty);
+        if !read.problems.is_empty() {
+            Some(format!(
+                "lake 구획을 읽지 못함 — {}",
+                read.problems.join(" · ")
+            ))
+        } else if read.partitions == 0 {
+            Some(format!(
+                "lake 에 {} 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음",
+                market.code()
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// `market`'s `source.files` entry, as `ui.market_context.v1` lists it.
+    pub fn lake_file(&self, market: MarketId) -> SourceFile {
+        let empty = MarketRead::default();
+        source_file(market, self.markets.get(market.code()).unwrap_or(&empty))
     }
 }
 
@@ -528,15 +640,17 @@ fn market_block(market: MarketId, read: &MarketRead, now_ns: i64) -> Value {
     for (feature_id, row) in &read.latest {
         let (stale, market_closed, rule, minutes) =
             age_verdict(market, feature_id, row.ts_ns, now_ns, &read.closed);
-        if counts_for_health(feature_id) {
-            health_count += 1;
-            stale_count += usize::from(stale);
-        }
-        as_of_ns = Some(as_of_ns.map_or(row.available_at_ns, |at| at.max(row.available_at_ns)));
-        if let Some(slot) = LATEST_OMITTED
+        let left_out = LATEST_OMITTED
             .iter()
-            .position(|(prefix, _)| feature_id.starts_with(prefix))
-        {
+            .position(|(prefix, ..)| feature_id.starts_with(prefix));
+        if left_out.is_none_or(|slot| LATEST_OMITTED[slot].2) {
+            if counts_for_health(feature_id) {
+                health_count += 1;
+                stale_count += usize::from(stale);
+            }
+            as_of_ns = Some(as_of_ns.map_or(row.available_at_ns, |at| at.max(row.available_at_ns)));
+        }
+        if let Some(slot) = left_out {
             omitted[slot] += 1;
             continue;
         }
@@ -606,7 +720,7 @@ fn market_block(market: MarketId, read: &MarketRead, now_ns: i64) -> Value {
             .iter()
             .zip(omitted)
             .filter(|(_, count)| *count > 0)
-            .map(|((prefix, reason), count)| json!({ "prefix": prefix, "count": count, "reason": reason }))
+            .map(|((prefix, reason, _), count)| json!({ "prefix": prefix, "count": count, "reason": reason }))
             .collect::<Vec<_>>(),
         "series": Value::Object(series),
     })

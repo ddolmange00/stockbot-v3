@@ -46,7 +46,7 @@ pub trait Machine: Clone + core::fmt::Debug + PartialEq + Eq {
     /// The name a table document gives (`zone.resist`, `pm`, `exit` …).
     const ID: &'static str;
     /// The state type.
-    type State: Copy + Eq + Ord + core::fmt::Debug;
+    type State: Copy + Eq + Ord + core::fmt::Debug + 'static;
     /// Every state, with its table spelling.
     fn states() -> &'static [(&'static str, Self::State)];
 }

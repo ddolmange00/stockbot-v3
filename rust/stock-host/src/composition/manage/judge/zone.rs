@@ -1,5 +1,5 @@
 //! The zone machine on a held playbook lot's bar (preservation map B.2 `zone_step` /
-//! `zone_decide`, design appendix A, TRADING-PIPELINE §12-1): stage 1 of the bar — four
+//! `zone_decide`, design appendix A, TRADING-PIPELINE §12-1): stage 1 of the bar — three
 //! sub-machines over the lot's zone memory, decided and acted on before the core invalidation,
 //! the exit and the pm machines read what they moved (stage 2, `bar.rs`; lead 10-14: a breakout's
 //! new X and its withdrawn legs are what they read, as the tag's zone step ran first).
@@ -8,24 +8,23 @@
 //!
 //! 1. The memory, created on the first bar with X and H (the scenario's revision, the cushion
 //!    `X − H`); a lot with neither has no zone machine.
-//! 2. `zone.tp`, `zone.resist` and `zone.support` on the bar-start memory — the resistance side's
+//! 2. `zone.resist` and `zone.support` on the bar-start memory — the resistance side's
 //!    breakout or rejection excludes the retest, a retest a new watch (row conditions, lead 10-14
 //!    Q2). A row left undecided holds under its cause; a broken band waiting for its retest
 //!    notes `ZONE_RETEST:M1_LANE_EMPTY` while the M1 lane is empty (CODEMAP A11).
 //! 3. Their moves and effects, in the tag's order — the memory (a watch takes the band, the
-//!    touch, a breakout's X', the broken band and the add it asks, a rejection's take-profit
-//!    waiting), the scenario's revision (`scenario` s5 / s6 on the revision compose derives from
+//!    touch, a breakout's X', the broken band and the add it asks), the scenario's revision (`scenario` s5 / s6 on the revision compose derives from
 //!    the row: its `SCENARIO_REVISION` link), the event's record (the band's numbers and the
-//!    row's emits), the legs a breakout withdraws (`LEGS_WITHDRAWN_ON_ZONE_BREAKOUT`). A weak
-//!    rejection (r5) is recorded once stage 2 priced the variant's raises its record compares
-//!    (lead 10-14 measurement: subsumed, under the stop). A take-profit given up (t3) is
-//!    recorded. The M15 bar judged moves on.
+//!    row's emits), the legs a breakout withdraws (`LEGS_WITHDRAWN_ON_ZONE_BREAKOUT`). A
+//!    rejection (r3) is recorded and weakens the scenario only (FLOW-1018 §1-7(g): no sell, no
+//!    raise — zone.tp and the weak rejection's M15 trail are retired). The M15 bar judged moves
+//!    on.
 //! 4. `zone.add` on the moved memory: a pending add is asked while no add was taken since and
 //!    the close stays over the support (a2b, a2r), else dropped (a1) — the event's add is asked
 //!    on its own bar, as the tag's post-processing did.
 //!
-//! Compose takes the zone's sell (r3, t2: the tag's early exit), raise (r1 `h_prime`, r5 the M15
-//! trail) and add with the other machines' (`bar.rs`).
+//! Compose takes the zone's raise (r1 `h_prime`) and add with the other machines' (`bar.rs`); the
+//! zone sells nothing.
 //!
 //! # D3 — the holding revision's legs (`STRATEGY.md` §7-3 "새 E·새 다리", lead 10-14)
 //!
@@ -52,7 +51,6 @@ use stock_features::DecisionPrice;
 use stock_judge::columns::input_missing;
 use stock_judge::machines::{
     ExitState, Scenario, ZoneAddState, ZoneResist, ZoneResistState, ZoneSupport, ZoneSupportState,
-    ZoneTp, ZoneTpState,
 };
 use stock_judge::{
     ComposeOrder, Decision as RowDecision, Decisions, Machine, MachineDecisions, Outcome,
@@ -70,8 +68,6 @@ use stock_strategy::policy_params::PPM;
 use stock_strategy::swing_ladder::{LadderRefusal, SetupLadderInput, plan_setup_ladder};
 
 use stock_data::bar::Bar;
-use stock_data::structure::SwingKind;
-use stock_data::structure::market_structure::fractal_pivots;
 use stock_domain::arrow_schema::Timeframe;
 
 use super::super::{
@@ -85,7 +81,6 @@ use super::bar::{BarFacts, lanes};
 use super::lot::LotCtx;
 use super::memory::{
     exit_state, scenario_state, zone_add_state, zone_resist_state, zone_support_state,
-    zone_tp_state,
 };
 use super::pyramid::instrument_cap_ppm;
 use super::{Judged, decide_lot, hold_unjudged, lanes_unread, lot_sources, matrix};
@@ -103,20 +98,8 @@ pub(super) struct ZoneRead<'a> {
 
 /// What stage 1 leaves the bar.
 pub(super) struct ZoneStage {
-    /// The four sub-machines' decisions: compose ranks their sell, raise and add.
+    /// The three sub-machines' decisions: compose ranks their raise and add.
     pub(super) machines: Vec<MachineDecisions>,
-    /// A weak rejection (r5) whose revision and record wait for stage 2's variant raises.
-    pub(super) weak: Option<WeakReject>,
-}
-
-/// A weak rejection's revision and record, written by [`finish_weak`].
-pub(super) struct WeakReject {
-    /// Its band.
-    band: ZoneBand,
-    /// Its row's emits.
-    emits: Vec<String>,
-    /// The zone's take-profit waiting before the bar (the record's `zone_take_profit`).
-    take_profit_before: bool,
 }
 
 /// The emits the band's numbers cover ([`zone_notes`]).
@@ -134,12 +117,8 @@ const BAND_NOTES: [&str; 6] = [
 pub(in crate::composition::manage) struct ZoneLanes {
     /// The latest completed M15 bar's end.
     pub(super) m15_end: Option<i64>,
-    /// The latest confirmed M15 swing low since the fill (`fractal_pivots`; r5's trail).
-    pub(super) trail: Option<Price>,
     /// The latest M5 close of the M1 lane (`roll_minutes`; the breakout's record).
     pub(super) m5_close: Option<Price>,
-    /// A sell of the lot's account and instrument works (`Work::sell_working`).
-    pub(super) sell_working: bool,
     /// The package's `X` buffer in bp (the breakout's `X'`).
     pub(super) buffer_bps: Option<u32>,
 }
@@ -230,20 +209,9 @@ pub(super) fn zone_stage(
     }
     let gates = (instrument, account);
 
-    // 2. The take-profit, the resistance and the support on the bar-start memory.
-    let tp_before = zone_tp_state(lot);
+    // 2. The resistance and the support on the bar-start memory.
     let resist_before = zone_resist_state(lot);
     let support_before = zone_support_state(lot);
-    let (tp, _) = decide(
-        work,
-        lot,
-        package,
-        input,
-        facts,
-        price,
-        gates,
-        (&set.zone_tp, tp_before, now),
-    )?;
     let (resist, resist_judged) = decide(
         work,
         lot,
@@ -264,7 +232,6 @@ pub(super) fn zone_stage(
         gates,
         (&set.zone_support, support_before, now),
     )?;
-    hold_unjudged(work, lot, Cause::Lattice, &tp);
     hold_unjudged(work, lot, Cause::Lattice, &resist);
     hold_unjudged(work, lot, Cause::Lattice, &support);
     // CODEMAP A11: a broken band waits for its retest on M5 rolled from the M1 lane — an empty
@@ -274,20 +241,17 @@ pub(super) fn zone_stage(
         let unread = support_judged
             .atoms
             .causes("m5_reclaim_band", 0)
-            .iter()
-            .any(|cause| *cause == empty);
+            .contains(&empty);
         note_unjudged(lot, "ZONE_RETEST", unread, now);
     }
 
     // 3. The moves and their effects.
     let resist_res1 = res1_band(&resist_judged);
-    let mut weak = None;
     if let Outcome::Decided(decision) = &resist.chain {
-        weak = act(
+        act(
             work,
             lot,
             facts,
-            price,
             (judge, account),
             zread,
             Acted {
@@ -303,7 +267,6 @@ pub(super) fn zone_stage(
             work,
             lot,
             facts,
-            price,
             (judge, account),
             zread,
             Acted {
@@ -322,31 +285,6 @@ pub(super) fn zone_stage(
     if let (Some(end), Some(zone)) = (facts.zone.m15_end, lot.memory.zone.as_mut()) {
         zone.last_m15_end_ns = Some(zone.last_m15_end_ns.map_or(end, |last| last.max(end)));
     }
-    if let Outcome::Decided(decision) = &tp.chain {
-        for action in &decision.actions {
-            match action.verb {
-                Verb::Record => work.output(ManageOutput::Recorded {
-                    position_id: lot.position_id.clone(),
-                    cause: Cause::ZoneRejectTakeProfit,
-                    code: action.args.first().cloned().unwrap_or_default(),
-                    detail: Some(format!(
-                        "the close {} at or under the average {}",
-                        price.price.raw(),
-                        lot.state.avg_price().raw()
-                    )),
-                    intent_id: None,
-                }),
-                Verb::SellDiscretionary => {}
-                other => return Err(not_acted(ZoneTp::ID, &decision.row, other)),
-            }
-        }
-        if decision.next == ZoneTpState::None
-            && let Some(zone) = lot.memory.zone.as_mut()
-        {
-            zone.take_profit = false;
-        }
-    }
-
     // 4. The add on the moved memory.
     let add_before = zone_add_state(lot);
     let (add, _) = decide(
@@ -368,12 +306,10 @@ pub(super) fn zone_stage(
     }
     Ok(Some(ZoneStage {
         machines: vec![
-            MachineDecisions::of(&tp, tp_before),
             MachineDecisions::of(&resist, resist_before),
             MachineDecisions::of(&support, support_before),
             MachineDecisions::of(&add, add_before),
         ],
-        weak,
     }))
 }
 
@@ -406,17 +342,16 @@ struct Acted<'d, M: Machine> {
 }
 
 /// Acts on one zone row (module doc, step 3): the memory, the scenario's revision, the record,
-/// the legs withdrawn — a weak rejection's revision and record left to [`finish_weak`].
+/// the legs withdrawn.
 #[allow(clippy::too_many_lines)]
 fn act<M: Machine>(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
     facts: &BarFacts,
-    price: DecisionPrice,
     (judge, account): (&Judge, &AccountGates),
     zread: ZoneRead<'_>,
     acted: Acted<'_, M>,
-) -> Result<Option<WeakReject>, ManageError> {
+) -> Result<(), ManageError> {
     let decision = acted.decision;
     let reference = RowRef {
         machine: acted.machine.to_owned(),
@@ -424,7 +359,7 @@ fn act<M: Machine>(
     };
     let revision = judge_revision(&work.judgment.set().compose, &reference, acted.moved);
     let Some(zone) = lot.memory.zone.clone() else {
-        return Ok(None);
+        return Ok(());
     };
     let mut next = zone.clone();
     let emits: Vec<String> = decision
@@ -509,7 +444,6 @@ fn act<M: Machine>(
                     next.last.clone_from(&band);
                 }
             }
-            (Verb::Set, Some("zone.tp")) => next.take_profit = true,
             (Verb::Record, Some(code)) => {
                 if code == ZONE_REJECT_BEFORE_START {
                     next.noted = Some(ZONE_REJECT_BEFORE_START.to_owned());
@@ -519,23 +453,12 @@ fn act<M: Machine>(
                 })?);
             }
             (Verb::WithdrawLegs, Some(code)) => withdraw = Some(Cause::from_code(code)?),
-            (Verb::Emit | Verb::RaiseStop | Verb::SellDiscretionary | Verb::AskAdd, _) => {}
+            (Verb::Emit | Verb::RaiseStop | Verb::AskAdd, _) => {}
             (other, _) => return Err(not_acted(acted.machine, &decision.row, other)),
         }
     }
     if let Some(x) = x_prime {
         lot.memory.entry_structure_lo = Some(x);
-    }
-    let take_profit_before = zone.take_profit;
-    // A weak rejection (its trail raise, no take-profit): its revision and record wait.
-    if revision == Some(RevisionKind::Weaken) && emits.iter().any(|name| name == "zone_trail") {
-        lot.memory.zone = Some(next);
-        let band = band.ok_or(ManageError::Internal("a rejection without its band"))?;
-        return Ok(Some(WeakReject {
-            band,
-            emits,
-            take_profit_before,
-        }));
     }
     // The scenario's revision, then the record, then the legs.
     if let (Some(kind), Some(band)) = (revision, &band) {
@@ -572,11 +495,6 @@ fn act<M: Machine>(
             let value = match name.as_str() {
                 "zone_m5_close_over_hi" => next.m5_close_over_hi.map(i128::from),
                 "zone_strong" => Some(i128::from(strong)),
-                "zone_take_profit" => Some(i128::from(if strong {
-                    price.price.raw() > lot.state.avg_price().raw()
-                } else {
-                    take_profit_before
-                })),
                 other => {
                     return Err(ManageError::Judgment(format!(
                         "{reference}: `{other}` is no zone note"
@@ -602,7 +520,7 @@ fn act<M: Machine>(
         };
         withdraw_zone_legs(work, lot, &decision)?;
     }
-    Ok(None)
+    Ok(())
 }
 
 /// The revision a moved resistance row derives (compose's strengthen / weaken lists): only a
@@ -1002,73 +920,6 @@ pub(super) fn lay_revised(
     Ok(())
 }
 
-/// A weak rejection's revision and record (module doc, step 3): `variant` is the PM variant's
-/// own raise this bar (the highest of its decided raises, stage 2), `trail` the rejection's.
-pub(super) fn finish_weak(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    weak: WeakReject,
-    (trail, variant): (Option<Price>, Option<Price>),
-    (judge, account): (&Judge, &AccountGates),
-    zread: ZoneRead<'_>,
-) -> Result<(), ManageError> {
-    let Some(mut zone) = lot.memory.zone.clone() else {
-        return Ok(());
-    };
-    zone.revision_link = Some(revise(work, lot, &zone, RevisionKind::Weaken, &weak.band, zread)?.0);
-    lot.memory.zone = Some(zone.clone());
-    let mut notes = zone_notes(&zone, &weak.band, lot.memory.entry_structure_lo)?;
-    let stop = lot.state.stop();
-    for name in weak
-        .emits
-        .iter()
-        .filter(|name| !BAND_NOTES.contains(&name.as_str()))
-    {
-        // Lead 6e 2026-10-14: a weak rejection's raise at or under the PM variant's own proposal,
-        // or under the stop in force, moves nothing — recorded, so Shadow measures how often
-        // before any tighter rule (정민님 §2-1: no cut without a measurement).
-        let note = match name.as_str() {
-            "zone_strong" => Some(NumericObservation::new("zone_strong", 0, 0)),
-            "zone_take_profit" => Some(NumericObservation::new(
-                "zone_take_profit",
-                i128::from(weak.take_profit_before),
-                0,
-            )),
-            "zone_trail" => {
-                if let Some(level) = trail {
-                    notes.push(observation("zone_trail", level)?);
-                }
-                None
-            }
-            "zone_reject_raise_subsumed" => trail
-                .zip(variant)
-                .filter(|(level, held)| level.raw() <= held.raw())
-                .map(|_| NumericObservation::new("zone_reject_raise_subsumed", 1, 0)),
-            "zone_variant_stop" => {
-                if let (Some(level), Some(held)) = (trail, variant)
-                    && level.raw() <= held.raw()
-                {
-                    notes.push(observation("zone_variant_stop", held)?);
-                }
-                None
-            }
-            "zone_reject_raise_under_stop" => trail
-                .zip(stop)
-                .filter(|(level, stop)| level.raw() <= stop.raw())
-                .map(|_| NumericObservation::new("zone_reject_raise_under_stop", 1, 0)),
-            other => {
-                return Err(ManageError::Judgment(format!(
-                    "zone.resist: `{other}` is no zone note"
-                )));
-            }
-        };
-        if let Some(note) = note {
-            notes.push(note.map_err(tape_error)?);
-        }
-    }
-    zone_record(work, lot, (judge, account), zread, ZoneMark::Reject, notes)
-}
-
 /// A zone row's action the bar does not act on.
 fn not_acted(machine: &str, row: &str, verb: Verb) -> ManageError {
     ManageError::Judgment(format!(
@@ -1079,11 +930,8 @@ fn not_acted(machine: &str, row: &str, verb: Verb) -> ManageError {
 
 /// The breakout's `X' = max(X, ⌊band low × (1 − b)⌋)`: the broken resistance is the new support.
 fn x_prime_of(lot: &ManagedLot, lo: Price, facts: &BarFacts) -> Result<Price, ManageError> {
-    let buffer = i128::from(facts.zone.buffer_bps.unwrap_or(0));
-    let x_now = lot.memory.entry_structure_lo.map_or(i64::MIN, |x| x.raw());
-    let x_band = i64::try_from(i128::from(lo.raw()) * (10_000 - buffer) / 10_000)
-        .map_err(|_| ManageError::Internal("a zone line overflows"))?;
-    Ok(Price::new(x_now.max(x_band), lo.scale())?)
+    super::super::x_over_band(lot, lo, i64::from(facts.zone.buffer_bps.unwrap_or(0)))
+        .ok_or(ManageError::Internal("a zone line overflows"))
 }
 
 /// The numbers a zone event's record and revision carry (CODEMAP A5, the desk's "어느 존·근거"):
@@ -1252,32 +1100,18 @@ pub(super) fn same_band(a: &ZoneBand, b: &ZoneBand) -> bool {
     }
 }
 
-/// The bar's lanes the zone machine reads (`ZoneLanes`: the M15 bar's end, the M15 trail since
-/// `first`, the M1 lane's latest M5 close), at the lot's price `scale` as a decision at `now`
-/// may read them; the caller adds what is not a lane.
-pub(super) fn zone_lanes(
-    input: &BarView<'_>,
-    lot: &ManagedLot,
-    pivot_bars: usize,
-    first: i64,
-    scale: u8,
-    now: i64,
-) -> ZoneLanes {
+/// The bar's lanes the zone machine reads (`ZoneLanes`: the M15 bar's end, the M1 lane's latest
+/// M5 close), at the lot's price `scale` as a decision at `now` may read them; the caller adds
+/// what is not a lane.
+pub(super) fn zone_lanes(input: &BarView<'_>, lot: &ManagedLot, scale: u8, now: i64) -> ZoneLanes {
     let m15 = readable_bars(input.bars, lot.instrument(), Timeframe::M15, scale, now);
-    let bars: Vec<Bar> = m15.iter().map(|(bar, _)| *bar).collect();
-    let trail = fractal_pivots(&bars, pivot_bars)
-        .into_iter()
-        .rfind(|pivot| pivot.kind == SwingKind::Low && bars[pivot.idx].ts_ns() >= first)
-        .map(|pivot| pivot.price);
     let m1: Vec<Bar> = readable_bars(input.bars, lot.instrument(), Timeframe::M1, scale, now)
         .into_iter()
         .map(|(bar, _)| bar)
         .collect();
     ZoneLanes {
         m15_end: m15.last().map(|(_, end)| *end),
-        trail,
         m5_close: roll_minutes(&m1, 5).last().map(Bar::close),
-        sell_working: false,
         buffer_bps: None,
     }
 }

@@ -1,10 +1,14 @@
 """Regenerate the reference-data fixtures the stock-surface tests read — each file is
-written by the **producer itself** (`scripts/ops/data_jobs/*`) from fixture inputs,
-never by hand. No network: every provider call is a fixture payload in this file.
+written by the **producer itself** (`scripts/ops/data_jobs/*`, and for the score documents the
+Rust `stock-analysis scores`) from fixture inputs, never by hand. No network: every provider call
+is a fixture payload in this file.
 
-Run from the repository root with the project interpreter:
+Run from the repository root with the development interpreter (its ``stockcore`` must carry the
+analysis lake bindings — ``analysis_deep_put``, ``analysis_scores_all``) and a ``stock-analysis``
+binary built from this tree:
 
-    .venv/Scripts/python.exe rust/stock-host/tests/fixtures/refdata/gen_refdata.py
+    C:\\stock\\venv-dev\\Scripts\\python.exe rust/stock-host/tests/fixtures/refdata/gen_refdata.py \\
+        --stock-analysis <target>\\release\\stock-analysis.exe
 
 Writes:
 
@@ -12,14 +16,19 @@ Writes:
 * ``refdata/sources/KR_market.json``                — `investor_flow.py --market KR --phase close`
 * ``refdata/sources/investor_flow_KR_005930.json``  — same run + `--phase intraday`
 * ``refdata/sources/US_2026-09-02.json``            — `investor_flow.py --market US` (FINRA fixture text)
-* ``analysis/sources/company_analysis_scores/*.json`` — `analysis_scores.py` over the analysis fixtures
+* ``analysis/sources/company_analysis_scores/*.json`` — `stock-analysis scores --mode commit` (the score
+  job; the Python ``analysis_scores.py`` it replaced is retired) over the analysis fixtures stored in
+  the run's analysis lake, its clock pinned with ``--as-of-ns``, read back from ``analysis_scores``
+  (``analysis_lake.score_documents``). No stage-1 snapshot is in that lake, so each document is laid
+  alone (``read::deep_alone``) — the surface tests store these documents beside the same analyses.
 * ``atlas/sources/kr_sector_etf_holdings.json``      — `sector_etf_holdings.py --market KR`
 """
 from __future__ import annotations
 
+import argparse
 import io
 import json
-import shutil
+import subprocess
 import sys
 import tempfile
 import zipfile
@@ -32,7 +41,6 @@ REPO = HERE.parents[4]
 for path in (REPO / "python", REPO, REPO / "scripts" / "ops" / "data_jobs"):
     sys.path.insert(0, str(path))
 
-import analysis_scores  # noqa: E402
 import investor_flow  # noqa: E402
 import sector_etf_holdings  # noqa: E402
 import symbol_dictionary  # noqa: E402
@@ -40,6 +48,8 @@ import symbol_dictionary  # noqa: E402
 from stockbot.markets.kr.sources.kis_sector_master import MASTER_URLS  # noqa: E402
 from stockbot.markets.us.sources.finra_short import parse_regsho_daily_all  # noqa: E402
 from stockbot.markets.us.sources.kis_us_symbol_master import KisUsSymbolName  # noqa: E402
+from stockbot.shared import analysis_lake  # noqa: E402
+from stockbot.shared.paths import analysis_lake_dir  # noqa: E402
 
 OUT = HERE / "sources"
 _TAIL = {"KOSPI": 227, "KOSDAQ": 221}
@@ -139,13 +149,47 @@ FINRA = """Date|Symbol|ShortVolume|ShortExemptVolume|TotalVolume|Market
 """
 
 
-def _write(src: Path, dest: Path) -> None:
+def _write_text(text: str, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    doc = json.loads(src.read_text(encoding="utf-8"))
+    doc = json.loads(text)
     dest.write_text(json.dumps(doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
 
 
+def _write(src: Path, dest: Path) -> None:
+    _write_text(src.read_text(encoding="utf-8"), dest)
+
+
+#: The analysis fixtures the score documents are made of: (market, file stem).
+ANALYSES = (("KR", "KR_005930"), ("US", "US_NVDA"))
+
+
+def _scores(binary: Path, root: Path, now: datetime) -> None:
+    """The score documents of the analysis fixtures, as the score job writes them."""
+    lake = analysis_lake_dir(root / "observe")
+    for market, name in ANALYSES:
+        text = (FIXTURES / "analysis" / "sources" / "company_analysis" / f"{name}.json").read_text(encoding="utf-8")
+        report = analysis_lake.deep_put(lake, market, [text], writer="refdata_fixture")
+        assert not report.get("refused"), report
+    command = [
+        str(binary), "scores", "--markets", "KR,US", "--data-root", str(root), "--lake-root", str(lake),
+        "--mode", "commit", "--as-of-ns", str(int(now.timestamp()) * 1_000_000_000),
+    ]
+    proc = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    for market, name in ANALYSES:
+        symbol = name.split("_", 1)[1]
+        stored = analysis_lake.score_documents(lake, market)  # the run stored one per market
+        assert symbol in stored, (market, symbol, sorted(stored))
+        _write_text(stored[symbol], FIXTURES / "analysis" / "sources" / "company_analysis_scores" / f"{name}.json")
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
+    parser.add_argument("--stock-analysis", type=Path, required=True,
+                        help="a stock-analysis binary built from this tree (the score documents' producer)")
+    binary = parser.parse_args().stock_analysis
+    if not binary.is_file():
+        raise SystemExit(f"no stock-analysis binary at {binary}")
     OUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="refdata-gen-") as tmp:
         root = Path(tmp) / "data"
@@ -155,10 +199,6 @@ def main() -> None:
         (root / "state" / "us_universe_master.json").write_text(json.dumps({
             "schema_version": "us_universe_master.v1", "symbols": [{"symbol": "NVDA"}, {"symbol": "AAPL"}],
         }))
-        analyses = root / "observe" / "company_analysis"
-        analyses.mkdir(parents=True)
-        for name in ("KR_005930", "US_NVDA"):
-            shutil.copy(FIXTURES / "analysis" / "sources" / "company_analysis" / f"{name}.json", analyses)
 
         now = datetime(2026, 9, 2, 10, 0, tzinfo=UTC)  # 19:00 KST — the 2026-09-02 session is settled
         assert symbol_dictionary.main(
@@ -187,12 +227,7 @@ def main() -> None:
         ) == 0
         _write(root / "us" / "observe" / "finra_short_volume" / "US_2026-09-02.json", OUT / "US_2026-09-02.json")
 
-        assert analysis_scores.main(["--data-root", str(root)], now=now) == 0
-        for name in ("KR_005930", "US_NVDA"):
-            _write(
-                root / "observe" / "company_analysis_scores" / f"{name}.json",
-                FIXTURES / "analysis" / "sources" / "company_analysis_scores" / f"{name}.json",
-            )
+        _scores(binary, root, now)
 
         config = Path(tmp) / "kr_sector_etfs.json"
         config.write_text(json.dumps({"family": "fixture", "funds": [

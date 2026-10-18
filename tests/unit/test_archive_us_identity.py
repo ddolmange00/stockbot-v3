@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 from datetime import UTC, datetime
 
@@ -43,11 +44,12 @@ def test_a_day_is_archived_once_with_its_bytes_and_hashes(tmp_path):
     assert run(tmp_path, client(seen)) == 0
     folder = tmp_path / "archive" / "date=2026-10-07"  # 01:40 UTC 10-08 = 21:40 ET 10-07
     manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["schema"] == "us_identity_archive.v2"
     assert [s["name"] for s in manifest["sources"]] == [
         "nasdaqlisted.txt", "otherlisted.txt", "company_tickers.json", "us_universe_master.json",
     ]
     assert manifest["missing"] == ["us_etp_master.json: FileNotFoundError"], "a missing local doc is stated"
-    assert gzip.decompress((folder / "otherlisted.txt.gz").read_bytes()) == OTHER
+    assert gzip.decompress((folder / "company_tickers.json.gz").read_bytes()) == TICKERS
     # The SEC request carries the declared UA; the directory requests do not.
     assert [ua for url, ua in seen if "sec.gov" in url] == [UA]
     assert all(ua != UA for url, ua in seen if "nasdaqtrader" in url)
@@ -58,9 +60,78 @@ def test_a_day_is_archived_once_with_its_bytes_and_hashes(tmp_path):
     assert again == [] and (folder / "manifest.json").read_bytes() == before
 
 
+def test_the_directory_files_are_one_latest_copy_and_the_day_keeps_their_metadata(tmp_path):
+    assert run(tmp_path, client([])) == 0
+    archive = tmp_path / "archive"
+    folder = archive / "date=2026-10-07"
+    # The day folder holds no nasdaqtrader bytes, only what we observed of them.
+    assert not (folder / "nasdaqlisted.txt.gz").exists() and not (folder / "otherlisted.txt.gz").exists()
+    day = {s["name"]: s for s in json.loads((folder / "manifest.json").read_text(encoding="utf-8"))["sources"]}
+    assert day["otherlisted.txt"] == {
+        "name": "otherlisted.txt", "url": "https://www.nasdaqtrader.com/dynamic/symdir/otherlisted.txt",
+        "received_at_ns": day["otherlisted.txt"]["received_at_ns"], "bytes": len(OTHER),
+        "sha256": hashlib.sha256(OTHER).hexdigest(), "symbols": 1, "kept": "LATEST_ONLY",
+    }
+    assert "kept" not in day["company_tickers.json"]
+    latest = archive / "nasdaqtrader"
+    kept = json.loads((latest / "manifest.json").read_text(encoding="utf-8"))
+    assert (kept["schema"], kept["date_et"]) == ("nasdaqtrader_latest.v1", "2026-10-07")
+    files = {f["name"]: f for f in kept["files"]}
+    assert set(files) == {"nasdaqlisted.txt", "otherlisted.txt"}
+    for name, body in (("nasdaqlisted.txt", NASDAQ), ("otherlisted.txt", OTHER)):
+        raw = (latest / f"{name}.gz").read_bytes()
+        assert gzip.decompress(raw) == body, "unaltered bytes"
+        assert raw == gzip.compress(body, mtime=0)
+        assert {k: files[name][k] for k in ("bytes", "sha256", "symbols")} == {
+            k: day[name][k] for k in ("bytes", "sha256", "symbols")
+        }
+    # The next day replaces the copy: still one, now of 10-08; the 10-07 folder is untouched.
+    before = (folder / "manifest.json").read_bytes()
+    assert run(tmp_path, client([]), when=datetime(2026, 10, 9, 1, 40, tzinfo=UTC)) == 0
+    assert json.loads((latest / "manifest.json").read_text(encoding="utf-8"))["date_et"] == "2026-10-08"
+    assert sorted(p.name for p in archive.iterdir() if p.name != "data_jobs") == [
+        "date=2026-10-07", "date=2026-10-08", "nasdaqtrader",
+    ], "no .tmp / .old beside the copy"
+    assert (folder / "manifest.json").read_bytes() == before
+
+
+def test_a_failed_swap_keeps_the_previous_copy_and_writes_no_day(tmp_path, monkeypatch):
+    assert run(tmp_path, client([])) == 0
+    latest = tmp_path / "archive" / "nasdaqtrader"
+    kept = (latest / "manifest.json").read_bytes()
+    real = job.os.replace
+
+    def refuse_new_copy(src, dst):
+        if str(src).endswith("nasdaqtrader.tmp"):
+            raise PermissionError("fixture: the new copy cannot go in")
+        return real(src, dst)
+
+    monkeypatch.setattr(job.os, "replace", refuse_new_copy)
+    assert run(tmp_path, client([]), when=datetime(2026, 10, 9, 1, 40, tzinfo=UTC)) == 3
+    assert (latest / "manifest.json").read_bytes() == kept, "the old copy came back"
+    assert not (tmp_path / "archive" / "date=2026-10-08").exists(), "no day without its copy"
+    assert not (tmp_path / "archive" / "nasdaqtrader.tmp").exists()
+    assert not (tmp_path / "archive" / "nasdaqtrader.old").exists()
+    monkeypatch.undo()
+    # A run that died with the old copy aside: the next run puts it back before anything else.
+    latest.rename(tmp_path / "archive" / "nasdaqtrader.old")
+    monkeypatch.setattr(job.os, "replace", refuse_new_copy)
+    assert run(tmp_path, client([]), when=datetime(2026, 10, 9, 1, 40, tzinfo=UTC)) == 3
+    assert (latest / "manifest.json").read_bytes() == kept
+    monkeypatch.undo()
+    assert run(tmp_path, client([]), when=datetime(2026, 10, 9, 1, 40, tzinfo=UTC)) == 0
+    assert json.loads((latest / "manifest.json").read_text(encoding="utf-8"))["date_et"] == "2026-10-08"
+
+
+def test_symbol_lines_count_as_p4_reads_them():
+    body = b"Symbol|Security Name\r\nAAPL|Apple\r\n|blank\r\nBRK.B|Berkshire\r\nFile Creation Time: 1007202621:00|||\r\n"
+    assert job._symbol_lines(body) == 2
+
+
 def test_a_cut_source_writes_nothing(tmp_path):
     assert run(tmp_path, client([], cut=True)) == 2
     assert not list((tmp_path / "archive").glob("date=*")), "no day folder (only the run lock)"
+    assert not list((tmp_path / "archive").glob("nasdaqtrader*")), "no directory copy"
 
 
 def test_the_ua_comes_from_the_environment_and_the_env_file_overrides_it(tmp_path):

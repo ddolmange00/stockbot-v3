@@ -452,7 +452,7 @@ pub fn pnl_sample(snapshot: &StoredSnapshot) -> Option<(String, Value)> {
 pub struct UsdKrw {
     /// The rate.
     pub rate: PyDec,
-    /// `market_time_utc`, when Yahoo gave one.
+    /// The source's as-of instant (RFC 3339 UTC), when it gave one.
     pub as_of: Option<String>,
 }
 
@@ -989,8 +989,9 @@ pub fn capital_flow_row(event: &Value, existing: &[Value]) -> Option<(String, Va
 /// runs `build_horizon_decision_scores(analysis)` itself. This port reads the
 /// stored result of that same function for that same analysis — the
 /// `company_analysis_scores.v1` document in the lake's `analysis_scores.v1`
-/// (`data_jobs/analysis_scores.py`, called with `decision_cutoff =
-/// pit_cutoff`, which leaves every score unchanged) — and uses it only when
+/// (the score job `stock-analysis scores`, `score_formulas::horizon` with
+/// `decision_cutoff = pit_cutoff`, which leaves every score unchanged) — and
+/// uses it only when
 /// its `analysis.analysis_id` is the current analysis's. A score document that
 /// lags its analysis gives no current score this cycle (nothing is frozen
 /// from a stale one); the next cycle after the score job runs does.

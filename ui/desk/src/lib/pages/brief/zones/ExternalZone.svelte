@@ -2,7 +2,7 @@
   /**
    * J 외부·야간 컨텍스트 — ui.briefing.v1 `external`(서버 `authority` = 연구 전용 → 이름 옆 관측 표지). 네 구획마다 상태 한 줄과 규모(행 수),
    * 면책 원문은 제목 옆 작은 표지의 툴팁. 행은 구획마다 목적형 한 줄(2026-09-27 대표님 "원시값 덤프 제거"):
-   * 토큰화 주식·GDR = 이름 · 원화 환산 가격 · 등락 · 원주 종가 대비 · 거래소 간 차, 토큰화 시장 = 이름 · 가격 · 24시간 등락,
+   * 토큰화 주식 = 이름 · 원화 환산 가격 · 등락 · 원주 종가 대비 · 거래소 간 차, 토큰화 시장 = 이름 · 가격 · 24시간 등락,
    * 외부 포지션 합의 = 이름 · 순 포지션 · 롱/숏 지갑 · 최근 순매매, 외부 컨텍스트 신호 = 이름 · 점수 · 판정 변화 · 품질.
    * 행의 원 키·값은 행 툴팁에만(숨기지 않음). 값은 생산자 값 그대로 — 만들지 않는다. 제품 AI 요약은 "AI 보조" 표기.
    */
@@ -87,11 +87,11 @@
     return [
       {
         key: 'night',
-        title: '토큰화 주식 · GDR',
+        title: '토큰화 주식',
         state: night.state,
-        size: `토큰화 ${n(night.tokenized)} · GDR ${n(night.gdr)}`,
+        size: `토큰화 ${n(night.tokenized)}`,
         note: night.source,
-        rows: night.tokenized === null && night.gdr === null ? null : [...(night.tokenized ?? []), ...(night.gdr ?? [])],
+        rows: night.tokenized,
       },
       {
         key: 'tokenized',
@@ -133,7 +133,7 @@
     {#snippet rowLine(key: Part['key'], r: Row)}
       {@const name = sv(r, 'display_name') ?? sv(r, 'name') ?? sv(r, 'symbol') ?? '—'}
       {#if key === 'night'}
-        {@const price = nv(r, 'perp_krw') ?? nv(r, 'gdr_krw')}
+        {@const price = nv(r, 'perp_krw')}
         {@const chg = nv(r, 'change_pct')}
         {@const close = nv(r, 'close_krw')}
         {@const diff = nv(r, 'cross_venue_diff_pct')}
@@ -169,7 +169,7 @@
       {/if}
     {/snippet}
     <TopicBody state={topic} topic="briefing">
-      {#snippet skeleton()}<div class="jbody"><SkKeyValues labels={['토큰화 주식 · GDR', '토큰화 시장', '외부 포지션 합의', '외부 컨텍스트 신호', 'AI 보조']} /></div>{/snippet}
+      {#snippet skeleton()}<div class="jbody"><SkKeyValues labels={['토큰화 주식', '토큰화 시장', '외부 포지션 합의', '외부 컨텍스트 신호', 'AI 보조']} /></div>{/snippet}
       {#snippet children(env)}
         {@const x = env.data.external}
         <!-- 골격과 값이 같은 칸 높이(다섯 줄) — 펼치기(누름)만 칸을 늘린다. -->

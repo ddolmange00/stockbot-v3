@@ -616,7 +616,7 @@
             {:else}
               {@render bodyState(cons.state, cons.state.env?.data.content ? null : (cons.state.env?.data.blank_reason ?? null), '컨센서스', () => consReq && cons.reload(consReq))}
             {/if}
-            <SectionValues slot={values.slot(mkt, symbol, 'earnings')} sectionId="earnings" market={mkt} liveTables={LIVE_TABLES.earnings ?? []} onretry={() => values.retry(mkt, symbol, 'earnings')} />
+            <SectionValues values={values.slot(mkt, symbol, 'earnings')} sectionId="earnings" market={mkt} liveTables={LIVE_TABLES.earnings ?? []} onretry={() => values.retry(mkt, symbol, 'earnings')} />
             {#if rep}<ReportLine report={rep} sectionId="earnings" market={mkt} tables={false} />{/if}
           </LazySection>
 
@@ -632,7 +632,7 @@
               <h3 class="sub">피오트로스키 9항목</h3>
               <PiotroskiBlock body={finBody} />
             {/if}
-            <SectionValues slot={values.slot(mkt, symbol, 'statements')} sectionId="statements" market={mkt} liveTables={LIVE_TABLES.statements ?? []} onretry={() => values.retry(mkt, symbol, 'statements')} />
+            <SectionValues values={values.slot(mkt, symbol, 'statements')} sectionId="statements" market={mkt} liveTables={LIVE_TABLES.statements ?? []} onretry={() => values.retry(mkt, symbol, 'statements')} />
             {#if rep}<ReportLine report={rep} sectionId="statements" market={mkt} tables={false} />{/if}
           </LazySection>
 
@@ -646,7 +646,7 @@
               </p>
             {/if}
             {#if consBody}<UsResearchBlock body={consBody} market={mkt} />{/if}
-            <SectionValues slot={values.slot(mkt, symbol, 'business')} sectionId="business" market={mkt} liveTables={LIVE_TABLES.business ?? []} onretry={() => values.retry(mkt, symbol, 'business')} />
+            <SectionValues values={values.slot(mkt, symbol, 'business')} sectionId="business" market={mkt} liveTables={LIVE_TABLES.business ?? []} onretry={() => values.retry(mkt, symbol, 'business')} />
             {#if rep}<ReportLine report={rep} sectionId="business" market={mkt} tables={false} />{/if}
           </LazySection>
 
@@ -657,7 +657,7 @@
             {:else}
               {@render bodyState(fin.state, fin.state.env?.data.content ? null : (fin.state.env?.data.blank_reason ?? null), '밸류에이션', () => finReq && fin.reload(finReq))}
             {/if}
-            <SectionValues slot={values.slot(mkt, symbol, 'valuation')} sectionId="valuation" market={mkt} liveTables={LIVE_TABLES.valuation ?? []} onretry={() => values.retry(mkt, symbol, 'valuation')} />
+            <SectionValues values={values.slot(mkt, symbol, 'valuation')} sectionId="valuation" market={mkt} liveTables={LIVE_TABLES.valuation ?? []} onretry={() => values.retry(mkt, symbol, 'valuation')} />
             {#if rep}<ReportLine report={rep} sectionId="valuation" market={mkt} tables={false} />{/if}
           </LazySection>
 
@@ -667,7 +667,7 @@
             {:else}
               {@render bodyState(flow.state, flow.state.env?.data.content ? null : (flow.state.env?.data.blank_reason ?? null), '지분 공시', () => flowReq && flow.reload(flowReq))}
             {/if}
-            <SectionValues slot={values.slot(mkt, symbol, 'shareholder')} sectionId="shareholder" market={mkt} liveTables={LIVE_TABLES.shareholder ?? []} onretry={() => values.retry(mkt, symbol, 'shareholder')} />
+            <SectionValues values={values.slot(mkt, symbol, 'shareholder')} sectionId="shareholder" market={mkt} liveTables={LIVE_TABLES.shareholder ?? []} onretry={() => values.retry(mkt, symbol, 'shareholder')} />
             <!-- 13F 기관 보유(위 절 값) 바로 아래 — 두 집계가 다르다는 한 문장으로 시작(§26.1). -->
             <FundHoldersBlock market={mkt} env={funds.state.env} error={funds.state.error} pending={funds.state.pending} since={funds.state.since} onretry={() => fundsReq && funds.reload(fundsReq)} />
             {#if rep}<ReportLine report={rep} sectionId="shareholder" market={mkt} tables={false} />{/if}
@@ -679,7 +679,7 @@
             {:else}
               {@render bodyState(flow.state, flow.state.env?.data.content ? null : (flow.state.env?.data.blank_reason ?? null), '희석 공시', () => flowReq && flow.reload(flowReq))}
             {/if}
-            <SectionValues slot={values.slot(mkt, symbol, 'dilution')} sectionId="dilution" market={mkt} liveTables={LIVE_TABLES.dilution ?? []} onretry={() => values.retry(mkt, symbol, 'dilution')} />
+            <SectionValues values={values.slot(mkt, symbol, 'dilution')} sectionId="dilution" market={mkt} liveTables={LIVE_TABLES.dilution ?? []} onretry={() => values.retry(mkt, symbol, 'dilution')} />
             {#if rep}<ReportLine report={rep} sectionId="dilution" market={mkt} tables={false} />{/if}
           </LazySection>
 
@@ -698,7 +698,7 @@
             {/if}
             <h3 class="sub">섹터 안 자리 · 상대강도</h3>
             <SectorPlace market={mkt} {symbol} />
-            <SectionValues slot={values.slot(mkt, symbol, 'market')} sectionId="market" market={mkt} liveTables={LIVE_TABLES.market ?? []} onretry={() => values.retry(mkt, symbol, 'market')} />
+            <SectionValues values={values.slot(mkt, symbol, 'market')} sectionId="market" market={mkt} liveTables={LIVE_TABLES.market ?? []} onretry={() => values.retry(mkt, symbol, 'market')} />
             {#if rep}<ReportLine report={rep} sectionId="market" market={mkt} tables={false} />{/if}
           </LazySection>
 
@@ -708,12 +708,12 @@
             {:else}
               {@render bodyState(cons.state, cons.state.env?.data.content ? null : (cons.state.env?.data.blank_reason ?? null), '일정', () => consReq && cons.reload(consReq))}
             {/if}
-            <SectionValues slot={values.slot(mkt, symbol, 'calendar')} sectionId="calendar" market={mkt} liveTables={LIVE_TABLES.calendar ?? []} onretry={() => values.retry(mkt, symbol, 'calendar')} />
+            <SectionValues values={values.slot(mkt, symbol, 'calendar')} sectionId="calendar" market={mkt} liveTables={LIVE_TABLES.calendar ?? []} onretry={() => values.retry(mkt, symbol, 'calendar')} />
             {#if rep}<ReportLine report={rep} sectionId="calendar" market={mkt} tables={false} />{/if}
           </LazySection>
 
           <LazySection id="risks" {onneed}>
-            <SectionValues slot={values.slot(mkt, symbol, 'risks')} sectionId="risks" market={mkt} liveTables={LIVE_TABLES.risks ?? []} onretry={() => values.retry(mkt, symbol, 'risks')} />
+            <SectionValues values={values.slot(mkt, symbol, 'risks')} sectionId="risks" market={mkt} liveTables={LIVE_TABLES.risks ?? []} onretry={() => values.retry(mkt, symbol, 'risks')} />
             {#if rep}<ReportLine report={rep} sectionId="risks" market={mkt} tables={false} />{/if}
           </LazySection>
 

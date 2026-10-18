@@ -166,10 +166,17 @@ pub fn latest_date(root: &Path, dataset: &str, market: &str) -> Result<Option<(S
     Ok(None)
 }
 
+/// A stage-1 snapshot's identity ([`stage1_key`]): its date and the committed generations of
+/// (universe, evaluations, periods).
+pub type Stage1Key = (String, (u64, u64, Option<u64>));
+
+/// Filed periods by instrument ([`periods_for`]).
+pub type PeriodsByInstrument = HashMap<String, Vec<PeriodRow>>;
+
 /// The identity of `market`'s newest stage-1 snapshot, read without decoding it: its date and the
 /// committed generations of (universe, evaluations, periods) — what [`Snapshot::generations`]
 /// holds once loaded (no evaluations = 0). `None` when stage 1 never committed one.
-pub fn stage1_key(root: &Path, market: &str) -> Result<Option<(String, (u64, u64, Option<u64>))>> {
+pub fn stage1_key(root: &Path, market: &str) -> Result<Option<Stage1Key>> {
     let Some((date, generation)) = latest_date(root, ANALYSIS_UNIVERSE_DATASET, market)? else {
         return Ok(None);
     };
@@ -207,7 +214,7 @@ pub fn periods_for(
     root: &Path,
     market: &str,
     instruments: Option<&[&str]>,
-) -> Result<Option<(u64, HashMap<String, Vec<PeriodRow>>)>> {
+) -> Result<Option<(u64, PeriodsByInstrument)>> {
     let Some((generation, batches)) = read_committed(
         root,
         crate::compute::PERIODS_DATASET,
@@ -375,6 +382,93 @@ impl Snapshot {
             evaluations,
             by_symbol,
             evals_by_symbol,
+            periods,
+            periods_by_symbol,
+        }))
+    }
+
+    /// The newest committed date of `market` as [`Snapshot::load`] reads it, holding only the
+    /// instruments `ids` name (an id or its ASCII upper case, as [`Snapshot::document`] looks one
+    /// up): their universe rows and their period rows, the period rows of no other instrument
+    /// decoded or checked, and the evaluations not read (their committed generation is taken from
+    /// `CURRENT`, so [`Snapshot::key_text`] is the full snapshot's). [`Snapshot::document`] of a
+    /// named instrument is the full snapshot's document — the same universe row, the same period
+    /// rows in the same order — but [`Snapshot::verdicts`], [`Snapshot::metric_evaluations`],
+    /// [`Snapshot::positions`] and [`Snapshot::len`] answer for the named instruments alone.
+    ///
+    /// For a caller that lays a few documents over a stage 1 a full [`Snapshot::load`] at the same
+    /// key already decoded and checked whole (the score request path,
+    /// [`crate::score_formulas::peers`]): the generation files are immutable and sha256-verified,
+    /// so the rows skipped here are the rows that passed then. Never kept in [`UniverseCache`].
+    ///
+    /// # Errors
+    ///
+    /// A partition could not be read, or a named instrument's period row does not decode.
+    pub fn load_for(root: &Path, market: &str, ids: &[String]) -> Result<Option<Snapshot>> {
+        let Some((date, _)) = latest_date(root, ANALYSIS_UNIVERSE_DATASET, market)? else {
+            return Ok(None);
+        };
+        let partition = format!("market={market}/date={date}");
+        let Some((ugen, universe)) = read_committed(root, ANALYSIS_UNIVERSE_DATASET, &partition)?
+        else {
+            return Ok(None);
+        };
+        let egen = {
+            let dir = layout::partition_dir(root, ANALYSIS_EVALUATIONS_DATASET, &partition)?;
+            layout::read_current(&dir)?.unwrap_or(0)
+        };
+        let named: HashSet<String> = ids
+            .iter()
+            .flat_map(|id| [id.clone(), id.to_ascii_uppercase()])
+            .collect();
+        let mut by_symbol = HashMap::new();
+        for (b, batch) in universe.iter().enumerate() {
+            let column_ids = column::<StringArray>(batch, "instrument_id")?;
+            for r in 0..batch.num_rows() {
+                let id = column_ids.value(r);
+                if named.contains(id) {
+                    by_symbol.insert(id.to_string(), (b, r));
+                }
+            }
+        }
+        let mut periods_by_symbol: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+        let committed = read_committed(
+            root,
+            crate::compute::PERIODS_DATASET,
+            &periods_partition(market),
+        )?;
+        let pgen = committed.as_ref().map(|(g, _)| *g);
+        let periods = match committed {
+            Some((_, batches)) => {
+                for (b, batch) in batches.iter().enumerate() {
+                    let column_ids = column::<StringArray>(batch, "instrument_id")?;
+                    for r in 0..batch.num_rows() {
+                        if !by_symbol.contains_key(column_ids.value(r)) {
+                            continue;
+                        }
+                        // Decoded and checked as `load` decodes every row; kept as a position.
+                        for row in period_rows(&batch.slice(r, 1))? {
+                            if by_symbol.contains_key(&row.instrument_id) {
+                                periods_by_symbol
+                                    .entry(row.instrument_id.clone())
+                                    .or_default()
+                                    .push((b, r));
+                            }
+                        }
+                    }
+                }
+                batches
+            }
+            None => Vec::new(),
+        };
+        Ok(Some(Snapshot {
+            market: market.to_string(),
+            date,
+            generations: (ugen, egen, pgen),
+            universe,
+            evaluations: Vec::new(),
+            by_symbol,
+            evals_by_symbol: HashMap::new(),
             periods,
             periods_by_symbol,
         }))
@@ -1192,6 +1286,34 @@ pub fn deep_alone(deep: &Map<String, Value>) -> Map<String, Value> {
     }
     out.insert("missing_capabilities".into(), Value::Array(missing));
     out
+}
+
+/// One stored deep analysis text laid over stage 1 as the desk shows it — the text the score batch
+/// ([`crate::score_formulas::batch`]) scores: [`merge_deep`] over the instrument's stage-1 document,
+/// [`deep_alone`] when stage 1 holds no row for it (or there is no stage 1, `snapshot` `None`), and
+/// the text itself when it is not a JSON object (the reader's contract check names that).
+///
+/// # Errors
+///
+/// Why there is no document: the instrument's stage-1 row could not be read (it is never laid as a
+/// document without valuation instead), or the merged document could not be serialised.
+pub fn lay_over(
+    snapshot: Option<&Snapshot>,
+    symbol: &str,
+    text: String,
+) -> std::result::Result<String, String> {
+    let Ok(doc) = crate::deep::parse(&text) else {
+        return Ok(text);
+    };
+    let layer = match snapshot.map(|s| s.document(symbol)).transpose() {
+        Ok(layer) => layer.flatten(),
+        Err(error) => return Err(format!("1단 분석 행을 읽지 못함 — {error}")),
+    };
+    let shown = match &layer {
+        Some(stage1) => merge_deep(&doc, stage1).0,
+        None => deep_alone(&doc),
+    };
+    serde_json::to_string(&shown).map_err(|error| format!("겹친 문서 직렬화 실패 — {error}"))
 }
 
 /// UTC ns of the regular close of `day` (KR 15:30 Seoul · US 16:00 New York).

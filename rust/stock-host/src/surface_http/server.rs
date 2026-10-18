@@ -35,6 +35,8 @@
 //! | `GET /api/v1/runtime/portfolio?market=KR\|US[&account=]` | `ui.runtime_portfolio.v1` (plan/UI.md §18), read on request; the market's Shadow account, or with `account=` that account (blank `422`, unknown `404`) |
 //! | `GET /api/v1/runtime/review?market=KR\|US[&account=]` | `ui.runtime_review.v1` (plan/UI.md §18), read on request (same `account=` rule) |
 //! | `GET /api/v1/runtime/measure?market=KR\|US[&account=]` | `ui.runtime_measure.v1` — the §16 goal measurements (weekly return against the 10–30 % band, the largest winners' share, R by week and axis, the locked recalibration cells, the capacity record; [`super::runtime::measure`]), read on request (same `account=` rule) |
+//! | `GET /api/v1/runtime/scenario-board?market=KR\|US` | `ui.scenario_board.v1` — every open scenario and open lot of the market's Shadow deployments in one read: E/X/H/target, mark and distance, entry state, wait label and expiry for a scenario; average, X, the stop in force, zone and ladder for a lot (DESK-1018 C7, [`super::runtime::scenario_board`]) |
+//! | `GET /api/v1/runtime/portfolio-risk?market=KR\|US[&account=]` | `ui.portfolio_risk.v1` — the account's holdings as one book: sector exposure, portfolio beta and beta-adjusted exposure, pairwise correlation, and today's P&L per fill (the brokers' 일간 손익), read on request (same `account=` rule; [`super::runtime::portfolio_risk`], DESK-1018 C3) |
 //! | `GET /api/v1/runtime/paper?market=KR\|US&account=` | `ui.runtime_paper.v1` — a paper (모의투자) account's venue status, broker cash, unknown orders, reconcile divergence and contest conditions, read on request (blank `422`, unknown `404`; [`super::runtime::paper`]) |
 //! | `GET /api/v1/runtime/venue-compare?market=KR\|US&account=` | `ui.runtime_venue_compare.v1` — the market's Shadow account beside the named paper account, read on request (same `account=` rule) |
 //! | `GET /api/v1/runtime/live-book?account=` | `ui.runtime_live_book.v1` — one declared live account's book: holdings by lot (each lot's economic book and whether a person acted on an auto lot) beside Toss's position, the live execd's orders and fills beside Toss's row of each order (status, filled, commission, tax), its unresolved reconcile rows, the backup stops and their outcomes, the runner's realized and unrealized P&L at the declared fee schedule; agreement per holding and order, never one side picked, read on request ([`super::runtime::live_book`]) |
@@ -171,6 +173,14 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/runtime/portfolio", get(runtime_portfolio))
         .route("/api/v1/runtime/review", get(runtime_review))
         .route("/api/v1/runtime/measure", get(runtime_measure))
+        .route(
+            "/api/v1/runtime/portfolio-risk",
+            get(runtime_portfolio_risk),
+        )
+        .route(
+            "/api/v1/runtime/scenario-board",
+            get(runtime_scenario_board),
+        )
         .route("/api/v1/runtime/paper", get(runtime_paper))
         .route("/api/v1/runtime/venue-compare", get(runtime_venue_compare))
         .route(
@@ -1249,6 +1259,42 @@ async fn runtime_review(
                 last(pairs, "account"),
                 now,
             )
+        },
+    )
+    .await
+}
+
+/// `ui.scenario_board.v1` ([`runtime::scenario_board`], DESK-1018 C7).
+async fn runtime_scenario_board(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    runtime_read(
+        state,
+        query,
+        headers,
+        runtime::scenario_board::SCENARIO_BOARD,
+        |config, names, pairs, now| {
+            runtime::scenario_board::read(config, names, last(pairs, "market"), now)
+        },
+    )
+    .await
+}
+
+/// `ui.portfolio_risk.v1` ([`runtime::portfolio_risk`], DESK-1018 C3).
+async fn runtime_portfolio_risk(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    runtime_read_with(
+        state,
+        query,
+        headers,
+        runtime::portfolio_risk::PORTFOLIO_RISK,
+        |store, pairs, now| {
+            runtime::portfolio_risk::read(store, last(pairs, "market"), last(pairs, "account"), now)
         },
     )
     .await

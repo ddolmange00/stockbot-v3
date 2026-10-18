@@ -16,57 +16,134 @@ use stock_judge::{
 };
 use stock_strategy::eval::{Column, ColumnInput};
 
-/// | atom | 0 V4 | 1 V4 | 2 V4 | 3 PULL | 4 V4 (no ⑥.5) |
-/// |---|---|---|---|---|---|
-/// | playbook_lot | F | F | F | T | F |
-/// | reverse_signal_fires | T | F | F | F | F |
-/// | structure_raise_ready | T | T | F | F | F |
-/// | breakeven_raise_ready | F | T | F | F | F |
-/// | pyramid_enabled | T | T | T | T | F |
-/// | sleeve_swing | T | T | T | T | T |
-/// | adds_lt_max | T | T | T | T | T |
-/// | stop_ge_avg | T | T | F | T | T |
-/// | new_high_close_and_mark, overheat_known, add_qty_ge_1, projected_stop_lt_mark | T | T | T | T | T |
-/// | d1_close / overheat_line (overheat_clear) | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 |
-/// | pb_risk_defined, pb_breakeven_armed | F | F | F | T | F |
-/// | pb_add_pullback_high_break, adds_lt_pb_max | F | F | F | T | F |
-/// | pullback_high_broken | — | — | — | T | — |
-/// | tick_rvol / rvol_min | — | — | — | 2 / 1 | — |
+/// | atom | 0 V4 | 1 V4 | 2 V4 | 3 PULL | 4 V4 (no ⑥.5) | 5 PULL | 6 PULL | 7 PULL | 8 PULL |
+/// |---|---|---|---|---|---|---|---|---|---|
+/// | playbook_lot | F | F | F | T | F | T | T | T | T |
+/// | reverse_signal_fires | T | F | F | F | F | F | F | F | F |
+/// | structure_raise_ready | T | T | F | F | F | F | F | F | F |
+/// | breakeven_raise_ready | F | T | F | F | F | F | F | F | F |
+/// | pyramid_enabled | T | T | T | T | F | F | F | F | T |
+/// | sleeve_swing | T | T | T | T | T | T | T | T | T |
+/// | adds_lt_max | T | T | T | T | T | T | T | T | T |
+/// | stop_ge_avg | T | T | F | T | T | F | F | F | T |
+/// | new_high_close_and_mark | T | T | T | T | T | T | T | T | T |
+/// | overheat_known | T | T | T | T | T | T | T | T | T |
+/// | add_qty_ge_1 | T | T | T | T | T | T | T | T | T |
+/// | projected_stop_lt_mark | T | T | T | T | T | T | T | T | T |
+/// | pb_risk_defined | F | F | F | T | F | T | T | T | T |
+/// | protected_zone_frozen | F | F | F | T | F | T | T | F | F |
+/// | m5_reclaim_protected | F | F | F | T | F | T | F | F | F |
+/// | zone_raise_gt_stop | F | F | F | T | F | T | T | F | F |
+/// | zone_raise_ge_true_be | F | F | F | T | F | F | F | F | F |
+/// | m5_reclaim_protected_failed | F | F | F | F | F | F | T | F | F |
+/// | pb_add_pullback_high_break | F | F | F | T | F | F | F | F | T |
+/// | pullback_high_broken | — | — | — | T | — | — | — | — | T |
+/// | adds_lt_pb_max | F | F | F | T | F | F | F | F | T |
+/// | tp1_guard_or_waived | F | F | F | T | F | F | F | T | F |
+/// | pullback_since_last_add_or_tp1 | F | F | F | T | F | F | F | F | T |
+/// | price_clear_of_upper_limit | F | F | F | T | F | F | F | F | T |
+/// | room_over_stop | F | F | F | T | F | F | F | F | T |
+/// | add_keeps_average_under_stop | F | F | F | T | F | F | F | F | T |
+/// | wide_up_bars_3 | F | F | F | F | F | F | F | F | F |
+/// | d1_close / overheat_line | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 | 120 / 110 | 100 / 110 |
+/// | trigger_close / protected_zone_hi | — | — | — | 105 / 102 | — | 103 / 101 | — / 101 | — | — |
+/// | tick_rvol / rvol_min | — | — | — | 2 / 1 | — | — | — | — | 2 / 1 |
 fn tick() -> (Vec<Subject<Pm>>, MatrixInput) {
-    let subjects = (0..5)
+    let subjects = (0..9)
         .map(|_| Subject {
             state: PmState::Live,
             event: Some("bar".to_owned()),
         })
         .collect();
-    let all = "TTTTT";
+    let all = "TTTTTTTTT";
     let columns = ColumnInput::new(
-        5,
+        9,
         [
-            ("playbook_lot", pattern("FFFTF")),
-            ("reverse_signal_fires", pattern("TFFFF")),
-            ("structure_raise_ready", pattern("TTFFF")),
-            ("breakeven_raise_ready", pattern("FTFFF")),
-            ("pyramid_enabled", pattern("TTTTF")),
+            ("playbook_lot", pattern("FFFTFTTTT")),
+            ("reverse_signal_fires", pattern("TFFFFFFFF")),
+            ("structure_raise_ready", pattern("TTFFFFFFF")),
+            ("breakeven_raise_ready", pattern("FTFFFFFFF")),
+            ("pyramid_enabled", pattern("TTTTFFFFT")),
             ("sleeve_swing", pattern(all)),
             ("adds_lt_max", pattern(all)),
-            ("stop_ge_avg", pattern("TTFTT")),
+            ("stop_ge_avg", pattern("TTFTTFFFT")),
             ("new_high_close_and_mark", pattern(all)),
             ("overheat_known", pattern(all)),
-            ("d1_close", Column::Number(vec![num(100); 5])),
-            ("overheat_line", Column::Number(vec![num(110); 5])),
             ("add_qty_ge_1", pattern(all)),
             ("projected_stop_lt_mark", pattern(all)),
-            ("pb_risk_defined", pattern("FFFTF")),
-            ("pb_breakeven_armed", pattern("FFFTF")),
-            ("pb_add_pullback_high_break", pattern("FFFTF")),
-            ("pullback_high_broken", pattern("---T-")),
-            ("adds_lt_pb_max", pattern("FFFTF")),
+            ("pb_risk_defined", pattern("FFFTFTTTT")),
+            ("protected_zone_frozen", pattern("FFFTFTTFF")),
+            ("m5_reclaim_protected", pattern("FFFTFTFFF")),
+            ("zone_raise_gt_stop", pattern("FFFTFTTFF")),
+            ("zone_raise_ge_true_be", pattern("FFFTFFFFF")),
+            ("m5_reclaim_protected_failed", pattern("FFFFFFTFF")),
+            ("pb_add_pullback_high_break", pattern("FFFTFFFFT")),
+            ("pullback_high_broken", pattern("---T----T")),
+            ("adds_lt_pb_max", pattern("FFFTFFFFT")),
+            ("tp1_guard_or_waived", pattern("FFFTFFFTF")),
+            ("pullback_since_last_add_or_tp1", pattern("FFFTFFFFT")),
+            ("price_clear_of_upper_limit", pattern("FFFTFFFFT")),
+            ("room_over_stop", pattern("FFFTFFFFT")),
+            ("add_keeps_average_under_stop", pattern("FFFTFFFFT")),
+            ("wide_up_bars_3", pattern("FFFFFFFFF")),
+            (
+                "d1_close",
+                Column::Number(vec![
+                    num(100),
+                    num(100),
+                    num(100),
+                    num(100),
+                    num(100),
+                    num(100),
+                    num(100),
+                    num(120),
+                    num(100),
+                ]),
+            ),
+            ("overheat_line", Column::Number(vec![num(110); 9])),
+            (
+                "trigger_close",
+                Column::Number(vec![
+                    None,
+                    None,
+                    None,
+                    num(105),
+                    None,
+                    num(103),
+                    None,
+                    None,
+                    None,
+                ]),
+            ),
+            (
+                "protected_zone_hi",
+                Column::Number(vec![
+                    None,
+                    None,
+                    None,
+                    num(102),
+                    None,
+                    num(101),
+                    num(101),
+                    None,
+                    None,
+                ]),
+            ),
             (
                 "tick_rvol",
-                Column::Number(vec![None, None, None, num(2), None]),
+                Column::Number(vec![
+                    None,
+                    None,
+                    None,
+                    num(2),
+                    None,
+                    None,
+                    None,
+                    None,
+                    num(2),
+                ]),
             ),
-            ("rvol_min", Column::Number(vec![num(1); 5])),
+            ("rvol_min", Column::Number(vec![num(1); 9])),
         ],
     )
     .expect("columns");
@@ -108,14 +185,32 @@ fn the_pm_table_follows_the_traced_subjects() {
         out[2].refusals,
         [("v4".to_owned(), "stop_below_average".to_owned())]
     );
-    // 3: a PM-PULL lot - break-even and the pullback-high add; the V4 rows do not apply, and
-    // nothing is recorded refused for them.
-    assert_eq!(independent_rows(&out[3]), ["b1", "b5_pull"]);
+    // 3: a PM-PULL lot - the support-confirmed true break-even (FLOW-1018 §1-6) and the
+    // pullback-high add with the pyramid guard held (FLOW-1018 §1-7: past TP1, a pullback since,
+    // not overheated, clear of the upper limit, room over the stop, the average kept under it);
+    // the V4 rows do not apply, and nothing is recorded refused for them.
+    assert_eq!(independent_rows(&out[3]), ["b1s_true", "b5_pull"]);
     assert!(out[3].refusals.is_empty());
     // 4: a V4 lot whose market does not pyramid, nothing else true: nothing (an ACCUMULATE lot
     //    is the bar scheduler's hold, not a pm row).
     assert!(independent_rows(&out[4]).is_empty());
     assert_eq!(chain_row(&out[4]), "default");
+    // 5: a PM-PULL lot whose support-confirmed level is under the average plus the round trip:
+    // the structural raise, never the true break-even (the two rows exclude each other).
+    assert_eq!(independent_rows(&out[5]), ["b1s_struct"]);
+    // 6: a PM-PULL lot whose protected zone's M5 reclaim was invalidated (FLOW-1018 §1-6): the
+    // retirement row alone - no support-confirmed raise.
+    assert_eq!(independent_rows(&out[6]), ["b1f"]);
+    // 7: a PM-PULL lot past TP1 whose D1 close 120 is over the overheat line 110 (FLOW-1018 §1-7
+    // G-8): the overheat tighten.
+    assert_eq!(independent_rows(&out[7]), ["b6_heat"]);
+    // 8: a PM-PULL lot whose pullback-high add fires before TP1 (the guard not set, FLOW-1018
+    // §1-7 pyramid guard 1): refused, and the refusal named.
+    assert!(independent_rows(&out[8]).is_empty());
+    assert_eq!(
+        out[8].refusals,
+        [("b5_pull".to_owned(), "pyramid_before_tp1".to_owned())]
+    );
 }
 
 fn price(raw: i64) -> Price {

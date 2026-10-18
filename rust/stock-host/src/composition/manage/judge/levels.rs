@@ -17,16 +17,14 @@ use super::lot::LotCtx;
 pub(super) fn level(name: &str, c: &LotCtx<'_>, row: &FeatureRow<'_>) -> Option<Price> {
     let scale = c.lot.state.avg_price().scale();
     match name {
-        // V4 stages 1 / 1': the average plus the round trip, rounded up; a playbook variant's:
-        // the average plus its cost in bp, rounded down (pm::raise).
-        "breakeven" => match c.bar.and_then(|bar| bar.playbook.as_ref()) {
-            Some(playbook) => {
-                let average = i128::from(c.lot.state.avg_price().raw());
-                let raw = average + average * i128::from(playbook.breakeven_cost_bps) / 10_000;
-                Price::new(i64::try_from(raw).ok()?, scale).ok()
-            }
-            None => breakeven_level(c.lot.state.avg_price(), c.v4()?.breakeven_cost).ok(),
-        },
+        // V4 stages 1 / 1': the average plus the round trip, rounded up. A playbook lot has no
+        // MFE break-even any more (FLOW-1018 §1-6): its raise is the support-confirmed one below.
+        "breakeven" => breakeven_level(c.lot.state.avg_price(), c.v4()?.breakeven_cost).ok(),
+        // FLOW-1018 §1-6: the support-confirmed raise ([`protected_zone_level`]).
+        "protected_zone_lo_less_cushion" => protected_zone_level(c),
+        // FLOW-1018 §1-7: the TP1 guard's line; the overheat tighten.
+        "tp1_guard_line" => tp1_guard_line(c.lot),
+        "overheat_tighten_level" => overheat_tighten_level(c),
         // V4 stage 2: the daily higher low less its cushion in D1 ATR.
         "hl_less_cushion" => {
             let facts = c.bar?.ladder.unwrap_or(EMPTY_LADDER_FACTS);
@@ -56,7 +54,6 @@ pub(super) fn level(name: &str, c: &LotCtx<'_>, row: &FeatureRow<'_>) -> Option<
             (h > 0).then(|| Price::new(h, x.scale()).ok()).flatten()
         }
         // A weak rejection's trail: the latest confirmed M15 swing low since the fill.
-        "m15_swing_low_since_fill" => c.bar?.zone.trail,
         // PB-BRK B2: the breakout band's floor `pivot − ⌈0.5 D1 ATR⌉ − (X − H)` (`invalid::brk_b2`),
         // frozen when B2 first holds; none at or under zero.
         "brk_b2_raise" => match c.invalid_raise_or_taken(Invalidation::BrkB2) {
@@ -92,6 +89,51 @@ pub(super) fn level(name: &str, c: &LotCtx<'_>, row: &FeatureRow<'_>) -> Option<
             .or_else(|| row.number("gap_midpoint")),
         _ => None,
     }
+}
+
+/// FLOW-1018 §1-6: the support-confirmed raise (`manage::protected_raise` — the zone breakout's
+/// `X′` over the protected zone's low less the entry's cushion, the package's `X` buffer); none
+/// without an open zone (`ProtectedZone::open`), a cushion, or at or under zero.
+pub(super) fn protected_zone_level(c: &LotCtx<'_>) -> Option<Price> {
+    let zone = c
+        .lot
+        .memory
+        .protected_zone
+        .as_ref()
+        .filter(|zone| zone.open())?;
+    let buffer = c
+        .package
+        .invalidation
+        .map_or(0, |policy| i64::from(policy.buffer_bps));
+    super::super::protected_raise(c.lot, zone, buffer)
+}
+
+/// FLOW-1018 §1-7: the TP1 guard's line, `TP1 − ⌈0.3·D⌉` (`playbook::tp1::split_line`) over the
+/// lot's TP1 and the D1 ATR frozen at entry; none before the lines are drawn.
+pub(super) fn tp1_guard_line(lot: &super::super::ManagedLot) -> Option<Price> {
+    let tp1 = lot.memory.tp.as_ref()?.tp1?;
+    let d = lot.memory.atr_at_entry?;
+    stock_strategy::playbook::tp1::split_line(tp1, d)
+}
+
+/// FLOW-1018 §1-7 (G-8, STRATEGY §7-1 step 3): the overheat tighten — the prior completed D1
+/// low or the last confirmed intraday low since the entry (`LadderFacts::intraday_low`, the
+/// ladder's intraday timeframe), the higher, less the entry's cushion; none without either low,
+/// a cushion, or at or under zero.
+pub(super) fn overheat_tighten_level(c: &LotCtx<'_>) -> Option<Price> {
+    let bar = c.bar?;
+    let scale = c.lot.state.avg_price().scale();
+    let lows = [
+        bar.prior_d1_low,
+        bar.ladder.and_then(|facts| facts.intraday_low),
+    ];
+    let base = lows
+        .into_iter()
+        .flatten()
+        .filter(|low| low.scale() == scale)
+        .max_by_key(|low| low.raw())?;
+    let level = base.raw().checked_sub(c.cushion()?)?;
+    (level > 0).then(|| Price::new(level, scale).ok()).flatten()
 }
 
 /// PB-BRK B2's raise (`invalid::brk_b2`): the breakout band's floor `pivot − ⌈ATR ×

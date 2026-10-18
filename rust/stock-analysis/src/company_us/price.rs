@@ -24,6 +24,7 @@
 //!     `CLOSED_REFERENCE`);
 //!   - between sessions: the last completed session's close — its D1 bar, else its last regular
 //!     M1 minute (CLOSE · `CLOSED`).
+//!
 //!   No intraday chart pins (decision 3). The section is STALE when the completed bars do not reach
 //!   the last completed session (the lake's D1 has not taken it yet).
 //! * **Technicals** = the Python chain (`compute_technicals` → `attach_price_levels` →
@@ -785,6 +786,9 @@ pub fn load(
     )
 }
 
+/// The lake's M1 reader [`sections`] asks: `minute(day, bounds)` → the print and its instant.
+pub type MinuteRead<'a> = dyn FnMut(i32, (i64, i64)) -> Result<Option<(f64, i64)>> + 'a;
+
 /// The price sections of `request` from its view bars `raw` (oldest first, not empty), the count
 /// of bars left out of them, the benchmark's closes and the lake's M1 reader `minute(day,
 /// bounds)` (module doc) — no I/O of its own.
@@ -793,7 +797,7 @@ pub fn sections(
     raw: &[DayBar],
     dropped: Option<usize>,
     bench: &BTreeMap<i32, f64>,
-    minute: &mut dyn FnMut(i32, (i64, i64)) -> Result<Option<(f64, i64)>>,
+    minute: &mut MinuteRead<'_>,
 ) -> PriceSections {
     let mut calendar = UsCalendar::default();
     let (gap_count, coverage) = integrity(&mut calendar, raw);

@@ -434,9 +434,9 @@ use super::lake_tail::{LakeTailSource, TailPin, TailTape};
 use super::liquidity_floor::{self, KrFloorReading};
 use super::manage::{
     AccountGates, CandidateMove, Cause, EntryOpening, ExecutionFact, ExtendedMark, FocusNote,
-    HoldEvidence, HoldReason, InstrumentGates, LotFreeze, LotSnapshot, ManageBatch, ManageError,
-    ManageGates, ManageOutput, ManageRuntime, ManageSnapshot, Mark, ProtectRequest, QuoteState,
-    ViState, ViUnknown, entry_atr, in_close_confirm_span, readable_bars,
+    HoldEvidence, HoldReason, InstrumentGates, LiveFrameRoom, LotFreeze, LotSnapshot, ManageBatch,
+    ManageError, ManageGates, ManageOutput, ManageRuntime, ManageSnapshot, Mark, ProtectRequest,
+    QuoteState, ViState, ViUnknown, entry_atr, in_close_confirm_span, readable_bars,
 };
 use super::plan::gate::{PLAN_GATE_DEFECT, entry_rejected, refused_this_session};
 use super::plan::{
@@ -445,8 +445,7 @@ use super::plan::{
     PlanInput, PlanMarket, PlanPolicy, SUPPORTS_NO_KEY_LEVELS, SUPPORTS_NONE_BELOW,
     SUPPORTS_UNREADABLE, SetupCapital, SizingContext, SkippedDraft, StarterBatch, StarterDraft,
     StarterInput, Statistic, UNCLASSIFIED_SECTOR, account_suffix, draft_decided_at,
-    entry_intent_id, is_suffixed_lot, judge_one, plan_together, plans_starter, starter_draft,
-    takes_starter,
+    entry_intent_id, judge_one, plan_together, plans_starter, starter_draft, takes_starter,
 };
 use super::regime_basis::{BasisRead, RegimeBasisBook, RegimeBasisTable};
 use super::regular_sessions::{KrX1Reading, RegularReadReport, RegularSessionBook, RvolBaseline};
@@ -6279,11 +6278,11 @@ impl Runner {
         let mut due_followups: BTreeSet<String> = BTreeSet::new();
         let mut turned_observing: BTreeSet<String> = BTreeSet::new();
 
-        // §9-5 g4l: the accounts whose frames wait this tick — their cancels too, from every
-        // management call of the tick (audit #3 MED-3), so a kill's reap on a full live link
-        // never refuses the tick.
-        let frames_held = self.frames_held(host)?;
-        self.manage.hold_frames(frames_held);
+        // §9-5 g4l (8th audit I1-A): the live link's room, which every management call of the
+        // tick takes its live frames from — sells, adds and cancels (audit #3 MED-3) — so no
+        // live frame past it refuses the tick, the Shadow and paper exits with it. Stated again
+        // where a frame management did not send was gathered (`state_live_room`).
+        self.state_live_room(host, &gathered)?;
 
         // ④ one read of every account, and the execution events.
         let mut reads = self.read_accounts(host, now)?;
@@ -6314,6 +6313,7 @@ impl Runner {
         // ④½ the capital actions of the held lots (LIVE-12), before any price of the
         // tick is judged against a stop; a lot book that moved is read again, so the
         // gates see the shares the lots now hold.
+        self.state_live_room(host, &gathered)?;
         if self.corporate_actions(host, &reads, at, &mut gathered, &mut report) {
             reads = self.read_accounts(host, now)?;
         }
@@ -6325,6 +6325,7 @@ impl Runner {
         )?;
 
         // ⑤ management of the lots already open, before any new risk.
+        self.state_live_room(host, &gathered)?;
         self.manage_step(host, &views, &reads, at, &mut gathered, &mut report)?;
         stage_mark(clock, &mut stage_from, &mut report, "tick.manage")?;
 
@@ -6421,6 +6422,7 @@ impl Runner {
         // is that lot's main entry — of that account's lot — not a new lot.
         let mut mains = BTreeSet::new();
         if decides {
+            self.state_live_room(host, &gathered)?;
             mains = self.starter_lots(host, &reads, &drafts, at, &mut gathered, &mut report)?;
         }
 
@@ -7996,6 +7998,9 @@ impl Runner {
                 continue;
             };
             let account = read.key.account_id().to_owned();
+            // §9-5 (8th audit I1-A): an earlier order may have placed an entry, a frame
+            // management did not send — its calls for this one take the room it left.
+            self.state_live_room(host, gathered)?;
             let expired = |command: &str, position_id: String| HumanResolution {
                 command_id: command.to_owned(),
                 position_id,
@@ -9497,12 +9502,19 @@ impl Runner {
         })
     }
 
-    /// [`Rooms`] at this tick: each link's outbox room less the frames
-    /// management and a person's entries `gathered` for it — a live account's
-    /// exits, entries and cancels travel the live link (their ids carry the
-    /// account's suffix, `plan::account_suffix`), every other frame the primary.
-    /// Without the live link every frame is the primary's
-    /// (`DurableExecution::link_of`).
+    /// [`Rooms`] at this point of the tick: each link's outbox room less the
+    /// frames the tick `gathered` for it so far — management's exits, adds and
+    /// cancels, a person's orders and the planner's entries. A live account's
+    /// frames travel the live link, every other frame the primary; without the
+    /// live link every frame is the primary's (`DurableExecution::link_of`).
+    ///
+    /// A frame's account is read off what it is, as `commit_tick` routes it
+    /// (8th audit I1-A): a plan's off its intent's account — a management
+    /// exit's or add's id (`pm:<lot>:<cause>:<ns>`) does not end in the
+    /// account's suffix (`plan::is_suffixed_lot`), so an id test missed every
+    /// one of them and left the live room over-stated — and a cancel's off the
+    /// lot that holds its order. A cancel whose lot is not found is counted on
+    /// both links: room is never over-stated.
     fn rooms(&self, host: &HostService, gathered: &Gathered) -> Result<Rooms> {
         let live_accounts: BTreeSet<String> = if host.live_link_enabled() {
             self.accounts
@@ -9513,27 +9525,30 @@ impl Runner {
         } else {
             BTreeSet::new()
         };
-        let on_live = |intent: &str| {
-            live_accounts
-                .iter()
-                .any(|account| is_suffixed_lot(intent, account))
-        };
-        // Management's plans and a person's entries placed before the planner (§9-3).
-        let live_frames = gathered
+        let plans_live = gathered
             .exits
             .iter()
             .chain(&gathered.entries)
             .filter(|plan| {
                 plan.intents
                     .first()
-                    .is_some_and(|intent| on_live(intent.intent_id().as_str()))
+                    .is_some_and(|intent| live_accounts.contains(intent.account().account_id()))
             })
-            .count()
-            + gathered
-                .cancels
-                .iter()
-                .filter(|cancel| on_live(&cancel.intent_id))
-                .count();
+            .count();
+        // A cancel's account: the lot that holds its order (`Some(true)` = a live one).
+        let cancel_live = |cancel: &CancelRequest| {
+            self.lot_of_intent(&cancel.intent_id)
+                .and_then(|position| self.manage.lot(&position))
+                .map(|lot| live_accounts.contains(lot.account().account_id()))
+        };
+        let (mut cancels_live, mut cancels_unknown) = (0_usize, 0_usize);
+        for cancel in &gathered.cancels {
+            match cancel_live(cancel) {
+                Some(true) => cancels_live += 1,
+                Some(false) => {}
+                None => cancels_unknown += 1,
+            }
+        }
         let frames = gathered.exits.len() + gathered.entries.len() + gathered.cancels.len();
         let left = |free: u64, used: usize| -> Result<usize> {
             let used =
@@ -9541,9 +9556,9 @@ impl Runner {
             usize::try_from(free.saturating_sub(used))
                 .map_err(|_| HostError::Contract("the outbox room overflows"))
         };
-        let primary = left(host.outbox_room()?, frames - live_frames)?;
+        let primary = left(host.outbox_room()?, frames - plans_live - cancels_live)?;
         let live = match host.live_outbox_room()? {
-            Some(free) => left(free, live_frames)?,
+            Some(free) => left(free, plans_live + cancels_live + cancels_unknown)?,
             None => 0,
         };
         Ok(Rooms {
@@ -9551,6 +9566,37 @@ impl Runner {
             live,
             live_accounts,
         })
+    }
+
+    /// Management's live frame budget at this point of the tick (§9-5, gate
+    /// g4l; [`ManageRuntime::set_live_room`]): `Rooms::live` — the live
+    /// link's room less every live frame the tick gathered so far, the same
+    /// room a person's order and the planner's entries take — for the live
+    /// accounts; `None` while no live link is open (every frame the primary's).
+    fn live_room(&self, host: &HostService, gathered: &Gathered) -> Result<Option<LiveFrameRoom>> {
+        if !host.live_link_enabled() {
+            return Ok(None);
+        }
+        let rooms = self.rooms(host, gathered)?;
+        Ok(Some(LiveFrameRoom {
+            frames: u64::try_from(rooms.live)
+                .map_err(|_| HostError::Contract("the outbox room overflows"))?,
+            accounts: rooms.live_accounts,
+        }))
+    }
+
+    /// States management's live frame budget ([`Runner::live_room`]) for the
+    /// calls that follow. Each call takes what it sends from it and leaves the
+    /// rest to the next, so it is stated again only where a frame management
+    /// did not send was gathered since — at the tick's start, before each
+    /// phase that calls management, and before each person's order (one may
+    /// have placed an entry: `place_entry`). The planner's entries come after
+    /// management's last call that can send one: opening a lot sends none
+    /// (`ManageRuntime::open_entry`).
+    fn state_live_room(&mut self, host: &HostService, gathered: &Gathered) -> Result<()> {
+        let live = self.live_room(host, gathered)?;
+        self.manage.set_live_room(live);
+        Ok(())
     }
 
     /// One capital view and the open lots of every account: the one snapshot
@@ -10760,10 +10806,15 @@ impl Runner {
                     detail,
                     intent_id,
                 } => {
+                    // `code` is the reason registry's text form (`CODE` or `CODE{name=value,…}`,
+                    // e.g. `UNKNOWN_PASSED{row=…,atom=…,cause=…}`); the record's reason is the
+                    // code alone (`manage_hold_record.reason`: 1–64 of A–Z, 0–9, `_`) and its
+                    // arguments go in the detail object as `args`.
+                    let (reason, args) = Self::registry_parts(&code);
                     match self.hold_record(
                         &position_id,
                         cause,
-                        &code,
+                        reason,
                         detail.as_deref(),
                         &HoldEvidence {
                             intent_id,
@@ -10772,7 +10823,14 @@ impl Runner {
                         at.decision_at_ns(),
                         gathered,
                     ) {
-                        Some(record) => gathered.holds.push(record),
+                        Some(mut record) => {
+                            if !args.is_empty()
+                                && let Some(object) = record.detail.as_object_mut()
+                            {
+                                object.insert("args".to_owned(), args.into());
+                            }
+                            gathered.holds.push(record);
+                        }
                         None => report.refuse(
                             "manage.recorded",
                             "HOLD_LOT_UNKNOWN",
@@ -13560,24 +13618,6 @@ impl Runner {
         moved
     }
 
-    /// The accounts whose frames wait this tick (§9-5, gate g4l), and why: every live account
-    /// while the live link is open and its execd's outbox takes no frame. The room moves only
-    /// at a commit and an acknowledgement, so one read stands for the tick.
-    fn frames_held(&self, host: &HostService) -> Result<BTreeMap<String, String>> {
-        let live_full = host.live_link_enabled() && host.live_outbox_room()? == Some(0);
-        Ok(self
-            .accounts
-            .iter()
-            .filter(|account| live_full && account.mode.is_real_money())
-            .map(|account| {
-                (
-                    account.key.account_id().to_owned(),
-                    "LIVE_OUTBOX_FULL: the live execd's outbox takes no frame now".to_owned(),
-                )
-            })
-            .collect())
-    }
-
     /// The instruments `read`'s account holds: its lots here and the ones its books list.
     fn held_instruments(&self, read: &AccountRead) -> BTreeSet<String> {
         let account = read.key.account_id();
@@ -13604,9 +13644,6 @@ impl Runner {
         // Each open lot's `gate.freeze` row is this reading's, whole (every call reads every
         // account's lots): a restarted runner states what a running one does.
         self.lot_freezes.clear();
-        // §9-5: the live execd's outbox takes no frame now — a live account's frames are held
-        // (gate g4l) rather than one of them refusing the whole tick.
-        let frames_held = self.frames_held(host)?;
         // The M1 receipt of every account's held instruments, by session (`rest_coverage.rs`):
         // each market's date and its previous session. A bucket it could not read leaves its
         // instruments' receipt to their bars and older statements — a quiet minute reads not
@@ -13988,7 +14025,6 @@ impl Runner {
                     // 2026-10-14); the Shadow venue prices the extended tape.
                     extended_orders: read.is_shadow(),
                     live_caps: read.policy.live_caps.clone(),
-                    frames_held: frames_held.get(account).cloned(),
                 },
             );
         }
@@ -14265,6 +14301,22 @@ impl Runner {
             human_waits: std::mem::take(&mut gathered.human_waits),
             judge_view: std::mem::take(&mut gathered.judge_view),
         })
+    }
+
+    /// A code in the reason registry's text form (`CODE` or `CODE{name=value,…}`, the form
+    /// nests no braces) as the code and its arguments by name — what a recorded code's
+    /// `manage_hold_record` row keeps as its reason and its detail's `args`.
+    fn registry_parts(text: &str) -> (&str, serde_json::Map<String, serde_json::Value>) {
+        let Some((code, body)) = text.split_once('{') else {
+            return (text, serde_json::Map::new());
+        };
+        let args = body
+            .trim_end_matches('}')
+            .split(',')
+            .filter_map(|pair| pair.split_once('='))
+            .map(|(name, value)| (name.to_owned(), serde_json::Value::from(value)))
+            .collect();
+        (code, args)
     }
 
     /// A management hold as its `manage_hold_record` row: the lot's account,

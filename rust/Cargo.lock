@@ -2011,6 +2011,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
@@ -2518,6 +2519,7 @@ dependencies = [
  "sha2",
  "stock-analysis",
  "stock-broker-toss",
+ "stock-data",
  "thiserror",
  "tokio",
 ]

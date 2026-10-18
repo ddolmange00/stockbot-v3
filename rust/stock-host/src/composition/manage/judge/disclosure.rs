@@ -7,9 +7,16 @@
 //! (`disclosure:<source>:<filing>`), which no block of new risk stops (property 13). Presented on
 //! every tick while the lot holds shares and is not leaving, so a sell that ends unfilled is
 //! issued again (a refused one after its backoff).
+//!
+//! FLOW-1018 §1-5: a reduce filing (x1r, the layer's `adverse_reduce_filing` over the filings
+//! the lot has not trimmed on) sells a third of the lot — ⌊q/3⌋, a `MARKET` reduce through the
+//! gate's reduce class, never the protective chain. The filing is named trimmed
+//! (`ManageMemory::adverse_reduced`) once its sale registers, or at once when a third is no
+//! share (`ADVERSE_REDUCE_QTY_ZERO`): a reduce a gate holds is asked again on the next tick, and
+//! a filing is trimmed on once. An exit filing on the same tick is x1's, ranked first.
 
 use stock_data::calendar::{MarketCalendar, SessionState};
-use stock_domain::numeric::Price;
+use stock_domain::numeric::{Price, Qty};
 use stock_domain::time::Pit4;
 use stock_judge::machines::Exit;
 use stock_judge::{Machine, MachineDecisions, Outcome, RaiseContext, Subject, Verb, settle};
@@ -17,13 +24,14 @@ use stock_position::ExitReason;
 use stock_runtime::event::EventId;
 
 use super::super::{
-    Cause, InstrumentGates, Judge, ManageError, ManageGates, ManagedLot, Work, gates_of, tape_error,
+    Cause, InstrumentGates, Judge, ManageError, ManageGates, ManageOutput, ManagedLot, Work,
+    gates_of, tape_error,
 };
 use super::effect::{self, Feed, Issuer, Sell, Under};
 use super::lot::LotCtx;
 use super::memory::{exit_state, set_exit_state};
 use super::request::{SellClass, SellOrigin, SellRequest};
-use super::{LotLanes, decide_lot, hold_unjudged, lot_sources, matrix};
+use super::{Judgment, LotLanes, decide_lot, hold_unjudged, lot_sources, matrix};
 
 const EVENT: &str = "disclosure";
 
@@ -40,7 +48,7 @@ pub(in crate::composition::manage) fn disclosure_tick(
     let package = work.package(lot)?;
     let now = at.decision_at_ns();
     let account = gates_of(gates, lot)?;
-    let judge = Judge::new(gates, account, lot, session, now, calendar);
+    let judge = Judge::new(account, lot, session, now, calendar);
     let instrument = account
         .instruments
         .get(lot.instrument())
@@ -81,12 +89,11 @@ pub(in crate::composition::manage) fn disclosure_tick(
             sources,
             now,
         )?;
-        // The filing the verdict fired on, as the layer read it (its source: the poll, the
-        // snapshot, the SEC events).
+        // The filings the verdicts fired on, as the layer read them (its source: the poll, the
+        // snapshot, the SEC events): the exit's and the reduce's.
         let fired = judged
             .explanation(0)
-            .and_then(|explanation| explanation.disclosure.as_ref())
-            .and_then(|disclosure| disclosure.exit.clone());
+            .and_then(|explanation| explanation.disclosure.clone());
         let decided = decide_lot(
             &work.traces,
             lot,
@@ -129,20 +136,45 @@ pub(in crate::composition::manage) fn disclosure_tick(
     let Some(planned) = settled.sell else {
         return Ok(());
     };
-    if planned.action.verb != Verb::SellProtective {
-        return Err(ManageError::Judgment(format!(
-            "{}: `{}` is not a sell of a filing",
-            planned.row,
-            planned.action.verb.spelling()
-        )));
-    }
     let code = planned
         .code
         .as_deref()
         .ok_or(ManageError::Internal("a sell row without its code"))?;
-    let (read_from, hit) = fired.ok_or(ManageError::Internal(
-        "an adverse filing's sell without the filing it fired on",
-    ))?;
+    let under = Under {
+        gates,
+        account,
+        instrument: &instrument,
+        session,
+        calendar,
+        now,
+        manage_ok: judge.session_ok,
+        matching_ok: judge.matching_ok,
+        context: judge.context(),
+    };
+    match planned.action.verb {
+        Verb::SellProtective => {}
+        Verb::SellPart => {
+            let (read_from, hit) =
+                fired
+                    .and_then(|fired| fired.reduce)
+                    .ok_or(ManageError::Internal(
+                        "a reduce filing's sell without the filing it fired on",
+                    ))?;
+            return reduce_third(work, lot, judgment, code, (&read_from, hit.filing), &under);
+        }
+        other => {
+            return Err(ManageError::Judgment(format!(
+                "{}: `{}` is not a sell of a filing",
+                planned.row,
+                other.spelling()
+            )));
+        }
+    }
+    let (read_from, hit) = fired
+        .and_then(|fired| fired.exit)
+        .ok_or(ManageError::Internal(
+            "an adverse filing's sell without the filing it fired on",
+        ))?;
     let fact =
         EventId::new(format!("disclosure:{read_from}:{}", hit.filing)).map_err(tape_error)?;
     let sell = Sell {
@@ -163,16 +195,65 @@ pub(in crate::composition::manage) fn disclosure_tick(
         details: Vec::new(),
         issuer: Issuer::Filing(hit.filing),
     };
-    let under = Under {
-        gates,
-        account,
-        instrument: &instrument,
-        session,
-        calendar,
-        now,
-        manage_ok: judge.session_ok,
-        matching_ok: judge.matching_ok,
-        context: judge.context(),
-    };
     effect::sell(work, lot, judgment, &sell, &under).map(|_| ())
+}
+
+/// FLOW-1018 §1-5 (module doc): `sell.part(THIRD, ADVERSE)` on `filing` (read from `read_from`)
+/// — ⌊q/3⌋ as a `MARKET` reduce of the reduce class, the system's (`AUTO`, the position class);
+/// the filing named trimmed once the sale registers, or when a third is no share.
+fn reduce_third(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    judgment: &Judgment,
+    code: &str,
+    (read_from, filing): (&str, String),
+    under: &Under<'_>,
+) -> Result<(), ManageError> {
+    let held = lot.state.qty();
+    let third = held.raw() / 3;
+    if third <= 0 {
+        lot.memory.adverse_reduced.push(filing.clone());
+        work.output(ManageOutput::Recorded {
+            position_id: lot.position_id.clone(),
+            cause: Cause::AdverseReduce,
+            code: "ADVERSE_REDUCE_QTY_ZERO".to_owned(),
+            detail: Some(format!(
+                "disclosure:{read_from}:{filing}: a third of {} shares is none",
+                held.raw()
+            )),
+            intent_id: None,
+        });
+        return Ok(());
+    }
+    let fact = EventId::new(format!("disclosure:{read_from}:{filing}")).map_err(tape_error)?;
+    let sell = Sell {
+        request: SellRequest {
+            cause: Cause::from_code(code)?,
+            class: SellClass::Reduce,
+            human: false,
+            qty: Some(Qty::new(third, held.scale())?),
+            origin: SellOrigin::Decided,
+        },
+        // A partial sale registers `REDUCE` (`effect::exit`); the reason reads on a full exit
+        // only.
+        reason: ExitReason::ThesisInvalidated,
+        feed: Feed::None,
+        early: false,
+        price: None,
+        structure_low: None,
+        facts: vec![fact],
+        source_seq: 0,
+        details: Vec::new(),
+        issuer: Issuer::Machine,
+    };
+    let before: Vec<String> = lot.memory.exits.keys().cloned().collect();
+    effect::sell(work, lot, judgment, &sell, under)?;
+    let registered =
+        lot.memory.exits.iter().any(|(intent, ticket)| {
+            ticket.cause == Cause::AdverseReduce && !before.contains(intent)
+        });
+    if registered {
+        lot.memory.adverse_reduced.push(filing);
+    }
+    Ok(())
 }

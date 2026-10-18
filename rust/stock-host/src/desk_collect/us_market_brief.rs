@@ -12,10 +12,15 @@
 //! every capture oldest first per event, a new measurement replacing its whole basis, no window —
 //! without the FOMC schedule rows (`schedule_source = FED_FOMC_CALENDAR`), US rows only
 //! (`country` US / USD, a missing country = US), projected to the brief's calendar rows; no
-//! ledger or no row = not supplied, and then FRED's release dates (`/fred/releases/dates`, the
-//! seven key release names) fill it when `FRED_API_KEY` is given. The fold is a second copy of
+//! ledger or no row = not supplied. The fold is a second copy of
 //! `legacy_import::desk_projection::macro_release`'s (that one is windowed and private): only the
 //! fields the projection reads are kept (no arrival stamps or receipts).
+//!
+//! No FRED read (2026-10-18): Python filled a calendar the ledger did not supply from FRED's
+//! release dates (`/fred/releases/dates`), but the FRED API terms forbid using the API "in
+//! connection with storing, caching, or archiving" its content (prohibition (l),
+//! <https://fred.stlouisfed.org/legal/>), and this axis stores the brief. The official schedules
+//! that replace it reach the brief through the ledger.
 //!
 //! # One run (the Python control flow)
 //!
@@ -62,10 +67,6 @@ pub const FOMC_SCHEDULE_SOURCE: &str = "FED_FOMC_CALENDAR";
 pub const FINNHUB_BASE_URL: &str = "https://finnhub.io/api/v1";
 /// `finnhub_client._TIMEOUT_SEC`.
 pub const FINNHUB_TIMEOUT: Duration = Duration::from_secs(10);
-/// `fred_client._BASE`.
-pub const FRED_RELEASE_DATES_URL: &str = "https://api.stlouisfed.org/fred/releases/dates";
-/// `fred_client._TIMEOUT`.
-pub const FRED_TIMEOUT: Duration = Duration::from_secs(15);
 /// `finnhub_client.US_INDEX_PROXIES`.
 pub const US_INDEX_PROXIES: [(&str, &str); 3] = [
     ("SPY", "S&P500(SPY)"),
@@ -94,18 +95,6 @@ const EARNINGS_YOY_LIMIT: usize = 12;
 const EARNINGS_CALENDAR_LIMIT: usize = 40;
 /// `fetch_company_earnings`' `limit`.
 const COMPANY_EARNINGS_LIMIT: usize = 12;
-/// `fred_client.KEY_RELEASE_PATTERNS`.
-const KEY_RELEASE_PATTERNS: [&str; 7] = [
-    "consumer price index",
-    "employment situation",
-    "gross domestic product",
-    "fomc",
-    "personal income",
-    "producer price index",
-    "advance monthly sales",
-];
-/// `fetch_us_econ_calendar`'s `limit`.
-const FRED_LIMIT: usize = 30;
 
 // ── the ledger ──────────────────────────────────────────────────────────────────────────
 
@@ -237,10 +226,9 @@ fn fold(mut snapshots: Vec<Snapshot>) -> Vec<Map<String, Value>> {
             replace(target, &ACTUAL_CAPTURE_FIELDS);
         }
         for (anchor, fields) in EXPECTATION_BUNDLES {
-            if decoded.get(anchor).is_some_and(|value| !value.is_null()) {
-                replace(target, fields);
-            } else if fields.iter().any(|key| decoded.contains_key(*key))
-                && target.get(anchor).is_none_or(Value::is_null)
+            if decoded.get(anchor).is_some_and(|value| !value.is_null())
+                || (fields.iter().any(|key| decoded.contains_key(*key))
+                    && target.get(anchor).is_none_or(Value::is_null))
             {
                 replace(target, fields);
             }
@@ -686,58 +674,6 @@ async fn enrich_upcoming_earnings<H: PublicJson>(
     enriched
 }
 
-/// `fred_client.fetch_us_econ_calendar(api_key, from_date=…, to_date=…)` (fail-soft).
-async fn fred_econ_calendar<H: PublicJson>(
-    http: &H,
-    key: Option<&str>,
-    (from, to): (&str, &str),
-) -> Vec<Value> {
-    let Some(key) = key.filter(|key| !py_strip(key).is_empty()) else {
-        return Vec::new();
-    };
-    let params = [
-        ("api_key", py_strip(key)),
-        ("file_type", "json"),
-        ("include_release_dates_with_no_data", "true"),
-        ("realtime_start", from),
-        ("realtime_end", to),
-        ("sort_order", "asc"),
-        ("limit", "1000"),
-    ];
-    let Ok(payload) = http
-        .get_json_keyed(FRED_RELEASE_DATES_URL, &params, &[], FRED_TIMEOUT)
-        .await
-    else {
-        return Vec::new();
-    };
-    let Some(Value::Array(rows)) = payload.get("release_dates") else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for row in rows.iter().filter_map(Value::as_object) {
-        let date = py_strip(&str_or_empty(row.get("date"))).to_owned();
-        let name = py_strip(&str_or_empty(row.get("release_name"))).to_owned();
-        if date.is_empty() || name.is_empty() {
-            continue;
-        }
-        if date.as_str() < from || date.as_str() > to {
-            continue;
-        }
-        let low = name.to_lowercase();
-        if !KEY_RELEASE_PATTERNS
-            .iter()
-            .any(|pattern| low.contains(pattern))
-        {
-            continue;
-        }
-        out.push(json!({"date": date, "name": name}));
-        if out.len() >= FRED_LIMIT {
-            break;
-        }
-    }
-    out
-}
-
 // ── the axis ────────────────────────────────────────────────────────────────────────────
 
 /// `_read_cache`: the stored brief when it is a JSON object (anything else = none).
@@ -760,8 +696,8 @@ fn quote_row(quote: &Quote) -> Value {
     })
 }
 
-/// `refresh_us_market_brief(FINNHUB_API_KEY, state_dir, fred_api_key=FRED_API_KEY, now=now,
-/// official_macro_rows=_brief_macro_rows(None, state_dir))` (module doc).
+/// `refresh_us_market_brief(FINNHUB_API_KEY, state_dir, now=now,
+/// official_macro_rows=_brief_macro_rows(None, state_dir))` (module doc; without its FRED fill).
 ///
 /// # Errors
 ///
@@ -847,13 +783,7 @@ pub async fn us_market_brief<H: PublicJson, A>(
         key(a).cmp(&key(b))
     });
     let earnings = enrich_upcoming_earnings(http, api_key, calendar, EARNINGS_YOY_LIMIT).await;
-    let mut econ: Value = Value::Array(match &official_econ {
-        Some(econ) => econ.clone(),
-        None => {
-            let key = ctx.producer.get("FRED_API_KEY");
-            fred_econ_calendar(http, key, (from.as_str(), to.as_str())).await
-        }
-    });
+    let mut econ: Value = Value::Array(official_econ.clone().unwrap_or_default());
     if index.is_empty() && news.is_empty() && !truthy(&econ) {
         return Ok(AxisOutcome::of_result(cached.map(Value::Object).as_ref()));
     }
@@ -935,7 +865,7 @@ mod tests {
          ]
         }"#;
 
-    /// Per-symbol answers, failures, the earnings join and the FRED calendar.
+    /// Per-symbol answers, failures and the earnings join; no ledger, so no calendar.
     const RICH: &str = r#"
         {
          "schema_version": "us_market_brief.v2",
@@ -962,10 +892,7 @@ mod tests {
           {"date": "2026-07-21", "symbol": "FIRST", "hour": "bmo", "quarter": 3, "year": 2026, "eps_estimate": -0.5, "revenue_estimate": null, "eps_prior_year_actual": -1.0, "eps_prior_year_period": "2025-06-30", "eps_yoy_status": "LOSS_NARROWING", "eps_yoy_delta": 0.5, "eps_yoy_pct": null, "eps_yoy_reason": null},
           {"date": "2026-07-28", "symbol": "AAPL", "hour": "amc", "quarter": 3, "year": 2026, "eps_estimate": 1.1, "revenue_estimate": 89000000000.0, "eps_prior_year_actual": -0.2, "eps_prior_year_period": "2025-06-30", "eps_yoy_status": "TURN_TO_PROFIT", "eps_yoy_delta": 1.3, "eps_yoy_pct": null, "eps_yoy_reason": null}
          ],
-         "econ_calendar": [
-          {"date": "2026-07-20", "name": "Consumer Price Index"},
-          {"date": "2026-07-22", "name": "FOMC Press Conference"}
-         ],
+         "econ_calendar": [],
          "news": [
           {"headline": "Fed holds rates", "source": "Reuters", "ts_epoch": 1789000000, "url": "https://reuters.com/x", "summary": "FOMC kept rates unchanged."},
           {"headline": "Oil jumps", "source": "AP", "ts_epoch": 1789000100, "url": "https://ap.example/y", "summary": "Crude rose."}
@@ -1220,7 +1147,7 @@ mod tests {
 
     /// Per-symbol answers of `gen_us_market_brief.py` (`test_finnhub_client.py` shapes): a failed
     /// and an unknown (all-zero) index quote, a failed sector, the calendar with malformed rows,
-    /// the company earnings of two symbols and a failed third, FRED's release dates.
+    /// the company earnings of two symbols and a failed third.
     fn rich() -> FakeHttp {
         let mut http = FakeHttp::default();
         let by_symbol = |path: &str, symbol: &str| format!("{}?symbol={symbol}", url(path));
@@ -1276,16 +1203,6 @@ mod tests {
             {"symbol": "FIRST", "period": "2025-06-30", "quarter": 3, "year": 2025, "actual": -1.0}]"#));
         http.by_query
             .insert(by_symbol("/stock/earnings", "BRZE"), Err("HTTPStatusError"));
-        http.answers.insert(
-            FRED_RELEASE_DATES_URL.to_owned(),
-            body(
-                r#"{"release_dates": [
-            {"date": "2026-07-20", "release_name": "Consumer Price Index"},
-            {"date": "2026-07-21", "release_name": "Some Obscure Release"},
-            {"date": "2026-08-30", "release_name": "Employment Situation"},
-            {"date": "2026-07-22", "release_name": "FOMC Press Conference"}]}"#,
-            ),
-        );
         http
     }
 
@@ -1368,36 +1285,27 @@ mod tests {
     /// The Python brief on per-symbol answers: failed and unknown quotes missing, the sectors by
     /// change (ties in list order), the earnings sorted by date then symbol with the prior-year
     /// join (TURN_TO_PROFIT, LOSS_NARROWING, a failed history, a row without fiscal identity),
-    /// news cleaned, FRED's two key releases inside the 14-day window.
+    /// news cleaned; no ledger = no calendar, and nothing else is asked for one (no FRED call).
     #[tokio::test]
     async fn the_python_brief_on_rich_answers() {
         let state = scratch_dir("us-brief-rich");
         let http = rich();
         let calls = http.calls.clone();
-        let ctx = brief_context(
-            &state,
-            http,
-            &[("FINNHUB_API_KEY", "k"), ("FRED_API_KEY", "fk")],
-            NOW,
-        );
+        let ctx = brief_context(&state, http, &[("FINNHUB_API_KEY", "k")], NOW);
         assert_eq!(run(&ctx).await, Ok(AxisOutcome::new("OK", None)));
         assert_json_eq(&written(&state), &expected(RICH));
         let recorded = calls.lock().expect("calls").clone();
-        assert_eq!(recorded.len(), 20);
+        assert_eq!(recorded.len(), 19);
         assert_eq!(
             recorded[16..],
             [
                 format!("KEYED {}?symbol&limit&token []", url("/stock/earnings")),
                 format!("KEYED {}?symbol&limit&token []", url("/stock/earnings")),
                 format!("KEYED {}?symbol&limit&token []", url("/stock/earnings")),
-                format!(
-                    "KEYED {FRED_RELEASE_DATES_URL}?api_key&file_type&\
-                     include_release_dates_with_no_data&realtime_start&realtime_end&sort_order&\
-                     limit []"
-                ),
             ]
         );
-        assert!(!recorded.concat().contains("=k") && !recorded.concat().contains("fk"));
+        assert!(!recorded.concat().contains("=k"));
+        assert!(!recorded.concat().contains("stlouisfed"));
         let _ = std::fs::remove_dir_all(state);
     }
 
@@ -1410,12 +1318,12 @@ mod tests {
         let state = scratch_dir("us-brief-ledger");
         insert_snapshots(&state, &SNAPSHOTS);
         std::fs::write(state.join(US_MARKET_BRIEF_FILE), YESTERDAY).expect("yesterday");
-        let keys = [("FINNHUB_API_KEY", "k"), ("FRED_API_KEY", "fk")];
+        let keys = [("FINNHUB_API_KEY", "k")];
         let ctx = brief_context(&state, stub(), &keys, NOW);
         let calls = ctx.http.calls.clone();
         assert_eq!(run(&ctx).await, Ok(AxisOutcome::new("OK", None)));
         assert_json_eq(&written(&state), &expected(LEDGER));
-        assert_eq!(calls.lock().expect("calls").len(), 16, "no FRED call");
+        assert_eq!(calls.lock().expect("calls").len(), 16);
         insert_snapshots(&state, &[LATE_SNAPSHOT]);
         let later = brief_context(&state, stub(), &keys, NOW_LATER);
         let later_calls = later.http.calls.clone();

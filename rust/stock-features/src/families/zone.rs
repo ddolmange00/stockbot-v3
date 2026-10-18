@@ -21,7 +21,14 @@
 //!   starts it, then the M5 reclaim over its low (`confirm::reclaim`, its floor the low less the `X`
 //!   buffer) confirmed on the latest bar. M5 is the M1 lane rolled on the session grid
 //!   ([`super::held::rolled_m1`], V7, read from the break); no M1 bar at all is the tag's
-//!   `ZONE_RETEST` unjudged note — `INPUT_MISSING{bars_m1}`, never a quiet false.
+//!   `ZONE_RETEST` unjudged note — `INPUT_MISSING{bars_m1}`, never a quiet false;
+//! * `m5_reclaim_protected` — a held playbook lot's protected zone (`SubjectAnchors::
+//!   protected_zone`, FLOW-1018 §1-6) dipped into and reclaimed the same way from when the zone
+//!   was taken — confirmed on any M5 bar since (latched: the support-confirmed raise reads it on
+//!   the trigger bar, whose close it also asks over the zone);
+//! * `m5_reclaim_protected_failed` — that reclaim invalidated: after the touch an M5 close under
+//!   the zone's floor came before any confirmation, so it never can confirm (`confirm::reclaim`'s
+//!   own verdict, one source: the pm table retires the zone on it and the host looks for the next).
 
 use stock_data::bar::Bar;
 use stock_data::confirm::{self, Decision};
@@ -31,7 +38,7 @@ use stock_domain::quality::Quality;
 
 use super::held::rolled_m1;
 use super::{Cell, Ctx, Value, input_state, missing, raw_at, undefined, unreadable, warmup};
-use crate::anchors::{Subject, params};
+use crate::anchors::{BrokenBand, Subject, params};
 use crate::sources::FactSnapshot;
 
 /// The fact the zone machine reads its bands from.
@@ -182,15 +189,70 @@ pub(super) fn m5_reclaim_band(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cel
         .anchors
         .broken_band
         .ok_or_else(|| undefined(F, "no_broken_band"))?;
+    reclaim_of(ctx, i, subject, band, F, false)
+}
+
+/// `m5_reclaim_protected` (module doc).
+pub(super) fn m5_reclaim_protected(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
+    const F: &str = "m5_reclaim_protected";
+    let band = subject
+        .anchors
+        .protected_zone
+        .ok_or_else(|| undefined(F, "no_protected_zone"))?;
+    reclaim_of(ctx, i, subject, band, F, true)
+}
+
+/// `m5_reclaim_protected_failed` (module doc).
+pub(super) fn m5_reclaim_protected_failed(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
+    const F: &str = "m5_reclaim_protected_failed";
+    let band = subject
+        .anchors
+        .protected_zone
+        .ok_or_else(|| undefined(F, "no_protected_zone"))?;
+    let decision = retest(ctx, i, subject, band, F)?;
+    Ok(Value::Bool(matches!(
+        decision,
+        Some((Decision::Invalidated(_), _))
+    )))
+}
+
+/// The M5 reclaim of `band` from its `at_ns` ([`retest`]) — confirmed on the latest bar, or
+/// (`latched`) on any bar since.
+fn reclaim_of(
+    ctx: &Ctx<'_>,
+    i: usize,
+    subject: &Subject,
+    band: BrokenBand,
+    feature: &str,
+    latched: bool,
+) -> Cell {
+    let confirmed = match retest(ctx, i, subject, band, feature)? {
+        Some((Decision::Confirmed(verdict), last)) => latched || verdict.index == last,
+        _ => false,
+    };
+    Ok(Value::Bool(confirmed))
+}
+
+/// The M5 retest of `band` from its `at_ns`: `None` before the first M5 low at or under its high +
+/// ⌊ATR × [`ZONE_APPROACH_ATR_PPM`]⌋, else `confirm::reclaim` over its low (the floor its low less
+/// the `X` buffer) on the bars from that one, with the index of the latest among them.
+fn retest(
+    ctx: &Ctx<'_>,
+    i: usize,
+    subject: &Subject,
+    band: BrokenBand,
+    feature: &str,
+) -> Result<Option<(Decision, usize)>, String> {
     let buffer_bp = subject
         .params
         .get(params::INVALIDATION_BUFFER_BPS)
         .copied()
         .ok_or_else(|| missing("package"))?;
-    let buffer_bp = u32::try_from(buffer_bp).map_err(|_| undefined(F, "param_out_of_range"))?;
+    let buffer_bp =
+        u32::try_from(buffer_bp).map_err(|_| undefined(feature, "param_out_of_range"))?;
     let scale = band.lo.scale();
-    let atr = raw_at(ctx.number("atr_14", i)?, scale, F)?;
-    let touch = i128::from(raw_at(band.hi, scale, F)?)
+    let atr = raw_at(ctx.number("atr_14", i)?, scale, feature)?;
+    let touch = i128::from(raw_at(band.hi, scale, feature)?)
         + i128::from(atr) * ZONE_APPROACH_ATR_PPM / 1_000_000;
     if ctx.bars(subject, Timeframe::M1, "bars_m1")?.is_empty() {
         return Err(missing("bars_m1"));
@@ -202,21 +264,17 @@ pub(super) fn m5_reclaim_band(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cel
         .collect();
     let mut reached = None;
     for (k, bar) in since.iter().enumerate() {
-        if i128::from(raw_at(bar.low(), scale, F)?) <= touch {
+        if i128::from(raw_at(bar.low(), scale, feature)?) <= touch {
             reached = Some(k);
             break;
         }
     }
     let Some(at) = reached else {
-        return Ok(Value::Bool(false));
+        return Ok(None);
     };
-    match confirm::reclaim(&since[at..], band.lo, buffer_bp) {
-        Ok(Decision::Confirmed(verdict)) => Ok(Value::Bool(at + verdict.index + 1 == since.len())),
-        Ok(Decision::Invalidated(_) | Decision::NotYet | Decision::Unknown(_)) => {
-            Ok(Value::Bool(false))
-        }
-        Err(_) => Err(undefined(F, "reclaim_refused")),
-    }
+    let decision = confirm::reclaim(&since[at..], band.lo, buffer_bp)
+        .map_err(|_| undefined(feature, "reclaim_refused"))?;
+    Ok(Some((decision, since.len() - at - 1)))
 }
 
 #[cfg(test)]
@@ -464,6 +522,73 @@ mod tests {
         assert_eq!(
             cells(sources, &held, &name, open + 10 * MIN),
             [cause("INPUT_MISSING{input=bars_m1}")]
+        );
+    }
+
+    /// One session of three M5 buckets of `(close, high, low)` each (five equal M1 bars).
+    fn session_of(buckets: &[(i64, i64, i64)]) -> (Sources, i64) {
+        let open = 20 * DAY;
+        let mut sources = Sources::default();
+        sources.set_sessions(MarketId::Kr, vec![(open, open + 390 * MIN)]);
+        let day = local_datetime(open, market_tz(MarketId::Kr)).date_naive();
+        sources.set_m1_received_through(MarketId::Kr, "000001", day, open + 390 * MIN);
+        sources.set_bars(MarketId::Kr, "000001", Timeframe::D1, flat_days(20, 9_800));
+        let m1: Vec<HeldBar> = buckets
+            .iter()
+            .enumerate()
+            .flat_map(|(bucket, &(close, high, low))| {
+                (0..5).map(move |k| {
+                    let ts = open + (i64::try_from(bucket).expect("bucket") * 5 + k) * MIN;
+                    (bar(ts, close, high, low, close, 10), ts + MIN)
+                })
+            })
+            .collect();
+        sources.set_bars(MarketId::Kr, "000001", Timeframe::M1, m1);
+        (sources, open)
+    }
+
+    /// FLOW-1018 §1-6: the protected zone 9,990–10,004 (floor 9,990 × (1 − 50 bp) = 9,940.05),
+    /// taken at the open. Touched by the first bucket's low 10,005 and reclaimed on the second
+    /// (a higher low, a close over 10,030): `m5_reclaim_protected` stays true after (latched),
+    /// never failed. Closed at 9,900 on the second instead, under the floor before any
+    /// confirmation: failed, and the reclaim false from then on.
+    #[test]
+    fn the_protected_zone_reclaim_latches_and_a_close_under_its_floor_fails_it() {
+        let names = ["m5_reclaim_protected", "m5_reclaim_protected_failed"];
+        let mut held = lot(20 * DAY);
+        held.params = BTreeMap::from([(params::INVALIDATION_BUFFER_BPS, 50)]);
+        let zone = |at_ns: i64| BrokenBand {
+            lo: p(9_990),
+            hi: p(10_004),
+            at_ns,
+        };
+        let (sources, open) = session_of(&[
+            (10_015, 10_030, 10_005),
+            (10_040, 10_050, 10_020),
+            (10_060, 10_070, 10_050),
+        ]);
+        held.anchors.protected_zone = Some(zone(open));
+        assert_eq!(
+            cells(sources.clone(), &held, &names, open + 15 * MIN),
+            [ok("true"), ok("false")],
+            "confirmed on the second bucket, read on the third"
+        );
+        let (broken, open) = session_of(&[
+            (10_015, 10_030, 10_005),
+            (9_900, 10_016, 9_890),
+            (10_060, 10_070, 10_050),
+        ]);
+        assert_eq!(
+            cells(broken, &held, &names, open + 15 * MIN),
+            [ok("false"), ok("true")],
+            "9,900 < 9,940.05 before a reclaim"
+        );
+        held.anchors.protected_zone = None;
+        assert_eq!(
+            cells(sources, &held, &names[1..], open + 15 * MIN),
+            [cause(
+                "FEATURE_UNDEFINED{feature=m5_reclaim_protected_failed,why=no_protected_zone}"
+            )]
         );
     }
 }

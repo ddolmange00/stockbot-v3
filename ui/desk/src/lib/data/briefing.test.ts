@@ -73,7 +73,7 @@ describe('ui.briefing.v1', () => {
     const x = env.data.external;
     // 맥락 신호(external_context_features)는 구 Python export 동결 구획 — 생산자 퇴역.
     expect([x.night_products, x.tokenized_markets, x.position_consensus, x.context_signals].map((p) => p.state.health)).toEqual(['LIVE', 'LIVE', 'LIVE', 'RETIRED_PRODUCER']);
-    expect(x.night_products.gdr).toEqual([]);
+    expect(x.night_products).not.toHaveProperty('gdr');
     expect(x.context_signals.top.length).toBe(6);
     expect(x.products_ai.external_products_summary).toBeTruthy();
   });

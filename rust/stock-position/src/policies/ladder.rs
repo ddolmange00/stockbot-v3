@@ -254,9 +254,11 @@ pub fn propose_structural_add(
 /// STR-32 WP6: a playbook lot's one add once its variant's trigger fired (the host's
 /// [`PlaybookStop::add_trigger`]): adds taken `< max_adds`; the stop at or above the average
 /// (§7-1b: the lot cannot lose — "불타기는 손절선 ≥ 평단일 때만"); then the §7-1b size (the
-/// previous leg × the size ratio, at least one share) and the stop the add brings below the
-/// price. The trigger replaces §7-1b's higher-low / new-high / overheat structure; nothing
-/// else is waived, and the reducer validates the add again.
+/// previous leg × the size ratio, at least one share) — no more than keeps the lot's new average
+/// at or under the stop in force ([`average_cap`], FLOW-1018 §1-7: '추가 뒤 손절 ≥ 평단') — and the
+/// stop the add brings below the price. The trigger replaces §7-1b's higher-low / new-high
+/// structure (the table's pyramid guard rows add theirs: TP1, the pullback, the overheat, the room
+/// over the stop); nothing else is waived, and the reducer validates the add again.
 ///
 /// # Errors
 ///
@@ -272,7 +274,35 @@ pub fn propose_playbook_add(
     if inputs.current_stop.raw() < inputs.entry.raw() {
         return Ok(PyramidVerdict::Refused(PyramidRefusal::StopBelowAverage));
     }
-    sized_add(inputs, params)
+    let cap = average_cap(inputs)?;
+    if cap < 1 {
+        return Ok(PyramidVerdict::Refused(
+            PyramidRefusal::LiftsAverageOverStop,
+        ));
+    }
+    sized_add_within(inputs, params, Some(cap))
+}
+
+/// FLOW-1018 §1-7 (정민님 '추가 뒤 손절 ≥ 평단'): the most shares an add at `inputs.mark` may buy
+/// so the lot's new average stays at or under the stop in force —
+/// `⌊(stop × held − cost) ÷ (mark − stop)⌋`, the cost exact; 0 when the stop is under the average
+/// or the mark not over the stop.
+///
+/// # Errors
+///
+/// Scale mismatches and arithmetic overflow.
+pub fn average_cap(inputs: &PyramidInputs) -> Result<i64, PositionError> {
+    let scale = inputs.mark.scale();
+    if inputs.current_stop.scale() != scale || inputs.cost_basis.scale() != scale {
+        return Err(PositionError::ScaleMismatch("pyramid.average_cap"));
+    }
+    let stop = i128::from(inputs.current_stop.raw());
+    let room = stop * i128::from(inputs.qty_open.raw()) - i128::from(inputs.cost_basis.raw());
+    let step = i128::from(inputs.mark.raw()) - stop;
+    if room < 0 || step <= 0 {
+        return Ok(0);
+    }
+    i64::try_from(room / step).map_err(|_| PositionError::Overflow("pyramid.average_cap"))
 }
 
 /// §7-1b's size and stop check, shared by both adds: the previous leg × the size ratio, at
@@ -285,9 +315,23 @@ pub fn sized_add(
     inputs: &PyramidInputs,
     params: &LadderParams,
 ) -> Result<PyramidVerdict, PositionError> {
+    sized_add_within(inputs, params, None)
+}
+
+/// [`sized_add`] held to at most `cap` shares (a playbook lot's [`average_cap`]).
+///
+/// # Errors
+///
+/// Scale mismatches and arithmetic overflow.
+pub fn sized_add_within(
+    inputs: &PyramidInputs,
+    params: &LadderParams,
+    cap: Option<i64>,
+) -> Result<PyramidVerdict, PositionError> {
     let refuse = |reason| Ok(PyramidVerdict::Refused(reason));
     let previous = inputs.last_add_qty.unwrap_or(inputs.base_qty);
     let qty = params.size_ratio.mul_floor(previous.raw())?;
+    let qty = cap.map_or(qty, |cap| qty.min(cap));
     if qty < 1 {
         return refuse(PyramidRefusal::AddQtyBelowOne);
     }
@@ -439,17 +483,35 @@ mod tests {
         }
     }
 
-    /// STR-32 WP6: a playbook add needs no higher low, new high or overheat check — its
-    /// trigger is the host's — but keeps §7-1b's safety: the stop at or above the average,
-    /// the variant's one add, the size and the stop it brings. Here the stop at 10,050 over
-    /// the 10,000 average adds 50 shares (half the 100) at 10,400, where a structural add
-    /// with no new high would have been refused.
+    /// STR-32 WP6: a playbook add needs no higher low or new high — its trigger is the host's —
+    /// but keeps §7-1b's safety: the stop at or above the average, the variant's one add, the
+    /// size and the stop it brings; FLOW-1018 §1-7 holds its size to the average cap. Here the
+    /// stop at 10,050 over the 10,000 average (100 shares, cost 1,000,000) allows
+    /// ⌊(10,050 × 100 − 1,000,000) ÷ (10,400 − 10,050)⌋ = ⌊5,000 ÷ 350⌋ = 14 shares at 10,400 —
+    /// not half the 100: the 14 keep the average (1,145,600 ÷ 114 = 10,049.1…) under 10,050.
     #[test]
     fn a_playbook_add_rides_its_trigger_within_the_safety_rules() {
         let verdict = propose_playbook_add(&add_inputs(10_050, 10_400), 1, &params()).unwrap();
         assert!(
-            matches!(verdict, PyramidVerdict::Add { qty, .. } if qty.raw() == 50),
+            matches!(verdict, PyramidVerdict::Add { qty, .. } if qty.raw() == 14),
             "{verdict:?}"
+        );
+        // A wider stop leaves room for the whole half: ⌊(10,300 × 100 − 1,000,000) ÷ 100⌋ = 300.
+        let wide = propose_playbook_add(&add_inputs(10_300, 10_400), 1, &params()).unwrap();
+        assert!(
+            matches!(wide, PyramidVerdict::Add { qty, .. } if qty.raw() == 50),
+            "{wide:?}"
+        );
+        // The stop at the average: one share would lift it over the stop.
+        assert_eq!(
+            propose_playbook_add(&add_inputs(10_000, 10_400), 1, &params()).unwrap(),
+            PyramidVerdict::Refused(PyramidRefusal::LiftsAverageOverStop)
+        );
+        assert_eq!(average_cap(&add_inputs(10_050, 10_400)).unwrap(), 14);
+        assert_eq!(
+            average_cap(&add_inputs(10_050, 10_050)).unwrap(),
+            0,
+            "no room over the stop"
         );
         assert_eq!(
             propose_playbook_add(&add_inputs(9_900, 10_400), 1, &params()).unwrap(),

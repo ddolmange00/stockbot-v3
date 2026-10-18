@@ -1047,6 +1047,15 @@ fn fp_num_reproduces_cpython_float_repr_byte_for_byte() {
         (1e100, "1e+100"),
         (1.7976931348623157e308, "1.7976931348623157e+308"),
         (0.1 + 0.2, "0.30000000000000004"),
+        // An exact tie between two shortest candidates goes to the even digit,
+        // as CPython's `repr` breaks it (Rust's `{:e}` rounded it up). The values
+        // are sums of exact literals: a literal with its exact tail would trip
+        // clippy's excessive_precision.
+        (64.0 + 0.000_030_517_578_125, "64.00003051757812"),
+        (-(64.0 + 0.000_030_517_578_125), "-64.00003051757812"),
+        (1_778_145_600_000_000.0 + 0.25, "1778145600000000.2"),
+        (-(1_125_899_906_842_625.0 + 0.25), "-1125899906842625.2"),
+        (4_503_599_627_370_495.0 + 0.5, "4503599627370495.5"),
     ] {
         assert_eq!(fp_num(Some(value)), token, "repr of {value:e}");
     }

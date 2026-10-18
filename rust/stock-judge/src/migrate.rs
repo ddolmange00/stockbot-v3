@@ -11,14 +11,15 @@
 //! |---|---|---|
 //! | `stage` | — | must be `INITIAL_RISK` (K3: no TP lattice moves it any more); anything else refuses |
 //! | `high_water` `below_streak` `risk_anchor` `entry_structure_lo` `atr_at_entry` `target_at_entry` `entry_date` `first_fill_ns` `sessions_seen` `last_session` `ladder_wait_sessions` `ladder_add_pivot_ns` `last_bar_end_ns` `support_playbook` `focus` `unjudged` | `pm` | values |
-//! | `mom_day_low` · `breakout` | `pm` | frozen (`mom_day_low`, `breakout_bar`) |
+//! | `mom_day_low` · `breakout` · `protected_zone` | `pm` | frozen (`mom_day_low`, `breakout_bar`, `protected_zone` — FLOW-1018 §1-6) |
 //! | `x_exit` · `ladder.exit_wanted` | `exit` | state: `EXIT_BY_AVG_STOP_LOSS` → XBrokenLoss, `EXIT_BY_AVG_TAKE_PROFIT` → XBrokenProfit, exit wanted → StarterExitWanted, else Holding |
-//! | `x_confirm` · `x_not_ready` | `exit` | values |
+//! | `x_confirm` · `x_not_ready` · `adverse_reduced` (FLOW-1018 §1-5: the filings trimmed on) | `exit` | values |
 //! | `ext_unorderable` | `extended` | state BreachedUnorderable when true; absent = Quiet (the machine is held only while a breach waits, de 10-15) |
 //! | `zone.{watch, touched}` | `zone.resist` | state Touched / Watching / Idle, args `watch` |
 //! | `zone.{broken, retested}` | `zone.support` | state Retested / Broken / None, args `broken` |
 //! | `zone.{pending_add, adds_at_pending}` | `zone.add` | state PendingBreakout / PendingRetest / None, args `adds_at_pending` |
-//! | `zone.take_profit` | `zone.tp` | state Pending / None |
+//! | `tp` (FLOW-1018 §1-7: the TP lines and the TP1 machine's state) | `pm.tp1` | state `tp.state`, frozen `tp` (the rest of the object, as it is) |
+//! | `zone.take_profit` (an older document's) | — | read and dropped: zone.tp retired (FLOW-1018 §1-7(g) — a rejection takes no profit) |
 //! | `zone.{rev, cushion, last_m15_end_ns, last, m5_close_over_hi, noted, revision_link, revise}` | `zone.resist` | values (`revise`: D3's holding revision whose new legs wait, cb2c6bad0) |
 //! | `invalid.{level, entry_bar_low, gap_mid}` | `invalid` | frozen |
 //! | `invalid.held` | `invalid` | recorded (the lot's codes, each its `at_ns` and `detail`); a raise's `raise_to` frozen as `brk_b2_raise` / `rev_r2_raise` (PB-MOM's is the frozen `entry_bar_low`) |
@@ -163,10 +164,30 @@ pub fn from_manage_memory(old: &Value) -> Result<(JudgeMemory, Value), MigrateEr
     if let Some(low) = rest.remove("mom_day_low") {
         pm.frozen.insert("mom_day_low".to_owned(), low);
     }
+    if let Some(zone) = rest.remove("protected_zone") {
+        pm.frozen.insert("protected_zone".to_owned(), zone);
+    }
     if let Some(mark) = rest.remove("breakout") {
         pm.frozen.insert("breakout_bar".to_owned(), mark);
     }
     machines.insert("pm".to_owned(), pm);
+    // FLOW-1018 §1-7: the TP1 machine — its state, and the lines as the host keeps them.
+    if let Some(tp) = rest.remove("tp") {
+        let mut tp = match tp {
+            Value::Object(tp) => tp,
+            other => return Err(MigrateError::Shape(format!("tp {other}"))),
+        };
+        let state = match tp.remove("state") {
+            Some(Value::String(state)) => state,
+            other => return Err(MigrateError::Shape(format!("tp.state {other:?}"))),
+        };
+        let mut tp1 = MachineMemory {
+            state,
+            ..MachineMemory::default()
+        };
+        tp1.frozen.insert("tp".to_owned(), Value::Object(tp));
+        machines.insert("pm.tp1".to_owned(), tp1);
+    }
 
     let mut ladder_rest = match rest.remove("ladder") {
         Some(Value::Object(ladder)) => Some(ladder),
@@ -204,7 +225,7 @@ pub fn from_manage_memory(old: &Value) -> Result<(JudgeMemory, Value), MigrateEr
         exit.values
             .insert("exit_wanted".to_owned(), Value::Bool(true));
     }
-    for key in ["x_confirm", "x_not_ready"] {
+    for key in ["x_confirm", "x_not_ready", "adverse_reduced"] {
         if let Some(value) = rest.remove(key) {
             exit.values.insert(key.to_owned(), value);
         }
@@ -294,7 +315,9 @@ fn split_zone(
     let touched = flag(&mut zone, "touched")?;
     let broken = zone.remove("broken");
     let retested = flag(&mut zone, "retested")?;
-    let take_profit = flag(&mut zone, "take_profit")?;
+    // FLOW-1018 §1-7(g): zone.tp is retired — a rejection takes no profit — so an older document's
+    // waiting take-profit is read (its shape checked) and dropped.
+    flag(&mut zone, "take_profit")?;
     let pending_add = zone.remove("pending_add");
     let adds_at_pending = zone.remove("adds_at_pending");
 
@@ -358,15 +381,9 @@ fn split_zone(
         add.args.insert("adds_at_pending".to_owned(), count);
     }
 
-    let tp = MachineMemory {
-        state: if take_profit { "Pending" } else { "None" }.to_owned(),
-        ..MachineMemory::default()
-    };
-
     machines.insert("zone.resist".to_owned(), resist);
     machines.insert("zone.support".to_owned(), support);
     machines.insert("zone.add".to_owned(), add);
-    machines.insert("zone.tp".to_owned(), tp);
     Ok(())
 }
 
@@ -450,8 +467,19 @@ pub fn to_manage_memory(memory: &JudgeMemory, rest: &Value) -> Result<Value, Mig
     if let Some(low) = pm.frozen.get("mom_day_low") {
         old.insert("mom_day_low".to_owned(), low.clone());
     }
+    if let Some(zone) = pm.frozen.get("protected_zone") {
+        old.insert("protected_zone".to_owned(), zone.clone());
+    }
     if let Some(mark) = pm.frozen.get("breakout_bar") {
         old.insert("breakout".to_owned(), mark.clone());
+    }
+    if let Some(tp1) = machine("pm.tp1") {
+        let mut tp = match tp1.frozen.get("tp") {
+            Some(Value::Object(tp)) => tp.clone(),
+            other => return Err(MigrateError::Shape(format!("pm.tp1 frozen tp {other:?}"))),
+        };
+        tp.insert("state".to_owned(), Value::String(tp1.state.clone()));
+        old.insert("tp".to_owned(), Value::Object(tp));
     }
 
     let exit = machine("exit").ok_or_else(|| MigrateError::Shape("no exit machine".to_owned()))?;
@@ -525,9 +553,6 @@ pub fn to_manage_memory(memory: &JudgeMemory, rest: &Value) -> Result<Value, Mig
             if let Some(count) = add.args.get("adds_at_pending") {
                 zone.insert("adds_at_pending".to_owned(), count.clone());
             }
-        }
-        if machine("zone.tp").is_some_and(|tp| tp.state == "Pending") {
-            zone.insert("take_profit".to_owned(), Value::Bool(true));
         }
         old.insert("zone".to_owned(), Value::Object(zone));
     }

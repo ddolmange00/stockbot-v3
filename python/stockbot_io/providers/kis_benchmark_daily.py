@@ -85,6 +85,11 @@ _US_FIELDS = {
 }
 
 
+#: ``MODP`` 값 — 0 = 원가(봉으로 쓰는 유일한 값), 1 = KIS 수정주가(봉으로 쓰지 않는다 — 같은 응답 안의 비율을 증거로만,
+#: `scripts/ops/rebuild_us_d1.py` ``confirm``).
+MODP_VALUES = ("0", "1")
+
+
 @dataclass
 class BenchmarkHistory:
     """정규화 결과."""
@@ -95,6 +100,9 @@ class BenchmarkHistory:
     lineage: dict[str, str] = field(default_factory=dict)
     #: 휴장일 채움(전부 0)이라 건너뛴 날짜.
     skipped_zero_days: list[str] = field(default_factory=list)
+    #: US 체결 없음(거래량 0, KIS 가 직전 종가 평봉으로 채운 칸) — ``keep_no_trade=True`` 일 때만, 그 칸 그대로의 행.
+    #: 날짜(ISO) → 행. 봉이 아니다(`stock_lake::d1_session` 규칙 6 이 거래량 0 을 체결 없음으로 읽는다).
+    no_trade_rows: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 def _iso(ymd: str) -> str:
@@ -156,7 +164,54 @@ class KisBenchmarkDailyProvider:
             payloads=tuple(payloads),
         )
 
-    def _page(self, cursor: str) -> RawPayload:
+    def fetch_range(
+        self, start_iso: str, end_iso: str, *, modp: str = "0", max_pages: int | None = None
+    ) -> RawBatch:
+        """US: `end_iso` 부터 거슬러 `start_iso` 에 닿을 때까지(또는 이력이 끝날 때까지) 페이지를 받는다.
+
+        `fetch_history` 의 세션 상한(:data:`MAX_HISTORY_SESSIONS`)이 없는 이력 재구축용(`scripts/ops/rebuild_us_d1.py`) —
+        멈춤 = 그 쪽의 가장 이른 날짜가 `start_iso` 이하 · 짧은 쪽(< :data:`PAGE_ROWS`) · 날짜 없는 쪽 · `max_pages`
+        (생략 = 달력 일수로 어림한 거래일 / 100 + 5). `modp` = :data:`MODP_VALUES`."""
+        if self._benchmark.market != "US":
+            raise ProviderError("fetch_range 는 US 일봉(HHDFS76240000)만 받는다")
+        if modp not in MODP_VALUES:
+            raise ProviderError(f"MODP 는 {MODP_VALUES} 중 하나다: {modp!r}")
+        start = date.fromisoformat(start_iso)
+        end = date.fromisoformat(end_iso)
+        if end < start:
+            raise ProviderError(f"끝 {end_iso} 가 시작 {start_iso} 보다 앞이다")
+        if max_pages is None:
+            max_pages = ((end - start).days * 252 // 365) // PAGE_ROWS + 5
+        cursor = end.strftime("%Y%m%d")
+        floor = start.strftime("%Y%m%d")
+        payloads: list[RawPayload] = []
+        for _ in range(max(1, max_pages)):
+            payload = self._page(cursor, modp=modp)
+            payloads.append(payload)
+            rows = payload.body.get("output2")
+            if not isinstance(rows, list):
+                break  # 정규화가 위치와 함께 거부한다
+            days = [
+                as_text(row.get(self._fields["date"]))
+                for row in rows
+                if isinstance(row, dict) and row
+            ]
+            days = [d for d in days if len(d) == 8 and d.isdigit()]
+            if len(rows) < PAGE_ROWS or not days or min(days) <= floor:
+                break
+            cursor = (date.fromisoformat(_iso(min(days))) - timedelta(days=1)).strftime("%Y%m%d")
+        return RawBatch(
+            provider_id=self.provider_id,
+            version=self.version,
+            request=RawRequest(
+                market=self._benchmark.market,
+                date_iso=end_iso,
+                symbols=(self._benchmark.instrument_id,),
+            ),
+            payloads=tuple(payloads),
+        )
+
+    def _page(self, cursor: str, *, modp: str = "0") -> RawPayload:
         benchmark = self._benchmark
         if benchmark.market == "KR":
             path, tr_id = KR_INDEX_DAILY
@@ -177,10 +232,13 @@ class KisBenchmarkDailyProvider:
                 "SYMB": sent,
                 "GUBN": "0",
                 "BYMD": cursor,
-                "MODP": "0",
+                "MODP": modp,
                 "KEYB": "",
             }
-            label = f"dailyprice:{benchmark.kis_excd}:{sent}:{cursor}"
+            # 원가 쪽의 계보 표기는 그대로 — 수정주가 쪽만 표기가 다르다(같은 날 같은 종목의 두 응답을 가른다).
+            label = f"dailyprice:{benchmark.kis_excd}:{sent}:{cursor}" + (
+                "" if modp == "0" else f":MODP{modp}"
+            )
         body = self._kis.get(path, tr_id, params)
         return RawPayload(
             endpoint=label,
@@ -191,12 +249,18 @@ class KisBenchmarkDailyProvider:
         )
 
     # ── normalize ────────────────────────────────────────────────────────
-    def normalize_history(self, raw: RawBatch, sessions: int) -> BenchmarkHistory:
-        """응답들 → 끝 날짜 이하 최근 `sessions` 거래일의 봉. 같은 날짜가 두 페이지에 오면 값이 같아야 한다."""
+    def normalize_history(
+        self, raw: RawBatch, sessions: int, *, keep_no_trade: bool = False
+    ) -> BenchmarkHistory:
+        """응답들 → 끝 날짜 이하 최근 `sessions` 거래일의 봉. 같은 날짜가 두 페이지에 오면 값이 같아야 한다.
+
+        `keep_no_trade` = US 체결 없음 칸(거래량 0 평봉)을 버리지 않고 :attr:`BenchmarkHistory.no_trade_rows` 에 그
+        칸 그대로 싣는다(이력 재구축이 저장된 행 위에 KIS 의 "체결 없음" 을 행으로 말할 때). 봉 목록에는 넣지 않는다."""
         benchmark = self._benchmark
         end_ymd = raw.request.date_iso.replace("-", "")
         picked: dict[str, tuple[dict[str, Any], RawPayload]] = {}
         zero_days: set[str] = set()
+        no_trade: dict[str, tuple[dict[str, Any], RawPayload]] = {}
         for payload in raw.payloads:
             where = payload.endpoint
             if benchmark.market == "US":
@@ -218,15 +282,27 @@ class KisBenchmarkDailyProvider:
                     raise NormalizeError(f"{where}[{index}]: 날짜 {ymd!r}")
                 if ymd > end_ymd:
                     continue  # 끝 날짜 뒤(장중일 수 있음)는 확정 봉이 아니다
-                bar = self._bar(row, f"{where}[{index}] {ymd}", ymd, payload)
+                at = f"{where}[{index}] {ymd}"
+                bar = self._bar(row, at, ymd, payload)
+                keep = ("open", "high", "low", "close", "price_scale", "volume", "turnover")
                 if bar is None:
                     zero_days.add(_iso(ymd))
+                    flat = (
+                        self._bar(row, at, ymd, payload, no_trade_row=True)
+                        if keep_no_trade and benchmark.market == "US"
+                        else None
+                    )
+                    if flat is not None:
+                        held = no_trade.get(ymd)
+                        if held is None:
+                            no_trade[ymd] = (flat, payload)
+                        elif any(held[0][k] != flat[k] for k in keep):
+                            raise NormalizeError(f"{where}[{index}]: {ymd} 값이 페이지마다 다르다")
                     continue
                 first = picked.get(ymd)
                 if first is None:
                     picked[ymd] = (bar, payload)
                     continue
-                keep = ("open", "high", "low", "close", "price_scale", "volume", "turnover")
                 if any(first[0][k] != bar[k] for k in keep):
                     raise NormalizeError(f"{where}[{index}]: {ymd} 값이 페이지마다 다르다")
         history = BenchmarkHistory(skipped_zero_days=sorted(zero_days))
@@ -236,11 +312,29 @@ class KisBenchmarkDailyProvider:
             history.lineage[_iso(ymd)] = source_revision(
                 self.provider_id, raw.request.date_iso, payload
             )
+        for ymd in sorted(no_trade):
+            flat, payload = no_trade[ymd]
+            if ymd in picked:
+                raise NormalizeError(f"{ymd}: 같은 날이 체결 봉이자 체결 없음이다")
+            history.no_trade_rows[_iso(ymd)] = flat
+            history.lineage.setdefault(
+                _iso(ymd), source_revision(self.provider_id, raw.request.date_iso, payload)
+            )
         return history
 
     def _bar(
-        self, source: dict[str, Any], where: str, ymd: str, payload: RawPayload
+        self,
+        source: dict[str, Any],
+        where: str,
+        ymd: str,
+        payload: RawPayload,
+        *,
+        no_trade_row: bool = False,
     ) -> dict[str, Any] | None:
+        """한 칸 → 행. `None` = 봉이 아니다(전부 0 인 휴장일 채움, US 거래량 0).
+
+        `no_trade_row=True` = US 거래량 0 칸을 버리지 않고 그 칸 그대로의 행(가격 = KIS 가 채운 직전 종가)을 돌려준다 —
+        전부 0 인 칸은 여전히 `None`. 봉 기하·음수 검사는 같다."""
         fields = self._fields
         prices = {
             name: decimal_of(as_text(source.get(fields[name])), f"{where} {fields[name]}")
@@ -252,7 +346,7 @@ class KisBenchmarkDailyProvider:
             if len(zero) == len(prices) and volume == 0:
                 return None
             raise NormalizeError(f"{where}: 가격 {sorted(zero)} 만 0 이다(volume={volume})")
-        if self._benchmark.market == "US" and volume == 0:
+        if self._benchmark.market == "US" and volume == 0 and not no_trade_row:
             # 체결 없는 세션: KIS 는 거래정지·상장폐지 직전·무거래 날을 직전 종가 평봉(O=H=L=C, 거래량 0)으로
             # 채운다(2026-10-07 lake 12,045행, QRVO 10-05 거래 정지일 포함) — 0 주 체결은 가격이 아니다. 봉 대신
             # 체결 없음(호출자가 `bar-status:D1:<date>:NO_TRADE:<id>` 표지, KR `krx_daily` 와 같은 규칙).
@@ -288,6 +382,7 @@ class KisBenchmarkDailyProvider:
 __all__ = [
     "KR_INDEX_DAILY",
     "MAX_HISTORY_SESSIONS",
+    "MODP_VALUES",
     "PAGE_ROWS",
     "PROVIDER_VERSION",
     "US_DAILY",

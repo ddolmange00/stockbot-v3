@@ -351,19 +351,17 @@ mod markup {
     }
 }
 
-/// How line breaks read (module doc "Text").
+/// How line breaks read (module doc "Text"). HTML (a line break is a space) is read by
+/// [`blocks`], whose text `finish` collapses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     /// DART XML: a line break is formatting.
     Dart,
-    /// HTML: a line break is a space.
-    Html,
 }
 
 fn push_raw(out: &mut String, text: &str, mode: Mode) {
     match mode {
         Mode::Dart => out.extend(text.chars().filter(|c| !matches!(c, '\r' | '\n'))),
-        Mode::Html => out.push_str(text),
     }
 }
 

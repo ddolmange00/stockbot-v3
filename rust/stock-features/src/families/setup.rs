@@ -37,8 +37,10 @@
 //! An X break the bars cannot decide (no break, and a lane not reaching back to ready) names the
 //! lane that does not: `INPUT_PARTIAL{bars_d1}` or the trigger lane's.
 //!
-//! The ATR the table reads is the scenario's: `(X − H)·10⁶ / cushion_ppm`, truncated. A lane short
-//! of the package's warmup (`params::warmup_key`) is a warmup. The sessions are the host's
+//! The ATR the table reads is the scenario's: `(X − H)·10⁶ / cushion_ppm`, truncated. The
+//! package's warmup is the scan's readiness alone (each `OHLCV.<TF>` requirement's `warmup_bars`
+//! against the instrument's lane, `scan.rs` `observations`): a candidate reaches these columns
+//! only once it is ready, so this layer counts no warmup of its own. The sessions are the host's
 //! (`Sources::set_sessions`).
 
 use stock_data::bar::Bar;
@@ -50,7 +52,7 @@ use stock_domain::arrow_schema::Timeframe;
 use stock_domain::numeric::Price;
 use stock_strategy::playbook::Playbook;
 
-use super::{Cell, Ctx, Value, lane_input, missing, partial, undefined, warmup};
+use super::{Cell, Ctx, Value, lane_input, missing, partial, undefined};
 use crate::anchors::{SetupContext, Subject, params};
 
 /// One subject's entry kernel answer.
@@ -71,8 +73,6 @@ pub(crate) enum Gap {
     Cause(String),
     /// `FEATURE_UNDEFINED{feature=<the column>, why}`.
     Undefined(&'static str),
-    /// `FEATURE_WARMUP{feature=<the column>, have, need}`.
-    Warmup(usize, usize),
 }
 
 impl From<String> for Gap {
@@ -87,7 +87,6 @@ impl Gap {
         match self {
             Gap::Cause(cause) => cause.clone(),
             Gap::Undefined(why) => undefined(feature, why),
-            Gap::Warmup(have, need) => warmup(feature, *have, *need),
         }
     }
 }
@@ -127,26 +126,10 @@ fn param_u32(subject: &Subject, key: &str) -> Result<u32, Gap> {
     u32::try_from(param(subject, key)?).map_err(|_| Gap::Undefined("param_out_of_range"))
 }
 
-/// The completed bars of the subject's `timeframe` lane, once the package's warmup for it is met.
-fn warm_lane(ctx: &Ctx<'_>, subject: &Subject, timeframe: Timeframe) -> Result<Vec<Bar>, Gap> {
+/// The completed bars of the subject's `timeframe` lane.
+fn lane_bars(ctx: &Ctx<'_>, subject: &Subject, timeframe: Timeframe) -> Result<Vec<Bar>, Gap> {
     let lane = ctx.bars(subject, timeframe, &lane_input(timeframe))?;
-    warm(subject, timeframe, lane.len())?;
     Ok(lane.iter().map(|(bar, _)| *bar).collect())
-}
-
-/// The package's warmup for `timeframe` against the `have` bars held.
-fn warm(subject: &Subject, timeframe: Timeframe, have: usize) -> Result<(), Gap> {
-    match subject.params.get(params::warmup_key(timeframe)) {
-        Some(need) => {
-            let need = usize::try_from(*need).unwrap_or(usize::MAX);
-            if have < need {
-                Err(Gap::Warmup(have, need))
-            } else {
-                Ok(())
-            }
-        }
-        None => Ok(()),
-    }
 }
 
 /// The lane a setup judges "since ready" on: the lane itself; for an M1 lane, the completed M15
@@ -162,10 +145,7 @@ fn since_ready(
         return Ok(lane);
     }
     let mut merged: Vec<Bar> = match ctx.bars(subject, Timeframe::M15, "bars_m15") {
-        Ok(held) => {
-            warm(subject, Timeframe::M15, held.len())?;
-            held.iter().map(|(bar, _)| *bar).collect()
-        }
+        Ok(held) => held.iter().map(|(bar, _)| *bar).collect(),
         Err(_) => Vec::new(),
     };
     let width = fixed_width_ns(Timeframe::M15).unwrap_or(900_000_000_000);
@@ -300,8 +280,8 @@ fn setup_now(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Memoised {
     let setup = context(subject)?;
     let timing = timing(&setup)?;
     let scenario = scenario(subject)?;
-    let price = warm_lane(ctx, subject, setup.price_tf)?;
-    let d1 = warm_lane(ctx, subject, Timeframe::D1)?;
+    let price = lane_bars(ctx, subject, setup.price_tf)?;
+    let d1 = lane_bars(ctx, subject, Timeframe::D1)?;
     let session = session_position(ctx, subject, scenario.ready_at_ns)?;
     if setup.setup_v2 {
         let rule = table_rule(ctx, i, &setup, timing)?;
@@ -317,7 +297,7 @@ fn setup_now(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Memoised {
         let lines = lines(subject, &scenario, detected, chase_bp)?;
         // Only a reclaim or a retest reads the confirmation lane.
         let confirm = match rule {
-            Rule::PullReclaim | Rule::Rev | Rule::BrkPb | Rule::Ret => warm_lane(
+            Rule::PullReclaim | Rule::Rev | Rule::BrkPb | Rule::Ret => lane_bars(
                 ctx,
                 subject,
                 subject.anchors.confirm_tf.unwrap_or(Timeframe::M5),
@@ -372,8 +352,8 @@ fn mom_now(ctx: &Ctx<'_>, subject: &Subject) -> Memoised {
         .anchor_observed_ns
         .ok_or(Gap::Undefined("no_momentum_anchor"))?;
     let scenario = scenario(subject)?;
-    let price = warm_lane(ctx, subject, setup.price_tf)?;
-    let d1 = warm_lane(ctx, subject, Timeframe::D1)?;
+    let price = lane_bars(ctx, subject, setup.price_tf)?;
+    let d1 = lane_bars(ctx, subject, Timeframe::D1)?;
     let session = session_position(ctx, subject, scenario.ready_at_ns)?;
     let width = fixed_width_ns(setup.price_tf).unwrap_or(60_000_000_000);
     let lines = lines(
@@ -439,9 +419,9 @@ pub(super) fn mom_x_broken(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
 fn mom_x(ctx: &Ctx<'_>, subject: &Subject) -> Result<Value, Gap> {
     let setup = context(subject)?;
     let scenario = scenario(subject)?;
-    let price = warm_lane(ctx, subject, setup.price_tf)?;
+    let price = lane_bars(ctx, subject, setup.price_tf)?;
     let since = price.partition_point(|bar| bar.ts_ns() < scenario.ready_at_ns);
-    let d1 = warm_lane(ctx, subject, Timeframe::D1)?;
+    let d1 = lane_bars(ctx, subject, Timeframe::D1)?;
     let held = Held {
         trigger: &price[since..],
         d1: &d1,
@@ -486,7 +466,7 @@ fn hold_pressure(ctx: &Ctx<'_>, subject: &Subject) -> Result<Value, Gap> {
         .ok()
         .and_then(|raw| Price::new(raw, scenario.invalidation.scale()).ok())
         .ok_or(Gap::Undefined("zone_out_of_range"))?;
-    let lane = warm_lane(ctx, subject, trigger_tf(subject)?)?;
+    let lane = lane_bars(ctx, subject, trigger_tf(subject)?)?;
     let bars: Vec<Bar> = match session_position(ctx, subject, scenario.ready_at_ns)? {
         Some(session) => {
             let from = session.open_ns.max(scenario.ready_at_ns);
@@ -507,9 +487,9 @@ pub(super) fn setup_x_broken(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell
 fn x_broken(ctx: &Ctx<'_>, subject: &Subject) -> Result<Value, Gap> {
     let scenario = scenario(subject)?;
     let timeframe = trigger_tf(subject)?;
-    let lane = warm_lane(ctx, subject, timeframe)?;
+    let lane = lane_bars(ctx, subject, timeframe)?;
     let trigger = since_ready(ctx, subject, timeframe, lane)?;
-    let d1 = warm_lane(ctx, subject, Timeframe::D1)?;
+    let d1 = lane_bars(ctx, subject, Timeframe::D1)?;
     let held = Held {
         trigger: &trigger,
         d1: &d1,
@@ -736,31 +716,15 @@ mod tests {
         );
     }
 
-    /// A lane short of the package's warmup is a warmup each column names itself in; no sessions
-    /// cannot place the instant.
+    /// No sessions cannot place the instant: the sessions are an input.
     #[test]
-    fn a_short_lane_is_a_warmup_and_the_sessions_are_an_input() {
+    fn the_sessions_are_an_input() {
         let mut sources = market(&["000001"]);
         sources.set_bars(
             MarketId::Kr,
             "000001",
             Timeframe::M1,
             today(MIN, &[9_900, 9_950, 10_050]),
-        );
-        let mut warming = candidate("000001", brk());
-        warming.params.insert(params::warmup_key(Timeframe::M1), 10);
-        let supplied = supply(sources.clone(), &["setup_arm", "setup_fire"], &[warming]);
-        assert_eq!(
-            truths(&supplied, "setup_arm", 1),
-            [Err(
-                "FEATURE_WARMUP{feature=setup_arm,have=3,need=10}".to_owned()
-            )]
-        );
-        assert_eq!(
-            truths(&supplied, "setup_fire", 1),
-            [Err(
-                "FEATURE_WARMUP{feature=setup_fire,have=3,need=10}".to_owned()
-            )]
         );
         let mut unsessioned = Sources::default();
         for timeframe in [Timeframe::D1, Timeframe::M1] {

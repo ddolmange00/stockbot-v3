@@ -11,8 +11,8 @@ use chrono::NaiveDate;
 use serde_json::json;
 
 use super::{
-    Filings, KrRun, Report, instrument_rows, key_parts, make, parse_report, parse_treasury,
-    term_of, treasury_key,
+    Filings, KrRun, Report, TreasuryRead, instrument_rows, key_parts, make, parse_report,
+    parse_treasury, term_of, treasury_key,
 };
 use crate::statements::{Basis, Line, Scope, StatementRow, as_of, ttm};
 use crate::time::date32;
@@ -165,11 +165,11 @@ fn a_response_is_read_by_its_rows() {
         "the unknown id and the detail row are not kept"
     );
     let mut run = KrRun::default();
-    let one = Filings {
+    let filings = Filings {
         reports: vec![report],
         treasury: Vec::new(),
     };
-    let rows = instrument_rows("X", "00000001", &one, 12, 1, &mut run);
+    let rows = instrument_rows("X", "00000001", &filings, 12, 1, &mut run);
     let fy = day(2025, 12, 31);
     let revenue = one(&rows, Line::Revenue, Basis::FiledAnnual, fy, None);
     assert_eq!(

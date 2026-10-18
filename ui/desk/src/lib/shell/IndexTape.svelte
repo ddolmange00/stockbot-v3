@@ -38,7 +38,7 @@
   const REWIND_LAPS = 10_000;
 
   const strip = $derived(desk.indexStrip);
-  /** 테이프 7항목(가드가 §14 항목 12 가 모두 있음을 보장한다). */
+  /** 테이프 7항목(가드가 §14 항목 10 이 모두 있음을 보장한다). */
   const items = $derived.by(() => {
     const all = strip.env?.data.items ?? [];
     return TAPE_KEYS.map((key) => all.find((it) => it.key === key)).filter((it): it is IndexItem => it !== undefined);

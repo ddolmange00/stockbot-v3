@@ -8,11 +8,13 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::{
-    COMPOSE, EXIT, EXTENDED, Spelled, catalogue, chain_row, independent_rows, num, pattern, truths,
+    COMPOSE, EXIT, EXTENDED, Spelled, catalogue, chain_row, independent_rows, num, pattern,
 };
+use stock_domain::numeric::Price;
 use stock_judge::machines::{Exit, ExitState, Extended, ExtendedState};
 use stock_judge::{
-    AtomMatrix, ComposeOrder, Machine, MatrixInput, Outcome, Subject, Table, decide_batch,
+    AtomMatrix, ComposeOrder, Machine, MachineDecisions, MatrixInput, Outcome, RaiseContext,
+    Subject, Table, decide_batch, settle,
 };
 use stock_strategy::eval::{Column, ColumnInput};
 
@@ -142,6 +144,75 @@ fn the_exit_table_follows_the_traced_subjects() {
     assert!(out[6].independent.is_empty());
     // 7: a print the basis cannot explain decides nothing - not the breach, not the fallback.
     assert!(out[7].independent.is_empty());
+}
+
+/// FLOW-1018 §1-5 on the disclosure event: a reduce filing the lot has not trimmed on sells a
+/// third (x1r, `sell.part(THIRD, ADVERSE)`); an exit filing on the same tick is x1's, and
+/// compose ranks it first; a lot leaving, or no reduce filing, trims nothing.
+///
+/// | # | adverse | reduce filing | holds | exiting | rows | compose sell |
+/// |---|---|---|---|---|---|---|
+/// | 0 | T | T | T | F | x1 + x1r | x1 |
+/// | 1 | F | T | T | F | x1r | x1r |
+/// | 2 | F | T | T | T | — | — |
+/// | 3 | F | F | T | F | — | — |
+#[test]
+fn a_reduce_filing_sells_a_third_and_an_exit_filing_wins_the_tick() {
+    let catalogue = catalogue();
+    let exit = Table::<Exit>::load(EXIT, &catalogue, &Spelled).expect("exit");
+    let order = ComposeOrder::load(COMPOSE).expect("compose");
+    let subjects: Vec<Subject<Exit>> = (0..4)
+        .map(|_| Subject {
+            state: ExitState::Holding,
+            event: Some("disclosure".to_owned()),
+        })
+        .collect();
+    let columns = ColumnInput::new(
+        4,
+        [
+            ("adverse_disclosure", pattern("TFFF")),
+            ("adverse_reduce_filing", pattern("TTTF")),
+            ("lot_holds_shares", pattern("TTTT")),
+            ("lot_exiting_or_terminal", pattern("FFTF")),
+        ],
+    )
+    .expect("columns");
+    let input = MatrixInput {
+        columns,
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &exit.predicates()).expect("atoms");
+    let out = decide_batch(&exit, &subjects, &atoms).expect("decided");
+    assert_eq!(independent_rows(&out[0]), ["x1"]);
+    assert_eq!(chain_row(&out[0]), "x1r");
+    assert!(independent_rows(&out[1]).is_empty());
+    assert_eq!(chain_row(&out[1]), "x1r");
+    if let Outcome::Decided(decision) = &out[1].chain {
+        assert_eq!(decision.code.as_deref(), Some("ADVERSE_REDUCE"));
+        assert_eq!(decision.next, ExitState::Holding, "a trim moves no state");
+    }
+    assert_eq!(chain_row(&out[2]), "default");
+    assert_eq!(chain_row(&out[3]), "default");
+
+    let no_level = |_: &str| -> Option<Price> { None };
+    let as_is = |level: Price| Some(level);
+    let context = RaiseContext {
+        mark: None,
+        stop: None,
+        level: &no_level,
+        align: &as_is,
+        filter_each: true,
+    };
+    let sell = |i: usize| {
+        let machines = [MachineDecisions::of(&out[i], ExitState::Holding)];
+        settle(&order, &machines, &context)
+            .expect("settled")
+            .sell
+            .map(|sell| (sell.row.row, sell.action.verb.spelling()))
+    };
+    assert_eq!(sell(0), Some(("x1".to_owned(), "sell.protective")));
+    assert_eq!(sell(1), Some(("x1r".to_owned(), "sell.part")));
+    assert_eq!(sell(2), None);
 }
 
 /// | # | state | event | ext low | breach line | orders here | session known | ATR known | old basis | mark | stop | row |

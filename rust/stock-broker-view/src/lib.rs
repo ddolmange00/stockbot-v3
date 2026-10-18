@@ -44,6 +44,4 @@ pub mod client;
 #[cfg(feature = "net")]
 pub mod env;
 #[cfg(feature = "net")]
-pub mod fx;
-#[cfg(feature = "net")]
 pub mod service;

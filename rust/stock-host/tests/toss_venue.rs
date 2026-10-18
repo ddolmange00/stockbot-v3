@@ -757,7 +757,7 @@ fn a_reask_refused_for_its_own_token_keeps_the_attempt_unknown() {
 
     let mut world = World::new();
     let io = ScriptIo::new();
-    let mut venue = venue(&io, 10_000_000);
+    let mut venue = crate::venue(&io, 10_000_000);
     io.with(|s| {
         s.create_answers = vec![
             TossSend::Unknown {

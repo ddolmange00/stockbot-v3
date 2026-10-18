@@ -12,16 +12,23 @@
 //! * a series for the daily gauges, oldest first, one point per instant;
 //! * a market with no partition is `MISSING` with a reason, never an empty success;
 //! * a partition the reader cannot trust turns the market's source `UNREADABLE`;
-//! * a moved generation is read again, an unchanged one is not.
+//! * a moved generation is read again, an unchanged one is not;
+//! * the index strip's VIX and USD/KRW fallback are the same reader's daily closes.
+
+#[path = "support/legacy_repo.rs"]
+mod legacy_repo;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use legacy_repo::FixedProcess;
 use stock_domain::feature_rows::{FeatureRow, features_batch};
 use stock_domain::lake::{FEATURES_DATASET, LAKE_FEATURES, market_features_partition};
 use stock_domain::market::MarketId;
+use stock_host::legacy_import::Importer;
 use stock_host::surface_http::market_context::{LakeFeatures, market_context};
+use stock_host::surface_http::models::{Context, index_strip};
 use stock_lake::commit::{CommitRequest, commit_partition};
 use stock_lake::{layout, schema};
 
@@ -254,6 +261,34 @@ fn unread_families_leave_latest_but_still_count() {
         data["markets"]["KR"]["latest_omitted"],
         serde_json::json!([])
     );
+}
+
+/// The retired Cboe rows (`cboe_*` — Cboe's terms forbid storing its data, f1 2026-10-18) leave
+/// `latest` and count in neither the health nor `as_of`: a stopped collector's old rows never
+/// turn the US health PARTIAL.
+#[test]
+fn retired_cboe_rows_leave_latest_and_do_not_count() {
+    let repo = Repo::new("retired");
+    let fresh = NOW_NS - HOUR;
+    let old = NOW_NS - 3 * 24 * HOUR; // past the 36-hour US age rule
+    commit(
+        &repo,
+        MarketId::Us,
+        &[
+            row(MarketId::Us, "us_mkt_fear_greed_cnn", fresh, 45.0),
+            row(MarketId::Us, "cboe_vix_close", old, 18.5),
+            row(MarketId::Us, "cboe_vvix_vvix", old, 92.0),
+        ],
+        0,
+    );
+    let data = built(&repo, NOW_NS);
+    let us = &data["markets"]["US"];
+    let latest = us["latest"].as_object().unwrap();
+    assert_eq!(latest.keys().collect::<Vec<_>>(), ["us_mkt_fear_greed_cnn"]);
+    assert_eq!(us["latest_omitted"][0]["prefix"], "cboe_");
+    assert_eq!(us["latest_omitted"][0]["count"], 2);
+    // Only the fresh CNN value counts: LIVE, where counting the stale Cboe rows said PARTIAL.
+    assert_eq!(us["state"]["health"], "LIVE");
 }
 
 #[test]
@@ -505,6 +540,183 @@ fn find_parquet(dir: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+// ── the index strip's lake closes (VIX, the USD/KRW fallback) ──────────────
+
+/// `ui.index_strip.v1` over an empty repository (no export, so `fx_live` has no rate) and the
+/// lake under the same root, refreshed at `now_ns`.
+fn strip_at(repo: &Repo, now_ns: i64) -> serde_json::Value {
+    let now_us = now_ns / 1_000;
+    let mut importer = Importer::new(repo.0.as_path());
+    importer.poll_at(now_us);
+    let mut lake = LakeFeatures::new(&repo.0);
+    lake.refresh(now_us);
+    let ctx = Context::new(&importer, &FixedProcess::gone(), now_us);
+    let output = index_strip(&ctx, &lake);
+    // SB-52: every null the strip publishes carries its reason.
+    let unreasoned = stock_host::surface_http::blank::reasonless_nulls(&output.data);
+    assert!(
+        unreasoned.is_empty(),
+        "index_strip: null without a reason at {unreasoned:?}"
+    );
+    let files: Vec<String> = output
+        .files
+        .iter()
+        .filter(|file| file.name.starts_with("lake_"))
+        .map(|file| format!("{}={:?}", file.name, file.status))
+        .collect();
+    serde_json::json!({"data": output.data, "lake_files": files})
+}
+
+fn strip_item<'a>(strip: &'a serde_json::Value, key: &str) -> &'a serde_json::Value {
+    strip["data"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["key"] == key)
+        .unwrap_or_else(|| panic!("no item {key}"))
+}
+
+/// VIX and — while `fx_live` has no rate — USD/KRW are the lake's daily closes (KIS
+/// `FHKST03030100` through `kis_observe`): the latest close known by its market-local trade date
+/// (`as_of` null), its change against the previous close, `CLOSE`; without a previous close the
+/// moves are blank and say why; without a row each item is `MISSING` and names the feature.
+#[test]
+fn the_index_strip_reads_vix_and_the_usdkrw_fallback_from_the_lake() {
+    let repo = Repo::new("strip");
+    let vix_id = "us_idx_vix_ovrs_nmix_prpr";
+    let fx_id = "kr_fx_fx_krw_ovrs_nmix_prpr";
+
+    // Nothing written yet: each names its feature and why it is absent.
+    let empty = strip_at(&repo, NOW_NS);
+    let vix = strip_item(&empty, "VIX");
+    assert_eq!(vix["status"], "MISSING");
+    assert_eq!(
+        vix["blank_reason"],
+        "VIX 일봉 없음(lake 에 US 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
+    );
+    let fx = strip_item(&empty, "USDKRW");
+    assert_eq!(fx["status"], "MISSING");
+    let fx_reason = fx["blank_reason"].as_str().unwrap();
+    assert!(fx_reason.starts_with("화면 데이터 "), "{fx_reason}");
+    assert!(
+        fx_reason.ends_with(
+            " · USD/KRW 일봉 없음(lake 에 KR 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:KR kr_fx_fx_krw_ovrs_nmix_prpr"
+        ),
+        "{fx_reason}"
+    );
+
+    // One close each: the value and its date, no move. 2026-09-23 09:30 EDT / 09:00 KST.
+    let vix_sep22 = at("2026-09-22T13:30:00Z");
+    let vix_sep23 = at("2026-09-23T13:30:00Z");
+    let fx_sep22 = at("2026-09-22T00:00:00Z");
+    let fx_sep23 = at("2026-09-23T00:00:00Z");
+    // A US row from another family: the US partition exists, so VIX is "not written yet".
+    let cnn = row(MarketId::Us, "us_mkt_fear_greed_cnn", NOW_NS - HOUR, 45.0);
+    commit(&repo, MarketId::Us, &[cnn], 0);
+    let vix_reason = strip_item(&strip_at(&repo, NOW_NS), "VIX")["blank_reason"].clone();
+    assert_eq!(
+        vix_reason,
+        "VIX 일봉 미적재 — kis_obs_us(08:10 KST 화–토)가 아직 쓰지 않음(설치 뒤 첫 실행부터 적재) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
+    );
+    commit(
+        &repo,
+        MarketId::Us,
+        &[cnn, row(MarketId::Us, vix_id, vix_sep23, 17.32)],
+        1,
+    );
+    commit(
+        &repo,
+        MarketId::Kr,
+        &[row(MarketId::Kr, fx_id, fx_sep23, 1390.25)],
+        0,
+    );
+    let single = strip_at(&repo, NOW_NS);
+    let vix = strip_item(&single, "VIX");
+    assert_eq!(vix["value"], 17.32);
+    assert_eq!(vix["status"], "CLOSE");
+    assert_eq!(vix["trade_date"], "2026-09-23");
+    assert_eq!(vix["as_of"], serde_json::Value::Null);
+    assert_eq!(vix["as_of_blank_reason"]["code"], "NOT_APPLICABLE");
+    assert_eq!(vix["change"], serde_json::Value::Null);
+    assert_eq!(vix["change_blank_reason"]["code"], "NOT_READY");
+    assert_eq!(vix["change_pct_blank_reason"]["code"], "NOT_READY");
+    let fx = strip_item(&single, "USDKRW");
+    assert_eq!(fx["value"], 1390.25);
+    assert_eq!(fx["change_basis"], serde_json::Value::Null);
+    assert_eq!(fx["change_basis_blank_reason"]["code"], "NOT_READY");
+
+    // Two closes each: the change against the previous close (VIX 2/2 digits, USD/KRW 4/2 as
+    // `fx_live` rounds).
+    commit(
+        &repo,
+        MarketId::Us,
+        &[
+            cnn,
+            row(MarketId::Us, vix_id, vix_sep22, 16.0),
+            row(MarketId::Us, vix_id, vix_sep23, 17.32),
+        ],
+        2,
+    );
+    commit(
+        &repo,
+        MarketId::Kr,
+        &[
+            row(MarketId::Kr, fx_id, fx_sep22, 1385.1),
+            row(MarketId::Kr, fx_id, fx_sep23, 1390.25),
+        ],
+        1,
+    );
+    let both = strip_at(&repo, NOW_NS);
+    let vix = strip_item(&both, "VIX");
+    assert_eq!(vix["value"], 17.32);
+    assert_eq!(vix["change"], 1.32);
+    assert_eq!(vix["change_pct"], 8.25);
+    assert_eq!(vix["status"], "CLOSE");
+    assert_eq!(vix["market"], "US");
+    assert_eq!(vix["kind"], "VOLATILITY");
+    assert_eq!(vix["change_basis"], serde_json::Value::Null);
+    assert_eq!(vix["change_basis_blank_reason"]["code"], "NOT_APPLICABLE");
+    assert_eq!(vix["session"], serde_json::Value::Null);
+    assert_eq!(
+        vix["source"],
+        "lake features.v1 MKT:US us_idx_vix_ovrs_nmix_prpr (KIS FHKST03030100 N/VIX 일봉)"
+    );
+    let fx = strip_item(&both, "USDKRW");
+    assert_eq!(fx["value"], 1390.25);
+    assert_eq!(fx["change"], 5.15);
+    assert_eq!(fx["change_pct"], 0.37);
+    assert_eq!(fx["change_basis"], "PREV_CLOSE");
+    assert_eq!(fx["status"], "CLOSE");
+    assert_eq!(fx["trade_date"], "2026-09-23");
+    assert_eq!(fx["as_of"], serde_json::Value::Null);
+    assert_eq!(
+        fx["source"],
+        "lake features.v1 MKT:KR kr_fx_fx_krw_ovrs_nmix_prpr (KIS FHKST03030100 X/FX@KRW 일봉)"
+    );
+    // Past ui.market_context.v1's age rule for the same feature (36 h): STALE with the date,
+    // never an old close shown as current.
+    let later = strip_at(&repo, NOW_NS + 3 * 24 * HOUR);
+    for key in ["VIX", "USDKRW"] {
+        let item = strip_item(&later, key);
+        assert_eq!(item["status"], "STALE", "{key}: {item:#}");
+        let reason = item["blank_reason"].as_str().unwrap();
+        assert!(reason.contains("lake 일봉 2026-09-23"), "{reason}");
+        assert!(reason.contains("36시간 기준"), "{reason}");
+    }
+    // The live blank stays in the row so the desk shows why the live rate is missing.
+    let fx_reason = fx["blank_reason"].as_str().unwrap();
+    assert!(
+        fx_reason.starts_with(
+            "일별 · 2026-09-23 — 실시간 환율 없음, lake 일봉 종가로 대신함(화면 데이터 "
+        ),
+        "{fx_reason}"
+    );
+    assert_eq!(
+        both["lake_files"],
+        serde_json::json!(["lake_features_us=Ok", "lake_features_kr=Ok"])
+    );
 }
 
 // ── golden (the desk's FIXTURE mode and vitest read it) ─────────────────────

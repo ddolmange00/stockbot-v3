@@ -626,13 +626,8 @@ impl Deployment {
         let refused = match handoff::read(runtime_state, runtime_sid) {
             Err(refused) => refused,
             Ok(inventory) => {
-                let named = inventory
-                    .verify(now_unix_ns, max_age_ns)
-                    .err()
-                    .and_then(|error| {
-                        handoff::classify(&inventory, now_unix_ns, max_age_ns)
-                            .map(|refusal| (refusal, error))
-                    });
+                let named = handoff::classify(&inventory, now_unix_ns, max_age_ns)
+                    .zip(inventory.verify(now_unix_ns, max_age_ns).err());
                 match named {
                     None => {
                         self.say_handoff(None);

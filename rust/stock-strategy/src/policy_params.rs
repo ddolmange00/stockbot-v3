@@ -2064,7 +2064,9 @@ fn check_compatibility(
 /// [`PositionGrammar::SwingV3`] or [`PositionGrammar::SwingLadder`] package
 /// pins exactly one scenario factory, one of [`X_MODEL_SCENARIO_FACTORIES`],
 /// and the X-model tranche policy and loss definition; no other package pins
-/// any of them.
+/// any of them — but a package that discovers nothing (no `discovery.policy_ref`: its lots are
+/// opened by a person's command and its scenario is that command, `HUMAN_MANUAL`, §9-3) pins
+/// no factory.
 fn check_x_model(package: &ResolvedPackage, grammar: PositionGrammar) -> Result<(), CompileError> {
     let want = matches!(
         grammar,
@@ -2104,7 +2106,8 @@ fn check_x_model(package: &ResolvedPackage, grammar: PositionGrammar) -> Result<
             .collect::<Vec<_>>()
             .join(", ")
     };
-    if want && !(x_factory && factories.len() == 1) {
+    let commanded = package.raw.discovery.policy_ref.is_none() && factories.is_empty();
+    if want && !commanded && !(x_factory && factories.len() == 1) {
         return incompatible(
             "scenario.policy_refs",
             &X_MODEL_SCENARIO_FACTORIES.join(" or "),

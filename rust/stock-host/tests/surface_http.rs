@@ -226,18 +226,20 @@ async fn read_models_carry_the_envelope_and_answer_304() {
 
     let strip = get(addr, "/api/v1/index-strip").await.json();
     assert_eq!(strip["schema"], "ui.index_strip.v1");
-    assert_eq!(strip["data"]["items"].as_array().unwrap().len(), 12);
+    // 10 items: the US index futures (ES=F / NQ=F) went with the Yahoo reads (2026-10-18).
+    assert_eq!(strip["data"]["items"].as_array().unwrap().len(), 10);
     assert_eq!(rehash(&strip), strip["snapshot_id"]);
 
     let health = get(addr, "/api/v1/health").await.json();
     assert_eq!(health["schema"], "ui.health.v1");
     assert_eq!(health["data"]["bind"], addr.to_string());
-    // 12 legacy files (the US candidate file went with the US scan, STR-25 S4;
-    // quote_poll with its writer — the session is ui.market_session.v1; the
+    // 11 legacy files (the US candidate file went with the US scan, STR-25 S4;
+    // quote_poll with its writer — the session is ui.market_session.v1; the VIX
+    // term-structure file with its producer, VIX is the lake's KIS daily close; the
     // retired runner's kill switch, entry pause, PID file and watchdog stamp +
     // ledger are no model's source: `ui.safety.v1` reads the Rust runner)
     // + the two ownership producer files (kr|us_ownership_events).
-    assert_eq!(health["data"]["sources"].as_array().unwrap().len(), 14);
+    assert_eq!(health["data"]["sources"].as_array().unwrap().len(), 13);
     // 21 through §17/§18 + §20 account · data_health · log_tail + §21 atlas (4)
     // + §21.1 sector tree + §21.2 sector graph (2) + the map's intraday (2, memo 2026-10-12).
     assert_eq!(health["data"]["read_models"].as_array().unwrap().len(), 33);

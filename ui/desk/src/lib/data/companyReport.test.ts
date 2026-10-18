@@ -377,13 +377,13 @@ describe('ui.company_report.v1 — 예시 문서(KR: R2/R3 입력 결측, US: �
     }
   });
 
-  it('US — 표 35(13F 있음, 수급 없음) · 문장 15 · 빈 표 5, 근거 단위는 칸 종류에 맞는다', () => {
+  it('US — 표 36(13F · N-PORT 칸 있음, 수급 없음) · 문장 15 · 빈 표 6, 근거 단위는 칸 종류에 맞는다', () => {
     const d = parseCompanyReport(withReport(US)).data;
     const r = d.report!;
     expect(d.market).toBe('US');
-    expect(r.tables.size).toBe(35);
+    expect(r.tables.size).toBe(36); // + fund_holders(28b60040e, 판 .2 — 수집 전이라 빈 표)
     expect(r.sections.reduce((n, s) => n + s.sentences.length, 0)).toBe(15);
-    expect([...r.tables.values()].filter((t) => t.blank !== null).map((t) => t.id)).toEqual(['overhang', 'convertibles', 'equity_issues', 'lockups', 'risk_factors']);
+    expect([...r.tables.values()].filter((t) => t.blank !== null).map((t) => t.id)).toEqual(['fund_holders', 'overhang', 'convertibles', 'equity_issues', 'lockups', 'risk_factors']);
     expect(r.tables.get('institutional_holders')?.rows.length).toBe(3);
     const misfits: string[] = [];
     for (const t of r.tables.values()) {
@@ -416,6 +416,7 @@ describe('ui.company_report.v1 — 예시 문서(KR: R2/R3 입력 결측, US: �
     // C 등급(이해관계 출처) 근거와 그것만 인용한 문장 — 인용 문형이 없으면 ATTRIBUTION.
     rep.evidence['NEWS-SHORT-REPORT'] = {
       label: '공매도 리서치 주장',
+      value: '회계 처리 의혹 제기',
       display: '회계 처리 의혹 제기',
       unit: 'text',
       grade: 'C',
@@ -551,8 +552,8 @@ describe('ui.company_report.v1 — 리포트 없는 상태', () => {
     let b = reportBlocker(parseCompanyReport(env).data)!;
     expect(b.action).toBe('ask');
     expect(causeView(b.reason).text).toBe('리포트 엔진 키가 설정되지 않음');
-    // 인증 실패의 원인 칸은 설명뿐(코드 = 설명) — 상태의 코드로 옮기고 설명은 세부로.
-    env.data.engine = { status: 'AUTH_FAILED', model: 'claude-sonnet-5-5', checked_at: null, cause: { code: '키가 거부됨 (sk-ant-api03)', detail: '키가 거부됨 (sk-ant-api03)' } };
+    // 인증 실패도 워커의 `CODE: 세부` 그대로(8f 9aeeafdfb — 96e49cfee 가 옛 우회를 걷음).
+    env.data.engine = { status: 'AUTH_FAILED', model: 'claude-sonnet-5-5', checked_at: null, cause: { code: 'REPORT_ENGINE_AUTH_FAILED', detail: '키가 거부됨 (sk-ant-api03)' } };
     b = reportBlocker(parseCompanyReport(env).data)!;
     expect(b.reason).toEqual({ code: 'REPORT_ENGINE_AUTH_FAILED', detail: '키가 거부됨 (sk-ant-api03)' });
     env.data.engine = { status: 'CONFIGURED', model: 'claude-sonnet-5-5', checked_at: null, cause: null };

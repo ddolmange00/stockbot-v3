@@ -189,7 +189,7 @@ describe('ui.index_strip.v1', () => {
     }
   });
 
-  it('key 는 고유 · §14 항목 12 가 하나라도 없으면 거부 · 테이프 7개는 그 안에', () => {
+  it('key 는 고유 · §14 항목 10 이 하나라도 없으면 거부 · 테이프 7개는 그 안에', () => {
     const dup = raw('a', 'indexStrip');
     dup.data.items[1].key = dup.data.items[0].key;
     expect(contractPath(() => parseIndexStrip(dup))).toBe('$.data.items[1].key');
@@ -354,9 +354,10 @@ describe('주소 규칙(§3)', () => {
     return r.route;
   };
 
-  it('nav.ts 의 서브탭은 7 페이지 · 34 개(자동매매 모의투자 탭 2026-10-04 · 시장 후보 셋업 탭 2026-10-11 · 시스템 계약 공백 탭 2026-10-13 포함)이고 모두 주소로 열린다', () => {
+  it('nav.ts 의 서브탭은 7 페이지 · 41 개(브리핑 4 · 자동매매 5 · 발굴 4 · 종목분석 절 16 · 계좌 3 · 시스템 5 · 지도 4 — 종목분석은 2026-10-14 한 문서의 절 430cfa7d5 · ETF 구성 15064c68d)이고 모두 주소로 열린다', () => {
     expect(PAGES.length).toBe(7);
-    expect(PAGES.reduce((n, p) => n + p.tabs.length, 0)).toBe(34);
+    expect(PAGES.map((p) => p.tabs.length)).toEqual([4, 5, 4, 16, 3, 5, 4]);
+    expect(PAGES.reduce((n, p) => n + p.tabs.length, 0)).toBe(41);
     for (const p of PAGES) {
       for (const t of p.tabs) {
         const r =

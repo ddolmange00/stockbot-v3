@@ -99,13 +99,13 @@ pub fn from_rows(request: &Request, rows: &[NewsRow]) -> std::result::Result<(Ev
         notes.push(format!(
             "최근 수집 실패({}) — 직전 성공 수집({}) 기준",
             last.status.as_deref().unwrap_or_default(),
-            read_day(*last_good).map(date_label).unwrap_or_default()
+            read_day(last_good).map(date_label).unwrap_or_default()
         ));
     }
-    if read_day(*last_good).is_none_or(|d| d < end_day - FRESH_DAYS) {
+    if read_day(last_good).is_none_or(|d| d < end_day - FRESH_DAYS) {
         notes.push(format!(
             "마지막 성공 수집 {} (분석일 {})",
-            read_day(*last_good).map(date_label).unwrap_or_default(),
+            read_day(last_good).map(date_label).unwrap_or_default(),
             date_label(end_day)
         ));
     }

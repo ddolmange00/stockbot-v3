@@ -34,7 +34,6 @@ use stock_data::calendar::{local_datetime, market_tz};
 use stock_data::indicators::wilder_atr;
 use stock_data::resample::session_interval;
 use stock_domain::arrow_schema::Timeframe;
-use stock_domain::market::MarketId;
 use stock_strategy::playbook::score::{
     BREADTH_ABOVE_SMA50_PCT, BREAKOUT_VOLUME_MULTIPLE, CATALYST_TODAY, ENTRY_PIVOT_DISTANCE_PCT,
     HIGH52W_NEARNESS, INTRADAY_CHANGE_PCT, INTRADAY_RANK, NO_NEWS_WINDOW,

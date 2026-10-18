@@ -415,7 +415,7 @@
     </button>
   {:else}
     <section class="ticket" class:live={acct?.lane === 'LIVE'} style={where} bind:this={box} aria-label="주문 창 — {title}">
-      <header onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up}>
+      <header role="group" aria-label="주문 창 머리 — 끌어서 옮김" onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up}>
         <span>주문 · <strong>{title}</strong></span>
         <span class="sp"></span>
         <button type="button" class="tb" aria-label="접기" onclick={() => (orderDraft.folded = true)}>접기</button>
@@ -458,7 +458,7 @@
         {#if orderDraft.tpMove}
           {@const t = orderDraft.tpMove}
           <div class="raise" aria-label="익절선">
-            <p class="pr"><span>익절선</span><b>{tpLot ? `${tpLot.qty}주 · 지금 ${tpLot.tp_line ?? '없음'} → ${t.price || '?'}` : `→ ${t.price || '?'}`}</b></p>
+            <p class="pr"><span>익절선</span><b>{tpLot ? `${tpLot.qty}주 · 지금 ${tpLot.tp_line ?? tpLot.tp_line_blank_reason ?? '정한 익절선 없음'} → ${t.price || '?'}` : `→ ${t.price || '?'}`}</b></p>
             <label class="fld"
               >새 익절선<input
                 class="num"
@@ -515,7 +515,7 @@
             {#if lot}
               {@const cur = lot}
               <p class="sub">
-                고른 로트 — <LotOrigin origin={cur.origin} why={cur.origin_blank_reason} /> · 익절선 {cur.tp_line ?? '없음'}
+                고른 로트 — <LotOrigin origin={cur.origin} why={cur.origin_blank_reason} /> · 익절선 {cur.tp_line ?? cur.tp_line_blank_reason ?? '정한 익절선 없음'}
                 <button type="button" class="tb" onclick={() => (orderDraft.tpMove = { position_id: cur.position_id, price: cur.tp_line ?? '' })}>{cur.tp_line ? '익절선 옮기기 · 해제' : '익절선 정하기'}</button>
               </p>
             {/if}

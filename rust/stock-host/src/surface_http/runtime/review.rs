@@ -663,7 +663,10 @@ pub(super) fn ledger(
 }
 
 /// `fill_id → price` of the account's lot events.
-fn fill_prices(conn: &Connection, account_id: &str) -> rusqlite::Result<BTreeMap<String, String>> {
+pub(super) fn fill_prices(
+    conn: &Connection,
+    account_id: &str,
+) -> rusqlite::Result<BTreeMap<String, String>> {
     let mut stmt = conn.prepare(
         "SELECT fill_id, price_raw, price_scale FROM execution_lot_events WHERE account_id = ?1",
     )?;
@@ -1243,6 +1246,8 @@ pub fn portfolio_for(
                     entry_decision_id: p.state.pin().entry_decision_id(),
                     account_id: &p.account_id,
                 };
+                // T1.7: a capital action moved the person's take-profit line or dropped a memory.
+                super::evidence::insert_rebase_notes(map, &tx, &p.position_id);
                 match read::decision_tree(&tx, anchor) {
                     Ok((tree, cut)) => super::evidence::insert_last_raise(map, &tree, cut),
                     Err(error) => {

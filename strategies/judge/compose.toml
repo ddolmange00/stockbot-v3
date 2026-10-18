@@ -4,17 +4,16 @@
 # discretionary exits; a human command last (the effector binds it to the working exit).
 
 [compose]
-version = "compose.2026-10-14.1"
+version = "compose.2026-10-18.5"
 
 sell = [
   "exit.x1",
   "exit.x2e",
   "exit.x2",
   "exit.x3",
+  "exit.x3g",
   "extended.e3",
   "exit.x4",
-  "zone.resist.r3",
-  "zone.tp.t2",
   "pm.v1",
   "exit.x5",
   "exit.x6c",
@@ -23,6 +22,7 @@ sell = [
   "exit.x7t",
   "exit.x8l",
   "exit.x8t",
+  "exit.x1r",
   "exit.x9f",
   "exit.x9p",
 ]
@@ -32,12 +32,13 @@ sell = [
 raise = [
   "pm.v2",
   "pm.v3",
-  "pm.b1",
+  "pm.b1s_true",
+  "pm.b1s_struct",
   "pm.b2",
   "pm.b3",
   "pm.b4",
+  "pm.b6_heat",
   "zone.resist.r1",
-  "zone.resist.r5",
   "invalid.brk_b2",
   "invalid.brk_b2_kept",
   "invalid.rev_r2",
@@ -61,4 +62,4 @@ add = [
 ]
 
 strengthen = ["zone.resist.r1"]
-weaken = ["zone.resist.r3", "zone.resist.r3w", "zone.resist.r4", "zone.resist.r5"]
+weaken = ["zone.resist.r3"]

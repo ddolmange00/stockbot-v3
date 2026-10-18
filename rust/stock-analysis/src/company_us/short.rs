@@ -150,7 +150,8 @@ pub fn interest(lakes: super::Lakes<'_>, request: &Request) -> Outcome {
     };
     let rows = facts(lakes.features, "us_shint", &id, request, SHINT_MONTHS * 31)?;
     // settlement day → (position, prior position, change %)
-    let mut by_day: BTreeMap<i32, (Option<f64>, Option<f64>, Option<f64>)> = BTreeMap::new();
+    type Interest = (Option<f64>, Option<f64>, Option<f64>);
+    let mut by_day: BTreeMap<i32, Interest> = BTreeMap::new();
     for row in rows {
         let slot = by_day.entry(row.day).or_default();
         match row.feature.as_str() {
@@ -166,7 +167,7 @@ pub fn interest(lakes: super::Lakes<'_>, request: &Request) -> Outcome {
         .find(|(_, (position, _, _))| position.is_some_and(|p| p >= 0.0))
     else {
         return Err(Fail::Unavailable(
-            "FINRA consolidated short interest에 PIT 이전 종목 행이 없음(features us_shint — stock-filings finra-shint)."
+            "FINRA consolidated short interest에 PIT 이전 종목 행이 없음(features us_shint — stock-filings finra-shint) — 원천 정지: 약관, Public 자격 계정 대기(수집 작업 정지 2026-10-18 — 자격 없는 FINRA 파일 수집은 약관상 불가)."
                 .to_string(),
         ));
     };
@@ -303,7 +304,8 @@ pub fn flow(lakes: super::Lakes<'_>, request: &Request) -> Outcome {
     let sessions = us_sessions(request.et_day(), FLOW_SESSIONS);
     let rows = facts(lakes.features, "us_regsho", &id, request, 40)?;
     // trade day → (short, total, facilities)
-    let mut by_day: BTreeMap<i32, (Option<f64>, Option<f64>, Vec<String>)> = BTreeMap::new();
+    type Volume = (Option<f64>, Option<f64>, Vec<String>);
+    let mut by_day: BTreeMap<i32, Volume> = BTreeMap::new();
     for row in rows {
         let slot = by_day.entry(row.day).or_default();
         match row.feature.as_str() {
@@ -326,7 +328,7 @@ pub fn flow(lakes: super::Lakes<'_>, request: &Request) -> Outcome {
     });
     let Some((day, short, total, mut facilities)) = found else {
         return Err(Fail::Unavailable(
-            "최근 5개 완료 거래일 FINRA RegSHO에 해당 종목의 PIT 이전 거래 행이 없음(features us_regsho — stock-filings finra-regsho)."
+            "최근 5개 완료 거래일 FINRA RegSHO에 해당 종목의 PIT 이전 거래 행이 없음(features us_regsho — stock-filings finra-regsho) — 원천 정지: 약관, Public 자격 계정 대기(설치 때 수집 작업을 등록하지 않음 2026-10-18 — 자격 없는 FINRA 파일 수집은 약관상 불가)."
                 .to_string(),
         ));
     };

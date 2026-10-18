@@ -30,8 +30,9 @@ Results — :func:`write_deep_sections`: today the analysis producer the batch j
 (``scripts/analyze_stock.py`` ``analyze_once`` KR = the account-less ``KIS_QUOTE_*`` client + DART,
 ``analyze_us_once`` US = the KIS overseas quote TRs + SEC/Finnhub via
 ``produce_us_company_analysis``, through ``company_analysis.live_clients``), which stores the
-instrument page's analysis, then that one instrument's ``company_analysis_scores`` (the batch
-``analysis_scores`` functions). No new analysis logic. The producer stores the analysis in the analysis
+instrument page's analysis, then that one instrument's ``company_analysis_scores`` (the batch job's
+own code, the Rust ``stock-analysis scores --symbols``: :func:`score_instrument`). No new analysis
+logic. The producer stores the analysis in the analysis
 lake (``analysis_deep.v1`` through ``CompanyAnalysisStore``), where the desk reads it.
 
 No trading authority: no order, no account, no runtime database; the trading names of the credential
@@ -74,6 +75,10 @@ OWNERSHIP_JOB = Path(__file__).resolve().parent / "ownership.py"
 #: of Form 4 filings).
 OWNERSHIP_MAX_CALLS = {"KR": 50, "US": 300}
 OWNERSHIP_TIMEOUT_SECONDS = 900
+#: The scorer: ``stock-analysis scores`` (the batch job ``analysis-scores.cmd`` runs the same code).
+DEFAULT_COMPUTE_BIN = r"C:\stock\bin\stock-analysis.exe"
+#: One instrument's scores read the whole market's peers (stage 1 and every stored analysis).
+SCORES_TIMEOUT_SECONDS = 600
 DB_NAME = "analysis_requests.sqlite"
 SCHEMA = "analysis_requests.v1"
 #: The queue's schema — the same text as ``analysis_request.rs`` ``DDL`` (whichever side opens the
@@ -139,6 +144,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=0,
         help="analyses per run at most (default 0 = until the queue is empty)",
+    )
+    parser.add_argument(
+        "--compute-bin",
+        default=DEFAULT_COMPUTE_BIN,
+        help="the scorer, stock-analysis (scores --symbols after each answered request)",
     )
     return parser
 
@@ -239,12 +249,47 @@ def heartbeat(
 # ── the result: the one place it is produced and stored ──────────────────────
 
 
-def score_instrument(data_root: Path, market: str, symbol: str, now: datetime, log: JobLog) -> str:
-    """That one instrument's ``company_analysis_scores`` (horizon scores, sleeves,
-    ``metric_evaluations`` against every stored analysis of the market) — the batch job's own code."""
-    import analysis_scores
+def score_command(binary: str | Path, data_root: Path, market: str, symbol: str) -> list[str]:
+    """The scorer's call for one instrument: ``stock-analysis scores --symbols`` over the analysis lake the
+    producer stored it in (``analysis_lake_dir``), committing."""
+    from stockbot.shared.paths import analysis_lake_dir
 
-    return analysis_scores.score_symbols(data_root, market, [symbol], now=now, log=log)[symbol]
+    return [
+        str(binary), "scores", "--markets", market, "--symbols", symbol,
+        "--data-root", str(data_root), "--lake-root", str(analysis_lake_dir(data_root / "observe")),
+        "--mode", "commit",
+    ]
+
+
+def score_instrument(binary: str | Path, data_root: Path, market: str, symbol: str, log: JobLog) -> str:
+    """That one instrument's ``company_analysis_scores`` (horizon scores, sleeves, ``metric_evaluations``
+    against every stored analysis of the market, the financial comparison) — the batch job's own code,
+    ``stock-analysis scores --symbols`` (:func:`score_command`) in its own process. Its lines go to this
+    job's log; the result is the word of its ``outcome <M>:<S> <word>`` line (``written`` · ``skipped`` ·
+    ``failed`` · ``write_error``), else why there is none. Never raises."""
+    if not Path(binary).is_file():
+        return f"failed (no scorer: {binary})"
+    try:
+        proc = subprocess.run(
+            score_command(binary, data_root, market, symbol),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=SCORES_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        return f"failed (timeout {SCORES_TIMEOUT_SECONDS}s)"
+    except OSError as exc:
+        return f"failed ({type(exc).__name__})"
+    outcome = None
+    for line in (proc.stdout + proc.stderr).splitlines():
+        if line.startswith(f"outcome {market}:{symbol} "):
+            outcome = line.rsplit(" ", 1)[-1]
+        elif line.strip():
+            log(f"[{JOB}] {market}:{symbol} scorer: {line}")
+    return outcome or f"failed (exit {proc.returncode})"
 
 
 def write_deep_sections(
@@ -254,11 +299,13 @@ def write_deep_sections(
     now: datetime,
     data_root: Path,
     log: JobLog,
+    score: Callable[[str, str], str] | None = None,
 ) -> str:
     """Produce and store one instrument's analysis; return its id. **The one place** that decides
     what the request produces and where it is stored — today ``analyze`` (the batch producer) writes
-    the instrument page's analysis, then the instrument's scores are recomputed. A score failure
-    leaves the analysis standing (the 30-minute batch scores it again)."""
+    the instrument page's analysis, then ``score(market, symbol)`` recomputes the instrument's scores
+    (:func:`score_instrument`; ``None`` = not scored here). A score failure leaves the analysis
+    standing (the 30-minute batch scores it again)."""
     timings: dict[str, float] = {}
     try:
         from stockbot.analysis.produce_company_analysis import SECTION_TIMINGS
@@ -275,7 +322,7 @@ def write_deep_sections(
     analyzed = time.monotonic() - started
     started = time.monotonic()
     try:
-        outcome = score_instrument(data_root, market, symbol, now, log)
+        outcome = score(market, symbol) if score is not None else "not run (no scorer)"
     except Exception as exc:
         outcome = f"failed ({type(exc).__name__})"
     scored = time.monotonic() - started
@@ -357,10 +404,9 @@ def live_analyzer_for(settings: Any, missing: str | None, log: JobLog):
 
 
 def _import_producer() -> None:
-    """Import what answering a request imports (the batch producer and the scorer) — the same
-    modules :func:`live_analyzer_for` and :func:`score_instrument` import on the first request."""
+    """Import what answering a request imports (the batch producer) — the same modules
+    :func:`live_analyzer_for` imports on the first request (the scorer is its own process)."""
     try:
-        import analysis_scores  # noqa: F401
         import company_analysis
 
         company_analysis.load_analyze_stock()
@@ -376,9 +422,11 @@ def main(
     sleep: Callable[[float], None] = time.sleep,
     monotonic: Callable[[], float] = time.monotonic,
     ownership_for: Callable[[str, str], None] | None = None,
+    score_for: Callable[[str, str], str] | None = None,
 ) -> int:
-    """``ownership_for`` = the step-4 fetch (market, symbol); by default the live one with the live
-    analyzer and none with an injected one (tests' fakes)."""
+    """``ownership_for`` = the step-4 fetch (market, symbol), ``score_for`` = the scorer (market, symbol)
+    → outcome; by default the live ones (``fetch_ownership`` · :func:`score_instrument` with
+    ``--compute-bin``) with the live analyzer and none with an injected one (tests' fakes)."""
     args = build_parser().parse_args(argv)
     enter_cwd(args.cwd)
     from stockbot.shared.paths import resolve_observe_dir, resolve_state_dir
@@ -394,17 +442,20 @@ def main(
         conn = open_queue(state_dir)
         try:
             return _run(args, conn, settings, missing, state_dir, data_root, clock,
-                        analyzer_for, sleep, monotonic, ownership_for)
+                        analyzer_for, sleep, monotonic, ownership_for, score_for)
         finally:
             conn.close()
 
 
 def _run(args, conn, settings, missing, state_dir, data_root, clock, analyzer_for, sleep,
-         monotonic, ownership_for=None) -> int:
+         monotonic, ownership_for=None, score_for=None) -> int:
     log = JobLog(state_dir, JOB)
     if ownership_for is None and analyzer_for is None:
         def ownership_for(market: str, symbol: str) -> None:
             fetch_ownership(market, symbol, args.env_file, data_root, log)
+    if score_for is None and analyzer_for is None:
+        def score_for(market: str, symbol: str) -> str:
+            return score_instrument(args.compute_bin, data_root, market, symbol, log)
     start = monotonic()
     watch_until_us = (
         to_us(clock()) + int(args.watch_seconds * 1_000_000) if args.watch_seconds > 0 else None
@@ -446,7 +497,7 @@ def _run(args, conn, settings, missing, state_dir, data_root, clock, analyzer_fo
             if analyze is None:
                 analyze = analyzers[request.market] = build(request.market)
             analysis_id = write_deep_sections(
-                analyze, request.market, request.symbol, now, data_root, log
+                analyze, request.market, request.symbol, now, data_root, log, score_for
             )
         except Unavailable as exc:
             detail = str(exc)
