@@ -117,24 +117,70 @@ def log(msg: str) -> None:
 # ── 원천: lake M1 ─────────────────────────────────────────────────────────────
 
 
+#: ``(lake_root, dataset, partition) → (generation, files) | None`` — a committed partition's current files after the lake's
+#: own checks (G2-T4 3); tests inject a lister of hand-written files.
+FilesOf = Callable[[Path, str, str], "tuple[int, list[str]] | None"]
+
+
+def verified_files(lake_root: Path, dataset: str, partition: str) -> tuple[int, list[str]] | None:
+    """The partition's current generation files as the lake reader verifies them (`stockcore.lake_verified_files` —
+    manifest, sha256, contract schema, footer rows; a file that fails refuses the read, never a part of it). ``None`` =
+    none committed. Never a ``gen-<N>`` directory listed by hand (G2-T4 3)."""
+    got = stockcore.lake_verified_files(str(lake_root), dataset, partition)
+    if got is None:
+        return None
+    return int(got["generation"]), [str(f) for f in got["files"]]
+
+
+def read_verified(
+    lake_root: Path, dataset: str, partition: str, columns: list[str], files_of: FilesOf
+) -> tuple[pa.Table, int] | None:
+    """The verified files of the partition, read columnar (``columns``), and their generation; ``None`` = none committed."""
+    got = files_of(lake_root, dataset, partition)
+    if got is None:
+        return None
+    generation, files = got
+    tables = [pq.read_table(f, columns=columns) for f in files]
+    if not tables:
+        return None
+    return (pa.concat_tables(tables) if len(tables) > 1 else tables[0]), generation
+
+
+def _m1_partitions(lake_root: Path, market: str, day: str) -> list[str]:
+    """The day's committed M1 partitions below ``bars``: the day's own (``date=<D>``), else its buckets
+    (``date=<D>/bucket=<NN>`` — G2-T4 3: a bucketed day is read, never dropped)."""
+    folder = lake_root / "bars" / f"market={market}" / "tf=M1" / f"date={day}"
+    base = f"market={market}/tf=M1/date={day}"
+    if (folder / "CURRENT").exists():
+        return [base]
+    if not folder.exists():
+        return []
+    return sorted(
+        f"{base}/{p.name}"
+        for p in folder.iterdir()
+        if p.name.startswith("bucket=") and (p / "CURRENT").exists()
+    )
+
+
 def lake_m1_days(lake_root: Path, market: str, start: str, end: str) -> list[str]:
+    """The committed M1 days in [start, end] — a day committed whole or in buckets."""
     folder = lake_root / "bars" / f"market={market}" / "tf=M1"
     if not folder.exists():
         return []
     days = sorted(
         p.name[5:]
         for p in folder.iterdir()
-        if p.name.startswith("date=") and (p / "CURRENT").exists()
+        if p.name.startswith("date=") and _m1_partitions(lake_root, market, p.name[5:])
     )
     return [d for d in days if start <= d <= end]
 
 
 def lake_m1_sessions(
-    lake_root: Path, market: str, day: str, only: set[str] | None
+    lake_root: Path, market: str, day: str, only: set[str] | None, files_of: FilesOf | None = None
 ) -> tuple[dict[str, dict[str, Any]], str]:
-    """그날 종목 → 봉 열(ts·OHLC·volume·scale·그 봉들의 품질 ``qualities``), 그리고 원천 표기(세대 포함)."""
-    part = lake_root / "bars" / f"market={market}" / "tf=M1" / f"date={day}"
-    gen = (part / "CURRENT").read_text().strip()
+    """그날 종목 → 봉 열(ts·OHLC·volume·scale·그 봉들의 품질 ``qualities``), 그리고 원천 표기(세대 포함). 파일은 lake 리더가
+    검증한 것만 읽는다(G2-T4 3), 날짜가 버킷으로 나뉘었으면 버킷 전부."""
+    files_of = files_of or verified_files
     cols = [
         "instrument_id",
         "ts_ns",
@@ -146,11 +192,23 @@ def lake_m1_sessions(
         "volume",
         "price_scale",
     ]
-    t = pq.read_table(part / f"gen-{gen}", columns=[*cols, "quality"])
+    tables: list[pa.Table] = []
+    lineage: list[str] = []
+    for partition in _m1_partitions(lake_root, market, day):
+        got = read_verified(lake_root, "bars", partition, [*cols, "quality"], files_of)
+        if got is None:
+            continue
+        table, generation = got
+        tables.append(table)
+        lineage.append(f"bars/{partition}@gen-{generation}")
+    source = " + ".join(lineage) or f"bars/market={market}/tf=M1/date={day}@none"
+    if not tables:
+        return {}, source
+    t = pa.concat_tables(tables) if len(tables) > 1 else tables[0]
     if only:
         t = t.filter(pc.is_in(t["instrument_id"], value_set=pa.array(sorted(only))))
     if t.num_rows == 0:
-        return {}, f"bars/market={market}/tf=M1/date={day}@gen-{gen}"
+        return {}, source
     # the highest revision of each minute: sort, keep the last of each (instrument, ts)
     t = t.sort_by(
         [("instrument_id", "ascending"), ("ts_ns", "ascending"), ("revision", "ascending")]
@@ -180,7 +238,7 @@ def lake_m1_sessions(
             "scale": scale.pop(),
             "qualities": sorted(set(qualities[a:b].tolist())),
         }
-    return out, f"bars/market={market}/tf=M1/date={day}@gen-{gen}"
+    return out, source
 
 
 # ── 원천: 크레온 5분봉 ──────────────────────────────────────────────────────────

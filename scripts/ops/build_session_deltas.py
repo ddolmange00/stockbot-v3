@@ -73,10 +73,13 @@ import pyarrow.parquet as pq  # noqa: E402
 import stockcore  # noqa: E402
 from build_session_profiles import (  # noqa: E402
     TZ,
+    FilesOf,
     creon_symbol_days,
     lake_m1_days,
     lake_m1_sessions,
+    read_verified,
     row_quality,
+    verified_files,
 )
 from stockbot_io.jobs._open_commit import commit_partition  # noqa: E402
 from stockbot_io.manifest import add_gc_arguments  # noqa: E402
@@ -224,16 +227,34 @@ def approx_row(market: str, ticker: str, day: str, resolution: str, source_id: s
                      source_revision=source_revision, quality=quality, now=now)  # fmt: skip
 
 
+#: The measured seconds must cover the session's minute volume within this band to be HEALTHY (ppm of ``bars_volume``) —
+#: the desk chart's own "measured" band (98–102 %, [U], `surface_http/analysis/cvd.rs`). The row keeps both sums
+#: (``buy + sell + other`` and ``bars_volume``), so the coverage is the row's own (G2-T4 3).
+MEASURED_COVERAGE_PPM = (980_000, 1_020_000)
+
+
+def measured_coverage_ppm(delta: dict[str, Any], bars_volume: int) -> int | None:
+    """The seconds' volume as ppm of the session's minute volume; ``None`` without minutes."""
+    if bars_volume <= 0:
+        return None
+    total = int(delta["buy"]) + int(delta["sell"]) + int(delta["other"])
+    return total * 1_000_000 // bars_volume
+
+
 def measured_row(market: str, ticker: str, day: str, seconds: dict[str, Any], delta: dict[str, Any],
                  bars_volume: int, rule: str, source_revision: str, now: int,
                  bar_qualities: Iterable[str] | None = None) -> dict[str, Any]:  # fmt: skip
-    """초 실측 한 행 — ``seconds["side_sources"]`` 는 하나여야 한다(호출자가 거른다). 품질 = 비교 기준 M1 봉들의 품질
-    (``bars_volume`` 이 그 봉들의 합이라 덮음 비율이 그 품질을 따른다; trade_flow 는 품질 열이 없다)."""
+    """초 실측 한 행 — ``seconds["side_sources"]`` 는 하나여야 한다(호출자가 거른다). 품질 = 비교 기준 M1 봉들의 품질,
+    그리고 초가 그 봉들의 거래량을 :data:`MEASURED_COVERAGE_PPM` 안으로 덮지 못하면 DEGRADED(G2-T4 3 — 일부만 덮은 세션이
+    HEALTHY 로 서지 않게). 덮음 비율은 행의 두 합(초 합 · ``bars_volume``)으로 그대로 읽힌다."""
     (side,) = seconds["side_sources"]
+    coverage = measured_coverage_ppm(delta, bars_volume)
+    covered = coverage is not None and MEASURED_COVERAGE_PPM[0] <= coverage <= MEASURED_COVERAGE_PPM[1]
+    quality = row_quality(bar_qualities) if covered else "DEGRADED"
     return delta_row(market=market, ticker=ticker, day=day, method=MEASURED, resolution="S1",
                      side_source=side, delta=delta, bars_volume=bars_volume, first_ns=seconds["ts_ns"][0],
                      last_ns=seconds["ts_ns"][-1], rule=rule, source_id="trade_flow",
-                     source_revision=source_revision, quality=row_quality(bar_qualities), now=now)  # fmt: skip
+                     source_revision=source_revision, quality=quality, now=now)  # fmt: skip
 
 
 def session_days(lake_root: Path, market: str, start: str | None, end: str | None,
@@ -263,20 +284,23 @@ FLOW_COLUMNS = [
 
 
 def trade_flow_day(
-    lake_root: Path, market: str, day: str, only: set[str] | None
+    lake_root: Path, market: str, day: str, only: set[str] | None, files_of: FilesOf | None = None
 ) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
-    """그날 trade_flow 버킷들의 CURRENT 세대 → 종목 → 초 열(`flow_seconds`), 그리고 종목 → 그 버킷의 원천 표기."""
+    """그날 trade_flow 버킷들의 CURRENT 세대 → 종목 → 초 열(`flow_seconds`), 그리고 종목 → 그 버킷의 원천 표기. 파일은 lake
+    리더가 검증한 것만(G2-T4 3)."""
+    files_of = files_of or verified_files
     window = regular_window_ns(market, day)
     seconds: dict[str, dict[str, Any]] = {}
     lineage: dict[str, str] = {}
     folder = lake_root / "trade_flow" / f"market={market}" / "tf=S1" / f"date={day}"
     for bucket in range(FLOW_BUCKETS):
-        part = folder / f"bucket={bucket:02}"
-        current = part / "CURRENT"
-        if not current.exists():
+        if not (folder / f"bucket={bucket:02}" / "CURRENT").exists():
             continue
-        gen = current.read_text().strip()
-        t = pq.read_table(part / f"gen-{gen}", columns=FLOW_COLUMNS)
+        partition = f"market={market}/tf=S1/date={day}/bucket={bucket:02}"
+        got = read_verified(lake_root, "trade_flow", partition, FLOW_COLUMNS, files_of)
+        if got is None:
+            continue
+        t, gen = got
         if only:
             t = t.filter(pc.is_in(t["instrument_id"], value_set=pa.array(sorted(only))))
         source = f"trade_flow/market={market}/tf=S1/date={day}/bucket={bucket:02}@gen-{gen}"

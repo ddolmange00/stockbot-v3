@@ -2378,6 +2378,49 @@ fn lake_read_rows(
     read_rows(py, root, dataset, partition, verify)
 }
 
+/// 커밋된 파티션의 현재 세대 파일들 — 각 파일을 lake 리더와 같이 검증(sha256 · 계약 스키마 · footer 행 수 대 manifest)하고
+/// 행은 풀지 않는다(G2-T4 3: Python 빌더가 `gen-<N>` 을 pyarrow 로 직접 열어 manifest · sha256 · 격리 검사를 건너뛰던 것을
+/// 막는다 — 빌더는 여기서 받은 파일만 연다). 반환 = 커밋된 것이 없으면 `None`, 아니면 `{"generation", "files": [절대
+/// 경로, manifest 순서], "rows"}`. 검증되지 않은 파일이 하나라도 있으면 `RuntimeError`(반쪽 읽기 없음).
+#[pyfunction]
+#[pyo3(signature = (root, dataset, partition))]
+fn lake_verified_files(
+    py: Python<'_>,
+    root: &str,
+    dataset: &str,
+    partition: &str,
+) -> PyResult<Option<Py<PyDict>>> {
+    let root_path = Path::new(root);
+    let outcome =
+        py.detach(|| stock_lake::verified_files(root_path, dataset, partition, Verify::Sha256));
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(stock_lake::LakeError::NotCommitted { .. }) => return Ok(None),
+        Err(err) => return Err(lake_err(err)),
+    };
+    if !outcome.quarantined.is_empty() {
+        let first = &outcome.quarantined[0];
+        return Err(PyRuntimeError::new_err(format!(
+            "{dataset}/{partition}: 검증되지 않은 파일 {}개 — 예: {} ({}) · 읽지 않음",
+            outcome.quarantined.len(),
+            first.path,
+            first.reason
+        )));
+    }
+    let out = PyDict::new(py);
+    out.set_item("generation", outcome.generation)?;
+    out.set_item(
+        "files",
+        outcome
+            .files
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>(),
+    )?;
+    out.set_item("rows", outcome.rows)?;
+    Ok(Some(out.unbind()))
+}
+
 /// 커밋된 canonical 파티션 행의 `columns` 값 묶음 집합 — 행을 dict 로 만들지 않는 "이미 있는 키" 읽기
 /// (리드 46 2026-10-13 메모리 인벤토리 #8c, `backfill_kr_values.held_values`). 반환 = 커밋된 것이 없으면
 /// `None`, 아니면 `{(값, …)}`(문자열 튜플의 `set`). 각 열은 Arrow cast 로 문자열이 된다 — `Date32` =
@@ -2912,6 +2955,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lake_validate_rows, m)?)?;
     m.add_function(wrap_pyfunction!(lake_read_rows, m)?)?;
     m.add_function(wrap_pyfunction!(lake_rows_key_set, m)?)?;
+    m.add_function(wrap_pyfunction!(lake_verified_files, m)?)?;
     m.add_function(wrap_pyfunction!(investor_flows_window, m)?)?;
     m.add_function(wrap_pyfunction!(canonical_partition, m)?)?;
     m.add_function(wrap_pyfunction!(market_features_partition, m)?)?;
