@@ -2530,33 +2530,20 @@ fn a_market_buy_keeps_every_quote_refusal() {
     }
 }
 
-/// A protective `LIMIT` sell carries its own price and keeps the rule that a
-/// supplied quote must be usable; with no quote it passes, as every limit
-/// order does.
+/// A protective `LIMIT` sell carries its own price: with no quote it passes
+/// without a warning, as every limit order does. A stale or unhealthy quote no
+/// longer refuses it (T2.5, lead 2026-10-18 — a protective sell of either order
+/// type passes check 13 with its warnings), which
+/// `a_protective_limit_sell_passes_a_stale_quote_and_an_ordinary_limit_sell_does_not`
+/// pins together with the ordinary limit sells that are still refused.
 #[test]
-fn a_protective_limit_sell_keeps_the_limit_rules() {
-    let limit = |quote: Option<PreflightQuote>| Case {
+fn a_protective_limit_sell_without_a_quote_passes_without_a_warning() {
+    let limit = Case {
         intent: IntentSpec::sell(Purpose::ProtectiveExit),
-        quote,
+        quote: None,
         ..Case::base()
     };
-    assert!(limit(None).permit().warnings.is_empty());
-    assert_eq!(
-        limit(Some(book(
-            false,
-            Quality::Healthy,
-            NOW_NS - QUOTE_TOLERANCE_NS - 1
-        )))
-        .deny()
-        .reason,
-        DenyReason::QuoteStale
-    );
-    assert_eq!(
-        limit(Some(book(false, Quality::Degraded, NOW_NS)))
-            .deny()
-            .reason,
-        DenyReason::QuoteQualityNotHealthy
-    );
+    assert!(limit.permit().warnings.is_empty());
 }
 
 /// Warning codes are contract strings, and none of them is also a refusal's
