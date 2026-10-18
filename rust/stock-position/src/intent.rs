@@ -106,6 +106,8 @@ code_enum! {
         Tp1GuardSet => "TP1_GUARD_SET",
         /// FLOW-1018 §1-7: a sale was bound to the TP1 guard.
         Tp1GuardOrderBound => "TP1_GUARD_ORDER_BOUND",
+        /// FLOW-1018 §1-5: an absorption add joined the lot as a rung with its order sent.
+        AbsorbAdded => "ABSORB_ADDED",
         /// The kill switch engaged: new risk is blocked and a cancel was
         /// *requested* for every working buy. Nothing is cancelled until the
         /// broker acknowledges it.

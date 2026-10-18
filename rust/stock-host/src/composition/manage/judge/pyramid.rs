@@ -143,6 +143,7 @@ pub(in crate::composition::manage) fn pyramid_add(
         notional_cap: refused(HoldReason::NotionalCap),
         sizing_refused: refusal.is_some(),
         cash_short: cash.is_some(),
+        absorb: add.absorb.is_some(),
     };
     let mut details = add_details(lot, account, under);
     details.push((
@@ -337,10 +338,19 @@ pub(in crate::composition::manage) fn pyramid_add(
         work,
         lot,
         &decision,
-        super::super::AddRequest::Pyramid {
-            rung,
-            limit: add.limit,
-            qty,
+        // FLOW-1018 §1-5 rule 4: the absorption add goes by the reducer's own block.
+        match &add.absorb {
+            Some(grant) => super::super::AddRequest::Absorb {
+                rung,
+                limit: add.limit,
+                qty,
+                grant: grant.clone(),
+            },
+            None => super::super::AddRequest::Pyramid {
+                rung,
+                limit: add.limit,
+                qty,
+            },
         },
         AddPrefix::Lot,
         intent_id,

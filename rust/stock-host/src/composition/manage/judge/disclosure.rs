@@ -248,12 +248,16 @@ fn reduce_third(
     };
     let before: Vec<String> = lot.memory.exits.keys().cloned().collect();
     effect::sell(work, lot, judgment, &sell, under)?;
-    let registered =
-        lot.memory.exits.iter().any(|(intent, ticket)| {
-            ticket.cause == Cause::AdverseReduce && !before.contains(intent)
-        });
-    if registered {
-        lot.memory.adverse_reduced.push(filing);
+    let registered = lot
+        .memory
+        .exits
+        .iter()
+        .find(|(intent, ticket)| ticket.cause == Cause::AdverseReduce && !before.contains(intent))
+        .map(|(intent, _)| intent.clone());
+    if let Some(intent) = registered {
+        lot.memory.adverse_reduced.push(filing.clone());
+        // The shares it sold cap the absorption add (FLOW-1018 §1-5 rule 4).
+        lot.memory.adverse_trims.insert(filing, intent);
     }
     Ok(())
 }

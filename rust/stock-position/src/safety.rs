@@ -540,8 +540,11 @@ pub(crate) fn check_invariants_rearming(
             ));
         };
         // A person's add is theirs below the average too (owner 2026-10-15): its line is the
-        // stop, which the reducer holds it above.
-        if planned.kind() == RungKind::Pyramid && planned.human_risk().is_none() {
+        // stop, which the reducer holds it above. An absorption add has its own block (below).
+        if planned.kind() == RungKind::Pyramid
+            && planned.human_risk().is_none()
+            && planned.absorb().is_none()
+        {
             let in_profit = match next.mark() {
                 Some(mark) => mark.raw() > next.avg_price().raw(),
                 None => false,
@@ -551,6 +554,38 @@ pub(crate) fn check_invariants_rearming(
                     Invariant::PyramidWhileLosing,
                 ));
             }
+        }
+    }
+
+    // 6a — an absorption add (FLOW-1018 §1-5, lead 10-18): the one system add allowed under the
+    // average, by these lines only — a structure confirmed (the reclaim), a risk cap, once a
+    // filing; never an impulsive average-down (AGENTS §2). Its price over the stop, the stop at or
+    // over the reclaim's floor (raised, never lowered to make room), the 1R frozen (3, above).
+    for intent in intents {
+        let PositionIntent::OrderIntent {
+            purpose: Purpose::Add,
+            rung: Some(rung_id),
+            ..
+        } = intent
+        else {
+            continue;
+        };
+        let Some((_, planned)) = next.ladder().by_id(rung_id) else {
+            continue;
+        };
+        let Some(mark) = planned.absorb() else {
+            continue;
+        };
+        let stop = next.stop().ok_or(PositionError::InvariantViolated(
+            Invariant::BelowInvalidation,
+        ))?;
+        if stop.raw() >= planned.trigger_price().raw()
+            || stop.raw() < mark.floor.raw()
+            || planned.human_risk().is_some()
+        {
+            return Err(PositionError::InvariantViolated(
+                Invariant::BelowInvalidation,
+            ));
         }
     }
 

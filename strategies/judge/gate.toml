@@ -43,7 +43,7 @@
 
 [table]
 machine = "gate"
-version = "gate.2026-10-15.1"
+version = "gate.2026-10-18.1"
 events = ["request", "entry_rejected"]
 params = ["market_stale_ns"]
 classes = ["class_protective", "class_discretionary", "class_reduce", "class_raise", "class_add", "class_pyramid", "class_entry", "class_starter"]
@@ -508,7 +508,7 @@ code = "DESIGNATION_UNKNOWN"
 [[row]]
 id = "g13w"
 event = "request"
-when = "class_add AND warn_freeze"
+when = "class_add AND warn_freeze AND NOT absorb_add_request"
 do = ["hold(NEW_RISK_BLOCKED)"]
 code = "DISCLOSURE_WARN_FREEZE"
 

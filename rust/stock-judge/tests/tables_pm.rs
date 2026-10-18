@@ -270,3 +270,62 @@ fn a_v4_tick_whose_raise_moves_the_stop_adds_nothing() {
     assert!(plan.add.is_none());
     assert_eq!(plan.suppressed_adds.len(), 1);
 }
+
+/// FLOW-1018 §1-5 rule 4 (lead 10-18 decision B): the absorption add — a playbook lot whose trim
+/// filled and whose instrument's absorption reclaim fired raises to the reclaim's floor and asks
+/// the add, once a filing, each refusal named; a trim that did not fill, or an add already taken
+/// for the filing, asks nothing.
+///
+/// | atom | 0 | 1 | 2 | 3 |
+/// |---|---|---|---|---|
+/// | playbook_lot | T | T | T | T |
+/// | held_absorb_fired | T | T | T | T |
+/// | adverse_trim_filled | T | T | F | T |
+/// | absorb_add_taken_for_filing | F | F | F | T |
+/// | adds_lt_pb_max | T | T | T | T |
+/// | absorb_add_price_gt_stop | T | T | T | T |
+/// | absorb_add_within_initial_r | T | F | T | T |
+#[test]
+fn the_absorption_add_follows_the_filled_trim_and_the_reclaim() {
+    let catalogue = catalogue();
+    let table = Table::<Pm>::load(PM, &catalogue, &Spelled).expect("pm");
+    let subjects: Vec<Subject<Pm>> = (0..4)
+        .map(|_| Subject {
+            state: PmState::Live,
+            event: Some("bar".to_owned()),
+        })
+        .collect();
+    let columns = ColumnInput::new(
+        4,
+        [
+            ("playbook_lot", pattern("TTTT")),
+            ("held_absorb_fired", pattern("TTTT")),
+            ("adverse_trim_filled", pattern("TTFT")),
+            ("absorb_add_taken_for_filing", pattern("FFFT")),
+            ("adds_lt_pb_max", pattern("TTTT")),
+            ("absorb_add_price_gt_stop", pattern("TTTT")),
+            ("absorb_add_within_initial_r", pattern("TFTT")),
+        ],
+    )
+    .expect("columns");
+    let input = MatrixInput {
+        columns,
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &table.predicates()).expect("atoms");
+    let out = decide_batch(&table, &subjects, &atoms).expect("decided");
+    assert_eq!(independent_rows(&out[0]), ["b7_absorb"]);
+    assert!(out[0].refusals.is_empty());
+    assert!(independent_rows(&out[1]).is_empty());
+    assert_eq!(
+        out[1].refusals,
+        [(
+            "b7_absorb".to_owned(),
+            "absorb_add_over_initial_r".to_owned()
+        )]
+    );
+    for i in [2, 3] {
+        assert!(independent_rows(&out[i]).is_empty(), "{i}");
+        assert!(out[i].refusals.is_empty(), "{i}");
+    }
+}

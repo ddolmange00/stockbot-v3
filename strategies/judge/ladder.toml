@@ -22,7 +22,7 @@
 
 [table]
 machine = "ladder"
-version = "ladder.2026-10-15.1"
+version = "ladder.2026-10-18.1"
 events = ["mark_rearm", "mark", "main_trigger", "main_sent", "pyramid_armed", "candidate_closed", "drain", "clock"]
 
 # ── a print (ladder_mark_step, ladder_step, rearm_legs) ─────────────────────────
@@ -200,7 +200,7 @@ code = "DRAIN_RESTING_BUY"
 id = "w1"
 state = ["Working"]
 event = "clock"
-when = "NOT rung_is_entry AND warn_freeze"
+when = "NOT rung_is_entry AND warn_freeze AND NOT rung_is_absorb_add"
 do = ["cancel(DISCLOSURE_WARN_FREEZE)"]
 code = "DISCLOSURE_WARN_FREEZE"
 

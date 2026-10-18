@@ -3426,6 +3426,15 @@ pub struct ManageMemory {
     /// it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     held_setups_noted: Option<i64>,
+    /// FLOW-1018 §1-5: each filing the lot trimmed a third on, with its trim's intent — the
+    /// shares it sold are the reducer's exit order of it (the absorption add's cap). Absent while
+    /// empty, so every sidecar written before it reads and writes as it did.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    adverse_trims: BTreeMap<String, String>,
+    /// FLOW-1018 §1-5 rule 4: each filing whose absorption add went, with its rung — once a
+    /// filing. Absent while empty, so every sidecar written before it reads and writes as it did.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    absorb_adds: BTreeMap<String, String>,
     /// CODEMAP A11 (정민님 "모르는 값 금지·원인 명시"): each judgement the M1 lane could not feed —
     /// `<judgement>:M1_LANE_EMPTY` ([`UNJUDGED_M1_LANE_EMPTY`]: the zone retest, the breakout bar,
     /// PB-MOM's M3 trail and day low) — with the instant it was first noticed; cleared when the
@@ -9011,6 +9020,8 @@ fn open_lot(
         tp: None,
         adverse_reduced: Vec::new(),
         held_setups_noted: None,
+        adverse_trims: BTreeMap::new(),
+        absorb_adds: BTreeMap::new(),
         // A lot opened in the judgment layer's shape has no older document (design §12-1 C).
         legacy: None,
         sidecar_contained: false,
@@ -11714,6 +11725,17 @@ enum AddRequest {
         /// Shares.
         qty: Qty,
     },
+    /// FLOW-1018 §1-5 rule 4: the absorption add (`AbsorbAddRequested`) — the reducer's own block.
+    Absorb {
+        /// The new rung's id.
+        rung: RungId,
+        /// The limit: the decision price.
+        limit: Price,
+        /// Shares.
+        qty: Qty,
+        /// What it answers.
+        grant: stock_position::AbsorbGrant,
+    },
 }
 
 /// What became of one planned add.
@@ -11773,12 +11795,12 @@ fn emit_add(
     let order_id = OrderId::new(intent_id.clone())?;
     let planned_index = match &request {
         AddRequest::Planned(index) => Some(*index),
-        AddRequest::Pyramid { .. } | AddRequest::Human { .. } => None,
+        AddRequest::Pyramid { .. } | AddRequest::Human { .. } | AddRequest::Absorb { .. } => None,
     };
     // A person's add: their shares at their limit, never cut (§9-3, lead 6e 10-15).
     let human = match &request {
         AddRequest::Human { limit, qty, .. } => Some((*qty, *limit)),
-        AddRequest::Planned(_) | AddRequest::Pyramid { .. } => None,
+        AddRequest::Planned(_) | AddRequest::Pyramid { .. } | AddRequest::Absorb { .. } => None,
     };
     let retry = (ordering.clone(), order_id.clone());
     let event = match request {
@@ -11801,6 +11823,19 @@ fn emit_add(
             limit,
             qty,
             order_id,
+        },
+        AddRequest::Absorb {
+            rung,
+            limit,
+            qty,
+            grant,
+        } => PositionEvent::AbsorbAddRequested {
+            ordering,
+            rung_id: rung,
+            limit,
+            qty,
+            order_id,
+            grant,
         },
     };
     let context = protection_context(Quality::Healthy, lot.market())?;
@@ -12358,6 +12393,9 @@ struct PyramidBar<'a> {
     /// `pm_add_<trigger>` = 1 — the code lower-cased, its `PM_ADD_` once (`pm_add_zone_breakout`,
     /// CODEMAP A5); `None` for a §7-1b or ⑥.5 add.
     trigger: Option<String>,
+    /// FLOW-1018 §1-5 rule 4: the absorption add's grant — the add goes as
+    /// `AbsorbAddRequested`, the reducer's own block; `None` for every other add.
+    absorb: Option<stock_position::AbsorbGrant>,
 }
 
 /// A pyramid add's shares and the stop they bring, or the hold that keeps it.

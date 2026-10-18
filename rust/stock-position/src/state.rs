@@ -755,6 +755,21 @@ pub struct LadderRung {
     /// buy or bought — `limit − stop` at its request ([`PositionState::human_budget_delta`]).
     /// `None` for every system rung.
     human_risk: Option<Price>,
+    /// FLOW-1018 §1-5: an absorption add ([`crate::PositionEvent::AbsorbAddRequested`]) — the
+    /// filing it answers and the stop's floor it was asked over ([`AbsorbMark`]); `None` for every
+    /// other rung.
+    absorb: Option<AbsorbMark>,
+}
+
+/// What an absorption add's rung keeps of its grant (FLOW-1018 §1-5): the filing it answers and
+/// the reclaim's floor the stop stood at or over when it was asked — the safety block's lines.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AbsorbMark {
+    /// The reduce filing.
+    pub filing: String,
+    /// The reclaim's floor.
+    pub floor: Price,
 }
 
 /// Untrusted shape of [`LadderRung`]; only reachable through `TryFrom`.
@@ -775,6 +790,10 @@ struct LadderRungWire {
     /// stored before it reads and writes byte for byte as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     human_risk: Option<Price>,
+    /// An absorption add's mark; left out for every other rung, so every rung stored before it
+    /// reads and writes byte for byte as it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    absorb: Option<AbsorbMark>,
 }
 
 /// Whether a rung belongs to the plan frozen when its lot opened (generation 0).
@@ -794,6 +813,7 @@ impl From<LadderRung> for LadderRungWire {
             order: rung.order,
             generation: rung.generation,
             human_risk: rung.human_risk,
+            absorb: rung.absorb,
         }
     }
 }
@@ -811,7 +831,8 @@ impl TryFrom<LadderRungWire> for LadderRung {
             wire.order,
         )?
         .in_generation(wire.generation)
-        .with_human_risk(wire.human_risk))
+        .with_human_risk(wire.human_risk)
+        .with_absorb(wire.absorb))
     }
 }
 
@@ -897,6 +918,7 @@ impl LadderRung {
             order: None,
             generation: 0,
             human_risk: None,
+            absorb: None,
         })
     }
 
@@ -925,6 +947,16 @@ impl LadderRung {
     /// The same rung carrying a person's add's per-share raise (`None`: a system rung).
     pub(crate) fn with_human_risk(self, human_risk: Option<Price>) -> LadderRung {
         LadderRung { human_risk, ..self }
+    }
+
+    /// An absorption add's mark (FLOW-1018 §1-5); `None` for every other rung.
+    pub const fn absorb(&self) -> Option<&AbsorbMark> {
+        self.absorb.as_ref()
+    }
+
+    /// The same rung carrying an absorption add's mark.
+    pub(crate) fn with_absorb(self, absorb: Option<AbsorbMark>) -> LadderRung {
+        LadderRung { absorb, ..self }
     }
 
     /// Ladder or pyramid.
@@ -2133,9 +2165,21 @@ impl LadderRung {
                 "a rung's re-based trigger is not a positive price",
             ));
         }
+        // An absorption add's floor moves with the stop it bounds (rounded up, as the stop).
+        let absorb = self
+            .absorb
+            .as_ref()
+            .map(|mark| -> Result<AbsorbMark, PositionError> {
+                Ok(AbsorbMark {
+                    filing: mark.filing.clone(),
+                    floor: factor.price(mark.floor, RoundMode::Up)?,
+                })
+            })
+            .transpose()?;
         if self.status != RungStatus::Planned {
             return Ok(LadderRung {
                 trigger_price,
+                absorb,
                 ..self.clone()
             });
         }
@@ -2144,12 +2188,14 @@ impl LadderRung {
             LadderRung {
                 trigger_price,
                 planned_qty: Qty::new(planned, 0)?,
+                absorb,
                 ..self.clone()
             }
         } else {
             LadderRung {
                 trigger_price,
                 status: RungStatus::Discarded,
+                absorb,
                 ..self.clone()
             }
         })
@@ -2909,9 +2955,12 @@ impl PositionState {
                     if rung.counts_as_add() && rung.human_risk().is_none() {
                         adds_taken = adds_taken.saturating_add(1);
                     }
+                    // An absorption add bought back trimmed shares: no leg the next system add
+                    // halves.
                     if let Some(order) = rung.order()
                         && rung.filled_qty() > 0
                         && rung.human_risk().is_none()
+                        && rung.absorb().is_none()
                     {
                         last_add_qty = Some(current(order.order_id(), rung.filled_qty()));
                     }

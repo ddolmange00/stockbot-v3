@@ -18,7 +18,8 @@ use stock_judge::columns::{input_missing, input_unsupported};
 use stock_position::policies::LotGeometry;
 use stock_position::policies::giveback::{ReverseSignalInputs, should_reverse_signal_exit};
 use stock_position::policies::ladder::{
-    LadderParams, RaiseInputs, average_cap, breakeven_stage, sized_add_within, structure_stage,
+    LadderParams, RaiseInputs, absorb_add_qty, average_cap, breakeven_stage, sized_add_within,
+    structure_stage,
 };
 use stock_position::policies::pyramid::{PyramidInputs, PyramidRefusal, PyramidVerdict};
 use stock_position::{PositionError, PositionPhase, RungKind, RungStatus, Sleeve, StrategyParams};
@@ -189,6 +190,48 @@ impl LotCtx<'_> {
     /// The lot's geometry at the event's price, for the effector's add.
     pub(super) fn add_geometry(&self) -> Cell<Option<LotGeometry>> {
         self.geometry()
+    }
+
+    /// FLOW-1018 §1-5 rule 4: the shares the trim of the filing the lot last trimmed on sold — the
+    /// reducer's exit order of it; `None` without a trim whose sale registered.
+    pub(super) fn absorb_sold(&self) -> Option<i64> {
+        let filing = self.lot.memory.adverse_reduced.last()?;
+        let intent = self.lot.memory.adverse_trims.get(filing)?;
+        let order = stock_position::OrderId::new(intent.clone()).ok()?;
+        self.lot
+            .state
+            .exit_orders()
+            .get(&order)
+            .map(|exit| exit.filled().raw())
+    }
+
+    /// FLOW-1018 §1-5 rule 4: the absorption add's shares at the event's price over the stop in
+    /// force (`absorb_add_qty`: at most the trim's sold shares, the open risk within the frozen
+    /// 1R); `None` without the add's inputs or a trim that sold.
+    pub(super) fn absorb_qty(&self) -> Cell<Option<i64>> {
+        let Some(sold) = self.absorb_sold() else {
+            return Ok(None);
+        };
+        let Some(geometry) = self.geometry()? else {
+            return Ok(None);
+        };
+        let Some(inputs) = self.add_inputs(&geometry)? else {
+            return Ok(None);
+        };
+        absorb_add_qty(&inputs, sold).map(Some).map_err(|_| bars())
+    }
+
+    /// FLOW-1018 §1-5 rule 4: what the absorption add answers — the filing the lot last trimmed
+    /// on, the shares its trim sold, the reclaim's floor; `None` when one is missing.
+    pub(super) fn absorb_grant(&self) -> Option<stock_position::AbsorbGrant> {
+        let filing = self.lot.memory.adverse_reduced.last()?.clone();
+        let sold = self.absorb_sold().filter(|sold| *sold > 0)?;
+        let floor = super::levels::absorb_floor(self)?;
+        Some(stock_position::AbsorbGrant {
+            filing,
+            sold: Qty::new(sold, 0).ok()?,
+            floor,
+        })
     }
 
     /// The add's size and stop (`sized_add`) on the ladder's thresholds; `None` without them.
@@ -616,6 +659,25 @@ impl Family for LotCtx<'_> {
                 };
                 Ok(average_cap(&inputs).map_err(|_| bars())? >= 1)
             }),
+            // ── FLOW-1018 §1-5 rule 4: the absorption add (lead 10-18 decision B) ──
+            // The filing the lot last trimmed on: its trim sold at least one share.
+            "adverse_trim_filled" => truth(|c, _| Ok(c.absorb_sold().is_some_and(|sold| sold > 0))),
+            // Once a filing.
+            "absorb_add_taken_for_filing" => truth(|c, _| {
+                Ok(c.lot
+                    .memory
+                    .adverse_reduced
+                    .last()
+                    .is_some_and(|filing| c.lot.memory.absorb_adds.contains_key(filing)))
+            }),
+            "absorb_add_price_gt_stop" => truth(|c, _| {
+                let price = c.price.ok_or_else(|| input_missing("bars"))?.price;
+                let stop = c.lot.state.stop().ok_or_else(|| input_missing("package"))?;
+                Ok(price.scale() == stop.scale() && price.raw() > stop.raw())
+            }),
+            "absorb_add_within_initial_r" => {
+                truth(|c, _| Ok(c.absorb_qty()?.is_some_and(|qty| qty >= 1)))
+            }
             // ── pm: the support-confirmed break-even (FLOW-1018 §1-6) ──
             "protected_zone_frozen" => truth(|c, _| Ok(c.protected_zone().is_some())),
             "zone_raise_gt_stop" => truth(|c, _| {

@@ -20,6 +20,9 @@
 //!   names a breakout-family pair ([`breakout_family`]: A* · E5 · B1 · B2) that `fired`, its entry
 //!   over the lot's average and its invalidation over the lot's stop — the re-breakout the
 //!   pyramid guard may add on (pm `b5_held_brk`). Read as `setup_pair_live` reads the fact.
+//! * `held_absorb_fired` — FLOW-1018 §1-5 rule 4: the same fact names `F4_ADVERSE_ABSORB_RECLAIM`
+//!   fired — the absorption reclaim confirmed (the judge fires it only on a company that passes
+//!   its quality gate): the absorption add's signal (pm `b7_absorb`).
 
 use stock_data::screen::setups::{SETUP_TIMINGS, Timing, fact_id};
 use stock_data::structure::breakout::Detector;
@@ -136,13 +139,23 @@ pub(crate) fn breakout_family(setup: &str) -> bool {
     setup.starts_with('A') || ["E5_", "B1_", "B2_"].iter().any(|p| setup.starts_with(p))
 }
 
-/// `held_brk_setup_fired` (module doc).
-pub(super) fn held_brk_setup_fired(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
-    const F: &str = "held_brk_setup_fired";
+/// The F4 setup (FLOW-1018 §1-5): the absorption reclaim.
+pub(crate) const ABSORB_SETUP: &str = "F4_ADVERSE_ABSORB_RECLAIM";
+
+/// `held_absorb_fired` (module doc).
+pub(super) fn held_absorb_fired(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+    let lines = held_lines(ctx, subject, "held_absorb_fired")?;
+    Ok(Value::Bool(
+        lines
+            .iter()
+            .any(|line| line.fired && line.setup == ABSORB_SETUP),
+    ))
+}
+
+/// The pairs the held lot's instrument's judged daily setups fact names (module doc), read as
+/// `setup_pair_live` reads it.
+fn held_lines(ctx: &Ctx<'_>, subject: &Subject, feature: &str) -> Result<Vec<NamedLine>, String> {
     const INPUT: &str = "structure_setups";
-    let (Some(average), Some(stop)) = (subject.anchors.avg_price, subject.anchors.stop) else {
-        return Err(undefined(F, "no_held_lot"));
-    };
     let fact = ctx
         .sources
         .fact(subject.market, &subject.instrument, SETUPS)
@@ -156,14 +169,23 @@ pub(super) fn held_brk_setup_fired(ctx: &Ctx<'_>, _: usize, subject: &Subject) -
         return Err(cause);
     }
     if fact.available_ns > ctx.as_of {
-        return Err(undefined(F, "fact_after_as_of"));
+        return Err(undefined(feature, "fact_after_as_of"));
     }
     match fact.flags.get("setups_judged") {
         None => return Err(unreadable(INPUT)),
-        Some(false) => return Err(undefined(F, "setups_unjudged")),
+        Some(false) => return Err(undefined(feature, "setups_unjudged")),
         Some(true) => {}
     }
-    let lines = named_lines(fact).ok_or_else(|| unreadable(INPUT))?;
+    named_lines(fact).ok_or_else(|| unreadable(INPUT))
+}
+
+/// `held_brk_setup_fired` (module doc).
+pub(super) fn held_brk_setup_fired(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+    const F: &str = "held_brk_setup_fired";
+    let (Some(average), Some(stop)) = (subject.anchors.avg_price, subject.anchors.stop) else {
+        return Err(undefined(F, "no_held_lot"));
+    };
+    let lines = held_lines(ctx, subject, F)?;
     Ok(Value::Bool(lines.iter().any(|line| {
         line.fired
             && breakout_family(line.setup)
@@ -424,6 +446,42 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// FLOW-1018 §1-5 rule 4: a held lot's absorption signal — the F4 pair fired on its
+    /// instrument's judged fact; named and not fired is none.
+    #[test]
+    fn a_held_lots_absorption_signal_is_the_fired_f4_pair() {
+        const F4: &str = "f4_adverse_absorb_reclaim_t3";
+        let mut sources = Sources::default();
+        sources.set_fact(
+            MarketId::Kr,
+            "000001",
+            SETUPS,
+            setups(Some(true), &[(F4, 10_500, 9_600)]),
+        );
+        let mut quiet = setups(Some(true), &[(F4, 10_500, 9_600)]);
+        quiet.flags.insert(format!("{F4}__fired"), false);
+        sources.set_fact(MarketId::Kr, "000002", SETUPS, quiet);
+        let held = |instrument: &str| {
+            let mut subject = lot(0);
+            subject.instrument = instrument.to_owned();
+            subject
+        };
+        let subjects = [held("000001"), held("000002")];
+        let (columns, causes) = FeatureLayer::new(sources)
+            .subject_columns(&["held_absorb_fired"], &subjects, AsOf::at(2_000))
+            .expect("supply");
+        let Column::Bool(words) = &columns[0].1 else {
+            panic!("a truth column");
+        };
+        let cells: Vec<Result<bool, String>> = (0..subjects.len())
+            .map(|i| {
+                Kleene::<u64>::lane(words, i)
+                    .ok_or_else(|| causes[&("held_absorb_fired".to_owned(), i)].clone())
+            })
+            .collect();
+        assert_eq!(cells, [Ok(true), Ok(false)]);
     }
 
     /// The candidate's own pair named by its scope's judged fact is live; another pair is not; the

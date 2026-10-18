@@ -412,6 +412,51 @@ owner = "8f"
 note = "FLOW-1018 §1-8: the held lot's instrument's judged STRUCTURE.SETUPS names a fired breakout-family pair (A* · E5 · B1 · B2) whose E is over the lot's average and X over its stop - a re-breakout the pyramid guard may add on; an unjudged or unreadable fact never asks"
 
 [[predicate]]
+name = "held_absorb_fired"
+unknown = "skip"
+owner = "8f"
+note = "FLOW-1018 §1-5 rule 4: the held lot's instrument's judged STRUCTURE.SETUPS names F4_ADVERSE_ABSORB_RECLAIM fired - the absorption reclaim confirmed, on a company the judge's quality gate passed; an unjudged or unreadable fact never asks"
+
+[[predicate]]
+name = "adverse_trim_filled"
+unknown = "skip"
+owner = "de"
+note = "FLOW-1018 §1-5 rule 4 (lead 10-18): the reduce filing the lot last trimmed on - its trim sold at least one share (the reducer's exit order of it), not merely registered"
+
+[[predicate]]
+name = "absorb_add_taken_for_filing"
+unknown = "skip"
+under_not = "never unknown: the lot's own memory of the filings its absorption adds answered"
+owner = "de"
+note = "FLOW-1018 §1-5 rule 4: the filing the lot last trimmed on has had its absorption add - once a filing"
+
+[[predicate]]
+name = "absorb_add_price_gt_stop"
+unknown = "skip"
+owner = "de"
+note = "FLOW-1018 §1-5 rule 4: the event's price over the stop in force, the stop already raised to the reclaim's floor (S30: the add rows decided again on the raised stop)"
+
+[[predicate]]
+name = "absorb_add_within_initial_r"
+unknown = "skip"
+owner = "de"
+note = "FLOW-1018 §1-5 rule 4: at least one share buys back within the trim's sold shares and keeps the lot's open risk within the frozen 1R (stock-position absorb_add_qty)"
+
+[[predicate]]
+name = "absorb_add_request"
+unknown = "skip"
+under_not = "never unknown: the request's own trigger"
+owner = "de"
+note = "FLOW-1018 §1-5 rule 4: the add asked is the absorption add - the one add the warn freeze does not hold (it answers that very filing)"
+
+[[predicate]]
+name = "rung_is_absorb_add"
+unknown = "skip"
+under_not = "never unknown: the reducer rung's own mark"
+owner = "de"
+note = "FLOW-1018 §1-5 rule 4: the rung is an absorption add (its reducer mark) - the warn freeze does not withdraw it"
+
+[[predicate]]
 name = "adverse_reduce_filing"
 unknown = "skip+note"
 owner = "8f"
@@ -2391,6 +2436,9 @@ name = "protected_zone_lo_less_cushion"
 name = "tp1_guard_line"
 
 # FLOW-1018 §1-7: the overheat tighten (levels.rs overheat_tighten_level).
+[[level]]
+name = "absorb_x_less_cushion"
+
 [[level]]
 name = "overheat_tighten_level"
 

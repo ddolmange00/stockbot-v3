@@ -276,6 +276,11 @@ pub const ZONE_ADD_RETEST_CODE: &str = "PM_ADD_ZONE_RETEST";
 /// FLOW-1018 §1-8: the add a held lot's own breakout signal asks (pm `b5_held_brk`), under the
 /// pyramid guard.
 pub const HELD_BREAKOUT_ADD_CODE: &str = "PM_ADD_HELD_BREAKOUT_SETUP";
+/// FLOW-1018 §1-5 rule 4: the absorption add (pm `b7_absorb`) — its own invariant block in the
+/// reducer (`PositionEvent::AbsorbAddRequested`).
+pub const ABSORB_ADD_CODE: &str = "PM_ADD_ABSORB_RECLAIM";
+/// FLOW-1018 §1-5 rule 4: the raise to the absorption reclaim's floor before its add.
+pub const ABSORB_FLOOR_CODE: &str = "PM_ABSORB_FLOOR";
 /// The support-confirmed raise at or over the average plus the round trip — a true break-even
 /// (module doc, FLOW-1018 §1-6).
 pub const BREAKEVEN_SUPPORT_CONFIRMED_CODE: &str = "PM_BREAKEVEN_SUPPORT_CONFIRMED";
@@ -424,7 +429,7 @@ pub const NEXT_SUPPORT_LINK: &str = "SCENARIO_NEXT_SUPPORT";
 /// zone machine's (the desk's evidence reader lists them as the categories of `pm_reason`,
 /// `stock-host` `surface_http/runtime/evidence.rs`). `PM_BREAKEVEN_1R` and `PM_BREAKEVEN` stay
 /// for the rows rule `.4` and before wrote (no raise records them from rule `2026-10-18.1` on).
-pub const RECORD_CODES: [&str; 16] = [
+pub const RECORD_CODES: [&str; 17] = [
     "PM_BREAKEVEN_1R",
     "PM_BREAKEVEN",
     BREAKEVEN_SUPPORT_CONFIRMED_CODE,
@@ -438,6 +443,7 @@ pub const RECORD_CODES: [&str; 16] = [
     ZONE_REJECT_CODE,
     MOM_DAY_LOW_CODE,
     OVERHEAT_TIGHTEN_CODE,
+    ABSORB_FLOOR_CODE,
     Invalidation::BrkB2.code(),
     Invalidation::RevR2.code(),
     Invalidation::MomM2.code(),

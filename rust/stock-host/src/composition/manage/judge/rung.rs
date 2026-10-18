@@ -345,6 +345,10 @@ impl Family for RungCtx<'_> {
                     .is_some_and(|rung| rung.human_risk().is_some()))
             }),
             "rung_is_entry" => truth(|c, _| Ok(c.rung == RungRef::Entry)),
+            // FLOW-1018 §1-5 rule 4: an absorption add (the reducer rung's mark).
+            "rung_is_absorb_add" => {
+                truth(|c, _| Ok(c.plan_rung().is_some_and(|rung| rung.absorb().is_some())))
+            }
             // WP8: a trigger entry (the entry, the main) still unfilled its window after it went
             // out.
             "entry_unfilled_window_passed" => truth(|c, _| {

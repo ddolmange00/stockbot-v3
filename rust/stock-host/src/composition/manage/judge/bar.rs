@@ -54,7 +54,7 @@ use stock_judge::{
 use stock_position::policies::align_stop;
 use stock_position::policies::focus::{self as focus_kernel, Observation};
 use stock_position::policies::ladder::{LadderFacts, propose_playbook_add, propose_structural_add};
-use stock_position::policies::pyramid::PyramidVerdict;
+use stock_position::policies::pyramid::{PyramidRefusal, PyramidVerdict};
 use stock_position::{ExitReason, HoldPolicy, PositionPhase, Rule};
 use stock_runtime::event::EventId;
 use stock_runtime::tape::NumericObservation;
@@ -64,10 +64,10 @@ use stock_strategy::registry::capability::CapabilityId;
 use super::super::{
     BarView, Cause, Forecast, Grid, HoldReason, InstrumentGates, Judge, ManageError, ManagedLot,
     PyramidBar, SWING_LOW, SWINGS, Work, actionable, arms, bar_timeframe, before_rebase,
-    deadline_passed, exit_forecast, fact_event_id, feed_price, freeze_breakout, gates_of, hold,
-    in_invalidation_zone, ladder_facts, lot_playbook, lot_rule, mom_day_low, note_guard_covers,
-    note_session, note_unjudged, note_unjudged_cause, observation, observe_focus,
-    observe_held_setups, observe_protected_zone, observe_tp_lines, readable_bars,
+    deadline_passed, exit_forecast, fact_event_id, feed_price, freeze_breakout, gates_of,
+    held_setups, hold, in_invalidation_zone, ladder_facts, lot_playbook, lot_rule, mom_day_low,
+    note_guard_covers, note_session, note_unjudged, note_unjudged_cause, observation,
+    observe_focus, observe_held_setups, observe_protected_zone, observe_tp_lines, readable_bars,
     suspect_unrebased, tape_error, worse_of, zone_fact,
 };
 use super::close::{CloseFacts, judged_close, record_judged_close};
@@ -89,7 +89,7 @@ pub(super) const EMPTY_LADDER_FACTS: LadderFacts = LadderFacts {
 };
 
 /// The level functions a bar's raise may name.
-const BAR_LEVELS: [&str; 11] = [
+const BAR_LEVELS: [&str; 12] = [
     "breakeven",
     "protected_zone_lo_less_cushion",
     "hl_less_cushion",
@@ -101,6 +101,7 @@ const BAR_LEVELS: [&str; 11] = [
     "rev_r2_raise",
     "entry_bar_low",
     "overheat_tighten_level",
+    "absorb_x_less_cushion",
 ];
 
 /// A playbook lot's variant on a bar (the pm table's `pb_*` rows, `pm::raise`).
@@ -136,6 +137,9 @@ pub(in crate::composition::manage) struct BarFacts {
     pub(super) event_bar_end_ns: i64,
     /// The latest completed D1 bar's low (FLOW-1018 §1-7 overheat tighten's level).
     pub(super) prior_d1_low: Option<Price>,
+    /// FLOW-1018 §1-5 rule 4: the fired absorption reclaim's (F4) invalidation, from the view's
+    /// judged `STRUCTURE.SETUPS` — the absorption add's floor less the cushion.
+    pub(super) absorb_x: Option<Price>,
 }
 
 /// A price on the lot's scale: rescaled when no digit is lost, else rounded to its nearest
@@ -635,6 +639,12 @@ pub(in crate::composition::manage) fn bar_tick(
         prior_d1_low: readable_bars(input.bars, lot.instrument(), Timeframe::D1, scale, now)
             .last()
             .map(|(daily, _)| daily.low()),
+        absorb_x: held_setups(view, scale).and_then(|(_, named)| {
+            named
+                .into_iter()
+                .find(|pair| pair.fired && pair.setup == "F4_ADVERSE_ABSORB_RECLAIM")
+                .map(|pair| pair.invalidation)
+        }),
     };
 
     // ── stage 1: the zone machine ──
@@ -953,6 +963,7 @@ pub(in crate::composition::manage) fn bar_tick(
                     )),
                     Some("mom_day_low") => Some(playbook_pm::MOM_DAY_LOW_CODE),
                     Some("overheat_tighten_level") => Some(playbook_pm::OVERHEAT_TIGHTEN_CODE),
+                    Some("absorb_x_less_cushion") => Some(playbook_pm::ABSORB_FLOOR_CODE),
                     _ => None,
                 }
             };
@@ -1104,7 +1115,13 @@ pub(in crate::composition::manage) fn bar_tick(
         }
         return Ok(());
     };
-    let verdict = {
+    // FLOW-1018 §1-5 rule 4: the absorption add is sized and sent by its own lines.
+    let absorb_asked = add
+        .action
+        .args
+        .first()
+        .is_some_and(|arg| arg == playbook_pm::ABSORB_ADD_CODE);
+    let (verdict, absorb) = {
         let ctx = LotCtx {
             lot,
             package,
@@ -1135,22 +1152,60 @@ pub(in crate::composition::manage) fn bar_tick(
         let ladder_params = ctx.v4().ok_or(ManageError::Internal(
             "an add asked of a lot with no ladder",
         ))?;
-        match &facts.playbook {
-            Some(playbook) => {
-                propose_playbook_add(&inputs, playbook.params.max_adds, &ladder_params)?
+        if absorb_asked {
+            // The row asked it on these very inputs (`absorb_add_within_initial_r`, the raised
+            // stop): at most the trim's shares, within the frozen 1R; the reducer's own block
+            // judges it again.
+            let qty = ctx.absorb_qty().map_err(wrong)?.unwrap_or(0);
+            let grant = ctx.absorb_grant();
+            match (qty >= 1, grant) {
+                (true, Some(grant)) => (
+                    PyramidVerdict::Add {
+                        qty: stock_domain::numeric::Qty::new(qty, 0)?,
+                        limit: inputs.mark,
+                        projected_stop: inputs.current_stop,
+                    },
+                    Some(grant),
+                ),
+                _ => (
+                    PyramidVerdict::Refused(PyramidRefusal::AddQtyBelowOne),
+                    None,
+                ),
             }
-            None => {
-                let structure = facts.ladder.unwrap_or(EMPTY_LADDER_FACTS);
-                let add_facts = structure
-                    .add
-                    .ok_or(ManageError::Internal("a structural add without its high"))?;
-                propose_structural_add(&inputs, &add_facts, structure.daily_atr, &ladder_params)?
-            }
+        } else {
+            let verdict = match &facts.playbook {
+                Some(playbook) => {
+                    propose_playbook_add(&inputs, playbook.params.max_adds, &ladder_params)?
+                }
+                None => {
+                    let structure = facts.ladder.unwrap_or(EMPTY_LADDER_FACTS);
+                    let add_facts = structure
+                        .add
+                        .ok_or(ManageError::Internal("a structural add without its high"))?;
+                    propose_structural_add(
+                        &inputs,
+                        &add_facts,
+                        structure.daily_atr,
+                        &ladder_params,
+                    )?
+                }
+            };
+            (verdict, None)
         }
     };
     let PyramidVerdict::Add { qty, limit, .. } = verdict else {
+        if absorb_asked {
+            // Never dropped unsaid: the absorption add the row asked could not be sized here.
+            hold(
+                work,
+                lot,
+                Cause::Rule(Rule::Pyramid),
+                HoldReason::AddRefused,
+            );
+        }
         return Ok(());
     };
+    let absorb_filing = absorb.as_ref().map(|grant| grant.filing.clone());
     let adds_before = lot.state.pyramid_book().map(|book| book.adds_taken);
     super::pyramid::pyramid_add(
         work,
@@ -1176,8 +1231,23 @@ pub(in crate::composition::manage) fn bar_tick(
                 .first()
                 .filter(|arg| arg.as_str() != "STRUCTURAL")
                 .cloned(),
+            absorb,
         },
     )?;
+    // FLOW-1018 §1-5 rule 4: once a filing — the absorption add that went names its rung.
+    if let Some(filing) = absorb_filing
+        && lot.state.pyramid_book().map(|book| book.adds_taken) > adds_before
+        && let Some(rung) = lot
+            .state
+            .ladder()
+            .rungs()
+            .iter()
+            .rev()
+            .find(|rung| rung.absorb().is_some())
+    {
+        let rung = rung.id().as_str().to_owned();
+        lot.memory.absorb_adds.insert(filing, rung);
+    }
     // §7-1b: one daily higher low brings at most one structural add.
     if package.ladder.is_some()
         && lot.state.pyramid_book().map(|book| book.adds_taken) > adds_before

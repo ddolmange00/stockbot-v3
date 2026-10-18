@@ -94,6 +94,9 @@ pub(super) struct PyramidFacts {
     pub(super) sizing_refused: bool,
     /// The account's free cash after the call's buys does not hold it and its fee (g19c).
     pub(super) cash_short: bool,
+    /// FLOW-1018 §1-5 rule 4: it is the absorption add (`absorb_add_request`, the warn freeze's
+    /// one exception).
+    pub(super) absorb: bool,
 }
 
 /// An add a lot's machines asked for (the gate's A): new risk.
@@ -350,6 +353,7 @@ impl Family for RequestCtx<'_> {
                     && c.lot.state.pyramid_book().is_some_and(|book| book.add_live))
             }),
             "add_limit_off_scale" => truth(|c, _| Ok(c.pyramid().is_some_and(|f| f.off_scale))),
+            "absorb_add_request" => truth(|c, _| Ok(c.pyramid().is_some_and(|f| f.absorb))),
             "pyramid_size_liquidity" => truth(|c, _| Ok(c.pyramid().is_some_and(|f| f.liquidity))),
             "pyramid_size_notional_cap" => {
                 truth(|c, _| Ok(c.pyramid().is_some_and(|f| f.notional_cap)))
