@@ -561,6 +561,9 @@ fn plan_relayout<'py>(
     };
     let added = PyList::empty(py);
     let mut fresh: Vec<u64> = Vec::new();
+    // `j` walks three parallel structures — `ids_inc`, the `inc` batch and `incoming` — so an
+    // iterator over one of them would hide a length mismatch the indexing panics on.
+    #[allow(clippy::needless_range_loop)]
     for j in 0..inc.num_rows() {
         required(ids_inc, "event_id", j)?;
         let id = ids_inc.value(j);
