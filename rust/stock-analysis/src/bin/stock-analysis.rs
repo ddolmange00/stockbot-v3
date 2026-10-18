@@ -174,8 +174,8 @@ use std::time::Instant;
 
 use stock_analysis::bars::{apply_regular_volume, load_d1};
 use stock_analysis::compute::{
-    self, Inputs, commit_outputs, context_lanes, index_cache_closes, lake_benchmark, lake_closes,
-    read_periods, read_references, reference_months,
+    self, Inputs, commit_outputs, context_lanes, lake_benchmark, lake_closes, read_periods,
+    read_references, reference_months,
 };
 use stock_analysis::ingest::{ingest_periods, ingest_reference};
 use stock_analysis::read::{Snapshot, merge_deep};
@@ -546,13 +546,9 @@ fn compute_market(args: &Args) -> Result<(), (u8, String)> {
     log_sessions(&bars.sessions);
     let lake = args.lake();
     let benchmark = lake_closes(&bars, tz, lake_benchmark(market));
+    // A KOSDAQ name's benchmark: the lake's KOSDAQ composite lane, read with the bars.
     let benchmark_kosdaq = if market == "KR" {
-        index_cache_closes(
-            &args
-                .data_root
-                .join("state")
-                .join("kosdaq_index_history.json"),
-        )
+        lake_closes(&bars, tz, compute::KR_KOSDAQ_LANE)
     } else {
         BTreeMap::new()
     };

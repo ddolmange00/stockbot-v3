@@ -1,9 +1,11 @@
 //! One pass over a market: every instrument's stage-1 analysis at the latest completed session.
 //!
 //! Inputs (all read-only): the market's D1 bars (canonical lake), `instrument_reference.v1`
-//! and `fundamental_periods.v1` (analysis lake), and the market benchmark's closes (the lake's
-//! `KOSPI` / `SPY` series; the KOSDAQ index is not in the lake yet, so its closes come from the
-//! desk's existing `state/kosdaq_index_history.json`). Output: `analysis_universe.v3` and
+//! and `fundamental_periods.v1` (analysis lake), and the board benchmarks' closes — the lake's
+//! `KOSPI` / `SPY` series and, for a KOSDAQ name, the lake's `KOSDAQ` composite lane
+//! ([`KR_KOSDAQ_LANE`], `benchmarks.v1.json` `board_benchmarks`), read with the bars as known at the
+//! run (G2-T4 LOW 7: no longer the desk's `state/kosdaq_index_history.json`, which states no
+//! receipt). Output: `analysis_universe.v3` and
 //! `analysis_evaluations.v1` rows, committed by [`commit_outputs`].
 //!
 //! # Rules this module owns ([`crate::COMPUTE_RULE_VERSION`])
@@ -93,15 +95,21 @@ pub fn lake_benchmark(market: &str) -> &'static str {
     if market == "US" { "SPY" } else { "KOSPI" }
 }
 
+/// The KOSDAQ composite lane of the KR D1 (`python/stockbot_io/universe/benchmarks.v1.json`
+/// `board_benchmarks`, KIS 업종 1001): a KOSDAQ name's beta benchmark, a context lane.
+pub const KR_KOSDAQ_LANE: &str = "KOSDAQ";
+
 /// The id prefix of KR's sector index lanes in the lake (`KRIDX<KIS 업종 code>`,
 /// `python/stockbot_io/universe/kr_sector_indexes.v1.json`, owner decision 12 2026-10-13).
 pub const KR_SECTOR_INDEX_PREFIX: &str = "KRIDX";
 
-/// The context lanes of `market` among `bars`' — the benchmark and KR's sector indexes: index
+/// The context lanes of `market` among `bars`' — the benchmark, KR's KOSDAQ composite and sector
+/// indexes: index
 /// lanes the lake holds beside the instruments, never an analysed instrument.
 pub fn context_lanes<'b>(market: &str, bars: &'b BarsLoad) -> HashSet<&'b str> {
     let mut lanes: HashSet<&'b str> = HashSet::from([lake_benchmark(market)]);
     if market == "KR" {
+        lanes.insert(KR_KOSDAQ_LANE);
         lanes.extend(
             bars.series
                 .keys()
@@ -1638,7 +1646,9 @@ pub fn compute_with(inputs: &Inputs<'_>, basis: &MarketBasis) -> Result<Output> 
                 vol_reason = Some(if bench_label.is_empty() {
                     "보드(KOSPI/KOSDAQ) 표기 없음 — 베타 벤치마크를 고르지 않음".to_string()
                 } else {
-                    format!("{bench_label} 지수 일봉 없음")
+                    format!(
+                        "{bench_label} 지수 일봉이 lake 에 없음(bars market={market} tf=D1 {bench_label})"
+                    )
                 });
             } else {
                 let mut stock: Vec<Price> = Vec::new();
@@ -2464,32 +2474,6 @@ pub fn lake_closes(bars: &BarsLoad, tz: chrono_tz::Tz, id: &str) -> BTreeMap<i32
         .unwrap_or_default()
 }
 
-/// Closes of a desk index cache (`state/<board>_index_history.json`: `bars: {YYYYMMDD: [o, h, l, c] | null}`).
-pub fn index_cache_closes(path: &Path) -> BTreeMap<i32, f64> {
-    let Ok(bytes) = std::fs::read(path) else {
-        return BTreeMap::new();
-    };
-    let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return BTreeMap::new();
-    };
-    let mut out = BTreeMap::new();
-    if let Some(bars) = doc.get("bars").and_then(serde_json::Value::as_object) {
-        for (day, ohlc) in bars {
-            let close = ohlc
-                .as_array()
-                .and_then(|a| a.get(3))
-                .and_then(serde_json::Value::as_f64);
-            let date = chrono::NaiveDate::parse_from_str(day, "%Y%m%d")
-                .ok()
-                .map(date32);
-            if let (Some(date), Some(close)) = (date, close.filter(|c| c.is_finite() && *c > 0.0)) {
-                out.insert(date, close);
-            }
-        }
-    }
-    out
-}
-
 // ── committing ──────────────────────────────────────────────────────────────
 
 /// Digest of a batch's values minus `skip` columns — equal digests are the same analysis.
@@ -2603,4 +2587,20 @@ pub fn commit_outputs(
             inputs_revisions,
         )?,
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The KR context lanes: the KOSPI benchmark and the KOSDAQ composite (a KOSDAQ name's beta
+    /// benchmark, never an analysed instrument); the US one: SPY.
+    #[test]
+    fn the_board_benchmarks_are_context_lanes() {
+        let bars = BarsLoad::default();
+        let kr = context_lanes("KR", &bars);
+        assert!(kr.contains("KOSPI") && kr.contains(KR_KOSDAQ_LANE));
+        let us = context_lanes("US", &bars);
+        assert!(us.contains("SPY") && !us.contains(KR_KOSDAQ_LANE));
+    }
 }
