@@ -4,6 +4,8 @@
 
 ## 0. 재개 지점 — 10-18 저녁 세션 마무리 (다음 리드 세션은 여기부터)
 
+**10-18 17:3x 재개(리드 a2, /clear 뒤)** — 재개 1단계 끝: 4 가지 병합 → 통합 머리 **87d7cd0fd**(4ed3c9b2a ff-t1 · 4dcd95154 ff-t41us · 18c64d667 ff-t41kr · 87d7cd0fd ff-t3, 병합마다 registry_text_check·judge_props 0) → **맥 int32(87d7cd0fd)**: workspace check 0 · company_us/company_kr 골든 재생성 → **31fc003c7**(AAPL segment_facts LIVE · 005930 investor_flow 문구) · scores_contract·segment_facts_parity·company 골든·stock-analysis lib company_* 통과 · stock-host lib 681/1(Windows 전용 supervisor adopt) · surface_briefing·runner·surface_desk_sections 통과 · 실패 = f1 몫(orderTicket.test.ts:250 문법 · orderPreview.test.ts Deviation 타입 · '모름' 2·'미상' 1 · interest_symbols 미사용 · sector_rotation type_complexity · 골든 따라옴 interest_list 새 1·alert_feed 1·차트 4 — '바뀌지 않음' 3 은 f1 판정) · T1 candidate_lists.rs:508 type_complexity · KR company_kr_golden.rs vec! 2 · 알려진 것(reasons R1·commands 3·맥 죽은 코드). 배정(전부 미빌드, 맥 회차 = 리드): **f1 세션** = 재개 3(int32 수정 먼저) · **리드 coder 4(Opus)** — T1(C:\t\ff-t1, b0 몫: 익절·관리 두 프로필 → T1.1·T1.9·T1.10) · T2(C:\t\6e-livex, 손절 시 시드 대비 % — 추가 = lot 전체) · T4.1-B(C:\t\ff-t41us, 단계 6 작업 전환·Python 삭제) · T4.1-KR(C:\t\ff-t41kr, 뉴스 = 제목 규칙 호재·악재 수 KR·US 한 분류기 · 공시 구획 · 작업 전환). 소유 경계: 뉴스 분류기·US/KR 뉴스 구획 = KR coder · story.rs 뉴스 항목 소비 = T1 coder(열 이름은 리드 전달) · ui/desk = f1 만. b0·82 세션 없음(T5 정리·문서·골든은 G4 앞에서 리드).
+
 **상태**: 정민님 요청으로 전원 정지(b0·f1·82 세션 + 리드 coder 전부, 작업 트리 전부 깨끗). 통합 머리 = `wk/33-tonight-base` **7b35c4cc2**(`C:\t\6e-int`, 미빌드 — 맥 int31 까지 전부 통과, 남은 실패 = Windows 전용 시험 38 · G4 재생성 항목). push·Windows 빌드·설치 없음. 맥 `~/orca/mac-slots/wt-n27` 깨끗·유휴, 디스크 여유 14 GiB(94 %) — 10 GiB 밑이면 target-n27 의 incremental·debug 캐시부터 정리.
 
 **병합 대기 가지(전부 미빌드, 작업 트리 깨끗 — 재개 첫 일)**
@@ -82,6 +84,7 @@
 - (머리 이동마다 한 줄: 해시 · 무엇 · lake KNOWN/NO_ROW_RULES 수)
 - 10-18 06:1x **a99062857** · wk/84-desk 병합(9d7188afb company_news.v1 KR 분할, 6494d1ed4 네이버 KR 뉴스 수집기·작업) · lake 68/54(count_lake2 선언 = 실제).
 - 10-18 06:3x 05b8a7cd5 · e34e69bda — scripts/ops/closing_auction_gaps.py(T4.9) · assemble_valuation_fixtures.py(T4.8) 리드 직접.
+- 10-18 17:3x **4ed3c9b2a** ff-t1 ca91f743d · **4dcd95154** ff-t41us 27fd73634 · **18c64d667** ff-t41kr dd2d4de51 · **87d7cd0fd** ff-t3 be94ac421(WIP) · **31fc003c7** int32 company 골든 2.
 - 10-18 07:2x **35296920d** · wk/6e-i1a 병합(43948351b 기준 병합 + 96faff323 I1-A: 실거래 프레임 예산, LiveRoom struct → LiveFrameRoom, g4l 프레임 수 = 묶이거나 기다리면 0 · 취소 먼저면 취소+1 · 그 밖 1, 시험 = runner 리그 2·manage 1(22fbed432)·문서화 1) · lake 68/54. 빌드 확인 시험 줄 = 82 골든 목록. 'link down' = 별도 규칙 없음(전달 시각 preflight 재판정 — driver.rs:3109-3154·chain.rs:1037-1112, 대기 실거래 의도에 나이 컷 없음).
 
 ## 5. 열린 질문 · 정민님께 올릴 것
