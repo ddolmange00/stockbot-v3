@@ -1346,8 +1346,8 @@ fn section(snapshot: &Snapshot) -> Value {
     })
 }
 
-/// `live_axes._kr_night_blank(reason, status=...)`: the honest empty section (the desk
-/// projection's own blank less its `gdr` list).
+/// `live_axes._kr_night_blank(reason, status=...)`: the honest empty section (the Python blank
+/// less its `gdr` list); the desk projection uses it for an axis the job never observed.
 pub fn kr_night_blank(reason: &str, status: &str) -> Value {
     json!({
         "schema": NIGHT_MARKET_SCHEMA,

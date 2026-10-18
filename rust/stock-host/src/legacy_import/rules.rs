@@ -5,7 +5,7 @@
 //! rule is the Python one. The §14 additions are marked as such; their
 //! sentences name an absolute KST time, never "N분 전" (plan/UI.md §15 — a
 //! published sentence must not change every minute). A ported Python sentence
-//! that carries an age (`data_freshness`, `vix_facts`) keeps it here, so the
+//! that carries an age (`data_freshness`) keeps it here, so the
 //! parity tests compare it word for word; the publication layer
 //! (`surface_http::models`) rewrites it before it is served.
 //!
@@ -21,17 +21,15 @@
 //! | [`state_dir_mismatch`] | §14: the export's `producer_roots.state_dir_resolved` against the state directory read here |
 //! | [`owner_requests`] | `owner_requests.load_owner_requests` + `project_owner_requests` |
 //! | [`index_close`] | `dashboard/app.py` `/api/indices` |
-//! | [`vix_facts`] | `vix_term_structure.load_term_structure` + `project_for_facts` |
 
-use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
 use serde_json::Value;
 
 use super::py::{
-    finite_lenient, kst_text, or, parse_iso_or_none, parse_iso_text, parse_iso_vix, py_clip,
-    py_fixed, py_float_repr, py_round, py_str, py_strip, rfc3339_micros, truthy, truthy_opt,
+    finite_lenient, kst_text, or, parse_iso_or_none, parse_iso_text, py_clip, py_fixed, py_round,
+    py_str, py_strip, rfc3339_micros, truthy, truthy_opt,
 };
 use super::surface::{RowsDigest, SurfaceDigest};
 use super::{LedgerTail, Outcome, PidFile, SourceId};
@@ -41,8 +39,6 @@ use crate::supervisor::os::Identity;
 pub const SURFACE_SCHEMA: &str = "surface_snapshot.v1";
 /// `surface_reader.SNAPSHOT_STALE_AFTER_MIN`.
 pub const SNAPSHOT_STALE_AFTER_MIN: f64 = 5.0;
-/// `vix_term_structure.FACTS_STALE_AFTER_HOURS`.
-pub const FACTS_STALE_AFTER_HOURS: f64 = 36.0;
 /// §14: a live value is stale after 5 minutes.
 pub const LIVE_STALE_AFTER_SEC: i64 = 300;
 /// Mirror of `scripts/ops/stock_analysis_worker.py::_RUNNER_WATCHDOG_CHECK_SEC`,
@@ -957,93 +953,6 @@ pub fn index_close(outcome: &Outcome<Value>) -> IndexClose {
         change_pct,
         date: Some(date),
         blank_reason: None,
-    }
-}
-
-/// `project_for_facts(load_term_structure(...))`, plus the raw `vix` level
-/// row's `change_pct` the index strip shows beside the value.
-#[derive(Clone, Debug, PartialEq)]
-pub struct VixFacts {
-    /// `status` (`STALE` when older than 36 h; `UNAVAILABLE` without a file;
-    /// `UNREADABLE` for a damaged file, where the Python route answers 500).
-    pub status: Option<String>,
-    /// `levels["vix"]` value.
-    pub vix: Option<Value>,
-    /// The `vix` level row's `change_pct`.
-    pub change_pct: Option<Value>,
-    /// `as_of`.
-    pub as_of: Option<Value>,
-    /// `blank_reason`.
-    pub blank_reason: Option<String>,
-    /// The payload's `source`.
-    pub source: Option<String>,
-    /// Whether the 36 h rule fired.
-    pub stale: bool,
-}
-
-/// See [`VixFacts`].
-pub fn vix_facts(outcome: &Outcome<Value>, now_us: i64) -> VixFacts {
-    let unavailable = |status: &str, reason: String| VixFacts {
-        status: Some(status.to_string()),
-        vix: None,
-        change_pct: None,
-        as_of: None,
-        blank_reason: Some(reason),
-        source: None,
-        stale: false,
-    };
-    let payload = match outcome {
-        Outcome::Missing => None,
-        Outcome::Unreadable(error) => {
-            return unavailable("UNREADABLE", format!("변동성 기간구조 파일 손상: {error}"));
-        }
-        Outcome::Loaded(Value::Object(map)) if !map.is_empty() => Some(map),
-        Outcome::Loaded(_) => None,
-    };
-    let Some(payload) = payload else {
-        return unavailable(
-            "UNAVAILABLE",
-            "변동성 기간구조 관측 파일이 없다(수집 슬롯 미가동).".to_string(),
-        );
-    };
-    // {str(level.get("key")): level for level in payload.get("levels") or [] if Mapping}
-    let mut levels: BTreeMap<String, &serde_json::Map<String, Value>> = BTreeMap::new();
-    if let Some(Value::Array(rows)) = payload.get("levels") {
-        for row in rows.iter().filter_map(Value::as_object) {
-            let key = match row.get("key") {
-                Some(value) => py_str(value),
-                None => "None".to_string(),
-            };
-            levels.insert(key, row);
-        }
-    }
-    let vix_row = levels.get("vix");
-    let as_of = payload.get("as_of");
-    let observed = parse_iso_vix(as_of);
-    let age_hours = observed.map(|at| (now_us - at) as f64 / MICROS / 3600.0);
-    let stale = age_hours.is_some_and(|hours| hours > FACTS_STALE_AFTER_HOURS);
-    let blank_reason = if stale {
-        let hours = age_hours.unwrap_or_default();
-        Some(format!(
-            "관측이 {}시간 전이다(기준 {}h) — 현재 상태로 읽지 말 것.",
-            py_float_repr(py_round(hours, 1)),
-            py_float_repr(FACTS_STALE_AFTER_HOURS)
-        ))
-    } else {
-        text(payload.get("blank_reason"))
-    };
-    VixFacts {
-        status: if stale {
-            Some("STALE".to_string())
-        } else {
-            text(payload.get("status"))
-        },
-        vix: vix_row.and_then(|row| row.get("value")).cloned(),
-        change_pct: vix_row.and_then(|row| row.get("change_pct")).cloned(),
-        as_of: as_of.cloned(),
-        blank_reason,
-        source: text(payload.get("source")),
-        stale,
     }
 }
 

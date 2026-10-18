@@ -12,10 +12,11 @@
 //! 2. `CLOSE` — a finished session's value: `kr_index_live` blocks with
 //!    `basis` `COMPLETED_DAILY_BAR` or `LAST_MEANINGFUL_CAPTURE`, the
 //!    `/api/indices` daily-cache fallback, `us_market.quotes` (the producer
-//!    documents them as the previous session's confirmed close) and night
-//!    futures with `session_state == CLOSED`.
+//!    documents them as the previous session's confirmed close), night
+//!    futures with `session_state == CLOSED` and the lake's daily closes (VIX,
+//!    and USD/KRW when `fx_live` has no rate — [`LakeFeatures::daily_closes`]).
 //! 3. `STALE` — a live value whose export or section is `STALE`, whose time is
-//!    missing, or whose time is more than 5 minutes old; VIX past 36 hours.
+//!    missing, or whose time is more than 5 minutes old.
 //! 4. `LIVE` — otherwise.
 //!
 //! A value known only by its date (a daily close) carries `trade_date` and
@@ -24,12 +25,15 @@
 //! only: the row's own `session_state`; a row without one is `null` + reason
 //! (the market's session is `ui.market_session.v1`, from the exchange calendar).
 //!
+//! The US index futures (ES=F / NQ=F) and the VIX term-structure file are gone
+//! (2026-10-18): their only source was Yahoo, whose Terms of Service §4 item 9
+//! forbid automated collection; VIX is the KIS daily close in the lake.
+//!
 //! # Published sentences (plan/UI.md §15)
 //!
 //! A reason names an absolute KST time, never an age: the ported Python
-//! freshness sentence ("마지막 export 로부터 N분 경과 …") and the VIX sentence
-//! ("관측이 N시간 전이다 …") are rewritten here ([`published_freshness`],
-//! [`published_vix_reason`]); the ages stay in structured fields and the
+//! freshness sentence ("마지막 export 로부터 N분 경과 …") is rewritten here
+//! ([`published_freshness`]); the ages stay in structured fields and the
 //! screen computes "N분 전" from `as_of`.
 //!
 //! # Alert occurrences (plan/UI.md §15 D12)
@@ -52,12 +56,12 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use stock_domain::market::MarketId;
 
 use super::blank;
 use super::envelope::SourceFile;
-use crate::legacy_import::py::{
-    kst_text, kst_text_or_raw, parse_iso_vix, py_round, rfc3339_micros, truthy_opt,
-};
+use super::market_context::{DailyPoint, LakeFeatures};
+use crate::legacy_import::py::{kst_text, kst_text_or_raw, py_round, rfc3339_micros, truthy_opt};
 use crate::legacy_import::rules::{
     self, Freshness, IndexClose, ProcessQuery, RunnerProcess, Snapshot, text,
 };
@@ -292,30 +296,6 @@ pub fn published_freshness(freshness: &Freshness) -> String {
         ));
     }
     text
-}
-
-/// The VIX reason as published: a stale observation named by its KST time.
-pub fn published_vix_reason(facts: &rules::VixFacts) -> Option<String> {
-    if !facts.stale {
-        return facts.blank_reason.clone();
-    }
-    let observed = parse_iso_vix(facts.as_of.as_ref()).map_or_else(
-        || {
-            format!(
-                "시각(as_of {})을 읽지 못한 값",
-                facts
-                    .as_of
-                    .as_ref()
-                    .map_or_else(|| "없음".to_string(), ToString::to_string)
-            )
-        },
-        kst_text_or_raw,
-    );
-    Some(format!(
-        "관측 {} — {}시간 기준 초과(현재 상태로 읽지 말 것).",
-        observed,
-        rules::FACTS_STALE_AFTER_HOURS as i64
-    ))
 }
 
 fn join(reasons: &[String]) -> Option<String> {
@@ -912,8 +892,6 @@ enum Class {
     /// A live value from an export section: `STALE` when the export or the
     /// section is stale, the time is missing or older than 5 minutes.
     Live(&'static str),
-    /// VIX: `STALE` past 36 hours or without a time.
-    Vix(bool),
 }
 
 struct Item {
@@ -1169,10 +1147,18 @@ fn provider(block: Option<&Value>) -> String {
     }
 }
 
+/// `lake features.v1` VIX daily close (`kis_obs_us`, KIS `FHKST03030100` `N`/`VIX`).
+const VIX_FEATURE: &str = "us_idx_vix_ovrs_nmix_prpr";
+/// `lake features.v1` USD/KRW daily close (`kis_obs_kr` `fx_daily`, KIS `FHKST03030100`
+/// `X`/`FX@KRW`).
+const FX_DAILY_FEATURE: &str = "kr_fx_fx_krw_ovrs_nmix_prpr";
+
 struct Strip<'a> {
     digest: Option<&'a SurfaceDigest>,
     freshness: &'a Freshness,
     freshness_text: &'a str,
+    /// The lake reader, refreshed this tick (the daily closes).
+    lake: &'a LakeFeatures,
     now_us: i64,
 }
 
@@ -1240,17 +1226,6 @@ impl Strip<'_> {
                 } else {
                     item.reasons.extend(stale);
                     "STALE"
-                }
-            }
-            Class::Vix(stale) => {
-                if item.as_of_us.is_none() {
-                    item.reasons
-                        .push("기준시각 없음 — 36시간 판정을 할 수 없음".to_string());
-                    "STALE"
-                } else if stale {
-                    "STALE"
-                } else {
-                    "LIVE"
                 }
             }
         };
@@ -1507,7 +1482,8 @@ impl Strip<'_> {
 
     /// USD/KRW from its own axis (`fx_live`, memo 2026-10-12 §1.3): the rate, and its change
     /// against the source's previous close when the source states one — every weekday at the
-    /// axis' 90 s, no longer held 30 minutes through the KR session with the night axis.
+    /// axis' 90 s, no longer held 30 minutes through the KR session with the night axis. Without
+    /// a live rate, the lake's daily close stands in ([`Strip::fx_daily`]).
     fn fx(&self) -> Item {
         let mut item = Item::new("USDKRW", "USD/KRW", "KR", "FX");
         item.source = "surface_snapshot:fx_live.usdkrw".to_string();
@@ -1518,14 +1494,25 @@ impl Strip<'_> {
             let blank = section
                 .and_then(|section| text(section.get("blank_reason")))
                 .unwrap_or_else(|| "USD/KRW 미수집".to_string());
-            item.reasons.push(self.no_snapshot().unwrap_or(blank));
-            return self.finish(item, Class::Live("fx_live"));
+            return self.fx_daily(item, self.no_snapshot().unwrap_or(blank));
         }
         let traded = block.and_then(|fields| fields.get("market_time_utc"));
         if traded.and_then(Value::as_str).is_some() {
             item.observed(traded);
         } else {
+            // `fx_live` leaves `market_time_utc` blank until the install read pins the clock of the
+            // TR's bar date and time, so the instant is the collector's fetch — inside the 5-minute
+            // live rule by the axis' 90 s TTL. Said so in the row, never rebuilt from
+            // `bar_date`/`bar_time`.
             item.observed(section_time(block));
+            if item.as_of.is_some() {
+                let why = block
+                    .and_then(|fields| text(fields.get("market_time_blank_reason")))
+                    .filter(|why| !why.is_empty())
+                    .unwrap_or_else(|| "원천이 시세 시각(market_time_utc)을 싣지 않음".to_string());
+                item.reasons
+                    .push(format!("기준시각은 수집 시각(원천 시세 시각 아님) — {why}"));
+            }
         }
         if number(block.and_then(|fields| fields.get("prev_close"))).is_some() {
             item.change_basis = Some("PREV_CLOSE".to_string());
@@ -1653,118 +1640,155 @@ impl Strip<'_> {
         self.finish(item, Class::Close)
     }
 
-    fn us_future(&self, key: &'static str, label: &'static str, symbol: &str) -> Item {
-        let mut item = Item::new(key, label, "US", "FUTURES");
-        let futures = self.section_field("us_market", "futures_live");
-        item.source = format!(
-            "surface_snapshot:us_market.futures_live{}",
-            provider(futures)
-        );
-        let row = futures
-            .and_then(|block| block.get("rows"))
-            .and_then(Value::as_array)
-            .and_then(|rows| {
-                rows.iter()
-                    .rev()
-                    .filter_map(Value::as_object)
-                    .find(|row| row.get("symbol").and_then(Value::as_str) == Some(symbol))
-            });
-        let Some(row) = row else {
-            item.reasons.push(
-                futures
-                    .and_then(|block| text(block.get("blank_reason")))
-                    .or_else(|| self.no_snapshot())
-                    .unwrap_or_else(|| "선물 미수집".to_string()),
-            );
-            return self.finish(item, Class::Live("us_market"));
+    /// USD/KRW when `fx_live` has no rate (`live_blank` says why): the lake's daily close
+    /// (`kis_obs_kr` `fx_daily`), known by its KR trade date, its change against the previous
+    /// close in the lake on the live path's basis (`PREV_CLOSE`, rounded as `fx_live`: change 4,
+    /// percent 2). The live blank stays in the reasons so the desk shows why the live rate is
+    /// missing; without a lake close either, the item is `MISSING` with both causes.
+    fn fx_daily(&self, mut item: Item, live_blank: String) -> Item {
+        let lake_source =
+            format!("lake features.v1 MKT:KR {FX_DAILY_FEATURE} (KIS FHKST03030100 X/FX@KRW 일봉)");
+        let Some(closes) = self.lake.daily_closes(MarketId::Kr, FX_DAILY_FEATURE) else {
+            item.source = format!("{} · {lake_source}", item.source);
+            item.reasons.push(live_blank);
+            item.reasons.push(self.lake_gap(
+                MarketId::Kr,
+                FX_DAILY_FEATURE,
+                "USD/KRW 일봉",
+                "kis_obs_kr(평일 19:20 KST)가 아직 쓰지 않음",
+            ));
+            return self.finish(item, Class::Close);
         };
-        item.value = price_of(row);
-        item.change = number(row.get("change"));
-        item.change_pct = number(row.get("change_pct"));
-        if item.value.is_none() {
-            item.reasons.push("원천 행에 값 없음".to_string());
-            return self.finish(item, Class::Live("us_market"));
-        }
-        let row_source = format!("surface_snapshot us_market.futures_live {symbol}");
-        item.note_missing_moves(
-            blank::unjudgeable(
-                "전일대비 절대값 없음(원천 행에 change 없음)",
-                &row_source,
-                "change 없음",
-            ),
-            blank::unjudgeable(
-                "등락률 없음(원천 행에 change_pct 없음)",
-                &row_source,
-                "change_pct 없음",
-            ),
-        );
-        // `_us_futures_change_marks`: the row's market_time_utc, else the section's fetched_at_utc.
-        let observed = if truthy_opt(row.get("market_time_utc")) {
-            row.get("market_time_utc")
+        item.source = lake_source;
+        item.reasons.push(format!(
+            "일별 · {} — 실시간 환율 없음, lake 일봉 종가로 대신함({live_blank})",
+            trade_date(MarketId::Kr, closes.0.ts_ns)
+        ));
+        Self::lake_close(&mut item, MarketId::Kr, closes, 4);
+        if item.change.is_some() {
+            item.change_basis = Some("PREV_CLOSE".to_string());
         } else {
-            futures.and_then(|block| block.get("fetched_at_utc"))
-        };
-        item.observed(observed);
-        // Index futures trade their own hours; the KIS stock-session phase does not describe them.
+            item.cell(
+                "change_basis",
+                blank::not_ready(
+                    "lake 에 직전 일봉이 없음 — 등락 기준 없음",
+                    Some(1),
+                    Some(2),
+                    "일봉",
+                ),
+            );
+        }
         item.note(
             "session",
-            blank::not_applicable("지수 선물 행에 세션 값 없음"),
+            blank::not_applicable("세션 값 없음 — 외환은 거래소 세션이 없는 축"),
         );
-        self.finish(item, Class::Live("us_market"))
+        self.finish(item, Class::Close)
     }
 
-    fn vix(&self, facts: &rules::VixFacts) -> Item {
+    /// VIX from the lake: the daily close `kis_obs_us` writes, known by its US trade date, its
+    /// change against the previous close in the lake (change and percent rounded to 2). Its
+    /// `change_basis` stays blank: that cell is the night futures', the perp's and USD/KRW's own.
+    fn vix(&self) -> Item {
         let mut item = Item::new("VIX", "VIX", "US", "VOLATILITY");
-        item.source = format!(
-            "{}{}",
-            SourceId::VixTermStructure.rel_path(),
-            facts
-                .source
-                .as_ref()
-                .map(|source| format!(" · {source}"))
-                .unwrap_or_default()
-        );
-        item.value = number(facts.vix.as_ref());
-        item.change_pct = number(facts.change_pct.as_ref());
-        let reason = published_vix_reason(facts);
-        if item.value.is_none() {
-            item.reasons
-                .push(reason.unwrap_or_else(|| "VIX 값 없음(levels 에 vix 행 없음)".to_string()));
-            return self.finish(item, Class::Vix(facts.stale));
-        }
-        item.observed(facts.as_of.as_ref());
-        if facts.stale {
-            item.reasons.extend(reason);
-        }
-        item.note_missing_moves(
-            blank::not_applicable("전일대비 절대값 미제공(기간구조 원천은 수준·등락률만)"),
-            blank::unjudgeable(
-                "등락률 없음(vix 행에 change_pct 없음)",
-                SourceId::VixTermStructure.rel_path(),
-                "change_pct 없음",
+        item.source =
+            format!("lake features.v1 MKT:US {VIX_FEATURE} (KIS FHKST03030100 N/VIX 일봉)");
+        let Some(closes) = self.lake.daily_closes(MarketId::Us, VIX_FEATURE) else {
+            item.reasons.push(self.lake_gap(
+                MarketId::Us,
+                VIX_FEATURE,
+                "VIX 일봉",
+                "kis_obs_us(08:10 KST 화–토)가 아직 쓰지 않음(설치 뒤 첫 실행부터 적재)",
+            ));
+            return self.finish(item, Class::Close);
+        };
+        Self::lake_close(&mut item, MarketId::Us, closes, 2);
+        item.cell(
+            "change_basis",
+            blank::not_applicable(
+                "등락 기준(change_basis)은 야간선물·perp·환율이 스스로 밝히는 칸 — VIX 의 등락은 lake 직전 일봉 종가 대비",
             ),
         );
         item.note(
             "session",
-            blank::not_applicable("일 단위 관측(DAY_LEVEL) — 관측 세션 값 없음"),
+            blank::not_applicable("일봉 종가 — 관측 세션 값 없음"),
         );
-        self.finish(item, Class::Vix(facts.stale))
+        self.finish(item, Class::Close)
+    }
+
+    /// Fills `item` from a lake daily close: the value, known by `market`'s trade date of its
+    /// open label ([`Item::daily`]); the change against the previous close in the lake (change
+    /// rounded to `digits`, percent to 2), or why there is none.
+    fn lake_close(
+        item: &mut Item,
+        market: MarketId,
+        (latest, previous): (DailyPoint, Option<DailyPoint>),
+        digits: usize,
+    ) {
+        item.value = Some(json!(latest.value));
+        if let Some(previous) = previous {
+            let change = latest.value - previous.value;
+            item.change = Some(json!(py_round(change, digits)));
+            if previous.value != 0.0 {
+                item.change_pct = Some(json!(py_round(change / previous.value * 100.0, 2)));
+            }
+        }
+        let source = format!("lake features.v1 MKT:{}", market.code());
+        let pct_blank = if previous.is_some() {
+            blank::unjudgeable("등락률 없음 — 직전 일봉 종가가 0", &source, "직전 종가 0")
+        } else {
+            blank::not_ready(
+                "등락률 없음 — lake 에 직전 일봉이 없음",
+                Some(1),
+                Some(2),
+                "일봉",
+            )
+        };
+        item.note_missing_moves(
+            blank::not_ready(
+                "전일대비 없음 — lake 에 직전 일봉이 없음",
+                Some(1),
+                Some(2),
+                "일봉",
+            ),
+            pct_blank,
+        );
+        item.daily(Some(trade_date(market, latest.ts_ns).as_str()));
+    }
+
+    /// Why the lake has no daily close of `feature`: the market's partitions unread or absent
+    /// ([`LakeFeatures::market_blank`]), else the feature was never written (`first_run` says
+    /// what writes it).
+    fn lake_gap(&self, market: MarketId, feature: &str, what: &str, first_run: &str) -> String {
+        let at = format!("lake features MKT:{} {feature}", market.code());
+        match self.lake.market_blank(market) {
+            Some(why) => format!("{what} 없음({why}) · {at}"),
+            None => format!("{what} 미적재 — {first_run} · {at}"),
+        }
     }
 }
 
-/// `ui.index_strip.v1` — see the module documentation for the rules.
-pub fn index_strip(ctx: &Context<'_>) -> ModelOutput {
+/// `market`'s civil date (`YYYY-MM-DD`) of a lake daily row: `kis_observe` labels the row with
+/// that date's regular-session open in the market's calendar.
+fn trade_date(market: MarketId, ts_ns: i64) -> String {
+    crate::runner_observations::local_date(market, ts_ns)
+        .format("%Y-%m-%d")
+        .to_string()
+}
+
+/// `ui.index_strip.v1` — see the module documentation for the rules. `lake` is the reader the
+/// materializer refreshed this tick (VIX and the USD/KRW fallback are its daily closes).
+pub fn index_strip(ctx: &Context<'_>, lake: &LakeFeatures) -> ModelOutput {
     let importer = ctx.importer;
     let s = &importer.sources;
     let strip = Strip {
         digest: ctx.snapshot.live(),
         freshness: &ctx.freshness,
         freshness_text: &ctx.freshness_text,
+        lake,
         now_us: ctx.now_us,
     };
     let kospi = rules::index_close(&s.kospi_history.outcome);
     let kosdaq = rules::index_close(&s.kosdaq_history.outcome);
-    let facts = rules::vix_facts(&s.vix.outcome, ctx.now_us);
     let items = [
         strip.kr_index(
             "KOSPI",
@@ -1796,18 +1820,9 @@ pub fn index_strip(ctx: &Context<'_>) -> ModelOutput {
         strip.us_index("US_SPY", "S&P 500 (SPY)", "SPY"),
         strip.us_index("US_QQQ", "NASDAQ 100 (QQQ)", "QQQ"),
         strip.us_index("US_DIA", "DOW (DIA)", "DIA"),
-        strip.us_future("US_ES", "S&P 500 선물 (ES=F)", "ES=F"),
-        strip.us_future("US_NQ", "NASDAQ 100 선물 (NQ=F)", "NQ=F"),
-        strip.vix(&facts),
+        strip.vix(),
         strip.night_scalar("KR_FEAR_GREED", "공포·탐욕", "SENTIMENT"),
     ];
-    let vix_state = importer.file_state(SourceId::VixTermStructure);
-    let vix_overrule = facts.stale.then(|| {
-        (
-            SourceStatus::Stale,
-            published_vix_reason(&facts).unwrap_or_default(),
-        )
-    });
     ModelOutput {
         data: json!({
             "items": items.iter().map(Item::to_value).collect::<Vec<_>>(),
@@ -1824,11 +1839,8 @@ pub fn index_strip(ctx: &Context<'_>) -> ModelOutput {
                 SourceId::KosdaqIndexHistory,
                 "지수 이력 없음(지수 이력 준비 작업이 아직 돌지 않음)",
             ),
-            SourceFile::of(
-                &vix_state,
-                vix_overrule,
-                "변동성 기간구조 관측 파일이 없다(수집 슬롯 미가동).",
-            ),
+            lake.lake_file(MarketId::Us),
+            lake.lake_file(MarketId::Kr),
         ],
         volatile: &[],
     }
