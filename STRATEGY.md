@@ -43,15 +43,15 @@
 
 | 항목 | KR | US |
 |---|---|---|
-| 시총 하한 | 1,000억 KRW [코드 `krx_universe.py`] | 3억 USD — NASDAQ 스크리너 시총, as-of 세션 기준 [코드 `stock_strategy::us_universe`] |
+| 시총 하한 | 1,000억 KRW [코드 `krx_universe.py`] | 3억 USD — 시총 = NASDAQ 스크리너(약관 금지, `docs/research/2026-10-18-source-terms-addendum.md` C6)에서 T4.12 전환(설치 때 대조 통과) 뒤 SEC dei 주식수 × KIS 가격, as-of 세션 기준 [코드 `stock_strategy::us_universe`] |
 | 유동성 하한 | 20세션 거래대금 분위 0.6513 재교정, 클램프 [10억, 50억], 넓히기만 [코드] (2026-09 실값 28.07억) | 20세션 평균 **공식** 거래대금 ≥ 1,000만 USD — 봉이 아니라 세션 기준 평균: 원천이 무체결로 밝힌 세션(무체결 표지, 또는 거래량 0·거래대금 없는 봉) = 0, 봉도 표지도 없는 세션·체결이 있는데 공식 거래대금이 없는 봉(`close × volume` 대용) = `NOT_READY`(통과 아님) (대표님·리드 2026-10-05) [코드 `stock_strategy::us_universe`] |
 | 구성·갱신 | 일봉이 있는 전 종목(`LAKE_D1`) + 발견 신호마다 §2 게이트 [코드 `universe_gate.rs`] | 상장 마스터(NASDAQ Symbol Directory 보통주) 중 NASDAQ·NYSE·AMEX 상장 + 위 두 하한 — **월 1회 판본** `US_LIQUIDITY_FLOOR@<valid_from>.json`(근거 Parquet 동봉, 판본 전부 보존·덮어쓰기 없음, 135 종목 레거시 목록 대체, 대표님 2026-10-05) [코드 `stock-host` `us_universe` · bin `us-universe`] · 발견 신호마다 같은 두 하한 [코드 `us_universe_gate.rs`] · 보유 lot 종목은 판본에서 빠져도 배포에 남는다 [코드 `deploy.rs` `keep_held`] |
 | 하한의 의미 | "들어갈 수 있는가"가 아니라 **"참여율 1% 로 5거래일 안에 나올 수 있는가"**. 포지션 notional ≤ ADV × 1% × 5 | 시장충격 √법칙: 참여율 1% 에서 충격은 가격 노이즈에 묻힘(R² ≈ 2.5×10⁻³) [C] |
 | 종목 상태 | 거래정지·관리·투자위험·경고·정리매매 HARD 제외 [코드] | 동일 |
-| 데이터 품질 | STALE/CORRUPT 병렬 판정, 둘 다 보고, dirty 심볼 scout 제외 [코드] | yfinance 벌크는 구조적 WARN [코드] |
+| 데이터 품질 | STALE/CORRUPT 병렬 판정, 둘 다 보고, dirty 심볼 scout 제외 [코드] | US 일봉 = KIS 원가(HHDFS76240000) + 기업행위 조정으로 재구축(T4.11) — yfinance 이관 행(Yahoo 약관이 자동 수집 금지, 부록 Y)은 대조 통과 전까지만 읽고 구조적 WARN [코드] |
 | 생존편향 | 백테스트·리플레이 유니버스는 **상장폐지 종목 포함**, 유동성 필터는 거래 시점 기준 [S]. 2026 당국 저가·부실주 약 150사 상장폐지 예고 [S] → 소외 소형주 유니버스의 구조적 리스크로 명시 | 동일 |
 | 공매도 데이터 단절 | 금지 4구간(2008-10~2009-05·2011-08~2011-11·2020-03~2021-05·2023-11~2025-03)은 결측이 아니라 레짐 더미 [C] | 해당 없음 |
-| 종목 식별·기업 행위 [목표] | 전략은 ticker 문자열이 아니라 **영구 `instrument_id`** 를 소비. venue_symbol 이력 · 상장/상폐 · 액면 분할/병합 · 배당 · 합병/분할 · 사명 변경 · 달력 revision · raw/adjusted 가격 정책을 provenance 와 함께 보존(백테스트 유니버스 = 상폐 포함, §2 생존편향 행과 결합). **4분리**: raw market event / adjustment factor / 전략 관점 가격 정책 / 회계상 현금·수량 변동 — 분할은 차트와 수량·취득단가 모두, 배당은 조정 차트와 실제 현금 이벤트를 따로, Golden Tape 에 둘 다 | 동일 — US corporate actions 원천 = Massive(DAT-13) · GPT 4차 §12 |
+| 종목 식별·기업 행위 [목표] | 전략은 ticker 문자열이 아니라 **영구 `instrument_id`** 를 소비. venue_symbol 이력 · 상장/상폐 · 액면 분할/병합 · 배당 · 합병/분할 · 사명 변경 · 달력 revision · raw/adjusted 가격 정책을 provenance 와 함께 보존(백테스트 유니버스 = 상폐 포함, §2 생존편향 행과 결합). **4분리**: raw market event / adjustment factor / 전략 관점 가격 정책 / 회계상 현금·수량 변동 — 분할은 차트와 수량·취득단가 모두, 배당은 조정 차트와 실제 현금 이벤트를 따로, Golden Tape 에 둘 다 | 동일 — US 기업행위: 분할 = KIS MODP=1 대조 확인 → 검토 CSV → `commit_fact_check_actions`(사람 검토 뒤 장부, T4.11) · 배당 = 허용 원천 없음(독자는 자본 행위만 — 총수익 계열 없음) · 8-K 5.03 정관 변경으로 역분할 잡기 = 미배선 · Massive 수집 중단(약관 불명확, `docs/research/2026-10-18-source-terms-addendum.md` C4 — 919974015), 장부 행 massive_ca 28,709 보관(삭제 = 정민님 결정) · GPT 4차 §12 |
 
 ## 3. 스캔 전략 (후보 생성)
 
@@ -465,9 +465,9 @@ TP1(+1R 분할 매도)·TP2(+3R 잔량 분할 매도) · time-stop(5봉 정체 �
 | 섹터 RS 수치축 | 섹터 주도 → 종목 RS 리더 | SECTOR_ROTATION·등급 4축 | **MISSING**(KRX 제거 후 omit) | PLAN DAT-2 |
 | US Form 4 | **기회적** 내부자 매수(3년 같은 달 반복 = 루틴 제외) → 6개월 상승 | US HIDDEN_GEM ③ | 부분(EDGAR Form 4 수집) | Cohen-Malloy-Pomorski 82bp/월 VW [C]. 정보 가용일(중앙값 +3일) 정렬 |
 | US 실적 서프라이즈·추정 변경 | PEAD 7.5%p·추정 상향 9.7%p/년 | US-S05 PEAD | 부분(Finnhub 무료) | [C] CJL. I/B/E/S 기반 서프라이즈가 시계열 모델보다 드리프트 큼 |
-| US short interest(FINRA 반월) | 저공매도+고거래 롱 | 롱 필터 | LIVE | [C] Boehmer 2010 |
+| US short interest(FINRA 반월) | 저공매도+고거래 롱 | 롱 필터 | **수집 정지**(FINRA 약관 — 무료 Public 자격 계정 대기(정민님), us_shint·short_volume US 작업 Disabled, `docs/research/2026-10-18-source-terms-addendum.md` C8) | [C] Boehmer 2010 |
 | US 8-K·13F·FTD·N-PORT | 이벤트 창·강제매도 판정 재료 | 이벤트 창 태그·ACCUMULATE 예외 A | LIVE(13F 지연 [U]) | 가중 0 유지 |
-| 매크로 이벤트(BEA·ForexFactory·KR 캘린더) | 발표 직후 슬리피지 회피 | 이벤트 창 사이징 다이얼 0.5 [코드 Rust `plan.rs` `MacroDial`: 창 열림 = 1R 예산 ×0.5, 판정 불가 = ×1.0 + `macro_mult_not_ready` 각인 — 판정 불가 때 적용값은 결정 대기] | LIVE(ON) | 효과는 `entry_deny` stage 로 측정 |
+| 매크로 이벤트(BEA·Census 경제지표 일정·금통위 날짜 표·KR 캘린더 — ForexFactory 는 약관 퇴출, `docs/research/2026-10-18-source-terms-addendum.md` D5) | 발표 직후 슬리피지 회피 | 이벤트 창 사이징 다이얼 0.5 [코드 Rust `plan.rs` `MacroDial`: 창 열림 = 1R 예산 ×0.5, 판정 불가 = ×1.0 + `macro_mult_not_ready` 각인 — 판정 불가 때 적용값은 결정 대기] | LIVE(ON) | 효과는 `entry_deny` stage 로 측정 |
 | **제외** | AAII·SPDR holdings·뉴스 감성(Alpha Vantage)·Polymarket·인물 레이더 확장·틱 오더플로 | | 수집 중인 것은 표시 전용 유지, 신호 가중 0 | 가설 약함 또는 단타 폐기 |
 | 섹터→종목 전파 맵 [목표] | 어떤 섹터가 오르면 영향받는 종목 전부(KR+US ≈ 6,000)를 매핑·기록. `business_relationship_strength`(사업 관계) ≠ `empirical_market_transmission_strength`(실제 시장 반응 전파), KR→US·US→KR 방향 edge 별도 | DAT-2 섹터 RS · Event→이웃 DELTA 스캔 · 포트 집중도 · 대시보드 섹터 드릴다운 | **MISSING** — empirical transmission 은 기존 일봉 원장으로 산출 가능(신규 수집 불요) | PLAN DAT-15 · 예측력 **[U14]** 통과 전 가중 0 |
 | 테마·관계 taxonomy [목표] | 리더 종목과 연결된 소형 협력사·가치사슬 종목을 **찾는 속도**(§3-6). 예측력 가설은 없음 — 유니버스 입력·탐색 도구 | `THEME_SCREEN` 유니버스 · 시장 맵 캔버스(ARCHITECTURE §2-c) · 사이드 패널 | **MISSING** — `data/knowledge/theme_taxonomy.v1` 신설(PLAN DAT-18), T2 는 마스터에서 즉시 | 가중 0. 테마 유니버스별 net R 은 **[U15]** — 소스 태그 분리 측정 |
@@ -480,10 +480,10 @@ TP1(+1R 분할 매도)·TP2(+3R 잔량 분할 매도) · time-stop(5봉 정체 �
 - CONFIRMATORY(가중 0, [U] 통과 시 승격): KR 수급·외국계·브로커·신용·공매도(거래량·잔고) · KIS 재무·DART Piotroski·심층 재무 · US SEC facts·Form 4·FINRA 공매도(분석 큐 → WARM 일 1회 승격) · Finnhub 실적 서프라이즈(PEAD) · 리포트 인박스(소외 판정).
 - RISK_ONLY: DART 공시 화이트리스트(WARM 스캔 + HOT 보유 300s) · 종목 상태.
 - 계기 EVENT(권한은 각 원천에 별도 표기): 실적 캘린더(KR/US) · 매크로 발표 · SEC 8-K 인덱스(가중 0, Research Gate 트리거) · 공시 도착 → 논지 재평가 의제.
-- CONTEXT_ONLY: 뉴스(S08 EVENT_CONTINUATION 뉴스급증 축만 CONFIRMATORY) · 실시간 지수/섹터 표면 · 야간시장 · ECOS·관세청·FRED·Polymarket·VIX·AAII·Alpha Vantage·SPDR · 분석 큐 원천(FnSpace·KIS 리서치·DART 문서) · Bigdata MCP(ON-DEMAND, Research Gate 라우팅 후) · Alpaca(HOT 후보 — **DAT-12 US spread/RVOL 생산자 승격 검증 중**).
+- CONTEXT_ONLY: 뉴스(S08 EVENT_CONTINUATION 뉴스급증 축만 CONFIRMATORY) · 실시간 지수/섹터 표면 · 야간시장 · ECOS·관세청·Treasury·연준 H.10·EIA·VIX(KIS)·Alpha Vantage(FRED·Polymarket·AAII·SPDR 미장 경로는 약관 퇴출 — 원장 `docs/research/2026-10-18-free-source-terms.md`·`docs/research/2026-10-18-source-terms-addendum.md`) · 분석 큐 원천(FnSpace·KIS 리서치·DART 문서) · Bigdata MCP(ON-DEMAND, Research Gate 라우팅 후) · Alpaca(HOT 후보 — **DAT-12 US spread/RVOL 생산자 승격 검증 중**).
 - OFF: `scan.us_screener_layer`(미장 검색식 층 없음) · 옵션·short flow·매크로 심화·semantic 축(가설 등록 전, U13·DAT-16).
 - PIT 계약: 봉·시세 = `pit_cutoff`(완료봉 규칙) 유지 · **이벤트성 원천(공시·뉴스·실적·매크로 발표·8-K)만 `available_at` 필드 도입** — KR DART 접수 시각 없음 → 당일 공시는 다음 세션부터(DAT-11) · US SEC `acceptance` = `available_at` · **재무(KIS·DART·SEC XBRL) = `fiscal_period`·`available_at`·restatement `revision` 보존** — 정정 공시는 새 revision 이지 덮어쓰기가 아니고, TTM 은 당시 공개된 분기만으로 계산(GPT 데이터 handoff 2026-09-20 §7).
-- 백업·결손 보충 원천(env 키 5종: NewsAPI·Polygon·Tiingo·Twelve Data·SimFin) 배정 = 같은 폴더 `providers-backup.md`.
+- 백업·결손 보충 원천(env 키 5종: NewsAPI·Polygon·Tiingo·Twelve Data·SimFin) 배정 = 같은 폴더 `providers-backup.md`. Polygon(= Massive)은 2026-10-18 수집 중단(919974015) · Tiingo 는 약관 확인 대기(무료 Starter 면 저장 금지 — 정민님 플랜 답 전까지 새로 쓰지 않음).
 - **Provider Registry [목표 — GPT 데이터 handoff 2026-09-20 §11·§12·§14]**: canonical field 마다 `primary / fallback / UNSUPPORTED` provider 를 등록하고 한 provider 몰빵 금지. 채택 전 조사 8항목 = entitlement·이용조건 · field inventory · batch/rate 벤치 · timestamp semantics · 과거 coverage · missingness · 비용 · PIT 적합성 — **API 부터 붙이지 않는다**. Provider 호출은 Orchestrator 만 소유(`ARCHITECTURE.md` §6). Failed Evidence 는 별도 registry 가 아니라 §11 trial registry 의 실패 실험·`failed_siblings[]` 로 보존(신설 기각).
 
 **데이터 정직성 계약**(aibrain atlas, 유지): `FACT` / `SURVEY_CONSENSUS` / `MODEL_NOWCAST` / `DERIVATIVE_PROXY` / `DERIVED` / `INTERPRETATION` 을 같은 숫자처럼 합치지 않는다 · 발표 전 저장한 전망치만 서프라이즈 계산에 쓴다 · 결측·stale 을 0·중립으로 바꾸지 않는다 — **datum 품질 어휘 [목표] = `HEALTHY / DEGRADED / STALE / MISSING / UNSUPPORTED / CONFLICTED`**(현행 코드 `EvidenceHealth` LIVE·STALE·EMPTY·BROKEN·OFFLINE·UNSUPPORTED 와 후보 `DATA_STATUSES` OK·WARN·STALE·CORRUPT 를 이 6종으로 정렬, `CONFLICTED` = primary/fallback provider 불일치를 한쪽 채택으로 숨기지 않고 표시; GPT 데이터 handoff 2026-09-20 §1)(스캔은 coverage 낮춰 계속, **진입은 최소 coverage 미달 시 `ABSTAIN_DATA_QUALITY`**) · **보호 청산·위험 축소는 새 데이터·LLM·coverage 실패로 차단하지 않는다** · 외부 축은 `decision_feature_bundle.v1`(score [−1,1]·confidence·evidence_ids, LLM delta [−10,10]·abstain·counter_case)로만 판단에 들어가고 화면·스캔·분석·진입이 같은 `bundle_id` 를 인용한다 · 공시 신호는 이벤트일이 아니라 **정보 가용일**로 정렬 · 크롤링은 공식 API/RSS 우선, 403·429·robots 변경·로그인 요구 시 자동 우회 없이 `BLOCKED` · **LLM 빈칸 ≠ 매매 중단** — timeout·빈 응답·invalid JSON·provider 장애는 결정론 경로를 막지 않는다(입력은 compact packet 배치, 출력은 스키마+confidence+provenance, 변경분만 재분석; `ARCHITECTURE.md` §7).
