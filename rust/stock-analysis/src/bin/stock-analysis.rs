@@ -78,6 +78,14 @@
 //!                        lakes as of the cutoff — the contract map 2026-10-15; commit stores it with
 //!                        deep::put only when every section is assembled (--allow-partial: tests);
 //!                        --out writes each document's text to <dir>/<TICKER>.json)
+//!
+//! stock-analysis company-kr --market KR --data-root <data> (--symbol <code> | --symbols-file <file>)
+//!                        [--as-of-ns N] [--mode dry-run|commit] [--out <dir>] [--json <file>]
+//!                        [--allow-partial]
+//!                        (the KR company analysis document, company_analysis.v1, assembled from the
+//!                        lakes and <data>/state, <data>/observe as of the cutoff — the KR contract map
+//!                        2026-10-15; the same commit rule and --out as company-us; a class share
+//!                        without its issuer's filings is refused, as the Python producer refused it)
 //! stock-analysis consensus --market KR|US --data-root <data> [--as-of-ns N] [--mode dry-run|commit]
 //!                        [--json <file>] [--lake-root <analysis>]
 //!                        (RPT-N3: the analysts' consensus of the kept responses -> consensus.v1, one
@@ -207,9 +215,11 @@ struct Args {
     print_top: usize,
     /// `core-screen`: store the screen only, leave the forward ledger alone.
     skip_forward: bool,
-    /// `company-us`: one ticker a line (`#` comments), beside or instead of `--symbol`.
+    /// `company-us` / `company-kr`: one ticker a line (`#` comments), beside or instead of
+    /// `--symbol`.
     symbols_file: Option<PathBuf>,
-    /// `company-us`: store a document whose sections are not all assembled (tests only).
+    /// `company-us` / `company-kr`: store a document whose sections are not all assembled (tests
+    /// only).
     allow_partial: bool,
     /// `scores`: `--markets KR,US` (default both; `--market M` also names one).
     markets: Option<Vec<String>>,
@@ -2831,6 +2841,7 @@ fn main() -> ExitCode {
         "relations" => relations(&args),
         "segments" => segments(&args),
         "company-us" => company_us(&args),
+        "company-kr" => company_kr(&args),
         "scores" => scores(&args),
         _ => return usage(),
     };
@@ -2947,6 +2958,141 @@ fn company_us(args: &Args) -> Result<(), (u8, String)> {
     ));
     if failed > 0 {
         return Err((3, format!("company-us: {failed} documents failed")));
+    }
+    Ok(())
+}
+
+/// `company-kr` (module doc): each code's document assembled from the lakes and the state roots as
+/// of the cutoff, the batch's shared inputs read once, written to `--out` and, `--mode commit`,
+/// stored when complete.
+fn company_kr(args: &Args) -> Result<(), (u8, String)> {
+    use stock_analysis::company_kr::{Lakes, Request, Written, assemble_with, prepare, write};
+    if args.market != "KR" {
+        return Err((1, format!("company-kr --market {}: KR", args.market)));
+    }
+    let started = Instant::now();
+    let mut symbols: Vec<String> = args.symbol.iter().cloned().collect();
+    if let Some(path) = &args.symbols_file {
+        let text =
+            std::fs::read_to_string(path).map_err(|e| (1, format!("{}: {e}", path.display())))?;
+        symbols.extend(
+            text.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .map(str::to_string),
+        );
+    }
+    if symbols.is_empty() {
+        return Err((1, "company-kr: --symbol or --symbols-file".to_string()));
+    }
+    let analysis = args.lake();
+    let canonical = args.data_root.join("lake").join("canonical");
+    let features = args.data_root.join("lake").join("features");
+    let state = args.data_root.join("state");
+    let observe = args.data_root.join("observe");
+    let lakes = Lakes {
+        canonical: &canonical,
+        analysis: &analysis,
+        features: &features,
+        state: &state,
+        observe: &observe,
+    };
+    let cutoff = args.as_of_ns.unwrap_or_else(now_ns);
+    if let Some(dir) = &args.out {
+        std::fs::create_dir_all(dir).map_err(|e| (2, format!("{}: {e}", dir.display())))?;
+    }
+    // The batch's shared reads: the D1 view (the codes, their class shares, KOSPI), the
+    // reference and period rows, the listing history, the calendar, investor_flows.
+    let batch = prepare(lakes, &symbols, cutoff);
+    if let Err(fail) = &batch.book {
+        log(&format!(
+            "company-kr: the D1 view could not be read ({fail:?})"
+        ));
+    }
+    if let Err(why) = &batch.flows {
+        log(&format!(
+            "company-kr: investor_flows could not be read ({why})"
+        ));
+    }
+    let mut results = Vec::new();
+    let mut failed = 0_usize;
+    let mut not_analyzed = 0_usize;
+    for symbol in &symbols {
+        let request = Request::new(symbol, cutoff);
+        // A code with no filings to read (a class share without its issuer's link or corp code):
+        // not analyzed, with why — the Python producer's PreferredShareNotAnalyzed, not a failure.
+        if let Err(why) = batch.filer(&request.symbol) {
+            not_analyzed += 1;
+            log(&format!(
+                "company-kr {}: not analyzed — {why}",
+                request.symbol
+            ));
+            results.push(serde_json::json!({"symbol": request.symbol, "not_analyzed": why}));
+            continue;
+        }
+        let assembled = match assemble_with(lakes, &request, &batch) {
+            Ok(assembled) => assembled,
+            Err(e) => {
+                failed += 1;
+                log(&format!("company-kr {symbol}: {e}"));
+                results.push(serde_json::json!({"symbol": request.symbol, "error": e.to_string()}));
+                continue;
+            }
+        };
+        if let Some(dir) = &args.out {
+            let path = dir.join(format!("{}.json", assembled.symbol));
+            std::fs::write(&path, &assembled.text)
+                .map_err(|e| (2, format!("{}: {e}", path.display())))?;
+        }
+        let written = if args.mode == "commit" {
+            match write(&analysis, &assembled, args.allow_partial, now_ns()) {
+                Ok(Written::Added) => "added".to_string(),
+                Ok(Written::Unchanged) => "unchanged".to_string(),
+                Ok(Written::Partial(missing)) => {
+                    format!("not stored: not assembled {}", missing.join(", "))
+                }
+                Err(e) => {
+                    failed += 1;
+                    format!("refused: {e}")
+                }
+            }
+        } else {
+            "dry-run".to_string()
+        };
+        let health: Vec<serde_json::Value> = assembled
+            .health
+            .iter()
+            .map(|(section, health)| serde_json::json!([section, health.as_str()]))
+            .collect();
+        log(&format!(
+            "company-kr {} {} — {} · not assembled {} · missing {}",
+            assembled.symbol,
+            assembled.analysis_id,
+            written,
+            assembled.not_assembled.len(),
+            assembled.missing_capabilities.len()
+        ));
+        results.push(serde_json::json!({
+            "symbol": assembled.symbol, "analysis_id": assembled.analysis_id,
+            "written": written, "health": health, "not_assembled": assembled.not_assembled,
+            "missing_capabilities": assembled.missing_capabilities, "bytes": assembled.text.len(),
+        }));
+    }
+    if let Some(path) = &args.json_out {
+        let doc = serde_json::json!({
+            "cutoff_ns": cutoff, "mode": args.mode, "documents": results, "failed": failed,
+            "not_analyzed": not_analyzed,
+        });
+        let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| (2, e.to_string()))?;
+        std::fs::write(path, bytes).map_err(|e| (2, format!("{}: {e}", path.display())))?;
+    }
+    log(&format!(
+        "company-kr {} documents, {failed} failed, {not_analyzed} not analyzed ({:.2}s)",
+        symbols.len(),
+        started.elapsed().as_secs_f64()
+    ));
+    if failed > 0 {
+        return Err((3, format!("company-kr: {failed} documents failed")));
     }
     Ok(())
 }
