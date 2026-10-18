@@ -299,7 +299,8 @@
 //! the freeze and still valid (`AccountGates::sell_ceilings`, safety recheck MED 2 and 3) —
 //! without one the ledger alone, recorded `GATE_FROZEN_SELL_LEDGER_ONLY`; a broker holding
 //! none of it holds the sale `LOT_CONTRADICTION` (gate `g7c`, LOW 4). Such a sale's end with
-//! nothing sold — refused, denied, cancelled — is not held back (MED 1): applied at once and
+//! nothing sold — refused, denied, cancelled — is not held back (MED 1), nor that of a
+//! protective or whole-lot sale sent before the freeze (narrow recheck B): applied at once and
 //! escalated `LOT_CONTRADICTION`, so the lot leaves `EXITING` and its protection decides
 //! again. A kill still asks its working buys
 //! to cancel, in the call that froze the lot too; the reducer's latch follows
@@ -10059,8 +10060,8 @@ fn feed(
             cause,
             reason: HoldReason::LotContradiction,
             detail: Some(format!(
-                "the protective sell {} the frozen books issued ended with nothing sold ({}): the \
-                 lot is not exiting on it, and its protection decides again",
+                "the sell {} of the frozen lot ended with nothing sold ({}): the lot is not \
+                 exiting on it, and its protection decides again",
                 fact.intent_id,
                 event_name(&fact.event)
             )),
@@ -10071,12 +10072,13 @@ fn feed(
 }
 
 /// G3 8th safety recheck MED 1 (lead 10-19): whether `fact` ends, with nothing sold, a sell the
-/// lot's frozen books issued ([`ExitTicket::frozen`]) — refused by the venue, denied by
-/// preflight, or cancelled — while the lot is frozen and its broker truth is not unknown: no fill
-/// in the fact, none held back for that order, none in the reducer's record of it. Applied at
-/// once (the frozen books registered that sale, so they take its end), it returns the lot from
-/// `EXITING` and its protection decides again; held back until a reconciliation, the lot would
-/// stay `EXITING` on a sale that never works.
+/// lot's frozen books issued ([`ExitTicket::frozen`]) — or (narrow recheck B) a protective or
+/// whole-lot sell sent before the freeze — refused by the venue, denied by preflight, or
+/// cancelled, while the lot is frozen and its broker truth is not unknown: no fill in the fact,
+/// none held back for that order, none in the reducer's record of it. Applied at once (the books
+/// registered that sale, so they take its end), it returns the lot from `EXITING` and its
+/// protection decides again; held back until a reconciliation — which never comes for an order
+/// already sealed — the lot would stay `EXITING` on a sale that never works.
 fn frozen_sale_ended_unsold(lot: &ManagedLot, fact: &ExecutionFact) -> Result<bool, ManageError> {
     if !lot.memory.contradicted
         || lot.state.phase() == PositionPhase::UnknownRecovery
@@ -10087,11 +10089,11 @@ fn frozen_sale_ended_unsold(lot: &ManagedLot, fact: &ExecutionFact) -> Result<bo
                 | OrderEvent::CancelAck { .. }
         )
         || fact.cumulative_filled.raw() != 0
-        || !lot
-            .memory
-            .exits
-            .get(&fact.intent_id)
-            .is_some_and(|ticket| ticket.frozen)
+        || !lot.memory.exits.get(&fact.intent_id).is_some_and(|ticket| {
+            ticket.frozen
+                || ticket.purpose == Purpose::ProtectiveExit
+                || matches!(ticket.registered, Purpose::Exit | Purpose::ProtectiveExit)
+        })
     {
         return Ok(false);
     }
@@ -10432,8 +10434,9 @@ fn note_fills(lot: &mut ManagedLot, fact: &ExecutionFact) {
 /// ended with no share sold — refused by preflight or the venue, or cancelled — is not taken: its
 /// once-a-lot mark goes back (a band's unclear half due again, a surge's third untaken, a reduce
 /// filing not trimmed on), so the next judgement asks it again behind its cause's backoff
-/// (`exit_back_off`, gate `g18`). One that sold a share stays taken — counted on the reducer's
-/// record of the order, not the fact's figure (G3 8th safety recheck LOW-MED 5, lead 10-19).
+/// (`exit_back_off`, gate `g18`). One that sold a share stays taken — the larger of the reducer's
+/// record of the order and the fact's figure ([`sold_shares`]; G3 8th safety recheck LOW-MED 5,
+/// narrow recheck D, lead 10-19).
 ///
 /// Never restored (the same recheck): a sale a person cancelled — their `ORDER_CANCEL`, or one at
 /// the broker (`person`, [`broker_side_cancel`]) — the person chose not to sell that part; nor
@@ -10462,7 +10465,7 @@ fn restore_part(
         .as_ref()
         .is_some_and(|mark| !mark.refused);
     let withdrawn = ticket.order.cancel_wanted == Some(CancelReason::ProtectCancelFirst);
-    let sold = order_record(lot, &fact.intent_id)?.map_or(0, |(filled, _, _)| filled.raw());
+    let sold = sold_shares(lot, fact)?;
     if persons_cancel || withdrawn || sold != 0 {
         return Ok(false);
     }
@@ -10505,8 +10508,10 @@ fn restore_part(
 /// `ORDER_CANCEL` does (`profile::note_person_cancel`, command `BROKER_SIDE:<order>`). The facts
 /// cannot tell an HTS cancel from the venue's own; a cancel the venue states for itself (a
 /// limit-band reset) is held for the session too — the stop and protection are untouched.
-/// Returns whether it held them: a lot without profile memory records no person hold, so its
-/// cancel is not read as a person's ([`restore_part`] restores the part behind its wait).
+/// Returns whether it read the cancel as a person's — the cancel's own facts, whatever the lot
+/// keeps (G3 8th narrow recheck A, lead 10-19): a lot without profile memory (a package that is
+/// no playbook, a person's lot without one) has no session hold to keep, so it records
+/// `PM_PERSON_CANCELLED_SALE` instead — the part is neither sold again nor dropped unsaid.
 fn broker_side_cancel(work: &mut Work<'_>, lot: &mut ManagedLot, fact: &ExecutionFact) -> bool {
     let Some(ticket) = lot.memory.exits.get(&fact.intent_id) else {
         return false;
@@ -10528,12 +10533,33 @@ fn broker_side_cancel(work: &mut Work<'_>, lot: &mut ManagedLot, fact: &Executio
         .order_id
         .as_ref()
         .map_or_else(|| fact.intent_id.clone(), |order| order.as_str().to_owned());
-    profile::note_person_cancel(
-        work,
-        lot,
-        (cause, &format!("BROKER_SIDE:{order}")),
-        fact.occurred_at_ns,
-    )
+    let command = format!("BROKER_SIDE:{order}");
+    if !profile::note_person_cancel(work, lot, (cause, &command), fact.occurred_at_ns) {
+        work.output(ManageOutput::Recorded {
+            position_id: lot.position_id.clone(),
+            cause,
+            code: PERSON_CANCELLED_SALE.to_owned(),
+            detail: Some(format!(
+                "a person cancelled the {} sale at the broker ({command}): the lot keeps no \
+                 profile memory to hold the session on, so the part is not sold again; the stop \
+                 and the protective sales stand",
+                cause.code()
+            )),
+            intent_id: Some(fact.intent_id.clone()),
+        });
+    }
+    true
+}
+
+/// The record of a person's cancel at the broker of a lot that keeps no profile memory (G3 8th
+/// narrow recheck A, [`broker_side_cancel`]).
+pub const PERSON_CANCELLED_SALE: &str = "PM_PERSON_CANCELLED_SALE";
+
+/// The shares the sell `fact` ends has sold: the larger of the reducer's record of the order and
+/// the fact's own cumulative fill (G3 8th narrow recheck D, lead 10-19).
+fn sold_shares(lot: &ManagedLot, fact: &ExecutionFact) -> Result<i64, ManageError> {
+    let recorded = order_record(lot, &fact.intent_id)?.map_or(0, |(filled, _, _)| filled.raw());
+    Ok(recorded.max(fact.cumulative_filled.raw()))
 }
 
 /// A sell the broker, or preflight before it, will not work any further: the
@@ -10574,6 +10600,24 @@ fn exit_cancelled(
     // is — never at once on the next print, round after round.
     if restored && matches!(fact.event, OrderEvent::CancelAck { .. }) {
         exit_back_off(
+            work,
+            lot,
+            &fact.intent_id,
+            UNSOLD_CANCEL,
+            fact.occurred_at_ns,
+        );
+    }
+    // G3 8th narrow recheck C (lead 10-19): a protective sell the venue ended with nothing sold by
+    // itself — no cancel asked here or sent, no person's mark — waits the protective re-issue
+    // backoff as a refused one does (`back_off`), never re-issued at once round after round.
+    let unasked = lot.memory.exits.get(&fact.intent_id).is_some_and(|ticket| {
+        ticket.order.cancel_wanted.is_none()
+            && !ticket.order.cancel_sent
+            && ticket.order.human.is_none()
+    });
+    if matches!(fact.event, OrderEvent::CancelAck { .. }) && unasked && sold_shares(lot, fact)? == 0
+    {
+        back_off(
             work,
             lot,
             &fact.intent_id,

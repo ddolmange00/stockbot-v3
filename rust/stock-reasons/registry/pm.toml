@@ -662,6 +662,14 @@ measure = ["pm_events"]
 args = { detail = "text?" }
 
 [[reason]]
+code = "PM_PERSON_CANCELLED_SALE"
+ko = "사람이 증권사에서 시스템 매도를 취소함 — 세션 보류를 적어 둘 곳이 없는 보유분이라 기록만 남기고 그 몫은 다시 내지 않음(손절·보호 매도는 그대로)"
+detail = "프로필 메모리가 없는 보유분(플레이북이 아닌 패키지, 플레이북 없는 사람 보유분)에서 런타임이 요청하지 않은 장중 취소를 사람 취소로 본 기록"
+kind = "record"
+severity = "notice"
+measure = ["pm_events"]
+
+[[reason]]
 code = "PM_RAISE_AT_OR_OVER_PRICE"
 ko = "손절 올림 보류 — 올릴 선이 현재가 이상"
 detail = "손절은 현재가(최근 체결가 또는 판단 봉 종가) 이상으로 올리지 않는다. 다음 판단에서 다시 본다"

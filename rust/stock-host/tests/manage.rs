@@ -4598,6 +4598,37 @@ fn a_frozen_lots_protective_sell_that_ends_unsold_is_taken_at_once() {
     assert_ne!(intent_of(&plan), first, "a new sell");
 }
 
+/// G3 8th narrow recheck B (lead 10-19): a protective sell sent before the books were
+/// contradicted that ends with nothing sold while the lot is frozen is taken at once too — no
+/// reconciliation comes for an order already sealed — so the lot is not left `EXITING` on it.
+#[test]
+fn a_protective_sell_sent_before_the_freeze_that_ends_unsold_is_taken_at_once() {
+    let (mut h, lot) = parity();
+    let t = h.at(0, "10:00:00");
+    let first = intent_of(&only_plan(&h.mark(INSTRUMENT, t, 1_390)).1);
+    h.submit(&first, t + 1);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
+    contradicted(&mut h, &lot, t + 2);
+    assert!(h.lot(&lot).memory().contradicted());
+    let held_back = h.lot(&lot).memory().deferred().len();
+    let refused = deny_as(&mut h, &first, "HALTED", t + 3);
+    assert_eq!(
+        h.lot(&lot).memory().deferred().len(),
+        held_back,
+        "the refusal is taken, not held back"
+    );
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+    assert!(
+        details(&refused).iter().any(|(reason, detail)| {
+            *reason == HoldReason::LotContradiction
+                && detail.contains(&first)
+                && detail.contains("ended with nothing sold (PREFLIGHT_DENIED)")
+        }),
+        "{:?}",
+        refused.outputs
+    );
+}
+
 /// G3 8th audit A-1 F-A (lead 10-19): a deadline armed before the books were contradicted still
 /// sells when it passes — the frozen lot's protection is not held.
 #[test]
@@ -4798,12 +4829,14 @@ fn one_lots_price_grid_is_that_lots_fault_and_the_other_still_exits() {
     assert!(plans(&again).is_empty());
     assert!(held(&again).is_empty(), "{:?}", again.outputs);
     // Not frozen (G3 8th audit A-1 F-A): once B's exit has filled, a print on A's own grid under
-    // its stop sells A protectively, the whole lot.
+    // its stop sells A protectively, the whole lot — with the account's money on A's grid too (a
+    // sell's prices off the money scale are that lot's fault again, `emit_exit`).
     let b_exit = intent_of(&all[0].2);
     h.submit(&b_exit, t + NS + 1);
     h.fill(&b_exit, "fill-b-out", 100, 1_390, t + NS + 1);
     assert_eq!(h.state(&b).phase(), PositionPhase::Closed);
     h.venue.scale = 1;
+    h.account().money_scale = 1;
     let own = h.mark(INSTRUMENT, t + 2 * NS, 13_900);
     let (cause, plan) = only_plan(&own);
     assert_eq!(cause, Cause::Rule(Rule::ProtectiveStop));
@@ -5335,11 +5368,12 @@ fn a_refused_reduce_filings_third_is_sold_again_after_its_wait() {
     assert_ne!(intent_of(&plan), first, "a new sell");
 }
 
-/// G3 8th safety recheck LOW-MED 5 (lead 10-19): a reduce filing's third a person cancelled is
-/// not asked again — the person chose not to sell that part; one cancelled with nothing sold
-/// otherwise is asked again only after its cause's wait, never at once on the next poll: an
-/// attempt execd saw, answered, and a cancel nobody here asked on a lot without profile memory
-/// (no person hold can be recorded there, so it is not read as a person's HTS cancel).
+/// G3 8th safety recheck LOW-MED 5 and narrow recheck A (lead 10-19): a reduce filing's third a
+/// person cancelled is not asked again — the person chose not to sell that part — whether by
+/// their `ORDER_CANCEL` or at the broker (a cancel nobody here asked, before the session's end;
+/// this lot keeps no profile memory, so it is recorded `PM_PERSON_CANCELLED_SALE`, no session
+/// hold). One cancelled with nothing sold otherwise (an attempt execd saw, answered) is asked
+/// again only after its cause's wait — held `REISSUE_BACKOFF` inside it, never sold at once.
 #[test]
 fn a_cancelled_reduce_filings_third_is_asked_again_only_when_no_person_cancelled_it() {
     for (person, attempt) in [(true, true), (false, true), (false, false)] {
@@ -5366,22 +5400,81 @@ fn a_cancelled_reduce_filings_third_is_asked_again_only_when_no_person_cancelled
             },
             at + 3,
         );
-        h.exec(&[ack]);
+        let acked = h.exec(&[ack]);
         assert_eq!(h.state(&lot).qty(), shares(100), "nothing sold");
-        let soon = h.disclose(&filings, at + 4);
-        assert!(
-            !decided(&soon, Cause::AdverseReduce),
-            "person {person}: {:?}",
-            soon.outputs
+        let reask = attempt && !person;
+        let at_broker = !attempt && !person;
+        assert_eq!(
+            acked.outputs.iter().any(|output| matches!(
+                output,
+                ManageOutput::Recorded { code, .. } if code == "PM_PERSON_CANCELLED_SALE"
+            )),
+            at_broker,
+            "{:?}",
+            acked.outputs
         );
+        let sold = |batch: &ManageBatch| {
+            plans(batch)
+                .iter()
+                .any(|(_, cause, _)| *cause == Cause::AdverseReduce)
+        };
+        let soon = h.disclose(&filings, at + 4);
+        assert!(!sold(&soon), "({person}, {attempt}): {:?}", soon.outputs);
+        if reask {
+            assert_eq!(
+                held(&soon),
+                vec![(
+                    lot.position_id.clone(),
+                    Cause::AdverseReduce,
+                    HoldReason::ReissueBackoff
+                )]
+            );
+        }
         let later = h.disclose(&filings, at + 4 + 2 * NS);
         assert_eq!(
-            decided(&later, Cause::AdverseReduce),
-            !person,
-            "person {person}: {:?}",
+            sold(&later),
+            reask,
+            "({person}, {attempt}): {:?}",
             later.outputs
         );
     }
+}
+
+/// G3 8th narrow recheck C (lead 10-19): a protective sell the venue ended with nothing sold by
+/// itself — no cancel asked here, sent, nor a person's — waits the protective re-issue backoff as
+/// a refused one does: held inside the first second, issued again after it.
+#[test]
+fn a_protective_sell_the_venue_ended_unsold_waits_its_backoff() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let first = intent_of(&only_plan(&h.mark(INSTRUMENT, at, 1_390)).1);
+    h.submit(&first, at + 1);
+    let ack = h.fact(
+        &first,
+        OrderEvent::CancelAck {
+            cancelled_qty: shares(100),
+        },
+        at + 2,
+    );
+    h.exec(&[ack]);
+    assert_eq!(h.state(&lot).qty(), shares(100), "nothing sold");
+    assert_eq!(h.lot(&lot).memory().reissue_after_ns(), Some(at + 2 + NS));
+    let soon = h.mark(INSTRUMENT, at + NS / 2, 1_389);
+    assert!(
+        plans(&soon).is_empty(),
+        "inside the first second: {:?}",
+        soon.outputs
+    );
+    let (cause, plan) = only_plan(&h.mark(INSTRUMENT, at + 2 * NS, 1_388));
+    assert!(
+        matches!(
+            cause,
+            Cause::Rule(Rule::ProtectiveStop) | Cause::ProtectionDeadline
+        ),
+        "{cause:?}"
+    );
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+    assert_ne!(intent_of(&plan), first, "a new sell");
 }
 
 /// G3 8th audit A-2 N-3 (lead 10-19): on a venue that refuses the pair's buy beside its sell
