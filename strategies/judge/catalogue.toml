@@ -460,6 +460,49 @@ owner = "de"
 note = "FLOW-1018 §1-7: the lot holds two shares or more (a guard of half is one share at least)"
 
 [[predicate]]
+name = "tp1_guard_or_waived"
+unknown = "skip"
+owner = "de"
+note = "FLOW-1018 §1-7 pyramid guard 1: the TP1 guard set (pm.tp1 Guarded), or waived with a true break-even"
+
+[[predicate]]
+name = "pullback_since_last_add_or_tp1"
+unknown = "skip"
+owner = "8f"
+note = "FLOW-1018 §1-7 pyramid guard 2: a higher confirmed trail low since the TP1 guard or the latest add after it"
+
+[[predicate]]
+name = "price_clear_of_upper_limit"
+unknown = "skip"
+owner = "de"
+note = "FLOW-1018 §1-7 pyramid guard 3: the price not within 5 % under the KR day's upper limit (true for a US lot)"
+
+[[predicate]]
+name = "room_over_stop"
+unknown = "skip"
+owner = "de"
+note = "FLOW-1018 §1-7 pyramid guard 4: the price at least 1.0 D1 ATR over the stop"
+
+[[predicate]]
+name = "add_keeps_average_under_stop"
+unknown = "skip"
+owner = "de"
+note = "FLOW-1018 §1-7 pyramid guard 5: one share or more keeps the new average at or under the stop (average_cap)"
+
+[[predicate]]
+name = "wide_up_bars_3"
+unknown = "skip"
+owner = "8f"
+note = "FLOW-1018 §1-7 overheat: the last three completed D1 bars wide (range >= 1.5 ATR14) and closed in their top quarter"
+
+[[predicate]]
+name = "d1_overheated"
+definition = "d1_close > overheat_line"
+unknown = "skip"
+owner = "de"
+note = "FLOW-1018 §1-7 overheat tighten: the D1 close over the overheat line (overheat_clear's complement, read positively)"
+
+[[predicate]]
 name = "tp1_guard_blocked"
 unknown = "skip"
 under_not = "judgment state the host always has (the lot's phase and orders, as the reducer reads them): never unknown"
@@ -2334,6 +2377,10 @@ name = "protected_zone_lo_less_cushion"
 # FLOW-1018 §1-7: the TP1 guard's line, TP1 - ceil(0.3 D) (playbook::tp1::split_line).
 [[level]]
 name = "tp1_guard_line"
+
+# FLOW-1018 §1-7: the overheat tighten (levels.rs overheat_tighten_level).
+[[level]]
+name = "overheat_tighten_level"
 
 [[level]]
 name = "x_prime"

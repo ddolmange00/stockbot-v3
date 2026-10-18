@@ -554,6 +554,13 @@ fn tp1_tick(
     }
     if next != before {
         set_tp1_state(lot, next);
+        // FLOW-1018 §1-7 pyramid guard 2: a lot guarded or waived counts its first add's
+        // pullback from here.
+        if matches!(next, Tp1State::Guarded | Tp1State::Waived)
+            && let Some(tp) = lot.memory.tp.as_mut()
+        {
+            tp.pyramid_since_ns = Some(now);
+        }
     }
     Ok(())
 }
