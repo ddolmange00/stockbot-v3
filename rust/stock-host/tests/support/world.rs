@@ -756,6 +756,9 @@ impl World {
             .filter(|(_, record)| {
                 !matches!(record.state(), OrderState::Intent | OrderState::Preflight)
             })
+            // An order the broker never received (refused at preflight, REJECTED with no
+            // broker id) is not in the broker's listing.
+            .filter(|(_, record)| record.order_id().is_some())
             .map(|(intent, record)| ObservedOrder {
                 intent_id: intent.clone(),
                 broker_order_id: record.order_id().cloned().unwrap(),
