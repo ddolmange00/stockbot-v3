@@ -496,6 +496,11 @@ fn rollback_takes_the_profile_units_state_out_to_the_build_before() {
     flat["day_surge"] = json!({
         "at_ns": 300, "close": price(11_000), "prior_close": price(10_000), "atr": price(400)
     });
+    // G2 strategy audit L2: a day lot's intraday climax latch goes with the unit's state too.
+    flat["day_climax"] = json!({
+        "bar_end_ns": 800, "low": price(10_700), "atr": price(60), "volume": 9_000,
+        "expected": 2_500, "basis": "TOD_RVOL", "at_ns": 800
+    });
     flat["rebuy"] = json!({
         "exit_price": price(10_900), "exit_day": 20_261_016, "until_day": 20_261_023,
         "grade": "A", "band_lo": price(11_000), "band_hi": price(11_200), "armed_at_ns": 900
@@ -518,6 +523,14 @@ fn rollback_takes_the_profile_units_state_out_to_the_build_before() {
             .changes
             .iter()
             .any(|change| change.contains("decided whole-lot take-profit is lost")),
+        "{:?}",
+        rolled.changes
+    );
+    assert!(
+        rolled
+            .changes
+            .iter()
+            .any(|change| change.starts_with("day_climax dropped")),
         "{:?}",
         rolled.changes
     );

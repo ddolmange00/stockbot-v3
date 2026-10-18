@@ -318,8 +318,9 @@ fn an_unorderable_extended_breach_is_the_extended_machines_state() {
 }
 
 /// FLOW-1018 §1-7 '구현 10-18 — 프로필': a lot whose strong band's rejection decided its whole
-/// take-profit is the exit machine's BandRejected, and its profile, band judgment, surge and rebuy
-/// watch are the pm machine's values — each split and rebuilt equal.
+/// take-profit is the exit machine's BandRejected, and its profile, band judgment, surge, intraday
+/// climax (G2 strategy audit L2) and rebuy watch are the pm machine's values — each split and
+/// rebuilt equal.
 #[test]
 fn a_profiled_lot_with_its_band_rejection_comes_back_equal() {
     let old = merged(json!({
@@ -346,6 +347,15 @@ fn a_profiled_lot_with_its_band_rejection_comes_back_equal() {
             "prior_close": price(10_000),
             "atr": price(400)
         },
+        "day_climax": {
+            "bar_end_ns": 800,
+            "low": price(10_700),
+            "atr": price(60),
+            "volume": 9_000,
+            "expected": 2_500,
+            "basis": "TOD_RVOL",
+            "at_ns": 800
+        },
         "rebuy": {
             "exit_price": price(10_900),
             "exit_day": 20_261_016,
@@ -359,7 +369,7 @@ fn a_profiled_lot_with_its_band_rejection_comes_back_equal() {
     let (memory, rest) = from_manage_memory(&old).expect("converts");
     assert_eq!(memory.machines["exit"].state, "BandRejected");
     let pm = &memory.machines["pm"];
-    for key in ["profile", "band", "day_surge", "rebuy"] {
+    for key in ["profile", "band", "day_surge", "day_climax", "rebuy"] {
         assert!(pm.values.contains_key(key), "{key}");
     }
     assert_eq!(rest, host_fields());
