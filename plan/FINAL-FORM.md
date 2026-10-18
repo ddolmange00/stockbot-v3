@@ -99,7 +99,7 @@
 | T4.1 | company_analysis US 남은 6구획(disclosures·governance·capital_quality·equity_supply·segment_facts·sector_official) + KR 조립기(84 KR 전용 이식, DART 회사 개요 등) | 계약 골든 · 8f 노트의 설치 줄 | 진행(10-18 리드 배정 4; 결정 = lead.md 10-18 13:xx): A 끝 cdc986e10 · C 끝 67fe9464a·aca9ab476 · B 구획 7a5d48081 + 4dcd95154 · KR 12/14 22a7b0849 + 18c64d667 — 남음 = B 단계 6(작업 전환·Python 삭제) · KR 뉴스 호재·악재 수(KR·US 한 분류기)·공시 구획·작업 전환 |
 | T4.2 | 점수 이식 정리: P2 공식 + P1 metric_evaluations·pyjson, 배치는 현재 analysis_scores.py 기준 재작성, lib.rs 등록, fixture 를 겹친 문서로 재생성, score_symbols 정합, Python 삭제 | 패리티 시험 · 작업 전환 줄 | 병합(T4.2 40779188f + T4.2b fddf68584 — 동료 요약 parquet·계약 전부 이식 927 사례) · 후속 3 진행 |
 | T4.3 | 84 미병합 2 병합 · 8f `sec_filings.v1` 스키마 + 수집기 · lake KNOWN/NO_ROW_RULES 재계산(`count_lake2.py`) | 병합 · 수 일치 | 병합(5bf2f5ed3 — sec_filings.v1·sec_filers.v1·수집기, lake 72/58; 설치 줄 6e-lead §3) |
-| T4.4 | 새 수집기: 시간대 수급(KIS TR 조사) · 대량체결 · 호가 잔량 변화 시계열 · 테마 바스켓(테마 ETF 편입, US N-PORT/ETF 보유·KR ETF PDF) · 매크로 노출 · 옵션 원천 조사(유료면 정민님 승인) | lake 데이터셋·행 규칙 · 수집 시험 | 대기 |
+| T4.4 | 새 수집기: 시간대 수급(KIS TR 조사) · 대량체결 · 호가 잔량 변화 시계열 · 테마 바스켓(테마 ETF 편입, US N-PORT/ETF 보유·KR ETF PDF) · 매크로 노출 · 옵션 원천 조사(유료면 정민님 승인) | lake 데이터셋·행 규칙 · 수집 시험 | 병합(K200 옵션 체인 KRX OPEN API 8f0c5cebe·6979d3847 — 장중 KIS 전광판 수집기는 10-19 정규장 탐침 결과로 결정) |
 | T4.5 | 스토리 점수 입력 특징(실적 성장·서프라이즈·중요 공시·뉴스 급증·테마/섹터 주도·기관/외국인 매집) — 특징 층 열 | 특징 레지스트리 · as-of 시험 | 병합(f580dbc84 — scrin_story 9항목 측정값·scrin_news KR 일별 건수; 정규화·가중 = b0 T1.3) — 맥 int9 |
 | T4.6 | 닫힌 종목 처리: M1 수집 'unsupported' → 폐지 분류 · US 유니버스 판본의 닫힌 종목 | 시험 · exit 4 상시화 해소 | 병합(a062b8bb1·9a8cce232 — 닫힌 종목 = 심볼 마스터 PIT 판정, KR 무보드 빈 날 09:35 재확인, 마스터 거래소로 받기; exit 4 = 진짜 이상만; 휠·재확인 작업 = 설치 줄) |
 | T4.7 | af 이월 확인(`docs/research/handoff-20261018/af-carryover/`): E2-1 P1 d1_session unknown/superseded_gaps 가 refuse_session 으로 가는지 · E-X1 US MISSING 3,827 · SB-43 lake 실행(move real·rebackfill)이 실제로 돌았는지 — 판독 = stockbot-v3-82(f4a0d0922, t5.md §T4.7): E2-1 = 590c95123 로 고쳐짐(미설치), unknown/superseded 두 갈래 시험 없음 → 시험 1건 · E-X1 = 데이터 그대로·처리 코드 미설치(설치로 해소) · SB-43 = 기초 보정만 돔, 종가 단일가 이동·재백필 안 돎 → T4.9 | E2-1 갈래 시험 추가 | 판독 끝 · 시험 대기 |
@@ -112,11 +112,11 @@
 ### T5 정리·문서·골든 (medium 세션)
 | 단위 | 내용 | 인수 기준 | 상태 |
 |---|---|---|---|
-| T5.1 | 계획 문서 판정표(현행/부분/구식) → 구식은 보관 표지·`docs/archive/` 이동(삭제 아님, 리드 승인 뒤) | 판정표 · 링크 깨짐 0 | 대기 |
-| T5.2 | wk/de-codemap 판단 설계 문서 3개 → 본 트리 docs/research, 브랜치 삭제 | 커밋 | 대기 |
-| T5.3 | 골든 재생성 목록(6e-lead §2-9 + 트랙 변경분) 정리 · 빌드 단계에서 실행 | 목록 · 줄바꿈만 바뀐 골든 되돌림 | 대기 |
-| T5.4 | 중앙 작업원장 `C:\Users\ddolm\orca\control\tasks\stockbot-v3.jsonl` 10-15~ 반영 | 원장 갱신 | 대기 |
-| T5.5 | 남은 정리 확인(맥 wt-n15·n17·n20·n25·wt-r1 변경 내용, C:\t af-sb31·af-sb43·af-wp4a PROGRESS 노트) — 지우기 전 리드 확인 | 목록 | 대기 |
+| T5.1 | 계획 문서 판정표(현행/부분/구식) → 구식은 보관 표지·`docs/archive/` 이동(삭제 아님, 리드 승인 뒤) | 판정표 · 링크 깨짐 0 | 병합(판정표 e0d3b17e1 · 집행 7f27712a1 — 보관 이동, 내용 변경 0) |
+| T5.2 | wk/de-codemap 판단 설계 문서 3개 → 본 트리 docs/research, 브랜치 삭제 | 커밋 | 병합(f41f8168c — 판단 설계 문서 3개, wk/de-codemap 삭제) |
+| T5.3 | 골든 재생성 목록(6e-lead §2-9 + 트랙 변경분) 정리 · 빌드 단계에서 실행 | 목록 · 줄바꿈만 바뀐 골든 되돌림 | 목록 끝(t5-golden-list.md) — 실행 = G4 |
+| T5.4 | 중앙 작업원장 `C:\Users\ddolm\orca\control\tasks\stockbot-v3.jsonl` 10-15~ 반영 | 원장 갱신 | 병합(원장 102 → 204줄, 추가 전용) |
+| T5.5 | 남은 정리 확인(맥 wt-n15·n17·n20·n25·wt-r1 변경 내용, C:\t af-sb31·af-sb43·af-wp4a PROGRESS 노트) — 지우기 전 리드 확인 | 목록 | 병합(af-* 노트 보존 c93629c1a 뒤 삭제 · 맥 wt-n15/n17/n20/n25/r1 제거) |
 
 ## 5. 관문과 순서
 
