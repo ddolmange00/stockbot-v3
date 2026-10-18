@@ -744,16 +744,65 @@ fn write(root: &Path, command: &Command, actor: &str, now_ns: i64) -> Result<(),
 
 // ── the collector's copy ────────────────────────────────────────────────────
 
+/// The last attempt at the collector's copy in this process (G2-T3 M4 (c)): when, what happened
+/// (`WRITTEN` · `KEPT_LEDGER_UNREADABLE` · `KEPT_LEDGER_MISSING` · `FAILED`) and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CopyState {
+    at_ns: i64,
+    status: &'static str,
+    reason: Option<String>,
+}
+
+fn copy_state() -> &'static std::sync::Mutex<Option<CopyState>> {
+    static STATE: std::sync::OnceLock<std::sync::Mutex<Option<CopyState>>> =
+        std::sync::OnceLock::new();
+    STATE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
 /// Writes the ledger's active lists, in the owner's order, to the collector's copy below
-/// `state_dir` (`stock_stream::live::interest::DeskInterestCopy`). A ledger that does not read
-/// writes nothing — the collector keeps the last readable list (an unreadable ledger must never
-/// empty the collection targets) — and is `Ok(false)`; no ledger file is an empty list.
+/// `state_dir` (`stock_stream::live::interest::DeskInterestCopy`), one write at a time in this
+/// process (G2-T3 M4). A ledger that does not read writes nothing — the collector keeps the last
+/// readable list (an unreadable ledger must never empty the collection targets) — and is
+/// `Ok(false)`; no ledger file is an empty list only when no copy exists yet (a copy already there
+/// is kept: a missing ledger file is not a list emptied by the owner). Every outcome is kept for
+/// the model's `collector_copy` cell.
 pub fn publish_copy(root: &Path, state_dir: &Path, now_ns: i64) -> Result<bool, String> {
-    use stock_stream::live::interest::{DESK_INTEREST_SCHEMA, DeskInterestCopy};
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = WRITING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let out = publish_copy_once(root, state_dir, now_ns);
+    let (status, reason) = match &out {
+        Ok(Ok(())) => ("WRITTEN", None),
+        Ok(Err(kept)) => (*kept, None),
+        Err(why) => ("FAILED", Some(why.clone())),
+    };
+    *copy_state()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(CopyState {
+        at_ns: now_ns,
+        status,
+        reason,
+    });
+    out.map(|written| written.is_ok())
+}
+
+/// [`publish_copy`]'s write: `Ok(Ok(()))` written, `Ok(Err(status))` kept as it was.
+fn publish_copy_once(
+    root: &Path,
+    state_dir: &Path,
+    now_ns: i64,
+) -> Result<Result<(), &'static str>, String> {
+    use stock_stream::live::interest::{
+        DESK_INTEREST_SCHEMA, DeskInterestCopy, desk_interest_path,
+    };
     let active = match read(root) {
+        Ledger::Missing if desk_interest_path(state_dir).exists() => {
+            return Ok(Err("KEPT_LEDGER_MISSING"));
+        }
         Ledger::Missing => Vec::new(),
         Ledger::Read { active, .. } => active,
-        Ledger::Unreadable(_) => return Ok(false),
+        Ledger::Unreadable(_) => return Ok(Err("KEPT_LEDGER_UNREADABLE")),
     };
     let list = |market: &str| -> Vec<String> {
         let mut of: Vec<&Entry> = active.iter().filter(|e| e.market == market).collect();
@@ -768,8 +817,51 @@ pub fn publish_copy(root: &Path, state_dir: &Path, now_ns: i64) -> Result<bool, 
         us: list("US"),
     }
     .write(state_dir)
-    .map(|()| true)
+    .map(Ok)
     .map_err(|error| format!("{}: {error}", state_dir.display()))
+}
+
+/// `ui.interest_list.v1` `collector_copy`: the last attempt at the collector's copy in this
+/// process — `null` with its reason before the first.
+fn collector_copy_cell() -> (Value, Option<Value>) {
+    let state = copy_state()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    match state {
+        None => (
+            Value::Null,
+            Some(blank::not_ready(
+                "이 서버가 아직 수집기 사본을 쓰지 않음 — 시작 때와 관심 목록 명령 뒤에 씀",
+                None,
+                None,
+                "",
+            )),
+        ),
+        Some(state) => {
+            let text = match state.status {
+                "WRITTEN" => "수집기 사본을 씀",
+                "KEPT_LEDGER_UNREADABLE" => {
+                    "관심 목록 기록을 읽지 못해 수집기 사본을 그대로 둠 — 수집기는 마지막으로 읽은 목록을 씀"
+                }
+                "KEPT_LEDGER_MISSING" => {
+                    "관심 목록 기록 파일이 없어 이미 있는 수집기 사본을 그대로 둠"
+                }
+                _ => "수집기 사본을 쓰지 못함 — 수집기는 마지막으로 읽은 목록을 씀",
+            };
+            let mut cell = json!({
+                "status": state.status,
+                "at": rfc3339_micros(state.at_ns.div_euclid(1_000)),
+                "text": text,
+                "reason": state.reason,
+            });
+            blank::reason_nulls(&mut cell, |key| match key {
+                "reason" => blank::not_applicable("실패가 아님"),
+                _ => blank::unjudgeable("기록 시각이 범위 밖", "copy state", "범위 밖"),
+            });
+            (cell, None)
+        }
+    }
 }
 
 // ── the model ───────────────────────────────────────────────────────────────
@@ -823,6 +915,7 @@ pub fn model(
         })
         .collect();
     let count = |market: &str| active.iter().filter(|e| e.market == market).count();
+    let collector_copy = collector_copy_cell();
     let mut data = json!({
         "csrf_token": token,
         "ledger": {
@@ -833,12 +926,16 @@ pub fn model(
         "counts": {"KR": count("KR"), "US": count("US")},
         "row_defects": defects.iter().map(|d| json!({"table": "interest_rows", "key": d.seq.to_string(), "reason": d.reason})).collect::<Vec<_>>(),
         "answer": answer,
+        "collector_copy": collector_copy.0,
         "limits": {
             "active_max": ACTIVE_MAX, "retain_days": RETAIN_DAYS, "row_cap": ROW_CAP,
             "note_max_chars": NOTE_MAX_CHARS, "rate_max": RATE_MAX,
             "rate_window_ms": u64::try_from(RATE_WINDOW.as_millis()).unwrap_or(u64::MAX),
         },
     });
+    if let (Some(why), Value::Object(map)) = (collector_copy.1, &mut data) {
+        map.insert("collector_copy_blank_reason".into(), why);
+    }
     blank::reason_nulls(&mut data, |_| {
         blank::not_applicable("요청 결과가 아닌 조회")
     });
@@ -1379,6 +1476,14 @@ mod tests {
         std::fs::write(dir.join(DB_FILE), b"not a database").unwrap();
         assert_eq!(publish_copy(&dir, &state, NOW + 20), Ok(false));
         assert_eq!(DeskInterestCopy::read(&state).unwrap().unwrap(), copy);
+        // G2-T3 M4: no ledger file with a copy already there keeps the copy (never emptied).
+        std::fs::remove_file(dir.join(DB_FILE)).unwrap();
+        let _ = std::fs::remove_file(dir.join(format!("{DB_FILE}-wal")));
+        assert_eq!(publish_copy(&dir, &state, NOW + 30), Ok(false));
+        assert_eq!(DeskInterestCopy::read(&state).unwrap().unwrap(), copy);
+        let (cell, why) = collector_copy_cell();
+        assert!(why.is_none());
+        assert_eq!(cell["status"], "KEPT_LEDGER_MISSING");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -8,7 +8,7 @@
  * - 순서(`rank`)는 서버가 시장마다 1..n 으로 준다. 화면은 순서를 바꿀 때 그 시장 목록 전체를 새 순서로 보낸다(`INTEREST_REORDER`).
  * - 기록을 못 읽으면 목록이 비고 서버가 그 사유를 싣는다(`ledger.status = UNREADABLE`) — 화면은 "없음"으로 그리지 않는다.
  */
-import { fail, has, list, num, obj, oneOf, parseEnvelope, str, strOrNull, timeOrNull, type Envelope } from './guard';
+import { fail, has, list, num, obj, oneOf, opt, parseEnvelope, str, strOrNull, timeOrNull, type Envelope } from './guard';
 import { requestJson, type Result } from './http';
 
 export const INTEREST_LIST_SCHEMA = 'ui.interest_list.v1';
@@ -43,6 +43,12 @@ export interface InterestListData {
   row_defects: { table: string; key: string; reason: string }[];
   answer: (typeof ANSWERS)[number] | null;
   limits: { active_max: number; retain_days: number; row_cap: number; note_max_chars: number; rate_max: number; rate_window_ms: number };
+  /**
+   * 수집기 사본의 마지막 쓰기(G2-T3 M4) — 씀 · 그대로 둠(기록을 못 읽음 / 기록 파일 없음) · 실패, 서버 문장 그대로. 이 서버가 아직 쓰지
+   * 않았으면 null + 사유, 그 전 서버(칸 없음)도 null.
+   */
+  collector_copy: { status: string; at: string | null; text: string; reason: string | null } | null;
+  collector_copy_blank_reason: string | null;
 }
 
 export type InterestListEnvelope = Envelope<typeof INTEREST_LIST_SCHEMA, InterestListData>;
@@ -88,6 +94,19 @@ export function parseInterestList(raw: unknown): InterestListEnvelope {
         return { table: str(has(r, 'table', p), `${p}.table`), key: str(has(r, 'key', p), `${p}.key`), reason: str(has(r, 'reason', p), `${p}.reason`) };
       }),
       answer: answer === null ? null : oneOf(answer, `${path}.answer`, ANSWERS),
+      collector_copy: (() => {
+        const c = opt(o, 'collector_copy');
+        if (c === null) return null;
+        const co = obj(c, `${path}.collector_copy`);
+        const cp = `${path}.collector_copy`;
+        return {
+          status: str(has(co, 'status', cp), `${cp}.status`),
+          at: strOrNull(opt(co, 'at'), `${cp}.at`),
+          text: str(has(co, 'text', cp), `${cp}.text`),
+          reason: strOrNull(opt(co, 'reason'), `${cp}.reason`),
+        };
+      })(),
+      collector_copy_blank_reason: strOrNull(opt(o, 'collector_copy_blank_reason'), `${path}.collector_copy_blank_reason`),
       limits: {
         active_max: num(has(li, 'active_max', `${path}.limits`), `${path}.limits.active_max`),
         retain_days: num(has(li, 'retain_days', `${path}.limits`), `${path}.limits.retain_days`),

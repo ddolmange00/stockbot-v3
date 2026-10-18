@@ -61,6 +61,10 @@
   />
   <button type="button" class="tb" onclick={(e) => overlays.open('drawer', { type: 'interest', market: st.market, symbol: null }, { returnFocus: e.currentTarget as HTMLElement })}>관심 편집</button>
   {#if il.note}<span class="warn">{il.note}</span>{/if}
+  <!-- 수집기 사본(G2-T3 M4) — 쓰지 못했거나 그대로 둔 때만, 서버 문장 그대로. -->
+  {#if il.data?.collector_copy && il.data.collector_copy.status !== 'WRITTEN'}
+    <span class="warn" use:tip={il.data.collector_copy.reason}>{il.data.collector_copy.text}</span>
+  {/if}
 </div>
 
 {#if listsQuery.error[st.market] && !d}
