@@ -620,12 +620,33 @@ impl RiskBudget {
 /// A package's 1R rate for a candidate of `scope` in `market` at grade B, ppm of the capital base
 /// — its flat rate, or its setup type's base ([`SETUP_TYPE_RISK_TIERS_V1`]: the pair's ladder and
 /// timing as its package declares them, no support scenario, no card, no sector role); `None` =
-/// not a `RISK_BASED` package with a rate here. The runner's labels read it.
+/// not a `RISK_BASED` package with a rate here. The runner's labels read it; [`risk_rate`] is the
+/// same reading with the type.
 pub(crate) fn risk_rate_ppm(
     ir: &NormalizedStrategyIr,
     scope: &str,
     market: MarketId,
 ) -> Option<i64> {
+    risk_rate(ir, scope, market).map(|rate| rate.ppm)
+}
+
+/// [`risk_rate_ppm`]'s reading, whole: the rate and — on the setup-type table — the type it is
+/// the base of (a flat rate has none: its rate is no type's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RiskRate {
+    /// The rate at grade B, ppm of the capital base.
+    pub(crate) ppm: i64,
+    /// The setup type whose base it is; `None` for a flat rate.
+    pub(crate) setup_type: Option<SetupType>,
+}
+
+/// [`risk_rate_ppm`] with the setup type behind it (the desk's symbol plan states it) — one
+/// judgement, the planner's ([`SetupType::of_pair`]).
+pub(crate) fn risk_rate(
+    ir: &NormalizedStrategyIr,
+    scope: &str,
+    market: MarketId,
+) -> Option<RiskRate> {
     let CapitalPolicy::RiskBased {
         risk_budget_policy_ref,
         ..
@@ -647,8 +668,10 @@ pub(crate) fn risk_rate_ppm(
                     || pair_profile(ir, setup, timing, market).is_some(),
             )
         });
-    RiskBudget::of(risk_budget_policy_ref)
-        .map(|budget| i64::from(budget.entry_ppm(setup_type, None)))
+    RiskBudget::of(risk_budget_policy_ref).map(|budget| RiskRate {
+        ppm: i64::from(budget.entry_ppm(setup_type, None)),
+        setup_type: (budget == RiskBudget::SetupTypeTiers).then_some(setup_type),
+    })
 }
 
 /// `ppm` of the capital base in bp, as a refusal words it: whole bp bare (`62`), a fraction to
