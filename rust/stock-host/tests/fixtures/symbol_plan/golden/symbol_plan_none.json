@@ -252,9 +252,19 @@
         "setup_risk_type": null,
         "setup_risk_type_blank_reason": {
           "code": "NOT_APPLICABLE",
-          "text": "평평한 1R 정책 — 셋업 유형 없음"
+          "text": "평평 정책 — 유형 없음"
         },
-        "source": "plan::risk_rate_ppm(러너 라벨과 같은 함수)",
+        "setup_risk_type_label": null,
+        "setup_risk_type_label_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "평평 정책 — 유형 없음"
+        },
+        "setup_risk_type_name": null,
+        "setup_risk_type_name_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "평평 정책 — 유형 없음"
+        },
+        "source": "plan::risk_rate(러너 라벨과 같은 함수 — 비율과 셋업 유형)",
         "structural_scope": null,
         "structural_scope_blank_reason": {
           "code": "NOT_APPLICABLE",
