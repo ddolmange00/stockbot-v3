@@ -30,10 +30,13 @@ describe('PlanBlock', () => {
     expect(body).toContain('같은 규칙 분석용 계산');
   });
 
-  it('사다리 판본 미활성 = 지금 판본 칸 + 활성 시 칸, 사다리 칸 이름은 사전 말', () => {
-    const body = text(html(parse(kr as Golden)));
+  it('사다리 판본 미활성 = 지금 판본 칸 + 사다리 정책 활성 시 칸(정책의 사람 말), 사다리 칸 이름은 사전 말', () => {
+    const plan = parse(kr as Golden);
+    const body = text(html(plan));
     expect(body).toContain('진입 사다리 · 지금 판본 1.0.0');
-    expect(body).toContain('사다리 판본 1.1.0 활성 시');
+    expect(body).toContain(`${plan.ladder?.if_active?.policy_name ?? '사다리 정책'} 활성 시`);
+    expect(body).not.toContain('1.1.0');
+    expect(body).not.toContain(plan.ladder?.if_active?.tranche_policy ?? 'SWING_STARTER_LADDER_V1');
     expect(body).toContain('본진입');
     expect(body).toContain('스타터');
     expect(body).not.toMatch(/\bLEG2\b|\bSTARTER\b|RUNNER_CANDIDATE|REQUEST_EVALUATION/);

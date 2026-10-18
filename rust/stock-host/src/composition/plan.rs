@@ -599,7 +599,7 @@ impl RiskBudget {
 /// — its flat rate, or its setup type's base ([`SETUP_TYPE_RISK_TIERS_V1`]: the pair's ladder and
 /// timing as its package declares them, no support scenario, no card, no sector role); `None` =
 /// not a `RISK_BASED` package with a rate here. The runner's labels read it.
-pub(in crate::composition) fn risk_rate_ppm(
+pub(crate) fn risk_rate_ppm(
     ir: &NormalizedStrategyIr,
     scope: &str,
     market: MarketId,

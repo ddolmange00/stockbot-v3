@@ -120,7 +120,7 @@ use crate::composition::derive::{
 };
 use crate::composition::derive_basis::PriceBasisBook;
 use crate::composition::discovery::weeks_before;
-use crate::composition::plan::{ChaseArchetype, MAX_STOP_WIDTH_BP, RISK_BUDGETS};
+use crate::composition::plan::{ChaseArchetype, MAX_STOP_WIDTH_BP};
 use crate::composition::runner::lane_depths;
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::rfc3339_micros;
@@ -875,6 +875,14 @@ pub(super) fn answer_over(
         }
         _ => {}
     }
+    // The 1R rate on the runner candidate's pair when the package is the candidate's (the
+    // setup-type policy's base is per pair; the request evaluation knows none).
+    if selection == SELECTED_BY_RUNNER
+        && let Some(scope) = runner.and_then(super::symbol_plan::candidate_scope)
+        && data["sizing"].is_object()
+    {
+        set_risk_rate(&mut data["sizing"], ir, Some(scope), market);
+    }
     if let Value::Object(map) = &mut data {
         for (key, value) in identity {
             map.insert(key.clone(), value.clone());
@@ -1509,7 +1517,7 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
         "levels": null,
         "entry_rules": entry_rules(ir),
         "exits": exits(ir),
-        "sizing": sizing(),
+        "sizing": sizing(ir, market),
         "gaps": [],
     });
     let set_verdict = |out: &mut Value, status: &str, code: &str, reason: String| {
@@ -1619,7 +1627,7 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
             SCENARIO_NOT_RECOMPUTED,
             not_recomputed_reason(ir),
         );
-        out["sizing"] = setup_sizing(ir);
+        out["sizing"] = setup_sizing(ir, market);
     };
     let no_detection = || {
         blank::not_applicable(format!(
@@ -1913,21 +1921,42 @@ fn not_recomputed_reason(ir: &NormalizedStrategyIr) -> String {
     )
 }
 
-/// `sizing` of a setup package: the 1R budget its risk policy names and the
+/// The sizing block's 1R cells — `risk_budget_ref` (the policy id), `risk_budget_bp` (the rate
+/// at grade B, whole bp) and the `risk_rate` evidence block — from the runner's own rate function
+/// (`symbol_plan::risk_rate`, `plan::risk_rate_ppm`) for a candidate of `scope` (`None` = no
+/// candidate pair), each `null` with the block's reason. Replaces what a previous pass set.
+pub(super) fn set_risk_rate(
+    sizing: &mut Value,
+    ir: &NormalizedStrategyIr,
+    scope: Option<&str>,
+    market: MarketId,
+) {
+    let block =
+        super::symbol_plan::risk_rate_json(&super::symbol_plan::risk_rate(ir, scope, market));
+    let Value::Object(map) = sizing else {
+        return;
+    };
+    for (cell, from) in [
+        ("risk_budget_ref", "policy_id"),
+        ("risk_budget_bp", "rate_bp"),
+    ] {
+        let value = block[from].clone();
+        let reason = format!("{cell}_blank_reason");
+        if value.is_null() {
+            map.insert(reason, block[format!("{from}_blank_reason")].clone());
+        } else {
+            map.remove(&reason);
+        }
+        map.insert(cell.to_string(), value);
+    }
+    map.insert("risk_rate".to_string(), block);
+}
+
+/// `sizing` of a setup package: the 1R rate its risk policy gives ([`set_risk_rate`]) and the
 /// width cap its scenario factory refuses on (`E − H` against `E`); the
 /// order's price and the ladder's shares are the runner's setup ladder's, not
 /// stated here.
-fn setup_sizing(ir: &NormalizedStrategyIr) -> Value {
-    let budget = match &ir.capital_policy {
-        stock_domain::capital::CapitalPolicy::RiskBased {
-            risk_budget_policy_ref,
-            ..
-        } => RISK_BUDGETS
-            .iter()
-            .find(|(id, _)| *id == risk_budget_policy_ref.as_str())
-            .copied(),
-        _ => None,
-    };
+fn setup_sizing(ir: &NormalizedStrategyIr, market: MarketId) -> Value {
     let params = stock_strategy::position_policy_params(ir);
     let cap_bp = params.as_ref().ok().and_then(|params| {
         params
@@ -1936,35 +1965,20 @@ fn setup_sizing(ir: &NormalizedStrategyIr) -> Value {
     });
     let mut value = json!({
         "kind": "RISK_BASED",
-        "risk_budget_ref": budget.map(|(id, _)| id),
-        "risk_budget_bp": budget.map(|(_, bp)| bp),
+        "risk_budget_ref": null,
+        "risk_budget_bp": null,
         "max_stop_width_bp": cap_bp,
         "chase_cap_bp": null,
         "formula": "계획 위험 Σ 수량×(가격 − 하드 손절 H) ≤ 1R · (진입선 E − H) ÷ E 가 상한을 넘으면 시나리오를 만들지 않음",
         "blank_reason": "셋업 진입의 지정가·다리별 수량은 러너 셋업 사다리가 계좌 자본·호가로 발주 직전에 정함 — 이 답은 수량·지정가를 내지 않음",
     });
-    // Per cell (the row's reason above is the order's): the capital policy's kind and budget
-    // reference, the position policy's §4-1 cap, and the planner's chase rule for setup pairs
-    // (`plan.rs` `SetupDraft::limit_rule`), which is per pair, not per package.
+    // The 1R cells and their reasons are the rate function's (no candidate pair here: the route
+    // reads it again on the runner candidate's, `answer_over`).
+    set_risk_rate(&mut value, ir, None, market);
+    // Per cell (the row's reason above is the order's): the position policy's §4-1 cap, and the
+    // planner's chase rule for setup pairs (`plan.rs` `SetupDraft::limit_rule`), which is per
+    // pair, not per package.
     blank::reason_nulls(&mut value, |key: &str| match key {
-        "risk_budget_ref" | "risk_budget_bp" => match &ir.capital_policy {
-            stock_domain::capital::CapitalPolicy::RiskBased {
-                risk_budget_policy_ref,
-                ..
-            } => blank::unjudgeable(
-                format!(
-                    "위험 예산 정책 {risk_budget_policy_ref} 가 계획기 예산 표(RISK_BUDGETS)에 없음 — 계획기는 UNSUPPORTED_RISK_BUDGET 로 거부"
-                ),
-                "패키지 IR capital_policy.risk_budget_policy_ref",
-                "예산 표에 없음",
-            ),
-            stock_domain::capital::CapitalPolicy::TargetWeight { .. } => {
-                blank::not_applicable("자본 정책이 목표 비중(TARGET_WEIGHT) — 1R 위험 예산 없음")
-            }
-            stock_domain::capital::CapitalPolicy::FixedNotional { .. } => {
-                blank::not_applicable("자본 정책이 고정 금액(FIXED_NOTIONAL) — 1R 위험 예산 없음")
-            }
-        },
         "max_stop_width_bp" => match &params {
             Ok(params) => blank::not_applicable(format!(
                 "포지션 정책 {} 에 §4-1 손절 폭 상한(stop_width_cap_pct) 없음",
@@ -2470,17 +2484,20 @@ fn exits(ir: &NormalizedStrategyIr) -> Value {
     value
 }
 
-/// The planner's sizing rule (`plan.rs` "Sizing").
-fn sizing() -> Value {
-    json!({
+/// The planner's sizing rule (`plan.rs` "Sizing") for `ir`: its 1R rate from the runner's own
+/// function ([`set_risk_rate`] — a breakout package's draft is no setup pair, so no scope).
+fn sizing(ir: &NormalizedStrategyIr, market: MarketId) -> Value {
+    let mut value = json!({
         "kind": "RISK_BASED",
-        "risk_budget_ref": RISK_BUDGETS[0].0,
-        "risk_budget_bp": RISK_BUDGETS[0].1,
+        "risk_budget_ref": null,
+        "risk_budget_bp": null,
         "max_stop_width_bp": MAX_STOP_WIDTH_BP,
         "chase_cap_bp": ChaseArchetype::Breakout.cap_bp(),
-        "formula": "수량 = 자본 × 0.5% × 배수 ÷ (지정가 − 손절가) · 지정가 = 트리거 × (1 + 추격 상한) · 손절 폭 8% 초과면 거부",
+        "formula": "수량 = 자본 × 1R 비율(risk_rate, 등급 B 기준) × 배수 ÷ (지정가 − 손절가) · 지정가 = 트리거 × (1 + 추격 상한) · 손절 폭 8% 초과면 거부",
         "blank_reason": "수량은 러너 계좌 자본·호가·거래대금 기준으로 발주 직전에 정함 — 분석 계산은 수량을 내지 않음",
-    })
+    });
+    set_risk_rate(&mut value, ir, None, market);
+    value
 }
 
 #[cfg(test)]

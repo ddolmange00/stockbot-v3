@@ -489,3 +489,211 @@ fn no_runner_scenario_says_why_from_the_runners_facts() {
     assert_eq!(only_acc.candidate, None);
     assert_eq!(only_acc.absent().1, NO_RUNNER_CANDIDATE);
 }
+
+// ── T1.4: the 1R rate is the runner's function (`plan::risk_rate_ppm`) ─────────────────────
+
+/// `ir` with its risk budget swapped for `policy`, its tranche and loss policies kept (the V6
+/// packages' switch, `tests/plan.rs` `on_tiers`).
+fn on_budget(mut ir: NormalizedStrategyIr, policy: &str) -> NormalizedStrategyIr {
+    let stock_domain::capital::CapitalPolicy::RiskBased {
+        tranche_policy_ref,
+        loss_definition_ref,
+        ..
+    } = &ir.capital_policy
+    else {
+        panic!("RISK_BASED");
+    };
+    let swapped = stock_domain::capital::CapitalPolicy::risk_based(
+        policy,
+        tranche_policy_ref,
+        loss_definition_ref,
+    )
+    .expect("capital policy");
+    ir.capital_policy = swapped;
+    ir
+}
+
+/// b0's `SETUP_TYPE_RISK_TIERS_V1` (T1.4) on a setup package: the plan's `package.risk_rate` and
+/// the scenario route's `sizing` read the runner's own rate on the runner candidate's pair — its
+/// type's base at grade B, before the sector role — and with no candidate pair (or a scope the
+/// package's rule does not own) state no rate, never T-I by default; the flat package keeps its
+/// 50 bp; an unknown policy is `UNSUPPORTED_RISK_BUDGET` naming both known policies, in a reason
+/// (the plan's sentence names none).
+#[test]
+fn the_setup_type_rate_is_the_runners_on_the_pair() {
+    let flat = ir(S04_151);
+    let tiers = on_budget(ir(S04_151), SETUP_TYPE_RISK_TIERS_V1);
+    let expected = crate::composition::plan::risk_rate_ppm(&tiers, S04_SCOPE, MarketId::Kr)
+        .expect("the tier policy has a rate on the pair");
+    assert!([15_000, 12_500, 10_000].contains(&expected), "{expected}");
+    let row = setup_row(
+        S04_ID,
+        "1.5.1",
+        S04_SCOPE,
+        "SCENARIO_READY",
+        Some(("10000", "9550", "9480", EXPIRY)),
+    );
+    let runner = RunnerView::from_read(
+        &runtime_data(vec![row], Vec::new()),
+        &BTreeMap::new(),
+        &[S04_ID],
+    );
+    let none = RunnerView::from_read(
+        &runtime_data(Vec::new(), Vec::new()),
+        &BTreeMap::new(),
+        &[S04_ID],
+    );
+    let rate_of = |ir: &NormalizedStrategyIr, runner: &RunnerView| {
+        plan(S04_ID, ir, runner)["package"]["risk_rate"].clone()
+    };
+
+    let on_flat = rate_of(&flat, &runner);
+    assert_eq!(on_flat["policy_id"], "NAV_RISK_0P5PCT_V1");
+    assert_eq!(on_flat["policy_kind"], "FLAT");
+    assert_eq!(on_flat["rate_ppm"], 5_000);
+    assert_eq!(on_flat["flat_bp"], 50);
+    assert_eq!(on_flat["structural_scope"], Value::Null);
+    assert_eq!(
+        crate::surface_http::blank::reasonless_nulls(&on_flat),
+        Vec::<String>::new()
+    );
+
+    let on_pair = rate_of(&tiers, &runner);
+    assert_eq!(on_pair["policy_id"], SETUP_TYPE_RISK_TIERS_V1);
+    assert_eq!(on_pair["policy_kind"], "SETUP_TYPE_TIERS");
+    assert_eq!(on_pair["rate_ppm"], expected);
+    assert_eq!(on_pair["rate_bp"], expected / 100);
+    assert_eq!(on_pair["setup_risk_base_ppm"], expected);
+    assert_eq!(on_pair["flat_bp"], Value::Null);
+    assert_eq!(on_pair["structural_scope"], S04_SCOPE);
+    assert_eq!(on_pair["basis"], RISK_RATE_BASIS);
+    assert_eq!(on_pair["basis_label"], "기준(등급 B · 역할 전)");
+    assert_eq!(on_pair["setup_risk_type"], Value::Null);
+    assert_eq!(
+        on_pair["setup_risk_type_blank_reason"]["code"],
+        "UNJUDGEABLE"
+    );
+    assert_eq!(
+        on_pair["known_policies"],
+        json!(["NAV_RISK_0P5PCT_V1", SETUP_TYPE_RISK_TIERS_V1])
+    );
+    assert_eq!(
+        crate::surface_http::blank::reasonless_nulls(&on_pair),
+        Vec::<String>::new()
+    );
+
+    let no_pair = rate_of(&tiers, &none);
+    assert_eq!(no_pair["policy_id"], SETUP_TYPE_RISK_TIERS_V1);
+    assert_eq!(no_pair["rate_ppm"], Value::Null);
+    assert_eq!(
+        no_pair["rate_ppm_blank_reason"]["input"],
+        "러너 후보 structural_scope"
+    );
+    assert_eq!(
+        crate::surface_http::blank::reasonless_nulls(&no_pair),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        risk_rate(&tiers, Some("D1_BREAKOUT"), MarketId::Kr),
+        Err(RiskRateGap::PairUnknown(
+            SETUP_TYPE_RISK_TIERS_V1.to_string()
+        ))
+    );
+
+    let unknown = on_budget(ir(S04_151), "NAV_RISK_9PCT_V1");
+    let gap = risk_rate(&unknown, Some(S04_SCOPE), MarketId::Kr).unwrap_err();
+    assert_eq!(
+        gap,
+        RiskRateGap::Unsupported("NAV_RISK_9PCT_V1".to_string())
+    );
+    let block = risk_rate_json(&Err(gap.clone()));
+    let why = block["rate_ppm_blank_reason"]["text"].as_str().unwrap();
+    assert!(
+        why.starts_with("UNSUPPORTED_RISK_BUDGET")
+            && why.contains("NAV_RISK_0P5PCT_V1")
+            && why.contains(SETUP_TYPE_RISK_TIERS_V1),
+        "{why}"
+    );
+    let words = risk_gap_words(&gap);
+    assert!(
+        !words.contains("NAV_RISK") && !words.contains("SETUP_TYPE"),
+        "{words}"
+    );
+
+    // The scenario route's sizing: the same rate on the runner candidate's pair, none without.
+    let mut set = active(&[S04_151]);
+    set.members
+        .get_mut(S04_ID)
+        .expect("member")
+        .verified
+        .compiled
+        .frozen
+        .ir
+        .capital_policy = tiers.capital_policy.clone();
+    let answer = route(&set, Some(&runner));
+    let sizing = &answer["sizing"];
+    assert_eq!(
+        sizing["risk_budget_ref"], SETUP_TYPE_RISK_TIERS_V1,
+        "{sizing:#}"
+    );
+    assert_eq!(sizing["risk_budget_bp"], expected / 100);
+    assert_eq!(sizing["risk_rate"]["structural_scope"], S04_SCOPE);
+    assert_eq!(sizing.get("risk_budget_bp_blank_reason"), None);
+    let answer = route(&set, Some(&none));
+    let sizing = &answer["sizing"];
+    assert_eq!(sizing["risk_budget_ref"], SETUP_TYPE_RISK_TIERS_V1);
+    assert_eq!(sizing["risk_budget_bp"], Value::Null);
+    assert_eq!(
+        sizing["risk_budget_bp_blank_reason"]["input"],
+        "러너 후보 structural_scope"
+    );
+    let answer = route(&active(&[S04_151]), Some(&runner));
+    assert_eq!(answer["sizing"]["risk_budget_bp"], 50);
+    assert_eq!(answer["sizing"]["risk_rate"]["policy_kind"], "FLAT");
+}
+
+/// The §4-1 plan sizes its reference 1R on the runner's rate: S04 1.3.0 (a breakout package, no
+/// setup pair — T-I) on the setup-type policy plans 3 × the flat package's 1R (150 bp ÷ 50 bp),
+/// and the scenario route's breakout `sizing` states the same rate.
+#[test]
+fn the_x_plan_budget_is_the_runners_rate() {
+    let flat = ir(S04_130);
+    let tiers = on_budget(ir(S04_130), SETUP_TYPE_RISK_TIERS_V1);
+    let d1 = bars(&breakout_path(1), MarketId::Kr, 0, WICK);
+    let now_ns = at_ns("2026-09-25", 9);
+    let budget = |ir: &NormalizedStrategyIr| {
+        let runner = runner_on(
+            ir,
+            MarketId::Kr,
+            &d1,
+            now_ns,
+            Some((Some(FROZEN_X), FROZEN_H)),
+            None,
+        );
+        let data = run(&Case {
+            market: MarketId::Kr,
+            ir,
+            d1: d1.clone(),
+            runner,
+            market_edge: Ok(None),
+            now_ns,
+            active_version: None,
+        });
+        assert_eq!(data["package"]["plan_model"], "X_MODEL", "{data:#}");
+        raw(&data["ladder"]["x_plan"]["budget_1r"])
+    };
+    assert_eq!(budget(&tiers), 3 * budget(&flat));
+    let cal = calendar(MarketId::Kr);
+    let sizing = scenario::evaluate(&Evaluation {
+        market: MarketId::Kr,
+        ir: &tiers,
+        d1: &d1,
+        w1: &[],
+        calendar: &cal,
+        now_ns,
+    })["sizing"]
+        .clone();
+    assert_eq!(sizing["risk_budget_ref"], SETUP_TYPE_RISK_TIERS_V1);
+    assert_eq!(sizing["risk_budget_bp"], 150);
+    assert_eq!(sizing["risk_rate"]["setup_risk_base_ppm"], 15_000);
+}

@@ -267,6 +267,11 @@ pub fn risk_budget_json<'p>(
     }
     let sums_ok = refused.is_empty() && !overflow;
     let ratio = |part: Amt| base.map_or(Value::Null, |b| bp(part, b));
+    // The account-level reference is the flat policy's rate (`RISK_BUDGETS`): an account's
+    // budget has no package, so no pair, to read a setup-type rate on (`plan::risk_rate_ppm`
+    // needs both). A package on `SETUP_TYPE_RISK_TIERS_V1` sizes each entry on its pair's type —
+    // `per_name_1r_policies` names both policies, and an entry's actual 1R is its frozen 1R
+    // (`by_position[].frozen_1r`).
     let (per_name_id, per_name_bp) = RISK_BUDGETS[0];
     json!({
         "currency": account.currency,
@@ -285,9 +290,11 @@ pub fn risk_budget_json<'p>(
         "reference": {
             "per_name_1r_bp": per_name_bp,
             "per_name_1r_rule": per_name_id,
+            "per_name_1r_basis": "FLAT_POLICY_RATE",
+            "per_name_1r_policies": crate::surface_http::symbol_plan::known_risk_policies(),
             "heat_warning_bp": HEAT_WARNING_BP,
             "heat_warning_use": "DISPLAY_ONLY",
-            "source": "STRATEGY.md §6 종목당 1R 0.5% · 포트 총 오픈 리스크 경고선 6%(차단 없음, STR-22)",
+            "source": "STRATEGY.md §6 종목당 1R 0.5%(평평한 1R 정책의 비율 — 셋업 유형별 1R 정책 패키지는 진입마다 셋업 유형의 기준과 등급으로 정하고 그 실제는 포지션별 동결 1R) · 포트 총 오픈 리스크 경고선 6%(차단 없음, STR-22)",
         },
         "by_position": rows,
         "blank_reason": super::join(&reasons),

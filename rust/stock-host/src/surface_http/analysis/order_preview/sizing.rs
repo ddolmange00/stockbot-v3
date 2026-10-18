@@ -8,6 +8,11 @@
 //!   of one fill (`FeeSchedule::fill_fee`) — fits the budget (`capacity × pct`, or the amount).
 //! * `SELL`: the capacity is the sellable quantity; the quantity is `⌊capacity × pct⌋` whole
 //!   shares, or the most whole shares the amount is worth at the price (`⌊amount / price⌋`).
+//! * `RISK_R` (the preview's only — the order door never forms it, `super::basis_of` refuses it
+//!   there): a `BUY`'s whole shares whose loss at the stop line is at most `R × 1R` —
+//!   `⌊(1R × r_bp / 10 000) / (price − stop)⌋`, the loss before fees; 1R is the account's NAV
+//!   times the package's rate (`super::read` reads both, `plan::risk_rate_ppm`). A `SELL` is
+//!   [`DESK_RISK_R_BUY_ONLY`], a stop not below the limit [`STOP_NOT_BELOW_PRICE`].
 //!
 //! Always rounded down to whole shares (`QTY_SCALE = 0`), never up. An amount is not cut to the
 //! capacity: the order goes as asked and the preflight refuses what the account cannot pay or
@@ -38,6 +43,14 @@ pub const CASH_UNKNOWN: &str = "CASH_UNKNOWN";
 pub const CASH_STALE: &str = "CASH_STALE";
 /// The sellable quantity cannot be read, or the broker's is past its validity.
 pub const SELLABLE_UNKNOWN: &str = "SELLABLE_UNKNOWN";
+/// `RISK_R`: a `BUY` asked in R has no stop line (`stop_line`) — no distance to size on.
+pub const NO_STOP_LINE: &str = "NO_STOP_LINE";
+/// `RISK_R`: the stop line is not below the limit — no loss per share to size on.
+pub const STOP_NOT_BELOW_PRICE: &str = "STOP_NOT_BELOW_PRICE";
+/// `RISK_R`: the account's NAV (the runner's capital base) cannot be read — no 1R.
+pub const NAV_UNKNOWN: &str = "NAV_UNKNOWN";
+/// `RISK_R` is a `BUY`'s basis: a sell is asked in shares, an amount or a share of the sellable.
+pub const DESK_RISK_R_BUY_ONLY: &str = "DESK_RISK_R_BUY_ONLY";
 
 /// The ticks of the percentage slider the desk draws (`steps`), basis points (Toss PC's
 /// 10 · 25 · 50 · 100 %, DESK-1018 §1.1).
@@ -63,6 +76,16 @@ pub enum Basis {
     /// A share of the capacity, basis points 1..=10 000 (`pct_bp`): of the orderable cash for a
     /// `BUY`, of the sellable quantity for a `SELL`.
     CashPct(u32),
+    /// A multiple of the account's 1R at the stop line (`r_bp`, 1R = 10 000) — the preview's
+    /// only (module doc).
+    RiskR {
+        /// The multiple, 1R = 10 000.
+        r_bp: u32,
+        /// 1R in the account's currency: NAV × the package's rate.
+        unit: Fixed,
+        /// The stop line the loss is counted at.
+        stop: Fixed,
+    },
 }
 
 impl Basis {
@@ -72,6 +95,7 @@ impl Basis {
             Basis::Shares(_) => "SHARES",
             Basis::Amount(_) => "AMOUNT",
             Basis::CashPct(_) => "CASH_PCT",
+            Basis::RiskR { .. } => "RISK_R",
         }
     }
 }
@@ -190,6 +214,60 @@ fn most_shares(price: Fixed, budget: Fixed, fee: FeeOf<'_>) -> Result<i64, Strin
     Ok(lo)
 }
 
+/// `price − stop` at the finer scale when the stop is below the price; `None` when it is not.
+///
+/// # Errors
+///
+/// Prices of no common scale.
+pub fn stop_distance(price: Fixed, stop: Fixed) -> Result<Option<Fixed>, String> {
+    let scale = price.scale().max(stop.scale());
+    let (p, s) = aligned(price, stop)?;
+    if p <= s {
+        return Ok(None);
+    }
+    let raw = i64::try_from(p - s).map_err(|_| "distance out of range".to_string())?;
+    Fixed::new(raw, scale)
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
+/// 1R in money: `nav × rate_ppm / 10⁶`, rounded down at the NAV's scale.
+///
+/// # Errors
+///
+/// An amount out of range.
+pub fn risk_unit(nav: Fixed, rate_ppm: i64) -> Result<Fixed, String> {
+    let raw = i128::from(nav.raw()) * i128::from(rate_ppm) / 1_000_000;
+    let raw = i64::try_from(raw).map_err(|_| "amount out of range".to_string())?;
+    Fixed::new(raw, nav.scale()).map_err(|error| error.to_string())
+}
+
+/// `unit × r_bp / 10 000` (the loss an R multiple allows), rounded down at the unit's scale.
+///
+/// # Errors
+///
+/// An amount out of range.
+pub fn r_share(unit: Fixed, r_bp: u32) -> Result<Fixed, String> {
+    share_of(unit, r_bp)
+}
+
+/// `distance × qty`: the loss of `qty` shares at the stop, before fees.
+///
+/// # Errors
+///
+/// An amount out of range.
+pub fn loss_at(distance: Fixed, qty: i64) -> Result<Fixed, String> {
+    times(distance, qty)
+}
+
+/// `part / whole` in basis points, rounded down; `None` for a whole not positive.
+pub fn bp_of(part: Fixed, whole: Fixed) -> Option<i64> {
+    let (part, whole) = aligned(part, whole).ok()?;
+    (whole > 0)
+        .then(|| i64::try_from(part * 10_000 / whole).ok())
+        .flatten()
+}
+
 /// A schedule of no fee, for an account whose fee schedule this build does not carry.
 fn no_fee(_: i64) -> Result<Fixed, String> {
     Fixed::new(0, 0).map_err(|error| error.to_string())
@@ -253,6 +331,34 @@ pub fn size(
                 "매도 가능 수량을 읽지 못함 — 비율로 수량을 정할 수 없음".to_string(),
             ))?;
             whole(share_of(capacity.amount, bp).map_err(|why| (SELLABLE_UNKNOWN, why))?)
+        }
+        (Basis::RiskR { r_bp, unit, stop }, Side::Buy) => {
+            let price = price.ok_or((
+                PRICE_REQUIRED,
+                "R 기준으로 수량을 정하려면 지정가가 있어야 함".to_string(),
+            ))?;
+            let distance = stop_distance(price, stop)
+                .map_err(|why| (PRICE_REQUIRED, why))?
+                .ok_or_else(|| {
+                    (
+                        STOP_NOT_BELOW_PRICE,
+                        format!(
+                            "손절선 {}이 지정가 {} 아래가 아님 — 1주당 손실이 없어 R 로 수량을 정하지 않음",
+                            fixed(stop),
+                            fixed(price)
+                        ),
+                    )
+                })?;
+            let allowed = r_share(unit, r_bp).map_err(|why| (NAV_UNKNOWN, why))?;
+            let (allowed, per_share) =
+                aligned(allowed, distance).map_err(|why| (PRICE_REQUIRED, why))?;
+            i64::try_from(allowed / per_share).unwrap_or(i64::MAX)
+        }
+        (Basis::RiskR { .. }, Side::Sell) => {
+            return Err((
+                DESK_RISK_R_BUY_ONLY,
+                "R 기준 수량은 매수에만 — 매도는 주 · 금액 · 매도 가능 수량 비율".to_string(),
+            ));
         }
     };
     if qty <= 0 {

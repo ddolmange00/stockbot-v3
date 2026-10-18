@@ -994,6 +994,36 @@ severity = "info"
 name_exempt = "주문 수량 계산(T2.6) 철자 — 데스크 계약 C1(DESK-1018 §4.1 sizing)이 이 이름을 쓴다"
 
 [[reason]]
+code = "NO_STOP_LINE"
+ko = "손절선이 없어 R 기준으로 수량을 정하지 않음"
+detail = "R 기준 수량은 지정가와 손절선 사이의 1주당 손실로 정한다 — 손절선을 적으면 계산한다"
+kind = "refuse"
+severity = "info"
+name_exempt = "주문 미리보기 R 기준 수량(T3.1) 철자 — 데스크 계약 C1(DESK-1018 §4.1 risk)이 이 이름을 쓴다"
+
+[[reason]]
+code = "STOP_NOT_BELOW_PRICE"
+ko = "손절선이 지정가 아래가 아니라 1주당 손실이 없음 — R 기준으로 수량을 정하지 않음"
+kind = "refuse"
+severity = "info"
+name_exempt = "주문 미리보기 R 기준 수량(T3.1) 철자 — 데스크 계약 C1(DESK-1018 §4.1 risk)이 이 이름을 쓴다"
+
+[[reason]]
+code = "NAV_UNKNOWN"
+ko = "계좌 NAV(러너 자본 기준)를 읽지 못해 1R 을 정하지 않음"
+detail = "러너가 게시한 계좌 평가(runtime_valuation ACCOUNT capital_base)가 없거나 읽히지 않은 까닭이 함께 적힌다"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+name_exempt = "주문 미리보기 R 기준 수량(T3.1) 철자 — 데스크 계약 C1(DESK-1018 §4.1 risk)이 이 이름을 쓴다"
+
+[[reason]]
+code = "DESK_RISK_R_BUY_ONLY"
+ko = "R 기준 수량은 매수에만 — 매도는 주 · 금액 · 매도 가능 수량 비율"
+kind = "refuse"
+severity = "info"
+
+[[reason]]
 code = "REASON_REQUIRED"
 ko = "명령 사유가 필요함"
 kind = "refuse"
