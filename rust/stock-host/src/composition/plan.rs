@@ -459,7 +459,8 @@ use stock_strategy::ir::{CompiledPackage, NormalizedStrategyIr};
 use stock_strategy::lifecycle::{CandidateRegistry, ScenarioFactory};
 use stock_strategy::playbook::Playbook;
 use stock_strategy::playbook::profile::{
-    ADVERSE_ABSORB_PAIR, EVENT_BREAKOUT_PAIR, Graded, SetupFamily, grade_of, profile_of,
+    ACCUMULATION_PAIRS, ADVERSE_ABSORB_PAIR, EVENT_BREAKOUT_PAIR, Graded, SetupFamily, grade_of,
+    ladder_waived, profile_of,
 };
 use stock_strategy::playbook::score::{Grade as ScoreGrade, IndicatorStatus, ScoreCard};
 use stock_strategy::policy_params::{LadderProfile, position_policy_params};
@@ -3769,7 +3770,18 @@ fn size(
     (budget, role): (RiskBudget, role::Role),
     card: Option<&PlaybookCard>,
 ) -> Judged {
-    let setup_type = SetupType::of(entry.setup.as_ref());
+    // A waived ladder (G2 H1: a B·C stock's laddered pair) is a single entry at its line: T-II.
+    let setup_type = if waives_ladder(entry, card) {
+        SetupType::of_pair(
+            entry
+                .setup
+                .as_ref()
+                .map_or(Timing::LimitAtLine, |setup| setup.timing),
+            false,
+        )
+    } else {
+        SetupType::of(entry.setup.as_ref())
+    };
     let risk_ppm = budget.with_role(budget.entry_ppm(setup_type, card), role);
     let judged = size_tiered(entry, usable, input, base, stop, (budget, risk_ppm), card);
     with_card(judged, card).map(|result| {
@@ -3805,11 +3817,29 @@ fn setup_family(entry: &Prepared<'_>, playbook: Playbook) -> SetupFamily {
         || entry.draft.candidate_id.structural_scope(),
         |setup| setup.scope.as_str(),
     );
+    // The pairs whose identity decides a family beyond the playbook (G2 strategy audit H1).
     let pair = [ADVERSE_ABSORB_PAIR, EVENT_BREAKOUT_PAIR]
         .into_iter()
+        .chain(ACCUMULATION_PAIRS)
         .find(|pair| scope.contains(pair));
-    let accumulation = SetupType::of(entry.setup.as_ref()) == SetupType::Accumulation;
-    SetupFamily::of(playbook, pair, accumulation)
+    SetupFamily::of(playbook, pair)
+}
+
+/// G2 strategy audit H1 (lead 10-18): an entry whose package lays a ladder for its pair (the
+/// setup ladder or the market's profile) but whose stock its card grades B or C enters once at
+/// `E`, without the ladder — a day trade ([`ladder_waived`]); recorded on the capital link
+/// (`ladder_waived_day_entry`).
+fn waives_ladder(entry: &Prepared<'_>, card: Option<&PlaybookCard>) -> bool {
+    let laid = entry
+        .setup
+        .as_ref()
+        .is_some_and(|setup| setup.ladder || setup.profile.is_some());
+    laid && card.is_some_and(|card| {
+        ladder_waived(
+            setup_family(entry, card.card.playbook),
+            entry_grade(card).grade(),
+        )
+    })
 }
 
 /// FLOW-1018 §1-7 '프로필': the stock grade the card's story gives (`grade_of`); no story card is
@@ -3883,12 +3913,11 @@ fn profile_record(
             0,
         ));
     }
+    if waives_ladder(entry, Some(card)) {
+        evidence.push(("ladder_waived_day_entry".into(), 1, 0));
+    }
 }
 
-/// FLOW-1018 §1-7 '프로필' (`g12r`): an entry of an instrument in a rebuy watch
-/// ([`PlanMarket::rebuy`]) whose `E` is not under the exit's price — the watch's rebuy is a
-/// support entry under it; `None` outside a watch, and when the entry's card grades the stock
-/// under A (the watch ended by its grade). `E` on another scale than the exit is held too, said so.
 /// FLOW-1018 §1-1 (T1.1, lead 10-18): an entry of an instrument the junk filter holds for now
 /// (`JUNK_ENTRY_BLOCKED`) — the candidate's discovery passed the filter, a later run found a rule
 /// holding: no entry, whatever the grade. A filter not judged holds nothing.
@@ -3905,6 +3934,10 @@ fn junk_refusal(entry: &Prepared<'_>, input: &PlanInput<'_>) -> Option<Refusal> 
     ))
 }
 
+/// FLOW-1018 §1-7 '프로필' (`g12r`): an entry of an instrument in a rebuy watch
+/// ([`PlanMarket::rebuy`]) whose `E` is not under the exit's price — the watch's rebuy is a
+/// support entry under it; `None` outside a watch, and when the entry's card grades the stock
+/// under A (the watch ended by its grade). `E` on another scale than the exit is held too, said so.
 fn rebuy_refusal(entry: &Prepared<'_>, input: &PlanInput<'_>) -> Option<Refusal> {
     let watch = input.market.rebuy.get(entry.instrument.as_str())?;
     if let Some(card) = entry.card.as_ref()
@@ -4018,7 +4051,14 @@ fn size_tiered(
     (budget, risk_ppm): (RiskBudget, u32),
     card: Option<&PlaybookCard>,
 ) -> Judged {
-    if let Some((profile, cushion_ppm)) = entry.setup.as_ref().and_then(|setup| setup.profile) {
+    // G2 strategy audit H1: a B·C stock's laddered pair enters once, without its ladder.
+    let waived = waives_ladder(entry, card);
+    if let Some((profile, cushion_ppm)) = entry
+        .setup
+        .as_ref()
+        .and_then(|setup| setup.profile)
+        .filter(|_| !waived)
+    {
         // A flat rate's profile carries its own L (`ladder_profile_loss_pct`); the type table's
         // is T-III's — every leg filled, at `H` (FLOW-1018 §1-4).
         let loss_ppm = match budget {
@@ -4036,7 +4076,7 @@ fn size_tiered(
             loss_ppm,
         );
     }
-    if entry.setup.as_ref().is_some_and(|setup| setup.ladder) {
+    if !waived && entry.setup.as_ref().is_some_and(|setup| setup.ladder) {
         return size_setup_ladder(entry, usable, input, base, stop, risk_ppm);
     }
     let refuse = |reason: NoTradeReason, condition: String| {

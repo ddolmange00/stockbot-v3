@@ -846,8 +846,10 @@ do = ["record(SCORE_BELOW_THRESHOLD)", "candidate.release_trigger(WATCH_BELOW_TH
 code = "SCORE_BELOW_THRESHOLD"
 
 # FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 10-18 '약한 종목 모아가기 진입 안 함'): an accumulation
-# ladder (T-III) of a stock its card's story grades B or C does not enter - it stays on the watch
-# list, judged again at its next trigger. An ungraded stock (the story not in force) is not refused.
+# pair - one whose definition is the split (D3; G2 strategy audit H1: the setup's identity, not a
+# ladder the package lays) - of a stock its card's story grades B or C does not enter - it stays
+# on the watch list, judged again at its next trigger. A pullback's laddered pair at B or C enters
+# once without its ladder (the planner's ladder_waived). An ungraded stock is not refused.
 [[row]]
 id = "g19c3"
 event = "request"

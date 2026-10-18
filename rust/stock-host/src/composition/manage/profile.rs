@@ -70,10 +70,10 @@ use stock_features::Sources;
 use stock_runtime::event::EventId;
 use stock_strategy::playbook::Playbook;
 use stock_strategy::playbook::profile::{
-    ADVERSE_ABSORB_PAIR, BandConfirm, BandEdges, BandVerdict, EVENT_BREAKOUT_PAIR, Graded,
-    ProfileMark, REBUY_WATCH_SESSIONS, SetupFamily, StockGrade, TradeProfile, cvd_delta, day_surge,
-    grade_of, judge_band, lot_profile_of, promotes, rebuy_support_broken, surge_base,
-    volume_confirm,
+    ACCUMULATION_PAIRS, ADVERSE_ABSORB_PAIR, BandConfirm, BandEdges, BandVerdict,
+    EVENT_BREAKOUT_PAIR, Graded, ProfileMark, REBUY_WATCH_SESSIONS, SetupFamily, StockGrade,
+    TradeProfile, cvd_delta, day_surge, grade_of, judge_band, lot_profile_of, promotes,
+    rebuy_support_broken, surge_base, volume_confirm,
 };
 use stock_stream::facts::NormalizedFact;
 
@@ -290,19 +290,16 @@ fn record(work: &mut Work<'_>, lot: &ManagedLot, mark: ProfileMark, detail: Stri
     });
 }
 
-/// The lot's setup family (module doc): its playbook, its pair (only F4 and PB-EVT's F1 decide a
-/// family by the pair), whether a setup or profile ladder governs it.
+/// The lot's setup family (module doc): its playbook and its pair's identity (F4, PB-EVT's F1 and
+/// a split-defined pair decide by the pair — G2 strategy audit H1: a ladder does not make a pair
+/// an accumulation).
 fn lot_family(lot: &ManagedLot, playbook: Playbook) -> SetupFamily {
     let scope = lot.memory.candidate_id.structural_scope();
     let pair = [ADVERSE_ABSORB_PAIR, EVENT_BREAKOUT_PAIR]
         .into_iter()
+        .chain(ACCUMULATION_PAIRS)
         .find(|pair| scope.contains(pair));
-    let accumulation = lot
-        .memory
-        .ladder
-        .as_ref()
-        .is_some_and(|ladder| ladder.setup);
-    SetupFamily::of(playbook, pair, accumulation)
+    SetupFamily::of(playbook, pair)
 }
 
 /// The grade the instrument's story run gives the lot now, with the run's session.

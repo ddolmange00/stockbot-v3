@@ -18,12 +18,15 @@
 //!
 //! # Setup family × grade → profile ([`profile_of`])
 //!
-//! | family ([`SetupFamily::of`]) | S · A | B · C | ungraded |
+//! | family ([`SetupFamily::of`], by the setup's identity) | S · A | B · C | ungraded |
 //! |---|---|---|---|
 //! | breakout and momentum (PB-BRK · PB-BRK-PB · PB-RET · PB-MOM · PB-EVT F1) | swing | day | swing |
-//! | pullback and support reclaim (PB-PULL · PB-REV · PB-EVT F2/F3) | swing | day | swing |
-//! | accumulation — a ladder governs the pair (T-III) | swing | **no entry** | swing |
+//! | pullback and support reclaim (PB-PULL · PB-REV · PB-EVT F2/F3 — the Fibonacci, FVG, trendline and support-zone pairs: C2 · C3 · C4 · D1 · D2 · C6 · C7 · C8 · D4, whatever ladder the package lays) | swing (its ladder allowed) | **day, one entry without the ladder** ([`ladder_waived`]) | swing |
+//! | accumulation — a pair whose definition is the split ([`ACCUMULATION_PAIRS`]: D3) | swing | **no entry** | swing |
 //! | adverse-news absorption (F4) | day | day | day |
+//!
+//! (G2 strategy audit H1, lead 10-18: the family is the setup's identity, not whether the package
+//! lays a ladder for it — KR and US alike.)
 //!
 //! **Promotion** ([`promotes`]): a day lot whose grade rises to S or A goes swing for the shares it
 //! holds — one way, never back; an F4 lot is day whatever its grade, so it is never promoted.
@@ -285,15 +288,20 @@ pub fn grade_of(card: &StoryCard, causes: &[(&'static str, String)]) -> Graded {
     Graded::Ungraded { cause }
 }
 
-/// The setup family a lot is managed by (module doc table) — one judgement on what the plan
-/// already decided: its playbook, its pair, whether a ladder governs it.
+/// The pairs whose definition is the split itself (the accumulation family, module doc): the
+/// downtrend support ladder D3 — its three legs are the setup (STR-31 §0). A support-zone pair a
+/// package lays a ladder on (C4, D2, the profile's C2 · C3 · D1) is a pullback.
+pub const ACCUMULATION_PAIRS: [&str; 1] = ["D3_DOWNTREND_SUPPORT_LADDER"];
+
+/// The setup family a lot is managed by (module doc table) — one judgement on the setup's
+/// identity: its playbook and its pair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SetupFamily {
     /// Breakout and momentum.
     Breakout,
     /// Pullback and support reclaim.
     Pullback,
-    /// Accumulation: a ladder governs the pair (T-III).
+    /// Accumulation: a pair whose definition is the split ([`ACCUMULATION_PAIRS`]).
     Accumulation,
     /// Adverse-news absorption (F4).
     AdverseAbsorb,
@@ -314,15 +322,16 @@ impl SetupFamily {
         SetupFamily::AdverseAbsorb,
     ];
 
-    /// The family of a lot of `playbook` on `setup` (its pair, when it has one), `accumulation` =
-    /// a ladder governs it (the plan's `SetupType::Accumulation`; a lot's setup or profile
-    /// ladder). A starter splits an entry; it does not accumulate.
+    /// The family of a lot of `playbook` on `setup` (its pair, when it has one): F4 absorbs, a
+    /// split-defined pair accumulates ([`ACCUMULATION_PAIRS`]), every other by its playbook — a
+    /// ladder the package lays does not make a pair an accumulation; a starter splits an entry,
+    /// it does not accumulate.
     #[must_use]
-    pub fn of(playbook: Playbook, setup: Option<&str>, accumulation: bool) -> SetupFamily {
+    pub fn of(playbook: Playbook, setup: Option<&str>) -> SetupFamily {
         if setup == Some(ADVERSE_ABSORB_PAIR) {
             return SetupFamily::AdverseAbsorb;
         }
-        if accumulation {
+        if setup.is_some_and(|setup| ACCUMULATION_PAIRS.contains(&setup)) {
             return SetupFamily::Accumulation;
         }
         match playbook {
@@ -393,6 +402,16 @@ pub const fn profile_of(family: SetupFamily, grade: Option<StockGrade>) -> Optio
         (SetupFamily::Accumulation, Some(_)) => None,
         (SetupFamily::Breakout | SetupFamily::Pullback, Some(_)) => Some(TradeProfile::Day),
     }
+}
+
+/// Whether an entry of `family` at `grade` enters once without the ladder its package lays
+/// (module doc table, G2 strategy audit H1): a B or C stock is a day trade — one entry at `E`
+/// on its single-entry risk, never the split; an accumulation pair is not entered at all
+/// ([`profile_of`] `None`), F4 has no ladder, an ungraded or S/A stock keeps its ladder.
+#[must_use]
+pub const fn ladder_waived(family: SetupFamily, grade: Option<StockGrade>) -> bool {
+    matches!(family, SetupFamily::Breakout | SetupFamily::Pullback)
+        && matches!(grade, Some(StockGrade::B | StockGrade::C))
 }
 
 /// The profile an open lot of `family` takes at `grade` when it is first judged (the lot exists:
@@ -690,35 +709,46 @@ mod tests {
     fn the_family_is_one_judgement() {
         use SetupFamily as F;
         assert_eq!(
-            F::of(Playbook::Rev, Some(ADVERSE_ABSORB_PAIR), false),
+            F::of(Playbook::Rev, Some(ADVERSE_ABSORB_PAIR)),
             F::AdverseAbsorb
         );
+        // G2 H1: the identity, not the package's ladder — a profile-laddered C3 and the equal
+        // ladders' C4 / D2 are pullbacks; only D3, whose definition is the split, accumulates.
+        for pair in [
+            "C3_SMA50_FIRST_TOUCH",
+            "C4_SUPPORT_ZONE",
+            "D2_CONFLUENCE_ZONE",
+            "C7_FIB_618_RETRACE",
+            "C8_FVG_FILL",
+            "D4_TRENDLINE_SUPPORT",
+        ] {
+            assert_eq!(F::of(Playbook::Pull, Some(pair)), F::Pullback, "{pair}");
+        }
         assert_eq!(
-            F::of(Playbook::Pull, Some("C3_SMA50_FIRST_TOUCH"), true),
+            F::of(Playbook::Rev, Some("D3_DOWNTREND_SUPPORT_LADDER")),
             F::Accumulation
         );
+        assert_eq!(F::of(Playbook::Brk, Some("A2_BOX_BREAKOUT")), F::Breakout);
+        assert_eq!(F::of(Playbook::Mom, None), F::Breakout);
+        assert_eq!(F::of(Playbook::Ret, Some("B1_PIVOT_RETEST")), F::Breakout);
+        assert_eq!(F::of(Playbook::Evt, Some(EVENT_BREAKOUT_PAIR)), F::Breakout);
         assert_eq!(
-            F::of(Playbook::Brk, Some("A2_BOX_BREAKOUT"), false),
-            F::Breakout
-        );
-        assert_eq!(F::of(Playbook::Mom, None, false), F::Breakout);
-        assert_eq!(
-            F::of(Playbook::Ret, Some("B1_PIVOT_RETEST"), false),
-            F::Breakout
-        );
-        assert_eq!(
-            F::of(Playbook::Evt, Some(EVENT_BREAKOUT_PAIR), false),
-            F::Breakout
-        );
-        assert_eq!(
-            F::of(Playbook::Evt, Some("F2_POST_GAP_PULLBACK"), false),
+            F::of(Playbook::Evt, Some("F2_POST_GAP_PULLBACK")),
             F::Pullback
         );
-        assert_eq!(
-            F::of(Playbook::Pull, Some("C1_HOLY_GRAIL"), false),
-            F::Pullback
+        assert_eq!(F::of(Playbook::Pull, Some("C1_HOLY_GRAIL")), F::Pullback);
+        assert_eq!(F::of(Playbook::Rev, Some("E1_SPRING")), F::Pullback);
+        // B·C pullbacks and breakouts enter once without the ladder; S·A and ungraded keep it.
+        use StockGrade as G;
+        assert!(ladder_waived(F::Pullback, Some(G::B)));
+        assert!(ladder_waived(F::Pullback, Some(G::C)));
+        assert!(ladder_waived(F::Breakout, Some(G::C)));
+        assert!(!ladder_waived(F::Pullback, Some(G::A)));
+        assert!(!ladder_waived(F::Pullback, None));
+        assert!(
+            !ladder_waived(F::Accumulation, Some(G::B)),
+            "not entered at all"
         );
-        assert_eq!(F::of(Playbook::Rev, Some("E1_SPRING"), false), F::Pullback);
         for family in F::ALL {
             assert_eq!(F::from_code(family.code()), Some(family));
         }
