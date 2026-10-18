@@ -1020,7 +1020,8 @@ fn the_declared_paths_match_the_committed_generations() {
             (23, 24),
             (24, 25),
             (25, 26),
-            (26, sqlite::RUNTIME_SCHEMA_VERSION)
+            (26, 27),
+            (27, sqlite::RUNTIME_SCHEMA_VERSION)
         ]
     );
 
@@ -3390,13 +3391,14 @@ fn a_generation_five_file_repairs_only_at_the_step_that_needs_it() {
             (23, 24),
             (24, 25),
             (25, 26),
-            (26, sqlite::RUNTIME_SCHEMA_VERSION)
+            (26, 27),
+            (27, sqlite::RUNTIME_SCHEMA_VERSION)
         ],
         "the repair is offered every step of the path, named by generation"
     );
     assert_eq!(
         outside_versions,
-        vec![5; 22],
+        vec![5; 23],
         "nothing is published until the whole path commits"
     );
 
@@ -3896,4 +3898,176 @@ fn runtime_generation_26_to_27_admits_the_live_link_and_carries_every_frame() {
            X'0000000000000000', 9);",
     )
     .expect("generation 27 admits the live link");
+}
+
+/// Generation 27 → 28 adds the runner's watch and candidate lists and their events
+/// (`plan/impl/FLOW-1018.md` §1-3, T1.3b): additive, both empty, every older row carried; the
+/// step re-runs as a no-op. A list row is one per candidate, its keys mirrored from its document,
+/// a watch row's entry WATCH and scored PREVIEW, never updated (a publication replaces the set);
+/// an event names a legal move with its reason and is never updated or deleted.
+#[test]
+fn runtime_generation_27_to_28_adds_the_candidate_lists_empty() {
+    let scratch = Scratch::new("runtime-27-to-28");
+    write_generation_one(scratch.path(), RUNTIME_V1, &runtime_rows(&["CONSUMED"]));
+    let mut conn = Connection::open(scratch.path()).expect("open");
+    migrate::migrate(&mut conn, DbKind::Runtime, 1, 27).expect("reach generation 27");
+    for table in ["runner_candidate_lists", "runner_candidate_list_events"] {
+        let present: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = ?1",
+                [table],
+                |row| row.get(0),
+            )
+            .expect("master");
+        assert_eq!(present, 0, "generation 27 has no {table}");
+    }
+    let positions = dump(&conn, "open_positions");
+    assert!(!positions.is_empty());
+
+    let report =
+        migrate::migrate(&mut conn, DbKind::Runtime, 27, 28).expect("generation 27 migrates");
+    assert_eq!((report.from, report.to, report.steps_applied), (27, 28, 1));
+    assert_eq!(user_version(scratch.path()), 28);
+    assert_eq!(count(&conn, "runner_candidate_lists"), 0);
+    assert_eq!(count(&conn, "runner_candidate_list_events"), 0);
+    assert_eq!(
+        dump(&conn, "open_positions"),
+        positions,
+        "the positions are carried"
+    );
+    conn.execute_batch(sqlite::RUNNER_CANDIDATE_LISTS_DDL)
+        .expect("the generation-28 DDL re-runs");
+
+    let list = |candidate: &str, list: &str, entry: &str, basis: &str| {
+        let doc = format!(
+            "{{\"schema\":\"runner_candidate_lists.v1\",\"candidate_id\":\"{candidate}\",\
+             \"instrument_id\":\"KRX:005930\",\"market\":\"KR\",\"list\":\"{list}\",\
+             \"entry_state\":\"{entry}\",\"score_basis\":\"{basis}\",\
+             \"first_filter\":\"UNJUDGED\",\"since_ns\":100,\"published_at_ns\":200}}"
+        );
+        conn.execute(
+            "INSERT INTO runner_candidate_lists (candidate_id, instrument_id, market, list, \
+             entry_state, score_basis, first_filter, since_ns, published_at_ns, list_json) \
+             VALUES (?1, 'KRX:005930', 'KR', ?2, ?3, ?4, 'UNJUDGED', 100, 200, ?5)",
+            rusqlite::params![candidate, list, entry, basis, doc],
+        )
+    };
+    list("c-1", "WATCH", "WATCH", "PREVIEW").expect("a watch row");
+    list("c-2", "CANDIDATE", "ARMED", "PREVIEW").expect("an armed candidate before its trigger");
+    list("c-3", "CANDIDATE", "TRIGGERED", "TRIGGER").expect("a triggered candidate");
+    assert!(
+        list("c-1", "WATCH", "WATCH", "PREVIEW").is_err(),
+        "one row per candidate"
+    );
+    assert!(
+        list("c-4", "WATCH", "ARMED", "PREVIEW").is_err(),
+        "a watch row's entry is WATCH"
+    );
+    assert!(
+        list("c-5", "WATCH", "WATCH", "TRIGGER").is_err(),
+        "a watch row is a preview"
+    );
+    assert!(
+        list("c-6", "LIVE", "WATCH", "PREVIEW").is_err(),
+        "two lists"
+    );
+    assert!(
+        conn.execute(
+            "INSERT INTO runner_candidate_lists (candidate_id, instrument_id, market, list, \
+             entry_state, score_basis, first_filter, since_ns, published_at_ns, list_json) \
+             VALUES ('c-7', 'KRX:005930', 'KR', 'WATCH', 'WATCH', 'PREVIEW', 'UNJUDGED', 100, 200, \
+             '{\"schema\":\"runner_candidate_lists.v1\",\"candidate_id\":\"c-8\"}')",
+            [],
+        )
+        .is_err(),
+        "the keys mirror the document"
+    );
+    assert!(
+        conn.execute("UPDATE runner_candidate_lists SET since_ns = 150", [])
+            .is_err(),
+        "a publication replaces the set, never updates it"
+    );
+    conn.execute("DELETE FROM runner_candidate_lists", [])
+        .expect("the set is replaced");
+
+    let event = |at: i64, kind: &str, from: &str, to: &str| {
+        let doc = format!(
+            "{{\"schema\":\"runner_candidate_list_event.v1\",\"candidate_id\":\"c-1\",\
+             \"at_ns\":{at},\"kind\":\"{kind}\",\"instrument_id\":\"KRX:005930\",\"market\":\"KR\",\
+             \"from_list\":\"{from}\",\"to_list\":\"{to}\",\"reason\":\"WHY\"}}"
+        );
+        conn.execute(
+            "INSERT INTO runner_candidate_list_events (candidate_id, at_ns, kind, instrument_id, \
+             market, from_list, to_list, reason, event_json) \
+             VALUES ('c-1', ?1, ?2, 'KRX:005930', 'KR', ?3, ?4, 'WHY', ?5)",
+            rusqlite::params![at, kind, from, to, doc],
+        )
+    };
+    event(1, "WATCH_ADDED", "NONE", "WATCH").expect("added");
+    event(2, "PROMOTED", "WATCH", "CANDIDATE").expect("promoted");
+    event(3, "DEMOTED", "CANDIDATE", "WATCH").expect("demoted at the session's end");
+    event(4, "DROPPED", "WATCH", "NONE").expect("dropped");
+    assert!(
+        event(5, "PROMOTED", "CANDIDATE", "WATCH").is_err(),
+        "a promotion goes up"
+    );
+    assert!(
+        event(6, "DROPPED", "NONE", "NONE").is_err(),
+        "a drop leaves a list"
+    );
+    assert!(
+        event(1, "WATCH_ADDED", "NONE", "WATCH").is_err(),
+        "one event per instant and kind"
+    );
+    assert!(
+        conn.execute("UPDATE runner_candidate_list_events SET reason = 'X'", [])
+            .is_err(),
+        "an event is never rewritten"
+    );
+    assert!(
+        conn.execute("DELETE FROM runner_candidate_list_events", [])
+            .is_err(),
+        "nor deleted"
+    );
+}
+
+/// The live file is generation 21 (lead 10-18): one migration takes it to the current
+/// generation — every step of the path once, the lists and their events present and empty, the
+/// foreign keys whole, the positions carried — and the open's DDL runs over it.
+#[test]
+fn a_generation_21_file_reaches_the_current_generation_in_one_migration() {
+    let scratch = Scratch::new("runtime-21-to-current");
+    write_generation_one(scratch.path(), RUNTIME_V1, &runtime_rows(&["CONSUMED"]));
+    let mut conn = Connection::open(scratch.path()).expect("open");
+    migrate::migrate(&mut conn, DbKind::Runtime, 1, 21).expect("reach generation 21");
+    let positions = dump(&conn, "open_positions");
+
+    let report = migrate::migrate(
+        &mut conn,
+        DbKind::Runtime,
+        21,
+        sqlite::RUNTIME_SCHEMA_VERSION,
+    )
+    .expect("generation 21 migrates");
+    let steps: usize = migrate::RUNTIME_MIGRATIONS
+        .iter()
+        .filter(|step| step.from >= 21)
+        .map(|step| step.steps.len())
+        .sum();
+    assert_eq!(
+        (report.from, report.to, report.steps_applied),
+        (21, sqlite::RUNTIME_SCHEMA_VERSION, steps)
+    );
+    assert_eq!(user_version(scratch.path()), sqlite::RUNTIME_SCHEMA_VERSION);
+    assert_eq!(count(&conn, "runner_candidate_lists"), 0);
+    assert_eq!(count(&conn, "runner_candidate_list_events"), 0);
+    assert_eq!(dump(&conn, "open_positions"), positions);
+    let violation = {
+        let mut stmt = conn.prepare("PRAGMA foreign_key_check").expect("check");
+        let mut rows = stmt.query([]).expect("rows");
+        rows.next().expect("row").is_some()
+    };
+    assert!(!violation, "the foreign keys are whole");
+    conn.execute_batch(sqlite::RUNTIME_DDL)
+        .expect("the open's DDL runs over the migrated file");
 }

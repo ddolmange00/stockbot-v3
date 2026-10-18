@@ -104,18 +104,21 @@ struct Held {
     book: BTreeMap<String, (u64, Arc<BookDigest>)>,
 }
 
+/// Which of [`Held`]'s maps a cached read uses.
+type Pick<T> = fn(&mut Held) -> &mut BTreeMap<String, (u64, Arc<T>)>;
+
 /// The cached entry of `key` at `generation`, or `load()` it and keep it (the lock is not held
 /// while loading).
 fn cached<T>(
     cache: &FlowCache,
-    pick: fn(&mut Held) -> &mut BTreeMap<String, (u64, Arc<T>)>,
+    pick: Pick<T>,
     key: &str,
     generation: u64,
     load: impl FnOnce() -> Result<Option<T>, String>,
 ) -> Result<Option<Arc<T>>, String> {
     {
         let mut held = cache.held.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((kept, value)) = pick(&mut *held).get(key)
+        if let Some((kept, value)) = pick(&mut held).get(key)
             && *kept == generation
         {
             return Ok(Some(Arc::clone(value)));
@@ -126,7 +129,7 @@ fn cached<T>(
     };
     let value = Arc::new(value);
     let mut held = cache.held.lock().unwrap_or_else(PoisonError::into_inner);
-    let map = pick(&mut *held);
+    let map = pick(&mut held);
     map.insert(key.to_string(), (generation, Arc::clone(&value)));
     while map.len() > CACHE_ENTRIES {
         let Some(first) = map.keys().next().cloned() else {

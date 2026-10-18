@@ -715,7 +715,11 @@ fn the_symbol_master_dataset_is_registered() {
             "dart_filings",
             // The US filings list (SEC submissions) and the filer reads (industry code, coverage).
             "sec_filings",
-            "sec_filers"
+            "sec_filers",
+            // The US filings' own files the company analysis reads (primary, index, EX-99).
+            "sec_documents",
+            // The structured Schedule 13D/G filings as their XML states them.
+            "sec_schedule13"
         ]
     );
     schema::check_schema_version("symbol_master", schema::SYMBOL_MASTER_V1)

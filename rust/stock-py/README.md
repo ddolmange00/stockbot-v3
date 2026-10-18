@@ -87,6 +87,7 @@ Python one-shot provider job(`python/stockbot_io`)이 **pyarrow 없이** canonic
 | `record_trial(runtime_db, spec_json, *, recorded_at_ns)` | 이 `TrialSpec` 을 권위에 등록해라 (`"INSERTED"`\|`"ALREADY_RECORDED"`, 러너가 lease 를 쥐고 있으면 `RuntimeError`) |
 | `record_capsule(runtime_db, capsule_json, *, recorded_at_ns)` | 이 `ReproCapsule` 을 등록된 trial 에 붙여라 (같은 반환·같은 lease 규약, 미등록 trial 은 거부) |
 | `symbol_resolve(root, market, symbols, *, provider, at_ns, venue=None)` | 이 provider 심볼들은 그 시각에 어느 종목인가 (입력 순서 리스트, 각 `{symbol, status(RESOLVED\|AMBIGUOUS\|UNKNOWN), instrument_id, candidates[], reason}`) — UNKNOWN·AMBIGUOUS 는 오류가 아니라 판정이고 발급은 하지 않는다 |
+| `symbol_listing_states(root, market, queries, *, provider, known_at_ns)` | 이 `(심볼, 시각)` 들은 `known_at_ns` 에 알려진 원장으로 상장 중인가·닫혔는가 (입력 순서 리스트, 각 `{symbol, at_ns, state(OPEN\|CLOSED\|CONTINUED\|ENDED_UNSTATED\|AMBIGUOUS\|UNKNOWN), instrument_id, venue, valid_from_ns, valid_to_ns, evidence{kind, source_id, source_revision, available_at_ns …}, successors[], candidates[], reason}`) — `CLOSED`·`CONTINUED` 만 원장이 닫힘을 말한 것, 사건은 `available_at`·`ingested_at` ≤ `known_at` 일 때만 센다(T4.6, 분봉 수집의 닫힌 종목) |
 
 - `bars_schema_json(tf, *, schema_version=None)` 기본값 = `bars.v1`(14 열). `"bars.v2"` 를 주면 v1 +
   `ingested_at_ns`(Int64 NOT NULL) 15 열이다 — 두 판본은 공존하고 파티션은 커밋된 판본을 유지한다.
