@@ -39,6 +39,9 @@ pub fn from_rows(request: &Request, rows: &[crate::consensus::ConsensusRow]) -> 
     let known: Vec<_> = as_of(rows, request.cutoff_ns)
         .into_iter()
         .filter(|r| r.kind == Kind::Recommendation && r.source_id == finnhub_recommendation::SOURCE)
+        // The monthly trend rows `parse_recommendation_trends` reads (`period_kind` is part of a
+        // row's identity since f09cb557e; Finnhub's are all `MONTH`).
+        .filter(|r| r.period_kind.as_deref() == Some("MONTH"))
         .collect();
     let Some(observed) = known.iter().map(|r| r.observed_on).max() else {
         return Err(Fail::Unavailable(

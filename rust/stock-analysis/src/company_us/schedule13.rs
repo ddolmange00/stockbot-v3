@@ -373,6 +373,11 @@ mod tests {
             row.previous_accession, None,
             "an empty element states nothing"
         );
+        // The Python's `to_major_holder().to_dict()` of the same XML.
+        assert_eq!(
+            crate::company_us::compact_sorted(&row.to_py()),
+            r#"{"contract_pct":null,"contract_shares":null,"cusip":"037833100","event_date":"2026-09-30","filed_date":"2026-10-05","holding_pct":5.2,"holding_pct_change":null,"issuer_cik":320193,"previous_accession":null,"reason":null,"receipt_no":"0000102909-26-000001","report_type":"SCHEDULE 13G","reporter":"VANGUARD GROUP INC","rule":null,"security_title":"Common Stock","shared_dispositive_power":null,"shared_voting_power":null,"shares":null,"shares_change":null,"sole_dispositive_power":null,"sole_voting_power":1000.0}"#
+        );
         assert!(parse("<ownershipDocument/>", "a", "2026-10-05", "SCHEDULE 13G").is_none());
         assert!(parse("<edgarSubmission><x>1</x></edgarSubmission>", "a", "d", "f").is_none());
     }

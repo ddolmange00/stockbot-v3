@@ -321,7 +321,7 @@ mod tests {
             primary_document: "primary_doc.xml".into(),
             items: Vec::new(),
             archive_url:
-                "https://www.sec.gov/Archives/edgar/data/1/000123456726000001/primary_doc.xml"
+                "https://www.sec.gov/Archives/edgar/data/1234567/000123456726000001/primary_doc.xml"
                     .into(),
         }
     }
@@ -357,6 +357,15 @@ mod tests {
         assert!(text.contains(r#""key":"units_to_be_sold","label":"매각 예정 수량","unit":"shares","value":1000.0"#), "{text}");
         assert!(text.contains(r#""key":"aggregate_market_value","label":"예정 시장가치","unit":"USD","value":"12.5.3""#), "{text}");
         assert!(text.contains(r#""key":"rule_10b5_1""#), "{text}");
+        // The Python's record of the same filing and document (`build_equity_supply_component`).
+        assert_eq!(
+            text,
+            r#"{"kind":"FORM_144_PROPOSED_SALE","metrics":[{"key":"form","label":"양식","value":"144"},{"key":"accepted_at","label":"SEC 접수","value":"2026-10-01T20:01:02+00:00"},{"key":"units_to_be_sold","label":"매각 예정 수량","unit":"shares","value":1000.0},{"key":"aggregate_market_value","label":"예정 시장가치","unit":"USD","value":"12.5.3"},{"key":"approx_sale_date","label":"예정 매각일","value":"10/02/2026"},{"key":"plan_adoption_date","label":"10b5-1 채택일","value":"05/01/2026"},{"key":"rule_10b5_1","label":"10b5-1 계획 표식","value":"present"}],"note":"제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다.","period":"2026-10-01","record_id":"supply:0001234567-26-000001","source_url":"https://www.sec.gov/Archives/edgar/data/1234567/000123456726000001/primary_doc.xml","title":"144 · 2026-10-01"}"#
+        );
+        assert_eq!(
+            revision("sec_supply_", "1234567|supply:0001234567-26-000001"),
+            "sec_supply_ca6b69ee4037b219db0a7ce1"
+        );
         let (_, atm) = record_of(&filing("424B5"), Some("<p>an At-The-Market  offering</p>"));
         assert!(crate::company_us::compact_sorted(&atm).contains(r#""kind":"ATM_OFFERING""#));
         let request = Request::new("ACME", 1_792_048_863_123_456_000);

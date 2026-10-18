@@ -26,6 +26,7 @@ pub mod business;
 pub mod capital_quality;
 pub mod companyfacts;
 pub mod consensus;
+pub mod disclosures;
 pub mod earnings;
 pub mod equity_supply;
 pub mod fundamentals;
@@ -728,13 +729,21 @@ pub fn assemble_with(
         "governance",
         governance::SOURCE,
     );
-    let unassembled = |section: &'static str| Evidence::unsupported(section, NOT_ASSEMBLED);
+    // The filer's 8-K / 10-Q / 10-K / 20-F / 6-K / DEF 14A of sec_filings + their documents.
+    let (disclosures_evidence, disclosures_payload) = settle(
+        match &cik_fail {
+            None => disclosures::load(lakes, request, cik, &identity_payload),
+            Some(fail) => Err(fail.clone()),
+        },
+        "disclosures",
+        disclosures::SOURCE,
+    );
     let draft = Draft {
         sections: vec![
             identity_evidence,
             business_evidence,
             funds.evidence,
-            unassembled("disclosures"),
+            disclosures_evidence,
             prices.price_evidence,
             news_evidence,
             Evidence::unsupported("ownership", NO_SUPPLY),
@@ -756,7 +765,11 @@ pub fn assemble_with(
             .map(<[PyValue]>::to_vec)
             .unwrap_or_default(),
         financial_periods: funds.periods,
-        disclosures: Vec::new(),
+        disclosures: disclosures_payload
+            .as_ref()
+            .and_then(PyValue::as_list)
+            .map(<[PyValue]>::to_vec)
+            .unwrap_or_default(),
         market_snapshot: prices.market_snapshot,
         supply_snapshot: None,
         short_interest: short_payload,
