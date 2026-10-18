@@ -45,7 +45,7 @@
 //! | `dart_filings` | `dart_filings.v1` | row key (filings and reads merged per run; a filing keeps its first receipt) | `market=KR/month=<YYYY-MM>` (the receipt day's) |
 //! | `sec_filings` | `sec_filings.v1` | CIK · accession (listings merged per run; a filing keeps its first sighting) | `market=US/bucket=<NN>` (CIK mod 64) |
 //! | `sec_filers` | `sec_filers.v1` | CIK · read instant (one row per submissions read, never replaced) | `market=US/bucket=<NN>` (CIK mod 64, as `sec_filings`) |
-//! | `sec_documents` | `sec_documents.v1` | CIK · accession · document (appended once — a filing's files never change) | `market=US/bucket=<NNNN>` (CIK mod 1,024: one filer's documents together) |
+//! | `sec_documents` | `sec_documents.v1` | CIK · accession · document (appended once — a filing's files never change) | `market=US/bucket=<NNNN>/year=<YYYY>` (CIK mod 1,024 · the filing year: one filer's documents of a year together) |
 //! | `sec_schedule13` | `sec_schedule13.v1` | CIK · accession (one row per structured Schedule 13D/G as parsed; a parser revision replaces it) | `market=US/bucket=<NN>` (CIK mod 64, as `sec_filings`) |
 
 use arrow::datatypes::{DataType, Field, Schema};
@@ -1306,8 +1306,9 @@ pub fn sec_filers_schema_v1() -> Schema {
 /// `sec_documents.v1` — one file of a US filer's SEC filing as the archive
 /// (`www.sec.gov/Archives/edgar/data/<cik>/<accession>/<document>`) served it
 /// (`stock-filings sec-documents`, `stock_analysis::sec_documents`): partition
-/// `market=US/bucket=<NNNN>` (CIK mod 1,024 — a company analysis reads one filer's documents from
-/// one partition), rows ordered by CIK, accession, document.
+/// `market=US/bucket=<NNNN>/year=<YYYY>` (CIK mod 1,024 and the filing day's year — the store only
+/// grows, so a write rewrites one year of one filer, and a company analysis reads the few
+/// partitions its filer's latest filings span), rows ordered by CIK, accession, document.
 ///
 /// * `cik` the filer whose list (`sec_filings.v1`) names the filing (a Schedule 13D/G is listed
 ///   under its filer and its subject — kept under each filer in scope), `accession`, `document` the

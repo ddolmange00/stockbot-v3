@@ -113,7 +113,8 @@ fn names_urls_and_the_exhibit_forms() {
     );
     assert!(reads_exhibits("8-K") && reads_exhibits("8-K/A") && reads_exhibits("6-K/A"));
     assert!(!reads_exhibits("10-Q") && !reads_exhibits("DEF 14A"));
-    assert_eq!(partition(320_193), "market=US/bucket=0193");
+    assert_eq!(partition(320_193, 2026), "market=US/bucket=0193/year=2026");
+    assert_eq!(year_of(d("2025-12-31")), 2025);
     assert_eq!(bucket_of(1_024), 0);
 }
 
@@ -344,6 +345,15 @@ fn rows_append_once_and_a_filing_names_what_it_lacks() {
     assert_eq!((again.added, again.unchanged), (0, 3));
     let held = read_filer(&lake.0, cik).expect("read");
     assert_eq!(held.len(), 3);
+    assert_eq!(
+        read_filer_years(&lake.0, cik, [2026, 2026]).expect("2026"),
+        held
+    );
+    assert!(
+        read_filer_years(&lake.0, cik, [2025])
+            .expect("2025")
+            .is_empty()
+    );
     assert!(
         read_filer(&lake.0, cik + 1024)
             .expect("same bucket")

@@ -303,8 +303,8 @@ async fn read_one(
     }
     let wanted = select(listed, cik, read_at);
     run.filings += wanted.len();
-    // The filer's partition, read only when a kept XML must be parsed again.
-    let mut held: Option<Vec<SecDocument>> = None;
+    // The filer's documents of a year, read only when a kept XML of that year must be parsed again.
+    let mut held: BTreeMap<i32, Vec<SecDocument>> = BTreeMap::new();
     for (filing, sets) in &wanted {
         let accession = filing.accession.as_str();
         let primary =
@@ -445,13 +445,13 @@ async fn read_one(
             let document = match fetched_primary {
                 Some(doc) => Some(doc),
                 None => {
-                    if held.is_none() {
-                        held = Some(
-                            documents::read_filer(lake, cik)
-                                .map_err(|e| format!("sec_documents {cik}: {e}"))?,
-                        );
+                    let year = documents::year_of(filing.filing_date);
+                    if !held.contains_key(&year) {
+                        let docs = documents::read_filer_years(lake, cik, [year])
+                            .map_err(|e| format!("sec_documents {cik} {year}: {e}"))?;
+                        held.insert(year, docs);
                     }
-                    held.as_ref().and_then(|docs| {
+                    held.get(&year).and_then(|docs| {
                         docs.iter()
                             .find(|d| {
                                 d.accession == accession

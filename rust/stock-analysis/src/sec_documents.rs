@@ -23,9 +23,10 @@
 //!   Python reader of these files parsed (`decode("utf-8", "replace")`); `source_sha256` = the
 //!   bytes' sha256 (the inline-XBRL evidence's document hash, taken before the decode).
 //! * Rows: one per file, appended once ([`put`] — `docstore::append`, key CIK · accession ·
-//!   document; a filing's files never change); a filer's documents in one partition
-//!   `market=US/bucket=<NNNN>` ([`partition`]: CIK mod [`BUCKETS`]) — the analysis of a filer reads
-//!   one partition ([`read_filer`]).
+//!   document; a filing's files never change); a filer's documents of one filing year in one
+//!   partition `market=US/bucket=<NNNN>/year=<YYYY>` ([`partition`]: CIK mod [`BUCKETS`], the
+//!   filing day's year) — a store that only grows rewrites one year of one filer per write, and the
+//!   analysis of a filer reads the years its latest filings span ([`read_filer_years`]).
 //! * Point in time: a file is public from its filing's acceptance (`available_at_ns`); a reader at
 //!   a cutoff takes the filings accepted by it ([`filings_as_of`]). A file fetched after the cutoff
 //!   is still the file that was public then (immutable), so the fetch instant is not a filter.
@@ -293,9 +294,20 @@ pub fn bucket_of(cik: i64) -> u32 {
     u32::try_from(cik.rem_euclid(i64::from(BUCKETS))).unwrap_or(0)
 }
 
-/// `market=US/bucket=<NNNN>` of a filer.
-pub fn partition(cik: i64) -> String {
+/// `market=US/bucket=<NNNN>` — a filer's partitions are the years below it.
+pub fn filer_prefix(cik: i64) -> String {
     format!("market={MARKET}/bucket={:04}", bucket_of(cik))
+}
+
+/// The year of a filing day (Date32).
+pub fn year_of(filing_date: i32) -> i32 {
+    use chrono::Datelike;
+    crate::time::date_of(filing_date).map_or(1970, |day| day.year())
+}
+
+/// `market=US/bucket=<NNNN>/year=<YYYY>` of a filer's filings of one year.
+pub fn partition(cik: i64, year: i32) -> String {
+    format!("{}/year={year:04}", filer_prefix(cik))
 }
 
 /// The primary document's file name of a stated `primaryDocument`: its last segment (module doc).
@@ -744,7 +756,10 @@ pub fn put(lake: &Path, rows: Vec<SecDocument>, now_ns: i64) -> Result<PutReport
                 "sec_documents: a row without accession or document",
             ));
         }
-        grouped.entry(partition(row.cik)).or_default().push(row);
+        grouped
+            .entry(partition(row.cik, year_of(row.filing_date)))
+            .or_default()
+            .push(row);
     }
     let mut report = PutReport::default();
     for (partition, rows) in grouped {
@@ -756,14 +771,38 @@ pub fn put(lake: &Path, rows: Vec<SecDocument>, now_ns: i64) -> Result<PutReport
     Ok(report)
 }
 
-/// Every document of `cik` (its partition read once; empty when nothing is committed).
+/// The documents of `cik` filed in `years` (each year's partition read once; a year with nothing
+/// committed is empty).
 ///
 /// # Errors
 ///
-/// The partition cannot be read or did not verify.
+/// A partition that cannot be read or did not verify.
+pub fn read_filer_years(
+    lake: &Path,
+    cik: i64,
+    years: impl IntoIterator<Item = i32>,
+) -> Result<Vec<SecDocument>> {
+    let years: std::collections::BTreeSet<i32> = years.into_iter().collect();
+    let mut out = Vec::new();
+    for year in years {
+        let (_, rows) = docstore::read::<SecDocument>(lake, &SPEC, &partition(cik, year))?;
+        out.extend(rows.into_iter().filter(|row| row.cik == cik));
+    }
+    Ok(out)
+}
+
+/// Every document of `cik` (every year partition of its bucket read once).
+///
+/// # Errors
+///
+/// A partition that cannot be read or did not verify.
 pub fn read_filer(lake: &Path, cik: i64) -> Result<Vec<SecDocument>> {
-    let (_, rows) = docstore::read::<SecDocument>(lake, &SPEC, &partition(cik))?;
-    Ok(rows.into_iter().filter(|row| row.cik == cik).collect())
+    let mut out = Vec::new();
+    for partition in docstore::child_partitions(lake, &SPEC, &filer_prefix(cik))? {
+        let (_, rows) = docstore::read::<SecDocument>(lake, &SPEC, &partition)?;
+        out.extend(rows.into_iter().filter(|row| row.cik == cik));
+    }
+    Ok(out)
 }
 
 /// A file a filing should have that the dataset lacks.
@@ -952,8 +991,9 @@ pub fn list_read(
 }
 
 /// The latest `limit` filings of `forms` of `cik` accepted by `cutoff_ns` ([`latest`]) with their
-/// files: `sec_filings.v1` and `sec_filers.v1` of the filer's bucket, its documents' partition and
-/// the fetcher's record, each read once. The disclosures: `forms` = [`DISCLOSURE_FORMS`], `limit`
+/// files: `sec_filings.v1` and `sec_filers.v1` of the filer's bucket, its documents' partitions of
+/// the years the filings span and the fetcher's record, each read once. The disclosures: `forms` =
+/// [`DISCLOSURE_FORMS`], `limit`
 /// = [`DISCLOSURE_LIST`] — the Python read the files of the first [`DISCLOSURE_DOCUMENTS`] only
 /// and listed the rest `NOT_REQUESTED` (a later filing's files may be held: the reader applies
 /// that rule, not the dataset).
@@ -973,11 +1013,7 @@ pub fn filings_as_of(
     let filers = sec_filings::read_filers(lake, bucket)?;
     let chosen = latest(&listed, cik, forms, cutoff_ns, limit);
     let list = list_read(&filers, cik, &chosen, limit, cutoff_ns);
-    let held = if chosen.is_empty() {
-        Vec::new()
-    } else {
-        read_filer(lake, cik)?
-    };
+    let held = read_filer_years(lake, cik, chosen.iter().map(|f| year_of(f.filing_date)))?;
     let record = read_records(lake, &[cik])?.remove(&cik);
     let filings = chosen
         .iter()
