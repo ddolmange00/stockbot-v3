@@ -10,12 +10,10 @@ use std::path::Path;
 use stock_stream::config::EnvFile;
 
 /// The only names this process reads from the producer env file.
-pub const PRODUCER_KEYS: [&str; 4] = [
-    "NAVER_CLIENT_ID",
-    "NAVER_CLIENT_SECRET",
-    "FINNHUB_API_KEY",
-    "FRED_API_KEY",
-];
+///
+/// `FRED_API_KEY` is not one (2026-10-18): the FRED API terms forbid storing what it serves, and
+/// the US brief no longer calls it (`us_market_brief`, module doc).
+pub const PRODUCER_KEYS: [&str; 3] = ["NAVER_CLIENT_ID", "NAVER_CLIENT_SECRET", "FINNHUB_API_KEY"];
 
 /// The producer keys of one run (a blank value is no key, as `settings.get(...) or None`).
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -92,7 +90,7 @@ mod tests {
     /// Only the four names are held: a file that also carries trading and account names yields
     /// the producer keys, and no other value appears in the keys, their `Debug` or a lookup.
     #[test]
-    fn only_the_four_producer_names_are_read() {
+    fn only_the_three_producer_names_are_read() {
         let dir = std::env::temp_dir().join(format!(
             "stock-host-producer-keys-{}-{}",
             std::process::id(),
@@ -107,6 +105,7 @@ mod tests {
             "# producer\nKIS_APP_KEY=trading-app-key-value\nKIS_ACCOUNT_NO=12345678-01\n\
              NAVER_CLIENT_ID=naver-id-value\nNAVER_CLIENT_SECRET='naver secret value'\n\
              export DART_API_KEY=dart-key-value # comment\nFINNHUB_API_KEY=\n\
+             FRED_API_KEY=fred-key-value\n\
              KIS_APP_SECRET=\"trading-secret-value\"\nthis line is not a pair\n",
         )
         .expect("env file");
@@ -119,7 +118,11 @@ mod tests {
             "kr_earnings reads the lake: DART is no producer key of this process"
         );
         assert_eq!(keys.get("FINNHUB_API_KEY"), None, "blank = no key");
-        assert_eq!(keys.get("FRED_API_KEY"), None);
+        assert_eq!(
+            keys.get("FRED_API_KEY"),
+            None,
+            "the US brief no longer calls FRED: its key is never held"
+        );
         assert_eq!(
             keys.get("KIS_APP_KEY"),
             None,
@@ -138,6 +141,7 @@ mod tests {
             "naver-id-value",
             "naver secret value",
             "dart-key-value",
+            "fred-key-value",
         ] {
             assert!(!shown.contains(secret), "{secret} leaked into {shown}");
         }
