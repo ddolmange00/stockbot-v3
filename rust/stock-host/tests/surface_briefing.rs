@@ -498,20 +498,9 @@ fn briefing_header_and_the_session_summary_date_rule() {
     assert_eq!(data["gap_forecast"]["state"]["as_of_basis"], "SECTION");
     assert_eq!(data["reports"]["state"]["as_of_basis"], "EXPORT_CUTOFF");
     let external = &data["external"];
-    assert_eq!(
-        external["tokenized_markets"]["kr_underlying"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(
-        external["tokenized_markets"]["backed_spot"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    // No tokenized-markets block since the Bybit reads went (2026-10-18), though the legacy
+    // export still carries the section.
+    assert!(external.get("tokenized_markets").is_none());
     assert!(
         external["position_consensus"]["rows"][0]
             .get("top_positions")
@@ -1339,28 +1328,12 @@ fn a_ledger_directory_that_cannot_be_listed_is_not_zero_fills() {
 fn passed_through_rows_have_utc_times_and_a_market() {
     let repo = LegacyRepo::full("s1-passthrough");
     repo.edit_snapshot(|document| {
-        let rows = document["tokenized_markets"]["rows"]
-            .as_array_mut()
-            .unwrap();
-        let row = rows
-            .iter_mut()
-            .find(|row| row["underlying_market"] == "KR")
-            .unwrap();
-        row["fetched_at_utc"] = json!("2026-09-23T01:00:00");
         let sector = &mut document["sector_flow"]["sectors"][0];
         sector["as_of"] = json!("2026-09-22T16:10:00+09:00");
         sector["updated_at"] = json!("2026-09-22T16:10:00");
         sector["closed_at"] = json!("2026-09-22");
     });
     let built = build(&imported_at(&repo, now_a()), now_a());
-    let tokenized = &built.briefing.data["external"]["tokenized_markets"];
-    let row = &tokenized["kr_underlying"][0];
-    assert_eq!(row["fetched_at_utc"], Value::Null);
-    assert!(reason(row).contains("fetched_at_utc 시간대 없음(2026-09-23T01:00:00)"));
-    assert_eq!(
-        tokenized["backed_spot"][0]["fetched_at_utc"],
-        "2026-09-23T02:58:30.000000Z"
-    );
     let flow = &built.sector_flow.data;
     let sector = &flow["sector_flows"]["sectors"][0];
     assert_eq!(sector["as_of"], "2026-09-22T07:10:00.000000Z");

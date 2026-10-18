@@ -334,12 +334,127 @@ const KR_MACRO_KIND_LABELS: [(&str, &str); 3] = [
     ("INDUSTRIAL_ACTIVITY", "산업활동동향"),
 ];
 const KR_MACRO_ATTRIBUTION: &str = "국가데이터처(mods.go.kr) 보도계획";
+/// The Bank of Korea meeting dates' cache below the state directory (`bok_mpc_schedule`: the
+/// hand-declared table `config/bok_mpc_meetings.v1.json` copied by the desk job — BOK's
+/// copyright notice asks approval for any automated use, so dates are entered by hand).
+pub const BOK_MPC_FILE: &str = "bok_mpc_schedule.json";
+const BOK_MPC_SCHEMA: &str = "bok_mpc_schedule.v1";
+const BOK_MPC_LABEL: &str = "금융통화위원회 통화정책방향 결정회의";
 const KR_MACRO_DAYS: i64 = 45;
 const KR_MACRO_LIMIT: usize = 12;
 
+/// The Bank of Korea meetings of the next [`KR_MACRO_DAYS`] days from [`BOK_MPC_FILE`] (dates
+/// only — the announcement states no time), and why there are none when the table cannot say.
+fn bok_mpc_upcoming(read: &JsonRead, now_us: i64) -> (Vec<(String, Value)>, Option<String>) {
+    let doc = match read {
+        JsonRead::Missing => {
+            return (
+                Vec::new(),
+                Some(
+                    "금통위 일정 캐시 없음 — 데스크 작업(bok_mpc_schedule)이 아직 표를 옮기지 않음"
+                        .to_owned(),
+                ),
+            );
+        }
+        JsonRead::Broken(why) => {
+            return (
+                Vec::new(),
+                Some(format!("금통위 일정 캐시를 읽을 수 없음 — {why}")),
+            );
+        }
+        JsonRead::Loaded(doc) => doc,
+    };
+    if doc.get("schema").and_then(Value::as_str) != Some(BOK_MPC_SCHEMA) {
+        return (
+            Vec::new(),
+            Some(format!("금통위 일정 캐시가 {BOK_MPC_SCHEMA} 가 아님")),
+        );
+    }
+    let start = kst_date_of(now_us);
+    let end = kst_date_of(now_us + KR_MACRO_DAYS * 86_400 * 1_000_000);
+    let rows: Vec<(String, Value)> = doc
+        .get("rows")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .filter_map(|row| {
+            let day = str_or_empty(row.get("scheduled_at_kst"));
+            (start.as_str() <= day.as_str() && day.as_str() <= end.as_str()).then(|| {
+                let mut out = Map::new();
+                out.insert("label".into(), json!(BOK_MPC_LABEL));
+                for key in [
+                    "event_id",
+                    "kind",
+                    "title",
+                    "scheduled_at_utc",
+                    "scheduled_at_utc_blank_reason",
+                    "scheduled_at_kst",
+                    "source_url",
+                    "attribution",
+                    "quality",
+                ] {
+                    out.insert(key.into(), get(row, key));
+                }
+                out.insert("data_period".into(), Value::Null);
+                // Sorted by the day's KST midnight in UTC (the 통계청 rows sort by their instant).
+                (format!("{day}T00:00:00+09:00"), Value::Object(out))
+            })
+        })
+        .collect();
+    let why = rows.is_empty().then(|| {
+        doc.get("blank_reason").and_then(Value::as_str).map_or_else(
+            || format!("향후 {KR_MACRO_DAYS}일 내 금통위 회의 없음"),
+            str::to_owned,
+        )
+    });
+    (rows, why)
+}
+
+/// The KST calendar date (`YYYY-MM-DD`) of `us` µs since the epoch.
+fn kst_date_of(us: i64) -> String {
+    chrono::DateTime::from_timestamp_micros(us)
+        .map(|at| {
+            at.with_timezone(&chrono::FixedOffset::east_opt(9 * 3600).expect("+09:00"))
+                .format("%Y-%m-%d")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
 /// `readers._read_kr_macro_calendar` → `kr_macro_calendar.load_kr_macro_upcoming(days=45,
-/// limit=12)` at `now_us`.
-pub fn kr_macro_calendar(read: &JsonRead, now_us: i64) -> Value {
+/// limit=12)` at `now_us`, with the Bank of Korea meeting dates of the same window
+/// ([`bok_mpc_upcoming`]) — a row carries its own `attribution` when it is not the 통계청's.
+pub fn kr_macro_calendar(read: &JsonRead, bok: &JsonRead, now_us: i64) -> Value {
+    let (bok_rows, bok_why) = bok_mpc_upcoming(bok, now_us);
+    let mut section = kr_statistics_calendar(read, now_us);
+    if let Some(map) = section.as_object_mut() {
+        let mut merged: Vec<(String, Value)> = map
+            .get("rows")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|row| (str_or_empty(row.get("scheduled_at_utc")), row.clone()))
+            .collect();
+        merged.extend(bok_rows);
+        merged.sort_by(|a, b| a.0.cmp(&b.0));
+        let rows: Vec<Value> = merged
+            .into_iter()
+            .take(KR_MACRO_LIMIT)
+            .map(|(_, row)| row)
+            .collect();
+        if !rows.is_empty() {
+            map.insert("status".into(), json!("OK"));
+            map.insert("blank_reason".into(), Value::Null);
+        }
+        map.insert("rows".into(), Value::Array(rows));
+        map.insert("bok_mpc_blank_reason".into(), json!(bok_why));
+    }
+    section
+}
+
+/// The 통계청 half of [`kr_macro_calendar`].
+fn kr_statistics_calendar(read: &JsonRead, now_us: i64) -> Value {
     let raw = match read {
         JsonRead::Missing => {
             return json!({
@@ -1018,5 +1133,85 @@ pub fn scan_freshness(created_at: Option<&Value>, now_us: i64) -> &'static str {
         "recent"
     } else {
         "stale"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bok(status: &str, blank: Value) -> JsonRead {
+        let row = |day: &str| {
+            json!({
+                "event_id": format!("KR:BOK:BOK_MPC:{day}"), "kind": "BOK_MPC",
+                "title": "금융통화위원회 통화정책방향 결정회의", "scheduled_at_kst": day,
+                "scheduled_at_utc": null,
+                "scheduled_at_utc_blank_reason": "한국은행 공지에 발표 시각 없음 — 날짜만(시각을 지어내지 않음)",
+                "source_url": "https://www.bok.or.kr/portal/singl/crncyPolicyDrcMtg/listYear.do?pYear=2026",
+                "attribution": "한국은행 금융통화위원회 회의 일정 공지(사람이 날짜만 옮긴 표)",
+                "quality": "DECLARED_SCHEDULE",
+            })
+        };
+        JsonRead::Loaded(json!({
+            "schema": "bok_mpc_schedule.v1", "status": status,
+            "rows": [row("2026-01-15"), row("2026-10-22"), row("2026-11-26")],
+            "blank_reason": blank,
+        }))
+    }
+
+    /// 2026-10-18 03:00 UTC (12:00 KST), µs.
+    const NOW_US: i64 = 1_792_292_400_000_000;
+
+    #[test]
+    fn the_bok_meeting_dates_join_the_kr_calendar_with_their_own_attribution() {
+        let section = kr_macro_calendar(&JsonRead::Missing, &bok("OK", Value::Null), NOW_US);
+        assert_eq!(section["status"], "OK");
+        let rows = section["rows"].as_array().expect("rows");
+        let days: Vec<&str> = rows
+            .iter()
+            .filter_map(|r| r["scheduled_at_kst"].as_str())
+            .collect();
+        assert_eq!(
+            days,
+            ["2026-10-22", "2026-11-26"],
+            "the past meeting and the window's end apply"
+        );
+        assert_eq!(rows[0]["label"], "금융통화위원회 통화정책방향 결정회의");
+        assert!(
+            rows[0]["attribution"]
+                .as_str()
+                .unwrap()
+                .starts_with("한국은행")
+        );
+        assert_eq!(rows[0]["scheduled_at_utc"], Value::Null);
+        assert_eq!(section["bok_mpc_blank_reason"], Value::Null);
+    }
+
+    #[test]
+    fn an_expired_table_or_a_missing_cache_says_why_there_is_no_meeting() {
+        let later = NOW_US + 40 * 86_400 * 1_000_000; // 2026-11-27, past the last meeting
+        let section = kr_macro_calendar(
+            &JsonRead::Missing,
+            &bok(
+                "TABLE_EXPIRED",
+                json!("금통위 일정 표 만료 — 사람이 표를 갱신해야 함"),
+            ),
+            later,
+        );
+        assert_eq!(section["rows"], json!([]));
+        assert!(
+            section["bok_mpc_blank_reason"]
+                .as_str()
+                .unwrap()
+                .contains("만료")
+        );
+        let missing = kr_macro_calendar(&JsonRead::Missing, &JsonRead::Missing, NOW_US);
+        assert!(
+            missing["bok_mpc_blank_reason"]
+                .as_str()
+                .unwrap()
+                .contains("캐시 없음")
+        );
+        assert_eq!(missing["status"], "EMPTY");
     }
 }

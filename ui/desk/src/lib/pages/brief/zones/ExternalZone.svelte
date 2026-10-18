@@ -1,10 +1,11 @@
 <script lang="ts">
   /**
-   * J 외부·야간 컨텍스트 — ui.briefing.v1 `external`(서버 `authority` = 연구 전용 → 이름 옆 관측 표지). 네 구획마다 상태 한 줄과 규모(행 수),
+   * J 외부·야간 컨텍스트 — ui.briefing.v1 `external`(서버 `authority` = 연구 전용 → 이름 옆 관측 표지). 세 구획마다 상태 한 줄과 규모(행 수),
    * 면책 원문은 제목 옆 작은 표지의 툴팁. 행은 구획마다 목적형 한 줄(2026-09-27 대표님 "원시값 덤프 제거"):
-   * 토큰화 주식 = 이름 · 원화 환산 가격 · 등락 · 원주 종가 대비 · 거래소 간 차, 토큰화 시장 = 이름 · 가격 · 24시간 등락,
+   * 토큰화 주식 = 이름 · 원화 환산 가격 · 등락 · 원주 종가 대비 · 거래소 간 차,
    * 외부 포지션 합의 = 이름 · 순 포지션 · 롱/숏 지갑 · 최근 순매매, 외부 컨텍스트 신호 = 이름 · 점수 · 판정 변화 · 품질.
    * 행의 원 키·값은 행 툴팁에만(숨기지 않음). 값은 생산자 값 그대로 — 만들지 않는다. 제품 AI 요약은 "AI 보조" 표기.
+   * 토큰화 시장 구획은 2026-10-18 에 내렸다 — 원천이 Bybit 뿐인데 약관 §6.3(k)가 자동 수집을 금지(원천 없는 항목은 화면에서 뺀다).
    */
   import { NO_REASON, reasonText } from '../../../blank';
   import { desk } from '../../../data/client.svelte';
@@ -20,7 +21,7 @@
   import Mark from '../../../widgets/state/Mark.svelte';
   import ObserveMark from '../../../widgets/state/ObserveMark.svelte';
   import { observeOnly } from '../../../widgets/state/observe';
-  import { direction, kstStamp, level, pct } from '../../../format';
+  import { direction, kstStamp, pct } from '../../../format';
   import Zone from '../Zone.svelte';
 
   let { folded, ontoggle }: { folded?: boolean; ontoggle?: () => void } = $props();
@@ -33,7 +34,6 @@
     return sourcesLine(
       [
         ['야간 상품', x.night_products.state],
-        ['토큰화 시장', x.tokenized_markets.state],
         ['외부 포지션 합의', x.position_consensus.state],
         ['외부 컨텍스트 신호', x.context_signals.state],
       ],
@@ -42,7 +42,7 @@
   });
 
   interface Part {
-    key: 'night' | 'tokenized' | 'consensus' | 'context';
+    key: 'night' | 'consensus' | 'context';
     title: string;
     state: SectionState;
     size: string;
@@ -94,16 +94,6 @@
         rows: night.tokenized,
       },
       {
-        key: 'tokenized',
-        title: '토큰화 시장',
-        state: x.tokenized_markets.state,
-        size: `국장 기초 ${x.tokenized_markets.kr_underlying.length} · 현물 연동 ${x.tokenized_markets.backed_spot.length}${
-          x.tokenized_markets.counts ? ` · 전체 ${x.tokenized_markets.counts.map(([k, v]) => `${say('source', k, k)} ${v}`).join(' · ')}` : ''
-        }`,
-        note: x.tokenized_markets.source,
-        rows: [...x.tokenized_markets.kr_underlying, ...x.tokenized_markets.backed_spot],
-      },
-      {
         key: 'consensus',
         title: '외부 포지션 합의',
         state: x.position_consensus.state,
@@ -143,13 +133,6 @@
         {#if close !== null}<span class="dim tnum">원주 종가 {Math.round(close).toLocaleString('ko-KR')}원{#if sv(r, 'close_date')} ({dayOf(sv(r, 'close_date'))}){/if}</span>{/if}
         {#if diff !== null}<span class="dim tnum">거래소 간 차 {pct(diff)}</span>{/if}
         <span class="dim">{say('source', sv(r, 'source_type'), sv(r, 'source_type') ?? '')}</span>
-      {:else if key === 'tokenized'}
-        {@const last = nv(r, 'last_price')}
-        {@const chg = nv(r, 'change_24h_pct')}
-        <span class="nm">{name}</span>
-        <b class="tnum">{last === null ? '—' : `${level(last)} ${sv(r, 'quote_coin') ?? ''}`}</b>
-        <span class="tnum dir-{direction(chg)}">24시간 {chg === null ? '—' : pct(chg)}</span>
-        <span class="dim">{say('source', sv(r, 'product_kind'), sv(r, 'product_kind') ?? '')}</span>
       {:else if key === 'consensus'}
         {@const net = nv(r, 'net_notional_usd')}
         {@const recent = nv(r, 'recent_net_trade_usd')}
@@ -169,10 +152,10 @@
       {/if}
     {/snippet}
     <TopicBody state={topic} topic="briefing">
-      {#snippet skeleton()}<div class="jbody"><SkKeyValues labels={['토큰화 주식', '토큰화 시장', '외부 포지션 합의', '외부 컨텍스트 신호', 'AI 보조']} /></div>{/snippet}
+      {#snippet skeleton()}<div class="jbody"><SkKeyValues labels={['토큰화 주식', '외부 포지션 합의', '외부 컨텍스트 신호', 'AI 보조']} /></div>{/snippet}
       {#snippet children(env)}
         {@const x = env.data.external}
-        <!-- 골격과 값이 같은 칸 높이(다섯 줄) — 펼치기(누름)만 칸을 늘린다. -->
+        <!-- 골격과 값이 같은 칸 높이(네 줄) — 펼치기(누름)만 칸을 늘린다. -->
         <div class="jbody">
           <ul class="parts">
             {#each parts(x) as p (p.key)}
@@ -200,7 +183,7 @@
               </li>
             {/each}
           </ul>
-          <!-- 제품 AI 요약 줄은 늘 한 줄(골격의 다섯째 줄) — 값이 오거나 비어도 칸 높이가 같다. -->
+          <!-- 제품 AI 요약 줄은 늘 한 줄(골격의 넷째 줄) — 값이 오거나 비어도 칸 높이가 같다. -->
           {#if x.products_ai.external_products_summary}
             <p class="ai-line"><span class="ai">AI 보조</span><span class="t1">{x.products_ai.external_products_summary}</span></p>
           {:else}
@@ -220,9 +203,9 @@
     min-width: 0;
   }
 
-  /* 골격(이름·값 5줄)과 값(구획 4줄 + AI 줄)이 같은 최소 높이 — 두 모양 중 큰 쪽(구획 줄 = 26px + 경계 1px). */
+  /* 골격(이름·값 4줄)과 값(구획 3줄 + AI 줄)이 같은 최소 높이 — 두 모양 중 큰 쪽(구획 줄 = 26px + 경계 1px). */
   .jbody {
-    min-height: calc(var(--kv-row-h) * 5 + 4px);
+    min-height: calc(var(--kv-row-h) * 4 + 3px);
     min-width: 0;
   }
 

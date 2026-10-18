@@ -416,6 +416,7 @@ use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Money, Price, RoundMode};
 use stock_domain::quality::Quality;
+use stock_features::disclosure_readings::AdverseDays;
 use stock_lake::regular_session_values::{
     RegularSessionDay, RegularSessionValueBook, krx_after_market_first_session,
 };
@@ -977,6 +978,9 @@ pub struct Derivation {
     /// Per market code, why no disclosure reaches the anchored VWAP there
     /// ([`Derivation::set_event_source`]); absent = fed.
     event_unfed: BTreeMap<&'static str, String>,
+    /// Per instrument, F4's adverse filings ([`Derivation::set_adverse_days`], FLOW-1018 §1-5);
+    /// absent = none stated (F4 `EVENTS_UNSTATED`).
+    adverse: BTreeMap<String, AdverseDays>,
     /// Per instrument and session, its newest 20 known past sessions' cumulative regular
     /// profiles, or why none (`<code>:<why>`) ([`Derivation::set_tod_profiles`]).
     tod_profiles:
@@ -1242,7 +1246,7 @@ struct Daily {
     /// (`RegularSessionValueBook::stamp`; 0 off KR or without setups), and the
     /// stored session profiles knowable at the view
     /// (`VolumeProfileBook::stamp`; 0 without a confluence route).
-    key: (u64, u64, u64, u64, u64, u64),
+    key: (u64, u64, u64, u64, u64, u64, u64),
     provenance: BarProvenance,
     /// D1 and prior-W1 identities that produced the cached levels.
     zone_inputs: [u8; 32],
@@ -1491,6 +1495,7 @@ impl Derivation {
             vp_error: None,
             event_anchors: BTreeMap::new(),
             event_unfed: BTreeMap::new(),
+            adverse: BTreeMap::new(),
             tod_profiles: BTreeMap::new(),
         })
     }
@@ -1551,6 +1556,18 @@ impl Derivation {
         } else {
             self.event_anchors
                 .insert(instrument.to_owned(), available_at_ns);
+        }
+    }
+
+    /// FLOW-1018 §1-5: `instrument`'s adverse filings the setups judge reads for F4
+    /// (`stock_features::disclosure_readings::adverse_reduce_days`, the runner's, over the
+    /// disclosure source the gate reads). The same again is nothing; another re-derives the
+    /// instrument's day.
+    pub fn set_adverse_days(&mut self, instrument: &str, days: AdverseDays) {
+        if days == AdverseDays::default() {
+            self.adverse.remove(instrument);
+        } else {
+            self.adverse.insert(instrument.to_owned(), days);
         }
     }
 
@@ -2279,6 +2296,11 @@ impl Derivation {
             } else {
                 0
             },
+            if self.route(market, SETUPS).is_some() {
+                adverse_stamp(self.adverse.get(instrument))
+            } else {
+                0
+            },
         );
         if state.daily.as_ref().is_some_and(|daily| daily.key == key)
             || provenance.ingested_at_ns > view.decision_at_ns
@@ -2503,7 +2525,7 @@ impl Derivation {
             };
             let datum = match &unjudged {
                 Some(why) => setups_unjudged(window, market, why)?,
-                None => setups_datum(window, calendar)?,
+                None => setups_datum(window, calendar, self.adverse.get(instrument))?,
             };
             let available = read.available(read_stored, from, inputs.available_at_ns);
             let available = kernel
@@ -3950,6 +3972,20 @@ fn anchored_vwap_evidence(
 
 /// What a disclosure list says at `now_ns` for the daily key: the count
 /// knowable then, mixed with the latest knowable instant.
+/// The daily key's part of F4's adverse filings ([`Derivation::set_adverse_days`]): another list
+/// or coverage re-derives the day.
+fn adverse_stamp(adverse: Option<&AdverseDays>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let Some(adverse) = adverse else {
+        return 0;
+    };
+    // The std hasher's keys are fixed: one list, one stamp, in every run.
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    adverse.days.hash(&mut hasher);
+    adverse.since.hash(&mut hasher);
+    hasher.finish()
+}
+
 fn event_stamp(anchors: Option<&Vec<i64>>, now_ns: i64) -> u64 {
     let Some(anchors) = anchors else {
         return 0;
@@ -4847,8 +4883,14 @@ fn setups_money_floor(market: MarketId) -> Option<f64> {
 /// `setups_judged`, `setups_as_of` and, for every candidate-shaped pair of
 /// `setups::scan` over the window — the consumer boundary of the published
 /// setup facts, `SetupFired::candidate_shaped` (`READY`, within the timing's
-/// reach, not observe-only) — its lines, its detection instant and its flags.
-fn setups_datum(window: &[Bar], calendar: &dyn MarketCalendar) -> Result<Datum> {
+/// reach, not observe-only) — its lines, its detection instant and its flags. F4 reads the
+/// instrument's `adverse` filings (FLOW-1018 §1-5, `stock_analysis::scan_setups::f4_context` —
+/// the lake's one reading); its quality gate is not stated yet (the first filter's, T1.1).
+fn setups_datum(
+    window: &[Bar],
+    calendar: &dyn MarketCalendar,
+    adverse: Option<&AdverseDays>,
+) -> Result<Datum> {
     let market = calendar.market();
     let judged = setups_day(window, market)?;
     let days: Vec<i32> = window
@@ -4861,7 +4903,13 @@ fn setups_datum(window: &[Bar], calendar: &dyn MarketCalendar) -> Result<Datum> 
     let mut datum = Datum::default()
         .flag(SETUPS_JUDGED, true)
         .value(SETUPS_AS_OF, fixed(yyyymmdd(judged), 0)?);
-    for hit in setups::scan(window, &days, setups_money_floor(market)) {
+    let context = stock_analysis::scan_setups::f4_context(
+        adverse.map(|adverse| adverse.days.as_slice()),
+        adverse.and_then(|adverse| adverse.since),
+        None,
+        &days,
+    );
+    for hit in setups::scan_in(window, &days, setups_money_floor(market), &context) {
         let fired = SetupFired {
             setup: hit.setup,
             timing: hit.timing,

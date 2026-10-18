@@ -19,7 +19,7 @@
 //! | `sector_flow` | `data/observe/sector_flow_snapshot_KR.json` (`sector_flow.v1`, live producer `scripts/ops/data_jobs/sector_flow.py`), judged against `briefing_session.session_date` ([`files::sector_flow`]) |
 //! | `market_briefs` | the brief store index (`reports`, body-checked) + the `kr_calendar` observation |
 //! | `system` | `kill_switch.json`, `entry_pause.json` + the `job_facts` observation (dated by its `fetched_at_utc` only, [`OWN_TIME_ONLY`]) |
-//! | `kr_index_live`, `kr_night_live`, `fx_live`, `tokenized_markets`, `external_position_consensus` | their observation (the collected axis value) |
+//! | `kr_index_live`, `kr_night_live`, `fx_live`, `external_position_consensus` | their observation (the collected axis value) |
 //! | `producer_roots`, `section_health` | the job's resolved roots and every published section |
 //!
 //! [`holdings`] is the one projection here that is not a desk section: the runner's own holdings
@@ -73,7 +73,11 @@ type CacheSection = (
 pub const DEFAULT_SOURCE: &str = "stock_host::legacy_import::desk_projection";
 
 /// The sections this module projects.
-pub const PROJECTED: [&str; 20] = [
+///
+/// `tokenized_markets` left with the Bybit reads (2026-10-18, Bybit's terms of service §6.3(k)
+/// bar automated retrieval; `desk_collect` module doc): Bybit was its only source, so the desk
+/// has no such section, and a stored observation of that name is no longer read.
+pub const PROJECTED: [&str; 19] = [
     "system",
     "producer_roots",
     "market_briefs",
@@ -88,7 +92,6 @@ pub const PROJECTED: [&str; 20] = [
     "kr_index_live",
     "kr_night_live",
     "fx_live",
-    "tokenized_markets",
     "external_position_consensus",
     "kr_earnings",
     "kr_macro_calendar",
@@ -153,7 +156,7 @@ pub const UNENVELOPED: [&str; 2] = ["producer_roots", "section_health"];
 pub const OWN_TIME_ONLY: [&str; 1] = ["system"];
 
 /// The export's `_SURFACE_SECTION_KEYS` order (`section_health`).
-const HEALTH_ORDER: [&str; 26] = [
+const HEALTH_ORDER: [&str; 25] = [
     "system",
     "positions",
     "auto",
@@ -174,7 +177,6 @@ const HEALTH_ORDER: [&str; 26] = [
     "kr_night_live",
     "watchlist_disclosures",
     "external_context_features",
-    "tokenized_markets",
     "external_position_consensus",
     "benchmark_race",
     "kr_earnings",
@@ -417,11 +419,6 @@ impl Projector {
             observed("fx_live").unwrap_or_else(|| fx_blank(NO_NETWORK, "NOT_REQUESTED")),
         );
         out.insert(
-            "tokenized_markets".into(),
-            observed("tokenized_markets")
-                .unwrap_or_else(|| tokenized_blank(NO_NETWORK, "NOT_REQUESTED")),
-        );
-        out.insert(
             "external_position_consensus".into(),
             observed("external_position_consensus")
                 .unwrap_or_else(|| stock_whale_blank(NO_NETWORK, "NOT_REQUESTED")),
@@ -452,7 +449,7 @@ impl Projector {
 
         // ── one cache each ──
         let minute = now_us.div_euclid(MINUTE_US);
-        let caches: [CacheSection; 5] = [
+        let caches: [CacheSection; 4] = [
             (
                 "kr_market_news",
                 crate::desk_collect::kr_market_news::KR_MARKET_NEWS_FILE,
@@ -471,13 +468,6 @@ impl Projector {
                 |read, _| files::kr_earnings(read),
                 false,
             ),
-            // The 45-day window moves with the clock.
-            (
-                "kr_macro_calendar",
-                "kr_macro_calendar.json",
-                files::kr_macro_calendar,
-                true,
-            ),
             (
                 "open_gap_forecast",
                 crate::desk_collect::market_data::OPEN_GAP_FORECAST_FILE,
@@ -491,6 +481,16 @@ impl Projector {
             if self.due(name, key) {
                 out.insert(name.to_string(), project(&read, now_us));
             }
+        }
+        // The KR calendar reads two caches (the 통계청 plan and the Bank of Korea meeting dates);
+        // its 45-day window moves with the clock.
+        let (kr_meta, kr_read) = self.read(state_dir, "kr_macro_calendar.json");
+        let (bok_meta, bok_read) = self.read(state_dir, files::BOK_MPC_FILE);
+        if self.due("kr_macro_calendar", key_of(&(kr_meta, bok_meta, minute))) {
+            out.insert(
+                "kr_macro_calendar".into(),
+                files::kr_macro_calendar(&kr_read, &bok_read, now_us),
+            );
         }
 
         // ── the two stores ──
@@ -591,16 +591,6 @@ fn listing(dir: &Path) -> Vec<(String, Option<FileMeta>)> {
 fn not_requested(reason: &str) -> Value {
     json!({"status": "NOT_REQUESTED", "rows": [], "fetched_at_utc": null, "source": null,
            "blank_reason": reason})
-}
-
-/// `live_axes._tokenized_markets_blank(reason, status=...)`.
-fn tokenized_blank(reason: &str, status: &str) -> Value {
-    json!({
-        "schema": "tokenized_markets.v1", "status": status, "as_of": null,
-        "source": "Bybit public market API", "rows": [],
-        "counts": {"BYBIT_XSTOCK_SPOT": 0, "BYBIT_TRADFI_PERP": 0}, "errors": [],
-        "blank_reason": reason,
-    })
 }
 
 /// `live_axes._stock_whale_blank(reason, status=...)`.

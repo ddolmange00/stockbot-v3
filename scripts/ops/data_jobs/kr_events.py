@@ -2,7 +2,7 @@
 """KR events (DAT-24, observe-only) — one source of ``stockbot_io.jobs.ingest_kr_events``.
 
     C:\\stock\\venv-desk\\Scripts\\python.exe scripts\\ops\\data_jobs\\kr_events.py
-        --phase dart_ds005|kis_ksd|kis_vi|kis_us_rights|massive_ca [--env-file env\\trade.env] [--lake-root data\\lake\\canonical]
+        --phase dart_ds005|kis_ksd|kis_vi|kis_us_rights [--env-file env\\trade.env] [--lake-root data\\lake\\canonical]
         [--symbol-master data\\lake\\canonical] [--state-dir data\\state] [--days N] [--dry-run]
         [--vi-from YYYY-MM-DD [--vi-to YYYY-MM-DD] --vi-ledger data\\state\\kis_vi_backfill\\kis_vi.json] [--max-calls N]
 
@@ -12,7 +12,6 @@
 | ``kis_ksd`` | ``--provider kis_ksd --back-days 90 --cursor <state-dir>/kis_ksd/cursor.json`` (예탁원 일정 12종, 기준일 -90 ~ +90일 — 확정발행가·변경상장일은 기준일 뒤에 채워진다; 예산이 끊긴 자리는 다음 실행이 이어 받는다) | KR 20:00 KST weekdays (outside both session windows) |
 | ``kis_vi`` | ``--provider kis_vi`` (VI 현황, 최근 7일의 평일 — 재수집 = 재관측; ``--vi-from/--vi-to/--vi-ledger`` = 날짜 단위 재개 재수집, 수동) | KR 16:10 KST weekdays (after the KR window, before the US one) |
 | ``kis_us_rights`` | ``--provider kis_us_rights`` (해외 권리종합, 패키지 US 유니버스 135종목 · -7 ~ +90일) | 07:10 KST Tue-Sat (``market=US`` partition, its own lock) |
-| ``massive_ca`` | ``--provider massive_ca`` (Massive 분할·배당 전 종목, 효력일 -7 ~ +90일, 무료 5회/분 — 보통 3~4회) | 07:20 KST Tue-Sat (after ``kis_us_rights``; same ``kr_events-US`` lock) |
 
 The collector writes ``data/lake/canonical/events/market=KR/source=<source>/period=<year>`` (DAT-24c source-family
 layout) and keys every row by the
@@ -20,8 +19,14 @@ symbol-master id, so it commits nothing until the symbol master exists under ``-
 (it then exits 2 with the unresolved count — a visible failure, not a silent empty day). No
 decision reads these rows (observe-only; STR-26 will consume DS005 once wired).
 
+No ``massive_ca`` phase (lead 2026-10-18): Massive (formerly Polygon) is a commercial source with no
+explicit permission, so its collection stopped. A still-registered task ``STOCK Data kr_events massive_ca``
+(07:20 KST Tue-Sat) now exits 2 with argparse's "invalid choice: 'massive_ca'" — that line means this
+stop, and the task is to be disabled. The stored ``events/market=US/source=massive_ca`` rows stay and the
+``corporate_actions`` US commit still reads them (deleting them is the owner's decision).
+
 Credentials: only the names the phase needs are loaded from ``--env-file`` through the existing
-loader (``DART_API_KEY`` · ``POLYGON_API_KEY`` · ``KIS_QUOTE_*`` with the quote namespace's forbidden names so
+loader (``DART_API_KEY`` · ``KIS_QUOTE_*`` with the quote namespace's forbidden names so
 the provider's own firewall still fires) and handed to the collector's ``environ`` — nothing enters
 ``os.environ`` and no value is printed. Both phases write the same partitions, so they share one
 lock (``kr_events-KR``) and wait for each other.
@@ -43,17 +48,16 @@ KIS_QUOTE_NAMES = (
     "KIS_QUOTE_ENV",
     "KIS_QUOTE_BASE_URL",
 )
-PHASES = ("dart_ds005", "kis_ksd", "kis_vi", "kis_us_rights", "massive_ca")
+PHASES = ("dart_ds005", "kis_ksd", "kis_vi", "kis_us_rights")
 #: phase -> the events partition market (and the lock).
 MARKET = {
     "dart_ds005": "KR",
     "kis_ksd": "KR",
     "kis_vi": "KR",
     "kis_us_rights": "US",
-    "massive_ca": "US",
 }
 #: phase -> the one key name it loads (the kis_* phases load the quote namespace instead).
-KEY_NAME = {"dart_ds005": "DART_API_KEY", "massive_ca": "POLYGON_API_KEY"}
+KEY_NAME = {"dart_ds005": "DART_API_KEY"}
 LOCK_WAIT_S = 900.0
 #: 예탁원 일정의 뒤 창(기준일 기준, 일). 가격 기준 칸은 기준일 **뒤에** 채워진다 — 유상 확정발행가 ``fix_price``(청약 3거래일
 #: 전, 실 lake 2023~2026: 기준일 뒤 34~63일)와 액면교체·감자·분할의 변경상장일 ``list_dt``(기준일 뒤 2~9주). 기본 7일 창은 그

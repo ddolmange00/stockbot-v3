@@ -228,6 +228,46 @@ impl BackupLedger for HostBackupLedger<'_> {
     }
 }
 
+/// One live venue's backup-stop step of a driver tick
+/// ([`ExecdDriver::tick`], with the lots the runtime's `position_state` last
+/// handed in, [`ExecdDriver::set_live_protection`]): the lake ledger's begun
+/// share actions of every instrument the lots hold are read through execd's
+/// own book (`HostService::share_actions_begun`) and stated to the venue
+/// (`TossLiveVenue::note_ledger_actions`) first — the sync holds the lots'
+/// rebases against them before a backup stop stands across one (8th audit
+/// part B) — and the account's backup stops are then synced through execd's
+/// ledger. A host with no lake named states nothing (T2.2 item 6: the seam
+/// the wiring is tested on).
+pub fn sync_live_backups(
+    venue: &mut TossLiveVenue,
+    host: &mut HostService,
+    account: &str,
+    lots: &[LiveLotProtection],
+    now: Time,
+) -> Vec<BackupOutcome> {
+    let market = venue.market();
+    let instruments: BTreeSet<String> = lots
+        .iter()
+        .map(|lot| lot.instrument.as_str().to_string())
+        .collect();
+    for instrument in instruments {
+        if let Some(read) = host.share_actions_begun(account, market, &instrument, now) {
+            let actions = read.map(|begun| {
+                begun
+                    .into_iter()
+                    .map(|(identity, boundary_ns)| super::toss_venue::LedgerAction {
+                        identity,
+                        boundary_ns,
+                    })
+                    .collect()
+            });
+            venue.note_ledger_actions(&instrument, actions, now.unix_ns);
+        }
+    }
+    let mut ledger = HostBackupLedger { host, now };
+    venue.sync_backup_stops(lots, &mut ledger, now.unix_ns)
+}
+
 /// How far back a paper venue seats execd's sealed orders at its first tick
 /// (working ones are always seated): late notices of a day's orders still
 /// find their intent.
@@ -2848,42 +2888,10 @@ impl ExecdDriver {
             }
             if let Some(lots) = self.lives[live].protection.clone() {
                 // 8th audit part B: the ledger's begun share actions of each
-                // instrument the lots hold — what the venue holds their applied
-                // rebases against before a backup stop stands across one.
-                let market = self.lives[live].venue.market();
-                let instruments: BTreeSet<String> = lots
-                    .iter()
-                    .map(|lot| lot.instrument.as_str().to_string())
-                    .collect();
-                for instrument in instruments {
-                    if let Some(read) = host.share_actions_begun(&account, market, &instrument, now)
-                    {
-                        let actions = read.map(|begun| {
-                            begun
-                                .into_iter()
-                                .map(|(identity, boundary_ns)| {
-                                    crate::execution::toss_venue::LedgerAction {
-                                        identity,
-                                        boundary_ns,
-                                    }
-                                })
-                                .collect()
-                        });
-                        self.lives[live].venue.note_ledger_actions(
-                            &instrument,
-                            actions,
-                            now.unix_ns,
-                        );
-                    }
-                }
-                let mut ledger = HostBackupLedger {
-                    host: &mut *host,
-                    now,
-                };
+                // instrument the lots hold are stated to the venue before the
+                // sync holds the lots' rebases against them.
                 let outcomes =
-                    self.lives[live]
-                        .venue
-                        .sync_backup_stops(&lots, &mut ledger, now.unix_ns);
+                    sync_live_backups(&mut self.lives[live].venue, host, &account, &lots, now);
                 report.backup_stops.extend(outcomes);
             }
             self.lives[live].status = Some(self.lives[live].venue.status(&book, now.unix_ns));

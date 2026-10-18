@@ -821,9 +821,9 @@ def massive_actions(
 ) -> NormalizedActions:
     """Massive ``/stocks/v1/splits`` · ``/stocks/v1/dividends`` 결과 행 → RAW_EVENT(events.v1 를 거치지 않는 직결 형태).
 
-    수집기(`providers.us.massive_corporate_actions`)는 원문을 ``events.v1`` 로 남기고 commit job 이 :func:`raw_actions_from_events`
-    로 옮긴다 — 이 함수는 같은 행 규칙(:func:`_massive_row`)을 원문 목록에 바로 적용한다. 분할에는 공표 시각이 없다 → 받은
-    순간(``EXACT``). 배당은 ``declaration_date`` 가 있으면 그날(``NEXT_SESSION``). ``resolve(ticker)`` = symbol master 영구 id
+    수집기(2026-10-18 에 멈춤 — 리드 결정, 저장 행은 남는다)는 원문을 ``events.v1`` 로 남겼고 commit job 이
+    :func:`raw_actions_from_events` 로 옮긴다 — 이 함수는 같은 행 규칙(:func:`_massive_row`)을 원문 목록에 바로
+    적용한다. 분할에는 공표 시각이 없다 → 받은 순간(``EXACT``). 배당은 ``declaration_date`` 가 있으면 그날(``NEXT_SESSION``). ``resolve(ticker)`` = symbol master 영구 id
     (없으면 행 없음 + 사유).
     """
     out = NormalizedActions()

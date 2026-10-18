@@ -654,7 +654,7 @@ fn run_us_daily_standing(args: &Args) -> Result<ExitCode, MigrateError> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `symbols us-history` — the US ledger's past from Massive reference files
+/// `symbols us-history` — the US ledger's past from stored Massive reference files
 /// (`stock_migrate::us_history`, DAT-30 P3). Dry run by default; `--apply`
 /// mints and commits, so it needs the owner approval file.
 fn run_us_history(args: &Args) -> Result<ExitCode, MigrateError> {

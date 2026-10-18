@@ -1253,7 +1253,9 @@ fn reason_section_block(block: &mut Value, section: Option<&Section>, name: &str
     });
 }
 
-/// `external` (J) — research only; producer disclaimers and statuses verbatim.
+/// `external` (J) — research only; producer disclaimers and statuses verbatim. No
+/// `tokenized_markets` block since the Bybit reads went (2026-10-18, Bybit's terms of service
+/// §6.3(k); `desk_collect` module doc): it had no other source.
 fn external(view: &View<'_>, interp: Option<&Section>) -> Value {
     let (night, night_state) = view.state("kr_night_live");
     let mut night_products = json!({
@@ -1262,27 +1264,6 @@ fn external(view: &View<'_>, interp: Option<&Section>) -> Value {
         "tokenized": field(night, "tokenized"),
     });
     reason_section_block(&mut night_products, night, "kr_night_live");
-
-    let (tokenized, tokenized_state) = view.state("tokenized_markets");
-    let rows = rows_of(tokenized, "rows");
-    let kr_underlying: Vec<Value> = rows
-        .iter()
-        .filter(|row| row.get("underlying_market").and_then(Value::as_str) == Some("KR"))
-        .map(|row| passthrough(Value::Object((*row).clone())))
-        .collect();
-    let backed_spot: Vec<Value> = rows
-        .iter()
-        .filter(|row| row.get("source_type").and_then(Value::as_str) == Some("BYBIT_XSTOCK_SPOT"))
-        .map(|row| passthrough(Value::Object((*row).clone())))
-        .collect();
-    let mut tokenized_markets = json!({
-        "state": tokenized_state,
-        "source": field(tokenized, "source"),
-        "counts": field(tokenized, "counts"),
-        "kr_underlying": kr_underlying,
-        "backed_spot": backed_spot,
-    });
-    reason_section_block(&mut tokenized_markets, tokenized, "tokenized_markets");
 
     let (consensus, consensus_state) = view.state("external_position_consensus");
     let mut position_consensus = json!({
@@ -1378,7 +1359,6 @@ fn external(view: &View<'_>, interp: Option<&Section>) -> Value {
         // one observation mark reads this, instead of a sentence the screen wrote itself.
         "authority": stock_domain::data_role::DataAuthority::ContextOnly.code(),
         "night_products": night_products,
-        "tokenized_markets": tokenized_markets,
         "position_consensus": position_consensus,
         "context_signals": context_signals,
         "products_ai": products_ai,
@@ -1868,7 +1848,8 @@ pub fn calendar(view: &View<'_>, kr_interest: &[String]) -> ModelOutput {
                 "quality": macro_row.get("quality"),
                 "status": null,
                 "url": https(macro_row.get("source_url"), &mut reasons),
-                "attribution": attribution,
+                // A row of another source (the Bank of Korea meeting dates) names its own.
+                "attribution": macro_row.get("attribution").filter(|a| a.is_string()).cloned().unwrap_or_else(|| attribution.clone()),
             },
             "blank_reason": reasons.value(),
         });
@@ -2332,6 +2313,17 @@ fn reason_kr_macro(row: &mut Value, macro_row: &Map<String, Value>) {
             blank::not_applicable(format!("{ONLY} — 예상·실제값·이전값·발표 해석 없음"))
         }
         "earnings" => not_carried("경제지표 일정 — 실적"),
+        // A source that states no time says so on its row (the Bank of Korea announcement: dates only).
+        "at" if macro_row
+            .get("scheduled_at_utc_blank_reason")
+            .is_some_and(Value::is_string) =>
+        {
+            blank::not_applicable(
+                macro_row["scheduled_at_utc_blank_reason"]
+                    .as_str()
+                    .unwrap_or_default(),
+            )
+        }
         "at" => {
             bad_time(macro_row.get("scheduled_at_utc"), "scheduled_at_utc").unwrap_or_else(|| {
                 blank::unjudgeable(

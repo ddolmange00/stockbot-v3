@@ -5,7 +5,8 @@
 //! universe documents of one US/Eastern day (`archive_us_identity`, the same
 //! filtered `us_universe_master` + `us_etp_master` the bootstrap read — so the
 //! rule is the bootstrap's), with SEC `company_tickers.json` for CIK pairing,
-//! optionally the Massive delisted list for dates, and optionally an evidence
+//! optionally a stored Massive delisted list for dates (no longer fetched:
+//! Massive collection stopped 2026-10-18, lead), and optionally an evidence
 //! file of filing-sourced changes (an 8-K) that wins over every inference.
 //!
 //! For each open window of ticker `T` on venue `V`:
@@ -1935,7 +1936,9 @@ pub fn universe_on(
 pub struct StandingOptions {
     /// `archive_us_identity --out`.
     pub archive: PathBuf,
-    /// `fetch_us_identity --lists-only` root (`lists/`): day D reads `date=<D>/inactive.parquet`.
+    /// The stored `fetch_us_identity --lists-only` root (`lists/`): day D reads `date=<D>/inactive.parquet`.
+    /// Nothing writes new days since Massive collection stopped (lead 2026-10-18), so a later day has
+    /// no file and is judged without Massive evidence.
     pub lists_dir: Option<PathBuf>,
     /// The analysis lake: each day's SEC withdrawal filings ([`sec_withdrawals`], T4.12).
     pub analysis_lake: Option<PathBuf>,
