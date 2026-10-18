@@ -4,13 +4,15 @@
    *  - 맨 위 한 줄 = 시스템 경보 요약(주의 목록 · 마스터 경보와 섞지 않고 링크만) · 그 아래 운영(조치 요청 — `ui.safety.v1 owner_requests` 그대로, 조치 먼저)
    *  - 원천을 못 읽은 줄(원인 코드 · 사유) — 빈 목록을 "조용함"으로 그리지 않는다
    *  - 단계 ①–④(서버 순서), 접힌 줄(×N)은 펼치면 각 줄, 줄을 누르면 그 서랍(포지션 · 후보 · 종목). ①은 폰에서 맨 위에 붙는다
-   *  - 아직 없는 알림(서버 gaps) · 종목별 끄기 자리(C11 — T2.6 병합 뒤) · 브라우저 알림 끄기
+   *  - ③④ 줄마다 [끄기](C11 — 데스크의 끄기 기록, `alertMutes.ts`), 꺼 둔 묶음은 단계마다 '끈 알림 N' 아래로 접힘(빠지지 않음) · 꺼 둔 알림 목록과 [다시 켜기]
+   *  - 아직 없는 알림(서버 gaps) · 브라우저 알림 끄기
    * 판정 · 순서 · 접기는 서버. 여기서 하는 것은 두 시장을 같은 규칙(단계 → 최신)으로 잇는 것과 시각 표기뿐.
    */
   import { onMount } from 'svelte';
   import { reasonText } from '../../blank';
   import { desk, retryTopic } from '../../data/client.svelte';
   import { ALERT_TIERS, gapLines, sourceLines, tierTotals, type AlertGroup, type AlertRow, type AlertTier } from '../../data/alertFeed';
+  import { fetchAlertMutes, mutable, postAlertMute, type AlertMutesData } from '../../data/alertMutes';
   import { describeError, currentError } from '../../data/protocol';
   import { kstStamp } from '../../format';
   import { say } from '../../glossary';
@@ -42,7 +44,42 @@
   const loading = $derived(feeds.every((f) => f === null) && errors.length === 0);
   const requests = $derived(desk.safety.env?.data.owner_requests ?? null);
   const safetyBlank = $derived(desk.safety.env?.data.blank_reason ?? null);
-  const muteGap = $derived(gaps.find((g) => g.code === 'MUTE_C11_T2_6') ?? null);
+
+  // C11 — 꺼 둔 알림(데스크의 끄기 기록). 끄기 판정(③④만 · 이미 꺼짐 · 사전에 없는 종목)은 서버가 한다.
+  let mutes = $state<AlertMutesData | null>(null);
+  let muteNote = $state<string | null>(null);
+  let muteBusy = $state<string | null>(null);
+  async function loadMutes() {
+    const got = await fetchAlertMutes();
+    if (got.ok) {
+      mutes = got.value.data;
+      muteNote = null;
+    } else muteNote = `꺼 둔 알림 목록을 읽지 못함 — ${got.error.message}`;
+  }
+  async function setMute(ask: { market: 'KR' | 'US'; symbol: string; tier: number }, action: 'MUTE' | 'UNMUTE') {
+    if (!mutes) {
+      await loadMutes();
+      if (!mutes) return;
+    }
+    const key = `${ask.market}:${ask.symbol}:${ask.tier}:${action}`;
+    muteBusy = key;
+    const got = await postAlertMute(mutes.csrf_token, { ...ask, action });
+    muteBusy = null;
+    if (got.ok) {
+      mutes = got.value.data;
+      muteNote = null;
+      // 피드가 꺼짐 표시를 서버에서 다시 받는다.
+      retryTopic('alertFeedKr');
+      retryTopic('alertFeedUs');
+    } else muteNote = got.error.message;
+  }
+  let openMuted = $state<ReadonlySet<string>>(new Set());
+  function toggleMuted(tier: string) {
+    const next = new Set(openMuted);
+    if (next.has(tier)) next.delete(tier);
+    else next.add(tier);
+    openMuted = next;
+  }
 
   let open = $state<ReadonlySet<string>>(new Set());
   function toggle(key: string) {
@@ -94,7 +131,10 @@
     return iso ? kstStamp(iso, now.ms) : `시각 없음 — ${reasonText(why ?? null)}`;
   }
 
-  onMount(() => alertCentre.markSeen());
+  onMount(() => {
+    alertCentre.markSeen();
+    void loadMutes();
+  });
 </script>
 
 <Drawer {entry} title="알림 센터">
@@ -175,59 +215,64 @@
     {/each}
   {:else}
     {#each ALERT_TIERS as t (t)}
-      {@const list = inTier(t)}
+      {@const all = inTier(t)}
+      {@const list = all.filter((g) => !g.muted)}
+      {@const muted = all.filter((g) => g.muted)}
       <section class="tier" class:pin={t === 'HOLDING_PROTECTION'}>
         <h3>
           {TIER_MARK[t]} {say('alertTier', t)}
           <span class="n">{list.length}</span>
-          {#if (t === 'CANDIDATE' || t === 'INTEREST') && muteGap}
-            <span class="mute" use:tip={`${muteGap.reason} · 근거 ${muteGap.owed_by} · 코드 ${muteGap.code}`}>종목별 끄기 아직 없음</span>
-          {/if}
         </h3>
         {#if list.length}
           <ul>
-            {#each list as g (g.key)}
-              {@const head = g.members[0]}
-              <li class="row">
-                <button type="button" class="hit" disabled={head.link.id === null} onclick={(ev) => go(head, ev)} use:tip={evidence(head)}>
-                  <span class="t">
-                    <span class="kind"><Term domain="alertKind" code={g.kind} /></span>
-                    <span class="who">{who(head)}</span>
-                    <span class="mk">{g.market === 'KR' ? '국장' : '미장'}</span>
-                    {#if g.count > 1}<span class="fold tnum">×{g.count}</span>{/if}
-                    <span class="at tnum">{when(g.last_at, head.why.at)}</span>
-                  </span>
-                  <span class="d">
-                    {head.text}
-                    {#if head.strategy}· <Term domain="strategy" code={head.strategy} />{/if}
-                    {#if head.cause}· <Term domain={causeDomain(head)} code={head.cause} />{/if}
-                  </span>
-                </button>
-                {#if g.count > 1}
-                  <button type="button" class="more" aria-expanded={open.has(g.key)} onclick={() => toggle(g.key)}>
-                    {open.has(g.key) ? '접기' : `펼치기 — ${when(g.first_at, undefined)} 부터 ${g.count}건`}
-                  </button>
-                  {#if open.has(g.key)}
-                    <ul class="members">
-                      {#each g.members as m (m.key)}
-                        <li>
-                          <button type="button" class="hit sub" disabled={m.link.id === null} onclick={(ev) => go(m, ev)} use:tip={evidence(m)}>
-                            <span class="at tnum">{when(m.at, m.why.at)}</span>
-                            <span class="d">{m.text}</span>
-                          </button>
-                        </li>
-                      {/each}
-                    </ul>
-                  {/if}
-                {/if}
-              </li>
-            {/each}
+            {#each list as g (g.key)}{@render groupRow(g)}{/each}
           </ul>
         {:else}
           <p class="none">최근 {windowDays ?? '—'}일 0건{sources.length ? ' — 위의 읽지 못한 원천은 빠져 있음' : ''}</p>
         {/if}
+        {#if muted.length}
+          <button type="button" class="more" aria-expanded={openMuted.has(t)} onclick={() => toggleMuted(t)}>
+            끈 알림 {muted.length}건 — {openMuted.has(t) ? '접기' : '펼치기'}
+          </button>
+          {#if openMuted.has(t)}
+            <ul class="members">
+              {#each muted as g (g.key)}{@render groupRow(g)}{/each}
+            </ul>
+          {/if}
+        {/if}
       </section>
     {/each}
+
+    <section>
+      <h3>꺼 둔 알림 <span class="n">{mutes ? mutes.mutes.length : '—'}</span></h3>
+      {#if muteNote}<p class="cause warn-t">{muteNote}</p>{/if}
+      {#if mutes === null}
+        <p class="none">{muteNote ? '목록 없이 — 피드의 꺼짐 표시만' : '불러오는 중'}</p>
+      {:else if mutes.ledger.status === 'UNREADABLE'}
+        <p class="cause warn-t">끄기 기록을 읽지 못함 — 꺼 둔 알림도 모두 보임 · {mutes.ledger.blank_reason ?? ''}</p>
+      {:else if mutes.mutes.length === 0}
+        <p class="none">꺼 둔 알림 없음 — 후보 · 관심 종목 알림은 줄마다 [끄기]</p>
+      {:else}
+        <ul>
+          {#each mutes.mutes as m (`${m.market}:${m.symbol}:${m.tier}`)}
+            <li class="row" use:tip={`끈 사람 ${m.actor}`}>
+              <span class="t">
+                <span class="who">{[m.name, m.symbol].filter((v) => v !== null).join(' ')}</span>
+                <span class="mk">{m.market === 'KR' ? '국장' : '미장'} · {say('alertTier', m.tier === 3 ? 'CANDIDATE' : 'INTEREST')}</span>
+                {#if m.at}<span class="at tnum">{kstStamp(m.at, now.ms)}</span>{/if}
+                <button
+                  type="button"
+                  class="link"
+                  disabled={muteBusy !== null}
+                  onclick={() => void setMute({ market: m.market, symbol: m.symbol, tier: m.tier }, 'UNMUTE')}
+                >다시 켜기</button>
+              </span>
+              {#if m.note}<span class="d">{m.note}</span>{/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </section>
 
     {#if gaps.length}
       <section>
@@ -257,7 +302,63 @@
   {/snippet}
 </Drawer>
 
+<!-- 한 묶음 — 대표 줄(최신) · 펼치면 각 줄 · ③④ 는 [끄기] / 꺼 둔 것은 [다시 켜기]. -->
+{#snippet groupRow(g: AlertGroup)}
+  {@const head = g.members[0]}
+  <li class="row">
+    <button type="button" class="hit" disabled={head.link.id === null} onclick={(ev) => go(head, ev)} use:tip={evidence(head)}>
+      <span class="t">
+        <span class="kind"><Term domain="alertKind" code={g.kind} /></span>
+        <span class="who">{who(head)}</span>
+        <span class="mk">{g.market === 'KR' ? '국장' : '미장'}</span>
+        {#if g.count > 1}<span class="fold tnum">×{g.count}</span>{/if}
+        <span class="at tnum">{when(g.last_at, head.why.at)}</span>
+      </span>
+      <span class="d">
+        {head.text}
+        {#if head.strategy}· <Term domain="strategy" code={head.strategy} />{/if}
+        {#if head.cause}· <Term domain={causeDomain(head)} code={head.cause} />{/if}
+      </span>
+    </button>
+    <span class="acts">
+      {#if g.count > 1}
+        <button type="button" class="more" aria-expanded={open.has(g.key)} onclick={() => toggle(g.key)}>
+          {open.has(g.key) ? '접기' : `펼치기 — ${when(g.first_at, undefined)} 부터 ${g.count}건`}
+        </button>
+      {/if}
+      {#if g.symbol !== null && mutable(g.tier, mutes?.limits ?? null)}
+        {@const ask = { market: g.market, symbol: g.symbol ?? '', tier: g.tier }}
+        <button
+          type="button"
+          class="more"
+          disabled={muteBusy !== null}
+          aria-label={g.muted ? `${who(head)} ${say('alertTier', g.tier_code)} 알림 다시 켜기` : `${who(head)} ${say('alertTier', g.tier_code)} 알림 끄기`}
+          onclick={() => void setMute(ask, g.muted ? 'UNMUTE' : 'MUTE')}
+        >{g.muted ? '다시 켜기' : '끄기'}</button>
+      {/if}
+    </span>
+    {#if g.count > 1 && open.has(g.key)}
+      <ul class="members">
+        {#each g.members as m (m.key)}
+          <li>
+            <button type="button" class="hit sub" disabled={m.link.id === null} onclick={(ev) => go(m, ev)} use:tip={evidence(m)}>
+              <span class="at tnum">{when(m.at, m.why.at)}</span>
+              <span class="d">{m.text}</span>
+            </button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </li>
+{/snippet}
+
 <style>
+  .acts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
   .system {
     display: flex;
     flex-wrap: wrap;
@@ -301,13 +402,6 @@
   .n {
     font-weight: 400;
     font-size: var(--fs-13);
-    color: var(--ink3);
-  }
-
-  .mute {
-    margin-left: auto;
-    font-weight: 400;
-    font-size: var(--fs-12);
     color: var(--ink3);
   }
 

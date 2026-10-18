@@ -18,7 +18,8 @@
 //!
 //! | tier | kind | source |
 //! |---|---|---|
-//! | ① `HOLDING_PROTECTION` | `PROTECTIVE_SELL_PLACED` · `PROTECTIVE_SELL_FILLED` | `execution.sqlite` `orders` (`submitted_at_ns`) / `fills` (`occurred_at_ns`) of a PM sell (`pm:<lot>:<cause>:<ns>`) whose plan's purpose is `PROTECTIVE_EXIT` (`runtime.sqlite` `execution_intents.request_json` `$.plan.purpose`, the runner's own stamp — a sell whose purpose does not read is shown here too and says so) |
+//! | ① `HOLDING_PROTECTION` | `NEAR_STOP` · `NEAR_STOP_CLEARED` | the sell-slot read model `ui.sell_slot.v1` (`analysis::sell_slot::read`, the route's own function): each stop line's `near_stop` (stop + T2.5's `NEAR_STOP_DISARM` × entry D1 ATR14 — the model's value, never a copy) against the slot's `bid`, at or under = near (the model's own rule, `TpWindow::near`) — a live state, "Near the stop line" below |
+//! | | `PROTECTIVE_SELL_PLACED` · `PROTECTIVE_SELL_FILLED` | `execution.sqlite` `orders` (`submitted_at_ns`) / `fills` (`occurred_at_ns`) of a PM sell (`pm:<lot>:<cause>:<ns>`) whose plan's purpose is `PROTECTIVE_EXIT` (`runtime.sqlite` `execution_intents.request_json` `$.plan.purpose`, the runner's own stamp — a sell whose purpose does not read is shown here too and says so) |
 //! | ② `HOLDING_EVENT` | `TP1_HALF_STOP_SET` | PM link `PM_TP1_GUARD_SET` (the TP1 touch drew the half's stop, FLOW-1018 §1-7) |
 //! | | `TP1_HALF_STOP_FILLED` | a fill of the `TP1_GUARD_STOP` sell |
 //! | | `BREAKEVEN_MOVE` | PM link `BREAKEVEN_ARM` · `STRUCTURE_BREAKEVEN` with no order under it (a stop raise, `composition/manage.rs` "Tape links") |
@@ -45,12 +46,24 @@
 //! first), then the newest `last_at` first. Each tier keeps its newest [`TIER_ROW_CAP`] rows and
 //! says how many it left out.
 //!
+//! # Near the stop line — the one live state
+//!
+//! The bid is not a stored fact, so the near-stop state lives in this process ([`NearMemory`]):
+//! the first reading of a stop line after the process starts seeds it silently (no alert on the
+//! boot snapshot); a reading that differs raises one row (`NEAR_STOP` entering, `NEAR_STOP_CLEARED`
+//! leaving) at the bid's own instant, with the bid's `estimate` and age in its `detail`; a bid that
+//! does not read changes nothing and is the `sell_slots` source line's cause (never "not near").
+//! Readings happen when the feed is read (the desk polls every 15 s), so an enter-and-leave between
+//! two reads is not seen; a restart forgets the rows (they are not derivable).
+//!
+//! # Mutes (C11)
+//!
+//! The desk's own mute ledger ([`super::super::alert_mute`]): a ③④ group whose (market, symbol,
+//! tier) is muted is still served, `muted: true`, and counted per tier (`counts.<tier>.muted`). A
+//! ledger that does not read mutes nothing and says so in the `alert_mutes` source line.
+//!
 //! # Not here, by dependency (`gaps`)
 //!
-//! * ① "near the stop line" — its distance must be T2.5's protective-limit switch distance (one
-//!   value in one place); T2.5 is not merged.
-//! * The per-symbol × tier mute (③④) is the non-trading command C11, after T2.6's merge of the
-//!   command ledger — no mute store, no mute field.
 //! * ④ news bursts (no declared burst rule) and price levels on completed bars (no level contract
 //!   for an interest symbol before C10).
 //! * US earnings D-1 — no US earnings calendar producer (the holding-events axis' own cause).
@@ -154,6 +167,10 @@ impl Tier {
 /// What a row reports (module doc table).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
+    /// The bid came to or under a stop line's near-stop price (`ui.sell_slot.v1`).
+    NearStop,
+    /// The bid left the near-stop zone again.
+    NearStopCleared,
     /// A protective sell submitted.
     ProtectiveSellPlaced,
     /// A protective sell filled (each fill).
@@ -188,7 +205,9 @@ pub enum Kind {
 
 impl Kind {
     /// Every kind, in tier order.
-    pub const ALL: [Kind; 15] = [
+    pub const ALL: [Kind; 17] = [
+        Kind::NearStop,
+        Kind::NearStopCleared,
         Kind::ProtectiveSellPlaced,
         Kind::ProtectiveSellFilled,
         Kind::Tp1HalfStopSet,
@@ -209,6 +228,8 @@ impl Kind {
     /// Contract string.
     pub const fn code(self) -> &'static str {
         match self {
+            Kind::NearStop => "NEAR_STOP",
+            Kind::NearStopCleared => "NEAR_STOP_CLEARED",
             Kind::ProtectiveSellPlaced => "PROTECTIVE_SELL_PLACED",
             Kind::ProtectiveSellFilled => "PROTECTIVE_SELL_FILLED",
             Kind::Tp1HalfStopSet => "TP1_HALF_STOP_SET",
@@ -230,7 +251,10 @@ impl Kind {
     /// The tier it is shown in.
     pub const fn tier(self) -> Tier {
         match self {
-            Kind::ProtectiveSellPlaced | Kind::ProtectiveSellFilled => Tier::HoldingProtection,
+            Kind::NearStop
+            | Kind::NearStopCleared
+            | Kind::ProtectiveSellPlaced
+            | Kind::ProtectiveSellFilled => Tier::HoldingProtection,
             Kind::Tp1HalfStopSet
             | Kind::Tp1HalfStopFilled
             | Kind::BreakevenMove
@@ -264,6 +288,8 @@ pub const AT_RUNNER_TICK: &str = "RUNNER_TICK";
 pub const AT_LOT_ACTION: &str = "LOT_ACTION_APPLIED";
 /// The first collection that listed the DART filing (the list states the receipt day only).
 pub const AT_FILING_LISTED: &str = "FILING_LISTED";
+/// The collector's bid instant the near-stop state was judged on (`ui.sell_slot.v1` `bid`).
+pub const AT_BID_OBSERVED: &str = "BID_OBSERVED";
 /// SEC's acceptance (its first sighting when SEC stated none).
 pub const AT_FILING_ACCEPTED: &str = "FILING_ACCEPTED";
 /// The start of the day before the scheduled date (market-local).
@@ -334,6 +360,17 @@ fn plain(raw: i64, scale: i64) -> String {
         text.trim_end_matches('0').trim_end_matches('.').to_string()
     } else {
         text
+    }
+}
+
+/// A price for reading: the desk server's price text (`outlook::px_text` — separators, its
+/// decimals) with the market's unit, as the plan sentences write it (`symbol_plan::money`).
+fn money(market: &str, text: &str) -> String {
+    let text = super::super::outlook::px_text(text);
+    if market == "US" {
+        format!("${text}")
+    } else {
+        format!("{text}원")
     }
 }
 
@@ -632,10 +669,9 @@ fn runner_rows(
                     continue;
                 }
                 let (lot, _, _) = pm_id(&order.intent_id).unwrap_or(("", "", 0));
-                let price = order
-                    .limit
-                    .as_ref()
-                    .map_or("시장가".to_string(), |p| format!("지정가 {p}"));
+                let price = order.limit.as_ref().map_or("시장가".to_string(), |p| {
+                    format!("지정가 {}", money(market, p))
+                });
                 let unread = if purpose.is_none() {
                     " · 매도 목적 기록을 읽지 못해 보호 단계로 올림"
                 } else {
@@ -672,7 +708,7 @@ fn runner_rows(
                 let (kind, text) = if *cause == "TP1_GUARD_STOP" {
                     (
                         Kind::Tp1HalfStopFilled,
-                        format!("TP1 절반 손절 체결 · {qty}주 @ {price}"),
+                        format!("TP1 절반 손절 체결 · {qty}주 @ {}", money(market, price)),
                     )
                 } else if purpose.as_deref().is_none_or(|p| p == "PROTECTIVE_EXIT") {
                     let unread = if purpose.is_none() {
@@ -682,10 +718,16 @@ fn runner_rows(
                     };
                     (
                         Kind::ProtectiveSellFilled,
-                        format!("보호 매도 체결 · {qty}주 @ {price}{unread}"),
+                        format!(
+                            "보호 매도 체결 · {qty}주 @ {}{unread}",
+                            money(market, price)
+                        ),
                     )
                 } else {
-                    (Kind::SellFilled, format!("매도 체결 · {qty}주 @ {price}"))
+                    (
+                        Kind::SellFilled,
+                        format!("매도 체결 · {qty}주 @ {}", money(market, price)),
+                    )
                 };
                 out.rows.push(Row {
                     kind,
@@ -732,7 +774,7 @@ fn runner_rows(
             "BREAKEVEN_ARM" | "STRUCTURE_BREAKEVEN" if !ordered.contains(&item_id) => (
                 Kind::BreakevenMove,
                 level.map_or("손절선 본절 이동".to_string(), |l| {
-                    format!("손절선 본절 이동 → {l}")
+                    format!("손절선 본절 이동 → {}", money(market, &l))
                 }),
             ),
             "PYRAMID" => (Kind::PyramidAdd, "불타기 추가 매수 결정".to_string()),
@@ -1208,7 +1250,7 @@ fn us_bucket(
                         && known <= now
                         && f.first_seen_ns <= now
                         && (sec_kept(&text) || us_adverse(&text)))
-                    .then(|| UsFiling {
+                    .then_some(UsFiling {
                         cik: f.cik,
                         accession: f.accession,
                         text,
@@ -1506,6 +1548,251 @@ fn earnings_rows(
     (rows, line, None)
 }
 
+// ── ① near the stop line (`ui.sell_slot.v1`, T2.5) ─────────────────────────────
+
+/// `a <= b` for two decimals of the read model (`fixed()` text), `None` when either does not read.
+fn at_or_below(a: &str, b: &str) -> Option<bool> {
+    let parse = |text: &str| -> Option<(i128, usize)> {
+        let (int, frac) = text.split_once('.').unwrap_or((text, ""));
+        let digits = format!("{int}{frac}");
+        Some((digits.parse::<i128>().ok()?, frac.len()))
+    };
+    let ((a, sa), (b, sb)) = (parse(a)?, parse(b)?);
+    let scale = sa.max(sb);
+    let up = |raw: i128, from: usize| {
+        raw.checked_mul(10_i128.checked_pow(u32::try_from(scale - from).ok()?)?)
+    };
+    Some(up(a, sa)? <= up(b, sb)?)
+}
+
+/// The near-stop memory of this server process: the state of each stop line
+/// (`(market, account, position, stop kind)` → near) and the transition rows it raised.
+#[derive(Default)]
+struct NearMemory {
+    states: BTreeMap<(String, String, String, String), bool>,
+    rows: Vec<(String, Row)>,
+}
+
+fn near_memory() -> &'static Mutex<NearMemory> {
+    static MEMORY: OnceLock<Mutex<NearMemory>> = OnceLock::new();
+    MEMORY.get_or_init(|| Mutex::new(NearMemory::default()))
+}
+
+/// ① near-stop transitions of `market` (a live state — module doc "Near the stop line"): the
+/// sell-slot read model's every holding (`sell_slot::read`, the route's own function), each stop
+/// line's `near_stop` against the slot's `bid` with the model's own fields and the model's rule
+/// (at or under, `TpWindow::near`). The first reading of a line after this process starts seeds
+/// it silently; a change raises one row; a bid that does not read changes nothing and is the
+/// source line's cause.
+fn near_stop_rows(
+    config: &RuntimeConfig,
+    market: &str,
+    now_us: i64,
+    now_ns: i64,
+    since: i64,
+) -> (Vec<Row>, Value) {
+    let pairs = [("market".to_string(), market.to_string())];
+    let data = match super::super::analysis::sell_slot::read(config, &pairs, now_us) {
+        Ok((data, _)) => data,
+        Err(refused) => {
+            let why = match refused {
+                super::Refused::Invalid(_, m)
+                | super::Refused::NotFound(m)
+                | super::Refused::Unavailable(m) => m,
+            };
+            let mut memory = near_memory().lock().unwrap_or_else(PoisonError::into_inner);
+            memory.rows.retain(|(_, row)| row.at_ns >= since);
+            let rows = memory
+                .rows
+                .iter()
+                .filter(|(m, _)| m == market)
+                .map(|(_, row)| row.clone())
+                .collect();
+            return (
+                rows,
+                source_line(
+                    "sell_slots",
+                    "UNREADABLE",
+                    Some(format!(
+                        "매도 자리(손절선 · 매수 1호가)를 읽지 못함 — 손절선 근처 상태는 그대로 둠 · {why}"
+                    )),
+                ),
+            );
+        }
+    };
+    let source = &data["runtime_source"];
+    let mut unknown_bid: Vec<String> = Vec::new();
+    let mut no_band = 0_usize;
+    let mut seen: BTreeSet<(String, String, String, String)> = BTreeSet::new();
+    let mut memory = near_memory().lock().unwrap_or_else(PoisonError::into_inner);
+    for slot in data["slots"].as_array().into_iter().flatten() {
+        let account = slot["account_id"].as_str().unwrap_or_default().to_string();
+        let instrument = slot["instrument_id"].as_str().map(str::to_string);
+        let symbol = slot["symbol"].as_str().map(str::to_string);
+        let stops = slot["stops"].as_array().cloned().unwrap_or_default();
+        let bid = slot["bid"]["price"].as_str();
+        let Some(bid) = bid else {
+            if !stops.is_empty() {
+                let why = slot["bid_blank_reason"]["text"]
+                    .as_str()
+                    .or_else(|| slot["bid_blank_reason"].as_str())
+                    .unwrap_or("매수 1호가 없음");
+                unknown_bid.push(format!("{} {why}", symbol.as_deref().unwrap_or(&account)));
+                // The lines stay as they were: an unknown bid is no state change.
+                for stop in &stops {
+                    seen.insert((
+                        market.to_string(),
+                        account.clone(),
+                        stop["position_id"].as_str().unwrap_or_default().to_string(),
+                        stop["kind"].as_str().unwrap_or_default().to_string(),
+                    ));
+                }
+            }
+            continue;
+        };
+        let observed = slot["bid"]["observed_at"].as_str().map(str::to_string);
+        let observed_ns = observed
+            .as_deref()
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            .and_then(|at| at.timestamp_nanos_opt());
+        let estimate = slot["bid"]["estimate"].as_bool().unwrap_or(true);
+        for stop in &stops {
+            let position = stop["position_id"].as_str().unwrap_or_default().to_string();
+            let kind = stop["kind"].as_str().unwrap_or_default().to_string();
+            let key = (
+                market.to_string(),
+                account.clone(),
+                position.clone(),
+                kind.clone(),
+            );
+            seen.insert(key.clone());
+            let (Some(line), Some(price)) = (stop["near_stop"].as_str(), stop["price"].as_str())
+            else {
+                no_band += 1;
+                continue;
+            };
+            let Some(near) = at_or_below(bid, line) else {
+                unknown_bid.push(format!(
+                    "{} 매수 1호가 {bid} 와 근처선 {line} 을 견주지 못함",
+                    symbol.as_deref().unwrap_or(&account)
+                ));
+                continue;
+            };
+            let before = memory.states.insert(key, near);
+            if before.is_none() || before == Some(near) {
+                continue;
+            }
+            let at = observed_ns.unwrap_or(now_ns);
+            let line_name = if kind == "TP1_HALF" {
+                "TP1 절반 손절선"
+            } else {
+                "손절선"
+            };
+            let qty = stop["qty"].as_str().unwrap_or_default();
+            let age = now_ns.saturating_sub(at).div_euclid(SECOND_NS);
+            let text = if near {
+                format!(
+                    "{line_name} 근처 — 매수 1호가 {}가 근처선 {} 이하 · {line_name} {} · {qty}주",
+                    money(market, bid),
+                    money(market, line),
+                    money(market, price)
+                )
+            } else {
+                format!(
+                    "{line_name} 근처에서 벗어남 — 매수 1호가 {} · 근처선 {}",
+                    money(market, bid),
+                    money(market, line)
+                )
+            };
+            let row = Row {
+                kind: if near {
+                    Kind::NearStop
+                } else {
+                    Kind::NearStopCleared
+                },
+                state: format!("{position}#{kind}@{at}"),
+                instrument_id: instrument.clone(),
+                symbol: symbol.clone(),
+                account_id: Some(account.clone()),
+                at_ns: at,
+                at_basis: AT_BID_OBSERVED,
+                observed_ns: Some(now_ns),
+                text,
+                cause: None,
+                source: "ui.sell_slot.v1",
+                source_id: format!("{position}#{kind}"),
+                link: Link::Position(position.clone()),
+                strategy: None,
+                detail: Some(format!(
+                    "매수 1호가 {} · {age}초 전{}",
+                    observed.as_deref().unwrap_or("시각 없음"),
+                    if estimate {
+                        " · 추정(러너는 자기 호가 · 자기 시각으로 다시 견줌)"
+                    } else {
+                        ""
+                    }
+                )),
+            };
+            memory.rows.push((market.to_string(), row));
+        }
+    }
+    // A line no slot states any more (the lot closed) is forgotten: its next reading seeds again.
+    memory
+        .states
+        .retain(|key, _| key.0 != market || seen.contains(key));
+    memory.rows.retain(|(_, row)| row.at_ns >= since);
+    let rows: Vec<Row> = memory
+        .rows
+        .iter()
+        .filter(|(m, _)| m == market)
+        .map(|(_, row)| row.clone())
+        .collect();
+    drop(memory);
+    let runtime_why = source["blank_reason"].as_str();
+    let line = match (source["status"].as_str(), runtime_why) {
+        (Some("READY"), _) if unknown_bid.is_empty() && no_band == 0 => {
+            source_line("sell_slots", "OK", None)
+        }
+        (Some("READY"), _) => {
+            let mut parts = Vec::new();
+            if !unknown_bid.is_empty() {
+                parts.push(format!(
+                    "매수 1호가를 모르는 보유 {}건 — 그 손절선 근처 상태는 그대로 둠({})",
+                    unknown_bid.len(),
+                    unknown_bid.join("; ")
+                ));
+            }
+            if no_band > 0 {
+                parts.push(format!(
+                    "진입 때 일봉 ATR 이 없는 손절선 {no_band}개 — 근처 구간이 없어 알림 없음"
+                ));
+            }
+            source_line("sell_slots", "PARTIAL", Some(parts.join(" · ")))
+        }
+        (Some(status), why) => source_line(
+            "sell_slots",
+            if status == "NOT_CONFIGURED" {
+                "NOT_CONFIGURED"
+            } else {
+                "UNREADABLE"
+            },
+            Some(format!(
+                "매도 자리를 읽지 못함 — 손절선 근처 상태는 그대로 둠 · {}",
+                why.unwrap_or(status)
+            )),
+        ),
+        (None, _) => source_line(
+            "sell_slots",
+            "UNREADABLE",
+            Some(
+                "매도 자리 모델에 runtime_source 상태가 없음 — 손절선 근처 상태는 그대로 둠"
+                    .to_string(),
+            ),
+        ),
+    };
+    (rows, line)
+}
+
 // ── assembly ────────────────────────────────────────────────────────────────
 
 /// What the feed does not carry yet, and who owes it.
@@ -1515,18 +1802,6 @@ fn gaps(market: &str, us_earnings: Option<String>) -> Vec<Value> {
     // evidence in the tooltip with the code.
     let gap = |field: &str, code: &str, reason: &str, owed_by: &str| json!({"field": field, "code": code, "reason": reason, "owed_by": owed_by});
     let mut out = vec![
-        gap(
-            "NEAR_STOP",
-            "NEAR_STOP_T2_5",
-            "손절선 근처 알림 — 보호 매도로 바꾸는 거리가 정해지면 켜짐",
-            "T2.5 보호 지정가 전환 거리 · 같은 값 두 곳 금지(DESK-1018 §6.1)",
-        ),
-        gap(
-            "mute",
-            "MUTE_C11_T2_6",
-            "종목별 끄기 — 끄기 명령을 기록할 자리가 생기면 켜짐(후보 · 관심 종목만, 보유 알림은 끌 수 없음)",
-            "C11 비매매 명령 ALERT_MUTE · ALERT_UNMUTE — 사람 명령 원장(human.sqlite)의 적용 경로 결정 대기",
-        ),
         gap(
             "NEWS_BURST",
             "NEWS_BURST_RULE",
@@ -1878,12 +2153,51 @@ pub fn feed(
             )),
         )
     });
+    let (near, line) = near_stop_rows(config, market, now_us, now_ns, since);
+    rows.extend(near);
+    sources.push(line);
     let (filings, line) = filing_rows(root, market, &held, &watched, since, now_ns);
     rows.extend(filings);
     sources.push(line);
 
+    // C11: the desk's own mute ledger. Unreadable or a row that does not read mutes nothing more
+    // (`alert_mute::fold`) — every group is still served, a muted one marked and counted.
+    let mutes = super::super::alert_mute::read(root);
+    let muted_keys = mutes.keys();
+    match &mutes {
+        super::super::alert_mute::Ledger::Missing => {
+            sources.push(source_line("alert_mutes", "OK", None));
+        }
+        super::super::alert_mute::Ledger::Read {
+            defects: skipped, ..
+        } => {
+            sources.push(source_line("alert_mutes", "OK", None));
+            for d in skipped {
+                defects.push(read::Defect {
+                    table: "alert_mutes",
+                    key: d.seq.to_string(),
+                    reason: format!("{} — 이 종목 · 단계는 끄지 않은 것으로 봄", d.reason),
+                });
+            }
+        }
+        super::super::alert_mute::Ledger::Unreadable(why) => sources.push(source_line(
+            "alert_mutes",
+            "UNREADABLE",
+            Some(format!(
+                "알림 끄기 기록을 읽지 못함 — 꺼 둔 알림도 모두 보임 · {why}"
+            )),
+        )),
+    }
     let (rows, cut) = cap(dedupe(rows));
     let groups = fold(&rows);
+    let muted = |group: &[usize]| {
+        let first = &rows[group[0]];
+        let tier = i64::from(first.kind.tier().rank());
+        matches!(first.kind.tier(), Tier::Candidate | Tier::Interest)
+            && first.symbol.as_ref().is_some_and(|symbol| {
+                muted_keys.contains(&(market.to_string(), symbol.clone(), tier))
+            })
+    };
     let mut counts = Map::new();
     for tier in Tier::ALL {
         let in_tier: Vec<&Vec<usize>> = groups
@@ -1897,6 +2211,7 @@ pub fn feed(
                 "groups": in_tier.len(),
                 "rows": in_tier.iter().map(|g| g.len()).sum::<usize>(),
                 "cut": cut.get(&tier).copied().unwrap_or(0),
+                "muted": in_tier.iter().filter(|g| muted(g)).count(),
             }),
         );
     }
@@ -1927,6 +2242,7 @@ pub fn feed(
                 "count": group.len(),
                 "first_at": at_ns(first.at_ns),
                 "last_at": at_ns(last.at_ns),
+                "muted": muted(group),
                 "members": members,
             });
             blank::reason_nulls(&mut out, |key| match key {
@@ -2012,7 +2328,7 @@ mod tests {
         assert_eq!(revision_of("x_source=ZONE legs=2"), None);
         assert_eq!(plain(12_000_000, 6), "12");
         assert_eq!(plain(712_500, 1), "71250");
-        assert_eq!(plain(71_250_50, 2), "71250.5");
+        assert_eq!(plain(7_125_050, 2), "71250.5");
     }
 
     #[test]
@@ -2063,6 +2379,20 @@ mod tests {
         assert_eq!(kept.len(), TIER_ROW_CAP);
         assert_eq!(cut.get(&Tier::Interest), Some(&7));
         assert!(kept.iter().all(|r| r.at_ns >= 7));
+    }
+
+    /// The near-stop comparison reads the model's two decimals as they are (`fixed()` text, any
+    /// scale): at or under is near; a value that does not read is no verdict.
+    #[test]
+    fn a_bid_at_or_under_the_near_stop_price_is_near() {
+        assert_eq!(at_or_below("955", "960"), Some(true));
+        assert_eq!(at_or_below("960", "960"), Some(true));
+        assert_eq!(at_or_below("960.5", "960"), Some(false));
+        assert_eq!(at_or_below("187.50", "187.5"), Some(true));
+        assert_eq!(at_or_below("187.51", "187.5"), Some(false));
+        assert_eq!(at_or_below("x", "187.5"), None);
+        assert_eq!(money("KR", "71250"), "71,250원");
+        assert_eq!(money("US", "187.50"), "$187.50");
     }
 
     #[test]
