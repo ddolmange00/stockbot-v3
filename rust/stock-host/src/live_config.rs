@@ -98,7 +98,9 @@ use stock_domain::numeric::Money;
 use stock_execution::{BrokerVenue, FeeSchedule};
 
 use crate::execution::live_approval::LiveApprovalSource;
-use crate::execution::toss_venue::{LiveLotProtection, live_protection_from_rows};
+use crate::execution::toss_venue::{
+    HeldLot, LiveLotProtection, held_lots_from_rows, live_protection_from_rows,
+};
 use crate::execution::toss_venue::{
     LiveVenueStatus, TossBrokerIo, TossLiveVenue, TossLiveVenueConfig,
 };
@@ -1699,28 +1701,61 @@ pub const LIVE_PROTECTION_READ_NS: i64 = 5_000_000_000;
 /// `ShadowExecd::set_live_protection`). A read that fails, or a row that does
 /// not parse, hands nothing: the venue keeps the lots it last had and never
 /// cancels a backup stop for want of a read.
+pub type LiveProtectionReader = LotReader<LiveLotProtection>;
+
+/// T2.3: every open lot of each disabled paper account, a stop or none
+/// (`toss_venue::held_lots_from_rows` — an `ACCUMULATE` lot holds shares
+/// without one), read the same way as [`LiveProtectionReader`]: what
+/// `ShadowExecd::note_disabled_paper_lots` states unprotected.
+pub type HeldLotsReader = LotReader<HeldLot>;
+
+/// A read-only reader of the runtime's `position_state` rows of some accounts,
+/// every [`LIVE_PROTECTION_READ_NS`], each account's rows parsed into `T`
+/// ([`LiveProtectionReader`], [`HeldLotsReader`]).
 #[derive(Debug)]
-pub struct LiveProtectionReader {
+pub struct LotReader<T> {
     path: PathBuf,
     accounts: Vec<String>,
     read_at_mono: Option<i64>,
     last_fault: Option<String>,
+    /// The rows' parser: the lots, and the rows that did not parse.
+    parse: fn(&[(String, String)]) -> (Vec<T>, Vec<String>),
+    /// The event a failed read is stated under.
+    unread: &'static str,
 }
 
-impl LiveProtectionReader {
+impl LotReader<LiveLotProtection> {
     /// A reader of `runtime_db` for `accounts`.
     pub fn new(runtime_db: impl Into<PathBuf>, accounts: Vec<String>) -> LiveProtectionReader {
-        LiveProtectionReader {
+        LotReader {
             path: runtime_db.into(),
             accounts,
             read_at_mono: None,
             last_fault: None,
+            parse: live_protection_from_rows,
+            unread: "LIVE_PROTECTION_UNREAD",
         }
     }
+}
 
+impl LotReader<HeldLot> {
+    /// A reader of every open lot of `accounts` in `runtime_db`, a stop or none.
+    pub fn held(runtime_db: impl Into<PathBuf>, accounts: Vec<String>) -> HeldLotsReader {
+        LotReader {
+            path: runtime_db.into(),
+            accounts,
+            read_at_mono: None,
+            last_fault: None,
+            parse: held_lots_from_rows,
+            unread: "HELD_LOTS_UNREAD",
+        }
+    }
+}
+
+impl<T> LotReader<T> {
     /// The lots of every account when a read is due, and a line when a read
     /// failed differently from the last time.
-    pub fn step(&mut self, now: Time) -> (Vec<(String, Vec<LiveLotProtection>)>, Option<String>) {
+    pub fn step(&mut self, now: Time) -> (Vec<(String, Vec<T>)>, Option<String>) {
         if self
             .read_at_mono
             .is_some_and(|at| now.monotonic_ns.saturating_sub(at) < LIVE_PROTECTION_READ_NS)
@@ -1728,7 +1763,7 @@ impl LiveProtectionReader {
             return (Vec::new(), None);
         }
         self.read_at_mono = Some(now.monotonic_ns);
-        match read_protection(&self.path, &self.accounts) {
+        match read_lots(&self.path, &self.accounts, self.parse) {
             Ok(lots) => {
                 self.last_fault = None;
                 (lots, None)
@@ -1739,8 +1774,7 @@ impl LiveProtectionReader {
                 (
                     Vec::new(),
                     first.then(|| {
-                        serde_json::json!({"event": "LIVE_PROTECTION_UNREAD", "detail": fault})
-                            .to_string()
+                        serde_json::json!({"event": self.unread, "detail": fault}).to_string()
                     }),
                 )
             }
@@ -1748,11 +1782,14 @@ impl LiveProtectionReader {
     }
 }
 
-/// Every account's open lots from `path`'s `position_state`, or why not.
-fn read_protection(
+/// Every account's lots from `path`'s `position_state`, parsed by `parse`, or
+/// why not.
+#[allow(clippy::type_complexity)]
+fn read_lots<T>(
     path: &Path,
     accounts: &[String],
-) -> std::result::Result<Vec<(String, Vec<LiveLotProtection>)>, String> {
+    parse: fn(&[(String, String)]) -> (Vec<T>, Vec<String>),
+) -> std::result::Result<Vec<(String, Vec<T>)>, String> {
     use rusqlite::{Connection, OpenFlags};
     let conn = Connection::open_with_flags(
         path,
@@ -1773,7 +1810,7 @@ fn read_protection(
             .query_map([account], |row| Ok((row.get(0)?, row.get(1)?)))
             .and_then(|rows| rows.collect::<std::result::Result<Vec<(String, String)>, _>>())
             .map_err(|error| format!("{account}: {error}"))?;
-        let (open, skipped) = live_protection_from_rows(&rows);
+        let (open, skipped) = parse(&rows);
         if !skipped.is_empty() {
             return Err(format!(
                 "{account}: lots that do not parse, nothing handed: {}",

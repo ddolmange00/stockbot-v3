@@ -137,7 +137,7 @@ pub use arbitration::{
 };
 pub use capital::{Reservation, ReservationClass, SagaState};
 pub use error::{Invariant, PositionError};
-pub use event::{BrokerTruth, ExitReason, PositionEvent, ReconciledOrder, RevisedLeg};
+pub use event::{AbsorbGrant, BrokerTruth, ExitReason, PositionEvent, ReconciledOrder, RevisedLeg};
 pub use fill::{
     FILL_FACT_FIELDS, FillFacts, FillFactsError, FillLedger, FillLedgerError, FillVerdict,
 };
@@ -150,8 +150,8 @@ pub use policies::{
 pub use policy::{HoldPolicy, PolicyContext, PositionPolicy, PromotionGate};
 pub use reducer::{human_add_budget, reduce_position};
 pub use state::{
-    BasisRebase, EntryOpen, EntryOrder, ExitOrder, FillId, KillState, LadderQuantities, LadderRung,
-    LotOrigin, OrderId, OrderProgress, PlannedLadder, PositionOpen, PositionPhase, PositionState,
-    PyramidBook, QTY_FACTOR_TERM_LIMIT, QtyFactor, RebaseCorrection, RebaseStatus, RungId,
-    RungKind, RungStatus, Sleeve, Tp1Guard,
+    AbsorbMark, BasisRebase, EntryOpen, EntryOrder, ExitOrder, FillId, KillState, LadderQuantities,
+    LadderRung, LotOrigin, OrderId, OrderProgress, PlannedLadder, PositionOpen, PositionPhase,
+    PositionState, PyramidBook, QTY_FACTOR_TERM_LIMIT, QtyFactor, RebaseCorrection, RebaseStatus,
+    RungId, RungKind, RungStatus, Sleeve, Tp1Guard,
 };

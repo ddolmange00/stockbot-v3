@@ -38,6 +38,7 @@ use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Money, Price, Qty};
 use stock_domain::package::PositionPin;
+use stock_domain::quality::Quality;
 use stock_domain::scenario::{
     Horizon, Invalidation, InvalidationKind, ScenarioCoordinates, ScenarioEnvelope,
 };
@@ -45,7 +46,7 @@ use stock_domain::time::{OrderingKey, Pit4};
 use stock_execution::{
     AccountKey, IntentId, LotId, OrderEvent, StrategyId, StrategyIntent, TimeInForce,
 };
-use stock_features::{DisclosureFeed, DisclosureSource};
+use stock_features::{DisclosureFeed, DisclosureSource, QuoteObservation, TruthStamp};
 use stock_host::composition::disclosure::{self, DisclosureGate, ExitMemo, SEC_SOURCE};
 use stock_host::composition::manage::{
     AccountGates, Cause, EntryOpening, ExecutionFact, InstrumentGates, ManageBatch, ManageGates,
@@ -574,6 +575,7 @@ fn held_us_lot() -> Held {
                 extended_orders: true,
                 live_caps: None,
                 add_blocks: BTreeMap::new(),
+                freeze_filings: BTreeMap::new(),
                 cash_available: None,
                 buy_commission: None,
                 capital_base: None,
@@ -630,16 +632,47 @@ impl Held {
 
     /// `ManageRuntime::on_disclosure` as the runner calls it at `at`: `filings` the instrument's
     /// disclosure input in the account's sources — no SEC fetch receipt, the polled 8-Ks
-    /// (`disclosure::disclosure_source`) — and the market's sessions the layer's decision day
-    /// reads (the runner's `feature_sessions`: the session before the decision's date, and its
-    /// own), then the account's lots judged on them.
+    /// (`disclosure::disclosure_source`) — the market's sessions the layer's decision day reads
+    /// (the runner's `feature_sessions`: the session before the decision's date, and its own),
+    /// and the instrument's broker truth, market event and quote as its gates state them (the
+    /// gate table's columns: a reduce goes through the reduce class's g11 / g14 / g15r, the
+    /// runner's `gate_sources`), then the account's lots judged on them.
     fn disclose(&mut self, filings: &[PolledFiling], at: i64) -> ManageBatch {
-        let sources = &mut self
-            .gates
-            .accounts
-            .get_mut(ACCOUNT)
-            .expect("account gates")
-            .sources;
+        let account = self.gates.accounts.get_mut(ACCOUNT).expect("account gates");
+        let (fresh, event, usable) =
+            account
+                .instruments
+                .get(TICKER)
+                .map_or((false, None, false), |gates| {
+                    (
+                        gates.truth_fresh,
+                        gates.market_event_ns,
+                        gates.quote == QuoteState::Usable,
+                    )
+                });
+        let sources = &mut account.sources;
+        sources.set_broker_truth([(
+            MarketId::Us,
+            TICKER.to_owned(),
+            TruthStamp {
+                state: if fresh { "MATCHED" } else { "RECOVERING" }.to_owned(),
+                observed_ns: at - NS,
+                valid_until_ns: at + 60 * NS,
+            },
+        )]);
+        if let Some(event) = event {
+            sources.set_market_event(MarketId::Us, TICKER, event);
+        }
+        if usable {
+            sources.set_quote(
+                MarketId::Us,
+                TICKER,
+                QuoteObservation {
+                    quality: Quality::Healthy,
+                    as_of_ns: at - NS,
+                },
+            );
+        }
         sources.set_sessions(
             MarketId::Us,
             vec![(at - 3 * DAY, at - 3 * DAY + NS), (at - NS, at + NS)],

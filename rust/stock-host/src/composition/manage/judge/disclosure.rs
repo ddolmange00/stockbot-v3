@@ -15,6 +15,7 @@
 //! share (`ADVERSE_REDUCE_QTY_ZERO`): a reduce a gate holds is asked again on the next tick, and
 //! a filing is trimmed on once. An exit filing on the same tick is x1's, ranked first.
 
+use chrono::Datelike;
 use stock_data::calendar::{MarketCalendar, SessionState};
 use stock_domain::numeric::{Price, Qty};
 use stock_domain::time::Pit4;
@@ -248,12 +249,26 @@ fn reduce_third(
     };
     let before: Vec<String> = lot.memory.exits.keys().cloned().collect();
     effect::sell(work, lot, judgment, &sell, under)?;
-    let registered =
-        lot.memory.exits.iter().any(|(intent, ticket)| {
-            ticket.cause == Cause::AdverseReduce && !before.contains(intent)
-        });
-    if registered {
-        lot.memory.adverse_reduced.push(filing);
+    let registered = lot
+        .memory
+        .exits
+        .iter()
+        .find(|(intent, ticket)| ticket.cause == Cause::AdverseReduce && !before.contains(intent))
+        .map(|(intent, _)| intent.clone());
+    if let Some(intent) = registered {
+        lot.memory.adverse_reduced.push(filing.clone());
+        // The shares it sold cap the absorption add, and its day bounds the reclaim that answers
+        // it (FLOW-1018 §1-5 rule 4).
+        let date = stock_data::calendar::local_datetime(
+            under.now,
+            stock_data::calendar::market_tz(lot.market()),
+        )
+        .date_naive();
+        let day =
+            i64::from(date.year()) * 10_000 + i64::from(date.month()) * 100 + i64::from(date.day());
+        lot.memory
+            .adverse_trims
+            .insert(filing, super::super::AbsorbTrim { intent, day });
     }
     Ok(())
 }

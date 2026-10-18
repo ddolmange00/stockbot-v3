@@ -3663,6 +3663,47 @@ fn send_reason<T>(answer: &TossSend<T>) -> String {
     }
 }
 
+/// One open lot holding shares, a stop or none (T2.3, `held_lots_from_rows`):
+/// what a disabled paper venue's status states unprotected.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldLot {
+    /// The lot (`position_state.position_id`).
+    pub lot_key: String,
+    /// Its instrument.
+    pub instrument: InstrumentId,
+    /// Its shares.
+    pub qty: Qty,
+    /// Its stop, when it has one (an `ACCUMULATE` lot has none).
+    pub stop: Option<Price>,
+}
+
+/// Every open lot of the runtime's `position_state` rows (`(position_id,
+/// state_json)`) that holds shares — in a phase that is not terminal, a stop or
+/// none (T2.3: an `ACCUMULATE` lot holds shares without one, and a disabled
+/// paper venue states it unprotected too). A row that does not parse is
+/// skipped and named.
+pub fn held_lots_from_rows(rows: &[(String, String)]) -> (Vec<HeldLot>, Vec<String>) {
+    let mut lots = Vec::new();
+    let mut skipped = Vec::new();
+    for (position_id, state_json) in rows {
+        match serde_json::from_str::<stock_position::PositionState>(state_json) {
+            Ok(state) => {
+                if state.phase().is_terminal() || state.qty().raw() <= 0 {
+                    continue;
+                }
+                lots.push(HeldLot {
+                    lot_key: position_id.clone(),
+                    instrument: state.instrument_id().clone(),
+                    qty: state.qty(),
+                    stop: state.stop(),
+                });
+            }
+            Err(error) => skipped.push(format!("{position_id}: {error}")),
+        }
+    }
+    (lots, skipped)
+}
+
 /// The open live lots of `account_id` from the runtime's `position_state`
 /// rows (`(position_id, state_json)`), parsed through the reducer's own
 /// validating wire: a lot in an open phase, holding shares, with a stop. A row

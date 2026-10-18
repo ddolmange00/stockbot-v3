@@ -3813,15 +3813,16 @@ impl ShadowExecd {
     }
 
     /// T2.3: the runtime's open lots of the disabled paper account `account`
-    /// as last read (`live_config::LiveProtectionReader` over its
-    /// `position_state` rows): with what execd's book held of it, its venue's
+    /// as last read (`live_config::HeldLotsReader` over its `position_state`
+    /// rows — every lot holding shares, a stop or none: an `ACCUMULATE` lot
+    /// counts): with what execd's book held of it, its venue's
     /// status states every one unprotected (`PAPER_HOLDINGS_UNPROTECTED`,
     /// `PaperVenueStatus::unprotected`) — none held, the list is empty again.
     /// An account that is not a disabled paper one is left as it is.
     pub fn note_disabled_paper_lots(
         &mut self,
         account: &str,
-        lots: &[crate::execution::toss_venue::LiveLotProtection],
+        lots: &[crate::execution::toss_venue::HeldLot],
     ) {
         let mut held = self
             .disabled_book_held

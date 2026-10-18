@@ -19,6 +19,7 @@ use stock_strategy::eval::{Column, ColumnInput};
 /// | atom | 0 V4 | 1 V4 | 2 V4 | 3 PULL | 4 V4 (no ⑥.5) | 5 PULL | 6 PULL | 7 PULL | 8 PULL | 9 PULL | 10 PULL |
 /// |---|---|---|---|---|---|---|---|---|---|---|---|
 /// | playbook_lot | F | F | F | T | F | T | T | T | T | T | T |
+/// | human_manual_lot | F | F | F | F | F | F | F | F | F | F | F |
 /// | reverse_signal_fires | T | F | F | F | F | F | F | F | F | F | F |
 /// | structure_raise_ready | T | T | F | F | F | F | F | F | F | F | F |
 /// | breakeven_raise_ready | F | T | F | F | F | F | F | F | F | F | F |
@@ -61,6 +62,7 @@ fn tick() -> (Vec<Subject<Pm>>, MatrixInput) {
         11,
         [
             ("playbook_lot", pattern("FFFTFTTTTTT")),
+            ("human_manual_lot", pattern("FFFFFFFFFFF")),
             ("reverse_signal_fires", pattern("TFFFFFFFFFF")),
             ("structure_raise_ready", pattern("TTFFFFFFFFF")),
             ("breakeven_raise_ready", pattern("FTFFFFFFFFF")),
@@ -269,4 +271,110 @@ fn a_v4_tick_whose_raise_moves_the_stop_adds_nothing() {
     let plan = compose_add(&order, settled, asks, false).expect("plan");
     assert!(plan.add.is_none());
     assert_eq!(plan.suppressed_adds.len(), 1);
+}
+
+/// FLOW-1018 §1-5 rule 4 (lead 10-18 decision B): the absorption add — a playbook lot whose trim
+/// filled and whose instrument's absorption reclaim fired raises to the reclaim's floor and asks
+/// the add, once a filing, each refusal named; a trim that did not fill, an add already taken for
+/// the filing, or a reclaim judged before the trim's day asks nothing. A person's lot (lead 10-18:
+/// the system adds no risk to it) asks no add at all — a PB_PULL lot with F4 fired and its trim
+/// filled gets neither the absorption add nor a pyramid add, and a person's lot with no playbook
+/// (V4-managed) no structural add; neither records a refusal.
+///
+/// | atom | 0 | 1 | 2 | 3 | 4 | 5 person | 6 person V4 |
+/// |---|---|---|---|---|---|---|---|
+/// | playbook_lot | T | T | T | T | T | T | F |
+/// | human_manual_lot | F | F | F | F | F | T | T |
+/// | held_absorb_fired | T | T | T | T | T | T | — |
+/// | absorb_reclaim_after_trim | T | T | T | T | F | T | — |
+/// | adverse_trim_filled | T | T | F | T | T | T | — |
+/// | absorb_add_taken_for_filing | F | F | F | T | F | F | — |
+/// | adds_lt_pb_max | T | T | T | T | T | T | — |
+/// | absorb_add_price_gt_stop | T | T | T | T | T | T | — |
+/// | absorb_add_within_initial_r | T | F | T | T | T | T | — |
+/// | pyramid_enabled · sleeve_swing · stop_ge_avg · overheat_known · add_qty_ge_1 · projected_stop_lt_mark | — | — | — | — | — | T | T |
+/// | pb_add_pullback_high_break · held_brk_setup_fired · the rest of the pyramid guard | — | — | — | — | — | T | — |
+/// | adds_lt_max · new_high_close_and_mark | — | — | — | — | — | — | T |
+#[test]
+fn the_absorption_add_follows_the_filled_trim_and_the_reclaim() {
+    let catalogue = catalogue();
+    let table = Table::<Pm>::load(PM, &catalogue, &Spelled).expect("pm");
+    let subjects: Vec<Subject<Pm>> = (0..7)
+        .map(|_| Subject {
+            state: PmState::Live,
+            event: Some("bar".to_owned()),
+        })
+        .collect();
+    // Subject 5's pyramid rows (b5_pull, b5_held_brk) and subject 6's structural add (v4) would
+    // all hold but for the person's lot.
+    let person = "-----T-";
+    let persons = "-----TT";
+    let v4 = "------T";
+    let columns = ColumnInput::new(
+        7,
+        [
+            ("playbook_lot", pattern("TTTTTTF")),
+            ("human_manual_lot", pattern("FFFFFTT")),
+            ("held_absorb_fired", pattern("TTTTTT-")),
+            ("absorb_reclaim_after_trim", pattern("TTTTFT-")),
+            ("adverse_trim_filled", pattern("TTFTTT-")),
+            ("absorb_add_taken_for_filing", pattern("FFFTFF-")),
+            ("adds_lt_pb_max", pattern("TTTTTT-")),
+            ("absorb_add_price_gt_stop", pattern("TTTTTT-")),
+            ("absorb_add_within_initial_r", pattern("TFTTTT-")),
+            ("pyramid_enabled", pattern(persons)),
+            ("sleeve_swing", pattern(persons)),
+            ("stop_ge_avg", pattern(persons)),
+            ("overheat_known", pattern(persons)),
+            ("add_qty_ge_1", pattern(persons)),
+            ("projected_stop_lt_mark", pattern(persons)),
+            ("pb_add_pullback_high_break", pattern(person)),
+            ("held_brk_setup_fired", pattern(person)),
+            ("pullback_high_broken", pattern(person)),
+            ("tp1_guard_or_waived", pattern(person)),
+            ("pullback_since_last_add_or_tp1", pattern(person)),
+            ("price_clear_of_upper_limit", pattern(person)),
+            ("room_over_stop", pattern(person)),
+            ("add_keeps_average_under_stop", pattern(person)),
+            ("adds_lt_max", pattern(v4)),
+            ("new_high_close_and_mark", pattern(v4)),
+            (
+                "d1_close",
+                Column::Number(vec![None, None, None, None, None, num(100), num(100)]),
+            ),
+            (
+                "overheat_line",
+                Column::Number(vec![None, None, None, None, None, num(110), num(110)]),
+            ),
+            (
+                "tick_rvol",
+                Column::Number(vec![None, None, None, None, None, num(2), None]),
+            ),
+            (
+                "rvol_min",
+                Column::Number(vec![None, None, None, None, None, num(1), None]),
+            ),
+        ],
+    )
+    .expect("columns");
+    let input = MatrixInput {
+        columns,
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &table.predicates()).expect("atoms");
+    let out = decide_batch(&table, &subjects, &atoms).expect("decided");
+    assert_eq!(independent_rows(&out[0]), ["b7_absorb"]);
+    assert!(out[0].refusals.is_empty());
+    assert!(independent_rows(&out[1]).is_empty());
+    assert_eq!(
+        out[1].refusals,
+        [(
+            "b7_absorb".to_owned(),
+            "absorb_add_over_initial_r".to_owned()
+        )]
+    );
+    for i in [2, 3, 4, 5, 6] {
+        assert!(independent_rows(&out[i]).is_empty(), "{i}");
+        assert!(out[i].refusals.is_empty(), "{i}");
+    }
 }

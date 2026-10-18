@@ -108,7 +108,10 @@ pub struct PositionControl {
 
 // ── human orders (`plan/impl/STAGE-BOUNDARIES.md` §9-3) ──────────────────────
 
-/// How a human order is priced (payload `order_type`).
+/// How a human order is priced (payload `order_type`). A person's new order is a `LIMIT` (T2.6,
+/// owner decision 2026-10-18 #8 — the payload reader refuses `MARKET`); `Market` stays the type an
+/// order already placed may have (a system protective sell, or an order placed before T2.6) as
+/// the host reads it back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HumanOrderType {
     /// At the market.
@@ -880,9 +883,11 @@ fn confirmed(request: &HumanRequest) -> Result<bool, &'static str> {
     }
 }
 
-/// The order fields of `request` (§9-3): `order_type`, `limit_price` exactly when `LIMIT`,
-/// `tif` (`DAY` when absent, `CLS` on a `LIMIT` only). `None` when it states no `order_type`
-/// and no other order field — a sell's marketable default.
+/// The order fields of `request` (§9-3): `order_type` — `LIMIT` only (T2.6, owner decision
+/// 2026-10-18 #8: a person's orders are limit orders; `MARKET` is refused whoever sends it) —
+/// with its `limit_price`, `tif` (`DAY` when absent). `None` when it states no `order_type` and
+/// no other order field — a sell's marketable default, the protective sell the runtime prices
+/// itself (the desk door sends none since T2.6; the break-glass console may).
 fn order_fields(request: &HumanRequest) -> Result<Option<HumanOrder>, &'static str> {
     let order_type = match text(request, "order_type")? {
         None => {
@@ -892,9 +897,11 @@ fn order_fields(request: &HumanRequest) -> Result<Option<HumanOrder>, &'static s
                 Ok(None)
             };
         }
-        Some("MARKET") => HumanOrderType::Market,
+        Some("MARKET") => {
+            return Err("a person's order is a LIMIT order: MARKET is no longer taken (T2.6)");
+        }
         Some("LIMIT") => HumanOrderType::Limit,
-        Some(_) => return Err("order_type must be MARKET or LIMIT"),
+        Some(_) => return Err("order_type must be LIMIT"),
     };
     let limit_price = amount(request, "limit_price")?;
     match (order_type, limit_price) {

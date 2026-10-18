@@ -266,6 +266,7 @@ fn a_print_moves_the_legs_as_the_traced_rungs() {
 /// | 10 | main | Working | clock | window open, VI in force | w3b |
 /// | 11 | leg | Working | clock | session unknown | w4 |
 /// | 12 | pyramid | Working | clock | window open, VI resuming (not clear) | w2b |
+/// | 13 | pyramid (absorption add) | Working | clock | warn freeze, window open | — (FLOW-1018 §1-5: the freeze does not withdraw it) |
 #[test]
 fn the_main_the_plan_withdrawals_and_the_clock_follow_the_traced_rungs() {
     let catalogue = catalogue();
@@ -284,26 +285,28 @@ fn the_main_the_plan_withdrawals_and_the_clock_follow_the_traced_rungs() {
         rung(RungState::Working, "clock"),
         rung(RungState::Working, "clock"),
         rung(RungState::Working, "clock"),
+        rung(RungState::Working, "clock"),
     ];
     let tick = input(
-        13,
+        14,
         vec![
-            ("rung_is_leg", pattern("FTTTFF TF T FF T F")),
-            ("rung_is_main", pattern("TFFFTF FF F FT F F")),
-            ("rung_is_pyramid", pattern("FFFFFF FT F FF F T")),
-            ("rung_is_entry", pattern("FFFFFT FF F TF F F")),
-            ("x_model", pattern("FFTFFF FF F FF F F")),
-            ("entry_is_live", pattern("FFFFFT FF F TF F F")),
-            ("contradicted", pattern("FFFFFF FF F FF F F")),
-            ("unknown_recovery", pattern("FFFFFF FF F FF F F")),
-            ("warn_freeze", pattern("FFFFFF FF T TF F F")),
-            ("add_window_open", pattern("------ -- T TT - T")),
+            ("rung_is_leg", pattern("FTTTFF TF T FF T F F")),
+            ("rung_is_main", pattern("TFFFTF FF F FT F F F")),
+            ("rung_is_pyramid", pattern("FFFFFF FT F FF F T T")),
+            ("rung_is_entry", pattern("FFFFFT FF F TF F F F")),
+            ("x_model", pattern("FFTFFF FF F FF F F F")),
+            ("entry_is_live", pattern("FFFFFT FF F TF F F F")),
+            ("contradicted", pattern("FFFFFF FF F FF F F F")),
+            ("unknown_recovery", pattern("FFFFFF FF F FF F F F")),
+            ("warn_freeze", pattern("FFFFFF FF T TF F F T")),
+            ("rung_is_absorb_add", pattern("FFFFFF FF F FF F F T")),
+            ("add_window_open", pattern("------ -- T TT - T T")),
             (
                 "vi_state",
                 Column::Code(
                     [
                         "CLEAR", "CLEAR", "CLEAR", "CLEAR", "CLEAR", "CLEAR", "CLEAR", "CLEAR",
-                        "CLEAR", "CLEAR", "ACTIVE", "CLEAR", "RESUMING",
+                        "CLEAR", "CLEAR", "ACTIVE", "CLEAR", "RESUMING", "CLEAR",
                     ]
                     .iter()
                     .map(|code| Some((*code).to_owned()))
@@ -312,7 +315,7 @@ fn the_main_the_plan_withdrawals_and_the_clock_follow_the_traced_rungs() {
             ),
             (
                 "entry_unfilled_window_passed",
-                pattern("FFFFFF FF F FF F F"),
+                pattern("FFFFFF FF F FF F F F"),
             ),
         ],
     );
@@ -324,7 +327,7 @@ fn the_main_the_plan_withdrawals_and_the_clock_follow_the_traced_rungs() {
         rows,
         [
             "l12", "l13w", "default", "p1", "p2", "p3", "l14", "l16", "w1", "default", "w3b", "w4",
-            "w2b"
+            "w2b", "default"
         ]
     );
     assert_eq!(chain_actions(&out[0]), ["AskAdd(MAIN)"]);

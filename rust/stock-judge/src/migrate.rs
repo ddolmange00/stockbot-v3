@@ -10,10 +10,10 @@
 //! | old field | machine | where |
 //! |---|---|---|
 //! | `stage` | — | must be `INITIAL_RISK` (K3: no TP lattice moves it any more); anything else refuses |
-//! | `high_water` `below_streak` `risk_anchor` `entry_structure_lo` `atr_at_entry` `target_at_entry` `entry_date` `first_fill_ns` `sessions_seen` `last_session` `ladder_wait_sessions` `ladder_add_pivot_ns` `last_bar_end_ns` `support_playbook` `focus` `unjudged` `held_setups_noted` | `pm` | values |
+//! | `high_water` `below_streak` `risk_anchor` `entry_structure_lo` `atr_at_entry` `target_at_entry` `entry_date` `first_fill_ns` `sessions_seen` `last_session` `ladder_wait_sessions` `ladder_add_pivot_ns` `last_bar_end_ns` `support_playbook` `focus` `unjudged` `held_setups_noted` `absorb_adds` | `pm` | values |
 //! | `mom_day_low` · `breakout` · `protected_zone` | `pm` | frozen (`mom_day_low`, `breakout_bar`, `protected_zone` — FLOW-1018 §1-6) |
 //! | `x_exit` · `ladder.exit_wanted` | `exit` | state: `EXIT_BY_AVG_STOP_LOSS` → XBrokenLoss, `EXIT_BY_AVG_TAKE_PROFIT` → XBrokenProfit, exit wanted → StarterExitWanted, else Holding |
-//! | `x_confirm` · `x_not_ready` · `adverse_reduced` (FLOW-1018 §1-5: the filings trimmed on) | `exit` | values |
+//! | `x_confirm` · `x_not_ready` · `adverse_reduced` · `adverse_trims` (FLOW-1018 §1-5: the filings trimmed on, each trim's intent and registration day) | `exit` | values |
 //! | `ext_unorderable` | `extended` | state BreachedUnorderable when true; absent = Quiet (the machine is held only while a breach waits, de 10-15) |
 //! | `zone.{watch, touched}` | `zone.resist` | state Touched / Watching / Idle, args `watch` |
 //! | `zone.{broken, retested}` | `zone.support` | state Retested / Broken / None, args `broken` |
@@ -92,7 +92,7 @@ impl MigrateError {
 /// The lot subject's key in [`MachineMemory::recorded`].
 pub const LOT_SUBJECT: &str = "lot";
 
-const PM_VALUES: [&str; 17] = [
+const PM_VALUES: [&str; 18] = [
     "high_water",
     "below_streak",
     "risk_anchor",
@@ -110,6 +110,7 @@ const PM_VALUES: [&str; 17] = [
     "focus",
     "unjudged",
     "held_setups_noted",
+    "absorb_adds",
 ];
 const ZONE_VALUES: [&str; 8] = [
     "rev",
@@ -226,7 +227,12 @@ pub fn from_manage_memory(old: &Value) -> Result<(JudgeMemory, Value), MigrateEr
         exit.values
             .insert("exit_wanted".to_owned(), Value::Bool(true));
     }
-    for key in ["x_confirm", "x_not_ready", "adverse_reduced"] {
+    for key in [
+        "x_confirm",
+        "x_not_ready",
+        "adverse_reduced",
+        "adverse_trims",
+    ] {
         if let Some(value) = rest.remove(key) {
             exit.values.insert(key.to_owned(), value);
         }

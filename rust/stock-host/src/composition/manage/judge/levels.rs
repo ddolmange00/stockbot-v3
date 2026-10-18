@@ -25,6 +25,7 @@ pub(super) fn level(name: &str, c: &LotCtx<'_>, row: &FeatureRow<'_>) -> Option<
         // FLOW-1018 §1-7: the TP1 guard's line; the overheat tighten.
         "tp1_guard_line" => tp1_guard_line(c.lot),
         "overheat_tighten_level" => overheat_tighten_level(c),
+        "absorb_x_less_cushion" => absorb_floor(c),
         // V4 stage 2: the daily higher low less its cushion in D1 ATR.
         "hl_less_cushion" => {
             let facts = c.bar?.ladder.unwrap_or(EMPTY_LADDER_FACTS);
@@ -120,6 +121,29 @@ pub(super) fn tp1_guard_line(lot: &super::super::ManagedLot) -> Option<Price> {
 /// low or the last confirmed intraday low since the entry (`LadderFacts::intraday_low`, the
 /// ladder's intraday timeframe), the higher, less the entry's cushion; none without either low,
 /// a cushion, or at or under zero.
+/// FLOW-1018 §1-5 rule 4: the absorption reclaim's floor — the fired F4 setup's invalidation
+/// (`BarFacts::absorb_x`) less the cushion, down on the market's tick grid (G2 audit MED 4: the
+/// raise lands on it, the reducer's floor check holds); none at or under zero or off the lot's
+/// scale.
+pub(super) fn absorb_floor(c: &LotCtx<'_>) -> Option<Price> {
+    let x = c.bar?.absorb_x?;
+    if x.scale() != c.lot.state.avg_price().scale() {
+        return None;
+    }
+    let level = x.raw().checked_sub(c.cushion()?)?;
+    if level <= 0 {
+        return None;
+    }
+    let exact = Price::new(level, x.scale()).ok()?;
+    stock_data::tick::round_to_market_tick(
+        c.lot.market(),
+        exact,
+        stock_domain::numeric::RoundMode::Down,
+    )
+    .ok()
+    .filter(|floor| floor.raw() > 0)
+}
+
 pub(super) fn overheat_tighten_level(c: &LotCtx<'_>) -> Option<Price> {
     let bar = c.bar?;
     let scale = c.lot.state.avg_price().scale();
