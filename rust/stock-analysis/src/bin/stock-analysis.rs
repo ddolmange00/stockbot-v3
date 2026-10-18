@@ -77,7 +77,11 @@
 //!                        (the US company analysis document, company_analysis.v1, assembled from the
 //!                        lakes as of the cutoff — the contract map 2026-10-15; commit stores it with
 //!                        deep::put only when every section is assembled (--allow-partial: tests);
-//!                        --out writes each document's text to <dir>/<TICKER>.json)
+//!                        --out writes each document's text to <dir>/<TICKER>.json; --json lists per
+//!                        document symbol, analysis_id, analysis_revision, evidence_set_id, pit_cutoff,
+//!                        written (added · unchanged · dry-run · "not stored: not assembled …" ·
+//!                        "refused: …") or error, health, not_assembled, missing_capabilities;
+//!                        scripts/ops/data_jobs/company_analysis.py closes its analysis jobs from it)
 //!
 //! stock-analysis company-kr --market KR --data-root <data> (--symbol <code> | --symbols-file <file>)
 //!                        [--as-of-ns N] [--mode dry-run|commit] [--out <dir>] [--json <file>]
@@ -2944,8 +2948,14 @@ fn company_us(args: &Args) -> Result<(), (u8, String)> {
             assembled.not_assembled.len(),
             assembled.missing_capabilities.len()
         ));
+        // The receipt the analysis job closes with (`AnalyzeSymbolJobStore.succeed`): the
+        // document's `revision` and `evidence.evidence_set_id`, read back from its text.
+        let stored: serde_json::Value = serde_json::from_str(&assembled.text).unwrap_or_default();
         results.push(serde_json::json!({
             "symbol": assembled.symbol, "analysis_id": assembled.analysis_id,
+            "analysis_revision": stored["revision"],
+            "evidence_set_id": stored["evidence"]["evidence_set_id"],
+            "pit_cutoff": stored["pit_cutoff"],
             "written": written, "health": health, "not_assembled": assembled.not_assembled,
             "missing_capabilities": assembled.missing_capabilities, "bytes": assembled.text.len(),
         }));
