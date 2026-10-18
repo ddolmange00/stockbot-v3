@@ -153,8 +153,10 @@ fn the_install_conversion_is_the_runtimes_write_checked_both_ways_and_idempotent
 }
 
 /// A memory the machines cannot carry (a take-profit stage the retired lattice left, K3) still
-/// reads as the older document, but neither the runtime's write nor the install's conversion
-/// drops it: both refuse, the conversion with the code the installer stops on.
+/// reads as the older document, and nothing drops it: the runtime's write keeps it in the older
+/// document as it is (the containment, 6b15bc51c — no write, snapshot or tick refuses for one
+/// lot's display shape; management escalates it once), and the install's conversion refuses
+/// with the code the installer stops on.
 #[test]
 fn a_memory_the_machines_cannot_carry_refuses_and_is_never_dropped() {
     let old = manage_sidecar(
@@ -165,7 +167,14 @@ fn a_memory_the_machines_cannot_carry_refuses_and_is_never_dropped() {
         ("2026-10-13", "2026-10-14", 2),
     );
     let memory: ManageMemory = serde_json::from_value(old.clone()).expect("reads as before");
-    assert!(serde_json::to_value(&memory).is_err(), "the write refuses");
+    let written = serde_json::to_value(&memory).expect("the write is contained, not refused");
+    assert!(
+        written.get(SIDECAR_JUDGE).is_none(),
+        "the older document: {written}"
+    );
+    assert_eq!(written["stage"], "TP1_LOCKED", "its stage as it was");
+    let again: ManageMemory = serde_json::from_value(written).expect("the write reads back");
+    assert_eq!(again.stage(), LadderStage::Tp1Locked, "never dropped");
     let refused = convert_sidecar(&old).expect_err("the conversion refuses");
     assert_eq!(refused.code, "SIDECAR_UNREPRESENTABLE");
     let mystery = {
