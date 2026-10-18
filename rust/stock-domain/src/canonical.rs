@@ -94,6 +94,16 @@ pub use volume_profiles::{
 };
 use volume_profiles::{VolumeProfileColumns, volume_profile_logical_key};
 
+mod session_deltas;
+pub use session_deltas::{
+    SESSION_DELTA_APPROX_BARS, SESSION_DELTA_BAR_RESOLUTIONS, SESSION_DELTA_FLOW_RESOLUTION,
+    SESSION_DELTA_FLOW_SIDE_SOURCES, SESSION_DELTA_MEASURED_FLOW, SESSION_DELTA_METHODS,
+    SESSION_DELTA_SIDE_BAR_POLARITY, SESSION_DELTAS_DATASET, SessionDeltaRow, session_delta_id,
+    session_deltas_batch, validate_session_delta_row, validate_session_deltas_batch,
+    validate_session_deltas_batches, visit_session_delta_rows,
+};
+use session_deltas::{SessionDeltaColumns, session_delta_logical_key};
+
 /// Dataset name of `fundamentals.v1` — the directory below `lake/canonical`.
 pub const FUNDAMENTALS_DATASET: &str = "fundamentals";
 /// Dataset name of `events.v1`.
@@ -4142,6 +4152,7 @@ pub fn has_supersedes_lineage(dataset: &str) -> bool {
             | INVESTOR_FLOWS_DATASET
             | BREAK_VERDICTS_DATASET
             | VOLUME_PROFILES_DATASET
+            | SESSION_DELTAS_DATASET
             | SEC_FETCH_RECEIPTS_DATASET
             | DART_LIST_RECEIPTS_DATASET
             | NPORT_CONTRIBUTIONS_DATASET
@@ -4320,6 +4331,19 @@ fn lineage_rows(dataset: &str, batches: &[RecordBatch]) -> Result<Vec<LineageRow
                     out.push((
                         row.profile_id.to_owned(),
                         volume_profile_logical_key(&row),
+                        row.revision,
+                        row.supersedes.map(str::to_owned),
+                    ));
+                    index += 1;
+                }
+            }
+            SESSION_DELTAS_DATASET => {
+                let columns = SessionDeltaColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    out.push((
+                        row.delta_id.to_owned(),
+                        session_delta_logical_key(&row),
                         row.revision,
                         row.supersedes.map(str::to_owned),
                     ));
@@ -4691,6 +4715,14 @@ pub fn validate_partition(
                     index += 1;
                 }
             }
+            SESSION_DELTAS_DATASET => {
+                let columns = SessionDeltaColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    check_session_delta_partition(index, partition, &row)?;
+                    index += 1;
+                }
+            }
             NPORT_CONTRIBUTIONS_DATASET => {
                 let columns = NportContributionColumns::new(batch)?;
                 for position in 0..batch.num_rows() {
@@ -4860,6 +4892,47 @@ fn check_month_partition(
                 format!(
                     "row belongs in partition {expected:?} (session_date = {iso}, market = \
                      {market}) but the commit addresses {partition:?}"
+                ),
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// A `session_deltas.v1` row's partition is
+/// `market=<M>/period=<YYYY>/bucket=<NN>`
+/// ([`crate::lake::session_deltas_partition_segment`]): the year of its session
+/// and the bars' hash bucket of its ticker, rebuilt here from the row alone.
+fn check_session_delta_partition(
+    index: usize,
+    partition: &str,
+    row: &SessionDeltaRow<'_>,
+) -> Result<(), DomainError> {
+    let year = date32_year(row.session_date).map_err(|_| {
+        at_row(
+            index,
+            invalid(
+                "session_date",
+                format!("day count {} has no calendar year", row.session_date),
+            ),
+        )
+    })?;
+    let expected = crate::lake::session_deltas_partition_segment(
+        row.market,
+        &format!("{year:04}"),
+        row.instrument_id,
+    );
+    if partition != expected {
+        return Err(at_row(
+            index,
+            invalid(
+                "session_date",
+                format!(
+                    "row belongs in partition {expected:?} (session_date = {}, market = {}, \
+                     instrument_id = {}) but the commit addresses {partition:?}",
+                    date_label(row.session_date),
+                    row.market,
+                    row.instrument_id
                 ),
             ),
         ));

@@ -77,7 +77,14 @@
     vwapBands?: boolean;
     /** 앵커드 VWAP(서버 `overlays.avwap[]` — 갭 날 · 스윙 저점 · 252세션 최고가 날 · 고른 봉). */
     avwap?: boolean;
+    /** CVD 칸(서버 `overlays.cvd`, 가격 아래 — 작업 차트만). 실측 봉은 속을 채우고 근사 봉은 속을 비운다. */
+    cvd?: boolean;
   }
+
+  /** CVD 봉 기준 → 화면 이름(서버 `basis` — 표시 형식만). */
+  export const CVD_BASIS_LABEL: Readonly<Record<string, string>> = { MEASURED: '실측', MEASURED_CUMULATIVE: '실측(누적 증가분)', APPROX: '근사', MIXED: '실측 + 근사' };
+  /** CVD 누적 기간(서버 `period`) → 화면 이름. */
+  export const CVD_PERIOD_LABEL: Readonly<Record<string, string>> = { SESSION: '세션', MONTH: '달', YEAR: '해' };
 
   /** 앵커드 VWAP 선의 축 이름표(서버 `anchor_kind` → 짧은 이름 — 표시 형식만). */
   export const AVWAP_TITLE: Readonly<Record<string, string>> = { GAP_DAY: 'AVWAP 갭', SWING_LOW: 'AVWAP 저점', HIGH_52W: 'AVWAP 52주고', PICKED: 'AVWAP 고른 봉', EARNINGS: 'AVWAP 실적' };
@@ -287,10 +294,14 @@
   const OSC_PANE = 84;
   let rsiSeries: ISeriesApi<'Line'> | null = null;
   let macdSeries: ISeriesApi<'Line' | 'Histogram'>[] = [];
+  let cvdSeries: ISeriesApi<'Candlestick'> | null = null;
   const rsiOn = $derived(volumePane && !!show.rsi && !!overlays?.rsi);
   const macdOn = $derived(volumePane && !!show.macd && !!overlays?.macd);
-  /** 가격 칸 아래 칸들의 합(거래량 + 켜진 RSI·MACD). */
-  const lowerPanes = $derived((volumePane ? VOLUME_PANE : 0) + (rsiOn ? OSC_PANE : 0) + (macdOn ? OSC_PANE : 0));
+  const cvdOn = $derived(volumePane && !!show.cvd && !!overlays?.cvd);
+  /** 가격 칸 아래 칸들의 합(거래량 + 켜진 RSI·MACD·CVD). */
+  const lowerPanes = $derived((volumePane ? VOLUME_PANE : 0) + (rsiOn ? OSC_PANE : 0) + (macdOn ? OSC_PANE : 0) + (cvdOn ? OSC_PANE : 0));
+  /** CVD 값(주 수 — 정수, 부호). */
+  const cvdFmt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, signDisplay: 'exceptZero' });
   let host: HTMLDivElement;
   let box: HTMLDivElement;
   let chart: IChartApi | null = null;
@@ -528,8 +539,9 @@
   }
 
   /**
-   * RSI·MACD 칸 — 거래량 칸 아래에 차례로(빈 칸은 차트 라이브러리가 지운다). 켜고 끌 때마다 다시 만든다(칸 순서가 바뀌지 않게).
-   * 값은 서버 계열 그대로, 기준선 70·30 은 RSI 칸의 가로선.
+   * RSI·MACD·CVD 칸 — 거래량 칸 아래에 차례로(빈 칸은 차트 라이브러리가 지운다). 켜고 끌 때마다 다시 만든다(칸 순서가 바뀌지 않게).
+   * 값은 서버 계열 그대로, 기준선 70·30 은 RSI 칸의 가로선. CVD = 서버 누적 캔들 — 실측 봉은 속을 채우고, 근사 봉은 테두리만,
+   * 주 · 월봉의 섞인 봉은 흐리게 채운다(근사를 실측처럼 보이지 않게, 정민님 10-18). 0 기준선은 점선.
    */
   function applyOscillators(t: Time[]) {
     if (!chart || !palette) return;
@@ -538,6 +550,8 @@
     rsiSeries = null;
     for (const s of macdSeries) chart.removeSeries(s);
     macdSeries = [];
+    if (cvdSeries) chart.removeSeries(cvdSeries);
+    cvdSeries = null;
     let pane = volumePane ? 2 : 1;
     if (rsiOn && overlays?.rsi) {
       rsiSeries = chart.addSeries(LineSeries, { color: c.ink2, lineWidth: 1, priceLineVisible: false, lastValueVisible: true, priceFormat: { type: 'price', precision: 1, minMove: 0.1 } }, pane);
@@ -558,6 +572,24 @@
       const sig = chart.addSeries(LineSeries, { color: c.accent, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false }, pane);
       sig.setData(lineData(m.signal_line, t));
       macdSeries = [hist, line, sig];
+      chart.panes()[pane]?.setHeight(OSC_PANE);
+      pane += 1;
+    }
+    if (cvdOn && overlays?.cvd) {
+      const cv = overlays.cvd;
+      cvdSeries = chart.addSeries(CandlestickSeries, { upColor: c.up, downColor: c.down, borderVisible: true, wickVisible: true, priceLineVisible: false, lastValueVisible: true, priceFormat: { type: 'volume' } }, pane);
+      cvdSeries.setData(
+        t.map((time, i): CandlestickData<Time> | WhitespaceData<Time> => {
+          const b = cv.bars[i];
+          const k = b?.candle;
+          if (!b || !k) return { time };
+          const ink = k[3] >= k[0] ? c.up : c.down;
+          const measured = b.basis === 'MEASURED' || b.basis === 'MEASURED_CUMULATIVE';
+          const fill = measured ? ink : b.basis === 'MIXED' ? alpha(ink, 0.35) : alpha(ink, 0);
+          return { time, open: k[0], high: k[1], low: k[2], close: k[3], color: fill, borderColor: ink, wickColor: ink };
+        }),
+      );
+      cvdSeries.createPriceLine({ price: 0, color: c.line2, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false, title: '' });
       chart.panes()[pane]?.setHeight(OSC_PANE);
     }
   }
@@ -1100,6 +1132,7 @@
       priceLines = [];
       rsiSeries = null;
       macdSeries = [];
+      cvdSeries = null;
     };
   });
 
@@ -1146,7 +1179,7 @@
   });
 
   $effect(() => {
-    void [overlays, levels, planZones, marks, cuts, breakMarks, budget, show.ma, show.ema, show.bollinger, show.profile, show.swings, show.zones, show.range, show.structure, show.orderBlocks, show.fvg, show.patterns, show.setups, setupFocus, show.rsi, show.macd, show.vwap, show.vwapBands, show.avwap];
+    void [overlays, levels, planZones, marks, cuts, breakMarks, budget, show.ma, show.ema, show.bollinger, show.profile, show.swings, show.zones, show.range, show.structure, show.orderBlocks, show.fvg, show.patterns, show.setups, setupFocus, show.rsi, show.macd, show.cvd, show.vwap, show.vwapBands, show.avwap];
     applyOverlays();
     applyMarkers();
   });
@@ -1242,6 +1275,20 @@
           <b>{i !== null && m.macd[i] !== null && m.macd[i] !== undefined ? fmt.format(m.macd[i] as number) : '—'}</b>
           <b class="sig">{i !== null && m.signal_line[i] !== null && m.signal_line[i] !== undefined ? fmt.format(m.signal_line[i] as number) : '—'}</b>
           <b class:up={(i !== null ? (m.histogram[i] ?? 0) : 0) > 0} class:down={(i !== null ? (m.histogram[i] ?? 0) : 0) < 0}>{i !== null && m.histogram[i] !== null && m.histogram[i] !== undefined ? fmt.format(m.histogram[i] as number) : '—'}</b>
+        </p>
+      {/if}
+      {#if cvdOn && overlays?.cvd}
+        {@const cv = overlays.cvd}
+        {@const b = shownIndex !== null ? (cv.bars[shownIndex] ?? null) : null}
+        <p class="vlg tnum" style:top="{height + VOLUME_PANE + (rsiOn ? OSC_PANE : 0) + (macdOn ? OSC_PANE : 0) + 4}px">
+          CVD <span>{CVD_PERIOD_LABEL[cv.period] ?? cv.period}마다 0부터 · 속 빈 봉 = 근사</span>
+          {#if b?.candle}
+            <b class:up={b.candle[3] > b.candle[0]} class:down={b.candle[3] < b.candle[0]}>{cvdFmt.format(b.candle[3])}</b>
+            <span>{b.basis ? (CVD_BASIS_LABEL[b.basis] ?? b.basis) : ''}{b.delta !== null ? ` · 이 봉 ${cvdFmt.format(b.delta)}` : ''}</span>
+            {#if b.why}<span class="basis">{b.why}</span>{/if}
+          {:else}
+            <span class="basis">{b?.why ?? cv.blank_reason ?? '이 봉의 CVD 값이 이 쪽에 오지 않음'}</span>
+          {/if}
         </p>
       {/if}
     {/if}

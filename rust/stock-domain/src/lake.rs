@@ -842,6 +842,54 @@ pub fn volume_profiles_partition(
     ))
 }
 
+/// The three path segments a `session_deltas.v1` partition is made of:
+/// `market=<M>/period=<YYYY>/bucket=<NN>`, `NN` = `fnv1a64(instrument_id) %`
+/// [`INTRADAY_DEFAULT_BUCKETS`] — the same hash and count
+/// [`bars_partition_bucketed`] places an intraday bar by. One place, because the
+/// writer builds the path, the row validator
+/// (`crate::canonical::validate_partition`) rebuilds it from a row, and the chart's
+/// reader (`stock_lake::session_deltas::partitions_for`) finds a ticker's years by
+/// it.
+pub fn session_deltas_partition_segment(
+    market: &str,
+    year_label: &str,
+    instrument_id: &str,
+) -> String {
+    let bucket = fnv1a64(instrument_id) % u64::from(INTRADAY_DEFAULT_BUCKETS);
+    format!(
+        "{}/bucket={bucket:02}",
+        canonical_partition_segment(market, year_label)
+    )
+}
+
+/// Partition directory of one ticker's `session_deltas.v1` rows for the **year**
+/// of their session, in its hash **bucket**
+/// (`crate::canonical::SESSION_DELTAS_DATASET`).
+///
+/// ```text
+/// lake/canonical/session_deltas/market=KR/period=2026/bucket=07
+/// ```
+///
+/// Not the month grain of `volume_profiles`: the reader is the desk chart, which
+/// reads **one ticker across years** (a daily page of three years, a monthly page
+/// of a decade). A month partition holds every ticker of the market (KR ≈ 90k
+/// rows), so a three-year daily page would decode ~35 of them for each new
+/// ticker; a year-bucket partition holds ≈ 250 tickers × 250 sessions, so a page
+/// reads 4–6 small files. The evening writer rewrites at most the 16 buckets of
+/// the current year a day.
+pub fn session_deltas_partition(
+    market: MarketId,
+    session_iso: &str,
+    instrument_id: &str,
+) -> Result<String, DomainError> {
+    let period = canonical_period(session_iso)?;
+    Ok(format!(
+        "{LAKE_CANONICAL}/{}/{}",
+        crate::canonical::SESSION_DELTAS_DATASET,
+        session_deltas_partition_segment(market.code(), &period.label, instrument_id)
+    ))
+}
+
 /// Market segment of an events partition that belongs to no single market.
 pub const MARKETWIDE: &str = "GLOBAL";
 

@@ -281,8 +281,10 @@ use stock_stream::live::DisplaySession;
 use stock_stream::live::session::{kr_division, session_at};
 use stock_stream::pipeline::{BARS_DATASET, read_committed_bars_in};
 
+use super::flow_intraday::FlowLake;
 use super::{Instrument, InstrumentReads};
 
+pub(crate) mod cvd;
 pub(crate) mod edge;
 pub(crate) mod ema;
 mod intraday_basis;
@@ -1458,7 +1460,7 @@ fn timeframes(lake: &Path, market: &str, live: bool) -> Value {
 // ── overlays (`chart-overlays` rule) ─────────────────────────────────────────
 
 /// The overlay rule version (bump on any change of a formula or window).
-pub const OVERLAY_RULE: &str = "chart-overlays.2026-10-18.completed.5";
+pub const OVERLAY_RULE: &str = "chart-overlays.2026-10-18.completed.6";
 /// Moving-average windows (bars).
 const MA_WINDOWS: [usize; 4] = [5, 20, 60, 120];
 /// Bollinger window and width (population standard deviations).
@@ -1831,6 +1833,7 @@ fn overlays(
         "volume_profile": format!("최근 120봉(최소 60) 가격 범위를 24칸으로 나누고 봉마다 거래량을 저가–고가에 균등 분배(stockbot overhead_supply 와 같은 분배). {}", vwap::VALUE_AREA_RULE_TEXT),
         "vwap": vwap::VWAP_RULE_TEXT,
         "avwap": vwap::AVWAP_RULE_TEXT,
+        "cvd": cvd::CVD_RULE_TEXT,
         "swings": "확정 스윙 고저(ATR 정규 지그재그, 기본 매개변수) — stock_data::structure::detect_swings · 지지 = 마지막 종가 아래 가장 높은 스윙 저점, 저항 = 위 가장 낮은 스윙 고점",
         "zones": ZONES_RULE_TEXT,
         "structure": STRUCTURE_RULE_TEXT,
@@ -2962,11 +2965,14 @@ pub fn read_tf_page(
     ext: bool,
     before: Option<i64>,
 ) -> Answer {
-    read_tf_page_anchored(reads, inst, tf, limit, ext, before, None)
+    read_tf_page_anchored(reads, inst, tf, limit, ext, before, None, None)
 }
 
 /// [`read_tf_page`] with the bar the person clicked for an anchored VWAP (`avwap_anchor`, the
-/// bar's start in Unix seconds — [`parse_avwap_anchor`], [`vwap`]).
+/// bar's start in Unix seconds — [`parse_avwap_anchor`], [`vwap`]) and the collector's lake the
+/// CVD pane measures intraday bars from (`flow` — [`cvd`]; `None` = approximate bars only, said
+/// so).
+#[allow(clippy::too_many_arguments)]
 pub fn read_tf_page_anchored(
     reads: &InstrumentReads,
     inst: &Instrument,
@@ -2975,10 +2981,11 @@ pub fn read_tf_page_anchored(
     ext: bool,
     before: Option<i64>,
     avwap_anchor: Option<i64>,
+    flow: Option<&FlowLake>,
 ) -> Answer {
     match tf {
         Tf::D1 | Tf::W1 | Tf::MN1 => read_daily(reads, inst, tf, limit, true, before, avwap_anchor),
-        Tf::M1 | Tf::M5 => read_intraday(reads, inst, tf, limit, ext, before, avwap_anchor),
+        Tf::M1 | Tf::M5 => read_intraday(reads, inst, tf, limit, ext, before, avwap_anchor, flow),
     }
 }
 
@@ -3278,6 +3285,7 @@ const SESSION_RULE: &str = "봉 시작 시각(시장 현지) 기준 — 국장 P
 bars_rest_ext: 수집기 REST 테이프의 오늘, 수집기 창 안만) 또는 수집기 캐시(국장 통합 UN, 미장 상장 거래소·주간거래 거래소) — \
 장외 봉은 러너 판단에 들어가지 않는다";
 
+#[allow(clippy::too_many_arguments)]
 fn read_intraday(
     reads: &InstrumentReads,
     inst: &Instrument,
@@ -3286,6 +3294,7 @@ fn read_intraday(
     ext: bool,
     before: Option<i64>,
     avwap_anchor: Option<i64>,
+    flow: Option<&FlowLake>,
 ) -> Answer {
     let lake = lake_root(reads.root());
     let market = market_key(inst.market);
@@ -3520,6 +3529,8 @@ fn read_intraday(
         by_ts.values().map(|m| m.trade_date.as_str()),
     );
     price_basis.apply(by_ts.values_mut());
+    // The CVD pane's approximate sign of each minute, on its price basis, before the grouping.
+    let signed = cvd::sign_minutes(by_ts.values());
     let series: Vec<Minute> = if derive_m5 {
         five_minute(by_ts.into_values())
     } else {
@@ -3658,6 +3669,23 @@ fn read_intraday(
         overlays.insert(
             "vwap".into(),
             vwap::session_overlay(&series, from, placed.basis_from, tf),
+        );
+    }
+    // The CVD pane (`cvd`): each bar's delta, measured where the socket carried it whole.
+    if let Some(overlays) = overlays_value.as_object_mut() {
+        overlays.insert(
+            "cvd".into(),
+            cvd::intraday_overlay(&cvd::Intraday {
+                series: &series,
+                signed: &signed,
+                from,
+                basis_from: placed.basis_from,
+                tf,
+                market: market_id,
+                symbol: &inst.symbol,
+                flow: flow.map(|lake| (lake, reads.flow_cache())),
+                now_ns: setups::wall_ns().unwrap_or(i64::MAX),
+            }),
         );
     }
     // The volume profile's window (`volume_profile`: the last PROFILE_LOOKBACK
@@ -4377,6 +4405,8 @@ fn read_daily(
     // basis") — built once over the whole stored lane, before the weekly /
     // monthly roll-up, so every page is a slice of the one view (anchored on
     // the lane's last bar) and never re-based on a page of its own.
+    // `minutes`: the raw multipliers too — the CVD pane puts the stored session deltas (the
+    // prints' volumes) on the view by the minutes' rule (`cvd`).
     let (price_basis, edge_basis) = chart_basis(
         &lake,
         market,
@@ -4384,8 +4414,22 @@ fn read_daily(
         &mut all,
         &bar_sources,
         &months,
-        false,
+        with_overlays,
     );
+    // The CVD pane's sessions (`cvd::daily_sessions`), read on the daily lane before any roll-up.
+    let cvd_sessions = with_overlays.then(|| {
+        let days: Vec<String> = all.iter().map(|bar| bar.day.clone()).collect();
+        let sessions = cvd::daily_sessions(
+            &lake,
+            reads.deltas(),
+            market_id(market),
+            &inst.symbol,
+            &days,
+            &price_basis,
+            setups::wall_ns().unwrap_or(i64::MAX),
+        );
+        (days, sessions)
+    });
     if rolled {
         all = roll_up(all, tf);
     }
@@ -4679,6 +4723,12 @@ fn read_daily(
                 avwap_anchor,
             );
             setups::mark_eligibility(&mut value, &price_basis, lane, market, &lake, &inst.symbol);
+            if let Some((days, sessions)) = &cvd_sessions
+                && value.is_object()
+            {
+                value["cvd"] =
+                    cvd::daily_overlay(sessions, days, lane, from, basis_from.min(end), tf);
+            }
             if tf == Tf::D1 && !newest_page && value.get("edge_stats").is_some() {
                 value["edge_stats"] = json!({
                     "rule_version": stock_data::edge::stats::EDGE_STATS_RULE,

@@ -1557,7 +1557,7 @@ fn symbol_listing_states(
 /// 키가 행 id 하나인 것은 계약이다: `fact_id`·`event_id`·`action_row_id` 는 "source 신원 +
 /// revision" 으로 만들어진 **불변 행 식별자**라 정정판(revision+1)은 다른 행이고, 논리 신원으로
 /// 키를 잡으면 정정이 원본을 덮어쓴다.
-const CANONICAL_DATASETS: [(&str, &str, &str); 11] = [
+const CANONICAL_DATASETS: [(&str, &str, &str); 12] = [
     (
         domain_canonical::FUNDAMENTALS_DATASET,
         lake_schema::FUNDAMENTALS_V1,
@@ -1602,6 +1602,11 @@ const CANONICAL_DATASETS: [(&str, &str, &str); 11] = [
         domain_canonical::VOLUME_PROFILES_DATASET,
         lake_schema::VOLUME_PROFILES_V1,
         "profile_id",
+    ),
+    (
+        domain_canonical::SESSION_DELTAS_DATASET,
+        lake_schema::SESSION_DELTAS_V1,
+        "delta_id",
     ),
     (
         domain_canonical::SEC_FETCH_RECEIPTS_DATASET,
@@ -2041,14 +2046,19 @@ fn downcast<'a, T: 'static>(array: &'a ArrayRef, name: &str) -> PyResult<&'a T> 
 /// `events` 는 행의 `source_id`·`event_kind` 가 필수다(DAT-24c: `market=<M>/source=<원천
 /// 계열>/period=<해 또는 달>`, `stock_domain::lake::events_partition`). 없으면 옛 배치
 /// (`market/period`)로 쓰려던 호출자이므로 `ValueError` — 다른 dataset 에 주면 역시 거부한다.
+///
+/// `session_deltas` 는 행의 `instrument_id`(티커)가 필수다(`market=<M>/period=<해>/bucket=<NN>`,
+/// `stock_domain::lake::session_deltas_partition` — 버킷 = 그 티커의 봉 해시 버킷). 다른 dataset 에
+/// 주면 거부한다.
 #[pyfunction]
-#[pyo3(signature = (dataset, date_iso, *, market=None, source_id=None, event_kind=None))]
+#[pyo3(signature = (dataset, date_iso, *, market=None, source_id=None, event_kind=None, instrument_id=None))]
 fn canonical_partition(
     dataset: &str,
     date_iso: &str,
     market: Option<&str>,
     source_id: Option<&str>,
     event_kind: Option<&str>,
+    instrument_id: Option<&str>,
 ) -> PyResult<String> {
     let market_id = match market {
         None => None,
@@ -2058,6 +2068,11 @@ fn canonical_partition(
     {
         return Err(PyValueError::new_err(format!(
             "source_id·event_kind 는 events 파티션 전용이다 — {dataset} 파티션에는 없다"
+        )));
+    }
+    if dataset != domain_canonical::SESSION_DELTAS_DATASET && instrument_id.is_some() {
+        return Err(PyValueError::new_err(format!(
+            "instrument_id 는 session_deltas 파티션 전용이다 — {dataset} 파티션에는 없다"
         )));
     }
     let domain_path = match dataset {
@@ -2116,6 +2131,18 @@ fn canonical_partition(
                 PyValueError::new_err("volume_profiles 파티션에는 market 이 필요하다")
             })?;
             domain_lake::volume_profiles_partition(market_id, date_iso).map_err(arg_err)?
+        }
+        domain_canonical::SESSION_DELTAS_DATASET => {
+            let market_id = market_id.ok_or_else(|| {
+                PyValueError::new_err("session_deltas 파티션에는 market 이 필요하다")
+            })?;
+            let instrument_id = instrument_id.ok_or_else(|| {
+                PyValueError::new_err(
+                    "session_deltas 파티션에는 instrument_id(티커)가 필요하다 — 버킷이 티커로 정해진다",
+                )
+            })?;
+            domain_lake::session_deltas_partition(market_id, date_iso, instrument_id)
+                .map_err(arg_err)?
         }
         domain_canonical::SEC_FETCH_RECEIPTS_DATASET => {
             let market_id = market_id.ok_or_else(|| {

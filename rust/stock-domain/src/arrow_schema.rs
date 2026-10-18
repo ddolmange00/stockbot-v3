@@ -709,6 +709,41 @@ pub fn volume_profiles_schema() -> Schema {
     ])
 }
 
+/// One instrument's regular-session volume delta for one session by one method
+/// (`session_deltas.v1`, `crate::canonical::session_deltas` — the method and its
+/// inputs, the signed volumes, the running path, the compared bar volume and the
+/// clocks). Volumes are integer counts.
+pub fn session_deltas_schema() -> Schema {
+    Schema::new(vec![
+        Field::new("delta_id", DataType::Utf8, false),
+        Field::new("market", DataType::Utf8, false),
+        // The raw ticker the `bars` dataset is keyed by (`id_scheme` = TICKER).
+        Field::new("instrument_id", DataType::Utf8, false),
+        Field::new("id_scheme", DataType::Utf8, false),
+        Field::new("session_date", DataType::Date32, false),
+        Field::new("method", DataType::Utf8, false),
+        Field::new("resolution", DataType::Utf8, false),
+        Field::new("side_source", DataType::Utf8, false),
+        Field::new("buy_volume", DataType::Int64, false),
+        Field::new("sell_volume", DataType::Int64, false),
+        Field::new("other_volume", DataType::Int64, false),
+        Field::new("path_high", DataType::Int64, false),
+        Field::new("path_low", DataType::Int64, false),
+        Field::new("units", DataType::UInt32, false),
+        Field::new("bars_volume", DataType::Int64, false),
+        Field::new("first_unit_ns", DataType::Int64, false),
+        Field::new("last_unit_ns", DataType::Int64, false),
+        Field::new("rule", DataType::Utf8, false),
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("source_revision", DataType::Utf8, false),
+        Field::new("available_at_ns", DataType::Int64, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+        Field::new("quality", DataType::Utf8, false),
+        Field::new("revision", DataType::UInt32, false),
+        Field::new("supersedes", DataType::Utf8, true),
+    ])
+}
+
 /// Durable decision transitions (`ARCHITECTURE.md` §8 event sourcing).
 ///
 /// `ordering_seq` is the causal engine sequence; the four `pit_*` columns keep

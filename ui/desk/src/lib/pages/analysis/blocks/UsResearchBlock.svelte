@@ -7,17 +7,17 @@
   import { say } from '../../../glossary';
   import XbrlDimensionFacts from '../XbrlDimensionFacts.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
-  import { onlyStopped, splitResearchReason } from './usResearch';
+  import { onlyStopped, researchReason, stoppedSources } from './usResearch';
 
   let { body, market }: { body: ConsensusBody; market: 'KR' | 'US' } = $props();
 
   type Row = Record<string, unknown>;
   const asObj = (v: unknown): Row | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Row) : null);
   const rowsOf = (v: unknown): Row[] => (Array.isArray(v) ? v.filter((r): r is Row => typeof r === 'object' && r !== null) : []);
-  // 약관으로 멈춘 원천(USAspending)만 남은 구성은 화면에서 빼고, 섞인 사유에서는 그 부분을 툴팁 근거로만(리드 10-18).
+  // 약관으로 멈춘 원천(서버 stopped_sources[])만 남은 구성은 화면에서 빼고, 섞인 사유에서는 그 부분을 툴팁 근거로만(리드 10-18).
   const research = $derived(
     rowsOf(asObj(body.us_research.value)?.components)
-      .map((r) => ({ r, why: splitResearchReason(typeof r.blank_reason === 'string' ? r.blank_reason : null) }))
+      .map((r) => ({ r, why: researchReason(typeof r.blank_reason === 'string' ? r.blank_reason : null, stoppedSources(r.stopped_sources)) }))
       .filter(({ r, why }) => !onlyStopped(why, r.records)),
   );
 </script>

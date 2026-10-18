@@ -363,7 +363,7 @@ pub fn read_watches(state_dir: &Path, now_ns: i64) -> Result<Option<LiveDemand>,
 
 /// Writes `bytes` to `<state_dir>/<file>` by temp file, sync and rename (a short retry for a
 /// reader holding the file on Windows).
-fn write_atomic(state_dir: &Path, file: &str, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomic(state_dir: &Path, file: &str, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
     let path = state_dir.join(file);
     let staging = state_dir.join(format!(".{file}.tmp-{}", std::process::id()));

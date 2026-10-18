@@ -84,6 +84,7 @@ pub mod recover;
 pub mod regular_session_values;
 pub mod retire;
 pub mod schema;
+pub mod session_deltas;
 pub mod volume_profiles;
 
 pub use commit::{

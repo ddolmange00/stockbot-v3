@@ -341,6 +341,7 @@ export type Domain =
   | 'orderPriceSource'
   | 'orderStopSource'
   | 'orderQtySource'
+  | 'orderRiskScope'
   | 'macroItem'
   | 'macroSection'
   | 'macroSource'
@@ -3713,6 +3714,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   orderStopSource: { STOP_LINE: '신규 진입의 손절선', LOT_STRUCTURAL_STOP: '이 로트의 지금 손절(러너 장부)' },
   /** 손실 계산 수량의 출처(`risk.qty_source`). */
   orderQtySource: { QTY: '적은 수량', SIZING: '수량 기준으로 서버가 정함' },
+  /** 손절까지 손실이 세는 것(`risk.scope`, 정민님 10-18 ③). */
+  orderRiskScope: { ORDER: '이 주문', LOT_AFTER_ADD: '추가 뒤 로트 전체' },
   /** DESK-1018 C5 매크로 패널 칸(서버 `ui.macro_panel.v1` `cells[].id` — 수집기 feature id · lane id). */
   macroItem: {
     kr_rate_ktb_3y: '국고 3년',

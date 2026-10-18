@@ -102,6 +102,37 @@ fn rebase(row: &Row, multiple: Ratio) -> Result<Row, String> {
     })
 }
 
+/// The multiple of each of `sessions` (`Date32`) on the `BACK_ADJUSTED` daily view `basis` — the
+/// minutes' rule ([`MinuteBasis::fill`]), shared by the chart's CVD (`super::cvd`), whose stored
+/// session deltas are the prints' volumes as the minutes are; `Err` = why a session has none.
+pub(super) fn session_multiples(
+    basis: &ChartBasis,
+    sessions: &BTreeSet<i32>,
+) -> Vec<(i32, Result<Ratio, String>)> {
+    let mut out = MinuteBasis {
+        basis: None,
+        multiples: HashMap::new(),
+        cuts: BTreeMap::new(),
+        unknown: BTreeMap::new(),
+        marks: BTreeMap::new(),
+    };
+    out.fill(basis, sessions);
+    sessions
+        .iter()
+        .map(|session| {
+            let multiple = match out.multiples.get(session) {
+                Some(Some(multiple)) => Ok(*multiple),
+                _ => Err(out
+                    .unknown
+                    .get(session)
+                    .cloned()
+                    .unwrap_or_else(|| "일봉 뷰가 이 세션의 배수를 내지 않음".to_string())),
+            };
+            (*session, multiple)
+        })
+        .collect()
+}
+
 impl MinuteBasis {
     /// The basis of `symbol`'s minutes of the sessions `trade_dates` name.
     pub(super) fn of<'a>(
