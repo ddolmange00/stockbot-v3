@@ -68,6 +68,7 @@
     RESTING_SELL_NOTE,
     addRuleWhy,
     amountOk as amountFormatOk,
+    reduceWhy,
     bandWhy,
     entryRuleWhy,
     restingSellNote,
@@ -436,7 +437,10 @@
   // ── 확인 단계(금액 · 호가 거리) ──
   const amountConfirmNeeded = $derived(acct ? needsAmountConfirm(acct.lane, draft, szNow?.notional ?? null) : false);
   /** 서버가 호가 거리 확인을 요구하나 — 지금 칸의 답이 needs_confirm 이거나, 미리보기를 못 받아 서버가 확인하지 못함. */
-  const devNeeded = $derived(szNow ? szNow.deviation?.needs_confirm === true : failNow !== null);
+  // 서버 주문 문의 규칙(DESK_ORDER_CONFIRM_REQUIRED, 4e02a8961 레지스트리): 호가를 읽지 못해 거리를 잴 수 없는 지정가도 확인을 받는다.
+  const devNeeded = $derived(
+    szNow ? (szNow.deviation ? szNow.deviation.needs_confirm : priceOk(orderDraft.limit) && szNow.deviation_blank_reason !== null) : failNow !== null,
+  );
   let amountOk = $state(false);
   let devOk = $state(false);
   $effect(() => {
@@ -451,7 +455,8 @@
       }
     });
   });
-  const built = $derived(acct ? fieldsOf(draft, acct.venue, instrumentId, amountConfirmNeeded && amountOk) : null);
+  // 호가 거리 확인은 사람이 체크했을 때만 주문에 싣는다(`confirm_deviation`, 스위치 SEND_CONFIRM_DEVIATION).
+  const built = $derived(acct ? fieldsOf(draft, acct.venue, instrumentId, amountConfirmNeeded && amountOk, devNeeded && devOk) : null);
   /** 금액 재확인 글 — 서버 값(또는 사람이 적은 주 · 금액)으로만. */
   const amountLine = $derived.by((): string => {
     if (market !== 'KR') return '미장 주문은 원화 금액을 화면이 정하지 못해 한 번 더 확인';
@@ -486,6 +491,8 @@
     if (acct.lane === 'LIVE' && !liveOn) return { ok: false, why: '실거래 꺼짐 — 자동매매 페이지에서 이 계좌를 켜야 보낸다' };
     if ((sell || adding) && !lot) return { ok: false, why: '이 계좌에 이 종목의 보유 로트가 없음' };
     if (orderDraft.side === 'BUY' && !adding && acct.revision === null) return { ok: false, why: `현재 revision 값 없음 — ${reasonText(acct.revision_blank_reason)}` };
+    const partWhy = sell ? reduceWhy(draft, lot?.qty ?? null) : null;
+    if (partWhy) return { ok: false, why: partWhy };
     const addWhy = addRuleWhy(draft, lot);
     if (addWhy) return { ok: false, why: addWhy };
     // 같은 종목 두 번째 진입도 보유 로트의 무효화선 위에서만(리드 10-15).
@@ -588,7 +595,7 @@
     const y = Math.max(0, Math.min(p.y, window.innerHeight - 48));
     return `left:${x}px;top:${y}px`;
   });
-  const verb = $derived(orderDraft.side === 'BUY' ? (adding ? '추가 매수' : '매수') : orderDraft.sellAll ? '청산' : '매도');
+  const verb = $derived(orderDraft.side === 'BUY' ? (adding ? '추가 매수' : '매수') : orderDraft.sellAll ? '전부 매도(청산)' : '일부 매도');
 
   // ── 매도 자리(ui.sell_slot.v1, T2.5) — 고른 계좌 · 이 종목의 걸린 매도 하나 · 익절선 · 손절선 ──
   let slotEnv = $state.raw<SellSlotEnvelope | null>(null);
@@ -735,7 +742,13 @@
                 <button type="button" class="tb" onclick={() => (orderDraft.tpMove = { position_id: cur.position_id, price: cur.tp_line ?? '' })}>{cur.tp_line ? '익절선 옮기기 · 해제' : '익절선 정하기'}</button>
               </p>
             {/if}
-            {#if sell}<label class="check"><input type="checkbox" bind:checked={orderDraft.sellAll} /> 전량(청산)</label>{/if}
+            {#if sell}
+              <!-- 리드 10-18(sell_slot 4e02a8961): 전부 매도 = 청산(EXIT, 수량 없음), 줄이기 = 일부만(주 · 금액 · 100 % 미만). 기본 없음. -->
+              <div class="seg2" role="group" aria-label="일부 · 전부 매도">
+                <button type="button" aria-pressed={!orderDraft.sellAll} onclick={() => (orderDraft.sellAll = false)}>일부 매도(줄이기)</button>
+                <button type="button" class="sell" aria-pressed={orderDraft.sellAll} onclick={() => (orderDraft.sellAll = true)}>전부 매도(청산)</button>
+              </div>
+            {/if}
           {:else}
             <p class="note">{book ? '이 계좌에 이 종목의 보유 로트가 없음' : '계좌 장부를 읽는 중'}</p>
           {/if}
@@ -787,18 +800,21 @@
             class="slider"
             type="range"
             min="0"
-            max="10000"
+            max={sell ? 9900 : 10000}
             step="100"
-            value={pctShown}
+            value={sell ? Math.min(pctShown, 9900) : pctShown}
             aria-label={sell ? '매도 가능 수량의 몫' : '가용 현금의 몫'}
             oninput={(e) => orderDraft.setPct(Number(e.currentTarget.value))}
           />
           <div class="steps" role="group" aria-label="비율 눈금">
-            {#each steps as s (s.pct_bp)}
+            {#each sell ? steps.filter((x) => x.pct_bp < 10000) : steps as s (s.pct_bp)}
               <button type="button" aria-pressed={orderDraft.basis === 'CASH_PCT' && orderDraft.pctBp === s.pct_bp} title={s.qty === null ? reasonText(s.qty_blank_reason) : s.cash_needed ? `필요 현금 ${money(s.cash_needed)}` : null} onclick={() => orderDraft.setPct(s.pct_bp)}>
                 {bpText(s.pct_bp)}<small>{s.qty !== null ? `${decimalText(s.qty)}주` : '—'}</small>
               </button>
             {/each}
+            {#if sell}
+              <button type="button" class="all" title="전부 팔기는 청산 — 판단 순간의 로트 전부(수량을 보내지 않음)" onclick={() => (orderDraft.sellAll = true)}>전부<small>청산</small></button>
+            {/if}
           </div>
           {#if sz}
             <p class="pr"><span>{sell ? '매도 가능' : '주문 가능 현금'}</span><b>{sz.capacity ? capacityText(sz.capacity) : reasonText(sz.capacity_blank_reason)}</b></p>
@@ -814,7 +830,8 @@
             {#if sz.limits_applied.length}<p class="sub">{sz.limits_scope}</p>{/if}
           {/if}
         {:else if lot}
-          <p class="pr"><span>청산 수량(이 로트 전량)</span><b>{lot.qty}주</b></p>
+          <p class="pr"><span>전부 매도(청산)</span><b>판단 순간의 로트 전부 · 지금 {lot.qty}주</b></p>
+          <p class="sub">{slotEnv?.data.sell_all ?? '청산은 러너가 명령을 판단하는 순간의 로트 수량 전부를 판다(수량을 보내지 않음)'}</p>
           {#if sz?.capacity}<p class="sub">매도 가능 {capacityText(sz.capacity)} · {say('orderCapacitySource', sz.capacity.source, sz.capacity.source)}</p>{/if}
         {/if}
 
@@ -830,7 +847,7 @@
         {#if devNeeded}
           <label class="check warn"
             ><input type="checkbox" bind:checked={devOk} />
-            {#if szNow?.deviation}지정가 확인 — 최우선 호가에서 서버 문턱({bpText(szNow.deviation.confirm_at.bp)} 또는 {szNow.deviation.confirm_at.ticks}틱) 넘게 떨어짐{:else}지정가 확인 — 미리보기를 받지 못해 서버가 호가와의 거리를 보지 못함{/if}</label
+            {#if szNow?.deviation}지정가 확인 — 최우선 호가에서 서버 문턱({bpText(szNow.deviation.confirm_at.bp)} 또는 {szNow.deviation.confirm_at.ticks}틱) 넘게 떨어짐{:else if szNow}지정가 확인 — 호가를 읽지 못해 서버가 거리를 재지 못함{:else}지정가 확인 — 미리보기를 받지 못해 서버가 호가와의 거리를 보지 못함{/if}</label
           >
         {/if}
 
@@ -913,8 +930,17 @@
               <p class="sub">매도 자리를 읽는 중</p>
             {/if}
             {#if sell && slotEnv}
-              <!-- 이 매도가 자리에 하는 일 — 서버 규칙 문장 그대로(화면이 규칙을 만들지 않는다). -->
-              <p class="sub warn">이 매도도 같은 자리 — {slotEnv.data.rule}</p>
+              {@const said = mySlots.filter((x) => x.person_sell !== null)}
+              <!-- 이 매도가 자리에 하는 일 — 서버가 자리 상태마다 정한 문장(person_sell, ccac2dc9f) 그대로. 그 전 서버는 규칙 문장. -->
+
+              {#each said as sl (sl.instrument_id)}
+                <p class="pr warn" title={sl.person_sell?.code ? `거치는 보류 ${sl.person_sell.code} · 효과 ${sl.person_sell.effect}` : `효과 ${sl.person_sell?.effect ?? ''} · ${reasonText(sl.person_sell?.code_blank_reason)}`}>
+                  <span>이 매도가 하는 일</span><b class="txt">{sl.person_sell?.text}</b>
+                </p>
+              {:else}
+                <p class="sub warn">이 매도도 같은 자리 — {slotEnv.data.rule}</p>
+              {/each}
+              {#if slotEnv.data.sell_all && !orderDraft.sellAll}<p class="sub">{slotEnv.data.sell_all}</p>{/if}
             {/if}
           </div>
           <ContractGap field="주문 창 · 매도 자리의 백업 손절(backup_stop)" reason="ui.sell_slot.v1 에 backup_stop 없음 — DESK-1018 §4.2 C2, T2.5 후속" />
@@ -1192,7 +1218,8 @@
 
   .steps {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     gap: 4px;
   }
 
@@ -1214,6 +1241,10 @@
     color: var(--ink);
     border-color: var(--ink3);
     font-weight: 600;
+  }
+
+  .steps .all {
+    color: var(--down);
   }
 
   .steps small {
@@ -1343,6 +1374,13 @@
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
     text-align: right;
+  }
+
+  /* 서버 문장 칸 — 숫자 글꼴이 아니라 본문 글꼴, 왼쪽 정렬. */
+  .pr b.txt {
+    font-family: inherit;
+    font-variant-numeric: normal;
+    text-align: left;
   }
 
   .submit {

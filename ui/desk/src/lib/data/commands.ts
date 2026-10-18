@@ -656,6 +656,11 @@ export interface OrderFields {
   tp_line?: string;
   /** 팝업의 두 번째 금액 확인에서만 true — 토스 거래처만 읽는다. */
   confirm_high_value?: true;
+  /**
+   * 지정가가 최우선 호가에서 서버 문턱 넘게 멀거나 거리를 잴 수 없을 때 사람이 확인했음 — 확인한 때만 true(리드 10-18). 서버 주문 문이
+   * 없으면 `DESK_ORDER_CONFIRM_REQUIRED` 로 거부한다. 보낼지는 `orderTicket.ts` `SEND_CONFIRM_DEVIATION` 하나가 정한다.
+   */
+  confirm_deviation?: true;
   /** 신규 매수의 관리 플레이북(§9-3) — 없으면 칸 없음(존 기계 없는 관리). */
   playbook?: 'PB_PULL' | 'PB_BRK';
   /** STOP_RAISE: 보유 로트의 새 손절가(올리기만, §9-3 U8). */

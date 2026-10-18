@@ -70,6 +70,9 @@ describe('매도 자리(ui.sell_slot.v1)', () => {
   it('걸린 익절 주문 · 지켜보는 익절선 · 수량별 손절선 · 매수 1호가(추정)를 서버 값 그대로', () => {
     const got = parseSellSlots(envelope(data)).data;
     expect(got.rule).toContain('한 번에 하나');
+    // 4e02a8961 전 서버 = sell_all 칸 없음(null), 뒤 = 서버 문장 그대로.
+    expect(got.sell_all).toBeNull();
+    expect(parseSellSlots(envelope({ ...data, sell_all: '사람의 전량 매도 — 청산은 …' })).data.sell_all).toContain('청산');
     const s = got.slots[0];
     expect(s.state).toBe('TP_LIMIT');
     expect(s.order).toMatchObject({ kind: 'TAKE_PROFIT', who: 'SYSTEM', order_type: 'LIMIT', price: '1700', venue_state: 'WORKING', covers: 'TP_LINE' });
@@ -137,6 +140,18 @@ describe('매도 자리(ui.sell_slot.v1)', () => {
     const o = parseSellSlots(envelope({ ...data, slots: [exiting] })).data.slots[0].order;
     expect(o).toMatchObject({ kind: 'SYSTEM_EXIT', order_type: 'MARKET', price: null });
     expect(o?.price_blank_reason).toContain('보호 청산');
+  });
+
+  it('사람 매도가 이 자리에서 하는 일(ccac2dc9f) — 서버 문장 그대로, 다섯 효과만, 옛 서버는 null', () => {
+    const cancels = { effect: 'CANCELS_FIRST', code: 'EXIT_WORKING', text: '걸린 익절 주문(또는 두 번째 익절)을 먼저 취소하고, 취소가 확인되면 사람의 지정가로 걸림' };
+    const got = parseSellSlots(envelope({ ...data, slots: [{ ...slot, person_sell: cancels }] })).data.slots[0].person_sell;
+    expect(got).toEqual({ ...cancels, code_blank_reason: null });
+    const rests = { effect: 'RESTS', code: null, code_blank_reason: { code: 'NOT_APPLICABLE', text: '보류 없이 바로 판단됨 — 거치는 보류 코드 없음' }, text: '매도 자리가 비어 있음 — 사람의 지정가 매도는 바로 그 가격에 걸리고' };
+    const r = parseSellSlots(envelope({ ...data, slots: [{ ...slot, state: 'NONE', person_sell: rests }] })).data.slots[0].person_sell;
+    expect(r?.code).toBeNull();
+    expect(r?.code_blank_reason).toContain('보류 없이');
+    expect(parseSellSlots(envelope(data)).data.slots[0].person_sell).toBeNull();
+    expect(() => parseSellSlots(envelope({ ...data, slots: [{ ...slot, person_sell: { ...cancels, effect: 'PROTECTS' } }] }))).toThrow();
   });
 
   it('사유 인자 한 줄 · ppm 배수 · 주소', () => {

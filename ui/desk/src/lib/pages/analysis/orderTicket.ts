@@ -112,6 +112,14 @@ export function sellKind(d: Draft): OrderKind {
 export type Fields = { ok: true; kind: OrderKind; fields: OrderFields } | { ok: false; why: string };
 
 /**
+ * 호가 거리 확인(`confirm_deviation: true`)을 주문에 싣는가 — 스위치 하나(리드 10-18). 지금 서버 주문 문(`OrderAsk`, `#[serde(deny_unknown_fields)]`)은
+ * 이 칸을 모르고 모르는 칸이 있는 주문을 모두 거부하므로 꺼 둔다. 켜는 때 = T2 주문 문이 `confirm_deviation` 을 받고
+ * `DESK_ORDER_CONFIRM_REQUIRED` 로 강제하는 커밋(T2.6 후속, RISK_R 병합 뒤)이 ff-t3 에 병합된 때 — 이 한 줄만 true 로 바꾼다.
+ * 창 쪽 확인(체크 전에는 보내지 않음)은 스위치와 무관하게 늘 걸린다.
+ */
+export const SEND_CONFIRM_DEVIATION = false;
+
+/**
  * 수량 칸 → 서버 칸. 주 = `qty`(정수), 금액 = `qty_basis: AMOUNT` + `amount`, 가용 % = `qty_basis: CASH_PCT` + `pct_bp`(숫자) — 금액 ·
  * % 일 때는 `qty` 를 싣지 않는다(서버 입구가 거부, 주 수는 서버가 받는 순간 정함).
  */
@@ -133,12 +141,26 @@ function quantityOf(d: Draft, sell: boolean): { ok: true; fields: OrderFields } 
  * 칸 → 서버 주문 칸. 빈 칸 · 형식 · 손절선 필수 · 지정가 · 체결 조건을 보내기 전에 한 줄로 알린다(서버 입구가 같은 규칙을 다시
  * 거르고, 호가 단위 · 가격 범위 · 금액은 사전 검사가 거른다). `instrumentId` = 러너 종목 id(신규 매수만).
  */
-export function fieldsOf(d: Draft, venue: OrderAccount['venue'], instrumentId: string | null, confirmHighValue: boolean): Fields {
+export function fieldsOf(
+  d: Draft,
+  venue: OrderAccount['venue'],
+  instrumentId: string | null,
+  confirmHighValue: boolean,
+  confirmDeviation = false,
+  sendConfirmDeviation: boolean = SEND_CONFIRM_DEVIATION,
+): Fields {
   const tif = d.tif;
   if (!tifChoices(venue, d.market).includes(tif)) return { ok: false, why: `${TIF_WORD[tif]} 조건은 이 거래처에서 받지 않음` };
   const limit = positive(d.limit);
   if (limit === null) return { ok: false, why: '지정가 — 0보다 큰 수를 적는다(시장가 주문은 없음)' };
-  const base: OrderFields = { order_type: 'LIMIT', tif, limit_price: d.limit.trim(), ...(confirmHighValue ? { confirm_high_value: true } : {}) };
+  const base: OrderFields = {
+    order_type: 'LIMIT',
+    tif,
+    limit_price: d.limit.trim(),
+    ...(confirmHighValue ? { confirm_high_value: true } : {}),
+    // 사람이 호가 거리 확인을 체크했을 때만, 그리고 서버 문이 이 칸을 받을 때만(스위치).
+    ...(sendConfirmDeviation && confirmDeviation ? { confirm_deviation: true } : {}),
+  };
   if (d.side === 'SELL' && d.sellAll) return { ok: true, kind: 'EXIT', fields: base };
   const q = quantityOf(d, d.side === 'SELL');
   if (!q.ok) return q;
@@ -167,7 +189,23 @@ export function fieldsOf(d: Draft, venue: OrderAccount['venue'], instrumentId: s
       },
     };
   }
+  // 줄이기 = 일부만(리드 10-18, sell_slot 4e02a8961): 100 % 는 '전부 매도'(청산)로 — 줄이기 100 % 는 수량이 문 앞에서 먼저 정해진다.
+  if (d.basis === 'CASH_PCT' && (d.pctBp ?? 0) >= 10000) return { ok: false, why: SELL_ALL_HINT };
   return { ok: true, kind: 'REDUCE', fields: { ...q.fields, ...base } };
+}
+
+/** 전부 팔기는 청산 — 줄이기에 전량을 실으려 할 때의 한 줄. */
+export const SELL_ALL_HINT = "전부 팔기는 '전부 매도'(청산 — 판단 순간의 로트 전부) — 줄이기는 일부만";
+
+/**
+ * 줄이기가 로트 전부를 주 수로 적었으면 그 한 줄(리드 10-18 — 전부 = 청산, 줄이기 = 일부). 로트 수량은 장부 값 그대로 견준다(판정은 러너).
+ * 금액 · % 줄이기는 서버가 주 수를 정하므로 여기서 견주지 않는다(100 % 는 `fieldsOf` 가 막음).
+ */
+export function reduceWhy(d: Draft, lotQty: string | null): string | null {
+  if (d.side !== 'SELL' || d.sellAll || d.basis !== 'SHARES' || lotQty === null) return null;
+  const qty = positive(d.qty);
+  const held = positive(lotQty);
+  return qty !== null && held !== null && qty >= held ? SELL_ALL_HINT : null;
 }
 
 /** 고액 재확인 기준(정민님 D7 가 — 1억 원). */

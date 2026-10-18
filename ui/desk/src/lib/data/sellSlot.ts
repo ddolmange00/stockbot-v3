@@ -93,7 +93,15 @@ export interface SellSlot {
   /** 서버가 견준 매수 1호가 — 늘 추정(러너는 자기 판단 회차의 호가로 다시 견준다). */
   bid: { price: string; observed_at: string | null; estimate: true } | null;
   bid_blank_reason: string | null;
+  /**
+   * 사람의 지정가 매도가 이 자리에서 하는 일(ccac2dc9f) — 서버가 자리 상태마다 정한 문장 그대로(화면이 규칙을 만들지 않는다). `code` =
+   * 거치는 보류(`EXIT_WORKING` 등), 없으면 null 과 그 사유. 그 전 서버는 칸이 없어 null.
+   */
+  person_sell: { effect: (typeof PERSON_SELL_EFFECTS)[number]; code: string | null; code_blank_reason: string | null; text: string } | null;
 }
+
+/** 사람 매도의 효과 — 서버가 보내는 다섯뿐(그 밖은 계약 위반). */
+export const PERSON_SELL_EFFECTS = ['RESTS', 'CANCELS_FIRST', 'REFUSED_OR_CANCELS_FIRST', 'BINDS_OR_WAITS', 'WAITS'] as const;
 
 export interface SellSlotData {
   market: 'KR' | 'US';
@@ -101,6 +109,11 @@ export interface SellSlotData {
   runtime_source: { kind: string; status: 'READY' | 'NOT_READY' | 'NOT_CONFIGURED'; blank_reason: string | null };
   /** 서버의 매도 자리 규칙 문장(그대로 보인다 — 화면이 규칙을 만들지 않는다). */
   rule: string;
+  /**
+   * 전량 매도 문장(4e02a8961) — 청산(EXIT, 판단 순간의 로트 전부 · 수량 없음)과 줄이기 100 %(수량이 먼저 정해짐)의 차이. 그 전 서버는
+   * 칸이 없어 null.
+   */
+  sell_all: string | null;
   slots: SellSlot[];
   slots_blank_reason: string | null;
   row_defects: { table: string; key: string; reason: string }[];
@@ -204,6 +217,18 @@ function parseSlot(value: unknown, path: string): SellSlot {
             };
           })(),
     bid_blank_reason: why(o, 'bid', path),
+    person_sell: parsePersonSell(opt(o, 'person_sell'), `${path}.person_sell`),
+  };
+}
+
+function parsePersonSell(value: unknown, path: string): SellSlot['person_sell'] {
+  if (value === null) return null;
+  const o = obj(value, path);
+  return {
+    effect: oneOf(has(o, 'effect', path), `${path}.effect`, PERSON_SELL_EFFECTS),
+    code: strOrNull(has(o, 'code', path), `${path}.code`),
+    code_blank_reason: why(o, 'code', path),
+    text: str(has(o, 'text', path), `${path}.text`),
   };
 }
 
@@ -220,6 +245,7 @@ function parseData(value: unknown, path: string): SellSlotData {
       blank_reason: strOrNull(has(src, 'blank_reason', sp), `${sp}.blank_reason`),
     },
     rule: str(has(o, 'rule', path), `${path}.rule`),
+    sell_all: strOrNull(opt(o, 'sell_all'), `${path}.sell_all`),
     slots: list(has(o, 'slots', path), `${path}.slots`, parseSlot),
     slots_blank_reason: why(o, 'slots', path),
     row_defects: list(has(o, 'row_defects', path), `${path}.row_defects`, (d, p) => {

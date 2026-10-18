@@ -11,7 +11,10 @@ import {
   modifyNeedsAmountConfirm,
   needsAmountConfirm,
   priceString,
+  reduceWhy,
   restingSellNote,
+  SELL_ALL_HINT,
+  SEND_CONFIRM_DEVIATION,
   sameDecimal,
   tickDownFix,
   tickStep,
@@ -146,6 +149,43 @@ describe('수량 기준(T2.6 — 금액 · 가용 % 의 주 수는 서버가 정
     const got = parseReceiptData({ ...base, sized }, '$').sized;
     expect(got).toEqual({ ...sized, amount: null });
     expect(() => parseReceiptData({ ...base, sized: { ...sized, basis: 'SHARES' } }, '$')).toThrow();
+  });
+});
+
+describe('전부 매도 = 청산, 줄이기 = 일부(리드 10-18 · sell_slot 4e02a8961)', () => {
+  const reduce: Draft = { ...buy, side: 'SELL', qty: '3' };
+  it('줄이기 100 % 는 보내지 않고 전부 매도로 안내 — 99 % 까지는 줄이기', () => {
+    expect(fieldsOf({ ...reduce, basis: 'CASH_PCT', pctBp: 10000 }, 'SHADOW', null, false)).toEqual({ ok: false, why: SELL_ALL_HINT });
+    const most = fieldsOf({ ...reduce, basis: 'CASH_PCT', pctBp: 9900 }, 'SHADOW', null, false);
+    expect(most.ok && most.kind).toBe('REDUCE');
+  });
+  it('전부 매도는 청산 — 수량 · 기준을 싣지 않는다(러너가 판단 순간의 로트 전부)', () => {
+    const exit = fieldsOf({ ...reduce, sellAll: true, basis: 'CASH_PCT', pctBp: 10000 }, 'SHADOW', null, false);
+    expect(exit).toEqual({ ok: true, kind: 'EXIT', fields: { order_type: 'LIMIT', tif: 'DAY', limit_price: '71200' } });
+  });
+  it('주 수로 로트 전부 이상이면 전부 매도로 안내, 일부는 그대로', () => {
+    expect(reduceWhy({ ...reduce, qty: '30' }, '30')).toBe(SELL_ALL_HINT);
+    expect(reduceWhy({ ...reduce, qty: '29' }, '30')).toBeNull();
+    expect(reduceWhy({ ...reduce, qty: '30', sellAll: true }, '30')).toBeNull();
+    expect(reduceWhy({ ...reduce, basis: 'AMOUNT', amount: '99999999' }, '30')).toBeNull();
+    expect(reduceWhy({ ...buy, qty: '30' }, '30')).toBeNull();
+  });
+});
+
+describe('호가 거리 확인 칸(confirm_deviation — 스위치 하나)', () => {
+  it('스위치가 켜지면 체크한 확인만 싣고, 체크하지 않으면 칸이 없다', () => {
+    for (const d of [buy, { ...buy, side: 'SELL' as const, qty: '3' }, { ...buy, side: 'SELL' as const, sellAll: true }, { ...buy, add: true }]) {
+      const ticked = fieldsOf(d, 'SHADOW', 'KR-005930', false, true, true);
+      expect(ticked.ok && ticked.fields.confirm_deviation).toBe(true);
+      const unticked = fieldsOf(d, 'SHADOW', 'KR-005930', false, false, true);
+      expect(unticked.ok && 'confirm_deviation' in unticked.fields).toBe(false);
+    }
+  });
+  it('스위치가 꺼져 있으면(지금 서버 문은 모르는 칸을 거부) 체크해도 싣지 않는다 — 기본값이 그 스위치', () => {
+    const off = fieldsOf(buy, 'SHADOW', 'KR-005930', false, true, false);
+    expect(off.ok && 'confirm_deviation' in off.fields).toBe(false);
+    const byDefault = fieldsOf(buy, 'SHADOW', 'KR-005930', false, true);
+    expect(byDefault.ok && 'confirm_deviation' in byDefault.fields).toBe(SEND_CONFIRM_DEVIATION);
   });
 });
 
