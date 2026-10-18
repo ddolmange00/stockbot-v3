@@ -3,7 +3,8 @@
    * 매크로 패널(DESK-1018 §3.5 C5 — 브리핑 › 캘린더·매크로 위 구획). 요약 한 줄(서버가 고른 칸) → 구획 여섯(금리 · 환율·달러 · 변동성 ·
    * 원유 · 섹터 ETF · 국장 업종 지수)을 칸마다 한 줄로: 이름 · 값 · 전 점 대비 · 20점 미니 선 · 원천·기준일·주기. 낡은 값은 점 하나
    * (`Mark`, 사유는 툴팁) — 값은 흐리게 그대로. 미 국채 곡선은 13만기 값을 한 선으로. 허용된 원천이 없는 항목은 칸이 아니라 아래 접힘
-   * "화면에서 뺀 항목"에 사유와 함께(빈 칸으로 그리지 않는다).
+   * "화면에서 뺀 항목"에 사유와 함께(빈 칸으로 그리지 않는다). 구획 아래 K200 옵션 구획(KRX 일별 — 풋/콜 · 월물별 등가격 IV ·
+   * 최대 미결제 행사가, 출처 "한국거래소 통계정보", `K200OptionsBlock`).
    * 계산·판정은 서버 몫 — 화면은 단위 표기 · 배치(선 좌표)만.
    */
   import { desk } from '../../data/client.svelte';
@@ -13,6 +14,7 @@
   import Sparkline from '../../widgets/Sparkline.svelte';
   import SkTable from '../../widgets/skeleton/SkTable.svelte';
   import Mark from '../../widgets/state/Mark.svelte';
+  import K200OptionsBlock from './K200OptionsBlock.svelte';
   import TopicBody from './TopicBody.svelte';
 
   const topic = $derived(desk.macroPanel);
@@ -134,6 +136,8 @@
           </div>
         {/each}
       </div>
+
+      <K200OptionsBlock k={data.k200_options} rule={data.rules.k200_options ?? null} />
 
       {#if data.omitted.length > 0}
         <details class="omit">

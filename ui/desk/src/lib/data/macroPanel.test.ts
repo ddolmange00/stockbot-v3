@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { fixtureTopic } from '../fixtures/index';
 import { term } from '../glossary';
 import { ContractError } from './guard';
-import { cellsById, MACRO_SECTIONS, parseMacroPanel, sparkPath } from './macroPanel';
+import { cellsById, expiryText, MACRO_SECTIONS, parseMacroPanel, sparkPath } from './macroPanel';
 
 type Loose = Record<string, any>;
 const raw = (): Loose => structuredClone(fixtureTopic('a', 'macroPanel')) as Loose;
@@ -71,6 +71,71 @@ describe('ui.macro_panel.v1 가드', () => {
       expect(term('macroCadence', c.cadence)?.known, c.cadence).toBe(true);
     }
     for (const m of d.omitted) for (const x of m.items.filter((i) => !i.startsWith('TIGER'))) expect(term('macroOmittedItem', x)?.known, x).toBe(true);
+  });
+
+  it('K200 옵션 구획: 서버 비율 · 월물 표 · 출처 문구가 그대로, 빈 값은 null + 사유', () => {
+    const k = parseMacroPanel(raw()).data.k200_options;
+    expect(k.attribution).toBe('한국거래소 통계정보');
+    expect(k.session).toBe('2026-10-16');
+    expect(k.put_call_volume?.value).toBe(2.0588);
+    expect(k.put_call_oi?.put).toBe(2100);
+    const nov = k.expiries[0];
+    expect(expiryText(nov.expiry)).toBe('2026년 11월물');
+    expect(nov.atm_strike).toBe(747.5);
+    expect(nov.put_iv).toBeNull();
+    expect(nov.put_iv_blank_reason).toMatch(/0 으로/);
+    expect(nov.max_oi_call.strike).toBe(747.5);
+  });
+
+  it('K200 체인 표: 등가격 행 · 상장되지 않은 옆 · 가운데 없는 월물은 행 없이 사유', () => {
+    const [nov, dec] = parseMacroPanel(raw()).data.k200_options.chains;
+    expect(nov.rows.filter((r) => r.atm).map((r) => r.strike)).toEqual([747.5]);
+    const lone = nov.rows.find((r) => r.strike === 750)!;
+    expect(lone.put.listed).toBe(false);
+    expect(lone.put.close).toBeNull();
+    expect(lone.put.close_blank_reason).toMatch(/상장되지 않음/);
+    expect(dec.rows).toEqual([]);
+    expect(dec.atm_strike).toBeNull();
+    expect(dec.rows_blank_reason).toMatch(/지어내지 않음/);
+  });
+
+  it('K200 옵션 구획이 없거나 체인 행의 등가격 표지가 불리언이 아니면 계약 위반', () => {
+    const gone = raw();
+    delete gone.data.k200_options;
+    expect(() => parseMacroPanel(gone)).toThrow(ContractError);
+    const bad = raw();
+    bad.data.k200_options.chains[0].rows[0].atm = 'YES';
+    expect(() => parseMacroPanel(bad)).toThrow(ContractError);
+  });
+
+  it('비어 있는 K200 구획(수집 전)은 0 이 아니라 null + 사유', () => {
+    const r = raw();
+    r.data.k200_options = {
+      source: 'KRX_OPENAPI',
+      attribution: '한국거래소 통계정보',
+      session: null,
+      session_blank_reason: { code: 'NOT_READY', text: 'lake 에 KOSPI200 옵션 일별 행이 아직 없음' },
+      available_at: null,
+      available_at_blank_reason: { code: 'NOT_READY', text: 'lake 에 KOSPI200 옵션 일별 행이 아직 없음' },
+      underlying: null,
+      underlying_blank_reason: { code: 'NOT_READY', text: 'lake 에 KOSPI200 옵션 일별 행이 아직 없음' },
+      scope: 'MONTHLY_REGULAR',
+      put_call_volume: null,
+      put_call_volume_blank_reason: { code: 'NOT_READY', text: 'lake 에 KOSPI200 옵션 일별 행이 아직 없음' },
+      put_call_oi: null,
+      put_call_oi_blank_reason: { code: 'NOT_READY', text: 'lake 에 KOSPI200 옵션 일별 행이 아직 없음' },
+      expiries: [],
+      chains: [],
+      degraded_rows: 0,
+      stale: null,
+      stale_blank_reason: { code: 'NOT_READY', text: 'lake 에 KOSPI200 옵션 일별 행이 아직 없음' },
+      stale_rule: null,
+      stale_rule_blank_reason: { code: 'NOT_READY', text: 'lake 에 KOSPI200 옵션 일별 행이 아직 없음' },
+    };
+    const k = parseMacroPanel(r).data.k200_options;
+    expect(k.put_call_volume).toBeNull();
+    expect(k.put_call_volume_blank_reason).toMatch(/아직 없음/);
+    expect(k.expiries).toEqual([]);
   });
 
   it('미니 선 경로는 점이 둘 이상일 때만', () => {
