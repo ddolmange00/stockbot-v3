@@ -55,6 +55,7 @@ from stockbot.markets.kr.calendar.market_session import KST
 from stockbot.markets.kr.market_context.market_context_builder import (
     refresh_market_context_cache_fallback,
 )
+from stockbot.markets.kr.sources.bok_mpc_schedule import refresh_bok_mpc_schedule
 from stockbot.markets.kr.sources.desk_collectors import (
     build_board_context_provider,
     build_kis_master_name_fn,
@@ -74,15 +75,6 @@ from stockbot.markets.us.sources.macro_reaction_collector import (
 from stockbot.markets.us.sources.official_macro_releases import (
     MacroSourceConfig,
     collect_macro_releases,
-)
-from stockbot.markets.us.sources.polymarket_macro import (
-    DEFAULT_POLYGON_RPC_URL,
-    POLYMARKET_LICENSE_ACK,
-    PolymarketMacroConfig,
-    collect_polymarket_macro_probabilities,
-)
-from stockbot.markets.us.sources.polymarket_macro import (
-    parse_registry as parse_polymarket_registry,
 )
 from stockbot.shared.paths import (
     index_history_cache_path,
@@ -133,16 +125,11 @@ _CONTEXT_GATE_FILENAME = "desk_market_context_gate.json"
 _SOURCE_HEALTH_STORE_FILENAME = "desk_source_health.sqlite3"
 _MACRO_STORE_FILENAME = MACRO_RELEASE_STORE_FILENAME
 _MACRO_REACTION_ATTEMPTS_FILENAME = "macro_reaction_attempts.json"
-_POLYMARKET_MACRO_REGISTRY_FILENAME = "polymarket_macro_markets.json"
-_POLYMARKET_ONCHAIN_CURSOR_FILENAME = "polymarket_onchain_cursor.json"
 # 15분 cadence × 96 = 약 24시간.  그 넘게 일시 실패가 이어지면 소스 문제로 보고 사유와 함께
 # terminal 종결한다(감사 A10 — 영원 재시도 금지, 조용한 포기도 금지).
 _MACRO_REACTION_MAX_TRANSIENT_ATTEMPTS = 96
 _SOURCE_CADENCE_SECONDS = {
     "official_macro": 24 * 60 * 60,
-    # 예측시장 가격은 공식 일정/actual 과 독립된 CONTEXT_ONLY 관측이다. 원장 전체 fold 비용과
-    # 공개 데이터 호출을 억제하면서도 장중 변화를 볼 수 있는 초기 cadence 를 1시간으로 둔다.
-    "macro_predictions": 60 * 60,
     # 발표 후 +30분 창이 닫힌 이벤트만 골라 4축 반응을 1회 관측한다.  대상이 없으면 콜 0.
     "macro_reactions": 15 * 60,
     # 관심종목 뉴스는 종목당 기사 회전이라 시장 피드보다 느려도 된다(콜 예산 보호).
@@ -152,6 +139,8 @@ _SOURCE_CADENCE_SECONDS = {
     "holding_events": 60 * 60,
     # 사전 공표 일정이라 장중 변화 없음(월간 HTML 1콜 + 연간 XLSX 주 1회 = 하루 최대 2콜).
     "kr_macro_calendar": 24 * 60 * 60,
+    # 한국은행 금통위 일정 — 손으로 선언한 표를 캐시로 옮길 뿐(네트워크 0, bok_mpc_schedule).
+    "bok_mpc_schedule": 24 * 60 * 60,
     "kr_market_context": 60,
     "stock_ownership": 15 * 60,
     # 레이더 확인 자산 반응(발표 후 +5/+30분 · KR 다음 정규장) — 대상 없으면 콜 0.
@@ -213,6 +202,9 @@ def refresh_official_macro(
         # 보류되고 KR 피라미딩 ADD 가 거부된다 — **보수화 방향의 거래 동작 변경**이며 그것이
         # 승인된 내용이다(취소 스위치 = env ``PUBLIC_MACRO_BEA_SCHEDULE_ENABLED=false``).
         include_bea_schedule=settings.get_bool("PUBLIC_MACRO_BEA_SCHEDULE_ENABLED", True),
+        # Census 경제지표 발표일정(소매판매·내구재·주택착공·신규주택판매·무역수지) — 리드 2026-10-18 승인(연방 저작물). 일정
+        # 전용 kind 라 이벤트 창 커널에 들어가지 않는다(거래 동작 변경 없음). 끄기 = env PUBLIC_MACRO_CENSUS_SCHEDULE_ENABLED=false.
+        include_census_schedule=settings.get_bool("PUBLIC_MACRO_CENSUS_SCHEDULE_ENABLED", True),
     )
     rows, receipts = collect_macro_releases(now, config)
     MacroReleaseStore(Path(state_dir) / _MACRO_STORE_FILENAME).capture(rows, receipts)
@@ -242,106 +234,6 @@ def _utc_zulu(moment: datetime) -> str:
     aware = moment if moment.tzinfo else moment.replace(tzinfo=UTC)
     return aware.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
-
-def refresh_macro_predictions(
-    settings: Settings,
-    state_dir: str | Path,
-    *,
-    now: datetime,
-) -> dict[str, object]:
-    """Capture finalized Polygon Polymarket fills as additive PIT context.
-
-    Project-owner approval authorizes this repository change; it does not grant vendor data
-    rights. Network access therefore requires both an explicit enable switch and the exact
-    Polymarket+ICE permission acknowledgement. A missing gate is a visible, data-less normal
-    result and must call neither Polygon RPC nor a fetch helper.
-    """
-    if not settings.get_bool("POLYMARKET_MACRO_ENABLED", False):
-        return {"status": "DISABLED_BY_CONFIG", "row_count": 0}
-    if settings.get("POLYMARKET_DATA_LICENSE_ACK", "") != POLYMARKET_LICENSE_ACK:
-        return {"status": "DISABLED_LICENSE_NOT_ACKNOWLEDGED", "row_count": 0}
-
-    registry_path = _PROJECT_ROOT / "config" / _POLYMARKET_MACRO_REGISTRY_FILENAME
-    registry = json.loads(registry_path.read_text(encoding="utf-8"))
-    mappings = parse_polymarket_registry(registry)
-    if not mappings:
-        return {"status": "UNAVAILABLE_NO_MARKET_MAPPING", "row_count": 0}
-
-    cutoff = now if now.tzinfo is not None else now.replace(tzinfo=UTC)
-    cutoff = cutoff.astimezone(UTC)
-    store = MacroReleaseStore(Path(state_dir) / _MACRO_STORE_FILENAME)
-    upcoming = store.latest(
-        _utc_zulu(cutoff), _utc_zulu(cutoff + timedelta(days=45))
-    )
-    upcoming_ids = {
-        str(row.get("event_id") or "")
-        for row in upcoming
-        if isinstance(row, dict) and row.get("actual") is None
-    }
-    eligible = tuple(
-        mapping for mapping in mappings
-        if mapping["macro_event_id"] in upcoming_ids
-    )
-    unmatched_count = len(mappings) - len(eligible)
-    if not eligible:
-        return {
-            "status": "UNAVAILABLE_NO_UPCOMING_EVENT_MAPPING",
-            "row_count": 0,
-            "configured_count": len(mappings),
-            "unmatched_mapping_count": unmatched_count,
-        }
-
-    checkpoint_path = Path(state_dir) / _POLYMARKET_ONCHAIN_CURSOR_FILENAME
-    checkpoint = None
-    if checkpoint_path.exists():
-        checkpoint = json.loads(checkpoint_path.read_text(encoding="utf-8"))
-    result = collect_polymarket_macro_probabilities(
-        eligible,
-        now=cutoff,
-        config=PolymarketMacroConfig(
-            license_acknowledged=True,
-            rpc_url=settings.get(
-                "POLYMARKET_POLYGON_RPC_URL", DEFAULT_POLYGON_RPC_URL
-            ).strip(),
-        ),
-        checkpoint=checkpoint,
-    )
-    # 커서는 원장 행이 0건이어도 전진해야 같은 고밀도 Polygon 범위를 매 시각 재수집하지 않는다.
-    # 반대로 실패한 chunk 앞까지만 provider가 전진시키므로 오류 구간을 건너뛰지 않는다.
-    write_json(checkpoint_path, result.checkpoint)
-    if result.rows:
-        store.capture(result.rows, result.receipts)
-    if result.errors and not result.rows:
-        raise RuntimeError(
-            f"Polymarket macro collection failed for {len(result.errors)} mapping(s)"
-        )
-    if result.errors:
-        log.warning(
-            "Polymarket macro collection partial: %d mapping(s) failed",
-            len(result.errors),
-        )
-    if result.errors:
-        status = "PARTIAL" if result.rows else "UNAVAILABLE_ONCHAIN_RPC_ERROR"
-    elif result.has_more:
-        status = "PARTIAL" if result.rows else "UNAVAILABLE_ONCHAIN_CATCHING_UP"
-    elif result.rows:
-        status = "OK"
-    else:
-        status = "UNAVAILABLE_NO_NEW_FINALIZED_FILL"
-    return {
-        "status": status,
-        "row_count": sum(
-            len(row.get("prediction_markets") or []) for row in result.rows
-        ),
-        "event_count": len(result.rows),
-        "configured_count": len(mappings),
-        "unmatched_mapping_count": unmatched_count,
-        "mapping_error_count": len(result.errors),
-        "finalized_block": result.finalized_block,
-        "scanned_through_block": result.scanned_through_block,
-        "has_more": result.has_more,
-        "probability_basis": "LAST_CONFIRMED_ONCHAIN_FILL",
-    }
 
 
 def refresh_macro_reactions(
@@ -1088,10 +980,6 @@ def refresh_desk_market_data(
         lambda: refresh_official_macro(settings, root, now=cutoff),
     )
     isolate(
-        "macro_predictions",
-        lambda: refresh_macro_predictions(settings, root, now=cutoff),
-    )
-    isolate(
         "macro_reactions",
         lambda: refresh_macro_reactions(settings, root, now=cutoff),
     )
@@ -1120,6 +1008,10 @@ def refresh_desk_market_data(
             store=MacroReleaseStore(root / _MACRO_STORE_FILENAME),
         ),
     )
+    isolate(
+        "bok_mpc_schedule",
+        lambda: refresh_bok_mpc_schedule(root, project_root=_PROJECT_ROOT, now=cutoff),
+    )
     context_call = market_context_refresh or (
         lambda moment: _refresh_completed_index_context(settings, root, moment)
     )
@@ -1142,7 +1034,6 @@ def refresh_desk_market_data(
 __all__ = [
     "MarketDataRefreshReceipt",
     "refresh_desk_market_data",
-    "refresh_macro_predictions",
     "refresh_macro_reactions",
     "refresh_official_macro",
     "refresh_public_figure_reactions",

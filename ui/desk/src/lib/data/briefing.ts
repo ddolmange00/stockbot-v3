@@ -206,9 +206,11 @@ export interface ReportsStatus {
 export interface External {
   /** 판단 권한(서버 `CONTEXT_ONLY` — 연구 전용, 러너가 읽지 않음) — 옛 서버면 null. */
   authority: string | null;
-  /** 토큰화 주식(삼성 GDR 은 2026-10-18 에 빠졌다 — 원천이 Yahoo 뿐, 약관이 자동 수집 금지). */
+  /**
+   * 토큰화 주식(삼성 GDR 은 2026-10-18 에 빠졌다 — 원천이 Yahoo 뿐, 약관이 자동 수집 금지).
+   * 토큰화 시장(tokenized_markets) 구획도 같은 날 빠졌다 — 원천이 Bybit 뿐, 약관 §6.3(k)가 자동 수집 금지.
+   */
   night_products: { state: SectionState; source: string | null; tokenized: Row[] | null };
-  tokenized_markets: { state: SectionState; source: string | null; counts: [string, number][] | null; kr_underlying: Row[]; backed_spot: Row[] };
   position_consensus: {
     state: SectionState;
     source: string | null;
@@ -359,13 +361,6 @@ function parseBriefingData(value: unknown, path: string): BriefingData {
         state: parseState(has(so, 'state', p), `${p}.state`),
         source: strOrNull(has(so, 'source', p), `${p}.source`),
         tokenized: rowsOrNull(has(so, 'tokenized', p), `${p}.tokenized`, defects),
-      })),
-      tokenized_markets: section('tokenized_markets', (so, p) => ({
-        state: parseState(has(so, 'state', p), `${p}.state`),
-        source: strOrNull(has(so, 'source', p), `${p}.source`),
-        counts: counts(has(so, 'counts', p), `${p}.counts`),
-        kr_underlying: rows(has(so, 'kr_underlying', p), `${p}.kr_underlying`, defects),
-        backed_spot: rows(has(so, 'backed_spot', p), `${p}.backed_spot`, defects),
       })),
       position_consensus: section('position_consensus', (so, p) => ({
         state: parseState(has(so, 'state', p), `${p}.state`),

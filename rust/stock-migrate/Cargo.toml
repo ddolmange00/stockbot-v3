@@ -27,7 +27,8 @@ stock-symbol = { path = "../stock-symbol" }
 # feed kernel owns it because the snapshots that refuse a foreign scheme are there.
 stock-feed = { path = "../stock-feed" }
 arrow = { workspace = true }
-# `symbols us-history` reads the Massive reference files fetch_us_identity wrote.
+# `symbols us-history` reads the stored Massive reference files fetch_us_identity
+# wrote before Massive collection stopped (2026-10-18).
 parquet = { workspace = true }
 # `symbols us-daily` reads the gzip day archive archive_us_identity writes.
 flate2 = { workspace = true }
