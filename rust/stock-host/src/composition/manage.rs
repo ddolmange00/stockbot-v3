@@ -673,9 +673,14 @@ use crate::execution::ExecutionPlan;
 
 pub(in crate::composition) mod judge;
 mod profile;
+mod rollback;
 mod sidecar;
 mod view;
 
+pub use rollback::{
+    SIDECAR_NOTHING_TO_ROLL_BACK, SIDECAR_ROLLBACK_LEFTOVER, SIDECAR_ROLLED_BACK, SidecarRollback,
+    rollback_sidecar,
+};
 pub use sidecar::{
     SIDECAR_ALREADY_CONVERTED, SIDECAR_CONVERTED, SIDECAR_JUDGE, SIDECAR_LEGACY, SidecarConversion,
     SidecarRefusal, convert_sidecar,

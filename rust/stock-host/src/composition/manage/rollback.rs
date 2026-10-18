@@ -1,0 +1,250 @@
+//! The profile unit's sidecar state taken back out (safety audit 2 HIGH 1, lead decision 10-18
+//! (a)) — `stockctl lots rollback-memory`, run once before a **binary-only** rollback to the build
+//! before `plan/impl/FLOW-1018.md` §1-7 '구현 10-18 — 프로필' (the integration in the judgment
+//! layer's shape, before wk/ff-t1 28c0bd690): that build refuses a sidecar carrying what the
+//! profile unit added (`ManageMemory` and every part of it is `deny_unknown_fields`; its
+//! `stock_judge::migrate` refuses an exit state or a TP1 state it does not know), so one bar
+//! after the install every lot's restore would fail.
+//!
+//! The deploy's `-Rollback` restores the pre-deploy database backup with the previous release,
+//! which never held this state — no conversion there. Rolling back past the judgment layer's
+//! shape itself stays `-Rollback` only (the deploy script's "NO BINARY-ONLY ROLLBACK" notes).
+//!
+//! # What changes ([`rollback_sidecar`])
+//!
+//! | the profile unit's | becomes | what is lost |
+//! |---|---|---|
+//! | `profile` · `band` · `day_surge` · `rebuy` | absent | the profile, the band's episode, the surge latch, the rebuy watch — the old build manages the lot by its V5/V6-less rules |
+//! | the exit machine's `BandRejected` (`x_exit` = `EXIT_BAND_REJECT_TAKE_PROFIT`) | `Holding` | the decided whole-lot take-profit (named in the report) |
+//! | the TP1 machine's `Lined` (a day lot's every share's stop on the TP1 line) | `Waived` | nothing: the raised stop is the reducer's state, which stays |
+//! | a working sell's cause `EXIT_BAND_REJECT_TAKE_PROFIT` | `EXIT_BY_AVG_TAKE_PROFIT` (the old build's whole-lot take-profit) | its cause's name |
+//! | a working sell's cause `EXIT_BAND_UNCLEAR_HALF` · `EXIT_DAY_SURGE_PART` | `PM_TP2_TAKE_PROFIT` (the old build's partial take-profit) | its cause's name |
+//! | a recorded hold or a re-issue of a profile cause · a discretionary refusal's wait keyed by one | cleared | a hold's dedup mark, a wait's timer (transient) |
+//!
+//! Then the document is scanned: any value the profile unit introduced left anywhere — a
+//! profile, band, exit or TP1 code, a field, a state — refuses the lot
+//! (`SIDECAR_ROLLBACK_LEFTOVER`), so nothing the old build would refuse is written. `legacy` is
+//! left as it is (it predates the unit).
+
+use std::collections::BTreeSet;
+
+use serde_json::Value;
+use stock_strategy::playbook::profile::ProfileMark;
+use stock_strategy::playbook::tp1::Tp1Mark;
+
+use super::sidecar::SidecarRefusal;
+use super::{Cause, ManageMemory};
+
+/// `ROLLED_BACK`: the document to store is [`SidecarRollback::document`].
+pub const SIDECAR_ROLLED_BACK: &str = "ROLLED_BACK";
+/// `NOTHING_TO_ROLL_BACK`: the lot carries none of the profile unit's state.
+pub const SIDECAR_NOTHING_TO_ROLL_BACK: &str = "NOTHING_TO_ROLL_BACK";
+/// A value the profile unit introduced is left after the changes: the lot is refused.
+pub const SIDECAR_ROLLBACK_LEFTOVER: &str = "SIDECAR_ROLLBACK_LEFTOVER";
+
+/// The memory fields the profile unit added.
+const FIELDS: [&str; 4] = ["profile", "band", "day_surge", "rebuy"];
+/// The machine states it added: the exit machine's and the TP1 machine's.
+const STATES: [&str; 2] = ["BandRejected", "Lined"];
+
+/// What `stockctl lots rollback-memory` does with one stored sidecar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SidecarRollback {
+    /// [`SIDECAR_ROLLED_BACK`] or [`SIDECAR_NOTHING_TO_ROLL_BACK`].
+    pub outcome: &'static str,
+    /// The document to store; `None` when nothing changes.
+    pub document: Option<Value>,
+    /// Every change, in words (the report's — what was dropped, mapped, lost).
+    pub changes: Vec<String>,
+}
+
+/// The codes the profile unit introduced (its causes and record codes).
+fn new_codes() -> BTreeSet<&'static str> {
+    let mut codes: BTreeSet<&'static str> = ProfileMark::ALL.iter().map(|m| m.code()).collect();
+    codes.insert(Tp1Mark::LineSet.code());
+    for cause in [
+        Cause::BandRejectTakeProfit,
+        Cause::BandUnclearHalf,
+        Cause::DaySurgePart,
+    ] {
+        codes.insert(cause.code());
+    }
+    codes
+}
+
+/// Whether `cause` is one the profile unit introduced.
+fn is_new(cause: Cause) -> bool {
+    matches!(
+        cause,
+        Cause::Profile(_)
+            | Cause::Tp1(Tp1Mark::LineSet)
+            | Cause::BandRejectTakeProfit
+            | Cause::BandUnclearHalf
+            | Cause::DaySurgePart
+    )
+}
+
+/// The old build's cause of a working sell of a new `cause`; `None` = not a sell's cause.
+fn old_sell_cause(cause: Cause) -> Option<Cause> {
+    match cause {
+        Cause::BandRejectTakeProfit => Some(Cause::ExitByAvgTakeProfit),
+        Cause::BandUnclearHalf | Cause::DaySurgePart => Some(Cause::Tp2TakeProfit),
+        _ => None,
+    }
+}
+
+/// Every string anywhere in `value` (object keys too) that is one of `codes`, with where.
+fn leftovers(value: &Value, codes: &BTreeSet<&str>, at: &str, out: &mut Vec<String>) {
+    match value {
+        Value::String(text) if codes.contains(text.as_str()) => out.push(format!("{at} = {text}")),
+        Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                leftovers(item, codes, &format!("{at}[{i}]"), out);
+            }
+        }
+        Value::Object(map) => {
+            for (key, item) in map {
+                if codes.contains(key.as_str()) {
+                    out.push(format!("{at}.{key} (key)"));
+                }
+                leftovers(item, codes, &format!("{at}.{key}"), out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The profile unit's fields and states in a written document: the flat document's top-level
+/// fields, or the judgment part's `pm` values and its `exit` / `pm.tp1` states.
+fn shape_leftovers(doc: &Value, out: &mut Vec<String>) {
+    let Some(map) = doc.as_object() else {
+        return;
+    };
+    for field in FIELDS {
+        if map.contains_key(field) {
+            out.push(format!("{field} (field)"));
+        }
+    }
+    let Some(machines) = map
+        .get(super::sidecar::SIDECAR_JUDGE)
+        .and_then(|judge| judge.get("machines"))
+        .and_then(Value::as_object)
+    else {
+        return;
+    };
+    if let Some(values) = machines
+        .get("pm")
+        .and_then(|pm| pm.get("values"))
+        .and_then(Value::as_object)
+    {
+        for field in FIELDS {
+            if values.contains_key(field) {
+                out.push(format!("judge.pm.values.{field}"));
+            }
+        }
+    }
+    for machine in ["exit", "pm.tp1"] {
+        if let Some(state) = machines
+            .get(machine)
+            .and_then(|m| m.get("state"))
+            .and_then(Value::as_str)
+            .filter(|state| STATES.contains(state))
+        {
+            out.push(format!("judge.{machine}.state = {state}"));
+        }
+    }
+}
+
+/// One stored sidecar with the profile unit's state taken out (module doc).
+///
+/// # Errors
+///
+/// [`SidecarRefusal`]: a document that does not read (`SIDECAR_UNREADABLE`, `SIDECAR_SHAPE`), or
+/// one in which a value of the unit is left after the changes ([`SIDECAR_ROLLBACK_LEFTOVER`]).
+pub fn rollback_sidecar(stored: &Value) -> Result<SidecarRollback, SidecarRefusal> {
+    let mut memory: ManageMemory =
+        serde_json::from_value(stored.clone()).map_err(|error| SidecarRefusal {
+            code: "SIDECAR_UNREADABLE",
+            detail: error.to_string(),
+        })?;
+    let mut changes = Vec::new();
+    if memory.profile.take().is_some() {
+        changes.push("profile dropped".to_owned());
+    }
+    if memory.band.take().is_some() {
+        changes.push("band dropped (the strong band's episode and floor)".to_owned());
+    }
+    if memory.day_surge.take().is_some() {
+        changes.push("day_surge dropped".to_owned());
+    }
+    if memory.rebuy.take().is_some() {
+        changes.push("rebuy dropped (the rebuy watch)".to_owned());
+    }
+    if memory.x_exit == Some(Cause::BandRejectTakeProfit) {
+        memory.x_exit = None;
+        changes.push(
+            "exit BandRejected -> Holding: the decided whole-lot take-profit is lost".to_owned(),
+        );
+    }
+    if let Some(tp) = memory.tp.as_mut()
+        && tp.state == "Lined"
+    {
+        "Waived".clone_into(&mut tp.state);
+        changes.push("TP1 Lined -> Waived (the raised stop stays the reducer's)".to_owned());
+    }
+    for (intent, ticket) in &mut memory.exits {
+        if let Some(old) = old_sell_cause(ticket.cause) {
+            changes.push(format!(
+                "working sell {intent}: cause {} -> {}",
+                ticket.cause.code(),
+                old.code()
+            ));
+            ticket.cause = old;
+        }
+    }
+    if memory.last_hold.is_some_and(|hold| is_new(hold.cause)) {
+        memory.last_hold = None;
+        changes.push("a recorded hold of a profile cause cleared".to_owned());
+    }
+    if memory
+        .reissue
+        .as_ref()
+        .is_some_and(|reissue| is_new(reissue.cause))
+    {
+        memory.reissue = None;
+        changes.push("a re-issue of a profile cause cleared".to_owned());
+    }
+    let codes = new_codes();
+    let before = memory.exit_refused.len();
+    memory
+        .exit_refused
+        .retain(|cause, _| !codes.contains(cause.as_str()));
+    if memory.exit_refused.len() != before {
+        changes.push("a discretionary refusal's wait of a profile cause cleared".to_owned());
+    }
+    let document = serde_json::to_value(&memory).map_err(|error| SidecarRefusal {
+        code: "SIDECAR_UNREADABLE",
+        detail: error.to_string(),
+    })?;
+    let mut left = Vec::new();
+    shape_leftovers(&document, &mut left);
+    leftovers(&document, &codes, "sidecar", &mut left);
+    if !left.is_empty() {
+        return Err(SidecarRefusal {
+            code: SIDECAR_ROLLBACK_LEFTOVER,
+            detail: left.join("; "),
+        });
+    }
+    if changes.is_empty() {
+        return Ok(SidecarRollback {
+            outcome: SIDECAR_NOTHING_TO_ROLL_BACK,
+            document: None,
+            changes,
+        });
+    }
+    Ok(SidecarRollback {
+        outcome: SIDECAR_ROLLED_BACK,
+        document: Some(document),
+        changes,
+    })
+}
