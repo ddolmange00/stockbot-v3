@@ -155,6 +155,17 @@ def test_flow_seconds_keep_the_regular_session_and_the_highest_revision() -> Non
     assert job.flow_seconds(flow_table(FLOW[:1]), job.regular_window_ns("KR", DAY)) == {}
 
 
+def raw_files(lake_root: Path, dataset: str, partition: str) -> tuple[int, list[str]] | None:
+    """Hand-written partitions (no manifest): the CURRENT generation's files — the stand-in for the lake's verified
+    files (`stockcore.lake_verified_files`, verified in stock-lake `golden_visit`)."""
+    part = lake_root / dataset / partition
+    current = part / "CURRENT"
+    if not current.exists():
+        return None
+    gen = int(current.read_text().strip())
+    return gen, sorted(str(f) for f in (part / f"gen-{gen}").glob("*.parquet"))
+
+
 def test_trade_flow_day_reads_each_buckets_current_generation(tmp_path: Path) -> None:
     lake = tmp_path / "lake"
     folder = lake / "trade_flow" / "market=KR" / "tf=S1" / f"date={DAY}"
@@ -167,14 +178,14 @@ def test_trade_flow_day_reads_each_buckets_current_generation(tmp_path: Path) ->
     (folder / "bucket=03" / "gen-1").mkdir()
     pq.write_table(flow_table([("005930", "11:00:00", 0, 99, 0, 0, "CCLD_DVSN")]),
                    folder / "bucket=03" / "gen-1" / "part-00000.parquet")  # fmt: skip
-    seconds, lineage = job.trade_flow_day(lake, "KR", DAY, None)
+    seconds, lineage = job.trade_flow_day(lake, "KR", DAY, None, raw_files)
     assert sorted(seconds) == ["000660", "005930"]
     assert seconds["005930"]["buy"] == [7, 0, 0]
     assert lineage["005930"] == f"trade_flow/market=KR/tf=S1/date={DAY}/bucket=03@gen-2"
     assert lineage["000660"] == f"trade_flow/market=KR/tf=S1/date={DAY}/bucket=11@gen-1"
-    only, _ = job.trade_flow_day(lake, "KR", DAY, {"000660"})
+    only, _ = job.trade_flow_day(lake, "KR", DAY, {"000660"}, raw_files)
     assert sorted(only) == ["000660"]
-    assert job.trade_flow_day(lake, "KR", "2026-09-15", None) == ({}, {})
+    assert job.trade_flow_day(lake, "KR", "2026-09-15", None, raw_files) == ({}, {})
 
 
 # ── 파티션 묶기 · 행 조립 · 세션 고르기 ───────────────────────────────────────
@@ -239,6 +250,26 @@ def test_a_measured_row_carries_the_feeds_side_and_the_minutes_volume() -> None:
         "flow + bars",
     )
     assert (row["first_unit_ns"], row["last_unit_ns"]) == (5, 9)
+    # G2-T4 3: seconds that do not cover the minutes' volume within 98-102 % are DEGRADED, whatever the bars' quality.
+    total = int(DELTA["buy"]) + int(DELTA["sell"]) + int(DELTA["other"])
+    covered = job.measured_row("US", "AAPL", DAY, seconds, DELTA, total, "r", "x", 77, bar_qualities=["HEALTHY"])
+    assert covered["quality"] == "HEALTHY"
+    short = job.measured_row("US", "AAPL", DAY, seconds, DELTA, total * 2, "r", "x", 77, bar_qualities=["HEALTHY"])
+    assert short["quality"] == "DEGRADED"
+    assert job.measured_coverage_ppm(DELTA, total * 2) == 500_000
+    assert job.measured_coverage_ppm(DELTA, 0) is None
+    # Lead 2026-10-19 ①: minutes short of the daily bar make the row DEGRADED even when the seconds cover them.
+    unjudged = job.measured_row("US", "AAPL", DAY, seconds, DELTA, total, "r", "x", 77, bar_qualities=["HEALTHY"],
+                                daily_ok=False)  # fmt: skip
+    assert unjudged["quality"] == "DEGRADED"
+
+
+def test_an_approximate_row_short_of_its_daily_bar_is_degraded() -> None:
+    cols = {"ts_ns": [_ns(DAY, "09:00:00")], "qualities": ["HEALTHY"]}
+    ok = job.approx_row("KR", "005930", DAY, "M1", "lake_m1", "x", cols, DELTA, "r", 1)
+    short = job.approx_row("KR", "005930", DAY, "M1", "lake_m1", "x", cols, DELTA, "r", 1, daily_ok=False)
+    assert ok is not None and short is not None
+    assert (ok["quality"], short["quality"]) == ("HEALTHY", "DEGRADED")
 
 
 def _m1_days(lake: Path, days: list[str]) -> None:
@@ -251,11 +282,17 @@ def _m1_days(lake: Path, days: list[str]) -> None:
 def test_the_sessions_are_the_lake_minutes(tmp_path: Path) -> None:
     lake = tmp_path / "lake"
     _m1_days(lake, ["2026-09-11", "2026-09-14", "2026-09-15"])
+    # G2-T4 3: a day committed in buckets is a session too (never dropped silently).
+    bucketed = lake / "bars" / "market=KR" / "tf=M1" / "date=2026-09-17" / "bucket=03"
+    bucketed.mkdir(parents=True)
+    (bucketed / "CURRENT").write_text("1")
+    assert job.session_days(lake, "KR", "2026-09-17", "2026-09-17", None) == ["2026-09-17"]
     (lake / "bars" / "market=KR" / "tf=M1" / "date=2026-09-16").mkdir()  # no CURRENT: not committed
-    assert job.session_days(lake, "KR", None, None, 2) == ["2026-09-14", "2026-09-15"]
+    assert job.session_days(lake, "KR", None, None, 2) == ["2026-09-15", "2026-09-17"]
     assert job.session_days(lake, "KR", "2026-09-12", "2026-09-30", None) == [
         "2026-09-14",
         "2026-09-15",
+        "2026-09-17",
     ]
     assert job.session_days(lake, "KR", "2026-09-12", None, 2) is None
     assert job.session_days(lake, "KR", None, None, 0) is None
@@ -317,8 +354,31 @@ def _read(lake: Path) -> list[dict]:
     return stockcore.lake_read_rows(str(lake), "session_deltas", part)["rows"]
 
 
+class _DailyStub:
+    """`session_daily_check.daily_check_of` stand-in: every session judged ``code`` (the rule's own tests are
+    `test_session_daily_check.py`; these job tests need no daily bars in their lake)."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+
+    def __call__(self, *_args):
+        return self
+
+    def lineage(self, day: str) -> str:
+        return f"D1 stub {day}"
+
+    def verdict(self, day: str, ticker: str, m1_sum: int):
+        import session_daily_check as dc
+
+        return dc.Verdict(self.code, 1_000_000, m1_sum)
+
+    def report(self) -> dict:
+        return {"stub": self.code}
+
+
 @needs_new_wheel
-def test_the_job_writes_both_methods_and_a_rerun_writes_nothing(tmp_path: Path) -> None:
+def test_the_job_writes_both_methods_and_a_rerun_writes_nothing(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(job, "daily_check_of", _DailyStub("COVERED"))
     lake = tmp_path / "lake"
     stockcore.lake_commit_bars(str(lake), "KR", "M1", DAY, _minutes(DAY), writer_id="t",
                                source_revisions=["id-scheme:raw", "t"], expected_prev=0)  # fmt: skip
@@ -351,6 +411,17 @@ def test_the_job_writes_both_methods_and_a_rerun_writes_nothing(tmp_path: Path) 
     (part / "gen-1").mkdir(parents=True)
     pq.write_table(flow_table(FLOW[:6]), part / "gen-1" / "part-00000.parquet")
     (part / "CURRENT").write_text("1")
+    # The hand-written trade_flow partition has no manifest: its files stand in for the verified ones (the M1 day is
+    # committed by the lake's own writer and verified as such).
+    real = job.verified_files
+
+    def files_of(lake_root: Path, dataset: str, partition: str):
+        return raw_files(lake_root, dataset, partition) if dataset == "trade_flow" else real(lake_root, dataset, partition)
+
+    import build_session_profiles as profiles
+
+    monkeypatch.setattr(job, "verified_files", files_of)
+    monkeypatch.setattr(profiles, "verified_files", files_of)
     assert job.main([*base, "--source", "trade_flow", "--last-sessions", "1"]) == job.EXIT_OK
     rows = sorted(_read(lake), key=lambda r: r["method"])
     assert [r["method"] for r in rows] == ["APPROX_BARS", "MEASURED_FLOW"]
@@ -358,6 +429,8 @@ def test_the_job_writes_both_methods_and_a_rerun_writes_nothing(tmp_path: Path) 
     assert (measured["buy_volume"], measured["sell_volume"], measured["other_volume"]) == (7, 3, 5)
     # Running net: 7 (09:00:00, revision 1), 4 (09:00:01), 4 (15:30:59); 08:59:59 and 15:31:00 are outside.
     assert (measured["path_high"], measured["path_low"], measured["units"]) == (7, 0, 3)
+    # 15 of the minutes' 100 shares measured: DEGRADED (G2-T4 3).
+    assert measured["quality"] == "DEGRADED"
     assert (measured["side_source"], measured["bars_volume"]) == ("CCLD_DVSN", 100)
     report = json.loads(sorted((tmp_path / "s" / "logs" / "session_deltas").glob("KR-trade_flow-*.json"))[-1]
                         .read_text(encoding="utf-8"))  # fmt: skip

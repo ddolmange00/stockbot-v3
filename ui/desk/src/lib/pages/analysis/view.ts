@@ -121,10 +121,11 @@ export const EVIDENCE_SECTION_LABEL: Readonly<Record<string, string>> = {
 const MISSING_CAPABILITY_OWNERS = ['report', 'feature'] as const;
 
 /**
- * 기사 정리 표지 `news_purged:<규칙>:count=<N>:at=<ISO>` — 보관 기한이 지난 기사를 지운 작업이 분석 문서의 `news[]` 를 비우며
- * `missing_capabilities` 에 남긴다(네이버 K1 정리, 형식 고정 — 운영 문서 677건). 규칙 → 지운 까닭.
+ * 기사 정리 표지 `news_purged:<규칙>:count=<N>[:fields=<칸.수,…>]:at=<ISO>` — 보관 기한이 지난 기사를 지운 작업이 분석 문서의
+ * `news[]` 등을 비우며 `missing_capabilities` 에 남긴다(네이버 K1 정리 — 운영 문서 677건). `fields` = 정리한 칸과 수(선택 —
+ * `news.N,evidence_members.M,news_activity.K`), 한 문서에 표지가 여럿일 수 있다(정리할 때마다 하나). 규칙 → 지운 까닭.
  */
-const NEWS_PURGED = /^news_purged:([A-Z0-9_]+):count=(\d+):at=(\S+)$/;
+const NEWS_PURGED = /^news_purged:([A-Z0-9_]+):count=(\d+)(?::fields=(\S+?))?:at=(\S+)$/;
 const NEWS_PURGE_RULE: Readonly<Record<string, string>> = {
   NAVER_K1_21D: '네이버 약관상 21일 보관 기한 지남',
 };
@@ -135,19 +136,66 @@ const NEWS_PURGE_RULE: Readonly<Record<string, string>> = {
  * 능력' 문장과 툴팁의 원 코드(숨기지 않되 본문에 코드를 두지 않음).
  */
 export function missingCapability(code: string): { label: string; detail: string | null } {
-  const purged = NEWS_PURGED.exec(code);
+  const purged = purgeMarker(code);
   if (purged) {
-    const [, rule, count, at] = purged;
-    const ms = Date.parse(at);
-    const day = Number.isFinite(ms) ? kstDay(ms) : at;
-    const why = NEWS_PURGE_RULE[rule] ?? `보관 규칙 ${rule}`;
-    return { label: `뉴스 기사 ${count}건 정리됨 — ${why}(${day})`, detail: code };
+    const why = NEWS_PURGE_RULE[purged.rule] ?? `보관 규칙 ${purged.rule}`;
+    const day = purged.ms === null ? purged.at : kstDay(purged.ms);
+    // count 0 이고 정리한 칸이 판정 기록(news_activity)뿐이면 기사가 아니라 판정 기록을 정리한 것.
+    const onlyActivity = purged.count === 0 && purged.fields.length > 0 && purged.fields.every((f) => f.name === 'news_activity');
+    const what = onlyActivity ? '뉴스 판정 기록 정리됨' : `뉴스 기사 ${purged.count}건 정리됨`;
+    const fields = purged.fields.length ? ` · 정리한 칸 ${purged.fields.map((f) => `${f.name} ${f.n ?? '—'}`).join(', ')}` : '';
+    return { label: `${what} — ${why}(${day})`, detail: `${code}${fields}` };
   }
   const section = EVIDENCE_SECTION_LABEL[code];
   if (section) return { label: section, detail: null };
   const entry = reasonByCode(code, MISSING_CAPABILITY_OWNERS);
   // 사전에 없는 코드는 본문에 날것으로 두지 않는다(G2-T3 L6) — 문장 + 원 코드는 툴팁.
   return entry ? { label: entry.ko, detail: entry.detail } : { label: '사전에 없는 빠진 능력', detail: `생산자 원문 ${code}` };
+}
+
+/** 기사 정리 표지 하나를 읽은 것(형식이 아니면 null). */
+function purgeMarker(code: string): { rule: string; count: number; fields: { name: string; n: number | null }[]; at: string; ms: number | null } | null {
+  const m = NEWS_PURGED.exec(code);
+  if (!m) return null;
+  const [, rule, count, fields, at] = m;
+  const ms = Date.parse(at);
+  return {
+    rule,
+    count: Number(count),
+    fields: (fields ?? '')
+      .split(',')
+      .filter(Boolean)
+      .map((f) => {
+        const dot = f.lastIndexOf('.');
+        const n = dot > 0 ? Number(f.slice(dot + 1)) : NaN;
+        return Number.isFinite(n) ? { name: f.slice(0, dot), n } : { name: f, n: null };
+      }),
+    at,
+    ms: Number.isFinite(ms) ? ms : null,
+  };
+}
+
+/**
+ * 빠진 능력 목록 → 화면 줄들 — 기사 정리 표지가 여럿이면 가장 최근 하나에 '(이전 정리 n번)'을 붙여 한 줄(원 표지 전부는 툴팁),
+ * 나머지는 [`missingCapability`] 그대로, 원래 순서.
+ */
+export function missingCapabilities(codes: readonly string[]): { code: string; label: string; detail: string | null }[] {
+  const marks = codes.filter((c) => purgeMarker(c) !== null);
+  const newest = marks.reduce<string | null>((best, c) => {
+    if (best === null) return c;
+    const a = purgeMarker(c)?.ms ?? -Infinity;
+    const b = purgeMarker(best)?.ms ?? -Infinity;
+    return a > b ? c : best;
+  }, null);
+  const out: { code: string; label: string; detail: string | null }[] = [];
+  for (const code of codes) {
+    if (marks.includes(code) && code !== newest) continue;
+    const cap = missingCapability(code);
+    if (code === newest && marks.length > 1) {
+      out.push({ code, label: `${cap.label} (이전 정리 ${marks.length - 1}번)`, detail: marks.join('\n') });
+    } else out.push({ code, ...cap });
+  }
+  return out;
 }
 
 /** 생산자 키 이름표(구조 렌더러 `labels`) — 실데이터 정본에 나온 키만. */

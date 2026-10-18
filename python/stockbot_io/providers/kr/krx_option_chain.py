@@ -104,7 +104,7 @@ MAX_SCALE = 9
 #: 2 × 5 세션 × 두 번, analysis_universe KR 2~, ksd_slb ISIN 표 — 그리고 backfill_krx_board 같은 1회성 백필 ≈ 1,040)이다.
 DAILY_CALL_BUDGET = 3_000
 #: KRX 약관 제8조④ 의 키당 하루 상한 — :data:`DAILY_CALL_BUDGET` 이 넘을 수 없는 선.
-KRX_KEY_DAILY_LIMIT = 10_000
+from .krx_call_ledger import KRX_KEY_DAILY_LIMIT  # noqa: E402 — the key's limit, one constant
 #: 한 거래일이 쓰는 호출 수(:data:`ENDPOINTS`) — 남은 예산이 이보다 적으면 그날을 시작하지 않는다(반쪽 날을 쓰지 않는다).
 CALLS_PER_SESSION = len(ENDPOINTS)
 
@@ -452,7 +452,11 @@ def chain_rows(
                 values[column] = int(cell.value)
         if series.exchange_code is None:
             reasons["exchange_code"] = series.code_reason or "SOURCE_BLANK"
-        degraded = any(code in ("FIELD_ABSENT", "UNDERLYING_ABSENT") for code in reasons.values())
+        # G2-T4 1: no K200 close (absent, blank or 0 — the at-the-money strike stands on it) is
+        # DEGRADED like an absent field; the job re-fetches a DEGRADED session in its catch-up.
+        degraded = underlying.value is None or any(
+            code == "FIELD_ABSENT" for code in reasons.values()
+        )
         series_text = series_id(series.expiry_month, series.right, series.strike_milli)
         out.append(
             {

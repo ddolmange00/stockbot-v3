@@ -11,7 +11,9 @@ use common::{
 };
 use stock_lake::commit::{CommitRequest, commit_partition};
 use stock_lake::error::LakeError;
-use stock_lake::reader::{VISIT_BATCH_ROWS, Verify, VisitError, read_partition, visit_partition};
+use stock_lake::reader::{
+    VISIT_BATCH_ROWS, Verify, VisitError, read_partition, verified_files, visit_partition,
+};
 
 const NO_REVISIONS: [String; 0] = [];
 const ROWS: usize = 20_000;
@@ -114,4 +116,25 @@ fn a_partition_never_committed_is_the_lake_error_a_whole_read_gives() {
         matches!(err, VisitError::Lake(LakeError::NotCommitted { .. })),
         "{err:?}"
     );
+}
+
+/// G2-T4 3: `verified_files` names the committed generation's files after the same checks, decoding
+/// nothing — a damaged file is quarantined and not named; none committed is `NotCommitted`.
+#[test]
+fn verified_files_are_the_committed_files_that_pass_the_reads_checks() {
+    let root = TempRoot::new("verified-files");
+    assert!(matches!(
+        verified_files(root.path(), "bars", PARTITION, Verify::Sha256),
+        Err(LakeError::NotCommitted { .. })
+    ));
+    committed(&root);
+    let ok = verified_files(root.path(), "bars", PARTITION, Verify::Sha256).expect("files");
+    assert_eq!(ok.generation, 1);
+    assert_eq!(ok.rows, ROWS as u64);
+    assert_eq!(ok.files.len(), generation_files(root.path(), 1).len());
+    assert!(ok.quarantined.is_empty());
+    damage(&root);
+    let bad = verified_files(root.path(), "bars", PARTITION, Verify::Sha256).expect("files");
+    assert!(bad.files.is_empty());
+    assert_eq!(bad.quarantined.len(), 1);
 }

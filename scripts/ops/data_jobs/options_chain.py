@@ -78,6 +78,7 @@ from _common import (
 )
 from stockbot_io.providers.base import ProviderError, RawPayload
 from stockbot_io.providers.kr import krx_option_chain as chain
+from stockbot_io.providers.kr.krx_call_ledger import KrxDailyLimitReached
 from stockbot_io.providers.kr.krx_daily import KrxAnswerRefused
 
 JOB = "options_chain"
@@ -91,7 +92,8 @@ CALENDAR_SLACK_DAYS = 14
 
 Fetch = Callable[[str, dict[str, str]], RawPayload]
 Commit = Callable[[str, list[dict[str, Any]]], dict[str, Any]]
-Held = Callable[[str], set[str]]
+#: The sessions a month's partition holds: session ISO → whether any of its rows is DEGRADED.
+Held = Callable[[str], dict[str, bool]]
 Calendar = Callable[[str, date, date], list[tuple[date, int]]]
 
 
@@ -144,13 +146,21 @@ def today_kst(now_ns: int) -> date:
 
 
 def daily_targets(calendar: Calendar, now_ns: int, catch_up: int, held: Held) -> list[date]:
-    """The last ``catch_up`` XKRX sessions before today (KST) the lake does not hold, oldest first."""
+    """The last ``catch_up`` XKRX sessions before today (KST) the lake does not hold — or holds
+    DEGRADED (G2-T4 1: a K200 close or a field missing at the first read is asked again while the
+    session is in the catch-up), oldest first."""
     today = today_kst(now_ns)
     start = today - timedelta(days=catch_up * 2 + CALENDAR_SLACK_DAYS)
     sessions = [day for day, _ in calendar(chain.MARKET, start, today - timedelta(days=1))][
         -catch_up:
     ]
-    return [day for day in sessions if day.isoformat() not in held(day.isoformat())]
+    out = []
+    for day in sessions:
+        stored = held(day.isoformat())
+        iso = day.isoformat()
+        if iso not in stored or stored[iso]:
+            out.append(day)
+    return out
 
 
 class Run:
@@ -241,6 +251,8 @@ def run(
             chain.MARKET, date.fromisoformat(cursor.first_session), date.fromisoformat(cursor.next_session)
         )]  # fmt: skip
         pending = cursor.pending(sessions)
+        # The backfill takes a held session as done, DEGRADED too (the daily catch-up asks a
+        # recent DEGRADED one again; an old one stays as the source answered).
         targets = [day for day in pending if day.isoformat() not in held(day.isoformat())]
         newest = None
         log(
@@ -299,7 +311,8 @@ def run(
             )
             code = EXIT_KEY_REFUSED
             break
-        except chain.BudgetSpent as exc:
+        except (chain.BudgetSpent, KrxDailyLimitReached) as exc:
+            # The job's own budget, or the key's day across every job (G2-T4 2): stop, keep the cursor.
             log(f"[{JOB}] {exc}")
             code = EXIT_BUDGET
             break
@@ -404,16 +417,20 @@ def main(argv: list[str] | None = None) -> int:
                 chain.DATASET, session_iso, market=chain.MARKET, underlying=chain.UNDERLYING, source_id=chain.SOURCE_ID
             )  # fmt: skip
 
-        held_by_partition: dict[str, set[str]] = {}
+        held_by_partition: dict[str, dict[str, bool]] = {}
 
-        def held(session_iso: str) -> set[str]:
-            """Sessions the month's partition already holds — one key-column read per month (target selection)."""
+        def held(session_iso: str) -> dict[str, bool]:
+            """Sessions the month's partition already holds and whether any row of one is DEGRADED —
+            one (session, quality) read per month (target selection)."""
             partition = partition_of(session_iso)
             if partition not in held_by_partition:
                 keys = stockcore.lake_rows_key_set(
-                    str(lake_root), chain.DATASET, partition, ["session_date"]
+                    str(lake_root), chain.DATASET, partition, ["session_date", "quality"]
                 )
-                held_by_partition[partition] = {str(k[0]) for k in keys} if keys else set()
+                stored: dict[str, bool] = {}
+                for session, quality in keys or set():
+                    stored[str(session)] = stored.get(str(session), False) or quality == "DEGRADED"
+                held_by_partition[partition] = stored
             return held_by_partition[partition]
 
         def commit(partition: str, rows: list[dict[str, Any]]) -> Mapping[str, Any]:

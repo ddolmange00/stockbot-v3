@@ -181,6 +181,86 @@ pub fn read_partition(
     read_at(&partition_dir, dataset, partition, generation, verify)
 }
 
+/// The files of a partition's committed generation, each checked as [`read_partition`] checks it
+/// — the sha256 of the whole file (with [`Verify::Sha256`]), the schema against the contract and
+/// the row count its footer declares against the manifest's — without decoding a row
+/// (2026-10-19, G2-T4 3: a Python builder that reads the files columnar with its own reader reads
+/// only these, never a `gen-<N>` directory it listed itself).
+#[derive(Clone, Debug)]
+pub struct VerifiedFiles {
+    /// Generation the files are of.
+    pub generation: u64,
+    /// The files that verified, in manifest order (absolute paths).
+    pub files: Vec<std::path::PathBuf>,
+    /// Rows the verified files hold (their footers').
+    pub rows: u64,
+    /// Files that did not verify.
+    pub quarantined: Vec<Quarantine>,
+}
+
+/// [`VerifiedFiles`] of `partition`'s committed generation.
+///
+/// # Errors
+///
+/// As [`read_partition`]: an invalid or retired partition, none committed, a manifest that does
+/// not read.
+pub fn verified_files(
+    root: &Path,
+    dataset: &str,
+    partition: &str,
+    verify: Verify,
+) -> Result<VerifiedFiles, LakeError> {
+    let partition_dir = layout::partition_dir(root, dataset, partition)?;
+    crate::retire::refuse_if_retired(&partition_dir)?;
+    let generation =
+        layout::read_current(&partition_dir)?.ok_or_else(|| LakeError::NotCommitted {
+            dataset: dataset.to_string(),
+            partition: partition.to_string(),
+        })?;
+    let manifest = read_committed_manifest(&partition_dir, dataset, partition, generation)?;
+    let contract = schema::expected_schema(manifest.dataset(), manifest.schema_version())?;
+    let generation_dir = layout::generation_dir(&partition_dir, generation);
+    let mut files = Vec::new();
+    let mut rows = 0_u64;
+    let mut quarantined = Vec::new();
+    for entry in manifest.files() {
+        let path = generation_dir.join(entry.path());
+        let relative = format!(
+            "{}/{}",
+            layout::generation_dir_name(generation),
+            entry.path()
+        );
+        let checked = open_verified(&path, entry.sha256(), verify, &contract).and_then(|builder| {
+            let declared =
+                u64::try_from(builder.metadata().file_metadata().num_rows()).unwrap_or(u64::MAX);
+            if declared == entry.rows() {
+                Ok(declared)
+            } else {
+                Err(QuarantineReason::RowCountMismatch {
+                    expected: entry.rows(),
+                    actual: declared,
+                })
+            }
+        });
+        match checked {
+            Ok(n) => {
+                rows += n;
+                files.push(path);
+            }
+            Err(reason) => quarantined.push(Quarantine {
+                path: relative,
+                reason,
+            }),
+        }
+    }
+    Ok(VerifiedFiles {
+        generation,
+        files,
+        rows,
+        quarantined,
+    })
+}
+
 /// Reads one **earlier** generation of a partition, as it was committed —
 /// for lineage questions about what a generation added (DAT-13: which rows
 /// came from the migration). The files are verified exactly as

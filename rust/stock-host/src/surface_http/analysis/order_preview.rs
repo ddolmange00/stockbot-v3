@@ -2395,7 +2395,7 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
     let currency = if market == MarketId::Kr { "KRW" } else { "USD" };
     let (tick, tick_why) = tick(market, q.price);
     // The band's upper limit is the chase limit's clamp below (none = nothing clamps).
-    let (band, band_why, limits) = match band(store, inst, market, now_ns) {
+    let (band, band_why, band_limits) = match band(store, inst, market, now_ns) {
         Ok((cell, upper, lower)) => (cell, Value::Null, Some((upper, lower))),
         Err((code, why)) if code == NO_FIXED_LIMIT => (
             Value::Null,
@@ -2408,7 +2408,7 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
             None,
         ),
     };
-    let upper = limits.map(|(upper, _)| upper);
+    let upper = band_limits.map(|(upper, _)| upper);
     let fees = shadow.order_fees(&q.account);
     let state_dir = store.runtime_config().state_dirs.first().cloned();
     // The filling side's best quote, held to the deployment's quote tolerance.
@@ -2600,7 +2600,7 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
         &ids,
         q.side,
         q.price,
-        limits,
+        band_limits,
     );
     let mut files = Vec::new();
     files.extend(cash_file);

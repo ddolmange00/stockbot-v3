@@ -82,7 +82,7 @@ describe('ui.lists.v1', () => {
     const c = d.candidate.items![0];
     expect([c.p_ppm, c.c_ppm, c.entry, c.structure_floor, c.stop, c.entry_distance_bp]).toEqual([720_000, null, '71000', '69000', '68500', 140]);
     expect(c.why.c_ppm).toContain('미리보기 점수');
-    expect(c.quote).toEqual({ price: '70000', change_pct: 1.25, as_of: '2026-10-16T05:00:00.000000Z', source: 'KIS 종목 시세 스윕(지도 시세 수집)' });
+    expect(c.quote).toEqual({ price: '70000', change_pct: 1.25, change_pct_blank_reason: null, as_of: '2026-10-16T05:00:00.000000Z', source: 'KIS 종목 시세 스윕(지도 시세 수집)' });
     expect(c.latest_alert).toEqual({ kind: 'CANDIDATE_ARMED', tier: 'CANDIDATE', at: '2026-10-16T00:40:00.000000Z', muted: false });
     expect(c.flags).toEqual([{ code: 'INVEST_CAUTION', text: '투자주의' }]);
     expect(c.next_event?.kind).toBe('EARNINGS');
@@ -93,7 +93,7 @@ describe('ui.lists.v1', () => {
   });
 
   it('서버가 null + 사유로 보낸 표지 · 봇 목록은 null 그대로(빈 목록 · 목록 밖으로 바꾸지 않음, G2-T3 M3)', () => {
-    const b = structuredClone(base) as typeof base & { candidate: { items: Record<string, unknown>[] }; interest: { items: Record<string, unknown>[] } };
+    const b = structuredClone(base) as unknown as Record<string, unknown> & { candidate: { items: Record<string, unknown>[] }; interest: { items: Record<string, unknown>[] } };
     b.candidate.items[0].flags = null;
     b.candidate.items[0].flags_blank_reason = why('투자 지정 원천을 읽지 못함');
     b.interest.items[0].on = null;

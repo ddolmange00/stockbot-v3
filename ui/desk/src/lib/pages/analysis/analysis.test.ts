@@ -7,7 +7,7 @@ import type { EventRow } from '../../data/briefing';
 import { ContractError } from '../../data/guard';
 import { parseChart, parseOverview } from '../../data/instrument';
 import { fixtureInstrument } from '../../fixtures/instrument';
-import { groupDisclosures, metricValueText, missingCapability, priceText, readable } from './view';
+import { groupDisclosures, metricValueText, missingCapabilities, missingCapability, priceText, readable } from './view';
 
 const chartGolden = () => structuredClone(fixtureInstrument({ kind: 'chart', market: 'KR', symbol: '005930' })) as { data: Record<string, unknown> };
 
@@ -139,6 +139,17 @@ describe('빠진 능력 이름(생산자 missing_capabilities)', () => {
     expect(missingCapability(marker)).toEqual({ label: '뉴스 기사 12건 정리됨 — 네이버 약관상 21일 보관 기한 지남(2026-10-19)', detail: marker });
     // 모르는 정리 규칙은 규칙 이름을 그대로, 시각이 읽히지 않으면 원문 시각.
     expect(missingCapability('news_purged:OTHER_7D:count=1:at=later').label).toBe('뉴스 기사 1건 정리됨 — 보관 규칙 OTHER_7D(later)');
+    // fields 가 붙은 표지(선택 칸) — 기사가 있으면 기사 수, 정리한 칸은 툴팁.
+    const withFields = 'news_purged:NAVER_K1_21D:count=4:fields=news.4,evidence_members.4,news_activity.4:at=2026-10-18T20:20:05Z';
+    expect(missingCapability(withFields).label).toBe('뉴스 기사 4건 정리됨 — 네이버 약관상 21일 보관 기한 지남(2026-10-19)');
+    expect(missingCapability(withFields).detail).toContain('정리한 칸 news 4, evidence_members 4, news_activity 4');
+    // 기사 0건 · 판정 기록만 정리 = 판정 기록 정리.
+    expect(missingCapability('news_purged:NAVER_K1_21D:count=0:fields=news_activity.3:at=2026-10-18T20:20:05Z').label).toBe(
+      '뉴스 판정 기록 정리됨 — 네이버 약관상 21일 보관 기한 지남(2026-10-19)',
+    );
+    // 표지 여럿 = 가장 최근 하나 + 이전 정리 수, 다른 빠진 능력은 그대로.
+    const lines = missingCapabilities(['price_bars', 'news_purged:NAVER_K1_21D:count=2:at=2026-10-10T20:20:00Z', marker]);
+    expect(lines.map((l) => l.label)).toEqual(['가격 봉', '뉴스 기사 12건 정리됨 — 네이버 약관상 21일 보관 기한 지남(2026-10-19) (이전 정리 1번)']);
     // 형식이 다르면 표지가 아님 — 원 코드 그대로.
     expect(missingCapability('news_purged:NAVER_K1_21D')).toEqual({ label: '사전에 없는 빠진 능력', detail: '생산자 원문 news_purged:NAVER_K1_21D' });
   });

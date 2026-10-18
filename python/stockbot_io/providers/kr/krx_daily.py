@@ -97,7 +97,13 @@ def fetch_block(
     """KRX Open API 한 번(이 모듈과 시장 맥락 `krx_market_context.py` 가 같이 쓴다) — 헤더 인증, 오류 응답 판정,
     ``OutBlock_1`` 형식 확인. HTTP·형식 실패는 :class:`ProviderError`, 그중 KRX 가 답하고 거절한 것(HTTP 4xx ·
     ``OutBlock_1`` 없는 오류 응답)은 그 하위 :class:`KrxAnswerRefused`. ``label`` = 원문 계보의 endpoint 이름(기본 =
-    ``endpoint``)."""
+    ``endpoint``).
+
+    부르기 **전에** 이 키의 하루 호출 하나를 공유 원장에 예약한다(`krx_call_ledger`, 약관 제8조④ — 같은 키를 쓰는 모든 job 의
+    합, G2-T4 2). 한도면 부르지 않고 :class:`krx_call_ledger.KrxDailyLimitReached`(:class:`ProviderError`)."""
+    from . import krx_call_ledger
+
+    krx_call_ledger.reserve(api_key, endpoint, now_ns=now_ns)
     try:
         response = client.get(
             BASE_URL + endpoint,
