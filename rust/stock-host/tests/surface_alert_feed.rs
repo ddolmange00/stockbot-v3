@@ -13,8 +13,9 @@
 //!   account with a PM link `PM_TP1_GUARD_SET` on a lot whose `position_state` the same tick
 //!   writes: ② TP1 half stop, ③ armed and dropped;
 //! * the lake's DART list (`dart_filings::commit`): an adverse title of the held `005930` (②) and
-//!   one of the open candidate `000660` (④); the lake's SEC lists (`sec_filings::commit`): an 8-K
-//!   3.02 of the open US candidate `MSFT` (④);
+//!   one of the open candidate `000660` (④) and one of `035720` (a dropped candidate, ④ only
+//!   through the owner's interest list); the lake's SEC lists (`sec_filings::commit`): an 8-K 3.02
+//!   of the open US candidate `MSFT` (④);
 //! * the collector's KR earnings calendar with `005930` tomorrow (② D-1); the runtime's own
 //!   heartbeat.
 //!
@@ -23,11 +24,14 @@
 //!
 //! * the desk's mute ledger (`alert_mute::record`): 000660's ④ muted — the group stays, marked;
 //!   a second repository root with a ledger file that is no database: nothing muted, one line;
+//! * the owner's interest list (`interest_list::record`): 035720 — its filing is ④; the second
+//!   root's interest ledger is no database either: nothing listed, its own `interest_list` line;
 //! * no bid for the near-stop alert: the minimal deployment declares no quote tolerance and no
 //!   collector cache is written, so `sell_slots` states the cause and no line is near.
 //!
 //! Goldens: `tests/fixtures/runtime/golden/alert_feed_{kr,us}.json` (the desk's fixture reads
-//! them) — `STOCK_HOST_UPDATE_GOLDEN=1` rewrites them; review the diff by eye.
+//! them) and `interest_list.json` (`ui.interest_list.v1`, [`golden_interest_list`]) —
+//! `STOCK_HOST_UPDATE_GOLDEN=1` rewrites them; review the diff by eye.
 
 #[path = "support/world.rs"]
 mod world;
@@ -50,6 +54,7 @@ use stock_host::execution::{
 use stock_host::surface_http::alert_mute::{self, Action};
 use stock_host::surface_http::blank;
 use stock_host::surface_http::briefing::NameIndex;
+use stock_host::surface_http::interest_list::{self, Command};
 use stock_host::surface_http::runtime::alert_feed;
 use stock_host::surface_http::runtime::{RuntimeConfig, local_date};
 use stock_position::{
@@ -184,6 +189,13 @@ fn filings(root: &Path) {
             &entry("20231114000456", "00164779", "000660", "유상증자결정"),
             received + 1,
             received + 1,
+        )
+        .unwrap(),
+        // 035720 (a dropped candidate, not held): only the owner's interest list makes it ④.
+        dart_filings::filing(
+            &entry("20231114000789", "00258801", "035720", "유상증자결정"),
+            received + 2,
+            received + 2,
         )
         .unwrap(),
     ];
@@ -464,6 +476,19 @@ fn fixture() -> Fixture {
         BASE_NS - HOUR,
     )
     .unwrap();
+    // C10: the owner's interest list through its own writer — 035720, whose filing is ④ only
+    // through it.
+    interest_list::record(
+        &root,
+        &Command::Add {
+            market: "KR".into(),
+            symbol: "035720".into(),
+            note: Some("테스트 관심".into()),
+        },
+        "S-1-5-21-0-0-0-1001",
+        BASE_NS - HOUR,
+    )
+    .unwrap();
     let config = RuntimeConfig {
         state_dirs: vec![world.dir.0.clone()],
         shadow_configs: vec![shadow_config(&world.dir.0)],
@@ -588,10 +613,19 @@ fn golden_alert_feed_both_markets() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|g| g["kind"] == "FILING")
+        .find(|g| g["kind"] == "FILING" && g["symbol"] == "000660")
         .unwrap();
     assert_eq!(filing["muted"], true, "{filing}");
     assert_eq!(kr["data"]["counts"]["INTEREST"]["muted"], 1);
+    // C10: 035720 is neither held nor an open candidate — its filing is ④ through the owner's
+    // interest list alone, and not muted.
+    let interest = kr["data"]["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["kind"] == "FILING" && g["symbol"] == "035720")
+        .unwrap();
+    assert_eq!(interest["muted"], false, "{interest}");
     assert_eq!(kr["data"]["counts"]["HOLDING_PROTECTION"]["muted"], 0);
     // The harness places no bid (the minimal deployment has no quote tolerance and no collector
     // cache): the near-stop line says why, nothing is near.
@@ -610,6 +644,7 @@ fn golden_alert_feed_both_markets() {
         "{kr_groups:?}"
     );
     assert_eq!(source(&kr, "alert_mutes")["status"], "OK");
+    assert_eq!(source(&kr, "interest_list")["status"], "OK");
 
     let us = golden("alert_feed_us", &fx, "US");
     let us_groups = groups(&us);
@@ -642,6 +677,7 @@ fn golden_alert_feed_both_markets() {
     let broken = fx.world.dir.0.join("repo-broken-mutes");
     std::fs::create_dir_all(broken.join("data/state")).unwrap();
     std::fs::write(broken.join(alert_mute::DB_FILE), b"not a database").unwrap();
+    std::fs::write(broken.join(interest_list::DB_FILE), b"not a database").unwrap();
     let unread = alert_feed::feed(
         &fx.config,
         &NameIndex::default(),
@@ -653,6 +689,15 @@ fn golden_alert_feed_both_markets() {
     .0;
     let unread = json!({"data": unread});
     assert_eq!(source(&unread, "alert_mutes")["status"], "UNREADABLE");
+    // An interest ledger that does not read lists nothing and says why in its own line.
+    let interest_line = source(&unread, "interest_list");
+    assert_eq!(interest_line["status"], "UNREADABLE");
+    assert!(
+        interest_line["blank_reason"]
+            .as_str()
+            .is_some_and(|why| why.contains("관심 목록")),
+        "{interest_line}"
+    );
     assert!(
         unread["data"]["groups"]
             .as_array()
@@ -660,4 +705,120 @@ fn golden_alert_feed_both_markets() {
             .iter()
             .all(|g| g["muted"] == false)
     );
+}
+
+/// `ui.interest_list.v1` over a ledger its own writer filled (C10): both markets, an add with a
+/// note, a reorder, a remove, a note edit, and the refusals the writer gives. No world needed —
+/// the list is the desk's own file.
+#[test]
+fn golden_interest_list() {
+    let root =
+        std::env::temp_dir().join(format!("stock-host-interest-golden-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("data/state")).unwrap();
+    let actor = "S-1-5-21-0-0-0-1001";
+    let kr = |symbol: &str| (String::from("KR"), symbol.to_string());
+    let mut at = BASE_NS - 10 * HOUR;
+    let mut put = |command: Command| {
+        at += HOUR;
+        interest_list::record(&root, &command, actor, at)
+    };
+    for (market, symbol) in [kr("005930"), kr("000660"), kr("035720")] {
+        put(Command::Add {
+            market,
+            symbol,
+            note: None,
+        })
+        .unwrap();
+    }
+    put(Command::Add {
+        market: "US".into(),
+        symbol: "MSFT".into(),
+        note: Some("클라우드 실적".into()),
+    })
+    .unwrap();
+    put(Command::Reorder {
+        market: "KR".into(),
+        symbols: vec!["035720".into(), "005930".into(), "000660".into()],
+    })
+    .unwrap();
+    put(Command::Remove {
+        market: "KR".into(),
+        symbol: "005930".into(),
+    })
+    .unwrap();
+    put(Command::Note {
+        market: "KR".into(),
+        symbol: "000660".into(),
+        note: Some("HBM 공급".into()),
+    })
+    .unwrap();
+    let refused =
+        |result: Result<(), String>| result.unwrap_err().split(':').next().map(str::to_string);
+    assert_eq!(
+        refused(put(Command::Add {
+            market: "KR".into(),
+            symbol: "000660".into(),
+            note: None,
+        })),
+        Some(interest_list::ALREADY.to_string())
+    );
+    assert_eq!(
+        refused(put(Command::Remove {
+            market: "KR".into(),
+            symbol: "005930".into(),
+        })),
+        Some(interest_list::NOT_IN_LIST.to_string())
+    );
+    assert_eq!(
+        refused(put(Command::Reorder {
+            market: "KR".into(),
+            symbols: vec!["000660".into()],
+        })),
+        Some(interest_list::RANK_INVALID.to_string())
+    );
+    let (data, files) = interest_list::model(&root, &NameIndex::default(), "golden-token", None);
+    let paths = blank::reasonless_nulls(&data);
+    assert!(paths.is_empty(), "null without a reason at {paths:?}");
+    let order: Vec<(String, String, u64)> = data["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["market"].as_str().unwrap().to_string(),
+                i["symbol"].as_str().unwrap().to_string(),
+                i["rank"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        order,
+        vec![
+            ("KR".into(), "035720".into(), 1),
+            ("KR".into(), "000660".into(), 2),
+            ("US".into(), "MSFT".into(), 1),
+        ]
+    );
+    assert_eq!(data["ledger"]["status"], "OK");
+    let files: Vec<Value> = files
+        .iter()
+        .map(|f| json!({"name": f.name, "path": f.path, "status": f.status.code(), "blank_reason": f.blank_reason}))
+        .collect();
+    let actual = json!({"data": data, "files": files});
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/golden/interest_list.json");
+    std::fs::remove_dir_all(&root).unwrap();
+    if std::env::var_os("STOCK_HOST_UPDATE_GOLDEN").is_some() {
+        std::fs::write(&path, serde_json::to_string_pretty(&actual).unwrap() + "\n").unwrap();
+        return;
+    }
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| {
+        panic!(
+            "missing golden {} — run with STOCK_HOST_UPDATE_GOLDEN=1 and review it",
+            path.display()
+        )
+    });
+    let expected: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(actual, expected, "golden interest_list differs");
 }

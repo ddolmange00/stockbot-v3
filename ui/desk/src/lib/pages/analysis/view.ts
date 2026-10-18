@@ -6,12 +6,25 @@
 import type { Level } from './CandleChart.svelte';
 import type { ScenarioCard } from '../../data/instrument';
 import type { PositionRow } from '../../data/runtime';
+import type { SellSlot } from '../../data/sellSlot';
+import { say } from '../../glossary';
 import type { EventRow } from '../../data/briefing';
 import { decimalText } from '../auto/view';
 import { reasonByCode } from '../../reasons.svelte';
 
-/** 시나리오 카드 · 포지션 → 차트 레벨(가격이 없는 칸은 선이 없다). */
-export function levelsOf(cards: readonly ScenarioCard[], positions: readonly PositionRow[]): Level[] {
+/** 서버 10진 문자열의 끝 0 을 떼고 자리 묶음(표시 형식만). */
+const shown = (v: string): string => decimalText(v.includes('.') ? v.replace(/0+$/, '').replace(/\.$/, '') : v);
+
+/**
+ * 시나리오 카드 · 포지션 · 매도 자리 → 차트 레벨(가격이 없는 칸은 선이 없다).
+ *
+ * 손절선과 걸린 매도의 원천은 매도 자리(`ui.sell_slot.v1`, T2.5 — `slots`) 하나다: 로트마다 수량별 손절선(구조 손절 · TP1 절반 손절,
+ * 각 수량), 그 손절선 가까움 가격(흐린 표지), 지켜보는 익절선, 자리를 차지한 매도 주문 하나. 매도 자리에 손절선이 있는 로트는 보유
+ * 줄(`ui.runtime_instrument.v1` positions)의 손절 · TP1 guard 선을 그리지 않는다(같은 선을 두 원천에서 두 번 그리지 않게). 매도 자리가
+ * 없을 때(`slots` = null — 옛 서버 · 러너 미지정 · 읽기 실패)만 보유 줄의 손절 · guard 선이 대신 선다. 평단 · TP1(guard 전 목표) ·
+ * guard 전 TP2 목표는 매도 자리에 없는 값이라 늘 보유 줄에서.
+ */
+export function levelsOf(cards: readonly ScenarioCard[], positions: readonly PositionRow[], slots: readonly SellSlot[] | null = null): Level[] {
   const out: Level[] = [];
   for (const card of cards) {
     const s = card.candidate.scenario;
@@ -20,20 +33,51 @@ export function levelsOf(cards: readonly ScenarioCard[], positions: readonly Pos
     if (s.stop) out.push({ key: `${card.slot}:stop`, price: s.stop, label: `${card.slot} 손절 ${decimalText(s.stop)}`, tone: 'stop' });
     if (s.target) out.push({ key: `${card.slot}:target`, price: s.target, label: `${card.slot} 목표 ${decimalText(s.target)}`, tone: 'target' });
   }
+  const slotStops = new Set((slots ?? []).flatMap((sl) => sl.stops.map((st) => st.position_id)));
+  const slotTp2 = new Set((slots ?? []).flatMap((sl) => sl.take_profits.filter((t) => t.kind === 'TP2').map((t) => t.position_id)));
   for (const p of positions) {
     out.push({ key: `pos:${p.position_id}:avg`, price: p.avg_price, label: `보유 평단 ${decimalText(p.avg_price)}`, tone: 'avg' });
-    if (p.stop) out.push({ key: `pos:${p.position_id}:stop`, price: p.stop, label: `보유 손절 ${decimalText(p.stop)}`, tone: 'stop' });
-    // FLOW-1018 §1-7: 절반 몫의 두 번째 손절선(TP1 guard)과 그 몫의 익절 TP2 — guard 전에는 TP1 · TP2 선.
-    if (p.tp1_guard) out.push({ key: `pos:${p.position_id}:guard`, price: p.tp1_guard.line, label: `TP1 guard ${decimalText(p.tp1_guard.line)} · ${decimalText(p.tp1_guard.qty)}주`, tone: 'stop' });
+    if (!slotStops.has(p.position_id)) {
+      if (p.stop) out.push({ key: `pos:${p.position_id}:stop`, price: p.stop, label: `보유 손절 ${decimalText(p.stop)}`, tone: 'stop' });
+      // FLOW-1018 §1-7: 절반 몫의 두 번째 손절선(TP1 guard) — 매도 자리가 없을 때만(있으면 그 `TP1_HALF` 손절선).
+      if (p.tp1_guard) out.push({ key: `pos:${p.position_id}:guard`, price: p.tp1_guard.line, label: `TP1 guard ${decimalText(p.tp1_guard.line)} · ${decimalText(p.tp1_guard.qty)}주`, tone: 'stop' });
+    }
     if (p.tp_lines?.tp1 && !p.tp1_guard) out.push({ key: `pos:${p.position_id}:tp1`, price: p.tp_lines.tp1, label: `TP1 ${decimalText(p.tp_lines.tp1)}`, tone: 'target' });
-    if (p.tp_lines?.tp2) out.push({ key: `pos:${p.position_id}:tp2`, price: p.tp_lines.tp2, label: `TP2 ${decimalText(p.tp_lines.tp2)}`, tone: 'target' });
+    if (p.tp_lines?.tp2 && !slotTp2.has(p.position_id)) out.push({ key: `pos:${p.position_id}:tp2`, price: p.tp_lines.tp2, label: `TP2 ${decimalText(p.tp_lines.tp2)}`, tone: 'target' });
+  }
+  if (slots) out.push(...slotLevels(slots));
+  return out;
+}
+
+/**
+ * 매도 자리의 선(T2.5) — 서버 값 그대로: 손절선(구조 먼저 · TP1 절반 다음, 각 수량 이름표) · 그 손절선 가까움 가격(흐린 표지) · 지켜보는
+ * 익절선(`WATCHING` — 걸린 것은 주문 선이 대신) · 자리를 차지한 매도 주문(지정가일 때 — 시장가 보호 청산은 가격이 없어 선이 없다).
+ */
+export function slotLevels(slots: readonly SellSlot[]): Level[] {
+  const out: Level[] = [];
+  for (const sl of slots) {
+    const stops = [...sl.stops].sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'STRUCTURE' ? -1 : 1));
+    for (const st of stops) {
+      const name = say('sellSlotStopKind', st.kind, st.kind);
+      out.push({ key: `slot:${st.position_id}:stop:${st.kind}`, price: st.price, label: `${name} ${shown(st.qty)}주 · ${shown(st.price)}`, tone: 'stop' });
+      if (st.near_stop) out.push({ key: `slot:${st.position_id}:near:${st.kind}`, price: st.near_stop, label: `${name} 가까움 ${shown(st.near_stop)}`, tone: 'near' });
+    }
+    for (const tp of sl.take_profits) {
+      if (tp.status !== 'WATCHING') continue;
+      out.push({ key: `slot:${tp.position_id}:tp:${tp.kind}`, price: tp.line, label: `${say('sellSlotTpKind', tp.kind, tp.kind)} ${shown(tp.qty_on_touch)}주 · ${shown(tp.line)}`, tone: 'target' });
+    }
+    const o = sl.order;
+    if (o && o.price !== null) {
+      const left = o.filled !== '0' ? ` (체결 ${shown(o.filled)}주)` : '';
+      out.push({ key: `slot:${sl.account_id}:${o.intent_id}:order`, price: o.price, label: `걸린 매도 · ${say('sellSlotOrderKind', o.kind, o.kind)} ${shown(o.qty)}주${left} · ${shown(o.price)}`, tone: 'resting' });
+    }
   }
   return out;
 }
 
-/** 레벨 키의 카드 칸(`A:entry` → `A`) — 레벨에 올리면 그 카드를 강조한다. */
+/** 레벨 키의 카드 칸(`A:entry` → `A`) — 레벨에 올리면 그 카드를 강조한다. 보유 · 매도 자리 · 계획 선은 카드가 없다. */
 export function slotOfLevel(key: string | null): string | null {
-  if (key === null || key.startsWith('pos:') || key.startsWith('plan:')) return null;
+  if (key === null || key.startsWith('pos:') || key.startsWith('plan:') || key.startsWith('slot:')) return null;
   return key.split(':')[0] ?? null;
 }
 

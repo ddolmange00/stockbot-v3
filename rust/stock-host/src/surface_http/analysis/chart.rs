@@ -290,6 +290,7 @@ pub(crate) mod news_late;
 pub(crate) mod oscillators;
 pub(crate) mod patterns;
 pub(crate) mod setups;
+pub(crate) mod vwap;
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::rfc3339_micros;
 use crate::surface_http::blank;
@@ -1457,7 +1458,7 @@ fn timeframes(lake: &Path, market: &str, live: bool) -> Value {
 // ── overlays (`chart-overlays` rule) ─────────────────────────────────────────
 
 /// The overlay rule version (bump on any change of a formula or window).
-pub const OVERLAY_RULE: &str = "chart-overlays.2026-10-14.completed.4";
+pub const OVERLAY_RULE: &str = "chart-overlays.2026-10-18.completed.5";
 /// Moving-average windows (bars).
 const MA_WINDOWS: [usize; 4] = [5, 20, 60, 120];
 /// Bollinger window and width (population standard deviations).
@@ -1510,6 +1511,7 @@ fn completed_overlays(
         None,
         0,
         0,
+        None,
     )
 }
 
@@ -1525,7 +1527,8 @@ fn completed_overlays(
 /// bar the single-set overlays read (module notes, "Paging": the per-row
 /// values read every bar, the zones, swings, structure, patterns, volume
 /// profile, 52-week range and `edge_stats` the window a chart request always
-/// gave them); the view `basis` is read from there too.
+/// gave them); the view `basis` is read from there too. `avwap_anchor` is the bar the person
+/// clicked for an anchored VWAP (`avwap_anchor=`, the bar's start in Unix seconds — [`vwap`]).
 #[allow(clippy::too_many_arguments)]
 fn completed_overlays_on(
     series: &[Row],
@@ -1539,6 +1542,7 @@ fn completed_overlays_on(
     basis: Option<&EdgeBasis>,
     basis_from: usize,
     set_from: usize,
+    avwap_anchor: Option<i64>,
 ) -> Value {
     assert_eq!(series.len(), complete.len());
     assert_eq!(series.len() - from, labels.len());
@@ -1613,6 +1617,7 @@ fn completed_overlays_on(
         kept_basis.as_ref(),
         kept_set_from,
         scope,
+        avwap_anchor,
     );
     let align = |values: &mut Value| {
         if let Some(points) = values.as_array() {
@@ -1656,6 +1661,13 @@ fn completed_overlays_on(
     }
     if let Some(change) = value.get_mut("change_pct") {
         align(change);
+    }
+    if let Some(items) = value.get_mut("avwap").and_then(Value::as_array_mut) {
+        for item in items {
+            if item["series"].is_array() {
+                align(&mut item["series"]);
+            }
+        }
     }
     // Hash the exact numerical geometry inputs and completion decisions in
     // fixed-width encoding; no large JSON copy and no invented lake generation.
@@ -1793,7 +1805,10 @@ fn pct(value: f64) -> Value {
 /// swings, structure, patterns, volume profile, 52-week range, `edge_stats`)
 /// read `series[set_from..]` (`edge` and `week_keys` are aligned with
 /// `series`, `basis` with `series[set_from..]`). `scope` names the bars
-/// `series` holds — what a blank value's reason counts.
+/// `series` holds — what a blank value's reason counts. `avwap_anchor` = the clicked bar's start
+/// (Unix seconds) for the `PICKED` anchored VWAP ([`vwap`]); the anchored VWAPs read every bar of
+/// `series` (an anchor may lie before the single-set window), their anchors found as [`vwap`]
+/// states.
 #[allow(clippy::too_many_arguments)]
 fn overlays(
     series: &[Row],
@@ -1805,6 +1820,7 @@ fn overlays(
     basis: Option<&EdgeBasis>,
     set_from: usize,
     scope: &str,
+    avwap_anchor: Option<i64>,
 ) -> Value {
     let rule = json!({
         "ma": "단순 이동평균(종가, 창 5·20·60·120봉) — stock_data::indicators::sma, 창이 차기 전은 null",
@@ -1812,7 +1828,9 @@ fn overlays(
         "rsi": oscillators::RSI_RULE_TEXT,
         "macd": oscillators::MACD_RULE_TEXT,
         "bollinger": "20봉 단순 이동평균 ± 2 모표준편차(종가) — stock_data::indicators::bollinger_bands",
-        "volume_profile": "최근 120봉(최소 60) 가격 범위를 24칸으로 나누고 봉마다 거래량을 저가–고가에 균등 분배(stockbot overhead_supply 와 같은 분배)",
+        "volume_profile": format!("최근 120봉(최소 60) 가격 범위를 24칸으로 나누고 봉마다 거래량을 저가–고가에 균등 분배(stockbot overhead_supply 와 같은 분배). {}", vwap::VALUE_AREA_RULE_TEXT),
+        "vwap": vwap::VWAP_RULE_TEXT,
+        "avwap": vwap::AVWAP_RULE_TEXT,
         "swings": "확정 스윙 고저(ATR 정규 지그재그, 기본 매개변수) — stock_data::structure::detect_swings · 지지 = 마지막 종가 아래 가장 높은 스윙 저점, 저항 = 위 가장 낮은 스윙 고점",
         "zones": ZONES_RULE_TEXT,
         "structure": STRUCTURE_RULE_TEXT,
@@ -1897,6 +1915,16 @@ fn overlays(
             }
         })
         .collect();
+    // The anchored VWAPs read every bar (an anchor may lie before the single-set window); their
+    // daily anchors are found in that window.
+    let avwap = vwap::anchored_overlay(&vwap::Anchoring {
+        whole: series,
+        set_from: set_from.min(from),
+        from,
+        labels,
+        tf,
+        picked_s: avwap_anchor,
+    });
     // The single-set overlays' window (doc above).
     let set_from = set_from.min(from);
     let (whole, from) = (series, from);
@@ -1954,7 +1982,9 @@ fn overlays(
         "macd": oscillators::macd_overlay(&closes, row_from, scale, scope),
         "bollinger": bollinger,
         "change_pct": change,
-        "volume_profile": volume_profile(series, labels, from, scale),
+        "volume_profile": volume_profile(series, labels, from, scale, tf),
+        "vwap": vwap::session_blank(tf),
+        "avwap": avwap,
         "swings": swings(series, from, labels, scale),
         "zones": zones_overlay,
         "structure": structure(series, from, labels, scale, zone_set.as_ref(), week_keys),
@@ -2036,7 +2066,10 @@ fn average_blank(name: &str, window: usize, have: usize, scope: &str) -> Value {
     }
 }
 
-fn volume_profile(series: &[Row], labels: &[String], from: usize, scale: u8) -> Value {
+/// The drawn volume-by-price distribution (24 display bins) and, on a daily answer, the value
+/// area of the analysis producer's histogram ([`vwap::value_area_cell`] — POC · VAH · VAL, the
+/// overview's `vp_*` function; its bins are not the display bins).
+fn volume_profile(series: &[Row], labels: &[String], from: usize, scale: u8, tf: Tf) -> Value {
     let start = series.len().saturating_sub(PROFILE_LOOKBACK);
     let window = &series[start..];
     if window.len() < PROFILE_MIN_BARS {
@@ -2098,12 +2131,18 @@ fn volume_profile(series: &[Row], labels: &[String], from: usize, scale: u8) -> 
             })
         })
         .collect();
+    let (area, area_why) = match vwap::value_area_cell(series, scale, tf) {
+        Ok(area) => (area, Value::Null),
+        Err(why) => (Value::Null, why),
+    };
     let mut profile = json!({
         "bars_used": window.len(),
         "from": label_at(labels, from, start),
         "to": labels.last(),
         "poc_index": poc,
         "bins": bins,
+        "value_area": area,
+        "value_area_blank_reason": area_why,
         "blank_reason": null,
     });
     blank::reason_nulls(&mut profile, |key: &str| match key {
@@ -2824,6 +2863,20 @@ fn period_returns(series: &[Row], from: usize, labels: &[String]) -> Value {
     value
 }
 
+/// The bar of the 252-session high in `series` (the last [`RANGE_WINDOW`] bars — at least that
+/// many; at a tie the latest): `range_52w`'s `high_date` and the `HIGH_52W` anchored VWAP's anchor.
+fn high_52w_index(series: &[Row]) -> usize {
+    let start = series.len().saturating_sub(RANGE_WINDOW);
+    series[start..]
+        .iter()
+        .enumerate()
+        .fold((0, i64::MIN), |best, (i, r)| {
+            if r.high >= best.1 { (i, r.high) } else { best }
+        })
+        .0
+        + start
+}
+
 fn range_52w(series: &[Row], from: usize, labels: &[String], scale: u8) -> Value {
     if series.len() < RANGE_WINDOW {
         return json!({
@@ -2832,12 +2885,8 @@ fn range_52w(series: &[Row], from: usize, labels: &[String], scale: u8) -> Value
     }
     let start = series.len() - RANGE_WINDOW;
     let window = &series[start..];
-    let (hi_i, hi) = window
-        .iter()
-        .enumerate()
-        .fold((0, i64::MIN), |best, (i, r)| {
-            if r.high >= best.1 { (i, r.high) } else { best }
-        });
+    let hi_i = high_52w_index(series) - start;
+    let hi = window[hi_i].high;
     let (lo_i, lo) = window
         .iter()
         .enumerate()
@@ -2884,7 +2933,7 @@ fn range_52w(series: &[Row], from: usize, labels: &[String], scale: u8) -> Value
 /// `ui.instrument_chart.v1` of the daily bars without overlays (the P-01
 /// drawer's mini chart).
 pub fn read(reads: &InstrumentReads, inst: &Instrument, limit: usize) -> Answer {
-    read_daily(reads, inst, Tf::D1, limit, false, None)
+    read_daily(reads, inst, Tf::D1, limit, false, None, None)
 }
 
 /// `ui.instrument_chart.v1` for a request's `tf`, overlays included (the
@@ -2913,9 +2962,44 @@ pub fn read_tf_page(
     ext: bool,
     before: Option<i64>,
 ) -> Answer {
+    read_tf_page_anchored(reads, inst, tf, limit, ext, before, None)
+}
+
+/// [`read_tf_page`] with the bar the person clicked for an anchored VWAP (`avwap_anchor`, the
+/// bar's start in Unix seconds — [`parse_avwap_anchor`], [`vwap`]).
+pub fn read_tf_page_anchored(
+    reads: &InstrumentReads,
+    inst: &Instrument,
+    tf: Tf,
+    limit: usize,
+    ext: bool,
+    before: Option<i64>,
+    avwap_anchor: Option<i64>,
+) -> Answer {
     match tf {
-        Tf::D1 | Tf::W1 | Tf::MN1 => read_daily(reads, inst, tf, limit, true, before),
-        Tf::M1 | Tf::M5 => read_intraday(reads, inst, tf, limit, ext, before),
+        Tf::D1 | Tf::W1 | Tf::MN1 => read_daily(reads, inst, tf, limit, true, before, avwap_anchor),
+        Tf::M1 | Tf::M5 => read_intraday(reads, inst, tf, limit, ext, before, avwap_anchor),
+    }
+}
+
+/// `avwap_anchor` of a request: the start of a served bar (`row_ts`, a positive whole number of
+/// Unix seconds), or absent (`422` otherwise).
+pub fn parse_avwap_anchor(anchor: Option<&str>) -> Result<Option<i64>, Refused> {
+    match anchor {
+        None => Ok(None),
+        Some(text) => text
+            .parse::<i64>()
+            .ok()
+            .filter(|s| *s > 0 && *s < i64::MAX / 1_000_000_000)
+            .map(Some)
+            .ok_or_else(|| {
+                Refused::Invalid(
+                    "INVALID_AVWAP_ANCHOR",
+                    format!(
+                        "avwap_anchor {text} — 앵커 봉의 시작 시각(row_ts, 유닉스 초, 양의 정수)"
+                    ),
+                )
+            }),
     }
 }
 
@@ -3201,6 +3285,7 @@ fn read_intraday(
     limit: usize,
     ext: bool,
     before: Option<i64>,
+    avwap_anchor: Option<i64>,
 ) -> Answer {
     let lake = lake_root(reads.root());
     let market = market_key(inst.market);
@@ -3562,8 +3647,19 @@ fn read_intraday(
             None,
             placed.basis_from,
             0,
+            avwap_anchor,
         )
     };
+    // The session VWAP (`vwap::session_overlay`): each trade date's regular-session bars, which
+    // the overlays above do not see by session.
+    if let Some(overlays) = overlays_value.as_object_mut()
+        && overlays.contains_key("vwap")
+    {
+        overlays.insert(
+            "vwap".into(),
+            vwap::session_overlay(&series, from, placed.basis_from, tf),
+        );
+    }
     // The volume profile's window (`volume_profile`: the last PROFILE_LOOKBACK
     // completed bars, as `completed_overlays_on` keeps them) says what its volume
     // counts, as the bars do.
@@ -4194,6 +4290,7 @@ fn read_daily(
     limit: usize,
     with_overlays: bool,
     before: Option<i64>,
+    avwap_anchor: Option<i64>,
 ) -> Answer {
     let rolled = matches!(tf, Tf::W1 | Tf::MN1);
     let basis = if rolled {
@@ -4579,6 +4676,7 @@ fn read_daily(
                 edge_basis,
                 basis_from.min(end),
                 single_set_from(lane, from, rolled),
+                avwap_anchor,
             );
             setups::mark_eligibility(&mut value, &price_basis, lane, market, &lake, &inst.symbol);
             if tf == Tf::D1 && !newest_page && value.get("edge_stats").is_some() {

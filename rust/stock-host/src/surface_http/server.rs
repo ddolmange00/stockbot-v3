@@ -232,6 +232,7 @@ pub fn router(state: AppState) -> Router {
         .merge(super::symbol_plan::routes())
         .merge(super::command::routes())
         .merge(super::alert_mute::routes())
+        .merge(super::interest_list::routes())
         .fallback(fallback)
         .layer(middleware::from_fn_with_state(reading, note_request))
         .layer(middleware::from_fn(loopback_host))

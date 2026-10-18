@@ -323,6 +323,8 @@ export type Domain =
   | 'alertSourceStatus'
   | 'alertCause'
   | 'alertMuteRefusal'
+  | 'interestRefusal'
+  | 'interestLedgerStatus'
   | 'orderRefusal'
   | 'orderQtyBasis'
   | 'orderCapacitySource'
@@ -3607,7 +3609,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   /** 알림 센터가 아직 싣지 않는 것과 그 까닭(서버 `gaps[].code`). */
   alertGap: {
     NEWS_BURST_RULE: '뉴스 급증 알림 — 급증으로 볼 기준이 아직 없음',
-    PRICE_LEVEL_C10: '가격 레벨 알림 — 관심 목록이 생기면 켜짐',
+    PRICE_LEVEL_C10: '가격 레벨 알림 — 관심 종목의 가격 레벨을 정하는 기준이 아직 없음',
     CANDIDATE_LISTS_T1_3: '후보 · 워치 변화 — 세 목록이 생기면 그 변화로',
     US_EARNINGS_SOURCE: '미장 실적일 알림 — 실적 발표 일정을 받아 오는 곳이 아직 없음',
   },
@@ -3638,6 +3640,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     shadow_config: '배포 설정',
     sell_slots: '매도 자리(손절선 · 매수 1호가)',
     alert_mutes: '알림 끄기 기록',
+    interest_list: '관심 목록',
   },
   /** 알림 원천 상태(서버 `sources[].status` — 실적 일정은 보유 일정 축의 상태를 그대로). */
   alertSourceStatus: {
@@ -3666,6 +3669,21 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     ALERT_MUTE_LEDGER_UNAVAILABLE: '끄기 기록에 쓰지 못함',
     ALERT_MUTE_NO_OPERATOR: '운영자 확인 불가',
   },
+  /** 관심 목록 쓰기 거부(데스크 관심 원장 `ui.interest_list.v1`, C10). */
+  interestRefusal: {
+    INTEREST_SYMBOL_UNKNOWN: '종목 사전에 없는 종목',
+    INTEREST_ALREADY: '이미 관심 목록에 있음',
+    INTEREST_NOT_IN_LIST: '관심 목록에 없음',
+    INTEREST_TOO_MANY: '관심 종목이 한도(시장마다 200)를 넘음',
+    INTEREST_RANK_INVALID: '순서가 지금 목록과 맞지 않음 — 다시 읽고 정함',
+    INTEREST_LEDGER_UNAVAILABLE: '관심 목록 기록에 쓰지 못함',
+    INTEREST_NO_OPERATOR: '운영자 확인 불가',
+    INVALID_BODY: '요청 형식이 맞지 않음',
+    INVALID_MARKET: '국장 · 미장만',
+    RATE_LIMITED: '너무 자주 보냄 — 잠시 뒤',
+  },
+  /** 관심 목록 기록 상태(`ui.interest_list.v1` `ledger.status`). */
+  interestLedgerStatus: { OK: '읽음', MISSING: '아직 없음(첫 넣기 때 생김)', UNREADABLE: '읽지 못함' },
   orderRefusal: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER) — 주문 문 · 미리보기 422/409 (DESK_ORDER_MARKET_REMOVED · PRICE_REQUIRED · CASH_UNKNOWN · CASH_STALE · SELLABLE_UNKNOWN · QTY_ZERO_AT_BASIS · DESK_ORDER_CONFIRM_REQUIRED …)
   /** 주문 수량 기준(미리보기 `qty_basis`). */
   orderQtyBasis: { SHARES: '주 수', AMOUNT: '금액', CASH_PCT: '가용 비율', RISK_R: 'R 기준' },

@@ -3446,7 +3446,7 @@ fn closes(answer: &Value) -> Vec<f64> {
 
 /// The drawn overlays a chart answer carries (every one but the receipt and the
 /// instrument's own statistics' basis note).
-const DRAWN: [&str; 12] = [
+const DRAWN: [&str; 14] = [
     "ma",
     "ema",
     "rsi",
@@ -3454,6 +3454,8 @@ const DRAWN: [&str; 12] = [
     "bollinger",
     "change_pct",
     "volume_profile",
+    "vwap",
+    "avwap",
     "swings",
     "zones",
     "structure",

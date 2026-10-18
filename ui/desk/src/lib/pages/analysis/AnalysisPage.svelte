@@ -20,6 +20,7 @@
   import { analysisPath } from '../../nav';
   import { now } from '../../now.svelte';
   import { router } from '../../router.svelte';
+  import InterestHeart from '../../shell/InterestHeart.svelte';
   import { overlays } from '../../shell/overlay.svelte';
   import { recent } from '../../shell/recent.svelte';
   import { tip } from '../../shell/tooltip.svelte';
@@ -62,6 +63,7 @@
   import KeyStats from './head/KeyStats.svelte';
   import SummaryLines from './head/SummaryLines.svelte';
   import { PlanTracker } from './plan.svelte';
+  import { SellSlotTracker, chartSlots } from './sellSlotChart.svelte';
   import { deskPatternLevels, mergeLevels, planBoxes, planLevels, runnerZoneBox } from './planView';
   import { InstrumentQuery } from './query.svelte';
   import AnalysisRail from './rail/AnalysisRail.svelte';
@@ -108,6 +110,8 @@
   // 장중 수급(DESK-1018 C6) — 머리 핵심 수치 띠의 한 줄과 수급·시장 절의 패널이 이 한 요청을 나눠 쓴다.
   const flowNow = new InstrumentQuery<Extract<InstrumentRequest, { kind: 'flowIntraday' }>>();
   const plan = new PlanTracker();
+  // 매도 자리(T2.5 `ui.sell_slot.v1`) — 차트의 수량별 손절선 · 손절선 가까움 · 걸린 매도의 원천. 러너 보유 로트가 있을 때만 묻는다.
+  const sellSlots = new SellSlotTracker();
   // 기업 리포트(`ui.company_report.v1`, D1 가) — 리포트 줄이 있는 절이 화면 가까이 올 때 받는다. 요청(POST)은 [리포트 받기]로만.
   const report = new ReportTracker();
   // 절 값(G15 '지금 값', `ui.company_report_data.v1`) — 리포트 배치 절이 화면 가까이 올 때 그 절만(같은 틱의 절은 한 요청).
@@ -345,7 +349,14 @@
 
   // ── 차트 레벨: 봇 레벨(러너 시나리오·보유)은 늘, 계획 자리·패턴 시나리오·참고 레벨은 [차트 읽기]일 때(D3 가) ──
   const planData = $derived(plan.data);
-  const botLevels = $derived(botData ? levelsOf(botData.scenario_cards, botData.positions) : []);
+  $effect(() => {
+    const held = (botData?.positions.length ?? 0) > 0;
+    const m = mkt;
+    const s = symbol;
+    untrack(() => sellSlots.set(m, s, held, BOT_REFRESH_MS));
+  });
+  $effect(() => () => sellSlots.stop());
+  const botLevels = $derived(botData ? levelsOf(botData.scenario_cards, botData.positions, chartSlots(sellSlots.env)) : []);
   /** 위 머리(이름 · 가격 줄) — 목차가 화면 밖으로 나간 것을 보고 한 줄로 접는다. */
   let symEl = $state<HTMLElement | null>(null);
   /** 접힌 머리의 값 — 위 머리와 같은 값(실시간 현재가, 없으면 마지막 일봉 종가). */
@@ -481,6 +492,7 @@
             <span class="name missing">{symbol}</span>
           {/if}
           <span class="code mono">{symbol}</span>
+          {#if mkt && symbol}<InterestHeart market={mkt} {symbol} />{/if}
           {#if field(identity, 'corp_class')}<span class="exch"><Term domain="exchange" code={field(identity, 'corp_class') as string} /></span>{/if}
           {#if headData?.instrument_class && headData.instrument_class !== 'STOCK'}
             <span class="exch" use:tip={'심볼 마스터가 적은 종목 종류'}>{say('instrumentClass', headData.instrument_class, headData.instrument_class)}</span>

@@ -13,13 +13,20 @@
 //! 2. open candidates — the runner's open `candidate_record`s, not held;
 //! 3. requested — the symbols of the market's analysis and report requests
 //!    (`data/state/analysis_requests.sqlite`, `data/state/report_requests.sqlite`, any state) made in
-//!    the last `--request-hours` (default 72, the analysis queue's window), newest first, not above.
+//!    the last `--request-hours` (default 72, the analysis queue's window), newest first, not above;
+//! 4. the owner's interest list — the market's active symbols of the desk's own ledger
+//!    (`data/state/desk_interest.sqlite`, [`super::interest_list`], C10), in the owner's order, not
+//!    above (a collection target only: the runner never reads it). It only adds: a ledger that
+//!    does not read adds nothing and never blocks parts 1–3 — the file is written, the JSON line
+//!    says `interest_list_status = UNREADABLE` with the cause, and stderr says it too.
 //!
 //! One symbol per line, each once, written atomically (a temporary file beside `--out`, synced,
 //! renamed over it). An empty set is an empty file. Nothing is written — exit 2 — when the set
 //! cannot be read whole: a runner database not read at its generation, a shadow config not read
 //! (no instrument is attributed to a market without it), a request queue that exists but does not
-//! read. A queue file that does not exist is no request. One JSON line on stdout with the counts.
+//! read. A queue file that does not exist is no request. An interest row that does not read is
+//! skipped and counted (`interest_list_row_defects`); the list is what its readable rows say. One
+//! JSON line on stdout with the counts.
 //!
 //! Exit: 0 = written · 2 = not readable, nothing written · 64 = a usage error.
 
@@ -113,15 +120,22 @@ pub struct Interest {
     pub open: Vec<String>,
     /// Requested in the window, newest first, not above.
     pub requested: Vec<String>,
+    /// The owner's interest list (C10), in the owner's order, not above.
+    pub owner: Vec<String>,
+    /// Interest ledger rows that did not read (skipped).
+    pub owner_row_defects: usize,
+    /// Why the interest ledger did not read (part 4 then adds nothing); `None` = read or absent.
+    pub owner_unread: Option<String>,
 }
 
 impl Interest {
-    /// Every symbol once, in the three parts' order.
+    /// Every symbol once, in the four parts' order.
     pub fn symbols(&self) -> Vec<&str> {
         self.held
             .iter()
             .chain(&self.open)
             .chain(&self.requested)
+            .chain(&self.owner)
             .map(String::as_str)
             .collect()
     }
@@ -158,7 +172,8 @@ pub(super) fn requested(path: &Path, market: &str, since_us: i64) -> Result<Vec<
 ///
 /// # Errors
 ///
-/// A runner database or shadow config not read, a request queue that does not read.
+/// A runner database or shadow config not read, a request queue that does not read (an
+/// interest ledger that does not read is [`Interest::owner_unread`], never an error).
 pub fn interest(args: &InterestArgs, now_us: i64) -> Result<Interest, String> {
     let config = RuntimeConfig {
         state_dirs: args.state_dirs.clone(),
@@ -216,10 +231,39 @@ pub fn interest(args: &InterestArgs, now_us: i64) -> Result<Interest, String> {
             requested_symbols.push(symbol);
         }
     }
+    let (listed, owner_row_defects, owner_unread) =
+        match super::interest_list::read(&args.repo_root) {
+            super::interest_list::Ledger::Missing => (Vec::new(), 0, None),
+            super::interest_list::Ledger::Read { active, defects } => (
+                active
+                    .into_iter()
+                    .filter(|e| e.market == args.market)
+                    .map(|e| e.symbol)
+                    .collect::<Vec<_>>(),
+                defects.len(),
+                None,
+            ),
+            super::interest_list::Ledger::Unreadable(why) => (Vec::new(), 0, Some(why)),
+        };
+    let mut owner: Vec<String> = Vec::new();
+    for symbol in listed {
+        if !held
+            .iter()
+            .chain(&open)
+            .chain(&requested_symbols)
+            .chain(&owner)
+            .any(|known| *known == symbol)
+        {
+            owner.push(symbol);
+        }
+    }
     Ok(Interest {
         held,
         open,
         requested: requested_symbols,
+        owner,
+        owner_row_defects,
+        owner_unread,
     })
 }
 
@@ -240,6 +284,11 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Some(why) = &set.owner_unread {
+        eprintln!(
+            "stock-surface interest-symbols: the owner's interest list did not read — written without it: {why}"
+        );
+    }
     let mut text = String::new();
     for symbol in set.symbols() {
         text.push_str(symbol);
@@ -262,6 +311,10 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
             "held": set.held.len(),
             "open_candidates": set.open.len(),
             "requested": set.requested.len(),
+            "interest_list": set.owner.len(),
+            "interest_list_row_defects": set.owner_row_defects,
+            "interest_list_status": if set.owner_unread.is_some() { "UNREADABLE" } else { "OK" },
+            "interest_list_blank_reason": set.owner_unread,
             "written": set.symbols().len(),
         })
     );

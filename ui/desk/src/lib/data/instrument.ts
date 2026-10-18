@@ -78,7 +78,7 @@ export type InstrumentSection = (typeof SECTIONS)[number];
 /** 요청 때 읽는 모델의 주소(쿼리 순서 고정 — 캐시 키로도 쓴다). */
 export type InstrumentRequest =
   | { kind: 'overview'; market: RuntimeMarket; symbol: string; section: InstrumentSection }
-  | { kind: 'chart'; market: RuntimeMarket; symbol: string; tf?: ChartTf; ext?: boolean; before?: number }
+  | { kind: 'chart'; market: RuntimeMarket; symbol: string; tf?: ChartTf; ext?: boolean; before?: number; avwapAnchor?: number }
   | { kind: 'bot'; market: RuntimeMarket; symbol: string }
   | { kind: 'quick'; market: RuntimeMarket; symbol: string }
   | { kind: 'researchHistory'; market: RuntimeMarket; symbol: string; revision?: string; asOfNs?: string; offset?: number }
@@ -115,6 +115,8 @@ export function instrumentPath(req: InstrumentRequest): string {
       if (req.tf && isIntradayTf(req.tf) && req.ext) q.set('ext', '1');
       // 지난 쪽 한 쪽(서버 `before` = 받은 가장 오래된 봉의 row_ts — 그보다 앞선 봉들). 분봉·일·주·월봉 모두.
       if (req.before !== undefined) q.set('before', String(req.before));
+      // 앵커드 VWAP 의 고른 봉(서버 `avwap_anchor` = 그 봉의 시작 row_ts, 유닉스 초) — 정민님이 차트에서 봉을 누른 것.
+      if (req.avwapAnchor !== undefined) q.set('avwap_anchor', String(req.avwapAnchor));
       return `/api/v1/instrument/chart?${q}`;
     case 'bot':
       return `/api/v1/runtime/instrument?${q}`;
@@ -877,7 +879,17 @@ export interface ChartOverlays {
     blank_reason: string | null;
     /** 매물대 창 봉들의 거래량 기준(서버) — 일봉·옛 서버면 null. */
     volume_bases: VolumeBasis[] | null;
+    /**
+     * 가치 영역(일봉, DESK-1018 §3.6) — 분석 정본 `vp_poc · vp_vah · vp_val` 과 같은 서버 함수(`context::value_area`, 70 %)의 값.
+     * 그리는 24칸 분포와 칸이 다르다(규칙 = `rules.volume_profile`). 분봉 · 옛 서버 · 값 없음 = null + `value_area_blank_reason`.
+     */
+    value_area: { poc: number; vah: number; val: number; share_pct: number } | null;
+    value_area_blank_reason: string | null;
   } | null;
+  /** 세션 VWAP(분봉 답만, 서버 `session_vwap` — 러너의 장중 근거 함수). 일 · 주 · 월봉은 `session` = null + 사유. 옛 서버면 null. */
+  vwap: SessionVwap | null;
+  /** 앵커드 VWAP(서버 `VwapSums` — 러너의 앵커드 VWAP 함수) — 앵커 종류마다 한 항목(없는 앵커는 사유). 옛 서버면 빈 목록. */
+  avwap: AvwapItem[];
   swings: {
     pivots: { date: string | null; kind: 'HIGH' | 'LOW'; price: string }[] | null;
     support: string | null;
@@ -912,6 +924,103 @@ export interface ChartOverlays {
   /** 조건부 빈도(MEA-16, 관측 전용, 일봉) — 옛 서버면 null. */
   edge_stats: EdgeStats | null;
   blank_reason: string | null;
+}
+
+/** 세션 VWAP 과 ±1σ · ±2σ 띠 — 배열은 봉과 같은 길이(정규장 밖 · 진행 중 · 단절 앞 봉은 null, 서버 규칙 `rules.vwap`). */
+export interface SessionVwap {
+  rule_version: string | null;
+  /** 대표가 원천(서버 `HLC3` = (고 + 저 + 종) / 3). */
+  source: string;
+  /** 계산에 쓴 봉 단위(`M1` · `M5`). */
+  resolution: string;
+  session: { values: (number | null)[]; upper_1: (number | null)[]; lower_1: (number | null)[]; upper_2: (number | null)[]; lower_2: (number | null)[] } | null;
+  session_blank_reason: string | null;
+  /** 이 쪽에 닿은 세션마다 읽은 것(거래일 · 첫 봉 시작 · 봉 수 · 상태). */
+  sessions: { trade_date: string; first_bar_ts: number; bars: number; status: string; error: string | null }[];
+}
+
+/** 앵커 종류 — 서버가 보내는 다섯뿐(그 밖은 계약 위반). */
+export const AVWAP_KINDS = ['GAP_DAY', 'SWING_LOW', 'HIGH_52W', 'PICKED', 'EARNINGS'] as const;
+export type AvwapKind = (typeof AVWAP_KINDS)[number];
+
+/** 앵커드 VWAP 한 줄 — 앵커 봉부터의 서버 값(봉과 같은 길이, 앵커 앞은 null). 앵커가 없으면 series = null + 사유. */
+export interface AvwapItem {
+  anchor_kind: AvwapKind;
+  anchor_at: string | null;
+  anchor_at_blank_reason: string | null;
+  /** 앵커 봉의 시작(유닉스 초 — 서버 row_ts 와 같은 단위). */
+  anchor_ts: number | null;
+  /** 러너 앵커 이름(`gap_day` · `swing_low_d1`) — 차트가 고른 앵커는 null. */
+  runner_label: string | null;
+  /** 세션 합 기준(`D1_PROXY` = 러너의 일봉 대용 경로 · `SESSION_BARS` = 분봉). */
+  basis: string;
+  /** 대표가 원천(`HL2_SPREAD` = (고 + 저) / 2 × 거래량). */
+  source: string;
+  series: (number | null)[] | null;
+  series_blank_reason: string | null;
+  last: number | null;
+  /** 앵커부터 더한 봉 수. */
+  bars: number | null;
+}
+
+function parseSessionVwap(value: unknown, path: string, bars: number): SessionVwap | null {
+  if (value === null) return null;
+  const v = obj(value, path);
+  const session = opt(v, 'session');
+  return {
+    rule_version: strOrNull(opt(v, 'rule_version'), `${path}.rule_version`),
+    source: str(has(v, 'source', path), `${path}.source`),
+    resolution: str(has(v, 'resolution', path), `${path}.resolution`),
+    session:
+      session === null
+        ? null
+        : (() => {
+            const s = obj(session, `${path}.session`);
+            const p = `${path}.session`;
+            return {
+              values: numList(has(s, 'values', p), `${p}.values`, bars),
+              upper_1: numList(has(s, 'upper_1', p), `${p}.upper_1`, bars),
+              lower_1: numList(has(s, 'lower_1', p), `${p}.lower_1`, bars),
+              upper_2: numList(has(s, 'upper_2', p), `${p}.upper_2`, bars),
+              lower_2: numList(has(s, 'lower_2', p), `${p}.lower_2`, bars),
+            };
+          })(),
+    session_blank_reason: strOrNull(opt(v, 'session_blank_reason'), `${path}.session_blank_reason`),
+    sessions:
+      opt(v, 'sessions') === null
+        ? []
+        : list(opt(v, 'sessions'), `${path}.sessions`, (x, p) => {
+            const s = obj(x, p);
+            return {
+              trade_date: str(has(s, 'trade_date', p), `${p}.trade_date`),
+              first_bar_ts: num(has(s, 'first_bar_ts', p), `${p}.first_bar_ts`),
+              bars: num(has(s, 'bars', p), `${p}.bars`),
+              status: str(has(s, 'status', p), `${p}.status`),
+              error: strOrNull(opt(s, 'error'), `${p}.error`),
+            };
+          }),
+  };
+}
+
+function parseAvwap(value: unknown, path: string, bars: number): AvwapItem[] {
+  if (value === null) return [];
+  return list(value, path, (x, p) => {
+    const a = obj(x, p);
+    const series = opt(a, 'series');
+    return {
+      anchor_kind: oneOf(has(a, 'anchor_kind', p), `${p}.anchor_kind`, AVWAP_KINDS),
+      anchor_at: strOrNull(opt(a, 'anchor_at'), `${p}.anchor_at`),
+      anchor_at_blank_reason: strOrNull(opt(a, 'anchor_at_blank_reason'), `${p}.anchor_at_blank_reason`),
+      anchor_ts: numOrNull(opt(a, 'anchor_ts'), `${p}.anchor_ts`),
+      runner_label: strOrNull(opt(a, 'runner_label'), `${p}.runner_label`),
+      basis: str(has(a, 'basis', p), `${p}.basis`),
+      source: str(has(a, 'source', p), `${p}.source`),
+      series: series === null ? null : numList(series, `${p}.series`, bars),
+      series_blank_reason: strOrNull(opt(a, 'series_blank_reason'), `${p}.series_blank_reason`),
+      last: numOrNull(opt(a, 'last'), `${p}.last`),
+      bars: numOrNull(opt(a, 'bars'), `${p}.bars`),
+    };
+  });
 }
 
 const numList = (value: unknown, path: string, length: number): (number | null)[] => {
@@ -983,7 +1092,16 @@ function parseOverlays(value: unknown, path: string, bars: number): ChartOverlay
             }),
       blank_reason: strOrNull(opt(v, 'blank_reason'), `${p}.blank_reason`),
       volume_bases: parseVolumeBases(opt(v, 'volume_bases'), `${p}.volume_bases`),
+      value_area: nullableObj(opt(v, 'value_area'), `${p}.value_area`, (a, ap) => ({
+        poc: num(has(a, 'poc', ap), `${ap}.poc`),
+        vah: num(has(a, 'vah', ap), `${ap}.vah`),
+        val: num(has(a, 'val', ap), `${ap}.val`),
+        share_pct: num(has(a, 'share_pct', ap), `${ap}.share_pct`),
+      })),
+      value_area_blank_reason: strOrNull(opt(v, 'value_area_blank_reason'), `${p}.value_area_blank_reason`),
     })),
+    vwap: parseSessionVwap(opt(o, 'vwap'), `${path}.vwap`, bars),
+    avwap: parseAvwap(opt(o, 'avwap'), `${path}.avwap`, bars),
     swings: sub('swings', (w, p) => ({
       pivots:
         opt(w, 'pivots') === null

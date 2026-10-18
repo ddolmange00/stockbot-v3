@@ -29,7 +29,8 @@ describe('ui.alert_feed.v1 가드', () => {
     const d = parseAlertFeed(raw('alertFeedKr')).data;
     expect(d.market).toBe('KR');
     expect(d.fold_window_sec).toBe(600);
-    expect(d.groups.map((g) => g.tier)).toEqual([1, 1, 2, 2, 2, 3, 3, 4]);
+    // ④ 둘 = 열린 후보 000660 의 공시(끔) · 관심 목록(C10)만으로 들어온 035720 의 공시 — 골든 다음 생성 회차부터.
+    expect(d.groups.map((g) => g.tier)).toEqual([1, 1, 2, 2, 2, 3, 3, 4, 4]);
     const fills = d.groups.find((g) => g.kind === 'PROTECTIVE_SELL_FILLED');
     expect(fills?.count).toBeGreaterThanOrEqual(2);
     const at = fills?.members.map((m) => m.at ?? '') ?? [];
@@ -51,7 +52,9 @@ describe('ui.alert_feed.v1 가드', () => {
   it('C11 — 꺼 둔 ④ 묶음은 빠지지 않고 표시 · 집계된다, ①② 는 꺼지지 않는다', () => {
     const d = parseAlertFeed(raw('alertFeedKr')).data;
     const muted = d.groups.filter((g) => g.muted);
-    expect(muted.map((g) => g.kind)).toEqual(['FILING']);
+    expect(muted.map((g) => [g.kind, g.symbol])).toEqual([['FILING', '000660']]);
+    // C10 — 관심 목록의 035720 공시는 ④ 로 들어오고 꺼져 있지 않다.
+    expect(d.groups.find((g) => g.kind === 'FILING' && g.symbol === '035720')?.muted).toBe(false);
     expect(d.counts.INTEREST.muted).toBe(1);
     expect(d.counts.HOLDING_PROTECTION.muted).toBe(0);
     expect(d.groups.filter((g) => g.tier <= 2).every((g) => !g.muted)).toBe(true);
@@ -97,7 +100,7 @@ describe('그리기 보조(판정 없음)', () => {
     expect(merged.map((g) => g.tier)).toEqual([...merged.map((g) => g.tier)].sort((a, b) => a - b));
     const totals = tierTotals([kr, us]);
     for (const t of ALERT_TIERS) expect(totals[t], t).toBe(kr.counts[t].groups + us.counts[t].groups);
-    expect(totals).toEqual({ HOLDING_PROTECTION: 2, HOLDING_EVENT: 4, CANDIDATE: 4, INTEREST: 2 });
+    expect(totals).toEqual({ HOLDING_PROTECTION: 2, HOLDING_EVENT: 4, CANDIDATE: 4, INTEREST: 3 });
   });
 
   it('종 숫자 = 마지막으로 본 시각 뒤의 묶음 — 기준점이 없으면 0(부팅 때 울리지 않음)', () => {

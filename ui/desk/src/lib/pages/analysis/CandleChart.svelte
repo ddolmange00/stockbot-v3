@@ -7,7 +7,8 @@
     /** entry = 진입·트리거 · stop = 손절 · target = 목표·익절 · avg = 보유 평단 · leg = 계획 2·3차 · chase = 추격 상한. */
     /** ref = 분석 정본 기술지표의 참고 레벨(거래 집중·가치 영역·매물대·전일 고저) — 흐린 점선. */
     /** pattern = 종목 패턴 시나리오(러너 후보 아님, 서버 `desk_pattern`) — 흐린 촘촘한 점선. */
-    tone: 'entry' | 'stop' | 'target' | 'avg' | 'leg' | 'chase' | 'ref' | 'pattern';
+    /** resting = 매도 자리를 차지한 걸린 매도 주문(`ui.sell_slot.v1` `order`) — 실선. near = 손절선 가까움 가격(같은 모델 `stops[].near_stop`) — 흐린 성긴 점선, 축 표지 없음. */
+    tone: 'entry' | 'stop' | 'target' | 'avg' | 'leg' | 'chase' | 'ref' | 'pattern' | 'resting' | 'near';
   }
 
   /**
@@ -70,7 +71,16 @@
     patterns?: boolean;
     /** 셋업(STR-31 — 러너가 매매하는 셋업의 진입·무효·하드 손절 선, 베이스·박스 상자, 피벗; 서버 `overlays.setups`, 일봉). */
     setups?: boolean;
+    /** 세션 VWAP(분봉, 서버 `overlays.vwap.session.values`). */
+    vwap?: boolean;
+    /** 세션 VWAP 의 ±1σ · ±2σ 띠(서버 `overlays.vwap.session.upper_*` · `lower_*`). */
+    vwapBands?: boolean;
+    /** 앵커드 VWAP(서버 `overlays.avwap[]` — 갭 날 · 스윙 저점 · 252세션 최고가 날 · 고른 봉). */
+    avwap?: boolean;
   }
+
+  /** 앵커드 VWAP 선의 축 이름표(서버 `anchor_kind` → 짧은 이름 — 표시 형식만). */
+  export const AVWAP_TITLE: Readonly<Record<string, string>> = { GAP_DAY: 'AVWAP 갭', SWING_LOW: 'AVWAP 저점', HIGH_52W: 'AVWAP 52주고', PICKED: 'AVWAP 고른 봉', EARNINGS: 'AVWAP 실적' };
 
   /** 이동평균 창별 선 색 — 테마 토큰(tokens.css `--ma-*`), 범례 점과 같은 값. */
   export const MA_COLORS: Readonly<Record<number, string>> = { 5: 'var(--ma-5)', 20: 'var(--ma-20)', 60: 'var(--ma-60)', 120: 'var(--ma-120)' };
@@ -159,6 +169,8 @@
     onolder,
     orderLines = [],
     onorderline,
+    picking = false,
+    onpick,
   }: {
     bars: readonly Bar[];
     levels?: readonly Level[];
@@ -214,6 +226,9 @@
      */
     orderLines?: readonly OrderLine[];
     onorderline?: (key: string, price: number) => void;
+    /** 앵커 고르기(앵커드 VWAP) — 켜져 있으면 봉을 누를 때 공시 핀 대신 `onpick(봉 번호)` 를 부른다(부모가 그 봉의 row_ts 로 서버에 묻는다). */
+    picking?: boolean;
+    onpick?: (index: number) => void;
   } = $props();
 
   /**
@@ -258,7 +273,7 @@
   /** 왼쪽 끝에서 이만큼 봉 안쪽에 들어오면 지난 쪽을 청한다. */
   const OLDER_EDGE = 10;
   /** 예산 보기에서 축 표지를 다는 레벨 — 봇이 쓰는 값(진입·손절·목표·보유 평단). */
-  const BOT_TONES: ReadonlySet<Level['tone']> = new Set(['entry', 'stop', 'target', 'avg']);
+  const BOT_TONES: ReadonlySet<Level['tone']> = new Set(['entry', 'stop', 'target', 'avg', 'resting']);
   /** 마지막 봉 종가(서버 10진 문자열 → 수) — 예산 보기의 가까운 존 고르기. */
   function lastClose(): number | null {
     const v = bars.at(-1)?.close;
@@ -284,6 +299,8 @@
   let maSeries = new Map<number, ISeriesApi<'Line'>>();
   let emaSeries = new Map<number, ISeriesApi<'Line'>>();
   let bbSeries: ISeriesApi<'Line'>[] = [];
+  /** 세션 VWAP · 띠 · 앵커드 VWAP 선(켜고 끌 때마다 다시 만든다 — 볼린저와 같은 방식). */
+  let vwapSeries: ISeriesApi<'Line'>[] = [];
   let priceLines: IPriceLine[] = [];
   let markers: ISeriesMarkersPluginApi<Time> | null = null;
   const bands = new SessionBands();
@@ -354,7 +371,17 @@
   }
 
   function toneColor(c: ReturnType<typeof colors>, tone: Level['tone']): string {
+    if (tone === 'near') return alpha(c.warn, 0.45);
+    if (tone === 'resting') return c.ink;
     return tone === 'entry' ? c.accent : tone === 'stop' ? c.warn : tone === 'target' ? c.ok : tone === 'chase' || tone === 'ref' || tone === 'pattern' ? c.ink3 : c.ink2;
+  }
+
+  /** 레벨 선 모양 — 참고 = 성긴 점선 · 패턴 = 점선 · 손절선 가까움 = 성긴 점선(흐림) · 걸린 매도 = 실선 · 나머지 = 파선. */
+  function toneStyle(tone: Level['tone']): LineStyle {
+    if (tone === 'ref' || tone === 'near') return LineStyle.SparseDotted;
+    if (tone === 'pattern') return LineStyle.Dotted;
+    if (tone === 'resting') return LineStyle.Solid;
+    return LineStyle.Dashed;
   }
 
   /** 봉 이름표 — 일봉 "YYYY-MM-DD", 분봉 "MM.DD HH:MM". */
@@ -586,6 +613,29 @@
       add(bb.lower, c.ink3, LineStyle.Dotted);
       add(bb.mid, c.line2, LineStyle.Solid);
     }
+    // 세션 VWAP(분봉) · 띠 · 앵커드 VWAP — 서버 계열 그대로(무채색: VWAP = 글자색 실선, 띠 = 흐린 점선, 앵커드 = 고른 봉만 강조색).
+    for (const s of vwapSeries) chart.removeSeries(s);
+    vwapSeries = [];
+    const vline = (values: readonly (number | null)[], color: string, style: LineStyle, width: 1 | 2, title = '') => {
+      const s = chart!.addSeries(LineSeries, { color, lineWidth: width, lineStyle: style, priceLineVisible: false, lastValueVisible: interactive && title !== '', title, crosshairMarkerVisible: false });
+      s.setData(lineData(values, t));
+      vwapSeries.push(s);
+    };
+    const sv = overlays?.vwap?.session ?? null;
+    if (show.vwap && sv) vline(sv.values, c.ink, LineStyle.Solid, 2, 'VWAP');
+    if (show.vwapBands && sv) {
+      vline(sv.upper_1, c.ink3, LineStyle.Dotted, 1);
+      vline(sv.lower_1, c.ink3, LineStyle.Dotted, 1);
+      vline(sv.upper_2, c.ink3, LineStyle.SparseDotted, 1);
+      vline(sv.lower_2, c.ink3, LineStyle.SparseDotted, 1);
+    }
+    if (show.avwap) {
+      for (const a of overlays?.avwap ?? []) {
+        if (!a.series) continue;
+        const mine = a.anchor_kind === 'PICKED';
+        vline(a.series, mine ? c.accent : c.ink2, mine ? LineStyle.Solid : LineStyle.Dashed, 1, AVWAP_TITLE[a.anchor_kind]);
+      }
+    }
     // 매물대.
     const vp = show.profile ? overlays?.volume_profile : null;
     profile.set(vp?.bins ?? [], vp?.poc_index ?? null, c.ink3, c.ink2);
@@ -731,7 +781,8 @@
       line(r52.low, c.ink2, LineStyle.SparseDotted, `252세션 저 ${r52.low !== null ? priceText(r52.low) : ''}`);
     }
     // 예산 보기: 축 표지는 봇 레벨(진입·손절·목표·평단)만 — 참고·패턴·다리·추격 선은 선만(이름은 마우스를 올린 판독 줄에서).
-    for (const l of levels) line(l.price, toneColor(c, l.tone), l.tone === 'ref' ? LineStyle.SparseDotted : l.tone === 'pattern' ? LineStyle.Dotted : LineStyle.Dashed, l.label, !budget || BOT_TONES.has(l.tone));
+    // 손절선 가까움(near)은 흐린 표지라 축 표지를 달지 않는다(이름은 마우스를 올린 판독 줄에서).
+    for (const l of levels) line(l.price, toneColor(c, l.tone), toneStyle(l.tone), l.label, l.tone !== 'near' && (!budget || BOT_TONES.has(l.tone)));
   }
 
   function applyMarkers() {
@@ -881,6 +932,10 @@
     const i = Math.round(param.logical);
     const bar = bars[i];
     if (!bar) return;
+    if (picking && onpick) {
+      onpick(i);
+      return;
+    }
     const checked = breakAt.get(i)?.find((m) => m.verdict?.evidence_url);
     if (checked && onbreak) {
       onbreak(checked);
@@ -1041,6 +1096,7 @@
       maSeries = new Map();
       emaSeries = new Map();
       bbSeries = [];
+      vwapSeries = [];
       priceLines = [];
       rsiSeries = null;
       macdSeries = [];
@@ -1090,7 +1146,7 @@
   });
 
   $effect(() => {
-    void [overlays, levels, planZones, marks, cuts, breakMarks, budget, show.ma, show.ema, show.bollinger, show.profile, show.swings, show.zones, show.range, show.structure, show.orderBlocks, show.fvg, show.patterns, show.setups, setupFocus, show.rsi, show.macd];
+    void [overlays, levels, planZones, marks, cuts, breakMarks, budget, show.ma, show.ema, show.bollinger, show.profile, show.swings, show.zones, show.range, show.structure, show.orderBlocks, show.fvg, show.patterns, show.setups, setupFocus, show.rsi, show.macd, show.vwap, show.vwapBands, show.avwap];
     applyOverlays();
     applyMarkers();
   });

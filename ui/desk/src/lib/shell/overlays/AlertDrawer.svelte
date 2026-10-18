@@ -4,6 +4,7 @@
    *  - 맨 위 한 줄 = 시스템 경보 요약(주의 목록 · 마스터 경보와 섞지 않고 링크만) · 그 아래 운영(조치 요청 — `ui.safety.v1 owner_requests` 그대로, 조치 먼저)
    *  - 원천을 못 읽은 줄(원인 코드 · 사유) — 빈 목록을 "조용함"으로 그리지 않는다
    *  - 단계 ①–④(서버 순서), 접힌 줄(×N)은 펼치면 각 줄, 줄을 누르면 그 서랍(포지션 · 후보 · 종목). ①은 폰에서 맨 위에 붙는다
+   *  - ④ 머리의 [관심 목록] = C10 관심 목록 드로어(`InterestDrawer.svelte` — 넣기 · 빼기 · 순서 · 메모)
    *  - ③④ 줄마다 [끄기](C11 — 데스크의 끄기 기록, `alertMutes.ts`), 꺼 둔 묶음은 단계마다 '끈 알림 N' 아래로 접힘(빠지지 않음) · 꺼 둔 알림 목록과 [다시 켜기]
    *  - 아직 없는 알림(서버 gaps) · 브라우저 알림 끄기
    * 판정 · 순서 · 접기는 서버. 여기서 하는 것은 두 시장을 같은 규칙(단계 → 최신)으로 잇는 것과 시각 표기뿐.
@@ -227,6 +228,14 @@
         <h3>
           {TIER_MARK[t]} {say('alertTier', t)}
           <span class="n">{list.length}</span>
+          {#if t === 'INTEREST'}
+            <!-- C10: ④ 의 종목 = 열린 후보 · 요청한 종목 · 관심 목록(서버 sources 의 interest_list 줄) — 넣기 · 빼기 · 순서는 관심 목록 드로어. -->
+            <button
+              type="button"
+              class="link"
+              onclick={(e) => overlays.open('drawer', { type: 'interest', market: null, symbol: null }, { returnFocus: e.currentTarget as HTMLElement })}
+            >관심 목록</button>
+          {/if}
         </h3>
         {#if list.length}
           <ul>

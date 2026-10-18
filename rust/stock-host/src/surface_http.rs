@@ -59,6 +59,7 @@ pub mod filecache;
 pub mod hidden_gem;
 pub mod hub;
 pub mod interest;
+pub mod interest_list;
 pub mod live;
 pub mod macro_panel;
 pub mod market_context;
