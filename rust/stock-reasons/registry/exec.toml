@@ -1071,6 +1071,16 @@ args = { detail = "text?" }
 name_exempt = "실거래 집행 쪽 철자(실거래 안전 재감사 wk/6e-livex → cd4a7d8c8) — 형제 VENUE_* · BACKUP_STOP_* · LIVE_* 와 같은 이름 규칙"
 
 [[reason]]
+code = "LIVE_MONEY_SCALE_MISMATCH"
+ko = "실거래 계좌의 금액 단위가 그 시장의 가격 단위와 달라 설정을 받지 않음"
+detail = "국장은 원 단위(소수 0자리), 미장은 소수 4자리로 시작 현금과 두 한도를 적어야 한다 — 어느 계좌가 몇 자리를 적었고 몇 자리여야 하는지 함께 적힌다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 설정 쪽 철자(live_config 설정 읽기) — 형제 LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
 code = "LIVE_CREDENTIAL_CHANGED"
 ko = "켜기 뒤 계좌 인증 정보가 바뀌어 꺼진 것으로 읽음 — 끄고 다시 켜야 함"
 detail = "켜기 승인은 처음 쓴 인증 정보에 묶인다 — 다른 인증 정보로 열린 거래처에서는 끄기 · 켜기로 다시 승인하기 전까지 꺼진 것으로 읽는다"
