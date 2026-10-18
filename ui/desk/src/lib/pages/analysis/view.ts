@@ -23,7 +23,7 @@ const shown = (v: string): string => decimalText(v.includes('.') ? v.replace(/0+
  * 각 수량), 그 손절선 가까움 가격(흐린 표지), 지켜보는 익절선, 자리를 차지한 매도 주문 하나. 매도 자리에 손절선이 있는 로트는 보유
  * 줄(`ui.runtime_instrument.v1` positions)의 손절 · TP1 guard 선을 그리지 않는다(같은 선을 두 원천에서 두 번 그리지 않게). 매도 자리가
  * 없을 때(`slots` = null — 옛 서버 · 러너 미지정 · 읽기 실패)만 보유 줄의 손절 · guard 선이 대신 선다. 평단 · TP1(guard 전 목표) ·
- * guard 전 TP2 목표는 매도 자리에 없는 값이라 늘 보유 줄에서.
+ * TP2 선(T2 81367459 — 그려지고 기록되지만 닿아도 팔지 않음, 강한 저항대 판단의 대상)은 매도 자리에 없는 값이라 늘 보유 줄에서.
  */
 export function levelsOf(cards: readonly ScenarioCard[], positions: readonly PositionRow[], slots: readonly SellSlot[] | null = null): Level[] {
   const out: Level[] = [];
@@ -44,7 +44,7 @@ export function levelsOf(cards: readonly ScenarioCard[], positions: readonly Pos
       if (p.tp1_guard) out.push({ key: `pos:${p.position_id}:guard`, price: p.tp1_guard.line, label: `TP1 guard ${decimalText(p.tp1_guard.line)} · ${decimalText(p.tp1_guard.qty)}주`, tone: 'stop' });
     }
     if (p.tp_lines?.tp1 && !p.tp1_guard) out.push({ key: `pos:${p.position_id}:tp1`, price: p.tp_lines.tp1, label: `TP1 ${decimalText(p.tp_lines.tp1)}`, tone: 'target' });
-    if (p.tp_lines?.tp2 && !slotTp2.has(p.position_id)) out.push({ key: `pos:${p.position_id}:tp2`, price: p.tp_lines.tp2, label: `TP2 ${decimalText(p.tp_lines.tp2)}`, tone: 'target' });
+    if (p.tp_lines?.tp2 && !slotTp2.has(p.position_id)) out.push({ key: `pos:${p.position_id}:tp2`, price: p.tp_lines.tp2, label: `TP2 ${decimalText(p.tp_lines.tp2)} · 그림만`, tone: 'target' });
   }
   if (slots) out.push(...slotLevels(slots));
   return out;

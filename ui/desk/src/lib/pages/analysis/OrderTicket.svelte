@@ -60,7 +60,8 @@
     type OrderPreviewQuery,
     type SizingStep,
   } from './orderPreview';
-  import { parseSellSlots, ppmText, sellSlotPath, tpReasonDetail, type SellSlotEnvelope } from '../../data/sellSlot';
+  import { parseSellSlots, ppmText, sellSlotPath, slotCauseText, tpReasonDetail, type SellSlotEnvelope } from '../../data/sellSlot';
+  import { reasonByCode } from '../../reasons.svelte';
   import { kstStamp, seconds } from '../../format';
   import { now } from '../../now.svelte';
   import {
@@ -952,6 +953,8 @@
               </p>
               {#if sl.order}
                 {@const o = sl.order}
+                {@const cause = slotCauseText(o.cause, slotEnv?.data.auto_take_profit ?? null, (c) => reasonByCode(c, ['exit', 'pm'])?.ko ?? null)}
+                {#if cause}<p class="sub" title={o.cause}>낸 까닭 — {cause}</p>{/if}
                 <p class="sub">
                   {say('sellSlotOrderKind', o.kind, o.kind)} · {o.order_type === 'LIMIT' ? `지정가 ${o.price ? decimalText(trimDecimal(o.price)) : reasonText(o.price_blank_reason)}` : `시장가 — ${reasonText(o.price_blank_reason)}`} × {decimalText(trimDecimal(o.qty))}주{o.filled !== '0' ? ` (체결 ${decimalText(trimDecimal(o.filled))}주)` : ''} · {say('sellSlotVenueState', o.venue_state, o.venue_state)}{sl.orders_open > 1 ? ` · 우리 매도 미종료 ${sl.orders_open}건` : ''}
                 </p>
@@ -983,6 +986,17 @@
               </p>
               <p class="sub">{sl.bid ? `${sl.bid.observed_at ? kstStamp(sl.bid.observed_at, now.ms) : '시각 없음'} — 러너는 자기 판단 회차의 매수 1호가로 다시 견준다` : reasonText(sl.bid_blank_reason)}</p>
             {/each}
+            <!-- 시스템 익절의 출처(T2 81367459) — 강한 저항대 판단의 매도 행, 완료봉에서 판단해 시장가로 나감(미리 걸어 두는 익절선 아님). 서버 문장 그대로. -->
+            {#if slotEnv?.data.auto_take_profit && lots.length}
+              {@const auto = slotEnv.data.auto_take_profit}
+              <p class="pr"><span>시스템 익절</span><b class="txt">강한 저항대 판단 — 시장가</b></p>
+              {#each auto.rows as r (r.row)}
+                <p class="sub" title={`${r.row} · ${r.code}`}>{r.text}</p>
+              {/each}
+              <p class="sub">{auto.order}</p>
+              <p class="sub">{auto.tp2}</p>
+              <p class="sub">{auto.person_lot}</p>
+            {/if}
             {#if slotEnv && mySlots.length === 0 && lots.length}
               <p class="sub">매도 자리 — {slotEnv.data.slots_blank_reason ?? reasonText(slotEnv.data.runtime_source.blank_reason, slotEnv.data.runtime_source.status)}</p>
             {:else if slotFail && lots.length}

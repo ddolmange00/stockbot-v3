@@ -3746,9 +3746,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   orderLimitCap: { INSUFFICIENT_BUYING_POWER: '장부 현금 상한(사전 검사 11)', VENUE_ORDER_NOTIONAL_CAP: '실거래 주문당 금액 상한' },
   /** 매도 자리 상태(`ui.sell_slot.v1` — T2.5). */
   sellSlotState: { NONE: '없음 — 자리 비어 있음', TP_LIMIT: '익절 지정가', HUMAN_LIMIT: '정민님 지정가(시스템이 안 바꿈)', EXITING: '시스템 청산 진행 중', SWITCHING: '교체 중 — 취소 확인 대기' },
-  sellSlotOrderKind: { TAKE_PROFIT: '익절 주문', TP2: 'TP2 익절 주문', PERSON: '정민님 매도', SYSTEM_EXIT: '시스템 청산(손절 · 보호 · 줄이기)' },
+  sellSlotOrderKind: { TAKE_PROFIT: '익절 주문', TP2: 'TP2 익절 주문(이전 판이 남긴 것 — 지금은 TP2 에 닿아도 팔지 않음)', PERSON: '정민님 매도', SYSTEM_EXIT: '시스템 매도(손절 · 보호 · 줄이기 · 강한 저항대 익절)' },
   sellSlotVenueState: { WORKING: '걸려 있음', CANCELLING: '취소 중', UNRESOLVED: '확인 중' },
-  sellSlotTpKind: { HUMAN_TP: '익절선', TP2: 'TP2 익절선' },
+  sellSlotTpKind: { HUMAN_TP: '익절선', TP2: 'TP2 익절선(이전 판 서버)' },
   sellSlotTpStatus: { RESTING: '주문 걸림', WATCHING: '지켜봄' },
   sellSlotBandBasis: { ENTRY_ATR: '진입 때 일봉 ATR 기준', TOUCH_FALLBACK: '닿을 때만(진입 ATR 없음)' },
   sellSlotStopKind: { STRUCTURE: '구조 손절', TP1_HALF: 'TP1 절반 손절' },
