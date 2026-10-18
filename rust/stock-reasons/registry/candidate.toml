@@ -135,6 +135,17 @@ measure = ["entry_funnel"]
 legacy = true
 
 [[reason]]
+code = "THESIS_INVALIDATED"
+same_as = "no_trade:THESIS_INVALIDATED"
+ko = "논지 무효"
+detail = "후보가 종결됐다 — 진입 전에 패키지의 무효 조건(무효화선 이탈 등)이 섬"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+family = "thesis_invalidated"
+legacy = true
+
+[[reason]]
 code = "EVIDENCE_STALE"
 ko = "근거 낡음"
 detail = "후보가 종결됐다 — 근거가 신선도 계약을 넘김"
