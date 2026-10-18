@@ -54,9 +54,10 @@
 //! # Gated tag families (lead decisions 2026-10-06 · 2026-10-07 · owner 2026-10-08 · STR-31 2026-10-11 · 2026-10-12, rule `tag-edge.2026-10-12.1`)
 //!
 //! Four kinds of tag are measured apart from the rest (`stock_strategy::candidate_tags`): the §19
-//! setup tags (families `scan_setup` · `scan_setup_shaped`, 67 of the registry's 133, gate
+//! setup tags (families `scan_setup` · `scan_setup_shaped`, 77 of the registry's 147, gate
 //! `SCAN_SETUP_SCANNED`; setup rule `.3` added `D3_DOWNTREND_SUPPORT_LADDER` T4, fired and shaped,
-//! and C5's shaped tag when C5 left observe-only, STR-31 §0), the selection-quality tags (family
+//! and C5's shaped tag when C5 left observe-only, STR-31 §0; rule `.8` five more pairs, C7 · C8 ·
+//! D4 · E5 · F4, FLOW-1018 §1-2), the selection-quality tags (family
 //! `select_quality`, 3, STR-30, gate `SELECT_QUALITY_JUDGED`), the supply-flow tags (family `supply_flow`, 3, owner decision
 //! 2026-10-07, gate `SUPPLY_FLOW_JUDGED`) and the fundamentals tags (family `fundamentals`, 3,
 //! owner decision 2026-10-08, gate `FUNDAMENTALS_JUDGED` — present when either tag was decided;

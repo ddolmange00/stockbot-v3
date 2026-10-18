@@ -16,6 +16,10 @@ as tables — `same` (the value every row holds), `columns` (the rest) and `rows
 relations by `source_edge_id`, features by instrument, feature, ts). A relation's `attrs_json` is
 pinned by its digest (`attrs_sha256`, checked here to hash `attrs_json`); `attrs_samples` keeps
 the text of one row of each attrs shape.
+
+The committed `expected.json` is this run's output with its placeholder instrument ids rewritten
+to canonical ones by `canonical_ids.py` (2026-10-18): the provider this ran is gone, and it copies
+a resolver id through unread, so the rewrite is the run on the rewritten `resolver.json`.
 """
 
 import hashlib

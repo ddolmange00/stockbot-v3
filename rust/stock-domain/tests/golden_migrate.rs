@@ -2432,6 +2432,9 @@ fn seed_generation_seven_evidence(conn: &Connection) {
 fn assert_broker_contract(conn: &Connection, label: &str) {
     conn.execute_batch("PRAGMA foreign_keys = ON")
         .expect("fk on");
+    // The attempts the file already carries (a migrated generation-8 file holds its paper
+    // send): the contract below adds exactly two.
+    let attempts_before = count(conn, "execution_broker_submits");
     conn.execute_batch(
         "INSERT INTO execution_intents
            (intent_id, account_id, instrument_id, request_json, record_json,
@@ -2613,7 +2616,11 @@ fn assert_broker_contract(conn: &Connection, label: &str) {
           WHERE intent_id = 'INT-L'",
         "a live attempt returning to PENDING (never sent again)",
     );
-    assert_eq!(count(conn, "execution_broker_submits"), 2, "{label}");
+    assert_eq!(
+        count(conn, "execution_broker_submits"),
+        attempts_before + 2,
+        "{label}: the paper and the live attempt, beside the carried ones"
+    );
 }
 
 /// Generation 7 → 8 admits `PAPER` and adds the paper submit ledger.
@@ -3381,13 +3388,15 @@ fn a_generation_five_file_repairs_only_at_the_step_that_needs_it() {
             (21, 22),
             (22, 23),
             (23, 24),
-            (24, sqlite::RUNTIME_SCHEMA_VERSION)
+            (24, 25),
+            (25, 26),
+            (26, sqlite::RUNTIME_SCHEMA_VERSION)
         ],
         "the repair is offered every step of the path, named by generation"
     );
     assert_eq!(
         outside_versions,
-        vec![5; 20],
+        vec![5; 22],
         "nothing is published until the whole path commits"
     );
 

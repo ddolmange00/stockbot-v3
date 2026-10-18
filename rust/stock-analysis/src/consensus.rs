@@ -50,17 +50,9 @@ use crate::table::{Cell, Table, column, opt_date, opt_str};
 /// The producer's rule version.
 pub const RULE_VERSION: &str = "consensus.2026-10-14.1";
 
-/// The columns a row is one of (the commit's key).
-const KEY_COLUMNS: [&str; 8] = [
-    "instrument_id",
-    "kind",
-    "period_end",
-    "metric",
-    "stat",
-    "firm",
-    "observed_on",
-    "source_revision",
-];
+/// The columns a row is one of (the commit's key): the instrument and [`row_key`] — the lake
+/// refuses a NULL key column, and a target has no `period_end`, an estimate no `firm`.
+const KEY_COLUMNS: [&str; 2] = ["instrument_id", "row_key"];
 
 /// What a row is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -138,11 +130,25 @@ pub struct ConsensusRow {
     pub computed_at_ns: i64,
 }
 
+/// What a reader takes one value of ([`ConsensusRow::key`]): kind, period kind, period end,
+/// metric, stat, firm, observed day.
+pub type ObservationKey<'a> = (
+    Kind,
+    Option<&'a str>,
+    Option<i32>,
+    &'a str,
+    &'a str,
+    Option<&'a str>,
+    i32,
+);
+
 impl ConsensusRow {
-    /// What a reader takes one value of.
-    pub fn key(&self) -> (Kind, Option<i32>, &str, &str, Option<&str>, i32) {
+    /// What a reader takes one value of. `period_kind` is part of it: a fiscal year and its last
+    /// quarter end on one day (Alpha Vantage states both), and each is its own estimate.
+    pub fn key(&self) -> ObservationKey<'_> {
         (
             self.kind,
+            self.period_kind.as_deref(),
             self.period_end,
             &self.metric,
             &self.stat,
@@ -150,6 +156,23 @@ impl ConsensusRow {
             self.observed_on,
         )
     }
+}
+
+/// The row's `row_key` (the schema's doc): [`ConsensusRow::key`] and the response it came in,
+/// each absent part stated.
+fn row_key(r: &ConsensusRow) -> String {
+    let period_end = r.period_end.map(crate::time::date_label);
+    let observed_on = crate::time::date_label(r.observed_on);
+    crate::table::row_key(&[
+        Some(r.kind.code()),
+        r.period_kind.as_deref(),
+        period_end.as_deref(),
+        Some(r.metric.as_str()),
+        Some(r.stat.as_str()),
+        r.firm.as_deref(),
+        Some(observed_on.as_str()),
+        Some(r.source_revision.as_str()),
+    ])
 }
 
 /// The batch of `rows` (in the order given).
@@ -192,6 +215,7 @@ pub fn batch(rows: &[ConsensusRow]) -> Result<RecordBatch> {
         table.set(&mut c, "currency", Cell::opt_str(r.currency.clone()))?;
         table.set(&mut c, "rule_version", s(&r.rule_version))?;
         table.set(&mut c, "computed_at_ns", Cell::I64(r.computed_at_ns))?;
+        table.set(&mut c, "row_key", Cell::Str(row_key(r)))?;
         out.push(c);
     }
     table.batch(&out)
@@ -251,16 +275,13 @@ pub fn rows_of(batch: &RecordBatch) -> Result<Vec<ConsensusRow>> {
     Ok(out)
 }
 
-fn sort_key(row: &ConsensusRow) -> (&str, Kind, Option<i32>, &str, &str, Option<&str>, i32, &str) {
+/// A row's identity in a commit: its instrument, [`ConsensusRow::key`] and the response it came in
+/// — what [`row_key`] renders.
+fn sort_key(row: &ConsensusRow) -> (&str, ObservationKey<'_>, &str) {
     (
-        &row.instrument_id,
-        row.kind,
-        row.period_end,
-        &row.metric,
-        &row.stat,
-        row.firm.as_deref(),
-        row.observed_on,
-        &row.source_revision,
+        row.instrument_id.as_str(),
+        row.key(),
+        row.source_revision.as_str(),
     )
 }
 

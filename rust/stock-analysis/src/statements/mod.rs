@@ -58,16 +58,10 @@ pub const QUARTER_GAP_DAYS: std::ops::RangeInclusive<i32> = 80..=100;
 /// market's rows), stage 1 every one once.
 pub const BUCKETS: u32 = 64;
 
-/// The columns a row is one of (the commit's key).
-const KEY_COLUMNS: [&str; 7] = [
-    "instrument_id",
-    "period_end",
-    "fiscal_quarter",
-    "basis",
-    "scope",
-    "line",
-    "source_revision",
-];
+/// The columns a row is one of (the commit's key): the instrument and [`row_key`] — the lake
+/// refuses a NULL key column, and a fiscal year (and its year-end balance) has no
+/// `fiscal_quarter`.
+const KEY_COLUMNS: [&str; 2] = ["instrument_id", "row_key"];
 
 /// A line of the statements (its code is the `line` column).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -450,9 +444,26 @@ pub fn batch(rows: &[StatementRow]) -> Result<RecordBatch> {
         table.set(&mut c, "available_date", Cell::Date(r.available_date))?;
         table.set(&mut c, "rule_version", s(&r.rule_version))?;
         table.set(&mut c, "computed_at_ns", Cell::I64(r.computed_at_ns))?;
+        table.set(&mut c, "row_key", Cell::Str(row_key(r)))?;
         out.push(c);
     }
     table.batch(&out)
+}
+
+/// The row's `row_key` (the schema's doc): [`StatementRow::period_key`] and the receipt — what
+/// two rows of one key share ([`commit`]'s check), the quarter absent for a fiscal year.
+fn row_key(r: &StatementRow) -> String {
+    let (period_end, fiscal_quarter, basis, scope, line) = r.period_key();
+    let period_end = crate::time::date_label(period_end);
+    let fiscal_quarter = fiscal_quarter.map(|q| q.to_string());
+    crate::table::row_key(&[
+        Some(period_end.as_str()),
+        fiscal_quarter.as_deref(),
+        Some(basis.code()),
+        Some(scope.code()),
+        Some(line.code()),
+        Some(r.source_revision.as_str()),
+    ])
 }
 
 /// The rows of one batch.
