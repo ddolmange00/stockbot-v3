@@ -560,7 +560,10 @@ fn the_tree_is_sector_field_instrument_from_declared_and_produced_classes() {
             assert_eq!(market["status"], status, "{kind}: {market}");
             let why = market["blank_reason"].as_str().unwrap();
             if kind == "THEME" {
-                assert!(why.starts_with("config/theme_etfs.v1.json 를 읽지 못함"), "{why}");
+                assert!(
+                    why.starts_with("config/theme_etfs.v1.json 를 읽지 못함"),
+                    "{why}"
+                );
             }
         }
     }
