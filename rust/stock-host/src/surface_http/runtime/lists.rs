@@ -979,12 +979,15 @@ fn gaps(market: &str) -> Vec<Value> {
     out
 }
 
+/// Which of the bot's lists (and held lots) hold a symbol (`on[]`).
+type OnLists<'a> = &'a dyn Fn(&str) -> Vec<&'static str>;
+
 /// The interest block over `ledger` (the owner's order), each item's `on` and columns.
 fn interest_json(
     ledger: &Ledger,
     market: &str,
     names: &NameIndex,
-    on: Option<&dyn Fn(&str) -> Vec<&'static str>>,
+    on: Option<OnLists<'_>>,
     on_why: &Value,
     columns: &Columns,
     defects: &mut Vec<Defect>,
@@ -1112,7 +1115,7 @@ pub fn assemble(
         .collect::<BTreeSet<_>>();
     let held = runner.held;
     let on = |symbol: &str| on_lists(symbol, &watch_symbols, &candidate_symbols, &held);
-    let on_ref: &dyn Fn(&str) -> Vec<&'static str> = &on;
+    let on_ref: OnLists<'_> = &on;
     let not_ready = runner_blank
         .as_ref()
         .map(|why| blank::not_ready(why.clone(), None, None, ""));
@@ -1439,8 +1442,9 @@ pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
         .collect();
     symbols.extend(ledger.symbols(market));
 
-    // The alert centre's feed, built once (its cost: module doc of `alert_feed`).
-    let feed = super::alert_feed::feed(config, &names, root, Some(market), now_us);
+    // The alert centre's feed as of its last poll (`alert_feed::feed_recent` — reused while no
+    // store file moved, at most one poll old), else built once.
+    let feed = super::alert_feed::feed_recent(config, &names, root, Some(market), now_us);
     let alert = match &feed {
         Ok((data, _)) => {
             sources.push(source_line("alert_feed", "OK", None));

@@ -355,10 +355,10 @@ describe('주소 규칙(§3)', () => {
     return r.route;
   };
 
-  it('nav.ts 의 서브탭은 7 페이지 · 41 개(브리핑 4 · 자동매매 5 · 발굴 4 · 종목분석 절 16 · 계좌 3 · 시스템 5 · 지도 4 — 종목분석은 2026-10-14 한 문서의 절 430cfa7d5 · ETF 구성 15064c68d)이고 모두 주소로 열린다', () => {
+  it('nav.ts 의 서브탭은 7 페이지 · 42 개(브리핑 4 · 자동매매 5 · 발굴 5 · 종목분석 절 16 · 계좌 3 · 시스템 5 · 지도 4 — 종목분석은 2026-10-14 한 문서의 절 430cfa7d5 · ETF 구성 15064c68d · 발굴은 DESK-1018 §3.7 세 목록[후보 · 워치 · 관심])이고 모두 주소로 열린다', () => {
     expect(PAGES.length).toBe(7);
-    expect(PAGES.map((p) => p.tabs.length)).toEqual([4, 5, 4, 16, 3, 5, 4]);
-    expect(PAGES.reduce((n, p) => n + p.tabs.length, 0)).toBe(41);
+    expect(PAGES.map((p) => p.tabs.length)).toEqual([4, 5, 5, 16, 3, 5, 4]);
+    expect(PAGES.reduce((n, p) => n + p.tabs.length, 0)).toBe(42);
     for (const p of PAGES) {
       for (const t of p.tabs) {
         const r =

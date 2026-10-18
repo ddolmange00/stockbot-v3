@@ -3596,6 +3596,10 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     CANDIDATE_ARMED: '후보 진입 무장',
     CANDIDATE_DROPPED: '후보 탈락',
     SCENARIO_REVISED: '시나리오 개정',
+    LIST_WATCH_ADDED: '워치에 오름',
+    LIST_PROMOTED: '오늘 후보로 승급',
+    LIST_DEMOTED: '워치로 돌아감',
+    LIST_DROPPED: '목록에서 빠짐',
     FILING: '공시',
     NEAR_STOP: '손절선 근처',
     NEAR_STOP_CLEARED: '손절선 근처 벗어남',
@@ -3627,6 +3631,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     FILING_ACCEPTED: 'SEC 접수 시각',
     SCHEDULE_DAY: '예정일 전날 0시(시장 현지)',
     BID_OBSERVED: '매수 1호가 관측 시각',
+    LIST_PUBLISHED: '러너 목록 게시 시각(1분마다 — 결정보다 최대 1분 늦음)',
   },
   /** 알림 센터가 읽는 원천(서버 `sources[].name`). */
   alertSource: {
@@ -3642,6 +3647,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     sell_slots: '매도 자리(손절선 · 매수 1호가)',
     alert_mutes: '알림 끄기 기록',
     interest_list: '관심 목록',
+    candidate_lists: '러너 목록 이동(워치 · 후보)',
   },
   /** 알림 원천 상태(서버 `sources[].status` — 실적 일정은 보유 일정 축의 상태를 그대로). */
   alertSourceStatus: {

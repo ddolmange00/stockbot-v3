@@ -119,7 +119,7 @@
 
 지금 살아 있는 기회는 무엇이고 왜인가
 
-서브탭: **후보**(기본) · 관심종목 · 검색식·태그 · 셋업(2026-10-11, §5.3 셋업 검색)
+서브탭: **후보**(기본) · 워치 · 관심 · 검색식·태그 · 셋업(2026-10-11, §5.3 셋업 검색) — 2026-10-18 DESK-1018 §3.7 세 목록(`ui.lists.v1`): 후보 = 봇의 오늘 후보 + 열린 후보, 워치 = 봇 워치, 관심 = 정민님 관심 원장(C10, 옛 `ui.watchlist.v1` 관심종목 대신)
 
 #### 4 · 종목분석
 
@@ -151,7 +151,7 @@
 |---|---|---|
 | 브리핑 | /brief · /brief/calendar · /brief/events · /brief/reports | 페이지 상단 [통합 · 국장 · 미장], 주소 `?m=kr\|us` |
 | 자동매매 | /auto/kr · /auto/us · /auto/portfolio · /auto/review | 서브탭이 곧 시장 |
-| 시장 후보 | /discover/candidates · /discover/watch · /discover/screener | [국장 218 · 미장 25] 카운트 토글 |
+| 시장 후보 | /discover/candidates · /discover/botwatch · /discover/watch · /discover/screener · /discover/setups | [국장 218 · 미장 25] 카운트 토글 |
 | 종목분석 | /analysis/:market/:symbol/:tab | 종목이 시장을 정함(UI가 추정하지 않음) |
 | 계좌·시스템·지도 | /account · /system/:tab · /atlas/:tab | 화면별 토글 |
 

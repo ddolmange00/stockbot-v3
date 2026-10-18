@@ -335,7 +335,10 @@ export function bySymbol(rows: readonly ListRow[]): { symbol: string; name: stri
   return out;
 }
 
-/** 오늘 이 목록에서 빠진 종목(서버 이동 `to_list` 가 다른 곳) — 회색 줄로 오늘 하루 남길 것. 같은 후보의 가장 새 이동만. */
+/**
+ * 오늘 이 목록에서 빠진 종목 — 두 목록 모두에서 나간 이동(`to_list = NONE`, 탈락)만, 같은 후보는 가장 새 이동으로 판단(서버가 새 것 먼저).
+ * 승급(워치 → 후보) · 강등(후보 → 워치)은 빠짐이 아니다 — 다른 목록에 그대로 있다. 회색 줄로 오늘 하루 남길 것.
+ */
 export function droppedToday(moves: readonly ListMove[], from: (typeof LIST_KINDS)[number], current: readonly ListRow[]): ListMove[] {
   const still = new Set(current.map((r) => r.candidate_id));
   const seen = new Set<string>();
@@ -343,7 +346,7 @@ export function droppedToday(moves: readonly ListMove[], from: (typeof LIST_KIND
   for (const m of moves) {
     if (seen.has(m.candidate_id)) continue;
     seen.add(m.candidate_id);
-    if (m.from_list === from && m.to_list !== from && !still.has(m.candidate_id)) out.push(m);
+    if (m.from_list === from && m.to_list === 'NONE' && !still.has(m.candidate_id)) out.push(m);
   }
   return out;
 }
