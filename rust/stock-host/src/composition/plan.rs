@@ -3845,7 +3845,8 @@ fn waives_ladder(entry: &Prepared<'_>, card: Option<&PlaybookCard>) -> bool {
 /// FLOW-1018 §1-7 '프로필': the stock grade the card's story gives (`grade_of`); no story card is
 /// ungraded (`NO_STORY_CARD`).
 fn entry_grade(card: &PlaybookCard) -> Graded {
-    match &card.card.story {
+    // G2 strategy audit M5: the grade's own table, whatever the candidate's context.
+    match &card.card.grade_story {
         Some(story) => grade_of(story, &card.story_causes),
         None => Graded::Ungraded {
             cause: "NO_STORY_CARD".to_owned(),
@@ -3897,11 +3898,15 @@ fn profile_record(
     ));
     let graded = entry_grade(card);
     match &graded {
-        Graded::Grade { grade, .. } => evidence.push((
-            format!("stock_grade_{}", grade.code().to_ascii_lowercase()).into(),
-            1,
-            0,
-        )),
+        Graded::Grade { grade, story_ppm } => {
+            evidence.push((
+                format!("stock_grade_{}", grade.code().to_ascii_lowercase()).into(),
+                1,
+                0,
+            ));
+            // G2 strategy audit M5/M6: the grade's own story score — the cuts' measurement reads it.
+            evidence.push(("stock_grade_story_ppm".into(), i128::from(*story_ppm), 6));
+        }
         Graded::Ungraded { cause } => {
             evidence.push((format!("stock_grade_unjudged__{cause}").into(), 1, 0));
         }

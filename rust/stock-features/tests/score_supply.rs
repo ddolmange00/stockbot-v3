@@ -187,8 +187,8 @@ fn the_story_items_read_a_fresh_run_only() {
     causes_all(&sources, "STORY_RUN_STALE");
     sources.set_story(MarketId::Us, "NASDAQ:AAPL", Ok(run("2026-10-12")));
     let story = score_supply(&sources, &subject(), NOW).inputs.story;
-    // 3 good headlines over the base's 0.5 for three days: an excess of 2.5.
-    assert!(story.inputs.contains(&(NEWS_TONE, Some(2.5))));
+    // 3 good headlines, no bad, in three days: +3 (G2 strategy audit M9: no 60-day base).
+    assert!(story.inputs.contains(&(NEWS_TONE, Some(3.0))));
     assert!(story.inputs.contains(&(ADVERSE_CLEAR, Some(1.0))));
     assert!(story.causes.contains(&(QUALITY, "NO_STATEMENT".to_owned())));
     assert!(

@@ -237,8 +237,10 @@ pub fn held_story(
         &readings.inputs,
         &readings.states,
     );
+    let grade_card = story::grade_story(&readings.inputs, &readings.states);
     HeldStory {
         card,
+        grade_card,
         causes: readings.causes,
         session,
     }
@@ -249,6 +251,9 @@ pub fn held_story(
 pub struct HeldStory {
     /// The story card in the lot's context.
     pub card: story::StoryCard,
+    /// The stock grade's own story card on the same readings (G2 strategy audit M5: what the
+    /// lot's stock grade is cut from, whatever its context).
+    pub grade_card: story::StoryCard,
     /// `(item, cause)` of every unknown item.
     pub causes: Vec<(&'static str, String)>,
     /// The session the run judged, when one was read.

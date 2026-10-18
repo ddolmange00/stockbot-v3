@@ -7,8 +7,8 @@
 //!
 //! # Stock grade (S · A · B · C — not the card's A–D)
 //!
-//! The stock's own grade is its story score `S` ([`super::story`]) in the lot's context, cut on
-//! the card grade's ladder ([`StockGrade::of_score_ppm`]: S ≥ 0.75 · A ≥ 0.55 · B ≥ 0.35 · C under
+//! The stock's own grade is its story score `S` on the grade's own table ([`super::story::grade_story`],
+//! the same for every setup — G2 strategy audit M5), cut on the card grade's ladder ([`StockGrade::of_score_ppm`]: S ≥ 0.75 · A ≥ 0.55 · B ≥ 0.35 · C under
 //! [U]). A story not in force (coverage under half, no known item) grades nothing: the lot is
 //! [`Graded::Ungraded`] with the cause, never a grade made up. **The rule for an ungraded stock:
 //! the swing profile** — today's management side — an accumulation ladder is not refused and no

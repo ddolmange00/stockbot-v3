@@ -7,9 +7,9 @@
 //! # The profile ([`observe_profile`])
 //!
 //! Set once, at the lot's first actionable bar — the bar that draws its TP lines — from its setup
-//! family (its playbook, its pair, whether a ladder governs it) and its stock grade: the story of
-//! the lot's playbook context on the instrument's `scrin_story` run (`stock_features::score_supply::
-//! held_story`, the entry card's reading). A lot whose TP lines an earlier binary drew takes it on
+//! family (its playbook and its pair's identity) and its stock grade: the grade's own story table
+//! (G2 strategy audit M5, the same for every setup) on the instrument's `scrin_story` run
+//! (`stock_features::score_supply::held_story`'s `grade_card`, the entry card's reading). A lot whose TP lines an earlier binary drew takes it on
 //! the first bar this one judges (`LATE`). A person's lot is managed swing, its grade unread
 //! (`HUMAN_LOT`): the playbook they chose manages it, the system takes no profit on it. An ungraded
 //! stock (the story not in force) is swing — the cause kept, no grade made up — and undecided
@@ -479,7 +479,11 @@ fn judged_grade(
         playbook,
         now,
     );
-    (grade_of(&held.card, &held.causes), held.session.map(day_of))
+    // G2 strategy audit M5: the grade's own table, not the lot's context.
+    (
+        grade_of(&held.grade_card, &held.causes),
+        held.session.map(day_of),
+    )
 }
 
 /// The record's words of a grade.

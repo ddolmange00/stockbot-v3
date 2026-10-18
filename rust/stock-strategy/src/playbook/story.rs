@@ -15,7 +15,7 @@
 //! | [`EARN_GROWTH`] | operating-profit YoY 0 → +50 % linear; a loss turned profit = 1 (`TURNAROUND`); revenue YoY under 0 caps `f` at 0.5 (`REVENUE_DOWN`) | — |
 //! | [`EARN_SURPRISE`] | EPS surprise 0 → +20 % | — |
 //! | [`CATALYST_FILING`] | the strongest positive filing's severity × (5 − its age in sessions) / 5, 0 → 30 [U] | no positive filing in a covering feed |
-//! | [`NEWS_TONE`] | the last 3 days' good headlines over their 60-day rate less the bad ones over theirs ([`news_tone_excess`]), −2 → +2 [U]: more good news than usual is f over 0.5, more bad news under it, the usual 0.5 — a count's surge alone decides nothing (정민님 10-18 ②) | — |
+//! | [`NEWS_TONE`] | the last 3 days' good headlines less the bad ones ([`news_tone_net`]), −2 → +2 [U]: more good than bad is f over 0.5, more bad under it, as many of each — or none — 0.5 (G2 strategy audit M9: no 60-day base; the sign is the producer's verdict on the same counts, `stock-analysis` `news_tone::Tone::of_counts` — `news_activity`'s `tone`); a count's surge alone decides nothing (정민님 10-18 ②) | no headline in 3 days (0.5) |
 //! | [`THEME_LEAD`] | the share of themes above its best theme, 0.5 → 0.1 (top 10 % = 1, bottom half = 0) | held by no theme (`NOT_IN_THEME`) |
 //! | [`SMART_MONEY_UD`] · [`SMART_MONEY_NET`] (one group, halves [U]) | up/down volume over 50 bars 1.0 → 1.5 · KR foreign + institution net buying over 20 sessions ÷ ADV (US the 13F holding change) 0 → +20 % | — |
 //! | [`QUALITY`] | cash quality: 0.6 + 0.4 × the earnings-yield percentile; none = 0 | no cash quality |
@@ -30,6 +30,14 @@
 //! trend pullback (PB-PULL), reversal and value (PB-REV), event (PB-EVT). Each has its items'
 //! weights and its story weight `w` in `C = w·S + (1 − w)·P` ([`StoryContext::w_story_ppm`]).
 //! The story is in force only with coverage ≥ 0.5 ([`STORY_IN_FORCE_PPM`]) — else `C = P`.
+//!
+//! # The stock grade's own table ([`StoryContext::Grade`], [`grade_story`])
+//!
+//! G2 strategy audit M5 (lead 10-18): the stock grade (`super::profile`, S · A · B · C) is cut
+//! from its own table, the same for every setup — earnings growth 0.20, the surprise 0.15, the
+//! filings 0.15, the theme's lead 0.15, the institutions' and foreigners' accumulation 0.10 + 0.10,
+//! the news' tone 0.15 [U] — never the candidate's context (a pullback context weighs no filing
+//! and no news: its grade would read a different stock). Its coverage rule is the story's.
 
 use stock_domain::market::MarketId;
 
@@ -38,7 +46,7 @@ use super::score::{Indicator, IndicatorReading, Norm, Weighed, ppm_fraction, row
 use crate::policy_params::PPM;
 
 /// Rule version of this module (bump on any change of an item, anchor, weight or context).
-pub const STORY_RULE: &str = "story.2026-10-18.2";
+pub const STORY_RULE: &str = "story.2026-10-18.3";
 
 /// The story is in force from this coverage (FLOW §1-3: under half, `C = P`, recorded
 /// `STORY_COVERAGE_LOW`).
@@ -50,23 +58,17 @@ pub const EARN_GROWTH: &str = "earn_growth";
 pub const EARN_SURPRISE: &str = "earn_surprise";
 /// Item: positive filings of the last five sessions.
 pub const CATALYST_FILING: &str = "catalyst_filing";
-/// Item: the news' tone — good against bad headlines of the last three days, each against its
-/// 60-day rate (FLOW-1018 §1-3; 정민님 10-18 ②: "건수 급증 단독 판단 없음 — 호재가 많으면 호재,
-/// 악재가 많으면 악재").
+/// Item: the news' tone — good against bad headlines of the last three days (FLOW-1018 §1-3;
+/// 정민님 10-18 ②: "건수 급증 단독 판단 없음 — 호재가 많으면 호재, 악재가 많으면 악재"; G2 strategy
+/// audit M9: no 60-day base).
 pub const NEWS_TONE: &str = "news_tone";
 
 /// The producer's tone rule the item is weighed for (`stock-analysis` `news_tone::RULE_CODE`,
 /// `news-tone.2026-10-18.1`): another rule's counts are not read (`NEWS_TONE_RULE_OTHER`).
 pub const NEWS_TONE_RULE_CODE: i64 = 2_026_101_801;
 
-/// The recent window's days and the base window's (`stock-analysis` `story_inputs`
-/// `NEWS_RECENT_DAYS` · `NEWS_BASE_DAYS`): the base's count is scaled to the recent window.
-const NEWS_RECENT_DAYS: f64 = 3.0;
-const NEWS_BASE_DAYS: f64 = 60.0;
-
-/// The net excess of good headlines ([`news_tone_excess`]) at which the tone is all good (f 1) —
-/// and its negative all bad (f 0) [U]: two more good than bad headlines beyond the usual in three
-/// days.
+/// The net good headlines ([`news_tone_net`]) at which the tone is all good (f 1) — and its
+/// negative all bad (f 0) [U]: two more good than bad headlines in three days.
 const NEWS_TONE_FULL: f64 = 2.0;
 /// Item: membership of a leading theme.
 pub const THEME_LEAD: &str = "theme_lead";
@@ -109,14 +111,12 @@ const fn news(w: u32) -> Indicator {
     row(NEWS_TONE, NEWS_TONE, w, -NEWS_TONE_FULL, NEWS_TONE_FULL)
 }
 
-/// The news tone's raw value: the good headlines of the last three days beyond the base's rate for
-/// three days, less the bad ones beyond theirs — `(g₃ − 3·g₆₀/60) − (b₃ − 3·b₆₀/60)`. Neutral
-/// headlines move neither side; a name that always has good press (a high `g₆₀`) needs more of it
-/// to read good.
-pub fn news_tone_excess(good_3d: f64, bad_3d: f64, good_60d: f64, bad_60d: f64) -> f64 {
-    // The base scaled to three days: × 3 first, then ÷ 60 (counts are integers — exact).
-    let expected = |base: f64| base * NEWS_RECENT_DAYS / NEWS_BASE_DAYS;
-    (good_3d - expected(good_60d)) - (bad_3d - expected(bad_60d))
+/// The news tone's raw value (G2 strategy audit M9, lead 10-18): the good headlines of the last
+/// three days less the bad ones, `g₃ − b₃` — its sign is the producer's verdict on the same counts
+/// (`stock-analysis` `news_tone::Tone::of_counts`, `news_activity`'s `tone`: GOOD over 0, BAD
+/// under, NEUTRAL at 0); neutral headlines move neither side; no headline is 0 (f 0.5).
+pub fn news_tone_net(good_3d: f64, bad_3d: f64) -> f64 {
+    good_3d - bad_3d
 }
 const fn theme(w: u32) -> Indicator {
     row(THEME_LEAD, THEME_LEAD, w, 0.5, 0.1)
@@ -182,7 +182,18 @@ const EVENT: [Indicator; 6] = [
     net(75_000),
 ];
 
-/// A candidate's story context: its playbook's family.
+/// The stock grade's own table (module doc, G2 strategy audit M5): the same for every setup.
+const GRADE: [Indicator; 7] = [
+    earn_growth(200_000),
+    earn_surprise(150_000),
+    catalyst(150_000),
+    theme(150_000),
+    ud(100_000),
+    net(100_000),
+    news(150_000),
+];
+
+/// A candidate's story context: its playbook's family — or the stock grade's own table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StoryContext {
     /// PB-BRK, PB-BRK-PB, PB-RET, PB-MOM.
@@ -193,10 +204,13 @@ pub enum StoryContext {
     Reversal,
     /// PB-EVT.
     Event,
+    /// The stock grade's own table ([`grade_story`]; G2 strategy audit M5) — never a
+    /// candidate's context ([`StoryContext::of`] does not answer it), never combined.
+    Grade,
 }
 
 impl StoryContext {
-    /// Every context.
+    /// Every candidate context ([`StoryContext::Grade`] is the grade's, not a candidate's).
     pub const ALL: [StoryContext; 4] = [
         StoryContext::Breakout,
         StoryContext::Pullback,
@@ -223,6 +237,7 @@ impl StoryContext {
             StoryContext::Pullback => "PULLBACK",
             StoryContext::Reversal => "REVERSAL",
             StoryContext::Event => "EVENT",
+            StoryContext::Grade => "GRADE",
         }
     }
 
@@ -233,6 +248,8 @@ impl StoryContext {
             StoryContext::Pullback => 300_000,
             StoryContext::Reversal => 450_000,
             StoryContext::Event => 500_000,
+            // The grade's table weighs no candidate.
+            StoryContext::Grade => 0,
         }
     }
 
@@ -243,6 +260,7 @@ impl StoryContext {
             StoryContext::Pullback => &PULLBACK,
             StoryContext::Reversal => &REVERSAL,
             StoryContext::Event => &EVENT,
+            StoryContext::Grade => &GRADE,
         }
     }
 }
@@ -308,6 +326,15 @@ pub fn story(
         score: score_ppm.map(ppm_fraction),
         coverage_ppm,
     }
+}
+
+/// The stock grade's story card (module doc, G2 strategy audit M5): [`story`] on the grade's own
+/// table ([`StoryContext::Grade`]) — the same readings, whatever the candidate's setup.
+pub fn grade_story(
+    inputs: &[(&str, Option<f64>)],
+    states: &[(&str, &'static str, u32)],
+) -> StoryCard {
+    story(StoryContext::Grade, inputs, states)
 }
 
 /// One run's story items ([`readings`]): `(id, raw)` inputs, `(id, code, f_ppm)` states, and each
@@ -393,17 +420,12 @@ pub fn readings(market: MarketId, column: impl Fn(&str) -> Result<f64, String>) 
     };
     out.value(CATALYST_FILING, catalyst);
 
-    // The news' tone: the last three days' good and bad headlines, each against its 60-day rate,
-    // under the tone rule the item is weighed for (FLOW-1018 §1-3, 정민님 10-18 ②).
+    // The news' tone: the last three days' good less bad headlines, under the tone rule the item
+    // is weighed for (FLOW-1018 §1-3, 정민님 10-18 ②; G2 strategy audit M9: no 60-day base — a
+    // count missing is unknown, no headline a known 0).
     let tone = match column("ns_tone_rule") {
-        Ok(rule) if rule == NEWS_TONE_RULE_CODE as f64 => column("ns_good_3d").and_then(|good| {
-            column("ns_bad_3d").and_then(|bad| {
-                column("ns_good_60d").and_then(|good_base| {
-                    column("ns_bad_60d")
-                        .map(|bad_base| news_tone_excess(good, bad, good_base, bad_base))
-                })
-            })
-        }),
+        Ok(rule) if rule == NEWS_TONE_RULE_CODE as f64 => column("ns_good_3d")
+            .and_then(|good| column("ns_bad_3d").map(|bad| news_tone_net(good, bad))),
         Ok(_) => Err("NEWS_TONE_RULE_OTHER".to_owned()),
         Err(cause) => Err(cause),
     };
