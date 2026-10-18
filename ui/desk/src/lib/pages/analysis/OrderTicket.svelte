@@ -155,17 +155,24 @@
 
   // ── 고른 계좌의 장부(보유 로트 · 미체결 · 장부 현금) ──
   let book = $state.raw<RuntimeAccountEnvelope | null>(null);
+  // 장부를 읽지 못한 까닭(G2-T3 M5) — 실패를 '보유 로트 없음'으로 보이지 않게. 다음 읽기가 되면 지운다.
+  let bookFail = $state.raw<RequestError | null>(null);
   let bookSeq = 0;
   function loadBook(account: string): void {
     const mine = ++bookSeq;
     void requestJson(accountPath(market, account), { method: 'GET' }, parseRuntimeAccount).then((got) => {
-      if (mine === bookSeq && got.ok) book = got.value;
+      if (mine !== bookSeq) return;
+      if (got.ok) {
+        book = got.value;
+        bookFail = null;
+      } else bookFail = got.error;
     });
   }
   $effect(() => {
     const id = acct?.account_id;
     if (!shown || !id) return;
     book = null;
+    bookFail = null;
     loadBook(id);
     const timer = setInterval(() => loadBook(id), BOOK_MS);
     return () => clearInterval(timer);
@@ -751,9 +758,11 @@
               </div>
             {/if}
           {:else}
-            <p class="note">{book ? '이 계좌에 이 종목의 보유 로트가 없음' : '계좌 장부를 읽는 중'}</p>
+            <p class="note" class:warn={bookFail !== null && !book}>{book ? '이 계좌에 이 종목의 보유 로트가 없음' : bookFail ? '계좌 장부를 읽지 못함 — 보유 로트를 말하지 못함' : '계좌 장부를 읽는 중'}</p>
           {/if}
         {/if}
+        <!-- 장부를 읽지 못함(G2-T3 M5) — 매수 · 매도 어느 쪽이든, 그 전에 읽은 장부가 있으면 그것임을 말한다. -->
+        {#if bookFail}<p class="sub warn">계좌 장부를 읽지 못함 — {refusalText(bookFail)}{book ? ' · 보유 로트 · 미체결은 그 전에 읽은 장부' : ' · 보유 로트 · 미체결을 말하지 못함'}</p>{/if}
 
         <!-- 2. 가격: 지정가 하나 — 기본 = 바로 체결되는 쪽 최우선 호가, ± 는 서버 호가 단위. -->
         <div class="price" role="group" aria-label="지정가">
