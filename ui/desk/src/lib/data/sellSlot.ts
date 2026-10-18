@@ -8,6 +8,7 @@
  * `stops[].near_stop` · `bid` 그대로다(화면이 호가와 견주지 않는다). 규칙 문장은 서버 `rule` 그대로.
  */
 import { boolOrNull, fail, has, list, num, numOrNull, obj, oneOf, opt, parseEnvelope, str, strOrNull, type Envelope, type Obj } from './guard';
+import { STOP_LINE_STATES, parseLotLines, type LotLines } from './lotLines';
 import { decimal, decimalOrNull } from './runtime';
 
 export const SELL_SLOT_SCHEMA = 'ui.sell_slot.v1';
@@ -18,10 +19,12 @@ export const SLOT_ORDER_KINDS = ['TAKE_PROFIT', 'TP2', 'PERSON', 'SYSTEM_EXIT'] 
 export const SLOT_VENUE_STATES = ['WORKING', 'CANCELLING', 'UNRESOLVED'] as const;
 export const SLOT_TP_KINDS = ['HUMAN_TP', 'TP2'] as const;
 export const SLOT_BAND_BASES = ['ENTRY_ATR', 'TOUCH_FALLBACK'] as const;
-export const SLOT_TP_STATUSES = ['RESTING', 'WATCHING'] as const;
-export const SLOT_TP_REASONS = ['DESK_TP_RESTS', 'DESK_TP_SLOT_TAKEN', 'DESK_TP_BID_UNKNOWN', 'DESK_TP_NEAR_STOP', 'DESK_TP_UNDER_BAND', 'DESK_TP_IN_BAND'] as const;
+/** WATCHING = 그 전 판, RESTING · WAITING · NEAR_STOP · FILLED = 줄 기반 사람 익절 줄(T2 계약 10-19). */
+export const SLOT_TP_STATUSES = ['RESTING', 'WATCHING', 'WAITING', 'NEAR_STOP', 'FILLED'] as const;
+export const SLOT_TP_REASONS = ['DESK_TP_RESTS', 'DESK_TP_SLOT_TAKEN', 'DESK_TP_BID_UNKNOWN', 'DESK_TP_NEAR_STOP', 'DESK_TP_UNDER_BAND', 'DESK_TP_IN_BAND', 'PM_HUMAN_TP_WAITING'] as const;
 export type SlotTpReason = (typeof SLOT_TP_REASONS)[number];
-export const SLOT_STOP_KINDS = ['STRUCTURE', 'TP1_HALF'] as const;
+/** LINE = 사람이 정한 손절 줄(번호 `n`, T2 계약 10-19). */
+export const SLOT_STOP_KINDS = ['STRUCTURE', 'TP1_HALF', 'LINE'] as const;
 
 /** 자리를 차지한 우리 매도 — 러너 자신의 미종료 주문 판독(`human_orders`). */
 export interface SlotOrder {
@@ -82,6 +85,8 @@ export interface SlotTakeProfit {
   status_blank_reason: string | null;
   /** 걸렸거나 보류인 까닭(사유 레지스트리 `desk`) — 인자는 서버 글자 그대로(10진 · 낱말). 주문을 못 읽으면 null. */
   reason: { code: SlotTpReason; args: Readonly<Record<string, string | null>> } | null;
+  /** 사람 익절 줄의 번호(T2 계약 10-19) — 그 전 서버 · 시스템 줄은 null. */
+  n: number | null;
 }
 
 export interface SlotStop {
@@ -98,6 +103,13 @@ export interface SlotStop {
   /** 호가가 손절선 가까움 가격 이하인가(서버 비교). */
   near: boolean | null;
   near_blank_reason: string | null;
+  /** 줄 기반(T2 계약 10-19) — 사람 손절 줄의 번호 · 손절/본절 · 바닥(올리기만) · 그 줄에서 나가면 손익. 그 전 서버는 null. */
+  n: number | null;
+  state: (typeof STOP_LINE_STATES)[number] | null;
+  floor: string | null;
+  pnl_at_line: string | null;
+  pnl_at_line_nav_bp: number | null;
+  pnl_at_line_r_bp: number | null;
 }
 
 export interface SellSlot {
@@ -115,6 +127,8 @@ export interface SellSlot {
   take_profits: SlotTakeProfit[];
   take_profits_blank_reason: string | null;
   stops: SlotStop[];
+  /** 이 자리의 로트마다 줄(T2 계약 10-19 `lots[].lines`) — 그 전 서버는 빈 목록. */
+  lots: { position_id: string; lines: LotLines | null; lines_blank_reason: string | null }[];
   /** 서버가 견준 매수 1호가 — 늘 추정(러너는 자기 판단 회차의 호가로 다시 견준다). */
   bid: { price: string; observed_at: string | null; estimate: true } | null;
   bid_blank_reason: string | null;
@@ -254,6 +268,7 @@ function parseSlot(value: unknown, path: string): SellSlot {
         status: status === null ? null : oneOf(status, `${p}.status`, SLOT_TP_STATUSES),
         status_blank_reason: why(to, 'status', p),
         reason: r === null ? null : { code: oneOf(has(r, 'code', `${p}.reason`), `${p}.reason.code`, SLOT_TP_REASONS), args: args(has(r, 'args', `${p}.reason`), `${p}.reason.args`) },
+        n: numOrNull(opt(to, 'n'), `${p}.n`),
       };
     }),
     take_profits_blank_reason: why(o, 'take_profits', path),
@@ -275,8 +290,22 @@ function parseSlot(value: unknown, path: string): SellSlot {
         distance_bp_blank_reason: why(so, 'distance_bp', p),
         near: boolOrNull(opt(so, 'near'), `${p}.near`),
         near_blank_reason: why(so, 'near', p),
+        n: numOrNull(opt(so, 'n'), `${p}.n`),
+        state: opt(so, 'state') === null ? null : oneOf(opt(so, 'state'), `${p}.state`, STOP_LINE_STATES),
+        floor: decimalOrNull(opt(so, 'floor'), `${p}.floor`),
+        pnl_at_line: decimalOrNull(opt(so, 'pnl_at_line'), `${p}.pnl_at_line`),
+        pnl_at_line_nav_bp: numOrNull(opt(so, 'pnl_at_line_nav_bp'), `${p}.pnl_at_line_nav_bp`),
+        pnl_at_line_r_bp: numOrNull(opt(so, 'pnl_at_line_r_bp'), `${p}.pnl_at_line_r_bp`),
       };
     }),
+    lots: (() => {
+      const v = opt(o, 'lots');
+      if (v === null) return [];
+      return list(v, `${path}.lots`, (l, p) => {
+        const lo = obj(l, p);
+        return { position_id: str(has(lo, 'position_id', p), `${p}.position_id`), lines: parseLotLines(opt(lo, 'lines'), `${p}.lines`), lines_blank_reason: why(lo, 'lines', p) };
+      });
+    })(),
     bid:
       bid === null
         ? null

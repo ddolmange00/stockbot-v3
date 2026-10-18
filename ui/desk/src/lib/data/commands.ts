@@ -49,7 +49,7 @@ export const ORDER_VENUES = ['SHADOW', 'KIS_PAPER', 'TOSS'] as const;
  * 서버 `OFFERED` 에 있어 실거래(LIVE) 계좌 줄의 `commands` 에 서버 판정과 함께 온다. 나머지는 `OFFERED` 에 들어가기 전까지 보낼 수 없다 —
  * 계좌 줄의 `commands` 에 없고 그 까닭이 `commands_blank_reason` 이다.
  */
-export const ORDER_KINDS = ['NEW_ENTRY', 'ADD', 'REDUCE', 'EXIT', 'ORDER_MODIFY', 'ORDER_CANCEL', 'STOP_RAISE', 'TP_LINE', 'LIVE_ENABLE', 'LIVE_DISABLE'] as const;
+export const ORDER_KINDS = ['NEW_ENTRY', 'ADD', 'REDUCE', 'EXIT', 'ORDER_MODIFY', 'ORDER_CANCEL', 'STOP_RAISE', 'TP_LINE', 'LOT_LINES', 'LIVE_ENABLE', 'LIVE_DISABLE'] as const;
 export type OrderKind = (typeof ORDER_KINDS)[number];
 export const REASON_LOG_STATUSES = ['OK', 'MISSING', 'DEFECTS', 'UNREADABLE'] as const;
 
@@ -676,6 +676,23 @@ export interface OrderFields {
   pct_bp?: number;
   /** AMOUNT: 계좌 통화 금액, 10진 문자열(시장 가격 자릿수까지). */
   amount?: string;
+  /**
+   * 줄 기반 주문 창(T2 계약 10-19) — NEW_ENTRY · ADD: 매수 차수 1–5(엄격히 내려감, 1차는 바로, 2–5차는 그 가격 1 % 안에서 걸림 · 세션을
+   * 넘겨 남음). `limit_price` + `qty` 와 섞지 않는다(그 둘 = 한 차수).
+   */
+  legs?: LinePrice[];
+  /** NEW_ENTRY · LOT_LINES: 손절선 1–3(서로 다름, 수량 합 = 차수 합 · 로트 수량). LOT_LINES 는 바꿈(주당 올리기만). */
+  stop_lines?: LinePrice[];
+  /** NEW_ENTRY · LOT_LINES: 익절선 0–3(1차 위, 호가 단위, 수량 합 ≤ 합계). LOT_LINES 의 [] = 모두 지움. */
+  tp_lines?: LinePrice[];
+  /** NEW_ENTRY: 무효(종가) 가격(1차 아래 · 가장 낮은 손절 위), LOT_LINES: 가격 또는 `NONE`(지움). */
+  invalidation_line?: string;
+}
+
+/** 줄 하나 — 가격(시장 자릿수 10진) · 수량(정수 주). */
+export interface LinePrice {
+  price: string;
+  qty: string;
 }
 
 export interface OrderBody {

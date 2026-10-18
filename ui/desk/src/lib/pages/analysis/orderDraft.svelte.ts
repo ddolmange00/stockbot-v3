@@ -116,11 +116,12 @@ class OrderDraftStore {
   }
 
   /** 서버 줄로 매도 탭을 깐다 — 같은 열쇠면 사람이 고친 줄을 두고, 새 열쇠면 바꾼다. */
-  setBase(base: { key: string; tps: Line[]; stops: Line[]; inval: string | null }): void {
+  setBase(base: { key: string; tps: Line[]; stops: (Line & { floor?: string | null })[]; inval: string | null }): void {
     if (this.base?.key === base.key) return;
-    this.base = base;
+    this.base = { key: base.key, tps: base.tps, stops: base.stops.map((l) => ({ price: l.price, qty: l.qty })), inval: base.inval };
     this.tps = base.tps.map((l) => ({ ...l }));
-    this.stops = base.stops.map((l) => ({ ...l, floor: l.price }));
+    // 바닥 = 서버가 준 줄의 바닥(T2 계약 `floor`), 없으면 지금 가격(올리기만).
+    this.stops = base.stops.map((l) => ({ price: l.price, qty: l.qty, floor: l.floor ?? l.price }));
     this.sellInval = base.inval;
   }
 

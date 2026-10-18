@@ -17,6 +17,7 @@
     stepWhy = null,
     downOff = false,
     ondel = null,
+    note = null,
   }: {
     label: string;
     tone: 'buy' | 'stop' | 'tp' | 'inval' | 'plain';
@@ -31,6 +32,8 @@
     /** ▼ 만 꺼짐(보유 손절이 바닥에 닿음). */
     downOff?: boolean;
     ondel?: (() => void) | null;
+    /** 줄 밑 한 줄(서버 값 — 그 줄에서 나가면 손익). */
+    note?: string | null;
   } = $props();
 </script>
 
@@ -46,6 +49,7 @@
   </span>
   <button type="button" class="del" aria-label="{label} 지우기" disabled={!ondel} onclick={() => ondel?.()}>×</button>
 </div>
+{#if note}<p class="note tnum">{note}</p>{/if}
 
 <style>
   .row {
@@ -53,6 +57,13 @@
     grid-template-columns: 3.4em minmax(0, 1fr) 18px 70px 26px;
     gap: 5px;
     align-items: center;
+  }
+
+  .note {
+    margin: -3px 0 0;
+    padding-left: calc(3.4em + 5px);
+    font-size: var(--fs-12);
+    color: var(--ink3);
   }
 
   .lab {

@@ -41,6 +41,7 @@ import {
   type RowDefect,
 } from './guard';
 import { parseScoreCard, type ScoreCard } from './scoreCard';
+import { parseLotLines, type LotLines } from './lotLines';
 import { parseCandidateGradeOpt, parseCause, type CandidateGrade, type ReasonCause } from './candidateGrade';
 import {
   parseAccountValuation,
@@ -494,6 +495,9 @@ export interface PositionRow {
   /** §15 진입을 크기 잡은 플레이북 점수카드(P-03 만 — 로트의 진입 결정 트리) — 없으면 null + 서버 사유. */
   score_card: ScoreCard | null;
   score_card_blank_reason: string | null;
+  /** 로트의 줄(T2 계약 10-19 — 차수 · 손절 줄 · 익절 줄 · 무효 · 본절가 · 다 나가면). 그 전 서버는 null. */
+  lines: LotLines | null;
+  lines_blank_reason: string | null;
 }
 
 /** §15 존 기계의 띠 하나(af CONFLUENCE 사실 — id·세기는 사실이 실었을 때만). */
@@ -1191,6 +1195,8 @@ export function parsePositionRow(value: unknown, path: string): PositionRow {
     last_raise_blank_reason: strOrNull(opt(o, 'last_raise_blank_reason'), `${path}.last_raise_blank_reason`),
     score_card: parseScoreCard(opt(o, 'score_card'), `${path}.score_card`),
     score_card_blank_reason: strOrNull(opt(o, 'score_card_blank_reason'), `${path}.score_card_blank_reason`),
+    lines: parseLotLines(opt(o, 'lines'), `${path}.lines`),
+    lines_blank_reason: strOrNull(opt(o, 'lines_blank_reason'), `${path}.lines_blank_reason`),
   };
 }
 

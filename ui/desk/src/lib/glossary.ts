@@ -2563,6 +2563,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     ORDER_MODIFY: '주문 정정',
     STOP_RAISE: '손절 올림',
     TP_LINE: '익절선',
+    LOT_LINES: '줄 바꾸기(손절 · 익절 · 무효)',
   },
   /** 영수증 `phase` — 컨트롤 손잡이가 따라가는 서버 상태. */
   commandPhase: {
@@ -3783,9 +3784,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   sellSlotOrderKind: { TAKE_PROFIT: '익절 주문', TP2: 'TP2 익절 주문(이전 판이 남긴 것 — 지금은 TP2 에 닿아도 팔지 않음)', PERSON: '정민님 매도', SYSTEM_EXIT: '시스템 매도(손절 · 보호 · 줄이기 · 강한 저항대 익절)' },
   sellSlotVenueState: { WORKING: '걸려 있음', CANCELLING: '취소 중', UNRESOLVED: '확인 중' },
   sellSlotTpKind: { HUMAN_TP: '익절선', TP2: 'TP2 익절선(이전 판 서버)' },
-  sellSlotTpStatus: { RESTING: '주문 걸림', WATCHING: '지켜봄' },
+  sellSlotTpStatus: { RESTING: '주문 걸림', WATCHING: '지켜봄', WAITING: '지켜봄', NEAR_STOP: '손절 가까움 — 거둠', FILLED: '체결' },
   sellSlotBandBasis: { ENTRY_ATR: '진입 때 일봉 ATR 기준', TOUCH_FALLBACK: '닿을 때만(진입 ATR 없음)' },
-  sellSlotStopKind: { STRUCTURE: '구조 손절', TP1_HALF: 'TP1 절반 손절' },
+  sellSlotStopKind: { STRUCTURE: '구조 손절', TP1_HALF: 'TP1 절반 손절', LINE: '손절 줄' },
   sellSlotReason: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER) — DESK_TP_RESTS · _SLOT_TAKEN · _BID_UNKNOWN · _NEAR_STOP · _UNDER_BAND · _IN_BAND
   /** 기본 지정가의 호가 쪽(미리보기 `default_price.basis`). */
   orderQuoteBasis: { BEST_ASK: '매도 1호가', BEST_BID: '매수 1호가' },
