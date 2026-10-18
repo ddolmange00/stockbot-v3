@@ -661,7 +661,7 @@ use stock_strategy::registry::policy::{DiscoveryKind, DiscoveryRule};
 use stock_stream::facts::NormalizedFact;
 
 use super::derive::{
-    SESSION_ACTIVITY, SESSION_START_NS, SESSION_TURNOVER, SESSION_VOLUME, TICK_RVOL,
+    SESSION_ACTIVITY, SESSION_START_NS, SESSION_TURNOVER, SESSION_VOLUME, SETUPS, TICK_RVOL,
 };
 pub use super::forecast_inputs::ForecastContext;
 use super::forecast_inputs::indicator_rsi;
@@ -3420,6 +3420,12 @@ pub struct ManageMemory {
     /// empty, so every sidecar written before it reads and writes as it did.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     adverse_reduced: Vec<String>,
+    /// FLOW-1018 §1-8: the judged session (`setups_as_of`, `YYYYMMDD`) of the instrument's
+    /// `STRUCTURE.SETUPS` whose signals were last recorded ([`observe_held_setups`]) — once per
+    /// judged day. Absent until the first, so every sidecar written before it reads and writes as
+    /// it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held_setups_noted: Option<i64>,
     /// CODEMAP A11 (정민님 "모르는 값 금지·원인 명시"): each judgement the M1 lane could not feed —
     /// `<judgement>:M1_LANE_EMPTY` ([`UNJUDGED_M1_LANE_EMPTY`]: the zone retest, the breakout bar,
     /// PB-MOM's M3 trail and day low) — with the instant it was first noticed; cleared when the
@@ -6891,6 +6897,125 @@ fn note_guard_covers(work: &mut Work<'_>, lot: &mut ManagedLot) {
     });
 }
 
+/// One pair a held lot's instrument's judged `STRUCTURE.SETUPS` names (FLOW-1018 §1-8): its fact
+/// id, its entry `E` and invalidation `X` on the close's scale, and whether it fired.
+struct HeldSetup {
+    id: String,
+    setup: &'static str,
+    entry: Price,
+    invalidation: Price,
+    fired: bool,
+}
+
+/// The pairs the view's actionable, judged `STRUCTURE.SETUPS` fact names with all their keys
+/// (the feature layer's `setup_pair_live` reading: positive lines, `X` under `E`, `bucket_ready`
+/// and `proximity_ok` set — the fact names candidate-shaped pairs only), and its judged session
+/// (`setups_as_of`); `None` when the fact is absent, not actionable, not judged or a pair breaks
+/// the shape.
+fn held_setups(view: &TruthView, scale: u8) -> Option<(i64, Vec<HeldSetup>)> {
+    use stock_data::screen::setups::{SETUP_TIMINGS, fact_id};
+    let fact = view.facts.get(&CapabilityId(SETUPS.to_owned()))?;
+    if !actionable(fact.quality) || fact.flags.get("setups_judged") != Some(&true) {
+        return None;
+    }
+    let as_of = fact.values.get("setups_as_of")?.raw();
+    let mut named = Vec::new();
+    for (setup, timing) in SETUP_TIMINGS {
+        let id = fact_id(setup, timing);
+        let line = |field: &str| {
+            fact.values
+                .get(&format!("{id}__{field}"))
+                .and_then(|value| value.normalize_to(scale).ok())
+        };
+        let flag = |field: &str| fact.flags.get(&format!("{id}__{field}")).copied();
+        let (entry, invalidation) = (line("entry"), line("invalidation"));
+        let (fired, ready, near) = (flag("fired"), flag("bucket_ready"), flag("proximity_ok"));
+        if entry.is_none() && invalidation.is_none() && fired.is_none() {
+            continue;
+        }
+        let (Some(entry), Some(invalidation), Some(fired), Some(true), Some(true)) =
+            (entry, invalidation, fired, ready, near)
+        else {
+            return None;
+        };
+        if invalidation.raw() <= 0 || invalidation.raw() >= entry.raw() {
+            return None;
+        }
+        named.push(HeldSetup {
+            id,
+            setup,
+            entry,
+            invalidation,
+            fired,
+        });
+    }
+    Some((as_of, named))
+}
+
+/// The support family of a held lot's setup signal (FLOW-1018 §1-8): the C* pullbacks and the D*
+/// supports — a reaction there is a protected zone candidate, never a buy.
+fn support_family(setup: &str) -> bool {
+    setup.starts_with('C') || setup.starts_with('D')
+}
+
+/// FLOW-1018 §1-8: on an actionable bar of a held lot, the signals its instrument's judged
+/// `STRUCTURE.SETUPS` names — recorded once per judged session (`PM_SETUP_SIGNAL_HELD`, each pair
+/// with its lines and whether it fired), for the desk: the entry they would have been stays
+/// refused (`INSTRUMENT_HELD`); a breakout one may ask an add (pm `b5_held_brk`, the feature
+/// layer's `held_brk_setup_fired`), a support one is a protected zone candidate
+/// ([`observe_protected_zone`]), F4 the absorption add's.
+fn observe_held_setups(work: &mut Work<'_>, lot: &mut ManagedLot, view: &TruthView) {
+    let Some((as_of, named)) = held_setups(view, lot.state.avg_price().scale()) else {
+        return;
+    };
+    if lot.memory.held_setups_noted == Some(as_of) {
+        return;
+    }
+    lot.memory.held_setups_noted = Some(as_of);
+    if named.is_empty() {
+        return;
+    }
+    let pairs: Vec<String> = named
+        .iter()
+        .map(|pair| {
+            format!(
+                "{} E={} X={}{}",
+                pair.id,
+                pair.entry.raw(),
+                pair.invalidation.raw(),
+                if pair.fired { " fired" } else { "" }
+            )
+        })
+        .collect();
+    work.output(ManageOutput::Recorded {
+        position_id: lot.position_id.clone(),
+        cause: Cause::Lattice,
+        code: "PM_SETUP_SIGNAL_HELD".to_owned(),
+        detail: Some(format!("setups_as_of {as_of}: {}", pairs.join("; "))),
+        intent_id: None,
+    });
+}
+
+/// FLOW-1018 §1-8: a held lot's support signal as its protected zone candidate — the
+/// support-family pair (C* · D*) of the view's judged `STRUCTURE.SETUPS` with the highest `X`
+/// over `over` whose floor the close is not under: the zone `[X, E]`.
+fn held_support_band(
+    view: &TruthView,
+    over: i64,
+    close: Price,
+    buffer_bps: i64,
+) -> Option<(Price, Price, &'static str)> {
+    let (_, named) = held_setups(view, close.scale())?;
+    named
+        .iter()
+        .filter(|pair| support_family(pair.setup))
+        .filter(|pair| {
+            pair.invalidation.raw() > over && !under_floor(close, pair.invalidation, buffer_bps)
+        })
+        .max_by_key(|pair| pair.invalidation.raw())
+        .map(|pair| (pair.invalidation, pair.entry, "HELD_SUPPORT_SETUP"))
+}
+
 /// The capability of the zone machine's band (af's confluence of structure levels).
 const STRUCTURE_CONFLUENCE: &str = "STRUCTURE.CONFLUENCE";
 
@@ -7088,8 +7213,10 @@ pub(super) fn observe_protected_zone(
         .then(|| breakout_band(lot, daily_atr, scale))
         .flatten()
         .filter(|(lo, _, _)| !under_floor(close, *lo, buffer_bps));
-    let found =
-        first_breakout.or_else(|| support_band_over(view, (first, now), over, close, buffer_bps));
+    // FLOW-1018 §1-8: a held support setup's [X, E] when no confluence band is there.
+    let found = first_breakout
+        .or_else(|| support_band_over(view, (first, now), over, close, buffer_bps))
+        .or_else(|| held_support_band(view, over, close, buffer_bps));
     if let Some((lo, hi, source)) = found {
         lot.memory.protected_zone = Some(ProtectedZone {
             lo,
@@ -8883,6 +9010,7 @@ fn open_lot(
         protected_zone: None,
         tp: None,
         adverse_reduced: Vec::new(),
+        held_setups_noted: None,
         // A lot opened in the judgment layer's shape has no older document (design §12-1 C).
         legacy: None,
         sidecar_contained: false,
@@ -13258,6 +13386,82 @@ fn withdrawable(lot: &ManagedLot) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FLOW-1018 §1-8: a held lot's setup signals from the view's judged `STRUCTURE.SETUPS` — the
+    /// pairs named with their lines and whether they fired; a support pair (C* · D*) over the
+    /// average is the protected zone candidate `[X, E]`, the highest `X`, a breakout pair never;
+    /// an unjudged fact names nothing.
+    #[test]
+    fn a_held_support_setup_is_the_protected_zone_candidate() {
+        let px = |raw: i64| Price::new(raw, 0).expect("price");
+        let mut values = BTreeMap::from([("setups_as_of".to_owned(), px(20_261_016))]);
+        let mut flags = BTreeMap::from([("setups_judged".to_owned(), true)]);
+        for (id, entry, invalidation, fired) in [
+            ("a2_box_breakout_t2", 1_600, 1_545, true),
+            ("c4_support_zone_t4", 1_560, 1_530, false),
+            ("d1_box_bottom_t4", 1_550, 1_510, false),
+        ] {
+            values.insert(format!("{id}__entry"), px(entry));
+            values.insert(format!("{id}__invalidation"), px(invalidation));
+            values.insert(format!("{id}__detected_at_ns"), px(1_000));
+            flags.insert(format!("{id}__fired"), fired);
+            flags.insert(format!("{id}__bucket_ready"), true);
+            flags.insert(format!("{id}__proximity_ok"), true);
+        }
+        let fact = NormalizedFact {
+            provider: stock_provider::orchestrator::registry::ProviderId::new("LEVEL_MAP")
+                .expect("provider"),
+            route: "kr-setups".to_owned(),
+            instrument: "000001".to_owned(),
+            market: MarketId::Kr,
+            occurred_at_ns: 1_000,
+            available_at_ns: 1_000,
+            ingested_at_ns: 1_000,
+            revision: 0,
+            quality: Quality::Healthy,
+            values,
+            codes: BTreeMap::new(),
+            flags,
+        };
+        let view = |fact: NormalizedFact| TruthView {
+            market: MarketId::Kr,
+            instrument: "000001".to_owned(),
+            delivery_seq: 1,
+            decision_at_ns: 2_000,
+            session: None,
+            calendar_revision: "c".to_owned(),
+            session_revision: "s".to_owned(),
+            semantic_config_hash: "h".to_owned(),
+            clock_healthy: true,
+            capabilities: BTreeMap::new(),
+            facts: BTreeMap::from([(CapabilityId(SETUPS.to_owned()), fact)]),
+            tape: None,
+        };
+        let judged = view(fact.clone());
+        let (as_of, named) = held_setups(&judged, 0).expect("a judged fact");
+        assert_eq!(as_of, 20_261_016);
+        assert_eq!(
+            named
+                .iter()
+                .map(|pair| (pair.id.as_str(), pair.fired))
+                .collect::<Vec<_>>(),
+            [
+                ("a2_box_breakout_t2", true),
+                ("c4_support_zone_t4", false),
+                ("d1_box_bottom_t4", false)
+            ]
+        );
+        let band = |over: i64| {
+            held_support_band(&judged, over, px(1_570), 0).map(|(lo, hi, _)| (lo.raw(), hi.raw()))
+        };
+        // Over the 1,500 average: C4's X 1,530 is the highest support X; A2's 1,545 is a
+        // breakout's, never a zone.
+        assert_eq!(band(1_500), Some((1_530, 1_560)));
+        assert_eq!(band(1_530), None);
+        let mut unjudged = fact;
+        unjudged.flags.insert("setups_judged".to_owned(), false);
+        assert!(held_setups(&view(unjudged), 0).is_none());
+    }
 
     /// `daily_higher_low` (STR-28): lows of `[L]` with two bars each side,
     /// counting from `from`; the first confirmed low after it, then only a

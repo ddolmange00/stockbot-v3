@@ -16,76 +16,78 @@ use stock_judge::{
 };
 use stock_strategy::eval::{Column, ColumnInput};
 
-/// | atom | 0 V4 | 1 V4 | 2 V4 | 3 PULL | 4 V4 (no ⑥.5) | 5 PULL | 6 PULL | 7 PULL | 8 PULL |
-/// |---|---|---|---|---|---|---|---|---|---|
-/// | playbook_lot | F | F | F | T | F | T | T | T | T |
-/// | reverse_signal_fires | T | F | F | F | F | F | F | F | F |
-/// | structure_raise_ready | T | T | F | F | F | F | F | F | F |
-/// | breakeven_raise_ready | F | T | F | F | F | F | F | F | F |
-/// | pyramid_enabled | T | T | T | T | F | F | F | F | T |
-/// | sleeve_swing | T | T | T | T | T | T | T | T | T |
-/// | adds_lt_max | T | T | T | T | T | T | T | T | T |
-/// | stop_ge_avg | T | T | F | T | T | F | F | F | T |
-/// | new_high_close_and_mark | T | T | T | T | T | T | T | T | T |
-/// | overheat_known | T | T | T | T | T | T | T | T | T |
-/// | add_qty_ge_1 | T | T | T | T | T | T | T | T | T |
-/// | projected_stop_lt_mark | T | T | T | T | T | T | T | T | T |
-/// | pb_risk_defined | F | F | F | T | F | T | T | T | T |
-/// | protected_zone_frozen | F | F | F | T | F | T | T | F | F |
-/// | m5_reclaim_protected | F | F | F | T | F | T | F | F | F |
-/// | zone_raise_gt_stop | F | F | F | T | F | T | T | F | F |
-/// | zone_raise_ge_true_be | F | F | F | T | F | F | F | F | F |
-/// | m5_reclaim_protected_failed | F | F | F | F | F | F | T | F | F |
-/// | pb_add_pullback_high_break | F | F | F | T | F | F | F | F | T |
-/// | pullback_high_broken | — | — | — | T | — | — | — | — | T |
-/// | adds_lt_pb_max | F | F | F | T | F | F | F | F | T |
-/// | tp1_guard_or_waived | F | F | F | T | F | F | F | T | F |
-/// | pullback_since_last_add_or_tp1 | F | F | F | T | F | F | F | F | T |
-/// | price_clear_of_upper_limit | F | F | F | T | F | F | F | F | T |
-/// | room_over_stop | F | F | F | T | F | F | F | F | T |
-/// | add_keeps_average_under_stop | F | F | F | T | F | F | F | F | T |
-/// | wide_up_bars_3 | F | F | F | F | F | F | F | F | F |
-/// | d1_close / overheat_line | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 | 120 / 110 | 100 / 110 |
-/// | trigger_close / protected_zone_hi | — | — | — | 105 / 102 | — | 103 / 101 | — / 101 | — | — |
-/// | tick_rvol / rvol_min | — | — | — | 2 / 1 | — | — | — | — | 2 / 1 |
+/// | atom | 0 V4 | 1 V4 | 2 V4 | 3 PULL | 4 V4 (no ⑥.5) | 5 PULL | 6 PULL | 7 PULL | 8 PULL | 9 PULL | 10 PULL |
+/// |---|---|---|---|---|---|---|---|---|---|---|---|
+/// | playbook_lot | F | F | F | T | F | T | T | T | T | T | T |
+/// | reverse_signal_fires | T | F | F | F | F | F | F | F | F | F | F |
+/// | structure_raise_ready | T | T | F | F | F | F | F | F | F | F | F |
+/// | breakeven_raise_ready | F | T | F | F | F | F | F | F | F | F | F |
+/// | pyramid_enabled | T | T | T | T | F | F | F | F | T | T | T |
+/// | sleeve_swing | T | T | T | T | T | T | T | T | T | T | T |
+/// | adds_lt_max | T | T | T | T | T | T | T | T | T | T | T |
+/// | stop_ge_avg | T | T | F | T | T | F | F | F | T | T | T |
+/// | new_high_close_and_mark | T | T | T | T | T | T | T | T | T | T | T |
+/// | overheat_known | T | T | T | T | T | T | T | T | T | T | T |
+/// | add_qty_ge_1 | T | T | T | T | T | T | T | T | T | T | T |
+/// | projected_stop_lt_mark | T | T | T | T | T | T | T | T | T | T | T |
+/// | pb_risk_defined | F | F | F | T | F | T | T | T | T | T | T |
+/// | protected_zone_frozen | F | F | F | T | F | T | T | F | F | F | F |
+/// | m5_reclaim_protected | F | F | F | T | F | T | F | F | F | F | F |
+/// | zone_raise_gt_stop | F | F | F | T | F | T | T | F | F | F | F |
+/// | zone_raise_ge_true_be | F | F | F | T | F | F | F | F | F | F | F |
+/// | m5_reclaim_protected_failed | F | F | F | F | F | F | T | F | F | F | F |
+/// | pb_add_pullback_high_break | F | F | F | T | F | F | F | F | T | F | F |
+/// | pullback_high_broken | — | — | — | T | — | — | — | — | T | — | — |
+/// | adds_lt_pb_max | F | F | F | T | F | F | F | F | T | T | T |
+/// | tp1_guard_or_waived | F | F | F | T | F | F | F | T | F | T | F |
+/// | pullback_since_last_add_or_tp1 | F | F | F | T | F | F | F | F | T | T | T |
+/// | price_clear_of_upper_limit | F | F | F | T | F | F | F | F | T | T | T |
+/// | room_over_stop | F | F | F | T | F | F | F | F | T | T | T |
+/// | add_keeps_average_under_stop | F | F | F | T | F | F | F | F | T | T | T |
+/// | wide_up_bars_3 | F | F | F | F | F | F | F | F | F | F | F |
+/// | held_brk_setup_fired | F | F | F | F | F | F | F | F | F | T | T |
+/// | d1_close / overheat_line | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 | 120 / 110 | 100 / 110 | 100 / 110 | 100 / 110 |
+/// | trigger_close / protected_zone_hi | — | — | — | 105 / 102 | — | 103 / 101 | — / 101 | — | — | — | — |
+/// | tick_rvol / rvol_min | — | — | — | 2 / 1 | — | — | — | — | 2 / 1 | — | — |
 fn tick() -> (Vec<Subject<Pm>>, MatrixInput) {
-    let subjects = (0..9)
+    let subjects = (0..11)
         .map(|_| Subject {
             state: PmState::Live,
             event: Some("bar".to_owned()),
         })
         .collect();
-    let all = "TTTTTTTTT";
+    let all = "TTTTTTTTTTT";
     let columns = ColumnInput::new(
-        9,
+        11,
         [
-            ("playbook_lot", pattern("FFFTFTTTT")),
-            ("reverse_signal_fires", pattern("TFFFFFFFF")),
-            ("structure_raise_ready", pattern("TTFFFFFFF")),
-            ("breakeven_raise_ready", pattern("FTFFFFFFF")),
-            ("pyramid_enabled", pattern("TTTTFFFFT")),
+            ("playbook_lot", pattern("FFFTFTTTTTT")),
+            ("reverse_signal_fires", pattern("TFFFFFFFFFF")),
+            ("structure_raise_ready", pattern("TTFFFFFFFFF")),
+            ("breakeven_raise_ready", pattern("FTFFFFFFFFF")),
+            ("pyramid_enabled", pattern("TTTTFFFFTTT")),
             ("sleeve_swing", pattern(all)),
             ("adds_lt_max", pattern(all)),
-            ("stop_ge_avg", pattern("TTFTTFFFT")),
+            ("stop_ge_avg", pattern("TTFTTFFFTTT")),
             ("new_high_close_and_mark", pattern(all)),
             ("overheat_known", pattern(all)),
             ("add_qty_ge_1", pattern(all)),
             ("projected_stop_lt_mark", pattern(all)),
-            ("pb_risk_defined", pattern("FFFTFTTTT")),
-            ("protected_zone_frozen", pattern("FFFTFTTFF")),
-            ("m5_reclaim_protected", pattern("FFFTFTFFF")),
-            ("zone_raise_gt_stop", pattern("FFFTFTTFF")),
-            ("zone_raise_ge_true_be", pattern("FFFTFFFFF")),
-            ("m5_reclaim_protected_failed", pattern("FFFFFFTFF")),
-            ("pb_add_pullback_high_break", pattern("FFFTFFFFT")),
-            ("pullback_high_broken", pattern("---T----T")),
-            ("adds_lt_pb_max", pattern("FFFTFFFFT")),
-            ("tp1_guard_or_waived", pattern("FFFTFFFTF")),
-            ("pullback_since_last_add_or_tp1", pattern("FFFTFFFFT")),
-            ("price_clear_of_upper_limit", pattern("FFFTFFFFT")),
-            ("room_over_stop", pattern("FFFTFFFFT")),
-            ("add_keeps_average_under_stop", pattern("FFFTFFFFT")),
-            ("wide_up_bars_3", pattern("FFFFFFFFF")),
+            ("pb_risk_defined", pattern("FFFTFTTTTTT")),
+            ("protected_zone_frozen", pattern("FFFTFTTFFFF")),
+            ("m5_reclaim_protected", pattern("FFFTFTFFFFF")),
+            ("zone_raise_gt_stop", pattern("FFFTFTTFFFF")),
+            ("zone_raise_ge_true_be", pattern("FFFTFFFFFFF")),
+            ("m5_reclaim_protected_failed", pattern("FFFFFFTFFFF")),
+            ("pb_add_pullback_high_break", pattern("FFFTFFFFTFF")),
+            ("pullback_high_broken", pattern("---T----T--")),
+            ("adds_lt_pb_max", pattern("FFFTFFFFTTT")),
+            ("tp1_guard_or_waived", pattern("FFFTFFFTFTF")),
+            ("pullback_since_last_add_or_tp1", pattern("FFFTFFFFTTT")),
+            ("price_clear_of_upper_limit", pattern("FFFTFFFFTTT")),
+            ("room_over_stop", pattern("FFFTFFFFTTT")),
+            ("add_keeps_average_under_stop", pattern("FFFTFFFFTTT")),
+            ("wide_up_bars_3", pattern("FFFFFFFFFFF")),
+            ("held_brk_setup_fired", pattern("FFFFFFFFFTT")),
             (
                 "d1_close",
                 Column::Number(vec![
@@ -98,9 +100,11 @@ fn tick() -> (Vec<Subject<Pm>>, MatrixInput) {
                     num(100),
                     num(120),
                     num(100),
+                    num(100),
+                    num(100),
                 ]),
             ),
-            ("overheat_line", Column::Number(vec![num(110); 9])),
+            ("overheat_line", Column::Number(vec![num(110); 11])),
             (
                 "trigger_close",
                 Column::Number(vec![
@@ -110,6 +114,8 @@ fn tick() -> (Vec<Subject<Pm>>, MatrixInput) {
                     num(105),
                     None,
                     num(103),
+                    None,
+                    None,
                     None,
                     None,
                     None,
@@ -127,6 +133,8 @@ fn tick() -> (Vec<Subject<Pm>>, MatrixInput) {
                     num(101),
                     None,
                     None,
+                    None,
+                    None,
                 ]),
             ),
             (
@@ -141,9 +149,11 @@ fn tick() -> (Vec<Subject<Pm>>, MatrixInput) {
                     None,
                     None,
                     num(2),
+                    None,
+                    None,
                 ]),
             ),
-            ("rvol_min", Column::Number(vec![num(1); 9])),
+            ("rvol_min", Column::Number(vec![num(1); 11])),
         ],
     )
     .expect("columns");
@@ -210,6 +220,18 @@ fn the_pm_table_follows_the_traced_subjects() {
     assert_eq!(
         out[8].refusals,
         [("b5_pull".to_owned(), "pyramid_before_tp1".to_owned())]
+    );
+    // 9: a PM-PULL lot whose own breakout signal fired (its instrument's STRUCTURE.SETUPS, FLOW-1018
+    // §1-8) past TP1 with the pyramid guard held: the held breakout add - the pullback-high add's
+    // trigger did not fire.
+    assert_eq!(independent_rows(&out[9]), ["b5_held_brk"]);
+    assert!(out[9].refusals.is_empty());
+    // 10: the same signal before TP1: refused, the guard's code named - the signal never buys
+    // around the guard.
+    assert!(independent_rows(&out[10]).is_empty());
+    assert_eq!(
+        out[10].refusals,
+        [("b5_held_brk".to_owned(), "pyramid_before_tp1".to_owned())]
     );
 }
 

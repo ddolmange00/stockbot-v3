@@ -991,6 +991,8 @@ impl FeatureSubject for LotCtx<'_> {
             anchors: SubjectAnchors {
                 first_fill_ns: lot.memory.first_fill_ns,
                 entry_date: lot.memory.entry_date,
+                // FLOW-1018 §1-8: a breakout signal counts with its X over the stop.
+                stop: lot.state.stop(),
                 avg_price: Some(lot.state.avg_price()),
                 x: lot.memory.entry_structure_lo,
                 h: lot.state.initial_stop(),
