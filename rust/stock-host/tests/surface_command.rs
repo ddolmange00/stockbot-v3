@@ -2144,13 +2144,35 @@ async fn a_persons_entry_and_add_are_risk_increases_on_their_order_account() {
         &add(
             "desk-ent-00000005",
             1,
-            json!({"order_type": "MARKET", "qty": "3", "tif": "DAY", "stop_line": "68000"}),
+            json!({"order_type": "LIMIT", "qty": "3", "limit_price": "72000", "tif": "DAY",
+                   "stop_line": "68000"}),
         ),
     )
     .await;
     assert_eq!(
         (add_stop.status, add_stop.code().as_str()),
         (422, "DESK_ORDER_FIELD_INVALID")
+    );
+    // T2.6: limit orders only — a market entry is refused by its own code.
+    let mut market = entry_payload();
+    market["order_type"] = json!("MARKET");
+    market.as_object_mut().unwrap().remove("limit_price");
+    let market = post(addr, &token, &entry("desk-ent-00000007", revision, market)).await;
+    assert_eq!(
+        (market.status, market.code().as_str()),
+        (422, "DESK_ORDER_MARKET_REMOVED")
+    );
+    // A share of the cash is sized by the door at acceptance; a fee schedule it cannot read
+    // (this server serves no deployment config) leaves the cash net of the fee unknown, so it
+    // is refused with that cause — never sent as a guessed quantity.
+    let mut share = entry_payload();
+    share.as_object_mut().unwrap().remove("qty");
+    share["qty_basis"] = json!("CASH_PCT");
+    share["pct_bp"] = json!(5000);
+    let not_sized = post(addr, &token, &entry("desk-ent-00000008", revision, share)).await;
+    assert_eq!(
+        (not_sized.status, not_sized.code().as_str()),
+        (409, "CASH_UNKNOWN")
     );
     assert_eq!(fx.door.calls.load(Ordering::SeqCst), 0, "nothing sent yet");
     let sent = post(
@@ -2231,6 +2253,44 @@ async fn a_persons_reduce_and_exit_pass_a_kill_a_moved_revision_and_the_health()
         (no_qty.status, no_qty.code().as_str()),
         (422, "DESK_ORDER_FIELD_MISSING")
     );
+    // T2.6: a person's sale is a limit order too — no fields (the old marketable default,
+    // now the break-glass console's only) and MARKET are refused at the door.
+    let no_type = post(addr, &token, &sell("desk-sel-00000006", "EXIT", None)).await;
+    assert_eq!(
+        (no_type.status, no_type.code().as_str()),
+        (422, "DESK_ORDER_FIELD_MISSING")
+    );
+    let market = post(
+        addr,
+        &token,
+        &sell(
+            "desk-sel-00000007",
+            "EXIT",
+            Some(json!({"order_type": "MARKET"})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        (market.status, market.code().as_str()),
+        (422, "DESK_ORDER_MARKET_REMOVED")
+    );
+    // A share of the lot's sellable shares is sized on the runtime's book at acceptance; a
+    // lot the book does not hold is refused with that cause, never sold as zero.
+    let share = post(
+        addr,
+        &token,
+        &sell(
+            "desk-sel-00000008",
+            "REDUCE",
+            Some(json!({"order_type": "LIMIT", "limit_price": "70000",
+                        "qty_basis": "CASH_PCT", "pct_bp": 5000})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        (share.status, share.code().as_str()),
+        (409, "SELLABLE_UNKNOWN")
+    );
     let exit_qty = post(
         addr,
         &token,
@@ -2247,8 +2307,16 @@ async fn a_persons_reduce_and_exit_pass_a_kill_a_moved_revision_and_the_health()
         "nothing sent yet"
     );
     for (id, kind, payload) in [
-        ("desk-sel-00000004", "REDUCE", Some(json!({"qty": "3"}))),
-        ("desk-sel-00000005", "EXIT", None),
+        (
+            "desk-sel-00000004",
+            "REDUCE",
+            Some(json!({"qty": "3", "order_type": "LIMIT", "limit_price": "70000"})),
+        ),
+        (
+            "desk-sel-00000005",
+            "EXIT",
+            Some(json!({"order_type": "LIMIT", "limit_price": "69900", "tif": "DAY"})),
+        ),
     ] {
         let sent = post(addr, &token, &sell(id, kind, payload)).await;
         assert_eq!(

@@ -98,10 +98,12 @@ use stock_surface::{
     RiskReducing,
 };
 
+use super::analysis::order_preview::sizing::{self, Basis};
+use super::analysis::order_preview::{DESK_ORDER_MARKET_REMOVED, basis_of, capacity};
 use super::blank;
 use super::command_handoff::HandoffReader;
 use super::envelope::{Effort, Published, SourceFile};
-use super::materializer::now_us;
+use super::materializer::{Store, now_us};
 use super::runtime::read::{self, ControlView, HealthDocs};
 use super::runtime::runner_facts;
 use super::server::{AppState, json_error, respond};
@@ -1912,6 +1914,49 @@ struct Asked {
     account: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     asked_at: Option<String>,
+    /// The whole shares the door computed for a percentage or an amount (T2.6) and on what, as
+    /// it handed them on — written by the door, never sent ([`SizedLine`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sized: Option<SizedLine>,
+}
+
+/// A person's quantity the door computed at acceptance (T2.6, owner decision 2026-10-18 #8):
+/// the shares handed on as the ledger's `qty`, the basis they were asked on, and the capacity
+/// and price at that instant — `analysis::order_preview::{capacity, sizing}`, the preview's
+/// own functions. Rounded down to whole shares.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SizedLine {
+    /// Whole shares.
+    qty: String,
+    /// `AMOUNT` · `CASH_PCT`.
+    basis: String,
+    /// `CASH_PCT`: the share asked, basis points.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pct_bp: Option<u32>,
+    /// `AMOUNT`: the amount asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    amount: Option<String>,
+    /// The limit the quantity was sized at.
+    price: String,
+    /// The capacity at that instant: `{amount, unit, source, as_of}`.
+    capacity: SizedCapacity,
+    /// `BUY`: the shares' notional and the fee of one fill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cash_needed: Option<String>,
+    /// When the door sized it, RFC 3339.
+    sized_at: String,
+}
+
+/// [`SizedLine::capacity`] (`sizing::Capacity` as the line keeps it).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SizedCapacity {
+    amount: String,
+    unit: String,
+    source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    as_of: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1922,7 +1967,7 @@ struct Target {
 }
 
 impl Asked {
-    /// Same request, ignoring when it was asked.
+    /// Same request, ignoring when it was asked and what the door sized for it.
     fn same(&self, other: &Asked) -> bool {
         self.command_id == other.command_id
             && self.kind == other.kind
@@ -1956,9 +2001,9 @@ fn target_kind_of(kind: &str) -> EntityKind {
 
 /// An order command's fields as the desk sends them: decimal strings and plain
 /// words, never `Fixed` raw and scale — the door builds the ledger's
-/// [`HumanPayload`] at the market's scales ([`order_payload`]), so the page
+/// [`HumanPayload`] at the market's scales ([`order_entries`], [`payload_of`]), so the page
 /// picks no scale and computes nothing. Every field is optional here; which
-/// ones a kind takes and needs is [`order_payload`]'s.
+/// ones a kind takes and needs is [`order_entries`]'s.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OrderAsk {
@@ -1969,10 +2014,11 @@ struct OrderAsk {
     /// NEW_ENTRY: `BUY` (a sale is REDUCE or EXIT on a position).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     side: Option<String>,
-    /// `MARKET` or `LIMIT`.
+    /// `LIMIT` — a person's order is a limit order (T2.6, owner decision 2026-10-18 #8);
+    /// `MARKET` is refused ([`DESK_ORDER_MARKET_REMOVED`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     order_type: Option<String>,
-    /// Whole shares, a decimal string.
+    /// Whole shares, a decimal string — absent when `qty_basis` has the door size them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     qty: Option<String>,
     /// The limit price, a decimal string (LIMIT only).
@@ -2006,6 +2052,20 @@ struct OrderAsk {
     /// retires the line (de ad3a37ca5 — the line is watched, nothing rests).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tp: Option<String>,
+    /// NEW_ENTRY · ADD · REDUCE: how the quantity is asked (T2.6, DESK-1018 §4.1 C1) —
+    /// `SHARES` (or absent: `qty`), `AMOUNT` (`amount`), `CASH_PCT` (`pct_bp`). For the last two
+    /// the door computes the whole shares at acceptance from the account's capacity at that
+    /// instant (a `BUY`'s orderable cash with the fee inside, a `REDUCE`'s sellable shares of the
+    /// lot), rounded down, and hands them on as `qty`; the page never computes a quantity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    qty_basis: Option<String>,
+    /// `CASH_PCT`: the share of the capacity, basis points 1–10 000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pct_bp: Option<u32>,
+    /// `AMOUNT`: the amount in the account's currency, a decimal string at most the market's
+    /// price places.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    amount: Option<String>,
 }
 
 /// The playbooks a human entry may name (§9-3): the pullback and the breakout
@@ -2031,6 +2091,9 @@ impl OrderAsk {
             ("playbook", self.playbook.is_some()),
             ("stop", self.stop.is_some()),
             ("tp", self.tp.is_some()),
+            ("qty_basis", self.qty_basis.is_some()),
+            ("pct_bp", self.pct_bp.is_some()),
+            ("amount", self.amount.is_some()),
         ]
         .into_iter()
         .filter_map(|(key, here)| here.then_some(key))
@@ -2042,7 +2105,7 @@ impl OrderAsk {
 /// 2026-10-14) — a fractional quantity is refused, never rounded.
 const QTY_SCALE: u8 = 0;
 
-/// The fields each kind takes ([`order_payload`]); a kind not named takes none.
+/// The fields each kind takes ([`order_entries`]); a kind not named takes none.
 fn order_fields(kind: &str) -> &'static [&'static str] {
     match kind {
         "NEW_ENTRY" => &[
@@ -2056,6 +2119,9 @@ fn order_fields(kind: &str) -> &'static [&'static str] {
             "tp_line",
             "confirm_high_value",
             "playbook",
+            "qty_basis",
+            "pct_bp",
+            "amount",
         ],
         "ADD" => &[
             "order_type",
@@ -2063,6 +2129,9 @@ fn order_fields(kind: &str) -> &'static [&'static str] {
             "limit_price",
             "tif",
             "confirm_high_value",
+            "qty_basis",
+            "pct_bp",
+            "amount",
         ],
         "REDUCE" => &[
             "qty",
@@ -2070,6 +2139,9 @@ fn order_fields(kind: &str) -> &'static [&'static str] {
             "limit_price",
             "tif",
             "confirm_high_value",
+            "qty_basis",
+            "pct_bp",
+            "amount",
         ],
         "EXIT" => &["order_type", "limit_price", "tif", "confirm_high_value"],
         // A correction's own amount confirmation (lead 10-15): the person confirmed the original
@@ -2097,6 +2169,9 @@ fn field_label(key: &str) -> &'static str {
         "playbook" => "플레이북",
         "stop" => "새 손절가",
         "tp" => "익절선",
+        "qty_basis" => "수량 기준",
+        "pct_bp" => "비율",
+        "amount" => "금액",
         _ => "주문 칸",
     }
 }
@@ -2131,25 +2206,60 @@ fn order_amount(key: &str, text: &str, scale: u8) -> Result<Fixed, Refused> {
     Fixed::new(raw, scale).map_err(|_| bad())
 }
 
-/// The ledger payload of `kind` on `market` from the desk's order fields, and
-/// the door's own rules (§9-6): a kind takes only its fields; NEW_ENTRY names
-/// its instrument, `BUY`, type, quantity, time in force and **stop line**; a
-/// limit price exactly when the type is LIMIT; OPG on KR only; CLS on US limit
-/// orders only; amounts positive at the market's scales. What the runtime and
-/// the preflight judge — tick, price band, fee, buying power, sellable
-/// quantity, the venue — stays theirs; this only refuses what no venue could
-/// read.
+/// The ledger payload of `kind` on `market` from the desk's order fields ([`order_entries`])
+/// with no quantity for the door to size — the tests' and every non-sized order's.
+#[cfg(test)]
 fn order_payload(
     kind: &str,
     market: &str,
     ask: Option<&OrderAsk>,
 ) -> Result<HumanPayload, Refused> {
+    let (entries, basis) = order_entries(kind, market, ask)?;
+    if basis.is_some() {
+        return Err(unprocessable(
+            "DESK_ORDER_FIELD_MISSING",
+            "수량 기준이 금액 · 비율이면 수량은 받을 때 서버가 정함",
+        ));
+    }
+    payload_of(entries, None)
+}
+
+/// The ledger payload of the checked `entries`, with the door's sized whole shares as `qty`.
+fn payload_of(
+    mut entries: BTreeMap<String, PayloadValue>,
+    sized: Option<&SizedLine>,
+) -> Result<HumanPayload, Refused> {
+    if let Some(sized) = sized {
+        let qty = sized
+            .qty
+            .parse::<i64>()
+            .ok()
+            .and_then(|qty| Fixed::new(qty, QTY_SCALE).ok())
+            .ok_or_else(|| unprocessable("INVALID_BODY", "서버가 정한 수량을 싣지 못함"))?;
+        entries.insert("qty".into(), PayloadValue::Amount(qty));
+    }
+    HumanPayload::new(entries).map_err(|error| unprocessable("INVALID_BODY", error.to_string()))
+}
+
+/// The checked entries of `kind`'s ledger payload on `market` from the desk's order fields,
+/// and the door's own rules (§9-6): a kind takes only its fields; NEW_ENTRY names its
+/// instrument, `BUY`, type, quantity (or its basis), time in force and **stop line**; a person's
+/// order is a `LIMIT` with its limit price (T2.6 — `MARKET` is [`DESK_ORDER_MARKET_REMOVED`]);
+/// OPG on KR only; CLS on US only; amounts positive at the market's scales. With them the
+/// basis the door is to size the quantity on (`AMOUNT` · `CASH_PCT`), `None` when the shares
+/// are stated. What the runtime and the preflight judge — tick, price band, fee, buying power,
+/// sellable quantity, the venue — stays theirs; this only refuses what no venue could read.
+fn order_entries(
+    kind: &str,
+    market: &str,
+    ask: Option<&OrderAsk>,
+) -> Result<(BTreeMap<String, PayloadValue>, Option<Basis>), Refused> {
     let fields = order_fields(kind);
     let ask = ask.cloned().unwrap_or_default();
     let present = ask.present();
     if fields.is_empty() {
         return if present.is_empty() {
-            Ok(HumanPayload::empty())
+            Ok((BTreeMap::new(), None))
         } else {
             Err(unprocessable(
                 "DESK_PAYLOAD_NOT_ACCEPTED",
@@ -2175,17 +2285,12 @@ fn order_payload(
             format!("{} — {why}", field_label(key)),
         )
     };
+    // A person's order states its type (a `LIMIT`, T2.6) and its quantity or the basis the
+    // door sizes it on (below).
     let required: &[&str] = match kind {
-        "NEW_ENTRY" => &[
-            "instrument_id",
-            "side",
-            "order_type",
-            "qty",
-            "tif",
-            "stop_line",
-        ],
-        "ADD" => &["order_type", "qty", "tif"],
-        "REDUCE" => &["qty"],
+        "NEW_ENTRY" => &["instrument_id", "side", "order_type", "tif", "stop_line"],
+        "ADD" => &["order_type", "tif"],
+        "REDUCE" | "EXIT" => &["order_type"],
         "STOP_RAISE" => &["stop"],
         _ => &[],
     };
@@ -2228,19 +2333,23 @@ fn order_payload(
         entries.insert("side".into(), PayloadValue::Text(side.clone()));
     }
     if let Some(order_type) = &ask.order_type {
-        if !matches!(order_type.as_str(), "MARKET" | "LIMIT") {
-            return Err(invalid("order_type", "시장가 또는 지정가"));
+        match order_type.as_str() {
+            "LIMIT" => {}
+            "MARKET" => {
+                return Err(unprocessable(
+                    DESK_ORDER_MARKET_REMOVED,
+                    "시장가 주문은 없음 — 지정가만: 매수는 미리보기의 추격 상한 가격(chase_limit), 매도는 매수 1호가를 지정가로",
+                ));
+            }
+            _ => return Err(invalid("order_type", "지정가(LIMIT)만")),
         }
         entries.insert("order_type".into(), PayloadValue::Text(order_type.clone()));
     }
-    // A limit price exactly when the type is LIMIT; a correction may move the
+    // A limit price with every order (all are LIMIT); a correction may move the
     // price of the limit order it names without restating the type.
     let limit = ask.order_type.as_deref() == Some("LIMIT");
     match (&ask.limit_price, ask.order_type.is_some(), limit) {
         (None, _, true) => return Err(missing("limit_price")),
-        (Some(_), true, false) => {
-            return Err(invalid("limit_price", "시장가 주문에는 가격을 붙이지 않음"));
-        }
         (Some(_), false, _) if kind != "ORDER_MODIFY" => {
             return Err(missing("order_type"));
         }
@@ -2257,12 +2366,6 @@ fn order_payload(
                 return Err(unprocessable(
                     "DESK_ORDER_TIF_REFUSED",
                     "장 시작 동시호가(OPG)는 국장 주문만",
-                ));
-            }
-            ("CLS", "US") => {
-                return Err(unprocessable(
-                    "DESK_ORDER_TIF_REFUSED",
-                    "장 마감 주문(CLS)은 지정가만",
                 ));
             }
             ("CLS", _) => {
@@ -2317,7 +2420,145 @@ fn order_payload(
         }
         None => {}
     }
-    HumanPayload::new(entries).map_err(|error| unprocessable("INVALID_BODY", error.to_string()))
+    // T2.6: the quantity as stated (whole shares), or the basis the door sizes it on at
+    // acceptance (`AMOUNT` · `CASH_PCT`) — the preview's own rule ([`basis_of`]).
+    let qty = match entries.get("qty") {
+        Some(PayloadValue::Amount(qty)) => Some(*qty),
+        _ => None,
+    };
+    let pct_bp = ask.pct_bp.map(|bp| bp.to_string());
+    let basis = basis_of(
+        ask.qty_basis.as_deref(),
+        qty,
+        pct_bp.as_deref(),
+        ask.amount.as_deref().map(str::trim),
+        price_scale,
+    )
+    .map_err(|(field, why)| {
+        unprocessable(
+            "DESK_ORDER_FIELD_INVALID",
+            format!("{} — {why}", field_label(field)),
+        )
+    })?;
+    let sized = basis.filter(|basis| !matches!(basis, Basis::Shares(_)));
+    if matches!(kind, "NEW_ENTRY" | "ADD" | "REDUCE") && qty.is_none() && sized.is_none() {
+        return Err(missing("qty"));
+    }
+    Ok((entries, sized))
+}
+
+/// The whole shares of a person's order asked on `basis` (T2.6), sized now on the account's
+/// capacity at this instant — the order preview's own reader and arithmetic
+/// (`analysis::order_preview::{capacity, sizing}`), so the window's `sizing.qty` and the door
+/// agree on one basis. A `BUY` (`NEW_ENTRY` · `ADD`) on the account's orderable cash with the
+/// account's fee inside the budget; a `REDUCE` on the sellable shares of its lot. The capacity
+/// is read from the door's own state directory (`runtime.sqlite`, the execd's status files) and
+/// the deployment's files the surface serves (the shadow config, the broker view).
+///
+/// # Errors
+///
+/// `409` with the registered cause when the capacity does not read or is stale
+/// (`CASH_UNKNOWN` · `CASH_STALE` · `SELLABLE_UNKNOWN`) or the basis buys no whole share
+/// (`QTY_ZERO_AT_BASIS`); `422` for a basis that cannot be sized as asked.
+fn sized_order(
+    store: &Store,
+    config: &CommandConfig,
+    asked: &Asked,
+    entries: &BTreeMap<String, PayloadValue>,
+    basis: Basis,
+    market: &str,
+    now_ns: i64,
+) -> Result<SizedLine, Refused> {
+    let conflict = |(cause, why): sizing::Refusal| Refused(StatusCode::CONFLICT, cause, why);
+    let account = asked.account();
+    let lane = config
+        .order_account(account)
+        .map(|o| o.lane)
+        .ok_or_else(|| {
+            Refused(
+                StatusCode::CONFLICT,
+                "NOT_ALLOWED",
+                format!("계좌 {account} 는 배포가 선언한 주문 계좌가 아님"),
+            )
+        })?;
+    let market_id = MarketId::from_code(market)
+        .map_err(|_| unprocessable("TARGET_REFUSED", format!("시장 {market} 은 KR·US 가 아님")))?;
+    let side = if asked.kind == "REDUCE" {
+        stock_position::Side::Sell
+    } else {
+        stock_position::Side::Buy
+    };
+    let Some(PayloadValue::Amount(price)) = entries.get("limit_price") else {
+        return Err(unprocessable(
+            sizing::PRICE_REQUIRED,
+            "금액 · 비율로 수량을 정하려면 지정가가 있어야 함",
+        ));
+    };
+    let price = *price;
+    let lot = (side == stock_position::Side::Sell).then_some(asked.target.id.as_str());
+    let capacity = capacity::read(
+        store,
+        &config.state_dir,
+        &capacity::Ask {
+            lane,
+            account,
+            side,
+            market: market_id,
+            lot,
+            instruments: &[],
+        },
+        now_ns,
+    )
+    .map_err(conflict)?;
+    // A buy's budget holds its fee: an account whose fee schedule does not read is not sized.
+    let fees = super::outlook::shadow(store.runtime_config())
+        .ok()
+        .and_then(|(shadow, _)| shadow.order_fees(account));
+    if side == stock_position::Side::Buy && fees.is_none() {
+        return Err(Refused(
+            StatusCode::CONFLICT,
+            sizing::CASH_UNKNOWN,
+            "이 계좌의 수수료 표를 읽지 못해 수수료를 넣은 수량을 정하지 않음 — 주 수로 보낸다"
+                .to_string(),
+        ));
+    }
+    let fee_at = fees.as_ref().map(|fees| {
+        move |qty: i64| -> Result<Fixed, String> {
+            let qty = Fixed::new(qty, QTY_SCALE).map_err(|error| error.to_string())?;
+            fees.fill_fee(side, price, qty)
+                .map_err(|error| error.to_string())
+        }
+    });
+    let fee = fee_at.as_ref().map(|fee| fee as sizing::FeeOf<'_>);
+    let found =
+        sizing::size(side, basis, Some(price), Some(&capacity), fee).map_err(|(cause, why)| {
+            if cause == sizing::PRICE_REQUIRED {
+                unprocessable(cause, why)
+            } else {
+                Refused(StatusCode::CONFLICT, cause, why)
+            }
+        })?;
+    Ok(SizedLine {
+        qty: found.qty.to_string(),
+        basis: basis.code().to_string(),
+        pct_bp: match basis {
+            Basis::CashPct(bp) => Some(bp),
+            _ => None,
+        },
+        amount: match basis {
+            Basis::Amount(amount) => Some(read::fixed(amount)),
+            _ => None,
+        },
+        price: read::fixed(price),
+        capacity: SizedCapacity {
+            amount: read::fixed(capacity.amount),
+            unit: capacity.unit.to_string(),
+            source: capacity.source.to_string(),
+            as_of: capacity.as_of.clone(),
+        },
+        cash_needed: found.cash_needed.map(read::fixed),
+        sized_at: rfc3339_micros(now_ns.div_euclid(1_000)).unwrap_or_default(),
+    })
 }
 
 /// The reason journal as read: every asked command by id, and the lines that
@@ -2406,8 +2647,6 @@ fn asked_of<'j>(
     }
 }
 
-/// Whether the asked command is a market buy (`NEW_ENTRY` / `ADD` with `MARKET`): the runner
-/// sends it as a LIMIT at its ceiling (§9-3 H2 ②), which its order's limit then is.
 /// The lot `position_id`'s `state_revision` in `state_dir`'s `runtime.sqlite` — the row the
 /// runtime reads for a `POSITION` target (`service/durable/control.rs` `position`): `Ok(None)`
 /// when it holds no such lot, `Err` when the file does not read.
@@ -2452,6 +2691,9 @@ fn price_scale_of(config: &CommandConfig, asked: Option<&Asked>) -> Option<u8> {
     MarketId::from_code(market).ok().map(MarketId::price_scale)
 }
 
+/// Whether the asked command is a market buy (`NEW_ENTRY` / `ADD` with `MARKET`): the runner
+/// sent it as a LIMIT at its ceiling (§9-3 H2 ②), which its order's limit then is. Only a line
+/// asked before T2.6 (limit orders only) is one — its receipt still reads so.
 fn market_buy(asked: Option<&Asked>) -> bool {
     asked.is_some_and(|a| {
         matches!(a.kind.as_str(), "NEW_ENTRY" | "ADD")
@@ -2560,6 +2802,10 @@ fn receipt_value(
     });
     if receipt["handoff"].is_null() {
         receipt["handoff_blank_reason"] = handoff.1;
+    }
+    // T2.6: an order whose quantity the door sized states it (absent on every other receipt).
+    if let Some(sized) = asked.and_then(|a| a.sized.as_ref()) {
+        receipt["sized"] = serde_json::to_value(sized).unwrap_or(Value::Null);
     }
     let asked_here = asked.is_some();
     blank::reason_nulls(&mut receipt, |key| match key {
@@ -2714,6 +2960,9 @@ fn check_body(bytes: &[u8], config: &CommandConfig) -> Result<(Asked, HumanComma
     if asked.asked_at.is_some() {
         return Err(unprocessable("INVALID_BODY", "asked_at 은 서버가 적는다"));
     }
+    if asked.sized.is_some() {
+        return Err(unprocessable("INVALID_BODY", "sized 는 서버가 적는다"));
+    }
     let id = asked.command_id.as_str();
     let id_ok = id.starts_with(ID_PREFIX)
         && (ID_PREFIX.len() + 8..=64).contains(&id.len())
@@ -2856,7 +3105,12 @@ impl Gate {
 
     /// Blocking: idempotency, the runtime's current allowance, the reason on
     /// disk, then the submission to hand on.
-    fn accept(self: &Arc<Self>, asked: Asked, kind: HumanCommandKind) -> Result<Accepted, Refused> {
+    fn accept(
+        self: &Arc<Self>,
+        asked: Asked,
+        kind: HumanCommandKind,
+        store: &Store,
+    ) -> Result<Accepted, Refused> {
         let Some(setup) = &self.setup else {
             return Err(Refused(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -2976,9 +3230,9 @@ impl Gate {
         };
         // The order's fields, judged before the runtime's allowance: a body no
         // venue could read is refused as such, not reported as not running.
-        let payload = match market {
-            Some(market) => order_payload(&asked.kind, market, asked.payload.as_ref())?,
-            None => HumanPayload::empty(),
+        let (entries, basis) = match market {
+            Some(market) => order_entries(&asked.kind, market, asked.payload.as_ref())?,
+            None => (BTreeMap::new(), None),
         };
         let block = if LIVE_SWITCHES.contains(&kind) {
             self.live_block(kind, &account, &now)
@@ -3033,6 +3287,15 @@ impl Gate {
                 ));
             }
         }
+        // T2.6: a percentage or an amount is sized now, on the capacity at this instant; the
+        // line keeps what was sized and on what.
+        let sized = match (basis, market) {
+            (Some(basis), Some(market)) => Some(sized_order(
+                store, config, &asked, &entries, basis, market, now_ns,
+            )?),
+            _ => None,
+        };
+        let payload = payload_of(entries, sized.as_ref())?;
         let principal = setup
             .principal
             .as_ref()
@@ -3073,6 +3336,7 @@ impl Gate {
         let line = Asked {
             reason: asked.reason.trim().to_string(),
             asked_at: rfc3339_micros(now_ns / 1_000),
+            sized,
             ..asked
         };
         append_asked(&config.reasons(), &line).map_err(|error| {
@@ -3298,8 +3562,11 @@ async fn post_command(State(state): State<AppState>, request: Request) -> Respon
     };
     let id = asked.command_id.clone();
     let deciding = Arc::clone(&gate);
+    let store = Arc::clone(&state.store);
     let decided = super::blocking::writes()
-        .run("command_accept", move || deciding.accept(asked, kind))
+        .run("command_accept", move || {
+            deciding.accept(asked, kind, &store)
+        })
         .await;
     let status = match decided {
         Ok(Ok(Accepted::Known)) => StatusCode::OK,
@@ -3341,9 +3608,9 @@ mod tests {
         }
     }
 
-    /// The door's §9-6 rules: a NEW_ENTRY carries its stop line, a limit price
-    /// exactly with LIMIT, OPG on KR only, CLS on US limit orders only, amounts
-    /// at the market's scales and never rounded.
+    /// The door's §9-6 rules: a NEW_ENTRY carries its stop line, every order is a
+    /// LIMIT with its price (T2.6 — MARKET is its own refusal), OPG on KR only, CLS
+    /// on US only, amounts at the market's scales and never rounded.
     #[test]
     fn an_order_payload_is_built_at_the_market_scales_under_the_door_rules() {
         let entry = json!({"instrument_id": "KR:005930", "side": "BUY", "order_type": "LIMIT",
@@ -3385,7 +3652,8 @@ mod tests {
             refused(
                 "ADD",
                 "KR",
-                json!({"order_type": "MARKET", "qty": "1", "tif": "DAY", "playbook": "PB_BRK"})
+                json!({"order_type": "LIMIT", "qty": "1", "limit_price": "70000", "tif": "DAY",
+                       "playbook": "PB_BRK"})
             ),
             "DESK_ORDER_FIELD_INVALID"
         );
@@ -3415,14 +3683,36 @@ mod tests {
             refused("NEW_ENTRY", "KR", without("limit_price")),
             "DESK_ORDER_FIELD_MISSING"
         );
+        // T2.6: a market order is refused by its own code, with or without a price, on
+        // every kind that takes a type; any other word is a field refusal.
         let mut market = with("order_type", json!("MARKET"));
         assert_eq!(
             refused("NEW_ENTRY", "KR", market.clone()),
-            "DESK_ORDER_FIELD_INVALID",
-            "a market order carries no price"
+            DESK_ORDER_MARKET_REMOVED
         );
         market.as_object_mut().unwrap().remove("limit_price");
-        assert!(order_payload("NEW_ENTRY", "KR", Some(&ask(market.clone()))).is_ok());
+        assert_eq!(
+            refused("NEW_ENTRY", "KR", market.clone()),
+            DESK_ORDER_MARKET_REMOVED
+        );
+        for (kind, fields) in [
+            (
+                "ADD",
+                json!({"order_type": "MARKET", "qty": "1", "tif": "DAY"}),
+            ),
+            ("REDUCE", json!({"order_type": "MARKET", "qty": "1"})),
+            ("EXIT", json!({"order_type": "MARKET"})),
+        ] {
+            assert_eq!(
+                refused(kind, "KR", fields),
+                DESK_ORDER_MARKET_REMOVED,
+                "{kind}"
+            );
+        }
+        assert_eq!(
+            refused("NEW_ENTRY", "KR", with("order_type", json!("STOP"))),
+            "DESK_ORDER_FIELD_INVALID"
+        );
         assert!(order_payload("NEW_ENTRY", "KR", Some(&ask(with("tif", json!("OPG"))))).is_ok());
         assert_eq!(
             refused("NEW_ENTRY", "US", with("tif", json!("OPG"))),
@@ -3433,7 +3723,10 @@ mod tests {
             "DESK_ORDER_TIF_REFUSED"
         );
         market["tif"] = json!("CLS");
-        assert_eq!(refused("NEW_ENTRY", "US", market), "DESK_ORDER_TIF_REFUSED");
+        assert_eq!(
+            refused("NEW_ENTRY", "US", market),
+            DESK_ORDER_MARKET_REMOVED
+        );
         // Never rounded: a won fraction, a fractional share, a zero, a sign.
         for (key, value) in [
             ("limit_price", "71200.5"),
@@ -3471,15 +3764,22 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        // Today's REDUCE and EXIT shapes, and their optional order fields.
+        // A person's REDUCE and EXIT are limit orders too (T2.6): the type and its price
+        // are required; the no-field marketable default is the break-glass console's
+        // (`stock-human`), never the desk's.
         assert_eq!(
-            order_payload("REDUCE", "KR", Some(&ask(json!({"qty": "3"}))))
-                .unwrap()
-                .iter()
-                .count(),
-            1
+            order_payload(
+                "REDUCE",
+                "KR",
+                Some(&ask(
+                    json!({"qty": "3", "order_type": "LIMIT", "limit_price": "70000"})
+                ))
+            )
+            .unwrap()
+            .iter()
+            .count(),
+            3
         );
-        assert!(order_payload("EXIT", "KR", None).unwrap().is_empty());
         assert!(
             order_payload(
                 "EXIT",
@@ -3490,14 +3790,24 @@ mod tests {
             )
             .is_ok()
         );
-        assert_eq!(
-            refused("EXIT", "KR", json!({"limit_price": "70000"})),
-            "DESK_ORDER_FIELD_MISSING"
-        );
-        assert_eq!(
-            refused("REDUCE", "KR", json!({"qty": "3", "tif": "DAY"})),
-            "DESK_ORDER_FIELD_MISSING"
-        );
+        for (kind, fields) in [
+            ("EXIT", json!({})),
+            ("EXIT", json!({"limit_price": "70000"})),
+            ("EXIT", json!({"order_type": "LIMIT"})),
+            ("REDUCE", json!({"qty": "3"})),
+            ("REDUCE", json!({"qty": "3", "tif": "DAY"})),
+            (
+                "REDUCE",
+                json!({"order_type": "LIMIT", "limit_price": "70000"}),
+            ),
+        ] {
+            assert_eq!(
+                refused(kind, "KR", fields.clone()),
+                "DESK_ORDER_FIELD_MISSING",
+                "{kind} {fields}"
+            );
+        }
+        assert!(order_payload("EXIT", "KR", None).is_err());
         // A correction moves the quantity or the price, and needs one of them.
         let price = ask(json!({"limit_price": "70500"}));
         assert!(order_payload("ORDER_MODIFY", "KR", Some(&price)).is_ok());
@@ -3563,6 +3873,126 @@ mod tests {
             refused("TP_LINE", "KR", json!({"tp": "0"})),
             "DESK_ORDER_FIELD_INVALID"
         );
+    }
+
+    /// T2.6: a person's quantity as a share or an amount — the door takes `qty_basis` with its
+    /// `pct_bp` / `amount` on NEW_ENTRY · ADD · REDUCE, hands on no quantity of the page's, and
+    /// sizes the shares at acceptance; a basis without its value, a stated `qty` beside it, a
+    /// stray value, `RISK_R` and a kind that sizes nothing are refused; the sized shares become
+    /// the ledger's `qty`.
+    #[test]
+    fn a_percentage_or_an_amount_is_sized_by_the_door_never_sent_as_shares() {
+        let entry = json!({"instrument_id": "KR:005930", "side": "BUY", "order_type": "LIMIT",
+            "limit_price": "70000", "tif": "DAY", "stop_line": "66000",
+            "qty_basis": "CASH_PCT", "pct_bp": 5000});
+        let (entries, basis) = order_entries("NEW_ENTRY", "KR", Some(&ask(entry.clone()))).unwrap();
+        assert_eq!(basis, Some(Basis::CashPct(5_000)));
+        assert_eq!(entries.get("qty"), None, "the door sizes it");
+        assert!(
+            !entries.contains_key("qty_basis") && !entries.contains_key("pct_bp"),
+            "the ledger payload carries the shares only"
+        );
+        assert_eq!(
+            refused("NEW_ENTRY", "KR", entry.clone()),
+            "DESK_ORDER_FIELD_MISSING",
+            "no shares without the door's sizing"
+        );
+        let line = SizedLine {
+            qty: "7".into(),
+            basis: "CASH_PCT".into(),
+            pct_bp: Some(5_000),
+            amount: None,
+            price: "70000".into(),
+            capacity: SizedCapacity {
+                amount: "1000000".into(),
+                unit: "KRW".into(),
+                source: capacity::SHADOW_LEDGER_CASH.into(),
+                as_of: None,
+            },
+            cash_needed: Some("490074".into()),
+            sized_at: "2026-10-18T00:00:00.000000Z".into(),
+        };
+        let payload = payload_of(entries, Some(&line)).unwrap();
+        assert_eq!(
+            payload.get("qty"),
+            Some(&PayloadValue::Amount(Fixed::new(7, 0).unwrap()))
+        );
+        let (_, amount) = order_entries(
+            "REDUCE",
+            "US",
+            Some(&ask(json!({"order_type": "LIMIT", "limit_price": "150.25",
+                             "qty_basis": "AMOUNT", "amount": "1000.5"}))),
+        )
+        .unwrap();
+        assert_eq!(
+            amount,
+            Some(Basis::Amount(Fixed::new(10_005_000, 4).unwrap()))
+        );
+        let (_, shares) = order_entries(
+            "ADD",
+            "KR",
+            Some(&ask(
+                json!({"order_type": "LIMIT", "limit_price": "70000", "tif": "DAY",
+                             "qty_basis": "SHARES", "qty": "3"}),
+            )),
+        )
+        .unwrap();
+        assert_eq!(shares, None, "stated shares need no sizing");
+        let with = |key: &str, value: Value| {
+            let mut fields = entry.clone();
+            fields[key] = value;
+            fields
+        };
+        for fields in [
+            with("qty", json!("3")),
+            with("pct_bp", json!(0)),
+            with("pct_bp", json!(10_001)),
+            with("qty_basis", json!("RISK_R")),
+            with("qty_basis", json!("LOTS")),
+            with("amount", json!("500000")),
+        ] {
+            assert_eq!(
+                refused("NEW_ENTRY", "KR", fields.clone()),
+                "DESK_ORDER_FIELD_INVALID",
+                "{fields}"
+            );
+        }
+        assert_eq!(
+            refused(
+                "EXIT",
+                "KR",
+                json!({"order_type": "LIMIT", "limit_price": "70000", "pct_bp": 5000})
+            ),
+            "DESK_ORDER_FIELD_INVALID"
+        );
+        assert_eq!(
+            refused(
+                "ORDER_MODIFY",
+                "KR",
+                json!({"qty_basis": "CASH_PCT", "pct_bp": 5000})
+            ),
+            "DESK_ORDER_FIELD_INVALID"
+        );
+        // The asked line keeps the request; the door's sizing rides beside it and is not part
+        // of the request's identity (a retry of the same id is the same command).
+        let asked = |sized: Option<SizedLine>| Asked {
+            command_id: "desk-ent-00000001".into(),
+            kind: "NEW_ENTRY".into(),
+            target: Target {
+                kind: "SYSTEM".into(),
+                id: "KR-SHADOW-1".into(),
+            },
+            expected_revision: 1,
+            reason: "50 % 매수".into(),
+            payload: Some(ask(entry.clone())),
+            account: None,
+            asked_at: None,
+            sized,
+        };
+        assert!(asked(None).same(&asked(Some(line.clone()))));
+        let text = serde_json::to_string(&asked(Some(line))).unwrap();
+        let back: Asked = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.sized.as_ref().map(|s| s.qty.as_str()), Some("7"));
     }
 
     /// Each kind names its own accounts: the brakes and releases the markets'

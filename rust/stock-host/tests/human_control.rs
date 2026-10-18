@@ -2164,7 +2164,9 @@ fn a_new_entry_is_handed_to_the_runner_as_asked_and_moves_no_control_row() {
         })
         .contains("playbook")
     );
-    assert!(refused("market-priced", with("order_type", word("MARKET"))).contains("MARKET"));
+    // T2.6: a person's order is a LIMIT order — MARKET is refused by the runtime too, whoever
+    // sends it.
+    assert!(refused("market-priced", with("order_type", word("MARKET"))).contains("LIMIT order"));
     assert!(refused("sell", with("side", word("SELL"))).contains("BUY"));
     assert!(
         refused("stranger", {
@@ -2179,8 +2181,9 @@ fn a_new_entry_is_handed_to_the_runner_as_asked_and_moves_no_control_row() {
 /// §9-3: an `ADD` on an open lot is an `Add` handoff for its quantity and order; `REDUCE` and
 /// `EXIT` carry the person's order fields on their protective handoff — a `LIMIT` reduce its
 /// price, an `EXIT` at the opening auction its time in force — and without them are the
-/// marketable protective sell they always were. An `ORDER_CANCEL` of an id the runtime holds no
-/// order of is refused.
+/// marketable protective sell they always were (the break-glass console's; the desk door sends
+/// none since T2.6). A `MARKET` order is refused (T2.6). An `ORDER_CANCEL` of an id the runtime
+/// holds no order of is refused.
 #[test]
 fn an_add_and_priced_sells_carry_the_persons_order_fields() {
     let add = |kind: HumanCommandKind, id: &str, entries: &[(&str, PayloadValue)]| {
@@ -2209,8 +2212,9 @@ fn an_add_and_priced_sells_carry_the_persons_order_fields() {
         HumanCommandKind::RiskIncreasing(RiskIncreasing::Add),
         "add",
         &[
-            ("order_type", word("MARKET")),
+            ("order_type", word("LIMIT")),
             ("qty", amount(5)),
+            ("limit_price", amount(110)),
             ("tif", word("DAY")),
         ],
     )
@@ -2218,7 +2222,31 @@ fn an_add_and_priced_sells_carry_the_persons_order_fields() {
         panic!("an Add handoff");
     };
     assert_eq!(quantity, Fixed::new(5, 0).unwrap());
-    assert_eq!(order.order_type, HumanOrderType::Market);
+    assert_eq!(order.order_type, HumanOrderType::Limit);
+    for (id, kind, entries) in [
+        (
+            "add-market",
+            HumanCommandKind::RiskIncreasing(RiskIncreasing::Add),
+            vec![
+                ("order_type", word("MARKET")),
+                ("qty", amount(5)),
+                ("tif", word("DAY")),
+            ],
+        ),
+        (
+            "exit-market",
+            reducing(RiskReducing::Exit),
+            vec![("order_type", word("MARKET"))],
+        ),
+    ] {
+        let market = add(kind, id, &entries).unwrap_err();
+        assert_eq!(market.reason(), RejectReason::RuntimeRefused, "{id}");
+        assert!(
+            market.detail().contains("LIMIT order"),
+            "{}",
+            market.detail()
+        );
+    }
 
     let Ok(HumanEffect::Handoff(HumanHandoff::Protect {
         quantity, order, ..
@@ -2248,7 +2276,11 @@ fn an_add_and_priced_sells_carry_the_persons_order_fields() {
     })) = add(
         reducing(RiskReducing::Exit),
         "exit",
-        &[("order_type", word("MARKET")), ("tif", word("OPG"))],
+        &[
+            ("order_type", word("LIMIT")),
+            ("limit_price", amount(100)),
+            ("tif", word("OPG")),
+        ],
     )
     else {
         panic!("an auction exit");
