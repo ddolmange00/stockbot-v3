@@ -14,7 +14,9 @@
 
 ## 0. 먼저 풀어야 하는 차단 6 (이 순서대로 결정 → 그다음 §1)
 
-**0-1 열린 Shadow lot 4 ↔ 패키지 판 교체 관문 — 설치 차단 가능성 높음 [정민님]**
+**0-1 → 해결(정민님 10-19 05:xx, owner-decisions e3d3d0b51): Shadow 상태를 지우고 새로 시작 = `deploy-20261006.ps1 -FreshState`(T2 22f0f2f6e, 통합 b1328b994).** runtime.sqlite·execution.sqlite(+ -wal/-shm)·regular_sessions\·runner_observations\·hot_demand.v1.json·paper_*_status.json 을 `C:\stock\backup\fresh-state-<Stamp>\` 로 **이동**(영수증 fresh_state_receipt.json — 크기·sha256·세대·만료 +14일, 삭제는 리드) → 열린 lot 4·후보가 없으므로 step o 관문이 막지 않음, 첫 부팅이 runtime 28·execution 9 를 만듦. 남는 것: legacy_attestation · approvals\ · kis-paper\ · human.sqlite · health\·ops\ · live_view · 설정·잠금. **거부 조건(그대로 둠)**: 킬·종목 킬·일시정지가 걸려 있음(옮기면 승인 없는 킬 해제가 됨) · 모의 보유·걸린 주문(paper-holding.ps1) · state\live-execd 있음 · 이 스탬프의 step h 가 이미 러너를 띄움. 모의 KR-PAPER-1 행 0·KIS 보유 0 확인(10-19 조사). 롤백 = `-Rollback`(영수증 대조 → 옛 상태 통째 복귀, lot 4 포함; human.sqlite 는 복원 안 함). [U] 리허설에서: 빈 상태 첫 부팅 기동 순서(execd --shared-state 가 runtime.sqlite 생성 전에 뜨는지) · 킬 점검 Python 이 실제 DB 에서 도는지 · 실제 세대 읽기. 아래 원래 0-1 내용은 기록용.
+
+**(기록) 0-1 열린 Shadow lot 4 ↔ 패키지 판 교체 관문 — 설치 차단 가능성 높음 [정민님]**
 - 사실(확인함 PIN): `package-set.ps1` 은 설치 집합의 전략이 **배포된 옛 판에 열린 lot 을 가진 채 새 판으로 바뀌면 쓰기 전에 멈춘다**("a lot stays on the version it entered under, so the drain comes first", PKS:534-539 · 문서 PKS:503-512). `stockctl packages` 도 같은 관문(`OpenOwners`, `rust/stock-host/src/packages.rs` 모듈 문서 25-43). '옛 판 NO_NEW + 새 판 ACTIVE 를 한 집합에' 는 **짓지 않았고 정민님 결정 거리**로 적혀 있다(packages.rs:76-80).
 - 열린 lot 4 의 핀(SSR §2-5, 10-14 읽기 전용 실측, 그 뒤 Shadow 정지라 그대로일 것): 005830 **S06** · 011780 **S09** · 048410 **S04R** · 090430 **S03S** — 설치본 판 = S06/S09/S04R/S03S **1.0.0**(SSR:78). 이번 집합은 넷 다 새 판(S06 1.3.0 · S09 1.3.0 · S04R 1.2.0 · S03S 1.3.0)으로 바꾼다 → step o 가 멈춘다. 원장의 '열린 lot 4(V1 공장)는 영향 없음'(6E:222, FL:76)은 **지문 이야기**이고 이 관문과는 다르다.
 - 열린 후보: 10-13 기준 SCENARIO_READY 1,266 · OBSERVING 100(SSR §2-5). 후보는 `supersede` 로 닫히지만 **진입이 트리거를 지났거나 걸린 주문이 있으면 거부**(PKS:507, packages.rs:62-73).
@@ -206,6 +208,8 @@ SEC 는 합계 초당 10 이하·403/429 정지 공유, DART 키 하루 20,000 �
 
 ## 7. 상태 파일 이주 리허설 — 6E:167, 6E:60, 6E:166·223, LD:26
 
+> **10-19 FreshState 로 바뀜**: 7-1·7-2 이주 리허설은 이 설치에서 불필요(이주할 파일 없음 — 첫 부팅이 현재 세대로 만듦; 다만 이주 코드 자체의 회귀 확인용으로 사본 리허설을 한 번 돌릴지는 시간 여유로 판단), 7-3·7-4 는 대상 lot 없음 → 생략. 대신 **`deploy-20261006.ps1 -WhatIf -FreshState -Step d`** 로 옮길 목록·크기·거부 조건을 읽기만 해서 확인. 7-5 롤백 점검표에 추가: FreshState 롤백 = 영수증 status MOVED → RESTORED, `post-deploy-*` 폴더 생김, human.sqlite 복원 안 함. sha256 계산이 4.5 GB × 2 회(d·롤백) — 수십 초~수 분.
+
 7-1. 사본 [C:\stock\tmp 쓰기, live 는 읽기만]: 러너 정지 상태에서 `C:\stock\venv-desk\Scripts\python.exe scripts\ops\deploy\state_db.py backup …`(SQLite backup API)로 **지금 상태 파일** 사본(runtime 2.1 GB · execution 2.4 GB — `pre-deploy-*` 는 전부 runtime 10 / execution 5 라 실제 경로를 못 시험, 6E:167). 여유 디스크 ≥ (사본 + 재구성 피크) 확인.
 7-2. 이주: **빌드 트리의 스크립트로** `C:\stock\venv-desk\Scripts\python.exe C:\t\33-int\scripts\ops\deploy\migrate_rehearsal.py --backup <7-1 의 백업 폴더> --work-root C:\stock\tmp --log-dir C:\stock\logs --target-dir C:\t\33-int\rust\target`(스크립트가 자기 `<repo>\rust` 에서 `cargo test --release --locked --offline -p stock-domain --test migrate_rehearsal` 을 돌림 — 본 트리 판을 쓰면 옛 머리를 컴파일; 끝나면 사본 삭제). 기대: **runtime 21 → 28 · execution 8 → 9**(PIN 상수 RUNTIME 28 · EXECUTION 9 · HUMAN 4, 확인함 sqlite.rs:439·493·526). 대조: 재구성된 표(candidate_record·IPC 표·execution 표 재구성 2) 행 수 · `PRAGMA foreign_key_check` 빈 결과 · 트리거 `candidate_supersession_names_the_successor_package` 존재(26→27 단계가 DROP IF EXISTS — 2cb0a57b9) · 시간·디스크 피크 기록. **human.sqlite 3 → 4 는 이 도구 범위 밖**(DATABASES = runtime·execution) → 사본에 새 stock-human 으로 한 번 열어 확인하거나 범위 밖이라고 적음.
 7-3. lot 메모리(사본에서, 이주된 runtime 이어야 함 — 다른 세대 거부, stockctl.rs:79-86):
@@ -230,8 +234,9 @@ SEC 는 합계 초당 10 이하·403/429 정지 공유, DART 키 하루 20,000 �
    - 모의 run-as(6E:69): `execd_sid = "<stock-paper SID>"`(190행 W32Time 자리표시 교체) · `execd_has_broker_credentials = true` · `isolated_service_identity = true` · `[[paper]] env_file = 'C:/stock/secrets/kis-paper/kis-paper.env'`.
 8-3. **설치 단계**(a b c d e f g p j k l) [정민님]:
    ```
-   powershell -NoProfile -ExecutionPolicy Bypass -Command "& '<ps1>' -StopDesk -Stamp 20261019a -WheelVenvs 'C:\stock\venv-desk','C:\stock\venv-dev'"
+   powershell -NoProfile -ExecutionPolicy Bypass -Command "& '<ps1>' -StopDesk -FreshState -Stamp 20261019a -WheelVenvs 'C:\stock\venv-desk','C:\stock\venv-dev'"
    ```
+   - **-FreshState(정민님 10-19)**: `-StopDesk` 필수(없으면 desk serve 때문에 d 거부) · 단독 수집기·브로커 뷰는 step c 가 끔, 그 밖에 state 를 쓰는 것은 먼저 멈춤 · 킬·일시정지가 걸려 있으면 d 가 거부(설치 전에 해제할지 유지할지 정민님) · d 뒤 `C:\stock\backup\fresh-state-20261019a\fresh_state_receipt.json` 에서 status=MOVED · 항목 8개 안팎 · 세대 runtime 21 / execution 8 확인 · g = 'warm skipped' · o 의 첫 부팅이 runtime 28 / execution 9 생성(이 Shadow 단계부터는 플래그 불필요 — 영수증으로 판별). 만료 = 영수증 expires_on(+14일), 삭제는 리드.
    - step p 만 먼저 `-Step p -WhatIf`(전체 읽기 검증) → `-Step p`(6E:84). 격리 계정 작업 등록 = `-RegisterLiveTask`·`-RegisterPaperTask` **[관리자][정민님: 비밀번호를 schtasks 입력창에 직접]**(DPS:303-308).
    - 격리 계정 준비 [정민님][관리자](6E:69·82): `New-LocalUser stock-paper`(비관리자) SID · secpol 일괄 작업 로그온 · env 사본 + `icacls … /setowner *S-1-5-32-544` · `/inheritance:r /grant:r *S-1-5-18:F *S-1-5-32-544:F *<SID>:R` · 실거래 계정 = 비관리자 로컬 계정, 토스 env `icacls <env> /inheritance:r /grant:r *<live_sid>:R SYSTEM:F Administrators:F`, 토큰 캐시 쓰기·runtime 읽기·lake canonical 읽기(없으면 CA_LEDGER_UNREADABLE).
 8-4. **손 복사 · 교체(그 작업이 돌지 않을 때만 — 실행 중 .cmd 교체 금지, 메모 cmd-file-swap)**
