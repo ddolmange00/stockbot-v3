@@ -7420,6 +7420,85 @@ fn a_split_rebases_the_held_lot_once_and_protects_on_the_new_stop() {
     );
 }
 
+/// A capital action moves a person's take-profit line with the lot (lead 10-18, after the G2
+/// audit): a 1:10 reverse split moves 1,700 to 17,000 — the line is the person's command, so
+/// they are told (`HUMAN_TP_REBASED`, the old and the new line).
+#[test]
+fn a_reverse_split_moves_a_persons_take_profit_line_and_tells_them() {
+    let (mut h, lot) = take_profit_line_lot(Open::parity("BASE"));
+    let step = h.corporate(
+        kst(ex_day(), "08:00:00"),
+        known(vec![split_action(0, 1, 10)]),
+        None,
+        applied(),
+    );
+    assert_eq!(h.state(&lot).qty(), shares(10));
+    assert_eq!(h.state(&lot).stop(), Some(price(14_000)));
+    assert_eq!(h.lot(&lot).memory().human_tp(), Some(price(17_000)));
+    let told: Vec<Option<String>> = step
+        .batch
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Recorded { code, detail, .. } if code == "HUMAN_TP_REBASED" => {
+                Some(detail.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told.len(), 1, "{:?}", step.batch.outputs);
+    let detail = told[0].clone().unwrap_or_default();
+    assert!(
+        detail.contains("1700") && detail.contains("17000"),
+        "{detail}"
+    );
+}
+
+/// A capital action moves a playbook lot's judgment memories with it (lead 10-18): after bar
+/// 1 watches the band 1,560–1,580, a 1:10 reverse split puts the watched band at
+/// 15,600–15,800, the zone's cushion 50 at 500, and the core invalidation's level and the
+/// breakout's pivot at ten times what they were — none left on the old basis.
+#[test]
+fn a_reverse_split_moves_a_playbook_lots_zone_invalidation_and_breakout() {
+    let (mut h, lot) = zone_lot(&[]);
+    h.bar_with(zone_bar(
+        1,
+        [1_500, 1_557, 1_500, 1_555],
+        resistance(Some(STRONG_ZONE_MILLI)),
+    ));
+    let zone = h.lot(&lot).memory().zone().expect("zone");
+    assert_eq!(
+        zone.watch.map(|band| (band.lo, band.hi)),
+        Some((price(1_560), price(1_580)))
+    );
+    let cushion = zone.cushion;
+    let before = h.lot(&lot).sidecar().expect("sidecar");
+    h.corporate(
+        kst(ex_day(), "08:00:00"),
+        known(vec![split_action(0, 1, 10)]),
+        None,
+        applied(),
+    );
+    let zone = h.lot(&lot).memory().zone().expect("zone");
+    assert_eq!(
+        zone.watch.map(|band| (band.lo, band.hi)),
+        Some((price(15_600), price(15_800)))
+    );
+    assert_eq!(zone.cushion, cushion * 10);
+    let after = h.lot(&lot).sidecar().expect("sidecar");
+    let raw = |doc: &serde_json::Value, path: &[&str]| -> i64 {
+        path.iter().fold(doc, |value, key| &value[*key])["raw"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("{path:?} in {doc}"))
+    };
+    for path in [
+        ["judge", "machines", "invalid", "frozen", "level"].as_slice(),
+        ["judge", "machines", "pm", "frozen", "breakout_bar", "pivot"].as_slice(),
+    ] {
+        assert_eq!(raw(&after, path), raw(&before, path) * 10, "{path:?}");
+    }
+}
+
 /// The broker's matched answer, observed since the ex-date and holding the lot's 200,
 /// confirms the rebase and lifts the add block; one observed before the ex-date, or
 /// a diverged one, does not.

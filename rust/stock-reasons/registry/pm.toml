@@ -475,6 +475,23 @@ severity = "notice"
 measure = ["pm_events"]
 
 [[reason]]
+code = "HUMAN_TP_REBASED"
+ko = "자본 행위로 사람의 익절선을 새 기준가로 옮김(또는 값을 못 매겨 지움) — 사람에게 알림"
+kind = "record"
+severity = "notice"
+measure = ["pm_events"]
+args = { detail = "text?" }
+name_exempt = "사람 주문 관리 원인 철자(composition::manage Cause::HumanTp) — 형제 HUMAN_TP 와 같은 이름 규칙"
+
+[[reason]]
+code = "PM_REBASE_MEMORY_DROPPED"
+ko = "자본 행위 뒤 새 기준가로 값을 못 매긴 관리 기억을 지움(존 띠·무효화·돌파 피벗 등) — 어느 것인지 기록"
+kind = "record"
+severity = "warn"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
 code = "HUMAN_TP"
 ko = "사람의 익절선 — 매수 1호가가 닿으면 로트 전량을 그 가격에 지정가 매도"
 detail = "증권사에 걸어 두지 않고 러너가 지켜본다(백업 손절을 줄이지 않음) — 1호가가 다시 내려가면 그 주문을 거두고 계속 본다"
