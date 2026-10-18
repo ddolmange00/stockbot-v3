@@ -1,11 +1,11 @@
 {
   "schema_version": "company_analysis.v1",
-  "analysis_id": "analysis_50179a5f23c7c7d79ce089e6",
+  "analysis_id": "analysis_dc0032d24ee2e329f45b79a2",
   "revision": "company_analysis:stock_analysis.company_us.v1",
   "pit_cutoff": "2026-10-15T07:21:03.123456+00:00",
   "evidence": {
     "schema_version": "instrument_evidence.v1",
-    "evidence_set_id": "evidence_29874d8554b33d73831fd91d",
+    "evidence_set_id": "evidence_93816728b594d386dd1f5824",
     "symbol": "AAPL",
     "market": "US",
     "pit_cutoff": "2026-10-15T07:21:03.123456+00:00",
@@ -83,9 +83,11 @@
         "as_of": "2026-10-15T07:21:03.123456+00:00",
         "health": "LIVE",
         "coverage": 1.0,
+        "blank_reason": "뉴스 어조 수 일부 계산 안 됨(NEWS_COUNT_HISTORY_SHORT)",
         "member_revisions": [
           "finnhub_news_34980136e771307888e4aa89",
-          "finnhub_news_3102653f4a64db178e8b0651"
+          "finnhub_news_3102653f4a64db178e8b0651",
+          "us_news_activity_9dfaff61ef1dd9a84c9cad6d"
         ]
       },
       {
@@ -515,6 +517,65 @@
       "source_revision": "finnhub_news_3102653f4a64db178e8b0651"
     }
   ],
+  "news_activity": {
+    "as_of": "2026-10-15T07:21:03.123456+00:00",
+    "source_revision": "us_news_activity_9dfaff61ef1dd9a84c9cad6d",
+    "tone_rule": "news-tone.2026-10-18.1",
+    "window_start": "2026-08-12",
+    "window_end": "2026-10-13",
+    "daily_counts": [
+      {
+        "date": "2026-10-11",
+        "items": 0,
+        "good": 0,
+        "bad": 0,
+        "neutral": 0
+      },
+      {
+        "date": "2026-10-12",
+        "items": 0,
+        "good": 0,
+        "bad": 0,
+        "neutral": 0
+      },
+      {
+        "date": "2026-10-13",
+        "items": 1,
+        "good": 0,
+        "bad": 0,
+        "neutral": 1
+      }
+    ],
+    "recent_days": 3,
+    "base_days": 60,
+    "recent_items": 1,
+    "recent_good": 0,
+    "recent_bad": 0,
+    "recent_neutral": 1,
+    "base_items": null,
+    "base_good": null,
+    "base_bad": null,
+    "base_neutral": null,
+    "tone": "NEUTRAL",
+    "blank_reason": "NEWS_COUNT_HISTORY_SHORT",
+    "items": [
+      {
+        "id": "n1",
+        "tone": "GOOD",
+        "terms": [
+          "buyback"
+        ]
+      },
+      {
+        "id": "n2",
+        "tone": "NEUTRAL",
+        "terms": []
+      }
+    ],
+    "sources": [
+      "company_news"
+    ]
+  },
   "valuation": null,
   "technicals": {
     "as_of": "2026-10-15T07:21:03.123456+00:00",

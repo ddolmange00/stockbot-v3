@@ -1,11 +1,11 @@
 {
   "schema_version": "company_analysis.v1",
-  "analysis_id": "analysis_810b915287dac50ee3fbc63f",
+  "analysis_id": "analysis_7c7751cea1548d47cab60fc4",
   "revision": "company_analysis:stock_analysis.company_kr.v1",
   "pit_cutoff": "2026-08-20T07:21:03.123456+00:00",
   "evidence": {
     "schema_version": "instrument_evidence.v1",
-    "evidence_set_id": "evidence_20ad2031619efe3e32b8e902",
+    "evidence_set_id": "evidence_62bf89d11642bc00f516d604",
     "symbol": "005930",
     "market": "KR",
     "pit_cutoff": "2026-08-20T07:21:03.123456+00:00",
@@ -51,10 +51,19 @@
         ]
       },
       {
-        "source": "disclosures_provider",
+        "source": "opendart_disclosure_list+structured_endpoints",
         "section": "disclosures",
-        "health": "UNSUPPORTED",
-        "blank_reason": "Rust 조립기가 아직 이 구획을 채우지 않음 — 원천 수집·이식 진행 중(계약 대응표 §3)"
+        "revision": "dart_disclosure_manifest_18a4fc111c501f2e85f3bf1f",
+        "as_of": "2026-08-20T07:21:03.123456+00:00",
+        "health": "LIVE",
+        "coverage": 1.0,
+        "member_revisions": [
+          "dart:disclosure:20260810000010+dart:structured:dfOcr:20260810000010:d3cb13061b",
+          "dart:disclosure:20260812000012:6ffa036fac51d827",
+          "dart:disclosure:20260803000003",
+          "dart:disclosure:20260814000014",
+          "dart:structured:accnutAdtorNmNdAdtOpinion:20260310000784:ec243ac8a0"
+        ]
       },
       {
         "source": "lake_bars(d1_capital_adjusted+m1_regular)",
@@ -74,10 +83,16 @@
         ]
       },
       {
-        "source": "news_provider",
+        "source": "scrin_news",
         "section": "news",
-        "health": "UNSUPPORTED",
-        "blank_reason": "Rust 조립기가 아직 이 구획을 채우지 않음 — 원천 수집·이식 진행 중(계약 대응표 §3)"
+        "revision": "kr_news_activity_113fb8a9d31e3a0964c7c68d",
+        "as_of": "2026-08-20T07:21:03.123456+00:00",
+        "health": "LIVE",
+        "coverage": 1.0,
+        "blank_reason": "국장 뉴스 기사(제목·링크)는 저장 문서에 두지 않음 — 네이버 검색 API 약관 K1(21일 보관·AI 입력 금지); 제목 어조별 수(호재·악재·중립)는 news_activity, 제목은 데스크가 company_news.v1 KR 21일 창에서 읽음",
+        "member_revisions": [
+          "kr_news_activity_113fb8a9d31e3a0964c7c68d"
+        ]
       },
       {
         "source": "investor_flows",
@@ -321,7 +336,246 @@
       "net_debt": null
     }
   ],
-  "disclosures": [],
+  "disclosures": [
+    {
+      "receipt_no": "20260810000010",
+      "title": "주권매매거래정지",
+      "filed_at": "2026-08-10T00:00:00+09:00",
+      "risk_level": "CRITICAL",
+      "source_revision": "dart:disclosure:20260810000010+dart:structured:dfOcr:20260810000010:d3cb13061b",
+      "form_type": "HARD",
+      "filing_items": [
+        "kind:HARD",
+        "cat:trading_halt",
+        "focus:tech",
+        "why:존속·거래 가능 여부",
+        "kw:거래정지",
+        "structured_endpoint:dfOcr",
+        "deterministic_block:default_occurrence"
+      ],
+      "source_url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260810000010",
+      "summary_line": "내용: 원리금 미지급 / 금액: 1,000,000,000",
+      "document_status": "STRUCTURED",
+      "analysis_lenses": [
+        "유동성·계속기업·현금 runway",
+        "희석(ATM·shelf·워런트·전환증권·역분할)",
+        "상장유지·거래정지·감사인·내부통제",
+        "계약의 금액·지급방향·마일스톤·해지권·IP",
+        "특수관계자·우발채무·소송"
+      ],
+      "findings": [
+        {
+          "finding_id": "F-000010-d3cb13061b",
+          "category": "default_occurrence",
+          "importance": "CRITICAL",
+          "text": "내용: 원리금 미지급 / 금액: 1,000,000,000",
+          "filing_item": "dfOcr",
+          "evidence_basis": "STRUCTURED",
+          "risk_level": "CRITICAL",
+          "confirmation_status": "CONFIRMED",
+          "impact_direction": "ADVERSE",
+          "extraction_revision": "dart_structured_risk.v1",
+          "source_fingerprint": "d3cb13061b"
+        }
+      ],
+      "deterministic_block_reasons": [
+        "default_occurrence"
+      ]
+    },
+    {
+      "receipt_no": "20260812000012",
+      "title": "단일판매ㆍ공급계약체결(자율공시)",
+      "filed_at": "2026-08-12T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260812000012:6ffa036fac51d827",
+      "form_type": "CATALYST",
+      "filing_items": [
+        "kind:CATALYST",
+        "cat:major_contract",
+        "focus:tech",
+        "action:SIGN",
+        "action_ko:체결",
+        "why:대형 공급·수주·기술 계약",
+        "kw:단일판매ㆍ공급계약",
+        "metric:supply_contract",
+        "amount_krw:19259280612",
+        "recent_sales_krw:102746224632",
+        "sales_ratio_pct:18.7400",
+        "region:터키",
+        "start:2026-07-21",
+        "end:2026-12-20"
+      ],
+      "source_url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260812000012",
+      "summary_line": "공급계약 · 192.6억원 · 매출대비 18.74% · 터키 · 2026-07-21~2026-12-20 · 상기 계약금액은 USD 12,995,466이며 2026년 7월 21일자 ",
+      "document_status": "PARSED",
+      "analysis_lenses": [
+        "유동성·계속기업·현금 runway",
+        "희석(ATM·shelf·워런트·전환증권·역분할)",
+        "상장유지·거래정지·감사인·내부통제",
+        "계약의 금액·지급방향·마일스톤·해지권·IP",
+        "특수관계자·우발채무·소송"
+      ],
+      "findings": [
+        {
+          "finding_id": "F-000012-8d69c6a227",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "디알젬/단일판매ㆍ공급계약체결/(2026.07.22)단일판매ㆍ공급계약체결",
+          "evidence_basis": "BODY",
+          "source_locator": "block:1",
+          "confirmation_status": "UNKNOWN",
+          "impact_direction": "UNKNOWN",
+          "extraction_revision": "filing_semantics.v2",
+          "source_fingerprint": "6ffa036fac51d827e01b91d804282ed75af46ff78bb8f216624ca7510b3379af"
+        },
+        {
+          "finding_id": "F-000012-c946a4cfe7",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "1. 판매ㆍ공급계약 내용 | 의료기기(X-ray) 공급계약",
+          "evidence_basis": "BODY",
+          "source_locator": "block:3",
+          "confirmation_status": "UNKNOWN",
+          "impact_direction": "UNKNOWN",
+          "extraction_revision": "filing_semantics.v2",
+          "source_fingerprint": "6ffa036fac51d827e01b91d804282ed75af46ff78bb8f216624ca7510b3379af"
+        },
+        {
+          "finding_id": "F-000012-8e7f69d114",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "확정 계약금액 | 19,259,280,612",
+          "evidence_basis": "BODY",
+          "source_locator": "block:5",
+          "confirmation_status": "UNKNOWN",
+          "impact_direction": "UNKNOWN",
+          "extraction_revision": "filing_semantics.v2",
+          "source_fingerprint": "6ffa036fac51d827e01b91d804282ed75af46ff78bb8f216624ca7510b3379af"
+        },
+        {
+          "finding_id": "F-000012-1e92a2a38d",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "조건부 계약금액 | -",
+          "evidence_basis": "BODY",
+          "source_locator": "block:6",
+          "confirmation_status": "UNKNOWN",
+          "impact_direction": "UNKNOWN",
+          "extraction_revision": "filing_semantics.v2",
+          "source_fingerprint": "6ffa036fac51d827e01b91d804282ed75af46ff78bb8f216624ca7510b3379af"
+        },
+        {
+          "finding_id": "F-000012-b35fa53687",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "계약금액 총액(원) | 19,259,280,612",
+          "evidence_basis": "BODY",
+          "source_locator": "block:7",
+          "confirmation_status": "UNKNOWN",
+          "impact_direction": "UNKNOWN",
+          "extraction_revision": "filing_semantics.v2",
+          "source_fingerprint": "6ffa036fac51d827e01b91d804282ed75af46ff78bb8f216624ca7510b3379af"
+        },
+        {
+          "finding_id": "F-000012-cb51790695",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "- 상기 계약금액은 USD 12,995,466이며 2026년 7월 21일자 서울외국환중개 매매기준율 1,482원을 적용하여 계산하였습니다.",
+          "evidence_basis": "BODY",
+          "source_locator": "block:28",
+          "confirmation_status": "UNKNOWN",
+          "impact_direction": "UNKNOWN",
+          "extraction_revision": "filing_semantics.v2",
+          "source_fingerprint": "6ffa036fac51d827e01b91d804282ed75af46ff78bb8f216624ca7510b3379af"
+        }
+      ]
+    },
+    {
+      "receipt_no": "20260803000003",
+      "title": "주요사항보고서(유상증자결정)",
+      "filed_at": "2026-08-03T00:00:00+09:00",
+      "risk_level": "RISK",
+      "source_revision": "dart:disclosure:20260803000003",
+      "form_type": "CAPITAL",
+      "filing_items": [
+        "kind:CAPITAL",
+        "cat:rights_issue",
+        "focus:tech",
+        "why:설비·R&D 자금 조달",
+        "kw:유상증자결정"
+      ],
+      "source_url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260803000003",
+      "summary_line": "유상증자 — 주요사항보고서(유상증자결정)",
+      "document_status": "METADATA_ONLY",
+      "analysis_lenses": [
+        "유동성·계속기업·현금 runway",
+        "희석(ATM·shelf·워런트·전환증권·역분할)",
+        "상장유지·거래정지·감사인·내부통제",
+        "계약의 금액·지급방향·마일스톤·해지권·IP",
+        "특수관계자·우발채무·소송"
+      ]
+    },
+    {
+      "receipt_no": "20260814000014",
+      "title": "분기보고서 (2026.06)",
+      "filed_at": "2026-08-14T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260814000014",
+      "form_type": "ROUTINE",
+      "filing_items": [
+        "kind:ROUTINE",
+        "cat:neutral",
+        "focus:tech"
+      ],
+      "source_url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260814000014",
+      "summary_line": "정례 보고(요약 비대상) — 분기보고서 (2026.06)",
+      "document_status": "FETCH_FAILED",
+      "analysis_lenses": [
+        "유동성·계속기업·현금 runway",
+        "희석(ATM·shelf·워런트·전환증권·역분할)",
+        "상장유지·거래정지·감사인·내부통제",
+        "계약의 금액·지급방향·마일스톤·해지권·IP",
+        "특수관계자·우발채무·소송"
+      ]
+    },
+    {
+      "receipt_no": "20260310000784",
+      "title": "사업보고서 (2025.12) 감사의견",
+      "filed_at": "2026-03-10T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:structured:accnutAdtorNmNdAdtOpinion:20260310000784:ec243ac8a0",
+      "form_type": "STRUCTURED",
+      "filing_items": [
+        "structured_endpoint:accnutAdtorNmNdAdtOpinion",
+        "audit_opinion:적정"
+      ],
+      "source_url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260310000784",
+      "summary_line": "감사의견: 적정 / 감사인: 삼정회계법인",
+      "document_status": "STRUCTURED",
+      "analysis_lenses": [
+        "유동성·계속기업·현금 runway",
+        "희석(ATM·shelf·워런트·전환증권·역분할)",
+        "상장유지·거래정지·감사인·내부통제",
+        "계약의 금액·지급방향·마일스톤·해지권·IP",
+        "특수관계자·우발채무·소송"
+      ],
+      "findings": [
+        {
+          "finding_id": "F-000784-ec243ac8a0",
+          "category": "audit_opinion",
+          "importance": "INFO",
+          "text": "감사의견: 적정 / 감사인: 삼정회계법인",
+          "filing_item": "accnutAdtorNmNdAdtOpinion",
+          "evidence_basis": "STRUCTURED",
+          "risk_level": "INFO",
+          "confirmation_status": "CONFIRMED",
+          "impact_direction": "UNKNOWN",
+          "extraction_revision": "dart_structured_risk.v1",
+          "source_fingerprint": "ec243ac8a0"
+        }
+      ]
+    }
+  ],
   "market_snapshot": {
     "price": 84296.72549360926,
     "price_as_of": "2026-08-20T07:21:03.123456+00:00",
@@ -383,6 +637,495 @@
     "change_basis": null
   },
   "news": [],
+  "news_activity": {
+    "as_of": "2026-08-20T07:21:03.123456+00:00",
+    "source_revision": "kr_news_activity_113fb8a9d31e3a0964c7c68d",
+    "tone_rule": "news-tone.2026-10-18.1",
+    "window_start": "2026-06-18",
+    "window_end": "2026-08-19",
+    "daily_counts": [
+      {
+        "date": "2026-06-18",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-06-19",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-06-20",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-06-21",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-06-22",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-06-23",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-06-24",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-06-25",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-06-26",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-06-27",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-06-28",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-06-29",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-06-30",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-01",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-02",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-03",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-04",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-05",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-06",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-07",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-08",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-09",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-10",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-11",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-12",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-13",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-14",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-15",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-16",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-17",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-18",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-19",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-20",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-21",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-22",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-23",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-24",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-25",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-26",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-27",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-28",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-29",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-30",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-07-31",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-08-01",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-08-02",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-08-03",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-08-04",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-08-05",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-08-06",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-08-07",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-08-08",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-08-09",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-08-10",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-08-11",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-08-12",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-08-13",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-08-14",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-08-15",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-08-16",
+        "items": 2,
+        "good": 1,
+        "bad": 0,
+        "neutral": 1
+      },
+      {
+        "date": "2026-08-17",
+        "items": 1,
+        "good": 1,
+        "bad": 0,
+        "neutral": 0
+      },
+      {
+        "date": "2026-08-18",
+        "items": 1,
+        "good": 0,
+        "bad": 1,
+        "neutral": 0
+      },
+      {
+        "date": "2026-08-19",
+        "items": 1,
+        "good": 0,
+        "bad": 1,
+        "neutral": 0
+      }
+    ],
+    "recent_days": 3,
+    "base_days": 60,
+    "recent_items": 3,
+    "recent_good": 1,
+    "recent_bad": 2,
+    "recent_neutral": 0,
+    "base_items": 120,
+    "base_good": 60,
+    "base_bad": 0,
+    "base_neutral": 60,
+    "tone": "BAD",
+    "blank_reason": null,
+    "items": [
+      {
+        "id": "naver_0003",
+        "tone": "BAD",
+        "terms": [
+          "유상증자결정"
+        ]
+      },
+      {
+        "id": "naver_0002",
+        "tone": "BAD",
+        "terms": [
+          "급락"
+        ]
+      },
+      {
+        "id": "naver_0001",
+        "tone": "GOOD",
+        "terms": [
+          "공급계약체결"
+        ]
+      }
+    ],
+    "sources": [
+      "scrin_news",
+      "company_news"
+    ]
+  },
   "valuation": null,
   "technicals": {
     "as_of": "2026-08-20T07:21:03.123456+00:00",
@@ -3425,8 +4168,6 @@
   "upcoming_earnings": null,
   "us_research": null,
   "missing_capabilities": [
-    "disclosures",
-    "news",
     "industry"
   ]
 }
