@@ -11,29 +11,36 @@
 //! acceptance, the window never does.
 //!
 //! **`RISK_R` (T3.1, the preview's only)**: `qty_basis=RISK_R` with `r_bp` (the R multiple,
-//! 1R = 10 000, 1–100 000) and the `BUY`'s `stop_line` sizes the whole shares whose loss at the
-//! stop line is at most R × 1R — `⌊R × 1R ÷ (limit − stop line)⌋`, the loss before fees, through
-//! the same [`sizing::size`] as the other bases (its caps listed, its steps, its deviation). 1R =
-//! the account's NAV (the runner's published capital base, `runtime_valuation` ACCOUNT
-//! `capital_base` — the planner's own denominator) × the active `HUMAN_MANUAL` package's rate
-//! from the runner's own function (`plan::risk_rate_ppm` through `symbol_plan::risk_rate`): the
-//! base at grade B, no grade step and no sector role (`sizing.risk_r.r_unit.rate.basis_label`).
-//! The order door does not take `RISK_R` ([`basis_of`] refuses it there): the window sends the
-//! shares this preview states, as `SHARES`.
+//! 1R = 10 000, 1–100 000) sizes a `BUY`'s most whole shares whose loss at the stop is at most
+//! R × 1R, through the same [`sizing::size`] as the other bases (its caps listed, its steps, its
+//! deviation). The loss is [`sizing::loss_at_stop`] — the distance × the shares plus the entry
+//! fee at the limit and the exit fee and tax at the stop, the account's own schedule (lead
+//! decision ① 2026-10-18) — the one definition the `risk` block states too, at the `risk`
+//! block's stop (a new entry's `stop_line`, an add's lot stop). 1R = the account's NAV (the
+//! runner's published capital base, `runtime_valuation` ACCOUNT `capital_base` — the planner's
+//! own denominator) × the active `HUMAN_MANUAL` package's rate from the runner's own function
+//! (`plan::risk_rate_ppm` through `symbol_plan::risk_rate`): the base at grade B, no grade step
+//! and no sector role (`sizing.risk_r.r_unit.rate.basis_label`). A NAV published longer ago than
+//! the runner display's own rule ([`PUBLICATION_STALE_AFTER_NS`], six missed 5 s publications)
+//! sizes nothing ([`sizing::NAV_STALE`], lead decision ②). The order door does not take
+//! `RISK_R` ([`basis_of`] refuses it there): the window sends the shares this preview states, as
+//! `SHARES`.
 //!
 //! What an order of `account` on the instrument would meet at `price` × `qty`, from the same
 //! kernels the runtime and the preflight use — the desk restates none of them:
 //!
 //! | cell | kernel |
 //! |---|---|
-//! | `tick` | `stock_data::tick::tick_size` / `is_tick_aligned` / `round_to_market_tick` (KRX 호가가격단위, SEC Rule 612) at `price` |
+//! | `tick` | `stock_data::tick::tick_size` / `is_tick_aligned` / `round_to_market_tick` (KRX 호가가격단위, SEC Rule 612) at `price`: `size` · `aligned` · `down` · `up`, and `prev` · `next` — the nearest grid points strictly below and above, each read in its own band (₩50,000 → 49,950 · 50,100; $1.0000 → 0.9999 · 1.0100) |
 //! | `band` | KR: `stock_data::order_price::kr_reference_price` over the last raw completed `D1` close before today — that bar's session must be the previous open day of the deployment's calendar — and the ledger's actions whose ex-date is today, then `kr_limit_prices` (the runner's `price_band`, `composition::runner`, step for step); US: none (`NO_FIXED_LIMIT`) |
 //! | `fee` | the account's own schedule (`ShadowConfig::order_fees`: Shadow's declared, paper's contest cost schedule, live's declared) — `FeeSchedule::fill_fee` of one fill |
 //! | `broker_cash` | paper / live: the cash its execd last published, as its status file restates it (`paper_venue_status.json` / `live-execd/live_venue_status.json`); Shadow: not applicable — its limit is the ledger (`buying_power_rule`) |
 //! | `broker_limits` | live (Toss): what Toss itself states, as the broker view last read it (`data/state/toss_account.sqlite` `order_limits`, `toss_order_limits.v1`, read-only): the symbol's sellable quantity and price limits when the account holds it, the account's commission rate for the market today; paper · Shadow: not applicable |
 //! | `playbook_zone` | a `BUY` whose `playbook` is `PB_PULL` / `PB_BRK` (§9-3 X3, de 9c9b176ad) with its `stop_line`: the zone the runner's playbook runs on — the runner's published `STRUCTURE.CONFLUENCE` fact of the instrument (`runner_structure_confluence`, read through `composition::human::playbook_band_of`: `HEALTHY` only, the band holding the price, else the support below) — and its `X` (`composition::human::playbook_x`: the band's low floored onto the tick grid, above the stop line, the runner's own refusal codes otherwise), with whether `X` is below the entry, the limit. The runner judges again on its own view at the tick, so this is an estimate |
-//! | `chase_limit` | a `BUY` (v1's `market_ceiling`, T2.6): the limit a market buy used to go out at — `ask × (1 + cap)` floored onto the tick grid and at most the session's upper limit (KR 상한가, this answer's `band.upper` — none when the band is unknown or on US; an ask above it is `ASK_ABOVE_UPPER_LIMIT`) — `composition::human::market_ceiling_under` (de 682a4d5fa, audit #4 L7) over the active `HUMAN_MANUAL` package's cap (`ActiveChaseCap`, `runtime.sqlite`'s registry, one reader for the process). The ask is the collector's best ask (`live_view.v2.sqlite`) with its own instant, held to the deployment's `quote_max_age_ns` as the runner's gates hold theirs (`QUOTE_ABSENT` · `QUOTE_UNUSABLE`). A price to offer, never an order type: the order the window sends is a `LIMIT` at whatever price the person confirms, and nothing re-prices it at the tick (`estimate: true` — the ask moves) |
-//! | `sizing` | the quantity on `qty_basis` (C1, [`sizing`]): `capacity` ([`capacity`] — cash for a `BUY`, sellable shares for a `SELL`, with its source and instant), the whole shares (`qty`, rounded down, the fee inside a `BUY`'s budget), `notional` · `fee` · `cash_needed`, `pct_bp_effective`, the slider's `steps` (10 · 25 · 50 · 100 %), `min_amount` (one share), `limits_applied` (the caps the order meets: preflight check 11's ledger cash, a live account's declared per-order notional cap — listed, never applied to the quantity), and `deviation` (the limit against the best ask for a `BUY`, the best bid for a `SELL`: bp · ticks · `needs_confirm` at the `[U]` 3 % or 10 ticks); on `RISK_R`, `r_bp` and `risk_r` (`r_unit` · `nav` · `stop_line` · `stop_distance` · `loss_budget` · `loss_at_stop` · `loss_at_stop_r_bp` · `loss_at_stop_nav_bp`, `fee_in_loss: false`) |
+//! | `chase_limit` | a `BUY` (v1's `market_ceiling`, T2.6): the limit a market buy used to go out at — `ask × (1 + cap)` floored onto the tick grid and at most the session's upper limit (KR 상한가, this answer's `band.upper` — none when the band is unknown or on US; an ask above it is `ASK_ABOVE_UPPER_LIMIT`) — `composition::human::market_ceiling_under` (de 682a4d5fa, audit #4 L7) over the active `HUMAN_MANUAL` package's cap (`composition::human::ActiveHumanPackage` — `runtime.sqlite`'s registry, one reader for the process, the 1R's too). The ask is the collector's best ask (`live_view.v2.sqlite`) with its own instant, held to the deployment's `quote_max_age_ns` as the runner's gates hold theirs (`QUOTE_ABSENT` · `QUOTE_UNUSABLE`). A price to offer, never an order type: the order the window sends is a `LIMIT` at whatever price the person confirms, and nothing re-prices it at the tick (`estimate: true` — the ask moves) |
+//! | `sizing` | the quantity on `qty_basis` (C1, [`sizing`]): `capacity` ([`capacity`] — cash for a `BUY`, sellable shares for a `SELL`, with its source and instant), the whole shares (`qty`, rounded down, the fee inside a `BUY`'s budget), `notional` · `fee` · `cash_needed`, `pct_bp_effective`, the slider's `steps` (10 · 25 · 50 · 100 %), `min_amount` (one share), `limits_applied` (the caps the order meets: preflight check 11's ledger cash, a live account's declared per-order notional cap — listed, never applied to the quantity), and `deviation` (the limit against the best ask for a `BUY`, the best bid for a `SELL`: bp · ticks · `aggressive` — it crosses the quote — · `needs_confirm`: an aggressive limit at the `[U]` 3 % or 10 ticks, a resting one never, `note` says which) with `deviation_confirm_required` (the order door's own rule, `surface_http::command`: `needs_confirm`, or a distance that cannot be measured); on `RISK_R`, `r_bp` and `risk_r` (`r_unit` · `nav` · `stop_line` · `stop_source` · `stop_distance` · `loss_budget` · `loss_at_stop` · `fees` · `loss_at_stop_r_bp` · `loss_at_stop_nav_bp`, `fee_in_loss: true`) |
+//! | `default_price` | the price the window starts its limit at: the filling side's best quote — a `BUY`'s best ask, a `SELL`'s best bid — the very quote `deviation` is measured against (the collector's, held to `quote_max_age_ns`), with its `side`, `basis`, `source` and `observed_at` |
+//! | `risk` | a `BUY`'s loss at its stop (lead T2.6 follow-up item 1): the stop and its `source` (`STOP_LINE` — a new entry's own; `LOT_STRUCTURAL_STOP` — an add's lot stop in force, `position_state`, the stop of every share of the lot: a TP1 guard protects part of the lot at its own line and is never room for an add, `stock_position::Tp1Guard`), the shares (`qty`, the request's or the basis's), `loss_at_stop` = [`sizing::loss_at_stop`] (fees in: `fees.entry` · `fees.exit`) in the account's currency, as bp of the NAV and of 1R (`loss_at_stop_nav_bp` · `loss_at_stop_r_bp` · `loss_at_stop_r`) with the NAV and the 1R it is measured on — a NAV past the age rule is `stale` with its `stale_cause` (`NAV_STALE`), never silent. A `SELL` has none (it reduces risk) |
 //!
 //! A cell that cannot be stated is `null` with its cause — the band's are the runner's own codes
 //! (`NO_REFERENCE_CLOSE`, `CA_UNRESOLVED`, `REFERENCE_INVALID`, `NO_FIXED_LIMIT`). Buying power is
@@ -57,9 +64,9 @@ use stock_position::Side;
 use super::Instrument;
 use super::chart;
 use crate::composition::human::{
-    ActiveChaseCap, HUMAN_MANUAL, HUMAN_PACKAGE_NOT_ACTIVE, HUMAN_PLAYBOOK_X_NOT_ABOVE_STOP,
-    HUMAN_PLAYBOOK_ZONES_UNREAD, HumanRefusal, QUOTE_ABSENT, QUOTE_UNUSABLE, market_ceiling_under,
-    playbook_band_of, playbook_x,
+    ActiveHumanPackage, HUMAN_MANUAL, HUMAN_PACKAGE_NOT_ACTIVE, HUMAN_PLAYBOOK_X_NOT_ABOVE_STOP,
+    HUMAN_PLAYBOOK_ZONES_UNREAD, HumanRefusal, QUOTE_ABSENT, QUOTE_UNUSABLE, chase_cap_ppm,
+    market_ceiling_under, playbook_band_of, playbook_x,
 };
 use crate::composition::plan::{
     CA_UNRESOLVED, NO_FIXED_LIMIT, NO_REFERENCE_CLOSE, REFERENCE_INVALID,
@@ -71,10 +78,11 @@ use crate::surface_http::envelope::SourceFile;
 use crate::surface_http::materializer::Store;
 use crate::surface_http::runtime::Answer;
 use crate::surface_http::runtime::Refused;
+use crate::surface_http::runtime::display::PUBLICATION_STALE_AFTER_NS;
 use crate::surface_http::runtime::paper::{StatusFile, broker_cash_of, read_status_file};
 use crate::surface_http::runtime::read::{self as runtime_read, InstrumentMap, fixed};
 use stock_runtime::human::HumanPlaybook;
-use stock_strategy::ir::{NormalizedStrategyIr, RuntimeState};
+use stock_strategy::ir::NormalizedStrategyIr;
 
 use crate::surface_http::symbol_plan::{self, RiskRate, RiskRateGap};
 
@@ -95,6 +103,18 @@ pub const RISK_R: &str = "RISK_R";
 /// The largest `r_bp` asked (10 R).
 pub const R_BP_MAX: u32 = 100_000;
 
+/// `risk.stop.source`: a new entry's own stop line (`stop_line`).
+pub const STOP_LINE: &str = "STOP_LINE";
+
+/// `risk.stop.source`: an add's lot stop in force (`position_state`).
+pub const LOT_STRUCTURAL_STOP: &str = "LOT_STRUCTURAL_STOP";
+
+/// A lot the runner's book does not hold (the runtime's own code for an add to it).
+const LOT_UNKNOWN: &str = "LOT_UNKNOWN";
+
+/// A lot without a stop (an `ACCUMULATE` lot — the runtime's hold code).
+const NO_STOP_ACCUMULATE: &str = "NO_STOP_ACCUMULATE";
+
 /// The broker view's limits older than this are `stale` (three idle cycles).
 pub const LIMITS_STALE_AFTER_US: i64 = 15 * 60 * 1_000_000;
 
@@ -114,8 +134,9 @@ pub struct Query {
     basis: Option<Basis>,
     /// `RISK_R`: the R multiple asked (`r_bp`, 1R = 10 000).
     r_bp: Option<u32>,
-    /// `SELL`: the lot sold (`position_id`, `<account>:<lot>`); absent = every lot of the
-    /// instrument.
+    /// The lot (`position_id`, `<account>:<lot>`): a `SELL`'s lot sold (absent = every lot of the
+    /// instrument), a `BUY`'s lot added to (the door's `ADD` — its stop is the lot's; absent = a
+    /// new entry).
     position_id: Option<String>,
     /// The playbook a person's entry runs (`PB_PULL` · `PB_BRK`; absent or `none` = none).
     playbook: Option<HumanPlaybook>,
@@ -233,8 +254,9 @@ fn decimal(text: &str, scale: u8, what: &str) -> Result<Fixed, Refused> {
 
 impl Query {
     /// `account` (required), `side` (`BUY` / `SELL`), `price` (the limit) at the market's scale,
-    /// `qty` whole shares or `qty_basis` with its `pct_bp` / `amount` ([`basis_of`]), a `SELL`'s
-    /// `position_id` — the rest of the cells need `price`, the fee a quantity too.
+    /// `qty` whole shares or `qty_basis` with its `pct_bp` / `amount` ([`basis_of`]), a lot's
+    /// `position_id` (a `SELL`'s, or a `BUY`'s add — no `stop_line`, no `playbook`: the lot's are
+    /// the door's) — the rest of the cells need `price`, the fee a quantity too.
     ///
     /// # Errors
     ///
@@ -315,9 +337,6 @@ impl Query {
                         "position_id 는 이 계좌의 로트 id(<계좌>:<로트>)",
                     ));
                 }
-                if side == Side::Buy {
-                    return Err(unprocessable("position_id 는 매도(SELL)의 로트만"));
-                }
                 Ok(lot.to_string())
             })
             .transpose()?;
@@ -334,6 +353,19 @@ impl Query {
         let stop_line = last("stop_line")
             .map(|p| decimal(p, market.price_scale(), "stop_line"))
             .transpose()?;
+        // An add (a BUY on a lot) is the door's ADD: its stop is the lot's, no playbook.
+        if side == Side::Buy && position_id.is_some() {
+            if stop_line.is_some() {
+                return Err(unprocessable(
+                    "추가 매수(BUY + position_id)의 손절은 그 로트의 손절 — stop_line 을 보내지 않음",
+                ));
+            }
+            if playbook.is_some() {
+                return Err(unprocessable(
+                    "플레이북은 신규 진입에만 — 추가 매수(BUY + position_id)는 그 로트의 관리",
+                ));
+            }
+        }
         Ok(Query {
             account,
             side,
@@ -377,7 +409,11 @@ fn r_bp_of(
         .ok_or_else(|| unprocessable(format!("r_bp {text:?} — 1–{R_BP_MAX} 정수(1R = 10000)")))
 }
 
-/// The tick cell at `price`.
+/// The tick cell at `price` (module doc): its grid size, whether it sits on the grid, the grid
+/// points it rounds to (`down` · `up`) and the neighbours a step moves to (`prev` · `next`: the
+/// nearest grid points strictly below and above it, each found in its own band — one unit at the
+/// price's scale past it, rounded onto the grid there — so a step crosses a tick boundary
+/// exactly: ₩50,000 → 49,950 · 50,100, $1.0000 → 0.9999 · 1.0100).
 fn tick(market: MarketId, price: Option<Fixed>) -> (Value, Value) {
     let Some(price) = price else {
         return (
@@ -393,7 +429,36 @@ fn tick(market: MarketId, price: Option<Fixed>) -> (Value, Value) {
             .map_err(|e| e.to_string())?;
         let up = stock_data::tick::round_to_market_tick(market, price, RoundMode::Up)
             .map_err(|e| e.to_string())?;
-        Ok(json!({"size": fixed(size), "aligned": aligned, "down": fixed(down), "up": fixed(up)}))
+        // The grid point on the far side of one unit past the price, in that unit's own band.
+        let step = |raw: i64, mode: RoundMode| -> Result<Option<Fixed>, String> {
+            if raw <= 0 {
+                return Ok(None);
+            }
+            let at = Fixed::new(raw, price.scale()).map_err(|e| e.to_string())?;
+            stock_data::tick::round_to_market_tick(market, at, mode)
+                .map(|found| Some(found).filter(|found| found.raw() > 0))
+                .map_err(|e| e.to_string())
+        };
+        let prev = step(price.raw() - 1, RoundMode::Down)?;
+        let next = step(
+            price
+                .raw()
+                .checked_add(1)
+                .ok_or_else(|| "가격 범위 밖".to_string())?,
+            RoundMode::Up,
+        )?;
+        let mut cell = json!({
+            "size": fixed(size),
+            "aligned": aligned,
+            "down": fixed(down),
+            "up": fixed(up),
+            "prev": prev.map(fixed),
+            "next": next.map(fixed),
+        });
+        blank::reason_nulls(&mut cell, |_| {
+            blank::not_applicable("이 가격 아래에는 호가 단위가 없음 — 가장 낮은 호가")
+        });
+        Ok(cell)
     })();
     match cell {
         Ok(value) => (value, Value::Null),
@@ -817,84 +882,54 @@ fn broker_limits(
     (block, Value::Null, Some(file(SourceStatus::Ok, None)))
 }
 
-/// One chase-cap reader for the process: the active package is compiled once, again only when
-/// it changes (de U5a — never one per request).
-fn chase_cap() -> &'static Mutex<ActiveChaseCap> {
-    static CAP: OnceLock<Mutex<ActiveChaseCap>> = OnceLock::new();
-    CAP.get_or_init(|| Mutex::new(ActiveChaseCap::default()))
+/// One `HUMAN_MANUAL` package reader for the process ([`ActiveHumanPackage`]: the active package
+/// compiled once, again only when it changes — de U5a, never one per request). The chase cap and
+/// the 1R both read through it (lead T2.6 follow-up decision ③).
+fn human_package() -> &'static Mutex<ActiveHumanPackage> {
+    static PACKAGE: OnceLock<Mutex<ActiveHumanPackage>> = OnceLock::new();
+    PACKAGE.get_or_init(|| Mutex::new(ActiveHumanPackage::default()))
 }
 
-/// The active `HUMAN_MANUAL` package's IR, compiled once per package id (the registry read
-/// `composition::human::ActiveChaseCap` makes for the chase cap, which keeps only the cap).
-#[derive(Default)]
-struct ActiveHumanIr {
-    held: Option<(String, Arc<NormalizedStrategyIr>)>,
+/// The active `HUMAN_MANUAL` package's IR as `conn`'s registry states it ([`human_package`]).
+fn human_ir(conn: &Connection, now_ns: i64) -> Result<Arc<NormalizedStrategyIr>, HumanRefusal> {
+    human_package()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .read(conn, now_ns)
 }
 
-impl ActiveHumanIr {
-    /// The IR of the `HUMAN_MANUAL` member active in `conn`'s registry (read-only), compiled
-    /// under the production context at `now_ns` when it is not the one held.
-    fn read(
-        &mut self,
-        conn: &Connection,
-        now_ns: i64,
-    ) -> Result<Arc<NormalizedStrategyIr>, Refusal> {
-        use stock_domain::sqlite::registry;
-        let storage = |error: stock_domain::error::DomainError| {
-            (
-                "REGISTRY_UNREADABLE",
-                format!("러너 레지스트리(runtime.sqlite)를 읽지 못함 — {error}"),
-            )
-        };
-        let not_active = || {
-            (
-                HUMAN_PACKAGE_NOT_ACTIVE,
-                "사람 주문 패키지가 활성 상태가 아님 — 그 1R 비율을 정할 수 없음".to_string(),
-            )
-        };
-        let revision = registry::active_revision(conn)
-            .map_err(storage)?
-            .ok_or_else(not_active)?;
-        let member = registry::members_of(conn, revision)
-            .map_err(storage)?
-            .into_iter()
-            .find(|member| {
-                member.strategy_id == HUMAN_MANUAL
-                    && stock_strategy::registry::store::runtime_state_from_code(
-                        &member.runtime_state,
-                    ) == Some(RuntimeState::Active)
-            })
-            .ok_or_else(not_active)?;
-        if let Some((package_id, ir)) = &self.held
-            && *package_id == member.package_id
-        {
-            return Ok(Arc::clone(ir));
-        }
-        let unreadable = |why: String| ("REGISTRY_UNREADABLE", why);
-        let record = registry::package_record(conn, &member.package_id)
-            .map_err(storage)?
-            .ok_or_else(|| {
-                unreadable("활성 사람 주문 패키지가 레지스트리에 기록되지 않음".into())
-            })?;
-        let ctx = crate::packages::context(now_ns)
-            .map_err(|error| unreadable(format!("패키지 검증 문맥을 만들지 못함 — {error}")))?;
-        let verified = stock_strategy::load_spkg(&record.spkg_pb, &ctx)
-            .map_err(|error| unreadable(format!("사람 주문 패키지를 검증하지 못함 — {error:?}")))?;
-        let ir = Arc::new(verified.compiled.frozen.ir);
-        self.held = Some((member.package_id, Arc::clone(&ir)));
-        Ok(ir)
+/// The registered cause a [`HumanRefusal`] carries (`HUMAN_PACKAGE_NOT_ACTIVE`,
+/// `REGISTRY_UNREADABLE`, …): its cause's code, before any `: detail`.
+fn refusal_cause(refusal: &HumanRefusal) -> String {
+    refusal
+        .cause
+        .split(':')
+        .next()
+        .unwrap_or(refusal.code)
+        .trim()
+        .to_string()
+}
+
+/// A package read's refusal as the 1R's cause: no active package, or a registry or package that
+/// does not read.
+fn package_refusal(refusal: &HumanRefusal) -> Refusal {
+    if refusal_cause(refusal) == HUMAN_PACKAGE_NOT_ACTIVE {
+        (
+            HUMAN_PACKAGE_NOT_ACTIVE,
+            "사람 주문 패키지가 활성 상태가 아님 — 그 1R 비율을 정할 수 없음".to_string(),
+        )
+    } else {
+        (
+            "REGISTRY_UNREADABLE",
+            format!("러너 레지스트리의 사람 주문 패키지를 읽지 못함 — {refusal}"),
+        )
     }
 }
 
-/// One `HUMAN_MANUAL` IR reader for the process (never one compile per request).
-fn human_ir() -> &'static Mutex<ActiveHumanIr> {
-    static IR: OnceLock<Mutex<ActiveHumanIr>> = OnceLock::new();
-    IR.get_or_init(|| Mutex::new(ActiveHumanIr::default()))
-}
-
 /// The runner's capital base of `account` as it published it (`runtime_valuation` ACCOUNT
-/// `capital_base`, the planner's denominator) — [`sizing::NAV_UNKNOWN`] when none reads.
-fn runner_nav(conn: &Connection, account: &str) -> Result<RunnerNav, Refusal> {
+/// `capital_base`, the planner's denominator) and how old it is at `now_ns` against the runner
+/// display's rule ([`PUBLICATION_STALE_AFTER_NS`]) — [`sizing::NAV_UNKNOWN`] when none reads.
+fn runner_nav(conn: &Connection, account: &str, now_ns: i64) -> Result<RunnerNav, Refusal> {
     let unknown = |why: String| (sizing::NAV_UNKNOWN, why);
     let row: Option<(String, i64)> = conn
         .query_row(
@@ -928,16 +963,19 @@ fn runner_nav(conn: &Connection, account: &str) -> Result<RunnerNav, Refusal> {
                     .to_string(),
             )
         })?;
+    let age_ns = now_ns.saturating_sub(at);
     Ok(RunnerNav {
         amount,
         as_of: rfc3339_micros(at.div_euclid(1_000)),
         basis: base["basis"].as_str().map(str::to_string),
         at_cost: base["at_cost"].as_array().map_or(0, Vec::len),
+        age_ns,
+        stale: age_ns > PUBLICATION_STALE_AFTER_NS,
     })
 }
 
-/// The account's 1R for `RISK_R` (module doc): the active `HUMAN_MANUAL` package's rate from the
-/// runner's own function, times the runner's NAV of the account.
+/// The account's 1R (module doc) — the `risk` block's and `RISK_R`'s: the active `HUMAN_MANUAL`
+/// package's rate from the runner's own function, times the runner's NAV of the account.
 fn risk_unit_of(
     store: &Store,
     account: &str,
@@ -966,11 +1004,8 @@ fn risk_unit_of(
             ),
         ));
     };
-    let ir = human_ir()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .read(&conn, now_ns)?;
-    let nav = runner_nav(&conn, account)?;
+    let ir = human_ir(&conn, now_ns).map_err(|refusal| package_refusal(&refusal))?;
+    let nav = runner_nav(&conn, account, now_ns)?;
     risk_unit_from(&ir, nav, market, currency)
 }
 
@@ -1144,18 +1179,9 @@ fn chase_limit_of(
             ),
         ));
     };
-    let cap = chase_cap()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .read(&conn, now_ns);
-    let refused = |refusal: crate::composition::human::HumanRefusal| {
-        let cause = refusal
-            .cause
-            .split(':')
-            .next()
-            .unwrap_or(refusal.code)
-            .trim()
-            .to_string();
+    let cap = human_ir(&conn, now_ns).and_then(|ir| chase_cap_ppm(&ir));
+    let refused = |refusal: HumanRefusal| {
+        let cause = refusal_cause(&refusal);
         let text = if cause == HUMAN_PACKAGE_NOT_ACTIVE {
             "사람 주문 패키지가 활성 상태가 아님 — 추격 상한 가격을 정할 수 없음".to_string()
         } else if cause == "ASK_ABOVE_UPPER_LIMIT" {
@@ -1320,12 +1346,13 @@ fn playbook_cell(
 /// A sizing refusal as a cell's blank reason: the closed code its kind is, with the cause.
 fn refusal_blank((cause, text): &Refusal) -> Value {
     let code = match *cause {
-        sizing::CASH_STALE => "STALE",
+        sizing::CASH_STALE | sizing::NAV_STALE => "STALE",
         sizing::QTY_ZERO_AT_BASIS
         | sizing::PRICE_REQUIRED
         | sizing::NO_STOP_LINE
         | sizing::STOP_NOT_BELOW_PRICE
-        | sizing::DESK_RISK_R_BUY_ONLY => "NOT_APPLICABLE",
+        | sizing::DESK_RISK_R_BUY_ONLY
+        | NO_STOP_ACCUMULATE => "NOT_APPLICABLE",
         _ => "UNJUDGEABLE",
     };
     json!({"code": code, "cause": cause, "text": text})
@@ -1378,18 +1405,48 @@ struct RunnerNav {
     basis: Option<String>,
     /// Holdings counted at cost (never priced).
     at_cost: usize,
+    /// How long before the request it was published.
+    age_ns: i64,
+    /// Older than the runner display's rule ([`PUBLICATION_STALE_AFTER_NS`]): no current NAV —
+    /// `RISK_R` sizes nothing on it ([`sizing::NAV_STALE`]), the `risk` block flags it.
+    stale: bool,
 }
 
-/// What `RISK_R` reads ([`read`]): the multiple, the `BUY`'s stop line and the 1R, or why not.
+/// [`sizing::NAV_STALE`] of `nav`: how old, against the rule.
+fn nav_stale(nav: &RunnerNav) -> Refusal {
+    (
+        sizing::NAV_STALE,
+        format!(
+            "러너 계좌 평가(NAV)가 {}초 전 게시 — 러너는 5초마다 게시하고 {}초 넘은 게시는 지난 값(러너가 멈췄거나 게시가 끊김): 지난 NAV 로 R 수량을 정하지 않음",
+            nav.age_ns / 1_000_000_000,
+            PUBLICATION_STALE_AFTER_NS / 1_000_000_000
+        ),
+    )
+}
+
+/// The stop an order's risk is measured at (`risk.stop`, `RISK_R`'s): a new entry's stop line,
+/// an add's lot stop in force ([`risk_stop`]).
+#[derive(Clone, Debug)]
+struct RiskStop {
+    price: Fixed,
+    /// [`STOP_LINE`] · [`LOT_STRUCTURAL_STOP`].
+    source: &'static str,
+    /// An add's lot.
+    position_id: Option<String>,
+}
+
+/// What `RISK_R` reads ([`read`]): the multiple, the `BUY`'s stop and the 1R, or why not.
 #[derive(Clone, Debug)]
 struct RiskRIn {
     r_bp: u32,
-    stop: Option<Fixed>,
+    /// The `risk` block's stop — a new entry's stop line, an add's lot stop — or why none.
+    stop: Result<RiskStop, Refusal>,
     unit: Result<RiskUnit, Refusal>,
 }
 
 impl RiskRIn {
-    /// The basis `RISK_R` sizes on, or the first thing it lacks: a `SELL`, no stop line, no 1R.
+    /// The basis `RISK_R` sizes on, or the first thing it lacks: a `SELL`, no stop, no 1R, a NAV
+    /// past the age rule.
     fn basis(&self, side: Side) -> Result<Basis, Refusal> {
         if side == Side::Sell {
             return Err((
@@ -1397,14 +1454,11 @@ impl RiskRIn {
                 "R 기준 수량은 매수에만 — 매도는 주 · 금액 · 매도 가능 수량 비율".to_string(),
             ));
         }
-        let stop = self.stop.ok_or_else(|| {
-            (
-                sizing::NO_STOP_LINE,
-                "R 기준 수량은 손절선(stop_line)이 있어야 함 — 1주당 손실을 정할 수 없음"
-                    .to_string(),
-            )
-        })?;
+        let stop = self.stop.as_ref().map_err(Clone::clone)?.price;
         let unit = self.unit.as_ref().map_err(Clone::clone)?;
+        if unit.nav.stale {
+            return Err(nav_stale(&unit.nav));
+        }
         Ok(Basis::RiskR {
             r_bp: self.r_bp,
             unit: unit.amount,
@@ -1423,81 +1477,90 @@ fn r_text(r_bp: u32) -> String {
     format!("{whole}.{}", digits.trim_end_matches('0'))
 }
 
-/// The `sizing.risk_r` cell (module doc): the 1R and what it was read from, the stop line's
-/// distance, the loss R allows and the loss of the sized shares — every `null` with its reason.
+/// The 1R's two cells as the `risk` block and `sizing.risk_r` state them: `r_unit` (the amount,
+/// the package and its rate) and `nav` (the runner's capital base it is measured on, its age and
+/// whether it is past the rule) — every `null` of `nav` with its reason.
+fn unit_cells(unit: &RiskUnit) -> (Value, Value) {
+    let r_unit = json!({
+        "amount": fixed(unit.amount),
+        "currency": unit.currency,
+        "package": unit.package,
+        "rate": symbol_plan::risk_rate_json(&Ok(unit.rate.clone())),
+        "grade_step_applied": false,
+        "sector_role_applied": false,
+    });
+    let mut nav = json!({
+        "amount": fixed(unit.nav.amount),
+        "currency": unit.currency,
+        "source": "RUNNER_CAPITAL_BASE",
+        "basis": unit.nav.basis,
+        "as_of": unit.nav.as_of,
+        "at_cost": unit.nav.at_cost,
+        "age_ms": unit.nav.age_ns.div_euclid(1_000_000),
+        "stale": unit.nav.stale,
+        "stale_after_ms": PUBLICATION_STALE_AFTER_NS / 1_000_000,
+    });
+    blank::reason_nulls(&mut nav, |key| match key {
+        "basis" => blank::unjudgeable(
+            "러너 자본 기준 문서에 basis 칸이 없음",
+            "runtime_valuation ACCOUNT capital_base",
+            "칸 없음",
+        ),
+        _ => blank::unjudgeable(
+            "게시 시각을 RFC 3339 로 바꾸지 못함",
+            "runtime_valuation published_at_ns",
+            "시각 거부",
+        ),
+    });
+    (r_unit, nav)
+}
+
+/// The `sizing.risk_r` cell (module doc): the 1R and what it was read from, the stop and its
+/// distance, the loss R allows and the loss of the sized shares with its fees
+/// ([`sizing::loss_at_stop`], the function the shares were sized on) — every `null` with its
+/// reason.
 fn risk_r_cell(input: &SizingIn<'_>, r: &RiskRIn, sized: Option<&sizing::SizedQty>) -> Value {
     let unit = r.unit.as_ref().ok();
     let formed = r.basis(input.side);
-    let distance = match (input.price, r.stop) {
-        (Some(price), Some(stop)) => sizing::stop_distance(price, stop).ok().flatten(),
+    let stop = r.stop.as_ref().ok();
+    let distance = match (input.price, stop) {
+        (Some(price), Some(stop)) => sizing::stop_distance(price, stop.price).ok().flatten(),
         _ => None,
     };
     let allowed = unit.and_then(|unit| sizing::r_share(unit.amount, r.r_bp).ok());
-    let loss = match (sized, distance) {
-        (Some(sized), Some(distance)) => sizing::loss_at(distance, sized.qty).ok(),
+    let loss = match (sized, input.price, stop, input.fee) {
+        (Some(sized), Some(price), Some(stop), Some(fee)) => {
+            sizing::loss_at_stop(price, stop.price, sized.qty, fee).ok()
+        }
         _ => None,
     };
+    let (r_unit, nav) = unit.map(unit_cells).unzip();
     let mut cell = json!({
         "r_bp": r.r_bp,
         "r_multiple": r_text(r.r_bp),
-        "r_unit": unit.map(|unit| json!({
-            "amount": fixed(unit.amount),
-            "currency": unit.currency,
-            "package": unit.package,
-            "rate": symbol_plan::risk_rate_json(&Ok(unit.rate.clone())),
-            "grade_step_applied": false,
-            "sector_role_applied": false,
-        })),
-        "nav": unit.map(|unit| json!({
-            "amount": fixed(unit.nav.amount),
-            "currency": unit.currency,
-            "source": "RUNNER_CAPITAL_BASE",
-            "basis": unit.nav.basis,
-            "as_of": unit.nav.as_of,
-            "at_cost": unit.nav.at_cost,
-        })),
-        "stop_line": r.stop.map(fixed),
+        "r_unit": r_unit,
+        "nav": nav,
+        "stop_line": stop.map(|stop| fixed(stop.price)),
+        "stop_source": stop.map(|stop| stop.source),
         "stop_distance": distance.map(fixed),
         "loss_budget": allowed.map(fixed),
-        "loss_at_stop": loss.map(fixed),
-        "loss_at_stop_r_bp": loss.zip(unit).and_then(|(loss, unit)| sizing::bp_of(loss, unit.amount)),
-        "loss_at_stop_nav_bp": loss.zip(unit).and_then(|(loss, unit)| sizing::bp_of(loss, unit.nav.amount)),
-        "fee_in_loss": false,
-        "formula": "수량 = ⌊R × 1R ÷ (지정가 − 손절선)⌋ · 1R = 계좌 NAV(러너 자본 기준) × 사람 주문 패키지 1R 비율(기준(등급 B) — 등급 단계 · 섹터 역할 미적용) · 손실에 수수료 · 세금 미포함",
+        "loss_at_stop": loss.map(|(loss, _, _)| fixed(loss)),
+        "fees": loss.map(|(_, entry, exit)| json!({"entry": fixed(entry), "exit": fixed(exit)})),
+        "loss_at_stop_r_bp": loss.zip(unit).and_then(|((loss, _, _), unit)| sizing::bp_of(loss, unit.amount)),
+        "loss_at_stop_nav_bp": loss.zip(unit).and_then(|((loss, _, _), unit)| sizing::bp_of(loss, unit.nav.amount)),
+        "fee_in_loss": true,
+        "formula": "수량 = 손절까지 손실((지정가 − 손절) × 주 + 매수 수수료 + 매도 수수료 · 세금, 계좌 수수료 표)이 R × 1R 이하인 가장 큰 정수 주 · 1R = 계좌 NAV(러너 자본 기준) × 사람 주문 패키지 1R 비율(r_unit.rate.basis_label — 등급 단계 · 섹터 역할 미적용)",
     });
-    if let Some(Value::Object(nav)) = cell.get_mut("nav") {
-        if nav.get("basis").is_some_and(Value::is_null) {
-            nav.insert(
-                "basis_blank_reason".into(),
-                blank::unjudgeable(
-                    "러너 자본 기준 문서에 basis 칸이 없음",
-                    "runtime_valuation ACCOUNT capital_base",
-                    "칸 없음",
-                ),
-            );
-        }
-        if nav.get("as_of").is_some_and(Value::is_null) {
-            nav.insert(
-                "as_of_blank_reason".into(),
-                blank::unjudgeable(
-                    "게시 시각을 RFC 3339 로 바꾸지 못함",
-                    "runtime_valuation published_at_ns",
-                    "시각 거부",
-                ),
-            );
-        }
-    }
     let lacking = formed.as_ref().err().cloned();
     let priced = input.price.is_some();
-    blank::reason_nulls(&mut cell, |key: &str| match key {
-        "stop_distance" if r.stop.is_some() && priced => refusal_blank(&(
+    blank::reason_nulls(&mut cell, |key: &str| match (key, &r.stop) {
+        ("stop_line" | "stop_source" | "stop_distance", Err(refusal)) => refusal_blank(refusal),
+        ("stop_distance", Ok(_)) if priced => refusal_blank(&(
             sizing::STOP_NOT_BELOW_PRICE,
-            "손절선이 지정가 아래가 아님 — 1주당 손실 없음".to_string(),
+            "손절이 지정가 아래가 아님 — 1주당 손실 없음".to_string(),
         )),
-        "stop_distance" if r.stop.is_some() => {
-            blank::not_applicable("지정가를 적으면 지정가 − 손절선")
-        }
-        "r_unit" | "nav" | "loss_budget" => match &r.unit {
+        ("stop_distance", Ok(_)) => blank::not_applicable("지정가를 적으면 지정가 − 손절"),
+        ("r_unit" | "nav" | "loss_budget", _) => match &r.unit {
             Err(refusal) => refusal_blank(refusal),
             Ok(_) => blank::unjudgeable("1R 계산 실패", "주문 미리보기", "계산 거부"),
         },
@@ -1507,6 +1570,288 @@ fn risk_r_cell(input: &SizingIn<'_>, r: &RiskRIn, sized: Option<&sizing::SizedQt
         },
     });
     cell
+}
+
+/// What the `risk` block reads ([`read`]).
+struct RiskIn<'a> {
+    side: Side,
+    /// The limit.
+    price: Option<Fixed>,
+    /// The shares and where they come from: the request's (`QTY`) or its basis's (`SIZING`).
+    qty: Option<(i64, &'static str)>,
+    stop: &'a Result<RiskStop, Refusal>,
+    /// The account's fee of one fill (either side, at its own price).
+    fee: Option<sizing::FeeOf<'a>>,
+    unit: &'a Result<RiskUnit, Refusal>,
+    currency: &'static str,
+}
+
+/// `risk.stop`: the price, its source and an add's lot — every `null` with its reason.
+fn stop_cell(stop: &RiskStop) -> Value {
+    let mut cell = json!({
+        "price": fixed(stop.price),
+        "source": stop.source,
+        "position_id": stop.position_id,
+    });
+    blank::reason_nulls(&mut cell, |_| {
+        blank::not_applicable("신규 진입의 손절선 — 로트가 아님")
+    });
+    cell
+}
+
+/// The `risk` block (module doc, lead T2.6 follow-up item 1): `(cell, blank reason)`. The loss is
+/// [`sizing::loss_at_stop`] — the one definition `RISK_R` sizes on — in the account's currency,
+/// then as bp of the NAV and of 1R; a value that cannot be stated is `null` with its cause, never
+/// a zero, and a NAV past the age rule is stated with `stale: true` and its `stale_cause`.
+fn risk_cell(input: &RiskIn<'_>) -> (Value, Value) {
+    if input.side == Side::Sell {
+        return (
+            Value::Null,
+            blank::not_applicable(
+                "매도는 위험을 줄임 — 손절까지 손실은 매수(신규 진입 · 추가 매수)의 것",
+            ),
+        );
+    }
+    let stop = input.stop.as_ref().ok();
+    let unit = input.unit.as_ref().ok();
+    let distance = match (input.price, stop) {
+        (Some(price), Some(stop)) => sizing::stop_distance(price, stop.price).ok().flatten(),
+        _ => None,
+    };
+    let measured = match (input.price, stop, input.qty, input.fee, distance) {
+        (Some(price), Some(stop), Some((qty, _)), Some(fee), Some(_)) => {
+            Some(sizing::loss_at_stop(price, stop.price, qty, fee))
+        }
+        _ => None,
+    };
+    let loss = measured
+        .as_ref()
+        .and_then(|found| found.as_ref().ok())
+        .copied();
+    let refused = measured.and_then(Result::err);
+    let r_bp = loss
+        .zip(unit)
+        .and_then(|((loss, _, _), unit)| sizing::bp_of(loss, unit.amount));
+    let (r_unit, nav) = unit.map(unit_cells).unzip();
+    let stale = unit.is_some_and(|unit| unit.nav.stale);
+    let mut cell = json!({
+        "stop": stop.map(stop_cell),
+        "qty": input.qty.map(|(qty, _)| qty.to_string()),
+        "qty_source": input.qty.map(|(_, source)| source),
+        "stop_distance": distance.map(fixed),
+        "loss_at_stop": loss.map(|(loss, _, _)| fixed(loss)),
+        "fees": loss.map(|(_, entry, exit)| json!({"entry": fixed(entry), "exit": fixed(exit)})),
+        "fee_in_loss": true,
+        "currency": input.currency,
+        "loss_at_stop_nav_bp": loss.zip(unit).and_then(|((loss, _, _), unit)| sizing::bp_of(loss, unit.nav.amount)),
+        "loss_at_stop_r_bp": r_bp,
+        "loss_at_stop_r": r_bp.and_then(|bp| u32::try_from(bp).ok()).map(r_text),
+        "nav": nav,
+        "r_unit": r_unit,
+        "stale": stale,
+        "formula": "손절까지 손실 = (지정가 − 손절) × 수량 + 매수 수수료(지정가) + 매도 수수료 · 세금(손절가) — 계좌 수수료 표, R 기준 수량이 주 수를 정하는 같은 식 · R = 손실 ÷ 1R(계좌 NAV × 사람 주문 패키지 1R 비율, r_unit.rate.basis_label) · NAV 대비 = 손실 ÷ NAV",
+    });
+    if let Some(unit) = unit.filter(|unit| unit.nav.stale) {
+        cell["stale_cause"] = refusal_blank(&nav_stale(&unit.nav));
+    }
+    let qty_why = blank::not_applicable(
+        "수량을 적거나 수량 기준(금액 · 비율 · R)이 주 수를 정하면 셈 — sizing.qty 의 사유",
+    );
+    let not_below = || {
+        refusal_blank(&(
+            sizing::STOP_NOT_BELOW_PRICE,
+            "손절이 지정가 아래가 아님 — 1주당 손실 없음".to_string(),
+        ))
+    };
+    // Why the loss is not stated: the first input it lacks.
+    let loss_why = || -> Value {
+        if input.price.is_none() {
+            return blank::not_applicable("지정가를 적으면 손절까지 손실을 셈");
+        }
+        if let Err(refusal) = input.stop {
+            return refusal_blank(refusal);
+        }
+        if distance.is_none() {
+            return not_below();
+        }
+        if input.qty.is_none() {
+            return qty_why.clone();
+        }
+        if input.fee.is_none() {
+            return refusal_blank(&(
+                sizing::FEE_REFUSED,
+                "이 계좌의 수수료 표를 이 빌드가 싣지 않음 — 수수료 · 세금을 뺀 손실은 적지 않음"
+                    .to_string(),
+            ));
+        }
+        if let Some(why) = &refused {
+            return refusal_blank(&(sizing::FEE_REFUSED, format!("수수료 계산 거부 — {why}")));
+        }
+        blank::unjudgeable(
+            "손절까지 손실을 계산하지 못함",
+            "주문 미리보기",
+            "계산 거부",
+        )
+    };
+    blank::reason_nulls(&mut cell, |key| match key {
+        "stop" => match input.stop {
+            Err(refusal) => refusal_blank(refusal),
+            Ok(_) => blank::unjudgeable("손절 칸을 싣지 못함", "주문 미리보기", "계산 거부"),
+        },
+        "qty" | "qty_source" => qty_why.clone(),
+        "stop_distance" if input.stop.is_err() || input.price.is_none() => loss_why(),
+        "stop_distance" => not_below(),
+        "loss_at_stop" | "fees" => loss_why(),
+        "loss_at_stop_nav_bp" | "loss_at_stop_r_bp" | "loss_at_stop_r" if loss.is_none() => {
+            loss_why()
+        }
+        _ => match input.unit {
+            Err(refusal) => refusal_blank(refusal),
+            Ok(_) => blank::unjudgeable(
+                "NAV · 1R 대비 비율을 계산하지 못함(범위 밖)",
+                "주문 미리보기",
+                "계산 거부",
+            ),
+        },
+    });
+    (cell, Value::Null)
+}
+
+/// The stop a `BUY`'s risk is measured at (`risk.stop`, `RISK_R`'s): a new entry's own
+/// `stop_line`, or — an add, its `position_id` named — the lot's stop in force ([`lot_stop`]).
+fn risk_stop(
+    state_dir: Option<&Path>,
+    q: &Query,
+    instruments: &[String],
+) -> Result<RiskStop, Refusal> {
+    let Some(lot) = &q.position_id else {
+        return q
+            .stop_line
+            .map(|price| RiskStop {
+                price,
+                source: STOP_LINE,
+                position_id: None,
+            })
+            .ok_or_else(|| {
+                (
+                    sizing::NO_STOP_LINE,
+                    "손절선(stop_line)을 적으면 손절까지 손실을 셈 — 신규 진입은 손절선이 있어야 받음"
+                        .to_string(),
+                )
+            });
+    };
+    let Some(state_dir) = state_dir else {
+        return Err((
+            "RUNTIME_UNREADABLE",
+            "러너 상태 폴더(--runtime-state)가 지정되지 않음 — 로트의 손절을 찾을 곳 없음"
+                .to_string(),
+        ));
+    };
+    lot_stop(state_dir, &q.account, lot, instruments)
+}
+
+/// An add's stop: the lot's stop in force as the runner's book holds it (`position_state`,
+/// `PositionState::stop` — raised only, the stop of every share of the lot; a TP1 guard protects
+/// part of the lot at its own line and is never room for an add, `stock_position::Tp1Guard`), of
+/// a lot of this instrument (`instruments`, the deployment's ids of it; none named = not checked).
+fn lot_stop(
+    state_dir: &Path,
+    account: &str,
+    lot: &str,
+    instruments: &[String],
+) -> Result<RiskStop, Refusal> {
+    let unreadable = |why: String| ("RUNTIME_UNREADABLE", why);
+    let (db, conn) = runtime_read::open_checked(
+        state_dir,
+        runtime_read::RUNTIME_DB,
+        stock_domain::sqlite::RUNTIME_SCHEMA_VERSION,
+    );
+    let Some(conn) = conn else {
+        return Err(unreadable(format!(
+            "러너 장부(runtime.sqlite)를 읽지 못함 — {}",
+            db.reason.as_deref().unwrap_or("열지 못함")
+        )));
+    };
+    let row: Option<String> = conn
+        .query_row(
+            "SELECT state_json FROM position_state WHERE position_id = ?1 AND account_id = ?2",
+            [lot, account],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|error| unreadable(format!("러너 로트(position_state)를 읽지 못함 — {error}")))?;
+    let Some(state_json) = row else {
+        return Err((
+            LOT_UNKNOWN,
+            format!("러너 장부에 이 계좌의 로트 {lot} 가 없음 — 러너는 이 로트에 더 사지 않음"),
+        ));
+    };
+    let (lots, skipped) =
+        crate::execution::toss_venue::held_lots_from_rows(&[(lot.to_string(), state_json)]);
+    if let Some(why) = skipped.first() {
+        return Err(unreadable(format!("러너 로트를 읽지 못함 — {why}")));
+    }
+    let Some(held) = lots.first() else {
+        return Err((
+            LOT_UNKNOWN,
+            format!("로트 {lot} 는 닫혔거나 보유가 없음 — 러너는 이 로트에 더 사지 않음"),
+        ));
+    };
+    if !instruments.is_empty() && !instruments.iter().any(|id| id == held.instrument.as_str()) {
+        return Err((
+            LOT_UNKNOWN,
+            format!(
+                "로트 {lot} 는 이 종목의 로트가 아님({}) — 그 종목 화면에서 더 산다",
+                held.instrument.as_str()
+            ),
+        ));
+    }
+    let price = held.stop.ok_or_else(|| {
+        (
+            NO_STOP_ACCUMULATE,
+            format!("로트 {lot} 는 손절이 없는 축적 보유분 — 손절까지 손실이 없음"),
+        )
+    })?;
+    Ok(RiskStop {
+        price,
+        source: LOT_STRUCTURAL_STOP,
+        position_id: Some(lot.to_string()),
+    })
+}
+
+/// The `default_price` cell (module doc): the filling side's best quote as [`reservation`] held
+/// it — `(cell, blank reason)`.
+fn default_price_cell(
+    side: Side,
+    quote: &Result<(Fixed, i64), Value>,
+    now_ns: i64,
+) -> (Value, Value) {
+    let (price, at) = match quote {
+        Ok(found) => *found,
+        Err(why) => return (Value::Null, why.clone()),
+    };
+    let buy = side == Side::Buy;
+    let mut cell = json!({
+        "price": fixed(price),
+        "side": if buy { "ASK" } else { "BID" },
+        "basis": if buy { "BEST_ASK" } else { "BEST_BID" },
+        "source": "COLLECTOR_LIVE_QUOTE",
+        "observed_at": rfc3339_micros(at.div_euclid(1_000)),
+        "age_ms": now_ns.saturating_sub(at).div_euclid(1_000_000),
+        "text": if buy {
+            "매도 1호가 — 바로 체결되는 가장 낮은 값(호가와 거리 0, 확인 없음)"
+        } else {
+            "매수 1호가 — 바로 체결되는 가장 높은 값(호가와 거리 0, 확인 없음)"
+        },
+    });
+    blank::reason_nulls(&mut cell, |_| {
+        blank::unjudgeable(
+            "호가 시각을 RFC 3339 로 바꾸지 못함",
+            "live_view.v2.sqlite",
+            "시각 거부",
+        )
+    });
+    (cell, Value::Null)
 }
 
 /// One slider step (`steps[]`): the shares at `bp` of the capacity and the cash they need.
@@ -1604,7 +1949,15 @@ fn deviation_cell(input: &SizingIn<'_>) -> (Value, Value) {
                 "bp": found.bp,
                 "ticks": found.ticks,
                 "ticks_capped": found.ticks >= sizing::TICKS_COUNTED,
+                "aggressive": found.aggressive,
                 "needs_confirm": found.needs_confirm,
+                "note": if found.aggressive {
+                    "바로 체결되는 쪽(매수는 매도 1호가 위, 매도는 매수 1호가 아래) — 문턱(confirm_at) 이상 벗어나면 두 번째 확인"
+                } else if found.ticks == 0 {
+                    "최우선 호가 그대로 — 바로 체결될 수 있는 값, 확인 없음"
+                } else {
+                    "자기 쪽에 걸리는 지정가(매수는 매도 1호가 아래, 매도는 매수 1호가 위) — 바로 체결되지 않고 기다림: 거리와 상관없이 확인을 묻지 않음"
+                },
                 "basis": if input.side == Side::Buy { "BEST_ASK" } else { "BEST_BID" },
                 "quote": fixed(quote),
                 "observed_at": rfc3339_micros(at.div_euclid(1_000)),
@@ -1659,6 +2012,14 @@ fn sizing_cell(input: &SizingIn<'_>) -> (Value, Option<i64>) {
         Err(_) => Value::Null,
     };
     let (deviation, deviation_why) = deviation_cell(input);
+    // The order door's rule (`surface_http::command`): a limit needs the confirmation when it
+    // crosses the quote by the threshold, or when its distance cannot be measured.
+    let confirm_required = input.price.map(|_| {
+        deviation
+            .get("needs_confirm")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+    });
     let (limits, scope) = limits_cell(input);
     let ok = sized.as_ref().and_then(|s| s.as_ref().ok());
     let mut cell = json!({
@@ -1680,6 +2041,7 @@ fn sizing_cell(input: &SizingIn<'_>) -> (Value, Option<i64>) {
         "limits_scope": scope,
         "deviation": deviation,
         "deviation_blank_reason": deviation_why,
+        "deviation_confirm_required": confirm_required,
         "sized_at": rfc3339_micros(input.now_ns.div_euclid(1_000)),
     });
     let qty_why = match &sized {
@@ -1698,6 +2060,9 @@ fn sizing_cell(input: &SizingIn<'_>) -> (Value, Option<i64>) {
         "basis" | "qty" => qty_why.clone(),
         "steps" => capacity_reason.clone(),
         "min_amount" => blank::not_applicable("지정가를 적으면 1주 금액"),
+        "deviation_confirm_required" => {
+            blank::not_applicable("지정가를 적으면 주문 문이 두 번째 확인을 요구하는지 정함")
+        }
         "cash_needed" if side == Side::Sell => blank::not_applicable("매도는 필요 현금 없음"),
         _ if qty.is_none() => qty_why.clone(),
         "notional" | "fee" | "cash_needed" if !priced => {
@@ -1813,42 +2178,61 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
         .iter()
         .find(|live| live.account_id == q.account)
         .map(|live| live.order_notional_cap);
-    let fee_at = match (&fees, q.price) {
-        (Some(fees), Some(price)) => {
-            let side = q.side;
-            Some(move |qty: i64| -> Result<Fixed, String> {
-                let qty = Fixed::new(qty, 0).map_err(|error| error.to_string())?;
-                fees.fill_fee(side, price, qty)
-                    .map_err(|error| error.to_string())
-            })
+    // The account's fee of one fill, either side at its own price — the door sizes with the same.
+    let fee_at = fees.as_ref().map(|fees| {
+        move |side: Side, price: Fixed, qty: i64| -> Result<Fixed, String> {
+            let qty = Fixed::new(qty, 0).map_err(|error| error.to_string())?;
+            fees.fill_fee(side, price, qty)
+                .map_err(|error| error.to_string())
         }
-        _ => None,
+    });
+    let fee = fee_at.as_ref().map(|fee| fee as sizing::FeeOf<'_>);
+    // A BUY's stop and the account's 1R: the `risk` block's and RISK_R's (a SELL reads neither).
+    let (stop, unit) = if q.side == Side::Buy {
+        (
+            risk_stop(state_dir.as_deref(), &q, &ids),
+            risk_unit_of(store, &q.account, market, currency, now_ns),
+        )
+    } else {
+        let sell = || {
+            (
+                sizing::DESK_RISK_R_BUY_ONLY,
+                "손절까지 손실과 R 기준 수량은 매수에만".to_string(),
+            )
+        };
+        (Err(sell()), Err(sell()))
     };
-    // RISK_R: the stop line and the account's 1R (a SELL reads nothing — it is refused).
     let risk_r = q.r_bp.map(|r_bp| RiskRIn {
         r_bp,
-        stop: q.stop_line,
-        unit: if q.side == Side::Buy {
-            risk_unit_of(store, &q.account, market, currency, now_ns)
-        } else {
-            Err((
-                sizing::DESK_RISK_R_BUY_ONLY,
-                "R 기준 수량은 매수에만".to_string(),
-            ))
-        },
+        stop: stop.clone(),
+        unit: unit.clone(),
     });
+    let quote = held(q.side);
     let (sizing_out, sized_qty) = sizing_cell(&SizingIn {
         market,
         side: q.side,
         basis: q.basis,
         price: q.price,
         capacity: &capacity,
-        fee: fee_at.as_ref().map(|fee| fee as sizing::FeeOf<'_>),
-        quote: held(q.side),
+        fee,
+        quote: quote.clone(),
         ledger_cash,
         order_cap,
         risk_r: risk_r.as_ref(),
         now_ns,
+    });
+    let (default_price, default_price_why) = default_price_cell(q.side, &quote, now_ns);
+    let (risk, risk_why) = risk_cell(&RiskIn {
+        side: q.side,
+        price: q.price,
+        qty: q
+            .qty
+            .map(|qty| (qty.raw(), "QTY"))
+            .or_else(|| sized_qty.map(|qty| (qty, "SIZING"))),
+        stop: &stop,
+        fee,
+        unit: &unit,
+        currency,
     });
     // The fee of one fill: the stated quantity, else the one the basis sized.
     let fee_qty = q
@@ -1946,7 +2330,11 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
         "broker_limits_blank_reason": limits_why,
         "chase_limit": chase,
         "chase_limit_blank_reason": chase_why,
+        "default_price": default_price,
+        "default_price_blank_reason": default_price_why,
         "sizing": sizing_out,
+        "risk": risk,
+        "risk_blank_reason": risk_why,
         "playbook_zone": playbook,
         "playbook_zone_blank_reason": playbook_why,
         "buying_power_rule": "매수 금액(수량 × 지정가 + 수수료) ≤ 장부 현금 − 예약 — 사전 검사 11",
@@ -2052,7 +2440,8 @@ mod tests {
         ] {
             assert!(based(bad).is_err(), "{bad:?}");
         }
-        // position_id: a SELL's lot of this account only.
+        // position_id: a lot of this account — a SELL's, or a BUY's add (no stop line, no
+        // playbook: the lot's are the door's).
         let sell = |lot: &str, side: &str| {
             Query::parse(
                 MarketId::Kr,
@@ -2072,7 +2461,29 @@ mod tests {
         );
         assert!(sell("KR-SHADOW-2:LOT-1", "SELL").is_err());
         assert!(sell("KR-SHADOW-1:", "SELL").is_err());
-        assert!(sell("KR-SHADOW-1:LOT-1", "BUY").is_err());
+        assert_eq!(
+            sell("KR-SHADOW-1:LOT-1", "BUY")
+                .unwrap()
+                .position_id
+                .as_deref(),
+            Some("KR-SHADOW-1:LOT-1"),
+            "a BUY on a lot is an add"
+        );
+        for extra in [("stop_line", "66000"), ("playbook", "PB_PULL")] {
+            assert!(
+                Query::parse(
+                    MarketId::Kr,
+                    &pairs(&[
+                        ("account", "KR-SHADOW-1"),
+                        ("side", "BUY"),
+                        ("position_id", "KR-SHADOW-1:LOT-1"),
+                        extra,
+                    ]),
+                )
+                .is_err(),
+                "an add takes no {extra:?}"
+            );
+        }
         // playbook: PB_PULL · PB_BRK · none; the stop line at the market's scale.
         let playbook = |p: &str, stop: &str| {
             Query::parse(
@@ -2172,9 +2583,19 @@ mod tests {
         Fixed::new(raw, 0).unwrap()
     }
 
-    /// 0.015 % of the notional rounded up to the won — a KR-like fee of one fill at 70,000.
-    fn kr_fee(qty: i64) -> Result<Fixed, String> {
-        Ok(won((70_000_i64 * qty * 15 + 99_999) / 100_000))
+    /// 0.015 % of the notional rounded up to the won — a KR-like fee of one fill, either side, at
+    /// its own price (70,000 → ₩11 a share, 12 shares at 66,000 → ₩119).
+    fn kr_fee(_side: Side, price: Fixed, qty: i64) -> Result<Fixed, String> {
+        Ok(won((price.raw() * qty * 15 + 99_999) / 100_000))
+    }
+
+    /// A new entry's stop line at `raw` won.
+    fn entry_stop(raw: i64) -> Result<RiskStop, Refusal> {
+        Ok(RiskStop {
+            price: won(raw),
+            source: STOP_LINE,
+            position_id: None,
+        })
     }
 
     fn cash(amount: i64, source: &'static str) -> Capacity {
@@ -2258,6 +2679,9 @@ mod tests {
             ),
             (&json!(0), &json!(0), &json!(false), &json!("BEST_ASK"))
         );
+        assert_eq!(cell["deviation"]["aggressive"], false);
+        assert!(cell["deviation"]["note"].is_string());
+        assert_eq!(cell["deviation_confirm_required"], false);
         assert_eq!(
             cell["deviation"]["confirm_at"],
             json!({"bp": 300, "ticks": 10})
@@ -2301,6 +2725,10 @@ mod tests {
         assert_eq!(cell["steps"], Value::Null);
         assert_eq!(cell["steps_blank_reason"]["cause"], sizing::CASH_STALE);
         assert_eq!(cell["deviation_blank_reason"]["cause"], QUOTE_UNUSABLE);
+        assert_eq!(
+            cell["deviation_confirm_required"], true,
+            "a distance that cannot be measured is confirmed at the door"
+        );
         assert_eq!(
             cell["limits_applied"],
             json!([
@@ -2397,13 +2825,24 @@ mod tests {
         ir
     }
 
-    /// The runner's NAV of ₩20,000,000.
+    /// The runner's NAV of ₩20,000,000, published a second ago.
     fn nav() -> RunnerNav {
         RunnerNav {
             amount: won(20_000_000),
             as_of: Some("2026-10-18T00:00:00.000000Z".to_string()),
             basis: Some("CASH_RESERVED_HOLDINGS_AT_MARK".to_string()),
             at_cost: 0,
+            age_ns: 1_000_000_000,
+            stale: false,
+        }
+    }
+
+    /// The same NAV published 31 s ago: past the runner display's rule.
+    fn old_nav() -> RunnerNav {
+        RunnerNav {
+            age_ns: 31_000_000_000,
+            stale: true,
+            ..nav()
         }
     }
 
@@ -2456,17 +2895,18 @@ mod tests {
 
     /// RISK_R sizes through the preview's own sizing path: 0.5 R of 1R = ₩20,000,000 × 50 bp
     /// (the flat package, `plan::risk_rate_ppm`) = ₩100,000 → ₩50,000 at a ₩4,000 stop
-    /// distance (70,000 − 66,000) = 12 shares; the loss at the stop is ₩48,000 = 0.48 R =
-    /// 24 bp of NAV, before fees; the caps are listed and nothing is cut; every null has its
-    /// reason. On the setup-type policy the same order is sized on T-I's 150 bp base (a person's
-    /// lot is no setup pair): 1R ₩300,000 → 37 shares — the base at grade B, before the role.
+    /// distance (70,000 − 66,000) = 12 shares; the loss at the stop with its fees (lead decision
+    /// ①) is ₩48,000 + ₩126 entry + ₩119 exit = ₩48,245 = 0.4824 R = 24 bp of NAV; the caps are
+    /// listed and nothing is cut; every null has its reason. On the setup-type policy the same
+    /// order is sized on T-I's 150 bp base (a person's lot is no setup pair): 1R ₩300,000 → 37
+    /// shares (₩148,756 with fees) — the base at grade B, before the role.
     #[test]
     fn risk_r_sizes_r_times_the_packages_1r_over_the_stop_distance() {
         let capacity = Ok(cash(1_000_000, capacity::SHADOW_LEDGER_CASH));
         let fee: sizing::FeeOf<'_> = &kr_fee;
         let flat = RiskRIn {
             r_bp: 5_000,
-            stop: Some(won(66_000)),
+            stop: entry_stop(66_000),
             unit: risk_unit_from(&human_ir_on(None), nav(), MarketId::Kr, "KRW"),
         };
         let mut input = buy_input(None, &capacity, Some(fee));
@@ -2488,12 +2928,15 @@ mod tests {
         assert_eq!(r["r_unit"]["sector_role_applied"], false);
         assert_eq!(r["nav"]["amount"], "20000000");
         assert_eq!(r["nav"]["source"], "RUNNER_CAPITAL_BASE");
+        assert_eq!(r["nav"]["stale"], false);
+        assert_eq!(r["stop_source"], STOP_LINE);
         assert_eq!(r["stop_distance"], "4000");
         assert_eq!(r["loss_budget"], "50000");
-        assert_eq!(r["loss_at_stop"], "48000");
-        assert_eq!(r["loss_at_stop_r_bp"], 4_800);
+        assert_eq!(r["loss_at_stop"], "48245");
+        assert_eq!(r["fees"], json!({"entry": "126", "exit": "119"}));
+        assert_eq!(r["loss_at_stop_r_bp"], 4_824);
         assert_eq!(r["loss_at_stop_nav_bp"], 24);
-        assert_eq!(r["fee_in_loss"], false);
+        assert_eq!(r["fee_in_loss"], true);
         assert_eq!(cell["notional"], "840000");
         assert_eq!(
             cell["limits_applied"],
@@ -2521,7 +2964,7 @@ mod tests {
         assert_eq!(rate["setup_risk_base_ppm"], 15_000);
         assert_eq!(rate["basis_label"], "기준(등급 B · 역할 전)");
         assert_eq!(cell["risk_r"]["r_unit"]["amount"], "300000");
-        assert_eq!(cell["risk_r"]["loss_at_stop"], "148000");
+        assert_eq!(cell["risk_r"]["loss_at_stop"], "148756");
         assert_eq!(blank::reasonless_nulls(&cell), Vec::<String>::new());
     }
 
@@ -2553,7 +2996,7 @@ mod tests {
         };
         let no_stop = RiskRIn {
             r_bp: 5_000,
-            stop: None,
+            stop: Err((sizing::NO_STOP_LINE, "손절선(stop_line)이 없음".to_string())),
             unit: unit(),
         };
         let (code, cell) = cause(&no_stop, Side::Buy);
@@ -2566,7 +3009,7 @@ mod tests {
         assert_eq!(cell["risk_r"]["r_unit"]["amount"], "100000");
 
         let above = RiskRIn {
-            stop: Some(won(70_000)),
+            stop: entry_stop(70_000),
             ..no_stop.clone()
         };
         let (code, cell) = cause(&above, Side::Buy);
@@ -2577,7 +3020,7 @@ mod tests {
         );
 
         let sell = RiskRIn {
-            stop: Some(won(66_000)),
+            stop: entry_stop(66_000),
             ..no_stop.clone()
         };
         assert_eq!(cause(&sell, Side::Sell).0, sizing::DESK_RISK_R_BUY_ONLY);
@@ -2610,12 +3053,169 @@ mod tests {
                 sizing::NAV_UNKNOWN,
                 "러너가 이 계좌의 평가를 게시하지 않음".into(),
             )),
-            ..sell
+            ..sell.clone()
         };
         assert_eq!(cause(&no_nav, Side::Buy).0, sizing::NAV_UNKNOWN);
+
+        // Lead decision ②: a NAV past the runner display's rule sizes nothing — stated, its 1R
+        // still shown with `stale`.
+        let old = RiskRIn {
+            unit: risk_unit_from(&human_ir_on(None), old_nav(), MarketId::Kr, "KRW"),
+            ..sell
+        };
+        let (code, cell) = cause(&old, Side::Buy);
+        assert_eq!(code, sizing::NAV_STALE);
+        assert_eq!(cell["qty_blank_reason"]["code"], "STALE");
+        assert_eq!(cell["risk_r"]["nav"]["stale"], true);
+        assert_eq!(cell["risk_r"]["nav"]["age_ms"], 31_000);
+        assert_eq!(cell["risk_r"]["nav"]["stale_after_ms"], 30_000);
     }
 
-    /// The tick cell is the exchange grid's own answer (KRX 50,000–200,000 = 100 won).
+    /// The `risk` block (lead T2.6 follow-up item 1): 12 shares bought at 70,000 with the stop line
+    /// at 66,000 lose ₩48,245 at the stop, fees in (₩126 at the entry, ₩119 at the exit) — 24 bp of
+    /// the ₩20,000,000 NAV, 0.4824 R of the flat package's ₩100,000 1R; every null has its cause. A
+    /// NAV past the age rule keeps the loss and flags it `stale` with `NAV_STALE`; no fee schedule
+    /// states no loss (`FEE_REFUSED`), no stop line `NO_STOP_LINE`, no shares the quantity's
+    /// reason — never a zero; a `SELL` has no block.
+    #[test]
+    fn the_risk_block_states_the_loss_at_the_stop_with_its_fees() {
+        let fee: sizing::FeeOf<'_> = &kr_fee;
+        let stop = entry_stop(66_000);
+        let unit = risk_unit_from(&human_ir_on(None), nav(), MarketId::Kr, "KRW");
+        let input = RiskIn {
+            side: Side::Buy,
+            price: Some(won(70_000)),
+            qty: Some((12, "QTY")),
+            stop: &stop,
+            fee: Some(fee),
+            unit: &unit,
+            currency: "KRW",
+        };
+        let (cell, why) = risk_cell(&input);
+        assert_eq!(why, Value::Null);
+        assert_eq!(cell["stop"]["price"], "66000", "{cell:#}");
+        assert_eq!(cell["stop"]["source"], STOP_LINE);
+        assert_eq!(
+            cell["stop"]["position_id_blank_reason"]["code"],
+            "NOT_APPLICABLE"
+        );
+        assert_eq!(
+            (&cell["qty"], &cell["qty_source"]),
+            (&json!("12"), &json!("QTY"))
+        );
+        assert_eq!(cell["stop_distance"], "4000");
+        assert_eq!(cell["loss_at_stop"], "48245");
+        assert_eq!(cell["fees"], json!({"entry": "126", "exit": "119"}));
+        assert_eq!(cell["fee_in_loss"], true);
+        assert_eq!(cell["currency"], "KRW");
+        assert_eq!(cell["loss_at_stop_nav_bp"], 24);
+        assert_eq!(cell["loss_at_stop_r_bp"], 4_824);
+        assert_eq!(cell["loss_at_stop_r"], "0.4824");
+        assert_eq!(cell["r_unit"]["amount"], "100000");
+        assert_eq!(cell["nav"]["amount"], "20000000");
+        assert_eq!(cell["stale"], false);
+        assert!(cell.get("stale_cause").is_none());
+        assert_eq!(blank::reasonless_nulls(&cell), Vec::<String>::new());
+
+        let old = risk_unit_from(&human_ir_on(None), old_nav(), MarketId::Kr, "KRW");
+        let (cell, _) = risk_cell(&RiskIn {
+            unit: &old,
+            ..input
+        });
+        assert_eq!(cell["loss_at_stop"], "48245", "the loss needs no NAV");
+        assert_eq!(cell["stale"], true);
+        assert_eq!(cell["nav"]["stale"], true);
+        assert_eq!(
+            (&cell["stale_cause"]["code"], &cell["stale_cause"]["cause"]),
+            (&json!("STALE"), &json!(sizing::NAV_STALE))
+        );
+
+        let (cell, _) = risk_cell(&RiskIn { fee: None, ..input });
+        assert_eq!(cell["loss_at_stop"], Value::Null);
+        assert_eq!(
+            cell["loss_at_stop_blank_reason"]["cause"],
+            sizing::FEE_REFUSED
+        );
+        assert_eq!(
+            cell["loss_at_stop_r_bp_blank_reason"]["cause"],
+            sizing::FEE_REFUSED
+        );
+        assert_eq!(blank::reasonless_nulls(&cell), Vec::<String>::new());
+
+        let no_stop: Result<RiskStop, Refusal> =
+            Err((sizing::NO_STOP_LINE, "손절선이 없음".to_string()));
+        let (cell, _) = risk_cell(&RiskIn {
+            stop: &no_stop,
+            ..input
+        });
+        assert_eq!(cell["stop_blank_reason"]["cause"], sizing::NO_STOP_LINE);
+        assert_eq!(
+            cell["loss_at_stop_blank_reason"]["cause"],
+            sizing::NO_STOP_LINE
+        );
+        assert_eq!(blank::reasonless_nulls(&cell), Vec::<String>::new());
+
+        let (cell, _) = risk_cell(&RiskIn { qty: None, ..input });
+        assert_eq!(cell["loss_at_stop_blank_reason"]["code"], "NOT_APPLICABLE");
+        assert_eq!(blank::reasonless_nulls(&cell), Vec::<String>::new());
+
+        let (cell, why) = risk_cell(&RiskIn {
+            side: Side::Sell,
+            ..input
+        });
+        assert_eq!(cell, Value::Null);
+        assert_eq!(why["code"], "NOT_APPLICABLE");
+    }
+
+    /// An add's stop is the lot's, read from the runner's book: a book that does not read is its
+    /// cause (`RUNTIME_UNREADABLE`), never a guessed stop.
+    #[test]
+    fn an_adds_stop_is_the_lots_or_its_cause() {
+        let missing = Path::new("Z:/no-such-runtime-state-6e");
+        let (cause, _) = lot_stop(missing, "KR-SHADOW-1", "KR-SHADOW-1:LOT-1", &[]).unwrap_err();
+        assert_eq!(cause, "RUNTIME_UNREADABLE");
+    }
+
+    /// The window's starting limit is the filling side's best quote, with its side, source and
+    /// instant; a quote that does not hold is its own cause.
+    #[test]
+    fn the_default_price_is_the_filling_sides_best_quote() {
+        let (cell, why) = default_price_cell(Side::Buy, &Ok((won(70_100), AT - 2_000_000_000)), AT);
+        assert_eq!(why, Value::Null);
+        assert_eq!(
+            (
+                &cell["price"],
+                &cell["side"],
+                &cell["basis"],
+                &cell["source"]
+            ),
+            (
+                &json!("70100"),
+                &json!("ASK"),
+                &json!("BEST_ASK"),
+                &json!("COLLECTOR_LIVE_QUOTE")
+            )
+        );
+        assert_eq!(cell["age_ms"], 2_000);
+        assert!(cell["observed_at"].is_string());
+        let (cell, _) = default_price_cell(Side::Sell, &Ok((won(70_000), AT)), AT);
+        assert_eq!(
+            (&cell["side"], &cell["basis"]),
+            (&json!("BID"), &json!("BEST_BID"))
+        );
+        let (cell, why) = default_price_cell(
+            Side::Buy,
+            &Err(cause_blank(QUOTE_ABSENT, "매도 1호가 없음")),
+            AT,
+        );
+        assert_eq!(cell, Value::Null);
+        assert_eq!(why["cause"], QUOTE_ABSENT);
+    }
+
+    /// The tick cell is the exchange grid's own answer (KRX 50,000–200,000 = 100 won): `prev` /
+    /// `next` are the nearest grid points strictly below and above, each in its own band — at
+    /// ₩50,000 one step down is 49,950 (the 50-won band), one up 50,100; at $1.0000 one step down
+    /// is $0.9999 (the sub-dollar grid), one up $1.01; the lowest price has no `prev`, with why.
     #[test]
     fn the_tick_cell_states_the_grid_around_the_price() {
         let (cell, why) = tick(MarketId::Kr, Some(Fixed::new(71_250, 0).unwrap()));
@@ -2624,6 +3224,35 @@ mod tests {
         assert_eq!(cell["aligned"], false);
         assert_eq!(cell["down"], "71200");
         assert_eq!(cell["up"], "71300");
+        assert_eq!(
+            (&cell["prev"], &cell["next"]),
+            (&json!("71200"), &json!("71300"))
+        );
+        let at = |market: MarketId, raw: i64, scale: u8| {
+            let (cell, _) = tick(market, Some(Fixed::new(raw, scale).unwrap()));
+            (cell["prev"].clone(), cell["next"].clone())
+        };
+        assert_eq!(
+            at(MarketId::Kr, 50_000, 0),
+            (json!("49950"), json!("50100"))
+        );
+        assert_eq!(
+            at(MarketId::Kr, 49_950, 0),
+            (json!("49900"), json!("50000"))
+        );
+        assert_eq!(at(MarketId::Kr, 2_000, 0), (json!("1999"), json!("2005")));
+        assert_eq!(
+            at(MarketId::Us, 10_000, 4),
+            (json!("0.9999"), json!("1.0100"))
+        );
+        assert_eq!(
+            at(MarketId::Us, 1_500_300, 4),
+            (json!("150.0200"), json!("150.0400"))
+        );
+        let (lowest, _) = tick(MarketId::Kr, Some(Fixed::new(1, 0).unwrap()));
+        assert_eq!(lowest["prev"], Value::Null);
+        assert_eq!(lowest["prev_blank_reason"]["code"], "NOT_APPLICABLE");
+        assert_eq!(lowest["next"], "2");
         let (cell, why) = tick(MarketId::Kr, None);
         assert_eq!(cell, Value::Null);
         assert!(why.is_object());
