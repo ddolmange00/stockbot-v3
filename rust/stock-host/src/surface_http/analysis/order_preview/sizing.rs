@@ -9,10 +9,12 @@
 //! * `SELL`: the capacity is the sellable quantity; the quantity is `⌊capacity × pct⌋` whole
 //!   shares, or the most whole shares the amount is worth at the price (`⌊amount / price⌋`).
 //! * `RISK_R` (the preview's only — the order door never forms it, `super::basis_of` refuses it
-//!   there): a `BUY`'s whole shares whose loss at the stop line is at most `R × 1R` —
-//!   `⌊(1R × r_bp / 10 000) / (price − stop)⌋`, the loss before fees; 1R is the account's NAV
-//!   times the package's rate (`super::read` reads both, `plan::risk_rate_ppm`). A `SELL` is
-//!   [`DESK_RISK_R_BUY_ONLY`], a stop not below the limit [`STOP_NOT_BELOW_PRICE`].
+//!   there): a `BUY`'s most whole shares whose loss at the stop line ([`loss_at_stop`]: the
+//!   distance × the shares plus the entry fee at the limit and the exit fee and tax at the stop,
+//!   the account's own schedule — lead decision ① 2026-10-18) is at most `R × 1R`; 1R is the
+//!   account's NAV times the package's rate (`super::read` reads both, `plan::risk_rate_ppm`). A
+//!   `SELL` is [`DESK_RISK_R_BUY_ONLY`], a stop not below the limit [`STOP_NOT_BELOW_PRICE`], no
+//!   fee schedule [`FEE_REFUSED`] (a loss without its fees is not stated).
 //!
 //! Always rounded down to whole shares (`QTY_SCALE = 0`), never up. An amount is not cut to the
 //! capacity: the order goes as asked and the preflight refuses what the account cannot pay or
@@ -23,7 +25,10 @@
 //!
 //! [`deviation`] is how far a limit stands from the best quote on the side that fills at once
 //! (a `BUY` against the best ask, a `SELL` against the best bid) — the window's fat-finger check
-//! (DESK-1018 §1.1, IBKR's precautionary settings).
+//! (DESK-1018 §1.1, IBKR's precautionary settings), and the order door's (it recomputes it at
+//! acceptance, `surface_http::command`): only a limit that crosses the quote by the threshold
+//! needs the confirmation; one resting far from the market on its own side does not (lead T2.6
+//! follow-up item 3).
 
 use std::cmp::Ordering;
 
@@ -49,8 +54,15 @@ pub const NO_STOP_LINE: &str = "NO_STOP_LINE";
 pub const STOP_NOT_BELOW_PRICE: &str = "STOP_NOT_BELOW_PRICE";
 /// `RISK_R`: the account's NAV (the runner's capital base) cannot be read — no 1R.
 pub const NAV_UNKNOWN: &str = "NAV_UNKNOWN";
+/// `RISK_R`: the runner's NAV of the account was published longer ago than the runner display's
+/// rule (`runtime::display::PUBLICATION_STALE_AFTER_NS`) — no current 1R to size on (lead
+/// decision ② 2026-10-18).
+pub const NAV_STALE: &str = "NAV_STALE";
 /// `RISK_R` is a `BUY`'s basis: a sell is asked in shares, an amount or a share of the sellable.
 pub const DESK_RISK_R_BUY_ONLY: &str = "DESK_RISK_R_BUY_ONLY";
+/// The account's fee schedule does not price the fills: a loss at the stop is not stated
+/// without its fees.
+pub const FEE_REFUSED: &str = "FEE_REFUSED";
 
 /// The ticks of the percentage slider the desk draws (`steps`), basis points (Toss PC's
 /// 10 · 25 · 50 · 100 %, DESK-1018 §1.1).
@@ -144,8 +156,9 @@ pub struct SizedQty {
 /// Why a quantity cannot be stated: a registered cause and the sentence.
 pub type Refusal = (&'static str, String);
 
-/// The account's fee of one fill of `qty` (≥ 1) whole shares at the order's price.
-pub type FeeOf<'a> = &'a dyn Fn(i64) -> Result<Fixed, String>;
+/// The account's fee (and tax) of one fill: `side`, `price`, `qty` (≥ 1) whole shares — its own
+/// schedule (`FeeSchedule::fill_fee`), the one the door and the preview both size with.
+pub type FeeOf<'a> = &'a dyn Fn(Side, Fixed, i64) -> Result<Fixed, String>;
 
 /// `a` and `b` at the finer of their scales.
 fn aligned(a: Fixed, b: Fixed) -> Result<(i128, i128), String> {
@@ -183,13 +196,33 @@ fn whole(amount: Fixed) -> i64 {
     i64::try_from(i128::from(amount.raw()).div_euclid(unit)).unwrap_or(0)
 }
 
-/// What `qty` shares at `price` cost a buyer: `price × qty + fee(qty)`.
+/// What `qty` shares at `price` cost a buyer: `price × qty` plus the entry fee.
 fn cost(price: Fixed, qty: i64, fee: FeeOf<'_>) -> Result<Fixed, String> {
-    add(times(price, qty)?, fee(qty)?)
+    add(times(price, qty)?, fee(Side::Buy, price, qty)?)
 }
 
-/// The most whole shares at `price` whose cost fits `budget` (`cost` rises with the shares): a
-/// binary search over `0..=⌊budget / price⌋`.
+/// The most whole shares in `0..=hi` whose `spent(q)` fits `budget` (`spent` rises with the
+/// shares and `spent(0)` is nothing): a binary search.
+fn most_within(
+    hi: i64,
+    budget: Fixed,
+    spent: &dyn Fn(i64) -> Result<Fixed, String>,
+) -> Result<i64, String> {
+    let (mut lo, mut hi) = (0_i64, hi.max(0));
+    // Invariant: spent(lo) <= budget; the answer lies in [lo, hi].
+    while lo < hi {
+        let mid = lo + (hi - lo + 1) / 2;
+        let (used, limit) = aligned(spent(mid)?, budget)?;
+        if used.cmp(&limit) == Ordering::Greater {
+            hi = mid - 1;
+        } else {
+            lo = mid;
+        }
+    }
+    Ok(lo)
+}
+
+/// The most whole shares at `price` whose cost fits `budget`: over `0..=⌊budget / price⌋`.
 fn most_shares(price: Fixed, budget: Fixed, fee: FeeOf<'_>) -> Result<i64, String> {
     if price.raw() <= 0 {
         return Err("the price is not positive".to_string());
@@ -198,20 +231,8 @@ fn most_shares(price: Fixed, budget: Fixed, fee: FeeOf<'_>) -> Result<i64, Strin
     if budget_raw <= 0 {
         return Ok(0);
     }
-    let mut hi =
-        i64::try_from(budget_raw / price_raw).map_err(|_| "too many shares".to_string())?;
-    let mut lo = 0_i64;
-    // Invariant: cost(lo) <= budget (lo = 0 costs nothing); the answer lies in [lo, hi].
-    while lo < hi {
-        let mid = lo + (hi - lo + 1) / 2;
-        let (spent, limit) = aligned(cost(price, mid, fee)?, budget)?;
-        if spent.cmp(&limit) == Ordering::Greater {
-            hi = mid - 1;
-        } else {
-            lo = mid;
-        }
-    }
-    Ok(lo)
+    let hi = i64::try_from(budget_raw / price_raw).map_err(|_| "too many shares".to_string())?;
+    most_within(hi, budget, &|qty| cost(price, qty, fee))
 }
 
 /// `price − stop` at the finer scale when the stop is below the price; `None` when it is not.
@@ -251,13 +272,25 @@ pub fn r_share(unit: Fixed, r_bp: u32) -> Result<Fixed, String> {
     share_of(unit, r_bp)
 }
 
-/// `distance × qty`: the loss of `qty` shares at the stop, before fees.
+/// The loss of `qty` (≥ 1) shares bought at `price` and sold at `stop` — the one definition the
+/// preview's risk block and `RISK_R` share (lead decision ① 2026-10-18): `qty × (price − stop)`
+/// plus the entry fee at `price` and the exit fee (and tax) at `stop`, the account's own
+/// schedule. With it, the parts: `(loss, entry_fee, exit_fee)`.
 ///
 /// # Errors
 ///
-/// An amount out of range.
-pub fn loss_at(distance: Fixed, qty: i64) -> Result<Fixed, String> {
-    times(distance, qty)
+/// A stop not below the price, a fee the schedule refuses, an amount out of range.
+pub fn loss_at_stop(
+    price: Fixed,
+    stop: Fixed,
+    qty: i64,
+    fee: FeeOf<'_>,
+) -> Result<(Fixed, Fixed, Fixed), String> {
+    let distance =
+        stop_distance(price, stop)?.ok_or_else(|| "the stop is not below the price".to_string())?;
+    let entry = fee(Side::Buy, price, qty)?;
+    let exit = fee(Side::Sell, stop, qty)?;
+    Ok((add(add(times(distance, qty)?, entry)?, exit)?, entry, exit))
 }
 
 /// `part / whole` in basis points, rounded down; `None` for a whole not positive.
@@ -269,7 +302,7 @@ pub fn bp_of(part: Fixed, whole: Fixed) -> Option<i64> {
 }
 
 /// A schedule of no fee, for an account whose fee schedule this build does not carry.
-fn no_fee(_: i64) -> Result<Fixed, String> {
+fn no_fee(_: Side, _: Fixed, _: i64) -> Result<Fixed, String> {
     Fixed::new(0, 0).map_err(|error| error.to_string())
 }
 
@@ -349,10 +382,22 @@ pub fn size(
                         ),
                     )
                 })?;
+            // The loss counts its fees (lead decision ①): no schedule, no stated loss.
+            let fee = fee.ok_or_else(|| {
+                (
+                    FEE_REFUSED,
+                    "이 계좌의 수수료 표가 없어 손절까지 손실(수수료 · 세금 포함)을 셀 수 없음 — R 로 수량을 정하지 않음"
+                        .to_string(),
+                )
+            })?;
             let allowed = r_share(unit, r_bp).map_err(|why| (NAV_UNKNOWN, why))?;
-            let (allowed, per_share) =
+            let (allowed_raw, per_share) =
                 aligned(allowed, distance).map_err(|why| (PRICE_REQUIRED, why))?;
-            i64::try_from(allowed / per_share).unwrap_or(i64::MAX)
+            let hi = i64::try_from(allowed_raw / per_share).unwrap_or(i64::MAX);
+            most_within(hi, allowed, &|qty| {
+                loss_at_stop(price, stop, qty, fee).map(|(loss, _, _)| loss)
+            })
+            .map_err(|why| (FEE_REFUSED, why))?
         }
         (Basis::RiskR { .. }, Side::Sell) => {
             return Err((
@@ -373,7 +418,7 @@ pub fn size(
     }
     let notional = price.and_then(|price| times(price, qty).ok());
     let fee_amount = match (fee, price) {
-        (Some(fee), Some(_)) => fee(qty).ok(),
+        (Some(fee), Some(price)) => fee(side, price, qty).ok(),
         _ => None,
     };
     let cash_needed = match (side, notional, fee_amount) {
@@ -410,8 +455,12 @@ pub struct Deviation {
     /// Exchange ticks between the two prices (the market's grid at each step), at most
     /// [`TICKS_COUNTED`].
     pub ticks: u32,
-    /// Whether the window asks its second confirmation ([`DEVIATION_CONFIRM_BP`] or
-    /// [`DEVIATION_CONFIRM_TICKS`], either side).
+    /// The limit crosses the quote — a `BUY` above the ask, a `SELL` below the bid: it would fill
+    /// at once, deeper the farther it is.
+    pub aggressive: bool,
+    /// Whether the window asks its second confirmation and the door requires it: an aggressive
+    /// limit at [`DEVIATION_CONFIRM_BP`] or [`DEVIATION_CONFIRM_TICKS`] or more (lead T2.6
+    /// follow-up item 3). A limit resting on its own side, however far, rests — no confirmation.
     pub needs_confirm: bool,
 }
 
@@ -452,11 +501,14 @@ pub fn deviation(
         at = add(at, step)?;
         ticks += 1;
     }
+    let aggressive = toward > 0;
     Ok(Deviation {
         bp,
         ticks,
-        needs_confirm: bp.unsigned_abs() >= u64::from(DEVIATION_CONFIRM_BP)
-            || ticks >= DEVIATION_CONFIRM_TICKS,
+        aggressive,
+        needs_confirm: aggressive
+            && (bp.unsigned_abs() >= u64::from(DEVIATION_CONFIRM_BP)
+                || ticks >= DEVIATION_CONFIRM_TICKS),
     })
 }
 
@@ -468,9 +520,10 @@ mod tests {
         Fixed::new(raw, 0).unwrap()
     }
 
-    /// A fee of 0.015 % of the notional, rounded up to the won — a KR-like schedule.
-    fn kr_fee(price: Fixed) -> impl Fn(i64) -> Result<Fixed, String> {
-        move |qty| {
+    /// A fee of 0.015 % of the notional at the fill's own price, rounded up to the won — a
+    /// KR-like schedule, either side (the order's price is the one passed in).
+    fn kr_fee(_order_price: Fixed) -> impl Fn(Side, Fixed, i64) -> Result<Fixed, String> {
+        move |_side, price, qty| {
             let notional = i128::from(price.raw()) * i128::from(qty);
             Ok(money(
                 i64::try_from((notional * 15 + 99_999) / 100_000).unwrap(),
@@ -620,20 +673,39 @@ mod tests {
     }
 
     /// A limit against the filling side's quote: a KR `BUY` at 72,100 over an ask of 70,000 is
-    /// +300 bp and 21 ticks (100-won ticks) — confirmed; 70,100 is +14 bp, one tick — not; a
-    /// resting bid ten ticks under is confirmed too; a `SELL` below the bid is the aggressive
-    /// side; a US limit counts cent ticks.
+    /// +300 bp and 21 ticks (100-won ticks), aggressive — confirmed; 70,100 is +14 bp, one tick —
+    /// not; a resting bid ten ticks (or 30 %) under the ask rests on its own side — never
+    /// confirmed (lead T2.6 follow-up item 3); a `SELL` ten ticks below the bid is aggressive and
+    /// confirmed, one tick below not; a US limit counts cent ticks.
     #[test]
     fn the_deviation_is_signed_toward_the_aggressive_side_and_counts_ticks() {
         let buy = deviation(MarketId::Kr, Side::Buy, money(72_100), money(70_000)).unwrap();
-        assert_eq!((buy.bp, buy.ticks, buy.needs_confirm), (300, 21, true));
+        assert_eq!(
+            (buy.bp, buy.ticks, buy.aggressive, buy.needs_confirm),
+            (300, 21, true, true)
+        );
         let near = deviation(MarketId::Kr, Side::Buy, money(70_100), money(70_000)).unwrap();
         assert_eq!((near.bp, near.ticks, near.needs_confirm), (14, 1, false));
         let resting = deviation(MarketId::Kr, Side::Buy, money(69_000), money(70_000)).unwrap();
         assert_eq!((resting.bp, resting.ticks), (-142, 10));
-        assert!(resting.needs_confirm, "ten ticks either side");
+        assert!(
+            !resting.aggressive && !resting.needs_confirm,
+            "a resting limit rests"
+        );
+        let far = deviation(MarketId::Kr, Side::Buy, money(49_000), money(70_000)).unwrap();
+        assert!(far.bp <= -3_000 && !far.needs_confirm, "{far:?}");
         let sell = deviation(MarketId::Kr, Side::Sell, money(69_900), money(70_000)).unwrap();
-        assert_eq!((sell.bp, sell.ticks, sell.needs_confirm), (14, 1, false));
+        assert_eq!(
+            (sell.bp, sell.ticks, sell.aggressive, sell.needs_confirm),
+            (14, 1, true, false)
+        );
+        let dumped = deviation(MarketId::Kr, Side::Sell, money(69_000), money(70_000)).unwrap();
+        assert_eq!((dumped.ticks, dumped.needs_confirm), (10, true));
+        let offer = deviation(MarketId::Kr, Side::Sell, money(75_000), money(70_000)).unwrap();
+        assert!(
+            !offer.aggressive && !offer.needs_confirm,
+            "an offer above the bid rests"
+        );
         let us = deviation(
             MarketId::Us,
             Side::Buy,
@@ -642,5 +714,49 @@ mod tests {
         )
         .unwrap();
         assert_eq!((us.bp, us.ticks, us.needs_confirm), (3, 5, false));
+    }
+
+    /// The loss at the stop counts its fees (lead decision ①): 12 shares bought at 70,000 and
+    /// sold at 66,000 lose 12 × 4,000 = 48,000 plus the entry fee ₩126 (0.015 % of 840,000) and
+    /// the exit fee ₩119 (of 792,000) = ₩48,245; a stop at or over the price is refused.
+    #[test]
+    fn the_loss_at_the_stop_counts_both_fills_fees() {
+        let fee = kr_fee(money(70_000));
+        assert_eq!(
+            loss_at_stop(money(70_000), money(66_000), 12, &fee).unwrap(),
+            (money(48_245), money(126), money(119))
+        );
+        assert!(loss_at_stop(money(70_000), money(70_000), 12, &fee).is_err());
+    }
+
+    /// `RISK_R` sizes the most whole shares whose loss with its fees is at most R × 1R: 0.5 R of
+    /// ₩100,000 = ₩50,000 at a ₩4,000 distance is 12 shares (₩48,245 with fees; 13 would lose
+    /// ₩52,266); a budget the fees tip over drops a share — ₩48,240 buys 11; without a fee
+    /// schedule nothing is stated (`FEE_REFUSED`).
+    #[test]
+    fn risk_r_sizes_on_the_loss_with_its_fees() {
+        let fee = kr_fee(money(70_000));
+        let basis = |r_bp: u32| Basis::RiskR {
+            r_bp,
+            unit: money(100_000),
+            stop: money(66_000),
+        };
+        let at = |r_bp: u32| {
+            size(
+                Side::Buy,
+                basis(r_bp),
+                Some(money(70_000)),
+                None,
+                Some(&fee),
+            )
+        };
+        assert_eq!(at(5_000).unwrap().qty, 12);
+        assert_eq!(at(4_824).unwrap().qty, 11, "₩48,240 is under ₩48,245");
+        assert_eq!(
+            size(Side::Buy, basis(5_000), Some(money(70_000)), None, None)
+                .unwrap_err()
+                .0,
+            FEE_REFUSED
+        );
     }
 }
