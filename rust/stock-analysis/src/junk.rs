@@ -520,7 +520,7 @@ pub fn pick_period<'a>(
             r.ingested_at_ns <= cutoff_ns
                 && r.available_date.is_some_and(|d| d <= as_of)
                 && matches!(r.statement_scope.as_str(), "CONSOLIDATED" | "SEPARATE")
-                && accept(*r)
+                && accept(r)
         })
         .collect();
     let period = match period {
