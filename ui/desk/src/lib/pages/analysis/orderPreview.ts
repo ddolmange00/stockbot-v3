@@ -43,13 +43,17 @@ export interface RiskR {
   /** R 배수 글(`5000` → `0.5`) — 서버 글 그대로. */
   r_multiple: string;
   /** 1R = NAV × 사람 주문 패키지 비율(등급 단계 · 섹터 역할 미적용 — 서버가 false 로 말함). */
-  r_unit: { amount: string; currency: string; package: string; rate: RiskRate; grade_step_applied: boolean; sector_role_applied: boolean } | null;
+  r_unit: RiskUnitCell | null;
   r_unit_blank_reason: string | null;
   /** 러너가 게시한 계좌 자본 기준 — 유효 기간이 없어 게시 시각(`as_of`)을 그대로 보인다. */
-  nav: { amount: string; currency: string; source: string; basis: string | null; as_of: string | null; at_cost: number } | null;
+  nav: RiskNav | null;
   nav_blank_reason: string | null;
   stop_line: string | null;
   stop_line_blank_reason: string | null;
+  /** 손절의 출처 — `STOP_LINE`(신규 진입의 손절선) · `LOT_STRUCTURAL_STOP`(추가 매수 로트의 지금 손절). */
+  stop_source: string | null;
+  /** 손실에 든 매수 · 매도 수수료 · 세금(`fee_in_loss: true`). */
+  fees: { entry: string; exit: string } | null;
   /** 지정가 − 손절선(1주당 손실). */
   stop_distance: string | null;
   stop_distance_blank_reason: string | null;
@@ -65,6 +69,132 @@ export interface RiskR {
   formula: string;
 }
 
+/** 1R(서버 `unit_cells` r_unit) — NAV × 사람 주문 패키지 비율(등급 단계 · 섹터 역할 미적용). */
+export interface RiskUnitCell {
+  amount: string;
+  currency: string;
+  package: string;
+  rate: RiskRate;
+  grade_step_applied: boolean;
+  sector_role_applied: boolean;
+}
+
+/** 1R 의 분모 NAV(서버 `unit_cells` nav) — 러너 게시 자본 기준, 게시 나이(`age_ms`)와 규칙(`stale_after_ms`) 넘김(`stale`). */
+export interface RiskNav {
+  amount: string;
+  currency: string;
+  source: string;
+  basis: string | null;
+  as_of: string | null;
+  at_cost: number;
+  age_ms: number | null;
+  stale: boolean;
+  stale_after_ms: number | null;
+}
+
+function parseUnit(value: unknown, up: string): RiskUnitCell | null {
+  if (value === null || value === undefined) return null;
+  const u = obj(value, up);
+  const r = obj(has(u, 'rate', up), `${up}.rate`);
+  const rp = `${up}.rate`;
+  return {
+    amount: decimal(has(u, 'amount', up), `${up}.amount`),
+    currency: str(has(u, 'currency', up), `${up}.currency`),
+    package: str(has(u, 'package', up), `${up}.package`),
+    rate: {
+      policy_id: strOrNull(opt(r, 'policy_id'), `${rp}.policy_id`),
+      policy_kind: strOrNull(opt(r, 'policy_kind'), `${rp}.policy_kind`),
+      policy_name: strOrNull(opt(r, 'policy_name'), `${rp}.policy_name`),
+      rate_ppm: numOrNull(opt(r, 'rate_ppm'), `${rp}.rate_ppm`),
+      rate_bp: numOrNull(opt(r, 'rate_bp'), `${rp}.rate_bp`),
+      basis_label: strOrNull(opt(r, 'basis_label'), `${rp}.basis_label`),
+      basis_text: strOrNull(opt(r, 'basis_text'), `${rp}.basis_text`),
+    },
+    grade_step_applied: boolOrNull(has(u, 'grade_step_applied', up), `${up}.grade_step_applied`) === true,
+    sector_role_applied: boolOrNull(has(u, 'sector_role_applied', up), `${up}.sector_role_applied`) === true,
+  };
+}
+
+function parseNav(value: unknown, np: string): RiskNav | null {
+  if (value === null || value === undefined) return null;
+  const n = obj(value, np);
+  return {
+    amount: decimal(has(n, 'amount', np), `${np}.amount`),
+    currency: str(has(n, 'currency', np), `${np}.currency`),
+    source: str(has(n, 'source', np), `${np}.source`),
+    basis: strOrNull(has(n, 'basis', np), `${np}.basis`),
+    as_of: strOrNull(has(n, 'as_of', np), `${np}.as_of`),
+    at_cost: num(has(n, 'at_cost', np), `${np}.at_cost`),
+    age_ms: numOrNull(opt(n, 'age_ms'), `${np}.age_ms`),
+    stale: opt(n, 'stale') === true,
+    stale_after_ms: numOrNull(opt(n, 'stale_after_ms'), `${np}.stale_after_ms`),
+  };
+}
+
+function parseFees(value: unknown, path: string): { entry: string; exit: string } | null {
+  if (value === null || value === undefined) return null;
+  const f = obj(value, path);
+  return { entry: decimal(has(f, 'entry', path), `${path}.entry`), exit: decimal(has(f, 'exit', path), `${path}.exit`) };
+}
+
+function parseRisk(value: unknown, path: string): RiskBlock | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  const stop = has(o, 'stop', path);
+  const fee = has(o, 'fee_in_loss', path);
+  if (typeof fee !== 'boolean') fail(`${path}.fee_in_loss`, '불리언', fee);
+  return {
+    stop:
+      stop === null
+        ? null
+        : (() => {
+            const so = obj(stop, `${path}.stop`);
+            const sp = `${path}.stop`;
+            return {
+              price: decimal(has(so, 'price', sp), `${sp}.price`),
+              source: str(has(so, 'source', sp), `${sp}.source`),
+              position_id: strOrNull(has(so, 'position_id', sp), `${sp}.position_id`),
+            };
+          })(),
+    stop_blank_reason: why(o, 'stop', path),
+    qty: decimalOrNull(has(o, 'qty', path), `${path}.qty`),
+    qty_source: strOrNull(has(o, 'qty_source', path), `${path}.qty_source`),
+    qty_blank_reason: why(o, 'qty', path),
+    stop_distance: decimalOrNull(has(o, 'stop_distance', path), `${path}.stop_distance`),
+    stop_distance_blank_reason: why(o, 'stop_distance', path),
+    loss_at_stop: decimalOrNull(has(o, 'loss_at_stop', path), `${path}.loss_at_stop`),
+    loss_at_stop_blank_reason: why(o, 'loss_at_stop', path),
+    fees: parseFees(has(o, 'fees', path), `${path}.fees`),
+    fee_in_loss: fee,
+    currency: str(has(o, 'currency', path), `${path}.currency`),
+    loss_at_stop_nav_bp: numOrNull(has(o, 'loss_at_stop_nav_bp', path), `${path}.loss_at_stop_nav_bp`),
+    loss_at_stop_r_bp: numOrNull(has(o, 'loss_at_stop_r_bp', path), `${path}.loss_at_stop_r_bp`),
+    loss_at_stop_r: strOrNull(has(o, 'loss_at_stop_r', path), `${path}.loss_at_stop_r`),
+    loss_at_stop_r_blank_reason: why(o, 'loss_at_stop_r', path),
+    nav: parseNav(has(o, 'nav', path), `${path}.nav`),
+    nav_blank_reason: why(o, 'nav', path),
+    r_unit: parseUnit(has(o, 'r_unit', path), `${path}.r_unit`),
+    r_unit_blank_reason: why(o, 'r_unit', path),
+    stale: opt(o, 'stale') === true,
+    stale_cause: causeText(opt(o, 'stale_cause'), `${path}.stale_cause`),
+    formula: strOrNull(opt(o, 'formula'), `${path}.formula`),
+  };
+}
+
+function parseDefaultPrice(value: unknown, path: string): DefaultPrice | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  return {
+    price: decimal(has(o, 'price', path), `${path}.price`),
+    side: oneOf(has(o, 'side', path), `${path}.side`, ['ASK', 'BID'] as const),
+    basis: oneOf(has(o, 'basis', path), `${path}.basis`, ['BEST_ASK', 'BEST_BID'] as const),
+    source: str(has(o, 'source', path), `${path}.source`),
+    observed_at: strOrNull(has(o, 'observed_at', path), `${path}.observed_at`),
+    age_ms: num(has(o, 'age_ms', path), `${path}.age_ms`),
+    text: str(has(o, 'text', path), `${path}.text`),
+  };
+}
+
 /** 슬라이더 눈금(bp) — 서버 `sizing.steps` 가 없을 때(가용을 못 읽음) 눈금 자리만 그리는 값. 서버 `STEPS_BP` 와 같은 넷. */
 export const STEP_MARKS_BP = [1000, 2500, 5000, 10000] as const;
 
@@ -74,6 +204,60 @@ export interface PreviewTick {
   /** 이 가격을 내림 · 올림한 호가 단위의 가격(서버 호가 단위 표). */
   down: string;
   up: string;
+  /** 한 칸 아래 · 위의 호가 단위 가격(5be401b54 — 구간 경계도 서버가 바르게) — 가장 낮은 호가면 prev 는 null 과 그 사유. */
+  prev: string | null;
+  prev_blank_reason: string | null;
+  next: string | null;
+  next_blank_reason: string | null;
+}
+
+/** 지정가 기본값(서버 `default_price`) — 바로 체결되는 쪽의 최우선 호가와 그 원천 · 시각 · 나이. */
+export interface DefaultPrice {
+  price: string;
+  side: 'ASK' | 'BID';
+  basis: 'BEST_ASK' | 'BEST_BID';
+  source: string;
+  observed_at: string | null;
+  age_ms: number;
+  text: string;
+}
+
+/** 서버 사유 객체(사유 칸 이름이 아니라 그대로 오는 것 — 예: `risk.stale_cause`) → 문장. */
+function causeText(value: unknown, path: string): { cause: string | null; text: string } | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  return { cause: strOrNull(opt(o, 'cause'), `${path}.cause`), text: str(has(o, 'text', path), `${path}.text`) };
+}
+
+/**
+ * 매수의 손절까지 손실(서버 `risk`, 5be401b54) — 모든 수량 기준에서. 손절과 그 출처(`STOP_LINE` 신규 진입 · `LOT_STRUCTURAL_STOP` 추가
+ * 매수의 로트 손절), 수량과 그 출처, 손실(매수 · 매도 수수료 · 세금 포함)과 NAV · 1R 대비. NAV 가 게시 규칙보다 오래면 `stale` 과 그 까닭.
+ */
+export interface RiskBlock {
+  stop: { price: string; source: string; position_id: string | null } | null;
+  stop_blank_reason: string | null;
+  qty: string | null;
+  qty_source: string | null;
+  qty_blank_reason: string | null;
+  stop_distance: string | null;
+  stop_distance_blank_reason: string | null;
+  loss_at_stop: string | null;
+  loss_at_stop_blank_reason: string | null;
+  fees: { entry: string; exit: string } | null;
+  fee_in_loss: boolean;
+  currency: string;
+  loss_at_stop_nav_bp: number | null;
+  loss_at_stop_r_bp: number | null;
+  /** R 배수 글(서버 `r_text`). */
+  loss_at_stop_r: string | null;
+  loss_at_stop_r_blank_reason: string | null;
+  nav: RiskNav | null;
+  nav_blank_reason: string | null;
+  r_unit: RiskUnitCell | null;
+  r_unit_blank_reason: string | null;
+  stale: boolean;
+  stale_cause: { cause: string | null; text: string } | null;
+  formula: string | null;
 }
 
 export interface PreviewBand {
@@ -169,6 +353,10 @@ export interface Deviation {
   ticks_capped: boolean;
   /** 창이 확인 단계를 하나 더 받는가 — 서버가 문턱(confirm_at)으로 판정. 화면은 문턱과 다시 견주지 않는다. */
   needs_confirm: boolean;
+  /** 바로 체결되는 쪽인가(호가를 넘음) — 기다리는 쪽 지정가는 거리와 상관없이 확인을 묻지 않는다(서버). 옛 응답은 null. */
+  aggressive: boolean | null;
+  /** 서버가 이 거리를 말로(바로 체결 쪽 · 호가 그대로 · 기다리는 쪽). */
+  note: string | null;
   basis: 'BEST_ASK' | 'BEST_BID';
   quote: string;
   observed_at: string | null;
@@ -208,6 +396,12 @@ export interface Sizing {
   limits_scope: string;
   deviation: Deviation | null;
   deviation_blank_reason: string | null;
+  /**
+   * 서버 주문 문이 두 번째 확인(`confirm_deviation: true`)을 요구하는가 — 문 자신의 규칙(needs_confirm 또는 잴 수 없는 거리). 창은 이
+   * 값으로만 확인을 받는다(다시 견주지 않음). 지정가 전 · 옛 응답은 null.
+   */
+  deviation_confirm_required: boolean | null;
+  deviation_confirm_required_blank_reason: string | null;
   sized_at: string | null;
 }
 
@@ -229,6 +423,12 @@ export interface OrderPreview {
   /** 매수만 — 아니면 null 과 그 사유. */
   chase_limit: ChaseLimit | null;
   chase_limit_blank_reason: string | null;
+  /** 지정가 기본값 — 바로 체결되는 쪽 최우선 호가(서버). 없으면 null 과 그 사유. */
+  default_price: DefaultPrice | null;
+  default_price_blank_reason: string | null;
+  /** 매수의 손절까지 손실(서버) — 매도는 null(NOT_APPLICABLE). */
+  risk: RiskBlock | null;
+  risk_blank_reason: string | null;
   sizing: Sizing;
   /** 플레이북 매수만 — 아니면 null 과 그 사유(러너의 거부 말 포함). */
   playbook_zone: PlaybookZone | null;
@@ -269,6 +469,10 @@ function parseData(value: unknown, path: string): OrderPreview {
               aligned: aligned === true,
               down: decimal(has(t, 'down', `${path}.tick`), `${path}.tick.down`),
               up: decimal(has(t, 'up', `${path}.tick`), `${path}.tick.up`),
+              prev: decimalOrNull(opt(t, 'prev'), `${path}.tick.prev`),
+              prev_blank_reason: why(t, 'prev', `${path}.tick`),
+              next: decimalOrNull(opt(t, 'next'), `${path}.tick.next`),
+              next_blank_reason: why(t, 'next', `${path}.tick`),
             };
           })(),
     tick_blank_reason: why(o, 'tick', path),
@@ -302,6 +506,10 @@ function parseData(value: unknown, path: string): OrderPreview {
     broker_limits_blank_reason: why(o, 'broker_limits', path),
     chase_limit: parseChase(has(o, 'chase_limit', path), `${path}.chase_limit`),
     chase_limit_blank_reason: why(o, 'chase_limit', path),
+    default_price: parseDefaultPrice(opt(o, 'default_price'), `${path}.default_price`),
+    default_price_blank_reason: why(o, 'default_price', path),
+    risk: parseRisk(opt(o, 'risk'), `${path}.risk`),
+    risk_blank_reason: why(o, 'risk', path),
     sizing: parseSizing(has(o, 'sizing', path), `${path}.sizing`),
     playbook_zone: parsePlaybookZone(has(o, 'playbook_zone', path), `${path}.playbook_zone`),
     playbook_zone_blank_reason: why(o, 'playbook_zone', path),
@@ -373,6 +581,8 @@ function parseSizing(value: unknown, path: string): Sizing {
     limits_scope: str(has(o, 'limits_scope', path), `${path}.limits_scope`),
     deviation: deviation === null ? null : parseDeviation(deviation, `${path}.deviation`),
     deviation_blank_reason: why(o, 'deviation', path),
+    deviation_confirm_required: boolOrNull(opt(o, 'deviation_confirm_required'), `${path}.deviation_confirm_required`),
+    deviation_confirm_required_blank_reason: why(o, 'deviation_confirm_required', path),
     sized_at: strOrNull(has(o, 'sized_at', path), `${path}.sized_at`),
   };
 }
@@ -387,50 +597,14 @@ function parseRiskR(value: unknown, path: string): RiskR | null {
   return {
     r_bp: num(has(o, 'r_bp', path), `${path}.r_bp`),
     r_multiple: str(has(o, 'r_multiple', path), `${path}.r_multiple`),
-    r_unit:
-      unit === null
-        ? null
-        : (() => {
-            const u = obj(unit, `${path}.r_unit`);
-            const up = `${path}.r_unit`;
-            const r = obj(has(u, 'rate', up), `${up}.rate`);
-            const rp = `${up}.rate`;
-            return {
-              amount: decimal(has(u, 'amount', up), `${up}.amount`),
-              currency: str(has(u, 'currency', up), `${up}.currency`),
-              package: str(has(u, 'package', up), `${up}.package`),
-              rate: {
-                policy_id: strOrNull(opt(r, 'policy_id'), `${rp}.policy_id`),
-                policy_kind: strOrNull(opt(r, 'policy_kind'), `${rp}.policy_kind`),
-                policy_name: strOrNull(opt(r, 'policy_name'), `${rp}.policy_name`),
-                rate_ppm: numOrNull(opt(r, 'rate_ppm'), `${rp}.rate_ppm`),
-                rate_bp: numOrNull(opt(r, 'rate_bp'), `${rp}.rate_bp`),
-                basis_label: strOrNull(opt(r, 'basis_label'), `${rp}.basis_label`),
-                basis_text: strOrNull(opt(r, 'basis_text'), `${rp}.basis_text`),
-              },
-              grade_step_applied: boolOrNull(has(u, 'grade_step_applied', up), `${up}.grade_step_applied`) === true,
-              sector_role_applied: boolOrNull(has(u, 'sector_role_applied', up), `${up}.sector_role_applied`) === true,
-            };
-          })(),
+    r_unit: parseUnit(unit, `${path}.r_unit`),
     r_unit_blank_reason: why(o, 'r_unit', path),
-    nav:
-      nav === null
-        ? null
-        : (() => {
-            const n = obj(nav, `${path}.nav`);
-            const np = `${path}.nav`;
-            return {
-              amount: decimal(has(n, 'amount', np), `${np}.amount`),
-              currency: str(has(n, 'currency', np), `${np}.currency`),
-              source: str(has(n, 'source', np), `${np}.source`),
-              basis: strOrNull(has(n, 'basis', np), `${np}.basis`),
-              as_of: strOrNull(has(n, 'as_of', np), `${np}.as_of`),
-              at_cost: num(has(n, 'at_cost', np), `${np}.at_cost`),
-            };
-          })(),
+    nav: parseNav(nav, `${path}.nav`),
     nav_blank_reason: why(o, 'nav', path),
     stop_line: decimalOrNull(has(o, 'stop_line', path), `${path}.stop_line`),
     stop_line_blank_reason: why(o, 'stop_line', path),
+    stop_source: strOrNull(opt(o, 'stop_source'), `${path}.stop_source`),
+    fees: parseFees(opt(o, 'fees'), `${path}.fees`),
     stop_distance: decimalOrNull(has(o, 'stop_distance', path), `${path}.stop_distance`),
     stop_distance_blank_reason: why(o, 'stop_distance', path),
     loss_budget: decimalOrNull(has(o, 'loss_budget', path), `${path}.loss_budget`),
@@ -463,6 +637,8 @@ function parseDeviation(value: unknown, path: string): Deviation {
     ticks: num(has(o, 'ticks', path), `${path}.ticks`),
     ticks_capped: capped === true,
     needs_confirm: confirm,
+    aggressive: boolOrNull(opt(o, 'aggressive'), `${path}.aggressive`),
+    note: strOrNull(opt(o, 'note'), `${path}.note`),
     basis: oneOf(has(o, 'basis', path), `${path}.basis`, ['BEST_ASK', 'BEST_BID'] as const),
     quote: decimal(has(o, 'quote', path), `${path}.quote`),
     observed_at: strOrNull(has(o, 'observed_at', path), `${path}.observed_at`),
@@ -601,7 +777,10 @@ export interface OrderPreviewQuery {
   amount?: string | null;
   /** RISK_R: R 배수, bp(1R = 10000, 1–100000). 손절선은 `stop_line`(플레이북 존과 같은 인자). */
   r_bp?: number | null;
-  /** 매도: 파는 로트(`<계좌>:<로트>`) — 서버가 그 로트의 매도 가능 수량을 가용으로 쓴다. 매수에는 싣지 않는다(서버 거부). */
+  /**
+   * 로트(`<계좌>:<로트>`) — 매도: 파는 로트(그 로트의 매도 가능 수량이 가용), 매수: 추가 매수(그 로트의 손절로 손실을 셈 — stop_line ·
+   * playbook 은 싣지 않는다). 신규 진입에는 싣지 않는다.
+   */
   position_id?: string | null;
   /** 플레이북 매수(PB_PULL · PB_BRK)와 그 손절선 — 서버가 존과 무효선 X 를 미리 본다. */
   playbook?: string | null;
@@ -611,8 +790,10 @@ export interface OrderPreviewQuery {
 /** 미리보기 주소 — 지정가만이라 `order_type` 은 싣지 않는다(서버 기본 = LIMIT). */
 export function orderPreviewPath(q: OrderPreviewQuery): string {
   const p = new URLSearchParams({ market: q.market, symbol: q.symbol, account: q.account, side: q.side });
-  if (q.playbook && q.playbook !== 'none') p.set('playbook', q.playbook);
-  if (q.stop_line) p.set('stop_line', q.stop_line);
+  // 매수 + position_id = 추가 매수(그 로트의 손절 · 관리) — stop_line · playbook 과 함께 보내면 서버가 422.
+  const add = q.side === 'BUY' && !!q.position_id;
+  if (!add && q.playbook && q.playbook !== 'none') p.set('playbook', q.playbook);
+  if (!add && q.stop_line) p.set('stop_line', q.stop_line);
   if (q.price) p.set('price', q.price);
   const basis = q.basis ?? (q.qty ? 'SHARES' : null);
   if (basis === 'SHARES' && q.qty) p.set('qty', q.qty);
@@ -629,6 +810,6 @@ export function orderPreviewPath(q: OrderPreviewQuery): string {
     p.set('qty_basis', 'RISK_R');
     p.set('r_bp', String(q.r_bp));
   }
-  if (q.side === 'SELL' && q.position_id) p.set('position_id', q.position_id);
+  if (q.position_id) p.set('position_id', q.position_id);
   return `/api/v1/instrument/order-preview?${p}`;
 }

@@ -335,6 +335,10 @@ export type Domain =
   | 'sellSlotBandBasis'
   | 'sellSlotStopKind'
   | 'sellSlotReason'
+  | 'orderQuoteBasis'
+  | 'orderPriceSource'
+  | 'orderStopSource'
+  | 'orderQtySource'
   | 'macroItem'
   | 'macroSection'
   | 'macroSource'
@@ -3683,6 +3687,14 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   sellSlotBandBasis: { ENTRY_ATR: '진입 때 일봉 ATR 기준', TOUCH_FALLBACK: '닿을 때만(진입 ATR 없음)' },
   sellSlotStopKind: { STRUCTURE: '구조 손절', TP1_HALF: 'TP1 절반 손절' },
   sellSlotReason: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER) — DESK_TP_RESTS · _SLOT_TAKEN · _BID_UNKNOWN · _NEAR_STOP · _UNDER_BAND · _IN_BAND
+  /** 기본 지정가의 호가 쪽(미리보기 `default_price.basis`). */
+  orderQuoteBasis: { BEST_ASK: '매도 1호가', BEST_BID: '매수 1호가' },
+  /** 기본 지정가의 원천(`default_price.source`). */
+  orderPriceSource: { COLLECTOR_LIVE_QUOTE: '수집기 실시간 호가' },
+  /** 손절까지 손실의 손절선 출처(`risk.stop.source`). */
+  orderStopSource: { STOP_LINE: '신규 진입의 손절선', LOT_STRUCTURAL_STOP: '이 로트의 지금 손절(러너 장부)' },
+  /** 손실 계산 수량의 출처(`risk.qty_source`). */
+  orderQtySource: { QTY: '적은 수량', SIZING: '수량 기준으로 서버가 정함' },
   /** DESK-1018 C5 매크로 패널 칸(서버 `ui.macro_panel.v1` `cells[].id` — 수집기 feature id · lane id). */
   macroItem: {
     kr_rate_ktb_3y: '국고 3년',

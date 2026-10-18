@@ -4,7 +4,6 @@ import {
   addRuleWhy,
   amountOk,
   bandWhy,
-  decimalStep,
   entryRuleWhy,
   fieldsOf,
   linesOf,
@@ -18,7 +17,6 @@ import {
   SELL_ALL_HINT,
   SEND_CONFIRM_DEVIATION,
   sameDecimal,
-  tickDownFix,
   tickStep,
   tifChoices,
   type Draft,
@@ -212,11 +210,13 @@ describe('호가 거리 확인 칸(confirm_deviation — 스위치 하나)', () 
       expect(unticked.ok && 'confirm_deviation' in unticked.fields).toBe(false);
     }
   });
-  it('스위치가 꺼져 있으면(지금 서버 문은 모르는 칸을 거부) 체크해도 싣지 않는다 — 기본값이 그 스위치', () => {
+  it('스위치를 끄면 체크해도 싣지 않는다 — 기본값이 그 스위치(5be401b54 부터 켬: 체크한 확인이 실린다)', () => {
     const off = fieldsOf(buy, 'SHADOW', 'KR-005930', false, true, false);
     expect(off.ok && 'confirm_deviation' in off.fields).toBe(false);
     const byDefault = fieldsOf(buy, 'SHADOW', 'KR-005930', false, true);
     expect(byDefault.ok && 'confirm_deviation' in byDefault.fields).toBe(SEND_CONFIRM_DEVIATION);
+    const untickedDefault = fieldsOf(buy, 'SHADOW', 'KR-005930', false, false);
+    expect(untickedDefault.ok && 'confirm_deviation' in untickedDefault.fields).toBe(false);
   });
 });
 
@@ -235,30 +235,18 @@ describe('실거래 금액 재확인(D7 가 — 1억 원)', () => {
   });
 });
 
-describe('호가 한 칸(서버 tick 으로만)', () => {
-  const at = (size: string, aligned = true, down = '', up = '') => ({ size, aligned, down, up });
-  it('단위 위면 ± 그 단위, 단위 밖이면 서버의 가까운 두 값', () => {
-    expect(tickStep('71200', at('100'), 1)).toBe('71300');
-    expect(tickStep('71200', at('100'), -1)).toBe('71100');
-    expect(tickStep('71250', at('100', false, '71200', '71300'), 1)).toBe('71300');
-    expect(tickStep('71250', at('100', false, '71200', '71300'), -1)).toBe('71200');
-    expect(tickStep('412.5700', at('0.0100'), 1)).toBe('412.58');
-    expect(tickStep('0.0001', at('0.0001'), -1)).toBeNull();
+describe('호가 한 칸(서버 tick.prev · tick.next 그대로)', () => {
+  it('올리기 = next, 내리기 = prev — 구간 경계도 서버 값(두 번째 왕복 없음)', () => {
+    expect(tickStep({ prev: '49950', next: '50100' }, -1)).toBe('49950');
+    expect(tickStep({ prev: '49950', next: '50100' }, 1)).toBe('50100');
+    // 가장 낮은 호가 — 서버가 prev 를 주지 않으면(사유와 함께 null) 내리지 않는다.
+    expect(tickStep({ prev: null, next: '2' }, -1)).toBeNull();
   });
-  it('구간 경계에서 내리면 다음 답의 작은 단위로 고친다(국장 5만 원 · 미장 1달러)', () => {
-    // 50,000 원(단위 100) − 100 = 49,900 — 아래 구간 단위는 50 이므로 바른 한 칸 = 49,950.
-    expect(tickDownFix({ price: '50000', size: '100' }, { price: '49900', tick: at('50') })).toBe('49950');
-    expect(tickDownFix({ price: '71200', size: '100' }, { price: '71100', tick: at('100') })).toBeNull();
-    expect(tickDownFix({ price: '1.00', size: '0.0100' }, { price: '0.99', tick: at('0.0001') })).toBe('0.9999');
-    // 다른 가격의 답(사람이 그 사이에 칸을 고침)은 고치지 않는다.
-    expect(tickDownFix({ price: '50000', size: '100' }, { price: '48000', tick: at('50') })).toBeNull();
-  });
-  it('10진 산술은 정확히 — 끝 0 무관 비교', () => {
-    expect(decimalStep('0.1', '0.2', 1)).toBe('0.3');
-    expect(decimalStep('100', '100', -1)).toBeNull();
+  it('서버 답이 지금 칸의 가격인지 — 끝 0 무관 비교', () => {
     expect(sameDecimal('412.5800', '412.58')).toBe(true);
     expect(sameDecimal('412.58', '412.5')).toBe(false);
   });
+});
 });
 
 describe('추가 매수(ADD, §9-3)', () => {
