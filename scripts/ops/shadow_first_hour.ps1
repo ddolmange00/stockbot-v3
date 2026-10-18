@@ -520,7 +520,8 @@ foreach ($m in @('KR', 'US')) {
     $bm = if ($sum -and $null -ne $sum.basis_mismatch) { [int]$sum.basis_mismatch } else { 0 }
     $other = 0
     if ($sum) {
-        foreach ($k in @('incomplete', 'incomplete_extended', 'empty')) { if ($null -ne $sum.$k) { $other += [int]$sum.$k } }
+        # recheck_missed (T4.6): a deferred day nobody judged by its recheck instant - one of the exit-4 causes.
+        foreach ($k in @('incomplete', 'incomplete_extended', 'empty', 'recheck_missed')) { if ($null -ne $sum.$k) { $other += [int]$sum.$k } }
         if ($sum.left) { $other += @($sum.left).Count }
         if ($sum.unsupported) { $other += @($sum.unsupported).Count }
     }
@@ -531,7 +532,7 @@ foreach ($m in @('KR', 'US')) {
                 $bfRefused++
                 $why = @()
                 if ($bm -gt 0) { $why += "기준 불일치 $bm 건 — 쓰지 않음$first" }
-                if ($other -gt 0) { $why += "그 밖 일부 결손 $other 건(incomplete·empty·left·unsupported)" }
+                if ($other -gt 0) { $why += "그 밖 일부 결손 $other 건(incomplete·empty·left·unsupported·recheck_missed)" }
                 '일부만 씀(경고) — ' + $(if ($why) { $why -join ' · ' } else { '사유 수 0(요약 확인)' })
             }
             elseif ($code -eq 4) { $bfRefused++; '일부만 씀(경고) — 사유는 작업 로그(요약 JSON 판독 불가: backend contract gap)' }

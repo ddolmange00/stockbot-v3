@@ -769,8 +769,10 @@ def test_a_halted_or_unlisted_day_is_structural_and_only_a_traded_day_without_mi
     assert code == (job.EXIT_PARTIAL if gap else 0)
 
 
-def test_a_session_whose_daily_board_is_not_in_yet_is_called_as_before(tmp_path: Path) -> None:
-    """국장 일봉은 다음 날 아침에 들어온다 — 저녁 실행의 그날은 판정하지 않고 부른다(구조적 0)."""
+def test_a_session_whose_daily_board_is_not_in_yet_is_called_and_its_empty_day_deferred(tmp_path: Path) -> None:
+    """국장 일봉은 다음 날 아침에 들어온다 — 저녁 실행의 그날은 판정하지 않고 부른다(구조적 0). 원천이 그날 행을 하나도
+    주지 않은 종목·날은 결손(4)이 아니라 판정 보류다: 장부에 ``deferred`` 로 남아 다음 거래일 09:35 재확인이 보드로
+    판정한다(T4.6 — 2026-10-07~16 저녁의 4 는 모두 이것이었다)."""
     now = ns(datetime(2026, 9, 23, 12, 0, tzinfo=UTC))
     seen: list[httpx.Request] = []
     code = run(
@@ -787,7 +789,11 @@ def test_a_session_whose_daily_board_is_not_in_yet_is_called_as_before(tmp_path:
     assert (HALTED, "20260923") in {
         (r.url.params["FID_INPUT_ISCD"], r.url.params["FID_INPUT_DATE_1"]) for r in seen
     }
-    assert code == job.EXIT_PARTIAL and summary["incomplete"] == 1
+    assert summary["incomplete"] == 0 and summary["pending_judgement"] == 1
+    assert summary["pending_judgement_first"] == [f"{GAP}:2026-09-23:SOURCE_EMPTY"]
+    assert code == job.EXIT_OK
+    entry = job.IncompleteLedger(tmp_path / "state" / "backfill_minute" / "incomplete.KR.json").entries
+    assert entry[f"{GAP}:2026-09-23"]["cause"] == job.CAUSE_PENDING and entry[f"{GAP}:2026-09-23"]["deferred"]
 
 
 # ── SB-43 / SB-43b ────────────────────────────────────────────────────────────────────────────────
@@ -948,3 +954,239 @@ def test_a_short_day_seen_only_after_the_recheck_instant_is_permanent_at_once(tm
     day = date(2026, 9, 1)
     assert ledger.observe("012205", day, False, "SOURCE_EMPTY", _at("2026-10-13", 20, 30),
                           job.recheck_ns("KR", day, _cal)) == job.CAUSE_PERMANENT  # fmt: skip
+
+
+# ── 판정 보류 · 보드 밖 · 닫힌 종목(T4.6, 2026-10-18) ─────────────────────────────────────────────
+
+OFF = "000050"
+
+
+def test_a_deferred_day_is_judged_once_and_an_unjudged_one_is_closed_missed(tmp_path: Path) -> None:
+    path = tmp_path / "backfill_minute" / "incomplete.KR.json"
+    day = date(2026, 10, 13)
+    due = job.recheck_ns("KR", day, _cal)
+    evening = _at("2026-10-13", 20, 30)
+    ledger = job.IncompleteLedger(path)
+    for symbol in ("290560", "469900", "012205"):
+        assert ledger.observe(symbol, day, False, "SOURCE_EMPTY", evening, due) == job.CAUSE_PENDING
+    ledger.defer("290560", day)
+    ledger.defer("469900", day)  # 012205: counted as incomplete that evening (exit 4), not deferred
+    ledger.save(evening)
+
+    again = job.IncompleteLedger(path)
+    # The 09:35 recheck judges 290560 by the board; nobody judges 469900.
+    assert again.judge("290560", day, "STRUCTURAL_NO_TRADE", _at("2026-10-14", 9, 36), "D1 board")
+    assert not again.judge("290560", day, "STRUCTURAL_NO_TRADE", _at("2026-10-14", 9, 37), "D1 board")  # judged once
+    assert not again.judge("005930", day, "STRUCTURAL_NO_TRADE", _at("2026-10-14", 9, 37), "D1 board")  # no entry
+    due_of = lambda d: job.recheck_ns("KR", d, _cal)  # noqa: E731
+    assert again.close_missed(_at("2026-10-14", 9, 30), due_of) == []  # before its recheck instant
+    assert again.close_missed(_at("2026-10-14", 20, 30), due_of) == ["469900:2026-10-13"]
+    assert again.close_missed(_at("2026-10-15", 20, 30), due_of) == []  # surfaced once, not every day
+    entries = again.entries
+    assert entries["290560:2026-10-13"]["cause"] == "STRUCTURAL_NO_TRADE"
+    assert entries["469900:2026-10-13"]["cause"] == job.CAUSE_MISSED
+    # The one already counted as a gap stays for a recheck to judge — never re-counted by close_missed.
+    assert entries["012205:2026-10-13"]["cause"] == job.CAUSE_PENDING
+
+
+def test_a_halted_row_and_a_name_off_the_board_are_told_apart() -> None:
+    day = date(2026, 10, 13)
+    panel = {
+        "bars": {
+            **{f"9{i:04d}0": {"days": ["20261012", "20261013"], "volume": [10, 10]} for i in range(100)},
+            HALTED: {"days": ["20261012", "20261013"], "volume": [10, 0]},
+            OFF: {"days": ["20261012"], "volume": [10]},
+            GAP: {"days": ["20261012"], "volume": [10]},
+        }
+    }
+    presence = job.DailyPresence(panel)
+    presence.unstated = {(OFF, day)}  # GAP: no row but a NO_TRADE statement, so not in `missing`
+    assert presence.structural(HALTED, day) == "structural_no_trade"
+    assert presence.structural(OFF, day) == "structural_off_board"
+    assert presence.structural(GAP, day) == "structural_no_trade"
+    assert presence.structural("900000", day) is None  # traded
+    assert presence.structural(OFF, date(2026, 10, 14)) is None  # no board that day
+
+
+def fake_listing(calls: list[dict], states: dict[str, dict]):
+    """`stockcore.symbol_listing_states` 대역 — 종목 → 판정(없으면 OPEN). 실제 판정 규칙은 Rust 시험
+    (`rust/stock-symbol/tests/golden_state.rs`)이 지킨다; 여기서는 job 이 판정을 어떻게 쓰는지만 본다."""
+
+    def listing(root, market, queries, *, provider, known_at_ns):
+        calls.append(
+            {"root": root, "market": market, "queries": list(queries), "provider": provider, "known_at_ns": known_at_ns}
+        )
+        base = {"instrument_id": None, "venue": None, "valid_from_ns": None, "valid_to_ns": None, "evidence": None,
+                "successors": [], "candidates": []}  # fmt: skip
+        return [
+            {"symbol": s, "at_ns": at, **base, **states.get(s, {"state": "OPEN", "reason": f"kis/{s} is listed"})}
+            for s, at in queries
+        ]
+
+    return listing
+
+
+def summary_of(tmp_path: Path, market: str) -> dict:
+    import json
+
+    [log] = (tmp_path / "state" / "logs" / "backfill_minute").glob(f"{market}-*.log")
+    line = [x for x in log.read_text(encoding="utf-8").splitlines() if "done exit=" in x][-1]
+    return json.loads(line[line.index("{") :])
+
+
+def empty_handler(seen: list[httpx.Request], symbols: set[str]):
+    """`symbols` 는 원천이 그날 행을 하나도 주지 않는다(거래정지의 꼴), 나머지는 `kr_handler`."""
+    inner = kr_handler(seen)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("FID_INPUT_ISCD") in symbols:
+            seen.append(request)
+            return httpx.Response(200, json={"rt_cd": "0", "output1": {}, "output2": []})
+        return inner(request)
+
+    return handler
+
+
+QRVO_CLOSED = {
+    "state": "CLOSED",
+    "instrument_id": "US-000004581",
+    "venue": "NAS",
+    "valid_to_ns": ns(datetime(2026, 9, 24, 0, 0, tzinfo=ET)),
+    "evidence": {"kind": "DELISTED", "event_id": "e1", "revision": 1, "source_id": "sec-8k",
+                 "source_revision": "sec-8k:0000950103-26-015180", "occurred_at_ns": 1, "available_at_ns": 2,
+                 "ingested_at_ns": 3},
+    "reason": "kis/QRVO on NAS closed by DELISTED sec-8k:0000950103-26-015180",
+}  # fmt: skip
+PSKY_CONTINUED = {
+    "state": "CONTINUED",
+    "instrument_id": "US-000004507",
+    "venue": "NAS",
+    "evidence": {"kind": "RENAMED", "source_id": "sec-8k", "source_revision": "sec-8k:0001104659-26-113913",
+                 "available_at_ns": 2},
+    "successors": [["SKYD", "NYS", 5]],
+    "reason": "kis/PSKY ended (RENAMED); the instrument trades as SKYD@NYS",
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("unexplained", [True, False])
+def test_a_closed_us_name_without_a_kis_exchange_is_closed_with_its_evidence_not_unsupported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unexplained: bool
+) -> None:
+    us_roster(tmp_path)  # AAPL only: the edition's closed names have no KIS exchange
+    calls: list[dict] = []
+    states = {"QRVO": QRVO_CLOSED, "PSKY": PSKY_CONTINUED,
+              "ZZZZ": {"state": "OPEN", "venue": "NAS", "reason": "kis/ZZZZ is listed on NAS"}}  # fmt: skip
+    monkeypatch.setattr(stockcore, "symbol_listing_states", fake_listing(calls, states), raising=False)
+    seen: list[httpx.Request] = []
+    day = US_DAYS[-1]
+    calendar = calendar_of([day], ET, (16, 0))
+    symbols = "QRVO,PSKY" + (",ZZZZ" if unexplained else "")
+    code = run(tmp_path, "US", us_handler(seen, datetime(2026, 9, 25, 4, 0)), US_NOW, [day], calendar,
+               ["--symbols", symbols])  # fmt: skip
+    assert seen == []  # nothing to call: closed names have no minutes, ZZZZ has no exchange
+    summary = summary_of(tmp_path, "US")
+    assert summary["closed"] == 2 and sorted(summary["closed_first"]) == ["PSKY:2026-09-25", "QRVO:2026-09-25"]
+    qrvo = summary["closed_evidence"]["QRVO"]
+    assert (qrvo["state"], qrvo["kind"], qrvo["source_revision"], qrvo["available_at_ns"]) == (
+        "CLOSED", "DELISTED", "sec-8k:0000950103-26-015180", 2,
+    )  # fmt: skip
+    assert summary["closed_evidence"]["PSKY"]["successors"] == ["SKYD@NYS"]
+    assert summary["listing_states"] == "READ"
+    # Asked as known at the run's start, at the session's close minus 1 ns, of the KIS listings.
+    close = calendar("US", day, day)[0][1]
+    assert calls[0]["known_at_ns"] == US_NOW + 1_000_000 and calls[0]["provider"] == "kis"
+    assert ("QRVO", close - 1) in calls[0]["queries"]
+    if unexplained:
+        # Listed per the master but absent from the roster: a real anomaly, said with the master's words.
+        assert summary["unsupported"] == ["ZZZZ"]
+        assert summary["unsupported_states"] == {"ZZZZ": "kis/ZZZZ is listed on NAS"}
+        assert code == job.EXIT_PARTIAL
+    else:
+        assert summary["unsupported"] == [] and code == job.EXIT_OK
+
+
+def test_an_unreadable_master_closes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    us_roster(tmp_path)
+
+    def unreadable(*_args, **_kwargs):
+        raise RuntimeError("symbol master 가 커밋돼 있지 않다")
+
+    monkeypatch.setattr(stockcore, "symbol_listing_states", unreadable, raising=False)
+    day = US_DAYS[-1]
+    code = run(tmp_path, "US", us_handler([], datetime(2026, 9, 25, 4, 0)), US_NOW, [day],
+               calendar_of([day], ET, (16, 0)), ["--symbols", "QRVO"])  # fmt: skip
+    summary = summary_of(tmp_path, "US")
+    assert summary["closed"] == 0 and summary["unsupported"] == ["QRVO"]
+    assert summary["listing_states"].startswith("UNREAD: RuntimeError")
+    assert summary["unsupported_states"]["QRVO"].startswith("원장 판정 없음(UNREAD")
+    assert code == job.EXIT_PARTIAL
+
+
+def test_the_recheck_judges_a_deferred_halt_by_the_board_and_a_traded_gap_stays_a_gap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(stockcore, "symbol_listing_states", fake_listing([], {}), raising=False)
+    day = KR_DAYS[1]
+    calendar = calendar_of([day], KST, (15, 30))
+    seen: list[httpx.Request] = []
+    # The evening: no board yet, the source gives neither name a row - both deferred, exit 0.
+    evening = ns(datetime(2026, 9, 23, 12, 0, tzinfo=UTC))
+    code = run(tmp_path, "KR", empty_handler(seen, {HALTED, GAP}), evening, [day], calendar,
+               ["--symbols", f"{HALTED},{GAP}"])  # fmt: skip
+    summary = done_summary(tmp_path)
+    assert code == job.EXIT_OK and summary["incomplete"] == 0 and summary["pending_judgement"] == 2
+    # The next morning the board is in: HALTED has a volume-0 bar, GAP traded.
+    seed_daily_board(tmp_path)
+    seen.clear()
+    morning = ns(datetime(2026, 9, 24, 0, 40, tzinfo=UTC))  # 09:40 KST, after the 09:35 recheck instant
+    code = run(tmp_path, "KR", empty_handler(seen, {HALTED, GAP}), morning, [day], calendar,
+               ["--recheck-incomplete"])  # fmt: skip
+    asked = {r.url.params["FID_INPUT_ISCD"] for r in seen}
+    assert asked == {GAP}  # the halt is judged by the board, not called
+    entries = job.IncompleteLedger(tmp_path / "state" / "backfill_minute" / "incomplete.KR.json").entries
+    assert entries[f"{HALTED}:2026-09-23"]["cause"] == "STRUCTURAL_NO_TRADE"
+    assert entries[f"{GAP}:2026-09-23"]["cause"] == job.CAUSE_PERMANENT
+    log = (tmp_path / "state" / "logs" / "backfill_minute" / "KR-2026-09-24.log").read_text(encoding="utf-8")
+    line = [x for x in log.splitlines() if "done exit=" in x][-1]
+    import json
+
+    morning_summary = json.loads(line[line.index("{") :])
+    assert morning_summary["structural_no_trade"] == 1 and morning_summary["incomplete"] == 1
+    assert code == job.EXIT_PARTIAL  # a traded day still without its minutes is a real gap
+
+
+def test_a_name_the_board_does_not_carry_is_off_board_and_not_called(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(stockcore, "symbol_listing_states", fake_listing([], {}), raising=False)
+    seed_daily_board(tmp_path)
+    day = KR_DAYS[1]
+    seen: list[httpx.Request] = []
+    code = run(tmp_path, "KR", empty_handler(seen, set()), ns(datetime(2026, 9, 23, 12, 0, tzinfo=UTC)), [day],
+               calendar_of([day], KST, (15, 30)), ["--symbols", f"{HALTED},{OFF}"])  # fmt: skip
+    summary = done_summary(tmp_path)
+    assert seen == []
+    assert summary["structural_no_trade_first"] == [f"{HALTED}:2026-09-23"]
+    assert summary["structural_off_board_first"] == [f"{OFF}:2026-09-23"]
+    assert code == job.EXIT_OK
+
+
+def test_a_kr_name_the_master_closed_is_not_called_and_its_deferred_day_is_judged_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    day = KR_DAYS[1]
+    calendar = calendar_of([day], KST, (15, 30))
+    seen: list[httpx.Request] = []
+    monkeypatch.setattr(stockcore, "symbol_listing_states", fake_listing([], {}), raising=False)
+    run(tmp_path, "KR", empty_handler(seen, {OFF}), ns(datetime(2026, 9, 23, 12, 0, tzinfo=UTC)), [day], calendar,
+        ["--symbols", OFF])  # fmt: skip
+    closed = {"state": "CLOSED", "evidence": {"kind": "DELISTED", "source_revision": "board:2026-10-02"},
+              "reason": f"kis/{OFF} on KRX closed"}  # fmt: skip
+    monkeypatch.setattr(stockcore, "symbol_listing_states", fake_listing([], {OFF: closed}), raising=False)
+    seen.clear()
+    code = run(tmp_path, "KR", empty_handler(seen, {OFF}), ns(datetime(2026, 9, 24, 0, 40, tzinfo=UTC)), [day],
+               calendar, ["--recheck-incomplete"])  # fmt: skip
+    assert seen == [] and code == job.EXIT_OK
+    entries = job.IncompleteLedger(tmp_path / "state" / "backfill_minute" / "incomplete.KR.json").entries
+    assert entries[f"{OFF}:2026-09-23"]["cause"] == job.CAUSE_CLOSED
+    assert entries[f"{OFF}:2026-09-23"]["judged_by"] == "CLOSED DELISTED board:2026-10-02"
