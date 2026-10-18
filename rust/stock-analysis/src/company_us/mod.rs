@@ -31,6 +31,7 @@ pub mod news;
 pub mod ownership;
 pub mod price;
 pub mod research;
+pub mod segment_facts;
 pub mod short;
 
 use std::path::Path;

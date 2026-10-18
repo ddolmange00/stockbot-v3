@@ -3,6 +3,15 @@
 //! customer and supplier concentration): its contexts (explicit dimensions, period), its units,
 //! its `ix:nonFraction` facts and where each sits in the document. Tags and attribute names in
 //! any case (a browser's serialization lowercases them).
+//!
+//! The readers that must give what a Python `HTMLParser` reader gave — positions as line and
+//! column, the namespace declarations in scope at each element, `ix:exclude` nesting, a repeated
+//! context, unit or field (`crate::company_us::segment_facts`, the research bundle's dimension
+//! facts) — use [`inline`] over [`html`] instead; these regex readers stay as they are for
+//! `segments.v1` and the customer facts.
+
+pub mod html;
+pub mod inline;
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
