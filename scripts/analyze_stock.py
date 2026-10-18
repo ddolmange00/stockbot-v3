@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Produce one durable stock analysis (KR or US) for the Desk without order capability.
+"""Produce one durable KR stock analysis for the Desk without order capability.
 
-This command is the explicit network worker behind ``ANALYZE_SYMBOL`` requests.  KR analysis uses
-official DART data plus an account-less ``KIS_QUOTE_*`` client; US analysis (SU-1) uses the same
-account-less credential against the KIS overseas quote TRs plus keyless NASDAQ listing/screener
-caches.  Both persist the exact analysis/chart revisions and refresh the Desk snapshot from durable
-stores with network enrichment disabled.  Neither imports an order client, balance API, runner, or
-bot control path.
+This command is the explicit network worker behind KR ``ANALYZE_SYMBOL`` requests: official DART
+data plus an account-less ``KIS_QUOTE_*`` client. It persists the exact analysis/chart revisions and
+refreshes the Desk snapshot from durable stores with network enrichment disabled. It imports no order
+client, balance API, runner, or bot control path.
+
+US analysis is the Rust assembler ``stock-analysis company-us`` (T4.1-B): the data jobs
+``scripts/ops/data_jobs/company_analysis.py`` (the batch) and ``analysis_requests.py`` (a desk
+request) run it; a US job or ``--market US`` is refused here.
 """
 from __future__ import annotations
 
@@ -73,39 +75,6 @@ from stockbot.markets.kr.sources.krx_short_balance_inbox import (  # noqa: E402
     UNSUPPORTED_REASON,
     build_short_balance_provider,
 )
-from stockbot.markets.us.analysis.produce_us_company_analysis import (  # noqa: E402
-    produce_us_company_analysis,
-)
-from stockbot.markets.us.sources.finnhub_client import FinnhubClient  # noqa: E402
-from stockbot.markets.us.sources.finra_short import FinraShortClient  # noqa: E402
-from stockbot.markets.us.sources.kis_us_quote_feed import (  # noqa: E402
-    build_us_quote_client,
-)
-from stockbot.markets.us.sources.nasdaq_universe import (  # noqa: E402
-    refresh_us_universe_master,
-)
-from stockbot.markets.us.sources.official_sector_data import OfficialSectorDataClient  # noqa: E402
-from stockbot.markets.us.sources.sec_13f import Sec13FCacheClient  # noqa: E402
-from stockbot.markets.us.sources.sec_company_filing import (  # noqa: E402
-    SecCompanyFilingClient,
-)
-from stockbot.markets.us.sources.sec_document_cache import (  # noqa: E402
-    CACHE_FILENAME as SEC_DOCUMENT_CACHE_FILENAME,
-)
-from stockbot.markets.us.sources.sec_edgar_client import (  # noqa: E402
-    SecEdgarClient,
-    configure_document_cache,
-)
-from stockbot.markets.us.sources.sec_form4 import SecForm4Client  # noqa: E402
-from stockbot.markets.us.sources.sec_ftd import SecFtdCacheClient  # noqa: E402
-from stockbot.markets.us.sources.sec_nport import NportHoldersClient  # noqa: E402
-from stockbot.markets.us.sources.sec_schedule13 import SecSchedule13Client  # noqa: E402
-from stockbot.markets.us.sources.sec_submissions import SecSubmissionsClient  # noqa: E402
-from stockbot.markets.us.sources.us_sector_provider import load_us_sectors  # noqa: E402
-from stockbot.markets.us.us_index_history import (  # noqa: E402
-    load_us_benchmark,
-    refresh_us_index_history,
-)
 from stockbot.shared.contracts.company_analysis import (  # noqa: E402
     CandidateAnalysisSource,
     MarketSnapshot,
@@ -117,23 +86,18 @@ from stockbot.shared.contracts.instrument_evidence import (  # noqa: E402
 from stockbot.shared.kis.config import from_trader_quote_settings  # noqa: E402
 from stockbot.shared.market_freshness import MARK_STALE_AFTER_SECONDS  # noqa: E402
 from stockbot.shared.paths import (  # noqa: E402
-    analysis_lake_dir,
     index_history_cache_path,
     kis_value_master_cache_path,
     resolve_inbox_dir,
     resolve_observe_dir,
     resolve_state_dir,
     surface_snapshot_path,
-    us_cik_map_cache_path,
-    us_universe_master_cache_path,
 )
-from stockbot.shared.us_paths import US_DATA_OBSERVE_DIR  # noqa: E402
 from stockbot.shared.utils.env_loader import (  # noqa: E402
     Settings,
     TraderEnvGuard,
     load_env,
 )
-from stockbot.shared.utils.time_utils import market_trading_date  # noqa: E402
 
 _KST = ZoneInfo("Asia/Seoul")
 _GENERATOR_REVISION = "stock_analyze_once.v3.candidate_input_receipt"
@@ -235,27 +199,17 @@ def _benchmark_for_symbol(
     settings: Settings | _SettingsOverlay,
     taxonomy: KisSectorTaxonomy | None,
     symbol: str,
-    *,
-    market: str = "KR",
 ) -> tuple[str | None, dict[str, float] | None]:
     """종목 시장의 벤치마크 지수 일봉을 **디스크 캐시에서** 읽는다(조회 0콜).
 
-    베타·잔차변동성의 벤치마크이며 **시장 선택의 단일 지점**이다(KR/US 둘 다 여기서 고른다 —
-    호출부마다 다른 지수를 붙이면 시장이 섞인다). 캐시는 읽기만 하고 이 함수는 네트워크·
-    재기록을 하지 않는다(분석 워커의 무주문·무증설 경계 유지).
+    베타·잔차변동성의 벤치마크이며 **보드 선택의 단일 지점**이다(호출부마다 다른 지수를 붙이면
+    시장이 섞인다). 캐시는 읽기만 하고 이 함수는 네트워크·재기록을 하지 않는다(분석 워커의
+    무주문·무증설 경계 유지). 미장 벤치마크는 Rust 조립기가 lake D1 의 SPY 로 읽는다.
 
     KR = 종목이 속한 보드(KOSPI/KOSDAQ)의 ``*_index_history.json``(러너/warmup 이 채운다).
     소속 보드를 모르면(유니버스 마스터 미주입) 임의로 코스피를 붙이지 않고 None 을 돌려준다 —
     코스닥 종목을 코스피에 회귀시킨 베타는 틀린 값이지 근사가 아니다.
-
-    US = S&P500 대용 ETF(SPY) 일봉 캐시(``trade.application.us_index_history`` producer).
-    **상장 거래소(NASDAQ/NYSE/AMEX)로 다시 나누지 않는다** — 국장의 보드 분기는 코스피/코스닥이
-    서로 다른 벤치마크라서 필요한 것이고, 미장 3거래소는 같은 S&P500 에 회귀하는 것이 관례다.
-    거래소는 프로필 캐시가 차가우면 비는 값이라, 그걸 게이트로 쓰면 벤치마크 타당성과 무관한
-    사유로 베타가 빈다.
     """
-    if market == "US":
-        return load_us_benchmark(resolve_state_dir(settings))
     row = taxonomy.rows.get(symbol) if taxonomy is not None else None
     board = (row.market or "").strip().upper() if row is not None else ""
     if board not in {"KOSPI", "KOSDAQ"}:
@@ -266,98 +220,9 @@ def _benchmark_for_symbol(
     return board, {bar.date: bar.close for bar in bars}
 
 
-def _refresh_us_benchmark_history(
-    settings: Settings | _SettingsOverlay,
-    quote_client: Any,
-    *,
-    now: datetime,
-) -> None:
-    """미장 벤치마크(SPY) 일봉 캐시를 마지막 완료 세션까지 채운다 — 이 분석의 베타 입력 producer.
-
-    국장은 러너/warmup 이 지수 캐시를 채우지만 미장에는 그 상주 producer 가 없다. 분석이 이미
-    들고 있는 **계정 없는** quote 클라이언트로 여기서 채운다(콜드 6콜·같은 날 재실행 0콜·
-    하루 지나면 1콜). 실패는 이 축만 비우고 분석 전체를 죽이지 않는다 — 베타는 보조축이고,
-    사유는 stderr 영수증으로 남는다(조용한 빈 값 금지).
-    """
-    try:
-        result = refresh_us_index_history(
-            quote_client, state_dir=resolve_state_dir(settings), now=now
-        )
-    except Exception as exc:
-        print(f"us benchmark history refresh failed: {type(exc).__name__}", file=sys.stderr)
-        return
-    if result.reason is not None:
-        print(
-            f"us benchmark history not extended: {result.reason} (bars={result.bars})",
-            file=sys.stderr,
-        )
-
-
 def _symbol(value: str, market: str = "KR") -> str:
     """시장 문법으로 정규화·검증한 심볼(계약과 같은 함수 — CLI 전용 문법 분기 금지)."""
     return validate_analysis_symbol(market, value)
-
-
-def _us_universe_cache_dir(settings: Settings | _SettingsOverlay) -> Path:
-    """미장 무키 캐시(NASDAQ 심볼 디렉터리·스크리너) 디렉토리 — US 스캔과 **같은 자리**를 쓴다.
-
-    한 파일을 두 소비자가 공유하므로 하루 다운로드가 1회로 유지된다(스캔이 먼저 받으면 분석은
-    디스크만 읽는다).
-    """
-    root = settings.get("US_DATA_OBSERVE_DIR", US_DATA_OBSERVE_DIR) or US_DATA_OBSERVE_DIR
-    return Path(root) / "universe"
-
-
-def _us_profile(
-    settings: Settings | _SettingsOverlay, symbol: str, *, now: datetime
-) -> dict[str, Any]:
-    """회사명·거래소·섹터·업종·시총(USD) — 키 없는 공개 캐시에서만 읽는다(KIS 콜 0).
-
-    두 소스 모두 축별 fail-soft 다: 실패하면 그 축만 비고(사유는 producer 영수증이 남긴다) 분석
-    자체는 진행한다 — 시세·기술지표는 이 축들과 독립이다.
-    """
-    from stockbot.markets.us.sources import us_open_reference as uo
-    from stockbot.shared.utils.atomic_json import read_json_or_none
-
-    today_et = market_trading_date("US", now).replace("-", "")
-    cache_dir = _us_universe_cache_dir(settings)
-    # T4.12: under the switch the master is the KIS-built one the dictionary job wrote and the
-    # sectors and caps the day cache of SEC SIC x KIS close — no screener or directory call.
-    open_reference = uo.us_reference_is_open()
-    profile: dict[str, Any] = {"profile_asof": None, "profile_source": uo.identity_source()}
-    try:
-        master_path = us_universe_master_cache_path(resolve_state_dir(settings))
-        master = (read_json_or_none(master_path) or {}) if open_reference else refresh_us_universe_master(
-            master_path,
-            cache_dir=cache_dir,
-            today_yyyymmdd=today_et,
-            now=now,
-        )
-        row = next(
-            (
-                item for item in master.get("symbols") or []
-                if isinstance(item, dict) and str(item.get("symbol", "")).upper() == symbol
-            ),
-            None,
-        )
-        if row is not None:
-            profile["company_name"] = str(row.get("name") or "").strip() or None
-            profile["exchange"] = str(row.get("exchange") or "").strip() or None
-        profile["profile_asof"] = master.get("source_date")
-    except Exception as exc:
-        print(f"us universe master unavailable: {type(exc).__name__}", file=sys.stderr)
-    try:
-        sectors = (uo.load_open_us_sectors(cache_dir, today_yyyymmdd=today_et) if open_reference
-                   else load_us_sectors(cache_dir=cache_dir, today_yyyymmdd=today_et))
-        sector_row = sectors.rows.get(symbol)
-        if sector_row is not None:
-            profile["sector"] = sector_row.sector or None
-            profile["industry"] = sector_row.industry or None
-            profile["market_cap_usd"] = sector_row.market_cap_usd
-            profile["profile_asof"] = profile.get("profile_asof") or today_et
-    except Exception as exc:
-        print(f"us sector snapshot unavailable: {type(exc).__name__}", file=sys.stderr)
-    return profile
 
 
 def _required_secret(settings: Settings | _SettingsOverlay, key: str) -> str:
@@ -651,102 +516,6 @@ def analyze_once(
     return receipt
 
 
-def analyze_us_once(
-    settings: Settings | _SettingsOverlay,
-    *,
-    symbol: str,
-    fallback_name: str,
-    quote_client: Any,
-    now: datetime | None = None,
-    project_surface: bool = True,
-) -> dict[str, object]:
-    """SU-1 미장 1종목 분석 — 계정 없는 KIS 해외 시세 + 무키 NASDAQ 캐시. 주문 경로 무접촉."""
-    normalized_symbol = _symbol(symbol, "US")
-    current = (now or datetime.now(UTC)).astimezone(UTC)
-    _require_accountless_quote_client(quote_client)
-    observe_dir = resolve_observe_dir(settings)
-    # 한 번 제출된 SEC filing 문서(본문·첨부·인덱스·Form 4·13D/G)는 불변 — 영구 캐시에서 먼저 찾는다
-    # (재분석·다른 종목·공시 해석 작업이 같은 파일을 공유).
-    configure_document_cache(observe_dir / SEC_DOCUMENT_CACHE_FILENAME)
-    request = CompanyAnalysisRequest(
-        symbol=normalized_symbol,
-        market="US",
-        fallback_name=fallback_name.strip() or normalized_symbol,
-        pit_cutoff=current.isoformat(),
-        generator_revision=_GENERATOR_REVISION,
-    )
-    # SEC EDGAR 정본 재무(SU-3) — 무키·UA 필수·read-only. CIK 맵은 state 캐시(일 1회)에서 읽는다.
-    sec_client = SecEdgarClient(
-        cik_map_path=us_cik_map_cache_path(resolve_state_dir(settings)), now=current,
-    )
-    # SU-4b 미국식 수급 — 둘 다 공개 read-only 원천이며 계정·주문 능력이 없다. FINRA는
-    # 반월 short interest + 일별 RegSHO, SEC Form 4는 공개시장 P/S 내부자 거래만 정규화한다.
-    finra_client = FinraShortClient()
-    submissions_client = SecSubmissionsClient()
-    form4_client = SecForm4Client(submissions_client=submissions_client)
-    schedule13_client = SecSchedule13Client(submissions_client=submissions_client)
-    sec_filing_client = SecCompanyFilingClient(submissions_client)
-    # 13F·FTD = Rust 생산자(stock-filings sec-13f · sec-ftd)의 분석 lake — 옛 수동 SQLite 색인(08-13·09-16 고정) 아님.
-    sec13f_client = Sec13FCacheClient(analysis_lake_dir(observe_dir))
-    sec_ftd_client = SecFtdCacheClient(analysis_lake_dir(observe_dir))
-    # 등록 펀드 보유 = Rust N-PORT 생산자의 lake(nport_contributions.v1) — 옛 수동 SQLite 색인(2026q2 고정) 아님.
-    sec_nport_client = NportHoldersClient(
-        observe_dir.parent / "lake" / "canonical", analysis_lake_dir(observe_dir),
-    )
-    official_sector_client = OfficialSectorDataClient()
-    # Finnhub 무료 티어(SU-2) — 뉴스·사업(프로필)·컨센서스(의견 집계) + SEC 부재 시 재무/PBR 폴백.
-    # 키 부재 = None(fail-soft, 그 축들은 사유 있는 UNSUPPORTED). httpx INFO 는 모듈 상단에서 음소거해
-    # query 토큰이 로그에 남지 않는다(finnhub_client 는 token 을 query 로 보냄).
-    finnhub_api_key = (settings.get("FINNHUB_API_KEY") or "").strip()
-    finnhub_client = FinnhubClient(finnhub_api_key) if finnhub_api_key else None
-    _refresh_us_benchmark_history(settings, quote_client, now=current)
-    benchmark_label, benchmark_closes = _benchmark_for_symbol(
-        settings, None, normalized_symbol, market="US"
-    )
-    analysis = produce_us_company_analysis(
-        request,
-        company_store=CompanyAnalysisStore(observe_dir),
-        chart_store=ChartSeriesStore(observe_dir),
-        quote_client=quote_client,
-        sec_client=sec_client,
-        finnhub_client=finnhub_client,
-        finra_client=finra_client,
-        form4_client=form4_client,
-        schedule13_client=schedule13_client,
-        sec13f_client=sec13f_client,
-        sec_filing_client=sec_filing_client,
-        sec_submissions_client=submissions_client,
-        sec_ftd_client=sec_ftd_client,
-        sec_nport_client=sec_nport_client,
-        official_sector_client=official_sector_client,
-        now=current,
-        benchmark_label=benchmark_label,
-        benchmark_closes=benchmark_closes,
-        **_us_profile(settings, normalized_symbol, now=current),
-    )
-    snapshot = (
-        export_surface_snapshot(settings, now=current, allow_network_enrichment=False)
-        if project_surface
-        else surface_snapshot_path(observe_dir)
-    )
-    return {
-        "schema_version": "stock_analysis_receipt.v1",
-        "status": "SUCCEEDED",
-        "market": "US",
-        "symbol": normalized_symbol,
-        "analysis_id": analysis.analysis_id,
-        "analysis_revision": analysis.revision,
-        "evidence_set_id": analysis.evidence.evidence_set_id,
-        "pit_cutoff": analysis.pit_cutoff,
-        "section_health": {
-            section.section: section.health.value for section in analysis.evidence.sections
-        },
-        "missing_capabilities": list(analysis.missing_capabilities),
-        "surface_snapshot": str(snapshot),
-        "order_calls": 0,
-    }
-
-
 def run_job_once(
     settings: Settings | _SettingsOverlay,
     *,
@@ -769,6 +538,11 @@ def run_job_once(
     job = store.load(request_id)
     if job is None:
         raise LookupError(f"analyze-symbol job not found: {request_id}")
+    if job.market != "KR":
+        raise ValueError(
+            f"analyze-symbol job {request_id} is {job.market}: US analysis is stock-analysis company-us "
+            "(scripts/ops/data_jobs/company_analysis.py), not this producer"
+        )
     if job.status is AnalyzeSymbolJobStatus.SUCCEEDED:
         return job
     if job.status is AnalyzeSymbolJobStatus.FAILED:
@@ -781,29 +555,18 @@ def run_job_once(
     # immediately because the Desk poll waits for this job's status/analysis_id in the snapshot.
     project_now = project and job.actor != SHADOW_PREMARKET_ACTOR
     try:
-        # 시장별 producer 라우팅 — 계약·저장소·표면은 같고 loader 조합만 다르다(SU-1).
-        if job.market == "US":
-            receipt = analyze_us_once(
-                settings,
-                symbol=job.symbol,
-                fallback_name=job.fallback_name,
-                quote_client=quote_client,
-                now=current,
-                project_surface=False,
-            )
-        else:
-            receipt = analyze_once(
-                settings,
-                symbol=job.symbol,
-                fallback_name=job.fallback_name,
-                quote_client=quote_client,
-                dart_get_bytes=dart_get_bytes,
-                dart_get_json=dart_get_json,
-                now=current,
-                candidate_pin=job.candidate_pin,
-                project_surface=False,
-                report_discovery_fn=report_discovery_fn,
-            )
+        receipt = analyze_once(
+            settings,
+            symbol=job.symbol,
+            fallback_name=job.fallback_name,
+            quote_client=quote_client,
+            dart_get_bytes=dart_get_bytes,
+            dart_get_json=dart_get_json,
+            now=current,
+            candidate_pin=job.candidate_pin,
+            project_surface=False,
+            report_discovery_fn=report_discovery_fn,
+        )
     except Exception as exc:
         store.fail(
             request_id,
@@ -890,7 +653,7 @@ def _naver_report_discovery(settings: Settings | _SettingsOverlay):
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="DART + account-less KIS one-symbol STOCK DESK analysis (KR or US)"
+        description="DART + account-less KIS one-symbol STOCK DESK analysis (KR; US = stock-analysis company-us)"
     )
     parser.add_argument("--env-file", default="env/trade.env")
     target = parser.add_mutually_exclusive_group(required=True)
@@ -899,14 +662,14 @@ def main(argv: list[str] | None = None) -> int:
     target.add_argument(
         "--next-pending",
         action="store_true",
-        help="consume the oldest pending Desk ANALYZE_SYMBOL job once",
+        help="consume the oldest pending KR Desk ANALYZE_SYMBOL job once",
     )
     parser.add_argument("--name", default="")
     parser.add_argument(
         "--market",
         default="KR",
-        choices=["KR", "US"],
-        help="market of --symbol (job runs use the market stored on the job)",
+        choices=["KR"],
+        help="market of --symbol: KR (US analysis is stock-analysis company-us)",
     )
     parser.add_argument(
         "--output-dir",
@@ -928,12 +691,15 @@ def main(argv: list[str] | None = None) -> int:
     request_id = args.request_id
     selected_job: AnalyzeSymbolJob | None = None
     if args.next_pending:
-        pending = AnalyzeSymbolJobStore(resolve_state_dir(settings)).pending()
+        pending = tuple(
+            job for job in AnalyzeSymbolJobStore(resolve_state_dir(settings)).pending()
+            if job.market == "KR"
+        )
         if not pending:
             print(json.dumps({
                 "schema_version": "stock_analysis_worker.v1",
                 "status": "EMPTY",
-                "detail": "no pending ANALYZE_SYMBOL jobs",
+                "detail": "no pending KR ANALYZE_SYMBOL jobs",
                 "order_calls": 0,
             }, ensure_ascii=False, sort_keys=True))
             return 0
@@ -964,16 +730,14 @@ def main(argv: list[str] | None = None) -> int:
                 raise RuntimeError("OpenDART response is not an object")
             return payload
 
-        # 실행할 시장 = job 이 있으면 job 에 각인된 것(요청자가 고른 시장이 권위), 없으면 --market.
-        effective_market = selected_job.market if selected_job is not None else market
-        # 자격증명 해석은 두 빌더가 같다(KIS_QUOTE_* split → 계정 없는 read-only). 빌더를 시장별로
-        # 나눠 부르는 이유는 소유 계층을 코드에 남기기 위함이다 — 해외 전용 페이싱·토큰 규칙이
-        # 생기면 US 경로만 그 빌더를 따라간다.
-        build_client = (
-            build_us_quote_client if effective_market == "US" else build_quote_client
-        )
+        # A US job is refused by run_job_once before any client is built or the job is touched.
+        if selected_job is not None and selected_job.market != "KR":
+            raise ValueError(
+                f"analyze-symbol job {selected_job.request_id} is {selected_job.market}: US analysis "
+                "is stock-analysis company-us (scripts/ops/data_jobs/company_analysis.py)"
+            )
         quote_client = (
-            build_client(settings, http=http, probe_auth=True) if quote_required else None
+            build_quote_client(settings, http=http, probe_auth=True) if quote_required else None
         )
         if request_id is not None:
             result: object = run_job_once(
@@ -984,14 +748,6 @@ def main(argv: list[str] | None = None) -> int:
                 dart_get_json=get_json,
                 report_discovery_fn=report_discovery,
             ).to_dict()
-        elif effective_market == "US":
-            assert symbol is not None
-            result = analyze_us_once(
-                analysis_settings,
-                symbol=symbol,
-                fallback_name=args.name or symbol,
-                quote_client=quote_client,
-            )
         else:
             assert symbol is not None
             result = analyze_once(
@@ -1011,4 +767,4 @@ if __name__ == "__main__":
     raise SystemExit(main())
 
 
-__all__ = ["analyze_once", "analyze_us_once", "main", "run_job_once"]
+__all__ = ["analyze_once", "main", "run_job_once"]

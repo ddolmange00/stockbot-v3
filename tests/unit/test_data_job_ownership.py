@@ -118,6 +118,60 @@ def test_a_requested_symbol_skips_the_scope_and_a_partial_fetch_still_produces(j
     assert request.read_text(encoding="utf-8") == "AAPL\n"
 
 
+def test_a_callers_symbols_file_is_the_scope_and_fetch_only_produces_nothing(job):
+    """T4.1-B: ``company_analysis.py`` US pre-fetches its batch — ``--symbols-file`` is the scope as given
+    (no interest scope, no surface binary needed), ``--fetch-only`` runs the fetch steps only (no compute
+    binary needed) and the sec-documents deadline grows per name past the first."""
+    module, calls, codes, argv, tmp_path = job
+    names = tmp_path / "us_batch.txt"
+    names.write_text("AAPL\nMSFT\nNVDA\n", encoding="utf-8")
+    surface, compute = argv[argv.index("--surface-bin") + 1], argv[argv.index("--compute-bin") + 1]
+    Path(surface).unlink()
+    Path(compute).unlink()
+    code = module.main([*argv, "--market", "US", "--symbols-file", str(names), "--fetch-only"])
+    assert code == module.rd.EXIT_OK
+    assert [c[1] for c in calls] == ["sec-form4", "sec-10k", "sec-documents"]
+    for fetch in calls:
+        assert fetch[fetch.index("--symbols-file") + 1] == str(names)
+    assert names.read_text(encoding="utf-8") == "AAPL\nMSFT\nNVDA\n"  # the caller's file, untouched
+    documents = next(c for c in calls if c[1] == "sec-documents")
+    left_s = (int(documents[documents.index("--deadline-ns") + 1]) - time.time_ns()) / 1e9
+    budget = module.REQUEST_DEADLINE_SECONDS + 2 * module.LIST_DEADLINE_SECONDS_PER_NAME
+    assert module.REQUEST_DEADLINE_SECONDS < left_s <= budget
+    # A partial fetch is a partial run; still nothing is produced.
+    calls.clear()
+    codes["sec-10k"] = 2
+    assert module.main([*argv, "--market", "US", "--symbols-file", str(names), "--fetch-only"]) == module.rd.EXIT_PARTIAL
+    assert [c[1] for c in calls] == ["sec-form4", "sec-10k", "sec-documents"]
+
+
+def test_a_symbols_file_without_fetch_only_produces_like_a_request(job):
+    module, calls, _codes, argv, tmp_path = job
+    names = tmp_path / "names.txt"
+    names.write_text("AAPL\n", encoding="utf-8")
+    assert module.main([*argv, "--market", "US", "--symbols-file", str(names)]) == module.rd.EXIT_OK
+    assert [c[1] for c in calls] == ["sec-form4", "sec-10k", "sec-documents", "ownership", "risk-factors",
+                                     "segments", "relations"]  # fmt: skip
+
+
+def test_a_long_symbols_file_keeps_the_scheduled_deadline_cap(job):
+    module, calls, _codes, argv, tmp_path = job
+    names = tmp_path / "names.txt"
+    names.write_text("".join(f"N{i:03d}\n" for i in range(200)), encoding="utf-8")
+    assert module.main([*argv, "--market", "US", "--symbols-file", str(names), "--fetch-only"]) == module.rd.EXIT_OK
+    documents = next(c for c in calls if c[1] == "sec-documents")
+    left_s = (int(documents[documents.index("--deadline-ns") + 1]) - time.time_ns()) / 1e9
+    assert module.TIMEOUTS["fetch"] - 360 < left_s <= module.TIMEOUTS["fetch"] - 300
+
+
+def test_an_unreadable_symbols_file_fetches_nothing(job):
+    module, calls, _codes, argv, tmp_path = job
+    code = module.main([*argv, "--market", "US", "--symbols-file", str(tmp_path / "absent.txt"), "--fetch-only"])
+    assert code == module.rd.EXIT_USAGE and calls == []
+    with pytest.raises(SystemExit):
+        module.main([*argv, "--market", "US", "--symbol", "AAPL", "--symbols-file", str(tmp_path / "x.txt")])
+
+
 def test_a_cache_write_failure_stops_before_producing(job):
     module, calls, codes, argv, _tmp = job
     codes["dart-ownership"] = 3
