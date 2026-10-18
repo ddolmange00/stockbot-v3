@@ -1043,29 +1043,51 @@ pub fn gates(
             "no runner universe file valid on the day".to_string(),
         ),
         Some(members) => {
-            let weak: Vec<String> = closing
+            // A runner-universe name's close needs positive evidence: a filing (the evidence
+            // file's, or a listing-withdrawal filing of its CIK), Massive's date (old archive
+            // days), or the KIS master no longer listing it (T4.12); a CIK pairing counts when
+            // its date rests on one of them.
+            let backed = |i: &&Item| {
+                matches!(i.basis, Basis::Filing | Basis::Massive | Basis::KisAbsent)
+                    || (i.basis == Basis::CikPair
+                        && ["massive:", "sec:", "kis-absent:"]
+                            .iter()
+                            .any(|mark| i.evidence.contains(mark)))
+            };
+            let member_closes: Vec<&Item> = closing
                 .iter()
+                .copied()
                 .filter(|i| members.contains(&directory_key(&i.ticker)))
-                .filter(|i| {
-                    !(matches!(i.basis, Basis::Filing | Basis::Massive)
-                        || (i.basis == Basis::CikPair
-                            && (i.evidence.contains("massive:") || i.evidence.contains("sec:"))))
-                })
+                .collect();
+            let weak: Vec<String> = member_closes
+                .iter()
+                .filter(|i| !backed(*i))
                 .map(|i| format!("{} {} ({:?})", i.ticker, i.kind, i.basis))
                 .collect();
             if weak.is_empty() {
+                let causes: Vec<String> = member_closes
+                    .iter()
+                    .map(|i| format!("{} {} {}", i.ticker, i.kind, i.evidence))
+                    .collect();
                 (
                     true,
                     format!(
-                        "{} universe members; their closes carry a filing or a Massive date",
-                        members.len()
+                        "{} universe members; their closes carry a filing, a Massive date or a KIS \
+                         master absence{}",
+                        members.len(),
+                        if causes.is_empty() {
+                            String::new()
+                        } else {
+                            format!(": {}", causes.join(", "))
+                        }
                     ),
                 )
             } else {
                 (
                     false,
                     format!(
-                        "universe names closed without a filing or a Massive date: {}",
+                        "universe names closed without a filing, a Massive date or a KIS master \
+                         absence: {}",
                         weak.join(", ")
                     ),
                 )

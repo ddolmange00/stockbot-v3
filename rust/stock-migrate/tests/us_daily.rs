@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
-use stock_migrate::us_daily::{Basis, Day, Evidence, Report, Withdrawal, derive, kis_listed};
+use stock_migrate::us_daily::{
+    Basis, Caps, Day, Evidence, Report, Withdrawal, derive, gates, kis_listed,
+};
 use stock_symbol::class::InstrumentClass;
 use stock_symbol::event::{Alias, EventKind, ListingEvent, NewListingEvent};
 use stock_symbol::id::CanonicalId;
@@ -457,4 +459,57 @@ fn the_kis_master_read_counts_only_for_its_own_day() {
     assert!(kis_listed(&path, et("2026-10-07")).is_err());
     assert!(kis_listed(&path, et("2026-10-10")).is_err());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Gate 5 (T4.12): with Massive stopped, a runner-universe name closed on two absent days alone
+/// holds the day; the same close with a Form 25 of its CIK releases the gate, the filing its cause.
+#[test]
+fn a_form_25_releases_gate_5_for_a_delisted_universe_name() {
+    let caps = Caps {
+        max_events: 50,
+        max_closes: 20,
+    };
+    let members: std::collections::BTreeSet<String> =
+        ["QRVO", "AAPL"].into_iter().map(String::from).collect();
+    let absent_twice = || {
+        let mut day = day();
+        day.delisted.clear();
+        day.directory = ["SKYD", "LUMN", "AAPL", "NEWCO"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        day.previous_pending = ["QRVO US-000004581".to_string()].into_iter().collect();
+        day
+    };
+    let gate5 = |day: &Day| {
+        let (_, report) = derive(day, &master()).unwrap();
+        gates(&report, day, &caps, Some(&members))
+            .into_iter()
+            .find(|g| g.id == 5)
+            .unwrap()
+    };
+    let held = gate5(&absent_twice());
+    assert!(
+        !held.ok && held.detail.contains("QRVO DELISTED (Absent2d)"),
+        "{held:?}"
+    );
+
+    let mut day = absent_twice();
+    day.sec_withdrawn.insert(
+        "0001604778".into(),
+        Withdrawal {
+            form: "25".into(),
+            accession: "0001604778-26-000031".into(),
+            filed: d("2026-10-05"),
+            knowable_ns: et("2026-10-05") + 15 * 3_600_000_000_000,
+        },
+    );
+    let released = gate5(&day);
+    assert!(
+        released.ok
+            && released
+                .detail
+                .contains("QRVO DELISTED sec:25:0001604778-26-000031"),
+        "{released:?}"
+    );
 }
