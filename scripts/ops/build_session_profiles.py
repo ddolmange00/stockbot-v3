@@ -67,6 +67,7 @@ import pyarrow as pa  # noqa: E402
 import pyarrow.compute as pc  # noqa: E402
 import pyarrow.parquet as pq  # noqa: E402
 import stockcore  # noqa: E402
+from session_daily_check import daily_check_of, unchecked_report  # noqa: E402
 from stockbot_io.jobs._open_commit import commit_partition  # noqa: E402
 from stockbot_io.manifest import add_gc_arguments  # noqa: E402
 
@@ -116,6 +117,9 @@ def log(msg: str) -> None:
 
 # ── 원천: lake M1 ─────────────────────────────────────────────────────────────
 
+
+# Σ 정규장 분봉 ↔ 일봉(리드 2026-10-19 ①): lake M1 매물대 행은 `session_daily_check` 의 판정이 HEALTHY 가 아니면 DEGRADED,
+# 일봉 읽기는 행의 ``source_revision`` 에, 비율 · 원인은 실행 보고의 ``daily_check`` 칸(크레온 5분봉 = 대조 안 함, 건수만).
 
 #: ``(lake_root, dataset, partition) → (generation, files) | None`` — a committed partition's current files after the lake's
 #: own checks (G2-T4 3); tests inject a lister of hand-written files.
@@ -499,18 +503,25 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
     by_partition: dict[str, list[dict[str, Any]]] = defaultdict(list)
     sessions = 0
     if args.source == "lake_m1":
-        for day in lake_m1_days(lake_root, market, args.start, args.end):
+        days = lake_m1_days(lake_root, market, args.start, args.end)
+        # Σ minutes ↔ the daily bar (lead 2026-10-19 ①, `session_daily_check`): a session short of its daily bar is DEGRADED.
+        history = lake_m1_days(lake_root, market, "0000-01-01", days[-1]) if days else []
+        check = daily_check_of(lake_root, market, days, history, now)
+        for day in days:
             lake, lineage = lake_m1_sessions(lake_root, market, day, only)
+            d1 = check.lineage(day) if lake else ""
             for ticker, cols in lake.items():
                 prof = profile_of(market, "M1", cols)
                 if prof is None:
                     continue
+                verdict = check.verdict(day, ticker, int(prof["total_volume"]))
+                quality = row_quality(cols.get("qualities")) if verdict.healthy else "DEGRADED"
                 part = stockcore.canonical_partition(DATASET, day, market=market)
                 by_partition[part].append(
-                    row_of(market, ticker, day, "M1", "lake_m1", lineage, prof, now,
-                           row_quality(cols.get("qualities")))  # fmt: skip
+                    row_of(market, ticker, day, "M1", "lake_m1", f"{lineage} + {d1}", prof, now, quality)
                 )
                 sessions += 1
+        report["daily_check"] = check.report()
     else:
         first, last = date.fromisoformat(args.start), date.fromisoformat(args.end)
         month = date(first.year, first.month, 1)
@@ -526,6 +537,7 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
                     by_partition[part].append(row_of(market, ticker, day, "M5", "creon_kr_5m", source, prof, now,
                                                      row_quality(None, folded=True)))  # fmt: skip
                     sessions += 1
+            report["daily_check"] = unchecked_report(sessions)
             code = commit_all(lake_root, state_dir, market, by_partition, args, now_ns, report)
             by_partition.clear()
             if code != EXIT_OK:

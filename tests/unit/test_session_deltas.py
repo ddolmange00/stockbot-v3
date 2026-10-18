@@ -250,7 +250,7 @@ def test_a_measured_row_carries_the_feeds_side_and_the_minutes_volume() -> None:
         "flow + bars",
     )
     assert (row["first_unit_ns"], row["last_unit_ns"]) == (5, 9)
-    # G2-T4 3: seconds that do not cover the minutes' volume within 98–102 % are DEGRADED, whatever the bars' quality.
+    # G2-T4 3: seconds that do not cover the minutes' volume within 98-102 % are DEGRADED, whatever the bars' quality.
     total = int(DELTA["buy"]) + int(DELTA["sell"]) + int(DELTA["other"])
     covered = job.measured_row("US", "AAPL", DAY, seconds, DELTA, total, "r", "x", 77, bar_qualities=["HEALTHY"])
     assert covered["quality"] == "HEALTHY"
@@ -258,6 +258,18 @@ def test_a_measured_row_carries_the_feeds_side_and_the_minutes_volume() -> None:
     assert short["quality"] == "DEGRADED"
     assert job.measured_coverage_ppm(DELTA, total * 2) == 500_000
     assert job.measured_coverage_ppm(DELTA, 0) is None
+    # Lead 2026-10-19 ①: minutes short of the daily bar make the row DEGRADED even when the seconds cover them.
+    unjudged = job.measured_row("US", "AAPL", DAY, seconds, DELTA, total, "r", "x", 77, bar_qualities=["HEALTHY"],
+                                daily_ok=False)  # fmt: skip
+    assert unjudged["quality"] == "DEGRADED"
+
+
+def test_an_approximate_row_short_of_its_daily_bar_is_degraded() -> None:
+    cols = {"ts_ns": [_ns(DAY, "09:00:00")], "qualities": ["HEALTHY"]}
+    ok = job.approx_row("KR", "005930", DAY, "M1", "lake_m1", "x", cols, DELTA, "r", 1)
+    short = job.approx_row("KR", "005930", DAY, "M1", "lake_m1", "x", cols, DELTA, "r", 1, daily_ok=False)
+    assert ok is not None and short is not None
+    assert (ok["quality"], short["quality"]) == ("HEALTHY", "DEGRADED")
 
 
 def _m1_days(lake: Path, days: list[str]) -> None:
@@ -342,8 +354,31 @@ def _read(lake: Path) -> list[dict]:
     return stockcore.lake_read_rows(str(lake), "session_deltas", part)["rows"]
 
 
+class _DailyStub:
+    """`session_daily_check.daily_check_of` stand-in: every session judged ``code`` (the rule's own tests are
+    `test_session_daily_check.py`; these job tests need no daily bars in their lake)."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+
+    def __call__(self, *_args):
+        return self
+
+    def lineage(self, day: str) -> str:
+        return f"D1 stub {day}"
+
+    def verdict(self, day: str, ticker: str, m1_sum: int):
+        import session_daily_check as dc
+
+        return dc.Verdict(self.code, 1_000_000, m1_sum)
+
+    def report(self) -> dict:
+        return {"stub": self.code}
+
+
 @needs_new_wheel
 def test_the_job_writes_both_methods_and_a_rerun_writes_nothing(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(job, "daily_check_of", _DailyStub("COVERED"))
     lake = tmp_path / "lake"
     stockcore.lake_commit_bars(str(lake), "KR", "M1", DAY, _minutes(DAY), writer_id="t",
                                source_revisions=["id-scheme:raw", "t"], expected_prev=0)  # fmt: skip

@@ -33,9 +33,14 @@ revision(`merge_session_delta_rows`).
   CURRENT 세대, (종목, 초)마다 가장 높은 revision). 정규장 초만 — KR 현지 [09:00:00, 15:31:00), US [09:30:00, 16:00:00) —
   종목마다 시각순으로 ``stockcore.volume_delta_seconds``. ``side_source`` = 그 초들의 체결 방향 원천 하나(둘 이상이면 그
   종목·세션은 쓰지 않는다), ``bars_volume`` = 같은 세션 lake M1 정규장 봉 거래량 합(M1 이 없는 종목은 쓰지 않는다 — 건수만).
-  소켓이 놓친 체결이 있으면 span 이 봉보다 작다: 비율(``(buy+sell+other)/bars_volume``)은 읽는 쪽이 계산하고 여기서
-  문턱을 두지 않는다. ``source_revision`` = 그 종목 버킷의 trade_flow 세대 + M1 세대. 종목 표기가 티커 모양이 아니면
-  (예: KIS 의 ``BRK/B``) 쓰지 않는다 — 번역하지 않는다(건수만).
+  소켓이 놓친 체결이 있으면 span 이 봉보다 작다: 비율(``(buy+sell+other)/bars_volume``)이 98~102 % 밖이면 DEGRADED
+  (:data:`MEASURED_COVERAGE_PPM`, G2-T4 3 — 비율은 행의 두 합으로 읽힌다). ``source_revision`` = 그 종목 버킷의 trade_flow
+  세대 + M1 세대 + 일봉 읽기. 종목 표기가 티커 모양이 아니면 (예: KIS 의 ``BRK/B``) 쓰지 않는다 — 번역하지 않는다(건수만).
+
+분봉 합 ↔ 일봉(리드 2026-10-19 ①, `session_daily_check`): lake M1 행(근사 · 실측 둘 다)은 그 세션 정규장 분봉 합을 일봉의
+정규장 몫과 견준다 — 같은 기준이면 98 % 바닥, 다른 기준(US)이면 종목 자기 비율, 판정할 수 없으면(일봉 아직 없음 · 장후 분봉
+모름 · 기준 미진술 · 이력 부족) HEALTHY 아님. 비율 · 원인은 실행 보고의 ``daily_check`` 칸. 크레온 5분봉 행은 대조하지
+않는다(원천 기준 미진술 — 보고에 그 건수, 행은 이미 DEGRADED).
 
 파티션 = 세션 연도 × 종목 버킷(``market=<M>/period=<YYYY>/bucket=<NN>``, 봉과 같은 fnv1a64 버킷 16 개 —
 ``stockcore.canonical_partition(…, instrument_id=)``): 읽는 쪽은 한 종목을 여러 해 읽는 차트다. 파티션마다
@@ -69,7 +74,6 @@ import ingest_daily  # noqa: E402  (실행 잠금)
 import numpy as np  # noqa: E402
 import pyarrow as pa  # noqa: E402
 import pyarrow.compute as pc  # noqa: E402
-import pyarrow.parquet as pq  # noqa: E402
 import stockcore  # noqa: E402
 from build_session_profiles import (  # noqa: E402
     TZ,
@@ -81,6 +85,7 @@ from build_session_profiles import (  # noqa: E402
     row_quality,
     verified_files,
 )
+from session_daily_check import daily_check_of, unchecked_report  # noqa: E402
 from stockbot_io.jobs._open_commit import commit_partition  # noqa: E402
 from stockbot_io.manifest import add_gc_arguments  # noqa: E402
 
@@ -215,12 +220,14 @@ def delta_row(*, market: str, ticker: str, day: str, method: str, resolution: st
 
 
 def approx_row(market: str, ticker: str, day: str, resolution: str, source_id: str, source_revision: str,
-               cols: dict[str, Any], delta: dict[str, Any], rule: str, now: int) -> dict[str, Any] | None:  # fmt: skip
-    """봉 근사 한 행. 봉 거래량 합이 0 이면 ``None`` (거래 없는 세션은 행이 없다)."""
+               cols: dict[str, Any], delta: dict[str, Any], rule: str, now: int,
+               daily_ok: bool = True) -> dict[str, Any] | None:  # fmt: skip
+    """봉 근사 한 행. 봉 거래량 합이 0 이면 ``None`` (거래 없는 세션은 행이 없다). ``daily_ok`` = 분봉 합 ↔ 일봉 대조가
+    HEALTHY 판정(`session_daily_check`, 리드 2026-10-19 ①) — 아니면 DEGRADED."""
     total = int(delta["buy"]) + int(delta["sell"]) + int(delta["other"])
     if total <= 0:
         return None
-    quality = row_quality(cols.get("qualities"), folded=source_id == "creon_kr_5m")
+    quality = row_quality(cols.get("qualities"), folded=source_id == "creon_kr_5m") if daily_ok else "DEGRADED"
     return delta_row(market=market, ticker=ticker, day=day, method=APPROX, resolution=resolution,
                      side_source="BAR_POLARITY", delta=delta, bars_volume=total, first_ns=cols["ts_ns"][0],
                      last_ns=cols["ts_ns"][-1], rule=rule, source_id=source_id,
@@ -228,7 +235,7 @@ def approx_row(market: str, ticker: str, day: str, resolution: str, source_id: s
 
 
 #: The measured seconds must cover the session's minute volume within this band to be HEALTHY (ppm of ``bars_volume``) —
-#: the desk chart's own "measured" band (98–102 %, [U], `surface_http/analysis/cvd.rs`). The row keeps both sums
+#: the desk chart's own "measured" band (98-102 %, [U], `surface_http/analysis/cvd.rs`). The row keeps both sums
 #: (``buy + sell + other`` and ``bars_volume``), so the coverage is the row's own (G2-T4 3).
 MEASURED_COVERAGE_PPM = (980_000, 1_020_000)
 
@@ -243,14 +250,15 @@ def measured_coverage_ppm(delta: dict[str, Any], bars_volume: int) -> int | None
 
 def measured_row(market: str, ticker: str, day: str, seconds: dict[str, Any], delta: dict[str, Any],
                  bars_volume: int, rule: str, source_revision: str, now: int,
-                 bar_qualities: Iterable[str] | None = None) -> dict[str, Any]:  # fmt: skip
+                 bar_qualities: Iterable[str] | None = None, daily_ok: bool = True) -> dict[str, Any]:  # fmt: skip
     """초 실측 한 행 — ``seconds["side_sources"]`` 는 하나여야 한다(호출자가 거른다). 품질 = 비교 기준 M1 봉들의 품질,
     그리고 초가 그 봉들의 거래량을 :data:`MEASURED_COVERAGE_PPM` 안으로 덮지 못하면 DEGRADED(G2-T4 3 — 일부만 덮은 세션이
-    HEALTHY 로 서지 않게). 덮음 비율은 행의 두 합(초 합 · ``bars_volume``)으로 그대로 읽힌다."""
+    HEALTHY 로 서지 않게). 덮음 비율은 행의 두 합(초 합 · ``bars_volume``)으로 그대로 읽힌다. ``daily_ok`` = 그 분봉 합 ↔
+    일봉 대조(`session_daily_check`) — 분봉 자체가 빠졌으면 초가 분봉을 다 덮어도 DEGRADED."""
     (side,) = seconds["side_sources"]
     coverage = measured_coverage_ppm(delta, bars_volume)
     covered = coverage is not None and MEASURED_COVERAGE_PPM[0] <= coverage <= MEASURED_COVERAGE_PPM[1]
-    quality = row_quality(bar_qualities) if covered else "DEGRADED"
+    quality = row_quality(bar_qualities) if covered and daily_ok else "DEGRADED"
     return delta_row(market=market, ticker=ticker, day=day, method=MEASURED, resolution="S1",
                      side_source=side, delta=delta, bars_volume=bars_volume, first_ns=seconds["ts_ns"][0],
                      last_ns=seconds["ts_ns"][-1], rule=rule, source_id="trade_flow",
@@ -382,17 +390,24 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
                                   now_ns, report)  # fmt: skip
                 if code != EXIT_OK:
                     return finish(state_dir, market, report, code, rows_written)
+                report["daily_check"] = unchecked_report(rows_written)
         return finish(state_dir, market, report, EXIT_OK, rows_written)
 
     by_partition: dict[str, list[dict[str, Any]]] = defaultdict(list)
     pending = 0
+    # Σ minutes ↔ the daily bar (lead 2026-10-19 ①, `session_daily_check`): a session short of its daily bar is DEGRADED.
+    check = daily_check_of(lake_root, market, days, lake_m1_days(lake_root, market, "0000-01-01", days[-1]), now)
     for day in days:
         lake, m1_lineage = lake_m1_sessions(lake_root, market, day, only)
+        if lake:
+            m1_lineage = f"{m1_lineage} + {check.lineage(day)}"
         if args.source == "lake_m1":
             for ticker, cols in lake.items():
                 delta = stockcore.volume_delta_bars(cols["open"], cols["close"], cols["volume"])
+                total = int(delta["buy"]) + int(delta["sell"]) + int(delta["other"])
+                daily_ok = total <= 0 or check.verdict(day, ticker, total).healthy
                 row = approx_row(
-                    market, ticker, day, "M1", "lake_m1", m1_lineage, cols, delta, rule, now
+                    market, ticker, day, "M1", "lake_m1", m1_lineage, cols, delta, rule, now, daily_ok
                 )
                 if row is None:
                     skipped["no_volume"] += 1
@@ -422,6 +437,7 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
                 row = measured_row(
                     market, ticker, day, cols, delta, bars_volume, rule, lineage, now,
                     bar_qualities=bars.get("qualities") if bars else None,
+                    daily_ok=check.verdict(day, ticker, bars_volume).healthy,
                 )
                 by_partition[partition_of(row)].append(row)
                 pending += 1
@@ -431,8 +447,10 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
             by_partition.clear()
             pending = 0
             if code != EXIT_OK:
+                report["daily_check"] = check.report()
                 return finish(state_dir, market, report, code, rows_written)
     rows_written += pending
+    report["daily_check"] = check.report()
     code = commit_all(lake_root, state_dir, market, by_partition, args, now_ns, report)
     return finish(state_dir, market, report, code, rows_written)
 

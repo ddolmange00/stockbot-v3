@@ -149,10 +149,33 @@ def _minutes(day: str) -> list[dict]:
     return rows
 
 
+class _DailyStub:
+    """`session_daily_check.daily_check_of` stand-in: every session judged ``code`` (the rule's own tests are
+    `test_session_daily_check.py`; these job tests need no daily bars in their lake)."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+
+    def __call__(self, *_args):
+        return self
+
+    def lineage(self, day: str) -> str:
+        return f"D1 stub {day}"
+
+    def verdict(self, day: str, ticker: str, m1_sum: int):
+        import session_daily_check as dc
+
+        return dc.Verdict(self.code, 1_000_000, m1_sum)
+
+    def report(self) -> dict:
+        return {"stub": self.code}
+
+
 @needs_new_wheel
 def test_the_job_writes_one_row_per_ticker_session_and_a_rerun_writes_nothing(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch
 ) -> None:
+    monkeypatch.setattr(job, "daily_check_of", _DailyStub("COVERED"))
     lake = tmp_path / "lake"
     stockcore.lake_commit_bars(str(lake), "KR", "M1", "2026-09-14", _minutes("2026-09-14"), writer_id="t",
                                source_revisions=["id-scheme:raw", "t"], expected_prev=0)  # fmt: skip
@@ -165,7 +188,8 @@ def test_the_job_writes_one_row_per_ticker_session_and_a_rerun_writes_nothing(
     # tick 100 at the high 71,500: bins 710 (71,000), 712 (71,200), 715 (71,500)
     assert (row["bin_width"], row["first_bin"], row["volumes"]) == (100, 710, [30, 0, 20, 0, 0, 50])
     assert row["profile_id"] == "KR:005930:2026-09-14:r0" and row["bar_source"] == "M1"
-    assert row["quality"] == "HEALTHY"  # every minute HEALTHY
+    assert row["quality"] == "HEALTHY"  # every minute HEALTHY, the daily bar covered
+    assert row["source_revision"].endswith(" + D1 stub 2026-09-14")
     assert job.main(argv) == job.EXIT_OK
     assert (
         len(
