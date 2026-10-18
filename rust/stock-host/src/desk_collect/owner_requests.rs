@@ -35,6 +35,15 @@
 //!   as the desk store's `kr_calendar` observation — the table Python's `kr_is_open_day` reads;
 //!   without that table, or for a day it does not know, the fallback is 5 calendar days, as in
 //!   Python.
+//! * [`SYMBOL_MASTER_GATE_HOLD`] ([`symbol_master_hold`], lead 2026-10-18): the US symbol master's
+//!   daily standing run (`stock-migrate symbols us-daily --standing`) held a day at a gate — its
+//!   hold marker `<state>/us_identity/archive/nasdaqtrader.hold.json` (`nasdaqtrader_hold.v1`,
+//!   written before the day's `GATE_HOLD` report, removed when the day is taken in) is there. While
+//!   it is, `archive_us_identity` keeps the held day's directory copy and every new day is skipped
+//!   unjudged, so the owner resolves the day with a one-shot `--evidence --apply` before the next
+//!   archive (21:40 KST). One row per held date (`kind:<date>`), ACTION; it resolves when the
+//!   marker goes. A marker that does not read as that schema raises `kind:unreadable` (the archive
+//!   keeps the copy on that side too).
 //! * [`RETIRED_KINDS`]: the AAII survey's and the SPDR sector holdings' terms requests went with
 //!   their collectors and the two collection gates (`AAII_SENTIMENT_ENABLED`,
 //!   `SPDR_SECTOR_HOLDINGS_ENABLED`; `--gate-env-file` with them) — lead 2026-10-18: a commercial
@@ -102,6 +111,13 @@ const NOTICE_FIELDS: [&str; 3] = ["notify_attempts", "notify_attempted_utc", "no
 
 /// Re-collect the KRX MDC short-balance CSV (a login session only a person has).
 pub const MDC_SHORT_BALANCE: &str = "KRX_MDC_SHORT_BALANCE_RECOLLECT";
+/// A US symbol-master day held at a gate whose directory copy is protected (module doc, "Producers").
+pub const SYMBOL_MASTER_GATE_HOLD: &str = "SYMBOL_MASTER_GATE_HOLD";
+/// The standing run's hold marker below the state directory: `archive_us_identity --out` =
+/// `<state>/us_identity/archive`, `stock_migrate::us_daily::HOLD_MARKER` there.
+const HOLD_MARKER: [&str; 3] = ["us_identity", "archive", "nasdaqtrader.hold.json"];
+/// `stock_migrate::us_daily::HOLD_SCHEMA`.
+const HOLD_SCHEMA: &str = "nasdaqtrader_hold.v1";
 /// Kinds whose producer was retired (module doc, "Producers"): evaluated every run, nothing raised
 /// — the AAII and SPDR terms requests (lead 2026-10-18).
 pub const RETIRED_KINDS: [&str; 2] = ["AAII_SENTIMENT_TERMS", "SPDR_SECTOR_HOLDINGS_TERMS"];
@@ -670,6 +686,96 @@ pub fn short_balance(
     }))
 }
 
+/// The request of a held US symbol-master day, `None` without a hold marker (module doc,
+/// "Producers").
+///
+/// # Errors
+///
+/// None so far — an unreadable marker is a request of its own, never a producer failure.
+pub fn symbol_master_hold(state_dir: &Path) -> Result<Option<OwnerRequest>, String> {
+    let path = HOLD_MARKER
+        .iter()
+        .fold(state_dir.to_path_buf(), |path, part| path.join(part));
+    let shown = path.display().to_string();
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Ok(Some(unreadable_hold(&shown, &error.kind().to_string()))),
+    };
+    let doc = serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .filter(|doc| doc.get("schema") == Some(&json!(HOLD_SCHEMA)));
+    let text = |key: &str| {
+        doc.as_ref()
+            .and_then(|doc| doc.get(key))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    let day = text("date_et");
+    if NaiveDate::parse_from_str(&day, "%Y-%m-%d").is_err() {
+        return Ok(Some(unreadable_hold(
+            &shown,
+            "not nasdaqtrader_hold.v1 with a date_et",
+        )));
+    }
+    let failed = text("failed_gates");
+    let report = text("report");
+    let resolve = text("resolve");
+    let mut evidence = Map::new();
+    evidence.insert("held_day".to_owned(), json!(day));
+    evidence.insert("failed_gates".to_owned(), json!(failed));
+    evidence.insert("report".to_owned(), json!(report));
+    evidence.insert("written_at_utc".to_owned(), json!(text("written_at_utc")));
+    evidence.insert("marker".to_owned(), json!(shown));
+    Ok(Some(OwnerRequest {
+        kind: SYMBOL_MASTER_GATE_HOLD.to_owned(),
+        key: day.clone(),
+        title: format!(
+            "미장 종목 마스터 {day} 일일 갱신 보류 — 근거 확인 후 일회 반영(다음 보관 21:40 KST 전)"
+        ),
+        reason: format!(
+            "{day} 이(가) 관문에서 보류됐습니다({failed}). 그날 거래소 목록 사본은 보관이 지키고 있고, 풀릴 때까지 새 날은 판정 없이 건너뜁니다(DIRECTORY_COPY_HELD) — 보관 한 번마다 하루씩 늘어납니다."
+        ),
+        how_to: vec![
+            format!(
+                "{day} 보류를 확인한다: 데스크 시스템 > 데이터 > 종목 마스터 일일 갱신, 보고서 {report} 의 보류 관문·변경 목록."
+            ),
+            "보류된 닫힘·개명마다 공시 근거(SEC Form 25 / 15-12 · 8-K)를 CSV 한 줄씩 적는다: kind,ticker,new_ticker,venue,date,accession(첫 줄 = 머리글).".to_owned(),
+            format!(
+                "오늘 날짜의 APPROVED-BY-OWNER 승인 파일을 두고 일회 반영을 실행한다: {resolve}"
+            ),
+            "기한: 다음 보관(예약 21:40 KST) 전 — 지나도 사본은 지켜지지만 그날도 판정 없이 건너뛴다.".to_owned(),
+            "반영되면 보류 표지가 지워지고 보관이 다시 사본을 바꾼다 — 이 요청이 사라지는 것이 완료 신호다.".to_owned(),
+        ],
+        severity: SEVERITY_ACTION,
+        source: "stock-migrate symbols us-daily --standing".to_owned(),
+        evidence,
+    }))
+}
+
+/// The request of a hold marker that does not read as [`HOLD_SCHEMA`].
+fn unreadable_hold(path: &str, why: &str) -> OwnerRequest {
+    let mut evidence = Map::new();
+    evidence.insert("marker".to_owned(), json!(path));
+    evidence.insert("error".to_owned(), json!(why));
+    OwnerRequest {
+        kind: SYMBOL_MASTER_GATE_HOLD.to_owned(),
+        key: "unreadable".to_owned(),
+        title: "미장 종목 마스터 보류 표지를 읽지 못함 — 보관이 사본을 계속 지키는 중".to_owned(),
+        reason: format!(
+            "{path}: {why} — 보관은 안전하게 사본을 지키고 새 날은 판정 없이 건너뜁니다. 다음 상시 실행(21:55 KST)이 보류 없이 끝나면 표지를 지웁니다."
+        ),
+        how_to: steps(&[
+            "표지 파일을 확인한다(nasdaqtrader_hold.v1 — schema · date_et).",
+            "보류된 날이 없다면 다음 상시 실행(21:55 KST)이 지운다 — 그 뒤에도 남으면 lead 에게 알린다.",
+        ]),
+        severity: SEVERITY_ACTION,
+        source: "stock-migrate symbols us-daily --standing".to_owned(),
+        evidence,
+    }
+}
+
 // ── one run ─────────────────────────────────────────────────────────────────────────────────────
 
 /// The inputs of one settlement.
@@ -712,16 +818,19 @@ pub async fn settle_once<N: Notify>(input: Settle<'_, N>) -> Result<Value, Strin
         LedgerRead::Rows(rows) => (rows, "read".to_owned()),
     };
     let (calendar, calendar_read) = stored_calendar(input.observe_dir);
-    let produced = [(
-        MDC_SHORT_BALANCE,
-        short_balance(
-            input.now,
-            input.state_dir,
-            calendar
-                .as_ref()
-                .map(|table| table as &dyn TradingDayVerdict),
+    let produced = [
+        (
+            MDC_SHORT_BALANCE,
+            short_balance(
+                input.now,
+                input.state_dir,
+                calendar
+                    .as_ref()
+                    .map(|table| table as &dyn TradingDayVerdict),
+            ),
         ),
-    )];
+        (SYMBOL_MASTER_GATE_HOLD, symbol_master_hold(input.state_dir)),
+    ];
     let mut active = Vec::new();
     // A retired kind is judged with nothing raised: its open rows resolve (module doc).
     let mut evaluated: BTreeSet<String> = RETIRED_KINDS
@@ -1155,6 +1264,70 @@ mod tests {
             assert!(is_set(row.get("resolved_utc")), "{kind} resolved");
             assert_eq!(row["since_utc"], json!("2026-10-01T00:00:00Z"));
         }
+        let _ = std::fs::remove_dir_all(observe);
+        let _ = std::fs::remove_dir_all(state);
+    }
+
+    /// Lead 2026-10-18: a held US symbol-master day's marker raises one ACTION row per date with the
+    /// one-shot command; the row resolves when the marker goes; an unreadable marker raises too.
+    #[tokio::test]
+    async fn a_held_symbol_master_day_raises_until_its_marker_goes() {
+        let observe = scratch_dir("owner-hold-o");
+        let state = scratch_dir("owner-hold-s");
+        std::fs::create_dir_all(&observe).expect("dir");
+        let archive = state.join("us_identity").join("archive");
+        std::fs::create_dir_all(&archive).expect("dir");
+        let marker = archive.join("nasdaqtrader.hold.json");
+        std::fs::write(
+            &marker,
+            json!({
+                "schema": "nasdaqtrader_hold.v1", "date_et": "2026-10-07",
+                "failed_gates": "gate 5 runner universe: IBM RENAMED (CikPair)",
+                "written_at_utc": "2026-10-08T01:55:00Z", "report": "daily/2026-10-07.json",
+                "resolve": "stock-migrate symbols us-daily --day 2026-10-07 --evidence <filings.csv> --apply"
+            })
+            .to_string(),
+        )
+        .expect("marker");
+        let raised = symbol_master_hold(&state).expect("judged").expect("raised");
+        assert_eq!(
+            (raised.request_id(), raised.severity),
+            (
+                "SYMBOL_MASTER_GATE_HOLD:2026-10-07".to_owned(),
+                SEVERITY_ACTION
+            )
+        );
+        assert!(raised.reason.contains("gate 5"), "{}", raised.reason);
+        assert!(
+            raised
+                .how_to
+                .iter()
+                .any(|step| step.contains("--evidence <filings.csv>")),
+            "{:?}",
+            raised.how_to
+        );
+        let first = run_at(&observe, &state, None, "2026-10-08T02:00:00Z").await;
+        assert!(
+            first["opened"]
+                .as_array()
+                .is_some_and(|ids| ids.contains(&json!("SYMBOL_MASTER_GATE_HOLD:2026-10-07"))),
+            "{first}"
+        );
+        std::fs::remove_file(&marker).expect("released");
+        assert_eq!(symbol_master_hold(&state).expect("judged"), None);
+        let second = run_at(&observe, &state, None, "2026-10-08T15:00:00Z").await;
+        assert!(
+            second["resolved"]
+                .as_array()
+                .is_some_and(|ids| ids.contains(&json!("SYMBOL_MASTER_GATE_HOLD:2026-10-07"))),
+            "{second}"
+        );
+        std::fs::write(&marker, "{").expect("damaged");
+        let unreadable = symbol_master_hold(&state).expect("judged").expect("raised");
+        assert_eq!(
+            unreadable.request_id(),
+            "SYMBOL_MASTER_GATE_HOLD:unreadable"
+        );
         let _ = std::fs::remove_dir_all(observe);
         let _ = std::fs::remove_dir_all(state);
     }

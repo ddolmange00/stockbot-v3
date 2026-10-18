@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import shutil
 from datetime import UTC, datetime
 
 import httpx
@@ -163,3 +164,62 @@ def test_a_second_archive_run_while_one_holds_the_lock_does_nothing(tmp_path):
         assert mine
         assert run(tmp_path, client(seen)) == 5
     assert seen == []
+
+
+def _marker(tmp_path, text: str) -> None:
+    (tmp_path / "archive" / job.HOLD_MARKER).write_text(text, encoding="utf-8")
+
+
+def test_a_hold_marker_keeps_the_held_days_copy_and_release_resumes_the_replacement(tmp_path):
+    """Lead 2026-10-18 (b): while P4 holds a day, its copy stays; new days keep metadata only (HELD)."""
+    assert run(tmp_path, client([])) == 0  # 10-07 is the kept copy
+    archive = tmp_path / "archive"
+    latest = archive / "nasdaqtrader"
+    kept = {p.name: p.read_bytes() for p in latest.iterdir()}
+    _marker(tmp_path, json.dumps({
+        "schema": "nasdaqtrader_hold.v1", "date_et": "2026-10-07",
+        "failed_gates": "gate 5 runner universe: IBM RENAMED (CikPair)",
+    }))
+    assert run(tmp_path, client([]), when=datetime(2026, 10, 9, 1, 40, tzinfo=UTC)) == 0
+    assert {p.name: p.read_bytes() for p in latest.iterdir()} == kept, "the held day's copy is untouched"
+    folder = archive / "date=2026-10-08"
+    day = {s["name"]: s for s in json.loads((folder / "manifest.json").read_text(encoding="utf-8"))["sources"]}
+    for name, body in (("nasdaqlisted.txt", NASDAQ), ("otherlisted.txt", OTHER)):
+        assert not (folder / f"{name}.gz").exists()
+        assert {k: day[name][k] for k in ("kept", "held_day", "held_gates", "sha256", "symbols")} == {
+            "kept": "HELD", "held_day": "2026-10-07", "held_gates": "gate 5 runner universe: IBM RENAMED (CikPair)",
+            "sha256": hashlib.sha256(body).hexdigest(), "symbols": 1,
+        }
+    assert (folder / "company_tickers.json.gz").is_file(), "the other sources are archived as always"
+    # Released (P4 removed the marker): the next day replaces the copy again.
+    (archive / job.HOLD_MARKER).unlink()
+    assert run(tmp_path, client([]), when=datetime(2026, 10, 10, 1, 40, tzinfo=UTC)) == 0
+    assert json.loads((latest / "manifest.json").read_text(encoding="utf-8"))["date_et"] == "2026-10-09"
+    later = json.loads((archive / "date=2026-10-09" / "manifest.json").read_text(encoding="utf-8"))
+    assert {s["name"]: s.get("kept") for s in later["sources"]}["nasdaqlisted.txt"] == "LATEST_ONLY"
+
+
+def test_an_unreadable_hold_marker_keeps_the_copy_and_exits_4(tmp_path):
+    assert run(tmp_path, client([])) == 0
+    latest = tmp_path / "archive" / "nasdaqtrader"
+    before = (latest / "manifest.json").read_bytes()
+    for text in ("{", json.dumps({"schema": "nasdaqtrader_hold.v1", "date_et": "10/07"})):
+        _marker(tmp_path, text)
+        folder = tmp_path / "archive" / "date=2026-10-08"
+        if folder.exists():
+            shutil.rmtree(folder)
+        assert run(tmp_path, client([]), when=datetime(2026, 10, 9, 1, 40, tzinfo=UTC)) == job.EXIT_HOLD_UNREADABLE
+        assert (latest / "manifest.json").read_bytes() == before, "the safe side: the copy stays"
+        day = {s["name"]: s for s in json.loads((folder / "manifest.json").read_text(encoding="utf-8"))["sources"]}
+        assert (day["otherlisted.txt"]["kept"], day["otherlisted.txt"]["held_day"]) == ("HELD", None)
+        assert day["otherlisted.txt"]["hold_error"]
+
+
+def test_a_died_swap_is_recovered_while_a_day_is_held(tmp_path):
+    assert run(tmp_path, client([])) == 0
+    archive = tmp_path / "archive"
+    (archive / "nasdaqtrader").rename(archive / "nasdaqtrader.old")
+    _marker(tmp_path, json.dumps({"schema": "nasdaqtrader_hold.v1", "date_et": "2026-10-07"}))
+    assert run(tmp_path, client([]), when=datetime(2026, 10, 9, 1, 40, tzinfo=UTC)) == 0
+    assert json.loads((archive / "nasdaqtrader" / "manifest.json").read_text(encoding="utf-8"))["date_et"] == "2026-10-07"
+    assert not (archive / "nasdaqtrader.old").exists()

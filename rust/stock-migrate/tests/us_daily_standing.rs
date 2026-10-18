@@ -16,10 +16,10 @@ use chrono::NaiveDate;
 use common::TempRoot;
 use sha2::{Digest, Sha256};
 use stock_domain::market::MarketId;
-use stock_migrate::retention::StandingApproval;
+use stock_migrate::retention::{ApprovalToken, StandingApproval};
 use stock_migrate::us_daily::{
-    Basis, Caps, DIRECTORY_COPY_REPLACED, Options, SKIPPED_UNJUDGEABLE, SkippedDay,
-    StandingOptions, run, run_standing,
+    Basis, Caps, DIRECTORY_COPY_HELD, DIRECTORY_COPY_REPLACED, HOLD_MARKER, Options,
+    SKIPPED_UNJUDGEABLE, SkippedDay, StandingOptions, run, run_standing,
 };
 use stock_symbol::arrow_io::{self, CommitLedger};
 use stock_symbol::event::{Alias, EventKind, ListingEvent, NewListingEvent};
@@ -80,7 +80,7 @@ fn archive_day(
     directory: &[&str],
     ciks: &[(&str, u64)],
 ) {
-    write_day(archive, date, roster, directory, ciks, false);
+    write_day(archive, date, roster, directory, ciks, Layout::Folder);
 }
 
 /// One archived day as `archive_us_identity` writes it now: the directory files only as the one
@@ -93,7 +93,31 @@ fn archive_day_kept(
     directory: &[&str],
     ciks: &[(&str, u64)],
 ) {
-    write_day(archive, date, roster, directory, ciks, true);
+    write_day(archive, date, roster, directory, ciks, Layout::Kept);
+}
+
+/// One archived day while a held day's copy is protected (`archive_us_identity` with the hold
+/// marker): the directory files are not kept anywhere, the day manifest says `kept: "HELD"`.
+fn archive_day_held(
+    archive: &Path,
+    date: &str,
+    roster: &[(&str, &str)],
+    directory: &[&str],
+    ciks: &[(&str, u64)],
+    held: &str,
+) {
+    write_day(archive, date, roster, directory, ciks, Layout::Held(held));
+}
+
+/// Where a day's directory files go.
+#[derive(Clone, Copy)]
+enum Layout<'a> {
+    /// In the day folder (archives written before 2026-10-18).
+    Folder,
+    /// The one kept copy, replacing the previous day's.
+    Kept,
+    /// Nowhere: the copy of the held day (this date) is protected.
+    Held(&'a str),
 }
 
 /// One archived day: roster `(symbol, NASDAQ|NYSE)`, directory symbols (+ 40 fillers), SEC tickers.
@@ -103,7 +127,7 @@ fn write_day(
     roster: &[(&str, &str)],
     directory: &[&str],
     ciks: &[(&str, u64)],
-    kept: bool,
+    layout: Layout<'_>,
 ) {
     let folder = archive.join(format!("date={date}"));
     let files = directory_files(directory);
@@ -111,7 +135,7 @@ fn write_day(
         r#"{{"name": "x", "received_at_ns": {}}}"#,
         ns(date)
     )];
-    if kept {
+    if matches!(layout, Layout::Kept) {
         let latest = archive.join("nasdaqtrader");
         if latest.exists() {
             std::fs::remove_dir_all(&latest).unwrap();
@@ -136,6 +160,16 @@ fn write_day(
             ),
         )
         .unwrap();
+    } else if let Layout::Held(held) = layout {
+        // Not kept: the archive protected the held day's copy; only the metadata stays.
+        for (name, text, symbols) in &files {
+            sources.push(format!(
+                r#"{{"name": "{name}", "received_at_ns": {}, "bytes": {}, "sha256": "{}", "symbols": {symbols}, "kept": "HELD", "held_day": "{held}", "held_gates": "gate 5 runner universe: fixture"}}"#,
+                ns(date),
+                text.len(),
+                sha(text)
+            ));
+        }
     } else {
         for (name, text, _) in &files {
             gz(&folder.join(format!("{name}.gz")), text);
@@ -166,7 +200,7 @@ fn write_day(
         folder.join("manifest.json"),
         format!(
             r#"{{"schema": "us_identity_archive.v{}", "date_et": "{date}", "sources": [{}], "missing": []}}"#,
-            if kept { 2 } else { 1 },
+            if matches!(layout, Layout::Folder) { 1 } else { 2 },
             sources.join(", ")
         ),
     )
@@ -750,4 +784,161 @@ fn an_absence_closes_on_the_second_day_from_the_previous_days_report() {
         "{g4:?}"
     );
     assert_eq!(generation(&f.lake), 3);
+}
+
+/// The hold marker the standing run writes beside the kept copy.
+fn hold_marker(f: &Fixture) -> Option<serde_json::Value> {
+    std::fs::read(f.options.archive.join(HOLD_MARKER))
+        .ok()
+        .map(|b| serde_json::from_slice(&b).unwrap())
+}
+
+#[test]
+fn a_held_days_copy_is_protected_and_the_days_behind_it_are_skipped_until_it_is_resolved() {
+    // 10-07 (kept copy): IBM leaves, its CIK now names IBMX — held at gate ⑤.
+    let f = fixture("standing-held-protected");
+    let roster = [("AAPL", "NASDAQ"), ("IBMX", "NYSE"), ("OLDCO", "NASDAQ")];
+    let directory = ["AAPL", "IBMX", "OLDCO"];
+    let ciks = [("AAPL", 320193), ("IBMX", 51143), ("OLDCO", 999)];
+    archive_day_kept(&f.options.archive, "2026-10-07", &roster, &directory, &ciks);
+    let approval = standing(50, 20);
+    let first = run_standing(&f.options, Some(&approval), CAPS).unwrap();
+    assert_eq!(
+        (first.len(), first[0].result),
+        (1, "GATE_HOLD"),
+        "{first:?}"
+    );
+    let marker = hold_marker(&f).expect("the hold marker is written with the hold");
+    assert_eq!(
+        (marker["schema"].as_str(), marker["date_et"].as_str()),
+        (Some("nasdaqtrader_hold.v1"), Some("2026-10-07"))
+    );
+    assert!(marker["failed_gates"].as_str().unwrap().contains("gate 5"));
+    assert!(
+        marker["resolve"]
+            .as_str()
+            .unwrap()
+            .contains("--day 2026-10-07"),
+        "{marker}"
+    );
+    // 10-08: the archive kept 10-07's copy and did not keep 10-08's directory.
+    archive_day_held(
+        &f.options.archive,
+        "2026-10-08",
+        &roster,
+        &directory,
+        &ciks,
+        "2026-10-07",
+    );
+    let second = run_standing(&f.options, Some(&approval), CAPS).unwrap();
+    assert_eq!(second.len(), 2, "{second:?}");
+    let held = &second[0];
+    assert_eq!(
+        (held.date.as_str(), held.result),
+        ("2026-10-07", "GATE_HOLD")
+    );
+    assert!(
+        held.gates.iter().any(|g| g.id == 5 && !g.ok),
+        "judged again from its intact copy: {:?}",
+        held.gates
+    );
+    let behind = &second[1];
+    assert_eq!(
+        (behind.date.as_str(), behind.result, behind.cause),
+        ("2026-10-08", SKIPPED_UNJUDGEABLE, Some(DIRECTORY_COPY_HELD))
+    );
+    let why = behind.cause_detail.clone().unwrap();
+    assert!(
+        why.contains("2026-10-07 was held at a gate") && why.contains("gate 5"),
+        "{why}"
+    );
+    assert_eq!(generation(&f.lake), 1);
+    // The skip does not move the cursor: the held day is still the next one judged.
+    assert_eq!(
+        run_standing(&f.options, Some(&approval), CAPS).unwrap()[0].date,
+        "2026-10-07"
+    );
+    // Resolved by the one-shot: committed, the marker goes, the archive may replace the copy again.
+    let one = Options {
+        archive: f.options.archive.clone(),
+        day: Some(d("2026-10-07")),
+        inactive: None,
+        evidence: None,
+        analysis_lake: None,
+        kis_dictionary: None,
+        lake_root: f.lake.clone(),
+        apply: true,
+        daily_dir: Some(f.options.daily_dir.clone()),
+    };
+    let token = ApprovalToken {
+        date: d("2026-10-08"),
+        line: "APPROVED-BY-OWNER 2026-10-08".into(),
+    };
+    assert_eq!(run(&one, Some(&token)).unwrap().result, "APPLIED");
+    assert!(hold_marker(&f).is_none(), "released by the one-shot");
+    assert_eq!(generation(&f.lake), 2);
+    // The next standing run passes over 10-08 as reported; 10-09 (copy replaced again) is judged
+    // against 10-07 and names the skipped day.
+    assert!(
+        run_standing(&f.options, Some(&approval), CAPS)
+            .unwrap()
+            .is_empty()
+    );
+    archive_day_kept(&f.options.archive, "2026-10-09", &roster, &directory, &ciks);
+    let third = run_standing(&f.options, Some(&approval), CAPS).unwrap();
+    assert_eq!(third.len(), 1, "{third:?}");
+    assert_eq!(
+        (third[0].date.as_str(), third[0].result),
+        ("2026-10-09", "NO_CHANGE"),
+        "{:?}",
+        third[0].gates
+    );
+    assert_eq!(
+        third[0]
+            .skipped_days
+            .iter()
+            .map(|s| (s.date.as_str(), s.cause.as_str()))
+            .collect::<Vec<_>>(),
+        [("2026-10-08", DIRECTORY_COPY_HELD)]
+    );
+}
+
+#[test]
+fn a_held_day_resolved_by_a_later_standing_run_releases_its_copy() {
+    let f = fixture("standing-held-passes");
+    let roster = [("AAPL", "NASDAQ"), ("IBMX", "NYSE"), ("OLDCO", "NASDAQ")];
+    let directory = ["AAPL", "IBMX", "OLDCO"];
+    let ciks = [("AAPL", 320193), ("IBMX", 51143), ("OLDCO", 999)];
+    archive_day_kept(&f.options.archive, "2026-10-07", &roster, &directory, &ciks);
+    let approval = standing(50, 20);
+    assert_eq!(
+        run_standing(&f.options, Some(&approval), CAPS).unwrap()[0].result,
+        "GATE_HOLD"
+    );
+    assert!(hold_marker(&f).is_some());
+    // IBM leaves the runner universe: gate ⑤ passes, the day is committed and released.
+    std::fs::write(
+        f.options
+            .universe_dir
+            .join("US_LIQUIDITY_FLOOR@2026-10-01.json"),
+        r#"{"members": [{"symbol": "AAPL"}]}"#,
+    )
+    .unwrap();
+    let reports = run_standing(&f.options, Some(&approval), CAPS).unwrap();
+    assert_eq!(
+        (reports.len(), reports[0].result),
+        (1, "APPLIED"),
+        "{reports:?}"
+    );
+    assert!(hold_marker(&f).is_none());
+}
+
+#[test]
+fn an_unreadable_hold_marker_is_removed_by_a_run_that_ends_without_a_hold() {
+    let f = fixture("standing-hold-unreadable");
+    ordinary_day(&f);
+    std::fs::write(f.options.archive.join(HOLD_MARKER), "{").unwrap();
+    let reports = run_standing(&f.options, Some(&standing(50, 20)), CAPS).unwrap();
+    assert_eq!(reports[0].result, "APPLIED", "{:?}", reports[0].gates);
+    assert!(!f.options.archive.join(HOLD_MARKER).exists());
 }

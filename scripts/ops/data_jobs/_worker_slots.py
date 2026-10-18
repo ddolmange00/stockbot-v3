@@ -4,12 +4,14 @@ Moved verbatim from ``scripts/ops/stock_analysis_worker.py`` when the worker was
 2026-10-03): the owner-request settlement and its three producers (``owner_requests`` job). The US
 scan slot table and artifact checks went with the ``us_scan`` job (STR-25 S4); the AAII / SPDR terms
 producers went with their collectors (lead 2026-10-18, ``_RETIRED_OWNER_REQUEST_KINDS``), leaving the
-short-balance producer.
+short-balance producer; the US symbol-master hold producer (``SYMBOL_MASTER_GATE_HOLD``, lead 2026-10-18) mirrors
+the Rust ``stock-surface owner-requests`` one.
 :func:`_common.load_worker_slots` loads this file; nothing here starts a thread, opens a lock or
 holds a trading credential.
 """
 from __future__ import annotations
 
+import json
 import sys
 import time
 from collections.abc import Callable
@@ -81,6 +83,12 @@ _OWNER_REQUEST_MDC_SHORT_BALANCE = "KRX_MDC_SHORT_BALANCE_RECOLLECT"
 #: 명시적으로 허락하지 않는 상용 원천은 뺀다(docs/research/2026-10-18-source-terms-addendum.md C9 AAII ·
 #: C10 SPDR) — 수집기 · 수집 게이트 · 약관 확인 요청이 함께 빠졌다. 저장된 자료는 그대로 둔다(owner 결정).
 _RETIRED_OWNER_REQUEST_KINDS = ("AAII_SENTIMENT_TERMS", "SPDR_SECTOR_HOLDINGS_TERMS")
+_OWNER_REQUEST_SYMBOL_MASTER_GATE_HOLD = "SYMBOL_MASTER_GATE_HOLD"
+#: 미장 종목 마스터 상시 실행(``stock-migrate symbols us-daily --standing``)의 보류 표지 — ``archive_us_identity --out``
+#: (``<state>/us_identity/archive``) 아래 ``nasdaqtrader.hold.json``(``nasdaqtrader_hold.v1``).
+_HOLD_MARKER = ("us_identity", "archive", "nasdaqtrader.hold.json")
+_HOLD_SCHEMA = "nasdaqtrader_hold.v1"
+_HOLD_SOURCE = "stock-migrate symbols us-daily --standing"
 
 
 def _owner_request_short_balance(now: datetime) -> OwnerRequest | None:
@@ -128,9 +136,87 @@ def _owner_request_short_balance(now: datetime) -> OwnerRequest | None:
     )
 
 
+def _owner_request_symbol_master_hold(_now: datetime) -> OwnerRequest | None:
+    """미장 종목 마스터 하루가 관문에서 보류됨(리드 2026-10-18) — 보류 표지가 있는 동안 발화, 없어지면 ``None``(= 해소).
+
+    표지는 상시 실행이 그날 ``GATE_HOLD`` 보고서보다 먼저 쓰고, 그날이 반영되면 지운다. 표지가 있는 동안
+    ``archive_us_identity`` 는 그날 거래소 목록 사본을 지키고 새 날은 판정 없이 건너뛴다(``DIRECTORY_COPY_HELD``) —
+    owner 가 공시 근거 CSV 로 일회 반영해야 풀린다. 날짜마다 한 행(``kind:<날짜>``). 읽히지 않는 표지도 발화한다
+    (``kind:unreadable`` — 보관은 그쪽에서도 사본을 지킨다). Rust ``owner_requests::symbol_master_hold`` 와 같은 문장.
+    """
+    state_dir, _observe_dir, _ledger_dir = worker_dirs()
+    path = Path(state_dir).joinpath(*_HOLD_MARKER)
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return _unreadable_hold(path, type(exc).__name__)
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        doc = None
+    if not isinstance(doc, dict) or doc.get("schema") != _HOLD_SCHEMA:
+        doc = {}
+    day = doc.get("date_et") if isinstance(doc.get("date_et"), str) else ""
+    try:
+        datetime.strptime(day, "%Y-%m-%d")
+    except ValueError:
+        return _unreadable_hold(path, "not nasdaqtrader_hold.v1 with a date_et")
+
+    def text(key: str) -> str:
+        value = doc.get(key)
+        return value if isinstance(value, str) else ""
+
+    failed, report, resolve = text("failed_gates"), text("report"), text("resolve")
+    return OwnerRequest(
+        kind=_OWNER_REQUEST_SYMBOL_MASTER_GATE_HOLD,
+        key=day,
+        title=f"미장 종목 마스터 {day} 일일 갱신 보류 — 근거 확인 후 일회 반영(다음 보관 21:40 KST 전)",
+        reason=(
+            f"{day} 이(가) 관문에서 보류됐습니다({failed}). 그날 거래소 목록 사본은 보관이 지키고 있고, 풀릴 때까지 "
+            "새 날은 판정 없이 건너뜁니다(DIRECTORY_COPY_HELD) — 보관 한 번마다 하루씩 늘어납니다."
+        ),
+        how_to=(
+            f"{day} 보류를 확인한다: 데스크 시스템 > 데이터 > 종목 마스터 일일 갱신, 보고서 {report} 의 보류 관문·변경 목록.",
+            "보류된 닫힘·개명마다 공시 근거(SEC Form 25 / 15-12 · 8-K)를 CSV 한 줄씩 적는다: "
+            "kind,ticker,new_ticker,venue,date,accession(첫 줄 = 머리글).",
+            f"오늘 날짜의 APPROVED-BY-OWNER 승인 파일을 두고 일회 반영을 실행한다: {resolve}",
+            "기한: 다음 보관(예약 21:40 KST) 전 — 지나도 사본은 지켜지지만 그날도 판정 없이 건너뛴다.",
+            "반영되면 보류 표지가 지워지고 보관이 다시 사본을 바꾼다 — 이 요청이 사라지는 것이 완료 신호다.",
+        ),
+        severity=SEVERITY_ACTION,
+        source=_HOLD_SOURCE,
+        evidence={
+            "held_day": day, "failed_gates": failed, "report": report,
+            "written_at_utc": text("written_at_utc"), "marker": str(path),
+        },
+    )
+
+
+def _unreadable_hold(path: Path, why: str) -> OwnerRequest:
+    return OwnerRequest(
+        kind=_OWNER_REQUEST_SYMBOL_MASTER_GATE_HOLD,
+        key="unreadable",
+        title="미장 종목 마스터 보류 표지를 읽지 못함 — 보관이 사본을 계속 지키는 중",
+        reason=(
+            f"{path}: {why} — 보관은 안전하게 사본을 지키고 새 날은 판정 없이 건너뜁니다. "
+            "다음 상시 실행(21:55 KST)이 보류 없이 끝나면 표지를 지웁니다."
+        ),
+        how_to=(
+            "표지 파일을 확인한다(nasdaqtrader_hold.v1 — schema · date_et).",
+            "보류된 날이 없다면 다음 상시 실행(21:55 KST)이 지운다 — 그 뒤에도 남으면 lead 에게 알린다.",
+        ),
+        severity=SEVERITY_ACTION,
+        source=_HOLD_SOURCE,
+        evidence={"marker": str(path), "error": why},
+    )
+
+
 #: (kind, 생산자) — 새 축은 여기 한 줄만 추가하면 원장·API·화면까지 그대로 흐른다.
 _OWNER_REQUEST_PRODUCERS = (
     (_OWNER_REQUEST_MDC_SHORT_BALANCE, _owner_request_short_balance),
+    (_OWNER_REQUEST_SYMBOL_MASTER_GATE_HOLD, _owner_request_symbol_master_hold),
 )
 
 

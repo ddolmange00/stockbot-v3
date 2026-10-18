@@ -25,9 +25,11 @@
 //!
 //! Exit codes: `0` done, `1` a verification mismatch the operator must look at,
 //! `2` a usage error or a failure that stopped the run, `6` the standing
-//! `symbols us-daily` run held a day at a gate (nothing written for it). A day the
-//! standing run skipped (`SKIPPED_UNJUDGEABLE`, its directory copy replaced) is not
-//! an exit code of its own: its report and a warning name it, and the run goes on.
+//! `symbols us-daily` run held a day at a gate (nothing written for it) — also when
+//! the days after the held one are reported skipped behind it. A day the standing
+//! run skipped (`SKIPPED_UNJUDGEABLE`: its directory copy replaced, or not kept while
+//! a held day's copy was protected) is not an exit code of its own: its report and a
+//! warning name it.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -76,7 +78,10 @@ approval file containing exactly `APPROVED-BY-OWNER <YYYY-MM-DD>`, dated today o
 gates all pass is committed, a held day stops the run with exit 6; without it the first pending day
 is judged under the given caps and nothing is written. A day whose exchange directory copy a later
 day's archive replaced is reported SKIPPED_UNJUDGEABLE (DIRECTORY_COPY_REPLACED) and passed over;
-later reports name it in skipped_days. Retention additionally runs a read-only
+later reports name it in skipped_days. A held day writes <archive>/nasdaqtrader.hold.json first, so
+archive_us_identity keeps its copy (the days after it are reported SKIPPED_UNJUDGEABLE,
+DIRECTORY_COPY_HELD) until the day is taken in — by a later standing run or a one-shot --apply,
+which removes the marker. Retention additionally runs a read-only
 preflight over the whole plan first and journals every candidate so an
 interrupted run can be finished with --resume.
 
@@ -583,7 +588,8 @@ fn run_us_daily(args: &Args) -> Result<ExitCode, MigrateError> {
 
 /// `symbols us-daily --standing` — every archived day after the last one taken in, under the
 /// owner's standing approval (or a dry run under explicit caps). Exit 6 = a day held at a gate; a
-/// skipped day (`SKIPPED_UNJUDGEABLE`) is warned and passed over.
+/// skipped day (`SKIPPED_UNJUDGEABLE`) is warned and passed over; a hold followed by the skipped
+/// days behind it is still exit 6.
 fn run_us_daily_standing(args: &Args) -> Result<ExitCode, MigrateError> {
     for refused in [
         "day",
@@ -662,7 +668,7 @@ fn run_us_daily_standing(args: &Args) -> Result<ExitCode, MigrateError> {
     if reports.is_empty() {
         tracing::info!("symbols us-daily --standing: no archived day after the last one taken in");
     }
-    if reports.last().is_some_and(|r| r.result == "GATE_HOLD") {
+    if reports.iter().any(|r| r.result == "GATE_HOLD") {
         return Ok(ExitCode::from(6));
     }
     Ok(ExitCode::SUCCESS)

@@ -13,9 +13,10 @@ The refresh population now comes from (tier order — a symbol counts under its 
 3. ``DESK_DEMAND``      instruments the owner asked the desk to analyse (``analysis_requests.sqlite``,
                         last :data:`DESK_DEMAND_DAYS` days, newest first)
 4. ``WATCHLIST``        the active watchlist
-5. ``COVERAGE``         a ranked coverage set — KR: the KOSPI200 + KOSDAQ150 constituents (lake
-                        ``relations``, KRX index pages), US: common stocks of the US master by mean
-                        20-session turnover (lake D1); both ranked by that turnover
+5. ``COVERAGE``         a ranked coverage set — KR: the KOSPI200 + KOSDAQ150 constituents of the
+                        newest KIS stock-master index-flag snapshot received at the decision time
+                        (lake ``relations`` ``source=kis_master_index``), US: common stocks of the US
+                        master by mean 20-session turnover (lake D1); both ranked by that turnover
 6. ``STORED``           every other stored analysis (the backlog the retired producer left)
 
 Tiers 1-2 are the runner's own statement (``stockbot.analysis.holding_events.read_runner_interest``,
@@ -254,14 +255,18 @@ def lake_turnover_rank(
     return order, f"lake D1 {start}..{end} 거래대금 순위 {measured}/{len(symbols)}"
 
 
-def kr_index_constituents(canonical_root: Path) -> tuple[list[str], str]:
-    """KOSPI200 + KOSDAQ150 constituent codes (lake ``relations`` ``source=krx_index``, the contest
-    snapshot of 2026-09-21 — :func:`stockbot_io.contest_universe.load_contest_universe`)."""
-    from stockbot_io.contest_universe import load_contest_universe
+def kr_index_constituents(canonical_root: Path, *, now: datetime) -> tuple[list[str], str]:
+    """KOSPI200 + KOSDAQ150 constituent codes of the newest snapshot received at or before ``now``
+    (lake ``relations`` ``source=kis_master_index`` — the KIS stock masters' index flags,
+    :func:`stockbot_io.kr_index_membership.load_index_membership`). No snapshot yet raises its
+    ``IndexMembershipError`` (``NO_SNAPSHOT``); nothing stands in for it (the paper contest list is
+    a fixed 2026-09-21 list for the contest, not this set). The label names the source and the
+    snapshot date."""
+    from stockbot_io.kr_index_membership import load_index_membership
 
-    universe = load_contest_universe(canonical_root)
-    return [member.code for member in universe.members], (
-        f"KOSPI200+KOSDAQ150 구성종목 {len(universe.members)}({universe.contest.period} 기준)"
+    membership = load_index_membership(canonical_root, int(now.timestamp() * 1_000_000_000))
+    return [member.code for member in membership.members], (
+        f"KOSPI200+KOSDAQ150 구성종목 {len(membership)} — {membership.describe()}"
     )
 
 

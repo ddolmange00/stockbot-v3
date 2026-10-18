@@ -4,7 +4,8 @@
     C:\\stock\\venv-desk\\Scripts\\python.exe scripts\\ops\\data_jobs\\owner_requests.py [--no-notify]
 
 The owner-request channel lists what only a person can do (re-collect the KRX MDC short-balance
-CSV). ``stock-surface`` reads the ledger as ``owner_requests`` (``/api/v1/safety``
+CSV; resolve a US symbol-master day the standing ``us-daily`` run held at a gate — its hold marker
+``<state>/us_identity/archive/nasdaqtrader.hold.json``, ``SYMBOL_MASTER_GATE_HOLD``, lead 2026-10-18). ``stock-surface`` reads the ledger as ``owner_requests`` (``/api/v1/safety``
 ``owner_requests``). The analysis worker settled it every minute; this job runs the worker's own
 settlement (``_refresh_owner_requests`` and its producer — read already-persisted verdicts only,
 no network, no order) once, so the ledger keeps moving after the worker stops. A new ACTION/URGENT

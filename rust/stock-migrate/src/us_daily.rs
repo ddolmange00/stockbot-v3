@@ -87,6 +87,27 @@
 //! copy moved on stays held, its report kept), an old-layout folder missing a
 //! directory file, a kept copy not of a later day (or none), an unreadable
 //! archive or report, a sha256 mismatch, a missing roster or SEC file.
+//!
+//! # A held day's copy is protected (lead 2026-10-18, decision (b))
+//!
+//! A day held at a gate must stay judgeable until it is resolved, so the
+//! standing run writes the hold marker `<archive>/`[`HOLD_MARKER`]
+//! ([`HOLD_SCHEMA`]: the held date, its failed gates, the report and the
+//! one-shot command that resolves it) **before** the day's `GATE_HOLD`
+//! report, and `archive_us_identity` does not replace the kept copy while the
+//! marker is there: each new day's folder is still written, its directory
+//! entries `kept: "HELD"` ([`KEPT_HELD`], with the held day). Those days have
+//! no directory and never will: the standing run reports them
+//! [`SKIPPED_UNJUDGEABLE`] with cause [`DIRECTORY_COPY_HELD`] (the held day
+//! and its gate) right after the hold, and stops at the held day, which it
+//! judges again each run from its intact copy. The marker goes when the held
+//! day is taken in — a later standing run that passes it, or a one-shot
+//! `--apply` for it ([`run`]) — and the archive then replaces the copy
+//! again. A missing marker means no hold (the only reading under which the
+//! archive ever resumes); an unreadable one keeps the copy on the archive's
+//! side (one more skipped day costs less than a held day lost for good) and
+//! is removed by the next standing run that ends without a hold. The
+//! owner-request ledger raises `SYMBOL_MASTER_GATE_HOLD` from the same marker.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -114,11 +135,23 @@ pub const REPORT_SCHEMA: &str = "symbols_us_daily_report.v3";
 /// File the report is written to (`--out`).
 pub const REPORT_FILE: &str = "symbols_us_daily_report.v3.json";
 /// `result` of a day the standing run could not judge and passed over — only for
-/// [`DIRECTORY_COPY_REPLACED`].
+/// [`DIRECTORY_COPY_REPLACED`] or [`DIRECTORY_COPY_HELD`].
 pub const SKIPPED_UNJUDGEABLE: &str = "SKIPPED_UNJUDGEABLE";
 /// Why a day was skipped: its exchange directory lived only in the one kept nasdaqtrader copy, and
 /// a later day's archive replaced that copy (its date is in `cause_detail`).
 pub const DIRECTORY_COPY_REPLACED: &str = "DIRECTORY_COPY_REPLACED";
+/// Why a day was skipped: the archive did not keep its exchange directory because a held day's
+/// copy was protected (the held day and its gate are in `cause_detail`; module doc).
+pub const DIRECTORY_COPY_HELD: &str = "DIRECTORY_COPY_HELD";
+/// `<archive>/<HOLD_MARKER>`: the standing run's hold marker, read by `archive_us_identity` and the
+/// owner-request ledger.
+pub const HOLD_MARKER: &str = "nasdaqtrader.hold.json";
+/// Contract name of the hold marker: `schema`, `date_et`, `failed_gates`, `written_at_utc`,
+/// `report`, `resolve`.
+pub const HOLD_SCHEMA: &str = "nasdaqtrader_hold.v1";
+/// `kept` of a day manifest's directory entry whose files the archive did not keep (a held day's
+/// copy was protected); `held_day` / `held_gates` name the hold, `hold_error` an unreadable marker.
+pub const KEPT_HELD: &str = "HELD";
 /// The standing approval's scope.
 pub const STANDING_SCOPE: &str = "symbols-us-daily";
 /// What gate ③ counts as a close.
@@ -251,7 +284,8 @@ pub struct Report {
     pub withdrawal_sources: Vec<String>,
     /// [`CLOSES_DEFINITION`].
     pub closes_definition: &'static str,
-    /// Why the day was not judged — only with [`SKIPPED_UNJUDGEABLE`]: [`DIRECTORY_COPY_REPLACED`].
+    /// Why the day was not judged — only with [`SKIPPED_UNJUDGEABLE`]: [`DIRECTORY_COPY_REPLACED`] |
+    /// [`DIRECTORY_COPY_HELD`].
     pub cause: Option<&'static str>,
     /// The cause in words, with `cause` (which day's kept copy replaced the day's directory).
     pub cause_detail: Option<String>,
@@ -1724,6 +1758,166 @@ fn earlier_hold(daily_dir: &Path, date: NaiveDate) -> Result<Option<String>, Mig
     Ok(Some(failed.join(" | ")))
 }
 
+/// Why `date` has no directory when the archive protected a held day's copy: both of its
+/// manifest's directory entries say `kept: "HELD"` ([`KEPT_HELD`]). The cause in words, or `None`.
+fn copy_held(archive: &Path, date: NaiveDate) -> Result<Option<String>, MigrateError> {
+    let manifest = read_json(
+        &archive.join(format!("date={date}")).join("manifest.json"),
+        "archive",
+    )?;
+    let entries: Vec<&serde_json::Value> = DIRECTORY_FILES
+        .iter()
+        .filter_map(|name| manifest_entry(&manifest, "sources", name))
+        .filter(|e| e.get("kept").and_then(|k| k.as_str()) == Some(KEPT_HELD))
+        .collect();
+    let [first, ..] = entries.as_slice() else {
+        return Ok(None);
+    };
+    if entries.len() != DIRECTORY_FILES.len() {
+        return Ok(None);
+    }
+    let text = |key: &str| first.get(key).and_then(|v| v.as_str()).unwrap_or("");
+    Ok(Some(match first.get("held_day").and_then(|d| d.as_str()) {
+        Some(held) => format!(
+            "the archive did not keep date={date}'s exchange directory: {held} was held at a gate ({}) and its copy was protected — this day can never be judged; passed over",
+            text("held_gates")
+        ),
+        None => format!(
+            "the archive did not keep date={date}'s exchange directory: an unreadable hold marker protected the copy ({}) — this day can never be judged; passed over",
+            text("hold_error")
+        ),
+    }))
+}
+
+/// A skipped day's report.
+fn skipped(
+    date: NaiveDate,
+    cause: &'static str,
+    detail: String,
+    skipped_days: Vec<SkippedDay>,
+) -> Report {
+    Report {
+        schema_version: REPORT_SCHEMA,
+        date: date.to_string(),
+        dry_run: true,
+        result: SKIPPED_UNJUDGEABLE,
+        closes_definition: CLOSES_DEFINITION,
+        cause: Some(cause),
+        cause_detail: Some(detail),
+        skipped_days,
+        ..Report::default()
+    }
+}
+
+/// What `<archive>/`[`HOLD_MARKER`] says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Hold {
+    /// No marker: no hold.
+    Absent,
+    /// The held date.
+    Day(NaiveDate),
+    /// A marker that is not a [`HOLD_SCHEMA`] with a `date_et` (why).
+    Unreadable(String),
+}
+
+fn read_hold(archive: &Path) -> Hold {
+    let path = archive.join(HOLD_MARKER);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Hold::Absent,
+        Err(e) => return Hold::Unreadable(format!("{}: {e}", path.display())),
+    };
+    serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()
+        .filter(|doc| doc.get("schema").and_then(|s| s.as_str()) == Some(HOLD_SCHEMA))
+        .and_then(|doc| {
+            doc.get("date_et")
+                .and_then(|d| d.as_str())
+                .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+        })
+        .map_or_else(
+            || {
+                Hold::Unreadable(format!(
+                    "{}: not {HOLD_SCHEMA} with a date_et",
+                    path.display()
+                ))
+            },
+            Hold::Day,
+        )
+}
+
+/// Writes the hold marker for `report`'s day (atomic), before its `GATE_HOLD` report.
+fn write_hold(
+    archive: &Path,
+    report: &Report,
+    daily_dir: &Path,
+    resolve: &str,
+) -> Result<(), MigrateError> {
+    let failed: Vec<String> = report
+        .gates
+        .iter()
+        .filter(|g| !g.ok)
+        .map(|g| format!("gate {} {}: {}", g.id, g.name, g.detail))
+        .collect();
+    let doc = serde_json::json!({
+        "schema": HOLD_SCHEMA,
+        "date_et": report.date,
+        "failed_gates": failed.join(" | "),
+        "written_at_utc": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "report": daily_dir.join(format!("{}.json", report.date)).display().to_string(),
+        "resolve": resolve,
+    });
+    let path = archive.join(HOLD_MARKER);
+    let tmp = archive.join(format!("{HOLD_MARKER}.tmp"));
+    let text = serde_json::to_string_pretty(&doc)
+        .map_err(|e| MigrateError::invalid("hold", e.to_string()))?;
+    std::fs::write(&tmp, text + "\n")
+        .map_err(|e| MigrateError::invalid("hold", format!("{}: {e}", tmp.display())))?;
+    std::fs::rename(&tmp, &path)
+        .map_err(|e| MigrateError::invalid("hold", format!("{}: {e}", path.display())))
+}
+
+fn remove_hold(archive: &Path) -> Result<(), MigrateError> {
+    let path = archive.join(HOLD_MARKER);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(MigrateError::invalid(
+            "hold",
+            format!("{}: {e}", path.display()),
+        )),
+    }
+}
+
+/// Removes the hold marker when the day it holds is `taken` or earlier — the archive replaces the
+/// copy again from its next run.
+fn release_hold(archive: &Path, taken: NaiveDate) -> Result<(), MigrateError> {
+    if let Hold::Day(held) = read_hold(archive)
+        && held <= taken
+    {
+        remove_hold(archive)?;
+        tracing::info!(held = %held, taken = %taken, "us-daily: hold released, the archive replaces the copy again");
+    }
+    Ok(())
+}
+
+/// The one-shot command that resolves a held `date` (the hold marker's `resolve`).
+fn resolve_command(options: &StandingOptions, date: NaiveDate) -> String {
+    let mut out = format!(
+        "stock-migrate symbols us-daily --archive {} --lake-root {} --day {date} --daily-dir {}",
+        options.archive.display(),
+        options.lake_root.display(),
+        options.daily_dir.display()
+    );
+    if let Some(lake) = &options.analysis_lake {
+        out += &format!(" --analysis-lake {}", lake.display());
+    }
+    if let Some(dictionary) = &options.kis_dictionary {
+        out += &format!(" --kis-dictionary {}", dictionary.display());
+    }
+    out + " --out <report dir> --evidence <filings.csv> --apply --approval-file <APPROVED-BY-OWNER file>"
+}
+
 /// Reads one archived day (and the previous one) into a [`Day`].
 pub fn load_day(options: &Options) -> Result<Day, MigrateError> {
     let days = day_folders(&options.archive);
@@ -1941,6 +2135,9 @@ pub fn run(options: &Options, approval: Option<&ApprovalToken>) -> Result<Report
             report.approval = approval.map(|a| a.line.clone());
         }
         write_daily(&report, options.daily_dir.as_deref())?;
+        if options.apply {
+            release_hold(&options.archive, day.date)?;
+        }
         return Ok(report);
     }
     let approval = approval.ok_or_else(|| MigrateError::ApprovalRefused {
@@ -1969,6 +2166,8 @@ pub fn run(options: &Options, approval: Option<&ApprovalToken>) -> Result<Report
     report.result = "APPLIED";
     report.approval = Some(approval.line.clone());
     write_daily(&report, options.daily_dir.as_deref())?;
+    // A held day resolved by hand: the archive may replace its copy again.
+    release_hold(&options.archive, day.date)?;
     Ok(report)
 }
 
@@ -2000,8 +2199,9 @@ pub fn write_daily(report: &Report, dir: Option<&Path>) -> Result<Option<PathBuf
 }
 
 /// The newest archived day the ledger took in: a manifest's `us_identity_archive@<date>` (any
-/// generation, any period) or a daily report whose result is `APPLIED` / `NO_CHANGE` — or the newest
-/// day passed over ([`SKIPPED_UNJUDGEABLE`]: not taken in, but the standing run moves past it).
+/// generation, any period) or a daily report whose result is `APPLIED` / `NO_CHANGE`. A skipped day
+/// ([`SKIPPED_UNJUDGEABLE`]) is not taken in — [`run_standing`] passes over its report instead, so
+/// a held day before it stays the next one judged.
 pub fn last_taken_day(
     lake_root: &Path,
     daily_dir: &Path,
@@ -2052,7 +2252,7 @@ pub fn last_taken_day(
             .ok()
             .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
             .and_then(|v| v.get("result").and_then(|r| r.as_str()).map(str::to_string))
-            .is_some_and(|r| r == "APPLIED" || r == "NO_CHANGE" || r == SKIPPED_UNJUDGEABLE);
+            .is_some_and(|r| r == "APPLIED" || r == "NO_CHANGE");
         if taken {
             see(d);
         }
@@ -2124,8 +2324,11 @@ pub struct StandingOptions {
 /// gates all pass is committed (one generation per day, `NO_CHANGE` when it has no event) and the
 /// run goes on; a held day stops it. Without, the first pending day is judged under `caps` and
 /// reported `DRY_RUN` — nothing is written to the ledger. A day whose directory copy was replaced
-/// ([`DIRECTORY_COPY_REPLACED`]) is reported [`SKIPPED_UNJUDGEABLE`] and passed over, with or
-/// without `approval` (module doc).
+/// ([`DIRECTORY_COPY_REPLACED`]) or not kept for a held day ([`DIRECTORY_COPY_HELD`]) is reported
+/// [`SKIPPED_UNJUDGEABLE`] and passed over, with or without `approval`; a day already reported so
+/// is passed over as it is. A day held at a gate writes the hold marker first, and the days after
+/// it that the archive did not keep are reported skipped; a held day taken in releases it (module
+/// doc).
 pub fn run_standing(
     options: &StandingOptions,
     approval: Option<&StandingApproval>,
@@ -2142,8 +2345,15 @@ pub fn run_standing(
         )
     })?;
     let mut reports = Vec::new();
+    let mut held_day: Option<NaiveDate> = None;
     let folders = day_folders(&options.archive);
     for date in folders.iter().copied().filter(|d| *d > cursor) {
+        // Reported skipped before: it has no directory and never will — passed over as it is.
+        if daily_report(&options.daily_dir, date)?.is_some_and(|doc| {
+            doc.get("result").and_then(|r| r.as_str()) == Some(SKIPPED_UNJUDGEABLE)
+        }) {
+            continue;
+        }
         let inactive = options
             .lists_dir
             .as_ref()
@@ -2154,25 +2364,29 @@ pub fn run_standing(
             // Gate ④ before anything else: without the census the day cannot be judged.
             let gone = no_directory(&options.archive, date);
             let held_before = earlier_hold(&options.daily_dir, date)?;
+            if held_before.is_none()
+                && let Some(why) = copy_held(&options.archive, date)?
+            {
+                // Not kept while a held day's copy was protected: never judgeable.
+                let report = skipped(date, DIRECTORY_COPY_HELD, why, skipped_days);
+                write_daily(&report, Some(&options.daily_dir))?;
+                reports.push(report);
+                continue;
+            }
             let replaced = match held_before {
                 Some(_) => None,
                 None => copy_replaced(&options.archive, date)?,
             };
             if let Some(kept) = replaced {
-                // The one skippable cause: this day can never be judged again.
-                let report = Report {
-                    schema_version: REPORT_SCHEMA,
-                    date: date.to_string(),
-                    dry_run: true,
-                    result: SKIPPED_UNJUDGEABLE,
-                    closes_definition: CLOSES_DEFINITION,
-                    cause: Some(DIRECTORY_COPY_REPLACED),
-                    cause_detail: Some(format!(
+                // This day can never be judged again.
+                let report = skipped(
+                    date,
+                    DIRECTORY_COPY_REPLACED,
+                    format!(
                         "{gone} — {kept}'s archive replaced the copy, so this day can never be judged; passed over"
-                    )),
+                    ),
                     skipped_days,
-                    ..Report::default()
-                };
+                );
                 write_daily(&report, Some(&options.daily_dir))?;
                 reports.push(report);
                 continue;
@@ -2296,10 +2510,52 @@ pub fn run_standing(
                 }
             }
         };
+        let derived_hold = report.result == "GATE_HOLD";
+        if derived_hold {
+            // The marker first: a crash before the report still protects the day's copy.
+            write_hold(
+                &options.archive,
+                &report,
+                &options.daily_dir,
+                &resolve_command(options, date),
+            )?;
+            held_day = Some(date);
+        } else if matches!(report.result, "APPLIED" | "NO_CHANGE") {
+            release_hold(&options.archive, date)?;
+        }
         write_daily(&report, Some(&options.daily_dir))?;
         reports.push(report);
         if stop {
+            if derived_hold {
+                // The days the archive did not keep while this day's copy was protected.
+                for later in folders.iter().copied().filter(|d| *d > date) {
+                    let Some(why) = copy_held(&options.archive, later)? else {
+                        break;
+                    };
+                    let (_, skipped_days) =
+                        judged_before(&folders, Some(options.daily_dir.as_path()), later)?;
+                    let report = skipped(later, DIRECTORY_COPY_HELD, why, skipped_days);
+                    write_daily(&report, Some(&options.daily_dir))?;
+                    reports.push(report);
+                }
+            }
             break;
+        }
+    }
+    if held_day.is_none() {
+        match read_hold(&options.archive) {
+            Hold::Unreadable(why) => {
+                // Healed here: no day is held now (the archive kept the copy meanwhile).
+                tracing::warn!(%why, "us-daily: unreadable hold marker removed — no day is held");
+                remove_hold(&options.archive)?;
+            }
+            Hold::Day(_) => {
+                // Resolved since (a one-shot that did not reach its own release): released.
+                if let Some(taken) = last_taken_day(&options.lake_root, &options.daily_dir)? {
+                    release_hold(&options.archive, taken)?;
+                }
+            }
+            Hold::Absent => {}
         }
     }
     Ok(reports)

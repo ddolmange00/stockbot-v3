@@ -391,3 +391,38 @@ def test_the_slot_has_no_send_capability_unless_main_assembled_one() -> None:
     assert worker._owner_request_notifier is None
     assert "notify=_owner_request_notifier," in source
     assert "worker.build_owner_request_notifier()" in _JOB.read_text(encoding="utf-8")
+
+
+def _hold_marker(state: Path, doc: object) -> Path:
+    path = state / "us_identity" / "archive" / "nasdaqtrader.hold.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(doc if isinstance(doc, str) else json.dumps(doc), encoding="utf-8")
+    return path
+
+
+def test_a_held_symbol_master_day_raises_until_its_marker_goes(monkeypatch, tmp_path) -> None:
+    """리드 2026-10-18: 상시 실행의 보류 표지가 있는 동안 ACTION 요청(날짜마다 한 행), 표지가 없어지면 해소."""
+    worker = _worker_module()
+    state, observe = _wire(worker, monkeypatch, tmp_path)
+    assert worker._owner_request_symbol_master_hold(_NOW) is None
+    marker = _hold_marker(state, {
+        "schema": "nasdaqtrader_hold.v1", "date_et": "2026-10-07",
+        "failed_gates": "gate 5 runner universe: IBM RENAMED (CikPair)", "report": "daily/2026-10-07.json",
+        "resolve": "stock-migrate symbols us-daily --day 2026-10-07 --evidence <filings.csv> --apply",
+    })
+    request = worker._owner_request_symbol_master_hold(_NOW)
+    assert request is not None
+    assert (request.request_id, request.severity) == ("SYMBOL_MASTER_GATE_HOLD:2026-10-07", SEVERITY_ACTION)
+    assert "gate 5" in request.reason
+    assert any("--evidence <filings.csv>" in step for step in request.how_to)
+    assert worker._refresh_owner_requests(now=_NOW, force=True) is True
+    rows = {row["request_id"]: row for row in _rows(observe)}
+    assert rows["SYMBOL_MASTER_GATE_HOLD:2026-10-07"]["resolved_utc"] is None
+    marker.unlink()
+    later = datetime(2026, 9, 4, 13, 0, tzinfo=UTC)
+    assert worker._refresh_owner_requests(now=later, force=True) is True
+    rows = {row["request_id"]: row for row in _rows(observe)}
+    assert rows["SYMBOL_MASTER_GATE_HOLD:2026-10-07"]["resolved_utc"] == later.isoformat()
+    _hold_marker(state, "{")
+    unreadable = worker._owner_request_symbol_master_hold(_NOW)
+    assert unreadable is not None and unreadable.request_id == "SYMBOL_MASTER_GATE_HOLD:unreadable"

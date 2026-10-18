@@ -2311,6 +2311,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   /** 종목 마스터 일일 갱신(us-daily) 이 하루를 건너뛴 원인 코드(보고서 v3 `cause`). */
   symbolMasterCause: {
     DIRECTORY_COPY_REPLACED: '그날 거래소 목록 사본이 다음 날 보관으로 바뀜 — 그날은 판정할 수 없음(nasdaqtrader 약관: 사본 1부만 보관)',
+    DIRECTORY_COPY_HELD: '보류된 날의 거래소 목록 사본을 지키느라 그날 목록은 보관하지 않음 — 그날은 판정할 수 없음(보류가 풀리면 다시 보관)',
   },
   /** TP1 · TP2 선의 근거(stock_strategy playbook::tp1 Basis::spelling — 보유 행 tp_lines.tp1_basis · tp2_basis). */
   tpBasis: {

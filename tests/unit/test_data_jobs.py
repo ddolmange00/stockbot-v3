@@ -59,6 +59,7 @@ _JOB_IMPORTS = {
     ),
     "owner_requests": (),
     "krx_cap_backfill": ("stockbot_io.providers.kr.krx_daily", "stockbot_io.normalize.sessions"),
+    "kr_index_membership": ("stockbot_io.jobs.collect_kr_index_membership",),
     "data_completeness": (),
     "index_cache_revise": (
         "stockbot.markets.kr.market_context.krx_index_history",
@@ -364,8 +365,8 @@ def test_a_five_minute_kr_phase_skips_while_another_kr_phase_commits(in_process)
     module = _load("market_context")
     state = in_process / "state"
     calls: list = []
-    with _common.single_run(state, "market_context-KR"):
     env = str(_env_file(in_process / "e.env", {"KIS_QUOTE_APP_KEY": "q"}))
+    with _common.single_run(state, "market_context-KR"):
         code = module.main(
             ["--phase", "kis_obs_us", "--cwd", str(in_process), "--state-dir", str(state),
              "--env-file", env],

@@ -67,6 +67,10 @@ providers/kr/datagokr.py     data.go.kr 게이트웨이 응답(JSON·XML·오류
 providers/kr/kofia_stats.py  금융투자협회 종합통계(15094809) 신용공여·증시자금 → MKT:KR features
 providers/kr/ksd_lending.py  예탁결제원 증권대차(15157426) 순위·종목별 이력 → kr_slb_rank·kr_slb features
 normalize/relations.py       relations.v1 행 부품 + 병합(재관측 · 내용이 바뀌면 다음 revision)
+providers/kr/kis_master_index.py  KIS 공개 종목 마스터(키 없음)의 지수 편입 표지(KOSPI200섹터업종 · KOSDAQ150지수여부) → KOSPI200 · KOSDAQ150 구성종목 스냅샷 → relations.v1
+jobs/collect_kr_index_membership.py  위 스냅샷 하루 한 번 → relations source=kis_master_index/period=<해>(행 period = KST 날짜, 같은 날 같은 바이트 = no-op)
+kr_index_membership.py       판정 시각 기준 최신 구성종목 스냅샷 읽기(없으면 NO_SNAPSHOT — 대회 목록으로 대신하지 않는다)
+contest_universe.py          모의투자 대회 목록(2026-09-21 고정) 읽기 — 저장본만; KRX 지수 홈페이지 수집기는 2026-10-18 약관으로 제거
 jobs/ingest_open_data.py     오픈 원천 one-shot CLI(--source, events·features·fundamentals·relations)
 jobs/_open_commit.py         오픈 원천 job 의 파티션 커밋(읽기 → 병합 → CAS → gc, 행의 _rev = 파티션 계보)
 normalize/corporate_actions.py  events.v1 → corporate_actions.v1 1층(RAW_EVENT) 행 + 커밋 전 병합 · DART 분할 공시 ↔ 예탁원 액면교체 교차
