@@ -84,6 +84,7 @@
 //! versions); every other lot keeps its package's position policy. Every number is `[U]`,
 //! preregistered here; changing one bumps [`PM_RULE`] (a new trial, STRATEGY §11).
 
+use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
 
 use super::Playbook;
@@ -100,8 +101,24 @@ use super::Playbook;
 /// TP1 reach and time-of-day volume (M3, M4), a passed band by its id (L10), a day lot's rejection
 /// whatever its average (M12), the undecided profile (M7), the grade's own table (M5), the swing
 /// trail after TP1 only (L1), the day climax tighten (L2), the swing half bound to the guard
-/// (LOW 3).
-pub const PM_RULE: &str = "playbook-pm.2026-10-18.4";
+/// (LOW 3). `.2026-10-19.1` (FLOW-1018 §1-9, lead 10-19): a playbook lot's round trip — the true
+/// break-even and the take-profit's 'at or over the average plus the round trip' — is its market's
+/// ([`round_trip_cost_bps`]: KR 30 · US 60 bp), not the package's `ladder_breakeven_cost_bps`.
+pub const PM_RULE: &str = "playbook-pm.2026-10-19.1";
+
+/// A playbook lot's round trip in `market`, bp of its average (FLOW-1018 §1-6 · §1-9, lead 10-19:
+/// the cost is the market's and its venue's fact, not a strategy parameter — one table, both
+/// markets the same path): what a true break-even keeps over the average and what a take-profit
+/// stands at or over. KR 30 bp (§10: commission both ways and the securities transaction tax ≈
+/// 0.3 %) · US 60 bp (commission both ways, the SEC and FINRA fees and the wider spread) `[U]`.
+/// A package's `ladder_breakeven_cost_bps` stays the ladder raise stages' of a lot no playbook
+/// manages (the `breakeven` level, `SWING_PM_V4` as published).
+pub const fn round_trip_cost_bps(market: MarketId) -> u32 {
+    match market {
+        MarketId::Kr => 30,
+        MarketId::Us => 60,
+    }
+}
 
 /// A management variant (module doc table).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

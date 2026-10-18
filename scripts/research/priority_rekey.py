@@ -6,6 +6,8 @@ compiler states them, so a new package version gets its rows from the file it sh
     C:/stock/venv-dev/Scripts/python.exe -I -X utf8 scripts/research/priority_rekey.py carry \
         --map S03S_SWING_PULLBACK_BUY@1.2.1=S03S_SWING_PULLBACK_BUY@1.3.0 ... \
         [--add <rows.json>] [--note <text>] --out strategies/capital/setup_priority.v1.json
+    C:/stock/venv-dev/Scripts/python.exe -I -X utf8 scripts/research/priority_rekey.py rekey [--note <text>] \
+        --out strategies/capital/setup_priority.v1.json    (after a PM_RULE bump: every row's suffix)
 
 `check` proves the reading before anything is written: (1) every `pm_axes` digest reproduces from its canonical text
 (stock-strategy `fingerprint.rs` `pm_params_digest`: sha256 over "pm_policy_params.v1\\n" + "<len>:<canonical text>");
@@ -298,9 +300,49 @@ def carry(table: dict, maps: list[str], add: Path | None, note: str | None) -> N
         table["notes"].append(note)
 
 
+def rekey(table: dict, note: str | None) -> None:
+    """Every row's pm recomputed from its toml under the PM rule in force (a rule bump moves every
+    playbook-managed row's suffix, nothing else): the parameter digest must stay the row's — only
+    the `+<PM_RULE>` suffix may move; `pm_axes` follows the rows (renamed, an axis no row names is
+    dropped)."""
+    rule = pm_rule()
+    evt = evt_playbook_packages()
+    computed: dict[str, tuple[str, str, str]] = {}
+    renamed: dict[str, str] = {}
+    for index, row in enumerate(table["rows"]):
+        package = row["package"]
+        if package not in computed:
+            computed[package] = axis_of(package, rule, evt)
+        pm, _, cap = computed[package]
+        if row["cap_variant"] != cap:
+            raise SystemExit(f"rows[{index}] {package}: cap {row['cap_variant']} != {cap}")
+        if row["pm"] != pm:
+            head = lambda key: key.split("+playbook-pm.", 1)[0]  # noqa: E731
+            if head(row["pm"]) != head(pm):
+                raise SystemExit(f"rows[{index}] {package}: the parameter digest moved ({row['pm']} -> {pm})")
+            renamed[row["pm"]] = pm
+            row["pm"] = pm
+    used = {row["pm"] for row in table["rows"]}
+    axes: list[dict] = []
+    seen: set[str] = set()
+    for entry in table["pm_axes"]:
+        pm = renamed.get(entry["pm"], entry["pm"])
+        if pm in used and pm not in seen:
+            axes.append({"pm": pm, "canonical_text": entry["canonical_text"]})
+            seen.add(pm)
+    for pm, text, _ in computed.values():
+        if pm not in seen:
+            axes.append({"pm": pm, "canonical_text": text})
+            seen.add(pm)
+    table["pm_axes"] = axes
+    if note and note not in table["notes"]:
+        table["notes"].append(note)
+    print(f"{len(renamed)} pm keys renamed")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["check", "carry"])
+    ap.add_argument("command", choices=["check", "carry", "rekey"])
     ap.add_argument("--table", type=Path, default=TABLE)
     ap.add_argument("--map", action="append", default=[], help="OLD_ID@VERSION=NEW_ID@VERSION")
     ap.add_argument("--add", type=Path, help="a JSON list of new pair rows (package, setup, timing, status, ranks, ...)")
@@ -308,6 +350,14 @@ def main() -> None:
     ap.add_argument("--out", type=Path)
     a = ap.parse_args()
     table = json.loads(a.table.read_text(encoding="utf-8"))
+    if a.command == "rekey":
+        if not a.out:
+            raise SystemExit("rekey needs --out")
+        rekey(table, a.note)
+        check_table(table)
+        write(table, a.out)
+        print(f"{a.out}: written")
+        return
     check_table(table)
     if a.command == "check":
         if a.out:

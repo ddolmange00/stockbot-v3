@@ -251,6 +251,47 @@ fn a_print_moves_the_legs_as_the_traced_rungs() {
     assert!(chain_actions(&out[11]).is_empty());
 }
 
+/// FLOW-1018 §1-9 (lead 10-19): a single T4 entry its package's `[entry] t4_hold` holds — a lot
+/// with no ladder — is withdrawn as a profile's leg 1 when the hold presses (l3 stands before
+/// l2n); not pressed, the lot with no ladder ends at l2n as before.
+///
+/// | # | lot | rung | state | event | held | row |
+/// |---|---|---|---|---|---|---|
+/// | 0 | no ladder | entry | Working | mark | T | l3: withdrawn |
+/// | 1 | no ladder | entry | Working | mark | F | l2n |
+#[test]
+fn a_single_t4_entry_the_hold_presses_is_withdrawn() {
+    let catalogue = catalogue();
+    let ladder = Table::<Ladder>::load(LADDER, &catalogue, &Spelled).expect("ladder");
+    let subjects = vec![
+        rung(RungState::Working, "mark"),
+        rung(RungState::Working, "mark"),
+    ];
+    let tick = input(
+        2,
+        vec![
+            ("rung_is_entry", pattern("TT")),
+            ("rung_is_leg", pattern("FF")),
+            ("rung_is_pyramid", pattern("FF")),
+            ("rung_is_main", pattern("FF")),
+            ("lot_terminal", pattern("FF")),
+            ("mark_before_rebase", pattern("FF")),
+            ("x_exit_decided", pattern("FF")),
+            ("ca_suspect_active", pattern("FF")),
+            ("ladder_lot", pattern("FF")),
+            ("held_entry_withdrawal", pattern("TF")),
+            ("entry_is_live", pattern("TT")),
+            ("mark_actionable", pattern("TT")),
+        ],
+    );
+    let atoms = AtomMatrix::build(&catalogue, &tick, &ladder.predicates()).expect("atoms");
+    let out = decide_batch(&ladder, &subjects, &atoms).expect("decided");
+    let rows: Vec<String> = out.iter().map(chain_row).collect();
+    assert_eq!(rows, ["l3", "l2n"]);
+    assert_eq!(chain_actions(&out[0]), ["Cancel(ENTRY_HOLD_WITHDRAWN)"]);
+    assert!(chain_actions(&out[1]).is_empty());
+}
+
 /// | # | rung | state | event | facts | row |
 /// |---|---|---|---|---|---|
 /// | 0 | main | Planned | main_trigger | — | l12 |

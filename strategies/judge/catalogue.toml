@@ -1529,7 +1529,7 @@ name = "held_entry_withdrawal"
 unknown = "skip"
 under_not = "judgment state the host always has (the lot's entry, its profile and the scan's entry hold): never unknown"
 owner = "de"
-note = "a ladder-profile lot holding no share, its entry order open, the T4 entry hold pressing (withdraw_held_entry)"
+note = "a lot holding no share, its entry order open, the T4 entry hold pressing - a ladder-profile lot's leg 1, or (FLOW-1018 §1-9, lead 10-19) a T4 entry its package's [entry] t4_hold holds (withdraw_held_entry)"
 
 [[predicate]]
 name = "entry_is_live"
