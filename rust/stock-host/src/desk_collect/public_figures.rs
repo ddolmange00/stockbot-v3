@@ -1038,7 +1038,7 @@ mod tests {
         // ensure_ascii=False.
         assert_eq!(
             python_dumps(&json!(["005930", "삼성", 1.0, null]), true),
-            r#"["005930", "삼성", 1.0, null]"#
+            r#"["005930", "\uc0bc\uc131", 1.0, null]"#
         );
         assert_eq!(
             python_dumps(&json!(["005930", "삼성", 1.0, null]), false),
