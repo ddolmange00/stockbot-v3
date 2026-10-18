@@ -1,5 +1,14 @@
-//! `ui.order_preview.v1` — `GET /api/v1/instrument/order-preview?market=&symbol=&account=&side=[&price=&qty=]`
+//! `ui.order_preview.v2` — `GET /api/v1/instrument/order-preview?market=&symbol=&account=&side=[&price=&qty=&qty_basis=&pct_bp=&amount=&position_id=&playbook=&stop_line=]`
 //! (`plan/impl/STAGE-BOUNDARIES.md` §9-6 O2, the order window's preview), read on request.
+//!
+//! **v2 (T2.6, owner decision 2026-10-18 #8): limit orders only.** A person's order is a `LIMIT`
+//! at the price they state — `order_type=MARKET` is refused (`DESK_ORDER_MARKET_REMOVED`) and
+//! v1's `market_ceiling` is gone: what a market buy went out at (the best ask raised by the
+//! `HUMAN_MANUAL` chase cap) is now `chase_limit`, a price the window may offer as the explicit
+//! limit, with the cap stated. The quantity may be asked as a share of the account's capacity or
+//! an amount (`qty_basis` = `SHARES` · `AMOUNT` · `CASH_PCT`); `sizing` states the whole shares
+//! the server computes for it ([`sizing`], [`capacity`]) — the order door computes the same at
+//! acceptance, the window never does.
 //!
 //! What an order of `account` on the instrument would meet at `price` × `qty`, from the same
 //! kernels the runtime and the preflight use — the desk restates none of them:
@@ -11,8 +20,9 @@
 //! | `fee` | the account's own schedule (`ShadowConfig::order_fees`: Shadow's declared, paper's contest cost schedule, live's declared) — `FeeSchedule::fill_fee` of one fill |
 //! | `broker_cash` | paper / live: the cash its execd last published, as its status file restates it (`paper_venue_status.json` / `live-execd/live_venue_status.json`); Shadow: not applicable — its limit is the ledger (`buying_power_rule`) |
 //! | `broker_limits` | live (Toss): what Toss itself states, as the broker view last read it (`data/state/toss_account.sqlite` `order_limits`, `toss_order_limits.v1`, read-only): the symbol's sellable quantity and price limits when the account holds it, the account's commission rate for the market today; paper · Shadow: not applicable |
-//! | `playbook_zone` | a `BUY` whose `playbook` is `PB_PULL` / `PB_BRK` (§9-3 X3, de 9c9b176ad) with its `stop_line`: the zone the runner's playbook runs on — the runner's published `STRUCTURE.CONFLUENCE` fact of the instrument (`runner_structure_confluence`, read through `composition::human::playbook_band_of`: `HEALTHY` only, the band holding the price, else the support below) — and its `X` (`composition::human::playbook_x`: the band's low floored onto the tick grid, above the stop line, the runner's own refusal codes otherwise), with whether `X` is below the entry: the limit, or a market buy's ceiling estimate above. The runner judges again on its own view at the tick, so this is an estimate |
-//! | `market_ceiling` | a `MARKET` buy only (`order_type=MARKET`, §9-3 H2 ②): it goes out as a `LIMIT` at `ask × (1 + cap)` floored onto the tick grid and at most the session's upper limit (KR 상한가, this answer's `band.upper` — none when the band is unknown or on US, as the runner clamps nothing then; an ask above it is `ASK_ABOVE_UPPER_LIMIT`) — `composition::human::market_ceiling_under` (de 682a4d5fa, audit #4 L7) over the active `HUMAN_MANUAL` package's cap (`ActiveChaseCap`, `runtime.sqlite`'s registry, one reader for the process), the same function the runner calls. The reservation here is the collector's best ask (`live_view.v2.sqlite`) with its own instant, held to the deployment's `quote_max_age_ns` as the runner's gates hold theirs (`QUOTE_ABSENT` · `QUOTE_UNUSABLE`); the runner takes the best ask again at the tick that issues the order, so this is an estimate (`estimate: true`) — the binding ceiling is on the receipt |
+//! | `playbook_zone` | a `BUY` whose `playbook` is `PB_PULL` / `PB_BRK` (§9-3 X3, de 9c9b176ad) with its `stop_line`: the zone the runner's playbook runs on — the runner's published `STRUCTURE.CONFLUENCE` fact of the instrument (`runner_structure_confluence`, read through `composition::human::playbook_band_of`: `HEALTHY` only, the band holding the price, else the support below) — and its `X` (`composition::human::playbook_x`: the band's low floored onto the tick grid, above the stop line, the runner's own refusal codes otherwise), with whether `X` is below the entry, the limit. The runner judges again on its own view at the tick, so this is an estimate |
+//! | `chase_limit` | a `BUY` (v1's `market_ceiling`, T2.6): the limit a market buy used to go out at — `ask × (1 + cap)` floored onto the tick grid and at most the session's upper limit (KR 상한가, this answer's `band.upper` — none when the band is unknown or on US; an ask above it is `ASK_ABOVE_UPPER_LIMIT`) — `composition::human::market_ceiling_under` (de 682a4d5fa, audit #4 L7) over the active `HUMAN_MANUAL` package's cap (`ActiveChaseCap`, `runtime.sqlite`'s registry, one reader for the process). The ask is the collector's best ask (`live_view.v2.sqlite`) with its own instant, held to the deployment's `quote_max_age_ns` as the runner's gates hold theirs (`QUOTE_ABSENT` · `QUOTE_UNUSABLE`). A price to offer, never an order type: the order the window sends is a `LIMIT` at whatever price the person confirms, and nothing re-prices it at the tick (`estimate: true` — the ask moves) |
+//! | `sizing` | the quantity on `qty_basis` (C1, [`sizing`]): `capacity` ([`capacity`] — cash for a `BUY`, sellable shares for a `SELL`, with its source and instant), the whole shares (`qty`, rounded down, the fee inside a `BUY`'s budget), `notional` · `fee` · `cash_needed`, `pct_bp_effective`, the slider's `steps` (10 · 25 · 50 · 100 %), `min_amount` (one share), `limits_applied` (the caps the order meets: preflight check 11's ledger cash, a live account's declared per-order notional cap — listed, never applied to the quantity), and `deviation` (the limit against the best ask for a `BUY`, the best bid for a `SELL`: bp · ticks · `needs_confirm` at the `[U]` 3 % or 10 ticks) |
 //!
 //! A cell that cannot be stated is `null` with its cause — the band's are the runner's own codes
 //! (`NO_REFERENCE_CLOSE`, `CA_UNRESOLVED`, `REFERENCE_INVALID`, `NO_FIXED_LIMIT`). Buying power is
@@ -49,11 +59,19 @@ use crate::surface_http::materializer::Store;
 use crate::surface_http::runtime::Answer;
 use crate::surface_http::runtime::Refused;
 use crate::surface_http::runtime::paper::{StatusFile, broker_cash_of, read_status_file};
-use crate::surface_http::runtime::read::{self as runtime_read, fixed};
+use crate::surface_http::runtime::read::{self as runtime_read, InstrumentMap, fixed};
 use stock_runtime::human::HumanPlaybook;
 
-/// `GET /api/v1/instrument/order-preview`.
-pub const ORDER_PREVIEW: &str = "ui.order_preview.v1";
+pub mod capacity;
+pub mod sizing;
+
+use sizing::{Basis, Capacity, Refusal};
+
+/// `GET /api/v1/instrument/order-preview` (v2: limit orders only, `sizing`, `chase_limit` — T2.6).
+pub const ORDER_PREVIEW: &str = "ui.order_preview.v2";
+
+/// A `MARKET` order asked of the window or the door (T2.6, owner decision 2026-10-18 #8).
+pub const DESK_ORDER_MARKET_REMOVED: &str = "DESK_ORDER_MARKET_REMOVED";
 
 /// The broker view's limits older than this are `stale` (three idle cycles).
 pub const LIMITS_STALE_AFTER_US: i64 = 15 * 60 * 1_000_000;
@@ -68,12 +86,110 @@ pub struct Query {
     side: Side,
     price: Option<Fixed>,
     qty: Option<Fixed>,
-    /// `MARKET` or `LIMIT` (absent = not stated): a `MARKET` buy gets `market_ceiling`.
-    market: bool,
+    /// How the quantity is asked (`qty_basis`): `Shares` when `qty` is stated, `None` when
+    /// neither a quantity nor a basis is (the capacity and the steps are still stated).
+    basis: Option<Basis>,
+    /// `SELL`: the lot sold (`position_id`, `<account>:<lot>`); absent = every lot of the
+    /// instrument.
+    position_id: Option<String>,
     /// The playbook a person's entry runs (`PB_PULL` · `PB_BRK`; absent or `none` = none).
     playbook: Option<HumanPlaybook>,
     /// The entry's stop line, at the market's scale (a playbook's `X` must be above it).
     stop_line: Option<Fixed>,
+}
+
+/// `qty_basis` of a person's order as the window and the door spell it (DESK-1018 §4.1 C1):
+/// `SHARES` (or absent) with `qty`, `AMOUNT` with `amount` (the account's currency, at most
+/// `amount_scale` places), `CASH_PCT` with `pct_bp` (1–10 000). `RISK_R` is refused until the
+/// risk unit is served. `Ok(None)` = neither a quantity nor a basis.
+///
+/// # Errors
+///
+/// The field and why, for the caller's own refusal.
+pub fn basis_of(
+    qty_basis: Option<&str>,
+    qty: Option<Fixed>,
+    pct_bp: Option<&str>,
+    amount: Option<&str>,
+    amount_scale: u8,
+) -> Result<Option<Basis>, (&'static str, String)> {
+    let stray = |field: &'static str, basis: &str| {
+        (field, format!("{field} 는 qty_basis {basis} 에 쓰지 않음"))
+    };
+    match qty_basis {
+        None | Some("SHARES") => {
+            if pct_bp.is_some() {
+                return Err(stray("pct_bp", "SHARES"));
+            }
+            if amount.is_some() {
+                return Err(stray("amount", "SHARES"));
+            }
+            Ok(qty.map(|qty| Basis::Shares(qty.raw())))
+        }
+        Some(basis @ ("AMOUNT" | "CASH_PCT")) => {
+            if qty.is_some() {
+                return Err((
+                    "qty",
+                    format!("qty_basis {basis} 의 수량은 서버가 정함 — qty 를 보내지 않음"),
+                ));
+            }
+            if basis == "AMOUNT" {
+                if pct_bp.is_some() {
+                    return Err(stray("pct_bp", basis));
+                }
+                let text = amount.ok_or_else(|| {
+                    ("amount", "qty_basis AMOUNT 에 amount 가 없음".to_string())
+                })?;
+                let amount = positive_decimal(text, amount_scale).ok_or_else(|| {
+                    let why = format!("amount {text:?} — 0보다 큰 수, 소수 {amount_scale}자리까지");
+                    ("amount", why)
+                })?;
+                Ok(Some(Basis::Amount(amount)))
+            } else {
+                if amount.is_some() {
+                    return Err(stray("amount", basis));
+                }
+                let text = pct_bp.ok_or_else(|| {
+                    ("pct_bp", "qty_basis CASH_PCT 에 pct_bp 가 없음".to_string())
+                })?;
+                // Digits only (`u32::from_str` takes a `+`), 1–10 000.
+                let bp = text
+                    .bytes()
+                    .all(|b| b.is_ascii_digit())
+                    .then(|| text.parse::<u32>().ok())
+                    .flatten()
+                    .filter(|bp| (1..=10_000).contains(bp))
+                    .ok_or_else(|| ("pct_bp", format!("pct_bp {text:?} — 1–10000 정수(bp)")))?;
+                Ok(Some(Basis::CashPct(bp)))
+            }
+        }
+        Some("RISK_R") => Err((
+            "qty_basis",
+            "R 기준 수량(RISK_R)은 아직 없음 — 위험 단위(1R) 계산이 나온 뒤 · 지금은 SHARES · AMOUNT · CASH_PCT"
+                .to_string(),
+        )),
+        Some(other) => Err((
+            "qty_basis",
+            format!("qty_basis {other:?} 는 SHARES · AMOUNT · CASH_PCT"),
+        )),
+    }
+}
+
+/// A positive decimal of at most `scale` places, never rounded.
+fn positive_decimal(text: &str, scale: u8) -> Option<Fixed> {
+    let (whole, frac) = text.split_once('.').unwrap_or((text, ""));
+    if whole.is_empty()
+        || !whole.bytes().all(|b| b.is_ascii_digit())
+        || !frac.bytes().all(|b| b.is_ascii_digit())
+        || (text.contains('.') && frac.is_empty())
+        || frac.len() > usize::from(scale)
+    {
+        return None;
+    }
+    let raw: i64 = format!("{whole}{frac:0<width$}", width = usize::from(scale))
+        .parse()
+        .ok()?;
+    (raw > 0).then(|| Fixed::new(raw, scale).ok()).flatten()
 }
 
 fn unprocessable(why: impl Into<String>) -> Refused {
@@ -82,36 +198,22 @@ fn unprocessable(why: impl Into<String>) -> Refused {
 
 /// A positive decimal at most `scale` places, never rounded (the order door's rule).
 fn decimal(text: &str, scale: u8, what: &str) -> Result<Fixed, Refused> {
-    let bad = || {
+    positive_decimal(text, scale).ok_or_else(|| {
         unprocessable(format!(
             "{what} {text:?} — 0보다 큰 수, 소수 {scale}자리까지"
         ))
-    };
-    let (whole, frac) = text.split_once('.').unwrap_or((text, ""));
-    if whole.is_empty()
-        || !whole.bytes().all(|b| b.is_ascii_digit())
-        || !frac.bytes().all(|b| b.is_ascii_digit())
-        || (text.contains('.') && frac.is_empty())
-        || frac.len() > usize::from(scale)
-    {
-        return Err(bad());
-    }
-    let raw: i64 = format!("{whole}{frac:0<width$}", width = usize::from(scale))
-        .parse()
-        .map_err(|_| bad())?;
-    if raw <= 0 {
-        return Err(bad());
-    }
-    Fixed::new(raw, scale).map_err(|_| bad())
+    })
 }
 
 impl Query {
-    /// `account` (required), `side` (`BUY` / `SELL`), `price` at the market's scale, `qty` whole
-    /// shares — the rest of the cells need `price`, the fee `qty` too.
+    /// `account` (required), `side` (`BUY` / `SELL`), `price` (the limit) at the market's scale,
+    /// `qty` whole shares or `qty_basis` with its `pct_bp` / `amount` ([`basis_of`]), a `SELL`'s
+    /// `position_id` — the rest of the cells need `price`, the fee a quantity too.
     ///
     /// # Errors
     ///
-    /// `422` for a missing account, an unknown side, a malformed price or quantity.
+    /// `422` for a missing account, an unknown side, a malformed price or quantity, a basis
+    /// without its value, `order_type=MARKET` (`DESK_ORDER_MARKET_REMOVED`).
     pub fn parse(market: MarketId, pairs: &[(String, String)]) -> Result<Query, Refused> {
         let last = |key: &str| {
             pairs
@@ -138,15 +240,49 @@ impl Query {
             .map(|p| decimal(p, market.price_scale(), "price"))
             .transpose()?;
         let qty = last("qty").map(|q| decimal(q, 0, "qty")).transpose()?;
-        let market_order = match last("order_type") {
-            None | Some("LIMIT") => false,
-            Some("MARKET") => true,
+        match last("order_type") {
+            None | Some("LIMIT") => {}
+            Some("MARKET") => {
+                return Err(Refused::Invalid(
+                    DESK_ORDER_MARKET_REMOVED,
+                    "시장가 주문은 없음 — 지정가만(매수는 chase_limit 가 예전 시장가의 최대 체결가)"
+                        .to_string(),
+                ));
+            }
             Some(other) => {
                 return Err(unprocessable(format!(
-                    "order_type {other:?} 는 MARKET 또는 LIMIT"
+                    "order_type {other:?} 는 LIMIT(지정가만)"
                 )));
             }
-        };
+        }
+        let basis = basis_of(
+            last("qty_basis"),
+            qty,
+            last("pct_bp"),
+            last("amount"),
+            market.price_scale(),
+        )
+        .map_err(|(_, why)| unprocessable(why))?;
+        let position_id = last("position_id")
+            .map(|lot| {
+                // A lot id is the planner's (candidate scope, package @ version, `#` account):
+                // printable ASCII, no space; the account prefix is what is checked.
+                let ok = lot.len() <= 256
+                    && lot
+                        .strip_prefix(account.as_str())
+                        .is_some_and(|rest| rest.len() > 1 && rest.starts_with(':'))
+                    && lot.bytes().all(|b| b.is_ascii_graphic());
+                if !ok {
+                    return Err(unprocessable(
+                        "position_id 는 이 계좌의 로트 id(<계좌>:<로트>)",
+                    ));
+                }
+                if side == Side::Buy {
+                    return Err(unprocessable("position_id 는 매도(SELL)의 로트만"));
+                }
+                Ok(lot.to_string())
+            })
+            .transpose()?;
         let playbook = match last("playbook") {
             None | Some("none") => None,
             Some("PB_PULL") => Some(HumanPlaybook::Pull),
@@ -165,7 +301,8 @@ impl Query {
             side,
             price,
             qty,
-            market: market_order,
+            basis,
+            position_id,
             playbook,
             stop_line,
         })
@@ -624,25 +761,25 @@ fn cause_blank(cause: &str, text: impl Into<String>) -> Value {
     json!({"code": "UNJUDGEABLE", "cause": cause, "text": text.into()})
 }
 
-/// The reservation a market buy's ceiling is estimated on (module doc, `market_ceiling`): the
-/// best ask and its instant, held to the deployment's quote tolerance as the runner's gates hold
-/// theirs — `Err((cause, why))`.
+/// A best quote of one side as the preview uses it (`chase_limit`, `deviation`): the price and
+/// its instant, held to the deployment's quote tolerance as the runner's gates hold theirs —
+/// `Err((cause, why))`. `what` = the side in the window's words (`매도 1호가` · `매수 1호가`).
 fn reservation(
-    ask: Option<(Fixed, i64)>,
+    quote: Option<(Fixed, i64)>,
     now_ns: i64,
     max_age_ns: i64,
+    what: &str,
 ) -> Result<(Fixed, i64), (&'static str, String)> {
-    let Some((ask, at)) = ask else {
+    let Some((price, at)) = quote else {
         return Err((
             QUOTE_ABSENT,
-            "매도 1호가 없음 — 수집기 실시간 호가에 이 종목이 없음(종목을 연 동안 받는다)"
-                .to_string(),
+            format!("{what} 없음 — 수집기 실시간 호가에 이 종목이 없음(종목을 연 동안 받는다)"),
         ));
     };
     if at > now_ns {
         return Err((
             QUOTE_UNUSABLE,
-            "매도 1호가의 시각이 지금보다 뒤 — 시각이 맞지 않는 호가는 쓰지 않음".to_string(),
+            format!("{what}의 시각이 지금보다 뒤 — 시각이 맞지 않는 호가는 쓰지 않음"),
         ));
     }
     let age = now_ns - at;
@@ -650,85 +787,82 @@ fn reservation(
         return Err((
             QUOTE_UNUSABLE,
             format!(
-                "매도 1호가가 {}초 전 값 — 러너는 {}초 넘은 호가로 주문하지 않음",
+                "{what}가 {}초 전 값 — 러너는 {}초 넘은 호가로 주문하지 않음",
                 age / 1_000_000_000,
                 max_age_ns / 1_000_000_000
             ),
         ));
     }
-    Ok((ask, at))
+    Ok((price, at))
 }
 
-/// The collector's best ask of the instrument and its instant (the quote's own time, else the
-/// book's receipt); `Ok(None)` = the cache holds no ask of it.
-fn collector_ask(
-    state_dir: &Path,
-    market: MarketId,
-    symbol: &str,
-) -> Result<Option<(Fixed, i64)>, String> {
+/// The collector's best bid and ask of an instrument, each with the quote's instant (its own
+/// time, else the book's receipt); a side the cache does not hold is `None`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct BestQuote {
+    bid: Option<(Fixed, i64)>,
+    ask: Option<(Fixed, i64)>,
+}
+
+/// [`BestQuote`] of the instrument from the collector's cache (`live_view.v2.sqlite`).
+fn collector_quote(state_dir: &Path, market: MarketId, symbol: &str) -> Result<BestQuote, String> {
     let Some(reader) =
         stock_stream::live::LiveReader::open(state_dir).map_err(|error| error.to_string())?
     else {
-        return Ok(None);
+        return Ok(BestQuote::default());
     };
     let Some(stored) = reader
         .quote(market, symbol)
         .map_err(|error| error.to_string())?
     else {
-        return Ok(None);
+        return Ok(BestQuote::default());
     };
     let q = &stored.quote;
-    let (Some(raw), Some(at)) = (q.facts.ask, q.facts.quoted_at_ns.or(q.book_received_ns)) else {
-        return Ok(None);
+    let Some(at) = q.facts.quoted_at_ns.or(q.book_received_ns) else {
+        return Ok(BestQuote::default());
     };
-    Fixed::new(raw, q.price_scale)
-        .map(|ask| Some((ask, at)))
-        .map_err(|error| error.to_string())
+    let side = |raw: Option<i64>| -> Result<Option<(Fixed, i64)>, String> {
+        raw.map(|raw| {
+            Fixed::new(raw, q.price_scale)
+                .map(|price| (price, at))
+                .map_err(|error| error.to_string())
+        })
+        .transpose()
+    };
+    Ok(BestQuote {
+        bid: side(q.facts.bid)?,
+        ask: side(q.facts.ask)?,
+    })
 }
 
-/// The market buy's ceiling cell (module doc): `(cell, blank reason, the ceiling)`; `upper` = the
-/// session's upper limit when the band is known (KR), the clamp the runner applies.
-fn ceiling_cell(
+/// The `chase_limit` cell (module doc): `(cell, blank reason)` from the best ask as
+/// [`reservation`] held it; `upper` = the session's upper limit when the band is known (KR).
+fn chase_limit_cell(
     store: &Store,
     market: MarketId,
-    symbol: &str,
-    max_age_ns: i64,
-    now_ns: i64,
+    ask: Result<(Fixed, i64), Value>,
     upper: Option<Fixed>,
-) -> (Value, Value, Option<Fixed>) {
-    match ceiling_of(store, market, symbol, max_age_ns, now_ns, upper) {
-        Ok((cell, ceiling)) => (cell, Value::Null, Some(ceiling)),
-        Err(why) => (Value::Null, why, None),
+    now_ns: i64,
+) -> (Value, Value) {
+    match ask.and_then(|ask| chase_limit_of(store, market, ask, upper, now_ns)) {
+        Ok(cell) => (cell, Value::Null),
+        Err(why) => (Value::Null, why),
     }
 }
 
-/// [`ceiling_cell`]'s work: `Ok((cell, ceiling))` or the blank reason.
-fn ceiling_of(
+/// [`chase_limit_cell`]'s work over a held best ask: the cell or the blank reason.
+fn chase_limit_of(
     store: &Store,
     market: MarketId,
-    symbol: &str,
-    max_age_ns: i64,
-    now_ns: i64,
+    (ask, at): (Fixed, i64),
     upper: Option<Fixed>,
-) -> Result<(Value, Fixed), Value> {
+    now_ns: i64,
+) -> Result<Value, Value> {
     let Some(state_dir) = store.runtime_config().state_dirs.first() else {
         return Err(cause_blank(
             "LIVE_NO_STATE_DIR",
-            "러너 상태 폴더(--runtime-state)가 지정되지 않음 — 호가와 사람 주문 패키지를 찾을 곳 없음",
+            "러너 상태 폴더(--runtime-state)가 지정되지 않음 — 사람 주문 패키지를 찾을 곳 없음",
         ));
-    };
-    let ask = match collector_ask(state_dir, market, symbol) {
-        Ok(ask) => ask,
-        Err(why) => {
-            return Err(cause_blank(
-                "LIVE_CACHE_UNREADABLE",
-                format!("수집기 실시간 호가를 읽지 못함 — {why}"),
-            ));
-        }
-    };
-    let (ask, at) = match reservation(ask, now_ns, max_age_ns) {
-        Ok(found) => found,
-        Err((cause, why)) => return Err(cause_blank(cause, why)),
     };
     let (db, conn) = runtime_read::open_checked(
         state_dir,
@@ -757,42 +891,32 @@ fn ceiling_of(
             .trim()
             .to_string();
         let text = if cause == HUMAN_PACKAGE_NOT_ACTIVE {
-            "사람 주문 패키지가 활성 상태가 아님 — 최대 체결가를 정할 수 없음".to_string()
+            "사람 주문 패키지가 활성 상태가 아님 — 추격 상한 가격을 정할 수 없음".to_string()
         } else if cause == "ASK_ABOVE_UPPER_LIMIT" {
-            "매도 1호가가 오늘 상한가 위 — 이 가격으로는 살 수 없어 러너가 시장가 매수를 거부한다"
-                .to_string()
+            "매도 1호가가 오늘 상한가 위 — 이 가격으로는 살 수 없음".to_string()
         } else {
-            format!("최대 체결가를 정할 수 없음 — {refusal}")
+            format!("추격 상한 가격을 정할 수 없음 — {refusal}")
         };
         cause_blank(&cause, text)
     };
-    let cap_ppm = match cap {
-        Ok(cap) => cap,
-        Err(refusal) => return Err(refused(refusal)),
-    };
-    match market_ceiling_under(market, ask, cap_ppm, upper) {
-        Ok(ceiling) => Ok((
-            json!({
-                "ceiling": fixed(ceiling),
-                // The session's upper limit the runner clamps at (KR, band known), and whether the
-                // ceiling stopped there.
-                "upper_limit": upper.map(fixed),
-                "at_upper": upper.is_some_and(|u| u.normalize_to(ceiling.scale()).is_ok_and(|u| u == ceiling)),
-                "cap_ppm": cap_ppm,
-                "cap_pct": f64::from(cap_ppm) / 10_000.0,
-                "package": HUMAN_MANUAL,
-                "estimate": true,
-                "basis": {
-                    "kind": "BEST_ASK",
-                    "ask": fixed(ask),
-                    "observed_at": rfc3339_micros(at.div_euclid(1_000)),
-                    "source": "수집기 실시간 호가의 매도 1호가 — 러너는 주문을 내는 판단 회차의 매도 1호가로 다시 정한다(정의는 같고 시각만 다름)",
-                },
-            }),
-            ceiling,
-        )),
-        Err(refusal) => Err(refused(refusal)),
-    }
+    let cap_ppm = cap.map_err(refused)?;
+    let price = market_ceiling_under(market, ask, cap_ppm, upper).map_err(refused)?;
+    Ok(json!({
+        "price": fixed(price),
+        // The session's upper limit it stops at (KR, band known), and whether it stopped there.
+        "upper_limit": upper.map(fixed),
+        "at_upper": upper.is_some_and(|u| u.normalize_to(price.scale()).is_ok_and(|u| u == price)),
+        "cap_ppm": cap_ppm,
+        "cap_pct": f64::from(cap_ppm) / 10_000.0,
+        "package": HUMAN_MANUAL,
+        "estimate": true,
+        "basis": {
+            "kind": "BEST_ASK",
+            "ask": fixed(ask),
+            "observed_at": rfc3339_micros(at.div_euclid(1_000)),
+            "source": "수집기 실시간 호가의 매도 1호가 × (1 + 사람 주문 패키지 추격 상한), 호가 단위로 내림 — 보낼 지정가로 고를 수 있는 값이고, 보낸 지정가는 그대로 나간다(러너가 다시 정하지 않음)",
+        },
+    }))
 }
 
 /// Whether `x` is below `entry`, compared at the finer of their scales (`None` when they share
@@ -802,8 +926,8 @@ fn below(x: Fixed, entry: Fixed) -> Option<bool> {
     Some(x.normalize_to(scale).ok()?.raw() < entry.normalize_to(scale).ok()?.raw())
 }
 
-/// The playbook cell (module doc, `playbook_zone`): `(cell, blank reason)`. `entry` = the limit,
-/// or a market buy's ceiling estimate, and which (`LIMIT` · `MARKET_CEILING`).
+/// The playbook cell (module doc, `playbook_zone`): `(cell, blank reason)`. `entry` = the limit
+/// and which (`LIMIT`).
 fn playbook_cell(
     store: &Store,
     instrument: &str,
@@ -912,9 +1036,9 @@ fn playbook_cell(
         "below_entry": below_entry,
     });
     blank::reason_nulls(&mut cell, |key| match key {
-        "entry" | "below_entry" if entry.is_none() => blank::not_applicable(
-            "진입가 전 — 지정가를 적거나 시장가 매수의 최대 체결가가 나오면 X 와 견줌",
-        ),
+        "entry" | "below_entry" if entry.is_none() => {
+            blank::not_applicable("진입가 전 — 지정가를 적으면 X 와 견줌")
+        }
         "below_entry" => {
             blank::unjudgeable("X 와 진입가의 자릿수가 맞지 않음", "주문 칸", "자릿수")
         }
@@ -927,7 +1051,235 @@ fn playbook_cell(
     (cell, Value::Null)
 }
 
-/// `ui.order_preview.v1` (module doc).
+/// A sizing refusal as a cell's blank reason: the closed code its kind is, with the cause.
+fn refusal_blank((cause, text): &Refusal) -> Value {
+    let code = match *cause {
+        sizing::CASH_STALE => "STALE",
+        sizing::QTY_ZERO_AT_BASIS | sizing::PRICE_REQUIRED => "NOT_APPLICABLE",
+        _ => "UNJUDGEABLE",
+    };
+    json!({"code": code, "cause": cause, "text": text})
+}
+
+/// What the `sizing` cell is built from (module doc) — read by [`read`], given whole to
+/// [`sizing_cell`] so the contract is checked without a deployment.
+struct SizingIn<'a> {
+    market: MarketId,
+    side: Side,
+    basis: Option<Basis>,
+    /// The limit.
+    price: Option<Fixed>,
+    capacity: &'a Result<Capacity, Refusal>,
+    /// The account's fee of one fill at the limit.
+    fee: Option<sizing::FeeOf<'a>>,
+    /// The filling side's best quote as [`reservation`] held it, or why not.
+    quote: Result<(Fixed, i64), Value>,
+    /// The runtime ledger's free cash (preflight check 11), when it reads.
+    ledger_cash: Option<Capacity>,
+    /// A live account's declared largest new-risk order (`order_notional_cap`).
+    order_cap: Option<Fixed>,
+    now_ns: i64,
+}
+
+/// One slider step (`steps[]`): the shares at `bp` of the capacity and the cash they need.
+fn step_cell(input: &SizingIn<'_>, capacity: &Capacity, bp: u32) -> Value {
+    let mut cell = match sizing::size(
+        input.side,
+        Basis::CashPct(bp),
+        input.price,
+        Some(capacity),
+        input.fee,
+    ) {
+        Ok(sized) => json!({
+            "pct_bp": bp,
+            "qty": sized.qty.to_string(),
+            "cash_needed": sized.cash_needed.map(fixed),
+        }),
+        Err(refusal) => json!({
+            "pct_bp": bp,
+            "qty": Value::Null,
+            "qty_blank_reason": refusal_blank(&refusal),
+            "cash_needed": Value::Null,
+        }),
+    };
+    let side = input.side;
+    blank::reason_nulls(&mut cell, |key| match key {
+        "cash_needed" if side == Side::Sell => blank::not_applicable("매도는 필요 현금 없음"),
+        _ => blank::not_applicable("이 눈금의 수량이 정해지지 않음"),
+    });
+    cell
+}
+
+/// The caps the order meets (`limits_applied`, never applied to the quantity) and what they are
+/// read from (`limits_scope`).
+fn limits_cell(input: &SizingIn<'_>) -> (Value, String) {
+    let mut caps = Vec::new();
+    let mut scope = Vec::new();
+    if input.side == Side::Sell {
+        return (
+            json!([]),
+            "매도의 상한은 매도 가능 수량(capacity) — 넘는 수량은 집행이 거부".to_string(),
+        );
+    }
+    let Some(price) = input.price else {
+        return (
+            json!([]),
+            "지정가를 적으면 사전 검사 11(장부 현금) · 실거래 주문당 상한의 수량 상한".to_string(),
+        );
+    };
+    match &input.ledger_cash {
+        Some(cash) => {
+            if let Ok(sized) = sizing::size(
+                Side::Buy,
+                Basis::CashPct(10_000),
+                Some(price),
+                Some(cash),
+                input.fee,
+            ) {
+                caps.push(
+                    json!({"code": "INSUFFICIENT_BUYING_POWER", "qty_cap": sized.qty.to_string()}),
+                );
+            } else {
+                caps.push(json!({"code": "INSUFFICIENT_BUYING_POWER", "qty_cap": "0"}));
+            }
+            scope.push("사전 검사 11: 장부 현금 − 예약(수수료 포함)");
+        }
+        None => scope.push("장부 현금을 읽지 못해 사전 검사 11 상한은 싣지 않음"),
+    }
+    if let Some(cap) = input.order_cap {
+        let qty = sizing::size(Side::Buy, Basis::Amount(cap), Some(price), None, None)
+            .map_or(0, |sized| sized.qty);
+        caps.push(json!({"code": "VENUE_ORDER_NOTIONAL_CAP", "qty_cap": qty.to_string()}));
+        scope.push(
+            "실거래 주문당 상한(선언 order_notional_cap, 지정가 × 수량) — 하루 신규 위험 상한(VENUE_DAILY_NEW_RISK_CAP)은 그날 쓴 양을 집행이 세어 여기 없음",
+        );
+    }
+    scope.push("₩1억 이상은 창의 두 번째 확인(confirm_high_value)");
+    (json!(caps), scope.join(" · "))
+}
+
+/// The `deviation` cell (module doc): `(cell, blank reason)`.
+fn deviation_cell(input: &SizingIn<'_>) -> (Value, Value) {
+    let Some(price) = input.price else {
+        return (
+            Value::Null,
+            blank::not_applicable("지정가를 적으면 최우선 호가와의 거리"),
+        );
+    };
+    let (quote, at) = match &input.quote {
+        Ok(found) => *found,
+        Err(why) => return (Value::Null, why.clone()),
+    };
+    match sizing::deviation(input.market, input.side, price, quote) {
+        Ok(found) => (
+            json!({
+                "bp": found.bp,
+                "ticks": found.ticks,
+                "ticks_capped": found.ticks >= sizing::TICKS_COUNTED,
+                "needs_confirm": found.needs_confirm,
+                "basis": if input.side == Side::Buy { "BEST_ASK" } else { "BEST_BID" },
+                "quote": fixed(quote),
+                "observed_at": rfc3339_micros(at.div_euclid(1_000)),
+                "confirm_at": {"bp": sizing::DEVIATION_CONFIRM_BP, "ticks": sizing::DEVIATION_CONFIRM_TICKS},
+            }),
+            Value::Null,
+        ),
+        Err(why) => (
+            Value::Null,
+            blank::unjudgeable(
+                format!("호가와의 거리를 셀 수 없음 — {why}"),
+                "호가 단위 표",
+                "가격 거부",
+            ),
+        ),
+    }
+}
+
+/// The `sizing` cell (module doc, C1) and the whole shares it states (the fee cell's quantity
+/// when the request names none).
+fn sizing_cell(input: &SizingIn<'_>) -> (Value, Option<i64>) {
+    // A share of a capacity that does not read is that capacity's own cause.
+    let sized = input.basis.map(|basis| match (basis, input.capacity) {
+        (Basis::CashPct(_), Err(refusal)) => Err(refusal.clone()),
+        (basis, capacity) => sizing::size(
+            input.side,
+            basis,
+            input.price,
+            capacity.as_ref().ok(),
+            input.fee,
+        ),
+    });
+    let qty = sized.as_ref().and_then(|s| s.as_ref().ok()).map(|s| s.qty);
+    let (capacity, capacity_why) = match input.capacity {
+        Ok(capacity) => (capacity.cell(), Value::Null),
+        Err(refusal) => (Value::Null, refusal_blank(refusal)),
+    };
+    let steps = match input.capacity {
+        Ok(capacity) => json!(
+            sizing::STEPS_BP
+                .iter()
+                .map(|bp| step_cell(input, capacity, *bp))
+                .collect::<Vec<_>>()
+        ),
+        Err(_) => Value::Null,
+    };
+    let (deviation, deviation_why) = deviation_cell(input);
+    let (limits, scope) = limits_cell(input);
+    let ok = sized.as_ref().and_then(|s| s.as_ref().ok());
+    let mut cell = json!({
+        "basis": input.basis.map(Basis::code),
+        "pct_bp": match input.basis { Some(Basis::CashPct(bp)) => json!(bp), _ => Value::Null },
+        "amount": match input.basis { Some(Basis::Amount(amount)) => json!(fixed(amount)), _ => Value::Null },
+        "capacity": capacity,
+        "capacity_blank_reason": capacity_why,
+        "qty": qty.map(|qty| qty.to_string()),
+        "notional": ok.and_then(|s| s.notional).map(fixed),
+        "fee": ok.and_then(|s| s.fee).map(fixed),
+        "cash_needed": ok.and_then(|s| s.cash_needed).map(fixed),
+        "pct_bp_effective": ok.and_then(|s| s.pct_bp_effective),
+        "steps": steps,
+        "min_amount": input.price.and_then(|price| sizing::one_share(input.side, price, input.fee)).map(fixed),
+        "limits_applied": limits,
+        "limits_scope": scope,
+        "deviation": deviation,
+        "deviation_blank_reason": deviation_why,
+        "sized_at": rfc3339_micros(input.now_ns.div_euclid(1_000)),
+    });
+    let qty_why = match &sized {
+        None => blank::not_applicable("수량 · 금액 · 비율 중 하나를 적으면 서버가 주 수를 정함"),
+        Some(Err(refusal)) => refusal_blank(refusal),
+        Some(Ok(_)) => Value::Null,
+    };
+    let capacity_reason = cell["capacity_blank_reason"].clone();
+    let (side, priced, fee_known) = (input.side, input.price.is_some(), input.fee.is_some());
+    blank::reason_nulls(&mut cell, |key| match key {
+        "pct_bp" => blank::not_applicable("qty_basis CASH_PCT 일 때만"),
+        "amount" => blank::not_applicable("qty_basis AMOUNT 일 때만"),
+        "basis" | "qty" => qty_why.clone(),
+        "steps" => capacity_reason.clone(),
+        "min_amount" => blank::not_applicable("지정가를 적으면 1주 금액"),
+        "cash_needed" if side == Side::Sell => blank::not_applicable("매도는 필요 현금 없음"),
+        _ if qty.is_none() => qty_why.clone(),
+        "notional" | "fee" | "cash_needed" if !priced => {
+            blank::not_applicable("지정가를 적으면 금액")
+        }
+        "fee" if !fee_known => blank::unjudgeable(
+            "이 계좌의 수수료 표를 이 빌드가 싣지 않음",
+            "배포 설정 fee_schedule",
+            "표 없음",
+        ),
+        "pct_bp_effective" if !capacity_reason.is_null() => capacity_reason.clone(),
+        "pct_bp_effective" => blank::not_applicable("가용이 0 이하 — 차지하는 몫을 셀 수 없음"),
+        _ => blank::unjudgeable(
+            format!("{key} 를 계산하지 못함"),
+            "주문 미리보기",
+            "계산 거부",
+        ),
+    });
+    (cell, qty)
+}
+
+/// `ui.order_preview.v2` (module doc).
 pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us: i64) -> Answer {
     let market =
         MarketId::from_code(inst.market).map_err(|_| unprocessable("market 은 KR · US"))?;
@@ -943,7 +1295,7 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
     })?;
     let currency = if market == MarketId::Kr { "KRW" } else { "USD" };
     let (tick, tick_why) = tick(market, q.price);
-    // The band's upper limit is the market buy's clamp below (none = the runner clamps nothing).
+    // The band's upper limit is the chase limit's clamp below (none = nothing clamps).
     let (band, band_why, upper) = match band(store, inst, market, now_ns) {
         Ok((cell, upper)) => (cell, Value::Null, Some(upper)),
         Err((code, why)) if code == NO_FIXED_LIMIT => (
@@ -957,7 +1309,98 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
             None,
         ),
     };
-    let (fee, fee_why) = match (shadow.order_fees(&q.account), q.price, q.qty) {
+    let fees = shadow.order_fees(&q.account);
+    let state_dir = store.runtime_config().state_dirs.first().cloned();
+    // The filling side's best quote, held to the deployment's quote tolerance.
+    let quote = state_dir
+        .as_deref()
+        .map(|dir| collector_quote(dir, market, &inst.symbol));
+    let held = |side: Side| -> Result<(Fixed, i64), Value> {
+        let (pick, what): (fn(&BestQuote) -> Option<(Fixed, i64)>, &str) = match side {
+            Side::Buy => (|best: &BestQuote| best.ask, "매도 1호가"),
+            Side::Sell => (|best: &BestQuote| best.bid, "매수 1호가"),
+        };
+        match &quote {
+            None => Err(cause_blank(
+                "LIVE_NO_STATE_DIR",
+                "러너 상태 폴더(--runtime-state)가 지정되지 않음 — 호가를 찾을 곳 없음",
+            )),
+            Some(Err(why)) => Err(cause_blank(
+                "LIVE_CACHE_UNREADABLE",
+                format!("수집기 실시간 호가를 읽지 못함 — {why}"),
+            )),
+            Some(Ok(best)) => reservation(pick(best), now_ns, shadow.quote_max_age_ns(), what)
+                .map_err(|(cause, why)| cause_blank(cause, why)),
+        }
+    };
+    // What the account can spend or sell now — the door reads the same ([`capacity::read`]).
+    let ids = InstrumentMap::load_cached(&store.runtime_config().shadow_configs)
+        .ids_of(inst.market, &inst.symbol);
+    let unread = if q.side == Side::Buy {
+        sizing::CASH_UNKNOWN
+    } else {
+        sizing::SELLABLE_UNKNOWN
+    };
+    let capacity = match &state_dir {
+        None => Err((
+            unread,
+            "러너 상태 폴더(--runtime-state)가 지정되지 않음 — 장부를 찾을 곳 없음".to_string(),
+        )),
+        Some(_) if q.side == Side::Sell && q.position_id.is_none() && ids.is_empty() => Err((
+            sizing::SELLABLE_UNKNOWN,
+            "배포 설정이 이 종목을 러너 종목으로 잇지 않음 — 보유를 찾지 못함".to_string(),
+        )),
+        Some(dir) => capacity::read(
+            store,
+            dir,
+            &capacity::Ask {
+                lane,
+                account: &q.account,
+                side: q.side,
+                market,
+                lot: q.position_id.as_deref(),
+                instruments: &ids,
+            },
+            now_ns,
+        ),
+    };
+    let ledger_cash = match (&state_dir, q.side) {
+        (Some(dir), Side::Buy) => capacity::ledger(dir, &q.account, now_ns).ok(),
+        _ => None,
+    };
+    let order_cap = shadow
+        .live_venues()
+        .iter()
+        .find(|live| live.account_id == q.account)
+        .map(|live| live.order_notional_cap);
+    let fee_at = match (&fees, q.price) {
+        (Some(fees), Some(price)) => {
+            let side = q.side;
+            Some(move |qty: i64| -> Result<Fixed, String> {
+                let qty = Fixed::new(qty, 0).map_err(|error| error.to_string())?;
+                fees.fill_fee(side, price, qty)
+                    .map_err(|error| error.to_string())
+            })
+        }
+        _ => None,
+    };
+    let (sizing_out, sized_qty) = sizing_cell(&SizingIn {
+        market,
+        side: q.side,
+        basis: q.basis,
+        price: q.price,
+        capacity: &capacity,
+        fee: fee_at.as_ref().map(|fee| fee as sizing::FeeOf<'_>),
+        quote: held(q.side),
+        ledger_cash,
+        order_cap,
+        now_ns,
+    });
+    // The fee of one fill: the stated quantity, else the one the basis sized.
+    let fee_qty = q
+        .qty
+        .or_else(|| sized_qty.and_then(|qty| Fixed::new(qty, 0).ok()));
+    let (fee, fee_why) = match (&fees, q.price, fee_qty) {
         (None, _, _) => (
             Value::Null,
             blank::unjudgeable(
@@ -988,34 +1431,23 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
     let (cash, cash_why, cash_file) = broker_cash(store, lane, &q.account, currency, now_ns);
     let (limits, limits_why, limits_file) =
         broker_limits(store, lane, market, &inst.symbol, now_us);
-    let (ceiling, ceiling_why, ceiling_price) = if q.side == Side::Buy && q.market {
-        ceiling_cell(
-            store,
-            market,
-            &inst.symbol,
-            shadow.quote_max_age_ns(),
-            now_ns,
-            upper,
-        )
+    let (chase, chase_why) = if q.side == Side::Buy {
+        chase_limit_cell(store, market, held(Side::Buy), upper, now_ns)
     } else {
         (
             Value::Null,
-            blank::not_applicable(
-                "최대 체결가는 시장가 매수에만 — 지정가는 그 가격, 시장가 매도는 진짜 시장가",
-            ),
-            None,
+            blank::not_applicable("추격 상한 가격은 매수에만 — 매도는 적은 지정가 그대로"),
         )
     };
     // The runtime keys an instrument by its venue symbol (`open_positions`, the runner's facts).
     let (playbook, playbook_why) = match (q.side, q.playbook) {
-        (Side::Buy, Some(playbook)) => {
-            let entry = if q.market {
-                ceiling_price.map(|price| (price, "MARKET_CEILING"))
-            } else {
-                q.price.map(|price| (price, "LIMIT"))
-            };
-            playbook_cell(store, &inst.symbol, playbook, q.stop_line, entry)
-        }
+        (Side::Buy, Some(playbook)) => playbook_cell(
+            store,
+            &inst.symbol,
+            playbook,
+            q.stop_line,
+            q.price.map(|price| (price, "LIMIT")),
+        ),
         (Side::Buy, None) => (
             Value::Null,
             blank::not_applicable("관리 방식이 플레이북(눌림 · 돌파)이 아님 — 무효선 X 없음"),
@@ -1028,19 +1460,25 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
     let mut files = Vec::new();
     files.extend(cash_file);
     files.extend(limits_file);
+    let mut inputs = json!({
+        "side": if q.side == Side::Buy { "BUY" } else { "SELL" },
+        "price": q.price.map(fixed),
+        "qty": q.qty.map(fixed),
+        "qty_basis": q.basis.map(Basis::code),
+        "position_id": q.position_id,
+        "playbook": q.playbook.map(HumanPlaybook::code),
+        "stop_line": q.stop_line.map(fixed),
+    });
+    blank::reason_nulls(&mut inputs, |key| {
+        blank::not_applicable(format!("요청에 {key} 없음"))
+    });
     let data = json!({
         "market": inst.market,
         "symbol": inst.symbol,
         "account_id": q.account,
         "lane": lane,
-        "inputs": {
-            "side": if q.side == Side::Buy { "BUY" } else { "SELL" },
-            "price": q.price.map(fixed),
-            "qty": q.qty.map(fixed),
-            "order_type": if q.market { "MARKET" } else { "LIMIT" },
-            "playbook": q.playbook.map(HumanPlaybook::code),
-            "stop_line": q.stop_line.map(fixed),
-        },
+        "order_type": "LIMIT",
+        "inputs": inputs,
         "tick": tick,
         "tick_blank_reason": tick_why,
         "band": band,
@@ -1051,11 +1489,12 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
         "broker_cash_blank_reason": cash_why,
         "broker_limits": limits,
         "broker_limits_blank_reason": limits_why,
-        "market_ceiling": ceiling,
-        "market_ceiling_blank_reason": ceiling_why,
+        "chase_limit": chase,
+        "chase_limit_blank_reason": chase_why,
+        "sizing": sizing_out,
         "playbook_zone": playbook,
         "playbook_zone_blank_reason": playbook_why,
-        "buying_power_rule": "매수 금액(수량 × 가격, 시장가는 매도 1호가) ≤ 장부 현금 − 예약 — 사전 검사 11",
+        "buying_power_rule": "매수 금액(수량 × 지정가 + 수수료) ≤ 장부 현금 − 예약 — 사전 검사 11",
         "gaps": [],
     });
     Ok((data, files))
@@ -1102,16 +1541,83 @@ mod tests {
             .is_err()
         );
         assert!(Query::parse(MarketId::Kr, &pairs(&[("side", "BUY")])).is_err());
-        // order_type: MARKET asks for the ceiling; LIMIT or none does not; any other word refuses.
-        let market = |t: &str| {
+        // order_type: LIMIT or none is the order (limit orders only, T2.6); MARKET is refused by
+        // its own code, any other word as a field.
+        let typed = |t: &str| {
             Query::parse(
                 MarketId::Kr,
                 &pairs(&[("account", "A"), ("side", "BUY"), ("order_type", t)]),
             )
         };
-        assert!(market("MARKET").unwrap().market);
-        assert!(!market("LIMIT").unwrap().market);
-        assert!(market("STOP").is_err());
+        assert!(typed("LIMIT").is_ok());
+        assert!(matches!(
+            typed("MARKET"),
+            Err(Refused::Invalid(DESK_ORDER_MARKET_REMOVED, _))
+        ));
+        assert!(matches!(
+            typed("STOP"),
+            Err(Refused::Invalid("INVALID_FIELD", _))
+        ));
+        // qty_basis: SHARES with qty (or qty alone), AMOUNT with amount, CASH_PCT with pct_bp
+        // 1–10000; a basis without its value, a stray value, a qty beside a server-sized basis
+        // and RISK_R are refused.
+        let based = |list: &[(&str, &str)]| {
+            let mut all = vec![("account", "A"), ("side", "BUY")];
+            all.extend_from_slice(list);
+            Query::parse(MarketId::Kr, &pairs(&all))
+        };
+        assert_eq!(
+            based(&[("qty", "10")]).unwrap().basis,
+            Some(Basis::Shares(10))
+        );
+        assert_eq!(based(&[]).unwrap().basis, None);
+        assert_eq!(
+            based(&[("qty_basis", "CASH_PCT"), ("pct_bp", "2500")])
+                .unwrap()
+                .basis,
+            Some(Basis::CashPct(2_500))
+        );
+        assert_eq!(
+            based(&[("qty_basis", "AMOUNT"), ("amount", "500000")])
+                .unwrap()
+                .basis,
+            Some(Basis::Amount(Fixed::new(500_000, 0).unwrap()))
+        );
+        for bad in [
+            &[("qty_basis", "CASH_PCT")][..],
+            &[("qty_basis", "CASH_PCT"), ("pct_bp", "0")],
+            &[("qty_basis", "CASH_PCT"), ("pct_bp", "10001")],
+            &[("qty_basis", "CASH_PCT"), ("pct_bp", "+50")],
+            &[("qty_basis", "CASH_PCT"), ("pct_bp", "5000"), ("qty", "3")],
+            &[("qty_basis", "AMOUNT"), ("amount", "500000.5")],
+            &[("qty_basis", "AMOUNT"), ("pct_bp", "5000"), ("amount", "1")],
+            &[("qty", "3"), ("pct_bp", "5000")],
+            &[("qty_basis", "RISK_R")],
+            &[("qty_basis", "LOTS")],
+        ] {
+            assert!(based(bad).is_err(), "{bad:?}");
+        }
+        // position_id: a SELL's lot of this account only.
+        let sell = |lot: &str, side: &str| {
+            Query::parse(
+                MarketId::Kr,
+                &pairs(&[
+                    ("account", "KR-SHADOW-1"),
+                    ("side", side),
+                    ("position_id", lot),
+                ]),
+            )
+        };
+        assert_eq!(
+            sell("KR-SHADOW-1:LOT-1", "SELL")
+                .unwrap()
+                .position_id
+                .as_deref(),
+            Some("KR-SHADOW-1:LOT-1")
+        );
+        assert!(sell("KR-SHADOW-2:LOT-1", "SELL").is_err());
+        assert!(sell("KR-SHADOW-1:", "SELL").is_err());
+        assert!(sell("KR-SHADOW-1:LOT-1", "BUY").is_err());
         // playbook: PB_PULL · PB_BRK · none; the stop line at the market's scale.
         let playbook = |p: &str, stop: &str| {
             Query::parse(
@@ -1146,29 +1652,30 @@ mod tests {
         assert_eq!(below(price(1_500_299, 4), price(15_003, 2)), Some(true));
     }
 
-    /// A market buy's reservation is the best ask held to the deployment's quote tolerance: none
-    /// is QUOTE_ABSENT, one older than the tolerance or dated after now is QUOTE_UNUSABLE.
+    /// The chase limit's and the deviation's quote is the best quote of the filling side held to
+    /// the deployment's quote tolerance: none is QUOTE_ABSENT, one older than the tolerance or
+    /// dated after now is QUOTE_UNUSABLE, named by its side.
     #[test]
-    fn the_reservation_is_a_fresh_best_ask() {
+    fn the_reservation_is_a_fresh_best_quote() {
         let now = 1_800_000_000_000_000_000;
         let ask = Fixed::new(70_000, 0).unwrap();
         let tolerance = 30_000_000_000;
+        let what = "매도 1호가";
         assert_eq!(
-            reservation(Some((ask, now - 5_000_000_000)), now, tolerance),
+            reservation(Some((ask, now - 5_000_000_000)), now, tolerance, what),
             Ok((ask, now - 5_000_000_000))
         );
+        let (code, why) = reservation(None, now, tolerance, "매수 1호가").unwrap_err();
+        assert_eq!(code, QUOTE_ABSENT);
+        assert!(why.starts_with("매수 1호가"), "{why}");
         assert_eq!(
-            reservation(None, now, tolerance).unwrap_err().0,
-            QUOTE_ABSENT
-        );
-        assert_eq!(
-            reservation(Some((ask, now - 31_000_000_000)), now, tolerance)
+            reservation(Some((ask, now - 31_000_000_000)), now, tolerance, what)
                 .unwrap_err()
                 .0,
             QUOTE_UNUSABLE
         );
         assert_eq!(
-            reservation(Some((ask, now + 1)), now, tolerance)
+            reservation(Some((ask, now + 1)), now, tolerance, what)
                 .unwrap_err()
                 .0,
             QUOTE_UNUSABLE
@@ -1202,6 +1709,202 @@ mod tests {
             "{}",
             above.cause
         );
+    }
+
+    const AT: i64 = 1_800_000_000_000_000_000;
+
+    fn won(raw: i64) -> Fixed {
+        Fixed::new(raw, 0).unwrap()
+    }
+
+    /// 0.015 % of the notional rounded up to the won — a KR-like fee of one fill at 70,000.
+    fn kr_fee(qty: i64) -> Result<Fixed, String> {
+        Ok(won((70_000_i64 * qty * 15 + 99_999) / 100_000))
+    }
+
+    fn cash(amount: i64, source: &'static str) -> Capacity {
+        Capacity {
+            amount: won(amount),
+            unit: "KRW",
+            source,
+            as_of: Some("2026-10-18T00:00:00.000000Z".to_string()),
+        }
+    }
+
+    fn buy_input<'a>(
+        basis: Option<Basis>,
+        capacity: &'a Result<Capacity, Refusal>,
+        fee: Option<sizing::FeeOf<'a>>,
+    ) -> SizingIn<'a> {
+        SizingIn {
+            market: MarketId::Kr,
+            side: Side::Buy,
+            basis,
+            price: Some(won(70_000)),
+            capacity,
+            fee,
+            quote: Ok((won(70_000), AT - 1_000_000_000)),
+            ledger_cash: Some(cash(1_000_000, capacity::SHADOW_LEDGER_CASH)),
+            order_cap: None,
+            now_ns: AT,
+        }
+    }
+
+    /// T2.6 contract (DESK-1018 §4.1 C1, the T3.1 window's fields): a KR `BUY` of 50 % of
+    /// ₩1,000,000 at 70,000 is 7 shares with the fee inside the budget; the capacity names its
+    /// source and instant; the four slider steps are 1 · 3 · 7 · 14 shares; one share costs
+    /// ₩70,011; the ledger cash caps the order at 14 shares (listed, not applied); the limit at
+    /// the ask is no deviation; and every `null` carries its reason.
+    #[test]
+    fn the_sizing_cell_states_the_servers_whole_shares_and_their_basis() {
+        let capacity = Ok(cash(1_000_000, capacity::SHADOW_LEDGER_CASH));
+        let fee: sizing::FeeOf<'_> = &kr_fee;
+        let (cell, qty) = sizing_cell(&buy_input(
+            Some(Basis::CashPct(5_000)),
+            &capacity,
+            Some(fee),
+        ));
+        assert_eq!(qty, Some(7));
+        assert_eq!(cell["basis"], "CASH_PCT");
+        assert_eq!(cell["pct_bp"], 5_000);
+        assert_eq!(
+            cell["capacity"],
+            json!({"amount": "1000000", "unit": "KRW", "source": "SHADOW_LEDGER_CASH",
+                   "as_of": "2026-10-18T00:00:00.000000Z"})
+        );
+        assert_eq!(cell["qty"], "7");
+        assert_eq!(cell["notional"], "490000");
+        assert_eq!(cell["fee"], "74");
+        assert_eq!(cell["cash_needed"], "490074");
+        assert_eq!(cell["pct_bp_effective"], 4_900);
+        let steps: Vec<(u64, &str)> = cell["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| (s["pct_bp"].as_u64().unwrap(), s["qty"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            steps,
+            vec![(1_000, "1"), (2_500, "3"), (5_000, "7"), (10_000, "14")]
+        );
+        assert_eq!(cell["steps"][3]["cash_needed"], "980147");
+        assert_eq!(cell["min_amount"], "70011");
+        assert_eq!(
+            cell["limits_applied"],
+            json!([{"code": "INSUFFICIENT_BUYING_POWER", "qty_cap": "14"}])
+        );
+        assert_eq!(
+            (
+                &cell["deviation"]["bp"],
+                &cell["deviation"]["ticks"],
+                &cell["deviation"]["needs_confirm"],
+                &cell["deviation"]["basis"]
+            ),
+            (&json!(0), &json!(0), &json!(false), &json!("BEST_ASK"))
+        );
+        assert_eq!(
+            cell["deviation"]["confirm_at"],
+            json!({"bp": 300, "ticks": 10})
+        );
+        assert!(cell["sized_at"].is_string());
+        assert_eq!(blank::reasonless_nulls(&cell), Vec::<String>::new());
+    }
+
+    /// A basis the account cannot pay for one share of is `QTY_ZERO_AT_BASIS` with the one-share
+    /// amount; a capacity that does not read leaves the quantity, the steps and the effective
+    /// share blank with its own cause — never a zero; a stale quote leaves the deviation blank
+    /// with the quote's cause; a live account's declared per-order cap is listed.
+    #[test]
+    fn a_sizing_cell_without_a_quantity_says_why_by_its_cause() {
+        let capacity = Ok(cash(1_000_000, capacity::SHADOW_LEDGER_CASH));
+        let fee: sizing::FeeOf<'_> = &kr_fee;
+        let (cell, qty) = sizing_cell(&buy_input(Some(Basis::CashPct(500)), &capacity, Some(fee)));
+        assert_eq!(qty, None);
+        assert_eq!(cell["qty"], Value::Null);
+        assert_eq!(cell["qty_blank_reason"]["cause"], sizing::QTY_ZERO_AT_BASIS);
+        assert!(
+            cell["qty_blank_reason"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("70011")
+        );
+        assert_eq!(blank::reasonless_nulls(&cell), Vec::<String>::new());
+
+        let stale: Result<Capacity, Refusal> = Err((
+            sizing::CASH_STALE,
+            "execd 가 정한 사용 기한이 지남".to_string(),
+        ));
+        let mut input = buy_input(Some(Basis::CashPct(5_000)), &stale, Some(fee));
+        input.quote = Err(cause_blank(QUOTE_UNUSABLE, "매도 1호가가 40초 전 값"));
+        input.order_cap = Some(won(5_000_000));
+        let (cell, qty) = sizing_cell(&input);
+        assert_eq!(qty, None);
+        assert_eq!(cell["capacity_blank_reason"]["code"], "STALE");
+        assert_eq!(cell["capacity_blank_reason"]["cause"], sizing::CASH_STALE);
+        assert_eq!(cell["qty_blank_reason"]["cause"], sizing::CASH_STALE);
+        assert_eq!(cell["steps"], Value::Null);
+        assert_eq!(cell["steps_blank_reason"]["cause"], sizing::CASH_STALE);
+        assert_eq!(cell["deviation_blank_reason"]["cause"], QUOTE_UNUSABLE);
+        assert_eq!(
+            cell["limits_applied"],
+            json!([
+                {"code": "INSUFFICIENT_BUYING_POWER", "qty_cap": "14"},
+                {"code": "VENUE_ORDER_NOTIONAL_CAP", "qty_cap": "71"},
+            ])
+        );
+        assert_eq!(blank::reasonless_nulls(&cell), Vec::<String>::new());
+    }
+
+    /// A `SELL` of 50 % of 37 sellable shares is 18, with no cash needed and no price required;
+    /// the steps are of the sellable quantity; a sellable that does not read is
+    /// `SELLABLE_UNKNOWN`.
+    #[test]
+    fn a_sell_is_sized_on_the_sellable_quantity() {
+        let sellable = Ok(Capacity {
+            amount: won(37),
+            unit: "SHARES",
+            source: capacity::BOOK_HOLDING_LESS_WORKING_SELLS,
+            as_of: Some("2026-10-18T00:00:00.000000Z".to_string()),
+        });
+        let input = SizingIn {
+            market: MarketId::Kr,
+            side: Side::Sell,
+            basis: Some(Basis::CashPct(5_000)),
+            price: None,
+            capacity: &sellable,
+            fee: None,
+            quote: Ok((won(70_000), AT - 1)),
+            ledger_cash: None,
+            order_cap: None,
+            now_ns: AT,
+        };
+        let (cell, qty) = sizing_cell(&input);
+        assert_eq!(qty, Some(18));
+        assert_eq!(cell["capacity"]["unit"], "SHARES");
+        assert_eq!(cell["cash_needed_blank_reason"]["code"], "NOT_APPLICABLE");
+        let steps: Vec<&str> = cell["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["qty"].as_str().unwrap())
+            .collect();
+        assert_eq!(steps, vec!["3", "9", "18", "37"]);
+        assert_eq!(cell["limits_applied"], json!([]));
+        assert_eq!(blank::reasonless_nulls(&cell), Vec::<String>::new());
+        let unknown: Result<Capacity, Refusal> = Err((
+            sizing::SELLABLE_UNKNOWN,
+            "토스 판매가능 수량이 낡음".to_string(),
+        ));
+        let (cell, _) = sizing_cell(&SizingIn {
+            capacity: &unknown,
+            ..input
+        });
+        assert_eq!(
+            cell["capacity_blank_reason"]["cause"],
+            sizing::SELLABLE_UNKNOWN
+        );
+        assert_eq!(cell["qty_blank_reason"]["cause"], sizing::SELLABLE_UNKNOWN);
+        assert_eq!(blank::reasonless_nulls(&cell), Vec::<String>::new());
     }
 
     /// The tick cell is the exchange grid's own answer (KRX 50,000–200,000 = 100 won).

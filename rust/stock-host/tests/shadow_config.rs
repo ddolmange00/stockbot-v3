@@ -2793,13 +2793,12 @@ fn a_disabled_paper_venue_states_the_runtimes_open_lots_unprotected() {
         status[0].manual_intervention.is_empty(),
         "nothing held: {status:?}"
     );
-    let lot = stock_host::execution::toss_venue::LiveLotProtection {
+    // An `ACCUMULATE` lot holds shares without a stop: it counts as any lot.
+    let lot = stock_host::execution::toss_venue::HeldLot {
         lot_key: "pos-p1".to_string(),
         instrument: InstrumentId::new(INSTRUMENT).expect("id"),
         qty: stock_domain::numeric::Qty::new(10, 0).expect("qty"),
-        stop: stock_domain::numeric::Price::new(68_000, 0).expect("stop"),
-        rebases: Vec::new(),
-        tp1_guard: None,
+        stop: None,
     };
     venue.note_disabled_paper_lots(PAPER_ACCOUNT, std::slice::from_ref(&lot));
     let status = venue.paper_status(now);
