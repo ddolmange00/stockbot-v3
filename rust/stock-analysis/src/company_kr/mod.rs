@@ -63,6 +63,8 @@ pub const GENERATOR_REVISION: &str = "stock_analysis.company_kr.v1";
 pub const WRITER: &str = "stock_analysis_company_kr";
 /// The market.
 pub const MARKET: &str = "KR";
+/// The `company-kr --json` receipt's schema ([`crate::analysis_receipt`]).
+pub const RECEIPT_SCHEMA: &str = "company_kr_receipt.v2";
 
 /// The KR evidence sections, in the document's order (GEN:549-567 without the three US loaders).
 pub const SECTIONS: [&str; 14] = [
