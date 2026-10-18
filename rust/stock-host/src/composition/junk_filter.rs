@@ -12,6 +12,11 @@
 //! |---|---|
 //! | a rule holds | [`JunkVerdict::Junk`]: the first holding rule's code in J order, every holding rule (cause, as-of) in the detail |
 //! | none holds | [`JunkVerdict::Pass`]: admitted, each rule not judged named `JUNK_J<n>_UNJUDGED{cause=<name>}` |
+//!
+//! **A penny price is recorded, not excluded** (G2 strategy audit L7, lead 10-18): J8 holding on
+//! the price alone (cause `PENNY` — KR under ₩1,000, US under $1) holds nothing; the admission
+//! names it (`JUNK_PENNY_RECORDED{as_of=…}`). J8 on a SPAC (`SPAC_NAME`, `SPAC_SIC`) still
+//! excludes.
 //! | none readable, older than the session before the judged one, or of another rule version | [`JunkVerdict::Unjudged`]: admitted, `JUNK_RUN_NOT_READ{why=…}` · `JUNK_RUN_STALE{session=…}` · `JUNK_RULE_OTHER{rule=…}` |
 //!
 //! **An unknown is never a pass or a fail**: a rule not judged excludes nothing (no exclusion
@@ -57,6 +62,11 @@ pub const RUN_NOT_READ: &str = "JUNK_RUN_NOT_READ";
 pub const RUN_STALE: &str = "JUNK_RUN_STALE";
 /// The run is of another rule version than the runner's ([`JUNK_RULE`]).
 pub const RULE_OTHER: &str = "JUNK_RULE_OTHER";
+/// A penny price recorded on the admission (G2 strategy audit L7: never a reason to leave out).
+pub const PENNY_RECORDED: &str = "JUNK_PENNY_RECORDED";
+/// J8's index among the rules and its penny cause (`stock_analysis::junk::JUNK_CAUSES` 11).
+const PENNY_RULE: usize = 7;
+const PENNY_CAUSE: &str = "PENNY";
 
 /// One rule of a run as the runner read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,6 +110,9 @@ pub enum JunkVerdict {
         session: NaiveDate,
         /// Each rule not judged, as its registry text (`JUNK_J3_UNJUDGED{cause=WINDOW_SHORT}`).
         unjudged: Vec<String>,
+        /// What the run states that holds nothing, as its registry text (a penny price,
+        /// `JUNK_PENNY_RECORDED{as_of=…}` — L7).
+        recorded: Vec<String>,
     },
     /// No run judges the session: admitted, the whole filter not judged.
     Unjudged {
@@ -114,7 +127,9 @@ impl JunkVerdict {
     pub fn notes(&self) -> Vec<String> {
         match self {
             JunkVerdict::Junk { .. } => Vec::new(),
-            JunkVerdict::Pass { unjudged, .. } => unjudged.clone(),
+            JunkVerdict::Pass {
+                unjudged, recorded, ..
+            } => unjudged.iter().chain(recorded).cloned().collect(),
             JunkVerdict::Unjudged { reason } => vec![reason.clone()],
         }
     }
@@ -201,11 +216,25 @@ pub fn judge(
             };
         }
     }
+    // G2 strategy audit L7: J8 on the price alone holds nothing — it is recorded.
+    let penny = |n: usize, rule: &JunkRule| {
+        n == PENNY_RULE && rule.hit == Some(true) && rule.cause == PENNY_CAUSE
+    };
+    let recorded: Vec<String> = run
+        .rules
+        .iter()
+        .enumerate()
+        .filter(|(n, rule)| penny(*n, rule))
+        .map(|(_, rule)| match rule.as_of {
+            Some(day) => format!("{PENNY_RECORDED}{{as_of={day}}}"),
+            None => PENNY_RECORDED.to_owned(),
+        })
+        .collect();
     let holding: Vec<(usize, &JunkRule)> = run
         .rules
         .iter()
         .enumerate()
-        .filter(|(_, rule)| rule.hit == Some(true))
+        .filter(|(n, rule)| rule.hit == Some(true) && !penny(*n, rule))
         .collect();
     if let Some((first, _)) = holding.first() {
         let each: Vec<String> = holding
@@ -224,8 +253,12 @@ pub fn judge(
         return JunkVerdict::Junk {
             code: RULES[*first].1,
             detail: format!(
-                "{} — the run of {} (rule {JUNK_RULE})",
+                "{}{} — the run of {} (rule {JUNK_RULE})",
                 each.join("; "),
+                recorded
+                    .iter()
+                    .map(|note| format!("; {note}"))
+                    .collect::<String>(),
                 run.session
             ),
         };
@@ -239,6 +272,7 @@ pub fn judge(
             .filter(|(_, rule)| rule.hit.is_none())
             .map(|(n, rule)| format!("JUNK_J{}_UNJUDGED{{cause={}}}", n + 1, rule.cause))
             .collect(),
+        recorded,
     }
 }
 
@@ -351,15 +385,53 @@ mod tests {
             "TURNOVER_MEAN_N:20 · JUNK_J3_UNJUDGED{cause=WINDOW_SHORT} · \
              JUNK_J4_UNJUDGED{cause=SOURCE_NOT_ACTIVE}"
         );
+        // A holding rule still excludes beside a rule not judged: J8 on a SPAC.
         let beside = run(
             "2026-10-16",
-            &[(3, None, "WINDOW_SHORT"), (8, Some(true), "PENNY")],
+            &[(3, None, "WINDOW_SHORT"), (8, Some(true), "SPAC_NAME")],
         );
         assert_eq!(
             judge(Ok(&beside), session, &calendar)
                 .exclusion()
                 .map(|(code, _)| code),
             Some("JUNK_PENNY_OR_SPAC")
+        );
+        // G2 strategy audit L7: a penny price alone is recorded on the admission, never left out
+        // — and recorded too beside a rule that does leave the instrument out.
+        let penny = run(
+            "2026-10-16",
+            &[(3, None, "WINDOW_SHORT"), (8, Some(true), PENNY_CAUSE)],
+        );
+        let verdict = judge(Ok(&penny), session, &calendar);
+        assert_eq!(verdict.exclusion(), None);
+        assert_eq!(verdict.passed(), Some(true));
+        assert_eq!(
+            verdict.notes(),
+            [
+                "JUNK_J3_UNJUDGED{cause=WINDOW_SHORT}",
+                "JUNK_PENNY_RECORDED{as_of=2026-10-15}"
+            ]
+        );
+        let both = run(
+            "2026-10-16",
+            &[
+                (1, Some(true), "LOSS_TWO_YEARS_NO_GROWTH"),
+                (8, Some(true), PENNY_CAUSE),
+            ],
+        );
+        let (code, detail) = judge(Ok(&both), session, &calendar)
+            .exclusion()
+            .expect("J1 holds");
+        assert_eq!(code, "JUNK_LOSS_NO_GROWTH");
+        assert!(
+            detail.contains("; JUNK_PENNY_RECORDED{as_of=2026-10-15}") && !detail.contains("J8"),
+            "{detail}"
+        );
+        assert!(
+            stock_analysis::junk::JUNK_CAUSES
+                .iter()
+                .any(|(_, name)| *name == PENNY_CAUSE),
+            "the producer names the penny cause so"
         );
         // A run that judged no rule admits (no exclusion without evidence) but is no quality.
         let blind: Vec<(usize, Option<bool>, &str)> =
@@ -432,6 +504,8 @@ mod tests {
         written.push(format!("{RUN_NOT_READ}{{why=SYMBOL_UNRESOLVED}}"));
         written.push(format!("{RUN_STALE}{{session=2026-10-14}}"));
         written.push(format!("{RULE_OTHER}{{rule=2026101701}}"));
+        written.push(format!("{PENNY_RECORDED}{{as_of=2026-10-15}}"));
+        written.push(PENNY_RECORDED.to_owned());
         for text in written {
             assert!(
                 stock_reasons::ReasonRef::parse_text(junk, &text).is_some(),

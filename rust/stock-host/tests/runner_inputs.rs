@@ -2219,11 +2219,12 @@ fn the_story_weighs_the_producers_news_tone_rule() {
 /// cause by name (`stock_analysis::junk::JUNK_CAUSES`) and as-of; a `MISSING` verdict is not
 /// judged with its cause, a rule the run has no row of `ROW_ABSENT`, a cause row absent
 /// `CAUSE_NOT_IN_RUN`, a verdict not 1/0 `VALUE_NOT_A_FLAG` — nothing before the admission is
-/// knowable; and the filter leaves the instrument out on the rule that holds.
+/// knowable; and the filter judges the run — J8 holding on a penny price is recorded on the
+/// admission, never an exclusion (G2 strategy audit L7).
 #[test]
 fn junk_runs_are_read_whole_and_pit() {
     use stock_analysis::junk::JUNK_RULE_CODE;
-    use stock_host::composition::junk_filter::{self, JunkVerdict};
+    use stock_host::composition::junk_filter;
 
     let lake = Lake::new();
     kr_status::list_tickers(&lake.canonical, &["005930"], kst("2025-01-02", 9, 0));
@@ -2296,13 +2297,23 @@ fn junk_runs_are_read_whole_and_pit() {
         (date("2026-10-07"), calendar.as_ref()),
         at,
     );
-    let JunkVerdict::Junk { code, detail } = &verdict else {
-        panic!("a penny is junk: {verdict:?}");
-    };
-    assert_eq!(*code, "JUNK_PENNY_OR_SPAC");
-    assert!(
-        detail.contains("J8 JUNK_PENNY_OR_SPAC (PENNY, as of 2026-10-06)"),
-        "{detail}"
+    // G2 strategy audit L7: a penny is recorded on the admission, never left out — the rules not
+    // judged named beside it.
+    assert_eq!(
+        verdict.exclusion(),
+        None,
+        "a penny is no exclusion: {verdict:?}"
+    );
+    assert_eq!(
+        verdict.notes(),
+        [
+            "JUNK_J2_UNJUDGED{cause=VALUE_NOT_A_FLAG}",
+            "JUNK_J3_UNJUDGED{cause=WINDOW_SHORT}",
+            "JUNK_J5_UNJUDGED{cause=ROW_ABSENT}",
+            "JUNK_J6_UNJUDGED{cause=ROW_ABSENT}",
+            "JUNK_J7_UNJUDGED{cause=ROW_ABSENT}",
+            "JUNK_PENNY_RECORDED{as_of=2026-10-06}",
+        ]
     );
 
     let early = inputs.junk_run(MarketId::Kr, "005930", at - 1);

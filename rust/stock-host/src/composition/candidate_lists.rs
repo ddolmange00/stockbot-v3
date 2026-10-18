@@ -886,6 +886,7 @@ mod tests {
         let partial = first_filter(&JunkVerdict::Pass {
             session,
             unjudged: vec!["JUNK_J3_UNJUDGED{cause=WINDOW_SHORT}".to_owned()],
+            recorded: Vec::new(),
         })
         .expect("a pass");
         assert_eq!(
@@ -897,6 +898,7 @@ mod tests {
             unjudged: (1..=8)
                 .map(|n| format!("JUNK_J{n}_UNJUDGED{{cause=SOURCE_NOT_ACTIVE}}"))
                 .collect(),
+            recorded: Vec::new(),
         })
         .expect("listed");
         assert_eq!(
