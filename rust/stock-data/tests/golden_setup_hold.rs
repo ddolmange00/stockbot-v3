@@ -1,5 +1,5 @@
 //! Golden (`plan/impl/STR-31-setups.md` v1.15-b §4 'T4 entry hold', rule
-//! `setup-hold.2026-10-12.1`): the bar half of the T4 entry hold,
+//! `setup-hold.2026-10-19.1`): the bar half of the T4 entry hold,
 //! `stock_data::structure::setup_entry::hold_pressure`, as a truth table — a
 //! pressure bar (three falling closes in the approach zone, above `X`), a
 //! release bar (a close over the previous high, or a rising bar without a new
