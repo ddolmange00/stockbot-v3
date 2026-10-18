@@ -119,7 +119,9 @@ impl ThemeReader {
         }
         let set = match &key {
             Err(error) => ThemeSet {
-                blank: Some(format!("테마 원천을 읽지 못함 — {error}")),
+                blank: Some(format!(
+                    "THEME_SOURCE_UNREADABLE — 테마 원천을 읽지 못함: {error}"
+                )),
                 ..ThemeSet::default()
             },
             Ok(_) => self.read(now_us.saturating_mul(1_000)),

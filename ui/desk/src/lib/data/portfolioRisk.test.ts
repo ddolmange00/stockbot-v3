@@ -33,6 +33,29 @@ describe('ui.portfolio_risk.v1', () => {
     expect(d.correlation.matrix[0][1]).toBe(0.74);
   });
 
+  it('국장 강약 — 오늘 % · 지수 대비 · 섹터 대비는 서버 값 그대로, 낡은 섹터 스윕은 사유 문장', () => {
+    const d = data(raw('KR'));
+    expect(d.strength.sweep_status).toBe('LIVE');
+    expect(d.strength.benchmark_today_pct).toBe(0.85);
+    expect(d.strength.benchmark_source).toEqual({ kind: 'KIS_INDEX', id: '0001', name: 'KOSPI composite index' });
+    const [samsung, , naver] = d.holdings.filter((h) => h.held);
+    if (!samsung.held || !naver.held) throw new Error('견본 보유');
+    expect(samsung).toMatchObject({ mark_price: 72400, base_close: 71500, today_pct: 1.26, vs_index_pp: 0.41, sector_today_pct: 1.1, vs_sector_pp: 0.16 });
+    expect(samsung.sector_source).toEqual({ kind: 'KIS_INDEX', id: '0013', name: '전기전자' });
+    // 기여 = 그 종목의 오늘 손익 gross(두 번째 손익 정의 없음).
+    expect(samsung.day?.gross).toBe(27000);
+    expect(naver.vs_sector_pp).toBeNull();
+    expect(naver.vs_sector_pp_blank_reason).toContain('412초 전');
+    expect(naver.sector_today_pct_blank_reason).toContain('5주기');
+    expect(d.rules.strength).toContain('섹터 노출과 같은 분류');
+  });
+
+  it('강약 원천 종류가 목록 밖이면 계약 불일치', () => {
+    const r = raw('KR');
+    ((r.data.holdings as Record<string, unknown>[])[0].sector_source as Record<string, unknown>).kind = 'GUESS';
+    expect(() => data(r)).toThrow(ContractError);
+  });
+
   it('미장 견본 — 계좌 없음: 값은 null, 사유 객체는 문장으로(0 으로 바꾸지 않음)', () => {
     const d = data(raw('US'));
     expect(d.account_id).toBeNull();
@@ -42,6 +65,10 @@ describe('ui.portfolio_risk.v1', () => {
     expect(d.summary.day_gross).toBeNull();
     expect(d.summary.day_gross_blank_reason).toContain('오늘 체결도 없음');
     expect(d.correlation.codes).toEqual([]);
+    expect(d.strength.sweep_status).toBe('CLOSED');
+    expect(d.strength.benchmark_today_pct).toBeNull();
+    expect(d.strength.benchmark_today_pct_blank_reason).toContain('SPY 의 종목 행이 없음');
+    expect(d.strength.benchmark_source).toEqual({ kind: 'ETF', id: 'SPY', name: 'SPDR S&P 500 ETF Trust' });
   });
 
   it('상관 격자가 정사각이 아니면 계약 불일치', () => {
