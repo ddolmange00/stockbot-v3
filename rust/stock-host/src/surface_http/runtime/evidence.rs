@@ -70,7 +70,7 @@ const SECTOR_INDEX_VALUES: [&str; 1] = ["vs_sma200_pct"];
 /// "Sizing": `regime_<state>`), and why a playbook lot's stop was raised
 /// (`composition/manage.rs` STR-32 WP6: `pm_reason_<code>`, the codes of
 /// `stock_strategy::playbook::pm::RECORD_CODES` lower-cased).
-const CATEGORIES: [(&str, &[&str]); 12] = [
+const CATEGORIES: [(&str, &[&str]); 15] = [
     ("regime", &["bull", "sideways", "bear"]),
     // The index `rs_3m_vs_market_pp` was read against (`composition/plan.rs`, SB-56): the
     // benchmarks file's market and board benchmarks, lower-cased.
@@ -165,7 +165,21 @@ const CATEGORIES: [(&str, &[&str]); 12] = [
     // A held lot's zone revision (`SCENARIO_REVISION`, `composition/manage.rs`
     // `zone_revision_link`): its kind lower-cased.
     ("revision", &["scenario_strengthened", "scenario_weakened"]),
+    // FLOW-1018 §1-7 '구현 10-18 — 프로필' (`composition/plan.rs` capital link): the setup's family,
+    // the stock grade the story run gave and the management profile the table gives the lot —
+    // lower-cased (an ungraded stock is `stock_grade_unjudged__<CAUSE>`, [`UNJUDGED_BECAUSE`]).
+    (
+        "setup_family",
+        &["breakout", "pullback", "accumulation", "adverse_absorb"],
+    ),
+    ("stock_grade", &["s", "a", "b", "c"]),
+    ("trade_profile", &["day", "swing"]),
 ];
+
+/// The infix of a subject the runner could not judge, with why (`<subject>_unjudged__<CAUSE>`,
+/// value 1 — `stock_grade_unjudged__STORY_COVERAGE_LOW`, `composition/plan.rs`): absent, with the
+/// cause as its reason.
+const UNJUDGED_BECAUSE: &str = "_unjudged__";
 
 /// `raw / 10^scale` as a decimal string, every digit kept (the tape's raw
 /// range is `i64::MIN..=u64::MAX`, wider than [`read::decimal`]'s).
@@ -230,7 +244,8 @@ fn mark(number: &NumericObservation) -> Option<Mark<'_>> {
         });
     }
     if let Some((subject, reason)) = label
-        .split_once(ABSENT_BECAUSE)
+        .split_once(UNJUDGED_BECAUSE)
+        .or_else(|| label.split_once(ABSENT_BECAUSE))
         .filter(|(subject, reason)| !subject.is_empty() && !reason.is_empty())
     {
         return Some(Mark {
@@ -294,7 +309,7 @@ fn number_json(number: &NumericObservation) -> Value {
             "state" => format!("{what} — 상태(NOT_READY·UNOBSERVED·ABSENT) 표지 아님"),
             "reason" => format!("{what} — 부재 이유는 <주체>_absent_<이유> 표지에만 있음"),
             "category" => format!(
-                "{what} — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                "{what} — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason·setup_family·stock_grade·trade_profile 등)에만 있음"
             ),
             other => format!("{what} — {other} 칸 없음"),
         })
@@ -1262,6 +1277,28 @@ mod tests {
         let index = number_json(&number("rs_benchmark_kospi", 1, 0));
         assert_eq!(index["subject"], "rs_benchmark");
         assert_eq!(index["category"], "KOSPI");
+        // The profile's capital-link marks (FLOW-1018 §1-7 '프로필'): family, grade, profile, and
+        // an ungraded stock with its cause; the story score is a value, no mark.
+        let numbers = [
+            number("setup_family_adverse_absorb", 1, 0),
+            number("stock_grade_b", 1, 0),
+            number("trade_profile_day", 1, 0),
+            number("stock_grade_unjudged__STORY_COVERAGE_LOW", 1, 0),
+            number("stock_grade_story_ppm", 612_000, 6),
+        ];
+        let family = mark(&numbers[0]).unwrap();
+        assert_eq!(
+            (family.subject, family.category),
+            ("setup_family", Some("adverse_absorb"))
+        );
+        assert_eq!(mark(&numbers[1]).unwrap().category, Some("b"));
+        assert_eq!(mark(&numbers[2]).unwrap().category, Some("day"));
+        let ungraded = mark(&numbers[3]).unwrap();
+        assert_eq!(
+            (ungraded.subject, ungraded.state, ungraded.reason),
+            ("stock_grade", Some("ABSENT"), Some("STORY_COVERAGE_LOW"))
+        );
+        assert_eq!(mark(&numbers[4]), None);
         let index = number_json(&number("rs_benchmark_kosdaq", 1, 0));
         assert_eq!(index["subject"], "rs_benchmark");
         assert_eq!(index["category"], "KOSDAQ");

@@ -359,7 +359,17 @@ export type Domain =
   | 'storyItem'
   | 'storyContext'
   | 'storyState'
-  | 'storyCause';
+  | 'storyCause'
+  // FLOW-1018 §1-7 '프로필'(T1, 10-18) — 보유 행 관리 칸(`management`)의 프로필 · 셋업 계열 · 강한 저항대 판정 · 확인 근거 · CVD 를 못 쓴 까닭 ·
+  // 프로필을 정한 때 · 재매수 지지 · 판단 봉
+  | 'tradeProfile'
+  | 'setupFamily'
+  | 'bandVerdict'
+  | 'bandBasis'
+  | 'bandWhy'
+  | 'profileSource'
+  | 'rebuySupport'
+  | 'barTf';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -1334,6 +1344,12 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     final_mult: '최종 사이징 곱수',
     vol_mult: '변동성 곱수',
     regime_mult: '레짐 곱수',
+    // FLOW-1018 §1-7 '프로필'(T1) — 진입 자본 링크.
+    setup_family: '셋업 계열',
+    stock_grade: '종목 등급(스토리)',
+    trade_profile: '관리 프로필',
+    stock_grade_story_ppm: '종목 등급의 스토리 점수',
+    ladder_waived_day_entry: '단타 진입 — 분할 사다리 없이 한 번에',
     overheat_mult: '과열 곱수',
     macro_mult: '매크로 일정 곱수',
     adv_cap_qty: '평균 거래대금 상한 수량',
@@ -1393,6 +1409,11 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   /** 값 없음 표지의 사유(label `<대상>_absent_<사유>` — 러너 plan.rs SUPPORTS_*). */
   tapeReason: {
     UNREADABLE: '현재가 아래 레벨을 읽지 못함',
+    STORY_COVERAGE_LOW: '스토리 항목을 아는 비율이 낮음',
+    STORY_NO_KNOWN_ITEM: '아는 스토리 항목 없음',
+    STORY_NOT_SUPPLIED: '스토리 입력을 받지 않음',
+    STORY_RUN_STALE: '스토리 계산 회차가 오래됨',
+    HUMAN_LOT: '사람이 연 로트',
   },
   /** 원핫 label 의 범주(러너 plan.rs 사이징 regime_<상태> · manage.rs 플레이북 손절 상향 pm_reason_<코드>). */
   tapeCategory: {
@@ -1418,6 +1439,24 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     PM_INVALID_MOM_M2: '모멘텀 상실 — 15분봉 종가가 세션 VWAP 아래 ∧ RVOL 1.0 미만, 진입 봉 저가로 손절 상향',
     PM_MOM_DAY_LOW: '모멘텀 보유분 — 그날 저가로 손절 상향',
     PM_OVERHEAT_TIGHTEN: '과열 조임 — TP1 뒤 과열(종가 > EMA20 + 3 ATR 또는 넓은 양봉 셋)이라 손절을 직전 일봉 저가·장중 확정 저점 아래로',
+    // FLOW-1018 §1-7 '프로필'(T1 10-18) — 단타 · 스윙의 손절 올림 사유.
+    PM_BREAKEVEN_DAY_STRUCTURE: '단타 빠른 본절 — 트레일 봉의 확정 저점이 평단 + 왕복 비용 위라 손절을 그 선으로',
+    PM_BREAKEVEN_DAY_SURGE: '단타 급등 본절 — 손절을 평단 + 왕복 비용으로',
+    PM_SWING_LOW_D1: '스윙 일봉 트레일 — 확정된 일봉 높은 저점 아래로 손절 상향',
+    PM_BAND_BREAKOUT_FLOOR: '스윙 강한 저항대 돌파 확인 — 손절을 띠 바로 아래로',
+    PM_TP1_LINE_SET: 'TP1 닿음(단타) — 로트 전체 손절을 TP1 바로 아래로(그 아래로 오면 전량 익절)',
+    PM_DAY_CLIMAX_TIGHTEN: '단타 장중 과열 봉 — 손절을 그 봉 저점으로',
+    // 진입 자본 링크의 프로필 표지(setup_family_<계열> · stock_grade_<등급> · trade_profile_<프로필>).
+    BREAKOUT: '돌파',
+    PULLBACK: '눌림',
+    ACCUMULATION: '매집',
+    ADVERSE_ABSORB: '악재 소화',
+    S: 'S',
+    A: 'A',
+    B: 'B',
+    C: 'C',
+    DAY: '단타',
+    SWING: '스윙',
     KOSPI: '코스피 지수',
     KOSDAQ: '코스닥 지수',
     SPY: 'SPY(S&P 500)',
@@ -3650,6 +3689,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     interest_list: '관심 목록',
     candidate_lists: '러너 목록 이동(워치 · 후보)',
     company_news: '종목 뉴스 수집분(기사 제목 판정)',
+    junk_filter: '잡주 거르개 판정 건강(러너)',
   },
   /** 알림 원천 상태(서버 `sources[].status` — 실적 일정은 보유 일정 축의 상태를 그대로). */
   alertSourceStatus: {
@@ -3665,6 +3705,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     DEGRADED: '일부만',
     PARTIAL: '일부만(덮지 못한 종목 있음)',
     ABSENT: '원천 없음',
+    WARN: '주의',
   },
   alertCause: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER) — 알림 줄의 관리 원인(PM 원인 코드) · 후보 종료 사유
   /** 알림 끄기 거부(데스크 끄기 원장 `ui.alert_mutes.v1`, C11 — 63ed43be9). */
@@ -3707,9 +3748,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   orderLimitCap: { INSUFFICIENT_BUYING_POWER: '장부 현금 상한(사전 검사 11)', VENUE_ORDER_NOTIONAL_CAP: '실거래 주문당 금액 상한' },
   /** 매도 자리 상태(`ui.sell_slot.v1` — T2.5). */
   sellSlotState: { NONE: '없음 — 자리 비어 있음', TP_LIMIT: '익절 지정가', HUMAN_LIMIT: '정민님 지정가(시스템이 안 바꿈)', EXITING: '시스템 청산 진행 중', SWITCHING: '교체 중 — 취소 확인 대기' },
-  sellSlotOrderKind: { TAKE_PROFIT: '익절 주문', TP2: 'TP2 익절 주문', PERSON: '정민님 매도', SYSTEM_EXIT: '시스템 청산(손절 · 보호 · 줄이기)' },
+  sellSlotOrderKind: { TAKE_PROFIT: '익절 주문', TP2: 'TP2 익절 주문(이전 판이 남긴 것 — 지금은 TP2 에 닿아도 팔지 않음)', PERSON: '정민님 매도', SYSTEM_EXIT: '시스템 매도(손절 · 보호 · 줄이기 · 강한 저항대 익절)' },
   sellSlotVenueState: { WORKING: '걸려 있음', CANCELLING: '취소 중', UNRESOLVED: '확인 중' },
-  sellSlotTpKind: { HUMAN_TP: '익절선', TP2: 'TP2 익절선' },
+  sellSlotTpKind: { HUMAN_TP: '익절선', TP2: 'TP2 익절선(이전 판 서버)' },
   sellSlotTpStatus: { RESTING: '주문 걸림', WATCHING: '지켜봄' },
   sellSlotBandBasis: { ENTRY_ATR: '진입 때 일봉 ATR 기준', TOUCH_FALLBACK: '닿을 때만(진입 ATR 없음)' },
   sellSlotStopKind: { STRUCTURE: '구조 손절', TP1_HALF: 'TP1 절반 손절' },
@@ -3887,6 +3928,60 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     NOT_IN_THEME: '어느 테마에도 없음',
   },
   /** 스토리 항목을 모르는 원인(서버 `story.per_item[].cause` — `story_inputs::STORY_CAUSES` · 러너 입력 · 점수기). */
+  /** 관리 프로필(러너 TradeProfile). */
+  tradeProfile: {
+    DAY: '단타',
+    SWING: '스윙',
+  },
+  /** 셋업 계열(러너 SetupFamily) — 계열 × 종목 등급 표가 프로필을 정한다. */
+  setupFamily: {
+    BREAKOUT: '돌파',
+    PULLBACK: '눌림',
+    ACCUMULATION: '매집',
+    ADVERSE_ABSORB: '악재 소화',
+  },
+  /** 강한 저항대 판정(러너 BandJudged.verdict). */
+  bandVerdict: {
+    BREAKOUT: '돌파',
+    REJECTION: '거부',
+    UNCLEAR: '애매',
+    AWAY: '띠에서 멀어짐',
+    UNJUDGED: '판단 보류(확인 값을 못 읽음)',
+    PENDING: '판단 중',
+  },
+  /** 판정을 확인한 근거. */
+  bandBasis: {
+    CVD: '실측 체결 흐름(CVD)',
+    VOLUME: '거래량(앞 봉 평균 대비)',
+    TOD_RVOL: '거래량(그 시간대 기대 대비)',
+  },
+  /** CVD(와 시간대 거래량)로 판정을 확인하지 못한 까닭(러너 코드 — 쉼표로 이어 옴). */
+  bandWhy: {
+    CVD_D1_NOT_READ: '일봉 판단 — 체결 흐름을 읽지 않음',
+    CVD_FLOW_NOT_HANDED: '러너가 체결 흐름을 받지 않음',
+    CVD_FLOW_UNREADABLE: '체결 흐름을 읽지 못함',
+    CVD_NOT_SUBSCRIBED: '이 종목의 체결 흐름을 구독하지 않음',
+    CVD_SIDE_APPROXIMATE: '체결 방향이 근사뿐(실측 아님)',
+    CVD_SIDE_MIXED: '그 봉 안에 근사 방향 분이 섞임',
+    CVD_COVERAGE_LOW: '체결 흐름이 봉 거래량을 다 덮지 못함',
+  },
+  /** 프로필을 정한 때. */
+  profileSource: {
+    FIRST_BAR: '진입 뒤 첫 판단 봉',
+    LATE: '이전 판에서 연 로트 — 나중에 정함',
+    HUMAN_LOT: '사람이 연 로트',
+  },
+  /** 재매수 지지의 출처. */
+  rebuySupport: {
+    SUPPORT_BAND: '지지 띠',
+    PROTECTED_ZONE: '지킬 존',
+  },
+  /** 판단 봉. */
+  barTf: {
+    M15: '15분봉',
+    H1: '1시간봉',
+    D1: '일봉',
+  },
   storyCause: {
     NO_STATEMENT: '재무제표 없음',
     PERIOD_BASE_MISSING: '전년 같은 기간 재무 없음',
@@ -3923,6 +4018,10 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     INSIDER_KIND_UNSPLIT: '내부자 변동이 매수 · 매도로 나뉘지 않음',
     STORY_NOT_SUPPLIED: '러너가 이 종목의 스토리 입력을 받지 않음',
     STORY_RUN_STALE: '스토리 계산 회차가 오래됨',
+    // 종목 등급 없음의 원인(T1 프로필 — `stock_grade_unjudged__<원인>` · 관리 칸 grade_cause).
+    STORY_COVERAGE_LOW: '스토리 항목을 아는 비율이 낮아 등급을 매기지 않음',
+    STORY_NO_KNOWN_ITEM: '아는 스토리 항목이 하나도 없음',
+    HUMAN_LOT: '사람이 연 로트 — 등급으로 관리하지 않음',
     CALENDAR_NOT_SUPPLIED: '시장 달력이 주어지지 않음',
     FEATURES_NO_LAKE: '특성 저장소 없음',
     SYMBOL_UNRESOLVED: '종목 코드를 풀지 못함',

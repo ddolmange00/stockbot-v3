@@ -134,7 +134,7 @@ export function tpCell(r: Pick<PositionRow, 'tp1_guard' | 'tp_lines'>): { text: 
     g ? `TP1 guard — 절반 ${decimalText(g.qty)}주의 손절선 ${decimalText(g.line)}` : null,
     g ? (g.order !== null ? `보호 매도 ${g.order}` : g.order_blank_reason) : null,
     tp ? (tp.tp1 !== null ? `TP1 ${decimalText(tp.tp1)}${tp.tp1_basis ? `(${say('tpBasis', tp.tp1_basis, tp.tp1_basis)})` : ''}` : tp.why.tp1 ?? null) : null,
-    tp ? (tp.tp2 !== null ? `TP2 ${decimalText(tp.tp2)}${tp.tp2_basis ? `(${say('tpBasis', tp.tp2_basis, tp.tp2_basis)})` : ''} — guard 몫의 익절` : tp.why.tp2 ?? null) : null,
+    tp ? (tp.tp2 !== null ? `TP2 ${decimalText(tp.tp2)}${tp.tp2_basis ? `(${say('tpBasis', tp.tp2_basis, tp.tp2_basis)})` : ''} — 그림만(닿아도 팔지 않음 · 강한 저항대 판단의 대상)` : tp.why.tp2 ?? null) : null,
     tp?.covers_lot ? '보유가 guard 수량 이하 — guard 선이 남은 전부의 손절' : null,
   ]
     .filter(Boolean)

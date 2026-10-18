@@ -1698,6 +1698,12 @@ pub fn data_health(reader: &SystemReader, importer: &Importer, read: &RuntimeRea
         "completeness": completeness_block(reader),
         "symbol_master_daily": symbol_master_daily_block(reader),
         "break_verification": break_verification(reader),
+        // The runner's junk-filter census (G2 strategy audit M11, `JUNK_HEALTH`): a warning when
+        // half the verdicts judged no rule — the alert centre's `junk_filter` line reads the same.
+        "junk_filter": super::runtime::alert_feed::junk_health_block(
+            &read.config.state_dirs,
+            read.now_us.saturating_mul(1_000),
+        ),
         "gaps": gaps,
     });
     ModelOutput {

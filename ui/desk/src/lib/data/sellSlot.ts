@@ -39,6 +39,20 @@ export interface SlotOrder {
   venue_state: (typeof SLOT_VENUE_STATES)[number];
   /** 그 주문이 맡은 것(`TP_LINE` · `TP2_LINE` · `HUMAN` · `EXIT`). */
   covers: string;
+  /**
+   * 관리가 그 매도를 낸 원인 코드(`Cause::code` — 강한 저항대 익절이면 `auto_take_profit` 행의 코드). 로트 기록이 원인을 남기지 않았거나
+   * 그 전 서버(칸 없음)면 null.
+   */
+  cause: string | null;
+}
+
+/** 시스템 익절의 출처(T2 81367459, FLOW-1018 §1-7 '프로필') — 강한 저항대 판단의 매도 행(표의 진술, 어떤 로트의 판정도 아님). */
+export interface AutoTakeProfit {
+  source: string;
+  rows: { row: string; code: string; sells: 'WHOLE_LOT' | 'HALF' | 'THIRD'; text: string }[];
+  order: string;
+  tp2: string;
+  person_lot: string;
 }
 
 /** 익절선이 걸리는 구간 — 거는 아래 끝(`rest_from` = 익절선 − TP_ARM)과 거두는 손절선 가까움(`near_stop`). */
@@ -114,6 +128,8 @@ export interface SellSlotData {
    * 칸이 없어 null.
    */
   sell_all: string | null;
+  /** 시스템 익절의 출처 — 그 전 서버(칸 없음)는 null. */
+  auto_take_profit: AutoTakeProfit | null;
   slots: SellSlot[];
   slots_blank_reason: string | null;
   row_defects: { table: string; key: string; reason: string }[];
@@ -146,7 +162,39 @@ function parseOrder(value: unknown, path: string): SlotOrder | null {
     filled: decimal(has(o, 'filled', path), `${path}.filled`),
     venue_state: oneOf(has(o, 'venue_state', path), `${path}.venue_state`, SLOT_VENUE_STATES),
     covers: str(has(o, 'covers', path), `${path}.covers`),
+    cause: strOrNull(opt(o, 'cause'), `${path}.cause`),
   };
+}
+
+function parseAutoTakeProfit(value: unknown, path: string): AutoTakeProfit | null {
+  if (value === null) return null;
+  const o = obj(value, path);
+  return {
+    source: str(has(o, 'source', path), `${path}.source`),
+    rows: list(has(o, 'rows', path), `${path}.rows`, (r, p) => {
+      const ro = obj(r, p);
+      return {
+        row: str(has(ro, 'row', p), `${p}.row`),
+        code: str(has(ro, 'code', p), `${p}.code`),
+        sells: oneOf(has(ro, 'sells', p), `${p}.sells`, ['WHOLE_LOT', 'HALF', 'THIRD'] as const),
+        text: str(has(ro, 'text', p), `${p}.text`),
+      };
+    }),
+    order: str(has(o, 'order', path), `${path}.order`),
+    tp2: str(has(o, 'tp2', path), `${path}.tp2`),
+    person_lot: str(has(o, 'person_lot', path), `${path}.person_lot`),
+  };
+}
+
+/**
+ * 걸린 매도의 원인 한 줄 — 강한 저항대 익절이면 그 행의 몫과 말(서버 `auto_take_profit`), 아니면 사유 레지스트리의 말, 없으면 null.
+ * 원 코드는 부르는 쪽이 툴팁에.
+ */
+export function slotCauseText(cause: string | null, auto: AutoTakeProfit | null, registry: (code: string) => string | null): string | null {
+  if (cause === null) return null;
+  const row = auto?.rows.find((r) => r.code === cause);
+  if (row) return `강한 저항대 익절(${({ WHOLE_LOT: '로트 전부', HALF: '절반', THIRD: '3분의 1' } as const)[row.sells]})`;
+  return registry(cause);
 }
 
 function parseBand(value: unknown, path: string): SlotBand {
@@ -246,6 +294,7 @@ function parseData(value: unknown, path: string): SellSlotData {
     },
     rule: str(has(o, 'rule', path), `${path}.rule`),
     sell_all: strOrNull(opt(o, 'sell_all'), `${path}.sell_all`),
+    auto_take_profit: parseAutoTakeProfit(opt(o, 'auto_take_profit'), `${path}.auto_take_profit`),
     slots: list(has(o, 'slots', path), `${path}.slots`, parseSlot),
     slots_blank_reason: why(o, 'slots', path),
     row_defects: list(has(o, 'row_defects', path), `${path}.row_defects`, (d, p) => {

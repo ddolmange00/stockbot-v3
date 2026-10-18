@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseSellSlots, ppmText, sellSlotPath, tpReasonDetail } from './sellSlot';
+import { parseSellSlots, ppmText, sellSlotPath, slotCauseText, tpReasonDetail } from './sellSlot';
 
 // 서버 `analysis/sell_slot.rs` `read()` 의 모양 — 값이 null 인 칸에만 `<칸>_blank_reason` 이 붙는다.
 const band = {
@@ -162,5 +162,28 @@ describe('매도 자리(ui.sell_slot.v1)', () => {
     expect(ppmText(500000)).toBe('0.5');
     expect(sellSlotPath('KR', '005930')).toBe('/api/v1/runtime/sell-slots?market=KR&symbol=005930');
     expect(sellSlotPath('US')).toBe('/api/v1/runtime/sell-slots?market=US');
+  });
+  it('시스템 익절의 출처(강한 저항대 판단)와 걸린 매도의 원인 — 서버 문장 그대로, 그 전 서버는 null', () => {
+    expect(parseSellSlots(envelope(data)).data.auto_take_profit).toBeNull();
+    expect(parseSellSlots(envelope(data)).data.slots[0].order?.cause).toBeNull();
+    const auto = {
+      source: 'STRONG_BAND_JUDGMENT',
+      rows: [
+        { row: 'x11', code: 'EXIT_BAND_REJECT_TAKE_PROFIT', sells: 'WHOLE_LOT', text: '강한 저항대에서 거절이 확인되면 로트 전체를 판다' },
+        { row: 'x12', code: 'EXIT_BAND_UNCLEAR_HALF', sells: 'HALF', text: '스윙 로트가 처음 애매 판정을 받으면 절반' },
+      ],
+      order: '시스템의 시장가 매도',
+      tp2: 'TP2 선은 그려지고 기록되지만 닿아도 팔지 않음',
+      person_lot: '사람이 연 로트는 시스템이 익절하지 않음',
+    };
+    const exiting = { ...slot, state: 'EXITING', order: { ...slot.order, kind: 'SYSTEM_EXIT', order_type: 'MARKET', price: null, price_blank_reason: '시장가 매도', cause: 'EXIT_BAND_REJECT_TAKE_PROFIT', covers: 'EXIT' } };
+    const got = parseSellSlots(envelope({ ...data, auto_take_profit: auto, slots: [exiting] })).data;
+    expect(got.auto_take_profit?.rows.map((r) => r.sells)).toEqual(['WHOLE_LOT', 'HALF']);
+    const o = got.slots[0].order;
+    expect(o?.cause).toBe('EXIT_BAND_REJECT_TAKE_PROFIT');
+    expect(slotCauseText(o?.cause ?? null, got.auto_take_profit, () => null)).toBe('강한 저항대 익절(로트 전부)');
+    // 저항대 행이 아닌 원인은 사유 사전의 말, 사전에도 없으면 null(원 코드는 툴팁).
+    expect(slotCauseText('EXIT_STOP', got.auto_take_profit, (c) => (c === 'EXIT_STOP' ? '손절' : null))).toBe('손절');
+    expect(slotCauseText(null, got.auto_take_profit, () => '—')).toBeNull();
   });
 });
