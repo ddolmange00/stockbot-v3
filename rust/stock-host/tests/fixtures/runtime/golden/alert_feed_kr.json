@@ -44,12 +44,6 @@
         "field": "PRICE_LEVEL",
         "owed_by": "T3.7 — 관심 종목의 레벨 계약, 완료봉 확인(관심 목록 C10 은 있음)",
         "reason": "가격 레벨 알림 — 관심 종목의 가격 레벨을 정하는 기준이 아직 없음"
-      },
-      {
-        "code": "CANDIDATE_LISTS_T1_3",
-        "field": "candidate_lists",
-        "owed_by": "T1.3 등록부 runner_candidate_lists.v1 병합 뒤 candidate_rows 교체",
-        "reason": "후보 · 워치 변화 — 지금은 러너 후보 기록으로 알림, 세 목록이 생기면 그 변화로"
       }
     ],
     "groups": [
@@ -624,6 +618,11 @@
       {
         "blank_reason": null,
         "name": "execution_orders",
+        "status": "OK"
+      },
+      {
+        "blank_reason": null,
+        "name": "candidate_lists",
         "status": "OK"
       },
       {
