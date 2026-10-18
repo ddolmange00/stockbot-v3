@@ -38,9 +38,13 @@ pub const DESK_STORE: &str = "desk_sections.sqlite";
 /// The observation name.
 pub const DESK_CALENDAR: &str = "kr_calendar";
 
-/// The cited special sessions: (revision, date → (regular open, completion) local minutes).
-fn special() -> &'static (String, BTreeMap<NaiveDate, (u32, u32)>) {
-    static SPECIAL: OnceLock<(String, BTreeMap<NaiveDate, (u32, u32)>)> = OnceLock::new();
+/// The cited special sessions: the revision and each date's (regular open, completion) local
+/// minutes.
+type Special = (String, BTreeMap<NaiveDate, (u32, u32)>);
+
+/// The cited special sessions ([`Special`]).
+fn special() -> &'static Special {
+    static SPECIAL: OnceLock<Special> = OnceLock::new();
     SPECIAL.get_or_init(|| {
         let Ok(doc) = serde_json::from_str::<Value>(SPECIAL_SESSIONS) else {
             return ("unreadable".to_string(), BTreeMap::new());

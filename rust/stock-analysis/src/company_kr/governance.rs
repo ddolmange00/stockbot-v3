@@ -352,7 +352,7 @@ fn newest(mut rows: Vec<Row>, limit: usize) -> Vec<Row> {
     rows
 }
 
-//// The rows one whole-history cache entry gives by the cutoff, or why none (`entry` = the
+/// The rows one whole-history cache entry gives by the cutoff, or why none (`entry` = the
 /// provider cache row of `key`, absent when not collected).
 pub fn history_rows(
     entry: Option<&crate::provider_cache::CacheRow>,
