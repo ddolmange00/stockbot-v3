@@ -938,6 +938,8 @@ pub fn rotation_of(index: &AtlasIndex, args: &Args) -> Result<(Value, Vec<Source
     } else {
         ("READY", None)
     };
+    // The US cap source the weights name (the runner's, `us_reference`).
+    let us_cap = index.us.us_sources().cap;
     let mut weight_basis = mt.map_or(Value::Null, |m| match basis {
         CapBasis::Pit => json!({
             "source": super::caps::KRX_DAILY,
@@ -963,7 +965,7 @@ pub fn rotation_of(index: &AtlasIndex, args: &Args) -> Result<(Value, Vec<Source
             "note": "지금 시총을 모든 과거 날짜의 가중치로 씀(과거 시점 시총 원천이 필요 이력만큼 없음) — 그날 이후 정보가 섞이므로 표시 전용, 검색·예측 입력 아님",
             "pit_source": {
                 "dataset": "analysis/instrument_reference",
-                "source_id": if market == "KR" { "krx_openapi_daily" } else { "nasdaq_screener" },
+                "source_id": if market == "KR" { "krx_openapi_daily" } else { us_cap.id() },
                 "status": if matches!(cap_cover, Err(super::caps::Uncovered::NotYetAvailable(_))) { "NOT_YET_AVAILABLE" } else { "INSUFFICIENT_HISTORY" },
                 "first_date": if market == "KR" { caps.first_day().map(date_text) } else { None },
                 "missing_sessions": match cap_cover { Err(super::caps::Uncovered::Missing(n)) if market == "KR" => Some(n), _ => None },
@@ -980,9 +982,9 @@ pub fn rotation_of(index: &AtlasIndex, args: &Args) -> Result<(Value, Vec<Source
     // The PIT source's counts state which way it does not cover the axis; the US has none.
     if let Some(pit) = weight_basis.get_mut("pit_source") {
         blank::reason_nulls(pit, |key: &str| match (key, market) {
-            ("first_date" | "missing_sessions", "US") => blank::not_applicable(
-                "미장 일별 시총(PIT) 원천 없음 — 나스닥 스크리너는 지금 시총만 줌",
-            ),
+            ("first_date" | "missing_sessions", "US") => {
+                blank::not_applicable(super::us_reference::no_pit_note(us_cap))
+            }
             ("first_date", _) => blank::unjudgeable(
                 "분석 lake(instrument_reference)에 KRX 보드 시총이 아직 없음 — 첫 날짜 없음",
                 "analysis/instrument_reference",

@@ -560,7 +560,8 @@ export interface TreeField {
   /** 선언 섹터 id(없으면 null + 사유). */
   sector: string | null;
   sector_blank_reason: string | null;
-  source: { kind: 'KIS' | 'NASDAQ'; codes: string[] | null; us_sector: string | null; industry: string | null };
+  /** 분야 원천 — 국장 KIS 코드 · 미장 섹터 원천(러너 원천: 'NASDAQ' 스크리너, T4.12 전환 뒤 'SEC_SIC'). */
+  source: { kind: 'KIS' | 'NASDAQ' | 'SEC_SIC'; codes: string[] | null; us_sector: string | null; industry: string | null };
   count: number;
   mcap_known: number;
   mcap_sum: number | null;
@@ -884,7 +885,7 @@ function parseSectorTreeData(raw: unknown, p: string): SectorTreeData {
         sector: strOrNull(has(f, 'sector', q), `${q}.sector`),
         sector_blank_reason: strOrNull(has(f, 'sector_blank_reason', q), `${q}.sector_blank_reason`),
         source: {
-          kind: oneOf(has(s, 'kind', sp), `${sp}.kind`, ['KIS', 'NASDAQ'] as const),
+          kind: oneOf(has(s, 'kind', sp), `${sp}.kind`, ['KIS', 'NASDAQ', 'SEC_SIC'] as const),
           codes: codes === null ? null : list(codes, `${sp}.codes`, str),
           us_sector: strOrNull(has(s, 'us_sector', sp), `${sp}.us_sector`),
           industry: strOrNull(has(s, 'industry', sp), `${sp}.industry`),

@@ -30,7 +30,7 @@
 //!   multi-price call; US: `rate`).
 //!
 //! Caps are the map's (`MarketGraph` nodes: the value master's KR cap in
-//! 억원, the screener's US cap) — the previous session's, not a live one.
+//! 억원, the US cap source's, [`super::us_reference`]) — the previous session's, not a live one.
 //!
 //! # Status
 //!
@@ -112,7 +112,7 @@ pub fn sweep_demand(index: &AtlasIndex, now_ns: i64) -> SweepDemandDocument {
         .filter(|f| f.market == "KR")
         .filter_map(|f| match &f.source {
             FieldSource::Kis(codes) => Some(codes.clone()),
-            FieldSource::Nasdaq(..) => None,
+            FieldSource::Us(..) => None,
         })
         .flatten()
         .collect();
@@ -613,7 +613,7 @@ pub fn model(
                     None => ("SECTOR_INDEX", None, 0.0, Some("업종지수 값 없음")),
                 }
             }
-            FieldSource::Nasdaq(..) => {
+            FieldSource::Us(..) => {
                 let parts: Vec<(f64, f64)> = field
                     .members
                     .iter()
