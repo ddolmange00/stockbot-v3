@@ -979,12 +979,15 @@ fn gaps(market: &str) -> Vec<Value> {
     out
 }
 
+/// Which of the bot's lists (and held lots) hold a symbol (`on[]`).
+type OnLists<'a> = &'a dyn Fn(&str) -> Vec<&'static str>;
+
 /// The interest block over `ledger` (the owner's order), each item's `on` and columns.
 fn interest_json(
     ledger: &Ledger,
     market: &str,
     names: &NameIndex,
-    on: Option<&dyn Fn(&str) -> Vec<&'static str>>,
+    on: Option<OnLists<'_>>,
     on_why: &Value,
     columns: &Columns,
     defects: &mut Vec<Defect>,
@@ -1112,7 +1115,7 @@ pub fn assemble(
         .collect::<BTreeSet<_>>();
     let held = runner.held;
     let on = |symbol: &str| on_lists(symbol, &watch_symbols, &candidate_symbols, &held);
-    let on_ref: &dyn Fn(&str) -> Vec<&'static str> = &on;
+    let on_ref: OnLists<'_> = &on;
     let not_ready = runner_blank
         .as_ref()
         .map(|why| blank::not_ready(why.clone(), None, None, ""));
