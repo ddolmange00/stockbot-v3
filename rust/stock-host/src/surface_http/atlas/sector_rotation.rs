@@ -171,7 +171,7 @@ fn excess(level: &[Option<f64>], bench: &[Option<f64>], end: usize, h: usize) ->
 }
 
 /// 1-based ranks of `values` (descending, ties by `ids`), `None` where there is no value.
-fn ranks(values: &[Option<f64>], ids: &[&str]) -> Vec<Option<usize>> {
+fn ranks(values: &[Option<f64>], ids: &[&str]) -> Ranks {
     let mut order: Vec<usize> = (0..values.len()).filter(|&i| values[i].is_some()).collect();
     order.sort_by(|&a, &b| {
         values[b]
@@ -195,10 +195,13 @@ struct Frame<'a> {
     sessions_read: usize,
 }
 
+/// Each row's rank (1 = first) in one window, `None` where the row has no value.
+type Ranks = Vec<Option<usize>>;
+
 /// The rows of one sibling set, ranked among themselves and in rank order.
 fn publish(rows: Vec<Row>, frame: &Frame<'_>) -> Vec<Value> {
     let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
-    let mut ranked: [(Vec<Option<usize>>, Vec<Option<usize>>); 2] = Default::default();
+    let mut ranked: [(Ranks, Ranks); 2] = Default::default();
     for (w, slot) in ranked.iter_mut().enumerate() {
         let now: Vec<Option<f64>> = rows.iter().map(|r| r.cum[w].0).collect();
         let before: Vec<Option<f64>> = rows.iter().map(|r| r.cum[w].1).collect();
@@ -254,8 +257,9 @@ fn row_json(
                 Some(p) => change_why(&row.level, axis, p, t),
                 None => no_session_before(axis[t], sessions_read),
             };
-            blank_cells
-                .push(json!({"index": t - shown_from, "date": date_text(axis[t]), "blank_reason": why}));
+            blank_cells.push(
+                json!({"index": t - shown_from, "date": date_text(axis[t]), "blank_reason": why}),
+            );
         }
         cells.push(num(cell));
     }

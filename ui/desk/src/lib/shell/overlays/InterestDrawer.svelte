@@ -41,7 +41,7 @@
   function evidence(i: InterestItem): string {
     return [
       i.name === null && i.name_blank_reason ? `이름 없음 — ${i.name_blank_reason}` : null,
-      i.added_at ? `넣은 때 ${kstStamp(i.added_at, now.ms)}` : `넣은 때 모름 — ${i.added_at_blank_reason ?? ''}`,
+      i.added_at ? `넣은 때 ${kstStamp(i.added_at, now.ms)}` : `넣은 때 기록 없음 — ${i.added_at_blank_reason ?? ''}`,
       i.changed_at ? `마지막 변경 ${kstStamp(i.changed_at, now.ms)}` : null,
       `넣은 사람 ${i.actor}`,
       i.row_defects ? `이 종목 기록 중 읽지 못한 줄 ${i.row_defects} — 읽은 줄로 정함` : null,
@@ -107,9 +107,9 @@
       <section class="focus" aria-label="연 종목">
         <h3>{MARKET_LABEL[market]} {focusItem ? who(focusItem) : symbol}</h3>
         {#if data === null}
-          <p class="none">목록을 받기 전 — 있는지 아직 모름</p>
+          <p class="none">목록을 받기 전 — 불러오는 중</p>
         {:else if focusIn === null}
-          <p class="cause warn-t">관심 목록 기록을 읽지 못해 이 종목이 목록에 있는지 모름 — {data.ledger.blank_reason ?? ''}</p>
+          <p class="cause warn-t">관심 목록 기록을 읽지 못해 이 종목이 목록에 있는지 확인 못 함 — {data.ledger.blank_reason ?? ''}</p>
         {:else if focusItem}
           <p class="t">
             관심 {focusItem.rank}번째{#if focusItem.note} · {focusItem.note}{/if}
