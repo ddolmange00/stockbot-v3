@@ -27,6 +27,8 @@
       }
     ],
     "instrument_ids": [],
+    "judge": [],
+    "judge_blank_reason": "러너 판단 층 표시에 이 종목의 행이 없음 — 보유 로트가 없거나 러너가 아직 그 회차를 남기지 않음",
     "market": "KR",
     "name": "카카오",
     "name_blank_reason": null,

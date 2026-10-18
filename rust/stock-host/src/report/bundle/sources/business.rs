@@ -211,7 +211,7 @@ fn instrument_id(
         .ok_or_else(|| {
             cause(
                 "SYMBOL_UNRESOLVED",
-                format!("{} 심볼 마스터가 이 시각의 {symbol} 을 모름", market.code()),
+                format!("{} 심볼 마스터에 이 시각의 {symbol} 행 없음", market.code()),
             )
         })
 }

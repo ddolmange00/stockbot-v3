@@ -1129,83 +1129,15 @@
       },
       "valuation": {
         "as_of": "2026-09-22T23:17:48.285539Z",
-        "blank_reason": null,
+        "blank_reason": "1단 전 종목 분석에 이 종목이 없어 밸류에이션 수치 없음 — 밸류에이션은 1단만 내고 심층 문서의 값은 쓰지 않음(1단이 없는 까닭은 analysis.stage1)",
         "evidence_section": "fundamentals",
         "health": "LIVE",
         "note": null,
         "note_blank_reason": {
           "code": "NOT_APPLICABLE",
-          "text": "값 있는 축 — 근거 구획에 생산자 결손 메모(blank_reason) 없음"
+          "text": "값 없는 축 — 생산자 사유는 이 블록의 blank_reason 칸"
         },
-        "value": {
-          "as_of": "2026-09-22T22:00:42.926563Z",
-          "bps": null,
-          "bps_blank_reason": {
-            "code": "UNJUDGEABLE",
-            "input": "KIS 시세(현재가·분봉)",
-            "quality": "호출 안 함",
-            "text": "후보 pin 재분석 경로는 고정 차트·가격만 쓰고 KIS 시세(현재가·분봉)를 부르지 않음 — 그 시세 칸과 그 값으로 내는 지표(PBR·BPS·주식수·교차검증) 없음"
-          },
-          "bps_source": null,
-          "bps_source_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "값이 없는 지표 — 출처 라벨도 없음"
-          },
-          "eps": 6605.0,
-          "fundamentals_revision": "dart:20260310002820:11011:CONSOLIDATED",
-          "interest_coverage": 92.8215166159283,
-          "kis_reference_pbr": null,
-          "kis_reference_pbr_blank_reason": {
-            "code": "UNJUDGEABLE",
-            "input": "KIS 시세(현재가·분봉)",
-            "quality": "호출 안 함",
-            "text": "후보 pin 재분석 경로는 고정 차트·가격만 쓰고 KIS 시세(현재가·분봉)를 부르지 않음 — 그 시세 칸과 그 값으로 내는 지표(PBR·BPS·주식수·교차검증) 없음"
-          },
-          "net_debt": -101759768000000.0,
-          "pbr": null,
-          "pbr_blank_reason": {
-            "code": "UNJUDGEABLE",
-            "input": "KIS 시세(현재가·분봉)",
-            "quality": "호출 안 함",
-            "text": "후보 pin 재분석 경로는 고정 차트·가격만 쓰고 KIS 시세(현재가·분봉)를 부르지 않음 — 그 시세 칸과 그 값으로 내는 지표(PBR·BPS·주식수·교차검증) 없음"
-          },
-          "pbr_reference_deviation_pct": null,
-          "pbr_reference_deviation_pct_blank_reason": {
-            "code": "UNJUDGEABLE",
-            "input": "KIS 시세(현재가·분봉)",
-            "quality": "호출 안 함",
-            "text": "후보 pin 재분석 경로는 고정 차트·가격만 쓰고 KIS 시세(현재가·분봉)를 부르지 않음 — 그 시세 칸과 그 값으로 내는 지표(PBR·BPS·주식수·교차검증) 없음"
-          },
-          "pbr_reference_mismatch": null,
-          "pbr_reference_mismatch_blank_reason": {
-            "code": "UNJUDGEABLE",
-            "input": "KIS 시세(현재가·분봉)",
-            "quality": "호출 안 함",
-            "text": "후보 pin 재분석 경로는 고정 차트·가격만 쓰고 KIS 시세(현재가·분봉)를 부르지 않음 — 그 시세 칸과 그 값으로 내는 지표(PBR·BPS·주식수·교차검증) 없음"
-          },
-          "pbr_source": null,
-          "pbr_source_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "값이 없는 지표 — 출처 라벨도 없음"
-          },
-          "per": 41.86222558667676,
-          "price": 276500.0,
-          "price_revision": "bars_5a04d109dcd099adf40ac184",
-          "shares_basis": null,
-          "shares_basis_blank_reason": {
-            "code": "UNJUDGEABLE",
-            "input": "KIS 시세(현재가·분봉)",
-            "quality": "호출 안 함",
-            "text": "후보 pin 재분석 경로는 고정 차트·가격만 쓰고 KIS 시세(현재가·분봉)를 부르지 않음 — 그 시세 칸과 그 값으로 내는 지표(PBR·BPS·주식수·교차검증) 없음"
-          },
-          "shares_outstanding": null,
-          "shares_outstanding_blank_reason": {
-            "code": "UNJUDGEABLE",
-            "input": "KIS 시세(현재가·분봉)",
-            "quality": "호출 안 함",
-            "text": "후보 pin 재분석 경로는 고정 차트·가격만 쓰고 KIS 시세(현재가·분봉)를 부르지 않음 — 그 시세 칸과 그 값으로 내는 지표(PBR·BPS·주식수·교차검증) 없음"
-          }
-        }
+        "value": null
       }
     },
     "identity": {
@@ -1224,6 +1156,11 @@
         "text": "국장 생산자는 업종명을 싣지 않음(빠진 능력 industry) — 섹터(KIS 업종 분류)와 DART 업종코드(industry_code)만"
       },
       "industry_code": "264",
+      "industry_name": null,
+      "industry_name_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "국장 이름 = KIS 분류 이름 그대로 — 분류 칸이 비어 이름도 없음(그 칸의 사유 참조)"
+      },
       "ir_url": null,
       "ir_url_blank_reason": {
         "code": "UNJUDGEABLE",
@@ -1238,7 +1175,8 @@
         "text": "국장 시가총액은 원화 칸(market_cap_krw)"
       },
       "name": "삼성전자",
-      "sector": "전기·전자"
+      "sector": "전기·전자",
+      "sector_name": "전기·전자"
     },
     "market": "KR",
     "name": "삼성전자",

@@ -669,12 +669,26 @@
         "kst_date": "2026-09-23",
         "rows": [
           {
+            "atlas_sector": null,
+            "atlas_sector_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "config/atlas_taxonomy.v1.json",
+              "quality": "읽지 못함",
+              "text": "선언 매핑 파일(config/atlas_taxonomy.v1.json)을 읽지 못해 섹터 ETF 의 아틀라스 섹터를 정할 수 없음"
+            },
             "change_pct": 0.8,
             "label": "기술",
             "market": "US",
             "symbol": "XLK"
           },
           {
+            "atlas_sector": null,
+            "atlas_sector_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "config/atlas_taxonomy.v1.json",
+              "quality": "읽지 못함",
+              "text": "선언 매핑 파일(config/atlas_taxonomy.v1.json)을 읽지 못해 섹터 ETF 의 아틀라스 섹터를 정할 수 없음"
+            },
             "change_pct": -1.1,
             "label": "에너지",
             "market": "US",
@@ -687,6 +701,13 @@
         "fetched_at": "2026-09-23T02:59:00.000000Z",
         "rows": [
           {
+            "atlas_sector": null,
+            "atlas_sector_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "config/atlas_taxonomy.v1.json",
+              "quality": "읽지 못함",
+              "text": "선언 매핑 파일(config/atlas_taxonomy.v1.json)을 읽지 못해 섹터 ETF 의 아틀라스 섹터를 정할 수 없음"
+            },
             "change": 1.6,
             "change_pct": 0.7,
             "current": 230.5,
@@ -696,6 +717,13 @@
             "symbol": "XLK"
           },
           {
+            "atlas_sector": null,
+            "atlas_sector_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "config/atlas_taxonomy.v1.json",
+              "quality": "읽지 못함",
+              "text": "선언 매핑 파일(config/atlas_taxonomy.v1.json)을 읽지 못해 섹터 ETF 의 아틀라스 섹터를 정할 수 없음"
+            },
             "change": -0.9,
             "change_pct": -1.01,
             "current": 88.1,
@@ -744,6 +772,7 @@
       "sectors": null,
       "sectors_blank_reason": "NASDAQ 스크리너 당일 캐시 없음 — 섹터별 합 생략(OSError)",
       "source": "FINRA Reg SHO daily short sale volume — CNMSshvol<날짜>.txt",
+      "source_stopped": "원천 정지 — 약관, Public 자격 계정 대기(FINRA 공매도 수집 작업 정지 2026-10-18 · 자격 없는 파일·API 수집은 약관상 불가)",
       "status": "OK",
       "totals": {
         "missing_symbols": 1,
@@ -762,6 +791,12 @@
       "name": "surface_snapshot",
       "path": "data/observe/surface_snapshot.json",
       "status": "OK"
+    },
+    {
+      "blank_reason": "선언 매핑 파일(config/atlas_taxonomy.v1.json)을 읽지 못해 섹터 ETF 의 아틀라스 섹터를 정할 수 없음",
+      "name": "atlas_taxonomy",
+      "path": "config/atlas_taxonomy.v1.json",
+      "status": "MISSING"
     },
     {
       "blank_reason": null,

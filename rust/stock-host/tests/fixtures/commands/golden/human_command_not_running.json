@@ -11,6 +11,8 @@
       "reason_max_chars": 500,
       "ttl_ms": 60000
     },
+    "order_accounts": [],
+    "order_accounts_blank_reason": "배포 설정에 주문 계좌가 없음 — 러너 명령 통로가 받는 계좌가 시장 · 모의 · 실거래 선언에 없음",
     "pipe": {
       "accounts": [
         "KR-SHADOW-1",
