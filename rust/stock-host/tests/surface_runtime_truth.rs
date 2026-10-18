@@ -321,6 +321,13 @@ fn entry_partial_fill_protective_exit_and_restart_read_back_from_the_ledgers() {
     assert_eq!(risk["at_stop_risk"], "200");
     assert_eq!(risk["at_stop_risk_bp"], 20);
     assert_eq!(risk["reference"]["per_name_1r_bp"], 50);
+    // The account-level line is the flat policy's rate; both policies the runner knows are named
+    // (a setup-type package's entry 1R is its frozen 1R, per position).
+    assert_eq!(risk["reference"]["per_name_1r_basis"], "FLAT_POLICY_RATE");
+    assert_eq!(
+        risk["reference"]["per_name_1r_policies"],
+        json!(["NAV_RISK_0P5PCT_V1", "SETUP_TYPE_RISK_TIERS_V1"])
+    );
     assert_eq!(risk["reference"]["heat_warning_bp"], 600);
     assert_eq!(risk["reference"]["heat_warning_use"], "DISPLAY_ONLY");
     assert_eq!(risk["by_position"][0]["frozen_1r"], "500");

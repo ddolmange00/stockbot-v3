@@ -386,6 +386,37 @@
       },
       "plan_model": "STARTER_LADDER",
       "plans_starter": true,
+      "risk_rate": {
+        "basis": "PACKAGE_BASE_GRADE_B",
+        "basis_label": "기준(등급 B)",
+        "basis_text": "패키지의 평평한 비율 — 실제 진입의 1R 은 계획기가 카드 등급 한 단계를 더해 정하고 체결된 진입의 자본 링크에 적음 — 이 값은 진입의 실제 위험이 아님",
+        "flat_bp": 50,
+        "known_policies": [
+          "NAV_RISK_0P5PCT_V1",
+          "SETUP_TYPE_RISK_TIERS_V1"
+        ],
+        "policy_id": "NAV_RISK_0P5PCT_V1",
+        "policy_kind": "FLAT",
+        "policy_name": "평평한 1R 정책",
+        "rate_bp": 50,
+        "rate_ppm": 5000,
+        "setup_risk_base_ppm": null,
+        "setup_risk_base_ppm_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "평평한 1R 정책 — 셋업 유형 기준 없음(자본 링크에도 적지 않음)"
+        },
+        "setup_risk_type": null,
+        "setup_risk_type_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "평평한 1R 정책 — 셋업 유형 없음"
+        },
+        "source": "plan::risk_rate_ppm(러너 라벨과 같은 함수)",
+        "structural_scope": null,
+        "structural_scope_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 패키지의 비율은 셋업 쌍에 기대지 않음"
+        }
+      },
       "strategy_id": "S04_SWING_BREAKOUT",
       "tranche_policy": "SWING_STARTER_LADDER_V1",
       "version": "1.1.0"
@@ -445,7 +476,7 @@
         "trail_r": 2.0
       }
     },
-    "rule": "symbol_plan.2026-10-13.1",
+    "rule": "symbol_plan.2026-10-18.1",
     "rules": {
       "against": [
         {
@@ -482,7 +513,7 @@
         }
       ],
       "against_note": "러너 자신의 거부 규칙·사실만 — 러너가 이 이유로 진입하지 않는다",
-      "id": "symbol_plan.2026-10-13.1",
+      "id": "symbol_plan.2026-10-18.1",
       "note": "읽기 규칙일 뿐 진입·사이징·차단 입력이 아님. 통계는 관측 전용",
       "observations": [
         {

@@ -40,6 +40,7 @@ pub mod schedule13;
 pub mod sec_documents;
 pub mod sec_list;
 pub mod sector_official;
+pub mod segment_facts;
 pub mod short;
 
 use std::path::Path;

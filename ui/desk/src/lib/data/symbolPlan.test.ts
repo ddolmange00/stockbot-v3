@@ -42,11 +42,18 @@ describe('ui.symbol_plan.v1 — 골든 다섯', () => {
     }
   });
 
-  it('1.0.0 활성 = 지금 1트랜치 + 사다리 판본 활성 시 칸, 1.1.0 활성 = 스타터·본진입·2·3차', () => {
+  it('1.0.0 활성 = 지금 1트랜치 + 사다리 정책 활성 시 칸(정책의 사람 말, 판본·코드 없음), 1.1.0 활성 = 스타터·본진입·2·3차', () => {
     const one = ladderColumns(plans.kr);
     expect(one.map((c) => c.rows.map((r) => r.leg))).toEqual([['MAIN'], ['STARTER', 'MAIN']]);
-    expect(one[1].title).toContain('1.1.0');
+    const ifActive = plans.kr.ladder?.if_active;
+    expect(ifActive?.version).toBeNull();
+    expect(one[1].title).toBe(`${ifActive?.policy_name ?? '사다리 정책'} 활성 시`);
+    expect(one[1].title).not.toContain('1.1.0');
+    expect(one[1].title).not.toMatch(RAW_CODE);
     expect(one[1].note).not.toBeNull();
+    // 열 제목은 서버의 정책 이름 그대로 — id(tranche_policy)는 글자로 나오지 않는다.
+    const named = { ...plans.kr, ladder: { ...plans.kr.ladder!, if_active: { ...ifActive!, policy_name: '스타터 사다리 정책' } } };
+    expect(ladderColumns(named)[1].title).toBe('스타터 사다리 정책 활성 시');
     const active = ladderColumns(plans.krRunner);
     expect(active).toHaveLength(1);
     expect(active[0].rows.map((r) => r.leg)).toEqual(['STARTER', 'MAIN', 'LEG2', 'LEG3']);

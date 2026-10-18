@@ -1,8 +1,10 @@
 /**
- * 주문 창의 칸(STAGE-BOUNDARIES §9-6) — 창(OrderTicket)과 차트(ChartPanel → CandleChart 의 선)가 같이 쓴다. 차트에서 선을 끌면 칸이
- * 바뀌고, 칸을 고치면 선이 따라 움직인다(D8 가). 창의 자리는 이 브라우저에 기억한다(D6 B — 화면 보조, 매매 상태가 아님).
+ * 주문 창의 칸(STAGE-BOUNDARIES §9-6 · DESK-1018 §3.1) — 창(OrderTicket)과 차트(ChartPanel → CandleChart 의 선) · 호가판(OrderBookPanel)이
+ * 같이 쓴다. 차트에서 선을 끌면 칸이 바뀌고, 칸을 고치면 선이 따라 움직인다(D8 가). 호가판의 가격을 누르면 그 가격이 지정가로 온다
+ * (키움 4989). 창의 자리는 이 브라우저에 기억한다(D6 B — 화면 보조, 매매 상태가 아님).
  */
-import { linesOf, priceString, type Draft, type HumanPlaybook, type Market, type OrderType, type Side, type Tif } from './orderTicket';
+import type { QtyBasis } from './orderPreview';
+import { linesOf, priceString, type Draft, type HumanPlaybook, type Market, type Side, type Tif } from './orderTicket';
 
 const POS_KEY = 'desk.orderTicket.pos';
 
@@ -24,9 +26,22 @@ class OrderDraftStore {
   symbol = $state('');
   account = $state<string | null>(null);
   side = $state<Side>('BUY');
-  type = $state<OrderType>('LIMIT');
+  /** 수량 기준 — 숫자를 직접 치면 그 칸(주 · 금액)이 기준이 되고 % 는 풀린다(키움 4989). */
+  basis = $state<QtyBasis>('SHARES');
   qty = $state('');
+  amount = $state('');
+  /** 가용 %(bp) — 슬라이더 · 눈금 단추. */
+  pctBp = $state<number | null>(null);
+  /** R 배수(매수만, RISK_R) — 미리보기에만 묻고, 주문은 서버가 정한 주 수로. */
+  rText = $state('');
   limit = $state('');
+  /**
+   * 지정가를 아직 사람이 고치지 않았다 — 실시간 최우선 호가(매수 = 매도 1호가, 매도 = 매수 1호가)가 오면 그 값으로 한 번 채운다.
+   * 칸을 치거나 · 선을 끌거나 · 틱을 옮기거나 · 호가판 · 추격 상한을 고르면 꺼진다(호가가 움직여도 적은 가격을 바꾸지 않는다).
+   */
+  limitAuto = $state(true);
+  /** 사람이 지정가를 골랐다(칸 · 틱 · 선 · 호가판 · 추격 상한) — 매수 · 매도를 바꿔도 그 가격을 둔다. */
+  limitTouched = $state(false);
   stop = $state('');
   tp = $state('');
   tif = $state<Tif>('DAY');
@@ -52,8 +67,11 @@ class OrderDraftStore {
     return {
       market: this.market,
       side: this.side,
-      type: this.type,
+      basis: this.basis,
       qty: this.qty,
+      amount: this.amount,
+      pctBp: this.pctBp,
+      rText: this.rText,
       limit: this.limit,
       stop: this.stop,
       tp: this.tp,
@@ -86,16 +104,19 @@ class OrderDraftStore {
   }
 
   /**
-   * 종목의 창을 연다. 다른 종목이면 칸을 비우고, 손절선은 러너 시나리오의 손절 자리(서버 레벨)로, 지정가는 마지막 가격으로 미리 채운다.
-   * 같은 종목이면 쓰던 칸을 그대로 두고 펼치기만.
+   * 종목의 창을 연다. 다른 종목이면 칸을 비우고, 손절선은 러너 시나리오의 손절 자리(서버 레벨)로, 지정가는 마지막 가격으로 미리
+   * 채운다(실시간 최우선 호가가 오면 창이 그 값으로 바꾼다 — `limitAuto`). 같은 종목이면 쓰던 칸을 그대로 두고 펼치기만.
    */
   openFor(market: Market, symbol: string, prefill: { stop?: string | null; price?: string | null }): void {
     if (this.market !== market || this.symbol !== symbol) {
       this.market = market;
       this.symbol = symbol;
       this.side = 'BUY';
-      this.type = 'LIMIT';
+      this.basis = 'SHARES';
       this.qty = '';
+      this.amount = '';
+      this.pctBp = null;
+      this.rText = '';
       this.tp = '';
       this.tif = 'DAY';
       this.sellAll = false;
@@ -108,6 +129,8 @@ class OrderDraftStore {
       this.tpMove = null;
       this.stop = prefill.stop ?? '';
       this.limit = prefill.price ?? '';
+      this.limitAuto = true;
+      this.limitTouched = false;
     }
     this.open = true;
     this.folded = false;
@@ -115,6 +138,73 @@ class OrderDraftStore {
 
   close(): void {
     this.open = false;
+  }
+
+  /** 사람이 고른 지정가(칸 · 틱 · 호가판 · 추격 상한) — 그 뒤로는 호가가 와도 바꾸지 않는다. */
+  setLimit(text: string): void {
+    this.limit = text;
+    this.limitAuto = false;
+    this.limitTouched = true;
+  }
+
+  /** 실시간 최우선 호가로 지정가를 채움(사람이 고른 것이 아님 — 매수 · 매도를 바꾸면 다시 채운다). */
+  fillLimit(text: string): void {
+    this.limit = text;
+    this.limitAuto = false;
+  }
+
+  /** 호가판의 가격을 누름 — 이 종목의 창이 열려 있을 때만 지정가로(다른 종목 · 닫힌 창은 무시). */
+  pickPrice(market: string, symbol: string, price: string): void {
+    if (!(this.open && this.market === market && this.symbol === symbol)) return;
+    this.setLimit(price);
+    this.folded = false;
+  }
+
+  /** 매수 · 매도를 바꾼다 — 지정가를 사람이 고치지 않았으면 그 쪽의 최우선 호가로 다시 채운다. 수량 기준은 그 쪽 가용이 달라 비운다. */
+  setSide(side: Side): void {
+    if (this.side === side) return;
+    this.side = side;
+    if (!this.limitTouched) this.limitAuto = true;
+    if (this.basis !== 'SHARES') {
+      this.basis = 'SHARES';
+      this.pctBp = null;
+      this.amount = '';
+      this.rText = '';
+    }
+  }
+
+  /** R 배수 칸을 직접 침(매수만) — 기준 = R(% 모드가 풀린다). 주 수는 서버 미리보기가 정한다. */
+  typeR(text: string): void {
+    this.basis = 'RISK_R';
+    this.rText = text;
+    this.pctBp = null;
+  }
+
+  /** 주 칸을 직접 침 — 기준 = 주(% 모드가 풀린다). */
+  typeQty(text: string): void {
+    this.basis = 'SHARES';
+    this.qty = text;
+    this.pctBp = null;
+  }
+
+  /** 금액 칸을 직접 침 — 기준 = 금액(% 모드가 풀린다). */
+  typeAmount(text: string): void {
+    this.basis = 'AMOUNT';
+    this.amount = text;
+    this.pctBp = null;
+  }
+
+  /** 가용 % — 0 은 수량 없음(주 기준으로 비움). */
+  setPct(bp: number): void {
+    const v = Math.max(0, Math.min(10000, Math.round(bp)));
+    if (v === 0) {
+      this.basis = 'SHARES';
+      this.pctBp = null;
+      this.qty = '';
+      return;
+    }
+    this.basis = 'CASH_PCT';
+    this.pctBp = v;
   }
 
   /** 차트에서 끈 선(D8 가) — 칸에 시장 자릿수로 적는다. */
@@ -132,7 +222,7 @@ class OrderDraftStore {
       this.tpMove = { position_id: tp, price: text };
       return;
     }
-    if (key === 'limit') this.limit = text;
+    if (key === 'limit') this.setLimit(text);
     else if (key === 'stop') this.stop = text;
     else if (key === 'tp') this.tp = text;
   }

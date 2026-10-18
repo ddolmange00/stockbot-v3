@@ -44,7 +44,19 @@ describe('ui.alert_feed.v1 가드', () => {
     for (const kind of ['TP1_HALF_STOP_SET', 'ADVERSE_FILING', 'EARNINGS_D1', 'CANDIDATE_ARMED', 'CANDIDATE_DROPPED', 'FILING'] as const) {
       expect(d.groups.some((g) => g.kind === kind), kind).toBe(true);
     }
-    expect(sourceLines([d]).map((s) => s.name)).toEqual(['runner_observations']);
+    // 관측 기록 없음 · 매수 1호가를 모르는 보유(손절선 근처 상태 그대로) — 원인 줄로.
+    expect(sourceLines([d]).map((s) => s.name)).toEqual(['runner_observations', 'sell_slots']);
+  });
+
+  it('C11 — 꺼 둔 ④ 묶음은 빠지지 않고 표시 · 집계된다, ①② 는 꺼지지 않는다', () => {
+    const d = parseAlertFeed(raw('alertFeedKr')).data;
+    const muted = d.groups.filter((g) => g.muted);
+    expect(muted.map((g) => g.kind)).toEqual(['FILING']);
+    expect(d.counts.INTEREST.muted).toBe(1);
+    expect(d.counts.HOLDING_PROTECTION.muted).toBe(0);
+    expect(d.groups.filter((g) => g.tier <= 2).every((g) => !g.muted)).toBe(true);
+    // 끈 묶음은 종 숫자 · 브라우저 알림에서 빠진다(서버의 muted 그대로).
+    expect(unseenCount(muted, '1970-01-01T00:00:00.000000Z')).toBe(0);
   });
 
   it('미장 견본 = ②③④ 줄(실행 경로가 없어 ① 없음) · 실적 일정 원천 없음은 공백 줄', () => {
@@ -96,14 +108,14 @@ describe('그리기 보조(판정 없음)', () => {
     const newest = newestAt(merged) ?? '';
     const before = merged.filter((g) => g.last_at !== null && g.last_at < newest).map((g) => g.last_at ?? '');
     const seen = before.sort().at(-1) ?? null;
-    expect(unseenCount(merged, seen)).toBe(merged.filter((g) => g.last_at !== null && seen !== null && g.last_at > seen).length);
+    expect(unseenCount(merged, seen)).toBe(merged.filter((g) => !g.muted && g.last_at !== null && seen !== null && g.last_at > seen).length);
     expect(unseenCount(merged, seen)).toBeGreaterThan(0);
     expect(merged.filter(notifies).map((g) => g.tier_code)).toEqual(['HOLDING_PROTECTION', 'HOLDING_PROTECTION', 'HOLDING_EVENT', 'HOLDING_EVENT', 'HOLDING_EVENT', 'HOLDING_EVENT']);
   });
 
   it('공백 줄 = 같은 코드는 한 줄(두 시장), 미장만의 것은 미장', () => {
     const gaps = gapLines([kr, us]);
-    expect(gaps.find((g) => g.code === 'MUTE_C11_T2_6')?.markets).toEqual(['KR', 'US']);
+    expect(gaps.find((g) => g.code === 'NEWS_BURST_RULE')?.markets).toEqual(['KR', 'US']);
     expect(gaps.find((g) => g.code === 'US_EARNINGS_SOURCE')?.markets).toEqual(['US']);
   });
 

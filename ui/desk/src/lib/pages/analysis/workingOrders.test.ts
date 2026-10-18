@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { modifyFieldsOf, offerOf, remainingOf, workingOrderOf, type WorkingOrder } from './workingOrders';
+import { SEND_CONFIRM_DEVIATION } from './orderTicket';
+import { MARKET_MODIFY_WHY, modifyFieldsOf, modifyPayload, offerOf, remainingOf, workingOrderOf, type WorkingOrder } from './workingOrders';
 
 // 서버 `runtime.rs` account_model `open_orders` 행 — 러너 판독(human · working · cancelling · position_id · filled)이 붙는다.
 const row = {
@@ -68,8 +69,17 @@ describe('modifyFieldsOf', () => {
     expect(modifyFieldsOf(order(), '', '')).toMatchObject({ ok: false });
     expect(modifyFieldsOf(order(), '3', '')).toEqual({ ok: false, why: '새 전체 수량은 이미 체결된 3주보다 많아야 한다' });
     expect(modifyFieldsOf(order(), '2.5', '')).toMatchObject({ ok: false });
-    expect(modifyFieldsOf(order({ order_kind: 'MARKET', limit_price: null }), '', '70000')).toEqual({ ok: false, why: '시장가 주문은 가격을 정정하지 않음' });
+    expect(modifyFieldsOf(order({ order_kind: 'MARKET', limit_price: null }), '', '70000')).toEqual({ ok: false, why: MARKET_MODIFY_WHY });
     expect(modifyFieldsOf(order(), '', '-1')).toMatchObject({ ok: false });
+  });
+
+  it('no path creates a market order: an old ledger MARKET order is not modified at all (qty included) — cancel only', () => {
+    const old = order({ order_kind: 'MARKET', limit_price: null });
+    expect(old.order_kind).toBe('MARKET');
+    expect(modifyFieldsOf(old, '12', '')).toEqual({ ok: false, why: MARKET_MODIFY_WHY });
+    expect(modifyFieldsOf(order({ order_kind: null }), '12', '')).toEqual({ ok: false, why: MARKET_MODIFY_WHY });
+    const fields = modifyFieldsOf(order(), '12', '71300');
+    expect(fields.ok && 'order_type' in fields.fields).toBe(false);
   });
 
   it("moves a take-profit's price alone (U9)", () => {
@@ -84,5 +94,18 @@ describe('modifyFieldsOf', () => {
     expect(modifyFieldsOf(order(), '', '91100', band)).toMatchObject({ ok: false });
     expect(modifyFieldsOf(order(), '', '48000', band)).toMatchObject({ ok: false });
     expect(modifyFieldsOf(order(), '', '72000', band)).toMatchObject({ ok: true });
+  });
+});
+
+describe('modifyPayload (confirm_deviation — the same one switch as the ticket)', () => {
+  const fields = { limit_price: '72000' };
+  it('with the switch on: a ticked confirm adds the field, an unticked one omits it', () => {
+    expect(modifyPayload(fields, { highValue: false, deviation: true }, true)).toEqual({ limit_price: '72000', confirm_deviation: true });
+    expect(modifyPayload(fields, { highValue: false, deviation: false }, true)).toEqual({ limit_price: '72000' });
+    expect(modifyPayload(fields, { highValue: true, deviation: true }, true)).toEqual({ limit_price: '72000', confirm_high_value: true, confirm_deviation: true });
+  });
+  it('with the switch off nothing is added; the default is the shared constant', () => {
+    expect(modifyPayload(fields, { highValue: false, deviation: true }, false)).toEqual({ limit_price: '72000' });
+    expect('confirm_deviation' in modifyPayload(fields, { highValue: false, deviation: true })).toBe(SEND_CONFIRM_DEVIATION);
   });
 });

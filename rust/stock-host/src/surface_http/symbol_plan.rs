@@ -115,7 +115,10 @@
 //! The runner's starter sizing (`plan.rs` `size_starter_x`), step for step,
 //! on a **reference account** — no account is read here: NAV
 //! [`REFERENCE_NAV`] (raw money at the price scale), 1R = the package's risk
-//! budget of it (`RISK_BUDGETS`, 50 bp), the notional cap the runner's
+//! rate of it — `plan::risk_rate_ppm`, the runner's own function ([`risk_rate`]:
+//! a flat policy's rate, 50 bp for `NAV_RISK_0P5PCT_V1`, or under
+//! `SETUP_TYPE_RISK_TIERS_V1` the runner candidate's pair type's base, at grade
+//! B and before the sector role; `package.risk_rate` states it), the notional cap the runner's
 //! `NOTIONAL_CAP_PPM` (30 %), no ADV clip, every sizing axis neutral. The
 //! refusals in the runner's order (`ALREADY_CROSSED_ANCHOR`,
 //! `NO_INVALIDATION_LINE`, `INSIDE_INVALIDATION`, `STOP_TOO_WIDE` =
@@ -162,6 +165,7 @@ use stock_domain::numeric::{Fixed, Price, RoundMode};
 use stock_strategy::VerifiedPackage;
 use stock_strategy::ir::NormalizedStrategyIr;
 use stock_strategy::policy_params::PositionPolicyParams;
+use stock_strategy::registry::policy::{DiscoveryKind, DiscoveryRule};
 use stock_strategy::swing_ladder::{
     ApproachSide, InvalidationLadder, InvalidationLadderInput, LadderGeometry, LadderRefusal,
     StarterFacts, StarterGrade, StarterLadderInput, decide_starter, plan_invalidation_ladder,
@@ -181,8 +185,8 @@ use crate::composition::derive_acc::walk;
 use crate::composition::discovery::weeks_before;
 use crate::composition::manage::US_CLOSE_JUDGEMENT_LEAD_MINUTES;
 use crate::composition::plan::{
-    ChaseArchetype, MAX_STOP_WIDTH_BP, NOTIONAL_CAP_PPM, RISK_BUDGETS, STARTER_LADDER_POLICIES,
-    chase_archetype, plans_starter,
+    ChaseArchetype, MAX_STOP_WIDTH_BP, NOTIONAL_CAP_PPM, RISK_BUDGETS, SETUP_TYPE_RISK_TIERS_V1,
+    STARTER_LADDER_POLICIES, chase_archetype, plans_starter,
 };
 use crate::legacy_import::SourceStatus;
 use rusqlite::OptionalExtension;
@@ -191,9 +195,12 @@ use stock_domain::sqlite::registry;
 
 /// `ui.symbol_plan.v1`.
 pub const SYMBOL_PLAN: &str = "ui.symbol_plan.v1";
+/// The starter ladder's tranche policy (`STARTER_LADDER_POLICIES[0]`) in the desk's words — what
+/// a sentence and the one-tranche plan's "if active" column (`if_active.policy_name`) call it.
+pub const STARTER_LADDER_WORDS: &str = "스타터 사다리 정책";
 /// The template and reading-rule revision of this model (a change of any
 /// sentence, rule or field bumps it).
-pub const PLAN_RULE: &str = "symbol_plan.2026-10-13.1";
+pub const PLAN_RULE: &str = "symbol_plan.2026-10-18.1";
 /// The reference account the §4-1 plan is sized on (module doc, "The §4-1
 /// plan"): raw money at the price scale — 1R of it is 10¹⁰ raw units at the
 /// 50 bp budget, so the kernel's whole-share floors move a tranche's share of
@@ -722,19 +729,225 @@ pub fn plan_model(ir: &NormalizedStrategyIr) -> PlanModel {
     }
 }
 
-/// The 1R budget, in basis points of NAV, the package's risk policy names
-/// (`plan.rs` `RISK_BUDGETS`); `None` = not one the runner sizes with.
-pub fn risk_budget_bp(ir: &NormalizedStrategyIr) -> Option<u32> {
-    match &ir.capital_policy {
+// ── the package's 1R rate (one backend function) ────────────────────────────
+
+/// `risk_rate.basis`: the rate is the package's (or its pair's) base at grade B, before the
+/// card's grade step and the sector role (b0, T1.4) — never an entry's actual risk.
+pub const RISK_RATE_BASIS: &str = "PACKAGE_BASE_GRADE_B";
+
+/// A package's 1R rate as the runner's own labels read it (`plan::risk_rate_ppm`, the one
+/// function — the desk keeps no copy of the rate table).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RiskRate {
+    /// The package's `risk_budget_policy_ref`.
+    pub policy_id: String,
+    /// `true` = `SETUP_TYPE_RISK_TIERS_V1` (the rate is the pair's setup type's base);
+    /// `false` = a flat rate (`RISK_BUDGETS`).
+    pub tiers: bool,
+    /// ppm of the capital base, at grade B, before the sector role.
+    pub ppm: i64,
+    /// The candidate scope the setup type was read on; `None` = the rate does not depend on one.
+    pub scope: Option<String>,
+}
+
+/// Why a package has no 1R rate here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RiskRateGap {
+    /// The capital policy is not `RISK_BASED` (its kind, as the IR spells it).
+    NotRiskBased(&'static str),
+    /// A risk policy the runner has no rate for (`UNSUPPORTED_RISK_BUDGET`): its id.
+    Unsupported(String),
+    /// `SETUP_TYPE_RISK_TIERS_V1` on a setup package, with no candidate pair of the package's
+    /// rule to read the setup type on (`risk_rate_ppm` would take T-I for a scope it does not
+    /// know): the policy id.
+    PairUnknown(String),
+}
+
+/// The risk policies the runner has a rate for, by id (`plan.rs` `RISK_BUDGETS` and
+/// `SETUP_TYPE_RISK_TIERS_V1`).
+pub fn known_risk_policies() -> Vec<&'static str> {
+    RISK_BUDGETS
+        .iter()
+        .map(|(id, _)| *id)
+        .chain(std::iter::once(SETUP_TYPE_RISK_TIERS_V1))
+        .collect()
+}
+
+/// A 1R policy in the desk's words (a sentence names no raw policy id).
+pub const fn risk_policy_words(tiers: bool) -> &'static str {
+    if tiers {
+        "셋업 유형별 1R 정책"
+    } else {
+        "평평한 1R 정책"
+    }
+}
+
+/// The 1R rate of `ir` for a candidate of `scope` in `market` — `plan::risk_rate_ppm`, the
+/// function the runner's labels call (`composition/runner.rs` notional cap). A setup package
+/// under the tier policy is read only on a scope its discovery rule owns; any other package's
+/// rate does not depend on the scope.
+///
+/// # Errors
+///
+/// [`RiskRateGap`]: not `RISK_BASED`, a policy with no rate, or the tier policy without a pair.
+pub fn risk_rate(
+    ir: &NormalizedStrategyIr,
+    scope: Option<&str>,
+    market: MarketId,
+) -> Result<RiskRate, RiskRateGap> {
+    let policy_id = match &ir.capital_policy {
         stock_domain::capital::CapitalPolicy::RiskBased {
             risk_budget_policy_ref,
             ..
-        } => RISK_BUDGETS
-            .iter()
-            .find(|(id, _)| *id == risk_budget_policy_ref.as_str())
-            .map(|(_, bp)| *bp),
-        _ => None,
+        } => risk_budget_policy_ref.as_str(),
+        stock_domain::capital::CapitalPolicy::TargetWeight { .. } => {
+            return Err(RiskRateGap::NotRiskBased("TARGET_WEIGHT"));
+        }
+        stock_domain::capital::CapitalPolicy::FixedNotional { .. } => {
+            return Err(RiskRateGap::NotRiskBased("FIXED_NOTIONAL"));
+        }
+    };
+    let tiers = policy_id == SETUP_TYPE_RISK_TIERS_V1;
+    let scope = scope.filter(|scope| !scope.is_empty());
+    let setup_rule = ir
+        .discovery
+        .policy_ref
+        .as_ref()
+        .and_then(DiscoveryRule::of)
+        .filter(|rule| rule.kind() == DiscoveryKind::Setups);
+    if tiers
+        && let Some(rule) = setup_rule
+        && !scope.is_some_and(|scope| rule.owns_scope(scope))
+    {
+        return Err(RiskRateGap::PairUnknown(policy_id.to_string()));
     }
+    let ppm = crate::composition::plan::risk_rate_ppm(ir, scope.unwrap_or(""), market)
+        .ok_or_else(|| RiskRateGap::Unsupported(policy_id.to_string()))?;
+    Ok(RiskRate {
+        policy_id: policy_id.to_string(),
+        tiers,
+        ppm,
+        scope: if tiers && setup_rule.is_some() {
+            scope.map(str::to_string)
+        } else {
+            None
+        },
+    })
+}
+
+/// The structural scope of the runner candidate a plan reads (`None` = no candidate).
+pub fn candidate_scope(runner: &RunnerView) -> Option<&str> {
+    runner
+        .candidate
+        .as_ref()
+        .and_then(|row| str_of(row, "structural_scope"))
+}
+
+/// Why a plan has no 1R rate, in the desk's words (no raw policy id — the `risk_rate` block holds
+/// it).
+pub fn risk_gap_words(gap: &RiskRateGap) -> String {
+    match gap {
+        RiskRateGap::NotRiskBased(_) => {
+            "패키지 자본 정책이 위험 기준이 아님 — 1R 이 없어 계획을 세우지 않음".to_string()
+        }
+        RiskRateGap::Unsupported(_) => format!(
+            "패키지의 1R 예산 정책이 러너 예산표({} · {})에 없음 — 러너도 이 진입을 거부, 계획을 세우지 않음",
+            risk_policy_words(false),
+            risk_policy_words(true)
+        ),
+        RiskRateGap::PairUnknown(_) => format!(
+            "{}은 셋업 쌍의 유형마다 기준이 다름 — 이 패키지의 셋업 쌍인 러너 후보가 없어 계획을 세우지 않음",
+            risk_policy_words(true)
+        ),
+    }
+}
+
+/// The `risk_rate` evidence block of [`risk_rate`]'s answer: the policy, the rate in ppm and bp,
+/// the flat rate or the setup type's base, the scope it was read on and its basis — every `null`
+/// with its reason.
+pub fn risk_rate_json(rate: &Result<RiskRate, RiskRateGap>) -> Value {
+    let ok = rate.as_ref().ok();
+    let (policy_id, kind) = match rate {
+        Ok(found) => (
+            Some(found.policy_id.clone()),
+            Some(if found.tiers {
+                "SETUP_TYPE_TIERS"
+            } else {
+                "FLAT"
+            }),
+        ),
+        Err(RiskRateGap::PairUnknown(id)) => (Some(id.clone()), Some("SETUP_TYPE_TIERS")),
+        Err(RiskRateGap::Unsupported(id)) => (Some(id.clone()), None),
+        Err(RiskRateGap::NotRiskBased(_)) => (None, None),
+    };
+    let tiers = kind == Some("SETUP_TYPE_TIERS");
+    let ppm = ok.map(|found| found.ppm);
+    // Every base the runner knows is whole bp at grade B (50 · 150 · 125 · 100): exact.
+    let whole_bp = ppm.filter(|ppm| ppm % 100 == 0).map(|ppm| ppm / 100);
+    let mut out = json!({
+        "policy_id": policy_id,
+        "policy_kind": kind,
+        "policy_name": kind.map(|_| risk_policy_words(tiers)),
+        "rate_ppm": ppm,
+        "rate_bp": whole_bp,
+        "flat_bp": whole_bp.filter(|_| !tiers),
+        "setup_risk_base_ppm": ppm.filter(|_| tiers),
+        "setup_risk_type": null,
+        "structural_scope": ok.and_then(|found| found.scope.clone()),
+        "basis": RISK_RATE_BASIS,
+        "basis_label": if tiers { "기준(등급 B · 역할 전)" } else { "기준(등급 B)" },
+        "basis_text": if tiers {
+            "패키지 셋업 쌍의 유형 기준 — 실제 진입의 1R 은 계획기가 카드 등급 한 단계와 섹터 역할(같은 틱 경합이 정함)을 더해 정하고 체결된 진입의 자본 링크에 적음 — 이 값은 진입의 실제 위험이 아님"
+        } else {
+            "패키지의 평평한 비율 — 실제 진입의 1R 은 계획기가 카드 등급 한 단계를 더해 정하고 체결된 진입의 자본 링크에 적음 — 이 값은 진입의 실제 위험이 아님"
+        },
+        "known_policies": known_risk_policies(),
+        "source": "plan::risk_rate_ppm(러너 라벨과 같은 함수)",
+    });
+    let known = known_risk_policies().join(" · ");
+    blank::reason_nulls(&mut out, |key: &str| match (key, rate) {
+        (_, Err(RiskRateGap::NotRiskBased(policy))) => blank::not_applicable(format!(
+            "자본 정책이 {} — 1R 위험 예산 없음",
+            if *policy == "TARGET_WEIGHT" {
+                "목표 비중(TARGET_WEIGHT)"
+            } else {
+                "고정 금액(FIXED_NOTIONAL)"
+            }
+        )),
+        (_, Err(RiskRateGap::Unsupported(id))) => blank::unjudgeable(
+            format!(
+                "UNSUPPORTED_RISK_BUDGET: 위험 예산 정책 {id} 는 러너 예산표에 없음(아는 정책 {known}) — 계획기는 이 패키지의 진입을 거부"
+            ),
+            "패키지 IR capital_policy.risk_budget_policy_ref",
+            "예산 표에 없음",
+        ),
+        ("flat_bp", Err(RiskRateGap::PairUnknown(_))) => {
+            blank::not_applicable("셋업 유형별 1R 정책 — 평평한 비율 없음")
+        }
+        (_, Err(RiskRateGap::PairUnknown(_))) => blank::unjudgeable(
+            "셋업 유형별 1R 정책은 셋업 쌍의 유형마다 기준이 다름 — 이 패키지 발견 규칙의 셋업 쌍인 러너 후보가 없어 비율을 정하지 않음",
+            "러너 후보 structural_scope",
+            "쌍 없음",
+        ),
+        ("rate_bp", Ok(_)) => {
+            blank::not_applicable("기준이 bp 정수가 아님 — rate_ppm 이 정확한 값")
+        }
+        ("flat_bp", Ok(_)) => blank::not_applicable("셋업 유형별 1R 정책 — 평평한 비율 없음"),
+        ("setup_risk_base_ppm", Ok(_)) => {
+            blank::not_applicable("평평한 1R 정책 — 셋업 유형 기준 없음(자본 링크에도 적지 않음)")
+        }
+        ("setup_risk_type", Ok(found)) if found.tiers => blank::unjudgeable(
+            "셋업 유형(T-I · T-II · T-III)은 계획기가 체결된 진입의 자본 링크(setup_risk_type_<t>)에만 적음 — 러너 함수는 비율만 돌려주고 데스크는 유형을 다시 판정하지 않음",
+            "plan::risk_rate_ppm",
+            "유형 미노출",
+        ),
+        ("setup_risk_type", Ok(_)) => blank::not_applicable("평평한 1R 정책 — 셋업 유형 없음"),
+        ("structural_scope", Ok(_)) => {
+            blank::not_applicable("이 패키지의 비율은 셋업 쌍에 기대지 않음")
+        }
+        _ => missing_value(key, "패키지 1R 비율"),
+    });
+    out
 }
 
 // ── the §4-1 plan ───────────────────────────────────────────────────────────
@@ -760,8 +973,9 @@ pub struct XPlanInput<'a> {
     /// Daily ATR on the price grid (raw).
     pub atr: Option<i128>,
     pub rules: XRules,
-    /// The 1R budget in basis points of NAV.
-    pub risk_bp: u32,
+    /// The 1R rate, ppm of NAV — the package's base ([`risk_rate`], `plan::risk_rate_ppm`), as
+    /// the runner's starter sizing takes it (`plan.rs` `size_starter_x` `risk_ppm`).
+    pub risk_ppm: u32,
     /// NAV (raw money at the price scale).
     pub nav: i128,
     /// The notional one order may take (raw money); `None` = not clipped.
@@ -851,7 +1065,9 @@ pub fn x_plan(input: &XPlanInput<'_>) -> Result<XPlan, XRefusal> {
         ));
     }
     let limit_raw = i128::from(limit.raw());
-    let budget_for = |mult_ppm: i128| input.nav * i128::from(input.risk_bp) * mult_ppm / (BP * PPM);
+    // `nav × ppm × mult / 10¹²` — for a flat rate the same floor as v1's `nav × bp × mult / 10¹⁰`.
+    let budget_for =
+        |mult_ppm: i128| input.nav * i128::from(input.risk_ppm) * mult_ppm / (PPM * PPM);
     let cap = input.nav * i128::from(NOTIONAL_CAP_PPM) / PPM;
     if cap / limit_raw < 1 {
         return Err(x_refusal(
@@ -2329,27 +2545,32 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         // §4-1 kernel this screen restates (module doc, "Setup packages").
         _ if !recompute => None,
         (PlanModel::XModel(rules), Some(c), Some(st)) => Some(match (c.stop, st.limit) {
-            (Some(stop), Some(limit)) => match risk_budget_bp(input.ir) {
-                Some(risk_bp) => x_plan(&XPlanInput {
-                    market,
-                    trigger: c.entry,
-                    hard_stop: stop,
-                    x: c.floor,
-                    starter_limit: limit,
-                    main_limit: chase,
-                    target: c.target,
-                    supports_below: &st.supports,
-                    atr: st.atr,
-                    rules,
-                    risk_bp,
-                    nav: REFERENCE_NAV,
-                    order_cap: None,
-                }),
-                None => Err(x_refusal(
-                    "RISK_BUDGET_UNKNOWN",
-                    "패키지 자본 정책이 위험 기준이 아니거나 그 1R 예산 정책 id 가 러너 예산표(RISK_BUDGETS)에 없음 — 계획을 세우지 않음".to_string(),
-                )),
-            },
+            (Some(stop), Some(limit)) => {
+                match risk_rate(input.ir, candidate_scope(input.runner), market)
+                    .map(|rate| u32::try_from(rate.ppm))
+                {
+                    Ok(Ok(risk_ppm)) => x_plan(&XPlanInput {
+                        market,
+                        trigger: c.entry,
+                        hard_stop: stop,
+                        x: c.floor,
+                        starter_limit: limit,
+                        main_limit: chase,
+                        target: c.target,
+                        supports_below: &st.supports,
+                        atr: st.atr,
+                        rules,
+                        risk_ppm,
+                        nav: REFERENCE_NAV,
+                        order_cap: None,
+                    }),
+                    Ok(Err(_)) => Err(x_refusal(
+                        "RISK_BUDGET_UNKNOWN",
+                        "러너 함수가 돌려준 1R 비율이 범위 밖 — 계획을 세우지 않음".to_string(),
+                    )),
+                    Err(gap) => Err(x_refusal("RISK_BUDGET_UNKNOWN", risk_gap_words(&gap))),
+                }
+            }
             (None, _) => Err(x_refusal(
                 "NO_STOP",
                 "하드 손절 H 가 없어 계획을 세우지 않음".to_string(),
@@ -2721,6 +2942,13 @@ fn package_facts(input: &PlanInput<'_>) -> Value {
         "plan_model": plan_model(input.ir).code(),
         "pinned_version": input.runner.pinned_version(),
         "active_version": input.active_version.unwrap_or(&input.ir.identity.version),
+        // The package's 1R rate as the runner reads it — the runner candidate's pair under the
+        // setup-type policy (b0 T1.4: the base at grade B, before the sector role).
+        "risk_rate": risk_rate_json(&risk_rate(
+            input.ir,
+            candidate_scope(input.runner),
+            input.market,
+        )),
     });
     let runner = input.runner;
     blank::reason_nulls(&mut out, |key: &str| match key {
@@ -4105,6 +4333,9 @@ fn v1_ladder_value(
         let current = vec![main_row("1R 전부")];
         let mut if_active = json!({
             "version": null,
+            // The policy by its plain name for the column's title and the sentences (G1: no raw
+            // id in a sentence); its id stays in `tranche_policy`, for the glossary tooltip.
+            "policy_name": STARTER_LADDER_WORDS,
             "tranche_policy": STARTER_LADDER_POLICIES[0],
             "rows": ladder_rows,
             "starter": starter,
@@ -4114,8 +4345,7 @@ fn v1_ladder_value(
         blank::reason_nulls(&mut if_active, |key: &str| match key {
             "refusal" => planned.clone(),
             "version" => blank::not_applicable(format!(
-                "사다리 정책 {}을 따를 때의 계획 — 배포된 판본이 아니라 정책 이름으로 부름",
-                STARTER_LADDER_POLICIES[0]
+                "{STARTER_LADDER_WORDS}을 따를 때의 계획 — 배포된 판본이 아니라 정책 이름으로 부름"
             )),
             _ => missing_value(key, "진입 사다리 '활성 시' 열"),
         });
@@ -4131,15 +4361,13 @@ fn v1_ladder_value(
             "share_rule": V1_SHARE_RULE,
             "split_example": split_quantities(10),
             "text": format!(
-                "진입: 지금 판본 {version}은 1트랜치(트리거에서 1R 한 번) · 사다리 정책 {} 활성 시 {full_text}",
-                STARTER_LADDER_POLICIES[0]
+                "진입: 지금 판본 {version}은 1트랜치(트리거에서 1R 한 번) · {STARTER_LADDER_WORDS} 활성 시 {full_text}"
             ),
             "blank_reason": null,
         });
         blank::reason_nulls(&mut out, |key: &str| match key {
             "starter" | "refusal" => blank::not_applicable(format!(
-                "지금 판본 {version}은 1트랜치 — 스타터·사다리와 그 거부는 '활성 시' 열(사다리 정책 {})에",
-                STARTER_LADDER_POLICIES[0]
+                "지금 판본 {version}은 1트랜치 — 스타터·사다리와 그 거부는 '활성 시' 열({STARTER_LADDER_WORDS})에"
             )),
             _ => missing_value(key, "진입 사다리(1트랜치)"),
         });

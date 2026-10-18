@@ -9,10 +9,12 @@
 //! * What is asked ([`plan`]), in order: a filer with a periodic report (10-K, 10-Q, 20-F, 40-F
 //!   and their amendments) received on or after the day of its last read — SEC's daily form index
 //!   of the last [`INDEX_DAYS`] days says so, one request a day ([`parse_index`]); a filer never
-//!   read; one last read [`STALE_DAYS`] ago or more; one SEC had no facts for, after
-//!   [`RETRY_NO_DATA_DAYS`]. Every read leaves an `asked_companyfacts_<cik>` entry in the analysis
-//!   provider cache (`source=sec`, kind `asked`) — the read's day and its answer — so the next run
-//!   knows it. (SB-54's fetch receipts and the 8-K poll's `events.v1` rows are not the trigger: on
+//!   read; one whose last read kept another tag set than
+//!   [`stock_analysis::sec_facts::TAG_SET`] (a tag added to the kept set reaches every filer through
+//!   the same runs — [`Why::TagSet`]); one last read [`STALE_DAYS`] ago or more; one SEC had no facts
+//!   for, after [`RETRY_NO_DATA_DAYS`]. Every read leaves an `asked_companyfacts_<cik>` entry in the
+//!   analysis provider cache (`source=sec`, kind `asked`) — the read's day, its answer and the tag
+//!   set kept — so the next run knows it. (SB-54's fetch receipts and the 8-K poll's `events.v1` rows are not the trigger: on
 //!   2026-10-14 the lake held neither receipts nor more than three 10-Q events.)
 //! * One read ([`run`]) replaces the filer's rows in its instruments' buckets; the buckets are
 //!   committed in order, each once per run (the other filers' rows of a bucket stay).
@@ -70,13 +72,16 @@ pub fn filers(ciks: &BTreeMap<String, i64>) -> BTreeMap<i64, Vec<String>> {
     out
 }
 
-/// A filer's last read: its day (UTC) and SEC's answer (`facts` · `no_data` · `ifrs_only`).
+/// A filer's last read: its day (UTC), SEC's answer (`facts` · `no_data` · `ifrs_only`) and the
+/// tag set it kept.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Read {
     /// When it was read (the entry's write, UTC date).
     pub day: NaiveDate,
     /// The answer.
     pub answer: String,
+    /// The tag set the read kept (`tags`; `None` = a read before the set was recorded).
+    pub tags: Option<String>,
 }
 
 /// Every filer's last read (the `source=sec` asked partitions read once).
@@ -98,13 +103,16 @@ pub fn held(lake: &Path) -> Result<HashMap<i64, Read>, String> {
             else {
                 continue;
             };
-            let answer = serde_json::from_str::<Value>(&row.record)
-                .ok()
-                .and_then(|record| record["answer"].as_str().map(str::to_owned))
-                .unwrap_or_default();
+            let record = serde_json::from_str::<Value>(&row.record).ok();
+            let text = |name: &str| {
+                record
+                    .as_ref()
+                    .and_then(|record| record[name].as_str().map(str::to_owned))
+            };
+            let (answer, tags) = (text("answer").unwrap_or_default(), text("tags"));
             let day = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(row.written_at_ns)
                 .date_naive();
-            out.insert(cik, Read { day, answer });
+            out.insert(cik, Read { day, answer, tags });
         }
     }
     Ok(out)
@@ -166,6 +174,9 @@ pub enum Why {
     NewReport,
     /// Never read.
     Never,
+    /// Its last read (with facts) kept another tag set than
+    /// [`stock_analysis::sec_facts::TAG_SET`].
+    TagSet,
     /// Last read [`STALE_DAYS`] ago or more.
     Stale,
     /// SEC had no facts [`RETRY_NO_DATA_DAYS`] ago or more.
@@ -178,6 +189,7 @@ impl Why {
         match self {
             Why::NewReport => "new_report",
             Why::Never => "never",
+            Why::TagSet => "tag_set",
             Why::Stale => "stale",
             Why::Retry => "retry_no_data",
         }
@@ -221,6 +233,12 @@ pub fn plan(
                         Some(Why::NewReport)
                     } else if read.answer == "no_data" {
                         (age >= RETRY_NO_DATA_DAYS).then_some(Why::Retry)
+                    } else if read.answer == "facts"
+                        && read.tags.as_deref() != Some(sec_facts::TAG_SET)
+                    {
+                        // A read with facts only: an IFRS-only filer keeps no `us-gaap` tag, so
+                        // another set would change nothing.
+                        Some(Why::TagSet)
                     } else {
                         (age >= STALE_DAYS).then_some(Why::Stale)
                     }
@@ -545,7 +563,8 @@ pub async fn run(
                             settles.entry(last).or_default().push(record(
                                 ask_one.cik,
                                 json!({"answer": answer, "facts": parsed.facts,
-                                    "instruments": ask_one.instruments, "why": ask_one.why.code()}),
+                                    "instruments": ask_one.instruments, "why": ask_one.why.code(),
+                                    "tags": sec_facts::TAG_SET}),
                                 now_ns(),
                             )?);
                         }
@@ -557,7 +576,7 @@ pub async fn run(
                     settles.entry(bucket).or_default().push(record(
                         ask_one.cik,
                         json!({"answer": "no_data", "instruments": ask_one.instruments,
-                            "why": ask_one.why.code()}),
+                            "why": ask_one.why.code(), "tags": sec_facts::TAG_SET}),
                         now_ns(),
                     )?);
                 }
@@ -644,6 +663,7 @@ SC 13G      SOME HOLDER                                                   765432
         let read = |at: &str, answer: &str| Read {
             day: day(at),
             answer: answer.to_owned(),
+            tags: Some(stock_analysis::sec_facts::TAG_SET.to_owned()),
         };
         let held: HashMap<i64, Read> = HashMap::from([
             (1, read("2026-10-01", "facts")),
@@ -671,6 +691,33 @@ SC 13G      SOME HOLDER                                                   765432
                 (5, Why::Retry),
             ]
         );
+    }
+
+    /// A filer whose last read with facts kept another tag set (or none recorded) is read again
+    /// after the new reports and the never read, before the stale; a no-data or IFRS-only read is
+    /// not (the set changes nothing for it).
+    #[test]
+    fn a_read_of_another_tag_set_is_read_again() {
+        let ciks: BTreeMap<String, i64> = [("OLDSET", 1), ("NOSET", 2), ("NODATA", 3), ("IFRS", 4)]
+            .into_iter()
+            .map(|(t, c)| (t.to_owned(), c))
+            .collect();
+        let read = |answer: &str, tags: Option<&str>| Read {
+            day: day("2026-10-10"),
+            answer: answer.to_owned(),
+            tags: tags.map(str::to_owned),
+        };
+        let held: HashMap<i64, Read> = HashMap::from([
+            (1, read("facts", Some("sec_facts_tags.older"))),
+            (2, read("facts", None)),
+            (3, read("no_data", None)),
+            (4, read("ifrs_only", None)),
+        ]);
+        let asks = plan(&filers(&ciks), &held, &[], day("2026-10-14"));
+        let order: Vec<(i64, Why)> = asks.iter().map(|ask| (ask.cik, ask.why)).collect();
+        assert_eq!(order, [(1, Why::TagSet), (2, Why::TagSet)]);
+        assert_eq!(Why::TagSet.code(), "tag_set");
+        assert!(Why::Never < Why::TagSet && Why::TagSet < Why::Stale);
     }
 
     /// The pace waits out the interval since the last recorded start (another process's too),

@@ -42,6 +42,8 @@ use stock_strategy::playbook::score::{
     VWAP_POSITION_SIGMA,
 };
 
+use stock_strategy::playbook::story::{self, StoryReadings};
+
 use crate::anchors::{ScoreInputs, Subject};
 use crate::disclosure_readings::{
     catalyst, catalyst_reading, decision_day, no_news_window_reading,
@@ -159,6 +161,39 @@ fn sector_context_of(
                 stamps: Vec::new(),
             }
         }
+    })
+}
+
+/// FLOW-1018 §1-3 (T1.3): the story items of `instrument` at `now_ns` — its handed `scrin_story`
+/// run read by `stock_strategy::playbook::story::readings` — every item unknown, with why, when no
+/// run was handed (`STORY_NOT_SUPPLIED`), the reader found none (its cause), the market's calendar
+/// is not supplied, or the run judged a session older than the last completed one
+/// (`STORY_RUN_STALE`: a stale run is no reading).
+fn story_readings(
+    sources: &Sources,
+    market: stock_domain::market::MarketId,
+    instrument: &str,
+    now_ns: i64,
+) -> StoryReadings {
+    let run = match sources.story(market, instrument) {
+        None => return StoryReadings::unknown("STORY_NOT_SUPPLIED"),
+        Some(Err(why)) => return StoryReadings::unknown(why.code),
+        Some(Ok(run)) => run,
+    };
+    let Some(calendar) = sources.calendar(market) else {
+        return StoryReadings::unknown("CALENDAR_NOT_SUPPLIED");
+    };
+    let Some(day) = decision_day(calendar, market, now_ns) else {
+        return StoryReadings::unknown("CALENDAR_NOT_SUPPLIED");
+    };
+    if run.session < day.previous_session {
+        return StoryReadings::unknown("STORY_RUN_STALE");
+    }
+    story::readings(market, |field| {
+        run.columns
+            .get(field)
+            .cloned()
+            .unwrap_or_else(|| Err("ROW_ABSENT".to_owned()))
     })
 }
 
@@ -467,6 +502,7 @@ pub fn score_supply(sources: &Sources, subject: &Subject, now_ns: i64) -> ScoreS
                 .iter()
                 .map(|(id, code, f_ppm)| ((*id).to_owned(), *code, *f_ppm))
                 .collect(),
+            story: story_readings(sources, market, instrument, now_ns),
         },
         stated,
         regime,

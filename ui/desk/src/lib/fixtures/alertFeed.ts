@@ -37,7 +37,7 @@ function row(kind: string, tier: number, tierCode: string, state: string, at: st
   return { ...base, ...over };
 }
 
-function group(members: Record<string, unknown>[]) {
+function group(members: Record<string, unknown>[], muted = false) {
   const head = members[0];
   const last = members[0].at as string;
   const oldest = members[members.length - 1];
@@ -52,6 +52,7 @@ function group(members: Record<string, unknown>[]) {
     count: members.length,
     first_at: first,
     last_at: last,
+    muted,
     members,
   };
 }
@@ -165,13 +166,6 @@ const FILING = row('FILING', 4, 'INTEREST', '20261016000456', '2026-10-16T00:30:
 });
 
 const GAPS = [
-  { field: 'NEAR_STOP', code: 'NEAR_STOP_T2_5', reason: '손절선 근처 알림 — 보호 매도로 바꾸는 거리가 정해지면 켜짐', owed_by: 'T2.5 보호 지정가 전환 거리 · 같은 값 두 곳 금지(DESK-1018 §6.1)' },
-  {
-    field: 'mute',
-    code: 'MUTE_C11_T2_6',
-    reason: '종목별 끄기 — 끄기 명령을 기록할 자리가 생기면 켜짐(후보 · 관심 종목만, 보유 알림은 끌 수 없음)',
-    owed_by: 'C11 비매매 명령 ALERT_MUTE · ALERT_UNMUTE — 사람 명령 원장(human.sqlite)의 적용 경로 결정 대기',
-  },
   { field: 'NEWS_BURST', code: 'NEWS_BURST_RULE', reason: '뉴스 급증 알림 — 급증으로 볼 기준이 아직 없음', owed_by: '급증 판정 문턱 [U] 미선언(DESK-1018 §6.1 에 값 없음)' },
   { field: 'PRICE_LEVEL', code: 'PRICE_LEVEL_C10', reason: '가격 레벨 알림 — 관심 목록이 생기면 켜짐', owed_by: 'C10 관심 목록 · T3.7 — 관심 종목의 레벨 계약, 완료봉 확인' },
   {
@@ -182,7 +176,7 @@ const GAPS = [
   },
 ];
 
-const count = (rank: number, groups: number, rows: number) => ({ rank, groups, rows, cut: 0 });
+const count = (rank: number, groups: number, rows: number, muted = 0) => ({ rank, groups, rows, cut: 0, muted });
 
 const kr = {
   market: 'KR',
@@ -193,7 +187,7 @@ const kr = {
     HOLDING_PROTECTION: count(1, 2, 4),
     HOLDING_EVENT: count(2, 3, 3),
     CANDIDATE: count(3, 2, 2),
-    INTEREST: count(4, 1, 1),
+    INTEREST: count(4, 1, 1, 1),
   },
   newest_at: '2026-10-16T01:20:41.000000Z',
   groups: [
@@ -204,7 +198,8 @@ const kr = {
     group([EARNINGS]),
     group([ARMED]),
     group([DROPPED]),
-    group([FILING]),
+    // C11: 이 관심 종목의 ④ 를 꺼 둠 — 서버가 보내고 표시하며 센다(빼지 않음).
+    group([FILING], true),
   ],
   sources: [
     { name: 'runner_heartbeat', status: 'OK', blank_reason: null },
@@ -217,7 +212,13 @@ const kr = {
     },
     { name: 'earnings_calendar', status: 'OK', blank_reason: null },
     { name: 'interest_requests', status: 'OK', blank_reason: null },
+    {
+      name: 'sell_slots',
+      status: 'PARTIAL',
+      blank_reason: '매수 1호가를 모르는 보유 1건 — 그 손절선 근처 상태는 그대로 둠(005930 배포 설정을 읽지 못해 호가 허용 시간을 모름 — 매수 1호가를 쓰지 않음)',
+    },
     { name: 'dart_filings', status: 'OK', blank_reason: null },
+    { name: 'alert_mutes', status: 'OK', blank_reason: null },
   ],
   gaps: GAPS,
   row_defects: [],
@@ -309,7 +310,13 @@ const us = {
     { name: 'runner_observations', status: 'MISSING', blank_reason: '러너 관측 기록 파일 없음 — 시나리오 개정 알림 없음(기록기가 아직 쓰지 않았거나 이 러너가 아님)' },
     { name: 'earnings_calendar', status: 'NOT_APPLICABLE', blank_reason: '미장 실적 발표 일정을 받아 오는 곳이 아직 없음' },
     { name: 'interest_requests', status: 'OK', blank_reason: null },
+    {
+      name: 'sell_slots',
+      status: 'PARTIAL',
+      blank_reason: '매수 1호가를 모르는 보유 1건 — 그 손절선 근처 상태는 그대로 둠(AAPL 배포 설정을 읽지 못해 호가 허용 시간을 모름 — 매수 1호가를 쓰지 않음)',
+    },
     { name: 'sec_filings', status: 'OK', blank_reason: null },
+    { name: 'alert_mutes', status: 'OK', blank_reason: null },
   ],
   gaps: [
     ...GAPS,

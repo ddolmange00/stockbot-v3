@@ -13,6 +13,7 @@ import { parseCompanyMacroReview, type CompanyMacroReview } from './companyMacro
 import { parseObservedTags, type ObservedTags } from './observedTags';
 import { parseSelectionQuality, type SelectionQuality } from './selectionQuality';
 import { parseResearchHistory, RESEARCH_HISTORY_SCHEMA, type ResearchHistoryEnvelope } from './researchHistory';
+import { parseFlowIntraday, type FlowIntradayEnvelope } from './flowIntraday';
 import { parseEventRow, parseInvestorFlowRow, type EventRow, type InvestorFlowRow } from './briefing';
 import { parseMark, parseWeek52, type MarkBlock, type Week52 } from './valuation';
 import { parseEdgeStats, type EdgeStats } from './edge';
@@ -84,7 +85,9 @@ export type InstrumentRequest =
   // 펀드 · ETF 보유(N-PORT, plan/UI.md §26 — 8f 경로): 이 종목을 든 펀드 · 이 ETF 의 구성 · 두 ETF 의 겹침(other = 두 번째 ETF).
   | { kind: 'fundHolders'; market: RuntimeMarket; symbol: string; limit?: number }
   | { kind: 'fund'; market: RuntimeMarket; symbol: string; top?: number }
-  | { kind: 'fundOverlap'; market: RuntimeMarket; symbol: string; other: string; top?: number };
+  | { kind: 'fundOverlap'; market: RuntimeMarket; symbol: string; other: string; top?: number }
+  // DESK-1018 C6 장중 수급(요청 때 읽음 — 화면이 보이는 동안 15초마다 다시 묻는다, flowIntraday.ts).
+  | { kind: 'flowIntraday'; market: RuntimeMarket; symbol: string };
 
 /** 차트 시간틀 — 일봉 · 주봉 · 월봉(서버가 완료 일봉을 묶음) · 5분봉 · 1분봉(분봉은 lake 적재 뒤에만 봉이 있다). 버튼 순서도 이 순서. */
 export const CHART_TFS = ['D1', 'W1', 'MN1', 'M5', 'M1'] as const;
@@ -117,6 +120,8 @@ export function instrumentPath(req: InstrumentRequest): string {
       return `/api/v1/runtime/instrument?${q}`;
     case 'quick':
       return `/api/v1/instrument/quick?${q}`;
+    case 'flowIntraday':
+      return `/api/v1/instrument/flow-intraday?${q}`;
     case 'fundHolders':
       if (req.limit !== undefined) q.set('limit', String(req.limit));
       return `/api/v1/instrument/fund-holders?${q}`;
@@ -1709,7 +1714,8 @@ export type InstrumentEnvelope =
   | ResearchHistoryEnvelope
   | StockHoldersEnvelope
   | FundViewEnvelope
-  | OverlapEnvelope;
+  | OverlapEnvelope
+  | FlowIntradayEnvelope;
 
 export function parseInstrument(kind: InstrumentRequest['kind'], raw: unknown): InstrumentEnvelope {
   switch (kind) {
@@ -1729,5 +1735,7 @@ export function parseInstrument(kind: InstrumentRequest['kind'], raw: unknown): 
       return parseFundView(raw);
     case 'fundOverlap':
       return parseOverlap(raw);
+    case 'flowIntraday':
+      return parseFlowIntraday(raw);
   }
 }

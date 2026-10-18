@@ -1,4 +1,4 @@
-//! `stock_strategy::playbook::score` (STR-32 §0-2, rule `playbook_score.2026-10-13.8`, the
+//! `stock_strategy::playbook::score` (STR-32 §0-2, rule `playbook_score.2026-10-18.9`, the
 //! literature priors of `docs/research/2026-10-13-weight-priors-literature.md`): the tables, the
 //! normalizations, the score → grade → tier arithmetic, and one worked card per scored playbook.
 //! Every expected value is an integer (ppm), recomputed by a replica of the kernel and worked out
@@ -54,7 +54,7 @@ fn weight(rows: &[score::Indicator], id: &str) -> Option<u32> {
 
 #[test]
 fn rule_pin() {
-    assert_eq!(SCORE_RULE, "playbook_score.2026-10-13.8");
+    assert_eq!(SCORE_RULE, "playbook_score.2026-10-18.9");
 }
 
 /// Every table — 5 playbooks × (base + 4 regime sets) — sums to exactly 10⁶, with every row

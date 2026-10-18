@@ -13,6 +13,11 @@
    *   익절선은 남아 다음에 닿으면 다시 나간다(멈추려면 주문 창의 익절선 해제), 정정 = 가격만 — 그 지정가가 로트의 새 익절선.
    * - 정정의 금액 재확인(D7, 리드 10-15): 원래 금액을 확인한 것이지 새 금액이 아니다 — 실거래에서 새 금액이 1억 원 이상이거나 화면이
    *   원화 금액을 정하지 못하면 한 번 더(`confirm_high_value`). 새 지정가가 오늘 제한폭 밖이면 보내기 전에 막는다.
+   * - 정정의 호가 거리(리드 10-18): 새 지정가를 서버 주문 미리보기(`ui.order_preview.v2`, 주문 문이 받는 순간 다시 재는 것과 같은 함수)에
+   *   그 주문의 쪽 · 계좌로 물어 `sizing.deviation` 을 그대로 보인다. 서버가 확인을 요구하거나(`needs_confirm`) 거리를 잴 수 없으면
+   *   확인 하나를 더 받고, 체크했을 때만 `confirm_deviation: true` 를 싣는다(주문 창과 같은 스위치 `SEND_CONFIRM_DEVIATION`).
+   *   문턱은 서버 것 — 화면은 다시 견주지 않는다. 가격을 바꾸지 않는 정정(수량만)은 묻지 않는다.
+   * - 지정가만(T2.6): 장부의 옛 시장가 주문은 그대로 "시장가"로 보이지만 정정하지 않는다(정정 = 같은 방식의 새 주문) — 취소만.
    */
   import { onDestroy } from 'svelte';
   import { reasonText } from '../../blank';
@@ -22,14 +27,17 @@
   import CommandReceipt from '../../shell/CommandReceipt.svelte';
   import { CommandSend } from '../../shell/commandSend.svelte';
   import SlideConfirm from '../../shell/SlideConfirm.svelte';
-  import { modifyNeedsAmountConfirm, type Market } from './orderTicket';
-  import { modifyFieldsOf, offerOf, remainingOf, type WorkingOrder } from './workingOrders';
+  import { requestJson, type RequestError } from '../../data/http';
+  import { modifyNeedsAmountConfirm, priceOk, type Market } from './orderTicket';
+  import { bpText, deviationText, orderPreviewPath, parseOrderPreview, type OrderPreviewEnvelope } from './orderPreview';
+  import { modifyFieldsOf, modifyPayload, offerOf, remainingOf, type WorkingOrder } from './workingOrders';
 
   let {
     orders,
     acct,
     liveOn,
     market,
+    symbol,
     band,
     loaded,
   }: {
@@ -39,6 +47,8 @@
     /** 실거래 계좌가 켜져 있나(실거래 집행의 상태 그대로). */
     liveOn: boolean;
     market: Market;
+    /** 이 종목의 거래소 심볼 — 정정 지정가의 호가 거리를 서버 미리보기에 묻는다. */
+    symbol: string;
     /** 오늘 가격 제한폭(서버 미리보기 — 국장, 알 때만). */
     band: { upper: string; lower: string } | null;
     /** 계좌 장부를 한 번이라도 읽었나 — 아니면 "읽는 중". */
@@ -72,6 +82,61 @@
     amountOk = false;
   });
 
+  // ── 정정 지정가의 호가 거리 — 서버 미리보기의 deviation 그대로(칸이 멈춘 뒤, 한 번에 하나) ──
+  const PREVIEW_WAIT_MS = 250;
+  const newPrice = $derived(pick?.action === 'ORDER_MODIFY' && mod?.ok && mod.fields.limit_price && priceOk(mod.fields.limit_price) ? mod.fields.limit_price : null);
+  const devPath = $derived(
+    picked && acct && newPrice && (picked.side === 'BUY' || picked.side === 'SELL')
+      ? orderPreviewPath({
+          market,
+          symbol,
+          account: acct.account_id,
+          side: picked.side,
+          price: newPrice,
+          position_id: picked.side === 'SELL' && picked.position_id?.startsWith(`${acct.account_id}:`) ? picked.position_id : null,
+        })
+      : null,
+  );
+  let devAnswer = $state.raw<{ path: string; env: OrderPreviewEnvelope } | null>(null);
+  let devFail = $state.raw<{ path: string; error: RequestError } | null>(null);
+  let inFlight: string | null = null;
+  let queued: string | null = null;
+  let alive = true;
+  onDestroy(() => (alive = false));
+  function askDeviation(path: string): void {
+    if (inFlight !== null) {
+      queued = path;
+      return;
+    }
+    inFlight = path;
+    void requestJson(path, { method: 'GET' }, parseOrderPreview).then((got) => {
+      inFlight = null;
+      if (!alive) return;
+      if (got.ok) devAnswer = { path, env: got.value };
+      else devFail = { path, error: got.error };
+      const next = queued;
+      queued = null;
+      if (next !== null && next !== path) askDeviation(next);
+    });
+  }
+  $effect(() => {
+    const path = devPath;
+    if (!path) return;
+    const timer = setTimeout(() => askDeviation(path), PREVIEW_WAIT_MS);
+    return () => clearTimeout(timer);
+  });
+  /** 지금 새 지정가에 대한 서버 답(sizing — 호가 거리만 쓴다). */
+  const devNow = $derived(devPath && devAnswer?.path === devPath ? devAnswer.env.data.sizing : null);
+  const devFailNow = $derived(devPath && devFail?.path === devPath ? devFail.error : null);
+  /** 서버가 정정에 확인을 요구하나 — needs_confirm, 또는 거리를 잴 수 없음(주문 문 DESK_ORDER_CONFIRM_REQUIRED 와 같은 규칙), 또는 답을 못 받음. */
+  const devNeeded = $derived(devPath === null ? false : devNow ? (devNow.deviation ? devNow.deviation.needs_confirm : devNow.deviation_blank_reason !== null) : devFailNow !== null);
+  let devOk = $state(false);
+  $effect(() => {
+    // 새 지정가 · 고른 주문이 바뀌면 호가 거리 확인을 다시 받는다.
+    void [limit, pick?.intent, pick?.action];
+    devOk = false;
+  });
+
   function choose(o: WorkingOrder, action: Action): void {
     if (pick?.intent === o.intent_id && pick.action === action) {
       pick = null;
@@ -103,6 +168,8 @@
     }
     if (acct.revision === null) return { ok: false, why: `현재 revision 값 없음 — ${reasonText(acct.revision_blank_reason)}` };
     if (mod && !mod.ok) return { ok: false, why: mod.why };
+    if (devPath && !devNow && !devFailNow) return { ok: false, why: '새 지정가의 호가 거리를 서버에 묻는 중' };
+    if (devNeeded && !devOk) return { ok: false, why: '새 지정가를 한 번 더 확인한다 — 최우선 호가에서 멀다' };
     if (amountNeeded && !amountOk) return { ok: false, why: '새 금액을 한 번 더 확인한다' };
     if (reason.trim() === '') return { ok: false, why: '사유를 적는다(원장 옆 사유 기록에 남는다)' };
     if (!cmd.csrf_token) return { ok: false, why: reasonText(cmd.blank_reason) };
@@ -122,7 +189,7 @@
       reason: reason.trim(),
       account: acct.account_id,
       ...(pick.action === 'ORDER_MODIFY' && mod?.ok
-        ? { payload: { ...mod.fields, ...(amountNeeded && amountOk ? { confirm_high_value: true as const } : {}) } }
+        ? { payload: modifyPayload(mod.fields, { highValue: amountNeeded && amountOk, deviation: devNeeded && devOk }) }
         : {}),
     });
   }
@@ -155,7 +222,9 @@
           {#if offer.ok}
             <div class="acts">
               <button type="button" aria-pressed={pick?.intent === o.intent_id && pick.action === 'ORDER_CANCEL'} onclick={() => choose(o, 'ORDER_CANCEL')}>{o.take_profit ? '이번 주문 취소' : '취소'}</button>
-              <button type="button" aria-pressed={pick?.intent === o.intent_id && pick.action === 'ORDER_MODIFY'} onclick={() => choose(o, 'ORDER_MODIFY')}>{o.take_profit ? '가격 옮김' : '정정'}</button>
+              {#if o.order_kind === 'LIMIT'}
+                <button type="button" aria-pressed={pick?.intent === o.intent_id && pick.action === 'ORDER_MODIFY'} onclick={() => choose(o, 'ORDER_MODIFY')}>{o.take_profit ? '가격 옮김' : '정정'}</button>
+              {/if}
             </div>
           {:else}
             <p class="dim">{offer.why}</p>
@@ -187,9 +256,26 @@
         <p class="sub warn">새 주문이 거부되면 원주문은 이미 취소돼 이 주문은 없어진다</p>
         <div class="row2">
           <label class="fld">새 전체 수량(주)<input class="num" inputmode="numeric" bind:value={qty} /></label>
-          <label class="fld">새 지정가<input class="num" inputmode="decimal" bind:value={limit} disabled={picked.order_kind !== 'LIMIT'} placeholder={picked.order_kind === 'LIMIT' ? '' : '시장가'} /></label>
+          <label class="fld">새 지정가<input class="num" inputmode="decimal" bind:value={limit} /></label>
         </div>
         <p class="sub">체결된 {picked.filled ?? '?'}주를 포함한 전체 수량 — 체결보다 많아야 한다</p>
+      {/if}
+      {#if devPath}
+        {#if devNow?.deviation}
+          <p class="sub" class:warn={devNow.deviation.needs_confirm}>새 지정가 호가 거리 — {deviationText(devNow.deviation)}</p>
+        {:else if devNow}
+          <p class="sub">새 지정가 호가 거리 — {reasonText(devNow.deviation_blank_reason)}</p>
+        {:else if devFailNow}
+          <p class="why">새 지정가 호가 거리를 받지 못함 — {devFailNow.message}</p>
+        {:else}
+          <p class="sub">새 지정가의 호가 거리를 서버에 묻는 중</p>
+        {/if}
+        {#if devNeeded}
+          <label class="check warn"
+            ><input type="checkbox" bind:checked={devOk} />
+            {#if devNow?.deviation}새 지정가 확인 — 최우선 호가에서 서버 문턱({bpText(devNow.deviation.confirm_at.bp)} 또는 {devNow.deviation.confirm_at.ticks}틱) 넘게 떨어짐{:else if devNow}새 지정가 확인 — 호가를 읽지 못해 서버가 거리를 재지 못함{:else}새 지정가 확인 — 서버 답을 받지 못해 호가와의 거리를 보지 못함{/if}</label
+          >
+        {/if}
       {/if}
       <label class="fld">사유<input bind:value={reason} maxlength={cmd?.limits.reason_max_chars ?? 500} placeholder={pick.action === 'ORDER_CANCEL' ? '왜 취소하는가' : '왜 정정하는가'} /></label>
       {#if amountNeeded && mod?.ok}

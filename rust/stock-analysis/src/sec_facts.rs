@@ -14,6 +14,13 @@
 //! * The cover page's `dei:EntityCommonStockSharesOutstanding` is always kept: a filer whose
 //!   response states none of the mapped tags (a fund, an IFRS filer) still leaves a row that says
 //!   it was read.
+//! * Beside the statements' tags, the [`RESEARCH_TAGS`] the US company analysis reads (capital
+//!   quality: R&D, share-based compensation, the weighted diluted shares; governance: the basic
+//!   and diluted weighted shares, the shares repurchased, the antidilutive securities) are kept.
+//!   The kept set is named by [`TAG_SET`]; `stock-filings sec-facts` reads a filer again whose
+//!   last read kept another set, so a tag added here reaches every filer without a hand backfill.
+//! * Point in time: a reader at a cutoff takes the facts [`filed_before`] it (the receipt day is
+//!   all `companyfacts` states).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -50,6 +57,28 @@ fn row_key(r: &FactRow) -> String {
 
 /// The cover page's shares outstanding (`dei`), kept for every filer.
 pub const DEI_SHARES: &str = "EntityCommonStockSharesOutstanding";
+
+/// The `us-gaap` tags the US company analysis reads beside the statements' (module doc), spelled
+/// as the Python readers read them from `companyfacts` (`sec_research.py` `_RD_TAGS`,
+/// `_SBC_TAGS`, `_DILUTED_SHARES_TAGS`; `sec_edgar_client.py` `_BASIC_SHARES_TAG`,
+/// `_REPURCHASE_SHARES_TAG`, `_ANTIDILUTIVE_TAG` — `…ShareOutstandingBasicAndDiluted` is singular in
+/// the taxonomy). Units: the expenses `USD`, the share counts `shares`. The dividends, capital
+/// expenditure and repurchase amounts the same readers take are statements tags already
+/// (`statements::us::US_GAAP` `DividendsPaid`, `CapexPpe`, `Buybacks`).
+pub const RESEARCH_TAGS: [&str; 8] = [
+    "ResearchAndDevelopmentExpense",
+    "ShareBasedCompensation",
+    "AllocatedShareBasedCompensationExpense",
+    "WeightedAverageNumberOfDilutedSharesOutstanding",
+    "WeightedAverageNumberOfShareOutstandingBasicAndDiluted",
+    "WeightedAverageNumberOfSharesOutstandingBasic",
+    "StockRepurchasedAndRetiredDuringPeriodShares",
+    "AntidilutiveSecuritiesExcludedFromComputationOfEarningsPerShareAmount",
+];
+
+/// The kept tag set (the statements' tags, [`RESEARCH_TAGS`], [`DEI_SHARES`]): recorded with every
+/// read (`asked_companyfacts_<cik>` `tags`); bump it with the set.
+pub const TAG_SET: &str = "sec_facts_tags.2026-10-18.1";
 
 /// One row of `sec_facts.v1` (the schema's doc).
 #[derive(Clone, Debug, PartialEq)]
@@ -94,9 +123,12 @@ pub fn partition(bucket: u32) -> String {
 /// Whether a fact of `taxonomy:tag` is kept (module doc).
 pub fn kept(taxonomy: &str, tag: &str) -> bool {
     match taxonomy {
-        "us-gaap" => crate::statements::us::US_GAAP
-            .iter()
-            .any(|(_, tags)| tags.contains(&tag)),
+        "us-gaap" => {
+            RESEARCH_TAGS.contains(&tag)
+                || crate::statements::us::US_GAAP
+                    .iter()
+                    .any(|(_, tags)| tags.contains(&tag))
+        }
         "dei" => tag == DEI_SHARES,
         _ => false,
     }
@@ -336,6 +368,32 @@ pub fn read(lake: &Path, bucket: u32) -> Result<Option<Vec<FactRow>>> {
     Ok(Some(out))
 }
 
+/// The committed rows of `instrument` (its bucket read once, [`crate::statements::bucket_of`]);
+/// `None` when the bucket has none yet — an instrument of a committed bucket with no row was not
+/// read (`stock-filings sec-facts` leaves the cover-page row of every filer it read).
+///
+/// # Errors
+///
+/// A bucket that cannot be read.
+pub fn read_instrument(lake: &Path, instrument: &str) -> Result<Option<Vec<FactRow>>> {
+    let Some(rows) = read(lake, crate::statements::bucket_of(instrument))? else {
+        return Ok(None);
+    };
+    Ok(Some(
+        rows.into_iter()
+            .filter(|row| row.instrument_id == instrument)
+            .collect(),
+    ))
+}
+
+/// Whether a fact was public before `cutoff_ns` by the US readers' rule: filed on a UTC day before
+/// the cutoff's (`sec_research.filter_companyfacts_pit` — `companyfacts` states the receipt day,
+/// not the acceptance instant, so a fact filed on the cutoff's own day is left out).
+pub fn filed_before(row: &FactRow, cutoff_ns: i64) -> bool {
+    let day = i32::try_from(cutoff_ns.div_euclid(86_400_000_000_000)).unwrap_or(i32::MAX);
+    row.filed < day
+}
+
 fn sort_key(row: &FactRow) -> (&str, &str, &str, &str, Option<i32>, i32, &str) {
     (
         &row.instrument_id,
@@ -400,7 +458,9 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{FactRow, batch, parse, replace_filers, rows_of};
+    use super::{
+        FactRow, RESEARCH_TAGS, batch, filed_before, kept, parse, replace_filers, rows_of,
+    };
 
     fn body() -> serde_json::Value {
         json!({
@@ -473,6 +533,57 @@ mod tests {
         );
         assert!(!rows.iter().any(|row| row.tag == "EntityPublicFloat"));
         assert_eq!(parse(&body(), 1, &instruments, 7), Err("cik_mismatch"));
+    }
+
+    /// The research tags are kept beside the statements' (the share counts in `shares`), none of
+    /// them is a statements tag already, and an unmapped tag still is not; a fact filed on the
+    /// cutoff's UTC day is not public before it.
+    #[test]
+    fn the_research_tags_are_kept_and_read_before_the_cutoff_day() {
+        for tag in RESEARCH_TAGS {
+            assert!(kept("us-gaap", tag), "{tag}");
+            assert!(
+                !crate::statements::us::US_GAAP
+                    .iter()
+                    .any(|(_, tags)| tags.contains(&tag)),
+                "{tag} is a statements tag already"
+            );
+        }
+        assert!(!kept("ifrs-full", "ResearchAndDevelopmentExpense"));
+        assert!(!kept("us-gaap", "NotAMappedTag"));
+        let body = json!({"cik": 320193, "facts": {"us-gaap": {
+            "WeightedAverageNumberOfDilutedSharesOutstanding": {"units": {"shares": [
+                {"start": "2024-09-29", "end": "2025-09-27", "val": 15_004_697_000_i64,
+                 "accn": "0000320193-25-000079", "fy": 2025, "fp": "FY", "form": "10-K",
+                 "filed": "2025-10-31"}
+            ]}},
+            "ResearchAndDevelopmentExpense": {"units": {"USD": [
+                {"start": "2024-09-29", "end": "2025-09-27", "val": 34_550_000_000_i64,
+                 "accn": "0000320193-25-000079", "fy": 2025, "fp": "FY", "form": "10-K",
+                 "filed": "2025-10-31"}
+            ]}}
+        }}});
+        let (rows, parsed) = parse(&body, 320_193, &["AAPL".to_owned()], 7).expect("parsed");
+        assert_eq!(parsed.facts, 2);
+        let shares = rows
+            .iter()
+            .find(|row| row.unit == "shares")
+            .expect("the diluted shares");
+        assert_eq!(shares.value, 15_004_697_000.0);
+        // Each research fact commits under its own non-null row_key.
+        {
+            use arrow::array::Array;
+            let written = batch(&rows).expect("batch");
+            let keys = crate::table::column::<arrow::array::StringArray>(&written, "row_key")
+                .expect("row_key");
+            assert_eq!(keys.null_count(), 0);
+            assert_ne!(keys.value(0), keys.value(1));
+        }
+        // 2025-10-31 is Date32 20392; the cutoff 2025-10-31T23:00Z is that day, 2025-11-01 the next.
+        let day_ns = |day: i64, hour: i64| (day * 86_400 + hour * 3_600) * 1_000_000_000;
+        assert_eq!(shares.filed, 20_392);
+        assert!(!filed_before(shares, day_ns(20_392, 23)));
+        assert!(filed_before(shares, day_ns(20_393, 0)));
     }
 
     /// A batch reads back as written; a fetch replaces only its filers' rows.

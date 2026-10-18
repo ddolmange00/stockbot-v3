@@ -91,7 +91,8 @@ export function ladderColumns(plan: SymbolPlanData): { title: string; rows: Plan
   const l = plan.ladder;
   if (!l) return [];
   const out = [{ title: `지금 판본 ${l.version ?? '—'}`, rows: l.rows, note: l.refusal?.text ?? null }];
-  if (!l.active && l.if_active) out.push({ title: `사다리 판본 ${l.if_active.version ?? '—'} 활성 시`, rows: l.if_active.rows, note: l.if_active.refusal?.text ?? null });
+  // '활성 시' 열은 판본이 아니라 사다리 정책으로 부른다 — 서버의 사람 말(`policy_name`), 정책 id 는 글자로 쓰지 않음.
+  if (!l.active && l.if_active) out.push({ title: `${l.if_active.policy_name ?? '사다리 정책'} 활성 시`, rows: l.if_active.rows, note: l.if_active.refusal?.text ?? null });
   return out;
 }
 

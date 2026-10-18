@@ -1184,6 +1184,13 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
             super::IPC_RETENTION_DDL,
         ],
     },
+    // Additive: the runner's lists and their events start empty — no list is invented for the
+    // time before the generation; the runner's next display pass publishes them (FLOW-1018 §1-3).
+    Migration {
+        from: 27,
+        to: 28,
+        steps: &[super::RUNNER_CANDIDATE_LISTS_DDL],
+    },
 ];
 
 /// `execution.sqlite` generation 1 → 9.

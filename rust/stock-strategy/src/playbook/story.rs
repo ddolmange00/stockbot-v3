@@ -1,0 +1,405 @@
+//! The story score `S` (`plan/impl/FLOW-1018.md` §1-3, T1.3; rule [`STORY_RULE`]): the
+//! information that is not the price — earnings, filings, news counts, flows, theme membership,
+//! quality — normalized per item to `f ∈ [0, 1]` and weighed per context by the playbook score's
+//! own arithmetic ([`super::score`]'s one scorer: `Σ w·f / Σ w` over the known items, coverage =
+//! the known weight). The chart, the relative strength and the sector heat stay the playbook
+//! score's — nothing is weighed twice.
+//!
+//! # Items (the measured inputs: `stock-analysis` `story_inputs`, features set `scrin_story`)
+//!
+//! [`readings`] turns one run's columns into the items (the t1.md table "T1.3 스토리 항목 ×
+//! scrin_story 열 대응"); every anchor is FLOW §1-3's, the ones it does not state [U]:
+//!
+//! | item | raw → `f` | a known 0 |
+//! |---|---|---|
+//! | [`EARN_GROWTH`] | operating-profit YoY 0 → +50 % linear; a loss turned profit = 1 (`TURNAROUND`); revenue YoY under 0 caps `f` at 0.5 (`REVENUE_DOWN`) | — |
+//! | [`EARN_SURPRISE`] | EPS surprise 0 → +20 % | — |
+//! | [`CATALYST_FILING`] | the strongest positive filing's severity × (5 − its age in sessions) / 5, 0 → 30 [U] | no positive filing in a covering feed |
+//! | [`NEWS_SURGE`] | the 3-day daily count ÷ the 60-day daily count, 1× → 4× | — |
+//! | [`THEME_LEAD`] | the share of themes above its best theme, 0.5 → 0.1 (top 10 % = 1, bottom half = 0) | held by no theme (`NOT_IN_THEME`) |
+//! | [`SMART_MONEY_UD`] · [`SMART_MONEY_NET`] (one group, halves [U]) | up/down volume over 50 bars 1.0 → 1.5 · KR foreign + institution net buying over 20 sessions ÷ ADV (US the 13F holding change) 0 → +20 % | — |
+//! | [`QUALITY`] | cash quality: 0.6 + 0.4 × the earnings-yield percentile; none = 0 | no cash quality |
+//! | [`INSIDER_TREASURY`] | a treasury-share purchase in 60 days or insiders' net buying = 1 | every known part not |
+//! | [`ADVERSE_CLEAR`] | no filing at or under the warn severity in 90 days = 1 | a warn filing |
+//!
+//! An item a run does not know is unknown — out of both sums, never 0 — with the producer's cause.
+//!
+//! # Contexts (FLOW §1-3 table, rows sum to 1, [U] until the Shadow forward n ≥ 100)
+//!
+//! The candidate's playbook family: breakout and momentum (PB-BRK, PB-BRK-PB, PB-RET, PB-MOM),
+//! trend pullback (PB-PULL), reversal and value (PB-REV), event (PB-EVT). Each has its items'
+//! weights and its story weight `w` in `C = w·S + (1 − w)·P` ([`StoryContext::w_story_ppm`]).
+//! The story is in force only with coverage ≥ 0.5 ([`STORY_IN_FORCE_PPM`]) — else `C = P`.
+
+use stock_domain::market::MarketId;
+
+use super::Playbook;
+use super::score::{Indicator, IndicatorReading, Norm, Weighed, ppm_fraction, row, weigh};
+use crate::policy_params::PPM;
+
+/// Rule version of this module (bump on any change of an item, anchor, weight or context).
+pub const STORY_RULE: &str = "story.2026-10-18.1";
+
+/// The story is in force from this coverage (FLOW §1-3: under half, `C = P`, recorded
+/// `STORY_COVERAGE_LOW`).
+pub const STORY_IN_FORCE_PPM: u32 = 500_000;
+
+/// Item: earnings growth.
+pub const EARN_GROWTH: &str = "earn_growth";
+/// Item: earnings surprise.
+pub const EARN_SURPRISE: &str = "earn_surprise";
+/// Item: positive filings of the last five sessions.
+pub const CATALYST_FILING: &str = "catalyst_filing";
+/// Item: the news count's surge.
+pub const NEWS_SURGE: &str = "news_surge";
+/// Item: membership of a leading theme.
+pub const THEME_LEAD: &str = "theme_lead";
+/// Item (smart money, half): the up/down volume ratio.
+pub const SMART_MONEY_UD: &str = "smart_money_ud_ratio";
+/// Item (smart money, half): the net buying of the large holders.
+pub const SMART_MONEY_NET: &str = "smart_money_net_buy";
+/// Item: cash quality and the earnings yield.
+pub const QUALITY: &str = "quality";
+/// Item: treasury-share purchases and insiders' buying.
+pub const INSIDER_TREASURY: &str = "insider_treasury";
+/// Item: no warn filing in 90 days (`no_news_window`'s place in the story, [`super::score::MOVED_ROWS`]).
+pub const ADVERSE_CLEAR: &str = "adverse_clear";
+
+/// The smart-money group.
+const SMART_MONEY: &str = "smart_money_flow";
+
+/// The sessions a catalyst decays over (the producer's `CATALYST_SESSIONS`).
+const CATALYST_DECAY_SESSIONS: f64 = 5.0;
+
+/// The earnings-growth norm (every context's): operating-profit YoY 0 → +50 %.
+const EARN_GROWTH_NORM: Norm = Norm::Linear {
+    zero_at: 0.0,
+    one_at: 50.0,
+};
+
+/// The cap of earnings growth's `f` when revenue fell (FLOW §1-3: "0.5 상한").
+const REVENUE_DOWN_CAP_PPM: u32 = 500_000;
+
+const fn earn_growth(w: u32) -> Indicator {
+    row(EARN_GROWTH, EARN_GROWTH, w, 0.0, 50.0)
+}
+const fn earn_surprise(w: u32) -> Indicator {
+    row(EARN_SURPRISE, EARN_SURPRISE, w, 0.0, 20.0)
+}
+const fn catalyst(w: u32) -> Indicator {
+    row(CATALYST_FILING, CATALYST_FILING, w, 0.0, 30.0)
+}
+const fn news(w: u32) -> Indicator {
+    row(NEWS_SURGE, NEWS_SURGE, w, 1.0, 4.0)
+}
+const fn theme(w: u32) -> Indicator {
+    row(THEME_LEAD, THEME_LEAD, w, 0.5, 0.1)
+}
+const fn ud(w: u32) -> Indicator {
+    row(SMART_MONEY, SMART_MONEY_UD, w, 1.0, 1.5)
+}
+const fn net(w: u32) -> Indicator {
+    row(SMART_MONEY, SMART_MONEY_NET, w, 0.0, 20.0)
+}
+const fn quality(w: u32) -> Indicator {
+    row(QUALITY, QUALITY, w, 0.0, 1.0)
+}
+const fn insider(w: u32) -> Indicator {
+    row(INSIDER_TREASURY, INSIDER_TREASURY, w, 0.0, 1.0)
+}
+const fn adverse(w: u32) -> Indicator {
+    row(ADVERSE_CLEAR, ADVERSE_CLEAR, w, 0.0, 1.0)
+}
+
+/// Breakout and momentum: the breakout's fuel — accelerating earnings (CAN SLIM C·A), a leading
+/// theme, large holders accumulating; a catalyst and a surge of attention bring the volume.
+const BREAKOUT: [Indicator; 7] = [
+    earn_growth(200_000),
+    earn_surprise(100_000),
+    catalyst(150_000),
+    news(150_000),
+    theme(200_000),
+    ud(100_000),
+    net(100_000),
+];
+
+/// Trend pullback: what makes a pullback healthy — earnings beneath it, large holders buying into
+/// the dip, no adverse filing. The chart owns a pullback: the lowest story weight.
+const PULLBACK: [Indicator; 7] = [
+    earn_growth(250_000),
+    earn_surprise(100_000),
+    theme(150_000),
+    ud(125_000),
+    net(125_000),
+    quality(100_000),
+    adverse(150_000),
+];
+
+/// Reversal and value: a bottom is bought on the company's quality and the insiders' and the
+/// company's own conviction (§3-2a: the financials paid as a filter).
+const REVERSAL: [Indicator; 6] = [
+    earn_growth(150_000),
+    ud(100_000),
+    net(100_000),
+    quality(300_000),
+    insider(200_000),
+    adverse(150_000),
+];
+
+/// Event: the story is the entry's reason.
+const EVENT: [Indicator; 6] = [
+    earn_surprise(150_000),
+    catalyst(350_000),
+    news(200_000),
+    theme(150_000),
+    ud(75_000),
+    net(75_000),
+];
+
+/// A candidate's story context: its playbook's family.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StoryContext {
+    /// PB-BRK, PB-BRK-PB, PB-RET, PB-MOM.
+    Breakout,
+    /// PB-PULL.
+    Pullback,
+    /// PB-REV.
+    Reversal,
+    /// PB-EVT.
+    Event,
+}
+
+impl StoryContext {
+    /// Every context.
+    pub const ALL: [StoryContext; 4] = [
+        StoryContext::Breakout,
+        StoryContext::Pullback,
+        StoryContext::Reversal,
+        StoryContext::Event,
+    ];
+
+    /// The context of `playbook`.
+    pub const fn of(playbook: Playbook) -> StoryContext {
+        match playbook {
+            Playbook::Brk | Playbook::BrkPb | Playbook::Ret | Playbook::Mom => {
+                StoryContext::Breakout
+            }
+            Playbook::Pull => StoryContext::Pullback,
+            Playbook::Rev => StoryContext::Reversal,
+            Playbook::Evt => StoryContext::Event,
+        }
+    }
+
+    /// Stable code, the decision rows' spelling (`story_context_<code lower-cased>`).
+    pub const fn code(self) -> &'static str {
+        match self {
+            StoryContext::Breakout => "BREAKOUT",
+            StoryContext::Pullback => "PULLBACK",
+            StoryContext::Reversal => "REVERSAL",
+            StoryContext::Event => "EVENT",
+        }
+    }
+
+    /// The story's weight `w` in `C = w·S + (1 − w)·P`, ppm [U].
+    pub const fn w_story_ppm(self) -> u32 {
+        match self {
+            StoryContext::Breakout => 350_000,
+            StoryContext::Pullback => 300_000,
+            StoryContext::Reversal => 450_000,
+            StoryContext::Event => 500_000,
+        }
+    }
+
+    /// The context's items, summing to 10⁶.
+    pub fn table(self) -> &'static [Indicator] {
+        match self {
+            StoryContext::Breakout => &BREAKOUT,
+            StoryContext::Pullback => &PULLBACK,
+            StoryContext::Reversal => &REVERSAL,
+            StoryContext::Event => &EVENT,
+        }
+    }
+}
+
+/// A candidate's story score, with every item behind it (the decision row records all of it).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoryCard {
+    /// [`STORY_RULE`] that produced it.
+    pub rule: &'static str,
+    /// The context it was weighed in.
+    pub context: StoryContext,
+    /// One reading per item of the context, in table order.
+    pub per_item: Vec<IndicatorReading>,
+    /// `⌊Σ w·f / Σ w⌋` over the known items, ppm; `None` when none is known.
+    pub score_ppm: Option<u32>,
+    /// `score_ppm / 10⁶`, the readable view.
+    pub score: Option<f64>,
+    /// Known weight ÷ all weight, ppm.
+    pub coverage_ppm: u32,
+}
+
+impl StoryCard {
+    /// The story is in force: it has a score and its coverage is at least
+    /// [`STORY_IN_FORCE_PPM`] — else `C = P` (`STORY_COVERAGE_LOW`).
+    pub fn in_force(&self) -> bool {
+        self.score_ppm.is_some() && self.coverage_ppm >= STORY_IN_FORCE_PPM
+    }
+
+    /// Whether `item` is known on this card.
+    pub fn known(&self, item: &str) -> bool {
+        self.per_item
+            .iter()
+            .any(|reading| reading.id == item && reading.f_ppm.is_some())
+    }
+
+    /// `C = ⌊(w·S + (10⁶ − w)·P) / 10⁶⌋`, ppm, `w` the context's story weight — never over 10⁶
+    /// (both scores are).
+    pub fn combine(&self, story_ppm: u32, playbook_ppm: u32) -> u32 {
+        let w = u64::from(self.context.w_story_ppm().min(PPM));
+        let sum = w * u64::from(story_ppm.min(PPM))
+            + (u64::from(PPM) - w) * u64::from(playbook_ppm.min(PPM));
+        u32::try_from(sum / u64::from(PPM)).unwrap_or(PPM)
+    }
+}
+
+/// The story card of `context` on `inputs` and `states` (`(id, raw)` — `None` = the producer does
+/// not know — and `(id, code, f_ppm)` for an item known as a state).
+pub fn story(
+    context: StoryContext,
+    inputs: &[(&str, Option<f64>)],
+    states: &[(&str, &'static str, u32)],
+) -> StoryCard {
+    let Weighed {
+        per_indicator,
+        score_ppm,
+        coverage_ppm,
+    } = weigh(context.table(), inputs, states, &[]);
+    StoryCard {
+        rule: STORY_RULE,
+        context,
+        per_item: per_indicator,
+        score_ppm,
+        score: score_ppm.map(ppm_fraction),
+        coverage_ppm,
+    }
+}
+
+/// One run's story items ([`readings`]): `(id, raw)` inputs, `(id, code, f_ppm)` states, and each
+/// unknown item's cause (the producer's `<component>_cause` name, or the reader's).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StoryReadings {
+    /// Items with a raw value, or `None` when unknown.
+    pub inputs: Vec<(&'static str, Option<f64>)>,
+    /// Items known as a state.
+    pub states: Vec<(&'static str, &'static str, u32)>,
+    /// `(item, cause)` of every unknown item.
+    pub causes: Vec<(&'static str, String)>,
+}
+
+impl StoryReadings {
+    /// Every item unknown for `cause` (a run that cannot be read, or a stale one).
+    pub fn unknown(cause: &str) -> StoryReadings {
+        let mut readings = StoryReadings::default();
+        for item in ITEMS {
+            readings.inputs.push((item, None));
+            readings.causes.push((item, cause.to_owned()));
+        }
+        readings
+    }
+
+    fn value(&mut self, item: &'static str, raw: Result<f64, String>) {
+        match raw {
+            Ok(raw) => self.inputs.push((item, Some(raw))),
+            Err(cause) => {
+                self.inputs.push((item, None));
+                self.causes.push((item, cause));
+            }
+        }
+    }
+}
+
+/// Every item id, each once.
+pub const ITEMS: [&str; 10] = [
+    EARN_GROWTH,
+    EARN_SURPRISE,
+    CATALYST_FILING,
+    NEWS_SURGE,
+    THEME_LEAD,
+    SMART_MONEY_UD,
+    SMART_MONEY_NET,
+    QUALITY,
+    INSIDER_TREASURY,
+    ADVERSE_CLEAR,
+];
+
+/// One run's items in `market` from its columns — `column(field)`: the run's value of
+/// `scrin_story__<field>`, or why it has none (the module doc's table; t1.md's).
+pub fn readings(market: MarketId, column: impl Fn(&str) -> Result<f64, String>) -> StoryReadings {
+    let mut out = StoryReadings::default();
+
+    // Earnings growth: a turnaround is f = 1; a fall in revenue caps f at 0.5.
+    match (column("eg_turnaround"), column("eg_oi_yoy_pct")) {
+        (Ok(1.0), _) => out.states.push((EARN_GROWTH, "TURNAROUND", PPM)),
+        (_, Ok(oi)) => match column("eg_rev_yoy_pct") {
+            Ok(revenue) if revenue < 0.0 => match EARN_GROWTH_NORM.f_ppm(oi) {
+                Some(f) => {
+                    out.states
+                        .push((EARN_GROWTH, "REVENUE_DOWN", f.min(REVENUE_DOWN_CAP_PPM)))
+                }
+                None => out.value(EARN_GROWTH, Err("NON_FINITE".to_owned())),
+            },
+            _ => out.value(EARN_GROWTH, Ok(oi)),
+        },
+        (_, Err(cause)) => out.value(EARN_GROWTH, Err(cause)),
+    }
+
+    out.value(EARN_SURPRISE, column("es_surprise_pct"));
+
+    // A positive filing decays over its sessions; none in a covering feed is a known 0.
+    let catalyst = match column("cf_count") {
+        Ok(0.0) => Ok(0.0),
+        Ok(_) => column("cf_severity").and_then(|severity| {
+            column("cf_age").map(|age| {
+                severity * (CATALYST_DECAY_SESSIONS - age).max(0.0) / CATALYST_DECAY_SESSIONS
+            })
+        }),
+        Err(cause) => Err(cause),
+    };
+    out.value(CATALYST_FILING, catalyst);
+
+    out.value(NEWS_SURGE, column("ns_ratio"));
+
+    // Held by no theme is a known 0.
+    match column("tl_themes") {
+        Ok(0.0) => out.states.push((THEME_LEAD, "NOT_IN_THEME", 0)),
+        _ => out.value(THEME_LEAD, column("tl_top_pct")),
+    }
+
+    out.value(SMART_MONEY_UD, column("sm_ud_ratio50"));
+    let net = match market {
+        MarketId::Kr => column("sm_net20_adv_pct"),
+        MarketId::Us => column("sm_13f_change_pct"),
+    };
+    out.value(SMART_MONEY_NET, net);
+
+    // Cash quality: 0.6 + 0.4 × the earnings-yield percentile; none is a known 0.
+    let quality = match column("q_cash_quality") {
+        Ok(0.0) => Ok(0.0),
+        Ok(_) => column("q_ey_pctile").map(|percentile| 0.6 + 0.4 * percentile),
+        Err(cause) => Err(cause),
+    };
+    out.value(QUALITY, quality);
+
+    // Treasury or insiders: one known positive part is 1; every known part negative is 0.
+    let (treasury, insiders) = (column("it_treasury_60d"), column("it_insider_net"));
+    let insider = match (&treasury, &insiders) {
+        (Ok(bought), _) if *bought == 1.0 => Ok(1.0),
+        (_, Ok(net)) if *net > 0.0 => Ok(1.0),
+        (Ok(_), _) | (_, Ok(_)) => Ok(0.0),
+        (Err(cause), Err(_)) => Err(cause.clone()),
+    };
+    out.value(INSIDER_TREASURY, insider);
+
+    out.value(ADVERSE_CLEAR, column("ac_clear"));
+    out
+}

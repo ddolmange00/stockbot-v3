@@ -76,6 +76,8 @@ export const SCHEMA = {
   atlasIntraday: 'ui.atlas_intraday.v1',
   /** DESK-1018 C4 알림 센터(시장마다 한 문서, 요청 때 계산 · 가드는 alertFeed.ts). */
   alertFeed: 'ui.alert_feed.v1',
+  /** DESK-1018 C5 매크로 패널(물질화 모델 · WS 주제 `macro_panel`, 가드는 macroPanel.ts). */
+  macroPanel: 'ui.macro_panel.v1',
 } as const;
 
 export type SchemaName = (typeof SCHEMA)[keyof typeof SCHEMA];

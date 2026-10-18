@@ -1001,6 +1001,36 @@ severity = "info"
 name_exempt = "주문 수량 계산(T2.6) 철자 — 데스크 계약 C1(DESK-1018 §4.1 sizing)이 이 이름을 쓴다"
 
 [[reason]]
+code = "NO_STOP_LINE"
+ko = "손절선이 없어 R 기준으로 수량을 정하지 않음"
+detail = "R 기준 수량은 지정가와 손절선 사이의 1주당 손실로 정한다 — 손절선을 적으면 계산한다"
+kind = "refuse"
+severity = "info"
+name_exempt = "주문 미리보기 R 기준 수량(T3.1) 철자 — 데스크 계약 C1(DESK-1018 §4.1 risk)이 이 이름을 쓴다"
+
+[[reason]]
+code = "STOP_NOT_BELOW_PRICE"
+ko = "손절선이 지정가 아래가 아니라 1주당 손실이 없음 — R 기준으로 수량을 정하지 않음"
+kind = "refuse"
+severity = "info"
+name_exempt = "주문 미리보기 R 기준 수량(T3.1) 철자 — 데스크 계약 C1(DESK-1018 §4.1 risk)이 이 이름을 쓴다"
+
+[[reason]]
+code = "NAV_UNKNOWN"
+ko = "계좌 NAV(러너 자본 기준)를 읽지 못해 1R 을 정하지 않음"
+detail = "러너가 게시한 계좌 평가(runtime_valuation ACCOUNT capital_base)가 없거나 읽히지 않은 까닭이 함께 적힌다"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+name_exempt = "주문 미리보기 R 기준 수량(T3.1) 철자 — 데스크 계약 C1(DESK-1018 §4.1 risk)이 이 이름을 쓴다"
+
+[[reason]]
+code = "DESK_RISK_R_BUY_ONLY"
+ko = "R 기준 수량은 매수에만 — 매도는 주 · 금액 · 매도 가능 수량 비율"
+kind = "refuse"
+severity = "info"
+
+[[reason]]
 code = "REASON_REQUIRED"
 ko = "명령 사유가 필요함"
 kind = "refuse"
@@ -3281,3 +3311,89 @@ kind = "fault"
 severity = "notice"
 measure = ["data_health"]
 args = { error = "text" }
+
+[[reason]]
+code = "DESK_MACRO_SOURCE_TERMS"
+ko = "매크로 칸 원천의 약관이 저장·자동 이용을 막아 화면에서 뺌"
+detail = "Cboe VIX 기간구조·VVIX·OVX·GVZ, CNN 공포·탐욕 — 2026-10-18 약관 확인"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+
+[[reason]]
+code = "DESK_MACRO_NO_FREE_SOURCE"
+ko = "매크로 칸 — 허용된 무료 원천이 없어 화면에서 뺌"
+detail = "구리(IMF 약관 미확인) · 비트코인(Coinbase 재사용 금지)"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+
+[[reason]]
+code = "DESK_MACRO_PAID_SOURCE"
+ko = "매크로 칸 — 유료 원천뿐이라 화면에서 뺌"
+detail = "금 — LBMA 라이선스 · KIS 해외선물 CME 시세 유료(정민님 위임 2026-10-18: 하지 않음)"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+
+[[reason]]
+code = "DESK_MACRO_CODE_UNVERIFIED"
+ko = "매크로 칸 — 원천 코드를 확인하지 않아 수집 계열에 없음"
+detail = "SOX — KIS 해외지수 코드 확인 전"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+
+[[reason]]
+code = "DESK_MACRO_DATASET_NOT_BUILT"
+ko = "매크로 칸 — 그 값을 담을 데이터셋이 아직 없음"
+detail = "K200 옵션 IV 기간구조 · 최대 미결제 행사가 — options_chain.v1 전"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+
+[[reason]]
+code = "DESK_MACRO_LANE_NOT_COLLECTED"
+ko = "매크로 칸 — 선언한 일봉 lane 을 쓰는 수집기가 없어 lake 에 행이 없음"
+detail = "KR TIGER 200 섹터 ETF — KR 일봉 수집이 KRX 주식 보드만 받음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+
+[[reason]]
+code = "DESK_FLOW_NOT_IN_MARKET"
+ko = "장중 수급 — 이 시장에 공개 원천이 없는 줄"
+detail = "미장 투자자 유형별 장중 수급(DESK-1018 §2.4 패리티 표)"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+markets = ["US"]
+market_note = "미장 투자자 유형별 원천 부재"
+
+[[reason]]
+code = "DESK_FLOW_SOURCE_STOPPED"
+ko = "장중 수급 — 원천 수집을 멈춘 줄(약관)"
+detail = "FINRA Reg SHO 일 공매도량 — 자격 계정 대기"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+markets = ["US"]
+market_note = "FINRA 는 미장 원천"
+
+[[reason]]
+code = "DESK_FLOW_NOT_STREAMED"
+ko = "장중 수급 — 실시간 소켓에 없는 종목이라 대량체결·10단 호가 변화가 없음"
+detail = "소켓(HOT) 종목만 건별 체결·10단 사다리를 받는다 — REST 호가 테이프 종목은 1호가만"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+
+[[reason]]
+code = "DESK_FLOW_UNIT_UNVERIFIED"
+ko = "장중 수급 — 금액 칸의 단위가 원천 문서에 없어 금액으로 보이지 않음"
+detail = "KIS 프로그램 매매 금액(원 또는 백만원) — 첫 실호출 대조 전"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+markets = ["KR"]
+market_note = "KIS 국장 프로그램 매매 TR"

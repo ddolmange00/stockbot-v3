@@ -11,6 +11,11 @@
  */
 import { fail, has, intOrNull, list, num, obj, oneOf, opt, parseEnvelope, str, strOrNull, timeOrNull, type Envelope } from './guard';
 
+function bool(value: unknown, path: string): boolean {
+  if (typeof value !== 'boolean') fail(path, 'true · false', value);
+  return value;
+}
+
 export const ALERT_FEED_SCHEMA = 'ui.alert_feed.v1';
 
 const MARKETS = ['KR', 'US'] as const;
@@ -22,6 +27,8 @@ export type AlertTier = (typeof ALERT_TIERS)[number];
 
 /** 서버 종류 어휘(`alert_feed.rs` `Kind::code`). 모르는 종류는 계약 불일치(서버 · 화면이 같이 바뀐다). */
 export const ALERT_KINDS = [
+  'NEAR_STOP',
+  'NEAR_STOP_CLEARED',
   'PROTECTIVE_SELL_PLACED',
   'PROTECTIVE_SELL_FILLED',
   'TP1_HALF_STOP_SET',
@@ -82,6 +89,8 @@ export interface AlertGroup {
   count: number;
   first_at: string | null;
   last_at: string | null;
+  /** C11 — 이 종목 · 단계를 꺼 둠(서버 판정, ③④만). 끈 묶음도 서버가 보내고 화면은 '끈 알림' 아래로 접는다. */
+  muted: boolean;
   /** 최신 먼저(첫 줄 = 대표). */
   members: AlertRow[];
 }
@@ -92,6 +101,8 @@ export interface AlertTierCount {
   rows: number;
   /** 단계 상한을 넘어 뺀 줄 수. */
   cut: number;
+  /** 꺼 둔 묶음 수(C11). */
+  muted: number;
 }
 
 export interface AlertSource {
@@ -182,6 +193,7 @@ function group(value: unknown, path: string): AlertGroup {
     count,
     first_at: timeOrNull(has(o, 'first_at', path), `${path}.first_at`),
     last_at: timeOrNull(has(o, 'last_at', path), `${path}.last_at`),
+    muted: bool(has(o, 'muted', path), `${path}.muted`),
     members,
   };
 }
@@ -199,6 +211,7 @@ export function parseAlertFeed(raw: unknown): AlertFeedEnvelope {
         groups: num(has(t, 'groups', p), `${p}.groups`),
         rows: num(has(t, 'rows', p), `${p}.rows`),
         cut: intOrNull(has(t, 'cut', p), `${p}.cut`) ?? 0,
+        muted: num(has(t, 'muted', p), `${p}.muted`),
       };
     }
     return {
@@ -256,7 +269,7 @@ export function tierTotals(feeds: readonly (AlertFeedData | null)[]): Record<Ale
  */
 export function unseenCount(groups: readonly AlertGroup[], seenAt: string | null): number {
   if (seenAt === null) return 0;
-  return groups.filter((g) => g.last_at !== null && g.last_at > seenAt).length;
+  return groups.filter((g) => !g.muted && g.last_at !== null && g.last_at > seenAt).length;
 }
 
 /** 지금 받은 묶음의 가장 늦은 시각(기준점 심기 · 갱신용). */
@@ -296,5 +309,5 @@ export function gapLines(feeds: readonly (AlertFeedData | null)[]): (AlertGap & 
 
 /** 브라우저 알림 대상(①②)인가 — 서버 단계 그대로. */
 export function notifies(g: AlertGroup): boolean {
-  return g.tier_code === 'HOLDING_PROTECTION' || g.tier_code === 'HOLDING_EVENT';
+  return !g.muted && (g.tier_code === 'HOLDING_PROTECTION' || g.tier_code === 'HOLDING_EVENT');
 }

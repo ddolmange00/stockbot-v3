@@ -490,6 +490,7 @@ pub fn load(
             "sector_official" => super::sector_official::component(lakes, request, inputs.identity),
             "capital_quality" => super::capital_quality::component(lakes, request, inputs),
             "equity_supply" => super::equity_supply::component(lakes, request, inputs.cik),
+            "segment_facts" => super::segment_facts::load(lakes, request),
             "earnings_history" => earnings_history
                 .take()
                 .unwrap_or_else(|| Component::unavailable("earnings_history", NOT_ASSEMBLED, false)),

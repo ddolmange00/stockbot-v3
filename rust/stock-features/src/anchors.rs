@@ -132,6 +132,9 @@ pub struct ScoreInputs {
     pub readings: Vec<(String, Option<f64>)>,
     /// `(id, code, f_ppm)`: rows known as a state.
     pub states: Vec<(String, &'static str, u32)>,
+    /// The story items of the candidate's context (`plan/impl/FLOW-1018.md` §1-3: the instrument's
+    /// latest knowable `scrin_story` run as `stock_strategy::playbook::story::readings` reads it).
+    pub story: stock_strategy::playbook::story::StoryReadings,
 }
 
 /// The breakout bar a PB-BRK scenario stands on (`BreakoutBar::Found`).

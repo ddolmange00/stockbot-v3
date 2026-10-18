@@ -1,0 +1,16 @@
+<?xml version='1.0' encoding='ASCII'?>
+<!--XBRL Document Created with the Workiva Platform-->
+<!--Copyright 2026 Workiva-->
+<!--r:3b7c1e2a-0f4d-4c11-9d6e-5a1b2c3d4e5f,g:7a9e0c1d-2b3f-4a5e-8c7d-6e5f4a3b2c1d-->
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:xbrldi="http://xbrl.org/2006/xbrldi" xmlns:ix="http://www.xbrl.org/2008/inlineXBRL" xmlns:ixt="http://www.xbrl.org/inlineXBRL/transformation/2020-02-12" xmlns:ixt-sec="http://www.sec.gov/inlineXBRL/transformation/2015-08-31" xmlns:iso4217="http://www.xbrl.org/2003/iso4217" xmlns:us-gaap="http://fasb.org/us-gaap/2025" xmlns:srt="http://fasb.org/srt/2025" xmlns:dei="http://xbrl.sec.gov/dei/2025" xmlns:country="http://xbrl.sec.gov/country/2025" xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><head><title>acme-20260331</title></head><body><div style="display:none"><ix:header><ix:resources>
+<xbrli:context id="s-1"><xbrli:entity><xbrli:identifier scheme="http://www.sec.gov/CIK">0001234567</xbrli:identifier><xbrli:segment><xbrldi:explicitMember xmlns:acme="http://acme.example/2026" dimension="acme:RegionAxisSegment">acme:NorthMember</xbrldi:explicitMember></xbrli:segment></xbrli:entity><xbrli:period><xbrli:startDate>2026-01-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate></xbrli:period></xbrli:context>
+<xbrli:context id="s-2"><xbrli:entity><xbrli:identifier scheme="http://www.sec.gov/CIK">0001234567</xbrli:identifier><xbrli:segment><xbrldi:explicitMember dimension="srt:ProductOrServiceAxis">Acme:WidgetMember</xbrldi:explicitMember></xbrli:segment></xbrli:entity><xbrli:period><xbrli:startDate>2026-01-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate></xbrli:period></xbrli:context>
+<xbrli:context id="s-3"><xbrli:entity><xbrli:identifier scheme="http://www.sec.gov/CIK">0001234567</xbrli:identifier><xbrli:segment><xbrldi:explicitMember dimension="srt:ProductOrServiceAxis">srt:ProductsMember</xbrldi:explicitMember></xbrli:segment></xbrli:entity><xbrli:period><xbrli:startDate>2026-01-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate></xbrli:period></xbrli:context>
+<xbrli:unit id="usd"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>
+</ix:resources></ix:header></div>
+<div xmlns:acme="http://acme.example/2026"><p><ix:nonFraction unitRef="usd" contextRef="s-1" decimals="-6" name="acme:BacklogAmount" id="g-1">125.5</ix:nonFraction></p></div>
+<p><ix:nonFraction unitRef="usd" contextRef="s-1" decimals="-6" name="acme:BacklogAmount" id="g-2">126.5</ix:nonFraction></p>
+<p xmlns:Acme="http://acme.example/2026"><ix:nonFraction unitRef="usd" contextRef="s-2" decimals="-6" name="Acme:SalesOfWidgets" id="g-3">3</ix:nonFraction></p>
+<p><ix:nonFraction unitRef="usd" contextRef="s-3" decimals="-6" name="ext:OrderBookValue" id="g-4">4</ix:nonFraction></p>
+<p><ix:nonFraction unitRef="usd" contextRef="s-3" decimals="-6" name="us-gaap:Revenues" id="g-5">5</ix:nonFraction></p>
+</body></html>

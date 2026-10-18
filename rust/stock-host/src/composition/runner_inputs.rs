@@ -76,6 +76,7 @@ use chrono::{Datelike, NaiveDate};
 use serde_json::Value;
 use stock_analysis::ingest::read_committed;
 use stock_analysis::selection::{D3F_DD_BOUND, SET_SELECT};
+use stock_analysis::story_inputs::{Cause as StoryCause, SET_STORY, STORY_FIELDS};
 use stock_data::calendar::{local_datetime, market_tz};
 use stock_data::event_windows::MacroReleaseRow;
 use stock_data::kr_status::{Designation, REQUIRED_FIELDS, classify_features};
@@ -214,6 +215,35 @@ pub const FLOW_FEATURES: [&str; 4] = [
 /// `scrin_select__<field>`.
 fn select_feature(field: &str) -> String {
     format!("{SET_SELECT}__{field}")
+}
+
+/// `scrin_story__<field>` (FLOW-1018 §1-3, KR and US).
+fn story_feature(field: &str) -> String {
+    format!("{SET_STORY}__{field}")
+}
+
+/// The `<component>_cause` row naming why a value field of a story run is `MISSING`
+/// (`stock_analysis::story_inputs` module doc: one cause row per component); `None` for the anchor
+/// rows and the cause rows themselves.
+fn story_cause_field(field: &str) -> Option<&'static str> {
+    if field.ends_with("_cause") || matches!(field, "session" | "rule") {
+        return None;
+    }
+    Some(match field {
+        "sm_ud_ratio50" => "sm_ud_cause",
+        "q_cash_quality" => "q_cash_cause",
+        "it_treasury_60d" | "it_as_of" => "it_treasury_cause",
+        "it_insider_net" => "it_insider_cause",
+        _ if field.starts_with("eg_") => "eg_cause",
+        _ if field.starts_with("es_") => "es_cause",
+        _ if field.starts_with("cf_") => "cf_cause",
+        _ if field.starts_with("ns_") => "ns_cause",
+        _ if field.starts_with("tl_") => "tl_cause",
+        _ if field.starts_with("sm_") => "sm_flow_cause",
+        _ if field.starts_with("q_") => "q_ey_cause",
+        _ if field.starts_with("ac_") => "ac_cause",
+        _ => return None,
+    })
 }
 
 /// The scan setup facts set (module doc, "Scan setup facts").
@@ -666,6 +696,8 @@ impl LakeInputs {
             sets.insert(SET_SELECT);
             sets.extend(FLOW_SETS);
         }
+        // FLOW-1018 §1-3: the story's measured inputs, both markets.
+        sets.insert(SET_STORY);
         let wanted: BTreeSet<String> = SCREEN_TAGS
             .iter()
             .filter(|(_, _, _, adopted)| adopted.contains(&market))
@@ -688,6 +720,7 @@ impl LakeInputs {
                     .into_iter()
                     .flatten(),
             )
+            .chain(STORY_FIELDS.iter().map(|field| story_feature(field)))
             .collect();
         let mut changed = false;
         let mut problems = Vec::new();
@@ -1492,6 +1525,96 @@ impl LakeInputs {
             },
             (Err(why), _) | (_, Err(why)) => unknown(why),
         }
+    }
+
+    /// FLOW-1018 §1-3 (T1.3): the story run of `ticker` in `market` knowable at `at_ns` — the
+    /// latest run, whole: every [`STORY_FIELDS`] row of the producer instant its `session` row is
+    /// of (as [`LakeInputs::select_quality`] reads its run), each value or why it has none — its
+    /// component's `<component>_cause` name (`stock_analysis::story_inputs::STORY_CAUSES`;
+    /// `CAUSE_UNREADABLE` for a code the table does not know, `CAUSE_NOT_IN_RUN` without one),
+    /// `ROW_ABSENT` when the run has no row of the field. No run is `(code, words)`:
+    /// `FEATURES_NO_LAKE`, `SYMBOL_UNRESOLVED`, `STORY_NOT_KNOWABLE`, `STORY_SESSION_UNREADABLE`.
+    /// Whether the run is fresh enough is the reader's (the feature layer's: older than the last
+    /// completed session = stale).
+    pub fn story_run(
+        &self,
+        market: MarketId,
+        ticker: &str,
+        at_ns: i64,
+    ) -> std::result::Result<stock_features::sources::StoryRun, (&'static str, String)> {
+        if self.features.is_none() {
+            return Err(("FEATURES_NO_LAKE", "no features lake named".to_owned()));
+        }
+        let Some(id) = self.master_id(market, ticker, at_ns) else {
+            return Err((
+                "SYMBOL_UNRESOLVED",
+                format!(
+                    "the {} symbol master does not resolve {ticker}",
+                    market.code()
+                ),
+            ));
+        };
+        let not_knowable = || {
+            (
+                "STORY_NOT_KNOWABLE",
+                format!("no story run of {ticker} knowable at {at_ns}"),
+            )
+        };
+        let fields = self
+            .markets
+            .get(market.code())
+            .and_then(|held| held.features.get(&id))
+            .ok_or_else(not_knowable)?;
+        let knowable = |field: &str| -> Vec<Observation> {
+            fields
+                .get(&story_feature(field))
+                .map(|list| {
+                    list.iter()
+                        .filter(|o| o.knowable_ns <= at_ns)
+                        .copied()
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let anchor = knowable(STORY_FIELDS[0])
+            .into_iter()
+            .max_by_key(|o| (o.ts_ns, o.knowable_ns))
+            .ok_or_else(not_knowable)?;
+        let session = anchor
+            .value
+            .filter(|v| v.fract() == 0.0)
+            .and_then(|v| NaiveDate::parse_from_str(&format!("{}", v as i64), "%Y%m%d").ok())
+            .ok_or_else(|| {
+                (
+                    "STORY_SESSION_UNREADABLE",
+                    format!("the story run's session {:?} is no YYYYMMDD", anchor.value),
+                )
+            })?;
+        // The run's own rows: the same producer instant, admitted with it.
+        let of_run = |field: &str| -> Option<Option<f64>> {
+            knowable(field)
+                .into_iter()
+                .find(|o| o.ts_ns == anchor.ts_ns && o.knowable_ns == anchor.knowable_ns)
+                .map(|o| o.value)
+        };
+        let columns = STORY_FIELDS
+            .iter()
+            .filter_map(|field| {
+                let cause_field = story_cause_field(field)?;
+                let value = match of_run(field) {
+                    None => Err("ROW_ABSENT".to_owned()),
+                    Some(Some(value)) => Ok(value),
+                    Some(None) => Err(match of_run(cause_field).flatten() {
+                        None => "CAUSE_NOT_IN_RUN".to_owned(),
+                        Some(code) if code.fract() == 0.0 => StoryCause::from_code(code as i64)
+                            .map_or_else(|| "CAUSE_UNREADABLE".to_owned(), |c| c.name().to_owned()),
+                        Some(_) => "CAUSE_UNREADABLE".to_owned(),
+                    }),
+                };
+                Some(((*field).to_owned(), value))
+            })
+            .collect();
+        Ok(stock_features::sources::StoryRun { session, columns })
     }
 
     /// The polled filings of `ticker` (KR) knowable at `at_ns`, each at its
