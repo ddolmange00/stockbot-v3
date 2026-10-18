@@ -1,11 +1,11 @@
 {
   "schema_version": "company_analysis.v1",
-  "analysis_id": "analysis_46b1730486f96aa6abacb2d4",
+  "analysis_id": "analysis_810b915287dac50ee3fbc63f",
   "revision": "company_analysis:stock_analysis.company_kr.v1",
   "pit_cutoff": "2026-08-20T07:21:03.123456+00:00",
   "evidence": {
     "schema_version": "instrument_evidence.v1",
-    "evidence_set_id": "evidence_7e5e1ce0491cb6c5a58b279c",
+    "evidence_set_id": "evidence_20ad2031619efe3e32b8e902",
     "symbol": "005930",
     "market": "KR",
     "pit_cutoff": "2026-08-20T07:21:03.123456+00:00",
@@ -119,7 +119,7 @@
         "as_of": "2026-08-20T07:21:03.123456+00:00",
         "health": "LIVE",
         "coverage": 0.8333333333333334,
-        "blank_reason": "연속 구간 2026-07-16~2026-08-20(25/30) — 2026-07-15 모름(적재 전이거나 묻지 않은 수집)",
+        "blank_reason": "연속 구간 2026-07-16~2026-08-20(25/30) — 2026-07-15 의 investor_flows 행 없음(적재 전 또는 수집 대상 아님)",
         "member_revisions": [
           "investor_flows_1910074d2f1bbcd2b8ee189f"
         ]

@@ -1,11 +1,11 @@
 {
   "schema_version": "company_analysis.v1",
-  "analysis_id": "analysis_219549ca250a5d442b29a889",
+  "analysis_id": "analysis_50179a5f23c7c7d79ce089e6",
   "revision": "company_analysis:stock_analysis.company_us.v1",
   "pit_cutoff": "2026-10-15T07:21:03.123456+00:00",
   "evidence": {
     "schema_version": "instrument_evidence.v1",
-    "evidence_set_id": "evidence_dc9c7692941146432f96faa2",
+    "evidence_set_id": "evidence_29874d8554b33d73831fd91d",
     "symbol": "AAPL",
     "market": "US",
     "pit_cutoff": "2026-10-15T07:21:03.123456+00:00",
@@ -196,14 +196,15 @@
       {
         "source": "sec+finnhub+us_official_research_bundle",
         "section": "us_research",
-        "revision": "us_research_ebe3d5c648bb95ae0f69d683",
+        "revision": "us_research_da42a737b5a14ba574c2f4ce",
         "as_of": "2026-10-15T07:21:03.123456+00:00",
         "health": "LIVE",
-        "coverage": 0.7142857142857143,
-        "blank_reason": "미사용 component: 사업부·지역·제품 공시, 섹터 공식 데이터",
+        "coverage": 0.8571428571428571,
+        "blank_reason": "미사용 component: 섹터 공식 데이터",
         "member_revisions": [
           "sec_capital_6f2d96d067e4ab825b2551e9",
           "sec_supply_17c1828d68033f5e5e12821d",
+          "sec_segment_v2_0675d0ec6dc2d2759b3b46f9",
           "earnings_history_4459194dcc989ebcf6aae0da",
           "sec_ftd:0123456789abcdef01234567",
           "nport_contributions:2026-06-30@1791389601000000000"
@@ -902,7 +903,7 @@
   },
   "us_research": {
     "observed_at": "2026-10-15T07:21:03.123456+00:00",
-    "source_revision": "us_research_ebe3d5c648bb95ae0f69d683",
+    "source_revision": "us_research_da42a737b5a14ba574c2f4ce",
     "components": [
       {
         "key": "capital_quality",
@@ -1170,12 +1171,1102 @@
         "label": "사업부·지역·제품 공시",
         "source": "SEC inline XBRL",
         "cadence": "10-Q / 10-K",
-        "health": "UNSUPPORTED",
-        "as_of": null,
-        "revision": null,
-        "records": [],
-        "blank_reason": "Rust 조립기가 아직 이 구획을 채우지 않음 — 원천 수집·이식 진행 중(계약 대응표 §3)",
-        "coverage": null
+        "health": "LIVE",
+        "as_of": "2026-10-15T07:21:03.123456+00:00",
+        "revision": "sec_segment_v2_0675d0ec6dc2d2759b3b46f9",
+        "records": [
+          {
+            "record_id": "segment:0000320193-26-000073:1e6565c16ce8a77fe5814bf0",
+            "kind": "XBRL_DIMENSION_FACT",
+            "title": "us-gaap:OperatingSegmentsMember / aapl:AmericasSegmentMember",
+            "period": "2026-06-27",
+            "source_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000073/aapl-20260627.htm",
+            "metrics": [
+              {
+                "key": "concept",
+                "label": "XBRL 계정",
+                "value": "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax"
+              },
+              {
+                "key": "axis",
+                "label": "구분 축",
+                "value": "srt:ConsolidationItemsAxis, us-gaap:StatementBusinessSegmentsAxis"
+              },
+              {
+                "key": "period_start",
+                "label": "기간 시작",
+                "value": "2026-03-29"
+              },
+              {
+                "key": "value",
+                "label": "보고 값",
+                "value": 40320000000.0,
+                "unit": "USD"
+              },
+              {
+                "key": "form",
+                "label": "양식",
+                "value": "10-Q"
+              }
+            ],
+            "note": "공시 지문·축/구성원·기간·단위 정의를 보존합니다. 지역 매출은 회사 정의이며 환노출·최종 수요·순효과를 단독 확정하지 않습니다.",
+            "xbrl_evidence": {
+              "schema": "xbrl_dimension_evidence.v1",
+              "extractor_revision": "sec-dimension.v2.units_and_context",
+              "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+              "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+              "document_sha256": "c27a081318d4c0aeb50f7706cd707519cb6ee1fd665ab89aad0093fce25a364c",
+              "accession_number": "0000320193-26-000073",
+              "accepted_at": "2026-07-31T20:31:05+00:00",
+              "context_id": "c-10",
+              "period_start": "2026-03-29",
+              "period_end": "2026-06-27",
+              "period_kind": "DURATION",
+              "entity_identifier": "0000320193",
+              "entity_scheme": "http://www.sec.gov/CIK",
+              "fact_id": "f-20",
+              "locator": "line:22|column:86",
+              "concept": "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax",
+              "dimensions": [
+                {
+                  "axis": "srt:ConsolidationItemsAxis",
+                  "member": "us-gaap:OperatingSegmentsMember"
+                },
+                {
+                  "axis": "us-gaap:StatementBusinessSegmentsAxis",
+                  "member": "aapl:AmericasSegmentMember"
+                }
+              ],
+              "unit_ref": "usd",
+              "unit_measures": [
+                "{http://www.xbrl.org/2003/iso4217}USD"
+              ],
+              "raw_text": "40,320",
+              "scale": "6",
+              "sign": "",
+              "format": "ixt:num-dot-decimal",
+              "decimals": "-6",
+              "value_status": "OBSERVED",
+              "exclusion_reason": null,
+              "decoded_value": 40320000000.0,
+              "qname_resolution": {
+                "schema": "xbrl_source_qnames.v1",
+                "basis": "ELEMENT_NAMESPACE_DECLARATIONS",
+                "bindings": {
+                  "aapl": "http://www.apple.com/20260627",
+                  "srt": "http://fasb.org/srt/2025",
+                  "us-gaap": "http://fasb.org/us-gaap/2025"
+                },
+                "concept": "{http://fasb.org/us-gaap/2025}RevenueFromContractWithCustomerExcludingAssessedTax",
+                "dimensions": [
+                  {
+                    "axis": "{http://fasb.org/srt/2025}ConsolidationItemsAxis",
+                    "member": "{http://fasb.org/us-gaap/2025}OperatingSegmentsMember"
+                  },
+                  {
+                    "axis": "{http://fasb.org/us-gaap/2025}StatementBusinessSegmentsAxis",
+                    "member": "{http://www.apple.com/20260627}AmericasSegmentMember"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "record_id": "segment:0000320193-26-000073:67a4e6c6b6d9dddf7715faf4",
+            "kind": "XBRL_DIMENSION_FACT",
+            "title": "us-gaap:OperatingSegmentsMember / aapl:AmericasSegmentMember",
+            "period": "2026-06-27",
+            "source_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000073/aapl-20260627.htm",
+            "metrics": [
+              {
+                "key": "concept",
+                "label": "XBRL 계정",
+                "value": "us-gaap:OperatingIncomeLoss"
+              },
+              {
+                "key": "axis",
+                "label": "구분 축",
+                "value": "srt:ConsolidationItemsAxis, us-gaap:StatementBusinessSegmentsAxis"
+              },
+              {
+                "key": "period_start",
+                "label": "기간 시작",
+                "value": "2026-03-29"
+              },
+              {
+                "key": "value",
+                "label": "보고 값",
+                "value": 16612000000.0,
+                "unit": "USD"
+              },
+              {
+                "key": "form",
+                "label": "양식",
+                "value": "10-Q"
+              }
+            ],
+            "note": "공시 지문·축/구성원·기간·단위 정의를 보존합니다. 지역 매출은 회사 정의이며 환노출·최종 수요·순효과를 단독 확정하지 않습니다.",
+            "xbrl_evidence": {
+              "schema": "xbrl_dimension_evidence.v1",
+              "extractor_revision": "sec-dimension.v2.units_and_context",
+              "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+              "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+              "document_sha256": "c27a081318d4c0aeb50f7706cd707519cb6ee1fd665ab89aad0093fce25a364c",
+              "accession_number": "0000320193-26-000073",
+              "accepted_at": "2026-07-31T20:31:05+00:00",
+              "context_id": "c-10",
+              "period_start": "2026-03-29",
+              "period_end": "2026-06-27",
+              "period_kind": "DURATION",
+              "entity_identifier": "0000320193",
+              "entity_scheme": "http://www.sec.gov/CIK",
+              "fact_id": "f-21",
+              "locator": "line:23|column:43",
+              "concept": "us-gaap:OperatingIncomeLoss",
+              "dimensions": [
+                {
+                  "axis": "srt:ConsolidationItemsAxis",
+                  "member": "us-gaap:OperatingSegmentsMember"
+                },
+                {
+                  "axis": "us-gaap:StatementBusinessSegmentsAxis",
+                  "member": "aapl:AmericasSegmentMember"
+                }
+              ],
+              "unit_ref": "usd",
+              "unit_measures": [
+                "{http://www.xbrl.org/2003/iso4217}USD"
+              ],
+              "raw_text": "16,612",
+              "scale": "6",
+              "sign": "",
+              "format": "ixt:num-dot-decimal",
+              "decimals": "-6",
+              "value_status": "OBSERVED",
+              "exclusion_reason": null,
+              "decoded_value": 16612000000.0,
+              "qname_resolution": {
+                "schema": "xbrl_source_qnames.v1",
+                "basis": "ELEMENT_NAMESPACE_DECLARATIONS",
+                "bindings": {
+                  "aapl": "http://www.apple.com/20260627",
+                  "srt": "http://fasb.org/srt/2025",
+                  "us-gaap": "http://fasb.org/us-gaap/2025"
+                },
+                "concept": "{http://fasb.org/us-gaap/2025}OperatingIncomeLoss",
+                "dimensions": [
+                  {
+                    "axis": "{http://fasb.org/srt/2025}ConsolidationItemsAxis",
+                    "member": "{http://fasb.org/us-gaap/2025}OperatingSegmentsMember"
+                  },
+                  {
+                    "axis": "{http://fasb.org/us-gaap/2025}StatementBusinessSegmentsAxis",
+                    "member": "{http://www.apple.com/20260627}AmericasSegmentMember"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "record_id": "segment:0000320193-26-000073:f89eed5c50847cce0a3d9d81",
+            "kind": "XBRL_DIMENSION_FACT",
+            "title": "us-gaap:OperatingSegmentsMember / aapl:EuropeSegmentMember",
+            "period": "2026-06-27",
+            "source_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000073/aapl-20260627.htm",
+            "metrics": [
+              {
+                "key": "concept",
+                "label": "XBRL 계정",
+                "value": "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax"
+              },
+              {
+                "key": "axis",
+                "label": "구분 축",
+                "value": "srt:ConsolidationItemsAxis, us-gaap:StatementBusinessSegmentsAxis"
+              },
+              {
+                "key": "period_start",
+                "label": "기간 시작",
+                "value": "2026-03-29"
+              },
+              {
+                "key": "value",
+                "label": "보고 값",
+                "value": 24014000000.0,
+                "unit": "USD"
+              },
+              {
+                "key": "form",
+                "label": "양식",
+                "value": "10-Q"
+              }
+            ],
+            "note": "공시 지문·축/구성원·기간·단위 정의를 보존합니다. 지역 매출은 회사 정의이며 환노출·최종 수요·순효과를 단독 확정하지 않습니다.",
+            "xbrl_evidence": {
+              "schema": "xbrl_dimension_evidence.v1",
+              "extractor_revision": "sec-dimension.v2.units_and_context",
+              "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+              "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+              "document_sha256": "c27a081318d4c0aeb50f7706cd707519cb6ee1fd665ab89aad0093fce25a364c",
+              "accession_number": "0000320193-26-000073",
+              "accepted_at": "2026-07-31T20:31:05+00:00",
+              "context_id": "c-11",
+              "period_start": "2026-03-29",
+              "period_end": "2026-06-27",
+              "period_kind": "DURATION",
+              "entity_identifier": "0000320193",
+              "entity_scheme": "http://www.sec.gov/CIK",
+              "fact_id": "f-22",
+              "locator": "line:24|column:33",
+              "concept": "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax",
+              "dimensions": [
+                {
+                  "axis": "srt:ConsolidationItemsAxis",
+                  "member": "us-gaap:OperatingSegmentsMember"
+                },
+                {
+                  "axis": "us-gaap:StatementBusinessSegmentsAxis",
+                  "member": "aapl:EuropeSegmentMember"
+                }
+              ],
+              "unit_ref": "usd",
+              "unit_measures": [
+                "{http://www.xbrl.org/2003/iso4217}USD"
+              ],
+              "raw_text": "24,014",
+              "scale": "6",
+              "sign": "",
+              "format": "ixt:num-dot-decimal",
+              "decimals": "-6",
+              "value_status": "OBSERVED",
+              "exclusion_reason": null,
+              "decoded_value": 24014000000.0,
+              "qname_resolution": {
+                "schema": "xbrl_source_qnames.v1",
+                "basis": "ELEMENT_NAMESPACE_DECLARATIONS",
+                "bindings": {
+                  "aapl": "http://www.apple.com/20260627",
+                  "srt": "http://fasb.org/srt/2025",
+                  "us-gaap": "http://fasb.org/us-gaap/2025"
+                },
+                "concept": "{http://fasb.org/us-gaap/2025}RevenueFromContractWithCustomerExcludingAssessedTax",
+                "dimensions": [
+                  {
+                    "axis": "{http://fasb.org/srt/2025}ConsolidationItemsAxis",
+                    "member": "{http://fasb.org/us-gaap/2025}OperatingSegmentsMember"
+                  },
+                  {
+                    "axis": "{http://fasb.org/us-gaap/2025}StatementBusinessSegmentsAxis",
+                    "member": "{http://www.apple.com/20260627}EuropeSegmentMember"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "record_id": "segment:0000320193-26-000073:376865ba96a57a9e4c15d763",
+            "kind": "XBRL_DIMENSION_FACT",
+            "title": "us-gaap:OperatingSegmentsMember / aapl:EuropeSegmentMember",
+            "period": "2026-06-27",
+            "source_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000073/aapl-20260627.htm",
+            "metrics": [
+              {
+                "key": "concept",
+                "label": "XBRL 계정",
+                "value": "us-gaap:OperatingIncomeLoss"
+              },
+              {
+                "key": "axis",
+                "label": "구분 축",
+                "value": "srt:ConsolidationItemsAxis, us-gaap:StatementBusinessSegmentsAxis"
+              },
+              {
+                "key": "period_start",
+                "label": "기간 시작",
+                "value": "2026-03-29"
+              },
+              {
+                "key": "value",
+                "label": "보고 값",
+                "value": 10016000000.0,
+                "unit": "USD"
+              },
+              {
+                "key": "form",
+                "label": "양식",
+                "value": "10-Q"
+              }
+            ],
+            "note": "공시 지문·축/구성원·기간·단위 정의를 보존합니다. 지역 매출은 회사 정의이며 환노출·최종 수요·순효과를 단독 확정하지 않습니다.",
+            "xbrl_evidence": {
+              "schema": "xbrl_dimension_evidence.v1",
+              "extractor_revision": "sec-dimension.v2.units_and_context",
+              "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+              "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+              "document_sha256": "c27a081318d4c0aeb50f7706cd707519cb6ee1fd665ab89aad0093fce25a364c",
+              "accession_number": "0000320193-26-000073",
+              "accepted_at": "2026-07-31T20:31:05+00:00",
+              "context_id": "c-11",
+              "period_start": "2026-03-29",
+              "period_end": "2026-06-27",
+              "period_kind": "DURATION",
+              "entity_identifier": "0000320193",
+              "entity_scheme": "http://www.sec.gov/CIK",
+              "fact_id": "f-23",
+              "locator": "line:24|column:243",
+              "concept": "us-gaap:OperatingIncomeLoss",
+              "dimensions": [
+                {
+                  "axis": "srt:ConsolidationItemsAxis",
+                  "member": "us-gaap:OperatingSegmentsMember"
+                },
+                {
+                  "axis": "us-gaap:StatementBusinessSegmentsAxis",
+                  "member": "aapl:EuropeSegmentMember"
+                }
+              ],
+              "unit_ref": "usd",
+              "unit_measures": [
+                "{http://www.xbrl.org/2003/iso4217}USD"
+              ],
+              "raw_text": "10,016",
+              "scale": "6",
+              "sign": "",
+              "format": "ixt:num-dot-decimal",
+              "decimals": "-6",
+              "value_status": "OBSERVED",
+              "exclusion_reason": null,
+              "decoded_value": 10016000000.0,
+              "qname_resolution": {
+                "schema": "xbrl_source_qnames.v1",
+                "basis": "ELEMENT_NAMESPACE_DECLARATIONS",
+                "bindings": {
+                  "aapl": "http://www.apple.com/20260627",
+                  "srt": "http://fasb.org/srt/2025",
+                  "us-gaap": "http://fasb.org/us-gaap/2025"
+                },
+                "concept": "{http://fasb.org/us-gaap/2025}OperatingIncomeLoss",
+                "dimensions": [
+                  {
+                    "axis": "{http://fasb.org/srt/2025}ConsolidationItemsAxis",
+                    "member": "{http://fasb.org/us-gaap/2025}OperatingSegmentsMember"
+                  },
+                  {
+                    "axis": "{http://fasb.org/us-gaap/2025}StatementBusinessSegmentsAxis",
+                    "member": "{http://www.apple.com/20260627}EuropeSegmentMember"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "record_id": "segment:0000320193-26-000073:4f5a11c2fa588a293232f224",
+            "kind": "XBRL_DIMENSION_FACT",
+            "title": "us-gaap:OperatingSegmentsMember / aapl:GreaterChinaSegmentMember",
+            "period": "2026-06-27",
+            "source_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000073/aapl-20260627.htm",
+            "metrics": [
+              {
+                "key": "concept",
+                "label": "XBRL 계정",
+                "value": "us-gaap:OperatingIncomeLoss"
+              },
+              {
+                "key": "axis",
+                "label": "구분 축",
+                "value": "srt:ConsolidationItemsAxis, us-gaap:StatementBusinessSegmentsAxis"
+              },
+              {
+                "key": "period_start",
+                "label": "기간 시작",
+                "value": "2026-03-29"
+              },
+              {
+                "key": "value",
+                "label": "보고 값",
+                "value": -1104000000.0,
+                "unit": "USD"
+              },
+              {
+                "key": "form",
+                "label": "양식",
+                "value": "10-Q"
+              }
+            ],
+            "note": "공시 지문·축/구성원·기간·단위 정의를 보존합니다. 지역 매출은 회사 정의이며 환노출·최종 수요·순효과를 단독 확정하지 않습니다.",
+            "xbrl_evidence": {
+              "schema": "xbrl_dimension_evidence.v1",
+              "extractor_revision": "sec-dimension.v2.units_and_context",
+              "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+              "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+              "document_sha256": "c27a081318d4c0aeb50f7706cd707519cb6ee1fd665ab89aad0093fce25a364c",
+              "accession_number": "0000320193-26-000073",
+              "accepted_at": "2026-07-31T20:31:05+00:00",
+              "context_id": "c-12",
+              "period_start": "2026-03-29",
+              "period_end": "2026-06-27",
+              "period_kind": "DURATION",
+              "entity_identifier": "0000320193",
+              "entity_scheme": "http://www.sec.gov/CIK",
+              "fact_id": "f-24",
+              "locator": "line:25|column:55",
+              "concept": "us-gaap:OperatingIncomeLoss",
+              "dimensions": [
+                {
+                  "axis": "srt:ConsolidationItemsAxis",
+                  "member": "us-gaap:OperatingSegmentsMember"
+                },
+                {
+                  "axis": "us-gaap:StatementBusinessSegmentsAxis",
+                  "member": "aapl:GreaterChinaSegmentMember"
+                }
+              ],
+              "unit_ref": "usd",
+              "unit_measures": [
+                "{http://www.xbrl.org/2003/iso4217}USD"
+              ],
+              "raw_text": "1,104",
+              "scale": "6",
+              "sign": "-",
+              "format": "ixt:num-dot-decimal",
+              "decimals": "-6",
+              "value_status": "OBSERVED",
+              "exclusion_reason": null,
+              "decoded_value": -1104000000.0,
+              "qname_resolution": {
+                "schema": "xbrl_source_qnames.v1",
+                "basis": "ELEMENT_NAMESPACE_DECLARATIONS",
+                "bindings": {
+                  "aapl": "http://www.apple.com/20260627",
+                  "srt": "http://fasb.org/srt/2025",
+                  "us-gaap": "http://fasb.org/us-gaap/2025"
+                },
+                "concept": "{http://fasb.org/us-gaap/2025}OperatingIncomeLoss",
+                "dimensions": [
+                  {
+                    "axis": "{http://fasb.org/srt/2025}ConsolidationItemsAxis",
+                    "member": "{http://fasb.org/us-gaap/2025}OperatingSegmentsMember"
+                  },
+                  {
+                    "axis": "{http://fasb.org/us-gaap/2025}StatementBusinessSegmentsAxis",
+                    "member": "{http://www.apple.com/20260627}GreaterChinaSegmentMember"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "record_id": "segment:0000320193-26-000073:193592786c9592eba3e02678",
+            "kind": "XBRL_DIMENSION_FACT",
+            "title": "us-gaap:OperatingSegmentsMember / aapl:GreaterChinaSegmentMember",
+            "period": "2026-06-27",
+            "source_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000073/aapl-20260627.htm",
+            "metrics": [
+              {
+                "key": "concept",
+                "label": "XBRL 계정",
+                "value": "us-gaap:Revenues"
+              },
+              {
+                "key": "axis",
+                "label": "구분 축",
+                "value": "srt:ConsolidationItemsAxis, us-gaap:StatementBusinessSegmentsAxis"
+              },
+              {
+                "key": "period_start",
+                "label": "기간 시작",
+                "value": "2026-03-29"
+              },
+              {
+                "key": "value",
+                "label": "보고 값",
+                "value": 15370000000.0,
+                "unit": "USD"
+              },
+              {
+                "key": "form",
+                "label": "양식",
+                "value": "10-Q"
+              }
+            ],
+            "note": "공시 지문·축/구성원·기간·단위 정의를 보존합니다. 지역 매출은 회사 정의이며 환노출·최종 수요·순효과를 단독 확정하지 않습니다.",
+            "xbrl_evidence": {
+              "schema": "xbrl_dimension_evidence.v1",
+              "extractor_revision": "sec-dimension.v2.units_and_context",
+              "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+              "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+              "document_sha256": "c27a081318d4c0aeb50f7706cd707519cb6ee1fd665ab89aad0093fce25a364c",
+              "accession_number": "0000320193-26-000073",
+              "accepted_at": "2026-07-31T20:31:05+00:00",
+              "context_id": "c-12",
+              "period_start": "2026-03-29",
+              "period_end": "2026-06-27",
+              "period_kind": "DURATION",
+              "entity_identifier": "0000320193",
+              "entity_scheme": "http://www.sec.gov/CIK",
+              "fact_id": "f-25",
+              "locator": "line:26|column:42",
+              "concept": "us-gaap:Revenues",
+              "dimensions": [
+                {
+                  "axis": "srt:ConsolidationItemsAxis",
+                  "member": "us-gaap:OperatingSegmentsMember"
+                },
+                {
+                  "axis": "us-gaap:StatementBusinessSegmentsAxis",
+                  "member": "aapl:GreaterChinaSegmentMember"
+                }
+              ],
+              "unit_ref": "usd",
+              "unit_measures": [
+                "{http://www.xbrl.org/2003/iso4217}USD"
+              ],
+              "raw_text": "15,370",
+              "scale": "6",
+              "sign": "",
+              "format": "ixt:num-dot-decimal",
+              "decimals": "-6",
+              "value_status": "OBSERVED",
+              "exclusion_reason": null,
+              "decoded_value": 15370000000.0,
+              "qname_resolution": {
+                "schema": "xbrl_source_qnames.v1",
+                "basis": "ELEMENT_NAMESPACE_DECLARATIONS",
+                "bindings": {
+                  "aapl": "http://www.apple.com/20260627",
+                  "srt": "http://fasb.org/srt/2025",
+                  "us-gaap": "http://fasb.org/us-gaap/2025"
+                },
+                "concept": "{http://fasb.org/us-gaap/2025}Revenues",
+                "dimensions": [
+                  {
+                    "axis": "{http://fasb.org/srt/2025}ConsolidationItemsAxis",
+                    "member": "{http://fasb.org/us-gaap/2025}OperatingSegmentsMember"
+                  },
+                  {
+                    "axis": "{http://fasb.org/us-gaap/2025}StatementBusinessSegmentsAxis",
+                    "member": "{http://www.apple.com/20260627}GreaterChinaSegmentMember"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "record_id": "segment:0000320193-26-000073:954659c8ca3127449f813ec8",
+            "kind": "XBRL_DIMENSION_FACT",
+            "title": "aapl:IPhoneMember",
+            "period": "2026-06-27",
+            "source_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000073/aapl-20260627.htm",
+            "metrics": [
+              {
+                "key": "concept",
+                "label": "XBRL 계정",
+                "value": "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax"
+              },
+              {
+                "key": "axis",
+                "label": "구분 축",
+                "value": "srt:ProductOrServiceAxis"
+              },
+              {
+                "key": "period_start",
+                "label": "기간 시작",
+                "value": "2026-03-29"
+              },
+              {
+                "key": "value",
+                "label": "보고 값",
+                "value": 44582000000.0,
+                "unit": "USD"
+              },
+              {
+                "key": "form",
+                "label": "양식",
+                "value": "10-Q"
+              }
+            ],
+            "note": "공시 지문·축/구성원·기간·단위 정의를 보존합니다. 지역 매출은 회사 정의이며 환노출·최종 수요·순효과를 단독 확정하지 않습니다.",
+            "xbrl_evidence": {
+              "schema": "xbrl_dimension_evidence.v1",
+              "extractor_revision": "sec-dimension.v2.units_and_context",
+              "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+              "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+              "document_sha256": "c27a081318d4c0aeb50f7706cd707519cb6ee1fd665ab89aad0093fce25a364c",
+              "accession_number": "0000320193-26-000073",
+              "accepted_at": "2026-07-31T20:31:05+00:00",
+              "context_id": "c-20",
+              "period_start": "2026-03-29",
+              "period_end": "2026-06-27",
+              "period_kind": "DURATION",
+              "entity_identifier": "0000320193",
+              "entity_scheme": "http://www.sec.gov/CIK",
+              "fact_id": "f-30",
+              "locator": "line:27|column:23",
+              "concept": "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax",
+              "dimensions": [
+                {
+                  "axis": "srt:ProductOrServiceAxis",
+                  "member": "aapl:IPhoneMember"
+                }
+              ],
+              "unit_ref": "usd",
+              "unit_measures": [
+                "{http://www.xbrl.org/2003/iso4217}USD"
+              ],
+              "raw_text": "44,582",
+              "scale": "6",
+              "sign": "",
+              "format": "ixt:num-dot-decimal",
+              "decimals": "-6",
+              "value_status": "OBSERVED",
+              "exclusion_reason": null,
+              "decoded_value": 44582000000.0,
+              "qname_resolution": {
+                "schema": "xbrl_source_qnames.v1",
+                "basis": "ELEMENT_NAMESPACE_DECLARATIONS",
+                "bindings": {
+                  "aapl": "http://www.apple.com/20260627",
+                  "srt": "http://fasb.org/srt/2025",
+                  "us-gaap": "http://fasb.org/us-gaap/2025"
+                },
+                "concept": "{http://fasb.org/us-gaap/2025}RevenueFromContractWithCustomerExcludingAssessedTax",
+                "dimensions": [
+                  {
+                    "axis": "{http://fasb.org/srt/2025}ProductOrServiceAxis",
+                    "member": "{http://www.apple.com/20260627}IPhoneMember"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "record_id": "segment:0000320193-26-000073:5c3ba7c0416e2b035415293a",
+            "kind": "XBRL_DIMENSION_FACT",
+            "title": "us-gaap:ServiceMember",
+            "period": "2026-06-27",
+            "source_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000073/aapl-20260627.htm",
+            "metrics": [
+              {
+                "key": "concept",
+                "label": "XBRL 계정",
+                "value": "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax"
+              },
+              {
+                "key": "axis",
+                "label": "구분 축",
+                "value": "srt:ProductOrServiceAxis"
+              },
+              {
+                "key": "period_start",
+                "label": "기간 시작",
+                "value": "2026-03-29"
+              },
+              {
+                "key": "value",
+                "label": "보고 값",
+                "value": 27423000000.0,
+                "unit": "USD"
+              },
+              {
+                "key": "form",
+                "label": "양식",
+                "value": "10-Q"
+              }
+            ],
+            "note": "공시 지문·축/구성원·기간·단위 정의를 보존합니다. 지역 매출은 회사 정의이며 환노출·최종 수요·순효과를 단독 확정하지 않습니다.",
+            "xbrl_evidence": {
+              "schema": "xbrl_dimension_evidence.v1",
+              "extractor_revision": "sec-dimension.v2.units_and_context",
+              "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+              "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+              "document_sha256": "c27a081318d4c0aeb50f7706cd707519cb6ee1fd665ab89aad0093fce25a364c",
+              "accession_number": "0000320193-26-000073",
+              "accepted_at": "2026-07-31T20:31:05+00:00",
+              "context_id": "c-21",
+              "period_start": "2026-03-29",
+              "period_end": "2026-06-27",
+              "period_kind": "DURATION",
+              "entity_identifier": "0000320193",
+              "entity_scheme": "http://www.sec.gov/CIK",
+              "fact_id": "f-31",
+              "locator": "line:28|column:25",
+              "concept": "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax",
+              "dimensions": [
+                {
+                  "axis": "srt:ProductOrServiceAxis",
+                  "member": "us-gaap:ServiceMember"
+                }
+              ],
+              "unit_ref": "usd",
+              "unit_measures": [
+                "{http://www.xbrl.org/2003/iso4217}USD"
+              ],
+              "raw_text": "27,423",
+              "scale": "6",
+              "sign": "",
+              "format": "ixt:num-dot-decimal",
+              "decimals": "-6",
+              "value_status": "OBSERVED",
+              "exclusion_reason": null,
+              "decoded_value": 27423000000.0,
+              "qname_resolution": {
+                "schema": "xbrl_source_qnames.v1",
+                "basis": "ELEMENT_NAMESPACE_DECLARATIONS",
+                "bindings": {
+                  "srt": "http://fasb.org/srt/2025",
+                  "us-gaap": "http://fasb.org/us-gaap/2025"
+                },
+                "concept": "{http://fasb.org/us-gaap/2025}RevenueFromContractWithCustomerExcludingAssessedTax",
+                "dimensions": [
+                  {
+                    "axis": "{http://fasb.org/srt/2025}ProductOrServiceAxis",
+                    "member": "{http://fasb.org/us-gaap/2025}ServiceMember"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "record_id": "segment:0000320193-26-000073:3236800caac4b673c4a6d53f",
+            "kind": "XBRL_DIMENSION_FACT",
+            "title": "us-gaap:ServiceMember",
+            "period": "2026-06-27",
+            "source_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000073/aapl-20260627.htm",
+            "metrics": [
+              {
+                "key": "concept",
+                "label": "XBRL 계정",
+                "value": "us-gaap:OperatingIncomeLoss"
+              },
+              {
+                "key": "axis",
+                "label": "구분 축",
+                "value": "srt:ProductOrServiceAxis"
+              },
+              {
+                "key": "period_start",
+                "label": "기간 시작",
+                "value": "2026-03-29"
+              },
+              {
+                "key": "form",
+                "label": "양식",
+                "value": "10-Q"
+              }
+            ],
+            "note": "숫자 비교 제외: UNSUPPORTED_TRANSFORMATION; 원문 표기와 근거는 보존합니다.",
+            "xbrl_evidence": {
+              "schema": "xbrl_dimension_evidence.v1",
+              "extractor_revision": "sec-dimension.v2.units_and_context",
+              "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+              "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+              "document_sha256": "c27a081318d4c0aeb50f7706cd707519cb6ee1fd665ab89aad0093fce25a364c",
+              "accession_number": "0000320193-26-000073",
+              "accepted_at": "2026-07-31T20:31:05+00:00",
+              "context_id": "c-21",
+              "period_start": "2026-03-29",
+              "period_end": "2026-06-27",
+              "period_kind": "DURATION",
+              "entity_identifier": "0000320193",
+              "entity_scheme": "http://www.sec.gov/CIK",
+              "fact_id": "f-32",
+              "locator": "line:28|column:241",
+              "concept": "us-gaap:OperatingIncomeLoss",
+              "dimensions": [
+                {
+                  "axis": "srt:ProductOrServiceAxis",
+                  "member": "us-gaap:ServiceMember"
+                }
+              ],
+              "unit_ref": "usd",
+              "unit_measures": [
+                "{http://www.xbrl.org/2003/iso4217}USD"
+              ],
+              "raw_text": "—",
+              "scale": "6",
+              "sign": "",
+              "format": "ixt:fixed-zero",
+              "decimals": "-6",
+              "value_status": "NOT_READY",
+              "exclusion_reason": "UNSUPPORTED_TRANSFORMATION",
+              "decoded_value": null,
+              "qname_resolution": {
+                "schema": "xbrl_source_qnames.v1",
+                "basis": "ELEMENT_NAMESPACE_DECLARATIONS",
+                "bindings": {
+                  "srt": "http://fasb.org/srt/2025",
+                  "us-gaap": "http://fasb.org/us-gaap/2025"
+                },
+                "concept": "{http://fasb.org/us-gaap/2025}OperatingIncomeLoss",
+                "dimensions": [
+                  {
+                    "axis": "{http://fasb.org/srt/2025}ProductOrServiceAxis",
+                    "member": "{http://fasb.org/us-gaap/2025}ServiceMember"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "record_id": "segment:0000320193-26-000073:a027b5657d34e90a913c5159",
+            "kind": "XBRL_DIMENSION_FACT",
+            "title": "country:US",
+            "period": "2026-06-27",
+            "source_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000073/aapl-20260627.htm",
+            "metrics": [
+              {
+                "key": "concept",
+                "label": "XBRL 계정",
+                "value": "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax"
+              },
+              {
+                "key": "axis",
+                "label": "구분 축",
+                "value": "srt:StatementGeographicalAxis"
+              },
+              {
+                "key": "period_start",
+                "label": "기간 시작",
+                "value": "2025-09-28"
+              },
+              {
+                "key": "value",
+                "label": "보고 값",
+                "value": 1234000000.0,
+                "unit": "USD"
+              },
+              {
+                "key": "form",
+                "label": "양식",
+                "value": "10-Q"
+              }
+            ],
+            "note": "공시 지문·축/구성원·기간·단위 정의를 보존합니다. 지역 매출은 회사 정의이며 환노출·최종 수요·순효과를 단독 확정하지 않습니다.",
+            "xbrl_evidence": {
+              "schema": "xbrl_dimension_evidence.v1",
+              "extractor_revision": "sec-dimension.v2.units_and_context",
+              "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+              "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+              "document_sha256": "c27a081318d4c0aeb50f7706cd707519cb6ee1fd665ab89aad0093fce25a364c",
+              "accession_number": "0000320193-26-000073",
+              "accepted_at": "2026-07-31T20:31:05+00:00",
+              "context_id": "c-30",
+              "period_start": "2025-09-28",
+              "period_end": "2026-06-27",
+              "period_kind": "DURATION",
+              "entity_identifier": "0000320193",
+              "entity_scheme": "http://www.sec.gov/CIK",
+              "fact_id": "f-33",
+              "locator": "line:29|column:43",
+              "concept": "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax",
+              "dimensions": [
+                {
+                  "axis": "srt:StatementGeographicalAxis",
+                  "member": "country:US"
+                }
+              ],
+              "unit_ref": "usd",
+              "unit_measures": [
+                "{http://www.xbrl.org/2003/iso4217}USD"
+              ],
+              "raw_text": "1,2\n34",
+              "scale": "6",
+              "sign": "",
+              "format": "ixt:num-dot-decimal",
+              "decimals": "-6",
+              "value_status": "OBSERVED",
+              "exclusion_reason": null,
+              "decoded_value": 1234000000.0,
+              "qname_resolution": {
+                "schema": "xbrl_source_qnames.v1",
+                "basis": "ELEMENT_NAMESPACE_DECLARATIONS",
+                "bindings": {
+                  "country": "http://xbrl.sec.gov/country/2025",
+                  "srt": "http://fasb.org/srt/2025",
+                  "us-gaap": "http://fasb.org/us-gaap/2025"
+                },
+                "concept": "{http://fasb.org/us-gaap/2025}RevenueFromContractWithCustomerExcludingAssessedTax",
+                "dimensions": [
+                  {
+                    "axis": "{http://fasb.org/srt/2025}StatementGeographicalAxis",
+                    "member": "{http://xbrl.sec.gov/country/2025}US"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "record_id": "segment:0000320193-26-000073:8860e3f65c74fb05c14e0a7e",
+            "kind": "XBRL_DIMENSION_FACT",
+            "title": "us-gaap:ServiceMember",
+            "period": "2026-06-27",
+            "source_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000073/aapl-20260627.htm",
+            "metrics": [
+              {
+                "key": "concept",
+                "label": "XBRL 계정",
+                "value": "us-gaap:RevenueRemainingPerformanceObligation"
+              },
+              {
+                "key": "axis",
+                "label": "구분 축",
+                "value": "srt:ProductOrServiceAxis"
+              },
+              {
+                "key": "value",
+                "label": "보고 값",
+                "value": 36100000000.0,
+                "unit": "USD"
+              },
+              {
+                "key": "form",
+                "label": "양식",
+                "value": "10-Q"
+              }
+            ],
+            "note": "공시 지문·축/구성원·기간·단위 정의를 보존합니다. 지역 매출은 회사 정의이며 환노출·최종 수요·순효과를 단독 확정하지 않습니다.",
+            "xbrl_evidence": {
+              "schema": "xbrl_dimension_evidence.v1",
+              "extractor_revision": "sec-dimension.v2.units_and_context",
+              "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+              "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+              "document_sha256": "c27a081318d4c0aeb50f7706cd707519cb6ee1fd665ab89aad0093fce25a364c",
+              "accession_number": "0000320193-26-000073",
+              "accepted_at": "2026-07-31T20:31:05+00:00",
+              "context_id": "c-40",
+              "period_start": null,
+              "period_end": "2026-06-27",
+              "period_kind": "INSTANT",
+              "entity_identifier": "0000320193",
+              "entity_scheme": "http://www.sec.gov/CIK",
+              "fact_id": "f-34",
+              "locator": "line:31|column:50",
+              "concept": "us-gaap:RevenueRemainingPerformanceObligation",
+              "dimensions": [
+                {
+                  "axis": "srt:ProductOrServiceAxis",
+                  "member": "us-gaap:ServiceMember"
+                }
+              ],
+              "unit_ref": "usd",
+              "unit_measures": [
+                "{http://www.xbrl.org/2003/iso4217}USD"
+              ],
+              "raw_text": "36,100",
+              "scale": "6",
+              "sign": "",
+              "format": "ixt:num-dot-decimal",
+              "decimals": "-6",
+              "value_status": "OBSERVED",
+              "exclusion_reason": null,
+              "decoded_value": 36100000000.0,
+              "qname_resolution": {
+                "schema": "xbrl_source_qnames.v1",
+                "basis": "ELEMENT_NAMESPACE_DECLARATIONS",
+                "bindings": {
+                  "srt": "http://fasb.org/srt/2025",
+                  "us-gaap": "http://fasb.org/us-gaap/2025"
+                },
+                "concept": "{http://fasb.org/us-gaap/2025}RevenueRemainingPerformanceObligation",
+                "dimensions": [
+                  {
+                    "axis": "{http://fasb.org/srt/2025}ProductOrServiceAxis",
+                    "member": "{http://fasb.org/us-gaap/2025}ServiceMember"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "record_id": "segment:0000320193-26-000073:d029c4a5003cf207ba58f9a9",
+            "kind": "XBRL_DIMENSION_FACT",
+            "title": "aapl:IPhoneMember",
+            "period": "2026-06-27",
+            "source_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000073/aapl-20260627.htm",
+            "metrics": [
+              {
+                "key": "concept",
+                "label": "XBRL 계정",
+                "value": "aapl:NetSalesPerShare"
+              },
+              {
+                "key": "axis",
+                "label": "구분 축",
+                "value": "srt:ProductOrServiceAxis"
+              },
+              {
+                "key": "period_start",
+                "label": "기간 시작",
+                "value": "2026-03-29"
+              },
+              {
+                "key": "decoded_unusable_number",
+                "label": "해독한 숫자 — 비교 부적격",
+                "value": 3.01
+              },
+              {
+                "key": "form",
+                "label": "양식",
+                "value": "10-Q"
+              }
+            ],
+            "note": "숫자 비교 제외: UNRESOLVED_OR_COMPOUND_UNIT; 원문 표기와 근거는 보존합니다.",
+            "xbrl_evidence": {
+              "schema": "xbrl_dimension_evidence.v1",
+              "extractor_revision": "sec-dimension.v2.units_and_context",
+              "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+              "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+              "document_sha256": "c27a081318d4c0aeb50f7706cd707519cb6ee1fd665ab89aad0093fce25a364c",
+              "accession_number": "0000320193-26-000073",
+              "accepted_at": "2026-07-31T20:31:05+00:00",
+              "context_id": "c-20",
+              "period_start": "2026-03-29",
+              "period_end": "2026-06-27",
+              "period_kind": "DURATION",
+              "entity_identifier": "0000320193",
+              "entity_scheme": "http://www.sec.gov/CIK",
+              "fact_id": "f-36",
+              "locator": "line:33|column:36",
+              "concept": "aapl:NetSalesPerShare",
+              "dimensions": [
+                {
+                  "axis": "srt:ProductOrServiceAxis",
+                  "member": "aapl:IPhoneMember"
+                }
+              ],
+              "unit_ref": "usdPerShare",
+              "unit_measures": [
+                "{http://www.xbrl.org/2003/iso4217}USD",
+                "{http://www.xbrl.org/2003/instance}shares"
+              ],
+              "raw_text": "3.01",
+              "scale": "0",
+              "sign": "",
+              "format": null,
+              "decimals": "-6",
+              "value_status": "NOT_READY",
+              "exclusion_reason": "UNRESOLVED_OR_COMPOUND_UNIT",
+              "decoded_value": 3.01,
+              "qname_resolution": {
+                "schema": "xbrl_source_qnames.v1",
+                "basis": "ELEMENT_NAMESPACE_DECLARATIONS",
+                "bindings": {
+                  "aapl": "http://www.apple.com/20260627",
+                  "srt": "http://fasb.org/srt/2025"
+                },
+                "concept": "{http://www.apple.com/20260627}NetSalesPerShare",
+                "dimensions": [
+                  {
+                    "axis": "{http://fasb.org/srt/2025}ProductOrServiceAxis",
+                    "member": "{http://www.apple.com/20260627}IPhoneMember"
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "blank_reason": "단위/숫자/문맥 비교 부적격 2/12건 — 원문·이유 보존 · coverage는 원문 처리 비율; 지원 계정·명시 차원만 문서당 최대30/전체40건이며 전체 기업 노출 커버리지가 아닙니다",
+        "coverage": 0.25
       },
       {
         "key": "earnings_history",
