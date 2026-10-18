@@ -143,6 +143,24 @@ def release_purged(doc: dict, at: str) -> dict:
     return readdress(new)
 
 
+def set_key(section: dict, key: str, value: object) -> dict:
+    """``key`` set in place, or inserted before the first key ``SourceEvidence.to_dict`` writes after it."""
+    if key in section:
+        return {**section, key: value}
+    rank = SECTION_KEYS.index(key)
+    out: dict = {}
+    for name, held in section.items():
+        if key not in out and name in SECTION_KEYS and SECTION_KEYS.index(name) > rank:
+            out[key] = value
+        out[name] = held
+    out.setdefault(key, value)
+    return out
+
+
+def emptied(section: dict, reason: str) -> dict:
+    return set_key(set_key(section, "health", "EMPTY"), "blank_reason", f"{reason}({AT_DAY_KST})")
+
+
 def purged(doc: dict) -> tuple[dict, int, int, int | None]:
     """This base's purge: `news` items, the source's per-article evidence ids, a KR `news_activity`."""
     new = copy.deepcopy(doc)
@@ -159,14 +177,15 @@ def purged(doc: dict) -> tuple[dict, int, int, int | None]:
         activity = len(new["news_activity"].get("items") or [])
         activity_revision = new["news_activity"].get("source_revision")
         del new["news_activity"]
-    # The sections whose payload went, stated as emptied (keys in SourceEvidence.to_dict order).
+    # The sections whose payload went, stated as emptied: a key already there keeps its place, a
+    # new one goes where SourceEvidence.to_dict writes it; every other section is left as it is.
     sections = []
     for section in new["evidence"]["sections"]:
         if section.get("source") == SOURCE and (items or members):
-            section = {**section, "health": "EMPTY", "blank_reason": f"{PURGED_ARTICLES}({AT_DAY_KST})"}
+            section = emptied(section, PURGED_ARTICLES)
         elif activity_revision is not None and section.get("revision") == activity_revision:
-            section = {**section, "health": "EMPTY", "blank_reason": f"{PURGED_ACTIVITY}({AT_DAY_KST})"}
-        sections.append({key: section[key] for key in SECTION_KEYS if key in section})
+            section = emptied(section, PURGED_ACTIVITY)
+        sections.append(section)
     new["evidence"]["sections"] = sections
     if members == 0 and activity is None:
         marker = f"news_purged:{RULE}:count={len(items)}:at={AT}"

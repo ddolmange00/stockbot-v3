@@ -1,6 +1,8 @@
 """Offline mirror of stock-reasons build.rs check_ko / check_text over rust/stock-reasons/registry/*.toml:
 screen text (ko, detail) holds no code-looking word (SCREAMING_SNAKE with an underscore), no blanket-unknown
-word, and every {placeholder} is an argument. The build script decides; this finds every violation at once.
+word, and every {placeholder} is an argument; a new code (not legacy, no name_exempt) starts with its owner's
+prefix (build.rs: `<OWNER>_`, the owner id's first dotted part upper-cased). The build script decides; this finds
+every violation at once.
 
 usage: python -X utf8 scripts/ops/registry_text_check.py [repo root]
 """
@@ -37,7 +39,12 @@ found = []
 for f in sorted(registry.glob("*.toml")):
     data = tomllib.loads(f.read_text(encoding="utf-8"))
     rows = data.get("reason", [])
+    owner = (data.get("owner") or {}).get("id")
+    prefix = f"{owner.split('.')[0].upper()}_" if owner else None
     for r in rows:
+        code = r.get("code", "?")
+        if prefix and not r.get("legacy") and not r.get("name_exempt") and not code.startswith(prefix):
+            found.append((f.name, code, "code", f"new code must start with {prefix} (or legacy = true / name_exempt)"))
         args = set((r.get("args") or {}).keys())
         for field in ("ko", "detail"):
             text = r.get(field)
