@@ -50,8 +50,7 @@ use serde_json::{Value, json};
 use stock_data::adjust::Ratio;
 use stock_data::volume_delta::{CvdCandle, Delta, VOLUME_DELTA_RULE, bar_polarity, cumulate};
 use stock_domain::market::MarketId;
-use stock_lake::layout;
-use stock_lake::session_deltas::{SessionDelta, partitions_for, read_ticker};
+use stock_lake::session_deltas::{SessionDelta, generation, partitions_for, read_ticker};
 use stock_stream::flow::{FlowRow, SIDE_BIVL_ASVL_DELTA, SIDE_CCLD_DVSN};
 
 use super::{BACK_ADJUSTED, ChartBasis, DayBar, Minute, RAW_NO_ACTION, Tf, intraday_basis};
@@ -656,9 +655,7 @@ pub(super) fn daily_sessions(
     let mut approx: HashMap<NaiveDate, SessionDelta> = HashMap::new();
     let mut measured: HashMap<NaiveDate, SessionDelta> = HashMap::new();
     for partition in partitions_for(market, symbol, first, last) {
-        let generation = layout::partition_dir(lake, "session_deltas", &partition)
-            .map_err(|error| error.to_string())
-            .and_then(|dir| layout::read_current(&dir).map_err(|error| error.to_string()));
+        let generation = generation(lake, &partition).map_err(|error| error.to_string());
         let generation = match generation {
             Ok(Some(generation)) => generation,
             Ok(None) => continue,
