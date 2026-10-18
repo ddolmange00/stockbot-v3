@@ -1,7 +1,7 @@
 """us_reference_parity (T4.12) — the switch gate, on a small data root written the way the jobs and the lake write it.
 
 * Three listings both sides agree on: CLEAN once the SIC table is REVIEWED, NOT_CLEAN (sector) while it is
-  PROPOSED — the gate does not open on an unreviewed table.
+  PROPOSED — the gate does not open on an unreviewed table (the repository's is REVIEWED since 2026-10-18).
 * The KIS session is found by matching the screener's ``lastsale``, not by its fetch date.
 * A data root without ``sec_facts.v1`` reads every cap as ``SEC_FACTS_NOT_READ`` — never a pass.
 * Low free memory stops the run with what it has (exit 4); nothing is written under the data root.
@@ -127,14 +127,18 @@ def data_root(tmp: Path, *, sec_facts: bool = True) -> Path:
     return root
 
 
-def reviewed_config(tmp: Path) -> Path:
-    config = tmp / "cfg" / "config"
+def table_config(tmp: Path, state: str) -> Path:
+    config = tmp / f"cfg-{state}" / "config"
     config.mkdir(parents=True)
     shutil.copy(_REPO / "config" / "atlas_taxonomy.v1.json", config)
     table = json.loads((_REPO / "config" / "us_sic_sector.v1.json").read_text(encoding="utf-8"))
-    table["review"]["state"] = "REVIEWED"
+    table["review"]["state"] = state
     (config / "us_sic_sector.v1.json").write_text(json.dumps(table), encoding="utf-8")
     return config.parent
+
+
+def reviewed_config(tmp: Path) -> Path:
+    return table_config(tmp, "REVIEWED")
 
 
 def _snapshot(root: Path) -> dict[str, int]:
@@ -155,8 +159,9 @@ def test_listings_both_sides_agree_on_pass_the_gate_only_with_a_reviewed_table(t
     assert report["master"]["both"] == 3
     assert _snapshot(root) == before  # read-only
 
-    # The repository's table is PROPOSED: the gate stays shut on the sector section alone.
-    assert parity.main(["--data-root", str(root), "--out", str(out), "--config-root", str(_REPO), "--gate"], now=NOW) == 6
+    # An unreviewed table keeps the gate shut on the sector section alone.
+    assert parity.main(["--data-root", str(root), "--out", str(out), "--config-root", str(table_config(tmp_path, "PROPOSED")),
+                        "--gate"], now=NOW) == 6
     report = json.loads(out.read_text(encoding="utf-8"))
     assert report["failing_sections"] == ["sector"]
     assert report["sector"]["blockers"] == ["SIC table review state PROPOSED"]

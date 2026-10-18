@@ -48,7 +48,7 @@ def table() -> o.SicTable:
 
 
 def test_the_declared_table_places_codes_by_the_narrowest_range_into_atlas_labels(table: o.SicTable) -> None:
-    assert table.review_state == "PROPOSED"
+    assert table.review_state == "REVIEWED"  # lead a2 + f1 check, 2026-10-18
     resolve = lambda sic: (lambda r: (table.label(r[0]) if r[0] else None, r[1]))(table.resolve(sic))  # noqa: E731
     assert resolve("2834") == ("Health Care", None)  # pharmaceutical preparations, inside 2800-2899 chemicals
     assert resolve("2860") == ("Basic Materials", None)
