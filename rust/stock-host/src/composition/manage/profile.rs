@@ -303,9 +303,28 @@ pub(super) struct SurgeMemory {
     /// Its third taken (or a third rounded to no share).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) part_taken: bool,
+    /// A capital action's basis could not carry its prices (G2 safety audit 2 LOW ②): they are the
+    /// old basis's, kept for the record only — the surge stood and its third's once-a-lot mark
+    /// stays (no decision reads a surge's prices).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) basis_lost: bool,
 }
 
 impl BandMemory {
+    /// What stays when a capital action's basis cannot carry the band's prices (G2 safety audit 2
+    /// LOW ②): the once-a-lot marks — the half taken or asked, a rejection's decided take-profit —
+    /// the last judged end and the passed bands' ids; the prices go.
+    pub(super) fn latches_only(&self) -> BandMemory {
+        BandMemory {
+            last_judged_end_ns: self.last_judged_end_ns,
+            passed_ids: self.passed_ids.clone(),
+            reject_due: self.reject_due,
+            half_due: self.half_due,
+            half_taken: self.half_taken,
+            ..BandMemory::default()
+        }
+    }
+
     /// Every price re-based by `opt` (G2 safety audit 2 MED 2): the watched band, the passed
     /// lows, the breakout floor; the last judged bar (display) is dropped — its volume and close
     /// are the old basis's. `None` when a price cannot be priced on the new basis.
@@ -418,6 +437,190 @@ pub(super) struct RebuyWatch {
     pub(super) band_hi: Price,
     /// When the watch was left, UTC ns.
     pub(super) armed_at_ns: i64,
+    /// The capital actions carried into the watch since it was left (G2 safety audit 2 MED
+    /// residual, [`carry_watch`]): each one's identity, revision and factor.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) actions: Vec<WatchAction>,
+    /// The latest carried action's boundary, UTC ns: the support's closes count from it (one
+    /// basis).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) basis_from_ns: Option<i64>,
+}
+
+/// A capital action a rebuy watch was carried across ([`RebuyWatch::actions`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WatchAction {
+    /// The action's identity (`KnownAction::identity`).
+    pub(super) id: String,
+    /// Its revision carried.
+    pub(super) revision: u32,
+    /// Its share factor carried: new shares per old, `num / den`.
+    pub(super) num: i64,
+    /// The factor's denominator.
+    pub(super) den: i64,
+}
+
+/// What the capital actions since a rebuy watch was left do to it ([`carry_watch`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum WatchCarry {
+    /// No action inside the watch is new: it stands as it is.
+    Same,
+    /// Carried onto the new basis: the watch, and each action's words.
+    Moved(Box<RebuyWatch>, Vec<String>),
+    /// It cannot be carried: the watch ends, and why.
+    Ended(String),
+}
+
+/// The rebuy watch `watch` carried across `actions` known at `now` (G2 safety audit 2 MED
+/// residual, lead 10-18): every action whose boundary falls after the watch was left and at or
+/// before `now` moves its prices — the exit's, the support's, the floor, the band's — by its
+/// factor (a correction of one carried by `new / old`), as an open lot's memory moves
+/// (`ManageMemory::rebased`); its boundary starts the support's closes. A price that cannot be
+/// carried, or an action of no stated factor inside the watch, ends it (a split left uncarried
+/// would let an entry at half the exit pass as under it, a consolidation would hold every
+/// entry to the end).
+pub(super) fn carry_watch(
+    watch: &RebuyWatch,
+    actions: &crate::execution::share_actions::ShareActions,
+    now: i64,
+) -> WatchCarry {
+    let inside = |boundary: i64| boundary > watch.armed_at_ns && boundary <= now;
+    let mut carried = watch.clone();
+    let mut notes = Vec::new();
+    for action in &actions.known {
+        if !inside(action.share.boundary_ns) {
+            continue;
+        }
+        let factor = action.share.factor;
+        let held = carried
+            .actions
+            .iter()
+            .position(|kept| kept.id == action.identity);
+        let step = match held {
+            Some(index) => {
+                let kept = &carried.actions[index];
+                let Ok(old) = stock_position::QtyFactor::new(kept.num, kept.den) else {
+                    return WatchCarry::Ended(format!(
+                        "the carried factor of {} cannot be read",
+                        action.identity
+                    ));
+                };
+                if old == factor || kept.revision >= action.revision {
+                    continue;
+                }
+                match factor.over(old) {
+                    Ok(step) => step,
+                    Err(error) => {
+                        return WatchCarry::Ended(format!(
+                            "the correction of {} cannot be stepped: {error}",
+                            action.identity
+                        ));
+                    }
+                }
+            }
+            None => factor,
+        };
+        let opt = |price: Price| {
+            step.price(price, stock_domain::numeric::RoundMode::Nearest)
+                .ok()
+        };
+        let Some(mut moved) = carried.rebased(&opt) else {
+            return WatchCarry::Ended(format!(
+                "{} (ex {}, {}:{}) cannot price the watch on its basis",
+                action.identity,
+                action.ex_date,
+                factor.num(),
+                factor.den()
+            ));
+        };
+        notes.push(format!(
+            "{} ex {} ({}:{}): exit {} -> {}",
+            action.identity,
+            action.ex_date,
+            factor.num(),
+            factor.den(),
+            carried.exit_price.raw(),
+            moved.exit_price.raw()
+        ));
+        let entry = WatchAction {
+            id: action.identity.clone(),
+            revision: action.revision,
+            num: factor.num(),
+            den: factor.den(),
+        };
+        match held {
+            Some(index) => moved.actions[index] = entry,
+            None => moved.actions.push(entry),
+        }
+        moved.basis_from_ns = Some(
+            moved
+                .basis_from_ns
+                .map_or(action.share.boundary_ns, |from| {
+                    from.max(action.share.boundary_ns)
+                }),
+        );
+        carried = moved;
+    }
+    if let Some(pending) = actions
+        .unresolved
+        .iter()
+        .find(|pending| inside(pending.boundary_ns))
+    {
+        return WatchCarry::Ended(format!(
+            "{} ({}) states no factor ({}): the watch's prices cannot be carried",
+            pending.identity, pending.date, pending.status
+        ));
+    }
+    if notes.is_empty() {
+        WatchCarry::Same
+    } else {
+        WatchCarry::Moved(Box::new(carried), notes)
+    }
+}
+
+/// Whether `watch` has not passed its last session at `now` in `market` (its support aside).
+pub(super) fn watch_open_on(
+    watch: &RebuyWatch,
+    market: stock_domain::market::MarketId,
+    now: i64,
+) -> bool {
+    day_of(local_datetime(now, market_tz(market)).date_naive()) <= watch.until_day
+}
+
+/// A closed lot's rebuy watch across the capital actions known at `now` ([`carry_watch`]):
+/// moved and recorded (`PM_REBUY_WATCH_REBASED`), or ended and recorded
+/// (`PM_REBUY_WATCH_ENDED`) — normal rules then.
+pub(super) fn rebuy_across_actions(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    actions: &crate::execution::share_actions::ShareActions,
+    now: i64,
+) {
+    let Some(watch) = lot.memory.rebuy.clone() else {
+        return;
+    };
+    match carry_watch(&watch, actions, now) {
+        WatchCarry::Same => {}
+        WatchCarry::Moved(moved, notes) => {
+            lot.memory.rebuy = Some(*moved);
+            record(
+                work,
+                lot,
+                ProfileMark::RebuyWatchRebased,
+                format!("the rebuy watch carried across {}", notes.join("; ")),
+            );
+        }
+        WatchCarry::Ended(why) => {
+            lot.memory.rebuy = None;
+            record(
+                work,
+                lot,
+                ProfileMark::RebuyWatchEnded,
+                format!("the rebuy watch ends: {why}"),
+            );
+        }
+    }
 }
 
 impl RebuyWatch {
@@ -699,12 +902,12 @@ fn prior_d1_close(lot: &ManagedLot, bars: &BarStore, scale: u8, now: i64) -> Opt
 }
 
 /// The day profile's surge (module doc), judged on the completed trigger bar's `close` with the
-/// D1 ATR14 `atr`: once a lot.
+/// D1 ATR14 of the lot's own basis ([`basis_d1_atr`]): once a lot.
 pub(super) fn observe_surge(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
     bars: &BarStore,
-    (close, atr, bar_start_ns): (Price, Option<Price>, i64),
+    (close, bar_start_ns): (Price, i64),
     now: i64,
 ) {
     if lot_profile(lot) != Some(TradeProfile::Day) || lot.memory.day_surge.is_some() {
@@ -720,6 +923,7 @@ pub(super) fn observe_surge(
     {
         return;
     }
+    let atr = basis_d1_atr(lot, bars, close.scale(), now);
     let (Some(atr), Some(prior)) = (atr, prior_d1_close(lot, bars, close.scale(), now)) else {
         return;
     };
@@ -734,6 +938,7 @@ pub(super) fn observe_surge(
         base: Some(base),
         atr,
         part_taken: false,
+        basis_lost: false,
     });
     record(
         work,
@@ -749,6 +954,21 @@ pub(super) fn observe_surge(
             atr.raw()
         ),
     );
+}
+
+/// The D1 ATR14 of `lot` on its own basis (G2 safety audit 2 LOW ③): the completed D1 bars the lot
+/// may read less every bar that ended before its latest capital action ([`lot_lane`]) — the surge's
+/// threshold never mixes the old basis's ranges with the new; `None` under fifteen such bars.
+fn basis_d1_atr(lot: &ManagedLot, bars: &BarStore, scale: u8, now: i64) -> Option<Price> {
+    let daily: Vec<Bar> = lot_lane(lot, bars, Timeframe::D1, scale, now)
+        .into_iter()
+        .map(|(bar, _)| bar)
+        .collect();
+    stock_data::indicators::wilder_atr(&daily, CLIMAX_ATR_PERIOD)
+        .ok()
+        .flatten()
+        .and_then(|atr| atr.to_price_delta(RoundMode::Nearest).ok())
+        .filter(|atr| atr.raw() > 0)
 }
 
 /// The ATR14 periods the climax reads on the M15 lane (the D1 ATR's period).
@@ -809,6 +1029,8 @@ pub(super) fn observe_climax(
                 },
             ),
         },
+        // G2 safety audit 2 LOW ④: a share basis not known compares nothing — no climax judged.
+        Err(cause) if tod_basis_unknown(&cause) => return,
         Err(cause) => (
             volume_confirm(bar.volume(), &volumes).baseline(),
             "VOLUME",
@@ -915,8 +1137,28 @@ fn confirmation(
             BandConfirm::Unknown(cause) => (volume(), Some(format!("{why},{cause}"))),
             tod => (tod, Some(why)),
         },
+        // G2 safety audit 2 LOW ④: the session's share basis not known (no share-action ledger
+        // read, one unreadable, an action of no factor inside the baseline) — the volume is
+        // compared with nothing, not with the bar mean: no verdict, the cause recorded.
+        // (`observe_band` names the cause after the CVD's).
+        Err(cause) if tod_basis_unknown(&cause) => (BandConfirm::Unknown(cause), Some(why)),
         Err(cause) => (volume(), Some(format!("{why},{cause}"))),
     }
+}
+
+/// The time-of-day causes of a share basis not known (G2 safety audit 2 LOW ④): the comparison
+/// is not made at all (no bar-mean stand-in).
+const TOD_BASIS_CAUSES: [&str; 3] = [
+    "RVOL_TOD_SHARE_BASIS_UNKNOWN",
+    "RVOL_TOD_SHARE_ACTIONS_UNREADABLE",
+    "RVOL_TOD_SPLIT_UNRESOLVED",
+];
+
+/// Whether `cause` ([`tod_expected`]'s) is a share basis not known.
+fn tod_basis_unknown(cause: &str) -> bool {
+    cause
+        .strip_prefix("TOD_BASELINE:")
+        .is_some_and(|code| TOD_BASIS_CAUSES.contains(&code))
 }
 
 /// The past sessions' volumes over the span `[start, end)` of today's session (G2 strategy audit
@@ -1505,6 +1747,8 @@ fn arm_rebuy(
         band_lo,
         band_hi,
         armed_at_ns: now,
+        actions: Vec::new(),
+        basis_from_ns: None,
     });
     record(
         work,
@@ -1583,6 +1827,8 @@ pub(super) fn rebuy_gate(
         let closes: Vec<Price> = lot_lane(lot, bars, Timeframe::D1, floor.scale(), now)
             .into_iter()
             .filter(|(_, end)| day_of(local_datetime(*end, tz).date_naive()) > watch.exit_day)
+            // G2 safety audit 2 MED residual: one basis — no close from before a carried action.
+            .filter(|(_, end)| watch.basis_from_ns.is_none_or(|from| *end > from))
             .map(|(bar, _)| bar.close())
             .collect();
         if rebuy_support_broken(&closes, floor) {
@@ -1603,6 +1849,138 @@ mod tests {
 
     fn p(raw: i64) -> Price {
         Price::new(raw, 0).expect("price")
+    }
+
+    /// A watch left at 100 (armed at 1,000 ns) on 10,800 with its support 9,600–9,900, floor 9,500.
+    fn watch() -> RebuyWatch {
+        RebuyWatch {
+            exit_price: p(10_800),
+            exit_day: 20_261_016,
+            until_day: 20_261_023,
+            support_lo: Some(p(9_600)),
+            support_hi: Some(p(9_900)),
+            support_source: Some("SUPPORT_BAND".to_owned()),
+            floor: Some(p(9_500)),
+            grade: "A".to_owned(),
+            band_lo: p(11_000),
+            band_hi: p(11_200),
+            armed_at_ns: 1_000,
+            actions: Vec::new(),
+            basis_from_ns: None,
+        }
+    }
+
+    fn known(
+        id: &str,
+        revision: u32,
+        boundary: i64,
+        num: i64,
+        den: i64,
+    ) -> crate::execution::share_actions::KnownAction {
+        crate::execution::share_actions::KnownAction {
+            identity: id.to_owned(),
+            revision,
+            rows: Vec::new(),
+            ex_date: "2026-10-19".to_owned(),
+            share: stock_execution::corporate::ShareAction {
+                boundary_ns: boundary,
+                factor: stock_position::QtyFactor::new(num, den).expect("factor"),
+            },
+            prior: None,
+        }
+    }
+
+    /// G2 safety audit 2 LOW ④: a share basis not known (no ledger read, one unreadable, an action
+    /// of no factor inside the baseline) is no volume comparison; a short baseline or profiles not
+    /// handed fall back to the bar mean (the cause recorded).
+    #[test]
+    fn a_share_basis_not_known_compares_no_volume() {
+        for code in TOD_BASIS_CAUSES {
+            assert!(tod_basis_unknown(&format!("TOD_BASELINE:{code}")), "{code}");
+        }
+        assert!(!tod_basis_unknown("TOD_BASELINE:RVOL_TOD_BASELINE_SHORT"));
+        assert!(!tod_basis_unknown("TOD_BASELINE:TOD_PROFILES_NOT_SET"));
+        assert!(!tod_basis_unknown("TOD_NOT_HANDED"));
+    }
+
+    /// G2 safety audit 2 MED residual (lead 10-18): a closed lot's rebuy watch is carried across a
+    /// capital action inside it — a 1:2 split halves every price (an entry at 5,400 is no longer
+    /// "under" a stale 10,800), a 5:1 consolidation multiplies them by five (an entry at 50,000 is
+    /// not held to the old exit), the support's closes count from the action's boundary; carried
+    /// once (a second reading changes nothing), a correction by new / old; an action before the
+    /// watch or after `now` is not its; one of no stated factor ends the watch.
+    #[test]
+    fn a_closed_lots_rebuy_watch_is_carried_across_a_split_and_a_consolidation() {
+        use crate::execution::share_actions::{ShareActions, UnresolvedAction};
+        let split = ShareActions {
+            known: vec![known("A:2026-10-19:SHARE", 1, 5_000, 2, 1)],
+            unresolved: Vec::new(),
+        };
+        let WatchCarry::Moved(halved, notes) = carry_watch(&watch(), &split, 9_000) else {
+            panic!("carried");
+        };
+        assert_eq!(
+            (
+                halved.exit_price,
+                halved.support_lo,
+                halved.floor,
+                halved.band_hi
+            ),
+            (p(5_400), Some(p(4_800)), Some(p(4_750)), p(5_600))
+        );
+        assert_eq!(halved.basis_from_ns, Some(5_000));
+        assert_eq!(halved.actions.len(), 1);
+        assert!(notes[0].contains("exit 10800 -> 5400"), "{notes:?}");
+        assert_eq!(
+            carry_watch(&halved, &split, 9_500),
+            WatchCarry::Same,
+            "once"
+        );
+        // Not inside the watch: before it was left, after now.
+        assert_eq!(carry_watch(&watch(), &split, 4_999), WatchCarry::Same);
+        let before = ShareActions {
+            known: vec![known("B:2026-10-01:SHARE", 1, 900, 2, 1)],
+            unresolved: Vec::new(),
+        };
+        assert_eq!(carry_watch(&watch(), &before, 9_000), WatchCarry::Same);
+
+        let merge = ShareActions {
+            known: vec![known("C:2026-10-19:SHARE", 1, 5_000, 1, 5)],
+            unresolved: Vec::new(),
+        };
+        let WatchCarry::Moved(five, _) = carry_watch(&watch(), &merge, 9_000) else {
+            panic!("carried");
+        };
+        assert_eq!((five.exit_price, five.floor), (p(54_000), Some(p(47_500))));
+
+        // A correction of the split to 1:4: the carried watch steps by 4/2.
+        let corrected = ShareActions {
+            known: vec![known("A:2026-10-19:SHARE", 2, 5_000, 4, 1)],
+            unresolved: Vec::new(),
+        };
+        let WatchCarry::Moved(quarter, _) = carry_watch(&halved, &corrected, 9_600) else {
+            panic!("corrected");
+        };
+        assert_eq!(quarter.exit_price, p(2_700));
+        assert_eq!(
+            (quarter.actions[0].revision, quarter.actions[0].num),
+            (2, 4)
+        );
+
+        let unknown = ShareActions {
+            known: Vec::new(),
+            unresolved: vec![UnresolvedAction {
+                identity: "D:2026-10-19:SHARE".to_owned(),
+                date: "2026-10-19".to_owned(),
+                boundary_ns: 5_000,
+                status: "FACTOR_MISSING: no ratio".to_owned(),
+                rows: Vec::new(),
+            }],
+        };
+        let WatchCarry::Ended(why) = carry_watch(&watch(), &unknown, 9_000) else {
+            panic!("ended");
+        };
+        assert!(why.contains("states no factor"), "{why}");
     }
 
     /// G2 safety audit 2 MED 2: a capital action moves every price the profile memories hold —
@@ -1647,7 +2025,8 @@ mod tests {
             prior_close: p(10_000),
             base: Some(p(10_000)),
             atr: p(400),
-            part_taken: false,
+            part_taken: true,
+            basis_lost: false,
         };
         let rebuy = RebuyWatch {
             exit_price: p(10_800),
@@ -1661,6 +2040,8 @@ mod tests {
             band_lo: p(11_000),
             band_hi: p(11_200),
             armed_at_ns: 7,
+            actions: Vec::new(),
+            basis_from_ns: None,
         };
         let split = |price: Price| Price::new(price.raw() / 2, price.scale()).ok();
         let merge = |price: Price| Price::new(price.raw() * 5, price.scale()).ok();
@@ -1696,5 +2077,18 @@ mod tests {
         assert_eq!(band.rebased(&refuse), None);
         assert_eq!(surge.rebased(&refuse), None);
         assert_eq!(rebuy.rebased(&refuse), None);
+        // G2 safety audit 2 LOW ②: what a basis cannot carry keeps its once-a-lot marks.
+        let kept = BandMemory {
+            half_taken: true,
+            reject_due: true,
+            ..band.clone()
+        }
+        .latches_only();
+        assert!(kept.half_taken && kept.reject_due, "{kept:?}");
+        assert!(
+            kept.watch.is_none() && kept.passed.is_empty() && kept.breakout_floor.is_none(),
+            "{kept:?}"
+        );
+        assert_eq!(kept.last_judged_end_ns, Some(9));
     }
 }

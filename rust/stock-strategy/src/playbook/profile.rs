@@ -217,11 +217,17 @@ pub enum ProfileMark {
     /// A lot set ungraded ("미정", managed swing) decided at its first grade — once; promotion only
     /// after it (G2 strategy audit M7, `PM_PROFILE_DECIDED`).
     Decided,
+    /// A closed lot's rebuy watch carried across a capital action — its prices on the new basis
+    /// (G2 safety audit 2 MED residual, `PM_REBUY_WATCH_REBASED`).
+    RebuyWatchRebased,
+    /// A rebuy watch ended before its last session because a capital action could not be carried
+    /// into it (`PM_REBUY_WATCH_ENDED`).
+    RebuyWatchEnded,
 }
 
 impl ProfileMark {
     /// Every record.
-    pub const ALL: [ProfileMark; 14] = [
+    pub const ALL: [ProfileMark; 16] = [
         ProfileMark::Set,
         ProfileMark::Promoted,
         ProfileMark::BandTouched,
@@ -236,6 +242,8 @@ impl ProfileMark {
         ProfileMark::HalfByGuard,
         ProfileMark::DayClimax,
         ProfileMark::Decided,
+        ProfileMark::RebuyWatchRebased,
+        ProfileMark::RebuyWatchEnded,
     ];
 
     /// The reason registry's code (owner `pm`).
@@ -256,6 +264,8 @@ impl ProfileMark {
             ProfileMark::HalfByGuard => "PM_BAND_HALF_BY_GUARD",
             ProfileMark::DayClimax => "PM_DAY_CLIMAX",
             ProfileMark::Decided => "PM_PROFILE_DECIDED",
+            ProfileMark::RebuyWatchRebased => "PM_REBUY_WATCH_REBASED",
+            ProfileMark::RebuyWatchEnded => "PM_REBUY_WATCH_ENDED",
         }
     }
 

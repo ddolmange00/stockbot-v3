@@ -496,6 +496,8 @@ fn rollback_takes_the_profile_units_state_out_to_the_build_before() {
     flat["day_surge"] = json!({
         "at_ns": 300, "close": price(11_000), "prior_close": price(10_000), "atr": price(400)
     });
+    // G2 safety audit 2 LOW ⑤: the raise guard's episode mark goes too.
+    flat["unjudged"] = json!({ "RAISE:AT_OR_OVER_PRICE": 300 });
     // G2 strategy audit L2: a day lot's intraday climax latch goes with the unit's state too.
     flat["day_climax"] = json!({
         "bar_end_ns": 800, "low": price(10_700), "atr": price(60), "volume": 9_000,
@@ -536,12 +538,21 @@ fn rollback_takes_the_profile_units_state_out_to_the_build_before() {
     );
 
     let mut lined = old.clone();
-    lined["tp"] = json!({ "state": "Lined", "tp1": price(11_000), "tp2": price(12_000) });
+    // LOW ⑥: with its line sale's retry latch.
+    lined["tp"] = json!({
+        "state": "Lined", "tp1": price(11_000), "tp2": price(12_000), "line_sale": true
+    });
     let lined = stored_by_the_profile_build(&lined, &old);
     assert_eq!(lined["judge"]["machines"]["pm.tp1"]["state"], "Lined");
     let waived = rollback_sidecar(&lined).expect("rolls back");
     let document = waived.document.expect("a document");
     assert_eq!(document["judge"]["machines"]["pm.tp1"]["state"], "Waived");
+    assert!(
+        document["judge"]["machines"]["pm.tp1"]["frozen"]["tp"]
+            .get("line_sale")
+            .is_none(),
+        "{document}"
+    );
     serde_json::from_value::<ManageMemory>(document).expect("reads back");
 
     assert_eq!(
