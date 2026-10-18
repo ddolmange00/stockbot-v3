@@ -3867,7 +3867,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     earn_growth: '실적 성장(영업이익 전년 대비)',
     earn_surprise: '실적 서프라이즈',
     catalyst_filing: '호재 공시(최근 5세션)',
-    news_surge: '뉴스 급증',
+    news_tone: '뉴스 어조 — 최근 3일 호재·악재가 평소보다 많은 정도',
     theme_lead: '주도 테마 편입',
     smart_money_ud_ratio: '큰손 흐름 · 상승일 ÷ 하락일 거래량',
     smart_money_net_buy: '큰손 흐름 · 외국인 · 기관 순매수(미장 13F 보유 변화)',

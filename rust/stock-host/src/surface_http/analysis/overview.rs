@@ -2306,7 +2306,10 @@ pub fn body_joined(
             let mut d = doc.block("disclosures", "disclosures");
             let mut n = doc.block("news", "news");
             if let Some(why) = view_why {
-                n["blank_reason"] = json!(why);
+                // The block's own cause first (no deep analysis yet — 'request it'), else the view's.
+                if n["blank_reason"].is_null() {
+                    n["blank_reason"] = json!(why);
+                }
             } else if extras.news_view.is_some() && n["note"].is_null() {
                 n["note"] = json!(
                     "제목은 볼 때 최근 21일 수집분에서 읽음 — 분석에는 기사를 남기지 않음(네이버 약관), 호재 · 악재 수는 위 판정 줄"

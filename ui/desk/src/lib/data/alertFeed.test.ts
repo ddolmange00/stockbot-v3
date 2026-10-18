@@ -45,8 +45,8 @@ describe('ui.alert_feed.v1 가드', () => {
     for (const kind of ['TP1_HALF_STOP_SET', 'ADVERSE_FILING', 'EARNINGS_D1', 'CANDIDATE_ARMED', 'CANDIDATE_DROPPED', 'FILING'] as const) {
       expect(d.groups.some((g) => g.kind === kind), kind).toBe(true);
     }
-    // 관측 기록 없음 · 매수 1호가를 모르는 보유(손절선 근처 상태 그대로) — 원인 줄로.
-    expect(sourceLines([d]).map((s) => s.name)).toEqual(['runner_observations', 'sell_slots']);
+    // 관측 기록 없음 · 매수 1호가를 모르는 보유(손절선 근처 상태 그대로) · 뉴스 수집이 없는 후보 000660(이름 줄) — 원인 줄로.
+    expect(sourceLines([d]).map((s) => s.name)).toEqual(['runner_observations', 'sell_slots', 'company_news']);
   });
 
   it('C11 — 꺼 둔 ④ 묶음은 빠지지 않고 표시 · 집계된다, ①② 는 꺼지지 않는다', () => {
