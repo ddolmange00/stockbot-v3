@@ -876,6 +876,216 @@ impl RunnerConfluenceDoc {
     }
 }
 
+// ── the watch and candidate lists (generation 28, `plan/impl/FLOW-1018.md` §1-3) ───
+
+/// Document schema of a `runner_candidate_lists` row (generation 28, FLOW-1018 §1-3).
+pub const RUNNER_CANDIDATE_LISTS_SCHEMA: &str = "runner_candidate_lists.v1";
+/// Document schema of a `runner_candidate_list_events` row (generation 28).
+pub const RUNNER_CANDIDATE_LIST_EVENT_SCHEMA: &str = "runner_candidate_list_event.v1";
+
+/// One candidate on the runner's watch or candidate list (FLOW-1018 §1-3): derived from the scan's
+/// registry and the entry machine — never a judgement of its own — with its scores. Each score is
+/// its value (ppm) or, when it has none, the reason (`*_blank_reason`, never both, never neither).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerCandidateListDoc {
+    /// [`RUNNER_CANDIDATE_LISTS_SCHEMA`].
+    pub schema: String,
+    /// The candidate.
+    pub candidate_id: String,
+    /// Its instrument.
+    pub instrument_id: String,
+    /// `KR` or `US`.
+    pub market: String,
+    /// The package that found it.
+    pub strategy_id: String,
+    /// `WATCH` or `CANDIDATE`.
+    pub list: String,
+    /// Its entry machine's state: `WATCH` · `ARMED` (a watch row's only from an earlier session) ·
+    /// `TRIGGERED` · `ORDER_PENDING`.
+    pub entry_state: String,
+    /// `PREVIEW` (scored on what is known without a trigger) or `TRIGGER` (its trigger's card).
+    pub score_basis: String,
+    /// The §1-1 screen: `PASS` or `UNJUDGED` (a FAIL never lists).
+    pub first_filter: String,
+    /// Why the screen is unjudged; `None` on `PASS`.
+    pub first_filter_reason: Option<String>,
+    /// Its scenario `(id, revision)`.
+    pub scenario_id: String,
+    /// See [`RunnerCandidateListDoc::scenario_id`].
+    pub scenario_revision: u32,
+    /// The playbook its card is scored on; `None` without a card.
+    pub playbook: Option<String>,
+    /// Its card's grade (`A`–`D`); `None` without a card.
+    pub grade: Option<String>,
+    /// The combined score `C`, ppm.
+    pub c_ppm: Option<u32>,
+    /// Why `C` is blank.
+    pub c_blank_reason: Option<String>,
+    /// The playbook score `P`, ppm.
+    pub p_ppm: Option<u32>,
+    /// Why `P` is blank.
+    pub p_blank_reason: Option<String>,
+    /// The story score `S`, ppm.
+    pub s_ppm: Option<u32>,
+    /// Why `S` is blank.
+    pub s_blank_reason: Option<String>,
+    /// The story's coverage, ppm.
+    pub coverage_s_ppm: Option<u32>,
+    /// Why the coverage is blank.
+    pub coverage_s_blank_reason: Option<String>,
+    /// The story's context (`BREAKOUT` …); `None` without a story card.
+    pub story_context: Option<String>,
+    /// The distance to the arm line in D1 ATRs, ppm.
+    pub arm_distance_atr_ppm: Option<i64>,
+    /// Why the arm distance is blank.
+    pub arm_distance_atr_blank_reason: Option<String>,
+    /// Since when it is on this list.
+    pub since_ns: i64,
+    /// When the runner published it.
+    pub published_at_ns: i64,
+}
+
+/// One value or its reason: exactly one is stated.
+fn one_of<T>(value: Option<&T>, reason: Option<&String>) -> bool {
+    match (value, reason) {
+        (Some(_), None) => true,
+        (None, Some(reason)) => !reason.is_empty(),
+        _ => false,
+    }
+}
+
+impl RunnerCandidateListDoc {
+    /// The document's own consistency, as the table's CHECKs read it, and each score stated or
+    /// its blank reason.
+    ///
+    /// # Errors
+    ///
+    /// The first rule the document breaks.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.schema != RUNNER_CANDIDATE_LISTS_SCHEMA {
+            return Err("runner_candidate_lists: a runner_candidate_lists.v1 document");
+        }
+        if self.candidate_id.is_empty()
+            || self.instrument_id.is_empty()
+            || self.strategy_id.is_empty()
+            || self.scenario_id.is_empty()
+            || !matches!(self.market.as_str(), "KR" | "US")
+        {
+            return Err(
+                "runner_candidate_lists: a candidate, its instrument, package and scenario, KR or US",
+            );
+        }
+        let watch = match self.list.as_str() {
+            "WATCH" => true,
+            "CANDIDATE" => false,
+            _ => return Err("runner_candidate_lists: the list is WATCH or CANDIDATE"),
+        };
+        if !matches!(
+            self.entry_state.as_str(),
+            "WATCH" | "ARMED" | "TRIGGERED" | "ORDER_PENDING"
+        ) || !matches!(self.score_basis.as_str(), "PREVIEW" | "TRIGGER")
+        {
+            return Err("runner_candidate_lists: an entry state and a score basis of the table");
+        }
+        if watch
+            && (!matches!(self.entry_state.as_str(), "WATCH" | "ARMED")
+                || self.score_basis != "PREVIEW")
+        {
+            return Err(
+                "runner_candidate_lists: a watch row's entry is WATCH or ARMED, scored PREVIEW",
+            );
+        }
+        match (self.first_filter.as_str(), &self.first_filter_reason) {
+            ("PASS", None) => {}
+            ("UNJUDGED", Some(reason)) if !reason.is_empty() => {}
+            _ => return Err("runner_candidate_lists: PASS, or UNJUDGED with why"),
+        }
+        if !(one_of(self.c_ppm.as_ref(), self.c_blank_reason.as_ref())
+            && one_of(self.p_ppm.as_ref(), self.p_blank_reason.as_ref())
+            && one_of(self.s_ppm.as_ref(), self.s_blank_reason.as_ref())
+            && one_of(
+                self.coverage_s_ppm.as_ref(),
+                self.coverage_s_blank_reason.as_ref(),
+            )
+            && one_of(
+                self.arm_distance_atr_ppm.as_ref(),
+                self.arm_distance_atr_blank_reason.as_ref(),
+            ))
+        {
+            return Err("runner_candidate_lists: every score stated, or its blank reason");
+        }
+        if self.since_ns < 0 || self.published_at_ns < self.since_ns {
+            return Err("runner_candidate_lists: 0 <= since <= published");
+        }
+        Ok(())
+    }
+}
+
+/// One move on or off the runner's lists (FLOW-1018 §1-3 "전이 기록"): its kind, the lists it
+/// left and joined (`NONE` = on neither) and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerCandidateListEventDoc {
+    /// [`RUNNER_CANDIDATE_LIST_EVENT_SCHEMA`].
+    pub schema: String,
+    /// The candidate.
+    pub candidate_id: String,
+    /// When the publication saw the move.
+    pub at_ns: i64,
+    /// `WATCH_ADDED` · `PROMOTED` · `DEMOTED` · `DROPPED`.
+    pub kind: String,
+    /// Its instrument.
+    pub instrument_id: String,
+    /// `KR` or `US`.
+    pub market: String,
+    /// The list it left: `NONE` · `WATCH` · `CANDIDATE`.
+    pub from_list: String,
+    /// The list it joined: `NONE` · `WATCH` · `CANDIDATE`.
+    pub to_list: String,
+    /// Why: the entry state reached, `ENTRY_BACK_TO_WATCH`, `SESSION_PASSED`, the candidate's
+    /// terminal reason, `LOT_OPENED`, `FIRST_FILTER_FAILED`, `CANDIDATE_GONE`.
+    pub reason: String,
+}
+
+impl RunnerCandidateListEventDoc {
+    /// The move the table admits for the kind, and a reason.
+    ///
+    /// # Errors
+    ///
+    /// The first rule the document breaks.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.schema != RUNNER_CANDIDATE_LIST_EVENT_SCHEMA {
+            return Err("runner_candidate_list_events: a runner_candidate_list_event.v1 document");
+        }
+        if self.candidate_id.is_empty()
+            || self.instrument_id.is_empty()
+            || self.reason.is_empty()
+            || self.at_ns < 0
+            || !matches!(self.market.as_str(), "KR" | "US")
+        {
+            return Err(
+                "runner_candidate_list_events: a candidate, its instrument, KR or US, a reason, an instant",
+            );
+        }
+        let legal = match self.kind.as_str() {
+            "WATCH_ADDED" => self.from_list == "NONE" && self.to_list == "WATCH",
+            "PROMOTED" => {
+                matches!(self.from_list.as_str(), "NONE" | "WATCH") && self.to_list == "CANDIDATE"
+            }
+            "DEMOTED" => self.from_list == "CANDIDATE" && self.to_list == "WATCH",
+            "DROPPED" => {
+                matches!(self.from_list.as_str(), "WATCH" | "CANDIDATE") && self.to_list == "NONE"
+            }
+            _ => false,
+        };
+        if !legal {
+            return Err("runner_candidate_list_events: a move the kind admits");
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod confluence_tests {
     use super::*;

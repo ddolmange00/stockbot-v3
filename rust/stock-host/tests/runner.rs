@@ -1608,7 +1608,7 @@ fn one_session_runs_from_discovery_to_the_sealed_run() {
 /// `counterfactual_arm`) and the writer lease, as sorted text: the decision
 /// side's whole durable state.
 fn decision_state(rig: &Rig, file: &str) -> Vec<String> {
-    const DISPLAY: [&str; 10] = [
+    const DISPLAY: [&str; 12] = [
         "runtime_mark",
         "runtime_valuation",
         "runtime_heartbeat",
@@ -1619,6 +1619,8 @@ fn decision_state(rig: &Rig, file: &str) -> Vec<String> {
         "runner_sector_member",
         "runner_structure_zone",
         "runner_session_floor",
+        "runner_candidate_lists",
+        "runner_candidate_list_events",
     ];
     let db = rig.db(file);
     let tables: Vec<String> = {
@@ -2221,7 +2223,11 @@ fn the_candidate_tags_change_no_decision() {
 /// decision tables of both state files identical, while on, the market's
 /// sector cross-section, the instruments' zones and the session's X-1 floor
 /// are published — each document as its owner validates it — and off nothing
-/// is.
+/// is. So are the watch and candidate lists (FLOW-1018 §1-3, generation 28):
+/// at the session's end every ready candidate whose lot is not open is on one
+/// — a `WATCH` entry on the watch list, a triggered one on the candidate list —
+/// and each published row validates, scored `PREVIEW` and `UNJUDGED` with the
+/// reasons, where its latest move put it and since that move.
 #[test]
 fn the_runner_facts_change_no_decision() {
     let lake = lake_with_later_sessions();
@@ -2239,21 +2245,104 @@ fn the_runner_facts_change_no_decision() {
         let floors = rig.strings(
             "SELECT floor_json FROM runner_session_floor ORDER BY market, session, instrument_id",
         );
+        let lists = (
+            rig.strings("SELECT list_json FROM runner_candidate_lists ORDER BY candidate_id"),
+            rig.strings(
+                "SELECT event_json FROM runner_candidate_list_events \
+                 ORDER BY at_ns, candidate_id, kind",
+            ),
+            rig.count(
+                "SELECT count(*) FROM candidate_record WHERE state = 'SCENARIO_READY' \
+                 AND entry_state IN ('WATCH', 'ARMED', 'TRIGGERED', 'ORDER_PENDING')",
+            ),
+            rig.runner
+                .as_mut()
+                .expect("runner")
+                .candidate_lists(day(15, 41, 0)),
+            rig.runtime
+                .as_mut()
+                .expect("runtime")
+                .published_candidate_lists()
+                .expect("the published rows read back"),
+        );
         let state = (
             decision_state(&rig, "runtime.sqlite"),
             decision_state(&rig, "execution.sqlite"),
         );
-        (state, sections, members, zones, floors)
+        (state, sections, members, zones, floors, lists)
     };
-    let (with_facts, sections, members, zones, floors) = run(true);
-    let (without_facts, sections_off, members_off, zones_off, floors_off) = run(false);
+    let (with_facts, sections, members, zones, floors, lists) = run(true);
+    let (without_facts, sections_off, members_off, zones_off, floors_off, lists_off) = run(false);
     assert!(
         sections_off.is_empty()
             && members_off == 0
             && zones_off.is_empty()
-            && floors_off.is_empty(),
+            && floors_off.is_empty()
+            && lists_off.0.is_empty()
+            && lists_off.1.is_empty(),
         "off writes nothing"
     );
+    {
+        use stock_host::composition::candidate_lists::List;
+        use stock_strategy::runner_facts::{RunnerCandidateListDoc, RunnerCandidateListEventDoc};
+        let (rows, moves, ready, pass, read_back) = &lists;
+        assert_eq!(
+            pass.members.len() as i64,
+            *ready,
+            "every ready candidate whose lot is not open is listed: {pass:?}"
+        );
+        for member in &pass.members {
+            match member.entry_state {
+                "WATCH" => assert_eq!(member.list, List::Watch, "{member:?}"),
+                "TRIGGERED" | "ORDER_PENDING" => {
+                    assert_eq!(member.list, List::Candidate, "{member:?}");
+                }
+                "ARMED" => {}
+                other => panic!("an entry {other} is listed: {member:?}"),
+            }
+        }
+        let moves: Vec<RunnerCandidateListEventDoc> = moves
+            .iter()
+            .map(|text| serde_json::from_str(text).expect("a runner_candidate_list_event.v1"))
+            .collect();
+        for event in &moves {
+            event.validate().expect("the move validates");
+        }
+        let docs: Vec<RunnerCandidateListDoc> = rows
+            .iter()
+            .map(|text| serde_json::from_str(text).expect("a runner_candidate_lists.v1 document"))
+            .collect();
+        assert_eq!(
+            read_back, &docs,
+            "a restarted display pass reads the rows back"
+        );
+        for doc in docs {
+            doc.validate().expect("the row validates");
+            assert_eq!(
+                (doc.score_basis.as_str(), doc.first_filter.as_str()),
+                ("PREVIEW", "UNJUDGED"),
+                "{doc:?}"
+            );
+            assert_eq!(
+                doc.first_filter_reason.as_deref(),
+                Some("SCREEN_VERDICT_NOT_PRODUCED")
+            );
+            assert_eq!(
+                doc.arm_distance_atr_blank_reason.as_deref(),
+                Some("ARM_DISTANCE_NOT_STATED")
+            );
+            let last = moves
+                .iter()
+                .rev()
+                .find(|event| event.candidate_id == doc.candidate_id)
+                .expect("a listed row was put there by a move");
+            assert_eq!(
+                (last.to_list.as_str(), last.at_ns),
+                (doc.list.as_str(), doc.since_ns),
+                "{doc:?}"
+            );
+        }
+    }
     // The session's KR floor, as its inputs were set: this world's lake holds
     // no cohort to place it, so the runner says why.
     assert!(!floors.is_empty(), "on, the session floor is published");

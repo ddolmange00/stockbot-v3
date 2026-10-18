@@ -222,6 +222,16 @@ fn story_feature(field: &str) -> String {
     format!("{SET_STORY}__{field}")
 }
 
+/// Where a story run starts ([`LakeInputs::story_run`]).
+struct StoryAnchor<'a> {
+    /// The instrument's feature rows, by feature.
+    fields: &'a BTreeMap<String, Vec<Observation>>,
+    /// The run's `session` row.
+    anchor: Observation,
+    /// The session it states.
+    session: NaiveDate,
+}
+
 /// The `<component>_cause` row naming why a value field of a story run is `MISSING`
 /// (`stock_analysis::story_inputs` module doc: one cause row per component); `None` for the anchor
 /// rows and the cause rows themselves.
@@ -1542,29 +1552,11 @@ impl LakeInputs {
         ticker: &str,
         at_ns: i64,
     ) -> std::result::Result<stock_features::sources::StoryRun, (&'static str, String)> {
-        if self.features.is_none() {
-            return Err(("FEATURES_NO_LAKE", "no features lake named".to_owned()));
-        }
-        let Some(id) = self.master_id(market, ticker, at_ns) else {
-            return Err((
-                "SYMBOL_UNRESOLVED",
-                format!(
-                    "the {} symbol master does not resolve {ticker}",
-                    market.code()
-                ),
-            ));
-        };
-        let not_knowable = || {
-            (
-                "STORY_NOT_KNOWABLE",
-                format!("no story run of {ticker} knowable at {at_ns}"),
-            )
-        };
-        let fields = self
-            .markets
-            .get(market.code())
-            .and_then(|held| held.features.get(&id))
-            .ok_or_else(not_knowable)?;
+        let StoryAnchor {
+            fields,
+            anchor,
+            session,
+        } = self.story_anchor(market, ticker, at_ns)?;
         let knowable = |field: &str| -> Vec<Observation> {
             fields
                 .get(&story_feature(field))
@@ -1576,20 +1568,6 @@ impl LakeInputs {
                 })
                 .unwrap_or_default()
         };
-        let anchor = knowable(STORY_FIELDS[0])
-            .into_iter()
-            .max_by_key(|o| (o.ts_ns, o.knowable_ns))
-            .ok_or_else(not_knowable)?;
-        let session = anchor
-            .value
-            .filter(|v| v.fract() == 0.0)
-            .and_then(|v| NaiveDate::parse_from_str(&format!("{}", v as i64), "%Y%m%d").ok())
-            .ok_or_else(|| {
-                (
-                    "STORY_SESSION_UNREADABLE",
-                    format!("the story run's session {:?} is no YYYYMMDD", anchor.value),
-                )
-            })?;
         // The run's own rows: the same producer instant, admitted with it.
         let of_run = |field: &str| -> Option<Option<f64>> {
             knowable(field)
@@ -1615,6 +1593,72 @@ impl LakeInputs {
             })
             .collect();
         Ok(stock_features::sources::StoryRun { session, columns })
+    }
+
+    /// The session of `ticker`'s story run knowable at `at_ns` — [`LakeInputs::story_run`]'s,
+    /// read without gathering the run's rows (what a cache keyed on the run reads); `None` where
+    /// `story_run` has no run.
+    pub fn story_session(&self, market: MarketId, ticker: &str, at_ns: i64) -> Option<NaiveDate> {
+        self.story_anchor(market, ticker, at_ns)
+            .ok()
+            .map(|anchor| anchor.session)
+    }
+
+    /// Where `ticker`'s story run knowable at `at_ns` starts ([`LakeInputs::story_run`]): its
+    /// instrument's rows and its latest knowable `session` row with the session it states — or
+    /// why there is no run.
+    fn story_anchor(
+        &self,
+        market: MarketId,
+        ticker: &str,
+        at_ns: i64,
+    ) -> std::result::Result<StoryAnchor<'_>, (&'static str, String)> {
+        if self.features.is_none() {
+            return Err(("FEATURES_NO_LAKE", "no features lake named".to_owned()));
+        }
+        let Some(id) = self.master_id(market, ticker, at_ns) else {
+            return Err((
+                "SYMBOL_UNRESOLVED",
+                format!(
+                    "the {} symbol master does not resolve {ticker}",
+                    market.code()
+                ),
+            ));
+        };
+        let not_knowable = || {
+            (
+                "STORY_NOT_KNOWABLE",
+                format!("no story run of {ticker} knowable at {at_ns}"),
+            )
+        };
+        let fields = self
+            .markets
+            .get(market.code())
+            .and_then(|held| held.features.get(&id))
+            .ok_or_else(not_knowable)?;
+        let anchor = fields
+            .get(&story_feature(STORY_FIELDS[0]))
+            .into_iter()
+            .flatten()
+            .filter(|o| o.knowable_ns <= at_ns)
+            .max_by_key(|o| (o.ts_ns, o.knowable_ns))
+            .copied()
+            .ok_or_else(not_knowable)?;
+        let session = anchor
+            .value
+            .filter(|v| v.fract() == 0.0)
+            .and_then(|v| NaiveDate::parse_from_str(&format!("{}", v as i64), "%Y%m%d").ok())
+            .ok_or_else(|| {
+                (
+                    "STORY_SESSION_UNREADABLE",
+                    format!("the story run's session {:?} is no YYYYMMDD", anchor.value),
+                )
+            })?;
+        Ok(StoryAnchor {
+            fields,
+            anchor,
+            session,
+        })
     }
 
     /// The polled filings of `ticker` (KR) knowable at `at_ns`, each at its

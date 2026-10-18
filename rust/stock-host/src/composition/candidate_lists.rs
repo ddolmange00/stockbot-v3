@@ -1,0 +1,554 @@
+//! The runner's watch and candidate lists (`plan/impl/FLOW-1018.md` §1-3, T1.3b; `runtime.sqlite`
+//! generation 28, `stock_strategy::runner_facts::RunnerCandidateListDoc`): display facts derived
+//! mechanically from the scan's candidate registry and the entry machine — never a judgement of
+//! their own — published beside the decisions and never read back by them.
+//!
+//! * **Watch** — a candidate `SCENARIO_READY` whose entry is `WATCH`, or `ARMED` from an earlier
+//!   session (the entry machine disarms only on a later scan; the candidate list is the
+//!   session's — FLOW "오늘 목록은 하루치").
+//! * **Candidate** — its entry `TRIGGERED` or `ORDER_PENDING`, or `ARMED` in the session now in
+//!   progress (its last entry step at or after the session's open, before its close).
+//! * Off both — closed (its terminal reason), the lot opened (`LOT_OPENED`), not yet ready.
+//!
+//! [`place`] is that rule for one record. The runner gathers a [`ListsPass`]; the display pass
+//! keeps what it last published and makes the moves of [`publish_step`] — `WATCH_ADDED`,
+//! `PROMOTED` (the entry state reached), `DEMOTED` (`ENTRY_WATCH` or `SESSION_PASSED`), `DROPPED`
+//! (why it is off) — and each row's `since_ns`. A restarted display pass starts from the rows last
+//! published ([`shown_of`]): display continuity only.
+//!
+//! Scores are the candidate's preview card (`C_preview`, `plan::preview_card`: what is known
+//! without a trigger), cached by the runner; a row says `PREVIEW` — no trigger card is kept for a
+//! row to state. The §1-1 screen is not produced yet: every row is `UNJUDGED` and says so
+//! ([`SCREEN_NOT_PRODUCED`]); the arm distance is not stated by the entry kernel yet
+//! ([`ARM_DISTANCE_NOT_STATED`]).
+
+use std::collections::BTreeMap;
+
+use stock_domain::candidate::CandidateState;
+use stock_domain::entry::EntryState;
+use stock_strategy::lifecycle::CandidateRecord;
+use stock_strategy::playbook::score::ScoreCard;
+use stock_strategy::runner_facts::{
+    RUNNER_CANDIDATE_LIST_EVENT_SCHEMA, RUNNER_CANDIDATE_LISTS_SCHEMA, RunnerCandidateListDoc,
+    RunnerCandidateListEventDoc,
+};
+
+/// How often the display pass asks for the lists.
+pub const LISTS_INTERVAL_NS: i64 = 60 * 1_000_000_000;
+
+/// The §1-1 screen's verdict is not produced yet (T1.1): every row `UNJUDGED`, with this reason.
+pub const SCREEN_NOT_PRODUCED: &str = "SCREEN_VERDICT_NOT_PRODUCED";
+
+/// The entry kernel states no distance to the arm line yet.
+pub const ARM_DISTANCE_NOT_STATED: &str = "ARM_DISTANCE_NOT_STATED";
+
+/// A candidate with no preview computed since it became ready (no view of its instrument came).
+pub const PREVIEW_NOT_COMPUTED: &str = "PREVIEW_NOT_COMPUTED";
+
+/// The facts of an instrument's view a preview card reads (the tick keeps them, the display pass
+/// computes the card): the regime, breadth, tiers and confluence.
+pub const PREVIEW_FACTS: [&str; 4] = [
+    stock_features::score_inputs::REGIME_FACT,
+    stock_features::score_inputs::BREADTH_FACT,
+    stock_features::score_inputs::TIERS_FACT,
+    "STRUCTURE.CONFLUENCE",
+];
+
+/// One of the two lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum List {
+    /// The watch list.
+    Watch,
+    /// Today's candidate list.
+    Candidate,
+}
+
+impl List {
+    /// The table's spelling.
+    pub const fn code(self) -> &'static str {
+        match self {
+            List::Watch => "WATCH",
+            List::Candidate => "CANDIDATE",
+        }
+    }
+
+    fn of(code: &str) -> Option<List> {
+        match code {
+            "WATCH" => Some(List::Watch),
+            "CANDIDATE" => Some(List::Candidate),
+            _ => None,
+        }
+    }
+}
+
+/// Where `record` is (module doc), `session` today's regular session of its market
+/// (`(open, close)`, `None` = no session today) at `now`: the list and why it is on it (the entry
+/// state reached, `ENTRY_WATCH`, `SESSION_PASSED`), or why it is on neither.
+///
+/// # Errors
+///
+/// Why the record is on neither list: its terminal reason, `LOT_OPENED`, `NOT_SCENARIO_READY`,
+/// `NO_ENTRY`.
+pub fn place(
+    record: &CandidateRecord,
+    session: Option<(i64, i64)>,
+    now: i64,
+) -> Result<(List, &'static str), String> {
+    match record.state() {
+        CandidateState::Closed => {
+            return Err(record
+                .terminal()
+                .map_or("CLOSED", |(reason, _)| reason.code())
+                .to_owned());
+        }
+        CandidateState::ScenarioReady => {}
+        CandidateState::Discovered | CandidateState::Observing => {
+            return Err("NOT_SCENARIO_READY".to_owned());
+        }
+    }
+    match record.entry() {
+        None => Err("NO_ENTRY".to_owned()),
+        Some(EntryState::Active) => Err("LOT_OPENED".to_owned()),
+        Some(EntryState::Triggered) => Ok((List::Candidate, "TRIGGERED")),
+        Some(EntryState::OrderPending) => Ok((List::Candidate, "ORDER_PENDING")),
+        Some(EntryState::Armed) => {
+            let today = session.is_some_and(|(open, close)| {
+                now < close && record.last_step_at_ns().is_some_and(|step| step >= open)
+            });
+            Ok(if today {
+                (List::Candidate, "ARMED")
+            } else {
+                (List::Watch, "SESSION_PASSED")
+            })
+        }
+        Some(EntryState::Watch) => Ok((List::Watch, "ENTRY_WATCH")),
+    }
+}
+
+/// A candidate's preview scores, ppm, each or why it has none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListScores {
+    /// `C`.
+    pub c: Result<u32, String>,
+    /// `P`.
+    pub p: Result<u32, String>,
+    /// `S`.
+    pub s: Result<u32, String>,
+    /// The story's coverage.
+    pub coverage_s: Result<u32, String>,
+    /// The card's grade.
+    pub grade: Option<String>,
+    /// The card's playbook.
+    pub playbook: Option<String>,
+    /// The story's context.
+    pub story_context: Option<String>,
+}
+
+impl ListScores {
+    /// Every score blank for `reason`.
+    pub fn blank(reason: &str) -> ListScores {
+        ListScores {
+            c: Err(reason.to_owned()),
+            p: Err(reason.to_owned()),
+            s: Err(reason.to_owned()),
+            coverage_s: Err(reason.to_owned()),
+            grade: None,
+            playbook: None,
+            story_context: None,
+        }
+    }
+
+    /// The scores of a preview card; `None` = the playbook has no table (`NO_SCORE_TABLE`).
+    pub fn of(card: Option<&ScoreCard>) -> ListScores {
+        let Some(card) = card else {
+            return ListScores::blank("NO_SCORE_TABLE");
+        };
+        let known = |value: Option<u32>, why: &str| value.ok_or_else(|| why.to_owned());
+        let story = card.story.as_ref();
+        ListScores {
+            c: known(card.score_ppm, "NO_KNOWN_ROW"),
+            p: known(card.playbook_score_ppm, "NO_KNOWN_ROW"),
+            s: story.map_or_else(
+                || Err("NO_STORY_CARD".to_owned()),
+                |story| known(story.score_ppm, "NO_KNOWN_STORY_ITEM"),
+            ),
+            coverage_s: story.map_or_else(
+                || Err("NO_STORY_CARD".to_owned()),
+                |story| Ok(story.coverage_ppm),
+            ),
+            grade: Some(card.grade.code().to_owned()),
+            playbook: Some(card.playbook.code().to_owned()),
+            story_context: story.map(|story| story.context.code().to_owned()),
+        }
+    }
+}
+
+/// A candidate's preview scores with what they were computed on — its scenario's revision, its
+/// instrument's last completed `D1` bar and its story run's session — computed again only when one
+/// moves (the runner's cache, not carried).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListPreview {
+    /// `(scenario revision, D1 bar end, story session)`.
+    pub key: (u32, i64, Option<chrono::NaiveDate>),
+    /// The scores.
+    pub scores: ListScores,
+}
+
+/// One candidate on a list this pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Member {
+    /// The candidate.
+    pub candidate_id: String,
+    /// Its instrument.
+    pub instrument_id: String,
+    /// `KR` or `US`.
+    pub market: String,
+    /// Its package.
+    pub strategy_id: String,
+    /// Its list.
+    pub list: List,
+    /// Why it is on it ([`place`]).
+    pub why: &'static str,
+    /// Its entry state's spelling.
+    pub entry_state: &'static str,
+    /// Its scenario.
+    pub scenario: (String, u32),
+    /// Its preview scores.
+    pub scores: ListScores,
+}
+
+/// A candidate on neither list this pass, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Off {
+    /// Its instrument.
+    pub instrument_id: String,
+    /// `KR` or `US`.
+    pub market: String,
+    /// Why.
+    pub reason: String,
+}
+
+/// What the runner gathers for one display pass.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListsPass {
+    /// The listed candidates.
+    pub members: Vec<Member>,
+    /// Every other candidate the registry holds, by id.
+    pub off: BTreeMap<String, Off>,
+}
+
+/// What the display pass keeps of a published row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    /// Its list.
+    pub list: List,
+    /// Since when.
+    pub since_ns: i64,
+    /// Its instrument.
+    pub instrument_id: String,
+    /// `KR` or `US`.
+    pub market: String,
+}
+
+/// What the display pass keeps of `docs` — the rows last published, read back at a restart.
+pub fn shown_of(docs: &[RunnerCandidateListDoc]) -> BTreeMap<String, Shown> {
+    docs.iter()
+        .filter_map(|doc| {
+            List::of(&doc.list).map(|list| {
+                (
+                    doc.candidate_id.clone(),
+                    Shown {
+                        list,
+                        since_ns: doc.since_ns,
+                        instrument_id: doc.instrument_id.clone(),
+                        market: doc.market.clone(),
+                    },
+                )
+            })
+        })
+        .collect()
+}
+
+fn split(score: &Result<u32, String>) -> (Option<u32>, Option<String>) {
+    match score {
+        Ok(ppm) => (Some(*ppm), None),
+        Err(why) => (None, Some(why.clone())),
+    }
+}
+
+/// One publication at `now` (module doc): the rows of `pass`, the moves since `shown`, and what to
+/// keep after it.
+pub fn publish_step(
+    shown: &BTreeMap<String, Shown>,
+    pass: &ListsPass,
+    now: i64,
+) -> (
+    Vec<RunnerCandidateListDoc>,
+    Vec<RunnerCandidateListEventDoc>,
+    BTreeMap<String, Shown>,
+) {
+    let mut docs = Vec::with_capacity(pass.members.len());
+    let mut events = Vec::new();
+    let mut kept = BTreeMap::new();
+    let event = |id: &str,
+                 (instrument, market): (&str, &str),
+                 kind: &str,
+                 (from, to): (&str, &str),
+                 reason: &str| {
+        RunnerCandidateListEventDoc {
+            schema: RUNNER_CANDIDATE_LIST_EVENT_SCHEMA.to_owned(),
+            candidate_id: id.to_owned(),
+            at_ns: now,
+            kind: kind.to_owned(),
+            instrument_id: instrument.to_owned(),
+            market: market.to_owned(),
+            from_list: from.to_owned(),
+            to_list: to.to_owned(),
+            reason: reason.to_owned(),
+        }
+    };
+    for member in &pass.members {
+        let id = member.candidate_id.as_str();
+        let at = (member.instrument_id.as_str(), member.market.as_str());
+        let to = member.list.code();
+        let since = match shown.get(id) {
+            // A row is never published before it was listed (a wall clock stepped back).
+            Some(before) if before.list == member.list => before.since_ns.min(now),
+            Some(before) => {
+                let kind = match member.list {
+                    List::Candidate => "PROMOTED",
+                    List::Watch => "DEMOTED",
+                };
+                events.push(event(id, at, kind, (before.list.code(), to), member.why));
+                now
+            }
+            None => {
+                let kind = match member.list {
+                    List::Watch => "WATCH_ADDED",
+                    List::Candidate => "PROMOTED",
+                };
+                events.push(event(id, at, kind, ("NONE", to), member.why));
+                now
+            }
+        };
+        let (c_ppm, c_blank_reason) = split(&member.scores.c);
+        let (p_ppm, p_blank_reason) = split(&member.scores.p);
+        let (s_ppm, s_blank_reason) = split(&member.scores.s);
+        let (coverage_s_ppm, coverage_s_blank_reason) = split(&member.scores.coverage_s);
+        docs.push(RunnerCandidateListDoc {
+            schema: RUNNER_CANDIDATE_LISTS_SCHEMA.to_owned(),
+            candidate_id: member.candidate_id.clone(),
+            instrument_id: member.instrument_id.clone(),
+            market: member.market.clone(),
+            strategy_id: member.strategy_id.clone(),
+            list: to.to_owned(),
+            entry_state: member.entry_state.to_owned(),
+            score_basis: "PREVIEW".to_owned(),
+            first_filter: "UNJUDGED".to_owned(),
+            first_filter_reason: Some(SCREEN_NOT_PRODUCED.to_owned()),
+            scenario_id: member.scenario.0.clone(),
+            scenario_revision: member.scenario.1,
+            playbook: member.scores.playbook.clone(),
+            grade: member.scores.grade.clone(),
+            c_ppm,
+            c_blank_reason,
+            p_ppm,
+            p_blank_reason,
+            s_ppm,
+            s_blank_reason,
+            coverage_s_ppm,
+            coverage_s_blank_reason,
+            story_context: member.scores.story_context.clone(),
+            arm_distance_atr_ppm: None,
+            arm_distance_atr_blank_reason: Some(ARM_DISTANCE_NOT_STATED.to_owned()),
+            since_ns: since,
+            published_at_ns: now,
+        });
+        kept.insert(
+            member.candidate_id.clone(),
+            Shown {
+                list: member.list,
+                since_ns: since,
+                instrument_id: member.instrument_id.clone(),
+                market: member.market.clone(),
+            },
+        );
+    }
+    for (id, before) in shown {
+        if kept.contains_key(id) {
+            continue;
+        }
+        let reason = pass
+            .off
+            .get(id)
+            .map_or("CANDIDATE_GONE", |off| off.reason.as_str());
+        events.push(event(
+            id,
+            (before.instrument_id.as_str(), before.market.as_str()),
+            "DROPPED",
+            (before.list.code(), "NONE"),
+            reason,
+        ));
+    }
+    (docs, events, kept)
+}
+
+/// The entry state's spelling on a list row.
+pub const fn entry_code(state: EntryState) -> &'static str {
+    match state {
+        EntryState::Watch => "WATCH",
+        EntryState::Armed => "ARMED",
+        EntryState::Triggered => "TRIGGERED",
+        EntryState::OrderPending => "ORDER_PENDING",
+        EntryState::Active => "ACTIVE",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn member(id: &str, list: List, why: &'static str) -> Member {
+        Member {
+            candidate_id: id.to_owned(),
+            instrument_id: "KRX:005930".to_owned(),
+            market: "KR".to_owned(),
+            strategy_id: "S03S_SWING_PULLBACK_BUY".to_owned(),
+            list,
+            why,
+            entry_state: match list {
+                List::Watch => "WATCH",
+                List::Candidate => "ARMED",
+            },
+            scenario: ("scn-1".to_owned(), 1),
+            scores: ListScores::blank(PREVIEW_NOT_COMPUTED),
+        }
+    }
+
+    fn kinds(events: &[RunnerCandidateListEventDoc]) -> Vec<(String, String, String, String)> {
+        events
+            .iter()
+            .map(|e| {
+                (
+                    e.candidate_id.clone(),
+                    e.kind.clone(),
+                    format!("{}>{}", e.from_list, e.to_list),
+                    e.reason.clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// FLOW-1018 §1-3 (`promotion_on_arm_and_demotion_at_session_end`,
+    /// `dropped_on_x_break_names_the_reason`): a candidate joins the watch list, is promoted when
+    /// its entry arms, demoted when the session passes, dropped with its terminal reason — each
+    /// move once, `since_ns` reset on a move and kept otherwise, every document valid.
+    #[test]
+    fn the_lists_move_on_the_entry_and_the_session_and_say_why() {
+        let mut shown = BTreeMap::new();
+        let steps: [(i64, ListsPass, Vec<(&str, &str, &str, &str)>); 5] = [
+            (
+                100,
+                ListsPass {
+                    members: vec![member("c-1", List::Watch, "ENTRY_WATCH")],
+                    off: BTreeMap::new(),
+                },
+                vec![("c-1", "WATCH_ADDED", "NONE>WATCH", "ENTRY_WATCH")],
+            ),
+            (
+                200,
+                ListsPass {
+                    members: vec![member("c-1", List::Watch, "ENTRY_WATCH")],
+                    off: BTreeMap::new(),
+                },
+                vec![],
+            ),
+            (
+                300,
+                ListsPass {
+                    members: vec![member("c-1", List::Candidate, "ARMED")],
+                    off: BTreeMap::new(),
+                },
+                vec![("c-1", "PROMOTED", "WATCH>CANDIDATE", "ARMED")],
+            ),
+            (
+                400,
+                ListsPass {
+                    members: vec![member("c-1", List::Watch, "SESSION_PASSED")],
+                    off: BTreeMap::new(),
+                },
+                vec![("c-1", "DEMOTED", "CANDIDATE>WATCH", "SESSION_PASSED")],
+            ),
+            (
+                500,
+                ListsPass {
+                    members: vec![],
+                    off: BTreeMap::from([(
+                        "c-1".to_owned(),
+                        Off {
+                            instrument_id: "KRX:005930".to_owned(),
+                            market: "KR".to_owned(),
+                            reason: "THESIS_INVALIDATED".to_owned(),
+                        },
+                    )]),
+                },
+                vec![("c-1", "DROPPED", "WATCH>NONE", "THESIS_INVALIDATED")],
+            ),
+        ];
+        let mut since = Vec::new();
+        for (now, pass, expected) in steps {
+            let (docs, events, kept) = publish_step(&shown, &pass, now);
+            for doc in &docs {
+                doc.validate().expect("a valid row");
+                since.push(doc.since_ns);
+            }
+            for event in &events {
+                event.validate().expect("a valid move");
+            }
+            let expected: Vec<(String, String, String, String)> = expected
+                .iter()
+                .map(|(a, b, c, d)| ((*a).into(), (*b).into(), (*c).into(), (*d).into()))
+                .collect();
+            assert_eq!(kinds(&events), expected, "at {now}");
+            shown = kept;
+        }
+        assert_eq!(
+            since,
+            [100, 100, 300, 400],
+            "kept on no move, reset on a move"
+        );
+        assert!(shown.is_empty());
+    }
+
+    /// A restarted display pass starts from the rows last published: nothing moves, `since_ns`
+    /// carries (`new_epoch_keeps_the_instrument_on_the_watch_list`'s continuity); a candidate the
+    /// registry no longer holds is dropped `CANDIDATE_GONE`.
+    #[test]
+    fn a_restart_continues_from_the_published_rows() {
+        let pass = ListsPass {
+            members: vec![member("c-1", List::Watch, "ENTRY_WATCH")],
+            off: BTreeMap::new(),
+        };
+        let (docs, _, _) = publish_step(&BTreeMap::new(), &pass, 100);
+        let seeded = shown_of(&docs);
+        let (again, events, _) = publish_step(&seeded, &pass, 900);
+        assert!(events.is_empty());
+        assert_eq!(again[0].since_ns, 100);
+        // A wall clock stepped back before the row was listed: never published before its listing.
+        let (back, events, _) = publish_step(&seeded, &pass, 60);
+        assert!(events.is_empty());
+        assert_eq!((back[0].since_ns, back[0].published_at_ns), (60, 60));
+        back[0].validate().expect("the row validates");
+        let (_, events, kept) = publish_step(&seeded, &ListsPass::default(), 950);
+        assert_eq!(
+            kinds(&events),
+            [(
+                "c-1".to_owned(),
+                "DROPPED".to_owned(),
+                "WATCH>NONE".to_owned(),
+                "CANDIDATE_GONE".to_owned()
+            )]
+        );
+        assert!(kept.is_empty());
+    }
+}
