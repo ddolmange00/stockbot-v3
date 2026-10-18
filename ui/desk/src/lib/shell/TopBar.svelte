@@ -15,6 +15,7 @@
   import { now } from '../now.svelte';
   import { router } from '../router.svelte';
   import Skeleton from '../widgets/state/Skeleton.svelte';
+  import { alertCentre } from './alerts.svelte';
   import { caution } from './caution.svelte';
   import IndexTape from './IndexTape.svelte';
   import { overlays } from './overlay.svelte';
@@ -73,6 +74,22 @@
   );
 
   const paletteOpen = $derived(overlays.has('palette'));
+
+  // DESK-1018 §3.4 알림 센터 종 — 새 응답마다 본 시각 기준점 심기 · 숨은 탭 브라우저 알림(판정은 서버, alerts.svelte.ts).
+  $effect(() => {
+    alertCentre.observe();
+  });
+  const unseen = $derived(alertCentre.unseen);
+  const unseenProtect = $derived(
+    alertCentre.groups.some((g) => g.tier_code === 'HOLDING_PROTECTION' && alertCentre.seenAt !== null && g.last_at !== null && g.last_at > alertCentre.seenAt),
+  );
+  const bellTip = $derived(
+    desk.alertFeedKr.env === null && desk.alertFeedUs.env === null
+      ? desk.alertFeedKr.kind === 'error' || desk.alertFeedUs.kind === 'error'
+        ? '알림 센터 — 알림 조회 실패 · 누르면 원인'
+        : '알림 센터 — 불러오는 중'
+      : `알림 센터 — 새 알림 ${unseen}건${unseenProtect ? ' · 보유 보호 포함' : ''} · 누르면 목록`,
+  );
 
   function openPalette(event: MouseEvent) {
     overlays.open('modal', { type: 'palette' }, { returnFocus: event.currentTarget as HTMLElement });
@@ -180,9 +197,10 @@
       요청 <span class="tnum">{requests?.open ?? '—'}</span>
     </button>
 
+    <!-- 폰에서는 종이 들어갈 폭을 위해 테마 단추를 접는다 — 같은 전환이 더보기 시트에 있다. -->
     <button
       type="button"
-      class="theme"
+      class="theme hide-sm"
       onclick={() => prefs.cycleTheme()}
       use:tip={`화면 테마 — 지금 ${THEME_LABEL[prefs.theme]} · 누르면 다크 → 라이트 → 시스템`}
       aria-label="화면 테마 {THEME_LABEL[prefs.theme]} — 바꾸기"
@@ -200,6 +218,21 @@
           <path d="M15.5 12.6A6.6 6.6 0 0 1 7.4 4.5 6.6 6.6 0 1 0 15.5 12.6Z" fill="currentColor" />
         {/if}
       </svg>
+    </button>
+
+    <button
+      type="button"
+      class="bell"
+      class:protect={unseenProtect}
+      onclick={(event) => overlays.open('drawer', { type: 'alerts' }, { returnFocus: event.currentTarget as HTMLElement })}
+      use:tip={bellTip}
+      aria-label="{bellTip}"
+    >
+      <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
+        <path d="M10 2.6a5 5 0 0 0-5 5v3.2l-1.4 2.5h12.8L15 10.8V7.6a5 5 0 0 0-5-5Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+        <path d="M8 15.6a2 2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+      </svg>
+      <span class="count tnum" aria-hidden="true">{unseen > 0 ? unseen : ''}</span>
     </button>
 
     <button
@@ -489,6 +522,37 @@
     color: var(--ink);
   }
 
+  /* 알림 센터 종 — 숫자 칸 폭 고정(값이 와도 옆 칸이 밀리지 않음, §4.6). 새 보유 보호가 있을 때만 경보 색. */
+  .bell {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    height: 32px;
+    padding: 0 6px;
+    border-radius: var(--r-chip);
+    color: var(--ink2);
+    transition:
+      color var(--dur-hover) var(--ease),
+      background var(--dur-hover) var(--ease);
+  }
+
+  .bell:hover {
+    color: var(--ink);
+    background: var(--s2);
+  }
+
+  .bell .count {
+    min-width: 2ch;
+    font: 600 var(--fs-12) / 1 var(--f-mono);
+    color: var(--ink);
+    text-align: left;
+  }
+
+  .bell.protect,
+  .bell.protect .count {
+    color: var(--warn);
+  }
+
   .lamp {
     display: inline-grid;
     place-items: center;
@@ -618,6 +682,10 @@
     .theme,
     .lamp {
       width: 40px;
+      height: 40px;
+    }
+
+    .bell {
       height: 40px;
     }
 

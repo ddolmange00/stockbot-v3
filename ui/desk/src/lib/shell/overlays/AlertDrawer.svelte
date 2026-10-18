@@ -1,0 +1,429 @@
+<script lang="ts">
+  /**
+   * 알림 센터 드로어 — DESK-1018 §3.4(상단 바 종 → 오른쪽 드로어, 폰 = 아래 시트). 서버 `ui.alert_feed.v1` 두 시장을 그린다:
+   *  - 맨 위 한 줄 = 시스템 경보 요약(주의 목록 · 마스터 경보와 섞지 않고 링크만) · 그 아래 운영(조치 요청 — `ui.safety.v1 owner_requests` 그대로, 조치 먼저)
+   *  - 원천을 못 읽은 줄(원인 코드 · 사유) — 빈 목록을 "조용함"으로 그리지 않는다
+   *  - 단계 ①–④(서버 순서), 접힌 줄(×N)은 펼치면 각 줄, 줄을 누르면 그 서랍(포지션 · 후보 · 종목). ①은 폰에서 맨 위에 붙는다
+   *  - 아직 없는 알림(서버 gaps) · 종목별 끄기 자리(C11 — T2.6 병합 뒤) · 브라우저 알림 끄기
+   * 판정 · 순서 · 접기는 서버. 여기서 하는 것은 두 시장을 같은 규칙(단계 → 최신)으로 잇는 것과 시각 표기뿐.
+   */
+  import { onMount } from 'svelte';
+  import { reasonText } from '../../blank';
+  import { desk, retryTopic } from '../../data/client.svelte';
+  import { ALERT_TIERS, gapLines, sourceLines, tierTotals, type AlertGroup, type AlertRow, type AlertTier } from '../../data/alertFeed';
+  import { describeError, currentError } from '../../data/protocol';
+  import { kstStamp } from '../../format';
+  import { say } from '../../glossary';
+  import { now } from '../../now.svelte';
+  import Term from '../../widgets/Term.svelte';
+  import Blank from '../../widgets/state/Blank.svelte';
+  import Skeleton from '../../widgets/state/Skeleton.svelte';
+  import { NOTIFY_LABEL, alertCentre } from '../alerts.svelte';
+  import { caution } from '../caution.svelte';
+  import Drawer from '../Drawer.svelte';
+  import { overlays, type OverlayEntry } from '../overlay.svelte';
+  import { tip } from '../tooltip.svelte';
+
+  let { entry }: { entry: OverlayEntry } = $props();
+
+  const TIER_MARK: Record<AlertTier, string> = { HOLDING_PROTECTION: '①', HOLDING_EVENT: '②', CANDIDATE: '③', INTEREST: '④' };
+
+  const feeds = $derived(alertCentre.feeds);
+  const groups = $derived(alertCentre.groups);
+  const totals = $derived(tierTotals(feeds));
+  const sources = $derived(sourceLines(feeds));
+  const gaps = $derived(gapLines(feeds));
+  const windowDays = $derived(feeds.find((f) => f !== null)?.window_days ?? null);
+  const errors = $derived(
+    (['alertFeedKr', 'alertFeedUs'] as const)
+      .map((id) => ({ id, market: id === 'alertFeedKr' ? '국장' : '미장', error: currentError(desk[id]) }))
+      .filter((e) => e.error !== null),
+  );
+  const loading = $derived(feeds.every((f) => f === null) && errors.length === 0);
+  const requests = $derived(desk.safety.env?.data.owner_requests ?? null);
+  const safetyBlank = $derived(desk.safety.env?.data.blank_reason ?? null);
+  const muteGap = $derived(gaps.find((g) => g.code === 'MUTE_C11_T2_6') ?? null);
+
+  let open = $state<ReadonlySet<string>>(new Set());
+  function toggle(key: string) {
+    const next = new Set(open);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    open = next;
+  }
+
+  /** 줄의 서랍 — 서버 `link` 그대로. */
+  function go(row: AlertRow, event: MouseEvent) {
+    const id = row.link.id;
+    if (id === null) return;
+    const returnFocus = event.currentTarget as HTMLElement;
+    if (row.link.drawer === 'runtimePosition') overlays.open('drawer', { type: 'runtimePosition', id }, { returnFocus });
+    else if (row.link.drawer === 'runtimeCandidate') overlays.open('drawer', { type: 'runtimeCandidate', id }, { returnFocus });
+    else overlays.open('drawer', { type: 'symbol', market: row.market, code: id }, { returnFocus });
+  }
+
+  function who(row: AlertRow): string {
+    const parts = [row.name, row.symbol].filter((v): v is string => v !== null);
+    return parts.length ? parts.join(' ') : (row.instrument_id ?? row.state);
+  }
+
+  function inTier(tier: AlertTier): AlertGroup[] {
+    return groups.filter((g) => g.tier_code === tier);
+  }
+
+  function when(iso: string | null, why: string | undefined): string {
+    return iso ? kstStamp(iso, now.ms) : `시각 없음 — ${reasonText(why ?? null)}`;
+  }
+
+  onMount(() => alertCentre.markSeen());
+</script>
+
+<Drawer {entry} title="알림 센터">
+  {#snippet subtitle()}
+    {#if loading}
+      알림 불러오는 중
+    {:else}
+      {#each ALERT_TIERS as t, i (t)}{i ? ' · ' : ''}{say('alertTier', t)} {totals[t]}{/each}
+      {#if windowDays !== null}· 최근 {windowDays}일{/if}
+    {/if}
+  {/snippet}
+
+  <div class="feed">
+  <!-- 시스템 경보는 주의 목록 소유 — 여기는 한 줄 요약과 링크만(두 목록을 섞지 않음). -->
+  <p class="system">
+    <span>시스템 경보 {caution.view.items.length}건{caution.unacked.length ? ` · 미확인 ${caution.unacked.length}건` : ''}</span>
+    <button type="button" class="link" onclick={() => overlays.open('drawer', { type: 'caution', focus: 'all' })}>주의 목록</button>
+  </p>
+
+  <section class="ops">
+    <h3>
+      운영
+      {#if requests}<span class="n">조치 요청 열림 {requests.open ?? '—'} · 주의 {requests.attention ?? '—'}</span>{/if}
+    </h3>
+    {#if requests === null && desk.safety.env === null && desk.safety.kind !== 'error'}
+      <p class="none">조치 요청 불러오는 중(ui.safety.v1)</p>
+    {:else if requests === null}
+      <Blank reason={safetyBlank ?? (desk.safety.kind === 'error' ? describeError(desk.safety.error) : null)} compact />
+    {:else if requests.items.length}
+      <ul>
+        {#each requests.items as r, i (`${r.id ?? '#'}:${i}`)}
+          <li class="row">
+            <button type="button" class="hit" onclick={() => overlays.open('drawer', { type: 'caution', focus: 'requests' })}>
+              <span class="t">
+                {#if r.severity}<span class="sev"><Term domain="severity" code={r.severity} /></span>{/if}
+                <span>{r.title ?? `제목 없음 — ${reasonText(requests.blank_reason)}`}</span>
+                {#if r.since}<span class="at tnum">{kstStamp(r.since, now.ms)} 부터</span>{/if}
+              </span>
+              <span class="d mono">{r.id ?? 'id 없음'}</span>
+            </button>
+          </li>
+        {/each}
+      </ul>
+    {:else}
+      <p class="none">열린 조치 요청 0건{requests.blank_reason ? ` — ${requests.blank_reason}` : ''}</p>
+    {/if}
+  </section>
+
+  {#each errors as e (e.id)}
+    <p class="cause warn-t">
+      {e.market} 알림 조회 실패 — {e.error ? describeError(e.error) : ''}
+      <button type="button" class="link" onclick={() => retryTopic(e.id)}>다시 시도</button>
+    </p>
+  {/each}
+
+  {#if sources.length}
+    <ul class="causes" aria-label="읽지 못한 원천">
+      {#each sources as s, i (`${s.market}:${s.name}:${i}`)}
+        <li class="cause">
+          <span class="mk">{s.market === 'KR' ? '국장' : '미장'}</span>
+          <Term domain="alertSource" code={s.name} /> · <Term domain="alertSourceStatus" code={s.status} />
+          {#if s.blank_reason}<span class="d"> — {s.blank_reason}</span>{/if}
+        </li>
+      {/each}
+    </ul>
+  {/if}
+
+  {#if loading}
+    {#each ALERT_TIERS as t (t)}
+      <section aria-busy="true">
+        <h3>{TIER_MARK[t]} {say('alertTier', t)}</h3>
+        <ul><li class="row"><Skeleton width="48%" height="14px" /><Skeleton width="72%" height="12px" /></li></ul>
+      </section>
+    {/each}
+  {:else}
+    {#each ALERT_TIERS as t (t)}
+      {@const list = inTier(t)}
+      <section class="tier" class:pin={t === 'HOLDING_PROTECTION'}>
+        <h3>
+          {TIER_MARK[t]} {say('alertTier', t)}
+          <span class="n">{list.length}</span>
+          {#if (t === 'CANDIDATE' || t === 'INTEREST') && muteGap}
+            <span class="mute" use:tip={muteGap.reason}>끄기 · C11 — T2.6 병합 뒤</span>
+          {/if}
+        </h3>
+        {#if list.length}
+          <ul>
+            {#each list as g (g.key)}
+              {@const head = g.members[0]}
+              <li class="row">
+                <button type="button" class="hit" disabled={head.link.id === null} onclick={(ev) => go(head, ev)}>
+                  <span class="t">
+                    <span class="kind"><Term domain="alertKind" code={g.kind} /></span>
+                    <span class="who">{who(head)}</span>
+                    <span class="mk">{g.market === 'KR' ? '국장' : '미장'}</span>
+                    {#if g.count > 1}<span class="fold tnum">×{g.count}</span>{/if}
+                    <span class="at tnum" use:tip={say('alertAtBasis', head.at_basis)}>{when(g.last_at, head.why.at)}</span>
+                  </span>
+                  <span class="d">
+                    {head.text}
+                    {#if head.cause}· <Term domain={t === 'CANDIDATE' ? 'terminal' : 'alertCause'} code={head.cause} />{/if}
+                    {#if head.account_id}· <span class="mono">{head.account_id}</span>{/if}
+                  </span>
+                </button>
+                {#if g.count > 1}
+                  <button type="button" class="more" aria-expanded={open.has(g.key)} onclick={() => toggle(g.key)}>
+                    {open.has(g.key) ? '접기' : `펼치기 — ${when(g.first_at, undefined)} 부터 ${g.count}건`}
+                  </button>
+                  {#if open.has(g.key)}
+                    <ul class="members">
+                      {#each g.members as m (m.key)}
+                        <li>
+                          <button type="button" class="hit sub" disabled={m.link.id === null} onclick={(ev) => go(m, ev)}>
+                            <span class="at tnum">{when(m.at, m.why.at)}</span>
+                            <span class="d">{m.text}</span>
+                          </button>
+                        </li>
+                      {/each}
+                    </ul>
+                  {/if}
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {:else}
+          <p class="none">최근 {windowDays ?? '—'}일 0건{sources.length ? ' — 위의 읽지 못한 원천은 빠져 있음' : ''}</p>
+        {/if}
+      </section>
+    {/each}
+
+    {#if gaps.length}
+      <section>
+        <h3>아직 없는 알림</h3>
+        <ul>
+          {#each gaps as g (g.code)}
+            <li class="row">
+              <span class="t"><Term domain="alertGap" code={g.code} /><span class="mk">{g.markets.map((m) => (m === 'KR' ? '국장' : '미장')).join(' · ')}</span></span>
+              <span class="d">{g.reason}</span>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
+  {/if}
+  </div>
+
+  {#snippet footer()}
+    <button
+      type="button"
+      class="link"
+      disabled={alertCentre.notify === 'unsupported' || alertCentre.notify === 'denied'}
+      onclick={() => void alertCentre.toggleNotify()}
+    >
+      브라우저 알림 — {NOTIFY_LABEL[alertCentre.notify]}
+    </button>
+    · 알림은 주문을 내지 않습니다. 본 시각은 이 브라우저에만 기록됩니다.
+  {/snippet}
+</Drawer>
+
+<style>
+  .system {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 8px;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 16px;
+  }
+
+  .link {
+    font-size: var(--fs-13);
+    color: var(--ink);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .link:disabled {
+    color: var(--ink3);
+    text-decoration: none;
+  }
+
+  section + section,
+  .ops + * {
+    margin-top: 20px;
+  }
+
+  h3 {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 8px;
+    font-size: var(--fs-14);
+    font-weight: 600;
+    color: var(--ink);
+    margin-bottom: 8px;
+  }
+
+  .n {
+    font-weight: 400;
+    font-size: var(--fs-13);
+    color: var(--ink3);
+  }
+
+  .mute {
+    margin-left: auto;
+    font-weight: 400;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  ul {
+    border-top: 1px solid var(--line);
+  }
+
+  .row {
+    display: grid;
+    gap: 4px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .hit {
+    display: grid;
+    gap: 2px;
+    width: 100%;
+    text-align: left;
+    border-radius: var(--r-chip);
+    transition: background var(--dur-hover) var(--ease);
+  }
+
+  .hit:not(:disabled):hover {
+    background: var(--s2);
+  }
+
+  .hit.sub {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px;
+    padding: 6px 0;
+  }
+
+  .t {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 8px;
+    font-size: var(--fs-14);
+    color: var(--ink);
+  }
+
+  .kind {
+    font-weight: 600;
+  }
+
+  .who {
+    overflow-wrap: anywhere;
+  }
+
+  .mk {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .fold {
+    font-size: var(--fs-13);
+    color: var(--ink);
+  }
+
+  .sev {
+    font-size: var(--fs-12);
+    font-weight: 600;
+  }
+
+  .at {
+    margin-left: auto;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .d {
+    font-size: var(--fs-13);
+    color: var(--ink2);
+    overflow-wrap: anywhere;
+  }
+
+  .mono {
+    font-family: var(--f-mono);
+    font-size: 0.92em;
+  }
+
+  .more {
+    justify-self: start;
+    font-size: var(--fs-12);
+    color: var(--ink2);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .members {
+    border-top: 0;
+    padding-left: 12px;
+    border-left: 1px solid var(--line);
+  }
+
+  .none {
+    font-size: var(--fs-13);
+    color: var(--ink3);
+  }
+
+  .causes {
+    border-top: 0;
+    margin-bottom: 12px;
+  }
+
+  .cause {
+    font-size: var(--fs-13);
+    color: var(--ink);
+    padding: 4px 0;
+  }
+
+  .warn-t {
+    color: var(--ink);
+  }
+
+  /* 폰(아래 시트): ① 보유 보호를 맨 위로 올리고, 스크롤해도 맨 위에 붙는다. */
+  @media (max-width: 760px) {
+    .feed {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .feed > * + * {
+      margin-top: 16px;
+    }
+
+    .tier.pin {
+      order: -1;
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      background: var(--bg);
+      padding-bottom: 4px;
+    }
+
+    .hit {
+      min-height: 40px;
+    }
+  }
+</style>
