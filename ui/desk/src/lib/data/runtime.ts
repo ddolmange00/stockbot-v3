@@ -72,6 +72,7 @@ import { parseRuntimeGates, type GatesEnvelope } from './runtimeGates';
 import { parseRuntimeMeasure, type RuntimeMeasureEnvelope } from './runtimeMeasure';
 import { parsePortfolioRisk, type PortfolioRiskEnvelope } from './portfolioRisk';
 import { parseScenarioBoard, type ScenarioBoardEnvelope } from './scenarioBoard';
+import { parseSetupPerformance, type SetupPerformanceEnvelope } from './setupPerformance';
 import { parseEntryArms, type EntryArmsBlock } from './entryArms';
 
 export const RUNTIME_SCHEMA = {
@@ -99,6 +100,8 @@ export const RUNTIME_SCHEMA = {
   portfolioRisk: 'ui.portfolio_risk.v1',
   /** DESK-1018 C7 시나리오 보드(열린 시나리오·로트 전부 — 요청 때 읽음, `scenarioBoard.ts`). */
   scenarioBoard: 'ui.scenario_board.v1',
+  /** DESK-1018 C8 셋업 성과판(검색식 선정력 · 계좌별 실체결 — 요청 때 읽음, `setupPerformance.ts`). */
+  setupPerformance: 'ui.setup_performance.v1',
 } as const;
 
 export const MARKETS = ['KR', 'US'] as const;
@@ -2093,7 +2096,8 @@ export type RuntimeRequest =
   | { kind: 'gates'; market: RuntimeMarket }
   | { kind: 'measure'; market: RuntimeMarket }
   | { kind: 'portfolioRisk'; market: RuntimeMarket }
-  | { kind: 'scenarioBoard'; market: RuntimeMarket };
+  | { kind: 'scenarioBoard'; market: RuntimeMarket }
+  | { kind: 'setupPerformance'; market: RuntimeMarket; period: ReviewPeriod };
 
 export function runtimePath(req: RuntimeRequest): string {
   switch (req.kind) {
@@ -2129,6 +2133,8 @@ export function runtimePath(req: RuntimeRequest): string {
       return `/api/v1/runtime/portfolio-risk?${new URLSearchParams({ market: req.market })}`;
     case 'scenarioBoard':
       return `/api/v1/runtime/scenario-board?${new URLSearchParams({ market: req.market })}`;
+    case 'setupPerformance':
+      return `/api/v1/runtime/setup-performance?${new URLSearchParams({ market: req.market, period: req.period })}`;
   }
 }
 
@@ -2145,7 +2151,8 @@ export type RuntimeDetailEnvelope =
   | GatesEnvelope
   | RuntimeMeasureEnvelope
   | PortfolioRiskEnvelope
-  | ScenarioBoardEnvelope;
+  | ScenarioBoardEnvelope
+  | SetupPerformanceEnvelope;
 
 export function parseRuntimeDetail(kind: RuntimeRequest['kind'], raw: unknown): RuntimeDetailEnvelope {
   switch (kind) {
@@ -2175,6 +2182,8 @@ export function parseRuntimeDetail(kind: RuntimeRequest['kind'], raw: unknown): 
       return parsePortfolioRisk(raw);
     case 'scenarioBoard':
       return parseScenarioBoard(raw);
+    case 'setupPerformance':
+      return parseSetupPerformance(raw);
   }
 }
 
