@@ -1169,19 +1169,16 @@ struct Inputs {
     news: Option<crate::screen_sources::NewsBook>,
     surprises: Option<HashMap<String, Vec<crate::consensus::ConsensusRow>>>,
     /// KR house estimates by ticker and the first receipt of any (`None` = not collected).
-    kr_estimates: Option<(
-        HashMap<String, Vec<crate::consensus::ConsensusRow>>,
-        Option<i64>,
-    )>,
-    flows: Option<HashMap<String, Vec<crate::story_inputs::Reading<f64>>>>,
+    kr_estimates: Option<crate::screen_sources::ConsensusBook>,
+    flows: Option<crate::screen_sources::FlowNets>,
     /// US filings and filer reads (`None` = not collected).
     sec: Option<crate::screen_sources::SecBook>,
     /// US 8-K 3.01 readings: accession → reading.
     readings_301: HashMap<String, String>,
     /// US dei share counts by ticker (`None` = not collected).
-    dei: Option<HashMap<String, Vec<(i32, i32, f64)>>>,
+    dei: Option<crate::screen_sources::DeiCounts>,
     /// US Form 4 trades by ticker, the scope (`None` = not collected).
-    form4: Option<HashMap<String, Vec<(i32, f64)>>>,
+    form4: Option<crate::screen_sources::Form4Trades>,
     /// KR news daily counts already committed: symbol-master id → day → items.
     news_counts: HashMap<String, BTreeMap<i32, i64>>,
     themes: std::result::Result<ThemeBook, crate::story_inputs::Cause>,

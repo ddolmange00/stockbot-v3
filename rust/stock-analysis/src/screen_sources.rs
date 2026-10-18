@@ -73,6 +73,15 @@ pub const DS005_SOURCE: &str = "dart_ds005";
 /// A DART title's correction tags: a correction restates an earlier filing and is not another.
 pub const CORRECTION_TAGS: [&str; 3] = ["[기재정정]", "[첨부정정]", "[첨부추가]"];
 
+/// A market's consensus rows by ticker and the first receipt (UTC ns) of one ([`read_consensus`]).
+pub type ConsensusBook = (HashMap<String, Vec<ConsensusRow>>, Option<i64>);
+/// US dei share counts by ticker: `(the count's day, its filing day, shares)` ([`read_dei`]).
+pub type DeiCounts = HashMap<String, Vec<(i32, i32, f64)>>;
+/// US Form 4 trades by ticker: `(transaction day, signed shares)` ([`read_form4`]).
+pub type Form4Trades = HashMap<String, Vec<(i32, f64)>>;
+/// KR foreign + institution nets by ticker, one per session ([`read_flows`]).
+pub type FlowNets = HashMap<String, Vec<Reading<f64>>>;
+
 /// `YYYYMMDD` of a `Date32`.
 pub fn yyyymmdd(day: i32) -> Option<i64> {
     let d = date_of(day)?;
@@ -140,7 +149,7 @@ pub fn lane_facts(s: &ViewSeries, session: NaiveDate) -> Lane {
         .filter(|k| *k >= n && !cut_inside(s, k + 1 - n, *k))
         .and_then(|k| (s.close[k - n] > 0.0).then(|| s.close[k] / s.close[k - n] - 1.0))
         .filter(|r| r.is_finite());
-    let adv20 = at.filter(|k| *k + 1 >= ADV_SESSIONS).and_then(|k| {
+    let adv20 = at.filter(|k| *k >= ADV_SESSIONS - 1).and_then(|k| {
         let known: Vec<f64> = s.turnover[k + 1 - ADV_SESSIONS..=k]
             .iter()
             .copied()
@@ -375,7 +384,7 @@ pub fn read_kr_events(canonical: &Path, clock: Clock, from_day: i32) -> Result<K
             }
         }
     }
-    for (_, (_, instrument, filing, correction)) in held {
+    for (_, instrument, filing, correction) in held.into_values() {
         if !correction {
             out.by_id.entry(instrument).or_default().push(filing);
         }
@@ -562,7 +571,7 @@ pub fn read_kr_status(features: &Path, clock: Clock, from_day: i32) -> Result<St
             let Some(day) = session_date(tz, ts).map(date32) else {
                 continue;
             };
-            if day < from_day || day > clock.as_of {
+            if !(from_day..=clock.as_of).contains(&day) {
                 continue;
             }
             if out.since.is_none_or(|first| day < first) {
@@ -837,7 +846,7 @@ pub fn read_consensus(
     analysis: &Path,
     market: MarketId,
     keep: &dyn Fn(&ConsensusRow) -> bool,
-) -> Result<Option<(HashMap<String, Vec<ConsensusRow>>, Option<i64>)>> {
+) -> Result<Option<ConsensusBook>> {
     use stock_lake::analysis_schema::CONSENSUS_DATASET;
     let mut out: HashMap<String, Vec<ConsensusRow>> = HashMap::new();
     let mut first: Option<i64> = None;
@@ -880,11 +889,7 @@ pub fn is_kr_estimate(row: &ConsensusRow) -> bool {
 /// # Errors
 ///
 /// The window cannot be read.
-pub fn read_flows(
-    canonical: &Path,
-    sessions: &[i32],
-    cutoff_ns: i64,
-) -> Result<Option<HashMap<String, Vec<Reading<f64>>>>> {
+pub fn read_flows(canonical: &Path, sessions: &[i32], cutoff_ns: i64) -> Result<Option<FlowNets>> {
     let days: Vec<NaiveDate> = sessions.iter().filter_map(|d| date_of(*d)).collect();
     let window = read_window(canonical, None, &days, cutoff_ns, FlowReadMode::Live)
         .map_err(|e| invalid(format!("investor_flows: {e}")))?;
@@ -1024,7 +1029,7 @@ pub fn read_sec(analysis: &Path, clock: Clock, from_day: i32) -> Result<Option<S
                 continue;
             };
             let text = filing.form_items();
-            if day < from_day || day > clock.as_of || !sec_kept(&text) {
+            if !(from_day..=clock.as_of).contains(&day) || !sec_kept(&text) {
                 continue;
             }
             out.filings.entry(filing.cik).or_default().push(SecFiling {
@@ -1095,11 +1100,8 @@ pub fn read_301_readings(
 /// # Errors
 ///
 /// An unreadable bucket.
-pub fn read_dei(
-    analysis: &Path,
-    cutoff_ns: i64,
-) -> Result<Option<HashMap<String, Vec<(i32, i32, f64)>>>> {
-    let mut out: HashMap<String, Vec<(i32, i32, f64)>> = HashMap::new();
+pub fn read_dei(analysis: &Path, cutoff_ns: i64) -> Result<Option<DeiCounts>> {
+    let mut out: DeiCounts = HashMap::new();
     let mut any = false;
     for bucket in 0..crate::statements::BUCKETS {
         let Some(rows) = crate::sec_facts::read(analysis, bucket)? else {
@@ -1170,12 +1172,9 @@ pub fn dei_change(counts: Option<&[(i32, i32, f64)]>, as_of: i32, months: u32) -
 /// # Errors
 ///
 /// An unreadable bucket.
-pub fn read_form4(
-    analysis: &Path,
-    clock: Clock,
-) -> Result<Option<HashMap<String, Vec<(i32, f64)>>>> {
+pub fn read_form4(analysis: &Path, clock: Clock) -> Result<Option<Form4Trades>> {
     use stock_lake::analysis_schema::OWNERSHIP_DATASET;
-    let mut out: HashMap<String, Vec<(i32, f64)>> = HashMap::new();
+    let mut out: Form4Trades = HashMap::new();
     let mut any = false;
     for bucket in 0..crate::statements::BUCKETS {
         let partition = crate::statements::partition("US", bucket);

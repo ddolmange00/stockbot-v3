@@ -922,8 +922,8 @@ pub fn ud_ratio(close: &[f64], volume: &[f64]) -> Reading<f64> {
     }
     let start = close.len() - UD_BARS;
     let (mut up, mut down) = (0.0, 0.0);
-    for i in start..close.len() {
-        let (now, before, vol) = (close[i], close[i - 1], volume[i]);
+    for (pair, vol) in close[start - 1..].windows(2).zip(&volume[start..]) {
+        let (before, now, vol) = (pair[0], pair[1], *vol);
         if !(now.is_finite() && before.is_finite() && vol.is_finite()) {
             return Err(Cause::InputMissing);
         }
