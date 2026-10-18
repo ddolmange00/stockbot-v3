@@ -1273,7 +1273,8 @@ severity = "notice"
 measure = ["data_health"]
 family = "input_state"
 input_state = "CONFLICT"
-args = { input = "input?", detail = "text?" }
+input = "corporate_actions"
+args = { detail = "text?" }
 legacy = true
 
 [[reason]]
