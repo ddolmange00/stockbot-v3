@@ -863,6 +863,74 @@ def test_watchlist_news_isolates_one_symbol_failure_and_keeps_prior_items(
     assert rows["005930"]["fetched_at_utc"] == second.isoformat()
 
 
+def test_watchlist_news_carries_kr_items_only_inside_the_naver_terms_21_days(
+    monkeypatch, tmp_path,
+) -> None:
+    """K1 (Naver search API terms 2.4): a failed cycle keeps the previous KR items while they were
+    stored (``fetched_at_utc``) at most 21 days ago; past it they go and the row says why."""
+    subject = _subject()
+    _seed_watchlist(tmp_path, ["005930"])
+    monkeypatch.setattr(
+        subject, "fetch_naver_news",
+        lambda query, **_k: [_news(f"{query} 합성 제목", f"https://news.example.com/{query}")],
+    )
+    first = datetime(2026, 8, 23, 0, 20, tzinfo=UTC)
+    subject.refresh_watchlist_news(_NAVER_SETTINGS, tmp_path, now=first, name_fn=lambda s: f"N{s}")
+
+    def _down(_query, **_kwargs):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(subject, "fetch_naver_news", _down)
+    inside = first + timedelta(days=21)
+    subject.refresh_watchlist_news(_NAVER_SETTINGS, tmp_path, now=inside, name_fn=lambda s: f"N{s}")
+    row = _read_watchlist_news(tmp_path)["rows"][0]
+    assert row["status"] == "ERROR" and len(row["items"]) == 1
+    assert "items_expired" not in row
+
+    past = first + timedelta(days=21, minutes=15)
+    subject.refresh_watchlist_news(_NAVER_SETTINGS, tmp_path, now=past, name_fn=lambda s: f"N{s}")
+    row = _read_watchlist_news(tmp_path)["rows"][0]
+    assert row["items"] == []
+    assert row["fetched_at_utc"] == first.isoformat()  # the last success stays what it was
+    assert row["items_expired"]["count"] == 1
+    assert row["items_expired"]["stored_at_utc"] == first.isoformat()
+    assert row["items_expired"]["retention_days"] == 21
+    # A later failed cycle keeps the record of what went until a search refills the row.
+    later = past + timedelta(minutes=15)
+    subject.refresh_watchlist_news(_NAVER_SETTINGS, tmp_path, now=later, name_fn=lambda s: f"N{s}")
+    row = _read_watchlist_news(tmp_path)["rows"][0]
+    assert row["items"] == [] and row["items_expired"]["count"] == 1
+
+
+def test_watchlist_news_without_any_key_still_ages_out_stored_kr_items(tmp_path) -> None:
+    """The no-credential branch writes no new file; the stored KR items still leave after 21 days
+    and the US (Finnhub) rows are left as they were."""
+    subject = _subject()
+    now = datetime(2026, 10, 18, 10, 0, tzinfo=UTC)
+    old = (now - timedelta(days=22)).isoformat()
+    recent = (now - timedelta(days=2)).isoformat()
+    item = {"title": "합성 제목", "url": "https://news.example.com/x",
+            "published_at": old, "source": "Naver News Search"}
+    payload = {
+        "schema": "watchlist_news.v1", "status": "OK", "generated_at_utc": recent,
+        "rows": [
+            {"symbol": "005930", "market": "KR", "items": [item], "fetched_at_utc": old,
+             "status": "OK", "error": None},
+            {"symbol": "000660", "market": "KR", "items": [item], "fetched_at_utc": recent,
+             "status": "OK", "error": None},
+            {"symbol": "AAPL", "market": "US", "items": [{**item, "source": "Finnhub"}],
+             "fetched_at_utc": old, "status": "OK", "error": None},
+        ],
+    }
+    (tmp_path / "watchlist_news.json").write_text(json.dumps(payload), encoding="utf-8")
+    result = subject.refresh_watchlist_news(Settings({}, "test"), tmp_path, now=now)
+    assert result["status"] == "UNAVAILABLE_NO_CREDENTIALS"
+    rows = {row["symbol"]: row for row in _read_watchlist_news(tmp_path)["rows"]}
+    assert rows["005930"]["items"] == [] and rows["005930"]["items_expired"]["count"] == 1
+    assert len(rows["000660"]["items"]) == 1 and "items_expired" not in rows["000660"]
+    assert len(rows["AAPL"]["items"]) == 1 and "items_expired" not in rows["AAPL"]
+
+
 def test_watchlist_news_retries_failed_symbol_without_starving_the_rotation(
     monkeypatch, tmp_path,
 ) -> None:

@@ -1,10 +1,8 @@
 {
   "schema": "news_body_sources.v1",
-  "note": "기사 본문 수집 허용 목록(stockbot.analysis.semantic.news). DOCUMENT = 본문을 읽을 수 있는 host · REDIRECTOR = 이동만 허용(본문을 읽지 않음, 이동 목적지는 DOCUMENT 목록으로 다시 검사). 목록 밖 host 는 '허용 목록 밖 발행처' 사유로 남는다. robots.txt 는 실행마다(하루 캐시) 모든 hop 에서 확인한다. news.google.com 재배포 링크는 원 기사 주소를 스크립트로만 풀 수 있어 넣지 않았다.",
+  "note": "기사 본문 수집 허용 목록(stockbot.analysis.semantic.news). DOCUMENT = 본문을 읽을 수 있는 host · REDIRECTOR = 이동만 허용(본문을 읽지 않음, 이동 목적지는 DOCUMENT 목록으로 다시 검사). 목록 밖 host 는 '허용 목록 밖 발행처' 사유로 남는다. 네이버 뉴스(n.news.naver.com·news.naver.com)는 넣지 않는다 — 이용약관이 자동 수집을 금하고 robots.txt 가 전부 막는다(약관 정리 K2, 2026-10-18). robots.txt 는 실행마다(하루 캐시) 모든 hop 에서 확인한다. news.google.com 재배포 링크는 원 기사 주소를 스크립트로만 풀 수 있어 넣지 않았다.",
   "review_default": "UNREVIEWED_TERMS — 개인 연구용 본문 캐시(재배포 없음). 운영 전 발행처 이용약관 확인 필요(lead/대표님)",
   "hosts": [
-    {"host": "n.news.naver.com", "market": "KR", "role": "DOCUMENT", "review": "UNREVIEWED_TERMS"},
-    {"host": "news.naver.com", "market": "KR", "role": "DOCUMENT", "review": "UNREVIEWED_TERMS"},
     {"host": "www.yna.co.kr", "market": "KR", "role": "DOCUMENT", "review": "UNREVIEWED_TERMS"},
     {"host": "www.hankyung.com", "market": "KR", "role": "DOCUMENT", "review": "UNREVIEWED_TERMS"},
     {"host": "www.mk.co.kr", "market": "KR", "role": "DOCUMENT", "review": "UNREVIEWED_TERMS"},

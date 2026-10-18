@@ -66,7 +66,12 @@ from stockbot.markets.kr.sources.kr_macro_calendar import (
     KR_MACRO_CALENDAR_ENABLED_ENV,
     refresh_kr_macro_calendar,
 )
-from stockbot.markets.kr.sources.naver_news import fetch_naver_news
+from stockbot.markets.kr.sources.naver_news import (
+    NAVER_RETENTION_REASON,
+    NAVER_SEARCH_RETENTION,
+    NAVER_SEARCH_RETENTION_DAYS,
+    fetch_naver_news,
+)
 from stockbot.markets.us.sources.finnhub_client import FinnhubClient
 from stockbot.markets.us.sources.macro_reaction_collector import (
     MacroReactionConfig,
@@ -368,6 +373,87 @@ def _existing_watchlist_news(path: Path) -> dict[str, dict[str, object]]:
     return out
 
 
+def _stored_at(value: object) -> datetime | None:
+    """A stored ISO stamp as an aware UTC instant; naive or unparseable = ``None``."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        moment = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is None or moment.utcoffset() is None:
+        return None
+    return moment.astimezone(UTC)
+
+
+def _carried_kr_items(
+    prior: dict[str, object], prior_items: list[object], *, now: datetime,
+) -> tuple[list[object], dict[str, object] | None]:
+    """The KR (Naver News Search) items a row carries from the previous cycle, within the terms.
+
+    Naver search API terms 2.4 (K1): a server may keep search results for history lookup for at
+    most :data:`NAVER_SEARCH_RETENTION`, counted from when they were stored — here the row's
+    ``fetched_at_utc`` (every item of a KR row comes from that one successful search; a failed or
+    skipped cycle carries the items with their stamp). Past it the items go (``[]``) and the row
+    says so (``items_expired``: count, the stored stamp, the rule); items whose stamp is missing or
+    unreadable cannot be shown to be inside the window and go the same way. A row already emptied
+    keeps its ``items_expired`` record until a new search refills it.
+    """
+    if not prior_items:
+        carried = prior.get("items_expired")
+        return [], carried if isinstance(carried, dict) else None
+    stamp = prior.get("fetched_at_utc")
+    stored = _stored_at(stamp)
+    now_utc = (now if now.tzinfo is not None else now.replace(tzinfo=UTC)).astimezone(UTC)
+    if stored is not None and stored >= now_utc - NAVER_SEARCH_RETENTION:
+        return prior_items, None
+    return [], {
+        "count": len(prior_items),
+        "stored_at_utc": stamp if isinstance(stamp, str) else None,
+        "removed_at_utc": now_utc.isoformat(),
+        "retention_days": NAVER_SEARCH_RETENTION_DAYS,
+        "reason": NAVER_RETENTION_REASON,
+    }
+
+
+def _with_kr_carry(
+    row: dict[str, object], prior: dict[str, object], prior_items: list[object], *,
+    now: datetime,
+) -> dict[str, object]:
+    """``row`` (a KR row that carries the previous items) with :func:`_carried_kr_items` applied."""
+    items, expired = _carried_kr_items(prior, prior_items, now=now)
+    row["items"] = items
+    if expired is not None:
+        row["items_expired"] = expired
+    return row
+
+
+def _expire_stored_kr_news(path: Path, *, now: datetime) -> int:
+    """The no-credential branch writes no file, so the stored KR items would stay past the terms'
+    window: drop them in place (atomic rewrite only when one went). Returns the items dropped."""
+    raw = None
+    with suppress(OSError, ValueError, TypeError):
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or raw.get("schema") != "watchlist_news.v1":
+        return 0
+    dropped = 0
+    rows = raw.get("rows") if isinstance(raw.get("rows"), list) else []
+    for row in rows:
+        if not isinstance(row, dict) or not _is_kr_symbol(str(row.get("symbol") or "").upper()):
+            continue
+        items = row.get("items") if isinstance(row.get("items"), list) else []
+        if not items:
+            continue
+        kept, expired = _carried_kr_items(row, items, now=now)
+        if expired is not None:
+            dropped += len(items)
+            row["items"] = kept
+            row["items_expired"] = expired
+    if dropped:
+        write_json(path, raw)
+    return dropped
+
+
 def _watchlist_news_items(articles: Iterable[object]) -> list[dict[str, object]]:
     items: list[dict[str, object]] = []
     for article in articles:
@@ -523,6 +609,11 @@ def refresh_watchlist_news(
 
     부분 실패 격리: 한 심볼의 fetch 실패는 그 심볼의 직전 기사만 유지한 채 사유를 남기고, 다른
     심볼의 갱신이나 파일 자체를 지우지 않는다.
+
+    보관 상한(네이버 검색 API 약관 2.4, K1): KR 행의 직전 기사는 그 행의 저장 시각
+    (``fetched_at_utc``)부터 21일 안에서만 넘겨받는다 — 넘으면 비우고 ``items_expired`` 로 남긴다
+    (:func:`_carried_kr_items`). 키가 하나도 없어 수집을 건너뛰는 사이클도 저장된 KR 기사의
+    기한은 지킨다(:func:`_expire_stored_kr_news`). US(Finnhub) 행은 이 규칙 밖이다.
     """
     path = watchlist_news_path(Path(state_dir))
     previous = _existing_watchlist_news(path)
@@ -532,6 +623,8 @@ def refresh_watchlist_news(
     kr_enabled = bool(client_id and client_secret)
     us_enabled = bool(finnhub_key)
     if not kr_enabled and not us_enabled:
+        # No search this cycle, but the stored KR items still age out (terms K1, 21 days).
+        _expire_stored_kr_news(path, now=now)
         return {
             "status": "UNAVAILABLE_NO_CREDENTIALS",
             "row_count": len(previous),
@@ -589,7 +682,7 @@ def refresh_watchlist_news(
         prior_items = prior.get("items") if isinstance(prior.get("items"), list) else []
         market = "KR" if _is_kr_symbol(symbol) else "US"
         if not (kr_enabled if market == "KR" else us_enabled):
-            rows.append({
+            row = {
                 "symbol": symbol,
                 "name": prior.get("name"),
                 "market": market,
@@ -602,10 +695,12 @@ def refresh_watchlist_news(
                     if market == "KR"
                     else "FINNHUB_API_KEY 가 없어 미국 종목 뉴스를 조회하지 않습니다."
                 ),
-            })
+            }
+            # KR items are Naver search results: carried only inside the terms' 21 days.
+            rows.append(_with_kr_carry(row, prior, prior_items, now=now) if market == "KR" else row)
             continue
         if symbol not in due_set:
-            rows.append({
+            row = {
                 "symbol": symbol,
                 "name": prior.get("name"),
                 "market": market,
@@ -614,7 +709,8 @@ def refresh_watchlist_news(
                 "last_attempt_at_utc": prior.get("last_attempt_at_utc"),
                 "status": str(prior.get("status") or "PENDING_FIRST_FETCH"),
                 "error": prior.get("error"),
-            })
+            }
+            rows.append(_with_kr_carry(row, prior, prior_items, now=now) if market == "KR" else row)
             continue
         if market == "US":
             row, outcome = _us_watchlist_news_row(
@@ -638,7 +734,7 @@ def refresh_watchlist_news(
             # 종목명이 없으면 검색어가 없다 — 티커로 검색하면 사실상 0건이라(naver_news 헤더 실측)
             # 콜을 쓰지 않고 사유만 남긴다.
             failed.append(symbol)
-            rows.append({
+            rows.append(_with_kr_carry({
                 "symbol": symbol,
                 "name": None,
                 "market": "KR",
@@ -647,7 +743,7 @@ def refresh_watchlist_news(
                 "last_attempt_at_utc": now.isoformat(),
                 "status": "NAME_UNRESOLVED",
                 "error": "KIS 종목 마스터에서 종목명을 찾지 못해 검색어를 만들 수 없습니다.",
-            })
+            }, prior, prior_items, now=now))
             continue
         try:
             articles = fetch_naver_news(
@@ -658,7 +754,7 @@ def refresh_watchlist_news(
             )
         except Exception as exc:
             failed.append(symbol)
-            rows.append({
+            rows.append(_with_kr_carry({
                 "symbol": symbol,
                 "name": name,
                 "market": "KR",
@@ -667,7 +763,7 @@ def refresh_watchlist_news(
                 "last_attempt_at_utc": now.isoformat(),
                 "status": "ERROR",
                 "error": _redacted_error(exc),
-            })
+            }, prior, prior_items, now=now))
             continue
         refreshed.append(symbol)
         rows.append({

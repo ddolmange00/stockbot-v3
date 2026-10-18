@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 
 from stockbot.analysis.interpretation_brief import (
     INTERPRETATION_FILENAME,
+    NAVER_NEWS_EXCLUDED,
     _facts_from_snapshot,
     _fingerprint,
     _structural_fingerprint,
@@ -29,6 +30,11 @@ def _snapshot(created="2026-07-19T00:00:00+00:00") -> dict:
                       "sectors": [{"label": "에너지", "change_pct": 1.2}],
                       "news": [{"headline": "Iran hits Gulf states after strikes", "summary": "geo"}]},
     }
+
+
+def _analysis(symbol: str, market: str, news: list[dict]) -> dict:
+    """One stored company analysis as the snapshot carries it (``company_analysis.items[]``)."""
+    return {"symbol": symbol, "market": market, "full": {"news": news}}
 
 
 def _write_snap(tmp_path, snap):
@@ -61,7 +67,10 @@ def test_generates_validates_and_caches(tmp_path):
     assert b is not None and b["market_thesis"].startswith("코스피")
     assert len(b["news_notes"]) == 1  # 환각 뉴스 차단
     assert b["news_notes"][0]["headline"] == "Iran hits Gulf states after strikes"
-    assert b["kr_news_notes"][0]["title"] == "삼성전자 신규 수주"
+    # K1: the scan's news_digest is Naver News Search - not in the pool, so the note is dropped and
+    # the brief says why the KR news side is empty.
+    assert b["kr_news_notes"] == []
+    assert b["kr_news_blank_reason"] == NAVER_NEWS_EXCLUDED
     assert b["model"] and b["source_fingerprint"]
     # 같은 fingerprint = 재생성 0
     refresh_interpretation_brief(tmp_path, obs, knowledge_root=tmp_path / "knowledge", now=_NOW, generate_fn=gen)
@@ -109,29 +118,31 @@ def test_kr_live_axes_participate_in_fingerprint() -> None:
     assert _fingerprint(snap, "2026-08-21") != before
 
 
-def test_broad_kr_market_news_is_an_ai_fact_and_invalidates_both_caches() -> None:
+def test_naver_news_is_never_an_ai_fact_nor_a_cache_key() -> None:
+    """K1 (NAVER API terms 2.3: no AI input): the KR market feed, the scan's news_digest and KR
+    company-analysis news (all Naver News Search) stay out of the facts and the fingerprints; a
+    non-Naver company-analysis row (US, Finnhub) is still a fact."""
     snap = _snapshot()
     before = _fingerprint(snap, "2026-08-23")
     structural_before = _structural_fingerprint(snap, "2026-08-23", "knowledge")
     snap["kr_market_news"] = {
         "generated_at_utc": "2026-08-23T00:20:00+00:00",
-        "rows": [{
-            "topic": "FX",
-            "title": "원달러 환율 급등으로 외국인 수급 경계",
-            "published_at": "2026-08-23T09:15:00+09:00",
-        }],
+        "rows": [{"topic": "FX", "title": "합성 환율 제목", "published_at": "2026-08-23T09:15:00+09:00"}],
     }
+    assert _fingerprint(snap, "2026-08-23") == before  # the Naver feed is no input, no cache key
+    assert _structural_fingerprint(snap, "2026-08-23", "knowledge") == structural_before
+    snap["company_analysis"] = {"items": [
+        _analysis("005930", "KR", [{"title": "합성 KR 종목 제목", "source": "naver_news_search",
+                                    "published_at": "2026-08-23T08:00:00+09:00"}]),
+        _analysis("NVDA", "US", [{"title": "Synthetic US headline", "source": "Yahoo",
+                                  "published_at": "2026-08-23T01:00:00+00:00"}]),
+    ]}
 
     facts = _facts_from_snapshot(snap)
 
     assert facts is not None
-    assert any(
-        row["title"] == "원달러 환율 급등으로 외국인 수급 경계"
-        and row["basis"] == "KR_MARKET_FEED"
-        for row in facts["국장_뉴스"]
-    )
-    assert _fingerprint(snap, "2026-08-23") != before
-    assert _structural_fingerprint(snap, "2026-08-23", "knowledge") != structural_before
+    assert [row["title"] for row in facts["국장_뉴스"]] == ["Synthetic US headline"]
+    assert facts["국장_뉴스_제외"] == NAVER_NEWS_EXCLUDED
 
 
 def test_price_flow_date_mismatch_invalidates_advisor_cache_and_is_explicit_fact() -> None:
@@ -243,19 +254,24 @@ def test_generator_exception_fail_soft(tmp_path):
 
 
 def test_kr_notes_bind_symbol_and_severity(tmp_path):
-    obs = _write_snap(tmp_path, _snapshot())
+    snap = _snapshot()
+    snap["company_analysis"] = {"items": [_analysis("NVDA", "US", [
+        {"title": "Synthetic order win", "source": "Yahoo", "published_at": "2026-07-19T00:00:00+00:00"},
+    ])]}
+    obs = _write_snap(tmp_path, snap)
 
     def gen(model, facts):
         return {"market_thesis": "t.",
-                "kr_news_notes": [{"title": "삼성전자 신규 수주", "implication": "i",
+                "kr_news_notes": [{"title": "Synthetic order win", "implication": "i",
                                     "severity": 0.7},
-                                   {"title": "삼성전자 신규 수주", "implication": "bad",
+                                   {"title": "Synthetic order win", "implication": "bad",
                                     "severity": 7.0}]}  # 범위 밖 = None
 
     b = refresh_interpretation_brief(tmp_path, obs, knowledge_root=tmp_path / "knowledge", now=_NOW, generate_fn=gen)
     n0 = b["kr_news_notes"][0]
-    assert n0["symbol"] == "005930" and n0["severity"] == 0.7
+    assert n0["symbol"] == "NVDA" and n0["severity"] == 0.7
     assert b["kr_news_notes"][1]["severity"] is None
+    assert b["kr_news_blank_reason"] is None
 
 
 def test_load_severity_map(tmp_path):
@@ -360,9 +376,8 @@ def test_ollama_call_binds_input_pools_as_json_schema_enums(tmp_path, monkeypatc
     assert schema["properties"]["news_notes"]["items"]["properties"]["headline"]["enum"] == [
         "Iran hits Gulf states after strikes",
     ]
-    assert schema["properties"]["kr_news_notes"]["items"]["properties"]["title"]["enum"] == [
-        "삼성전자 신규 수주",
-    ]
+    # The only KR news in the snapshot is the scan's Naver news_digest: no pool, zero items (K1).
+    assert schema["properties"]["kr_news_notes"]["maxItems"] == 0
     assert schema["properties"]["kr_sector_hints"]["items"]["properties"]["sector"]["enum"] == [
         "에너지", "은행",
     ]
@@ -381,21 +396,23 @@ def test_schema_locks_empty_pools_to_zero_items():
 
 def test_ambiguous_title_prefix_dropped(tmp_path):
     # safety-audit R1 봉합: 40자 접두 공유 제목 2개 → 모호 = 드롭(오바인딩 차단)·정확 일치는 통과.
-    shared = "[특징주] 반도체 관련주 일제히 강세 지속되며 상승 흐름 이어가" # 40자+ 공유 접두
+    shared = "Synthetic chip stocks extend their rally for a third session as"  # 40자+ 공유 접두
     snap = _snapshot()
-    snap["candidates"]["news_digest"] = [
-        {"symbol": "005930", "title": shared + " 삼성전자", "tags": []},
-        {"symbol": "000660", "title": shared + " SK하이닉스", "tags": []},
-    ]
+    snap["company_analysis"] = {"items": [
+        _analysis("NVDA", "US", [{"title": shared + " NVDA", "source": "Yahoo",
+                                  "published_at": "2026-07-19T00:00:00+00:00"}]),
+        _analysis("AMD", "US", [{"title": shared + " AMD", "source": "Yahoo",
+                                 "published_at": "2026-07-19T00:00:00+00:00"}]),
+    ]}
     obs = _write_snap(tmp_path, snap)
 
     def gen(model, facts):
         return {"market_thesis": "t.",
                 "kr_news_notes": [
                     {"title": shared + " 다른꼬리", "implication": "i", "severity": 0.9},  # 모호 → 드롭
-                    {"title": shared + " 삼성전자", "implication": "i", "severity": 0.5},  # 정확 → 통과
+                    {"title": shared + " NVDA", "implication": "i", "severity": 0.5},  # 정확 → 통과
                 ]}
 
     b = refresh_interpretation_brief(tmp_path, obs, knowledge_root=tmp_path / "knowledge", now=_NOW, generate_fn=gen)
     assert len(b["kr_news_notes"]) == 1
-    assert b["kr_news_notes"][0]["symbol"] == "005930" and b["kr_news_notes"][0]["severity"] == 0.5
+    assert b["kr_news_notes"][0]["symbol"] == "NVDA" and b["kr_news_notes"][0]["severity"] == 0.5

@@ -242,7 +242,10 @@ def test_each_market_tab_reads_its_own_market(tmp_path: Path) -> None:
     kr_in, us_in, all_in = _inputs(kr), _inputs(us), _inputs(both)
     # KR = KR market primary, overnight US only as an input section.
     assert kr_in["kr_index"]["role"] == "PRIMARY" and kr_in["us_index"]["role"] == "INPUT"
-    assert {"kr_sectors", "kr_flows", "kr_news", "kr_disclosures", "kr_calendar"} <= kr_in.keys()
+    assert {"kr_sectors", "kr_flows", "kr_disclosures", "kr_calendar"} <= kr_in.keys()
+    # K1 (Naver API terms 2.3): the KR market feed is Naver News Search — present on disk, never an
+    # AI input.
+    assert "kr_news" not in kr_in and not any(f.startswith("kr_news.") for f in _facts(kr))
     assert not {"us_news", "us_calendar", "us_disclosures"} & kr_in.keys()
     # US = US market primary, the Asian close only as an input.
     assert us_in["us_index"]["role"] == "PRIMARY" and us_in["kr_index"]["role"] == "INPUT"
@@ -279,8 +282,7 @@ def test_the_phase_changes_what_is_read(tmp_path: Path) -> None:
     assert live_f["kr_index.kr_mkt_kospi_last"] == {**live_f["kr_index.kr_mkt_kospi_last"],
                                                     "basis": "LIVE", "value": 3451.0}
     assert live_f["kr_index.kr_mkt_kospi"]["basis"] == "PREV_CLOSE"
-    assert "kr_news.1" in live_f and live_f["kr_news.1"]["value"].startswith("원/달러")  # since the open only
-    assert len([f for f in live_f if f.startswith("kr_news.")]) == 1
+    assert not any(f.startswith("kr_news.") for f in live_f)  # Naver search results: no AI input (K1)
     # 장마감: the close print, and the next session's calendar is carried over.
     assert close_f["kr_index.kr_mkt_kospi_last"]["basis"] == "SESSION_CLOSE"
     assert close_f["kr_index.kr_mkt_kospi_last"]["value"] == 3460.5
@@ -354,14 +356,14 @@ def test_nothing_known_after_the_brief_instant_is_read(tmp_path: Path) -> None:
     observed = [f for f in facts.values() if f["basis"] != "SCHEDULED"]  # a schedule is known ahead
     assert observed and all(f["as_of"] <= "2026-09-22T23:40:00Z" for f in observed)
     assert any(f["basis"] == "SCHEDULED" for f in facts.values())
-    news = tmp_path / "data" / "state" / "kr_market_news.json"
-    doc = json.loads(news.read_text(encoding="utf-8"))
-    doc["generated_at_utc"] = "2026-09-23T05:00:00+00:00"
-    news.write_text(json.dumps(doc), encoding="utf-8")
+    brief = tmp_path / "data" / "state" / "us_market_brief.json"
+    doc = json.loads(brief.read_text(encoding="utf-8"))
+    doc["fetched_at_utc"] = "2026-09-23T05:00:00+00:00"
+    brief.write_text(json.dumps(doc), encoding="utf-8")
     later = sb.produce(tmp_path, "KR", "PRE", _at("2026-09-22T23:40:00Z"), sessions=fixture_sessions,
                        feature_rows=fixture_feature_rows, chat=fixture_chat, model="fixture-llm", dry_run=True)
-    assert _inputs(later)["kr_news"]["status"] == "STALE"
-    assert not any(f.startswith("kr_news.") for f in _facts(later))
+    assert _inputs(later)["us_index"]["status"] == "STALE"
+    assert not any(f.startswith("us_index.") and f.endswith("_last") for f in _facts(later))
 
 
 def test_us_breadth_comes_from_the_lake_features_as_known_at_the_brief(tmp_path: Path) -> None:
@@ -383,7 +385,7 @@ def test_no_facts_at_all_is_an_explicit_gap_brief(tmp_path: Path) -> None:
                      feature_rows=lambda *a: [], chat=fixture_chat, model="fixture-llm")
     assert (out.status, out.exit_code) == ("NO_FACTS", 3)
     assert out.brief["explanation"] is None
-    assert {g["input"] for g in out.brief["gaps"]} >= {"kr_index", "kr_news", "kr_runner"}
+    assert {g["input"] for g in out.brief["gaps"]} >= {"kr_index", "kr_runner"}
 
 
 # --------------------------------------------------------------------------- the Rust runner

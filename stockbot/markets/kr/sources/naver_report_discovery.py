@@ -3,6 +3,13 @@
 Naver is only the index.  A result becomes ingestible only when its HTTPS URL belongs to an
 explicit official-domain allowlist and the downloaded body is a bounded PDF.  Naver Finance pages,
 blogs, news articles, and HTML search results are never scraped or treated as reports.
+
+Nothing of the Naver answer outlives the call (NAVER API terms 2.3/2.4, K1 in
+``docs/research/2026-10-18-source-terms-addendum.md``: search data and anything derived from it
+may be cached at most 21 days, never fed to AI).  A result's title is read only in memory to judge
+relevance; a candidate carries the publisher's own PDF URL and its host — what the caller keeps is
+the publisher's PDF, that URL and when it was received.  No search title, summary or link list is
+returned, stored or logged.
 """
 from __future__ import annotations
 
@@ -50,7 +57,9 @@ class NaverReportDiscoveryError(RuntimeError):
 
 @dataclass(frozen=True)
 class ReportPdfCandidate:
-    title: str
+    """One publisher PDF a search pointed at: the publisher's own HTTPS URL and host (no search
+    title — module doc)."""
+
     url: str
     host: str
     search_kind: str
@@ -91,7 +100,11 @@ def official_host(host: str, allowed_hosts: Iterable[str] = OFFICIAL_REPORT_HOST
     return any(normalized == item or normalized.endswith(f".{item}") for item in allowed_hosts)
 
 
-def _candidate(item: object, kind: str, allowed_hosts: Iterable[str]) -> ReportPdfCandidate | None:
+def _candidate(
+    item: object, kind: str, allowed_hosts: Iterable[str], *, symbol: str, company_name: str,
+) -> ReportPdfCandidate | None:
+    """An allowlisted direct-PDF result that names the company (in its title or URL), else
+    ``None``. The title is read here and dropped (module doc)."""
     if not isinstance(item, dict):
         return None
     url = item.get("link")
@@ -105,12 +118,14 @@ def _candidate(item: object, kind: str, allowed_hosts: Iterable[str]) -> ReportP
     if PurePosixPath(parsed.path).suffix.lower() != ".pdf":
         return None
     raw_title = item.get("title") if isinstance(item.get("title"), str) else ""
-    title = re.sub(r"<[^>]+>", "", html.unescape(raw_title)).strip() or "증권사 리포트"
-    return ReportPdfCandidate(title=title[:200], url=parsed.geturl(), host=parsed.hostname, search_kind=kind)
+    title = re.sub(r"<[^>]+>", "", html.unescape(raw_title)).strip()
+    if not _relevant(title, parsed.geturl(), symbol, company_name):
+        return None
+    return ReportPdfCandidate(url=parsed.geturl(), host=parsed.hostname, search_kind=kind)
 
 
-def _relevant(candidate: ReportPdfCandidate, symbol: str, company_name: str) -> bool:
-    haystack = re.sub(r"\s+", "", f"{candidate.title} {unquote(candidate.url)}").casefold()
+def _relevant(title: str, url: str, symbol: str, company_name: str) -> bool:
+    haystack = re.sub(r"\s+", "", f"{title} {unquote(url)}").casefold()
     normalized_name = re.sub(r"\s+", "", company_name).casefold()
     return symbol in haystack or (bool(normalized_name) and normalized_name in haystack)
 
@@ -162,8 +177,10 @@ def discover_report_pdfs(
                 continue
             successful_searches += 1
             for item in items:
-                candidate = _candidate(item, kind, allowed_hosts)
-                if candidate is not None and _relevant(candidate, symbol, company_name):
+                candidate = _candidate(
+                    item, kind, allowed_hosts, symbol=symbol, company_name=company_name,
+                )
+                if candidate is not None:
                     found.setdefault(candidate.url, candidate)
     if successful_searches == 0:
         raise NaverReportDiscoveryError(

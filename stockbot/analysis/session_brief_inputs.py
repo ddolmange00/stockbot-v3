@@ -611,29 +611,6 @@ def read_kr_sector_flow(need: Need, roots: Roots, now_ns: int, *, role: str = "P
 MAX_HEADLINES = 8
 
 
-def read_kr_news(need: Need, roots: Roots, now_ns: int, window_start_ns: int,
-                 *, role: str = "PRIMARY") -> InputRead:
-    name, label = "kr_news", "국장 시장 뉴스(제목)"
-    source = "data/state/kr_market_news.json"
-    doc, error = _read_json(roots.state / "kr_market_news.json")
-    if error:
-        return _absent(name, label, role, source, error)
-    if not isinstance(doc, dict) or doc.get("schema") != "kr_market_news.v1":
-        return InputRead(name, label, role, "UNREADABLE", source, reason="국장 뉴스 파일 형식이 다름")
-    if _written_after(doc.get("generated_at_utc"), now_ns):
-        return InputRead(name, label, role, "STALE", source, reason=FUTURE_FILE)
-    rows = []
-    for row in doc.get("rows") or []:
-        if not isinstance(row, dict) or not isinstance(row.get("title"), str):
-            continue
-        at = parse_instant(row.get("published_at"))
-        if at is None or at > now_ns or at < window_start_ns:
-            continue
-        rows.append((at, row))
-    return _headline_input(name, label, role, source, rows, doc.get("generated_at_utc"),
-                           lambda row: row.get("title"), lambda row: row.get("source"))
-
-
 def read_us_news(need: Need, roots: Roots, now_ns: int, window_start_ns: int,
                  *, role: str = "PRIMARY") -> InputRead:
     name, label = "us_news", "미장 뉴스(제목)"
@@ -1005,7 +982,6 @@ __all__ = [
     "read_disclosures",
     "read_kr_calendar",
     "read_kr_index",
-    "read_kr_news",
     "read_kr_sector_flow",
     "read_kr_sectors",
     "read_runner",
