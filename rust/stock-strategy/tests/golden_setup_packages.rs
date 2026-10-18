@@ -93,18 +93,19 @@ const PACKAGES: [(&str, &str, DiscoveryRule, Timeframe, &str); 8] = [
     ),
 ];
 
-/// The versions decision c superseded (contract v1.14): still shipped and
-/// compiled — replays and what they opened keep them; a deployment hands them
-/// over (`stockctl packages handover`).
 /// FLOW-1018 §1-2's discovery rules (C7 · C8 · D4 structure pullbacks, E5 the early uptrend,
-/// F4 the adverse-news absorption): their packages S12–S14 come with the V6 package step, until
-/// then the rules alone.
+/// F4 the adverse-news absorption): no package of [`PACKAGES`] pairs them — their packages
+/// S12–S14 came with the V6 package round as playbook versions
+/// (`every_playbook_version_pm_is_the_priority_table_s`, `the_v6_round_versions_state_the_round`).
 const PACKAGELESS: [DiscoveryRule; 3] = [
     DiscoveryRule::D1SetupsStructurePullbackV1,
     DiscoveryRule::D1SetupsEarlyUptrendV1,
     DiscoveryRule::D1SetupsAdverseAbsorbV1,
 ];
 
+/// The versions decision c superseded (contract v1.14): still shipped and
+/// compiled — replays and what they opened keep them; a deployment hands them
+/// over (`stockctl packages handover`).
 const SUPERSEDED: [(&str, &str, DiscoveryRule, Timeframe, &str); 5] = [
     (
         "S04_SWING_BREAKOUT",
@@ -511,14 +512,15 @@ fn every_package_pm_is_the_priority_table_s() {
 }
 
 /// The STR-32 playbook versions (and PB-EVT's 1.1.0, S04 1.6.1, S06 / S09 1.2.0, the warmup-60
-/// versions S04 1.6.2, S04R 1.1.1, S03S 1.2.1, S07 / S08 / S10 1.1.1): the runner
+/// versions S04 1.6.2, S04R 1.1.1, S03S 1.2.1, S07 / S08 / S10 1.1.1, the V6 package round's S03S /
+/// S06 / S09 1.3.0, S04 1.7.0, S04R / S07 / S08 / S10 1.2.0 and the new S12–S14 1.0.0): the runner
 /// set's check above for the versions it does not list — every row's `pm` is the compiled package's PM axis (its
 /// `+playbook-pm.<rule>` suffix the PM rule in force), and the table's `pm_axes` states that
 /// axis with the package's canonical PM text. A stale row would rank its pair
 /// `priority_row_missing` only at run time.
 #[test]
 fn every_playbook_version_pm_is_the_priority_table_s() {
-    const PLAYBOOK_VERSIONS: [(&str, &str); 17] = [
+    const PLAYBOOK_VERSIONS: [(&str, &str); 28] = [
         ("S03S_SWING_PULLBACK_BUY", "1.2.0"),
         ("S03S_SWING_PULLBACK_BUY", "1.2.1"),
         ("S04_SWING_BREAKOUT", "1.6.0"),
@@ -536,6 +538,18 @@ fn every_playbook_version_pm_is_the_priority_table_s() {
         ("S07_EVENT_GAP_FILL", "1.1.1"),
         ("S08_EVENT_CONTINUATION", "1.1.0"),
         ("S08_EVENT_CONTINUATION", "1.1.1"),
+        // FLOW-1018 §1-9 · §1-4 · §1-2: the V6 package round.
+        ("S03S_SWING_PULLBACK_BUY", "1.3.0"),
+        ("S04_SWING_BREAKOUT", "1.7.0"),
+        ("S04_SWING_RETEST", "1.2.0"),
+        ("S06_SWING_TREND_FOLLOW", "1.3.0"),
+        ("S07_EVENT_GAP_FILL", "1.2.0"),
+        ("S08_EVENT_CONTINUATION", "1.2.0"),
+        ("S09_VALUE_PULLBACK_BUY", "1.3.0"),
+        ("S10_WYCKOFF_SPRING", "1.2.0"),
+        ("S12_STRUCTURE_PULLBACK", "1.0.0"),
+        ("S13_EARLY_UPTREND", "1.0.0"),
+        ("S14_ADVERSE_ABSORB", "1.0.0"),
     ];
     let table: serde_json::Value =
         serde_json::from_str(&read("strategies/capital/setup_priority.v1.json"))
@@ -584,6 +598,119 @@ fn every_playbook_version_pm_is_the_priority_table_s() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The V6 package round (FLOW-1018 §1-9 · §1-4 · §1-2), version by version as it states it: every
+/// new version sizes by the setup type table; S03S / S06 / S09 1.3.0 and S12 manage by
+/// `SWING_PM_V6` — the profile's shape in KR and US — and hold their T4 pairs by the entry's
+/// `t4_hold` (`ON`, 1 ATR, read by `NOT setup_hold`); S04R / S08 1.2.0 hold theirs on
+/// `SWING_PM_V4`; the packages without a T4 pair declare no hold; S12–S14 discover FLOW-1018 §1-2's
+/// rules on their predecessors' pair timings, S11 1.1.0 (no pair row) compiles alike.
+#[test]
+fn the_v6_round_versions_state_the_round() {
+    use stock_domain::market::MarketId;
+    use stock_strategy::policy_params::{EntryHold, PositionGrammar};
+    const ROUND: [(&str, &str, Option<DiscoveryRule>, bool, bool); 12] = [
+        // (id, version, its new rule, SWING_PM_V6, a T4 hold)
+        ("S03S_SWING_PULLBACK_BUY", "1.3.0", None, true, true),
+        ("S06_SWING_TREND_FOLLOW", "1.3.0", None, true, true),
+        ("S09_VALUE_PULLBACK_BUY", "1.3.0", None, true, true),
+        ("S04_SWING_RETEST", "1.2.0", None, false, true),
+        ("S08_EVENT_CONTINUATION", "1.2.0", None, false, true),
+        ("S04_SWING_BREAKOUT", "1.7.0", None, false, false),
+        ("S07_EVENT_GAP_FILL", "1.2.0", None, false, false),
+        ("S10_WYCKOFF_SPRING", "1.2.0", None, false, false),
+        ("S11_INTRADAY_MOMENTUM", "1.1.0", None, false, false),
+        (
+            "S12_STRUCTURE_PULLBACK",
+            "1.0.0",
+            Some(DiscoveryRule::D1SetupsStructurePullbackV1),
+            true,
+            true,
+        ),
+        (
+            "S13_EARLY_UPTREND",
+            "1.0.0",
+            Some(DiscoveryRule::D1SetupsEarlyUptrendV1),
+            false,
+            false,
+        ),
+        (
+            "S14_ADVERSE_ABSORB",
+            "1.0.0",
+            Some(DiscoveryRule::D1SetupsAdverseAbsorbV1),
+            false,
+            false,
+        ),
+    ];
+    let context = context();
+    for (id, version, rule, v6, hold) in ROUND {
+        let name = format!("{id}@{version}");
+        let package = compiled_in(&package_source(id, version), &context);
+        let ir = &package.frozen.ir;
+        match &ir.capital_policy {
+            stock_domain::capital::CapitalPolicy::RiskBased {
+                risk_budget_policy_ref,
+                ..
+            } => assert_eq!(
+                risk_budget_policy_ref,
+                policy::SETUP_TYPE_RISK_TIERS,
+                "{name}"
+            ),
+            other => panic!("{name}: a risk-based package, not {other:?}"),
+        }
+        if let Some(rule) = rule {
+            assert_eq!(
+                ir.discovery.policy_ref.as_ref().and_then(DiscoveryRule::of),
+                Some(rule),
+                "{name}"
+            );
+            let opportunities: BTreeSet<&str> = ir
+                .scenario
+                .entry_opportunities
+                .iter()
+                .map(String::as_str)
+                .collect();
+            let timings: BTreeSet<&str> = rule
+                .pairs()
+                .iter()
+                .map(|(_, timing)| timing.code())
+                .collect();
+            assert_eq!(opportunities, timings, "{name}");
+        }
+        let params = position_policy_params(ir).expect("the position policy");
+        if v6 {
+            assert_eq!(
+                params.grammar(),
+                PositionGrammar::SwingLadderShape,
+                "{name}"
+            );
+            let profile = params.ladder_profile().expect("the profile's shape");
+            assert!(
+                profile.covers(MarketId::Kr) && profile.covers(MarketId::Us),
+                "{name}: KR and US"
+            );
+            assert!(
+                profile
+                    .pairs()
+                    .all(|(_, timing)| timing == stock_data::screen::setups::Timing::LimitAtLine),
+                "{name}"
+            );
+        } else {
+            assert_eq!(params.grammar(), PositionGrammar::SwingLadder, "{name}");
+        }
+        if hold {
+            assert_eq!(ir.entry.t4_hold, Some(EntryHold::On), "{name}");
+            assert_eq!(ir.entry.t4_hold_zone_atr_ppm, Some(1_000_000), "{name}");
+            assert!(
+                ir.entry.can_trigger.contains("NOT setup_hold"),
+                "{name}: {}",
+                ir.entry.can_trigger
+            );
+        } else {
+            assert_eq!(ir.entry.t4_hold, None, "{name}");
+        }
+    }
 }
 
 /// Re-audit 2026-10-14 (CODEMAP §9-2): a ladder profile whose T4 entry hold is `ON` holds a fire

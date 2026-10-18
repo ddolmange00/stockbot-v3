@@ -1161,3 +1161,101 @@ fn internal(what: &'static str) -> PlanFailure {
 fn judged_error(error: super::super::manage::ManageError) -> PlanFailure {
     PlanFailure::Fatal(ScanError::Judgment(error.to_string()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The repository's `id@version`, compiled.
+    fn ir(id: &str, version: &str) -> NormalizedStrategyIr {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(format!("strategies/packages/{id}/{version}/strategy.toml"));
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+            .replace("\r\n", "\n");
+        let context = stock_strategy::ir::CompileContext::builtin(
+            "0.1.0",
+            "0.1.0",
+            1_758_400_000_000_000_000,
+        )
+        .expect("the builtin registries build");
+        stock_strategy::compile(&source, &context)
+            .unwrap_or_else(|error| panic!("{id}@{version}: {} {error}", error.code()))
+            .frozen
+            .ir
+    }
+
+    fn ladder(ir: &NormalizedStrategyIr) -> SwingLadderParams {
+        match stock_strategy::position_policy_params(ir).expect("the position policy") {
+            PositionPolicyParams::Ladder(ladder) => ladder,
+            other => panic!("a ladder body, not {other:?}"),
+        }
+    }
+
+    const ON: Option<(EntryHold, u32)> = Some((EntryHold::On, 1_000_000));
+
+    /// FLOW-1018 §1-9 rule 2 ('좋은 자리 대기'): the package entry's `t4_hold` holds every T4 pair in
+    /// both markets — S03S 1.3.0's six (all profile pairs, `SWING_PM_V6`) and S04R 1.2.0's two (no
+    /// profile, `SWING_PM_V4`) — never a pair of another timing; a `SWING_PM_V5` version still holds
+    /// by its own profile, in its profile's market only (S03S 1.2.1: C3 in KR, not in the US); a
+    /// version that declares neither holds nothing (S04R 1.1.1).
+    #[test]
+    fn t4_hold_applies_to_every_t4_pair_in_both_markets() {
+        let markets = [MarketId::Kr, MarketId::Us];
+        let v6 = ir("S03S_SWING_PULLBACK_BUY", "1.3.0");
+        let body = ladder(&v6);
+        for pair in [
+            "C2_EMA10_PULLBACK",
+            "C2_EMA21_PULLBACK",
+            "C3_SMA50_FIRST_TOUCH",
+            "C4_SUPPORT_ZONE",
+            "D1_BOX_BOTTOM",
+            "D2_CONFLUENCE_ZONE",
+        ] {
+            for market in markets {
+                assert_eq!(
+                    t4_hold(&v6, &body, (pair, Timing::LimitAtLine), market),
+                    ON,
+                    "{pair} {market:?}"
+                );
+            }
+        }
+        assert_eq!(
+            t4_hold(
+                &v6,
+                &body,
+                ("C5_H2_PULLBACK", Timing::SignalBar),
+                MarketId::Us
+            ),
+            None
+        );
+        let retest = ir("S04_SWING_RETEST", "1.2.0");
+        let body = ladder(&retest);
+        for pair in ["B1_PIVOT_RETEST", "B2_FLIP_RETEST"] {
+            for market in markets {
+                assert_eq!(
+                    t4_hold(&retest, &body, (pair, Timing::LimitAtLine), market),
+                    ON,
+                    "{pair} {market:?}"
+                );
+            }
+        }
+        let v5 = ir("S03S_SWING_PULLBACK_BUY", "1.2.1");
+        let body = ladder(&v5);
+        let c3 = ("C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine);
+        assert_eq!(t4_hold(&v5, &body, c3, MarketId::Kr), ON);
+        assert_eq!(t4_hold(&v5, &body, c3, MarketId::Us), None);
+        let before = ir("S04_SWING_RETEST", "1.1.1");
+        let body = ladder(&before);
+        assert_eq!(
+            t4_hold(
+                &before,
+                &body,
+                ("B1_PIVOT_RETEST", Timing::LimitAtLine),
+                MarketId::Kr
+            ),
+            None
+        );
+    }
+}
