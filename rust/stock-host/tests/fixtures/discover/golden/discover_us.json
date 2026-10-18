@@ -47,47 +47,19 @@
     },
     "counts": {
       "KR": {
-        "runner": 3,
-        "scan": null,
-        "scan_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "국장 스캔 없음 — 국장 표시 스캔(구 Python) 퇴역(STR-25, 2026-10-03 동결본) — 그 순위·점수·등급은 러너 판단이 아님. 국장 후보는 러너 발굴(러너 블록)"
-        }
+        "runner": 3
       },
       "US": {
-        "runner": 1,
-        "scan": null,
-        "scan_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "미장 스캔 없음 — 미장 표시 스캔 퇴역(STR-25 S4, 2026-10-03) — 미장 후보는 러너 발굴(시장 후보 페이지의 러너 블록)"
-        }
+        "runner": 1
       }
     },
-    "facets": null,
-    "facets_blank_reason": "미장 표시 스캔 퇴역(STR-25 S4, 2026-10-03) — 미장 후보는 러너 발굴(시장 후보 페이지의 러너 블록)",
-    "funnel": null,
-    "funnel_blank_reason": "미장 표시 스캔 퇴역(STR-25 S4, 2026-10-03) — 미장 후보는 러너 발굴(시장 후보 페이지의 러너 블록)",
     "gaps": [
-      {
-        "field": "current_price_distance",
-        "reason": "스캔 레벨까지의 현재가 거리 생산자 없음 — 스캔 시점 가까운 레벨까지 ATR 거리만(국장). 러너 후보는 runner[].distance 에 러너 기준가로 진입·손절·목표까지 거리"
-      },
-      {
-        "field": "tags",
-        "reason": "후보 행에 탐지 태그 목록 없음 — 등급 근거 축·후보 유형으로만 거른다"
-      },
       {
         "field": "core_second_layer",
         "reason": "core 스크린 2층(DART 정본 재무 심화) 병합 미구현 — 1층 순서 그대로"
-      },
-      {
-        "field": "scan",
-        "reason": "미장 표시 스캔 퇴역(STR-25 S4, 2026-10-03) — 미장 후보는 러너 발굴(시장 후보 페이지의 러너 블록)"
       }
     ],
     "market": "US",
-    "rows": null,
-    "rows_blank_reason": "미장 표시 스캔 퇴역(STR-25 S4, 2026-10-03) — 미장 후보는 러너 발굴(시장 후보 페이지의 러너 블록)",
     "runner": {
       "blank_reason": null,
       "lanes": [
@@ -135,12 +107,16 @@
           "state": "SCENARIO_READY"
         }
       ],
-      "not_in_scan": 1,
       "rows": [
         {
           "blank_reason": null,
           "candidate_grade": {
             "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+            "cause": {
+              "args": {},
+              "code": "DESK_SCENARIO_NOT_PUBLISHED",
+              "owner": "desk"
+            },
             "grade": null
           },
           "candidate_id": "US:AAPL:S04@1.0.0:base-1:DAYS:1",
@@ -238,8 +214,8 @@
           {
             "execution": {
               "blank_reason": null,
-              "expected_generation": 8,
-              "generation": 8,
+              "expected_generation": 9,
+              "generation": 9,
               "status": "OK"
             },
             "markets": [
@@ -248,8 +224,8 @@
             ],
             "runtime": {
               "blank_reason": null,
-              "expected_generation": 25,
-              "generation": 25,
+              "expected_generation": 27,
+              "generation": 27,
               "status": "OK"
             },
             "state_dir": "<state>"
@@ -258,18 +234,9 @@
         "kind": "RUNTIME",
         "status": "READY"
       }
-    },
-    "runner_join_blank_reason": null,
-    "scan": null,
-    "scan_blank_reason": "미장 표시 스캔 퇴역(STR-25 S4, 2026-10-03) — 미장 후보는 러너 발굴(시장 후보 페이지의 러너 블록)"
+    }
   },
   "files": [
-    {
-      "blank_reason": null,
-      "name": "surface_snapshot",
-      "path": "data/observe/surface_snapshot.json",
-      "status": "OK"
-    },
     {
       "blank_reason": null,
       "name": "kis_sector_master",

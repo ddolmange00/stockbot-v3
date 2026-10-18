@@ -67,8 +67,8 @@ use super::super::{
     deadline_passed, exit_forecast, fact_event_id, feed_price, freeze_breakout, gates_of, hold,
     in_invalidation_zone, ladder_facts, lot_playbook, lot_rule, mom_day_low, note_guard_covers,
     note_session, note_unjudged, note_unjudged_cause, observation, observe_focus,
-    observe_protected_zone, observe_tp_lines, readable_bars, suspect_unrebased, tape_error,
-    worse_of, zone_fact,
+    observe_held_setups, observe_protected_zone, observe_tp_lines, readable_bars,
+    suspect_unrebased, tape_error, worse_of, zone_fact,
 };
 use super::close::{CloseFacts, judged_close, record_judged_close};
 use super::effect::{self, Feed, Issuer, Raise, Sell, Under};
@@ -709,6 +709,10 @@ pub(in crate::composition::manage) fn bar_tick(
         )?;
     }
     note_guard_covers(work, lot);
+    // FLOW-1018 §1-8: the held instrument's setup signals, recorded once per judged session.
+    if actionable(quality) {
+        observe_held_setups(work, lot, view);
+    }
 
     // ── the machines ──
     let exit_before = exit_state(lot);

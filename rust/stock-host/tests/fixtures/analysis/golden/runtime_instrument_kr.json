@@ -119,6 +119,8 @@
     "instrument_ids": [
       "005930"
     ],
+    "judge": [],
+    "judge_blank_reason": "러너 판단 층 표시에 이 종목의 행이 없음 — 보유 로트가 없거나 러너가 아직 그 회차를 남기지 않음",
     "market": "KR",
     "name": "삼성전자",
     "name_blank_reason": null,
@@ -462,13 +464,13 @@
         "scenario_revision_now_basis": null,
         "scenario_revision_now_basis_blank_reason": {
           "code": "ERROR",
-          "message": "invalid type: integer `0`, expected string or map",
+          "message": "SIDECAR_UNREADABLE: invalid type: integer `0`, expected string or map",
           "source": "runtime.sqlite position_state sidecar_json",
           "text": "러너 관리 기록(sidecar)을 ManageMemory 로 읽지 못함 — 현재 시나리오 개정과 존 기계를 읽지 못함"
         },
         "scenario_revision_now_blank_reason": {
           "code": "ERROR",
-          "message": "invalid type: integer `0`, expected string or map",
+          "message": "SIDECAR_UNREADABLE: invalid type: integer `0`, expected string or map",
           "source": "runtime.sqlite position_state sidecar_json",
           "text": "러너 관리 기록(sidecar)을 ManageMemory 로 읽지 못함 — 현재 시나리오 개정과 존 기계를 읽지 못함"
         },
@@ -480,6 +482,18 @@
         "stop": "262000",
         "strategy": "S04",
         "symbol": "005930",
+        "tp1_guard": null,
+        "tp1_guard_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "TP1 절반 손절(guard) 없음 — TP1 전이거나 TP1 기계가 이 로트를 지키지 않음(Waived · Deferred)"
+        },
+        "tp_lines": null,
+        "tp_lines_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "runtime.sqlite position_state sidecar_json",
+          "quality": "형식 오류",
+          "text": "러너 관리 기록(sidecar)을 ManageMemory 로 읽지 못함 — TP 선을 읽지 못함: SIDECAR_UNREADABLE: invalid type: integer `0`, expected string or map"
+        },
         "updated_at": "2023-11-14T22:13:20.000000Z",
         "valuation": {
           "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
@@ -505,13 +519,15 @@
         },
         "x": null,
         "x_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "이 로트는 진입 때 구조 무효선 X 를 얼리지 않음"
+          "code": "UNJUDGEABLE",
+          "input": "runtime.sqlite position_state sidecar_json",
+          "quality": "형식 오류",
+          "text": "러너 관리 기록(sidecar)을 ManageMemory 로 읽지 못함 — 구조 무효선 X 를 읽지 못함: SIDECAR_UNREADABLE: invalid type: integer `0`, expected string or map"
         },
         "zone": null,
         "zone_blank_reason": {
           "code": "ERROR",
-          "message": "invalid type: integer `0`, expected string or map",
+          "message": "SIDECAR_UNREADABLE: invalid type: integer `0`, expected string or map",
           "source": "runtime.sqlite position_state sidecar_json",
           "text": "러너 관리 기록(sidecar)을 ManageMemory 로 읽지 못함 — 현재 시나리오 개정과 존 기계를 읽지 못함"
         }

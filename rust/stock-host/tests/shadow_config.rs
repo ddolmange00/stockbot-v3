@@ -2756,6 +2756,78 @@ fn a_paper_venue_that_cannot_open_is_disabled_and_shadow_opens() {
     }
 }
 
+/// T2.3: a disabled paper venue whose account the runtime still holds a lot
+/// of states it unprotected — one `PAPER_HOLDINGS_UNPROTECTED` entry of
+/// `manual_intervention` per lot, with the disabled code (what the paper
+/// alarm and first-hour row 4 read) — and the driver refuses the account's
+/// new orders by that code; none held, the list is empty again.
+#[test]
+fn a_disabled_paper_venue_states_the_runtimes_open_lots_unprotected() {
+    use stock_host::execution::kis_venue::PAPER_HOLDINGS_UNPROTECTED;
+    let deploy = Deploy::new();
+    let config = deploy.load(&deploy.with_paper()).expect("loads");
+    let state = Temp::new();
+    let now = time(day(8, 0, 0));
+    let execd = HostService::open(
+        &state.0,
+        ServiceKind::Execd,
+        "shadow-config",
+        now,
+        lease(),
+        DAY,
+    )
+    .expect("execd opens");
+    let mut refusing = RefusingPaperOpener(PaperOpenRefused::new(PAPER_ENV_MISSING, "paper-a.env"));
+    let mut venue = ShadowExecd::open(config, &execd, now, &mut refusing).expect("Shadow opens");
+    assert_eq!(venue.disabled_paper_accounts(), [PAPER_ACCOUNT]);
+    assert!(
+        venue
+            .driver()
+            .disabled_papers()
+            .get(PAPER_ACCOUNT)
+            .is_some_and(|(code, _)| *code == PAPER_ENV_MISSING),
+        "its orders are refused by the disabled code"
+    );
+    let status = venue.paper_status(now);
+    assert!(
+        status[0].manual_intervention.is_empty(),
+        "nothing held: {status:?}"
+    );
+    let lot = stock_host::execution::toss_venue::LiveLotProtection {
+        lot_key: "pos-p1".to_string(),
+        instrument: InstrumentId::new(INSTRUMENT).expect("id"),
+        qty: stock_domain::numeric::Qty::new(10, 0).expect("qty"),
+        stop: stock_domain::numeric::Price::new(68_000, 0).expect("stop"),
+        rebases: Vec::new(),
+        tp1_guard: None,
+    };
+    venue.note_disabled_paper_lots(PAPER_ACCOUNT, std::slice::from_ref(&lot));
+    let status = venue.paper_status(now);
+    let [entry] = status[0].manual_intervention.as_slice() else {
+        panic!("one lot, one entry: {status:?}")
+    };
+    assert!(
+        entry.starts_with(PAPER_HOLDINGS_UNPROTECTED)
+            && entry.contains("pos-p1")
+            && entry.contains(PAPER_ENV_MISSING)
+            && !entry.contains(',')
+            && !entry.contains(';'),
+        "{entry}"
+    );
+    assert_eq!(status[0].state, "DISABLED");
+    let lines = PaperVenueLog::new().step(&status, now).expect("lines");
+    assert!(
+        lines[0].contains(PAPER_HOLDINGS_UNPROTECTED),
+        "{}",
+        lines[0]
+    );
+    venue.note_disabled_paper_lots(PAPER_ACCOUNT, &[]);
+    assert!(
+        venue.paper_status(now)[0].manual_intervention.is_empty(),
+        "none held, the list is empty again"
+    );
+}
+
 /// Execd's opener reads the env file the config names — and nothing at all
 /// in a build without the order sender. Each refusal of the file has its
 /// code, by the loader's error, never by its text; nothing names a value.

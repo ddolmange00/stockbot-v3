@@ -46,6 +46,12 @@ from _common import (
 JOB = "us_market_daily"
 
 
+def _us_reference_default() -> str:
+    from stockbot.markets.us.sources.us_open_reference import US_REFERENCE
+
+    return US_REFERENCE
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=f"data_jobs/{JOB}.py", description=__doc__.split("\n")[0])
     add_common_arguments(parser)
@@ -54,9 +60,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--catch-up", type=int, default=None, help="recent completed sessions re-checked")
     parser.add_argument("--dry-run", action="store_true", help="derive and merge, commit nothing")
     parser.add_argument(
-        "--us-reference", choices=("nasdaq", "open"), default="nasdaq",
-        help="sector cache: nasdaq = fetch the NASDAQ screener (default; terms C6 forbid it) · open = read the "
-        "day's us_open_reference.json the analysis_universe job writes, no call (T4.12; the switch's install step)",
+        "--us-reference", choices=("nasdaq", "open"), default=_us_reference_default(),
+        help="sector cache: nasdaq = fetch the NASDAQ screener (terms C6 forbid it) · open = read the day's "
+        "us_open_reference.json the analysis_universe job writes, no call (T4.12). Default = "
+        "us_open_reference.US_REFERENCE (the switch commit flips it)",
     )
     return parser
 

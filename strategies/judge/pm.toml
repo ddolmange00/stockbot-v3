@@ -24,7 +24,7 @@
 
 [table]
 machine = "pm"
-version = "pm.2026-10-18.2"
+version = "pm.2026-10-18.3"
 params = ["rvol_min"]
 events = ["bar"]
 
@@ -145,6 +145,19 @@ independent = true
 event = "bar"
 when = "playbook_lot AND pyramid_enabled AND sleeve_swing AND pb_add_pullback_high_break AND rvol_session_ge_min AND pullback_high_broken AND adds_lt_pb_max AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND stop_ge_avg AND add_keeps_average_under_stop AND add_qty_ge_1 AND projected_stop_lt_mark"
 do = ["ask_add(PM_ADD_PULLBACK_HIGH_BREAK)", "emit(pm_add_trigger)"]
+code = "PYRAMID"
+refusal_codes = { adds_lt_pb_max = "max_adds_reached", stop_ge_avg = "stop_below_average", add_qty_ge_1 = "pyramid_add_qty_below_one", projected_stop_lt_mark = "stop_not_below_price", tp1_guard_or_waived = "pyramid_before_tp1", pullback_since_last_add_or_tp1 = "pyramid_no_pullback", overheat_clear = "overheated", price_clear_of_upper_limit = "pyramid_near_upper_limit", room_over_stop = "pyramid_near_stop", add_keeps_average_under_stop = "pyramid_lifts_average_over_stop" }
+
+# FLOW-1018 §1-8: a held lot's own breakout signal (its instrument's STRUCTURE.SETUPS fires a
+# breakout-family pair over the lot's lines) is the pullback-rebreak's confirmation - an add under
+# the same pyramid guard as every playbook add, each refusal named. The second entry it would have
+# been stays refused (gate g12a INSTRUMENT_HELD).
+[[row]]
+id = "b5_held_brk"
+independent = true
+event = "bar"
+when = "playbook_lot AND pyramid_enabled AND sleeve_swing AND held_brk_setup_fired AND adds_lt_pb_max AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND stop_ge_avg AND add_keeps_average_under_stop AND add_qty_ge_1 AND projected_stop_lt_mark"
+do = ["ask_add(PM_ADD_HELD_BREAKOUT_SETUP)", "emit(pm_add_trigger)"]
 code = "PYRAMID"
 refusal_codes = { adds_lt_pb_max = "max_adds_reached", stop_ge_avg = "stop_below_average", add_qty_ge_1 = "pyramid_add_qty_below_one", projected_stop_lt_mark = "stop_not_below_price", tp1_guard_or_waived = "pyramid_before_tp1", pullback_since_last_add_or_tp1 = "pyramid_no_pullback", overheat_clear = "overheated", price_clear_of_upper_limit = "pyramid_near_upper_limit", room_over_stop = "pyramid_near_stop", add_keeps_average_under_stop = "pyramid_lifts_average_over_stop" }
 

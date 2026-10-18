@@ -4,8 +4,11 @@
 //!
 //! One run, `stock-analysis core-screen --market US`:
 //!
-//! 1. inputs from disk — the universe master (`<data>/state/us_universe_master.json`), the NASDAQ
-//!    screener cache (sector + USD market cap, `<us observe>/universe/nasdaq_screener.json`), the SEC
+//! 1. inputs from disk — the universe master (`<data>/state/us_universe_master.json`), the day
+//!    cache of the US sector and cap sources (sector + USD market cap,
+//!    `<us observe>/universe/`[`crate::compute::us_reference_cache`]: the NASDAQ screener's
+//!    `nasdaq_screener.json`, or after the T4.12 switch `us_open_reference.json` — SEC SIC sectors
+//!    and SEC count × KIS close caps; a cache dated before the screen's session is refused), the SEC
 //!    compact facts the Python collector stores (`<us observe>/sec_facts/<SYMBOL>.json`, its receipt's
 //!    `refresh_date` = `value_asof`) and the lake `D1` bars (`bars/market=US/tf=D1`), read here — the
 //!    520-session × ~5,600-name panel never crosses into Python;
@@ -80,7 +83,7 @@ const FLAG_BP_EQUITY_NEWER: &str = "bp_equity_newer_than_anchor";
 const FLAG_THIN_LIQUIDITY: &str = "thin_liquidity";
 
 /// The snapshot notes the producer always writes.
-pub const SNAPSHOT_NOTES: [&str; 11] = [
+pub const SNAPSHOT_NOTES: [&str; 10] = [
     "us_scout/us_scan 랭킹·family_pctiles·candidate 주입 0(forward 측정 전 — 단타/스윙 진입 경로는 이 점수를 모른다).",
     "소비자 1곳(W7·2026-09-05~) = 미장 CORE 슬리브 월 1회 리밸런스(stockbot/shared/manage/us_core_rebalance.py → us_core_book.json · shadow 반사실 체결 · 실주문 0). 그 레인은 이 스냅샷의 상위 N 을 등가중으로 담고, 등재 거래일이 체결일보다 **앞선** 스냅샷만 쓴다(look-ahead 차단 = us_core_book.UsCoreFill.screen_asof 계약).",
     "재무 = SEC companyfacts 정본 TTM(직전 FY + 당기 누적 - 전년 동기 누적). 분기 ×4 외삽 없음.",
@@ -91,8 +94,16 @@ pub const SNAPSHOT_NOTES: [&str; 11] = [
     "PIT — 앵커 기간 filing 접수일이 등재 세션보다 늦은 종목은 재무 축을 쓰지 않는다(financials_filed_after_session 사유로 남는다).",
     "family 가중·표본 하한·모멘텀 최소봉은 KR 1층에서 가져온 **미측정 출발점**이며 us_core_screen_forward 표본이 쌓인 뒤 보정 대상이다.",
     "유동성 = 최근 60 완료 세션의 일 거래대금(close×volume) 중앙값(USD) — 점수·등재 하한이 아닌 표시 축이며, 미장 체결 가능성 하드컷은 스캔의 20일 평균 ADV 하한 (US_SCAN_MIN_ADV_USD)이 계속 소유한다.",
-    "섹터 = NASDAQ screener 12분류 라벨(코드 체계가 없어 sector_code 도 같은 라벨이다).",
 ];
+
+/// The snapshot's last note: where the sector came from ([`crate::compute::us_reference_label`]).
+pub fn sector_note() -> &'static str {
+    if crate::compute::us_reference_is_screener() {
+        "섹터 = NASDAQ screener 12분류 라벨(코드 체계가 없어 sector_code 도 같은 라벨이다)."
+    } else {
+        "섹터 = SEC SIC 코드를 선언 표(config/us_sic_sector.v1.json)로 옮긴 12분류 라벨(sector_code 도 같은 라벨이다 — SIC 코드는 섹터가 아니라 세부 업종의 코드다)."
+    }
+}
 
 /// The screen's parameters (`UsCoreScreenParams`; every value an unmeasured starting point taken
 /// from the KR first layer, recalibrated once the forward ledger has samples).
@@ -165,7 +176,7 @@ pub struct ScreenPaths {
     pub analysis_lake: PathBuf,
     /// `<data>/state` (`us_universe_master.json`).
     pub state_dir: PathBuf,
-    /// `<data>/us/observe` (`sec_facts/`, `universe/nasdaq_screener.json`).
+    /// `<data>/us/observe` (`sec_facts/`, `universe/<`[`crate::compute::us_reference_cache`]`>`).
     pub observe_dir: PathBuf,
     /// `<data>/us/learning` (`us_core_screen_forward.json`).
     pub learning_dir: PathBuf,
@@ -1027,6 +1038,7 @@ fn build(inputs: &[ScreenInput], args: &BuildArgs<'_>) -> Snapshot {
     let effective = effective_exposure(&p.weights);
 
     let mut notes: Vec<String> = SNAPSHOT_NOTES.iter().map(|s| s.to_string()).collect();
+    notes.push(sector_note().to_string());
     if !args.value_asof.is_empty()
         && !args.price_asof.is_empty()
         && args.value_asof > args.price_asof
@@ -1170,7 +1182,8 @@ fn row_document(row: &RankedRow, source: &ScreenInput) -> PyValue {
     out.set("name", source.name.as_str());
     out.set("board", "");
     out.set("sector", source.sector.as_str());
-    // NASDAQ's taxonomy has no codes: the label is the code (no invented code).
+    // The sector label is the code: NASDAQ's taxonomy has none, and a SIC code is the industry's
+    // (no invented code).
     out.set("sector_code", source.sector.as_str());
     out.set("percentile_basis", row.basis);
     out.set("sector_group_size", row.group_size);
@@ -1750,13 +1763,14 @@ pub fn run(
         log(&message);
         return Err(input_err(message));
     }
+    let source = crate::compute::us_reference_label();
     let screener_path = paths
         .observe_dir
         .join("universe")
-        .join("nasdaq_screener.json");
+        .join(crate::compute::us_reference_cache());
     if !screener_path.exists() {
         let message = format!(
-            "NASDAQ screener 캐시 부재({}) — 섹터·시총 없이는 산업내 percentile 을 만들 수 없다. 미장 스캔이 한 번 돌아야 한다.",
+            "US_SECTOR_CACHE_MISSING — {source} 섹터·시총 캐시 부재({}) — 섹터·시총 없이는 산업내 percentile 을 만들 수 없다. 그 캐시를 쓰는 작업이 한 번 돌아야 한다.",
             path_text(&screener_path)
         );
         log(&message);
@@ -1764,7 +1778,7 @@ pub fn run(
     }
     let (sector_rows, sector_asof) = load_screener(&screener_path).map_err(|e| {
         let message = format!(
-            "NASDAQ screener 캐시 판독 실패({}): {e}",
+            "US_SECTOR_CACHE_UNREADABLE — {source} 캐시 판독 실패({}): {e}",
             path_text(&screener_path)
         );
         log(&message);
@@ -1806,6 +1820,22 @@ pub fn run(
     let liquidity_start = ymd(sessions[last + 1 - params.liquidity_window_days]);
     let price_asof = ymd(latest);
     let trading_date = latest.format("%Y-%m-%d").to_string();
+    // A cache written before the screen's session states an older market (a stale sector or cap
+    // set): refused with the cause, never read as the session's (T4.12).
+    if c_yyyymmdd_text(&sector_asof, "fetched_date").is_err() || sector_asof < price_asof {
+        let message = format!(
+            "{} — {source} 캐시({})의 fetched_date {:?} 가 등재 세션 {price_asof} 보다 앞서거나 없다 — 그 캐시를 쓰는 작업이 이 세션 뒤에 다시 돌아야 한다.",
+            if sector_asof.is_empty() {
+                "US_SECTOR_CACHE_UNDATED"
+            } else {
+                "US_SECTOR_CACHE_STALE"
+            },
+            path_text(&screener_path),
+            sector_asof
+        );
+        log(&message);
+        return Err(input_err(message));
+    }
 
     // One read of the D1 month partitions: the session counts of every instrument and the bars of
     // the universe (the legacy reader read the same rows twice).

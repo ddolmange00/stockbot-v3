@@ -406,6 +406,12 @@ owner = "8f"
 note = "kernel stock_strategy::disclosure::exit_trigger_polled since the lot's entry date"
 
 [[predicate]]
+name = "held_brk_setup_fired"
+unknown = "skip"
+owner = "8f"
+note = "FLOW-1018 §1-8: the held lot's instrument's judged STRUCTURE.SETUPS names a fired breakout-family pair (A* · E5 · B1 · B2) whose E is over the lot's average and X over its stop - a re-breakout the pyramid guard may add on; an unjudged or unreadable fact never asks"
+
+[[predicate]]
 name = "adverse_reduce_filing"
 unknown = "skip+note"
 owner = "8f"

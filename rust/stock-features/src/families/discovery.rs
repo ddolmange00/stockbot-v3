@@ -16,10 +16,15 @@
 //!   `__proximity_ok`): positive lines with the invalidation under the entry, a detection at scale
 //!   0 in `(0, occurred]`, `bucket_ready` and `proximity_ok` set. One pair that breaks the shape
 //!   makes the whole fact unreadable; an unjudged window decides nothing.
+//! * `held_brk_setup_fired` — FLOW-1018 §1-8: a held lot's instrument's judged `STRUCTURE.SETUPS`
+//!   names a breakout-family pair ([`breakout_family`]: A* · E5 · B1 · B2) that `fired`, its entry
+//!   over the lot's average and its invalidation over the lot's stop — the re-breakout the
+//!   pyramid guard may add on (pm `b5_held_brk`). Read as `setup_pair_live` reads the fact.
 
 use stock_data::screen::setups::{SETUP_TIMINGS, Timing, fact_id};
 use stock_data::structure::breakout::Detector;
 use stock_domain::arrow_schema::Timeframe;
+use stock_domain::numeric::Fixed;
 
 use super::{Cell, Ctx, Value, input_state, less, missing, undefined, unreadable};
 use crate::anchors::Subject;
@@ -125,8 +130,70 @@ pub(super) fn setup_pair_live(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cel
     Ok(Value::Bool(named.contains(&pair)))
 }
 
+/// The breakout family of a held lot's re-entry signal (FLOW-1018 §1-8): the A* breakouts,
+/// E5's early-uptrend break of structure, the B1 / B2 retests.
+pub(crate) fn breakout_family(setup: &str) -> bool {
+    setup.starts_with('A') || ["E5_", "B1_", "B2_"].iter().any(|p| setup.starts_with(p))
+}
+
+/// `held_brk_setup_fired` (module doc).
+pub(super) fn held_brk_setup_fired(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+    const F: &str = "held_brk_setup_fired";
+    const INPUT: &str = "structure_setups";
+    let (Some(average), Some(stop)) = (subject.anchors.avg_price, subject.anchors.stop) else {
+        return Err(undefined(F, "no_held_lot"));
+    };
+    let fact = ctx
+        .sources
+        .fact(subject.market, &subject.instrument, SETUPS)
+        .ok_or_else(|| missing(INPUT))?;
+    if let Some(cause) = input_state(
+        INPUT,
+        fact.capability_quality,
+        subject.market,
+        fact.occurred_ns,
+    ) {
+        return Err(cause);
+    }
+    if fact.available_ns > ctx.as_of {
+        return Err(undefined(F, "fact_after_as_of"));
+    }
+    match fact.flags.get("setups_judged") {
+        None => return Err(unreadable(INPUT)),
+        Some(false) => return Err(undefined(F, "setups_unjudged")),
+        Some(true) => {}
+    }
+    let lines = named_lines(fact).ok_or_else(|| unreadable(INPUT))?;
+    Ok(Value::Bool(lines.iter().any(|line| {
+        line.fired
+            && breakout_family(line.setup)
+            && less(average, line.entry) == Some(true)
+            && less(stop, line.invalidation) == Some(true)
+    })))
+}
+
+/// One pair a judged setups fact names, with its lines and whether it fired.
+struct NamedLine {
+    setup: &'static str,
+    timing: Timing,
+    entry: Fixed,
+    invalidation: Fixed,
+    fired: bool,
+}
+
 /// The pairs a judged setups fact names (module doc); `None` when one breaks the shape.
 fn named_pairs(fact: &FactSnapshot) -> Option<Vec<(&'static str, Timing)>> {
+    Some(
+        named_lines(fact)?
+            .into_iter()
+            .map(|line| (line.setup, line.timing))
+            .collect(),
+    )
+}
+
+/// The pairs a judged setups fact names with their lines (module doc); `None` when one breaks
+/// the shape.
+fn named_lines(fact: &FactSnapshot) -> Option<Vec<NamedLine>> {
     let mut named = Vec::new();
     for (setup, timing) in SETUP_TIMINGS {
         let id = fact_id(setup, timing);
@@ -138,8 +205,10 @@ fn named_pairs(fact: &FactSnapshot) -> Option<Vec<(&'static str, Timing)>> {
         if values.iter().all(Option::is_none) && flags.iter().all(Option::is_none) {
             continue;
         }
-        let ([Some(entry), Some(invalidation), Some(detected)], [Some(_), Some(true), Some(true)]) =
-            (values, flags)
+        let (
+            [Some(entry), Some(invalidation), Some(detected)],
+            [Some(fired), Some(true), Some(true)],
+        ) = (values, flags)
         else {
             return None;
         };
@@ -149,7 +218,13 @@ fn named_pairs(fact: &FactSnapshot) -> Option<Vec<(&'static str, Timing)>> {
         if detected.scale() != 0 || detected.raw() <= 0 || detected.raw() > fact.occurred_ns {
             return None;
         }
-        named.push((setup, timing));
+        named.push(NamedLine {
+            setup,
+            timing,
+            entry,
+            invalidation,
+            fired,
+        });
     }
     Some(named)
 }
@@ -292,6 +367,63 @@ mod tests {
             price_tf: Timeframe::M1,
         });
         subject
+    }
+
+    /// FLOW-1018 §1-8: a held lot's breakout signal — a fired breakout-family pair with its E over
+    /// the average and its X over the stop; a support pair, a pair not fired, an X at or under the
+    /// stop or an E at or under the average is none; an unjudged window decides nothing.
+    #[test]
+    fn a_held_lots_breakout_signal_is_a_fired_breakout_pair_over_its_lines() {
+        let mut sources = Sources::default();
+        let mut fact = setups(
+            Some(true),
+            &[
+                ("a2_box_breakout_t2", 10_500, 9_600),
+                ("c4_support_zone_t4", 9_800, 9_700),
+                ("a6_donchian_20_t2", 10_600, 9_800),
+            ],
+        );
+        fact.flags
+            .insert("a6_donchian_20_t2__fired".to_owned(), false);
+        sources.set_fact(MarketId::Kr, "000001", SETUPS, fact);
+        sources.set_fact(MarketId::Kr, "000002", SETUPS, setups(Some(false), &[]));
+        let held = |instrument: &str, average: i64, stop: i64| {
+            let mut subject = lot(0);
+            subject.instrument = instrument.to_owned();
+            subject.anchors.avg_price = Some(fixed(average));
+            subject.anchors.stop = Some(fixed(stop));
+            subject
+        };
+        let subjects = [
+            held("000001", 10_000, 9_000),
+            held("000001", 10_000, 9_600),
+            held("000001", 10_500, 9_000),
+            held("000002", 10_000, 9_000),
+        ];
+        let (columns, causes) = FeatureLayer::new(sources)
+            .subject_columns(&["held_brk_setup_fired"], &subjects, AsOf::at(2_000))
+            .expect("supply");
+        let Column::Bool(words) = &columns[0].1 else {
+            panic!("a truth column");
+        };
+        let cells: Vec<Result<bool, String>> = (0..subjects.len())
+            .map(|i| {
+                Kleene::<u64>::lane(words, i)
+                    .ok_or_else(|| causes[&("held_brk_setup_fired".to_owned(), i)].clone())
+            })
+            .collect();
+        assert_eq!(
+            cells,
+            [
+                Ok(true),
+                Ok(false),
+                Ok(false),
+                Err(
+                    "FEATURE_UNDEFINED{feature=held_brk_setup_fired,why=setups_unjudged}"
+                        .to_owned()
+                ),
+            ]
+        );
     }
 
     /// The candidate's own pair named by its scope's judged fact is live; another pair is not; the

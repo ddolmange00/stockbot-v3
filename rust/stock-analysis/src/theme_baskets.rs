@@ -438,7 +438,7 @@ pub fn us_part(
             receipts.push(receipt(
                 &declared.ticker,
                 "NOT_IN_MASTER",
-                Some("미장 심볼 마스터가 이 시각의 티커를 모름".to_string()),
+                Some("미장 심볼 마스터에 이 시각의 티커 행 없음".to_string()),
             ));
             continue;
         };

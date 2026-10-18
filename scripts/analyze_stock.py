@@ -316,12 +316,19 @@ def _us_profile(
     두 소스 모두 축별 fail-soft 다: 실패하면 그 축만 비고(사유는 producer 영수증이 남긴다) 분석
     자체는 진행한다 — 시세·기술지표는 이 축들과 독립이다.
     """
+    from stockbot.markets.us.sources import us_open_reference as uo
+    from stockbot.shared.utils.atomic_json import read_json_or_none
+
     today_et = market_trading_date("US", now).replace("-", "")
     cache_dir = _us_universe_cache_dir(settings)
-    profile: dict[str, Any] = {"profile_asof": None}
+    # T4.12: under the switch the master is the KIS-built one the dictionary job wrote and the
+    # sectors and caps the day cache of SEC SIC x KIS close — no screener or directory call.
+    open_reference = uo.us_reference_is_open()
+    profile: dict[str, Any] = {"profile_asof": None, "profile_source": uo.identity_source()}
     try:
-        master = refresh_us_universe_master(
-            us_universe_master_cache_path(resolve_state_dir(settings)),
+        master_path = us_universe_master_cache_path(resolve_state_dir(settings))
+        master = (read_json_or_none(master_path) or {}) if open_reference else refresh_us_universe_master(
+            master_path,
             cache_dir=cache_dir,
             today_yyyymmdd=today_et,
             now=now,
@@ -340,7 +347,8 @@ def _us_profile(
     except Exception as exc:
         print(f"us universe master unavailable: {type(exc).__name__}", file=sys.stderr)
     try:
-        sectors = load_us_sectors(cache_dir=cache_dir, today_yyyymmdd=today_et)
+        sectors = (uo.load_open_us_sectors(cache_dir, today_yyyymmdd=today_et) if open_reference
+                   else load_us_sectors(cache_dir=cache_dir, today_yyyymmdd=today_et))
         sector_row = sectors.rows.get(symbol)
         if sector_row is not None:
             profile["sector"] = sector_row.sector or None

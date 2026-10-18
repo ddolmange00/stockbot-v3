@@ -292,6 +292,14 @@
               "status": "NOT_ATTEMPTED",
               "what": "8-K · 8.01 기타 중요사건"
             },
+            "kernel": {
+              "category": "neutral",
+              "effects": [
+                "NONE"
+              ],
+              "reversed": false,
+              "severity": 0
+            },
             "market": "US",
             "provider_text": null,
             "provider_text_blank_reason": {
@@ -590,6 +598,14 @@
               "status": "PRODUCED",
               "what": "10-Q · 분기보고서"
             },
+            "kernel": {
+              "category": "neutral",
+              "effects": [
+                "NONE"
+              ],
+              "reversed": false,
+              "severity": 0
+            },
             "market": "US",
             "provider_text": null,
             "provider_text_blank_reason": {
@@ -883,6 +899,14 @@
               },
               "status": "PRODUCED",
               "what": "8-K · 2.02 영업실적 및 재무상태 · 9.01 재무제표·첨부자료"
+            },
+            "kernel": {
+              "category": "neutral",
+              "effects": [
+                "NONE"
+              ],
+              "reversed": false,
+              "severity": 0
             },
             "market": "US",
             "provider_text": null,
@@ -1214,6 +1238,14 @@
               },
               "status": "PRODUCED",
               "what": "8-K · 1.01 중요계약 체결 · 2.03 직접금융 의무·부외약정 · 7.01 Regulation FD 공시"
+            },
+            "kernel": {
+              "category": "neutral",
+              "effects": [
+                "NONE"
+              ],
+              "reversed": false,
+              "severity": 0
             },
             "market": "US",
             "provider_text": null,
@@ -1760,6 +1792,13 @@
         "code": "NOT_APPLICABLE",
         "text": "미장 신원은 NASDAQ 심볼 디렉터리·스크리너 — DART 기업개황 칸은 국장만"
       },
+      "industry_name": null,
+      "industry_name_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "config/atlas_taxonomy.v1.json",
+        "quality": "읽지 못함",
+        "text": "스크리너 이름 Semiconductors 의 한국어 이름을 정할 수 없음 — 선언 매핑 파일 없음(config/atlas_taxonomy.v1.json) — 미장 섹터·세부 업종의 한국어 이름을 정할 수 없음"
+      },
       "ir_url": null,
       "ir_url_blank_reason": {
         "code": "NOT_APPLICABLE",
@@ -1772,7 +1811,14 @@
       },
       "market_cap_usd": 5479858000000.0,
       "name": "NVIDIA Corporation - Common Stock",
-      "sector": "Technology"
+      "sector": "Technology",
+      "sector_name": null,
+      "sector_name_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "config/atlas_taxonomy.v1.json",
+        "quality": "읽지 못함",
+        "text": "스크리너 이름 Technology 의 한국어 이름을 정할 수 없음 — 선언 매핑 파일 없음(config/atlas_taxonomy.v1.json) — 미장 섹터·세부 업종의 한국어 이름을 정할 수 없음"
+      }
     },
     "market": "US",
     "name": null,
@@ -1786,6 +1832,12 @@
       "name": "company_analysis",
       "path": "data/lake/analysis/analysis_deep/market=US/bucket=22",
       "status": "OK"
+    },
+    {
+      "blank_reason": "선언 매핑 파일 없음(config/atlas_taxonomy.v1.json) — 미장 섹터·세부 업종의 한국어 이름을 정할 수 없음",
+      "name": "atlas_taxonomy",
+      "path": "config/atlas_taxonomy.v1.json",
+      "status": "MISSING"
     },
     {
       "blank_reason": null,

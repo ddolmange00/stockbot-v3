@@ -377,6 +377,59 @@
         "role": "OBSERVE_ONLY",
         "rule_version": "chart-patterns.2026-10-04.1"
       },
+      "period_returns": {
+        "as_of": "2026-09-02",
+        "blank_reason": null,
+        "m1": null,
+        "m1_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "완료 일봉",
+          "quality": "세션 부족",
+          "text": "완료 일봉 3세션 — 21세션 전 종가가 없음"
+        },
+        "m3": null,
+        "m3_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "완료 일봉",
+          "quality": "세션 부족",
+          "text": "완료 일봉 3세션 — 63세션 전 종가가 없음"
+        },
+        "m6": null,
+        "m6_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "완료 일봉",
+          "quality": "세션 부족",
+          "text": "완료 일봉 3세션 — 126세션 전 종가가 없음"
+        },
+        "w1": null,
+        "w1_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "완료 일봉",
+          "quality": "세션 부족",
+          "text": "완료 일봉 3세션 — 5세션 전 종가가 없음"
+        },
+        "y1": null,
+        "y1_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "완료 일봉",
+          "quality": "세션 부족",
+          "text": "완료 일봉 3세션 — 252세션 전 종가가 없음"
+        },
+        "ytd": null,
+        "ytd_base_date": null,
+        "ytd_base_date_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "완료 일봉 거래일",
+          "quality": "지난해 봉 없음",
+          "text": "받은 일봉 안에 지난해 마지막 거래일이 없음 — 연초 이후 변화율의 기준 종가 없음"
+        },
+        "ytd_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "완료 일봉 거래일",
+          "quality": "지난해 봉 없음",
+          "text": "받은 일봉 안에 지난해 마지막 거래일이 없음 — 연초 이후 변화율의 기준 종가 없음"
+        }
+      },
       "range_52w": {
         "blank_reason": "완료 일봉 3세션 — 252세션 범위는 252세션 필요"
       },
@@ -396,7 +449,7 @@
           null
         ]
       },
-      "rule_version": "chart-overlays.2026-10-04.completed.3",
+      "rule_version": "chart-overlays.2026-10-14.completed.4",
       "rules": {
         "bollinger": "20봉 단순 이동평균 ± 2 모표준편차(종가) — stock_data::indicators::bollinger_bands",
         "change_pct": "직전 봉 종가 대비 종가 변화율(%)",
@@ -405,6 +458,7 @@
         "ma": "단순 이동평균(종가, 창 5·20·60·120봉) — stock_data::indicators::sma, 창이 차기 전은 null",
         "macd": "MACD(종가, 12·26·9) — ema_series(12) − ema_series(26), 시그널 = ema_series_values(9), 히스토그램 = MACD − 시그널 · 표시 전용(매매 판단 입력 아님)",
         "patterns": "차트 패턴(stock_data::screen::patterns::lines — 일봉 스캔 검출기와 같은 규칙) — 상승·하락·대칭 삼각형, 하락 쐐기, 가격 채널. 최근 완료 일봉 60개 각각을 판정 봉으로 두고 그 봉까지만 넣어 검출기를 돌려, 판정이 성립하고 그 봉 종가가 두 선 안(±0.5%)인 가장 최근 봉을 형성 봉으로 잡음. 선은 형성 봉 기준으로 고정해 연장하고, 이후 봉은 종가로만 판정: 선을 0.5% 넘어 마감한 첫 봉 = 이탈(위·아래), 두 선이 먼저 만나면 = 소멸, 아니면 = 유지. 관측·표시 전용 — 매매 신호·점수·주문 입력 아님",
+        "period_returns": "마지막 완료 종가의 기간 변화율(%) — 5·21·63·126·252세션 전 종가 대비, 연초 이후 = 지난해 마지막 완료 종가 대비(일봉만)",
         "range_52w": "최근 완료 일봉 252세션 고가 최고·저가 최저와 마지막 종가의 위치(%) — 달력 52주 범위는 별도 미구현",
         "rsi": "와일더 RSI(종가, 14봉) — stock_data::indicators::wilder_rsi_series(봉마다 wilder_rsi 와 같은 값), 15봉이 차기 전은 null · 표시 전용(매매 판단 입력 아님)",
         "setups": "셋업(stock_data::screen::setups — 레이크 scan-setups 와 같은 판정) — 최근 완료 일봉 60개 각각을 판정 봉으로 두고 레이크·러너와 같은 창(그 봉까지 최대 310봉, 보정 안 된 가격 단절·20일 넘는 공백 뒤 봉만, 60봉 이상)으로 판정 — 60봉이 안 되면 판정하지 않고 원인(BARS_SHORT_FOR_SETUP·PRICE_BREAK_UNADJUSTED·SESSION_GAP_OVER_20D:봉/필요)을 적음, 더 긴 이력이 필요한 셋업은 그 셋업만 빠짐. 레이크의 유동성 하한은 적용하지 않아 셋업 검색 표에 없는 종목에도 그려질 수 있음. 셋업마다 가장 최근에 성립한 봉의 판정 (진입선 E · 무효선 X · 하드 손절 H · 판정 기하)을 그리고 그 뒤 5봉으로 상태를 정함: 그 봉이 마지막 봉 = 준비, 진입선 체결 = 체결, 대기 중 X 아래 마감·H 닿음 = 무효, 그 밖 = 만료(셋업이 더 이상 성립하지 않음 — 러너도 후보를 닫음). 표시 전용 — 매매 신호·점수·주문 입력 아님",
@@ -419,7 +473,7 @@
         "last_unjudged": "BARS_SHORT_FOR_SETUP:3/60",
         "lookback": 60,
         "overlay_rule": "chart-setups.2026-10-13.2",
-        "rule_version": "scan-setups.2026-10-13.7"
+        "rule_version": "scan-setups.2026-10-18.8"
       },
       "structure": {
         "as_of": "2026-09-02",

@@ -5011,6 +5011,70 @@ fn an_account_no_venue_declares_is_refused_and_never_reaches_a_shadow_book() {
     assert_eq!(rig.order_state("nobody-1"), "INTENT");
 }
 
+/// T2.3 (lead 10-18): a declared paper account whose venue execd did not open
+/// (`DISABLED`, here `PAPER_ENV_MISSING`) has its new order refused by that
+/// code — `PreflightDenied` on the order, its reason the disabled code —
+/// before anything could leave, never the silent contract error an account no
+/// venue declares meets; the runtime's re-issue backoff then holds the next
+/// one.
+#[test]
+fn a_disabled_paper_accounts_order_is_refused_by_its_disabled_code() {
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        through_tape(INSTRUMENT),
+    );
+    let mut driver = driver(&rig.lake);
+    driver.note_paper_disabled(PAPER, "PAPER_ENV_MISSING", "paper-a.env is absent");
+    rig.tick(&mut driver, sec(2));
+    let now = rig.step();
+    rig.runtime()
+        .initialize_execution_account(&paper_kr(), money(OPENING), now)
+        .unwrap();
+    let now = rig.step();
+    rig.execd()
+        .reconcile_execution(
+            ReconcileObservation {
+                observation_id: format!("by-hand:paper:{}", now.unix_ns),
+                account_id: PAPER.to_string(),
+                instrument_id: instrument(),
+                observed_at_ns: now.unix_ns,
+                valid_until_ns: now.unix_ns + RECONCILE_VALIDITY_NS,
+                position_qty: Some(qty(0)),
+                orders: Vec::new(),
+                scope: ObservationScope::AllOrders,
+            },
+            now,
+        )
+        .unwrap();
+    rig.pump();
+    let revision = revision_of(&rig, PAPER);
+    let now = rig.step();
+    rig.runtime()
+        .submit_execution_plan(
+            entry_on(&paper_kr(), "paper-dis-1", LIMIT, revision),
+            ExecutionMode::Paper,
+            now,
+            CrashPoint::None,
+        )
+        .unwrap();
+    rig.pump();
+    let report = rig.tick(&mut driver, sec(3));
+    let events = events_of(&rig, "paper-dis-1");
+    assert!(
+        events
+            .iter()
+            .any(|event| event.contains("PreflightDenied") && event.contains("PAPER_ENV_MISSING")),
+        "{events:?} {report:?}"
+    );
+    assert!(
+        report.refused.iter().all(|r| r.intent_id != "paper-dis-1"),
+        "named on the order, not a silent refusal: {report:?}"
+    );
+    assert_ne!(rig.order_state("paper-dis-1"), "INTENT");
+}
+
 // ── paper venue audit (FX): what the driver does when the notices cannot say ─
 
 /// The paper-venue audit findings, each pinned at the driver: a held fill,

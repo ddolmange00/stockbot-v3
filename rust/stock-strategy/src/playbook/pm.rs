@@ -273,6 +273,9 @@ pub const ZONE_REJECT_CODE: &str = "PM_ZONE_REJECT";
 pub const ZONE_ADD_BREAKOUT_CODE: &str = "PM_ADD_ZONE_BREAKOUT";
 /// The zone machine's add on the first pullback into a broken band, reclaimed.
 pub const ZONE_ADD_RETEST_CODE: &str = "PM_ADD_ZONE_RETEST";
+/// FLOW-1018 §1-8: the add a held lot's own breakout signal asks (pm `b5_held_brk`), under the
+/// pyramid guard.
+pub const HELD_BREAKOUT_ADD_CODE: &str = "PM_ADD_HELD_BREAKOUT_SETUP";
 /// The support-confirmed raise at or over the average plus the round trip — a true break-even
 /// (module doc, FLOW-1018 §1-6).
 pub const BREAKEVEN_SUPPORT_CONFIRMED_CODE: &str = "PM_BREAKEVEN_SUPPORT_CONFIRMED";

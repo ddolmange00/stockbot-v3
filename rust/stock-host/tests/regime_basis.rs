@@ -196,6 +196,10 @@ fn a_table_it_cannot_read_is_refused() {
     refused(&|value| value["bases"]["SPY"]["vol_target_annual_pct"] = json!(0.0));
     refused(&|value| value["markets"]["US"]["sectors"]["Technology"] = json!("IWM"));
     refused(&|value| value["markets"]["US"]["default_basis"] = json!("DIA"));
+    // The sector keys are the labels of the runner's US sector source (T4.12): a table naming
+    // another source is refused with the source it names.
+    let other = refused(&|value| value["markets"]["US"]["sector_source"] = json!("other.sector"));
+    assert!(other.contains("other.sector"), "{other}");
     refused(&|value| value["markets"]["KR"]["basis"] = json!("KOSPI200"));
     // A KR board names a basis of the table, and a board is named.
     refused(&|value| value["markets"]["KR"]["boards"]["KOSDAQ"] = json!("KOSDAQ150"));

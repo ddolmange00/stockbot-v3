@@ -231,6 +231,23 @@ measure = ["pm_events"]
 legacy = true
 
 [[reason]]
+code = "PM_ADD_HELD_BREAKOUT_SETUP"
+ko = "보유 종목의 돌파 계열 셋업 재발화 — 불타기 요청(불타기 가드 그대로)"
+detail = "FLOW-1018 §1-8: STRUCTURE.SETUPS 의 A*·E5·B1·B2 쌍이 발화하고 E > 평단 ∧ X > 손절"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+
+[[reason]]
+code = "PM_SETUP_SIGNAL_HELD"
+ko = "보유 종목에 셋업 신호(판정일마다 한 번 기록) — 진입은 INSTRUMENT_HELD 로 거절, 관리 입력으로 씀"
+detail = "FLOW-1018 §1-8: 돌파 계열 = 불타기 요청 원자, 지지 계열 = 지킬 존 후보, F4 = 흡수 반등 추가"
+kind = "record"
+severity = "notice"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
 code = "PM_ADD_PULLBACK_HIGH_BREAK"
 ko = "눌림 고점 돌파 — 불타기 요청"
 kind = "decision"

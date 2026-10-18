@@ -957,7 +957,39 @@ impl PaperVenueStatus {
             account_truth: None,
         }
     }
+
+    /// T2.3: the disabled status of an account that holds something — every
+    /// `held` line (an instrument and its shares from execd's own book, or a
+    /// lot the runtime holds open) becomes one [`PAPER_HOLDINGS_UNPROTECTED`]
+    /// entry of `manual_intervention`, with the code the venue is disabled
+    /// for: nothing this execd sends can protect it, so the paper alarm
+    /// (`observability::paper_manual_intervention`) fires and first-hour row 4
+    /// fails. Entries hold no `,` or `;` (the alarm's evidence separators). An
+    /// opened venue's status is left as it is.
+    #[must_use]
+    pub fn unprotected(mut self, held: &[String]) -> PaperVenueStatus {
+        let Some(code) = self
+            .reason_code
+            .filter(|_| self.state == PAPER_VENUE_DISABLED)
+        else {
+            return self;
+        };
+        self.manual_intervention = held
+            .iter()
+            .map(|line| {
+                format!("{PAPER_HOLDINGS_UNPROTECTED} {line} ({code})").replace([',', ';'], " ")
+            })
+            .collect();
+        self
+    }
 }
+
+/// T2.3: the `manual_intervention` entry of a disabled paper venue
+/// ([`PaperVenueStatus::unprotected`]) for what its account still holds — a
+/// lot or execd's booked shares no protective sell can reach while the venue
+/// is not opened. The runtime keeps re-issuing the lot's protective sells
+/// after its backoff, and each is refused by name with the disabled code.
+pub const PAPER_HOLDINGS_UNPROTECTED: &str = "PAPER_HOLDINGS_UNPROTECTED";
 
 /// The KIS paper venue (module doc).
 pub struct KisPaperVenue {
