@@ -188,7 +188,7 @@
           "code": "NOT_APPLICABLE",
           "text": "값이 있음 — 보류 이름표는 의심 행의 값을 보류할 때만 붙음"
         },
-        "blank_reason": "전일대비 없음 — 원천이 전일 종가를 싣지 않음 · 등락률 없음 — 원천이 전일 종가를 싣지 않음 · 세션 값 없음 — 외환은 거래소 세션이 없는 축 · 화면 데이터 낡음 — 마지막 반영 2026-09-23 12:00:00 KST — 그 뒤 값은 아직 들어오지 않음(실시간 아님). (아직 켜지지 않은 항목 1개) · 기준시각 2026-09-23 11:58:10 KST — 실시간 값 5분 기준 초과",
+        "blank_reason": "기준시각은 수집 시각(원천 시세 시각 아님) — 원천이 시세 시각(market_time_utc)을 싣지 않음 · 전일대비 없음 — 원천이 전일 종가를 싣지 않음 · 등락률 없음 — 원천이 전일 종가를 싣지 않음 · 세션 값 없음 — 외환은 거래소 세션이 없는 축 · 화면 데이터 낡음 — 마지막 반영 2026-09-23 12:00:00 KST — 그 뒤 값은 아직 들어오지 않음(실시간 아님). (아직 켜지지 않은 항목 1개) · 기준시각 2026-09-23 11:58:10 KST — 실시간 값 5분 기준 초과",
         "change": null,
         "change_basis": null,
         "change_basis_blank_reason": {
@@ -358,143 +358,67 @@
         }
       },
       {
-        "as_of": "2026-09-23T02:57:00.000000Z",
-        "blank_label": null,
-        "blank_label_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "값이 있음 — 보류 이름표는 의심 행의 값을 보류할 때만 붙음"
-        },
-        "blank_reason": "전일대비 절대값 없음(원천 행에 change 없음) · 지수 선물 행에 세션 값 없음 · 화면 데이터 낡음 — 마지막 반영 2026-09-23 12:00:00 KST — 그 뒤 값은 아직 들어오지 않음(실시간 아님). (아직 켜지지 않은 항목 1개) · 기준시각 2026-09-23 11:57:00 KST — 실시간 값 5분 기준 초과",
-        "change": null,
-        "change_basis": null,
-        "change_basis_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "등락 기준(change_basis)은 야간선물·perp·환율이 스스로 밝히는 칸 — 이 항목의 등락은 원천 행의 전일대비"
-        },
-        "change_blank_reason": {
-          "code": "UNJUDGEABLE",
-          "input": "surface_snapshot us_market.futures_live ES=F",
-          "quality": "change 없음",
-          "text": "전일대비 절대값 없음(원천 행에 change 없음)"
-        },
-        "change_pct": 0.2,
-        "key": "US_ES",
-        "kind": "FUTURES",
-        "label": "S&P 500 선물 (ES=F)",
-        "market": "US",
-        "session": null,
-        "session_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "지수 선물 행에 세션 값 없음"
-        },
-        "source": "surface_snapshot:us_market.futures_live · yahoo",
-        "status": "STALE",
-        "trade_date": null,
-        "trade_date_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "시각(as_of)이 있는 값 — 거래일 칸은 일봉 종가용"
-        },
-        "value": 5020.25
-      },
-      {
         "as_of": null,
         "as_of_blank_reason": {
           "code": "UNJUDGEABLE",
-          "input": "surface_snapshot:us_market.futures_live · yahoo",
+          "input": "lake features.v1 MKT:US us_idx_vix_ovrs_nmix_prpr (KIS FHKST03030100 N/VIX 일봉)",
           "quality": "값 없음",
-          "text": "선물 미수집"
+          "text": "VIX 일봉 없음(lake 에 US 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
         },
         "blank_label": null,
         "blank_label_blank_reason": {
           "code": "NOT_APPLICABLE",
           "text": "의심 행으로 보류한 값이 아님(원천에 값 없음) — 보류 이름표 없음"
         },
-        "blank_reason": "선물 미수집",
+        "blank_reason": "VIX 일봉 없음(lake 에 US 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr",
         "change": null,
         "change_basis": null,
         "change_basis_blank_reason": {
           "code": "UNJUDGEABLE",
-          "input": "surface_snapshot:us_market.futures_live · yahoo",
+          "input": "lake features.v1 MKT:US us_idx_vix_ovrs_nmix_prpr (KIS FHKST03030100 N/VIX 일봉)",
           "quality": "값 없음",
-          "text": "선물 미수집"
+          "text": "VIX 일봉 없음(lake 에 US 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
         },
         "change_blank_reason": {
           "code": "UNJUDGEABLE",
-          "input": "surface_snapshot:us_market.futures_live · yahoo",
+          "input": "lake features.v1 MKT:US us_idx_vix_ovrs_nmix_prpr (KIS FHKST03030100 N/VIX 일봉)",
           "quality": "값 없음",
-          "text": "선물 미수집"
+          "text": "VIX 일봉 없음(lake 에 US 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
         },
         "change_pct": null,
         "change_pct_blank_reason": {
           "code": "UNJUDGEABLE",
-          "input": "surface_snapshot:us_market.futures_live · yahoo",
+          "input": "lake features.v1 MKT:US us_idx_vix_ovrs_nmix_prpr (KIS FHKST03030100 N/VIX 일봉)",
           "quality": "값 없음",
-          "text": "선물 미수집"
+          "text": "VIX 일봉 없음(lake 에 US 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
         },
-        "key": "US_NQ",
-        "kind": "FUTURES",
-        "label": "NASDAQ 100 선물 (NQ=F)",
-        "market": "US",
-        "session": null,
-        "session_blank_reason": {
-          "code": "UNJUDGEABLE",
-          "input": "surface_snapshot:us_market.futures_live · yahoo",
-          "quality": "값 없음",
-          "text": "선물 미수집"
-        },
-        "source": "surface_snapshot:us_market.futures_live · yahoo",
-        "status": "MISSING",
-        "trade_date": null,
-        "trade_date_blank_reason": {
-          "code": "UNJUDGEABLE",
-          "input": "surface_snapshot:us_market.futures_live · yahoo",
-          "quality": "값 없음",
-          "text": "선물 미수집"
-        },
-        "value": null,
-        "value_blank_reason": {
-          "code": "UNJUDGEABLE",
-          "input": "surface_snapshot:us_market.futures_live · yahoo",
-          "quality": "값 없음",
-          "text": "선물 미수집"
-        }
-      },
-      {
-        "as_of": "2026-09-22T20:15:01.000000Z",
-        "blank_label": null,
-        "blank_label_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "값이 있음 — 보류 이름표는 의심 행의 값을 보류할 때만 붙음"
-        },
-        "blank_reason": "관측 2026-09-23 05:15:01 KST — 36시간 기준 초과(현재 상태로 읽지 말 것). · 전일대비 절대값 미제공(기간구조 원천은 수준·등락률만) · 일 단위 관측(DAY_LEVEL) — 관측 세션 값 없음",
-        "change": null,
-        "change_basis": null,
-        "change_basis_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "등락 기준(change_basis)은 야간선물·perp·환율이 스스로 밝히는 칸 — 이 항목의 등락은 원천 행의 전일대비"
-        },
-        "change_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "전일대비 절대값 미제공(기간구조 원천은 수준·등락률만)"
-        },
-        "change_pct": -4.44,
         "key": "VIX",
         "kind": "VOLATILITY",
         "label": "VIX",
         "market": "US",
         "session": null,
         "session_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "일 단위 관측(DAY_LEVEL) — 관측 세션 값 없음"
+          "code": "UNJUDGEABLE",
+          "input": "lake features.v1 MKT:US us_idx_vix_ovrs_nmix_prpr (KIS FHKST03030100 N/VIX 일봉)",
+          "quality": "값 없음",
+          "text": "VIX 일봉 없음(lake 에 US 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
         },
-        "source": "data/observe/vix_term_structure.json · yahoo v8 chart (caret index symbols)",
-        "status": "STALE",
+        "source": "lake features.v1 MKT:US us_idx_vix_ovrs_nmix_prpr (KIS FHKST03030100 N/VIX 일봉)",
+        "status": "MISSING",
         "trade_date": null,
         "trade_date_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "시각(as_of)이 있는 값 — 거래일 칸은 일봉 종가용"
+          "code": "UNJUDGEABLE",
+          "input": "lake features.v1 MKT:US us_idx_vix_ovrs_nmix_prpr (KIS FHKST03030100 N/VIX 일봉)",
+          "quality": "값 없음",
+          "text": "VIX 일봉 없음(lake 에 US 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
         },
-        "value": 14.21
+        "value": null,
+        "value_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "lake features.v1 MKT:US us_idx_vix_ovrs_nmix_prpr (KIS FHKST03030100 N/VIX 일봉)",
+          "quality": "값 없음",
+          "text": "VIX 일봉 없음(lake 에 US 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
+        }
       },
       {
         "as_of": "2026-09-23T02:58:10.000000Z",
@@ -559,10 +483,16 @@
       "status": "OK"
     },
     {
-      "blank_reason": "관측 2026-09-23 05:15:01 KST — 36시간 기준 초과(현재 상태로 읽지 말 것).",
-      "name": "vix_term_structure",
-      "path": "data/observe/vix_term_structure.json",
-      "status": "STALE"
+      "blank_reason": "수집 job 이 아직 이 시장의 feature 를 쓰지 않았다",
+      "name": "lake_features_us",
+      "path": "data/lake/features/features/market=US/scope=MARKET",
+      "status": "MISSING"
+    },
+    {
+      "blank_reason": "수집 job 이 아직 이 시장의 feature 를 쓰지 않았다",
+      "name": "lake_features_kr",
+      "path": "data/lake/features/features/market=KR/scope=MARKET",
+      "status": "MISSING"
     }
   ]
 }
