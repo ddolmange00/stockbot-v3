@@ -865,6 +865,14 @@ def test_kr_company_news_job_runs_the_pass_outside_the_kr_session(tmp_path):
     session = datetime(2026, 10, 15, 1, 0, tzinfo=UTC)  # 10:00 KST
     assert module.main(base, clock=lambda: session, step=step) == 0
     assert calls == []
+    # The 21-day prune (Naver terms K1) runs after the pass with the regime's floor.
+    compute = tmp_path / "compute.exe"
+    compute.write_text("", encoding="utf-8")
+    floored = [*base, "--compute-bin", str(compute), "--prune-floor", "2026-10-20"]
+    assert module.main(floored, clock=lambda: at, step=step) == 0
+    assert [c[1] for c in calls] == ["kr-company-news", "prune-news"]
+    assert calls[1][calls[1].index("--first-stored-after") + 1] == "2026-10-20"
+    assert calls[1][calls[1].index("--mode") + 1] == "commit"
 
 
 def test_open_data_13f_and_ftd_run_the_rust_producers(in_process):

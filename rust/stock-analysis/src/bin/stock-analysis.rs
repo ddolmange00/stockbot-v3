@@ -88,9 +88,11 @@
 //!                        without its issuer's filings is refused, as the Python producer refused it)
 //!
 //! stock-analysis prune-news --market KR --data-root <data> [--mode dry-run|commit] [--json <file>]
+//!                        [--first-stored-after YYYY-MM-DD]
 //!                        (Naver terms K1: the company_news.v1 KR partitions rewritten without the items
-//!                        published more than 21 days ago; read rows kept; a partition every row of which
-//!                        is past the window is reported, not emptied; dry-run counts only)
+//!                        published more than 21 days ago — first stored from the floor day on, when
+//!                        given; read rows kept; a partition every row of which is past the window is
+//!                        reported, not emptied; dry-run counts only)
 //! stock-analysis consensus --market KR|US --data-root <data> [--as-of-ns N] [--mode dry-run|commit]
 //!                        [--json <file>] [--lake-root <analysis>]
 //!                        (RPT-N3: the analysts' consensus of the kept responses -> consensus.v1, one
@@ -232,6 +234,9 @@ struct Args {
     symbols: Option<Vec<String>>,
     /// `scores`: ignore the batch key and the per-document skip.
     force: bool,
+    /// `prune-news`: `--first-stored-after YYYY-MM-DD` — only items first stored from that Seoul
+    /// day on are pruned (the regime's floor; the earlier backlog waits for the owner).
+    first_stored_after: Option<String>,
 }
 
 impl Args {
@@ -310,6 +315,7 @@ fn parse() -> Option<Args> {
         markets: None,
         symbols: None,
         force: false,
+        first_stored_after: None,
     };
     while let Some(flag) = it.next() {
         if flag == "--skip-forward" {
@@ -373,6 +379,7 @@ fn parse() -> Option<Args> {
             "--symbols-file" => args.symbols_file = Some(PathBuf::from(value)),
             "--markets" => args.markets = Some(list(&value, true)).filter(|m| !m.is_empty()),
             "--symbols" => args.symbols = Some(list(&value, false)).filter(|s| !s.is_empty()),
+            "--first-stored-after" => args.first_stored_after = Some(value),
             _ => return None,
         }
     }
@@ -3110,7 +3117,22 @@ fn prune_news(args: &Args) -> Result<(), (u8, String)> {
     }
     let lake = args.lake();
     let write = args.mode == "commit";
-    let report = stock_analysis::company_news::prune(&lake, now_ns(), write)
+    // The floor: 00:00 KST of the day given — items first stored before it are left alone.
+    let floor_ns = match &args.first_stored_after {
+        None => None,
+        Some(day) => {
+            use chrono::TimeZone;
+            let date = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
+                .map_err(|_| (1, format!("--first-stored-after {day:?}: YYYY-MM-DD")))?;
+            let at = chrono_tz::Asia::Seoul
+                .from_local_datetime(&date.and_hms_opt(0, 0, 0).unwrap_or_default())
+                .earliest()
+                .and_then(|t| t.timestamp_nanos_opt())
+                .ok_or_else(|| (1, format!("--first-stored-after {day:?}: no Seoul midnight")))?;
+            Some(at)
+        }
+    };
+    let report = stock_analysis::company_news::prune(&lake, now_ns(), write, floor_ns)
         .map_err(|e| (2, format!("prune-news: {e}")))?;
     let written = report.commits.iter().filter(|c| c.written).count();
     log(&format!(
