@@ -1034,8 +1034,14 @@ mod tests {
         );
         assert_eq!(safe_https("https:///nohost", None), Ok(None));
         assert!(safe_https("https://[::1/x", None).is_err());
+        // `json.dumps(["005930", "삼성", 1.0, None])` (ensure_ascii, the default) and with
+        // ensure_ascii=False.
         assert_eq!(
             python_dumps(&json!(["005930", "삼성", 1.0, null]), true),
+            r#"["005930", "삼성", 1.0, null]"#
+        );
+        assert_eq!(
+            python_dumps(&json!(["005930", "삼성", 1.0, null]), false),
             r#"["005930", "삼성", 1.0, null]"#
         );
         assert_eq!(
