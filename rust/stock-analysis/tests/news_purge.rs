@@ -188,9 +188,23 @@ fn golden_documents_are_purged_byte_for_byte_as_the_python_producer_writes_them(
                         !text.contains(&format!("https://example.com/synthetic/{}/0", g.symbol))
                     );
                     assert_eq!(news.len(), usize::from(name.starts_with('A')));
+                    // The sections whose payload went say so; the other source's stays LIVE.
                     for section in doc["evidence"]["sections"].as_array().unwrap() {
                         if section["source"] == news_purge::SOURCE {
                             assert!(section.get("member_revisions").is_none(), "{name}");
+                            assert_eq!(section["health"], news_purge::PURGED_HEALTH, "{name}");
+                            assert_eq!(
+                                section["blank_reason"],
+                                format!("{}(2026-10-18)", news_purge::PURGED_ARTICLES)
+                            );
+                        } else if name == "F" {
+                            assert_eq!(section["health"], news_purge::PURGED_HEALTH);
+                            assert_eq!(
+                                section["blank_reason"],
+                                format!("{}(2026-10-18)", news_purge::PURGED_ACTIVITY)
+                            );
+                        } else {
+                            assert_eq!(section["health"], "LIVE", "{name}");
                         }
                     }
                     assert!(doc.get("news_activity").is_none(), "{name}");
@@ -1133,9 +1147,21 @@ fn the_rust_kr_producer_document_loses_its_news_activity() {
                 Some(analysis_id.clone())
             );
             assert!(out.contains(":count=0:fields=news_activity.3:at=2026-10-19T00:00:00Z"));
-            // Everything else as it was.
+            // The section that pinned the block says it went (its revision kept); everything
+            // else as it was.
+            let revision = doc["news_activity"]["source_revision"].clone();
             let mut rest = doc.clone();
             rest.as_object_mut().unwrap().remove("news_activity");
+            let mut emptied = 0;
+            for section in rest["evidence"]["sections"].as_array_mut().unwrap() {
+                if section["revision"] == revision {
+                    section["health"] = json!(news_purge::PURGED_HEALTH);
+                    section["blank_reason"] =
+                        json!(format!("{}(2026-10-19)", news_purge::PURGED_ACTIVITY));
+                    emptied += 1;
+                }
+            }
+            assert_eq!(emptied, 1);
             let mut back = purged.clone();
             back["analysis_id"] = doc["analysis_id"].clone();
             back["missing_capabilities"].as_array_mut().unwrap().pop();
