@@ -11,7 +11,9 @@
 //! key is new, so a superseded generation holds nothing the current one lacks. [`upsert`] is the
 //! cache variant (a key written again replaces its row). Both collect the superseded generations
 //! past the lake's reader grace (the one just superseded is kept until the next write, so a reader
-//! that resolved it a moment ago still finds its files).
+//! that resolved it a moment ago still finds its files). [`rewrite`] is the retention path (rows
+//! replaced in place under the same lock — [`crate::news_purge`]) and [`sweep`] collects the kept
+//! generation once it has been superseded for the reader window.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -253,6 +255,123 @@ fn write<R: DocRow>(
         Err(error) => outcome.gc_error = Some(error.to_string()),
     }
     Ok(outcome)
+}
+
+/// Rewrites `partition` in place — the one write path that takes content *out* of a document
+/// partition (a retention rule, [`crate::news_purge`]). Same lock, read, commit and collection as
+/// [`append`]: under the partition lock `transform` gets every committed row in committed order
+/// and returns how many it replaced; a non-zero count commits all the rows as the next generation
+/// (the whole partition, never an increment) with `lineage` beside the row count in the
+/// manifest's `source_revisions`, and the generation just superseded is kept as an append keeps
+/// it ([`sweep`] collects it later). Unlike an append, the superseded generation may hold rows the
+/// new one lacks, so the caller answers for the pins readers hold to the rows it replaced.
+/// Nothing committed yet, or nothing replaced = no commit.
+pub fn rewrite<R: DocRow>(
+    lake: &Path,
+    spec: &DocSpec,
+    partition: &str,
+    now_ns: i64,
+    lineage: &str,
+    transform: impl FnOnce(&mut Vec<R>) -> Result<usize>,
+) -> Result<AppendOutcome> {
+    let dir = layout::partition_dir(lake, spec.dataset, partition)?;
+    let lock = acquire(lake, spec, partition, &dir)?;
+    let (generation, mut rows) = read::<R>(lake, spec, partition)?;
+    let mut outcome = AppendOutcome {
+        partition: partition.to_string(),
+        generation,
+        rows: rows.len(),
+        ..AppendOutcome::default()
+    };
+    if generation.is_none() {
+        drop(lock);
+        return Ok(outcome);
+    }
+    lock.beat()?;
+    outcome.replaced = transform(&mut rows)?;
+    outcome.rows = rows.len();
+    outcome.unchanged = rows.len().saturating_sub(outcome.replaced);
+    if outcome.replaced == 0 {
+        drop(lock);
+        return Ok(outcome);
+    }
+    lock.beat()?;
+    rows.sort_by_key(DocRow::order);
+    let batch = R::batch(&rows)?;
+    let revisions = vec![
+        format!("{}:{}", spec.dataset, rows.len()),
+        lineage.to_string(),
+    ];
+    let request = CommitRequest {
+        root: lake,
+        dataset: spec.dataset,
+        partition,
+        batches: std::slice::from_ref(&batch),
+        schema_version: spec.version,
+        key_columns: spec.key_columns,
+        expected_prev: generation.unwrap_or(0),
+        writer_id: WRITER_ID,
+        source_revisions: &revisions,
+        heartbeat_rows: Some(DOC_ROW_GROUP_ROWS),
+    };
+    let manifest = commit_partition_locked(&request, FailPoint::None, &lock)?;
+    drop(lock);
+    outcome.generation = Some(manifest.generation());
+    let pinned: Vec<u64> = generation.into_iter().collect();
+    match gc(&GcRequest {
+        root: lake,
+        dataset: spec.dataset,
+        partition,
+        grace_ns: DEFAULT_MIN_GRACE_NS,
+        min_grace_ns: DEFAULT_MIN_GRACE_NS,
+        quarantine_grace_ns: QUARANTINE_GRACE_NS,
+        now_ns,
+        pinned: &pinned,
+    }) {
+        Ok(report) => outcome.collected = report.collected,
+        Err(error) => outcome.gc_error = Some(error.to_string()),
+    }
+    Ok(outcome)
+}
+
+/// Collects the superseded generations of `partition` that [`append`] / [`rewrite`] keep for a
+/// reader that resolved them a moment before they were superseded: every generation behind
+/// `CURRENT` once it has been superseded for the lake's reader window ([`DEFAULT_MIN_GRACE_NS`],
+/// measured from the commit that superseded it — `GcLimits::superseded_grace_ns`), selected by
+/// the lake's own plan and tombstoned under the partition lock (`tombstone_planned`), so a commit
+/// landing meanwhile only leaves more behind. With `apply` false nothing is touched (the plan
+/// alone). Generations superseded more recently are in `retained_in_grace`.
+pub fn sweep(
+    lake: &Path,
+    spec: &DocSpec,
+    partition: &str,
+    now_ns: i64,
+    apply: bool,
+) -> Result<stock_lake::compaction::GcReport> {
+    let request = GcRequest {
+        root: lake,
+        dataset: spec.dataset,
+        partition,
+        grace_ns: DEFAULT_MIN_GRACE_NS,
+        min_grace_ns: DEFAULT_MIN_GRACE_NS,
+        quarantine_grace_ns: QUARANTINE_GRACE_NS,
+        now_ns,
+        pinned: &[],
+    };
+    let limits = stock_lake::compaction::GcLimits {
+        superseded_grace_ns: DEFAULT_MIN_GRACE_NS,
+    };
+    let plan = stock_lake::compaction::gc_plan(&request, limits)?;
+    if !apply || plan.collected.is_empty() {
+        return Ok(plan);
+    }
+    let mut report =
+        stock_lake::compaction::tombstone_planned(&request, &plan.collected)?.finish()?;
+    report.retained_in_grace = plan.retained_in_grace;
+    report.retained_lineage = plan.retained_lineage;
+    report.skipped_corrupt = plan.skipped_corrupt;
+    report.skipped_uncommitted = plan.skipped_uncommitted;
+    Ok(report)
 }
 
 /// FNV-1a (32 bit) of `bytes` — the bucket hash of the document datasets (stable across builds
