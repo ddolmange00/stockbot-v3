@@ -1047,6 +1047,14 @@ kind = "refuse"
 severity = "info"
 
 [[reason]]
+code = "DESK_LOT_ENTRY_FEE_UNREAD"
+ko = "로트 원장에서 보유분의 진입 수수료를 읽지 못해 추가 뒤 로트 전체의 손절 손실을 적지 않음"
+detail = "로트 원장(체결 배분 기록)을 다시 세우지 못했거나, 그 로트가 원장에 없거나, 원장의 보유 수량이 러너 장부와 다른 까닭이 함께 적힌다 — 수수료를 뺀 손실은 적지 않는다"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+
+[[reason]]
 code = "REASON_REQUIRED"
 ko = "명령 사유가 필요함"
 kind = "refuse"
