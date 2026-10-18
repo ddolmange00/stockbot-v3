@@ -23,21 +23,29 @@
 //! On each new completed bar of the profile's timeframe (day M15; swing H1, else D1 where no H1
 //! lane is held — the timeframe recorded) a resistance band of the bar's `STRUCTURE.CONFLUENCE`
 //! fact whose strength is the zone machine's "strong" ([`super::ZONE_TP_MIN_STRENGTH_MILLI`]),
-//! whose low is over the lot's average and which the lot has not broken out of, once the bar
-//! reaches it, is frozen and judged on that bar and the next ones
-//! (`stock_strategy::playbook::profile::judge_band`): its confirmation is the bar's measured CVD —
-//! the instrument's `trade_flow.v1` minutes with their own aggressor code (`CCLD_DVSN`) covering at
-//! least half the bar's volume — else its volume against the mean of the 20 bars before it, which
-//! one recorded with why. An episode keeps the timeframe its band was frozen on (a lot promoted
-//! mid-episode, an H1 lane that appears under a D1 episode); a new episode reads the profile's.
-//! A bar is judged once: one ending at or before the last judged end is not read again, on
-//! whichever timeframe. What each verdict leaves for the rows:
+//! whose low is over the lot's average and outside TP1's minimum distance over the entry line
+//! (`E + ⌈1.0·D⌉`, G2 strategy audit M3 — unknown `E` or `D`: the average alone, said on the
+//! touch) and which the lot has not broken out of (its id, else its low within
+//! `BAND_PASSED_TICKS` ticks — L10), once the bar reaches it, is frozen and judged on that bar and
+//! the next ones (`stock_strategy::playbook::profile::judge_band`): its confirmation is the bar's
+//! measured CVD — the instrument's `trade_flow.v1` minutes, every row on its own aggressor code
+//! (`CCLD_DVSN`), covering at least half the bar's volume — else on an intraday lane its volume
+//! against its time-of-day expected volume (the past 20 sessions over the bar's span, the
+//! derivation's profiles — M4), where none is handed the mean of the 20 bars before it, and on D1
+//! that mean; which one recorded with why. A breakout or a rejection decides at once; "unclear"
+//! only once the judgement window — the touch and the next bars, 3 on M15 and H1, 1 on D1 [U] —
+//! ended with neither confirmed (M3): the window's bars until then are `PENDING`, recorded on the
+//! band's latest judged bar only, and a bar whose confirmation is unknown does not count. An
+//! episode keeps the timeframe its band was frozen on (a lot promoted mid-episode, an H1 lane that
+//! appears under a D1 episode); a new episode reads the profile's. A bar is judged once: one
+//! ending at or before the last judged end is not read again, on whichever timeframe. What each
+//! verdict leaves for the rows:
 //!
 //! | verdict | day | swing |
 //! |---|---|---|
 //! | breakout | recorded (the M15 trail goes on) | `breakout_floor` = `⌊lo × (1 − b)⌋ −` the entry's cushion (pm `b9_band`, raise-only) |
 //! | rejection, closed at or over the average plus the round trip | `reject_due` (exit `x11`: the whole lot, `TAKE_PROFIT`) | the same, and a rebuy watch for an S or A stock |
-//! | unclear (first of the episode) | recorded | `half_due` once a lot (exit `x12`: the guard's shares, else ⌊q/2⌋) |
+//! | unclear (the window ended, once an episode) | recorded | `half_due` once a lot (exit `x12`: the guard's shares, else ⌊q/2⌋) |
 //!
 //! A person's lot: every verdict recorded, no sale latched (the breakout's floor is a raise —
 //! management — and stands). A rejection under the average plus the round trip takes no profit:
@@ -72,10 +80,11 @@ use stock_features::Sources;
 use stock_runtime::event::EventId;
 use stock_strategy::playbook::Playbook;
 use stock_strategy::playbook::profile::{
-    ACCUMULATION_PAIRS, ADVERSE_ABSORB_PAIR, BandConfirm, BandEdges, BandVerdict,
-    EVENT_BREAKOUT_PAIR, Graded, ProfileMark, REBUY_WATCH_SESSIONS, SetupFamily, StockGrade,
-    TradeProfile, cvd_delta, day_surge, grade_of, judge_band, lot_profile_of, promotes,
-    rebuy_support_broken, surge_base, volume_confirm,
+    ACCUMULATION_PAIRS, ADVERSE_ABSORB_PAIR, BAND_PASSED_TICKS, BandConfirm, BandEdges,
+    BandVerdict, EVENT_BREAKOUT_PAIR, Graded, ProfileMark, REBUY_WATCH_SESSIONS, SetupFamily,
+    StockGrade, TradeProfile, band_inside_tp1_reach, band_window_bars, cvd_delta, day_surge,
+    grade_of, judge_band, lot_profile_of, promotes, rebuy_support_broken, surge_base,
+    tod_volume_confirm, volume_confirm,
 };
 use stock_stream::facts::NormalizedFact;
 
@@ -171,9 +180,17 @@ pub(super) struct BandWatch {
     pub(super) tf: String,
     /// The end of the bar that first reached it, UTC ns.
     pub(super) touched_end_ns: i64,
-    /// An unclear verdict was recorded for it.
+    /// An unclear verdict was recorded for it: its judgement window ended.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) unclear: bool,
+    /// The bars of its judgement window judged so far without a breakout or a rejection (G2
+    /// strategy audit M3; a bar whose confirmation is unknown is not counted).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(super) judged: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// The latest bar judged against a band (module doc): the desk's why.
@@ -201,7 +218,8 @@ pub(super) struct BandJudged {
     pub(super) hi: Price,
     /// The bar's volume.
     pub(super) volume: i64,
-    /// The mean volume of the bars before it (the volume confirmation).
+    /// The volume the bar's was compared against: its time-of-day expected volume (`basis`
+    /// `TOD_RVOL`) or the mean of the bars before it (`VOLUME`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) volume_mean: Option<i64>,
     /// The bar's CVD (buy- less sell-initiated volume), when measured.
@@ -222,9 +240,13 @@ pub(super) struct BandMemory {
     /// The latest bar judged against a band.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) last: Option<BandJudged>,
-    /// The lows of the bands broken out of: never judged again as resistance.
+    /// The lows of the bands broken out of: never judged again as resistance (nor a band whose low
+    /// lies within [`BAND_PASSED_TICKS`] ticks of one — the fact's next computation may move it).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) passed: Vec<Price>,
+    /// The fact's ids of the bands broken out of (`res<k>_id`, when stated; G2 strategy audit L10).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) passed_ids: Vec<String>,
     /// A swing lot's breakout: the stop to this level (pm `b9_band`, raise-only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) breakout_floor: Option<Price>,
@@ -621,7 +643,10 @@ const fn intraday_width_ns(tf: Timeframe) -> Option<i64> {
 }
 
 /// The one confirmation of `bar` (ending `end`, of `tf`) after the bars `prior` (module doc): its
-/// measured CVD, else its volume — with why the CVD did not decide.
+/// measured CVD — every row of its minutes on the print's own aggressor code (G2 safety audit 2
+/// LOW 9: one approximate minute makes the window `CVD_SIDE_MIXED`) — else on an intraday lane
+/// its time-of-day volume (G2 strategy audit M4), where that cannot be read its volume against the
+/// bar mean; on D1 the bar mean — with why the CVD (and the time of day) did not decide.
 fn confirmation(
     lot: &ManagedLot,
     sources: &Sources,
@@ -632,32 +657,110 @@ fn confirmation(
     let Some(width) = intraday_width_ns(tf) else {
         return (volume(), Some("CVD_D1_NOT_READ".to_owned()));
     };
+    let start = end - width;
     let why = match sources.minute_flow(lot.market(), lot.instrument()) {
         None => "CVD_FLOW_NOT_HANDED".to_owned(),
         Some(Err(error)) => format!("CVD_FLOW_UNREADABLE:{error}"),
         Some(Ok(None)) => "CVD_NOT_SUBSCRIBED".to_owned(),
-        Some(Ok(Some(flow))) if flow.side_source != stock_stream::flow::SIDE_CCLD_DVSN => {
-            "CVD_SIDE_APPROXIMATE".to_owned()
-        }
-        Some(Ok(Some(flow))) => {
-            let (buy, sell) = flow.window(end - width, end);
-            match cvd_delta(buy, sell, bar.volume()) {
-                Ok(delta) => return (BandConfirm::Cvd { delta }, None),
-                Err(cause) => cause.to_owned(),
+        Some(Ok(Some(flow))) => match flow.window_sides(start, end) {
+            (0, approximate) if approximate > 0 => "CVD_SIDE_APPROXIMATE".to_owned(),
+            (_, approximate) if approximate > 0 => "CVD_SIDE_MIXED".to_owned(),
+            _ => {
+                let (buy, sell) = flow.window(start, end);
+                match cvd_delta(buy, sell, bar.volume()) {
+                    Ok(delta) => return (BandConfirm::Cvd { delta }, None),
+                    Err(cause) => cause.to_owned(),
+                }
             }
-        }
+        },
     };
-    (volume(), Some(why))
+    match tod_expected(lot, sources, (bar.ts_ns(), end)) {
+        Ok(expected) => match tod_volume_confirm(bar.volume(), &expected) {
+            BandConfirm::Unknown(cause) => (volume(), Some(format!("{why},{cause}"))),
+            tod => (tod, Some(why)),
+        },
+        Err(cause) => (volume(), Some(format!("{why},{cause}"))),
+    }
 }
 
-/// The strong resistance bands of the view's `STRUCTURE.CONFLUENCE` fact over the lot's average
-/// that the lot has not broken out of, on the lot's `scale`, lowest first, and the fact.
+/// The past sessions' volumes over the span `[start, end)` of today's session (G2 strategy audit
+/// M4; the derivation's profiles as the runner handed them, on today's share count): each
+/// profile's cumulative volume at the span's end less at its start, the offsets counted from the
+/// session's regular open — or why not (`TOD_NOT_HANDED`, `TOD_BASELINE:<code>` — the
+/// derivation's refusal or `TOD_PROFILES_NOT_SET` — `TOD_OTHER_SESSION:<session>`,
+/// `TOD_PROFILE_EMPTY`).
+fn tod_expected(
+    lot: &ManagedLot,
+    sources: &Sources,
+    (start, end): (i64, i64),
+) -> Result<Vec<i64>, String> {
+    let Some(tod) = sources.tod_profiles(lot.market(), lot.instrument()) else {
+        return Err("TOD_NOT_HANDED".to_owned());
+    };
+    let profiles = tod
+        .profiles
+        .as_ref()
+        .map_err(|why| format!("TOD_BASELINE:{}", why.split(':').next().unwrap_or(why)))?;
+    if start < tod.open_ns || end <= start {
+        return Err(format!("TOD_OTHER_SESSION:{}", tod.session));
+    }
+    profiles
+        .iter()
+        .map(|profile| {
+            let at_end = stock_data::intraday::profile_at(profile, end - tod.open_ns)?;
+            let at_start = stock_data::intraday::profile_at(profile, start - tod.open_ns)?;
+            Some(at_end.saturating_sub(at_start))
+        })
+        .collect::<Option<Vec<i64>>>()
+        .ok_or_else(|| "TOD_PROFILE_EMPTY".to_owned())
+}
+
+/// TP1's minimum distance over the entry line of `lot` (G2 strategy audit M3): its entry line `E`
+/// (the core invalidation's frozen level, as the TP lines read it) and the D1 ATR frozen at entry
+/// `D` on `scale`, when both are known.
+fn tp1_reach_base(lot: &ManagedLot, scale: u8) -> Option<(Price, Price)> {
+    let entry = lot
+        .memory
+        .invalid
+        .as_ref()
+        .map(|memory| memory.level)
+        .filter(|line| line.scale() == scale)?;
+    let atr = lot.memory.atr_at_entry.filter(|atr| atr.scale() == scale)?;
+    Some((entry, atr))
+}
+
+/// Whether the band `(lo, id)` is one the lot broke out of (G2 strategy audit L10): its fact id
+/// among the passed ids, or its low within [`BAND_PASSED_TICKS`] ticks of a passed low — the
+/// fact's next computation may move a low by a tick or two.
+fn band_passed(lot: &ManagedLot, memory: Option<&BandMemory>, lo: Price, id: Option<&str>) -> bool {
+    let Some(memory) = memory else {
+        return false;
+    };
+    if id.is_some_and(|id| memory.passed_ids.iter().any(|passed| passed == id)) {
+        return true;
+    }
+    let tolerance = stock_data::tick::tick_size(lot.market(), lo)
+        .ok()
+        .and_then(|tick| tick.normalize_to(lo.scale()).ok())
+        .map_or(0, |tick| {
+            i128::from(tick.raw()) * i128::from(BAND_PASSED_TICKS)
+        });
+    memory.passed.iter().any(|low| {
+        low.scale() == lo.scale()
+            && (i128::from(low.raw()) - i128::from(lo.raw())).abs() <= tolerance
+    })
+}
+
+/// The strong resistance bands of the view's `STRUCTURE.CONFLUENCE` fact over the lot's average,
+/// outside TP1's minimum distance over its entry line when that is known (G2 strategy audit M3)
+/// and that the lot has not broken out of ([`band_passed`]), on the lot's `scale`, lowest first;
+/// the fact; and the words of the TP1 reach read.
 fn strong_bands<'v>(
     lot: &ManagedLot,
     view: &'v TruthView,
     scale: u8,
     now: i64,
-) -> Option<(&'v NormalizedFact, Vec<BandWatch>)> {
+) -> Option<(&'v NormalizedFact, Vec<BandWatch>, String)> {
     let fact = view
         .facts
         .get(&CapabilityId(STRUCTURE_CONFLUENCE.to_owned()))
@@ -665,12 +768,21 @@ fn strong_bands<'v>(
             actionable(fact.quality) && fact.occurred_at_ns <= now && fact.available_at_ns <= now
         })?;
     let average = lot.state.avg_price();
-    let passed = lot
-        .memory
-        .band
-        .as_ref()
-        .map(|band| band.passed.clone())
-        .unwrap_or_default();
+    let memory = lot.memory.band.as_ref();
+    let reach = tp1_reach_base(lot, scale);
+    let reach_words = reach.map_or_else(
+        || {
+            "TP1's reach not read (no entry line or entry ATR on the lot's scale): over the average"
+                .to_owned()
+        },
+        |(entry, atr)| {
+            format!(
+                "outside TP1's reach (E {} + 1.0 x D {})",
+                entry.raw(),
+                atr.raw()
+            )
+        },
+    );
     let mut bands: Vec<BandWatch> = (1_u8..=5)
         .filter_map(|k| {
             let edge = |field: &str| {
@@ -686,28 +798,74 @@ fn strong_bands<'v>(
                 .and_then(|value| value.normalize_to(3).ok())
                 .map(|value| value.raw())?;
             let (lo, hi) = (edge("lo")?, edge("hi")?);
+            let id = fact.codes.get(&format!("res{k}_id")).cloned();
             let strong = strength_milli >= ZONE_TP_MIN_STRENGTH_MILLI;
             let over = average.scale() == scale && lo.raw() > average.raw();
-            let fresh = !passed.iter().any(|low| low == &lo);
-            (strong && over && fresh && lo.raw() < hi.raw()).then(|| BandWatch {
+            let reached = reach.is_none_or(|(entry, atr)| !band_inside_tp1_reach(lo, entry, atr));
+            let fresh = !band_passed(lot, memory, lo, id.as_deref());
+            (strong && over && reached && fresh && lo.raw() < hi.raw()).then(|| BandWatch {
                 lo,
                 hi,
                 strength_milli,
-                id: fact.codes.get(&format!("res{k}_id")).cloned(),
+                id,
                 tf: String::new(),
                 touched_end_ns: 0,
                 unclear: false,
+                judged: 0,
             })
         })
         .collect();
     bands.sort_by_key(|band| band.lo.raw());
-    Some((fact, bands))
+    Some((fact, bands, reach_words))
 }
 
 /// The average plus the round trip (`cost_bps`) — what a take-profit stands at or over.
 fn breakeven_line(lot: &ManagedLot, cost_bps: u32) -> i128 {
     let average = i128::from(lot.state.avg_price().raw());
     average + average * i128::from(cost_bps) / 10_000
+}
+
+/// Whether the TP1 guard's own sale sold the guard's shares (G2 safety audit 2 LOW 3): the TP1
+/// machine is `Guarded` while the reducer holds no guard and the lot still holds shares — the
+/// reducer ends a guard only when its bound sale sold all it kept (`settle_guard`; another sale
+/// takes the structural shares first) — so the lot's half went at the guard's line.
+pub(super) fn half_sold_by_guard(lot: &ManagedLot) -> bool {
+    lot.memory
+        .tp
+        .as_ref()
+        .is_some_and(|tp| tp.state == "Guarded")
+        && lot.state.tp1_guard().is_none()
+        && lot.state.qty().raw() > 0
+        && !lot.state.phase().is_terminal()
+}
+
+/// LOW 3: a swing lot's unclear half not taken yet whose guard's shares its stop sold is taken —
+/// once, recorded (`PM_BAND_HALF_BY_GUARD`): the half the profile asks is the guard's shares, and
+/// they are gone; the rest is never halved again (no 75 % total).
+fn settle_half_by_guard(work: &mut Work<'_>, lot: &mut ManagedLot) {
+    let open = lot.memory.band.as_ref().is_none_or(|band| !band.half_taken);
+    if !open || lot_profile(lot) != Some(TradeProfile::Swing) || !half_sold_by_guard(lot) {
+        return;
+    }
+    let band = lot.memory.band.get_or_insert_with(BandMemory::default);
+    let was_due = band.half_due;
+    band.half_due = false;
+    band.half_taken = true;
+    record(
+        work,
+        lot,
+        ProfileMark::HalfByGuard,
+        format!(
+            "the TP1 guard's stop sold the guard's shares{}: the swing lot's half (an unclear \
+             verdict's) counts taken, the {} shares held are not halved again",
+            if was_due {
+                " before the unclear half's sale went"
+            } else {
+                ""
+            },
+            lot.state.qty().raw()
+        ),
+    );
 }
 
 /// The strong-band judgment of a held playbook lot on its profile's timeframe (module doc): the
@@ -727,6 +885,10 @@ pub(super) fn observe_band(
     let Some(profile) = lot_profile(lot) else {
         return Ok(());
     };
+    // G2 safety audit 2 LOW 3: the half is the guard's shares — once its stop sold them, taken.
+    if !lot.state.pin().is_human_manual() {
+        settle_half_by_guard(work, lot);
+    }
     let Some(first) = lot.memory.first_fill_ns else {
         return Ok(());
     };
@@ -761,7 +923,7 @@ pub(super) fn observe_band(
     // The band: the episode's frozen one, else the lowest strong band the bar reaches.
     let mut watch = memory.watch.clone();
     if watch.is_none() {
-        let Some((fact, bands)) = strong_bands(lot, view, scale, now) else {
+        let Some((fact, bands, reach_words)) = strong_bands(lot, view, scale, now) else {
             lot.memory.band = Some(memory);
             return Ok(());
         };
@@ -786,14 +948,16 @@ pub(super) fn observe_band(
             lot,
             ProfileMark::BandTouched,
             format!(
-                "strong band {}-{} (strength {}e-3{}) reached on the {} bar ending {end}",
+                "strong band {}-{} (strength {}e-3{}, {reach_words}) reached on the {} bar ending \
+                 {end}: judged over a window of {} bars",
                 band.lo.raw(),
                 band.hi.raw(),
                 band.strength_milli,
                 band.id
                     .as_deref()
                     .map_or_else(String::new, |id| format!(", {id}")),
-                band.tf
+                band.tf,
+                band_window_bars(tf == Timeframe::D1)
             ),
         );
         watch = Some(band);
@@ -808,11 +972,19 @@ pub(super) fn observe_band(
         lo: band.lo,
         hi: band.hi,
     };
-    let verdict = judge_band(&bar, edges, &confirm);
-    let (volume_mean, cvd) = match &confirm {
-        BandConfirm::Volume { mean, .. } => (Some(*mean), None),
-        BandConfirm::Cvd { delta } => (None, Some(*delta)),
-        BandConfirm::Unknown(_) => (None, None),
+    // G2 strategy audit M3: a breakout or a rejection decides at once; "unclear" only once the
+    // judgement window ended with neither confirmed — its bars until then are pending (a bar of
+    // unknown confirmation does not count). Inside the window a bar wholly under the band is a
+    // close back under its low, not away.
+    let window = band_window_bars(tf == Timeframe::D1);
+    let verdict = judge_band(&bar, edges, &confirm, !band.unclear);
+    let pending = !band.unclear
+        && verdict == Some(BandVerdict::Unclear)
+        && band.judged.saturating_add(1) < window;
+    let volume_mean = confirm.baseline();
+    let cvd = match &confirm {
+        BandConfirm::Cvd { delta } => Some(*delta),
+        _ => None,
     };
     let why = match &confirm {
         BandConfirm::Unknown(cause) => {
@@ -821,7 +993,12 @@ pub(super) fn observe_band(
         _ => why,
     };
     memory.last = Some(BandJudged {
-        verdict: verdict.map_or("UNJUDGED", BandVerdict::code).to_owned(),
+        verdict: if pending {
+            "PENDING"
+        } else {
+            verdict.map_or("UNJUDGED", BandVerdict::code)
+        }
+        .to_owned(),
         tf: tf.code().to_owned(),
         basis: confirm.basis().map(str::to_owned),
         why: why.clone(),
@@ -842,7 +1019,14 @@ pub(super) fn observe_band(
         tf.code(),
         bar.close().raw(),
         bar.volume(),
-        volume_mean.map_or_else(String::new, |mean| format!(" mean {mean}")),
+        volume_mean.map_or_else(String::new, |mean| format!(
+            " {} {mean}",
+            if confirm.basis() == Some("TOD_RVOL") {
+                "expected at its time"
+            } else {
+                "mean"
+            }
+        )),
         cvd.map_or_else(String::new, |delta| format!(" cvd {delta}")),
         why.as_deref()
             .map_or_else(String::new, |why| format!(" ({why})")),
@@ -853,11 +1037,17 @@ pub(super) fn observe_band(
             memory.watch = Some(band);
         }
         Some(BandVerdict::Away) => {
-            // The episode ends without a verdict: a later reach is a new one.
+            // After an unclear window (or off the lot's scale) the episode ends without another
+            // verdict: a later reach is a new one.
             memory.watch = None;
         }
         Some(BandVerdict::Breakout) => {
             memory.passed.push(band.lo);
+            if let Some(id) = &band.id
+                && !memory.passed_ids.contains(id)
+            {
+                memory.passed_ids.push(id.clone());
+            }
             memory.watch = None;
             let floor = (profile == TradeProfile::Swing)
                 .then(|| band_floor(lot, band.lo, buffer_bps))
@@ -923,8 +1113,13 @@ pub(super) fn observe_band(
                 );
             }
         }
+        Some(BandVerdict::Unclear) if pending => {
+            band.judged = band.judged.saturating_add(1);
+            memory.watch = Some(band);
+        }
         Some(BandVerdict::Unclear) => {
             if !band.unclear {
+                band.judged = band.judged.saturating_add(1);
                 band.unclear = true;
                 let half = profile == TradeProfile::Swing
                     && !human
@@ -939,7 +1134,9 @@ pub(super) fn observe_band(
                     lot,
                     ProfileMark::BandUnclear,
                     format!(
-                        "{words}: touched, neither confirmed{}",
+                        "{words}: neither a breakout nor a rejection confirmed in the window of \
+                         {window} {} bars{}",
+                        tf.code(),
                         if half {
                             " — half the lot takes its profit, the rest trails"
                         } else {
@@ -1159,6 +1356,7 @@ mod tests {
                 tf: "M15".to_owned(),
                 touched_end_ns: 9,
                 unclear: false,
+                judged: 1,
             }),
             last_judged_end_ns: Some(9),
             last: Some(BandJudged {

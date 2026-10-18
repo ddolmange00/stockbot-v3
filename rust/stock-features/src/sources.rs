@@ -359,6 +359,10 @@ pub struct FlowMinute {
     pub sell: i64,
     /// Volume without a side.
     pub other: i64,
+    /// A row of the minute read its side otherwise than by the print's own aggressor code
+    /// (`CCLD_DVSN`) — the US cumulative-step approximation (G2 safety audit 2 LOW 9: a minute
+    /// that mixes them is not measured).
+    pub approximate: bool,
 }
 
 /// An instrument's trade flow of the session by minute (FLOW-1018 §1-7 '구현 10-18 — 프로필': a
@@ -387,6 +391,38 @@ impl MinuteFlow {
                 )
             })
     }
+
+    /// The minutes starting in `[start_ns, end_ns)` whose every row read its side by the print's
+    /// own aggressor code, and those with a row that did not ([`FlowMinute::approximate`]).
+    #[must_use]
+    pub fn window_sides(&self, start_ns: i64, end_ns: i64) -> (usize, usize) {
+        self.minutes
+            .iter()
+            .filter(|minute| minute.start_ns >= start_ns && minute.start_ns < end_ns)
+            .fold((0, 0), |(measured, approximate), minute| {
+                if minute.approximate {
+                    (measured, approximate + 1)
+                } else {
+                    (measured + 1, approximate)
+                }
+            })
+    }
+}
+
+/// The past sessions' cumulative regular volume profiles of an instrument for one session
+/// (FLOW-1018 §1-7 '프로필', G2 strategy audit M4: a strong band's time-of-day volume
+/// confirmation): the session, its regular open, and the host derivation's answer — each past
+/// session's regular volume cumulated through each 30-minute step from its open, on the session's
+/// share count (the host's `regular_sessions::RegularDay::profile`) — or why there is none
+/// (`<code>:<why>`, `TOD_PROFILES_NOT_SET`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TodProfiles {
+    /// The session (its market-local date).
+    pub session: NaiveDate,
+    /// Its regular open, UTC ns: the offsets the profiles are at count from it.
+    pub open_ns: i64,
+    /// The profiles, or why none.
+    pub profiles: Result<Vec<Vec<i64>>, String>,
 }
 
 /// An instrument's book and flow as its readers answered them: `Err` = the reader's error (its
@@ -669,6 +705,7 @@ pub struct Sources {
     kr_list_receipts: Option<Arc<Vec<ListReceipt>>>,
     story: HashMap<(MarketId, String), Result<StoryRun, crate::score_inputs::Missing>>,
     minute_flow: HashMap<(MarketId, String), Result<Option<MinuteFlow>, String>>,
+    tod_profiles: HashMap<(MarketId, String), TodProfiles>,
 }
 
 impl Sources {
@@ -876,6 +913,19 @@ impl Sources {
         self.minute_flow.get(&(market, instrument.to_owned()))
     }
 
+    /// The instrument's past sessions' profiles for today's session (FLOW-1018 §1-7 '프로필', G2
+    /// strategy audit M4), as the host's derivation answered them.
+    pub fn set_tod_profiles(&mut self, market: MarketId, instrument: &str, tod: TodProfiles) {
+        self.tod_profiles
+            .insert((market, instrument.to_owned()), tod);
+    }
+
+    /// The instrument's profiles as handed; `None` = not handed.
+    #[must_use]
+    pub fn tod_profiles(&self, market: MarketId, instrument: &str) -> Option<&TodProfiles> {
+        self.tod_profiles.get(&(market, instrument.to_owned()))
+    }
+
     /// The instrument's story run as handed; `None` = not handed.
     pub(crate) fn story(
         &self,
@@ -995,6 +1045,7 @@ impl Sources {
             kr_list_receipts: self.kr_list_receipts.clone(),
             story: one(&self.story, &key),
             minute_flow: one(&self.minute_flow, &key),
+            tod_profiles: one(&self.tod_profiles, &key),
         }
     }
 

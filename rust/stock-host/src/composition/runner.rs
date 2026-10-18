@@ -10383,6 +10383,37 @@ impl Runner {
         })
     }
 
+    /// FLOW-1018 §1-7 '프로필' (G2 strategy audit M4): the past sessions' cumulative profiles of a
+    /// held `instrument` for the session of `now_ns` as the derivation holds them
+    /// ([`Derivation::tod_profiles`], set with the session's inputs from `regular_sessions.rs`
+    /// `tod_profiles_on` — one source with the intraday setups), with the session's regular open;
+    /// `TOD_PROFILES_NOT_SET` when the derivation holds none for it. `None` on a day the calendar
+    /// has no session.
+    fn held_tod_profiles(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        now_ns: i64,
+    ) -> Option<stock_features::TodProfiles> {
+        let session = local_datetime(now_ns, market_tz(market)).date_naive();
+        let open_ns =
+            liquidity_floor::session_cutoff(self.composition.boot.calendar(market), session)?;
+        let profiles = match self
+            .derivation
+            .as_ref()
+            .and_then(|derivation| derivation.tod_profiles(instrument, session))
+        {
+            Some(Ok(profiles)) => Ok(profiles.iter().map(|profile| profile.to_vec()).collect()),
+            Some(Err(why)) => Err(why.clone()),
+            None => Err("TOD_PROFILES_NOT_SET".to_owned()),
+        };
+        Some(stock_features::TodProfiles {
+            session,
+            open_ns,
+            profiles,
+        })
+    }
+
     /// `instrument`'s 3-month RS inputs at `now_ns` (`stock_features::RsInputs`; the layer's
     /// `score_inputs::rs_readings`): its continuous adjusted `D1` as of the instant, the index its
     /// market RS reads ([`Runner::rs_index`]) with that index's `D1`, and its atlas sector's peers
@@ -14190,6 +14221,12 @@ impl Runner {
                     .minute_flow(market, &instrument, now_ns)
                     .map_err(|error| error.to_string());
                 sources.set_minute_flow(market, &instrument, flow);
+                // G2 strategy audit M4: today's past-session profiles the derivation holds for the
+                // instrument (its intraday setups' time-of-day RVOL) — a strong band's volume
+                // confirmation on an intraday lane is the time-of-day one; none set is said so.
+                if let Some(tod) = self.held_tod_profiles(market, &instrument, now_ns) {
+                    sources.set_tod_profiles(market, &instrument, tod);
+                }
                 for &(_, day) in receipt_days.iter().filter(|(of, _)| *of == market) {
                     let newest_bar_end = self
                         .bars

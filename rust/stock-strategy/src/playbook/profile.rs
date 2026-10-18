@@ -50,14 +50,23 @@
 //!
 //! | verdict | definition | confirmation (one source: [`BandConfirm`]) |
 //! |---|---|---|
-//! | breakout | the close over the band's high | CVD: the bar's buy-initiated volume over its sell-initiated · VOLUME: the bar's volume at or over the mean of the [`BAND_VOLUME_LOOKBACK`] bars before it |
-//! | rejection | the close back under the band's low, or a long upper wick ([`long_upper_wick`]) closing under the high | CVD: sell-initiated over buy-initiated · VOLUME: the bar's volume under that mean |
-//! | unclear | the band touched, neither of the above | — |
+//! | breakout | the close over the band's high | CVD: the bar's buy-initiated volume over its sell-initiated · TOD_RVOL: the bar's volume at or over its time-of-day expected volume · VOLUME: at or over the mean of the [`BAND_VOLUME_LOOKBACK`] bars before it |
+//! | rejection | the close back under the band's low, or a long upper wick ([`long_upper_wick`]) closing under the high | CVD: sell-initiated over buy-initiated · TOD_RVOL / VOLUME: the bar's volume under that expected volume / mean |
+//! | unclear | **no breakout and no rejection confirmed within the judgement window** ([`band_window_bars`]: the day M15 and the swing H1 lane 3 completed bars from the touch, the swing D1 lane 1 [U]) — never the first touch's alone (G2 strategy audit M3) | — |
+//!
+//! Inside the window a bar wholly under the band is a close back under its low — a rejection to
+//! confirm, not "away" ([`judge_band`] `in_window`). A band whose low lies inside TP1's minimum
+//! distance over the entry line (`E + 1.0·D`, [`band_inside_tp1_reach`]) is not judged.
 //!
 //! CVD is read only where it is measured: the instrument's `trade_flow.v1` rows with their own
-//! aggressor code (`CCLD_DVSN`), covering at least [`CVD_COVERAGE_PPM`] of the bar's volume
-//! ([`cvd_delta`]); else the volume decides, and which one did is recorded. An unknown
-//! confirmation decides no verdict (recorded with its cause).
+//! aggressor code (`CCLD_DVSN`) — every row of the bar's minutes (G2 safety audit 2 LOW 9: a mix
+//! with the US cumulative-step approximation is approximate) — covering at least
+//! [`CVD_COVERAGE_PPM`] of the bar's volume ([`cvd_delta`]); else the volume decides: on an
+//! intraday lane its time-of-day relative volume ([`tod_volume_confirm`], G2 strategy audit M4 —
+//! the open's heavy bars and the midday's light ones are not one mean), where the host hands no
+//! time-of-day baseline the bar mean, the cause recorded; on D1 the bar mean. Which one decided is
+//! recorded. An unknown confirmation decides no verdict (recorded with its cause) and does not
+//! count toward the window.
 //!
 //! # Rebuy watch ([`REBUY_WATCH_SESSIONS`])
 //!
@@ -105,6 +114,43 @@ pub const CVD_COVERAGE_PPM: u32 = 500_000;
 /// The sessions after the exit's a rebuy watch lasts (정민님 10-18: 5거래일).
 pub const REBUY_WATCH_SESSIONS: u32 = 5;
 
+/// The completed bars of an intraday lane (the day M15, the swing H1) a strong band's judgement
+/// window holds from the touch (G2 strategy audit M3, lead 10-18) [U].
+pub const BAND_WINDOW_INTRADAY_BARS: u32 = 3;
+
+/// The completed bars of the swing D1 lane a strong band's judgement window holds (the touch's
+/// own) [U].
+pub const BAND_WINDOW_D1_BARS: u32 = 1;
+
+/// The ticks within which a band's low is the low of a band broken out of, when the fact names no
+/// id to match (G2 strategy audit L10: the fact's next computation may move a low) [U].
+pub const BAND_PASSED_TICKS: u32 = 2;
+
+/// The judgement window of a lane ([`BAND_WINDOW_INTRADAY_BARS`], [`BAND_WINDOW_D1_BARS`]).
+#[must_use]
+pub const fn band_window_bars(daily: bool) -> u32 {
+    if daily {
+        BAND_WINDOW_D1_BARS
+    } else {
+        BAND_WINDOW_INTRADAY_BARS
+    }
+}
+
+/// Whether a strong band's `lo` lies inside TP1's minimum distance over the entry line `entry` —
+/// under `entry + ⌈1.0·D⌉` (`super::tp1::STRONG_WINDOW_PPM`'s near edge, one definition; G2
+/// strategy audit M3): such a band is not judged — the price has to clear it anyway, and a verdict
+/// that near reads noise. `false` off one scale or without a positive `atr` (`D`, the D1 ATR
+/// frozen at entry).
+#[must_use]
+pub fn band_inside_tp1_reach(lo: Price, entry: Price, atr: Price) -> bool {
+    if lo.scale() != entry.scale() || atr.scale() != entry.scale() || atr.raw() <= 0 {
+        return false;
+    }
+    let reach =
+        (i128::from(atr.raw()) * i128::from(super::tp1::STRONG_WINDOW_PPM.0) + 999_999) / 1_000_000;
+    i128::from(lo.raw()) < i128::from(entry.raw()) + reach
+}
+
 /// The records of a lot's profile, its strong-band judgment, its surge and the rebuy watch it
 /// leaves (the host's `Cause::Profile`; the reason registry's owner `pm`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -132,11 +178,15 @@ pub enum ProfileMark {
     /// A partial take-profit (the unclear half, the surge's third) of no share: taken, nothing
     /// sold (`PM_PART_QTY_ZERO`).
     PartQtyZero,
+    /// A swing lot's unclear half counted taken because the TP1 guard's own sale (its stop) sold
+    /// the guard's shares — the half — first: the rest is not halved again (G2 safety audit 2
+    /// LOW 3, `PM_BAND_HALF_BY_GUARD`).
+    HalfByGuard,
 }
 
 impl ProfileMark {
     /// Every record.
-    pub const ALL: [ProfileMark; 11] = [
+    pub const ALL: [ProfileMark; 12] = [
         ProfileMark::Set,
         ProfileMark::Promoted,
         ProfileMark::BandTouched,
@@ -148,6 +198,7 @@ impl ProfileMark {
         ProfileMark::RebuyWatchSet,
         ProfileMark::RebuyWatchNotSet,
         ProfileMark::PartQtyZero,
+        ProfileMark::HalfByGuard,
     ];
 
     /// The reason registry's code (owner `pm`).
@@ -165,6 +216,7 @@ impl ProfileMark {
             ProfileMark::RebuyWatchSet => "PM_REBUY_WATCH_SET",
             ProfileMark::RebuyWatchNotSet => "PM_REBUY_WATCH_NOT_SET",
             ProfileMark::PartQtyZero => "PM_PART_QTY_ZERO",
+            ProfileMark::HalfByGuard => "PM_BAND_HALF_BY_GUARD",
         }
     }
 
@@ -494,6 +546,14 @@ pub enum BandConfirm {
         /// The delta.
         delta: i64,
     },
+    /// The bar's volume against its time-of-day expected volume (G2 strategy audit M4): the mean
+    /// over the past sessions of their volume over the same span of the session.
+    TodVolume {
+        /// The bar's volume.
+        volume: i64,
+        /// The expected volume of its span.
+        expected: i64,
+    },
     /// The bar's volume against the mean of the bars before it.
     Volume {
         /// The bar's volume.
@@ -506,13 +566,25 @@ pub enum BandConfirm {
 }
 
 impl BandConfirm {
-    /// The source's spelling on the record (`CVD`, `VOLUME`), `None` when unknown.
+    /// The source's spelling on the record (`CVD`, `TOD_RVOL` — the derivation's `volume_basis`
+    /// word — `VOLUME`), `None` when unknown.
     #[must_use]
     pub const fn basis(&self) -> Option<&'static str> {
         match self {
             BandConfirm::Cvd { .. } => Some("CVD"),
+            BandConfirm::TodVolume { .. } => Some("TOD_RVOL"),
             BandConfirm::Volume { .. } => Some("VOLUME"),
             BandConfirm::Unknown(_) => None,
+        }
+    }
+
+    /// The volume the bar's was compared against: the time-of-day expected or the bar mean.
+    #[must_use]
+    pub const fn baseline(&self) -> Option<i64> {
+        match self {
+            BandConfirm::TodVolume { expected, .. } => Some(*expected),
+            BandConfirm::Volume { mean, .. } => Some(*mean),
+            BandConfirm::Cvd { .. } | BandConfirm::Unknown(_) => None,
         }
     }
 }
@@ -558,11 +630,22 @@ pub fn long_upper_wick(bar: &Bar) -> bool {
 
 /// The verdict on `band` of the completed `bar` under `confirm` (module doc); `None` when the bar
 /// reached the band but its confirmation is unknown — no verdict made up. Prices off the bar's
-/// scale reach nothing ([`BandVerdict::Away`]).
+/// scale reach nothing ([`BandVerdict::Away`]). `in_window`: the bar is one of an open episode's
+/// judgement window ([`band_window_bars`], G2 strategy audit M3) — a bar wholly under the band is
+/// then a close back under its low (a rejection to confirm), not away; outside it (the touch is
+/// still to come, or the window ended unclear) such a bar is [`BandVerdict::Away`].
 #[must_use]
-pub fn judge_band(bar: &Bar, band: BandEdges, confirm: &BandConfirm) -> Option<BandVerdict> {
+pub fn judge_band(
+    bar: &Bar,
+    band: BandEdges,
+    confirm: &BandConfirm,
+    in_window: bool,
+) -> Option<BandVerdict> {
     let scale = bar.price_scale();
-    if band.lo.scale() != scale || band.hi.scale() != scale || bar.high().raw() < band.lo.raw() {
+    if band.lo.scale() != scale || band.hi.scale() != scale {
+        return Some(BandVerdict::Away);
+    }
+    if !in_window && bar.high().raw() < band.lo.raw() {
         return Some(BandVerdict::Away);
     }
     let close = bar.close().raw();
@@ -573,7 +656,11 @@ pub fn judge_band(bar: &Bar, band: BandEdges, confirm: &BandConfirm) -> Option<B
     }
     let (confirmed_up, confirmed_down) = match confirm {
         BandConfirm::Cvd { delta } => (*delta > 0, *delta < 0),
-        BandConfirm::Volume { volume, mean } => (volume >= mean, volume < mean),
+        BandConfirm::TodVolume {
+            volume,
+            expected: mean,
+        }
+        | BandConfirm::Volume { volume, mean } => (volume >= mean, volume < mean),
         BandConfirm::Unknown(_) => return None,
     };
     Some(match (up, confirmed_up, confirmed_down) {
@@ -615,6 +702,28 @@ pub fn volume_confirm(volume: i64, prior: &[i64]) -> BandConfirm {
     let n = i128::try_from(window.len()).unwrap_or(i128::MAX);
     let mean = i64::try_from(sum / n).unwrap_or(i64::MAX);
     BandConfirm::Volume { volume, mean }
+}
+
+/// The time-of-day confirmation of an intraday bar of `volume` (module doc; G2 strategy audit M4):
+/// `expected_by_session` holds each past session's volume over the bar's span of the session (the
+/// host's cumulative regular profiles, on today's share count); their mean, floored, is the
+/// expected volume. Unknown without a session (`BAND_TOD_NO_SESSION`) or on a zero mean
+/// (`BAND_TOD_ZERO_BASELINE`) — the caller falls back to the bar mean, the cause recorded.
+#[must_use]
+pub fn tod_volume_confirm(volume: i64, expected_by_session: &[i64]) -> BandConfirm {
+    if expected_by_session.is_empty() {
+        return BandConfirm::Unknown("BAND_TOD_NO_SESSION".to_owned());
+    }
+    let sum: i128 = expected_by_session
+        .iter()
+        .map(|v| i128::from((*v).max(0)))
+        .sum();
+    let n = i128::try_from(expected_by_session.len()).unwrap_or(i128::MAX);
+    let expected = i64::try_from(sum / n).unwrap_or(i64::MAX);
+    if expected <= 0 {
+        return BandConfirm::Unknown("BAND_TOD_ZERO_BASELINE".to_owned());
+    }
+    BandConfirm::TodVolume { volume, expected }
 }
 
 /// Whether a rebuy watch's support broke (module doc): a completed D1 close under `floor` (the
@@ -827,12 +936,24 @@ mod tests {
         let down = BandConfirm::Cvd { delta: -500 };
         // Settled over the high: breakout on buying, unclear on selling.
         let over = bar(10_100, 10_400, 10_050, 10_350, 1_000);
-        assert_eq!(judge_band(&over, band, &up), Some(BandVerdict::Breakout));
-        assert_eq!(judge_band(&over, band, &down), Some(BandVerdict::Unclear));
+        assert_eq!(
+            judge_band(&over, band, &up, false),
+            Some(BandVerdict::Breakout)
+        );
+        assert_eq!(
+            judge_band(&over, band, &down, false),
+            Some(BandVerdict::Unclear)
+        );
         // Back under the low: rejection on selling, unclear on buying.
         let back = bar(10_100, 10_150, 9_900, 9_950, 1_000);
-        assert_eq!(judge_band(&back, band, &down), Some(BandVerdict::Rejection));
-        assert_eq!(judge_band(&back, band, &up), Some(BandVerdict::Unclear));
+        assert_eq!(
+            judge_band(&back, band, &down, false),
+            Some(BandVerdict::Rejection)
+        );
+        assert_eq!(
+            judge_band(&back, band, &up, false),
+            Some(BandVerdict::Unclear)
+        );
         // A long upper wick closing inside the band.
         let wick = bar(10_000, 10_400, 9_990, 10_050, 1_000);
         assert!(long_upper_wick(&wick));
@@ -840,18 +961,97 @@ mod tests {
             volume: 800,
             mean: 1_000,
         };
-        assert_eq!(judge_band(&wick, band, &thin), Some(BandVerdict::Rejection));
+        assert_eq!(
+            judge_band(&wick, band, &thin, false),
+            Some(BandVerdict::Rejection)
+        );
         // Inside the band, no shape: unclear; under it: away.
         let inside = bar(10_050, 10_150, 10_000, 10_100, 1_000);
-        assert_eq!(judge_band(&inside, band, &up), Some(BandVerdict::Unclear));
+        assert_eq!(
+            judge_band(&inside, band, &up, false),
+            Some(BandVerdict::Unclear)
+        );
         let away = bar(9_500, 9_900, 9_400, 9_800, 1_000);
-        assert_eq!(judge_band(&away, band, &up), Some(BandVerdict::Away));
+        assert_eq!(judge_band(&away, band, &up, false), Some(BandVerdict::Away));
         // An unknown confirmation decides no verdict.
         let unknown = BandConfirm::Unknown("BAND_VOLUME_HISTORY_SHORT".to_owned());
-        assert_eq!(judge_band(&over, band, &unknown), None);
+        assert_eq!(judge_band(&over, band, &unknown, false), None);
         assert_eq!(
-            judge_band(&inside, band, &unknown),
+            judge_band(&inside, band, &unknown, false),
             Some(BandVerdict::Unclear)
+        );
+    }
+
+    /// G2 strategy audit M3: inside an episode's window a bar wholly under the band is a close
+    /// back under its low — a rejection on its confirmation, unclear without it — never away; the
+    /// window is 3 intraday bars, 1 D1 bar; a band inside TP1's reach (`E + ⌈1.0·D⌉`) is not
+    /// judged.
+    #[test]
+    fn a_window_bar_under_the_band_is_a_rejection_to_confirm() {
+        let band = BandEdges {
+            lo: p(10_000),
+            hi: p(10_200),
+        };
+        let dropped = bar(9_900, 9_950, 9_700, 9_750, 1_000);
+        let down = BandConfirm::Cvd { delta: -300 };
+        let up = BandConfirm::Cvd { delta: 300 };
+        assert_eq!(
+            judge_band(&dropped, band, &down, false),
+            Some(BandVerdict::Away)
+        );
+        assert_eq!(
+            judge_band(&dropped, band, &down, true),
+            Some(BandVerdict::Rejection)
+        );
+        assert_eq!(
+            judge_band(&dropped, band, &up, true),
+            Some(BandVerdict::Unclear)
+        );
+        assert_eq!(band_window_bars(false), 3);
+        assert_eq!(band_window_bars(true), 1);
+        // E 10 000, D 333: the reach is 10 333 (⌈333⌉) — a band from 10 332 is inside it.
+        assert!(band_inside_tp1_reach(p(10_332), p(10_000), p(333)));
+        assert!(!band_inside_tp1_reach(p(10_333), p(10_000), p(333)));
+        assert!(
+            !band_inside_tp1_reach(p(10_100), p(10_000), p(0)),
+            "no D: judged"
+        );
+    }
+
+    /// G2 strategy audit M4: the time-of-day expected volume is the past sessions' mean over the
+    /// bar's span; the comparison is the bar mean's (at or over = breakout's, under = rejection's).
+    #[test]
+    fn the_time_of_day_confirmation_reads_the_sessions_mean() {
+        assert_eq!(
+            tod_volume_confirm(900, &[800, 1_000, 1_200]),
+            BandConfirm::TodVolume {
+                volume: 900,
+                expected: 1_000
+            }
+        );
+        assert_eq!(
+            tod_volume_confirm(900, &[]),
+            BandConfirm::Unknown("BAND_TOD_NO_SESSION".to_owned())
+        );
+        assert_eq!(
+            tod_volume_confirm(900, &[0, 0]),
+            BandConfirm::Unknown("BAND_TOD_ZERO_BASELINE".to_owned())
+        );
+        let band = BandEdges {
+            lo: p(10_000),
+            hi: p(10_200),
+        };
+        let over = bar(10_100, 10_400, 10_050, 10_350, 1_000);
+        let quiet = BandConfirm::TodVolume {
+            volume: 1_000,
+            expected: 1_200,
+        };
+        assert_eq!(quiet.basis(), Some("TOD_RVOL"));
+        assert_eq!(quiet.baseline(), Some(1_200));
+        assert_eq!(
+            judge_band(&over, band, &quiet, true),
+            Some(BandVerdict::Unclear),
+            "a close over the band on less than its time's volume is no breakout"
         );
     }
 

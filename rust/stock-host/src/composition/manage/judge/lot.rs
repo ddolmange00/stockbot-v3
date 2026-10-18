@@ -726,12 +726,15 @@ impl Family for LotCtx<'_> {
                     .as_ref()
                     .is_some_and(|band| band.reject_due))
             }),
+            // G2 safety audit 2 LOW 3: never once the guard's stop sold the guard's shares (the
+            // half) — the host settles it taken (`profile::settle_half_by_guard`).
             "band_half_due" => truth(|c, _| {
                 Ok(c.lot
                     .memory
                     .band
                     .as_ref()
-                    .is_some_and(|band| band.half_due && !band.half_taken))
+                    .is_some_and(|band| band.half_due && !band.half_taken)
+                    && !super::super::profile::half_sold_by_guard(c.lot))
             }),
             // ── FLOW-1018 §1-5 rule 4: the absorption add (lead 10-18 decision B) ──
             // The filing the lot last trimmed on: its trim done, at least one share sold.

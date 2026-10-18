@@ -749,6 +749,15 @@ measure = ["pm_events"]
 args = { detail = "text?" }
 
 [[reason]]
+code = "PM_BAND_HALF_BY_GUARD"
+ko = "애매 절반 익절을 이미 한 것으로 셈 — TP1 guard 손절이 guard 몫(절반)을 먼저 팔았음"
+detail = "남은 물량을 다시 절반으로 팔지 않는다(합계 75 % 매도 없음). 로트에 한 번"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
 code = "pyramid_day_profile"
 ko = "불타기 거절 — 단타 프로필(단타는 불타기 없음)"
 kind = "refuse"

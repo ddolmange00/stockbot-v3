@@ -77,7 +77,8 @@ pub use sources::{
     InvestorFlow, KrFlows, ListReceipt, MarginBalances, MarginPoint, MinuteFlow, QuoteObservation,
     RankLine, RankState, RankUnknown, RankView, RsInputs, SecReceipt, SectorIndexBook,
     SectorIndexRow, SectorIndexState, SectorIndexes, SectorPeers, SectorPick, SessionActivity,
-    SessionFlow, Sources, TodBaseline, TruthStamp, ViObservation, ViObserved, ViSource,
+    SessionFlow, Sources, TodBaseline, TodProfiles, TruthStamp, ViObservation, ViObserved,
+    ViSource,
 };
 pub use supply::{
     AsOf, DesignationExplanation, DisclosureExplanation, FeatureError, FeatureLayer,

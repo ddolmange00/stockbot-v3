@@ -1728,6 +1728,17 @@ impl Derivation {
             .contains_key(&(instrument.to_owned(), session))
     }
 
+    /// What [`Derivation::set_tod_profiles`] set for `instrument` and `session` — the profiles or
+    /// why none (`<code>:<why>`); `None` = not set. A held lot's strong-band judgement reads them
+    /// (FLOW-1018 §1-7 '프로필', G2 strategy audit M4).
+    pub fn tod_profiles(
+        &self,
+        instrument: &str,
+        session: chrono::NaiveDate,
+    ) -> Option<&std::result::Result<Vec<TodProfile>, String>> {
+        self.tod_profiles.get(&(instrument.to_owned(), session))
+    }
+
     pub fn has_session_inputs(&self, instrument: &str, session: chrono::NaiveDate) -> bool {
         self.inputs.contains_key(&(instrument.to_owned(), session))
     }

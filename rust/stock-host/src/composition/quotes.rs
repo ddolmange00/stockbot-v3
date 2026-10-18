@@ -393,8 +393,9 @@ impl LakeQuotes {
 
 /// FLOW-1018 §1-7 '구현 10-18 — 프로필': `instrument`'s trade flow of the day by minute among
 /// `rows` (one day's partition) at `at_ns` — of each second the highest revision received by then
-/// (as [`session_flow`]), summed into its minute; the newest row's side source. `None` without
-/// such a row.
+/// (as [`session_flow`]), summed into its minute, a minute with a row not on the print's own
+/// aggressor code marked approximate (G2 safety audit 2 LOW 9); the newest row's side source.
+/// `None` without such a row.
 pub(crate) fn minute_flow(
     rows: &[stock_stream::flow::FlowRow],
     instrument: &str,
@@ -429,10 +430,13 @@ pub(crate) fn minute_flow(
                 buy: 0,
                 sell: 0,
                 other: 0,
+                approximate: false,
             });
         minute.buy = minute.buy.saturating_add(row.buy_volume);
         minute.sell = minute.sell.saturating_add(row.sell_volume);
         minute.other = minute.other.saturating_add(row.other_volume);
+        // G2 safety audit 2 LOW 9: a row not on the print's own aggressor code marks its minute.
+        minute.approximate |= row.side_source != stock_stream::flow::SIDE_CCLD_DVSN;
     }
     Some(stock_features::MinuteFlow {
         minutes: minutes.into_values().collect(),
