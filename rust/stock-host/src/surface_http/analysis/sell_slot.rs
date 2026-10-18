@@ -524,21 +524,32 @@ fn slot(
                 .find(|(row, _)| !mine(row))
                 .map(|(row, _)| row.order.intent_id.as_str());
             let (status, why) = status_of(&tp, resting, other, bid);
-            take_profits.push(take_profit_cell(&tp, status, why));
+            let mut cell = take_profit_cell(&tp, status, why);
+            // The orders not read (G2-T3 M2): whether its order rests is not known — no status.
+            if let (Some(why), Value::Object(map)) = (&orders_why, &mut cell) {
+                map.insert("status".into(), Value::Null);
+                map.insert("reason".into(), Value::Null);
+                map.insert("status_blank_reason".into(), orders_unread(why));
+                map.insert("reason_blank_reason".into(), orders_unread(why));
+            }
+            take_profits.push(cell);
         }
     }
+    // The orders not read: the slot's state, what a person's sell would do and the open count
+    // stand on them — each null with that cause, never an empty slot.
+    let unread = orders_why.as_ref();
     let mut cell = json!({
         "account_id": account,
         "instrument_id": instrument,
         "symbol": symbol,
-        "state": state_of(current),
-        "person_sell": person_sell(state_of(current)),
+        "state": unread.is_none().then(|| state_of(current)),
+        "person_sell": unread.is_none().then(|| person_sell(state_of(current))),
         "order": current.map(|(row, kind)| {
             let cause = memory_of(row.order.position_id.as_str())
                 .and_then(|memory| memory.exit_cause(&row.order.intent_id));
             order_cell(row, kind, cause)
         }),
-        "orders_open": sells.len(),
+        "orders_open": unread.is_none().then_some(sells.len()),
         "take_profits": take_profits,
         "take_profits_blank_reason": (!memory_errors.is_empty()).then(|| blank::error(
             "러너 로트 기록을 읽지 못해 익절선을 말하지 못함",
@@ -555,15 +566,10 @@ fn slot(
         "bid_blank_reason": bid.as_ref().err().cloned(),
     });
     blank::reason_nulls(&mut cell, |key| match key {
-        "order" => match &orders_why {
-            Some(why) => blank::error(
-                "러너의 걸린 주문을 읽지 못함",
-                "runtime.sqlite execution_intents",
-                why,
-                None,
-            ),
-            None => blank::not_applicable("걸린 매도 없음 — 매도 자리가 비어 있음"),
-        },
+        "order" | "state" | "person_sell" | "orders_open" if orders_why.is_some() => {
+            orders_unread(orders_why.as_deref().unwrap_or_default())
+        }
+        "order" => blank::not_applicable("걸린 매도 없음 — 매도 자리가 비어 있음"),
         "symbol" => blank::unjudgeable(
             "배포 설정에 이 러너 종목의 거래소 심볼이 없음",
             "shadow_config.v1 instruments",
@@ -572,6 +578,16 @@ fn slot(
         _ => blank::unjudgeable(format!("매도 자리의 {key} 없음"), "매도 자리", "값 없음"),
     });
     cell
+}
+
+/// Why a cell that stands on the runner's orders is blank when they did not read (G2-T3 M2).
+fn orders_unread(why: &str) -> Value {
+    blank::error(
+        "러너의 걸린 주문을 읽지 못함 — 매도 자리 상태 · 걸린 매도 · 익절선 상태를 말하지 못함",
+        "runtime.sqlite execution_intents",
+        why,
+        None,
+    )
 }
 
 /// The open lots of the read: `ids` of the instrument, or every lot of the market.

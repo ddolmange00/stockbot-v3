@@ -61,6 +61,10 @@
   />
   <button type="button" class="tb" onclick={(e) => overlays.open('drawer', { type: 'interest', market: st.market, symbol: null }, { returnFocus: e.currentTarget as HTMLElement })}>관심 편집</button>
   {#if il.note}<span class="warn">{il.note}</span>{/if}
+  <!-- 수집기 사본(G2-T3 M4) — 쓰지 못했거나 그대로 둔 때만, 서버 문장 그대로. -->
+  {#if il.data?.collector_copy && il.data.collector_copy.status !== 'WRITTEN'}
+    <span class="warn" use:tip={il.data.collector_copy.reason}>{il.data.collector_copy.text}</span>
+  {/if}
 </div>
 
 {#if listsQuery.error[st.market] && !d}
@@ -92,16 +96,16 @@
             <span role="cell" class="who">
               <button type="button" class="link" onclick={() => router.navigate(analysisPath(st.market, r.symbol))}>{r.name ?? r.symbol}</button>
               <span class="dim">{r.symbol}</span>
-              {#each r.flags as f (f.code)}<span class="flag">{f.text}</span>{/each}
+              {#if r.flags === null}<span class="flag dim" use:tip={r.why.flags ?? null}>표지 읽지 못함</span>{:else}{#each r.flags as f (f.code)}<span class="flag">{f.text}</span>{/each}{/if}
               {#if r.latest_alert}<span class="alert" class:muted={r.latest_alert.muted} use:tip={`${stamp(r.latest_alert.at)}${r.latest_alert.muted ? ' · 끈 알림' : ''}`}>● {say('alertKind', r.latest_alert.kind, '알림')}</span>{/if}
               {#if r.note}<span class="note">{r.note}</span>{/if}
             </span>
             <span class="num tnum" role="cell" use:tip={r.why.quote ?? null}>
-              {#if r.quote}{priceText(r.quote.price)} <span class:up={(r.quote.change_pct ?? 0) > 0} class:down={(r.quote.change_pct ?? 0) < 0}>{r.quote.change_pct === null ? '' : pct(r.quote.change_pct)}</span>{:else}—{/if}
+              {#if r.quote}{priceText(r.quote.price)} <span class:up={(r.quote.change_pct ?? 0) > 0} class:down={(r.quote.change_pct ?? 0) < 0}>{#if r.quote.change_pct === null}<span class="dim" use:tip={r.quote.change_pct_blank_reason}>—</span>{:else}{pct(r.quote.change_pct)}{/if}</span>{:else}—{/if}
             </span>
             <span role="cell" use:tip={r.latest_news ? stamp(r.latest_news.at) : (r.why.latest_news ?? null)}>{r.latest_news?.title ?? '—'}</span>
             <span role="cell" use:tip={r.why.next_event ?? null}>{r.next_event ? `${r.next_event.date} ${say('calendarKind', r.next_event.kind, r.next_event.title ?? r.next_event.kind)}` : '—'}</span>
-            <span role="cell">{r.on.length ? r.on.map((o) => ON_LABEL[o] ?? o).join(' · ') : '봇 목록 밖'}</span>
+            {#if r.on === null}<span role="cell" class="dim" use:tip={r.why.on ?? null}>봇 목록을 읽지 못함</span>{:else}<span role="cell">{r.on.length ? r.on.map((o) => ON_LABEL[o] ?? o).join(' · ') : '봇 목록 밖'}</span>{/if}
             <span role="cell"><button type="button" class="tb" disabled={busy === r.symbol} onclick={() => remove(r)}>빼기</button></span>
           </div>
         {/each}

@@ -7,7 +7,7 @@
  * 예: 설계 그림의 PROTECT_LIMIT — 는 계약 위반으로 거부), "손절선 가까움"은 익절선 사유 `DESK_TP_NEAR_STOP` 와 서버가 적은
  * `stops[].near_stop` · `bid` 그대로다(화면이 호가와 견주지 않는다). 규칙 문장은 서버 `rule` 그대로.
  */
-import { fail, has, list, num, obj, oneOf, opt, parseEnvelope, str, strOrNull, type Envelope, type Obj } from './guard';
+import { fail, has, list, num, numOrNull, obj, oneOf, opt, parseEnvelope, str, strOrNull, type Envelope, type Obj } from './guard';
 import { decimal, decimalOrNull } from './runtime';
 
 export const SELL_SLOT_SCHEMA = 'ui.sell_slot.v1';
@@ -77,9 +77,11 @@ export interface SlotTakeProfit {
   /** 닿으면 파는 수량. */
   qty_on_touch: string;
   band: SlotBand;
-  status: (typeof SLOT_TP_STATUSES)[number];
-  /** 걸렸거나 보류인 까닭(사유 레지스트리 `desk`) — 인자는 서버 글자 그대로(10진 · 낱말). */
-  reason: { code: SlotTpReason; args: Readonly<Record<string, string | null>> };
+  /** 러너의 걸린 주문을 읽지 못하면 null + 사유(G2-T3 M2 — 걸렸는지 모름을 '지켜봄'으로 바꾸지 않음). */
+  status: (typeof SLOT_TP_STATUSES)[number] | null;
+  status_blank_reason: string | null;
+  /** 걸렸거나 보류인 까닭(사유 레지스트리 `desk`) — 인자는 서버 글자 그대로(10진 · 낱말). 주문을 못 읽으면 null. */
+  reason: { code: SlotTpReason; args: Readonly<Record<string, string | null>> } | null;
 }
 
 export interface SlotStop {
@@ -97,10 +99,13 @@ export interface SellSlot {
   instrument_id: string;
   symbol: string | null;
   symbol_blank_reason: string | null;
-  state: SlotState;
+  /** 러너의 걸린 주문을 읽지 못하면 null + 사유(빈 자리로 보이지 않게, G2-T3 M2). */
+  state: SlotState | null;
+  state_blank_reason: string | null;
   order: SlotOrder | null;
   order_blank_reason: string | null;
-  orders_open: number;
+  orders_open: number | null;
+  orders_open_blank_reason: string | null;
   take_profits: SlotTakeProfit[];
   take_profits_blank_reason: string | null;
   stops: SlotStop[];
@@ -112,6 +117,8 @@ export interface SellSlot {
    * 거치는 보류(`EXIT_WORKING` 등), 없으면 null 과 그 사유. 그 전 서버는 칸이 없어 null.
    */
   person_sell: { effect: (typeof PERSON_SELL_EFFECTS)[number]; code: string | null; code_blank_reason: string | null; text: string } | null;
+  /** 사람 매도의 효과를 말하지 못한 까닭(걸린 주문을 못 읽음) — 그 전 서버 · 사유 없는 null 은 null. */
+  person_sell_blank_reason: string | null;
 }
 
 /** 사람 매도의 효과 — 서버가 보내는 다섯뿐(그 밖은 계약 위반). */
@@ -221,21 +228,26 @@ function parseSlot(value: unknown, path: string): SellSlot {
     instrument_id: str(has(o, 'instrument_id', path), `${path}.instrument_id`),
     symbol: strOrNull(has(o, 'symbol', path), `${path}.symbol`),
     symbol_blank_reason: why(o, 'symbol', path),
-    state: oneOf(has(o, 'state', path), `${path}.state`, SLOT_STATES),
+    state: has(o, 'state', path) === null ? null : oneOf(has(o, 'state', path), `${path}.state`, SLOT_STATES),
+    state_blank_reason: why(o, 'state', path),
     order: parseOrder(has(o, 'order', path), `${path}.order`),
     order_blank_reason: why(o, 'order', path),
-    orders_open: num(has(o, 'orders_open', path), `${path}.orders_open`),
+    orders_open: numOrNull(has(o, 'orders_open', path), `${path}.orders_open`),
+    orders_open_blank_reason: why(o, 'orders_open', path),
     take_profits: list(has(o, 'take_profits', path), `${path}.take_profits`, (t, p) => {
       const to = obj(t, p);
-      const r = obj(has(to, 'reason', p), `${p}.reason`);
+      const rv = has(to, 'reason', p);
+      const r = rv === null ? null : obj(rv, `${p}.reason`);
+      const status = has(to, 'status', p);
       return {
         kind: oneOf(has(to, 'kind', p), `${p}.kind`, SLOT_TP_KINDS),
         position_id: str(has(to, 'position_id', p), `${p}.position_id`),
         line: decimal(has(to, 'line', p), `${p}.line`),
         qty_on_touch: decimal(has(to, 'qty_on_touch', p), `${p}.qty_on_touch`),
         band: parseBand(has(to, 'band', p), `${p}.band`),
-        status: oneOf(has(to, 'status', p), `${p}.status`, SLOT_TP_STATUSES),
-        reason: { code: oneOf(has(r, 'code', `${p}.reason`), `${p}.reason.code`, SLOT_TP_REASONS), args: args(has(r, 'args', `${p}.reason`), `${p}.reason.args`) },
+        status: status === null ? null : oneOf(status, `${p}.status`, SLOT_TP_STATUSES),
+        status_blank_reason: why(to, 'status', p),
+        reason: r === null ? null : { code: oneOf(has(r, 'code', `${p}.reason`), `${p}.reason.code`, SLOT_TP_REASONS), args: args(has(r, 'args', `${p}.reason`), `${p}.reason.args`) },
       };
     }),
     take_profits_blank_reason: why(o, 'take_profits', path),
@@ -266,6 +278,7 @@ function parseSlot(value: unknown, path: string): SellSlot {
           })(),
     bid_blank_reason: why(o, 'bid', path),
     person_sell: parsePersonSell(opt(o, 'person_sell'), `${path}.person_sell`),
+    person_sell_blank_reason: why(o, 'person_sell', path),
   };
 }
 
@@ -321,7 +334,7 @@ const trim = (v: string): string => (v.includes('.') ? v.replace(/0+$/, '').repl
  * 익절선 사유의 서버 인자를 한 줄로(값은 서버 글자 그대로 — 화면은 호가와 구간을 견주지 않는다). 사유 자체의 말은 사유 레지스트리
  * (`desk` 소유, 용어집 `sellSlotReason`)가 맡고, 이 줄은 그 옆에 붙는 숫자다.
  */
-export function tpReasonDetail(reason: SlotTakeProfit['reason']): string | null {
+export function tpReasonDetail(reason: NonNullable<SlotTakeProfit['reason']>): string | null {
   const a = reason.args;
   const v = (k: string): string | null => (a[k] === null || a[k] === undefined ? null : trim(a[k] as string));
   const bid = v('bid');

@@ -176,6 +176,8 @@ export interface K200Options {
   source: string;
   /** 화면에 그대로 그리는 출처 문구(KRX 약관 제10조③). */
   attribution: string;
+  /** 더 새 달을 읽지 못해 이전 달을 보인 까닭(서버 문장, G2-T3 L9) — 건너뛴 달 없으면 · 그 전 서버면 null. */
+  skipped_month: string | null;
   /** 체인이 말하는 거래일(KST). */
   session: string | null;
   session_blank_reason: string | null;
@@ -322,6 +324,7 @@ export function parseK200Options(value: unknown, path: string): K200Options {
   return {
     source: str(has(o, 'source', path), `${path}.source`),
     attribution: str(has(o, 'attribution', path), `${path}.attribution`),
+    skipped_month: strOrNull(opt(o, 'skipped_month'), `${path}.skipped_month`),
     session: dateOrNull(has(o, 'session', path), `${path}.session`),
     session_blank_reason: why(o, 'session', path),
     available_at: timeOrNull(has(o, 'available_at', path), `${path}.available_at`),

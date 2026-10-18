@@ -86,6 +86,17 @@ describe('ui.interest_list.v1 가드', () => {
     expect(listed(null, 'KR', '000660')).toBeNull();
   });
 
+  it('수집기 사본의 마지막 쓰기 — 서버 상태 · 문장 그대로, 아직 안 씀은 null + 사유, 그 전 서버는 null(G2-T3 M4)', () => {
+    expect(parseInterestList(envelope(base())).data.collector_copy).toBeNull();
+    const failed = { ...base(), collector_copy: { status: 'FAILED', at: '2026-10-19T01:00:00.000000Z', text: '수집기 사본을 쓰지 못함 — 수집기는 마지막으로 읽은 목록을 씀', reason: 'state: 접근 거부' } };
+    const d = parseInterestList(envelope(failed)).data;
+    expect(d.collector_copy?.status).toBe('FAILED');
+    expect(d.collector_copy?.reason).toContain('접근 거부');
+    const never = parseInterestList(envelope({ ...base(), collector_copy: null, collector_copy_blank_reason: '이 서버가 아직 수집기 사본을 쓰지 않음' })).data;
+    expect(never.collector_copy).toBeNull();
+    expect(never.collector_copy_blank_reason).toContain('아직');
+  });
+
   it('모르는 상태 · 답 · 시장, 1 아래 순서는 계약 불일치', () => {
     expect(() => parseInterestList(envelope({ ...base(), ledger: { status: 'HIDDEN', blank_reason: null } }))).toThrow(ContractError);
     expect(() => parseInterestList(envelope({ ...base(), answer: 'MUTED' }))).toThrow(ContractError);

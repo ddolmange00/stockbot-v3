@@ -121,7 +121,9 @@ describe('매도 자리(ui.sell_slot.v1)', () => {
     expect(s.stops[0].near_stop_blank_reason).toContain('손절선 가까움');
     expect(s.bid).toBeNull();
     expect(s.bid_blank_reason).toContain('수집기');
-    expect(tpReasonDetail(s.take_profits[0].reason)).toBe('매수 1호가 없음');
+    const why = s.take_profits[0].reason;
+    if (!why) throw new Error('reason');
+    expect(tpReasonDetail(why)).toBe('매수 1호가 없음');
   });
 
   it('서버가 보내지 않는 상태(설계 그림의 PROTECT_LIMIT) · 확정 매수 1호가는 계약 위반', () => {
@@ -185,5 +187,29 @@ describe('매도 자리(ui.sell_slot.v1)', () => {
     // 저항대 행이 아닌 원인은 사유 사전의 말, 사전에도 없으면 null(원 코드는 툴팁).
     expect(slotCauseText('EXIT_STOP', got.auto_take_profit, (c) => (c === 'EXIT_STOP' ? '손절' : null))).toBe('손절');
     expect(slotCauseText(null, got.auto_take_profit, () => '—')).toBeNull();
+  });
+  it('러너의 걸린 주문을 읽지 못하면 자리 상태 · 미종료 수 · 사람 매도 효과 · 익절선 상태 = null + 그 사유(빈 자리로 보이지 않음, G2-T3 M2)', () => {
+    const why = '러너의 걸린 주문을 읽지 못함 — 매도 자리 상태 · 걸린 매도 · 익절선 상태를 말하지 못함';
+    const unread = {
+      ...slot,
+      state: null,
+      state_blank_reason: why,
+      order: null,
+      order_blank_reason: why,
+      orders_open: null,
+      orders_open_blank_reason: why,
+      person_sell: null,
+      person_sell_blank_reason: why,
+      take_profits: [{ ...slot.take_profits[0], status: null, status_blank_reason: why, reason: null, reason_blank_reason: why }],
+    };
+    const s = parseSellSlots(envelope({ ...data, slots: [unread] })).data.slots[0];
+    expect(s.state).toBeNull();
+    expect(s.state_blank_reason).toBe(why);
+    expect(s.orders_open).toBeNull();
+    expect(s.person_sell).toBeNull();
+    expect(s.person_sell_blank_reason).toBe(why);
+    expect(s.take_profits[0].status).toBeNull();
+    expect(s.take_profits[0].reason).toBeNull();
+    expect(s.take_profits[0].status_blank_reason).toBe(why);
   });
 });

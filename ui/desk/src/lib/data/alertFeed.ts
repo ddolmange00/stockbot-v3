@@ -216,7 +216,8 @@ export function parseAlertFeed(raw: unknown): AlertFeedEnvelope {
         rank: num(has(t, 'rank', p), `${p}.rank`),
         groups: num(has(t, 'groups', p), `${p}.groups`),
         rows: num(has(t, 'rows', p), `${p}.rows`),
-        cut: intOrNull(has(t, 'cut', p), `${p}.cut`) ?? 0,
+        // 서버는 늘 수를 보낸다(잘린 줄 없음 = 0) — null 을 0 으로 바꾸지 않고 계약 위반(G2-T3 L7).
+        cut: num(has(t, 'cut', p), `${p}.cut`),
         muted: num(has(t, 'muted', p), `${p}.muted`),
       };
     }
